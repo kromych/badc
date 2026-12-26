@@ -695,6 +695,9 @@ mod tests {
             )
             .compile()
             .expect("compile the copies");
+            if !crate::badc_codegen::test_targets::native_target_enabled(target) {
+                continue;
+            }
             let opts = NativeOptions {
                 output_kind: OutputKind::Relocatable,
                 ..Default::default()

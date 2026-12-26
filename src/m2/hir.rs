@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 
 use super::diag::ParseError;
 use super::span::Span;
-use super::types::{M2TypeId, TypeTable};
+use super::types::{M2TypeId, PackedField, TypeTable};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GlobalId(pub u32);
@@ -74,6 +74,7 @@ pub struct GlobalVar {
     pub external: bool,
     pub address: Option<u64>,
     pub span: Span,
+    pub decl_line: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -84,6 +85,7 @@ pub struct ParamVar {
     pub allow_nil: bool,
     pub captured: bool,
     pub span: Span,
+    pub decl_line: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -92,12 +94,16 @@ pub struct LocalVar {
     pub ty: M2TypeId,
     pub captured: bool,
     pub span: Span,
+    pub decl_line: u32,
 }
 
 #[derive(Debug, Clone)]
 pub struct TypedProc {
     pub id: ProcId,
+    /// Link symbol, including module and enclosing procedure names.
     pub name: String,
+    /// The identifier in the heading, absent for compiler-generated bodies.
+    pub source_name: Option<String>,
     pub params: Vec<ParamVar>,
     pub return_type: Option<M2TypeId>,
     /// The result is written `: [T]`; see `ProcSig::optional_result`.
@@ -365,6 +371,15 @@ pub struct TypedLValue {
     pub span: Span,
 }
 
+impl TypedLValue {
+    pub(crate) fn packed(&self) -> Option<PackedField> {
+        match self.kind {
+            TypedLValueKind::Field { packed, .. } => packed,
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum TypedLValueKind {
     Global(GlobalId),
@@ -381,6 +396,7 @@ pub enum TypedLValueKind {
     Field {
         base: Box<TypedLValue>,
         offset: u64,
+        packed: Option<PackedField>,
     },
     Index {
         base: Box<TypedLValue>,
@@ -451,7 +467,7 @@ pub enum TypedExprKind {
         elements: Vec<TypedSetElem>,
     },
     RecordCtor {
-        fields: Vec<(u64, M2TypeId, TypedExpr)>,
+        fields: Vec<(u64, M2TypeId, Option<PackedField>, TypedExpr)>,
     },
     ArrayCtor {
         elem_ty: M2TypeId,

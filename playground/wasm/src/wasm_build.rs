@@ -102,7 +102,10 @@ pub fn build_wasm_program(
             strip_debug: true,
             ..WasmLinkOptions::default()
         };
-        link_wasm_items(items, &options)
+        match crate::link::runtime_set(TARGET, true) {
+            Some(set) => set.link_wasm_items(items, &options),
+            None => link_wasm_items(items, &options),
+        }
     };
     match link() {
         Ok(image) => Ok(LinkedBuild {

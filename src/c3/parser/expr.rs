@@ -1194,6 +1194,7 @@ impl Parser {
                         exprs.push(Expr {
                             kind: ExprKind::StmtExpr(alloc::vec![crate::c3::ast::Stmt {
                                 kind: crate::c3::ast::StmtKind::VarDecl(crate::c3::ast::VarDecl {
+                                    name_span: vsp,
                                     ty: Some(ty),
                                     name: vname,
                                     init,
@@ -1250,7 +1251,8 @@ impl Parser {
                 self.bump();
                 let mut args = Vec::new();
                 let mut end = tok.span;
-                if name != "FUNCTION" && self.eat(&TokenKind::LParen) {
+                let invoked = name != "FUNCTION" && self.eat(&TokenKind::LParen);
+                if invoked {
                     while !self.at_eof() && *self.peek_kind() != TokenKind::RParen {
                         if self.eat(&TokenKind::Ellipsis) {
                             args.push(self.parse_splat_operand());
@@ -1264,7 +1266,11 @@ impl Parser {
                     end = self.expect(&TokenKind::RParen, "`)`");
                 }
                 Expr {
-                    kind: ExprKind::BuiltinCall { name, args },
+                    kind: ExprKind::BuiltinCall {
+                        name,
+                        args,
+                        invoked,
+                    },
                     span: tok.span.merge(end),
                 }
             }
@@ -1391,11 +1397,9 @@ impl Parser {
     }
 
     fn parse_type_prop_or_typed_init(&mut self, ty: TypeExpr) -> Expr {
-        // A property such as `T::inner` yields a typeid value. Its `.kind`
-        // is an ordinary postfix field access on that value.
-        if *self.peek_kind() == TokenKind::Dot
-            && let TypeExprKind::TypeAssoc { ty: base, prop } = ty.kind
-        {
+        // Associated types can supply an alias or a generic argument. As
+        // expressions they are typeid queries subject to property checks.
+        if let TypeExprKind::TypeAssoc { ty: base, prop } = ty.kind {
             return Expr {
                 kind: ExprKind::TypeProp { ty: *base, prop },
                 span: ty.span,

@@ -1189,6 +1189,7 @@ mod tests {
 
     /// A variadic callee keeps its named aggregate in the save area; its
     /// return still takes the parts.
+    #[cfg(feature = "headers")]
     #[test]
     fn variadic_callee_keeps_its_named_aggregate() {
         const SRC: &str = "#include <stdarg.h>\n\

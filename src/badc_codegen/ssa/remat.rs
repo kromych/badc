@@ -19,7 +19,7 @@ use alloc::vec::Vec;
 use super::super::ir::{BinOp, BlockId, FunctionSsa, Inst, NO_VALUE, Terminator, ValueId};
 use super::mem2reg::{SuccGraph, predecessors};
 use super::operands::{
-    bundle_callers, compute_use_counts, for_each_operand, operands_read, read_point, redirect_reads,
+    bundle_callers, compute_use_counts, for_each_operand, operands_read, redirect_reads,
 };
 use super::reg_alloc::{block_weights, drop_unread_incomes, is_call_site, tls_addr_is_call};
 use super::tape::{At, Insertion};
@@ -89,6 +89,7 @@ struct Use {
 
 /// The tape's call sites and block chains.
 struct Layout {
+    bundled: crate::hash::HashMap<ValueId, Option<ValueId>>,
     /// Call sites at indices below each index; `n + 1` entries.
     calls: Vec<u32>,
     block_of: Vec<BlockId>,
@@ -136,6 +137,7 @@ impl Layout {
             prev = Some(b);
         }
         Layout {
+            bundled: bundle_callers(func),
             calls,
             block_of,
             chain_of,
@@ -249,11 +251,10 @@ fn collect_uses(func: &FunctionSsa, layout: &Layout, cand: &[bool], reads: &[boo
     let n = func.insts.len();
     let mut uses: Vec<Use> = Vec::new();
     let is_cand = |v: ValueId| (v as usize) < n && cand[v as usize];
-    let bundled = bundle_callers(func);
     for (b, block) in func.blocks.iter().enumerate() {
         let b = b as BlockId;
         for idx in block.inst_range.clone() {
-            if !reads[idx as usize] || bundled.contains_key(&idx) {
+            if !reads[idx as usize] || layout.bundled.contains_key(&idx) {
                 continue;
             }
             let inst = &func.insts[idx as usize];
@@ -305,16 +306,45 @@ fn collect_uses(func: &FunctionSsa, layout: &Layout, cand: &[bool], reads: &[boo
     uses
 }
 
-/// Where a definition of `v` read at `at` goes: ahead of the reader, of a
-/// reading call's aggregate argument naming it ([`read_point`]), or of
-/// the condition in `block` whose flags a reading select takes, which no
-/// call separates from it.
-fn def_point(func: &FunctionSsa, layout: &Layout, block: BlockId, at: u32, v: ValueId) -> u32 {
-    let at = read_point(func, at, v);
-    match func.insts[at as usize] {
+/// Place the copy ahead of every read that `redirect_reads` rewrites.
+/// The only call in a run is its last reader. Its `AggParts` can precede
+/// even the first ordinary read, e.g. a store between the bundle and call.
+fn run_position(func: &FunctionSsa, layout: &Layout, run: &[Use]) -> Option<At> {
+    let first = &run[0];
+    let last = run.last()?;
+    let mut at = first.at;
+    if last.at != END
+        && let Some(call) = func.insts[last.at as usize].call_operands()
+    {
+        for bundle in call.bundles(&func.insts) {
+            let Inst::AggParts { parts, .. } = &func.insts[bundle as usize] else {
+                unreachable!()
+            };
+            if !parts.contains(&first.value) {
+                continue;
+            }
+            // Do not move the copy back across a call or a control-flow
+            // boundary to reach a bundle outside the run.
+            if layout.bundled[&bundle] != Some(last.at)
+                || layout.block_of[bundle as usize] != last.block
+                || bundle >= last.at
+                || layout.calls_in(bundle, last.at) > 0
+            {
+                return None;
+            }
+            if first.block == last.block {
+                at = at.min(bundle);
+            }
+        }
+    }
+    if at == END {
+        return Some(end_position(func, layout, first.block));
+    }
+    // Preserve adjacency of a flag-setting compare and its select.
+    Some(At::Before(match func.insts[at as usize] {
         Inst::Select { cond, .. }
             if cond < at
-                && func.blocks[block as usize].inst_range.contains(&cond)
+                && func.blocks[first.block as usize].inst_range.contains(&cond)
                 && layout.calls_in(cond, at) == 0
                 && crate::badc_codegen::passes::if_convert::flags_condition(
                     &func.insts[cond as usize],
@@ -323,7 +353,7 @@ fn def_point(func: &FunctionSsa, layout: &Layout, block: BlockId, at: u32, v: Va
             cond
         }
         _ => at,
-    }
+    }))
 }
 
 /// The runs of `uses` reached across a call; a value with such a run in a loop keeps every use.
@@ -383,7 +413,9 @@ fn plan(
                 if next == END || next <= last + 4 {
                     continue;
                 }
-                let at = def_point(func, layout, d, next, v);
+                let Some(At::Before(at)) = run_position(func, layout, &uses[j..group.end]) else {
+                    continue;
+                };
                 let p = crowded.partition_point(|&pos| pos <= last);
                 if crowded.get(p).is_some_and(|&pos| pos + 1 < at) {
                     runs.push(Run {
@@ -417,11 +449,6 @@ fn plan(
                 runs.truncate(mark);
                 break;
             }
-            let at = if u.at == END {
-                end_position(func, layout, u.block)
-            } else {
-                At::Before(def_point(func, layout, u.block, u.at, v))
-            };
             // A reader that is a call ends the run: it clobbers what it read.
             let mut j = i + 1;
             while j < group.end
@@ -433,11 +460,13 @@ fn plan(
             {
                 j += 1;
             }
-            runs.push(Run {
-                value: v,
-                at,
-                uses: i..j,
-            });
+            if let Some(at) = run_position(func, layout, &uses[i..j]) {
+                runs.push(Run {
+                    value: v,
+                    at,
+                    uses: i..j,
+                });
+            }
             i = j;
         }
     }
@@ -695,8 +724,9 @@ mod tests {
         let call = func
             .insts
             .iter()
-            .find_map(Inst::call_operands)
-            .expect("a call");
+            .filter_map(Inst::call_operands)
+            .find(|call| !call.parts.is_empty())
+            .expect("a call passing an aggregate");
         (
             call.parts.clone(),
             call.bundled_parts(&func.insts).collect(),
@@ -721,6 +751,84 @@ mod tests {
         split_ranges(&mut f, Target::LinuxX64, &[4]);
         assert_eq!(imms(&f, 5), vec![0, 8]);
         assert_eq!(bundle_reads(&f), (vec![8], vec![8]));
+    }
+
+    // #3402: a store reads the part after the bundle but before its call.
+    // Both the pressure split and the post-call split must dominate all three.
+    #[test]
+    fn a_store_between_a_bundle_and_its_call_reads_the_same_earlier_copy() {
+        for after_call in [true, false] {
+            let mut f = passed_in_a_bundle(5, 1);
+            if after_call {
+                f.insts[7] = call_of(vec![]);
+            }
+            f.insts[9] = store_of(0);
+            split_ranges(&mut f, Target::LinuxAarch64, &[4]);
+            assert_eq!(imms(&f, 5), vec![0, 8]);
+            assert_eq!(stored(&f, 10), 8);
+            assert_eq!(bundle_reads(&f), (vec![8], vec![8]));
+        }
+    }
+
+    #[test]
+    fn a_bundle_before_an_intervening_call_keeps_its_original_operand() {
+        let mut f = passed_in_a_bundle(0, 1);
+        f.insts[4] = call_of(vec![]);
+        split_across_calls(&mut f, Target::LinuxAarch64);
+        assert_eq!(imms(&f, 5), vec![0]);
+        assert_eq!(bundle_reads(&f), (vec![0], vec![0]));
+    }
+
+    #[test]
+    fn a_bundle_shared_by_two_calls_keeps_both_part_lists_in_sync() {
+        let mut f = passed_in_a_bundle(0, 0);
+        f.insts[1] = call_of(vec![]);
+        let call = f.insts[4].clone();
+        f.insts.push(call);
+        f.blocks[0].inst_range.end += 1;
+        f.inst_src.push(Default::default());
+        f.f32_values.push(false);
+        split_across_calls(&mut f, Target::LinuxX64);
+        assert_eq!(imms(&f, 5), vec![0]);
+        for call in f.insts.iter().filter_map(Inst::call_operands) {
+            assert!(call.bundled_parts(&f.insts).eq(call.parts.iter().copied()));
+        }
+    }
+
+    #[test]
+    fn every_bundle_must_be_local_even_when_the_first_one_is() {
+        let bundle = Inst::AggParts {
+            desc: 0,
+            parts: vec![0],
+            fp_mask: 0,
+        };
+        let call = Inst::Call {
+            target_pc: 0,
+            call: CallOperands {
+                args: vec![2, 5],
+                parts: vec![0, 0],
+                ..Default::default()
+            }
+            .into(),
+        };
+        let mut f = func_with(
+            vec![
+                Inst::Imm(5),
+                call_of(vec![]),
+                bundle.clone(),
+                store_of(0),
+                call,
+                bundle,
+            ],
+            vec![
+                block(0..1, Terminator::Jmp(1)),
+                block(5..6, Terminator::Jmp(2)),
+                block(1..5, Terminator::Return(None)),
+            ],
+        );
+        split_across_calls(&mut f, Target::LinuxX64);
+        assert_eq!(imms(&f, 5), vec![0]);
+        assert_eq!(bundle_reads(&f), (vec![0, 0], vec![0, 0]));
     }
 
     #[test]

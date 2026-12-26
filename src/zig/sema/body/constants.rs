@@ -162,6 +162,41 @@ impl<'a> FnAnalyzer<'a> {
         (Some(base), seq)
     }
 
+    /// An operand that can be folded without discarding side effects.
+    pub(super) fn constant_operand(&self, e: &HirExpr) -> Option<TypedComptime> {
+        let val = match &e.kind {
+            HirExprKind::Global(id) => self.sema.heap.global_const_value(*id)?.clone(),
+            HirExprKind::VectorInit(lanes) => {
+                let values = lanes
+                    .iter()
+                    .map(|lane| Some(self.constant_operand(lane)?.val));
+                ComptimeVal::Vector(values.collect::<Option<_>>()?)
+            }
+            _ => literal_val(&e.kind).or_else(|| self.const_value(e))?,
+        };
+        (!val.holds_runtime()).then_some(TypedComptime::new(e.ty, val))
+    }
+
+    pub(super) fn fold_arithmetic(
+        &mut self,
+        op: BinaryOp,
+        a: &HirExpr,
+        b: &HirExpr,
+        span: Span,
+    ) -> Option<HirExpr> {
+        let scalar = self.sema.types.scalar_type(a.ty);
+        if !(self.sema.types.is_int(scalar) || self.sema.types.is_float(scalar)) {
+            return None;
+        }
+        let (x, y) = (self.constant_operand(a)?, self.constant_operand(b)?);
+        let reports = self.sema.reports;
+        match self.sema.eval_binary_values(self.file, span, op, x, y) {
+            super::super::eval::EvalFlow::Value(cv) => Some(self.comptime_to_hir(cv, None, span)),
+            _ if self.sema.reports != reports => Some(self.void_expr(span)),
+            _ => None,
+        }
+    }
+
     /// A division builtin or exact shift of two constants, folded.
     pub(super) fn fold_binary_builtin(
         &mut self,
@@ -170,8 +205,7 @@ impl<'a> FnAnalyzer<'a> {
         b: &HirExpr,
         span: Span,
     ) -> Option<HirExpr> {
-        let (x, y) = (literal_val(&a.kind)?, literal_val(&b.kind)?);
-        let (x, y) = (TypedComptime::new(a.ty, x), TypedComptime::new(b.ty, y));
+        let (x, y) = (self.constant_operand(a)?, self.constant_operand(b)?);
         let reports = self.sema.reports;
         let folded = match name {
             "shlExact" | "shrExact" => self.sema.comptime_exact_shift(self.file, span, name, x, y),

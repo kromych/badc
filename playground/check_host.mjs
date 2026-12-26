@@ -8,6 +8,7 @@ import { readFile } from "node:fs/promises";
 import { callExport, decodeRunReply, encodeRunRequest } from "./site/protocol.js";
 import { ProgramHost } from "./site/program.js";
 import * as hl from "./site/highlight.js";
+import { isCompilableFilename } from "./site/projects.js";
 import { MAX_PROJECT_BYTES, MAX_PROJECT_FILES } from "./site/limits.js";
 import { Playground, assertSameRun } from "./engines.mjs";
 import { startSiteWorker } from "./worker_thread.mjs";
@@ -37,6 +38,18 @@ function request({ mode = "run", flags = "", files, activeFile = files[0].name }
   const { meta } = decodeRunReply(callExport(wasm, wasm.wasm_run, req));
   return { meta, stdout };
 }
+
+for (const ext of ["mod", "def", "m2", "mi", "M2", "MI"]) {
+  const name = `Main.${ext}`;
+  assert.equal(hl.langForFilename(name), "modula2");
+  assert.equal(isCompilableFilename(name), true);
+  const { meta } = request({ mode: "check", files: [{ name, content: "MODULE Main; BEGIN END Main." }] });
+  assert.equal(meta.ok, true, `${name}: ${meta.error}`);
+}
+assert.equal(hl.langForFilename("p.h", "zig"), "c");
+assert.equal(isCompilableFilename("p.h"), false);
+assert.equal(isCompilableFilename("p.sx"), true);
+assert.equal(isCompilableFilename("p.SX"), false);
 
 const RETURN_7 = "int main(void) { return 7; }\n";
 
@@ -330,6 +343,31 @@ export fn main() void = if (!same("a", "b")) abort("not the project's own runtim
   for (const off of ["-w", "-Wno-unused-command-line-argument"]) assert.deepEqual(warnings(`-fwrapv ${off}`, [hare]), []);
   assert.equal(run("-fwrapv -Werror", [hare]).ok, false);
   console.log("8. options per language, and those no unit takes: ok");
+}
+
+// 9. Link a cold runtime, then change the entry without changing the
+//    target or optimization level. Division needs a compiler-rt helper.
+{
+  const pg = await Playground.load(wasmModule);
+  const files = (entry) => [{
+    name: "main.c",
+    content: `volatile unsigned __int128 a = 33, b = 4;
+int ${entry}(void) { return (int)(a / b); }
+`,
+  }];
+  for (const [target, magic] of [["windows-x64", "MZ"], ["linux-x64", "\x7fELF"]]) {
+    for (const level of ["-O0", "-O"]) {
+      for (const entry of ["custom_start", "main"]) {
+        const flags = entry === "main" ? level : `${level} --entry ${entry}`;
+        const { meta, binary } = pg.request("build", { target, flags, files: files(entry) });
+        assert.ok(meta.ok, `${target} ${flags}: ${meta.error}`);
+        assert.equal(Buffer.from(binary).subarray(0, magic.length).toString(), magic);
+      }
+    }
+  }
+  const wasi = await pg.runWasm({ flags: "--entry custom_start", files: files("custom_start") });
+  assert.equal(wasi.meta.exit_code, 8, JSON.stringify(wasi.meta));
+  console.log("9. runtime entry overrides and compiler-rt: ok");
 }
 
 console.log("all playground host checks passed");

@@ -729,6 +729,7 @@ fn lldb_backtrace_has_no_duplicate_caller_frame() {
 /// that return each unwind through every caller once, and stepping out of
 /// the return lands in the calling `fib` with the returned value.
 #[test]
+#[cfg(feature = "optimizer")]
 fn lldb_steps_out_of_a_return_ahead_of_the_frame() {
     // Kept out of its own recursive calls, so each call is one frame; the
     // argument is not a constant, so the call is not evaluated at compile time.
@@ -858,6 +859,7 @@ fn debug_line_has_per_statement_rows() {
 /// than a stale DW_OP_fbreg pointing at uninitialised frame memory.
 /// Locals that stay in the frame keep their fbreg location.
 #[test]
+#[cfg(feature = "optimizer")]
 fn promoted_local_has_empty_location() {
     let src = "long f(long n){ long base = n + 100; long keep = n; long *pk = &keep;\
                long acc = 0; long i = 0;\

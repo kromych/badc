@@ -2,10 +2,11 @@
 //! keep: decoded on both ELF targets. `tests/fixtures/c/block_plan_edges.c`
 //! runs the same shapes.
 
-use super::perf_codegen::{
-    X64Insn, a64_at, a64_branch, a64_branches_land_on_code, x64_at, x64_branches_land_on_code,
-    x64_has_cycle,
-};
+#[cfg(all(feature = "optimizer", feature = "inline-asm"))]
+use super::perf_codegen::x64_has_cycle;
+use super::perf_codegen::{X64Insn, a64_at, a64_branch, x64_at};
+#[cfg(feature = "optimizer")]
+use super::perf_codegen::{a64_branches_land_on_code, x64_branches_land_on_code};
 
 /// The `if` arm only renames, so its block is empty and its edge to the
 /// join rotates the three carried values; the skip edge moves nothing.
@@ -84,18 +85,23 @@ fn a64_has_cycle(ws: &[u32]) -> bool {
 /// A run-once loop is decided at its latch, which leaves for the exit with
 /// the values the body assigned: none of the three stays a loop.
 #[test]
+#[cfg(all(feature = "optimizer", feature = "inline-asm"))]
 fn run_once_loops_leave_no_cycle() {
     for name in ["once", "scoped"] {
-        let ws = a64_at(RUN_ONCE, name, true);
-        assert!(
-            !a64_has_cycle(&ws),
-            "aarch64 {name}: a loop survives: {ws:08x?}"
-        );
-        let insns = x64_at(RUN_ONCE, name, true);
-        assert!(
-            !x64_has_cycle(&insns),
-            "x86-64 {name}: a loop survives: {insns:x?}"
-        );
+        if cfg!(badc_aarch64) {
+            let ws = a64_at(RUN_ONCE, name, true);
+            assert!(
+                !a64_has_cycle(&ws),
+                "aarch64 {name}: a loop survives: {ws:08x?}"
+            );
+        }
+        if cfg!(badc_x86_64) {
+            let insns = x64_at(RUN_ONCE, name, true);
+            assert!(
+                !x64_has_cycle(&insns),
+                "x86-64 {name}: a loop survives: {insns:x?}"
+            );
+        }
     }
 }
 
@@ -108,45 +114,49 @@ fn a64_mov_rr(w: u32) -> Option<(u32, u32)> {
 /// in the loop, the branch around it lands past it or where the rotation's
 /// own jump lands, and nothing lands on a branch.
 #[test]
+#[cfg(feature = "optimizer")]
 fn edge_block_with_moves_keeps_them() {
-    let ws = a64_at(SWAP_WALK, "swap_walk", true);
-    assert!(a64_branches_land_on_code(&ws), "{ws:08x?}");
-    // Four register copies in a row closing a cycle: t <- s0, s0 <- s1,
-    // s1 <- s2, s2 <- t.
-    let cycle = ws.windows(4).position(|w| {
-        let m: Option<Vec<(u32, u32)>> = w.iter().map(|&x| a64_mov_rr(x)).collect();
-        m.is_some_and(|m| (0..4).all(|k| m[k].1 == m[(k + 1) % 4].0))
-    });
-    let at = cycle.unwrap_or_else(|| panic!("aarch64: no rotation in the loop: {ws:08x?}"));
-    let past = at as i64 + 4;
-    let closes = (ws.get(at + 4))
-        .and_then(|&w| a64_branch(w, at + 4))
-        .filter(|&(_, uncond)| uncond)
-        .map(|(t, _)| t);
-    let skips = ws.iter().enumerate().any(|(i, &w)| {
+    if cfg!(badc_aarch64) {
+        let ws = a64_at(SWAP_WALK, "swap_walk", true);
+        assert!(a64_branches_land_on_code(&ws), "{ws:08x?}");
+        // Four register copies in a row closing a cycle: t <- s0, s0 <- s1,
+        // s1 <- s2, s2 <- t.
+        let cycle = ws.windows(4).position(|w| {
+            let m: Option<Vec<(u32, u32)>> = w.iter().map(|&x| a64_mov_rr(x)).collect();
+            m.is_some_and(|m| (0..4).all(|k| m[k].1 == m[(k + 1) % 4].0))
+        });
+        let at = cycle.unwrap_or_else(|| panic!("aarch64: no rotation in the loop: {ws:08x?}"));
+        let past = at as i64 + 4;
+        let closes = (ws.get(at + 4))
+            .and_then(|&w| a64_branch(w, at + 4))
+            .filter(|&(_, uncond)| uncond)
+            .map(|(t, _)| t);
+        let skips = ws.iter().enumerate().any(|(i, &w)| {
         matches!(a64_branch(w, i), Some((t, false)) if i < at && (t == past || Some(t) == closes))
     });
-    assert!(
-        skips,
-        "aarch64: no conditional branch over the rotation: {ws:08x?}"
-    );
-
-    let insns = x64_at(SWAP_WALK, "swap_walk", true);
-    assert!(x64_branches_land_on_code(&insns), "{insns:x?}");
-    let at = insns
-        .iter()
-        .rposition(|i| i.op == 0x87)
-        .unwrap_or_else(|| panic!("x86-64: no xchg in the loop: {insns:x?}"));
-    let after = insns[at].at + insns[at].len;
-    let closes = (insns.iter())
-        .find(|i| i.at == after && i.is_jmp())
-        .map(|i| i.target());
-    assert!(
-        insns[..at]
+        assert!(
+            skips,
+            "aarch64: no conditional branch over the rotation: {ws:08x?}"
+        );
+    }
+    if cfg!(badc_x86_64) {
+        let insns = x64_at(SWAP_WALK, "swap_walk", true);
+        assert!(x64_branches_land_on_code(&insns), "{insns:x?}");
+        let at = insns
             .iter()
-            .any(|i| i.is_jcc() && (i.target() == after || Some(i.target()) == closes)),
-        "x86-64: no conditional branch over the rotation: {insns:x?}"
-    );
+            .rposition(|i| i.op == 0x87)
+            .unwrap_or_else(|| panic!("x86-64: no xchg in the loop: {insns:x?}"));
+        let after = insns[at].at + insns[at].len;
+        let closes = (insns.iter())
+            .find(|i| i.at == after && i.is_jmp())
+            .map(|i| i.target());
+        assert!(
+            insns[..at]
+                .iter()
+                .any(|i| i.is_jcc() && (i.target() == after || Some(i.target()) == closes)),
+            "x86-64: no conditional branch over the rotation: {insns:x?}"
+        );
+    }
 }
 
 /// A loop of blocks without code has no block to land on past it: it keeps
@@ -155,19 +165,23 @@ fn edge_block_with_moves_keeps_them() {
 fn empty_infinite_loop_keeps_its_branch() {
     let src = "void spin(void) { for (;;); }\n\
                void spin_while(int x) { while (1) { if (x) { } } }\n";
-    for optimize in [false, true] {
+    for &optimize in super::optimization_levels() {
         for name in ["spin", "spin_while"] {
-            let ws = a64_at(src, name, optimize);
-            let to_self = ws
-                .iter()
-                .enumerate()
-                .any(|(i, &w)| matches!(a64_branch(w, i), Some((t, _)) if t <= i as i64));
-            assert!(to_self, "aarch64 {name} (-O {optimize}): {ws:08x?}");
-            let insns = x64_at(src, name, optimize);
-            let to_self = insns
-                .iter()
-                .any(|i| (i.is_jmp() || i.is_jcc()) && i.target() <= i.at);
-            assert!(to_self, "x86-64 {name} (-O {optimize}): {insns:x?}");
+            if cfg!(badc_aarch64) {
+                let ws = a64_at(src, name, optimize);
+                let to_self = ws
+                    .iter()
+                    .enumerate()
+                    .any(|(i, &w)| matches!(a64_branch(w, i), Some((t, _)) if t <= i as i64));
+                assert!(to_self, "aarch64 {name} (-O {optimize}): {ws:08x?}");
+            }
+            if cfg!(badc_x86_64) {
+                let insns = x64_at(src, name, optimize);
+                let to_self = insns
+                    .iter()
+                    .any(|i| (i.is_jmp() || i.is_jcc()) && i.target() <= i.at);
+                assert!(to_self, "x86-64 {name} (-O {optimize}): {insns:x?}");
+            }
         }
     }
 }
@@ -201,28 +215,34 @@ fn addressed_blocks_stay_in_the_code() {
                dbl: v *= 2; goto out;\n\
                nop2: goto out;\n\
                out: return v;\n}\n";
-    for optimize in [false, true] {
+    for &optimize in super::optimization_levels() {
         for name in ["classify", "dispatch"] {
-            let ws = a64_at(src, name, optimize);
-            let inside = ws.iter().enumerate().all(|(i, &w)| {
-                a64_branch(w, i).is_none_or(|(t, _)| t >= 0 && (t as usize) < ws.len())
-            });
-            assert!(inside, "aarch64 {name} (-O {optimize}): {ws:08x?}");
-            let insns = x64_at(src, name, optimize);
-            assert!(
-                x64_branches_land_on_boundaries(&insns),
-                "x86-64 {name} (-O {optimize}): {insns:x?}"
-            );
+            if cfg!(badc_aarch64) {
+                let ws = a64_at(src, name, optimize);
+                let inside = ws.iter().enumerate().all(|(i, &w)| {
+                    a64_branch(w, i).is_none_or(|(t, _)| t >= 0 && (t as usize) < ws.len())
+                });
+                assert!(inside, "aarch64 {name} (-O {optimize}): {ws:08x?}");
+            }
+            if cfg!(badc_x86_64) {
+                let insns = x64_at(src, name, optimize);
+                assert!(
+                    x64_branches_land_on_boundaries(&insns),
+                    "x86-64 {name} (-O {optimize}): {insns:x?}"
+                );
+            }
         }
-        // `nop` and `nop2` hold no code of their own and share no address:
-        // each label keeps a branch to `out`.
-        let ws = a64_at(src, "dispatch", optimize);
-        let jumps = ws
-            .iter()
-            .enumerate()
-            .filter(|&(i, &w)| matches!(a64_branch(w, i), Some((_, true))))
-            .count();
-        assert!(jumps >= 2, "aarch64 dispatch (-O {optimize}): {ws:08x?}");
+        if cfg!(badc_aarch64) {
+            // `nop` and `nop2` hold no code of their own and share no address:
+            // each label keeps a branch to `out`.
+            let ws = a64_at(src, "dispatch", optimize);
+            let jumps = ws
+                .iter()
+                .enumerate()
+                .filter(|&(i, &w)| matches!(a64_branch(w, i), Some((_, true))))
+                .count();
+            assert!(jumps >= 2, "aarch64 dispatch (-O {optimize}): {ws:08x?}");
+        }
     }
 }
 
@@ -263,22 +283,27 @@ const SUM: &str = "long sum(const int *a, int n) {\n\
 /// A rotated loop is entered through a copy of its bottom test: one
 /// conditional branch and no jump ahead of the body. The test may load.
 #[test]
+#[cfg(feature = "optimizer")]
 fn small_bottom_test_is_repeated_ahead_of_the_loop() {
     let run_len = "long run_len(const char *p) { long n = 0; while (p[n]) n++; return n; }\n";
     for (src, name) in [(SUM, "sum"), (run_len, "run_len")] {
-        let ws = a64_at(src, name, true);
-        assert_eq!(a64_entry_branches(&ws), (1, 0), "aarch64 {name}: {ws:08x?}");
-        assert!(a64_branches_land_on_code(&ws), "aarch64 {name}: {ws:08x?}");
-        let insns = x64_at(src, name, true);
-        assert_eq!(
-            x64_entry_branches(&insns),
-            (1, 0),
-            "x86-64 {name}: {insns:x?}"
-        );
-        assert!(
-            x64_branches_land_on_code(&insns),
-            "x86-64 {name}: {insns:x?}"
-        );
+        if cfg!(badc_aarch64) {
+            let ws = a64_at(src, name, true);
+            assert_eq!(a64_entry_branches(&ws), (1, 0), "aarch64 {name}: {ws:08x?}");
+            assert!(a64_branches_land_on_code(&ws), "aarch64 {name}: {ws:08x?}");
+        }
+        if cfg!(badc_x86_64) {
+            let insns = x64_at(src, name, true);
+            assert_eq!(
+                x64_entry_branches(&insns),
+                (1, 0),
+                "x86-64 {name}: {insns:x?}"
+            );
+            assert!(
+                x64_branches_land_on_code(&insns),
+                "x86-64 {name}: {insns:x?}"
+            );
+        }
     }
 }
 
@@ -286,6 +311,7 @@ fn small_bottom_test_is_repeated_ahead_of_the_loop() {
 /// of its test. The test is repeated there, a conditional branch back into
 /// the body and a jump out, so no jump lands on the test.
 #[test]
+#[cfg(feature = "optimizer")]
 fn a_continue_repeats_the_loop_test_as_a_branch_back() {
     let src = "long two_back_edges(int start, int n, int limit, int *last) {\n\
         long s = 0;\n\
@@ -300,36 +326,41 @@ fn a_continue_repeats_the_loop_test_as_a_branch_back() {
         return s;\n}\n";
     let name = "two_back_edges";
     // A test: the instruction a jump reaches, or the next, branches on it.
-    let ws = a64_at(src, name, true);
-    let cond = |k: i64| {
-        usize::try_from(k)
-            .ok()
-            .and_then(|k| ws.get(k))
-            .is_some_and(|&w| matches!(a64_branch(w, 0), Some((_, false))))
-    };
-    let onto_test = ws
-        .iter()
-        .enumerate()
-        .any(|(i, &w)| matches!(a64_branch(w, i), Some((t, true)) if cond(t) || cond(t + 1)));
-    assert!(!onto_test, "aarch64: {ws:08x?}");
-    assert!(a64_branches_land_on_code(&ws), "aarch64: {ws:08x?}");
-    let insns = x64_at(src, name, true);
-    let code: Vec<&X64Insn> = insns
-        .iter()
-        .filter(|i| !matches!(i.op, 0x90 | 0x0F1F))
-        .collect();
-    let onto_test = code.iter().filter(|j| j.is_jmp()).any(|j| {
-        let at = code.iter().position(|i| i.at >= j.target());
-        at.is_some_and(|k| code[k..].iter().take(2).any(|i| i.is_jcc()))
-    });
-    assert!(!onto_test, "x86-64: {insns:x?}");
-    assert!(x64_branches_land_on_code(&insns), "x86-64: {insns:x?}");
+    if cfg!(badc_aarch64) {
+        let ws = a64_at(src, name, true);
+        let cond = |k: i64| {
+            usize::try_from(k)
+                .ok()
+                .and_then(|k| ws.get(k))
+                .is_some_and(|&w| matches!(a64_branch(w, 0), Some((_, false))))
+        };
+        let onto_test = ws
+            .iter()
+            .enumerate()
+            .any(|(i, &w)| matches!(a64_branch(w, i), Some((t, true)) if cond(t) || cond(t + 1)));
+        assert!(!onto_test, "aarch64: {ws:08x?}");
+        assert!(a64_branches_land_on_code(&ws), "aarch64: {ws:08x?}");
+    }
+    if cfg!(badc_x86_64) {
+        let insns = x64_at(src, name, true);
+        let code: Vec<&X64Insn> = insns
+            .iter()
+            .filter(|i| !matches!(i.op, 0x90 | 0x0F1F))
+            .collect();
+        let onto_test = code.iter().filter(|j| j.is_jmp()).any(|j| {
+            let at = code.iter().position(|i| i.at >= j.target());
+            at.is_some_and(|k| code[k..].iter().take(2).any(|i| i.is_jcc()))
+        });
+        assert!(!onto_test, "x86-64: {insns:x?}");
+        assert!(x64_branches_land_on_code(&insns), "x86-64: {insns:x?}");
+    }
 }
 
 /// What a second copy would change stays single: a volatile read (C99
 /// 6.7.3p6), a call, and a test longer than the bound. Each loop keeps the
 /// jump to its bottom test.
 #[test]
+#[cfg(feature = "optimizer")]
 fn bottom_test_that_may_not_run_twice_keeps_the_jump() {
     let srcs = [
         (
@@ -351,14 +382,18 @@ fn bottom_test_that_may_not_run_twice_keeps_the_jump() {
         ),
     ];
     for (name, src) in srcs {
-        let ws = a64_at(src, name, true);
-        assert_eq!(a64_entry_branches(&ws), (0, 1), "aarch64 {name}: {ws:08x?}");
-        let insns = x64_at(src, name, true);
-        assert_eq!(
-            x64_entry_branches(&insns),
-            (0, 1),
-            "x86-64 {name}: {insns:x?}"
-        );
+        if cfg!(badc_aarch64) {
+            let ws = a64_at(src, name, true);
+            assert_eq!(a64_entry_branches(&ws), (0, 1), "aarch64 {name}: {ws:08x?}");
+        }
+        if cfg!(badc_x86_64) {
+            let insns = x64_at(src, name, true);
+            assert_eq!(
+                x64_entry_branches(&insns),
+                (0, 1),
+                "x86-64 {name}: {insns:x?}"
+            );
+        }
     }
 }
 
@@ -404,6 +439,7 @@ fn x64_ahead_of_loop(insns: &[X64Insn]) -> &[X64Insn] {
 /// loop has more trips than unrolling takes, the second a body of more than
 /// one block.
 #[test]
+#[cfg(feature = "optimizer")]
 fn constant_guard_is_decided_ahead_of_the_loop() {
     let src = "long scaled(const int *a) {\n\
                long s = 0;\n\
@@ -414,24 +450,28 @@ fn constant_guard_is_decided_ahead_of_the_loop() {
                for (unsigned i = 0; i < 16; i++) { if (a[i] & 1) s += a[i]; else s -= i; }\n\
                return s;\n}\n";
     for name in ["scaled", "split"] {
-        let ws = a64_at(src, name, true);
-        let ahead = a64_ahead_of_loop(&ws);
-        let tested = ahead
-            .iter()
-            .enumerate()
-            .any(|(i, &w)| a64_branch(w, i).is_some() || a64_sets_flags(w));
-        assert!(!tested, "aarch64 {name}: {ws:08x?}");
-        assert!(a64_branches_land_on_code(&ws), "aarch64 {name}: {ws:08x?}");
-        let insns = x64_at(src, name, true);
-        let ahead = x64_ahead_of_loop(&insns);
-        let tested = ahead
-            .iter()
-            .any(|i| i.is_jmp() || i.is_jcc() || x64_sets_flags(i));
-        assert!(!tested, "x86-64 {name}: {insns:x?}");
-        assert!(
-            x64_branches_land_on_code(&insns),
-            "x86-64 {name}: {insns:x?}"
-        );
+        if cfg!(badc_aarch64) {
+            let ws = a64_at(src, name, true);
+            let ahead = a64_ahead_of_loop(&ws);
+            let tested = ahead
+                .iter()
+                .enumerate()
+                .any(|(i, &w)| a64_branch(w, i).is_some() || a64_sets_flags(w));
+            assert!(!tested, "aarch64 {name}: {ws:08x?}");
+            assert!(a64_branches_land_on_code(&ws), "aarch64 {name}: {ws:08x?}");
+        }
+        if cfg!(badc_x86_64) {
+            let insns = x64_at(src, name, true);
+            let ahead = x64_ahead_of_loop(&insns);
+            let tested = ahead
+                .iter()
+                .any(|i| i.is_jmp() || i.is_jcc() || x64_sets_flags(i));
+            assert!(!tested, "x86-64 {name}: {insns:x?}");
+            assert!(
+                x64_branches_land_on_code(&insns),
+                "x86-64 {name}: {insns:x?}"
+            );
+        }
     }
 }
 
@@ -441,6 +481,7 @@ fn constant_guard_is_decided_ahead_of_the_loop() {
 /// a value whose high word is set; the scan reads a word its load folds to
 /// a constant, and its result past the loop reads the head's phis.
 #[test]
+#[cfg(feature = "optimizer")]
 fn loop_whose_first_test_fails_is_not_emitted() {
     let src = "long skip(long x) {\n\
                long n = 0;\n\
@@ -460,15 +501,19 @@ fn loop_whose_first_test_fails_is_not_emitted() {
                }\n\
                return (long)(idx * 64 + __builtin_ctzl(v));\n}\n";
     for name in ["skip", "skip_mask", "first_set"] {
-        let ws = a64_at(src, name, true);
-        let branches = ws
-            .iter()
-            .enumerate()
-            .any(|(i, &w)| a64_branch(w, i).is_some());
-        assert!(!branches, "aarch64 {name}: {ws:08x?}");
-        let insns = x64_at(src, name, true);
-        let branches = insns.iter().any(|i| i.is_jmp() || i.is_jcc());
-        assert!(!branches, "x86-64 {name}: {insns:x?}");
+        if cfg!(badc_aarch64) {
+            let ws = a64_at(src, name, true);
+            let branches = ws
+                .iter()
+                .enumerate()
+                .any(|(i, &w)| a64_branch(w, i).is_some());
+            assert!(!branches, "aarch64 {name}: {ws:08x?}");
+        }
+        if cfg!(badc_x86_64) {
+            let insns = x64_at(src, name, true);
+            let branches = insns.iter().any(|i| i.is_jmp() || i.is_jcc());
+            assert!(!branches, "x86-64 {name}: {insns:x?}");
+        }
     }
 }
 
@@ -477,49 +522,60 @@ fn loop_whose_first_test_fails_is_not_emitted() {
 /// no branch. The block plan's own decision at a repeated test is covered by
 /// its unit tests over SSA.
 #[test]
+#[cfg(feature = "optimizer")]
 fn a_loop_decided_against_at_its_entry_folds_away() {
     let src = "long value_after(long x) {\n\
                long k, n = 0;\n\
                int t;\n\
                for (k = 1L << 32; (t = (int)k) != 0; k += x) { if (k & 1) n += 3; else n += 5; }\n\
                return n * 10 + t;\n}\n";
-    let ws = a64_at(src, "value_after", true);
-    let branches = ws
-        .iter()
-        .enumerate()
-        .any(|(i, &w)| a64_branch(w, i).is_some());
-    assert!(!branches, "aarch64: {ws:08x?}");
-    let insns = x64_at(src, "value_after", true);
-    assert!(
-        !insns.iter().any(|i| i.is_jmp() || i.is_jcc()),
-        "x86-64: {insns:x?}"
-    );
+    if cfg!(badc_aarch64) {
+        let ws = a64_at(src, "value_after", true);
+        let branches = ws
+            .iter()
+            .enumerate()
+            .any(|(i, &w)| a64_branch(w, i).is_some());
+        assert!(!branches, "aarch64: {ws:08x?}");
+    }
+    if cfg!(badc_x86_64) {
+        let insns = x64_at(src, "value_after", true);
+        assert!(
+            !insns.iter().any(|i| i.is_jmp() || i.is_jcc()),
+            "x86-64: {insns:x?}"
+        );
+    }
 }
 
 /// Without `-O` no test is repeated: the loop holds one conditional branch.
 #[test]
 fn no_test_is_repeated_without_optimization() {
-    let ws = a64_at(SUM, "sum", false);
-    let conds = |ws: &[u32]| {
-        ws.iter()
-            .enumerate()
-            .filter(|&(i, &w)| matches!(a64_branch(w, i), Some((_, false))))
-            .count()
-    };
-    assert_eq!(conds(&ws), 1, "aarch64: {ws:08x?}");
-    let insns = x64_at(SUM, "sum", false);
-    assert_eq!(
-        insns.iter().filter(|i| i.is_jcc()).count(),
-        1,
-        "x86-64: {insns:x?}"
-    );
-    // At `-O` the repeat is the second one.
-    assert_eq!(conds(&a64_at(SUM, "sum", true)), 2);
+    if cfg!(badc_aarch64) {
+        let ws = a64_at(SUM, "sum", false);
+        let conds = |ws: &[u32]| {
+            ws.iter()
+                .enumerate()
+                .filter(|&(i, &w)| matches!(a64_branch(w, i), Some((_, false))))
+                .count()
+        };
+        assert_eq!(conds(&ws), 1, "aarch64: {ws:08x?}");
+        #[cfg(feature = "optimizer")]
+        // At `-O` the repeat is the second one.
+        assert_eq!(conds(&a64_at(SUM, "sum", true)), 2);
+    }
+    if cfg!(badc_x86_64) {
+        let insns = x64_at(SUM, "sum", false);
+        assert_eq!(
+            insns.iter().filter(|i| i.is_jcc()).count(),
+            1,
+            "x86-64: {insns:x?}"
+        );
+    }
 }
 
 /// The repeat is covered by a line row, and that row names the line the
 /// bottom test's row names: both hold the same instructions.
 #[test]
+#[cfg(all(feature = "optimizer", badc_aarch64))]
 fn repeated_test_keeps_its_source_line() {
     use crate::badc_codegen::{LowerMode, ResolvedImports, aarch64};
     use crate::{CompileOptions, Compiler, NativeOptions, Target};

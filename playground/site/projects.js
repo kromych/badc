@@ -2,8 +2,10 @@
 // origin; a save past the origin's quota fails and is reported).
 // Automatically migrates legacy single-file storage entries (v1..v3).
 
+import { exampleEdits, expandExample } from "./example_edits.js";
+import { sourceKind } from "./extensions.js";
 import { LANGUAGES, langForFilename } from "./highlight.js";
-import { MAX_PROJECT_FILES, MAX_SAVED_BYTES, MAX_SAVED_FILES } from "./limits.js";
+import { MAX_PROJECT_BYTES, MAX_PROJECT_FILES, MAX_SAVED_BYTES, MAX_SAVED_FILES } from "./limits.js";
 import {
   BINARY_KINDS,
   LANGUAGE_STARTERS,
@@ -69,31 +71,32 @@ export function getStarterSourceForLang(lang, binaryKind = "exe", target = "linu
 }
 
 export function defaultContentForNewFile(name, existingFiles = []) {
+  const kind = sourceKind(name);
   const lower = String(name || "").toLowerCase();
   if (lower.endsWith(".h") || lower.endsWith(".hpp")) {
     return `#pragma once\n\n`;
   }
-  if (name.endsWith(".S") || name.endsWith(".sx")) {
+  if (kind === "asm_cpp") {
     return `#if defined(__APPLE__)\n#  define SYM(x) _##x\n#else\n#  define SYM(x) x\n#endif\n\n.text\n.globl SYM(helper_asm)\nSYM(helper_asm):\n    ret\n`;
   }
-  if (lower.endsWith(".s") || lower.endsWith(".asm")) {
+  if (kind === "asm") {
     return `.text\n.globl helper_asm\nhelper_asm:\n    ret\n`;
   }
-  if (lower.endsWith(".c")) {
+  if (kind === "c") {
     const firstHeader = existingFiles.find((f) => f.name.toLowerCase().endsWith(".h"));
     return firstHeader ? `#include "${firstHeader.name}"\n\n` : `/* ${name} */\n`;
   }
-  if (lower.endsWith(".zig") || lower.endsWith(".ha")) {
+  if (kind === "zig" || kind === "hare") {
     return `// ${name}\n`;
   }
-  if (lower.endsWith(".c3") || lower.endsWith(".c3i")) {
+  if (kind === "c3") {
     const mod = name.replace(/^.*\//, "").replace(/\.[^.]+$/, "").toLowerCase().replace(/[^a-z0-9_]/g, "_") || "helper";
     return `module ${mod};\n\n`;
   }
-  if (lower.endsWith(".mod") || lower.endsWith(".def") || lower.endsWith(".m2") || lower.endsWith(".mi")) {
+  if (kind === "modula2") {
     const mod = name.replace(/^.*\//, "").replace(/\.[^.]+$/, "").replace(/[^A-Za-z0-9_]/g, "") || "Helper";
-    const kind = lower.endsWith(".def") || lower.endsWith(".mi") ? "DEFINITION" : "IMPLEMENTATION";
-    return `${kind} MODULE ${mod};\n\nEND ${mod}.\n`;
+    const moduleKind = lower.endsWith(".def") || lower.endsWith(".mi") ? "DEFINITION" : "IMPLEMENTATION";
+    return `${moduleKind} MODULE ${mod};\n\nEND ${mod}.\n`;
   }
   return "";
 }
@@ -140,10 +143,7 @@ export function sanitizeProjectName(raw, fallback = "Untitled") {
 
 
 export function isCompilableFilename(filename) {
-  if (typeof filename !== "string") return false;
-  if (filename.endsWith(".S") || filename.endsWith(".sx")) return true;
-  const lower = filename.toLowerCase();
-  return /\.(?:c|s|asm|mod|m2|mi|def|ha|c3|c3i|zig|f90|f95|f03|f08|f|for|f77|ftn)$/.test(lower);
+  return sourceKind(filename) !== null;
 }
 
 export function defaultFilenameForLang(lang) {
@@ -297,11 +297,11 @@ function loadLegacySingleFile(maxTotalBytes) {
 }
 
 // Why the page cannot open the stored project `raw`, or null when it can.
-function projectProblem(raw, maxTotalBytes) {
+function projectProblem(raw, maxTotalBytes, maxFiles = MAX_SAVED_FILES) {
   if (!raw || typeof raw !== "object" || !Array.isArray(raw.files) || raw.files.length === 0) {
     return "cannot be read";
   }
-  if (raw.files.length > MAX_SAVED_FILES) return `has more than ${MAX_SAVED_FILES} files`;
+  if (raw.files.length > maxFiles) return `has more than ${maxFiles} files`;
   const names = new Set();
   let bytes = 0;
   for (const f of raw.files) {
@@ -314,20 +314,39 @@ function projectProblem(raw, maxTotalBytes) {
   return bytes > maxTotalBytes ? `is larger than ${maxTotalBytes / 1024} KiB` : null;
 }
 
+export function projectSources(project) {
+  if (project.base) return { example: exampleEdits(project.base, project.files) };
+  return { files: project.files.map(({ name, content }) => ({ name, content })) };
+}
+
+export async function openExampleProject(record) {
+  const { base, files, data } = await expandExample(record.example);
+  const problem = projectProblem({ files }, MAX_PROJECT_BYTES, MAX_PROJECT_FILES);
+  if (problem) throw new Error(problem);
+  return { ...makeDefaultProject({ ...record, files }), base, data };
+}
+
 // The stored `records` as `projects`, and in `unopened` those the page cannot
 // open: `{ record, name, problem }`, the record as it was stored.
-function openRecords(records, maxTotalBytes) {
+async function openRecords(records, maxTotalBytes) {
   const projects = [];
   const unopened = [];
   const ids = new Set();
   for (const record of records) {
-    const problem = projectProblem(record, maxTotalBytes) ??
-      (projects.length >= MAX_PROJECTS ? `is past the limit of ${MAX_PROJECTS} projects` : null);
-    if (problem) {
-      unopened.push({ record, name: sanitizeProjectName(record?.name, "Untitled"), problem });
+    let proj;
+    try {
+      if (projects.length >= MAX_PROJECTS) throw new Error(`is past the limit of ${MAX_PROJECTS} projects`);
+      if (record?.example) {
+        proj = await openExampleProject(record);
+      } else {
+        const problem = projectProblem(record, maxTotalBytes);
+        if (problem) throw new Error(problem);
+        proj = validateProjectRecord(record, maxTotalBytes);
+      }
+    } catch (err) {
+      unopened.push({ record, name: sanitizeProjectName(record?.name, "Untitled"), problem: err.message });
       continue;
     }
-    const proj = validateProjectRecord(record, maxTotalBytes);
     if (ids.has(proj.id)) proj.id = makeProjectId();
     ids.add(proj.id);
     projects.push(proj);
@@ -354,11 +373,11 @@ function readStoredRecords() {
 
 // The saved projects. Those in `unopened` stay stored, and a later load
 // tries them again.
-export function loadProjectStore(maxTotalBytes = MAX_SAVED_BYTES) {
+export async function loadProjectStore(maxTotalBytes = MAX_SAVED_BYTES) {
   let unopened = [];
   try {
     const { store, records } = readStoredRecords();
-    const opened = openRecords(records, maxTotalBytes);
+    const opened = await openRecords(records, maxTotalBytes);
     unopened = opened.unopened;
     const { projects } = opened;
     if (projects.length > 0) {
@@ -414,9 +433,10 @@ export function saveProjectStore(store) {
       version: 4,
       cliOpen: store.cliOpen === true,
       activeProjectId: store.activeProjectId,
-      projects: store.projects.slice(0, MAX_PROJECTS).map((p) =>
-        p.mode === normalizeProjectMode(p.mode) ? p : { ...p, mode: normalizeProjectMode(p.mode) }
-      ),
+      projects: store.projects.slice(0, MAX_PROJECTS).map((p) => {
+        const { base, data, files, ...settings } = p;
+        return { ...settings, mode: normalizeProjectMode(p.mode), ...projectSources(p) };
+      }),
       ...(store.unopened?.length ? { unopened: store.unopened.map((u) => u.record) } : {}),
     });
     localStorage.setItem(PROJECTS_STORAGE_KEY, payload);

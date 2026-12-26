@@ -268,10 +268,19 @@ impl Analyzer {
 
     pub(super) fn verify_declared_interfaces(&mut self) {
         let decls = core::mem::take(&mut self.struct_interfaces);
-        for (mname, stid, ifaces, span) in decls {
+        let saved_mod = core::mem::take(&mut self.cur_mod);
+        let saved_unit = self.cur_unit_idx;
+        for (mname, unit, stid, ifaces, span) in decls {
+            // Name lookup and every span in the list belong to its declaration.
             self.cur_mod = mname;
+            self.cur_unit_idx = unit;
             for te in ifaces {
+                let mark = self.errors.len();
                 let itid = self.resolve_type(&te);
+                if self.errors.len() > mark {
+                    // The recovery type cannot diagnose the interface claim.
+                    continue;
+                }
                 if self.types.is_interface(itid) {
                     if let Err(msg) = self.type_implements_interface(stid, itid) {
                         self.err(span, msg);
@@ -286,6 +295,8 @@ impl Analyzer {
                 }
             }
         }
+        self.cur_mod = saved_mod;
+        self.cur_unit_idx = saved_unit;
     }
 
     fn insert_mod_type(
@@ -339,8 +350,13 @@ impl Analyzer {
         );
         self.insert_mod_type(mname, s.name.clone(), tid, &s.attrs, &sec.attrs);
         if !s.interfaces.is_empty() {
-            self.struct_interfaces
-                .push((String::from(mname), tid, s.interfaces.clone(), s.span));
+            self.struct_interfaces.push((
+                String::from(mname),
+                self.cur_unit_idx,
+                tid,
+                s.interfaces.clone(),
+                s.span,
+            ));
         }
         self.layout_decls.insert(
             tid,
@@ -575,6 +591,7 @@ impl Analyzer {
                     if !bs.interfaces.is_empty() {
                         self.struct_interfaces.push((
                             String::from(mname),
+                            self.cur_unit_idx,
                             placeholder,
                             bs.interfaces.clone(),
                             bs.span,
@@ -942,15 +959,27 @@ impl Analyzer {
                     then_ty,
                     else_ty,
                 } => {
-                    let chosen = if self
-                        .eval_const_expr(cond)
-                        .is_some_and(|cv| const_is_truthy(&cv))
-                    {
-                        then_ty
+                    // Probing may defer a forward reference. On the final
+                    // pass an unresolved condition selects neither branch.
+                    let mark = self.errors.len();
+                    if let Some(value) = self.eval_const_expr(cond) {
+                        self.resolve_type(if const_is_truthy(&value) {
+                            then_ty
+                        } else {
+                            else_ty
+                        })
                     } else {
-                        else_ty
-                    };
-                    self.resolve_type(chosen)
+                        if self.errors.len() == mark {
+                            let msg = match Self::expr_display_name(cond) {
+                                Some(name) => format!(
+                                    "'{name}' is not a constant condition for a type alias."
+                                ),
+                                None => String::from("A type alias requires a constant condition."),
+                            };
+                            self.err(cond.span, msg);
+                        }
+                        TypeId::INT
+                    }
                 }
                 crate::c3::ast::AliasTarget::ConstType(expr) => match self.eval_const_expr(expr) {
                     Some(ConstVal::Typeid(raw)) => {
@@ -1054,6 +1083,7 @@ impl Analyzer {
         if !td.interfaces.is_empty() {
             self.struct_interfaces.push((
                 String::from(module),
+                self.cur_unit_idx,
                 tid,
                 td.interfaces.clone(),
                 td.span,
@@ -1182,6 +1212,7 @@ impl Analyzer {
                 TopDecl::GlobalVar(gv) => {
                     let ty = gv.ty.as_ref().map_or(TypeId::INT, |t| self.resolve_type(t));
                     let gv_attrs = self.expand_attrs(&gv.attrs);
+                    let is_weak = has_attr(&gv_attrs, "weak") || has_attr(&sec.attrs, "weak");
                     if !self.check_global_var_validation(mname, &gv, &gv_attrs, &sec.attrs, ty) {
                         continue;
                     }
@@ -1193,30 +1224,29 @@ impl Analyzer {
                     let is_exported = self.is_export(&gv_attrs, &sec.attrs);
                     let vis = visibility_of(&gv_attrs, &sec.attrs);
                     let is_tu_public = vis == Visibility::Public
-                        && !self.unit_is_stdlib(self.cur_unit_idx)
+                        && (is_weak || !self.unit_is_stdlib(self.cur_unit_idx))
                         && !self.generic_inst_mods.contains(mname);
                     let ext_only = self
                         .unit_external_only
                         .get(self.cur_unit_idx)
                         .copied()
                         .unwrap_or(false);
+                    let ext_only = ext_only && !(is_weak && self.unit_is_stdlib(self.cur_unit_idx));
                     let is_extern = gv.is_extern
                         || self.in_interface()
                         || (ext_only && (is_exported || is_tu_public));
-                    let link_name = self
-                        .eval_attr_string(&gv_attrs, "cname")
-                        .or_else(|| self.eval_attr_string(&gv_attrs, "extern"))
-                        .or_else(|| self.eval_attr_string(&gv_attrs, "export"))
-                        .unwrap_or_else(|| {
-                            if gv.is_extern {
-                                gv.name.clone()
-                            } else if is_exported {
-                                self.export_extern_name(mname, &gv.name, None)
-                            } else {
-                                mangle_sym(mname, &gv.name)
-                            }
-                        });
+                    let section = self.eval_attr_string(&gv_attrs, "section");
+                    let link_name = self.explicit_link_name(&gv_attrs).unwrap_or_else(|| {
+                        if gv.is_extern {
+                            gv.name.clone()
+                        } else if is_exported {
+                            self.export_extern_name(mname, &gv.name, None)
+                        } else {
+                            mangle_sym(mname, &gv.name)
+                        }
+                    });
                     self.globals.push(GlobalInfo {
+                        section,
                         id: gid,
                         name: gv.name.clone(),
                         link_name,
@@ -1226,6 +1256,7 @@ impl Analyzer {
                         is_extern,
                         is_exported: is_exported && !ext_only,
                         is_external_linkage: !ext_only && is_tu_public && !is_extern,
+                        is_weak,
                         is_nostrip: has_attr(&gv_attrs, "nostrip"),
                         is_stdlib: self.unit_is_stdlib(self.cur_unit_idx),
                         qualified_name: format!("{mname}::{}", gv.name),
@@ -1279,6 +1310,12 @@ impl Analyzer {
                     }
                 }
                 TopDecl::Fn(f) => {
+                    if f.body.is_none() && !f.is_extern && !self.in_interface() {
+                        self.err(
+                            f.name_span,
+                            "Expected a function body, if you want to declare an extern function use 'extern' or place it in an .c3i file.",
+                        );
+                    }
                     self.register_fn_sig(mname, f, &sec.attrs);
                 }
                 _ => {}
@@ -1354,6 +1391,7 @@ impl Analyzer {
         };
         let synth = FnDecl {
             name: format!("__macop_{}", m.name),
+            name_span: m.span,
             receiver_type: Some(recv_ty.clone()),
             generic_params: Vec::new(),
             ret,
@@ -1429,10 +1467,12 @@ impl Analyzer {
             .copied()
             .unwrap_or(false);
         let f_attrs = self.expand_attrs(&f.attrs);
+        let is_weak = has_attr(&f_attrs, "weak") || has_attr(sec_attrs, "weak");
+        let ext_only = ext_only && !(is_weak && self.unit_is_stdlib(self.cur_unit_idx));
         let is_exported = self.is_export(&f_attrs, sec_attrs);
         let vis = visibility_of(&f_attrs, sec_attrs);
         let is_tu_public = vis == Visibility::Public
-            && !self.unit_is_stdlib(self.cur_unit_idx)
+            && (is_weak || !self.unit_is_stdlib(self.cur_unit_idx))
             && !self.generic_inst_mods.contains(mname);
         let is_extern_effective =
             f.is_extern || f.body.is_none() || (ext_only && (is_exported || is_tu_public));
@@ -1456,23 +1496,19 @@ impl Analyzer {
         };
         let is_main = receiver.is_none() && f.name == "main" && !is_extern_effective && !ext_only;
 
-        let link_name = self
-            .eval_attr_string(&f_attrs, "cname")
-            .or_else(|| self.eval_attr_string(&f_attrs, "extern"))
-            .or_else(|| self.eval_attr_string(&f_attrs, "export"))
-            .unwrap_or_else(|| {
-                if f.is_extern || (f.body.is_none() && !self.in_interface()) {
-                    f.name.clone()
-                } else if is_exported {
-                    self.export_extern_name(mname, &f.name, receiver)
-                } else if is_main {
-                    String::from("__c3_user_main")
-                } else if let Some(recv) = receiver {
-                    mangle_method(mname, &self.types.type_name(recv), &f.name)
-                } else {
-                    mangle_sym(mname, &f.name)
-                }
-            });
+        let link_name = self.explicit_link_name(&f_attrs).unwrap_or_else(|| {
+            if f.is_extern || (f.body.is_none() && !self.in_interface()) {
+                f.name.clone()
+            } else if is_exported {
+                self.export_extern_name(mname, &f.name, receiver)
+            } else if is_main {
+                String::from("__c3_user_main")
+            } else if let Some(recv) = receiver {
+                mangle_method(mname, &self.types.type_name(recv), &f.name)
+            } else {
+                mangle_sym(mname, &f.name)
+            }
+        });
 
         let skip_benchtest_body = !ext_only
             && (((has_attr(&f_attrs, "test")
@@ -1519,6 +1555,7 @@ impl Analyzer {
                 && !is_extern_effective
                 && !is_main
                 && !skip_benchtest_body,
+            is_weak,
             is_nostrip: has_attr(&f_attrs, "nostrip"),
             is_stdlib: self.unit_is_stdlib(self.cur_unit_idx),
             is_noreturn,
@@ -1556,7 +1593,6 @@ impl Analyzer {
             }
         }
 
-        let is_weak = has_attr(&f_attrs, "weak") || has_attr(sec_attrs, "weak");
         if let Some(recv) = receiver {
             if !is_weak || !self.methods.contains_key(&(recv, f.name.clone())) {
                 self.methods.insert((recv, f.name.clone()), fid);
@@ -1665,9 +1701,18 @@ impl Analyzer {
                 is_noreturn,
             });
         } else if !skip_benchtest_body {
-            if is_main && self.entry_fn.is_none() {
-                self.entry_fn = Some(fid);
-                self.entry_kind = classify_entry_kind(&self.types, ret, &params);
+            if is_main {
+                let kind = classify_entry_kind(&self.types, ret, &params);
+                if self.entry_fn.is_none() {
+                    self.entry_fn = Some(fid);
+                    self.entry_kind = kind;
+                }
+                if self.object_units.contains(&self.cur_unit_idx) {
+                    self.facts
+                        .object_entries
+                        .entry(self.cur_unit_idx)
+                        .or_insert((fid, kind));
+                }
             }
             self.pending_fn_bodies
                 .push((String::from(mname), self.cur_unit_idx, fid, f));

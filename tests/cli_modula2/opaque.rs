@@ -115,8 +115,7 @@ const REFERENCES: &[(&str, &str, &str)] = &[
     ("pv := HVP", "--++", "--++"),
     ("TakePA(HP)", "--++", "--++"),
     ("TakePA(HT)", "--++", "--++"),
-    // TODO(#3271): gm2 -fpim takes a CARDINAL formal for an ADDRESS one.
-    ("pa1 := HC", "----", "----"),
+    ("pa1 := HC", "+-+-", "+-+-"),
 ];
 
 #[test]
@@ -257,6 +256,148 @@ fn an_opaque_type_is_implemented_by_a_pointer_or_address() {
                 accepts(&dir.path, d, &["-c", "-o", "o.o"], &["Op1.mod"]),
                 ok,
                 "{ty}: {d}"
+            );
+        }
+    }
+}
+
+#[test]
+fn extended_opaque_uses_the_implementation_type_in_clients() {
+    let dir = TempDir::new("extended-opaque");
+    dir.write("Op1.def", OP1_DEF);
+    dir.write(
+        "Op1.mod",
+        "IMPLEMENTATION MODULE Op1;
+IMPORT Op2;
+TYPE T = RECORD a, b, c: INTEGER END;
+PROCEDURE New(): T;
+VAR t: T;
+BEGIN t.a := 5; t.b := 10; t.c := 20; RETURN t END New;
+END Op1.",
+    );
+    dir.write(
+        "Op2.def",
+        "DEFINITION MODULE Op2;
+TYPE U; Pair = RECORD left, right: U END;
+PROCEDURE Bump(VAR u: U);
+END Op2.",
+    );
+    dir.write(
+        "Op2.mod",
+        "IMPLEMENTATION MODULE Op2;
+IMPORT Op1;
+TYPE U = Op1.T;
+PROCEDURE Bump(VAR u: U);
+BEGIN INC(u.c) END Bump;
+END Op2.",
+    );
+    dir.write(
+        "Client.mod",
+        "MODULE Client;
+IMPORT Op1, Op2;
+VAR t: Op1.T; u: Op2.U; p: Op2.Pair;
+BEGIN
+  t := Op1.New(); Op2.Bump(t); u := t;
+  p.left := t; p.right := u;
+  IF (SIZE(Op2.U) # 12) OR (SIZE(Op2.Pair) # 24)
+    OR (p.left.a + p.right.b + p.left.c # 36) THEN HALT(1) END
+END Client.",
+    );
+    for d in DIALECTS {
+        for args in [
+            &["-fsyntax-only"][..],
+            &["-fextended-opaque", "-fno-extended-opaque", "-fsyntax-only"],
+        ] {
+            assert!(!accepts(&dir.path, d, args, &["Client.mod"]), "{d}");
+        }
+        for mode in ["--interp", "--jit"] {
+            assert!(
+                accepts(&dir.path, d, &["-fextended-opaque", mode], &["Client.mod"]),
+                "{d} {mode}"
+            );
+        }
+    }
+    // Read imported type declarations during -c without emitting another
+    // definition of either procedure in the client's object.
+    for name in ["Op1", "Op2", "Client"] {
+        assert!(
+            accepts(
+                &dir.path,
+                "gm2-iso",
+                &["-fextended-opaque", "-c", "-o", &format!("{name}.o")],
+                &[&format!("{name}.mod")]
+            ),
+            "{name}"
+        );
+    }
+    let exe = dir.path.join(if cfg!(windows) {
+        "client.exe"
+    } else {
+        "client"
+    });
+    let link = Command::new(badc_bin())
+        .current_dir(&dir.path)
+        .args(["Client.o", "Op1.o", "Op2.o", "-o"])
+        .arg(&exe)
+        .output()
+        .expect("link separately compiled program");
+    assert!(
+        link.status.success(),
+        "{}",
+        String::from_utf8_lossy(&link.stderr)
+    );
+    assert!(Command::new(exe).status().expect("run client").success());
+}
+
+#[test]
+fn extended_opaque_needs_a_concrete_implementation() {
+    let dir = TempDir::new("extended-opaque-missing");
+    dir.write("Op1.def", "DEFINITION MODULE Op1; TYPE T; END Op1.");
+    dir.write(
+        "Client.mod",
+        "MODULE Client; IMPORT Op1; VAR t: Op1.T; END Client.",
+    );
+    let args = &["-fextended-opaque", "-c", "-o", "client.o"];
+    assert!(!accepts(&dir.path, "iso", args, &["Client.mod"]));
+    dir.write("Op1.mod", "IMPLEMENTATION MODULE Op1; TYPE T = T; END Op1.");
+    assert!(!accepts(&dir.path, "iso", args, &["Client.mod"]));
+    dir.write(
+        "Op1.mod",
+        "IMPLEMENTATION MODULE Op1; TYPE T = CARDINAL; END Op1.",
+    );
+    assert!(accepts(&dir.path, "iso", args, &["Client.mod"]));
+}
+
+#[test]
+fn extended_opaque_follows_aliases_but_keeps_distinct_types_apart() {
+    let dir = TempDir::new("extended-opaque-alias");
+    dir.write("Op1.def", OP1_DEF);
+    dir.write("Op1.mod", OP1_MOD);
+    dir.write("Op2.def", "DEFINITION MODULE Op2; TYPE U; END Op2.");
+    dir.write(
+        "Client.mod",
+        "MODULE Client;
+IMPORT Op1, Op2;
+VAR t: Op1.T; u: Op2.U;
+PROCEDURE Take(x: Op1.T); BEGIN END Take;
+BEGIN t := u; Take(u); IF u # t THEN HALT(1) END END Client.",
+    );
+    for (ty, ok) in [("Op1.T", true), ("POINTER TO INTEGER", false)] {
+        dir.write(
+            "Op2.mod",
+            &format!("IMPLEMENTATION MODULE Op2; IMPORT Op1; TYPE U = {ty}; END Op2."),
+        );
+        for d in DIALECTS {
+            assert!(!accepts(&dir.path, d, &["-fsyntax-only"], &["Client.mod"]));
+            assert_eq!(
+                accepts(
+                    &dir.path,
+                    d,
+                    &["-fextended-opaque", "-fsyntax-only"],
+                    &["Client.mod"]
+                ),
+                ok,
+                "{d} {ty}"
             );
         }
     }

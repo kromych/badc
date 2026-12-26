@@ -15,7 +15,7 @@ use crate::zig::types::*;
 
 use super::comptime_val::*;
 use super::eval::{DeferItem, EvalEnv, LocalSlot};
-use super::{CallPos, DeclBinding, EvalSite, Peer, Sema};
+use super::{CallPos, DeclBinding, EvalSite, Peer, ResultLoc, Sema};
 use crate::badc_codegen::bigint::BigInt;
 use crate::badc_codegen::softfloat::F128;
 
@@ -63,10 +63,6 @@ struct SwitchArmOperand<'h> {
 /// The most values one `inline` prong is expanded to.
 const MAX_INLINE_PRONG_VALUES: i128 = 1 << 16;
 
-/// A label's break type, when a `break` to it has a value, and the span of
-/// the `break` that gave it.
-type LabelBreaks = (Option<TypeId>, Option<Span>);
-
 /// What a pass over the `break`s to a label makes of each one's operand,
 /// given the operand, if any, and the `break`'s span.
 type BreakOperandFn<'a, 'f> =
@@ -85,51 +81,11 @@ struct Scope {
     is_loop: bool,
     /// Where the scope's `break` operands go.
     break_rl: ResultLoc,
-    /// The peer type of the `break` operands checked so far.
-    break_ty: Option<TypeId>,
-    /// Where the first `break` operand is.
-    break_at: Option<Span>,
-    /// The `break`s that target this scope.
-    breaks: u32,
+    /// Every operand that breaks to this scope, including implicit voids.
+    /// Resolve them together when all the exits are known.
+    breaks: Vec<Peer>,
     /// The `continue`s that target this scope.
     continues: u32,
-}
-
-/// Where a value goes, as AstGen's `ResultInfo.Loc`: an `if`, `switch`,
-/// `catch` or `orelse` passes its own to its branches, and a labeled block
-/// or loop to its `break` operands and `else`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum ResultLoc {
-    /// No result type: the value keeps its type, branches their peer type.
-    None,
-    /// The value coerces to the type.
-    Ty(TypeId),
-    /// `_ =`: the value is discarded, and branches have no peer type.
-    Discard,
-    /// `&`: the value is taken by reference, with the address's result type.
-    Ref(Option<TypeId>),
-    /// A destructuring, with the element result types.
-    Destructure(Vec<Option<TypeId>>),
-}
-
-impl ResultLoc {
-    fn of(t: Option<TypeId>) -> Self {
-        t.map_or(Self::None, Self::Ty)
-    }
-
-    /// The result type the value is analyzed and merged with.
-    fn ty(&self) -> Option<TypeId> {
-        match self {
-            Self::Ty(t) => Some(*t),
-            Self::Ref(t) => *t,
-            _ => None,
-        }
-    }
-
-    /// Whether branch values join element by element.
-    fn elems(&self) -> bool {
-        matches!(self, Self::Destructure(_))
-    }
 }
 
 /// The operand of a `try`, or of a `catch` or `orelse` with its capture
@@ -148,9 +104,7 @@ impl Scope {
             switch_operand: None,
             is_loop: false,
             break_rl: ResultLoc::None,
-            break_ty: None,
-            break_at: None,
-            breaks: 0,
+            breaks: Vec::new(),
             continues: 0,
         }
     }
@@ -1111,6 +1065,7 @@ impl<'a> FnAnalyzer<'a> {
                 op: op @ (BinaryOp::And | BinaryOp::Or),
                 lhs,
                 rhs,
+                ..
             } => {
                 let decides = *op == BinaryOp::Or;
                 let (l, r) = (*lhs, *rhs);
@@ -1459,6 +1414,18 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
+    /// A result type fixes the merge at runtime. Otherwise a later peer
+    /// can change how earlier values join, so keep all their original types.
+    fn merge_peers(&mut self, rl: &ResultLoc, at: Span, mut peers: Vec<Peer>) -> Option<TypeId> {
+        if let Some(t) = rl.ty() {
+            if !self.sema.comptime_only(t) {
+                return Some(t);
+            }
+            peers.insert(0, (t, None));
+        }
+        (!peers.is_empty()).then(|| self.sema.peer_types_in(self.file, at, &peers, rl.elems()))
+    }
+
     /// The peer type of `a` and `b`, reported as incompatible at `at`.
     fn peer(&mut self, at: Span, a: Peer, b: Peer) -> TypeId {
         self.sema.peer_type_at(self.file, at, a, b)
@@ -1583,12 +1550,12 @@ impl<'a> FnAnalyzer<'a> {
     }
 
     fn check_expr_kind(&mut self, expr_id: ExprId, rl: &ResultLoc) -> HirExpr {
-        let target_ty = rl.ty();
         let expr = self.sema.files[self.file.0 as usize]
             .ast
             .expr(expr_id)
             .clone();
-        let span = expr.span;
+        let target_ty = rl.operand_ty(&expr.kind);
+        let span = expr.diagnostic_span();
         // A load through a pointer into a `comptime var` is at comptime.
         if self.through_comptime_var_ptr(expr_id)
             && let Some(cv) = self.eval_comptime_live(expr_id, target_ty)
@@ -1745,7 +1712,7 @@ impl<'a> FnAnalyzer<'a> {
             }
             ExprKind::Suspend(_) => self.void_expr(span),
             ExprKind::Unary { op, operand } => self.check_unary(op, operand, target_ty, span),
-            ExprKind::Binary { op, lhs, rhs } => self.check_binary(op, lhs, rhs, rl, span),
+            ExprKind::Binary { op, lhs, rhs, .. } => self.check_binary(op, lhs, rhs, rl, span),
             ExprKind::Try(inner) => self.check_try(inner, target_ty, span),
             ExprKind::Catch { lhs, capture, rhs } => self.check_catch(
                 lhs,
@@ -1892,7 +1859,17 @@ impl<'a> FnAnalyzer<'a> {
                     return self.void_expr(span);
                 }
                 let idx_raw = self.check_expr(index, Some(TypeId::USIZE));
+                let known = self
+                    .constant_operand(&idx_raw)
+                    .and_then(|v| usize::try_from(v.val.as_int()?).ok());
                 let mut idx = self.coerce_value(index, idx_raw, TypeId::USIZE);
+                if let Some(i) = known
+                    && !self
+                        .sema
+                        .check_array_index(self.file, self.expr_span(index), b.ty, i)
+                {
+                    return self.void_expr(span);
+                }
                 // A comptime-known lane index is the constant that addresses
                 // the lane as a place.
                 if matches!(self.sema.types.get(b.ty), TypeKind::Vector(_))
@@ -2179,6 +2156,9 @@ impl<'a> FnAnalyzer<'a> {
         }
         // The operand has no result type, as AstGen evaluates it.
         let inner = self.check_expr(operand, None);
+        if op == UnaryOp::Neg && !self.sema.check_negation(self.file, span, inner.ty) {
+            return self.void_expr(span);
+        }
         let hop = match op {
             UnaryOp::Not => HirUnaryOp::Not,
             UnaryOp::Neg => HirUnaryOp::Neg,
@@ -2347,7 +2327,7 @@ impl<'a> FnAnalyzer<'a> {
         let mut sc = Scope::new();
         if let (Some(name), Some(id)) = (label, lid) {
             sc.label = Some((String::from(name), id));
-            (sc.break_rl, sc.break_ty) = (rl.clone(), rl.ty());
+            sc.break_rl = rl.clone();
         }
         self.scopes.push(sc);
         let mut hir_stmts = Vec::new();
@@ -2359,7 +2339,6 @@ impl<'a> FnAnalyzer<'a> {
         // A labeled block whose end is reachable leaves it as `break :l {}`.
         if let Some(id) = lid.filter(|_| !diverged) {
             let value = self.void_break(scope_idx, span);
-            self.scopes[scope_idx].breaks += 1;
             hir_stmts.push(HirStmt::Expr(HirExpr {
                 kind: HirExprKind::Break { label: id, value },
                 ty: TypeId::NORETURN,
@@ -2381,27 +2360,25 @@ impl<'a> FnAnalyzer<'a> {
         mut hir_stmts: Vec<HirStmt>,
         span: Span,
     ) -> HirExpr {
-        if let Some(id) = lid.filter(|_| popped.breaks == 1) {
+        let breaks = popped.breaks.len();
+        if let Some(id) = lid.filter(|_| breaks == 1) {
             self.sole_break_labels.insert(id);
         }
-        // A `break` with no operand leaves the block with `{}`.
-        let bty = if lid.is_some() {
-            popped
-                .break_ty
-                .unwrap_or(if diverged && popped.breaks == 0 {
-                    TypeId::NORETURN
-                } else {
-                    TypeId::VOID
-                })
-        } else if diverged {
+        let fallback = if diverged && breaks == 0 {
             TypeId::NORETURN
         } else {
             TypeId::VOID
         };
+        let bty = if lid.is_some() {
+            self.merge_peers(&popped.break_rl, span, popped.breaks)
+                .unwrap_or(fallback)
+        } else {
+            fallback
+        };
         // Zig takes the operand of a sole trailing `break` as the block's
         // value; merged `break`s of a comptime-only type are an error.
         let comptime_ty = matches!(bty, TypeId::COMPTIME_INT | TypeId::COMPTIME_FLOAT);
-        if let Some(id) = lid.filter(|_| popped.breaks == 1) {
+        if let Some(id) = lid.filter(|_| breaks == 1) {
             if comptime_ty && let Some(v) = sole_trailing_break(&mut hir_stmts, id) {
                 let block = HirBlock {
                     label: None,
@@ -2421,7 +2398,7 @@ impl<'a> FnAnalyzer<'a> {
                 return followed_by(labeled_void(hir_stmts, id, span), v, span);
             }
         }
-        if popped.breaks > 1 && self.sema.comptime_only(bty) {
+        if breaks > 1 && self.sema.comptime_only(bty) {
             self.err_runtime_merge(bty, span, None);
         }
         if let Some(id) = lid

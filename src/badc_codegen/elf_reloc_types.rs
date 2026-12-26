@@ -930,6 +930,7 @@ mod tests {
     /// numbering, two consumers: a value that disagrees would make a
     /// program badc compiles read its own relocations under the wrong
     /// name.
+    #[cfg(feature = "headers")]
     #[test]
     fn bundled_elf_header_agrees_with_the_abi_tables() {
         use alloc::string::ToString;

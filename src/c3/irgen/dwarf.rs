@@ -15,18 +15,63 @@ use crate::badc_codegen::types::Ty;
 use crate::badc_codegen::types::{EnumDef, StructDef, StructField};
 use crate::badc_codegen::types::{UNSIGNED_BIT, enum_ty, struct_ty_for};
 
-use crate::c3::hir::TypedFn;
+use crate::c3::hir::{TypedFn, TypedProgram};
 use crate::c3::types::{TypeId, TypeKind, TypeTable};
+
+use super::dce::ReachableSet;
 
 /// Registry translating C3 `TypeTable` entries into `c5` DWARF type/variable tables.
 pub(crate) struct DwarfBuilder {
     pub(crate) structs: Vec<StructDef>,
     pub(crate) enums: Vec<EnumDef>,
     pub(crate) typedefs: Vec<TypedefLayout>,
+    type_ids: Vec<TypeId>,
     type_to_struct_id: BTreeMap<TypeId, usize>,
     type_to_enum_id: BTreeMap<TypeId, usize>,
     /// The symbol of the typedef naming each type that is spelled by one.
     typedef_syms: BTreeMap<TypeId, u32>,
+}
+
+/// Follow the types of emitted declarations so another input's imports
+/// cannot contribute unrelated structures or typedefs to this object's DWARF.
+fn object_types(typed: &TypedProgram, live: &ReachableSet) -> Vec<TypeId> {
+    let mut pending = Vec::new();
+    for f in &typed.fns {
+        if live.fns.contains(&f.id) {
+            pending.push(f.ret);
+            pending.extend(f.locals.iter().map(|l| l.ty));
+        }
+    }
+    for g in &typed.globals {
+        if live.globals.contains(&g.id) && !g.is_extern && !live.external_globals.contains(&g.id) {
+            pending.push(g.ty);
+        }
+    }
+    let mut seen = alloc::vec![false; typed.types.len()];
+    while let Some(ty) = pending.pop() {
+        if core::mem::replace(&mut seen[ty.0 as usize], true) {
+            continue;
+        }
+        match &typed.types.get(ty).kind {
+            TypeKind::Ptr(t)
+            | TypeKind::Slice(t)
+            | TypeKind::Optional(t)
+            | TypeKind::Array { elem: t, .. }
+            | TypeKind::Vector { elem: t, .. }
+            | TypeKind::Distinct { inner: t, .. } => pending.push(*t),
+            TypeKind::Struct(s) => pending.extend(s.fields.iter().map(|f| f.ty)),
+            TypeKind::Bitstruct(b) => pending.extend(b.fields.iter().map(|f| f.1)),
+            TypeKind::FnPtr { ret, params, .. } => {
+                pending.push(*ret);
+                pending.extend_from_slice(params);
+            }
+            _ => {}
+        }
+    }
+    seen.into_iter()
+        .enumerate()
+        .filter_map(|(i, used)| used.then_some(TypeId(i as u32)))
+        .collect()
 }
 
 /// Where a local's scope starts and ends, as source lines.
@@ -36,18 +81,22 @@ pub(crate) struct LocalLines {
 }
 
 impl DwarfBuilder {
-    pub(crate) fn from_types(types: &TypeTable) -> Self {
+    pub(crate) fn from_types(typed: &TypedProgram, live: Option<&ReachableSet>) -> Self {
+        let types = &typed.types;
         let mut me = Self {
             structs: Vec::new(),
             enums: Vec::new(),
             typedefs: Vec::new(),
+            type_ids: match live {
+                Some(live) => object_types(typed, live),
+                None => (0..types.len()).map(|i| TypeId(i as u32)).collect(),
+            },
             type_to_struct_id: BTreeMap::new(),
             type_to_enum_id: BTreeMap::new(),
             typedef_syms: BTreeMap::new(),
         };
         // Pass 1: reserve struct ids for all aggregate types and emit enums.
-        for idx in 0..types.len() {
-            let tid = TypeId(idx as u32);
+        for &tid in &me.type_ids {
             let size = types.size_of(tid) as usize;
             let align = types.align_of(tid).clamp(1, 8) as usize;
             // (name, size, is a union, declared by name, spelled by structure)
@@ -113,8 +162,7 @@ impl DwarfBuilder {
         }
 
         // Pass 3: populate distinct typedefs.
-        for idx in 0..types.len() {
-            let tid = TypeId(idx as u32);
+        for &tid in &me.type_ids {
             if let TypeKind::Distinct { name, inner, .. } = &types.get(tid).kind {
                 let base = types.unwrap_distinct(*inner);
                 let signed = types.int_info(base).map(|(_, s)| s);
@@ -137,8 +185,7 @@ impl DwarfBuilder {
         types: &TypeTable,
     ) -> Vec<(TypeId, String, ObjectType)> {
         let mut out = Vec::new();
-        for idx in 0..types.len() {
-            let tid = TypeId(idx as u32);
+        for &tid in &self.type_ids {
             let name = match &types.get(tid).kind {
                 TypeKind::Distinct { name, .. } => name.clone(),
                 TypeKind::Bool | TypeKind::Fault | TypeKind::Typeid => types.type_name(tid),

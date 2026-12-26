@@ -13,6 +13,31 @@ use super::{
 };
 
 impl Analyzer {
+    /// A snippet has its own offsets. Report failures at the source
+    /// argument, where the caller can find the expansion.
+    pub(crate) fn parse_expansion<T>(
+        &mut self,
+        arg: &Expr,
+        parse: fn(&str) -> Result<T, Vec<crate::c3::C3Error>>,
+    ) -> Option<T> {
+        if self.macro_depth >= 32 {
+            self.err(arg.span, "$expand recursion depth limit exceeded");
+            return None;
+        }
+        let Some(src) = self.eval_const_string(arg) else {
+            self.err(arg.span, "Expected a constant string for $expand.");
+            return None;
+        };
+        match parse(&src) {
+            Ok(parsed) => Some(parsed),
+            Err(errs) => {
+                let reason = errs.first().map_or("invalid syntax", |e| &e.message);
+                self.err(arg.span, format!("Invalid $expand source: {reason}"));
+                None
+            }
+        }
+    }
+
     /// The default value of parameter `key.2` of function `key.1` in module
     /// `key.0`, checked where a call omits it. A default value whose check
     /// reaches the same default again has none.
@@ -66,12 +91,16 @@ impl Analyzer {
         }
 
         // `Type::is_generic(Template)` compile-time predicate in runtime/contract expressions.
-        if args.len() == 1
-            && let ExprKind::TypeProp { ty, prop } = &callee.kind
+        if let ExprKind::TypeProp { ty, prop } = &callee.kind
             && prop == "is_generic"
         {
             let tid = self.resolve_type(ty);
-            let val = self.validate_and_eval_is_generic(tid, &args[0].value);
+            let val = if let [arg] = args {
+                self.validate_and_eval_is_generic(tid, &arg.value)
+            } else {
+                self.err(span, "'is_generic' requires an argument.");
+                false
+            };
             return TypedExpr {
                 kind: TypedExprKind::Const(ConstVal::Bool(val)),
                 ty: TypeId::BOOL,
@@ -281,11 +310,8 @@ impl Analyzer {
                 };
             }
             if s == "$expand" && args.len() == 1 {
-                if self.macro_depth >= 32 {
-                    self.err(span, "$expand recursion depth limit exceeded");
-                } else if let Some(ConstVal::String(bytes)) = self.eval_const_expr(&args[0].value)
-                    && let Ok(src) = core::str::from_utf8(&bytes)
-                    && let Ok(parsed) = crate::c3::parser::parse_expr_snippet(src)
+                if let Some(parsed) =
+                    self.parse_expansion(&args[0].value, crate::c3::parser::parse_expr_snippet)
                 {
                     self.macro_depth += 1;
                     let res = self.check_expr(&parsed, expected);
@@ -460,6 +486,7 @@ impl Analyzer {
 
         // Indirect function-pointer call (including distinct & optional `FnPtr?` call lifting)
         let callee_name = Self::expr_display_name(callee);
+        let before_callee = self.errors.len();
         let cexpr = self.check_expr(callee, None);
         if self.types.is_optional(cexpr.ty)
             && matches!(
@@ -485,7 +512,9 @@ impl Analyzer {
             return self.build_indirect_call_named(cexpr, callee_name, args, span);
         }
 
-        self.err(span, "callee is not callable");
+        if self.errors.len() == before_callee {
+            self.err(span, "callee is not callable");
+        }
         TypedExpr {
             kind: TypedExprKind::Const(ConstVal::Int(0)),
             ty: expected.unwrap_or(TypeId::INT),
@@ -966,6 +995,9 @@ impl Analyzer {
         expected: Option<TypeId>,
         span: Span,
     ) -> TypedExpr {
+        if let Some(error) = self.builtin_member_error(base) {
+            return error;
+        }
         let recv = self.check_lvalue_expr(base);
         if self.types.is_optional(recv.ty) {
             return self.lift_one_opt(recv, span, |this, inner| {
@@ -1062,7 +1094,7 @@ impl Analyzer {
         if let Some(dt) = deref_ty {
             push_distinct_chain(dt, &mut candidates);
         }
-        // Append the 64-bit integer aliases (`usz`/`uptr` <-> `ulong`, `isz`/`iptr` <-> `long`)
+        // Append the 64-bit integer aliases (`usz`/`uptr` <-> `ulong`, `sz`/`iptr` <-> `long`)
         // and wildcard vector (`T[<*>]`) / array (`T[*]`) method receiver candidates.
         let base_cands_len = candidates.len();
         for i in 0..base_cands_len {
@@ -1370,8 +1402,8 @@ impl Analyzer {
         self.err(
             span,
             format!(
-                "no method `{method_name}` on `{}`",
-                self.types.type_name(rty)
+                "There is no member or method '{method_name}' on '{}'",
+                super::super::eval::short_type_display(&self.types, rty)
             ),
         );
         TypedExpr {

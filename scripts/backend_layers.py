@@ -35,6 +35,7 @@ def check(out: Path) -> None:
 
     manifest = (REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8")
     args = [*rustc, "--crate-type=lib", "--emit=metadata", "--out-dir", out]
+    args.extend(["--cfg", "badc_aarch64", "--cfg", "badc_x86_64"])
     for feature in feature_lists(manifest):
         args.extend(["--cfg", f'feature="{feature}"'])
     # Public entry points normally used by the frontends have no callers here.

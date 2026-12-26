@@ -30,6 +30,7 @@ use crate::badc_codegen::ir::LoadKind;
 pub(crate) use crate::badc_codegen::layout::round_up;
 use crate::badc_codegen::simd::SveElem;
 use crate::badc_codegen::types;
+use alloc::boxed::Box;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -484,7 +485,7 @@ pub(crate) fn atomic_layout(
     };
     match size {
         1 | 2 | 4 | 8 => inline(size),
-        _ if freestanding || target.is_windows() || target.is_wasm() => {
+        _ if freestanding || !target.has_atomic_libcalls() => {
             let lock = round_up(size, 4);
             let align = align.max(4);
             AtomicLayout {
@@ -845,6 +846,45 @@ impl QualifierTable {
     }
 }
 
+/// Expansion state for a cross-unit type. The last field of a structure
+/// may have a flexible outer bound in another unit. A first pass leaves it
+/// open, a second includes it only where the type supplies all such bounds.
+#[derive(Default)]
+pub(crate) struct TypeClass {
+    open: core::cell::RefCell<alloc::vec::Vec<usize>>,
+    pub include_bounds: bool,
+    pub has_bounds: core::cell::Cell<bool>,
+    pub incomplete: core::cell::Cell<bool>,
+}
+
+impl TypeClass {
+    /// An incomplete outer bound is compatible with any complete one.
+    /// All inner bounds are part of the element type in both passes.
+    fn member_dims(
+        &self,
+        f: &StructField,
+        may_be_incomplete: bool,
+        incomplete: bool,
+    ) -> alloc::string::String {
+        let outer = f.array_dims.first().copied().unwrap_or(f.array_size);
+        if may_be_incomplete {
+            self.has_bounds.set(true);
+            if incomplete {
+                self.incomplete.set(true);
+            }
+        }
+        let mut dims = if may_be_incomplete && !self.include_bounds {
+            alloc::string::String::from("[]")
+        } else {
+            alloc::format!("[{}]", outer.max(0))
+        };
+        for d in f.array_dims.iter().skip(1) {
+            dims.push_str(&alloc::format!("[{d}]"));
+        }
+        dims
+    }
+}
+
 /// What the text of a type states: its C spelling, or its compatibility
 /// class (C17 6.2.7p1, 6.7.6.3p15), which every type compatible with it
 /// shares, declared in the same translation unit or another. A class holds
@@ -854,7 +894,7 @@ pub(crate) enum TypeText<'a> {
     Spelling,
     /// The address type for a C prototype compatibility probe.
     Prototype,
-    Class(&'a core::cell::RefCell<alloc::vec::Vec<usize>>),
+    Class(&'a TypeClass),
 }
 
 impl QualifierTable {
@@ -872,7 +912,7 @@ impl QualifierTable {
     }
 
     /// The class of `ty`: its spelling, but an enumerated type is its integer
-    /// type (6.7.2.2p4), an array has no bound (6.7.6.2p6), and an untagged
+    /// type (6.7.2.2p4), an array may have an open bound (6.7.6.2p6), and an untagged
     /// structure or union, which no tag relates across translation units, is
     /// its members' names, classes and bit-field widths in order, a union's in
     /// any order (6.2.7p1). A tag names a tagged one, whose members may be
@@ -881,7 +921,7 @@ impl QualifierTable {
         &self,
         ty: i64,
         structs: &[StructDef],
-        open: &core::cell::RefCell<alloc::vec::Vec<usize>>,
+        context: &TypeClass,
     ) -> alloc::string::String {
         let ty = without_enum(ty);
         let bare = strip_unsigned(ty);
@@ -894,37 +934,57 @@ impl QualifierTable {
         let (id, depth) = (struct_id_of(bare), struct_ptr_depth(bare) as usize);
         if s.is_array {
             let f = &s.fields[0];
-            let elem = self.type_class(f.ty, structs, open);
-            let dims = "[]".repeat(f.array_dims.len().max(1));
+            let elem = self.type_class(f.ty, structs, context);
+            // The pointee of an array pointer member can be incomplete
+            // at any position in the record. Zero is a GNU bound here,
+            // distinct from the negative unspecified-bound sentinel.
+            let dims = if context.open.borrow().is_empty() {
+                "[]".repeat(f.array_dims.len().max(1))
+            } else {
+                context.member_dims(f, true, f.array_size < 0)
+            };
             return alloc::format!("{elem} ({}){dims}", self.ptr_suffix(ty, depth));
         }
         if !(s.is_anonymous || s.name.is_empty()) || s.is_enum || s.is_vector {
             return self.format_type(ty, structs);
         }
-        let cycle = open.borrow().iter().position(|&o| o == id);
+        let cycle = context.open.borrow().iter().position(|&o| o == id);
         let body = if let Some(k) = cycle {
             alloc::format!("^{k}")
         } else {
-            open.borrow_mut().push(id);
+            context.open.borrow_mut().push(id);
             let mut members: alloc::vec::Vec<alloc::string::String> = s
                 .fields
                 .iter()
-                .map(|f| {
+                .enumerate()
+                .map(|(i, f)| {
                     let ty = match f.fn_ptr_indirection {
-                        0 => self.type_class(f.ty, structs, open),
+                        0 => self.type_class(f.ty, structs, context),
                         d => self.fn_type_text_as(
                             f.ty,
                             &f.fn_type,
                             d,
                             structs,
-                            TypeText::Class(open),
+                            TypeText::Class(context),
                         ),
                     };
-                    let dims = match f.array_dims.len() {
-                        0 | 1 => usize::from(f.array_size != 0),
-                        n => n,
-                    };
-                    alloc::format!("{}:{ty}{}:{}", f.name, "[]".repeat(dims), f.bit_width)
+                    let mut member = alloc::format!("{}:{ty}", f.name);
+                    if f.array_size != 0 {
+                        // Only a trailing array with a named predecessor
+                        // can be flexible (C17 6.7.2.1p18).
+                        let flexible = !s.is_union && i > 0 && i + 1 == s.fields.len();
+                        let outer = f.array_dims.first().copied().unwrap_or(f.array_size);
+                        member.push_str(&context.member_dims(
+                            f,
+                            flexible,
+                            outer <= 0 && !f.zero_len,
+                        ));
+                    }
+                    member.push_str(&alloc::format!(":{}", f.bit_width));
+                    if f.alignas != 0 {
+                        member.push_str(&alloc::format!(":alignas({})", f.alignas));
+                    }
+                    member
                 })
                 .chain(
                     s.anon_bitfields
@@ -932,7 +992,8 @@ impl QualifierTable {
                         .map(|b| alloc::format!("@{}:{}", b.before, b.width)),
                 )
                 .collect();
-            open.borrow_mut().pop();
+            s.promoted_alignment_classes(structs, &mut members);
+            context.open.borrow_mut().pop();
             if s.is_union {
                 members.sort();
             }
@@ -967,6 +1028,14 @@ impl QualifierTable {
             );
         }
         if let Some(id) = enum_id_of(ty) {
+            if structs.get(id).is_some_and(|s| s.name.is_empty())
+                && let Some(alias) = self.tag_typedefs.get(&id)
+            {
+                return format!(
+                    "{base_const}{alias}{}",
+                    self.ptr_suffix(ty, ptr_depth_of(ty) as usize)
+                );
+            }
             let name = structs
                 .get(id)
                 .map(|s| s.name.as_str())
@@ -1008,6 +1077,18 @@ impl QualifierTable {
                     s.size,
                     self.ptr_suffix(ty, depth)
                 );
+            }
+            if let Some(s) = structs.get(id).filter(|s| s.is_anonymous) {
+                if let Some(alias) = self.tag_typedefs.get(&id) {
+                    return format!("{base_const}{alias}{}", self.ptr_suffix(ty, depth));
+                }
+                if let Some(site) = self.tag_sites.get(&id) {
+                    return format!(
+                        "{base_const}{} (unnamed at {site}){}",
+                        s.keyword(),
+                        self.ptr_suffix(ty, depth)
+                    );
+                }
             }
             let name = structs
                 .get(id)
@@ -1912,6 +1993,25 @@ pub struct StructDef {
     /// A tagged union: field 0 is the tag, an enumeration whose constant
     /// named like a later field is the tag value that selects it.
     pub tagged: bool,
+    /// The ordinal corresponding to bit zero, the domain size, and the
+    /// spelling of a packed set's members. Only set types need these.
+    pub debug_set: Option<Box<SetInfo>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SetInfo {
+    pub low: i128,
+    pub count: usize,
+    pub element: SetElement,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum SetElement {
+    Integer,
+    Boolean,
+    Char,
+    /// Index of the base enumeration's tag in the unit's struct table.
+    Enum(usize),
 }
 
 /// An ACLE SVE type: a scalable vector, or the predicate `svbool_t`.
@@ -1968,6 +2068,25 @@ impl SveType {
 }
 
 impl StructDef {
+    /// The class lists promoted fields by name, but an `_Alignas` on
+    /// their declaration belongs to the group. Identify that group by
+    /// its names so reordering union members keeps the same class.
+    fn promoted_alignment_classes(&self, structs: &[StructDef], members: &mut Vec<String>) {
+        for group in &self.anon_members {
+            let inner = &structs[group.inner];
+            if group.alignas != 0 {
+                let mut names: Vec<_> = inner.fields.iter().map(|f| f.name.as_str()).collect();
+                names.sort_unstable();
+                members.push(alloc::format!(
+                    "@alignas({}):{}",
+                    group.alignas,
+                    names.join(",")
+                ));
+            }
+            inner.promoted_alignment_classes(structs, members);
+        }
+    }
+
     /// A tag declared without its body: an incomplete type (C99 6.7.2.3).
     pub(crate) fn incomplete_tag(name: &str, is_union: bool, is_enum: bool) -> Self {
         StructDef {
@@ -1995,6 +2114,7 @@ impl StructDef {
             string_view: false,
             spelled_name: false,
             tagged: false,
+            debug_set: None,
         }
     }
 
@@ -2084,6 +2204,12 @@ pub struct AnonMember {
     pub offset: usize,
     pub size: usize,
     pub inner: usize,
+    /// The declaration's C alignment specifier, independent of packing.
+    pub alignas: u32,
+    /// The alignment which survives an aggregate `packed` attribute.
+    pub explicit_align: u32,
+    /// The group's placement alignment, including any pack pragma.
+    pub align: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -2175,6 +2301,10 @@ pub struct StructField {
     /// { { 1, 2 } }`). Zero for a regular field and for anonymous-union
     /// members, which the `anon_union_group` path handles.
     pub anon_struct_group: u32,
+    /// Strictest C alignment specifier on the member, or zero. Separate
+    /// from the requirements of the layout and GNU alignment attributes
+    /// for cross-unit type compatibility (C17 6.2.7p1).
+    pub alignas: u32,
     /// Alignment requested for this field by an explicit
     /// `__attribute__((aligned(N)))` / `_Alignas(N)`, or 0 when the
     /// field sits at its type's natural alignment. `packed` drops a
@@ -2192,7 +2322,7 @@ pub struct StructField {
     /// the alignment of its storage unit in the MS layout.
     pub align: u32,
     /// How the member declaration spelled the type; see
-    /// [`crate::badc_codegen::symbol::DeclSpelling`]. Debug info only.
+    /// `crate::badc_codegen::symbol::DeclSpelling`. Debug info only.
     /// `packed` on the aggregate, the member's declaration or the member
     /// (gcc's `DECL_PACKED`): a packed bit-field wider than a byte is laid
     /// out as a bit-field wherever it starts.
@@ -2228,6 +2358,7 @@ impl StructField {
             fn_type: crate::badc_codegen::symbol::FnType::default(),
             anon_union_group: 0,
             anon_struct_group: 0,
+            alignas: 0,
             explicit_align: 0,
             type_align: 0,
             align: 8,
@@ -2588,7 +2719,7 @@ mod ty_tag {
             untagged(2, "b", int),
             untagged(3, "next", next),
         ];
-        let open = core::cell::RefCell::new(alloc::vec::Vec::new());
+        let open = TypeClass::default();
         let class = |id| {
             quals.type_text(
                 add_ptr_level(struct_ty_for(id)),

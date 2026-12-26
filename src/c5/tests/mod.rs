@@ -18,6 +18,8 @@ use super::lexer::{self as lex_helpers, Lexer};
 use super::token::{Tok, Token};
 use super::{C5Error, Compiler, Program, Vm};
 use crate::badc_codegen::symbol::Symbol;
+#[cfg(feature = "native-emit")]
+use crate::badc_codegen::test_targets::*;
 
 mod aarch64_simd;
 // These modules emit / link native images (via `emit_native*` and the
@@ -25,21 +27,22 @@ mod aarch64_simd;
 // `full`. The host-only `--features std` build gates them out.
 #[cfg(feature = "linker")]
 mod atomics;
+mod attributes;
 mod auto_var_init;
 #[cfg(feature = "linker")]
 mod block_plan;
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", badc_aarch64))]
 mod branch_reach;
 #[cfg(feature = "linker")]
 mod codegen;
 mod compound_assign;
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "optimizer"))]
 mod computed_goto;
 mod constexpr_ctfe;
 mod deferred;
 mod diag_cases;
 mod divmod;
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "debuginfo"))]
 mod dwarf;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod fault_delivery;
@@ -47,6 +50,7 @@ mod fault_delivery;
 mod fixed_regs;
 mod fixture_tables;
 mod frame_slot_fuzz;
+#[cfg(feature = "headers")]
 mod header_constants;
 mod inline_asm;
 #[cfg(feature = "linker")]
@@ -54,6 +58,7 @@ mod inline_linkage;
 mod intrinsics;
 mod jit;
 mod lexer;
+#[cfg(feature = "headers")]
 mod libc_layout;
 #[cfg(feature = "linker")]
 mod linker;
@@ -65,9 +70,9 @@ mod native;
 mod native_elf;
 #[cfg(feature = "linker")]
 mod native_elf_x64;
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", badc_aarch64))]
 mod native_pe_arm64;
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", badc_x86_64))]
 mod native_pe_x64;
 #[cfg(all(feature = "native-emit", feature = "target-wasm"))]
 mod node;
@@ -89,10 +94,10 @@ mod redeclaration;
 mod reloc_golden;
 #[cfg(feature = "linker")]
 mod relocatable;
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "debuginfo", feature = "inline-asm"))]
 mod runtime_set;
 mod seh;
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "optimizer"))]
 mod stack_guard;
 #[cfg(feature = "linker")]
 mod static_init;
@@ -109,7 +114,7 @@ mod wasm;
 mod wasm32;
 #[cfg(all(feature = "linker", feature = "target-wasm"))]
 mod wasm_ext;
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", badc_x86_64))]
 mod x64_frame;
 mod x86_simd;
 
@@ -892,13 +897,15 @@ fn parity_failures_hold_the_concurrency_bound() {
     assert!((1..=3).contains(&peak), "peak {peak} outside 1..=3");
 }
 
-/// Standard-library prelude prepended to every inline-source test.
+/// Standard-library prelude prepended to inline-source tests when the
+/// bundled headers are available.
 /// Replaces the auto-prepend the compiler used to do via the
 /// per-target umbrella header. Keeping it in the test helper means
 /// each test body stays focused on the behavior under test instead
 /// of repeating five `#include` lines per snippet. Idempotent:
 /// fixtures that already pull headers in via their own
 /// `#include` lines just re-enter `#pragma once` and emit nothing.
+#[cfg(feature = "headers")]
 pub const TEST_PRELUDE: &str = "\
 #include <stdio.h>
 #include <stdlib.h>
@@ -910,6 +917,9 @@ pub const TEST_PRELUDE: &str = "\
 #endif
 #include <dlfcn.h>
 ";
+
+#[cfg(not(feature = "headers"))]
+pub const TEST_PRELUDE: &str = "";
 
 /// Concatenate [`TEST_PRELUDE`] with `src` so inline test snippets
 /// don't have to spell every header out themselves.
@@ -2130,11 +2140,9 @@ fn link_sources_compile_once_per_configuration() {
     };
     let compiled = || SOURCES_COMPILED.with(core::cell::Cell::get);
     let before = compiled();
-    let first =
-        compiled_sources(sources, crate::Target::LinuxX64, &defines, &reloc, false).unwrap();
+    let first = compiled_sources(sources, test_elf_target(), &defines, &reloc, false).unwrap();
     let between = compiled();
-    let second =
-        compiled_sources(sources, crate::Target::LinuxX64, &defines, &reloc, false).unwrap();
+    let second = compiled_sources(sources, test_elf_target(), &defines, &reloc, false).unwrap();
     assert_eq!(between - before, sources.len());
     assert_eq!(compiled(), between, "the second link compiled again");
     assert_eq!(format!("{first:?}"), format!("{second:?}"));

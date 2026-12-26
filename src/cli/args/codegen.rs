@@ -19,13 +19,17 @@ impl Parser {
                 self.target_spec = Some(s["--target=".len()..].to_string());
             }
             #[cfg(feature = "modula2")]
-            "--m2-dialect=iso" => self.front.m2_dialect = badc::m2::Dialect::Iso,
+            "--m2-dialect=iso" => self.m2_dialect = Some(badc::m2::Dialect::Iso),
             #[cfg(feature = "modula2")]
-            "--m2-dialect=pim" => self.front.m2_dialect = badc::m2::Dialect::Pim,
+            "--m2-dialect=pim" => self.m2_dialect = Some(badc::m2::Dialect::Pim),
             #[cfg(feature = "modula2")]
-            "--m2-dialect=gm2-iso" => self.front.m2_dialect = badc::m2::Dialect::Gm2Iso,
+            "--m2-dialect=gm2-iso" => self.m2_dialect = Some(badc::m2::Dialect::Gm2Iso),
             #[cfg(feature = "modula2")]
-            "--m2-dialect=gm2-pim" => self.front.m2_dialect = badc::m2::Dialect::Gm2Pim,
+            "--m2-dialect=gm2-pim" => self.m2_dialect = Some(badc::m2::Dialect::Gm2Pim),
+            #[cfg(feature = "modula2")]
+            "-fextended-opaque" | "-fno-extended-opaque" => {
+                self.front.m2_extended_opaque = arg == "-fextended-opaque";
+            }
             #[cfg(feature = "modula2")]
             s if s.starts_with("--m2-dialect=") => {
                 return Err(ParseError::diag(format!(

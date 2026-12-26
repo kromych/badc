@@ -2,8 +2,8 @@
 
 use super::super::comptime_val::*;
 use super::{
-    BreakOperandFn, FnAnalyzer, LabelBreaks, LocalEntry, ResultLoc, Scope, after_effects,
-    comptime_number, known_bool, leaves_inline_iteration, literal_val, take_constant,
+    BreakOperandFn, FnAnalyzer, LocalEntry, ResultLoc, Scope, after_effects, comptime_number,
+    known_bool, leaves_inline_iteration, literal_val, take_constant,
 };
 use crate::zig::ast::*;
 use crate::zig::hir::*;
@@ -19,30 +19,29 @@ impl<'a> FnAnalyzer<'a> {
     /// The `else` branch `e` of a loop labeled `label`. A `break :label`
     /// there leaves the loop and an unlabeled `break` an enclosing loop, so
     /// the branch is checked in a labeled scope that is not a loop scope.
-    /// Returns the branch and, when it breaks to the label, the label's id
-    /// and break type, for `labeled_value` around the loop.
+    /// Keep its jumps under a separate label, but include the operands in
+    /// the same peer set as the breaks in the loop body.
     pub(super) fn check_loop_else(
         &mut self,
         label: Option<&str>,
         e: ExprId,
-        rl: &ResultLoc,
         is_statement: bool,
-        break_ty: Option<TypeId>,
-    ) -> (HirExpr, Option<(u32, LabelBreaks)>) {
+        scope: &mut Scope,
+    ) -> (HirExpr, Option<u32>) {
+        let rl = &scope.break_rl;
         let Some(name) = label else {
             return (self.check_loop_else_value(e, rl, is_statement), None);
         };
         let id = self.sema.fresh_label();
         let mut sc = Scope::new();
         sc.label = Some((String::from(name), id));
-        (sc.break_rl, sc.break_ty) = (rl.clone(), break_ty);
+        sc.break_rl = rl.clone();
         self.scopes.push(sc);
         let h = self.check_loop_else_value(e, rl, is_statement);
         let sc = self.scopes.pop().unwrap();
-        (
-            h,
-            (sc.breaks > 0).then_some((id, (sc.break_ty, sc.break_at))),
-        )
+        let label = (!sc.breaks.is_empty()).then_some(id);
+        scope.breaks.extend(sc.breaks);
+        (h, label)
     }
 
     /// The value of a loop's `else` branch `e`, which a loop statement does
@@ -56,41 +55,29 @@ impl<'a> FnAnalyzer<'a> {
         self.check_branch(e, h, rl.ty())
     }
 
-    /// `res`, the loop the `else` branch of which breaks as `brk` says.
+    /// Wrap the loop in the label targeted by breaks in its `else` branch.
     pub(super) fn loop_with_else_breaks(
         &mut self,
         res: HirExpr,
-        brk: Option<(u32, LabelBreaks)>,
-        elems: bool,
+        brk: Option<u32>,
         span: Span,
     ) -> HirExpr {
         match brk {
-            Some((id, ty)) => self.labeled_value(id, ty, res, elems, span),
+            Some(id) => self.labeled_value(id, res.ty, res, span),
             None => res,
         }
     }
 
     /// The block labeled `id` that yields `res` and the values of the breaks
-    /// to it, which have the type `break_ty`, joined element by element when
-    /// `elems`.
+    /// to it, each coerced to the resolved peer type.
     pub(super) fn labeled_value(
         &mut self,
         id: u32,
-        (break_ty, break_at): LabelBreaks,
+        ty: TypeId,
         res: HirExpr,
-        elems: bool,
         span: Span,
     ) -> HirExpr {
         let diverges = res.ty == TypeId::NORETURN;
-        let (file, at) = (self.file, Some(res.span));
-        let ty = match break_ty {
-            Some(b) if !diverges => {
-                (self.sema).peer_type_in(file, span, (b, break_at), (res.ty, at), elems)
-            }
-            Some(b) => b,
-            None if diverges => TypeId::VOID,
-            None => res.ty,
-        };
         let brk = |value| HirExpr {
             kind: HirExprKind::Break { label: id, value },
             ty: TypeId::NORETURN,
@@ -127,30 +114,22 @@ impl<'a> FnAnalyzer<'a> {
     /// `break` to it does not complete.
     pub(super) fn loop_result_type(
         &mut self,
-        sc: &Scope,
+        mut sc: Scope,
         exited: bool,
         else_hir: Option<&HirExpr>,
         span: Span,
     ) -> TypeId {
-        let break_ty = sc.break_ty;
-        if exited && sc.breaks == 0 {
+        if exited && sc.breaks.is_empty() {
             return TypeId::NORETURN;
         }
-        let Some(bt) = break_ty else {
-            return match else_hir {
-                Some(e) if e.ty != TypeId::NORETURN || sc.breaks == 0 => e.ty,
-                _ => TypeId::VOID,
-            };
-        };
-        let value = else_hir.filter(|e| e.ty != TypeId::NORETURN);
-        let (file, at, elems) = (self.file, sc.break_at, sc.break_rl.elems());
-        let ty = match value {
-            Some(e) => {
-                (self.sema).peer_type_in(file, e.span, (bt, at), (e.ty, Some(e.span)), elems)
-            }
-            None => bt,
-        };
-        if sc.breaks + u32::from(value.is_some()) > 1 && self.sema.comptime_only(ty) {
+        if let Some(e) = else_hir.filter(|e| e.ty != TypeId::NORETURN) {
+            sc.breaks.push((e.ty, Some(e.span)));
+        }
+        let count = sc.breaks.len();
+        let ty = self
+            .merge_peers(&sc.break_rl, span, sc.breaks)
+            .unwrap_or_else(|| else_hir.map_or(TypeId::VOID, |e| e.ty));
+        if count > 1 && self.sema.comptime_only(ty) {
             self.err_runtime_merge(ty, span, None);
         }
         ty
@@ -221,7 +200,7 @@ impl<'a> FnAnalyzer<'a> {
         else_breaks: bool,
     ) -> Option<HirExpr> {
         let completes = else_hir.as_ref().is_some_and(|e| e.ty != TypeId::NORETURN);
-        match (sc.breaks, else_hir) {
+        match (sc.breaks.len(), else_hir) {
             _ if else_breaks => None,
             (0, Some(e)) if completes => take_constant(e),
             (1, _) if !completes => self.take_sole_break(stmts, lid),
@@ -244,7 +223,11 @@ impl<'a> FnAnalyzer<'a> {
     /// The `{}` that an `else`-less loop yields when it completes, if its
     /// `break`s or its result type make that a value to merge.
     pub(super) fn loop_completion(&mut self, sc: &Scope, span: Span) -> Option<HirExpr> {
-        sc.break_ty.filter(|&t| t != TypeId::VOID)?;
+        if sc.break_rl.ty().is_none_or(|t| t == TypeId::VOID)
+            && sc.breaks.iter().all(|p| p.0 == TypeId::VOID)
+        {
+            return None;
+        }
         let t = self.result_type(sc.break_rl.ty());
         self.void_under(t, span)
     }
@@ -252,12 +235,12 @@ impl<'a> FnAnalyzer<'a> {
     pub(super) fn loop_peer_type(
         &mut self,
         lid: u32,
-        sc: &Scope,
+        sc: Scope,
         body: &mut HirExpr,
         else_hir: &mut Option<Box<HirExpr>>,
         span: Span,
     ) -> TypeId {
-        let break_ty = sc.break_ty;
+        let has_breaks = !sc.breaks.is_empty();
         let ty = self.loop_result_type(sc, false, else_hir.as_deref(), span);
         if let Some(e) = else_hir.take() {
             let e = match e.ty == ty || e.ty == TypeId::NORETURN {
@@ -266,7 +249,7 @@ impl<'a> FnAnalyzer<'a> {
             };
             *else_hir = Some(Box::new(e));
         }
-        if break_ty.is_some() {
+        if has_breaks {
             self.coerce_breaks_in_expr(body, lid, ty);
         }
         ty
@@ -339,32 +322,6 @@ impl<'a> FnAnalyzer<'a> {
         {
             *value = f(self, value.take().map(|v| *v), span).map(Box::new);
         }
-    }
-
-    /// Reports a payload capture on a condition of type `ty`, which is
-    /// neither an optional nor an error union, and whether there is one.
-    pub(super) fn check_payload_cond(
-        &mut self,
-        ty: TypeId,
-        capture: Option<&Capture>,
-        else_capture: Option<&Capture>,
-        cond_expr: ExprId,
-    ) -> bool {
-        let want = match (capture, else_capture) {
-            (_, Some(_)) => "error union",
-            (Some(_), None) => "optional",
-            (None, None) => return false,
-        };
-        let at = self.sema.files[self.file.0 as usize]
-            .ast
-            .expr(cond_expr)
-            .span;
-        let msg = format!(
-            "expected {want} type, found `{}`",
-            self.sema.types.type_name(ty)
-        );
-        self.sema.err(self.file, at, msg);
-        true
     }
 
     /// Whether the optional, or with `c_ptr` the C pointer, `v` is not null.
@@ -463,6 +420,12 @@ impl<'a> FnAnalyzer<'a> {
     ) -> Option<HirExpr> {
         let cv = (self.try_eval_comptime(cond_expr, None))
             .filter(|v| !self.sema.null_unknown(&v.val))?;
+        if !self
+            .sema
+            .check_condition(self.file, cond_expr, cv.ty, capture, else_capture)
+        {
+            return Some(self.void_expr(span));
+        }
         let cv = self.sema.capture_condition(cv, capture);
         match self.sema.types.get(cv.ty).clone() {
             TypeKind::Bool => {
@@ -559,6 +522,12 @@ impl<'a> FnAnalyzer<'a> {
         let (target_ty, elems) = (rl.ty(), rl.elems());
 
         let cond = self.check_expr(cond_expr, None);
+        if !self
+            .sema
+            .check_condition(self.file, cond_expr, cond.ty, capture, else_capture)
+        {
+            return self.void_expr(span);
+        }
         // A condition analysis folded, such as an `and` its comptime-known
         // left operand decides, selects one branch.
         if let Some(taken) = known_bool(&cond) {
@@ -918,9 +887,6 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
             _ => {
-                if self.check_payload_cond(cond.ty, capture, else_capture, cond_expr) {
-                    return self.void_expr(span);
-                }
                 let then_b = self.check_expr_rl(then_expr, rl);
                 let then_b = self.check_branch(then_expr, then_b, target_ty);
                 let eb = match else_expr {

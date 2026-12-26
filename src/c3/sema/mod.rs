@@ -77,6 +77,7 @@ pub(crate) struct FnSig {
     pub is_exported: bool,
     pub is_external_linkage: bool,
     pub is_nostrip: bool,
+    pub is_weak: bool,
     pub is_stdlib: bool,
     pub is_noreturn: bool,
     pub is_nodiscard: bool,
@@ -104,6 +105,7 @@ pub(crate) struct GlobalInfo {
     pub id: GlobalId,
     pub name: String,
     pub link_name: String,
+    pub section: Option<String>,
     pub ty: TypeId,
     pub is_const: bool,
     pub is_tlocal: bool,
@@ -111,6 +113,7 @@ pub(crate) struct GlobalInfo {
     pub is_exported: bool,
     pub is_external_linkage: bool,
     pub is_nostrip: bool,
+    pub is_weak: bool,
     pub is_stdlib: bool,
     pub qualified_name: String,
     pub source_file: u32,
@@ -302,9 +305,16 @@ pub struct SemaConfig {
     pub embedded_files: BTreeMap<String, Vec<u8>>,
     pub unit_line_maps: Vec<super::span::LineMap>,
     pub unit_sources: Vec<String>,
+    /// Units explicitly supplied for separate object emission.
+    pub object_units: core::ops::Range<usize>,
     /// The levels the `-W` options give the cataloged warnings.
     pub diag: crate::diag::Config,
     pub runtime_checks: bool,
+    /// Select the optimized value of `$$COMPILER_OPT_LEVEL`.
+    pub optimize: bool,
+    /// UTC seconds since the Unix epoch for `$$DATE` and `$$TIME`.
+    /// Absent an override, read the host clock once during analysis.
+    pub translation_time: Option<i64>,
     pub compiler_rt_module: Option<String>,
 }
 
@@ -318,8 +328,11 @@ impl Default for SemaConfig {
             embedded_files: BTreeMap::new(),
             unit_line_maps: Vec::new(),
             unit_sources: Vec::new(),
+            object_units: 0..0,
             diag: crate::diag::Config::default(),
             runtime_checks: true,
+            optimize: false,
+            translation_time: None,
             compiler_rt_module: None,
         }
     }
@@ -349,11 +362,34 @@ pub fn analyze_units_with_warnings(
     Result<TypedProgram, Vec<C3Error>>,
     Vec<crate::diag::Diagnostic>,
 ) {
+    analyze_for_lowering(units, target, cfg, &mut LoweringFacts::default())
+}
+
+/// Information needed by SSA lowering beyond the public single-program
+/// HIR. Volatile operations have become ordinary dereferences, and separate
+/// objects can each have their own main function.
+#[derive(Default)]
+pub(super) struct LoweringFacts {
+    pub fixed_fns: BTreeSet<FnId>,
+    pub fixed_initializer: bool,
+    pub object_entries: BTreeMap<usize, (FnId, EntryKind)>,
+}
+
+pub(super) fn analyze_for_lowering(
+    units: &[SourceUnit],
+    target: Target,
+    cfg: &SemaConfig,
+    facts: &mut LoweringFacts,
+) -> (
+    Result<TypedProgram, Vec<C3Error>>,
+    Vec<crate::diag::Diagnostic>,
+) {
     let mut a = Analyzer::new(target, cfg);
     a.run(units);
     a.restore_const_check_errors();
     let warnings = a.diag.take();
     if a.errors.is_empty() {
+        *facts = core::mem::take(&mut a.facts);
         (Ok(a.finish()), warnings)
     } else {
         (Err(a.errors), warnings)
@@ -376,6 +412,7 @@ pub(crate) type PendingCtExpand = (
 pub(crate) type FnCallMeta = (String, Vec<Option<String>>, Vec<Option<super::ast::Expr>>);
 
 pub(crate) struct Analyzer {
+    facts: LoweringFacts,
     pub(crate) target: Target,
     pub(crate) types: TypeTable,
     pub(crate) modules: CowBox<BTreeMap<String, ModuleScope>>,
@@ -441,7 +478,7 @@ pub(crate) struct Analyzer {
     pub(crate) const_aggregates_open: bool,
     pub(crate) pending_interfaces: Vec<(String, usize, TypeId, InterfaceDecl)>,
     pub(crate) pending_ct_asserts: Vec<PendingCtAssert>,
-    pub(crate) struct_interfaces: Vec<(String, TypeId, Vec<TypeExpr>, Span)>,
+    pub(crate) struct_interfaces: Vec<(String, usize, TypeId, Vec<TypeExpr>, Span)>,
     pub(crate) used_iface_impls: BTreeSet<(TypeId, TypeId)>,
     pub(crate) pending_ct_echos: Vec<(String, usize, super::ast::Expr, Span)>,
     pub(crate) pending_ct_expands: Vec<PendingCtExpand>,
@@ -472,8 +509,8 @@ pub(crate) struct Analyzer {
     pub(crate) provisional_enums: Vec<ProvisionalEnum>,
     /// The enum laid out with checked values, and its members done.
     pub(crate) enum_layout_progress: Option<(TypeId, usize)>,
-    /// Set when a member of that enum not yet done is read.
-    pub(crate) enum_forward_read: core::cell::Cell<bool>,
+    /// Index of the first member read before its value was available.
+    pub(crate) enum_forward_read: core::cell::Cell<Option<usize>>,
     pub(crate) entry_fn: Option<FnId>,
     pub(crate) entry_kind: EntryKind,
     pub(crate) errors: Vec<C3Error>,
@@ -491,9 +528,12 @@ pub(crate) struct Analyzer {
     pub(crate) unit_sources: Vec<String>,
     pub(crate) diag: crate::diag::Sink,
     pub(crate) unit_external_only: Vec<bool>,
+    pub(crate) object_units: core::ops::Range<usize>,
     pub(crate) stdlib_units: Vec<bool>,
     pub(crate) interface_units: Vec<bool>,
     pub(crate) runtime_checks: bool,
+    optimize: bool,
+    translation_time: i64,
     pub(crate) in_addr_of_deref: bool,
     pub(crate) cur_mod: String,
     pub(crate) cur_unit_idx: usize,
@@ -579,8 +619,8 @@ pub(crate) struct Analyzer {
     pub(crate) mustinit_types: BTreeSet<TypeId>,
     pub(crate) pure_fns: BTreeSet<FnId>,
     pub(crate) cur_fn_is_pure: bool,
-    pub(crate) weak_globals: BTreeMap<(String, String), (TypeId, Span, u32, bool)>,
-    pub(crate) weak_consts: BTreeMap<(String, String), (bool, Span, u32, bool)>,
+    pub(crate) weak_globals: BTreeMap<(String, String), validate::Definition<TypeId>>,
+    pub(crate) weak_consts: BTreeMap<(String, String), validate::Definition<bool>>,
     pub(crate) weak_fns: BTreeMap<(String, String), (FnId, Span, u32, bool)>,
     pub(crate) weak_type_aliases: BTreeMap<(String, String), (String, String)>,
     pub(crate) declared_mod_types: BTreeSet<(String, String)>,
@@ -630,6 +670,9 @@ pub(crate) struct PendingGenericDocContract {
     pub cenv: BTreeMap<String, ConstVal>,
     pub ctenv: BTreeMap<String, TypeId>,
     pub docs: super::ast::DocContractSpec,
+    /// A module contract must fold in its defining file. Item contracts
+    /// can also depend on runtime parameters checked at the call.
+    pub module_unit_idx: Option<usize>,
     pub call_span: Span,
     pub call_unit_idx: usize,
 }
@@ -694,9 +737,22 @@ pub(crate) struct MacroExprBinding {
     pub snapshot: Option<MacroContextSnapshot>,
 }
 
+/// The compile-time bindings saved on entry to a macro. A deferred
+/// variadic argument needs these same bindings while it is checked.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct MacroCtBindings {
+    vars: BTreeMap<String, ConstVal>,
+    var_types: BTreeMap<String, TypeId>,
+    untyped_vars: BTreeSet<String>,
+    types: BTreeMap<String, TypeId>,
+    uninit_vars: BTreeSet<String>,
+    uninit_types: BTreeSet<String>,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct MacroVaFrame {
     pub args: Vec<super::ast::Expr>,
+    pub caller_ct: MacroCtBindings,
     pub caller_scope_depth: usize,
     pub caller_ret_depth: usize,
     pub caller_owner_depth: usize,
@@ -734,6 +790,7 @@ pub(crate) struct LoopTarget {
 impl Analyzer {
     fn new(target: Target, cfg: &SemaConfig) -> Self {
         let mut a = Self {
+            facts: LoweringFacts::default(),
             target,
             types: TypeTable::new(target),
             modules: CowBox::default(),
@@ -806,7 +863,7 @@ impl Analyzer {
             pending_enums: Vec::new(),
             provisional_enums: Vec::new(),
             enum_layout_progress: None,
-            enum_forward_read: core::cell::Cell::new(false),
+            enum_forward_read: core::cell::Cell::new(None),
             entry_fn: None,
             entry_kind: EntryKind::None,
             errors: Vec::new(),
@@ -821,9 +878,14 @@ impl Analyzer {
             unit_sources: cfg.unit_sources.clone(),
             diag: crate::diag::Sink::new(cfg.diag.clone(), Default::default()),
             unit_external_only: Vec::new(),
+            object_units: cfg.object_units.clone(),
             stdlib_units: Vec::new(),
             interface_units: Vec::new(),
             runtime_checks: cfg.runtime_checks,
+            optimize: cfg.optimize,
+            translation_time: cfg
+                .translation_time
+                .unwrap_or_else(crate::translation_time::default_translation_time),
             in_addr_of_deref: false,
             cur_mod: String::new(),
             cur_unit_idx: 0,
@@ -1125,7 +1187,8 @@ impl Analyzer {
     }
 
     fn seed_builtin_aliases(&mut self) {
-        // C3's built-in prelude types: `String = char[]`, `ZString = char*`, `WString = ushort*`.
+        // Fallbacks for builds without a standard library. The core string
+        // module replaces them with its distinct types when loaded.
         let mut prelude = ModuleScope::new();
         prelude.types.insert(String::from("String"), TypeId::STRING);
         prelude
@@ -1139,18 +1202,36 @@ impl Analyzer {
         self.modules.insert(String::from("__prelude__"), prelude);
     }
 
+    /// Macro bodies belong to the defining file. Deferred arguments restore
+    /// the caller's owner stack while their own expressions are checked.
+    fn diagnostic_unit(&self) -> usize {
+        if self.macro_owner_stack.is_empty() {
+            self.cur_unit_idx
+        } else {
+            self.eff_unit_idx()
+        }
+    }
+
     /// `file:line:col` of `span` in the current unit.
     pub(crate) fn source_position(&self, span: Span) -> String {
-        let file = self
-            .unit_files
-            .get(self.cur_unit_idx)
-            .map_or("", String::as_str);
-        match self.unit_line_maps.get(self.cur_unit_idx) {
+        let ui = self.diagnostic_unit();
+        let file = self.unit_files.get(ui).map_or("", String::as_str);
+        match self.unit_line_maps.get(ui) {
             Some(m) => {
                 let lc = m.line_col(span.start);
                 format!("{file}:{}:{}", lc.line, lc.col)
             }
             None => format!("{file}: offset {}", span.start),
+        }
+    }
+
+    fn keep_current_frame(&mut self) {
+        if let Some(id) = self.cur_fn_id {
+            self.facts.fixed_fns.insert(id);
+        }
+        // Static local initializers are emitted by the global constructor.
+        if self.in_global_init || self.cur_fn_id.is_none() {
+            self.facts.fixed_initializer = true;
         }
     }
 
@@ -1160,8 +1241,17 @@ impl Analyzer {
     }
 
     pub(crate) fn err(&mut self, span: Span, msg: impl Into<String>) {
+        self.err_in_unit(self.diagnostic_unit(), span, msg);
+        if !self.macro_owner_stack.is_empty()
+            && let Some((call, _, caller)) = self.macro_call_site
+        {
+            self.note_last(caller, call, "Macro called here.");
+        }
+    }
+
+    fn err_in_unit(&mut self, unit: usize, span: Span, msg: impl Into<String>) {
         let mut e = C3Error::new(Phase::Sema, span, msg);
-        if let Some(fname) = self.unit_files.get(self.cur_unit_idx)
+        if let Some(fname) = self.unit_files.get(unit)
             && !fname.is_empty()
         {
             e = e.with_file(fname.clone());
@@ -1169,10 +1259,24 @@ impl Analyzer {
         self.errors.push(e);
     }
 
+    fn note_last(&mut self, unit: usize, span: Span, message: &str) {
+        let Some(map) = self.unit_line_maps.get(unit) else {
+            return;
+        };
+        let file = self.unit_files.get(unit).map_or("", String::as_str);
+        let src = self.unit_sources.get(unit).map_or("", String::as_str);
+        let (loc, source_line) = super::diag::locate(span, file, src, map);
+        self.errors.last_mut().unwrap().note = Some(Box::new(crate::diag::Note {
+            loc: Some(loc),
+            text: String::from(message),
+            source_line,
+        }));
+    }
+
     /// Reports the cataloged warning `code` at `span` in the current unit, at
     /// the level the `-W` options give it.
     pub(crate) fn warn(&mut self, code: crate::diag::Code, span: Span, msg: impl Into<String>) {
-        let ui = self.cur_unit_idx;
+        let ui = self.diagnostic_unit();
         let file = self.unit_files.get(ui).map_or("", String::as_str);
         let source = self.unit_sources.get(ui).map_or("", String::as_str);
         let Some(map) = self.unit_line_maps.get(ui) else {
@@ -1187,6 +1291,7 @@ impl Analyzer {
         let gid = GlobalId(self.globals.len() as u32);
         let name = format!("__c3_const_tmp_{}", gid.0);
         self.globals.push(GlobalInfo {
+            section: None,
             id: gid,
             name: name.clone(),
             link_name: name,
@@ -1197,6 +1302,7 @@ impl Analyzer {
             is_exported: false,
             is_external_linkage: false,
             is_nostrip: false,
+            is_weak: false,
             is_stdlib: self.unit_is_stdlib(self.cur_unit_idx),
             qualified_name: String::new(),
             source_file: self.cur_unit_idx as u32,
@@ -2302,6 +2408,7 @@ impl Analyzer {
             let mod_clean = self.cur_mod.replace("::", "_");
             let link_name = format!("__c3_{prefix}_{mod_clean}_{}", gid.0);
             self.globals.push(GlobalInfo {
+                section: None,
                 id: gid,
                 name: format!("{prefix}_{}", gid.0),
                 link_name,
@@ -2312,6 +2419,7 @@ impl Analyzer {
                 is_exported: false,
                 is_external_linkage: false,
                 is_nostrip: false,
+                is_weak: false,
                 is_stdlib: self.unit_is_stdlib(self.cur_unit_idx),
                 qualified_name: String::new(),
                 source_file: self.cur_unit_idx as u32,
@@ -2438,6 +2546,7 @@ impl Analyzer {
             .into_iter()
             .zip(self.global_inits)
             .map(|(g, init)| TypedGlobal {
+                section: g.section,
                 id: g.id,
                 name: g.name,
                 link_name: g.link_name,
@@ -2448,6 +2557,7 @@ impl Analyzer {
                 is_exported: g.is_exported,
                 is_external_linkage: g.is_external_linkage,
                 is_nostrip: g.is_nostrip,
+                is_weak: g.is_weak,
                 is_stdlib: g.is_stdlib,
                 qualified_name: g.qualified_name,
                 source_file: g.source_file,

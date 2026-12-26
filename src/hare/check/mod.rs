@@ -1086,7 +1086,11 @@ impl Checker {
                 defined_here,
                 init: init_val,
                 owner_fn: None,
-                scope: None,
+                scope: Some(LocalScope {
+                    file: decl.loc.file,
+                    decl_line: decl.loc.line,
+                    end_line: 0,
+                }),
                 artificial: false,
             },
         }))

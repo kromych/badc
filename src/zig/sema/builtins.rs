@@ -23,7 +23,7 @@ pub(crate) type SeqElems = (
 use super::eval::{EvalEnv, EvalFrame, LocalSlot, const_env};
 use super::layout::LayoutReason;
 use super::options::{self, Operand};
-use super::{ContainerData, DeclBinding, EvalSite, Sema, collect_decl_map};
+use super::{ContainerData, DeclBinding, EvalSite, Peer, ResultLoc, Sema, collect_decl_map};
 use crate::badc_codegen::bigint::BigInt;
 use crate::badc_codegen::softfloat::{F128, Format};
 
@@ -50,6 +50,79 @@ impl Sema {
         }
     }
 
+    pub(super) fn bit_builtin_type(
+        &mut self,
+        file: FileId,
+        span: Span,
+        name: &str,
+        ty: TypeId,
+    ) -> Option<TypeId> {
+        if !self.check_int_or_vector(file, span, ty) {
+            return None;
+        }
+        let elem = self.types.scalar_type(ty);
+        let (_, bits) = self.types.int_info(elem)?;
+        if name == "byteSwap" && bits % 8 != 0 {
+            let tn = self.types.type_name(elem);
+            let msg = format!(
+                "@byteSwap requires the number of bits to be evenly divisible by 8, but {tn} has {bits} bits"
+            );
+            self.err(file, span, msg);
+            return None;
+        }
+        if !matches!(name, "popCount" | "clz" | "ctz") {
+            return Some(ty);
+        }
+        let ret = self
+            .types
+            .intern_int(false, 16 - bits.leading_zeros() as u16);
+        Some(match self.types.get(ty) {
+            TypeKind::Vector(v) => self.types.intern_vector(v.len, ret),
+            _ => ret,
+        })
+    }
+
+    pub(super) fn check_numeric_operand(
+        &mut self,
+        file: FileId,
+        span: Span,
+        name: &str,
+        ty: TypeId,
+    ) -> bool {
+        let scalar = self.types.scalar_type(ty);
+        if self.types.is_int(scalar) || self.types.is_float(scalar) {
+            return true;
+        }
+        let expected = match name {
+            "abs" => "integer, float, or vector of either integers or floats",
+            _ => "number",
+        };
+        let found = self.types.type_name(ty);
+        self.err(file, span, format!("expected {expected}, found `{found}`"));
+        false
+    }
+
+    pub(super) fn memset_element(&mut self, file: FileId, at: Span, ty: TypeId) -> Option<TypeId> {
+        let types = &self.types;
+        let message = match types.get(ty) {
+            TypeKind::Pointer(p) if p.size == PtrSize::One && !types.is_array_ptr(ty) => None,
+            TypeKind::Pointer(p) if p.is_const => Some("cannot memset constant pointer"),
+            TypeKind::Pointer(p) if matches!(p.size, PtrSize::Many | PtrSize::C) => {
+                Some("unknown @memset length")
+            }
+            TypeKind::Pointer(_) => return types.memory_elem(ty),
+            _ => None,
+        };
+        match message {
+            Some(msg) => self.err(file, at, msg),
+            None => {
+                let ty = types.type_name(ty);
+                self.err(file, at, format!("type `{ty}` is not an indexable pointer"));
+            }
+        }
+        None
+    }
+
     /// The destination the cast builtin `name` takes from its result type
     /// `ty`, as Zig's `resolveDestType`: an error union gives its payload
     /// and an optional its child, as far as the builtin's rule removes them.
@@ -69,6 +142,84 @@ impl Sema {
             ty = *child;
         }
         Some(ty)
+    }
+
+    pub(super) fn require_result_type(
+        &mut self,
+        file: FileId,
+        span: Span,
+        name: &str,
+        target_ty: Option<TypeId>,
+    ) -> Option<TypeId> {
+        if target_ty.is_none() {
+            let msg = format!("@{name} must have a known result type");
+            let note = "use @as to provide explicit result type";
+            self.err_with_notes(file, span, &msg, vec![(span, note.into())]);
+        }
+        target_ty
+    }
+
+    pub(super) fn check_cast_types(
+        &mut self,
+        file: FileId,
+        span: Span,
+        name: &str,
+        dst: TypeId,
+        at: Span,
+        src: TypeId,
+    ) -> bool {
+        let int = |s: &mut Self, loc, ty| {
+            ty == TypeId::COMPTIME_INT || s.check_int_or_vector(file, loc, ty)
+        };
+        let float = |s: &mut Self, loc, ty| s.check_float_math_operand(file, loc, ty, true);
+        let valid = match name {
+            "intCast" | "truncate" => int(self, span, dst) && int(self, at, src),
+            "floatCast" => {
+                float(self, span, dst) && (src == TypeId::COMPTIME_INT || float(self, at, src))
+            }
+            "floatFromInt" | "intToFloat" => float(self, span, dst) && int(self, at, src),
+            "intFromFloat" => int(self, span, dst) && self.check_float_operand(file, at, src),
+            "enumFromInt" => {
+                if !matches!(self.types.get(dst), TypeKind::Enum(_)) {
+                    let tn = self.types.type_name(dst);
+                    self.err(file, span, format!("expected enum, found `{tn}`"));
+                    return false;
+                }
+                if !self.types.is_int(src) {
+                    let tn = self.types.type_name(src);
+                    self.err(file, at, format!("expected integer type, found `{tn}`"));
+                    return false;
+                }
+                return true;
+            }
+            _ => return true,
+        };
+        if !valid {
+            return false;
+        }
+        if name == "truncate"
+            && let Some((signed, _)) = self.types.int_info(self.types.scalar_type(dst))
+            && let Some((from_signed, _)) = self.types.int_info(self.types.scalar_type(src))
+            && signed != from_signed
+        {
+            let sign = if signed { "signed" } else { "unsigned" };
+            let tn = self.types.type_name(src);
+            self.err(
+                file,
+                at,
+                format!("expected {sign} integer type, found `{tn}`"),
+            );
+            return false;
+        }
+        let lanes = |ty| match self.types.get(ty) {
+            TypeKind::Vector(v) => Some(v.len),
+            _ => None,
+        };
+        if lanes(dst) != lanes(src) {
+            self.err(file, at, "vector length mismatch in cast");
+            return false;
+        }
+        true
     }
 
     /// A known integer must fit the tag type and name a field of an exhaustive enum.
@@ -204,7 +355,7 @@ impl Sema {
                         }
                         _ => cv.ty,
                     };
-                    peers.push((ty, Some(self.files[file.0 as usize].ast.expr(a).span)));
+                    peers.push((ty, Some(self.expr_span(file, a))));
                 }
                 let res_ty = self.peer_types_at(file, span, &peers);
                 Some(TypedComptime::new(TypeId::TYPE, ComptimeVal::Type(res_ty)))
@@ -225,7 +376,7 @@ impl Sema {
             }
             "sizeOf" => {
                 let ty = self.arg_type(file, cid, frame, *args.first()?)?;
-                let at = self.files[file.0 as usize].ast.expr(args[0]).span;
+                let at = self.expr_span(file, args[0]);
                 if !self.ensure_layout_resolved(file, at, ty, LayoutReason::SizeOf) {
                     return None;
                 }
@@ -237,7 +388,7 @@ impl Sema {
             }
             "bitSizeOf" => {
                 let ty = self.arg_type(file, cid, frame, *args.first()?)?;
-                let at = self.files[file.0 as usize].ast.expr(args[0]).span;
+                let at = self.expr_span(file, args[0]);
                 if !self.ensure_layout_resolved(file, at, ty, LayoutReason::SizeOf) {
                     return None;
                 }
@@ -249,7 +400,7 @@ impl Sema {
             }
             "alignOf" => {
                 let ty = self.arg_type(file, cid, frame, *args.first()?)?;
-                let at = self.files[file.0 as usize].ast.expr(args[0]).span;
+                let at = self.expr_span(file, args[0]);
                 if !self.ensure_layout_resolved(file, at, ty, LayoutReason::AlignOf) {
                     return None;
                 }
@@ -324,7 +475,7 @@ impl Sema {
                     _ => None,
                 };
                 let Some(fty) = fty else {
-                    let at = self.files[file.0 as usize].ast.expr(args[1]).span;
+                    let at = self.expr_span(file, args[1]);
                     let fname = String::from(fname);
                     self.report_missing_field(file, at, ty, &fname);
                     return None;
@@ -342,7 +493,7 @@ impl Sema {
                     self.err(file, span, "@fieldParentPtr must have a known result type");
                     return None;
                 };
-                let at = |e: ExprId| self.files[file.0 as usize].ast.expr(e).span;
+                let at = |e: ExprId| self.expr_span(file, e);
                 let spans = (at(args[0]), at(args[1]), span);
                 self.comptime_field_parent_ptr(file, spans, (&fname, args[1]), ptr, dst)
             }
@@ -354,7 +505,7 @@ impl Sema {
                 let ty = base.ty;
                 let v = self.eval_comptime_field_access(file, cid, base, fname, span);
                 if v.is_none() {
-                    let at = self.files[file.0 as usize].ast.expr(*args.get(1)?).span;
+                    let at = self.expr_span(file, *args.get(1)?);
                     self.report_missing_field(file, at, ty, fname);
                 }
                 v
@@ -405,7 +556,7 @@ impl Sema {
                 }
                 let ty = if name == "wasmMemoryGrow" {
                     let delta = self.arg_val(file, cid, frame, args[1], Some(TypeId::USIZE))?;
-                    let at = self.files[file.0 as usize].ast.expr(args[1]).span;
+                    let at = self.expr_span(file, args[1]);
                     if delta.val.holds_runtime() {
                         if !self.coercion_ok(delta.ty, TypeId::USIZE, false) {
                             self.err_coercion(file, at, delta.ty, TypeId::USIZE);
@@ -469,7 +620,7 @@ impl Sema {
             }
             "extern" => {
                 let ty = self.arg_type(file, cid, frame, *args.first()?)?;
-                let ty_span = self.files[file.0 as usize].ast.expr(args[0]).span;
+                let ty_span = self.expr_span(file, args[0]);
                 let opt = options::EXTERN_OPTIONS;
                 let opts = self.builtin_option((file, cid), frame, *args.get(1)?, opt, false);
                 self.extern_symbol((file, span), (ty, ty_span), &opts.known()?)
@@ -546,7 +697,8 @@ impl Sema {
             }
             "memset" => {
                 let dst = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let elem = self.types.memory_elem(dst.ty)?;
+                let at = self.expr_span(file, args[0]);
+                let elem = self.memset_element(file, at, dst.ty)?;
                 let val = self.arg_val(file, cid, frame, *args.get(1)?, Some(elem))?;
                 let val = self.coerce_comptime(file, span, val, elem);
                 self.exec_comptime_memset(&dst, &val);
@@ -794,27 +946,13 @@ impl Sema {
             }
             "intCast" | "truncate" | "floatCast" | "floatFromInt" | "intToFloat"
             | "intFromFloat" => {
-                let dst = target_ty.unwrap_or(match name {
-                    "intCast" | "truncate" => TypeId::COMPTIME_INT,
-                    "intFromFloat" => TypeId::I64,
-                    _ => TypeId::F64,
-                });
+                let dst = self.require_result_type(file, span, name, target_ty)?;
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                // A vector converts lane by lane.
-                let (TypeKind::Vector(d), TypeKind::Vector(s)) =
-                    (self.types.get(dst).clone(), self.types.get(val.ty).clone())
-                else {
-                    return self.numeric_cast(name, file, span, val, dst);
-                };
-                let ComptimeVal::Vector(elems) = val.val else {
-                    return Some(TypedComptime::new(dst, ComptimeVal::RuntimeValue));
-                };
-                let lanes = elems.into_iter().map(|e| {
-                    let lane = TypedComptime::new(s.child, e);
-                    Some(self.numeric_cast(name, file, span, lane, d.child)?.val)
-                });
-                let lanes = lanes.collect::<Option<Vec<_>>>()?;
-                Some(TypedComptime::new(dst, ComptimeVal::Vector(lanes)))
+                let at = self.expr_span(file, args[0]);
+                if !self.check_cast_types(file, span, name, dst, at, val.ty) {
+                    return None;
+                }
+                self.numeric_cast(name, file, span, val, dst)
             }
             "intFromBool" => {
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
@@ -870,27 +1008,25 @@ impl Sema {
                     _ => Some(v),
                 }
             }
-            "enumFromInt"
-                if target_ty.is_some_and(|t| matches!(self.types.get(t), TypeKind::Enum(_))) =>
-            {
-                let dst = target_ty?;
+            "enumFromInt" => {
+                let dst = self.require_result_type(file, span, name, target_ty)?;
                 self.ensure_type_laid_out(dst);
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
+                let at = self.expr_span(file, args[0]);
+                if !self.check_cast_types(file, span, name, dst, at, val.ty) {
+                    return None;
+                }
                 self.enum_from_int(file, span, dst, val)
             }
-            "enumFromInt" | "fromBackingInt" => {
-                if let Some(t) = target_ty {
-                    self.ensure_type_laid_out(t);
-                }
-                let backing = (name == "fromBackingInt")
-                    .then(|| target_ty.and_then(|t| self.types.backing_int_of(t)))
-                    .flatten();
+            "fromBackingInt" => {
+                let dst = self.require_result_type(file, span, name, target_ty)?;
+                self.ensure_type_laid_out(dst);
+                let backing = self.types.backing_int_of(dst);
                 let val = self.arg_val(file, cid, frame, *args.first()?, backing)?;
                 let val = match backing {
                     Some(b) => self.coerce_comptime(file, span, val, b),
                     None => val,
                 };
-                let dst = target_ty.unwrap_or(val.ty);
                 if self.types.is_packed(dst) {
                     return Some(self.comptime_bitcast(val, dst));
                 }
@@ -1010,8 +1146,8 @@ impl Sema {
                 Some(TypedComptime::new(dst, self.ptr_of(dst, out)))
             }
             "ptrFromInt" => {
+                let dst = self.require_result_type(file, span, name, target_ty)?;
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let dst = target_ty.unwrap_or(TypeId::USIZE);
                 self.ensure_pointee_layout(dst);
                 let out = match (self.types.get(dst), val.val) {
                     (TypeKind::Optional(_), ComptimeVal::Int(0)) => ComptimeVal::Optional(None),
@@ -1046,40 +1182,23 @@ impl Sema {
                 };
                 Some(TypedComptime::new(ty, result))
             }
-            "addWithOverflow" | "subWithOverflow" | "mulWithOverflow" | "shlWithOverflow" => {
-                let a = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let shl = name == "shlWithOverflow";
-                // Zig gives the operands no result type, and an amount of
-                // `@shlWithOverflow` the operand's `Log2Int`.
-                let hint = if shl {
-                    self.types.log2_int_type(a.ty)
-                } else {
-                    None
-                };
-                let b = self.arg_val(file, cid, frame, *args.get(1)?, hint)?;
-                let ty = if shl {
-                    a.ty
-                } else {
-                    let at =
-                        |s: &Self, i: usize| Some(s.files[file.0 as usize].ast.expr(args[i]).span);
-                    let (a_at, b_at) = (at(self, 0), at(self, 1));
-                    self.peer_type_at(file, span, (a.ty, a_at), (b.ty, b_at))
-                };
+            "addWithOverflow" | "subWithOverflow" | "mulWithOverflow" => {
+                let &[lhs, rhs] = args else { return None };
+                let a = self.arg_val(file, cid, frame, lhs, None)?;
+                let b = self.arg_val(file, cid, frame, rhs, None)?;
+                let (a_at, b_at) = (self.expr_span(file, lhs), self.expr_span(file, rhs));
+                let ty = self.peer_type_at(file, span, (a.ty, Some(a_at)), (b.ty, Some(b_at)));
                 let a = self.coerce_comptime(file, span, a, ty);
-                let b = if shl {
-                    b
-                } else {
-                    self.coerce_comptime(file, span, b, ty)
-                };
+                let b = self.coerce_comptime(file, span, b, ty);
                 if !self.check_overflow_type(file, span, ty) {
                     return None;
                 }
                 self.comptime_overflow_op(name, ty, &a.val, &b)
             }
             "bitCast" => {
+                let dst = self.require_result_type(file, span, name, target_ty)?;
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let dst = self.cast_dest(name, target_ty).unwrap_or(val.ty);
-                let at = self.files[file.0 as usize].ast.expr(args[0]).span;
+                let at = self.expr_span(file, args[0]);
                 self.check_bitcast(file, span, at, val.ty, dst);
                 Some(self.comptime_bitcast(val, dst))
             }
@@ -1087,13 +1206,21 @@ impl Sema {
                 let is_max = name == "max";
                 let mut vals = Vec::with_capacity(args.len());
                 for &a in args {
-                    let at = self.files[file.0 as usize].ast.expr(a).span;
-                    vals.push((self.arg_val(file, cid, frame, a, None)?, at));
+                    let at = self.expr_span(file, a);
+                    let v = self.arg_val(file, cid, frame, a, None)?;
+                    if !self.check_numeric_operand(file, at, name, v.ty) {
+                        return None;
+                    }
+                    vals.push((v, at));
                 }
                 self.comptime_min_max(file, span, &vals, is_max)
             }
             "abs" => {
                 let v = self.arg_val(file, cid, frame, *args.first()?, None)?;
+                let at = self.expr_span(file, args[0]);
+                if !self.check_numeric_operand(file, at, name, v.ty) {
+                    return None;
+                }
                 self.comptime_abs(v)
             }
             "sqrt" | "sin" | "cos" | "tan" | "exp" | "exp2" | "log" | "log2" | "log10"
@@ -1103,11 +1230,11 @@ impl Sema {
                     .filter(|&t| self.types.is_int(t))
                     .filter(|_| rounds);
                 let arg = *args.first()?;
-                let at = self.files[file.0 as usize].ast.expr(arg).span;
-                let operand_ty = self.float_operand_type(file, at, name, target_ty).ok()?;
-                let v = self.arg_val(file, cid, frame, arg, operand_ty)?;
-                let v = match operand_ty {
-                    Some(t) if !rounds && !v.val.holds_runtime() => {
+                let at = self.expr_span(file, arg);
+                let operand = self.float_operand_loc(file, at, name, target_ty).ok()?;
+                let v = self.arg_val_rl(file, cid, frame, arg, &operand)?;
+                let v = match operand {
+                    ResultLoc::Ty(t) if !v.val.holds_runtime() => {
                         self.coerce_comptime(file, span, v, t)
                     }
                     _ => v,
@@ -1119,44 +1246,17 @@ impl Sema {
                 self.unary_math_value(file, span, name, v, int_dst)
             }
             "mulAdd" => {
-                let ty = self.arg_type(file, cid, frame, *args.first()?)?;
-                let mut values = Vec::with_capacity(3);
-                for &arg in args.get(1..4)? {
+                let &[dst, a, b, c] = args else {
+                    return None;
+                };
+                let ty = self.arg_type(file, cid, frame, dst)?;
+                let mut operand = |arg| {
                     let v = self.arg_val(file, cid, frame, arg, Some(ty))?;
-                    if v.val.holds_runtime() {
-                        return Some(TypedComptime::new(ty, ComptimeVal::RuntimeValue));
-                    }
-                    values.push(self.coerce_comptime(file, span, v, ty).val);
-                }
-                let (elem, len) = match self.types.get(ty) {
-                    TypeKind::Vector(v) => (v.child, Some(v.len)),
-                    _ => (ty, None),
+                    let at = self.expr_span(file, arg);
+                    Some(self.coerce_comptime(file, at, v, ty).val)
                 };
-                let fmt = float_format(&self.types, elem);
-                let lane = |i: usize| {
-                    let value = |n: usize| {
-                        let v = match &values[n] {
-                            ComptimeVal::Vector(es) => es.get(i)?,
-                            v => v,
-                        };
-                        match v {
-                            ComptimeVal::Float(x) => Some(*x),
-                            _ => None,
-                        }
-                    };
-                    Some(ComptimeVal::Float(value(0)?.mul_add(
-                        value(1)?,
-                        value(2)?,
-                        fmt,
-                    )))
-                };
-                let val = match len {
-                    Some(n) => {
-                        ComptimeVal::Vector((0..n as usize).map(lane).collect::<Option<_>>()?)
-                    }
-                    None => lane(0)?,
-                };
-                Some(TypedComptime::new(ty, val))
+                let values = [operand(a)?, operand(b)?, operand(c)?];
+                self.mul_add_value(file, span, ty, values)
             }
             "divExact" | "divTrunc" | "divFloor" | "divCeil" | "mod" | "rem" => {
                 // Zig gives the operands no result type: they resolve as peers.
@@ -1166,54 +1266,40 @@ impl Sema {
             }
             "popCount" | "clz" | "ctz" | "bitReverse" | "byteSwap" => {
                 let v = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let at = self.files[file.0 as usize].ast.expr(args[0]).span;
-                if !self.check_int_or_vector(file, at, v.ty) {
-                    return None;
-                }
-                let (elem_ty, len) = match self.types.get(v.ty) {
-                    TypeKind::Vector(vt) => (vt.child, Some(vt.len)),
-                    _ => (v.ty, None),
-                };
+                let at = self.expr_span(file, args[0]);
+                let rty = self.bit_builtin_type(file, at, name, v.ty)?;
+                let elem_ty = self.types.scalar_type(v.ty);
+                let elem_rty = self.types.scalar_type(rty);
                 let (_, bits) = self.types.int_info(elem_ty)?;
-                if name == "byteSwap" && bits % 8 != 0 {
-                    let tn = self.types.type_name(elem_ty);
-                    let msg =
-                        format!("`@byteSwap` of `{tn}`: its bits are not a whole number of bytes");
-                    self.err(file, span, msg);
+                let one = |x: &ComptimeVal| {
+                    let r = bit_builtin(name, &int_value(&self.types, x, elem_ty)?, bits);
+                    int_of_type(&self.types, &r, elem_rty, true)
+                };
+                let val = match &v.val {
+                    val if val.holds_runtime() => ComptimeVal::RuntimeValue,
+                    ComptimeVal::Vector(es) => {
+                        ComptimeVal::Vector(es.iter().map(one).collect::<Option<Vec<_>>>()?)
+                    }
+                    val => one(val)?,
+                };
+                Some(TypedComptime::new(rty, val))
+            }
+            "shlExact" | "shrExact" | "shlWithOverflow" => {
+                let &[lhs, rhs] = args else { return None };
+                let a = self.arg_val(file, cid, frame, lhs, None)?;
+                let count = self.shift_builtin_count_type(file, span, name, lhs, a.ty)?;
+                let at = self.expr_span(file, rhs);
+                let cp = self.checkpoint();
+                let b = self.arg_val(file, cid, frame, rhs, Some(count))?;
+                let b = self.coerce_comptime(file, at, b, count);
+                if self.reported_since(cp) || !self.check_builtin_shift(file, at, a.ty, &b.val) {
                     return None;
                 }
-                let elem_rty = if matches!(name, "popCount" | "clz" | "ctz") {
-                    self.types
-                        .intern_int(false, 16 - bits.leading_zeros() as u16)
+                if name == "shlWithOverflow" {
+                    self.comptime_overflow_op(name, a.ty, &a.val, &b)
                 } else {
-                    elem_ty
-                };
-                let one = |t: &Self, x: &ComptimeVal| {
-                    let r = bit_builtin(name, &int_value(&t.types, x, elem_ty)?, bits);
-                    int_of_type(&t.types, &r, elem_rty, true)
-                };
-                if v.val.holds_runtime() {
-                    let rty = len.map_or(elem_rty, |n| self.types.intern_vector(n, elem_rty));
-                    return Some(TypedComptime::new(rty, ComptimeVal::RuntimeValue));
+                    self.comptime_exact_shift(file, span, name, a, b)
                 }
-                match (len, &v.val) {
-                    (Some(n), ComptimeVal::Vector(es)) => {
-                        let out = es
-                            .iter()
-                            .map(|e| one(self, e))
-                            .collect::<Option<Vec<_>>>()?;
-                        let rty = self.types.intern_vector(n, elem_rty);
-                        Some(TypedComptime::new(rty, ComptimeVal::Vector(out)))
-                    }
-                    (None, val) => Some(TypedComptime::new(elem_rty, one(self, val)?)),
-                    _ => None,
-                }
-            }
-            "shlExact" | "shrExact" => {
-                let a = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let hint = self.types.log2_int_type(a.ty);
-                let b = self.arg_val(file, cid, frame, *args.get(1)?, hint)?;
-                self.comptime_exact_shift(file, span, name, a, b)
             }
             _ => self.eval_comptime_vector_builtin(site, frame, name, args, target_ty),
         }
@@ -1248,113 +1334,66 @@ impl Sema {
                 Some(TypedComptime::new(dst, v))
             }
             "shuffle" => {
-                let elem_ty = self.arg_type(file, cid, frame, *args.first()?)?;
-                let a = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
-                let b = self.arg_val(file, cid, frame, *args.get(2)?, None)?;
-                let mask_cv = self.arg_val(file, cid, frame, *args.get(3)?, None)?;
-                let av = self.extract_val_list(&a.val).unwrap_or_default();
-                let bv = self.extract_val_list(&b.val).unwrap_or_default();
-                let mask = self.extract_val_list(&mask_cv.val).unwrap_or_default();
-                let mut out = Vec::with_capacity(mask.len());
-                for m in mask {
-                    let idx = m.as_int().unwrap_or(0);
-                    if idx >= 0 {
-                        out.push(av.get(idx as usize).cloned().unwrap_or(ComptimeVal::Int(0)));
-                    } else {
-                        let bi = (!idx) as usize;
-                        out.push(bv.get(bi).cloned().unwrap_or(ComptimeVal::Int(0)));
-                    }
+                let elem = self.arg_type(file, cid, frame, args[0])?;
+                let a = self.arg_val(file, cid, frame, args[1], None)?;
+                let b = self.arg_val(file, cid, frame, args[2], None)?;
+                let mask = self.arg_val(file, cid, frame, args[3], None)?;
+                let plan = self.shuffle_plan(file, args, elem, [a.ty, b.ty], Some(mask))?;
+                let (a_at, b_at) = (self.expr_span(file, args[1]), self.expr_span(file, args[2]));
+                let a = self.coerce_comptime(file, a_at, a, plan.a);
+                let b = self.coerce_comptime(file, b_at, b, plan.b);
+                let mut out = Vec::with_capacity(plan.mask.len());
+                for m in plan.mask {
+                    let v = match m {
+                        Some(i) if i >= 0 => super::vector::lane(&a.val, i as usize)?.clone(),
+                        Some(i) => super::vector::lane(&b.val, !i as usize)?.clone(),
+                        None => ComptimeVal::Undef,
+                    };
+                    out.push(v);
                 }
-                let rty = self.types.intern_vector(out.len() as u32, elem_ty);
-                Some(TypedComptime::new(rty, ComptimeVal::Vector(out)))
+                Some(TypedComptime::new(plan.result, ComptimeVal::Vector(out)))
             }
             "select" => {
-                let elem_ty = self.arg_type(file, cid, frame, *args.first()?)?;
-                let pred = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
-                let a = self.arg_val(file, cid, frame, *args.get(2)?, None)?;
-                let b = self.arg_val(file, cid, frame, *args.get(3)?, None)?;
+                let elem = self.arg_type(file, cid, frame, args[0])?;
+                let pred = self.arg_val(file, cid, frame, args[1], None)?;
+                let (mask, result) = self.select_types(file, args, elem, pred.ty)?;
+                let a = self.arg_val(file, cid, frame, args[2], None)?;
+                let b = self.arg_val(file, cid, frame, args[3], None)?;
+                let [p_at, a_at, b_at] = [1, 2, 3].map(|i| self.expr_span(file, args[i]));
+                let pred = self.coerce_comptime(file, p_at, pred, mask);
+                let a = self.coerce_comptime(file, a_at, a, result);
+                let b = self.coerce_comptime(file, b_at, b, result);
                 if [&pred, &a, &b].iter().any(|v| v.val.holds_runtime()) {
-                    let len = match self.types.get(pred.ty) {
-                        TypeKind::Vector(v) => v.len,
+                    return Some(TypedComptime::new(result, ComptimeVal::RuntimeValue));
+                }
+                let ComptimeVal::Vector(pv) = pred.val else {
+                    return Some(TypedComptime::new(result, ComptimeVal::Undef));
+                };
+                let mut out = Vec::with_capacity(pv.len());
+                for (i, p) in pv.into_iter().enumerate() {
+                    let v = match p {
+                        ComptimeVal::Undef => ComptimeVal::Undef,
+                        ComptimeVal::Bool(take_a) => {
+                            let selected = if take_a { &a } else { &b };
+                            super::vector::lane(&selected.val, i)?.clone()
+                        }
                         _ => return None,
                     };
-                    let rty = self.types.intern_vector(len, elem_ty);
-                    return Some(TypedComptime::new(rty, ComptimeVal::RuntimeValue));
+                    out.push(v);
                 }
-                let pv = self.extract_val_list(&pred.val).unwrap_or_default();
-                let av = self.extract_val_list(&a.val).unwrap_or_default();
-                let bv = self.extract_val_list(&b.val).unwrap_or_default();
-                let mut out = Vec::with_capacity(pv.len());
-                for (i, p) in pv.iter().enumerate() {
-                    let take_a = p.as_bool()?;
-                    let chosen = if take_a { av.get(i) } else { bv.get(i) };
-                    out.push(chosen.cloned().unwrap_or(ComptimeVal::Int(0)));
-                }
-                let rty = self.types.intern_vector(out.len() as u32, elem_ty);
-                Some(TypedComptime::new(rty, ComptimeVal::Vector(out)))
+                Some(TypedComptime::new(result, ComptimeVal::Vector(out)))
             }
             "reduce" => {
                 let opt = options::REDUCE_OP;
-                let op_cv = match self.builtin_option((file, cid), frame, args[0], opt, false) {
-                    Operand::Known(cv) => Some(cv),
+                let at = self.expr_span(file, args[0]);
+                let op = match self.builtin_option((file, cid), frame, args[0], opt, false) {
+                    Operand::Known(cv) => Some(self.reduce_op(file, at, &cv)?),
                     Operand::Runtime => None,
                     Operand::Failed => return None,
                 };
-                let vec_cv = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
-                let elem_ty = match self.types.get(vec_cv.ty) {
-                    TypeKind::Vector(v) => v.child,
-                    _ => TypeId::F32,
-                };
-                let Some(op_cv) = op_cv.filter(|_| !vec_cv.val.holds_runtime()) else {
-                    return Some(TypedComptime::new(elem_ty, ComptimeVal::RuntimeValue));
-                };
-                let elems = self.extract_val_list(&vec_cv.val)?;
-                let at = self.files[file.0 as usize].ast.expr(args[0]).span;
-                let op = match self.reduce_op(file, at, &op_cv)? {
-                    HirReduceOp::And => "And",
-                    HirReduceOp::Or => "Or",
-                    HirReduceOp::Xor => "Xor",
-                    HirReduceOp::Min => "Min",
-                    HirReduceOp::Max => "Max",
-                    HirReduceOp::Add => "Add",
-                    HirReduceOp::Mul => "Mul",
-                };
-                if self.types.int_info(elem_ty).is_some() {
-                    let mut acc = TypedComptime::new(elem_ty, elems.first()?.clone());
-                    for e in &elems[1..] {
-                        let cur = TypedComptime::new(elem_ty, e.clone());
-                        acc = self.reduce_int(file, span, op, acc, cur)?;
-                    }
-                    return Some(acc);
-                }
-                let mut acc = elems.first()?.clone();
-                for e in &elems[1..] {
-                    acc = match (op, &acc, e) {
-                        ("Add", ComptimeVal::Float(x), ComptimeVal::Float(y)) => {
-                            ComptimeVal::Float(x.add(*y, float_format(&self.types, elem_ty)))
-                        }
-                        ("Mul", ComptimeVal::Float(x), ComptimeVal::Float(y)) => {
-                            ComptimeVal::Float(x.mul(*y, float_format(&self.types, elem_ty)))
-                        }
-                        ("Min", ComptimeVal::Float(x), ComptimeVal::Float(y)) => {
-                            ComptimeVal::Float(x.min(*y))
-                        }
-                        ("Max", ComptimeVal::Float(x), ComptimeVal::Float(y)) => {
-                            ComptimeVal::Float(x.max(*y))
-                        }
-                        ("And", ComptimeVal::Bool(x), ComptimeVal::Bool(y)) => {
-                            ComptimeVal::Bool(*x && *y)
-                        }
-                        ("Or", ComptimeVal::Bool(x), ComptimeVal::Bool(y)) => {
-                            ComptimeVal::Bool(*x || *y)
-                        }
-                        ("Xor", ComptimeVal::Bool(x), ComptimeVal::Bool(y)) => {
-                            ComptimeVal::Bool(*x ^ *y)
-                        }
-                        _ => acc,
-                    };
-                }
-                Some(TypedComptime::new(elem_ty, acc))
+                let v = self.arg_val(file, cid, frame, args[1], None)?;
+                let at = self.expr_span(file, args[1]);
+                self.reduce_value(file, at, op, v)
             }
             _ => {
                 self.err(
@@ -1391,6 +1430,41 @@ impl Sema {
         None
     }
 
+    /// All three operands of `@mulAdd` take the explicit type. Check it
+    /// before deciding whether the fused operation can be folded.
+    pub(super) fn mul_add_value(
+        &mut self,
+        file: FileId,
+        span: Span,
+        ty: TypeId,
+        values: [ComptimeVal; 3],
+    ) -> Option<TypedComptime> {
+        use ComptimeVal::{Float, RuntimeValue, Undef, Vector};
+        if !self.check_float_math_operand(file, span, ty, false) {
+            return None;
+        }
+        if values.iter().any(ComptimeVal::holds_runtime) {
+            return Some(TypedComptime::new(ty, RuntimeValue));
+        }
+        let fmt = float_format(&self.types, self.types.scalar_type(ty));
+        let lane = |i: usize| {
+            let [a, b, c] = values.each_ref().map(|v| match v {
+                Vector(es) => es.get(i),
+                _ => Some(v),
+            });
+            match (a?, b?, c?) {
+                (Float(x), Float(y), Float(z)) => Some(Float(x.mul_add(*y, *z, fmt))),
+                (Undef, _, _) | (_, Undef, _) | (_, _, Undef) => Some(Undef),
+                _ => None,
+            }
+        };
+        let val = match self.types.get(ty) {
+            TypeKind::Vector(v) => Vector((0..v.len as usize).map(lane).collect::<Option<_>>()?),
+            _ => lane(0)?,
+        };
+        Some(TypedComptime::new(ty, val))
+    }
+
     /// The operation of `@reduce` that `op` names; `None` after an error.
     pub(crate) fn reduce_op(
         &mut self,
@@ -1411,23 +1485,96 @@ impl Sema {
         self.option_tag(file, span, op, ("ReduceOp", &tags))
     }
 
+    /// Check the operand of `@reduce` before folding a known vector or
+    /// emitting a reduction. Only speculative evaluation can lack the op.
+    pub(super) fn reduce_value(
+        &mut self,
+        file: FileId,
+        at: Span,
+        op: Option<HirReduceOp>,
+        v: TypedComptime,
+    ) -> Option<TypedComptime> {
+        use HirReduceOp::*;
+        let TypeKind::Vector(vec) = self.types.get(v.ty) else {
+            let name = self.types.type_name(v.ty);
+            self.err(file, at, format!("expected vector, found `{name}`"));
+            return None;
+        };
+        let elem = vec.child;
+        let Some(op) = op else {
+            return Some(TypedComptime::new(elem, ComptimeVal::RuntimeValue));
+        };
+        let integer = self.types.int_info(elem).is_some();
+        let expected = match op {
+            And | Or | Xor if !integer && elem != TypeId::BOOL => Some("integer or boolean"),
+            Add | Mul | Min | Max if !integer && self.types.float_bits(elem).is_none() => {
+                Some("integer or float")
+            }
+            _ => None,
+        };
+        if let Some(expected) = expected {
+            let name = self.types.type_name(v.ty);
+            let msg =
+                format!("@reduce operation '{op:?}' requires {expected} operand; found `{name}`");
+            self.err(file, at, msg);
+            return None;
+        }
+        if vec.len == 0 {
+            self.err(
+                file,
+                at,
+                "@reduce operation requires a vector with nonzero length",
+            );
+            return None;
+        }
+        if v.val.holds_runtime() {
+            return Some(TypedComptime::new(elem, ComptimeVal::RuntimeValue));
+        }
+        if matches!(v.val, ComptimeVal::Undef) {
+            return Some(TypedComptime::new(elem, ComptimeVal::Undef));
+        }
+        let mut lanes = self.extract_val_list(&v.val)?.into_iter();
+        let mut acc = lanes.next()?;
+        for cur in lanes {
+            if integer {
+                let a = TypedComptime::new(elem, acc);
+                let b = TypedComptime::new(elem, cur);
+                acc = self.reduce_int(file, at, op, a, b)?.val;
+                continue;
+            }
+            use ComptimeVal::{Bool, Float, Undef};
+            acc = match (op, acc, cur) {
+                (Add, Float(x), Float(y)) => Float(x.add(y, float_format(&self.types, elem))),
+                (Mul, Float(x), Float(y)) => Float(x.mul(y, float_format(&self.types, elem))),
+                (Min, Float(x), Float(y)) => Float(x.min(y)),
+                (Max, Float(x), Float(y)) => Float(x.max(y)),
+                (And, Bool(x), Bool(y)) => Bool(x && y),
+                (Or, Bool(x), Bool(y)) => Bool(x || y),
+                (Xor, Bool(x), Bool(y)) => Bool(x ^ y),
+                (_, Undef, _) | (_, _, Undef) => Undef,
+                _ => return None,
+            };
+        }
+        Some(TypedComptime::new(elem, acc))
+    }
+
     /// One step of an integer `@reduce` at the lane type of `a`. `.Add` and
     /// `.Mul` wrap.
     fn reduce_int(
         &mut self,
         file: FileId,
         span: Span,
-        op: &str,
+        op: HirReduceOp,
         a: TypedComptime,
         b: TypedComptime,
     ) -> Option<TypedComptime> {
         let bop = match op {
-            "Add" => BinaryOp::AddWrap,
-            "Mul" => BinaryOp::MulWrap,
-            "And" => BinaryOp::BitAnd,
-            "Or" => BinaryOp::BitOr,
-            "Xor" => BinaryOp::BitXor,
-            "Min" | "Max" => {
+            HirReduceOp::Add => BinaryOp::AddWrap,
+            HirReduceOp::Mul => BinaryOp::MulWrap,
+            HirReduceOp::And => BinaryOp::BitAnd,
+            HirReduceOp::Or => BinaryOp::BitOr,
+            HirReduceOp::Xor => BinaryOp::BitXor,
+            HirReduceOp::Min | HirReduceOp::Max => {
                 let lt = self.eval_binary_values(file, span, BinaryOp::Lt, a.clone(), b.clone());
                 let super::eval::EvalFlow::Value(TypedComptime {
                     val: ComptimeVal::Bool(lt),
@@ -1436,9 +1583,8 @@ impl Sema {
                 else {
                     return None;
                 };
-                return Some(if lt == (op == "Min") { a } else { b });
+                return Some(if lt == (op == HirReduceOp::Min) { a } else { b });
             }
-            _ => return None,
         };
         match self.eval_binary_values(file, span, bop, a, b) {
             super::eval::EvalFlow::Value(v) => Some(v),
@@ -1807,8 +1953,38 @@ impl Sema {
         }
     }
 
+    pub(super) fn numeric_cast(
+        &mut self,
+        name: &str,
+        file: FileId,
+        span: Span,
+        val: TypedComptime,
+        dst: TypeId,
+    ) -> Option<TypedComptime> {
+        if val.val.holds_runtime() {
+            return Some(TypedComptime::new(dst, ComptimeVal::RuntimeValue));
+        }
+        let (TypeKind::Vector(d), TypeKind::Vector(s)) =
+            (self.types.get(dst), self.types.get(val.ty))
+        else {
+            return self.scalar_cast(name, file, span, val, dst);
+        };
+        let (src_elem, dst_elem) = (s.child, d.child);
+        let ComptimeVal::Vector(elems) = val.val else {
+            return None;
+        };
+        let lanes = elems.into_iter().map(|e| {
+            let lane = TypedComptime::new(src_elem, e);
+            Some(self.scalar_cast(name, file, span, lane, dst_elem)?.val)
+        });
+        Some(TypedComptime::new(
+            dst,
+            ComptimeVal::Vector(lanes.collect::<Option<Vec<_>>>()?),
+        ))
+    }
+
     /// The scalar `val` converted to `dst` by the numeric cast builtin `name`.
-    fn numeric_cast(
+    fn scalar_cast(
         &mut self,
         name: &str,
         file: FileId,
@@ -1826,9 +2002,6 @@ impl Sema {
                 Some(TypedComptime::new(dst, cv))
             }
             "intFromFloat" => {
-                if !self.check_float_operand(file, span, val.ty) {
-                    return None;
-                }
                 if val.ty == TypeId::COMPTIME_INT && self.types.is_int(dst) {
                     let v = int_value(&self.types, &val.val, val.ty)?;
                     return self.exact_int(file, span, v, dst);
@@ -2152,6 +2325,34 @@ impl Sema {
         TypedComptime::new(TypeId::TYPE, ComptimeVal::FnTemplate(key))
     }
 
+    /// Division and remainder require a numeric peer type, even when the
+    /// operands are identical and no coercion is needed.
+    pub(super) fn division_builtin_type(
+        &mut self,
+        file: FileId,
+        span: Span,
+        lhs: Peer,
+        rhs: Peer,
+    ) -> Option<TypeId> {
+        let reports = self.reports;
+        let ty = self.peer_type_at(file, span, lhs, rhs);
+        if self.reports != reports {
+            return None;
+        }
+        let scalar = self.types.scalar_type(ty);
+        if self.types.is_int(scalar) || self.types.is_float(scalar) {
+            return Some(ty);
+        }
+        let l = self.types.type_name(lhs.0);
+        let r = self.types.type_name(rhs.0);
+        self.err(
+            file,
+            span,
+            format!("invalid operands to binary expression: `{l}` and `{r}`"),
+        );
+        None
+    }
+
     /// `@divExact`, `@divFloor`, `@divCeil`, `@divTrunc`, `@mod` or `@rem` of
     /// comptime-known operands, in their peer type; vectors lane by lane, a
     /// scalar operand splatted.
@@ -2163,12 +2364,11 @@ impl Sema {
         a: TypedComptime,
         b: TypedComptime,
     ) -> Option<TypedComptime> {
+        let pty = self.division_builtin_type(file, span, (a.ty, None), (b.ty, None))?;
         if matches!(a.val, ComptimeVal::RuntimeValue) || matches!(b.val, ComptimeVal::RuntimeValue)
         {
-            let pty = self.peer_type_at(file, span, (a.ty, None), (b.ty, None));
             return Some(TypedComptime::new(pty, ComptimeVal::RuntimeValue));
         }
-        let pty = self.peer_type_at(file, span, (a.ty, None), (b.ty, None));
         if let TypeKind::Vector(vt) = self.types.get(pty).clone() {
             let lanes = |s: &Self, v: &TypedComptime| match (&v.val, s.types.get(v.ty)) {
                 (ComptimeVal::Vector(es), TypeKind::Vector(t)) => Some(
@@ -2215,6 +2415,16 @@ impl Sema {
         }
         if let (Some(x), Some(y)) = (self.float_value(&a, pty), self.float_value(&b, pty)) {
             let fmt = float_format(&self.types, pty);
+            if name == "divExact" {
+                if y.is_zero() {
+                    self.div_by_zero(file, span);
+                    return None;
+                }
+                if !x.rem_in(y, fmt).is_zero() {
+                    self.err(file, span, "exact division produced remainder");
+                    return None;
+                }
+            }
             let negative = x.compare(F128::ZERO) == Some(core::cmp::Ordering::Less);
             let r = match name {
                 "divFloor" => x.div(y, fmt).integral_in(F128::floor, fmt),
@@ -2229,6 +2439,41 @@ impl Sema {
             };
             return Some(TypedComptime::new(pty, ComptimeVal::Float(r)));
         }
+        None
+    }
+
+    /// Exact shifts take a comptime integer or a fixed-width integer
+    /// (possibly a vector). An overflow bit requires a fixed width.
+    pub(super) fn shift_builtin_count_type(
+        &mut self,
+        file: FileId,
+        span: Span,
+        name: &str,
+        lhs: ExprId,
+        ty: TypeId,
+    ) -> Option<TypeId> {
+        let overflow = name == "shlWithOverflow";
+        if ty == TypeId::COMPTIME_INT {
+            if overflow {
+                self.check_overflow_type(file, span, ty);
+                return None;
+            }
+            return Some(ty);
+        }
+        if let Some(count) = self.types.log2_int_type(ty) {
+            return Some(count);
+        }
+        let at = if overflow {
+            span
+        } else {
+            self.expr_span(file, lhs)
+        };
+        let found = self.types.type_name(self.types.scalar_type(ty));
+        self.err(
+            file,
+            at,
+            format!("bit shifting operation expected integer type, found `{found}`"),
+        );
         None
     }
 
@@ -2266,19 +2511,6 @@ impl Sema {
         }
         let x = int_value(&self.types, &a.val, a.ty)?;
         let s = int_value(&self.types, &b.val, b.ty)?.to_i128()?;
-        let bits = self
-            .types
-            .int_info(a.ty)
-            .map(|(_, bits)| i128::from(bits.max(1)));
-        if s < 0 || bits.is_some_and(|bits| s >= bits) {
-            let tn = self.types.type_name(a.ty);
-            self.err(
-                file,
-                span,
-                format!("shift amount `{s}` is out of range for operand type `{tn}`"),
-            );
-            return None;
-        }
         let (r, shl) = match name {
             "shlExact" => (x.shl(s as u64), true),
             _ => (x.shr(s as u64), false),

@@ -23,6 +23,12 @@ fuzzing, the benchmarks, CI, and the checks to run before a push.
 
 ## Running the tests
 
+Rustup selects the compiler, Clippy, and rustfmt from
+[`rust-toolchain.toml`](../rust-toolchain.toml) in a checkout. CI and release
+jobs read the same file. Use `rustup show active-toolchain` to check for
+a local override. The published crate omits the checkout's test fixtures,
+reference measurements, and unit test sources.
+
 ```sh
 cargo test --features full
 ```
@@ -37,6 +43,19 @@ test the Zig driver and WebAssembly output from all five opt-in frontends.
 ```sh
 cargo test --features "full zig" --test cli_zig
 cargo test --features "full modula2 hare c3 zig fortran" --test cli_wasm_frontends
+```
+
+[`scripts/frontend_checks.py`](../scripts/frontend_checks.py) runs the
+same frontend suites in a checkout, on the validation hosts, and in the
+workflows. `unit` selects the frontend, debugger, and WebAssembly library
+tests. `cli` selects the integration tests. Both use the release profile.
+The debug variants use the same test selections with assertions enabled.
+
+```sh
+python3 scripts/frontend_checks.py unit
+python3 scripts/frontend_checks.py cli
+python3 scripts/frontend_checks.py debug-unit
+python3 scripts/frontend_checks.py debug-cli
 ```
 
 The WebAssembly tests compile and link even without Node.js. They use Node.js
@@ -331,8 +350,8 @@ build comparisons from the Linux runners.
 | `build badc` | all five, and `ubuntu-24.04` | the release binary that later jobs use |
 | `test` | all five | the test suites in a debug build, the `--no-default-features` build, and most demo smokes |
 | `pressure` | Linux x86-64 and ARM64 | the library tests and twelve demos with the register allocator limited to N registers per bank, N in 2, 3, 5, 7, 8, 9 and 16, and on x86-64 N = 4 with the x86-64 scratch pair first in the bank and every allocation checked |
-| `feature combos` | Linux x86-64 | Checks all feature combinations in `scripts/feature_combos.py`, code generation and backend builds without frontends, `cargo package --all-features`, and the playground crate for `wasm32-unknown-unknown`. |
-| `frontends` | all five | Runs unit and CLI tests with all five opt-in frontends, including shared debugger and WebAssembly checks. Also runs the Modula-2 suites, the Hare toolchain (Linux), the C3 compiler and suites (Linux and macOS), and Clippy and documentation checks (Linux x86-64). |
+| `feature combos` | Linux x86-64 | Checks all feature combinations in `scripts/feature_combos.py`, code generation and backend builds without frontends, the all-features crate build and its compressed size against the 10 MiB upload limit, and the playground crate for `wasm32-unknown-unknown`. |
+| `frontends` | all five | Runs unit and CLI tests with all five opt-in frontends, including shared debugger and WebAssembly checks. Repeats unit tests in debug on Linux x86-64 and CLI tests in debug on macOS. Also runs the Modula-2 suites, the Hare toolchain (Linux), the C3 compiler and suites (Linux and macOS), and Clippy and documentation checks (Linux x86-64). |
 | `snapshots clean` | Linux x86-64 | `scripts/snapshots.py --check` |
 | `perf comparison` | Linux x86-64 and ARM64, Windows x64 and ARM64 | the benchmarks and the compile-throughput check |
 | demo suites | per demo | Tcl, OpenSSL (C and assembly), SymCrypt, System Informer, libmill, libdill, coroutines, uemacs, picocom, GNU Screen, Vim, CPython, nasm, yasm, edk2 |
@@ -370,8 +389,8 @@ into `.git/hooks/`:
   `cargo doc --no-deps --features full --document-private-items` with
   warnings denied, `cargo build --no-default-features --lib`, and
   `cargo clippy --all-features --all-targets -- -D warnings`.
-* `post-commit` regenerates `tests/snapshots/` and prints what changed, to
-  be folded into the commit.
+* `post-commit` checks for snapshot drift. If it reports differences, run
+  `python3 scripts/snapshots.py` and review the changes before committing them.
 
 ### The local gate
 
@@ -397,13 +416,23 @@ the committed `HEAD` and refuses a tree with uncommitted changes;
 | `cargo doc --no-deps --features full --document-private-items` with `-D warnings`, `scripts/harness_self_tests.py`, as CI's `fmt + clippy` | yes | | |
 | `scripts/feature_combos.py` and `scripts/backend_layers.py`, as in CI's `feature combos` | yes | | |
 | release build, then `scripts/cargo_test.py` in release and in debug | yes | yes | yes |
-| the frontends' badc, unit tests, and CLI tests with `--features "full modula2 hare c3 zig fortran"`, as CI's `frontends` | yes | yes | yes |
+| frontend build, unit tests, and CLI tests in release | yes | yes | yes |
+| frontend unit tests in debug | yes | | |
+| frontend CLI tests in debug | | | yes |
 | `scripts/shape_fuzz.py --count 20` | yes | | yes |
 | the library tests in release with `--features "codegen_test full"` under `BADC_MAX_GPR=2 BADC_MAX_FPR=2`, and under N = 4 with the x86-64 scratch pair first and every allocation checked, as CI's `pressure` jobs | yes | | |
 | the gating demos, run concurrently by `scripts/run_demos.py` | yes | yes | yes |
 | `scripts/compile_throughput.py --check` | yes | | yes |
 | `scripts/snapshot_drift.py`, as CI's `snapshots clean`; needs `llvm-objdump` | yes | | |
 | `demos/linux/verify.py --linker badc` over the pinned `defconfig` kernel: compile, link and boot | yes | | |
+
+For each generated input pair, `scripts/compile_throughput.py` reports
+`peak RSS/input byte` alongside the timing ratio. Each number comes from
+the compiler process for the fastest repetition at that input size.
+It excludes the separate linker. Compare the same size on the same host
+to spot memory regressions. The compiler's startup cost matters most on
+small inputs, and allocators differ in how quickly they release pages.
+Only the timing ratios have pass/fail thresholds.
 
 The gating demos are `GATING_DEMOS` in the script, with the reason for each.
 At this commit they are OpenSSL on Linux, one configuration per

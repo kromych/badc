@@ -417,15 +417,24 @@ fn iso_c_binding_kinds_follow_the_c_data_model() {
             ..SemaOptions::default()
         };
         let (_, mods) = analyze_units(&[unit], opts).expect("sema");
-        let mut c = String::from("#include <stdint.h>\n#include <stddef.h>\n#include <float.h>\n");
+        let mut c = String::new();
+        if cfg!(feature = "headers") {
+            c.push_str("#include <stdint.h>\n#include <stddef.h>\n#include <float.h>\n");
+        }
         for &(name, ty) in C_TYPES {
             let Some(&ConstVal::Int(k, _)) = mods[0].constants.get(&format!("k_{name}")) else {
                 panic!("{target:?}: {name} is not an integer constant");
             };
+            // Only the typedefs require headers. Without float.h, use the
+            // compiler's underlying predefines for the floating-point model.
+            if !cfg!(feature = "headers") && ty.ends_with("_t") {
+                continue;
+            }
             let model = |kind: u8| {
                 let f = real_format(kind).unwrap();
+                let affix = if cfg!(feature = "headers") { "" } else { "__" };
                 format!(
-                    "{ty}_MANT_DIG == {} && {ty}_MAX_EXP == {}",
+                    "{affix}{ty}_MANT_DIG{affix} == {} && {affix}{ty}_MAX_EXP{affix} == {}",
                     f.precision(),
                     f.max_exponent() + 1
                 )

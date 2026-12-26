@@ -79,7 +79,7 @@ pub(super) fn run_intrinsic(
         C5Error::Runtime(format!("vm_ssa: unknown Intrinsic discriminant {kind}"))
     })?;
     match intr {
-        Intrinsic::FunctionPrefix => Err(C5Error::Runtime(
+        Intrinsic::FunctionPrefix | Intrinsic::FunctionBounds => Err(C5Error::Runtime(
             "vm_ssa: FunctionPrefix is answered where the program is in reach".to_string(),
         )),
         Intrinsic::CycleCounter => Err(C5Error::Runtime(
@@ -327,6 +327,33 @@ pub(super) fn run_intrinsic(
         Intrinsic::PlatformRegister => Err(C5Error::Runtime(
             "vm_ssa: the platform register x18 is not modeled under --interp".to_string(),
         )),
+        Intrinsic::WasmMemorySize | Intrinsic::WasmMemoryGrow if mem.target.is_wasm() => {
+            if !matches!(args.first(), Some(&index) if frame.regs[index as usize] == 0) {
+                return Err(C5Error::Runtime(
+                    "vm_ssa: expected WebAssembly memory index 0".to_string(),
+                ));
+            }
+            frame.regs[v as usize] = if intr == Intrinsic::WasmMemorySize {
+                mem.wasm_pages() as i64
+            } else {
+                let &delta = args.get(1).ok_or_else(|| {
+                    C5Error::Runtime("vm_ssa: missing memory.grow delta".to_string())
+                })?;
+                let raw = frame.regs[delta as usize];
+                let pages = if mem.ptr_width() == 4 {
+                    raw as u32 as u64
+                } else {
+                    raw as u64
+                };
+                let failure = if mem.ptr_width() == 4 {
+                    u32::MAX as i64
+                } else {
+                    -1
+                };
+                mem.wasm_grow(pages).map_or(failure, |n| n as i64)
+            };
+            Ok(())
+        }
         Intrinsic::WasmMemorySize | Intrinsic::WasmMemoryGrow => Err(C5Error::Runtime(format!(
             "vm_ssa: Intrinsic::{intr:?} is WebAssembly-only and not supported here",
         ))),

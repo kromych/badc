@@ -104,6 +104,7 @@ pub struct TypedGlobal {
     pub id: GlobalId,
     pub name: String,
     pub link_name: String,
+    pub section: Option<String>,
     pub ty: TypeId,
     pub is_const: bool,
     pub is_tlocal: bool,
@@ -112,6 +113,7 @@ pub struct TypedGlobal {
     pub is_external_linkage: bool,
     /// `@nostrip`: kept in its unit's object when nothing references it.
     pub is_nostrip: bool,
+    pub is_weak: bool,
     pub is_stdlib: bool,
     /// The name as C3 qualifies it, `module::name`; a static local's is its
     /// identifier.
@@ -193,6 +195,7 @@ pub struct TypedFn {
     pub is_exported: bool,
     pub is_external_linkage: bool,
     pub is_nostrip: bool,
+    pub is_weak: bool,
     pub is_stdlib: bool,
     pub is_noreturn: bool,
     pub is_test: bool,
@@ -262,7 +265,7 @@ pub enum TypedStmtKind {
     },
     Assert {
         cond: TypedExpr,
-        msg: String,
+        msg: Vec<u8>,
     },
     InlineAsm {
         template: Vec<u8>,

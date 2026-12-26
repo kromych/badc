@@ -212,6 +212,23 @@ pub trait Host {
         -EROFS
     }
 
+    /// Create one directory, applying the host's umask to the requested
+    /// mode on Unix. Return zero or a negative errno.
+    fn mkdir(&mut self, _name: &str, _mode: u32) -> i64 {
+        -EROFS
+    }
+
+    /// Remove an empty directory. Return zero or a negative errno,
+    /// using -39 for a nonempty directory.
+    fn rmdir(&mut self, _name: &str) -> i64 {
+        -EROFS
+    }
+
+    /// Move a file or directory. Return zero or a negative errno.
+    fn rename(&mut self, _from: &str, _to: &str) -> i64 {
+        -EROFS
+    }
+
     /// A temporary file open for update and removed when it is closed or
     /// the program ends (C99 7.19.4.3). Returns a fresh fd, or minus the
     /// `errno` value of the failure; the default has no files to write.
@@ -282,6 +299,8 @@ pub trait Host {
 const ENOENT: i64 = 2;
 pub(crate) const EBADF: i64 = 9;
 const EROFS: i64 = 30;
+/// The VM translates this host code to the guest's ENOTEMPTY.
+pub(crate) const ENOTEMPTY: i64 = 39;
 
 #[cfg(feature = "std")]
 mod std_host {
@@ -396,6 +415,8 @@ mod std_host {
             ErrorKind::NotFound => 2,
             ErrorKind::PermissionDenied => 13,
             ErrorKind::AlreadyExists => 17,
+            ErrorKind::CrossesDevices => 18,
+            ErrorKind::DirectoryNotEmpty => super::ENOTEMPTY,
             ErrorKind::NotADirectory => 20,
             ErrorKind::IsADirectory => 21,
             ErrorKind::InvalidInput => 22,
@@ -537,8 +558,38 @@ mod std_host {
         fn remove(&mut self, name: &str) -> i64 {
             match std::fs::remove_file(name) {
                 Ok(()) => 0,
+                // Some hosts report permission denied for directories.
+                // POSIX remove must distinguish them from unwritable files.
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::PermissionDenied
+                        && std::fs::symlink_metadata(name).is_ok_and(|m| m.is_dir()) =>
+                {
+                    -21
+                }
                 Err(e) => -errno_of(&e),
             }
+        }
+
+        fn mkdir(&mut self, name: &str, mode: u32) -> i64 {
+            #[cfg(unix)]
+            let result = {
+                use std::os::unix::fs::DirBuilderExt;
+                std::fs::DirBuilder::new().mode(mode & 0o7777).create(name)
+            };
+            #[cfg(not(unix))]
+            let result = {
+                let _ = mode;
+                std::fs::create_dir(name)
+            };
+            result.map_or_else(|e| -errno_of(&e), |()| 0)
+        }
+
+        fn rmdir(&mut self, name: &str) -> i64 {
+            std::fs::remove_dir(name).map_or_else(|e| -errno_of(&e), |()| 0)
+        }
+
+        fn rename(&mut self, from: &str, to: &str) -> i64 {
+            std::fs::rename(from, to).map_or_else(|e| -errno_of(&e), |()| 0)
         }
 
         fn tmpfile(&mut self) -> i64 {

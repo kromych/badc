@@ -80,8 +80,8 @@ fn every_uninitialized_object_is_filled_under_llp64() {
     all(target_os = "macos", target_arch = "aarch64"),
 ))]
 mod jit_lane {
-    use super::{fixture_program, program_for};
-    use crate::{AutoVarInit, NativeOptions, jit_run, jit_run_with_options};
+    use super::fixture_program;
+    use crate::{AutoVarInit, jit_run};
 
     fn jit_exit(mode: AutoVarInit) -> i32 {
         jit_run(
@@ -106,8 +106,11 @@ mod jit_lane {
     /// program's own stores before any read a correct program makes, so
     /// no result may move, and the promotion has to take the extra
     /// store in its stride.
+    #[cfg(all(feature = "assembler", feature = "linker", feature = "optimizer"))]
     #[test]
     fn zero_leaves_every_fixture_result_unchanged() {
+        use super::program_for;
+        use crate::{NativeOptions, jit_run_with_options};
         let table = crate::c5::tests::jit::parity();
         let failures = crate::c5::tests::parity_failures(&table, |name, expected| {
             let src = crate::c5::tests::load_fixture(name);
@@ -165,6 +168,9 @@ fn text_for(src: &str, target: Target, mode: AutoVarInit, optimize: bool) -> all
 #[cfg(feature = "linker")]
 fn the_attribute_and_a_register_binding_opt_out() {
     for (target, sp) in [(Target::LinuxX64, "rsp"), (Target::LinuxAarch64, "sp")] {
+        if !super::native_target_enabled(target) {
+            continue;
+        }
         let opted_out = alloc::format!(
             "int trailing(int v) {{ int __attribute__((uninitialized)) x; x = v; return x; }}\n\
              int leading(int v) {{ __attribute__((uninitialized)) int a[4]; a[0] = v; return a[0]; }}\n\
@@ -192,10 +198,11 @@ fn the_attribute_and_a_register_binding_opt_out() {
 /// immediate the emitters skip, so the text is the unflagged one.
 #[test]
 #[cfg(feature = "linker")]
+#[cfg(feature = "optimizer")]
 fn a_promoted_scalar_written_before_any_read_costs_nothing_at_o() {
     let src = "int f(int v) { int x; x = v * 3; return x + 1; }\n\
                long g(long *p) { long n; n = *p; return n; }\n";
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         for mode in [AutoVarInit::Zero, AutoVarInit::Pattern] {
             assert_eq!(
                 text_for(src, target, mode, true),

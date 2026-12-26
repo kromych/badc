@@ -43,6 +43,50 @@ fn must_badc(dir: &Path, args: &[&str]) -> std::process::Output {
     out
 }
 
+#[test]
+fn interp_links_heap_base_and_grows_linear_memory() {
+    let dir = tempdir("interp-pages");
+    write_src(
+        &dir,
+        "pages.c",
+        r#"
+#include <stddef.h>
+extern unsigned char __heap_base[];
+static unsigned char *saved = __heap_base + 17;
+int main(int argc, char **argv) {
+    unsigned char *heap = __heap_base;
+    size_t pages = __builtin_wasm_memory_size(0);
+    if (saved != heap + 17 || (size_t)heap % 16 || !heap) return 1;
+    if (pages == 0 || (size_t)heap + 18 > pages * 65536) return 2;
+    *saved = 45;
+    if (__builtin_wasm_memory_grow(0, 0) != pages) return 3;
+    if (__builtin_wasm_memory_grow(0, 2) != pages) return 4;
+    if (__builtin_wasm_memory_size(0) != pages + 2 || heap[17] != 45) return 5;
+    volatile unsigned char *chunk = (unsigned char *)(pages * 65536);
+    if (chunk[0] || chunk[131071]) return 6;
+    chunk[131071] = 99;
+    if (__builtin_wasm_memory_grow(0, (size_t)-1) != (size_t)-1) return 7;
+    if (__builtin_wasm_memory_size(0) != pages + 2 || chunk[131071] != 99) return 8;
+    return 0;
+}
+"#,
+    );
+    for target in ["wasm32", "wasm32-wasi", "wasm64", "wasm64-wasi"] {
+        let target = format!("--target={target}");
+        must_badc(&dir, &[&target, "--interp", "pages.c"]);
+        must_badc(
+            &dir,
+            &[
+                &target,
+                "--interp",
+                "--track-pointers",
+                "pages.c",
+                "extra argument",
+            ],
+        );
+    }
+}
+
 /// Run a short Node.js script with `wasm_path` as `process.argv[2]` and return stdout.
 fn run_node(script: &str, wasm_path: &Path) -> String {
     let out = Command::new("node")
@@ -514,7 +558,7 @@ fn a_link_collects_unreached_code_and_data_unless_told_not_to() {
         &dir,
         "dead.c",
         r#"
-        unsigned char dead_blob[8192] = { [0] = 1, [4096] = 2, [8191] = 3 };
+        unsigned char dead_blob[8192] = { [0 ... 8191] = 1 };
         int dead_fn(int i) { return dead_blob[i & 8191] + 99; }
         "#,
     );

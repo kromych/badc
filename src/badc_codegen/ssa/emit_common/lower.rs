@@ -671,12 +671,14 @@ fn place_entry<B: LowerTarget>(
     // Under `-fsanitize=function` the 8 bytes ahead of the symbol hold
     // the signature and the type hash, unless no-ops take them.
     let prefix = func_ssa.type_hash.filter(|_| entry.nops_before == 0);
-    b.align_entry(st, align, if prefix.is_some() { 8 } else { 0 });
+    let lead = prefix.map_or(0, |h| if h.bounds.is_some() { 16 } else { 8 });
+    b.align_entry(st, align, lead);
     if let Some(hash) = prefix {
-        st.text_data_ranges.push((st.code.len(), 8));
-        let signature = crate::badc_codegen::op::FUNCTION_PREFIX_SIGNATURE;
-        st.code.extend_from_slice(&signature.to_le_bytes());
-        st.code.extend_from_slice(&hash.to_le_bytes());
+        st.text_data_ranges.push((st.code.len(), lead));
+        if let Some(bounds) = hash.bounds {
+            st.code.extend_from_slice(&u64::from(bounds).to_le_bytes());
+        }
+        st.code.extend_from_slice(&hash.prefix().to_le_bytes());
     }
     if entry.nops_before + entry.nops_after > 0 {
         st.patchable_entries.push(EntryArea {
@@ -1025,18 +1027,8 @@ pub(crate) fn lower_unit<B: LowerTarget>(
     // `pc_to_native` table holds every reachable PC.
     let pc_extent = pc_extent_for_lowering(program, &ssa_funcs);
     st.pc_to_native = alloc::vec![usize::MAX; pc_extent + 1];
-    // The callees whose definition or external declaration is variadic. A
-    // direct call to one is placed as variadic even where the call site saw
-    // no prototype, a library call as its binding's signature states; the
-    // allocator and the emitters read only the call's flag.
-    let mut variadic_targets: alloc::collections::BTreeSet<usize> = ssa_funcs
-        .iter()
-        .filter(|f| f.is_variadic)
-        .map(|f| f.ent_pc)
-        .collect();
     b.note_callees(&ssa_funcs);
     {
-        use crate::badc_codegen::symbol::Linkage;
         let extern_pcs: alloc::collections::BTreeSet<usize> = program
             .extern_function_imports
             .iter()
@@ -1047,9 +1039,6 @@ pub(crate) fn lower_unit<B: LowerTarget>(
             {
                 continue;
             }
-            if sym.linkage == Linkage::External && sym.is_variadic() {
-                variadic_targets.insert(sym.val as usize);
-            }
             b.note_extern_callee(sym);
         }
     }
@@ -1059,25 +1048,6 @@ pub(crate) fn lower_unit<B: LowerTarget>(
     let abs32 = native.abs32_addrs(target);
     let extern_abs = abs32 && native.code_model == crate::badc_codegen::target::CodeModel::Kernel;
     for f in ssa_funcs.iter_mut() {
-        for inst in f.insts.iter_mut() {
-            match inst {
-                Inst::Call { target_pc, call } if variadic_targets.contains(target_pc) => {
-                    call.callee_variadic = true;
-                }
-                Inst::CallExt { binding_idx, call } => {
-                    let imp = imports
-                        .index_of_binding(*binding_idx)
-                        .map(|i| &imports.imports[i]);
-                    if let Some(imp) = imp {
-                        call.callee_variadic = imp.is_variadic;
-                        if imp.is_variadic {
-                            call.fixed_args = imp.fixed_args;
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
         prepare_for_allocation(f, target, &native, (abs32, extern_abs))?;
     }
     #[cfg(feature = "codegen_test")]

@@ -20,6 +20,8 @@ pub(crate) struct ReachableSet {
     pub fns: BTreeSet<FnId>,
     pub extern_fns: BTreeSet<FnId>,
     pub globals: BTreeSet<GlobalId>,
+    /// Definitions provided by another object in this invocation.
+    pub external_globals: BTreeSet<GlobalId>,
 }
 
 struct DceCtx<'a> {
@@ -32,7 +34,14 @@ struct DceCtx<'a> {
 }
 
 impl ReachableSet {
-    pub(crate) fn compute(typed: &TypedProgram, test_mode: bool) -> Self {
+    pub(crate) fn compute(
+        typed: &TypedProgram,
+        test_mode: bool,
+        primary: usize,
+        object_units: core::ops::Range<usize>,
+    ) -> Self {
+        let sibling =
+            |file: u32| file as usize != primary && object_units.contains(&(file as usize));
         let fn_by_id: BTreeMap<FnId, &TypedFn> = typed.fns.iter().map(|f| (f.id, f)).collect();
         let mut ctx = DceCtx {
             typed,
@@ -41,19 +50,26 @@ impl ReachableSet {
                 fns: BTreeSet::new(),
                 extern_fns: BTreeSet::new(),
                 globals: BTreeSet::new(),
+                external_globals: BTreeSet::new(),
             },
             fn_queue: VecDeque::new(),
             glob_queue: VecDeque::new(),
             live_iface_hashes: BTreeSet::new(),
         };
 
-        // 1. Seed root functions.
-        if let Some(entry) = typed.entry_fn {
-            ctx.enqueue_fn(entry);
-        }
+        // 1. A sibling's public definitions can be referenced but belong to
+        // its object. Local helpers used by an imported macro remain available.
         for f in &typed.fns {
-            let is_root = !f.is_stdlib
+            if sibling(f.source_file) {
+                if f.is_external_linkage || f.is_exported {
+                    ctx.extern_fn_ids.insert(f.id);
+                }
+                continue;
+            }
+            let is_root = Some(f.id) == typed.entry_fn
+                || !f.is_stdlib
                 || f.is_exported
+                || f.is_nostrip
                 || f.init_priority.is_some()
                 || f.finalizer_priority.is_some()
                 || (test_mode && f.is_test);
@@ -64,7 +80,13 @@ impl ReachableSet {
         // 2. Seed root globals: the named non-stdlib globals and the exported
         // ones. A compiler-made global is live only through a reference.
         for g in &typed.globals {
-            if (!g.is_stdlib && !g.artificial) || g.is_exported {
+            if sibling(g.source_file) {
+                if g.is_external_linkage || g.is_exported {
+                    ctx.reachable.external_globals.insert(g.id);
+                }
+                continue;
+            }
+            if (!g.is_stdlib && !g.artificial) || g.is_exported || g.is_nostrip {
                 ctx.enqueue_glob(g.id);
             }
         }
@@ -94,9 +116,10 @@ impl ReachableSet {
             if !ctx.live_iface_hashes.is_empty() {
                 for entry in &typed.iface_impls {
                     if ctx.live_iface_hashes.contains(&entry.method_hash)
-                        && ctx.reachable.fns.insert(entry.fn_id)
+                        && !ctx.reachable.fns.contains(&entry.fn_id)
+                        && !ctx.reachable.extern_fns.contains(&entry.fn_id)
                     {
-                        ctx.fn_queue.push_back(entry.fn_id);
+                        ctx.enqueue_fn(entry.fn_id);
                         progressed = true;
                     }
                 }
@@ -119,6 +142,7 @@ pub(crate) fn globals_named_by(typed: &TypedProgram, expr: &TypedExpr) -> BTreeS
             fns: BTreeSet::new(),
             extern_fns: BTreeSet::new(),
             globals: BTreeSet::new(),
+            external_globals: BTreeSet::new(),
         },
         fn_queue: VecDeque::new(),
         glob_queue: VecDeque::new(),
@@ -138,7 +162,7 @@ impl DceCtx<'_> {
     }
 
     fn enqueue_glob(&mut self, gid: GlobalId) {
-        if self.reachable.globals.insert(gid) {
+        if self.reachable.globals.insert(gid) && !self.reachable.external_globals.contains(&gid) {
             self.glob_queue.push_back(gid);
         }
     }

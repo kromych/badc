@@ -190,6 +190,8 @@ pub(crate) fn mem_transfer_chunks(size: i64, align: u32) -> Vec<(i64, u32)> {
 /// read-modify-write kinds to `Inst::AtomicRmw` / `Inst::AtomicCas`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AtomicKind {
+    /// Whether a run-time size names a lock-free atomic width.
+    IsLockFree,
     /// `atomic_load(p)` -- yield `*p`.
     Load,
     /// `atomic_store(p, v)` -- `*p = v`, no value.
@@ -204,6 +206,7 @@ pub(crate) enum AtomicKind {
     FetchAnd,
     FetchOr,
     FetchXor,
+    /// NAND, maximum and minimum read-modify-write builtins, including
     /// MSVC's `_InterlockedNand` / `_InterlockedMax` / `_InterlockedMin`
     /// families: store `~(*p & v)`, the greater or the lesser of `*p` and
     /// `v` (compared as the object's type is signed or not), and yield the
@@ -224,6 +227,9 @@ pub(crate) enum AtomicKind {
     AndFetch,
     OrFetch,
     XorFetch,
+    NandFetch,
+    MaxFetch,
+    MinFetch,
     /// `__sync_val_compare_and_swap(p, old, new)` -- if `*p == old`
     /// store `new`; yield the prior `*p` in either case. `args` are
     /// `[p, old, new]` (`old`/`new` are by value, not pointers).
@@ -240,6 +246,23 @@ pub(crate) enum AtomicKind {
     /// `atomic_init(p, v)` (C17 7.17.2.2), clang's `__c11_atomic_init`: the
     /// non-atomic store of `v`, an object's lock word cleared. No value.
     Init,
+}
+
+impl AtomicKind {
+    /// Whether an atomic read-modify-write yields the stored value.
+    pub(crate) fn returns_new(self) -> bool {
+        matches!(
+            self,
+            Self::AddFetch
+                | Self::SubFetch
+                | Self::AndFetch
+                | Self::OrFetch
+                | Self::XorFetch
+                | Self::NandFetch
+                | Self::MaxFetch
+                | Self::MinFetch
+        )
+    }
 }
 
 /// Storage-unit width + bit position for a bitfield reference. The
@@ -1025,7 +1048,7 @@ use crate::depth::expr_depth_limit;
 pub(crate) struct Ast {
     pub exprs: Vec<Expr>,
     /// The height of each expression's tree: one more than its tallest
-    /// operand's. Same length as `exprs`.
+    /// operand's. Same length as `exprs` during parsing.
     pub(crate) expr_depth: Vec<u32>,
     /// `exprs.len()` at the entry of each open level of parser nesting. An
     /// expression that holds others out of its own fields is built inside
@@ -1222,7 +1245,9 @@ pub(crate) enum ValueTest {
     /// A function pointer called: where not null and the function it
     /// points to carries a `-fsanitize=function` prefix, the prefix's
     /// hash equal to `hash`, the called type's.
-    FunctionType { hash: u32 },
+    FunctionType {
+        hash: crate::badc_codegen::op::FunctionTypeHash,
+    },
 }
 
 /// A runtime check of the operation at a node (`-fsanitize=`): what it
@@ -1389,6 +1414,22 @@ impl Expr {
 }
 
 impl Ast {
+    /// The walker borrows each completed tree while building SSA. Drop
+    /// the parser's scratch space and trim the node and source arenas
+    /// now that the parser will no longer append to them.
+    pub(crate) fn finish_parsing(&mut self) {
+        self.expr_depth = Vec::new();
+        self.nest_marks = Vec::new();
+        self.folds = Default::default();
+
+        self.exprs.shrink_to_fit();
+        self.stmts.shrink_to_fit();
+        self.decls.shrink_to_fit();
+        self.expr_src.shrink_to_fit();
+        self.stmt_src.shrink_to_fit();
+        self.decl_src.shrink_to_fit();
+    }
+
     pub(crate) fn new() -> Self {
         Self::default()
     }
@@ -1863,6 +1904,12 @@ mod tests {
         let ret = ast.push_stmt(Stmt::Return(Some(sum)), src);
         ast.body = Some(ret);
 
+        ast.folds.get_mut().insert((one, 0), Some(1));
+        ast.nest_marks.reserve(4);
+        ast.finish_parsing();
+        assert_eq!(ast.expr_depth.capacity(), 0);
+        assert_eq!(ast.nest_marks.capacity(), 0);
+        assert!(ast.folds.borrow().is_empty());
         assert_eq!(ast.exprs.len(), 3);
         assert_eq!(ast.expr_src.len(), 3);
         assert_eq!(ast.stmts.len(), 1);

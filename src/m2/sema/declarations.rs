@@ -3,10 +3,34 @@
 use super::{
     BTreeMap, BTreeSet, Callee, CaseLabel, CompilationUnit, ConstVal, ConstructorElement, DeclId,
     DeclKind, DefBindingMode, ErrorKind, ExprId, ExprKind, FieldList, FormalType, GlobalVar,
-    LocalId, LocalVar, M2TypeId, M2TypeKind, ParamId, ParamSig, ParamVar, ProcBody, ProcCtx,
-    ProcDecl, ProcHeading, ProcId, ProcSig, Selector, Sema, Span, StaticLinkSource, String, Sym,
-    TypeId, TypeKind, TypedProc, TypedStmt, TypedStmtKind, Vec, fold, format,
+    LocalId, LocalModule, LocalVar, M2TypeId, M2TypeKind, ParamId, ParamSig, ParamVar, ProcBody,
+    ProcCtx, ProcDecl, ProcHeading, ProcId, ProcSig, Selector, Sema, Span, StaticLinkSource,
+    String, Sym, TypeId, TypeKind, TypedProc, TypedStmt, TypedStmtKind, Vec, format, import_names,
 };
+
+/// Visit ready declarations in source order, leaving a nonzero count on
+/// declarations that depend on a cycle or an unavailable name.
+fn dependency_order<'a>(
+    waiting: &'a mut [usize],
+    dependents: &'a [Vec<usize>],
+) -> impl Iterator<Item = usize> + 'a {
+    use alloc::collections::BinaryHeap;
+    use core::cmp::Reverse;
+    let mut ready: BinaryHeap<_> = (0..waiting.len())
+        .filter(|&i| waiting[i] == 0)
+        .map(Reverse)
+        .collect();
+    core::iter::from_fn(move || {
+        let Reverse(i) = ready.pop()?;
+        for &k in &dependents[i] {
+            waiting[k] -= 1;
+            if waiting[k] == 0 {
+                ready.push(Reverse(k));
+            }
+        }
+        Some(i)
+    })
+}
 
 impl Sema {
     pub(super) fn register_decl_headers(
@@ -36,15 +60,27 @@ impl Sema {
                     let tid = if td.ty.is_none() && is_def {
                         let mod_name = self.prefix_stack.last().cloned().unwrap_or_default();
                         let pw = self.types.ptr_width;
-                        self.types.add(
+                        let (size, align) = if self.types.extended_opaque {
+                            *self
+                                .opaque_layouts
+                                .entry((mod_name.clone(), td.name.name.clone()))
+                                .or_insert((pw, pw))
+                        } else {
+                            (pw, pw)
+                        };
+                        let tid = self.types.add(
                             M2TypeKind::Opaque {
                                 module: mod_name,
                                 name: td.name.name.clone(),
                                 concrete: None,
                             },
-                            pw,
-                            pw,
-                        )
+                            size,
+                            align,
+                        );
+                        if self.types.extended_opaque {
+                            self.opaque_decls.push((tid, td.name.span));
+                        }
+                        tid
                     } else {
                         self.types.add(M2TypeKind::ForwardPlaceholder, 0, 1)
                     };
@@ -67,10 +103,10 @@ impl Sema {
         unit: &CompilationUnit,
         id: TypeId,
         pending_types: &BTreeSet<String>,
-        pending_consts: &BTreeSet<String>,
+        pending_values: &BTreeSet<String>,
     ) -> bool {
         Self::visit_type_names(unit, id, &mut |n, type_only| {
-            pending_types.contains(n) || (!type_only && pending_consts.contains(n))
+            pending_types.contains(n) || (!type_only && pending_values.contains(n))
         })
     }
 
@@ -86,6 +122,7 @@ impl Sema {
             | ExprKind::Real(_)
             | ExprKind::Char(_)
             | ExprKind::String { .. } => false,
+            ExprKind::RealProperty { ty, .. } => ty.parts.len() == 1 && f(&ty.parts[0].name, true),
             ExprKind::Paren(e) | ExprKind::Unary { operand: e, .. } => {
                 Self::visit_expr_names(unit, *e, f)
             }
@@ -232,13 +269,15 @@ impl Sema {
                 .get(self.types.resolve_opaque(resolved))
                 .kind
                 .clone();
-            if !matches!(
-                implemented,
-                M2TypeKind::Pointer { .. }
-                    | M2TypeKind::Address
-                    | M2TypeKind::Opaque { .. }
-                    | M2TypeKind::Error
-            ) {
+            if !self.types.extended_opaque
+                && !matches!(
+                    implemented,
+                    M2TypeKind::Pointer { .. }
+                        | M2TypeKind::Address
+                        | M2TypeKind::Opaque { .. }
+                        | M2TypeKind::Error
+                )
+            {
                 self.error(
                     ErrorKind::Type,
                     td.name.span,
@@ -275,10 +314,8 @@ impl Sema {
                 && let Some(top) = self.scopes.last_mut()
             {
                 for (idx, vname) in variants.iter().enumerate() {
-                    top.entry(vname.clone()).or_insert(Sym::Const {
-                        val: ConstVal::Int(idx as i128),
-                        ty: target_enum,
-                    });
+                    top.entry(vname.clone())
+                        .or_insert(Sym::constant(ConstVal::Int(idx as i128), target_enum));
                 }
             }
         } else {
@@ -290,15 +327,12 @@ impl Sema {
             }
             self.types.set_name(tid, td.name.name.clone());
             if let M2TypeKind::Enum { variants, .. } = self.types.get(tid).kind.clone() {
-                for (idx, vname) in variants.iter().enumerate() {
-                    if let Some(top) = self.scopes.last_mut() {
-                        top.insert(
-                            vname.clone(),
-                            Sym::Const {
-                                val: ConstVal::Int(idx as i128),
-                                ty: tid,
-                            },
-                        );
+                for vname in &variants {
+                    if let Some(Sym::Const { ty, .. }) =
+                        self.scopes.last_mut().and_then(|s| s.get_mut(vname))
+                        && *ty == resolved
+                    {
+                        *ty = tid;
                     }
                 }
             }
@@ -319,31 +353,51 @@ impl Sema {
         let mut const_decls: Vec<(DeclId, bool)> = Vec::new();
         let mut proc_consts: Vec<DeclId> = Vec::new();
         let mut pending_types: BTreeSet<String> = BTreeSet::new();
-        let mut pending_consts: BTreeSet<String> = BTreeSet::new();
+        let mut pending_values: BTreeSet<String> = BTreeSet::new();
         let mut local_proc_names: BTreeSet<String> = BTreeSet::new();
-        let mut local_mod_names: BTreeSet<String> = BTreeSet::new();
-        let mut has_local_mods = false;
+        let mut local_mods = Vec::new();
+        let mut local_mod_names = BTreeMap::new();
 
         for &did in decls {
             match &unit.decl(did).kind {
                 DeclKind::Proc(pd) => {
                     local_proc_names.insert(pd.heading.name.name.clone());
+                    pending_values.insert(pd.heading.name.name.clone());
+                }
+                DeclKind::Var(vd) => {
+                    pending_values.extend(vd.vars.iter().map(|v| v.name.name.clone()));
                 }
                 DeclKind::LocalModule(lm) => {
-                    has_local_mods = true;
-                    local_mod_names.insert(lm.name.name.clone());
+                    let i = local_mods.len();
+                    local_mods.push(lm);
                     if let Some(exp) = &lm.export {
-                        for n in &exp.names {
-                            local_mod_names.insert(n.name.clone());
+                        local_mod_names.entry(lm.name.name.as_str()).or_insert(i);
+                        if !exp.qualified {
+                            let exported: BTreeSet<_> =
+                                exp.names.iter().map(|n| n.name.as_str()).collect();
+                            for &name in &exported {
+                                local_mod_names.entry(name).or_insert(i);
+                            }
+                            // An unqualified enum export brings its members
+                            // into the enclosing scope too (check_local_module).
+                            for &id in &lm.block.decls {
+                                if let DeclKind::Type(td) = &unit.decl(id).kind
+                                    && let Some(ty) = td.ty
+                                    && let TypeKind::Enum(members) = &unit.ty(ty).kind
+                                    && exported.contains(td.name.name.as_str())
+                                {
+                                    for member in members {
+                                        local_mod_names.entry(member.name.as_str()).or_insert(i);
+                                    }
+                                }
+                            }
                         }
                     }
                 }
                 _ => {}
             }
         }
-        for name in &local_mod_names {
-            pending_types.insert(name.clone());
-        }
+        pending_types.extend(local_mod_names.keys().copied().map(String::from));
 
         for &did in decls {
             match &unit.decl(did).kind {
@@ -365,10 +419,10 @@ impl Sema {
                         }
                         _ => false,
                     };
+                    pending_values.insert(cd.name.name.clone());
                     if is_proc_alias {
                         proc_consts.push(did);
                     } else {
-                        pending_consts.insert(cd.name.name.clone());
                         const_decls.push((did, false));
                     }
                 }
@@ -402,7 +456,7 @@ impl Sema {
             &mut type_decls,
             &mut const_decls,
             &mut pending_types,
-            &mut pending_consts,
+            &mut pending_values,
             &mut defined_tids,
             is_def,
         );
@@ -411,14 +465,18 @@ impl Sema {
         let mut done_vars: BTreeSet<u32> = BTreeSet::new();
         let mut done_procs: BTreeSet<u32> = BTreeSet::new();
 
-        if has_local_mods {
-            // Register non-dependent VARs and PROCEDURE headings first so local
-            // modules can IMPORT them from the enclosing scope.
+        if !local_mods.is_empty() || const_decls.iter().any(|(_, done)| !done) {
+            // A constant may inspect a variable's type or name a procedure
+            // inside a constructor. Bind those names before checking it, as
+            // for imports of the enclosing scope by local modules.
             for &did in decls {
                 if let DeclKind::Var(vd) = &unit.decl(did).kind
-                    && !Self::type_uses_pending(unit, vd.ty, &pending_types, &pending_consts)
+                    && !Self::type_uses_pending(unit, vd.ty, &pending_types, &pending_values)
                 {
                     self.register_var_decl(unit, vd, in_proc, exported);
+                    for v in &vd.vars {
+                        pending_values.remove(&v.name.name);
+                    }
                     done_vars.insert(did.0);
                 }
             }
@@ -436,16 +494,13 @@ impl Sema {
                             .is_some_and(|r| pending_types.contains(&r.parts[0].name));
                     if !uses_pend {
                         self.register_proc_heading(unit, pd, is_def, exported, def_items);
+                        pending_values.remove(&pd.heading.name.name);
                         done_procs.insert(did.0);
                     }
                 }
             }
-            for &did in decls {
-                if let DeclKind::LocalModule(lm) = &unit.decl(did).kind {
-                    self.check_local_module(unit, lm);
-                }
-            }
-            for name in &local_mod_names {
+            self.check_local_modules(unit, &local_mods, &local_mod_names);
+            for &name in local_mod_names.keys() {
                 pending_types.remove(name);
             }
             self.resolve_types_and_consts_in_order(
@@ -453,7 +508,7 @@ impl Sema {
                 &mut type_decls,
                 &mut const_decls,
                 &mut pending_types,
-                &mut pending_consts,
+                &mut pending_values,
                 &mut defined_tids,
                 is_def,
             );
@@ -492,15 +547,6 @@ impl Sema {
             self.compute_layout(tid, &mut visiting, span);
         }
 
-        for (did, done) in &mut const_decls {
-            if !*done && let DeclKind::Const(cd) = &unit.decl(*did).kind {
-                let (val, ty) = self.const_value(unit, cd.value);
-                self.define(cd.name.name.clone(), Sym::Const { val, ty }, cd.name.span);
-                pending_consts.remove(&cd.name.name);
-                *done = true;
-            }
-        }
-
         for &did in decls {
             if !done_vars.contains(&did.0)
                 && let DeclKind::Var(vd) = &unit.decl(did).kind
@@ -526,6 +572,58 @@ impl Sema {
                 self.define(cd.name.name.clone(), sym, cd.name.span);
             }
         }
+        for (did, done) in const_decls {
+            if !done && let DeclKind::Const(cd) = &unit.decl(did).kind {
+                let (val, ty) = self.const_value(unit, cd.value);
+                self.define(cd.name.name.clone(), Sym::constant(val, ty), cd.name.span);
+            }
+        }
+    }
+
+    /// A local module may import a later sibling or one of its unqualified
+    /// exports. Resolve these names before checking the importing module,
+    /// but keep each module's nested initializers and finalizers in place.
+    fn check_local_modules(
+        &mut self,
+        unit: &CompilationUnit,
+        modules: &[&LocalModule],
+        providers: &BTreeMap<&str, usize>,
+    ) {
+        if modules.len() < 2 {
+            for m in modules {
+                self.check_local_module(unit, m);
+            }
+            return;
+        }
+        let mut waiting = alloc::vec![0usize; modules.len()];
+        let mut dependents = alloc::vec![Vec::new(); modules.len()];
+        for (i, m) in modules.iter().enumerate() {
+            for name in import_names(&m.imports) {
+                if let Some(&j) = providers.get(name)
+                    && j != i
+                {
+                    waiting[i] += 1;
+                    dependents[j].push(i);
+                }
+            }
+        }
+        let mut order: Vec<_> = dependency_order(&mut waiting, &dependents).collect();
+        // Still check cyclic imports, so missing names get normal diagnostics.
+        order.extend((0..modules.len()).filter(|&i| waiting[i] != 0));
+        let mut bodies = alloc::vec![(Vec::new(), Vec::new()); modules.len()];
+        for i in order {
+            let init = self.init_procs.len();
+            let fini = self.finally_procs.len();
+            self.check_local_module(unit, modules[i]);
+            bodies[i] = (
+                self.init_procs.split_off(init),
+                self.finally_procs.split_off(fini),
+            );
+        }
+        for (init, fini) in bodies {
+            self.init_procs.extend(init);
+            self.finally_procs.extend(fini);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -535,7 +633,7 @@ impl Sema {
         type_decls: &mut [(DeclId, bool)],
         const_decls: &mut [(DeclId, bool)],
         pending_types: &mut BTreeSet<String>,
-        pending_consts: &mut BTreeSet<String>,
+        pending_values: &mut BTreeSet<String>,
         defined_tids: &mut Vec<(M2TypeId, Span)>,
         is_def: bool,
     ) {
@@ -572,7 +670,7 @@ impl Sema {
         for (i, &(did, is_type, _)) in order.iter().enumerate() {
             let mut used: BTreeSet<String> = BTreeSet::new();
             let mut note = |n: &str, type_only: bool| {
-                if pending_types.contains(n) || (!type_only && pending_consts.contains(n)) {
+                if pending_types.contains(n) || (!type_only && pending_values.contains(n)) {
                     used.insert(String::from(n));
                 }
                 false
@@ -598,11 +696,7 @@ impl Sema {
                 }
             }
         }
-        let mut ready: alloc::collections::BinaryHeap<core::cmp::Reverse<usize>> = (0..order.len())
-            .filter(|&i| waiting[i] == 0)
-            .map(core::cmp::Reverse)
-            .collect();
-        while let Some(core::cmp::Reverse(i)) = ready.pop() {
+        for i in dependency_order(&mut waiting, &dependents) {
             let (did, _, slot) = order[i];
             match &unit.decl(did).kind {
                 DeclKind::Type(td) => {
@@ -616,17 +710,11 @@ impl Sema {
                 }
                 DeclKind::Const(cd) => {
                     let (val, ty) = self.const_value(unit, cd.value);
-                    self.define(cd.name.name.clone(), Sym::Const { val, ty }, cd.name.span);
-                    pending_consts.remove(&cd.name.name);
+                    self.define(cd.name.name.clone(), Sym::constant(val, ty), cd.name.span);
+                    pending_values.remove(&cd.name.name);
                     const_decls[slot].1 = true;
                 }
                 _ => {}
-            }
-            for &k in &dependents[i] {
-                waiting[k] -= 1;
-                if waiting[k] == 0 {
-                    ready.push(core::cmp::Reverse(k));
-                }
             }
         }
     }
@@ -638,7 +726,7 @@ impl Sema {
         in_proc: Option<ProcId>,
         exported: bool,
     ) {
-        let ty = self.resolve_type(unit, vd.ty);
+        let ty = self.resolve_storage_type(unit, vd.ty);
         let mut visiting = BTreeSet::new();
         self.compute_layout(ty, &mut visiting, vd.vars[0].span);
         for spec in &vd.vars {
@@ -663,6 +751,7 @@ impl Sema {
                     ty,
                     captured: false,
                     span: spec.span,
+                    decl_line: Self::line_of(&unit.line_map, spec.name.span),
                 });
                 self.define(
                     spec.name.name.clone(),
@@ -687,6 +776,7 @@ impl Sema {
                     external,
                     address,
                     span: spec.span,
+                    decl_line: Self::line_of(&unit.line_map, spec.name.span),
                 });
                 self.define(
                     spec.name.name.clone(),
@@ -720,6 +810,7 @@ impl Sema {
                     allow_nil: sec.allow_nil,
                     captured: false,
                     span: n.span,
+                    decl_line: Self::line_of(&unit.line_map, n.span),
                 });
             }
         }
@@ -866,6 +957,7 @@ impl Sema {
         let pid = self.alloc_proc(TypedProc {
             id: ProcId(0),
             name: symbol,
+            source_name: Some(pd.heading.name.name.clone()),
             params,
             return_type: sig.return_type,
             locals: Vec::new(),
@@ -917,18 +1009,7 @@ impl Sema {
         let e = self.check_expr(unit, id, Some(ps.ty));
         let e = self.coerce(e, ps.ty);
         self.forming_constant -= 1;
-        match self.fold(&e) {
-            Ok(v) => Ok(Some(v)),
-            Err(fold::NoConst::Reported) => Err(()),
-            Err(fold::NoConst::Operand) => {
-                self.error(
-                    ErrorKind::Semantic,
-                    e.span,
-                    "expression is not a compile-time constant",
-                );
-                Err(())
-            }
-        }
+        self.fold_required(&e).map(Some)
     }
 
     fn sigs_match(&self, a: &ProcSig, b: &ProcSig) -> bool {

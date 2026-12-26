@@ -283,7 +283,7 @@ pub(crate) fn lower_proc<'a>(m: &mut ModuleIrGen<'a>, pid: ProcId) {
     let ent_pc = m.proc_pcs[&pid];
     let abi = m.proc_abis[&pid].clone();
 
-    let mut b = SsaBuilder::new(ent_pc, abi.slots.len(), false);
+    let mut b = m.builder(ent_pc, abi.slots.len());
     b.set_name(proc.link_name.clone());
     b.set_param_widths(abi.widths);
     if !abi.extra_widths.is_empty() {

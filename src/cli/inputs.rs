@@ -490,6 +490,29 @@ pub(crate) struct Inputs {
     pub(crate) target_libc: Option<badc::TargetCLibrary>,
 }
 
+fn source_extensions(_cli: &Cli) -> String {
+    let groups: &[&[&str]] = &[
+        &["c", "i", "s", "S", "sx"],
+        #[cfg(feature = "modula2")]
+        &["mod", "m2", "mi", "md", "def"],
+        #[cfg(feature = "hare")]
+        &["ha"],
+        #[cfg(feature = "c3")]
+        &["c3", "c3i"],
+        #[cfg(feature = "zig")]
+        &["zig"],
+    ];
+    let extensions = groups.iter().flat_map(|group| group.iter().copied());
+    #[cfg(feature = "zig")]
+    let extensions = extensions.chain(_cli.front.zig_translate_c.then_some("h"));
+    #[cfg(feature = "fortran")]
+    let extensions = extensions.chain(badc::fortran::SourceForm::extensions());
+    extensions
+        .map(|ext| format!("`.{ext}`"))
+        .collect::<Vec<_>>()
+        .join(" / ")
+}
+
 enum InputKind {
     Source,
     Object,
@@ -515,6 +538,41 @@ fn linker_input_kind(path: &str, target: Target) -> Result<InputKind, String> {
 }
 
 impl Inputs {
+    #[cfg(any(feature = "c3", feature = "zig", feature = "fortran"))]
+    pub(super) fn take_sources(&mut self, take: impl Fn(&str) -> bool) -> Vec<String> {
+        let mut selected = Vec::new();
+        let mut remap = Vec::with_capacity(self.sources.len());
+        for src in std::mem::take(&mut self.sources) {
+            if take(&src) {
+                remap.push(None);
+                selected.push(src);
+            } else {
+                remap.push(Some(self.sources.len()));
+                self.sources.push(src);
+            }
+        }
+        self.remap_sources(&remap);
+        selected
+    }
+
+    #[cfg(any(
+        feature = "modula2",
+        feature = "c3",
+        feature = "zig",
+        feature = "fortran"
+    ))]
+    pub(super) fn remap_sources(&mut self, remap: &[Option<usize>]) {
+        self.ordered.retain_mut(|item| {
+            if let LinkInput::Source(index) = item {
+                let Some(new) = remap[*index] else {
+                    return false;
+                };
+                *index = new;
+            }
+            true
+        });
+    }
+
     /// Classify every positional input by extension, unless a `-x` names
     /// its language: `.c`, and a name
     /// with no extension, is a C source; `.s` / `.S` / `.sx` an
@@ -586,13 +644,10 @@ impl Inputs {
                 }
                 // Any other suffix goes to the linker, which reads its content.
                 _ => linker_input_kind(a, cli.target).unwrap_or_else(|why| {
-                    #[cfg(feature = "modula2")]
-                    let src_exts = "`.c` / `.i` / `.s` / `.S` / `.mod` / `.def` / `.m2` / `.mi`";
-                    #[cfg(not(feature = "modula2"))]
-                    let src_exts = "`.c` / `.i` / `.s` / `.S`";
+                    let src_exts = source_extensions(cli);
                     eprint_diagnostic(format!(
                         "badc: error: unrecognized input file extension: `{a}` \
-                         (expected a {src_exts} source, `.o` / `.obj` \
+                         (expected a {src_exts} source, `.o` / `.obj` / `.res` / `.def` \
                          object, `.a` / `.lib` archive, or `.so` / `.dylib` / `.tbd` / `.dll` \
                          shared library); {why}"
                     ));

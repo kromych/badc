@@ -2,6 +2,8 @@
 //! `__has_attribute` operator read this one table, so the operator reports
 //! exactly the GNU attributes the parser applies or accepts.
 
+use crate::badc_codegen::target::{BinaryFormat, Target};
+
 /// What an attribute name does once parsed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Attr {
@@ -150,10 +152,15 @@ const TABLE: &[(&str, Attr, Spelling)] = &[
     ("target", Accepted, Gnu),
 ];
 
-fn lookup(name: &str) -> Option<&'static (&'static str, Attr, Spelling)> {
-    let core = (name.strip_prefix("__").and_then(|n| n.strip_suffix("__")))
+fn bare(name: &str) -> &str {
+    name.strip_prefix("__")
+        .and_then(|n| n.strip_suffix("__"))
         .filter(|n| !n.is_empty())
-        .unwrap_or(name);
+        .unwrap_or(name)
+}
+
+fn lookup(name: &str) -> Option<&'static (&'static str, Attr, Spelling)> {
+    let core = bare(name);
     TABLE.iter().find(|(n, ..)| *n == core)
 }
 
@@ -165,6 +172,46 @@ pub(crate) fn attribute(name: &str) -> Option<(&'static str, Attr)> {
 /// The GNU attribute `name` names, which `__has_attribute` reports.
 pub(crate) fn gnu_attribute(name: &str) -> Option<Attr> {
     lookup(name).and_then(|&(_, a, s)| (s == Gnu).then_some(a))
+}
+
+fn supported(attr: Attr, target: Target) -> bool {
+    match attr {
+        Dllimport | Dllexport => target.binary_format() == BinaryFormat::Pe,
+        Availability => target.binary_format() == BinaryFormat::MachO,
+        _ => true,
+    }
+}
+
+pub(crate) fn has_attribute(name: &str, target: Target) -> bool {
+    gnu_attribute(name).is_some_and(|a| supported(a, target))
+}
+
+/// C23 6.7.13.2: a prefix is part of the attribute token. The parser
+/// and `__has_c_attribute` resolve the same qualified names.
+pub(crate) fn bracket_attribute(
+    prefix: Option<&str>,
+    name: &str,
+    target: Target,
+) -> Option<(&'static str, Attr)> {
+    let Some(prefix) = prefix.map(bare) else {
+        return match bare(name) {
+            "deprecated" | "fallthrough" | "maybe_unused" | "noreturn" => attribute(name),
+            "_Noreturn" => Some(("noreturn", Noreturn)),
+            "nodiscard" => Some(("nodiscard", Accepted)),
+            "unsequenced" => Some(("unsequenced", Accepted)),
+            "reproducible" => Some(("reproducible", Accepted)),
+            _ => None,
+        };
+    };
+    let &(canonical, attr, Gnu) = lookup(name)? else {
+        return None;
+    };
+    let known = match attr {
+        Availability | Unavailable | AddressSpace => prefix == "clang",
+        ImportModule | ImportName | ExportName => prefix == "clang" && target.is_wasm(),
+        _ => prefix == "gnu" && supported(attr, target),
+    };
+    known.then_some((canonical, attr))
 }
 
 #[cfg(test)]

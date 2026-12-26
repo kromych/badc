@@ -111,7 +111,7 @@ pub enum Trace {
 }
 
 /// Virtual machine that executes a [`Program`]. The interpreter
-/// walks the per-function [`FunctionSsa`] lift produced by
+/// walks the per-function `FunctionSsa` lift produced by
 /// `produce_ssa_funcs`; `launch` carries the program's static
 /// segment + the concatenated TLS block; `host` plumbs IO and
 /// libdl through the [`Host`] trait.
@@ -139,6 +139,10 @@ pub struct Vm<H: Host> {
 #[derive(Default)]
 struct Launch {
     data: Vec<u8>,
+    /// First accessible byte. A raw SSA test runs without VM linking.
+    data_start: usize,
+    /// Runtime relocations for the WebAssembly heap, when referenced.
+    wasm_heap: Option<Vec<(usize, i64)>>,
     /// The stdio block in `data`.
     stdio: usize,
     /// Base address (within `data`) of the thread-local block.
@@ -244,6 +248,8 @@ impl Linked {
             binding_names: linked.binding_names,
             launch: Launch {
                 data: linked.data,
+                data_start: link::NULL_PAGE,
+                wasm_heap: linked.wasm_heap,
                 stdio: linked.stdio,
                 tls_base: linked.tls_base,
                 entry_pc: linked.entry_pc,

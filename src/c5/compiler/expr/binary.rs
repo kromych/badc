@@ -309,8 +309,7 @@ impl Compiler {
             self.ast_assign();
             if let Some(idx) = assigned_local {
                 self.record_local_store(idx, at);
-                let prior = core::mem::replace(&mut self.symbols[idx].binding.was_read, true);
-                self.pending.value_assignment = self.ast_acc.map(|id| (id, idx, prior));
+                self.record_assignment_value(idx);
             }
         } else {
             return Err(self.compile_err(Code::INVALID_OPERANDS, "bad lvalue in assignment"));
@@ -535,7 +534,7 @@ impl Compiler {
             return Ok((bop, lhs_ty));
         }
         if matches!(bop, B::Shl | B::Shr | B::Shru) {
-            self.narrow_int128_shift_count(lhs_ty);
+            self.narrow_int128_shift_count(lhs_ty, bop == B::Shl);
             return Ok((bop, integer_promote(lhs_ty)));
         }
         if !op_is_fp {
@@ -566,7 +565,6 @@ impl Compiler {
         let at = self.site();
         let assigned_local = self.take_last_loaded_local();
         if let Some(idx) = assigned_local {
-            self.symbols[idx].binding.was_read = true;
             self.symbols[idx].binding.was_written = true;
             self.record_local_read(idx);
         }
@@ -591,6 +589,9 @@ impl Compiler {
                 && self.size_of_type(op_ty) == self.size_of_type(lhs_ty);
             self.operator_at = op_at;
             self.ast_emit_compound_assign(bop, lhs, rhs, lhs_ty, op_ty, nsw);
+        }
+        if let Some(idx) = assigned_local {
+            self.record_assignment_value(idx);
         }
         Ok(())
     }
@@ -631,6 +632,17 @@ impl Compiler {
         self.evaluated_if(else_taken, |c| c.expr_or_void(Token::Cond as i64))?;
         let mut else_ast = self.ast_acc;
         let else_ty = self.ty;
+        // ACLE sizeless values can be selected, but the arms must agree
+        // even on the lane type. A void arm keeps the GNU void result.
+        let then_sve = self.sve_type_of(then_ty);
+        if then_sve != self.sve_type_of(else_ty) && !is_void_ty(then_ty) && !is_void_ty(else_ty) {
+            let l = self.quals.format_type(then_ty, &self.structs);
+            let r = self.quals.format_type(else_ty, &self.structs);
+            return Err(self.compile_err(
+                Code::INCOMPATIBLE_TYPES,
+                format!("types differ in the conditional expression ({l} and {r})"),
+            ));
+        }
         let result_ty = self.conditional_result_ty(then_ty, else_ty, then_ast, else_ast);
         // The GNU form's first arm is the promoted condition.
         let arm_enum = |a: Option<crate::c5::ast::ExprId>| a.and_then(|a| self.expr_enum(a));
@@ -650,7 +662,7 @@ impl Compiler {
         };
         // Both arms convert to the result type, so the join stores one
         // width and signedness.
-        if then_ty != result_ty && then_ast.is_some() {
+        if then_sve.is_none() && then_ty != result_ty && then_ast.is_some() {
             let pos = self.ast_src_pos();
             then_ast = Some(self.ast.push_expr(
                 crate::c5::ast::Expr::Cast {
@@ -956,7 +968,7 @@ impl Compiler {
             self.ast_binop(signed);
             return Ok(());
         }
-        self.narrow_int128_shift_count(lhs_ty);
+        self.narrow_int128_shift_count(lhs_ty, op.tok == Token::ShlOp);
         // C99 6.5.7p3: the type of the promoted left operand.
         let result_ty = integer_promote(lhs_ty);
         let amount_ty = integer_promote(self.ty);
@@ -1096,8 +1108,12 @@ impl Compiler {
     /// C99 6.5.7p3 promotes each operand of a shift on its own. An
     /// `__int128` count of a narrower left operand converts to `long long`,
     /// which holds every count the shift is defined for.
-    fn narrow_int128_shift_count(&mut self, lhs_ty: i64) {
-        if self.is_int128_ty(self.ty) && !self.is_int128_ty(lhs_ty) {
+    /// A checked shift must retain even the invalid counts for reporting.
+    fn narrow_int128_shift_count(&mut self, lhs_ty: i64, left: bool) {
+        if self.is_int128_ty(self.ty)
+            && !self.is_int128_ty(lhs_ty)
+            && self.shift_checks(left, integer_promote(lhs_ty)) == 0
+        {
             self.ast_apply_assign_conv(Ty::LongLong as i64);
             self.ty = Ty::LongLong as i64;
         }

@@ -7,6 +7,14 @@ use super::{
     build_sig_abi, build_sig_abi_ex,
 };
 
+/// Only a fresh result temporary can be treated as a whole-object write
+/// bounded by the call. An assignment may target a field or a VAR parameter.
+pub(super) enum ResultPlace {
+    Scalar,
+    Temporary { addr: ValueId, slot: i64 },
+    Destination(ValueId),
+}
+
 impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
     pub(super) fn emit_call(
         &mut self,
@@ -19,10 +27,10 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
             let t = self.types().get(resolved);
             let slot = self.b.alloc_synthetic_struct(t.size as i64, t.align as i64);
             let addr = self.b.local_addr(slot);
-            let _ = self.emit_call_raw(callee, args, ret_ty, Some(addr));
+            self.emit_call_raw(callee, args, ret_ty, ResultPlace::Temporary { addr, slot });
             addr
         } else {
-            self.emit_call_raw(callee, args, ret_ty, None)
+            self.emit_call_raw(callee, args, ret_ty, ResultPlace::Scalar)
         }
     }
 
@@ -341,8 +349,13 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
         callee: &Callee,
         args: &[TypedArg],
         ret_ty: M2TypeId,
-        out_addr: Option<ValueId>,
+        result: ResultPlace,
     ) -> ValueId {
+        let (out_addr, mut result_slot) = match result {
+            ResultPlace::Scalar => (None, None),
+            ResultPlace::Temporary { addr, slot } => (Some(addr), Some(slot)),
+            ResultPlace::Destination(addr) => (Some(addr), None),
+        };
         if let Callee::Extern(prim) = callee {
             if matches!(prim, ExternPrim::Sqrt) && self.types().wide_real(ret_ty) {
                 let TypedArg::Value(expr) = &args[0] else {
@@ -386,7 +399,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
             Callee::Indirect(fn_expr) => {
                 let fn_val = self.emit_expr(fn_expr);
                 let ty = self.types().resolve_opaque(fn_expr.ty);
-                let sig = match &self.types().get(ty).kind {
+                let mut sig = match &self.types().get(ty).kind {
                     M2TypeKind::Procedure(sig) => sig.clone(),
                     _ => ProcSig {
                         params: Vec::new(),
@@ -394,6 +407,11 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                         optional_result: false,
                     },
                 };
+                for param in &mut sig.params {
+                    if !param.is_var && self.types().widen_indirect_cardinal(param.ty) {
+                        param.ty = self.types().ty_address;
+                    }
+                }
                 let abi = build_sig_abi(&self.module.typed.types, &self.module.abi, &sig, false);
                 (abi, CallKind::Indirect(fn_val))
             }
@@ -516,11 +534,13 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
             )
         });
         let mut arg_vals = Vec::with_capacity(abi.params.len());
-        if abi.ret_out_ptr() {
+        let ret_out_ptr = abi.ret_out_ptr();
+        if ret_out_ptr {
             let out = out_addr.unwrap_or_else(|| {
                 let slot = self
                     .b
                     .alloc_synthetic_struct(ret_t.size as i64, ret_t.align as i64);
+                result_slot = Some(slot);
                 self.b.local_addr(slot)
             });
             arg_vals.push(out);
@@ -557,7 +577,12 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                             _ => arg_vals.push(addr),
                         }
                     } else {
-                        let v = self.emit_expr(expr);
+                        let mut v = self.emit_expr(expr);
+                        if matches!(kind, CallKind::Indirect(_))
+                            && self.types().widen_indirect_cardinal(resolved)
+                        {
+                            v = self.renormalize(v, resolved);
+                        }
                         if self.module.runtime_checks
                             && !matches!(expr.kind, TypedExprKind::Convert { .. })
                         {
@@ -627,6 +652,8 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
         }
         if let Some((ridx, slot)) = ret_temp {
             self.b.set_call_ret_agg(call, ridx, slot);
+        } else if ret_out_ptr && let Some(slot) = result_slot {
+            self.b.set_call_out_slot(call, slot);
         }
         self.b.set_call_low_word_args(call, abi.low_word_mask);
         if let Some(tag) = abi.ret_c5_tag {

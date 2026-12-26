@@ -481,6 +481,10 @@ pub(crate) enum LseOp {
     Eor,
     /// `LDSET`: set the operand's bits, an or.
     Set,
+    Smax,
+    Smin,
+    Umax,
+    Umin,
     /// `SWP`: exchange.
     Swp,
 }
@@ -521,7 +525,7 @@ pub(crate) fn enc_lse(
 
 /// The `LD<op>` and `SWP` mnemonics by [`LseOp`], [`ordering`] and
 /// size suffix (`b`, `h`, none).
-const LSE_LOADS: [[[&str; 3]; 4]; 5] = [
+const LSE_LOADS: [[[&str; 3]; 4]; 9] = [
     [
         ["ldaddb", "ldaddh", "ldadd"],
         ["ldaddab", "ldaddah", "ldadda"],
@@ -547,6 +551,30 @@ const LSE_LOADS: [[[&str; 3]; 4]; 5] = [
         ["ldsetlb", "ldsetlh", "ldsetl"],
     ],
     [
+        ["ldsmaxb", "ldsmaxh", "ldsmax"],
+        ["ldsmaxab", "ldsmaxah", "ldsmaxa"],
+        ["ldsmaxalb", "ldsmaxalh", "ldsmaxal"],
+        ["ldsmaxlb", "ldsmaxlh", "ldsmaxl"],
+    ],
+    [
+        ["ldsminb", "ldsminh", "ldsmin"],
+        ["ldsminab", "ldsminah", "ldsmina"],
+        ["ldsminalb", "ldsminalh", "ldsminal"],
+        ["ldsminlb", "ldsminlh", "ldsminl"],
+    ],
+    [
+        ["ldumaxb", "ldumaxh", "ldumax"],
+        ["ldumaxab", "ldumaxah", "ldumaxa"],
+        ["ldumaxalb", "ldumaxalh", "ldumaxal"],
+        ["ldumaxlb", "ldumaxlh", "ldumaxl"],
+    ],
+    [
+        ["lduminb", "lduminh", "ldumin"],
+        ["lduminab", "lduminah", "ldumina"],
+        ["lduminalb", "lduminalh", "lduminal"],
+        ["lduminlb", "lduminlh", "lduminl"],
+    ],
+    [
         ["swpb", "swph", "swp"],
         ["swpab", "swpah", "swpa"],
         ["swpalb", "swpalh", "swpal"],
@@ -555,7 +583,7 @@ const LSE_LOADS: [[[&str; 3]; 4]; 5] = [
 ];
 
 /// The `ST<op>` mnemonics by [`LseOp`], release and size suffix (`b`, `h`, none).
-const LSE_STORES: [[[&str; 3]; 2]; 4] = [
+const LSE_STORES: [[[&str; 3]; 2]; 8] = [
     [
         ["staddb", "staddh", "stadd"],
         ["staddlb", "staddlh", "staddl"],
@@ -572,31 +600,58 @@ const LSE_STORES: [[[&str; 3]; 2]; 4] = [
         ["stsetb", "stseth", "stset"],
         ["stsetlb", "stsetlh", "stsetl"],
     ],
+    [
+        ["stsmaxb", "stsmaxh", "stsmax"],
+        ["stsmaxlb", "stsmaxlh", "stsmaxl"],
+    ],
+    [
+        ["stsminb", "stsminh", "stsmin"],
+        ["stsminlb", "stsminlh", "stsminl"],
+    ],
+    [
+        ["stumaxb", "stumaxh", "stumax"],
+        ["stumaxlb", "stumaxlh", "stumaxl"],
+    ],
+    [
+        ["stuminb", "stuminh", "stumin"],
+        ["stuminlb", "stuminlh", "stuminl"],
+    ],
 ];
 
-/// [`LSE_LOADS`] and [`LSE_STORES`] as forms, by [`width_slot`].
-const LSE_LOAD_FORMS: [[[&Form; 4]; 4]; 5] = {
-    let mut t = [[[ADD_REG; 4]; 4]; 5];
+/// Resolve one operation per constant. Combining all the catalog searches
+/// into one evaluation exceeds the compiler's constant evaluation budget.
+const fn lse_forms<const N: usize>(names: [[&str; 3]; N], regs: usize) -> [[&'static Form; 4]; N] {
+    let mut forms = [[ADD_REG; 4]; N];
     let mut i = 0;
-    while i < 5 {
-        let mut j = 0;
-        while j < 4 {
-            t[i][j] = by_width(LSE_LOADS[i][j], 2);
-            j += 1;
-        }
+    while i < N {
+        forms[i] = by_width(names[i], regs);
         i += 1;
     }
-    t
-};
-const LSE_STORE_FORMS: [[[&Form; 4]; 2]; 4] = {
-    let mut t = [[[ADD_REG; 4]; 2]; 4];
-    let mut i = 0;
-    while i < 4 {
-        t[i] = [by_width(LSE_STORES[i][0], 1), by_width(LSE_STORES[i][1], 1)];
-        i += 1;
-    }
-    t
-};
+    forms
+}
+
+const LSE_LOAD_FORMS: [[[&Form; 4]; 4]; LSE_LOADS.len()] = [
+    const { lse_forms(LSE_LOADS[0], 2) },
+    const { lse_forms(LSE_LOADS[1], 2) },
+    const { lse_forms(LSE_LOADS[2], 2) },
+    const { lse_forms(LSE_LOADS[3], 2) },
+    const { lse_forms(LSE_LOADS[4], 2) },
+    const { lse_forms(LSE_LOADS[5], 2) },
+    const { lse_forms(LSE_LOADS[6], 2) },
+    const { lse_forms(LSE_LOADS[7], 2) },
+    const { lse_forms(LSE_LOADS[8], 2) },
+];
+
+const LSE_STORE_FORMS: [[[&Form; 4]; 2]; LSE_STORES.len()] = [
+    const { lse_forms(LSE_STORES[0], 1) },
+    const { lse_forms(LSE_STORES[1], 1) },
+    const { lse_forms(LSE_STORES[2], 1) },
+    const { lse_forms(LSE_STORES[3], 1) },
+    const { lse_forms(LSE_STORES[4], 1) },
+    const { lse_forms(LSE_STORES[5], 1) },
+    const { lse_forms(LSE_STORES[6], 1) },
+    const { lse_forms(LSE_STORES[7], 1) },
+];
 
 /// The `CAS` mnemonics by [`ordering`] and size suffix (`b`, `h`, none).
 const CAS: [[&str; 3]; 4] = [

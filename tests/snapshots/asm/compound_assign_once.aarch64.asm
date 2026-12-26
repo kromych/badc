@@ -251,45 +251,9 @@ Disassembly of section .text:
                	sub	x3, x3, x1
                	sub	x3, x3, x6
                	and	x8, x1, #0x8000000000000000
-               	cmp	x3, #0x0
-               	cset	x6, ne
-               	lsr	x1, x3, #32
-               	cmp	w1, #0x0
-               	cset	x1, ne
-               	lsl	x1, x1, #5
-               	add	x7, x1, #0x1
-               	lsr	x1, x3, x1
-               	lsr	x4, x1, #16
-               	cmp	x4, #0x0
-               	cset	x4, ne
-               	lsl	x4, x4, #4
-               	add	x7, x7, x4
-               	lsr	x1, x1, x4
-               	lsr	x4, x1, #8
-               	cmp	x4, #0x0
-               	cset	x4, ne
-               	lsl	x4, x4, #3
-               	add	x7, x7, x4
-               	lsr	x1, x1, x4
-               	lsr	x4, x1, #4
-               	cmp	x4, #0x0
-               	cset	x4, ne
-               	lsl	x4, x4, #2
-               	add	x7, x7, x4
-               	lsr	x1, x1, x4
-               	lsr	x4, x1, #2
-               	cmp	x4, #0x0
-               	cset	x4, ne
-               	lsl	x4, x4, #1
-               	add	x7, x7, x4
-               	lsr	x1, x1, x4
-               	lsr	x1, x1, #1
-               	cmp	x1, #0x0
-               	cset	x1, ne
-               	add	x1, x7, x1
-               	mul	x1, x1, x6
-               	mov	x4, #0x40               // =64
-               	sub	x4, x4, x1
+               	clz	x4, x3
+               	mov	x1, #0x40               // =64
+               	sub	x1, x1, x4
                	and	x4, x4, #0x3f
                	mov	x6, #-0x1               // =-1
                	lsr	x4, x6, x4

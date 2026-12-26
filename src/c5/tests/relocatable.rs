@@ -3,7 +3,7 @@
 //! the round-tripped output (section extents, symbol resolution,
 //! relocation rewriting, script handling).
 
-use crate::badc_backend::object::elf_abi::{EM_AARCH64, STB_GLOBAL, STB_LOCAL};
+use crate::badc_backend::object::elf_abi::{STB_GLOBAL, STB_LOCAL};
 
 use crate::badc_backend::linker::relocatable::{
     EtGroup, EtRel, EtReloc, EtSection, EtSym, EtSymRef, RelinkOptions, glob_match,
@@ -29,7 +29,7 @@ fn compile_bytes(src: &str, target: Target) -> Vec<u8> {
 }
 
 fn compile_obj(src: &str, name: &str) -> EtRel {
-    parse_et_rel(&compile_bytes(src, Target::LinuxX64), name).expect("parse")
+    parse_et_rel(&compile_bytes(src, super::test_elf_target()), name).expect("parse")
 }
 
 #[test]
@@ -37,7 +37,7 @@ fn a_relocated_thread_local_slot_holds_zero_like_a_data_slot() {
     // The addend is in the relocation for `.rela.tdata` as for `.rela.data`,
     // and the slot either patches holds zero.
     let src = "int g[4]; _Thread_local int *x = &g[2]; int *y = &g[2];";
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let obj = parse_et_rel(&compile_bytes(src, target), "t.o").expect("parse");
         for name in [".tdata", ".data"] {
             let sec = obj.sections.iter().find(|s| s.name == name).expect(name);
@@ -83,7 +83,7 @@ fn thread_local_notes_follow_their_code_and_storage() {
         offsets.chain(tlvs).collect()
     }
 
-    for target in Target::NATIVE {
+    for target in super::native_targets() {
         let a = compile_bytes(
             "_Thread_local int a = 1; _Thread_local int az; int first(void) { return a + az; }",
             target,
@@ -134,7 +134,7 @@ fn owned_and_borrowed_emit_agree() {
         no_entry_point: true,
         ..Default::default()
     };
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let program = Compiler::with_options(src.to_string(), target, copts.clone())
             .compile()
             .expect("compile");
@@ -152,12 +152,13 @@ fn compile_obj_aarch64(src: &str, name: &str) -> EtRel {
     parse_et_rel(&compile_bytes(src, Target::LinuxAarch64), name).expect("parse")
 }
 
+#[cfg(feature = "debuginfo")]
 fn compile_obj_with_debug_info(src: &str, name: &str) -> EtRel {
     let copts = CompileOptions {
         no_entry_point: true,
         ..Default::default()
     };
-    let program = Compiler::with_options(src.to_string(), Target::LinuxX64, copts)
+    let program = Compiler::with_options(src.to_string(), super::test_elf_target(), copts)
         .compile()
         .expect("compile");
     let opts = NativeOptions {
@@ -165,7 +166,7 @@ fn compile_obj_with_debug_info(src: &str, name: &str) -> EtRel {
         debug_info: true,
         ..Default::default()
     };
-    let bytes = emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit");
+    let bytes = emit_native_with_options(&program, super::test_elf_target(), opts).expect("emit");
     parse_et_rel(&bytes, name).expect("parse")
 }
 
@@ -525,7 +526,7 @@ fn a_zero_length_object_ends_the_objects_of_its_own_section() {
                long rw_z[0] = {};\n\
                long bss_a[2];\n\
                long *f(void) { return bss_a; }\n";
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let a = parse_et_rel(&compile_bytes(src, target), "z.o").expect("parse");
         let sym = |n: &str| a.symbols.iter().find(|s| s.name == n).expect(n);
         let section = |n: &str| match sym(n).sec {
@@ -546,7 +547,7 @@ fn an_object_initialized_to_zero_stays_in_data_under_no_zero_initialized_in_bss(
     // block-scope `static` alike.
     let src = "int a;\nint b = 0;\nstatic int c = 0;\nstatic int d;\nint e[4] = {0};\n\
                int *f(void) { static int h = 0; static int k; c++; d++; h++; k++; return &h; }\n";
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let program = Compiler::with_options(
             src.to_string(),
             target,
@@ -588,7 +589,7 @@ fn a_unit_without_functions_places_its_objects_as_any_unit_does() {
     // a zero-filled one is `.bss`, the slot a copy relocation fills.
     let objs = "const int k = 5;\nint x;\nlong y[4];\nint i = 3;\nint *const p = &x;\n";
     let with_fn = alloc::format!("{objs}int f(void) {{ return 0; }}\n");
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let sections = |src: &str| {
             let a = parse_et_rel(&compile_bytes(src, target), "o.o").expect("parse");
             ["k", "x", "y", "i", "p"].map(|n| {
@@ -653,32 +654,37 @@ fn no_plt_calls_load_the_callee_from_its_got_entry() {
             .map(|(_, t)| *t)
             .collect()
     };
-    for optimize in [false, true] {
-        let x64 = relocs(Target::LinuxX64, true, false, optimize);
-        assert_eq!(calls(&x64, "g"), [R_X86_64_REX_GOTPCRELX], "{x64:?}");
-        assert_eq!(calls(&x64, "h"), [R_X86_64_PLT32], "{x64:?}");
-        assert!(calls(&x64, "s").is_empty(), "{x64:?}");
-        let x64 = relocs(Target::LinuxX64, false, false, optimize);
-        assert_eq!(calls(&x64, "g"), [R_X86_64_PLT32], "{x64:?}");
-        let a64 = relocs(Target::LinuxAarch64, true, true, optimize);
-        assert_eq!(
-            calls(&a64, "g"),
-            [R_AARCH64_ADR_GOT_PAGE, R_AARCH64_LD64_GOT_LO12_NC],
-            "{a64:?}"
-        );
-        let direct = |r: &[(String, u32)], name: &str| {
-            let t = calls(r, name);
-            !t.is_empty()
-                && t.iter()
-                    .all(|t| matches!(*t, R_AARCH64_CALL26 | R_AARCH64_JUMP26))
-        };
-        assert!(direct(&a64, "h"), "{a64:?}");
-        let a64 = relocs(Target::LinuxAarch64, true, false, optimize);
-        assert!(direct(&a64, "g"), "{a64:?}");
+    for &optimize in super::optimization_levels() {
+        if cfg!(badc_x86_64) {
+            let x64 = relocs(Target::LinuxX64, true, false, optimize);
+            assert_eq!(calls(&x64, "g"), [R_X86_64_REX_GOTPCRELX], "{x64:?}");
+            assert_eq!(calls(&x64, "h"), [R_X86_64_PLT32], "{x64:?}");
+            assert!(calls(&x64, "s").is_empty(), "{x64:?}");
+            let x64 = relocs(Target::LinuxX64, false, false, optimize);
+            assert_eq!(calls(&x64, "g"), [R_X86_64_PLT32], "{x64:?}");
+        }
+        if cfg!(badc_aarch64) {
+            let a64 = relocs(Target::LinuxAarch64, true, true, optimize);
+            assert_eq!(
+                calls(&a64, "g"),
+                [R_AARCH64_ADR_GOT_PAGE, R_AARCH64_LD64_GOT_LO12_NC],
+                "{a64:?}"
+            );
+            let direct = |r: &[(String, u32)], name: &str| {
+                let t = calls(r, name);
+                !t.is_empty()
+                    && t.iter()
+                        .all(|t| matches!(*t, R_AARCH64_CALL26 | R_AARCH64_JUMP26))
+            };
+            assert!(direct(&a64, "h"), "{a64:?}");
+            let a64 = relocs(Target::LinuxAarch64, true, false, optimize);
+            assert!(direct(&a64, "g"), "{a64:?}");
+        }
     }
 }
 
 #[test]
+#[cfg(badc_x86_64)]
 fn a_pic_unit_names_its_interposable_definitions() {
     // System V gABI, symbol visibility: `-fPIC` code reaches the functions
     // and objects of default visibility it defines through their symbols,
@@ -746,7 +752,7 @@ fn a_c23_attribute_takes_the_operands_its_gnu_spelling_does() {
     };
     let gnu = body(&|x| alloc::format!("__attribute__(({x}))"));
     let c23 = body(&|x| alloc::format!("[[gnu::{x}]]"));
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let want = compile_bytes(&gnu, target);
         assert!(want.windows(6).any(|w| w == b".mysec"), "{target:?}");
         assert!(compile_bytes(&c23, target) == want, "{target:?}");
@@ -761,7 +767,7 @@ fn a_block_scope_extern_thread_local_is_referenced_as_one() {
     // against an undefined `STT_TLS` symbol -- not data relocations, nor
     // a local-exec offset into this unit's empty block.
     let src = "long get(void) { extern __thread long tv; return tv; }\n";
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let a = parse_et_rel(&compile_bytes(src, target), "a.o").expect("parse");
         let tv = a.symbols.iter().position(|s| s.name == "tv").expect("tv");
         assert_eq!(a.symbols[tv].kind, 6, "{target:?}: STT_TLS");
@@ -788,7 +794,7 @@ fn a_called_function_whose_address_is_taken_has_one_undefined_entry() {
     // The call and the address-of reach one undefined symbol; the symbol
     // table holds no second entry of the name.
     let src = "int f(void);\nint g(void) { return f ? f() : 7; }\n";
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let a = parse_et_rel(&compile_bytes(src, target), "f.o").expect("parse");
         let f: Vec<usize> = (0..a.symbols.len())
             .filter(|&i| a.symbols[i].name == "f")
@@ -818,7 +824,7 @@ fn pragma_weak_binds_a_declared_reference_weak() {
     let src = "#pragma weak atoi\n#include <stdlib.h>\n\
                int f(void);\n#pragma weak f\nextern int o;\n#pragma weak o\n\
                long g(void) { return atoi(\"1\") + (f ? f() : 0) + (&o ? o : 0); }\n";
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let a = parse_et_rel(&compile_bytes(src, target), "w.o").expect("parse");
         for name in ["atoi", "f", "o"] {
             let syms: Vec<&EtSym> = a.symbols.iter().filter(|s| s.name == name).collect();
@@ -834,7 +840,7 @@ fn an_always_inline_call_is_inlined_without_optimization() {
     // body of it remain.
     let src = "static inline __attribute__((always_inline)) int h(int x) { return x + 1; }\n\
                int k(int x) { return h(x); }\n";
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let a = parse_et_rel(&compile_bytes(src, target), "k.o").expect("parse");
         assert!(a.symbols.iter().all(|s| s.name != "h"), "{target:?}");
         let text = a
@@ -876,6 +882,7 @@ fn locals_kept_per_object() {
 }
 
 #[test]
+#[cfg(all(badc_x86_64, feature = "inline-asm"))]
 fn unreferenced_section_static_drops_its_whole_cascade() {
     // A section attribute selects placement, not retention, so an
     // unreferenced section-attributed static drops and the sweep cascades:
@@ -920,6 +927,7 @@ fn unreferenced_section_static_drops_its_whole_cascade() {
 }
 
 #[test]
+#[cfg(all(badc_x86_64, feature = "inline-asm"))]
 fn an_asm_named_definition_gets_no_undefined_entry_beside_it() {
     // A name spelled in an inline-asm template is a reference by name.
     // Where the unit defines the name, the reference binds to that
@@ -1006,14 +1014,11 @@ fn block_static_shadowing_extern_keeps_per_instance_objects() {
             .count();
         (defined, undef)
     };
-    for target in ["x64", "aarch64"] {
-        let a = match target {
-            "x64" => compile_obj(base, "a.o"),
-            _ => compile_obj_aarch64(base, "a.o"),
-        };
+    for &target in super::ELF_TARGETS {
+        let a = parse_et_rel(&compile_bytes(base, target), "a.o").expect("parse");
         // One defined local object per declaration, zero undefined `_data`.
-        assert_eq!(count(&a), (3, 0), "{target}");
-        assert!(!a.symbols.iter().any(|s| s.name == "_data"), "{target}");
+        assert_eq!(count(&a), (3, 0), "{target:?}");
+        assert!(!a.symbols.iter().any(|s| s.name == "_data"), "{target:?}");
     }
     // A genuine reference to the file-scope extern coexists with the
     // shadowing statics: exactly one undefined `_data` row, defined
@@ -1099,6 +1104,7 @@ fn module_script_discard_and_gather() {
 /// resolves to null instead of failing the link: the section describes
 /// the image rather than taking part in it.
 #[test]
+#[cfg(feature = "debuginfo")]
 fn debug_reference_to_a_discarded_object_resolves_to_null() {
     let script = parse_module_script("SECTIONS {\n /DISCARD/ : { *(.discard) *(.discard.*) }\n}\n")
         .expect("parse script");
@@ -1146,6 +1152,7 @@ fn debug_reference_to_a_discarded_object_resolves_to_null() {
 /// its section is marked mergeable so the link can fold what units
 /// share, and every reference lands on a string start.
 #[test]
+#[cfg(feature = "debuginfo")]
 fn debug_info_names_reach_a_deduplicated_debug_str() {
     use crate::badc_backend::object::elf_abi::{SHF_MERGE, SHF_STRINGS};
     let obj = compile_obj_with_debug_info(
@@ -1306,7 +1313,9 @@ fn object_attributes_are_kept_once_not_concatenated() {
 /// attribute section withholds every bit. The expected bytes are what
 /// `ld -r` (binutils 2.46) writes for the same inputs.
 #[test]
+#[cfg(badc_aarch64)]
 fn aarch64_feature_bits_merge_per_tag_across_a_relocatable_link() {
+    use crate::badc_backend::object::elf_abi::EM_AARCH64;
     // 'A', subsection length, "aeabi_feature_and_bits\0", optional,
     // ULEB128, then Tag_Feature_BTI/PAC/GCS values.
     let attrs = |bti: u8, pac: u8, gcs: u8| -> Vec<u8> {
@@ -1428,6 +1437,7 @@ fn property_notes_merge_across_a_relocatable_link() {
 /// those: the merge is an intersection, so a bit set by an object that
 /// does not carry the instructions would disarm the whole image.
 #[test]
+#[cfg(badc_aarch64)]
 fn a_hardened_object_carries_the_matching_property_note() {
     use crate::badc_backend::linker::gnu_property::{self, Property};
     const AARCH64_FEATURE_1_AND: u32 = 0xc000_0000;
@@ -1540,6 +1550,7 @@ fn build_id_note_is_emitted_and_stable() {
 /// two units naming the same type, member or base type share one copy,
 /// and every `DW_FORM_strp` reference is rewritten onto that copy.
 #[test]
+#[cfg(feature = "debuginfo")]
 fn a_native_link_folds_debug_str_across_units() {
     use crate::badc_backend::linker::link::link_native_objects;
     use crate::badc_backend::linker::object::{NativeSymSection, parse_native_elf};
@@ -1549,7 +1560,7 @@ fn a_native_link_folds_debug_str_across_units() {
             no_entry_point: true,
             ..Default::default()
         };
-        let program = Compiler::with_options(src.to_string(), Target::LinuxX64, copts)
+        let program = Compiler::with_options(src.to_string(), super::test_elf_target(), copts)
             .compile()
             .expect("compile");
         let opts = NativeOptions {
@@ -1557,7 +1568,8 @@ fn a_native_link_folds_debug_str_across_units() {
             debug_info: true,
             ..Default::default()
         };
-        let bytes = emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit");
+        let bytes =
+            emit_native_with_options(&program, super::test_elf_target(), opts).expect("emit");
         parse_native_elf(&bytes).expect("parse")
     };
     const SHARED: &str = "struct Shape { int width; int height; };\n";
@@ -1626,6 +1638,7 @@ fn a_native_link_folds_debug_str_across_units() {
 /// line-program sequence in that section, so both name its linked address
 /// when the link places the section apart from its unit's other code.
 #[test]
+#[cfg(feature = "debuginfo")]
 fn debug_info_follows_a_function_into_its_named_code_section() {
     use crate::badc_backend::linker::link::link_native_objects;
     use crate::badc_backend::linker::object::parse_native_elf;
@@ -1635,7 +1648,7 @@ fn debug_info_follows_a_function_into_its_named_code_section() {
             no_entry_point: true,
             ..Default::default()
         };
-        let program = Compiler::with_options(src.to_string(), Target::LinuxX64, copts)
+        let program = Compiler::with_options(src.to_string(), super::test_elf_target(), copts)
             .compile()
             .expect("compile");
         let opts = NativeOptions {
@@ -1643,7 +1656,8 @@ fn debug_info_follows_a_function_into_its_named_code_section() {
             debug_info: true,
             ..Default::default()
         };
-        let bytes = emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit");
+        let bytes =
+            emit_native_with_options(&program, super::test_elf_target(), opts).expect("emit");
         parse_native_elf(&bytes).expect("parse")
     };
     let a = compile(
@@ -1671,6 +1685,7 @@ fn debug_info_follows_a_function_into_its_named_code_section() {
 }
 
 #[test]
+#[cfg(badc_x86_64)]
 fn emit_relocs_survive_into_final_elf() {
     use crate::badc_backend::linker::link::link_native_objects;
     use crate::badc_backend::linker::object::parse_native_elf;
@@ -1761,14 +1776,18 @@ fn comment_section_is_a_mergeable_single_line_identification() {
         no_entry_point: true,
         ..Default::default()
     };
-    let program = Compiler::with_options("int f(void){return 1;}".into(), Target::LinuxX64, copts)
-        .compile()
-        .expect("compile");
+    let program = Compiler::with_options(
+        "int f(void){return 1;}".into(),
+        super::test_elf_target(),
+        copts,
+    )
+    .compile()
+    .expect("compile");
     let opts = NativeOptions {
         output_kind: OutputKind::Relocatable,
         ..Default::default()
     };
-    let bytes = emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit");
+    let bytes = emit_native_with_options(&program, super::test_elf_target(), opts).expect("emit");
     let ehdr: Elf64Ehdr = read_struct(&bytes, 0).unwrap();
     let shstr: Elf64Shdr = read_struct(
         &bytes,
@@ -1830,7 +1849,7 @@ fn link_once_sections_carry_the_group_flag() {
     use crate::badc_backend::linker::elf_rel;
     use crate::badc_backend::object::elf_abi::SHF_GROUP;
 
-    for target in [Target::LinuxAarch64, Target::LinuxX64] {
+    for &target in super::ELF_TARGETS {
         let src = "int x = 1, y = 0; int f(void) { return x + y; }";
         let opts = CompileOptions::default().with_no_entry_point(true);
         let mut program = Compiler::with_options(src.to_string(), target, opts)
@@ -2189,6 +2208,7 @@ fn extended_section_numbering_round_trips() {
 /// same extended numbering, and a reference to a label in a high section,
 /// local or global, reaches that section through `SHT_SYMTAB_SHNDX`.
 #[test]
+#[cfg(all(badc_x86_64, feature = "assembler"))]
 fn a_written_object_past_the_index_range_numbers_its_sections_extended() {
     use crate::badc_backend::object::elf_abi::SHN_XINDEX;
     use core::fmt::Write;
@@ -2328,6 +2348,7 @@ fn to_rel_form(bytes: &[u8]) -> Vec<u8> {
 /// made from: every entry keeps its offset, symbol and type, and the
 /// addend comes back out of the relocated field.
 #[test]
+#[cfg(badc_x86_64)]
 fn sht_rel_inputs_take_their_addend_from_the_relocated_field() {
     let rela_bytes = compile_bytes(
         "extern int table[8];\n\
@@ -2382,6 +2403,7 @@ fn sht_rel_inputs_take_their_addend_from_the_relocated_field() {
 /// encoding, so a `SHT_REL` entry has no field to read an addend from.
 /// The input is declined by name rather than reported as a badc bug.
 #[test]
+#[cfg(badc_aarch64)]
 fn an_aarch64_instruction_relocation_has_no_implicit_addend() {
     let bytes = compile_bytes(
         "int helper(int);\nint entry(int n) { return helper(n); }\n",
@@ -2423,6 +2445,7 @@ fn compile_pie_optimized(src: &str, target: Target) -> EtRel {
 /// consumer that forbids absolute relocations outside the debug sections
 /// requires. An object whose address escapes stays, with its relocation.
 #[test]
+#[cfg(feature = "optimizer")]
 fn const_pointer_objects_fold_to_their_address_in_a_pie_object() {
     use crate::badc_codegen::elf_reloc_types as rt;
     const FOLDED: &str = "\
@@ -2461,6 +2484,9 @@ const char *const *through(void) { return &escaped; }\n";
         (Target::LinuxAarch64, rt::R_AARCH64_ABS64),
         (Target::LinuxX64, rt::R_X86_64_64),
     ] {
+        if !super::native_target_enabled(target) {
+            continue;
+        }
         let abs_relocs = |o: &EtRel| -> Vec<(String, u64)> {
             o.sections
                 .iter()
@@ -2579,7 +2605,7 @@ fn file_scope_objects_take_their_own_size_and_boundary() {
         ("arr", 16, 4),
         ("s2", 2, 2),
     ];
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let obj = parse_et_rel(&compile_bytes(src, target), "t.o").expect("parse");
         let data = obj
             .sections

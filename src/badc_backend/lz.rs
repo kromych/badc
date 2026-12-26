@@ -1,6 +1,6 @@
 //! LZ77 compression of the data the binary embeds. A stream is the
 //! decompressed length, then tokens: a literal count, the literals, and,
-//! unless the literals end the stream, a match length less [`MIN_MATCH`]
+//! unless the literals end the stream, a match length less `MIN_MATCH`
 //! and the distance back to the match. Every number is LEB128; the last
 //! token is a literal one.
 

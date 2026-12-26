@@ -166,6 +166,7 @@ pub(crate) struct FrontEnd {
     pub(crate) defines: Vec<(String, String)>,
     pub(crate) undefines: Vec<String>,
     pub(crate) include_paths: Vec<String>,
+    pub(crate) framework_include_paths: Vec<String>,
     pub(crate) quote_include_paths: Vec<String>,
     pub(crate) embed_paths: Vec<String>,
     pub(crate) isystem_paths: Vec<String>,
@@ -191,6 +192,8 @@ pub(crate) struct FrontEnd {
     #[cfg(feature = "modula2")]
     pub(crate) m2_dialect: badc::m2::Dialect,
     #[cfg(feature = "modula2")]
+    pub(crate) m2_extended_opaque: bool,
+    #[cfg(feature = "modula2")]
     pub(crate) m2_no_stdlib: bool,
     #[cfg(feature = "modula2")]
     pub(crate) m2_no_checks: bool,
@@ -209,7 +212,7 @@ pub(crate) struct FrontEnd {
     /// `--c3-target=<name>`: target entry inside `project.json` to select.
     #[cfg(feature = "c3")]
     pub(crate) c3_target: Option<String>,
-    /// `--c3-no-checks`: disable C3 runtime bounds/unwrap checks.
+    /// `--c3-no-checks`: disable C3 runtime bounds and assert checks.
     #[cfg(feature = "c3")]
     pub(crate) c3_no_checks: bool,
     /// `--c3-test`: synthesize a test runner `main` executing all `@test` functions.
@@ -910,6 +913,8 @@ struct Parser {
     /// The language the last `-x` gave the inputs after it; `None` before
     /// any and after `-x none`.
     language: Option<SourceKind>,
+    #[cfg(feature = "modula2")]
+    m2_dialect: Option<badc::m2::Dialect>,
     /// The mode-picking flag seen, with its spelling for the
     /// mutual-exclusion diagnostic.
     mode: Option<(Mode, &'static str)>,
@@ -1451,7 +1456,9 @@ fn source_language(name: &str) -> Result<Option<SourceKind>, ParseError> {
         "assembler" => SourceKind::Asm { preprocess: false },
         "assembler-with-cpp" => SourceKind::Asm { preprocess: true },
         #[cfg(feature = "modula2")]
-        "modula2" | "m2" | "modula2-iso" => SourceKind::Modula2 {
+        "modula2" | "m2" => SourceKind::Modula2 { dialect: None },
+        #[cfg(feature = "modula2")]
+        "modula2-iso" => SourceKind::Modula2 {
             dialect: Some(badc::m2::Dialect::Iso),
         },
         #[cfg(feature = "modula2")]
@@ -1504,6 +1511,8 @@ impl Parser {
         Ok(self.gcc_option(arg)?
             || self.mode_option(arg, iter)?
             || self.fortran_option(arg, iter)?
+            || self.c3_option(arg, iter)?
+            || self.zig_option(arg, iter)?
             || self.preprocess_option(arg, iter)?
             || self.assembler_option(arg, iter)?
             || self.codegen_option(arg)?
@@ -1572,6 +1581,7 @@ impl FrontEnd {
             .with_defines(tu_defines(self.source_kind(label), &self.defines))
             .with_undefines(self.undefines.clone())
             .with_include_paths(self.include_paths.clone())
+            .with_framework_paths(self.framework_include_paths.clone())
             .with_quote_include_paths(self.quote_include_paths.clone())
             .with_embed_paths(self.embed_paths.clone())
             .with_isystem_paths(self.isystem_paths.clone())

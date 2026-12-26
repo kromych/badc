@@ -216,6 +216,30 @@ impl Analyzer {
         }
         let unw = self.types.unwrap_distinct(tid);
         match prop {
+            "cname"
+                if matches!(
+                    self.types.get(tid).kind,
+                    TypeKind::Void
+                        | TypeKind::Bool
+                        | TypeKind::Int { .. }
+                        | TypeKind::Float { .. }
+                        | TypeKind::Fault
+                        | TypeKind::Typeid
+                        | TypeKind::Any
+                        | TypeKind::FnPtr { .. }
+                        | TypeKind::Interface(_)
+                ) =>
+            {
+                None
+            }
+            "is_anonymous" | "is_nested"
+                if !matches!(
+                    self.types.get(unw).kind,
+                    TypeKind::Struct(_) | TypeKind::Bitstruct(_)
+                ) =>
+            {
+                None
+            }
             "size" => Some(ConstVal::Int(i128::from(self.types.size_of(tid)))),
             "alignment" => Some(ConstVal::Int(i128::from(self.types.align_of(tid)))),
             "typeid" | "type" => Some(ConstVal::Typeid(self.types.stable_typeid(tid))),
@@ -224,6 +248,16 @@ impl Analyzer {
                 Some(ConstVal::Typeid(self.types.stable_typeid(stid)))
             }
             "tags" => {
+                if !matches!(
+                    self.types.get(tid).kind,
+                    TypeKind::Struct(_)
+                        | TypeKind::Bitstruct(_)
+                        | TypeKind::Enum(_)
+                        | TypeKind::Distinct { .. }
+                        | TypeKind::Interface(_)
+                ) {
+                    return None;
+                }
                 let owner = self.type_tag_owner(tid);
                 Some(self.tag_keys(&owner.tags))
             }
@@ -348,23 +382,29 @@ impl Analyzer {
             "is_nested" => Some(ConstVal::Bool(false)),
             "generic_args" => {
                 let full = self.types.type_name(tid);
-                let (mod_part, _) = full.rsplit_once("::")?;
-                let args = self.generic_inst_args.get(mod_part)?;
+                let args = full
+                    .rsplit_once("::")
+                    .and_then(|(module, _)| self.generic_inst_args.get(module));
                 Some(ConstVal::List(
-                    args.iter().map(|(_, v)| v.clone()).collect(),
+                    args.into_iter().flatten().map(|(_, v)| v.clone()).collect(),
                 ))
             }
             "generic_qname" => {
                 let full = self.types.type_name(tid);
-                let (mod_part, short) = full.rsplit_once("::")?;
-                let (origin_mod, _) = self.generic_inst_origin.get(mod_part)?;
-                let head = short.split('.').next().unwrap_or(short);
-                Some(ConstVal::String(
-                    format!("{origin_mod}::{head}").into_bytes(),
-                ))
+                if let Some((module, short)) = full.rsplit_once("::")
+                    && let Some((origin_mod, _)) = self.generic_inst_origin.get(module)
+                {
+                    let head = short.split('.').next().unwrap_or(short);
+                    Some(ConstVal::String(
+                        format!("{origin_mod}::{head}").into_bytes(),
+                    ))
+                } else {
+                    Some(ConstVal::String(Vec::new()))
+                }
             }
             "kind" => Some(ConstVal::Int(self.canonical_type_kind(tid))),
-            "is_generic" => Some(ConstVal::Bool(self.type_is_generic_of(tid, None))),
+            // The predicate itself exists, but only a call supplies a value.
+            "is_generic" => self.in_defined_probe.then_some(ConstVal::Bool(false)),
             "is_ordered" => Some(ConstVal::Bool(self.type_is_ordered(tid))),
             "has_equals" => Some(ConstVal::Bool(self.type_has_equals(tid))),
             "min" => self.type_min_val(unw),

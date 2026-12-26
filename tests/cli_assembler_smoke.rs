@@ -2762,6 +2762,52 @@ fn object_of_c(name: &str, src: &str) -> Vec<u8> {
     std::fs::read(d.join("u.o")).expect("object")
 }
 
+/// A linkage-only asm statement can name a label or an alias defined in
+/// another statement, or declare a symbol the object leaves undefined.
+#[test]
+fn file_scope_globals_bind_across_asm_statements() {
+    let asm = object_of(
+        "global-unit",
+        ".globl packet, missing\n.global other\n.data\npacket: .byte 7\n.set other, packet\n",
+    );
+    let c = object_of_c(
+        "global-split",
+        "__asm__(\".globl packet, missing\\n.global other\");\n\
+         __asm__(\".data\\npacket: .byte 7\\n.set other, packet\");\n",
+    );
+    for object in [asm, c] {
+        let entries = sym_bindings(&object);
+        for name in ["packet", "other", "missing"] {
+            let mut matching = entries.iter().filter(|(n, _, _)| n == name);
+            let (_, binding, index) = matching
+                .next()
+                .unwrap_or_else(|| panic!("{name}: {entries:?}"));
+            assert_eq!(*binding, 1, "{name}: {entries:?}");
+            assert_eq!(*index == 0, name == "missing", "{name}: {entries:?}");
+            assert!(matching.next().is_none(), "{name}: {entries:?}");
+        }
+    }
+}
+
+#[test]
+fn file_scope_global_binds_a_label_in_either_order() {
+    let def = "__asm__(\".data\\nitem: .long 42\");";
+    for decl in [
+        "__asm__(\".globl item\");",
+        "__asm__(\".data\\n.globl item\");",
+    ] {
+        for src in [format!("{decl}\n{def}"), format!("{def}\n{decl}")] {
+            let entries = sym_bindings(&object_of_c("global-order", &src));
+            assert!(
+                entries
+                    .iter()
+                    .any(|(name, bind, section)| name == "item" && *bind == 1 && *section != 0),
+                "{src}: {entries:?}"
+            );
+        }
+    }
+}
+
 /// Assemble `src` for `target` and return the object bytes.
 fn object_for(name: &str, src: &str, target: &str) -> Vec<u8> {
     let d = dir(name);

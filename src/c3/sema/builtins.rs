@@ -8,11 +8,63 @@ use alloc::vec::Vec;
 use crate::badc_codegen::target::Target;
 
 use super::Analyzer;
+use super::eval::is_const_name;
 use crate::c3::ast::{BinaryOp, Expr, ExprKind};
 use crate::c3::hir::{C3Builtin, TypedExpr, TypedExprKind, TypedStmt, TypedStmtKind};
 use crate::c3::span::Span;
 use crate::c3::token::IntSuffix;
 use crate::c3::types::{ConstVal, TypeId, fnv1a_64_nonzero};
+
+/// Look up a builtin function without attempting an invocation. In particular,
+/// `$defined($$sin)` asks whether the compiler recognizes the function name.
+/// These lower bounds include shortened forms supported by badc. Builtins
+/// with special operand rules also validate those in their own handlers.
+pub(super) fn builtin_min_arity(name: &str) -> Option<usize> {
+    match name {
+        "trap" | "unreachable" | "breakpoint" | "get_rounding_mode" | "rnd" | "sysclock"
+        | "sponentry" => Some(0),
+        "abs" | "neg" | "sqrt" | "floor" | "ceil" | "trunc" | "round" | "roundeven" | "rint"
+        | "nearbyint" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sinh" | "cosh"
+        | "tanh" | "exp" | "exp2" | "exp10" | "log" | "log2" | "log10" | "clz" | "ctz"
+        | "popcount" | "bswap" | "bitreverse" | "atomic_load" | "fence" | "frameaddress"
+        | "mask_to_int" | "reduce_add" | "reduce_and" | "reduce_max" | "reduce_min"
+        | "reduce_mul" | "reduce_or" | "reduce_xor" | "reverse" | "returnaddress"
+        | "set_rounding_mode" | "str_hash" | "str_lower" | "str_pascalcase" | "str_upper"
+        | "str_snakecase" | "volatile_load" | "wasm_memory_size" | "sprintf" | "syscall"
+        | "wstr16" | "wstr32" | "unaligned_load" => Some(1),
+        "add" | "sub" | "mul" | "div" | "min" | "max" | "sat_add" | "sat_sub" | "sat_mul"
+        | "sat_shl" | "copysign" | "mod" | "pow" | "pow_int" => Some(2),
+        "atomic_store"
+        | "atomic_fetch_add"
+        | "atomic_fetch_sub"
+        | "atomic_fetch_and"
+        | "atomic_fetch_or"
+        | "atomic_fetch_xor"
+        | "atomic_fetch_exchange"
+        | "atomic_fetch_max"
+        | "atomic_fetch_min"
+        | "atomic_fetch_inc_wrap"
+        | "atomic_fetch_dec_wrap" => Some(2),
+        "any_make" | "expect" | "int_to_mask" | "reduce_fadd" | "reduce_fmul" | "str_find"
+        | "veccomplt" | "veccomple" | "veccompgt" | "veccompge" | "veccompeq" | "veccompne"
+        | "volatile_store" | "wasm_memory_grow" | "swizzle" | "unaligned_store" => Some(2),
+        "memcpy" | "memcpy_inline" | "memset" | "memset_inline" | "memmove" | "fshl" | "fshr"
+        | "overflow_add" | "overflow_sub" | "overflow_mul" | "fma" | "fmuladd"
+        | "compare_exchange" => Some(3),
+        "expect_with_probability"
+        | "matrix_transpose"
+        | "prefetch"
+        | "select"
+        | "swizzle2"
+        | "gather"
+        | "masked_load"
+        | "masked_store"
+        | "scatter"
+        | "str_replace" => Some(3),
+        "atomic_fetch_nand" | "matrix_mul" => Some(5),
+        _ => None,
+    }
+}
 
 impl Analyzer {
     /// Evaluate a `$$` constant or compile-time `$$` builtin to a `ConstVal`.
@@ -20,8 +72,14 @@ impl Analyzer {
         &mut self,
         name: &str,
         args: &[Expr],
+        invoked: bool,
         span: Span,
     ) -> Option<ConstVal> {
+        // Never fold an invalid invocation, even on the speculative
+        // constant path. The expression checker owns its diagnostic.
+        if invoked == is_const_name(name) {
+            return None;
+        }
         let expanded_buf: Vec<Expr>;
         let args: &[Expr] = if args
             .iter()
@@ -80,9 +138,11 @@ impl Analyzer {
                 return Some(ConstVal::Int((self.target.ptr_width_bytes() * 8) as i128));
             }
             "MAX_VECTOR_SIZE" => return Some(ConstVal::Int(512)),
-            "COMPILER_OPT_LEVEL" => return Some(ConstVal::Int(0)),
+            // C3's optimized presets all select OPTIMIZATION_MORE (2).
+            "COMPILER_OPT_LEVEL" => return Some(ConstVal::Int(if self.optimize { 2 } else { 0 })),
             "MEMORY_ENVIRONMENT" => return Some(ConstVal::Int(0)),
-            "LLVM_VERSION" => return Some(ConstVal::Int(19)),
+            // Like c3c without LLVM, badc uses a different backend.
+            "LLVM_VERSION" => return Some(ConstVal::Int(0)),
             "LANGUAGE_DEV_VERSION" => return Some(ConstVal::Int(8)),
             "JMP_BUF_SIZE" => return Some(ConstVal::Int(64)),
             "LINE" => {
@@ -101,7 +161,7 @@ impl Analyzer {
             "LINE_RAW" => {
                 let line = self
                     .unit_line_maps
-                    .get(self.cur_unit_idx)
+                    .get(self.diagnostic_unit())
                     .map(|m| m.line_col(span.start).line)
                     .unwrap_or_else(|| span.start.max(1));
                 return Some(ConstVal::Int(i128::from(line)));
@@ -128,9 +188,27 @@ impl Analyzer {
                 return Some(ConstVal::String(m.as_bytes().to_vec()));
             }
             "FUNC" => return Some(ConstVal::String(self.cur_fn_name.as_bytes().to_vec())),
-            "TIME" => return Some(ConstVal::String(b"00:00:00".to_vec())),
-            "DATE" | "BUILD_DATE" => return Some(ConstVal::String(b"2026-01-01".to_vec())),
-            "BUILD_HASH" => return Some(ConstVal::String(b"badc".to_vec())),
+            "TIME" => {
+                return Some(ConstVal::String(
+                    crate::translation_time::time_of_day(self.translation_time).into_bytes(),
+                ));
+            }
+            "DATE" => {
+                return Some(ConstVal::String(
+                    crate::translation_time::iso_date(self.translation_time).into_bytes(),
+                ));
+            }
+            "BUILD_DATE" => {
+                let epoch = env!("BADC_BUILD_EPOCH").parse().unwrap_or(0);
+                return Some(ConstVal::String(
+                    crate::translation_time::iso_date(epoch).into_bytes(),
+                ));
+            }
+            "BUILD_HASH" => {
+                return Some(ConstVal::String(
+                    env!("BADC_GIT_COMMIT").as_bytes().to_vec(),
+                ));
+            }
             "PROJECT_VERSION" => return Some(ConstVal::String(b"0.8.7".to_vec())),
             "PROJECT_PATH" => return Some(ConstVal::String(Vec::new())),
             "rnd" => {
@@ -169,14 +247,17 @@ impl Analyzer {
                 let hay = self.eval_const_string(args.first()?)?;
                 let from = self.eval_const_string(args.get(1)?)?;
                 let to = self.eval_const_string(args.get(2)?)?;
-                let limit =
-                    args.get(3)
-                        .and_then(|e| self.eval_const_expr(e))
-                        .and_then(|cv| match cv {
-                            ConstVal::Int(n) if n > 0 => Some(n as usize),
-                            ConstVal::Uint(n) if n > 0 => Some(n as usize),
-                            _ => None,
-                        });
+                let limit = match args.get(3) {
+                    None => None,
+                    Some(arg) => match self.eval_const_expr(arg) {
+                        Some(ConstVal::Int(n)) => (n > 0).then_some(n as usize),
+                        Some(ConstVal::Uint(n)) => (n > 0).then_some(n as usize),
+                        _ => {
+                            self.err(arg.span, "Expected a constant limit.");
+                            return None;
+                        }
+                    },
+                };
                 let out = if let Some(n) = limit {
                     hay.replacen(&from, &to, n)
                 } else {
@@ -218,9 +299,11 @@ impl Analyzer {
                 let fmt = self.eval_const_string(args.first()?)?;
                 let mut vals = Vec::new();
                 for a in args.iter().skip(1) {
-                    if let Some(cv) = self.eval_const_expr(a) {
-                        vals.push(cv);
-                    }
+                    let Some(cv) = self.eval_const_expr(a) else {
+                        self.err(a.span, "Expected a constant expression.");
+                        return None;
+                    };
+                    vals.push(cv);
                 }
                 let formatted = ct_sprintf(&fmt, &vals);
                 return Some(ConstVal::String(formatted.into_bytes()));
@@ -303,7 +386,30 @@ impl Analyzer {
         }
     }
 
-    pub(crate) fn check_builtin(&mut self, name: &str, args: &[Expr], span: Span) -> TypedExpr {
+    pub(crate) fn check_builtin(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        invoked: bool,
+        span: Span,
+    ) -> TypedExpr {
+        if invoked == is_const_name(name) {
+            if invoked {
+                self.err(
+                    span,
+                    "This value cannot be invoked, did you accidentally add ()?",
+                );
+            } else if builtin_min_arity(name).is_some() {
+                self.err(span, "A builtin must be followed by ().");
+            } else {
+                self.err(span, format!("Unsupported builtin '{name}'."));
+            }
+            return TypedExpr {
+                kind: TypedExprKind::Const(ConstVal::Int(0)),
+                ty: TypeId::INT,
+                span,
+            };
+        }
         // Expand variadic macro splats (`...$vaarg`) in builtin arguments.
         let expanded_buf: Vec<Expr>;
         let args: &[Expr] = if args
@@ -414,7 +520,7 @@ impl Analyzer {
             } else {
                 TypeId::UINT
             };
-            let units = match self.eval_builtin_const(name, args, span) {
+            let units = match self.eval_builtin_const(name, args, invoked, span) {
                 Some(ConstVal::List(units)) => units,
                 _ => {
                     self.err(
@@ -441,18 +547,34 @@ impl Analyzer {
         }
 
         // 3. Compile-time `$$` constants & string utilities
-        if let Some(cv) = self.eval_builtin_const(name, args, span) {
-            if let ConstVal::String(bytes) = cv {
-                return TypedExpr {
-                    kind: TypedExprKind::StringLit(bytes),
-                    ty: TypeId::STRING,
-                    span,
-                };
+        let before_eval = self.errors.len();
+        if let Some(cv) = self.eval_builtin_const(name, args, invoked, span) {
+            if matches!(cv, ConstVal::String(_)) {
+                return self.materialize_const_val(cv, None, None, span);
             }
             let ty = self.const_default_type(&cv);
             return TypedExpr {
                 kind: TypedExprKind::Const(cv),
                 ty,
+                span,
+            };
+        }
+        if matches!(name, "str_replace" | "sprintf") {
+            if self.errors.len() == before_eval {
+                self.err(span, "Expected a constant string.");
+            }
+            return TypedExpr {
+                kind: TypedExprKind::StringLit(Vec::new()),
+                ty: TypeId::STRING,
+                span,
+            };
+        }
+        if self.errors.len() > before_eval {
+            // Constant evaluation already diagnosed an invalid operand.
+            // Checking it again as a runtime argument repeats that error.
+            return TypedExpr {
+                kind: TypedExprKind::Const(ConstVal::Int(0)),
+                ty: TypeId::INT,
                 span,
             };
         }
@@ -526,6 +648,9 @@ impl Analyzer {
                 })
             }
             "volatile_load" | "unaligned_load" if !args.is_empty() => {
+                if name == "volatile_load" {
+                    self.keep_current_frame();
+                }
                 let p = self.check_expr(&args[0], None);
                 let elem = self.types.ptr_elem(p.ty).unwrap_or(TypeId::INT);
                 Some(TypedExpr {
@@ -535,6 +660,9 @@ impl Analyzer {
                 })
             }
             "volatile_store" | "unaligned_store" if args.len() >= 2 => {
+                if name == "volatile_store" {
+                    self.keep_current_frame();
+                }
                 let p = self.check_expr(&args[0], None);
                 let elem = self.types.ptr_elem(p.ty).unwrap_or(TypeId::INT);
                 let v = self.check_expr(&args[1], Some(elem));
@@ -668,9 +796,10 @@ impl Analyzer {
             }
             "atomic_fetch_max"
             | "atomic_fetch_min"
+            | "atomic_fetch_nand"
             | "atomic_fetch_inc_wrap"
             | "atomic_fetch_dec_wrap"
-                if args.len() >= 2 =>
+                if args.len() >= builtin_min_arity(name)? =>
             {
                 Some(self.lower_atomic_cas_loop_builtin(name, args, span))
             }
@@ -685,8 +814,25 @@ impl Analyzer {
         span: Span,
     ) -> TypedExpr {
         let ptr = self.check_expr(&args[0], None);
-        let elem = self.types.ptr_elem(ptr.ty).unwrap_or(TypeId::INT);
+        let Some(elem) = self.types.ptr_elem(ptr.ty) else {
+            self.err(args[0].span, "Expected a pointer.");
+            return ptr;
+        };
         let val = self.check_expr(&args[1], Some(elem));
+        if name == "atomic_fetch_nand" {
+            // AtomicLoad and AtomicCas support up to a machine word.
+            // A wider value must never be silently narrowed to eight bytes.
+            if self.types.size_of(elem) > 8 {
+                self.err(args[0].span, "Atomic NAND supports at most 64 bits.");
+                return val;
+            }
+            if !(self.types.is_int(elem) || self.types.is_bool(elem))
+                || !(self.types.is_int(val.ty) || self.types.is_bool(val.ty))
+            {
+                self.err(args[1].span, "Expected a boolean or integer value.");
+                return val;
+            }
+        }
         let val = self.coerce_expr(val, elem);
         let ptr_ty = ptr.ty;
         let ptr_lid = self.alloc_local(String::from("__at_p"), ptr_ty, false);
@@ -714,6 +860,26 @@ impl Analyzer {
             span,
         };
         let next_expr = match name {
+            "atomic_fetch_nand" => TypedExpr {
+                kind: TypedExprKind::Unary {
+                    op: if self.types.is_bool(elem) {
+                        crate::c3::hir::TypedUnaryOp::LogNot
+                    } else {
+                        crate::c3::hir::TypedUnaryOp::BitNot
+                    },
+                    expr: Box::new(TypedExpr {
+                        kind: TypedExprKind::Binary {
+                            op: BinaryOp::BitAnd,
+                            lhs: Box::new(old_ref.clone()),
+                            rhs: Box::new(val_ref.clone()),
+                        },
+                        ty: elem,
+                        span,
+                    }),
+                },
+                ty: elem,
+                span,
+            },
             "atomic_fetch_max" => TypedExpr {
                 kind: TypedExprKind::Builtin {
                     kind: C3Builtin::Max,
@@ -1392,10 +1558,22 @@ impl Analyzer {
         }
         if name == "int_to_mask" && args.len() == 2 {
             let val = self.check_expr(&args[0], None);
-            let raw_len = self.eval_const_int(&args[1]);
+            let rlen = match self.eval_const_int(&args[1]) {
+                Some(n) if n > 0 => n,
+                Some(_) => {
+                    self.err(args[1].span, "The vector length must be positive.");
+                    1
+                }
+                None => {
+                    self.err(
+                        args[1].span,
+                        "Expected constant integer for the vector length.",
+                    );
+                    1
+                }
+            };
             let unw = self.types.unwrap_distinct(val.ty);
             if let Some((bits, _)) = self.types.int_info(unw)
-                && let Some(rlen) = raw_len
                 && rlen > i128::from(bits)
             {
                 self.err(
@@ -1405,7 +1583,7 @@ impl Analyzer {
                     ),
                 );
             }
-            let len = raw_len.unwrap_or(1).clamp(1, 128) as u64;
+            let len = rlen.min(128) as u64;
             let vty = val.ty;
             let vlid = self.alloc_local(String::from("__i2m"), vty, false);
             let vref = TypedExpr {
@@ -1854,38 +2032,7 @@ impl Analyzer {
         let mut targs: Vec<TypedExpr> = args.iter().map(|a| self.check_expr(a, None)).collect();
 
         // Enforce required minimum arity before lowering so IRgen never indexes OOB.
-        let min_arity: Option<usize> = match name {
-            "trap" | "unreachable" | "breakpoint" => Some(0),
-            "abs" | "neg" | "sqrt" | "floor" | "ceil" | "trunc" | "round" | "roundeven"
-            | "rint" | "nearbyint" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sinh"
-            | "cosh" | "tanh" | "exp" | "exp2" | "exp10" | "log" | "log2" | "log10" | "clz"
-            | "ctz" | "popcount" | "bswap" | "bitreverse" | "atomic_load" => Some(1),
-            "add"
-            | "sub"
-            | "mul"
-            | "div"
-            | "min"
-            | "max"
-            | "sat_add"
-            | "sat_sub"
-            | "sat_mul"
-            | "sat_shl"
-            | "copysign"
-            | "mod"
-            | "pow"
-            | "atomic_store"
-            | "atomic_fetch_add"
-            | "atomic_fetch_sub"
-            | "atomic_fetch_and"
-            | "atomic_fetch_or"
-            | "atomic_fetch_xor"
-            | "atomic_fetch_exchange" => Some(2),
-            "memcpy" | "memcpy_inline" | "memset" | "memset_inline" | "memmove" | "fshl"
-            | "fshr" | "overflow_add" | "overflow_sub" | "overflow_mul" | "fma" | "fmuladd"
-            | "compare_exchange" => Some(3),
-            _ => None,
-        };
-        if let Some(need) = min_arity
+        if let Some(need) = builtin_min_arity(name)
             && targs.len() < need
         {
             self.err(

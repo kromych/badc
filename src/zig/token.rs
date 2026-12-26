@@ -107,6 +107,7 @@ pub enum TokenKind {
     Star,
     StarPercent,
     StarPipe,
+    /// Legacy spelling. The lexer emits two `Star` tokens.
     StarStar,
     Slash,
     Percent,
@@ -192,7 +193,7 @@ pub static KEYWORDS: [(&str, TokenKind); 46] = [
 
 /// Each operator and delimiter as spelled, the longer spellings first, so
 /// the first one a source starts with is its token.
-pub static PUNCTUATION: [(&str, TokenKind); 63] = [
+pub static PUNCTUATION: [(&str, TokenKind); 62] = [
     ("<<|=", TokenKind::ShlPipeEq),
     ("...", TokenKind::DotDotDot),
     ("+%=", TokenKind::PlusPercentEq),
@@ -219,7 +220,6 @@ pub static PUNCTUATION: [(&str, TokenKind); 63] = [
     ("*=", TokenKind::StarEq),
     ("*%", TokenKind::StarPercent),
     ("*|", TokenKind::StarPipe),
-    ("**", TokenKind::StarStar),
     ("/=", TokenKind::SlashEq),
     ("%=", TokenKind::PercentEq),
     ("&=", TokenKind::AmpEq),
@@ -264,6 +264,7 @@ impl core::fmt::Display for TokenKind {
         let spelled = KEYWORDS.iter().chain(&PUNCTUATION).find(|(_, k)| k == self);
         match (self, spelled) {
             (_, Some((s, _))) => write!(f, "'{s}'"),
+            (TokenKind::StarStar, _) => f.write_str("'**'"),
             (TokenKind::Ident(s), _) => write!(f, "identifier '{s}'"),
             (TokenKind::Builtin(s), _) => write!(f, "'@{s}'"),
             (TokenKind::IntLit(_) | TokenKind::BigIntLit(_) | TokenKind::FloatLit(_), _) => {

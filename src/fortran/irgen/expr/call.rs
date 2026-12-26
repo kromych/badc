@@ -2874,9 +2874,11 @@ fn annotate_call(
     {
         let agg_idx = b.intern_agg_desc(desc.clone());
         b.set_call_ret_agg(res, agg_idx, rslot);
-    } else if let RetAbi::ComplexOutPtr { .. } | RetAbi::CStruct { .. } = ret_abi
+    } else if ret_abi.takes_out_ptr()
         && let Some(rslot) = ret_slot
     {
+        // A forwarded result has no local. CharHidden's slot only holds
+        // the address of a dynamically allocated character buffer.
         b.set_call_out_slot(res, rslot);
     }
 }

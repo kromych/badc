@@ -1,11 +1,19 @@
 //! Type resolution, layout, bounds and constant conversions.
 
+use super::super::types::PackedField;
 use super::{
     BTreeMap, BTreeSet, CompilationUnit, ConstVal, ConstructorElement, ErrorKind, ExprId, ExprKind,
     FieldList, IntWidth, M2TypeId, M2TypeKind, ParamSig, ProcSig, QualIdent, RecordField, Sema,
     Span, String, Sym, TypeId, TypeKind, TypedExpr, TypedExprKind, VariantArm, VariantPart, Vec,
-    fold, format, short_string_char,
+    format, short_string_char,
 };
+
+/// The field stores the ordinal directly. Negative values need a sign bit.
+fn ordinal_width(low: i128, high: i128) -> u8 {
+    let signed = low < 0;
+    let magnitude = if signed { high.max(!low) } else { high }.max(0);
+    (128 - magnitude.leading_zeros() + u32::from(signed)).clamp(1, 64) as u8
+}
 
 impl Sema {
     pub(super) fn resolve_named_type(&mut self, q: &QualIdent) -> M2TypeId {
@@ -42,12 +50,24 @@ impl Sema {
                     width.bytes(),
                 );
                 for (i, n) in names.iter().enumerate() {
+                    if self.dialect.gm2()
+                        && let Some(Sym::Const {
+                            implicit_variant: true,
+                            ty,
+                            ..
+                        }) = self.scopes.last().and_then(|s| s.get(&n.name))
+                    {
+                        let source = self.types.name_of(*ty).unwrap_or("<anonymous>");
+                        self.warn(
+                            ErrorKind::ShadowedBinding,
+                            n.span,
+                            format!("enumeration constant '{}' is unreachable because the name was imported with type '{source}'", n.name),
+                        );
+                        continue;
+                    }
                     self.define(
                         n.name.clone(),
-                        Sym::Const {
-                            val: ConstVal::Int(i as i128),
-                            ty: tid,
-                        },
+                        Sym::constant(ConstVal::Int(i as i128), tid),
                         n.span,
                     );
                 }
@@ -215,6 +235,30 @@ impl Sema {
             TypeKind::Aligned { inner, align } => {
                 let base = self.resolve_type(unit, *inner);
                 let n = self.byte_alignment(unit, *align);
+                if n == 0
+                    && let M2TypeKind::Subrange {
+                        base: host,
+                        low,
+                        high,
+                        ..
+                    } = self.types.get(self.types.resolve_opaque(base)).kind
+                {
+                    let size = u64::from(ordinal_width(low, high).div_ceil(8).next_power_of_two());
+                    let ty = self.types.add(
+                        M2TypeKind::Subrange {
+                            base: host,
+                            low,
+                            high,
+                            packed: true,
+                        },
+                        size,
+                        size,
+                    );
+                    if self.is_unhosted(base) {
+                        self.unhosted.insert(ty);
+                    }
+                    return ty;
+                }
                 if base == self.types.ty_error || n <= 1 {
                     return base;
                 }
@@ -269,7 +313,45 @@ impl Sema {
         }
     }
 
-    /// Lay out `fields` from `start_offset`, each aligned to at least `default`.
+    /// On an individual field or variable, zero requests no extra alignment.
+    /// Only zero on the record itself packs the fields together.
+    pub(super) fn resolve_storage_type(&mut self, unit: &CompilationUnit, id: TypeId) -> M2TypeId {
+        if let TypeKind::Aligned { inner, align } = unit.ty(id).kind {
+            let base = self.resolve_type(unit, inner);
+            let n = self.byte_alignment(unit, align);
+            if n > 1 && base != self.types.ty_error {
+                return self.types.add_aligned(base, n);
+            }
+            return base;
+        }
+        self.resolve_type(unit, id)
+    }
+
+    /// In GNU ISO mode a variant part without ELSE must cover its entire
+    /// tag type. Walk the sorted, disjoint label intervals only, even for
+    /// a tag with as many values as LONGCARD.
+    fn check_variant_coverage(&mut self, tag: M2TypeId, span: Span, labels: &BTreeMap<i128, i128>) {
+        let Some((mut next, high)) = self.types.ordinal_bounds(tag) else {
+            return;
+        };
+        for (&lo, &hi) in labels {
+            if lo != next {
+                break;
+            }
+            if hi == high {
+                return;
+            }
+            next = hi + 1;
+        }
+        self.error(
+            ErrorKind::Semantic,
+            span,
+            format!("variant record has no alternative for tag value {next} and no ELSE"),
+        );
+    }
+
+    /// Lay out `fields` from `start_offset`, aligning to at least `default`
+    /// bytes or, for a zero default, packing ordinal fields bit by bit.
     fn layout_field_lists(
         &mut self,
         unit: &CompilationUnit,
@@ -281,15 +363,37 @@ impl Sema {
         let mut out = Vec::new();
         let mut parts = Vec::new();
         let mut cur = start_offset;
+        let mut bit = 0u8;
         let mut max_align = 1u64;
         for fl in fields {
             match fl {
-                FieldList::Fixed { names, ty, .. } => {
-                    let fty = self.resolve_type(unit, *ty);
+                FieldList::Fixed {
+                    names, ty, unused, ..
+                } => {
+                    let fty = self.resolve_storage_type(unit, *ty);
                     let mut visiting = BTreeSet::new();
                     self.compute_layout(fty, &mut visiting, unit.ty(*ty).span);
                     let fsz = self.types.get(fty).size;
-                    let fal = self.types.align_of(fty).max(default);
+                    let width = if default == 0 {
+                        match self.types.ordinal_bounds(fty) {
+                            Some((lo, hi)) => Some((ordinal_width(lo, hi), lo < 0)),
+                            None => {
+                                self.error(
+                                    ErrorKind::Type,
+                                    unit.ty(*ty).span,
+                                    "a bit-packed record field must have ordinal type",
+                                );
+                                None
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    let fal = if width.is_some() {
+                        1
+                    } else {
+                        self.types.align_of(fty).max(default)
+                    };
                     max_align = max_align.max(fal);
                     for n in names {
                         if !seen.insert(n.name.clone()) {
@@ -299,14 +403,27 @@ impl Sema {
                                 format!("duplicate record field '{}'", n.name),
                             );
                         }
+                        let packed = width.map(|(width, signed)| PackedField {
+                            lsb: bit,
+                            width,
+                            signed,
+                        });
                         cur = cur.checked_next_multiple_of(fal).unwrap_or(u64::MAX / 2);
                         out.push(RecordField {
                             name: n.name.clone(),
                             ty: fty,
                             offset: cur,
+                            packed,
+                            unused: *unused,
                             span: n.span,
                         });
-                        cur = cur.saturating_add(fsz);
+                        if let Some(field) = packed {
+                            bit += field.width;
+                            cur += u64::from(bit / 8);
+                            bit %= 8;
+                        } else {
+                            cur = cur.saturating_add(fsz);
+                        }
                     }
                 }
                 FieldList::Variant {
@@ -316,6 +433,13 @@ impl Sema {
                     else_fields,
                     ..
                 } => {
+                    if default == 0 {
+                        self.error(
+                            ErrorKind::Type,
+                            tag_type.span,
+                            "bit-packed variant records are not supported",
+                        );
+                    }
                     let tag_ty = self.resolve_named_type(tag_type);
                     if let Some(tag_id) = tag {
                         let tsz = self.types.get(tag_ty).size;
@@ -333,6 +457,8 @@ impl Sema {
                             name: tag_id.name.clone(),
                             ty: tag_ty,
                             offset: cur,
+                            packed: None,
+                            unused: false,
                             span: tag_id.span,
                         });
                         cur += tsz;
@@ -349,6 +475,7 @@ impl Sema {
                     let mut union_align = 1u64;
                     let mut union_size = 0u64;
                     let mut seen_labels = BTreeMap::new();
+                    let before_labels = self.error_count;
                     for v in variants {
                         self.check_case_labels(unit, &v.labels, tag_ty, false, &mut seen_labels);
                         let arm = self.layout_field_lists(unit, &v.fields, 0, default, seen);
@@ -361,6 +488,10 @@ impl Sema {
                         union_align = union_align.max(arm.2);
                         union_size = union_size.max(arm.1);
                         arm_layouts.push(arm);
+                    } else if self.dialect == super::Dialect::Gm2Iso
+                        && self.error_count == before_labels
+                    {
+                        self.check_variant_coverage(tag_ty, tag_type.span, &seen_labels);
                     }
                     max_align = max_align.max(union_align);
                     let union_start = cur
@@ -391,7 +522,12 @@ impl Sema {
                 }
             }
         }
-        (out, cur, max_align, parts)
+        (
+            out,
+            cur.saturating_add(u64::from(bit != 0)),
+            max_align,
+            parts,
+        )
     }
 
     pub(super) fn compute_layout(
@@ -420,7 +556,11 @@ impl Sema {
             M2TypeKind::Pointer { .. } | M2TypeKind::Procedure(_) | M2TypeKind::Address => {
                 (self.types.ptr_width, self.types.ptr_width)
             }
-            M2TypeKind::Subrange { base, .. } => self.compute_layout(base, visiting, span),
+            M2TypeKind::Subrange {
+                base,
+                packed: false,
+                ..
+            } => self.compute_layout(base, visiting, span),
             M2TypeKind::Array {
                 index,
                 low,
@@ -445,6 +585,10 @@ impl Sema {
                 let mut cur = 0u64;
                 let mut max_al = 1u64;
                 for f in &fields {
+                    if let Some(field) = f.packed {
+                        cur = cur.max(f.offset.saturating_add(u64::from(field.bytes())));
+                        continue;
+                    }
                     let (fs, fa) = self.compute_layout(f.ty, visiting, f.span);
                     max_al = max_al.max(fa.max(1));
                     cur = cur.max(f.offset.saturating_add(fs));
@@ -564,6 +708,7 @@ impl Sema {
         let (size, align) = (self.types.get(host).size, self.types.get(host).align);
         let ty = self.types.add(
             M2TypeKind::Subrange {
+                packed: false,
                 base: host,
                 low: lo,
                 high: hi,
@@ -626,6 +771,7 @@ impl Sema {
         let (size, align) = (self.types.get(host).size, self.types.get(host).align);
         let t = self.types.add(
             M2TypeKind::Subrange {
+                packed: false,
                 base: host,
                 low,
                 high,
@@ -651,8 +797,8 @@ impl Sema {
         Some((n, ty))
     }
 
-    /// The alignment gm2's `<* bytealignment (n) *>` requests: a power of two
-    /// no larger than 8192, the largest badc gives an object; 1 after an error.
+    /// Zero selects packing. Positive alignments must be powers of two
+    /// no larger than 8192, the largest badc gives an object.
     fn byte_alignment(&mut self, unit: &CompilationUnit, id: ExprId) -> u64 {
         let span = unit.expr(id).span;
         let (v, ty) = self.const_value(unit, id);
@@ -668,8 +814,7 @@ impl Sema {
             return 1;
         };
         let msg = match n {
-            // TODO(#3310): pack the fields of `<* bytealignment (0) *>` bit by bit.
-            0 => "`<* bytealignment (0) *>` packs fields bit by bit, which badc does not implement",
+            0 => return 0,
             _ if n < 0 || !(n as u128).is_power_of_two() => {
                 "requested alignment is not a power of 2"
             }
@@ -680,8 +825,38 @@ impl Sema {
         1
     }
 
+    /// FOR starts with an assignment. GNU Modula-2 checks the upper bound
+    /// and increment as operands of a comparison and an addition, before
+    /// either can be converted by assignment to the counter.
+    pub(super) fn check_for_operand(
+        &mut self,
+        counter: M2TypeId,
+        operand: M2TypeId,
+        span: Span,
+        role: &str,
+    ) {
+        if self.dialect.gm2()
+            && self.types.is_integer(counter)
+            && self.types.is_integer(operand)
+            && !self.is_unhosted(counter)
+            && !self.is_unhosted(operand)
+            && self.types.common_numeric(counter, operand).is_none()
+        {
+            self.error(
+                ErrorKind::Type,
+                span,
+                format!("FOR {role} is not expression-compatible with the control variable"),
+            );
+        }
+    }
+
     /// A FOR statement's step, a whole-number constant (PIM4 9.8).
-    pub(super) fn for_step(&mut self, unit: &CompilationUnit, id: ExprId) -> Option<i128> {
+    pub(super) fn for_step(
+        &mut self,
+        unit: &CompilationUnit,
+        id: ExprId,
+        counter: M2TypeId,
+    ) -> Option<i128> {
         let (v, ty) = self.const_value(unit, id);
         if ty != self.types.ty_error && !self.types.is_integer(ty) {
             self.error(
@@ -691,6 +866,7 @@ impl Sema {
             );
             return None;
         }
+        self.check_for_operand(counter, ty, unit.expr(id).span, "BY step");
         self.ordinal_of(&v, ty, unit.expr(id).span)
     }
 
@@ -775,20 +951,12 @@ impl Sema {
         self.forming_constant += 1;
         let e = self.check_expr(unit, id, None);
         self.forming_constant -= 1;
-        match self.fold(&e) {
+        match self.fold_required(&e) {
             Ok(v) if self.unhosted_full.get(&self.types.base_type(e.ty)) == Some(&e.ty) => {
                 (v, self.types.ty_int_lit)
             }
             Ok(v) => (v, e.ty),
-            Err(fold::NoConst::Reported) => (ConstVal::Int(0), self.types.ty_error),
-            Err(fold::NoConst::Operand) => {
-                self.error(
-                    ErrorKind::Semantic,
-                    e.span,
-                    "expression is not a compile-time constant",
-                );
-                (ConstVal::Int(0), self.types.ty_error)
-            }
+            Err(()) => (ConstVal::Int(0), self.types.ty_error),
         }
     }
 
@@ -824,9 +992,9 @@ impl Sema {
         ty: M2TypeId,
     ) -> Option<(M2TypeId, i128, i128)> {
         match self.types.get(self.types.resolve_opaque(ty)).kind {
-            M2TypeKind::Subrange { base, low, high } if !(low..=high).contains(&v) => {
-                Some((base, low, high))
-            }
+            M2TypeKind::Subrange {
+                base, low, high, ..
+            } if !(low..=high).contains(&v) => Some((base, low, high)),
             _ => None,
         }
     }
@@ -890,6 +1058,7 @@ impl Sema {
         let len = total.max(1);
         let idx_ty = self.types.add(
             M2TypeKind::Subrange {
+                packed: false,
                 base: self.types.ty_cardinal,
                 low: 0,
                 high: (len - 1) as i128,

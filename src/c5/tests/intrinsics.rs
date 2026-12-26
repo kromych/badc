@@ -46,6 +46,7 @@ fn argv_returns_zero_when_only_program_name_present() {
 
 // ---- getenv / setenv ----
 
+#[cfg(feature = "headers")]
 #[test]
 fn getenv_reads_value_set_externally() {
     let _guard = GETENV_VAR_LOCK.lock().unwrap();
@@ -58,6 +59,7 @@ fn getenv_reads_value_set_externally() {
     assert_eq!(result, 'M' as i64);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn getenv_returns_null_when_unset() {
     let _guard = GETENV_VAR_LOCK.lock().unwrap();
@@ -65,6 +67,7 @@ fn getenv_returns_null_when_unset() {
     assert_eq!(run_fixture("getenv_value.c"), 1);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn setenv_then_getenv_roundtrip() {
     // Ensure clean slate, run the c program (which both sets and reads),
@@ -77,6 +80,7 @@ fn setenv_then_getenv_roundtrip() {
 
 // ---- write to stdout ----
 
+#[cfg(feature = "headers")]
 #[test]
 fn write_to_stdout_runs_to_completion() {
     // Captures aren't easy without extra deps; this just exercises the code
@@ -95,6 +99,7 @@ fn write_to_stdout_runs_to_completion() {
 // itself + native tests on Unix runners.
 
 #[cfg(unix)]
+#[cfg(feature = "headers")]
 #[test]
 fn dlopen_returns_a_non_zero_handle_in_vm_mode() {
     // dlopen(NULL, RTLD_NOW) -- ask the host for the global symbol
@@ -118,6 +123,7 @@ fn dlopen_returns_a_non_zero_handle_in_vm_mode() {
 }
 
 #[cfg(unix)]
+#[cfg(feature = "headers")]
 #[test]
 fn dlsym_finds_a_real_libc_symbol_in_vm_mode() {
     // Look up libc getpid, which the interpreter does not supply: the host

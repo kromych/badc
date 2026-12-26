@@ -422,7 +422,7 @@ mod tests {
 
     /// `n` vectors, or predicates, loaded, a call, and each stored back.
     fn loads_then_stores(n: usize, call: bool, preds: bool) -> FunctionSsa {
-        let mut b = SsaBuilder::new(0, 1, false);
+        let mut b = SsaBuilder::hand_built(0, 1, false);
         let p = b.param_ref(0, LoadKind::I64);
         let (load, store) = if preds {
             (I::SveLoadP, I::SveStoreP)

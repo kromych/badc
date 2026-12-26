@@ -30,6 +30,19 @@ expects:
 | `refuse` | a program the suite expects to be rejected is refused under `-Werror` |
 | `run` | a program the suite expects to run exits 0 under `--jit` within 30 s; a module its directory's `.exp` only compiles to an object, as `pim/run/pass` `sys.mod` and `constdef.mod`, compiles with `-c` |
 
+`pim/run/pass` also executes five implementation modules with matching
+definitions. The smoke supplies a program that imports each module so its
+initialization and finalization run under `--jit`. A nonzero exit during
+initialization fails the check.
+
+The smoke runs `badc -x c -E -P` on `iso/pass/realbitscast.mod`, which uses
+the `-fcpp` option in `iso-pass.exp`, and on ACK's `Terminal.mod`, which
+starts with `#`. It keeps the original directory on the module search path.
+For ACK, it also copies the definition files into a temporary include
+directory under their declared module names. This restores the truncated
+names `Conversions`, `RealConversions` and `TableHandler` and lets the syntax
+checks use ACK's library interfaces without building their implementations.
+
 gm2's testsuite has no `.exp` for `run/pass`, so gm2 runs none of its
 programs, and two of them expect what their sources contradict:
 `line.mod` checks `__LINE__` for 11 on its line 27, and `testparam.mod`
@@ -37,8 +50,14 @@ checks `HIGH` of a 20-element array for 20, where its `pim/run/pass` copy
 checks for 19. badc gives 27 and 19, and both miss.
 
 The gm2 libraries are compiled in the plain dialects and in the gm2
-dialects (`--m2-dialect=gm2-iso`, `gm2-pim`); the testsuite runs in the
-gm2 dialect of its directory, and ACK's sources in PIM. Each file's key
+dialects (`--m2-dialect=gm2-iso`, `gm2-pim`). The `gm2-libs-iso@gm2` check
+also passes `-fextended-opaque`, as libgm2 does when building `libm2iso`.
+Each library check searches its own directory first, then the other
+library for shared definitions. For example, PIM's `RTint.mod` imports
+`RTco.def` from the ISO library. Compiling that object needs only the
+definition, so it works without libgm2's C++ implementation of `RTco`.
+The testsuite runs in the gm2 dialect of its directory, and ACK's
+sources in PIM. Each file's key
 is its check's name and its path under the check's directory, and
 `expected/<host>.txt`, `<host>` the badc target of the machine, lists the
 keys that pass there, one per line, sorted. A listed file that misses fails
@@ -53,7 +72,12 @@ failed fetch, or a badc built without `modula2`, fails it.
 
 The gm2-pim testsuite checks other than `refuse` run once more as
 `<check>@gm2-libs`, with gm2's PIM library (`-I m2/gm2-libs`) ahead of
-badc's bundled modules. That library imports definition modules that
+badc's bundled modules. `extensions/pass@gm2-libs` explicitly supplies
+gm2's `libc.def` so that `SysStorage` can import the allocator. The ordinary
+`extensions/pass` check uses the fixture's `libc.def`, which declares just
+`write` and `exit`.
+
+That library imports definition modules that
 libgm2 implements in C++ (`errno`, `termios`, `wrapc`, `SysExceptions`,
 `ldtoa`, `dtoa`). `libgm2.py` builds those files with the host's C++
 compiler -- `$CXX`, else `c++`, `clang++` or `g++`; on Windows MSVC's cl,
@@ -79,16 +103,17 @@ module undefined fails the smoke. `$BADC_M2_REQUIRE_LIBGM2=1` makes helpers
 that are not built a failure; the gate's lanes (Apple clang on macOS, g++
 on Linux, cl on Windows) and CI's frontends runners set it.
 
-The ISO checks keep the bundled modules. Over gm2's ISO library, 21 of
-the ISO programs that pass with them stop:
+## gm2's ISO library
 
-- 13 reach `RTco`, whose libgm2 implementation includes libgcc's
-  `gthr.h`, which the libgm2 archive does not hold: `iso/run/pass`
-  `except2`, `except4`, `except5`, `except7`, `except8`; `isolib/run/pass`
-  `arraycons`, `arraycons2`, `exceptiontest`, `intconv`, `raise`, `raise2`,
-  `tiny2`, `tiny3`;
-- 8 reach `IOLink.mod`, which gm2 compiles only under
-  `-fextended-opaque`, the option libgm2 builds `libm2iso` with, and badc
-  refuses at its line 238: `iso/run/pass` `adraddress`, `hello`,
-  `int8field`, `simplelarge`, `testclock`, `testclock2`; `isolib/run/pass`
-  `hello`, `insert`.
+The ISO run checks keep the bundled modules. With gm2's ISO library,
+13 programs reach `RTco`, whose libgm2 implementation includes libgcc's
+`gthr.h`, absent from the archive. They are `except2`, `except4`, `except5`,
+`except7` and `except8` in `iso/run/pass`, and `arraycons`, `arraycons2`,
+`exceptiontest`, `intconv`, `raise`, `raise2`, `tiny2` and `tiny3` in
+`isolib/run/pass`.
+
+The eight programs that reached the opaque channel types in `IOLink.mod`
+pass `-fsyntax-only` with `--m2-dialect=gm2-iso -fextended-opaque` over
+gm2's ISO library. They are `adraddress`, `hello`, `int8field`, `simplelarge`,
+`testclock` and `testclock2` in `iso/run/pass`, and `hello` and `insert`
+in `isolib/run/pass`.

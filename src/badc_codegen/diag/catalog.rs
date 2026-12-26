@@ -132,7 +132,7 @@ catalog! {
         "an assembler name on a declaration that has no symbol to rename";
     2010, "shadowed-binding", [], Warning, Controllable,
         [DEFAULT], Live,
-        "a `#pragma binding` for a name an earlier binding already claimed";
+        "a `#pragma binding` or Modula-2 enumerator hidden by an earlier binding of the same name";
     2011, "implicit-int", ["C4431"], Error, Controllable,
         [DEFAULT], Live,
         "a declaration or type name with no type specifier, whose type defaults to `int`";
@@ -175,6 +175,18 @@ catalog! {
     2024, "incomplete-element-type", [], Error, Hard,
         [], Live,
         "an array whose element type is incomplete: an array of unknown size, `void`, or a tag declared without its body";
+    2025, "c23-extensions", [], Warning, Controllable,
+        [DEFAULT], Live,
+        "a C23 construct in an earlier dialect, including an unnamed parameter in a function definition";
+    2026, "unused-but-set-parameter", [], Ignore, Controllable,
+        [EXTRA], Live,
+        "a parameter assigned in the function body but never otherwise used";
+    2027, "uninitialized", [], Ignore, Controllable,
+        [ALL], Live,
+        "an automatic scalar read before any store reaches the use";
+    2028, "maybe-uninitialized", [], Ignore, Controllable,
+        [ALL], Live,
+        "an automatic scalar read after a branch that initializes it on only some paths";
     3001, "int-conversion", [], Error, Controllable,
         [DEFAULT], Live,
         "an integer and a pointer exchanged with no cast";
@@ -289,6 +301,12 @@ catalog! {
     3040, "range-exception", [], Warning, Controllable,
         [DEFAULT], Live,
         "a Modula-2 assignment, RETURN, or constructor element whose constant lies outside the destination subrange, which raises a range exception when it runs";
+    3041, "pointer-to-int-cast", ["void-pointer-to-int-cast"], Warning, Controllable,
+        [DEFAULT], Live,
+        "an explicit cast from a pointer to a non-boolean integer of a different size";
+    3042, "int-to-pointer-cast", ["int-to-void-pointer-cast"], Warning, Controllable,
+        [DEFAULT], Live,
+        "an explicit cast from a nonconstant integer to a pointer of a different size";
     4001, "unsupported", [], Error, Hard,
         [], Live,
         "a well-formed construct badc does not implement";
@@ -537,6 +555,9 @@ impl Code {
 impl Code {
     pub const UNUSED_VARIABLE: Code = Code::new(2001);
     pub const UNUSED_PARAMETER: Code = Code::new(2002);
+    pub const UNUSED_BUT_SET_PARAMETER: Code = Code::new(2026);
+    pub const UNINITIALIZED: Code = Code::new(2027);
+    pub const MAYBE_UNINITIALIZED: Code = Code::new(2028);
     pub const UNUSED_BUT_SET_VARIABLE: Code = Code::new(2003);
     pub const UNUSED_FUNCTION: Code = Code::new(2004);
     pub const IMPLICIT_FUNCTION_DECLARATION: Code = Code::new(2005);
@@ -554,6 +575,7 @@ impl Code {
     pub const IMPLICIT_FALLTHROUGH: Code = Code::new(2017);
     pub const VLA_LARGER_THAN: Code = Code::new(2018);
     pub const MAIN: Code = Code::new(2019);
+    pub const C23_EXTENSIONS: Code = Code::new(2025);
     pub const INT_CONVERSION: Code = Code::new(3001);
     pub const INCOMPATIBLE_STRUCT_TYPES: Code = Code::new(3002);
     pub const RETURN_TYPE: Code = Code::new(3003);
@@ -611,6 +633,8 @@ impl Code {
     pub const DEPRECATED_DECLARATIONS: Code = Code::new(3038);
     pub const UNAVAILABLE_DECLARATIONS: Code = Code::new(3039);
     pub const RANGE_EXCEPTION: Code = Code::new(3040);
+    pub const POINTER_TO_INT_CAST: Code = Code::new(3041);
+    pub const INT_TO_POINTER_CAST: Code = Code::new(3042);
     pub const UNSUPPORTED: Code = Code::new(4001);
     pub const LIMIT: Code = Code::new(4002);
     pub const INLINE: Code = Code::new(4003);

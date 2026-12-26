@@ -626,6 +626,14 @@ inline fn extendf(comptime dst_t: type, comptime src_t: type, f: src_t) dst_t {
     return @bitCast(result);
 }
 
+pub fn f32_floatCast_f16(a: f16) f32 {
+    return extendf(f32, f16, a);
+}
+
+pub fn f64_floatCast_f16(a: f16) f64 {
+    return extendf(f64, f16, a);
+}
+
 pub fn f128_floatCast_f16(a: f16) f128 {
     return extendf(f128, f16, a);
 }

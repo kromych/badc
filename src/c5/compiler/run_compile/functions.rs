@@ -445,13 +445,39 @@ impl Compiler {
         self.symbols[id_idx].binding.set_decl_site(def.at);
         self.symbols[id_idx].binding.decl_file = self.intern_source_file() as u32;
         self.symbols[id_idx].binding.decl_in_user_source = self.in_user_source();
-        // C99 6.9.1p5: a definition names every parameter it declares.
         if params.indices.len() != params.types.len() {
-            return Err(self.compile_err_at(
-                Code::INVALID_DECLARATION,
-                def.at.line,
-                "parameter name omitted in a function definition",
-            ));
+            if self.lex.tk != '{' {
+                return Err(self.compile_err(
+                    Code::INVALID_DECLARATION,
+                    "parameter declarations cannot follow a prototype",
+                ));
+            }
+            if !self.std.prototypes_only() {
+                self.report_at(
+                    Code::C23_EXTENSIONS,
+                    def.at,
+                    "omitting the parameter name in a function definition is a C23 extension"
+                        .into(),
+                )?;
+            }
+            // Each parameter needs an ABI slot. Unnamed ones never enter name lookup.
+            params.indices = params
+                .spelled
+                .iter()
+                .zip(&params.types)
+                .map(|(param, &ty)| {
+                    if let Some(idx) = param.sym {
+                        return idx as usize;
+                    }
+                    let idx = self.symbols.len();
+                    self.symbols.push(Default::default());
+                    self.shadow_symbol(idx);
+                    self.symbols[idx].class = Token::Loc as i64;
+                    self.symbols[idx].type_ = ty;
+                    self.symbols[idx].binding.maybe_unused = true;
+                    idx
+                })
+                .collect();
         }
         // The function's block, from the parameter list's tags (C99 6.2.1p4).
         self.tag_scopes.push();
@@ -1143,6 +1169,7 @@ impl Compiler {
         // may reach its closing brace without a `return value;`.
         // Run before `ast_finish_function` moves the body AST.
         self.check_non_void_fall_off();
+        self.check_uninitialized();
         self.ast_finish_function(
             ent_pc,
             n_params,
@@ -1323,6 +1350,7 @@ impl Compiler {
             Variable,
             Parameter,
             ValueSet,
+            ParameterSet,
         }
         let mut unused: Vec<(u32, Site, String, UnusedKind)> = Vec::new();
         for &bi in bound {
@@ -1346,15 +1374,14 @@ impl Compiler {
             if !is_param && sym.val >= 0 {
                 continue;
             }
-            // `was_referenced` separates "never mentioned" from "mentioned, but every
-            // mention was a write" -- the dead-store case. A parameter is written at
-            // call entry, so it takes the unused-parameter diagnostic instead.
-            let kind = if sym.binding.was_referenced && sym.binding.was_written && !is_param {
-                UnusedKind::ValueSet
-            } else if is_param {
-                UnusedKind::Parameter
-            } else {
-                UnusedKind::Variable
+            // Binding an incoming parameter or initializing a local is not
+            // a reference in the body.
+            let set = sym.binding.was_referenced && sym.binding.was_written;
+            let kind = match (is_param, set) {
+                (true, true) => UnusedKind::ParameterSet,
+                (true, false) => UnusedKind::Parameter,
+                (false, true) => UnusedKind::ValueSet,
+                (false, false) => UnusedKind::Variable,
             };
             let b = &sym.binding;
             unused.push((b.decl_seq, b.decl_site(), sym.name.clone(), kind));
@@ -1373,6 +1400,10 @@ impl Compiler {
                 UnusedKind::ValueSet => (
                     Code::UNUSED_BUT_SET_VARIABLE,
                     alloc::format!("variable `{name}` set but never used"),
+                ),
+                UnusedKind::ParameterSet => (
+                    Code::UNUSED_BUT_SET_PARAMETER,
+                    alloc::format!("parameter `{name}` set but never used"),
                 ),
             };
             self.warn_at(code, at, msg);

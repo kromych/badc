@@ -315,26 +315,17 @@ impl Analyzer {
             }
             TypeExprKind::TypeAssoc { ty, prop } => {
                 let tid = self.resolve_type(ty);
-                let base = self.types.unwrap_distinct(tid);
-                match prop.as_str() {
-                    "inner" => match self.types.get(tid).kind {
-                        TypeKind::Ptr(e)
-                        | TypeKind::Slice(e)
-                        | TypeKind::Array { elem: e, .. }
-                        | TypeKind::Vector { elem: e, .. }
-                        | TypeKind::Optional(e) => e,
-                        TypeKind::Distinct { inner, .. } => inner,
-                        TypeKind::Enum(ref el) => el.backing,
-                        TypeKind::Bitstruct(ref bl) => bl.backing,
-                        _ => base,
-                    },
-                    "returns" => match self.types.get(base).kind {
-                        TypeKind::FnPtr { ret, .. } => ret,
-                        _ => TypeId::VOID,
-                    },
-                    "base" => self.types.underlying_repr(tid),
-                    _ => tid,
+                if let Some(ConstVal::Typeid(raw)) = self.eval_type_prop_const(tid, prop)
+                    && let Some(inner) = self.find_type_by_stable_id(raw)
+                {
+                    return inner;
                 }
+                let name = super::eval::short_type_display(&self.types, tid);
+                self.err(
+                    te.span,
+                    format!("'{prop}' is not a valid property for '{name}'."),
+                );
+                TypeId::INT
             }
             TypeExprKind::Simd(inner) => {
                 let base = self.resolve_type(inner);
@@ -361,7 +352,7 @@ impl Analyzer {
             "ulong" => TypeId::ULONG,
             "int128" => TypeId::INT128,
             "uint128" => TypeId::UINT128,
-            "isz" => TypeId::ISZ,
+            "sz" => TypeId::ISZ,
             "usz" => TypeId::USZ,
             "iptr" => TypeId::IPTR,
             "uptr" => TypeId::UPTR,
@@ -1180,7 +1171,7 @@ impl Analyzer {
         if !self.require_layout(backing) {
             return;
         }
-        self.validate_enum_decl_rules(tid, decl, backing);
+        self.validate_enum_decl_rules(decl, backing);
         let assoc_fields: Vec<(String, TypeId)> = decl
             .assoc_params
             .iter()
@@ -1206,15 +1197,21 @@ impl Analyzer {
         // A checked constset value names earlier members only, as in c3c.
         let in_order = final_ && decl.is_constset;
         let saved_progress = self.enum_layout_progress;
+        let saved_read = self.enum_forward_read.take();
         for (idx, v) in decl.variants.iter().enumerate() {
             if in_order {
                 self.enum_layout_progress = Some((tid, idx));
-                self.enum_forward_read.set(false);
+                self.enum_forward_read.set(None);
             }
             let value = v.value.as_ref().and_then(|ve| {
                 let value = self.enum_const_value(ve, backing, final_, member_rule);
-                if in_order && self.enum_forward_read.get() {
-                    self.err(ve.span, FORWARD);
+                if in_order && let Some(read) = self.enum_forward_read.get() {
+                    let msg = if read == idx {
+                        "Recursive resolution of expression."
+                    } else {
+                        FORWARD
+                    };
+                    self.err(ve.span, msg);
                     return None;
                 }
                 value
@@ -1279,6 +1276,7 @@ impl Analyzer {
             });
         }
         self.enum_layout_progress = saved_progress;
+        self.enum_forward_read.set(saved_read);
         let etags = self.collect_tag_attrs(&decl.attrs);
         if !etags.is_empty() {
             self.type_tags.insert(tid, etags);
@@ -2516,6 +2514,16 @@ impl Analyzer {
 
     pub(crate) fn resolve_typeof_preserving_fn(&mut self, e: &crate::c3::ast::Expr) -> TypeId {
         use crate::c3::ast::{ExprKind, UnaryOp};
+        if let ExprKind::BuiltinCall {
+            name,
+            invoked: false,
+            ..
+        } = &e.kind
+            && super::builtins::builtin_min_arity(name).is_some()
+        {
+            self.err(e.span, "A builtin function has no defined type.");
+            return TypeId::INT;
+        }
         let inner = match &e.kind {
             ExprKind::Unary {
                 op: UnaryOp::AddrOf,

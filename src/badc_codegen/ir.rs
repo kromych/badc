@@ -1892,6 +1892,12 @@ pub(crate) enum AtomicRmwOp {
     And,
     Or,
     Xor,
+    // Integer extrema use these operations on AArch64. Other targets
+    // expand them to an AtomicCas retry during lowering.
+    Smax,
+    Smin,
+    Umax,
+    Umin,
 }
 
 /// C11 7.17.1 memory order of an atomic access or fence. `consume`
@@ -2471,7 +2477,7 @@ pub(crate) struct FunctionSsa {
     pub patchable_entry: Option<(u32, u32)>,
     /// The `-fsanitize=function` hash of the function's type, written with
     /// its signature ahead of the entry ([`crate::badc_codegen::op::Intrinsic::FunctionPrefix`]).
-    pub type_hash: Option<u32>,
+    pub type_hash: Option<crate::badc_codegen::op::FunctionTypeHash>,
     /// `__attribute__((no_instrument_function))`: no profiling call.
     pub no_instrument: bool,
     /// `__attribute__((no_stack_protector))`: no canary.
@@ -2638,15 +2644,11 @@ pub(crate) struct FunctionSsa {
     /// repeat (case-value holes point at the default block). Empty
     /// for functions with no jump table.
     pub jump_tables: Stamped<Vec<BlockId>>,
-    /// Boundary between the parser's declared local slots and the SSA
-    /// builder's synthetic slots. `set_locals` records the declared-
-    /// plus-alloca count here; every slot reserved afterward by
-    /// `alloc_synthetic_local` / `alloc_synthetic_struct` has an offset
-    /// magnitude greater than this. The declared/synthetic boundary:
-    /// `slot_coalesce` confines itself to the synthetic range when
-    /// debug info is emitted (preserving per-local `DW_OP_fbreg`
-    /// locations); without debug info it coalesces the declared range
-    /// too. -1 for SSA built outside the walker, which disables coalescing.
+    /// Initial cell count for a frame built with `with_movable_slots`.
+    /// The coalescer may repack the whole movable frame, including those
+    /// initial cells. Debug locations follow the remap and are unavailable
+    /// for shared slots. A negative value disables coalescing and copy
+    /// elision for a hand-built frame.
     pub synthetic_base: i64,
     /// `(base_offset, cells)` for each slot group -- a declared aggregate of
     /// any cell count / a multi-cell scalar (seeded from the parser) or a

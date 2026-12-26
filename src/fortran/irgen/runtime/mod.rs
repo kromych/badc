@@ -81,7 +81,7 @@ pub(super) fn begin_helper(
     let ent_pc = m.alloc_ent_pc();
     m.runtime_pcs.insert(name, ent_pc);
 
-    let mut b = SsaBuilder::new(ent_pc, param_kinds.len(), false);
+    let mut b = m.builder(ent_pc, param_kinds.len());
     b.set_name(String::from(name));
     let mut fp_mask = FpMask::EMPTY;
     let mut widths = ArgWidths::default();

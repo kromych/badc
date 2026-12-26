@@ -56,6 +56,23 @@ impl Analyzer {
         }
     }
 
+    fn check_compound_binary(
+        &mut self,
+        op: BinaryOp,
+        lhs: TypedExpr,
+        rhs: TypedExpr,
+        span: Span,
+    ) -> TypedExpr {
+        // Unlike plain pointer addition, += requires an implicit conversion
+        // to sz. Subtraction already requires that conversion for both forms.
+        let rhs = if op == BinaryOp::Add && self.types.is_ptr(lhs.ty) && self.types.is_int(rhs.ty) {
+            self.coerce_ptr_offset(rhs, true, span)
+        } else {
+            rhs
+        };
+        self.check_binary_typed(op, lhs, rhs, span)
+    }
+
     pub(super) fn check_assign(
         &mut self,
         op: AssignOp,
@@ -512,7 +529,7 @@ impl Analyzer {
                 } else {
                     r
                 };
-                self.check_binary_typed(bin_op, l_once.clone(), r_adj, span)
+                self.check_compound_binary(bin_op, l_once.clone(), r_adj, span)
             };
             let coerced = self.coerce_expr(bin, lty);
             let assign = TypedExpr {
@@ -1535,7 +1552,11 @@ impl Analyzer {
                 };
             }
         }
+        let mark = self.errors.len();
         let e = self.check_expr(sub, None);
+        if self.errors.len() > mark {
+            return e;
+        }
         // In C3, `&func` produces a function pointer value of type `fn Ret(Params...)`,
         // not a pointer-to-function-pointer.
         if matches!(
@@ -1756,7 +1777,7 @@ impl Analyzer {
                     span,
                 },
             };
-            let updated = this.check_binary_typed(bin_op, old_ref.clone(), rhs_val, span);
+            let updated = this.check_compound_binary(bin_op, old_ref.clone(), rhs_val, span);
             let finish_set = |this2: &mut Self, new_raw: TypedExpr| -> TypedExpr {
                 let new_coerced = this2.coerce_expr(new_raw, val_ty);
                 let new_lid = this2.alloc_local(String::from("__op_new"), val_ty, false);

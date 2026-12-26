@@ -14,6 +14,20 @@ use crate::c3::span::Span;
 use crate::c3::token::TokenKind;
 
 impl Parser {
+    pub(super) fn expect_variable_name(&mut self, global: bool) -> (String, Span) {
+        if self.peek_kind().is_primitive_type() {
+            let span = self.bump().span;
+            let message = if global {
+                "The name of a global variable was expected here"
+            } else {
+                "A type cannot be used as a variable name, you must use a different identifier."
+            };
+            self.err(span, message);
+            return (self.source_text(span.start, span.end), span);
+        }
+        self.expect_any_ident("variable name")
+    }
+
     pub(crate) fn parse_block_stmts(&mut self) -> (Vec<Stmt>, Span) {
         let start = self.expect(&TokenKind::LBrace, "`{`");
         let mut stmts = Vec::new();
@@ -158,8 +172,13 @@ impl Parser {
                 ) {
                     self.eat(&TokenKind::Semi);
                     self.prev_span()
+                } else if !matches!(self.peek_kind(), TokenKind::Semi) {
+                    let end = self.prev_span().end;
+                    let missing = Span::new(end, end);
+                    self.err(missing, "Expected ';'");
+                    missing
                 } else {
-                    self.expect(&TokenKind::Semi, "`;`")
+                    self.bump().span
                 };
                 Stmt {
                     kind: StmtKind::Expr(expr),
@@ -438,37 +457,21 @@ impl Parser {
         self.expect(&TokenKind::LParen, "`(`");
         let cond = self.parse_if_cond();
         self.check_cond_unparenthesized_assign(&cond);
-        self.expect(&TokenKind::RParen, "`)`");
+        let rp = self.expect(&TokenKind::RParen, "`)`");
+        let next_line = *self.peek_kind() != TokenKind::LBrace
+            && self.count_newlines_between(rp, self.peek().span) > 0;
         let then_br = Box::new(self.parse_stmt());
+        // Check the condition before reporting a misplaced body. A parser
+        // error here would prevent analysis of the condition altogether.
+        let misplaced_then = next_line.then(|| match &then_br.kind {
+            StmtKind::Return(Some(value)) => value.span,
+            StmtKind::Return(None) => self.prev_span(),
+            _ => then_br.span,
+        });
         self.check_not_bare_defer(&then_br);
         let else_br = if self.eat(&TokenKind::Else) {
             let eb = Box::new(self.parse_stmt());
             self.check_not_bare_defer(&eb);
-            if !matches!(then_br.kind, StmtKind::Block(_)) {
-                self.err(
-                    then_br.span,
-                    "if-statements with an 'else' must use '{ }' even around a single statement.",
-                );
-            }
-            match &eb.kind {
-                StmtKind::Block(_) => {}
-                StmtKind::If {
-                    then_br: else_then, ..
-                } => {
-                    if !matches!(else_then.kind, StmtKind::Block(_)) {
-                        self.err(
-                            else_then.span,
-                            "An 'else if' must use '{ }' even around a single statement.",
-                        );
-                    }
-                }
-                _ => {
-                    self.err(
-                        eb.span,
-                        "An 'else' must use '{ }' even around a single statement.",
-                    );
-                }
-            }
             Some(eb)
         } else {
             None
@@ -478,6 +481,7 @@ impl Parser {
             kind: StmtKind::If {
                 label,
                 cond,
+                misplaced_then,
                 then_br,
                 else_br,
             },
@@ -564,7 +568,7 @@ impl Parser {
                             | TokenKind::CtConstIdent(_)
                             | TokenKind::CtTypeIdent(_)
                     );
-                    let (raw, _) = self.expect_any_ident("variable name");
+                    let (raw, nsp) = self.expect_any_ident("variable name");
                     let name = if is_ct { format!("${raw}") } else { raw };
                     let attrs = self.parse_attributes();
                     let no_init = attrs.iter().any(|a| a.name == "noinit");
@@ -576,6 +580,7 @@ impl Parser {
                     let vend = self.prev_span();
                     init_stmts.push(Stmt {
                         kind: StmtKind::VarDecl(VarDecl {
+                            name_span: nsp,
                             ty,
                             name,
                             is_static: false,
@@ -627,6 +632,7 @@ impl Parser {
             self.expect(&TokenKind::Semi, "`;`");
             let vdecl = Stmt {
                 kind: StmtKind::VarDecl(VarDecl {
+                    name_span: nsp,
                     ty,
                     name: name.clone(),
                     is_static: false,
@@ -771,6 +777,7 @@ impl Parser {
                 let vend = init.span;
                 prefix_decl = Some(Stmt {
                     kind: StmtKind::VarDecl(VarDecl {
+                        name_span: nsp,
                         ty,
                         name: name.clone(),
                         is_static: false,
@@ -805,6 +812,7 @@ impl Parser {
             let colon_span = if self.eat(&TokenKind::Default) {
                 self.expect(&TokenKind::Colon, "`:`")
             } else if self.eat(&TokenKind::Case) {
+                let first_pattern = self.peek().span;
                 loop {
                     if self.starts_type()
                         && !matches!(self.peek_kind(), TokenKind::ConstIdent(_))
@@ -822,6 +830,10 @@ impl Parser {
                     }
                     if !self.eat(&TokenKind::Comma) {
                         break;
+                    }
+                    // Continue to the colon for recovery, reporting only the first comma.
+                    if patterns.len() == 1 {
+                        self.err(first_pattern, "Missing ':' after case");
                     }
                 }
                 self.expect(&TokenKind::Colon, "`:`")
@@ -1538,7 +1550,7 @@ impl Parser {
                 self.peek_kind(),
                 TokenKind::CtIdent(_) | TokenKind::CtConstIdent(_) | TokenKind::CtTypeIdent(_)
             );
-            let (raw, nsp) = self.expect_any_ident("variable name");
+            let (raw, nsp) = self.expect_variable_name(false);
             let name = if is_ct { format!("${raw}") } else { raw };
             if is_const && !is_ct && !super::decl::is_valid_const_name(&name) {
                 self.err(nsp, "Constant names must be all uppercase.");
@@ -1557,6 +1569,7 @@ impl Parser {
             let end = self.expect(&TokenKind::Semi, "`;`");
             return Stmt {
                 kind: StmtKind::VarDecl(VarDecl {
+                    name_span: nsp,
                     ty: None,
                     name,
                     is_static,
@@ -1571,18 +1584,19 @@ impl Parser {
                 span: start.merge(end),
             };
         }
-        let mut cur_ty = self.parse_type();
+        let cur_ty = self.parse_type();
         let mut decls = Vec::new();
         loop {
             let dstart = self.peek().span;
             if !decls.is_empty() && self.looks_like_var_decl() {
-                cur_ty = self.parse_type();
+                self.err(dstart, "A type cannot be used as a variable name, you must use a different identifier.");
+                self.parse_type();
             }
             let is_ct = matches!(
                 self.peek_kind(),
                 TokenKind::CtIdent(_) | TokenKind::CtConstIdent(_) | TokenKind::CtTypeIdent(_)
             );
-            let (raw, nsp) = self.expect_any_ident("variable name");
+            let (raw, nsp) = self.expect_variable_name(false);
             let name = if is_ct { format!("${raw}") } else { raw };
             if is_const && !is_ct && !super::decl::is_valid_const_name(&name) {
                 self.err(nsp, "Constant names must be all uppercase.");
@@ -1600,6 +1614,7 @@ impl Parser {
             }
             let dend = self.prev_span();
             decls.push(VarDecl {
+                name_span: nsp,
                 ty: Some(cur_ty.clone()),
                 name,
                 is_static,
@@ -1616,6 +1631,7 @@ impl Parser {
             }
         }
         let end = self.expect(&TokenKind::Semi, "`;`");
+        self.finish_var_decls(&mut decls, false);
         if decls.len() == 1 {
             Stmt {
                 kind: StmtKind::VarDecl(decls.pop().unwrap()),

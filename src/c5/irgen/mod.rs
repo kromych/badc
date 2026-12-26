@@ -34,6 +34,7 @@ mod atomic_object;
 mod bitfield;
 pub(crate) mod bodies;
 mod builtin;
+mod checked_int128;
 mod decl;
 mod expr;
 mod function;

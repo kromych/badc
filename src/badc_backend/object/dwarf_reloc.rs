@@ -15,7 +15,7 @@ use crate::badc_codegen::layout::write_struct;
 use crate::badc_codegen::program::Program;
 use crate::badc_codegen::ssa::cfi::{write_sleb128, write_uleb128};
 use crate::badc_codegen::symbol::DeclSpelling;
-use crate::badc_codegen::types::{StructDef, StructField};
+use crate::badc_codegen::types::{EnumDef, StructDef, StructField};
 
 /// Section symbol the reloc resolves against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -826,7 +826,6 @@ fn build_debug_info(
     };
     unit.emit_cu_die(source_path, split);
     unit.emit_type_dies();
-    unit.emit_enum_dies();
     unit.emit_static_variables();
     unit.emit_subprograms();
     unit.finish()
@@ -874,6 +873,7 @@ impl RelocInfoUnit<'_> {
         let (program, build) = (self.program, self.build);
         let mut catalog = TypeCatalog::new(
             &program.structs,
+            &program.enums,
             &program.quals,
             &program.symbols,
             self.target,
@@ -950,31 +950,6 @@ impl RelocInfoUnit<'_> {
                 });
             }
             self.body.extend_from_slice(bytes);
-        }
-    }
-
-    /// One `DW_TAG_enumeration_type` per enum definition, so `ptype enum Tag`
-    /// resolves the named constants although c5 collapses enums to `int`.
-    /// An untagged enum has no DW_AT_name (DWARF 4 5.7).
-    fn emit_enum_dies(&mut self) {
-        let program = self.program;
-        for ed in &program.enums {
-            if ed.constants.is_empty() {
-                continue;
-            }
-            if ed.name.is_empty() {
-                write_uleb128(&mut self.body, ABBREV_ENUMERATION_TYPE_ANON);
-            } else {
-                write_uleb128(&mut self.body, ABBREV_ENUMERATION_TYPE);
-                self.strp(&ed.name);
-            }
-            self.body.push(ed.byte_size());
-            for (cname, cval) in &ed.constants {
-                write_uleb128(&mut self.body, ABBREV_ENUMERATOR);
-                self.strp(cname);
-                write_sleb128(&mut self.body, *cval);
-            }
-            self.body.push(0);
         }
     }
 
@@ -1345,6 +1320,8 @@ enum TypeNode {
     },
     /// Struct / union whose definition this unit has.
     Aggregate(usize),
+    /// Index into the unit's enumeration definitions.
+    Enumeration(usize),
     /// Struct / union the unit only forward-declares (C99 6.7.2.3).
     Declaration(usize),
     /// `DW_TAG_array_type`, one `DW_TAG_subrange_type` child per dimension,
@@ -1464,6 +1441,10 @@ impl DieBuf {
 /// Interned type DIEs for one compilation unit.
 struct TypeCatalog<'a> {
     structs: &'a [StructDef],
+    enums: &'a [EnumDef],
+    /// Enumeration DIEs by tag registry index, distinct from the index
+    /// in `enums` because records and enums share the tag registry.
+    enum_types: BTreeMap<usize, TypeId>,
     quals: &'a crate::badc_codegen::types::QualifierTable,
     symbols: &'a [crate::badc_codegen::symbol::Symbol],
     target: super::Target,
@@ -1478,13 +1459,16 @@ struct TypeCatalog<'a> {
 impl<'a> TypeCatalog<'a> {
     fn new(
         structs: &'a [StructDef],
+        enums: &'a [EnumDef],
         quals: &'a crate::badc_codegen::types::QualifierTable,
         symbols: &'a [crate::badc_codegen::symbol::Symbol],
         target: super::Target,
         addr_bytes: u8,
     ) -> Self {
-        TypeCatalog {
+        let mut catalog = TypeCatalog {
             structs,
+            enums,
+            enum_types: BTreeMap::new(),
             quals,
             symbols,
             target,
@@ -1493,7 +1477,18 @@ impl<'a> TypeCatalog<'a> {
             index: BTreeMap::new(),
             pending: Vec::new(),
             open_typedefs: alloc::collections::BTreeSet::new(),
+        };
+        // Keep standalone definitions (including C's anonymous enums)
+        // available to the debugger, and let users refer to these same DIEs.
+        for (i, ed) in enums.iter().enumerate() {
+            if !ed.constants.is_empty() {
+                let id = catalog.intern(TypeNode::Enumeration(i));
+                if let Some(tag) = ed.tag_id {
+                    catalog.enum_types.insert(tag, id);
+                }
+            }
         }
+        catalog
     }
 
     fn len(&self) -> usize {
@@ -1700,6 +1695,9 @@ impl<'a> TypeCatalog<'a> {
     }
 
     fn of_aggregate(&mut self, id: usize) -> TypeId {
+        if let Some(&ty) = self.enum_types.get(&id) {
+            return ty;
+        }
         let structs = self.structs;
         let Some(sd) = structs.get(id) else {
             return self.unspecified();
@@ -1981,6 +1979,22 @@ fn array_dims(count: i64, dims: &[i64]) -> Vec<i64> {
 fn build_type_die(catalog: &mut TypeCatalog, node: &TypeNode, strs: &mut StrPool) -> DieBuf {
     let mut die = DieBuf::new();
     match node {
+        TypeNode::Enumeration(i) => {
+            let ed = &catalog.enums[*i];
+            if ed.name.is_empty() {
+                write_uleb128(&mut die.bytes, ABBREV_ENUMERATION_TYPE_ANON);
+            } else {
+                write_uleb128(&mut die.bytes, ABBREV_ENUMERATION_TYPE);
+                die.push_str(strs, &ed.name);
+            }
+            die.bytes.push(ed.byte_size());
+            for (name, value) in &ed.constants {
+                write_uleb128(&mut die.bytes, ABBREV_ENUMERATOR);
+                die.push_str(strs, name);
+                write_sleb128(&mut die.bytes, *value);
+            }
+            die.bytes.push(0);
+        }
         TypeNode::Base(leaf) => {
             let Some(base) = base_key_for_leaf(*leaf, catalog.target, catalog.addr_bytes) else {
                 write_uleb128(&mut die.bytes, ABBREV_UNSPECIFIED_TYPE);
@@ -2156,7 +2170,7 @@ fn build_type_die(catalog: &mut TypeCatalog, node: &TypeNode, strs: &mut StrPool
 }
 
 /// A type-catalog key: either a scalar leaf with pointer depth, or a
-/// struct/union with id + pointer depth.
+/// struct/union/enum with tag registry id and pointer depth.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum TypeKey {
     Scalar { leaf: i64, depth: u8 },
@@ -2194,9 +2208,14 @@ impl TypeKey {
 
 /// Split a c5 type tag into its catalog key.
 fn decompose_pointer_chain(type_tag: i64) -> Option<TypeKey> {
-    use crate::badc_codegen::types::{Derivation, derivation_of, with_identity_markers_of};
+    use crate::badc_codegen::types::{
+        Derivation, derivation_of, enum_id_of, with_identity_markers_of,
+    };
     let (from, depth) = derivation_of(type_tag)?;
     let depth = depth as u8;
+    if let Some(id) = enum_id_of(type_tag) {
+        return Some(TypeKey::Aggregate { id, depth });
+    }
     let leaf = match from {
         Derivation::Struct(id) => return Some(TypeKey::Aggregate { id, depth }),
         Derivation::Scalar(leaf) => leaf,
@@ -2326,7 +2345,7 @@ mod address_width {
         let symbols: [crate::badc_codegen::symbol::Symbol; 0] = [];
         let addr_bytes = class.addr_size() as u8;
         let quals = Default::default();
-        let mut catalog = TypeCatalog::new(&structs, &quals, &symbols, target, addr_bytes);
+        let mut catalog = TypeCatalog::new(&structs, &[], &quals, &symbols, target, addr_bytes);
         let int_ptr = catalog.of_key_spelled(
             TypeKey::Scalar {
                 leaf: Ty::Int as i64,

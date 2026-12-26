@@ -34,6 +34,33 @@ use crate::c3::token::{FloatSuffix, IntSuffix};
 use crate::c3::types::{ConstVal, TypeId, TypeKind, fnv1a_64_nonzero};
 
 impl Analyzer {
+    /// This belongs in semantic analysis because a failed lookup inside
+    /// `$defined` is a valid probe. Constants and call results have a type.
+    fn builtin_member_error(&mut self, base: &Expr) -> Option<TypedExpr> {
+        if let ExprKind::BuiltinCall {
+            name,
+            invoked: false,
+            ..
+        } = &base.kind
+            && !is_const_name(name)
+        {
+            if super::builtins::builtin_min_arity(name).is_some() {
+                self.err(
+                    base.span,
+                    "Builtin functions have neither methods nor fields.",
+                );
+            } else {
+                self.err(base.span, format!("Unsupported builtin '{name}'."));
+            }
+            return Some(TypedExpr {
+                kind: TypedExprKind::Const(ConstVal::Int(0)),
+                ty: TypeId::INT,
+                span: base.span,
+            });
+        }
+        None
+    }
+
     pub(crate) fn check_expr(&mut self, expr: &Expr, expected: Option<TypeId>) -> TypedExpr {
         if let Some(exp) = expected
             && let Some(gmod) = self.generic_inst_mod_of_type(exp)
@@ -434,7 +461,11 @@ impl Analyzer {
                     }
                 }
             }
-            ExprKind::BuiltinCall { name, args } => self.check_builtin(name, args, span),
+            ExprKind::BuiltinCall {
+                name,
+                args,
+                invoked,
+            } => self.check_builtin(name, args, *invoked, span),
             ExprKind::CtDefined(_)
             | ExprKind::CtStringify(_)
             | ExprKind::CtEval(_)
@@ -1024,36 +1055,20 @@ impl Analyzer {
                         span,
                     };
                 }
-                let Some(frame) = self.macro_va_frames.pop() else {
-                    self.err(span, "$vaarg used outside a variadic macro");
-                    return TypedExpr {
-                        kind: TypedExprKind::Const(ConstVal::Int(0)),
-                        ty: expected.unwrap_or(TypeId::INT),
-                        span,
-                    };
-                };
                 let idx = idx_i as usize;
-                let res = if let Some(arg) = frame.args.get(idx).cloned() {
-                    self.with_caller_context(
-                        frame.caller_mod.clone(),
-                        frame.caller_scope_depth,
-                        frame.caller_ret_depth,
-                        frame.caller_owner_depth,
-                        |this| this.check_expr(&arg, expected),
-                    )
-                } else {
-                    self.err(
-                        span,
-                        format!("$vaarg[{idx}] out of bounds (len {})", frame.args.len()),
-                    );
-                    TypedExpr {
-                        kind: TypedExprKind::Const(ConstVal::Int(0)),
-                        ty: expected.unwrap_or(TypeId::INT),
-                        span,
-                    }
-                };
-                self.macro_va_frames.push(frame);
-                res
+                self.with_vaarg(idx, |this, arg| this.check_expr(arg, expected))
+                    .unwrap_or_else(|| {
+                        let len = self
+                            .macro_va_frames
+                            .last()
+                            .map_or(0, |frame| frame.args.len());
+                        self.err(span, format!("$vaarg[{idx}] out of bounds (len {len})"));
+                        TypedExpr {
+                            kind: TypedExprKind::Const(ConstVal::Int(0)),
+                            ty: expected.unwrap_or(TypeId::INT),
+                            span,
+                        }
+                    })
             }
             ExprKind::CtVasplat(_) => {
                 self.err(
@@ -1669,24 +1684,44 @@ impl Analyzer {
         expected: Option<TypeId>,
         span: Span,
     ) -> TypedExpr {
-        let (exp_ret, exp_params) = expected
-            .and_then(|t| {
-                let unw = self.types.unwrap_distinct(self.types.unwrap_optional(t));
-                match &self.types.get(unw).kind {
-                    TypeKind::FnPtr { ret, params, .. } => Some((*ret, params.clone())),
-                    _ => None,
-                }
-            })
-            .unwrap_or((TypeId::VOID, Vec::new()));
-
+        let signature = expected.and_then(|t| {
+            let unw = self.types.unwrap_distinct(self.types.unwrap_optional(t));
+            match &self.types.get(unw).kind {
+                TypeKind::FnPtr { ret, params, .. } => Some((*ret, params.clone())),
+                _ => None,
+            }
+        });
+        let refused = || TypedExpr {
+            kind: TypedExprKind::Const(ConstVal::Null),
+            ty: expected.unwrap_or(TypeId::VOID_PTR),
+            span,
+        };
+        if let Some((_, target_params)) = &signature
+            && target_params.len() != params.len()
+        {
+            self.err(span, "The lambda doesn't match the required type.");
+            return refused();
+        }
+        let cannot_infer =
+            "Inferred lambda expressions cannot be used unless the type can be determined.";
+        let Some(ret_ty) = ret
+            .map(|t| self.resolve_type(t))
+            .or_else(|| signature.as_ref().map(|(ret, _)| *ret))
+        else {
+            self.err(span, cannot_infer);
+            return refused();
+        };
         let mut fn_params = Vec::new();
         let mut param_tys = Vec::new();
         for (i, p) in params.iter().enumerate() {
-            let pty =
+            let Some(pty) =
                 p.ty.as_ref()
                     .map(|t| self.resolve_type(t))
-                    .or_else(|| exp_params.get(i).copied())
-                    .unwrap_or(TypeId::INT);
+                    .or_else(|| signature.as_ref().map(|(_, params)| params[i]))
+            else {
+                self.err(span, cannot_infer);
+                return refused();
+            };
             param_tys.push(pty);
             fn_params.push(super::FnParamSig {
                 name: p.name.clone(),
@@ -1697,7 +1732,6 @@ impl Analyzer {
                 inout_mode: crate::c3::ast::ParamInOutMode::Any,
             });
         }
-        let ret_ty = ret.map(|t| self.resolve_type(t)).unwrap_or(exp_ret);
         let fty = self.types.make_fn_ptr(ret_ty, param_tys.clone(), false);
 
         let out_fn_ty = expected
@@ -1751,6 +1785,7 @@ impl Analyzer {
             is_exported: false,
             is_external_linkage: false,
             is_nostrip: false,
+            is_weak: false,
             is_stdlib: self.unit_is_stdlib(self.cur_unit_idx),
             is_noreturn: false,
             is_nodiscard: false,
@@ -1777,6 +1812,7 @@ impl Analyzer {
             ret: synthetic_ret,
             receiver_type: None,
             name,
+            name_span: span,
             generic_params: Vec::new(),
             params: params.to_vec(),
             is_variadic: false,

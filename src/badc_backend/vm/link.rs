@@ -14,6 +14,14 @@ use crate::badc_codegen::program::Program;
 use crate::badc_codegen::symbol::Linkage;
 use crate::badc_codegen::symbol::SymbolClass;
 
+/// A data offset outside every image. The heap follows the arguments,
+/// environment and stack, so its address is known only when the VM loads.
+pub(super) const WASM_HEAP_BASE: i64 = i64::MIN;
+
+/// Keep one page below all linked data, including low offsets reached
+/// through a null struct pointer. Raw translation-time images are separate.
+pub(super) const NULL_PAGE: usize = 4096;
+
 /// A definition's place in its unit: an `ent_pc`, a data or a TLS offset.
 #[derive(Clone, Copy)]
 enum Def {
@@ -221,6 +229,7 @@ impl VmUnit {
                 !self.weak.contains(*n)
                     && !internal.contains(n)
                     && !self.data_bound(n)
+                    && !(self.program.target.is_wasm() && *n == "__heap_base")
                     && super::supplied_name(n, &|x| ssa::interp_supplies(x) || host_supplies(x))
                         .is_none()
             })
@@ -334,6 +343,9 @@ fn pull_members(
 pub(super) struct Linked {
     pub(super) funcs: Vec<FunctionSsa>,
     pub(super) data: Vec<u8>,
+    /// Present when the program uses the linker-defined heap. Contains
+    /// the data slots to relocate to its address, with their addends.
+    pub(super) wasm_heap: Option<Vec<(usize, i64)>>,
     /// The interpreter's stdio block in `data`.
     pub(super) stdio: usize,
     pub(super) tls_base: usize,
@@ -463,7 +475,7 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
         )
     };
     let mut bases = Vec::with_capacity(units.len());
-    let (mut pc, mut data, mut tls) = (0usize, 0u64, 0u64);
+    let (mut pc, mut data, mut tls) = (0usize, NULL_PAGE as u64, 0u64);
     let mut binding_names: Vec<String> = Vec::new();
     let mut binding_of: BTreeMap<&str, i64> = BTreeMap::new();
     let mut tls_align = 16usize;
@@ -538,6 +550,7 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
     let mut out = Linked {
         funcs: Vec::new(),
         data: Vec::new(),
+        wasm_heap: None,
         stdio,
         tls_base: tls_block,
         binding_names,
@@ -626,6 +639,10 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
                     }
                     _ => match bound_object(&u, stdio, name) {
                         Some(at) if !tls => Inst::ImmData(at),
+                        None if !tls && target.is_wasm() && name == "__heap_base" => {
+                            out.wasm_heap.get_or_insert_default();
+                            Inst::ImmData(WASM_HEAP_BASE)
+                        }
                         _ if u.weak.contains(name) => Inst::Imm(0),
                         _ => return Err(unreachable_object(&u, name)),
                     },
@@ -726,14 +743,12 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
             image[off..off + pw].copy_from_slice(&v.to_le_bytes()[..pw]);
         };
         // A pointer-to-object slot holds the object's offset in the image.
-        if b.data != 0 {
-            for r in &program.data_relocs {
-                put(
-                    &mut image,
-                    at + super::host_index_u64(r.data_offset),
-                    r.target_offset.wrapping_add(b.data),
-                );
-            }
+        for r in &program.data_relocs {
+            put(
+                &mut image,
+                at + super::host_index_u64(r.data_offset),
+                r.target_offset.wrapping_add(b.data),
+            );
         }
         for r in &program.code_relocs {
             put(
@@ -752,6 +767,12 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
                 }
                 None => match bound_object(&u, stdio, &r.symbol_name) {
                     Some(at) => at as u64,
+                    None if target.is_wasm() && r.symbol_name == "__heap_base" => {
+                        out.wasm_heap
+                            .get_or_insert_default()
+                            .push((at + super::host_index_u64(r.data_offset), r.addend));
+                        continue;
+                    }
                     None if u.weak.contains(r.symbol_name.as_str()) => 0,
                     None => return Err(unreachable_object(&u, &r.symbol_name)),
                 },
@@ -765,14 +786,12 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
         // The unit's thread-local template, at its offset in the block.
         let tls_at = tls_block + super::host_index_u64(b.tls);
         image[tls_at..tls_at + program.tls_data.len()].copy_from_slice(&program.tls_data);
-        if b.data != 0 {
-            for r in &program.tls_data_relocs {
-                put(
-                    &mut image,
-                    tls_at + super::host_index_u64(r.data_offset),
-                    r.target_offset.wrapping_add(b.data),
-                );
-            }
+        for r in &program.tls_data_relocs {
+            put(
+                &mut image,
+                tls_at + super::host_index_u64(r.data_offset),
+                r.target_offset.wrapping_add(b.data),
+            );
         }
         for r in &program.tls_code_relocs {
             put(
@@ -788,40 +807,7 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
             let file_map = merge_source_files(dbg, &mut file_indices, &u.program, &mut funcs);
             let default_file = file_map[0];
             let typedefs = spelled_typedefs(&u.program);
-            let mut vars_by_pc: BTreeMap<u64, Vec<super::debug::DebugLocal>> = BTreeMap::new();
-            for v in core::mem::take(&mut u.program.variables) {
-                let decl_file = file_map
-                    .get(v.decl_file as usize)
-                    .copied()
-                    .unwrap_or(default_file);
-                vars_by_pc
-                    .entry(b.code.at(super::host_index_u64(v.function_bc_pc)) as u64)
-                    .or_default()
-                    .push(super::debug::DebugLocal {
-                        name: v.name,
-                        type_tag: v.type_tag,
-                        fp_slot: v.fp_slot,
-                        is_parameter: v.is_parameter,
-                        decl_line: v.decl_line,
-                        decl_file,
-                        scope_end_line: v.scope_end_line,
-                        vla_slots: v.vla_slots,
-                        vla_high: v.vla_high,
-                        slot_offset: v.slot_offset,
-                        array_size: v.array_size,
-                        array_dims: v.array_dims,
-                        fn_ptr_indirection: v.fn_ptr_indirection,
-                        typedef: v.decl_spelling.typedef,
-                    });
-            }
-            for f in &funcs {
-                let locals = vars_by_pc.remove(&(f.ent_pc as u64)).unwrap_or_default();
-                dbg.funcs.push(super::debug::DebugFuncInfo {
-                    unit_idx: k,
-                    is_user: u.is_user,
-                    locals,
-                });
-            }
+            merge_debug_functions(dbg, &mut u, k, &funcs, &b.code, &file_map);
             if u.is_user {
                 let mut seen_unit_globals: BTreeSet<(Option<u64>, String)> = BTreeSet::new();
                 for sym in &u.program.symbols {
@@ -928,6 +914,69 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
     out.data = image;
     out.debug = debug_info;
     Ok(out)
+}
+
+/// Keep source names and locals attached to each linked function by its
+/// relocated entry PC, including private functions with identical names.
+fn merge_debug_functions(
+    dbg: &mut super::debug::VmDebugInfo,
+    u: &mut VmUnit,
+    unit_idx: usize,
+    funcs: &[FunctionSsa],
+    code: &CodeLayout,
+    file_map: &[u32],
+) {
+    let default_file = file_map[0];
+    let mut vars_by_pc: BTreeMap<u64, Vec<super::debug::DebugLocal>> = BTreeMap::new();
+    for v in core::mem::take(&mut u.program.variables) {
+        let decl_file = file_map
+            .get(v.decl_file as usize)
+            .copied()
+            .unwrap_or(default_file);
+        vars_by_pc
+            .entry(code.at(super::host_index_u64(v.function_bc_pc)) as u64)
+            .or_default()
+            .push(super::debug::DebugLocal {
+                name: v.name,
+                type_tag: v.type_tag,
+                fp_slot: v.fp_slot,
+                is_parameter: v.is_parameter,
+                decl_line: v.decl_line,
+                decl_file,
+                scope_end_line: v.scope_end_line,
+                vla_slots: v.vla_slots,
+                vla_high: v.vla_high,
+                vla_extra_high_slots: v.vla_extra_high_slots,
+                slot_offset: v.slot_offset,
+                array_size: v.array_size,
+                array_dims: v.array_dims,
+                fn_ptr_indirection: v.fn_ptr_indirection,
+                typedef: v.decl_spelling.typedef,
+            });
+    }
+    // C keeps the identifier on the symbol for asm labels and private
+    // inline bodies. Other frontends record it in the unit's debug map.
+    for s in &u.program.symbols {
+        if s.class == SymbolClass::Fun as i64
+            && s.defined_here
+            && !s.name.is_empty()
+            && s.def_link_name() != s.name
+        {
+            u.program
+                .debug_names
+                .entry(s.def_link_name().into())
+                .or_insert_with(|| s.name.clone());
+        }
+    }
+    for f in funcs {
+        let locals = vars_by_pc.remove(&(f.ent_pc as u64)).unwrap_or_default();
+        dbg.funcs.push(super::debug::DebugFuncInfo {
+            unit_idx,
+            source_name: u.program.debug_names.remove(&f.name),
+            is_user: u.is_user,
+            locals,
+        });
+    }
 }
 
 /// Adds the source files of `program` to the run's table and points the

@@ -434,12 +434,19 @@ impl Sema {
                 ));
             } else if ps.is_var {
                 if let Some(lv) = self.check_arg_lvalue(unit, arg_id) {
-                    if !self.types.var_parameter(ps.ty, lv.ty) {
+                    if lv.packed().is_some() {
                         self.error(
                             ErrorKind::Type,
                             lv.span,
-                            "VAR argument type does not match parameter type",
+                            "cannot pass a bit-packed field to a VAR parameter",
                         );
+                    } else if !self.types.var_parameter(ps.ty, lv.ty) {
+                        let msg = if self.types.pim_address_cardinal(pty, lv.ty) {
+                            "VAR ADDRESS would access more bytes than the CARDINAL argument holds"
+                        } else {
+                            "VAR argument type does not match parameter type"
+                        };
+                        self.error(ErrorKind::Type, lv.span, msg);
                     }
                     out.push(TypedArg::Var(lv));
                 }
@@ -660,12 +667,22 @@ impl Sema {
             if is_scalar_const {
                 None
             } else {
+                // Pass a packed ordinal to a value ARRAY OF BYTE/CHAR
+                // through a temporary containing its unpacked value.
                 self.check_lvalue(unit, d)
+                    .filter(|lv| lv.packed().is_none())
             }
         } else {
             None
         };
         if let Some(lv) = lval_opt {
+            if lv.packed().is_some() {
+                self.error(
+                    ErrorKind::Type,
+                    lv.span,
+                    "cannot pass a bit-packed field to a VAR parameter",
+                );
+            }
             let lv_ty = self.types.resolve_opaque(lv.ty);
             match self.types.get(lv_ty).kind.clone() {
                 M2TypeKind::OpenArray { dims, elem } => {

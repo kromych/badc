@@ -27,11 +27,6 @@ use fixups::{
     patch_addr_load, patch_direct_call, patch_iat_data_load, patch_iat_lookup, patch_x86_64_disp32,
 };
 use unwind::build_pdata;
-#[cfg(test)]
-use unwind::{
-    UNWIND_REG_RBP, UWOP_ALLOC_LARGE, UWOP_ALLOC_SMALL, UWOP_PUSH_NONVOL, UWOP_SAVE_NONVOL,
-    UWOP_SAVE_XMM128, UWOP_SET_FPREG, build_aarch64_pdata, build_unwind_codes, build_x86_64_pdata,
-};
 
 const IMAGE_BASE: u64 = 0x1_4000_0000;
 pub(crate) const SECTION_ALIGNMENT: u32 = 0x1000;
@@ -1584,8 +1579,16 @@ fn pad_to(out: &mut Vec<u8>, target_len: usize) -> Result<(), C5Error> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(badc_x86_64)]
     use super::super::PrologueStep;
+    #[cfg(badc_x86_64)]
+    use super::unwind::{
+        UNWIND_REG_RBP, UWOP_ALLOC_LARGE, UWOP_ALLOC_SMALL, UWOP_PUSH_NONVOL, UWOP_SAVE_NONVOL,
+        UWOP_SAVE_XMM128, UWOP_SET_FPREG, build_unwind_codes,
+    };
+    use super::unwind::{build_aarch64_pdata, build_x86_64_pdata};
     use super::*;
+    use crate::badc_codegen::test_targets::native_target_enabled;
     use alloc::string::ToString;
 
     /// Append the entry-stub runtime helpers to `build` so the writer's
@@ -1849,10 +1852,19 @@ mod tests {
             .collect()
     }
 
-    /// A windows-x64 image of `src` whose data carries the named sections
+    /// An available Windows backend for tests independent of the instruction set.
+    fn test_pe_target() -> (Machine, crate::Target) {
+        if native_target_enabled(crate::Target::WindowsX64) {
+            (Machine::X86_64, crate::Target::WindowsX64)
+        } else {
+            (Machine::Aarch64, crate::Target::WindowsAarch64)
+        }
+    }
+
+    /// A Windows image of `src` whose data carries the named sections
     /// `PAGEDATA` and `mydata`.
-    fn windows_x64_image(src: &str) -> Vec<u8> {
-        let target = crate::badc_codegen::Target::WindowsX64;
+    fn windows_image(src: &str) -> Vec<u8> {
+        let (machine, target) = test_pe_target();
         let program = crate::Compiler::with_target(src.to_string(), target)
             .compile()
             .expect("compile");
@@ -1876,7 +1888,7 @@ mod tests {
                     literals: None,
                 });
         }
-        write(&program, &build, Machine::X86_64, target).expect("write PE")
+        write(&program, &build, machine, target).expect("write PE")
     }
 
     /// A driver marks every resident section non-paged but a `PAGE*` one, as
@@ -1887,9 +1899,9 @@ mod tests {
     fn a_driver_image_is_resident_and_checksummed() {
         let entry = "#pragma entrypoint(Entry)\n\
                      long Entry(long a, long b) { (void)a; (void)b; return 0; }";
-        let driver = windows_x64_image(&format!("#pragma subsystem(driver)\n{entry}"));
-        let native = windows_x64_image(&format!("#pragma subsystem(native)\n{entry}"));
-        let console = windows_x64_image("int main(void) { return 0; }");
+        let driver = windows_image(&format!("#pragma subsystem(driver)\n{entry}"));
+        let native = windows_image(&format!("#pragma subsystem(native)\n{entry}"));
+        let console = windows_image("int main(void) { return 0; }");
         for (bytes, driver, checksum) in [
             (&driver, true, true),
             (&native, false, true),
@@ -1944,6 +1956,9 @@ mod tests {
                 crate::badc_codegen::Target::WindowsAarch64,
             ),
         ] {
+            if !native_target_enabled(target) {
+                continue;
+            }
             let src = "int main(void) { return 0; }".to_string();
             let program = Compiler::with_target(src, target)
                 .compile()
@@ -2010,6 +2025,9 @@ mod tests {
                 crate::badc_codegen::Target::WindowsAarch64,
             ),
         ] {
+            if !native_target_enabled(target) {
+                continue;
+            }
             let src = "int main(void) { return 0; }".to_string();
             let program = Compiler::with_target(src, target)
                 .compile()
@@ -2084,6 +2102,9 @@ mod tests {
                 crate::badc_codegen::Target::WindowsAarch64,
             ),
         ] {
+            if !native_target_enabled(target) {
+                continue;
+            }
             let src = "int main(void) { return 0; }";
             let program = Compiler::with_target(src.to_string(), target)
                 .compile()
@@ -2148,22 +2169,17 @@ mod tests {
     #[test]
     fn no_tls_means_zero_tls_data_directory() {
         use crate::Compiler;
+        let (machine, target) = test_pe_target();
         let program = Compiler::new("int main() { return 0; }".to_string())
             .compile()
             .expect("compile");
         let build = lower_for(
             &program,
-            crate::badc_codegen::Target::WindowsX64,
+            target,
             crate::badc_codegen::NativeOptions::default(),
         )
         .expect("lower");
-        let bytes = write(
-            &program,
-            &build,
-            Machine::X86_64,
-            crate::badc_codegen::Target::WindowsX64,
-        )
-        .expect("write PE");
+        let bytes = write(&program, &build, machine, target).expect("write PE");
         let (rva, size) = read_data_directory(&bytes, DATA_DIRECTORY_TLS);
         assert_eq!(rva, 0, "TLS RVA must be 0 when no TLS present");
         assert_eq!(size, 0, "TLS size must be 0 when no TLS present");
@@ -2174,12 +2190,13 @@ mod tests {
     #[test]
     fn executable_dynamic_exports_emit_export_directory() {
         use crate::Compiler;
+        let (machine, target) = test_pe_target();
         let program = Compiler::new("int main() { return 0; }".to_string())
             .compile()
             .expect("compile");
         let mut build = lower_for(
             &program,
-            crate::badc_codegen::Target::WindowsX64,
+            target,
             crate::badc_codegen::NativeOptions::default(),
         )
         .expect("lower");
@@ -2203,13 +2220,7 @@ mod tests {
                 weak: false,
             },
         ];
-        let bytes = write(
-            &program,
-            &build,
-            Machine::X86_64,
-            crate::badc_codegen::Target::WindowsX64,
-        )
-        .expect("write PE");
+        let bytes = write(&program, &build, machine, target).expect("write PE");
         let (rva, size) = read_data_directory(&bytes, DATA_DIRECTORY_EXPORT);
         assert_ne!(rva, 0, "export directory RVA must be set");
         assert_ne!(size, 0, "export directory size must be set");
@@ -2226,12 +2237,12 @@ mod tests {
             &program,
             &lower_for(
                 &program,
-                crate::badc_codegen::Target::WindowsX64,
+                target,
                 crate::badc_codegen::NativeOptions::default(),
             )
             .expect("lower"),
-            Machine::X86_64,
-            crate::badc_codegen::Target::WindowsX64,
+            machine,
+            target,
         )
         .expect("write PE");
         assert_eq!(
@@ -2245,6 +2256,7 @@ mod tests {
     /// non-empty IMAGE_TLS_DIRECTORY64 of size 40, and the directory's
     /// contents must reference plausible RVAs (well past the header, inside
     /// the .data section).
+    #[cfg(badc_x86_64)]
     #[test]
     fn thread_local_emits_well_formed_tls_directory_x64() {
         use crate::Compiler;
@@ -2341,6 +2353,7 @@ mod tests {
     }
 
     /// AArch64 mirror of the x64 TLS-directory check.
+    #[cfg(badc_aarch64)]
     #[test]
     fn thread_local_emits_well_formed_tls_directory_arm64() {
         use crate::Compiler;
@@ -2378,6 +2391,7 @@ mod tests {
     }
 
     /// Resolve an RVA to a file offset through the section table.
+    #[cfg(badc_x86_64)]
     fn rva_to_file_off(bytes: &[u8], rva: u32) -> Option<usize> {
         let pe_off = u32::from_le_bytes(bytes[60..64].try_into().unwrap()) as usize;
         let coff_off = pe_off + 4;
@@ -2404,6 +2418,7 @@ mod tests {
     /// per emitted function and one for the entry stub -- sorted by
     /// `BeginAddress`, non-overlapping, each pointing at a well-formed
     /// `UNWIND_INFO` (version 1) inside the `.pdata` section.
+    #[cfg(badc_x86_64)]
     #[test]
     fn pdata_has_one_runtime_function_per_function_x64() {
         use crate::Compiler;
@@ -2513,6 +2528,7 @@ mod tests {
     /// function's `RUNTIME_FUNCTION`, which spans the frame path from its
     /// first push, `push rbp` or with no frame pointer a callee-saved
     /// register's, to the early return; its codes count from that push.
+    #[cfg(all(feature = "optimizer", badc_x86_64))]
     #[test]
     fn pdata_entry_begins_at_the_frame_past_an_early_return_x64() {
         use crate::Compiler;
@@ -2588,6 +2604,7 @@ mod tests {
     /// `wide`), a probed allocation and, with no frame pointer, one past a
     /// page (`paged`), and FP work, which on Win64 saves xmm scratch; under
     /// `-O` with and without the frame pointer.
+    #[cfg(badc_x86_64)]
     #[test]
     fn structured_and_decoded_unwind_agree_x64() {
         use crate::Compiler;
@@ -2616,9 +2633,12 @@ mod tests {
             .expect("compile");
         for (target, optimize, omit) in [
             (crate::badc_codegen::Target::WindowsX64, false, true),
+            #[cfg(feature = "optimizer")]
             (crate::badc_codegen::Target::WindowsX64, true, true),
             (crate::badc_codegen::Target::LinuxX64, false, true),
+            #[cfg(feature = "optimizer")]
             (crate::badc_codegen::Target::LinuxX64, true, false),
+            #[cfg(feature = "optimizer")]
             (crate::badc_codegen::Target::LinuxX64, true, true),
         ] {
             let options = crate::badc_codegen::NativeOptions {
@@ -2730,6 +2750,7 @@ mod tests {
     /// first store; and a realigning frame's `sub rsp` ahead of `and rsp`
     /// takes none, where the decoder reads it as the frame's allocation.
     /// Either way rbp, set first, recovers rsp in the body.
+    #[cfg(badc_x86_64)]
     #[test]
     fn win64_variadic_and_realigned_frames_record_what_they_allocate() {
         use crate::Compiler;
@@ -2816,6 +2837,7 @@ mod tests {
     /// function the decoder finds no prolog in records no steps. Each exit's
     /// codes equal the ones `epilogue_codes` reads from its first
     /// instruction to its `ret`, and every `ret` of the frame path ends one.
+    #[cfg(badc_aarch64)]
     #[test]
     fn structured_and_decoded_unwind_agree_arm64() {
         use crate::Compiler;
@@ -2861,8 +2883,10 @@ mod tests {
         };
         for (hardening, optimize) in [
             (Hardening::NONE, false),
+            #[cfg(feature = "optimizer")]
             (Hardening::NONE, true),
             (signed, false),
+            #[cfg(feature = "optimizer")]
             (signed, true),
         ] {
             let options = crate::badc_codegen::NativeOptions {
@@ -2941,6 +2965,7 @@ mod tests {
     /// register's slot as a byte offset from the entry RSP, and the RSP the
     /// replay leaves, which must be the entry RSP, where the return address
     /// is.
+    #[cfg(badc_x86_64)]
     fn replay(codes: &[u8], frame: u8, rbp: i64, body: i64) -> (Vec<(u8, bool, i64)>, i64) {
         let base = match frame & 0x0F {
             0 => body,
@@ -2982,6 +3007,7 @@ mod tests {
     /// register, and their shapes are each present: the pushes alone, pushes
     /// and a small allocation, a large one, one past a page whose probes
     /// precede it, and xmm saves.
+    #[cfg(badc_x86_64)]
     #[test]
     fn win64_unwind_codes_describe_every_save() {
         use crate::Compiler;
@@ -3027,7 +3053,7 @@ mod tests {
             .compile()
             .expect("compile");
         let (mut gprs, mut xmms, mut shapes) = (0, 0, [0usize; 5]);
-        for optimize in [false, true] {
+        for &optimize in crate::badc_codegen::test_targets::optimization_levels() {
             let options = crate::badc_codegen::NativeOptions {
                 optimize,
                 ..Default::default()
@@ -3083,11 +3109,13 @@ mod tests {
                 }
             }
         }
-        assert!(gprs >= 4 && xmms >= 2, "{gprs} GPR and {xmms} xmm saves");
-        assert!(
-            shapes.iter().all(|&n| n > 0),
-            "frame shapes under -O: {shapes:?}"
-        );
+        if cfg!(feature = "optimizer") {
+            assert!(gprs >= 4 && xmms >= 2, "{gprs} GPR and {xmms} xmm saves");
+            assert!(
+                shapes.iter().all(|&n| n > 0),
+                "frame shapes under -O: {shapes:?}"
+            );
+        }
     }
 
     /// `DYNAMIC_BASE` / `HIGH_ENTROPY_VA` stay on for every image we emit,
@@ -3103,6 +3131,9 @@ mod tests {
                 crate::badc_codegen::Target::WindowsX64,
                 crate::badc_codegen::Target::WindowsAarch64,
             ] {
+                if !native_target_enabled(target) {
+                    continue;
+                }
                 let program = Compiler::new(crate::c5::tests::with_prelude(src))
                     .compile()
                     .expect("compile");
@@ -3151,6 +3182,9 @@ mod tests {
             crate::badc_codegen::Target::WindowsX64,
             crate::badc_codegen::Target::WindowsAarch64,
         ] {
+            if !native_target_enabled(target) {
+                continue;
+            }
             let program = Compiler::new(crate::c5::tests::with_prelude(src))
                 .compile()
                 .expect("compile");
@@ -3223,22 +3257,17 @@ mod tests {
     #[test]
     fn no_tls_means_no_reloc_section() {
         use crate::Compiler;
+        let (machine, target) = test_pe_target();
         let program = Compiler::new("int main() { return 0; }".to_string())
             .compile()
             .expect("compile");
         let build = lower_for(
             &program,
-            crate::badc_codegen::Target::WindowsX64,
+            target,
             crate::badc_codegen::NativeOptions::default(),
         )
         .expect("lower");
-        let bytes = write(
-            &program,
-            &build,
-            Machine::X86_64,
-            crate::badc_codegen::Target::WindowsX64,
-        )
-        .expect("write PE");
+        let bytes = write(&program, &build, machine, target).expect("write PE");
         let (rva, size) = read_data_directory(&bytes, DATA_DIRECTORY_BASERELOC);
         assert_eq!(rva, 0, "TLS-free image must not advertise .reloc RVA");
         assert_eq!(size, 0, "TLS-free image must not advertise .reloc size");
@@ -3268,6 +3297,9 @@ mod tests {
                 crate::badc_codegen::Target::WindowsAarch64,
             ),
         ] {
+            if !native_target_enabled(target) {
+                continue;
+            }
             let program = Compiler::with_target(crate::c5::tests::with_prelude(src), target)
                 .compile()
                 .expect("compile");
@@ -3395,6 +3427,7 @@ mod tests {
     #[test]
     fn dll_without_user_dllmain_uses_stub_at_base_of_code() {
         use crate::Compiler;
+        let (machine, target) = test_pe_target();
         let src = "
             int answer() { return 42; }
             #pragma export(answer)
@@ -3402,17 +3435,11 @@ mod tests {
         let program = Compiler::new(src.to_string()).compile().expect("compile");
         let build = lower_for(
             &program,
-            crate::badc_codegen::Target::WindowsX64,
+            target,
             crate::badc_codegen::NativeOptions::new().with_shared_library(),
         )
         .expect("lower");
-        let bytes = write(
-            &program,
-            &build,
-            Machine::X86_64,
-            crate::badc_codegen::Target::WindowsX64,
-        )
-        .expect("write PE");
+        let bytes = write(&program, &build, machine, target).expect("write PE");
         let (entry, base) = read_entry_point_and_base_of_code(&bytes);
         assert_eq!(
             entry, base,
@@ -3427,6 +3454,7 @@ mod tests {
     #[test]
     fn dll_with_user_dllmain_skips_stub() {
         use crate::Compiler;
+        let (machine, target) = test_pe_target();
         let src = "
             int dummy(int x) { return x; }
             int DllMain(int hinst, int reason, int reserved) {
@@ -3439,7 +3467,7 @@ mod tests {
             .expect("compiler must record dllmain_pc when source defines DllMain");
         let build = lower_for(
             &program,
-            crate::badc_codegen::Target::WindowsX64,
+            target,
             crate::badc_codegen::NativeOptions::new().with_shared_library(),
         )
         .expect("lower");
@@ -3450,13 +3478,7 @@ mod tests {
              should leave DllMain past offset 0 in build.text \
              (got {dllmain_native_off:#x})"
         );
-        let bytes = write(
-            &program,
-            &build,
-            Machine::X86_64,
-            crate::badc_codegen::Target::WindowsX64,
-        )
-        .expect("write PE");
+        let bytes = write(&program, &build, machine, target).expect("write PE");
         let (entry, base) = read_entry_point_and_base_of_code(&bytes);
         assert_eq!(
             entry,
@@ -3471,6 +3493,7 @@ mod tests {
     #[test]
     fn gui_subsystem_sets_gui_and_hardcodes_no_imports() {
         use crate::Compiler;
+        let (machine, target) = test_pe_target();
         let src = "
             #pragma subsystem(windows)
             #pragma entrypoint(WinMain)
@@ -3482,17 +3505,11 @@ mod tests {
         let program = Compiler::new(src.to_string()).compile().expect("compile");
         let build = lower_for(
             &program,
-            crate::badc_codegen::Target::WindowsX64,
+            target,
             crate::badc_codegen::NativeOptions::default(),
         )
         .expect("lower");
-        let bytes = write(
-            &program,
-            &build,
-            Machine::X86_64,
-            crate::badc_codegen::Target::WindowsX64,
-        )
-        .expect("write PE");
+        let bytes = write(&program, &build, machine, target).expect("write PE");
 
         let pe_off = u32::from_le_bytes(bytes[60..64].try_into().unwrap()) as usize;
         let optional_off = pe_off + 4 + COFF_HEADER_SIZE;
@@ -3521,6 +3538,7 @@ mod tests {
     /// Passthrough subsystems (NT-native, UEFI) skip the entry stub.
     fn passthrough_subsystem_skips_stub(pragma: &str, expected_subsystem: u16) {
         use crate::Compiler;
+        let (machine, target) = test_pe_target();
         let src = format!(
             "
             #pragma subsystem({pragma})
@@ -3531,18 +3549,12 @@ mod tests {
         let program = Compiler::new(src).compile().expect("compile");
         let build = lower_for(
             &program,
-            crate::badc_codegen::Target::WindowsX64,
+            target,
             crate::badc_codegen::NativeOptions::default(),
         )
         .expect("lower");
         let entry_native_off = build.entry_offset as u32;
-        let bytes = write(
-            &program,
-            &build,
-            Machine::X86_64,
-            crate::badc_codegen::Target::WindowsX64,
-        )
-        .expect("write PE");
+        let bytes = write(&program, &build, machine, target).expect("write PE");
 
         let pe_off = u32::from_le_bytes(bytes[60..64].try_into().unwrap()) as usize;
         let optional_off = pe_off + 4 + COFF_HEADER_SIZE;
@@ -3608,6 +3620,7 @@ mod tests {
     }
 
     /// AArch64 cover for the NT-native passthrough case.
+    #[cfg(badc_aarch64)]
     #[test]
     fn native_subsystem_skips_stub_on_aarch64() {
         use crate::Compiler;
@@ -3644,22 +3657,17 @@ mod tests {
     #[test]
     fn executable_output_keeps_dll_flag_clear() {
         use crate::Compiler;
+        let (machine, target) = test_pe_target();
         let program = Compiler::new("int main() { return 0; }".to_string())
             .compile()
             .expect("compile");
         let build = lower_for(
             &program,
-            crate::badc_codegen::Target::WindowsX64,
+            target,
             crate::badc_codegen::NativeOptions::default(),
         )
         .expect("lower");
-        let bytes = write(
-            &program,
-            &build,
-            Machine::X86_64,
-            crate::badc_codegen::Target::WindowsX64,
-        )
-        .expect("write PE");
+        let bytes = write(&program, &build, machine, target).expect("write PE");
         let chars = read_coff_characteristics(&bytes);
         assert_eq!(
             chars & IMAGE_FILE_DLL,
@@ -3674,6 +3682,7 @@ mod tests {
     /// End-to-end format check: build an aarch64 Windows PE for a trivial
     /// program and verify the on-disk byte layout claims the right
     /// architecture.
+    #[cfg(badc_aarch64)]
     #[test]
     fn aarch64_pe_format_is_well_formed() {
         use crate::Compiler;

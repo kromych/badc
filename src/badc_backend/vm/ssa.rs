@@ -231,6 +231,9 @@ pub(crate) const MEMORY_LIMIT: u64 = 4 << 30;
 
 pub(super) struct Memory {
     bytes: Vec<u8>,
+    /// A linked program has a null page. Raw SSA and compile-time
+    /// evaluation use the data image's own guard.
+    data_start: usize,
     /// The bytes the guest memory may span.
     limit: u64,
     /// The SVE vector length in bytes the run models, fixed for the run.
@@ -253,6 +256,9 @@ pub(super) struct Memory {
     heap_base: usize,
     /// Next free byte in the heap, a multiple of [`Memory::MAX_ALIGN`].
     heap_top: usize,
+    /// Memory claimed by the Wasm module itself, kept separate from
+    /// malloc blocks so that free and realloc cannot release these pages.
+    wasm_ranges: Vec<core::ops::Range<usize>>,
     /// First byte of the stack region (= `data_end`). Stack
     /// addresses are exempt from the allocations check since
     /// frames come and go on every call.
@@ -730,6 +736,8 @@ pub(super) fn run_program<H: Host>(
     let stdio = reserve_stdio(&mut data);
     let launch = super::Launch {
         data,
+        data_start: crate::badc_codegen::layout::DATA_GUARD,
+        wasm_heap: None,
         stdio,
         tls_base: 0,
         entry_pc,
@@ -1016,13 +1024,19 @@ pub(super) fn eval_phis(
     updates: &mut Vec<(u32, i64, bool)>,
 ) {
     updates.clear();
+    let mut scalable = Vec::new();
     for v in range {
-        let Inst::Phi { incoming, .. } = &frame.func.insts[v as usize] else {
+        let Inst::Phi { incoming, kind } = &frame.func.insts[v as usize] else {
             break;
         };
-        let (val, addr) = incoming
-            .iter()
-            .find(|&&(b, _)| b == pred)
+        let edge = incoming.iter().find(|&&(b, _)| b == pred);
+        if kind.is_sve() {
+            // Stage the whole register before overwriting any phi input.
+            let bytes = edge.and_then(|(_, src)| frame.sregs.get(src)).cloned();
+            scalable.push((v, bytes));
+            continue;
+        }
+        let (val, addr) = edge
             .map(|&(_, src)| {
                 if src == crate::badc_codegen::ir::NO_VALUE {
                     (0, false)
@@ -1035,6 +1049,13 @@ pub(super) fn eval_phis(
             })
             .unwrap_or((0, false));
         updates.push((v, val, addr));
+    }
+    for (v, bytes) in scalable {
+        if let Some(bytes) = bytes {
+            frame.sregs.insert(v, bytes);
+        } else {
+            frame.sregs.remove(&v);
+        }
     }
     for &(v, val, addr) in updates.iter() {
         frame.regs[v as usize] = val;
@@ -1251,9 +1272,7 @@ fn function_prefix(prog: &Program<'_>, raw: i64) -> i64 {
     let hash = function_at(prog, raw)
         .ok()
         .and_then(|i| prog.funcs[i].type_hash);
-    hash.map_or(0, |h| {
-        (u64::from(h) << 32 | u64::from(crate::badc_codegen::op::FUNCTION_PREFIX_SIGNATURE)) as i64
-    })
+    hash.map_or(0, |h| h.prefix())
 }
 
 /// Hand a call its SVE arguments as the callee reads either form of one:
@@ -1508,6 +1527,19 @@ fn run_memory_inst(
                 AtomicRmwOp::And => old & operand,
                 AtomicRmwOp::Or => old | operand,
                 AtomicRmwOp::Xor => old ^ operand,
+                // atomic_kinds sign-extends the loaded value. Compare at
+                // the object's width, including for narrow unsigned loads.
+                AtomicRmwOp::Smax => old.max(narrow_store(operand, sk)),
+                AtomicRmwOp::Smin => old.min(narrow_store(operand, sk)),
+                AtomicRmwOp::Umax | AtomicRmwOp::Umin => {
+                    let mask = u64::MAX >> (64 - 8 * width);
+                    let (a, b) = (old as u64 & mask, operand as u64 & mask);
+                    if *op == AtomicRmwOp::Umax {
+                        a.max(b) as i64
+                    } else {
+                        a.min(b) as i64
+                    }
+                }
             };
             store_to_memory(mem, host_index(a), narrow_store(new, sk), sk)?;
             frame.regs[v as usize] = old;
@@ -1635,6 +1667,10 @@ pub(super) fn run_inst<H: Host>(
             return Err(C5Error::Runtime(
                 "CTFE: an object or a function of another unit".to_string(),
             ));
+        }
+        Inst::ImmData(super::link::WASM_HEAP_BASE) if prog.target.is_wasm() => {
+            frame.regs[v as usize] = mem.heap_base as i64;
+            return Ok(());
         }
         Inst::ImmData(off) => {
             // Data-segment offset lands directly in the
@@ -1889,6 +1925,16 @@ pub(super) fn run_inst<H: Host>(
             frame.regs[v as usize] = function_prefix(prog, raw);
             return Ok(());
         }
+        Inst::Intrinsic { kind, args }
+            if *kind == crate::badc_codegen::op::Intrinsic::FunctionBounds as i64 =>
+        {
+            let raw = args.first().map_or(0, |&a| frame.regs[a as usize]);
+            frame.regs[v as usize] = function_at(prog, raw)
+                .ok()
+                .and_then(|i| prog.funcs[i].type_hash?.bounds)
+                .map_or(0, i64::from);
+            return Ok(());
+        }
         // Counted from 1, so that like the processors' counters it never
         // reads 0; 1 throughout where the host has no clock.
         Inst::Intrinsic { kind, .. }
@@ -2082,23 +2128,11 @@ fn cstring_arg(name: &str, args: &[i64], idx: usize, mem: &Memory) -> Result<Vec
     }
 }
 
-/// Read a NUL-terminated C string out of memory. Bounds-checks
-/// up to the data segment / stack / heap end so a stray pointer
-/// returns a runtime error rather than reading past the buffer.
 /// Read the NUL-terminated C string at `addr` as raw bytes. A C string
 /// is an arbitrary byte sequence; the caller decides how to interpret
 /// bytes >= 0x80 rather than forcing a Latin-1 -> UTF-8 round-trip.
 fn read_cstring_bytes(mem: &Memory, addr: usize) -> Result<Vec<u8>, C5Error> {
-    let mut i = addr;
-    while i < mem.bytes.len() && mem.bytes[i] != 0 {
-        i += 1;
-    }
-    if i >= mem.bytes.len() {
-        return Err(C5Error::Runtime(format!(
-            "vm_ssa: read_cstring: missing NUL terminator past addr 0x{addr:x}",
-        )));
-    }
-    Ok(mem.bytes[addr..i].to_vec())
+    mem.c_string(addr)
 }
 
 /// Read a C string for a Rust `&str` consumer (path names, env keys).
@@ -2307,10 +2341,10 @@ mod tests {
         // those two raw bytes, not the 4-byte Latin-1 -> UTF-8 re-encoding
         // the old path produced.
         let mut mem = Memory::with_stdio(
-            b"\xC3\xA9\x00",
+            b"\0\xC3\xA9\x00",
             crate::badc_codegen::target::Target::LinuxX64,
         );
-        let out = format_printf(b"%s", Varargs::values(&[0]), &mut mem)
+        let out = format_printf(b"%s", Varargs::values(&[1]), &mut mem)
             .expect("format")
             .expect("fits");
         assert_eq!(out, alloc::vec![0xC3u8, 0xA9]);
@@ -2330,7 +2364,7 @@ mod tests {
     /// `usize` reads as one, not as an arithmetic overflow.
     #[test]
     fn a_printf_field_past_int_max_has_no_output() {
-        let mut mem = Memory::with_stdio(b"\x00", crate::badc_codegen::target::Target::LinuxX64);
+        let mut mem = Memory::with_stdio(b"\0\0", crate::badc_codegen::target::Target::LinuxX64);
         let mut run = |fmt: &[u8], args: &[i64]| {
             format_printf(fmt, Varargs::values(args), &mut mem).expect("format")
         };
@@ -2338,13 +2372,15 @@ mod tests {
         assert_eq!(run(b"%2147483648d", &[1]), None);
         assert_eq!(run(b"%.2147483648d", &[1]), None);
         assert_eq!(run(b"%*d", &[i64::from(i32::MIN), 1]), None);
-        assert_eq!(run(b"%.2147483647s", &[0]), Some(alloc::vec![]));
+        assert_eq!(run(b"%.2147483647s", &[1]), Some(alloc::vec![]));
         assert_eq!(run(b"%5d", &[1]), Some(b"    1".to_vec()));
     }
 
     fn fmt1(fmt: &[u8], args: &[i64]) -> alloc::string::String {
-        let mut mem =
-            Memory::with_stdio(b"abcdef\x00", crate::badc_codegen::target::Target::LinuxX64);
+        let mut mem = Memory::with_stdio(
+            b"\0abcdef\x00",
+            crate::badc_codegen::target::Target::LinuxX64,
+        );
         let out = format_printf(fmt, Varargs::values(args), &mut mem)
             .expect("format")
             .expect("fits");
@@ -2368,8 +2404,8 @@ mod tests {
         assert_eq!(fmt1(b"%*d", &[5, 42]), "   42");
         assert_eq!(fmt1(b"%-*d|", &[5, 42]), "42   |");
         assert_eq!(fmt1(b"%.*d", &[4, 42]), "0042");
-        assert_eq!(fmt1(b"%10.3s|", &[0]), "       abc|");
-        assert_eq!(fmt1(b"%-6.2s|", &[0]), "ab    |");
+        assert_eq!(fmt1(b"%10.3s|", &[1]), "       abc|");
+        assert_eq!(fmt1(b"%-6.2s|", &[1]), "ab    |");
         assert_eq!(fmt1(b"%3c|", &[b'z' as i64]), "  z|");
     }
 
@@ -2511,6 +2547,7 @@ mod tests {
 
     /// A function of the bundled headers the interpreter runs by its local name it runs by the
     /// export a binding of it names too, as it dispatches a bound call by the export.
+    #[cfg(feature = "headers")]
     #[test]
     fn the_exports_bound_to_supplied_functions_are_supplied() {
         use crate::badc_codegen::Target;
@@ -2585,6 +2622,7 @@ mod tests {
         .expect("ssa run")
     }
 
+    #[cfg(feature = "headers")]
     #[test]
     fn exit_terminates_with_status() {
         // C99 7.20.4.3: `exit(status)` ends the program with that
@@ -2597,6 +2635,38 @@ mod tests {
             ),
             7,
         );
+    }
+
+    #[test]
+    fn wasm_growth_obeys_the_byte_limit_and_keeps_guest_pages_out_of_malloc() {
+        use crate::badc_codegen::target::Target;
+        const PAGE: usize = 65536;
+        for target in [Target::Wasm32, Target::Wasm64] {
+            let mut data = alloc::vec![0; 32];
+            let stdio = reserve_stdio(&mut data);
+            let limit = 12 * PAGE + 1;
+            let mut mem = Memory::try_new(&data, data.len(), stdio, target, limit as u64)
+                .expect("initial memory")
+                .with_track_pointers(true);
+            let old = mem.wasm_pages();
+            assert_eq!(mem.bytes.len(), old * PAGE);
+            assert!(old < 11);
+            mem.claim_wasm_heap(mem.heap_base);
+            assert_eq!(mem.wasm_grow(1), Some(old));
+            let addr = old * PAGE;
+            mem.write_ptr(addr, 17).unwrap();
+            let block = mem.heap_alloc(16);
+            assert!(block >= addr + PAGE);
+            assert_eq!(mem.read_ptr(addr).unwrap(), 17);
+            assert!(mem.free(addr).is_err());
+            let remaining = 12 - mem.wasm_pages();
+            assert_eq!(mem.wasm_grow(remaining as u64), Some(12 - remaining));
+            assert_eq!(mem.wasm_grow(1), None);
+            assert_eq!(mem.wasm_grow(u64::MAX), None);
+            assert_eq!(mem.wasm_grow(0), Some(12));
+            assert_eq!(mem.bytes.len(), 12 * PAGE);
+            assert_eq!(mem.read_ptr(addr).unwrap(), 17);
+        }
     }
 
     /// A freed block goes to the next allocation it fits, unless pointers
@@ -2630,6 +2700,7 @@ mod tests {
 
     /// Repeated allocations that are freed take the same memory again, so a
     /// loop of them stays within the heap however long it runs.
+    #[cfg(feature = "headers")]
     #[test]
     fn freed_allocations_keep_a_loop_within_the_heap() {
         assert_eq!(
@@ -2715,6 +2786,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "headers")]
     #[test]
     fn stream_call_on_other_memory_is_diagnosed() {
         expect_runtime_err(
@@ -2749,6 +2821,36 @@ mod tests {
                    }\n";
         let program = Compiler::new(src.to_string()).compile().expect("compile");
         assert_eq!(crate::Vm::new(program).run().expect("run"), 121);
+    }
+
+    #[cfg(feature = "headers")]
+    #[test]
+    fn a_read_only_host_reports_filesystem_errors_without_stopping_the_vm() {
+        let src = r#"
+            #include <errno.h>
+            #include <stdio.h>
+            #include <sys/stat.h>
+            #include <unistd.h>
+            int main(void) {
+                if (mkdir("dir", 0700) != -1 || errno != EROFS) return 1;
+                errno = 0;
+                if (rename("dir", "new") != -1 || errno != EROFS) return 2;
+                errno = 0;
+                if (remove("file") != -1 || errno != EROFS) return 3;
+                errno = 0;
+                if (rmdir("dir") != -1 || errno != EROFS) return 4;
+                return 0;
+            }"#;
+        let program = Compiler::with_target(
+            src.to_string(),
+            crate::badc_codegen::target::Target::LinuxX64,
+        )
+        .compile()
+        .expect("compile");
+        assert_eq!(
+            crate::Vm::with_host(program, NullHost).run().expect("run"),
+            0
+        );
     }
 
     #[test]
@@ -2876,6 +2978,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "headers")]
     #[test]
     fn bound_data_global_is_diagnosed_under_interp() {
         // `environ` binds to host data; the interpreter's memory
@@ -3002,6 +3105,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "headers")]
     #[test]
     fn getenv_round_trips_through_heap() {
         // POSIX `getenv`: the SSA-VM copies the host's value into
@@ -3046,6 +3150,7 @@ mod tests {
         assert_eq!(rc, 'Z' as i64);
     }
 
+    #[cfg(feature = "headers")]
     #[test]
     fn malloc_then_round_trip() {
         // C99 7.20.3.3 + 7.21.2.1: `malloc(16)` returns a real
@@ -3068,6 +3173,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "headers")]
     #[test]
     fn memcpy_memset_memcmp_round_trip() {
         // Exercises the three pure-memory libc shims through
@@ -3089,6 +3195,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "headers")]
     #[test]
     fn callext_unimplemented_returns_runtime_error() {
         // A library call the interpreter has no definition of stops the

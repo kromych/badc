@@ -1,6 +1,6 @@
 //! Type-formation, struct/union layout, bitstruct, enum/constset, generic, and initializer checks.
 
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::collections::BTreeSet;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -182,12 +182,23 @@ impl Analyzer {
                 if clause.is_ensure {
                     continue;
                 }
-                let err_mark = self.errors.len();
-                let val = self.eval_const_expr(&clause.cond);
-                if self.errors.len() > err_mark {
-                    self.errors.truncate(err_mark);
-                }
-                if let Some(cv) = val
+                let value = if let Some(unit) = item.module_unit_idx {
+                    self.cur_unit_idx = unit;
+                    let value = self.ct_value(
+                        &clause.cond,
+                        None,
+                        "A module @require needs a constant condition",
+                    );
+                    self.cur_unit_idx = item.call_unit_idx;
+                    value.map(|(_, cv)| cv)
+                } else {
+                    // An item contract may refer to a runtime argument.
+                    let mark = self.errors.len();
+                    let value = self.eval_const_expr(&clause.cond);
+                    self.errors.truncate(mark);
+                    value
+                };
+                if let Some(cv) = value
                     && !super::const_is_truthy(&cv)
                 {
                     let msg = match &clause.msg {
@@ -1013,12 +1024,7 @@ impl Analyzer {
         }
     }
 
-    pub(crate) fn validate_enum_decl_rules(
-        &mut self,
-        tid: TypeId,
-        decl: &EnumDecl,
-        backing: TypeId,
-    ) {
+    pub(crate) fn validate_enum_decl_rules(&mut self, decl: &EnumDecl, backing: TypeId) {
         self.check_type_tag_self_ref(&decl.name, &decl.attrs);
         if !decl.is_constset && !self.types.is_int(self.types.underlying_repr(backing)) {
             self.err(
@@ -1098,40 +1104,6 @@ impl Analyzer {
                         ),
                     );
                 }
-            }
-        }
-        if decl.is_constset {
-            self.validate_constset_cycles(tid, decl);
-        }
-    }
-
-    fn validate_constset_cycles(&mut self, _tid: TypeId, decl: &EnumDecl) {
-        let mut state = alloc::vec![0u8; decl.variants.len()];
-        let name_to_idx: BTreeMap<&str, usize> = decl
-            .variants
-            .iter()
-            .enumerate()
-            .map(|(i, v)| (v.name.as_str(), i))
-            .collect();
-        for i in 0..decl.variants.len() {
-            if state[i] == 0
-                && let Some(cycle_idx) =
-                    check_constset_variant_cycle(i, decl, &name_to_idx, &mut state)
-            {
-                let v = &decl.variants[cycle_idx];
-                let is_direct_self = v
-                    .value
-                    .as_ref()
-                    .is_some_and(|e| expr_mentions_variant_name(e, &v.name, &decl.name));
-                if is_direct_self {
-                    self.err(v.span, "Recursive resolution of expression.");
-                } else {
-                    self.err(
-                        v.span,
-                        "Unable to properly resolve constset value, this can sometimes happen in recursive definitions.",
-                    );
-                }
-                return;
             }
         }
     }
@@ -1324,91 +1296,6 @@ fn type_expr_refs_self(te: &TypeExpr, tname: &str) -> bool {
         | TypeExprKind::Simd(i) => type_expr_refs_self(i, tname),
         _ => false,
     }
-}
-
-fn check_constset_variant_cycle(
-    idx: usize,
-    decl: &EnumDecl,
-    name_to_idx: &BTreeMap<&str, usize>,
-    state: &mut [u8],
-) -> Option<usize> {
-    state[idx] = 1;
-    let mut deps = Vec::new();
-    if let Some(ref ve) = decl.variants[idx].value {
-        collect_constset_variant_deps(ve, &decl.name, name_to_idx, &mut deps);
-    } else if idx > 0 {
-        deps.push(idx - 1);
-    }
-    for d in deps {
-        if state[d] == 1 {
-            return Some(idx);
-        }
-        if state[d] == 0
-            && let Some(c) = check_constset_variant_cycle(d, decl, name_to_idx, state)
-        {
-            return Some(c);
-        }
-    }
-    state[idx] = 2;
-    None
-}
-
-fn collect_constset_variant_deps(
-    e: &Expr,
-    enum_name: &str,
-    name_to_idx: &BTreeMap<&str, usize>,
-    out: &mut Vec<usize>,
-) {
-    match &e.kind {
-        ExprKind::Ident(n) => {
-            if let Some(&i) = name_to_idx.get(n.as_str()) {
-                out.push(i);
-            }
-        }
-        ExprKind::Field { base, name } => {
-            if let ExprKind::Ident(bn) = &base.kind
-                && bn == enum_name
-                && let Some(&i) = name_to_idx.get(name.as_str())
-            {
-                out.push(i);
-                return;
-            }
-            collect_constset_variant_deps(base, enum_name, name_to_idx, out);
-        }
-        ExprKind::TypeAccess { ty, name } => {
-            if let TypeExprKind::Named { path, .. } = &ty.kind
-                && path.last().is_some_and(|s| s == enum_name)
-                && let Some(&i) = name_to_idx.get(name.as_str())
-            {
-                out.push(i);
-            }
-        }
-        ExprKind::Unary { expr: sub, .. } | ExprKind::Cast { expr: sub, .. } => {
-            collect_constset_variant_deps(sub, enum_name, name_to_idx, out);
-        }
-        ExprKind::Binary { lhs, rhs, .. } => {
-            collect_constset_variant_deps(lhs, enum_name, name_to_idx, out);
-            collect_constset_variant_deps(rhs, enum_name, name_to_idx, out);
-        }
-        ExprKind::Ternary {
-            cond,
-            then_expr,
-            else_expr,
-        } => {
-            collect_constset_variant_deps(cond, enum_name, name_to_idx, out);
-            collect_constset_variant_deps(then_expr, enum_name, name_to_idx, out);
-            collect_constset_variant_deps(else_expr, enum_name, name_to_idx, out);
-        }
-        _ => {}
-    }
-}
-
-fn expr_mentions_variant_name(e: &Expr, vname: &str, enum_name: &str) -> bool {
-    let mut map = BTreeMap::new();
-    map.insert(vname, 0usize);
-    let mut out = Vec::new();
-    collect_constset_variant_deps(e, enum_name, &map, &mut out);
-    !out.is_empty()
 }
 
 #[allow(dead_code)]

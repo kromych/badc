@@ -61,12 +61,10 @@ pub(crate) struct RelocState {
     pub fn_sym_by_name: BTreeMap<String, u32>,
     /// Data symbol link name -> `WASM_SYMBOL_TABLE` index.
     pub data_sym_by_name: BTreeMap<String, u32>,
-    /// Local base data symbols for anonymous/offset-based `ImmData` / `DataReloc`.
-    pub sym_data_base: Option<u32>,
-    pub sym_bss_base: Option<u32>,
+    /// Sorted (image offset, local base symbol) for each data and BSS object.
+    pub data_objects: Vec<(u32, u32)>,
     pub sym_tdata_base: Option<u32>,
     pub sym_tbss_base: Option<u32>,
-    pub data_init_len: u32,
     pub tls_init_len: u32,
     /// Linker-supplied `env.__stack_pointer` global symbol index & Wasm global index.
     pub sym_stack_pointer: Option<(u32, u32)>,
@@ -199,6 +197,13 @@ impl RelocState {
         self.local_data_target_anchored(off, i64::from(off), is_tls)
     }
 
+    pub(super) fn data_object(&self, anchor: u32) -> Option<(u32, u32)> {
+        let i = self
+            .data_objects
+            .partition_point(|&(base, _)| base <= anchor);
+        Some(self.data_objects[i.checked_sub(1)?])
+    }
+
     pub(crate) fn local_data_target_anchored(
         &self,
         anchor: u32,
@@ -212,11 +217,9 @@ impl RelocState {
                 self.sym_tbss_base
                     .map(|s| (s, (off - i64::from(self.tls_init_len)) as i32))
             }
-        } else if anchor < self.data_init_len || self.sym_bss_base.is_none() {
-            self.sym_data_base.map(|s| (s, off as i32))
         } else {
-            self.sym_bss_base
-                .map(|s| (s, (off - i64::from(self.data_init_len)) as i32))
+            let (base, symbol) = self.data_object(anchor)?;
+            Some((symbol, (off - i64::from(base)) as i32))
         }
     }
 }

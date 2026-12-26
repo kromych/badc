@@ -3,7 +3,7 @@
 use super::*;
 
 #[test]
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 fn value_arrays_character_extrema_and_open_status() {
     let src = r#"
 module m_bounds
@@ -182,7 +182,7 @@ end program open_status
 /// than OLD, or a differing FORM=, ACTION=, or RECL=, is IOSTAT 5002. As in gfortran 16,
 /// POSITION= 'ASIS' and 'APPEND' leave the position and 'REWIND' rewinds.
 #[test]
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 fn open_of_a_connected_unit_keeps_the_connection_to_the_same_file() {
     let src = r#"
 program reopen
@@ -278,7 +278,7 @@ end program
 /// gives, and a value the specifier does not take is IOSTAT 5002. PAD='NO' ends a field
 /// that runs past its record with an end of record. The results are gfortran 16's.
 #[test]
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 fn connection_modes_of_open_and_of_the_statement_apply() {
     let src = r#"
 program modes
@@ -376,7 +376,7 @@ end program
 }
 
 #[test]
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 fn internal_file_arrays_tab_edits_backspace_and_inquire_size() {
     let src = r#"
 module m_wrap
@@ -676,7 +676,7 @@ end program internal_files
 }
 
 #[test]
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 fn array_constructors_newunit_and_inquire_by_file() {
     let dir = ScratchDir::new("array_constructors_newunit_and_inquire_by_file");
     let src = r#"
@@ -841,7 +841,7 @@ end program ctor_io
 }
 
 #[test]
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 fn append_position_update_streams_and_short_records() {
     let dir = ScratchDir::new("append_position_update_streams_and_short_records");
     let src = r#"
@@ -1078,7 +1078,7 @@ end program append_io
 /// INQUIRE(SIZE=), FLUSH, and BACKSPACE after a READ that left input buffered keep the
 /// unit at the record after the one read; none of them calls `fflush` on input.
 #[test]
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 fn size_inquiry_flush_and_backspace_after_input_keep_the_position() {
     let src = r#"
 program after_input
@@ -1120,7 +1120,7 @@ end program after_input
 /// record terminator. A record past the end, an output or input list longer than the
 /// record, REC= below 1, and ACCESS='DIRECT' without RECL= are errors.
 #[test]
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 fn direct_access_transfers_use_the_record_rec_names() {
     let src = r#"
 program direct
@@ -1176,7 +1176,7 @@ end program direct
 
 /// A direct-access error that no IOSTAT= handles ends the program (F2018 12.11.2).
 #[test]
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 fn an_unhandled_direct_access_error_ends_the_program() {
     for transfer in [
         "write(u, rec=1) 1, 2",
@@ -1198,7 +1198,7 @@ fn an_unhandled_direct_access_error_ends_the_program() {
 /// read", "Bad integer for item 1 in list input", and 5002 with "Non-existing record
 /// number" for the missing record.
 #[test]
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 fn io_conditions_define_iostat_and_iomsg_and_branch() {
     let src = r#"
 program p
@@ -1245,7 +1245,7 @@ end program p
 /// A condition that neither its label nor IOSTAT= handles ends the program with status 2
 /// (F2018 12.11.2, 12.11.3): END= handles no error and ERR= no end of file.
 #[test]
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 fn an_unhandled_io_condition_ends_the_program() {
     for stmt in [
         "open(10, file='/nonexistent/dir/x', status='old')",
@@ -1268,7 +1268,7 @@ fn an_unhandled_io_condition_ends_the_program() {
 /// E, D, EN, kP, G, G0, the sign, rounding and decimal modes, field overflow, infinities,
 /// reversion, tabs, and the record bounds of an internal file (F2018 12.4).
 #[test]
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 fn formatted_output_edits_each_value_as_its_descriptor_says() {
     let src = r#"
 program edits
@@ -1355,7 +1355,7 @@ end program
 /// rounding, IEEE exceptional and hexadecimal values, positioning, records, reversion,
 /// the end of the file, and the IOSTAT= value of each error.
 #[test]
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 fn formatted_input_reads_each_field_as_its_descriptor_says() {
     let src = r#"
 program reads
@@ -1448,7 +1448,7 @@ end program
 /// input from an internal file, an internal file array, and a unit, namelist input,
 /// and formatted direct access.
 #[test]
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 fn a_read_takes_a_record_of_any_length() {
     let src = r#"
 program long_records
@@ -1510,7 +1510,7 @@ end program
 /// List-directed and namelist input read a character value of any length, quoted or
 /// not, from an internal file, an internal file array, and a unit.
 #[test]
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 fn list_directed_and_namelist_input_read_a_value_of_any_length() {
     let src = r#"
 program long_values
@@ -1563,7 +1563,7 @@ end program
 /// length (F2018 13.10.3.1): an integer outside its kind is a bad value, IOSTAT 5010, and
 /// a real converts exactly in its own kind, not through binary64 for real(4).
 #[test]
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 fn list_and_namelist_values_convert_exactly_in_their_kind() {
     let src = r#"
 program list_values
@@ -1675,7 +1675,7 @@ end program
 /// 1PG editing with 9 or 17 digits, and a record too short for the values is an
 /// end-of-record condition.
 #[test]
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 fn list_directed_output_takes_gfortrans_layout() {
     let src = r#"
 program list_out
@@ -1710,7 +1710,7 @@ end program list_out
 /// A bad value or an end of file in list-directed input that no IOSTAT=, ERR= or END=
 /// handles ends the program (F2018 12.11).
 #[test]
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 fn an_unhandled_condition_in_list_input_ends_the_program() {
     let bad = "program p\n  character(len=4) :: s = '12x'\n  integer :: i\n  read(s, *) i\n  \
                stop 60\nend program p\n";
@@ -1722,7 +1722,7 @@ fn an_unhandled_condition_in_list_input_ends_the_program() {
 
 /// An end of file that no IOSTAT= or END= handles ends the program (F2018 12.11.3).
 #[test]
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 fn an_unhandled_end_of_file_in_a_formatted_read_ends_the_program() {
     let src = "program p\n  character(len=4) :: s(1) = ['1']\n  integer :: i, j\n  \
                read(s, '(I1/I1)') i, j\n  stop 60\nend program p\n";
@@ -1732,7 +1732,7 @@ fn an_unhandled_end_of_file_in_a_formatted_read_ends_the_program() {
 /// A format given at run time is checked by the grammar the compile-time check uses, for
 /// output and for input.
 #[test]
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 fn a_format_given_at_run_time_follows_the_constant_format_grammar() {
     let mut src = String::from(
         "program corpus\n  implicit none\n  character(len=80) :: f\n  character(len=20) :: b\n  integer :: ios, k\n",
@@ -1755,7 +1755,7 @@ fn a_format_given_at_run_time_follows_the_constant_format_grammar() {
 /// left, under a constant and a run-time format, for output and input; it starts a record
 /// only where a `/` asks, while reversion of a counted group starts one each time.
 #[test]
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 fn an_unlimited_format_item_repeats_while_items_are_left() {
     let src = r#"
 program unlimited
@@ -1811,7 +1811,7 @@ end program
 /// factor scales exactly: by 10^k on output, 10^-k on input with no exponent. A field
 /// longer than 2^28 characters is an allocation failure, IOSTAT 5014.
 #[test]
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 fn format_numbers_reach_the_largest_default_integer() {
     let src = r#"
 program limits
@@ -1857,7 +1857,7 @@ end program
 /// components and array elements named with their subscripts, record breaks of a scalar
 /// internal file as blanks, and the end of an internal file as IOSTAT -2 or -1.
 #[test]
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 fn namelist_output_takes_gfortrans_layout() {
     let src = r#"
 program nml_out
@@ -1938,7 +1938,7 @@ end program
 /// process holds the lock of a stream the program does not own. The C library's other
 /// streams are not walked: `fflush(NULL)` waits on that lock.
 #[test]
-#[cfg(all(unix, feature = "std", feature = "optimizer"))]
+#[cfg(all(unix, feature = "linker", feature = "optimizer"))]
 fn program_end_closes_its_units_and_leaves_other_streams() {
     use core::ffi::c_void;
     unsafe extern "C" {
@@ -2073,7 +2073,7 @@ fn a_c_library_call_binds_as_the_headers_bind_it() {
 /// READ, a REWIND, or a BACKSPACE, formatted or unformatted; so do ENDFILE (12.8.3) and a
 /// formatted stream WRITE (12.3.4.4 p6). Unformatted stream output leaves the rest.
 #[test]
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 fn a_sequential_write_ends_the_file_at_its_record() {
     let src = r#"
 program p
@@ -2162,7 +2162,7 @@ end program p
 /// and namelist input the null values of consecutive commas (13.11.3.4), as gfortran 16
 /// reads them.
 #[test]
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 fn list_input_takes_repeats_and_nulls() {
     let src = r#"
 program list_repeats
@@ -2217,7 +2217,7 @@ end program list_repeats
 /// decimal comma and a semicolon separates values (13.10.2), and a real value is rounded
 /// by the mode, as gfortran 16 reads them.
 #[test]
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 fn list_input_takes_the_decimal_and_round_modes() {
     let src = r#"
 program list_modes
@@ -2277,7 +2277,7 @@ end program list_modes
 /// 12.5.4 p2): on a unit that is not, other than the preconnected 0, 5, and 6, it is an
 /// error condition, and a WRITE writes nothing.
 #[test]
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 fn a_statement_on_a_unit_that_is_not_connected_is_an_error() {
     let src = r#"
 program unconnected
@@ -2318,7 +2318,7 @@ end program unconnected
 /// READ (F2018 12.5.6.4): each is an error condition, IOSTAT 5007 as in gfortran, and a
 /// file read from stays as it was.
 #[test]
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 fn a_connection_takes_only_the_transfers_its_action_allows() {
     let src = r#"
 program read_only
@@ -2371,7 +2371,7 @@ end program read_only
 /// than the record is an error condition (12.6.4.5.2 p5), and BACKSPACE steps over one
 /// record (12.8.2).
 #[test]
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 fn sequential_unformatted_records_carry_their_length() {
     let src = r#"
 program unformatted_records
@@ -2458,7 +2458,7 @@ end program unformatted_records
 /// (F2018 12.3.4.4 p1, 12.8.3); BACKSPACE then positions before that record (12.8.2), so a
 /// READ ends the file again and a WRITE adds the next record.
 #[test]
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 fn backspace_after_the_endfile_record_stays_at_the_end() {
     let src = r#"
 program endfile_position

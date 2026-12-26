@@ -32,6 +32,8 @@ const ALIASES: &[(&str, &str)] = &[
     ("_open", "open"),
     ("_close", "close"),
     ("_unlink", "unlink"),
+    ("_mkdir", "mkdir"),
+    ("_rmdir", "rmdir"),
 ];
 
 /// The name [`dispatch_callext`] runs the export `name` by.

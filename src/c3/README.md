@@ -26,7 +26,7 @@ It is the opt-in `c3` Cargo feature, part of neither `default` nor `full`
    (including `inline` sub-structs, anonymous members, and interface lists),
    `enum` (backing types and scalar/aggregate associated values), `bitstruct`,
    `faultdef`, `alias`, distinct `typedef`, `interface` (with `@optional`
-   methods), `const`, `tlocal`, attributes (`@cname`, `@extern`, `@export`,
+   methods), `const`, `tlocal`, attributes (`@cname`, `@export`,
    `@packed`, `@align`, `@init`, `@finalizer`, `@noreturn`, `@noinit`,
    `@private`, `@local`, `@test`, `@operator`/`@operator_s`/`@operator_r`,
    `@link`, whose libraries an emitted declaration requests as `-l` does),
@@ -60,13 +60,60 @@ It is the opt-in `c3` Cargo feature, part of neither `default` nor `full`
    libc/libm `DylibSpec` bindings, and calls between C and C3 under the C
    ABI.
 5. **Bundled on-demand stdlib (`stdlib.rs`)**: the core modules
-   `std::core::builtin`, `std::core::types`, `std::core::test`,
+   `std::core::builtin`, `std::core::types`, `std::core::string`, `std::core::test`,
    `std::core::mem`, `std::core::dstring` (`DString`), and `std::core::env`
    (the target's `OS_TYPE`, `ARCH_TYPE`, and feature constants), loaded unless
    the sources supply `std::core::builtin`; and, when imported, `std::io`,
    `std::io::file`, `std::math`, `std::sort`, `std::os`, `std::atomic`,
    `std::collections::list` (`List{T}`), `std::collections::map`
    (`HashMap{K, V}`), `libc`, `std::libc`, and `compiler_rt`.
+   The distinct types `String` and `ZString` print as text with `%s`. For
+   `char[]`, `%s` prints the elements. For `char*`, it prints the address.
+
+## Builtin coverage
+
+`$$DATE` and `$$TIME` describe one UTC instant for the whole invocation.
+Set `SOURCE_DATE_EPOCH` to a Unix timestamp to reproduce it. For example,
+`951827696` gives `2000-02-29` and `12:34:56`. Library callers can use
+`CompileOptions::with_translation_time`. The compiler reports
+`$$COMPILER_OPT_LEVEL` as 0 at `-O0` and 2 at `-O`. Its backend uses no
+LLVM, so `$$LLVM_VERSION` is 0.
+
+`$$BUILD_HASH` identifies the compiler's own Git commit when available.
+`$$BUILD_DATE` uses the compiler build's `SOURCE_DATE_EPOCH`, then the
+commit timestamp, falling back to `1970-01-01` for an undated source archive.
+
+The core prelude makes `@in` available without an import. It tests membership
+at compile time. For example, `@in(3, 1, 3, 5)` is true and `@in(3)` is false.
+The needle and every candidate must be constant.
+
+These are the public `@builtin` names in c3c 0.8.7's
+`lib/std/core/builtin.c3`. The bundled library and the compiler provide the
+first three rows by default. For the remaining names, pass
+`--c3-stdlib=/path/to/c3c/lib/std`.
+
+| Provided by | Names |
+| --- | --- |
+| Bundled library | `@catch`, `@in`, `@likely`, `@ok`, `@swap`, `@try`, `@try_catch`, `@unlikely`, `swizzle`, `swizzle2` |
+| Bundled library | `CAPACITY_EXCEEDED`, `NOT_FOUND`, `NOT_IMPLEMENTED`, `NO_MORE_ELEMENT`, `TIMEOUT`, `TYPE_MISMATCH` |
+| Compiler | `bitcast` |
+| External library | `@addr`, `@as_char_view`, `@bitsizeof`, `@clz`, `@expect`, `@prefetch`, `@rnd`, `@scope`, `@syscall`, `@typeid` |
+| External library | `any_make`, `anycast`, `bitsizeof`, `enum_by_name`, `may_member_eq`, `member_eq` |
+| External library | `@str_camelcase`, `@str_capitalize`, `@str_constantcase`, `@str_find`, `@str_hash`, `@str_lower`, `@str_pascalcase`, `@str_replace`, `@str_snakecase`, `@str_uncapitalize`, `@str_upper` |
+
+The bundled `std::core::builtin` module also exposes the following names
+that c3c 0.8.7 does not mark as public builtins in that module. Code using
+them without an import may need changes when compiled with c3c.
+
+| Provided by | Additional names |
+| --- | --- |
+| badc only | `OVERFLOW`, `UNDERFLOW`, `INVALID_ARG`, `OUT_OF_BOUNDS`, `FORMAT_ERROR`, `IO_ERROR`, `MALFORMED_UTF8` |
+| badc only | `mem`, `tmem`, `min`, `max`, `@min`, `@max`, `@volatile_load`, `@volatile_store`, `tmalloc`, `tcalloc`, `@pool` |
+
+The `bundled_builtin_inventory` test checks both tables against the bundled
+declarations. When the pinned c3c tree from
+[`demos/c3/setup.py`](../../demos/c3/setup.py) is present, it compares public
+names in both directions and checks the signatures of the shared macros.
 
 ## CLI usage
 

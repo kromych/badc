@@ -276,11 +276,36 @@ pub enum Intrinsic {
     WasmMemoryGrow = 111,
     /// [`Self::BuiltinArg`] of an argument in the FP register file.
     BuiltinArgFp = 112,
+    /// The optional second hash ahead of an extended function prefix.
+    FunctionBounds = 113,
 }
 
 /// The low half of [`Intrinsic::FunctionPrefix`] for a function that
-/// carries a type hash.
-pub(crate) const FUNCTION_PREFIX_SIGNATURE: u32 = 0xc105_cafe;
+/// carries a type hash. A format change must not compare hashes with a
+/// different meaning. In particular 0.6.0 used 0xc105_cafe and omitted
+/// member bounds and alignment. Bit zero selects the extended format.
+pub(crate) const FUNCTION_PREFIX_SIGNATURE: u32 = 0xbadc_0002;
+/// With this signature the preceding word also hashes complete array bounds.
+pub(crate) const FUNCTION_BOUNDS_SIGNATURE: u32 = FUNCTION_PREFIX_SIGNATURE | 1;
+
+/// The first hash compares compatible shapes. A second compares bounds
+/// where both units supplied them (C17 6.7.6.2p6).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct FunctionTypeHash {
+    pub class: u32,
+    pub bounds: Option<u32>,
+}
+
+impl FunctionTypeHash {
+    pub fn prefix(self) -> i64 {
+        let signature = if self.bounds.is_some() {
+            FUNCTION_BOUNDS_SIGNATURE
+        } else {
+            FUNCTION_PREFIX_SIGNATURE
+        };
+        (u64::from(self.class) << 32 | u64::from(signature)) as i64
+    }
+}
 
 /// The type operand of [`Intrinsic::VaArg`], one constant packed as
 /// `eightbytes << 29 | elements << 26 | by_ref << 25 | (align == 16) << 24 |
@@ -451,6 +476,7 @@ impl Intrinsic {
             110 => Some(Intrinsic::WasmMemorySize),
             111 => Some(Intrinsic::WasmMemoryGrow),
             112 => Some(Intrinsic::BuiltinArgFp),
+            113 => Some(Intrinsic::FunctionBounds),
             _ => None,
         }
     }

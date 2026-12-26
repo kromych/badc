@@ -784,10 +784,37 @@ impl<'a> Parser<'a> {
         let name = self.expect_ident()?;
         let start = name.span;
         self.expect(TokenKind::Eq)?;
-        let value = self.parse_expr()?;
+        let value = if self.options.dialect.gm2()
+            && self.ident_at(0) == Some("__ATTRIBUTE__")
+            && self.ident_at(1) == Some("__BUILTIN__")
+        {
+            self.parse_real_property()?
+        } else {
+            self.parse_expr()?
+        };
         let end = self.expect(TokenKind::Semicolon)?.span;
         Ok(self.arena.alloc_decl(Decl {
             kind: DeclKind::Const(ConstDecl { name, value }),
+            span: start.merge(end),
+        }))
+    }
+
+    /// The GNU LowLong, LowReal and LowShort definition modules declare
+    /// constants as `__ATTRIBUTE__ __BUILTIN__ (( <type, property> ))`.
+    fn parse_real_property(&mut self) -> Result<ExprId, ()> {
+        let start = self.advance().span;
+        self.advance();
+        self.expect(TokenKind::LParen)?;
+        self.expect(TokenKind::LParen)?;
+        self.expect(TokenKind::Lt)?;
+        let ty = self.parse_qual_ident()?;
+        self.expect(TokenKind::Comma)?;
+        let property = self.expect_ident()?;
+        self.expect(TokenKind::Gt)?;
+        self.expect(TokenKind::RParen)?;
+        let end = self.expect(TokenKind::RParen)?.span;
+        Ok(self.arena.alloc_expr(Expr {
+            kind: ExprKind::RealProperty { ty, property },
             span: start.merge(end),
         }))
     }
@@ -1041,6 +1068,9 @@ impl<'a> Parser<'a> {
             end = attr_end;
             c_name |= c;
         }
+        if let Some(attr_end) = self.heading_attribute("noreturn")? {
+            end = attr_end;
+        }
 
         Ok(ProcHeading {
             name,
@@ -1053,24 +1083,26 @@ impl<'a> Parser<'a> {
         })
     }
 
+    fn ident_at(&self, offset: usize) -> Option<&str> {
+        self.tokens
+            .get(self.pos + offset)
+            .filter(|t| t.kind == TokenKind::Ident)
+            .map(|t| t.span.text(self.source))
+    }
+
     /// Skip GNU Modula-2's mark of a procedure the compiler may expand as a
     /// built-in: `__BUILTIN__` or `__INLINE__` in a definition module,
     /// `__ATTRIBUTE__ __BUILTIN__ ((name))` in an implementation. The mark
     /// changes no meaning, and the procedure is called as declared.
     fn skip_builtin_mark(&mut self) {
-        let ident = |p: &Self, k: usize| {
-            (p.tokens.get(p.pos + k))
-                .filter(|t| t.kind == TokenKind::Ident)
-                .map(|t| t.span.text(p.source))
-        };
         let kind = |p: &Self, k: usize| p.tokens.get(p.pos + k).map(|t| t.kind);
-        let skip = match ident(self, 0) {
-            Some("__BUILTIN__" | "__INLINE__") if ident(self, 1).is_some() => 1,
+        let skip = match self.ident_at(0) {
+            Some("__BUILTIN__" | "__INLINE__") if self.ident_at(1).is_some() => 1,
             Some("__ATTRIBUTE__")
-                if ident(self, 1) == Some("__BUILTIN__")
+                if self.ident_at(1) == Some("__BUILTIN__")
                     && kind(self, 2) == Some(TokenKind::LParen)
                     && kind(self, 3) == Some(TokenKind::LParen)
-                    && ident(self, 4).is_some()
+                    && self.ident_at(4).is_some()
                     && kind(self, 5) == Some(TokenKind::RParen)
                     && kind(self, 6) == Some(TokenKind::RParen) =>
             {
@@ -1163,6 +1195,27 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Only noreturn applies to a heading, and only unused to a parameter.
+    fn heading_attribute(&mut self, allowed: &str) -> Result<Option<Span>, ()> {
+        if !self.options.dialect.gm2() || !self.at(TokenKind::PragmaOpen) {
+            return Ok(None);
+        }
+        self.advance();
+        let name = self.expect_ident()?;
+        if name.name != allowed {
+            self.error(
+                ErrorKind::Syntax,
+                name.span,
+                format!(
+                    "only pragma '{allowed}' is allowed here, found '{}'",
+                    name.name
+                ),
+            );
+            return Err(());
+        }
+        Ok(Some(self.expect(TokenKind::PragmaEnd)?.span))
+    }
+
     fn parse_formal_type(&mut self) -> Result<FormalType, ()> {
         let start = self.current().span;
         let mut dims: u32 = 0;
@@ -1171,7 +1224,8 @@ impl<'a> Parser<'a> {
             dims += 1;
         }
         let base = self.parse_qual_ident()?;
-        let span = start.merge(base.span);
+        let end = self.heading_attribute("unused")?.unwrap_or(base.span);
+        let span = start.merge(end);
         if dims > 1 && self.options.dialect.pim() {
             self.error(
                 ErrorKind::Dialect,
@@ -1232,14 +1286,14 @@ impl<'a> Parser<'a> {
     }
 
     /// A field's type, with gm2's `<* name [ ( n ) ] {, ...} *>` after it:
-    /// the first `bytealignment (n)` applies, as in gm2, and `unused` is read
-    /// and not acted on.
-    fn parse_field_type(&mut self) -> Result<TypeId, ()> {
+    /// the first `bytealignment (n)` applies and `unused` forbids selection.
+    fn parse_field_type(&mut self) -> Result<(TypeId, bool), ()> {
         let inner = self.parse_type()?;
         if self.eat(TokenKind::PragmaOpen).is_none() {
-            return Ok(inner);
+            return Ok((inner, false));
         }
         let mut align = None;
+        let mut unused = false;
         loop {
             let name = self.expect_ident()?;
             let arg = if self.eat(TokenKind::LParen).is_some() {
@@ -1257,11 +1311,17 @@ impl<'a> Parser<'a> {
                 ("bytealignment", None) => Some(String::from(
                     "expecting an expression with the pragma 'bytealignment'",
                 )),
-                ("unused", None) => None,
+                ("unused", None) => {
+                    unused = self.options.dialect.gm2();
+                    None
+                }
                 ("unused", Some(_)) => Some(String::from(
                     "not expecting pragma 'unused' to contain an expression",
                 )),
-                (other, _) => Some(format!("cannot use pragma '{other}' on a record field")),
+                ("noreturn", _) => Some(String::from(
+                    "cannot use pragma 'noreturn' on a record field",
+                )),
+                (other, _) => Some(format!("unknown pragma '{other}'")),
             };
             if let Some(msg) = refused {
                 self.error(ErrorKind::Syntax, name.span, msg);
@@ -1272,7 +1332,7 @@ impl<'a> Parser<'a> {
             }
         }
         self.expect(TokenKind::PragmaEnd)?;
-        Ok(self.aligned(inner, align))
+        Ok((self.aligned(inner, align), unused))
     }
 
     fn aligned(&mut self, inner: TypeId, align: Option<ExprId>) -> TypeId {
@@ -1577,11 +1637,12 @@ impl<'a> Parser<'a> {
         let names = self.parse_ident_list()?;
         let start = names[0].span;
         self.expect(TokenKind::Colon)?;
-        let ty = self.parse_field_type()?;
-        let end = self.arena.types[ty.index()].span;
+        let (ty, unused) = self.parse_field_type()?;
+        let end = self.prev_span();
         Ok(FieldList::Fixed {
             names,
             ty,
+            unused,
             span: start.merge(end),
         })
     }
@@ -1604,7 +1665,7 @@ impl<'a> Parser<'a> {
                 (Some(first), self.parse_qual_ident()?)
             } else {
                 let qual = self.parse_qual_ident_tail(first)?;
-                if self.options.dialect.iso() {
+                if self.options.dialect == Dialect::Iso {
                     self.error(
                         ErrorKind::Dialect,
                         qual.span,

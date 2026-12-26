@@ -62,6 +62,8 @@ pub(crate) struct Cx<'a> {
     /// Emitted sizes after the first inline round, so the late round runs
     /// whenever subsequent folds shrank a caller or callee.
     pub post_inline_sizes: BTreeMap<usize, usize>,
+    /// Self-recursive bodies before target-dependent recursive expansion.
+    recursive_bodies: BTreeMap<usize, FunctionSsa>,
     /// The data liveness a probe stops at.
     pub liveness: Option<LiveSets>,
     /// True when the early devirtualization sweep rewrote at least one indirect call.
@@ -99,6 +101,7 @@ impl<'a> Cx<'a> {
             param_ranges: ParamRanges::new(),
             inline_baseline: BTreeMap::new(),
             post_inline_sizes: BTreeMap::new(),
+            recursive_bodies: BTreeMap::new(),
             liveness: None,
             devirtualized: false,
             syms: OnceCell::new(),
@@ -376,6 +379,7 @@ pub(crate) fn optimize_unit(
             }),
         });
     }
+    mark_variadic_calls(program, imports, &mut ssa_funcs);
     Ok(OptimizedUnit {
         funcs: ssa_funcs,
         promoted_local_slots,
@@ -383,6 +387,97 @@ pub(crate) fn optimize_unit(
         objects,
         data_liveness: None,
     })
+}
+
+/// Resolve the calling convention once, after the last pass that can add a
+/// call. In particular, a call can pass exactly the named arguments and
+/// still need the target's variadic ABI. Indirect calls already carry the
+/// function pointer's signature.
+fn mark_variadic_calls(
+    program: &Program,
+    imports: &crate::badc_codegen::ResolvedImports,
+    funcs: &mut [FunctionSsa],
+) {
+    use crate::badc_codegen::ir::Inst;
+    use crate::badc_codegen::symbol::{Linkage, SymbolClass};
+
+    // Declarations count source parameters. The SSA definition already
+    // counts an explicit result address among its parameters.
+    let from_declaration = |call: &CallOperands, named: usize| {
+        named + usize::from(call.ret_agg.is_none() && call.ret_slot_local != 0)
+    };
+    let mut direct: BTreeMap<usize, usize> = funcs
+        .iter()
+        .filter(|f| f.is_variadic)
+        .map(|f| (f.ent_pc, f.n_params))
+        .collect();
+    let extern_pcs: BTreeSet<_> = program
+        .extern_function_imports
+        .iter()
+        .map(|(pc, _)| *pc)
+        .collect();
+    // WebAssembly does not build a native import table. Start from the
+    // program's declarations and let resolved imports override them.
+    let mut bindings = BTreeMap::new();
+    for sym in program.symbols.iter().filter(|s| s.is_variadic()) {
+        if sym.class == SymbolClass::Sys as i64 {
+            bindings.insert(sym.val, Some(sym.params().len()));
+        } else if sym.is_fun_entity()
+            && !sym.defined_here
+            && sym.linkage == Linkage::External
+            && extern_pcs.contains(&(sym.val as usize))
+        {
+            direct.insert(sym.val as usize, sym.params().len());
+        }
+    }
+    for (idx, binding) in program
+        .dylibs
+        .iter()
+        .flat_map(|lib| &lib.bindings)
+        .enumerate()
+    {
+        if binding.is_variadic {
+            bindings.insert(idx as i64, Some(binding.fixed_args));
+        }
+    }
+    for imp in &imports.imports {
+        bindings.insert(imp.binding_idx, imp.is_variadic.then_some(imp.fixed_args));
+    }
+    for f in funcs {
+        // An unresolved call uses a symbol reference and a placeholder PC.
+        for &(v, sym) in &f.extern_call_refs {
+            let sym = &program.symbols[sym as usize];
+            if sym.is_variadic()
+                && let Inst::Call { call, .. } = &mut f.insts[v as usize]
+                && !call.callee_variadic
+            {
+                call.callee_variadic = true;
+                call.fixed_args = from_declaration(call, sym.params().len());
+            }
+        }
+        for inst in f.insts.iter_mut() {
+            match inst {
+                Inst::Call { target_pc, call } if !call.callee_variadic => {
+                    if let Some(&fixed) = direct.get(target_pc) {
+                        call.callee_variadic = true;
+                        call.fixed_args = if extern_pcs.contains(target_pc) {
+                            from_declaration(call, fixed)
+                        } else {
+                            fixed
+                        };
+                    }
+                }
+                Inst::CallExt { binding_idx, call } => {
+                    if let Some(&fixed) = bindings.get(binding_idx) {
+                        call.callee_variadic = fixed.is_some();
+                        call.fixed_args =
+                            fixed.map_or(call.args.len(), |n| from_declaration(call, n));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 /// Under the `codegen_test` feature, print the SSA of every function after
@@ -529,7 +624,12 @@ pub(crate) static O0: &[Pass] = &[
         name: "ssa::slot_coalesce::run",
         when: |cx, _| !cx.probe(),
         run: |cx, funcs| {
-            let moves = super::slot_coalesce::run(funcs, false, cx.native.stack_protect);
+            let moves = super::slot_coalesce::run_with_parameters(
+                funcs,
+                false,
+                cx.native.stack_protect,
+                &cx.program.variables,
+            );
             cx.coalesced_slot_remap.extend(moves);
         },
     },
@@ -701,13 +801,12 @@ pub(crate) static O: &[Pass] = &[
         name: "passes::inline::inline_self",
         when: walked,
         run: |cx, funcs| {
-            // TODO(#3075): ipsccp's evaluation charges every level spliced
-            // here, so a constant call it folds at fewer levels stays a call.
             let callee_gprs = match cx.target.is_wasm() {
                 true => super::reg_alloc::WASM_BANKS.callee[0] as usize,
                 false => (super::reg_alloc::RegBanks::for_target(cx.target).callee_gprs).len(),
             };
-            inline::inline_self(funcs, cx.limits(true), cx.target.abi(), callee_gprs);
+            cx.recursive_bodies =
+                inline::inline_self(funcs, cx.limits(true), cx.target.abi(), callee_gprs);
         },
     },
     // A function no path of which returns ends the blocks of the calls
@@ -1216,7 +1315,14 @@ fn ipsccp(cx: &mut Cx<'_>, funcs: &mut Funcs) {
         })
         .map(|f| f.ent_pc)
         .collect();
-    let res = passes::ipsccp::run(cx.evaluate, funcs, cx.program, cx.target, &hooked);
+    let res = passes::ipsccp::run(
+        cx.evaluate,
+        funcs,
+        cx.program,
+        cx.target,
+        &hooked,
+        core::mem::take(&mut cx.recursive_bodies),
+    );
     let mut touched = res.touched;
     for (pc, ranges) in res.param_ranges {
         match cx.param_ranges.get_mut(&pc) {

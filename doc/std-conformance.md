@@ -448,8 +448,9 @@ From `c23` on, `bool`, `true`, and `false` are keywords, `1` and `0` in `#if`
 as well, and `<stdbool.h>` defines only `__bool_true_false_are_defined`. An
 empty parameter list declares no parameters, as `(void)` does (C23
 6.7.7.4p13), and an identifier list is an error, C23 having removed K&R
-function definitions. The
-GNU extensions are available in every dialect. `__STRICT_ANSI__` is defined
+function definitions. A parameter in a function definition may omit its name.
+Earlier dialects accept the omission with a `-Wc23-extensions` warning.
+The GNU extensions are available in every dialect. `__STRICT_ANSI__` is defined
 only under `--gnu` ([GCC](#gcc)): a `gnu*` name leaves it undefined, and a
 `c*` or `iso9899:*` name defines it. With `--gnu` and no
 `-std=`, `__STRICT_ANSI__` is defined, so a header takes its standard-C path
@@ -675,12 +676,19 @@ and operand checks, so they work in preprocessed input too. `__builtin_nan`
 folds a string literal's payload and calls `nan` for any other
 operand.
 
-The `__sync_*` and `__atomic_*` families are recognized by prefix and lowered
-at the call site, so a name outside the C11 set also compiles. The memory
-order of an `__atomic_*` call selects the instructions as for
-`<stdatomic.h>`. `__sync_lock_release` is a release store,
+The compiler lowers GCC's `__sync_*` and `__atomic_*` builtins and Clang's
+`__c11_atomic_*` forms at the call site. The memory order selects the
+instructions as for `<stdatomic.h>`. A nonconstant order is evaluated once
+and uses seq_cst. `__sync_lock_release` is a release store,
 `__sync_synchronize` a seq_cst fence, and the other `__sync_*` operations are
 seq_cst.
+
+Integer minimum and maximum use a single LSE instruction on AArch64 for
+widths up to eight bytes. Other targets retry a compare-exchange, as do
+the NAND operations. Generic `__atomic_exchange` and
+`__atomic_compare_exchange` preserve the object's exact size. When its
+size or alignment requires a generic atomic runtime, Windows and
+WebAssembly targets report that requirement at compile time.
 
 **Inline assembly.** `asm` and `__asm__` (C99 J.5.10) on both architectures:
 the basic form, the extended form `asm(template : outputs : inputs : clobbers)`

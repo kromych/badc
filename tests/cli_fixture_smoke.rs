@@ -3746,6 +3746,17 @@ fn unrecognized_input_extension_is_rejected() {
         stderr.contains("unrecognized input file extension") && stderr.contains("foo.cc"),
         "expected a diagnostic naming foo.cc, got: {stderr}"
     );
+    for (enabled, ext) in [
+        (true, "sx"),
+        (cfg!(feature = "modula2"), "md"),
+        (cfg!(feature = "hare"), "ha"),
+        (cfg!(feature = "c3"), "c3"),
+        (cfg!(feature = "c3"), "c3i"),
+        (cfg!(feature = "zig"), "zig"),
+        (cfg!(feature = "fortran"), "F08"),
+    ] {
+        assert_eq!(stderr.contains(&format!("`.{ext}`")), enabled, "{stderr}");
+    }
     // Two valid `.c` inputs still link (b.c is not silently dropped in
     // the valid case).
     let ok = Command::new(badc)
@@ -6569,6 +6580,72 @@ int main(int argc, char **argv) {
         let err = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(0), "{target}: {err}");
         assert!(!file.exists(), "{target}: {} remains", file.display());
+    }
+}
+
+#[test]
+fn interp_creates_renames_and_removes_paths() {
+    let dir = TempDir::new("badc-interp-paths");
+    let src = dir.join("paths.c");
+    std::fs::write(
+        &src,
+        r#"
+#include <errno.h>
+#include <stdio.h>
+#ifdef _WIN32
+#include <direct.h>
+#define make(path) _mkdir(path)
+#define drop(path) _rmdir(path)
+#else
+#include <sys/stat.h>
+#include <unistd.h>
+#define make(path) mkdir(path, 0700)
+#define drop(path) rmdir(path)
+#endif
+int main(int argc, char **argv) {
+    if (argc != 4 || make(argv[1])) return 1;
+    if (make(argv[1]) != -1 || errno != EEXIST) return 2;
+    FILE *f = fopen(argv[2], "w");
+    if (!f || fputs("x", f) < 0 || fclose(f)) return 3;
+    if (drop(argv[1]) != -1 || errno != ENOTEMPTY) return 4;
+    if (rename(argv[2], argv[3])) return 5;
+    if (rename(argv[2], argv[3]) != -1 || errno != ENOENT) return 6;
+    f = fopen(argv[3], "r");
+    if (!f || fgetc(f) != 'x' || fclose(f) || remove(argv[3])) return 7;
+#ifdef _WIN32
+    if (remove(argv[1]) != -1 || drop(argv[1])) return 8;
+#else
+    if (unlink(argv[1]) != -1 || remove(argv[1])) return 8;
+#endif
+    return 0;
+}
+"#,
+    )
+    .expect("write source");
+    for target in [
+        "linux-x64",
+        "linux-aarch64",
+        "windows-x64",
+        "windows-arm64",
+        "macos-aarch64",
+    ] {
+        let root = dir.join(target);
+        let out = Command::new(env!("CARGO_BIN_EXE_badc"))
+            .arg(format!("--target={target}"))
+            .arg("--interp")
+            .arg(&src)
+            .arg(&root)
+            .arg(root.join("before"))
+            .arg(root.join("after"))
+            .output()
+            .expect("run badc --interp");
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{target}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!root.exists(), "{target}: {} remains", root.display());
     }
 }
 

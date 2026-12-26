@@ -59,8 +59,10 @@ was run to verify it. This page lists what that takes.
 
 ## Checks before opening a pull request
 
-Use the current stable Rust (`rustup update stable`). CI uses `stable`, and a
-newer clippy has failed changes that passed with an older one.
+Run these commands from the checkout. Rustup reads the compiler version and
+components from [rust-toolchain.toml](rust-toolchain.toml), which CI and
+release builds also use. Remove any local override that selects another
+compiler. To upgrade, change the pin and validate the new version on each host.
 
 ```sh
 cargo fmt --all -- --check
@@ -79,10 +81,12 @@ The Modula-2, Hare, C3, Zig and Fortran frontends are features outside `full`,
 which CI's `frontends` job builds and tests on Linux, macOS and Windows:
 
 ```sh
-cargo clippy --all-targets --features "full modula2 hare c3 zig fortran" -- -D warnings
-python3 scripts/cargo_test.py --release --features "full modula2 hare c3 zig fortran" --lib -- \
-    m2:: hare:: c3:: zig:: fortran:: c5::tests::vm_debugger c5::tests::wasm::frontends_
-python3 scripts/cargo_test.py --release --features "full modula2 hare c3 zig fortran" --test cli_modula2 --test cli_hare_smoke --test cli_c3 --test cli_zig --test cli_fortran --test cli_wasm_frontends --test cli_variadic_calls
+python3 scripts/frontend_checks.py clippy
+python3 scripts/frontend_checks.py build
+python3 scripts/frontend_checks.py unit
+python3 scripts/frontend_checks.py cli
+python3 scripts/frontend_checks.py debug-unit
+python3 scripts/frontend_checks.py debug-cli
 ```
 
 `cli_wasm_frontends` compiles and links [WebAssembly](doc/native-compilation.md#webassembly-and-wasi)

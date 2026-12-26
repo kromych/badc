@@ -163,6 +163,7 @@ pub struct FnDecl {
     /// Optional receiver type for methods: `fn int Point.len(&self)`.
     pub receiver_type: Option<TypeExpr>,
     pub name: String,
+    pub name_span: Span,
     pub generic_params: Vec<GenericParam>,
     pub params: Vec<Param>,
     pub is_variadic: bool,
@@ -382,6 +383,7 @@ pub struct ConstDecl {
 
 #[derive(Debug, Clone)]
 pub struct VarDecl {
+    pub name_span: Span,
     pub ty: Option<TypeExpr>, // None for `var x = ...`
     pub name: String,
     pub is_static: bool,
@@ -514,6 +516,8 @@ pub enum StmtKind {
     If {
         label: Option<String>,
         cond: IfCond,
+        /// An unbraced then-statement starting after the closing line.
+        misplaced_then: Option<Span>,
         then_br: Box<Stmt>,
         else_br: Option<Box<Stmt>>,
     },
@@ -886,6 +890,8 @@ pub enum ExprKind {
     BuiltinCall {
         name: String,
         args: Vec<Expr>,
+        /// Distinguish a bare builtin from the result of a zero-argument call.
+        invoked: bool,
     },
     CtDefined(Vec<Expr>),
     /// `$stringify(#param)`; the parser turns any other operand into its

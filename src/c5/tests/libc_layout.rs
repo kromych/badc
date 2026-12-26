@@ -885,6 +885,7 @@ fn a_mismatched_layout_is_rejected() {
 /// under `STRICT` each handle points at a struct of its own. The PE image
 /// records take winnt.h's packing.
 /// MSVC's name for XCR0's `_xgetbv` index.
+#[cfg(feature = "inline-asm")]
 #[test]
 fn immintrin_h_names_the_xcr0_index() {
     for target in [Target::LinuxX64, Target::WindowsX64] {
@@ -897,6 +898,7 @@ fn immintrin_h_names_the_xcr0_index() {
 }
 
 /// winnt.h's reasons a DLL entry point or a TLS callback is called for.
+#[cfg(feature = "inline-asm")]
 #[test]
 fn windows_h_names_the_dll_entry_reasons() {
     for target in [Target::WindowsX64, Target::WindowsAarch64] {
@@ -914,6 +916,7 @@ fn windows_h_names_the_dll_entry_reasons() {
     }
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn windows_h_spells_the_sdk_types() {
     const H: &[&str] = &["windows.h"];
@@ -1008,6 +1011,7 @@ fn windows_h_spells_the_sdk_types() {
 /// record at 912 bytes with `Fp`, `Lr`, `Sp`, `Pc` and the NEON block. Both
 /// are 16-byte aligned, the tag is `_CONTEXT` on each, `ARM64_NT_CONTEXT`
 /// is declared on both, and `EXCEPTION_POINTERS` points at the record.
+#[cfg(feature = "inline-asm")]
 #[test]
 fn windows_h_context_follows_the_sdk() {
     const H: &[&str] = &["windows.h"];
@@ -1095,6 +1099,7 @@ fn windows_h_context_follows_the_sdk() {
 /// `MONITOR_DPI_TYPE` and its enumerators belong to `<shellscalingapi.h>`,
 /// as in the SDK, so a unit that defines them after `<windows.h>` -- the
 /// SDK header's own shape -- compiles.
+#[cfg(feature = "inline-asm")]
 #[test]
 fn windows_h_leaves_the_dpi_enums_to_shellscalingapi_h() {
     let src = "#include <windows.h>\n\
@@ -1110,6 +1115,7 @@ fn windows_h_leaves_the_dpi_enums_to_shellscalingapi_h() {
 /// winnt.h's spin-wait hint, `YieldProcessor()`, is `_mm_pause` on x64 and
 /// `__yield` on arm64, and `NtCurrentTeb()` reads gs:0x30 and x18, as the
 /// SDK defines them.
+#[cfg(feature = "inline-asm")]
 #[test]
 fn windows_h_defines_yield_processor_and_nt_current_teb() {
     let src = "#include <windows.h>\n#include <fibersapi.h>\n\
@@ -1134,12 +1140,18 @@ fn stdint_types_are_the_platforms() {
     const LINUX: [&str; 5] = ["long", "long", "long", "long", "long"];
     const APPLE: [&str; 5] = ["long long", "long", "long", "short", "int"];
     const WINDOWS: [&str; 5] = ["long long", "long long", "long long", "int", "int"];
+    const WASM: [&str; 5] = ["long long", "long", "long long", "short", "int"];
+    const WASI: [&str; 5] = ["long long", "long", "long long", "int", "int"];
     for (target, [i64_ty, ptr_ty, max_ty, f16_ty, f32_ty]) in [
         (Target::LinuxX64, LINUX),
         (Target::LinuxAarch64, LINUX),
         (Target::MacOSAarch64, APPLE),
         (Target::WindowsX64, WINDOWS),
         (Target::WindowsAarch64, WINDOWS),
+        (Target::Wasm32, WASM),
+        (Target::Wasm64, WASM),
+        (Target::Wasm32Wasi, WASI),
+        (Target::Wasm64Wasi, WASI),
     ] {
         // A conversion string's size: length modifier, conversion, terminator.
         let len = |ty: &str| match ty {
@@ -1155,7 +1167,7 @@ fn stdint_types_are_the_platforms() {
             len(f32_ty),
         );
         let src = format!(
-            "#include <inttypes.h>\n\
+            "#include <stdint.h>\n\
              #include <stddef.h>\n\
              #define IS(e, T) _Generic((e), T: 1, default: 0)\n\
              #define BOTH(t, T) (IS((t)0, T) && IS((u##t)0, unsigned T))\n\
@@ -1177,6 +1189,8 @@ fn stdint_types_are_the_platforms() {
              _Static_assert(INT_FAST16_MIN == -INT_FAST16_MAX - 1, \"fast16 min\");\n\
              _Static_assert((uint_fast16_t)-1 == UINT_FAST16_MAX, \"fast16 umax\");\n\
              _Static_assert((uint_fast32_t)-1 == UINT_FAST32_MAX, \"fast32 umax\");\n\
+             #if !defined(__wasm__) || defined(__wasi__)\n\
+             #include <inttypes.h>\n\
              static const char d64[] = PRId64, x64[] = PRIx64, s64[] = SCNu64;\n\
              static const char dmax[] = PRIdMAX, smax[] = SCNxMAX, uptr[] = PRIuPTR;\n\
              static const char df16[] = PRIdFAST16, sf16[] = SCNuFAST16;\n\
@@ -1185,7 +1199,8 @@ fn stdint_types_are_the_platforms() {
              _Static_assert(sizeof dmax == {nmax} && sizeof smax == {nmax}, \"MAX\");\n\
              _Static_assert(sizeof uptr == {nptr}, \"PTR\");\n\
              _Static_assert(sizeof df16 == {n16} && sizeof sf16 == {n16}, \"FAST16\");\n\
-             _Static_assert(sizeof xf32 == {n32} && sizeof sf32 == {n32}, \"FAST32\");\n"
+             _Static_assert(sizeof xf32 == {n32} && sizeof sf32 == {n32}, \"FAST32\");\n\
+             #endif\n"
         );
         if let Err(err) = compile(&src, target) {
             panic!("{}: {err}", target.id_str());

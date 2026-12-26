@@ -10,40 +10,18 @@ use badc::{NativeOptions, OnDemandSources, OutputKind, Vm};
 
 use super::args::{Cli, ZigModuleArg};
 use super::diag::{eprint_diagnostic, eprint_diagnostics, rendered};
-use super::inputs::{
-    Inputs, LinkInput, StdinSource, native_defined_globals, unreadable_object_reason,
-};
+use super::inputs::{Inputs, StdinSource, native_defined_globals, unreadable_object_reason};
 use super::options::Mode;
 use super::output::write_output;
 
 /// Dispatch a CLI invocation containing one or more Zig sources.
-pub(crate) fn run_zig(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
-    let mut zig_sources: Vec<String> = Vec::new();
-    let mut remaining_sources: Vec<String> = Vec::new();
-    let mut remap: Vec<Option<usize>> = Vec::with_capacity(inputs.sources.len());
-    for src in core::mem::take(&mut inputs.sources) {
-        if cli.front.source_kind(&src).is_zig() {
-            remap.push(None);
-            zig_sources.push(src);
-        } else {
-            let new_idx = remaining_sources.len();
-            remap.push(Some(new_idx));
-            remaining_sources.push(src);
-        }
-    }
-    inputs.sources = remaining_sources;
-    let mut new_ordered = Vec::with_capacity(inputs.ordered.len());
-    for item in core::mem::take(&mut inputs.ordered) {
-        match item {
-            LinkInput::Source(old) => {
-                if let Some(new_idx) = remap.get(old).copied().flatten() {
-                    new_ordered.push(LinkInput::Source(new_idx));
-                }
-            }
-            other => new_ordered.push(other),
-        }
-    }
-    inputs.ordered = new_ordered;
+pub(crate) fn run_zig(
+    cli: Cli,
+    mut inputs: Inputs,
+    stdin: &StdinSource,
+    mut objects: super::programs::Objects,
+) {
+    let zig_sources = inputs.take_sources(|src| cli.front.source_kind(src).is_zig());
 
     if zig_sources.is_empty() {
         eprint_diagnostic("badc: error: no Zig source files specified");
@@ -63,7 +41,7 @@ pub(crate) fn run_zig(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
 
     if cli.syntax_only {
         let _ = compile_zig_sources(&cli, &zig_sources, stdin);
-        return;
+        return objects.finish(cli, inputs, stdin);
     }
 
     if matches!(cli.mode, Mode::Jit | Mode::Interp) {
@@ -73,7 +51,7 @@ pub(crate) fn run_zig(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
 
     if cli.compile_only {
         compile_zig_objects(&cli, &zig_sources, &inputs, stdin);
-        return;
+        return objects.finish(cli, inputs, stdin);
     }
 
     if cli.mode == Mode::BuildArchive {
@@ -82,8 +60,9 @@ pub(crate) fn run_zig(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
     }
 
     if cli.mode == Mode::NativeExecutable || cli.mode == Mode::SharedLibrary {
-        link_zig_image(&cli, &zig_sources, inputs, stdin);
-        return;
+        let program = compile_zig_sources(&cli, &zig_sources, stdin);
+        objects.emit(&cli, program, &zig_sources[0]);
+        return objects.finish(cli, inputs, stdin);
     }
 
     eprint_diagnostic(format!(
@@ -277,12 +256,23 @@ fn compile_zig_sources(cli: &Cli, zig_sources: &[String], stdin: &StdinSource) -
         }
     }
     if let Some(ref std_dir) = cli.front.zig_std {
-        let std_root = Path::new(std_dir).join("std.zig");
-        let std_path = if std_root.is_file() {
-            std_root
+        let path = Path::new(std_dir);
+        let std_path = if path.is_dir() {
+            path.join("std.zig")
         } else {
             PathBuf::from(std_dir)
         };
+        // The generated builtin module uses std.lang. Catch an older
+        // library layout here, before any errors can point into <builtin>.
+        if std_path.ends_with("std.zig")
+            && std_path.is_file()
+            && !std_path.with_file_name("lang.zig").is_file()
+        {
+            eprint_diagnostic(format!(
+                "badc: error: --zig-std `{std_dir}` is missing `lang.zig`, expected Zig 0.17.1's standard library"
+            ));
+            std::process::exit(1);
+        }
         add(&mut builder, "std", &std_path.to_string_lossy());
     }
     // As `zig test` does, a test runner is the `root` module and runs the
@@ -491,9 +481,6 @@ fn compile_zig_objects(cli: &Cli, zig_sources: &[String], inputs: &Inputs, stdin
             .unwrap_or_else(|| Path::new(src).with_extension(extension));
         write_output(&out, &bytes, cli.target, cli.quiet, false);
     }
-    if !inputs.sources.is_empty() {
-        super::objects::compile_objects(cli, inputs, stdin);
-    }
 }
 
 fn build_zig_archive(cli: &Cli, zig_sources: &[String], inputs: &Inputs, stdin: &StdinSource) {
@@ -554,45 +541,6 @@ fn build_zig_archive(cli: &Cli, zig_sources: &[String], inputs: &Inputs, stdin: 
     }
     let blob = badc::write_archive(&members, &sym_index);
     write_output(&out_path, &blob, cli.target, cli.quiet, false);
-}
-
-fn link_zig_image(cli: &Cli, zig_sources: &[String], inputs: Inputs, stdin: &StdinSource) {
-    let program = compile_zig_sources(cli, zig_sources, stdin);
-    if cli.target.is_wasm() {
-        let reloc_opts = zig_reloc_options(cli, false);
-        let (bytes, dump) = emit_zig_reloc_bytes(cli, program, reloc_opts);
-        eprint!("{dump}");
-        let first = &zig_sources[0];
-        super::native_link::link_wasm_bytes_with_prebuilt(
-            cli,
-            inputs,
-            stdin,
-            &bytes,
-            first,
-            Some(first),
-        );
-        return;
-    }
-    let placed = cli.mode == Mode::NativeExecutable
-        && cli.exec_form().placed()
-        && cli.target.binary_format() == badc::BinaryFormat::Elf;
-    let mut reloc_opts = zig_reloc_options(cli, !placed);
-    if cli.mode == Mode::SharedLibrary {
-        reloc_opts.pic = true;
-        reloc_opts.pie = false;
-    }
-    let (bytes, dump) = emit_zig_reloc_bytes(cli, program, reloc_opts);
-    eprint!("{dump}");
-    let first = &zig_sources[0];
-    let mut obj = match badc::parse_native_elf(&bytes) {
-        Ok(o) => o,
-        Err(e) => {
-            eprint_diagnostic(format!("badc: {first}: {e}"));
-            std::process::exit(1);
-        }
-    };
-    obj.source = first.clone();
-    super::native_link::link_image_with_prebuilt(cli, inputs, stdin, vec![obj], Some(first));
 }
 
 /// The test runner of a `--zig-test` build: `--zig-test-runner`, or with

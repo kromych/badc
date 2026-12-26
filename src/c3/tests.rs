@@ -6,13 +6,68 @@ use crate::c3::token::TokenKind;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+#[cfg(feature = "std")]
+mod frame_slots;
+
+#[test]
+fn checked_subscripts_preserve_parameter_contracts() {
+    // A panic handler enables the same dereference and bounds checks as the stdlib.
+    let checked = r#"
+        module std::core::builtin;
+        alias PanicFn = fn void(String msg, String file, String fun, uint line, String fmt, any[] args);
+        PanicFn panic;
+    "#;
+    for prelude in ["", checked] {
+        let valid = format!(
+            r#"{prelude}
+            module test;
+            <* @param [in] p *>
+            fn void read_array(int[2]* p) {{ int a = (*p)[0]; int b = p.[1]; }}
+            <* @param [out] p *>
+            fn void write_array(int[2]* p) {{ (*p)[0] = 1; p.[1] = 2; }}
+            <* @param [in] p *>
+            fn void write_slice(int[]* p) {{ (*p)[0] = 1; p.[1] = 2; }}
+            <* @param [in] p *>
+            fn void write_pointee(int** p) {{ (*p)[0] = 1; }}
+            struct Foo {{ int[2] a; }}
+            <* @param [in] p *>
+            fn void write_field(Foo* p) {{ p.a[0] = 1; }}
+            <* @param [in] p *>
+            fn void write_nested(int[2]* p) {{ p[0][0] = 1; (*(p + 1))[0] = 2; }}
+            "#
+        );
+        analyze(&valid).expect("access through the parameter is permitted");
+        for (mode, ty, body) in [
+            ("in", "int[2]*", "(*p)[0] = 1;"),
+            ("in", "int[2]*", "p.[0] = 1;"),
+            ("in", "int[]", "p[0] = 1;"),
+            ("out", "int[2]*", "(*p)[0] = 1; p.[0];"),
+            ("out", "int[2]*", "int x = (*p)[0];"),
+            ("out", "int[]*", "p.[0];"),
+            ("out", "int[]", "p[0];"),
+            ("out", "int*", "int x = p[0];"),
+        ] {
+            let src = format!(
+                "{prelude} module test; <* @param [{mode}] p *> fn void f({ty} p) {{ {body} }}"
+            );
+            let errors = analyze(&src).expect_err(&src);
+            assert_eq!(errors.len(), 1, "{src}: {errors:?}");
+            let expected = match mode {
+                "in" => "'in' parameters may not be assigned to.",
+                _ => "'out' parameters may not be read.",
+            };
+            assert_eq!(errors[0].message, expected, "{src}");
+        }
+    }
+}
+
 #[test]
 fn lexer_comments_literals_and_ident_classes() {
     let src = r#"
         /* outer /* nested */ still outer */
         <* doc comment *>
         module demo::sub;
-        const int MAX_VAL = 1_000u64;
+        const int MAX_VAL = 1_000ul;
         struct Point { double x; }
         fn int main() {
             String raw = `hello\nworld`;
@@ -66,6 +121,82 @@ fn lexer_comments_literals_and_ident_classes() {
         toks.iter()
             .any(|t| matches!(&t.kind, TokenKind::StringLit(b) if b == br"hello\nworld"))
     );
+}
+
+#[test]
+fn literal_suffixes_use_letters_and_put_unsigned_first() {
+    use crate::c3::token::{FloatSuffix, IntSuffix};
+    for (suf, expected) in [
+        ("l", IntSuffix::SignedLong),
+        ("Ll", IntSuffix::I128),
+        ("u", IntSuffix::Unsigned),
+        ("uL", IntSuffix::UnsignedLong),
+        ("UlL", IntSuffix::U128),
+    ] {
+        for prefix in ["1", "0x1", "0o1", "0b1"] {
+            let literal = format!("{prefix}{suf}");
+            assert_eq!(
+                lex(&literal).unwrap()[0].kind,
+                TokenKind::IntLit(1, expected)
+            );
+        }
+    }
+    for (literal, expected) in [
+        ("1.0f", FloatSuffix::F32),
+        ("1D", FloatSuffix::F64),
+        ("0x1p0F", FloatSuffix::F32),
+        ("0x1p0d", FloatSuffix::F64),
+    ] {
+        assert_eq!(
+            lex(literal).unwrap()[0].kind,
+            TokenKind::FloatLit(1.0, expected)
+        );
+    }
+    for literal in [
+        "1u8", "1i8", "1u16", "1i32", "1u32", "1u64", "1i128", "1lu", "1llu", "0x1u32", "0b1i8",
+        "0o1u64", "1f32", "1.0f32", "1.0f64", "0x1p0f64",
+    ] {
+        let errors = lex(literal).expect_err(literal);
+        assert_eq!(
+            errors[0].message,
+            "This doesn't seem to be a valid literal."
+        );
+        assert_eq!(errors[0].span, span::Span::new(0, literal.len() as u32));
+    }
+}
+
+#[test]
+fn type_queries_use_the_capitalized_typeof_keyword() {
+    let src = "fn void f(int x) { $typeof(x) a = 2; }";
+    let errs = analyze(src).expect_err("lowercase type");
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert_eq!(errs[0].message, "Expected ';'");
+    assert_eq!(errs[0].span.start as usize, src.find(" a =").unwrap());
+    let errs = analyze("fn void f() { int a = $sizeof(int); }").expect_err("unknown query");
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert!(
+        errs[0].message.contains("'$sizeof' could not be found"),
+        "{errs:?}"
+    );
+    analyze("fn void f(int x) { $Typeof(x) a = 2; }").expect("capitalized type");
+}
+
+#[test]
+fn function_declarations_in_source_files_require_a_body_or_extern() {
+    for (src, name) in [
+        ("fn int abs(int x); fn int main() => abs(-3) - 3;", "abs"),
+        ("struct Foo { int x; } fn int Foo.get(&self);", "get"),
+    ] {
+        let errors = analyze(src).expect_err(src);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        let err = &errors[0];
+        assert!(err.message.starts_with("Expected a function body"));
+        assert_eq!(&src[err.span.start as usize..err.span.end as usize], name);
+    }
+    analyze("extern fn int abs(int x); fn int main() => abs(-3) - 3;")
+        .expect("an explicit external declaration");
+    analyze("interface Reader { fn int read(); } fn int unused() @if(false);")
+        .expect("interface methods and inactive declarations");
 }
 
 #[test]
@@ -722,16 +853,34 @@ fn constant_union_reads_take_the_initialized_member() {
         "x << WF.m",
         "x << WG.m",
     ];
-    let not_folded = [
-        "x << ((Un){ .a = 40 }).a",
-        "x << ((Un){ .a = 40 }).x",
-        "x << ((Ar){ .arr = { 40, 1 } }).y",
-        "x << ((Same){ .p = 40 }).r",
-        "x << ((Wk){ .q = 1, .m = 40 }).k",
-        "x << ((Same){ 40 }).r",
-        "x << WF.k",
-        "x << WG.k",
-    ];
+    for (read, name) in [
+        ("((Un){ .a = 40 }).a", "a"),
+        ("((Un){ .a = 40 }).x", "x"),
+        ("((Un){ .a = 40 }).b", "b"),
+        ("((Ar){ .arr = { 40, 1 } }).y", "y"),
+        ("((Same){ .p = 40 }).r", "r"),
+        ("((Wk){ .q = 1, .m = 40 }).k", "k"),
+        ("((Same){ 40 }).r", "r"),
+    ] {
+        let src = format!("{decls}fn int f(int x) => x << {read};");
+        let errs = analyze(&src).expect_err(read);
+        assert_eq!(errs.len(), 1, "{read}: {errs:?}");
+        assert_eq!(
+            errs[0].message,
+            format!("Could not fold to member '{name}' -- it wasn't the last assigned member.")
+        );
+    }
+    for read in [
+        "((Same){ .p = x }).r",
+        "((Same){ .p = g }).r",
+        "((Ar){ .arr = { 40, x } }).y",
+        "((Wk){ .q = 1 }).k",
+        "WF.k",
+        "WG.k",
+    ] {
+        let src = format!("{decls}int g; fn int f(int x) => x << {read};");
+        analyze(&src).unwrap_or_else(|e| panic!("{read}: {e:?}"));
+    }
     let checked = |body: &str| {
         let src = format!("{decls}fn int f(int x) => {body};\nfn int main() => f(1);\n");
         let errs = analyze(&src).err().unwrap_or_default();
@@ -741,9 +890,6 @@ fn constant_union_reads_take_the_initialized_member() {
     };
     for body in folded {
         assert!(checked(body), "{body} folds");
-    }
-    for body in not_folded {
-        assert!(!checked(body), "{body} does not fold");
     }
 }
 
@@ -841,6 +987,79 @@ fn constants_resolve_on_first_use() {
                const IntW CI = { 9, 10 };\n\
                fn int main() { $assert A == 8; $assert CII == 9; return arr.len; }\n";
     analyze(src).expect(src);
+}
+
+fn parsed_unit((name, src): (&str, &str)) -> SourceUnit {
+    SourceUnit {
+        default_module: String::new(),
+        file_name: String::from(name),
+        external_only: false,
+        is_stdlib: false,
+        is_interface: false,
+        file: parse(src).unwrap(),
+    }
+}
+
+#[test]
+fn constant_cycle_reports_the_original_declaration_in_another_file() {
+    let first = "module t;\n\n\nconst FIRST = SECOND;\n";
+    let units = [
+        ("a.c3", first),
+        ("b.c3", "module t;\nconst SECOND = FIRST;\n"),
+    ]
+    .map(parsed_unit);
+    let errors = analyze_units(&units, crate::badc_codegen::target::Target::LinuxX64)
+        .expect_err("circular definition");
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].message, "Recursive definition of 'FIRST'.");
+    assert_eq!(errors[0].file.as_deref(), Some("a.c3"));
+    assert_eq!(errors[0].span.start as usize, first.find("FIRST").unwrap());
+}
+
+#[test]
+fn imported_constant_spans_separate_the_read_from_its_initializer() {
+    let app = "module app;\nimport library;\nfn int get() => library::NUMBER;\n\
+               fn String pick(int index) => library::WORDS[index];\n";
+    let library = "module library;\n\n\n\n\nconst int NUMBER = 42;\n\
+                   const String[2] WORDS = { \"first\", \"second\" };\n";
+    let files = [("app.c3", app), ("library.c3", library)];
+    let units = files.map(parsed_unit);
+    let target = crate::badc_codegen::target::Target::LinuxX64;
+    let typed = analyze_units(&units, target).unwrap();
+    let get = typed.fns.iter().find(|f| f.name == "get").unwrap();
+    let hir::TypedStmtKind::Return(Some(value)) = &get.body[0].kind else {
+        panic!("expected a return");
+    };
+    assert_eq!(get.source_file, 0);
+    assert_eq!(
+        value.span.start as usize,
+        app.find("library::NUMBER").unwrap()
+    );
+
+    let opts = LowerOptions {
+        runtime_checks: false,
+        test_mode: false,
+        object_group: None,
+        debug_sources: files
+            .map(|(name, src)| (String::from(name), LineMap::new(src)))
+            .into(),
+        primary_source_idx: 0,
+    };
+    let program = lower_to_program(&typed, target, opts);
+    let funcs = crate::badc_codegen::ssa::bodies::prebuilt(&program);
+    let init = funcs.iter().find(|f| f.name == "__c3_global_init").unwrap();
+    assert!(
+        init.inst_src
+            .iter()
+            .any(|src| src.file == 1 && src.line == 7),
+        "{:?}",
+        init.inst_src
+    );
+    assert!(
+        init.inst_src
+            .iter()
+            .all(|src| src.line == 0 || src.file == 1)
+    );
 }
 
 /// A constant first used inside `$defined` is checked again after the
@@ -1324,6 +1543,164 @@ fn explicit_casts_require_a_rule_for_the_type_pair() {
 }
 
 #[test]
+fn builtin_names_and_invocations_have_distinct_compile_time_semantics() {
+    analyze(
+        r#"
+        $assert $defined($$sin);
+        $assert !$defined($$bas);
+        $assert $defined($$veccompeq, $$str_upper, $$atomic_fetch_add, $$sysclock);
+        $assert $defined($$sin(1.0));
+        $assert !$defined($$LINE());
+        $assert $defined($$LINE, $$DATE);
+        const VALUE = $$rnd();
+        fn void f() {
+            $Typeof($$sysclock()) t = $$sysclock();
+            $assert $defined($$FUNCTION);
+            (void)&$$FUNCTION;
+            $if false: $$trap; $endif
+        }
+        "#,
+    )
+    .expect("an existence probe can name a function without calling it");
+    for (src, message) in [
+        (
+            "fn void f() { $$trap; }",
+            "A builtin must be followed by ().",
+        ),
+        (
+            "fn void f() { $$sin; }",
+            "A builtin must be followed by ().",
+        ),
+        ("const VALUE = $$rnd;", "A builtin must be followed by ()."),
+        (
+            "fn void f() { $Typeof($$sysclock) x; }",
+            "A builtin function has no defined type.",
+        ),
+        ("fn void f() { $$bas.item; }", "Unsupported builtin 'bas'."),
+        ("const VALUE = $$TIME();", "This value cannot be invoked"),
+        (
+            "fn void f() { (void)$$FILE(1); }",
+            "This value cannot be invoked",
+        ),
+    ] {
+        let errors = analyze(src).expect_err(src);
+        assert!(errors[0].message.starts_with(message), "{src}: {errors:?}");
+    }
+}
+
+#[test]
+fn builtin_members_are_checked_before_the_if_body_layout() {
+    let src = "module std::test;\nfn int main()\n{\n    if ($$veccompne.type == int::typeid)\n    return 0;\n}";
+    let errors = analyze(src).expect_err("a builtin has no fields");
+    let message = "Builtin functions have neither methods nor fields.";
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].message, message, "{errors:?}");
+    assert_eq!(
+        errors[0].span.start as usize,
+        src.find("$$veccompne").unwrap()
+    );
+    let errors = analyze("fn void f() { if ($$popcount.item) return; else {} }").unwrap_err();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].message, message);
+    for expr in [
+        "$$popcount.item()",
+        "($$popcount).item()",
+        "$$sysclock.item",
+    ] {
+        let errors = analyze(&format!("fn void f() {{ (void){expr}; }}")).unwrap_err();
+        assert_eq!(errors[0].message, message, "{expr}: {errors:?}");
+    }
+    analyze(
+        "fn int int.plus(int self) => self + 1;
+         fn void f() {
+             (void)$$popcount(1).plus();
+             (void)$$C_INT_SIZE.plus();
+             (void)$$DATE.len;
+             $assert(!$defined($$popcount.item));
+             $assert(!$defined($$popcount.item()));
+         }",
+    )
+    .expect("constants and call results are values, and failed probes are allowed");
+    let errors = analyze("fn void f() { (void)$$sysclock().item; }").unwrap_err();
+    assert!(!errors.iter().any(|e| e.message == message), "{errors:?}");
+}
+
+#[test]
+fn single_line_if_and_switch_cases_observe_statement_boundaries() {
+    for (stmt, message) in [
+        ("if (true)\n unknown();", "The 'then' part"),
+        (
+            "if (true) unknown(); else {}",
+            "if-statements with an 'else'",
+        ),
+        ("if (true) {} else unknown();", "An 'else' must"),
+        (
+            "if (true) {} else if (true) unknown();",
+            "An 'else if' must",
+        ),
+        (
+            "if (true) {} else if (true)\n unknown();",
+            "The 'then' part",
+        ),
+    ] {
+        let errors = analyze(&format!("fn void f() {{ {stmt} }}")).unwrap_err();
+        assert_eq!(errors.len(), 1, "{stmt}: {errors:?}");
+        assert!(errors[0].message.starts_with(message), "{stmt}: {errors:?}");
+    }
+    analyze("fn void f() { $if false: if (true)\n unknown(); $endif }")
+        .expect("the body of an inactive compile-time branch is not analyzed");
+    for (stmt, message) in [
+        ("if (x > 1)\n return 1;", "The 'then' part"),
+        (
+            "switch (x) { case 1, 2: return 1; }",
+            "Missing ':' after case",
+        ),
+    ] {
+        let src = format!("fn int f(int x) {{ {stmt} return 0; }}");
+        let errs = analyze(&src).expect_err(stmt);
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert!(errs[0].message.starts_with(message), "{errs:?}");
+        assert!(src[errs[0].span.start as usize..].starts_with('1'));
+    }
+    analyze(
+        "fn int f(int x) { if (\nx > 1) return 1; if (x < 0)\n { return -1; } \
+             switch (x) { case 0: case 1: return 2; } return 0; }",
+    )
+    .expect("same-line statements, blocks and successive cases");
+}
+
+#[test]
+fn pointer_offsets_and_constant_casts_observe_target_size() {
+    for (stmt, message) in [
+        ("p += n + 4;", "an explicit cast to 'sz' (long)"),
+        ("p -= n + 4;", "widening"),
+        (
+            "p += u;",
+            "'usz' (ulong) cannot implicitly be narrowed to 'sz' (long)",
+        ),
+        ("p -= u;", "narrowed"),
+        ("p = p - u;", "narrowed"),
+        ("p = (char*)(sz)-1;", "does not fit in a pointer"),
+        ("Action a = (Action)(sz)-1;", "does not fit in a pointer"),
+    ] {
+        let src =
+            format!("alias Action = fn void(void*); fn void f(char* p, int n, usz u) {{ {stmt} }}");
+        let errs = analyze(&src).expect_err(stmt);
+        assert_eq!(errs.len(), 1, "{stmt}: {errs:?}");
+        assert!(errs[0].message.contains(message), "{stmt}: {errs:?}");
+        if stmt.contains("(sz)-1") {
+            assert!(src[errs[0].span.start as usize..].starts_with("(sz)-1"));
+        }
+    }
+    analyze(
+        "alias Action = fn void(void*); fn void f(char* p, int n, usz u, sz s) { \
+             p += n; p += (sz)(n + 4); p += (sz)u; p = p + (n + 4); p = p + u; \
+             Action a = (Action)s; Action b = (Action)uptr::max; }",
+    )
+    .expect("simple offsets, explicit casts and representable pointer values");
+}
+
+#[test]
 fn attribute_macro_constants_use_the_defining_module() {
     let head = "module factors; const int FACTOR @private = 4; \
                 attrmacro @Scaled(x) = @align(x * FACTOR); \
@@ -1334,6 +1711,32 @@ fn attribute_macro_constants_use_the_defining_module() {
     .expect("the macro sees 4, which gives a power-of-two alignment");
     analyze(&format!("{head} int x @Scaled(FACTOR) = 2;"))
         .expect_err("the caller cannot name a private constant");
+}
+
+#[test]
+fn built_in_attribute_names_must_be_known() {
+    for src in [
+        "fn int f() @nosuchattr => 1;",
+        r#"extern fn int f() @extern("abs");"#,
+        r#"int global @extern("x") = 1;"#,
+        "struct Rec { int member @typo; }",
+        "fn void f(int p @inlne) {}",
+        "fn void f() { int x @noused; }",
+    ] {
+        let errors = parse(src).expect_err(src);
+        assert_eq!(
+            errors[0].message,
+            "This is not a known valid attribute name."
+        );
+        assert_eq!(errors[0].span.start as usize, src.find('@').unwrap());
+    }
+    let p = analyze(
+        r#"extern fn int f() @cname("external_fn");
+                       int global @cname("external_var") = 1;"#,
+    )
+    .unwrap();
+    assert!(p.extern_fns.iter().any(|f| f.link_name == "external_fn"));
+    assert!(p.globals.iter().any(|g| g.link_name == "external_var"));
 }
 
 #[test]
@@ -1348,8 +1751,8 @@ fn attribute_operands_must_be_constant_at_the_declaration() {
         "struct St @if(g > 0) { int x; }",
         "fn void f(int n) { int x @align(n); }",
         "struct St @align(g) { int x; }",
-        "extern int x @extern(s);",
-        "extern fn int f() @extern(s);",
+        "extern int x @cname(s);",
+        "extern fn int f() @cname(s);",
         "fn void f(String fmt, ...) @format(g) { }",
         "fn void f(int x @tag(s, 1)) { }",
         "fn void f(int x @tag(\"k\", g)) { }",
@@ -1370,7 +1773,7 @@ fn attribute_operands_must_be_constant_at_the_declaration() {
         const ALIGN = 4;
         struct St @align(ALIGN) { int x @tag("name", ALIGN); }
         fn int f() @if(false) => 0;
-        extern fn int f() @extern("external_symbol");
+        extern fn int f() @cname("external_symbol");
     "#,
     )
     .expect("constant attribute arguments");
@@ -1387,6 +1790,56 @@ fn signed_byte_array_and_c_string_elements_are_constant_operands() {
     "#,
     )
     .expect("signed byte reads");
+}
+
+#[test]
+fn failed_builtin_arguments_and_expansions_are_diagnosed() {
+    for (body, message) in [
+        (
+            r#"String s = $$str_replace("aaa", "a", "b", n);"#,
+            "constant limit",
+        ),
+        (r#"String s = $$sprintf("%s", n);"#, "constant expression"),
+        (
+            r#"uint[2] w = $$wstr32("a", n);"#,
+            "boolean compile time constant",
+        ),
+        ("bool[<1>] m = $$int_to_mask(n, n);", "constant integer"),
+        ("bool[<1>] m = $$int_to_mask(n, 0);", "positive"),
+        (
+            "int a = $$unaligned_load(p, n, false);",
+            "constant power-of-two alignment",
+        ),
+        (
+            "$$unaligned_store(p, 1, n, false);",
+            "constant power-of-two alignment",
+        ),
+        ("$expand(n);", "constant string for $expand"),
+        ("int a = $expand(n);", "constant string for $expand"),
+        (r#"$expand("int x = ;");"#, "Invalid $expand source"),
+        (
+            r#"int x = $expand("1 2");"#,
+            "Unexpected token after expression",
+        ),
+    ] {
+        let src = format!("fn void f(int n, int* p) {{ {body} }}");
+        let errs = analyze(&src).expect_err(body);
+        assert!(
+            errs.iter().any(|e| e.message.contains(message)),
+            "{body}: {errs:?}"
+        );
+    }
+    analyze(
+        r#"fn void f(int n, int* p) {
+        String a = $$str_replace("aaa", "a", "b", 1);
+        String b = $$sprintf("%s", "ok");
+        bool[<2>] m = $$int_to_mask(n, 2);
+        int v = $$unaligned_load(p, 1, false);
+        int k = $expand("1+2");
+        $expand("int j = 4;");
+    }"#,
+    )
+    .expect("valid compile-time arguments and expansions");
 }
 
 #[test]
@@ -1476,7 +1929,7 @@ fn unreferenced_compiler_made_globals_are_not_emitted() {
     let src = "struct Abc { int a; int b; }\nconst Abc X = { 2, (int)(iptr)Z };\n\
                const Z = &X.b;\nfn int main() => X.a;\n";
     let typed = analyze(src).expect("analysis");
-    let reach = crate::c3::irgen::dce::ReachableSet::compute(&typed, false);
+    let reach = crate::c3::irgen::dce::ReachableSet::compute(&typed, false, 0, 0..0);
     let live: Vec<&str> = typed
         .globals
         .iter()
@@ -1587,6 +2040,26 @@ fn an_aggregate_operand_keeps_its_value_when_a_later_operand_writes_it() {
         let src = alloc::format!("{head}fn int main() {{ {body} }}\n");
         assert_eq!(run_all(&src), want, "{body}");
     }
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn unresolved_binary_operands_report_each_missing_name_once() {
+    for src in [
+        "const F = 1 + missing;",
+        "fn int z() => 1; fn void f() { var p @safeinfer = &z + missing; }",
+        "fn int z() => 1; fn int f() => missing + &z;",
+        "fn int z() => 1; fn bool f() => (&z + missing) > 1;",
+        "fn int z() => 1; fn bool f() => &z && missing;",
+    ] {
+        let errs = analyze(src).expect_err(src);
+        assert_eq!(errs.len(), 1, "{src}: {errs:?}");
+        assert_eq!(errs[0].message, "undefined identifier `missing`", "{src}");
+    }
+    let errs = analyze("const F = missing + other;").unwrap_err();
+    assert_eq!(errs.len(), 2, "{errs:?}");
+    assert_eq!(errs[0].message, "undefined identifier `missing`");
+    assert_eq!(errs[1].message, "undefined identifier `other`");
 }
 
 /// An associated value is a checked constant: one naming a global holds its
@@ -1761,6 +2234,69 @@ fn a_repeated_tag_key_takes_the_last_value() {
     assert_eq!(run_all(src), 225);
 }
 
+#[test]
+fn constants_reject_tags_at_the_declaration() {
+    for src in [
+        r#"const int GO @tag("k", 32) = 1;"#,
+        r#"fn int f() { const GO @tag("k", 32) = 1; return GO; }"#,
+        r#"attrmacro @Mark = @tag("k", 32); const int GO @Mark = 1;"#,
+    ] {
+        let errs = analyze(src).expect_err(src);
+        assert_eq!(
+            errs[0].message, "'@tag' is not a valid constant attribute.",
+            "{errs:?}"
+        );
+    }
+}
+
+#[test]
+fn variable_tags_are_only_visible_through_reflection() {
+    let errs = analyze(
+        r#"macro bool @has(#x) => #x.has_tag("k");
+           fn bool f() { int x @tag("k", 1); return @has(x); }"#,
+    )
+    .expect_err("a forwarded variable keeps its type");
+    assert!(
+        errs.iter()
+            .any(|e| e.message.contains("no member or method 'has_tag'"))
+    );
+    for name in ["gv", "lv"] {
+        for method in ["get_tag", "has_tag"] {
+            let src = format!(
+                r#"int gv @tag("k", 3);
+                fn void f() {{ int lv @tag("k", 2); {name}.{method}("k"); }}"#
+            );
+            let errs = analyze(&src).expect_err(&src);
+            assert_eq!(
+                errs[0].message,
+                format!("There is no member or method '{method}' on 'int'")
+            );
+        }
+    }
+    analyze(
+        r#"int gv @tag("k", 3); int plain;
+        fn int f() {
+            int lv @tag("k", 2);
+            if ($reflect(plain).has_tag("k")) return 0;
+            return $reflect(lv).get_tag("k") + $reflect(gv).get_tag("k");
+        }"#,
+    )
+    .expect("reflected variable declarations");
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn variable_tag_does_not_hide_a_method() {
+    assert_eq!(
+        run_all(
+            r#"struct Box { int x; }
+        fn int Box.get_tag(&self, String key) => 3;
+        fn int main() { Box b @tag("k", 22); return b.get_tag("k"); }"#
+        ),
+        3
+    );
+}
+
 /// `@tag` takes a constant string name and a constant value, and
 /// `get_tag` of a key the owner lacks is an error.
 #[test]
@@ -1911,6 +2447,47 @@ fn a_generic_value_parameter_keeps_its_type_in_a_constant() {
                fn int main() { Abc e = g::Z{Abc.TWO}; return (int)e; }\n\
                module g <FOO>;\nconst Z = FOO;\n";
     assert_eq!(run_all(src), 1);
+}
+
+#[test]
+fn a_slice_checks_the_backing_storage_through_bounds_checks_and_subslices() {
+    let decls = r#"
+        module std::core::builtin;
+        alias PanicFn = fn void(String msg, String file, String fun, uint line, String fmt, any[] args);
+        PanicFn panic;
+        module test;
+        const int[] DATA = { 1, 2, 3 };
+        int[3] buf;
+        const int[] VIEW = &buf;
+        const int[][] VIEWS = { &buf };
+        extern const int[] EXT;
+        <* @param [out] p *>
+        fn void write(int* p) { *p = 42; }
+        <* @param [inout] s *>
+        fn void edit(int[] s) { s[0] = 42; }
+    "#;
+    for runtime_checks in [false, true] {
+        let cfg = SemaConfig {
+            runtime_checks,
+            ..SemaConfig::default()
+        };
+        let check = |body: &str| {
+            let src = format!("{decls}fn void f(int i) {{ {body} }}");
+            analyze_with(&src, &cfg).0
+        };
+        check("VIEW[i] = 1; edit(VIEW); write(&VIEW[1]); VIEWS[i][0] = 2; write(&VIEWS[0][2]); EXT[i] = 3; write(&EXT[0]);")
+            .expect("writable or external backing array");
+        for (stmt, expected) in [
+            ("DATA[0] = 3;", "cannot assign to an element of a constant"),
+            ("DATA[i] = 2;", "cannot assign to an element of a constant"),
+            ("write(&DATA[1]);", "const parameter may not be passed"),
+            ("edit(DATA[i..]);", "const parameter may not be passed"),
+        ] {
+            let errors = check(stmt).expect_err(stmt);
+            assert_eq!(errors.len(), 1, "{stmt}: {errors:?}");
+            assert!(errors[0].message.contains(expected), "{stmt}: {errors:?}");
+        }
+    }
 }
 
 /// A constant slice initializes a constant or global array of its length,
@@ -2532,6 +3109,80 @@ fn analysis_accepts_typed_programs_and_refuses_ill_typed_ones() {
     assert_eq!(at.line, 2);
 }
 
+#[test]
+fn conditional_aliases_and_layout_constants_cannot_default_on_failure() {
+    let errs = analyze("alias Pick = MISSING ? int : Never; Pick x;").unwrap_err();
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert!(errs[0].message.contains("MISSING"), "{errs:?}");
+    let errs = analyze("bool flag; alias Pick = flag ? int : long; Pick x;").unwrap_err();
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert!(errs[0].message.contains("constant condition"), "{errs:?}");
+    analyze("alias Pick = LATER ? int : Never; const LATER = true; Pick x;")
+        .expect("a forward reference selects only its resolved branch");
+    analyze("alias Pick = false ? Never : long; Pick x;")
+        .expect("a constant false condition selects the second branch");
+    let errs = analyze("const N = Rec::size / (Rec::size - 4); struct Rec { int i; }")
+        .expect_err("a failed check after layout must not retain a provisional value");
+    assert!(
+        errs.iter().any(|e| e.message.contains("division by zero")),
+        "{errs:?}"
+    );
+}
+
+#[test]
+fn generic_module_requires_distinguish_invalid_and_false_conditions() {
+    let unit = |file: &str, src: &str| SourceUnit {
+        default_module: String::from("main"),
+        file_name: String::from(file),
+        external_only: false,
+        is_stdlib: false,
+        is_interface: false,
+        file: parse(src).unwrap(),
+    };
+    let check = |cond: &str| {
+        let decl =
+            format!("<* @require {cond} *>\nmodule gm <N>; bool flag; struct Box {{ int x; }}");
+        let units = [
+            unit("gm.c3", &decl),
+            unit("app.c3", "module app; import gm; gm::Box{2} b;"),
+        ];
+        analyze_units(&units, crate::badc_codegen::target::Target::LinuxX64)
+    };
+    check("N > 0").expect("a satisfied requirement");
+    for (cond, file, message) in [
+        ("N + MISSING > 0", "gm.c3", "MISSING"),
+        ("flag", "gm.c3", "constant condition"),
+        ("1 / 0 == 1", "gm.c3", "division by zero"),
+        ("N < 0", "app.c3", "Parameter(s) failed validation"),
+    ] {
+        let errs = check(cond).expect_err(cond);
+        assert_eq!(errs.len(), 1, "{cond}: {errs:?}");
+        assert_eq!(errs[0].file.as_deref(), Some(file), "{cond}: {errs:?}");
+        assert!(errs[0].message.contains(message), "{cond}: {errs:?}");
+    }
+}
+
+#[test]
+fn assert_messages_are_constant_strings_and_preserve_bytes() {
+    for msg in ["s", "s, 1", "123", "x\"41\""] {
+        let src = format!("fn void f(bool c, String s) {{ assert(c, {msg}); }}");
+        let errs = analyze(&src).expect_err(msg);
+        assert_eq!(errs.len(), 1, "{msg}: {errs:?}");
+        assert_eq!(
+            errs[0].span.start as usize,
+            src.find("assert(c, ").unwrap() + "assert(c, ".len()
+        );
+    }
+    let p = analyze(
+        r#"const String MSG = "v=%d";
+        fn void f(bool c, int v) { assert(c, "\xff"); assert(c, MSG, v); assert(c); }"#,
+    )
+    .expect("constant messages and runtime formatting arguments");
+    assert!(p.fns[0].body.iter().any(
+        |stmt| matches!(&stmt.kind, hir::TypedStmtKind::Assert { msg, .. } if msg == &[0xff])
+    ));
+}
+
 /// A contract is lexed again from its doc comment; its expressions keep
 /// their places in the file, so an error in one names its line and column,
 /// after an `@ensure`'s `return` as before it.
@@ -2618,6 +3269,165 @@ fn declaration_cycles_are_recursive_definitions() {
         let msg = format!("Recursive definition of '{name}'.");
         assert!(errs.iter().any(|e| e.message == msg), "{src}: {errs:?}");
     }
+}
+
+#[test]
+fn declaration_names_observe_their_lexical_class() {
+    for (decl, kind) in [
+        ("enum NAME { X }", "enum"),
+        ("struct NAME { int x; }", "struct"),
+        ("union NAME { int x; }", "union"),
+        ("bitstruct NAME : int { int x : 0..3; }", "bitstruct"),
+        ("typedef NAME = int;", "distinct type"),
+        ("interface NAME { fn void f(); }", "interface"),
+        ("constset NAME : int { X = 1 }", "constset"),
+        ("constdef NAME : int { X = 1 }", "constset"),
+    ] {
+        for (name, reason) in [
+            ("ABC", "cannot be all uppercase"),
+            ("_abc", "must start with an uppercase letter"),
+        ] {
+            let src = decl.replace("NAME", name);
+            let errors = analyze(&src).expect_err(&src);
+            assert_eq!(
+                errors[0].message,
+                format!("Names of {kind}s {reason}."),
+                "{src}"
+            );
+        }
+        for name in ["Abc", "_Abc"] {
+            let src = decl.replace("NAME", name);
+            analyze(&src).expect(&src);
+        }
+    }
+    for (src, message) in [
+        ("faultdef abc;", "Names of faults must be all uppercase."),
+        (
+            "faultdef ABC, Abc;",
+            "Names of faults must be all uppercase.",
+        ),
+        (
+            "enum Abc { X, x }",
+            "Names of enum constants must be all uppercase.",
+        ),
+        (
+            "constset Abc : int { X = 1, Yy = 2 }",
+            "Names of enum constants must be all uppercase.",
+        ),
+        (
+            "fn void __() {}",
+            "An identifier may not consist of only '_' characters.",
+        ),
+        (
+            "fn void Foo() {}",
+            "A function name must start with lower case",
+        ),
+        ("fn void FOO() {}", "A type name was expected here."),
+        (
+            "macro void Foo() {}",
+            "A function name must start with lower case",
+        ),
+        (
+            "struct Foo { int x; } fn void Foo.Bar(&self) {}",
+            "Expected a function name here",
+        ),
+        (
+            "struct Foo { int x; } macro void Foo.Bar(&self) {}",
+            "Expected a macro name here",
+        ),
+    ] {
+        let errors = analyze(src).expect_err(src);
+        assert!(errors[0].message.starts_with(message), "{src}: {errors:?}");
+    }
+}
+
+#[test]
+fn member_declarations_take_lower_case_names() {
+    for (decl, msg) in [
+        (
+            "struct Foo { int MEMBER; }",
+            "A valid member name was expected here.",
+        ),
+        (
+            "union Foo { int MEMBER; }",
+            "A valid member name was expected here.",
+        ),
+        (
+            "struct Foo { union MEMBER { int x; } }",
+            "The name of an inner struct or union must be a name starting with a lowercase letter.",
+        ),
+        (
+            "bitstruct Foo : int { int MEMBER : 0..3; }",
+            "Expected a field name with an initial lower case.",
+        ),
+        (
+            "enum Ee : int (int MEMBER) { ONE { 1 } }",
+            "Expected a name starting with a lower-case letter.",
+        ),
+    ] {
+        for name in ["ABC", "Val"] {
+            let src = decl.replace("MEMBER", name);
+            let errors = analyze(&src).expect_err(&src);
+            assert_eq!(errors[0].message, msg, "{src}");
+        }
+        for name in ["value", "_value"] {
+            let src = decl.replace("MEMBER", name);
+            analyze(&src).expect(&src);
+        }
+    }
+    let errs = analyze("struct Foo { int first, Second; }").expect_err("case of second field");
+    assert!(errs[0].message.contains("Did you accidentally use ','"));
+}
+
+#[test]
+fn shared_variable_declarations_and_reserved_size_type() {
+    for (src, message) in [
+        ("int a = 1, b;", "Expected ';'"),
+        (
+            "int a, b = 2;",
+            "Initialization is not allowed with multiple declarations.",
+        ),
+        (
+            "fn void f() { int a = 1, b = 2; }",
+            "Multiple variable declarations cannot use initialization.",
+        ),
+        (
+            "fn void f() { int a, b, c = 2; }",
+            "Multiple variable declarations cannot use initialization.",
+        ),
+        (
+            "fn void f() { int a @noinit, b; }",
+            "Multiple variable declarations must have attributes at the end.",
+        ),
+        (
+            "fn void f() { int a, int b; }",
+            "A type cannot be used as a variable name",
+        ),
+        ("fn void f() { isz n = 1; }", "Use 'sz'"),
+        ("isz n = 1;", "Use 'sz'"),
+        ("fn void f(isz n) {}", "Use 'sz'"),
+        ("fn int f() => int.max;", "Use 'int::max'"),
+        ("fn usz f() => uint.sizeof;", "Use 'uint::size'"),
+    ] {
+        let errs = analyze(src).expect_err(src);
+        assert!(
+            errs.iter().any(|e| e.message.contains(message)),
+            "{src}: {errs:?}"
+        );
+    }
+    analyze(
+        r#"
+        int a, b;
+        fn sz add(sz isz) {
+            int i, j @noinit;
+            i = 1;
+            j = 2;
+            for (int x = i, int y = j; x < y; x++) isz += x;
+            return isz;
+        }
+    "#,
+    )
+    .expect("shared attributes, separate for declarations, and isz as an identifier");
 }
 
 /// `Type::prop` names a type property and `Type.name` an enum constant, a
@@ -2925,6 +3735,41 @@ fn imports_pull_the_bundled_standard_library_modules() {
     let mut all = std_units;
     all.push(unit);
     analyze_units(&all, crate::badc_codegen::target::Target::LinuxX64).expect("analyzes with std");
+}
+
+#[test]
+fn bundled_diagnostics_locate_the_token_in_the_module_text() {
+    let file = "<stdlib:std::io>";
+    let text = super::stdlib::bundled_source(file).unwrap();
+    let offset = text.find("data += size;").unwrap() + "data += ".len();
+    let err = C3Error::new(
+        super::diag::Phase::Sema,
+        Span::new(offset as u32, offset as u32 + 4),
+        "bad stride",
+    )
+    .with_file(file);
+    let src = "import std::io;\nfn int main() => 0;\n";
+    let diagnostic = err.to_diagnostic("main.c3", src, &LineMap::new(src));
+    let loc = diagnostic.loc.unwrap();
+    assert_eq!(loc.file, file);
+    assert_eq!(loc.line as usize, text[..offset].lines().count());
+    let line = diagnostic.source_line.unwrap();
+    let columns = loc.columns.unwrap();
+    assert_eq!(columns.start as usize, line.find("size").unwrap() + 1);
+    assert_eq!(columns.width, 4);
+}
+
+#[test]
+fn io_collection_stride_matches_the_targets_pointer_width() {
+    let src = "import std::io; fn int main() { io::printfn(\"%d\", 42); return 0; }";
+    for target in [Target::Wasm32Wasi, Target::Wasm64Wasi] {
+        let opts = CompileOptions {
+            target,
+            ..Default::default()
+        };
+        compile_source_with_options(src, &opts)
+            .unwrap_or_else(|errs| panic!("{target:?}: {errs:?}"));
+    }
 }
 
 #[cfg(feature = "std")]
@@ -4389,6 +5234,7 @@ fn sysclock_reads_the_processors_counter() {
     #[cfg(feature = "std")]
     for opts in [
         crate::NativeOptions::new(),
+        #[cfg(feature = "optimizer")]
         crate::NativeOptions::new().with_optimize(),
     ] {
         let prog = compile_source(src).expect("compiles");
@@ -4507,6 +5353,7 @@ fn narrow_call_results_are_extended() {
 /// `$$get_rounding_mode` and `$$set_rounding_mode` pass the C library's
 /// fegetround and fesetround the FE_* values the bundled <fenv.h> defines
 /// for the target.
+#[cfg(feature = "headers")]
 #[test]
 fn rounding_modes_are_the_bundled_fenv_values() {
     use crate::badc_codegen::target::Target;
@@ -4734,7 +5581,7 @@ fn ct_ops_variadic_macros_contracts_bitstructs_stdlib_and_dwarf() {
             smap.set("alpha", 10);
             smap.set("beta", 20);
             char[5] buf = { 'a', 'l', 'p', 'h', 'a' };
-            String dyn_key = buf[0:5];
+            String dyn_key = (String)buf[0:5];
             if ((smap.get(dyn_key) ?? -1) != 10) return 17;
             if ((smap.get("beta") ?? -1) != 20) return 18;
             if (smap.has_key("gamma")) return 19;
@@ -5377,7 +6224,7 @@ fn syntax_and_semantics_of_c3_0_8() {
 
         // `$Typeof(...)::inner` and `int::max` / `int::size`
         int* ip = &tmp;
-        $Typeof(ip)::inner deref_copy = *ip; // 7
+        $Typefrom($Typeof(ip)::inner) deref_copy = *ip; // 7
         int tprop = (int::size == 4 && !!int::max) ? 1 : 0; // 1
 
         return tmp + bits + nested + sum + dbl_not + cond_add + after_fe + ok + deref_copy + tprop + (int)Mode.SAFE;
@@ -5638,8 +6485,8 @@ fn double_dollar_builtins_constants_and_ct_macros() {
     const String PASCAL = $$str_pascalcase("foo_bar_baz");
     const String SNAKE = $$str_snakecase("FooBar");
     const String REPL = $$str_replace("a-b-c", "-", ":");
-    const isz FOUND = $$str_find("abcdef", "cd");
-    const isz NOTFOUND = $$str_find("abcdef", "zz");
+    const sz FOUND = $$str_find("abcdef", "cd");
+    const sz NOTFOUND = $$str_find("abcdef", "zz");
     const String FMT = $$sprintf("x=%d,hex=%x,s=%s", 42, 255, "ok");
 
     fn int main() {
@@ -6272,11 +7119,58 @@ fn stdlib_prelude_try_and_slice_coercions() {
         ds.append_repeat('a', 3);
         if (ds.str_view() != "aaa") return 11;
         if (libc::strlen(ds.zstr_view()) != 3) return 12;
+        if ($Typeof(ds.str_view())::typeid != String::typeid) return 13;
+        if ($Typeof(ds.zstr_view())::typeid != ZString::typeid) return 14;
 
         return 100;
     }
     "#;
     assert_eq!(run_all(src), 100);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn atomic_fetch_nand_returns_the_old_value_and_evaluates_inputs_once() {
+    let src = r#"
+        $assert $defined($$atomic_fetch_nand);
+        fn int main() {
+            int[2] xs = { 15, 5 };
+            int i = 0;
+            int y = 3;
+            if ($$atomic_fetch_nand(&xs[i++], y++, false, 5, 4) != 15) return 1;
+            if (xs[0] != -4 || xs[1] != 5 || i != 1 || y != 4) return 2;
+            if ($$atomic_fetch_nand(&xs[0], 7, true, 5, 0) != -4 || xs[0] != -5) return 3;
+            char v = 0xff;
+            if ($$atomic_fetch_nand(&v, 0xf0, false, 5, 1) != 0xff || v != 15) return 4;
+            long z = -1;
+            if ($$atomic_fetch_nand(&z, 0x100000000, false, 5, 8) != -1 || z != -4294967297) return 5;
+            bool b = true;
+            if (!$$atomic_fetch_nand(&b, true, false, 5, 1) || b) return 6;
+            if ($$atomic_fetch_nand(&b, false, false, 5, 1) || !b) return 7;
+            return 42;
+        }
+    "#;
+    assert_eq!(run_all(src), 42);
+}
+
+#[test]
+fn atomic_fetch_nand_checks_the_operands() {
+    for args in [
+        "&x, 3",
+        "x, 3, false, 5, 0",
+        "&x, 3.0, false, 5, 0",
+        "&x, 3, v, 5, 0",
+        "&x, 3, false, order, 0",
+        "&x, 3, false, 7, 0",
+        "&x, 3, false, 5, 3",
+        "&x, 3, false, 5, 0, 0",
+        "&wide, 3, false, 5, 0",
+    ] {
+        let src = format!(
+            "fn void f(bool v, int order) {{ int x; int128 wide; $$atomic_fetch_nand({args}); }}"
+        );
+        assert!(analyze(&src).is_err(), "unexpectedly accepted {src}");
+    }
 }
 
 #[test]
@@ -6572,7 +7466,7 @@ fn depth_limits_layout_checks_and_slice_vector_edges() {
     for bad in [
         deep_parens.as_str(),
         deep_blocks.as_str(),
-        "typedef A = B; typedef B = A; fn int main() => 0;",
+        "typedef Aa = Bb; typedef Bb = Aa; fn int main() => 0;",
         "alias foo = bar; alias bar = foo; fn int main() { foo(); return 0; }",
         r#"const String LOOP = "$expand(LOOP);"; fn int main() { $expand(LOOP); return 0; }"#,
         "struct Rec <N> { Rec{N + 1}* next; } fn int main() { Rec{0} r; (void)r; return 0; }",
@@ -6589,7 +7483,7 @@ fn depth_limits_layout_checks_and_slice_vector_edges() {
         "fn int[<2>] f(int[<2>] a, int[<3>] b) => a + b;",
         "fn bool f(int[] a, double[] b) => a == b;",
         // Incompatible slice assignment rejected
-        "struct S { int x; } fn void f(int[] a, S[] b) { a[0..1] = b[0..1]; }",
+        "struct Ss { int x; } fn void f(int[] a, Ss[] b) { a[0..1] = b[0..1]; }",
         // Post-if optional narrowing invalidated when else reassigns
         "faultdef E; fn int f(int a) { int? x = a; if (catch x) { return 1; } else { x = E~; } return x; }",
     ] {
@@ -6914,11 +7808,11 @@ fn malformed_literals_and_declarations_are_refused() {
         "fn int main() { char c = ''; return (int)c; }",
         "fn int main() { ulong c = '123456789'; return (int)c; }",
         // Multi-field recursive struct (no u64 overflow)
-        "struct S { int x; S a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r, s, t; } fn void main() { S v; }",
+        "struct Ss { int x; Ss a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r, s, t; } fn void main() { Ss v; }",
         // Cyclic generic fn alias & cyclic/optional typedefs
         "module foo; alias a = foo::a{int}; fn void main() { var x = a; }",
-        "typedef A = A[2]; fn void main() { A x; }",
-        "typedef A = int?; fn void main() { A x; }",
+        "typedef Aa = Aa[2]; fn void main() { Aa x; }",
+        "typedef Aa = int?; fn void main() { Aa x; }",
         // Oversized CT array & splat (no multi-GiB OOM)
         "fn void main() { char[1073741824] $x; }",
         "fn void main() { int[] s = { ...((int*)null)[:0x1000000000] }; }",
@@ -6928,7 +7822,7 @@ fn malformed_literals_and_declarations_are_refused() {
         "faultdef E; fn int f(int? opt) { while (true) { int x = opt ?? break; } } fn int main() => f(E~);",
         "fn int f(bool c) { do { if (c) continue; return 42; } while (false); } fn int main() => f(true);",
         // `[in]` / `[out]` contract bypasses
-        "struct S { int x; } <* @param [out] p *> fn void wr(int* p) { *p = 1; } <* @param [in] s *> fn void bad(S* s) { wr(&s.x); } fn void main() {}",
+        "<* @param [out] p *> fn void wr(int* p) { *p = 1; } <* @param [in] s *> fn void bad(int* s) { wr(s); } fn void main() {}",
         "<* @param [out] p *> fn int bad(int* p) { return *(p + 1); } fn void main() {}",
         "<* @param [in] s *> fn void bad(int[] s) { s[0..1][0] = 1; } fn void main() {}",
         // Circular local init inside `&(...)`
@@ -6951,7 +7845,7 @@ fn malformed_literals_and_declarations_are_refused() {
 
     macro void @inner_chk(#x) { assert(#x > 0, "%d", #x); }
     macro void @outer_chk(#x) { @inner_chk(#x); }
-    macro bool @has_t(#x) { return #x.has_tag("k"); }
+    macro bool @has_t(#x) { return $reflect(#x).has_tag("k"); }
     macro bool @wrap_t(#x) { return @has_t(#x); }
 
     struct BaseIdx { int v; }
@@ -7283,6 +8177,158 @@ fn flushing_stdout_leaves_other_streams() {
     }
     let status = status.expect("the flush waited on a stream the program does not own");
     assert_eq!(status, Ok(3));
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn bundled_in_checks_every_constant_candidate_without_imports() {
+    assert_eq!(
+        run_all("fn int main() { if (@in(1, 1, 2)) return 0; return 1; }"),
+        0
+    );
+    let src = r#"
+        import std::io;
+        enum Arch { ARM, AARCH64, X86 }
+        fn int main() {
+            $assert !@in(1);
+            $assert !@in(3, 1, 2, );
+            $assert @in(Arch.AARCH64, ARM, AARCH64);
+            $assert @in(TIMEOUT, NO_MORE_ELEMENT, NOT_IMPLEMENTED, CAPACITY_EXCEEDED, TIMEOUT);
+            return 0;
+        }
+    "#;
+    assert_eq!(run_all(src), 0);
+    for args in ["v, 1", "1, v", "1, 1, v", "1, true"] {
+        let src = format!("fn bool test(int v) => @in({args});");
+        compile_source(&src).expect_err(&src);
+    }
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn variadic_candidates_keep_the_callers_compile_time_bindings() {
+    let src = r#"
+        macro bool @forward($needle, ...) @const => @in($needle, ...$vaarg);
+        fn int main() {
+            var $i = 2;
+            var $found = 4;
+            var $needle = 5;
+            $assert @in(2, $i, 9);
+            $assert @in(4, $found);
+            $assert !@in(1, $needle);
+            $assert @forward(5, $i, $found, $needle);
+            return $i + $found + $needle;
+        }
+    "#;
+    assert_eq!(run_all(src), 11);
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn bundled_builtin_inventory() {
+    use alloc::collections::{BTreeMap, BTreeSet};
+    use ast::TopDecl;
+    use sema::{Visibility, has_attr, visibility_of};
+
+    fn public_builtins(file: &ast::ModuleFile) -> BTreeSet<&str> {
+        let mut names = BTreeSet::new();
+        for section in &file.sections {
+            for decl in &section.decls {
+                let (name, attrs) = match decl {
+                    TopDecl::FaultDef(d) => {
+                        if visibility_of(&d.attrs, &section.attrs) == Visibility::Public {
+                            for ((name, _), attrs) in d.names.iter().zip(&d.item_attrs) {
+                                if visibility_of(attrs, &d.attrs) == Visibility::Public
+                                    && (has_attr(attrs, "builtin") || has_attr(&d.attrs, "builtin"))
+                                {
+                                    names.insert(name.as_str());
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    TopDecl::Macro(d) => (&d.name, &d.attrs),
+                    TopDecl::Fn(d) => (&d.name, &d.attrs),
+                    TopDecl::Const(d) => (&d.name, &d.attrs),
+                    TopDecl::GlobalVar(d) => (&d.name, &d.attrs),
+                    TopDecl::Struct(d) => (&d.name, &d.attrs),
+                    TopDecl::Bitstruct(d) => (&d.name, &d.attrs),
+                    TopDecl::Enum(d) => (&d.name, &d.attrs),
+                    TopDecl::Interface(d) => (&d.name, &d.attrs),
+                    TopDecl::Alias(d) => (&d.name, &d.attrs),
+                    TopDecl::Typedef(d) => (&d.name, &d.attrs),
+                    _ => continue,
+                };
+                if has_attr(attrs, "builtin")
+                    && visibility_of(attrs, &section.attrs) == Visibility::Public
+                {
+                    names.insert(name.as_str());
+                }
+            }
+        }
+        names
+    }
+
+    // Compare the header tokens, including defaults, parameter names and
+    // attributes. The implementation and whitespace may differ.
+    fn signatures<'a>(
+        file: &'a ast::ModuleFile,
+        source: &str,
+        shared: &BTreeSet<&str>,
+    ) -> BTreeMap<&'a str, Vec<TokenKind>> {
+        let mut signatures = BTreeMap::new();
+        for decl in file.sections.iter().flat_map(|s| &s.decls) {
+            if let TopDecl::Macro(m) = decl
+                && shared.contains(m.name.as_str())
+                && has_attr(&m.attrs, "builtin")
+            {
+                let end = m.attrs.last().unwrap().span.end;
+                let header = &source[m.span.start as usize..end as usize];
+                let tokens = lex(header).unwrap().into_iter().map(|t| t.kind).collect();
+                signatures.insert(m.name.as_str(), tokens);
+            }
+        }
+        signatures
+    }
+
+    let documented = |row: &str| {
+        include_str!("README.md")
+            .lines()
+            .filter(|line| line.starts_with(row))
+            .flat_map(|line| line.split('`').skip(1).step_by(2))
+            .collect::<BTreeSet<_>>()
+    };
+    let bundled = documented("| Bundled library |");
+    let external = documented("| External library |");
+    let compiler = documented("| Compiler |");
+    let extra = documented("| badc only |");
+    assert_eq!(compiler, BTreeSet::from(["bitcast"]));
+    let all = &(&bundled | &external) | &compiler;
+    assert_eq!(all.len(), 44, "public names in c3c 0.8.7's builtin.c3");
+    let builtin = resolve_stdlib_units(&[])
+        .into_iter()
+        .find(|u| u.default_module == "std::core::builtin")
+        .unwrap();
+    let declared = public_builtins(&builtin.file);
+    assert_eq!(&declared & &all, bundled);
+    assert_eq!(&declared - &all, extra);
+    assert!(external.is_disjoint(&declared));
+
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("demos/c3/src/lib/std/core/builtin.c3");
+    if path.is_file() {
+        let source = std::fs::read_to_string(path).unwrap();
+        let reference = parse(&source).unwrap();
+        let upstream = public_builtins(&reference);
+        assert_eq!(
+            all, upstream,
+            "update the builtin inventory in src/c3/README.md"
+        );
+        let ours = stdlib::bundled_source(&builtin.file_name).unwrap();
+        let shared = signatures(&reference, &source, &bundled);
+        assert_eq!(shared.len(), 10);
+        assert_eq!(signatures(&builtin.file, ours, &bundled), shared);
+    }
 }
 
 /// A bare enum constant passed through `$vaarg` takes the enum type of the
@@ -7639,4 +8685,196 @@ fn a_fault_made_an_optional_and_force_unwrapped_takes_the_expected_type() {
         fn int main() { return classify(BAD); }
     "#;
     assert_eq!(run_all(src), 1);
+}
+
+#[test]
+fn inferred_lambdas_need_a_function_pointer_context() {
+    for sig in ["fn (x)", "fn int (x)", "fn (int x)"] {
+        let src = format!("fn void f() {{ var op = {sig} => x + 1; }}");
+        let errs = analyze(&src).expect_err(&src);
+        assert_eq!(
+            errs[0].message,
+            "Inferred lambda expressions cannot be used unless the type can be determined."
+        );
+        assert_eq!(errs.len(), 1, "{errs:?}");
+    }
+    let head = "alias Op = fn long(long);";
+    analyze(&format!("{head} fn void f() {{ Op op = fn (x) => x; }}")).expect("target signature");
+    analyze("fn void f() { var op = fn int(int x) => x + 1; }").expect("explicit signature");
+    let src = format!("{head} fn void f() {{ Op op = fn(x, y) => x + y; }}");
+    let errors = analyze(&src).expect_err("parameter count");
+    assert!(
+        errors[0]
+            .message
+            .contains("doesn't match the required type")
+    );
+}
+
+#[test]
+fn an_interface_method_needs_a_receiver_to_supply_a_value() {
+    let decl = "interface Ifc { fn int f(); }";
+    for (expr, msg) in [
+        ("Ifc.f", "A function name cannot be used as a value"),
+        (
+            "&Ifc.f",
+            "You may not take the address of an interface method.",
+        ),
+    ] {
+        let src = format!("{decl} fn bool test() => {expr} == null;");
+        let errs = analyze(&src).expect_err(&src);
+        assert!(errs[0].message.starts_with(msg), "{errs:?}");
+        assert_eq!(errs.len(), 1, "{errs:?}");
+    }
+    analyze(&format!("{decl} alias Op = $Typeof(Ifc.f); fn int test(Ifc x) {{ $assert $defined(Ifc.f); return x.f(); }}")).expect("type query and call through a receiver");
+}
+
+#[test]
+fn constset_reads_diagnose_the_value_once_in_declaration_order() {
+    let forward = "Unable to properly resolve constset value, this can sometimes happen in recursive definitions.";
+    let recursive = "Recursive resolution of expression.";
+    for (members, value, msg) in [
+        ("X = Y, Z = 1, Y = X", "Y", forward),
+        ("P = 1, Q = R, R = 5", "R", forward),
+        ("X = X", "X", recursive),
+        ("X = Foo.X + 1", "Foo.X + 1", recursive),
+        ("X = Foo.Y + 1, Y = Foo.X", "Foo.Y + 1", forward),
+    ] {
+        let src = format!("constdef Foo : int {{ {members} }}");
+        let errors = analyze(&src).expect_err(&src);
+        assert_eq!(errors.len(), 1, "{src}: {errors:?}");
+        let err = &errors[0];
+        assert_eq!(err.message, msg, "{src}");
+        assert_eq!(&src[err.span.start as usize..err.span.end as usize], value);
+        assert_eq!(
+            err.span.start as usize,
+            src.find(&format!("= {value}")).unwrap() + 2
+        );
+    }
+}
+
+#[test]
+fn declarations_cannot_infer_an_element_type_from_an_untyped_list() {
+    let msg = "The type of an untyped list cannot be inferred, you can try adding an explicit type to solve this.";
+    for init in ["{ 1, 31 }", "{}", "make()"] {
+        for decl in [
+            format!("const L = {init};"),
+            format!("fn void f() {{ const L = {init}; }}"),
+        ] {
+            let src = format!("macro make() => {{1, 31}}; {decl}");
+            let errors = analyze(&src).expect_err(&src);
+            assert_eq!(errors.len(), 1, "{src}: {errors:?}");
+            assert_eq!(errors[0].message, msg, "{src}");
+            let span = errors[0].span;
+            assert_eq!(&src[span.start as usize..span.end as usize], init);
+        }
+    }
+    analyze("macro make() => {1, 31}; const int[*] L = make(); const T = (int[*]){1, 31}; fn void f() { const int[*] K = {1, 31}; var $values = {1, 31}; }").expect("typed arrays and compile-time lists");
+}
+
+#[test]
+fn macho_section_bounds_use_the_assembly_spelling() {
+    use crate::badc_codegen::{mach_o_symbol_name, target::Target};
+    let src = r#"
+        extern int first @asmname("section$start$__DATA$__items");
+        extern int limit @asmname("section$end$__DATA$__items");
+        int item @section("__DATA,__items") @nostrip;
+        fn int main() => (int)(&limit - &first);
+    "#;
+    let opts = CompileOptions::default()
+        .with_target(Target::MacOSAarch64)
+        .with_stdlib(false);
+    let p = compile_source_with_options(src, &opts).expect("compile section references");
+    assert!(
+        p.symbols
+            .iter()
+            .any(|s| s.section_name.as_deref() == Some("__DATA,__items") && s.is_used)
+    );
+    for bound in ["section$start$__DATA$__items", "section$end$__DATA$__items"] {
+        let wanted = mach_o_symbol_name(bound);
+        assert!(p.symbols.iter().any(|s| s.name == wanted), "{bound}");
+    }
+}
+
+#[test]
+fn untypedlist_is_a_reserved_type_name() {
+    for src in [
+        "int untypedlist = 1;",
+        "fn void f(){ int untypedlist = 1; }",
+        "fn void f(int untypedlist) {}",
+        "fn void untypedlist() {}",
+        "macro untypedlist() => 1;",
+        "struct Foo { int untypedlist; }",
+    ] {
+        let errors = parse(src).expect_err(src);
+        assert_eq!(errors.len(), 1, "{src}: {errors:?}");
+        assert_eq!(
+            errors[0].span.start as usize,
+            src.find("untypedlist").unwrap()
+        );
+    }
+    analyze("fn void f() { untypedlist $x = {1, 2}; $assert $x.len == 2; }")
+        .expect("the type is available for compile-time lists");
+}
+
+#[test]
+fn type_properties_distinguish_builtin_and_user_defined_receivers() {
+    for prop in ["cname", "is_anonymous", "is_nested", "tags", "is_generic"] {
+        let src = format!("fn void f() {{ var $x = int::{prop}; }}");
+        let errs = analyze(&src).expect_err(&src);
+        assert_eq!(errs.len(), 1, "{src}: {errs:?}");
+        let expected = match prop {
+            "tags" => "'tags' is not defined for builtin types like 'int'.",
+            "is_generic" => "A tag name must be given.",
+            _ => "is not a valid property for 'int'",
+        };
+        assert!(errs[0].message.contains(expected), "{src}: {errs:?}");
+    }
+    analyze(
+        r#"struct Row { int value; }
+           fn void f() {
+               $assert int::generic_qname == "";
+               $assert int::generic_args.len == 0;
+               $assert Row::generic_qname == "";
+               $assert Row::generic_args.len == 0;
+               $assert !Row::is_anonymous && !Row::is_nested;
+               $assert $defined(Row::cname) && $defined(Row::tags);
+               $assert !$defined(int::cname);
+           }"#,
+    )
+    .expect("non-generic types have no type arguments");
+}
+
+#[test]
+fn terminal_type_properties_require_an_applicable_receiver() {
+    for (ty, prop) in [
+        ("int", "inner"),
+        ("int", "returns"),
+        ("int", "type"),
+        ("int", "base"),
+        ("int", "sizeof"),
+        ("int", "alignof"),
+    ] {
+        let src = format!("fn void f() {{ var $x = {ty}::{prop}; }}");
+        let errors = analyze(&src).expect_err(&src);
+        let expected = format!("'{prop}' is not a valid property for '{ty}'.");
+        assert!(
+            errors.iter().any(|e| e.message == expected),
+            "{src}: {errors:?}"
+        );
+    }
+    for stmt in ["int[2]::inner x;", "var $x = int[2]::inner::size;"] {
+        let src = format!("fn void f() {{ {stmt} }}");
+        analyze(&src).expect_err("a typeid property is a value");
+    }
+    analyze("alias Bad = int::inner;").expect_err("inner requires a compound type");
+    analyze("alias Op = fn int(); alias Ret = Op::returns; alias Elem = int[2]::inner; fn void f() { var $x = int[2]::inner; var $y = Op::returns; }")
+        .expect("array element and function return types");
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn a_computed_type_property_supplies_a_generic_argument() {
+    let src = "fn int width() <Type> => (int)Type::size; \
+               fn int main() { int* ip; return width{$Typeof(ip)::inner}(); }";
+    assert_eq!(run_all(src), 4);
 }

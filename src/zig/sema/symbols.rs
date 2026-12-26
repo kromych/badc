@@ -10,7 +10,7 @@ use alloc::vec;
 
 use crate::badc_codegen::mach_o_name::MachOSection;
 use crate::badc_codegen::target::BinaryFormat;
-use crate::zig::ast::{ExprId, PtrSize};
+use crate::zig::ast::{ExprId, LinkageKind, PtrSize};
 use crate::zig::hir::{
     ExternFnId, GlobalId, HirExportAlias, HirExportTarget, HirExternFn, HirGlobal, HirGlobalInit,
     HirSymbolOptions, HirVisibility,
@@ -158,7 +158,7 @@ impl Sema {
             return;
         };
         if let TypeKind::Pointer(p) = self.types.get(target.ty)
-            && !self.check_export_type(file, span, p.child)
+            && !self.check_symbol_type(file, span, p.child, LinkageKind::Export)
         {
             return;
         }

@@ -24,7 +24,6 @@ pub(super) const NAMES: &[&str] = &[
     "putc",
     "putchar",
     "fwrite",
-    "remove",
     "fgetc",
     "getc",
     "getc_unlocked",
@@ -408,15 +407,6 @@ fn run<H: Host>(name: &str, args: &[i64], mem: &mut Memory, host: &mut H) -> Res
             let bytes = mem.read_bytes(buf, size.saturating_mul(n))?.to_vec();
             let done = put(mem, host, name, file, &bytes)?;
             Ok(done.checked_div(size).unwrap_or(0) as i64)
-        }
-        "remove" => {
-            let path = mem.c_string(super::host_index(arg(name, args, 0)?))?;
-            let rc = host.remove(&alloc::string::String::from_utf8_lossy(&path));
-            if rc < 0 {
-                mem.set_errno(-rc as i32);
-                return Ok(-1);
-            }
-            Ok(0)
         }
         "fgetc" | "getc" | "getc_unlocked" | "getchar" | "getchar_unlocked" => {
             let file = if name.starts_with("getchar") {

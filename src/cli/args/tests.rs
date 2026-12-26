@@ -2830,3 +2830,31 @@ fn modula2_extensions_select_the_frontend() {
     assert_eq!(cli.front.m2_dialect, badc::m2::Dialect::Gm2Pim);
     assert!(reject(&["--m2-dialect=gnu", "a.mod"]).0.contains("gm2-iso"));
 }
+
+#[cfg(feature = "modula2")]
+#[test]
+fn implied_and_explicit_dialects_must_agree() {
+    for args in [
+        &["-x", "m2-pim", "--m2-dialect=iso", "-"][..],
+        &["--m2-dialect=gm2-pim", "-x", "modula2-pim", "-"],
+        &["-x", "modula2-iso", "a", "-x", "m2-pim", "b"],
+    ] {
+        assert!(reject(args).0.contains("conflicting Modula-2 dialects"));
+    }
+    let cli = parse(&["-x", "m2-pim", "--m2-dialect=pim", "-"]);
+    assert_eq!(cli.front.m2_dialect, badc::m2::Dialect::Pim);
+}
+
+#[test]
+fn help_lists_the_enabled_language_options() {
+    assert!(USAGE.contains("(nt), driver, efi_application"));
+    for (enabled, spelling) in [
+        (cfg!(feature = "modula2"), "m2-pim"),
+        (cfg!(feature = "hare"), "-x hare"),
+        (cfg!(feature = "c3"), "A failed `!!` still traps"),
+        (cfg!(feature = "zig"), "-x zig"),
+        (cfg!(feature = "fortran"), "fortran-fixed-cpp-input"),
+    ] {
+        assert_eq!(USAGE.contains(spelling), enabled, "{spelling}");
+    }
+}

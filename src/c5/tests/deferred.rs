@@ -51,6 +51,7 @@ fn jit_fixture_exit(name: &str) -> i32 {
 
 // ---- Unsigned-arithmetic regressions ----
 
+#[cfg(feature = "headers")]
 #[test]
 fn unsigned_arith_high_half_masked() {
     // C99 6.5: unsigned bitwise / shift / arithmetic results at
@@ -62,6 +63,7 @@ fn unsigned_arith_high_half_masked() {
     assert_eq!(exit, 0, "fixture should exit 0");
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn unsigned_right_shift_is_logical() {
     // `unsigned int x >> 1` lowers to `BinOp::Shru` (ARM64 LSR /
@@ -71,6 +73,7 @@ fn unsigned_right_shift_is_logical() {
     assert_eq!(exit, 0, "fixture should exit 0");
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn unsigned_divide_and_modulo_use_unsigned_ops() {
     // C99 6.3.1.8: when either operand of `/` or `%` is unsigned,
@@ -82,6 +85,7 @@ fn unsigned_divide_and_modulo_use_unsigned_ops() {
     assert_eq!(exit, 0, "fixture should exit 0");
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn mixed_signed_unsigned_div_mod() {
     // C99 6.3.1.8: a mixed signed/unsigned `/` or `%` converts
@@ -94,6 +98,7 @@ fn mixed_signed_unsigned_div_mod() {
     assert_eq!(exit, 0, "fixture should exit 0");
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn c99_arith_common_width_full() {
     // After Add / Sub / Mul, c5 truncates the 64-bit accumulator
@@ -105,6 +110,7 @@ fn c99_arith_common_width_full() {
     assert_eq!(exit, 0, "C99 arith common-type width regression");
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn u16_load_store_is_two_bytes() {
     // `*(u16*)p` reads/writes exactly 2 bytes via `LoadKind::I16`
@@ -115,6 +121,7 @@ fn u16_load_store_is_two_bytes() {
     assert_eq!(exit, 0, "fixture should exit 0");
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn integer_boundary_c99_final_boss() {
     // Comprehensive C99 spec encoding for every signed / unsigned
@@ -153,6 +160,7 @@ fn jit_thread_local_read() {
 // time_t) require them to span at least the address space. On
 // 64-bit hosts the c5 prelude aliases them to `long` so a libc
 // bridge that takes one doesn't truncate inputs above 2^31.
+#[cfg(feature = "headers")]
 #[test]
 fn width_typedefs_are_pointer_wide() {
     // `<stddef.h>`, `<sys/types.h>` and `<time.h>` alias the
@@ -175,6 +183,7 @@ fn width_typedefs_are_pointer_wide() {
 // the runtime patch fires sees a NULL function pointer.
 // Affects every target -- the right fix is a GOT/IAT-trampoline
 // pipeline that resolves at load time.
+#[cfg(feature = "headers")]
 #[test]
 fn libc_address_in_static_init() {
     // Each `&libc_fn` in a static initializer routes through a
@@ -195,6 +204,7 @@ fn libc_address_in_static_init() {
 // `vsnprintf` is walked correctly by libc's formatter. This fixture
 // exercises that forward end-to-end: a variadic c5 function runs
 // `va_start` and hands the list to libc `vsnprintf`.
+#[cfg(feature = "headers")]
 #[test]
 fn libc_vfprintf_with_c5_va_list() {
     let exit = jit_fixture_exit("deferred_libc_vfprintf_va_list.c");

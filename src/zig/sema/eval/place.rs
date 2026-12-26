@@ -1,8 +1,8 @@
 //! Addresses, lvalues, and storage in the compile-time heap.
 
 use super::super::comptime_val::*;
-use super::super::{CallSite, DeclBinding, Sema};
-use super::{ComptimeAlloc, EvalFlow, EvalFrame, LocalSlot, SlotPlace, in_bounds};
+use super::super::{CallSite, DeclBinding, ResultLoc, Sema};
+use super::{ComptimeAlloc, EvalFlow, EvalFrame, LocalSlot, SlotPlace};
 use crate::zig::ast::*;
 use crate::zig::hir::GlobalId;
 use crate::zig::types::*;
@@ -78,6 +78,7 @@ impl Sema {
                 op: BinaryOp::Orelse,
                 lhs,
                 rhs,
+                ..
             } => (lhs, None, rhs),
             _ => return None,
         };
@@ -251,7 +252,7 @@ impl Sema {
                 then_expr,
                 else_capture.as_ref(),
                 Some(ee),
-                target_ty,
+                &ResultLoc::of(target_ty),
                 true,
             );
         }
@@ -952,9 +953,13 @@ impl Sema {
                     EvalFlow::Value(v) => v.as_usize()?,
                     _ => return None,
                 };
+                let at = self.files[file.0 as usize].ast.expr(index).span;
                 if let Some((slot, mut path, bty, attrs)) =
                     self.resolve_place(file, cid, frame, base, consts)
                 {
+                    if !self.check_array_index(file, at, bty, idx_val) {
+                        return None;
+                    }
                     if let Some(fty) = self.tuple_field_place(bty, idx_val) {
                         path.push(ComptimePathStep::Field(idx_val));
                         let attrs = self.types.field_place(attrs, bty, idx_val);
@@ -962,10 +967,6 @@ impl Sema {
                     }
                     match self.types.get(bty).clone() {
                         TypeKind::Array(a) => {
-                            // Let the index evaluator diagnose a bad subscript even under '&'.
-                            if self.typeof_operand && !in_bounds(idx_val, a.len, a.sentinel) {
-                                return None;
-                            }
                             // An element of a range is an element of the array holding it.
                             let idx = match path.last() {
                                 Some(&ComptimePathStep::Range { start, .. }) => {
@@ -1001,6 +1002,9 @@ impl Sema {
                     EvalFlow::Value(v) => v,
                     _ => return None,
                 };
+                if !self.check_array_index(file, at, base_v.ty, idx_val) {
+                    return None;
+                }
                 if let TypeKind::Pointer(p) = self.types.get(base_v.ty).clone()
                     && let Some((slot, path, offset)) = self.pointee_slot(&base_v.val)
                 {
@@ -1008,7 +1012,6 @@ impl Sema {
                 }
                 if consts
                     && let TypeKind::Array(a) = self.types.get(base_v.ty).clone()
-                    && (!self.typeof_operand || in_bounds(idx_val, a.len, a.sentinel))
                     && let Some(slot) = self.value_slot(file, frame, base, &base_v)
                 {
                     let attrs = self.slot_attrs(slot);

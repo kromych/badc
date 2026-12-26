@@ -207,7 +207,7 @@ function runMode(msg) {
 
 // Runs a compiled program to its end, and answers the page as the
 // interpreter's runs do: each wait with `run_suspended`, the end with `result`.
-async function runProgram(id, meta, binary, data) {
+async function runProgram(id, meta, binary, data, exportProgram) {
   activeRunId = id;
   meta.keeps_files = Boolean(data);
   const waitFrame = (tag, runMs) =>
@@ -218,7 +218,12 @@ async function runProgram(id, meta, binary, data) {
       self.postMessage({ type: "run_suspended", id, meta: { ...meta, ...state } });
     });
   const write = (fd, bytes) => writeStream(fd, bytes, false);
-  const outcome = await program.run(binary, { argv: meta.argv, write, waitFrame, data });
+  // The engine has compiled the module and no longer needs its bytes.
+  const onCompiled = exportProgram ? (module) => {
+    const imports = WebAssembly.Module.imports(module).map((i) => `${i.module}.${i.name}`);
+    self.postMessage({ type: "wasm_program", id, binary, imports, version: meta.version, target: meta.engine_target }, [binary.buffer]);
+  } : undefined;
+  const outcome = await program.run(binary, { argv: meta.argv, write, waitFrame, data, onCompiled });
   activeRunId = 0;
   endStreams(runStreams);
   flushStream(true, false);
@@ -262,7 +267,7 @@ async function runRequest(msg) {
     const { meta, binary } = decodeRunReply(reply);
     if (msg.mode === "run" && msg.engine === "auto" && !canRunWasm) meta.engine_note ||= NO_SUSPENSION;
     if (meta.engine === "wasm") {
-      await runProgram(msg.id, meta, binary, msg.dataFiles);
+      await runProgram(msg.id, meta, binary, msg.dataFiles, msg.exportProgram);
     } else if (meta.suspended) {
       suspended = true;
       activeRunId = msg.id;

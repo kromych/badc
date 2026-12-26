@@ -11,6 +11,7 @@ fn entry_pc_points_at_main() {
     assert_eq!(program.entry_pc, 0);
 }
 
+#[cfg(all(badc_aarch64, feature = "inline-asm"))]
 #[test]
 fn unsupported_inline_asm_reports_the_specific_form() {
     use crate::{NativeOptions, Target};
@@ -39,6 +40,7 @@ fn unsupported_inline_asm_reports_the_specific_form() {
     );
 }
 
+#[cfg(all(badc_x86_64, feature = "inline-asm"))]
 #[test]
 fn unsupported_inline_asm_reports_the_specific_form_x86_64() {
     use crate::{NativeOptions, Target};
@@ -65,6 +67,7 @@ fn unsupported_inline_asm_reports_the_specific_form_x86_64() {
 
 /// A single-file image refuses a static slot naming nothing, and on PE one
 /// naming an imported object, whose address the loader writes elsewhere.
+#[cfg(all(badc_aarch64, badc_x86_64))]
 #[test]
 fn an_unbound_static_slot_in_a_single_image_is_reported() {
     use crate::{Compiler, NativeOptions, Target};
@@ -99,6 +102,7 @@ fn an_unbound_static_slot_in_a_single_image_is_reported() {
 /// A weak reference no input defines is 0 in an ELF single-file image (an
 /// unresolved weak symbol's gABI value) and an undefined reference in a
 /// Mach-O one. Darwin's `weak_import` is `weak` there and ignored on ELF.
+#[cfg(all(badc_aarch64, badc_x86_64))]
 #[test]
 fn a_weak_reference_no_input_defines_is_undefined_in_a_mach_o_image() {
     use crate::{Compiler, NativeOptions, Target};
@@ -126,21 +130,26 @@ fn a_weak_reference_no_input_defines_is_undefined_in_a_mach_o_image() {
     }
 }
 
+#[cfg(badc_aarch64)]
 #[test]
 fn deliberate_walker_rejection_is_not_an_internal_error() {
     use crate::{NativeOptions, Target};
     // A construct the backend does not provide is the caller's to work
     // around, so it reads as an ordinary error; the `internal compiler
     // error` marker stays reserved for a broken invariant.
-    let program = super::compile_str(
+    // Parse for a target with the runtime so this reaches the walker
+    // even on a Windows host, where parsing already rejects the call.
+    let program = super::compile_str_bare_for(
         "struct T { char c[3]; } g, r;\n\
          int main(void){ __atomic_load(&g, &r, __ATOMIC_SEQ_CST); return 0; }",
+        Target::LinuxAarch64,
     );
     let err = crate::badc_backend::object::emit_native_single_tu_for_test(
         &program,
         Target::WindowsAarch64,
         NativeOptions::default(),
     )
+    .map(|_| ())
     .expect_err("a 3-byte atomic object has no lowering on Windows");
     let msg = format!("{err}");
     assert!(
@@ -149,7 +158,7 @@ fn deliberate_walker_rejection_is_not_an_internal_error() {
     );
     assert!(msg.starts_with("error: "), "normal error prefix: {msg}");
     assert!(
-        msg.contains("1/2/4/8-byte scalar object"),
+        msg.contains("generic atomic runtime"),
         "names the missing lowering: {msg}"
     );
     assert!(
@@ -172,6 +181,7 @@ fn deliberate_walker_rejection_is_not_an_internal_error() {
 /// bytes depending on where badc was built. This test asserts
 /// both the version marker is present and the git fields are
 /// absent.
+#[cfg(all(badc_aarch64, badc_x86_64))]
 #[test]
 fn output_marker_is_version_only_and_present_in_every_target() {
     use crate::{NativeOptions, Target};
@@ -309,6 +319,7 @@ fn version_line_is_a_complete_single_line_identification() {
 /// overflows to the strtab), Mach-O has `__debug_info` in its
 /// `Section64` table. Presence / absence is a single substring
 /// scan per target.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "debuginfo"))]
 #[test]
 fn with_debug_info_false_strips_dwarf_for_every_target() {
     use crate::{NativeOptions, Target};
@@ -471,6 +482,7 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
 /// literals and other const storage with no relocated slot -- in an
 /// ELF PF_R load, Mach-O `__TEXT,__const`, or PE `.rdata`; no
 /// writable section carries those bytes.
+#[cfg(all(badc_aarch64, badc_x86_64))]
 #[test]
 fn string_literals_land_read_only_in_every_target() {
     use crate::{NativeOptions, Target};
@@ -564,6 +576,7 @@ fn string_literals_land_read_only_in_every_target() {
 /// as ld64 emits), PE puts it in `.rdata` (`MEM_READ` without
 /// `MEM_WRITE`) and relocates through it, as link.exe does. In no
 /// format may it land in the writable region.
+#[cfg(all(badc_aarch64, badc_x86_64))]
 #[test]
 fn relocated_const_lands_in_relro_region_in_every_target() {
     use crate::badc_backend::linker::{
@@ -688,6 +701,7 @@ fn relocated_const_lands_in_relro_region_in_every_target() {
 /// this separation recovers. Without the flag the object keeps such
 /// storage in `.rodata` for a link that resolves the relocation
 /// statically.
+#[cfg(all(badc_aarch64, badc_x86_64))]
 #[test]
 fn relro_const_leaves_the_rodata_prefix_intact_in_every_target() {
     use crate::badc_backend::linker::{
@@ -833,6 +847,7 @@ fn relro_const_leaves_the_rodata_prefix_intact_in_every_target() {
 /// storage in the relro region rather than in writable data, and that
 /// the region's end anchors on the maximum page size so the loader's
 /// re-protection covers it under every runtime page size.
+#[cfg(all(badc_aarch64, badc_x86_64))]
 #[test]
 fn statically_relocated_object_keeps_const_storage_read_only_when_linked() {
     use crate::badc_backend::linker::{
@@ -927,6 +942,7 @@ fn statically_relocated_object_keeps_const_storage_read_only_when_linked() {
 /// `PT_GNU_RELRO` and Mach-O across `__TEXT,__const` and
 /// `__DATA_CONST,__const`; PE carries both in `.rdata`, so there the
 /// image check confirms protection and the boundaries carry the split.
+#[cfg(all(badc_aarch64, badc_x86_64))]
 #[test]
 fn single_tu_const_storage_splits_into_regions_in_every_target() {
     use crate::badc_backend::object::elf_abi::PT_GNU_RELRO;
@@ -1118,6 +1134,7 @@ fn single_tu_const_storage_splits_into_regions_in_every_target() {
 /// read-only image: the ELF writer already places them in the PF_R
 /// load; the PE writer carries them at the 8-aligned tail of
 /// `.rdata` instead of folding them into `.text`.
+#[cfg(badc_x86_64)]
 #[test]
 fn pe_switch_tables_ride_rdata_not_text() {
     use crate::{NativeOptions, Target};
@@ -1162,7 +1179,7 @@ fn pe_switch_tables_ride_rdata_not_text() {
 /// Mach-O `__LINKEDIT` symbol entries).
 #[test]
 fn plt_trampoline_local_names_appear_in_every_target() {
-    use crate::{NativeOptions, Target};
+    use crate::NativeOptions;
     // Call `puts` so the resolver pulls it in as an import on
     // every target (the test prelude `#include <stdio.h>` is
     // already wired up via `compile_str`). With the import in
@@ -1172,13 +1189,7 @@ fn plt_trampoline_local_names_appear_in_every_target() {
     // symbol table the linker emits per target.
     let program = super::compile_str("int main() { puts(\"x\"); return 0; }");
     let needle = b"puts";
-    for target in [
-        Target::MacOSAarch64,
-        Target::LinuxAarch64,
-        Target::LinuxX64,
-        Target::WindowsX64,
-        Target::WindowsAarch64,
-    ] {
+    for target in super::native_targets() {
         let bytes = crate::badc_backend::object::emit_native_single_tu_for_test(
             &program,
             target,
@@ -1202,6 +1213,7 @@ fn plt_trampoline_local_names_appear_in_every_target() {
 /// a previous globals-only attempt missed; `pub` / `main` cover the
 /// global path. Link the program and confirm all three appear as sized
 /// `STT_FUNC` symbols.
+#[cfg(all(badc_x86_64, feature = "inline-asm"))]
 #[test]
 fn defined_functions_get_sized_symtab_entries() {
     use crate::{NativeOptions, Target};
@@ -1236,19 +1248,20 @@ fn defined_functions_get_sized_symtab_entries() {
 /// object, and a program with no environ binding carries none.
 #[test]
 fn environ_data_binding_records_copy_relocation() {
-    use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{Compiler, NativeOptions, OutputKind, emit_native_with_options};
+    let target = super::test_elf_target();
     let emit_obj = |src: &str| -> alloc::vec::Vec<u8> {
         // The binding is `__linux__`-gated, so compile for a Linux
         // target; the host may be macOS, where environ takes a different
         // form.
-        let program = Compiler::with_target(src.to_string(), Target::LinuxX64)
+        let program = Compiler::with_target(src.to_string(), target)
             .compile()
             .expect("compile");
         let opts = NativeOptions {
             output_kind: OutputKind::Relocatable,
             ..NativeOptions::default()
         };
-        emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit")
+        emit_native_with_options(&program, target, opts).expect("emit")
     };
     let has_host_symbol = |bytes: &[u8]| {
         let needle = b"__environ";
@@ -1378,9 +1391,10 @@ fn windows_headers_leave_undeclared_posix_names_to_the_program() {
 /// definition the link finds, in the C-library sources it offers like
 /// archive members. The PE fixtures run them on a Windows host; this links
 /// them on any host.
+#[cfg(feature = "assembler")]
 #[test]
 fn windows_pthread_declarations_link() {
-    use crate::{Compiler, NativeOptions, Target};
+    use crate::{Compiler, NativeOptions};
     const SRC: &str = "#include <pthread.h>\n#include <sched.h>\n\
         typedef void (*fn)(void);\n\
         static const fn used[] = {\n\
@@ -1404,7 +1418,7 @@ fn windows_pthread_declarations_link() {
           (fn)sched_yield, (fn)sched_get_priority_min, (fn)sched_get_priority_max,\n\
         };\n\
         int main(void) { return used[0] == 0 || pthread_atfork(0, 0, 0); }\n";
-    for target in [Target::WindowsX64, Target::WindowsAarch64] {
+    for &target in super::PE_TARGETS {
         let program = Compiler::with_target(SRC.to_string(), target)
             .compile()
             .unwrap_or_else(|e| panic!("{target:?}: {e}"));
@@ -1466,9 +1480,10 @@ fn assert_windows_unit_imports(
 /// The user32, gdi32, opengl32 and advapi32 functions `<windows.h>`
 /// declares are imported from the DLL whose import library defines them in
 /// mingw-w64, with no binding of the program's own.
+#[cfg(feature = "assembler")]
 #[test]
 fn windows_h_imports_its_win32_functions_from_their_dlls() {
-    for target in [crate::Target::WindowsX64, crate::Target::WindowsAarch64] {
+    for &target in super::PE_TARGETS {
         assert_windows_imports(
             target,
             "#include <windows.h>\n",
@@ -1503,6 +1518,7 @@ fn windows_h_imports_its_win32_functions_from_their_dlls() {
 /// declares, and the CRT's `_wcsnicmp` and `_wopen` / `_open`, which read
 /// the mode only with `_O_CREAT`, compile without a diagnostic in the forms
 /// mingw-w64 declares and import the entry points their DLLs export.
+#[cfg(feature = "assembler")]
 #[test]
 fn windows_event_log_registry_tree_and_crt_wide_calls_compile_silently() {
     const SRC: &str = "#include <windows.h>\n#include <wchar.h>\n#include <io.h>\n\
@@ -1523,7 +1539,7 @@ fn windows_event_log_registry_tree_and_crt_wide_calls_compile_silently() {
         }\n";
     const A: &str = "advapi32.dll";
     const M: &str = "msvcrt.dll";
-    for target in [crate::Target::WindowsX64, crate::Target::WindowsAarch64] {
+    for &target in super::PE_TARGETS {
         assert_windows_unit_imports(
             target,
             SRC,
@@ -1546,6 +1562,7 @@ fn windows_event_log_registry_tree_and_crt_wide_calls_compile_silently() {
 /// each function imports its suffixed entry point, each type is its
 /// suffixed struct, and `TEXT` / `MAKEINTRESOURCE` follow. `<winsock2.h>`
 /// and `<rpc.h>` map their names the same way.
+#[cfg(feature = "assembler")]
 #[test]
 fn windows_generic_names_follow_unicode() {
     const K: &str = "kernel32.dll";
@@ -1684,7 +1701,7 @@ fn windows_generic_names_follow_unicode() {
         "WNDCLASS",
         "WSAPROTOCOL_INFO",
     ];
-    for target in [crate::Target::WindowsX64, crate::Target::WindowsAarch64] {
+    for &target in super::PE_TARGETS {
         for (unicode, s, ch) in [("", "A", "CHAR"), ("#define UNICODE\n", "W", "WCHAR")] {
             let mut src = alloc::format!(
                 "{unicode}#include <winsock2.h>\n#include <windows.h>\n#include <wincrypt.h>\n\
@@ -1718,6 +1735,7 @@ fn windows_generic_names_follow_unicode() {
 /// the headers mingw-w64 declares them in, with its types and values, and
 /// import msvcrt.dll's entry points; the generic `FindFirstFile` /
 /// `WIN32_FIND_DATA` and `_TEXT` compile beside them.
+#[cfg(feature = "assembler")]
 #[test]
 fn windows_sharing_opens_and_checked_conversions_import_msvcrt() {
     const SRC: &str = "#include <windows.h>\n#include <tchar.h>\n#include <share.h>\n\
@@ -1742,7 +1760,7 @@ fn windows_sharing_opens_and_checked_conversions_import_msvcrt() {
             return f && freopen_s(&g, \"nul\", \"r\", f) ? 0 : 1;\n\
         }\n";
     const M: &str = "msvcrt.dll";
-    for target in [crate::Target::WindowsX64, crate::Target::WindowsAarch64] {
+    for &target in super::PE_TARGETS {
         assert_windows_unit_imports(
             target,
             SRC,
@@ -1761,6 +1779,7 @@ fn windows_sharing_opens_and_checked_conversions_import_msvcrt() {
 /// mingw-w64's `<windows.h>` brings the x86 intrinsics on x86-64. The C
 /// library's own sources take the Win32 surface without them, through
 /// `<__badc_windows.h>`, which a program's `#include` does not reach.
+#[cfg(feature = "inline-asm")]
 #[test]
 fn library_sources_take_the_win32_surface_without_the_intrinsics() {
     use crate::{CompileOptions, Compiler, Target};
@@ -1794,6 +1813,7 @@ fn library_sources_take_the_win32_surface_without_the_intrinsics() {
 /// agree; `<winsock2.h>` shares `struct timeval` and its timer macros with
 /// a unit that defines it under `_TIMEVAL_DEFINED`, as mingw-w64's headers
 /// do.
+#[cfg(feature = "assembler")]
 #[test]
 fn windows_crt_headers_leave_win32_names_to_their_headers() {
     const SRC: &str = "int FlushInstructionCache(void *hProcess, const void *lpBaseAddress,\n\
@@ -1814,7 +1834,7 @@ fn windows_crt_headers_leave_win32_names_to_their_headers() {
             timerclear(&a);\n\
             return !timerisset(&a) && timercmp(&a, &b, <) ? 0 : 1;\n\
         }\n";
-    for target in [crate::Target::WindowsX64, crate::Target::WindowsAarch64] {
+    for &target in super::PE_TARGETS {
         assert_windows_unit_imports(
             target,
             SRC,
@@ -1833,6 +1853,7 @@ fn windows_crt_headers_leave_win32_names_to_their_headers() {
 /// `<sys/time.h>` defines them unless the SDK's headers did: both combine
 /// with the SDK's definitions in either order in every language mode, and
 /// gettimeofday takes the SDK's struct.
+#[cfg(feature = "assembler")]
 #[test]
 fn windows_time_h_leaves_struct_timeval_to_the_winsock_headers() {
     use crate::{CStd, CompileOptions, Compiler};
@@ -1858,7 +1879,7 @@ fn windows_time_h_leaves_struct_timeval_to_the_winsock_headers() {
         alloc::format!("#include <sys/time.h>\n{USE}"),
         UCRT.to_string(),
     ];
-    for target in [crate::Target::WindowsX64, crate::Target::WindowsAarch64] {
+    for &target in super::PE_TARGETS {
         for std in ["c89", "c99", "c11", "c17", "c23", "gnu11", "gnu17", "gnu23"] {
             for src in &units {
                 let opts = CompileOptions::default().with_std(CStd::from_dialect(std).unwrap());
@@ -1938,6 +1959,7 @@ fn posix_time_h_leaves_struct_timeval_to_sys_time_h() {
 /// AlphaBlend / GradientFill / TransparentBlt msimg32.dll's, and the
 /// structures and constants they take are declared with them; under
 /// `NOGDI` none of it is.
+#[cfg(feature = "assembler")]
 #[test]
 fn windows_h_includes_wingdi_h_with_its_dlls() {
     const G: &str = "gdi32.dll";
@@ -1986,7 +2008,7 @@ fn windows_h_includes_wingdi_h_with_its_dlls() {
         ("TransparentBlt", I),
     ];
     let imports: alloc::vec::Vec<_> = imports.iter().map(|&(n, d)| (n, n, d)).collect();
-    for target in [crate::Target::WindowsX64, crate::Target::WindowsAarch64] {
+    for &target in super::PE_TARGETS {
         assert_windows_imports(target, headers, &imports);
         let nogdi = "#define NOGDI\n#include <windows.h>\n\
             #ifdef PS_SOLID\n#error wingdi.h under NOGDI\n#endif\n\
@@ -1999,6 +2021,7 @@ fn windows_h_includes_wingdi_h_with_its_dlls() {
 /// folding, classification and conversion calls mingw-w64's declares, and
 /// the A forms its `<winnls.h>` adds, each imported from kernel32.dll; the
 /// generic names follow `UNICODE`.
+#[cfg(feature = "assembler")]
 #[test]
 fn windows_stringapiset_h_imports_its_functions_from_kernel32() {
     const K: &str = "kernel32.dll";
@@ -2022,7 +2045,7 @@ fn windows_stringapiset_h_imports_its_functions_from_kernel32() {
         ("FoldString", "FoldString"),
         ("GetStringTypeEx", "GetStringTypeEx"),
     ];
-    for target in [crate::Target::WindowsX64, crate::Target::WindowsAarch64] {
+    for &target in super::PE_TARGETS {
         assert_windows_imports(target, "#include <stringapiset.h>\n", &imports);
         for (unicode, suffix) in [("", "A"), ("#define UNICODE\n", "W")] {
             let headers = alloc::format!("{unicode}#include <stringapiset.h>\n");
@@ -2043,6 +2066,7 @@ fn windows_stringapiset_h_imports_its_functions_from_kernel32() {
 /// definitions, or macros under `_MB_MAP_DIRECT`) and to the single-byte ones
 /// otherwise, as mingw-w64's does, and `_T` / `_TEXT` build a literal of the
 /// matching width. `TCHAR` follows `UNICODE`, which `<windows.h>` reads first.
+#[cfg(feature = "assembler")]
 #[test]
 fn windows_tchar_maps_generic_text_names_by_unicode() {
     const M: &str = "msvcrt.dll";
@@ -2052,7 +2076,7 @@ fn windows_tchar_maps_generic_text_names_by_unicode() {
     let wide = "#define _UNICODE\n#include <windows.h>\n#include <tchar.h>\n\
         _Static_assert(sizeof(_TEXT(\"ab\")) == 6 && sizeof(_T('a')) == sizeof(wchar_t), \"\");\n\
         _Static_assert(sizeof(_TCHAR) == 2 && sizeof(TCHAR) == 1, \"\");\n";
-    for target in [crate::Target::WindowsX64, crate::Target::WindowsAarch64] {
+    for &target in super::PE_TARGETS {
         assert_windows_imports(
             target,
             narrow,
@@ -2109,6 +2133,7 @@ fn windows_tchar_maps_generic_text_names_by_unicode() {
 /// conversions under a locale object. Each imports msvcrt.dll's entry, the
 /// long long and long double forms its 64-bit and double ones, and
 /// `_strtof_l` is the runtime's over `_strtod_l`, which links beside strtod.
+#[cfg(feature = "assembler")]
 #[test]
 fn windows_wide_strings_wsetlocale_and_l_conversions_bind_msvcrt() {
     const M: &str = "msvcrt.dll";
@@ -2138,7 +2163,7 @@ fn windows_wide_strings_wsetlocale_and_l_conversions_bind_msvcrt() {
         ("_atoi64_l", "_atoi64_l", M),
         ("_atoll_l", "_atoi64_l", M),
     ];
-    for target in [crate::Target::WindowsX64, crate::Target::WindowsAarch64] {
+    for &target in super::PE_TARGETS {
         for headers in [
             "#include <wchar.h>\n",
             "#include <string.h>\n#include <wchar.h>\n",
@@ -2160,6 +2185,7 @@ fn windows_wide_strings_wsetlocale_and_l_conversions_bind_msvcrt() {
 /// UCRT's and mingw-w64's headers do, and each imports the entry its binding
 /// names; `<stdlib.h>` declares the `_atodbl` family with the UCRT's result
 /// types, and `_wcstof_l` is the runtime's over `_wcstod_l`.
+#[cfg(feature = "assembler")]
 #[test]
 fn windows_ucrt_wide_sets_import_their_entry_points() {
     const BLOCKS: &[(&str, &[&str])] = &[
@@ -2222,7 +2248,7 @@ fn windows_ucrt_wide_sets_import_their_entry_points() {
         out
     };
     const M: &str = "msvcrt.dll";
-    for target in [crate::Target::WindowsX64, crate::Target::WindowsAarch64] {
+    for &target in super::PE_TARGETS {
         for &(block, homes) in BLOCKS {
             let imports = bindings(block);
             assert!(imports.len() >= 5, "{imports:?}");
@@ -2257,6 +2283,7 @@ fn windows_ucrt_wide_sets_import_their_entry_points() {
 /// `_UNICODE`, `_MBCS` (with and without `_MB_MAP_DIRECT`) and neither, and
 /// import msvcrt.dll's entry point; the names over function-like macros are
 /// called.
+#[cfg(feature = "assembler")]
 #[test]
 fn windows_tchar_bounds_checked_names_reach_msvcrt() {
     const M: &str = "msvcrt.dll";
@@ -2394,7 +2421,7 @@ fn windows_tchar_bounds_checked_names_reach_msvcrt() {
             ],
         ),
     ];
-    for target in [crate::Target::WindowsX64, crate::Target::WindowsAarch64] {
+    for &target in super::PE_TARGETS {
         for (config, lists, calls, imports) in &configs {
             let mut src = alloc::format!("{config}{headers}typedef void (*fn)(void);\n");
             if *calls {
@@ -2420,6 +2447,7 @@ fn windows_tchar_bounds_checked_names_reach_msvcrt() {
 /// msvcrt.dll's bounds-checked `localtime` and `gmtime` forms, which
 /// mingw-w64's `sec_api/time_s.h` declares, resolve for both Windows targets
 /// and import msvcrt.dll's entry points under their own names.
+#[cfg(feature = "assembler")]
 #[test]
 fn windows_bounds_checked_time_conversions_reach_msvcrt() {
     const M: &str = "msvcrt.dll";
@@ -2433,7 +2461,7 @@ fn windows_bounds_checked_time_conversions_reach_msvcrt() {
         "_gmtime32_s",
         "_gmtime64_s",
     ];
-    for target in [crate::Target::WindowsX64, crate::Target::WindowsAarch64] {
+    for &target in super::PE_TARGETS {
         assert_windows_unit_imports(target, src, &names.map(|n| (n, M)));
     }
 }
@@ -2467,6 +2495,7 @@ fn windows_string_headers_reach_errno_as_the_ucrts_do() {
 /// and the two-argument `_wcstok`, which the runtime defines: msvcrt.dll's
 /// `wcstok` is the two-argument form, which the image does not import. The
 /// undeclared names take the hint of a header declaring them there.
+#[cfg(feature = "assembler")]
 #[test]
 fn windows_string_h_declares_the_ucrt_wide_string_functions() {
     const M: &str = "msvcrt.dll";
@@ -2587,7 +2616,7 @@ fn windows_string_h_declares_the_ucrt_wide_string_functions() {
         );
     }
     let imports: alloc::vec::Vec<_> = DECLS.iter().map(|&(n, _, s)| (n, s, M)).collect();
-    for target in [crate::Target::WindowsX64, crate::Target::WindowsAarch64] {
+    for &target in super::PE_TARGETS {
         for headers in [
             "#include <string.h>\n",
             "#include <string.h>\n#include <wchar.h>\n",
@@ -2620,6 +2649,7 @@ fn windows_string_h_declares_the_ucrt_wide_string_functions() {
 /// exports no `_wcreate_locale`: the image imports its `_create_locale`, and
 /// links beside the formatting and conversion that run in a ucrtbase.dll
 /// locale.
+#[cfg(feature = "assembler")]
 #[test]
 fn windows_stdlib_minmax_and_wcreate_locale_follow_the_ucrt() {
     const CHECKS: &str = "#include <stdio.h>\n\
@@ -2636,7 +2666,7 @@ fn windows_stdlib_minmax_and_wcreate_locale_follow_the_ucrt() {
         ("__stdio_common_vsprintf", "ucrtbase.dll"),
         ("GetProcAddress", "kernel32.dll"),
     ];
-    for target in [crate::Target::WindowsX64, crate::Target::WindowsAarch64] {
+    for &target in super::PE_TARGETS {
         for headers in [
             "#include <stdlib.h>\n#include <locale.h>\n",
             "#define NOMINMAX\n#include <windows.h>\n#include <stdlib.h>\n#include <locale.h>\n",
@@ -2658,6 +2688,7 @@ fn windows_stdlib_minmax_and_wcreate_locale_follow_the_ucrt() {
 /// as MSVC declares them, and `_CRT_DECLARE_NONSTDC_NAMES` defined to 0 (the
 /// UCRT's opt-out) or mingw-w64's `NO_OLDNAMES` frees each for the program;
 /// the underscored names stay. A program's own `strdup` imports nothing.
+#[cfg(feature = "assembler")]
 #[test]
 fn windows_nonstdc_names_follow_the_crt_switch() {
     const HEADERS: &str = "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n\
@@ -2684,7 +2715,7 @@ fn windows_nonstdc_names_follow_the_crt_switch() {
         fstat + tzset + creat + execl + fdopen + P_NOWAIT + O_BINARY + S_IFMT +\n\
         _P_NOWAIT + _O_BINARY + _SH_DENYNO + S_ISDIR(_S_IFDIR) + (int)_strdup(\"\")[0];\n\
         }\n";
-    for target in [crate::Target::WindowsX64, crate::Target::WindowsAarch64] {
+    for &target in super::PE_TARGETS {
         assert_windows_unit_imports(target, &alloc::format!("{HEADERS}{DECLARED}"), &[]);
         for opt_out in [
             "#define _CRT_DECLARE_NONSTDC_NAMES 0\n",
@@ -2706,6 +2737,7 @@ fn windows_nonstdc_names_follow_the_crt_switch() {
 /// asctime, ctime and their reentrant forms link from the C-library sources,
 /// which write C17's format over msvcrt.dll's localtime and import neither
 /// of msvcrt.dll's, whose day of the month is zero-padded.
+#[cfg(feature = "assembler")]
 #[test]
 fn windows_math_and_asctime_import_the_entry_points_their_dlls_export() {
     const M: &str = "msvcrt.dll";
@@ -2728,7 +2760,7 @@ fn windows_math_and_asctime_import_the_entry_points_their_dlls_export() {
         ("ctime", "localtime", M),
         ("ctime_r", "localtime", M),
     ];
-    for target in [crate::Target::WindowsX64, crate::Target::WindowsAarch64] {
+    for &target in super::PE_TARGETS {
         let headers = "#define _POSIX_C_SOURCE 200809L\n#include <math.h>\n#include <time.h>\n";
         let image = assert_windows_imports(target, headers, &imports);
         for name in ["asctime", "ctime"] {
@@ -2746,6 +2778,7 @@ fn windows_math_and_asctime_import_the_entry_points_their_dlls_export() {
 /// the UCRT's locale and stdin, not msvcrt.dll's. The floating conversions
 /// find ucrtbase.dll's `_strtod_l` family by name, importing none of it.
 /// `<unistd.h>` binds the exec family as `<process.h>` does.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "assembler"))]
 #[test]
 fn windows_crt_names_import_the_entry_points_their_dlls_export() {
     use crate::Target;
@@ -2825,10 +2858,10 @@ fn windows_crt_names_import_the_entry_points_their_dlls_export() {
 /// through msvcrt.dll's `_lock` / `_unlock` for its static streams and
 /// kernel32's critical-section calls for the rest, msvcrt exporting no
 /// `_lock_file`.
+#[cfg(feature = "assembler")]
 #[test]
 fn windows_stream_scanners_take_the_stream_lock() {
-    use crate::Target;
-    for target in [Target::WindowsX64, Target::WindowsAarch64] {
+    for &target in super::PE_TARGETS {
         assert_windows_unit_imports(
             target,
             "#include <stdio.h>\n\
@@ -2847,9 +2880,10 @@ fn windows_stream_scanners_take_the_stream_lock() {
 /// taking each one's address imports no C-library scanner, and converts
 /// floating input through ucrtbase.dll's `_strtod_l` and `_strtof_l`, found
 /// by name, so it imports neither.
+#[cfg(feature = "assembler")]
 #[test]
 fn windows_scanners_import_no_crt_scanner() {
-    use crate::{Compiler, NativeOptions, Target};
+    use crate::{Compiler, NativeOptions};
     const SRC: &str = "#include <stdio.h>\n#include <wchar.h>\n\
         typedef void (*fn)(void);\n\
         static const fn used[] = {(fn)scanf, (fn)fscanf, (fn)sscanf, (fn)vscanf, (fn)vfscanf,\n\
@@ -2867,7 +2901,7 @@ fn windows_scanners_import_no_crt_scanner() {
         "__stdio_common_vfscanf",
         "__stdio_common_vswscanf",
     ];
-    for target in [Target::WindowsX64, Target::WindowsAarch64] {
+    for &target in super::PE_TARGETS {
         let program = Compiler::with_target(SRC.to_string(), target)
             .compile()
             .unwrap_or_else(|e| panic!("{target:?}: {e}"));
@@ -3029,9 +3063,10 @@ fn assert_header_declarations_resolve(target: crate::Target, own_library: &[&str
 /// Every declaration a bundled header makes for a Windows target resolves at
 /// link. A name mingw-w64 does not declare is left undeclared instead
 /// (`native-compilation.md` states the rule).
+#[cfg(feature = "assembler")]
 #[test]
 fn windows_header_declarations_resolve_at_link() {
-    for target in [crate::Target::WindowsX64, crate::Target::WindowsAarch64] {
+    for &target in super::PE_TARGETS {
         assert_header_declarations_resolve(target, &[]);
     }
 }
@@ -3043,6 +3078,7 @@ fn windows_header_declarations_resolve_at_link() {
 /// names an object as well as a function, so an object declaration serves
 /// too. A binding a header makes without a declaration routes the one the
 /// source makes itself, and agrees with the header that declares the name.
+#[cfg(feature = "inline-asm")]
 #[test]
 fn bundled_bindings_come_with_a_prototype() {
     use crate::c5::preprocessor::Preprocessor;
@@ -3127,6 +3163,7 @@ fn bundled_bindings_come_with_a_prototype() {
 /// resolves at link. A name the platform's C library does not provide is
 /// left undeclared there. The gettext functions and crypt are what a
 /// program's own libintl and libcrypt supply.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "inline-asm"))]
 #[test]
 fn posix_header_declarations_resolve_at_link() {
     const OWN: &[&str] = &[
@@ -3300,6 +3337,7 @@ fn host_glibc_release(host: &mut crate::StdHost) -> Option<(u32, u32)> {
 /// (`48 8B`, an IAT-slot load) rather than `lea` (`48 8D`, an
 /// address-of), and that no `jmp [rip]` thunk (`FF 25`) stands in
 /// for the data symbol.
+#[cfg(all(badc_x86_64, feature = "assembler"))]
 #[test]
 fn data_import_lowers_as_iat_load_not_thunk_on_windows_x64() {
     use crate::{Compiler, NativeOptions, Target};
@@ -3383,6 +3421,7 @@ fn data_import_lowers_as_iat_load_not_thunk_on_windows_x64() {
 /// slot and silently drop the binding, so the link rejects the collision
 /// as a diagnostic. (On ELF the same dual is the design: the local
 /// definition is the COPY destination.)
+#[cfg(all(badc_x86_64, feature = "assembler"))]
 #[test]
 fn data_binding_with_local_definition_is_a_link_error_on_windows_x64() {
     use crate::{CompileOptions, Compiler, NativeOptions, Target};
@@ -3411,6 +3450,7 @@ fn data_binding_with_local_definition_is_a_link_error_on_windows_x64() {
 /// import-by-name entry against the DLL's export table, and msvcrt
 /// exports `_environ`, not the local alias. Emitting the local name
 /// loads with STATUS_ENTRYPOINT_NOT_FOUND (0xC0000139).
+#[cfg(all(badc_x86_64, feature = "assembler"))]
 #[test]
 fn data_import_renamed_binding_uses_export_name_on_windows_x64() {
     use crate::{CompileOptions, Compiler, NativeOptions, Target};
@@ -3447,6 +3487,7 @@ fn data_import_renamed_binding_uses_export_name_on_windows_x64() {
 /// (the runtime included) may define them locally -- a local slot
 /// shadows the import and reads NULL, which upstream surfaced as an
 /// empty environment in every spawned child process.
+#[cfg(all(badc_x86_64, feature = "assembler"))]
 #[test]
 fn windows_x64_environ_family_resolves_to_msvcrt_data_imports() {
     use crate::{CompileOptions, Compiler, NativeOptions, Target};
@@ -3483,6 +3524,7 @@ fn windows_x64_environ_family_resolves_to_msvcrt_data_imports() {
 /// `_get_wenviron` accessor functions. ucrtbase's `__p__*` accessors
 /// must not appear: they read UCRT's separate environment copy, which
 /// msvcrt's getenv / _putenv / _wgetenv never update.
+#[cfg(all(badc_aarch64, feature = "assembler"))]
 #[test]
 fn windows_arm64_environ_family_lowers_via_msvcrt_accessors() {
     use crate::{CompileOptions, Compiler, NativeOptions, Target};
@@ -3527,6 +3569,7 @@ fn windows_arm64_environ_family_lowers_via_msvcrt_accessors() {
 /// the `.note.badc` binding map; without an entry the import falls
 /// back to descriptor 0, which here is kernel32.dll -- a DLL that does
 /// not export `_environ`, so the image would fail to load.
+#[cfg(all(badc_x86_64, feature = "assembler"))]
 #[test]
 fn data_import_routes_to_declaring_dylib_on_windows_x64() {
     use crate::{CompileOptions, Compiler, NativeOptions, Target};
@@ -3558,9 +3601,10 @@ fn data_import_routes_to_declaring_dylib_on_windows_x64() {
 /// taking each one's address imports none of msvcrt's formatters, and
 /// formats through ucrtbase.dll's `__stdio_common_vsprintf` and
 /// `__stdio_common_vswprintf`.
+#[cfg(feature = "assembler")]
 #[test]
 fn windows_printf_family_formats_through_ucrtbase() {
-    use crate::{Compiler, NativeOptions, Target};
+    use crate::{Compiler, NativeOptions};
     const SRC: &str = "#include <stdio.h>\n#include <wchar.h>\n\
         typedef void (*fn)(void);\n\
         static const fn used[] = {(fn)printf, (fn)fprintf, (fn)sprintf, (fn)snprintf,\n\
@@ -3583,7 +3627,7 @@ fn windows_printf_family_formats_through_ucrtbase() {
         "_vsnwprintf",
         "_vscwprintf",
     ];
-    for target in [Target::WindowsX64, Target::WindowsAarch64] {
+    for &target in super::PE_TARGETS {
         let program = Compiler::with_target(SRC.to_string(), target)
             .compile()
             .unwrap_or_else(|e| panic!("{target:?}: {e}"));
@@ -3613,9 +3657,10 @@ fn windows_printf_family_formats_through_ucrtbase() {
 /// The narrow and the wide printf families are separate members on Windows:
 /// an image that calls one imports no formatter of the other, nor any of the
 /// UCRT's that only its stream formatters call.
+#[cfg(feature = "assembler")]
 #[test]
 fn windows_printf_family_imports_only_the_formatter_it_calls() {
-    use crate::{Compiler, NativeOptions, Target};
+    use crate::{Compiler, NativeOptions};
     const NARROW: &str =
         "#include <stdio.h>\nint main(void) { return printf(\"%d\\n\", 4) < 0; }\n";
     const WIDE: &str =
@@ -3628,7 +3673,7 @@ fn windows_printf_family_imports_only_the_formatter_it_calls() {
         "__stdio_common_vswprintf_s",
         "__stdio_common_vswprintf_p",
     ];
-    for target in [Target::WindowsX64, Target::WindowsAarch64] {
+    for &target in super::PE_TARGETS {
         for (src, called) in [(NARROW, UCRT[0]), (WIDE, UCRT[3])] {
             let program = Compiler::with_target(src.to_string(), target)
                 .compile()
@@ -3689,6 +3734,7 @@ fn pe_section_dims(image: &[u8], name: &[u8; 8]) -> Option<(u32, u32, u32)> {
 /// past its SizeOfRawData -- the loader zero-fills the tail and the
 /// bytes never reach disk. Every other section's RVA must clear the
 /// enlarged `.data` extent so the bss tail does not overlap it.
+#[cfg(all(badc_x86_64, feature = "assembler"))]
 #[test]
 fn bss_segregation_extends_pe_data_virtual_size() {
     use crate::{NativeOptions, Target};
@@ -3995,7 +4041,7 @@ fn count_slot_references(
 /// to code expecting its value, and every later dereference is off by
 /// one indirection. Each of the three image writers patches the site
 /// with its own helper, so the property is checked on every target.
-#[cfg(feature = "linker")]
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "assembler"))]
 #[test]
 fn an_import_slot_reference_reads_the_slot_on_every_target() {
     use crate::{Compiler, NativeOptions, Target};
@@ -4046,17 +4092,11 @@ fn an_import_slot_reference_reads_the_slot_on_every_target() {
 #[cfg(feature = "linker")]
 #[test]
 fn a_shared_library_data_import_reads_its_slot_on_every_target() {
-    use crate::{Compiler, NativeOptions, Target};
+    use crate::{Compiler, NativeOptions};
     const SRC: &str = "extern int host_var;\nextern int host_fn(void);\n\
                        #pragma export(read_var)\nint read_var(void) { return host_var; }\n\
                        #pragma export(call_fn)\nint call_fn(void) { return host_fn(); }\n";
-    for target in [
-        Target::LinuxX64,
-        Target::LinuxAarch64,
-        Target::WindowsX64,
-        Target::WindowsAarch64,
-        Target::MacOSAarch64,
-    ] {
+    for target in super::native_targets() {
         let program = Compiler::with_target(SRC.to_string(), target)
             .compile()
             .unwrap_or_else(|e| panic!("{target:?}: compile: {e:?}"));
@@ -4173,6 +4213,7 @@ pub(super) fn elf_func_value(b: &[u8], name: &str) -> Option<u64> {
 /// with an empty arm and a `do` left by `break`, decoded on both ELF
 /// targets at `-O0` and `-O`. The instructions are decoded: a zero-distance
 /// x86-64 `jmp` is `eb 00` once relaxed, not `e9 00 00 00 00`.
+#[cfg(all(badc_aarch64, badc_x86_64))]
 #[test]
 fn jmp_to_next_block_falls_through() {
     use super::perf_codegen::{
@@ -4181,7 +4222,7 @@ fn jmp_to_next_block_falls_through() {
     let src = "int rejoin(int x) { int r; if (x > 0) { r = 1; } else { r = 2; } return r + x; }\n\
                int empty_arm(int x) { if (x) { } else { } return x; }\n\
                int left_by_break(int x) { do { if (x) break; x += 3; } while (0); return x; }\n";
-    for optimize in [false, true] {
+    for &optimize in super::optimization_levels() {
         for name in ["rejoin", "empty_arm", "left_by_break"] {
             let ws = a64_at(src, name, optimize);
             assert!(
@@ -4304,6 +4345,7 @@ fn stacked_case_labels_share_one_jump_table_target() {
 /// which observes its upper bits, so the extension is kept. Verify the
 /// encoded byte sequence shows up and the pre-canonicalization shift
 /// pair (a `movz xN, #32` feeding an `lsl`) does not.
+#[cfg(all(badc_aarch64, badc_x86_64))]
 #[test]
 fn sxtw_fold_collapses_int_mul_sign_narrow() {
     use crate::{NativeOptions, Target, emit_native_with_options};
@@ -4447,6 +4489,7 @@ fn ssa_build_binop_imm_identity_and_zero_collapse() {
 /// The structural marker -- the frame record as the entry's first
 /// instruction -- locks the elision in. A regression that brings the
 /// homes back gets caught here before it reaches the perf workloads.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn native_eligible_callee_skips_param_spill_in_prologue() {
     use crate::{Compiler, NativeOptions, Target, emit_native_with_options};
@@ -4496,6 +4539,7 @@ fn native_eligible_callee_skips_param_spill_in_prologue() {
 /// matching `sub sp` / `add sp` pair on every call. With this
 /// commit the function lowers to `stp fp,lr; mov fp,sp; mov w0,1;
 /// ldp fp,lr; ret` -- five instructions, twenty bytes.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn dead_local_only_function_skips_frame_sub_sp() {
     use crate::{Compiler, NativeOptions, Target, emit_native_with_options};
@@ -4568,6 +4612,7 @@ fn contains_bytes(hay: &[u8], needle: &[u8]) -> bool {
 /// rsi the reverse). The argument marshaller resolves it with a single
 /// `xchg rdi, rsi` (REX.W 87, bytes 48 87) rather than a three-move
 /// shuffle through a scratch register.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_arg_permutation_cycle_uses_xchg() {
     use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
@@ -4616,6 +4661,7 @@ fn x64_arg_permutation_cycle_uses_xchg() {
 /// which forced a frame on every function and elided none.) The body
 /// adds three arguments, so it exercises the `Binop` path that the old
 /// over-broad save predicate always flagged.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_spillfree_leaf_elides_frame_and_scratch_save() {
     use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
@@ -4685,6 +4731,7 @@ fn x64_spillfree_leaf_elides_frame_and_scratch_save() {
 /// the PE) so a regression that reverts the call site to the 16-byte
 /// push, drops the x7 spill, or restores the 16-byte `va_arg` stride is
 /// caught without a Windows box.
+#[cfg(badc_aarch64)]
 #[test]
 fn c5_internal_variadic_lowers_to_win_arm64_host_abi() {
     use crate::{Compiler, NativeOptions, Target};
@@ -4755,7 +4802,8 @@ fn c5_internal_variadic_lowers_to_win_arm64_host_abi() {
 /// image entry is `__c5_entry`, and the default `main` need not exist.
 #[test]
 fn user_defined_c5_entry_links_freestanding() {
-    use crate::{CompileOptions, Compiler, NativeOptions, Target};
+    use crate::{CompileOptions, Compiler, NativeOptions};
+    let target = super::test_elf_target();
     let src = "\
         #pragma dylib(libc, \"libc.so.6\")\n\
         #pragma binding(libc::exit, \"exit\")\n\
@@ -4763,13 +4811,13 @@ fn user_defined_c5_entry_links_freestanding() {
         void __c5_entry(void *sp, long off) { (void)sp; (void)off; exit(0); }\n";
     let program = Compiler::with_options(
         src.to_string(),
-        Target::LinuxX64,
+        target,
         CompileOptions::default().with_no_entry_point(true),
     )
     .compile()
     .expect("compile");
     // Links without a `main` and without the embedded runtime.
-    let bytes = super::link_freestanding(&program, Target::LinuxX64, NativeOptions::default())
+    let bytes = super::link_freestanding(&program, target, NativeOptions::default())
         .expect("freestanding link must not require `main`");
     let has = |needle: &str| bytes.windows(needle.len()).any(|w| w == needle.as_bytes());
     assert!(
@@ -4787,6 +4835,7 @@ fn user_defined_c5_entry_links_freestanding() {
 /// with the link inputs, so it must be reported in the `error: <message>`
 /// form every diagnostic reader keys on rather than as a bare sentence a
 /// log scraper cannot find.
+#[cfg(badc_x86_64)]
 #[test]
 fn pe_entry_stub_without_runtime_reports_a_link_error() {
     use crate::{NativeOptions, Target, emit_native_with_options};
@@ -4804,6 +4853,7 @@ fn pe_entry_stub_without_runtime_reports_a_link_error() {
 /// genuine `LOCK XADD`, not a plain load-op-store. Confirm the emitted
 /// x86_64 image carries the `F0` LOCK prefix immediately followed by
 /// the XADD opcode `0F C1` (the 64-bit add form).
+#[cfg(badc_x86_64)]
 #[test]
 fn atomic_fetch_add_emits_lock_xadd_x86_64() {
     use crate::{NativeOptions, Target, emit_native_with_options};
@@ -4826,6 +4876,7 @@ fn atomic_fetch_add_emits_lock_xadd_x86_64() {
 /// C11 7.17.7.4 + Intel SDM Vol.2: `atomic_compare_exchange_strong`
 /// must lower to a `LOCK CMPXCHG`. Confirm the emitted x86_64 image
 /// carries the CMPXCHG opcode `0F B1`.
+#[cfg(badc_x86_64)]
 #[test]
 fn atomic_compare_exchange_emits_cmpxchg_x86_64() {
     use crate::{NativeOptions, Target, emit_native_with_options};
@@ -4848,6 +4899,7 @@ fn atomic_compare_exchange_emits_cmpxchg_x86_64() {
 /// compare-exchange: `LOCK CMPXCHG16B` on x86-64 and `CASP` on aarch64,
 /// never two 8-byte accesses, which would tear. The runtime behavior is
 /// `atomic_int128_operations.c`.
+#[cfg(all(badc_aarch64, badc_x86_64))]
 #[test]
 fn atomic128_lowers_to_the_paired_compare_exchange() {
     use crate::{NativeOptions, Target, emit_native_with_options};
@@ -4928,7 +4980,7 @@ fn typed_overflow_builtins_check_their_result_pointer() {
 /// `int128_overflow_builtin.c`.
 #[test]
 fn builtin_overflow_on_128bit_operand_lowers_inline() {
-    use crate::{NativeOptions, Target, emit_native_with_options};
+    use crate::{NativeOptions, emit_native_with_options};
     let program = super::compile_str_bare(
         "int f(unsigned __int128 a, unsigned __int128 b, unsigned __int128 *r){ \
              return __builtin_add_overflow(a, b, r); } \
@@ -4936,7 +4988,7 @@ fn builtin_overflow_on_128bit_operand_lowers_inline() {
              return __builtin_mul_overflow(a, b, r); } \
          int main(){ return 0; }",
     );
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         emit_native_with_options(&program, target, NativeOptions::default())
             .expect("128-bit __builtin_*_overflow must lower");
     }
@@ -4945,6 +4997,7 @@ fn builtin_overflow_on_128bit_operand_lowers_inline() {
 /// An x86 `x` (xmm) inline-asm operand is a 16-byte vector or a `float` /
 /// `double` in the low lane; one of another type, such as `int`, is rejected
 /// at parse rather than moved at a width its storage does not have.
+#[cfg(feature = "inline-asm")]
 #[test]
 fn x_inline_asm_operand_is_a_vector_or_a_floating_scalar() {
     use crate::{Compiler, Target};
@@ -5177,6 +5230,7 @@ fn a_builtin_operand_converts_to_the_type_the_builtin_takes() {
 /// instruction, for a seq_cst fetch-add the acquire-release `LDADDAL`.
 /// Match it by the bits that do not depend on the registers:
 /// `11_111000_1_1_1 Rs 0_000_00 Rn Rt`.
+#[cfg(badc_aarch64)]
 #[test]
 fn atomic_rmw_emits_ldaddal_aarch64() {
     use crate::{NativeOptions, Target, emit_native_with_options};
@@ -5201,6 +5255,7 @@ fn atomic_rmw_emits_ldaddal_aarch64() {
 /// loop. Match the opcode words by the fixed bits independent of the
 /// register fields: LDAXP is `11001000_0111_1111_1_Rt2_Rn_Rt` and STLXP is
 /// `11001000_001_Rs_1_Rt2_Rn_Rt`.
+#[cfg(all(badc_aarch64, feature = "inline-asm"))]
 #[test]
 fn atomic128_emits_ldaxp_stlxp_aarch64() {
     use crate::{NativeOptions, Target, emit_native_with_options};
@@ -5241,6 +5296,7 @@ fn atomic128_emits_ldaxp_stlxp_aarch64() {
 /// (bit 15, the acquire/release `o0`, is 0, distinguishing them from
 /// LDAXP / STLXP); the plain LDP / STP by the zero-offset form over a base
 /// other than sp, which the frame-save pairs (base sp) never use.
+#[cfg(all(badc_aarch64, feature = "inline-asm"))]
 #[test]
 fn atomic128_emits_ldp_stp_ldxp_stxp_aarch64() {
     use crate::{NativeOptions, Target, emit_native_with_options};
@@ -5301,6 +5357,7 @@ fn atomic128_emits_ldp_stp_ldxp_stxp_aarch64() {
     );
 }
 
+#[cfg(all(badc_aarch64, feature = "inline-asm"))]
 #[test]
 fn atomic128_positional_ldp_load_pair_aarch64() {
     // The aligned 128-bit load-extract idiom writes its `ldp` with positional
@@ -5329,6 +5386,7 @@ fn atomic128_positional_ldp_load_pair_aarch64() {
     );
 }
 
+#[cfg(all(badc_aarch64, feature = "inline-asm"))]
 #[test]
 fn atomic128_store_insert_aarch64() {
     // The masked 128-bit store-insert `*mem = (*mem & ~msk) | val` lowers to
@@ -5375,6 +5433,7 @@ fn atomic128_store_insert_aarch64() {
 /// `b.ne`, `stxp`/`stlxp` and `cbnz` each go through the per-instruction
 /// inline-asm encoder. Before `ldxp` gained a catalog row this failed to
 /// encode; the test locks the generic encoding and the plain / release forms.
+#[cfg(all(badc_aarch64, feature = "inline-asm"))]
 #[test]
 fn atomic128_cmpxchg_llsc_generic_encoder_aarch64() {
     use crate::{NativeOptions, Target, emit_native_with_options};
@@ -5432,6 +5491,7 @@ fn atomic128_cmpxchg_llsc_generic_encoder_aarch64() {
 /// base register, substituted as `[xN]`. Operand registers assign in pool
 /// order (x0, x1, ...), so the expected words are exact; each is verified
 /// against `clang -target aarch64-linux-gnu`.
+#[cfg(all(badc_aarch64, feature = "inline-asm"))]
 #[test]
 fn q_constraint_acquire_release_aarch64() {
     use crate::{Compiler, NativeOptions, Target, emit_native_with_options};
@@ -5463,6 +5523,7 @@ fn q_constraint_acquire_release_aarch64() {
 /// the register holding the object's address, both in a plain template and
 /// in one the assembler directive pass substitutes. Each word is verified
 /// against `clang -target aarch64-linux-gnu`.
+#[cfg(all(badc_aarch64, feature = "inline-asm"))]
 #[test]
 fn m_constraint_substitutes_as_a_memory_reference_aarch64() {
     use crate::{Compiler, NativeOptions, Target, emit_native_with_options};
@@ -5506,6 +5567,7 @@ fn m_constraint_substitutes_as_a_memory_reference_aarch64() {
 /// feeds both exclusive instructions, and the `%w` modifiers on the other
 /// operands are unaffected. The four words must be contiguous; each is
 /// verified against `clang -target aarch64-linux-gnu`.
+#[cfg(all(badc_aarch64, feature = "inline-asm"))]
 #[test]
 fn q_constraint_llsc_loop_aarch64() {
     use crate::{Compiler, NativeOptions, Target, emit_native_with_options};
@@ -5597,9 +5659,10 @@ fn elf64_section_addr_size(obj: &[u8], name: &str) -> Option<(u64, u64)> {
 /// pointer initializer into it, must resolve to the global's `.bss`
 /// address through a full link. Locks the synth + ELF-writer bss path
 /// and the `.bss` section header in a linked executable.
+#[cfg(feature = "inline-asm")]
 #[test]
 fn bss_segregation_resolves_data_pointer_into_bss() {
-    use crate::{NativeOptions, Target};
+    use crate::NativeOptions;
     let opts = NativeOptions {
         bss_segregate: true,
         ..NativeOptions::new()
@@ -5608,7 +5671,7 @@ fn bss_segregation_resolves_data_pointer_into_bss() {
         "long g[8]; long *const gp = &g[3]; \
          int main(void){ return gp == &g[3] ? 0 : 1; }",
     );
-    let bytes = super::link_executable_with_runtime(&program, Target::LinuxX64, opts)
+    let bytes = super::link_executable_with_runtime(&program, super::test_elf_target(), opts)
         .expect("link LinuxX64");
     let (bss_addr, bss_size) =
         elf64_section_addr_size(&bytes, ".bss").expect(".bss section must be present");
@@ -5638,13 +5701,13 @@ fn bss_segregation_resolves_data_pointer_into_bss() {
 /// it belongs in `.rodata`.
 #[test]
 fn zero_local_aggregate_emits_no_writable_template() {
-    use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{Compiler, NativeOptions, OutputKind, emit_native_with_options};
     let src = "\
         extern void sink(void *);\n\
         void zero(void) { unsigned counter[2] = { 0 }; sink(counter); }\n\
         void big(void) { char buf[512] = { 0 }; sink(buf); }\n\
         void nonzero(void) { unsigned a[4] = { 1, 2, 3, 4 }; sink(a); }\n";
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let copts = crate::CompileOptions {
             no_entry_point: true,
             ..Default::default()
@@ -6545,12 +6608,12 @@ fn a_record_after_a_zero_length_array_member_keeps_its_storage() {
 /// b[0])`). The `[0]` object itself stays empty.
 #[test]
 fn a_zero_length_bound_does_not_carry_to_another_declarator() {
-    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind};
     let src = "typedef int T[];\n\
                int z[0];\n\
                T t;\n\
                int (*fa[])(int b[0]);\n";
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let program = Compiler::with_options(
             src.to_string(),
             target,
@@ -6649,6 +6712,7 @@ fn windows_arm64_variadic_calls_pass_a_named_float_as_its_own_bits() {
 /// the unit defines takes: every argument in x0..x7 then the stack, a named
 /// `float` as its 32 bits, a named homogeneous aggregate as its bytes. The
 /// call's FP mask states the argument types there as elsewhere.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn windows_arm64_variadic_imports_pass_named_arguments_in_the_integer_bank() {
     use crate::Target;
@@ -6904,9 +6968,10 @@ fn a_vla_block_keeps_its_own_storage() {
 /// whose debug gate was the only -g/codegen coupling. Emit with
 /// debug info on and off for each ELF target and require
 /// byte-identical `.text`.
+#[cfg(feature = "debuginfo")]
 #[test]
 fn debug_info_does_not_change_codegen() {
-    use crate::{NativeOptions, Target, emit_native_with_options};
+    use crate::{NativeOptions, emit_native_with_options};
     let program = super::compile_str(
         r#"
             int coalesce_me(int n) {
@@ -6918,7 +6983,7 @@ fn debug_info_does_not_change_codegen() {
             int main() { return coalesce_me(7); }
         "#,
     );
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let emit = |debug: bool| {
             emit_native_with_options(
                 &program,
@@ -6949,6 +7014,7 @@ fn debug_info_does_not_change_codegen() {
 /// order and byte-walk the emitted directory: the name table must come
 /// out sorted with each name's ordinal still selecting its own
 /// function's AddressOfFunctions slot.
+#[cfg(badc_x86_64)]
 #[test]
 fn pe_export_name_table_is_lexically_sorted() {
     use crate::badc_backend::linker::{
@@ -7171,6 +7237,7 @@ fn elf64_shdr_addr_off(b: &[u8], want: &str) -> Option<(u64, u64)> {
 /// legacy-SSE aligned loads (`xorps`/`movaps`) fault on a misaligned
 /// operand. Link the foreign object after a badc unit and check the
 /// constant's final vaddr.
+#[cfg(badc_x86_64)]
 #[test]
 fn foreign_cst16_section_lands_sixteen_aligned_in_image() {
     use crate::badc_backend::linker::{
@@ -7303,6 +7370,7 @@ fn constant_condition_drops_dead_branch_call() {
 /// displacement into the immediate-offset encoding. The load side used
 /// to hard-code offset 0 while the store side honored it, masked only
 /// by the fold declining FP kinds.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn aarch64_fp_access_folds_constant_displacement() {
     use crate::badc_codegen::ir::{Inst, LoadKind, StoreKind};
@@ -7392,6 +7460,7 @@ fn aarch64_fp_access_folds_constant_displacement() {
 /// 16-byte structs leave 257 on the AAPCS64 stack: 257 * 16 = 4112 =
 /// 4096 + 16 bytes. The raw encoder used to fold 4112 into the
 /// `lsl #12` bit and adjust SP by 65536 instead.
+#[cfg(badc_aarch64)]
 #[test]
 fn aarch64_frame_reserves_wide_outgoing_area_once() {
     use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
@@ -7631,6 +7700,7 @@ fn int_const_cast_to_float_folds_to_imm() {
 /// x86_64: an int->float convert emits an `xorps` of the destination
 /// (dependency break) before `cvtsi2ss`, and the direct single-precision
 /// convert means no `cvtss2sd` / `cvtsd2ss` (opcode `0F 5A`) double hop.
+#[cfg(badc_x86_64)]
 #[test]
 fn x64_int_to_float_breaks_dep_and_avoids_double_hop() {
     use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
@@ -7689,6 +7759,7 @@ fn x64_int_to_float_breaks_dep_and_avoids_double_hop() {
 /// take the local-exec relocations against its TLS sections; an extern
 /// one, which a shared library may define, the initial-exec ones against
 /// its symbol.
+#[cfg(all(badc_aarch64, badc_x86_64))]
 #[test]
 fn relocatable_elf_reads_own_thread_locals_local_exec_and_others_initial_exec() {
     use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
@@ -7801,6 +7872,7 @@ fn relocatable_elf_reads_own_thread_locals_local_exec_and_others_initial_exec() 
 /// it, as the other address-producing lowerings do. Refusing the place
 /// fails the build only under the pressure caps, which is the register
 /// matrix rather than a default run.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn thread_local_address_lowers_with_a_spilled_destination() {
     use crate::badc_codegen::ssa::reg_alloc::with_pool_size_override;
@@ -7838,7 +7910,7 @@ fn thread_local_address_lowers_with_a_spilled_destination() {
 #[test]
 fn internal_linkage_data_objects_are_named_by_local_symbols() {
     use crate::badc_backend::object::elf_abi::{SHT_SYMTAB, STB_LOCAL, STT_OBJECT};
-    use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{Compiler, NativeOptions, OutputKind, emit_native_with_options};
     let src = "static const int s_const_scalar = 7;\n\
                static int s_mut_scalar = 11;\n\
                int g_global = 3;\n\
@@ -7848,7 +7920,7 @@ fn internal_linkage_data_objects_are_named_by_local_symbols() {
                int *bump(void) { static int local_mut = 28; return &local_mut; }\n\
                int rd(void) { return s_const_scalar + s_mut_scalar; }\n\
                int main(void) { return rd() + *bump() + who()[0] + pp->a; }\n";
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let program = Compiler::with_target(src.to_string(), target)
             .compile()
             .expect("compile");
@@ -7924,7 +7996,7 @@ fn internal_linkage_data_objects_are_named_by_local_symbols() {
 #[test]
 fn undefined_references_stay_untyped() {
     use crate::badc_backend::object::elf_abi::{STT_NOTYPE, STT_TLS};
-    use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{Compiler, NativeOptions, OutputKind, emit_native_with_options};
     let src = "extern char ext_array[];\n\
                extern void ext_fn_addr(void);\n\
                extern void ext_fn_call(void);\n\
@@ -7935,7 +8007,7 @@ fn undefined_references_stay_untyped() {
                        + (unsigned long)ext_tls;\n\
                }\n\
                int main(void) { return (int)f(); }\n";
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let program = Compiler::with_target(src.to_string(), target)
             .compile()
             .expect("compile");
@@ -7989,6 +8061,7 @@ fn undefined_references_stay_untyped() {
 /// `STT_TLS` symbol: a defined one, internal linkage included, and an
 /// import only assembly reaches, which GNU as types `STT_TLS` and GNU ld
 /// requires of a reference to a thread-local definition.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "assembler"))]
 #[test]
 fn asm_thread_local_relocations_name_tls_symbols() {
     use crate::badc_backend::object::elf_abi::{STB_GLOBAL, STB_LOCAL, STT_TLS};
@@ -8043,16 +8116,17 @@ fn asm_thread_local_relocations_name_tls_symbols() {
 /// name, one per ID, which keeps the bytes clang writes there (a string
 /// literal beside an array placed in the section by attribute) out of the
 /// section without the ID.
+#[cfg(feature = "assembler")]
 #[test]
 fn asm_unique_sections_stay_apart() {
-    use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{Compiler, NativeOptions, OutputKind, emit_native_with_options};
     let src = "__asm__(\".section .t.prel,\\\"aw\\\",@progbits\\n.byte 1\\n\
                .section .t.prel,\\\"aMS\\\",@progbits,1,unique,1\\n.asciz \\\"s\\\"\\n\
                .section .t.prel,\\\"aw\\\",@progbits,unique,2\\n.byte 2\\n\
                .section .t.prel,\\\"aw\\\",@progbits\\n.byte 3\\n\
                .section .t.prel,\\\"aw\\\",@progbits,unique,2\\n.byte 4\\n.text\\n\");\n\
                int main(void) { return 0; }\n";
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let program = Compiler::with_target(src.to_string(), target)
             .compile()
             .expect("compile");
@@ -8079,6 +8153,7 @@ fn asm_unique_sections_stay_apart() {
 /// a gcc `sete %al` with no zero-extend) make the branch go the wrong
 /// way. Regression for a cross-unit `_Bool`-returning call whose `!f()`
 /// test took the wrong branch on garbage high bits.
+#[cfg(badc_x86_64)]
 #[test]
 fn external_bool_return_is_masked_before_branch() {
     crate::badc_codegen::ssa::reg_alloc::with_default_registers(|| {
@@ -8120,6 +8195,7 @@ fn external_bool_return_is_masked_before_branch() {
     })
 }
 
+#[cfg(all(badc_x86_64, feature = "inline-asm"))]
 #[test]
 fn naked_function_emits_body_only() {
     use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
@@ -8156,6 +8232,7 @@ fn naked_function_emits_body_only() {
     );
 }
 
+#[cfg(all(badc_x86_64, feature = "inline-asm"))]
 #[test]
 fn explicit_register_inline_asm_x64() {
     use crate::{NativeOptions, Target, emit_native_with_options};
@@ -8174,6 +8251,7 @@ fn explicit_register_inline_asm_x64() {
     assert!(has(&[0x41, 0x5f]), "pop %r15 = 41 5f");
 }
 
+#[cfg(all(badc_x86_64, feature = "inline-asm"))]
 #[test]
 fn inline_asm_call_symbol_x64() {
     use crate::{Compiler, NativeOptions, Target, emit_native_with_options};
@@ -8195,6 +8273,7 @@ fn inline_asm_call_symbol_x64() {
     );
 }
 
+#[cfg(all(badc_x86_64, feature = "inline-asm"))]
 #[test]
 fn local_label_jump_inline_asm_x64() {
     use crate::{NativeOptions, Target, emit_native_with_options};
@@ -8221,6 +8300,7 @@ fn local_label_jump_inline_asm_x64() {
     assert!(has(&[0x75, 0xfe]), "backward jne 3b");
 }
 
+#[cfg(all(badc_x86_64, feature = "inline-asm"))]
 #[test]
 fn in_out_port_forms_inline_asm_x64() {
     use crate::{NativeOptions, Target, emit_native_with_options};
@@ -8243,6 +8323,7 @@ fn in_out_port_forms_inline_asm_x64() {
     assert!(has(&[0xe7, 0x70]), "outl $0x70 = e7 70");
 }
 
+#[cfg(all(badc_x86_64, feature = "inline-asm"))]
 #[test]
 fn fxsave_fxrstor_inline_asm_x64() {
     use crate::{NativeOptions, Target, emit_native_with_options};
@@ -8267,6 +8348,7 @@ fn fxsave_fxrstor_inline_asm_x64() {
     assert!(has(1), "expected an `fxrstor m` (0F AE /1) encoding");
 }
 
+#[cfg(all(badc_x86_64, feature = "inline-asm"))]
 #[test]
 fn movd_mmx_inline_asm_x64() {
     use crate::{NativeOptions, Target, emit_native_with_options};
@@ -8292,6 +8374,7 @@ fn movd_mmx_inline_asm_x64() {
     assert!(!has_66, "MMX movd must not carry the 0x66 (XMM) prefix");
 }
 
+#[cfg(all(badc_x86_64, feature = "inline-asm"))]
 #[test]
 fn operandless_privileged_inline_asm_x64() {
     use crate::{NativeOptions, Target, emit_native_with_options};
@@ -8334,6 +8417,7 @@ fn operandless_privileged_inline_asm_x64() {
     assert!(has3(0x0F, 0x01, 0xC9), "expected `mwait` (0F 01 C9)");
 }
 
+#[cfg(all(badc_x86_64, feature = "inline-asm"))]
 #[test]
 fn descriptor_table_inline_asm_x64() {
     crate::badc_codegen::ssa::reg_alloc::with_default_registers(|| {
@@ -8383,6 +8467,7 @@ fn descriptor_table_inline_asm_x64() {
     })
 }
 
+#[cfg(all(badc_x86_64, feature = "inline-asm"))]
 #[test]
 fn control_debug_segment_mov_inline_asm_x64() {
     use crate::{NativeOptions, Target, emit_native_with_options};
@@ -8430,6 +8515,7 @@ fn control_debug_segment_mov_inline_asm_x64() {
     assert!(has_seg, "expected `mov cs, r` (8C reg=1)");
 }
 
+#[cfg(all(badc_x86_64, feature = "inline-asm"))]
 #[test]
 fn interlocked_and_halt_inline_asm_x64() {
     use crate::{NativeOptions, Target, emit_native_with_options};
@@ -8483,6 +8569,7 @@ fn interlocked_and_halt_inline_asm_x64() {
 /// A `register T v asm("reg")` local used as an `r` operand must be
 /// carried in exactly the named register: the template instruction's
 /// encoding fixes both source registers, so the bytes prove the pin.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "inline-asm"))]
 #[test]
 fn register_asm_variable_pins_the_named_register() {
     use crate::{Compiler, NativeOptions, Target};
@@ -8535,6 +8622,7 @@ fn register_asm_variable_pins_the_named_register() {
 /// x86-64 r11 (r10 stays the scratch) and AArch64 r0 via GCC's `rN`
 /// spelling. A `+r` output round-trips through the named register, and
 /// the staging never uses it as scratch, so the template bytes fix it.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "inline-asm"))]
 #[test]
 fn register_asm_variable_binds_scratch_neighbor_and_r_spelling() {
     use crate::{Compiler, NativeOptions, Target};
@@ -8584,6 +8672,12 @@ fn register_asm_variable_binds_scratch_neighbor_and_r_spelling() {
 
 /// `asm goto` lowers on both targets at -O0 and -O: the label branch
 /// leaves through a restore trampoline patched to the label's block.
+#[cfg(all(
+    badc_aarch64,
+    badc_x86_64,
+    feature = "optimizer",
+    feature = "inline-asm"
+))]
 #[test]
 fn asm_goto_emits_for_both_targets() {
     use crate::{Compiler, NativeOptions, Target};
@@ -8694,6 +8788,7 @@ fn a64_jump_table_entry(obj: &crate::badc_backend::linker::object::NativeObject)
 /// prologue / epilogue, and the published entry names the exit trampoline
 /// -- the store-back, then the label branch -- rather than the raw label
 /// block.
+#[cfg(all(badc_aarch64, feature = "inline-asm"))]
 #[test]
 fn a64_asm_goto_published_label_static_frame_region() {
     use crate::badc_backend::linker::object::NativeSymSection;
@@ -8751,6 +8846,7 @@ fn a64_asm_goto_published_label_static_frame_region() {
 /// A patch site whose every operand is an immediate takes no operand
 /// region: the function stays frameless (no sp adjustment, no frame
 /// record) and the published `%l` names the label's block itself.
+#[cfg(all(badc_aarch64, feature = "inline-asm"))]
 #[test]
 fn a64_asm_goto_immediate_patch_site_frameless() {
     use crate::badc_backend::linker::object::NativeSymSection;
@@ -8832,9 +8928,10 @@ fn elf_symbol_shndx(b: &[u8]) -> alloc::vec::Vec<(alloc::string::String, u16)> {
 /// `pair` is an integer register pair under both ABIs, the shape that
 /// reaches the parameter-cell path on each. Each helper is `static` and
 /// called once, so an inlined one leaves no symbol behind.
+#[cfg(feature = "optimizer")]
 #[test]
 fn a_write_into_a_struct_parameter_is_spliced() {
-    use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{Compiler, NativeOptions, OutputKind, emit_native_with_options};
     const SRC: &str = "\
         struct pair { long x, y; }; \
         static __attribute__((always_inline)) long bump(struct pair p, long k) \
@@ -8848,7 +8945,7 @@ fn a_write_into_a_struct_parameter_is_spliced() {
             { return overwrite(*p, q); } \
         long use_swap(struct pair *p) { return swap2(*p); }";
 
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let program = Compiler::with_options(
             SRC.to_string(),
             target,
@@ -8885,9 +8982,10 @@ fn a_write_into_a_struct_parameter_is_spliced() {
 /// AAPCS64 HFA; `dquad` is System V MEMORY class and a four-member HFA.
 /// Each helper is `static` and called once, so an inlined one leaves no
 /// symbol behind.
+#[cfg(feature = "optimizer")]
 #[test]
 fn aggregate_parameter_classes_are_all_spliced() {
-    use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{Compiler, NativeOptions, OutputKind, emit_native_with_options};
     const SRC: &str = "\
         struct big { long a, b, c, d, e; }; \
         struct dpair { double x, y; }; \
@@ -8902,7 +9000,7 @@ fn aggregate_parameter_classes_are_all_spliced() {
         double use_pair(struct dpair *p) { return pair_sum(*p); } \
         double use_quad(struct dquad *p) { return quad_sum(*p); }";
 
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let program = Compiler::with_options(
             SRC.to_string(),
             target,
@@ -9412,9 +9510,10 @@ fn sysv_x87_aggregates_return_as_their_eightbytes_merge() {
 /// every function reachable only through them and the extern they alone
 /// called, while the sibling global that is still referenced survives at
 /// an offset its `.text` relocation follows.
+#[cfg(feature = "optimizer")]
 #[test]
 fn post_inline_orphaned_static_and_its_relocations_drop() {
-    use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{Compiler, NativeOptions, OutputKind, emit_native_with_options};
     const SRC: &str = "\
         struct dev; \
         struct dev_ops { long long (*read)(struct dev *); long long (*write)(struct dev *); }; \
@@ -9428,7 +9527,7 @@ fn post_inline_orphaned_static_and_its_relocations_drop() {
         struct dev *make_dev(void *p) { return alloc_dev(p, &dead_ops); } \
         const char *tag(void) { return kept_tag; }";
 
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let program = Compiler::with_options(
             SRC.to_string(),
             target,
@@ -9530,7 +9629,7 @@ fn elf64_section_flags(obj: &[u8], name: &str) -> Option<u64> {
 #[test]
 fn string_literals_are_placed_in_read_only_data() {
     use crate::badc_backend::object::elf_abi::SHF_WRITE;
-    use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{Compiler, NativeOptions, OutputKind, emit_native_with_options};
     const SRC: &str = "\
         char mut_g[] = \"mutable-global\"; \
         static char mut_s[] = \"mutable-static\"; \
@@ -9541,7 +9640,7 @@ fn string_literals_are_placed_in_read_only_data() {
         char local_copy(void) { char t[] = \"local-template\"; t[0] = 'Z'; return t[1]; } \
         char *touch(int i) { return i ? mut_g : (i > 1 ? mut_s : mut_pad); }";
 
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let program = Compiler::with_options(
             SRC.to_string(),
             target,
@@ -9624,10 +9723,11 @@ fn elf64_section_table(obj: &[u8]) -> alloc::vec::Vec<(alloc::string::String, u3
 /// entry to read. Emitting one is also outside what any other producer
 /// does, so the writer drops it and compacts the section numbering; the
 /// checks below cover both halves.
+#[cfg(feature = "debuginfo")]
 #[test]
 fn relocatable_objects_carry_no_empty_relocation_sections() {
     use crate::badc_backend::object::elf_abi::{SHN_LORESERVE, SHT_RELA, SHT_SYMTAB};
-    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind};
     // Each source leaves a different subset of the fixed relocation
     // tables empty: no relocations at all, code-only, data-only, and
     // both.
@@ -9641,7 +9741,7 @@ fn relocatable_objects_carry_no_empty_relocation_sections() {
     ];
     for src in CASES {
         for debug in [false, true] {
-            for target in [Target::LinuxX64, Target::LinuxAarch64] {
+            for &target in super::ELF_TARGETS {
                 let program = Compiler::with_options(
                     src.to_string(),
                     target,
@@ -9781,10 +9881,11 @@ fn elf64_symbol_records(b: &[u8]) -> alloc::vec::Vec<(alloc::string::String, u8,
 /// relocation. Pointer slots in static data used to leak the VM's baked
 /// values (the target's data offset for data pointers, the function's
 /// `ent_pc` for function pointers).
+#[cfg(feature = "debuginfo")]
 #[test]
 fn relocated_slots_are_zero_in_relocatable_objects() {
     use crate::badc_backend::object::elf_abi::{SHT_NOBITS, SHT_RELA};
-    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind};
     // Data pointers to a static object, function pointers to static
     // functions (several, so a leaked consecutive index is caught), a
     // pointer to an extern object, a string-literal pointer, and a
@@ -9818,7 +9919,7 @@ fn relocated_slots_are_zero_in_relocatable_objects() {
         }
     }
     for debug in [false, true] {
-        for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        for &target in super::ELF_TARGETS {
             let program = Compiler::with_options(
                 SRC.to_string(),
                 target,
@@ -9882,10 +9983,11 @@ fn relocated_slots_are_zero_in_relocatable_objects() {
 /// definition -- one symbol table entry, no undefined duplicate, with
 /// the definition at the target's storage. A later `extern typeof(x) x;`
 /// redeclaration denotes the same definition and must not detach it.
+#[cfg(feature = "assembler")]
 #[test]
 fn alias_defined_object_referenced_from_asm_binds_to_its_definition() {
     use crate::badc_backend::object::elf_abi::SHN_LORESERVE;
-    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind};
     const SRC: &str = "\
         static const unsigned fk[4] __attribute__((__aligned__(1 << 6))) = { 1, 2, 3, 4 }; \
         extern const unsigned pub_fk[4] __attribute__((alias(\"fk\"))); \
@@ -9899,7 +10001,7 @@ fn alias_defined_object_referenced_from_asm_binds_to_its_definition() {
             \".quad priv_fk\\n\" \
             \".previous\\n\"); \
         int probe(void) { return (int)(pub_fk[0] + priv_fk[1]); }";
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let program = Compiler::with_options(
             SRC.to_string(),
             target,
@@ -9967,10 +10069,11 @@ fn alias_defined_object_referenced_from_asm_binds_to_its_definition() {
 /// An assembly-time assignment to a name defines an `SHN_ABS` symbol, and
 /// a `.size` naming a `.set` alias states the alias's own extent. A name
 /// carrying the local-label prefix stays out of the table.
+#[cfg(feature = "assembler")]
 #[test]
 fn an_assembly_time_assignment_defines_an_absolute_symbol() {
     use crate::badc_backend::object::elf_abi::SHN_ABS;
-    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind};
     const SRC: &str = "\
         asm(\".text\\n\" \
             \".globl real\\n\" \
@@ -9981,7 +10084,7 @@ fn an_assembly_time_assignment_defines_an_absolute_symbol() {
             \".globl aliased\\n\" \
             \".set aliased, real\\n\" \
             \".size aliased, sz\\n\");";
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let program = Compiler::with_options(
             SRC.to_string(),
             target,
@@ -10026,6 +10129,7 @@ fn an_assembly_time_assignment_defines_an_absolute_symbol() {
 /// below its offset and requires the relocation's target to be the GLOBAL
 /// symbol named by the label suffix, so the byte layout, the label
 /// placement, and the relocation targets must be what that reader expects.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "assembler"))]
 #[test]
 fn file_scope_export_records_take_the_expected_shape() {
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
@@ -10111,7 +10215,7 @@ fn file_scope_export_records_take_the_expected_shape() {
 /// as an undefined symbol or a relocation target.
 #[test]
 fn block_scope_static_shadowing_an_extern_binds_locally() {
-    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind};
     const SRC: &str = "\
         extern unsigned long long cc_mask; \
         unsigned long pick(unsigned int cc, unsigned long flags) { \
@@ -10122,7 +10226,7 @@ fn block_scope_static_shadowing_an_extern_binds_locally() {
     for (i, v) in [0x800u64, 1, 0x40, 0x41, 0x80, 4].iter().enumerate() {
         table[i * 8..i * 8 + 8].copy_from_slice(&v.to_le_bytes());
     }
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let program = Compiler::with_options(
             SRC.to_string(),
             target,
@@ -10168,10 +10272,11 @@ fn block_scope_static_shadowing_an_extern_binds_locally() {
 /// constant binds the name `SHN_ABS`, an assignment to another name takes
 /// that name's definition, and an assignment to a name the unit does not
 /// define emits no symbol.
+#[cfg(feature = "inline-asm")]
 #[test]
 fn code_level_assignment_defines_a_unit_symbol() {
     use crate::badc_backend::object::elf_abi::SHN_ABS;
-    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind};
     const SRC: &str = "\
         void f(void) { \
           asm(\".pushsection .tgt,\\\"a\\\"\\n\" \
@@ -10183,7 +10288,7 @@ fn code_level_assignment_defines_a_unit_symbol() {
               \".globl kq\\n\" \
               \".equiv kq, 5\\n\" \
               \".set dangling, nowhere\\n\"); }";
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let program = Compiler::with_options(
             SRC.to_string(),
             target,
@@ -10227,9 +10332,10 @@ fn code_level_assignment_defines_a_unit_symbol() {
 /// consumed survives only in the caller's inlined copy: resolving from
 /// the (now function-pruned) ASTs left the binding unresolved and the
 /// `Inst::ImmExtCode` emit with no import to relocate against.
+#[cfg(feature = "optimizer")]
 #[test]
 fn post_inline_recompaction_keeps_inlined_import() {
-    use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{Compiler, NativeOptions, OutputKind, emit_native_with_options};
     const SRC: &str = "\
         #include <string.h> \n\
         struct dev; struct dev_ops { long long (*read)(struct dev *); }; \
@@ -10244,7 +10350,7 @@ fn post_inline_recompaction_keeps_inlined_import() {
         unsigned long span(const char *s, void *p) \
             { return measure(s) + (alloc_dev(p, &dead_ops) != 0); }";
 
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let program = Compiler::with_options(
             SRC.to_string(),
             target,
@@ -10284,19 +10390,14 @@ fn post_inline_recompaction_keeps_inlined_import() {
 ///
 /// Locks: `-O` relocatable output for a data-only unit is an `ET_REL`
 /// object that still defines its externally visible data.
+#[cfg(feature = "optimizer")]
 #[test]
 fn data_only_unit_at_o_emits_relocatable_object() {
-    use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{Compiler, NativeOptions, OutputKind, emit_native_with_options};
     const SRC: &str = "static const char dead_tag[8] = \"dead\"; \
                        const char kept_tag[8] = \"kept\";";
 
-    for target in [
-        Target::MacOSAarch64,
-        Target::LinuxAarch64,
-        Target::LinuxX64,
-        Target::WindowsX64,
-        Target::WindowsAarch64,
-    ] {
+    for target in super::native_targets() {
         let program = Compiler::with_options(
             SRC.to_string(),
             target,
@@ -10372,6 +10473,7 @@ fn elf_first_data_reloc_target(b: &[u8], target: crate::Target) -> Option<u64> {
 /// unaligned access raises an alignment fault rather than being fixed
 /// up, so an 8-byte load against a 4-aligned `struct { int x, y; }`
 /// faults there.
+#[cfg(all(badc_aarch64, badc_x86_64))]
 #[test]
 fn strict_align_narrows_the_aggregate_copy_transfer_width() {
     use crate::{CompileOptions, NativeOptions, OutputKind, Target, emit_native_with_options};
@@ -10509,6 +10611,7 @@ fn x64_wide_off_object(obj: &[u8]) -> usize {
 /// aggregate's alignment proves, rather than loaded whole. Covers the
 /// caller-side argument gather (integer eightbytes, HFA members, System
 /// V SSE eightbytes) and the callee-side by-value return gather.
+#[cfg(all(badc_aarch64, badc_x86_64))]
 #[test]
 fn strict_align_narrows_the_aggregate_register_marshalling() {
     use crate::{CompileOptions, NativeOptions, OutputKind, Target, emit_native_with_options};
@@ -10569,6 +10672,7 @@ fn strict_align_narrows_the_aggregate_register_marshalling() {
 /// aggregate argument copy (System V MEMORY class) and the callee's
 /// gather through the indirect-result pointer both read the caller's
 /// object, so `-mstrict-align` caps their transfer unit too.
+#[cfg(all(badc_aarch64, badc_x86_64))]
 #[test]
 fn strict_align_narrows_the_oversize_aggregate_transfers() {
     use crate::{CompileOptions, NativeOptions, OutputKind, Target, emit_native_with_options};
@@ -10639,6 +10743,7 @@ fn strict_align_narrows_the_oversize_aggregate_transfers() {
 /// bitfield's storage unit, and a member whose type carries a reduced
 /// `__attribute__((aligned))`. Each composes from accesses no wider
 /// than that bound instead of one whole-width access.
+#[cfg(all(badc_aarch64, badc_x86_64))]
 #[test]
 fn strict_align_narrows_the_under_aligned_member_access() {
     use crate::{CompileOptions, NativeOptions, OutputKind, Target, emit_native_with_options};
@@ -10747,13 +10852,14 @@ fn strict_align_narrows_the_under_aligned_member_access() {
 /// System V AMD64 3.2.3: the copy of a MEMORY-class argument into the
 /// outgoing area and the allocation of that area take code of bounded
 /// size, so a 1 MiB aggregate passed by value compiles to a short call.
+#[cfg(badc_x86_64)]
 #[test]
 fn a_large_stack_aggregate_argument_takes_bounded_code() {
     use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "struct big { char b[1 << 20]; };\n\
                void take(struct big);\n\
                void f(struct big *p) { take(*p); }\n";
-    for optimize in [false, true] {
+    for &optimize in super::optimization_levels() {
         let prog = crate::Compiler::with_options(
             src.into(),
             Target::LinuxX64,
@@ -10801,6 +10907,7 @@ fn elf_text(bytes: &[u8]) -> alloc::vec::Vec<u8> {
 /// local is 8-aligned, so that copy keeps its 8-byte transfer unit even
 /// under `-mstrict-align`. A template landing 1- or 2-aligned made the
 /// copy read 8 bytes from an under-aligned address.
+#[cfg(badc_aarch64)]
 #[test]
 fn staged_aggregate_template_is_eight_aligned() {
     use crate::{CompileOptions, NativeOptions, OutputKind, Target, emit_native_with_options};
@@ -10993,6 +11100,7 @@ fn empty_array_compound_literal_owns_its_storage() {
 /// change the shape -- so the ratio, not its growth, is what is bounded,
 /// and it is checked at both sizes to catch a narrowing that decays as
 /// the unit grows.
+#[cfg(all(badc_x86_64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn escape_analysis_reads_identifier_runs_not_whole_templates() {
     use crate::{
@@ -11081,7 +11189,7 @@ fn library_builtins_need_no_auto_include_retry() {
 #[cfg(feature = "linker")]
 #[test]
 fn builtin_library_functions_need_no_declaration() {
-    use crate::{CompileOptions, Compiler, NativeOptions, NativeSymSection, OutputKind, Target};
+    use crate::{CompileOptions, Compiler, NativeOptions, NativeSymSection, OutputKind};
     let src = super::load_fixture("builtin_library_functions_need_no_declaration.c");
     const INLINE: &[&str] = &[
         "abs", "labs", "llabs", "imaxabs", "fabs", "fabsf", "fabsl", "sqrt", "floor",
@@ -11099,13 +11207,7 @@ fn builtin_library_functions_need_no_declaration() {
         "malloc",
         "free",
     ];
-    for target in [
-        Target::LinuxX64,
-        Target::WindowsX64,
-        Target::LinuxAarch64,
-        Target::WindowsAarch64,
-        Target::MacOSAarch64,
-    ] {
+    for target in super::native_targets() {
         let base = CompileOptions::default;
         let nostdinc = base().with_nostdinc(true);
         let text = Compiler::preprocess(src.clone(), target, nostdinc.clone()).expect("-E");
@@ -11118,7 +11220,7 @@ fn builtin_library_functions_need_no_declaration() {
             ),
             (".i", &text, base().with_preprocessed(true)),
         ] {
-            for optimize in [false, true] {
+            for &optimize in super::optimization_levels() {
                 let what = alloc::format!("{target:?} {mode} optimize={optimize}");
                 let program = Compiler::with_options(text.clone(), target, opts.clone())
                     .compile()
@@ -11149,7 +11251,7 @@ fn builtin_library_functions_need_no_declaration() {
 
 /// A freestanding unit that defines a library function after calling its
 /// builtin calls its own definition: the object holds the one symbol, defined.
-#[cfg(feature = "linker")]
+#[cfg(all(badc_aarch64, badc_x86_64))]
 #[test]
 fn a_builtin_calls_the_units_later_definition() {
     use crate::{CompileOptions, Compiler, NativeOptions, NativeSymSection, OutputKind, Target};
@@ -11186,7 +11288,7 @@ fn a_builtin_calls_the_units_later_definition() {
 /// emits for it, in the caller at every optimization level, since the
 /// intrinsics are always inlined; the load and the store at -O. The masks
 /// clear the register fields.
-#[cfg(feature = "linker")]
+#[cfg(all(badc_aarch64, feature = "inline-asm"))]
 #[test]
 fn arm_neon_float_intrinsics_are_their_instructions() {
     const SRC: &str = "#include <arm_neon.h>\n\
@@ -11205,7 +11307,7 @@ fn arm_neon_float_intrinsics_are_their_instructions() {
         float32x4_t sel(uint32x4_t m, float32x4_t a, float32x4_t b) { return vbslq_f32(m, a, b); }\n";
     const THREE: u32 = 0xFFE0_FC00;
     const TWO: u32 = 0xFFFF_FC00;
-    for optimize in [false, true] {
+    for &optimize in super::optimization_levels() {
         for (caller, intrinsic, mask, want, insn) in [
             ("add", "vaddq_f32", THREE, 0x4E20_D400u32, "fadd .4s"),
             ("add2", "vadd_f32", THREE, 0x0E20_D400, "fadd .2s"),
@@ -11237,7 +11339,7 @@ fn arm_neon_float_intrinsics_are_their_instructions() {
 /// C99 7.12.14's comparison builtins lower to the quiet compares:
 /// `ucomisd` / `ucomiss` on x86-64 and `fcmp` on AArch64, never the
 /// signaling `comis*` or `fcmpe`, at -O0 and -O.
-#[cfg(feature = "linker")]
+#[cfg(all(badc_aarch64, badc_x86_64))]
 #[test]
 fn c99_comparison_builtins_compare_quietly() {
     use crate::{Compiler, NativeOptions, Target};
@@ -11256,7 +11358,7 @@ fn c99_comparison_builtins_compare_quietly() {
         Target::LinuxAarch64,
         Target::WindowsAarch64,
     ] {
-        for optimize in [false, true] {
+        for &optimize in super::optimization_levels() {
             let program = Compiler::with_target(src.to_string(), target)
                 .compile()
                 .unwrap_or_else(|e| panic!("{target:?}: {e}"));
@@ -11356,6 +11458,7 @@ fn builtins_are_visible_to_a_forced_include_body() {
     prog.expect("the builtins are visible to a forced-include body");
 }
 
+#[cfg(badc_x86_64)]
 #[test]
 #[cfg(feature = "linker")]
 fn auto_include_retry_emits_what_the_force_include_would() {
@@ -11424,6 +11527,7 @@ fn counting_source_passes<T>(f: impl FnOnce() -> T) -> (T, usize) {
     (value, FULL_SOURCE_PASSES.with(|c| c.get()) - before)
 }
 
+#[cfg(badc_x86_64)]
 #[test]
 #[cfg(feature = "linker")]
 fn auto_include_retry_reuses_the_first_preprocessor_pass() {
@@ -11482,6 +11586,7 @@ fn auto_include_retry_reuses_the_first_preprocessor_pass() {
     assert_eq!(notes, &direct.notes[..]);
 }
 
+#[cfg(badc_x86_64)]
 #[test]
 #[cfg(feature = "linker")]
 fn auto_include_retry_falls_back_when_the_header_touches_observed_names() {
@@ -11579,13 +11684,11 @@ fn min_function_alignment_places_entries_without_growing_symbol_sizes() {
     // N and raises `.text`'s own alignment to match, so the placement
     // holds once the section is placed. The fill belongs to no function:
     // each `st_size` stays the size the packed object gave it.
-    use crate::{
-        CompileOptions, Compiler, NativeOptions, OutputKind, Target, emit_native_with_options,
-    };
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, emit_native_with_options};
     const SRC: &str = "int one(int x) { return x + 1; }\n\
                        int two(int x) { return x + 2; }\n\
                        int three(int x) { return x + 3; }\n";
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let prog = Compiler::with_options(
             SRC.to_string(),
             target,
@@ -11629,6 +11732,7 @@ fn min_function_alignment_places_entries_without_growing_symbol_sizes() {
     }
 }
 
+#[cfg(badc_x86_64)]
 #[test]
 #[cfg(feature = "linker")]
 fn no_builtin_stops_the_library_name_folds_but_not_the_builtin_spellings() {
@@ -11712,6 +11816,7 @@ fn no_builtin_stops_the_library_name_folds_but_not_the_builtin_spellings() {
 /// generic functions, `alloca`, and the frame a Windows `setjmp` records.
 /// A hosted POSIX unit calling `alloca` without its header gets the header
 /// from the auto-include recovery.
+#[cfg(all(badc_aarch64, badc_x86_64))]
 #[test]
 #[cfg(feature = "linker")]
 fn no_builtin_keeps_the_header_operations_no_library_defines() {
@@ -11762,6 +11867,7 @@ fn no_builtin_keeps_the_header_operations_no_library_defines() {
     }
 }
 
+#[cfg(badc_x86_64)]
 #[test]
 #[cfg(feature = "linker")]
 fn an_x87_long_double_object_names_only_routines_libgcc_defines() {
@@ -11949,6 +12055,7 @@ fn freestanding_builtin_mem_transfer_binds_its_own_fallback() {
 /// is the driver's default `-c` one, for a link that relocates it after
 /// mapping; a static link's form is
 /// `static_link_switch_dispatch_indexes_the_table_by_its_address`.
+#[cfg(badc_x86_64)]
 #[test]
 fn switch_table_lands_in_rodata_section_of_object() {
     use crate::{
@@ -12085,6 +12192,7 @@ fn switch_table_lands_in_rodata_section_of_object() {
 /// -- so no absolute relocation reaches the object and a consumer
 /// that forbids absolute references (a wholesale-relocated
 /// position-independent island) can take it.
+#[cfg(badc_x86_64)]
 #[test]
 fn switch_table_pic_object_uses_pcrel_entries() {
     use crate::{
@@ -12374,6 +12482,7 @@ fn indexes_by_address(text: &[u8], at: usize) -> bool {
 /// dispatch loads its entry through the table's address, `mov
 /// table(,%idx,8), %r10`: one `R_X86_64_32S` at that load's displacement
 /// against the table section's STT_SECTION symbol and no `lea`.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn static_link_switch_dispatch_indexes_the_table_by_its_address() {
     use crate::badc_codegen::elf_reloc_types::R_X86_64_32S;
@@ -12411,6 +12520,7 @@ fn static_link_switch_dispatch_indexes_the_table_by_its_address() {
 /// computed-goto table, and under the kernel code model an object of
 /// another unit, which the small model reaches through the GOT. A link
 /// that relocates after mapping keeps every access RIP-relative.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn static_link_indexes_data_by_its_address() {
     use crate::badc_codegen::elf_reloc_types::{
@@ -12483,6 +12593,7 @@ fn static_link_indexes_data_by_its_address() {
 /// own notwithstanding, so the symbols only its arguments named are not
 /// referenced. A callee that writes a static, a call whose result is
 /// returned, and a weak callee keep their calls.
+#[cfg(feature = "optimizer")]
 #[test]
 fn a_call_to_a_function_with_no_effect_is_not_evaluated() {
     use crate::{CompileOptions, NativeOptions, OutputKind, emit_native_with_options};
@@ -12497,7 +12608,7 @@ fn a_call_to_a_function_with_no_effect_is_not_evaluated() {
         void calls(void) { empty(only_empty, only_empty); reads(only_reads); pure1(only_pure);\n\
             writes(kept_write); weak_empty(kept_weak); }\n\
         int used(void) { return pure1(kept_used); }\n";
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let prog = crate::Compiler::with_options(
             alloc::string::String::from(SRC),
             target,
@@ -12529,6 +12640,7 @@ fn a_call_to_a_function_with_no_effect_is_not_evaluated() {
 /// RIP-relative address there breaks. A load stays RIP-relative, and so do
 /// the memory operand of `lgdt` naming a static object and a template's own
 /// `leaq %c1(%%rip)`, which asks for the address the code runs at.
+#[cfg(all(badc_x86_64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn kernel_model_takes_the_units_own_addresses_absolute() {
     use crate::badc_codegen::elf_reloc_types::{R_X86_64_32S, R_X86_64_PC32};
@@ -12601,6 +12713,7 @@ fn kernel_model_takes_the_units_own_addresses_absolute() {
 /// the base with an `adrp` + `add` pair, so the object carries the two
 /// relocations that pair takes against the table section's own symbol,
 /// and one absolute entry relocation per case naming a `.text` byte.
+#[cfg(badc_aarch64)]
 #[test]
 fn aarch64_switch_table_lands_in_rodata_section_of_object() {
     use crate::Target;
@@ -12675,6 +12788,7 @@ fn aarch64_switch_table_lands_in_rodata_section_of_object() {
 /// width, one entry per pattern whichever functions load it, and each
 /// load takes the page relocation and the low-12 one scaled by its access
 /// size, both against that section.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn aarch64_floating_literal_lands_in_a_constant_section_of_its_width() {
     use crate::Target;
@@ -12724,6 +12838,7 @@ float f(float x) { return x * 0.1f; }\n";
 /// `-fPIC` on aarch64 takes the same label-difference form the x86-64
 /// side does: 4-byte pc-relative slots, so no absolute relocation
 /// reaches the object.
+#[cfg(badc_aarch64)]
 #[test]
 fn aarch64_switch_table_pic_object_uses_pcrel_entries() {
     use crate::Target;
@@ -12752,6 +12867,7 @@ fn aarch64_switch_table_pic_object_uses_pcrel_entries() {
 /// switch-table slot lands on a landing pad, and a case with no code of its
 /// own takes the slot of the block its edge reaches: no slot lands on a pad
 /// followed by a jump, and the empty cases share one slot target.
+#[cfg(all(badc_aarch64, badc_x86_64))]
 #[test]
 fn switch_slots_land_on_pads_where_their_cases_reach() {
     use crate::{
@@ -12786,7 +12902,7 @@ fn switch_slots_land_on_pads_where_their_cases_reach() {
             matches!(c[0], 0xE9 | 0xEB)
         }),
     ] {
-        for optimize in [false, true] {
+        for &optimize in super::optimization_levels() {
             let prog = Compiler::with_options(
                 SRC.to_string(),
                 target,
@@ -12832,9 +12948,7 @@ fn switch_slots_land_on_pads_where_their_cases_reach() {
 /// or indirect-branch tracking passes the flag for exactly that reason.
 #[test]
 fn no_jump_tables_keeps_a_dense_switch_on_the_compare_tree() {
-    use crate::Target;
-
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let with = dense_switch_object(target, false, true);
         assert!(
             ElfView::new(&with).find(".rodata.jump_tables").is_some(),
@@ -12917,9 +13031,10 @@ fn for_init_declaration_is_recorded_as_a_function_local() {
 /// once the member is a phi, the header's branch narrows the same
 /// expression the stepper compares. The second canary is guarded by a
 /// runtime load and must survive, or the check proves nothing.
+#[cfg(feature = "optimizer")]
 #[test]
 fn address_taken_aggregate_state_fold_drops_unreachable_call() {
-    use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{Compiler, NativeOptions, OutputKind, emit_native_with_options};
     const SRC: &str = "\
         enum st { st_done = 0, st_run, st_wait }; \
         struct walk { enum st state; unsigned long data; long *back; }; \
@@ -12942,7 +13057,7 @@ fn address_taken_aggregate_state_fold_drops_unreachable_call() {
             return acc; \
         }";
 
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let program = Compiler::with_options(
             SRC.to_string(),
             target,
@@ -12979,9 +13094,10 @@ fn address_taken_aggregate_state_fold_drops_unreachable_call() {
 /// register: the split gives it a value that the store elimination
 /// removes. Two members are read here, so the split's register demand is
 /// two whatever the padding is.
+#[cfg(feature = "optimizer")]
 #[test]
 fn write_only_aggregate_members_do_not_decline_the_split() {
-    use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{Compiler, NativeOptions, OutputKind, emit_native_with_options};
     const PAD: usize = 30;
     let mut pads = String::new();
     for i in 0..PAD {
@@ -13011,7 +13127,7 @@ fn write_only_aggregate_members_do_not_decline_the_split() {
          }}"
     );
 
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let program = Compiler::with_options(
             src.clone(),
             target,
@@ -13042,6 +13158,7 @@ fn write_only_aggregate_members_do_not_decline_the_split() {
 
 /// A far byte of a large struct copied from a pointer keeps its displacement
 /// through the split; each emitter picks the address form.
+#[cfg(feature = "optimizer")]
 #[test]
 fn copied_far_field_keeps_its_displacement() {
     const SRC: &str = "struct big { char data[9000]; int tag; };\n\
@@ -13050,7 +13167,7 @@ fn copied_far_field_keeps_its_displacement() {
             struct big t = *s;\n\
             return far_byte(&t);\n\
         }\n";
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let (body, insts) = optimized_function(SRC, "from_big", target);
         assert!(
             insts
@@ -13121,6 +13238,7 @@ pub(super) fn optimized_function_with(
 
 /// A `long double` member is copied as its image, 16 bytes wide, and
 /// never converted through the F80 / F128 load and store kinds.
+#[cfg(feature = "optimizer")]
 #[test]
 fn a_long_double_member_is_copied_as_its_image() {
     const SRC: &str = "struct ld { int a; int b; long double x; };\n\
@@ -13132,7 +13250,7 @@ fn a_long_double_member_is_copied_as_its_image() {
             return get_b(&s) + s.a + (int)s.x;\n\
         }\n";
     let converts = |i: &str| i.contains("kind=F80") || i.contains("kind=F128");
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let (body, insts) = optimized_function(SRC, "wide", target);
         assert!(
             !insts.iter().any(|(_, i)| converts(i)),
@@ -13146,12 +13264,13 @@ fn a_long_double_member_is_copied_as_its_image() {
 /// Either way the caller passes the address of the argument's image as an
 /// aggregate, not a double in an FP argument register, the callee returns
 /// the address of its result's image, and neither converts the value.
+#[cfg(feature = "optimizer")]
 #[test]
 fn long_double_crosses_a_call_as_its_image() {
     const SRC: &str = "__attribute__((noinline)) long double f(long double x) { return x * 2; }\n\
         long double g(long double y) { return f(y) + 1; }\n";
     let converts = |i: &str| i.contains("kind=F80") || i.contains("kind=F128");
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let (body, insts) = optimized_function(SRC, "g", target);
         let call = insts
             .iter()
@@ -13184,6 +13303,7 @@ fn long_double_crosses_a_call_as_its_image() {
 /// arithmetic type, is evaluated at translation time (C17 F.8.2) and calls
 /// no routine; under `FENV_ACCESS` on it rounds and raises at execution
 /// time (F.8.4).
+#[cfg(feature = "optimizer")]
 #[test]
 fn a_long_double_constant_folds_outside_fenv_access() {
     const SRC: &str = "double third(void) { return 1.0L / 3; }\n\
@@ -13192,7 +13312,7 @@ fn a_long_double_constant_folds_outside_fenv_access() {
         #pragma STDC FENV_ACCESS ON\n\
         double third_at_run_time(void) { return 1.0L / 3; }\n";
     let calls = |insts: &[(u32, String)]| insts.iter().any(|(_, i)| i.starts_with("Call {"));
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         for name in ["third", "whole", "sum"] {
             let (body, insts) = optimized_function(SRC, name, target);
             assert!(!calls(&insts), "{target:?}: {name} folds: {body}");
@@ -13211,12 +13331,13 @@ fn a_long_double_constant_folds_outside_fenv_access() {
 /// A cell bound to the argument's address but read with `LoadLocal` was
 /// never written, and `pick` read garbage at -O. So every cell a
 /// `LoadLocal` reads is written, through its address or directly.
+#[cfg(feature = "optimizer")]
 #[test]
 fn inlined_long_double_parameter_reads_the_argument_copy() {
     const SRC: &str = "static long double pick(int c, long double a, long double b)\n\
         { if (c) return a; return b; }\n\
         long double f(int c, long double *p) { return pick(c, p[0], p[1]); }\n";
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let (body, insts) = optimized_function(SRC, "f", target);
         assert!(
             !insts.iter().any(|(_, i)| i.starts_with("Call {")),
@@ -13259,6 +13380,7 @@ fn inlined_long_double_parameter_reads_the_argument_copy() {
 /// this unit no path of which returns ends the blocks of the calls to it
 /// too, in a chain: `die` never returns, so neither does `wrap`, spliced
 /// into `via_return`. Each call is followed by the trap, not by a return.
+#[cfg(feature = "optimizer")]
 #[test]
 fn a_call_to_a_function_that_does_not_return_ends_its_block() {
     const SRC: &str = "extern _Noreturn long stop(int);\n\
@@ -13266,7 +13388,7 @@ fn a_call_to_a_function_that_does_not_return_ends_its_block() {
         static long wrap(int x) { long r = die(x); return r + 2; }\n\
         long via_return(int x) { return wrap(x); }\n\
         long declared(int x) { return stop(x) + 3; }\n";
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         for name in ["via_return", "declared"] {
             let (body, insts) = optimized_function(SRC, name, target);
             assert!(
@@ -13287,6 +13409,7 @@ fn a_call_to_a_function_that_does_not_return_ends_its_block() {
 /// the result from the returned address, as for a multi-block body, where
 /// it once refused with B4004. A result stored through a pointer takes the
 /// same path.
+#[cfg(feature = "optimizer")]
 #[test]
 fn an_always_inline_aggregate_return_from_any_address_is_inlined() {
     const SRC: &str = "#define AI static inline __attribute__((always_inline))\n\
@@ -13302,7 +13425,7 @@ fn an_always_inline_aggregate_return_from_any_address_is_inlined() {
         unsigned long via_pointer(const word_t *q) { return through(q).v; }\n\
         unsigned long via_member(struct holder *q) { return member(q).v; }\n\
         void store_through(word_t *d, word_t p) { *d = same(p); }\n";
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         for name in [
             "via_param",
             "via_global",
@@ -13321,11 +13444,12 @@ fn an_always_inline_aggregate_return_from_any_address_is_inlined() {
 
 /// A `long double` conditional merges the addresses of its arms' images,
 /// converting neither through the F80 / F128 load and store kinds.
+#[cfg(feature = "optimizer")]
 #[test]
 fn a_long_double_conditional_merges_the_address_of_its_image() {
     const SRC: &str = "long double pick(int c, long double a, double b) { return c ? a : b; }\n";
     let converts = |i: &str| i.contains("kind=F80") || i.contains("kind=F128");
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let (body, insts) = optimized_function(SRC, "pick", target);
         assert!(
             !insts.iter().any(|(_, i)| converts(i)),
@@ -13336,12 +13460,13 @@ fn a_long_double_conditional_merges_the_address_of_its_image() {
 
 /// `-fno-unroll-loops` keeps -O from fully unrolling a constant-trip loop:
 /// the loop keeps its header phi, which the default unroll removes.
+#[cfg(feature = "optimizer")]
 #[test]
 fn no_unroll_loops_keeps_a_constant_trip_loop() {
     use crate::{Compiler, NativeOptions, OutputKind};
     const SRC: &str =
         "int sum4(const int *a) { int s = 0; for (int i = 0; i < 4; i++) s += a[i]; return s; }\n";
-    let target = crate::Target::LinuxX64;
+    let target = super::test_elf_target();
     let phis = |unroll_loops: bool| {
         let opts = crate::CompileOptions::default()
             .with_no_entry_point(true)
@@ -13373,11 +13498,12 @@ fn no_unroll_loops_keeps_a_constant_trip_loop() {
 /// Scalar promotion runs in every function holding an aggregate: a struct
 /// copied in from a pointer and read by field is split and lifted where
 /// neither the inliner nor the unroller changed the function.
+#[cfg(feature = "optimizer")]
 #[test]
 fn block_copy_from_a_pointer_splits_without_an_inline() {
     const SRC: &str = "struct p { long a, b; };\n\
         long from_ptr(struct p *p) { struct p t = *p; return t.a + t.b; }\n";
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let (body, insts) = optimized_function_full_pool(SRC, "from_ptr", target);
         assert!(
             !insts
@@ -13405,11 +13531,12 @@ fn block_copy_from_a_pointer_splits_without_an_inline() {
 /// A compound literal assigned through a pointer is built in a temporary
 /// and copied out: the split temporary's copy stores each member through
 /// the pointer, and the temporary goes.
+#[cfg(feature = "optimizer")]
 #[test]
 fn literal_assigned_through_a_pointer_stores_its_members() {
     const SRC: &str = "struct p { long a, b; };\n\
         void literal_ptr(struct p *p, long x) { *p = (struct p){x, 7}; }\n";
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let (body, insts) = optimized_function_full_pool(SRC, "literal_ptr", target);
         assert!(
             !insts
@@ -13439,6 +13566,7 @@ fn literal_assigned_through_a_pointer_stores_its_members() {
 /// A struct assigned from another automatic struct: both objects split,
 /// the copy between them becomes the fields' values, and neither keeps
 /// storage.
+#[cfg(feature = "optimizer")]
 #[test]
 fn copy_between_two_locals_keeps_neither_in_memory() {
     const SRC: &str = "struct p { long a, b; };\n\
@@ -13448,7 +13576,7 @@ fn copy_between_two_locals_keeps_neither_in_memory() {
             return u.a + u.b;\n\
         }\n";
     let memory = ["LocalAddr", "Mcpy", "Load {", "Store {"];
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let (body, insts) = optimized_function_full_pool(SRC, "local_copy", target);
         assert!(
             !insts
@@ -13464,6 +13592,7 @@ fn copy_between_two_locals_keeps_neither_in_memory() {
 /// it and its initializer keeps writing memory. The initializer writes
 /// the destination and no copy follows, since the temporary the walker
 /// staged is written whole in the block that copied it.
+#[cfg(feature = "optimizer")]
 #[test]
 fn size_bound_keeps_the_object_in_memory() {
     const SRC: &str = "struct arr { long a[2]; };\n\
@@ -13477,7 +13606,7 @@ fn size_bound_keeps_the_object_in_memory() {
             struct wide w = {.a.a = x, .h.d = x + 1};\n\
             *out = w;\n\
         }\n";
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         for name in ["array_member_copy", "wide_copy"] {
             let (body, insts) = optimized_function(SRC, name, target);
             let param = insts
@@ -13505,7 +13634,7 @@ fn size_bound_keeps_the_object_in_memory() {
 /// `vzipq_s8` pair's temporary go once the copy out reads the stored
 /// values. One whose address reaches a call keeps them, the
 /// callee reading it.
-#[cfg(feature = "linker")]
+#[cfg(all(badc_aarch64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn writes_to_an_object_nothing_reads_go() {
     const SRC: &str = "#include <arm_neon.h>\n\
@@ -13534,6 +13663,7 @@ fn writes_to_an_object_nothing_reads_go() {
 /// a lane read past an insert of another lane reads the template's lane,
 /// and an array element stored from such a vector holds the template's
 /// bytes, so the function returns a constant.
+#[cfg(feature = "optimizer")]
 #[test]
 fn a_vector_value_folds_against_its_template() {
     const SRC: &str = "typedef unsigned int u32x4 __attribute__((vector_size(16)));\n\
@@ -13545,7 +13675,7 @@ fn a_vector_value_folds_against_its_template() {
             u8x16 arr[2] = {a, a};\n\
             return v[0] + v[1] + v[2] + v[3] + ((unsigned char *)&arr[1])[15];\n\
         }\n";
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let (body, insts) = optimized_function_full_pool(SRC, "f", target);
         assert!(
             !insts
@@ -13560,6 +13690,7 @@ fn a_vector_value_folds_against_its_template() {
 /// constant template fold to the template's bytes past the all-ones splat
 /// `~` takes on x86-64, which cleared the known slot contents when it was
 /// not counted a pure value.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_splat_keeps_a_template_copy_known() {
     const SRC: &str = "typedef unsigned char u8 __attribute__((vector_size(16)));\n\
@@ -13586,6 +13717,7 @@ fn a_splat_keeps_a_template_copy_known() {
 /// dropped, holds only loads nothing reads: the split gives up its storage
 /// with them, and no load of a frame slot is left for the frame to keep
 /// but the volatile object's own.
+#[cfg(feature = "optimizer")]
 #[test]
 fn forwarded_aggregate_leaves_no_slot_load() {
     const SRC: &str = "struct p { long a, b; };\n\
@@ -13596,7 +13728,7 @@ fn forwarded_aggregate_leaves_no_slot_load() {
             *out = v;\n\
             return w.a + w.b;\n\
         }\n";
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         for name in ["pair", "vcopy"] {
             let (body, insts) = optimized_function_full_pool(SRC, name, target);
             assert!(
@@ -13665,6 +13797,7 @@ fn unforwarded_rereads(body: &str) -> Vec<String> {
 /// A field stored and read back in one block, and one read twice around
 /// a load through it, forward in a frame with alloca and in a by-value
 /// parameter holding a union, whose slot the prologue fills.
+#[cfg(feature = "optimizer")]
 #[test]
 fn slot_fields_forward_in_alloca_frames_and_by_value_parameters() {
     const SRC: &str = "typedef unsigned long long u64;\n\
@@ -13693,7 +13826,7 @@ fn slot_fields_forward_in_alloca_frames_and_by_value_parameters() {
             unsigned char *q = v.u.ptr;\n\
             return r + q[3] + v.tag;\n\
         }\n";
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         for name in ["with_alloca", "param_loop"] {
             let (body, _) = optimized_function(SRC, name, target);
             let left = unforwarded_rereads(&body);
@@ -13797,6 +13930,7 @@ pub(super) fn optimized_function_full_pool(
 /// An address a load folds into its displacement is left unread and
 /// unemitted; it holds no register and no slot, also under two registers
 /// per bank, where a placed one takes a slot no emitted value shares.
+#[cfg(feature = "optimizer")]
 #[test]
 fn an_unemitted_value_takes_no_place() {
     const SRC: &str = "struct node { long pad[7]; int *count; };\n\
@@ -13804,7 +13938,7 @@ fn an_unemitted_value_takes_no_place() {
             struct node *n = v[9];\n\
             return a * b + c + *n->count + a + b + c;\n\
         }\n";
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let (body, _) = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
             optimized_function(SRC, "f", target)
         });
@@ -13865,9 +13999,10 @@ fn store_shape(stores: &[(i64, String, u32)]) -> Vec<(i64, &str)> {
 /// widths holds the narrower store merged into the wider one, which the
 /// copy stores as one word, and one read at one width becomes the value
 /// stored in it.
+#[cfg(feature = "optimizer")]
 #[test]
 fn copy_of_a_union_read_at_two_widths_keeps_its_bytes() {
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let (body, insts) =
             optimized_function_full_pool(BLOCK_COPY_SHAPES, "union_two_widths", target);
         let out = inst_id(&insts, "ParamRef(0", &body);
@@ -13891,6 +14026,7 @@ fn copy_of_a_union_read_at_two_widths_keeps_its_bytes() {
 /// A structure whose first member is a union moves through its register
 /// parts: a call's result, a member update read at the union's narrower
 /// member, and the return leave it no frame object.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn an_aggregate_holding_a_union_moves_through_its_registers() {
     const SRC: &str = "typedef union { int i; double d; void *p; } U;\n\
@@ -13915,9 +14051,10 @@ V run(V *sp, int k) {\n\
 /// initializer wrote: a bitfield storage unit with the padding the
 /// initializer zeroed beside it as one word, and a `char` with its zeroed
 /// padding as the `char` zero-extended.
+#[cfg(feature = "optimizer")]
 #[test]
 fn copied_bitfields_and_padding_carry_the_bytes_their_initializer_wrote() {
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let (body, insts) =
             optimized_function_full_pool(BLOCK_COPY_SHAPES, "bitfield_copy", target);
         let out = inst_id(&insts, "ParamRef(0", &body);
@@ -14181,9 +14318,10 @@ fn wide_bitfield_unit_rides_its_named_address_space() {
 
 /// The flexible array member is ignored by an assignment (C99 6.7.2.1p16):
 /// the copy out of a split object writes the named member alone.
+#[cfg(feature = "optimizer")]
 #[test]
 fn flexible_array_member_copy_writes_the_named_member_only() {
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let (body, insts) = optimized_function_full_pool(BLOCK_COPY_SHAPES, "fam_copy", target);
         let out = inst_id(&insts, "ParamRef(0", &body);
         let x = inst_id(&insts, "ParamRef(1", &body);
@@ -14201,9 +14339,10 @@ fn flexible_array_member_copy_writes_the_named_member_only() {
 
 /// An assignment of an object to itself changes nothing and goes; a copy
 /// between two members of one object keeps the object and its block copy.
+#[cfg(feature = "optimizer")]
 #[test]
 fn self_assignment_goes_and_a_copy_inside_one_object_stays() {
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let (body, insts) = optimized_function_full_pool(BLOCK_COPY_SHAPES, "self_assign", target);
         assert!(
             !has_inst(&insts, &["Mcpy", "LocalAddr", "Load {", "Store {"]),
@@ -14223,9 +14362,10 @@ fn self_assignment_goes_and_a_copy_inside_one_object_stays() {
 
 /// An object a call writes after the copy keeps its storage, and its copy
 /// out stays a block copy.
+#[cfg(feature = "optimizer")]
 #[test]
 fn copy_out_of_an_object_a_call_reaches_stays_a_block_copy() {
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let (body, insts) =
             optimized_function_full_pool(BLOCK_COPY_SHAPES, "escape_after_copy", target);
         let out = inst_id(&insts, "ParamRef(0", &body);
@@ -14241,9 +14381,10 @@ fn copy_out_of_an_object_a_call_reaches_stays_a_block_copy() {
 /// call's argument temporary, so it splits: the copy out and the temporary
 /// take its fields, and no block copy is left. The temporary goes as well:
 /// the call takes the fields as the parts of its registers.
+#[cfg(feature = "optimizer")]
 #[test]
 fn an_object_passed_by_value_splits_into_the_argument_copy() {
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let (body, insts) = optimized_function_full_pool(BLOCK_COPY_SHAPES, "by_value_arg", target);
         let out = inst_id(&insts, "ParamRef(0", &body);
         assert!(!has_inst(&insts, &["Mcpy"]), "{target:?}: {body}");
@@ -14266,6 +14407,7 @@ fn an_object_passed_by_value_splits_into_the_argument_copy() {
 /// which copies it into the caller's x8 destination, so the object stays.
 /// The inlined returns -- one word wide, which `passes::struct_return_reg`
 /// forwards, and three words -- leave no memory access.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn struct_returns_of_split_objects_leave_no_block_copy() {
     for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
@@ -14316,9 +14458,10 @@ fn struct_returns_of_split_objects_leave_no_block_copy() {
 /// An object initialized before a setjmp call and copied out after its
 /// second return is not modified between the two (C99 7.13.2.1p3), so it
 /// splits and the copy stores its fields' values.
+#[cfg(feature = "optimizer")]
 #[test]
 fn copy_across_setjmp_stores_the_split_fields() {
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let (body, insts) =
             optimized_function_full_pool(BLOCK_COPY_SHAPES, "copy_across_setjmp", target);
         let out = inst_id(&insts, "ParamRef(0", &body);
@@ -14345,9 +14488,10 @@ fn copy_across_setjmp_stores_the_split_fields() {
 
 /// A function holding a VLA splits its fixed-size aggregates; the VLA stays
 /// a dynamic allocation.
+#[cfg(feature = "optimizer")]
 #[test]
 fn vla_function_splits_its_fixed_size_aggregates() {
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let (body, insts) = optimized_function_full_pool(BLOCK_COPY_SHAPES, "vla_copy", target);
         assert!(
             has_inst(&insts, &["Intrinsic { kind=Alloca"])
@@ -14360,10 +14504,11 @@ fn vla_function_splits_its_fixed_size_aggregates() {
 /// A fully split object has no storage left, so its slot is among the
 /// promoted slots the debug-info emitter gives no frame location; an object
 /// a call still writes keeps its location.
+#[cfg(feature = "optimizer")]
 #[test]
 fn split_object_is_reported_for_the_debug_location_drop() {
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind};
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let program = Compiler::with_options(
             String::from(BLOCK_COPY_SHAPES),
             target,
@@ -14415,11 +14560,12 @@ fn split_object_is_reported_for_the_debug_location_drop() {
 /// 6.5.2.5p5) that the field splitter declines, so its initializer
 /// stays in memory -- and writes the destination, since nothing between
 /// the writes and the copy can reach it.
+#[cfg(feature = "optimizer")]
 #[test]
 fn literal_holding_an_array_is_built_in_place() {
     const SRC: &str = "struct arr { long a[2]; };\n\
         void literal(struct arr *out, long x) { *out = (struct arr){{x, x + 5}}; }\n";
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let (body, insts) = optimized_function_full_pool(SRC, "literal", target);
         let out = inst_id(&insts, "ParamRef(0", &body);
         assert!(
@@ -14436,11 +14582,12 @@ fn literal_holding_an_array_is_built_in_place() {
 
 /// A floating local written with a constant on one path and a computed
 /// value on the other lives in a register: the constant is an FP store.
+#[cfg(feature = "optimizer")]
 #[test]
 fn fp_local_written_with_a_constant_leaves_the_frame() {
     const SRC: &str = "double pick(int c, long x) { double d = 0.0; if (c) d = (double)x; return d; }\n\
         float scale(int n) { float acc = 0.5f; for (int i = 0; i < n; i++) acc = acc * 1.5f; return acc; }\n";
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         for name in ["pick", "scale"] {
             let (body, insts) = optimized_function_full_pool(SRC, name, target);
             assert!(
@@ -14453,12 +14600,13 @@ fn fp_local_written_with_a_constant_leaves_the_frame() {
 
 /// A struct of doubles initialized from integers splits, its fill and copy
 /// moving each field at its FP kind.
+#[cfg(feature = "optimizer")]
 #[test]
 fn fp_fields_of_an_initialized_struct_split_at_their_kind() {
     const SRC: &str = "typedef struct { double x, y; } point;\n\
         double sum(int w, int h) { point p = {w, h}; return p.x + p.y; }\n\
         void put(point *out, long x) { *out = (point){(double)x, 0.5}; }\n";
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let (body, insts) = optimized_function_full_pool(SRC, "sum", target);
         assert!(
             !has_inst(
@@ -14488,6 +14636,7 @@ fn fp_fields_of_an_initialized_struct_split_at_their_kind() {
 
 /// A by-value volatile aggregate parameter arriving by address is copied through
 /// volatile stores; one in the System V argument area is read in place, volatile.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn volatile_parameter_entry_copy_stores_volatile() {
     const SRC: &str = "struct big { long a, b, c, d; };\n\
@@ -14521,6 +14670,7 @@ fn volatile_parameter_entry_copy_stores_volatile() {
 /// A volatile aggregate's initializer and the copies out of it stay
 /// volatile accesses (C99 6.7.3p6), so no block copy or register holds its
 /// bytes; the copies' destinations keep plain accesses.
+#[cfg(feature = "optimizer")]
 #[test]
 fn volatile_aggregate_copies_stay_volatile_accesses() {
     const SRC: &str = "struct p { long a, b; };\n\
@@ -14530,7 +14680,7 @@ fn volatile_aggregate_copies_stay_volatile_accesses() {
             *out = vt;\n\
             return w.a + w.b;\n\
         }\n";
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let (body, insts) = optimized_function(SRC, "volatile_copy", target);
         let count = |heads: &[&str], vol: bool| {
             insts
@@ -14561,13 +14711,14 @@ fn volatile_aggregate_copies_stay_volatile_accesses() {
 
 /// A copy of a volatile aggregate past the inline access bound is one loop
 /// of volatile unit accesses rather than an access per unit.
+#[cfg(feature = "optimizer")]
 #[test]
 fn large_volatile_copy_is_a_loop() {
     const SRC: &str = "struct big { long w[8192]; };\n\
         volatile struct big vg;\n\
         void copy_in(struct big *p) { vg = *p; }\n\
         void copy_out(struct big *p) { *p = vg; }\n";
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         for (name, load_vol, store_vol) in [("copy_in", false, true), ("copy_out", true, false)] {
             let (body, insts) = optimized_function(SRC, name, target);
             let count = |head: &str, vol: bool| {
@@ -14633,9 +14784,10 @@ fn one_cell_aggregate_is_recorded_as_a_slot_group() {
 /// aggregates were not recorded there, so the state member stayed in
 /// memory and the unreachable call survived while the same shape with
 /// 8-byte members folded.
+#[cfg(feature = "optimizer")]
 #[test]
 fn one_cell_aggregate_state_fold_drops_unreachable_call() {
-    use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{Compiler, NativeOptions, OutputKind, emit_native_with_options};
     const SRC: &str = "\
         enum st { st_done = 0, st_run, st_wait }; \
         struct walk { enum st state; unsigned int data; }; \
@@ -14658,7 +14810,7 @@ fn one_cell_aggregate_state_fold_drops_unreachable_call() {
             return acc; \
         }";
 
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let program = Compiler::with_options(
             SRC.to_string(),
             target,
@@ -14747,9 +14899,10 @@ fn elf_relocations(
 /// a compound literal -- that one appends the literal and writes the
 /// pointer back into the slot below it, so the write offset retreats
 /// below every slot the literal just recorded.
+#[cfg(feature = "optimizer")]
 #[test]
 fn duplicate_initializer_retires_the_overridden_relocation() {
-    use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{Compiler, NativeOptions, OutputKind, emit_native_with_options};
     const SRC: &str = "\
         extern void f1(void); extern void f2(void); \
         extern void f3(void); extern void f4(void); \
@@ -14779,7 +14932,7 @@ fn duplicate_initializer_retires_the_overridden_relocation() {
             return &nested_override; \
         }";
 
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let program = Compiler::with_options(
             SRC.to_string(),
             target,
@@ -14830,6 +14983,7 @@ fn duplicate_initializer_retires_the_overridden_relocation() {
 /// size and frame budgets do not apply to it and a chain of such callees is
 /// admitted whatever the caller's frame costs.
 /// Every relocated callee slot must still address correctly.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn always_inline_is_admitted_regardless_of_caller_frame() {
     use crate::{Compiler, NativeOptions, Target};
@@ -14867,6 +15021,7 @@ fn always_inline_is_admitted_regardless_of_caller_frame() {
 /// emit: the aarch64 teardown materializes the byte count and applies it
 /// with the extended-register form, and the body addresses its slots the
 /// same way. Before that this aborted the compiler in the epilogue.
+#[cfg(all(badc_aarch64, badc_x86_64))]
 #[test]
 fn frame_past_the_immediate_reach_emits_register_form() {
     use crate::{Compiler, NativeOptions, Target};
@@ -14899,6 +15054,7 @@ fn frame_past_the_immediate_reach_emits_register_form() {
 /// stack adjustment. The frame byte count is carried as `u32`, so past
 /// 4 GiB an unchecked one wrapped: a 4295000008-byte frame allocated
 /// 32720 bytes and the program ran on top of its own caller.
+#[cfg(all(badc_aarch64, badc_x86_64))]
 #[test]
 fn frame_past_the_addressable_maximum_is_a_diagnostic() {
     use crate::{Compiler, NativeOptions, Target};
@@ -14982,7 +15138,7 @@ fn typeof_literal_member_with_sizeof_aligned_attr_stores_in_place() {
     const EXPECTED: [u8; 24] = [
         6, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, b'L', b'i', b'n', b'u', b'x', 0, 0, 0, 0, 0, 0, 0,
     ];
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let prog = crate::Compiler::with_options(
             alloc::string::String::from(SRC),
             target,
@@ -15016,6 +15172,7 @@ fn typeof_literal_member_with_sizeof_aligned_attr_stores_in_place() {
 /// A check that a format string ends in a newline
 /// (`fmt[sizeof(fmt) - 2] != '\n'`) is this shape. A guard that holds
 /// must keep its call.
+#[cfg(feature = "optimizer")]
 #[test]
 fn literal_index_guarded_assert_call_folds_away() {
     use crate::{CompileOptions, NativeOptions, OutputKind, emit_native_with_options};
@@ -15032,7 +15189,7 @@ fn literal_index_guarded_assert_call_folds_away() {
             if (!(\"A\\n\"[0] != 'A'))\n\
                 __compiletime_assert_2();\n\
         }\n";
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let prog = crate::Compiler::with_options(
             alloc::string::String::from(SRC),
             target,
@@ -15065,6 +15222,7 @@ fn literal_index_guarded_assert_call_folds_away() {
 /// call, so the trap that seals the block follows it directly. A stack
 /// argument area released after the call would be an instruction no path
 /// reaches.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_noreturn_call_is_followed_by_its_trap() {
     use crate::{CompileOptions, NativeOptions, OutputKind, emit_native_with_options};
@@ -15119,6 +15277,7 @@ fn a_noreturn_call_is_followed_by_its_trap() {
 
 /// `__builtin_unreachable()` as an operand of `,` ends its block as the
 /// statement form does: one trap, and no move into the join after it.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn an_unreachable_operand_seals_its_block_with_one_trap() {
     use crate::{CompileOptions, NativeOptions, OutputKind, emit_native_with_options};
@@ -15189,7 +15348,7 @@ fn library_memory_transfers_of_a_constant_size_expand_inline() {
             true,
         ),
     ] {
-        for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+        for &target in super::ELF_TARGETS {
             let prog = crate::Compiler::with_options(
                 alloc::format!("{SRC}{extra}"),
                 target,
@@ -15228,6 +15387,7 @@ fn library_memory_transfers_of_a_constant_size_expand_inline() {
 /// data. A check that holds drops its call. Type 3 keeps its fallback
 /// 0, and under `-fno-builtin` a call to `strlen` stays a call while
 /// `__builtin_strlen` still folds.
+#[cfg(feature = "optimizer")]
 #[test]
 fn fortified_inline_overflow_checks_fold() {
     use crate::{CompileOptions, NativeOptions, OutputKind, emit_native_with_options};
@@ -15279,7 +15439,7 @@ fn fortified_inline_overflow_checks_fold() {
         ),
     ];
     for (decl, no_builtin, kept) in cases {
-        for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+        for &target in super::ELF_TARGETS {
             let prog = crate::Compiler::with_options(
                 alloc::format!("typedef __SIZE_TYPE__ size_t;\n{decl}{SRC}"),
                 target,
@@ -15317,6 +15477,7 @@ fn fortified_inline_overflow_checks_fold() {
 /// reached through a pointer or of a local, and through an inline that
 /// passes its own parameter on. Type 3 answers the same and type 0 the
 /// whole object. A check the bound fails keeps its call.
+#[cfg(feature = "optimizer")]
 #[test]
 fn an_inlined_object_size_answers_the_arguments_subobject() {
     use crate::{CompileOptions, NativeOptions, OutputKind, emit_native_with_options};
@@ -15339,7 +15500,7 @@ fn an_inlined_object_size_answers_the_arguments_subobject() {
         void f6(void) { struct s l; if (room(l.buf) != 16) over_6(); sink(&l); }\n\
         void f7(void) { if (inner(inst.buf) != 14) over_7(); }\n\
         void f8(void) { if (room(inst.buf) < 17) over_8(); }\n";
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let prog = crate::Compiler::with_options(
             SRC.to_string(),
             target,
@@ -15374,6 +15535,7 @@ fn an_inlined_object_size_answers_the_arguments_subobject() {
 /// 6.4.5p6): `""` measures one byte under `__builtin_object_size`, and the
 /// literal lexed before it keeps its own length rather than gaining that
 /// NUL. A check the size fails keeps its call.
+#[cfg(feature = "optimizer")]
 #[test]
 fn an_empty_string_literal_is_a_one_byte_object() {
     use crate::{CompileOptions, NativeOptions, OutputKind, emit_native_with_options};
@@ -15388,7 +15550,7 @@ fn an_empty_string_literal_is_a_one_byte_object() {
         void f2(void) { const char *m = \"abc\"; if (whole(m) != 4) over_2(); }\n\
         void f3(void) { if (whole(\"\") != 1) over_3(); }\n\
         void f4(void) { if (whole(\"\") < 2) over_4(); }\n";
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let prog = crate::Compiler::with_options(
             SRC.to_string(),
             target,
@@ -15428,6 +15590,7 @@ fn an_empty_string_literal_is_a_one_byte_object() {
 /// folded count leaves an unconditional call to a build-time assertion
 /// that has no definition. An in-range count still folds, and the same
 /// check then fires as written.
+#[cfg(feature = "optimizer")]
 #[test]
 fn out_of_range_shift_count_does_not_feed_a_constant_p_guard() {
     use crate::{CompileOptions, NativeOptions, OutputKind, emit_native_with_options};
@@ -15449,7 +15612,7 @@ fn out_of_range_shift_count_does_not_feed_a_constant_p_guard() {
         }\n\
         void f(void) { undefined_count(12); }\n\
         void g(void) { defined_count(12); }\n";
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let prog = crate::Compiler::with_options(
             alloc::string::String::from(SRC),
             target,
@@ -15486,6 +15649,7 @@ fn out_of_range_shift_count_does_not_feed_a_constant_p_guard() {
 /// read back is an unsigned narrow one, and the guard's second half sits
 /// past a branch the first half decides. A member whose value is not a
 /// power of two keeps its call, and without `-O` both calls stay.
+#[cfg(feature = "optimizer")]
 #[test]
 fn member_store_constant_guarded_assert_call_folds_away() {
     use crate::{CompileOptions, NativeOptions, OutputKind, emit_native_with_options};
@@ -15504,7 +15668,7 @@ fn member_store_constant_guarded_assert_call_folds_away() {
             if (!(d->size != 0 && ((d->size & (d->size - 1)) == 0)))\n\
                 __compiletime_assert_762();\n\
         }\n";
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let prog = crate::Compiler::with_options(
             alloc::string::String::from(SRC),
             target,
@@ -15554,6 +15718,7 @@ fn member_store_constant_guarded_assert_call_folds_away() {
 /// by value, and through a function-pointer parameter the splice turns
 /// into a direct call. A site whose marker
 /// is a runtime argument keeps its call, and without `-O` both stay.
+#[cfg(feature = "optimizer")]
 #[test]
 fn constant_p_marker_folds_through_an_aggregate_returning_splice() {
     use crate::{CompileOptions, NativeOptions, OutputKind, emit_native_with_options};
@@ -15586,7 +15751,7 @@ fn constant_p_marker_folds_through_an_aggregate_returning_splice() {
         unsigned sink;\n\
         void top(unsigned n) { sink = bulk(n, (unsigned long long)(unsigned long)MARKER, fill); }\n\
         void top_rt(unsigned n, unsigned long long priv) { sink = bulk(n, priv, fill_rt); }\n";
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let prog = crate::Compiler::with_options(
             alloc::string::String::from(SRC),
             target,
@@ -15635,6 +15800,7 @@ fn constant_p_marker_folds_through_an_aggregate_returning_splice() {
 /// 1: the `addr != 0` and `*addr` queries select the constant arm of a
 /// bit operation, and a count of the stored bits folds. A word loaded from
 /// a parameter keeps its query open and its call.
+#[cfg(all(feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn constant_p_reads_constants_stored_through_a_local_address() {
     use crate::{CompileOptions, NativeOptions, OutputKind, emit_native_with_options};
@@ -15678,7 +15844,7 @@ fn constant_p_reads_constants_stored_through_a_local_address() {
             if (!__builtin_constant_p(res)) runtime_word();\n\
             return res;\n\
         }\n";
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let prog = crate::Compiler::with_options(
             alloc::string::String::from(SRC),
             target,
@@ -15710,6 +15876,7 @@ fn constant_p_reads_constants_stored_through_a_local_address() {
 /// bounds it, and the clamp compares it against an `unsigned` field.
 /// Without the mask the tag really is open and the call stays, and
 /// without `-O` both stay.
+#[cfg(feature = "optimizer")]
 #[test]
 fn stored_bound_decides_a_clamp_signedness_assert() {
     use crate::{CompileOptions, NativeOptions, OutputKind, emit_native_with_options};
@@ -15736,7 +15903,7 @@ fn stored_bound_decides_a_clamp_signedness_assert() {
             if (read_reg(m, 0x2c, &val)) return -1;\n\
             return CLAMP(val, 1, dev->desc->count, __compiletime_assert_613) - 1;\n\
         }\n";
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let prog = crate::Compiler::with_options(
             alloc::string::String::from(SRC),
             target,
@@ -15863,6 +16030,7 @@ fn x64_indirect_forms(text: &[u8]) -> usize {
         .count()
 }
 
+#[cfg(badc_x86_64)]
 #[test]
 fn x64_function_return_thunk_replaces_every_ret() {
     // `-mfunction-return=thunk-extern`: each return becomes a `jmp rel32`
@@ -15904,6 +16072,7 @@ fn x64_function_return_thunk_replaces_every_ret() {
     }
 }
 
+#[cfg(badc_x86_64)]
 #[test]
 fn x64_indirect_branch_thunk_covers_call_switch_and_computed_goto() {
     // `-mindirect-branch=thunk-extern`: the indirect call, the
@@ -15969,6 +16138,7 @@ fn elf_text_relocs(obj: &[u8]) -> alloc::vec::Vec<(usize, u32, alloc::string::St
         .collect()
 }
 
+#[cfg(all(badc_aarch64, badc_x86_64))]
 #[test]
 fn guard_cf_checks_an_indirect_call_through_the_guard_pointer() {
     // `-mguard=cf`: x86-64 moves the call's target to rax and calls
@@ -16027,6 +16197,7 @@ fn guard_cf_checks_an_indirect_call_through_the_guard_pointer() {
     assert_eq!(word(at + 16), 0xD63F_01E0, "blr x15");
 }
 
+#[cfg(badc_x86_64)]
 #[test]
 fn x64_indirect_branch_thunk_inline_embeds_the_retpoline() {
     // `-mindirect-branch=thunk-inline` (the vDSO's form: no external
@@ -16075,6 +16246,7 @@ fn x64_indirect_branch_thunk_inline_embeds_the_retpoline() {
 /// return contract a definition in the unit would. A declaration without
 /// a prototype or with a variadic one keeps the call, and
 /// `-fno-optimize-sibling-calls` keeps every call.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_a_returned_call_to_another_unit_is_a_sibling_call() {
     use crate::{CompileOptions, NativeOptions, OutputKind, emit_native_with_options};
@@ -16125,6 +16297,7 @@ fn x64_a_returned_call_to_another_unit_is_a_sibling_call() {
 /// first (System V AMD64 3.2.3 leaves the bits past the type unspecified).
 /// A return that converts to another type keeps the call and the
 /// extension.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_a_returned_call_of_the_same_narrow_type_is_a_sibling_call() {
     use crate::{CompileOptions, NativeOptions, OutputKind, emit_native_with_options};
@@ -16175,6 +16348,7 @@ fn x64_a_returned_call_of_the_same_narrow_type_is_a_sibling_call() {
 /// A function that calls a returns-twice function keeps its returned call:
 /// `longjmp` back to the `setjmp` resumes in this function's frame (C99
 /// 7.13.2.1), which a sibling call would have torn down.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_a_function_calling_setjmp_makes_no_sibling_call() {
     use crate::{CompileOptions, NativeOptions, OutputKind, emit_native_with_options};
@@ -16217,6 +16391,7 @@ fn x64_a_function_calling_setjmp_makes_no_sibling_call() {
     assert_eq!(opcode("ext2"), 0xE9, "without one it is a jump");
 }
 
+#[cfg(badc_x86_64)]
 #[test]
 fn x64_direct_tail_call_is_not_routed_through_a_thunk() {
     // A call in tail position becomes a direct `jmp` to the callee: it is
@@ -16243,6 +16418,7 @@ fn x64_direct_tail_call_is_not_routed_through_a_thunk() {
     );
 }
 
+#[cfg(badc_x86_64)]
 #[test]
 fn x64_harden_sls_traps_after_ret_and_indirect_jmp() {
     // `-mharden-sls=return` puts an int3 after each `ret`;
@@ -16302,6 +16478,7 @@ fn x64_harden_sls_traps_after_ret_and_indirect_jmp() {
     );
 }
 
+#[cfg(badc_x86_64)]
 #[test]
 fn x64_return_thunk_suppresses_the_sls_return_trap() {
     // A thunked return leaves no `ret` for the trap to guard, and the
@@ -16322,6 +16499,7 @@ fn x64_return_thunk_suppresses_the_sls_return_trap() {
     assert!(!text.contains(&0xCC), "no trap at a thunked return");
 }
 
+#[cfg(all(badc_x86_64, feature = "inline-asm"))]
 #[test]
 fn x64_naked_function_gets_no_return_thunk() {
     // A naked function's inline-asm body is the whole function and
@@ -16346,6 +16524,7 @@ fn x64_naked_function_gets_no_return_thunk() {
     );
 }
 
+#[cfg(badc_aarch64)]
 #[test]
 fn a64_branch_protection_lands_pads_at_entries_and_indirect_targets() {
     // `-mbranch-protection=bti`: `BTI C` opens every function, since an
@@ -16391,6 +16570,7 @@ fn a64_branch_protection_lands_pads_at_entries_and_indirect_targets() {
     );
 }
 
+#[cfg(all(badc_aarch64, feature = "inline-asm"))]
 #[test]
 fn a64_branch_protection_skips_a_naked_body() {
     // Same admission rule as the x86 return thunk: a naked function's
@@ -16408,6 +16588,7 @@ fn a64_branch_protection_skips_a_naked_body() {
     assert_ne!(first, 0xD503_245F, "no pad ahead of a naked body");
 }
 
+#[cfg(all(badc_aarch64, feature = "inline-asm"))]
 #[test]
 fn a64_asm_template_ending_in_data_pads_only_ahead_of_an_instruction() {
     // An executable section's counter reaches the instruction boundary
@@ -16523,6 +16704,7 @@ const PAC_RET_ONLY: crate::Hardening = crate::Hardening {
     ..crate::Hardening::NONE
 };
 
+#[cfg(badc_aarch64)]
 #[test]
 fn a64_pac_ret_signs_a_function_that_stores_the_link_register() {
     // `-mbranch-protection=pac-ret`: `paciasp` opens the function and
@@ -16553,6 +16735,7 @@ fn a64_pac_ret_signs_a_function_that_stores_the_link_register() {
     }
 }
 
+#[cfg(badc_aarch64)]
 #[test]
 fn a64_pac_ret_authenticates_with_sp_at_its_entry_value() {
     // `autiasp` salts with sp, so it has to sit after the last teardown
@@ -16572,6 +16755,7 @@ fn a64_pac_ret_authenticates_with_sp_at_its_entry_value() {
     }
 }
 
+#[cfg(badc_aarch64)]
 #[test]
 fn a64_pac_ret_leaves_a_frameless_leaf_unsigned() {
     // A full leaf never stores x30, so no return address exists on the
@@ -16585,6 +16769,7 @@ fn a64_pac_ret_leaves_a_frameless_leaf_unsigned() {
     assert!(w.contains(&A64_RET), "the leaf still returns");
 }
 
+#[cfg(badc_aarch64)]
 #[test]
 fn a64_pac_ret_leaf_signs_a_frameless_leaf() {
     // `-mbranch-protection=pac-ret+leaf`: a full leaf signs the return
@@ -16622,6 +16807,7 @@ fn a64_pac_ret_leaf_signs_a_frameless_leaf() {
     assert_eq!(framed, a64_pac_words(PAC_FRAMED_SRC, PAC_RET_ONLY));
 }
 
+#[cfg(badc_aarch64)]
 #[test]
 fn a64_branch_protection_standard_opens_each_function_once() {
     // `standard` is `bti+pac-ret`. `PACIASP` is itself a landing pad for
@@ -16649,6 +16835,7 @@ fn a64_branch_protection_standard_opens_each_function_once() {
     );
 }
 
+#[cfg(all(badc_aarch64, feature = "inline-asm"))]
 #[test]
 fn a64_pac_ret_skips_a_naked_body() {
     // Same admission rule as the BTI pad: a naked function's body is the
@@ -16663,6 +16850,7 @@ fn a64_pac_ret_skips_a_naked_body() {
     );
 }
 
+#[cfg(badc_aarch64)]
 #[test]
 fn a64_return_address_strips_the_authentication_code() {
     // `__builtin_return_address` reads a slot `paciasp` signed, so the
@@ -16720,7 +16908,7 @@ fn hardening_absent_leaves_the_object_unchanged() {
     // is byte-identical to one emitted with the option left at its
     // default, on both architectures.
     use crate::{CompileOptions, NativeOptions, OutputKind, emit_native_with_options};
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let prog = crate::Compiler::with_options(
             alloc::string::String::from(HARDENING_SRC),
             target,
@@ -16745,6 +16933,7 @@ fn hardening_absent_leaves_the_object_unchanged() {
     }
 }
 
+#[cfg(all(badc_x86_64, feature = "inline-asm"))]
 #[test]
 fn x64_inline_asm_ret_is_left_verbatim() {
     // The mitigations apply to compiler-generated transfers. A `ret`
@@ -16773,6 +16962,7 @@ fn x64_inline_asm_ret_is_left_verbatim() {
     );
 }
 
+#[cfg(badc_x86_64)]
 #[test]
 fn x64_cf_protection_branch_lands_endbr_at_entries_and_indirect_targets() {
     // `-fcf-protection=branch`: `endbr64` (F3 0F 1E FA) opens every
@@ -16806,6 +16996,7 @@ fn x64_cf_protection_branch_lands_endbr_at_entries_and_indirect_targets() {
     assert_eq!(elf_text(&hardened)[..4], ENDBR);
 }
 
+#[cfg(all(badc_x86_64, feature = "inline-asm"))]
 #[test]
 fn x64_cf_protection_skips_a_naked_body() {
     // Same admission rule as the return thunk and the aarch64 pad: a
@@ -16823,6 +17014,7 @@ fn x64_cf_protection_skips_a_naked_body() {
     assert_eq!(elf_text(&obj), [0xC3], "no pad ahead of a naked body");
 }
 
+#[cfg(badc_x86_64)]
 #[test]
 fn scoped_fn_declaration_keeps_its_entity_for_the_link() {
     // A function declared only inside a block unbinds at scope exit
@@ -16945,6 +17137,7 @@ fn returns_leaving_the_same_scopes_share_their_cleanup_calls() {
     assert_eq!(calls("no_value"), 2, "one exit for the returns, one end");
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn jumps_leaving_the_same_scopes_share_their_cleanup_calls() {
     use crate::badc_codegen::ir::Inst;
@@ -17009,6 +17202,7 @@ fn jumps_leaving_the_same_scopes_share_their_cleanup_calls() {
 /// SSA computes in 64 bits and renormalises the declared width), so
 /// each function contributes one fused instruction and no separate
 /// `MUL`.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn integer_multiply_contracts_into_madd_msub_aarch64() {
     use crate::{CompileOptions, Compiler, NativeOptions, Target, emit_native_with_options};
@@ -17148,9 +17342,9 @@ pub(super) fn text_relocs(obj: &[u8]) -> alloc::vec::Vec<(u64, alloc::string::St
 #[test]
 #[cfg(feature = "linker")]
 fn stack_protector_modes_select_the_shapes_gcc_selects() {
-    use crate::{StackProtect, StackProtector, Target};
+    use crate::{StackProtect, StackProtector};
     let expect = |mode, want: &[&str]| {
-        for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        for &target in super::ELF_TARGETS {
             let obj = emit_ssp(
                 SSP_SHAPES_SRC,
                 target,
@@ -17298,6 +17492,7 @@ fn an_address_in_an_unevaluated_operand_is_not_taken() {
 /// leaves without checking it: under `-fstack-protector-all` at `-O` the
 /// return after `fib`'s body touches no memory, and the frame path still
 /// checks the canary.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 #[cfg(feature = "linker")]
 fn an_early_return_leaves_without_the_canary() {
@@ -17352,6 +17547,7 @@ fn an_early_return_leaves_without_the_canary() {
     }
 }
 
+#[cfg(badc_x86_64)]
 #[test]
 #[cfg(feature = "linker")]
 fn ssp_buffer_size_moves_the_character_array_threshold() {
@@ -17382,8 +17578,8 @@ fn ssp_buffer_size_moves_the_character_array_threshold() {
 #[test]
 #[cfg(feature = "linker")]
 fn stack_protector_off_leaves_the_object_unchanged() {
-    use crate::{StackProtect, Target};
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    use crate::StackProtect;
+    for &target in super::ELF_TARGETS {
         assert_eq!(
             emit_ssp(SSP_SHAPES_SRC, target, StackProtect::OFF),
             emit_ssp(SSP_SHAPES_SRC, target, StackProtect::default()),
@@ -17395,13 +17591,13 @@ fn stack_protector_off_leaves_the_object_unchanged() {
 #[test]
 #[cfg(feature = "linker")]
 fn stack_protector_checks_every_return_path() {
-    use crate::{StackProtect, StackProtector, Target};
+    use crate::{StackProtect, StackProtector};
     // Three source-level returns over one frame that holds an array.
     let src = "int f(int i) { char b[16]; b[0] = (char)i;\n\
                if (i == 1) return b[0];\n\
                if (i == 2) return b[0] + 1;\n\
                return b[0] + 2; }\n";
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let obj = emit_ssp(
             src,
             target,
@@ -17418,6 +17614,7 @@ fn stack_protector_checks_every_return_path() {
     }
 }
 
+#[cfg(all(badc_aarch64, badc_x86_64))]
 #[test]
 #[cfg(feature = "linker")]
 fn stack_protector_canary_sits_between_the_locals_and_the_return_address() {
@@ -17510,6 +17707,7 @@ fn a64_frame_addr_disps(code: &[u8]) -> alloc::vec::Vec<i32> {
         .collect()
 }
 
+#[cfg(all(badc_aarch64, badc_x86_64))]
 #[test]
 #[cfg(feature = "linker")]
 fn stack_protector_orders_arrays_above_the_other_locals() {
@@ -17560,6 +17758,7 @@ fn stack_protector_orders_arrays_above_the_other_locals() {
     );
 }
 
+#[cfg(all(badc_aarch64, badc_x86_64))]
 #[test]
 #[cfg(feature = "linker")]
 fn stack_guard_forms_reach_the_object() {
@@ -17661,6 +17860,7 @@ fn stack_guard_forms_reach_the_object() {
 /// The kernel code model reads the default guard through `%gs`: a unit
 /// that names no guard register reads its canary at `%gs:0x28`. A named
 /// segment is kept under either model.
+#[cfg(badc_x86_64)]
 #[test]
 #[cfg(feature = "linker")]
 fn the_kernel_code_model_reads_the_default_guard_through_gs() {
@@ -17704,6 +17904,7 @@ fn the_kernel_code_model_reads_the_default_guard_through_gs() {
     }
 }
 
+#[cfg(all(badc_x86_64, feature = "debuginfo"))]
 #[test]
 #[cfg(feature = "linker")]
 fn stack_protector_moves_the_debug_info_frame_offsets_with_the_locals() {
@@ -17830,6 +18031,7 @@ fn address_of_compound_literal_argument_stays_a_scalar_pointer() {
 /// The attribute is x86-only: on the aarch64 targets and on Windows --
 /// where it names the target's own convention -- it changes nothing,
 /// which the second half asserts.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn ms_abi_selects_the_microsoft_x64_convention() {
     use crate::{
@@ -18248,6 +18450,7 @@ fn a_zero_literal_assignment_fills_the_destination_in_place() {
 /// memory access on both architectures, so the function keeps no frame: the
 /// frame report, asked for every function, names nothing. A 4 KiB literal,
 /// past the inline store bound, is filled the same way.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_zero_literal_assignment_through_a_pointer_keeps_no_frame() {
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
@@ -18334,6 +18537,7 @@ fn a_zero_literal_assignment_through_a_pointer_keeps_no_frame() {
 /// storage with the next one's. Thirty pairs of such calls, each result
 /// copied into an object whose address escapes, keep a frame of a few
 /// temporaries rather than one per call.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn out_pointer_result_temporaries_share_their_storage() {
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
@@ -18385,6 +18589,7 @@ fn out_pointer_result_temporaries_share_their_storage() {
 /// nested in another: every array's address is invariant in both, more
 /// than the register file holds. The addresses that would be spilled are
 /// computed in the inner loops, so no address or offset takes a frame slot.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn invariant_addresses_past_the_register_file_take_no_frame_slots() {
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
@@ -18463,6 +18668,7 @@ fn the_interpreter_zero_fills_the_destination() {
 /// `-mno-sse` keeps the x86_64 zero fill on integer stores: a 4 KiB fill
 /// is the immediate-store loop, with no `xorps` / `movups`, which the same
 /// fill takes without the flag.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_zero_fill_under_no_fp_regs_writes_no_xmm() {
     crate::badc_codegen::ssa::reg_alloc::with_default_registers(|| {
@@ -18508,14 +18714,15 @@ fn a_zero_fill_under_no_fp_regs_writes_no_xmm() {
 /// Under `-mno-sse` / `-mgeneral-regs-only` a GNU vector operation stays
 /// lane by lane in the integer registers: the whole-vector instruction it
 /// takes otherwise needs the vector registers the flag withholds.
+#[cfg(feature = "optimizer")]
 #[test]
 fn vector_arithmetic_under_no_fp_regs_stays_in_integer_registers() {
-    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind};
     let src = "typedef int v4si __attribute__((vector_size(16)));\n\
                typedef int v8si __attribute__((vector_size(32)));\n\
                void a4(v4si *r, const v4si *a, const v4si *b) { *r = *a + *b; }\n\
                void a8(v8si *r, const v8si *a, const v8si *b) { *r = *a ^ *b; }\n";
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         for optimize in [false, true] {
             let program = Compiler::with_options(
                 alloc::string::String::from(src),
@@ -18546,6 +18753,7 @@ fn vector_arithmetic_under_no_fp_regs_stays_in_integer_registers() {
 /// A read of a zero-filled local folds at `-O` as a read of a stored zero
 /// does: after the fill and a byte store over part of it, `s[0]` and `s[8]`
 /// are known, so the function compiles to its constant return.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn reads_of_a_zero_filled_local_fold_at_o() {
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
@@ -18885,6 +19093,7 @@ fn a_void_function_returns_no_value() {
 /// becomes -- whose incoming values already fit it is dropped: a byte
 /// merged with zero across a branch, and a byte and a signed byte carried
 /// around a loop. A join reached by a full `int` keeps its mask.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn narrow_read_of_a_join_that_fits_is_dropped() {
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
@@ -19014,6 +19223,7 @@ fn a64_logical_imm_of(
     enc_logical_imm(op, is64, rd, rn, value).map(|i| i.word) == Some(w)
 }
 
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_a_bitmask_immediate_mask_is_one_instruction() {
     use crate::badc_codegen::aarch64::encode::LogicalOp;
@@ -19040,6 +19250,7 @@ fn a64_a_bitmask_immediate_mask_is_one_instruction() {
     }
 }
 
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_a_low_word_mask_takes_the_32_bit_logical_form() {
     // A clear-high `and`, and an `eor` whose high word the `int` sign extension drops.
@@ -19073,6 +19284,7 @@ fn a64_a_low_word_mask_takes_the_32_bit_logical_form() {
     }
 }
 
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_a_mask_outside_the_bitmask_encoding_is_built_in_a_register() {
     let body = a64_first_function_body("unsigned long f(unsigned long x) { return x & 0x1234; }\n");
@@ -19085,6 +19297,7 @@ fn a64_a_mask_outside_the_bitmask_encoding_is_built_in_a_register() {
     assert!(!body.iter().any(|&w| a64_logical_imm(w)), "{body:08x?}");
 }
 
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_an_operand_under_a_clear_high_mask_takes_the_32_bit_form() {
     // The `unsigned` result renormalizes through `and 0xffffffff`, which reads
@@ -19104,6 +19317,7 @@ fn a64_an_operand_under_a_clear_high_mask_takes_the_32_bit_form() {
     }
 }
 
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_a_sign_extension_under_a_clear_high_mask_is_dropped() {
     let sxtw = |w: u32| w & 0xFFFF_FC00 == 0x9340_7C00;
@@ -19142,6 +19356,7 @@ fn a64_opt_function_words(src: &str, name: &str) -> alloc::vec::Vec<u32> {
 /// `movprfx`, the widening dot products, the reductions, the aliases of
 /// `mov`, and the immediates. The words are Apple clang 21.0.0's
 /// (`-march=armv9-a+sve2+f64mm`).
+#[cfg(all(badc_aarch64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn a64_inline_asm_assembles_the_sve_data_processing_forms() {
     const SRC: &str = "void f(void) { __asm__ volatile(\"\
@@ -19175,6 +19390,7 @@ fn a64_inline_asm_assembles_the_sve_data_processing_forms() {
 /// The SVE contiguous loads and stores of one register assemble in inline
 /// asm, with each memory and element size, an offset in vector lengths and
 /// a scaled index. The words are Apple clang 21.0.0's.
+#[cfg(all(badc_aarch64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn a64_inline_asm_assembles_the_sve_contiguous_loads_and_stores() {
     const SRC: &str = "void f(void) { __asm__ volatile(\"\
@@ -19226,6 +19442,7 @@ fn a64_inline_asm_assembles_the_sve_contiguous_loads_and_stores() {
 /// `mov` alias, the floating-point immediates and `ext`'s split byte
 /// offset assemble in inline asm to Apple clang 21.0.0's words; the
 /// out-of-range ones are refused.
+#[cfg(all(badc_aarch64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn a64_inline_asm_assembles_the_sve_immediate_forms() {
     const SRC: &str = "void f(void) { __asm__ volatile(\"\
@@ -19285,6 +19502,7 @@ fn a64_inline_asm_assembles_the_sve_immediate_forms() {
 /// or split in two, the multiplicand in a 3- or 4-bit field, the widening
 /// ones, and the indexed dup with its `mov` alias, whose index and element
 /// size share one field. The words are Apple clang 21.0.0's.
+#[cfg(all(badc_aarch64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn a64_inline_asm_assembles_the_sve_indexed_forms() {
     const SRC: &str = "void f(void) { __asm__ volatile(\"\
@@ -19336,6 +19554,7 @@ fn a64_inline_asm_assembles_the_sve_indexed_forms() {
 /// replicating ones assemble in inline asm to Apple clang 21.0.0's words:
 /// lists that wrap past z31, offsets in multiples of the register count,
 /// an xzr index and the bare base of the first-faulting load.
+#[cfg(all(badc_aarch64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn a64_inline_asm_assembles_the_sve_structure_and_faulting_loads() {
     const SRC: &str = "void f(void) { __asm__ volatile(\"\
@@ -19390,6 +19609,7 @@ fn a64_inline_asm_assembles_the_sve_structure_and_faulting_loads() {
 /// in inline asm to Apple clang 21.0.0's words: a vector base with a
 /// scaled offset, and a scalar base with a 64-bit index, shifted or not,
 /// or a 32-bit one zero- or sign-extended, scaled or not.
+#[cfg(all(badc_aarch64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn a64_inline_asm_assembles_the_sve_gathers_and_scatters() {
     const SRC: &str = "void f(void) { __asm__ volatile(\"\
@@ -19442,6 +19662,7 @@ fn a64_inline_asm_assembles_the_sve_gathers_and_scatters() {
 }
 
 /// Followed from x0, the byte loads of `from_big` read offsets 1 and 8192.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_far_field_load_reads_its_displacement() {
     const SRC: &str = "struct big { char data[9000]; int tag; };\n\
@@ -19480,6 +19701,7 @@ fn a64_far_field_load_reads_its_displacement() {
 
 /// An add or subtract of a multiple of 4096 below 2^24 is one shifted-immediate
 /// instruction.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_page_multiple_add_takes_the_shifted_immediate() {
     const SRC: &str = "long up(long x) { return x + 8192; }\n\
@@ -19497,6 +19719,7 @@ fn a64_page_multiple_add_takes_the_shifted_immediate() {
 /// A `double` slot in the frame is stored and read in one instruction
 /// without a built address: scaled `str`/`ldr` off `sp` in a static frame,
 /// and `stur`/`ldur` off `x29` when sp moves dynamically.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_fp_slot_below_the_frame_pointer_takes_one_instruction() {
     const STATIC_SRC: &str = "double keep(double x) { volatile double y = x; return y + 1.0; }\n";
@@ -19576,6 +19799,7 @@ pub(super) fn function_bytes(obj: &[u8], name: &str) -> alloc::vec::Vec<u8> {
 /// With no modifier an AArch64 general-register operand prints as its `x`
 /// view whatever its width, as GCC's operand modifiers specify, and `%w`
 /// gives the `w` view. An `int`, and on Windows a `long`, is 32 bits.
+#[cfg(all(badc_aarch64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn a_narrow_asm_operand_prints_as_its_x_register() {
     const SRC: &str = "int load(int *p) { int v; __asm__(\"ldr %0, [%1]\" : \"=r\"(v) : \"r\"(p)); return v; }\n\
@@ -19657,6 +19881,7 @@ fn expect_words(ws: &[u32], want: &[u32], what: &str) {
 /// `char`, `short`, `int`, `char`, `long` past eight `long`s at 0, 2, 4, 8
 /// and 16, and a variadic one in an 8-byte slot from the next multiple of 8;
 /// the callee loads each from there. AAPCS64 gives every one 8 bytes.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn apple_arm64_packs_narrow_stack_arguments() {
     use crate::Target;
@@ -19726,6 +19951,7 @@ fn apple_arm64_packs_narrow_stack_arguments() {
 /// AArch64 target: as a 32-bit integer argument, in the next general
 /// register or an `int`'s stack slot (4 bytes on Apple arm64), and returned
 /// in s0. A struct holding it stays in the general registers.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn aarch64_narrow_float_vector_crosses_as_clang_places_it() {
     use crate::Target;
@@ -19815,6 +20041,7 @@ fn aarch64_narrow_float_vector_crosses_as_clang_places_it() {
 /// the low bytes of v0 (`ldr s0`, `ldr h0`, `ldr b0`), several widened to
 /// equal lanes of d0 (`ushll` from the bytes), which the caller narrows
 /// back (`xtn`) before it stores them.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn aarch64_narrow_integer_vectors_return_as_clang_places_them() {
     use crate::Target;
@@ -19896,6 +20123,7 @@ fn aarch64_narrow_integer_vectors_return_as_clang_places_them() {
 /// Arguments with 16-byte alignment: AAPCS64 C.10 starts one at an even
 /// general register, which the Apple arm64 convention does not, and C.14 and
 /// System V AMD64 3.5.7 align its stack slot and its `va_arg` read to 16.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn align16_arguments_pair_registers_and_align_stack_slots() {
     use crate::Target;
@@ -20047,6 +20275,7 @@ fn align16_arguments_pair_registers_and_align_stack_slots() {
 
 /// A struct aligned to 16 only by its own attribute: Linux arm64 places it by its
 /// natural alignment, the Apple and Windows arm64 conventions by its full alignment.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn attribute_aligned_aggregate_is_placed_per_arm64_platform() {
     use crate::Target;
@@ -20119,6 +20348,7 @@ fn attribute_aligned_aggregate_is_placed_per_arm64_platform() {
 /// Each argument class takes its own registers (AAPCS64 6.4.2, System V AMD64
 /// 3.2.3), a variadic callee's named `double` included unless its convention
 /// passes variadic calls in the integer bank; Windows x64 places by position.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn argument_classes_take_their_own_registers() {
     use crate::Target;
@@ -20266,6 +20496,7 @@ fn argument_classes_take_their_own_registers() {
 
 /// A variadic aggregate over 16 bytes is read through the address in its slot on
 /// AArch64 (AAPCS64 B.4; an HFA outside Windows by value) and from the System V stack.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn variadic_aggregate_over_16_bytes_is_read_where_the_caller_passed_it() {
     use crate::Target;
@@ -20326,6 +20557,7 @@ fn variadic_aggregate_over_16_bytes_is_read_where_the_caller_passed_it() {
 /// forward by 16 per element and copies element `k` from its save slot at
 /// `16 * k` to `k * width` of a temporary; `__gr_offs` is not read. A
 /// binary128 element or a 128-bit vector is its whole slot.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn variadic_hfa_elements_come_from_the_vector_save_area() {
     use crate::Target;
@@ -20410,6 +20642,7 @@ fn variadic_hfa_elements_come_from_the_vector_save_area() {
 /// SSE eightbytes from the vector area, 16 bytes apart; an INTEGER and an
 /// SSE one from one area each -- and an x87 aggregate only from the
 /// overflow area.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn sysv_va_arg_takes_each_eightbyte_from_its_area() {
     use crate::Target;
@@ -20469,6 +20702,7 @@ fn sysv_va_arg_takes_each_eightbyte_from_its_area() {
 }
 
 /// Win64 passes every argument not of 1, 2, 4 or 8 bytes by reference, so `va_arg` loads it.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn win64_va_arg_reads_a_type_passed_by_reference_through_its_slot() {
     use crate::Target;
@@ -20518,6 +20752,7 @@ fn win64_va_arg_reads_a_type_passed_by_reference_through_its_slot() {
 /// A Windows arm64 variadic 16-byte composite that reaches x7 is split as the
 /// convention's imaginary stack lays it out: its first eightbyte in x7, the
 /// second at [sp]. AAPCS64 C.13 puts the whole composite on the stack.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn windows_arm64_variadic_composite_at_x7_is_split_with_the_stack() {
     use crate::Target;
@@ -20571,6 +20806,7 @@ fn loads_from(code: &[u8], base: u8, disp: u8) -> bool {
 
 /// A variadic callee's named by-value aggregate travels in registers as a
 /// non-variadic one's does, and `va_start` starts past it.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn named_aggregate_of_a_variadic_callee_is_passed_by_value() {
     use crate::Target;
@@ -20645,6 +20881,7 @@ fn named_aggregate_of_a_variadic_callee_is_passed_by_value() {
 
 /// Through a pointer, a hidden-pointer callee takes a named aggregate in its class, a
 /// variadic one as well, and a variadic tail takes its aggregates by value.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn out_pointer_callee_aggregates_follow_the_callee_convention() {
     use crate::Target;
@@ -20960,6 +21197,7 @@ fn a64_callee_stores(w: u32) -> alloc::vec::Vec<u8> {
 /// Windows on ARM64: the prolog stores every callee-saved register before
 /// `add x29`, and its unwind codes name each one; a frame that folds keeps
 /// the block at its bottom, a larger one directly below the frame record.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn win_arm64_unwind_codes_name_every_callee_save() {
     const SRC: &str = "long h(long); double g(double); void snk(char *);\n\
@@ -21064,7 +21302,7 @@ fn a64_code_describes(code: &[u8], w: u32) -> bool {
 /// frame where the test of an early return precedes it. `bti c` takes `nop`
 /// and `paciasp` `pac_sign_lr`, as the `.seh_nop` and `.seh_pac_sign_lr`
 /// directives record them.
-#[cfg(feature = "linker")]
+#[cfg(all(badc_aarch64, feature = "optimizer", feature = "assembler"))]
 #[test]
 fn win_arm64_hardened_entries_take_their_own_unwind_records() {
     use crate::{Hardening, NativeOptions, OutputKind, Target};
@@ -21176,6 +21414,7 @@ fn win_arm64_hardened_entries_take_their_own_unwind_records() {
 /// A function holding `__builtin_va_arg_pack` or `__builtin_va_arg_pack_len`
 /// lowered out of line is an error: one whose address is taken, and one not
 /// `always_inline` at -O0. Inlined at every call, it is none.
+#[cfg(feature = "optimizer")]
 #[test]
 fn an_argument_pack_left_out_of_line_is_an_error() {
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
@@ -21206,13 +21445,7 @@ fn an_argument_pack_left_out_of_line_is_an_error() {
         }
         crate::badc_codegen::lower_for(&program, target, opts)
     };
-    for target in [
-        Target::LinuxX64,
-        Target::LinuxAarch64,
-        Target::WindowsX64,
-        Target::WindowsAarch64,
-        Target::MacOSAarch64,
-    ] {
+    for target in super::native_targets() {
         for optimize in [false, true] {
             let at = alloc::format!("{target:?} optimize={optimize}");
             lower("", target, optimize).expect(&at);
@@ -21249,6 +21482,7 @@ fn an_argument_pack_left_out_of_line_is_an_error() {
 /// gcc's `error` and `warning` function attributes diagnose a call left in
 /// the emitted code: one the optimizer folds away is not, one it keeps is,
 /// and an error fails the lowering.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_call_left_to_an_error_or_warning_function_is_diagnosed() {
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
@@ -21307,9 +21541,10 @@ fn a_call_left_to_an_error_or_warning_function_is_diagnosed() {
 
 /// Code the inliner splices takes the call site's position, so a call it
 /// leaves to an `error` function is reported at the inlined call.
+#[cfg(feature = "optimizer")]
 #[test]
 fn a_call_spliced_from_an_inlined_body_is_reported_at_the_call_site() {
-    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind};
     let src = "extern void bad(void) __attribute__((error(\"too many\")));\n\
                extern int sink(int);\n\
                static inline __attribute__((always_inline)) int pick(int n) {\n\
@@ -21322,13 +21557,7 @@ fn a_call_spliced_from_an_inlined_body_is_reported_at_the_call_site() {
                    x += pick(a);\n\
                    return x + one(a);\n\
                }\n";
-    for target in [
-        Target::LinuxX64,
-        Target::LinuxAarch64,
-        Target::WindowsX64,
-        Target::WindowsAarch64,
-        Target::MacOSAarch64,
-    ] {
+    for target in super::native_targets() {
         for optimize in [false, true] {
             let program = Compiler::with_options(
                 src.into(),
@@ -21364,14 +21593,15 @@ fn a_call_spliced_from_an_inlined_body_is_reported_at_the_call_site() {
 /// (C99 6.2.1p4), the function and its calls do not.
 #[test]
 fn a_block_scope_error_function_is_diagnosed_past_its_block() {
-    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind};
+    let target = super::test_elf_target();
     let src = "void f(int x) {\n\
                do { extern void assert_1(void) __attribute__((error(\"x is set\")));\n\
                if (x) assert_1(); } while (0);\n}\n";
     for optimize in [false, true] {
         let program = Compiler::with_options(
             src.to_string(),
-            Target::LinuxX64,
+            target,
             CompileOptions::default()
                 .with_no_entry_point(true)
                 .with_optimize(optimize),
@@ -21380,7 +21610,7 @@ fn a_block_scope_error_function_is_diagnosed_past_its_block() {
         .expect("compile");
         let mut opts = NativeOptions::new();
         opts.output_kind = OutputKind::Relocatable;
-        let err = crate::badc_codegen::lower_for(&program, Target::LinuxX64, opts)
+        let err = crate::badc_codegen::lower_for(&program, target, opts)
             .expect_err("the call stays")
             .to_string();
         assert!(
@@ -21393,6 +21623,7 @@ fn a_block_scope_error_function_is_diagnosed_past_its_block() {
 /// A function holding an automatic object aligned above 16 is spliced: its
 /// object joins the caller's over-aligned region at its own alignment, and
 /// the caller's prologue realigns sp to it.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_callee_aligned_above_16_is_inlined() {
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
@@ -21422,7 +21653,8 @@ fn a_callee_aligned_above_16_is_inlined() {
 /// making it, and the diagnostic pragmas around the call govern the report.
 #[test]
 fn an_attribute_warning_reports_at_the_call() {
-    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind};
+    let target = super::test_elf_target();
     let src = "extern void old(void) __attribute__((warning(\"old\")));\n\
                void use(int a) {\n\
                    if (a)\n\
@@ -21436,12 +21668,12 @@ fn an_attribute_warning_reports_at_the_call() {
                #pragma GCC diagnostic pop\n\
                }\n";
     let opts = CompileOptions::default().with_no_entry_point(true);
-    let program = Compiler::with_options(src.into(), Target::LinuxX64, opts)
+    let program = Compiler::with_options(src.into(), target, opts)
         .compile()
         .expect("compile");
     let mut native = NativeOptions::new();
     native.output_kind = OutputKind::Relocatable;
-    let build = crate::badc_codegen::lower_for(&program, Target::LinuxX64, native).expect("lower");
+    let build = crate::badc_codegen::lower_for(&program, target, native).expect("lower");
     let lines: alloc::vec::Vec<u32> = (build.diagnostics.iter())
         .map(|d| d.loc.as_ref().map_or(0, |l| l.line))
         .collect();
@@ -21457,8 +21689,9 @@ fn an_attribute_warning_reports_at_the_call() {
 #[test]
 fn a_check_site_of_an_unevaluated_operand_leaves_no_relocation() {
     use crate::c5::compiler::CompileOptions;
-    use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{Compiler, NativeOptions, OutputKind, emit_native_with_options};
     use crate::{Sanitize, SanitizerCheck};
+    let target = super::test_elf_target();
     let sanitize = Sanitize {
         enabled: SanitizerCheck::Bounds.bit(),
         ..Sanitize::default()
@@ -21471,14 +21704,14 @@ fn a_check_site_of_an_unevaluated_operand_leaves_no_relocation() {
         let options = CompileOptions::default()
             .with_no_entry_point(true)
             .with_sanitize(sanitize);
-        let program = Compiler::with_options(src, Target::LinuxX64, options)
+        let program = Compiler::with_options(src, target, options)
             .compile()
             .expect("compile");
         let opts = NativeOptions {
             output_kind: OutputKind::Relocatable,
             ..NativeOptions::default()
         };
-        let bytes = emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit");
+        let bytes = emit_native_with_options(&program, target, opts).expect("emit");
         let obj = crate::badc_backend::linker::parse_native_elf(&bytes).expect("parse ET_REL");
         let mut slots: alloc::vec::Vec<u64> = obj.data_relocs.iter().map(|r| r.offset).collect();
         slots.sort_unstable();
@@ -21504,6 +21737,7 @@ fn a_check_site_of_an_unevaluated_operand_leaves_no_relocation() {
 /// Lowering `Intrinsic::BuiltinArg` under `-fno-builtin` must preserve the
 /// floating-point register bank of its operand when `resolve_constant_p`
 /// removes the wrapper rather than inserting an integer `Inst::Copy`.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn builtin_arg_forwarding_preserves_fp_register_bank() {
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
@@ -21571,13 +21805,13 @@ fn macos_realpath_binds_darwin_extsn_symbol() {
 /// GCC's `crtbegin.o` supplies the hidden `__dso_handle` on ELF targets, the
 /// token glibc's `libc_nonshared.a` passes to `__cxa_atexit`; badc's runtime
 /// supplies it, in a member of its own, so a reference links.
-#[cfg(feature = "linker")]
+#[cfg(feature = "inline-asm")]
 #[test]
 fn a_reference_to_dso_handle_links_on_linux() {
-    use crate::{CompileOptions, Compiler, NativeOptions, Target};
+    use crate::{CompileOptions, Compiler, NativeOptions};
     let src = "extern void *__dso_handle;\n\
                int main(void) { return __dso_handle != &__dso_handle; }\n";
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let program = Compiler::with_options(src.into(), target, CompileOptions::default())
             .compile()
             .unwrap_or_else(|e| panic!("{target:?}: {e}"));
@@ -21639,6 +21873,7 @@ fn the_dso_handle_member_defines_only_the_hidden_token() {
 /// `_findclose` and the `_A_*` attributes, and its <direct.h> the POSIX
 /// directory names. Under `--msvc`, as with MSVC's headers, <stdlib.h>
 /// includes <limits.h> and <io.h> leaves the directory calls to <direct.h>.
+#[cfg(feature = "assembler")]
 #[test]
 fn windows_winhttp_fileapi_sal_and_memory_status_surfaces() {
     let winhttp_imports = [
@@ -21681,7 +21916,7 @@ fn windows_winhttp_fileapi_sal_and_memory_status_surfaces() {
                        (void)getcwd(buf, 16);\n\
                        return _findclose(-1) == 0;\n\
                    }\n";
-    for target in [crate::Target::WindowsX64, crate::Target::WindowsAarch64] {
+    for &target in super::PE_TARGETS {
         assert_windows_imports(target, "#include <winhttp.h>\n", &winhttp_imports);
         assert_windows_imports(target, "#include <fileapi.h>\n", &kernel_imports);
         assert_windows_unit_imports(
@@ -21714,14 +21949,16 @@ fn windows_winhttp_fileapi_sal_and_memory_status_surfaces() {
 
 /// Each line of the SSA dump that shows an instruction or a terminator names
 /// the source line it came from, as the listing's lines do; the others none.
+#[cfg(feature = "optimizer")]
 #[test]
 fn ssa_dump_lines_name_their_source_lines() {
-    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind};
+    let target = super::test_elf_target();
     let src =
         "int f(int x)\n{\n  int y = x * 3;\n  if (y > 10)\n    return y + 1;\n  return y;\n}\n";
     let program = Compiler::with_options(
         src.to_string(),
-        Target::LinuxX64,
+        target,
         CompileOptions::default()
             .with_no_entry_point(true)
             .with_optimize(true),
@@ -21730,7 +21967,7 @@ fn ssa_dump_lines_name_their_source_lines() {
     .expect("compile");
     let mut opts = NativeOptions::new().with_optimize().with_dump_ssa();
     opts.output_kind = OutputKind::Relocatable;
-    let e = crate::emit_native_reporting(program, Target::LinuxX64, opts, None).expect("emit");
+    let e = crate::emit_native_reporting(program, target, opts, None).expect("emit");
     let lines: alloc::vec::Vec<&str> = e.ssa_dump.lines().collect();
     assert_eq!(lines.len(), e.ssa_lines.len());
     let line_of = |needle: &str| {

@@ -340,7 +340,6 @@ def main() -> int:
 
 
 def check_tree(root: Path) -> int:
-    # CI installs the current stable toolchain on every run.
     for cmd in (["rustc", "--version"], ["cargo", "clippy", "--version"]):
         rc = run(" ".join(cmd), cmd, root)
         if rc:
@@ -349,6 +348,13 @@ def check_tree(root: Path) -> int:
     if rc:
         return rc
     rc = check_site_addresses(root)
+    if rc != 0:
+        return rc
+    rc = run(
+        "scripts/long_functions.py --check",
+        [sys.executable, "scripts/long_functions.py", "--check"],
+        root,
+    )
     if rc != 0:
         return rc
     rc = run("cargo fmt --all -- --check", ["cargo", "fmt", "--all", "--", "--check"], root)

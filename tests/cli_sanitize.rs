@@ -238,6 +238,133 @@ fn compound_assignment_increment_and_negation_are_checked() {
     }
 }
 
+/// Wide integer checks must read the original operands by address, even
+/// when a compound assignment overwrites the original object.
+const WIDE: &str = "typedef __int128 I;
+typedef unsigned __int128 U;
+int main(void) {
+    volatile I a = (I)1 << 126;
+    volatile I max = (I)(((U)1 << 127) - 1);
+    volatile I min = -max - 1;
+    volatile int exponent = 130;
+    volatile I large = (I)1 << 64;
+    volatile I neg = -1;
+    volatile I result;
+    result = a * 4;
+    result = a << exponent;
+    result = -a - a - a;
+    result = max + 1;
+    result = -min;
+    result = min / neg;
+    result = min % neg;
+    result = a << 1;
+    result = neg << 0;
+    result = a >> neg;
+    result = a << large;
+    result = a << (I)1;
+    result = a << (I)0;
+    volatile I slot[2] = {max, min};
+    int i = 0;
+    result = slot[i++]++;
+    if (i != 1 || result != max || slot[0] != min) return 1;
+    result = --slot[i];
+    if (result != max) return 2;
+    slot[i] *= 2;
+    if (slot[i] != -2) return 3;
+    slot[i] >>= exponent;
+    volatile U u = ~(U)0;
+    u += 1;
+    if (u != 0) return 4;
+    u -= 1;
+    u <<= 128;
+    result = (U)1 << 127;
+    result = min * 1;
+    result = (I)1 << 126;
+    result = neg >> 127;
+    volatile int small = 1;
+    small >>= large;
+    result = small << large;
+    return 0;
+}
+";
+
+#[test]
+fn wide_integer_checks_report_full_values_and_preserve_side_effects() {
+    let dir = TempDir::new("badc-sanitize-wide");
+    let src = dir.join("overflow.c");
+    std::fs::write(&src, WIDE).unwrap();
+    let a = 1_i128 << 126;
+    let (min, max) = (i128::MIN, i128::MAX);
+    let signed = |op: &str| {
+        format!("signed integer overflow: {op} cannot be represented in type '__int128'")
+    };
+    let too_large =
+        |value| format!("shift exponent {value} is too large for 128-bit type '__int128'");
+    let division = format!("division of {min} by -1 cannot be represented in type '__int128'");
+    let shift = format!("left shift of {a} by 1 places cannot be represented in type '__int128'");
+    let expected = [
+        signed(&format!("{a} * 4")),
+        too_large(130_i128),
+        signed(&format!("{min} - {a}")),
+        signed(&format!("{max} + 1")),
+        format!(
+            "negation of {min} cannot be represented in type '__int128'; cast to an unsigned type to negate this value to itself"
+        ),
+        division.clone(),
+        division,
+        shift.clone(),
+        "left shift of negative value -1".into(),
+        "shift exponent -1 is negative".into(),
+        too_large(1_i128 << 64),
+        shift,
+        signed(&format!("{max} + 1")),
+        signed(&format!("{min} - 1")),
+        signed(&format!("{max} * 2")),
+        too_large(130),
+        format!(
+            "unsigned integer overflow: {} + 1 cannot be represented in type 'unsigned __int128'",
+            u128::MAX
+        ),
+        "unsigned integer overflow: 0 - 1 cannot be represented in type 'unsigned __int128'".into(),
+        "shift exponent 128 is too large for 128-bit type 'unsigned __int128'".into(),
+        "shift exponent 18446744073709551616 is too large for 32-bit type 'int'".into(),
+        "shift exponent 18446744073709551616 is too large for 32-bit type 'int'".into(),
+    ];
+    for opt in ["-O0", "-O"] {
+        for flag in [
+            "-fsanitize=undefined",
+            "-fsanitize=undefined,unsigned-integer-overflow",
+        ] {
+            let exe = dir.join(format!("wide{opt}"));
+            let built = Command::new(env!("CARGO_BIN_EXE_badc"))
+                .args(["-q", opt, flag, "-o"])
+                .arg(&exe)
+                .arg(&src)
+                .output()
+                .expect("run badc");
+            assert!(
+                built.status.success(),
+                "{}",
+                String::from_utf8_lossy(&built.stderr)
+            );
+            let o = run(&exe, &[]);
+            assert!(o.status.success(), "{opt} {flag}: {o:?}");
+            let lines = reports(&o);
+            let got: Vec<_> = lines
+                .iter()
+                .map(|line| line.split_once(": runtime error: ").unwrap().1)
+                .collect();
+            let want: Vec<_> = expected
+                .iter()
+                .filter(|msg| {
+                    flag.contains("unsigned") || !msg.starts_with("unsigned integer overflow")
+                })
+                .collect();
+            assert_eq!(got, want, "{opt} {flag}");
+        }
+    }
+}
+
 const UNSIGNED: &str = "#include <limits.h>
 #include <stdio.h>
 int main(int argc, char **argv) {
@@ -758,6 +885,139 @@ fn a_call_across_units_through_a_compatible_untagged_type_is_not_reported() {
     }
 }
 
+/// Exercise member compatibility independently of the layout actually
+/// chosen for each unit. The callbacks never dereference the argument.
+#[test]
+fn function_sanitizer_compares_untagged_member_declarations() {
+    use std::fmt::Write;
+    let dir = TempDir::new("badc-sanitize-member-types");
+    let (caller, defs) = (dir.join("overflow.c"), dir.join("defs.c"));
+    let cases = [
+        ("_Alignas(16) int a;", "int a;", false),
+        (
+            "_Alignas(16) int a, b;",
+            "_Alignas(16) int a; int b;",
+            false,
+        ),
+        (
+            "_Alignas(16) int a;",
+            "_Alignas(8) _Alignas(16) int a;",
+            true,
+        ),
+        ("_Alignas(0) int a;", "int a;", true),
+        ("int a __attribute__((aligned(16)));", "int a;", true),
+        ("int a[3];", "int a[4];", false),
+        ("int a[2][3];", "int a[3][2];", false),
+        ("int a[0];", "int a[1];", false),
+        ("int n, a[3];", "int n, a[4];", false),
+        ("int n, a[3];", "int n, a[3];", true),
+        ("int n, a[3];", "int n, a[];", true),
+        ("int n, a[];", "int n, a[4];", true),
+        ("int n, a[][2];", "int n, a[4][3];", false),
+        ("int n, a[][2];", "int n, a[4][2];", true),
+        ("int a[2], b[];", "int a[4], b[];", false),
+        ("int (*p)[3];", "int (*p)[4];", false),
+        ("int (*p)[];", "int (*p)[4];", true),
+        ("int (*p)[0];", "int (*p)[1];", false),
+        ("int (*p)[][2];", "int (*p)[4][3];", false),
+        ("int (*p)[][2];", "int (*p)[4][2];", true),
+        (
+            "_Alignas(16) struct { int x; };",
+            "struct { int x; };",
+            false,
+        ),
+        (
+            "struct { _Alignas(16) union { int x; long y; }; };",
+            "struct { union { int x; long y; }; };",
+            false,
+        ),
+        (
+            "_Alignas(16) union { int x; long y; };",
+            "_Alignas(16) union { int x; long y; };",
+            true,
+        ),
+    ];
+    let (mut declarations, mut definitions) = (String::new(), String::new());
+    let mut main = String::from("int main(void) {\n");
+    let mut expected = Vec::new();
+    for (i, (left, right, compatible)) in cases.iter().enumerate() {
+        writeln!(
+            declarations,
+            "typedef struct {{ {left} }} T{i}; void f{i}(T{i} *);"
+        )
+        .unwrap();
+        writeln!(
+            definitions,
+            "typedef struct {{ {right} }} T{i}; void f{i}(T{i} *p) {{}}"
+        )
+        .unwrap();
+        writeln!(main, "void (*p{i})(T{i} *) = f{i}; p{i}(0);").unwrap();
+        if !compatible {
+            expected.push(cases.len() + i + 2);
+        }
+    }
+    std::fs::write(&caller, declarations + &main + "return 0; }\n").unwrap();
+    std::fs::write(&defs, definitions).unwrap();
+    for opt in ["-O0", "-O"] {
+        let exe = dir.join(format!("members{opt}"));
+        let built = Command::new(env!("CARGO_BIN_EXE_badc"))
+            .args(["-q", "-w", "-fsanitize=function", opt, "-o"])
+            .arg(&exe)
+            .args([&caller, &defs])
+            .output()
+            .expect("run badc");
+        assert!(
+            built.status.success(),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let o = run(&exe, &[]);
+        assert!(o.status.success(), "{opt}: {o:?}");
+        let got = reports(&o);
+        let lines: Vec<usize> = got
+            .iter()
+            .map(|r| r.split_once(':').unwrap().0.parse().unwrap())
+            .collect();
+        assert_eq!(lines, expected, "{opt}: {got:?}");
+    }
+}
+
+#[test]
+fn function_sanitizer_reads_array_bounds_in_jit_and_interpreter() {
+    let dir = TempDir::new("badc-sanitize-function-bounds");
+    let src = dir.join("overflow.c");
+    std::fs::write(
+        &src,
+        "typedef struct { int n, a[3]; } T;
+typedef struct { int n, a[4]; } U;
+typedef struct { int n, a[]; } F;
+void take(T *p) {}
+int main(void) {
+    void (*p)(U *) = (void (*)(U *))take;
+    void (*q)(F *) = (void (*)(F *))take;
+    p(0);
+    q(0);
+    return 0;
+}
+",
+    )
+    .unwrap();
+    for mode in ["--jit", "--interp"] {
+        let o = Command::new(env!("CARGO_BIN_EXE_badc"))
+            .args(["-q", "-w", "-fsanitize=function", mode])
+            .arg(&src)
+            .output()
+            .expect("run badc");
+        assert!(o.status.success(), "{mode}: {o:?}");
+        let got = reports(&o);
+        assert_eq!(got.len(), 1, "{mode}: {got:?}");
+        assert!(
+            got[0].starts_with("8:5: runtime error: call to function"),
+            "{got:?}"
+        );
+    }
+}
+
 const PLACED: &str = "#include <stddef.h>
 #include <limits.h>
 #include \"h.h\"
@@ -1052,6 +1312,36 @@ fn without_addresses(o: &Output) -> Vec<String> {
         out + rest
     };
     reports(o).into_iter().map(strip).collect()
+}
+
+#[test]
+fn alignment_reports_name_an_untagged_record_by_its_typedef() {
+    let dir = TempDir::new("badc-sanitize-typedef");
+    let src = dir.join("alignment.c");
+    std::fs::write(
+        &src,
+        "typedef struct { int a; } T;\n\
+        int main(void) { T t[2] = {{0}, {0}}; char *p = (char *)t + 1; return ((T *)p)->a; }",
+    )
+    .unwrap();
+    let exe = dir.join("alignment");
+    let built = Command::new(env!("CARGO_BIN_EXE_badc"))
+        .args(["-q", "-fsanitize=alignment", "-o"])
+        .arg(&exe)
+        .arg(&src)
+        .output()
+        .expect("run badc");
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let output = run(&exe, &[]);
+    let text = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        text.contains("for type 'T'") && !text.contains("__anon_"),
+        "{text}"
+    );
 }
 
 /// An access through a null or misaligned address reports under

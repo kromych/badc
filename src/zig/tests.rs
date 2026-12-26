@@ -5,6 +5,8 @@ use crate::{NativeOptions, Target, Vm, jit_run};
 
 use super::*;
 
+mod frame_slots;
+
 fn run_zig_vm(src: &str) -> i64 {
     let prog = compile_source(src).unwrap_or_else(|errs| {
         panic!("Zig compile failed:\n{}", format_errors(src, &errs));
@@ -182,6 +184,36 @@ pub fn main() u8 {
 }
 "#,
         42,
+    );
+}
+
+#[test]
+fn select_and_shuffle_coerce_inputs_and_use_the_selected_lanes() {
+    run_zig_both(
+        r#"
+fn check(a: [2]u8, b: @Vector(3, u8), p: @Vector(2, bool)) u8 {
+    const v = @shuffle(u16, a, b, [4]i8{ 1, -3, -1, 0 });
+    if (@TypeOf(v) != @Vector(4, u16)) return 1;
+    if (v[0] != 2 or v[1] != 5 or v[2] != 3 or v[3] != 1) return 2;
+    const s = @select(u16, p, a, @Vector(2, u16){ 30, 40 });
+    if (s[0] != 1 or s[1] != 40) return 3;
+    const t = @select(u8, [2]bool{ false, true }, a, [2]u8{ 5, 6 });
+    if (t[0] != 5 or t[1] != 2) return 4;
+    const r = @shuffle(u8, undefined, b, @Vector(3, i32){ -2, undefined, -3 });
+    if (r[0] != 4 or r[2] != 5) return 5;
+    const empty = @shuffle(u8, [0]u8{}, undefined, [1]i32{ undefined });
+    if (@TypeOf(empty) != @Vector(1, u8)) return 6;
+    if (@TypeOf(@shuffle(u8, a, b, [2]i32{ 0, -1 })) != @Vector(2, u8)) return 7;
+    if (@TypeOf(@select(u8, p, a, a)) != @Vector(2, u8)) return 8;
+    return 0;
+}
+pub fn main() u8 {
+    const folded = comptime check(.{ 1, 2 }, .{ 3, 4, 5 }, .{ true, false });
+    if (folded != 0) return folded;
+    return check(.{ 1, 2 }, .{ 3, 4, 5 }, .{ true, false });
+}
+"#,
+        0,
     );
 }
 
@@ -3237,6 +3269,34 @@ fn an_enum_value_is_checked_at_the_tag_type_width() {
     }
 }
 
+/// The low word alone cannot identify a tag wider than a register.
+#[test]
+fn tag_name_checks_the_full_enum_value() {
+    for (ty, raw) in [
+        ("u8", "3"),
+        ("i64", "-1"),
+        ("u65", "1 << 64"),
+        ("u257", "1 << 256"),
+    ] {
+        let src = format!(
+            r#"
+const std = @import("std");
+fn onPanic(msg: []const u8, _: ?usize) noreturn {{
+    std.process.exit(if (std.mem.eql(u8, msg, "invalid enum value")) 42 else 1);
+}}
+pub const panic = std.debug.FullPanic(onPanic);
+const E = enum({ty}) {{ a = 0, b = 9 }};
+var raw: {ty} = {raw};
+pub fn main() u8 {{
+    const p: *E = @ptrCast(&raw);
+    return @intCast(@tagName(p.*).len);
+}}
+"#
+        );
+        run_zig_both(&src, 42);
+    }
+}
+
 /// The safety check of a union field compares the tags at their full width
 /// and passes the active and the accessed tags to the panic handler by
 /// value when the tag is wider than 64 bits, as for a narrower one.
@@ -3305,10 +3365,6 @@ fn bumpvf(p: *VF) VF {
     p.* = .{ 100, 100 };
     return .{ 1, 2 };
 }
-fn bumpf(p: *f128) f128 {
-    p.* = 100;
-    return 1;
-}
 fn bumpo(p: *?u128) ?u128 {
     p.* = 100;
     return 5;
@@ -3349,8 +3405,6 @@ pub fn main() u8 {
     { var x: u128 = 5; if (x *| bump(&x) != 5) bad += 1; }
     { var v: V = .{ 5, 6 }; if (!eqv(v + bumpv(&v), .{ 6, 8 })) bad += 1; }
     { var v: V = .{ 1, 2 }; if (!@reduce(.And, v == bumpv(&v))) bad += 1; }
-    { var f: f128 = 5; if (f + bumpf(&f) != 6) bad += 1; }
-    { var f: f128 = 5; if (!(f < bumpf(&f) + 9)) bad += 1; }
     { var o: ?u128 = 5; if (o != bumpo(&o)) bad += 1; }
     { var p: P = .{ .a = 5, .b = 6 }; if (p != bumpp(&p)) bad += 1; }
     { var o: ?u128 = null; if ((o orelse bump2(&o)) != 7) bad += 1; }
@@ -3358,7 +3412,6 @@ pub fn main() u8 {
     { var v: V = .{ 5, 6 }; var p: @Vector(2, bool) = .{ true, true }; _ = &p; if (!eqv(@select(u32, p, v, bumpv(&v)), .{ 5, 6 })) bad += 1; }
     { var v: V = .{ 5, 6 }; if (!eqv(@select(u32, bumpb(&v), v, V{ 9, 9 }), .{ 100, 9 })) bad += 1; }
     { var a: VF = .{ 5, 6 }; if (@reduce(.Add, @mulAdd(VF, a, VF{ 2, 2 }, bumpvf(&a))) != 25) bad += 1; }
-    { var f: f128 = 5; if (@mulAdd(f128, f, 2, bumpf(&f)) != 11) bad += 1; }
     { var v: V = .{ 5, 6 }; if (!eqv(@shuffle(u32, v, bumpv(&v), [2]i32{ 0, -1 }), .{ 5, 1 })) bad += 1; }
     { var x: u128 = 5; if (@addWithOverflow(x, bump(&x))[0] != 6) bad += 1; }
     { var v: V = .{ 5, 6 }; if (!eqv(@addWithOverflow(v, bumpv(&v))[0], .{ 6, 8 })) bad += 1; }
@@ -3375,7 +3428,6 @@ pub fn main() u8 {
     { var v: V = .{ 5, 6 }; if (!eqv(addv(v, bumpv(&v)), .{ 6, 8 })) bad += 1; }
     { var x: u128 = 5; x += bump(&x); if (x != 6) bad += 1; }
     { var v: V = .{ 5, 6 }; v += bumpv(&v); if (!eqv(v, .{ 6, 8 })) bad += 1; }
-    { var f: f128 = 5; f += bumpf(&f); if (f != 6) bad += 1; }
     { var x: u128 = 5; x <<= @intCast(bump(&x)); if (x != 10) bad += 1; }
     { var y: P = .{ .a = 5, .b = 6 }; var p: P = .{ .a = 5, .b = 6 }; if (@cmpxchgStrong(P, &y, p, bumpp(&p), .seq_cst, .seq_cst) != null) bad += 1; }
     return bad;
@@ -3383,6 +3435,29 @@ pub fn main() u8 {
 fn bump2(p: *?u128) u128 {
     p.* = 100;
     return 7;
+}
+"#,
+        0,
+    );
+}
+
+/// Binary128 comparisons require the bundled compiler runtime.
+#[cfg(feature = "linker")]
+#[test]
+fn a_binary128_operand_is_read_when_it_is_evaluated() {
+    run_zig_both(
+        r#"
+fn bumpf(p: *f128) f128 {
+    p.* = 100;
+    return 1;
+}
+pub fn main() u8 {
+    var bad: u8 = 0;
+    { var f: f128 = 5; if (f + bumpf(&f) != 6) bad += 1; }
+    { var f: f128 = 5; if (!(f < bumpf(&f) + 9)) bad += 1; }
+    { var f: f128 = 5; if (@mulAdd(f128, f, 2, bumpf(&f)) != 11) bad += 1; }
+    { var f: f128 = 5; f += bumpf(&f); if (f != 6) bad += 1; }
+    return bad;
 }
 "#,
         0,
@@ -3656,6 +3731,41 @@ pub fn main() u8 {
 }
 "#,
         7,
+    );
+}
+
+#[test]
+fn exported_and_extern_variables_use_the_symbol_abi() {
+    for (ty, why) in [
+        ("struct { a: u8 }", "struct with automatic layout"),
+        ("[]const u8", "slices have no guaranteed"),
+        ("[2][]const u8", "slices have no guaranteed"),
+        ("@Vector(4, u8)", "vectors have no guaranteed"),
+        ("void", "zero bit type"),
+        ("noreturn", "only allowed as a return type"),
+    ] {
+        for (decl, msg) in [
+            (
+                format!("export var g: {ty} = undefined;"),
+                "unable to export type",
+            ),
+            (
+                format!("extern var g: {ty};"),
+                "extern variable cannot have type",
+            ),
+        ] {
+            let src = format!("{decl} pub fn main() void {{ _ = &g; }}");
+            let errs = compile_errors(&src);
+            assert!(errs[0].message.starts_with(msg), "{src}: {errs:?}");
+            assert!(
+                errs[0].notes.iter().any(|n| n.message.contains(why)),
+                "{src}: {errs:?}"
+            );
+        }
+    }
+    run_zig_both(
+        "export var a: [2]u8 = .{ 4, 6 }; pub fn main() u8 { return a[1]; }",
+        6,
     );
 }
 
@@ -4125,7 +4235,7 @@ fn safe_modes_check_pointer_casts() {
     let aborted = if cfg!(windows) { 3 } else { 134 };
     let program = |body: &str| {
         format!(
-            "const builtin = @import(\"builtin\");\nvar buf: [16]u8 align(8) = .{{0}} ** 16;\nfn g() u8 {{\n    return 5;\n}}\nfn f(k: usize) u8 {{\n    const c: [*c]u8 = if (k == 1) null else &buf[0];\n    _ = &c;\n{body}\n}}\npub fn main() u8 {{\n    return f(1);\n}}\n"
+            "const builtin = @import(\"builtin\");\nvar buf: [16]u8 align(8) = @splat(0);\nfn g() u8 {{\n    return 5;\n}}\nfn f(k: usize) u8 {{\n    const c: [*c]u8 = if (k == 1) null else &buf[0];\n    _ = &c;\n{body}\n}}\npub fn main() u8 {{\n    return f(1);\n}}\n"
         )
     };
     let cases = [
@@ -4475,7 +4585,7 @@ fn usingnamespace_is_an_identifier() {
 fn the_allocator_fills_undefined_as_zig_std_does() {
     let src = r#"
 const std = @import("std");
-var buf: [64]u8 = [_]u8{7} ** 64;
+var buf: [64]u8 = @splat(7);
 var used: usize = 0;
 fn alloc(_: *anyopaque, len: usize, _: std.mem.Alignment, _: usize) ?[*]u8 {
     used += len;
@@ -6388,7 +6498,7 @@ fn tail(h: *H) []u8 {
     return raw[@sizeOf(H)..][0..h.n];
 }
 pub fn main() u8 {
-    var buf align(4) = [_]u8{0} ** 12 ++ [_]u8{ 5, 6, 7, 8 };
+    var buf align(4) = @as([12]u8, @splat(0)) ++ [_]u8{ 5, 6, 7, 8 };
     const h: *H = @ptrCast(&buf);
     h.n = 3;
     var r: u8 = 0;
@@ -7509,7 +7619,9 @@ pub fn main() u8 {
     var m: i256 = -1;
     _ = &m;
     if (@as(i256, @intCast(@as(i8, -1))) != m or m > 0 or !(m < 1 << 200)) r |= 16;
-    const ov = @shlWithOverflow(x, 200);
+    // A u200 permits shifts through 199. Shift a set bit out of the
+    // top of the last word without using an invalid shift count.
+    const ov = @shlWithOverflow(x + x, 199);
     if (ov[1] != 1 or ov[0] != 0) r |= 32;
     return r;
 }
@@ -8786,7 +8898,7 @@ pub fn main() u8 {
     _ = &a;
     const z = a ++ .{x};
     if (@TypeOf(z) != [3:0]u8 or z[2] != 5 or z[3] != 0) return 104;
-    const m = rt ** 2;
+    const m = rt ++ rt;
     if (@typeInfo(@TypeOf(m)) != .@"struct" or m.len != 4 or m[2] != 5 or m[3] != 3) return 105;
     return s[0] + s[1] + s[2] + s[3] - 19 + t[3] - 4;
 }
@@ -10059,7 +10171,7 @@ fn concatenating_through_a_pointer_yields_a_pointer() {
 const names: []const []const u8 = &.{ "ab", "c" };
 pub fn main() u8 {
     const more = names ++ names;
-    const arr = [_]u8{ 1, 2 } ** 2;
+    const arr = [_]u8{ 1, 2 } ++ [_]u8{ 1, 2 };
     comptime {
         if (@TypeOf(more) != *const [4][]const u8) @compileError("type");
         if (more[2].len != 2 or more[3][0] != 'c') @compileError("value");
@@ -10068,7 +10180,7 @@ pub fn main() u8 {
         if (@TypeOf("ab" ++ [_]u8{1}) != *const [3:0]u8) @compileError("one sentinel");
         if (@TypeOf("ab" ++ [_:1]u8{1}) != *const [3]u8) @compileError("two sentinels");
         if (@TypeOf([_]u8{1} ++ [_]u8{2}) != [2]u8) @compileError("arrays");
-        if (@TypeOf("ab" ** 2) != *const [4:0]u8) @compileError("repeat");
+        if (@TypeOf("ab" ++ "ab") != *const [4:0]u8) @compileError("sentinel");
     }
     return @intCast(more.len + arr[3]);
 }
@@ -11434,7 +11546,7 @@ pub fn main() u8 {
 /// A run-time `f32` or `f64` narrows to `f16` once, to nearest even, as a
 /// conversion instruction does: a tie in the subnormal range goes to even,
 /// an `f64` is not rounded to `f32` first, and a NaN becomes the quiet NaN
-/// with its sign and leading payload. An `f16` widens exactly, a NaN quieted.
+/// with its sign and leading payload. Widening follows the target.
 /// The `f16` operations, which run in `f32`, give the quiet NaN.
 #[test]
 fn a_runtime_f16_conversion_rounds_once_and_quiets_a_nan() {
@@ -11447,8 +11559,10 @@ fn w(b: u16) u32 {
     return @bitCast(@as(f32, @as(f16, @bitCast(b))));
 }
 pub fn main() u8 {
+    const x64 = @import("builtin").cpu.arch == .x86_64;
     var halves = [_][2]u32{
-        .{ 0x7c01, 0x7fc02000 }, .{ 0xfd55, 0xffeaa000 }, .{ 0x0001, 0x33800000 },
+        .{ 0x7c01, if (x64) 0x7f802000 else 0x7fc02000 },
+        .{ 0xfd55, if (x64) 0xffaaa000 else 0xffeaa000 }, .{ 0x0001, 0x33800000 },
         .{ 0x03ff, 0x387fc000 }, .{ 0x8400, 0xb8800000 },
     };
     var singles = [_][2]u32{
@@ -11477,9 +11591,47 @@ pub fn main() u8 {
     );
 }
 
-/// A comptime conversion to another float type quiets a NaN, as the
-/// conversion Zig evaluates it with does; `@floatCast` to the same type keeps
-/// it. A typed float coerces only to a type that gives back its bits, so a NaN
+/// Check both targets on every host, including the signaling bit in the
+/// widened payload. An intermediate conversion through `f32` could quiet
+/// the NaN when converting again to `f64`.
+#[test]
+fn widening_a_signaling_f16_follows_the_target_at_runtime_and_comptime() {
+    const SRC: &str = r#"
+const x64 = @import("builtin").cpu.arch == .x86_64;
+fn check(bits: u16, single: u32, double: u64) bool {
+    const h: f16 = @bitCast(bits);
+    const f: f32 = @floatCast(h);
+    const d: f64 = @floatCast(h);
+    return @as(u32, @bitCast(f)) == single and @as(u64, @bitCast(d)) == double;
+}
+fn verify(bits: u16) bool {
+    const single = if (x64) 0xff802000 else 0xffc02000;
+    const double = if (x64) 0xfff0040000000000 else 0xfff8040000000000;
+    return check(bits, single, double);
+}
+pub fn main() u8 {
+    var bits: u16 = 0xfc01;
+    _ = &bits;
+    if (!verify(bits)) return 1;
+    if (comptime !verify(0xfc01)) return 2;
+    if (!check(0xfe01, 0xffc02000, 0xfff8040000000000)) return 3;
+    if (!check(0x0001, 0x33800000, 0x3e70000000000000)) return 4;
+    return 42;
+}
+"#;
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let opts = CompileOptions {
+            target,
+            ..CompileOptions::default()
+        };
+        let prog = compile_source_with_options(SRC, &opts)
+            .unwrap_or_else(|errs| panic!("{}", format_errors(SRC, &errs)));
+        assert_eq!(Vm::new(prog).run().expect("VM failed"), 42, "{target:?}");
+    }
+    run_zig_both(SRC, 42);
+}
+
+/// A typed float coerces only to a type that gives back its bits, so a NaN
 /// that loses its payload or its signaling bit is rejected.
 #[test]
 fn a_comptime_float_conversion_quiets_a_nan() {
@@ -12258,23 +12410,23 @@ pub fn main() u8 {
 
 #[test]
 fn a_container_constant_that_cannot_be_evaluated_is_reported_at_its_declaration() {
-    let errs = compile_errors(
-        r#"
-const low: u8 = @truncate(@as(f32, 1.0));
-pub fn main() u8 {
-    return low;
-}
-"#,
-    );
-    assert!(
-        errs.iter()
-            .any(|e| e.message.contains("unable to evaluate the value of `low`")),
-        "{errs:?}"
-    );
-    assert!(
-        !errs.iter().any(|e| e.message.contains("undeclared")),
-        "{errs:?}"
-    );
+    for (init, want) in [
+        (
+            "@truncate(@as(f32, 1.0))",
+            "expected integer or vector, found `f32`",
+        ),
+        ("@truncate(source)", "unable to evaluate the value of `low`"),
+    ] {
+        let src = format!(
+            "extern var source: u32; const low: u8 = {init}; pub fn main() u8 {{ return low; }}"
+        );
+        let errs = compile_errors(&src);
+        assert!(errs.iter().any(|e| e.message.contains(want)), "{errs:?}");
+        assert!(
+            !errs.iter().any(|e| e.message.contains("undeclared")),
+            "{errs:?}"
+        );
+    }
 }
 
 #[test]
@@ -14958,7 +15110,7 @@ pub fn main() u8 {
     );
 }
 
-/// `++` and `**` at comptime take an undefined array or tuple as that many
+/// At comptime `++` takes an undefined array or tuple as that many
 /// undefined elements, and a concatenation that cannot be evaluated is an
 /// error rather than a `void` value.
 #[test]
@@ -14980,7 +15132,7 @@ pub fn main() u8 {
         break :blk seq;
     };
     if (@TypeOf(b) != [4]u64 or b[0] != 3 or b[1] != 4 or b[3] != 2) return 2;
-    const c = comptime @as([2]u8, undefined) ** 3;
+    const c = comptime @as([2]u8, undefined) ++ @as([4]u8, undefined);
     if (c.len != 6) return 3;
     return 42;
 }
@@ -15251,7 +15403,7 @@ pub fn main() u8 {
     );
 }
 
-/// At comptime `++` of two tuples and `**` of a tuple give a tuple, whose
+/// At comptime `++` of two tuples gives a tuple, whose
 /// `.len` is its field count.
 #[test]
 fn tuple_concatenation_at_comptime_gives_a_tuple() {
@@ -15267,7 +15419,7 @@ fn f() u8 {
     if ((.{ 0, 1, 2 } ++ .{ u8, 1, noreturn }).len != 6) return 3;
     const t3 = .{u8} ++ .{rt_var} ++ .{true};
     if (t3.len != 3 or !t3[2]) return 4;
-    const t4 = .{ 1, 30 } ** 3;
+    const t4 = .{ 1, 30 } ++ .{ 1, 30 } ++ .{ 1, 30 };
     if (t4.len != 6) return 5;
     return t4[5] + t4[4] + 11;
 }
@@ -15281,20 +15433,19 @@ pub fn main() u8 {
     );
 }
 
-/// `a ** n` with `a` known only at run time repeats its elements, each
-/// read from one evaluation of `a`.
 #[test]
-fn repetition_of_a_run_time_operand_repeats_its_elements() {
+fn concatenating_runtime_tuples_and_arrays_keeps_their_elements() {
     run_zig_both(
         r#"
 pub fn main() u8 {
     var rt_var: u8 = 30;
     _ = &rt_var;
-    const t = .{ 1, rt_var } ** 3;
+    const pair = .{ 1, rt_var };
+    const t = pair ++ pair ++ pair;
     if (t.len != 6) return 1;
     var arr: [2:0]u8 = .{ 4, 1 };
     _ = &arr;
-    const rep = arr ** 2;
+    const rep = arr ++ arr;
     if (@TypeOf(rep) != [4:0]u8 or rep[4] != 0 or rep[2] != 4) return 2;
     return t[5] + t[4] + rep[3] + 10;
 }
@@ -15447,6 +15598,48 @@ pub fn main() u8 {
 }
 "#,
         42,
+    );
+}
+
+/// Different-length array pointers join a later many-item pointer at each
+/// kind of merge, including when it arrives through a labeled break.
+#[test]
+fn pointer_peers_resolve_over_every_exit() {
+    run_zig_both(
+        r#"
+var a2 = [2]u8{1, 2};
+var a3 = [3]u8{3, 4, 5};
+var a1 = [1]u8{6};
+fn get(s: u8) u8 {
+    const mp: [*]u8 = &a1;
+    const sw = switch (s) { 0 => &a2, 1 => &a3, else => mp };
+    const labeled = pick: switch (s) { 0 => &a2, 1 => &a3, else => break :pick mp };
+    const blk = value: {
+        if (s == 0) break :value &a2;
+        if (s == 1) break :value &a3;
+        break :value mp;
+    };
+    const w = while (s < 2) {
+        if (s == 0) break &a2;
+        break &a3;
+    } else mp;
+    const f = for (0..1) |_| {
+        if (s == 0) break &a2;
+        if (s == 1) break &a3;
+    } else mp;
+    const e = outer: while (s < 2) {
+        if (s == 0) break &a2;
+        break &a3;
+    } else break :outer mp;
+    if (@TypeOf(sw) != [*]u8 or @TypeOf(labeled) != [*]u8 or @TypeOf(blk) != [*]u8 or
+        @TypeOf(w) != [*]u8 or @TypeOf(f) != [*]u8 or @TypeOf(e) != [*]u8) return 0;
+    return sw[0] + labeled[0] + blk[0] + w[0] + f[0] + e[0];
+}
+pub fn main() u8 {
+    return get(0) + get(1) + get(2);
+}
+"#,
+        60,
     );
 }
 
@@ -17066,6 +17259,51 @@ pub fn main() u8 {
     if (bits(0x1.00000000000008p0) != 0x3ff0000000000000) return 4;
     if (bits(0x1.0000000000000801p0) != 0x3ff0000000000001) return 5;
     if (bits(0x1.8p-1074) != 2) return 6;
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
+fn half_mul_add_keeps_the_bit_above_a_midpoint() {
+    run_zig_both(
+        r#"
+fn f(x: f16, y: f16, z: f16) u16 { return @bitCast(@mulAdd(f16, x, y, z)); }
+pub fn main() u8 {
+    const exact = comptime f(1.015625, 1.03125, 0x1p-24);
+    if (exact != 0x3c31) return 1;
+    var small: f16 = 0x1p-24;
+    _ = &small;
+    if (f(1.015625, 1.03125, small) != exact) return 2;
+    if (f(1.015625, 1.03125, -small) != 0x3c30) return 3;
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
+fn mul_add_folds_known_operands_and_preserves_runtime_arguments() {
+    run_zig_both(
+        r#"
+const V = @Vector(2, f32);
+fn scalar(x: f32) f32 { return @mulAdd(f32, x, 2, -0.5); }
+fn vector(x: V) V { return @mulAdd(V, x, .{ 2, 3 }, .{ -0.5, 4 }); }
+pub fn main() u8 {
+    const a = comptime scalar(1.5);
+    const v = comptime vector(.{ 1.5, -2 });
+    if (a != 2.5 or v[0] != 2.5 or v[1] != -2) return 1;
+    if (@mulAdd(f32, 1.5, 2, -0.5) != a) return 2;
+    const known = @mulAdd(V, .{ 1.5, -2 }, .{ 2, 3 }, .{ -0.5, 4 });
+    if (known[0] != v[0] or known[1] != v[1]) return 3;
+    var x: V = .{ 1.5, -2 };
+    _ = &x;
+    if (scalar(x[0]) != a) return 4;
+    const runtime = vector(x);
+    if (runtime[0] != v[0] or runtime[1] != v[1]) return 5;
     return 0;
 }
 "#,
@@ -21089,7 +21327,7 @@ inline fn arr(comptime n: usize) *const [three(n):0]u8 {
     }
 }
 fn sized(comptime n: usize) [three(n)]u16 {
-    return [_]u16{7} ** three(n);
+    return @splat(7);
 }
 pub fn main() u8 {
     var r: u8 = 0;
@@ -23625,7 +23863,7 @@ fn a_parameter_types_error_is_reported_once() {
     for head in ["export fn", "fn"] {
         let src = format!(
             "{head} call(p: *const [@as(u8, 300)]u8) u32 {{\n    return p[0];\n}}\n\
-             pub fn main() void {{\n    const a = [_]u8{{1}} ** 44;\n    _ = call(&a);\n}}\n"
+             pub fn main() void {{\n    const a: [44]u8 = @splat(1);\n    _ = call(&a);\n}}\n"
         );
         let errs = compile_errors(&src);
         let msg = "type `u8` cannot represent integer value `300`";
@@ -25051,4 +25289,25 @@ fn an_else_if_chain_longer_than_the_parser_depth_takes_its_arm() {
     let run = move || run_zig_both(&src, 42);
     let thread = std::thread::Builder::new().stack_size(64 << 20).spawn(run);
     thread.expect("spawn").join().expect("the chain runs");
+}
+
+#[test]
+fn signed_integer_io_and_random_values_preserve_their_bits() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+pub fn main() u8 {
+    var bytes: [2]u8 = .{ 255, 254 };
+    if (std.mem.readInt(i16, &bytes, .big) != -2) return 1;
+    std.mem.writeInt(i16, &bytes, -129, .little);
+    if (bytes[0] != 127 or bytes[1] != 255) return 2;
+    var a = std.Random{ .state = 17 };
+    var b = std.Random{ .state = 17 };
+    if (a.int(i8) != @as(i8, @bitCast(b.int(u8)))) return 3;
+    if (a.int(i128) != @as(i128, @bitCast(b.int(u128)))) return 4;
+    return 0;
+}
+"#,
+        0,
+    );
 }

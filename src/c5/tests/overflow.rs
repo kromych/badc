@@ -3,7 +3,7 @@
 //! undefined and `-fwrapv` defines to wrap.
 
 use super::codegen::optimized_function_with;
-use crate::{CompileOptions, Target};
+use crate::CompileOptions;
 use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -13,7 +13,7 @@ fn dump(src: &str, name: &str, wrapv: bool) -> (String, Vec<(u32, String)>) {
         optimized_function_with(
             src,
             name,
-            Target::LinuxX64,
+            super::test_elf_target(),
             CompileOptions::default().with_wrapv(wrapv),
         )
     })
@@ -61,6 +61,7 @@ fn live_extends(body: &str, insts: &[(u32, String)]) -> Vec<bool> {
 }
 
 #[test]
+#[cfg(feature = "optimizer")]
 fn signed_arithmetic_renormalization_is_marked_unless_wrapping() {
     for (name, src) in [
         ("add", "long add(int a, int b) { return a + b; }"),
@@ -84,6 +85,7 @@ fn signed_arithmetic_renormalization_is_marked_unless_wrapping() {
 /// A conversion is implementation-defined (C99 6.3.1.3p3) and a signed `<<`
 /// wraps, as GNU C defines it, so neither renormalization is marked.
 #[test]
+#[cfg(feature = "optimizer")]
 fn conversion_and_shift_renormalize_unmarked() {
     for (name, src) in [
         ("shl", "long shl(int a) { return a << 3; }"),
@@ -96,6 +98,7 @@ fn conversion_and_shift_renormalize_unmarked() {
 
 /// An overflowing constant folds to the wrapped value.
 #[test]
+#[cfg(feature = "optimizer")]
 fn marked_constant_folds_by_wrapping() {
     let src = "long fold(void) { int b = 0x7fffffff; return b + 1; }";
     let (body, insts) = dump(src, "fold", false);
@@ -103,6 +106,7 @@ fn marked_constant_folds_by_wrapping() {
 }
 
 #[test]
+#[cfg(feature = "optimizer")]
 fn inlined_renormalization_keeps_the_mark() {
     let src = "static int add(int a, int b) { return a + b; }\n\
                long f(int a, int b) { return add(a, b); }";
@@ -112,6 +116,7 @@ fn inlined_renormalization_keeps_the_mark() {
 }
 
 #[test]
+#[cfg(feature = "optimizer")]
 fn unrolled_renormalizations_keep_the_mark() {
     let src = "long g(int *p) {\n\
                long s = 0;\n\
@@ -126,6 +131,7 @@ fn unrolled_renormalizations_keep_the_mark() {
 /// One extension remains of two, marked only when both copies were: in one
 /// block the builder merges them, across a dominating block `cse` does.
 #[test]
+#[cfg(feature = "optimizer")]
 fn merged_copies_keep_the_conjunction_of_the_marks() {
     let tail = "; return x; }";
     for (head, marked) in [
@@ -147,11 +153,12 @@ fn merged_copies_keep_the_conjunction_of_the_marks() {
 }
 
 /// `name`'s x86-64 code at `-O`, with or without `-fwrapv`.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 fn x64_code(src: &str, name: &str, wrapv: bool) -> Vec<super::perf_codegen::X64Insn> {
     use crate::{Compiler, NativeOptions, OutputKind, emit_native_with_options};
     let program = Compiler::with_options(
         String::from(src),
-        Target::LinuxX64,
+        crate::Target::LinuxX64,
         CompileOptions::default()
             .with_no_entry_point(true)
             .with_optimize(true)
@@ -166,7 +173,7 @@ fn x64_code(src: &str, name: &str, wrapv: bool) -> Vec<super::perf_codegen::X64I
     let object = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(
         usize::MAX,
         usize::MAX,
-        || emit_native_with_options(&program, Target::LinuxX64, opts),
+        || emit_native_with_options(&program, crate::Target::LinuxX64, opts),
     )
     .expect("emit");
     super::perf_codegen::x64_insns(&super::codegen::function_bytes(&object, name))
@@ -175,6 +182,7 @@ fn x64_code(src: &str, name: &str, wrapv: bool) -> Vec<super::perf_codegen::X64I
 /// Scans and strides of an `int` counter, stepped on every path or on some,
 /// hold no register `movslq` in the loop, and under `-fwrapv` one.
 #[test]
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 fn induction_steps_hold_no_extension_unless_wrapping() {
     const SRCS: [&str; 7] = [
         "int f(const int *a, int p) { int i = 0; while (a[i] < p) i++; return i; }",
@@ -203,6 +211,7 @@ fn induction_steps_hold_no_extension_unless_wrapping() {
 
 /// A counter one path sets to a value that is not a step keeps its extension.
 #[test]
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 fn counter_a_path_resets_keeps_its_extension() {
     let src = "long f(const int *a, int n, int x) { long s = 0; int k = 0;\n\
                for (int i = 0; i < n; i++) { if (a[i] > x) k = a[i]; else k++; s += a[k]; }\n\
@@ -216,6 +225,7 @@ fn counter_a_path_resets_keeps_its_extension() {
 /// A `long` return of an `int` accumulator keeps its extension, stepped
 /// like an induction variable (`s += i`, `s += k`) or not.
 #[test]
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 fn accumulator_read_at_full_width_keeps_its_extension() {
     for src in [
         "long g(int n) { int s = 0; for (int i = 0; i < n; i++) s += i; return s; }",
@@ -254,11 +264,12 @@ fn accumulator_past_int_max_reads_back_wrapped() {
                return (sum_iv(n) == 704982704L) + 2 * (sum_k(n, k) == -1294967296L); }";
     for (optimize, level) in [
         (false, crate::NativeOptions::new()),
+        #[cfg(feature = "optimizer")]
         (true, crate::NativeOptions::new().with_optimize()),
     ] {
         let program = crate::Compiler::with_options(
             super::with_prelude(src),
-            Target::default_target(),
+            crate::Target::default_target(),
             CompileOptions::default(),
         )
         .compile()
@@ -281,11 +292,12 @@ fn wrapped_results_under_wrapv() {
     let src = super::with_prelude(&super::load_fixture("wrap_signed.c"));
     for level in [
         crate::NativeOptions::new(),
+        #[cfg(feature = "optimizer")]
         crate::NativeOptions::new().with_optimize(),
     ] {
         let program = crate::Compiler::with_options(
             src.clone(),
-            Target::default_target(),
+            crate::Target::default_target(),
             CompileOptions::default().with_wrapv(true),
         )
         .compile()

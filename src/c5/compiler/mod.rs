@@ -7,7 +7,7 @@ use super::preprocessor::{IncludeRecord, PpReuse, Preprocessor};
 use super::token::Token;
 use crate::badc_codegen::CODE_BASE;
 use crate::badc_codegen::diag::Site;
-use crate::badc_codegen::diag::{Code, Diagnostic, Level};
+use crate::badc_codegen::diag::{Code, Diagnostic};
 use crate::badc_codegen::error::C5Error;
 use crate::badc_codegen::program::DylibSpec;
 use crate::badc_codegen::program::Program;
@@ -279,6 +279,8 @@ pub struct CompileOptions {
     /// `-I path` -- filesystem search paths probed before the
     /// bundled in-binary headers on `#include`.
     pub include_paths: Vec<String>,
+    /// `-F path` roots for framework headers, searched after `-I`.
+    pub framework_paths: Vec<String>,
     /// Files `#include` and `#embed` read ahead of the filesystem, by path
     /// (see [`CompileOptions::with_files`]).
     pub files: alloc::collections::BTreeMap<String, Vec<u8>>,
@@ -305,14 +307,14 @@ pub struct CompileOptions {
     /// directories leave the `#include` search, so only `-I`, `-iquote`
     /// and the including file's directory resolve a name. The auto-include
     /// retry is off with it: a unit that asked for no library headers must
-    /// not be given one. See [`Preprocessor::set_nostdinc`].
+    /// not be given one. See `Preprocessor::set_nostdinc`.
     pub nostdinc: bool,
     /// clang's `-nostdlibinc` -- as `nostdinc`, keeping the compiler's
-    /// own headers. See [`Preprocessor::set_nostdlibinc`].
+    /// own headers. See `Preprocessor::set_nostdlibinc`.
     pub nostdlibinc: bool,
     /// The directory `-print-file-name=include` names, which serves the
     /// compiler's own headers wherever a search path names it. See
-    /// [`Preprocessor::set_compiler_include_dir`].
+    /// `Preprocessor::set_compiler_include_dir`.
     pub compiler_include_dir: Option<String>,
     /// `-fno-builtin`, which `-ffreestanding` implies -- a call spelled
     /// with a library function's own name is an ordinary call, not a
@@ -355,7 +357,7 @@ pub struct CompileOptions {
     pub keep_pragmas: bool,
     /// The source is preprocessed already (a `.i` unit): the
     /// preprocessor reads its line markers and pragmas, expands nothing
-    /// and includes nothing. See [`Preprocessor::set_preprocessed`].
+    /// and includes nothing. See `Preprocessor::set_preprocessed`.
     pub preprocessed: bool,
     /// The level each diagnostic reports at, as the `-W` family left
     /// it. The pragmas in the unit apply on top of this.
@@ -390,7 +392,7 @@ pub struct CompileOptions {
     pub default_visibility: Option<crate::badc_codegen::program::SymVisibility>,
     /// `--gnu` -- when true the preprocessor defines the GCC identity
     /// macros (`__GNUC__` and the rest, via
-    /// [`Preprocessor::enable_gnu`]). Off by default: badc implements
+    /// `Preprocessor::enable_gnu`). Off by default: badc implements
     /// most but not all of the GNU C surface, so it claims `__GNUC__`
     /// only when the caller opts in.
     pub gnu: bool,
@@ -398,7 +400,7 @@ pub struct CompileOptions {
     /// place of [`crate::GNU_COMPAT_VERSION`].
     pub gnuc_version: Option<[u32; 3]>,
     /// `--msvc`: the MSVC identity predefines in place of `__STDC__`
-    /// ([`Preprocessor::enable_msvc`]); the Windows targets only.
+    /// (`Preprocessor::enable_msvc`); the Windows targets only.
     pub msvc: bool,
     /// Library functions another input of the link defines. A `#pragma
     /// binding` of one is dropped, so the header declares an ordinary
@@ -408,9 +410,9 @@ pub struct CompileOptions {
     /// single flag selects release semantics (optimization passes plus
     /// asserts compiled out). Explicit `-D` / `-U` flags override.
     pub optimize: bool,
-    /// `-Wvla-larger-than=N`, in bytes; see [`vla_bound`].
+    /// `-Wvla-larger-than=N`, in bytes; see `vla_bound`.
     pub vla_larger_than: Option<u64>,
-    /// `-fgnu89-inline` -- make [`crate::badc_codegen::symbol::InlineModel::Gnu89`] the unit's
+    /// `-fgnu89-inline` -- make `crate::badc_codegen::symbol::InlineModel::Gnu89` the unit's
     /// default inline linkage model instead of C99's, and predefine
     /// `__GNUC_GNU_INLINE__` in place of `__GNUC_STDC_INLINE__`.
     pub gnu89_inline: bool,
@@ -853,6 +855,16 @@ impl CompileOptions {
         self
     }
 
+    /// Keep only the options a standalone assembler source needs.
+    pub fn into_assembler_options(self, target: Target) -> crate::AssemblerOptions {
+        crate::AssemblerOptions {
+            target,
+            elf_class: self.elf_class,
+            diag: self.diag_config(),
+            source_label: self.source_label,
+        }
+    }
+
     /// The `-W` configuration under the edition's rules.
     fn diag_config(&self) -> crate::badc_codegen::diag::Config {
         let mut config = self.diag.clone();
@@ -890,6 +902,11 @@ impl CompileOptions {
         self
     }
     /// Replace the `-iquote` (quoted-include-only) search-path list.
+    pub fn with_framework_paths(mut self, paths: Vec<String>) -> Self {
+        self.framework_paths = paths;
+        self
+    }
+
     pub fn with_embed_paths(mut self, paths: Vec<String>) -> Self {
         self.embed_paths = paths;
         self
@@ -1442,6 +1459,10 @@ pub(in crate::c5::compiler) struct Pending {
     /// context discarding that value restores the flag.
     pub value_assignment: Option<(crate::c5::ast::ExprId, usize, bool)>,
 
+    /// Identifier sites for the uninitialized-read diagnostics when
+    /// lookahead has advanced the AST position to another line or file.
+    pub local_read_sites: alloc::collections::BTreeMap<crate::c5::ast::ExprId, (String, Site)>,
+
     /// AST id of the rhs expression that the bitfield write path
     /// (`emit_bitfield_access`'s Assign branch) just parsed. The
     /// storage emit the same routine produces afterwards triggers
@@ -1782,6 +1803,7 @@ impl Default for Pending {
             last_loaded_local_prior_was_read: false,
             last_loaded_local_prior_pending: Vec::new(),
             value_assignment: None,
+            local_read_sites: Default::default(),
             bf_assign_rhs: None,
             last_emit_was_indirect_call: false,
             last_imm_was_zero: false,
@@ -2115,6 +2137,11 @@ pub struct Compiler {
     @[keep Paired]
     const_object_fold: u32,
 
+    /// The destination of the current static initializer leaf is floating.
+    /// An operand that fails to fold can itself be integral or an aggregate.
+    @[keep Paired]
+    float_initializer: bool,
+
     /// The source span, from its first token to its leaf, of the last
     /// address-constant probe that failed at the leaf: a probe started
     /// inside it reaches the same leaf and fails the same way.
@@ -2335,51 +2362,12 @@ pub struct Compiler {
     @[keep Unit]
     notes: Vec<String>,
 
-    /// File-scope `asm("...")` templates, validated at parse time
-    /// (section data directives only). The codegen materializes them
-    /// into the object's named sections under the emit target's
-    /// directive conventions.
+    /// Section layout and bindings shared by the file-scope asm statements.
     @[keep Completion]
-    pub(super) file_asm: Vec<String>,
-
-    /// `.weak` symbol names from file-scope asm, bound STB_WEAK by the
-    /// object writer wherever the name surfaces.
-    @[keep Completion]
-    pub(super) asm_weak_names: Vec<String>,
-    /// `.globl` symbol names from file-scope asm, given an undefined global
-    /// entry when the unit neither defines nor references the name.
-    @[keep Completion]
-    pub(super) asm_global_names: Vec<String>,
-    /// The names the two lists above hold.
-    @[keep Completion]
-    pub(super) asm_bound_names: [crate::hash::HashSet<String>; 2],
-    /// Symbol visibility named by `.hidden` / `.internal` / `.protected` in
-    /// file-scope asm.
-    @[keep Completion]
-    pub(super) asm_visibility: Vec<(String, crate::badc_codegen::program::SymVisibility)>,
-    /// Names `.variant_pcs` marks in file-scope asm.
-    @[keep Completion]
-    pub(super) asm_variant_pcs: Vec<String>,
-    /// `.set name, target` symbol aliases from file-scope asm, merged
-    /// onto `Program::function_aliases`.
-    @[keep Completion]
-    pub(super) asm_sym_sets: Vec<(String, String, i64)>,
+    assembly: crate::badc_codegen::asm::AsmUnit,
     /// `#pragma weak` names and their alias targets, in source order.
     @[keep Completion]
     pragma_weak: Vec<(String, Option<String>)>,
-    /// `.file "name"` operands from file-scope asm, in directive order.
-    @[keep Completion]
-    pub(super) asm_file_names: Vec<String>,
-    /// `.ident` strings from file-scope asm, in directive order.
-    @[keep Completion]
-    pub(super) asm_idents: Vec<String>,
-    /// Sink the parse-time validation materializes every file-scope asm
-    /// template into, in source order. Per unit, as the codegen sink is:
-    /// a location expression may reach a label an earlier template
-    /// defined (`.size name, .-name` split across two `asm()`).
-    @[keep Completion]
-    pub(super) asm_validate_sink: crate::badc_codegen::asm::AsmSectionSink,
-
     /// Include resolutions recorded by the preprocessor when
     /// [`CompileOptions::track_includes`] was set. Empty otherwise.
     /// Renders the `-H` trace and the `-M` family's prerequisites.
@@ -2527,11 +2515,6 @@ pub struct Compiler {
     /// unit is complete.
     @[keep Completion]
     object_aliases: Vec<(usize, usize)>,
-    /// Names given external linkage by a file-scope `asm(".globl name");`.
-    /// The directive may precede the definition, so the names are applied
-    /// once the unit is complete.
-    @[keep Completion]
-    pending_asm_globl: Vec<String>,
     /// File-scope object definitions whose type was incomplete at the
     /// declarator: an aggregate or enum tag not yet defined. C99 6.9.2p2
     /// completes a tentative definition with the type the unit ends with,

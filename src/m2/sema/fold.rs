@@ -22,6 +22,8 @@ use crate::m2::types::{M2TypeId, M2TypeKind, RealWidth};
 pub(super) enum NoConst {
     /// An operand is not a constant.
     Operand,
+    /// An address must be resolved when the program is linked or run.
+    Address(Span),
     /// The value is an error, already reported.
     Reported,
 }
@@ -75,9 +77,25 @@ impl Sema {
         }
         match self.fold(&e) {
             Ok(v) => self.const_to_expr(v, e.ty, e.span, e.line),
-            Err(NoConst::Operand) => e,
+            Err(NoConst::Operand | NoConst::Address(_)) => e,
             Err(NoConst::Reported) => self.error_expr(e.span, e.line),
         }
+    }
+
+    /// Require a constant, with the location of a non-constant address
+    /// even when it occurs inside a structured constructor.
+    pub(super) fn fold_required(&mut self, e: &TypedExpr) -> Result<ConstVal, ()> {
+        let (span, msg) = match self.fold(e) {
+            Ok(v) => return Ok(v),
+            Err(NoConst::Reported) => return Err(()),
+            Err(NoConst::Operand) => (e.span, "expression is not a compile-time constant"),
+            Err(NoConst::Address(at)) => (
+                at,
+                "a variable or procedure address is not a compile-time constant",
+            ),
+        };
+        self.error(ErrorKind::Semantic, span, msg);
+        Err(())
     }
 
     /// The value of `e` when every operand is a constant.
@@ -96,6 +114,9 @@ impl Sema {
             TypedExprKind::Char(c) => Ok(ConstVal::Char(*c)),
             TypedExprKind::Bool(b) => Ok(ConstVal::Bool(*b)),
             TypedExprKind::Nil => Ok(ConstVal::Nil),
+            TypedExprKind::AddrOf(_)
+            | TypedExprKind::ProcAddr(_)
+            | TypedExprKind::ForeignProcAddr(_) => Err(NoConst::Address(span)),
             TypedExprKind::String(s) => Ok(ConstVal::String(s.clone())),
             TypedExprKind::ConstAggregate(bytes) => Ok(self.aggregate_const(bytes, e.ty)),
             TypedExprKind::Unary { op, operand } => {
@@ -119,9 +140,17 @@ impl Sema {
             TypedExprKind::RecordCtor { fields } => {
                 let mut buf =
                     vec![0; self.types.get(self.types.resolve_opaque(e.ty)).size as usize];
-                for (offset, ty, fe) in fields {
+                for (offset, ty, packed, fe) in fields {
                     let v = self.fold(fe)?;
-                    self.write_const(&mut buf, *offset as usize, *ty, &v)?;
+                    if let Some(field) = packed {
+                        let value = ordinal(&v).ok_or(NoConst::Operand)?;
+                        for (byte, shift, from, mask) in field.chunks() {
+                            buf[*offset as usize + byte as usize] |=
+                                ((value >> from) as u8 & mask) << shift;
+                        }
+                    } else {
+                        self.write_const(&mut buf, *offset as usize, *ty, &v)?;
+                    }
                 }
                 Ok(ConstVal::Aggregate(buf))
             }
@@ -275,7 +304,7 @@ impl Sema {
 
     /// `n` reduced to the width of `ty`, as a store and reload of a type
     /// without a range check gives it.
-    fn wrap(&self, n: i128, ty: M2TypeId) -> i128 {
+    pub(super) fn wrap(&self, n: i128, ty: M2TypeId) -> i128 {
         if self.types.base_type(ty) == self.types.ty_int_lit {
             return n;
         }
@@ -532,6 +561,24 @@ impl Sema {
             self.error(ErrorKind::Semantic, span, msg);
             return Err(NoConst::Reported);
         }
+        // GNU Modula-2 folds unsigned arithmetic at the operand width.
+        // A LONGCARD product can exceed i128 before the low bits are taken.
+        if self.dialect.gm2()
+            && matches!(
+                self.types.get(ty).kind,
+                M2TypeKind::Char | M2TypeKind::Int { signed: false, .. }
+            )
+        {
+            let n = match op {
+                Op::IntAdd => Some(x.wrapping_add(y)),
+                Op::IntSub => Some(x.wrapping_sub(y)),
+                Op::IntMul => Some(x.wrapping_mul(y)),
+                _ => None,
+            };
+            if let Some(n) = n {
+                return Ok(self.ordinal_const(self.wrap(n, ty), ty));
+            }
+        }
         let r = match op {
             Op::IntAdd => x.checked_add(y),
             Op::IntSub => x.checked_sub(y),
@@ -567,7 +614,7 @@ impl Sema {
                 ar.mul(br, f).sub(ai.mul(bi, f), f),
                 ar.mul(bi, f).add(ai.mul(br, f), f),
             ),
-            _ => {
+            Op::ComplexDiv => {
                 if br.is_zero() && bi.is_zero() {
                     self.error(ErrorKind::Semantic, span, "division by zero in constant");
                     return Err(NoConst::Reported);
@@ -588,6 +635,7 @@ impl Sema {
                     )
                 }
             }
+            _ => unreachable!("expected complex arithmetic"),
         };
         if !re.is_finite() || !im.is_finite() {
             self.error(
@@ -620,7 +668,8 @@ impl Sema {
             Op::SetSubset => ConstVal::Bool(subset()),
             Op::SetSuperset => ConstVal::Bool(superset()),
             Op::SetStrictSubset => ConstVal::Bool(subset() && !equal()),
-            _ => ConstVal::Bool(superset() && !equal()),
+            Op::SetStrictSuperset => ConstVal::Bool(superset() && !equal()),
+            _ => unreachable!("expected a set operation"),
         }
     }
 

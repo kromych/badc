@@ -11,13 +11,16 @@ shows how to save the same program as a `.wasm` file.
 
 ## What it does
 
-* **Editor:** a project of several files (`#include "local.h"` and `#embed`
-  resolve among them), up to 256 KiB of source in 32 files, kept in `localStorage`;
-  a larger example, or one whose program reads downloaded data, opens as a
-  preview, whose edits are not saved or shared;
-  a saved project the page cannot open is named, stays stored, and can be downloaded;
-  projects export and import as `.badc.json` or `.zip`, and a link carries a
-  project or names a bundled example (below).
+* **Editor** -- A project holds up to 256 KiB of source in 32 files in
+  `localStorage`. Local includes and `#embed` resolve among them. Export and
+  import projects as `.badc.json` or `.zip`.
+* **Large examples** -- Editing a larger example or one with downloaded data
+  saves a new project. *Reset example* restores the original files and settings.
+  The browser, JSON backups, and *Share* links keep the example's language and
+  version, the changed files, and references to unchanged files. If the bundled
+  source or data changes, the page reports the mismatch and keeps the saved
+  edits available for download. Export a ZIP to keep all source files
+  independently of the site's version. Downloaded data stays separate.
 * **Links:** *Share* copies a link to the project. While the project holds
   a bundled example's files unchanged, the link names the example:
   `#ex=<example>&l=<language>`, where `<example>` is the example's directory
@@ -77,6 +80,15 @@ shows how to save the same program as a `.wasm` file.
   the PE subsystems (GUI, driver, native, UEFI) -- signed in the browser
   where the format takes a signature (ad hoc or CMS for Mach-O, Authenticode
   for PE), and downloaded.
+* **Build downloads** -- After a WebAssembly run, *Download .wasm* saves
+  the compiled program for `wasm32-wasi`. Graphics modules also need the
+  `playground` imports. *Build ZIP* beside either a native binary or a WebAssembly
+  module pairs its bytes with `badc-build.json`. This manifest records the
+  compiler version, target, output kind, compiler flags, and SHA-256 hashes of
+  the sources and output where Web Crypto is available. It lists WebAssembly
+  imports and the paths and hashes of any downloaded data. The ZIP leaves out
+  source files, data, program arguments, and signing keys. Use the project's
+  own ZIP to save the corresponding sources.
 * **Options:** the platform, output, binary kind and `-O` are menus; a
   command-line field takes badc's options and stays in step with them,
   including the frontends' `--m2-dialect=iso|pim|gm2-iso|gm2-pim`,
@@ -210,6 +222,14 @@ the `.wasm` by `fetch`, which a browser refuses from `file://`; `127.0.0.1` or
 `localhost` is a secure context, which the SHA-256 of a built binary and the
 clipboard need.
 
+`build.py` first runs the host compiler to prepare the native and WASI
+runtime archives. The WebAssembly module embeds them compressed, so the
+first build for a target can link the runtime without compiling its C
+sources in the browser or fetching extra files. To reuse matching archives
+from a host build with Fortran enabled, set `BADC_RUNTIME_SETS` to the
+directory passed to `badc --emit-runtime-sets`. Direct Cargo builds without
+archives and links requiring a custom runtime ABI still use the sources.
+
 `build.py` builds `wasm/` against the badc in this tree with fat LTO, at
 `opt-level = "s"`, with an 8 MiB stack (`wasm/.cargo/config.toml`), and runs
 `wasm-opt -Oz` when binaryen is installed (`--no-opt` skips it).
@@ -288,7 +308,9 @@ WebAssembly and need Node 26.
   `<playground.h>`, runs that stop at each frame in the module and in
   `worker.js`, the debugger across `pg_frame()`, the resource limits, and the
   page's renderers over mock contexts; each run is repeated as WebAssembly.
-* `node playground/check_ui.mjs [--shots DIR]` -- the debugger's page in a
+* `node playground/check_projects.mjs` -- example edits, backups, share links,
+  size limits, and changes to the original files.
+* `node playground/check_ui.mjs [--shots DIR] [--example-projects]` -- the debugger's page in a
   headless Chromium-based browser (`$CHROME`, or one installed in the usual
   place): keyboard operation and focus, the live region, the stop fallback,
   the editor lock, touch target sizes, forced colors, the 150% scale, the
@@ -297,10 +319,40 @@ WebAssembly and need Node 26.
   open, and examples in files of their own and with downloaded data.
   The glyph atlas check reads pixels from WebGL2. In CI the headless
   browser uses SwiftShader so the check can run without a GPU.
+  Use `--example-projects` to run only the example project and build download checks.
   Needs Node 22 or later.
 * `node playground/check_mcp.mjs` -- the MCP server over stdio and HTTP,
   the `Host` and `Origin` checks, and the sync with a page in the headless
   browser.
+
+### WebAssembly breakpoint experiment
+
+After building the playground and a CLI with `--features full`, run
+`node playground/debug_probe/run.mjs` with Node 26. Set `BADC` to choose
+a compiler other than `target/release/badc` and `LLVM_DWARFDUMP` to choose
+the path to `llvm-dwarfdump` (tested with LLVM 21).
+
+The probe compiles the C wave simulation at `-O0 -g` and adds guards at
+the linked module's source-line locations. It pauses once at line 22 of
+`drop_ripple` through `WebAssembly.Suspending`, reads `x = 36` and `y = 42`
+from the live frame, and resumes. It checks every frame, both output
+streams and the exit status against an uninstrumented run.
+
+To measure a larger program, run `python3 demos/doom/setup.py` once to
+prepare the [headless benchmark](../demos/doom/README.md), then run
+`node playground/debug_probe/run.mjs --large`. The probe uses the same
+translation units, resolution and input data as the native smoke test.
+It replays the first demo, checks the frame hashes and game state, and
+stops at the first pixel in `hash_frame` to read the loop index and
+64-bit accumulator. The benchmark inputs stay local.
+
+The JSON report compares module sizes and frame times with the guards
+disabled. Both builds keep the same host imports and omit debug sections.
+Ten alternating runs per build measure 64 frame intervals each and omit
+the first eight from timing. The suspended run is separate. The probe
+reads frame-backed values and does not track promoted locals, lexical
+lifetimes or individual statements sharing a source line.
+The page continues to use the interpreter for debugging.
 
 ## Hosts
 
@@ -337,7 +389,9 @@ itself, and uses what the page does and also:
   `resume_frame` continues it.
 * A `run` message to `worker.js` with `engine` set to `auto` or `wasm` runs
   the program as WebAssembly and answers with the same messages; without it
-  the interpreter runs the program. A host that calls the module itself asks
+  the interpreter runs the program. With `exportProgram: true`, the worker
+  also sends `wasm_program` before execution with the compiled `binary`,
+  its `target`, `imports`, and compiler `version`. A host that calls the module itself asks
   for the mode `run-auto` or `run-wasm`; a reply whose `engine` is `wasm`
   carries the program's module, which `ProgramHost` in `site/program.js`
   runs. The module's imports `host_program_size`, `host_program_read` and
@@ -350,11 +404,12 @@ itself, and uses what the page does and also:
 ## Limits
 
 * `site/limits.js` has the limits the page, the module and the MCP server
-  share: a compile takes at most 4 MiB of source in 512 files, and a saved
-  project or a link that carries its source holds at most 256 KiB in 32. A run is
-  stopped after 20 s unless Settings or the MCP server set another limit,
-  from 1 to 120 s. In the page the limit starts anew at each frame, so it
-  bounds the time a graphics program takes for one frame and not its run.
+  share. A compile takes at most 4 MiB of source in 512 files. A link carries
+  up to 256 KiB in 32 files. For large examples it omits unchanged files and
+  the matching start and end of each edited file. Local saves keep the full
+  changed files within the browser's remaining storage quota. A run stops
+  after 20 s unless Settings or the MCP server set another limit, from 1 to
+  120 s. In the page this limit applies to each frame of a graphics program.
 * While the canvas has the focus, Tab, the arrows, Page Up, Page Down, Space
   and F1 to F10 go to the program and not to the browser. Escape goes to the
   program and leaves the canvas, from where Tab goes on as on any page; the

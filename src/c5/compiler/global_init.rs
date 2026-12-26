@@ -339,7 +339,9 @@ impl Compiler {
         // object's initializer (6.6p10). No-op at file scope.
         self.const_object_fold += 1;
         let r = self.with_nesting("initializer", |c| {
-            c.parse_global_initializer_inner(var_ty, var_offset, is_thread_local, target_fn)
+            c.with_initializer_target(var_ty, |c| {
+                c.parse_global_initializer_inner(var_ty, var_offset, is_thread_local, target_fn)
+            })
         });
         self.const_object_fold -= 1;
         r

@@ -45,8 +45,9 @@ The interpreter keeps the program's data, a 256 KiB stack, and the heap in one
 byte-addressed memory. Code is outside that memory. A function pointer
 contains a tag and the function's entry index, which respects the alignment
 requested by a C function attribute or Zig's `align(N)`. Loading or storing
-through a null pointer or a function pointer is an error, and so is calling
-through an integer that does not represent a function pointer.
+anywhere in the first 4096 bytes or through a function pointer is an error.
+The interpreter also rejects calls through integers that do not represent
+function pointers.
 
 ```c
 int (*fp)(void) = (int (*)(void))42;
@@ -62,6 +63,12 @@ gives 134, what a shell reports for a process `SIGABRT` ends, or 3 on a
 Windows target. Reaching `__builtin_trap()`,
 `__builtin_unreachable()`, or a check under `-fsanitize-trap` stops it with an
 error saying the program trapped.
+
+On `wasm32`, `wasm64`, and their WASI targets, the interpreter resolves
+`__heap_base` just past the stack. `__builtin_wasm_memory_size(0)` counts
+64 KiB pages. `__builtin_wasm_memory_grow(0, n)` adds `n` zero-filled pages
+and returns the old count. If the new size would exceed the VM memory
+limit or allocation fails, it returns `(size_t)-1` and leaves memory intact.
 
 ### Pointer tracking
 
@@ -177,6 +184,11 @@ returns -1 and neither seeks. Output to a stream not opened for it fails at
 once with `EBADF`. `fflush` delivers the host's line-buffered standard
 output.
 
+`mkdir`, `rename`, `remove`, `unlink`, and `rmdir` use the interpreter's
+`Host`. The command-line host works on real files and directories. A host
+without filesystem support returns a read-only filesystem error to the
+program. On POSIX targets `remove` can also delete an empty directory.
+
 On Windows a descriptor and its streams are in the Microsoft C runtime's
 text mode, as the standard streams start: a write puts a carriage return
 before each new-line, and a read takes a carriage return and new-line pair
@@ -203,10 +215,10 @@ library's messages.
 Any other library call stops the program when it is reached:
 
 ```console
-error: runtime: vm_ssa: library call `remove` is not implemented under --interp
+error: runtime: vm_ssa: library call `system` is not implemented under --interp
 ```
 
-Among the calls not implemented are `remove`, `rename`, `mktime`,
+Among the calls not implemented are `system`, `mktime`,
 `localtime`, `strftime`, `setjmp`, `signal`, and `pthread_create`.
 
 ### Other limits

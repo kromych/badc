@@ -111,6 +111,76 @@ fn prereqs(text: &str) -> Vec<String> {
 }
 
 #[test]
+fn framework_headers_are_user_dependencies_after_the_include_paths() {
+    let dir = fixture("framework");
+    for d in [
+        "first/Kit.framework/Headers/sub",
+        "first/Kit.framework/PrivateHeaders",
+        "second/Kit.framework/Headers",
+        "inc/Kit",
+    ] {
+        std::fs::create_dir_all(dir.join(d)).unwrap();
+    }
+    write(
+        &dir,
+        "first/Kit.framework/Headers/Api.h",
+        "#include_next <Kit/Api.h>\n",
+    );
+    write(
+        &dir,
+        "first/Kit.framework/PrivateHeaders/Api.h",
+        "#error private before public\n",
+    );
+    write(
+        &dir,
+        "first/Kit.framework/PrivateHeaders/Detail.h",
+        "#define DETAIL 5\n",
+    );
+    write(
+        &dir,
+        "first/Kit.framework/Headers/sub/Sub.h",
+        "#define SUB 2\n",
+    );
+    write(
+        &dir,
+        "second/Kit.framework/Headers/Api.h",
+        "#define API 3\n",
+    );
+    write(&dir, "inc/Kit/Api.h", "#define API 7\n");
+    write(
+        &dir,
+        "main.c",
+        r#"
+        #if !__has_include(<Kit/Detail.h>) || __has_include(<Kit/Missing.h>)
+        #error wrong framework lookup
+        #endif
+        #include <Kit/Api.h>
+        #include "Kit/Detail.h"
+        #include <Kit/sub/Sub.h>
+        int value = API + DETAIL + SUB;
+    "#,
+    );
+    let deps = run(
+        &dir,
+        &["-MM", "-nostdinc", "-Ffirst", "-F", "second", "main.c"],
+    );
+    assert_eq!(
+        prereqs(&deps),
+        [
+            "first/Kit.framework/Headers/Api.h",
+            "first/Kit.framework/Headers/sub/Sub.h",
+            "first/Kit.framework/PrivateHeaders/Detail.h",
+            "main.c",
+            "second/Kit.framework/Headers/Api.h"
+        ]
+    );
+    let out = run(&dir, &["-E", "-Ffirst", "-Iinc", "main.c"]);
+    assert!(out.contains("7 + 5 + 2"), "{out}");
+    let err = run_fail(&dir, &["-E", "-Wl,-F,first", "main.c"]);
+    assert!(err.contains("wrong framework lookup"), "{err}");
+}
+
+#[test]
 fn dash_m_writes_the_rule_to_stdout_and_compiles_nothing() {
     let dir = fixture("m-stdout");
     let out = run(&dir, &["-MM", "main.c"]);

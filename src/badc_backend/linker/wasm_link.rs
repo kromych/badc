@@ -36,10 +36,11 @@ use crate::badc_codegen::wasm::encode::{
     ValType, WasmEncoder, desc, op, patch_i32_leb_padded5, patch_i64_leb_padded10,
     patch_u32_leb_padded5, patch_u64_leb_padded10,
 };
-use crate::badc_codegen::wasm::reloc::{WasmReloc, reloc_type, sym_flag, sym_kind};
+use crate::badc_codegen::wasm::reloc::{WasmReloc, reloc_type, seg_flag, sym_flag, sym_kind};
 use crate::badc_codegen::wasm::{
     DEFAULT_STACK_SIZE, GLOBAL_STACK_POINTER, GLOBAL_TLS_ALIGN, GLOBAL_TLS_BASE, GLOBAL_TLS_SIZE,
-    WASM_PAGE_SIZE, WasmBuild, WasmDataSeg, WasmExport, WasmFunc, WasmImport, encode_init_tls_body,
+    WASM_PAGE_SIZE, WasmBuild, WasmDataSeg, WasmExport, WasmFunc, WasmImport, compact_active_data,
+    encode_init_tls_body,
 };
 use crate::badc_codegen::{NativeOptions, OutputKind};
 
@@ -122,13 +123,14 @@ pub(crate) fn link_wasm_items(
     items: Vec<WasmLinkItem>,
     options: &WasmLinkOptions,
     runtime: &dyn LinkRuntime,
+    prebuilt: Option<Vec<WasmArchiveMember>>,
 ) -> Result<Vec<u8>, C5Error> {
     validate_options(options)?;
 
     // 1. Ingest objects, pull needed archive members, and pull on-demand compiler-rt.
-    let (objs, on_demand_start) = collect_objects(runtime, items, options)?;
+    let (objs, on_demand_start) = collect_objects(runtime, items, options, prebuilt)?;
     let is_wasm64 = options.target.is_wasm64();
-    for obj in &objs[..on_demand_start] {
+    for obj in &objs {
         if obj.is_wasm64 != is_wasm64 {
             let obj_arch = if obj.is_wasm64 { "wasm64" } else { "wasm32" };
             let tgt_arch = if is_wasm64 { "wasm64" } else { "wasm32" };
@@ -312,6 +314,7 @@ fn collect_objects(
     runtime: &dyn LinkRuntime,
     items: Vec<WasmLinkItem>,
     options: &WasmLinkOptions,
+    prebuilt: Option<Vec<WasmArchiveMember>>,
 ) -> Result<(Vec<WasmObject>, usize), C5Error> {
     let mut objs: Vec<WasmObject> = Vec::new();
     let mut defined: BTreeSet<String> = BTreeSet::new();
@@ -434,7 +437,19 @@ fn collect_objects(
     }
 
     let on_demand_start = objs.len();
-    if options.pull_wasi_libc || options.pull_compiler_rt {
+    if options.pull_wasi_libc
+        && options.target.is_wasi()
+        && let Some(members) = prebuilt
+    {
+        // Like the source pool, a precompiled runtime comes after the
+        // user's inputs. Its definitions remain weak even on a rescan.
+        let mut ar = PendingArchive {
+            path: String::from("wasi"),
+            pulled: vec![false; members.len()],
+            members,
+        };
+        pull_from_archive(&mut ar, &mut objs, &mut defined, &mut needed)?;
+    } else if options.pull_wasi_libc || options.pull_compiler_rt {
         pull_on_demand_objects(
             runtime,
             options.target,
@@ -1067,9 +1082,29 @@ fn compute_liveness(
             mark_global(name, &mut queue);
         }
     }
-    // Constructors and explicit local exports in each object are roots.
+    // Retention also applies to symbols outside the global map.
     for (oi, obj) in objs.iter().enumerate() {
         let imp_count = obj.func_imports.len() as u32;
+        for (si, seg) in obj.data_segments.iter().enumerate() {
+            if seg.seg_flags & seg_flag::RETAIN != 0 {
+                mark_seg(oi, si, &mut queue);
+            }
+        }
+        for sym in &obj.symbols {
+            if sym.flags & (sym_flag::BINDING_LOCAL | sym_flag::UNDEFINED)
+                != sym_flag::BINDING_LOCAL
+                || sym.flags & (sym_flag::NO_STRIP | sym_flag::EXPORTED) == 0
+            {
+                continue;
+            }
+            match sym.kind {
+                sym_kind::FUNCTION => {
+                    mark_func(oi, (sym.elem_index - imp_count) as usize, &mut queue)
+                }
+                sym_kind::DATA => mark_seg(oi, sym.data_seg as usize, &mut queue),
+                _ => {}
+            }
+        }
         for init in &obj.init_funcs {
             if let Ok(ResolvedSym::Func { obj: to, func_idx }) =
                 resolve_sym_ref(objs, globals, oi, init.sym_index as usize, options)
@@ -1586,7 +1621,7 @@ fn layout_memory(
                 }
                 continue;
             }
-            let effective_bss = seg.is_bss && seg.relocs.is_empty();
+            let effective_bss = !options.import_memory && seg.is_bss && seg.relocs.is_empty();
             seg_is_bss.insert((oi, si), effective_bss);
             if shared_memory && seg.is_tls {
                 if effective_bss {
@@ -2151,6 +2186,9 @@ fn patch_and_emit(
         });
     }
     final_data.sort_by_key(|s| s.offset);
+    if !options.import_memory {
+        compact_active_data(&mut final_data);
+    }
     let passive_tls_seg = if shared_memory && mem.tls_init_len > 0 {
         let idx = final_data.len() as u32;
         final_data.push(WasmDataSeg {

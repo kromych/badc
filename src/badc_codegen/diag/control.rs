@@ -114,7 +114,7 @@ impl Config {
         self.permissive = Some(on);
     }
 
-    /// `--msvc`: cl compiles each [`PERMISSIVE`] row's violation with a
+    /// `--msvc`: cl compiles each `PERMISSIVE` row's violation with a
     /// warning, or none, so they warn unless `-fno-permissive` is given.
     pub fn msvc_levels(&mut self, on: bool) {
         self.msvc = on;

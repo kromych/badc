@@ -3599,7 +3599,9 @@ fn flush_icache(ptr: *const u8, len: usize) {
 
 #[cfg(test)]
 mod placement {
-    use super::{CODE_REACH, JitRegion, Near, code_data_reach, load, page_size};
+    #[cfg(feature = "headers")]
+    use super::{CODE_REACH, load};
+    use super::{JitRegion, Near, code_data_reach, page_size};
 
     /// The code addresses its data pc-relatively, so a data image with
     /// no word into the code still bounds the distance: the signed
@@ -3643,6 +3645,7 @@ mod placement {
     /// the GOT and the code lie within that reach of each other
     /// wherever the data is placed, here far from where the system maps
     /// by itself.
+    #[cfg(feature = "headers")]
     #[test]
     fn the_got_is_within_reach_of_the_code_wherever_the_data_lies() {
         const SRC: &str = "#include <stdlib.h>\nint g = 35;\n\

@@ -134,7 +134,7 @@ output of `badc --list-diagnostics`.
 | B2007 | `redeclaration-mismatch` | warning | controllable | default | a function redeclaration incompatible under C99 that GNU C accepts: an implicit `int` body for a `void` declaration, an old-style definition matching its prototype only before promotion |
 | B2008 | `attributes` | warning | controllable | default | an attribute the declaration or statement cannot carry, so it is ignored |
 | B2009 | `ignored-asm-label` | warning | controllable | default | an assembler name on a declaration that has no symbol to rename |
-| B2010 | `shadowed-binding` | warning | controllable | default | a `#pragma binding` for a name an earlier binding already claimed |
+| B2010 | `shadowed-binding` | warning | controllable | default | a `#pragma binding` or Modula-2 enumerator hidden by an earlier binding of the same name |
 | B2011 | `implicit-int` | error | controllable | default | a declaration or type name with no type specifier, whose type defaults to `int` |
 | B2012 | `inline-asm` | warning | controllable | default | an `asm` statement that lists the stack pointer as clobbered or writes it through an output, where GNU C requires it to hold its value |
 | B2013 | `visibility` | warning | controllable | default | a tag declared in a parameter list, whose scope ends with the declaration or definition |
@@ -149,6 +149,10 @@ output of `badc --list-diagnostics`.
 | B2022 | `undeclared-identifier` | error | hard | - | a name no declaration in scope introduces |
 | B2023 | `static-assert` | error | hard | - | a static assertion whose controlling expression is zero |
 | B2024 | `incomplete-element-type` | error | hard | - | an array whose element type is incomplete: an array of unknown size, `void`, or a tag declared without its body |
+| B2025 | `c23-extensions` | warning | controllable | default | a C23 construct in an earlier dialect, including an unnamed parameter in a function definition |
+| B2026 | `unused-but-set-parameter` | ignore | controllable | extra | a parameter assigned in the function body but never otherwise used |
+| B2027 | `uninitialized` | ignore | controllable | all | an automatic scalar read before any store reaches the use |
+| B2028 | `maybe-uninitialized` | ignore | controllable | all | an automatic scalar read after a branch that initializes it on only some paths |
 | B3001 | `int-conversion` | error | controllable | default | an integer and a pointer exchanged with no cast |
 | B3002 | `incompatible-struct-types` | warning | controllable | default | an aggregate or enumerated type used where a different one is expected |
 | B3003 | `return-type` | ignore | controllable | all | control reaches the end of a value-returning function |
@@ -187,6 +191,8 @@ output of `badc --list-diagnostics`.
 | B3038 | `deprecated-declarations` | warning | controllable | default | a use of a function, object, structure member, enumerator, typedef, or tag declared with the `deprecated` attribute |
 | B3039 | `unavailable-declarations` | error | hard | - | a use of a function, object, enumerator, typedef, or tag that the `unavailable` attribute, or `availability` for the target's platform at its deployment target, makes unavailable |
 | B3040 | `range-exception` | warning | controllable | default | a Modula-2 assignment, RETURN, or constructor element whose constant lies outside the destination subrange, which raises a range exception when it runs |
+| B3041 | `pointer-to-int-cast` | warning | controllable | default | an explicit cast from a pointer to a non-boolean integer of a different size |
+| B3042 | `int-to-pointer-cast` | warning | controllable | default | an explicit cast from a nonconstant integer to a pointer of a different size |
 | B4001 | `unsupported` | error | hard | - | a well-formed construct badc does not implement |
 | B4002 | `limit` | error | hard | - | a translation limit badc imposes: nesting depth, include depth, alignment |
 | B4003 | `inline` | ignore | controllable | - | a function the source declared `inline` that the optimizer left out of line |

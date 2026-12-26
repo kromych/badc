@@ -494,10 +494,12 @@ impl Analyzer {
                         self.types.is_int(vu) || self.types.is_bool(vu)
                     });
                 if !ok_bitnot {
-                    self.err(
-                        span,
-                        format!("cannot apply `~` to `{}`", self.types.type_name(ty)),
-                    );
+                    let name = if matches!(e.kind, TypedExprKind::StringLit(_)) {
+                        String::from("String")
+                    } else {
+                        self.canonical_type_short_name(ty)
+                    };
+                    self.err(span, format!("Cannot bit negate '{name}'."));
                 }
                 // C3: `~` on a constant or compound-literal bitstruct (`~(Flags){}`, `~FLAGS`)
                 // inverts only the declared bitstruct fields, whereas runtime `~flags` inverts all backing bits.
@@ -603,6 +605,17 @@ impl Analyzer {
         }
     }
 
+    /// An operand already failed. Use the surrounding type for recovery so
+    /// neither the operator nor its consumer diagnoses a placeholder type.
+    fn failed_binary(&self, expected: Option<TypeId>, span: Span) -> TypedExpr {
+        let ty = expected.unwrap_or(TypeId::INT);
+        TypedExpr {
+            kind: TypedExprKind::Const(self.zero_const(ty)),
+            ty,
+            span,
+        }
+    }
+
     pub(super) fn check_binary(
         &mut self,
         op: BinaryOp,
@@ -617,6 +630,7 @@ impl Analyzer {
         if op == BinaryOp::CtConcat {
             return self.check_ct_concat(lhs, rhs, expected, span);
         }
+        let before_operands = self.errors.len();
         if matches!(op, BinaryOp::LogAnd | BinaryOp::LogOr) {
             let l = self.check_expr(lhs, None);
             let r = if op == BinaryOp::LogAnd {
@@ -636,6 +650,9 @@ impl Analyzer {
             } else {
                 self.check_expr(rhs, None)
             };
+            if self.errors.len() != before_operands {
+                return self.failed_binary(expected.or(Some(TypeId::BOOL)), span);
+            }
             if self.types.is_optional(l.ty) || self.types.is_optional(r.ty) {
                 return self.lift_logical_opt(op, l, r, span);
             }
@@ -663,6 +680,9 @@ impl Analyzer {
             let r = self.check_expr(rhs, enum_hint);
             let r_unwrapped = self.types.unwrap_optional(r.ty);
             let l = self.check_expr(lhs, Some(r_unwrapped));
+            if self.errors.len() != before_operands {
+                return self.failed_binary(expected, span);
+            }
             return self.check_binary_typed(op, l, r, span);
         }
         let l = self.check_expr(lhs, enum_hint);
@@ -746,6 +766,9 @@ impl Analyzer {
             enum_hint
         };
         let r = self.check_expr(rhs, r_expected);
+        if self.errors.len() != before_operands {
+            return self.failed_binary(expected, span);
+        }
         if !self.types.is_optional(l.ty)
             && !self.types.is_optional(r.ty)
             && let Some(mac_res) = self.try_binary_macro_operator(op, lhs, rhs, l.ty, r.ty, span)
@@ -1056,7 +1079,7 @@ impl Analyzer {
             && matches!(op, BinaryOp::Add | BinaryOp::Sub)
         {
             let esz = self.types.size_of(pointee).max(1) as i128;
-            // `ptr_vec - ptr_vec` -> `isz[<N>]` element difference.
+            // `ptr_vec - ptr_vec` -> `sz[<N>]` element difference.
             if op == BinaryOp::Sub
                 && let Some((re, rlen)) = self.types.vector_info(r.ty)
                 && rlen == len

@@ -77,14 +77,42 @@ struct FnIrGen<'a, 'b> {
     in_op_check: bool,
 }
 
-pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
+/// A cast can introduce a volatile pointer without giving it a local.
+/// Slices are pointers too. Keep the original frame until lowering marks
+/// all accesses through them, including aggregate and packed places.
+fn uses_volatile_pointer(types: &TypeTable, f: &HirFn) -> bool {
+    fn in_expr(types: &TypeTable, e: &HirExpr) -> bool {
+        let mut found = matches!(types.get(e.ty), TypeKind::Pointer(p) if p.is_volatile);
+        if !found {
+            e.for_each_child(&mut |child| found = found || in_expr(types, child));
+        }
+        found
+    }
+
+    let mut found = f
+        .locals
+        .iter()
+        .any(|l| matches!(types.get(l.ty), TypeKind::Pointer(p) if p.is_volatile));
+    f.body
+        .for_each_expr(&mut |e| found = found || in_expr(types, e));
+    found
+}
+
+pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn, check_volatile: bool) -> FunctionSsa {
     let ent_pc = m.fn_ent_pcs[&f.id];
     let abi = m.fn_abis[&f.id].clone();
     let param_tys: Vec<TypeId> = f.params.iter().map(|&(_, t)| t).collect();
 
     let naked = f.callconv == CallConvKind::Naked;
     let conv = abi.conv;
-    let mut b = SsaBuilder::new(ent_pc, abi.params.len(), f.is_varargs);
+    let fixed_frame = naked || (check_volatile && uses_volatile_pointer(&m.hir.types, f));
+    let mut b = if fixed_frame {
+        SsaBuilder::hand_built(ent_pc, abi.params.len(), f.is_varargs)
+    } else {
+        // The builder allocates every home and temporary, including
+        // over-aligned groups. Escaping addresses retain their storage.
+        SsaBuilder::with_movable_slots(ent_pc, abi.params.len(), f.is_varargs, 0)
+    };
     b.set_name(f.link_name.clone());
     b.set_param_widths(abi.widths);
     if !abi.extra_widths.is_empty() {
@@ -275,7 +303,8 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
     ir.b.place_region_members();
     ir.b.set_end_pc(ent_pc + 1);
     let mut func = ir.b.finish();
-    func.is_noinline = f.is_noinline;
+    // A spliced body inherits the caller's slot model.
+    func.is_noinline = f.is_noinline || fixed_frame;
     func.is_weak = f.sym.weak;
     func.section = f.sym.section.clone();
     func.is_naked = naked;

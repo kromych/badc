@@ -48,8 +48,7 @@ impl Parser {
             | TokenKind::CtTypeIdent(_)
             | TokenKind::CtTypeof
             | TokenKind::CtTypefrom => true,
-            // Qualified type path `mod::sub::Type` or `untypedlist`
-            TokenKind::Ident(s) => s == "untypedlist" || self.looks_like_qualified_type(),
+            TokenKind::Ident(_) => self.looks_like_qualified_type(),
             _ => false,
         }
     }
@@ -79,6 +78,16 @@ impl Parser {
 
     pub(crate) fn parse_base_type(&mut self) -> TypeExpr {
         let start = self.peek().span;
+        // A reserved compile-time type, represented by its name in the AST.
+        if self.eat(&TokenKind::UntypedList) {
+            return TypeExpr {
+                kind: TypeExprKind::Named {
+                    path: alloc::vec!["untypedlist".into()],
+                    generic_args: Vec::new(),
+                },
+                span: start,
+            };
+        }
         if let Some(prim) = Self::token_to_prim(self.peek_kind()) {
             self.bump();
             return TypeExpr {
@@ -123,6 +132,12 @@ impl Parser {
             }
             let is_ct_ty = matches!(self.peek_kind(), TokenKind::CtTypeIdent(_));
             let (tname, tsp) = self.expect_any_ident("type name");
+            if path.is_empty() && tname == "isz" {
+                self.err(
+                    tsp,
+                    "Expected a type here. Use 'sz' for the signed size type.",
+                );
+            }
             path.push(if is_ct_ty { format!("${tname}") } else { tname });
             span = span.merge(tsp);
             let mut generic_args = Vec::new();
@@ -281,7 +296,7 @@ impl Parser {
                     if matches!(
                         self.peek_at(1),
                         TokenKind::Ident(s)
-                            if matches!(s.as_str(), "inner" | "returns" | "base" | "type")
+                            if matches!(s.as_str(), "inner" | "returns") && !matches!(ty.kind, TypeExprKind::TypeAssoc { .. })
                     ) =>
                 {
                     self.bump(); // `::`
@@ -454,6 +469,13 @@ impl Parser {
         ) {
             return true;
         }
+        // Offer the renamed type when two identifiers start a declaration.
+        // An ordinary variable, function, or module named `isz` stays legal.
+        if matches!(self.peek_kind(), TokenKind::Ident(s) if s == "isz")
+            && matches!(self.peek_at(1), TokenKind::Ident(_))
+        {
+            return true;
+        }
         if !self.starts_type() {
             return false;
         }
@@ -488,7 +510,6 @@ impl Parser {
                     }
                 }
             }
-            Some(TokenKind::Ident(s)) if s == "untypedlist" => idx += 1,
             Some(TokenKind::Ident(_)) => {
                 while matches!(
                     self.tokens.get(idx).map(|t| &t.kind),
@@ -570,24 +591,17 @@ impl Parser {
                         idx += 1;
                     }
                 }
-                Some(TokenKind::Scope)
-                    if matches!(
-                        self.tokens.get(idx + 1).map(|t| &t.kind),
-                        Some(TokenKind::Ident(s))
-                            if matches!(s.as_str(), "inner" | "returns" | "base" | "type")
-                    ) =>
-                {
-                    idx += 2;
-                }
                 Some(TokenKind::AtIdent(s)) if s == "simd" => {
                     idx += 1;
                 }
                 _ => break,
             }
         }
-        matches!(
-            self.tokens.get(idx).map(|t| &t.kind),
-            Some(TokenKind::Ident(_) | TokenKind::CtIdent(_))
-        )
+        // Leave a repeated type in the name position for the declaration
+        // parser, which can diagnose it and consume the rest of the statement.
+        self.tokens.get(idx).is_some_and(|t| {
+            matches!(t.kind, TokenKind::Ident(_) | TokenKind::CtIdent(_))
+                || t.kind.is_primitive_type()
+        })
     }
 }

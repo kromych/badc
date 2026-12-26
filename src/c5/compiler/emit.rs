@@ -677,9 +677,8 @@ impl Compiler {
     /// assignment / compound-assign / increment paths call this
     /// after `rewrite_trailing_load_as_psh` (or
     /// `pop_trailing_scalar_load`) so they can mark the lvalue
-    /// as written; paths that re-emit the load (compound assign,
-    /// post-/pre-increment) also force `was_read` back to true
-    /// after the call to reflect the surviving load. Returns
+    /// as written. The assignment's result counts as a use
+    /// only where the surrounding expression consumes it. Returns
     /// `None` when the trailing load wasn't a local (a global, a
     /// dereferenced pointer rvalue, a field load through `->` /
     /// `.`) -- the unused-symbol analysis tracks `Token::Loc`
@@ -1126,6 +1125,7 @@ impl Compiler {
         self.settle_access_checks();
         self.rewrite_loop_idioms();
         self.zig_keep_fn_types();
+        self.ast.finish_parsing();
         self.expr_fns.clear();
         self.expr_enums.clear();
         let finished = super::super::ast::FinishedFunction {
@@ -1346,7 +1346,7 @@ impl Compiler {
 
     /// Check the `++` or `--` at node `id`, whose overflow is then not
     /// assumed away.
-    fn check_inc(&mut self, id: ExprId, by: i64, ty: i64) {
+    pub(super) fn check_inc(&mut self, id: ExprId, by: i64, ty: i64) {
         let op = if by > 0 {
             crate::badc_codegen::ir::BinOp::Add
         } else {

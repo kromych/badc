@@ -242,6 +242,7 @@ impl<'a> FnAnalyzer<'a> {
                 op: BinaryOp::Orelse,
                 lhs,
                 rhs,
+                ..
             } if is_ref(lhs) => Some((lhs, Some((None, rhs)))),
             _ => None,
         }

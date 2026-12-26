@@ -514,6 +514,14 @@ directory, time, `<regex.h>`, and `<getopt.h>` interfaces over the
 32-bit addresses, so `wasm64-wasi` calls it through thunks and caps memory at
 4 GiB (65536 pages).
 
+Release binaries embed precompiled compiler-rt and C library objects for
+both WASI targets. The linker pulls only the members the program needs,
+using the same optimized library at `-O0` and `-O`. Startup code still
+uses the selected entry point. For a development build, set
+`BADC_RUNTIME_SETS_DIR` to cache the libraries across runs, or populate
+that directory with `badc --emit-runtime-sets <dir>`. Set
+`BADC_RUNTIME_SOURCE=1` to compile from the bundled sources for comparison.
+
 Calls follow the Tool Conventions' Basic C ABI: a struct or union of one
 scalar is passed as that scalar, any other aggregate by reference, and a
 variadic call passes its arguments in a buffer. Memory holds the shadow stack
@@ -522,6 +530,18 @@ the zero-filled data, and the heap from `__heap_base`. Slot 0 of the function
 table is empty, so a call through a null pointer traps. A link builds
 `__wasm_call_ctors` from the objects' constructors in priority order, and a
 WASI module registers the destructors with `atexit`.
+
+The four targets use `long long` for `int64_t` and `intmax_t`, `long` for
+`intptr_t`, and `int` for `int_fast32_t`. The freestanding targets use
+`short` for `int_fast16_t`. The WASI targets use `int`, as
+[wasi-libc](https://github.com/WebAssembly/wasi-libc/blob/main/libc-top-half/musl/arch/generic/bits/stdint.h)
+does.
+
+The object writer gives static data objects separate segments. By default
+the driver asks the linker to keep only reachable functions and segments,
+including those marked `used`. A module that defines its own memory can omit
+long runs of zeros from its initializers. With `--import-memory`, the host
+may have written to that memory already, so the module writes the zeros.
 
 `__attribute__((import_module("m")))` and `__attribute__((import_name("n")))`
 name a host import, `__attribute__((export_name("n")))` an export, and so do
@@ -536,10 +556,10 @@ The WebAssembly link options:
 | `--export=<sym>` | export `<sym>` (repeatable) |
 | `--export-all` | export every defined global symbol that is not `visibility("hidden")` |
 | `--no-entry` | a module with no `_start`, whose exports a host calls |
-| `--no-gc-sections` | keep the functions and data no export, entry, or constructor reaches; a link drops them by default, as `wasm-ld` does |
+| `--gc-sections`, `--no-gc-sections` | discard unreachable functions and data segments (default) or keep them |
 | `--import-memory` | import memory as `env.memory` instead of defining it |
 | `--initial-memory=<n>`, `--max-memory=<n>` | the initial and maximum memory in bytes, a multiple of 64 KiB |
-| `--stack-size=<n>`, `-Wl,-z,stack-size=<n>` | the shadow stack in bytes, 64 KiB by default |
+| `--stack-size=<n>`, `-Wl,-z,stack-size=<n>` | the shadow stack in bytes, 1 MiB by default |
 | `--allow-undefined` | an undefined function is an import from `env` |
 | `--strip-debug` | no `.debug_*` sections |
 

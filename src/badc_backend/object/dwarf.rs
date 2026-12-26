@@ -300,12 +300,12 @@ fn paciasp_offset(build: &Build, low_pc: usize, frame: Option<u32>) -> Option<u3
 /// holds its value: mem2reg promoted it, slot coalescing gave it shared
 /// storage, or it is an over-aligned automatic past a realignment.
 pub(super) fn frame_offset(build: &Build, ent_pc: usize, fp_slot: i64) -> Option<i64> {
-    let moved = (build.coalesced_slot_remap.get(&ent_pc)).and_then(|m| m.get(fp_slot));
-    let promoted = build.promoted_local_slots.get(&ent_pc);
-    if moved == Some(None) || promoted.is_some_and(|slots| slots.contains(&fp_slot)) {
-        return None;
-    }
-    let eff = moved.flatten().unwrap_or(fp_slot);
+    let eff = crate::badc_codegen::ssa::slot_coalesce::debug_slot(
+        &build.coalesced_slot_remap,
+        &build.promoted_local_slots,
+        ent_pc,
+        fp_slot,
+    )?;
     // TODO: one past a realignment has no frame-base offset; its location
     // needs a stack-pointer-relative description.
     if let Some(&region) = (build.region_frame_offsets.get(&ent_pc)).and_then(|m| m.get(&eff)) {
@@ -1350,6 +1350,7 @@ mod tests {
 
     /// A predicted early return follows its test, ahead of the signed frame
     /// path, and no row after the body restates the entry's rules.
+    #[cfg(all(feature = "optimizer", feature = "debuginfo", badc_aarch64))]
     #[test]
     fn debug_frame_takes_a_predicted_early_return_ahead_of_the_frame() {
         use crate::badc_codegen::aarch64::encode;
@@ -1388,6 +1389,7 @@ mod tests {
     /// The frame path signs x30 at the `PACIASP` past the entry's test, where
     /// the FDE flips the return-address state; the early return after the
     /// body states the entry's rules again, the return address unsigned.
+    #[cfg(all(feature = "optimizer", feature = "debuginfo", badc_aarch64))]
     #[test]
     fn debug_frame_signs_the_frame_path_past_an_early_return() {
         use crate::badc_codegen::aarch64::encode;

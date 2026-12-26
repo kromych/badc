@@ -23,6 +23,7 @@ mod reify;
 mod switch_cover;
 mod symbols;
 mod type_info;
+mod vector;
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -42,6 +43,60 @@ use self::comptime_val::{
     ComptimeHeap, ComptimeKey, ComptimePtr, ComptimeVal, FnTemplateKey, TypedComptime,
     serialize_comptime,
 };
+
+/// Where a value goes, as AstGen's `ResultInfo.Loc`: an `if`, `switch`,
+/// `catch` or `orelse` passes its own to its branches, and a labeled block
+/// or loop to its `break` operands and `else`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ResultLoc {
+    /// No result type: the value keeps its type, branches their peer type.
+    None,
+    /// The value coerces to the type.
+    Ty(TypeId),
+    /// A cast or initializer can use the type, but a value keeps its own.
+    Hint(TypeId),
+    /// `_ =`: the value is discarded, and branches have no peer type.
+    Discard,
+    /// `&`: the value is taken by reference, with the address's result type.
+    Ref(Option<TypeId>),
+    /// A destructuring, with the element result types.
+    Destructure(Vec<Option<TypeId>>),
+}
+
+impl ResultLoc {
+    fn of(t: Option<TypeId>) -> Self {
+        t.map_or(Self::None, Self::Ty)
+    }
+
+    /// The result type the value is analyzed and merged with.
+    fn ty(&self) -> Option<TypeId> {
+        match self {
+            Self::Ty(t) | Self::Hint(t) => Some(*t),
+            Self::Ref(t) => *t,
+            _ => None,
+        }
+    }
+
+    fn operand_ty(&self, kind: &ExprKind) -> Option<TypeId> {
+        if matches!(self, Self::Hint(_))
+            && !matches!(
+                kind,
+                ExprKind::BuiltinCall { .. }
+                    | ExprKind::Init { .. }
+                    | ExprKind::Call { .. }
+                    | ExprKind::EnumLiteral(_)
+            )
+        {
+            return None;
+        }
+        self.ty()
+    }
+
+    /// Whether branch values join element by element.
+    fn elems(&self) -> bool {
+        matches!(self, Self::Destructure(_))
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuildMode {
@@ -881,6 +936,12 @@ impl Sema {
         }
     }
 
+    /// Token to point at when an operand fails a semantic check. The full
+    /// expression range is still used for source containment and traversal.
+    fn expr_span(&self, file: FileId, expr: ExprId) -> Span {
+        self.files[file.0 as usize].ast.expr(expr).diagnostic_span()
+    }
+
     // Each independent test can fail. Keep its diagnostic even when an
     // earlier file has already exhausted a single program's allowance.
     fn diagnostic_limit(&self) -> usize {
@@ -1406,7 +1467,20 @@ impl Sema {
             src
         };
         let (d, s) = (self.types.type_name(dst), self.types.type_name(src));
-        self.err(file, span, format!("expected type `{d}`, found `{s}`"));
+        let msg = format!("expected type `{d}`, found `{s}`");
+        let note = |ty| {
+            let kind = match self.types.get(ty) {
+                TypeKind::Struct(_) => "struct",
+                TypeKind::Enum(_) => "enum",
+                TypeKind::Union(_) => "union",
+                TypeKind::Opaque { .. } => "opaque",
+                _ => return None,
+            };
+            Some((ty, None, format!("{kind} declared here")))
+        };
+        // Zig points at the value's declaration before the expected type's.
+        let notes = [note(src), note(dst)].into_iter().flatten();
+        self.err_with_decl_notes(file, span, &msg, notes);
     }
 
     pub fn is_non_slice_ptr(&self, t: TypeId) -> bool {
@@ -1487,21 +1561,26 @@ impl Sema {
     /// float or vector of floats under its optionals and error unions. A
     /// rounding builtin's other result types give none, and a float
     /// operation reports them, as Zig's `float_op_result_ty`.
-    pub(crate) fn float_operand_type(
+    fn float_operand_loc(
         &mut self,
         file: FileId,
         span: Span,
         name: &str,
         ty: Option<TypeId>,
-    ) -> Result<Option<TypeId>, ()> {
+    ) -> Result<ResultLoc, ()> {
         let Some(base) = ty.map(|t| self.types.opt_eu_base(t)) else {
-            return Ok(None);
+            return Ok(ResultLoc::None);
         };
+        let rounds = matches!(name, "floor" | "ceil" | "trunc" | "round");
         if self.types.is_float(self.types.scalar_type(base)) {
-            return Ok(Some(base));
+            return Ok(if rounds {
+                ResultLoc::Hint(base)
+            } else {
+                ResultLoc::Ty(base)
+            });
         }
-        if matches!(name, "floor" | "ceil" | "trunc" | "round") {
-            return Ok(None);
+        if rounds {
+            return Ok(ResultLoc::None);
         }
         let name = self.types.type_name(base);
         let msg = format!("expected vector of floats or float type, found `{name}`");

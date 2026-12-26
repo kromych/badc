@@ -8,7 +8,12 @@
 /// Each intrinsic is its one instruction on the argument registers under
 /// `-O`; a 64-bit single-lane form is the scalar instruction on D views,
 /// and `vclt` is `cmgt` with the operands swapped.
-#[cfg(feature = "linker")]
+#[cfg(all(
+    feature = "linker",
+    feature = "optimizer",
+    feature = "inline-asm",
+    badc_aarch64
+))]
 #[test]
 fn the_intrinsics_emit_their_instruction() {
     use crate::{NativeOptions, Target};
@@ -47,7 +52,12 @@ fn the_intrinsics_emit_their_instruction() {
 /// between the float and double lanes, each lane `dup` and table lookup,
 /// and each shift by an immediate, an accumulating one in its first
 /// operand's register.
-#[cfg(feature = "linker")]
+#[cfg(all(
+    feature = "linker",
+    feature = "optimizer",
+    feature = "inline-asm",
+    badc_aarch64
+))]
 #[test]
 fn the_permutes_emit_their_instruction() {
     use crate::{NativeOptions, Target};
@@ -126,6 +136,7 @@ fn the_permutes_emit_their_instruction() {
 /// bounds, halving and rounding, absolute difference, the pairwise forms
 /// over both operands, 64-bit lanes, the bitwise forms, and the signed and
 /// unsigned compares.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn the_interpreter_runs_the_rows() {
     let src = "#include <arm_neon.h>\n\
@@ -192,6 +203,7 @@ fn the_rows_are_aarch64_only() {
 /// operation the Arm ARM defines over 128-bit integers: the fixture runs
 /// natively on the AArch64 lanes, and here under the interpreter on any
 /// host.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn the_interpreter_runs_the_integer_intrinsics() {
     let src = super::load_fixture("arm_neon_integer_arithmetic_bitwise_and_compares.c");
@@ -206,7 +218,7 @@ fn the_interpreter_runs_the_integer_intrinsics() {
 /// A GNU vector comparison, a shift by a constant count and a negation are
 /// the target's one instruction for the whole vector where it has one
 /// (`simd::find`): `<` is `cmgt` with the operands swapped.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "optimizer", badc_aarch64))]
 #[test]
 fn the_vector_operators_take_the_rows() {
     use crate::{NativeOptions, Target};
@@ -241,6 +253,7 @@ fn the_vector_operators_take_the_rows() {
 /// propagated and a signaling one quieted, `fmax` and `fmin` ordering -0
 /// below +0, the quiet `fcmeq` and the ordered compares, `fabs` and `fneg`
 /// on a NaN's sign, and `fmla` and `fmls` rounded once.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn the_interpreter_runs_the_floating_rows() {
     let src = "#include <arm_neon.h>\n\
@@ -294,6 +307,7 @@ fn the_interpreter_runs_the_floating_rows() {
 /// The widening and narrowing intrinsics on every element type, checked
 /// against the operation computed on the wide type: the fixture runs
 /// natively on the AArch64 lanes, and here under the interpreter.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn the_interpreter_runs_the_widening_intrinsics() {
     let src = super::load_fixture("arm_neon_widening_and_narrowing_lanes.c");
@@ -309,6 +323,7 @@ fn the_interpreter_runs_the_widening_intrinsics() {
 /// instructions give, checked against the hardware and the reference
 /// compiler: counts at and past the lane width either way, the low byte's
 /// sign, rounding at the boundary, saturation, and the scalar 64-bit forms.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn the_interpreter_runs_the_register_shifts() {
     let src = "#include <arm_neon.h>\n\
@@ -353,6 +368,7 @@ fn the_interpreter_runs_the_register_shifts() {
 /// The reductions across lanes, the pairwise long sums and the reversals,
 /// checked against the operations computed lane by lane: the fixture runs
 /// natively on the AArch64 lanes, and here under the interpreter.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn the_interpreter_runs_the_reductions() {
     let src = super::load_fixture("arm_neon_reductions_and_reversals.c");
@@ -367,6 +383,7 @@ fn the_interpreter_runs_the_reductions() {
 /// The lane permutes, checked against the permutations computed lane by
 /// lane: the fixture runs natively on the AArch64 lanes, and here under
 /// the interpreter.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn the_interpreter_runs_the_permutes() {
     let src = super::load_fixture("arm_neon_permutes.c");
@@ -381,6 +398,7 @@ fn the_interpreter_runs_the_permutes() {
 /// The saturating, rounding and narrowing shifts by an immediate, checked
 /// against the operations computed lane by lane: natively on the AArch64
 /// lanes, and here under the interpreter.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn the_interpreter_runs_the_immediate_shifts() {
     let src = super::load_fixture("arm_neon_immediate_shifts.c");
@@ -394,6 +412,7 @@ fn the_interpreter_runs_the_immediate_shifts() {
 
 /// The whole-vector loads, stores and broadcasts are C the interpreter
 /// runs, as are the rows of the halfword fixture.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn the_interpreter_runs_the_loads_stores_and_broadcasts() {
     let src = super::load_fixture("arm_neon_halfword_lanes.c");
@@ -405,10 +424,17 @@ fn the_interpreter_runs_the_loads_stores_and_broadcasts() {
     );
 }
 
+// These tests check the interpreter even when the optimized instruction
+// sequence cannot be emitted by the current build.
+#[cfg(feature = "linker")]
+fn optimized_aarch64_enabled() -> bool {
+    cfg!(feature = "optimizer") && super::native_target_enabled(crate::Target::LinuxAarch64)
+}
+
 /// `vmovl_high` lengthens the high half: one `sxtl2` / `uxtl2` (the
 /// `sshll2` / `ushll2` #0 alias) under `-O`, and in the interpreter the
 /// lanes from the middle of the source.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "inline-asm"))]
 #[test]
 fn the_high_lengthening_moves_read_the_high_half() {
     const SRC: &str = "#include <arm_neon.h>\n\
@@ -425,6 +451,11 @@ fn the_high_lengthening_moves_read_the_high_half() {
             int64x2_t t = c((int32x4_t){1, 2, -3, -4});\n\
             return t[0] == -3 && t[1] == -4 ? 42 : 30;\n\
         }\n";
+    let program = super::compile_str_bare_for(SRC, crate::Target::LinuxAarch64);
+    assert_eq!(super::Vm::new(program).run().expect("interpreted run"), 42);
+    if !optimized_aarch64_enabled() {
+        return;
+    }
     const RET: u32 = 0xD65F_03C0;
     for (name, want) in [
         ("a", &[0x4F08_A400u32, RET][..]),
@@ -434,14 +465,12 @@ fn the_high_lengthening_moves_read_the_high_half() {
         let words = super::perf_codegen::a64_at(SRC, name, true);
         assert_eq!(words, want, "{name}: {words:08x?}");
     }
-    let program = super::compile_str_bare_for(SRC, crate::Target::LinuxAarch64);
-    assert_eq!(super::Vm::new(program).run().expect("interpreted run"), 42);
 }
 
 /// The precision conversions of the high half: `vcvt_high_f64_f32` is
 /// `fcvtl2`, and `vcvt_high_f32_f64` narrows into a register and inserts
 /// it above the low half; the interpreter computes both.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "inline-asm"))]
 #[test]
 fn the_high_precision_conversions_are_rows() {
     const SRC: &str = "#include <arm_neon.h>\n\
@@ -453,19 +482,22 @@ fn the_high_precision_conversions_are_rows() {
             float32x4_t n = nh((float32x2_t){0.5f, 4.0f}, (float64x2_t){2.0, -0.25});\n\
             return n[0] == 0.5f && n[1] == 4.0f && n[2] == 2.0f && n[3] == -0.25f ? 42 : 2;\n\
         }\n";
+    let program = super::compile_str_bare_for(SRC, crate::Target::LinuxAarch64);
+    assert_eq!(super::Vm::new(program).run().expect("interpreted run"), 42);
+    if !optimized_aarch64_enabled() {
+        return;
+    }
     const RET: u32 = 0xD65F_03C0;
     let words = super::perf_codegen::a64_at(SRC, "hi", true);
     assert_eq!(words, [0x4E61_7800, RET], "hi: {words:08x?}");
     let words = super::perf_codegen::a64_at(SRC, "nh", true);
     assert_eq!(words, [0x0E61_6821, 0x6E18_0420, RET], "nh: {words:08x?}");
-    let program = super::compile_str_bare_for(SRC, crate::Target::LinuxAarch64);
-    assert_eq!(super::Vm::new(program).run().expect("interpreted run"), 42);
 }
 
 /// `vmul_p8` multiplies each byte lane as a polynomial over GF(2), keeping
 /// the low eight bits: one `pmul` under -O, the carry-less product in the
 /// interpreter and in the constant folder.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "inline-asm"))]
 #[test]
 fn the_polynomial_multiply_is_a_row() {
     const SRC: &str = "#include <arm_neon.h>\n\
@@ -488,6 +520,11 @@ fn the_polynomial_multiply_is_a_row() {
             poly8x8_t c = vmul_p8((poly8x8_t){0xca, 3}, (poly8x8_t){0x53, 0x81});\n\
             return c[0] == ref(0xca, 0x53) && c[1] == ref(3, 0x81) ? 42 : 40;\n\
         }\n";
+    let program = super::compile_str_bare_for(SRC, crate::Target::LinuxAarch64);
+    assert_eq!(super::Vm::new(program).run().expect("interpreted run"), 42);
+    if !optimized_aarch64_enabled() {
+        return;
+    }
     const RET: u32 = 0xD65F_03C0;
     for (name, want) in [
         ("m", &[0x2E21_9C00u32, RET][..]),
@@ -496,15 +533,13 @@ fn the_polynomial_multiply_is_a_row() {
         let words = super::perf_codegen::a64_at(SRC, name, true);
         assert_eq!(words, want, "{name}: {words:08x?}");
     }
-    let program = super::compile_str_bare_for(SRC, crate::Target::LinuxAarch64);
-    assert_eq!(super::Vm::new(program).run().expect("interpreted run"), 42);
 }
 
 /// The integer and floating conversions of one lane width are rows: toward
 /// zero to an integer, saturating at the range and a NaN to zero, and an
 /// unsigned 64-bit lane to a `double` rounded once. Hardware, the
 /// interpreter and the constant folder agree on each edge.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "inline-asm"))]
 #[test]
 fn the_lane_conversions_saturate_as_the_instructions_do() {
     const SRC: &str = "#include <arm_neon.h>\n\
@@ -535,6 +570,9 @@ fn the_lane_conversions_saturate_as_the_instructions_do() {
     let src = super::load_fixture("arm_neon_float_vectors.c");
     let program = super::compile_str_bare_for(&src, crate::Target::LinuxAarch64);
     assert_eq!(super::Vm::new(program).run().expect("interpreted run"), 0);
+    if !optimized_aarch64_enabled() {
+        return;
+    }
     let words = super::perf_codegen::a64_at(
         "#include <arm_neon.h>\nint32x4_t f(float32x4_t a) { return vcvtq_s32_f32(a); }\n",
         "f",
@@ -548,7 +586,7 @@ fn the_lane_conversions_saturate_as_the_instructions_do() {
 /// MixColumns. The interpreter's checksum of a round each way is the one
 /// AArch64 hardware and clang compute (148); under -O each is one
 /// instruction, the round on its state's register.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "inline-asm"))]
 #[test]
 fn the_aes_rounds_are_rows() {
     const SRC: &str = "#include <arm_neon.h>\n\
@@ -566,6 +604,11 @@ fn the_aes_rounds_are_rows() {
             for (int i = 0; i < 16; i++) sum = sum * 31 + e[i] + 7 * d[i];\n\
             return (int)(sum % 251);\n\
         }\n";
+    let program = super::compile_str_bare_for(SRC, crate::Target::LinuxAarch64);
+    assert_eq!(super::Vm::new(program).run().expect("interpreted run"), 148);
+    if !optimized_aarch64_enabled() {
+        return;
+    }
     const RET: u32 = 0xD65F_03C0;
     for (name, want) in [
         ("enc", &[0x4E28_4820u32, 0x4E28_6800, RET][..]),
@@ -574,15 +617,13 @@ fn the_aes_rounds_are_rows() {
         let words = super::perf_codegen::a64_at(SRC, name, true);
         assert_eq!(words, want, "{name}: {words:08x?}");
     }
-    let program = super::compile_str_bare_for(SRC, crate::Target::LinuxAarch64);
-    assert_eq!(super::Vm::new(program).run().expect("interpreted run"), 148);
 }
 
 /// The carry-less products of twice the width are rows: `pmull` /
 /// `pmull2` of bytes into halfwords and of doublewords into the 128-bit
 /// lane, which hardware, clang's results, the interpreter and the
 /// constant folder agree on.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "inline-asm"))]
 #[test]
 fn the_polynomial_long_products_are_rows() {
     const SRC: &str = "#include <arm_neon.h>\n\
@@ -614,6 +655,9 @@ fn the_polynomial_long_products_are_rows() {
         }\n";
     let program = super::compile_str_bare_for(SRC, crate::Target::LinuxAarch64);
     assert_eq!(super::Vm::new(program).run().expect("interpreted run"), 42);
+    if !optimized_aarch64_enabled() {
+        return;
+    }
     const OPS: &str = "#include <arm_neon.h>\n\
         poly128_t m(poly64_t a, poly64_t b) { return vmull_p64(a, b); }\n\
         poly128_t h(poly64x2_t a, poly64x2_t b) { return vmull_high_p64(a, b); }\n\
@@ -635,17 +679,19 @@ fn the_polynomial_long_products_are_rows() {
 /// `poly128_t` is the 128-bit unsigned integer the ACLE specifies: code
 /// shifts, converts and compares it as one -- the high half of a product is
 /// `pmull` and `mov x0, v0.d[1]` -- and a subscript of it is an error.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "inline-asm"))]
 #[test]
 fn poly128_t_is_a_128_bit_integer() {
     const SRC: &str = "#include <arm_neon.h>\n\
         unsigned long long hi(poly64_t a, poly64_t b) { poly128_t r = vmull_p64(a, b); return (unsigned long long)(r >> 64); }\n\
         int zero(poly64_t a, poly64_t b) { return vmull_p64(a, b) == 0; }\n";
-    let words = super::perf_codegen::a64_at(SRC, "hi", true);
-    assert!(
-        words.ends_with(&[0x0EE1_E000, 0x4E18_3C00, 0xD65F_03C0]),
-        "hi: {words:08x?}"
-    );
+    if optimized_aarch64_enabled() {
+        let words = super::perf_codegen::a64_at(SRC, "hi", true);
+        assert!(
+            words.ends_with(&[0x0EE1_E000, 0x4E18_3C00, 0xD65F_03C0]),
+            "hi: {words:08x?}"
+        );
+    }
     let program = super::compile_str_bare_for(
         "#include <arm_neon.h>\n\
          int main(void) { poly128_t r = vmull_p64(0x8000000000000001ULL, 3); \
@@ -669,7 +715,7 @@ fn poly128_t_is_a_128_bit_integer() {
 /// The FEAT_SHA3 bitwise forms are rows: `eor3` and `bcax` over four
 /// registers, `rax1` and `xar` over the 64-bit lanes. Hardware, clang and
 /// the interpreter agree, and each is one instruction under -O.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "inline-asm"))]
 #[test]
 fn the_sha3_bitwise_forms_are_rows() {
     const SRC: &str = "#include <arm_neon.h>\n\
@@ -691,6 +737,9 @@ fn the_sha3_bitwise_forms_are_rows() {
         }\n";
     let program = super::compile_str_bare_for(SRC, crate::Target::LinuxAarch64);
     assert_eq!(super::Vm::new(program).run().expect("interpreted run"), 42);
+    if !optimized_aarch64_enabled() {
+        return;
+    }
     const OPS: &str = "#include <arm_neon.h>\n\
         uint64x2_t e(uint64x2_t a, uint64x2_t b, uint64x2_t c) { return veor3q_u64(a, b, c); }\n\
         uint64x2_t x(uint64x2_t a, uint64x2_t b, uint64x2_t c) { return vbcaxq_u64(a, b, c); }\n\
@@ -711,7 +760,7 @@ fn the_sha3_bitwise_forms_are_rows() {
 /// of each over a seeded state give the checksum AArch64 hardware and
 /// clang give (34) in the interpreter, and each is one instruction under
 /// -O, the hash naming its state halves as q registers.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "inline-asm"))]
 #[test]
 fn the_sha256_updates_are_rows() {
     const SRC: &str = "#include <arm_neon.h>\n\
@@ -738,6 +787,9 @@ fn the_sha256_updates_are_rows() {
         }\n";
     let program = super::compile_str_bare_for(SRC, crate::Target::LinuxAarch64);
     assert_eq!(super::Vm::new(program).run().expect("interpreted run"), 34);
+    if !optimized_aarch64_enabled() {
+        return;
+    }
     const OPS: &str = "#include <arm_neon.h>\n\
         uint32x4_t h(uint32x4_t a, uint32x4_t b, uint32x4_t w) { return vsha256hq_u32(a, b, w); }\n\
         uint32x4_t h2(uint32x4_t a, uint32x4_t b, uint32x4_t w) { return vsha256h2q_u32(a, b, w); }\n\
@@ -759,7 +811,7 @@ fn the_sha256_updates_are_rows() {
 /// give (112) in the interpreter, and each is one instruction under -O
 /// after `e` moves to an s register; `vsha1h_u32` is the rotation in a
 /// general register.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "inline-asm"))]
 #[test]
 fn the_sha1_updates_are_rows() {
     const SRC: &str = "#include <arm_neon.h>\n\
@@ -786,6 +838,9 @@ fn the_sha1_updates_are_rows() {
         }\n";
     let program = super::compile_str_bare_for(SRC, crate::Target::LinuxAarch64);
     assert_eq!(super::Vm::new(program).run().expect("interpreted run"), 112);
+    if !optimized_aarch64_enabled() {
+        return;
+    }
     const OPS: &str = "#include <arm_neon.h>\n\
         uint32x4_t c(uint32x4_t a, uint32_t e, uint32x4_t w) { return vsha1cq_u32(a, e, w); }\n\
         uint32x4_t s0(uint32x4_t a, uint32x4_t b, uint32x4_t w) { return vsha1su0q_u32(a, b, w); }\n\
@@ -804,7 +859,7 @@ fn the_sha1_updates_are_rows() {
 /// The SHA-512 hash and schedule updates are rows: eight chained rounds of
 /// each over a seeded state give the checksum AArch64 hardware and clang
 /// give (247) in the interpreter, and each is one instruction under -O.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "inline-asm"))]
 #[test]
 fn the_sha512_updates_are_rows() {
     const SRC: &str = "#include <arm_neon.h>\n\
@@ -831,6 +886,9 @@ fn the_sha512_updates_are_rows() {
         }\n";
     let program = super::compile_str_bare_for(SRC, crate::Target::LinuxAarch64);
     assert_eq!(super::Vm::new(program).run().expect("interpreted run"), 247);
+    if !optimized_aarch64_enabled() {
+        return;
+    }
     const OPS: &str = "#include <arm_neon.h>\n\
         uint64x2_t h(uint64x2_t a, uint64x2_t b, uint64x2_t c) { return vsha512hq_u64(a, b, c); }\n\
         uint64x2_t h2(uint64x2_t a, uint64x2_t b, uint64x2_t c) { return vsha512h2q_u64(a, b, c); }\n\
@@ -853,7 +911,7 @@ fn the_sha512_updates_are_rows() {
 /// negated, and the u32 forms' fractions. Over seeded lanes the
 /// interpreter's results hash to the hardware's, and each is one
 /// instruction under -O, the f64 forms the scalar d-register one.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "inline-asm"))]
 #[test]
 fn the_estimates_and_steps_are_rows() {
     for fixture in [
@@ -864,6 +922,9 @@ fn the_estimates_and_steps_are_rows() {
         let program = super::compile_str_bare_for(&src, crate::Target::LinuxAarch64);
         let rc = super::Vm::new(program).run().expect("interpreted run");
         assert_eq!(rc, 0, "{fixture}: failing groups {rc:#x}");
+    }
+    if !optimized_aarch64_enabled() {
+        return;
     }
     const OPS: &str = "#include <arm_neon.h>\n\
         float32x4_t e(float32x4_t a) { return vrecpeq_f32(a); }\n\
@@ -888,12 +949,15 @@ fn the_estimates_and_steps_are_rows() {
 /// The compares against zero are rows of the `#0` forms: over seeded lanes
 /// the interpreter's results hash to the hardware's, and each is one
 /// instruction under -O, a 64-bit lane the scalar d-register form.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "inline-asm"))]
 #[test]
 fn the_compares_against_zero_are_rows() {
     let src = super::load_fixture("arm_neon_compares_against_zero_on_seeded_lanes.c");
     let program = super::compile_str_bare_for(&src, crate::Target::LinuxAarch64);
     assert_eq!(super::Vm::new(program).run().expect("interpreted run"), 0);
+    if !optimized_aarch64_enabled() {
+        return;
+    }
     const OPS: &str = "#include <arm_neon.h>\n\
         uint32x4_t a(int32x4_t x) { return vceqzq_s32(x); }\n\
         uint8x8_t b(int8x8_t x) { return vcltz_s8(x); }\n\
@@ -920,12 +984,15 @@ fn the_compares_against_zero_are_rows() {
 /// interpreter's results hash to the hardware's, and each is one
 /// instruction under -O -- `shll` for a shift by the lane width, and the
 /// pairwise accumulation in its accumulator's register.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "inline-asm"))]
 #[test]
 fn the_qshlu_shll_and_padal_forms_are_rows() {
     let src = super::load_fixture("arm_neon_qshlu_shll_and_padal_on_seeded_lanes.c");
     let program = super::compile_str_bare_for(&src, crate::Target::LinuxAarch64);
     assert_eq!(super::Vm::new(program).run().expect("interpreted run"), 0);
+    if !optimized_aarch64_enabled() {
+        return;
+    }
     const OPS: &str = "#include <arm_neon.h>\n\
         int16x8_t a(int8x8_t x) { return vshll_n_s8(x, 3); }\n\
         uint16x8_t b(uint8x8_t x) { return vshll_n_u8(x, 8); }\n\
@@ -951,12 +1018,15 @@ fn the_qshlu_shll_and_padal_forms_are_rows() {
 /// The saturating narrowing shifts are rows: over seeded lanes the
 /// interpreter's results hash to the hardware's, and each is one
 /// instruction under -O.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "inline-asm"))]
 #[test]
 fn the_saturating_narrowing_shifts_are_rows() {
     let src = super::load_fixture("arm_neon_saturating_narrowing_shifts_on_seeded_lanes.c");
     let program = super::compile_str_bare_for(&src, crate::Target::LinuxAarch64);
     assert_eq!(super::Vm::new(program).run().expect("interpreted run"), 0);
+    if !optimized_aarch64_enabled() {
+        return;
+    }
     const OPS: &str = "#include <arm_neon.h>\n\
         int8x8_t a(int16x8_t x) { return vqshrn_n_s16(x, 3); }\n\
         uint16x4_t b(int32x4_t x) { return vqrshrun_n_s32(x, 16); }\n\
@@ -975,12 +1045,15 @@ fn the_saturating_narrowing_shifts_are_rows() {
 /// pairwise forms and the reductions are rows: over seeded lanes with
 /// NaNs, zeros and infinities the interpreter's results hash to the
 /// hardware's, and each is one instruction under -O, `vaddvq_f32` two.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "inline-asm"))]
 #[test]
 fn the_float_pairwise_and_maxnum_forms_are_rows() {
     let src = super::load_fixture("arm_neon_float_pairwise_and_maxnum_on_seeded_lanes.c");
     let program = super::compile_str_bare_for(&src, crate::Target::LinuxAarch64);
     assert_eq!(super::Vm::new(program).run().expect("interpreted run"), 0);
+    if !optimized_aarch64_enabled() {
+        return;
+    }
     const OPS: &str = "#include <arm_neon.h>\n\
         float32x4_t a(float32x4_t x, float32x4_t y) { return vabdq_f32(x, y); }\n\
         float64x1_t b(float64x1_t x, float64x1_t y) { return vmaxnm_f64(x, y); }\n\
@@ -1007,12 +1080,15 @@ fn the_float_pairwise_and_maxnum_forms_are_rows() {
 /// rounding directions the interpreter's results and flags hash to the
 /// hardware's, and each is one instruction under -O, a float64x1_t the
 /// scalar d-register form.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "inline-asm"))]
 #[test]
 fn the_roundings_are_rows() {
     let src = super::load_fixture("arm_neon_roundings_on_seeded_lanes.c");
     let program = super::compile_str_bare_for(&src, crate::Target::LinuxAarch64);
     assert_eq!(super::Vm::new(program).run().expect("interpreted run"), 0);
+    if !optimized_aarch64_enabled() {
+        return;
+    }
     const OPS: &str = "#include <arm_neon.h>\n\
         float32x4_t a(float32x4_t x) { return vrndnq_f32(x); }\n\
         float64x1_t b(float64x1_t x) { return vrndm_f64(x); }\n\
@@ -1035,12 +1111,15 @@ fn the_roundings_are_rows() {
 /// are rows: over seeded lanes the interpreter's results and flags hash
 /// to the hardware's, and each is one instruction under -O, a float64x1_t
 /// the scalar d-register form.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "inline-asm"))]
 #[test]
 fn the_rounding_and_fixed_point_conversions_are_rows() {
     let src = super::load_fixture("arm_neon_conversions_on_seeded_lanes.c");
     let program = super::compile_str_bare_for(&src, crate::Target::LinuxAarch64);
     assert_eq!(super::Vm::new(program).run().expect("interpreted run"), 0);
+    if !optimized_aarch64_enabled() {
+        return;
+    }
     const OPS: &str = "#include <arm_neon.h>\n\
         int32x4_t a(float32x4_t x) { return vcvtnq_s32_f32(x); }\n\
         uint64x1_t b(float64x1_t x) { return vcvtp_u64_f64(x); }\n\
@@ -1065,12 +1144,15 @@ fn the_rounding_and_fixed_point_conversions_are_rows() {
 /// that saturate the interpreter's results hash to the hardware's, and
 /// each is one instruction under -O, an accumulating one in its
 /// accumulator's register.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "inline-asm"))]
 #[test]
 fn the_doubling_multiplies_are_rows() {
     let src = super::load_fixture("arm_neon_doubling_multiplies_on_seeded_lanes.c");
     let program = super::compile_str_bare_for(&src, crate::Target::LinuxAarch64);
     assert_eq!(super::Vm::new(program).run().expect("interpreted run"), 0);
+    if !optimized_aarch64_enabled() {
+        return;
+    }
     const OPS: &str = "#include <arm_neon.h>\n\
         int16x8_t a(int16x8_t x, int16x8_t y) { return vqdmulhq_s16(x, y); }\n\
         int32x2_t b(int32x2_t x, int32x2_t y) { return vqrdmulh_s32(x, y); }\n\
@@ -1094,12 +1176,15 @@ fn the_doubling_multiplies_are_rows() {
 /// instruction under -O naming its lane; a halfword element in v16 or above,
 /// which the encoding cannot name, is broadcast first and takes the vector
 /// form, as at -O0. The float vmla multiplies and adds in two roundings.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "inline-asm"))]
 #[test]
 fn the_lane_indexed_forms_are_by_element_rows() {
     let src = super::load_fixture("arm_neon_lane_indexed_forms_on_seeded_lanes.c");
     let program = super::compile_str_bare_for(&src, crate::Target::LinuxAarch64);
     assert_eq!(super::Vm::new(program).run().expect("interpreted run"), 0);
+    if !super::native_target_enabled(crate::Target::LinuxAarch64) {
+        return;
+    }
     const OPS: &str = "#include <arm_neon.h>\n\
         int16x8_t a(int16x8_t x, int16x8_t v) { return vmulq_laneq_s16(x, v, 5); }\n\
         int32x4_t b(int32x4_t acc, int32x4_t x, int32x2_t v) { return vmlaq_lane_s32(acc, x, v, 1); }\n\
@@ -1108,17 +1193,19 @@ fn the_lane_indexed_forms_are_by_element_rows() {
         int32x4_t e(int16x8_t x, int16x8_t v) { return vmull_high_laneq_s16(x, v, 7); }\n\
         int64x2_t f(int64x2_t acc, int32x2_t x, int32x4_t v) { return vqdmlal_laneq_s32(acc, x, v, 2); }\n\
         float32x4_t m(float32x4_t acc, float32x4_t x, float32x2_t v) { return vmlaq_lane_f32(acc, x, v, 1); }\n";
-    for (name, want) in [
-        ("a", &[0x4F51_8800u32][..]),
-        ("b", &[0x6FA2_0020]),
-        ("c", &[0x4FA2_1820]),
-        ("d", &[0x5FC1_9800]),
-        ("e", &[0x4F71_A800]),
-        ("f", &[0x0F82_3820]),
-        ("m", &[0x4FA2_9021, 0x4E21_D400]),
-    ] {
-        let words = super::perf_codegen::a64_at(OPS, name, true);
-        assert_eq!(words[..words.len() - 1], *want, "{name}: {words:08x?}");
+    if cfg!(feature = "optimizer") {
+        for (name, want) in [
+            ("a", &[0x4F51_8800u32][..]),
+            ("b", &[0x6FA2_0020]),
+            ("c", &[0x4FA2_1820]),
+            ("d", &[0x5FC1_9800]),
+            ("e", &[0x4F71_A800]),
+            ("f", &[0x0F82_3820]),
+            ("m", &[0x4FA2_9021, 0x4E21_D400]),
+        ] {
+            let words = super::perf_codegen::a64_at(OPS, name, true);
+            assert_eq!(words[..words.len() - 1], *want, "{name}: {words:08x?}");
+        }
     }
     let words = super::perf_codegen::a64_at(OPS, "a", false);
     assert!(
@@ -1135,7 +1222,7 @@ fn the_lane_indexed_forms_are_by_element_rows() {
 /// host lacks; the interpreter implements the feature, so the fixture does
 /// not ask the system), and each is one instruction under -O, a lane form
 /// naming its 4-byte group.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "inline-asm"))]
 #[test]
 fn the_dot_products_are_rows() {
     for fixture in [
@@ -1149,6 +1236,9 @@ fn the_dot_products_are_rows() {
         let program = super::compile_str_bare_for(&src, crate::Target::LinuxAarch64);
         let rc = super::Vm::new(program).run().expect("interpreted run");
         assert_eq!(rc, 0, "{fixture}");
+    }
+    if !optimized_aarch64_enabled() {
+        return;
     }
     const OPS: &str = "#include <arm_neon.h>\n\
         uint32x4_t a(uint32x4_t r, uint8x16_t x, uint8x16_t y) { return vdotq_u32(r, x, y); }\n\
@@ -1175,6 +1265,7 @@ fn the_dot_products_are_rows() {
 /// The scalar FEAT_RDM lane forms are lane 0 of the vector ones: the
 /// interpreter gives the values the hardware and clang give, saturated at
 /// both ends.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn the_scalar_rdm_lane_forms_saturate_as_the_hardware_does() {
     const SRC: &str = "#include <arm_neon.h>\n\
@@ -1196,7 +1287,7 @@ fn the_scalar_rdm_lane_forms_saturate_as_the_hardware_does() {
 /// reversal are rows: over seeded lanes the interpreter's results hash to
 /// the hardware's, and each is one instruction under -O, `vcalt` the
 /// `facgt` with its operands swapped.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "inline-asm"))]
 #[test]
 fn the_magnitude_compares_and_high_narrowing_forms_are_rows() {
     let src = super::load_fixture(
@@ -1204,6 +1295,9 @@ fn the_magnitude_compares_and_high_narrowing_forms_are_rows() {
     );
     let program = super::compile_str_bare_for(&src, crate::Target::LinuxAarch64);
     assert_eq!(super::Vm::new(program).run().expect("interpreted run"), 0);
+    if !optimized_aarch64_enabled() {
+        return;
+    }
     const OPS: &str = "#include <arm_neon.h>\n\
         uint32x4_t a(float32x4_t x, float32x4_t y) { return vcaltq_f32(x, y); }\n\
         int8x8_t b(int16x8_t x, int16x8_t y) { return vraddhn_s16(x, y); }\n\
@@ -1227,12 +1321,15 @@ fn the_magnitude_compares_and_high_narrowing_forms_are_rows() {
 /// interpreter's results hash to the hardware's. Two and four vectors
 /// deinterleave by the permutes: `vld2q_u8` is two loads and `uzp1` /
 /// `uzp2` under -O.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "inline-asm"))]
 #[test]
 fn the_structure_loads_and_stores_move_the_instructions_bytes() {
     let src = super::load_fixture("arm_neon_structure_loads_and_stores_on_seeded_bytes.c");
     let program = super::compile_str_bare_for(&src, crate::Target::LinuxAarch64);
     assert_eq!(super::Vm::new(program).run().expect("interpreted run"), 0);
+    if !optimized_aarch64_enabled() {
+        return;
+    }
     let words = super::perf_codegen::a64_at(
         "#include <arm_neon.h>\nuint8x16x2_t a(const uint8_t *p) { return vld2q_u8(p); }\n",
         "a",
@@ -1256,12 +1353,15 @@ fn the_structure_loads_and_stores_move_the_instructions_bytes() {
 /// lanes the interpreter's results hash to the hardware's. A lookup in two
 /// 16-byte tables is `tbl` in the first and `tbx` in the second at the
 /// index less 16.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "inline-asm"))]
 #[test]
 fn the_multi_register_table_lookups_are_one_register_lookups_in_turn() {
     let src = super::load_fixture("arm_neon_multi_register_table_lookups_on_seeded_lanes.c");
     let program = super::compile_str_bare_for(&src, crate::Target::LinuxAarch64);
     assert_eq!(super::Vm::new(program).run().expect("interpreted run"), 0);
+    if !optimized_aarch64_enabled() {
+        return;
+    }
     let words = super::perf_codegen::a64_at(
         "#include <arm_neon.h>\n\
          uint8x16_t a(uint8x16x2_t t, uint8x16_t i) { return vqtbl2q_u8(t, i); }\n",
@@ -1280,7 +1380,7 @@ fn the_multi_register_table_lookups_are_one_register_lookups_in_turn() {
 /// rows: over seeded lanes the interpreter's results and flags hash to the
 /// hardware's, and each is one instruction under -O, frecpx its scalar
 /// form, the only one it has.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "inline-asm"))]
 #[test]
 fn the_qrshl_cvtx_and_recpx_forms_are_rows() {
     let src = super::load_fixture("arm_neon_qrshl_cvtx_recpx_and_poly_forms_on_seeded_lanes.c");
@@ -1306,6 +1406,9 @@ fn the_qrshl_cvtx_and_recpx_forms_are_rows() {
         }\n";
     let program = super::compile_str_bare_for(ODD, crate::Target::LinuxAarch64);
     assert_eq!(super::Vm::new(program).run().expect("interpreted run"), 0);
+    if !optimized_aarch64_enabled() {
+        return;
+    }
     const OPS: &str = "#include <arm_neon.h>\n\
         int8x16_t a(int8x16_t x, int8x16_t y) { return vqrshlq_s8(x, y); }\n\
         float32x2_t b(float64x2_t x) { return vcvtx_f32_f64(x); }\n\
@@ -1324,6 +1427,7 @@ fn the_qrshl_cvtx_and_recpx_forms_are_rows() {
 
 /// The pairwise sum of two 64-bit lanes wraps, as `addp` does: the
 /// interpreter computes it without overflowing its own arithmetic.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn a_pairwise_sum_of_64_bit_lanes_wraps() {
     const SRC: &str = "#include <arm_neon.h>\n\
@@ -1341,12 +1445,15 @@ fn a_pairwise_sum_of_64_bit_lanes_wraps() {
 /// the saturating extremes the interpreter's results hash to the
 /// hardware's, and `vqadds_s32` is the vector `sqadd` between the moves in
 /// and out of v registers.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "inline-asm"))]
 #[test]
 fn the_scalar_forms_are_lane_zero_of_the_vector_forms() {
     let src = super::load_fixture("arm_neon_scalar_forms_on_seeded_values.c");
     let program = super::compile_str_bare_for(&src, crate::Target::LinuxAarch64);
     assert_eq!(super::Vm::new(program).run().expect("interpreted run"), 0);
+    if !optimized_aarch64_enabled() {
+        return;
+    }
     let words = super::perf_codegen::a64_at(
         "#include <arm_neon.h>\nint32_t f(int32_t a, int32_t b) { return vqadds_s32(a, b); }\n",
         "f",
@@ -1361,6 +1468,7 @@ fn the_scalar_forms_are_lane_zero_of_the_vector_forms() {
 /// `__ARM_NEON` is predefined on AArch64, and code keyed on it takes the
 /// intrinsics: the 128-bit polynomial adds as an exclusive or and loads
 /// and stores whole.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn neon_keyed_code_takes_the_intrinsics() {
     const SRC: &str = "#include <arm_neon.h>\n\
@@ -1387,7 +1495,12 @@ fn neon_keyed_code_takes_the_intrinsics() {
 /// and the operations that use them: `ldr q`, `str q`, `dup v0.4s, w0`,
 /// `ldrh` and `dup v0.8h`, and in a loop the loads, `fmla` and the store
 /// around a broadcast made before it.
-#[cfg(feature = "linker")]
+#[cfg(all(
+    feature = "linker",
+    feature = "optimizer",
+    feature = "inline-asm",
+    badc_aarch64
+))]
 #[test]
 fn the_loads_stores_and_broadcasts_are_their_instructions() {
     const SRC: &str = "#include <arm_neon.h>\n\
@@ -1424,7 +1537,12 @@ fn the_loads_stores_and_broadcasts_are_their_instructions() {
 /// A half of a 128-bit vector is its 64-bit lane, and two halves combine
 /// into one register: `mov d, v.d[1]`, nothing for the low half, `ins` and
 /// `zip1`.
-#[cfg(feature = "linker")]
+#[cfg(all(
+    feature = "linker",
+    feature = "optimizer",
+    feature = "inline-asm",
+    badc_aarch64
+))]
 #[test]
 fn the_halves_and_their_combination_are_lane_moves() {
     const SRC: &str = "#include <arm_neon.h>\n\
@@ -1453,7 +1571,12 @@ fn the_halves_and_their_combination_are_lane_moves() {
 /// subscripts of the vector in its register: `ins` of the lane, `ld1` /
 /// `st1` of one lane through the pointer, `str` of lane 0 and
 /// `mov d, v.d[1]`, with nothing for lane 0 of a 64-bit broadcast.
-#[cfg(feature = "linker")]
+#[cfg(all(
+    feature = "linker",
+    feature = "optimizer",
+    feature = "inline-asm",
+    badc_aarch64
+))]
 #[test]
 fn the_lane_writes_stores_and_broadcasts_are_register_moves() {
     const SRC: &str = "#include <arm_neon.h>\n\
@@ -1483,7 +1606,7 @@ fn the_lane_writes_stores_and_broadcasts_are_register_moves() {
 
 /// A lane of an 8-byte vector is read and written in its register, as a
 /// 16-byte vector's is: `smov` and `ins` on the D register.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "optimizer", badc_aarch64))]
 #[test]
 fn an_8_byte_vector_lane_stays_in_its_register() {
     use crate::{NativeOptions, Target};
@@ -1516,6 +1639,7 @@ fn an_8_byte_vector_lane_stays_in_its_register() {
 /// holds across a call, the value staying in its object, which `&x`
 /// addresses, and a loop allocates it afresh each iteration within one
 /// frame. The interpreter runs it at four vector lengths.
+#[cfg(feature = "headers")]
 #[test]
 fn sve_objects_take_the_vector_length_and_copy_whole() {
     const SRC: &str = include_str!("../../../tests/fixtures/sve/objects_copy_whole.c");
@@ -1536,8 +1660,42 @@ fn sve_objects_take_the_vector_length_and_copy_whole() {
     }
 }
 
+#[cfg(feature = "headers")]
+#[test]
+fn sve_conditionals_and_sequences_select_one_whole_value() {
+    use crate::{CompileOptions, Compiler, Target};
+    let src = include_str!("../../../tests/fixtures/sve/conditional_values.c");
+    for optimize in [false, true] {
+        let options = CompileOptions::default().with_optimize(optimize);
+        let program = Compiler::with_options(String::from(src), Target::LinuxAarch64, options)
+            .compile()
+            .expect("compiles");
+        for bits in [128, 256, 512, 2048] {
+            let vm = super::Vm::new(program.clone()).with_sve_vector_bits(bits);
+            assert_eq!(
+                vm.run().expect("runs"),
+                bits as i64 / 128,
+                "{bits} bits, -O {optimize}"
+            );
+        }
+        #[cfg(feature = "linker")]
+        if super::native_target_enabled(Target::LinuxAarch64)
+            && (!optimize || cfg!(feature = "optimizer"))
+        {
+            let opts = crate::NativeOptions::new().with_verify_ssa();
+            crate::badc_backend::object::emit_native_single_tu_for_test(
+                &program,
+                Target::LinuxAarch64,
+                if optimize { opts.with_optimize() } else { opts },
+            )
+            .expect("emit SVE register joins");
+        }
+    }
+}
+
 /// SVE values live across calls, swap through phis, outnumber the registers
 /// and merge beside objects that keep storage, at four vector lengths.
+#[cfg(feature = "headers")]
 #[test]
 fn sve_values_survive_calls_and_register_exhaustion() {
     for src in [
@@ -1562,7 +1720,7 @@ fn sve_values_survive_calls_and_register_exhaustion() {
 /// Under `-O` an SVE object whose address is not taken takes no storage.
 /// Across a call it takes a slot of the VL-scaled region: forty vectors and
 /// twenty predicates take 43 vector lengths, and none takes z8-z15.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "optimizer", badc_aarch64))]
 #[test]
 fn sve_values_without_an_address_take_registers_and_vl_slots() {
     let words = |src: &str, name: &str| super::perf_codegen::a64_at(src, name, true);
@@ -1610,7 +1768,7 @@ fn sve_values_without_an_address_take_registers_and_vl_slots() {
 
 /// A vector slot more than 256 vector lengths into the region, past the
 /// reach of `[base, #imm, mul vl]`, takes its base from `addvl`.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "optimizer", badc_aarch64))]
 #[test]
 fn far_sve_slots_step_the_base_with_addvl() {
     let mut src =
@@ -1642,7 +1800,7 @@ fn far_sve_slots_step_the_base_with_addvl() {
 
 /// `&x` of an SVE object is a pointer to it: passed to a function, the
 /// argument register takes the object's base.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "optimizer", badc_aarch64))]
 #[test]
 fn an_sve_object_s_address_is_a_pointer_argument() {
     const SRC: &str = "#include <arm_sve.h>\n\
@@ -1663,7 +1821,7 @@ fn an_sve_object_s_address_is_a_pointer_argument() {
 /// The SVE object's storage is the vector length (`cntb`) or the
 /// predicate length (`cntd`) of bytes, and a copy is `ldr` and `str` of a
 /// whole Z or P register, the value's own.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "optimizer", badc_aarch64))]
 #[test]
 fn sve_copies_are_whole_register_loads_and_stores() {
     const SRC: &str = "#include <arm_sve.h>\n\
@@ -1682,7 +1840,7 @@ fn sve_copies_are_whole_register_loads_and_stores() {
 
 /// With no FP register to take, an SVE vector spills to the VL-scaled
 /// region, one vector length `addvl` reserves, at `[base, #-1, mul vl]`.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "optimizer", badc_aarch64))]
 #[test]
 fn sve_vectors_spill_to_the_vl_scaled_region() {
     const SRC: &str = "#include <arm_sve.h>\n\
@@ -1710,6 +1868,7 @@ fn sve_vectors_spill_to_the_vl_scaled_region() {
 
 /// SVE arguments, parameters and results cross calls by the SVE procedure
 /// call standard; the interpreter runs the fixture at four vector lengths.
+#[cfg(feature = "headers")]
 #[test]
 fn sve_arguments_and_results_follow_the_sve_pcs() {
     const SRC: &str = include_str!("../../../tests/fixtures/sve/pcs_arguments.c");
@@ -1734,7 +1893,7 @@ fn sve_arguments_and_results_follow_the_sve_pcs() {
 /// floating-point arguments advance too, and a predicate p[NPRN]; past z7
 /// and p3 the caller passes the address of a copy in its VL-scaled region,
 /// in x[NGRN] or on the stack. Each callee reads its arguments there.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "optimizer", badc_aarch64))]
 #[test]
 fn sve_arguments_take_z_and_p_registers_or_a_copy_s_address() {
     const SRC: &str = include_str!("../../../tests/fixtures/sve/pcs_arguments.c");
@@ -1804,7 +1963,12 @@ fn sve_arguments_take_z_and_p_registers_or_a_copy_s_address() {
 /// values stay in z0-z7 and z24-z31. `aarch64_sve_pcs` declares the
 /// standard for a function of no SVE type. A vector across the base
 /// standard's call takes a slot, not z8-z15.
-#[cfg(feature = "linker")]
+#[cfg(all(
+    feature = "linker",
+    feature = "optimizer",
+    feature = "assembler",
+    badc_aarch64
+))]
 #[test]
 fn sve_pcs_functions_preserve_z8_to_z23_and_p4_to_p15() {
     const SRC: &str = include_str!("../../../tests/fixtures/sve/pcs_preserves.c");
@@ -1850,6 +2014,7 @@ fn sve_pcs_functions_preserve_z8_to_z23_and_p4_to_p15() {
 /// svld1, svst1, svadd, svsub and svmul in each predication form and with a
 /// scalar operand, the compares, svaddv and svptrue -- compute what scalar C
 /// does; the interpreter runs the fixture at four vector lengths.
+#[cfg(feature = "headers")]
 #[test]
 fn the_first_sve_rows_run_in_the_interpreter() {
     const SRC: &str = include_str!("../../../tests/fixtures/sve/rows_basic.c");
@@ -1875,7 +2040,7 @@ fn the_first_sve_rows_run_in_the_interpreter() {
 /// zeroing form `movprfx` of the governed lanes, the merging form into a
 /// destination holding its second operand through a scratch; an unsigned
 /// compare `cmphi`, an unsigned `svwhilelt` `whilelo`.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "optimizer", badc_aarch64))]
 #[test]
 fn the_sve_rows_emit_their_instructions() {
     const SRC: &str = "#include <arm_sve.h>\n\
@@ -1940,7 +2105,7 @@ fn the_sve_rows_emit_their_instructions() {
 
 /// A predicate that governs an instruction takes p0-p6; one live across a
 /// call, in its slot, is reloaded into p7 for the store it governs.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "optimizer", badc_aarch64))]
 #[test]
 fn a_governing_predicate_takes_p0_to_p6_or_is_reloaded_into_p7() {
     const SRC: &str = "#include <arm_sve.h>\n\
@@ -1962,6 +2127,7 @@ fn a_governing_predicate_takes_p0_to_p6_or_is_reloaded_into_p7() {
 /// operand, the predicate logic svand_b_z to svnot_b_z, svsel of vectors
 /// and of predicates, and svptest compute what scalar C does; the
 /// interpreter runs the fixture at four vector lengths.
+#[cfg(feature = "headers")]
 #[test]
 fn the_sve_logic_select_and_test_rows_run_in_the_interpreter() {
     const SRC: &str = include_str!("../../../tests/fixtures/sve/rows_logic.c");
@@ -1986,6 +2152,7 @@ fn the_sve_logic_select_and_test_rows_run_in_the_interpreter() {
 /// and with a scalar operand, and svnot, svabs and svneg in each form,
 /// compute what scalar C does over integer and floating lanes; the
 /// interpreter runs the fixture at four vector lengths.
+#[cfg(feature = "headers")]
 #[test]
 fn the_sve_arithmetic_rows_run_in_the_interpreter() {
     const SRC: &str = include_str!("../../../tests/fixtures/sve/rows_arith.c");
@@ -2012,6 +2179,7 @@ fn the_sve_arithmetic_rows_run_in_the_interpreter() {
 /// interpreter runs the fixture at four vector lengths. Under `-O` a shift
 /// is its destructive instruction, and one into its count's register the
 /// reversed LSLR, LSRR or ASRR; a signed count does not convert.
+#[cfg(feature = "headers")]
 #[test]
 fn the_sve_shift_rows_take_unsigned_counts() {
     const SRC: &str = include_str!("../../../tests/fixtures/sve/rows_shift.c");
@@ -2042,7 +2210,7 @@ fn the_sve_shift_rows_take_unsigned_counts() {
     .map(|e| e.to_string())
     .unwrap_or_default();
     assert!(err.contains("types differ in the operand 3"), "{err}");
-    #[cfg(feature = "linker")]
+    #[cfg(all(feature = "linker", feature = "optimizer", badc_aarch64))]
     {
         const ASM: &str = "#include <arm_sve.h>\n\
             svint32_t lsl_x(svbool_t pg, svint32_t a, svuint32_t c) { return svlsl_x(pg, a, c); }\n\
@@ -2069,6 +2237,7 @@ fn the_sve_shift_rows_take_unsigned_counts() {
 /// lane into the register extended as its type is, SMOV or UMOV, which
 /// leaves the return no extension or mask of its own; a doubleword one is
 /// FMOV and a floating one stays in its register.
+#[cfg(feature = "headers")]
 #[test]
 fn the_sve_reductions_take_their_lanes_type() {
     const SRC: &str = include_str!("../../../tests/fixtures/sve/rows_reduce.c");
@@ -2087,7 +2256,7 @@ fn the_sve_reductions_take_their_lanes_type() {
             );
         }
     }
-    #[cfg(feature = "linker")]
+    #[cfg(all(feature = "linker", feature = "optimizer", badc_aarch64))]
     {
         const ASM: &str = "#include <arm_sve.h>\n\
             int8_t maxv(svbool_t pg, svint8_t a) { return svmaxv(pg, a); }\n\
@@ -2126,6 +2295,7 @@ fn the_sve_reductions_take_their_lanes_type() {
 /// svext the destructive EXT by bytes, in a scratch where the destination
 /// holds the second operand, and svreinterpret a move or nothing. An index
 /// past the type's range is diagnosed.
+#[cfg(feature = "headers")]
 #[test]
 fn the_sve_permutes_move_lanes_across_the_vector() {
     const SRC: &str = include_str!("../../../tests/fixtures/sve/rows_permute.c");
@@ -2156,7 +2326,7 @@ fn the_sve_permutes_move_lanes_across_the_vector() {
     .map(|e| e.to_string())
     .unwrap_or_default();
     assert!(err.contains("must be a constant from 0 to 63"), "{err}");
-    #[cfg(feature = "linker")]
+    #[cfg(all(feature = "linker", feature = "optimizer", badc_aarch64))]
     {
         const ASM: &str = "#include <arm_sve.h>\n\
             svint32_t dl(svint32_t a, uint32_t i) { return svdup_lane(a, i); }\n\
@@ -2188,6 +2358,7 @@ fn the_sve_permutes_move_lanes_across_the_vector() {
 /// at a time, so a zero divisor or a NaN compared in an inactive lane of
 /// svdiv_m, svdiv_z or svcmpgt sets no flag, where one in an active lane
 /// does; at four vector lengths.
+#[cfg(feature = "headers")]
 #[test]
 fn an_inactive_sve_lane_raises_no_floating_exception() {
     const SRC: &str = include_str!("../../../tests/fixtures/sve/rows_fenv.c");
@@ -2215,7 +2386,7 @@ fn an_inactive_sve_lane_raises_no_floating_exception() {
 /// the bit clear, division, minimum and maximum the destructive forms,
 /// a division into its divisor's register `sdivr`, and svbic_x the
 /// unpredicated doubleword BIC.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "optimizer", badc_aarch64))]
 #[test]
 fn the_sve_arithmetic_rows_emit_their_instructions() {
     const SRC: &str = "#include <arm_sve.h>\n\
@@ -2276,6 +2447,7 @@ fn the_sve_arithmetic_rows_emit_their_instructions() {
 /// UABD, FABD, SMULH and UMULH, svsqrt FSQRT, svqadd and svqsub the
 /// unpredicated SQADD to UQSUB, a constant their immediate form, a
 /// negative one's signed sum the difference of its negation.
+#[cfg(feature = "headers")]
 #[test]
 fn sve_differences_high_products_roots_and_saturation() {
     const SRC: &str = include_str!("../../../tests/fixtures/sve/rows_difference.c");
@@ -2294,7 +2466,7 @@ fn sve_differences_high_products_roots_and_saturation() {
             );
         }
     }
-    #[cfg(feature = "linker")]
+    #[cfg(all(feature = "linker", feature = "optimizer", badc_aarch64))]
     {
         const ASM: &str = "#include <arm_sve.h>\n\
             svint32_t abd_z(svbool_t pg, svint32_t b, svint32_t a) { return svabd_z(pg, a, b); }\n\
@@ -2327,6 +2499,7 @@ fn sve_differences_high_products_roots_and_saturation() {
 /// is the one the destination holds -- the addend for MLA, a factor for
 /// MAD -- where the other two are not there, a merging form's the first,
 /// and a negating floating row's never the second factor, else a scratch.
+#[cfg(feature = "headers")]
 #[test]
 fn sve_multiply_adds_destroy_the_operand_the_destination_holds() {
     const SRC: &str = include_str!("../../../tests/fixtures/sve/rows_fused.c");
@@ -2345,7 +2518,7 @@ fn sve_multiply_adds_destroy_the_operand_the_destination_holds() {
             );
         }
     }
-    #[cfg(feature = "linker")]
+    #[cfg(all(feature = "linker", feature = "optimizer", badc_aarch64))]
     {
         const ASM: &str = "#include <arm_sve.h>\n\
             svint32_t mla_m(svbool_t pg, svint32_t b, svint32_t a, svint32_t c) { return svmla_m(pg, a, b, c); }\n\
@@ -2386,6 +2559,7 @@ fn sve_multiply_adds_destroy_the_operand_the_destination_holds() {
 /// the result's type, the operand's selecting the row. The interpreter
 /// runs the fixture at four vector lengths. Under `-O` each is its unary
 /// instruction: CNT, CLZ, CLS, SCVTF, UCVTF, FCVTZS and FCVTZU.
+#[cfg(feature = "headers")]
 #[test]
 fn sve_bit_counts_and_conversions_change_the_element_type() {
     const SRC: &str = include_str!("../../../tests/fixtures/sve/rows_count_convert.c");
@@ -2404,7 +2578,7 @@ fn sve_bit_counts_and_conversions_change_the_element_type() {
             );
         }
     }
-    #[cfg(feature = "linker")]
+    #[cfg(all(feature = "linker", feature = "optimizer", badc_aarch64))]
     {
         const ASM: &str = "#include <arm_sve.h>\n\
             svuint32_t cnt_m(svuint32_t i, svbool_t pg, svint32_t a) { return svcnt_m(i, pg, a); }\n\
@@ -2428,6 +2602,7 @@ fn sve_bit_counts_and_conversions_change_the_element_type() {
 /// bit of a lane, and svpfalse sets none, as scalar C computes over the
 /// bits; the interpreter runs the fixture at four vector lengths. Under
 /// `-O` each is its P-register instruction.
+#[cfg(feature = "headers")]
 #[test]
 fn sve_predicate_permutes_move_whole_lanes() {
     const SRC: &str = include_str!("../../../tests/fixtures/sve/rows_predicate_permute.c");
@@ -2446,7 +2621,7 @@ fn sve_predicate_permutes_move_whole_lanes() {
             );
         }
     }
-    #[cfg(feature = "linker")]
+    #[cfg(all(feature = "linker", feature = "optimizer", badc_aarch64))]
     {
         const ASM: &str = "#include <arm_sve.h>\n\
             svbool_t z1(svbool_t a, svbool_t b) { return svzip1_b16(a, b); }\n\
@@ -2471,6 +2646,7 @@ fn sve_predicate_permutes_move_whole_lanes() {
 /// vector lengths. Under `-O` it is INDEX, a base or a step from -16 to
 /// 15 its immediate and another a W or, for doubleword lanes, an X
 /// register.
+#[cfg(feature = "headers")]
 #[test]
 fn sve_index_counts_from_its_base_by_its_step() {
     const SRC: &str = include_str!("../../../tests/fixtures/sve/rows_index.c");
@@ -2489,7 +2665,7 @@ fn sve_index_counts_from_its_base_by_its_step() {
             );
         }
     }
-    #[cfg(feature = "linker")]
+    #[cfg(all(feature = "linker", feature = "optimizer", badc_aarch64))]
     {
         const ASM: &str = "#include <arm_sve.h>\n\
             svint32_t i0(void) { return svindex_s32(0, 1); }\n\
@@ -2510,6 +2686,7 @@ fn sve_index_counts_from_its_base_by_its_step() {
 /// shift forms of a `_x` row, the predicated shift and floating forms, the
 /// compares, DUP, FDUP and DUPM, and DUP (indexed) of a lane -- and no
 /// general register holds it.
+#[cfg(feature = "headers")]
 #[test]
 fn sve_constant_operands_take_the_immediate_forms() {
     const SRC: &str = include_str!("../../../tests/fixtures/sve/rows_immediate.c");
@@ -2528,7 +2705,7 @@ fn sve_constant_operands_take_the_immediate_forms() {
             );
         }
     }
-    #[cfg(feature = "linker")]
+    #[cfg(all(feature = "linker", feature = "optimizer", badc_aarch64))]
     {
         const ASM: &str = "#include <arm_sve.h>\n\
             svint32_t asr_x(svbool_t pg, svint32_t a) { return svasr_n_s32_x(pg, a, 3); }\n\
@@ -2573,7 +2750,7 @@ fn sve_constant_operands_take_the_immediate_forms() {
 /// unpredicated doubleword one, a predicate form its zeroing instruction,
 /// svnot_b_z `not`, svsel `sel`, svptest `ptest` and the `cset` of the
 /// flag it reads.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "optimizer", badc_aarch64))]
 #[test]
 fn the_sve_logic_select_and_test_rows_emit_their_instructions() {
     const SRC: &str = "#include <arm_sve.h>\n\
@@ -2628,7 +2805,7 @@ fn the_sve_logic_select_and_test_rows_emit_their_instructions() {
 
 /// A row's predicate operands in slots reload into p7, p15 and p14 in
 /// turn; an SVE-PCS function whose row reloads one into p15 saves it.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "optimizer", badc_aarch64))]
 #[test]
 fn predicate_operands_in_slots_reload_into_p7_p15_and_p14() {
     const ACROSS: &str = "#include <arm_sve.h>\n\
@@ -2664,7 +2841,7 @@ fn predicate_operands_in_slots_reload_into_p7_p15_and_p14() {
 /// lanes of up to 4 bytes that of its scalar, so under `-O` no extension
 /// of a 32-bit parameter precedes them; a doubleword lane takes the
 /// sign-extended int.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "optimizer", badc_aarch64))]
 #[test]
 fn a_32_bit_while_and_a_narrow_dup_read_the_low_word_alone() {
     const SRC: &str = "#include <arm_sve.h>\n\
@@ -2711,6 +2888,9 @@ fn a_destructive_sve_row_into_its_second_operand_swaps_reverses_or_takes_a_scrat
         let vm = super::Vm::new(program).with_sve_vector_bits(512);
         assert_eq!(vm.run().expect("runs"), 4, "-O {optimize}");
     }
+    if !optimized_aarch64_enabled() {
+        return;
+    }
     let object = super::perf_codegen::object_at(SRC, crate::Target::LinuxAarch64, true);
     for (name, words) in [
         ("mul_x", &[0x0490_0020, RET][..]),
@@ -2738,7 +2918,7 @@ fn a_destructive_sve_row_into_its_second_operand_swaps_reverses_or_takes_a_scrat
 /// An SVE-PCS leaf moves the FP scratch its rows write into z24-z31 where
 /// a register there is free, and saves of z16 and z17, the scratch it
 /// falls back to, the one a row writes alone: the integer sum's D register.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "optimizer", badc_aarch64))]
 #[test]
 fn an_sve_pcs_leaf_saves_the_scratch_its_rows_write_alone() {
     // `n` sums live at once; the result their sum, or its svaddv.
@@ -2794,7 +2974,7 @@ fn an_sve_pcs_leaf_saves_the_scratch_its_rows_write_alone() {
 /// keeps the base banks, as a callee of the base standard may change
 /// z16-z31: its scalars across the call take the registers a base-PCS
 /// twin gives them.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "optimizer", badc_aarch64))]
 #[test]
 fn an_sve_pcs_function_without_calls_takes_z24_to_z31_before_z16_to_z23() {
     let mut src = String::from(
@@ -2840,7 +3020,12 @@ fn an_sve_pcs_function_without_calls_takes_z24_to_z31_before_z16_to_z23() {
 /// a site writes them, not wherever a predicate sits in a slot: p15
 /// reloading a second operand of a 4-bit field and p14 computing a result
 /// bound for a slot, and p7 only where a predicate in a slot governs.
-#[cfg(feature = "linker")]
+#[cfg(all(
+    feature = "linker",
+    feature = "optimizer",
+    feature = "assembler",
+    badc_aarch64
+))]
 #[test]
 fn an_sve_pcs_leaf_saves_the_predicate_stages_its_sites_write() {
     const SRC: &str = include_str!("../../../tests/fixtures/sve/pcs_preserves.c");
@@ -2863,6 +3048,7 @@ fn an_sve_pcs_leaf_saves_the_predicate_stages_its_sites_write() {
 /// text in proportion to its depth, not doubling with each level. A
 /// scalar before that operand, as in svcmplt's `_n` form, becomes a vector
 /// of its type; a `void`-typed call with no SVE operand is diagnosed.
+#[cfg(feature = "headers")]
 #[test]
 fn an_overloaded_sve_intrinsic_names_each_operand_once() {
     const HDR: &str = include_str!("../../../libc/compiler/include/arm_sve.h");
@@ -2931,6 +3117,7 @@ fn an_overloaded_sve_intrinsic_names_each_operand_once() {
     target_arch = "aarch64",
     any(target_os = "linux", target_os = "macos", target_os = "windows")
 ))]
+#[cfg(all(feature = "headers", feature = "inline-asm", feature = "optimizer"))]
 #[test]
 fn a_spilled_zero_vector_keeps_its_width() {
     use crate::{CompileOptions, Compiler, NativeOptions, Target, jit_run_with_options};

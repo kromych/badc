@@ -481,7 +481,7 @@ impl<'a> FnAnalyzer<'a> {
     fn enter_body(&mut self, key: &FnTemplateKey, ret_ty: TypeId, label: u32) -> CallerState {
         let mut root = Scope::new();
         root.label = Some((String::from("return"), label));
-        (root.break_rl, root.break_ty) = (ResultLoc::Ty(ret_ty), Some(ret_ty));
+        root.break_rl = ResultLoc::Ty(ret_ty);
         use core::mem::take;
         CallerState {
             file: core::mem::replace(&mut self.file, key.file),
@@ -610,29 +610,6 @@ impl<'a> FnAnalyzer<'a> {
             _ => recv,
         };
         self.coerce_hir(recv, et)
-    }
-
-    /// An array or vector operand of `@shuffle` or `@select` as a vector of `elem`.
-    pub(super) fn vector_operand(&mut self, op: HirExpr, elem: TypeId) -> HirExpr {
-        let len = match self.sema.types.get(op.ty) {
-            TypeKind::Array(a) => a.len as u32,
-            TypeKind::Vector(v) => v.len,
-            _ if op.ty == TypeId::UNDEFINED => return op,
-            _ => {
-                let (en, on) = (
-                    self.sema.types.type_name(elem),
-                    self.sema.types.type_name(op.ty),
-                );
-                self.sema.err(
-                    self.file,
-                    op.span,
-                    format!("expected vector of `{en}`, found `{on}`"),
-                );
-                return op;
-            }
-        };
-        let vty = self.sema.types.intern_vector(len, elem);
-        self.coerce_hir(op, vty)
     }
 
     /// The comptime values of a call's arguments: those analyzed as

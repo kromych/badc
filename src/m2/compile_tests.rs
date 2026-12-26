@@ -284,6 +284,48 @@ END Nested.
 }
 
 #[test]
+fn frame_reuse_keeps_captured_and_returned_values_live() {
+    use crate::badc_codegen::ssa;
+    let src = "
+MODULE Frame;
+TYPE Wide = RECORD x, y, z, w, u, v: INTEGER END;
+PROCEDURE Make(n: INTEGER): Wide;
+BEGIN RETURN Wide{n, 2, 3, 4, 5, 6} END Make;
+PROCEDURE Chain(n: INTEGER): INTEGER;
+VAR a, b, c, d, e: INTEGER;
+BEGIN
+  a := n + 1; b := a + 2; c := b + 3; d := c + 4; e := d + 5;
+  RETURN e
+END Chain;
+PROCEDURE Outer(n: INTEGER): INTEGER;
+VAR x, y: Wide;
+  PROCEDURE Set(VAR dst: Wide);
+  BEGIN dst := Make(n); INC(n) END Set;
+BEGIN
+  Set(x); Set(y);
+  RETURN Chain(x.x) + y.x + x.v + n
+END Outer;
+BEGIN HALT(Outer(1)) END Frame.";
+    run_all_backends(src, 16 + 2 + 6 + 3);
+    for target in [Target::LinuxX64, Target::LinuxAarch64, Target::WindowsX64] {
+        let prog = compile_with_options(src, CompileOptions::for_target(target)).unwrap();
+        let mut funcs = ssa::bodies::prebuilt(&prog).to_vec();
+        let idx = funcs
+            .iter()
+            .position(|f| f.name.ends_with("Chain"))
+            .expect("Chain");
+        let before = funcs[idx].locals;
+        ssa::slot_coalesce::run_with_parameters(
+            &mut funcs,
+            false,
+            Default::default(),
+            &prog.variables,
+        );
+        assert!(funcs[idx].locals < before, "{target:?}: {before} cells");
+    }
+}
+
+#[test]
 fn exec_records_variants_with_and_constructors() {
     let src = "
 MODULE Records;
@@ -445,6 +487,36 @@ END ArraysAndSort.
     run_all_backends(src, 45);
 }
 
+/// Folded and run-time relations agree when the only differing bit is
+/// in the first or last word, and when a later word disproves inclusion.
+#[test]
+fn set_comparisons_use_the_declared_range() {
+    for high in [46, 146] {
+        let source = format!(
+            "MODULE Sets;
+TYPE S = SET OF [17..{high}];
+CONST
+  A = S{{17}};
+  B = S{{17, {high}}};
+  C = S{{{high}}};
+  proper = (A < B) AND (B > C) AND (A # C);
+VAR a, b, c: S; first, last: INTEGER;
+BEGIN
+  first := 17; last := {high};
+  a := S{{first}}; b := a; INCL(b, last);
+  c := b; EXCL(c, first);
+  IF (a # A) OR (b # B) OR (c # C) THEN HALT(1) END;
+  IF NOT proper OR NOT ((a < b) AND (b > c) AND (a # c)) THEN HALT(2) END;
+  IF (a < c) OR (c < a) OR (a > c) OR (c > a) THEN HALT(3) END;
+  IF (b < B) OR (b > B) OR NOT ((b <= B) AND (b >= B)) THEN HALT(4) END;
+  IF (b <= a) OR (c >= b) OR (a = c) THEN HALT(5) END;
+  HALT(42)
+END Sets."
+        );
+        run_all_backends(&source, 42);
+    }
+}
+
 #[test]
 fn exec_sets_packedsets_and_dynamic_ranges() {
     let src = "
@@ -570,6 +642,44 @@ BEGIN
 END LowLevelAndFp.
 ";
     run_all_backends(src, 50);
+}
+
+/// Import a later sibling by name and by an unqualified export passed
+/// through two nested modules. Each call runs the initializers in text order.
+#[test]
+fn local_modules_import_later_siblings_in_a_procedure() {
+    let src = "MODULE Chain;
+PROCEDURE Compute(seed: INTEGER): INTEGER;
+  MODULE Writer;
+    IMPORT value, seed, Step;
+    FROM Step IMPORT one;
+  BEGIN
+    value := seed + Step.one + one
+  END Writer;
+  MODULE Bridge;
+    EXPORT value;
+    MODULE Source;
+      EXPORT value;
+      VAR value: INTEGER;
+    BEGIN
+      INC(value, 2)
+    END Source;
+  BEGIN
+    value := value * 2
+  END Bridge;
+  MODULE Step;
+    EXPORT QUALIFIED one;
+    CONST one = 1;
+  END Step;
+BEGIN
+  RETURN value
+END Compute;
+BEGIN
+  HALT(Compute(6) + Compute(7))
+END Chain.";
+    for dialect in [Dialect::Gm2Pim, Dialect::Gm2Iso] {
+        run_all_backends_in(dialect, src, 42);
+    }
 }
 
 #[test]
@@ -1613,6 +1723,8 @@ BEGIN
   IF MathLib0.entier(-1.2) # -2 THEN HALT(110) END;
   IF MathLib0.entier(-2.0) # -2 THEN HALT(111) END;
   IF ~NearF(MathLib0.arctan(1.0) * 4.0, 3.1415926, 1.0E-5) THEN HALT(112) END;
+  IF ~NearF(MathLib0.tan(MathLib0.pi / 4.0), 1.0, 1.0E-6) THEN HALT(113) END;
+  IF ~NearF(MathLib0.exp1, MathLib0.exp(1.0), 1.0E-6) THEN HALT(114) END;
   INC(score, 16);
 
   HALT(score)
@@ -1931,7 +2043,8 @@ BEGIN
   IF (cres = LongStr.strAllRight) & (rv > 3.2) & (rv < 3.3) & (lv > 2.4) & (lv < 2.6) THEN
     INC(score, 10)
   END;
-  IF (ORD(ASCII.lf) = 10) & (ORD(ASCII.cr) = 13) & (IOResult.allRight = IOResult.allRight) THEN
+  IF (ORD(ASCII.lf) = 10) & (ORD(ASCII.cr) = 13) & (ASCII.eof = ASCII.eot)
+     & (ORD(ASCII.eof) = 4) & (IOResult.allRight = IOResult.allRight) THEN
     INC(score, 10)
   END;
 
@@ -4643,6 +4756,68 @@ fn a_large_variable_is_zero_filled_storage() {
     );
 }
 
+#[test]
+fn gm2_math_imports_keep_the_declared_precision() {
+    let src = r#"MODULE Maths;
+IMPORT Builtins, cbuiltin, libm, SMathLib0;
+VAR s: SHORTREAL; r: REAL; l: LONGREAL;
+BEGIN
+  s := 2.75;
+  IF (SMathLib0.entier(s) # 2) OR (SMathLib0.entier(-s) # -3) THEN HALT(1) END;
+  IF SMathLib0.sqrt(9.0) # 3.0 THEN HALT(2) END;
+  r := Builtins.sin(0.0) + cbuiltin.cos(0.0);
+  IF (r # 1.0) OR (cbuiltin.fabsf(-s) # s) THEN HALT(3) END;
+  l := libm.powl(10.0, 2.0);
+  IF ABS(Builtins.log10l(l) - 2.0) > 0.000001 THEN HALT(4) END;
+  IF (cbuiltin.sinl(0.0) # 0.0) OR (Builtins.fabsl(-l) # l) THEN HALT(5) END;
+  HALT(42)
+END Maths."#;
+    for dialect in [Dialect::Gm2Pim, Dialect::Gm2Iso] {
+        run_all_backends_in(dialect, src, 42);
+    }
+}
+
+#[test]
+fn bundled_long_double_math_requires_a_gnu_dialect() {
+    let src = "MODULE T; FROM Builtins IMPORT sinl; END T.";
+    for dialect in [Dialect::Pim, Dialect::Iso] {
+        let opts = CompileOptions::for_target(crate::Target::LinuxX64).with_dialect(dialect);
+        let errors = compile_with_options(src, opts).expect_err("LONGREAL uses binary64");
+        assert!(
+            errors.iter().any(|e| e.message.contains("sinl")),
+            "{errors:?}"
+        );
+    }
+    let opts = CompileOptions::default().with_dialect(Dialect::Gm2Pim);
+    compile_with_options(src, opts.clone().with_stdlib(false)).expect_err("no bundled Builtins");
+    let def = "DEFINITION MODULE Builtins; CONST id = 42; END Builtins.";
+    let main = "MODULE T; IMPORT Builtins; BEGIN HALT(Builtins.id) END T.";
+    run_program(
+        compile_modules(&[def], &[], main, opts).expect("user module"),
+        42,
+    );
+}
+
+#[test]
+fn gm2_runtime_length_observes_nul_and_the_array_bound() {
+    let src = r#"MODULE Bounded;
+FROM M2RTS IMPORT Length;
+VAR text: ARRAY [1..4] OF CHAR;
+BEGIN
+  text := "four";
+  IF Length(text) # 4 THEN HALT(1) END;
+  text[2] := 0C;
+  IF Length(text) # 1 THEN HALT(2) END;
+  IF (Length("") # 0) OR (Length("hello") # 5) THEN HALT(3) END;
+  HALT(42)
+END Bounded."#;
+    for dialect in [Dialect::Gm2Pim, Dialect::Gm2Iso] {
+        run_all_backends_in(dialect, src, 42);
+    }
+    let opts = CompileOptions::default().with_stdlib(false);
+    compile_with_options(src, opts).expect_err("Length needs M2RTS");
+}
+
 /// The modules with GNU Modula-2's base library interfaces: number and
 /// string conversions, a redirected `StdIO` output, `FIO` files and the C
 /// library through `libc`.
@@ -4775,6 +4950,38 @@ END OptionalResult.
     assert!(compile_with_options(discarded, opts).is_err());
 }
 
+#[test]
+fn gm2_convert_transfers_procedure_values_and_converts_numbers() {
+    let src = r#"MODULE Conversion;
+FROM SYSTEM IMPORT ADDRESS;
+TYPE Handler = PROCEDURE(INTEGER);
+VAR original: PROC; handler: Handler; n: INTEGER;
+PROCEDURE Set;
+BEGIN n := CONVERT(INTEGER, 42.75) END Set;
+BEGIN
+  original := Set;
+  handler := CONVERT(Handler, original);
+  IF CONVERT(ADDRESS, handler) = NIL THEN HALT(1) END;
+  original := CONVERT(PROC, handler);
+  original();
+  HALT(n)
+END Conversion."#;
+    for dialect in [Dialect::Gm2Pim, Dialect::Gm2Iso] {
+        run_all_backends_in(dialect, src, 42);
+        let opts = CompileOptions::default().with_dialect(dialect);
+        let bad = "MODULE M; VAR i: INTEGER; BEGIN i := CONVERT(INTEGER, 'ab') END M.";
+        let errors = compile_with_options(bad, opts).unwrap_err();
+        assert!(
+            errors[0].message.contains("CONVERT takes no array"),
+            "{errors:?}"
+        );
+    }
+    for dialect in [Dialect::Pim, Dialect::Iso] {
+        let opts = CompileOptions::default().with_dialect(dialect);
+        compile_with_options(src, opts).expect_err("GNU conversion in a strict dialect");
+    }
+}
+
 /// GNU Modula-2's built-in marks, `__BUILTIN__` in a definition and
 /// `__ATTRIBUTE__ __BUILTIN__ ((name))` in an implementation, leave the
 /// procedure called as declared.
@@ -4855,11 +5062,11 @@ BEGIN
   n := -4;
   size := 4;
   c := b + n;
-  IF c - a = 12 THEN INC(score) END;
+  IF c - a = ADDRESS(12) THEN INC(score) END;
   IF (b > a) & (a < c) & (c <= b) & (b >= c) & (a # b) THEN INC(score) END;
   c := a + size * ((b - a) DIV (2 * size));
   IF c = a + 8 THEN INC(score) END;
-  IF (b - a) MOD size = 0 THEN INC(score) END;
+  IF (b - a) MOD size = ADDRESS(0) THEN INC(score) END;
   HALT(score)
 END AddrPim.
 "#;
@@ -4868,6 +5075,70 @@ END AddrPim.
     let opts = CompileOptions::default().with_dialect(Dialect::Iso);
     let errs = compile_with_options(src, opts).expect_err("ISO refuses ADDRESS arithmetic");
     assert!(errs[0].message.contains("ADDADR"), "{errs:?}");
+}
+
+#[test]
+fn pim_transfers_cardinal_values_to_and_from_addresses() {
+    let decls = r#"MODULE M;
+FROM SYSTEM IMPORT ADDRESS;
+TYPE CP = PROCEDURE(CARDINAL); AP = PROCEDURE(ADDRESS);
+VAR a: ADDRESS; c, n: CARDINAL; b: BOOLEAN; cp: CP; ap: AP;
+PROCEDURE A(v: ADDRESS); BEGIN a := v END A;
+PROCEDURE C(v: CARDINAL); BEGIN n := v END C;
+PROCEDURE VA(VAR v: ADDRESS); BEGIN v := ADDRESS(17) END VA;
+PROCEDURE VC(VAR v: CARDINAL);
+BEGIN
+  v := 19;
+  (* The write must be visible through the original address before return. *)
+  IF a # ADDRESS(19) THEN HALT(8) END
+END VC;
+BEGIN "#;
+    let src = format!(
+        "{decls}
+  c := 7; a := c; c := c + a; IF c # 14 THEN HALT(1) END;
+  a := a + c; c := a; IF c # 21 THEN HALT(2) END;
+  a := NIL; A(c); IF a # ADDRESS(21) THEN HALT(3) END;
+  C(a); IF n # 21 THEN HALT(4) END;
+  VC(a); c := a; IF c # 19 THEN HALT(5) END;
+  ap := C; ap(a); IF n # 19 THEN HALT(6) END;
+  cp := A; c := 0FFFFFFFFH; cp(c); IF a # ADDRESS(0FFFFFFFFH) THEN HALT(7) END;
+  HALT(0)
+END M."
+    );
+    for dialect in [Dialect::Pim, Dialect::Gm2Pim] {
+        run_all_backends_in(dialect, &src, 0);
+        let opts = CompileOptions::default().with_dialect(dialect);
+        for relation in ["a = c", "c # a", "a < c", "c <= a", "a > 0", "0 >= a"] {
+            let src = format!("{decls} b := {relation} END M.");
+            let errors = compile_with_options(&src, opts.clone()).expect_err(relation);
+            assert_eq!(errors.len(), 1, "{errors:?}");
+            assert!(
+                errors[0].message.contains("cannot be compared"),
+                "{errors:?}"
+            );
+        }
+        let src = format!("{decls} VA(c) END M.");
+        let for_target = |t| CompileOptions::for_target(t).with_dialect(dialect);
+        compile_with_options(&src, for_target(Target::Wasm32)).unwrap();
+        let errors = compile_with_options(&src, for_target(Target::LinuxX64)).unwrap_err();
+        assert!(
+            errors[0].message.contains("VAR ADDRESS would access"),
+            "{errors:?}"
+        );
+        let indirect = format!("{decls} ap := C END M.");
+        compile_with_options(&indirect, for_target(Target::Wasm32)).unwrap();
+        compile_with_options(&indirect, for_target(Target::Wasm64)).unwrap_err();
+    }
+    for dialect in [Dialect::Iso, Dialect::Gm2Iso] {
+        let opts = CompileOptions::default().with_dialect(dialect);
+        compile_with_options(&format!("{decls} END M."), opts.clone()).unwrap();
+        for transfer in ["A(c)", "C(a)", "VA(c)", "VC(a)", "ap := C", "cp := A"] {
+            let src = format!("{decls} {transfer} END M.");
+            let errors = compile_with_options(&src, opts.clone()).expect_err(transfer);
+            assert_eq!(errors.len(), 1, "{dialect:?} {transfer}: {errors:?}");
+            assert_eq!(errors[0].kind, ErrorKind::Type, "{transfer}: {errors:?}");
+        }
+    }
 }
 
 /// Under ISO GNU Modula-2 orders two addresses as unsigned values and
@@ -4999,6 +5270,91 @@ END RangeConst.
     }
 }
 
+#[test]
+fn gm2_checks_constant_membership_against_the_set_base() {
+    let source = |expression: &str| {
+        alloc::format!(
+            "MODULE Membership;
+         TYPE Colour = (red, green, blue); Shades = [green..blue];
+         CONST missing = 7 + 1;
+         VAR s: SET OF [5..7]; wide: SET OF [1..1024];
+             colours: SET OF Shades; letters: SET OF ['b'..'f'];
+             b: BOOLEAN; n: INTEGER;
+         BEGIN n := 8; b := {expression} END Membership."
+        )
+    };
+    for dialect in [Dialect::Gm2Iso, Dialect::Gm2Pim] {
+        let opts = CompileOptions::default().with_dialect(dialect);
+        for (expr, bounds) in [
+            ("red IN colours", "1..2"),
+            ("missing IN s", "5..7"),
+            ("4 IN s", "5..7"),
+            ("1025 IN wide", "1..1024"),
+            ("'a' IN letters", "98..102"),
+        ] {
+            let errors = compile_with_options(&source(expr), opts.clone()).expect_err(expr);
+            assert!(
+                errors[0].message.contains("IN operand") && errors[0].message.contains(bounds),
+                "{expr}: {errors:?}"
+            );
+        }
+        for expr in [
+            "green IN colours",
+            "5 IN s",
+            "7 IN s",
+            "n IN s",
+            "1024 IN wide",
+        ] {
+            compile_with_options(&source(expr), opts.clone()).expect(expr);
+        }
+    }
+    for dialect in [Dialect::Iso, Dialect::Pim] {
+        run_all_backends_in(
+            dialect,
+            "MODULE Membership; VAR s: SET OF [5..7];
+             BEGIN IF 8 IN s THEN HALT(1) END END Membership.",
+            0,
+        );
+    }
+}
+
+#[test]
+fn gm2_for_bound_and_step_use_expression_compatibility() {
+    for dialect in [Dialect::Gm2Iso, Dialect::Gm2Pim] {
+        run_all_backends_in(
+            dialect,
+            "MODULE Bounds;
+             TYPE Digit = [0..9];
+             VAR i, n: INTEGER; c: CARDINAL; d: Digit;
+             PROCEDURE Count;
+             BEGIN FOR i := c TO 4 BY 1 DO INC(n) END END Count;
+             BEGIN
+               c := 2; n := 0;
+               Count;
+               FOR d := 0 TO c BY CARDINAL(1) DO INC(n) END;
+               FOR c := 2 TO 0 BY -1 DO INC(n) END;
+               HALT(n)
+             END Bounds.",
+            9,
+        );
+        for (bound, role) in [
+            ("c", "TO bound"),
+            ("l", "TO bound"),
+            ("10 BY stride", "BY step"),
+        ] {
+            let src = alloc::format!(
+                "MODULE Bounds;
+                 CONST stride = CARDINAL(1);
+                 VAR i: INTEGER; c: CARDINAL; l: LONGINT;
+                 BEGIN FOR i := 0 TO {bound} DO END END Bounds."
+            );
+            let opts = CompileOptions::default().with_dialect(dialect);
+            let errors = compile_with_options(&src, opts).expect_err(bound);
+            assert!(errors[0].message.contains(role), "{errors:?}");
+        }
+    }
+}
+
 /// Under the gm2 dialects an operation on subranges declared without a host
 /// type and whole-number literals computes in LONGINT, or LONGCARD when only
 /// that holds the operands' ranges, and its result stays unhosted; such a
@@ -5118,7 +5474,7 @@ MODULE Sweep;
 FROM SYSTEM IMPORT BYTE;
 TYPE Sec = [0..59];
 VAR
-  s: Sec; c: CARDINAL; n1, n2: LONGINT; r1, r2, k: INTEGER; score: INTEGER;
+  s: Sec; c: CARDINAL; n1, n2, k: LONGINT; r1, r2: INTEGER; score: INTEGER;
 
 PROCEDURE Bytes(a: ARRAY OF BYTE): CARDINAL;
 BEGIN
@@ -5633,6 +5989,19 @@ END Main.
     opts.source_names.push((1, "Main.mod".into()));
     let unit = parse_with_options(src, opts.parse.clone().with_unit(1)).expect("parse");
     let prog = compile_parsed_modules(&[], &[], Some(&unit), opts).expect("compile");
+    let g = prog.symbols.iter().find(|s| s.name == "Main.g").expect("g");
+    assert_eq!(g.binding.decl_line, 3);
+    for (name, line) in [
+        ("a", 4),
+        ("b", 4),
+        ("sum", 5),
+        ("c", 8),
+        ("flag", 8),
+        ("n", 8),
+    ] {
+        let v = prog.variables.iter().find(|v| v.name == name).expect(name);
+        assert_eq!(v.decl_line, line, "{name}");
+    }
     let info = crate::badc_backend::elf_debug_info(&prog, crate::Target::LinuxX64);
     let unit = &info.units[0];
     let global = unit
@@ -5675,6 +6044,122 @@ END Main.
     };
     let c = offset("c");
     assert_eq!((offset("flag") - c, offset("n") - c), (1, 4));
+}
+
+#[cfg(feature = "debuginfo")]
+#[test]
+fn debug_info_describes_declared_procedure_results() {
+    use crate::badc_backend::debug_model::Type;
+    let src = "MODULE Debug;
+        TYPE Pixel = RECORD x: INTEGER END;
+             PPixel = POINTER TO Pixel;
+             Row = ARRAY [1..8] OF INTEGER;
+             Callback = PROCEDURE (): INTEGER;
+        VAR p: Pixel; r: REAL; ptr: PPixel; row: Row; callback: Callback;
+        PROCEDURE Set(); BEGIN p.x := 1 END Set;
+        PROCEDURE Number(): INTEGER; BEGIN RETURN 42 END Number;
+        PROCEDURE Value(): REAL; BEGIN RETURN 2.0 END Value;
+        PROCEDURE Copy(): Pixel; BEGIN RETURN p END Copy;
+        PROCEDURE Ptr(): PPixel; BEGIN RETURN NIL END Ptr;
+        PROCEDURE All(): Row; BEGIN RETURN row END All;
+        PROCEDURE Fn(): Callback; BEGIN RETURN Number END Fn;
+        BEGIN
+          Set(); p.x := Number(); p := Copy(); r := Value();
+          ptr := Ptr(); row := All(); callback := Fn()
+        END Debug.";
+    let target = crate::Target::LinuxX64;
+    let prog = compile_with_options(
+        src,
+        CompileOptions {
+            target,
+            ..Default::default()
+        },
+    )
+    .expect("compile");
+    let info = crate::badc_backend::elf_debug_info(&prog, target);
+    let result = |name| {
+        let f = info.units[0]
+            .functions
+            .iter()
+            .find(|f| f.name.ends_with(name))
+            .unwrap_or_else(|| panic!("no {name}"));
+        let Type::Function { ret, .. } = info.types[f.ty] else {
+            panic!("{name}")
+        };
+        ret
+    };
+    assert_eq!(result("Set"), None);
+    let int = result("Number").expect("INTEGER");
+    assert_eq!(result("main"), Some(int));
+    assert!(matches!(&info.types[int], Type::Base { name, size: 4, .. } if name == "int"));
+    assert!(matches!(&info.types[result("Value").expect("REAL")],
+        Type::Base { name, size: 8, .. } if name == "double"));
+    let pixel = result("Copy").expect("Pixel");
+    assert!(matches!(&info.types[pixel], Type::Aggregate { name: Some(n), .. } if n == "Pixel"));
+    assert!(matches!(info.types[result("Ptr").expect("pointer")],
+        Type::Pointer { pointee: Some(id), .. } if id == pixel));
+    assert!(matches!(&info.types[result("All").expect("array")],
+        Type::Array { element: Some(id), dims } if *id == int && dims == &[Some(8)]));
+    let Type::Typedef {
+        inner: Some(ptr), ..
+    } = info.types[result("Fn").expect("callback")]
+    else {
+        panic!("missing procedure type");
+    };
+    let Type::Pointer {
+        pointee: Some(sig), ..
+    } = info.types[ptr]
+    else {
+        panic!("missing procedure pointer");
+    };
+    assert!(matches!(info.types[sig], Type::Function { ret: Some(id), .. } if id == int));
+}
+
+#[cfg(feature = "debuginfo")]
+#[test]
+fn debug_info_points_enum_members_and_results_to_their_definitions() {
+    use crate::badc_backend::debug_model::Type;
+    let src = "MODULE Debug;
+        TYPE Unused = (one, two);
+             Shade = (red, green, blue);
+             Direction = (left, right);
+             Pixel = RECORD shade: Shade; direction: Direction END;
+        VAR pixel: Pixel;
+        PROCEDURE Read(): Shade; BEGIN RETURN pixel.shade END Read;
+        BEGIN pixel.shade := Read(); pixel.direction := left END Debug.";
+    let target = crate::Target::LinuxX64;
+    let prog = compile_with_options(
+        src,
+        CompileOptions {
+            target,
+            ..Default::default()
+        },
+    )
+    .expect("compile");
+    assert_eq!(prog.enums.len(), 2);
+    let info = crate::badc_backend::elf_debug_info(&prog, target);
+    let unit = &info.units[0];
+    let pixel = unit
+        .globals
+        .iter()
+        .find(|g| g.name == "Debug.pixel")
+        .expect("pixel");
+    let Type::Aggregate { members, .. } = &info.types[pixel.ty.expect("Pixel")] else {
+        panic!("missing Pixel record");
+    };
+    let shade = members[0].ty.expect("Shade");
+    let direction = members[1].ty.expect("Direction");
+    assert!(matches!(&info.types[shade],
+        Type::Enum { name: Some(n), size: 1, enumerators }
+        if n == "Shade" && enumerators == &[("red".into(), 0), ("green".into(), 1), ("blue".into(), 2)]));
+    assert!(matches!(&info.types[direction],
+        Type::Enum { name: Some(n), .. } if n == "Direction"));
+    let read = unit
+        .functions
+        .iter()
+        .find(|f| f.name.ends_with("Read"))
+        .expect("Read");
+    assert!(matches!(info.types[read.ty], Type::Function { ret: Some(id), .. } if id == shade));
 }
 
 /// A program exercising GNU Modula-2's ASM statement in `x86` or AArch64
@@ -6543,6 +7028,209 @@ fn exec_an_implementation_sees_unexported_definitions() {
     );
 }
 
+#[test]
+fn gm2_char_arithmetic_and_concatenated_character_constants() {
+    let src = r#"MODULE Characters;
+CONST CRLF = 015C + 012C; Wrapped = 1C - 2C;
+VAR c, d: CHAR;
+PROCEDURE Check(s: ARRAY OF CHAR);
+BEGIN
+  IF (s[0] # 015C) OR (s[1] # 012C) THEN HALT(1) END
+END Check;
+BEGIN
+  Check(CRLF);
+  Check(CHR(13) + CHR(10));
+  c := 'd'; d := 'a';
+  IF (c - 'a' # 3C) OR (c - d # 3C) THEN HALT(2) END;
+  c := 377C; d := 2C;
+  IF (c + d # 1C) OR (c * d # 376C) THEN HALT(3) END;
+  IF (c DIV d # 177C) OR (c MOD d # 1C) OR (c / d # 177C) THEN HALT(4) END;
+  IF Wrapped # c THEN HALT(5) END;
+  HALT(42)
+END Characters."#;
+    for dialect in [Dialect::Gm2Pim, Dialect::Gm2Iso] {
+        run_all_backends_in(dialect, src, 42);
+        let opts = CompileOptions::default().with_dialect(dialect);
+        for expr in ["c + 1", "1 - c", "015C + 012C", "c + 'ab'"] {
+            let src = format!("MODULE M; VAR c: CHAR; BEGIN c := {expr} END M.");
+            compile_with_options(&src, opts.clone()).expect_err(expr);
+        }
+    }
+    for dialect in [Dialect::Pim, Dialect::Iso] {
+        let opts = CompileOptions::default().with_dialect(dialect);
+        for expr in ["c - 'a'", "c + c", "015C + 012C"] {
+            let src = format!("MODULE M; VAR c: CHAR; BEGIN c := {expr} END M.");
+            compile_with_options(&src, opts.clone()).expect_err(expr);
+        }
+    }
+}
+
+#[test]
+fn gm2_unsigned_constants_wrap_at_the_operand_width() {
+    let src = r#"MODULE Constants;
+CONST Wide = MAX(LONGCARD) * MAX(LONGCARD);
+VAR result: LONGINT;
+BEGIN
+  result := MAX(CARDINAL) + MAX(CARDINAL);
+  IF result # 4294967294 THEN HALT(1) END;
+  IF (Wide # 1) OR (MAX(SHORTCARD) + 1 # 0) THEN HALT(2) END;
+  IF (0 - MAX(CARDINAL) # 1) OR (0101A # 5) OR (01AH # 26) THEN HALT(3) END;
+  HALT(42)
+END Constants."#;
+    for dialect in [Dialect::Gm2Pim, Dialect::Gm2Iso] {
+        run_all_backends_in(dialect, src, 42);
+        let opts = CompileOptions::default().with_dialect(dialect);
+        for expr in ["MAX(INTEGER) + 1", "MAX(CARDINAL) DIV 0"] {
+            let src = format!("MODULE M; CONST n = {expr}; END M.");
+            compile_with_options(&src, opts.clone()).expect_err(expr);
+        }
+    }
+    for dialect in [Dialect::Pim, Dialect::Iso] {
+        let opts = CompileOptions::default().with_dialect(dialect);
+        let src = "MODULE M; CONST n = MAX(CARDINAL) + 1; END M.";
+        compile_with_options(src, opts).expect_err("strict unsigned overflow");
+    }
+}
+
+#[test]
+fn gm2_unsigned_comparisons_use_the_typed_operand_width() {
+    let src = r#"MODULE Compare;
+FROM SYSTEM IMPORT CARDINAL8, CARDINAL64;
+VAR wide: CARDINAL64; small: CARDINAL8;
+BEGIN
+  wide := MAX(CARDINAL64);
+  IF (wide # -1) OR (-1 # wide) OR (wide <= -2) THEN HALT(1) END;
+  small := 0;
+  IF (small # 256) OR (small < 256) OR (-1 <= small) THEN HALT(2) END;
+  IF MAX(CARDINAL) # -1 THEN HALT(3) END;
+  HALT(42)
+END Compare."#;
+    for dialect in [Dialect::Gm2Pim, Dialect::Gm2Iso] {
+        run_all_backends_in(dialect, src, 42);
+        let opts = CompileOptions::default().with_dialect(dialect);
+        let bad = "MODULE M; VAR c: CARDINAL; BEGIN c := -1 END M.";
+        compile_with_options(bad, opts).expect_err("negative assignment");
+    }
+    for dialect in [Dialect::Pim, Dialect::Iso] {
+        let src = "MODULE M; VAR c: CARDINAL; BEGIN c := MAX(CARDINAL);
+                   IF c > -1 THEN HALT(42) END END M.";
+        run_all_backends_in(dialect, src, 42);
+    }
+}
+
+#[test]
+fn gm2_fixed_arrays_with_matching_bounds_and_elements() {
+    let source = |other: &str, statement: &str| {
+        format!(
+            "MODULE Arrays;
+             TYPE Alias = REAL; A = ARRAY [0..1] OF REAL; B = {other};
+             VAR x: A; y: B;
+             PROCEDURE Update(copy: A; VAR out: A);
+             BEGIN
+               copy[0] := 5.0;
+               out[1] := copy[0] + copy[1]
+             END Update;
+             BEGIN {statement} END Arrays."
+        )
+    };
+    let matching = "ARRAY [0..1] OF Alias";
+    let program = source(
+        matching,
+        "y[0] := 1.0; y[1] := 2.0; x := y; Update(y, y);
+         IF (x[0] = 1.0) AND (x[1] = 2.0) AND (y[0] = 1.0) AND (y[1] = 7.0)
+         THEN HALT(42) END",
+    );
+    for dialect in [Dialect::Gm2Pim, Dialect::Gm2Iso] {
+        run_all_backends_in(dialect, &program, 42);
+        let opts = CompileOptions::default().with_dialect(dialect);
+        for other in [
+            "ARRAY [1..2] OF REAL",
+            "ARRAY [0..2] OF REAL",
+            "ARRAY [0..1] OF SHORTREAL",
+            "ARRAY [0..1] OF LONGCARD",
+            "ARRAY BOOLEAN OF REAL",
+        ] {
+            for stmt in ["x := y", "Update(y, x)", "Update(x, y)"] {
+                compile_with_options(&source(other, stmt), opts.clone()).expect_err(other);
+            }
+        }
+    }
+    for dialect in [Dialect::Pim, Dialect::Iso] {
+        let opts = CompileOptions::default().with_dialect(dialect);
+        for stmt in ["x := y", "Update(y, x)", "Update(x, y)"] {
+            compile_with_options(&source(matching, stmt), opts.clone()).expect_err(stmt);
+        }
+    }
+}
+
+/// Isolate the procedure signature in gm2's badproctype.mod. An unrelated
+/// assignment of an array of SHORTREAL to one of REAL also fails there.
+#[test]
+fn open_array_formals_distinguish_shortreal_from_real() {
+    let src = "MODULE P;\nTYPE Op = PROCEDURE (VAR ARRAY OF REAL);\nVAR f: Op;\n\
+               PROCEDURE G(VAR x: ARRAY OF SHORTREAL); BEGIN END G;\n\
+               BEGIN f := G END P.\n";
+    for dialect in [Dialect::Pim, Dialect::Iso, Dialect::Gm2Pim, Dialect::Gm2Iso] {
+        let opts = CompileOptions::default().with_dialect(dialect);
+        let errs = compile_with_options(src, opts.clone()).unwrap_err();
+        assert_eq!(errs.len(), 1, "{dialect:?}: {errs:?}");
+        assert!(
+            errs[0].message.contains("not assignment-compatible"),
+            "{errs:?}"
+        );
+        compile_with_options(&src.replace("SHORTREAL", "REAL"), opts).unwrap();
+    }
+}
+
+#[test]
+fn fixed_width_real_and_complex_types_have_distinct_identities() {
+    let decls = r#"MODULE P;
+FROM SYSTEM IMPORT REAL32, REAL64, COMPLEX32, COMPLEX64;
+VAR y4: REAL32; y8: REAL64; c4: COMPLEX32; c8: COMPLEX64;
+    s: SHORTREAL; r: REAL; l: LONGREAL; b: BOOLEAN;
+    sc: SHORTCOMPLEX; co: COMPLEX; lc: LONGCOMPLEX;
+PROCEDURE VL(VAR x: LONGREAL); BEGIN END VL;
+PROCEDURE VR(VAR x: REAL); BEGIN END VR;
+BEGIN
+"#;
+    let accepted = format!(
+        "{decls}
+  s := 1.25; y4 := s; r := y4; y8 := r; l := y8; y8 := l;
+  c4 := CMPLX(y4, 2.0); c8 := CMPLX(y8, 3.0);
+  c8 := CMPLX(COMPLEX64, RE(c4), IM(c8));
+  IF (RE(c4) = y4) AND (RE(c8) = y8) THEN HALT(TRUNC(IM(c4) + 0.5) + TRUNC(IM(c8))) END;
+  HALT(0)
+END P."
+    );
+    let refused = [
+        "b := y4 = s",
+        "b := y8 = r",
+        "b := y8 = l",
+        "b := y4 = y8",
+        "b := c4 = sc",
+        "b := c8 = co",
+        "b := c8 = lc",
+        "b := c4 = c8",
+        "VL(y8)",
+        "VR(y8)",
+        "c4 := sc",
+        "c8 := co",
+        "c8 := lc",
+        "c4 := CMPLX(y4, s)",
+        "c8 := CMPLX(r, y8)",
+    ];
+    for dialect in [Dialect::Pim, Dialect::Iso, Dialect::Gm2Pim, Dialect::Gm2Iso] {
+        run_all_backends_in(dialect, &accepted, 5);
+        let opts = CompileOptions::default().with_dialect(dialect);
+        for stmt in refused {
+            let src = format!("{decls}  {stmt}\nEND P.");
+            let errs = compile_with_options(&src, opts.clone()).expect_err(stmt);
+            assert_eq!(errs.len(), 1, "{dialect:?}: {stmt}: {errs:?}");
+            assert_eq!(errs[0].kind, ErrorKind::Type, "{stmt}: {errs:?}");
+        }
+    }
+}
+
 /// gm2's SHORTCOMPLEX is the complex type of SHORTREAL components.
 #[test]
 fn exec_shortcomplex_is_a_pair_of_shortreal() {
@@ -6683,5 +7371,25 @@ BEGIN
   HALT(status)
 END NestedRecords.
 ";
+    run_all_backends(src, 0);
+}
+
+#[test]
+fn len_uses_the_string_value_in_constants_and_statements() {
+    let src = r#"
+MODULE Length;
+CONST s = "ab" + "c"; n = LEN(("abc")); k = LEN("ab" + "c");
+TYPE Row = ARRAY [0..4] OF CHAR;
+VAR row: Row;
+PROCEDURE Check(a: ARRAY OF CHAR);
+BEGIN
+  IF LEN(a) # 5 THEN HALT(2) END
+END Check;
+BEGIN
+  IF (n # 4) OR (k # n) OR (LEN(("abc")) # n) OR (LEN("ab" + "c") # k)
+     OR (LEN((s)) # n) OR (LEN("") # 1) OR (LEN(Row) # 5) THEN HALT(1) END;
+  Check(row)
+END Length.
+"#;
     run_all_backends(src, 0);
 }

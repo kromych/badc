@@ -159,11 +159,17 @@ impl Analyzer {
 
     /// The declaration `base` names in `base.get_tag(...)`.
     pub(crate) fn tag_owner_of_expr(&mut self, base: &Expr) -> Option<TagOwner> {
+        self.tag_owner(base, false)
+    }
+
+    /// Only reflection queries a variable's declaration. An ordinary method
+    /// call on a variable looks up methods of its type, including get_tag.
+    fn tag_owner(&mut self, base: &Expr, reflected: bool) -> Option<TagOwner> {
         if let ExprKind::Call { callee, args, .. } = &base.kind
             && matches!(&callee.kind, ExprKind::Ident(c) if c == "$reflect")
             && args.len() == 1
         {
-            return self.tag_owner_of_expr(&args[0].value);
+            return self.tag_owner(&args[0].value, true);
         }
         if let ExprKind::CtEval(inner) = &base.kind
             && let Some(s) = self.eval_const_str_name(inner)
@@ -176,10 +182,13 @@ impl Analyzer {
             } else {
                 ExprKind::Ident(s)
             };
-            return self.tag_owner_of_expr(&Expr {
-                kind,
-                span: base.span,
-            });
+            return self.tag_owner(
+                &Expr {
+                    kind,
+                    span: base.span,
+                },
+                reflected,
+            );
         }
         let err_mark = self.errors.len();
         let maybe_member = self.eval_const_expr(base);
@@ -202,16 +211,20 @@ impl Analyzer {
                 .cloned()
         {
             return self.with_macro_binding_context(&binding, |this| {
-                this.tag_owner_of_expr(&binding.expr)
+                this.tag_owner(&binding.expr, reflected)
             });
         }
         match &base.kind {
             ExprKind::Ident(n) => {
                 if let Some((ScopeBinding::Local(lid), _)) = self.lookup_scope(n) {
-                    return Some(TagOwner::of(self.local_tags.get(&lid).cloned()?));
+                    return reflected.then(|| {
+                        TagOwner::of(self.local_tags.get(&lid).cloned().unwrap_or_default())
+                    });
                 }
                 if let Some(gid) = self.lookup_global_in_scope(n) {
-                    return Some(TagOwner::of(self.global_tags.get(&gid).cloned()?));
+                    return reflected.then(|| {
+                        TagOwner::of(self.global_tags.get(&gid).cloned().unwrap_or_default())
+                    });
                 }
                 if let Some(fid) = self.lookup_fn_in_scope(n) {
                     return Some(self.fn_tag_owner(fid));
@@ -222,7 +235,9 @@ impl Analyzer {
                 let prefix = segments[..segments.len() - 1].join("::");
                 let leaf = segments.last()?;
                 if let Some((_, gid)) = self.lookup_global_qualified_with_mod(&prefix, leaf) {
-                    return Some(TagOwner::of(self.global_tags.get(&gid).cloned()?));
+                    return reflected.then(|| {
+                        TagOwner::of(self.global_tags.get(&gid).cloned().unwrap_or_default())
+                    });
                 }
                 if let Some((_, fid)) = self.lookup_fn_qualified_with_mod(&prefix, leaf) {
                     return Some(self.fn_tag_owner(fid));

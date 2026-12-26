@@ -7,6 +7,8 @@ import {
   SUSP_PRESENT,
   createRenderer,
 } from "./gfx.js";
+import { exampleBase } from "./example_edits.js";
+import { splitHeadAndProgArgs } from "./cli_words.js";
 import { DataFiles, clearDataFiles, savedDataFiles } from "./data.js";
 import { LANGUAGES, highlightCode } from "./highlight.js";
 import { canRunWasm } from "./program.js";
@@ -59,6 +61,8 @@ import {
   isStarterSource,
 } from "./starters.js";
 import {
+  buildBinaryZip,
+  computeSha256Hex,
   buildProjectZip,
   importProjectFile,
   serializeBackupJson,
@@ -127,6 +131,8 @@ let inflightId = 0;
 let inflightRev = 0;
 let editorRev = 0;
 let pendingDownload = false;
+let buildInputs = null;
+let lastProgram = null;
 let runTimeout = null;
 let autoTimer = null;
 let saveTimer = null;
@@ -820,6 +826,8 @@ function hideSharedRunGate() {
 }
 
 function clearRunOutput() {
+  lastProgram = null;
+  els.wasmDownloads.classList.add("hidden");
   lastStdout = "";
   lastStderr = "";
   els.stdoutPre.textContent = "";
@@ -873,18 +881,6 @@ function formatHexPreview(bytes, maxBytes = 256) {
     lines.push(`... (${bytes.length - maxBytes} more bytes)`);
   }
   return lines.join("\n");
-}
-
-async function computeSha256Hex(bytes) {
-  if (!crypto?.subtle) return "(unavailable in non-secure context)";
-  try {
-    const digest = await crypto.subtle.digest("SHA-256", bytes);
-    return Array.from(new Uint8Array(digest))
-      .map((b) => b.toString(16).padStart(2, "0"))
-      .join("");
-  } catch {
-    return "(unavailable)";
-  }
 }
 
 function usageHintForBinary(bin) {
@@ -1156,6 +1152,16 @@ function handleWorkerMessage(event) {
     return;
   }
 
+  if (msg.type === "wasm_program") {
+    if (msg.id !== inflightId) return;
+    lastProgram = {
+      name: "program.wasm", kind: "exe", format: "WebAssembly", bytes: msg.binary,
+      version: msg.version, target: msg.target, imports: msg.imports, inputs: buildInputs,
+    };
+    els.wasmDownloads.classList.remove("hidden");
+    return;
+  }
+
   if (msg.type === "run_suspended") {
     if (msg.id !== inflightId) return;
     clearTimeout(runTimeout);
@@ -1353,6 +1359,7 @@ function renderResult(meta, binary, shouldDownload, resultRev = editorRev) {
 
 async function finalizeBuiltBinary(meta, rawBytes, shouldDownload) {
   const seq = ++buildRenderSeq;
+  const inputs = buildInputs;
   const effectiveKind = meta.binary_kind || els.binarySelect.value;
   const sk = signingKindFor(meta.target, effectiveKind);
   let finalBytes = rawBytes;
@@ -1416,12 +1423,15 @@ async function finalizeBuiltBinary(meta, rawBytes, shouldDownload) {
   setStatus("ok", `${signed ? "signed" : "built"} ${formatBytes(finalBytes.length)}`);
   lastBinary = {
     name: meta.binary_name,
+    version: meta.version,
+    inputs,
     format: displayFormat,
     kind: effectiveKind,
     bytes: finalBytes,
     target: meta.target,
     signed,
     signatureLabel,
+    signing: signed ? signMode : sk === "macho" ? "ad-hoc" : "off",
     linkedUnits: Array.isArray(meta.linked_units) ? meta.linked_units : [],
     hexPreview: formatHexPreview(finalBytes, 256),
   };
@@ -1463,8 +1473,8 @@ function renderBuildCard(bin) {
   const ref = bin;
   computeSha256Hex(bin.bytes).then((hex) => {
     if (lastBinary === ref) {
-      els.buildMetaSha.textContent = hex;
-      els.buildMetaSha.title = hex;
+      els.buildMetaSha.textContent = hex ?? "(unavailable)";
+      els.buildMetaSha.title = hex ?? "";
     }
   });
 }
@@ -1523,6 +1533,16 @@ function showBinaryBanner(bin) {
 
 function triggerDownload(bin) {
   downloadBlob(bin.name, bin.bytes, "application/octet-stream");
+}
+
+async function downloadBuildZip(bin) {
+  if (!bin) return;
+  try {
+    const zip = await buildBinaryZip(bin);
+    downloadBlob(`${bin.name}.zip`, zip, "application/zip");
+  } catch (err) {
+    flashNotice(`Could not export the build (${err.message})`, true);
+  }
 }
 
 let examplePicker = null;
@@ -1669,12 +1689,20 @@ function execute(mode, opts = {}) {
     id,
     mode,
     engine: data ? "wasm" : requestedEngine(),
+    exportProgram: mode === "run",
     target: els.targetSelect.value,
     binaryKind: els.binarySelect.value,
     flags: projectContext.effectiveFlags(),
     source: projectContext.currentFile().content,
     activeFile: proj.activeFile,
     files: proj.files.map((f) => ({ name: f.name, content: f.content })),
+  };
+  // Keep the same inputs even if the editor changes while the worker runs.
+  buildInputs = {
+    files: request.files,
+    activeFile: request.activeFile,
+    flags: splitHeadAndProgArgs(request.flags).head,
+    data: data?.map(({ path, sha256 }) => ({ path, sha256 })),
   };
   if (data) {
     sendRunWithData(request, data);
@@ -1884,8 +1912,8 @@ function clearShareHash() {
 }
 
 // A project shown beside the saved ones; `data` is what its example downloads.
-function makePreviewProject({ data, ...fields }) {
-  return { ...makeDefaultProject({ ...fields, id: "__shared__" }), data };
+function makePreviewProject({ base, data, ...fields }) {
+  return { ...makeDefaultProject({ ...fields, id: "__shared__" }), base, data };
 }
 
 function leaveSharePreview() {
@@ -1910,30 +1938,30 @@ function uniqueProjectName(baseName, excludeId = null) {
 
 function adoptSharedPreviewAsProject(preferredName = "Shared Snippet") {
   if (!loadedFromShare || !sharedPreviewProject) return false;
-  const name = uniqueProjectName(preferredName);
-  const savedCopy = makeDefaultProject({
-    ...sharedPreviewProject,
-    id: undefined,
-    name,
-    files: sharedPreviewProject.files.map((f) => ({ name: f.name, content: f.content })),
-  });
   if (projectStore.projects.length >= MAX_PROJECTS) {
-    projectStore.projects.pop();
+    flashNotice(`Cannot save edits. Delete a project to make room (limit ${MAX_PROJECTS}).`, true);
+    return false;
   }
+  const name = uniqueProjectName(preferredName);
+  const savedCopy = makeDefaultProject({ ...sharedPreviewProject, id: undefined, name });
+  if (sharedPreviewProject.base) {
+    savedCopy.base = sharedPreviewProject.base;
+    savedCopy.data = sharedPreviewProject.data;
+  }
+  if (loadedExample?.project === sharedPreviewProject) loadedExample.project = savedCopy;
   projectStore.projects.unshift(savedCopy);
   projectStore.activeProjectId = savedCopy.id;
   leaveSharePreview();
   renderProjectSelect();
-  saveState();
-  return true;
+  renderExampleBar();
+  if (!noticeTimer) els.editorNotice.textContent = projectContext.defaultEditorNotice();
+  return saveState();
 }
 
 function markUserChange() {
   els.shareBar.classList.add("hidden");
   examplePicker?.setValue("");
-  if (loadedFromShare && projectContext.isPreviewOnly(sharedPreviewProject)) {
-    clearShareHash();
-  } else if (loadedFromShare) {
+  if (loadedFromShare) {
     adoptSharedPreviewAsProject(sharedPreviewProject?.name || "Shared Snippet");
   } else {
     clearShareHash();
@@ -1963,6 +1991,7 @@ function saveState() {
     flashNotice(`Could not save to localStorage (${res.error})`, true);
   }
   assistant.schedulePush();
+  return res.ok;
 }
 
 function scheduleSaveState() {
@@ -2359,7 +2388,8 @@ function loadProjectIntoUI(proj, { triggerRun = false, persist = false } = {}) {
   syncControlsFromFlags();
   renderProjectSelect();
   renderFileTabs();
-  renderExampleBar();
+  if (proj.base) setLoadedExample(proj.base.id, proj, proj.base.files);
+  else renderExampleBar();
   const rawMode = !loadedFromShare && proj.mode === "debug" ? "run" : proj.mode || "run";
   const bootMode =
     projectContext.projectHasAsmUnits() && (rawMode === "run" || rawMode === "debug")
@@ -2446,15 +2476,23 @@ async function loadExample(id, autoRun = true, lang = activeLang) {
 function openExample(ex, variant, target, autoRun) {
   closeProjectNameForm();
   closeNewFileForm();
-  if (projectContext.isPreviewOnly({ files: variant.files, data: ex.data })) {
+  if (projectContext.needsExampleBase({ files: variant.files, data: ex.data })) {
     openExamplePreview(ex, variant, target, autoRun);
     return;
   }
   debugSession.resetDebugState({ keepBreakpoints: false, notifyWorker: true });
   const nextFiles = variant.files.map((f) => ({ name: f.name, content: f.content }));
-  // The example takes the place of one that is no saved project.
-  if (loadedFromShare && projectContext.isPreviewOnly(sharedPreviewProject)) {
-    sharedPreviewProject = makePreviewProject({ name: ex.name, files: nextFiles });
+  // Keep the edited example, its data and its version together.
+  if (projectContext.currentProject().base) {
+    if (projectStore.projects.length >= MAX_PROJECTS) {
+      flashNotice(`Maximum of ${MAX_PROJECTS} saved projects reached`, true);
+      return;
+    }
+    if (!loadedFromShare) saveState();
+    leaveSharePreview();
+    const fresh = makeDefaultProject({ name: uniqueProjectName(ex.name), files: nextFiles });
+    projectStore.projects.unshift(fresh);
+    projectStore.activeProjectId = fresh.id;
   }
   markUserChange();
   const proj = projectContext.currentProject();
@@ -2473,19 +2511,19 @@ function openExample(ex, variant, target, autoRun) {
   selectMode(variant.mode, autoRun);
 }
 
-// Opens an example that cannot be saved as its link does: a preview beside the
-// saved projects, with the link in the address.
+// A large example opens beside the saved projects until the first edit.
 function openExamplePreview(ex, variant, target, autoRun) {
   if (loadedFromShare) leaveSharePreview();
   else saveState();
   const { lang, mode, binaryKind, flags } = variant;
-  const files = variant.files.map((f) => ({ ...f }));
   loadedFromShare = true;
   previewExampleId = ex.id;
-  sharedPreviewProject = makePreviewProject({ name: ex.name, files, target, binaryKind, mode, flags, lang, data: ex.data });
+  sharedPreviewProject = makePreviewProject({
+    name: ex.name, files: variant.files, target, binaryKind, mode, flags, lang, data: ex.data,
+    base: exampleBase(ex, variant, target),
+  });
   history.replaceState(null, "", encodeExampleHash({ exampleId: ex.id, lang }));
   loadProjectIntoUI(sharedPreviewProject, { triggerRun: autoRun, persist: false });
-  setLoadedExample(ex.id, sharedPreviewProject, files);
   examplePicker?.setValue(ex.id);
 }
 
@@ -2498,7 +2536,8 @@ function setLoadedExample(id, project, files) {
 // downloads with their license: shown in every view while its project, edited
 // or not, is open.
 function renderExampleBar() {
-  const id = loadedExample?.project === projectContext.currentProject() ? loadedExample.id : null;
+  const proj = projectContext.currentProject();
+  const id = loadedExample?.project === proj ? loadedExample.id : null;
   const { name, links = [], data = [] } = EXAMPLES.find((e) => e.id === id) || {};
   const link = (label, url) =>
     Object.assign(document.createElement("a"), { textContent: label, href: url, target: "_blank", rel: "noopener noreferrer" });
@@ -2509,8 +2548,30 @@ function renderExampleBar() {
   };
   const parts = links.length ? [group(name, ...links.map((l) => link(l.label, l.url)))] : [];
   for (const d of data) parts.push(d.license ? group(d.label, link("license", d.license)) : d.label);
+  if (proj.base && !loadedFromShare) {
+    const reset = Object.assign(document.createElement("button"), {
+      type: "button", id: "reset-example-btn", className: "btn btn-sm btn-secondary", textContent: "Reset example",
+    });
+    reset.addEventListener("click", () => resetExample(proj));
+    parts.push(reset);
+  }
   els.exampleBar.replaceChildren(...parts);
   els.exampleBar.classList.toggle("hidden", parts.length === 0);
+}
+
+function resetExample(proj) {
+  const { base } = proj;
+  const ex = EXAMPLES.find((e) => e.id === base.id);
+  if (!window.confirm(`Discard all edits to "${proj.name}" and restore "${ex.name}"?`)) return;
+  const variant = exampleVariant(ex, base.lang, base.target);
+  Object.assign(proj, makeDefaultProject({
+    ...variant, id: proj.id, name: proj.name, target: base.target,
+  }));
+  clearShareHash();
+  els.shareBar.classList.add("hidden");
+  loadProjectIntoUI(proj, { persist: true });
+  examplePicker?.setValue(base.id);
+  flashNotice(`Restored "${ex.name}"`);
 }
 
 // The example the current project still holds unchanged, or null.
@@ -2587,17 +2648,11 @@ async function createAndCopyShareLink() {
       flags: els.flagsInput.value,
     };
     const match = exampleInProject();
-    if (!match && projectContext.isPreviewOnly(proj)) {
-      const why = proj.data
-        ? "a link to changed source does not name the data the program reads"
-        : `a link carries at most ${projectContext.SAVED_LIMITS}`;
-      flashNotice(`Cannot share: ${why}`, true);
-      return;
-    }
     const hash = match
       ? encodeExampleHash({ exampleId: match.ex.id, lang: match.lang, ...settingsNow })
       : await encodeShareHash({
         source: projectContext.currentFile().content,
+        base: proj.base,
         files: proj.files,
         activeFile: proj.activeFile,
         projectName: proj.name,
@@ -2608,7 +2663,7 @@ async function createAndCopyShareLink() {
     history.replaceState(null, "", hash);
 
     els.shareUrlInput.value = url;
-    els.shareSaveProjectBtn.classList.toggle("hidden", !loadedFromShare || projectContext.isPreviewOnly(proj));
+    els.shareSaveProjectBtn.classList.toggle("hidden", !loadedFromShare);
     els.shareBar.classList.remove("hidden");
     els.shareUrlInput.focus();
     els.shareUrlInput.select();
@@ -2632,15 +2687,17 @@ async function createAndCopyShareLink() {
 // message an invalid link was rejected with, or null without a link.
 async function applyShareFromHash(triggerRun) {
   const hash = window.location.hash;
+  const load = ++projectLoads;
   const fromExample = hasExampleHash(hash);
   const res = await (fromExample ? decodeExampleHash(hash) : decodeShareHash(hash));
-  if (!res) return null;
+  if (!res || load !== projectLoads || hash !== window.location.hash) return null;
   if (!res.ok) {
     const message = `Invalid ${fromExample ? "example" : "share"} link: ${res.reason}`;
     flashNotice(message, true);
     return message;
   }
   const s = res.state;
+  if (saveTimer) saveState();
   loadedFromShare = true;
   previewExampleId = s.exampleId ?? null;
   sharedPreviewProject = makePreviewProject({
@@ -2653,6 +2710,7 @@ async function applyShareFromHash(triggerRun) {
     flags: s.flags,
     lang: s.lang,
     data: s.data,
+    base: s.base,
   });
   // A share preview, which is not saved, keeps a link's "debug" mode until the user runs it.
   if (s.mode === "debug") sharedPreviewProject.mode = "debug";
@@ -2660,7 +2718,7 @@ async function applyShareFromHash(triggerRun) {
   const waits = (mode) => mode === "debug" || (mode === "run" && !previewExampleId);
   loadProjectIntoUI(sharedPreviewProject, { triggerRun: triggerRun && !waits(s.mode), persist: false });
   if (previewExampleId) {
-    setLoadedExample(previewExampleId, sharedPreviewProject, s.files);
+    if (!s.base) setLoadedExample(previewExampleId, sharedPreviewProject, s.files);
     examplePicker?.setValue(previewExampleId);
   }
   const pausedRun = waits(activeMode) && projectContext.isCompilableLang();
@@ -2674,7 +2732,7 @@ async function applyShareFromHash(triggerRun) {
     ? `example "${s.projectName}" in ${LANGUAGES[s.lang].label}`
     : s.files.length > 1 ? `shared ${s.files.length}-file project` : "shared snippet";
   els.shareStatus.textContent = `Viewing ${what}${pausedNote}`;
-  els.shareSaveProjectBtn.classList.toggle("hidden", projectContext.isPreviewOnly(sharedPreviewProject));
+  els.shareSaveProjectBtn.classList.remove("hidden");
   els.shareBar.classList.remove("hidden");
   flashNotice(`Loaded ${what} from link`);
   return true;
@@ -2689,6 +2747,11 @@ function exampleInProject() {
   const target = els.targetSelect.value;
   const same = (v) => v?.files && v.files.length === files.length &&
     v.files.every((f, i) => f.name === files[i].name && f.content === files[i].content);
+  if (proj.base) {
+    const ex = EXAMPLES.find((e) => e.id === proj.base.id);
+    const lang = proj.base.lang;
+    return ex && same(exampleVariant(ex, lang, target)) ? { ex, lang } : null;
+  }
   const first = EXAMPLES.find((e) => e.id === loadedExample?.id);
   for (const ex of first ? [first, ...EXAMPLES] : EXAMPLES) {
     const lang = exampleLanguages(ex).find((l) => same(exampleVariant(ex, l, target)));
@@ -3581,6 +3644,13 @@ els.redownloadBtn.addEventListener("click", () => {
   if (lastBinary) triggerDownload(lastBinary);
 });
 
+els.binaryZipBtn.addEventListener("click", () => downloadBuildZip(lastBinary));
+els.buildCardZip.addEventListener("click", () => downloadBuildZip(lastBinary));
+els.wasmZipBtn.addEventListener("click", () => downloadBuildZip(lastProgram));
+els.wasmDownloadBtn.addEventListener("click", () => {
+  if (lastProgram) downloadBlob(lastProgram.name, lastProgram.bytes, "application/wasm");
+});
+
 els.shareBtn.addEventListener("click", () => {
   createAndCopyShareLink();
 });
@@ -4024,7 +4094,7 @@ async function boot() {
   setupSplitter();
   assistant.initAiAssistant();
 
-  const loaded = loadProjectStore(MAX_SAVED_BYTES);
+  const loaded = await loadProjectStore(MAX_SAVED_BYTES);
   projectStore = {
     cliOpen: loaded.cliOpen,
     activeProjectId: loaded.activeProjectId,

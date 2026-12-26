@@ -14,7 +14,7 @@ use crate::zig::types::*;
 
 use super::comptime_val::*;
 use super::layout::LayoutReason;
-use super::{CallSite, DeclBinding, EvalSite, Sema};
+use super::{CallSite, DeclBinding, EvalSite, ResultLoc, Sema};
 use crate::badc_codegen::bigint::BigInt;
 
 mod calls;
@@ -185,6 +185,33 @@ impl EvalFrame {
 }
 
 impl Sema {
+    pub(super) fn check_array_index(
+        &mut self,
+        file: FileId,
+        at: Span,
+        base: TypeId,
+        idx: usize,
+    ) -> bool {
+        let ty = match self.types.get(base) {
+            TypeKind::Pointer(p) if p.size == PtrSize::One => p.child,
+            _ => base,
+        };
+        let TypeKind::Array(a) = self.types.get(ty) else {
+            return true;
+        };
+        if in_bounds(idx, a.len, a.sentinel) {
+            return true;
+        }
+        let extra = if a.sentinel.is_some() {
+            " +1 (sentinel)"
+        } else {
+            ""
+        };
+        let msg = format!("index {idx} outside array of length {}{extra}", a.len);
+        self.err(file, at, msg);
+        false
+    }
+
     /// A type, and a length, alignment or sentinel in one, is comptime anywhere.
     pub(crate) fn eval_type_expr(
         &mut self,
@@ -227,7 +254,7 @@ impl Sema {
         ty: TypeId,
         reason: &str,
     ) -> Option<ComptimeVal> {
-        let span = self.files[file.0 as usize].ast.expr(expr).span;
+        let span = self.expr_span(file, expr);
         let cp = self.checkpoint();
         let cv = self.full_comptime_scope(|s| s.eval_comptime_expr(file, cid, env, expr, Some(ty)));
         let Some(cv) = cv.filter(|cv| !matches!(cv.val, ComptimeVal::RuntimeValue)) else {
@@ -283,7 +310,7 @@ impl Sema {
         let ty = self.types.intern_int(false, 29);
         let reason = "alignment must be comptime-known";
         let a = self.resolve_comptime_int(file, cid, env, expr, ty, reason)? as u64;
-        let span = self.files[file.0 as usize].ast.expr(expr).span;
+        let span = self.expr_span(file, expr);
         match a {
             0 => self.err(file, span, "alignment must be >= 1"),
             _ if !a.is_power_of_two() => {
@@ -308,7 +335,7 @@ impl Sema {
         expr: ExprId,
         elem: TypeId,
     ) -> Option<Sentinel> {
-        let span = self.files[file.0 as usize].ast.expr(expr).span;
+        let span = self.expr_span(file, expr);
         if !self.types.equality_comparable(elem) {
             let msg = format!("non-scalar sentinel type `{}`", self.types.type_name(elem));
             self.err(file, span, msg);
@@ -326,7 +353,7 @@ impl Sema {
         expr: ExprId,
         value: TypedComptime,
     ) -> Option<TypedComptime> {
-        let span = self.files[file.0 as usize].ast.expr(expr).span;
+        let span = self.expr_span(file, expr);
         let v = self.checked_integer(file, span, value, TypeId::USIZE)?;
         Some(TypedComptime::new(TypeId::USIZE, v))
     }
@@ -510,7 +537,7 @@ impl Sema {
         else {
             return false;
         };
-        let span = self.files[file.0 as usize].ast.expr(lhs).span;
+        let span = self.expr_span(file, lhs);
         let c = self.coerce_comptime(file, span, val, dst_ty);
         self.heap.write_path(&self.types, slot, &path, c.val);
         true
@@ -627,7 +654,7 @@ impl Sema {
         expr_id: ExprId,
         target_ty: Option<TypeId>,
     ) -> EvalFlow {
-        self.eval_flow_in(file, cid, frame, expr_id, target_ty, false)
+        self.eval_flow_in(file, cid, frame, expr_id, &ResultLoc::of(target_ty), false)
     }
 
     /// `eval_expr_flow`, where `is_statement` marks an expression statement:
@@ -639,14 +666,14 @@ impl Sema {
         cid: ContainerId,
         frame: &mut EvalFrame,
         expr_id: ExprId,
-        target_ty: Option<TypeId>,
+        rl: &ResultLoc,
         is_statement: bool,
     ) -> EvalFlow {
         let outer = self.comptime_stop.take();
-        let flow = self.eval_expr_kind(file, cid, frame, expr_id, target_ty, is_statement);
+        let flow = self.eval_expr_kind(file, cid, frame, expr_id, rl, is_statement);
         match flow {
             EvalFlow::Err if self.comptime_stop.is_none() => {
-                let span = self.files[file.0 as usize].ast.expr(expr_id).span;
+                let span = self.expr_span(file, expr_id);
                 self.comptime_stop = Some((file, span));
             }
             EvalFlow::Err => {}
@@ -740,11 +767,12 @@ impl Sema {
         cid: ContainerId,
         frame: &mut EvalFrame,
         expr_id: ExprId,
-        target_ty: Option<TypeId>,
+        rl: &ResultLoc,
         is_statement: bool,
     ) -> EvalFlow {
         let expr = self.files[file.0 as usize].ast.expr(expr_id).clone();
-        let span = expr.span;
+        let target_ty = rl.operand_ty(&expr.kind);
+        let span = expr.diagnostic_span();
 
         match expr.kind {
             kind @ (ExprKind::IntLit(_)
@@ -833,9 +861,9 @@ impl Sema {
                 }
             }
             ExprKind::Comptime(inner) => {
-                self.full_comptime_scope(|s| s.eval_expr_flow(file, cid, frame, inner, target_ty))
+                self.full_comptime_scope(|s| s.eval_flow_in(file, cid, frame, inner, rl, false))
             }
-            ExprKind::NoSuspend(inner) => self.eval_expr_flow(file, cid, frame, inner, target_ty),
+            ExprKind::NoSuspend(inner) => self.eval_flow_in(file, cid, frame, inner, rl, false),
             ExprKind::Try(inner) => {
                 // Only a decl literal callee, `try .f(...)`, sees the result type.
                 let decl_call = matches!(&self.files[file.0 as usize].ast.expr(inner).kind,
@@ -905,7 +933,7 @@ impl Sema {
                     (flow, _) => flow,
                 }
             }
-            ExprKind::Binary { op, lhs, rhs } => {
+            ExprKind::Binary { op, lhs, rhs, .. } => {
                 self.eval_binary_expr(EvalSite { file, cid, span }, frame, op, lhs, rhs, target_ty)
             }
             ExprKind::Field {
@@ -972,6 +1000,10 @@ impl Sema {
                 let Some(idx) = idx_val.as_usize() else {
                     return EvalFlow::Err;
                 };
+                let at = self.expr_span(file, index);
+                if !self.check_array_index(file, at, base_val.ty, idx) {
+                    return EvalFlow::Err;
+                }
                 self.eval_comptime_index(file, span, base_val, idx)
             }
             ExprKind::Slice {
@@ -1037,7 +1069,7 @@ impl Sema {
                 then_expr,
                 else_capture.as_ref(),
                 else_expr,
-                target_ty,
+                rl,
                 false,
             ),
             ExprKind::While {
@@ -1164,6 +1196,11 @@ impl Sema {
         }
     }
 
+    pub(super) fn report_slice_base(&mut self, file: FileId, span: Span, ty: TypeId) {
+        let name = self.types.type_name(ty);
+        self.err(file, span, format!("slice of non-array type `{name}`"));
+    }
+
     /// `base[start..end :sentinel]`, sliced through the place `base` names when it
     /// is an array.
     fn eval_slice_expr(
@@ -1188,7 +1225,7 @@ impl Sema {
             None => SliceEnd::Len,
         };
         let sent = sentinel.and_then(|s| match self.eval_expr_flow(file, cid, frame, s, None) {
-            EvalFlow::Value(v) => Some((file, self.files[file.0 as usize].ast.expr(s).span, v)),
+            EvalFlow::Value(v) => Some((file, self.expr_span(file, s), v)),
             _ => None,
         });
         if let Some((slot, path, bty, attrs)) = self.resolve_place(file, cid, frame, base, true)
@@ -1216,6 +1253,13 @@ impl Sema {
             EvalFlow::Value(v) => v,
             other => return other,
         };
+        if !matches!(
+            self.types.get(base_val.ty),
+            TypeKind::Array(_) | TypeKind::Pointer(_)
+        ) {
+            self.report_slice_base(file, site.span, base_val.ty);
+            return EvalFlow::Err;
+        }
         let place = (self.in_runtime_local(file, frame, base))
             .then(|| self.runtime_place_attrs(file, cid, frame, base));
         self.eval_comptime_slice(base_val, lo_known, hi, sent, place)
@@ -1353,7 +1397,7 @@ impl Sema {
         if !v.val.holds_runtime() {
             return Some(v);
         }
-        let span = self.files[file.0 as usize].ast.expr(expr).span;
+        let span = self.expr_span(file, expr);
         let note = (span, String::from("export target must be comptime-known"));
         self.err_with_notes(file, span, "unable to resolve comptime value", vec![note]);
         None
@@ -1367,7 +1411,18 @@ impl Sema {
         expr: ExprId,
         target_ty: Option<TypeId>,
     ) -> Option<TypedComptime> {
-        match self.eval_expr_flow(file, cid, frame, expr, target_ty) {
+        self.arg_val_rl(file, cid, frame, expr, &ResultLoc::of(target_ty))
+    }
+
+    pub(super) fn arg_val_rl(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        expr: ExprId,
+        rl: &ResultLoc,
+    ) -> Option<TypedComptime> {
+        match self.eval_flow_in(file, cid, frame, expr, rl, false) {
             EvalFlow::Value(v) if self.builtin_needs_values && !self.typeof_operand => {
                 (!matches!(v.val, ComptimeVal::RuntimeValue)).then_some(v)
             }
@@ -1400,7 +1455,7 @@ impl Sema {
         expr: ExprId,
     ) -> Option<u32> {
         let v = self.arg_val(file, cid, frame, expr, Some(TypeId::U32))?;
-        let span = self.files[file.0 as usize].ast.expr(expr).span;
+        let span = self.expr_span(file, expr);
         let val = self.checked_integer(file, span, v, TypeId::U32)?;
         u32::try_from(val.as_int()?).ok()
     }
@@ -1484,7 +1539,7 @@ impl Sema {
             let first = fields.first().map(|f| match f {
                 InitField::Named { value, .. } | InitField::Positional(value) => *value,
             });
-            let at = first.map_or(span, |v| self.files[file.0 as usize].ast.expr(v).span);
+            let at = first.map_or(span, |v| self.expr_span(file, v));
             if !self.ensure_layout_resolved(file, at, ty, LayoutReason::Init)
                 || !self.ensure_struct_defaults(file, span, ty)
             {

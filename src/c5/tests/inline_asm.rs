@@ -8,7 +8,7 @@ use crate::badc_codegen::ir::AsmConstraint;
 /// rel32 near call to it, backward and forward: `E8 F5 FF FF FF` back over
 /// `movl $7, %eax; ret`, and `E8 02 00 00 00` forward over a two-byte
 /// `jmp`. The fixture runs it in the x86_64 tables.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_x86_64))]
 #[test]
 fn a_call_to_a_local_label_is_a_rel32_near_call() {
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
@@ -39,7 +39,7 @@ fn a_call_to_a_local_label_is_a_rel32_near_call() {
 /// A constant operand printed with `%c` or `%P`, as GCC prints it, is a
 /// based memory operand's displacement, alone or in an expression; an
 /// operand with no constant there is an error.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_x86_64))]
 #[test]
 fn a_constant_operand_displaces_a_based_memory_operand() {
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
@@ -81,7 +81,7 @@ fn a_constant_operand_displaces_a_based_memory_operand() {
 
 /// `loop` and its relatives have only the rel8 form: a local label past the
 /// byte's reach, or an `asm goto` label, is refused rather than encoded.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_x86_64))]
 #[test]
 fn a_rel8_only_branch_is_refused_past_its_reach() {
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
@@ -120,7 +120,7 @@ fn a_rel8_only_branch_is_refused_past_its_reach() {
 /// `.extern` declares a symbol undefined names already are, so GNU as
 /// accepts and ignores it (GNU as manual, ".extern"), in a function's asm
 /// statement as at file scope; the statement's instructions still assemble.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "assembler"))]
 #[test]
 fn an_extern_directive_in_a_function_asm_statement_is_accepted() {
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
@@ -130,6 +130,9 @@ fn an_extern_directive_in_a_function_asm_statement_is_accepted() {
         (Target::LinuxX64, &[0x90u8][..]),
         (Target::LinuxAarch64, &[0x1F, 0x20, 0x03, 0xD5][..]),
     ] {
+        if !super::native_target_enabled(target) {
+            continue;
+        }
         let copts = CompileOptions {
             no_entry_point: true,
             ..Default::default()
@@ -151,7 +154,7 @@ fn an_extern_directive_in_a_function_asm_statement_is_accepted() {
 /// (GCC manual, "Basic Asm"), so its `%k1` is the opmask register; in
 /// extended asm the register is `%%k1` and `%k0` is operand 0's 32-bit form.
 /// Both encode `kmovq %rax, %k1` as clang does.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_x86_64))]
 #[test]
 fn a_basic_asm_template_is_not_substituted() {
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
@@ -271,6 +274,7 @@ fn memory_only_constraint_stays_memory() {
 
 /// A matching constraint is its whole decimal number: `10` ties the input
 /// to output 10 of 11, and an index past the last output is diagnosed.
+#[cfg(feature = "inline-asm")]
 #[test]
 fn a_matching_constraint_is_its_whole_number() {
     let input = |c: &str| crate::badc_codegen::asm::parse_asm_constraint(c, false, 11, true);
@@ -521,7 +525,7 @@ fn flag_output_is_rejected_where_it_has_no_meaning() {
 }
 
 // Emits a native image, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_x86_64))]
 #[test]
 fn template_operand_reference_past_the_operand_list_is_diagnosed() {
     use crate::{NativeOptions, Target};
@@ -544,7 +548,7 @@ fn template_operand_reference_past_the_operand_list_is_diagnosed() {
 /// A `:got:` operand names a GOT slot, which a COFF object has neither a
 /// GOT nor a relocation for: windows-arm64 refuses it with a diagnostic, as
 /// clang does, and linux-aarch64 takes it.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_aarch64))]
 #[test]
 fn a_got_operand_is_refused_for_coff() {
     use crate::{NativeOptions, Target};
@@ -573,6 +577,7 @@ fn a_got_operand_is_refused_for_coff() {
 /// A multibyte character continues a symbol name, as GNU as reads it: `1+`
 /// and such a name is an addend on an undefined symbol, while a term that
 /// starts with a digit is no name and is diagnosed with its text whole.
+#[cfg(feature = "assembler")]
 #[test]
 fn a_multibyte_character_in_an_expression_continues_a_symbol_name() {
     use crate::{Compiler, Target};
@@ -596,7 +601,7 @@ fn a_multibyte_character_in_an_expression_continues_a_symbol_name() {
 }
 
 // Emits a native image, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm"))]
 #[test]
 fn backend_asm_diagnostics_carry_the_error_prefix() {
     use crate::{NativeOptions, Target};
@@ -608,6 +613,9 @@ fn backend_asm_diagnostics_carry_the_error_prefix() {
         (Target::LinuxX64, "x86_64"),
         (Target::LinuxAarch64, "aarch64"),
     ] {
+        if !super::native_target_enabled(target) {
+            continue;
+        }
         let program =
             super::compile_str("int main(void){ __asm__ volatile(\"frobnicate\"); return 0; }");
         let err = crate::badc_backend::object::emit_native_single_tu_for_test(
@@ -622,6 +630,7 @@ fn backend_asm_diagnostics_carry_the_error_prefix() {
     }
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn adjacent_constraint_literals_concatenate() {
     // C99 5.1.1.2 phase 6. A constraint may be split across adjacent
@@ -642,6 +651,7 @@ fn adjacent_constraint_literals_concatenate() {
     );
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn split_constraint_reaching_an_unknown_letter_is_still_rejected() {
     // Concatenation must not swallow a bad constraint: the pieces are
@@ -720,7 +730,7 @@ fn aarch64_q_memory_constraint_covers_the_offsettable_forms() {
 }
 
 // Emits a native image, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_aarch64))]
 #[test]
 fn aarch64_qo_operand_stores_through_a_base_register() {
     use crate::{NativeOptions, Target};
@@ -752,7 +762,7 @@ fn aarch64_qo_operand_stores_through_a_base_register() {
 }
 
 // Emits a native image, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_x86_64))]
 #[test]
 fn x86_seg_qualified_memory_operand_rides_a_segment_prefix() {
     use crate::{NativeOptions, Target};
@@ -804,7 +814,7 @@ fn x86_seg_qualified_memory_operand_rides_a_segment_prefix() {
 }
 
 // Emits a native image, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_x86_64))]
 #[test]
 fn x86_function_body_asm_takes_the_address_size_prefix() {
     use crate::{NativeOptions, Target};
@@ -850,7 +860,7 @@ fn x86_function_body_asm_takes_the_address_size_prefix() {
 }
 
 // Emits a native image, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_x86_64))]
 #[test]
 fn x86_c_operand_memory_reference_is_never_an_immediate() {
     use crate::{NativeOptions, Target};
@@ -906,7 +916,7 @@ fn x86_c_operand_memory_reference_is_never_an_immediate() {
 }
 
 // Emits a native image, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_x86_64))]
 #[test]
 fn x86_c_operand_memory_reference_encodings_match_the_assembler() {
     use crate::{NativeOptions, Target};
@@ -971,7 +981,7 @@ fn x86_c_operand_memory_reference_encodings_match_the_assembler() {
 }
 
 // Emits a native image, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_x86_64))]
 #[test]
 fn x86_unencodable_c_memory_operand_is_diagnosed() {
     use crate::{NativeOptions, Target};
@@ -1004,7 +1014,7 @@ fn x86_unencodable_c_memory_operand_is_diagnosed() {
 }
 
 // Emits a native image, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_x86_64))]
 #[test]
 fn x86_p_names_a_memory_operand_reference_and_c_is_refused() {
     use crate::{NativeOptions, Target};
@@ -1138,7 +1148,7 @@ fn x86_immediate_constraint_ranges() {
 }
 
 // Emits a native image, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_x86_64))]
 #[test]
 fn x86_immediate_constraint_operand_encodes_as_an_immediate() {
     use crate::{NativeOptions, Target};
@@ -1171,6 +1181,7 @@ fn x86_immediate_constraint_operand_encodes_as_an_immediate() {
     assert!(found, "expected `lock btsl $8` with an immediate operand");
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn x86_immediate_constraint_out_of_range_is_diagnosed() {
     // An out-of-range literal has no register alternative to fall back
@@ -1209,7 +1220,7 @@ fn x86_immediate_constraint_out_of_range_is_diagnosed() {
 }
 
 /// Emit `src` for x86_64 and return the image bytes.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_x86_64))]
 fn x64_image(src: &str, optimize: bool) -> alloc::vec::Vec<u8> {
     use crate::{NativeOptions, Target};
     let program = crate::Compiler::with_options(
@@ -1234,7 +1245,7 @@ fn x64_image(src: &str, optimize: bool) -> alloc::vec::Vec<u8> {
 /// position under its mask only: an operand's register is
 /// allocation-dependent, so the r/m field (mask `0xF8`), the reg field
 /// (`0xC7`) or both (`0xC0`) are left free.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_x86_64))]
 fn has_encoding(bytes: &[u8], want: &[u8], modrm: Option<(usize, u8)>) -> bool {
     bytes.windows(want.len()).any(|w| {
         w.iter()
@@ -1248,7 +1259,7 @@ fn has_encoding(bytes: &[u8], want: &[u8], modrm: Option<(usize, u8)>) -> bool {
 }
 
 // Emits a native image, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_x86_64))]
 #[test]
 fn x86_size_suffix_modifier_prints_the_operand_width() {
     // `%zN` prints the AT&T size suffix of operand N into the mnemonic:
@@ -1318,7 +1329,7 @@ fn x86_size_suffix_modifier_prints_the_operand_width() {
 }
 
 // Emits a native image, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_x86_64))]
 #[test]
 fn x86_constant_operand_prints_into_the_mnemonic() {
     // `cmpxchg%c5b` with operand 5 the constant 16 is `cmpxchg16b`, the
@@ -1343,7 +1354,7 @@ fn x86_constant_operand_prints_into_the_mnemonic() {
 }
 
 // Emits a native image, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_x86_64))]
 #[test]
 fn x86_high_byte_modifier_names_the_legacy_high_register() {
     // `%hN` names the high byte of operand N's register: `movb %dh, %al`
@@ -1385,13 +1396,13 @@ fn x86_high_byte_modifier_names_the_legacy_high_register() {
 /// leaves too few scratch registers free, the allocator reserves each such
 /// statement's whole need. Under System V the store's third scratch is
 /// r9, which the sixth parameter leaves.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_x86_64))]
 #[test]
 fn x86_bound_operands_past_the_reserved_scratch_emit() {
     use crate::{NativeOptions, Target};
     let src = include_str!("../../../tests/fixtures/c/inline_asm_x64_bound_scratch_pressure.c");
     for target in [Target::LinuxX64, Target::WindowsX64] {
-        for optimize in [false, true] {
+        for &optimize in super::optimization_levels() {
             let program = crate::Compiler::with_options(
                 src.to_string(),
                 target,
@@ -1407,13 +1418,16 @@ fn x86_bound_operands_past_the_reserved_scratch_emit() {
                 .unwrap_or_else(|e| panic!("{target:?}, optimize {optimize}: {e}"));
         }
     }
-    // movq %r10, (%r11,%r9,8)
-    let store = [0x4F, 0x89, 0x14, 0xCB];
-    assert!(has_encoding(&x64_image(src, true), &store, None));
+    #[cfg(feature = "optimizer")]
+    {
+        // movq %r10, (%r11,%r9,8)
+        let store = [0x4F, 0x89, 0x14, 0xCB];
+        assert!(has_encoding(&x64_image(src, true), &store, None));
+    }
 }
 
 // Emits a native image, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_x86_64))]
 #[test]
 fn x86_register_or_immediate_operand_takes_a_constant_as_the_immediate() {
     // A constant under a constraint with an immediate arm prints as the
@@ -1493,7 +1507,12 @@ fn x86_register_or_immediate_operand_takes_a_constant_as_the_immediate() {
 }
 
 // Emits a native image, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(
+    feature = "native-emit",
+    feature = "inline-asm",
+    feature = "optimizer",
+    badc_x86_64
+))]
 #[test]
 fn x86_register_or_immediate_operand_folds_an_inlined_constant() {
     // The constant reaches the operand through an inlined parameter, so
@@ -1611,6 +1630,7 @@ fn aarch64_immediate_constraint_ranges() {
     }
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn aarch64_immediate_constraint_out_of_range_is_diagnosed() {
     // An out-of-range literal has no register alternative to fall back on, so
@@ -1651,7 +1671,7 @@ fn aarch64_immediate_constraint_out_of_range_is_diagnosed() {
 }
 
 // Emits a native image, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_aarch64))]
 #[test]
 fn aarch64_brk_immediate_operand_encodes_as_an_immediate() {
     use crate::{NativeOptions, Target};
@@ -1683,7 +1703,7 @@ fn aarch64_brk_immediate_operand_encodes_as_an_immediate() {
 /// v0-v15 and v0-v7; a bare `%N` of a `w` operand names `vN`, which no
 /// scalar instruction takes; and a `w` operand is a scalar of up to 8 bytes
 /// or an 8- or 16-byte vector.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_aarch64))]
 #[test]
 fn aarch64_w_operands_take_gccs_widths_views_and_classes() {
     use crate::{NativeOptions, Target};
@@ -1750,7 +1770,7 @@ fn aarch64_w_operands_take_gccs_widths_views_and_classes() {
 }
 
 // Emits a native image, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_aarch64))]
 #[test]
 fn aarch64_bare_immediate_operand_encodes_like_gcc() {
     use crate::{NativeOptions, Target};
@@ -1785,7 +1805,7 @@ fn aarch64_bare_immediate_operand_encodes_like_gcc() {
 /// `#%N` is the optional `#` before an `i` operand's constant:
 /// `ushr v1.8h, v2.8h, #3` is 0x6F1D0441 and `ext v1.16b, v2.16b, v3.16b,
 /// #4` is 0x6E032041.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_aarch64))]
 #[test]
 fn aarch64_hash_before_an_immediate_operand_encodes_its_value() {
     use crate::{NativeOptions, Target};
@@ -1814,7 +1834,7 @@ fn aarch64_hash_before_an_immediate_operand_encodes_its_value() {
 }
 
 #[test]
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm"))]
 fn fixed_register_input_output_pair_is_accepted() {
     use crate::{NativeOptions, Target};
     // An input and an output pinned to the same register are a tied
@@ -1836,6 +1856,7 @@ fn fixed_register_input_output_pair_is_accepted() {
         )
         .expect("emit");
     };
+    #[cfg(badc_aarch64)]
     emit(
         "long f(long v) { register long in asm(\"x0\") = v; \
          register long out asm(\"x0\"); \
@@ -1843,6 +1864,7 @@ fn fixed_register_input_output_pair_is_accepted() {
          return out; } int main(void) { return 0; }",
         Target::LinuxAarch64,
     );
+    #[cfg(badc_x86_64)]
     emit(
         "long f(long v) { register long in asm(\"rax\") = v; \
          register long out asm(\"rax\"); \
@@ -1852,6 +1874,7 @@ fn fixed_register_input_output_pair_is_accepted() {
     );
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn two_inputs_on_one_fixed_register_are_accepted() {
     // Two inputs pinned to one register both read it; the form is
@@ -1879,14 +1902,14 @@ fn two_inputs_on_one_fixed_register_are_accepted() {
 
 /// Compile one source to a relocatable object and parse it, so a test can
 /// assert on the symbol table the writers emit.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm"))]
 fn asm_obj(src: &str, target: crate::Target) -> crate::badc_backend::linker::relocatable::EtRel {
     let bytes = asm_emit(src, target, false).expect("emit");
     crate::badc_backend::linker::relocatable::parse_et_rel(&bytes, "a.o").expect("parse")
 }
 
 /// The relocatable object for `src`, or the emit error; `-O` when `optimize`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm"))]
 fn asm_emit(
     src: &str,
     target: crate::Target,
@@ -1914,7 +1937,7 @@ fn asm_emit(
 /// join the symbol's `GRP_COMDAT` group. A selection that checks the
 /// duplicates, which a group cannot carry, and the COFF form on an ELF
 /// target are refused.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "assembler", badc_x86_64))]
 #[test]
 fn the_coff_section_form_names_flags_and_comdat_groups() {
     use crate::badc_backend::linker::object::{Elf64Ehdr, Elf64Shdr, read_struct};
@@ -2000,7 +2023,7 @@ fn the_coff_section_form_names_flags_and_comdat_groups() {
 /// and its `.rela` flagged `SHF_GROUP` and listed; the signature the unit's
 /// symbol of the group's name or, without one, a local `STT_NOTYPE` defined
 /// in the group section.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "assembler", badc_x86_64))]
 #[test]
 fn a_g_section_joins_its_section_group() {
     use crate::badc_backend::linker::object::{Elf64Ehdr, Elf64Shdr, Elf64Sym, read_struct};
@@ -2075,7 +2098,7 @@ fn a_g_section_joins_its_section_group() {
 }
 
 // Emits a native image, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm"))]
 #[test]
 fn inline_asm_global_directive_declares_an_undefined_symbol() {
     use crate::badc_backend::linker::relocatable::EtSymRef;
@@ -2086,7 +2109,7 @@ fn inline_asm_global_directive_declares_an_undefined_symbol() {
     let src = "int f(int x) { __asm__ volatile(\".global __SCK__xen_hypercall\\n\\t\" \
                \"nop\" : \"+r\"(x) :: \"memory\"); return x; } \
                int main(void) { return f(0); }";
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let o = asm_obj(src, target);
         let s = o
             .symbols
@@ -2101,7 +2124,7 @@ fn inline_asm_global_directive_declares_an_undefined_symbol() {
 }
 
 // Emits a relocatable object, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_aarch64))]
 #[test]
 fn aarch64_function_body_symbol_operands_relocate() {
     use crate::badc_backend::linker::relocatable::EtSymRef;
@@ -2186,7 +2209,7 @@ fn aarch64_function_body_symbol_operands_relocate() {
 }
 
 // Emits a relocatable object, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_x86_64))]
 #[test]
 fn x86_64_riprel_const_operand_takes_any_address_constant() {
     use crate::badc_backend::linker::relocatable::EtSymRef;
@@ -2281,7 +2304,7 @@ fn x86_64_riprel_const_operand_takes_any_address_constant() {
 }
 
 // Emits a relocatable object, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_aarch64))]
 #[test]
 fn aarch64_symbol_operand_layout_expression_is_refused() {
     use crate::{NativeOptions, OutputKind, emit_native_with_options};
@@ -2311,7 +2334,7 @@ fn aarch64_symbol_operand_layout_expression_is_refused() {
 }
 
 // Emits a native image, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_x86_64))]
 #[test]
 fn inline_asm_global_directive_binds_a_code_stream_label() {
     use crate::badc_backend::linker::relocatable::EtSymRef;
@@ -2392,7 +2415,7 @@ fn inline_asm_global_directive_binds_a_code_stream_label() {
 }
 
 // Emits a relocatable object, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_x86_64))]
 #[test]
 fn x86_branch_to_a_weak_template_label_keeps_its_relocation() {
     use crate::badc_backend::object::elf_abi::STB_WEAK;
@@ -2444,7 +2467,7 @@ fn x86_branch_to_a_weak_template_label_keeps_its_relocation() {
 }
 
 // Emits a relocatable object, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_x86_64))]
 #[test]
 fn x86_template_stream_branches_relax_to_rel8() {
     let text_of = |src: &str| {
@@ -2500,7 +2523,7 @@ fn x86_template_stream_branches_relax_to_rel8() {
 }
 
 // Emits a native image, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "assembler"))]
 #[test]
 fn file_scope_size_reaches_a_label_of_an_earlier_statement() {
     use crate::badc_backend::linker::relocatable::EtSymRef;
@@ -2522,7 +2545,7 @@ fn file_scope_size_reaches_a_label_of_an_earlier_statement() {
                    \".size __BTF_ID__set8__my_ids, .-__BTF_ID__set8__my_ids\\n\"\
                    \".popsection\\n\");\
                int main(void) { return 0; }";
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let o = asm_obj(src, target);
         let sec = o
             .sections
@@ -2548,6 +2571,7 @@ fn file_scope_size_reaches_a_label_of_an_earlier_statement() {
     }
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn two_outputs_on_one_fixed_register_are_rejected() {
     // Two outputs cannot both leave a value in one register; the
@@ -2588,6 +2612,7 @@ fn two_outputs_on_one_fixed_register_are_rejected() {
     }
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn operand_wider_than_a_general_register_is_diagnosed() {
     // A 16-byte integer bound to a single-register constraint needs a
@@ -2632,6 +2657,7 @@ fn operand_wider_than_a_general_register_is_diagnosed() {
     }
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn wide_operand_memory_and_split_spellings_stay_accepted() {
     // The workable spellings for a 16-byte value: the object through a
@@ -2651,7 +2677,7 @@ fn wide_operand_memory_and_split_spellings_stay_accepted() {
 }
 
 // Emits a relocatable object, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_aarch64))]
 #[test]
 fn aarch64_named_label_in_a_code_stream_defines_a_symbol() {
     use crate::badc_backend::linker::object::NativeSymSection;
@@ -2708,7 +2734,7 @@ fn aarch64_named_label_in_a_code_stream_defines_a_symbol() {
 }
 
 // Emits a relocatable object, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_aarch64))]
 #[test]
 fn aarch64_branch_to_a_named_label_resolves_in_the_code_stream() {
     use crate::badc_backend::linker::parse_native_elf;
@@ -2746,13 +2772,13 @@ fn aarch64_branch_to_a_named_label_resolves_in_the_code_stream() {
 }
 
 // Emits a relocatable object, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm"))]
 #[test]
 fn a_duplicate_named_label_in_a_code_stream_is_rejected() {
-    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, emit_native_with_options};
     // A second definition of a name is an error, within one template and
     // across the unit's templates alike; both targets must agree.
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         for src in [
             "void f(void) { __asm__ volatile(\"dup:\\n\\tnop\\n\\tdup:\\n\\tnop\"); }\n",
             "void f(void) { __asm__ volatile(\"dup:\\n\\tnop\"); \
@@ -2781,7 +2807,7 @@ fn a_duplicate_named_label_in_a_code_stream_is_rejected() {
 }
 
 /// The bytes and relocations of one section of a compiled object.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_aarch64))]
 fn asm_section(
     src: &str,
     name: &str,
@@ -2804,7 +2830,7 @@ fn asm_section(
 }
 
 // Emits a relocatable object, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "assembler", badc_aarch64))]
 #[test]
 fn aarch64_pushsection_assembles_instructions_in_both_positions() {
     use crate::badc_codegen::elf_reloc_types::{
@@ -2851,7 +2877,7 @@ fn aarch64_pushsection_assembles_instructions_in_both_positions() {
 }
 
 // Emits a relocatable object, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_aarch64))]
 #[test]
 fn aarch64_pushsection_reads_the_enclosing_template_operands() {
     // A pushed section inside a function body resolves the template's
@@ -2873,7 +2899,7 @@ fn aarch64_pushsection_reads_the_enclosing_template_operands() {
 
 /// Relocation target name: the symbol's own name, or the target section's
 /// for an STT_SECTION entry.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm"))]
 fn reloc_target_name(
     o: &crate::badc_backend::linker::relocatable::EtRel,
     sym: u32,
@@ -2888,7 +2914,7 @@ fn reloc_target_name(
 }
 
 // Emits a relocatable object, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_aarch64))]
 #[test]
 fn aarch64_template_symbol_branches_type_bl_call26_and_b_jump26() {
     use crate::badc_codegen::elf_reloc_types::{R_AARCH64_CALL26, R_AARCH64_JUMP26};
@@ -2911,7 +2937,7 @@ fn aarch64_template_symbol_branches_type_bl_call26_and_b_jump26() {
 }
 
 // Emits a relocatable object, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_aarch64))]
 #[test]
 fn aarch64_goto_branch_in_a_pushed_section_reaches_the_label_block() {
     use crate::badc_codegen::elf_reloc_types::{R_AARCH64_CONDBR19, R_AARCH64_JUMP26};
@@ -2965,7 +2991,7 @@ fn aarch64_goto_branch_in_a_pushed_section_reaches_the_label_block() {
 }
 
 // Emits a relocatable object, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_aarch64))]
 #[test]
 fn aarch64_numeric_branch_into_a_pushed_section_relocates_to_it() {
     use crate::badc_codegen::elf_reloc_types::{R_AARCH64_CONDBR19, R_AARCH64_JUMP26};
@@ -2992,7 +3018,7 @@ fn aarch64_numeric_branch_into_a_pushed_section_relocates_to_it() {
 }
 
 // Emits a relocatable object, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_aarch64))]
 #[test]
 fn aarch64_function_body_layout_directives_assemble() {
     // `.balign` / `.skip` / `.org` in the main instruction stream. The
@@ -3017,7 +3043,7 @@ fn aarch64_function_body_layout_directives_assemble() {
 }
 
 // Emits a relocatable object, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_aarch64))]
 #[test]
 fn aarch64_alignment_fill_max_skip_and_zero_assemble() {
     // An explicit fill byte, a max skip that drops the alignment, a sub-word
@@ -3122,7 +3148,7 @@ fn alignment_directive_family_reads_one_grammar_everywhere() {
 }
 
 // Emits a relocatable object, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "assembler", badc_aarch64))]
 #[test]
 fn alignment_fill_width_family_assembles() {
     // `.balignw` / `.balignl` / `.p2alignw` / `.p2alignl` repeat a 2- or
@@ -3176,7 +3202,7 @@ fn alignment_fill_width_family_assembles() {
     }
 }
 
-#[cfg(feature = "native-emit")]
+#[cfg(feature = "assembler")]
 #[test]
 fn alignment_fill_width_rejects_a_partial_unit() {
     // The padding must be a whole number of fill units.
@@ -3195,7 +3221,7 @@ fn alignment_fill_width_rejects_a_partial_unit() {
 }
 
 // Emits a relocatable object, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "assembler", badc_aarch64))]
 #[test]
 fn alignment_over_a_label_difference_assembles() {
     // A backward label difference is a constant where the directive stands,
@@ -3257,7 +3283,7 @@ fn alignment_over_a_label_difference_assembles() {
 }
 
 // Emits a relocatable object, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "assembler", badc_aarch64))]
 #[test]
 fn alignment_over_labels_settles_after_a_deferred_fill_count() {
     // A first measuring round takes an unresolved `.skip` count as zero
@@ -3274,7 +3300,7 @@ fn alignment_over_labels_settles_after_a_deferred_fill_count() {
     );
 }
 
-#[cfg(feature = "native-emit")]
+#[cfg(feature = "assembler")]
 #[test]
 fn alignment_over_a_forward_label_difference_is_rejected() {
     // An alignment operand reduces where the directive stands, so a
@@ -3296,7 +3322,7 @@ fn alignment_over_a_forward_label_difference_is_rejected() {
 }
 
 // Emits a relocatable object, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", feature = "optimizer"))]
 #[test]
 fn i_operand_constant_local_folds_across_a_call() {
     // A macro evaluates its format arguments, a call among them, between
@@ -3329,7 +3355,7 @@ int f(void)
 	return (int)base;
 }
 "#;
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let bytes = asm_emit(src, target, true).unwrap_or_else(|e| panic!("{target:?}: {e}"));
         let o =
             crate::badc_backend::linker::relocatable::parse_et_rel(&bytes, "a.o").expect("parse");
@@ -3350,7 +3376,12 @@ int f(void)
 /// Two fixed-register inputs arriving in each other's register: the moves
 /// into the operand registers form a cycle, broken through the stage
 /// (r10), with no frame slot in between.
-#[cfg(feature = "native-emit")]
+#[cfg(all(
+    feature = "native-emit",
+    feature = "inline-asm",
+    feature = "optimizer",
+    badc_x86_64
+))]
 #[test]
 fn x64_fixed_register_inputs_swap_through_the_stage() {
     let src = "unsigned long f(unsigned long a, unsigned long b)\n\
@@ -3386,7 +3417,12 @@ fn x64_fixed_register_inputs_swap_through_the_stage() {
 /// text. Its disp32 field would sit two bytes in, ahead of the anchor the
 /// relocation records use, so the instruction takes an empty REX prefix;
 /// the addend is the byte offset less the field and the immediate after it.
-#[cfg(feature = "native-emit")]
+#[cfg(all(
+    feature = "native-emit",
+    feature = "inline-asm",
+    feature = "optimizer",
+    badc_x86_64
+))]
 #[test]
 fn x64_memory_operand_of_a_global_needs_no_register_and_no_frame() {
     use crate::badc_codegen::elf_reloc_types::R_X86_64_PC32;
@@ -3419,7 +3455,12 @@ fn x64_memory_operand_of_a_global_needs_no_register_and_no_frame() {
     );
 }
 
-#[cfg(feature = "native-emit")]
+#[cfg(all(
+    feature = "native-emit",
+    feature = "inline-asm",
+    feature = "optimizer",
+    badc_x86_64
+))]
 #[test]
 fn x86_inlined_parameter_feeds_immediate_and_address_operands() {
     use crate::badc_codegen::elf_reloc_types::R_X86_64_PC32;
@@ -3492,7 +3533,7 @@ int a(void) { return has(4 * 32 + 11); }
 }
 
 // Emits a relocatable object, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", feature = "optimizer"))]
 #[test]
 fn i_operand_that_is_not_constant_names_its_form() {
     // An `i` operand the optimizer cannot fold is refused; the diagnostic
@@ -3567,13 +3608,16 @@ fn i_operand_that_is_not_constant_names_its_form() {
         ),
     ];
     for (src, target, want) in cases {
+        if !super::native_target_enabled(target) {
+            continue;
+        }
         let err = asm_emit(&src, target, true).err().unwrap_or_default();
         assert!(err.contains(want), "{target:?}: {src}\n{err}");
     }
 }
 
 // Emits a relocatable object, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_x86_64))]
 #[test]
 fn x64_asm_goto_section_field_reaches_the_statement_s_exit() {
     // An exception-table entry for `1b` naming `%l[fault]` publishes the
@@ -3680,7 +3724,7 @@ fn x64_asm_goto_section_field_reaches_the_statement_s_exit() {
 }
 
 // Emits a relocatable object, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm"))]
 #[test]
 fn a_naked_function_s_asm_preserves_nothing() {
     // A naked function has no prologue, no epilogue and no frame, and the
@@ -3702,6 +3746,9 @@ fn a_naked_function_s_asm_preserves_nothing() {
             &[0x13, 0x00, 0x80, 0xd2, 0xc0, 0x03, 0x5f, 0xd6][..],
         ),
     ] {
+        if !super::native_target_enabled(target) {
+            continue;
+        }
         let o = asm_obj(src, target);
         let text = o
             .sections
@@ -3716,7 +3763,7 @@ fn a_naked_function_s_asm_preserves_nothing() {
 }
 
 /// The `.text` bytes of `src` compiled for `target`; `-O` when `optimize`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm"))]
 fn asm_text(src: &str, target: crate::Target, optimize: bool) -> alloc::vec::Vec<u8> {
     let bytes = asm_emit(src, target, optimize).expect("emit");
     let o = crate::badc_backend::linker::relocatable::parse_et_rel(&bytes, "a.o").expect("parse");
@@ -3728,7 +3775,12 @@ fn asm_text(src: &str, target: crate::Target, optimize: bool) -> alloc::vec::Vec
 }
 
 // Emits a relocatable object, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(
+    feature = "native-emit",
+    feature = "inline-asm",
+    feature = "optimizer",
+    badc_x86_64
+))]
 #[test]
 fn x64_frame_pointer_clobber_stages_through_the_stack_pointer() {
     // The site saves rbp around a template that writes it. Its slots are
@@ -3765,7 +3817,12 @@ fn x64_frame_pointer_clobber_stages_through_the_stack_pointer() {
 /// `push %rbp; mov %rsp, %rbp` followed by `sub $imm, %rsp` and callee-saved
 /// pushes, or an omit-frame-pointer prologue of callee-saved pushes and
 /// `sub $imm, %rsp`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(
+    feature = "native-emit",
+    feature = "inline-asm",
+    feature = "optimizer",
+    badc_x86_64
+))]
 fn x64_frame_bytes(text: &[u8]) -> i32 {
     let mut at = if text.starts_with(&[0x55, 0x48, 0x89, 0xe5]) {
         4
@@ -3803,7 +3860,12 @@ fn x64_frame_bytes(text: &[u8]) -> i32 {
 /// statement whose directives compare register names, `rsp` among them, as
 /// they do beside a `nop`; an instruction reading the stack pointer keeps
 /// each object in storage of its own.
-#[cfg(feature = "native-emit")]
+#[cfg(all(
+    feature = "native-emit",
+    feature = "inline-asm",
+    feature = "optimizer",
+    badc_x86_64
+))]
 #[test]
 fn x64_a_register_list_in_a_directive_leaves_slot_sharing_alone() {
     let frame = |template: &str| {
@@ -3827,7 +3889,12 @@ fn x64_a_register_list_in_a_directive_leaves_slot_sharing_alone() {
 }
 
 // Emits a relocatable object, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(
+    feature = "native-emit",
+    feature = "inline-asm",
+    feature = "optimizer",
+    badc_x86_64
+))]
 #[test]
 fn x64_frame_pointer_clobber_stores_an_output_through_the_stack_pointer() {
     crate::badc_codegen::ssa::reg_alloc::with_default_registers(|| {
@@ -3873,7 +3940,12 @@ fn x64_frame_pointer_clobber_stores_an_output_through_the_stack_pointer() {
 }
 
 // Emits a relocatable object, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(
+    feature = "native-emit",
+    feature = "inline-asm",
+    feature = "optimizer",
+    badc_x86_64
+))]
 #[test]
 fn x64_frame_pointer_clobber_spills_a_value_output_through_the_stack_pointer() {
     // An output into an ordinary local is the statement's value. Over two
@@ -3917,7 +3989,7 @@ fn x64_frame_pointer_clobber_spills_a_value_output_through_the_stack_pointer() {
 }
 
 // Emits a relocatable object, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", feature = "optimizer"))]
 #[test]
 fn frame_pointer_clobber_is_refused_where_the_frame_is_dynamic() {
     // With a variable-length array the frame is addressed through the
@@ -3928,6 +4000,9 @@ fn frame_pointer_clobber_is_refused_where_the_frame_is_dynamic() {
         (crate::Target::LinuxX64, "xorq %%rbp, %%rbp", "rbp"),
         (crate::Target::LinuxAarch64, "mov x29, #0", "x29"),
     ] {
+        if !super::native_target_enabled(target) {
+            continue;
+        }
         let src = alloc::format!(
             "int h(char *);\n\
              int f(int n)\n\
@@ -3947,7 +4022,7 @@ fn frame_pointer_clobber_is_refused_where_the_frame_is_dynamic() {
 }
 
 // Emits a relocatable object, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm"))]
 #[test]
 fn a_naked_function_s_operands_take_registers_and_no_frame() {
     // With no frame, a register operand is loaded where the template reads
@@ -4003,6 +4078,9 @@ fn a_naked_function_s_operands_take_registers_and_no_frame() {
                 .collect(),
         ),
     ] {
+        if !super::native_target_enabled(target) {
+            continue;
+        }
         let src = alloc::format!(
             "int g; long q;\n__attribute__((naked)) void probe(void)\n{{ {body} }}\n"
         );
@@ -4034,6 +4112,9 @@ fn a_naked_function_s_operands_take_registers_and_no_frame() {
             &[0x80, 0x01, 0x80, 0x52, 0xc0, 0x03, 0x5f, 0xd6][..],
         ),
     ] {
+        if !super::native_target_enabled(target) {
+            continue;
+        }
         assert_eq!(
             asm_text(src, target, false),
             want,
@@ -4043,7 +4124,7 @@ fn a_naked_function_s_operands_take_registers_and_no_frame() {
 }
 
 /// `(offset, type, symbol or section, addend)` of each `.text` relocation.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm"))]
 fn text_relocs(
     o: &crate::badc_backend::linker::relocatable::EtRel,
 ) -> alloc::vec::Vec<(u64, u32, alloc::string::String, i64)> {
@@ -4067,7 +4148,7 @@ fn text_relocs(
 }
 
 // Emits a relocatable object, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_x86_64))]
 #[test]
 fn a_naked_function_computes_its_operands_without_a_frame() {
     // gcc supports only basic asm in a naked function; clang 21 -O2 compiles
@@ -4105,42 +4186,44 @@ fn a_naked_function_computes_its_operands_without_a_frame() {
             at - 4,
         )
     };
-    let o = obj(true);
-    let text = &o
-        .sections
-        .iter()
-        .find(|s| s.name == ".text")
-        .expect(".text")
-        .bytes;
-    #[rustfmt::skip]
-    let want: &[u8] = &[
-        0x0f, 0x01, 0x15, 0, 0, 0, 0, // lgdtq ctx+40(%rip)
-        0x8e, 0x15, 0, 0, 0, 0, // movw ctx+8(%rip), %ss
-        0x48, 0x8b, 0x25, 0, 0, 0, 0, // movq ctx(%rip), %rsp
-        0x48, 0x8b, 0x15, 0, 0, 0, 0, // movq ctx+24(%rip), %rdx
-        0x89, 0xd0, // movl %edx, %eax
-        0x48, 0xc1, 0xea, 0x20, // shrq $32, %rdx
-        0xb9, 0x77, 0x02, 0, 0, // movl $0x277, %ecx
-        0x0f, 0x30, // wrmsr
-        0x48, 0x8b, 0x05, 0, 0, 0, 0, // movq ctx+16(%rip), %rax
-        0x0f, 0x22, 0xc0, // movq %rax, %cr0
-        0x48, 0x8b, 0x05, 0, 0, 0, 0, // movq ctx+32(%rip), %rax
-        0x48, 0x8b, 0x0d, 0, 0, 0, 0, // movq handle(%rip), %rcx
-        0x50, 0x51, 0x48, 0xcb, // pushq %rax; pushq %rcx; lretq
-    ];
-    assert_eq!(text.as_slice(), want, "{text:02x?}");
-    assert_eq!(
-        text_relocs(&o),
-        [
-            rip(3, 40),
-            rip(9, 8),
-            rip(16, 0),
-            rip(23, 24),
-            rip(43, 16),
-            rip(53, 32),
-            rip(60, 56)
-        ]
-    );
+    if cfg!(feature = "optimizer") {
+        let o = obj(true);
+        let text = &o
+            .sections
+            .iter()
+            .find(|s| s.name == ".text")
+            .expect(".text")
+            .bytes;
+        #[rustfmt::skip]
+        let want: &[u8] = &[
+            0x0f, 0x01, 0x15, 0, 0, 0, 0, // lgdtq ctx+40(%rip)
+            0x8e, 0x15, 0, 0, 0, 0, // movw ctx+8(%rip), %ss
+            0x48, 0x8b, 0x25, 0, 0, 0, 0, // movq ctx(%rip), %rsp
+            0x48, 0x8b, 0x15, 0, 0, 0, 0, // movq ctx+24(%rip), %rdx
+            0x89, 0xd0, // movl %edx, %eax
+            0x48, 0xc1, 0xea, 0x20, // shrq $32, %rdx
+            0xb9, 0x77, 0x02, 0, 0, // movl $0x277, %ecx
+            0x0f, 0x30, // wrmsr
+            0x48, 0x8b, 0x05, 0, 0, 0, 0, // movq ctx+16(%rip), %rax
+            0x0f, 0x22, 0xc0, // movq %rax, %cr0
+            0x48, 0x8b, 0x05, 0, 0, 0, 0, // movq ctx+32(%rip), %rax
+            0x48, 0x8b, 0x0d, 0, 0, 0, 0, // movq handle(%rip), %rcx
+            0x50, 0x51, 0x48, 0xcb, // pushq %rax; pushq %rcx; lretq
+        ];
+        assert_eq!(text.as_slice(), want, "{text:02x?}");
+        assert_eq!(
+            text_relocs(&o),
+            [
+                rip(3, 40),
+                rip(9, 8),
+                rip(16, 0),
+                rip(23, 24),
+                rip(43, 16),
+                rip(53, 32),
+                rip(60, 56)
+            ]
+        );
+    }
     // -O0 takes the same RIP-relative memory operands and no frame either.
     let o = obj(false);
     let text = &o
@@ -4173,7 +4256,7 @@ fn a_naked_function_computes_its_operands_without_a_frame() {
 }
 
 // Emits a relocatable object, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_aarch64))]
 #[test]
 fn aarch64_naked_function_binds_register_and_memory_operands() {
     // The `r` operand is loaded into a register the clobbers spare, the
@@ -4184,7 +4267,7 @@ fn aarch64_naked_function_binds_register_and_memory_operands() {
     let src = "int g; long h;\n\
                __attribute__((naked)) void entry(void)\n\
                { asm volatile(\"ldr w0, %0\\n\\tmov x1, %1\\n\\tret\" :: \"m\"(g), \"r\"(h) : \"x0\", \"x1\"); }\n";
-    for optimize in [false, true] {
+    for &optimize in super::optimization_levels() {
         let bytes = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(
             usize::MAX,
             usize::MAX,
@@ -4226,7 +4309,7 @@ fn aarch64_naked_function_binds_register_and_memory_operands() {
 }
 
 // Emits a relocatable object, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm"))]
 #[test]
 fn a_naked_function_s_templates_are_assembled_as_written() {
     // A template lowered elsewhere as an intrinsic (`lgdt %0`, the spin-loop
@@ -4249,12 +4332,15 @@ fn a_naked_function_s_templates_are_assembled_as_written() {
                 .collect(),
         ),
     ] {
+        if !super::native_target_enabled(target) {
+            continue;
+        }
         assert_eq!(asm_text(src, target, false), want, "{target:?}");
     }
 }
 
 // Emits a relocatable object, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm"))]
 #[test]
 fn a_naked_function_refuses_what_needs_a_frame() {
     // An operand computation that calls, reaches an automatic object or spills.
@@ -4264,7 +4350,7 @@ fn a_naked_function_refuses_what_needs_a_frame() {
                   { asm volatile(\"\" :: \"m\"((struct s){1, 2})); }\n";
     let spill = "long a, b, c;\n__attribute__((naked)) void entry(void)\n\
                  { asm volatile(\"\" :: \"r\"(a + 1), \"r\"(b + 1), \"r\"(c + 1)); }\n";
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         for (src, why, pool) in [
             (call, "no frame to make a call from", usize::MAX),
             (object, "no frame for an automatic object", usize::MAX),
@@ -4279,6 +4365,9 @@ fn a_naked_function_refuses_what_needs_a_frame() {
             assert!(err.contains(why), "{target:?}: {err}");
         }
     }
+    if !super::native_target_enabled(crate::Target::LinuxAarch64) {
+        return;
+    }
     // aarch64 stages a register output to an object, which needs a frame.
     let output = "int g;\n__attribute__((naked)) void entry(void)\n\
                   { asm volatile(\"mov %w0, w1\" : \"=r\"(g)); asm(\"ret\"); }\n";
@@ -4292,7 +4381,7 @@ fn a_naked_function_refuses_what_needs_a_frame() {
 }
 
 // Emits a relocatable object, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm"))]
 #[test]
 fn a_naked_function_s_statements_are_emitted_or_refused() {
     crate::badc_codegen::ssa::reg_alloc::with_default_registers(|| {
@@ -4318,7 +4407,7 @@ fn a_naked_function_s_statements_are_emitted_or_refused() {
                 "no prologue to read a parameter in",
             ),
         ] {
-            for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+            for &target in super::ELF_TARGETS {
                 let err = asm_emit(&naked(body), target, false)
                     .err()
                     .unwrap_or_default();
@@ -4326,11 +4415,12 @@ fn a_naked_function_s_statements_are_emitted_or_refused() {
             }
         }
         // An object whose address is not taken lives in a register.
-        for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+        for &target in super::ELF_TARGETS {
             let body = "int x = g ? g : 1; asm(\"\" :: \"r\"(x)); asm(\"ret\");";
             let res = asm_emit(&naked(body), target, false);
             assert!(res.is_ok(), "{target:?}: {body}: {res:?}");
         }
+        #[cfg(badc_x86_64)]
         for (body, want) in [
             ("(void) a; ; asm(\"ret\");", &[0xc3u8][..]),
             // movl $1, g(%rip); retq
@@ -4354,7 +4444,7 @@ fn a_naked_function_s_statements_are_emitted_or_refused() {
 }
 
 // Emits a relocatable object, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm"))]
 #[test]
 fn a_naked_function_s_parameters_take_no_entry_copy() {
     // No prologue copies or narrows a parameter, and the end of the body
@@ -4362,7 +4452,9 @@ fn a_naked_function_s_parameters_take_no_entry_copy() {
     let src = "struct big { long a[6]; };\n\
                __attribute__((naked)) struct big f(struct big s, float x, long double y, int n)\n\
                { asm(\"ret\"); }\n";
+    #[cfg(badc_x86_64)]
     assert_eq!(asm_text(src, crate::Target::LinuxX64, false), [0xc3]);
+    #[cfg(badc_aarch64)]
     assert_eq!(
         asm_text(src, crate::Target::LinuxAarch64, false),
         0xd65f_03c0_u32.to_le_bytes()
@@ -4370,14 +4462,14 @@ fn a_naked_function_s_parameters_take_no_entry_copy() {
 }
 
 // Emits a relocatable object, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_x86_64))]
 #[test]
 fn x64_constant_immediate_operand_takes_no_capture_slot() {
     // An immediate that folds to a constant is printed into the text and
     // has no runtime storage, so it takes no capture slot and reserves no
     // frame: the function stays a full leaf.
     let src = "void f(void) { __asm__ volatile(\"addl %0, %%eax\" : : \"i\"(12) : \"eax\"); }\n";
-    for optimize in [false, true] {
+    for &optimize in super::optimization_levels() {
         let text = asm_text(src, crate::Target::LinuxX64, optimize);
         assert_ne!(
             text[0], 0x55,
@@ -4393,7 +4485,7 @@ fn x64_constant_immediate_operand_takes_no_capture_slot() {
 }
 
 // Emits a relocatable object, so it needs `native-emit`.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_x86_64))]
 #[test]
 fn x64_framed_asm_goto_branch_and_section_field_share_the_trampoline() {
     // The patch-site contract with exit work pending: a runtime
@@ -4438,6 +4530,7 @@ fn x64_framed_asm_goto_branch_and_section_field_share_the_trampoline() {
     );
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn asm_operands_are_separated_by_commas() {
     // The operand sections are separated by `:` and may be empty; the
@@ -4540,6 +4633,7 @@ fn clobber_masks(src: &str, target: crate::Target) -> Result<(u32, u32), String>
 /// and AArch64's 31st. Names of registers the allocator never assigns
 /// clobber nothing; a name both refuse is refused, and so is one only one of
 /// them takes that badc never accepted.
+#[cfg(feature = "inline-asm")]
 #[test]
 fn clobber_names_resolve_to_their_registers() {
     use crate::Target::{LinuxAarch64, LinuxX64};
@@ -4668,7 +4762,7 @@ fn clobber_names_resolve_to_their_registers() {
 /// A statement that lists sp as clobbered, under any spelling naming it, has
 /// no sp save or restore around its template, and the frame follows a move the
 /// template makes without naming sp, in a full leaf too.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm"))]
 #[test]
 fn a_declared_stack_pointer_clobber_moves_sp_and_the_frame_follows() {
     const MOV_RAX_TO_RSP: [u8; 3] = [0x48, 0x89, 0xC4];
@@ -4691,34 +4785,42 @@ fn a_declared_stack_pointer_clobber_moves_sp_and_the_frame_follows() {
             .expect(".text");
         s.bytes.clone()
     };
-    for name in ["rsp", "%esp", "#sp", "7"] {
-        let x64 = text(
-            "mov %0, %%rsp",
-            name,
-            crate::Target::LinuxX64,
-            false,
-            "use(p);",
-        );
-        assert!(
-            x64.windows(3).any(|w| w == MOV_RAX_TO_RSP),
-            "{name}: the template"
-        );
-        assert!(
-            !x64.windows(3)
-                .any(|w| w == RSP_TO_FRAME || w == FRAME_TO_RSP),
-            "{name}: an rsp save or restore around the template: {x64:02x?}"
-        );
-        for (optimize, tail) in [(true, "use(p);"), (false, ""), (true, "")] {
-            let pushes = text("pushq $0x77", name, crate::Target::LinuxX64, optimize, tail);
-            // `leave` restores rsp from the frame, then a return or the jump
-            // of a tail call.
-            let jumps =
-                pushes.len() > 6 && pushes[pushes.len() - 6..pushes.len() - 4] == [0xC9, 0xE9];
-            assert!(
-                pushes.ends_with(&LEAVE_RET) || jumps,
-                "{name} {tail:?}: the return: {pushes:02x?}"
+    if super::native_target_enabled(crate::Target::LinuxX64) {
+        for name in ["rsp", "%esp", "#sp", "7"] {
+            let x64 = text(
+                "mov %0, %%rsp",
+                name,
+                crate::Target::LinuxX64,
+                false,
+                "use(p);",
             );
+            assert!(
+                x64.windows(3).any(|w| w == MOV_RAX_TO_RSP),
+                "{name}: the template"
+            );
+            assert!(
+                !x64.windows(3)
+                    .any(|w| w == RSP_TO_FRAME || w == FRAME_TO_RSP),
+                "{name}: an rsp save or restore around the template: {x64:02x?}"
+            );
+            for (optimize, tail) in [(true, "use(p);"), (false, ""), (true, "")] {
+                if optimize && !cfg!(feature = "optimizer") {
+                    continue;
+                }
+                let pushes = text("pushq $0x77", name, crate::Target::LinuxX64, optimize, tail);
+                // `leave` restores rsp from the frame, then a return or the jump
+                // of a tail call.
+                let jumps =
+                    pushes.len() > 6 && pushes[pushes.len() - 6..pushes.len() - 4] == [0xC9, 0xE9];
+                assert!(
+                    pushes.ends_with(&LEAVE_RET) || jumps,
+                    "{name} {tail:?}: the return: {pushes:02x?}"
+                );
+            }
         }
+    }
+    if !super::native_target_enabled(crate::Target::LinuxAarch64) {
+        return;
     }
     let sets_sp = |w: u32| w & 0xFFFF_FC1F == 0x9100_001F;
     // The `bl`, or the `b` a tail call ends the function with.
@@ -4749,9 +4851,11 @@ fn a_declared_stack_pointer_clobber_moves_sp_and_the_frame_follows() {
             1,
             "{name}: only the template writes sp ahead of the call: {moves:08x?}"
         );
-        let nop = words("nop", true, "use(p);");
-        assert!(nop.contains(&MOV_SP_X29), "{name}: the return: {nop:08x?}");
-        for optimize in [false, true] {
+        if cfg!(feature = "optimizer") {
+            let nop = words("nop", true, "use(p);");
+            assert!(nop.contains(&MOV_SP_X29), "{name}: the return: {nop:08x?}");
+        }
+        for &optimize in super::optimization_levels() {
             let leaf = words("sub sp, sp, #16", optimize, "");
             assert!(
                 leaf.contains(&MOV_SP_X29),
@@ -4764,7 +4868,7 @@ fn a_declared_stack_pointer_clobber_moves_sp_and_the_frame_follows() {
 /// A single-file image applies no relocation operator, which only the link
 /// does: the thread-local operators of an asm operand are refused as such,
 /// not as an undefined reference to the variable the unit defines.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_aarch64))]
 #[test]
 fn a_single_file_image_refuses_a_thread_local_operator() {
     use crate::{Compiler, NativeOptions, Target};
@@ -4785,7 +4889,12 @@ fn a_single_file_image_refuses_a_thread_local_operator() {
     assert!(msg.contains("relocation operator on `tv`"), "{msg}");
 }
 
-#[cfg(feature = "native-emit")]
+#[cfg(all(
+    feature = "native-emit",
+    feature = "inline-asm",
+    feature = "optimizer",
+    badc_x86_64
+))]
 #[test]
 fn x64_flag_output_fuses_into_branch_and_select() {
     let branch_src = "\
@@ -4826,7 +4935,12 @@ fn x64_flag_output_fuses_into_branch_and_select() {
     );
 }
 
-#[cfg(feature = "native-emit")]
+#[cfg(all(
+    feature = "native-emit",
+    feature = "inline-asm",
+    feature = "optimizer",
+    badc_x86_64
+))]
 #[test]
 fn x64_omit_fp_allows_safe_inline_asm() {
     let src = "\
@@ -4847,7 +4961,7 @@ fn x64_omit_fp_allows_safe_inline_asm() {
 /// The Apple syntax writes the arrangement on the mnemonic and the vector
 /// registers bare; LLVM matches a bare register to the `qN` a form takes in a
 /// 128-bit arrangement. `mov` takes any arrangement. The words are clang's.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_aarch64))]
 #[test]
 fn a64_asm_takes_the_arrangement_on_the_mnemonic() {
     for (insn, word) in [
@@ -4876,7 +4990,7 @@ fn a64_asm_takes_the_arrangement_on_the_mnemonic() {
 
 /// Nine `x` operands take v0..v8; v8 is callee-saved (AAPCS64), so the
 /// prologue saves d8 once an operand takes it.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_aarch64))]
 #[test]
 fn a64_asm_simd_operands_past_v7_save_the_callee_saved_half() {
     let src = "typedef unsigned v4 __attribute__((vector_size(16)));\n\
@@ -4892,7 +5006,7 @@ fn a64_asm_simd_operands_past_v7_save_the_callee_saved_half() {
             || (w & 0xFFC0_001F) == 0xFD00_0008
             || ((w & 0xFE40_0000) == 0x6C00_0000 && (w & 0x1F == 8 || (w >> 10) & 0x1F == 8))
     };
-    for optimize in [false, true] {
+    for &optimize in super::optimization_levels() {
         let text = asm_text(src, crate::Target::LinuxAarch64, optimize);
         let words = text
             .chunks(4)
@@ -4906,7 +5020,7 @@ fn a64_asm_simd_operands_past_v7_save_the_callee_saved_half() {
 
 /// A symbol operand in an instruction that takes none is refused with the
 /// target named once.
-#[cfg(feature = "native-emit")]
+#[cfg(all(feature = "native-emit", feature = "inline-asm", badc_aarch64))]
 #[test]
 fn a64_asm_symbol_operand_error_names_the_target_once() {
     let src = "void f(void) { __asm__ volatile(\"add x0, x1, foo\"); }\n";

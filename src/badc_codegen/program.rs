@@ -1,3 +1,4 @@
+use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -391,13 +392,13 @@ pub struct Program {
     /// equivalent extern-array decay). The target is defined in another
     /// translation unit, so the slot at `data_offset` must hold that
     /// symbol's runtime address, resolved by name at link time -- unlike
-    /// [`DataReloc`], whose target is a known offset in this unit's data.
+    /// `DataReloc`, whose target is a known offset in this unit's data.
     pub extern_data_relocs: Vec<ExternDataReloc>,
     /// Function-pointer initializers in the data segment. Each
     /// entry says "byte `data_offset` of the data segment must
     /// hold the runtime code address of the function whose first
     /// instruction is at ent_pc `target_ent_pc`". Per-format
-    /// writer handling mirrors `data_relocs` -- see [`CodeReloc`]
+    /// writer handling mirrors `data_relocs` -- see `CodeReloc`
     /// for the per-format strategy.
     pub code_relocs: Vec<CodeReloc>,
     /// `(ent_pc, binding index)` of each libc trampoline: the function a static
@@ -421,16 +422,16 @@ pub struct Program {
     /// Address-constant initializers of `_Thread_local` objects (C99
     /// 6.7.8p4). `data_offset` is a byte offset into [`Self::tls_data`],
     /// the initialization template the runtime copies per thread; the
-    /// target is an object in [`Self::data`], as for [`DataReloc`].
+    /// target is an object in [`Self::data`], as for `DataReloc`.
     /// The relocation applies to the template image at load time and the
     /// per-thread copies inherit the relocated value: every supported
     /// format materializes the template as ordinary loadable bytes
     /// (`.tdata`, `__DATA,__thread_data`, the PE `.data` TLS blob) and
     /// applies image relocations before any thread's block exists.
     pub tls_data_relocs: Vec<DataReloc>,
-    /// [`ExternDataReloc`] whose slot is in [`Self::tls_data`].
+    /// `ExternDataReloc` whose slot is in [`Self::tls_data`].
     pub tls_extern_data_relocs: Vec<ExternDataReloc>,
-    /// [`CodeReloc`] whose slot is in [`Self::tls_data`].
+    /// `CodeReloc` whose slot is in [`Self::tls_data`].
     pub tls_code_relocs: Vec<CodeReloc>,
     /// Functions the program asked to expose externally via
     /// `#pragma export(<name>)`. Each entry pairs the source
@@ -619,6 +620,83 @@ pub struct Program {
 }
 
 impl Program {
+    /// An empty translation unit with no implicit storage or code.
+    pub(crate) fn empty(target: crate::badc_codegen::Target) -> Program {
+        Program {
+            target,
+            data: Vec::new(),
+            file_asm: Vec::new(),
+            asm_weak_names: Vec::new(),
+            asm_global_names: Vec::new(),
+            asm_definitions: Default::default(),
+            asm_visibility: Vec::new(),
+            variant_pcs: Vec::new(),
+            asm_unit: false,
+            asm_file_names: Vec::new(),
+            asm_idents: Vec::new(),
+            data_ro_len: 0,
+            data_relro_len: 0,
+            zero_fill_len: 0,
+            data_object_starts: Vec::new(),
+            const_data_ranges: Vec::new(),
+            data_pad_ranges: Vec::new(),
+            data_align_marks: Vec::new(),
+            entry_pc: 0,
+            warnings: Vec::new(),
+            diag_control: Default::default(),
+            notes: Vec::new(),
+            tls_data: Vec::new(),
+            tls_init_size: 0,
+            tls_zero_fill_len: 0,
+            tls_align: 8,
+            data_relocs: Vec::new(),
+            extern_data_relocs: Vec::new(),
+            code_relocs: Vec::new(),
+            sys_trampolines: Vec::new(),
+            bind_trampoline_slots: false,
+            weak_refs_by_name: false,
+            interposable_refs: false,
+            no_plt_calls: false,
+            fp_contract_fast: false,
+            tls_data_relocs: Vec::new(),
+            tls_extern_data_relocs: Vec::new(),
+            tls_code_relocs: Vec::new(),
+            exports: Vec::new(),
+            exported_objects: Vec::new(),
+            dylibs: Vec::new(),
+            dllmain_pc: None,
+            source_files: Vec::new(),
+            source_path: String::new(),
+            dwarf_language: DW_LANG_C99,
+            debug_names: BTreeMap::new(),
+            variables: Vec::new(),
+            structs: Vec::new(),
+            quals: Default::default(),
+            typedefs: Vec::new(),
+            prototypes: Vec::new(),
+            zig_translation: String::new(),
+            enums: Vec::new(),
+            entry_name: None,
+            entry_pragma: None,
+            default_libs: Vec::new(),
+            linker_directives: Vec::new(),
+            auto_includes: Vec::new(),
+            freestanding: false,
+            x86_features: crate::badc_codegen::X86Features::NONE,
+            no_fp_regs: false,
+            wasm_simd128: false,
+            strlen_folds: false,
+            data_align: 8,
+            image_align_error: None,
+            subsystem: None,
+            symbols: Vec::new(),
+            bodies: Default::default(),
+            extern_function_imports: Vec::new(),
+            init_funcs: Vec::new(),
+            function_aliases: Vec::new(),
+        }
+    }
+
     /// The notes of the references left undefined, by link name.
     pub fn undefined_notes(&self) -> alloc::collections::BTreeMap<String, String> {
         (self.symbols.iter())
@@ -925,7 +1003,7 @@ pub struct VariableInfo {
     /// one-dimensional array, whose extent `array_size` already gives.
     pub array_dims: Vec<i64>,
     /// How the declaration spelled the type; see
-    /// [`crate::badc_codegen::symbol::DeclSpelling`]. Debug info only.
+    /// `crate::badc_codegen::symbol::DeclSpelling`. Debug info only.
     pub decl_spelling: crate::badc_codegen::symbol::DeclSpelling,
     /// Closing line of the lexical block owning this local in `decl_file`,
     /// or `0` for function-scope bindings.
@@ -938,6 +1016,11 @@ pub struct VariableInfo {
     /// Modula-2 open array parameter, passed as a pointer to its first
     /// element, which `type_tag` is the type of.
     pub vla_high: bool,
+    /// The remaining highest-index slots of a multidimensional open
+    /// array, outermost first after the size slot of `vla_slots`. In a
+    /// capture frame the bounds share the pointer's slot and follow the
+    /// pointer at successive eight-byte offsets.
+    pub vla_extra_high_slots: Box<[i64]>,
     /// Byte offset of the object from the address of `fp_slot`, for an
     /// object packed inside a slot's storage, such as a nested procedure's
     /// capture frame.
@@ -973,6 +1056,7 @@ impl VariableInfo {
             scope_end_line: 0,
             vla_slots: None,
             vla_high: false,
+            vla_extra_high_slots: Box::default(),
             slot_offset: 0,
         }
     }
@@ -1283,85 +1367,8 @@ mod data_offset_tests {
         }
     }
 
-    /// A `Program` with no content, for seeding one offset per field.
-    fn empty_program() -> Program {
-        Program {
-            target: crate::badc_codegen::target::Target::host(),
-            data: Vec::new(),
-            file_asm: Vec::new(),
-            asm_weak_names: Vec::new(),
-            asm_global_names: Vec::new(),
-            asm_definitions: Default::default(),
-            asm_visibility: Vec::new(),
-            variant_pcs: Vec::new(),
-            asm_unit: false,
-            asm_file_names: Vec::new(),
-            asm_idents: Vec::new(),
-            data_ro_len: 0,
-            data_relro_len: 0,
-            zero_fill_len: 0,
-            data_object_starts: Vec::new(),
-            const_data_ranges: Vec::new(),
-            data_pad_ranges: Vec::new(),
-            data_align_marks: Vec::new(),
-            entry_pc: 0,
-            warnings: Vec::new(),
-            diag_control: Default::default(),
-            notes: Vec::new(),
-            tls_data: Vec::new(),
-            tls_init_size: 0,
-            tls_zero_fill_len: 0,
-            tls_align: 8,
-            data_relocs: Vec::new(),
-            extern_data_relocs: Vec::new(),
-            code_relocs: Vec::new(),
-            sys_trampolines: Vec::new(),
-            bind_trampoline_slots: false,
-            weak_refs_by_name: false,
-            interposable_refs: false,
-            no_plt_calls: false,
-            fp_contract_fast: false,
-            tls_data_relocs: Vec::new(),
-            tls_extern_data_relocs: Vec::new(),
-            tls_code_relocs: Vec::new(),
-            exports: Vec::new(),
-            exported_objects: Vec::new(),
-            dylibs: Vec::new(),
-            dllmain_pc: None,
-            source_files: Vec::new(),
-            source_path: String::new(),
-            dwarf_language: DW_LANG_C99,
-            debug_names: BTreeMap::new(),
-            variables: Vec::new(),
-            structs: Vec::new(),
-            quals: Default::default(),
-            typedefs: Vec::new(),
-            prototypes: Vec::new(),
-            zig_translation: String::new(),
-            enums: Vec::new(),
-            entry_name: None,
-            entry_pragma: None,
-            default_libs: Vec::new(),
-            linker_directives: Vec::new(),
-            auto_includes: Vec::new(),
-            freestanding: false,
-            x86_features: crate::badc_codegen::X86Features::NONE,
-            no_fp_regs: false,
-            wasm_simd128: false,
-            strlen_folds: false,
-            data_align: 8,
-            image_align_error: None,
-            subsystem: None,
-            symbols: Vec::new(),
-            bodies: Default::default(),
-            extern_function_imports: Vec::new(),
-            init_funcs: Vec::new(),
-            function_aliases: Vec::new(),
-        }
-    }
-
     fn seeded() -> Program {
-        let mut p = empty_program();
+        let mut p = Program::empty(crate::badc_codegen::Target::host());
         p.data = alloc::vec![0u8; 1024];
         p.data_object_starts = alloc::vec![16];
         p.data_pad_ranges = alloc::vec![(24, 32)];

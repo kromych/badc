@@ -360,8 +360,53 @@ fn a_link_the_set_does_not_serve_compiles_the_sources() {
     }
 }
 
-/// `--emit-runtime-sets` writes the set of every target at both levels,
-/// and a link reads them as written.
+/// WASI links take the same optimized pool at both levels. The source
+/// path and the prebuilt path must select the same objects in order.
+#[test]
+fn wasi_runtime_sets_match_the_source_link() {
+    let dir = TempDir::new("badc-wasi-set");
+    let sets = dir.join("sets");
+    std::fs::write(
+        dir.join("p.c"),
+        r#"
+#include <stdio.h>
+#include <math.h>
+#include <stdlib.h>
+int main(int argc, char **argv) {
+    double x = argc > 1 ? atof(argv[1]) : 1.0;
+    printf("%.3f", sin(x) + log(x));
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+    for arch in [badc::Target::Wasm32Wasi, badc::Target::Wasm64Wasi] {
+        let target = arch.id_str();
+        for flags in [["-O0"], ["-O"]] {
+            let src = link_by(&dir, target, "p.c", &flags, "src", &mut provided(None));
+            let set = link_by(
+                &dir,
+                target,
+                "p.c",
+                &flags,
+                "set",
+                &mut provided(Some(&sets)),
+            );
+            assert!(set == src, "different WASI modules for {target} {flags:?}");
+        }
+        if badc::embedded_runtime_set(arch, true).is_none() {
+            let path = sets
+                .join(badc::SOURCE_FINGERPRINT)
+                .join(format!("{target}-O.a"));
+            let bytes = std::fs::read(path).expect("generated WASI runtime set");
+            let set = badc::RuntimeSet::read(&bytes, arch, true).expect("read WASI runtime set");
+            assert!(!set.pool.is_empty());
+        }
+    }
+}
+
+/// `--emit-runtime-sets` writes every supported set and a link reads
+/// them as written.
 #[test]
 fn emitted_runtime_sets_serve_every_target() {
     let dir = TempDir::new("badc-runtime-set-emit");
@@ -387,6 +432,7 @@ fn emitted_runtime_sets_serve_every_target() {
     let mut want: Vec<String> = (TARGETS.iter())
         .flat_map(|t| [format!("{t}-O.a"), format!("{t}-O0.a")])
         .collect();
+    want.extend(["wasm32-wasi-O.a".to_owned(), "wasm64-wasi-O.a".to_owned()]);
     want.sort();
     let names: Vec<&str> = written.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(names, want);
@@ -482,7 +528,7 @@ fn the_embedded_sets_check_names_what_the_binary_holds() {
     );
     if out.status.success() {
         assert!(
-            stdout.contains("10 embedded runtime sets match"),
+            stdout.contains("12 embedded runtime sets match"),
             "{stdout}"
         );
     } else {

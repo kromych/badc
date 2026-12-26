@@ -18,22 +18,20 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     ) -> IrVal {
         let va = self.lower_operand(a, &[vb]);
         let a_addr = self.as_addr(va, a.ty);
-        let vb_val = if matches!(vb.kind, HirExprKind::Undef) {
-            a_addr
-        } else {
-            let vv = self.lower_expr(vb);
-            self.as_addr(vv, vb.ty)
-        };
+        let vv = self.lower_expr(vb);
+        let b_addr = self.as_addr(vv, vb.ty);
         let dst = self.alloc_vector_temp(ty);
-        let b_ty = if matches!(vb.kind, HirExprKind::Undef) {
-            a.ty
-        } else {
-            vb.ty
-        };
+        // A nonnegative index into an empty first operand can only
+        // represent an undefined mask lane. It has no source to load.
+        let empty = self.types().is_zero_sized(a.ty);
+        if empty && self.safety && mask.iter().any(|&m| m >= 0) {
+            self.fill_undefined(dst, self.types().size_of(ty));
+        }
         for (i, &m) in mask.iter().enumerate() {
             let ev = match m >= 0 {
+                true if empty => continue,
                 true => self.load_lane(a_addr, a.ty, m as u32),
-                false => self.load_lane(vb_val, b_ty, !m as u32),
+                false => self.load_lane(b_addr, vb.ty, !m as u32),
             };
             self.store_lane(dst, ty, i as u32, ev);
         }
@@ -76,12 +74,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     }
 
     pub(super) fn lower_reduce(&mut self, op: HirReduceOp, val: &HirExpr) -> IrVal {
+        let (vlen, elem_ty) = match self.types().get(val.ty) {
+            TypeKind::Vector(v) if v.len > 0 => (v.len, v.child),
+            _ => unreachable!("Sema requires a nonempty vector for @reduce"),
+        };
         let vv = self.lower_expr(val);
         let vaddr = self.as_addr(vv, val.ty);
-        let (vlen, elem_ty) = match self.types().get(val.ty) {
-            TypeKind::Vector(v) => (v.len, v.child),
-            _ => return IrVal::Scalar(self.b.imm(0)),
-        };
         if self.is_soft_float(elem_ty) {
             return self.soft_reduce(op, vaddr, val.ty, vlen);
         }
@@ -156,7 +154,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     let cmp = self.float_min_max_takes(op == HirReduceOp::Min, c, a);
                     self.emit_select_scalar(cmp, c, a, op_ty)
                 }
-                _ => a,
+                _ => unreachable!("Sema rejects bitwise reductions on floats"),
             };
             let r = if is_f32 { self.b.mark_f32(res) } else { res };
             if is_f16 { self.emit_f32_to_f16(r) } else { r }

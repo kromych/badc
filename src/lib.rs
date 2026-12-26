@@ -143,6 +143,7 @@ pub mod badc_codegen;
 pub mod c3;
 pub mod c5;
 mod depth;
+mod translation_time;
 pub use depth::fit_expr_depth_to_stack;
 #[cfg(feature = "native-emit")]
 mod emit;
@@ -161,6 +162,7 @@ mod runtime;
 pub mod zig;
 
 pub use badc_backend::*;
+pub use badc_codegen::asm::{AssemblerOptions, assemble};
 #[cfg(feature = "std")]
 pub use badc_codegen::use_jobserver;
 pub use badc_codegen::{

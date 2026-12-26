@@ -535,6 +535,24 @@ fn zig_safety_panic_goes_to_stderr() {
             true,
         ),
         (
+            "sparse_union",
+            "const E = enum(u64) { a = 0, b = 1 << 60 };\n\
+             const U = union(E) { a: u32, b: u32 };\n\
+             var u: U = .{ .a = 1 };\n\
+             pub fn main() void { const p = &u; p.b += 1; }\n",
+            "panic: access of union field 'b' while field 'a' is active\n",
+            false,
+        ),
+        (
+            "wide_union",
+            "const E = enum(u257) { a = 0, b = 1, c = 1 << 256 };\n\
+             const U = union(E) { a: u32, b: u32, c: u32 };\n\
+             var u: U = .{ .c = 1 };\n\
+             pub fn main() void { const p = &u; p.b += 1; }\n",
+            "panic: access of union field 'b' while field 'c' is active\n",
+            false,
+        ),
+        (
             "catch",
             "fn g(k: u8) error{Boom}!u8 {\n    return if (k == 1) error.Boom else k;\n}\npub fn main() u8 {\n    return g(1) catch unreachable;\n}\n",
             "panic: attempt to unwrap error: Boom\n",
@@ -576,6 +594,54 @@ fn zig_safety_panic_goes_to_stderr() {
             let want = if panics { message } else { "" };
             assert_eq!(stderr, want, "{name} {mode}");
         }
+    }
+}
+
+/// A failed sentinel check prints every digit, even for non-word widths
+/// and a signed minimum whose magnitude does not fit in the signed type.
+#[test]
+fn zig_wide_sentinel_mismatches_print_both_values() {
+    let dir = TempDir::new("badc-cli-zig-wide-sentinel");
+    let high = "115792089237316195423570985008687907853269984665640564039457584007913129639936";
+    for (ty, expected, found) in [
+        ("u100", "0", "18446744073709551616"),
+        ("i128", "-5", "-170141183460469231731687303715884105728"),
+        ("u128", "340282366920938463463374607431768211455", "0"),
+        ("u257", high, "7"),
+        ("u257", "1", high),
+    ] {
+        let src = dir.join("sentinel.zig");
+        std::fs::write(
+            &src,
+            format!(
+                "var buf = [_]{ty}{{ 1, {found} }};\n\
+                 pub fn main() void {{\n\
+                     var n: usize = 1; _ = &n;\n\
+                     const s: [:{expected}]{ty} = buf[0..n :{expected}]; _ = s;\n\
+                 }}\n"
+            ),
+        )
+        .unwrap();
+        let bin = exe_path(&dir, "sentinel");
+        let out = badc()
+            .args(["--zig-mode=debug", "-O", "--verify-ssa"])
+            .arg(&src)
+            .arg("-o")
+            .arg(&bin)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{ty}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let run = Command::new(&bin).output().unwrap();
+        assert!(!run.status.success(), "{ty}");
+        assert_eq!(
+            String::from_utf8_lossy(&run.stderr),
+            format!("panic: sentinel mismatch: expected {expected}, found {found}\n"),
+            "{ty}"
+        );
     }
 }
 
@@ -649,6 +715,77 @@ fn zig_trap_executes_a_trap_instruction() {
     {
         let code = run.status.code().map(|c| c as u32);
         assert!(code.is_some_and(|c| c >= 0x8000_0000), "{:?}", run.status);
+    }
+}
+
+/// Keep 24 results live across setjmp. The calls between setjmp and
+/// longjmp must leave the spill slots holding the first 24 values intact.
+#[cfg(unix)]
+#[test]
+fn zig_preserves_live_values_across_longjmp() {
+    use std::fmt::Write;
+
+    let dir = TempDir::new("badc-zig-longjmp");
+    let zig = dir.join("spill.zig");
+    let c = dir.join("driver.c");
+    let mut source = String::from(
+        "extern fn supply(i: c_int) c_int;\n\
+         extern fn consume(i: c_int) void;\n\
+         extern fn setjmp(env: *anyopaque) c_int;\n\
+         extern fn longjmp(env: *anyopaque, n: c_int) noreturn;\n\
+         export fn spill_check(env: *anyopaque) c_int {\n",
+    );
+    let values = |prefix: &str, start: i32, source: &mut String| {
+        let mut names = Vec::new();
+        for i in 0..24 {
+            let name = format!("{prefix}{i}");
+            writeln!(source, "const {name} = supply({});", start + i).unwrap();
+            names.push(name);
+        }
+        names.join(" + ")
+    };
+    let before = values("v", 0, &mut source);
+    source.push_str("if (setjmp(env) == 0) {\n");
+    let after = values("t", 1000, &mut source);
+    writeln!(
+        source,
+        "consume({after}); longjmp(env, 1); }} return {before}; }}"
+    )
+    .unwrap();
+    std::fs::write(&zig, source).unwrap();
+    std::fs::write(
+        &c,
+        r#"
+#include <setjmp.h>
+extern int spill_check(void *);
+static volatile int consumed;
+int supply(int n) { return 3*n + 7; }
+void consume(int n) { consumed = n; }
+int main(void) {
+    jmp_buf env;
+    int sum = spill_check(env);
+    // Sum 3*n+7 over 0..23 and over 1000..1023.
+    return sum != 996 || consumed != 72996;
+}
+"#,
+    )
+    .unwrap();
+    for (tag, flags) in [("plain", vec![]), ("opt", vec!["-O", "--verify-ssa"])] {
+        let exe = exe_path(&dir, tag);
+        let build = badc()
+            .args(flags)
+            .arg(&zig)
+            .arg(&c)
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .expect("build Zig and C");
+        assert!(
+            build.status.success(),
+            "{tag}: {}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        assert_eq!(Command::new(exe).status().unwrap().code(), Some(0), "{tag}");
     }
 }
 
@@ -990,6 +1127,49 @@ pub fn main() u8 {
         Some(42),
         "{}",
         String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[test]
+fn zig_std_reports_an_older_library_at_the_supplied_path() {
+    let dir = TempDir::new("badc-zig-old-std");
+    let root = dir.join("root.zig");
+    let std_dir = dir.join("std");
+    std::fs::create_dir(&std_dir).unwrap();
+    let lib = std_dir.join("std.zig");
+    std::fs::write(&lib, "pub const debug = struct {};\n").unwrap();
+    std::fs::write(&root, "export fn demo() void {}\n").unwrap();
+    let build = |path: &std::path::Path| {
+        badc()
+            .arg("--zig-std")
+            .arg(path)
+            .arg("-c")
+            .arg(&root)
+            .arg("-o")
+            .arg(dir.join("demo.o"))
+            .output()
+            .unwrap()
+    };
+    for path in [&std_dir, &lib] {
+        let out = build(path);
+        let msg = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{msg}");
+        assert!(
+            msg.contains(&format!("--zig-std `{}`", path.display())),
+            "{msg}"
+        );
+        assert!(
+            msg.contains("lang.zig") && msg.contains("Zig 0.17.1"),
+            "{msg}"
+        );
+        assert!(!msg.contains("<builtin>"), "{msg}");
+    }
+    std::fs::write(std_dir.join("lang.zig"), "").unwrap();
+    let out = build(&std_dir);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
     );
 }
 
@@ -1715,6 +1895,59 @@ fn zig_module_rooted_at_a_c_header_is_its_translation() {
     assert_eq!(named.file_name(), Some("add.zig".as_ref()), "{err}");
     let text = std::fs::read_to_string(named).unwrap();
     assert!(text.contains("pub const BAD = @compileError("), "{text}");
+}
+
+/// C callers can use weak definitions from a translated header. A strong
+/// definition in a separate unit replaces the function and the object.
+#[test]
+fn zig_header_dependencies_keep_weak_definitions_replaceable() {
+    let dir = TempDir::new("badc-cli-zig-weak-header");
+    let header = dir.join("w.h");
+    let root = dir.join("root.zig");
+    let caller = dir.join("caller.c");
+    std::fs::write(
+        &header,
+        "__attribute__((weak)) int wfn(void) { return 3; }\n\
+         __attribute__((weak)) int wdata = 5;\n\
+         int sfn(void) { return 4; }\n\
+         int from_c(void);\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &root,
+        "const c = @import(\"c\");\n\
+         pub fn main() u8 { return @intCast(c.sfn() + c.from_c()); }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &caller,
+        "extern int wfn(void); extern int wdata;\n\
+         int from_c(void) { return wfn() + wdata; }\n",
+    )
+    .unwrap();
+    let strong = dir.join("strong.c");
+    std::fs::write(&strong, "int wfn(void) { return 20; } int wdata = 11;\n").unwrap();
+    for (name, expected) in [("weak", 12), ("strong", 35)] {
+        let exe = exe_path(&dir, name);
+        let mut cmd = badc();
+        cmd.arg(format!("--zig-dep=c={}", header.display()))
+            .arg(&root)
+            .arg(&caller);
+        if name == "strong" {
+            cmd.arg(&strong);
+        }
+        let out = cmd.arg("-o").arg(&exe).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            Command::new(exe).status().unwrap().code(),
+            Some(expected),
+            "{name}"
+        );
+    }
 }
 
 /// A C function defined in a translated header is a Zig function: a

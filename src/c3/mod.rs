@@ -28,7 +28,7 @@ use crate::badc_codegen::target::Target;
 
 pub use diag::{C3Error, Phase};
 pub use dump::dump_file;
-pub use irgen::{LowerOptions, lower_to_program};
+pub use irgen::{LowerOptions, ObjectGroup, lower_to_program};
 pub use parser::parse;
 pub use sema::{
     SemaConfig, SourceUnit, analyze_units, analyze_units_with_config, analyze_units_with_warnings,
@@ -44,8 +44,15 @@ pub use stdlib::{
 pub struct CompileOptions {
     pub target: Target,
     pub runtime_checks: bool,
+    /// Select the optimized value of `$$COMPILER_OPT_LEVEL`.
+    pub optimize: bool,
+    /// UTC seconds since the Unix epoch for `$$DATE` and `$$TIME`.
+    /// Absent an override, read the host clock once during analysis.
+    pub translation_time: Option<i64>,
     pub include_stdlib: bool,
     pub test_mode: bool,
+    /// For separate object emission, the explicit inputs precede imports.
+    pub object_group: Option<ObjectGroup>,
     pub default_module: String,
     pub debug_sources: Vec<(String, LineMap)>,
     pub debug_texts: Vec<String>,
@@ -66,8 +73,11 @@ impl Default for CompileOptions {
         Self {
             target: Target::host(),
             runtime_checks: true,
+            optimize: false,
+            translation_time: None,
             include_stdlib: true,
             test_mode: false,
+            object_group: None,
             default_module: String::from("main"),
             debug_sources: Vec::new(),
             debug_texts: Vec::new(),
@@ -85,6 +95,16 @@ impl Default for CompileOptions {
 impl CompileOptions {
     pub fn with_target(mut self, target: Target) -> Self {
         self.target = target;
+        self
+    }
+
+    pub fn with_optimize(mut self, optimize: bool) -> Self {
+        self.optimize = optimize;
+        self
+    }
+
+    pub fn with_translation_time(mut self, seconds: Option<i64>) -> Self {
+        self.translation_time = seconds;
         self
     }
 
@@ -195,6 +215,60 @@ pub fn compile_units_with_warnings(
     units: &[SourceUnit],
     opts: &CompileOptions,
 ) -> (Result<Program, Vec<C3Error>>, Vec<crate::diag::Diagnostic>) {
+    let (checked, warnings) = check_units_with_warnings(units, opts);
+    (checked.map(CheckedUnits::into_program), warnings)
+}
+
+/// Immutable semantic results, shared by the workers emitting separate objects.
+pub struct CheckedUnits {
+    typed: hir::TypedProgram,
+    target: Target,
+    facts: sema::LoweringFacts,
+    options: LowerOptions,
+    object_units: core::ops::Range<usize>,
+}
+
+impl CheckedUnits {
+    /// Lower all definitions into a single program.
+    pub fn into_program(self) -> Program {
+        irgen::lower_with_facts(
+            &self.typed,
+            self.target,
+            self.options,
+            Some(&self.facts),
+            0..0,
+        )
+    }
+
+    /// Lower just the indexed explicit input in an object group. Imported
+    /// units and the bundled standard library do not count toward the index.
+    pub fn lower_object(&self, index: usize) -> Option<Program> {
+        let primary = self.object_units.clone().nth(index)?;
+        let mut options = self.options.clone();
+        options.primary_source_idx = primary;
+        options.object_group = Some(ObjectGroup {
+            index,
+            count: self.object_units.len(),
+        });
+        Some(irgen::lower_with_facts(
+            &self.typed,
+            self.target,
+            options,
+            Some(&self.facts),
+            self.object_units.clone(),
+        ))
+    }
+}
+
+/// Analyze the inputs once before lowering individual objects. Set
+/// [`CompileOptions::object_group`] to identify the explicit inputs.
+pub fn check_units_with_warnings(
+    units: &[SourceUnit],
+    opts: &CompileOptions,
+) -> (
+    Result<CheckedUnits, Vec<C3Error>>,
+    Vec<crate::diag::Diagnostic>,
+) {
     let mut all_units = Vec::with_capacity(units.len());
     let mut debug_sources = Vec::new();
     let mut unit_sources = Vec::new();
@@ -231,24 +305,34 @@ pub fn compile_units_with_warnings(
         embedded_files: opts.embedded_files.clone(),
         unit_line_maps: debug_sources.iter().map(|(_, m)| m.clone()).collect(),
         unit_sources,
+        object_units: primary_idx
+            ..primary_idx
+                + opts
+                    .object_group
+                    .map_or(0, |group| group.count.min(units.len())),
         runtime_checks: opts.runtime_checks,
+        optimize: opts.optimize,
+        translation_time: opts.translation_time,
         compiler_rt_module: opts.compiler_rt_module.clone(),
         diag: opts.diag.clone(),
     };
-    let (typed, warnings) = analyze_units_with_warnings(&all_units, opts.target, &sema_cfg);
-    let program = typed.map(|typed| {
-        lower_to_program(
-            &typed,
-            opts.target,
-            LowerOptions {
-                runtime_checks: opts.runtime_checks,
-                test_mode: opts.test_mode,
-                debug_sources,
-                primary_source_idx: primary_idx,
-            },
-        )
+    let mut facts = sema::LoweringFacts::default();
+    let (typed, warnings) =
+        sema::analyze_for_lowering(&all_units, opts.target, &sema_cfg, &mut facts);
+    let checked = typed.map(|typed| CheckedUnits {
+        typed,
+        target: opts.target,
+        facts,
+        options: LowerOptions {
+            runtime_checks: opts.runtime_checks,
+            test_mode: opts.test_mode,
+            object_group: opts.object_group,
+            debug_sources,
+            primary_source_idx: primary_idx,
+        },
+        object_units: sema_cfg.object_units,
     });
-    (program, warnings)
+    (checked, warnings)
 }
 
 #[cfg(test)]

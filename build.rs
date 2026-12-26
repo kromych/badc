@@ -47,7 +47,32 @@ fn recorded_provenance() -> BTreeMap<String, String> {
     out
 }
 
+/// A native backend is available on its own architecture and in builds
+/// that enable it for cross-compilation.
+fn emit_native_backends() {
+    let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+    for backend in ["aarch64", "x86_64"] {
+        println!("cargo::rustc-check-cfg=cfg(badc_{backend})");
+        let feature = format!("CARGO_FEATURE_TARGET_{}", backend.to_ascii_uppercase());
+        if arch == backend || env::var_os(feature).is_some() {
+            println!("cargo::rustc-cfg=badc_{backend}");
+        }
+    }
+}
+
 fn main() {
+    emit_native_backends();
+    // C3's $$BUILD_DATE describes the compiler, independently of the
+    // translation time of a user's program. Keep source builds reproducible.
+    if env::var_os("CARGO_FEATURE_C3").is_some() {
+        println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
+        let epoch = env::var("SOURCE_DATE_EPOCH")
+            .ok()
+            .and_then(|s| s.parse::<i64>().ok())
+            .or_else(|| git(&["log", "-1", "--format=%ct"]).and_then(|s| s.parse().ok()))
+            .unwrap_or(0);
+        println!("cargo:rustc-env=BADC_BUILD_EPOCH={epoch}");
+    }
     emit_binding_to_header_index();
     emit_elf_symbol_versions();
     emit_c_library_tables();

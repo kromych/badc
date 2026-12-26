@@ -8,6 +8,8 @@
 //! Warnings go through `Compiler::sink` and never fail the compile
 //! at their site.
 
+mod uninitialized;
+
 use super::super::ast::expr_ty;
 use super::super::ast::{Expr, ExprId, ShortCircuitOp, Stmt, StmtId, UnOp};
 use super::super::irgen::fold_const_int_binop;
@@ -403,6 +405,31 @@ impl Compiler {
         self.ast_acc.map_or(self.last_emit_is_zero(), |e| {
             self.expr_is_null_pointer_constant(e)
         })
+    }
+
+    /// GCC warns on different widths in either direction, except for
+    /// truth tests (C17 6.3.1.2) and integer constant addresses.
+    pub(super) fn check_pointer_cast_size(&mut self, to: i64, from: i64, at: Site) {
+        let (code, text) = match (self.operand(to), self.operand(from)) {
+            (Operand::Integer, Operand::Pointer) if !is_bool_ty(to) => (
+                Code::POINTER_TO_INT_CAST,
+                "cast from pointer to integer of different size",
+            ),
+            (Operand::Pointer, Operand::Integer) => (
+                Code::INT_TO_POINTER_CAST,
+                "cast to pointer from integer of different size",
+            ),
+            _ => return,
+        };
+        if self.size_of_type(to) == self.size_of_type(from)
+            || (code == Code::INT_TO_POINTER_CAST
+                && self
+                    .ast_acc
+                    .is_some_and(|id| self.const_int(id, Fold::Ice).is_some()))
+        {
+            return;
+        }
+        self.warn_at(code, at, text.into());
     }
 
     /// Fold a literal-rooted integer constant expression, each value in its

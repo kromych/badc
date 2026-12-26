@@ -917,7 +917,7 @@ impl Parser {
                 start.merge(self.prev_span()),
             );
         }
-        let init = if self.eat(&TokenKind::Eq) {
+        let init = if self.expect(&TokenKind::Eq, "'='") {
             Some(self.parse_expr(true))
         } else {
             None
@@ -1058,19 +1058,25 @@ impl Parser {
         res
     }
 
+    fn binary(&mut self, op: BinaryOp, op_at: Span, lhs: ExprId, rhs: ExprId) -> ExprId {
+        let span = self.ast.expr(lhs).span.merge(self.ast.expr(rhs).span);
+        self.alloc_expr(
+            ExprKind::Binary {
+                op,
+                op_at,
+                lhs,
+                rhs,
+            },
+            span,
+        )
+    }
+
     fn parse_bool_or(&mut self, allow_init: bool) -> ExprId {
         let mut lhs = self.parse_bool_and(allow_init);
         while self.eat(&TokenKind::KwOr) {
+            let op_at = self.prev_span();
             let rhs = self.parse_bool_and(allow_init);
-            let span = self.ast.expr(lhs).span.merge(self.ast.expr(rhs).span);
-            lhs = self.alloc_expr(
-                ExprKind::Binary {
-                    op: BinaryOp::Or,
-                    lhs,
-                    rhs,
-                },
-                span,
-            );
+            lhs = self.binary(BinaryOp::Or, op_at, lhs, rhs);
         }
         lhs
     }
@@ -1078,16 +1084,9 @@ impl Parser {
     fn parse_bool_and(&mut self, allow_init: bool) -> ExprId {
         let mut lhs = self.parse_compare(allow_init);
         while self.eat(&TokenKind::KwAnd) {
+            let op_at = self.prev_span();
             let rhs = self.parse_compare(allow_init);
-            let span = self.ast.expr(lhs).span.merge(self.ast.expr(rhs).span);
-            lhs = self.alloc_expr(
-                ExprKind::Binary {
-                    op: BinaryOp::And,
-                    lhs,
-                    rhs,
-                },
-                span,
-            );
+            lhs = self.binary(BinaryOp::And, op_at, lhs, rhs);
         }
         lhs
     }
@@ -1103,68 +1102,19 @@ impl Parser {
             TokenKind::GtEq => BinaryOp::Ge,
             _ => return lhs,
         };
-        self.bump();
+        let op_at = self.bump().span;
         let rhs = self.parse_bitwise(allow_init);
-        let span = self.ast.expr(lhs).span.merge(self.ast.expr(rhs).span);
-        self.alloc_expr(ExprKind::Binary { op, lhs, rhs }, span)
+        self.binary(op, op_at, lhs, rhs)
     }
 
     fn parse_bitwise(&mut self, allow_init: bool) -> ExprId {
         let mut lhs = self.parse_bit_shift(allow_init);
         loop {
-            match self.peek() {
-                TokenKind::Amp => {
-                    self.bump();
-                    let rhs = self.parse_bit_shift(allow_init);
-                    let span = self.ast.expr(lhs).span.merge(self.ast.expr(rhs).span);
-                    lhs = self.alloc_expr(
-                        ExprKind::Binary {
-                            op: BinaryOp::BitAnd,
-                            lhs,
-                            rhs,
-                        },
-                        span,
-                    );
-                }
-                TokenKind::Caret => {
-                    self.bump();
-                    let rhs = self.parse_bit_shift(allow_init);
-                    let span = self.ast.expr(lhs).span.merge(self.ast.expr(rhs).span);
-                    lhs = self.alloc_expr(
-                        ExprKind::Binary {
-                            op: BinaryOp::BitXor,
-                            lhs,
-                            rhs,
-                        },
-                        span,
-                    );
-                }
-                TokenKind::Pipe => {
-                    self.bump();
-                    let rhs = self.parse_bit_shift(allow_init);
-                    let span = self.ast.expr(lhs).span.merge(self.ast.expr(rhs).span);
-                    lhs = self.alloc_expr(
-                        ExprKind::Binary {
-                            op: BinaryOp::BitOr,
-                            lhs,
-                            rhs,
-                        },
-                        span,
-                    );
-                }
-                TokenKind::KwOrelse => {
-                    self.bump();
-                    let rhs = self.parse_bit_shift(allow_init);
-                    let span = self.ast.expr(lhs).span.merge(self.ast.expr(rhs).span);
-                    lhs = self.alloc_expr(
-                        ExprKind::Binary {
-                            op: BinaryOp::Orelse,
-                            lhs,
-                            rhs,
-                        },
-                        span,
-                    );
-                }
+            let op = match self.peek() {
+                TokenKind::Amp => BinaryOp::BitAnd,
+                TokenKind::Caret => BinaryOp::BitXor,
+                TokenKind::Pipe => BinaryOp::BitOr,
+                TokenKind::KwOrelse => BinaryOp::Orelse,
                 TokenKind::KwCatch => {
                     self.bump();
                     let capture = if self.eat(&TokenKind::Pipe) {
@@ -1182,9 +1132,13 @@ impl Parser {
                     let rhs = self.parse_bit_shift(allow_init);
                     let span = self.ast.expr(lhs).span.merge(self.ast.expr(rhs).span);
                     lhs = self.alloc_expr(ExprKind::Catch { lhs, capture, rhs }, span);
+                    continue;
                 }
                 _ => break,
-            }
+            };
+            let op_at = self.bump().span;
+            let rhs = self.parse_bit_shift(allow_init);
+            lhs = self.binary(op, op_at, lhs, rhs);
         }
         lhs
     }
@@ -1198,10 +1152,9 @@ impl Parser {
                 TokenKind::Shr => BinaryOp::Shr,
                 _ => break,
             };
-            self.bump();
+            let op_at = self.bump().span;
             let rhs = self.parse_additive(allow_init);
-            let span = self.ast.expr(lhs).span.merge(self.ast.expr(rhs).span);
-            lhs = self.alloc_expr(ExprKind::Binary { op, lhs, rhs }, span);
+            lhs = self.binary(op, op_at, lhs, rhs);
         }
         lhs
     }
@@ -1219,10 +1172,9 @@ impl Parser {
                 TokenKind::PlusPlus => BinaryOp::ArrayCat,
                 _ => break,
             };
-            self.bump();
+            let op_at = self.bump().span;
             let rhs = self.parse_multiplicative(allow_init);
-            let span = self.ast.expr(lhs).span.merge(self.ast.expr(rhs).span);
-            lhs = self.alloc_expr(ExprKind::Binary { op, lhs, rhs }, span);
+            lhs = self.binary(op, op_at, lhs, rhs);
         }
         lhs
     }
@@ -1236,14 +1188,23 @@ impl Parser {
                 TokenKind::StarPipe => BinaryOp::MulSat,
                 TokenKind::Slash => BinaryOp::Div,
                 TokenKind::Percent => BinaryOp::Rem,
-                TokenKind::StarStar => BinaryOp::ArrayMul,
                 TokenKind::PipePipe => BinaryOp::ErrorMerge,
                 _ => break,
             };
-            self.bump();
+            if op == BinaryOp::Mul
+                && let Some(next) = self.tokens.get(self.pos + 1)
+            {
+                let left = self.prev_span().end != self.span().start;
+                let right = self.span().end != next.span.start;
+                if left != right {
+                    self.err_here(
+                        "binary operator '*' has whitespace on one side, but not the other",
+                    );
+                }
+            }
+            let op_at = self.bump().span;
             let rhs = self.parse_prefix(allow_init);
-            let span = self.ast.expr(lhs).span.merge(self.ast.expr(rhs).span);
-            lhs = self.alloc_expr(ExprKind::Binary { op, lhs, rhs }, span);
+            lhs = self.binary(op, op_at, lhs, rhs);
         }
         lhs
     }
@@ -1353,26 +1314,6 @@ impl Parser {
             TokenKind::Star => {
                 self.bump();
                 self.parse_ptr_type_rest(start, PtrSize::One, None, allow_init)
-            }
-            TokenKind::StarStar => {
-                // `**T` is `*(*T)`.
-                self.bump();
-                let inner = self.parse_ptr_type_rest(start, PtrSize::One, None, allow_init);
-                let end = self.ast.expr(inner).span;
-                self.alloc_expr(
-                    ExprKind::PtrType(Box::new(PtrType {
-                        size: PtrSize::One,
-                        is_const: false,
-                        is_volatile: false,
-                        is_allowzero: false,
-                        align: None,
-                        align_bit_range: None,
-                        addrspace: None,
-                        sentinel: None,
-                        child: inner,
-                    })),
-                    start.merge(end),
-                )
             }
             TokenKind::LBracket => self.parse_bracket_type(start, allow_init),
             TokenKind::KwAnyframe => {
@@ -1777,7 +1718,6 @@ impl Parser {
                 | TokenKind::Minus
                 | TokenKind::MinusPercent
                 | TokenKind::Star
-                | TokenKind::StarStar
                 | TokenKind::Amp
         )
     }
@@ -2586,6 +2526,27 @@ mod tests {
 
     fn first_error(src: &str) -> alloc::string::String {
         parse(src).unwrap_err()[0].message.clone()
+    }
+
+    #[test]
+    fn two_stars_form_nested_pointers_but_no_repetition_operator() {
+        assert!(parse("const P = **const u8;").is_ok());
+        let src = "const a = [_]u8{1, 2} ** 2;";
+        let errs = parse(src).expect_err(src);
+        assert_eq!(
+            errs[0].message,
+            "binary operator '*' has whitespace on one side, but not the other"
+        );
+        assert_eq!(errs[0].span.start, 22);
+    }
+
+    #[test]
+    fn local_declarations_require_an_initializer() {
+        for decl in ["var a: u32", "var a", "const a: u32", "comptime var a: u32"] {
+            let src = alloc::format!("fn f() void {{ {decl}; }}");
+            assert_eq!(first_error(&src), "expected '=', found ';'");
+        }
+        assert!(parse("extern var g: u32; fn f() void { var a: u32 = undefined; }").is_ok());
     }
 
     /// An initializer list holds field initializers or expressions, as the

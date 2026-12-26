@@ -468,8 +468,7 @@ impl<'a> FnAnalyzer<'a> {
                 PtrSize::Many | PtrSize::C => (base, None, None, p.child),
             },
             _ => {
-                self.sema
-                    .err(self.file, span, "cannot slice non-array/pointer type");
+                self.sema.report_slice_base(self.file, span, base_ty);
                 return self.void_expr(span);
             }
         };

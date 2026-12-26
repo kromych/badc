@@ -159,6 +159,8 @@ pub(crate) struct Preprocessor {
     /// under `cfg(feature = "std")`; the no_std build keeps the field
     /// and resolves from the embedded set.
     search_paths: SearchPaths,
+    /// User framework roots (`-F`), after `-I` and before `-isystem`.
+    framework_paths: SearchPaths,
     /// On-disk copies of the compiler's own header set, probed by name
     /// ahead of the in-binary bodies. See `add_own_header_root`.
     own_header_roots: SearchPaths,
@@ -1099,8 +1101,7 @@ struct PredefEnv<'a> {
 /// the instant alone and not on the translating host's time zone.
 fn install_translation_time(macros: &mut HashMap<String, String>, secs: i64) {
     let days = secs.div_euclid(86_400);
-    let tod = secs.rem_euclid(86_400);
-    let (y, m, d) = civil_from_days(days);
+    let (y, m, d) = crate::translation_time::civil_from_days(days);
     let months = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
@@ -1110,48 +1111,8 @@ fn install_translation_time(macros: &mut HashMap<String, String>, secs: i64) {
     );
     macros.insert(
         "__TIME__".to_string(),
-        format!(
-            "\"{:02}:{:02}:{:02}\"",
-            tod / 3600,
-            (tod % 3600) / 60,
-            tod % 60
-        ),
+        format!("\"{}\"", crate::translation_time::time_of_day(secs)),
     );
-}
-
-/// Gregorian `(year, month, day)` of a day count from 1970-01-01
-/// (Howard Hinnant's `civil_from_days`, era-based, valid for any day).
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (if m <= 2 { y + 1 } else { y }, m, d)
-}
-
-/// The translation time a preprocessor starts with when its driver
-/// names none: the clock, or the epoch where the build has no clock
-/// (C99 6.10.8p1 lets an implementation supply a valid date when the
-/// date of translation is not available).
-fn default_translation_time() -> i64 {
-    #[cfg(feature = "std")]
-    if crate::badc_backend::host::STD_HAS_CLOCK {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0)
-    } else {
-        0
-    }
-    #[cfg(not(feature = "std"))]
-    {
-        0
-    }
 }
 
 /// Function-like predefines. The `__counted_by` family spells the
@@ -1199,7 +1160,10 @@ impl Preprocessor {
         for (name, body) in DERIVED_PREDEFINES {
             macros.insert((*name).to_string(), body(&env));
         }
-        install_translation_time(&mut macros, default_translation_time());
+        install_translation_time(
+            &mut macros,
+            crate::translation_time::default_translation_time(),
+        );
         install_float_characteristics(&mut macros, target);
         install_data_model(
             &mut macros,
@@ -1246,6 +1210,7 @@ impl Preprocessor {
             open_files: Vec::new(),
             msvc_include_search: false,
             search_paths: SearchPaths::default(),
+            framework_paths: SearchPaths::default(),
             own_header_roots: SearchPaths::default(),
             files: alloc::collections::BTreeMap::new(),
             quote_search_paths: SearchPaths::default(),
@@ -1640,6 +1605,11 @@ impl Preprocessor {
     /// to repeat them on every invocation.
     pub fn add_search_path(&mut self, path: &str) {
         self.search_paths.add(path);
+    }
+
+    /// Search `path/Name.framework/{Headers,PrivateHeaders}` for `Name/Header.h`.
+    pub fn add_framework_path(&mut self, path: &str) {
+        self.framework_paths.add(path);
     }
 
     /// Append an on-disk copy of the compiler's own header set (the

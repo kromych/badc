@@ -5,8 +5,7 @@ use super::super::comptime_val::*;
 use super::super::eval::EvalEnv;
 use super::super::options;
 use super::super::{EvalSite, Peer};
-use super::{FnAnalyzer, literal_val};
-use crate::badc_codegen::softfloat::F128;
+use super::{FnAnalyzer, ResultLoc, literal_val};
 use crate::zig::ast::*;
 use crate::zig::hir::*;
 use crate::zig::span::Span;
@@ -169,6 +168,10 @@ impl<'a> FnAnalyzer<'a> {
         if let Some(h) = self.check_option_builtin(name, args, span) {
             return h;
         }
+        let cast_target = |s: &mut Self| {
+            let ty = s.sema.cast_dest(name, target_ty);
+            s.sema.require_result_type(s.file, span, name, ty)
+        };
         let env = self.current_comptime_env();
         // Purely comptime builtins:
         match name {
@@ -279,31 +282,11 @@ impl<'a> FnAnalyzer<'a> {
                 self.void_expr(span)
             }
             "unionInit" => self.check_union_init(args, span),
-            "intCast" => {
-                let dst = self.sema.cast_dest(name, target_ty).unwrap_or(TypeId::I64);
-                let v = self.check_expr(args[0], None);
-                if let HirExprKind::Int(iv) = v.kind {
-                    self.sema.check_int_fits(self.file, span, iv, v.ty, dst);
-                    let wrapped = if let Some((signed, bits)) = self.sema.types.int_info(dst) {
-                        wrap_int(iv, signed, bits)
-                    } else {
-                        iv
-                    };
-                    return HirExpr {
-                        kind: HirExprKind::Int(wrapped),
-                        ty: dst,
-                        span,
-                    };
-                }
-                HirExpr {
-                    kind: HirExprKind::Cast {
-                        kind: HirCastKind::IntCast,
-                        operand: Box::new(v),
-                    },
-                    ty: dst,
-                    span,
-                }
-            }
+            "intCast" | "truncate" | "floatCast" | "floatFromInt" | "intToFloat"
+            | "intFromFloat" => match cast_target(self) {
+                Some(dst) => self.check_numeric_cast(name, args[0], dst, span),
+                None => self.void_expr(span),
+            },
             // Error return traces are off (`builtin.have_error_return_tracing`).
             "errorReturnTrace" => {
                 let st = self.sema.std_builtin_type("StackTrace");
@@ -317,99 +300,6 @@ impl<'a> FnAnalyzer<'a> {
                     span,
                 };
                 self.coerce_hir(null, ty)
-            }
-            "truncate" => {
-                let dst = self.sema.cast_dest(name, target_ty).unwrap_or(TypeId::U8);
-                // A `comptime_int` operand, of any width, truncates at comptime.
-                if let Some(cv) = self.try_eval_comptime(args[0], None)
-                    && cv.ty == TypeId::COMPTIME_INT
-                    && let Some(v) = int_value(&self.sema.types, &cv.val, cv.ty)
-                    && let Some(t) = int_of_type(&self.sema.types, &v, dst, true)
-                {
-                    return self.comptime_to_hir(TypedComptime::new(dst, t), Some(dst), span);
-                }
-                let v = self.check_expr(args[0], None);
-                if let HirExprKind::Int(iv) = v.kind {
-                    let wrapped = if let Some((signed, bits)) = self.sema.types.int_info(dst) {
-                        wrap_int(iv, signed, bits)
-                    } else {
-                        iv
-                    };
-                    return HirExpr {
-                        kind: HirExprKind::Int(wrapped),
-                        ty: dst,
-                        span,
-                    };
-                }
-                HirExpr {
-                    kind: HirExprKind::Cast {
-                        kind: HirCastKind::Truncate,
-                        operand: Box::new(v),
-                    },
-                    ty: dst,
-                    span,
-                }
-            }
-            "floatCast" => {
-                let dst = self.sema.cast_dest(name, target_ty).unwrap_or(TypeId::F64);
-                let v = self.check_expr(args[0], None);
-                HirExpr {
-                    kind: HirExprKind::Cast {
-                        kind: HirCastKind::FloatToFloat,
-                        operand: Box::new(v),
-                    },
-                    ty: dst,
-                    span,
-                }
-            }
-            "floatFromInt" | "intToFloat" => {
-                let dst = self.sema.cast_dest(name, target_ty).unwrap_or(TypeId::F64);
-                let v = self.check_expr(args[0], None);
-                // A comptime-known integer converts at compile time, as Zig's
-                // `floatFromIntAdvanced`, to the nearest value.
-                let known = match &v.kind {
-                    HirExprKind::Int(i) => int_value(&self.sema.types, &ComptimeVal::Int(*i), v.ty),
-                    HirExprKind::WideInt(b) => Some(b.clone()),
-                    _ => None,
-                };
-                if let Some(b) = known.filter(|_| self.sema.types.is_float(dst)) {
-                    let fmt = float_format(&self.sema.types, dst);
-                    return self.float_lit(F128::from_big(&b, fmt), dst, span);
-                }
-                HirExpr {
-                    kind: HirExprKind::Cast {
-                        kind: HirCastKind::IntToFloat,
-                        operand: Box::new(v),
-                    },
-                    ty: dst,
-                    span,
-                }
-            }
-            "intFromFloat" => {
-                let dst = self.sema.cast_dest(name, target_ty).unwrap_or(TypeId::I64);
-                let v = self.check_expr(args[0], None);
-                if !self.sema.check_float_operand(self.file, v.span, v.ty) {
-                    return self.void_expr(span);
-                }
-                if v.ty == TypeId::COMPTIME_INT && self.sema.types.is_int(dst) {
-                    return self.coerce_hir(v, dst);
-                }
-                if let HirExprKind::Float(fv) = v.kind
-                    && self.sema.types.is_int(dst)
-                {
-                    return match self.sema.int_from_float(self.file, span, fv, dst, false) {
-                        Some(val) => self.comptime_to_hir(TypedComptime::new(dst, val), None, span),
-                        None => self.void_expr(span),
-                    };
-                }
-                HirExpr {
-                    kind: HirExprKind::Cast {
-                        kind: HirCastKind::FloatToInt,
-                        operand: Box::new(v),
-                    },
-                    ty: dst,
-                    span,
-                }
             }
             "intFromBool" => {
                 // A vector of `bool` converts lane by lane to a vector of `u1`.
@@ -464,13 +354,22 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
             "enumFromInt" | "fromBackingInt" => {
-                let dst = self.sema.cast_dest(name, target_ty).unwrap_or(TypeId::I64);
+                let Some(dst) = cast_target(self) else {
+                    return self.void_expr(span);
+                };
                 self.sema.ensure_type_laid_out(dst);
                 // `@fromBackingInt` coerces its operand to the backing integer.
                 let backing = (name == "fromBackingInt")
                     .then(|| self.sema.types.backing_int_of(dst))
                     .flatten();
                 let v = self.check_expr(args[0], backing);
+                if name == "enumFromInt"
+                    && !self
+                        .sema
+                        .check_cast_types(self.file, span, name, dst, v.span, v.ty)
+                {
+                    return self.void_expr(span);
+                }
                 let v = match backing {
                     Some(b) => self.coerce_value(args[0], v, b),
                     None => v,
@@ -546,10 +445,9 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
             "ptrFromInt" => {
-                let dst = self
-                    .sema
-                    .cast_dest(name, target_ty)
-                    .unwrap_or(self.sema.types.intern_one_ptr(TypeId::U8, false));
+                let Some(dst) = cast_target(self) else {
+                    return self.void_expr(span);
+                };
                 self.sema.ensure_pointee_layout(dst);
                 let v = self.check_expr(args[0], Some(TypeId::USIZE));
                 HirExpr {
@@ -562,8 +460,10 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
             "bitCast" => {
+                let Some(dst) = cast_target(self) else {
+                    return self.void_expr(span);
+                };
                 let v = self.check_expr(args[0], None);
-                let dst = self.sema.cast_dest(name, target_ty).unwrap_or(v.ty);
                 let at = self.sema.files[self.file.0 as usize].ast.expr(args[0]).span;
                 self.sema.check_bitcast(self.file, span, at, v.ty, dst);
                 HirExpr {
@@ -576,6 +476,9 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
             "fieldParentPtr" => {
+                let Some(dst) = cast_target(self) else {
+                    return self.void_expr(span);
+                };
                 // `@fieldParentPtr("field_name", field_ptr)`
                 let fname = self
                     .sema
@@ -584,7 +487,6 @@ impl<'a> FnAnalyzer<'a> {
                     .and_then(|b| String::from_utf8(b).ok())
                     .unwrap_or_default();
                 let ptr = self.check_expr(args[1], None);
-                let dst = self.sema.cast_dest(name, target_ty).unwrap_or(ptr.ty);
                 let parent_ty = match self.sema.types.get(dst) {
                     TypeKind::Pointer(p) => p.child,
                     _ => dst,
@@ -641,6 +543,39 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
+    fn check_numeric_cast(&mut self, name: &str, arg: ExprId, dst: TypeId, span: Span) -> HirExpr {
+        let kind = match name {
+            "intCast" => HirCastKind::IntCast,
+            "truncate" => HirCastKind::Truncate,
+            "floatCast" => HirCastKind::FloatToFloat,
+            "floatFromInt" | "intToFloat" => HirCastKind::IntToFloat,
+            _ => HirCastKind::FloatToInt,
+        };
+        let v = self.check_expr(arg, None);
+        if !self
+            .sema
+            .check_cast_types(self.file, span, name, dst, v.span, v.ty)
+        {
+            return self.void_expr(span);
+        }
+        if let Some(val) = self.constant_operand(&v) {
+            let reports = self.sema.reports;
+            match self.sema.numeric_cast(name, self.file, span, val, dst) {
+                Some(folded) => return self.comptime_to_hir(folded, None, span),
+                None if reports != self.sema.reports => return self.void_expr(span),
+                None => {}
+            }
+        }
+        HirExpr {
+            kind: HirExprKind::Cast {
+                kind,
+                operand: Box::new(v),
+            },
+            ty: dst,
+            span,
+        }
+    }
+
     /// `@name(arg)` of a float math builtin, or `@abs`, with result type
     /// `target_ty`.
     fn check_unary_math(
@@ -659,22 +594,28 @@ impl<'a> FnAnalyzer<'a> {
             .filter(|_| matches!(name, "floor" | "ceil" | "trunc" | "round"));
         // Zig gives the operand of `@abs` no result type.
         let at = self.expr_span(arg);
-        let operand_ty = match name {
-            "abs" => None,
-            _ => match (self.sema).float_operand_type(self.file, at, name, target_ty) {
+        let operand = match name {
+            "abs" => ResultLoc::None,
+            _ => match (self.sema).float_operand_loc(self.file, at, name, target_ty) {
                 Ok(t) => t,
                 Err(()) => return self.void_expr(span),
             },
         };
         // The operand of a rounding builtin takes the type as a hint only.
         let rounds = matches!(name, "floor" | "ceil" | "trunc" | "round");
-        let a = self.check_expr(arg, operand_ty);
-        let a = match operand_ty {
-            Some(t) if !rounds => self.coerce_value(arg, a, t),
+        let a = self.check_expr_rl(arg, &operand);
+        let a = match operand {
+            ResultLoc::Ty(t) => self.coerce_value(arg, a, t),
             _ => a,
         };
         let to_result = rounds && target_ty.is_some();
-        if name != "abs" && !(self.sema).check_float_math_operand(self.file, at, a.ty, to_result) {
+        let valid = match name {
+            "abs" => self.sema.check_numeric_operand(self.file, at, name, a.ty),
+            _ => self
+                .sema
+                .check_float_math_operand(self.file, at, a.ty, to_result),
+        };
+        if !valid {
             return self.void_expr(span);
         }
         // A comptime-known operand gives a comptime-known result.
@@ -876,6 +817,39 @@ impl<'a> FnAnalyzer<'a> {
         HirExpr { kind, ty, span }
     }
 
+    /// Give the amount its operand's `Log2Int` type before folding.
+    fn check_shift_builtin_operands(
+        &mut self,
+        name: &str,
+        args: &[ExprId],
+        span: Span,
+    ) -> Option<(HirExpr, HirExpr)> {
+        let a = self.check_expr(args[0], None);
+        let count = self
+            .sema
+            .shift_builtin_count_type(self.file, span, name, args[0], a.ty)?;
+        let cp = self.sema.checkpoint();
+        let b = self.check_expr(args[1], Some(count));
+        if count == TypeId::COMPTIME_INT && self.constant_operand(&b).is_none() {
+            let msg =
+                "LHS of shift must be a fixed-width integer type, or RHS must be comptime-known";
+            self.sema.err(self.file, span, msg);
+            return None;
+        }
+        let b = self.coerce_value(args[1], b, count);
+        if self.sema.reported_since(cp) {
+            return None;
+        }
+        if let Some(value) = self.constant_operand(&b)
+            && !self
+                .sema
+                .check_builtin_shift(self.file, self.expr_span(args[1]), a.ty, &value.val)
+        {
+            return None;
+        }
+        Some((a, b))
+    }
+
     /// The vector, overflow-arithmetic and atomic builtins, and those that map
     /// to a [`HirBuiltinOp`].
     fn check_operation_builtin(
@@ -915,61 +889,56 @@ impl<'a> FnAnalyzer<'a> {
                 };
             }
             "shuffle" => {
-                let elem_ty = self
-                    .sema
-                    .eval_type_expr(self.file, self.cid, env, args[0])
-                    .unwrap_or(TypeId::F32);
+                let Some(elem) = self.sema.eval_type_expr(self.file, self.cid, env, args[0]) else {
+                    return self.void_expr(span);
+                };
                 let a = self.check_expr(args[1], None);
-                let b = self.check_expr(args[2], Some(a.ty));
-                let (a, b) = (
-                    self.vector_operand(a, elem_ty),
-                    self.vector_operand(b, elem_ty),
-                );
-                let mask_cv = self
+                let b = self.check_expr(args[2], None);
+                let cp = self.sema.checkpoint();
+                let mask = self.sema.full_comptime_scope(|s| {
+                    s.eval_comptime_expr(self.file, self.cid, env, args[3], None)
+                });
+                if self.sema.reported_since(cp) {
+                    return self.void_expr(span);
+                }
+                let Some(plan) = self
                     .sema
-                    .eval_comptime_expr(self.file, self.cid, env, args[3], None);
-                let mask: Vec<i32> = mask_cv
-                    .and_then(|c| self.sema.extract_val_list(&c.val))
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|v| v.as_int().unwrap_or(0) as i32)
-                    .collect();
-                let rty = self.sema.types.intern_vector(mask.len() as u32, elem_ty);
+                    .shuffle_plan(self.file, args, elem, [a.ty, b.ty], mask)
+                else {
+                    return self.void_expr(span);
+                };
+                // Undefined mask lanes can use any value. The lowerer skips
+                // a lane of the first input when that input is empty.
+                let mask = plan.mask.into_iter().map(|m| m.unwrap_or(0)).collect();
                 return HirExpr {
                     kind: HirExprKind::Shuffle {
-                        a: Box::new(a),
-                        b: Box::new(b),
+                        a: Box::new(self.coerce_value(args[1], a, plan.a)),
+                        b: Box::new(self.coerce_value(args[2], b, plan.b)),
                         mask,
                     },
-                    ty: rty,
+                    ty: plan.result,
                     span,
                 };
             }
             "select" => {
-                let elem_ty = self
-                    .sema
-                    .eval_type_expr(self.file, self.cid, env, args[0])
-                    .unwrap_or(TypeId::F32);
+                let Some(elem) = self.sema.eval_type_expr(self.file, self.cid, env, args[0]) else {
+                    return self.void_expr(span);
+                };
                 let pred = self.check_expr(args[1], None);
-                let pred = if matches!(self.sema.types.get(pred.ty), TypeKind::Array(_)) {
-                    self.vector_operand(pred, TypeId::BOOL)
-                } else {
-                    pred
+                let Some((mask, result)) = self.sema.select_types(self.file, args, elem, pred.ty)
+                else {
+                    return self.void_expr(span);
                 };
+                let pred = self.coerce_value(args[1], pred, mask);
                 let a = self.check_expr(args[2], None);
-                let b = self.check_expr(args[3], Some(a.ty));
-                let vlen = match self.sema.types.get(pred.ty) {
-                    TypeKind::Vector(v) => v.len,
-                    _ => 4,
-                };
-                let rty = self.sema.types.intern_vector(vlen, elem_ty);
+                let b = self.check_expr(args[3], None);
                 return HirExpr {
                     kind: HirExprKind::Select {
                         pred: Box::new(pred),
-                        a: Box::new(self.coerce_value(args[2], a, rty)),
-                        b: Box::new(self.coerce_value(args[3], b, rty)),
+                        a: Box::new(self.coerce_value(args[2], a, result)),
+                        b: Box::new(self.coerce_value(args[3], b, result)),
                     },
-                    ty: rty,
+                    ty: result,
                     span,
                 };
             }
@@ -981,42 +950,45 @@ impl<'a> FnAnalyzer<'a> {
                     return self.void_expr(span);
                 };
                 let v = self.check_expr(args[1], None);
-                let elem_ty = match self.sema.types.get(v.ty) {
-                    TypeKind::Vector(vi) => vi.child,
-                    _ => v.ty,
+                let operand = self
+                    .constant_operand(&v)
+                    .unwrap_or_else(|| TypedComptime::new(v.ty, ComptimeVal::RuntimeValue));
+                let at = self.expr_span(args[1]);
+                let Some(result) = self.sema.reduce_value(self.file, at, Some(op), operand) else {
+                    return self.void_expr(span);
                 };
+                if !matches!(result.val, ComptimeVal::RuntimeValue) {
+                    return self.comptime_to_hir(result, None, span);
+                }
                 return HirExpr {
                     kind: HirExprKind::Reduce {
                         op,
                         val: Box::new(v),
                     },
-                    ty: elem_ty,
+                    ty: result.ty,
                     span,
                 };
             }
             "addWithOverflow" | "subWithOverflow" | "mulWithOverflow" | "shlWithOverflow" => {
-                // The operands resolve as peers, but the amount of
-                // `@shlWithOverflow` is a `Log2Int` of the operand.
-                let a = self.check_expr(args[0], None);
-                let shl = name == "shlWithOverflow";
-                let amount_ty = shl.then(|| self.sema.types.log2_int_type(a.ty)).flatten();
-                let b = self.check_expr(args[1], amount_ty);
-                let lty = match shl {
-                    true => a.ty,
-                    false => {
-                        let (a_at, b_at) = (self.expr_span(args[0]), self.expr_span(args[1]));
-                        self.peer(span, (a.ty, Some(a_at)), (b.ty, Some(b_at)))
+                let (a, b) = if name == "shlWithOverflow" {
+                    let Some(operands) = self.check_shift_builtin_operands(name, args, span) else {
+                        return self.void_expr(span);
+                    };
+                    operands
+                } else {
+                    let a = self.check_expr(args[0], None);
+                    let b = self.check_expr(args[1], None);
+                    let (a_at, b_at) = (self.expr_span(args[0]), self.expr_span(args[1]));
+                    let ty = self.peer(span, (a.ty, Some(a_at)), (b.ty, Some(b_at)));
+                    if !self.sema.check_overflow_type(self.file, span, ty) {
+                        return self.void_expr(span);
                     }
+                    (
+                        self.coerce_value(args[0], a, ty),
+                        self.coerce_value(args[1], b, ty),
+                    )
                 };
-                if !self.sema.check_overflow_type(self.file, span, lty) {
-                    return self.void_expr(span);
-                }
-                let b_ty = match shl {
-                    true => self.sema.types.log2_int_type(lty).unwrap_or(lty),
-                    false => lty,
-                };
-                let a = self.coerce_value(args[0], a, lty);
-                let b = self.coerce_value(args[1], b, b_ty);
+                let lty = a.ty;
                 let op = match name {
                     "addWithOverflow" => HirOverflowOp::Add,
                     "subWithOverflow" => HirOverflowOp::Sub,
@@ -1083,6 +1055,12 @@ impl<'a> FnAnalyzer<'a> {
                 // A comptime-known operand, scalar or vector, bounds the result.
                 let mut ops: Vec<(TypeId, Option<ComptimeVal>)> = Vec::with_capacity(args.len());
                 for (&ae, h) in args.iter().zip(&hargs) {
+                    if !self
+                        .sema
+                        .check_numeric_operand(self.file, self.expr_span(ae), name, h.ty)
+                    {
+                        return self.void_expr(span);
+                    }
                     let known = match h.kind {
                         HirExprKind::Int(_) | HirExprKind::WideInt(_) => literal_val(&h.kind),
                         _ => self.try_eval_comptime(ae, None).map(|c| c.val),
@@ -1148,51 +1126,39 @@ impl<'a> FnAnalyzer<'a> {
                 (op, pty, hargs)
             }
             "mulAdd" => {
-                let ty = self
-                    .sema
-                    .eval_type_expr(self.file, self.cid, env, args[0])
-                    .unwrap_or(TypeId::F32);
-                let a0 = self.check_expr(args[1], Some(ty));
-                let a = self.coerce_value(args[1], a0, ty);
-                let b0 = self.check_expr(args[2], Some(ty));
-                let b = self.coerce_value(args[2], b0, ty);
-                let c0 = self.check_expr(args[3], Some(ty));
-                let c = self.coerce_value(args[3], c0, ty);
-                (HirBuiltinOp::MulAdd, ty, vec![a, b, c])
-            }
-            "clz" | "ctz" | "popCount" => {
-                let a = self.check_expr(args[0], None);
-                let aty = a.ty;
-                if !(self.sema).check_int_or_vector(self.file, self.expr_span(args[0]), aty) {
+                let Some(ty) = self.sema.eval_type_expr(self.file, self.cid, env, args[0]) else {
                     return self.void_expr(span);
-                }
-                let (elem, len) = match self.sema.types.get(aty) {
-                    TypeKind::Vector(v) => (v.child, Some(v.len)),
-                    _ => (aty, None),
                 };
-                let bits = self.sema.bit_size_of(elem).clamp(1, 128) as u16;
-                let log_bits = (16 - bits.leading_zeros()).max(1) as u16;
-                let rty = self.sema.types.intern_int(false, log_bits);
-                let rty = len.map_or(rty, |n| self.sema.types.intern_vector(n, rty));
+                let operands = [args[1], args[2], args[3]].map(|arg| {
+                    let h = self.check_expr(arg, Some(ty));
+                    self.coerce_value(arg, h, ty)
+                });
+                let values = operands.each_ref().map(|h| {
+                    self.constant_operand(h)
+                        .map_or(ComptimeVal::RuntimeValue, |v| v.val)
+                });
+                let Some(result) = self.sema.mul_add_value(self.file, span, ty, values) else {
+                    return self.void_expr(span);
+                };
+                if !matches!(result.val, ComptimeVal::RuntimeValue) {
+                    return self.comptime_to_hir(result, None, span);
+                }
+                (HirBuiltinOp::MulAdd, ty, Vec::from(operands))
+            }
+            "clz" | "ctz" | "popCount" | "bitReverse" | "byteSwap" => {
+                let a = self.check_expr(args[0], None);
+                let at = self.expr_span(args[0]);
+                let Some(rty) = self.sema.bit_builtin_type(self.file, at, name, a.ty) else {
+                    return self.void_expr(span);
+                };
                 let op = match name {
                     "clz" => HirBuiltinOp::Clz,
                     "ctz" => HirBuiltinOp::Ctz,
-                    _ => HirBuiltinOp::PopCount,
+                    "popCount" => HirBuiltinOp::PopCount,
+                    "bitReverse" => HirBuiltinOp::BitReverse,
+                    _ => HirBuiltinOp::ByteSwap,
                 };
                 (op, rty, vec![a])
-            }
-            "bitReverse" | "byteSwap" => {
-                let a = self.check_expr(args[0], None);
-                let aty = a.ty;
-                if !(self.sema).check_int_or_vector(self.file, self.expr_span(args[0]), aty) {
-                    return self.void_expr(span);
-                }
-                let op = if name == "bitReverse" {
-                    HirBuiltinOp::BitReverse
-                } else {
-                    HirBuiltinOp::ByteSwap
-                };
-                (op, aty, vec![a])
             }
             "divExact" | "divFloor" | "divCeil" | "divTrunc" | "mod" | "rem" => {
                 // Zig gives the operands no result type: they resolve as peers.
@@ -1204,7 +1170,14 @@ impl<'a> FnAnalyzer<'a> {
                 let a = self.known_int_operand(a, args[0], b.ty);
                 let b = self.known_int_operand(b, args[1], a.ty);
                 let (a_at, b_at) = (self.expr_span(args[0]), self.expr_span(args[1]));
-                let pty = self.peer(span, (a.ty, Some(a_at)), (b.ty, Some(b_at)));
+                let Some(pty) = self.sema.division_builtin_type(
+                    self.file,
+                    span,
+                    (a.ty, Some(a_at)),
+                    (b.ty, Some(b_at)),
+                ) else {
+                    return self.void_expr(span);
+                };
                 let a = self.coerce_value(args[0], a, pty);
                 let b = self.coerce_value(args[1], b, pty);
                 let op = match name {
@@ -1218,23 +1191,13 @@ impl<'a> FnAnalyzer<'a> {
                 (op, pty, vec![a, b])
             }
             "shlExact" | "shrExact" => {
-                // The operand has no result type, the amount its `Log2Int`.
-                let a = self.check_expr(args[0], None);
-                let amount_ty = self.sema.types.log2_int_type(a.ty);
-                let b = self.check_expr(args[1], amount_ty);
+                let Some((a, b)) = self.check_shift_builtin_operands(name, args, span) else {
+                    return self.void_expr(span);
+                };
                 if let Some(h) = self.fold_binary_builtin(name, &a, &b, span) {
                     return h;
                 }
-                if a.ty == TypeId::COMPTIME_INT {
-                    let msg = "LHS of shift must be a fixed-width integer type, or RHS must be comptime-known";
-                    self.sema.err(self.file, span, msg);
-                    return self.void_expr(span);
-                }
                 let aty = a.ty;
-                let b = match amount_ty {
-                    Some(t) => self.coerce_value(args[1], b, t),
-                    None => b,
-                };
                 let op = if name == "shlExact" {
                     HirBuiltinOp::ShlExact
                 } else {
@@ -1247,8 +1210,17 @@ impl<'a> FnAnalyzer<'a> {
                 let dst = self
                     .comptime_var_dest(args[0])
                     .unwrap_or_else(|| unreachable!());
-                let elem_ty = self.sema.types.memory_elem(dst.ty);
-                let src_target = if name == "memset" { elem_ty } else { None };
+                let src_target = if name == "memset" {
+                    let Some(elem) =
+                        self.sema
+                            .memset_element(self.file, self.expr_span(args[0]), dst.ty)
+                    else {
+                        return self.void_expr(span);
+                    };
+                    Some(elem)
+                } else {
+                    None
+                };
                 if let Some(src) = self.eval_comptime_checked(args[1], src_target, span) {
                     if name == "memset" {
                         self.sema.exec_comptime_memset(&dst, &src);
@@ -1270,12 +1242,9 @@ impl<'a> FnAnalyzer<'a> {
             }
             "memset" => {
                 let dst = self.check_expr(args[0], None);
-                if matches!(self.sema.types.get(dst.ty), TypeKind::Pointer(p) if p.is_const) {
-                    self.sema
-                        .err(self.file, dst.span, "cannot memset constant pointer");
+                let Some(elem_ty) = self.sema.memset_element(self.file, dst.span, dst.ty) else {
                     return self.void_expr(span);
-                }
-                let elem_ty = self.sema.types.memory_elem(dst.ty).unwrap_or(TypeId::U8);
+                };
                 let v0 = self.check_expr(args[1], Some(elem_ty));
                 let val = self.coerce_value(args[1], v0, elem_ty);
                 (HirBuiltinOp::Memset, TypeId::VOID, vec![dst, val])

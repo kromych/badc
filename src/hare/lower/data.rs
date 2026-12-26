@@ -87,8 +87,8 @@ impl<'a> DataBuilder<'a> {
             str_obj_cache: BTreeMap::new(),
             errors: Vec::new(),
         };
-        db.register_functions();
         db.register_typedefs();
+        db.register_functions();
         db.register_globals();
         db.populate_global_inits();
         db.emit_hare_sections();
@@ -138,15 +138,20 @@ impl<'a> DataBuilder<'a> {
             else {
                 continue;
             };
-            let is_c_variadic = matches!(
-                self.unit.types.get(self.unit.types.dealias(ty)).kind,
-                TyKind::Func(ref sig) if sig.variadism == Variadism::C
-            );
+            let types = &self.unit.types;
+            let TyKind::Func(sig) = &types.get(types.dealias(ty)).kind else {
+                unreachable!()
+            };
+            let is_c_variadic = sig.variadism == Variadism::C;
             let is_main = self.unit.main_sym == Some(sym.id);
             if defined_here {
                 let Some(&(ent_pc, body_loc)) = defined_set.get(&sym.id) else {
                     continue;
                 };
+                let name = sym.ident.unparse();
+                if name != sym.link_name {
+                    self.program.debug_names.insert(sym.link_name.clone(), name);
+                }
                 let mut c5s = C5Symbol {
                     name: sym.link_name.clone(),
                     class: SymbolClass::Fun as i64,
@@ -168,6 +173,10 @@ impl<'a> DataBuilder<'a> {
                 };
                 c5s.binding.decl_file = body_loc.file as u32;
                 c5s.binding.decl_line = body_loc.line as usize;
+                // Describe the declared result, independent of how the ABI
+                // passes it (e.g. a hidden pointer for a large aggregate).
+                (c5s.type_, c5s.binding.decl_spelling.typedef) =
+                    self.dwarf.return_type(types, sig.result);
                 c5s.fn_type.params.variadic = is_c_variadic;
                 c5s.fn_type.params.prototyped = true;
                 let _ = self.alloc_c5_sym(c5s);
@@ -210,9 +219,8 @@ impl<'a> DataBuilder<'a> {
             let ret_abi =
                 abi::classify_return_abi(&self.unit.types, self.program.target, sig.result);
             c5s.type_ = match ret_abi {
-                abi::ReturnAbi::Void | abi::ReturnAbi::AggOutPtr { .. } => {
-                    crate::badc_codegen::types::void_ty()
-                }
+                abi::ReturnAbi::Void => crate::badc_codegen::types::void_ty(),
+                abi::ReturnAbi::AggOutPtr { .. } => abi::out_ptr_return_tag(self.program.target),
                 abi::ReturnAbi::Scalar { .. } => abi::hare_c_type_tag(&self.unit.types, sig.result),
                 abi::ReturnAbi::AggRegs(ref desc) => {
                     if desc.fields.len() == 1 {

@@ -16,7 +16,7 @@ impl<'a> Walker<'a> {
     }
 
     /// Store a lo/hi half pair into the 128-bit object at `addr`.
-    pub(super) fn int128_store(&mut self, b: &mut SsaBuilder, addr: ValueId, pair: Halves) {
+    pub(super) fn int128_store(&self, b: &mut SsaBuilder, addr: ValueId, pair: Halves) {
         self.int128_store_vol(b, addr, pair, false);
     }
 
@@ -54,7 +54,7 @@ impl<'a> Walker<'a> {
     /// [`Self::int128_store`] with the C99 6.7.3p6 volatile access rule
     /// applied to both halves.
     pub(super) fn int128_store_vol(
-        &mut self,
+        &self,
         b: &mut SsaBuilder,
         addr: ValueId,
         (lo, hi): Halves,
@@ -79,7 +79,7 @@ impl<'a> Walker<'a> {
 
     /// Materialize a half pair as a fresh 16-byte object and return its
     /// address (the struct-rvalue address-as-value rule).
-    pub(super) fn int128_materialize(&mut self, b: &mut SsaBuilder, pair: Halves) -> ValueId {
+    pub(super) fn int128_materialize(&self, b: &mut SsaBuilder, pair: Halves) -> ValueId {
         let slot = b.alloc_synthetic_struct(16, 8);
         let addr = b.local_addr(slot);
         self.int128_store(b, addr, pair);
@@ -573,42 +573,6 @@ impl<'a> Walker<'a> {
         b.binop_imm(BinOp::Ne, any, 0)
     }
 
-    /// Reinterpret a value's bits across the integer and FP register
-    /// banks through an 8-byte stack slot. The `F64` kinds are single
-    /// moves with no widen or narrow, so the round trip is bit-exact on
-    /// every backend. The 128-bit floating conversions use it to
-    /// assemble and dissect an IEEE-754 double with integer
-    /// arithmetic.
-    fn fp_bitcast(
-        &mut self,
-        b: &mut SsaBuilder,
-        v: ValueId,
-        store: StoreKind,
-        load: LoadKind,
-    ) -> ValueId {
-        let slot = b.alloc_synthetic_struct(8, 8);
-        let addr = b.local_addr(slot);
-        b.store(addr, v, store);
-        b.load(addr, load)
-    }
-
-    /// One-based index of the most significant set bit of `x`, and 1
-    /// for `x == 0`. A branchless binary search, the IR having no
-    /// count-leading-zeros opcode; every step shifts by a value in
-    /// `[0,63]`, so the per-arch mod-64 rule never applies.
-    fn bit_length_64(b: &mut SsaBuilder, x: ValueId) -> ValueId {
-        let mut len = b.imm(1);
-        let mut cur = x;
-        for k in [32, 16, 8, 4, 2, 1] {
-            let y = b.binop_imm(BinOp::Shru, cur, k);
-            let c = b.binop_imm(BinOp::Ne, y, 0);
-            let s = b.binop_imm(BinOp::Mul, c, k);
-            len = b.binop(BinOp::Add, len, s);
-            cur = b.binop(BinOp::Shru, cur, s);
-        }
-        len
-    }
-
     /// Convert the 128-bit integer `a` to `double`, or to `float` when
     /// `to_float`, with the single round-to-nearest-even of C99 6.3.1.4.
     ///
@@ -638,20 +602,14 @@ impl<'a> Walker<'a> {
         } else {
             (a, b.imm(0))
         };
-        // Shift count that leaves exactly 64 significant bits, and 0
-        // when the magnitude already fits in 64 (the high half is then
-        // zero and no bits are discarded).
-        let hnz = b.binop_imm(BinOp::Ne, mag.1, 0);
-        let bl = Self::bit_length_64(b, mag.1);
-        let sh = b.binop(BinOp::Mul, bl, hnz);
-        // Sticky bit over the `sh` discarded low bits. The mask shifts
-        // right rather than being `(1 << sh) - 1`, keeping the count in
-        // [0,63], and is forced to zero at `sh == 0`.
-        let inv = {
-            let k = b.imm(64);
-            let d = b.binop(BinOp::Sub, k, sh);
-            b.binop_imm(BinOp::And, d, 63)
-        };
+        // The high half has 64 - clz significant bits, including zero
+        // bits for a zero high half. Discard that many from the low half.
+        let leading = b.bit_count(BitCountOp::Clz, mag.1, 8);
+        let width = b.imm(64);
+        let sh = b.binop(BinOp::Sub, width, leading);
+        // At either endpoint the shift of the all-ones mask is zero.
+        // Keep all bits for sh == 64 and clear them for sh == 0.
+        let inv = b.binop_imm(BinOp::And, leading, 63);
         let mask = {
             let ones = b.imm(-1);
             let m = b.binop(BinOp::Shru, ones, inv);
@@ -679,7 +637,7 @@ impl<'a> Walker<'a> {
             let e = b.binop_imm(BinOp::Add, sh, 1023);
             let bits = b.binop_imm(BinOp::Shl, e, 52);
             let signed_bits = b.binop(BinOp::Or, bits, sign_bit);
-            self.fp_bitcast(b, signed_bits, StoreKind::I64, LoadKind::F64)
+            b.fp_cast(FpCastKind::BitsFp, signed_bits)
         };
         let r = b.binop(BinOp::Fmul, d, scale);
         if to_float { b.fp_narrow_to_f32(r) } else { r }
@@ -703,7 +661,7 @@ impl<'a> Walker<'a> {
         // A `float` operand widens to double exactly, so one dissection
         // serves both source types.
         let d = b.fp_widen_to_f64(v);
-        let bits = self.fp_bitcast(b, d, StoreKind::F64, LoadKind::I64);
+        let bits = b.fp_cast(FpCastKind::FpBits, d);
         let sign = b.binop_imm(BinOp::Shr, bits, 63);
         let abs = b.binop_imm(BinOp::And, bits, i64::MAX);
         let exp = {
@@ -860,21 +818,31 @@ impl<'a> Walker<'a> {
             }
             BinOp::Div | BinOp::Divu | BinOp::Mod | BinOp::Modu => {
                 let c = self.int128_operand(b, rhs)?;
-                let (q, r) = if matches!(op, BinOp::Div | BinOp::Mod) {
-                    self.int128_sdivmod(b, a, c)
-                } else {
-                    self.int128_udivmod(b, a, c)
-                };
-                Ok(if matches!(op, BinOp::Div | BinOp::Divu) {
-                    q
-                } else {
-                    r
-                })
+                Ok(self.int128_div_or_rem(b, op, a, c))
             }
             _ => Err(WalkError::InvalidExpr {
                 id: lhs,
                 kind: "128-bit operator",
             }),
+        }
+    }
+
+    pub(super) fn int128_div_or_rem(
+        &mut self,
+        b: &mut SsaBuilder,
+        op: BinOp,
+        a: Halves,
+        c: Halves,
+    ) -> Halves {
+        let (q, r) = if matches!(op, BinOp::Div | BinOp::Mod) {
+            self.int128_sdivmod(b, a, c)
+        } else {
+            self.int128_udivmod(b, a, c)
+        };
+        if matches!(op, BinOp::Div | BinOp::Divu) {
+            q
+        } else {
+            r
         }
     }
 
@@ -932,9 +900,16 @@ impl<'a> Walker<'a> {
         b: &mut SsaBuilder,
         lvalue: ExprId,
         by: i64,
+        ty: i64,
         yields: crate::c5::irgen::Yields,
+        check: Option<crate::c5::ast::SanitizeCheck>,
     ) -> Result<ValueId, WalkError> {
-        self.int128_rmw(b, lvalue, yields, |_, b, old| {
+        self.int128_rmw(b, lvalue, yields, |this, b, old| {
+            if let Some(check) = check {
+                let op = if by > 0 { BinOp::Add } else { BinOp::Sub };
+                let step = (b.imm(1), b.imm(0));
+                return Ok(this.checked_int128_arith(b, check, op, old, step, ty));
+            }
             let lo = b.imm(by);
             let step = (lo, b.imm(by >> 63));
             Ok(Self::int128_add(b, old, step))
@@ -950,11 +925,14 @@ impl<'a> Walker<'a> {
         op: BinOp,
         lhs: ExprId,
         rhs: ExprId,
-        ty: i64,
-        op_ty: i64,
+        (ty, op_ty): (i64, i64),
+        check: Option<crate::c5::ast::SanitizeCheck>,
     ) -> Result<ValueId, WalkError> {
         let signed = !is_unsigned_ty(ty);
         self.int128_rmw(b, lhs, crate::c5::irgen::Yields::New, |this, b, a| {
+            if let Some(check) = check {
+                return this.checked_int128_binary(b, check, op, a, rhs, op_ty);
+            }
             if !is_floating_scalar(op_ty) {
                 return this.int128_binary_pair(b, op, a, lhs, rhs);
             }

@@ -136,8 +136,7 @@ impl Analyzer {
         let err_before = self.errors.len();
         let checked = self.check_expr(init_expr, gty);
         let checked = self.const_slice_init(checked, init_expr, gty);
-        let gty = gty.map(|t| self.inferred_init_type(t, &checked, init_expr, span));
-        let ty = gty.unwrap_or(checked.ty);
+        let ty = self.inferred_init_type(gty, &checked, init_expr, span);
         let coerced = if rule.own == Some(checked.ty) {
             TypedExpr {
                 kind: TypedExprKind::Cast {
@@ -299,20 +298,28 @@ impl Analyzer {
         init: &crate::c3::ast::Expr,
     ) -> TypedExpr {
         let checked = self.check_expr(init, Some(decl));
-        let ty = self.inferred_init_type(decl, &checked, init, init.span);
+        let ty = self.inferred_init_type(Some(decl), &checked, init, init.span);
         self.coerce_vector_operand(checked, ty)
     }
 
-    /// The declared type `decl` of an initializer, with the length of the
-    /// checked initializer `checked` of `init` when `decl` has an inferred
-    /// length; `decl` after an error.
-    pub(crate) fn inferred_init_type(
+    /// An explicit type can infer its length from a checked list. Without
+    /// one, a list has no element type, even when returned by a macro.
+    fn inferred_init_type(
         &mut self,
-        decl: TypeId,
+        decl: Option<TypeId>,
         checked: &TypedExpr,
         init: &crate::c3::ast::Expr,
         at: Span,
     ) -> TypeId {
+        let Some(decl) = decl else {
+            if checked.ty == TypeId::CT_UNTYPED_LIST {
+                self.err(
+                    init.span,
+                    "The type of an untyped list cannot be inferred, you can try adding an explicit type to solve this.",
+                );
+            }
+            return checked.ty;
+        };
         let ty = self.inferred_len_type(decl, checked, at);
         let seq = self.types.unwrap_optional(ty);
         let elem = (self.types.array_info(seq)).or_else(|| self.types.vector_info(seq));
@@ -344,17 +351,34 @@ impl Analyzer {
         checked: &TypedExpr,
         at: Span,
     ) -> TypeId {
+        if !self.is_inferred_len(decl) {
+            return decl;
+        }
+        let length = self.checked_seq_len(checked).map(|(_, n)| n);
+        self.type_with_seq_len(decl, length, Some(at))
+    }
+
+    /// Apply a sequence length to an array or vector, preserving optionality.
+    /// Provisional constant evaluation defers diagnostics to the checked pass.
+    pub(super) fn type_with_seq_len(
+        &mut self,
+        decl: TypeId,
+        length: Option<u64>,
+        at: Option<Span>,
+    ) -> TypeId {
         let seq = self.types.unwrap_optional(decl);
         let (elem, is_vec) = match self.types.get(seq).kind {
             TypeKind::Array { elem, len: 0 } => (elem, false),
             TypeKind::Vector { elem, len: 0 } => (elem, true),
             _ => return decl,
         };
-        let ty = match self.checked_seq_len(checked).map(|(_, n)| n) {
+        let ty = match length {
             Some(n) if n > 0 && is_vec => self.types.make_vector(elem, n),
             Some(n) if n > 0 => self.types.make_array(elem, n),
             _ => {
-                self.check_inferred_seq_len(0, is_vec, at);
+                if let Some(at) = at {
+                    self.check_inferred_seq_len(0, is_vec, at);
+                }
                 return decl;
             }
         };
@@ -498,6 +522,9 @@ impl Analyzer {
             };
         let exp_fn_attrs = self.expand_attrs(&decl.attrs);
         self.cur_fn_is_naked = super::has_attr(&exp_fn_attrs, "naked");
+        if self.cur_fn_is_naked {
+            self.keep_current_frame();
+        }
         self.cur_fn_param_locals.clear();
         self.defer_stack.clear();
         self.local_inout.clear();
@@ -672,6 +699,7 @@ impl Analyzer {
             is_exported: sig.is_exported,
             is_external_linkage: sig.is_external_linkage,
             is_nostrip: sig.is_nostrip,
+            is_weak: sig.is_weak,
             is_stdlib: sig.is_stdlib,
             is_noreturn: sig.is_noreturn,
             is_test: sig.is_test,
@@ -929,12 +957,8 @@ impl Analyzer {
                     && cname == "$expand"
                     && args.len() == 1
                 {
-                    if self.macro_depth >= 32 {
-                        self.err(span, "$expand recursion depth limit exceeded");
-                    } else if let Some(ConstVal::String(bytes)) =
-                        self.eval_const_expr(&args[0].value)
-                        && let Ok(src) = core::str::from_utf8(&bytes)
-                        && let Ok(parsed) = crate::c3::parser::parse_stmts_snippet(src)
+                    if let Some(parsed) =
+                        self.parse_expansion(&args[0].value, crate::c3::parser::parse_stmts_snippet)
                     {
                         self.macro_depth += 1;
                         let checked = self.check_stmt_list(&parsed);
@@ -982,9 +1006,17 @@ impl Analyzer {
             StmtKind::If {
                 label,
                 cond,
+                misplaced_then,
                 then_br,
                 else_br,
-            } => self.check_if_stmt(label.clone(), cond, then_br, else_br.as_deref(), span),
+            } => self.check_if_stmt(
+                label.clone(),
+                cond,
+                *misplaced_then,
+                then_br,
+                else_br.as_deref(),
+                span,
+            ),
             StmtKind::While { label, cond, body } => {
                 self.check_while_stmt(label.clone(), cond, body, span)
             }
@@ -1249,6 +1281,8 @@ impl Analyzer {
                 clobbers,
                 block,
             } => {
+                // The template can use frame addresses outside the operands.
+                self.keep_current_frame();
                 if !cfg!(feature = "inline-asm") {
                     self.err(span, "inline assembly requires the `inline-asm` feature");
                 }
@@ -1640,6 +1674,9 @@ impl Analyzer {
         }
         let exp_vd_attrs = self.expand_attrs(&vd.attrs);
         self.eval_align_attr(&exp_vd_attrs, vd.span);
+        if vd.is_const {
+            self.check_constant_attrs(&exp_vd_attrs);
+        }
         if vd.ty.is_none()
             && !vd.is_const
             && self.macro_owner_stack.is_empty()
@@ -1722,41 +1759,26 @@ impl Analyzer {
             }
             (Some(t), None) => (t, None),
             (None, Some(init_e)) => {
-                if matches!(init_e.kind, crate::c3::ast::ExprKind::InitList(_)) {
+                let checked = self.check_expr(init_e, None);
+                let ty = self.inferred_init_type(None, &checked, init_e, init_e.span);
+                if matches!(
+                    &checked.kind,
+                    TypedExprKind::Rethrow(sub) if matches!(sub.kind, TypedExprKind::OptionalErr(_))
+                ) {
                     self.err(
                         init_e.span,
-                        "The type of an untyped list cannot be inferred.",
+                        "No type can be inferred from the optional result.",
                     );
-                    (TypeId::INT, None)
-                } else {
-                    let checked = self.check_expr(init_e, None);
-                    if matches!(
-                        &checked.kind,
-                        TypedExprKind::Rethrow(sub) if matches!(sub.kind, TypedExprKind::OptionalErr(_))
-                    ) {
-                        self.err(
-                            init_e.span,
-                            "No type can be inferred from the optional result.",
-                        );
-                    } else if checked.ty == TypeId::CT_UNTYPED_LIST
-                        && matches!(&checked.kind, TypedExprKind::Const(ConstVal::List(items))
-                            if items.iter().any(|v| matches!(v, ConstVal::Member { .. })))
-                    {
-                        self.err(
-                            init_e.span,
-                            "The type of an untyped list cannot be inferred, you can try adding an explicit type to solve this.",
-                        );
-                    } else if checked.ty.is_ct_only()
-                        || matches!(checked.kind, TypedExprKind::Const(ConstVal::Member { .. }))
-                    {
-                        self.err(
-                            init_e.span,
-                            "Cannot declare a runtime variable of a compile time type.",
-                        );
-                    }
-                    let t = checked.ty;
-                    (t, Some(checked))
+                } else if ty != TypeId::CT_UNTYPED_LIST
+                    && (ty.is_ct_only()
+                        || matches!(checked.kind, TypedExprKind::Const(ConstVal::Member { .. })))
+                {
+                    self.err(
+                        init_e.span,
+                        "Cannot declare a runtime variable of a compile time type.",
+                    );
                 }
+                (ty, Some(checked))
             }
             (None, None) => {
                 self.err(vd.span, "`var` declaration requires an initializer");
@@ -1789,7 +1811,7 @@ impl Analyzer {
         } else {
             self.cur_locals[lid.0 as usize].is_runtime_binding = true;
         }
-        if !vd.attrs.is_empty() {
+        if !vd.is_const && !vd.attrs.is_empty() {
             let ltags = self.check_nested_tags(&vd.attrs);
             if !ltags.is_empty() {
                 self.local_tags.insert(lid, ltags);
@@ -1873,7 +1895,7 @@ impl Analyzer {
             (Some(t), None) => (t, GlobalInit::Zero, None),
             (None, Some(init_e)) => {
                 let checked = self.check_expr(init_e, None);
-                let t = checked.ty;
+                let t = self.inferred_init_type(None, &checked, init_e, init_e.span);
                 if self.errors.len() == err_before {
                     self.validate_static_initializer(
                         &checked,
@@ -1911,6 +1933,7 @@ impl Analyzer {
         let mod_clean = self.cur_mod.replace("::", "_");
         let link_name = format!("__c3_static_{mod_clean}_{}_{}", vd.name, gid.0);
         self.globals.push(GlobalInfo {
+            section: None,
             id: gid,
             name: vd.name.clone(),
             link_name,
@@ -1921,6 +1944,7 @@ impl Analyzer {
             is_exported: false,
             is_external_linkage: false,
             is_nostrip: false,
+            is_weak: false,
             is_stdlib: self.unit_is_stdlib(self.cur_unit_idx),
             qualified_name: vd.name.clone(),
             source_file: self.cur_unit_idx as u32,
@@ -1942,6 +1966,7 @@ impl Analyzer {
             let guard_id = GlobalId(self.globals.len() as u32);
             let guard_link = format!("__c3_static_guard_{mod_clean}_{}_{}", vd.name, guard_id.0);
             self.globals.push(GlobalInfo {
+                section: None,
                 id: guard_id,
                 name: format!("__guard_{}", vd.name),
                 link_name: guard_link,
@@ -1952,6 +1977,7 @@ impl Analyzer {
                 is_exported: false,
                 is_external_linkage: false,
                 is_nostrip: false,
+                is_weak: false,
                 is_stdlib: self.unit_is_stdlib(self.cur_unit_idx),
                 qualified_name: String::new(),
                 source_file: self.cur_unit_idx as u32,
@@ -2351,14 +2377,51 @@ impl Analyzer {
         }
     }
 
+    fn if_body_error(
+        misplaced_then: Option<Span>,
+        then_br: &Stmt,
+        else_br: Option<&Stmt>,
+    ) -> Option<(Span, &'static str)> {
+        if let Some(at) = misplaced_then {
+            return Some((
+                at,
+                "The 'then' part of a single line if-statement must start on the same line as the 'if' or use '{ }'.",
+            ));
+        }
+        let eb = else_br?;
+        if !matches!(then_br.kind, StmtKind::Block(_)) {
+            return Some((
+                then_br.span,
+                "if-statements with an 'else' must use '{ }' even around a single statement.",
+            ));
+        }
+        match &eb.kind {
+            StmtKind::If {
+                then_br: inner,
+                misplaced_then: None,
+                ..
+            } if !matches!(inner.kind, StmtKind::Block(_)) => Some((
+                inner.span,
+                "An 'else if' must use '{ }' even around a single statement.",
+            )),
+            StmtKind::Block(_) | StmtKind::If { .. } => None,
+            _ => Some((
+                eb.span,
+                "An 'else' must use '{ }' even around a single statement.",
+            )),
+        }
+    }
+
     fn check_if_stmt(
         &mut self,
         label: Option<String>,
         cond: &IfCond,
+        misplaced_then: Option<Span>,
         then_br: &Stmt,
         else_br: Option<&Stmt>,
         span: Span,
     ) -> TypedStmt {
+        let before_cond = self.errors.len();
         let try_narrows = self.try_target_opt_locals(cond);
         let catch_narrows = self.catch_target_opt_locals(cond);
         self.scopes.push(BTreeMap::new());
@@ -2418,6 +2481,18 @@ impl Analyzer {
                 extra_exprs,
             } => self.check_catch_bind_cond(name.as_ref(), expr, extra_exprs),
         };
+        if let Some((at, message)) = Self::if_body_error(misplaced_then, then_br, else_br) {
+            if self.errors.len() == before_cond {
+                self.err(at, message);
+            }
+            // The body is not a valid part of this statement. Don't emit
+            // follow-on errors from inside it or leak condition bindings.
+            self.scopes.pop();
+            return TypedStmt {
+                kind: TypedStmtKind::Nop,
+                span,
+            };
+        }
         let label_id = label.map(|lbl| {
             let lid = self.alloc_label();
             self.loop_stack.push(LoopTarget {

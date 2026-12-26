@@ -163,6 +163,7 @@ fn alignas_on_a_bit_field_is_diagnosed() {
 /// statement: listing it as clobbered, or writing an output bound to it,
 /// warns. A template that only names sp is a stack switch the frame
 /// handling covers.
+#[cfg(feature = "inline-asm")]
 #[test]
 fn an_asm_declared_to_change_sp_warns() {
     use crate::badc_codegen::Target;
@@ -587,6 +588,7 @@ fn vector_of_float_rejects_the_integer_only_operators() {
     );
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn asm_memory_operand_rvalue_is_rejected() {
     // A memory (`"m"`) operand is reached through its address, so it must be an
@@ -599,6 +601,7 @@ fn asm_memory_operand_rvalue_is_rejected() {
     );
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn asm_register_pair_operand_rvalue_is_rejected() {
     // An rvalue memory operand is refused in the register-pair templates too.
@@ -618,6 +621,7 @@ fn asm_register_pair_operand_rvalue_is_rejected() {
     }
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn asm_output_operand_rvalue_is_rejected() {
     // An output operand names where the result is written, so an rvalue output
@@ -1250,6 +1254,7 @@ fn computed_goto_into_a_cleanup_scope() {
     );
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn asm_goto_into_a_cleanup_scope() {
     expect_compile_error(
@@ -1277,6 +1282,7 @@ fn computed_goto_whose_cleanups_depend_on_its_target() {
     );
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn jumps_that_enter_no_protected_scope() {
     // The fifth jumps from a statement expression in a `for` clause into
@@ -1421,6 +1427,9 @@ fn thread_local_compiles_to_op_tlslea() {
         crate::badc_codegen::target::Target::WindowsAarch64,
         crate::badc_codegen::target::Target::MacOSAarch64,
     ] {
+        if !super::native_target_enabled(target) {
+            continue;
+        }
         let p = super::Compiler::with_target(super::with_prelude(src), target)
             .compile()
             .unwrap_or_else(|e| panic!("`{target:?}` compile failed: {e}"));
@@ -1479,7 +1488,6 @@ fn a_statement_attribute_is_diagnosed_as_on_a_block_item() {
         ),
         ("[[gnu::packed]]", &["packed"]),
         ("[[fallthrough]]", &["fallthrough"]),
-        ("[[unknown(hot, unused)]]", &[]),
     ] {
         for prefix in ["", "if (x)", "while (x)", "for (;;)"] {
             let src = format!(
@@ -1666,6 +1674,7 @@ fn pragma_export_with_unknown_name_is_refused() {
 /// A struct passed by value to a libc binding's struct parameter compiles;
 /// the runtime ABI is locked in by libc_struct_arg_by_value.c. A struct
 /// passed to a parameter of another type violates C99 6.5.2.2p2.
+#[cfg(feature = "headers")]
 #[test]
 fn libc_call_with_struct_arg_compiles() {
     let ok = "#ifdef _WIN32\n#include <winsock2.h>\n#else\n#include <arpa/inet.h>\n#endif\n\
@@ -1976,9 +1985,10 @@ fn a_type_qualifier_cannot_begin_a_declarator() {
 /// list and an old-style declaration list, at -O0 and -O. A declaration
 /// that is no definition evaluates none, nor does a parameter's own
 /// parameter list.
+#[cfg(all(feature = "headers", feature = "optimizer"))]
 #[test]
 fn a_parameter_array_size_is_evaluated_on_entry() {
-    use crate::{CompileOptions, NativeOptions, OutputKind, Target};
+    use crate::{CompileOptions, NativeOptions, OutputKind};
     let fns = "void g(int n, int a[next()]) { (void)n; (void)a; }\n\
                void o(int a[first()], int b[second()]) { (void)a; (void)b; }\n\
                int kr(n, a) int n; int a[n + next()]; { return n + a[0]; }\n\
@@ -2012,14 +2022,15 @@ fn a_parameter_array_size_is_evaluated_on_entry() {
     let opts = CompileOptions::default()
         .with_no_entry_point(true)
         .with_optimize(true);
-    let program = Compiler::with_options(src, Target::LinuxX64, opts)
+    let target = crate::badc_codegen::test_targets::test_elf_target();
+    let program = Compiler::with_options(src, target, opts)
         .compile()
         .expect("compile");
     let nopts = NativeOptions {
         output_kind: OutputKind::Relocatable,
         ..NativeOptions::new().with_optimize().with_dump_ssa()
     };
-    let text = crate::badc_codegen::lower_for(&program, Target::LinuxX64, nopts)
+    let text = crate::badc_codegen::lower_for(&program, target, nopts)
         .expect("lower")
         .ssa_dump;
     for name in ["g", "o", "kr"] {
@@ -2420,6 +2431,7 @@ fn a_type_past_the_pointer_level_limit_is_refused() {
 /// prefix any part carries (C99 6.4.5p4), so the first part surveys the
 /// run. A run found to carry none is remembered, and its later parts do
 /// not survey its rest again; a run after it is surveyed on its own.
+#[cfg(feature = "headers")]
 #[test]
 fn a_string_run_after_an_unprefixed_run_keeps_its_own_prefix() {
     expect_compiles(
@@ -2686,6 +2698,7 @@ fn a_report_about_a_function_points_at_its_definition() {
     );
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn asm_goto_accepts_output_operands() {
     // GNU C `asm goto` outputs: valid on every exit path (the emitters
@@ -2701,6 +2714,7 @@ fn asm_goto_accepts_output_operands() {
     .expect("asm goto with an output operand must compile");
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn asm_goto_rejects_unknown_label_name() {
     expect_compile_error(
@@ -2714,6 +2728,7 @@ fn asm_goto_rejects_unknown_label_name() {
 
 /// An asm statement's operand names and `asm goto` labels are one
 /// namespace: a repeat is an error.
+#[cfg(feature = "inline-asm")]
 #[test]
 fn asm_repeated_operand_name_or_label_is_diagnosed() {
     for body in [
@@ -2736,6 +2751,7 @@ fn asm_repeated_operand_name_or_label_is_diagnosed() {
     .expect("distinct operand and label names compile");
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn asm_goto_rejects_label_number_out_of_range() {
     // One input operand: the only valid reference is `%l1`.
@@ -2748,6 +2764,7 @@ fn asm_goto_rejects_label_number_out_of_range() {
     );
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn asm_goto_rejects_label_number_below_operand_count() {
     // `%l0` names operand 0, not a label (labels number after all
@@ -2787,6 +2804,7 @@ fn auto_type_constraints() {
     );
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn asm_goto_requires_a_label() {
     expect_compile_error(
@@ -2796,6 +2814,7 @@ fn asm_goto_requires_a_label() {
     );
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn asm_goto_undefined_label_is_diagnosed() {
     // A listed label with no matching `name:` in the function body
@@ -2809,6 +2828,7 @@ fn asm_goto_undefined_label_is_diagnosed() {
     );
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn asm_goto_accepts_forward_and_backward_labels() {
     // Acceptance only (no native emit): both reference spellings and a
@@ -2890,6 +2910,7 @@ fn an_asm_label_belongs_to_the_binding_that_states_it() {
 /// A file-scope function declaration records where it is, as an object's
 /// does: a prototype in a bundled header, bound to the C library or not,
 /// names that header and its line.
+#[cfg(feature = "headers")]
 #[test]
 fn a_function_declaration_records_its_file_and_line() {
     let p = super::compile_str_bare_for(
@@ -2982,6 +3003,7 @@ fn register_asm_binding_constraints() {
     }
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn register_asm_binding_target_specific_registers() {
     use crate::badc_codegen::target::Target;
@@ -3304,16 +3326,20 @@ fn direct_seg_access_lowers_on_x86_and_is_rejected_elsewhere() {
          return *(unsigned long __seg_gs *)(__UINTPTR_TYPE__)&v; } int main(void){ return 0; }";
     let write = "extern unsigned long v; void w(unsigned long x){ \
          *(unsigned long __seg_gs *)(__UINTPTR_TYPE__)&v = x; } int main(void){ return 0; }";
-    emit(read, Target::LinuxX64).expect("x86 seg read lowers");
-    emit(write, Target::LinuxX64).expect("x86 seg write lowers");
-    let read_err = emit(read, Target::LinuxAarch64)
-        .expect_err("aarch64 rejects a direct seg read")
-        .to_string();
-    let write_err = emit(write, Target::LinuxAarch64)
-        .expect_err("aarch64 rejects a direct seg write")
-        .to_string();
-    assert!(read_err.contains("__seg_gs/__seg_fs access (x86 only)"));
-    assert!(write_err.contains("__seg_gs/__seg_fs access (x86 only)"));
+    if cfg!(badc_x86_64) {
+        emit(read, Target::LinuxX64).expect("x86 seg read lowers");
+        emit(write, Target::LinuxX64).expect("x86 seg write lowers");
+    }
+    if cfg!(badc_aarch64) {
+        let read_err = emit(read, Target::LinuxAarch64)
+            .expect_err("aarch64 rejects a direct seg read")
+            .to_string();
+        let write_err = emit(write, Target::LinuxAarch64)
+            .expect_err("aarch64 rejects a direct seg write")
+            .to_string();
+        assert!(read_err.contains("__seg_gs/__seg_fs access (x86 only)"));
+        assert!(write_err.contains("__seg_gs/__seg_fs access (x86 only)"));
+    }
 }
 
 #[test]
@@ -3352,6 +3378,7 @@ fn declaration_lists_still_parse() {
     ok("int main(void) { static int s = 5; return s; }");
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn asm_output_operand_lvalue_matrix() {
     // A stack- / frame-pointer register variable names a register, not an
@@ -3436,6 +3463,7 @@ fn a_file_scope_asm_error_names_its_line() {
     assert_eq!(lines, [2], "{e}");
 }
 
+#[cfg(feature = "assembler")]
 #[test]
 fn file_scope_asm_constraints() {
     // `asm("...")` between declarations accepts section data
@@ -3666,6 +3694,55 @@ fn compile_for_target(
 }
 
 #[test]
+fn static_float_initializers_read_const_objects_at_target_precision() {
+    use crate::Target;
+    let src = r#"
+        static const float one = 1.0f;
+        static const double a = one / 2.0, c = a;
+        static const long double b = 0x1p-70L, d = b + a;
+        static const struct { long double x; } table[] = {{ 0x1p-70L }};
+        static const long double from_member = table[0].x;
+        _Static_assert(c == 0.5, "double");
+        _Static_assert(d == 0x1p-70L + 0.5, "sum");
+        _Static_assert(from_member == 0x1p-70L, "member");
+        int main(void) { return 0; }
+    "#;
+    for target in Target::ALL {
+        compile_for_target(src, target).unwrap_or_else(|e| panic!("{target:?}: {e}"));
+    }
+    for decl in [
+        "static double",
+        "extern const double",
+        "static const volatile double",
+    ] {
+        let src =
+            format!("{decl} value; static double copy = value; int main(void) {{ return 0; }}");
+        let err = compile_for_target(&src, Target::LinuxX64).unwrap_err();
+        assert!(err.contains("constant expression expected"), "{err}");
+    }
+}
+
+#[test]
+fn floating_initializer_diagnostics_follow_the_destination() {
+    for src in [
+        "static int n = 1; static double y = n;",
+        "static const volatile int n = 1; static double y = n;",
+        "static const volatile struct { double x; } s = {1}; static double y = s.x;",
+        "static const struct { volatile double x; } s = {1}; static double y = s.x;",
+        "struct S { double x; }; static const struct { volatile struct S s; } a = {{1}}; static double y = a.s.x;",
+        "static int n = 1; static struct { double y; } s = {n};",
+        "int f(void) { const volatile double x = 1; static double y = x; return y; }",
+    ] {
+        let err = compile_for_target(src, crate::Target::LinuxX64).unwrap_err();
+        assert!(err.contains("constant expression expected"), "{src}: {err}");
+    }
+    let src = "static const struct { volatile double x; double y; } s = {1, 2};
+               static const double y = s.y; _Static_assert(y == 2, \"value\");
+               int main(void) { return 0; }";
+    compile_for_target(src, crate::Target::LinuxX64).unwrap();
+}
+
+#[test]
 fn typedef_aligned_type_attribute_layout_linux_x64() {
     // A GNU `aligned(N)` type attribute on a typedef sets the aliased
     // type's alignment. Pinned to LinuxX64 (LP64) so the exact ABI sizes
@@ -3698,6 +3775,7 @@ fn typedef_aligned_type_attribute_layout_linux_x64() {
     );
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn stack_pointer_register_variable_as_asm_operand() {
     // An `r` operand naming a register variable binds to that
@@ -3913,6 +3991,7 @@ fn a_typedef_redefined_with_another_array_length_is_rejected() {
 /// A library function another input defines loses the header's `#pragma
 /// binding` and keeps the header's declaration: an ordinary external
 /// function returning `double`.
+#[cfg(feature = "headers")]
 #[test]
 fn a_link_defined_library_function_keeps_its_declaration_without_its_binding() {
     use crate::c5::token::Token;
@@ -4152,6 +4231,7 @@ fn incomplete_enum_is_rejected_where_an_incomplete_struct_is() {
     );
 }
 
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn incomplete_type_is_rejected_where_its_object_is_needed() {
     // C99 6.9.1p3 and 6.5.2.2p1: a definition's and a call's result, 6.3.2.1p2:
@@ -4732,6 +4812,7 @@ fn msvc_takes_an_undeclared_alloca_for_the_intrinsic() {
     assert!(err.contains("unknown function `_alloca`"), "{err}");
 }
 
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn vector_headers_hold_against_an_attribute_macro() {
     // Code written for compilers without GNU attributes defines
@@ -4880,6 +4961,7 @@ fn an_error_at_the_end_of_input_names_the_last_line() {
 /// an `asm` hint, barrier or system-register statement left open at the
 /// end of the file never ended. Every prefix of a program holding those
 /// constructs is parsed, for each instruction set.
+#[cfg(feature = "inline-asm")]
 #[test]
 fn input_that_ends_inside_a_construct_ends_the_parse() {
     const BODY: &str = "struct S { int a : 3; int (*p)(void); struct { int b; }; };\n\
@@ -5223,6 +5305,7 @@ fn static_local_array_surplus_stays_out_of_the_next_object() {
 /// initializes is reported as `-Wexcess-initializers`, on by default, and
 /// truncated, once for each literal; an exact fit leaves the terminator
 /// out silently (6.7.8p14).
+#[cfg(feature = "headers")]
 #[test]
 fn a_string_longer_than_its_array_warns_and_is_truncated() {
     let types = "#include <wchar.h>\n\
@@ -5367,6 +5450,7 @@ fn a_surplus_initializer_element_warns_and_is_dropped() {
     }
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn wide_string_array_initializer_requires_matching_element_width() {
     // C99 6.7.8p15: a wide string literal initializes an array whose element
@@ -5398,6 +5482,7 @@ fn wide_string_array_initializer_requires_matching_element_width() {
     assert_eq!(crate::badc_backend::Vm::new(prog).run().unwrap(), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn mixed_prefix_string_concatenation_is_rejected() {
     // C99 6.4.5p5 leaves a run carrying two encoding prefixes undefined.
@@ -5521,6 +5606,7 @@ fn static_initializer_diagnostic_names_what_failed() {
         "use of undeclared identifier `B`",
     );
     // A name a bundled header declares carries the include hint.
+    #[cfg(feature = "headers")]
     expect_compile_error(
         "static int x = getchar(); int main(void) { return x; }",
         "use of undeclared identifier `getchar` -- try `#include <stdio.h>`",
@@ -5530,6 +5616,7 @@ fn static_initializer_diagnostic_names_what_failed() {
 /// The include hint and the auto-include retry name a header only on a
 /// target served it: `epoll_create1` is declared by `<sys/epoll.h>`, which
 /// glibc alone ships.
+#[cfg(feature = "headers")]
 #[test]
 fn the_include_hint_names_only_a_header_the_target_ships() {
     use crate::{CompileOptions, Target};
@@ -5563,6 +5650,7 @@ fn the_include_hint_names_only_a_header_the_target_ships() {
 /// not hinted, and the retry does not include it: `<unistd.h>` declares
 /// `pipe2` on Linux alone, also where the unit includes it already, and
 /// `<intrin.h>` `__cpuid` on x86-64 and `_CountLeadingZeros` on AArch64.
+#[cfg(feature = "headers")]
 #[test]
 fn the_include_hint_names_a_header_declaring_the_name_on_the_target() {
     use crate::{CompileOptions, Target};
@@ -6554,6 +6642,7 @@ fn call_arguments_are_separated_by_commas() {
     }
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn call_arguments_keep_adjacent_literals_and_parenthesized_commas() {
     // Adjacent literals are one argument (C99 5.1.1.2 phase 6), a macro may
@@ -7049,19 +7138,19 @@ fn deprecated_declarations_warn_where_they_are_used() {
 }
 
 #[test]
-fn a_function_definition_names_its_parameters() {
-    // C99 6.9.1p5: a definition names its parameters; a declaration need not.
+fn unnamed_definition_parameters_keep_their_argument_positions() {
+    expect_compile_error(
+        "int f(a, int) int a; { return a; } int main(void) { return f(1, 2); }",
+        "parameter declarations cannot follow a prototype [B2021]",
+    );
     for src in [
         "int f(int) { return 0; } int main(void) { return f(1); }",
-        "int f(int, ...) { return 0; } int main(void) { return f(1); }",
-        "int f(int a, char *) { return a; } int main(void) { return f(1, 0); }",
-        "int f(int (*)(int)) { return 0; } int main(void) { return f(0); }",
-        "int f(a, int) int a; { return a; } int main(void) { return f(1, 2); }",
+        "int f(int, ...) { return 0; } int main(void) { return f(1, 2); }",
+        "int f(int a, char *) { return a; } int main(void) { return f(0, 0); }",
+        "int f(int (*)(int), int b) { return b - 7; } int main(void) { return f(0, 7); }",
+        "int f(int, int b, int, int d) { return b + d - 6; } int main(void) { return f(1, 2, 3, 4); }",
     ] {
-        expect_compile_error(
-            src,
-            "parameter name omitted in a function definition [B2021]",
-        );
+        assert_eq!(super::run_str(src), 0, "{src}");
     }
     let src = "int f(int, char *);\n\
                int f(int a, char *b) { return a + !b; }\n\
@@ -7620,6 +7709,7 @@ fn a_mach_o_section_attribute_is_a_section_specifier() {
 
 /// Under the interpreter a checking builtin makes its plain function's call
 /// when the write fits the object size, and aborts the program when not.
+#[cfg(feature = "headers")]
 #[test]
 fn checking_builtins_check_the_object_size_under_the_interpreter() {
     let src = "#include <stdio.h>\n\
@@ -7933,6 +8023,7 @@ fn designated_init_reports_a_positional_member() {
 
 /// `longjmp` does not return on any target, whether the header binds it to
 /// the C library or lowers it as an intrinsic (C99 7.13.2.1p4).
+#[cfg(feature = "headers")]
 #[test]
 fn longjmp_ends_control_flow_on_every_target() {
     let src = "#include <setjmp.h>\njmp_buf jb;\n\
@@ -7964,6 +8055,7 @@ fn longjmp_ends_control_flow_on_every_target() {
 /// nested switch when it breaks or its last statement completes, and a
 /// label landing on `break`, `goto`, a bare `return` or the switch's end is
 /// passed over.
+#[cfg(feature = "headers")]
 #[test]
 fn implicit_fallthrough_reports_where_gcc_does() {
     let units = [
@@ -8381,6 +8473,43 @@ fn vla_larger_than_reads_a_typedef_bound() {
     }
 }
 
+#[test]
+fn untagged_parameters_without_an_alias_name_the_definition() {
+    for kind in ["struct", "union"] {
+        let src =
+            format!("\nvoid f({kind} {{ int a; }} *); void f(int *); int main(void) {{return 0;}}");
+        let err = compile_for_target(&src, crate::Target::LinuxX64).unwrap_err();
+        assert!(
+            err.contains(&format!("{kind} (unnamed at <source>:2:8)*")),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+fn diagnostic_names_of_untagged_types_use_the_first_direct_typedef() {
+    let src = "typedef enum { A0, A1 } *APtr, a_t;\n\
+               typedef a_t alias_t; enum { B0, B1 };\n\
+               void f(a_t); void g(void) { f(B1); }\n\
+               int main(void) { typedef enum { L0 } local_t; local_t l = A1; return l; }";
+    let p = super::compile_str_bare_with_diags(src, &["enum-conversion"]);
+    let warnings: Vec<_> = p.warnings.iter().map(|w| w.text.as_str()).collect();
+    assert_eq!(
+        warnings,
+        [
+            "implicit conversion from `enum <anonymous>` to `a_t`",
+            "implicit conversion from `a_t` to `local_t`",
+        ]
+    );
+    for kind in ["struct", "union"] {
+        let src = format!(
+            "typedef {kind} {{ int a; }} *Ptr, T; void f(T *); void f(int *); int main(void) {{return 0;}}"
+        );
+        let err = compile_for_target(&src, crate::Target::LinuxX64).unwrap_err();
+        assert!(err.contains("T*") && !err.contains("__anon_"), "{err}");
+    }
+}
+
 /// `-Wenum-conversion` (in `-Wextra`): an assignment, initializer,
 /// prototyped argument or return converting a value of one enumerated type
 /// to another, the type compared being the original one: an enumeration
@@ -8706,6 +8835,7 @@ fn a_weak_declaration_must_be_public() {
 /// C17 7.23p2: `<stdnoreturn.h>` defines the macro `noreturn`; without it,
 /// `noreturn` is an ordinary identifier (6.4.2.1). `_Noreturn` is the
 /// keyword (6.4.1), and the GNU and C23 attributes take either spelling.
+#[cfg(feature = "headers")]
 #[test]
 fn noreturn_is_an_identifier_without_stdnoreturn_h() {
     let as_ident = "struct flags { unsigned noreturn : 1; };\n\
@@ -8733,6 +8863,7 @@ fn noreturn_is_an_identifier_without_stdnoreturn_h() {
 /// C23 7.20: `<stdckdint.h>`'s macros store the result wrapped to the type
 /// of `*r` and yield whether the mathematical result does not fit. gcc and
 /// clang define them in every language mode.
+#[cfg(feature = "headers")]
 #[test]
 fn stdckdint_h_checks_integer_arithmetic() {
     let src = "#include <stdckdint.h>\n\
@@ -8750,6 +8881,7 @@ fn stdckdint_h_checks_integer_arithmetic() {
 /// expand to nothing, and a forge or conversion to its pointer operand.
 /// It is served on macOS, where clang is the platform compiler; gcc has
 /// none.
+#[cfg(feature = "headers")]
 #[test]
 fn ptrcheck_h_annotations_expand_without_bounds_checking() {
     let src = "#include <ptrcheck.h>\n\
@@ -8776,6 +8908,7 @@ fn ptrcheck_h_annotations_expand_without_bounds_checking() {
 /// gcc's and clang's `<stdarg.h>`: `__need___va_list` asks for
 /// `__gnuc_va_list` alone, a later include brings `va_list` and the
 /// macros, and `__va_copy` copies as `va_copy` does.
+#[cfg(feature = "headers")]
 #[test]
 fn stdarg_h_gives_gnuc_va_list_alone_on_request() {
     let src = "#define __need___va_list\n\

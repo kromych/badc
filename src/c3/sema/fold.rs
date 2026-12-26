@@ -588,6 +588,42 @@ impl Analyzer {
         matches!(&self.types.get(repr).kind, TypeKind::Struct(l) if l.is_union)
     }
 
+    /// A direct member read from a constant compound literal must select
+    /// the last initialized member of each union along the path. An unset
+    /// union is zero, and a named object can still be read at run time.
+    pub(super) fn inactive_literal_member(&self, obj: &TypedExpr, name: &str) -> bool {
+        let TypedExprKind::StructLit { fields } = &obj.kind else {
+            return false;
+        };
+        if fields.iter().all(|f| f.unions.is_empty()) {
+            return false;
+        }
+        let mut read = Vec::new();
+        self.union_picks(obj.ty, name, 0, false, &mut read);
+        let inactive = read.iter().enumerate().any(|(i, pick)| {
+            fields
+                .iter()
+                .rev()
+                .filter(|f| f.unions.starts_with(&read[..i]))
+                .filter_map(|f| f.unions.get(i))
+                .find(|w| w.offset == pick.offset)
+                .is_some_and(|w| w.member != pick.member)
+        });
+        inactive && self.constant_literal(obj)
+    }
+
+    fn constant_literal(&self, expr: &TypedExpr) -> bool {
+        match &expr.kind {
+            TypedExprKind::StructLit { fields } => {
+                fields.iter().all(|f| self.constant_literal(&f.value))
+            }
+            TypedExprKind::ArrayLit(items) => items.iter().all(|e| self.constant_literal(e)),
+            TypedExprKind::FnRef(_) | TypedExprKind::CStringLit(_) => true,
+            TypedExprKind::AddrOf(_) => self.is_runtime_const_typed_expr(expr, None),
+            _ => self.fold_const(expr).is_some(),
+        }
+    }
+
     /// Appends the unions the member `name` of `owner` lies in, in path
     /// order at offsets from `base`; false when `owner` has no such member.
     /// A read takes no member of a union when it reaches into an anonymous

@@ -886,7 +886,6 @@ fn compute_wasm_high_observed(
     live: &[bool],
     blk_reach: &[bool],
     ext: &[Ext32],
-    callee_variadic: &impl Fn(&Inst) -> bool,
 ) -> Vec<bool> {
     let is_64 = target.is_wasm64();
     let n = func.insts.len();
@@ -1123,8 +1122,7 @@ fn compute_wasm_high_observed(
                     if is_64 && let Inst::CallIndirect { target: callee, .. } = inst {
                         mark(*callee, &mut hi, &mut work);
                     }
-                    let variadic = callee_variadic(inst);
-                    let site = call_abi(call, &func.agg_descs, target, variadic);
+                    let site = call_abi(call, &func.agg_descs, target);
                     for (pos, &pl) in site.fixed_params.iter().enumerate() {
                         let needs_hi = matches!(
                             pl,
@@ -1141,7 +1139,7 @@ fn compute_wasm_high_observed(
                             mark(arg, &mut hi, &mut work);
                         }
                     }
-                    if variadic {
+                    if call.callee_variadic {
                         let fixed = call.fixed_args.min(call.args.len());
                         for pos in fixed..call.args.len() {
                             if call.arg_aggs.get(pos).copied().flatten().is_some() {
@@ -1578,7 +1576,7 @@ fn inst_effect_class(inst: &Inst, direct_param_ref: bool) -> EffectClass {
         Inst::Call { call, .. } | Inst::CallIndirect { call, .. } | Inst::CallExt { call, .. } => {
             // A nested call must finish using the shared outgoing varargs
             // area before the outer call starts filling it.
-            if call.fixed_args < call.args.len()
+            if call.callee_variadic && call.fixed_args < call.args.len()
                 || call.ret_agg.is_some()
                 || call.ret_type_tag.is_some_and(is_void_ty)
             {
@@ -2257,7 +2255,6 @@ pub(crate) fn build_layout(
     has_setjmp: bool,
     optimize: bool,
     precomputed: Option<FuncLiveness>,
-    callee_variadic: &impl Fn(&Inst) -> bool,
 ) -> LocalLayout {
     let mut val_types = compute_val_types(func);
     let FuncLiveness {
@@ -2275,8 +2272,7 @@ pub(crate) fn build_layout(
             &live,
             !has_setjmp,
         );
-        let hi_obs =
-            compute_wasm_high_observed(func, abi, target, &live, &blk_reach, &ext, callee_variadic);
+        let hi_obs = compute_wasm_high_observed(func, abi, target, &live, &blk_reach, &ext);
         narrow_val_types_wasm32(func, abi, target, &hi_obs, &ext, &mut val_types);
         ext
     } else {
@@ -2389,7 +2385,7 @@ pub(crate) fn build_layout(
                 if call.ret_slot_local < 0 {
                     note_neg(call.ret_slot_local);
                 }
-                if callee_variadic(inst) {
+                if call.callee_variadic {
                     let fixed = call.fixed_args.min(call.args.len());
                     let mut cur: u32 = 0;
                     for pos in fixed..call.args.len() {

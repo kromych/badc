@@ -61,11 +61,12 @@ const STREAM_NAMES: &[&str] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloc::string::String;
-    use alloc::vec::Vec;
+    #[cfg(feature = "headers")]
+    use alloc::{string::String, vec::Vec};
 
     /// The names `text` declares at file scope with the headers' FILE in
     /// the type, other than typedefs and inline definitions.
+    #[cfg(feature = "headers")]
     fn file_declarations(text: &str) -> Vec<String> {
         let ident = |s: &str| {
             let words = s.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'));
@@ -104,6 +105,7 @@ mod tests {
     }
 
     /// The table holds every `FILE *` declaration of the Windows headers.
+    #[cfg(feature = "headers")]
     #[test]
     fn the_table_holds_every_stream_declaration_of_the_windows_headers() {
         use crate::badc_codegen::Target;

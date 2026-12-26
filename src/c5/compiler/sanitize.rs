@@ -258,6 +258,12 @@ impl Compiler {
         self.sanitize_arith(id, op, ty)
     }
 
+    /// Promoted arithmetic operands handled by the scalar or two-word walker.
+    fn checked_integer_type(&self, ty: i64) -> bool {
+        (is_integer_scalar_ty(ty) && !is_bool_ty(ty) && matches!(self.size_of_type(ty), 4 | 8))
+            || self.is_int128_ty(ty)
+    }
+
     /// Check the operation at node `id` -- `op` (`+`, `-`, `*`), or a
     /// negation for `None` -- computed in `ty`, under
     /// `-fsanitize=signed-integer-overflow` or, of an unsigned `ty`,
@@ -268,11 +274,7 @@ impl Compiler {
             true => Check::UnsignedIntegerOverflow,
             false => Check::SignedIntegerOverflow,
         };
-        if !self.sanitize.runs(check)
-            || !is_integer_scalar_ty(ty)
-            || is_bool_ty(ty)
-            || !matches!(self.size_of_type(ty), 4 | 8)
-        {
+        if !self.sanitize.runs(check) || !self.checked_integer_type(ty) {
             return false;
         }
         let handler = match op {
@@ -296,19 +298,25 @@ impl Compiler {
         }
     }
 
+    /// Which shift checks need both original operands before narrowing
+    /// a wide count for a scalar shift.
+    pub(super) fn shift_checks(&self, left: bool, ty: i64) -> u32 {
+        let base = if left && !is_unsigned_ty(ty) && !self.wrapv {
+            Check::ShiftBase.bit()
+        } else {
+            0
+        };
+        (Check::ShiftExponent.bit() | base) & self.sanitize.enabled
+    }
+
     /// Check the shift at node `id`, a binary operator or a compound
     /// assignment, of a left operand promoted to `ty` by an amount of type
     /// `amount_ty`, under `-fsanitize=shift-exponent` and, for a signed
     /// left shift, `-fsanitize=shift-base`; whether a check was attached.
     pub(super) fn sanitize_shift(&mut self, id: ExprId, ty: i64, amount_ty: i64) -> bool {
         let left = self.node_op(id) == Some(BinOp::Shl);
-        let base = if left && !is_unsigned_ty(ty) && !self.wrapv {
-            Check::ShiftBase.bit()
-        } else {
-            0
-        };
-        let checks = (Check::ShiftExponent.bit() | base) & self.sanitize.enabled;
-        if checks == 0 || !is_integer_scalar_ty(ty) || !matches!(self.size_of_type(ty), 4 | 8) {
+        let checks = self.shift_checks(left, ty);
+        if checks == 0 || !self.checked_integer_type(ty) {
             return false;
         }
         let handler = "__ubsan_handle_shift_out_of_bounds";
@@ -327,7 +335,7 @@ impl Compiler {
             Check::SignedIntegerOverflow.bit()
         };
         let checks = (Check::IntegerDivideByZero.bit() | overflow) & self.sanitize.enabled;
-        if checks == 0 || !is_integer_scalar_ty(ty) || !matches!(self.size_of_type(ty), 4 | 8) {
+        if checks == 0 || !self.checked_integer_type(ty) {
             return false;
         }
         self.attach_check(id, checks, "__ubsan_handle_divrem_overflow", &[ty], 2);
@@ -697,13 +705,31 @@ impl Compiler {
     /// parameters, or `None` for a type without a prototype: FNV-1a over the
     /// type's compatibility class, so types compatible across translation
     /// units hash alike (C17 6.2.7p1, 6.7.6.3p15).
-    pub(super) fn function_type_hash(&self, ret: i64, f: &FnType) -> Option<u32> {
-        use crate::badc_codegen::types::TypeText;
+    pub(super) fn function_type_hash(
+        &self,
+        ret: i64,
+        f: &FnType,
+    ) -> Option<crate::badc_codegen::op::FunctionTypeHash> {
+        use crate::badc_codegen::types::TypeClass;
         if !f.params.prototyped {
             return None;
         }
-        let open = core::cell::RefCell::new(alloc::vec::Vec::new());
-        let how = TypeText::Class(&open);
+        let mut context = TypeClass::default();
+        let class = self.function_class_hash(ret, f, &context);
+        let bounds = (context.has_bounds.get() && !context.incomplete.get()).then(|| {
+            context.include_bounds = true;
+            self.function_class_hash(ret, f, &context)
+        });
+        Some(crate::badc_codegen::op::FunctionTypeHash { class, bounds })
+    }
+
+    fn function_class_hash(
+        &self,
+        ret: i64,
+        f: &FnType,
+        context: &crate::badc_codegen::types::TypeClass,
+    ) -> u32 {
+        let how = crate::badc_codegen::types::TypeText::Class(context);
         let class = |t: i64, leads: Option<(&FnType, i64)>| match leads {
             Some((g, depth)) => self.quals.fn_type_text_as(t, g, depth, &self.structs, how),
             None => self.quals.type_text(t, &self.structs, how),
@@ -722,7 +748,7 @@ impl Compiler {
         }
         text.push_str(if f.params.variadic { ",...)" } else { ")" });
         let fnv = |h: u32, &c: &u8| (h ^ u32::from(c)).wrapping_mul(0x0100_0193);
-        Some(text.as_bytes().iter().fold(0x811c_9dc5u32, fnv))
+        text.as_bytes().iter().fold(0x811c_9dc5u32, fnv)
     }
 
     /// Check argument `number` (1-based), node `arg` beginning at `at`, of a
@@ -1153,7 +1179,16 @@ impl Compiler {
         let bare = self
             .quals
             .unqualified_version_ty(crate::badc_codegen::types::without_enum(ty));
-        let name = clang_spelling(&self.quals.format_type(bare, &self.structs));
+        let name = if self.is_int128_ty(bare) {
+            if is_unsigned_ty(bare) {
+                "unsigned __int128"
+            } else {
+                "__int128"
+            }
+            .into()
+        } else {
+            clang_spelling(&self.quals.format_type(bare, &self.structs))
+        };
         let name = alloc::format!("'{name}'");
         let (kind, info) = self.descriptor_kind(ty);
         self.type_descriptor((name, kind, info))
@@ -1180,7 +1215,7 @@ impl Compiler {
     fn descriptor_kind(&self, ty: i64) -> (u16, u16) {
         if is_floating_scalar(ty) {
             (TK_FLOAT, 8 * self.size_of_type(ty) as u16)
-        } else if !is_integer_scalar_ty(ty) {
+        } else if !is_integer_scalar_ty(ty) && !self.is_int128_ty(ty) {
             (TK_UNKNOWN, 0)
         } else {
             let bits = 8 * self.size_of_type(ty) as u16;

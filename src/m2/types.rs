@@ -3,6 +3,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::span::Span;
+use super::token::Dialect;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct M2TypeId(pub u32);
@@ -159,11 +160,39 @@ impl VariantPart {
     }
 }
 
+/// An ordinal field starting at bit `lsb` of its first byte.
+#[derive(Debug, Clone, Copy)]
+pub struct PackedField {
+    pub lsb: u8,
+    pub width: u8,
+    pub signed: bool,
+}
+
+impl PackedField {
+    pub fn bytes(self) -> u8 {
+        (self.lsb + self.width).div_ceil(8)
+    }
+
+    /// Split at byte boundaries so even the last field of a record can
+    /// be accessed without reading beyond the end of the object.
+    pub(crate) fn chunks(self) -> impl Iterator<Item = (u8, u8, u8, u8)> {
+        (0..self.bytes()).map(move |byte| {
+            let shift = self.lsb.saturating_sub(8 * byte);
+            let value_shift = (8 * byte).saturating_sub(self.lsb);
+            let width = (8 - shift).min(self.width - value_shift);
+            let mask = u8::MAX >> (8 - width);
+            (byte, shift, value_shift, mask)
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct RecordField {
     pub name: String,
     pub ty: M2TypeId,
     pub offset: u64,
+    pub packed: Option<PackedField>,
+    pub unused: bool,
     pub span: Span,
 }
 
@@ -213,6 +242,7 @@ pub enum M2TypeKind {
         base: M2TypeId,
         low: i128,
         high: i128,
+        packed: bool,
     },
     Array {
         index: M2TypeId,
@@ -288,6 +318,10 @@ pub struct TypeTable {
     pub ty_shortcomplex: M2TypeId,
     pub ty_complex: M2TypeId,
     pub ty_longcomplex: M2TypeId,
+    pub ty_real32: M2TypeId,
+    pub ty_real64: M2TypeId,
+    pub ty_complex32: M2TypeId,
+    pub ty_complex64: M2TypeId,
     pub ty_bitset: M2TypeId,
     pub ty_proc: M2TypeId,
     pub ptr_width: u64,
@@ -297,10 +331,18 @@ pub struct TypeTable {
     pub ty_word32: M2TypeId,
     pub ty_word64: M2TypeId,
     pub ty_byte: M2TypeId,
-    /// Whether [`TypeTable::gm2_reference`] applies.
+    /// Whether `TypeTable::gm2_reference` applies.
     pub gm2_references: bool,
+    /// GNU compatibility of fixed arrays declared separately.
+    gm2_arrays: bool,
+    /// The PIM compatibility of ADDRESS and CARDINAL.
+    pim_addresses: bool,
+    /// WebAssembly indirect calls require an exact match of scalar widths.
+    typed_calls: bool,
     /// The module whose opaque types resolve to their implementation; all do when `None`.
     pub opaque_view: Option<String>,
+    /// Use the implementation's type in importing modules too.
+    pub(crate) extended_opaque: bool,
     /// The alignment gm2's `<* bytealignment (n) *>` asks of each alias it made.
     align_requests: BTreeMap<M2TypeId, u64>,
 }
@@ -317,17 +359,22 @@ impl TypeTable {
     }
 
     pub fn for_target(target: crate::Target) -> Self {
-        Self::for_dialect(target, false)
+        Self::for_dialect(target, Dialect::Iso)
     }
 
-    pub(crate) fn for_dialect(target: crate::Target, gm2: bool) -> Self {
+    pub(crate) fn for_dialect(target: crate::Target, dialect: Dialect) -> Self {
         use crate::badc_codegen::target::LongDoubleKind;
-        let long = match (gm2, target.long_double()) {
+        let long = match (dialect.gm2(), target.long_double()) {
             (true, LongDoubleKind::X87) => RealWidth::F80,
             (true, LongDoubleKind::Binary128) => RealWidth::F128,
             _ => RealWidth::F64,
         };
-        Self::with_layout(target.ptr_width_bytes() as u64, long)
+        let mut table = Self::with_layout(target.ptr_width_bytes() as u64, long);
+        table.gm2_references = dialect.gm2();
+        table.gm2_arrays = dialect.gm2();
+        table.pim_addresses = dialect.pim();
+        table.typed_calls = target.is_wasm();
+        table
     }
 
     pub fn ptr_int_width(&self) -> IntWidth {
@@ -442,9 +489,16 @@ impl TypeTable {
         let ty_shortcomplex = push(M2TypeKind::Complex(RealWidth::F32), 8, 4);
         let ty_complex = push(M2TypeKind::Complex(RealWidth::F64), 16, 8);
         let ty_longcomplex = push(M2TypeKind::Complex(long), 2 * size, size);
+        // SYSTEM's fixed-width types have their own identities even when a
+        // pervasive type has the same representation on this target.
+        let ty_real32 = push(M2TypeKind::Real(RealWidth::F32), 4, 4);
+        let ty_real64 = push(M2TypeKind::Real(RealWidth::F64), 8, 8);
+        let ty_complex32 = push(M2TypeKind::Complex(RealWidth::F32), 8, 4);
+        let ty_complex64 = push(M2TypeKind::Complex(RealWidth::F64), 16, 8);
         let ty_complex_lit = push(M2TypeKind::ComplexLit, 2 * size, size);
         let bitset_range = push(
             M2TypeKind::Subrange {
+                packed: false,
                 base: ty_cardinal,
                 low: 0,
                 high: 63,
@@ -517,6 +571,10 @@ impl TypeTable {
             ty_shortcomplex,
             ty_complex,
             ty_longcomplex,
+            ty_real32,
+            ty_real64,
+            ty_complex32,
+            ty_complex64,
             ty_bitset,
             ty_proc,
             ty_address,
@@ -526,7 +584,11 @@ impl TypeTable {
             ty_word64,
             ty_byte,
             gm2_references: false,
+            gm2_arrays: false,
+            pim_addresses: false,
+            typed_calls: false,
             opaque_view: None,
+            extended_opaque: false,
             align_requests: BTreeMap::new(),
         }
     }
@@ -609,7 +671,9 @@ impl TypeTable {
                 concrete: Some(inner),
                 module,
                 ..
-            } if self.opaque_view.as_ref().is_none_or(|m| m == module) => *inner,
+            } if self.extended_opaque || self.opaque_view.as_ref().is_none_or(|m| m == module) => {
+                *inner
+            }
             M2TypeKind::Alias(inner) => *inner,
             _ => id,
         }
@@ -718,11 +782,13 @@ impl TypeTable {
     }
 
     /// Each complex type and its component type.
-    fn complex_pairs(&self) -> [(M2TypeId, M2TypeId); 4] {
+    fn complex_pairs(&self) -> [(M2TypeId, M2TypeId); 6] {
         [
             (self.ty_shortcomplex, self.ty_shortreal),
             (self.ty_complex, self.ty_real),
             (self.ty_longcomplex, self.ty_longreal),
+            (self.ty_complex32, self.ty_real32),
+            (self.ty_complex64, self.ty_real64),
             (self.ty_complex_lit, self.ty_longreal),
         ]
     }
@@ -745,7 +811,7 @@ impl TypeTable {
             .map(|(c, _)| c)
     }
 
-    /// The name of a pervasive real or complex type.
+    /// The name of a pervasive or SYSTEM real or complex type.
     pub fn real_type_name(&self, id: M2TypeId) -> Option<&'static str> {
         [
             (self.ty_shortreal, "SHORTREAL"),
@@ -754,6 +820,10 @@ impl TypeTable {
             (self.ty_shortcomplex, "SHORTCOMPLEX"),
             (self.ty_complex, "COMPLEX"),
             (self.ty_longcomplex, "LONGCOMPLEX"),
+            (self.ty_real32, "REAL32"),
+            (self.ty_real64, "REAL64"),
+            (self.ty_complex32, "COMPLEX32"),
+            (self.ty_complex64, "COMPLEX64"),
         ]
         .into_iter()
         .find(|&(t, _)| t == id)
@@ -935,6 +1005,7 @@ impl TypeTable {
                 Taken::AsIs
             }
             (K::Int { .. }, K::Int { .. }) | (K::Real(_), K::Real(_)) => Taken::Converted,
+            _ if self.pim_address_cardinal(db, sb) => Taken::Converted,
             (K::Array { len, elem, .. }, K::Char) if chars(*elem) && *len >= 1 => Taken::Converted,
             (K::Word | K::Byte, K::StringLit { .. }) | (K::StringLit { .. }, K::Word | K::Byte) => {
                 return None;
@@ -943,10 +1014,45 @@ impl TypeTable {
             (K::Word | K::Byte, _) | (_, K::Word | K::Byte) if dsz == ssz && dsz > 0 => {
                 Taken::Transferred
             }
-            (K::Procedure(pd), K::Procedure(ps)) if self.gm2_procedures(pd, ps) => Taken::AsIs,
+            (K::Procedure(pd), K::Procedure(ps)) if self.compatible_procedures(pd, ps) => {
+                Taken::AsIs
+            }
+            _ if self.gm2_fixed_array(db, sb) => Taken::AsIs,
             _ if self.gm2_reference(db, sb, at) => Taken::AsIs,
             _ => return None,
         })
+    }
+
+    /// GNU Modula-2 permits a direct copy or VAR alias of distinct fixed
+    /// array types with matching indices and the same element type. Keep
+    /// type identity and procedure signature matching nominal.
+    fn gm2_fixed_array(&self, a: M2TypeId, b: M2TypeId) -> bool {
+        if !self.gm2_arrays {
+            return false;
+        }
+        let shape = |id| {
+            let t = self.get(id);
+            let M2TypeKind::Array {
+                index,
+                low,
+                len,
+                elem,
+                elem_stride,
+            } = t.kind
+            else {
+                return None;
+            };
+            Some((
+                self.base_type(index),
+                low,
+                len,
+                elem,
+                elem_stride,
+                t.size,
+                t.align,
+            ))
+        };
+        shape(a).is_some_and(|left| shape(b) == Some(left))
     }
 
     /// gm2: ADDRESS with a pointer or opaque type, a pointer with an opaque type by assignment.
@@ -964,18 +1070,34 @@ impl TypeTable {
             }
     }
 
-    /// gm2: procedure types whose formals and results differ only by [`Self::gm2_reference`].
-    fn gm2_procedures(&self, dst: &ProcSig, src: &ProcSig) -> bool {
+    /// PIM permits a value transfer in either direction. This is separate
+    /// from reference compatibility, which also admits comparisons.
+    pub(crate) fn pim_address_cardinal(&self, a: M2TypeId, b: M2TypeId) -> bool {
+        self.pim_addresses
+            && ((a == self.ty_address && b == self.ty_cardinal)
+                || (b == self.ty_address && a == self.ty_cardinal))
+    }
+
+    /// A native PIM procedure value may designate a procedure expecting an
+    /// ADDRESS where its declared signature says CARDINAL. The caller must
+    /// supply a zero-extended pointer-sized value even for that signature.
+    pub(crate) fn widen_indirect_cardinal(&self, ty: M2TypeId) -> bool {
+        self.pim_addresses && !self.typed_calls && ty == self.ty_cardinal
+    }
+
+    fn compatible_procedures(&self, dst: &ProcSig, src: &ProcSig) -> bool {
         let formal = |a: M2TypeId, b: M2TypeId| {
             self.same_formal_type(a, b) || self.gm2_reference(a, b, Relating::Parameter)
         };
-        self.gm2_references
+        (self.gm2_references || self.pim_addresses)
             && dst.params.len() == src.params.len()
-            && dst
-                .params
-                .iter()
-                .zip(&src.params)
-                .all(|(x, y)| x.is_var == y.is_var && formal(x.ty, y.ty))
+            && dst.params.iter().zip(&src.params).all(|(x, y)| {
+                x.is_var == y.is_var
+                    && (formal(x.ty, y.ty)
+                        || self.pim_address_cardinal(x.ty, y.ty)
+                            && ((!x.is_var && !self.typed_calls)
+                                || self.get(x.ty).size == self.get(y.ty).size))
+            })
             && match (dst.return_type, src.return_type) {
                 (Some(a), Some(b)) => formal(a, b),
                 (None, None) => true,
@@ -996,12 +1118,17 @@ impl TypeTable {
         formal == self.ty_error
             || actual == self.ty_error
             || self.same_type(formal, actual)
+            || self.gm2_fixed_array(formal, actual)
             || (storage(formal) || storage(actual))
                 && self.get(formal).size == self.get(actual).size
             || (self.is_c_size(formal) || self.is_c_size(actual))
                 && self.is_integer(formal)
                 && self.is_integer(actual)
                 && self.get(formal).size == self.get(actual).size
+            // A VAR formal aliases its argument. On a 64-bit target, a
+            // write through VAR ADDRESS would overrun a 4-byte CARDINAL.
+            || self.pim_address_cardinal(formal, actual)
+                && self.get(formal).size <= self.get(actual).size
             || formal == self.ty_address && pointer(actual)
             || actual == self.ty_address && pointer(formal)
             || self.gm2_reference(formal, actual, Relating::Parameter)
@@ -1075,6 +1202,13 @@ impl TypeTable {
     }
 
     pub fn load_width(&self, id: M2TypeId) -> Option<(IntWidth, bool)> {
+        let ty = self.get(self.resolve_opaque(id));
+        if let M2TypeKind::Subrange {
+            packed: true, low, ..
+        } = ty.kind
+        {
+            return Some((IntWidth::from_size(ty.size)?, low < 0));
+        }
         let base = self.base_type(id);
         match self.get(base).kind {
             M2TypeKind::Boolean => Some((

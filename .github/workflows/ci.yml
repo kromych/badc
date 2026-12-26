@@ -74,15 +74,12 @@ jobs:
 
   lint:
     name: fmt + clippy
-    needs: verified
-    if: needs.verified.outputs.run == ''
+    needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+      - uses: ./.github/actions/rust
       - uses: Swatinem/rust-cache@v2
       - name: cargo fmt --check
         run: cargo fmt --all -- --check
@@ -148,14 +145,12 @@ jobs:
           overwrite: true
 
   build:
-    needs: verified
-    if: needs.verified.outputs.run == ''
+    needs: test
     # One release build of the `badc` binary per runner label, shared with
     # every job below that only runs it. Those jobs took the same build
     # each -- twenty of them a run, two minutes warm and eight to ten on a
-    # cold rust-cache -- and now download it. `test` compiles the binary as
-    # part of `cargo test`, and `lint`, `pressure` and `features` build
-    # other configurations, so they keep their own.
+    # cold rust-cache -- and now download it. The test matrix, lint and
+    # feature checks build their own configurations.
     name: build badc (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -171,7 +166,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
       - uses: Swatinem/rust-cache@v2
         with:
           key: build-${{ matrix.os }}
@@ -187,34 +182,45 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # Keep the platform and register-pressure tests in one fail-fast matrix.
+  # A failure cancels the other rows, including those still queued. All
+  # other work on an unverified tree depends on this job succeeding.
   test:
     needs: verified
     if: needs.verified.outputs.run == ''
-    name: test (${{ matrix.os }})
+    name: ${{ matrix.pressure > 0 && format('pressure N={0} ({1})', matrix.pressure, matrix.os) || format('test ({0})', matrix.os) }}
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         os:
           - ubuntu-latest
           - ubuntu-24.04-arm
-          - macos-latest
-          - windows-latest
-          - windows-11-arm
+        pressure: [2, 3, 5, 7, 8, 9, 16]
+        # The x86-64 scratch pair first in the bank, two registers beside
+        # it: each site that takes scratch meets a register a value holds,
+        # which the caps alone do not reach. Each allocation is checked.
+        include:
+          - os: ubuntu-latest
+            pressure: 4
+            scratch_first: true
+          # Zero selects the ordinary suite. Never pass it as a register cap.
+          - os: ubuntu-latest
+            pressure: 0
+          - os: ubuntu-24.04-arm
+            pressure: 0
+          - os: macos-latest
+            pressure: 0
+          - os: windows-latest
+            pressure: 0
+          - os: windows-11-arm
+            pressure: 0
     runs-on: ${{ matrix.os }}
-    # The Windows lanes are the slowest: over the runs for ca8b5457aa to
-    # e425a5ed29, windows-11-arm took 46 to 50 minutes; the run for
-    # df19c502c2, whose PE runners took about 55 more fixtures, each built
-    # four ways, took 50 on windows-latest, and on windows-11-arm ran its
-    # debug lib suite in 33 minutes against 24 and reached the 60-minute cap
-    # with every suite it finished passing. Process spawning dominates the
-    # per-fixture runs on Windows. The cap is a hang backstop, so it sits
-    # above the slowest lane, not at it. Runners vary: from the run for
-    # 96d60b1306 to the one for d931f0c99d the lib suite took 1.3x as long
-    # on windows-latest and 1.6x on ubuntu-latest.
-    timeout-minutes: 80
+    # Windows can spend over an hour spawning fixture processes. The
+    # release-mode Linux pressure checks keep their shorter timeout.
+    timeout-minutes: ${{ matrix.pressure > 0 && 30 || 80 }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
       - uses: actions/setup-python@v5
         # Pin Python so `python` resolves consistently on every
         # runner (Linux + macOS use `python3` by default; Windows
@@ -225,7 +231,7 @@ jobs:
           python-version: '3.x'
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.os }}
+          key: ${{ matrix.pressure > 0 && 'pressure-' || '' }}${{ matrix.os }}
       - name: install wine (linux only)
         # `ubuntu-24.04-arm` -> native_pe_arm64 tests via wine 10's
         # aarch64-windows DLL set.
@@ -235,7 +241,7 @@ jobs:
         # so a divergence flags either a wine bug or a real format
         # issue. Skip on every other runner -- the tests cfg-gate
         # to their respective triples.
-        if: matrix.os == 'ubuntu-latest' || matrix.os == 'ubuntu-24.04-arm'
+        if: matrix.pressure == 0 && runner.os == 'Linux'
         run: |
           sudo apt-get update -y
         # sudo apt-get install -y wine
@@ -267,6 +273,7 @@ jobs:
         #  # WINEDLLOVERRIDES.
         #  DISPLAY: ""
       - name: cargo test (full features)
+        if: matrix.pressure == 0
         # `BADC_RUN_WINE` maybe be used in the macOS / Linux -> wine -> PE
         # test lane; without it the PE-via-WINE tests skip (so a
         # routine `cargo test` on a developer machine doesn't shell
@@ -310,55 +317,77 @@ jobs:
         # reporting every test it announced, which cargo passes when the
         # binary exits 0.
         run: python scripts/cargo_test.py --locked --features full --verbose
-      - name: compare fib vs libc_basic ELFs (ubuntu-latest only, on failure)
-        # Real-Intel-only crash inside libc-heavy fixtures; QEMU and
-        # macOS/aarch64 lanes pass identical bytes. The perf-table
-        # job's fib.c binary works on the same hardware. Build both
-        # via the CLI path and diff their ELF headers / segment
-        # layouts / dynamic section to find what shape only the
-        # failing one has.
-        if: ${{ failure() && matrix.os == 'ubuntu-latest' }}
-        run: |
-          sudo apt-get install -y -qq strace || true
-          cargo build --release --locked --features full --bin badc
-          set +e
-          BADC=./target/release/badc
-          echo '#include <stdio.h>'                                  > /tmp/pf.c
-          echo 'int main(void){printf("ok\n");return 0;}'           >> /tmp/pf.c
-          $BADC tests/fixtures/c/libc_basic.c -o /tmp/libc_basic
-          $BADC tests/perf/fib.c -o /tmp/fib
-          $BADC /tmp/pf.c -o /tmp/pf
-          echo
-          echo '=== /tmp/pf (hello) run ==='
-          /tmp/pf; echo exit=$?
-          echo '=== /tmp/fib run ==='
-          timeout 5 /tmp/fib 2>&1 | head -3; echo exit=$?
-          echo '=== /tmp/libc_basic run ==='
-          /tmp/libc_basic; echo exit=$?
-          for b in /tmp/pf /tmp/fib /tmp/libc_basic; do
-            echo "=== readelf -h $b ==="
-            readelf -h "$b" | head -20
-            echo "=== readelf -l $b ==="
-            readelf -l "$b" | head -30
-            echo "=== readelf -d $b ==="
-            readelf -d "$b" | head -20
-          done
-          echo '=== strace -i /tmp/libc_basic (post-load) ==='
-          strace -i /tmp/libc_basic 2>&1 | tail -30
-          true
       - name: cargo build --no-default-features --lib
+        if: matrix.pressure == 0
         # The no_std variant -- no StdHost adapter, alloc only. Library-
         # only because the binary needs std for argv / stdio.
         run: cargo build --locked --no-default-features --lib --verbose
+      # Only pressure rows cap the two register banks. Every unit uses four
+      # worker threads. N=1 leaves too few registers for the Lua VM call path.
+      - name: set register pressure
+        if: matrix.pressure > 0
+        run: |
+          echo "BADC_MAX_GPR=${{ matrix.pressure }}" >> "$GITHUB_ENV"
+          echo "BADC_MAX_FPR=${{ matrix.pressure }}" >> "$GITHUB_ENV"
+          echo "BADC_POOL_THREADS=4" >> "$GITHUB_ENV"
+      - name: build codegen_test binary
+        if: matrix.pressure > 0
+        run: cargo build --release --locked --features "codegen_test full"
+      - name: order the x86-64 scratch pair first
+        if: matrix.pressure == 4 && matrix.scratch_first
+        run: |
+          echo "BADC_X86_SCRATCH_FIRST=1" >> "$GITHUB_ENV"
+          echo "BADC_VERIFY_ALLOC=1" >> "$GITHUB_ENV"
+      - name: cargo test under pressure
+        if: matrix.pressure > 0
+        run: python scripts/cargo_test.py --release --locked --features "codegen_test full" --lib
+      - name: demos under pressure
+        if: matrix.pressure > 0
+        run: |
+          set -e
+          export BADC="$PWD/target/release/badc"
+          for d in sqlite3 miniz kissfft bzip2 tweetnacl monocypher bearssl lua stb quickjs raylib curl; do
+            echo "::group::$d (N=${{ matrix.pressure }})"
+            python "demos/$d/smoke.py"
+            echo "::endgroup::"
+          done
+
+  # The demos use the same full release binary as the other suites. Wait
+  # for every test row before running them or building that binary.
+  smoke:
+    needs: build
+    name: demos (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - ubuntu-24.04-arm
+          - macos-latest
+          - windows-latest
+          - windows-11-arm
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - name: badc from the build job
+        uses: actions/download-artifact@v4
+        with:
+          name: badc-${{ matrix.os }}
+          path: target/release
+      - name: mark badc executable
+        shell: bash
+        run: chmod +x target/release/badc*
       - name: sqlite3 smoke
         # Fetch upstream sqlite, compile `sqlite3.c + shell.c`
         # with the freshly-built badc, and round-trip the
         # in-memory and file-backed scenarios at both -O and noO.
         # Same script across all five runners thanks to the
         # `actions/setup-python` step above.
-        run: |
-          cargo build --release --locked --features full
-          python demos/sqlite3/smoke.py
+        run: python demos/sqlite3/smoke.py
       - name: capture sqlite3 shell crash under gdb (Linux x86_64 only)
         # Build the shell the way smoke.py does (two units +
         # `-include msvc_compat.h`) but with `-g`, then re-run
@@ -983,81 +1012,16 @@ jobs:
         # against that compiler to catch a bitfield/mask codegen defect.
         run: python demos/simplevisor/smoke.py
 
-  pressure:
-    needs: verified
-    if: needs.verified.outputs.run == ''
-    # Run the test suite and the functional demos with the register
-    # allocator's per-bank counts capped to a fixed N, to catch
-    # spill / scratch / reload bugs that only appear under pressure.
-    # The caps are read only with the codegen_test feature
-    # (BADC_MAX_GPR / BADC_MAX_FPR). Value-checking tests and the
-    # demos must produce the same result at any pressure; exact-shape
-    # tests pin their own pressure through with_pool_size_override, so
-    # the global cap does not affect them. Every unit's per-function
-    # work runs on four threads (BADC_POOL_THREADS). N=1 is excluded: it leaves
-    # a single register per bank, which the lua VM call path cannot
-    # yet satisfy (tracked with a TODO in the allocator).
-    name: pressure N=${{ matrix.pressure }} (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os:
-          - ubuntu-latest
-          - ubuntu-24.04-arm
-        pressure: [2, 3, 5, 7, 8, 9, 16]
-        # The x86-64 scratch pair first in the bank, two registers beside
-        # it: each site that takes scratch meets a register a value holds,
-        # which the caps alone do not reach. Each allocation is checked.
-        include:
-          - os: ubuntu-latest
-            pressure: 4
-            scratch_first: true
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    env:
-      BADC_MAX_GPR: ${{ matrix.pressure }}
-      BADC_MAX_FPR: ${{ matrix.pressure }}
-      BADC_POOL_THREADS: 4
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.x'
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: pressure-${{ matrix.os }}
-      - name: build codegen_test binary
-        run: cargo build --release --locked --features "codegen_test full"
-      - name: order the x86-64 scratch pair first
-        if: matrix.scratch_first
-        run: |
-          echo "BADC_X86_SCRATCH_FIRST=1" >> "$GITHUB_ENV"
-          echo "BADC_VERIFY_ALLOC=1" >> "$GITHUB_ENV"
-      - name: cargo test under pressure
-        run: python scripts/cargo_test.py --release --locked --features "codegen_test full" --lib
-      - name: demos under pressure
-        run: |
-          set -e
-          export BADC="$PWD/target/release/badc"
-          for d in sqlite3 miniz kissfft bzip2 tweetnacl monocypher bearssl lua stb quickjs raylib curl; do
-            echo "::group::$d (N=${{ matrix.pressure }})"
-            python "demos/$d/smoke.py"
-            echo "::endgroup::"
-          done
-
   features:
-    needs: verified
-    if: needs.verified.outputs.run == ''
+    needs: test
     name: feature combos
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
         with:
-          targets: wasm32-unknown-unknown
-          components: clippy, rustfmt
+          target: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
           key: features
@@ -1073,6 +1037,17 @@ jobs:
       # this builds it with the feature-gated modules `cargo install` uses.
       - name: cargo package --all-features
         run: cargo package --locked --all-features
+      - name: Check the crates.io upload size
+        run: |
+          archive=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '
+            .target_directory as $dir | .packages[] | select(.name == "badc") |
+            "\($dir)/package/\(.name)-\(.version).crate"')
+          bytes=$(wc -c < "$archive")
+          echo "$archive is $bytes bytes"
+          if (( bytes > 10 * 1024 * 1024 )); then
+            echo "::error::The compressed crate exceeds the 10 MiB upload limit."
+            exit 1
+          fi
       # The playground links the library for wasm32-unknown-unknown, whose
       # std starts no thread and has no clock or dynamic loader; a change
       # that needs one there fails here rather than in the pages build.
@@ -1092,8 +1067,7 @@ jobs:
   # (the C3 driver adds no Windows system library), so C3's suites run on
   # Linux and macOS.
   frontends:
-    needs: verified
-    if: needs.verified.outputs.run == ''
+    needs: test
     name: frontends (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -1106,13 +1080,9 @@ jobs:
           - macos-latest
     runs-on: ${{ matrix.os }}
     timeout-minutes: 80
-    env:
-      FRONTENDS: full modula2 hare c3 zig fortran
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
+      - uses: ./.github/actions/rust
       - uses: actions/setup-python@v5
         with:
           python-version: '3.x'
@@ -1121,22 +1091,26 @@ jobs:
           key: frontends-${{ matrix.os }}
       - name: cargo clippy (frontends)
         if: matrix.os == 'ubuntu-latest'
-        run: cargo clippy --all-targets --features "${{ env.FRONTENDS }}" -- -D warnings
+        run: python scripts/frontend_checks.py clippy
       - name: cargo doc (frontends' links)
         if: matrix.os == 'ubuntu-latest'
-        run: cargo doc --no-deps --features "${{ env.FRONTENDS }}" --document-private-items
+        run: python scripts/frontend_checks.py doc
         env:
           RUSTDOCFLAGS: -D warnings -A rustdoc::private_intra_doc_links
       - name: badc with the frontends
-        run: cargo build --release --locked --features "${{ env.FRONTENDS }}"
+        run: python scripts/frontend_checks.py build
       - name: frontend unit tests
-        run: 'python scripts/cargo_test.py --release --locked --features "${{ env.FRONTENDS }}" --lib -- m2:: hare:: c3:: zig:: fortran:: c5::tests::vm_debugger c5::tests::wasm::frontends_'
+        run: python scripts/frontend_checks.py unit
       - name: frontend CLI tests
-        run: python scripts/cargo_test.py --release --locked --features "${{ env.FRONTENDS }}" --test cli_modula2 --test cli_hare_smoke --test cli_c3 --test cli_zig --test cli_fortran --test cli_wasm_frontends --test cli_variadic_calls
-      # A debug build, where the compiler's `debug_assert!`s hold.
+        run: python scripts/frontend_checks.py cli
+      # A deep Zig expression can exhaust the debug test thread's stack.
+      # On macOS the debug libtest image exceeds ld's compact unwind limit.
+      - name: frontend unit tests (debug)
+        if: matrix.os == 'ubuntu-latest'
+        run: python scripts/frontend_checks.py debug-unit
       - name: frontend CLI tests (debug)
         if: runner.os == 'macOS'
-        run: python scripts/cargo_test.py --locked --features "${{ env.FRONTENDS }}" --test cli_modula2 --test cli_hare_smoke --test cli_c3 --test cli_zig --test cli_variadic_calls
+        run: python scripts/frontend_checks.py debug-cli
       # Each runner builds the libgm2 helpers with its C++ compiler.
       - name: Modula-2 suites (gm2, ACK)
         run: python demos/modula2/smoke.py
@@ -1155,12 +1129,7 @@ jobs:
   snapshots-clean:
     name: snapshots clean
     runs-on: ubuntu-latest
-    needs: [verified, test, build]
-    # Snapshot drift is independent of which test lane failed; the
-    # regenerator only needs a working ubuntu-latest test (which is
-    # the runner this job uses). Don't block on Windows / aarch64
-    # regressions.
-    if: ${{ !cancelled() && needs.verified.outputs.run == '' }}
+    needs: build
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -1193,14 +1162,7 @@ jobs:
 
   perf-table:
     name: perf comparison (${{ matrix.os }})
-    needs: [verified, test, build]
-    # Run the perf comparison whenever the test matrix has finished,
-    # even if some lane failed: a failure on one OS should not block
-    # visibility on another's perf delta. The Windows lanes measure badc
-    # against MSVC's cl; the steps that need a POSIX host or clang (tcc,
-    # ccc, the throughput counters, the CPython and QuickJS comparisons) run
-    # on Linux only.
-    if: ${{ !cancelled() && needs.verified.outputs.run == '' }}
+    needs: build
     strategy:
       fail-fast: false
       matrix:
@@ -1301,7 +1263,7 @@ jobs:
       - name: build tcc for the host
         if: runner.os == 'Linux'
         run: bash tests/perf/build_tcc.sh
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
         if: runner.os == 'Linux'
       - name: build ccc for the host
         # Claude's C Compiler, from its vendor-deps asset; the cargo build
@@ -1350,6 +1312,7 @@ jobs:
               || github.event.pull_request.head.repo.full_name == github.repository }}
         env:
           DEPLOY_KEY: ${{ secrets.PERF_DATA_DEPLOY_KEY }}
+          PERF_BRANCH: ${{ github.head_ref || github.ref_name }}
         shell: bash
         run: |
           set -eu
@@ -1379,7 +1342,7 @@ jobs:
             # the branch the work is on.
             python scripts/perf_publish.py --data perf-out/perf.json --repo "$repo" \
               --sha "${{ github.event.pull_request.head.sha || github.sha }}" \
-              --branch "${{ github.head_ref || github.ref_name }}" \
+              --branch "$PERF_BRANCH" \
               --runner "${{ matrix.os }}" $benches --run-id "$GITHUB_RUN_ID"
             if git -C "$repo" push origin HEAD:main; then exit 0; fi
             git -C "$repo" fetch --depth 1 origin main

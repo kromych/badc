@@ -67,6 +67,15 @@ impl Analyzer {
     }
 
     pub(super) fn eval_is_defined(&mut self, expr: &Expr) -> bool {
+        if let ExprKind::BuiltinCall {
+            name,
+            invoked: false,
+            ..
+        } = &expr.kind
+            && !super::is_const_name(name)
+        {
+            return super::super::builtins::builtin_min_arity(name).is_some();
+        }
         if let ExprKind::TypeProp { ty, prop } = &expr.kind
             && prop == "members"
         {

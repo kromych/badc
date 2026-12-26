@@ -60,6 +60,8 @@ pub mod softfloat;
 pub(crate) mod softfp;
 pub(crate) mod symbol;
 pub(crate) mod target;
+#[cfg(test)]
+pub(crate) mod test_targets;
 pub(crate) mod threads;
 pub(crate) mod types;
 pub(crate) mod wasm_simd;
@@ -111,7 +113,7 @@ pub(crate) mod wasm;
 pub(crate) mod x86_64;
 
 /// The link tests check the emitter's recorded unwind steps against it.
-#[cfg(all(test, feature = "linker"))]
+#[cfg(all(test, feature = "linker", badc_x86_64))]
 pub(crate) use x86_64::decode_x86_64_prologue_unwind;
 
 /// Which fields of a page-relative reference a fixup record covers;
@@ -1022,11 +1024,11 @@ pub(crate) fn lower_arch(
         ));
     }
     match target {
-        #[cfg(any(feature = "target-aarch64", target_arch = "aarch64"))]
+        #[cfg(badc_aarch64)]
         Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64 => {
             aarch64::lower(evaluate, program, target, options, imports, prebuilt, mode)
         }
-        #[cfg(any(feature = "target-x86_64", target_arch = "x86_64"))]
+        #[cfg(badc_x86_64)]
         Target::LinuxX64 | Target::WindowsX64 => {
             x86_64::lower(evaluate, program, target, options, imports, prebuilt, mode)
         }

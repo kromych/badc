@@ -50,7 +50,7 @@ pub(super) const UWOP_ALLOC_LARGE: u8 = 1;
 pub(super) const UWOP_ALLOC_SMALL: u8 = 2;
 pub(super) const UWOP_SET_FPREG: u8 = 3;
 /// Non-volatile GPR save at a scaled RSP offset.
-#[cfg(test)]
+#[cfg(all(test, badc_x86_64))]
 pub(super) const UWOP_SAVE_NONVOL: u8 = 4;
 /// 128-bit non-volatile xmm save at an RSP offset scaled by 16.
 pub(super) const UWOP_SAVE_XMM128: u8 = 8;

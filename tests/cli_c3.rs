@@ -23,6 +23,195 @@ fn exe_path(dir: &std::path::Path, stem: &str) -> PathBuf {
 }
 
 #[test]
+fn c3_duplicate_globals_report_both_declarations_in_each_object_mode() {
+    let dir = TempDir::new("badc-c3-duplicate-global");
+    std::fs::write(dir.join("a.c3"), "module t::one;\nfn int f() => 1;\n").unwrap();
+    std::fs::write(dir.join("b.c3"), "module t::game;\n\nextern int shared;\n").unwrap();
+    std::fs::write(
+        dir.join("c.c3"),
+        "module t::game;\n\n\nextern int shared;\n",
+    )
+    .unwrap();
+    for combined in [true, false] {
+        let mut cmd = badc();
+        cmd.current_dir(&dir).args(["-c", "a.c3", "b.c3", "c.c3"]);
+        if combined {
+            cmd.args(["-o", "all.o"]);
+        }
+        let out = cmd.output().unwrap();
+        assert!(!out.status.success());
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("c.c3:4:12: error: 'shared' would shadow a previous declaration"),
+            "{err}"
+        );
+        assert!(
+            err.contains("b.c3:3:12: note: Previous declaration here."),
+            "{err}"
+        );
+        assert_eq!(err.matches("error:").count(), 1, "{err}");
+        assert!(!err.contains("fn int f()"), "{err}");
+        assert!(!dir.join("a.o").exists() && !dir.join("all.o").exists());
+    }
+}
+
+#[test]
+fn c3_macro_errors_use_the_definition_and_the_call_site() {
+    let dir = TempDir::new("badc-c3-macro-diagnostics");
+    std::fs::write(
+        dir.join("helper.c3"),
+        "module helper;\n\n\n\nmacro int fail() => missing;\nmacro int @pass(#x) => #x;\n",
+    )
+    .unwrap();
+    for (expr, location) in [
+        ("helper::fail()", "helper.c3:5:21"),
+        ("helper::@pass(missing)", "app.c3:3:29"),
+    ] {
+        let call = format!("fn int f() => {expr};");
+        std::fs::write(
+            dir.join("app.c3"),
+            format!("module app;\nimport helper;\n{call}\n"),
+        )
+        .unwrap();
+        let out = badc()
+            .current_dir(&dir)
+            .args(["-fsyntax-only", "--c3-no-stdlib", "app.c3", "helper.c3"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains(&format!("{location}: error: undefined identifier")),
+            "{err}"
+        );
+        assert!(err.contains(&call), "{err}");
+        if expr == "helper::fail()" {
+            assert!(err.contains("macro int fail() => missing;"), "{err}");
+            assert!(
+                err.contains("app.c3:3:15: note: Macro called here."),
+                "{err}"
+            );
+        }
+        assert_eq!(err.matches("error:").count(), 1, "{err}");
+    }
+}
+
+#[test]
+fn c3_macro_raw_line_uses_the_definition_file() {
+    let dir = TempDir::new("badc-c3-macro-lines");
+    std::fs::write(
+        dir.join("helper.c3"),
+        "module helper;\n\n\nmacro int loc() => $$LINE_RAW;\nmacro int caller_line() => $$LINE;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("app.c3"),
+        "module app;\nimport helper;\nfn int f() { $assert helper::loc() == 4; \
+         $assert helper::caller_line() == 3; return 0; }\n",
+    )
+    .unwrap();
+    let out = badc()
+        .current_dir(&dir)
+        .args(["-fsyntax-only", "--c3-no-stdlib", "app.c3", "helper.c3"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn c3_macro_errors_stop_after_a_failed_constant_argument() {
+    let dir = TempDir::new("badc-c3-macro-arguments");
+    std::fs::write(
+        dir.join("app.c3"),
+        "module app;\nmacro foo()\n{\n    var h = $$str_hash(~\"\");\n}\n\
+         macro bool @contains($needle, ...) @const { return $needle == $vaarg[0]; }\n\
+         fn void f() { @contains($$asin(foo()), 1, 2, ); }\n",
+    )
+    .unwrap();
+    let out = badc()
+        .current_dir(&dir)
+        .args(["-fsyntax-only", "--c3-no-stdlib", "app.c3"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("app.c3:4:24: error: Cannot bit negate 'String'."),
+        "{err}"
+    );
+    assert!(
+        err.contains("app.c3:7:32: note: Macro called here."),
+        "{err}"
+    );
+    assert_eq!(err.matches("error:").count(), 1, "{err}");
+}
+
+#[test]
+fn c3_interface_diagnostics_belong_to_the_declaring_file() {
+    let dir = TempDir::new("badc-c3-interface-context");
+    let src = dir.join("claims.c3");
+    for (name, message) in [
+        ("Printable", "`s::Printable` is not an interface"),
+        ("Missing", "unknown type `Missing`"),
+    ] {
+        let decl = format!("struct Sx ({name}) {{ int y; }}");
+        std::fs::write(
+            &src,
+            format!("module s;\nstruct Printable {{ int x; }}\n{decl}\n"),
+        )
+        .unwrap();
+        let out = badc().arg("-fsyntax-only").arg(&src).output().unwrap();
+        assert!(!out.status.success());
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains(&format!("claims.c3:3:12: error: {message}")),
+            "{err}"
+        );
+        assert!(err.contains(&decl), "{err}");
+        assert_eq!(err.matches("error:").count(), 1, "{err}");
+    }
+}
+
+#[test]
+fn c3_build_constants_follow_the_driver() {
+    let dir = TempDir::new("badc-cli-c3-build-constants");
+    let src = dir.join("probe.c3");
+    std::fs::write(
+        &src,
+        r#"
+        module probe;
+        import std::io;
+        fn int main() {
+            io::printfn("%s %s %d %d", $$DATE, $$TIME, $$COMPILER_OPT_LEVEL, $$LLVM_VERSION);
+            return 0;
+        }
+        "#,
+    )
+    .unwrap();
+    for (opt, epoch, expected) in [
+        ("-O0", "0", "1970-01-01 00:00:00 0 0"),
+        ("-O", "951827696", "2000-02-29 12:34:56 2 0"),
+    ] {
+        let out = badc()
+            .env("SOURCE_DATE_EPOCH", epoch)
+            .args([opt, "--interp"])
+            .arg(&src)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), expected);
+    }
+}
+
+#[test]
 fn c3_native_exe_o0_and_opt() {
     let dir = TempDir::new("badc-cli-c3-native");
     let src = dir.join("prog.c3");
@@ -951,6 +1140,178 @@ fn c3_inner_aggregate_layout_matches_c() {
 }
 
 #[test]
+fn c3_separate_objects_share_analysis_and_match_individual_compilations() {
+    let dir = TempDir::new("badc-c3-objects");
+    let sources = [
+        (
+            "base",
+            "module base; int value = 9; fn int add(int n) => value + n;",
+        ),
+        (
+            "other",
+            "module other; import std::io; fn void show() { static int n = 4; io::printfn(\"%d\", ++n); }",
+        ),
+        (
+            "app",
+            "module app; import base; fn int main() => base::add(24) + base::value;",
+        ),
+    ];
+    for (name, src) in sources {
+        std::fs::write(dir.join(format!("{name}.c3")), src).unwrap();
+    }
+    for (name, _) in sources {
+        let build = badc()
+            .current_dir(&dir)
+            .args([
+                "-c",
+                "-O",
+                "--verify-ssa",
+                &format!("{name}.c3"),
+                "-o",
+                &format!("{name}-single.o"),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+    }
+    for jobs in ["-j1", "-j2"] {
+        let output = badc()
+            .current_dir(&dir)
+            .args([
+                "-c",
+                "-O",
+                "--verify-ssa",
+                jobs,
+                "-DNOPE",
+                "base.c3",
+                "other.c3",
+                "app.c3",
+            ])
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{err}");
+        assert_eq!(
+            err.matches("an unknown feature 'NOPE' was defined").count(),
+            1,
+            "{err}"
+        );
+        for (name, _) in sources {
+            let object = std::fs::read(dir.join(format!("{name}.o"))).unwrap();
+            let expected = std::fs::read(dir.join(format!("{name}-single.o"))).unwrap();
+            assert!(object == expected, "{name}.o differs for {jobs}");
+        }
+    }
+    let program = exe_path(&dir, "app");
+    let link = badc()
+        .current_dir(&dir)
+        .args(["base.o", "other.o", "app.o", "-o"])
+        .arg(&program)
+        .output()
+        .unwrap();
+    assert!(
+        link.status.success(),
+        "{}",
+        String::from_utf8_lossy(&link.stderr)
+    );
+    assert_eq!(Command::new(program).status().unwrap().code(), Some(42));
+}
+
+#[test]
+fn c3_separate_objects_keep_independent_entry_points_and_debug_files() {
+    let dir = TempDir::new("badc-c3-entries");
+    std::fs::write(
+        dir.join("first.c3"),
+        "module first; import std::io; fn int main() { io::printfn(\"first\"); return 7; }",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("second.c3"),
+        "module second; fn int main(int argc, char** argv) => argc;",
+    )
+    .unwrap();
+    let compile = |files: &[&str]| {
+        let output = badc()
+            .current_dir(&dir)
+            .args(["--target=linux-x64", "-c", "-g"])
+            .args(files)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    compile(&["first.c3", "second.c3"]);
+    for name in ["first", "second"] {
+        let path = dir.join(format!("{name}.o"));
+        let batch = std::fs::read(&path).unwrap();
+        compile(&[&format!("{name}.c3")]);
+        assert!(batch == std::fs::read(path).unwrap(), "{name}.o differs");
+    }
+}
+
+#[test]
+fn c3_separate_test_objects_link_and_report_one_combined_result() {
+    let dir = TempDir::new("badc-c3-split-tests");
+    std::fs::write(dir.join("ta.c3"), "module ta; fn void t1() @test {}\n").unwrap();
+    for fail in [false, true] {
+        let extra = if fail {
+            "faultdef EXPECTED_FAIL; fn void? t3() @test { return EXPECTED_FAIL?; }"
+        } else {
+            ""
+        };
+        std::fs::write(
+            dir.join("tb.c3"),
+            format!("module tb; fn void t2() @test {{}} {extra}\n"),
+        )
+        .unwrap();
+        let build = badc()
+            .current_dir(&dir)
+            .args(["--c3-test", "-c", "-O", "--verify-ssa", "ta.c3", "tb.c3"])
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let runner = exe_path(&dir, if fail { "fail" } else { "pass" });
+        let link = badc()
+            .current_dir(&dir)
+            .args(["tb.o", "ta.o", "-o"])
+            .arg(&runner)
+            .output()
+            .unwrap();
+        assert!(
+            link.status.success(),
+            "{}",
+            String::from_utf8_lossy(&link.stderr)
+        );
+        let run = Command::new(runner).output().unwrap();
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        assert_eq!(run.status.code(), Some(i32::from(fail)), "{stdout}");
+        assert_eq!(stdout.matches("PASS t1").count(), 1, "{stdout}");
+        assert_eq!(stdout.matches("PASS t2").count(), 1, "{stdout}");
+        assert_eq!(
+            stdout.matches("FAIL t3").count(),
+            usize::from(fail),
+            "{stdout}"
+        );
+        assert_eq!(stdout.matches("c3 test:").count(), 1, "{stdout}");
+        assert!(
+            stdout.contains(&format!("2 passed, {} failed", usize::from(fail))),
+            "{stdout}"
+        );
+    }
+}
+
+#[test]
 fn c3_test_runner_and_shared_library() {
     let dir = TempDir::new("badc-cli-c3-test-so");
     let test_src = dir.join("suite.c3");
@@ -1441,9 +1802,9 @@ fn c3_cli_defines_embed_printfn_and_dwarf() {
 
         fn int main() {
             char[6] raw = $embed("greeting.txt");
-            String emb = raw[0:6];
+            String emb = (String)raw[0:6];
             String tag = $feature(ENABLE_TAG) ??? "ON" : "OFF";
-            char* cstr = "world";
+            ZString cstr = "world";
             Item it = { 3, 9 };
             Status st = DONE;
             io::printfn("emb=%s tag=%s c=%s n=%d hex=%04x f=%.2f b=%b %%",
@@ -1477,10 +1838,8 @@ fn c3_cli_defines_embed_printfn_and_dwarf() {
     );
 }
 
-/// The bundled `std::io` formats as the C3 library's `Formatter` does: each
-/// integer type at its limits, each float type in every float conversion, and
-/// `%s` of a small integer as its value. The C3 library, when present, prints
-/// the same bytes.
+/// Each numeric type and the difference between text, a character slice
+/// and a character pointer. The C3 library, when present, prints the same bytes.
 #[test]
 fn c3_printf_formats_every_integer_and_float_type() {
     let dir = TempDir::new("badc-cli-c3-printf-types");
@@ -1490,6 +1849,12 @@ fn c3_printf_formats_every_integer_and_float_type() {
         r#"
         import std::io;
         fn int main() {
+            String text = "text";
+            ZString zstr = "terminated";
+            char[] bytes = {65, 66};
+            char* address = (char*)(uptr)0xabc;
+            io::printfn("%s|%s", String::typeid == char[]::typeid, ZString::typeid == char*::typeid);
+            io::printfn("%s|%s|%s|%s|%s|%s", text, zstr, bytes, address, "literal", $$FUNC);
             ulong x = 9223372036854775808;
             int128 z = int128::min;
             short s = -1;
@@ -1514,6 +1879,8 @@ fn c3_printf_formats_every_integer_and_float_type() {
     )
     .unwrap();
     let expected = concat!(
+        "false|false\n",
+        "text|terminated|[65, 66]|0xabc|literal|main\n",
         "9223372036854775808|-170141183460469231731687303715884105728|-1|1.500000|2\n",
         "-128 127|-32768 32767|-2147483648 2147483647|-9223372036854775808 9223372036854775807|-170141183460469231731687303715884105728 170141183460469231731687303715884105727\n",
         "0 255|0 65535|0 4294967295|0 18446744073709551615|0 340282366920938463463374607431768211455\n",
@@ -1582,7 +1949,7 @@ fn c3_separate_compile_c_o_shared_globals_and_printfn_precision() {
             shared::counter += 5;
             int v = shared::bump(7);
             String word = "abcdef";
-            char* np = null;
+            ZString np = null;
             short ch = 65;
             int nz = 256;
             io::printfn("%.3s|%5.3s|%s|%c|%b", word, word, np, ch, nz);
@@ -2197,7 +2564,7 @@ fn c3_cli_json_paths_symlinks_and_printf() {
         module app;
         import std::io;
         fn int main() {
-            char* cstr = "hello";
+            ZString cstr = "hello";
             void* p = null;
             void* q = (void*)(uptr)0xabc;
             io::printfn("%s|%p|%p|%8p|%4p", cstr, p, q, q, p);
@@ -2415,4 +2782,118 @@ fn c3_half_conversions_round_once_and_quiet_a_nan() {
         let run = Command::new(&bin).output().unwrap();
         assert_eq!(run.status.code(), Some(42), "{tag}");
     }
+}
+
+#[test]
+fn freestanding_library_keeps_weak_nostrip_stubs() {
+    let dir = TempDir::new("badc-c3-weak-stubs");
+    std::fs::write(
+        dir.join("m.c3"),
+        r#"module m;
+           import libc;
+           fn void* entry(usz n) @export("entry") { return libc::malloc(n); }"#,
+    )
+    .unwrap();
+    for (flag, freestanding) in [
+        ("-ffreestanding", true),
+        ("--freestanding", true),
+        ("-fhosted", false),
+    ] {
+        let out = badc()
+            .current_dir(&dir)
+            .args(["--target=linux-x64", flag, "-c", "m.c3"])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let obj = badc::parse_native_elf(&std::fs::read(dir.join("m.o")).unwrap()).unwrap();
+        for name in ["malloc", "strlen", "__stack_chk_fail"] {
+            let weak = obj.symbols.iter().any(|s| {
+                s.name == name && s.binding == 2 && s.section == badc::NativeSymSection::Text
+            });
+            assert_eq!(weak, freestanding, "{flag}: {name}");
+        }
+    }
+}
+
+#[test]
+fn library_nostrip_retains_weak_code_and_data() {
+    let dir = TempDir::new("badc-c3-nostrip");
+    let stdlib = dir.join("custom/std/util");
+    std::fs::create_dir_all(&stdlib).unwrap();
+    std::fs::write(
+        stdlib.join("stubs.c3"),
+        r#"module std::util;
+        fn int stub() @weak @nostrip @cname("stub") { return 4; }
+        int fallback @weak @nostrip @cname("fallback") = 8;
+        fn int unused_fn() @cname("absent") { return 3; }
+    "#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("use.c3"),
+        r#"module caller; import std::util;
+        fn int run() @export("run") => 1;"#,
+    )
+    .unwrap();
+    let out = badc()
+        .current_dir(&dir)
+        .args([
+            "--target=linux-x64",
+            "--c3-stdlib=custom/std",
+            "-c",
+            "use.c3",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let obj = badc::parse_native_elf(&std::fs::read(dir.join("use.o")).unwrap()).unwrap();
+    for name in ["stub", "fallback"] {
+        assert!(
+            obj.symbols.iter().any(|s| s.name == name && s.binding == 2),
+            "{name}"
+        );
+    }
+    assert!(!obj.symbols.iter().any(|s| s.name == "absent"));
+}
+
+#[test]
+fn project_c_sources_cannot_reintroduce_a_whole_program_input() {
+    let dir = TempDir::new("badc-c3-project-sources");
+    std::fs::create_dir(dir.join("src")).unwrap();
+    std::fs::write(dir.join("src/unit.c3"), "module unit; fn int value() => 5;").unwrap();
+    std::fs::write(
+        dir.join("project.json"),
+        r#"{
+        "sources": ["src/*.c3"],
+        "targets": {
+            "invalid": {"type":"executable", "c-sources":["src/*.c3"]},
+            "lib": {"type":"static-lib"}
+        }
+    }"#,
+    )
+    .unwrap();
+    let check = |args: &[&str], message: &str| {
+        let out = badc()
+            .current_dir(&dir)
+            .args(["--c3-project", "."])
+            .args(args)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.code() == Some(1) && err.contains(message),
+            "{args:?}: {err}"
+        );
+    };
+    check(&["--c3-target=invalid", "-fsyntax-only"], "in c-sources");
+    #[cfg(feature = "zig")]
+    check(&["--c3-target=lib", "other.zig"], "cannot combine");
 }

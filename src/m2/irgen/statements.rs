@@ -300,12 +300,9 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 } else {
                     self.b.binop_imm(BinOp::Sub, ev, *low as i64)
                 };
-                let (slo, shi, _words) =
-                    self.types()
-                        .set_info(target.ty)
-                        .unwrap_or((*low, *low + 63, 1));
+                let (slo, shi, words) = self.set_layout(target.ty);
                 let max_idx = (shi - slo) as i64;
-                if self.types().is_wide_set(target.ty) {
+                if words > 1 {
                     let base = self.emit_lvalue_addr(target);
                     let in_range = self.b.binop_imm(BinOp::Ule, shift, max_idx);
                     if self.module.runtime_checks {
@@ -426,7 +423,10 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
             return;
         }
         let resolved = self.types().resolve_opaque(dst_ty);
-        if let M2TypeKind::Subrange { base, low, high } = self.types().get(resolved).kind {
+        if let M2TypeKind::Subrange {
+            base, low, high, ..
+        } = self.types().get(resolved).kind
+        {
             let signed = self.types().is_signed_int(base);
             let (ge_op, le_op) = if signed {
                 (BinOp::Ge, BinOp::Le)
@@ -444,6 +444,13 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
     where
         F: FnOnce(&mut Self, ValueId) -> ValueId,
     {
+        if let Some(field) = target.packed() {
+            // The base may contain an index expression with side effects.
+            let addr = self.emit_lvalue_addr(target);
+            let cur = self.load_packed(addr, field);
+            let next = update(self, cur);
+            return self.store_packed(addr, field, next);
+        }
         match &target.kind {
             TypedLValueKind::Local(lid)
                 if matches!(self.local_slots[lid.index()], LocalStorage::Scalar(_)) =>
@@ -579,7 +586,12 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                     .mcpy(dst_addr, src_addr, t.size as i64, t.align.max(1) as u32);
             }
             TypedExprKind::Call { callee, args } => {
-                let _ = self.emit_call_raw(callee, args, value.ty, Some(dst_addr));
+                self.emit_call_raw(
+                    callee,
+                    args,
+                    value.ty,
+                    super::calls::ResultPlace::Destination(dst_addr),
+                );
             }
             TypedExprKind::Convert {
                 expr: inner,
@@ -708,7 +720,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
             TypedExprKind::RecordCtor { fields } => {
                 let t = self.types().get(resolved);
                 self.b.mzero(dst_addr, t.size as i64, t.align.max(1) as u32);
-                for (off, fty, fexpr) in fields {
+                for (off, fty, packed, fexpr) in fields {
                     let faddr = if *off == 0 {
                         dst_addr
                     } else {
@@ -719,6 +731,10 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                     } else {
                         let v = self.emit_expr(fexpr);
                         self.emit_subrange_check(v, *fty);
+                        if let Some(field) = packed {
+                            self.store_packed(faddr, *field, v);
+                            continue;
+                        }
                         let sk = store_kind_for(self.types(), *fty);
                         let v = if matches!(sk, StoreKind::F32) && !self.b.is_f32(v) {
                             self.b.fp_narrow_to_f32(v)

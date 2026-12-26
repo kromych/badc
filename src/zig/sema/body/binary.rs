@@ -21,7 +21,11 @@ impl<'a> FnAnalyzer<'a> {
         rl: &ResultLoc,
         span: Span,
     ) -> HirExpr {
-        let target_ty = rl.ty();
+        // A folded arithmetic result keeps its own type under a hint.
+        let target_ty = match rl {
+            ResultLoc::Hint(_) => None,
+            _ => rl.ty(),
+        };
         // `++`, `**` and `||` are comptime operations on comptime-known operands.
         if matches!(
             op,
@@ -284,29 +288,24 @@ impl<'a> FnAnalyzer<'a> {
                     | BinaryOp::Gt
                     | BinaryOp::Ge
             );
-            let rhs_target = if matches!(self.sema.types.get(lv.ty), TypeKind::Pointer(_))
-                && matches!(op, BinaryOp::Add | BinaryOp::Sub)
-            {
-                Some(TypeId::USIZE)
-            } else if let elem = match self.sema.types.get(lv.ty) {
-                TypeKind::Vector(v) => v.child,
-                _ => lv.ty,
-            } && (self.sema.types.int_info(elem).is_some()
-                || self.sema.types.is_float(elem)
-                || matches!(elem, TypeId::COMPTIME_INT | TypeId::COMPTIME_FLOAT))
-            {
-                // Zig gives the operands no result type: they resolve as peers.
-                None
-            } else if let TypeKind::ErrorUnion { err, .. } = self.sema.types.get(lv.ty)
-                && is_cmp
-            {
-                Some(*err)
-            } else if is_cmp {
-                // Compared operands resolve as peers: `*T` and `?*T` are `?*T`.
-                None
-            } else {
-                Some(lv.ty)
-            };
+            let offset = matches!(self.sema.types.get(lv.ty), TypeKind::Pointer(_))
+                && matches!(op, BinaryOp::Add | BinaryOp::Sub);
+            let elem = self.sema.types.scalar_type(lv.ty);
+            let rhs_target =
+                if offset || self.sema.types.is_int(elem) || self.sema.types.is_float(elem) {
+                    // Numeric operands resolve as peers. A pointer offset coerces
+                    // to usize after its expression is checked.
+                    None
+                } else if let TypeKind::ErrorUnion { err, .. } = self.sema.types.get(lv.ty)
+                    && is_cmp
+                {
+                    Some(*err)
+                } else if is_cmp {
+                    // Compared operands resolve as peers: `*T` and `?*T` are `?*T`.
+                    None
+                } else {
+                    Some(lv.ty)
+                };
             let mut rv = self.check_expr(rhs_expr, rhs_target);
             // A comptime-known right operand of `and` and `or` is a constant
             // operand, whose value decides the result in `binary_hir`.
@@ -610,7 +609,9 @@ impl<'a> FnAnalyzer<'a> {
             BinaryOp::Ge => HirBinOp::Ge,
             BinaryOp::And => HirBinOp::LogAnd,
             BinaryOp::Or => HirBinOp::LogOr,
-            _ => HirBinOp::Add,
+            BinaryOp::ArrayCat | BinaryOp::ArrayMul | BinaryOp::ErrorMerge | BinaryOp::Orelse => {
+                unreachable!("check_binary handles {op:?} before ordinary binary operations")
+            }
         };
 
         if hop == HirBinOp::Sub
@@ -639,6 +640,9 @@ impl<'a> FnAnalyzer<'a> {
                 },
                 _ => r,
             };
+            if let Some(h) = self.fold_arithmetic(op, &l, &r, span) {
+                return h;
+            }
             return HirExpr {
                 kind: HirExprKind::Binary {
                     op: hop,
@@ -692,8 +696,29 @@ impl<'a> FnAnalyzer<'a> {
             Some(t) => t,
             None => self.peer(span, (l.ty, Some(l.span)), (r.ty, Some(r.span))),
         };
+        let operands = (l.ty, r.ty);
         let l = self.coerce(src.map(|(a, _)| a), l, pty);
         let r = self.coerce(src.map(|(_, b)| b), r, pty);
+        if !cmp && let Some(h) = self.fold_arithmetic(op, &l, &r, span) {
+            return h;
+        }
+        if matches!(op, BinaryOp::Div | BinaryOp::Rem) {
+            let known = |e| {
+                if op == BinaryOp::Rem {
+                    self.constant_operand(e).map(|v| v.val)
+                } else {
+                    None
+                }
+            };
+            let (x, y) = (known(&l), known(&r));
+            let args = [(operands.0, x.as_ref()), (operands.1, y.as_ref())];
+            if !self
+                .sema
+                .check_runtime_division(self.file, span, op, args, pty)
+            {
+                return self.void_expr(span);
+            }
+        }
 
         let res_ty = if matches!(
             hop,

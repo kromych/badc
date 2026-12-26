@@ -1615,6 +1615,7 @@ impl<'a> ElfImageWriter<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::badc_codegen::test_targets::native_target_enabled;
 
     /// A displacement the image's layout puts out of a 32-bit field's
     /// reach follows from the inputs' sizes and alignments: it is a
@@ -1970,6 +1971,9 @@ mod tests {
             (Machine::Aarch64, crate::badc_codegen::Target::LinuxAarch64),
             (Machine::X86_64, crate::badc_codegen::Target::LinuxX64),
         ] {
+            if !native_target_enabled(target) {
+                continue;
+            }
             let program = Compiler::with_target(crate::c5::tests::with_prelude(src), target)
                 .compile()
                 .expect("compile");
@@ -2146,6 +2150,9 @@ mod tests {
             (Machine::Aarch64, crate::badc_codegen::Target::LinuxAarch64),
             (Machine::X86_64, crate::badc_codegen::Target::LinuxX64),
         ] {
+            if !native_target_enabled(target) {
+                continue;
+            }
             let compile = |src: String| {
                 Compiler::with_target(src, target)
                     .compile()
@@ -2851,6 +2858,7 @@ mod tests {
     /// Compile a `_Thread_local`-using program for Linux/aarch64, confirm a
     /// `PT_TLS` phdr is emitted, and check its `p_filesz` / `p_memsz` match
     /// `tls_init_size` / total TLS size.
+    #[cfg(badc_aarch64)]
     #[test]
     fn thread_local_emits_well_formed_pt_tls_aarch64() {
         use crate::Compiler;
@@ -2916,6 +2924,7 @@ mod tests {
     }
 
     /// x86_64 mirror of the aarch64 PT_TLS structural test.
+    #[cfg(badc_x86_64)]
     #[test]
     fn thread_local_emits_well_formed_pt_tls_x86_64() {
         use crate::Compiler;
@@ -2967,6 +2976,9 @@ mod tests {
             (crate::badc_codegen::Target::LinuxX64, Machine::X86_64),
             (crate::badc_codegen::Target::LinuxAarch64, Machine::Aarch64),
         ] {
+            if !native_target_enabled(target) {
+                continue;
+            }
             let program = Compiler::with_target(crate::c5::tests::with_prelude(src), target)
                 .compile()
                 .expect("compile");
@@ -3034,6 +3046,9 @@ mod tests {
                 96 * 1024usize,
             ),
         ] {
+            if !native_target_enabled(target) {
+                continue;
+            }
             let program = Compiler::with_target(crate::c5::tests::with_prelude(src), target)
                 .compile()
                 .expect("compile");
@@ -3082,6 +3097,9 @@ mod tests {
                 0x1000u64,
             ),
         ] {
+            if !native_target_enabled(target) {
+                continue;
+            }
             let program = Compiler::with_target(crate::c5::tests::with_prelude(src), target)
                 .compile()
                 .expect("compile");
@@ -3250,6 +3268,9 @@ mod tests {
             (Machine::Aarch64, crate::badc_codegen::Target::LinuxAarch64),
             (Machine::X86_64, crate::badc_codegen::Target::LinuxX64),
         ] {
+            if !native_target_enabled(target) {
+                continue;
+            }
             let program = Compiler::with_target(crate::c5::tests::with_prelude(src), target)
                 .compile()
                 .expect("compile");
@@ -3450,6 +3471,9 @@ mod tests {
             (Machine::Aarch64, crate::badc_codegen::Target::LinuxAarch64),
             (Machine::X86_64, crate::badc_codegen::Target::LinuxX64),
         ] {
+            if !native_target_enabled(target) {
+                continue;
+            }
             let src = "int answer(void) { return 42; }\n#pragma export(answer)\n";
             let program = Compiler::with_target(String::from(src), target)
                 .compile()

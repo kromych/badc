@@ -997,27 +997,28 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         }
     }
 
-    /// `ls << rs` or `ls >> rs` for `ls` of type `ty` and `rs` of type `amt_ty`,
-    /// by the rule constant evaluation applies: the amount is masked by
-    /// `shift_mask`, and a negative signed amount shifts the other way.
     /// With `copy`, a copy of the aggregate `v` designates, taken now: a later
     /// operand may modify the object, and the operand's value is the one it held
-    /// when evaluated (6.7.23.6, 6.7.41.11). The flag tells whether it copied.
-    fn copy_if(&mut self, copy: bool, v: EvalVal, ty: TypeId) -> (EvalVal, bool) {
+    /// when evaluated (6.7.23.6, 6.7.41.11). A caller passing the snapshot by
+    /// address owns its slot until the call returns.
+    fn copy_if(&mut self, copy: bool, v: EvalVal, ty: TypeId) -> (EvalVal, Option<i64>) {
         let EvalVal::Addr(src) = v else {
-            return (v, false);
+            return (v, None);
         };
         let size = self.ts().size_of(ty);
         if !copy || size == 0 || size == SIZE_UNDEFINED {
-            return (v, false);
+            return (v, None);
         }
         let align = self.ts().align_of(ty).max(1) as u32;
         let slot = self.b.alloc_synthetic_struct(size as i64, i64::from(align));
         let dst = self.b.local_addr(slot);
         self.b.mcpy(dst, src, size as i64, align);
-        (EvalVal::Addr(dst), true)
+        (EvalVal::Addr(dst), Some(slot))
     }
 
+    /// `ls << rs` or `ls >> rs` for `ls` of type `ty` and `rs` of type `amt_ty`,
+    /// by the rule constant evaluation applies: the amount is masked by
+    /// `shift_mask`, and a negative signed amount shifts the other way.
     pub(crate) fn emit_shift(
         &mut self,
         ty: TypeId,
@@ -1808,7 +1809,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         };
 
         // Evaluate all arguments left-to-right (even zero-sized ones for side effects).
-        let mut eval_args: Vec<(EvalVal, TypeId, bool, bool)> = Vec::with_capacity(args.len());
+        let mut eval_args = Vec::with_capacity(args.len());
         let n_fixed_hir = sig.params.len();
         for (i, a) in args.iter().enumerate() {
             let v = self.lower_expr(a);
@@ -1822,6 +1823,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         }
 
         let mut call_vals: Vec<ValueId> = Vec::new();
+        let mut by_ref_copies = Vec::new();
         let mut arg_aggs: Vec<Option<u32>> = Vec::new();
         let mut fp_mask = FpMask::EMPTY;
         let mut widths = ArgWidths::default();
@@ -1905,18 +1907,19 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                 ParamAbi::AggByRef { size, align } => {
                     // Caller owns copy passed by address.
                     let src = self.materialize_addr(ev, aty);
-                    if copied {
-                        call_vals.push(src);
-                        arg_aggs.push(None);
-                        continue;
-                    }
-                    let tmp = self.b.alloc_synthetic_struct(size, i64::from(align));
-                    let dst = self.b.local_addr(tmp);
-                    if size > 0 {
-                        self.b.mcpy(dst, src, size, align);
-                    }
+                    let (slot, addr) = if let Some(slot) = copied {
+                        (slot, src)
+                    } else {
+                        let tmp = self.b.alloc_synthetic_struct(size, i64::from(align));
+                        let dst = self.b.local_addr(tmp);
+                        if size > 0 {
+                            self.b.mcpy(dst, src, size, align);
+                        }
+                        (tmp, dst)
+                    };
+                    by_ref_copies.push(slot);
                     record_width(pos, ptr_w);
-                    call_vals.push(dst);
+                    call_vals.push(addr);
                     arg_aggs.push(None);
                 }
             }
@@ -1973,11 +1976,21 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         if arg_aggs.iter().any(Option::is_some) {
             self.b.set_call_arg_aggs(call, arg_aggs);
         }
+        // These addresses escape only for this call. End just the caller's
+        // by-value copies, never the source objects or the result slot.
+        for slot in by_ref_copies {
+            self.b.lifetime_end(slot);
+        }
+        if let Some(slot) = out_slot {
+            // set_call_out_slot defaults the call to void. Record the
+            // target's actual return register type after setting the slot.
+            self.b.set_call_out_slot(call, slot);
+            self.b
+                .set_call_ret_type_tag(call, Some(abi::out_ptr_return_tag(self.target)));
+            return EvalVal::Addr(self.b.local_addr(slot));
+        }
         if ret_temp.is_none() {
             let ret_tag = match &ret_abi {
-                ReturnAbi::Void | ReturnAbi::AggOutPtr { .. } => {
-                    crate::badc_codegen::types::void_ty()
-                }
                 ReturnAbi::Scalar { .. } => abi::hare_c_type_tag(self.ts(), ret_ty),
                 _ => crate::badc_codegen::types::void_ty(),
             };
@@ -1986,10 +1999,6 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         if self.ts().dealias(ret_ty) == TypeId::NEVER {
             self.b.unreachable();
             return EvalVal::Void;
-        }
-        if let Some(slot) = out_slot {
-            self.b.set_call_out_slot(call, slot);
-            return EvalVal::Addr(self.b.local_addr(slot));
         }
         if let Some((ridx, slot)) = ret_temp {
             self.b.set_call_ret_agg(call, ridx, slot);

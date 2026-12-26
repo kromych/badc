@@ -5,9 +5,10 @@
 // bundled example travels by name: #ex=<id>&l=<lang>, with the settings that
 // differ from the example's own.
 
+import { exampleBase, linkedExampleEdits } from "./example_edits.js";
 import { LANGUAGES } from "./highlight.js";
 import { MAX_SAVED_BYTES, MAX_SAVED_FILES } from "./limits.js";
-import { sanitizeFilename, sanitizeProjectName } from "./projects.js";
+import { fitsSavedProject, openExampleProject, sanitizeFilename, sanitizeProjectName } from "./projects.js";
 import { BINARY_KINDS, EXAMPLES, TARGET_META, exampleLanguages, exampleVariant, isKindCompatible, loadExampleVariant } from "./starters.js";
 
 export const VALID_MODES = new Set(["run", "debug", "asm", "ssa", "pp", "build"]);
@@ -97,10 +98,22 @@ async function inflateRaw(bytes) {
   return out;
 }
 
+function checkSharedEdits(example) {
+  const changed = example.entries.filter((entry) => !Number.isInteger(entry));
+  if (!fitsSavedProject(changed)) {
+    throw new Error(`edits exceed ${MAX_SAVED_BYTES / 1024} KiB in ${MAX_SAVED_FILES} changed files`);
+  }
+}
+
 export async function encodeShareHash(state) {
   const payload = {};
   const hasMultiFiles = Array.isArray(state.files) && state.files.length > 1;
-  if (hasMultiFiles) {
+  if (state.base) {
+    const example = linkedExampleEdits(state.base, state.files);
+    checkSharedEdits(example);
+    payload.example = example;
+    payload.a = state.activeFile;
+  } else if (hasMultiFiles) {
     if (state.files.length > MAX_SAVED_FILES) {
       throw new Error(`project exceeds maximum of ${MAX_SAVED_FILES} files`);
     }
@@ -203,6 +216,17 @@ export async function decodeShareHash(hash) {
         : DEFAULT_FLAGS;
     const lang =
       typeof obj.l === "string" && Object.hasOwn(LANGUAGES, obj.l) ? obj.l : "c";
+
+    if (obj.example) {
+      const project = await openExampleProject({ example: obj.example, activeFile: obj.a });
+      const { base, data, files, activeFile } = project;
+      checkSharedEdits(obj.example);
+      return { ok: true, state: {
+        source: files.find((f) => f.name === activeFile).content,
+        base, data, files, activeFile, target, mode, binaryKind, flags, lang,
+        projectName: sanitizeProjectName(obj.p, "Shared Project"),
+      } };
+    }
 
     if (Array.isArray(obj.fs)) {
       if (obj.fs.length === 0 || obj.fs.length > MAX_SAVED_FILES) {
@@ -360,6 +384,7 @@ export async function decodeExampleHash(hash) {
       projectName: ex.name,
       exampleId: ex.id,
       data: ex.data,
+      base: ex.data || !fitsSavedProject(files) ? exampleBase(ex, loaded, target) : undefined,
     },
   };
 }

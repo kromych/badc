@@ -75,9 +75,129 @@ fn byte_alignment_lists_lay_out_as_gm2_does() {
     }
 }
 
-/// The alignments gm2 refuses, and the packing of `<* bytealignment (0) *>`,
-/// which badc does not implement, are refused with the reason; the pragma
-/// where no declaration admits it is a syntax error.
+/// Record-level zero packs bits. On an individual field gm2 16.2.1
+/// leaves natural alignment and still permits ADR.
+#[test]
+fn packed_ordinals_preserve_neighbors_and_evaluate_the_base_once() {
+    let dir = TempDir::new("packed-ordinals");
+    let file = dir.write(
+        "Bits.mod",
+        "MODULE Bits;
+FROM SYSTEM IMPORT ADR, ADDRESS;
+TYPE
+  Colour = (white, black);
+  Six = [0..63] <* bytealignment(0) *>;
+  Byte = RECORD <* bytealignment(0) *> b: BOOLEAN; c: Colour; n: Six END;
+  Wide = RECORD <* bytealignment(0) *>
+    b: BOOLEAN; c: Colour; delta: [-8..7]; n: [0..1023]; last: BOOLEAN
+  END;
+  Raw = ARRAY [0..2] OF CHAR;
+  Natural = RECORD a, b: BOOLEAN <* bytealignment(0) *> END;
+VAR
+  small: Byte; arr: ARRAY [0..1] OF Wide; raw: POINTER TO Raw;
+  calls: INTEGER; s: Six; a: ADDRESS; natural: Natural;
+PROCEDURE Index(): INTEGER;
+BEGIN INC(calls); RETURN 0 END Index;
+PROCEDURE Check(n: Six);
+BEGIN IF n # s THEN HALT(1) END END Check;
+PROCEDURE Identity(w: Wide): Wide;
+BEGIN RETURN w END Identity;
+BEGIN
+  IF (SIZE(Byte) # 1) OR (SIZE(Six) # 1) OR (SIZE(Wide) # 3) THEN HALT(2) END;
+  a := ADR(natural.b);
+  IF (SIZE(Natural) # 2) OR (a = ADR(natural.a)) THEN HALT(3) END;
+  small.b := TRUE; small.c := black;
+  FOR s := MIN(Six) TO MAX(Six) DO small.n := s; Check(small.n) END;
+  IF NOT small.b OR (small.c # black) THEN HALT(4) END;
+  WITH arr[0] DO
+    b := TRUE; c := black; delta := -3; INC(delta); n := 514; last := TRUE
+  END;
+  calls := 0; DEC(arr[Index()].n);
+  arr[1] := Identity(arr[0]);
+  IF (calls # 1) OR (arr[1].n # 513) OR (arr[1].delta # -2)
+    OR NOT arr[1].last THEN HALT(5) END;
+  raw := ADR(arr[0]);
+  IF (ORD(raw^[0]) # 123) OR (ORD(raw^[1]) # 128) THEN HALT(6) END
+END Bits.",
+    );
+    for dialect in ["pim", "iso", "gm2-pim", "gm2-iso"] {
+        for mode in ["--interp", "--jit"] {
+            for opt in ["-O0", "-O"] {
+                let out = Command::new(badc_bin())
+                    .args([&format!("--m2-dialect={dialect}"), mode, opt])
+                    .arg(&file)
+                    .output()
+                    .expect("run");
+                assert_eq!(
+                    out.status.code(),
+                    Some(0),
+                    "{dialect} {mode} {opt}: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn packed_constant_and_runtime_constructors_agree() {
+    let dir = TempDir::new("packed-ctor");
+    let file = dir.write(
+        "Ctor.mod",
+        "MODULE Ctor;
+TYPE R = RECORD <* bytealignment(0) *> a: BOOLEAN; n: [-9..8]; b: BOOLEAN END;
+CONST value = R{TRUE, -9, TRUE};
+VAR x, y: R; i: INTEGER;
+BEGIN
+  i := -9; x := value; y := R{TRUE, i, TRUE};
+  IF NOT x.a OR NOT x.b OR (x.n # -9) OR NOT y.a OR NOT y.b OR (y.n # x.n)
+    THEN HALT(1) END
+END Ctor.",
+    );
+    for mode in ["--interp", "--jit"] {
+        let out = Command::new(badc_bin())
+            .args([mode, "-O"])
+            .arg(&file)
+            .output()
+            .expect("run");
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{mode}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+#[test]
+fn bit_packed_fields_have_no_address() {
+    let dir = TempDir::new("packed-address");
+    for stmt in ["a := ADR(r.b)", "Take(r.b)", "WITH r DO Take(b) END"] {
+        let file = dir.write(
+            "Bad.mod",
+            &format!(
+                "MODULE Bad;
+FROM SYSTEM IMPORT ADDRESS, ADR;
+TYPE R = RECORD <* bytealignment(0) *> b: BOOLEAN END;
+VAR r: R; a: ADDRESS;
+PROCEDURE Take(VAR b: BOOLEAN); BEGIN END Take;
+BEGIN {stmt} END Bad."
+            ),
+        );
+        let out = Command::new(badc_bin())
+            .arg("-fsyntax-only")
+            .arg(&file)
+            .output()
+            .expect("run");
+        let message = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && message.contains("bit-packed field"),
+            "{stmt}: {message}"
+        );
+    }
+}
+
+/// Invalid alignments and pragmas where no declaration admits them.
 #[test]
 fn byte_alignment_refusals() {
     let dir = TempDir::new("byte-alignment-refusals");
@@ -92,17 +212,16 @@ fn byte_alignment_refusals() {
             "not a whole-number constant",
         ),
         (
-            "TYPE R = RECORD <* bytealignment (0) *> c: CHAR END;",
-            "bit by bit",
+            "TYPE R = RECORD <* bytealignment (0) *> f: REAL END;",
+            "must have ordinal type",
         ),
-        ("TYPE S = [0..63] <* bytealignment (0) *>;", "bit by bit"),
         (
             "TYPE T = INTEGER <* bytealignment (8) *>; A = ARRAY [0..1] OF T;",
             "alignment of array elements is greater than element size",
         ),
         (
             "PROCEDURE P(x: CHAR <* bytealignment (8) *>); END P;",
-            "found '<*'",
+            "only pragma 'unused' is allowed here, found 'bytealignment'",
         ),
         (
             "TYPE R = RECORD a: CHAR <* bytealignment (8), *> END;",
@@ -118,7 +237,7 @@ fn byte_alignment_refusals() {
         ),
         (
             "TYPE R = RECORD a: CHAR <* bytealignment (8), nosuch *> END;",
-            "cannot use pragma 'nosuch' on a record field",
+            "unknown pragma 'nosuch'",
         ),
         (
             "TYPE R = RECORD a: CHAR <* bytealignment (8) unused *> END;",

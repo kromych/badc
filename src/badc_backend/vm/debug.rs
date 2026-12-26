@@ -1,5 +1,6 @@
 //! Interactive source-level debugger over the SSA VM interpreter.
 
+use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -20,7 +21,7 @@ use crate::badc_codegen::softfp;
 use crate::badc_codegen::target::{LongDoubleKind, Target};
 use crate::badc_codegen::types;
 use crate::badc_codegen::types::Ty;
-use crate::badc_codegen::types::{EnumDef, StructDef, StructField, SveType};
+use crate::badc_codegen::types::{EnumDef, SetElement, SetInfo, StructDef, StructField, SveType};
 
 const MAX_DISPLAY_ELEMS: usize = 64;
 const MAX_DISPLAY_FIELDS: usize = 64;
@@ -53,8 +54,18 @@ pub(super) struct DebugUnit {
 #[derive(Debug, Clone)]
 pub(super) struct DebugFuncInfo {
     pub(super) unit_idx: usize,
+    pub(super) source_name: Option<String>,
     pub(super) is_user: bool,
     pub(super) locals: Vec<DebugLocal>,
+}
+
+impl VmDebugInfo {
+    fn function_name<'a>(&'a self, idx: usize, func: &'a FunctionSsa) -> &'a str {
+        self.funcs
+            .get(idx)
+            .and_then(|d| d.source_name.as_deref())
+            .unwrap_or(&func.name)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -68,6 +79,7 @@ pub(super) struct DebugLocal {
     pub(super) scope_end_line: u32,
     pub(super) vla_slots: Option<(i64, i64)>,
     pub(super) vla_high: bool,
+    pub(super) vla_extra_high_slots: Box<[i64]>,
     pub(super) slot_offset: u32,
     pub(super) array_size: i64,
     pub(super) array_dims: Vec<i64>,
@@ -1084,7 +1096,7 @@ impl<H: Host> VmDebugger<H> {
     }
 
     /// Pause the run at the next boundary in user code, within
-    /// [`LANDING_STEPS`] instructions, else where it is. A session not
+    /// `LANDING_STEPS` instructions, else where it is. A session not
     /// started yet starts paused as [`StepMode::StartPaused`] starts it; a
     /// paused one stays where it is.
     pub fn pause_now(&mut self) -> Result<DebugStop, C5Error> {
@@ -1159,10 +1171,11 @@ impl<H: Host> VmDebugger<H> {
         };
         let is_user = self.debug.funcs.get(cf.func_idx).is_some_and(|d| d.is_user)
             && loc.is_some_and(|(fidx, _)| self.is_user_file_idx(fidx));
-        let name = if func.name.is_empty() {
+        let name = self.debug.function_name(cf.func_idx, func);
+        let name = if name.is_empty() {
             format!("fn_{}", func.ent_pc)
         } else {
-            func.name.clone()
+            name.to_string()
         };
         StackFrameInfo {
             id: cf.data.id,
@@ -1175,7 +1188,7 @@ impl<H: Host> VmDebugger<H> {
     }
 
     /// Return the active call stack, innermost frame first.
-    /// Very deep stacks are bounded to [`MAX_STACK_FRAMES`], preserving the
+    /// Very deep stacks are bounded to `MAX_STACK_FRAMES`, preserving the
     /// innermost frames and the outermost root frames with their true indices.
     pub fn stack_frames(&self) -> Vec<StackFrameInfo> {
         let Ok(funcs) = self.ssa_funcs.as_ref() else {
@@ -1399,20 +1412,30 @@ impl<H: Host> VmDebugger<H> {
     ) -> DebugVar {
         let base_type =
             self.format_var_type(unit_idx, local.type_tag, 0, &[], local.fn_ptr_indirection);
-        let ptr_addr = cf
-            .slot_addr(func, ptr_slot)
-            .and_then(|a| mem.peek_bytes(a, 8))
-            .map(|b| u64::from_le_bytes(b.try_into().unwrap()));
+        let read_slot = |slot, offset| {
+            cf.slot_addr(func, slot)
+                .and_then(|a| a.checked_add(offset))
+                .and_then(|a| mem.peek_bytes(a, 8))
+                .map(|b| u64::from_le_bytes(b.try_into().unwrap()))
+        };
+        let ptr_addr = read_slot(ptr_slot, local.slot_offset as usize);
+        let read_bound = |slot, dim: usize| {
+            // A captured open array stores the pointer and every HIGH
+            // together in the enclosing procedure's capture frame.
+            let offset = if local.vla_high && slot == ptr_slot {
+                (local.slot_offset as usize).checked_add(8 * (dim + 1))?
+            } else {
+                0
+            };
+            read_slot(slot, offset)
+        };
         // An SVE object's size is the vector length's (an eighth of it for
         // a predicate), which its declaration does not keep in a slot.
         let sve = self.sve_type(unit_idx, local.type_tag);
         let byte_size = match sve {
             Some(SveType::Vector { .. }) => Some(mem.sve_vl_bytes as u64),
             Some(SveType::Predicate) => Some(mem.sve_vl_bytes as u64 / 8),
-            None => cf
-                .slot_addr(func, size_slot)
-                .and_then(|a| mem.peek_bytes(a, 8))
-                .map(|b| u64::from_le_bytes(b.try_into().unwrap())),
+            None => read_bound(size_slot, 0),
         };
         let (Some(raw_ptr), Some(bytes)) = (ptr_addr, byte_size) else {
             return DebugVar::leaf(
@@ -1433,18 +1456,20 @@ impl<H: Host> VmDebugger<H> {
         let base = host_index_u64(raw_ptr);
         if local.vla_high {
             let elem = self.debug.units[unit_idx].quals.pointee_ty(local.type_tag);
-            let count = bytes.saturating_add(1).min(u64::from(u32::MAX)) as i64;
-            return self.decode_array(
-                &local.name,
-                unit_idx,
-                base,
-                elem,
-                &[count],
-                0,
-                mem,
-                0,
-                budget,
-            );
+            let count = |high: u64| high.saturating_add(1).min(u64::from(u32::MAX)) as i64;
+            let mut dims = vec![count(bytes)];
+            for (i, &slot) in local.vla_extra_high_slots.iter().enumerate() {
+                let Some(high) = read_bound(slot, i + 1) else {
+                    return DebugVar::leaf(
+                        &local.name,
+                        format!("{base_type}[*]"),
+                        "<unavailable>",
+                        None,
+                    );
+                };
+                dims.push(count(high));
+            }
+            return self.decode_array(&local.name, unit_idx, base, elem, &dims, 0, mem, 0, budget);
         }
         if let Some(sve) = sve {
             let type_name = self.debug.units[unit_idx]
@@ -1645,6 +1670,17 @@ impl<H: Host> VmDebugger<H> {
             let sid = types::struct_id_of(bare);
             let structs = self.unit_structs(unit_idx);
             if let Some(sd) = structs.get(sid) {
+                if let Some(set) = sd.debug_set.as_deref() {
+                    return decode_set(
+                        name,
+                        &sd.name,
+                        addr,
+                        set,
+                        self.unit_enums(unit_idx),
+                        mem,
+                        budget,
+                    );
+                }
                 if sd.name == "__int128" {
                     return self.decode_int128(name, unit_idx, addr, ty, mem);
                 }
@@ -1732,9 +1768,10 @@ impl<H: Host> VmDebugger<H> {
         let target_pc = ssa::decode_code_addr(self.target, raw);
         if let (Some(pc), Ok(funcs)) = (target_pc, self.ssa_funcs.as_ref())
             && let Some(&idx) = self.ent_pc_to_idx.get(&pc)
-            && !funcs[idx].name.is_empty()
+            && let name = self.debug.function_name(idx, &funcs[idx])
+            && !name.is_empty()
         {
-            return format!("&{}", funcs[idx].name);
+            return format!("&{name}");
         }
         format!("0x{:x}", raw as u64)
     }
@@ -2421,6 +2458,75 @@ fn format_lane(bytes: &[u8], kind: Option<SveElem>) -> String {
         (Some(SveElem::Float), 8) => f64::from_le_bytes(bytes.try_into().unwrap()).to_string(),
         _ => format!("{:#x}", read_unsigned_int(bytes)),
     }
+}
+
+/// A set stores the lowest ordinal in the low bit of its first byte.
+/// Ignore unused bits in its final word and bound dense previews just
+/// as for arrays.
+fn decode_set(
+    name: &str,
+    type_name: &str,
+    addr: usize,
+    set: &SetInfo,
+    enums: &[EnumDef],
+    mem: &Memory,
+    budget: &mut usize,
+) -> DebugVar {
+    let Some(bytes) = mem.peek_bytes(addr, set.count.div_ceil(8)) else {
+        return DebugVar::leaf(name, type_name, "<unreadable>", Some(addr));
+    };
+    let variants = match set.element {
+        SetElement::Enum(id) => enums.iter().find(|e| e.tag_id == Some(id)),
+        _ => None,
+    };
+    let mut members = Vec::new();
+    let mut total = 0;
+    for (i, &byte) in bytes.iter().enumerate() {
+        let mut mask = byte;
+        while mask != 0 {
+            let bit = 8 * i + mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            if bit >= set.count {
+                break;
+            }
+            total += 1;
+            if members.len() >= MAX_DISPLAY_ELEMS {
+                continue;
+            }
+            let ordinal = set.low + bit as i128;
+            let value = match set.element {
+                SetElement::Integer => None,
+                SetElement::Boolean => {
+                    Some(if ordinal == 0 { "FALSE" } else { "TRUE" }.to_string())
+                }
+                SetElement::Char => u8::try_from(ordinal).ok().and_then(format_char_literal),
+                SetElement::Enum(_) => variants
+                    .and_then(|e| e.constants.get(ordinal as usize))
+                    .map(|(s, _)| s.clone()),
+            };
+            members.push(value.unwrap_or_else(|| ordinal.to_string()));
+        }
+    }
+    let head = members.len().min(MAX_SUMMARY_ELEMS);
+    let mut value = members[..head].join(", ");
+    if total > head {
+        value.push_str(&format!(", ... ({total})"));
+    }
+    let mut var = DebugVar::leaf(name, type_name, format!("{{{value}}}"), Some(addr));
+    for (i, value) in members.into_iter().take(*budget).enumerate() {
+        var.children
+            .push(DebugVar::leaf(format!("[{i}]"), "", value, None));
+    }
+    *budget -= var.children.len();
+    if total > var.children.len() {
+        var.children.push(DebugVar::leaf(
+            format!("... ({} more)", total - var.children.len()),
+            "",
+            "",
+            None,
+        ));
+    }
+    var
 }
 
 fn valid_array_dims(dims: &[i64], array_size: i64) -> bool {

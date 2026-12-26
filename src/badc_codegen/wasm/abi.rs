@@ -228,13 +228,8 @@ pub(crate) fn func_abi(func: &FunctionSsa, target: Target) -> FuncAbi {
 }
 
 /// Compute the Wasm ABI lowering of a call site (`Call` / `CallIndirect` / `CallExt`).
-pub(crate) fn call_abi(
-    call: &CallOperands,
-    agg_descs: &[AggDesc],
-    target: Target,
-    callee_variadic: bool,
-) -> CallAbi {
-    let fixed_count = if callee_variadic {
+pub(crate) fn call_abi(call: &CallOperands, agg_descs: &[AggDesc], target: Target) -> CallAbi {
+    let fixed_count = if call.callee_variadic {
         call.fixed_args.min(call.args.len())
     } else {
         call.args.len()
@@ -277,7 +272,7 @@ pub(crate) fn call_abi(
         fixed_params.push(ParamLowering::Scalar { wasm_idx: idx, ty });
     }
 
-    if callee_variadic {
+    if call.callee_variadic {
         wasm_params.push(if target.ptr_width_bytes() == 4 {
             ValType::I32
         } else {

@@ -309,7 +309,7 @@ fn emit_unit_data_segments<'a>(
     program: &'a Program,
     units: &[UnitInput<'a>],
     seg_infos: &[WasmSegInfo],
-    reloc_aligns: (u32, u32),
+    tbss_pad: u32,
     relocatable: bool,
     wasm_atomics: bool,
     main_tls_base: u32,
@@ -319,8 +319,7 @@ fn emit_unit_data_segments<'a>(
     if relocatable {
         ctx.unit_idx = 0;
         ctx.program = program;
-        let segs =
-            build_reloc_data_segments(ctx, program, &units[0].funcs, seg_infos, reloc_aligns)?;
+        let segs = build_reloc_data_segments(ctx, program, &units[0].funcs, seg_infos, tbss_pad)?;
         return Ok((segs, None));
     }
     let mut data_segments = Vec::new();
@@ -362,13 +361,16 @@ fn emit_unit_data_segments<'a>(
                 tls_template[dst_start..dst_end].copy_from_slice(&bytes);
             }
         }
-        let passive_tls_seg = if !tls_template.is_empty() {
+        if !tls_template.is_empty() {
             data_segments.push(WasmDataSeg {
                 offset: main_tls_base,
                 bytes: tls_template.clone(),
                 passive: false,
                 relocs: Vec::new(),
             });
+        }
+        compact_active_data(&mut data_segments);
+        let passive_tls_seg = if !tls_template.is_empty() {
             let idx = data_segments.len() as u32;
             data_segments.push(WasmDataSeg {
                 offset: 0,
@@ -397,7 +399,60 @@ fn emit_unit_data_segments<'a>(
             build_data_segments(ctx, uid, u.program, &u.funcs, u.data_base, u.tls_base, true)?;
         data_segments.extend(segs);
     }
+    compact_active_data(&mut data_segments);
     Ok((data_segments, None))
+}
+
+/// Fresh memory starts at zero. Split after relocation and before assigning
+/// the passive TLS segment its index in `memory.init`.
+pub(crate) fn compact_active_data(segments: &mut Vec<WasmDataSeg>) {
+    // An active segment needs at most 13 bytes of framing for a u32 offset.
+    const MIN_GAP: usize = 16;
+    if segments.iter().all(|s| s.bytes.len() < MIN_GAP)
+        || segments.iter().any(|s| s.passive || !s.relocs.is_empty())
+        || segments.windows(2).any(|pair| {
+            u64::from(pair[0].offset) + pair[0].bytes.len() as u64 > u64::from(pair[1].offset)
+        })
+    {
+        return;
+    }
+
+    // Bound the number of segments even for a repeated sparse record.
+    let mut splits = 65_536usize.saturating_sub(segments.len());
+    let mut out = Vec::with_capacity(segments.len());
+    for mut seg in core::mem::take(segments) {
+        let mut start = 0;
+        let mut end = 0;
+        for (i, &byte) in seg.bytes.iter().enumerate() {
+            if byte == 0 {
+                continue;
+            }
+            if i - end >= MIN_GAP && splits != 0 {
+                if start < end {
+                    out.push(WasmDataSeg {
+                        offset: seg.offset + start as u32,
+                        bytes: seg.bytes[start..end].to_vec(),
+                        passive: false,
+                        relocs: Vec::new(),
+                    });
+                    splits -= 1;
+                }
+                start = i;
+            }
+            end = i + 1;
+        }
+        if seg.bytes.len() - end >= MIN_GAP {
+            seg.bytes.truncate(end);
+        }
+        if !seg.bytes.is_empty() {
+            if start != 0 {
+                seg.offset += start as u32;
+                seg.bytes = seg.bytes[start..].to_vec();
+            }
+            out.push(seg);
+        }
+    }
+    *segments = out;
 }
 
 /// Lower one compiled `Program` for `Target::Wasm32` / `Target::Wasm32Wasi`
@@ -606,7 +661,7 @@ pub(crate) fn lower_unit(
         }
     }
 
-    let (seg_infos, reloc_aligns) = if relocatable {
+    let (seg_infos, tbss_pad) = if relocatable {
         populate_reloc_state(
             &mut ctx,
             program,
@@ -615,18 +670,27 @@ pub(crate) fn lower_unit(
             &sym_indices[0],
         )
     } else {
-        (Vec::new(), (1, 1))
+        (Vec::new(), 0)
     };
 
-    let vars_by_fn_pc: BTreeMap<u64, Vec<usize>> = if options.debug_info {
-        let mut map: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
+    let mut vars_by_fn_pc: BTreeMap<u64, Vec<(usize, i64)>> = BTreeMap::new();
+    if options.debug_info {
         for (vi, v) in program.variables.iter().enumerate() {
-            map.entry(v.function_bc_pc).or_default().push(vi);
+            // DWARF names the frontend's variables, but the Wasm frame
+            // layout uses the slots left after SSA promotion and packing.
+            if let Some(slot) = crate::badc_codegen::ssa::slot_coalesce::debug_slot(
+                &opt.coalesced_slot_remap,
+                &opt.promoted_local_slots,
+                v.function_bc_pc as usize,
+                v.fp_slot,
+            ) {
+                vars_by_fn_pc
+                    .entry(v.function_bc_pc)
+                    .or_default()
+                    .push((vi, slot));
+            }
         }
-        map
-    } else {
-        BTreeMap::new()
-    };
+    }
 
     #[cfg(feature = "std")]
     let ssa_dump = if options.dump_ssa {
@@ -673,7 +737,6 @@ pub(crate) fn lower_unit(
             StructuredCfg::Tree(_) => None,
         };
         let is_dispatch = block_to_id.is_some();
-        let callee_variadic = |inst: &Inst| -> bool { is_call_variadic(inst, *uid, &ctx) };
         let layout = locals::build_layout(
             f,
             abi,
@@ -682,7 +745,6 @@ pub(crate) fn lower_unit(
             has_setjmp,
             options.optimize,
             precomputed_live[*uid][*fi].take(),
-            &callee_variadic,
         );
         let emit_debug = options.debug_info && *uid == 0;
         let (body, decl_locals, relocs, prologue_end, line_rows) = {
@@ -760,7 +822,7 @@ pub(crate) fn lower_unit(
         program,
         &units,
         &seg_infos,
-        reloc_aligns,
+        tbss_pad,
         relocatable,
         options.wasm_atomics,
         main_tls_base,
@@ -998,20 +1060,6 @@ fn pull_compiler_rt(
     Ok(result)
 }
 
-fn is_call_variadic(inst: &Inst, unit_idx: usize, ctx: &ModuleCtx<'_>) -> bool {
-    match inst {
-        Inst::Call { target_pc, call } => {
-            if let Some(abi) = ctx.func_abis.get(&(unit_idx, *target_pc)) {
-                return abi.varargs_wasm_param.is_some();
-            }
-            call.callee_variadic || call.fixed_args < call.args.len()
-        }
-        Inst::CallIndirect { call, .. } => call.callee_variadic,
-        Inst::CallExt { call, .. } => call.callee_variadic || call.fixed_args < call.args.len(),
-        _ => false,
-    }
-}
-
 fn default_import_module(_target: Target) -> &'static str {
     "env"
 }
@@ -1231,8 +1279,7 @@ fn collect_imports(
                     Inst::Call { target_pc, call } => {
                         if let Some(&sym_i) = ext_call_map.get(&v) {
                             let sym = &program.symbols[sym_i as usize];
-                            let variadic = sym.is_variadic() || call.callee_variadic;
-                            let sig = call_abi(call, &f.agg_descs, target, variadic).sig;
+                            let sig = call_abi(call, &f.agg_descs, target).sig;
                             note_import(
                                 sym.link_name(),
                                 sig,
@@ -1245,9 +1292,7 @@ fn collect_imports(
                             && let Some(&name) = extern_pc_names.get(target_pc)
                         {
                             let sym_i = sidx.fun_by_name.get(name).copied();
-                            let sym_var = sym_i.is_some_and(|i| program.symbols[i].is_variadic());
-                            let variadic = sym_var || call.callee_variadic;
-                            let sig = call_abi(call, &f.agg_descs, target, variadic).sig;
+                            let sig = call_abi(call, &f.agg_descs, target).sig;
                             note_import(
                                 name,
                                 sig,
@@ -1261,10 +1306,7 @@ fn collect_imports(
                     Inst::CallExt { binding_idx, call } => {
                         if let Some(&sym_i) = binding_syms.get(binding_idx) {
                             let sym = &program.symbols[sym_i];
-                            let variadic = sym.is_variadic()
-                                || call.callee_variadic
-                                || call.fixed_args < call.args.len();
-                            let sig = call_abi(call, &f.agg_descs, target, variadic).sig;
+                            let sig = call_abi(call, &f.agg_descs, target).sig;
                             note_import(
                                 sym.link_name(),
                                 sig,
@@ -1751,7 +1793,7 @@ fn synthesize_ctors(
 fn collect_func_debug(
     program: &Program,
     sidx: &UnitSymIndex<'_>,
-    var_indices: &[usize],
+    vars_and_slots: &[(usize, i64)],
     func: &FunctionSsa,
     layout: &locals::LocalLayout,
     prologue_end: u32,
@@ -1762,13 +1804,13 @@ fn collect_func_debug(
     let ret_ty_tag = sym.map_or(crate::badc_codegen::types::void_ty(), |s| s.type_);
     let (decl_file, decl_line) = lines.first().map_or((0, 0), |r| (r.file, r.line));
 
-    let mut vars = Vec::with_capacity(var_indices.len());
-    for &vi in var_indices {
+    let mut vars = Vec::with_capacity(vars_and_slots.len());
+    for &(vi, slot) in vars_and_slots {
         let v = &program.variables[vi];
-        let loc = if let Some((idx, _)) = layout.promoted_param(v.fp_slot) {
+        let loc = if let Some((idx, _)) = layout.promoted_param(slot) {
             WasmVarLoc::Local(idx)
         } else if let (Some(fp_local), Some(offset)) =
-            (layout.fp_local, layout.slot_fp_offset(func, v.fp_slot))
+            (layout.fp_local, layout.slot_fp_offset(func, slot))
         {
             WasmVarLoc::FrameOffset { fp_local, offset }
         } else {
@@ -2134,69 +2176,54 @@ fn populate_reloc_state(
     funcs: &[FunctionSsa],
     def_abis: &[(usize, usize, FuncAbi, u32)],
     sidx: &UnitSymIndex<'_>,
-) -> (Vec<WasmSegInfo>, (u32, u32)) {
+) -> (Vec<WasmSegInfo>, u32) {
     let mut seg_infos = Vec::new();
     let (data_align, tls_align) = effective_program_aligns(program);
     let data_align_log2 = data_align.trailing_zeros();
     let tls_align_log2 = tls_align.trailing_zeros();
-    let bss_pad = if data_align > 1 {
-        (program.data.len() as u32) % data_align
-    } else {
-        0
-    };
-    let tbss_pad = if tls_align > 1 {
-        (program.tls_data.len() as u32) % tls_align
-    } else {
-        0
-    };
+    let tbss_pad = (program.tls_data.len() as u32) % tls_align;
 
-    ctx.reloc.data_init_len = program.data.len() as u32;
     ctx.reloc.tls_init_len = program.tls_data.len() as u32;
-
-    let mut seg_data = None;
-    let mut seg_bss = None;
     let mut seg_tdata = None;
     let mut seg_tbss = None;
 
-    if !program.data.is_empty() {
+    // Use the same object boundaries as SSA data liveness. The local base
+    // symbol keeps a relocation's addend relative to its original object.
+    let mut starts = crate::badc_codegen::ssa::shadow::data_object_starts(program);
+    let initialized = program.data.len() as i64;
+    if program.zero_fill_len > 0
+        && let Err(i) = starts.binary_search(&initialized)
+    {
+        starts.insert(i, initialized);
+    }
+    if program.image_len() > 0 {
+        starts.push(program.image_len() as i64);
+    }
+    for span in starts.windows(2) {
+        let start = span[0] as u32;
+        let class = if span[0] < initialized {
+            ".data"
+        } else {
+            ".bss"
+        };
         let seg_idx = seg_infos.len() as u32;
-        seg_data = Some(seg_idx);
         seg_infos.push(WasmSegInfo {
-            name: String::from(".data"),
-            align_log2: data_align_log2,
+            name: format!("{class}.{start}"),
+            align_log2: data_align_log2.min(start.trailing_zeros()),
             flags: 0,
         });
-        let id = ctx.reloc.syms.len() as u32;
+        ctx.reloc
+            .data_objects
+            .push((start, ctx.reloc.syms.len() as u32));
         ctx.reloc.syms.push(WasmSym {
             kind: sym_kind::DATA,
             flags: sym_flag::BINDING_LOCAL,
-            name: String::from(".Ldata_base"),
+            name: format!(".Ldata.{start}"),
             elem_index: 0,
             data_seg: seg_idx,
             data_off: 0,
-            data_size: program.data.len() as u32,
+            data_size: (span[1] - span[0]) as u32,
         });
-        ctx.reloc.sym_data_base = Some(id);
-    }
-    if program.zero_fill_len > 0 {
-        let seg_idx = seg_infos.len() as u32;
-        seg_bss = Some(seg_idx);
-        seg_infos.push(WasmSegInfo {
-            name: String::from(".bss"),
-            align_log2: data_align_log2,
-            flags: 0,
-        });
-        let id = ctx.reloc.syms.len() as u32;
-        ctx.reloc.syms.push(WasmSym {
-            kind: sym_kind::DATA,
-            flags: sym_flag::BINDING_LOCAL,
-            name: String::from(".Lbss_base"),
-            elem_index: 0,
-            data_seg: seg_idx,
-            data_off: bss_pad,
-            data_size: program.zero_fill_len as u32,
-        });
-        ctx.reloc.sym_bss_base = Some(id);
     }
     if !program.tls_data.is_empty() {
         let seg_idx = seg_infos.len() as u32;
@@ -2381,12 +2408,11 @@ fn populate_reloc_state(
                 let Some(s) = seg_tbss else { continue };
                 (s, tbss_pad + (off - ctx.reloc.tls_init_len))
             }
-        } else if off < ctx.reloc.data_init_len || seg_bss.is_none() {
-            let Some(s) = seg_data else { continue };
-            (s, off)
         } else {
-            let Some(s) = seg_bss else { continue };
-            (s, bss_pad + (off - ctx.reloc.data_init_len))
+            let Some((base, id)) = ctx.reloc.data_object(off) else {
+                continue;
+            };
+            (ctx.reloc.syms[id as usize].data_seg, off - base)
         };
         let is_local = sym.linkage == Linkage::Internal || sym.owner_ent_pc.is_some();
         if !is_local && ctx.reloc.data_sym_by_name.contains_key(link_name) {
@@ -2437,7 +2463,7 @@ fn populate_reloc_state(
         }
     }
 
-    (seg_infos, (data_align, tls_align))
+    (seg_infos, tbss_pad)
 }
 
 fn build_reloc_data_segments(
@@ -2445,7 +2471,7 @@ fn build_reloc_data_segments(
     program: &Program,
     funcs: &[FunctionSsa],
     seg_infos: &[WasmSegInfo],
-    (data_align, tls_align): (u32, u32),
+    tbss_pad: u32,
 ) -> Result<Vec<WasmDataSeg>, C5Error> {
     let mut segs = Vec::with_capacity(seg_infos.len());
     let mut cum_off = 0u32;
@@ -2458,62 +2484,56 @@ fn build_reloc_data_segments(
         off
     };
 
-    if !program.data.is_empty() {
-        let mut bytes = program.data.clone();
-        let relocs = collect_reloc_data_entries(
-            ctx,
-            program,
-            &mut bytes,
-            &program.data_relocs,
-            &program.code_relocs,
-            &program.extern_data_relocs,
-            false,
-        )?;
-        for f in funcs {
-            for r in &f.label_data_relocs {
-                let id = ctx
-                    .label_ids
-                    .get(&(0, f.ent_pc, r.block))
-                    .copied()
-                    .unwrap_or(0);
-                let at = r.data_offset as usize;
-                if ctx.is_wasm64() {
-                    bytes[at..at + 8].copy_from_slice(&u64::from(id as u32).to_le_bytes());
-                } else {
-                    bytes[at..at + 4].copy_from_slice(&(id as u32).to_le_bytes());
-                }
+    let mut bytes = program.data.clone();
+    let relocs = collect_reloc_data_entries(
+        ctx,
+        program,
+        &mut bytes,
+        &program.data_relocs,
+        &program.code_relocs,
+        &program.extern_data_relocs,
+        false,
+    )?;
+    for f in funcs {
+        for r in &f.label_data_relocs {
+            let id = ctx
+                .label_ids
+                .get(&(0, f.ent_pc, r.block))
+                .copied()
+                .unwrap_or(0);
+            let at = r.data_offset as usize;
+            if ctx.is_wasm64() {
+                bytes[at..at + 8].copy_from_slice(&u64::from(id as u32).to_le_bytes());
+            } else {
+                bytes[at..at + 4].copy_from_slice(&(id as u32).to_le_bytes());
             }
         }
-        let off = next_offset(bytes.len() as u32, seg_i);
+    }
+    let mut pending = relocs.as_slice();
+    for &(start, id) in &ctx.reloc.data_objects {
+        let len = ctx.reloc.syms[id as usize].data_size;
+        let end = start + len;
+        let n = pending.partition_point(|r| r.offset < end);
+        let mut relocs = pending[..n].to_vec();
+        pending = &pending[n..];
+        for r in &mut relocs {
+            r.offset -= start;
+        }
+        let payload = if (start as usize) < bytes.len() {
+            bytes[start as usize..end as usize].to_vec()
+        } else {
+            vec![0; len as usize]
+        };
+        let offset = next_offset(len, seg_i);
         seg_i += 1;
         segs.push(WasmDataSeg {
-            offset: off,
-            bytes,
+            offset,
+            bytes: payload,
             passive: false,
             relocs,
         });
     }
-    let bss_pad = if data_align > 1 {
-        (program.data.len() as u32) % data_align
-    } else {
-        0
-    };
-    let tbss_pad = if tls_align > 1 {
-        (program.tls_data.len() as u32) % tls_align
-    } else {
-        0
-    };
-    if program.zero_fill_len > 0 {
-        let len = bss_pad as usize + program.zero_fill_len;
-        let off = next_offset(len as u32, seg_i);
-        seg_i += 1;
-        segs.push(WasmDataSeg {
-            offset: off,
-            bytes: vec![0u8; len],
-            passive: false,
-            relocs: Vec::new(),
-        });
-    }
+    debug_assert!(pending.is_empty());
     if !program.tls_data.is_empty() {
         let mut bytes = program.tls_data.clone();
         let relocs = collect_reloc_data_entries(

@@ -31,6 +31,8 @@ looks.
 The build runs one job on a host whose memory does not hold two compiles of
 the crate at once, and one per CPU elsewhere; `CARGO_BUILD_JOBS` or `-j`
 from the caller takes precedence.
+On small hosts the test profile also omits Rust debug symbols unless
+the caller requests them. Debug assertions and overflow checks stay on.
 
 A test that leaves checks out, for want of an external tool (a WebAssembly
 engine, a cross compiler) or another condition, names itself and the reason
@@ -49,7 +51,7 @@ import sys
 import tempfile
 import threading
 import time
-from typing import BinaryIO
+from typing import BinaryIO, Mapping
 
 import host_load
 
@@ -77,6 +79,19 @@ TWO_COMPILES_GIB = 12.0
 def memory_jobs(total_gib: float, cpus: int) -> int:
     """The build jobs `total_gib` of memory holds."""
     return cpus if total_gib >= TWO_COMPILES_GIB else 1
+
+
+def omit_test_symbols(total_gib: float | None, args: list[str], env: Mapping[str, str]) -> bool:
+    """One rustc compiling the frontend tests with symbols exhausted a
+    7.4 GiB host even with a single build job. Keep explicit profile choices."""
+    cargo = args[: args.index("--")] if "--" in args else args
+    return (
+        total_gib is not None
+        and total_gib < TWO_COMPILES_GIB
+        and not any(a in ("--release", "-r", "--profile") or a.startswith("--profile=") for a in cargo)
+        and "CARGO_PROFILE_TEST_DEBUG" not in env
+        and "CARGO_PROFILE_DEV_DEBUG" not in env
+    )
 
 
 def total_memory_gib() -> float | None:
@@ -293,6 +308,13 @@ def self_test() -> int:
         1,
     ]
     assert (total_memory_gib() or 1.0) > 0
+    assert omit_test_symbols(7.4, ["--lib", "--", "zig::"], {})
+    assert not omit_test_symbols(None, [], {})
+    assert not omit_test_symbols(16, [], {})
+    for flags in (["--release"], ["-r"], ["--profile", "dev"], ["--profile=custom"]):
+        assert not omit_test_symbols(7.4, flags, {})
+    for key in ("CARGO_PROFILE_TEST_DEBUG", "CARGO_PROFILE_DEV_DEBUG"):
+        assert not omit_test_symbols(7.4, [], {key: "2"})
     with tempfile.TemporaryDirectory() as tmp:
         log = os.path.join(tmp, "skipped.txt")
         assert skipped(log) == []
@@ -365,6 +387,9 @@ def main() -> int:
 
 def run_phases() -> int:
     total, cpus = total_memory_gib(), os.cpu_count() or 1
+    if omit_test_symbols(total, sys.argv[1:], os.environ):
+        os.environ["CARGO_PROFILE_TEST_DEBUG"] = "0"
+        print(f"cargo_test.py: omitting Rust test symbols for {total:.1f} GiB of memory", flush=True)
     if total is not None and "CARGO_BUILD_JOBS" not in os.environ:
         jobs = memory_jobs(total, cpus)
         os.environ["CARGO_BUILD_JOBS"] = str(jobs)

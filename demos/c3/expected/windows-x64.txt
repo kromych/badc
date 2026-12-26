@@ -2164,6 +2164,7 @@ suite-lines contracts/macro_ensure_static.c3
 suite-lines contracts/out_param_const.c3
 suite-lines contracts/pure.c3
 suite-lines contracts/pure_calls.c3
+suite-lines contracts/recursive_contract.c3
 suite-lines contracts/require_contract_loc.c3
 suite-lines contracts/variable_contract_1.c3
 suite-lines contracts/variable_contract_3.c3

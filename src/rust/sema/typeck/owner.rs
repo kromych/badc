@@ -175,26 +175,10 @@ impl Sema {
             def,
             cycle,
             |s| {
-                let start = std::time::Instant::now();
-                let types = s.make_body_types(def);
-                if std::env::var_os("BADC_RUST_TYPECK").is_some() {
-                    let us = start.elapsed().as_micros();
-                    let name = s.item_name(s.def(def)).0;
-                    match &types {
-                        Ok(_) => std::eprintln!("typeck: ok {us} `{name}`"),
-                        Err(e) => {
-                            let place = s.sources.place(e.span).unwrap_or_default();
-                            std::eprintln!("typeck: ERR {us} `{name}` {place}: {}", e.message);
-                        }
-                    }
-                }
-                types.map(Rc::new)
+                s.with_body(def, |s, decl| s.check_body_types(decl))
+                    .map(Rc::new)
             },
         )
-    }
-
-    fn make_body_types(&mut self, def: DefId) -> Res<BodyTypes> {
-        self.with_body(def, |s, decl| s.check_body_types(decl))
     }
 
     /// The types of the values that the coroutine `id` can hold while it waits. None if the body
@@ -390,7 +374,6 @@ impl Sema {
         &mut self,
         of: fn(&Self, usize) -> bool,
     ) -> Vec<RustError> {
-        let checks_lifetimes = self.config.checks_borrows;
         let mut errors = Vec::new();
         let plain = self.plain_types.keys().map(|&id| AdtId::Plain(id));
         let generic =
@@ -399,73 +382,43 @@ impl Sema {
         for id in types {
             if self.adt_decl(id).is_ok_and(|d| of(self, d.mod_id)) {
                 errors.extend(self.check_type_declaration(id));
-                if checks_lifetimes {
-                    errors.extend(self.field_lifetime_errors(id));
-                }
+                errors.extend(self.field_lifetime_errors(id));
             }
         }
         for i in 0..self.trait_impls.len() {
             if of(self, self.trait_impls[i].mod_id) {
                 errors.extend(self.check_trait_header(i));
                 errors.extend(self.check_impl_of_language(i));
-                if checks_lifetimes {
-                    errors.extend(self.impl_lifetime_errors(i));
-                }
+                errors.extend(self.impl_lifetime_errors(i));
             }
         }
         for i in 0..self.generic_impls.len() {
             if of(self, self.generic_impls[i].mod_id) {
                 errors.extend(self.check_inherent_header(i));
-                if checks_lifetimes {
-                    errors.extend(self.inherent_bound_errors(i));
-                }
+                errors.extend(self.inherent_bound_errors(i));
             }
         }
         for i in 0..self.traits.len() {
             if of(self, self.traits[i].mod_id) {
                 errors.extend(self.check_trait_declaration(TraitId(i as u32)));
-                if checks_lifetimes {
-                    errors.extend(self.trait_bound_errors(TraitId(i as u32)));
-                }
+                errors.extend(self.trait_bound_errors(TraitId(i as u32)));
             }
         }
         for (def, mod_id) in self.all_items() {
             if of(self, mod_id) {
                 let id = self.def_id(def);
                 errors.extend(self.check_signature(id));
-                if checks_lifetimes {
-                    errors.extend(self.item_bound_errors(id));
-                }
+                errors.extend(self.item_bound_errors(id));
             }
         }
-        if checks_lifetimes {
-            errors.extend(self.lifetime_errors(of));
-        }
+        errors.extend(self.lifetime_errors(of));
         errors.sort_by_key(|e| e.span.start());
         errors.dedup_by(|a, b| (a.span, &a.message) == (b.span, &b.message));
         errors
     }
 
-    /// Checks every body that the program and its libraries declare.
-    pub(crate) fn check_all_bodies(&mut self) {
-        for (def, _) in self.all_bodies() {
-            let id = self.def_id(def);
-            let _ = self.body_types(id);
-        }
-        let mut errors = self.import_errors(false);
-        errors.extend(self.check_overlaps(None));
-        for i in 0..self.trait_impls.len() {
-            errors.extend(self.check_impl_items(i));
-        }
-        errors.extend(self.check_bounds_of_declarations(|_, _| true));
-        for e in errors {
-            let place = self.sources.place(e.span).unwrap_or_default();
-            std::eprintln!("typeck: ERR 0 `impl` {} ({place})", e.message);
-        }
-    }
-
     /// The items with bodies, and the modules that they are in.
-    fn all_bodies(&self) -> Vec<(Def, usize)> {
+    pub(super) fn all_bodies(&self) -> Vec<(Def, usize)> {
         let mut all = self.all_items();
         // The body of a function that the compiler expands is one for the old type checker.
         all.retain(|&(def, _)| {

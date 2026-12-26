@@ -370,11 +370,13 @@ impl Infer {
                     Slot::Bound(_) => VarKind::General,
                 };
                 match (kind(self, i), kind(self, j)) {
+                    // The older one stays: more obligations wait for it.
+                    (k, l) if k == l && i > j => self.set(i, k, b),
+                    (k, l) if k == l => self.set(j, k, a),
                     (k @ VarKind::General, _) => self.set(i, k, b),
                     (_, k @ VarKind::General) => self.set(j, k, a),
                     (k @ VarKind::Diverging, _) => self.set(i, k, b),
                     (_, k @ VarKind::Diverging) => self.set(j, k, a),
-                    (k, l) if k == l => self.set(i, k, b),
                     _ => return false,
                 }
                 true

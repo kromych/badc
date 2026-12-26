@@ -219,6 +219,7 @@ impl Borrows<'_, '_> {
     /// The function demands more of the lifetimes of its declaration than that says.
     pub(super) fn too_short(&mut self, solver: &mut Solver<'_>, longer: Life, shorter: Life) {
         let Cause { span, why, .. } = self.blamed(solver, longer, shorter);
+        #[cfg(feature = "codegen_test")]
         self.dump_pair(solver, longer, shorter);
         let origin = |s: &Self, l: Life| s.lives.origins[l.index()];
         let way = solver.way(longer, shorter);
@@ -275,6 +276,7 @@ impl Borrows<'_, '_> {
     /// What holds for one lifetime has to hold for all.
     pub(super) fn not_general(&mut self, solver: &mut Solver<'_>, any: Life, other: Life) {
         let Cause { span, why, .. } = self.blamed(solver, any, other);
+        #[cfg(feature = "codegen_test")]
         self.dump_pair(solver, any, other);
         let message = match (&self.blame, why) {
             (Some(Blame::All(text) | Blame::Lifetimes(text)), _) => text,

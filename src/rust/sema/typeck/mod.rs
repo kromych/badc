@@ -33,5 +33,7 @@ mod positions;
 mod promote;
 mod recursion;
 pub(crate) mod select;
+#[cfg(feature = "codegen_test")]
+mod survey;
 pub(crate) mod ty;
 mod well_formed;

@@ -558,10 +558,8 @@ impl Borrows<'_, '_> {
             demands,
             choices,
         };
-        // TODO: remove this.
-        if std::env::var_os("BADC_BORROWS_PAIRS").is_some() {
-            std::eprintln!("borrows: SCHEME {id} {scheme:?}");
-        }
+        #[cfg(feature = "codegen_test")]
+        self.dump_scheme(id, &scheme);
         self.schemes.insert(id, Rc::new(scheme));
         self.done = Default::default();
         let around = self.around.pop().expect("the closure is in a body");

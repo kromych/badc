@@ -86,14 +86,40 @@ impl Sema {
         results.filter_map(Result::err).collect()
     }
 
-    /// Lays out the types that are only named. What follows can then rely on every layout.
+    /// Lays out the types that are only named, which gives others their names. What follows can
+    /// then rely on the layout of every type of which the program has a value.
     pub(super) fn lay_out_named_types(&mut self) {
-        let mut id = TypeId(0);
-        while (id.0 as usize) < self.types.len() {
-            // Nothing in the program has a value of a type without a layout.
-            let _ = self.demand_layout(id, Span::DUMMY);
-            id.0 += 1;
+        let first = self.types.len();
+        // The type for which each later one got its name.
+        let mut named_by: Vec<TypeId> = Vec::new();
+        let mut next = 0;
+        while next < self.types.len() {
+            let id = TypeId(next as u32);
+            next += 1;
+            let above = core::iter::successors(Some(id), |id| {
+                let later = (id.0 as usize).checked_sub(first)?;
+                named_by.get(later).copied()
+            });
+            if !self.is_endless(&above.collect::<Vec<_>>()) {
+                let _ = self.demand_layout(id, Span::DUMMY);
+            }
+            named_by.resize(self.types.len() - first, id);
         }
+    }
+
+    /// Whether the first of `types`, each of which leads to the one before it, is a larger
+    /// instance of an item than another one of them. Then larger ones can follow without end.
+    fn is_endless(&mut self, types: &[TypeId]) -> bool {
+        let Some(&(item, _)) = self.mono_type_origin.get(&types[0]) else {
+            return false;
+        };
+        let own = self.ty_of(types[0]);
+        let nesting = self.tys.nesting(own);
+        types[1..].iter().any(|&of| {
+            let is_same = matches!(self.mono_type_origin.get(&of), Some((i, _)) if *i == item);
+            let of = self.ty_of(of);
+            is_same && self.tys.nesting(of) < nesting
+        })
     }
 
     fn declare_extern_fns(&mut self) {

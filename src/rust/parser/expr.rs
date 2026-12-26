@@ -19,6 +19,9 @@ use crate::rust::macro_names::Local;
 use crate::rust::span::Span;
 use crate::rust::token::{Delim, FragGroup, Kw, TokenKind};
 
+/// The precedence of the comparison operators, of which none can follow another one.
+const COMPARISON: u8 = 5;
+
 /// The statements of a block and, apart from them, the items that it declares.
 #[derive(Default)]
 struct BlockBody {
@@ -68,12 +71,10 @@ impl BlockBody {
 impl<'a> Parser<'a> {
     pub(crate) fn parse_block(&mut self) -> Result<Block, RustError> {
         let start = self.expect(&TokenKind::LBrace)?;
-        self.enter_nesting(start)?;
         let outer = self.place.clone();
         self.enter_block();
-        let res = self.parse_block_body(start);
+        let res = self.nested(|p| p.parse_block_body(start));
         self.place = outer;
-        self.leave_nesting();
         res
     }
 
@@ -163,7 +164,7 @@ impl<'a> Parser<'a> {
                 body.push_items(items);
                 continue;
             }
-            let is_enabled = !self.skip_macros && self.env.cfg.attrs_enabled(&attrs);
+            let is_enabled = !self.skip_macros && self.is_enabled(&attrs)?;
             let before = (body.stmts.len(), body.ends_with_item);
             let outer = core::mem::replace(&mut self.skip_macros, !is_enabled);
             let parsed = self.parse_stmt(body);
@@ -401,7 +402,7 @@ impl<'a> Parser<'a> {
             let lhs = self.parse_postfix_from(expr, true)?;
             return self.parse_pratt_rhs(lhs, 1, true);
         }
-        self.parse_expr_with(true)
+        self.parse_pratt(1, true)
     }
 
     /// Parse a match-arm body expression: after an `ExpressionWithBlock`, only `.` or `?`
@@ -416,7 +417,7 @@ impl<'a> Parser<'a> {
             let lhs = self.parse_postfix_from(expr, true)?;
             return self.parse_pratt_rhs(lhs, 1, true);
         }
-        self.parse_expr_with(true)
+        self.parse_pratt(1, true)
     }
 
     fn starts_block_like_expr(&self) -> bool {
@@ -430,28 +431,25 @@ impl<'a> Parser<'a> {
     }
 
     pub(crate) fn parse_expr(&mut self) -> Result<Expr, RustError> {
-        self.parse_expr_with(true)
+        self.parse_pratt(1, true)
     }
 
     pub(crate) fn parse_expr_no_struct(&mut self) -> Result<Expr, RustError> {
-        self.parse_expr_with(false)
-    }
-
-    fn parse_expr_with(&mut self, allow_struct: bool) -> Result<Expr, RustError> {
-        let start = self.cur().span;
-        self.enter_nesting(start)?;
-        let res = self.parse_pratt(1, allow_struct);
-        self.leave_nesting();
-        res
+        self.parse_pratt(1, false)
     }
 
     fn parse_pratt(&mut self, min_prec: u8, allow_struct: bool) -> Result<Expr, RustError> {
+        self.nested(|p| p.parse_operand(min_prec, allow_struct))
+    }
+
+    /// An expression up to an operator that binds less than `min_prec`.
+    fn parse_operand(&mut self, min_prec: u8, allow_struct: bool) -> Result<Expr, RustError> {
         // `let <pat> = <expr>` expression (valid in `if`/`while` let-chains and match guards).
         if self.at_kw(Kw::Let) {
             let start = self.advance();
             let (pat, bound) = self.parse_binding_pat()?;
             self.expect(&TokenKind::Eq)?;
-            let scrutinee = self.parse_pratt(5, allow_struct)?;
+            let scrutinee = self.parse_pratt(COMPARISON, allow_struct)?;
             // The variables are in scope up to the end of the `if`, `while`, or match arm.
             self.declare(bound);
             let span = start.merge(scrutinee.span);
@@ -499,7 +497,12 @@ impl<'a> Parser<'a> {
         min_prec: u8,
         allow_struct: bool,
     ) -> Result<Expr, RustError> {
-        loop {
+        // The operator of `lhs`, if the loop has read it.
+        let mut last: Option<(u8, Span)> = None;
+        for links in 0.. {
+            if links > 0 {
+                self.wrap(lhs.span)?;
+            }
             // `expr as Type` (precedence 12).
             if self.at_kw(Kw::As) && 12 >= min_prec {
                 self.advance();
@@ -543,9 +546,13 @@ impl<'a> Parser<'a> {
             }
 
             // Range `start..end`, `start..=end`, `start..` (precedence 2).
-            if min_prec <= 2 && (self.at(&TokenKind::DotDot) || self.at(&TokenKind::DotDotEq)) {
+            if min_prec <= 2
+                && last.is_none_or(|(prec, _)| prec > 2)
+                && (self.at(&TokenKind::DotDot) || self.at(&TokenKind::DotDotEq))
+            {
                 let inclusive = self.at(&TokenKind::DotDotEq);
                 let op_span = self.advance();
+                last = Some((2, op_span));
                 let (end_expr, end_span) =
                     if self.can_start_expr() && (allow_struct || !self.at(&TokenKind::LBrace)) {
                         let e = self.parse_pratt(3, allow_struct)?;
@@ -569,10 +576,16 @@ impl<'a> Parser<'a> {
             let Some((op, prec)) = self.peek_binop() else {
                 break;
             };
-            if prec < min_prec {
+            if prec < min_prec || last.is_some_and(|(last, _)| last < prec) {
                 break;
             }
-            self.advance();
+            if let Some((COMPARISON, first)) = last
+                && prec == COMPARISON
+            {
+                let message = "comparison operators cannot be chained";
+                return Err(RustError::new(Phase::Parse, first, message));
+            }
+            last = Some((prec, self.advance()));
             let rhs = self.parse_pratt(prec + 1, allow_struct)?;
             let span = lhs.span.merge(rhs.span);
             lhs = Expr {
@@ -608,12 +621,12 @@ impl<'a> Parser<'a> {
         Some(match self.cur().kind {
             TokenKind::OrOr => (BinOpKind::LogOr, 3),
             TokenKind::AndAnd => (BinOpKind::LogAnd, 4),
-            TokenKind::EqEq => (BinOpKind::Eq, 5),
-            TokenKind::Ne => (BinOpKind::Ne, 5),
-            TokenKind::Lt => (BinOpKind::Lt, 5),
-            TokenKind::Le => (BinOpKind::Le, 5),
-            TokenKind::Gt => (BinOpKind::Gt, 5),
-            TokenKind::Ge => (BinOpKind::Ge, 5),
+            TokenKind::EqEq => (BinOpKind::Eq, COMPARISON),
+            TokenKind::Ne => (BinOpKind::Ne, COMPARISON),
+            TokenKind::Lt => (BinOpKind::Lt, COMPARISON),
+            TokenKind::Le => (BinOpKind::Le, COMPARISON),
+            TokenKind::Gt => (BinOpKind::Gt, COMPARISON),
+            TokenKind::Ge => (BinOpKind::Ge, COMPARISON),
             TokenKind::Or => (BinOpKind::BitOr, 6),
             TokenKind::Caret => (BinOpKind::BitXor, 7),
             TokenKind::And => (BinOpKind::BitAnd, 8),
@@ -663,7 +676,7 @@ impl<'a> Parser<'a> {
         };
         let operand = match self.at(&TokenKind::DotDot) || self.at(&TokenKind::DotDotEq) {
             true => self.parse_range_to(allow_struct)?,
-            false => self.parse_prefix_expr(allow_struct)?,
+            false => self.nested(|p| p.parse_prefix_expr(allow_struct))?,
         };
         let span = start.merge(operand.span);
         let expr = Box::new(operand);
@@ -695,7 +708,10 @@ impl<'a> Parser<'a> {
         mut base: Expr,
         _allow_struct: bool,
     ) -> Result<Expr, RustError> {
-        loop {
+        for links in 0.. {
+            if links > 0 {
+                self.wrap(base.span)?;
+            }
             if self.eat(&TokenKind::Question) {
                 let qspan = self.prev_span();
                 let span = base.span.merge(qspan);
@@ -808,7 +824,7 @@ impl<'a> Parser<'a> {
             return Ok(elem);
         }
         let attrs = self.parse_outer_attrs()?;
-        if !self.env.cfg.attrs_enabled(&attrs) {
+        if !self.is_enabled(&attrs)? {
             let outer = core::mem::replace(&mut self.skip_macros, true);
             let skipped = self.parse_expr();
             self.skip_macros = outer;
@@ -914,7 +930,7 @@ impl<'a> Parser<'a> {
             );
             let mut value = None;
             if has_value {
-                let e = self.parse_expr_with(allow_struct)?;
+                let e = self.parse_pratt(1, allow_struct)?;
                 span = start.merge(e.span);
                 value = Some(Box::new(e));
             }
@@ -965,7 +981,7 @@ impl<'a> Parser<'a> {
                     span: start,
                 }
             } else {
-                self.parse_expr_with(allow_struct)?
+                self.parse_pratt(1, allow_struct)?
             };
             let sp = start.merge(val.span);
             return Ok(Expr {
@@ -1274,7 +1290,7 @@ impl<'a> Parser<'a> {
                 let label = self.eat_label();
                 let (value, end) =
                     if self.can_start_expr() && (allow_struct || !self.at(&TokenKind::LBrace)) {
-                        let e = self.parse_expr_with(allow_struct)?;
+                        let e = self.parse_pratt(1, allow_struct)?;
                         let sp = e.span;
                         (Some(Box::new(e)), sp)
                     } else {
@@ -1296,7 +1312,7 @@ impl<'a> Parser<'a> {
             TokenKind::Kw(Kw::Return) => {
                 self.advance();
                 let (value, end) = if self.can_start_expr() {
-                    let e = self.parse_expr_with(allow_struct)?;
+                    let e = self.parse_pratt(1, allow_struct)?;
                     let sp = e.span;
                     (Some(Box::new(e)), sp)
                 } else {
@@ -1384,7 +1400,7 @@ impl<'a> Parser<'a> {
         let then_blk = self.parse_block()?;
         self.place.text = outer;
         let else_expr = match self.eat_kw(Kw::Else) {
-            true if self.at_kw(Kw::If) => Some(self.parse_if_expr()?),
+            true if self.at_kw(Kw::If) => Some(self.nested(Self::parse_if_expr)?),
             true => {
                 let block = Box::new(self.parse_block()?);
                 let span = block.span;
@@ -1466,7 +1482,7 @@ impl<'a> Parser<'a> {
         let mut arms = Vec::new();
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
             let arm_attrs = self.parse_outer_attrs()?;
-            let arm_enabled = !self.skip_macros && self.env.cfg.attrs_enabled(&arm_attrs);
+            let arm_enabled = !self.skip_macros && self.is_enabled(&arm_attrs)?;
             let prev_skip = self.skip_macros;
             if !arm_enabled {
                 self.skip_macros = true;
@@ -1564,7 +1580,7 @@ impl<'a> Parser<'a> {
                 },
             )
         } else {
-            (None, self.parse_expr_with(allow_struct)?)
+            (None, self.parse_pratt(1, allow_struct)?)
         };
         (self.place.text, self.bound) = outer;
         let end = body.span;
@@ -1662,7 +1678,7 @@ impl<'a> Parser<'a> {
                     span: fspan,
                 }
             };
-            if self.env.cfg.attrs_enabled(&fattrs) {
+            if self.is_enabled(&fattrs)? {
                 fields.push((fname, val));
             }
             if !self.eat(&TokenKind::Comma) {

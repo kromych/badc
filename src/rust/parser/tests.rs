@@ -670,9 +670,9 @@ fn elements_that_a_macro_or_an_attribute_disables() {
 fn endless_expansions_end() {
     let checks = || {
         let text = "macro_rules! m { () => { m!(); } } m!();";
-        let error = "main.rs:1:36: macro recursion limit reached expanding `m!`";
+        let error = "main.rs:1:36: recursion limit reached while expanding `m!`";
         check_errors(&[("main.rs", text)], &[error]);
-        let error = "main.rs:1:1: macro recursion limit reached expanding `include!`";
+        let error = "main.rs:1:1: recursion limit reached while expanding `include!`";
         check_errors(&[("main.rs", "include!(\"main.rs\");")], &[error]);
     };
     let thread = std::thread::Builder::new().stack_size(64 << 20);

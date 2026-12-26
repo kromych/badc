@@ -126,3 +126,81 @@ fn main() {
 }
 -- error
 2:5 call to unsafe function `set_var` is unsafe and requires unsafe function or block
+== attributes that need unsafe
+#![allow(warnings)]
+mod p1 { unsafe extern "C" { fn f<'a>(x: &'a u8); } }
+mod p2 { unsafe extern { fn f(x: u8); } }
+mod p3 { struct Z; #[unsafe(no_mangle)] pub fn f2() {} }
+mod p4 { struct Z; #[unsafe(export_name = "f4x")] pub fn f4() {} }
+mod p5 { struct Z; #[link_section = "__TEXT,__a"] pub fn f5() {} }
+mod p6 { struct Z; #[unsafe(link_section = "__TEXT,__b")] pub fn f6() {} }
+mod p7 { struct Z; #[cfg_attr(all(), unsafe(no_mangle))] pub fn f12() {} }
+mod p8 { struct Z; #[cfg_attr(any(), no_mangle)] pub fn f13() {} }
+mod p9 { struct Z; #[unsafe(no_mangle)] pub static F18: u8 = 1; }
+mod p10 { macro_rules! m { ($(#[$a:meta])* $n:ident) => { $(#[$a])* pub fn $n() {} } } m!(#[unsafe(no_mangle)] f22); }
+mod p11 { struct Z; #[unsafe(naked)] pub extern "C" fn f23() { core::arch::naked_asm!("ret") } }
+fn main() {}
+-- errors
+6:22 unsafe attribute used without unsafe
+== an attribute that takes no unsafe
+#![allow(warnings)]
+mod p1 { struct Z; #[unsafe(cold)] pub fn f7() {} }
+fn main() {}
+-- errors
+2:22 `cold` is not an unsafe attribute
+== an unsafe attribute under a condition
+#![allow(warnings)]
+mod p1 { struct Z; #[cfg_attr(all(), no_mangle)] pub fn f11() {} }
+fn main() {}
+-- errors
+2:* unsafe attribute used without unsafe
+== a condition is not an unsafe attribute
+#![allow(warnings)]
+mod p1 { struct Z; #[unsafe(cfg_attr(all(), no_mangle))] pub fn f14() {} }
+fn main() {}
+-- errors
+2:* unsafe attribute used without unsafe
+== a derive takes no unsafe
+#![allow(warnings)]
+mod p1 { struct Z; #[unsafe(derive(Clone))] pub struct F15; }
+fn main() {}
+-- errors
+2:22 `derive` is not an unsafe attribute
+== unsafe within unsafe
+#![allow(warnings)]
+mod p1 { struct Z; #[unsafe(unsafe(no_mangle))] pub fn f17() {} }
+fn main() {}
+-- errors
+2:29 expected identifier, found keyword `unsafe`
+== an unsafe attribute of a static
+#![allow(warnings)]
+mod p1 { struct Z; #[no_mangle] pub static F19: u8 = 1; }
+fn main() {}
+-- errors
+2:22 unsafe attribute used without unsafe
+== an unsafe attribute of a method
+#![allow(warnings)]
+mod p1 { struct S; impl S { #[no_mangle] pub fn f20() {} } }
+fn main() {}
+-- errors
+2:31 unsafe attribute used without unsafe
+== an unsafe attribute that a macro passes on
+#![allow(warnings)]
+mod p1 { macro_rules! m { ($(#[$a:meta])* $n:ident) => { $(#[$a])* pub fn $n() {} } } m!(#[no_mangle] f21); }
+fn main() {}
+-- errors
+2:92 unsafe attribute used without unsafe
+== a naked function without unsafe
+#![allow(warnings)]
+mod p1 { struct Z; #[naked] pub extern "C" fn f24() { core::arch::naked_asm!("ret") } }
+fn main() {}
+-- errors
+2:22 unsafe attribute used without unsafe
+== extern blocks without unsafe
+#![allow(warnings)]
+mod p1 { extern "C" { fn f<'a>(x: &'a u8); } }
+mod p2 { extern { fn f(x: u8); } }
+fn main() {}
+-- errors
+2:10 extern blocks must be unsafe
+3:10 extern blocks must be unsafe

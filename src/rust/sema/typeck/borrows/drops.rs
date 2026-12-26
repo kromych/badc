@@ -13,8 +13,6 @@ use crate::hash::HashMap;
 
 /// With more types than that in one value, all that it has is used.
 const MAX_TYPES: usize = 1 << 16;
-/// Types that contain each other in associated types can go on for ever, each one deeper.
-const MAX_DEPTH: usize = 64;
 
 /// The type of a value that is dropped with another one.
 struct Owned {
@@ -56,7 +54,8 @@ impl Borrows<'_, '_> {
                 let is_known = self.drops.contains_key(&ty) || numbers.contains_key(&ty);
                 if !is_known
                     && nodes.len() < MAX_TYPES
-                    && self.cx.sema.is_nested_below(ty, MAX_DEPTH)
+                    // Types that contain each other in associated types can go on for ever.
+                    && self.cx.limit().allows(self.cx.sema.tys.nesting(ty) as usize)
                 {
                     numbers.insert(ty, nodes.len());
                     nodes.push(self.node_of_drop(ty));

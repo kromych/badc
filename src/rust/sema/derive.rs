@@ -1182,7 +1182,9 @@ impl Sema {
             let inline = Attr {
                 path: vec![String::from("inline")],
                 args: AttrArgs::Empty,
+                is_unsafe: false,
                 span: D,
+                at: D,
             };
             Item {
                 blocks: ThinVec::new(),

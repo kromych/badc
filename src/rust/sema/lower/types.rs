@@ -9,11 +9,9 @@ use super::super::Sema;
 use super::super::generics::{GenericTypeId, MAX_MONO_INSTANCES, MonoArg};
 use super::super::typeck::defs::*;
 use super::super::typeck::ty::*;
+use crate::rust::diag::{Phase, RustError};
 use crate::rust::span::Span;
 use crate::rust::types::*;
-
-/// The length from which the name of a type is replaced by a number.
-const MAX_NAME: usize = 2048;
 
 /// The nesting of a type beyond which it is taken to come from an endless instantiation.
 const MAX_NESTING: u32 = 1024;
@@ -38,6 +36,7 @@ impl Sema {
         let decl = &self.generic_types[gid.0 as usize];
         let mut name = self.format_mono_name(&decl.name, &key.1);
         if name.len() > MAX_NAME {
+            // The number tells it from others with the same beginning.
             name = format!("{}<#{}>", decl.name, self.types.len());
         }
         let mut kind = decl.named_type(name);
@@ -57,8 +56,9 @@ impl Sema {
     /// An error if types nest without end, as in a function that calls itself for `Option<T>`.
     pub(super) fn check_nesting(&self, ty: Ty) -> Res<()> {
         if self.tys.nesting(ty) > MAX_NESTING || self.types.len() >= MAX_MONO_INSTANCES {
-            let msg = "the instances of a generic item do not end";
-            return Err(self.type_error(msg, self.tys.error));
+            let ty = self.show_ty(ty);
+            let message = format!("reached the recursion limit while instantiating `{ty}`");
+            return Err(RustError::new(Phase::Sema, Span::DUMMY, message));
         }
         Ok(())
     }

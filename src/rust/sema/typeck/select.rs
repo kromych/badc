@@ -16,11 +16,9 @@ use super::ty::*;
 use crate::rust::ast::{AdtBody, Family, FnKind, GenericParam};
 use crate::rust::call_kind::CallKind;
 use crate::rust::diag::{Phase, RustError};
+use crate::rust::limit::RecursionLimit;
 use crate::rust::span::Span;
 use crate::rust::types::IntKind;
-
-/// The nesting of impl bounds beyond which a goal is taken to be undecided.
-const MAX_DEPTH: u32 = 48;
 
 /// Stand for the traits in `<F as AsyncFnMut<Args>>::CallRefFuture` and
 /// `<F as AsyncFnOnce<Args>>::CallOnceFuture`.
@@ -188,10 +186,17 @@ pub(crate) struct Cx<'a> {
     open: Vec<TraitRef>,
     /// The outermost of them that an answer so far depends on.
     reached: usize,
+    /// Goals for auto traits that hold if goals in `open` do, in the order in which that was
+    /// found, each with the number of the outermost one that it needs.
+    assumed: Vec<(TraitRef, usize)>,
+    /// The places of the goals in `assumed`.
+    assumed_at: HashMap<TraitRef, usize>,
     /// The bounds whose arguments are being normalized.
     normalizing: Vec<TraitRef>,
     pub(super) holds_cache: HashMap<TraitRef, Holds>,
     bounds_cache: HashMap<Ty, Rc<[Pred]>>,
+    /// The error for something that nests deeper than the crate allows. No answer counts then.
+    overflow: Option<RustError>,
 }
 
 impl Lang {
@@ -275,9 +280,12 @@ impl<'a> Cx<'a> {
             span: Span::DUMMY,
             open: Vec::new(),
             reached: usize::MAX,
+            assumed: Vec::new(),
+            assumed_at: HashMap::default(),
             normalizing: Vec::new(),
             holds_cache: HashMap::default(),
             bounds_cache: HashMap::default(),
+            overflow: None,
         };
         let mut env = preds.to_vec();
         if !cx.sema.defs.global_bounds.is_empty() {
@@ -931,7 +939,8 @@ impl<'a> Cx<'a> {
     /// future it is what the innermost one holds, and the second result is true.
     fn unmet_part(&mut self, mut tr: TraitRef) -> (TraitRef, bool) {
         let mut held = None;
-        for _ in 0..MAX_DEPTH {
+        let limit = self.limit();
+        for _ in (0..).take_while(|&depth| limit.allows(depth)) {
             if !self.is_auto(&tr) {
                 break;
             }
@@ -1061,7 +1070,7 @@ impl<'a> Cx<'a> {
             let mut progress = false;
             let mut rest = Vec::new();
             for (goal, depth) in open {
-                if depth > MAX_DEPTH {
+                if self.is_too_deep(&goal, depth) {
                     return Holds::Maybe;
                 }
                 if let Pred::Trait(tr) = &goal {
@@ -1115,6 +1124,13 @@ impl<'a> Cx<'a> {
         if let Some(h) = self.holds_cache.get(&goal) {
             return *h;
         }
+        if let Some(&i) = self.assumed_at.get(&goal)
+            && let of = self.assumed[i].1
+            && self.open[of..].iter().all(|g| self.is_auto(g))
+        {
+            self.reached = self.reached.min(of);
+            return Holds::Yes;
+        }
         let tys = &self.sema.tys;
         let is_open = tys.args_have(&goal.args, HAS_VAR);
         let same = |prev: &TraitRef| match is_open {
@@ -1130,28 +1146,53 @@ impl<'a> Cx<'a> {
             };
         }
         let at = self.open.len();
-        if at as u32 > MAX_DEPTH || depth > MAX_DEPTH {
+        if self.is_too_deep(&Pred::Trait(tr.clone()), depth.max(at as u32)) {
             self.reached = 0;
             return Holds::Maybe;
         }
         let outer = core::mem::replace(&mut self.reached, usize::MAX);
-        let can_change = tys.args_have(&goal.args, HAS_LOCAL) && !self.closures.is_empty();
+        let has_closure = self.sema.tys.args_have(&goal.args, HAS_LOCAL);
+        let can_change = has_closure && !self.closures.is_empty();
         self.open.push(goal.clone());
+        let first = self.assumed.len();
         let holds = self.probe(|s| match s.advance_all(&Pred::Trait(tr.clone()), depth) {
             Answer::Yes(nested) => s.all_hold(nested, depth + 1),
             Answer::Maybe => Holds::Maybe,
             Answer::No => Holds::No,
         });
         self.open.pop();
-        if self.reached >= at {
+        let is_known = self.reached >= at;
+        self.settle_assumed(first, at, holds);
+        if is_known {
             // Nothing outside this goal took part in the answer.
             self.reached = usize::MAX;
             if !can_change {
                 self.holds_cache.insert(goal, holds);
             }
+        } else if holds == Holds::Yes && !is_open && self.is_auto(&goal) {
+            self.assumed_at.insert(goal.clone(), self.assumed.len());
+            self.assumed.push((goal, self.reached));
         }
         self.reached = self.reached.min(outer);
         holds
+    }
+
+    /// The goal with the number `at` is evaluated, during which the assumed ones from `first` on
+    /// were found. If it holds, they do for the same reason. Else nothing is known of them.
+    fn settle_assumed(&mut self, first: usize, at: usize, holds: Holds) {
+        if holds == Holds::Yes && self.reached < at {
+            for (_, of) in &mut self.assumed[first..] {
+                *of = (*of).min(self.reached);
+            }
+            return;
+        }
+        for (goal, _) in self.assumed.split_off(first) {
+            self.assumed_at.remove(&goal);
+            let has_closure = self.sema.tys.args_have(&goal.args, HAS_LOCAL);
+            if holds == Holds::Yes && !(has_closure && !self.closures.is_empty()) {
+                self.holds_cache.insert(goal, Holds::Yes);
+            }
+        }
     }
 
     /// [`Self::advance`] with the obligations that it adds among the nested goals.
@@ -1283,10 +1324,10 @@ impl<'a> Cx<'a> {
         params: Option<&[Ty]>,
         depth: u32,
     ) -> Option<Answer<Callable>> {
-        if depth > MAX_DEPTH {
+        let ty = self.shallow(ty);
+        if self.is_call_too_deep(ty, depth) {
             return Some(Answer::Maybe);
         }
-        let ty = self.shallow(ty);
         Some(match self.kind(ty) {
             TyKind::Var(_) => Answer::Maybe,
             TyKind::Closure(id, args) => match self.closure_callable(id, &args) {
@@ -1353,10 +1394,10 @@ impl<'a> Cx<'a> {
         params: Option<&[Ty]>,
         depth: u32,
     ) -> Answer<AsyncCallable> {
-        if depth > MAX_DEPTH {
+        let ty = self.shallow(ty);
+        if self.is_call_too_deep(ty, depth) {
             return Answer::Maybe;
         }
-        let ty = self.shallow(ty);
         match self.kind(ty) {
             TyKind::Var(_) => return Answer::Maybe,
             TyKind::Closure(id, args) => {
@@ -1679,7 +1720,7 @@ impl<'a> Cx<'a> {
             trait_id,
             args: args[..own].into(),
         };
-        if depth > MAX_DEPTH || self.is_var(tr.self_ty()) {
+        if self.is_var(tr.self_ty()) || self.is_too_deep(&Pred::Trait(tr.clone()), depth) {
             return Projected::Maybe;
         }
         let idx = match self.select(&tr, depth + 1) {
@@ -1729,7 +1770,7 @@ impl<'a> Cx<'a> {
         let Some(self_ty) = args[0].ty() else {
             return Projected::No;
         };
-        if self.is_var(self_ty) || depth > MAX_DEPTH {
+        if self.is_var(self_ty) || self.is_type_too_deep(proj, depth) {
             return Projected::Maybe;
         }
         let is_async = is_async_call(trait_id);
@@ -1891,7 +1932,10 @@ impl<'a> Cx<'a> {
             TyKind::Opaque(def, i, args) if self.is_defining(def) => {
                 return self.defined_type(def, i, args);
             }
-            TyKind::Opaque(def, i, args) if self.reveals && depth <= MAX_DEPTH => {
+            TyKind::Opaque(def, i, args) if self.reveals => {
+                if self.is_type_too_deep(ty, depth) {
+                    return ty;
+                }
                 return match self.sema.opaque_ty(def, i, &args) {
                     Ok(t) => self.normalize_at(t, depth + 1),
                     Err(_) => ty,
@@ -2027,13 +2071,15 @@ impl<'a> Cx<'a> {
         for _ in 0..512 {
             let mut progress = false;
             for o in core::mem::take(&mut self.pending) {
+                self.no_overflow()?;
                 if !o.stalled.is_empty() && !o.stalled.iter().any(|&v| self.infer.is_bound(v)) {
                     self.pending.push(o);
                     continue;
                 }
                 let before = self.pending.len();
+                let outer = core::mem::replace(&mut self.span, o.span);
                 let answer = match &o.pred {
-                    _ if o.depth > MAX_DEPTH => Answer::No,
+                    p if self.is_too_deep(p, o.depth) => Answer::Maybe,
                     // The parts of a type can contain the type again.
                     Pred::Trait(tr) if self.is_auto(tr) => match self.trait_holds(tr, 0) {
                         Holds::Yes => Answer::Yes(Vec::new()),
@@ -2042,6 +2088,8 @@ impl<'a> Cx<'a> {
                     },
                     _ => self.advance(&o.pred, o.depth),
                 };
+                self.span = outer;
+                self.no_overflow()?;
                 match answer {
                     Answer::Yes(nested) => {
                         progress = true;
@@ -2083,6 +2131,48 @@ impl<'a> Cx<'a> {
         }
         let msg = "overflow evaluating the bounds of the body";
         Err(RustError::new(Phase::Sema, self.span, msg))
+    }
+
+    /// The limit of the crate whose code is checked.
+    pub(super) fn limit(&self) -> RecursionLimit {
+        let krate = self.krate.as_ref();
+        krate.map_or_else(|| self.sema.limit(), |krate| krate.limit)
+    }
+
+    /// The error of what nests too deep, which explains all that follow.
+    pub(super) fn no_overflow(&self) -> Res<()> {
+        self.overflow.clone().map_or(Ok(()), Err)
+    }
+
+    /// Whether there are already as many steps as the crate allows. No answer counts after that.
+    pub(super) fn exceeds(&mut self, depth: usize, text: impl FnOnce(&mut Self) -> String) -> bool {
+        if self.overflow.is_none() && !self.limit().allows(depth) {
+            let e = RustError::new(Phase::Sema, self.span, text(self));
+            self.sema.more_errors.push(e.clone());
+            self.overflow = Some(e);
+        }
+        self.overflow.is_some()
+    }
+
+    pub(super) fn is_too_deep(&mut self, goal: &Pred, depth: u32) -> bool {
+        self.exceeds(depth as usize + 1, |s| {
+            let goal = s.show_pred(goal);
+            alloc::format!("overflow evaluating the requirement `{goal}`")
+        })
+    }
+
+    fn is_type_too_deep(&mut self, ty: Ty, depth: u32) -> bool {
+        self.exceeds(depth as usize + 1, |s| {
+            let ty = s.sema.show_ty(ty);
+            alloc::format!("overflow normalizing the type `{ty}`")
+        })
+    }
+
+    fn is_call_too_deep(&mut self, callee: Ty, depth: u32) -> bool {
+        self.exceeds(depth as usize + 1, |s| {
+            let callee = s.sema.show_ty(callee);
+            alloc::format!("overflow evaluating whether `{callee}` can be called")
+        })
     }
 
     fn stalled_on(&self, p: &Pred) -> Vec<u32> {

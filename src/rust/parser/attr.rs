@@ -4,10 +4,11 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::{MAX_RECURSION_LIMIT, Parser};
+use super::Parser;
 use crate::rust::ast::*;
-use crate::rust::diag::RustError;
-use crate::rust::span::Span;
+use crate::rust::diag::{Phase, RustError};
+use crate::rust::names;
+use crate::rust::span::{Edition, Span};
 use crate::rust::token::{Kw, Token, TokenKind};
 
 impl Parser<'_> {
@@ -31,56 +32,33 @@ impl Parser<'_> {
             let a = self.parse_attr(true)?;
             self.expand_cfg_attr(a, &mut attrs);
         }
-        for a in &attrs {
-            if a.path.len() == 1 && a.path[0] == "recursion_limit" {
-                let parsed = match &a.args {
-                    AttrArgs::EqStr(s) => s.trim().parse::<usize>().ok(),
-                    AttrArgs::EqInt(n) if *n > 0 => usize::try_from(*n).ok(),
-                    _ => None,
-                };
-                if let Some(n) = parsed {
-                    let limit = self.env.recursion_limit.get().max(n);
-                    self.env.recursion_limit.set(limit.min(MAX_RECURSION_LIMIT));
-                }
-            }
-        }
         Ok(attrs)
     }
 
-    fn push_attr_meta(&self, sub: &AttrMeta, span: Span, out: &mut Vec<Attr>) {
-        match sub {
-            AttrMeta::Word(w) => out.push(Attr {
-                path: w.split("::").map(String::from).collect(),
-                args: AttrArgs::Empty,
-                span,
-            }),
-            AttrMeta::NameValue { key, val } => out.push(Attr {
-                path: key.split("::").map(String::from).collect(),
-                args: AttrArgs::EqStr(val.clone()),
-                span,
-            }),
-            AttrMeta::List { name, items } if name == "unsafe" => {
-                for inner in items {
-                    self.push_attr_meta(inner, span, out);
-                }
-            }
-            AttrMeta::List { name, items } => {
-                let a = Attr {
-                    path: name.split("::").map(String::from).collect(),
-                    args: AttrArgs::List(items.clone()),
-                    span,
-                };
-                self.expand_cfg_attr(a, out);
-            }
-            AttrMeta::RawList { name, raw } => {
-                out.push(Attr {
-                    path: name.split("::").map(String::from).collect(),
-                    args: AttrArgs::Raw(raw.clone()),
-                    span,
-                });
-            }
-            AttrMeta::Int(_) => {}
-        }
+    /// Adds the attribute `sub` of a `cfg_attr`, which has the place `span` and its contents `at`.
+    fn push_attr_meta(&self, sub: &AttrMeta, (span, at): (Span, Span), out: &mut Vec<Attr>) {
+        let (is_unsafe, sub) = match sub {
+            AttrMeta::List { name, items } if name == "unsafe" => match &items[..] {
+                [inner] => (true, inner),
+                _ => return,
+            },
+            _ => (false, sub),
+        };
+        let (name, args) = match sub {
+            AttrMeta::Word(w) => (w, AttrArgs::Empty),
+            AttrMeta::NameValue { key, val } => (key, AttrArgs::EqStr(val.clone())),
+            AttrMeta::List { name, items } => (name, AttrArgs::List(items.clone())),
+            AttrMeta::RawList { name, raw } => (name, AttrArgs::Raw(raw.clone())),
+            AttrMeta::Int(_) => return,
+        };
+        let attr = Attr {
+            path: name.split("::").map(String::from).collect(),
+            args,
+            is_unsafe,
+            span,
+            at,
+        };
+        self.expand_cfg_attr(attr, out);
     }
 
     fn expand_cfg_attr(&self, attr: Attr, out: &mut Vec<Attr>) {
@@ -91,7 +69,7 @@ impl Parser<'_> {
         {
             if self.env.cfg.eval_meta(pred) {
                 for sub in &items[1..] {
-                    self.push_attr_meta(sub, attr.span, out);
+                    self.push_attr_meta(sub, (attr.span, attr.at), out);
                 }
             }
             return;
@@ -105,6 +83,7 @@ impl Parser<'_> {
             self.expect(&TokenKind::Bang)?;
         }
         self.expect(&TokenKind::LBracket)?;
+        let at = self.cur().span;
 
         // Support Edition 2024 `#[unsafe(no_mangle)]` / `#[unsafe(export_name = "...")]`.
         if self.at_kw(Kw::Unsafe) && self.peek(1).kind == TokenKind::LParen {
@@ -116,7 +95,9 @@ impl Parser<'_> {
             return Ok(Attr {
                 path,
                 args,
+                is_unsafe: true,
                 span: start.merge(end),
+                at,
             });
         }
 
@@ -125,8 +106,31 @@ impl Parser<'_> {
         Ok(Attr {
             path,
             args,
+            is_unsafe: false,
             span: start.merge(end),
+            at,
         })
+    }
+
+    /// Whether what follows `attrs` is a part of the program. If it is, those attributes that can
+    /// lead to undefined behavior have to be in `unsafe(..)`, and no others. Before the edition
+    /// of 2024, only `naked` has to (Reference, `attributes.safety`).
+    pub(super) fn is_enabled(&self, attrs: &[Attr]) -> Result<bool, RustError> {
+        if !self.env.cfg.attrs_enabled(attrs) {
+            return Ok(false);
+        }
+        for a in attrs {
+            let is_wanted = a.path == ["naked"] || a.span.edition() >= Edition::E2024;
+            let message = match (a.is_unsafe, a.needs_unsafe()) {
+                (true, false) => {
+                    format!("`{}` is not an unsafe attribute", names::path(&a.path))
+                }
+                (false, true) if is_wanted => "unsafe attribute used without unsafe".into(),
+                _ => continue,
+            };
+            return Err(RustError::new(Phase::Parse, a.at, message));
+        }
+        Ok(true)
     }
 
     /// Skips the contents of an attribute, which need not suit its name.

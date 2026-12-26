@@ -418,4 +418,4 @@ fn every_file_is_a_topic() {
 }
 
 topics!(assembly auto_traits borrows bounds closures constants crates declarations drops expressions function_types generics impls imports inference layouts library lifetimes
-    macros moves names opaque_types panics patterns testing threads tokens trait_objects unsafety unwinding variadic well_formed);
+    limits macros moves names opaque_types panics patterns testing threads tokens trait_objects unsafety unwinding variadic well_formed);

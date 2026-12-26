@@ -1,7 +1,8 @@
 # The Rust frontend
 
 The `rust` feature adds a frontend for Rust. The default edition is 2024. The
-Rust Reference and the behavior of rustc 1.100 decide what a program means.
+Rust Reference decides what a program means, and the behavior of rustc 1.100 where
+the Reference is silent.
 
 badc compiles a crate and the crates it depends on from their sources, as one
 unit. There are no compiled crates and no metadata files.
@@ -42,6 +43,7 @@ memory, which lowers the peak by a third for large programs.
 | Parser | `parser/`, `macros/`, `hygiene.rs` | The syntax tree. Macros are expanded while parsing |
 | Names | `sema/scope.rs`, `sema/collect.rs` | A table for each namespace of each module |
 | Check | `sema/typeck/` | The types of each body, checked once with its parameters left abstract |
+| Borrows | `sema/typeck/{flow,borrows}/` | Errors in the lifetimes and the borrows of each body of the crate that is compiled |
 | Lowering | `sema/lower/` | HIR of each instance that the program needs |
 | Layouts | `types/{layout,enums,niche}.rs`, `sema/declare.rs` | Sizes and the places of fields and of the tags of enums, by the rules of rustc, computed when something asks for them |
 | Constants | `sema/interpret/`, `sema/constant.rs` | Values, computed when something asks for them |
@@ -53,6 +55,33 @@ The files are in `src/rust`. The driver's part is in `src/cli/rust*.rs`: files, 
 procedural macros. The macros of a crate are compiled into a program that runs
 on the host and answers the parser through a pipe. The programs stay in the
 cache until a source or an option changes.
+
+## The borrow checker
+
+The check guarantees that safe code never uses a reference after what it points to
+was moved, dropped, or changed in another way. A borrow is needed as long as a value
+that can hold a reference made from it can still be used, and an access that
+conflicts with a borrow that is still needed is an error.
+
+- **Types** in the checker have no lifetimes. Without them, subtyping is equality
+  (Reference, `subtype.kinds`), so inference and trait selection do not depend on
+  them. A type with its lifetimes is such a type and a list with one lifetime for
+  each position (`positions.rs`), whose variance is computed once per type.
+- **Declarations** (`lifetimes.rs`, `declared.rs`, `implied.rs`): elision, default
+  bounds of objects, and what a well-formed type implies. Whoever relies on a
+  well-formed type has it demanded.
+- **Bodies**: `flow/` makes a graph of the points of a body with its accesses, ends,
+  and drops. Each value that goes somewhere adds flows between lifetimes: the longer
+  one has to outlive the shorter one.
+- **Closures**: the body of a closure is checked for all lifetimes in its signature.
+  What it demands of them is demanded at each use. The type of a closure names the
+  lifetimes of its result, so that `F::Output` is one type.
+- **Solving** (`borrows/solve.rs`): a first pass that does not look at the order of
+  the flows clears most borrows. For the others, `borrows/exact.rs` finds which
+  lifetimes hold the borrow at which point. That accepts a function that returns a
+  borrow on one branch and uses the variable on the other.
+
+Where that differs from rustc, the comments and the tests follow the Reference.
 
 ## The library
 
@@ -90,18 +119,25 @@ BADC_RUST_REFERENCE=$(rustup which rustc --toolchain 1.100.1) \
     cargo test --release --features full,rust --test rust_programs
 ```
 
+With the feature `codegen_test` there are aids for work on the checks:
+
+| Variable | Effect |
+| --- | --- |
+| `BADC_RUST_SURVEY=1` | Checks the declarations and the bodies of all crates, used or not, and prints a line for each body and each error |
+| `BADC_BORROWS_DUMP=<name>` | Prints the points, the lifetimes, and the borrows of the functions whose paths end with the name |
+| `BADC_BORROWS_PAIRS=1` | Prints the flows that lead to each lifetime error |
+
 ## What is missing
 
-- **Lifetimes and borrows.** Lifetimes are parsed and not checked. Uses of moved or
-  uninitialized variables and writes to immutable ones are errors.
-- **Unwinding.** `catch_unwind` returns the payload of a panic, but the destructors
-  between the panic and the call do not run.
-- **Errors that rustc reports and badc does not.** Among them: borrow errors, traits
-  that are not dyn compatible (E0038), generic parameters with the name of an outer
-  one (E0403), and language features without their feature gate (E0658). Errors in
-  the declarations of a dependency are not reported either.
-- **Library.** Allocator parameters of collections, `VaList`, backtraces, and the
-  vector functions of x86-64.
+- **Errors that rustc reports and badc does not.** Among them: generic parameters
+  with the name of an outer one (E0403), ambiguous names (E0659), calls of functions
+  that are not `const` in constants, bounds that a generic associated type has to
+  repeat, language features without their feature gate (E0658), and all lints. Errors
+  in the declarations of a dependency are not reported either.
+- **Types of function pointers** that differ only in the lifetimes that they bind
+  (`for<'a> fn(&'a u8)` and `fn(&'static u8)`) are one type for trait selection.
+- **Library.** Allocator parameters of collections, backtraces, and the vector
+  functions of x86-64.
 - **`gen` blocks** run to their end when they are created.
 
 [The log of the bring-up](../../doc/rust-frontend-progress.md) describes earlier designs,

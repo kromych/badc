@@ -18,7 +18,7 @@ impl Parser<'_> {
         let mut has_operands = false;
         while !sub.at_eof() {
             let attrs = sub.parse_outer_attrs()?;
-            let into = match self.env.cfg.attrs_enabled(&attrs) {
+            let into = match self.is_enabled(&attrs)? {
                 true => &mut asm,
                 false => &mut disabled,
             };

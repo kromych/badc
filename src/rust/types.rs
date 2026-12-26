@@ -418,6 +418,9 @@ pub fn int_type(k: IntKind) -> TypeId {
     }
 }
 
+/// The length from which on names of types are cut.
+pub const MAX_NAME: usize = 2048;
+
 #[derive(Debug, Clone, Copy, Default)]
 struct UnaryInternCache {
     ref_immut: Option<TypeId>,
@@ -778,59 +781,71 @@ impl TypeTable {
         matches!(self.get(id), TypeKind::Enum(e) if !e.has_fields)
     }
 
+    /// The name of the type. What follows after the first part of a long one is `_`.
     pub fn type_name(&self, id: TypeId) -> String {
+        let mut name = String::new();
+        self.write_name(id, &mut name);
+        name
+    }
+
+    fn write_name(&self, id: TypeId, out: &mut String) {
+        if out.len() > MAX_NAME {
+            return out.push('_');
+        }
+        let mut around = |start: &str, inner: TypeId, end: &str| {
+            out.push_str(start);
+            self.write_name(inner, out);
+            out.push_str(end);
+        };
         match self.get(id) {
-            TypeKind::Unit => String::from("()"),
-            TypeKind::Never => String::from("!"),
-            TypeKind::Bool => String::from("bool"),
-            TypeKind::Char => String::from("char"),
-            TypeKind::Int(k) => String::from(k.name()),
-            TypeKind::Float(k) => String::from(k.name()),
-            TypeKind::Str => String::from("str"),
-            TypeKind::Slice(e) => format!("[{}]", self.type_name(*e)),
+            TypeKind::Unit => out.push_str("()"),
+            TypeKind::Never => out.push('!'),
+            TypeKind::Bool => out.push_str("bool"),
+            TypeKind::Char => out.push_str("char"),
+            TypeKind::Int(k) => out.push_str(k.name()),
+            TypeKind::Float(k) => out.push_str(k.name()),
+            TypeKind::Str => out.push_str("str"),
+            TypeKind::Slice(e) => around("[", *e, "]"),
+            TypeKind::Array { elem, len } => around("[", *elem, &format!("; {len}]")),
             TypeKind::Ptr { mutable, inner } => {
-                if *mutable {
-                    format!("*mut {}", self.type_name(*inner))
-                } else {
-                    format!("*const {}", self.type_name(*inner))
-                }
+                around(if *mutable { "*mut " } else { "*const " }, *inner, "");
             }
             TypeKind::Ref { mutable, inner } => {
-                if *mutable {
-                    format!("&mut {}", self.type_name(*inner))
-                } else {
-                    format!("&{}", self.type_name(*inner))
-                }
+                around(if *mutable { "&mut " } else { "&" }, *inner, "");
             }
-            TypeKind::Array { elem, len } => format!("[{}; {len}]", self.type_name(*elem)),
             TypeKind::Tuple(t) => {
-                let mut s = String::from("(");
-                for (i, &e) in t.elems.iter().enumerate() {
-                    if i > 0 {
-                        s.push_str(", ");
-                    }
-                    s.push_str(&self.type_name(e));
-                }
-                if t.elems.len() == 1 {
-                    s.push(',');
-                }
-                s.push(')');
-                s
+                out.push('(');
+                self.write_names(&t.elems, out);
+                out.push_str(if t.elems.len() == 1 { ",)" } else { ")" });
             }
-            TypeKind::Struct(st) => st.name.clone(),
-            TypeKind::Union(u) => u.name.clone(),
-            TypeKind::Enum(e) => e.name.clone(),
+            TypeKind::Struct(st) => out.push_str(&st.name),
+            TypeKind::Union(u) => out.push_str(&u.name),
+            TypeKind::Enum(e) => out.push_str(&e.name),
             TypeKind::FnPtr(fp) => {
-                let params: Vec<String> = fp.params.iter().map(|&p| self.type_name(p)).collect();
-                let ret = (fp.ret != TY_UNIT).then(|| self.type_name(fp.ret));
-                fp.call.show(params.join(", "), ret)
+                let start = out.len();
+                self.write_names(&fp.params, out);
+                let end = out.len();
+                let ret = (fp.ret != TY_UNIT).then(|| {
+                    self.write_name(fp.ret, out);
+                    out.split_off(end)
+                });
+                let params = out.split_off(start);
+                out.push_str(&fp.call.show(params, ret));
             }
             TypeKind::DynTrait(dt) => {
                 let autos = dt.autos.iter().map(|(_, name)| name.as_str());
                 let principal = Some(dt.name.as_str()).filter(|name| !name.is_empty());
                 let all: Vec<&str> = principal.into_iter().chain(autos).collect();
-                format!("dyn {}", all.join(" + "))
+                out.push_str("dyn ");
+                out.push_str(&all.join(" + "));
             }
+        }
+    }
+
+    fn write_names(&self, list: &[TypeId], out: &mut String) {
+        for (i, &ty) in list.iter().enumerate() {
+            out.push_str(if i > 0 { ", " } else { "" });
+            self.write_name(ty, out);
         }
     }
 }

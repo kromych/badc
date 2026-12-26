@@ -410,6 +410,12 @@ impl Checker<'_> {
     }
 
     fn run(mut self, decl: &BodyDecl<'_>) -> Res<BodyTypes> {
+        let result = self.check(decl);
+        self.cx.no_overflow()?;
+        result
+    }
+
+    fn check(&mut self, decl: &BodyDecl<'_>) -> Res<BodyTypes> {
         // The body gives the opaque types of its own signature their types.
         let vars: Vec<Ty> = decl.opaques.iter().map(|_| self.fresh()).collect();
         let mut ret = decl.sig.ret;
@@ -525,7 +531,7 @@ impl Checker<'_> {
         })
     }
 
-    fn finish(mut self, decl: &BodyDecl<'_>, opaques: Vec<Ty>) -> Res<BodyTypes> {
+    fn finish(&mut self, decl: &BodyDecl<'_>, opaques: Vec<Ty>) -> Res<BodyTypes> {
         self.solve()?;
         let never = self.sema.tys.never;
         self.cx.infer.apply_defaults(&mut self.cx.sema.tys, never);
@@ -590,12 +596,12 @@ impl Checker<'_> {
         let mut open_args = false;
         for v in out.values.values_mut() {
             open_args |= match v {
-                Value::Fn(_, a) | Value::Const(_, a) => args(&mut self, a),
+                Value::Fn(_, a) | Value::Const(_, a) => args(self, a),
                 _ => false,
             };
         }
         for c in out.callees.values_mut() {
-            open_args |= args(&mut self, &mut c.args);
+            open_args |= args(self, &mut c.args);
         }
         if let Some((t, _)) = open {
             let what = self.sema.show_ty(t);
@@ -626,33 +632,17 @@ impl Checker<'_> {
                 c.kind = kind;
             }
         }
-        // TODO: remove the mode that only shows the errors.
-        let is_shown = std::env::var_os("BADC_RUST_BORROWS").is_some_and(|v| v == "show");
+        // The bodies of other crates have been checked with them.
         let is_own = self.cx.sema.modules[decl.scope.mod_id].crate_root == 0;
-        let is_checked = self.cx.sema.config.checks_borrows && (is_own || is_shown);
         // Whether another thread can take a future depends on what it holds while it waits.
         let is_asked = !flow.waits.is_empty() && !self.cx.waiting.is_empty();
-        if is_checked || is_asked {
-            let cx = &mut self.cx;
-            let mut check = std::panic::AssertUnwindSafe(|| super::borrows::check(cx, &out, decl));
-            let found = match is_shown {
-                true => std::panic::catch_unwind(check).unwrap_or_else(|_| {
-                    std::eprintln!(
-                        "borrows: PANIC in {:?}",
-                        decl.def.map(|d| self.cx.sema.path_of(d))
-                    );
-                    Ok(Vec::new())
-                })?,
-                false => check.0()?,
-            };
-            if is_checked && !is_shown {
-                errors.extend(found.iter().cloned());
-            }
-            for e in found.iter().filter(|_| is_checked && is_shown) {
-                let sources = &self.cx.sema.sources;
-                let place = sources.place(e.span).unwrap_or_default();
-                let line = sources.line(e.span).unwrap_or_default();
-                std::eprintln!("borrows: BODY {} ({place}) | {}", e.message, line.trim());
+        let is_surveyed = self.cx.sema.is_surveyed;
+        if is_own || is_asked || is_surveyed {
+            let found = super::borrows::check(&mut self.cx, &out, decl)?;
+            if is_own {
+                errors.extend(found);
+            } else if is_surveyed {
+                self.cx.sema.surveyed.extend(found);
             }
         }
         self.cx.pending = core::mem::take(&mut self.cx.waiting);

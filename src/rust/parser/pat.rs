@@ -47,11 +47,7 @@ impl Head {
 impl<'a> Parser<'a> {
     /// Parse a top-level pattern, allowing a leading `|` and `p1 | p2` OR-patterns.
     pub(crate) fn parse_pat(&mut self) -> Result<Pat, RustError> {
-        let start = self.cur().span;
-        self.enter_nesting(start)?;
-        let res = self.parse_pat_or();
-        self.leave_nesting();
-        res
+        self.nested(Self::parse_pat_or)
     }
 
     /// The patterns before `close` with the position of `..` among them, and whether a comma
@@ -406,7 +402,7 @@ impl<'a> Parser<'a> {
             }
             let start = self.cur().span;
             let field = self.parse_field_pat(start)?;
-            if self.env.cfg.attrs_enabled(&attrs) {
+            if self.is_enabled(&attrs)? {
                 fields.push(field);
             }
             if !self.eat(&TokenKind::Comma) {

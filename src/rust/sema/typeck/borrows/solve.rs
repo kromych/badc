@@ -11,7 +11,7 @@ use core::ops::Range;
 use crate::hash::HashMap;
 
 use super::super::capture::taken;
-use super::super::flow::{Access, Event, Flow, List, Place, Root, Step, Typed};
+use super::super::flow::{Access, Event, Flow, List, Place, Root, Step, Typed, Wait};
 use super::super::ty::{Ty, TyKind, TyTable};
 use super::Borrows;
 use super::closures::{Deferred, Demand, End};
@@ -67,6 +67,31 @@ pub(super) struct Conflict {
     pub is_after: bool,
 }
 
+/// What can have a reference from a loan, and where it is still needed for that.
+struct Needed {
+    /// The lifetimes that the one of the loan flows into.
+    reached: Vec<u32>,
+    /// One of them is of the caller, who can use the reference at any time.
+    is_universal: bool,
+    points: Points,
+    /// The variables whose destructors can use it.
+    droppers: Vec<u32>,
+}
+
+impl Needed {
+    /// The first point from `p` on at which the loan is needed.
+    fn next_from(&self, p: u32) -> Option<u32> {
+        match self.is_universal {
+            true => Some(p),
+            false => self.points.next_from(p),
+        }
+    }
+
+    fn is_at(&self, p: u32) -> bool {
+        self.is_universal || self.points.contains(p)
+    }
+}
+
 /// The check of one body.
 pub(super) struct Solver<'f> {
     pub flow: &'f Flow,
@@ -86,6 +111,12 @@ pub(super) struct Solver<'f> {
     flows: Vec<u32>,
     /// Who has each lifetime.
     holders: Vec<(u32, Holder)>,
+    /// Where one of them does, by the lifetime.
+    held_with: HashMap<u32, Rc<Points>>,
+    /// The points of values that are used where they are made, by their lifetimes.
+    instants: Vec<(u32, u32)>,
+    /// The variables whose destructors can use what has the lifetime.
+    droppers: Vec<(u32, u32)>,
     /// Whose type names a lifetime that the value does not need. What the type is equal to can
     /// still depend on it.
     named: Vec<(u32, Holder)>,
@@ -107,6 +138,7 @@ pub(super) struct Solved {
 }
 
 impl Solver<'_> {
+    #[cfg(feature = "codegen_test")]
     pub fn held(&self) -> &[Held] {
         &self.held
     }
@@ -406,12 +438,49 @@ impl Solver<'_> {
         points
     }
 
+    /// The number of the first event of the variable at `p` or later.
+    fn event_from(&self, variable: u32, p: u32) -> usize {
+        let happens = &self.variables[variable as usize].happens;
+        happens.partition_point(|h| h.0 < p)
+    }
+
+    /// The point of the event of the variable with this number.
+    fn event(&self, variable: u32, number: usize) -> Option<u32> {
+        let happens = &self.variables[variable as usize].happens;
+        happens.get(number).map(|h| h.0)
+    }
+
     pub fn points_of(&mut self, holder: Holder) -> Rc<Points> {
         match holder {
             Holder::Used(v) => self.used(v),
             Holder::Dropped(v) => self.dropped(v),
             Holder::Held(i) => self.waits(i),
         }
+    }
+
+    /// The points at which something with the lifetime `life` can still be used.
+    fn points_with(&mut self, life: u32) -> Rc<Points> {
+        if let Some(known) = self.held_with.get(&life) {
+            return Rc::clone(known);
+        }
+        let holders = self.holders_of(&[life]).into_iter();
+        let points: Vec<Rc<Points>> = holders.map(|h| self.points_of(h)).collect();
+        let points = Rc::new(Points::in_any(&points));
+        self.held_with.insert(life, Rc::clone(&points));
+        points
+    }
+
+    /// The variables whose destructors can use what has one of the lifetimes that the last call of
+    /// [`Self::reached`] has found.
+    fn dropped_with_reached(&self) -> Vec<u32> {
+        let own = self
+            .droppers
+            .iter()
+            .filter(|(life, _)| self.lives.has(*life));
+        let mut out: Vec<u32> = own.map(|(_, v)| *v).collect();
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 
     /// Whether the destructor of the variable can use what has the lifetime `life`.
@@ -441,14 +510,9 @@ impl Solver<'_> {
     pub fn instants(&self, lives: &[u32]) -> Vec<(u32, usize)> {
         let mut out = Vec::new();
         for (i, &life) in lives.iter().enumerate() {
-            for holder in self.holders_of(&[life]) {
-                if let Holder::Held(h) = holder
-                    && let Held { from, to, .. } = self.held[h as usize]
-                    && to[0] == from
-                {
-                    out.push((from.0 - self.graph.start, i));
-                }
-            }
+            let first = self.instants.partition_point(|h| h.0 < life);
+            let own = self.instants[first..].iter().take_while(|h| h.0 == life);
+            out.extend(own.map(|&(_, p)| (p, i)));
         }
         out
     }
@@ -473,8 +537,14 @@ impl Solver<'_> {
 
 impl Borrows<'_, '_> {
     fn new_solver<'f>(&mut self, flow: &'f Flow, points: &Range<u32>) -> Solver<'f> {
-        let edges = flow.edges[self.first_edge()..].iter();
-        let graph = Graph::new(points, edges.map(|(a, b)| (a.0, b.0)));
+        // Only loans and waits ask where something can be used.
+        let is_wait = |w: &Wait| points.contains(&w.at.0);
+        let has_points = !self.loans.is_empty() || flow.waits.iter().any(is_wait);
+        let edges = match has_points {
+            true => &flow.edges[self.first_edge()..],
+            false => &[],
+        };
+        let graph = Graph::new(points, edges.iter().map(|(a, b)| (a.0, b.0)));
         let len = graph.len as usize;
         let own = self.first_life()..self.lives.origins.len() as u32;
         let universal = self.universal;
@@ -489,6 +559,9 @@ impl Borrows<'_, '_> {
             longer: Links::default(),
             flows: Vec::new(),
             holders: Vec::new(),
+            held_with: HashMap::default(),
+            instants: Vec::new(),
+            droppers: Vec::new(),
             named: Vec::new(),
             marks: Marks::new(len),
             after: Marks::new(len),
@@ -516,6 +589,9 @@ impl Borrows<'_, '_> {
         let mut order: Vec<u32> = (0..flows.len() as u32).collect();
         order.sort_by_key(|&i| flows[i as usize].0);
         solver.flows = order;
+        if !has_points {
+            return solver;
+        }
         self.find_variables(&mut solver, points);
         let is_own = |p: u32| !self.checked.iter().any(|r| r.contains(&p));
         let first = flow.panics.partition_point(|p| p.0 < points.start);
@@ -672,11 +748,15 @@ impl Borrows<'_, '_> {
             if of.lives.is_empty() {
                 continue;
             }
-            let dropped = self.positions_of_drop(of.ty);
             if self.cx.sema.tys.has(of.ty, Self::HAS_BOUNDS) {
                 self.add_named(solver, of.lives, Holder::Used(n as u32));
             }
-            for (life, i) in self.needs_of(*of) {
+            let needs = self.needs_of(*of);
+            let dropped = match needs.is_empty() {
+                true => None,
+                false => self.positions_of_drop(of.ty),
+            };
+            for (life, i) in needs {
                 let life = self.lives.known(life);
                 if life.is_bound() {
                     continue;
@@ -703,6 +783,18 @@ impl Borrows<'_, '_> {
         }
         solver.holders.sort_unstable();
         solver.holders.dedup();
+        for &(life, holder) in &solver.holders {
+            match holder {
+                Holder::Used(_) => {}
+                Holder::Dropped(v) => solver.droppers.push((life, v)),
+                Holder::Held(h) => {
+                    let Held { from, to, .. } = solver.held[h as usize];
+                    if to[0] == from {
+                        solver.instants.push((life, from.0 - points.start));
+                    }
+                }
+            }
+        }
         solver.named.sort_unstable();
         solver.named.dedup();
     }
@@ -719,6 +811,7 @@ impl Borrows<'_, '_> {
     /// demands of the lifetimes of the closure that it is the body of.
     pub(super) fn solve(&mut self, flow: &Flow, points: Range<u32>) -> Solved {
         let mut solver = self.new_solver(flow, &points);
+        #[cfg(feature = "codegen_test")]
         self.dump(&solver);
         let demands = self.check_universal(&mut solver);
         let mut conflicts = Vec::new();
@@ -774,48 +867,53 @@ impl Borrows<'_, '_> {
 
     /// Finds the accesses that conflict with the loan `i` while it is needed.
     fn check_loan(&mut self, solver: &mut Solver<'_>, i: usize, out: &mut Vec<Conflict>) {
-        let (root, at, life) = {
+        let (root, start, life) = {
             let loan = &self.loans[i];
-            (loan.place.root, loan.at.0, loan.life)
+            (loan.place.root, loan.at.0 - solver.graph.start, loan.life)
         };
         let Some(&variable) = solver.numbers.get(&root) else {
             return;
         };
         let mut found: Vec<u32> = Vec::new();
-        for k in 0..solver.variables[variable as usize].happens.len() {
-            // The point of the borrow itself counts as well: a loop can lead there again.
-            let (p, _) = solver.variables[variable as usize].happens[k];
+        let mut needed: Option<Needed> = None;
+        // What is before the borrow, and the borrow itself, matter if a loop leads there again.
+        let first = solver.graph.loops.start_of(start).unwrap_or(start + 1);
+        let mut next = solver.event_from(variable, first);
+        while let Some(p) = solver.event(variable, next) {
+            if let Some(needed) = &needed {
+                let Some(at) = needed.next_from(p) else {
+                    break;
+                };
+                if at > p {
+                    next = solver.event_from(variable, at);
+                    continue;
+                }
+            }
             if self.conflicts_at(solver, p, i) {
+                // Most loans have nothing that they could conflict with.
+                if needed.is_none() {
+                    needed = Some(self.needed(solver, life));
+                    continue;
+                }
                 found.push(p);
             }
+            next += 1;
         }
         let ends = self.ends_with_variable(solver, variable, i);
-        if found.is_empty() && !ends {
-            return;
+        if needed.is_none() && ends {
+            needed = Some(self.needed(solver, life));
         }
-        let life = self.lives.known(life);
-        let reached = solver.reached(life);
-        let is_universal = reached.iter().any(|&l| self.is_universal(solver.life(l)));
-        let holders = match is_universal {
-            true => Vec::new(),
-            false => solver.holders_of(&reached),
+        let Some(needed) = needed else {
+            return;
         };
         let later: Vec<u32> = match ends {
-            true => self.dropped_later(solver, variable, &holders),
+            true => self.dropped_later(solver, variable, &needed.droppers),
             false => Vec::new(),
         };
-        if found.is_empty() && !(ends && is_universal) && later.is_empty() {
+        if found.is_empty() && !(ends && needed.is_universal) && later.is_empty() {
             return;
         }
-        let points = holders.into_iter().map(|h| solver.points_of(h));
-        let mut points: Vec<Rc<Points>> = points.filter(|p| !p.is_empty()).collect();
-        if !is_universal {
-            points.extend(self.named_until_needed(solver, &reached, &points));
-        }
-        let is_needed = |p: u32| is_universal || points.iter().any(|r| r.contains(p));
-        found.retain(|&p| is_needed(p));
         // The points up to which the loan is needed all the way.
-        let start = at - solver.graph.start;
         solver.marks.clear();
         let mut open = alloc::vec![start];
         let mut activated: Vec<u32> = Vec::new();
@@ -826,22 +924,22 @@ impl Borrows<'_, '_> {
             }
             for k in solver.graph.next.edges_of(p) {
                 let q = solver.graph.next.target(k);
-                if is_needed(q) && solver.marks.mark(q) {
+                if needed.is_at(q) && solver.marks.mark(q) {
                     open.push(q);
                 }
             }
         }
         found.retain(|&p| solver.marks.has(p));
-        activated.retain(|&p| is_needed(p) && !found.contains(&p));
+        activated.retain(|&p| needed.is_at(p) && !found.contains(&p));
         found.extend(activated);
         let mut lost: Vec<u32> = Vec::new();
-        if found.is_empty() && ends && (is_universal || !later.is_empty()) {
+        if found.is_empty() && ends && (needed.is_universal || !later.is_empty()) {
             let is_there = |s: &Self, p: u32| {
                 p == start || solver.marks.has(p) && !s.is_ended_at(solver, p, i)
             };
             let panics = solver.panics.iter().copied();
             lost = panics.filter(|&p| is_there(self, p)).collect();
-            if !is_universal {
+            if !needed.is_universal {
                 lost.retain(|&p| {
                     solver.is_filled_after(variable, p)
                         && later.iter().any(|&v| solver.is_filled_after(v, p))
@@ -851,7 +949,8 @@ impl Borrows<'_, '_> {
         if found.is_empty() && lost.is_empty() {
             return;
         }
-        self.keep_needed(solver, i, &reached, (&mut found, &mut lost), &later);
+        let lists = (&mut found, &mut lost);
+        self.keep_needed(solver, i, &needed.reached, lists, &later);
         let conflict = |p: u32, is_after: bool| Conflict {
             loan: LoanId(i as u32),
             point: p + solver.graph.start,
@@ -861,28 +960,56 @@ impl Borrows<'_, '_> {
         out.extend(lost.first().map(|&p| conflict(p, true)));
     }
 
+    /// Who has a reference with the lifetime `life`, and where.
+    fn needed(&mut self, solver: &mut Solver<'_>, life: Life) -> Needed {
+        let reached = solver.reached(self.lives.known(life));
+        let droppers = solver.dropped_with_reached();
+        if reached.iter().any(|&l| self.is_universal(solver.life(l))) {
+            return Needed {
+                reached,
+                is_universal: true,
+                points: Points::default(),
+                droppers,
+            };
+        }
+        let points = reached.iter().map(|&l| solver.points_with(l));
+        let points: Vec<Rc<Points>> = points.collect();
+        let mut points = Points::in_any(&points);
+        if let Some(named) = self.named_until_needed(solver, &reached, &points) {
+            points = Points::in_any(&[Rc::new(points), Rc::new(named)]);
+        }
+        Needed {
+            reached,
+            is_universal: false,
+            points,
+            droppers,
+        }
+    }
+
     /// The points at which only the type of a value names one of the lifetimes `reached`, and
     /// from which that goes on up to one of `needed`. A lifetime does not end and begin again.
     fn named_until_needed(
         &mut self,
         solver: &mut Solver<'_>,
         reached: &[u32],
-        needed: &[Rc<Points>],
-    ) -> Option<Rc<Points>> {
+        needed: &Points,
+    ) -> Option<Points> {
+        if solver.named.is_empty() {
+            return None;
+        }
         let holders = reached.iter().flat_map(|&l| solver.named_by(l));
         let holders: Vec<Holder> = holders.collect();
         let points = holders.into_iter().map(|h| solver.points_of(h));
         let named: Vec<Rc<Points>> = points.collect();
-        if named.iter().all(|r| r.is_empty()) {
+        let named = Points::in_any(&named);
+        if named.is_empty() {
             return None;
         }
-        let has = |of: &[Rc<Points>], p: u32| of.iter().any(|r| r.contains(p));
-        let first = needed.iter().flat_map(|r| r.iter());
-        let mut open: Vec<u32> = first.collect();
+        let mut open: Vec<u32> = needed.iter().collect();
         let mut out = Vec::new();
         solver.marks.clear();
         for (p, _) in solver.instants(reached) {
-            if has(&named, p) && !has(needed, p) && solver.marks.mark(p) {
+            if named.contains(p) && !needed.contains(p) && solver.marks.mark(p) {
                 out.push(p);
             }
             open.push(p);
@@ -890,13 +1017,13 @@ impl Borrows<'_, '_> {
         while let Some(p) = open.pop() {
             for k in solver.graph.prev.edges_of(p) {
                 let q = solver.graph.prev.target(k);
-                if has(&named, q) && !has(needed, q) && solver.marks.mark(q) {
+                if named.contains(q) && !needed.contains(q) && solver.marks.mark(q) {
                     out.push(q);
                     open.push(q);
                 }
             }
         }
-        Some(Rc::new(Points::new(out)))
+        Some(Points::new(out))
     }
 
     /// The point at which a call uses a mutable borrow that it has reserved before the point `p`,
@@ -940,20 +1067,12 @@ impl Borrows<'_, '_> {
         self.conflicts(place, (Effect::Write, reach), i, true)
     }
 
-    /// The variables among `holders` whose destructors run after that of `variable` when a panic
-    /// leaves the body.
-    fn dropped_later(
-        &mut self,
-        solver: &Solver<'_>,
-        variable: u32,
-        holders: &[Holder],
-    ) -> Vec<u32> {
+    /// Those of `droppers` whose destructors run after that of `variable` when a panic leaves the
+    /// body.
+    fn dropped_later(&mut self, solver: &Solver<'_>, variable: u32, droppers: &[u32]) -> Vec<u32> {
         let of = |v: u32| solver.variables[v as usize].order;
-        let is_later = |v: u32| of(v).is_some_and(|o| Some(o) < of(variable));
-        let later = holders.iter().filter_map(|h| match *h {
-            Holder::Dropped(v) => is_later(v).then_some(v),
-            _ => None,
-        });
+        let later = droppers.iter().copied();
+        let later = later.filter(|&v| of(v).is_some_and(|o| Some(o) < of(variable)));
         let later: Vec<u32> = later.collect();
         // The memory of a variable without a destructor is still there then.
         let own = solver.flow_root(variable);

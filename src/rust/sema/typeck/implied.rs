@@ -10,11 +10,11 @@ use super::defs::*;
 use super::lifetimes::{Longer, Lt};
 use super::positions::{Nested, Part};
 use super::ty::*;
-use crate::hash::HashMap;
+use crate::hash::{HashMap, HashSet};
 
 /// A lifetime of a type, or all of those in the type that a parameter, an associated type, or
 /// an `impl Trait` type stands for.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Longest<L> {
     Lifetime(L),
     Param(u32),
@@ -26,7 +26,7 @@ pub(crate) enum Longest<L> {
 pub(crate) type AdtRelations = HashMap<AdtId, Relations>;
 
 /// In a type that is well-formed, `longer` outlives `shorter`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Relation<L> {
     pub longer: Longest<L>,
     pub shorter: L,
@@ -70,8 +70,9 @@ impl Sema {
             self.find_related_adts(ty, &mut found);
             self.find_relations(found)?;
             let (lives, depth) = (&lives[..], 0);
+            let mut seen = HashSet::default();
             self.relations_at(At { ty, lives, depth }, &|_| false, &mut |relation| {
-                if !out.contains(&relation) {
+                if seen.insert(relation.clone()) {
                     out.push(relation);
                 }
             })?;

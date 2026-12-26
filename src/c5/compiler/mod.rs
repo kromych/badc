@@ -2137,6 +2137,11 @@ pub struct Compiler {
     @[keep Paired]
     const_object_fold: u32,
 
+    /// The destination of the current static initializer leaf is floating.
+    /// An operand that fails to fold can itself be integral or an aggregate.
+    @[keep Paired]
+    float_initializer: bool,
+
     /// The source span, from its first token to its leaf, of the last
     /// address-constant probe that failed at the leaf: a probe started
     /// inside it reaches the same leaf and fails the same way.

@@ -3723,6 +3723,26 @@ fn static_float_initializers_read_const_objects_at_target_precision() {
 }
 
 #[test]
+fn floating_initializer_diagnostics_follow_the_destination() {
+    for src in [
+        "static int n = 1; static double y = n;",
+        "static const volatile int n = 1; static double y = n;",
+        "static const volatile struct { double x; } s = {1}; static double y = s.x;",
+        "static const struct { volatile double x; } s = {1}; static double y = s.x;",
+        "struct S { double x; }; static const struct { volatile struct S s; } a = {{1}}; static double y = a.s.x;",
+        "static int n = 1; static struct { double y; } s = {n};",
+        "int f(void) { const volatile double x = 1; static double y = x; return y; }",
+    ] {
+        let err = compile_for_target(src, crate::Target::LinuxX64).unwrap_err();
+        assert!(err.contains("constant expression expected"), "{src}: {err}");
+    }
+    let src = "static const struct { volatile double x; double y; } s = {1, 2};
+               static const double y = s.y; _Static_assert(y == 2, \"value\");
+               int main(void) { return 0; }";
+    compile_for_target(src, crate::Target::LinuxX64).unwrap();
+}
+
+#[test]
 fn typedef_aligned_type_attribute_layout_linux_x64() {
     // A GNU `aligned(N)` type attribute on a typedef sets the aliased
     // type's alignment. Pinned to LinuxX64 (LP64) so the exact ABI sizes

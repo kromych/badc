@@ -831,6 +831,11 @@ impl Compiler {
         let mut steps = 0usize;
         let mut bits: Option<(u32, u32, usize)> = None;
         loop {
+            // A member inherits volatile from its containing object, even
+            // when the field's own declared type is unqualified.
+            if self.quals.is_volatile_object_ty(ty) {
+                return Ok(None);
+            }
             if self.lex.tk == Token::Brak && !dims.is_empty() {
                 self.next()?;
                 let n = self.parse_const_expr_cond_val()?.as_int();
@@ -882,7 +887,6 @@ impl Compiler {
             || !dims.is_empty()
             || !scalar
             || !(1..=max_size).contains(&size)
-            || crate::badc_codegen::types::is_volatile_ty(ty)
             || off < 0
             || off as usize + size > self.object_image(tls).len()
         {

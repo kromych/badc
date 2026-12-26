@@ -294,6 +294,7 @@ impl Compiler {
             unprototyped_lists: Vec::new(),
             file_scope_fn_decls: crate::hash::HashMap::default(),
             const_object_fold: 0,
+            float_initializer: false,
             address_probe_miss: None,
             static_duration_init: 0,
             constexpr_init: 0,

@@ -15,7 +15,9 @@ use super::super::generics::{
 use super::super::{ExternFnId, GlobalId, Sema, TraitId};
 use super::capture::Capture;
 use super::declared::LifetimeTable;
+use super::dropped::DropTable;
 use super::dyn_traits::Dispatch;
+use super::implied::AdtRelations;
 use super::instance::Instances;
 use super::lifetimes::{Lt, Notes};
 use super::lower::{Given, Lower};
@@ -327,6 +329,8 @@ pub(crate) struct DefTable {
     supers_with: Queries<(TraitId, Symbol, bool), LtTraits>,
     pub(super) lifetimes: LifetimeTable,
     pub(super) shapes: Shapes,
+    pub(super) dropped: DropTable,
+    pub(super) relations: AdtRelations,
     trait_impls: Queries<usize, Rc<ImplInfo>>,
     inherent_impls: Queries<usize, Rc<ImplInfo>>,
     impl_assocs: HashMap<(usize, Symbol), Option<Ty>>,

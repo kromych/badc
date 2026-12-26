@@ -2,16 +2,13 @@
 //! function abstract, and lowered for each instance with the types found here.
 
 pub(crate) mod body;
-// TODO: the check of bodies for borrows is not connected yet, and it uses the rest of the
-// lifetimes in declarations.
-#[allow(dead_code)]
 mod borrows;
 pub(crate) mod capture;
 mod coerce;
 mod coherence;
-#[allow(dead_code)]
 mod declared;
 pub(crate) mod defs;
+mod dropped;
 mod dyn_traits;
 mod exhaustive;
 pub(crate) mod expr;
@@ -19,9 +16,9 @@ pub(crate) mod extend;
 mod fields;
 mod flow;
 mod impl_items;
+mod implied;
 pub(crate) mod infer;
 pub(crate) mod instance;
-#[allow(dead_code)]
 mod lifetimes;
 pub(crate) mod lower;
 mod method;
@@ -31,8 +28,8 @@ mod opaque;
 pub(crate) mod owner;
 mod pat;
 mod path;
-#[allow(dead_code)]
 mod positions;
+mod promote;
 mod recursion;
 pub(crate) mod select;
 pub(crate) mod ty;

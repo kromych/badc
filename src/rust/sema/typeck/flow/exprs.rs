@@ -1,0 +1,405 @@
+//! The parts of expressions, and what they give.
+
+use alloc::format;
+use alloc::vec::Vec;
+
+use super::super::body::*;
+use super::super::borrows::Call;
+use super::super::defs::Res;
+use super::super::expr::takes_apart;
+use super::super::extend::FinalBorrows;
+use super::control::{Decided, To};
+use super::scopes::Kind;
+use super::*;
+use crate::rust::ast::*;
+use crate::rust::span::Edition;
+
+impl Builder<'_, '_> {
+    /// The value of `e`, which is not a place.
+    pub(super) fn walk(&mut self, e: &Expr) -> Res<Operand> {
+        let value = self.value(e)?;
+        if self.ty(e) == self.cx.sema.tys.never {
+            self.stop();
+        }
+        Ok(value)
+    }
+
+    /// The values of `es`. Each one waits for those after it. `to` tells for the number of a
+    /// value which type it becomes, if that is another one.
+    pub(super) fn operands<'e>(
+        &mut self,
+        es: impl IntoIterator<Item = &'e Expr>,
+        mut to: impl FnMut(&mut Self, (usize, &Expr)) -> Option<Typed>,
+    ) -> Res<Vec<Operand>> {
+        let first = self.in_flight.len();
+        for (i, e) in es.into_iter().enumerate() {
+            let to = to(self, (i, e));
+            self.hint(e, to, None);
+            let value = self.consume(e)?;
+            let value = self.passed(value, to, e.span);
+            self.in_flight.push(value);
+        }
+        Ok(self.in_flight.split_off(first))
+    }
+
+    /// The values of the arguments `es` for the parameters of `call` from the number `first` on.
+    /// The references in them that are reborrowed mutably are taken by the call only after all
+    /// are evaluated.
+    pub(super) fn arguments<'e>(
+        &mut self,
+        es: impl IntoIterator<Item = &'e Expr>,
+        call: Option<&Call>,
+        first: usize,
+    ) -> Res<Vec<Operand>> {
+        let params = call.and_then(|c| c.params.get(first..)).unwrap_or_default();
+        let first = self.in_flight.len();
+        for (i, e) in es.into_iter().enumerate() {
+            self.hint(e, params.get(i).copied(), call);
+            let is_reborrow = self.out.reborrows.get(&expr_key(e)) == Some(&true);
+            let value = match is_reborrow && self.out.is_place(e) {
+                true => {
+                    let place = self.place(e, true)?;
+                    let place = self.deref_step(place);
+                    self.reserved(place, e.span)
+                }
+                false => self.consume(e)?,
+            };
+            let value = self.passed(value, params.get(i).copied(), e.span);
+            self.in_flight.push(value);
+        }
+        Ok(self.in_flight.split_off(first))
+    }
+
+    /// The type of `e` for the values that meet there.
+    pub(super) fn result(&mut self, e: &Expr) -> Typed {
+        let ty = self.ty(e);
+        self.fresh(ty)
+    }
+
+    fn unit(&self) -> Operand {
+        self.made(self.cx.sema.tys.unit)
+    }
+
+    fn boolean(&self) -> Operand {
+        self.made(self.cx.sema.tys.bool)
+    }
+
+    fn value(&mut self, e: &Expr) -> Res<Operand> {
+        match &e.kind {
+            ExprKind::IntLit { .. }
+            | ExprKind::FloatLit(_)
+            | ExprKind::BoolLit(_)
+            | ExprKind::CharLit(_)
+            | ExprKind::ByteLit(_)
+            | ExprKind::StrLit(_)
+            | ExprKind::ByteStrLit(_)
+            | ExprKind::CStrLit(_)
+            | ExprKind::InvalidLit(_)
+            | ExprKind::OffsetOf { .. } => {
+                let ty = self.ty(e);
+                let of = self.constant(ty);
+                Ok(self.made(of))
+            }
+            ExprKind::Path { .. } | ExprKind::QualifiedPath(_) => {
+                let ty = self.ty(e);
+                let of = self.named(e, ty);
+                Ok(self.made(of))
+            }
+            ExprKind::ConstBlock(block) => {
+                let out = self.out;
+                let mut borrows = FinalBorrows {
+                    cx: &mut *self.cx,
+                    out,
+                    is_static_mut: false,
+                };
+                borrows.block(block)?;
+                self.extend_block_forever(block);
+                let outer = core::mem::replace(&mut self.in_constant, true);
+                let value = self.block(block, To::Type(self.ty(e)))?;
+                self.in_constant = outer;
+                Ok(value)
+            }
+            ExprKind::Block {
+                is_unsafe,
+                label,
+                block,
+                ..
+            } => {
+                let outer = self.is_unsafe;
+                self.is_unsafe |= *is_unsafe;
+                let value = match label {
+                    Some(l) => {
+                        let result = self.result(e);
+                        self.labeled_block(l, block, result)?;
+                        self.made(result)
+                    }
+                    None => self.block(block, To::Type(self.ty(e)))?,
+                };
+                self.is_unsafe = outer;
+                Ok(value)
+            }
+            ExprKind::If {
+                cond,
+                then_blk,
+                else_expr,
+            } => {
+                let (result, depth) = (self.result(e), self.scopes.depth());
+                self.enter(Kind::Condition);
+                let at = self.condition(cond)?;
+                self.branches(at, depth, then_blk, else_expr.as_deref(), result)?;
+                Ok(self.made(result))
+            }
+            ExprKind::IfLet(i) => {
+                let (result, depth) = (self.result(e), self.scopes.depth());
+                // Before the edition of 2024, the temporaries are those of the statement.
+                self.enter(match e.span.edition() >= Edition::E2024 {
+                    true => Kind::Condition,
+                    false => Kind::Block,
+                });
+                let at = self.let_condition(&i.pat, &i.scrutinee)?;
+                self.branches(at, depth, &i.then_blk, i.else_expr.as_deref(), result)?;
+                Ok(self.made(result))
+            }
+            ExprKind::Let { .. }
+            | ExprKind::Binary {
+                op: BinOpKind::LogAnd | BinOpKind::LogOr,
+                ..
+            } => {
+                let Decided { yes, no } = self.condition(e)?;
+                self.join(&[yes, no]);
+                Ok(self.boolean())
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                let result = self.result(e);
+                self.match_expr(scrutinee, arms, result)?;
+                Ok(self.made(result))
+            }
+            ExprKind::Loop { label, body } => {
+                let result = self.result(e);
+                self.loop_expr(label.as_ref(), body, result)?;
+                Ok(self.made(result))
+            }
+            ExprKind::While(w) => {
+                self.while_expr(w.label.as_ref(), |s| s.condition(&w.cond), &w.body)?;
+                Ok(self.unit())
+            }
+            ExprKind::WhileLet(w) => {
+                let condition = |s: &mut Self| s.let_condition(&w.pat, &w.scrutinee);
+                self.while_expr(w.label.as_ref(), condition, &w.body)?;
+                Ok(self.unit())
+            }
+            ExprKind::For(f) => {
+                self.for_expr(f)?;
+                Ok(self.unit())
+            }
+            ExprKind::Break { label, value } => {
+                self.break_expr(label.as_ref(), value.as_deref())?;
+                Ok(self.nothing(e))
+            }
+            ExprKind::Continue { label } => {
+                self.continue_expr(label.as_ref());
+                Ok(self.nothing(e))
+            }
+            ExprKind::Return { value } => {
+                self.return_expr(value.as_deref())?;
+                Ok(self.nothing(e))
+            }
+            ExprKind::Yeet(value) => {
+                let value = match value {
+                    Some(e) => self.consume(e)?,
+                    None => self.unit(),
+                };
+                self.yields_failure(value, e.span);
+                self.fail();
+                self.stop();
+                Ok(self.nothing(e))
+            }
+            ExprKind::Try(x) => {
+                let value = self.consume(x)?;
+                let (output, residual) = self.branched(value, e.span);
+                self.in_flight.push(output);
+                self.fails_with(residual, e.span);
+                self.fail();
+                self.in_flight.pop();
+                Ok(self.as_one_of(self.ty(e), output, e.span))
+            }
+            ExprKind::TryBlock(t) => {
+                let result = self.result(e);
+                self.try_block(t, result)?;
+                Ok(self.made(result))
+            }
+            ExprKind::Unary { op, expr } => match op {
+                UnaryOp::AddrOf => self.borrow(expr, false, e.span),
+                UnaryOp::AddrOfMut => self.borrow(expr, true, e.span),
+                UnaryOp::RawAddrOfConst => self.borrow_raw(expr, false, e.span),
+                UnaryOp::RawAddrOfMut => self.borrow_raw(expr, true, e.span),
+                _ => {
+                    let value = self.consume(expr)?;
+                    Ok(self.operated(e, &[value]))
+                }
+            },
+            ExprKind::Binary { op, lhs, rhs } => {
+                if self.is_builtin_op(lhs, rhs) || !op.is_comparison() {
+                    let values = self.operands([&**lhs, rhs], |_, _| None)?;
+                    return Ok(self.operated(e, &values));
+                }
+                let left = self.borrow(lhs, false, lhs.span)?;
+                self.in_flight.push(left);
+                let right = self.borrow(rhs, false, rhs.span)?;
+                self.in_flight.pop();
+                Ok(self.operated(e, &[left, right]))
+            }
+            ExprKind::CompoundAssign { lhs, rhs, .. } => {
+                self.compound_assign(e, lhs, rhs)?;
+                Ok(self.unit())
+            }
+            ExprKind::Assign { lhs, rhs } if takes_apart(lhs) => {
+                let place = match self.out.is_place(rhs) {
+                    true => self.place(rhs, false)?,
+                    false => {
+                        let value = self.walk(rhs)?;
+                        self.kept(value, rhs)
+                    }
+                };
+                self.take_apart(lhs, place, rhs.span)?;
+                self.assign(lhs, None, e.span)?;
+                Ok(self.unit())
+            }
+            ExprKind::Assign { lhs, rhs } => {
+                let value = self.consume(rhs)?;
+                self.in_flight.push(value);
+                self.assign(lhs, Some(value), e.span)?;
+                self.in_flight.pop();
+                Ok(self.unit())
+            }
+            ExprKind::Cast { expr, ty } => {
+                let value = self.consume(expr)?;
+                let of = self.ty(e);
+                let to = self.written(ty, of);
+                self.cast(value, to, e.span);
+                Ok(self.made(to))
+            }
+            ExprKind::Call { callee, args } => {
+                if let Some(name) = self.unsafe_callee(callee) {
+                    self.needs_unsafe(&format!("call to unsafe function{name}"), e.span);
+                }
+                self.call(e, callee, args)
+            }
+            ExprKind::MethodCall(m) => self.method_call(e, m),
+            // `fut.await`; the other fields are places.
+            ExprKind::Field { base, .. } => {
+                let future = self.consume(base)?;
+                Ok(self.awaited(e, future))
+            }
+            ExprKind::Index { .. } => Ok(self.nothing(e)),
+            ExprKind::Tuple(es) => self.tuple(e, es),
+            ExprKind::Array(es) => {
+                let result = self.result(e);
+                let elem = self.element(result);
+                let values = self.operands(es, |_, _| Some(elem))?;
+                values.into_iter().for_each(|v| self.arrives(v));
+                Ok(self.made(result))
+            }
+            ExprKind::ArrayRepeat { value, .. } => {
+                let result = self.result(e);
+                let elem = self.element(result);
+                let one = self.consume(value)?;
+                self.pass(one, elem, value.span);
+                Ok(self.made(result))
+            }
+            ExprKind::StructLit(s) => self.struct_literal(e, s),
+            ExprKind::Closure {
+                is_move,
+                params,
+                ret,
+                body,
+                ..
+            } => self.region(e, *is_move, false, |s, types| {
+                let is_async = matches!(&body.kind, ExprKind::Async(_));
+                let ret = ret.as_deref().filter(|_| !is_async);
+                s.annotated(ret, s.returns.to);
+                for (p, of) in params.iter().zip(types) {
+                    s.annotated(p.ty.as_ref(), *of);
+                    s.bind_param(&p.pat, *of)?;
+                }
+                s.enter(Kind::Temporaries);
+                let value = s.consume(body)?;
+                s.returned(value, body.span);
+                s.leave();
+                Ok(())
+            }),
+            ExprKind::Async(a) => {
+                let (is_move, owns_params) = match a.of {
+                    AsyncOf::Block { is_move } => (is_move, false),
+                    AsyncOf::Fn => (true, true),
+                    AsyncOf::Closure => (false, true),
+                };
+                self.region(e, is_move, owns_params, |s, _| {
+                    s.annotated(a.ret.as_deref(), s.returns.to);
+                    s.enter(Kind::Temporaries);
+                    s.block(&a.body, To::Caller)?;
+                    s.leave();
+                    Ok(())
+                })
+            }
+            ExprKind::Range { start, end, .. } => {
+                let result = self.result(e);
+                let index = self.argument(result, 0);
+                let ends = [start, end].into_iter().flatten().map(|e| &**e);
+                let values = self.operands(ends, |_, _| Some(index))?;
+                values.into_iter().for_each(|v| self.arrives(v));
+                Ok(self.made(result))
+            }
+            ExprKind::NakedAsm(a) => {
+                self.asm(&a.operands)?;
+                Ok(self.nothing(e))
+            }
+            ExprKind::InlineAsm(a) => {
+                self.needs_unsafe("use of inline assembly", e.span);
+                self.asm(&a.operands)?;
+                Ok(self.unit())
+            }
+        }
+    }
+
+    /// What an expression of the type of `e` gives that does not end or that is an error.
+    pub(super) fn nothing(&mut self, e: &Expr) -> Operand {
+        let result = self.result(e);
+        self.made(result)
+    }
+
+    /// `value` as one of the type `ty`, which a coercion can have given it.
+    pub(super) fn as_one_of(&mut self, ty: Ty, value: Operand, span: Span) -> Operand {
+        if !self.is_on() || ty == value.of.ty {
+            return value;
+        }
+        let to = self.fresh(ty);
+        self.passed(value, Some(to), span)
+    }
+
+    /// Whether an operator with these operands takes their values.
+    pub(super) fn is_builtin_op(&mut self, lhs: &Expr, rhs: &Expr) -> bool {
+        self.out.are_primitive(&self.cx.sema.tys, [lhs, rhs])
+    }
+
+    /// `lhs op= rhs`. If both types are primitive, the value on the right is evaluated first. In
+    /// other cases it is the second operand of a method (Reference,
+    /// `expr.compound-assign.evaluation-order`).
+    fn compound_assign(&mut self, e: &Expr, lhs: &Expr, rhs: &Expr) -> Res<()> {
+        if self.is_builtin_op(lhs, rhs) {
+            self.consume(rhs)?;
+            let place = self.place_or_value(lhs, true)?;
+            self.can_panic();
+            self.used(place.clone(), Access::Read, e.span);
+            self.used(place, Access::Assign, e.span);
+            return Ok(());
+        }
+        let place = self.place_or_value(lhs, true)?;
+        let target = self.reserved(place, lhs.span);
+        self.in_flight.push(target);
+        let value = self.consume(rhs)?;
+        self.in_flight.pop();
+        self.operated(e, &[target, value]);
+        Ok(())
+    }
+}

@@ -1184,7 +1184,7 @@ pub mod cell {
         }
     }
 
-    pub struct Ref<'b, T: ?Sized> {
+    pub struct Ref<'b, T: ?Sized + 'b> {
         value: *const T,
         borrow: BorrowRef<'b>,
     }
@@ -1239,7 +1239,7 @@ pub mod cell {
         }
     }
 
-    pub struct RefMut<'b, T: ?Sized> {
+    pub struct RefMut<'b, T: ?Sized + 'b> {
         value: *mut T,
         borrow: BorrowRefMut<'b>,
     }

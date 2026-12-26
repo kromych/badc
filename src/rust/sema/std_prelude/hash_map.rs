@@ -106,6 +106,7 @@ mod __hash_table {
         slots: NonNull<usize>,
         /// A power of two, or 0 without memory.
         slot_count: usize,
+        owns: PhantomData<T>,
     }
     unsafe impl<T: Send> Send for Table<T> {}
     unsafe impl<T: Sync> Sync for Table<T> {}
@@ -134,6 +135,7 @@ mod __hash_table {
                 len: 0,
                 slots: NonNull::dangling(),
                 slot_count: 0,
+                owns: PhantomData,
             }
         }
 
@@ -384,7 +386,7 @@ mod __hash_table {
         }
     }
 
-    impl<T> Drop for Table<T> {
+    unsafe impl<#[may_dangle] T> Drop for Table<T> {
         fn drop(&mut self) {
             let buffers = unsafe { self.buffers() };
             unsafe { ptr::drop_in_place(self.entries_mut()) };

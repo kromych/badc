@@ -186,7 +186,11 @@ impl Check<'_, '_> {
                     out.push((Cow::Owned(c.place.used(self.cx)), access));
                 }
             }
-            Event::None | Event::Declare(_) => {}
+            Event::None
+            | Event::Declare(_)
+            | Event::Drop(_)
+            | Event::End(_)
+            | Event::Activate(_) => {}
         }
     }
 
@@ -196,7 +200,7 @@ impl Check<'_, '_> {
         let is_own = |i: usize| match place.steps[i].0 {
             Step::Deref => matches!(self.cx.kind(place.before(i)), TyKind::Adt(..)),
             Step::Field(_) | Step::Variant(_) | Step::Element(_) => true,
-            Step::Overlap(_) | Step::Index => false,
+            Step::Overlap(_) | Step::Index | Step::FromEnd { .. } | Step::Rest { .. } => false,
         };
         let count = place.steps.len();
         (0..count).find(|&i| !is_own(i)).unwrap_or(count)
@@ -445,7 +449,7 @@ impl Check<'_, '_> {
             let mut base = place.clone();
             base.steps.truncate(i);
             let needs_value = match place.steps[i].0 {
-                Step::Deref | Step::Index => true,
+                Step::Deref | Step::Index | Step::FromEnd { .. } | Step::Rest { .. } => true,
                 Step::Field(_) => has_destructor(self.cx, base.ty()),
                 Step::Overlap(_) | Step::Variant(_) | Step::Element(_) => false,
             };
@@ -521,7 +525,7 @@ impl Check<'_, '_> {
                 }
                 TyKind::Ptr(true, _) => return,
                 TyKind::Ref(false, _) => match (i, place.root) {
-                    (0, Root::Returned(by)) => self.describe_result(by, true),
+                    (0, Root::Returned(by, _)) => self.describe_result(by, true),
                     _ => String::from("a `&` reference"),
                 },
                 TyKind::Ptr(false, _) => String::from("a `*const` pointer"),
@@ -601,7 +605,7 @@ impl Check<'_, '_> {
             let message = match (place.steps[i].0, self.cx.kind(before)) {
                 (Step::Deref, TyKind::Ref(..) | TyKind::Ptr(..)) => {
                     // What fields of the target are there does not matter for an array in it.
-                    let target = place.steps[i].1;
+                    let target = place.steps[i].1.ty;
                     if let TyKind::Slice(_) | TyKind::Array(..) = self.cx.kind(target)
                         && place.steps.len() > i + 1
                         && matches!(place.steps[i + 1].0, Step::Index | Step::Element(_))
@@ -642,7 +646,7 @@ impl Check<'_, '_> {
 
     /// The error for a value that moves although the step `i` leads behind a pointer.
     fn behind(&mut self, place: &Place, i: usize) -> String {
-        if let (0, Root::Returned(by)) = (i, place.root) {
+        if let (0, Root::Returned(by, _)) = (i, place.root) {
             return format!("cannot move out of {}", self.describe_result(by, false));
         }
         let pointer = match self.cx.kind(place.before(i)) {
@@ -711,45 +715,8 @@ impl Check<'_, '_> {
         self.describe(&place).unwrap_or_default()
     }
 
-    /// The text that names a place, unless a value of an expression is in it.
     fn describe(&mut self, place: &Place) -> Option<String> {
-        let mut text = match place.root {
-            Root::Local(id) => String::from(names::written(&self.out.locals[id.0 as usize].name)),
-            Root::Static(id) => self.cx.sema.globals[id.0 as usize].name.clone(),
-            Root::Temp | Root::Returned(_) => return None,
-        };
-        for (i, (step, _)) in place.steps.iter().enumerate() {
-            let is_last = place.steps[i + 1..]
-                .iter()
-                .all(|(s, _)| matches!(s, Step::Deref));
-            match step {
-                Step::Deref if is_last => text.insert(0, '*'),
-                // The dot and the brackets look through pointers.
-                Step::Deref | Step::Variant(_) => {}
-                Step::Field(n) | Step::Overlap(n) => {
-                    text.push('.');
-                    text += &self.field_name(place, i, *n);
-                }
-                Step::Element(_) | Step::Index => text += "[_]",
-            }
-        }
-        Some(text)
-    }
-
-    /// The name of the field `n` that the step `i` of `place` reaches.
-    fn field_name(&mut self, place: &Place, i: usize, n: u32) -> String {
-        let variant = match i.checked_sub(1).map(|i| place.steps[i].0) {
-            Some(Step::Variant(v)) => v,
-            _ => 0,
-        };
-        if let TyKind::Adt(id, _) = self.cx.kind(place.before(i))
-            && let Ok(info) = self.cx.sema.adt_info(id)
-            && let Some(v) = info.variants.get(variant as usize)
-            && let Some(f) = v.fields.get(n as usize)
-        {
-            return self.cx.sema.tys.name(f.name).into();
-        }
-        format!("{n}")
+        place.describe(self.cx, self.out)
     }
 }
 

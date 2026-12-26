@@ -911,7 +911,7 @@ pub mod boxed {
         }
     }
 
-    impl<T: ?Sized> crate::ops::Drop for Box<T> {
+    unsafe impl<#[may_dangle] T: ?Sized> crate::ops::Drop for Box<T> {
         /// The compiler drops the value before this, unless that is moved out.
         #[inline]
         fn drop(&mut self) {

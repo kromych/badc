@@ -947,7 +947,7 @@ pub mod __btree_map {
         }
     }
 
-    impl<K, V> Drop for BTreeMap<K, V> {
+    unsafe impl<#[may_dangle] K, #[may_dangle] V> Drop for BTreeMap<K, V> {
         fn drop(&mut self) {
             drop(mem::replace(&mut self.tree, Tree::new()).into_dying());
         }

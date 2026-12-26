@@ -2,6 +2,7 @@
 mod __raw_vec {
     use crate::__try_reserve::TryReserveError;
     use crate::alloc::{self, Layout};
+    use crate::marker::PhantomData;
     use crate::ptr::NonNull;
 
     /// A number of elements that can be in memory, which is never negative as `isize`.
@@ -14,6 +15,8 @@ mod __raw_vec {
     pub(crate) struct RawVec<T> {
         ptr: NonNull<T>,
         cap: Cap,
+        /// The collection that has the memory owns the elements.
+        owns: PhantomData<T>,
     }
     unsafe impl<T: Send> Send for RawVec<T> {}
     unsafe impl<T: Sync> Sync for RawVec<T> {}
@@ -21,7 +24,7 @@ mod __raw_vec {
     impl<T> RawVec<T> {
         #[inline]
         pub(crate) const fn new() -> Self {
-            RawVec { ptr: NonNull::dangling(), cap: Cap(0) }
+            RawVec { ptr: NonNull::dangling(), cap: Cap(0), owns: PhantomData }
         }
         pub(crate) fn with_capacity(capacity: usize) -> Self {
             let mut buf = Self::new();
@@ -37,7 +40,7 @@ mod __raw_vec {
         #[inline]
         pub(crate) const unsafe fn from_parts(ptr: NonNull<T>, capacity: usize) -> Self {
             let cap = if size_of::<T>() == 0 { Cap(0) } else { Cap(capacity) };
-            RawVec { ptr, cap }
+            RawVec { ptr, cap, owns: PhantomData }
         }
         #[inline]
         pub(crate) const fn ptr(&self) -> NonNull<T> { self.ptr }
@@ -56,7 +59,7 @@ mod __raw_vec {
         }
     }
 
-    impl<T> Drop for RawVec<T> {
+    unsafe impl<#[may_dangle] T> Drop for RawVec<T> {
         #[inline]
         fn drop(&mut self) {
             if self.cap.0 != 0 {
@@ -525,7 +528,7 @@ pub mod vec {
         }
     }
 
-    impl<T> Drop for Vec<T> {
+    unsafe impl<#[may_dangle] T> Drop for Vec<T> {
         fn drop(&mut self) {
             unsafe { ptr::drop_in_place(self.as_mut_slice()) };
         }
@@ -774,7 +777,7 @@ pub mod vec {
         #[inline]
         fn source(&mut self) -> &mut IntoIter<T> { self }
     }
-    impl<T> Drop for IntoIter<T> {
+    unsafe impl<#[may_dangle] T> Drop for IntoIter<T> {
         fn drop(&mut self) {
             unsafe { ptr::drop_in_place(self.as_mut_slice()) };
         }

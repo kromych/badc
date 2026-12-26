@@ -66,16 +66,16 @@ impl Place {
                 Step::Field(n) => {
                     let of = self.types[i];
                     if has_only_variant(cx, of) {
-                        steps.push((flow::Step::Variant(0), of));
+                        steps.push((flow::Step::Variant(0), of.into()));
                     }
                     flow::Step::Field(*n)
                 }
             };
-            steps.push((step, self.types[i + 1]));
+            steps.push((step, self.types[i + 1].into()));
         }
         flow::Place {
             root: Root::Local(self.local),
-            of: self.types[0],
+            of: self.types[0].into(),
             steps,
         }
     }
@@ -140,7 +140,11 @@ pub(super) fn analyze(
                     uses.used(&call.place, access);
                 }
                 Event::Capture(id) => uses.capture(*id),
-                Event::None | Event::Declare(_) => {}
+                Event::None
+                | Event::Declare(_)
+                | Event::Drop(_)
+                | Event::End(_)
+                | Event::Activate(_) => {}
             }
             i += 1;
         }
@@ -305,7 +309,7 @@ impl Uses<'_, '_> {
 
     fn used(&mut self, place: &flow::Place, access: Access) {
         match taken(self.cx, access, place.ty()) {
-            Access::Read | Access::Borrow => self.record(place, Mode::Ref),
+            Access::Read | Access::Inspect | Access::Borrow => self.record(place, Mode::Ref),
             Access::BorrowMut | Access::Assign => self.record(place, Mode::Mut),
             Access::Move | Access::Take => self.record(place, Mode::Value),
             Access::Init => {}
@@ -364,7 +368,7 @@ impl Uses<'_, '_> {
         let mut place = Place {
             local,
             steps: Vec::new(),
-            types: alloc::vec![used.of],
+            types: alloc::vec![used.of.ty],
         };
         let (mut is_cut, mut is_raw) = (false, false);
         for (i, (step, ty)) in used.steps.iter().enumerate() {
@@ -377,13 +381,13 @@ impl Uses<'_, '_> {
                 flow::Step::Deref => Some(Step::Deref),
                 flow::Step::Field(n) => Some(Step::Field(*n)),
                 // The fields of the only variant are those of the enum.
-                flow::Step::Variant(_) if has_only_variant(self.cx, *ty) => continue,
+                flow::Step::Variant(_) if has_only_variant(self.cx, ty.ty) => continue,
                 _ => None,
             };
             is_cut |= step.is_none();
             if let (Some(step), false) = (step, is_cut) {
                 place.steps.push(step);
-                place.types.push(*ty);
+                place.types.push(ty.ty);
             }
         }
         Some((place, is_raw))

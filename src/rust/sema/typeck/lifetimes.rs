@@ -13,10 +13,11 @@ use super::super::TraitId;
 use super::super::generics::GenericTypeId;
 use super::defs::{BoundDecls, Def, Res, Scope};
 use super::lower::{Declared, Generic, Given, Lower};
+use super::positions::nested;
 use super::ty::*;
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
-use crate::rust::span::Span;
+use crate::rust::span::{Edition, Span};
 
 /// A lifetime in the declaration of an item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -83,11 +84,24 @@ pub(crate) struct Demands {
     pub outlives: Vec<Outlives>,
 }
 
+impl Demands {
+    /// Whether one of the bounds names the lifetime.
+    pub fn names(&self, lt: Lt) -> bool {
+        let is_in = |o: &Outlives| {
+            o.shorter == lt
+                || match &o.longer {
+                    Longer::Lifetime(l) => *l == lt,
+                    Longer::Type(t) => t.lts.contains(&lt),
+                }
+        };
+        self.preds.iter().any(|p| p.lts.contains(&lt)) || self.outlives.iter().any(is_in)
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct LtParam {
     /// None for a lifetime that the source leaves out.
     pub name: Option<Symbol>,
-    pub span: Span,
     pub may_dangle: bool,
 }
 
@@ -95,7 +109,7 @@ pub(crate) struct LtParam {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct OpaqueLifetimes {
     pub demands: Demands,
-    /// `use<..>`
+    /// The lifetimes that the type can depend on, unless these are all.
     pub captures: Option<Rc<[Lt]>>,
 }
 
@@ -196,6 +210,8 @@ pub(crate) struct Notes {
     used: Vec<Found>,
     /// Those in the type of `self` if it is not a reference to `Self`.
     of_receiver: Vec<Found>,
+    /// The lifetimes that the source has in the bounds of the `impl Trait` types around the place.
+    in_bounds: Vec<Found>,
     /// In the result of a function signature, the first missing lifetime and their number.
     missing: Option<(Span, u32)>,
     pub demands: Demands,
@@ -257,6 +273,7 @@ impl Notes {
             rules,
             used: Vec::new(),
             of_receiver: Vec::new(),
+            in_bounds: Vec::new(),
             missing: None,
             demands: Demands::default(),
             opaques: Vec::new(),
@@ -293,6 +310,12 @@ impl Notes {
 
     /// `count` lifetimes that the source leaves out at `span`.
     fn omitted(&mut self, how: Omitted, count: usize, span: Span) -> Vec<Found> {
+        let found = self.left_out(how, count, span);
+        self.in_bounds.extend_from_slice(&found);
+        found
+    }
+
+    fn left_out(&mut self, how: Omitted, count: usize, span: Span) -> Vec<Found> {
         let all = |found| alloc::vec![found; count];
         if how == Omitted::Hidden && !self.rules.can_hide {
             return all(self.error(span, "implicit elided lifetime not allowed here".into()));
@@ -303,7 +326,7 @@ impl Notes {
             Elided::Open => return all(Found::Open),
             Elided::OfInput(input) => return all(input.0),
             Elided::Fresh(binder) => {
-                return (0..count).map(|_| self.fresh(binder, span)).collect();
+                return (0..count).map(|_| self.fresh(binder)).collect();
             }
         };
         // The place where the name of the lifetime has to be.
@@ -329,7 +352,7 @@ impl Notes {
     }
 
     /// Another parameter of the binder with this number or of the item.
-    fn fresh(&mut self, binder: Option<u32>, span: Span) -> Found {
+    fn fresh(&mut self, binder: Option<u32>) -> Found {
         match binder {
             Some(binder) => {
                 let names = &mut self.binders[binder as usize];
@@ -340,12 +363,17 @@ impl Notes {
             None => {
                 self.params.push(LtParam {
                     name: None,
-                    span,
                     may_dangle: false,
                 });
                 Found::Param(self.params.len() as u32 - 1)
             }
         }
+    }
+
+    /// The lifetime that the source writes outside of a type.
+    pub(super) fn read(&mut self, l: &Lifetime, tys: &mut TyTable) -> Lt {
+        let found = self.written(l, tys);
+        self.here(found)
     }
 
     /// The lifetime that the source writes.
@@ -355,10 +383,12 @@ impl Notes {
             LifetimeName::Anonymous => return self.omitted(Omitted::Placeholder, 1, l.span)[0],
             LifetimeName::Named(name) => tys.symbol(name),
         };
-        self.find(name).unwrap_or_else(|| {
+        let found = self.find(name).unwrap_or_else(|| {
             let name = tys.name(name);
             self.error(l.span, format!("use of undeclared lifetime name `'{name}`"))
-        })
+        });
+        self.in_bounds.push(found);
+        found
     }
 
     fn find(&self, name: Symbol) -> Option<Found> {
@@ -413,7 +443,6 @@ impl Notes {
         let params = params.iter().zip(names);
         self.params.extend(params.map(|(p, name)| LtParam {
             name,
-            span: p.lifetime.span,
             may_dangle: p.may_dangle,
         }));
     }
@@ -519,6 +548,17 @@ fn missing_specifiers(count: usize) -> &'static str {
     }
 }
 
+/// What belongs to the bounds of an `impl Trait` type.
+#[derive(Default)]
+pub(super) struct InOpaque {
+    /// The lifetimes of the type.
+    pub own: Vec<Lt>,
+    /// The demands of the declaration around it.
+    outer: Option<Demands>,
+    /// The number of the lifetimes in bounds before it.
+    mark: usize,
+}
+
 /// The bound that object types had outside of a type.
 type Outside = Option<ObjectBound>;
 
@@ -549,17 +589,36 @@ impl Lower<'_> {
 
     /// Notes those of `Self`.
     pub(super) fn note_self(&mut self) {
+        let self_ty = self.scope.self_ty.map(Arg::Ty);
         if let Some(n) = &mut self.notes {
             let binders = n.binders.len() as u32;
-            n.list.extend(n.self_lts.iter().map(|l| l.under(binders)));
+            let depths = match self_ty {
+                Some(ty) if binders > 0 => self.sema.depths_of(ty),
+                _ => alloc::vec![0; n.self_lts.len()],
+            };
+            n.list.extend(nested(&n.self_lts, &depths, binders));
+            let of_self = n.self_lts.iter().filter_map(|l| match l {
+                Lt::Param(i) => Some(Found::Param(*i)),
+                _ => None,
+            });
+            n.in_bounds.extend(of_self);
         }
     }
 
     /// Notes those of the trait that is declared or that the impl is for.
     pub(super) fn note_trait_of_self(&mut self) {
+        let own = self.scope.self_trait.as_ref().map(|t| Rc::clone(&t.args));
         if let Some(n) = &mut self.notes {
             let binders = n.binders.len() as u32;
-            n.list.extend(n.trait_lts.iter().map(|l| l.under(binders)));
+            // First the lifetimes of the trait itself, then those in its arguments.
+            let args = own.iter().flat_map(|args| args.iter().skip(1));
+            let mut depths: Vec<u32> = match binders {
+                0 => Vec::new(),
+                _ => args.flat_map(|a| self.sema.depths_of(*a)).collect(),
+            };
+            let first = n.trait_lts.len().saturating_sub(depths.len());
+            depths.splice(0..0, core::iter::repeat_n(0, first));
+            n.list.extend(nested(&n.trait_lts, &depths, binders));
         }
     }
 
@@ -705,13 +764,14 @@ impl Lower<'_> {
     }
 
     /// The default `te` of a type parameter, which the declaration `declared` has. Its other
-    /// parameters are replaced in the lifetimes.
+    /// parameters are replaced in the lifetimes: by `lifetimes`, and by the `types` with the
+    /// lifetimes `args`.
     pub(super) fn default(
         &mut self,
         te: &TypeExpr,
         scope: &Rc<Scope>,
         declared: Declared<'_>,
-        (lifetimes, args): (&[Found], &[Vec<Lt>]),
+        (types, lifetimes, args): (&[Arg], &[Found], &[Vec<Lt>]),
     ) -> Res<Ty> {
         let mut lower = Lower::new(self.sema, scope);
         if self.notes.is_some() {
@@ -723,8 +783,9 @@ impl Lower<'_> {
         if let (Some(of_default), Some(n)) = (lower.notes, &mut self.notes) {
             let lifetimes: Vec<Lt> = lifetimes.iter().map(|f| n.here(*f)).collect();
             let shape = self.sema.places(ty)?;
-            n.list
-                .extend(shape.fill(&of_default.list, &lifetimes, args, |lt| lt));
+            let depths = |i: u32| self.sema.depths_of(types[i as usize]);
+            let filled = shape.fill(&of_default.list, &lifetimes, args, depths, |lt| lt);
+            n.list.extend(filled);
         }
         Ok(ty)
     }
@@ -744,9 +805,12 @@ impl Lower<'_> {
         let def = self.sema.def_id(Def::Alias(gid));
         let declared = self.sema.def_lifetimes(def)?;
         let (lifetimes, rest) = list.split_at(declared.params.len());
+        let types = args;
         let args = self.sema.split_lifetimes(args, rest)?;
         let shape = self.sema.places(declared.output.ty)?;
-        self.note(&shape.fill(&declared.output.lts, lifetimes, &args, |lt| lt));
+        let depths = |i: u32| self.sema.depths_of(types[i as usize]);
+        let filled = shape.fill(&declared.output.lts, lifetimes, &args, depths, |lt| lt);
+        self.note(&filled);
         Ok(())
     }
 
@@ -766,8 +830,11 @@ impl Lower<'_> {
         let supers = self.sema.trait_lifetimes(tid)?;
         let own = &supers.demands.preds[i].lts[self.sema.places(proj)?.positions.len()..];
         let (lifetimes, rest) = list.split_at(supers.params.len());
+        let types = args;
         let args = self.sema.split_lifetimes(args, rest)?;
-        Ok(self.sema.places(ty)?.fill(own, lifetimes, &args, |lt| lt))
+        let shape = self.sema.places(ty)?;
+        let depths = |i: u32| self.sema.depths_of(types[i as usize]);
+        Ok(shape.fill(own, lifetimes, &args, depths, |lt| lt))
     }
 
     /// Enters an object type, whose lifetimes begin at the current mark.
@@ -791,9 +858,7 @@ impl Lower<'_> {
         self.leave_binder();
         self.restore(outside);
         let of_trait = match (principal, outside) {
-            (Principal::Trait(tid, _), Some(ObjectBound::OfTrait)) => {
-                self.sema.trait_outlives(*tid)?
-            }
+            (Principal::Trait(tid, _), Some(_)) => self.sema.trait_outlives(*tid)?,
             _ => Rc::new([]),
         };
         let Some(n) = &mut self.notes else {
@@ -813,41 +878,41 @@ impl Lower<'_> {
             return Ok(());
         }
         let unclear = "cannot deduce the lifetime bound for this trait object type from context";
-        let found = match n.rules.object {
-            ObjectBound::Is(found) => found,
-            ObjectBound::Unclear => n.error(span, unclear.into()),
-            ObjectBound::OfTrait => {
-                let binders = n.binders.len() as u32;
-                let mut found: Vec<Found> = Vec::new();
-                for lt in of_trait.iter() {
-                    let lt = match lt {
-                        Lt::Param(i) => n.list[mark + *i as usize],
-                        other => *other,
-                    };
-                    let lt = match lt {
-                        Lt::Static => Found::Static,
-                        Lt::Param(i) => Found::Param(i),
-                        Lt::Open => Found::Open,
-                        Lt::Error => Found::Error,
-                        // One of the object type itself names nothing outside of it.
-                        Lt::Bound { depth: 0, .. } => continue,
-                        Lt::Bound { depth, index } => Found::Bound {
-                            binder: binders - depth,
-                            index,
-                        },
-                    };
-                    if !found.contains(&lt) {
-                        found.push(lt);
-                    }
-                }
-                match found[..] {
-                    _ if found.contains(&Found::Static) => Found::Static,
-                    [one] => one,
-                    [] if n.rules.elided.is_open() => Found::Open,
-                    [] => Found::Static,
-                    _ => n.error(span, unclear.into()),
-                }
+        let binders = n.binders.len() as u32;
+        let mut by_trait: Vec<Found> = Vec::new();
+        for lt in of_trait.iter() {
+            let lt = match lt {
+                Lt::Param(i) => n.list[mark + *i as usize],
+                other => *other,
+            };
+            let lt = match lt {
+                Lt::Static => Found::Static,
+                Lt::Param(i) => Found::Param(i),
+                Lt::Open => Found::Open,
+                Lt::Error => Found::Error,
+                // One of the object type itself names nothing outside of it.
+                Lt::Bound { depth: 0, .. } => continue,
+                Lt::Bound { depth, index } => Found::Bound {
+                    binder: binders - depth,
+                    index,
+                },
+            };
+            if !by_trait.contains(&lt) {
+                by_trait.push(lt);
             }
+        }
+        // The Reference looks at the type around the object first. The library relies on the
+        // order of rustc: what implements `Any` is `'static`, also behind a reference.
+        let found = match by_trait[..] {
+            _ if by_trait.contains(&Found::Static) => Found::Static,
+            [one] => one,
+            [] => match n.rules.object {
+                ObjectBound::Is(found) => found,
+                ObjectBound::Unclear => n.error(span, unclear.into()),
+                ObjectBound::OfTrait if n.rules.elided.is_open() => Found::Open,
+                ObjectBound::OfTrait => Found::Static,
+            },
+            _ => n.error(span, unclear.into()),
         };
         n.list.push(n.here(found));
         Ok(())
@@ -855,9 +920,9 @@ impl Lower<'_> {
 
     /// Begins the bounds of an `impl Trait` type in the result of a function. The result has the
     /// lifetimes of the type: it can depend on all parameters of the function.
-    pub(super) fn begin_opaque(&mut self, bounds: &[Bound]) -> (Vec<Lt>, Option<Demands>) {
+    pub(super) fn begin_opaque(&mut self, bounds: &[Bound]) -> InOpaque {
         let Some(n) = &mut self.notes else {
-            return Default::default();
+            return InOpaque::default();
         };
         let captures = bounds.iter().find_map(|b| match b {
             Bound::Captures(args) => Some(args.lifetimes()),
@@ -874,8 +939,11 @@ impl Lower<'_> {
             ..OpaqueLifetimes::default()
         });
         n.binders.push(Vec::new());
-        let own = (0..n.params.len() as u32).map(Lt::Param).collect();
-        (own, Some(core::mem::take(&mut n.demands)))
+        InOpaque {
+            own: (0..n.params.len() as u32).map(Lt::Param).collect(),
+            outer: Some(core::mem::take(&mut n.demands)),
+            mark: n.in_bounds.len(),
+        }
     }
 
     /// Checks that `use<..>` in the bounds of an `impl Trait` type at `span` names all parameters
@@ -911,12 +979,27 @@ impl Lower<'_> {
         }
     }
 
-    pub(super) fn end_opaque(&mut self, index: usize, own: &[Lt], outer: Option<Demands>) {
-        if let (Some(n), Some(outer)) = (&mut self.notes, outer) {
-            n.binders.pop();
-            n.opaques[index].demands = core::mem::replace(&mut n.demands, outer);
-            n.list.extend_from_slice(own);
+    /// Ends the bounds of the `impl Trait` type `index` at `span`. Before the edition of 2024, a
+    /// free function or one of an inherent impl captures only the lifetimes in the bounds
+    /// (Reference, `type.impl-trait.generic-capture.edition2024`).
+    pub(super) fn end_opaque(&mut self, index: usize, inside: InOpaque, span: Span) {
+        let InOpaque { own, outer, mark } = inside;
+        let def = self.opaque_of.map(|d| self.sema.def(d));
+        let (Some(n), Some(outer)) = (&mut self.notes, outer) else {
+            return;
+        };
+        n.binders.pop();
+        let is_plain = matches!(def, Some(Def::Free(_) | Def::Inherent(..))) && !n.is_async;
+        let opaque = &mut n.opaques[index];
+        if is_plain && span.edition() < Edition::E2024 && opaque.captures.is_none() {
+            let named = own.iter().filter(|lt| match lt {
+                Lt::Param(i) => n.in_bounds[mark..].contains(&Found::Param(*i)),
+                _ => false,
+            });
+            opaque.captures = Some(named.copied().collect());
         }
+        opaque.demands = core::mem::replace(&mut n.demands, outer);
+        n.list.extend_from_slice(&own);
     }
 
     /// Adds a bound.

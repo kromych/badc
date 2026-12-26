@@ -611,6 +611,28 @@ fn builtin_constants_preserve_the_checked_operand_types() {
 }
 
 #[test]
+fn reflection_preserves_property_types_before_and_after_materialization() {
+    let src = r#"
+        enum Fruit : short { APPLE, BANANA }
+        constdef Count : short { A = 0, B = 1 }
+        $assert $Typeof(Fruit::names.len) == sz;
+        $assert $Typeof(Fruit::values.len) == sz;
+        $assert $Typeof(Fruit::members.len) == sz;
+        $assert $Typeof(Fruit::values[0]) == Fruit;
+        $assert $Typeof(Fruit::names[0]) == String;
+        $assert !$defined(Fruit::min);
+        $assert !$defined(Fruit::max);
+        $assert $Typeof(Count::min) == Count;
+        $assert $Typeof(Count::max) == Count;
+        $assert $Typeof(Fruit::values) == Fruit[];
+        $assert $Typeof(Fruit::names) == String[];
+        $assert $Typeof(Fruit.APPLE) == Fruit;
+        $assert $Typeof(Fruit::len) == sz;
+    "#;
+    analyze(src).unwrap();
+}
+
+#[test]
 fn compile_time_conditions_fold_with_their_operand_types() {
     // `$assert` and `$if` fold the checked condition, so arithmetic wraps to
     // the operands' type as in a constant; c3c 0.8.7 accepts each.

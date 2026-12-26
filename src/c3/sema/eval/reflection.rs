@@ -407,6 +407,9 @@ impl Analyzer {
             "is_generic" => self.in_defined_probe.then_some(ConstVal::Bool(false)),
             "is_ordered" => Some(ConstVal::Bool(self.type_is_ordered(tid))),
             "has_equals" => Some(ConstVal::Bool(self.type_has_equals(tid))),
+            "min" | "max" if matches!(&self.types.get(unw).kind, TypeKind::Enum(e) if !e.is_constset) => {
+                None
+            }
             "min" => self.type_min_val(unw),
             "max" => self.type_max_val(unw),
             _ => self.eval_type_access_const(tid, prop),

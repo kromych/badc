@@ -32,8 +32,8 @@ impl Analyzer {
             && let Some(n) = self.reflected_list_len(base)
         {
             return TypedExpr {
-                kind: TypedExprKind::Const(ConstVal::Uint(u128::from(n))),
-                ty: TypeId::USZ,
+                kind: TypedExprKind::Const(ConstVal::Int(i128::from(n))),
+                ty: TypeId::ISZ,
                 span,
             };
         }
@@ -138,33 +138,7 @@ impl Analyzer {
                 .eval_type_prop_const(tid, name)
                 .or_else(|| self.resolve_type_member_const(tid, name))
             {
-                if name == "kind" {
-                    return TypedExpr {
-                        kind: TypedExprKind::Const(cv),
-                        ty: self.type_kind_type(),
-                        span,
-                    };
-                }
-                if let ConstVal::List(items) = cv {
-                    let elem_ty = match name {
-                        "values" => tid,
-                        "generic_args" => TypeId::TYPEID,
-                        _ => self
-                            .lookup_type_in_scope("String")
-                            .unwrap_or(TypeId::STRING),
-                    };
-                    return self.reflected_list(&items, elem_ty, span);
-                }
-                let mut te = self.typed_expr_from_const_val(cv, span);
-                if matches!(name, "min" | "max" | "inf" | "nan") {
-                    te.ty = match &self.types.get(tid).kind {
-                        TypeKind::Enum(e) if !e.is_constset => e.backing,
-                        _ => tid,
-                    };
-                } else if matches!(name, "size" | "alignment" | "len" | "elements") {
-                    te.ty = TypeId::ISZ;
-                }
-                return te;
+                return self.typed_type_const(tid, name, cv, None, span);
             }
             self.ensure_pending_method_registered(tid, name);
             if let Some((fid, _)) = self.find_method_for_type(tid, name) {
@@ -347,93 +321,59 @@ impl Analyzer {
         expected: Option<TypeId>,
         span: Span,
     ) -> TypedExpr {
-        if prop == "kind" {
-            return TypedExpr {
-                kind: TypedExprKind::Const(cv),
-                ty: self.type_kind_type(),
-                span,
-            };
-        }
-        if let ConstVal::List(items) = cv {
-            if items.is_empty()
-                && let Some(exp) = expected
-                && !self.types.is_slice(self.types.unwrap_optional(exp))
-            {
-                return self.check_init_list(&[], exp, span);
-            }
-            let elem_ty = match prop {
-                "values" => tid,
-                "generic_args" => TypeId::TYPEID,
-                _ => self
-                    .lookup_type_in_scope("String")
-                    .unwrap_or(TypeId::STRING),
-            };
-            return self.reflected_list(&items, elem_ty, span);
-        }
-        let is_enum_variant_prop = matches!(self.types.get(tid).kind, TypeKind::Enum(_))
-            && !matches!(
-                prop,
-                "size"
-                    | "alignment"
-                    | "typeid"
-                    | "type"
-                    | "elements"
-                    | "len"
-                    | "values"
-                    | "names"
-                    | "methods"
-                    | "members"
-                    | "params"
-                    | "returns"
-                    | "inner"
-                    | "parent"
-                    | "parentof"
-                    | "min"
-                    | "max"
-                    | "inf"
-                    | "nan"
-                    | "name"
-                    | "qname"
-                    | "cname"
-                    | "generic_qname"
-                    | "generic_args"
-                    | "is_anonymous"
-                    | "is_nested"
-                    | "kind"
-                    | "is_generic"
-                    | "is_ordered"
-                    | "has_equals"
-            );
-        if let ConstVal::String(bytes) = cv {
-            let sty = if is_enum_variant_prop {
-                tid
-            } else {
-                self.lookup_type_in_scope("String")
-                    .unwrap_or(TypeId::STRING)
-            };
-            return TypedExpr {
-                kind: TypedExprKind::StringLit(bytes),
-                ty: sty,
-                span,
-            };
-        }
-        let rty = if is_enum_variant_prop {
-            tid
-        } else if matches!(prop, "min" | "max" | "inf" | "nan") {
-            match &self.types.get(tid).kind {
-                TypeKind::Enum(e) if !e.is_constset => e.backing,
-                _ => tid,
-            }
-        } else if matches!(prop, "size" | "alignment" | "len" | "elements") {
-            TypeId::ISZ
-        } else {
-            self.const_default_type(&cv)
+        let value = self.type_property_expr(tid, prop, cv, span);
+        let TypedExprKind::Const(ConstVal::List(items)) = &value.kind else {
+            return value;
         };
-        TypedExpr {
-            kind: TypedExprKind::Const(cv),
-            ty: rty,
-            span,
+        if items.is_empty()
+            && let Some(exp) = expected
+            && !self.types.is_slice(self.types.unwrap_optional(exp))
+        {
+            return self.check_init_list(&[], exp, span);
         }
+        if let Some(elem) = self.types.slice_elem(value.ty) {
+            self.materialize_const_list_as_slice(items, elem, span)
+        } else {
+            value
+        }
+    }
+
+    /// The checked property, before allocating any backing array. A
+    /// compile-time loop needs the list itself, a run-time user its slice.
+    pub(crate) fn type_property_expr(
+        &mut self,
+        tid: TypeId,
+        prop: &str,
+        cv: ConstVal,
+        span: Span,
+    ) -> TypedExpr {
+        let ty = match &cv {
+            ConstVal::List(items) if items.iter().any(|v| matches!(v, ConstVal::Member { .. })) => {
+                TypeId::CT_UNTYPED_LIST
+            }
+            ConstVal::List(_) => {
+                let elem_ty = match prop {
+                    "values" => tid,
+                    "generic_args" => TypeId::TYPEID,
+                    _ => self
+                        .lookup_type_in_scope("String")
+                        .unwrap_or(TypeId::STRING),
+                };
+                self.types.make_slice(elem_ty)
+            }
+            _ if prop == "kind" => self.type_kind_type(),
+            _ if matches!(prop, "min" | "max" | "inf" | "nan") => tid,
+            _ if matches!(prop, "size" | "alignment" | "len" | "elements") => TypeId::ISZ,
+            _ if matches!(&self.types.get(tid).kind, TypeKind::Enum(e) if e.variants.iter().any(|v| v.name == prop)) => {
+                tid
+            }
+            _ => return self.typed_expr_from_const_val(cv, span),
+        };
+        let kind = match cv {
+            ConstVal::String(s) => TypedExprKind::StringLit(s),
+            v => TypedExprKind::Const(v),
+        };
+        TypedExpr { kind, ty, span }
     }
 
     fn materialize_const_list_as_slice(

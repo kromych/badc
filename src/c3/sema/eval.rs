@@ -322,6 +322,9 @@ impl Analyzer {
             | ExprKind::CtTernary { .. }
             | ExprKind::BuiltinCall { .. }
             | ExprKind::Call { .. }
+            | ExprKind::TypeProp { .. }
+            | ExprKind::TypeAccess { .. }
+            | ExprKind::TypePropEval { .. }
             | ExprKind::Cast { .. } => self.eval_const_typed(expr).map(|(_, value)| value),
             ExprKind::StringLit(b) | ExprKind::BytesLit(b) => Some(ConstVal::String(b.clone())),
             ExprKind::Null => Some(ConstVal::Null),
@@ -389,19 +392,6 @@ impl Analyzer {
             } => self.eval_const_path_expr(segments, generic_args, expr.span),
             ExprKind::TypedInit { .. } => self.checked_init_value(expr).map(|(_, v)| v),
             ExprKind::Assign { .. } => self.eval_const_assign_expr(expr),
-            ExprKind::TypeProp { ty, prop, .. } if TYPE_PROPERTIES.contains(&prop.as_str()) => {
-                let tid = self.resolve_type(ty);
-                self.eval_type_prop_const(tid, prop)
-            }
-            ExprKind::TypeAccess { ty, name } => {
-                let tid = self.resolve_type(ty);
-                self.eval_type_access_const(tid, name)
-            }
-            ExprKind::TypePropEval { ty, prop_expr } => {
-                let tid = self.resolve_type(ty);
-                let name = self.eval_const_str_name(prop_expr)?;
-                self.eval_type_access_const(tid, &name)
-            }
             ExprKind::CtDefined(inner) => Some(ConstVal::Bool(
                 inner.iter().all(|e| self.eval_is_defined(e)),
             )),
@@ -1077,6 +1067,17 @@ impl Analyzer {
         Some(cv)
     }
 
+    fn fold_type_property(
+        &mut self,
+        tid: TypeId,
+        prop: &str,
+        cv: ConstVal,
+        span: crate::c3::span::Span,
+    ) -> Option<(TypeId, ConstVal)> {
+        let value = self.type_property_expr(tid, prop, cv, span);
+        Some((value.ty, self.fold_const(&value)?))
+    }
+
     pub(crate) fn eval_const_typed(&mut self, expr: &Expr) -> Option<(TypeId, ConstVal)> {
         let (ty, v) = self.eval_const_typed_inner(expr)?;
         Some((ty, self.bytes_as_scalar(v, ty)))
@@ -1159,12 +1160,12 @@ impl Analyzer {
             } => {
                 if generic_args.is_empty() && segments.len() == 2 && segments[0] == "untypedlist" {
                     let cv = self.eval_type_prop_const(TypeId::CT_UNTYPED_LIST, &segments[1])?;
-                    let rty = if segments[1] == "kind" {
-                        self.type_kind_type()
-                    } else {
-                        self.const_default_type(&cv)
-                    };
-                    return Some((rty, cv));
+                    return self.fold_type_property(
+                        TypeId::CT_UNTYPED_LIST,
+                        &segments[1],
+                        cv,
+                        expr.span,
+                    );
                 }
                 if generic_args.is_empty() && segments.len() >= 2 {
                     let mod_prefix = segments[..segments.len() - 1].join("::");
@@ -1180,35 +1181,21 @@ impl Analyzer {
             ExprKind::TypeAccess { ty, name } => {
                 let tid = self.resolve_type(ty);
                 let cv = self.eval_type_access_const(tid, name)?;
-                let rty = if matches!(self.types.get(tid).kind, TypeKind::Enum(_))
-                    && self.lookup_enum_variant_const(tid, name).is_some()
-                {
-                    tid
-                } else {
-                    self.const_default_type(&cv)
-                };
-                Some((rty, cv))
+                self.fold_type_property(tid, name, cv, expr.span)
             }
-            ExprKind::TypeProp { ty, prop, .. } if TYPE_PROPERTIES.contains(&prop.as_str()) => {
+            ExprKind::TypePropEval { ty, prop_expr } => {
+                let tid = self.resolve_type(ty);
+                let name = self.eval_const_str_name(prop_expr)?;
+                let cv = self.eval_type_access_const(tid, &name)?;
+                self.fold_type_property(tid, &name, cv, expr.span)
+            }
+            ExprKind::TypeProp { ty, prop, .. } => {
+                if !TYPE_PROPERTIES.contains(&prop.as_str()) {
+                    return None;
+                }
                 let tid = self.resolve_type(ty);
                 let cv = self.eval_type_prop_const(tid, prop)?;
-                let rty = if prop == "kind" {
-                    self.type_kind_type()
-                } else if prop == "values"
-                    && let TypeKind::Enum(ref el) = self.types.get(tid).kind
-                {
-                    self.types.make_array(tid, el.variants.len() as u64)
-                } else if matches!(prop.as_str(), "min" | "max" | "inf" | "nan") {
-                    match &self.types.get(tid).kind {
-                        TypeKind::Enum(e) if !e.is_constset => e.backing,
-                        _ => tid,
-                    }
-                } else if matches!(prop.as_str(), "size" | "alignment" | "len") {
-                    TypeId::ISZ
-                } else {
-                    self.const_default_type(&cv)
-                };
-                Some((rty, cv))
+                self.fold_type_property(tid, prop, cv, expr.span)
             }
             ExprKind::Field { base, name } => {
                 if let Some(read) = self.fold_const_member_read(expr) {

@@ -545,7 +545,11 @@ impl Sema {
                 Arg::Ty(t) => self.places(*t)?.positions.len(),
                 Arg::Const(_) => 0,
             };
-            let (own, rest) = lts.split_at(count);
+            let Some((own, rest)) = lts.split_at_checked(count) else {
+                let what = "internal error: the lifetimes of the arguments are not known up to";
+                let of = arg.ty().unwrap_or(self.tys.error);
+                return Err(self.type_error(what, of));
+            };
             out.push(own);
             lts = rest;
         }

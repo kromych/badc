@@ -2,6 +2,7 @@
 
 use crate::hash::HashMap;
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -325,11 +326,25 @@ pub struct TupleType {
     pub align: u64,
 }
 
+/// The lifetimes that the binder of a function pointer or an object type binds, if any.
+pub type BoundLifetimes = Option<Rc<[BoundAt]>>;
+
+/// The place of a lifetime of a binder.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct BoundAt {
+    /// The numbers of the parts that lead to the type that has the lifetime, and the number of the
+    /// lifetime there.
+    pub way: Vec<u16>,
+    /// The number of the lifetime among those of the binder, in the order of their first places.
+    pub lifetime: u16,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FnPtrType {
     pub params: Vec<TypeId>,
     pub ret: TypeId,
     pub call: CallKind,
+    pub binds: BoundLifetimes,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -341,6 +356,7 @@ pub struct DynTraitType {
     pub fn_sig: Option<(Vec<TypeId>, TypeId)>,
     /// The auto traits, with their names.
     pub autos: Vec<(usize, String)>,
+    pub binds: BoundLifetimes,
 }
 
 #[derive(Debug, Clone)]

@@ -80,3 +80,218 @@ impl T for u8 { extern "C" fn f() {} }
 fn main() {}
 -- error
 2:17 method `f` has an incompatible type for trait
+== which function pointers and objects are the same type
+use std::any::{Any, TypeId}; use std::borrow::Cow;
+trait Tr<'a> { fn t(&self, _: &'a str) {} } trait Tw<'a, 'b> {} trait Out { type O; }
+struct S<'a>(&'a u8); impl<'a> Out for S<'a> { type O = &'a u8; } impl Out for u8 { type O = u16; }
+type A<'x> = fn(&'x u8); type B<T> = fn(&T); type C<T> = fn(T); type D<'x> = &'x u8;
+fn of<T: 'static + ?Sized>() -> TypeId { TypeId::of::<T>() }
+fn of_val<T: 'static>(_: T) -> TypeId { TypeId::of::<T>() }
+trait Id { fn id(&self) -> TypeId; } impl<T: 'static> Id for T { fn id(&self) -> TypeId { TypeId::of::<T>() } }
+struct K<T>(T); impl<T: 'static> K<T> { const ID: TypeId = TypeId::of::<T>(); }
+fn stat(_: &'static u8) {} fn any(_: &u8) {} fn both<'a>(_: &'a u8, _: &'a u8) {} fn two(_: &u8, _: &u8) {} fn gen_<T>(_: T) {} fn early<'a: 'a>(_: &'a u8) {}
+fn main() {
+    let ids: Vec<(&str, TypeId)> = vec![
+        ("01", of::<fn(&'static u8)>()), ("02", of::<fn(&u8)>()), ("03", of::<for<'z> fn(&'z u8)>()),
+        ("04", of::<fn(&u8, &u8)>()), ("05", of::<for<'a> fn(&'a u8, &'a u8)>()), ("06", of::<for<'b, 'a> fn(&'a u8, &'b u8)>()), ("07", of::<for<'a> fn(&'a u8, &'static u8)>()), ("08", of::<for<'a> fn(&'static u8, &'a u8)>()),
+        ("09", of::<fn(&u8) -> &u8>()), ("10", of::<for<'a> fn(&'a u8) -> &'static u8>()), ("11", of::<fn(&'static u8) -> &'static u8>()),
+        ("12", of::<dyn Fn(&u8)>()), ("13", of::<dyn Fn(&'static u8)>()), ("14", of::<Box<dyn Fn(&u8)>>()), ("15", of::<Box<dyn Fn(&'static u8)>>()), ("16", of::<dyn Fn(&u8) + Send>()),
+        ("17", of::<dyn Tr<'static>>()), ("18", of::<dyn for<'a> Tr<'a>>()), ("19", of::<dyn for<'a> Tw<'a, 'a>>()), ("20", of::<dyn for<'a, 'b> Tw<'a, 'b>>()), ("21", of::<dyn for<'a> Tw<'a, 'static>>()),
+        ("22", of::<A<'static>>()), ("23", of::<B<u8>>()), ("24", of::<C<&'static u8>>()), ("25", of::<C<D<'static>>>()), ("26", of::<for<'q> fn(D<'q>)>()),
+        ("27", of::<fn(fn(&u8))>()), ("28", of::<fn(for<'b> fn(&'b u8))>()), ("29", of::<fn(fn(&'static u8))>()), ("30", of::<for<'a> fn(fn(&'a u8))>()),
+        ("32", of::<fn(<S<'static> as Out>::O)>()), ("33", of::<fn(<u8 as Out>::O)>()), ("34", of::<fn(u16)>()),
+        ("35", of::<fn(Cow<'_, str>)>()), ("36", of::<fn(Cow<'static, str>)>()), ("37", of::<fn(std::slice::Iter<'_, u8>)>()), ("38", of::<fn(std::slice::Iter<'static, u8>)>()),
+        ("39", of::<unsafe fn(&u8)>()), ("40", of::<unsafe fn(&'static u8)>()), ("41", of::<extern "C" fn(&u8)>()),
+        ("42", of::<Vec<fn(&u8)>>()), ("43", of::<Vec<fn(&'static u8)>>()), ("44", of::<(fn(&u8), u8)>()), ("45", of::<(fn(&'static u8), u8)>()), ("46", of::<[fn(&u8); 2]>()), ("47", of::<[fn(&'static u8); 2]>()), ("48", of::<&'static fn(&u8)>()), ("49", of::<Option<K<fn(&'static u8)>>>()), ("50", of::<Option<K<fn(&u8)>>>()),
+        ("51", of_val(stat as fn(&'static u8))), ("52", of_val(any as fn(&u8))), ("53", of_val(any as fn(&'static u8))), ("54", of_val(both as for<'a> fn(&'a u8, &'a u8))), ("55", of_val(two as fn(&u8, &u8))), ("56", of_val(two as for<'a> fn(&'a u8, &'a u8))),
+        ("57", (stat as fn(&'static u8)).id()), ("58", (any as fn(&u8)).id()), ("59", K::<fn(&u8)>::ID), ("60", K::<fn(&'static u8)>::ID),
+        ("61", { let f: fn(&u8) = any; of_val(f) }), ("62", { let f: fn(&'static u8) = any; of_val(f) }), ("63", { let f = any as fn(&u8); f.id() }), ("64", of_val(Box::new(|_: &u8| {}) as Box<dyn Fn(&u8)>)), ("65", of_val(Box::new(|_: &u8| {}) as Box<dyn Fn(&'static u8)>)),
+        ("66", of::<fn(&mut u8)>()), ("67", of::<fn(&'static mut u8)>()), ("68", of::<for<'a> fn(&'a mut Vec<&'a u8>)>()), ("69", of::<fn(&mut Vec<&u8>)>()), ("70", of::<for<'a> fn(&'a [&'a str]) -> Option<&'a str>>()),
+        ("71", of_val(gen_::<&'static u8> as fn(&'static u8))), ("72", of_val(early as fn(&'static u8))), ("73", of::<dyn Fn(&u8) -> Box<dyn Fn(&u8)>>()), ("74", of::<dyn Fn(&u8) -> Box<dyn Fn(&'static u8)>>()),
+    ];
+    for (n, a) in &ids { let same: Vec<&str> = ids.iter().filter(|(m, b)| a == b && m != n).map(|(m, _)| *m).collect(); println!("{n}: {}", same.join(" ")); }
+    let values: Vec<Box<dyn Any>> = vec![Box::new(stat as fn(&'static u8)), Box::new(any as fn(&u8)), Box::new(vec![any as fn(&u8)]), Box::new(Box::new(|_: &u8| {}) as Box<dyn Fn(&u8)>)];
+    for v in &values { println!("{} {} {} {}", v.is::<fn(&'static u8)>(), v.is::<fn(&u8)>(), v.is::<Vec<fn(&u8)>>(), v.is::<Box<dyn Fn(&u8)>>()); }
+    for v in values { match v.downcast::<fn(&u8)>() { Ok(f) => f(&5), Err(_) => print!("no ") } } println!();
+}
+-- prints
+01: 22 24 25 32 51 53 57 60 62 71 72
+02: 03 23 26 52 58 59 61 63
+03: 02 23 26 52 58 59 61 63
+04: 06 55
+05: 54 56
+06: 04 55
+07: 
+08: 
+09: 
+10: 
+11: 
+12: 
+13: 
+14: 64
+15: 65
+16: 
+17: 
+18: 
+19: 
+20: 
+21: 
+22: 01 24 25 32 51 53 57 60 62 71 72
+23: 02 03 26 52 58 59 61 63
+24: 01 22 25 32 51 53 57 60 62 71 72
+25: 01 22 24 32 51 53 57 60 62 71 72
+26: 02 03 23 52 58 59 61 63
+27: 28
+28: 27
+29: 
+30: 
+32: 01 22 24 25 51 53 57 60 62 71 72
+33: 34
+34: 33
+35: 
+36: 
+37: 
+38: 
+39: 
+40: 
+41: 
+42: 
+43: 
+44: 
+45: 
+46: 
+47: 
+48: 
+49: 
+50: 
+51: 01 22 24 25 32 53 57 60 62 71 72
+52: 02 03 23 26 58 59 61 63
+53: 01 22 24 25 32 51 57 60 62 71 72
+54: 05 56
+55: 04 06
+56: 05 54
+57: 01 22 24 25 32 51 53 60 62 71 72
+58: 02 03 23 26 52 59 61 63
+59: 02 03 23 26 52 58 61 63
+60: 01 22 24 25 32 51 53 57 62 71 72
+61: 02 03 23 26 52 58 59 63
+62: 01 22 24 25 32 51 53 57 60 71 72
+63: 02 03 23 26 52 58 59 61
+64: 14
+65: 15
+66: 
+67: 
+68: 
+69: 
+70: 
+71: 01 22 24 25 32 51 53 57 60 62 72
+72: 01 22 24 25 32 51 53 57 60 62 71
+73: 
+74: 
+true false false false
+false true false false
+false false true false
+false false false true
+no no no 
+== a function for one lifetime is not one for all
+use std::any::{Any, TypeId};
+use std::sync::Mutex;
+static KEPT: Mutex<Option<&'static str>> = Mutex::new(None);
+fn keep(x: &'static str) { *KEPT.lock().unwrap() = Some(x); }
+fn main() {
+    let any: Box<dyn Any> = Box::new(keep as fn(&'static str));
+    println!("{}", TypeId::of::<fn(&'static str)>() == TypeId::of::<for<'a> fn(&'a str)>());
+    match any.downcast_ref::<for<'a> fn(&'a str)>() {
+        Some(f) => {
+            f(&String::from("a string that is gone"));
+            println!("dangling: {}", KEPT.lock().unwrap().is_some());
+        }
+        None => println!("another type"),
+    }
+}
+-- prints
+false
+another type
+== impls for and conversions between types that bind lifetimes
+use std::any::{Any, TypeId}; use std::cell::{Cell, RefCell}; use std::collections::HashMap; use std::rc::Rc;
+trait T { fn m(&self) -> &'static str; const N: u8; type O: Default + std::fmt::Debug; }
+impl<A> T for fn(A) { fn m(&self) -> &'static str { "fn(A)" } const N: u8 = 1; type O = u8; }
+impl<A> T for fn(&A) { fn m(&self) -> &'static str { "fn(&A)" } const N: u8 = 2; type O = String; }
+impl<A> T for Box<dyn Fn(A)> { fn m(&self) -> &'static str { "Box<dyn Fn(A)>" } const N: u8 = 3; type O = (); }
+impl<A> T for Box<dyn Fn(&A)> { fn m(&self) -> &'static str { "Box<dyn Fn(&A)>" } const N: u8 = 4; type O = bool; }
+fn n<X: T>(_: &X) -> u8 { X::N } fn o<X: T>(_: &X) -> String { format!("{:?}", X::O::default()) }
+fn stat(x: &'static u8) {} fn any(x: &u8) {} fn len(x: &str) -> usize { x.len() } fn first<'a>(x: &'a str, _: &str) -> &'a str { &x[..1] }
+struct Holder { f: fn(&str) -> usize, b: Box<dyn Fn(&str) -> usize>, v: Vec<fn(&str) -> usize> }
+fn free(f: fn(&'static str) -> usize) -> usize { f("static") }
+fn free_all(v: Vec<fn(&'static str) -> usize>) -> usize { v.iter().map(|f| f("four")).sum() }
+fn free_box(b: Box<dyn Fn(&'static str) -> usize>) -> usize { b("box") }
+fn free_ref(r: &Vec<fn(&'static str) -> usize>) -> usize { r.len() + r[0]("x") }
+fn free_opt(o: Option<(fn(&'static str) -> usize, u8)>) -> usize { o.map_or(0, |(f, n)| f("opt") + n as usize) }
+trait Tr<'a> { fn t(&self, x: &'a str) -> &'a str; } struct P; impl<'a> Tr<'a> for P { fn t(&self, x: &'a str) -> &'a str { &x[1..] } }
+fn hr(t: &dyn for<'a> Tr<'a>) -> &dyn Tr<'static> { t }
+trait Sub: for<'a> Tr<'a> { fn s(&self) -> u8 { 9 } } impl Sub for P {}
+fn pick(b: bool) -> fn(&'static str) -> usize { if b { len as fn(&str) -> usize } else { |x| 77 } }
+static TABLE: [(&str, fn(&str) -> usize); 2] = [("len", len), ("two", |_| 2)];
+const F: fn(&str) -> usize = len; static G: &(dyn Fn(&str) -> usize + Sync) = &len;
+fn main() {
+    let (a, b): (fn(&'static u8), fn(&u8)) = (stat, any);
+    println!("{} {} {} {} {} {}", a.m(), b.m(), n(&a), n(&b), o(&a), o(&b));
+    let (c, d): (Box<dyn Fn(&'static u8)>, Box<dyn Fn(&u8)>) = (Box::new(stat), Box::new(any));
+    println!("{} {} {} {} {} {}", c.m(), d.m(), n(&c), n(&d), o(&c), o(&d));
+    let h = Holder { f: len, b: Box::new(len), v: vec![len, |x| x.len() * 2, F] };
+    println!("{} {} {} {}", free(h.f), free(F), free_ref(unsafe { std::mem::transmute::<&Vec<fn(&str) -> usize>, _>(&h.v) }), h.v[1]("abc"));
+    let v2: Vec<fn(&'static str) -> usize> = h.v; println!("{} {}", free_all(v2.clone()), free_ref(&v2));
+    println!("{} {}", free_box(h.b), free_opt(Some((len, 1))));
+    let o: Option<(fn(&str) -> usize, u8)> = Some((len, 3)); println!("{}", free_opt(o));
+    let p = P; let t: &dyn for<'a> Tr<'a> = &p; println!("{} {}", t.t("abc"), hr(t).t("xyz"));
+    let s: &dyn Sub = &p; let up: &dyn for<'a> Tr<'a> = s; let up2: &dyn Tr<'static> = s; println!("{} {} {}", up.t("sup"), up2.t("sup2"), s.s());
+    let b: Box<dyn Sub> = Box::new(P); let up: Box<dyn for<'a> Tr<'a>> = b; println!("{}", up.t("boxed"));
+    println!("{} {}", pick(true)("abc"), pick(false)("abc"));
+    let mut m: HashMap<TypeId, Box<dyn Any>> = HashMap::new();
+    m.insert(TypeId::of::<fn(&str) -> usize>(), Box::new(len as fn(&str) -> usize)); m.insert(TypeId::of::<fn(&'static str) -> usize>(), Box::new((|_| 5) as fn(&'static str) -> usize));
+    let get = m[&TypeId::of::<fn(&str) -> usize>()].downcast_ref::<fn(&str) -> usize>().unwrap(); let get2 = m[&TypeId::of::<fn(&'static str) -> usize>()].downcast_ref::<fn(&'static str) -> usize>().unwrap(); println!("{} {} {}", m.len(), get("hello"), get2("hello"));
+    println!("{} {} {}", TABLE[0].1("abcd"), TABLE[1].1("abcd"), G("abc"));
+    let cell: Cell<fn(&str) -> usize> = Cell::new(len); cell.set(|x| 1); println!("{}", cell.get()("abc"));
+    let r: Rc<RefCell<Vec<Box<dyn Fn(&str) -> String>>>> = Rc::default(); r.borrow_mut().push(Box::new(|x| x.to_uppercase())); r.borrow_mut().push(Box::new(|x| format!("<{x}>"))); println!("{:?}", r.borrow().iter().map(|f| f("q")).collect::<Vec<_>>());
+    let f: for<'a, 'b> fn(&'a str, &'b str) -> &'a str = first; let g: for<'a> fn(&'a str, &'a str) -> &'a str = f; let e: fn(&'static str, &'static str) -> &'static str = g; println!("{} {} {}", f("ab", "c"), g("cd", "e"), e("ef", "g"));
+    println!("{} {}", f as usize == e as usize, (g as *const ()) == (e as *const ()));
+    println!("{}", std::any::type_name::<fn(u8) -> u16>());
+    match Some(len as fn(&str) -> usize) { Some(f) if f("ab") == 2 => println!("two"), _ => println!("other") }
+}
+-- prints
+fn(A) fn(&A) 1 2 0 ""
+Box<dyn Fn(A)> Box<dyn Fn(&A)> 3 4 () false
+6 6 4 6
+16 4
+3 4
+6
+bc yz
+up up2 9
+oxed
+3 77
+2 5 5
+4 2 3
+1
+["Q", "<q>"]
+a c e
+true true
+fn(u8) -> u16
+two
+== associated types of impls for one lifetime and for all
+trait T { type O; fn o(&self) -> Self::O; }
+impl T for fn(&'static u8) { type O = u8; fn o(&self) -> u8 { 5 } }
+impl T for fn(&u8) { type O = String; fn o(&self) -> String { "all".into() } }
+fn a(_: &'static u8) {} fn b(_: &u8) {}
+fn both(x: fn(&'static u8), y: fn(&u8)) -> (<fn(&'static u8) as T>::O, <fn(&u8) as T>::O) { (x.o(), y.o()) }
+fn main() {
+    let n: <fn(&'static u8) as T>::O = 7;
+    let s: <fn(&u8) as T>::O = String::from("seven");
+    println!("{n} {s} {:?}", both(a, b));
+    let (x, y) = (a as fn(&'static u8), b as fn(&u8));
+    println!("{} {}", x.o() + 1, y.o() + "!");
+    println!("{}", std::mem::size_of::<<fn(&'static u8) as T>::O>() + std::mem::size_of::<<fn(&u8) as T>::O>());
+}
+-- prints
+7 seven (5, "all")
+6 all!
+25

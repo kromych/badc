@@ -611,6 +611,7 @@ impl Checker<'_> {
                     params: c.params,
                     ret: c.ret,
                     call: CallKind::default(),
+                    binds: OwnLifetimes::default(),
                 }))))
             }
             _ => None,

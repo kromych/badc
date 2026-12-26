@@ -66,7 +66,10 @@ conflicts with a borrow that is still needed is an error.
 - **Types** in the checker have no lifetimes. Without them, subtyping is equality
   (Reference, `subtype.kinds`), so inference and trait selection do not depend on
   them. A type with its lifetimes is such a type and a list with one lifetime for
-  each position (`positions.rs`), whose variance is computed once per type.
+  each position (`positions.rs`), whose variance is computed once per type. What
+  function pointers and objects in a type bind is its form (`forms.rs`), which
+  equality leaves out. It tells `for<'a> fn(&'a u8)` from `fn(&'static u8)` where that
+  matters: for `TypeId`, for instances, and between two impls.
 - **Declarations** (`lifetimes.rs`, `declared.rs`, `implied.rs`): elision, default
   bounds of objects, and what a well-formed type implies. Whoever relies on a
   well-formed type has it demanded.
@@ -134,8 +137,6 @@ With the feature `codegen_test` there are aids for work on the checks:
   that are not `const` in constants, bounds that a generic associated type has to
   repeat, language features without their feature gate (E0658), and all lints. Errors
   in the declarations of a dependency are not reported either.
-- **Types of function pointers** that differ only in the lifetimes that they bind
-  (`for<'a> fn(&'a u8)` and `fn(&'static u8)`) are one type for trait selection.
 - **Library.** Allocator parameters of collections, backtraces, and the vector
   functions of x86-64.
 - **`gen` blocks** run to their end when they are created.

@@ -292,15 +292,18 @@ impl Builder<'_, '_> {
             }
             ExprKind::Index { .. } => Ok(self.nothing(e)),
             ExprKind::Tuple(es) => self.tuple(e, es),
+            // Each element is coerced itself (Reference, `coerce.site.array`).
             ExprKind::Array(es) => {
-                let result = self.result(e);
+                let to = self.known_dest(e).map(|to| self.type_of(to));
+                let result = to.unwrap_or_else(|| self.result(e));
                 let elem = self.element(result);
                 let values = self.operands(es, |_, _| Some(elem))?;
                 values.into_iter().for_each(|v| self.arrives(v));
                 Ok(self.made(result))
             }
             ExprKind::ArrayRepeat { value, .. } => {
-                let result = self.result(e);
+                let to = self.known_dest(e).map(|to| self.type_of(to));
+                let result = to.unwrap_or_else(|| self.result(e));
                 let elem = self.element(result);
                 let one = self.consume(value)?;
                 self.pass(one, elem, value.span);

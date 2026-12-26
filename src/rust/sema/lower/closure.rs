@@ -76,7 +76,7 @@ impl Sema {
 
     /// The function `entry` of a closure. It takes the closure and the arguments.
     pub(super) fn closure_fn(&mut self, ty: Ty, entry: Entry) -> Res<FnId> {
-        if let Some(&f) = self.defs.instances.closures.get(&(ty, entry)) {
+        if let Some(&f) = self.defs.instances.closures.get(&Exact((ty, entry))) {
             return Ok(f);
         }
         let (id, args) = self.closure_parts(ty)?;
@@ -98,7 +98,7 @@ impl Sema {
         params.extend(own);
         let f = FnId(self.fn_sigs.len() as u32);
         self.fn_sigs.push(FnSig::internal("closure", params, ret));
-        self.defs.instances.closures.insert((ty, entry), f);
+        self.defs.instances.closures.insert(Exact((ty, entry)), f);
         self.request_owner(id, &args)?;
         Ok(f)
     }
@@ -120,13 +120,18 @@ impl Sema {
             ))
         })?;
         let closures = &mut self.defs.instances.closures;
-        closures.insert((ty, Entry::Once), once);
+        closures.insert(Exact((ty, Entry::Once)), once);
         Ok(once)
     }
 
     /// The function with the parameters of a closure without captures.
     pub(super) fn closure_pointer(&mut self, ty: Ty) -> Res<FnId> {
-        if let Some(&f) = self.defs.instances.closures.get(&(ty, Entry::Pointer)) {
+        if let Some(&f) = self
+            .defs
+            .instances
+            .closures
+            .get(&Exact((ty, Entry::Pointer)))
+        {
             return Ok(f);
         }
         let (id, args) = self.closure_parts(ty)?;
@@ -151,14 +156,14 @@ impl Sema {
             ))
         })?;
         let closures = &mut self.defs.instances.closures;
-        closures.insert((ty, Entry::Pointer), ptr);
+        closures.insert(Exact((ty, Entry::Pointer)), ptr);
         Ok(ptr)
     }
 
     /// The function that polls the state of an `async` block. The type gets it, and the
     /// function that drops the state, together with its layout.
     pub(super) fn poll_fn(&mut self, ty: Ty) -> Res<FnId> {
-        if let Some(&f) = self.defs.instances.closures.get(&(ty, Entry::Poll)) {
+        if let Some(&f) = self.defs.instances.closures.get(&Exact((ty, Entry::Poll))) {
             return Ok(f);
         }
         let state = self.type_id_of(ty)?;
@@ -186,8 +191,8 @@ impl Sema {
             ..FnSig::internal(&drop_name, alloc::vec![this], TY_UNIT)
         });
         let closures = &mut self.defs.instances.closures;
-        closures.insert((ty, Entry::Poll), f);
-        closures.insert((ty, Entry::Drop), drop_fn);
+        closures.insert(Exact((ty, Entry::Poll)), f);
+        closures.insert(Exact((ty, Entry::Drop)), drop_fn);
         let mut locals = Locals::default();
         let p = locals.param(LocalName::of("self"), this, false, Span::DUMMY);
         let body = HirBlock {
@@ -356,7 +361,7 @@ impl Lowerer<'_> {
         let Some((ready, pending, _)) = self.sema.poll_enum_info(poll) else {
             return self.err(span, "malformed `core::task::Poll`");
         };
-        let drop_fn = self.sema.defs.instances.closures[&(ty, Entry::Drop)];
+        let drop_fn = self.sema.defs.instances.closures[&Exact((ty, Entry::Drop))];
         if self.sema.completed_hir_fns.has(f) {
             return Ok(unresumed(captures, state, span));
         }

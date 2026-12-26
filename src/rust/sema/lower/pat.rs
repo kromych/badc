@@ -61,7 +61,8 @@ impl Lowerer<'_> {
         let from = self.ty_of(e)?;
         let to = to.unwrap_or(from);
         let is_reborrow = self.types.reborrows.contains_key(&expr_key(e));
-        if from != to || is_reborrow || !self.is_place(e) {
+        let is_same = self.sema.is_subtype(from, to);
+        if !is_same || is_reborrow || !self.is_place(e) {
             let value = as_value(self.expr_to(e, to)?);
             let mut place = self.extended_value(e, value);
             if pats.iter().any(|p| binds_ref(p)) {

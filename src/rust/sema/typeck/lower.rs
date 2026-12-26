@@ -296,15 +296,24 @@ impl<'a> Lower<'a> {
                 self.restore(outside);
                 TyKind::Ref(*mutable, inner)
             }
-            TypeExprKind::FnPtr(f) => {
-                self.enter_binder(&f.binder);
-                let (params, ret) = self.signature(&f.params, f.ret.as_deref())?;
-                self.leave_binder();
+            TypeExprKind::FnPtr(f) => self.with_notes(|s, mark| {
+                s.enter_binder(&f.binder);
+                let (params, ret) = s.signature(&f.params, f.ret.as_deref())?;
+                s.leave_binder();
+                let parts: Vec<Ty> = params.iter().chain([&ret]).copied().collect();
+                let binds = s.sema.binds(0, &parts, &s.noted_copy(mark))?;
                 let call = f.call;
-                TyKind::FnPtr(Rc::new(FnPtrTy { params, ret, call }))
-            }
+                Ok(TyKind::FnPtr(Rc::new(FnPtrTy {
+                    params,
+                    ret,
+                    call,
+                    binds,
+                })))
+            })?,
             TypeExprKind::Impl(bounds) => return self.opaque(te.span, bounds),
-            TypeExprKind::Dyn(bounds) => self.dyn_ty(bounds, te.span)?,
+            TypeExprKind::Dyn(bounds) => {
+                self.with_notes(|s, mark| s.dyn_ty(bounds, te.span, mark))?
+            }
             TypeExprKind::Qualified(q) => {
                 let Some(path) = &q.trait_path else {
                     return self.assoc_ty(&q.self_ty, &q.assoc, &q.args, te.span);
@@ -374,7 +383,7 @@ impl<'a> Lower<'a> {
     }
 
     /// The type of trait objects with these bounds.
-    fn dyn_ty(&mut self, bounds: &[Bound], span: Span) -> Res<TyKind> {
+    fn dyn_ty(&mut self, bounds: &[Bound], span: Span, mark: usize) -> Res<TyKind> {
         let (mut principal, mut autos) = (None, Vec::new());
         for bound in bounds {
             let at = match bound {
@@ -429,11 +438,23 @@ impl<'a> Lower<'a> {
         let assocs = assocs.into_iter().map(|a| (a.name, a.ty)).collect();
         autos.sort_unstable_by_key(|t| t.0);
         autos.dedup();
-        Ok(TyKind::Dyn(Rc::new(DynTy {
+        let own = match principal {
+            Principal::Trait(tid, _) => {
+                let decl = &self.sema.traits[tid.0 as usize].decl;
+                decl.generics.lifetimes.len()
+            }
+            _ => 0,
+        };
+        let binds = OwnLifetimes::default();
+        let mut object = DynTy {
             principal,
             assocs,
             autos,
-        })))
+            binds,
+        };
+        let lts = self.noted_copy(mark);
+        object.binds = self.sema.binds(own, &object.parts(), &lts)?;
+        Ok(TyKind::Dyn(Rc::new(object)))
     }
 
     /// The principal trait of a trait object, and the associated types that it fixes.
@@ -746,7 +767,7 @@ impl<'a> Lower<'a> {
                     assocs: Vec::new(),
                     span,
                 });
-                let kind = self.dyn_ty(&[bound], span)?;
+                let kind = self.with_notes(|s, mark| s.dyn_ty(&[bound], span, mark))?;
                 return Ok(self.sema.tys.mk(kind));
             }
             Some(TypeName::Module(_)) => "expected type, found module",

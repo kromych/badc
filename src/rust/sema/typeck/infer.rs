@@ -59,7 +59,7 @@ pub(crate) struct Infer {
     undo: Vec<Undo>,
     /// The types of the projections that were normalized, each with its variables resolved as
     /// they were. What they need is among the obligations since then.
-    projected: HashMap<Ty, Ty>,
+    projected: HashMap<Exact<Ty>, Ty>,
 }
 
 #[derive(Clone, Copy)]
@@ -227,7 +227,7 @@ impl Infer {
             match u {
                 Undo::Ty(i, kind) => self.vars[i as usize] = Slot::Free(kind),
                 Undo::Const(i) => self.consts[i as usize] = None,
-                Undo::Projected(ty) => _ = self.projected.remove(&ty),
+                Undo::Projected(ty) => _ = self.projected.remove(&Exact(ty)),
             }
         }
         self.vars.truncate(s.vars);
@@ -236,11 +236,11 @@ impl Infer {
 
     /// The type that [`Self::set_projected`] gave the projection `ty`.
     pub fn projected(&self, ty: Ty) -> Option<Ty> {
-        self.projected.get(&ty).copied()
+        self.projected.get(&Exact(ty)).copied()
     }
 
     pub fn set_projected(&mut self, ty: Ty, to: Ty) {
-        self.projected.insert(ty, to);
+        self.projected.insert(Exact(ty), to);
         self.undo.push(Undo::Projected(ty));
     }
 

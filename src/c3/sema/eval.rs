@@ -398,7 +398,8 @@ impl Analyzer {
             },
             _ => None,
         }?;
-        let ty = match elem {
+        let (item_ty, cv) = cv.into_list_item();
+        let ty = match elem.or(item_ty) {
             Some(e) if matches!(expr.kind, ExprKind::Slice { .. }) => self.types.make_slice(e),
             Some(e) => e,
             None if matches!(cv, ConstVal::List(_)) => TypeId::CT_UNTYPED_LIST,
@@ -591,7 +592,7 @@ impl Analyzer {
             }
             ExprKind::InitList(elems) => Some((
                 TypeId::CT_UNTYPED_LIST,
-                ConstVal::List(self.const_list_items(elems)?),
+                ConstVal::List(self.const_list_items(elems).ok()?),
             )),
             ExprKind::Unary {
                 op: UnaryOp::TempAddrOf,
@@ -698,6 +699,7 @@ impl Analyzer {
     }
 
     fn cast_const_val(&self, v: ConstVal, target: TypeId) -> Option<ConstVal> {
+        let (_, v) = v.into_list_item();
         let ut = self.types.underlying_repr(target);
         match self.types.get(ut).kind {
             TypeKind::Bool => Some(ConstVal::Bool(super::const_is_truthy(&v))),
@@ -762,10 +764,10 @@ impl Analyzer {
             ConstVal::Null => TypeId::VOID_PTR,
             ConstVal::Fault(_) => TypeId::FAULT,
             ConstVal::Typeid(_) => TypeId::TYPEID,
+            ConstVal::GlobalValue { ty, .. } | ConstVal::ListItem { ty, .. } => *ty,
             ConstVal::List(_)
             | ConstVal::GlobalAddr { .. }
             | ConstVal::GlobalSlice { .. }
-            | ConstVal::GlobalValue { .. }
             | ConstVal::Fn(_) => TypeId::VOID_PTR,
             ConstVal::Member { .. } => TypeId::INT,
         }

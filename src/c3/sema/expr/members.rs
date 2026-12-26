@@ -162,29 +162,19 @@ impl Analyzer {
         span: Span,
     ) -> TypedExpr {
         let tid = self.resolve_type(ty);
-        if tid.is_ct_only() {
-            if prop == "typeid" {
-                let tdisp = crate::c3::sema::eval::short_type_display(&self.types, tid);
-                let msg = if span == ty.span {
-                    format!("You cannot take the typeid of a compile time type '{tdisp}'.")
-                } else {
-                    format!("Cannot get typeid of '{tdisp}'.")
-                };
-                self.err(span, msg);
-                return TypedExpr {
-                    kind: TypedExprKind::Const(ConstVal::Int(0)),
-                    ty: expected.unwrap_or(TypeId::TYPEID),
-                    span,
-                };
-            }
-            let allowed = if tid == TypeId::CT_UNTYPED_LIST {
-                matches!(prop, "kind" | "name" | "qname")
+        if prop == "typeid" && !tid.has_typeid() {
+            let tdisp = crate::c3::sema::eval::short_type_display(&self.types, tid);
+            let msg = if span == ty.span {
+                format!("You cannot take the typeid of a compile time type '{tdisp}'.")
             } else {
-                matches!(prop, "kind" | "qname")
+                format!("Cannot get typeid of '{tdisp}'.")
             };
-            if !allowed {
-                return self.invalid_type_property(tid, prop, prop_span, expected, span);
-            }
+            self.err(span, msg);
+            return TypedExpr {
+                kind: TypedExprKind::Const(ConstVal::Int(0)),
+                ty: expected.unwrap_or(TypeId::TYPEID),
+                span,
+            };
         }
         if !TYPE_PROPERTIES.contains(&prop) {
             return self.invalid_type_property(tid, prop, prop_span, expected, span);

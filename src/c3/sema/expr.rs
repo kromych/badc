@@ -1402,7 +1402,7 @@ impl Analyzer {
             .get(name)
             .or_else(|| self.generic_type_env.get(name))
         {
-            if tid.is_ct_only() {
+            if !tid.has_typeid() {
                 self.err(
                     span,
                     format!(
@@ -1418,7 +1418,7 @@ impl Analyzer {
             });
         }
         if let Some((_, tid)) = self.check_ambiguous_unqualified_type(name, span) {
-            if tid.is_ct_only() {
+            if !tid.has_typeid() {
                 self.err(
                     span,
                     format!(

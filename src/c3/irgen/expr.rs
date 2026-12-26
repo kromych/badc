@@ -527,6 +527,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             | ConstVal::Fault(_)
             | ConstVal::Typeid(_)
             | ConstVal::List(_)
+            | ConstVal::ListItem { .. }
             | ConstVal::GlobalAddr { .. }
             | ConstVal::Fn(_)
             | ConstVal::Member { .. } => panic!(
@@ -1284,7 +1285,10 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 }
             }
             ConstVal::Fn(fid) => self.emit_any_fn_ref(FnId(*fid)),
-            ConstVal::List(_) | ConstVal::GlobalSlice { .. } | ConstVal::Member { .. } => panic!(
+            ConstVal::List(_)
+            | ConstVal::ListItem { .. }
+            | ConstVal::GlobalSlice { .. }
+            | ConstVal::Member { .. } => panic!(
                 "internal compiler error: a constant {} does not lower as `{}` at {}",
                 cv.form_name(),
                 self.m.typed.types.type_name(ty),

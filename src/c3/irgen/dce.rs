@@ -177,6 +177,7 @@ impl DceCtx<'_> {
                 }
             }
             ConstVal::Fn(fid) => self.enqueue_fn(FnId(*fid)),
+            ConstVal::ListItem { value, .. } => self.walk_const_val(value),
             ConstVal::List(items) => {
                 for it in items {
                     self.walk_const_val(it);

@@ -912,8 +912,9 @@ impl Analyzer {
                 self.ct_var_env.insert(iv.clone(), ConstVal::Int(i as i128));
                 self.ct_var_types.remove(iv);
             }
+            let (item_ty, item) = item.into_list_item();
             self.ct_var_env.insert(val_var.clone(), item);
-            if let Some(etid) = enum_item_ty {
+            if let Some(etid) = enum_item_ty.or(item_ty) {
                 self.ct_var_types.insert(val_var.clone(), etid);
             } else {
                 self.ct_var_types.remove(val_var);

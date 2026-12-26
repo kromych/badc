@@ -211,6 +211,10 @@ impl Analyzer {
     ) -> crate::c3::hir::TypedExpr {
         use crate::c3::hir::{TypedExpr, TypedExprKind};
         let kind = match cv {
+            ConstVal::ListItem { ty: item_ty, value } => {
+                let item = self.materialize_const_val(*value, Some(item_ty), Some(ty), span);
+                return self.coerce_expr(item, ty);
+            }
             ConstVal::String(b) => TypedExprKind::StringLit(b),
             ConstVal::Bytes(b) => TypedExprKind::BytesLit(b),
             ConstVal::Fn(fid) => TypedExprKind::FnRef(crate::c3::hir::FnId(fid)),

@@ -2025,7 +2025,14 @@ impl Analyzer {
         span: Span,
     ) -> TypedExpr {
         if let Some((ct_ty, cv)) = self.eval_const_ct_concat(lhs, rhs) {
-            let explicit = (ct_ty != TypeId::VOID_PTR).then_some(ct_ty);
+            if ct_ty == TypeId::CT_UNTYPED_LIST && expected.is_none() {
+                return TypedExpr {
+                    kind: TypedExprKind::Const(cv),
+                    ty: ct_ty,
+                    span,
+                };
+            }
+            let explicit = (ct_ty != TypeId::CT_UNTYPED_LIST).then_some(ct_ty);
             let exp = expected.or(explicit);
             return self.materialize_const_val(cv, explicit, exp, span);
         }

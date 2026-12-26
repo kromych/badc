@@ -2591,36 +2591,7 @@ fn ct_sprintf(fmt: &str, vals: &[ConstVal]) -> String {
             };
             if let Some(v) = vals.get(ai) {
                 ai += 1;
-                match (spec, v) {
-                    (b'x', ConstVal::Int(n)) => out.push_str(&format!("{n:x}")),
-                    (b'X', ConstVal::Int(n)) => out.push_str(&format!("{n:X}")),
-                    (b'x', ConstVal::Uint(n)) => out.push_str(&format!("{n:x}")),
-                    (b'X', ConstVal::Uint(n)) => out.push_str(&format!("{n:X}")),
-                    (_, ConstVal::Int(n)) => out.push_str(&format!("{n}")),
-                    (_, ConstVal::Uint(n)) => out.push_str(&format!("{n}")),
-                    (_, ConstVal::Float(f)) => out.push_str(&format!("{f}")),
-                    (_, ConstVal::Bool(b)) => out.push_str(if *b { "true" } else { "false" }),
-                    (_, ConstVal::String(b)) | (_, ConstVal::Bytes(b)) => {
-                        out.push_str(&String::from_utf8_lossy(b));
-                    }
-                    (_, ConstVal::Null) => out.push_str("null"),
-                    (_, ConstVal::Fault(f)) => out.push_str(&format!("fault({f})")),
-                    (_, ConstVal::Typeid(t)) => out.push_str(&format!("typeid({t:#x})")),
-                    (_, ConstVal::List(items)) => out.push_str(&format!("[{} items]", items.len())),
-                    (_, ConstVal::GlobalAddr { gid, offset }) => {
-                        out.push_str(&format!("&g{gid}+{offset}"));
-                    }
-                    (_, ConstVal::GlobalSlice { len, .. }) => {
-                        out.push_str(&format!("[{len} items]"));
-                    }
-                    (_, ConstVal::GlobalValue { gid, offset, .. }) => {
-                        out.push_str(&format!("g{gid}+{offset}"));
-                    }
-                    (_, ConstVal::Fn(fid)) => out.push_str(&format!("fn#{fid}")),
-                    (_, ConstVal::Member { field_idx, .. }) => {
-                        out.push_str(&format!("member#{field_idx}"))
-                    }
-                }
+                write_ct_value(&mut out, spec, v);
             }
         } else {
             out.push(bytes[i] as char);
@@ -2628,4 +2599,36 @@ fn ct_sprintf(fmt: &str, vals: &[ConstVal]) -> String {
         }
     }
     out
+}
+
+fn write_ct_value(out: &mut String, spec: u8, v: &ConstVal) {
+    match (spec, v) {
+        (_, ConstVal::ListItem { value, .. }) => write_ct_value(out, spec, value),
+        (b'x', ConstVal::Int(n)) => out.push_str(&format!("{n:x}")),
+        (b'X', ConstVal::Int(n)) => out.push_str(&format!("{n:X}")),
+        (b'x', ConstVal::Uint(n)) => out.push_str(&format!("{n:x}")),
+        (b'X', ConstVal::Uint(n)) => out.push_str(&format!("{n:X}")),
+        (_, ConstVal::Int(n)) => out.push_str(&format!("{n}")),
+        (_, ConstVal::Uint(n)) => out.push_str(&format!("{n}")),
+        (_, ConstVal::Float(f)) => out.push_str(&format!("{f}")),
+        (_, ConstVal::Bool(b)) => out.push_str(if *b { "true" } else { "false" }),
+        (_, ConstVal::String(b)) | (_, ConstVal::Bytes(b)) => {
+            out.push_str(&String::from_utf8_lossy(b));
+        }
+        (_, ConstVal::Null) => out.push_str("null"),
+        (_, ConstVal::Fault(f)) => out.push_str(&format!("fault({f})")),
+        (_, ConstVal::Typeid(t)) => out.push_str(&format!("typeid({t:#x})")),
+        (_, ConstVal::List(items)) => out.push_str(&format!("[{} items]", items.len())),
+        (_, ConstVal::GlobalAddr { gid, offset }) => {
+            out.push_str(&format!("&g{gid}+{offset}"));
+        }
+        (_, ConstVal::GlobalSlice { len, .. }) => {
+            out.push_str(&format!("[{len} items]"));
+        }
+        (_, ConstVal::GlobalValue { gid, offset, .. }) => {
+            out.push_str(&format!("g{gid}+{offset}"));
+        }
+        (_, ConstVal::Fn(fid)) => out.push_str(&format!("fn#{fid}")),
+        (_, ConstVal::Member { field_idx, .. }) => out.push_str(&format!("member#{field_idx}")),
+    }
 }

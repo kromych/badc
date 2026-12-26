@@ -2022,23 +2022,9 @@ impl Analyzer {
         {
             return None;
         }
-        let cv = self.eval_const_expr(expr)?;
-        let explicit_elem_ty = if let ExprKind::Ident(n) = &base.kind
-            && let Some(&bty) = self.ct_var_types.get(n)
-        {
-            self.types
-                .array_info(bty)
-                .map(|(e, _)| e)
-                .or_else(|| self.types.vector_info(bty).map(|(e, _)| e))
-                .or_else(|| self.types.slice_elem(bty))
-        } else if let ExprKind::TypeProp { ty, prop, .. } = &base.kind
-            && prop == "values"
-        {
-            Some(self.resolve_type(ty))
-        } else {
-            None
-        };
-        Some(self.materialize_const_val(cv, explicit_elem_ty, expected, span))
+        let (ty, cv) = self.eval_const_typed(expr)?;
+        let elem = (!ty.is_ct_only()).then_some(ty);
+        Some(self.materialize_const_val(cv, elem, expected, span))
     }
 
     pub(super) fn resolve_field_eval_name(&mut self, name_expr: &Expr) -> Option<String> {

@@ -202,102 +202,58 @@ impl Analyzer {
         self.unpack_ct_seq(ty, &cv)
     }
 
+    /// Preserve a checked element type until extraction from a heterogeneous
+    /// sequence. Ordinary literals already carry their natural type.
+    pub(super) fn list_item(&self, ty: TypeId, value: ConstVal) -> ConstVal {
+        if ty.is_ct_only()
+            || matches!(value, ConstVal::ListItem { .. })
+            || (!matches!(value, ConstVal::Bytes(_)) && ty == self.const_default_type(&value))
+        {
+            value
+        } else {
+            ConstVal::ListItem {
+                ty,
+                value: alloc::boxed::Box::new(value),
+            }
+        }
+    }
+
     pub(in crate::c3::sema) fn const_list_items(
         &mut self,
         elems: &[crate::c3::ast::InitElem],
-    ) -> Option<Vec<ConstVal>> {
+    ) -> Result<Vec<ConstVal>, crate::c3::span::Span> {
         let mut items = Vec::with_capacity(elems.len());
         for el in elems {
             if el.designator.is_some() {
-                return None;
+                return Err(el.span);
             }
             if el.is_splat {
-                let Some((_, values)) = self.const_splat(&el.value) else {
+                let Some((elem, values)) = self.const_splat(&el.value) else {
                     self.err(
                         el.span,
                         "Expected a constant sequence to expand in this list.",
                     );
-                    return None;
+                    return Err(el.span);
                 };
-                items.extend(values);
+                if let Some(elem) = elem {
+                    items.extend(values.into_iter().map(|v| self.list_item(elem, v)));
+                } else {
+                    items.extend(values);
+                }
             } else {
-                items.push(self.eval_const_expr(&el.value)?);
+                let (ty, value) = self.eval_const_typed(&el.value).ok_or(el.value.span)?;
+                items.push(self.list_item(ty, value));
             }
         }
-        Some(items)
+        Ok(items)
     }
 
     fn ct_iterable_items(&mut self, expr: &Expr) -> Option<Vec<ConstVal>> {
         match &expr.kind {
-            ExprKind::InitList(elems) if elems.iter().any(|el| el.is_splat) => {
-                self.const_list_items(elems)
-            }
-            ExprKind::InitList(elems) => elems
-                .iter()
-                .map(|e| self.checked_const(&e.value, None).map(|(_, v)| v))
-                .collect(),
             ExprKind::VectorLit(elems) => elems
                 .iter()
                 .map(|e| self.checked_const(e, None).map(|(_, v)| v))
                 .collect(),
-            ExprKind::TypeProp { ty, prop, .. } => {
-                let tid = self.resolve_type(ty);
-                let unw = self.types.unwrap_distinct(tid);
-                if prop == "params" {
-                    return Some(match &self.types.get(unw).kind {
-                        TypeKind::FnPtr { params, .. } => (0..params.len())
-                            .map(|i| ConstVal::Member {
-                                owner_ty: tid,
-                                field_idx: i as u32,
-                            })
-                            .collect(),
-                        _ => return None,
-                    });
-                }
-                if prop == "members" {
-                    return Some(match &self.types.get(unw).kind {
-                        TypeKind::Struct(sl) => {
-                            let count = self
-                                .struct_direct_members
-                                .get(&unw)
-                                .map_or(sl.fields.len(), Vec::len);
-                            (0..count)
-                                .map(|i| ConstVal::Member {
-                                    owner_ty: unw,
-                                    field_idx: i as u32,
-                                })
-                                .collect()
-                        }
-                        TypeKind::Bitstruct(bl) => (0..bl.fields.len())
-                            .map(|i| ConstVal::Member {
-                                owner_ty: unw,
-                                field_idx: i as u32,
-                            })
-                            .collect(),
-                        TypeKind::Enum(el) => (0..el.assoc_fields.len())
-                            .map(|i| ConstVal::Member {
-                                owner_ty: unw,
-                                field_idx: i as u32,
-                            })
-                            .collect(),
-                        _ => return None,
-                    });
-                }
-                if let TypeKind::Enum(el) = self.types.get(unw).kind.clone() {
-                    if prop == "values" {
-                        return Some(el.variants.iter().map(|v| ConstVal::Int(v.value)).collect());
-                    }
-                    if prop == "names" {
-                        return Some(
-                            el.variants
-                                .iter()
-                                .map(|v| ConstVal::String(v.name.as_bytes().to_vec()))
-                                .collect(),
-                        );
-                    }
-                }
-                None
-            }
             _ => match self.eval_const_typed(expr) {
                 Some((_, ConstVal::List(items))) => Some(items),
                 Some((ty, ConstVal::Bytes(bytes))) => {
@@ -593,7 +549,8 @@ impl Analyzer {
                             .get(name)
                             .copied()
                             .unwrap_or_else(|| self.const_default_type(&lv));
-                        if let Some((new_ty, nv)) = self.eval_const_ct_concat_vals(lty, lv, rty, rv)
+                        if let Some((new_ty, nv)) =
+                            self.eval_const_ct_concat_vals((lhs, lty, lv), (rhs, rty, rv))
                         {
                             if self.ct_untyped_vars.contains(name) || !self.types.is_slice(lty) {
                                 self.ct_var_types.insert(name.clone(), new_ty);

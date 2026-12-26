@@ -463,6 +463,16 @@ impl Analyzer {
                 stmts,
                 value: Some(value),
             } => {
+                // The temporaries for a dynamic base or start in a[i:n]
+                // contribute only to the pointer when n folds in isolation.
+                if let TypedExprKind::SliceMake { len, .. } = &value.kind
+                    && stmts
+                        .iter()
+                        .all(|s| matches!(s.kind, TypedStmtKind::VarInit { .. }))
+                    && let Some(n) = self.fold_const(len)
+                {
+                    return Some(n);
+                }
                 if self.fold_stmts(stmts, temps)?.is_some() {
                     return None;
                 }

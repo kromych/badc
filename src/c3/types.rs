@@ -1,5 +1,6 @@
 //! Type representation and target-aware layout calculation for C3.
 
+use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
@@ -49,6 +50,11 @@ impl TypeId {
         )
     }
 
+    /// An untyped list has a typeid even though it has no run-time storage.
+    pub(crate) fn has_typeid(self) -> bool {
+        !matches!(self, Self::CT_MEMBER_REF | Self::CT_REFLECT_REF)
+    }
+
     pub fn index(self) -> usize {
         self.0 as usize
     }
@@ -66,6 +72,12 @@ pub enum ConstVal {
     Fault(u32),
     Typeid(u64),
     List(Vec<ConstVal>),
+    /// A member of an untyped list whose folded form alone would lose
+    /// its type (e.g. a struct in bytes, or a short integer).
+    ListItem {
+        ty: TypeId,
+        value: Box<ConstVal>,
+    },
     GlobalAddr {
         gid: u32,
         offset: i64,
@@ -89,6 +101,13 @@ pub enum ConstVal {
 }
 
 impl ConstVal {
+    pub(crate) fn into_list_item(self) -> (Option<TypeId>, Self) {
+        match self {
+            Self::ListItem { ty, value } => (Some(ty), *value),
+            value => (None, value),
+        }
+    }
+
     /// The name of the variant, for internal errors.
     pub fn form_name(&self) -> &'static str {
         match self {
@@ -102,6 +121,7 @@ impl ConstVal {
             ConstVal::Fault(_) => "Fault",
             ConstVal::Typeid(_) => "Typeid",
             ConstVal::List(_) => "List",
+            ConstVal::ListItem { .. } => "ListItem",
             ConstVal::GlobalAddr { .. } => "GlobalAddr",
             ConstVal::GlobalSlice { .. } => "GlobalSlice",
             ConstVal::GlobalValue { .. } => "GlobalValue",

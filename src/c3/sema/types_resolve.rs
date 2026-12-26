@@ -2469,9 +2469,6 @@ impl Analyzer {
                 return self.wrap_fn_typeof_tid(fid);
             }
         }
-        if matches!(e.kind, ExprKind::InitList(_)) {
-            return TypeId::CT_UNTYPED_LIST;
-        }
         if let ExprKind::Call { callee, args, .. } = &inner.kind
             && let ExprKind::Ident(ref cname) = callee.kind
             && cname == "$reflect"

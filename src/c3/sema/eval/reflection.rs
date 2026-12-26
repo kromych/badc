@@ -204,12 +204,11 @@ impl Analyzer {
     }
 
     pub(crate) fn eval_type_prop_const(&mut self, tid: TypeId, prop: &str) -> Option<ConstVal> {
-        if tid == TypeId::CT_UNTYPED_LIST {
-            return match prop {
-                "kind" => Some(ConstVal::Int(21)),
-                "name" | "qname" => Some(ConstVal::String(b"untypedlist".to_vec())),
-                _ => None,
-            };
+        if tid.is_ct_only()
+            && !matches!(prop, "kind" | "qname")
+            && !(tid.has_typeid() && matches!(prop, "typeid" | "name"))
+        {
+            return None;
         }
         if matches!(prop, "size" | "alignment" | "members") && !self.require_layout(tid) {
             return None;

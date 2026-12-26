@@ -711,6 +711,25 @@ fn inferred_compile_time_variables_keep_checked_member_types() {
 }
 
 #[test]
+fn constant_slice_lengths_do_not_depend_on_dynamic_starts() {
+    analyze(
+        "fn void check(int k, int* p, int[] s) { int[4] a; \
+         var $x = a[k:1+1].len; var $y = p[k:2].len; var $z = s[k:2].len; \
+         $assert $x == 2 && $y == 2 && $z == 2; }",
+    )
+    .unwrap();
+    for e in ["p[k..2].len", "p[0:k].len"] {
+        let src = format!("fn void f(int* p, int k) {{ var $x = {e}; }}");
+        analyze(&src).unwrap_err();
+    }
+    // A runtime use still evaluates the start expression exactly once.
+    assert_eq!(
+        run_all("fn int main() { int k = 0; int[4] a; int n = (int)a[k++:2].len; return k+n; }"),
+        3
+    );
+}
+
+#[test]
 fn typeid_fields_use_checked_type_properties() {
     analyze(
         "enum Fruit { APPLE, BANANA } fn sz f(typeid t) => t.size; \
@@ -2805,6 +2824,107 @@ fn an_untyped_list_is_indexed_at_compile_time() {
          return a[0] + s[1] + (int)t.len - 1; }}\n"
     );
     assert_eq!(run_all(&typed), 32);
+}
+
+#[test]
+fn static_struct_splats_copy_the_parent_before_overrides() {
+    let src = r#"
+        struct Parent { int a; int b; }
+        struct Child { inline Parent p; int c; }
+        const Parent BASE = {1, 2};
+        const Child WHOLE = { .a = 5, .b = 6, .c = 9 };
+        Child one = { ...BASE, .b = 7, .c = 8 };
+        Child two = { ...WHOLE, .b = 3 };
+        fn int main() {
+            Child obj = one;
+            obj = { ...obj, .c = 4 };
+            return obj.a + obj.b + obj.c + two.a + two.b + two.c;
+        }
+    "#;
+    assert_eq!(run_all(src), 29);
+    let mutable = src
+        .replace("const Parent BASE", "Parent base")
+        .replace("...BASE", "...base");
+    let errors = analyze(&mutable).unwrap_err();
+    assert!(
+        errors.iter().any(|e| e.message.contains("constant value")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn appending_to_a_checked_array_checks_the_element_conversion() {
+    analyze(
+        "fn void f() { var $xs = (short[2]){4,2} +++ 5; \
+         $assert $Typeof($xs) == short[3] && $xs[2] == 5; }",
+    )
+    .unwrap();
+    for (value, msg) in [
+        ("(short[2]){4,2} +++ 70000", "out of range"),
+        ("x\"1122\" +++ 500", "out of range"),
+        ("(int[2]){1,2} +++ true", "implicitly convert"),
+        ("(int[2]){1,2} +++ 2.0f", "implicitly be converted"),
+        ("(int[2]){1,2} +++ \"abc\"", "implicitly convert"),
+        ("\"abc\" +++ (int[2]){1,2}", "char array"),
+    ] {
+        let src = format!("fn void f() {{ var $xs = {value}; }}");
+        let errors = analyze(&src).unwrap_err();
+        assert!(
+            errors.iter().any(|e| e.message.contains(msg)),
+            "{src}: {errors:?}"
+        );
+    }
+}
+
+#[test]
+fn untyped_list_elements_keep_their_checked_types() {
+    let src = r#"
+        struct Pack { short kind; char len; }
+        fn int main() {
+            var $xs = { (Pack){4,2}, (short[2]){4,2}, (short)3 };
+            $assert $Typeof({ 1 }) == untypedlist;
+            $assert $Typeof($xs) == untypedlist::typeid;
+            $assert $Typeof($xs[0]) == Pack;
+            $assert $Typeof($xs[1]) == short[2];
+            $assert $Typeof($xs[2]) == short;
+            $assert $xs[0].kind == 4 && $xs[0].len == 2 && $xs[1][1] == 2;
+            $assert ({ (Pack){4,2} })[0].kind == 4;
+            $foreach $x : { (short)1, (short)2 }:
+                $assert $Typeof($x) == short;
+            $endforeach
+            var $ys = { 1 } +++ (short)2 +++ x"1122";
+            $assert $ys.len == 3 && $Typeof($ys[1]) == short && $ys[2][1] == 0x22;
+            return $xs[0].kind + $xs[0].len + $xs[1][1] + $xs[2];
+        }
+    "#;
+    assert_eq!(run_all(src), 11);
+    let src = "fn int main() { var $xs = { (short)12, (short)13 }; \
+               int[] x = $xs; int[2] y = $xs; return x[0] + y[1]; }";
+    assert_eq!(run_all(src), 25);
+}
+
+#[test]
+fn constant_lists_do_not_discard_designators_or_pad_short_initializers() {
+    for (value, msg) in [
+        ("{ .kind = 1 }", "not a valid member of 'untypedlist'"),
+        ("{ [0] = 1 }", "not a valid member of 'untypedlist'"),
+        (
+            "$Typeof({ .kind = 1 }) == untypedlist",
+            "not a valid member of 'untypedlist'",
+        ),
+        (
+            "$Typeof({ x }) == untypedlist",
+            "only have constant elements",
+        ),
+        ("(short[2]){4} +++ (short)1", "Too few"),
+    ] {
+        let src = format!("fn void f(int x) {{ var $xs = {value}; }}");
+        let errors = analyze(&src).unwrap_err();
+        assert!(
+            errors.iter().any(|e| e.message.contains(msg)),
+            "{src}: {errors:?}"
+        );
+    }
 }
 
 /// A runtime macro argument prevents folding even if the return value

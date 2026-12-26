@@ -7,9 +7,7 @@ use crate::badc_backend::object::elf_abi::{
     SHF_ALLOC, SHF_LINK_ORDER, SHF_WRITE, STT_FUNC, STT_SECTION,
 };
 
-use crate::badc_backend::linker::relocatable::{
-    EtRel, EtSection, EtSym, EtSymRef, RelinkOptions, link_relocatable, parse_et_rel,
-};
+use crate::badc_backend::linker::relocatable::{EtRel, EtSection, EtSym, EtSymRef, parse_et_rel};
 use crate::{
     CompileOptions, Compiler, Hardening, NativeOptions, OutputKind, PatchableEntry, Profiling,
     Target, emit_native_with_options,
@@ -193,6 +191,7 @@ fn fentry_area_x86_64_options() -> NativeOptions {
 }
 
 #[test]
+#[cfg(badc_x86_64)]
 fn x86_64_call_padding_form_matches_gcc() {
     crate::badc_codegen::ssa::reg_alloc::with_default_registers(|| {
         // -O2 -fpatchable-function-entry=16,16 -pg -mfentry -mrecord-mcount
@@ -264,6 +263,7 @@ fn x86_64_call_padding_form_matches_gcc() {
 }
 
 #[test]
+#[cfg(badc_x86_64)]
 fn an_area_without_nops_ahead_of_the_symbol_starts_at_it() {
     crate::badc_codegen::ssa::reg_alloc::with_default_registers(|| {
         // -fpatchable-function-entry=16: `one` at the area's first byte,
@@ -291,6 +291,7 @@ fn an_area_without_nops_ahead_of_the_symbol_starts_at_it() {
 }
 
 #[test]
+#[cfg(badc_aarch64)]
 fn aarch64_call_ops_form_matches_gcc() {
     // -fpatchable-function-entry=4,2 -fmin-function-alignment=8: two
     // NOPs at an 8-byte aligned address (the literal slot), the symbol,
@@ -373,6 +374,7 @@ fn aarch64_protected(patchable: PatchableEntry, bti: bool, pac_ret: bool) -> EtR
 }
 
 #[test]
+#[cfg(badc_aarch64)]
 fn aarch64_signing_follows_the_nops() {
     // -mbranch-protection=pac-ret -fpatchable-function-entry=4,2:
     // the two NOPs open the entry and `PACIASP` follows them. A patcher
@@ -406,6 +408,7 @@ fn aarch64_signing_follows_the_nops() {
 }
 
 #[test]
+#[cfg(badc_aarch64)]
 fn aarch64_a_signed_entry_with_a_nop_area_takes_its_own_landing_pad() {
     // -mbranch-protection=pac-ret+bti -fpatchable-function-entry=4,2:
     // `BTI C`, the NOPs, then `PACIASP`. `PACIASP` stands in for the pad
@@ -435,6 +438,9 @@ fn aarch64_a_signed_entry_with_a_nop_area_takes_its_own_landing_pad() {
 #[test]
 fn the_area_takes_the_function_alignment_on_both_targets() {
     for (target, nop) in [(Target::LinuxX64, 1usize), (Target::LinuxAarch64, 4)] {
+        if !super::native_target_enabled(target) {
+            continue;
+        }
         let rel = compile(
             SRC,
             target,
@@ -465,6 +471,7 @@ fn the_area_takes_the_function_alignment_on_both_targets() {
 }
 
 #[test]
+#[cfg(badc_x86_64)]
 fn mcount_form_calls_after_the_prologue() {
     crate::badc_codegen::ssa::reg_alloc::with_default_registers(|| {
         // -pg -mno-fentry -mrecord-mcount: `one` is `push %rbp; mov
@@ -503,6 +510,7 @@ fn mcount_form_calls_after_the_prologue() {
 }
 
 #[test]
+#[cfg(badc_x86_64)]
 fn nop_mcount_puts_a_nop_of_the_calls_width_in_its_place() {
     // -pg -mfentry -mnop-mcount -mrecord-mcount: `nopl 0x0(%rax,%rax,1)`
     // at the entry, recorded, and no `__fentry__` reference.
@@ -530,6 +538,7 @@ fn nop_mcount_puts_a_nop_of_the_calls_width_in_its_place() {
 }
 
 #[test]
+#[cfg(badc_x86_64)]
 fn the_landing_pad_leads_the_nops_and_the_call() {
     // -fcf-protection=branch -fpatchable-function-entry=3,1 -pg -mfentry:
     // `endbr64` at the symbol, the two NOPs, then the call,
@@ -569,78 +578,85 @@ fn the_landing_pad_leads_the_nops_and_the_call() {
 /// site, so a patched call runs on both exits; the frame path follows the
 /// test and opens with the prologue, signed on AArch64.
 #[test]
+#[cfg(feature = "optimizer")]
 fn an_early_return_follows_the_patch_site() {
     const GUARD_SRC: &str = "extern void sink(int);\n\
         int guard(int x) { if (x < 0) return -1; sink(x); sink(x + 1); return x; }\n";
-    let rel = compile(
-        GUARD_SRC,
-        Target::LinuxX64,
-        NativeOptions {
-            optimize: true,
-            patchable_function_entry: PatchableEntry { nops: 3, before: 1 },
-            profiling: Profiling {
-                enabled: true,
-                fentry: true,
-                record_mcount: true,
-                nop_mcount: false,
+    if cfg!(badc_x86_64) {
+        let rel = compile(
+            GUARD_SRC,
+            Target::LinuxX64,
+            NativeOptions {
+                optimize: true,
+                patchable_function_entry: PatchableEntry { nops: 3, before: 1 },
+                profiling: Profiling {
+                    enabled: true,
+                    fentry: true,
+                    record_mcount: true,
+                    nop_mcount: false,
+                },
+                hardening: Hardening {
+                    cf_protection_branch: true,
+                    ..Hardening::NONE
+                },
+                ..NativeOptions::default()
             },
-            hardening: Hardening {
-                cf_protection_branch: true,
-                ..Hardening::NONE
-            },
-            ..NativeOptions::default()
-        },
-    );
-    let f = func(&rel, "guard");
-    let at = f.value as usize;
-    let bytes = &rel.sections[section_of(f)].bytes[at..at + f.size as usize];
-    assert_eq!(&bytes[..6], &[0xf3, 0x0f, 0x1e, 0xfa, X86_NOP, X86_NOP]);
-    plt32_call_at(&rel, f, f.value + 6, "__fentry__");
-    let insns = super::perf_codegen::x64_insns(&bytes[11..]);
-    let test = insns.iter().position(|i| i.is_jcc()).expect("the test");
-    // The prologue of the frame with no pointer the `-O` default builds:
-    // `sub rsp, imm8`, or a push where the pushes alone keep rsp aligned.
-    let opens = |i: &super::perf_codegen::X64Insn| {
-        (i.op == 0x83 && i.modrm == Some(0xEC)) || (0x50..=0x57).contains(&i.op)
-    };
-    assert!(
-        opens(&insns[test + 1]),
-        "the frame past the test: {insns:x?}"
-    );
-    let exit = insns.iter().position(|i| i.at == insns[test].target());
-    assert!(exit.is_some_and(|e| e > test + 1), "{insns:x?}");
+        );
+        let f = func(&rel, "guard");
+        let at = f.value as usize;
+        let bytes = &rel.sections[section_of(f)].bytes[at..at + f.size as usize];
+        assert_eq!(&bytes[..6], &[0xf3, 0x0f, 0x1e, 0xfa, X86_NOP, X86_NOP]);
+        plt32_call_at(&rel, f, f.value + 6, "__fentry__");
+        let insns = super::perf_codegen::x64_insns(&bytes[11..]);
+        let test = insns.iter().position(|i| i.is_jcc()).expect("the test");
+        // The prologue of the frame with no pointer the `-O` default builds:
+        // `sub rsp, imm8`, or a push where the pushes alone keep rsp aligned.
+        let opens = |i: &super::perf_codegen::X64Insn| {
+            (i.op == 0x83 && i.modrm == Some(0xEC)) || (0x50..=0x57).contains(&i.op)
+        };
+        assert!(
+            opens(&insns[test + 1]),
+            "the frame past the test: {insns:x?}"
+        );
+        let exit = insns.iter().position(|i| i.at == insns[test].target());
+        assert!(exit.is_some_and(|e| e > test + 1), "{insns:x?}");
+    }
 
-    let rel = compile(
-        GUARD_SRC,
-        Target::LinuxAarch64,
-        NativeOptions {
-            optimize: true,
-            patchable_function_entry: PatchableEntry { nops: 4, before: 2 },
-            hardening: Hardening {
-                bti: true,
-                pac_ret: true,
-                ..Hardening::NONE
+    if cfg!(badc_aarch64) {
+        let rel = compile(
+            GUARD_SRC,
+            Target::LinuxAarch64,
+            NativeOptions {
+                optimize: true,
+                patchable_function_entry: PatchableEntry { nops: 4, before: 2 },
+                hardening: Hardening {
+                    bti: true,
+                    pac_ret: true,
+                    ..Hardening::NONE
+                },
+                ..NativeOptions::default()
             },
-            ..NativeOptions::default()
-        },
-    );
-    let words = entry_words(&rel, "guard", 12);
-    assert_eq!(words[..3], [A64_BTI_C, A64_NOP, A64_NOP]);
-    let sign = words
-        .iter()
-        .position(|w| *w == A64_PACIASP)
-        .expect("the frame path signs");
-    // `B.cond`, `CBZ` or `CBNZ` closes the test.
-    let test = u32::from_le_bytes(words[sign - 1]);
-    assert!(
-        test & 0xFF00_0010 == 0x5400_0000 || test & 0x7E00_0000 == 0x3400_0000,
-        "{words:x?}"
-    );
-    assert!(sign > 4, "the test follows the patch site: {words:x?}");
+        );
+        let words = entry_words(&rel, "guard", 12);
+        assert_eq!(words[..3], [A64_BTI_C, A64_NOP, A64_NOP]);
+        let sign = words
+            .iter()
+            .position(|w| *w == A64_PACIASP)
+            .expect("the frame path signs");
+        // `B.cond`, `CBZ` or `CBNZ` closes the test.
+        let test = u32::from_le_bytes(words[sign - 1]);
+        assert!(
+            test & 0xFF00_0010 == 0x5400_0000 || test & 0x7E00_0000 == 0x3400_0000,
+            "{words:x?}"
+        );
+        assert!(sign > 4, "the test follows the patch site: {words:x?}");
+    }
 }
 
 #[test]
+#[cfg(badc_x86_64)]
 fn the_records_survive_a_relocatable_merge() {
+    use crate::badc_backend::linker::relocatable::{RelinkOptions, link_relocatable};
     // A relocatable merge (`ld -r`) keeps one section of the name: both
     // units' records land there and the `__mcount_loc` entries in one
     // table.
@@ -740,7 +756,7 @@ fn the_function_check_prefixes_each_prototyped_definition() {
         ..Sanitize::default()
     };
     let signature = crate::badc_codegen::op::FUNCTION_PREFIX_SIGNATURE;
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let options = CompileOptions::default()
             .with_no_entry_point(true)
             .with_sanitize(sanitize);

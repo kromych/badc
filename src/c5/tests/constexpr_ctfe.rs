@@ -809,6 +809,7 @@ fn ctfe_does_not_read_a_zero_initialized_mutable_object() {
 /// is no branch the solver may settle: the loop keeps its exit test.
 #[cfg(feature = "linker")]
 #[test]
+#[cfg(feature = "optimizer")]
 fn ipsccp_does_not_settle_a_branch_on_an_indeterminate_word() {
     let src = "\
         struct bits { int s : 11; unsigned u : 13; };\n\
@@ -835,7 +836,7 @@ fn ipsccp_does_not_settle_a_branch_on_an_indeterminate_word() {
     let (body, _) = super::codegen::optimized_function_with(
         src,
         "main",
-        Target::LinuxAarch64,
+        super::test_elf_target(),
         CompileOptions::default(),
     );
     assert_eq!(
@@ -850,9 +851,10 @@ fn ipsccp_does_not_settle_a_branch_on_an_indeterminate_word() {
 /// call, where it had stopped the compiler.
 #[cfg(feature = "linker")]
 #[test]
+#[cfg(all(feature = "optimizer", feature = "inline-asm"))]
 fn ctfe_gives_up_at_a_try_region() {
     let src = super::load_fixture("seh_finally.c");
-    for target in [Target::WindowsX64, Target::WindowsAarch64] {
+    for &target in super::PE_TARGETS {
         let (body, _) = super::codegen::optimized_function_with(
             &src,
             "main",
@@ -868,6 +870,7 @@ fn ctfe_gives_up_at_a_try_region() {
 /// the interpreter's own frame record in its place.
 #[cfg(feature = "linker")]
 #[test]
+#[cfg(all(feature = "optimizer", badc_x86_64))]
 fn ctfe_does_not_run_an_intrinsic_that_reads_the_machine() {
     let src = super::load_fixture("msvc_intrinsics_self_declared.c");
     let (body, _) = super::codegen::optimized_function_with(

@@ -2910,18 +2910,20 @@ fn an_unsigned_enums_bit_field_reads_unsigned_on_the_pe_targets() {
           return _Generic((enum kind)0, unsigned int: 0, default: 1)\n\
             + (read_k(&v) == K4 ? 0 : 2); }\n";
     for target in [Target::WindowsX64, Target::WindowsAarch64] {
-        for optimize in [false, true] {
-            let dump = super::perf_codegen::ssa_dump_for(SRC, "read_k", target, optimize);
-            assert!(
-                dump.contains("op=and") && dump.contains("rhs_imm=7"),
-                "{target:?}:\n{dump}"
-            );
-            assert!(
-                !["op=shl", "op=shr", "op=sar"]
-                    .iter()
-                    .any(|op| dump.contains(op)),
-                "{target:?}: the read extends the field's sign:\n{dump}"
-            );
+        if super::native_target_enabled(target) {
+            for &optimize in super::optimization_levels() {
+                let dump = super::perf_codegen::ssa_dump_for(SRC, "read_k", target, optimize);
+                assert!(
+                    dump.contains("op=and") && dump.contains("rhs_imm=7"),
+                    "{target:?}:\n{dump}"
+                );
+                assert!(
+                    !["op=shl", "op=shr", "op=sar"]
+                        .iter()
+                        .any(|op| dump.contains(op)),
+                    "{target:?}: the read extends the field's sign:\n{dump}"
+                );
+            }
         }
         let program = Compiler::with_target(SRC.to_string(), target)
             .compile()

@@ -9,8 +9,14 @@ use std::sync::OnceLock;
 fn sets() -> &'static [(Target, bool, Vec<u8>)] {
     static SETS: OnceLock<Vec<(Target, bool, Vec<u8>)>> = OnceLock::new();
     SETS.get_or_init(|| {
-        let jobs: Vec<(Target, bool)> = (Target::NATIVE.iter())
-            .flat_map(|&t| [(t, false), (t, true)])
+        let jobs: Vec<(Target, bool)> = super::native_targets()
+            // The Windows stack probes in compiler_rt.c use file-scope assembly.
+            .filter(|t| !t.is_windows() || cfg!(feature = "assembler"))
+            .flat_map(|t| {
+                super::optimization_levels()
+                    .iter()
+                    .map(move |&optimize| (t, optimize))
+            })
             .chain(
                 [Target::Wasm32Wasi, Target::Wasm64Wasi]
                     .into_iter()

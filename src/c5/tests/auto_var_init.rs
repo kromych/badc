@@ -106,7 +106,7 @@ mod jit_lane {
     /// program's own stores before any read a correct program makes, so
     /// no result may move, and the promotion has to take the extra
     /// store in its stride.
-    #[cfg(all(feature = "assembler", feature = "linker"))]
+    #[cfg(all(feature = "assembler", feature = "linker", feature = "optimizer"))]
     #[test]
     fn zero_leaves_every_fixture_result_unchanged() {
         use super::program_for;
@@ -168,6 +168,9 @@ fn text_for(src: &str, target: Target, mode: AutoVarInit, optimize: bool) -> all
 #[cfg(feature = "linker")]
 fn the_attribute_and_a_register_binding_opt_out() {
     for (target, sp) in [(Target::LinuxX64, "rsp"), (Target::LinuxAarch64, "sp")] {
+        if !super::native_target_enabled(target) {
+            continue;
+        }
         let opted_out = alloc::format!(
             "int trailing(int v) {{ int __attribute__((uninitialized)) x; x = v; return x; }}\n\
              int leading(int v) {{ __attribute__((uninitialized)) int a[4]; a[0] = v; return a[0]; }}\n\
@@ -195,10 +198,11 @@ fn the_attribute_and_a_register_binding_opt_out() {
 /// immediate the emitters skip, so the text is the unflagged one.
 #[test]
 #[cfg(feature = "linker")]
+#[cfg(feature = "optimizer")]
 fn a_promoted_scalar_written_before_any_read_costs_nothing_at_o() {
     let src = "int f(int v) { int x; x = v * 3; return x + 1; }\n\
                long g(long *p) { long n; n = *p; return n; }\n";
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         for mode in [AutoVarInit::Zero, AutoVarInit::Pattern] {
             assert_eq!(
                 text_for(src, target, mode, true),

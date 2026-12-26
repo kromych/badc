@@ -22,7 +22,7 @@ const VEC: &str = "typedef long long __m128i __attribute__((vector_size(16))); \
 /// Every emitted unit needs an entry point.
 const MAIN: &str = " int main(void) { return 0; }";
 
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", badc_x86_64))]
 fn emitted(src: &str) -> Vec<u8> {
     use crate::{NativeOptions, Target};
     let program = super::compile_str_bare_for(&format!("{VEC}{src}{MAIN}"), Target::LinuxX64);
@@ -34,7 +34,7 @@ fn emitted(src: &str) -> Vec<u8> {
     .expect("emit_native for linux-x64")
 }
 
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", badc_x86_64))]
 #[track_caller]
 fn assert_emits(src: &str, expected: &[u8], what: &str) {
     let bytes = emitted(src);
@@ -47,7 +47,7 @@ fn assert_emits(src: &str, expected: &[u8], what: &str) {
 /// The 128-bit operands are memory-resident and 8-byte aligned, so every
 /// transfer is `movdqu`: `f3 44 0f 6f` (load into xmm14/xmm15) and
 /// `f3 44 0f 7f` (store).
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", badc_x86_64))]
 #[test]
 fn transfers_use_unaligned_moves() {
     crate::badc_codegen::ssa::reg_alloc::with_default_registers(|| {
@@ -66,7 +66,7 @@ fn transfers_use_unaligned_moves() {
     })
 }
 
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", badc_x86_64))]
 #[test]
 fn sse2_packed_ops_emit_their_instruction() {
     // Every two-operand form is `<op> %xmm14, %xmm15`, so the encodings
@@ -132,7 +132,7 @@ fn sse2_packed_ops_emit_their_instruction() {
     }
 }
 
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", badc_x86_64))]
 #[test]
 fn shifts_take_the_immediate_form_for_a_constant_count() {
     // psllw  $0x3, %xmm15   66 41 0f 71 f7 03
@@ -174,7 +174,7 @@ fn shifts_take_the_immediate_form_for_a_constant_count() {
     );
 }
 
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", badc_x86_64))]
 #[test]
 fn a_runtime_shift_count_takes_the_register_form() {
     // movq %rcx, %xmm14 then psrlq %xmm14, %xmm15   66 45 0f d3 fe
@@ -191,7 +191,7 @@ fn a_runtime_shift_count_takes_the_register_form() {
     );
 }
 
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", badc_x86_64))]
 #[test]
 fn shuffles_carry_their_immediate() {
     // pshufd  $0x93, %xmm14, %xmm15   66 45 0f 70 fe 93
@@ -229,7 +229,7 @@ fn shuffles_carry_their_immediate() {
 /// A 128-bit row with no SSE encoding takes its VEX form at `-O0`, the
 /// first source loaded into the destination: `vpsllvd %xmm14, %xmm15,
 /// %xmm15` is `c4 42 01 47 fe`, `vpsrlvq` `c4 42 81 45 fe`.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", badc_x86_64))]
 #[test]
 fn a_vex_only_row_takes_its_vex_form_in_memory() {
     let v4si = "typedef int __v4si_ __attribute__((vector_size(16))); ";
@@ -250,7 +250,7 @@ fn a_vex_only_row_takes_its_vex_form_in_memory() {
 
 /// The SSSE3 forms take the 0F38 map, `66 45 0f 38 <op> fe`; PALIGNR's
 /// builtin counts bits and the instruction bytes.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", badc_x86_64))]
 #[test]
 fn ssse3_ops_emit_their_instruction() {
     for (builtin, opcode, unary) in [
@@ -286,7 +286,7 @@ fn ssse3_ops_emit_their_instruction() {
 }
 
 /// The SSE4.1 forms and PCMPGTQ take the 0F38 map, the immediate blends 0F3A.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", badc_x86_64))]
 #[test]
 fn sse41_ops_emit_their_instruction() {
     for (builtin, opcode, unary) in [
@@ -342,7 +342,7 @@ fn sse41_ops_emit_their_instruction() {
     }
 }
 
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", badc_x86_64))]
 #[test]
 fn element_access_uses_the_extract_and_insert_instructions() {
     crate::badc_codegen::ssa::reg_alloc::with_default_registers(|| {
@@ -418,7 +418,7 @@ fn element_access_uses_the_extract_and_insert_instructions() {
     })
 }
 
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", badc_x86_64))]
 #[test]
 fn aes_and_carryless_multiply_emit_their_instruction() {
     // aesenc     %xmm14, %xmm15   66 45 0f 38 dc fe
@@ -459,7 +459,7 @@ fn aes_and_carryless_multiply_emit_their_instruction() {
     );
 }
 
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", badc_x86_64))]
 #[test]
 fn rdrand_reports_its_carry_flag() {
     crate::badc_codegen::ssa::reg_alloc::with_default_registers(|| {
@@ -482,7 +482,7 @@ fn rdrand_reports_its_carry_flag() {
 
 /// The bundled headers reach the same instructions through the `_mm_*`
 /// spellings, including the macro forms that carry an immediate.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "inline-asm", badc_x86_64))]
 #[test]
 fn the_bundled_headers_reach_the_instructions() {
     crate::badc_codegen::ssa::reg_alloc::with_default_registers(|| {
@@ -629,6 +629,9 @@ fn natively_on_avx512(src: &str, want: i32) {
             && std::arch::is_x86_feature_detected!("vpclmulqdq");
         if host {
             for optimize in [false, true] {
+                if optimize && !cfg!(feature = "optimizer") {
+                    continue;
+                }
                 let code = super::jit::jit_exit_bare_in_child(src, optimize);
                 assert_eq!(code, want, "native, optimize={optimize}");
             }
@@ -641,6 +644,7 @@ fn natively_on_avx512(src: &str, want: i32) {
 /// spilled when the banks are cut to one register each (two general
 /// registers), keeps its whole width in its slot: `_mm_sad_epu8` against it
 /// sums the block natively at -O as at the full register file.
+#[cfg(all(feature = "headers", feature = "inline-asm", feature = "optimizer"))]
 #[cfg(all(
     target_arch = "x86_64",
     any(target_os = "linux", target_os = "windows")
@@ -841,7 +845,7 @@ fn the_roundings_are_rows_the_interpreter_runs() {
 /// $0x19, %xmm14, %xmm15, %xmm15` is `c4 41 00 c2 fe 19`), and the
 /// interpreter gives each predicate's lanes and raises invalid for a
 /// signaling NaN under the quiet ones too, `_CMP_FALSE_OQ` included.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", badc_x86_64))]
 #[test]
 fn the_avx_compares_are_rows_at_every_predicate() {
     assert_emits(
@@ -850,6 +854,11 @@ fn the_avx_compares_are_rows_at_every_predicate() {
         &[0xc4, 0x41, 0x00, 0xc2, 0xfe, 0x19],
         "vcmpps",
     );
+}
+
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
+#[test]
+fn the_interpreter_runs_avx_compare_predicates() {
     let src = "#include <immintrin.h>\n#include <fenv.h>\n#include <string.h>\n\
         static int lanes(__m128 r) { unsigned u[4]; memcpy(u, &r, 16); \
             return (u[0] != 0) | (u[1] != 0) << 1 | (u[2] != 0) << 2 | (u[3] != 0) << 3; }\n\
@@ -1061,6 +1070,9 @@ fn the_x86_system_builtins_emit_their_instruction() {
         let program = Compiler::with_target(src.to_string(), target)
             .compile()
             .unwrap_or_else(|e| panic!("{target:?}: {e}"));
+        if !super::native_target_enabled(target) {
+            continue;
+        }
         let bytes = crate::badc_backend::object::emit_native_single_tu_for_test(
             &program,
             target,
@@ -1116,7 +1128,7 @@ fn the_x86_system_builtins_emit_their_instruction() {
 /// RFLAGS pair, with the builtins `rdtscp` and `writeeflags_u64`. `_xgetbv`
 /// is gcc's `long long` on Linux and MSVC's `unsigned __int64` intrinsic on
 /// Windows, where every name here is one.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "inline-asm", badc_x86_64))]
 #[test]
 fn the_x86_system_wrappers_emit_their_instruction() {
     use crate::{Compiler, NativeOptions, Target};
@@ -1323,23 +1335,26 @@ fn the_msvc_system_intrinsics_emit_their_instruction() {
         output_kind: OutputKind::Relocatable,
         ..NativeOptions::default()
     };
-    let obj = crate::emit_native_with_options(&program, Target::WindowsX64, nopts.clone())
-        .expect("emit the object");
-    let fits = |w: &[u8], p: Pattern| w.iter().zip(p).all(|(b, (v, m))| b & m == *v);
-    for (i, (ret, call, patterns)) in CASES.iter().enumerate() {
-        let bytes = super::codegen::function_bytes(&obj, &alloc::format!("f{i}"));
-        let found = (patterns.iter()).any(|p| bytes.windows(p.len()).any(|w| fits(w, p)));
-        assert!(found, "{call}: {patterns:02x?} not in {bytes:02x?}");
-        if call.starts_with("__vmx") && *ret == "unsigned char" {
-            let flags = [[0x0f, 0x94], [0x0f, 0x92]];
-            assert!(
-                flags.iter().all(|f| bytes.windows(2).any(|w| w == f)),
-                "{call}: setz and setc not in {bytes:02x?}"
-            );
+    if super::native_target_enabled(Target::WindowsX64) {
+        let obj = crate::emit_native_with_options(&program, Target::WindowsX64, nopts.clone())
+            .expect("emit the object");
+        let fits = |w: &[u8], p: Pattern| w.iter().zip(p).all(|(b, (v, m))| b & m == *v);
+        for (i, (ret, call, patterns)) in CASES.iter().enumerate() {
+            let bytes = super::codegen::function_bytes(&obj, &alloc::format!("f{i}"));
+            let found = (patterns.iter()).any(|p| bytes.windows(p.len()).any(|w| fits(w, p)));
+            assert!(found, "{call}: {patterns:02x?} not in {bytes:02x?}");
+            if call.starts_with("__vmx") && *ret == "unsigned char" {
+                let flags = [[0x0f, 0x94], [0x0f, 0x92]];
+                assert!(
+                    flags.iter().all(|f| bytes.windows(2).any(|w| w == f)),
+                    "{call}: setz and setc not in {bytes:02x?}"
+                );
+            }
         }
     }
     // `_byteswap_ulong` is the UCRT's function until `#pragma intrinsic`
     // names it, as under cl without `/Oi`.
+    #[cfg(feature = "inline-asm")]
     for (pragma, swaps) in [("", false), ("#pragma intrinsic(_byteswap_ulong)\n", true)] {
         let src = alloc::format!(
             "#include <intrin.h>\n{pragma}unsigned long f(unsigned long x) {{ return _byteswap_ulong(x); }}\n"
@@ -1348,6 +1363,9 @@ fn the_msvc_system_intrinsics_emit_their_instruction() {
         let program = Compiler::with_options(src, Target::WindowsX64, opts)
             .compile()
             .unwrap_or_else(|e| panic!("{e}"));
+        if !super::native_target_enabled(Target::WindowsX64) {
+            continue;
+        }
         let obj = crate::emit_native_with_options(&program, Target::WindowsX64, nopts.clone())
             .expect("emit the object");
         let bytes = super::codegen::function_bytes(&obj, "f");
@@ -1402,13 +1420,15 @@ fn a_definition_of_an_intrinsic_needs_pragma_function() {
         output_kind: OutputKind::Relocatable,
         ..NativeOptions::default()
     };
-    let obj = crate::emit_native_with_options(&program, Target::WindowsX64, nopts)
-        .expect("emit the object");
-    let f = super::codegen::function_bytes(&obj, "f");
-    assert!(
-        !f.windows(2).any(|w| w == [0x0f, 0x03]) && f.contains(&0xe8),
-        "f calls the definition, not `lsl`: {f:02x?}"
-    );
+    if super::native_target_enabled(Target::WindowsX64) {
+        let obj = crate::emit_native_with_options(&program, Target::WindowsX64, nopts)
+            .expect("emit the object");
+        let f = super::codegen::function_bytes(&obj, "f");
+        assert!(
+            !f.windows(2).any(|w| w == [0x0f, 0x03]) && f.contains(&0xe8),
+            "f calls the definition, not `lsl`: {f:02x?}"
+        );
+    }
     let restored = alloc::format!(
         "#pragma function(__segmentlimit)\n#pragma intrinsic(__segmentlimit)\n{body}"
     );
@@ -1430,29 +1450,31 @@ fn the_msvc_string_intrinsics_emit_rep_stos_and_rep_movs() {
             __movsq(q, q + 64, n);\n\
         }\n\
         int main(void) { return 0; }\n";
-    let program = Compiler::with_target(src.into(), Target::WindowsX64)
-        .compile()
-        .unwrap_or_else(|e| panic!("{e}"));
-    let bytes = crate::badc_backend::object::emit_native_single_tu_for_test(
-        &program,
-        Target::WindowsX64,
-        NativeOptions::default(),
-    )
-    .expect("emit_native");
-    for (needle, what) in [
-        (&[0xf3u8, 0xaa][..], "rep stosb"),
-        (&[0x66, 0xf3, 0xab][..], "rep stosw"),
-        (&[0xf3, 0xab][..], "rep stosl"),
-        (&[0xf3, 0x48, 0xab][..], "rep stosq"),
-        (&[0xf3, 0xa4][..], "rep movsb"),
-        (&[0x66, 0xf3, 0xa5][..], "rep movsw"),
-        (&[0xf3, 0xa5][..], "rep movsl"),
-        (&[0xf3, 0x48, 0xa5][..], "rep movsq"),
-    ] {
-        assert!(
-            bytes.windows(needle.len()).any(|w| w == needle),
-            "{what}: {needle:02x?} not in the emitted code"
-        );
+    if cfg!(feature = "inline-asm") && super::native_target_enabled(Target::WindowsX64) {
+        let program = Compiler::with_target(src.into(), Target::WindowsX64)
+            .compile()
+            .unwrap_or_else(|e| panic!("{e}"));
+        let bytes = crate::badc_backend::object::emit_native_single_tu_for_test(
+            &program,
+            Target::WindowsX64,
+            NativeOptions::default(),
+        )
+        .expect("emit_native");
+        for (needle, what) in [
+            (&[0xf3u8, 0xaa][..], "rep stosb"),
+            (&[0x66, 0xf3, 0xab][..], "rep stosw"),
+            (&[0xf3, 0xab][..], "rep stosl"),
+            (&[0xf3, 0x48, 0xab][..], "rep stosq"),
+            (&[0xf3, 0xa4][..], "rep movsb"),
+            (&[0x66, 0xf3, 0xa5][..], "rep movsw"),
+            (&[0xf3, 0xa5][..], "rep movsl"),
+            (&[0xf3, 0x48, 0xa5][..], "rep movsq"),
+        ] {
+            assert!(
+                bytes.windows(needle.len()).any(|w| w == needle),
+                "{what}: {needle:02x?} not in the emitted code"
+            );
+        }
     }
     let err = Compiler::with_target(
         "void f(unsigned char *b) { __stosb(b, 0, 1); }\n".into(),
@@ -1468,7 +1490,7 @@ fn the_msvc_string_intrinsics_emit_rep_stos_and_rep_movs() {
 /// folding to a constant. The interpreter runs CPUID as zero in every
 /// register, so there the maximum is 0 and `__get_cpuid` rejects the leaf,
 /// leaving its outputs as they were.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "inline-asm"))]
 #[test]
 fn cpuid_h_executes_the_instruction() {
     use crate::{Compiler, NativeOptions, Target};
@@ -1484,16 +1506,18 @@ fn cpuid_h_executes_the_instruction() {
         let program = Compiler::with_target(src.to_string(), target)
             .compile()
             .unwrap_or_else(|e| panic!("{target:?}: {e}"));
-        let bytes = crate::badc_backend::object::emit_native_single_tu_for_test(
-            &program,
-            target,
-            NativeOptions::default(),
-        )
-        .expect("emit_native");
-        assert!(
-            bytes.windows(2).any(|w| w == [0x0f, 0xa2]),
-            "{target:?}: cpuid not in the emitted code"
-        );
+        if super::native_target_enabled(target) {
+            let bytes = crate::badc_backend::object::emit_native_single_tu_for_test(
+                &program,
+                target,
+                NativeOptions::default(),
+            )
+            .expect("emit_native");
+            assert!(
+                bytes.windows(2).any(|w| w == [0x0f, 0xa2]),
+                "{target:?}: cpuid not in the emitted code"
+            );
+        }
         let program = super::compile_str_bare_for(src, target);
         assert_eq!(
             super::Vm::new(program).run().expect("interpreted run"),
@@ -2082,7 +2106,7 @@ fn the_table_is_well_formed() {
 /// The floating-point rows emit their instruction: `<op> %xmm14, %xmm15`
 /// under its prefix, a compare with its predicate byte, and a conversion to
 /// an integer into `%r11d` or `%r11`.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", badc_x86_64))]
 #[test]
 fn floating_rows_emit_their_instruction() {
     crate::badc_codegen::ssa::reg_alloc::with_default_registers(|| {
@@ -2583,7 +2607,7 @@ int main(void) {\n\
         );
     }
     natively_on_avx512(SRC, 0);
-    #[cfg(feature = "linker")]
+    #[cfg(all(feature = "linker", feature = "optimizer", badc_x86_64))]
     {
         let opts = CompileOptions::default().with_optimize(true);
         let program = Compiler::with_options(SRC.into(), Target::LinuxX64, opts)
@@ -2664,7 +2688,7 @@ int main(void) {\n\
         );
     }
     natively_on_avx512(SRC, 0);
-    #[cfg(feature = "linker")]
+    #[cfg(all(feature = "linker", feature = "optimizer", badc_x86_64))]
     {
         let opts = CompileOptions::default().with_optimize(true);
         let program = Compiler::with_options(SRC.into(), Target::LinuxX64, opts)
@@ -2686,7 +2710,7 @@ int main(void) {\n\
 
 /// A 64-byte GNU vector operation is one zmm instruction under AVX-512F,
 /// a byte or word one under AVX512BW too: `vpaddd` with an EVEX prefix.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "optimizer", badc_x86_64))]
 #[test]
 fn a_64_byte_vector_add_is_one_zmm_instruction_under_avx512f() {
     use crate::{CompileOptions, Compiler, NativeOptions, Target, X86Features};
@@ -2771,7 +2795,7 @@ fn avx_halves_are_their_instructions() {
             "optimize={optimize}"
         );
     }
-    #[cfg(feature = "linker")]
+    #[cfg(all(feature = "linker", feature = "optimizer", badc_x86_64))]
     {
         use super::perf_codegen::x64_at;
         const PARTS: &str = "#include <immintrin.h>\n\
@@ -2848,7 +2872,7 @@ int main(void) {\n\
         );
     }
     natively_on_avx512(SRC, 0);
-    #[cfg(feature = "linker")]
+    #[cfg(all(feature = "linker", feature = "optimizer", badc_x86_64))]
     {
         let opts = CompileOptions::default().with_optimize(true);
         let program = Compiler::with_options(SRC.into(), Target::LinuxX64, opts)
@@ -2929,7 +2953,7 @@ int main(void) {\n\
         );
     }
     natively_on_avx512(SRC, 0);
-    #[cfg(feature = "linker")]
+    #[cfg(all(feature = "linker", feature = "optimizer", badc_x86_64))]
     {
         let opts = CompileOptions::default().with_optimize(true);
         let program = Compiler::with_options(SRC.into(), Target::LinuxX64, opts)
@@ -2947,7 +2971,7 @@ int main(void) {\n\
 /// A GNU vector comparison and a shift by a constant count are one
 /// instruction on the whole vector (`simd::find`): the comparison the VEX
 /// three-operand form into the result's register.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "optimizer", badc_x86_64))]
 #[test]
 fn the_vector_operators_take_the_rows() {
     use crate::{NativeOptions, Target};
@@ -2979,7 +3003,7 @@ fn the_vector_operators_take_the_rows() {
 
 /// A lane of an 8-byte vector is read and written in its xmm register, as
 /// a 16-byte vector's is.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "optimizer", badc_x86_64))]
 #[test]
 fn an_8_byte_vector_lane_stays_in_its_register() {
     use crate::{NativeOptions, Target};
@@ -3019,7 +3043,7 @@ fn a_narrowing_row_stores_its_result_width() {
 
 /// The bundled intrinsics are inlined at every optimization level on both
 /// x86-64 ABIs, so the object defines none of them.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "inline-asm", badc_x86_64))]
 #[test]
 fn the_intrinsics_are_inlined_at_every_level() {
     use crate::Target;
@@ -3028,7 +3052,7 @@ fn the_intrinsics_are_inlined_at_every_level() {
          __m256i add(__m256i a, __m256i b) { return _mm256_add_epi32(a, b); }\n\
          __m128 mul(__m128 a, __m128 b) { return _mm_mul_ps(a, b); }\n";
     for target in [Target::LinuxX64, Target::WindowsX64] {
-        for optimize in [false, true] {
+        for &optimize in super::optimization_levels() {
             let obj = super::perf_codegen::object_at(src, target, optimize);
             let names: Vec<_> = super::codegen::elf_func_symbols(&obj)
                 .into_iter()

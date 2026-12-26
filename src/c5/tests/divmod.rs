@@ -282,12 +282,12 @@ fn single_instruction_expansions_are_built_at_once() {
 }
 
 /// The `-O` pipeline's output for `name`: the dump body and instructions.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "optimizer"))]
 fn optimized(src: &str, name: &str, target: Target) -> (String, Vec<(u32, String)>) {
     super::codegen::optimized_function_full_pool(src, name, target)
 }
 
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "optimizer"))]
 fn divide_texts(insts: &[(u32, String)]) -> Vec<&str> {
     insts
         .iter()
@@ -303,7 +303,7 @@ fn divide_texts(insts: &[(u32, String)]) -> Vec<&str> {
 /// A divisor the optimizer makes constant -- the argument of an inlined
 /// helper, the parameter every call agrees on -- takes no divide, and the
 /// immediate form the walker defers reaches no emitter.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "optimizer"))]
 #[test]
 fn divisor_made_constant_by_the_optimizer_is_reduced() {
     const SRC: &str = "static int dv(int a, int d) { return a / d; }\n\
@@ -313,7 +313,7 @@ fn divisor_made_constant_by_the_optimizer_is_reduced() {
         __attribute__((noinline)) static int fixed(int a, int d) { return a / d; }\n\
         int calls(int a, int b) { return fixed(a, 7) + fixed(b, 7); }\n\
         int literal(int a) { return a / 10 + a % 10; }\n";
-    for target in TARGETS {
+    for target in super::native_targets() {
         for name in ["inlined", "inlined_wide", "fixed", "literal"] {
             let (body, insts) = optimized(SRC, name, target);
             assert!(divide_texts(&insts).is_empty(), "{target:?} {name}: {body}");
@@ -324,14 +324,14 @@ fn divisor_made_constant_by_the_optimizer_is_reduced() {
 /// What the expansion must not take: a divisor that inlining made zero
 /// keeps the hardware divide (C99 6.5.5p5), and a divisor that stays a
 /// variable keeps its own.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "optimizer"))]
 #[test]
 fn zero_and_variable_divisors_keep_the_divide_through_the_optimizer() {
     const SRC: &str = "static int dv(int a, int d) { return a / d; }\n\
         int by_zero(int a) { return dv(a, 0); }\n\
         int literal_zero(int a) { return a % 0; }\n\
         int variable(int a, int d) { return dv(a, d); }\n";
-    for target in TARGETS {
+    for target in super::native_targets() {
         for name in ["by_zero", "literal_zero", "variable"] {
             let (body, insts) = optimized(SRC, name, target);
             let left = divide_texts(&insts);
@@ -347,14 +347,14 @@ fn zero_and_variable_divisors_keep_the_divide_through_the_optimizer() {
 /// byte promoted to `int`, and an `int` under a guard, whose power-of-two
 /// division is one shift or mask with no bias. Without the bound the
 /// bias stays.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "optimizer"))]
 #[test]
 fn non_negative_dividend_divides_as_unsigned() {
     const SRC: &str = "int byte(unsigned char c) { return c / 10 + c % 10; }\n\
         int guarded(int n) { int t = 0; while (n > 0) { t += n % 2; n /= 2; } return t; }\n\
         int plain(int n) { return n / 2; }\n";
     let has = |insts: &[(u32, String)], text: &str| insts.iter().any(|(_, i)| i.contains(text));
-    for target in TARGETS {
+    for target in super::native_targets() {
         let (body, insts) = optimized(SRC, "byte", target);
         assert!(divide_texts(&insts).is_empty(), "{target:?}: {body}");
         // No arithmetic shift and no sign fix-up (`shru 63`).
@@ -379,14 +379,14 @@ fn non_negative_dividend_divides_as_unsigned() {
 /// not the constant's: -3 converted to `unsigned` is a divisor above 2^31,
 /// whose quotient is a comparison, and `long` divides at 32 bits on LLP64
 /// and at 64 on LP64.
-#[cfg(feature = "linker")]
+#[cfg(all(feature = "linker", feature = "optimizer"))]
 #[test]
 fn reduction_follows_the_operand_types() {
     const SRC: &str = "static unsigned ud(unsigned a, unsigned d) { return a / d; }\n\
         unsigned negative_constant(unsigned a) { return ud(a, -3); }\n\
         long tenth(long a) { return a / 10; }\n";
     let has = |insts: &[(u32, String)], text: &str| insts.iter().any(|(_, i)| i.contains(text));
-    for target in TARGETS {
+    for target in super::native_targets() {
         let (body, insts) = optimized(SRC, "negative_constant", target);
         assert!(
             has(&insts, "op=uge,") && has(&insts, "rhs_imm=4294967293"),

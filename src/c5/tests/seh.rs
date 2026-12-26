@@ -218,6 +218,7 @@ fn object_error(body: &str, target: Target) -> Option<alloc::string::String> {
 /// allocates on its stack, lower to objects on both PE targets.
 #[cfg(feature = "linker")]
 #[test]
+#[cfg(feature = "inline-asm")]
 fn nested_and_allocating_funclets_compile() {
     let rows = [
         "void f(void) { __try { g = ext(); } __finally { __try { g = 1; } __finally { g = 2; } } }",
@@ -225,7 +226,7 @@ fn nested_and_allocating_funclets_compile() {
         "void f(int n) { __try { g = ext(); } __finally { char v[n]; v[0] = 1; g = v[0]; } }",
         "void f(int n) { __try { g = ext(); } __finally { g = ((char *)__builtin_alloca(n))[0] = 1; } }",
     ];
-    for target in WINDOWS {
+    for &target in super::PE_TARGETS {
         assert_eq!(object_error(CAUGHT, target), None, "{target:?}");
         for body in rows {
             assert_eq!(object_error(body, target), None, "{target:?} {body}");
@@ -239,12 +240,13 @@ fn nested_and_allocating_funclets_compile() {
 /// UNW_FLAG_EHANDLER.
 #[cfg(feature = "linker")]
 #[test]
+#[cfg(feature = "assembler")]
 fn a_try_inside_a_finally_block_gives_its_funclet_a_scope_table() {
     let src = "#include <windows.h>\nint g;\nint ext(void) { return g + 5; }\n\
         int f(int n) { int r = 0; __try { r = ext(); } __finally { char v[n]; v[0] = (char)r; \
         __try { g = ext() + v[0]; } __except (g == r) { g = 2; } } return r; }\n\
         int main(void) { return f(3); }\n";
-    for target in WINDOWS {
+    for &target in super::PE_TARGETS {
         let program = Compiler::with_target(src.into(), target)
             .compile()
             .expect("front end");
@@ -277,18 +279,22 @@ fn a_try_inside_a_finally_block_gives_its_funclet_a_scope_table() {
 /// the interpreter has no exception dispatch: both refuse a region.
 #[cfg(feature = "linker")]
 #[test]
+#[cfg(feature = "inline-asm")]
 fn an_unlinked_image_and_the_interpreter_refuse_a_region() {
     for target in WINDOWS {
         let program = Compiler::with_target(PROGRAM.into(), target)
             .compile()
             .expect("front end");
-        let msg = crate::emit_native_with_options(&program, target, crate::NativeOptions::new())
-            .expect_err("wrote an image")
-            .to_string();
-        assert!(
-            msg.contains("compile with -c and link the object"),
-            "{target:?}: {msg}"
-        );
+        if super::native_target_enabled(target) {
+            let msg =
+                crate::emit_native_with_options(&program, target, crate::NativeOptions::new())
+                    .expect_err("wrote an image")
+                    .to_string();
+            assert!(
+                msg.contains("compile with -c and link the object"),
+                "{target:?}: {msg}"
+            );
+        }
         let msg = crate::Vm::new(program)
             .run()
             .expect_err("interpreted")
@@ -306,8 +312,9 @@ fn an_unlinked_image_and_the_interpreter_refuse_a_region() {
 /// the constant filter 1 and a handler inside the function.
 #[cfg(feature = "linker")]
 #[test]
+#[cfg(feature = "assembler")]
 fn a_linked_image_carries_the_scope_table() {
-    for target in WINDOWS {
+    for &target in super::PE_TARGETS {
         let program = Compiler::with_target(PROGRAM.into(), target)
             .compile()
             .expect("front end");
@@ -336,12 +343,13 @@ fn a_linked_image_carries_the_scope_table() {
 /// its own unwind entry, outside the function the region lies in.
 #[cfg(feature = "linker")]
 #[test]
+#[cfg(feature = "assembler")]
 fn a_filter_is_a_funclet_the_scope_table_names() {
     let src = "#include <windows.h>\nint g;\nint ext(void) { return g + 5; }\n\
         int f(void) { int r = 0; __try { r = ext(); } __except (r == 0) { r = 1; } return r; }\n\
         int h(void) { __try { g = ext(); } __except (EXCEPTION_CONTINUE_SEARCH) { g = 2; } return g; }\n\
         int main(void) { return f() + h(); }\n";
-    for target in WINDOWS {
+    for &target in super::PE_TARGETS {
         let program = Compiler::with_target(src.into(), target)
             .compile()
             .expect("front end");
@@ -368,12 +376,13 @@ fn a_filter_is_a_funclet_the_scope_table_names() {
 /// function: 0x11 and 0x19 in the header byte, as cl writes them.
 #[cfg(feature = "linker")]
 #[test]
+#[cfg(feature = "assembler")]
 fn a_finally_row_names_its_funclet_and_no_target() {
     let src = "#include <windows.h>\nint g;\nint ext(void) { return g + 5; }\n\
         int f(void) { __try { g = ext(); } __finally { g = 1; } return g; }\n\
         int h(void) { __try { __try { g = ext(); } __finally { g = 1; } } __except (1) { g = 2; } return g; }\n\
         int main(void) { return f() + h(); }\n";
-    for target in WINDOWS {
+    for &target in super::PE_TARGETS {
         let program = Compiler::with_target(src.into(), target)
             .compile()
             .expect("front end");
@@ -407,6 +416,7 @@ fn a_finally_row_names_its_funclet_and_no_target() {
 /// the section as the array, as llvm-readobj does, reads each entry.
 #[cfg(feature = "linker")]
 #[test]
+#[cfg(feature = "assembler")]
 fn pdata_holds_the_array_alone_and_the_unwind_records_lie_in_rdata() {
     let src = "#include <windows.h>\nint g;\nint ext(void) { return g + 5; }\n\
         int f(void) { int r = 0; __try { r = ext(); } __except (r == 0) { r = 1; } return r; }\n\
@@ -423,7 +433,7 @@ fn pdata_holds_the_array_alone_and_the_unwind_records_lie_in_rdata() {
             .map(|s| (word(pe, s + 12), word(pe, s + 8)))
             .expect("section")
     };
-    for target in WINDOWS {
+    for &target in super::PE_TARGETS {
         let program = Compiler::with_target(src.into(), target)
             .compile()
             .expect("front end");
@@ -462,6 +472,7 @@ fn pdata_holds_the_array_alone_and_the_unwind_records_lie_in_rdata() {
 /// and several, at -O0 and -O, with and without `-mbranch-protection`.
 #[cfg(feature = "linker")]
 #[test]
+#[cfg(all(feature = "assembler", badc_aarch64))]
 fn every_arm64_return_ends_an_epilog_scope() {
     let src = "long ext(long);\n\
         long several(long a, long b) { if (a > b) return ext(a) * 2; if (a < 0) return ext(b) - a; return a + b; }\n\
@@ -487,8 +498,10 @@ fn every_arm64_return_ends_an_epilog_scope() {
     };
     for (hardening, optimize) in [
         (crate::Hardening::NONE, false),
+        #[cfg(feature = "optimizer")]
         (crate::Hardening::NONE, true),
         (signed, false),
+        #[cfg(feature = "optimizer")]
         (signed, true),
     ] {
         let opts = crate::NativeOptions {

@@ -5,7 +5,7 @@ use crate::badc_codegen::ssa::reg_alloc::{
     self, Allocation, FP_SCRATCH_COUNT, NO_FP_SCRATCH, Place, RegBanks,
 };
 use crate::badc_codegen::ssa::shadow::produce_ssa_funcs;
-use crate::{Compiler, FixedReg, FixedRegs, NativeOptions, Target, fixed_register};
+use crate::{Compiler, FixedReg, FixedRegs, Target, fixed_register};
 
 /// Sixteen integers and twenty doubles live across calls, more than
 /// either callee-saved bank holds, so every register of both banks and
@@ -326,14 +326,15 @@ fn a_callee_saved_scratch_reaches_the_save_list_of_fp_work_only() {
 }
 
 /// Compile `src` at `-O` under `fixed` and return the emitted text.
+#[cfg(feature = "optimizer")]
 fn text_under(src: &str, target: Target, fixed: FixedRegs) -> Result<Vec<u8>, String> {
     let program = Compiler::with_target(src.to_string(), target)
         .compile()
         .map_err(|e| e.to_string())?;
-    let opts = NativeOptions {
+    let opts = crate::NativeOptions {
         optimize: true,
         fixed_regs: fixed,
-        ..NativeOptions::default()
+        ..crate::NativeOptions::default()
     };
     crate::badc_codegen::lower_for(&program, target, opts)
         .map(|b| b.text)
@@ -343,77 +344,86 @@ fn text_under(src: &str, target: Target, fixed: FixedRegs) -> Result<Vec<u8>, St
 /// A `register` variable bound to a reserved register still pins its
 /// inline-asm operand there, and a clobber may still name one.
 #[test]
+#[cfg(all(feature = "optimizer", feature = "inline-asm"))]
 fn inline_asm_still_names_a_reserved_register() {
-    let a64 = "long f(long x) { register long a asm(\"x20\") = x; long out; \
+    if cfg!(badc_aarch64) {
+        let a64 = "long f(long x) { register long a asm(\"x20\") = x; long out; \
                __asm__(\"add %0, %1, %1\" : \"=r\"(out) : \"r\"(a) : \"x21\", \"v16\"); \
                return out; }\nint main(void) { return f(21) - 42; }\n";
-    let text = text_under(
-        a64,
-        Target::LinuxAarch64,
-        reserve(Target::LinuxAarch64, &["x20", "x21", "q16"]),
-    )
-    .unwrap_or_else(|e| panic!("{e}"));
-    // `add x0, x20, x20`: the operand rides the bound register.
-    let word = 0x8B14_0280u32.to_le_bytes();
-    assert!(
-        text.windows(4).any(|w| w == word),
-        "expected `add x0, x20, x20`"
-    );
-
-    let x64 = "long f(long x) { register long a asm(\"r12\") = x; long out; \
+        let text = text_under(
+            a64,
+            Target::LinuxAarch64,
+            reserve(Target::LinuxAarch64, &["x20", "x21", "q16"]),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        // `add x0, x20, x20`: the operand rides the bound register.
+        let word = 0x8B14_0280u32.to_le_bytes();
+        assert!(
+            text.windows(4).any(|w| w == word),
+            "expected `add x0, x20, x20`"
+        );
+    }
+    if cfg!(badc_x86_64) {
+        let x64 = "long f(long x) { register long a asm(\"r12\") = x; long out; \
                __asm__(\"movq %1, %0; addq %1, %0\" : \"=r\"(out) : \"r\"(a) : \"r13\", \"xmm14\"); \
                return out; }\nint main(void) { return f(21) - 42; }\n";
-    let text = text_under(
-        x64,
-        Target::LinuxX64,
-        reserve(Target::LinuxX64, &["r12", "r13", "xmm14"]),
-    )
-    .unwrap_or_else(|e| panic!("{e}"));
-    // `movq %r12, %rax` (4C 89 E0) then `addq %r12, %rax` (4C 01 E0).
-    assert!(
-        text.windows(3).any(|w| w == [0x4C, 0x89, 0xE0]),
-        "expected `movq %r12, %rax`"
-    );
-    assert!(
-        text.windows(3).any(|w| w == [0x4C, 0x01, 0xE0]),
-        "expected `addq %r12, %rax`"
-    );
+        let text = text_under(
+            x64,
+            Target::LinuxX64,
+            reserve(Target::LinuxX64, &["r12", "r13", "xmm14"]),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        // `movq %r12, %rax` (4C 89 E0) then `addq %r12, %rax` (4C 01 E0).
+        assert!(
+            text.windows(3).any(|w| w == [0x4C, 0x89, 0xE0]),
+            "expected `movq %r12, %rax`"
+        );
+        assert!(
+            text.windows(3).any(|w| w == [0x4C, 0x01, 0xE0]),
+            "expected `addq %r12, %rax`"
+        );
+    }
 }
 
 /// When the reservations leave no FP scratch, a function with FP work is
 /// refused by name rather than emitted through a reserved register; one
 /// without FP work still compiles.
 #[test]
+#[cfg(feature = "optimizer")]
 fn no_fp_scratch_left_is_a_diagnostic() {
     let src = "double scale(double *p) { return p[0] * 3.0 + p[1]; }\n\
                long count(long *p) { return p[0] * 3 + p[1]; }\n\
                int main(void) { return 0; }\n";
     let int_only =
         "long count(long *p) { return p[0] * 3 + p[1]; }\nint main(void) { return 0; }\n";
-    // AAPCS64's callee-saved d8..d15 back the scratch up, so every
-    // register outside the argument bank has to go.
-    let a64 = Target::LinuxAarch64;
-    let from_8: Vec<String> = (8..32).map(|n| format!("q{n}")).collect();
-    let names: Vec<&str> = from_8.iter().map(String::as_str).collect();
-    let err = text_under(src, a64, reserve(a64, &names)).expect_err("no FP scratch on aarch64");
-    assert!(
-        err.contains("no floating-point scratch register") && err.contains("scale"),
-        "{err}"
-    );
-    text_under(int_only, a64, reserve(a64, &names)).unwrap_or_else(|e| panic!("{e}"));
-
-    let x64 = Target::LinuxX64;
-    let upper: Vec<String> = (8..16).map(|n| format!("xmm{n}")).collect();
-    let names: Vec<&str> = upper.iter().map(String::as_str).collect();
-    let err = text_under(src, x64, reserve(x64, &names)).expect_err("no FP scratch on x86-64");
-    assert!(
-        err.contains("no floating-point scratch register") && err.contains("scale"),
-        "{err}"
-    );
-    text_under(int_only, x64, reserve(x64, &names)).unwrap_or_else(|e| panic!("{e}"));
+    if cfg!(badc_aarch64) {
+        // AAPCS64's callee-saved d8..d15 back the scratch up, so every
+        // register outside the argument bank has to go.
+        let a64 = Target::LinuxAarch64;
+        let from_8: Vec<String> = (8..32).map(|n| format!("q{n}")).collect();
+        let names: Vec<&str> = from_8.iter().map(String::as_str).collect();
+        let err = text_under(src, a64, reserve(a64, &names)).expect_err("no FP scratch on aarch64");
+        assert!(
+            err.contains("no floating-point scratch register") && err.contains("scale"),
+            "{err}"
+        );
+        text_under(int_only, a64, reserve(a64, &names)).unwrap_or_else(|e| panic!("{e}"));
+    }
+    if cfg!(badc_x86_64) {
+        let x64 = Target::LinuxX64;
+        let upper: Vec<String> = (8..16).map(|n| format!("xmm{n}")).collect();
+        let names: Vec<&str> = upper.iter().map(String::as_str).collect();
+        let err = text_under(src, x64, reserve(x64, &names)).expect_err("no FP scratch on x86-64");
+        assert!(
+            err.contains("no floating-point scratch register") && err.contains("scale"),
+            "{err}"
+        );
+        text_under(int_only, x64, reserve(x64, &names)).unwrap_or_else(|e| panic!("{e}"));
+    }
 }
 
 #[test]
+#[cfg(feature = "optimizer")]
 fn a_realigned_moving_frame_needs_a_free_base_register() {
     let src = "int use(void *, void *);\n\
                int f(int n) { _Alignas(64) char b[64]; return use(b, __builtin_alloca(n)); }\n\
@@ -426,6 +436,9 @@ fn a_realigned_moving_frame_needs_a_free_base_register() {
         (Target::LinuxX64, &x64[..]),
         (Target::LinuxAarch64, &a64[..]),
     ] {
+        if !super::native_target_enabled(target) {
+            continue;
+        }
         let err = text_under(src, target, reserve(target, names)).expect_err("no base register");
         assert!(
             err.contains("no callee-saved register is left"),

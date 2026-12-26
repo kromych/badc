@@ -642,6 +642,7 @@ fn a64_ordering(words: &[u32]) -> A64Ordering {
 /// a load of any order, a relaxed or release store, the weaker fences --
 /// is a plain access or nothing, with no atomic or fence instruction.
 #[test]
+#[cfg(badc_x86_64)]
 fn stdatomic_forms_lower_as_documented_x86_64() {
     let code = function_bytes(Target::LinuxX64);
     for form in FORMS {
@@ -682,6 +683,7 @@ fn stdatomic_forms_lower_as_documented_x86_64() {
 /// relaxed access or fence, a signal fence and `kill_dependency` carry no
 /// ordering instruction whatever.
 #[test]
+#[cfg(badc_aarch64)]
 fn stdatomic_forms_lower_as_documented_aarch64() {
     let code = function_bytes(Target::LinuxAarch64);
     for form in FORMS {
@@ -737,14 +739,14 @@ fn optimized_dump(src: &str, name: &str) -> Dump {
         .with_no_entry_point(true)
         .with_optimize(true);
     let src = alloc::format!("#include <stdatomic.h>\n{src}");
-    let program = Compiler::with_options(src, Target::LinuxX64, opts)
+    let program = Compiler::with_options(src, super::test_elf_target(), opts)
         .compile()
         .expect("compile");
     let nopts = NativeOptions {
         output_kind: OutputKind::Relocatable,
         ..NativeOptions::new().with_optimize().with_dump_ssa()
     };
-    let text = crate::badc_codegen::lower_for(&program, Target::LinuxX64, nopts)
+    let text = crate::badc_codegen::lower_for(&program, super::test_elf_target(), nopts)
         .expect("lower")
         .ssa_dump;
     let head = alloc::format!("; name={name}\n");
@@ -839,6 +841,7 @@ impl Dump {
 /// not take the value the store before them wrote, the load a spin loop
 /// repeats stays in the loop, and an unused acquire load is emitted.
 #[test]
+#[cfg(feature = "optimizer")]
 fn optimizer_keeps_atomic_accesses_and_their_ordering() {
     let two_loads = optimized_dump(
         "int f(atomic_int *p){ \
@@ -910,21 +913,23 @@ fn optimizer_keeps_atomic_accesses_and_their_ordering() {
         spin.terms
     );
 
-    // The emit skips a pure value nothing uses; an atomic load is not
-    // one, so the `ldapr` is in the code.
-    let code = function_bytes_of(
-        "#include <stdatomic.h>\n\
+    if cfg!(badc_aarch64) {
+        // The emit skips a pure value nothing uses; an atomic load is not
+        // one, so the `ldapr` is in the code.
+        let code = function_bytes_of(
+            "#include <stdatomic.h>\n\
          void f_unused(atomic_int *p){ atomic_load_explicit(p, memory_order_acquire); }\n",
-        Target::LinuxAarch64,
-        true,
-    );
-    let (_, bytes) = lookup(&code, "f_unused");
-    assert_eq!(
-        a64_ordering(&a64_words(bytes)).ldapr,
-        [4],
-        "an unused acquire load is performed: {:08x?}",
-        a64_words(bytes)
-    );
+            Target::LinuxAarch64,
+            true,
+        );
+        let (_, bytes) = lookup(&code, "f_unused");
+        assert_eq!(
+            a64_ordering(&a64_words(bytes)).ldapr,
+            [4],
+            "an unused acquire load is performed: {:08x?}",
+            a64_words(bytes)
+        );
+    }
 }
 
 /// What an operator on an `_Atomic` object owes, seq_cst (C11 6.2.6.1p9,
@@ -1058,8 +1063,9 @@ fn operator_unit() -> String {
 /// read-modify-write a `LOCK`-prefixed `XADD` / `AND` / `OR` / `XOR` /
 /// `CMPXCHG`, at -O0 and -O.
 #[test]
+#[cfg(badc_x86_64)]
 fn atomic_operators_lower_to_atomic_instructions_x86_64() {
-    for optimize in [false, true] {
+    for &optimize in super::optimization_levels() {
         let code = function_bytes_of(&operator_unit(), Target::LinuxX64, optimize);
         for &(name, _, op) in OPERATOR_FORMS {
             let (name, bytes) = lookup(&code, name);
@@ -1082,8 +1088,9 @@ fn atomic_operators_lower_to_atomic_instructions_x86_64() {
 /// width; an in-place update one LSE instruction with both acquire and
 /// release set, and a retried one an `LDAR` and the `CASAL`.
 #[test]
+#[cfg(badc_aarch64)]
 fn atomic_operators_lower_to_atomic_instructions_aarch64() {
-    for optimize in [false, true] {
+    for &optimize in super::optimization_levels() {
         let code = function_bytes_of(&operator_unit(), Target::LinuxAarch64, optimize);
         for &(name, _, op) in OPERATOR_FORMS {
             let (name, bytes) = lookup(&code, name);
@@ -1129,7 +1136,9 @@ fn atomic_operators_on_sixteen_bytes_take_the_paired_compare_exchange() {
                void f_assign(__int128 v) { q = v; }\n\
                long f_read_pair(void) { struct pair p = s; return p.b; }\n\
                void f_assign_pair(struct pair p) { s = p; }\n";
+    #[cfg(badc_x86_64)]
     let x64 = function_bytes_of(src, Target::LinuxX64, false);
+    #[cfg(badc_aarch64)]
     let a64 = function_bytes_of(src, Target::LinuxAarch64, false);
     for name in [
         "f_inc",
@@ -1139,22 +1148,28 @@ fn atomic_operators_on_sixteen_bytes_take_the_paired_compare_exchange() {
         "f_read_pair",
         "f_assign_pair",
     ] {
-        let (_, bytes) = lookup(&x64, name);
-        assert!(
-            bytes.windows(5).any(|w| w[0] == 0xF0
-                && w[1] & 0xF8 == 0x48
-                && w[2..4] == [0x0F, 0xC7]
-                && (w[4] >> 3) & 7 == 1),
-            "{name}: no CMPXCHG16B in {bytes:02x?}"
-        );
-        let (_, bytes) = lookup(&a64, name);
-        assert!(
-            a64_words(bytes)
-                .iter()
-                .any(|w| w & 0xFFA0_7C00 == 0x4820_7C00),
-            "{name}: no CASP in {:08x?}",
-            a64_words(bytes)
-        );
+        #[cfg(badc_x86_64)]
+        {
+            let (_, bytes) = lookup(&x64, name);
+            assert!(
+                bytes.windows(5).any(|w| w[0] == 0xF0
+                    && w[1] & 0xF8 == 0x48
+                    && w[2..4] == [0x0F, 0xC7]
+                    && (w[4] >> 3) & 7 == 1),
+                "{name}: no CMPXCHG16B in {bytes:02x?}"
+            );
+        }
+        #[cfg(badc_aarch64)]
+        {
+            let (_, bytes) = lookup(&a64, name);
+            assert!(
+                a64_words(bytes)
+                    .iter()
+                    .any(|w| w & 0xFFA0_7C00 == 0x4820_7C00),
+                "{name}: no CASP in {:08x?}",
+                a64_words(bytes)
+            );
+        }
     }
 }
 
@@ -1248,11 +1263,11 @@ fn a_freestanding_large_atomic_needs_no_runtime_function() {
             .map(|s| s.name.clone())
             .collect()
     };
-    for target in Target::NATIVE {
+    for target in super::native_targets() {
         let refs = atomic_refs(target, true);
         assert!(refs.is_empty(), "{target:?} freestanding: {refs:?}");
     }
-    let hosted = atomic_refs(Target::LinuxX64, false);
+    let hosted = atomic_refs(super::test_elf_target(), false);
     assert!(
         hosted.iter().any(|n| n == "__atomic_load") && hosted.iter().any(|n| n == "__atomic_store"),
         "hosted Linux: {hosted:?}"
@@ -1282,6 +1297,9 @@ fn atomic_init_and_fresh_objects_take_no_lock() {
     let cases = (Target::NATIVE.iter().map(|&t| (t, true)))
         .chain([(Target::WindowsX64, false), (Target::WindowsAarch64, false)]);
     for (target, freestanding) in cases {
+        if !super::native_target_enabled(target) {
+            continue;
+        }
         let opts = CompileOptions::default()
             .with_no_entry_point(true)
             .with_freestanding(freestanding);
@@ -1321,14 +1339,15 @@ fn automatic_lock_words_start_clear() {
                int f_many(void) { _Atomic struct s3 a[3]; struct s3 v = {{1, 2, 3}}; a[2] = v; \
                  struct s3 r = a[2]; return r.c[2]; }\n";
     let opts = CompileOptions::default().with_no_entry_point(true);
-    let program = Compiler::with_options(String::from(src), Target::WindowsX64, opts)
+    let target = super::PE_TARGETS[0];
+    let program = Compiler::with_options(String::from(src), target, opts)
         .compile()
         .expect("compile");
     let nopts = NativeOptions {
         output_kind: OutputKind::Relocatable,
         ..NativeOptions::default().with_dump_ssa()
     };
-    let text = crate::badc_codegen::lower_for(&program, Target::WindowsX64, nopts)
+    let text = crate::badc_codegen::lower_for(&program, target, nopts)
         .expect("lower")
         .ssa_dump;
     let body = |name: &str| ssa_body(&text, name);

@@ -160,6 +160,9 @@ fn points_at(obj: &EtRel, place: &Place, to: To) -> bool {
 /// Check one accepted case on one target.
 fn check(case: &Case, which: usize) {
     let (target, rtype) = TARGETS[which];
+    if !super::native_target_enabled(target) {
+        return;
+    }
     let at = alloc::format!("{} [{target:?}]: {}", case.name, case.src);
     let obj = object(case.src, target).unwrap_or_else(|e| panic!("{at}\n{e}"));
     let (bytes, relocs) = read_x(&obj);

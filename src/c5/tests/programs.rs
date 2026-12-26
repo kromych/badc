@@ -540,6 +540,7 @@ fn the_interpreter_runs_inline_asm_in_the_targets_syntax() {
         ("inline_asm_a64_fmov_forms.c", 42),
         ("inline_asm_a64_fmov_top_half.c", 42),
         ("asm_register_outputs.c", 0),
+        #[cfg(feature = "assembler")]
         ("file_scope_asm_decls.c", 0),
         ("inline_asm_a64_bitfield.c", 42),
         ("inline_asm_a64_hvc_inout.c", 0),
@@ -631,6 +632,7 @@ fn the_interpreter_refuses_an_unmodelled_aarch64_template() {
 
 #[cfg(feature = "native-emit")]
 #[test]
+#[cfg(all(badc_x86_64, feature = "inline-asm"))]
 fn the_interpreter_checks_x86_operands_with_the_native_encoder() {
     use crate::{Compiler, NativeOptions, Target};
     for template in ["add %2, %1, %0", "xor %0", "inc %1, %0", "bswap %1, %0"] {
@@ -663,6 +665,7 @@ fn the_interpreter_checks_x86_operands_with_the_native_encoder() {
 /// immediate in a register-only slot, registers of different widths.
 #[cfg(feature = "native-emit")]
 #[test]
+#[cfg(all(badc_aarch64, feature = "inline-asm"))]
 fn the_interpreter_refuses_an_aarch64_template_as_the_native_lowering_does() {
     use crate::{Compiler, NativeOptions, Target};
     for template in [
@@ -1803,14 +1806,16 @@ fn msvc_intrinsics_lower_at_the_call_site() {
             .compile()
             .unwrap();
         assert!(program.warnings.is_empty(), "{t:?}: {:?}", program.warnings);
-        let dump = super::perf_codegen::ssa_dump_for(
-            "void _ReadWriteBarrier(void);\nint x;\n\
+        if super::native_target_enabled(t) {
+            let dump = super::perf_codegen::ssa_dump_for(
+                "void _ReadWriteBarrier(void);\nint x;\n\
              int f(void) { x = 1; _ReadWriteBarrier(); return x; }\n",
-            "f",
-            t,
-            false,
-        );
-        assert!(!dump.contains("Call"), "{t:?}:\n{dump}");
+                "f",
+                t,
+                false,
+            );
+            assert!(!dump.contains("Call"), "{t:?}:\n{dump}");
+        }
         assert_eq!(
             run_fixture_for("msvc_intrinsics_self_declared.c", t),
             0,
@@ -1838,16 +1843,18 @@ fn msvc_va_start_lowers_as_the_builtin() {
                 int f(int n, ...) { va_list ap; __va_start(&ap, &n, sizeof n, 4, &n);\n\
                 return *(int *)ap; }\n";
     for t in [Target::WindowsX64, Target::WindowsAarch64] {
-        let dump = super::perf_codegen::ssa_dump_for(unit, "f", t, false);
-        assert!(!dump.contains("Call"), "{t:?}:\n{dump}");
-        for optimize in [false, true] {
+        if super::native_target_enabled(t) {
+            let dump = super::perf_codegen::ssa_dump_for(unit, "f", t, false);
+            assert!(!dump.contains("Call"), "{t:?}:\n{dump}");
+        }
+        for &optimize in super::optimization_levels() {
             let opts = CompileOptions::default().with_optimize(optimize);
             let got = super::run_fixture_with("msvc_va_start.c", t, opts);
             assert_eq!(got, 0, "{t:?} -O={optimize}");
         }
     }
-    let dump = super::perf_codegen::ssa_dump_for(unit, "f", Target::LinuxX64, false);
-    assert!(dump.contains("Call"), "LinuxX64:\n{dump}");
+    let dump = super::perf_codegen::ssa_dump_for(unit, "f", super::test_elf_target(), false);
+    assert!(dump.contains("Call"), "ELF:\n{dump}");
 }
 
 /// arm64's `__va_start(&ap, &v, slot size, alignment, &v)` goes unevaluated
@@ -1890,10 +1897,11 @@ fn arm64_msvc_va_start_checks_its_operands() {
 /// and winnt.h's ordered spellings, on both PE targets at -O0 and -O.
 #[cfg(feature = "linker")]
 #[test]
+#[cfg(feature = "inline-asm")]
 fn msvc_interlocked_nand_max_min_families() {
     use crate::{CompileOptions, Target};
     for t in [Target::WindowsX64, Target::WindowsAarch64] {
-        for optimize in [false, true] {
+        for &optimize in super::optimization_levels() {
             let opts = CompileOptions::default().with_optimize(optimize);
             let got = super::run_fixture_with("msvc_interlocked_nand_max_min.c", t, opts);
             assert_eq!(got, 0, "{t:?} -O={optimize}");
@@ -2082,7 +2090,8 @@ fn va_start_and_va_arg_operands_draw_varargs() {
 fn msvc_scalar_intrinsics_give_the_documented_values() {
     use crate::{CompileOptions, Target};
     for t in [Target::WindowsX64, Target::WindowsAarch64] {
-        for optimize in [false, true] {
+        #[cfg(feature = "inline-asm")]
+        for &optimize in super::optimization_levels() {
             let opts = CompileOptions::default().with_optimize(optimize);
             let got = super::run_fixture_with("msvc_intrinsics_values.c", t, opts);
             assert_eq!(got, 0, "{t:?} -O={optimize}");
@@ -2103,6 +2112,9 @@ fn msvc_scalar_intrinsics_give_the_documented_values() {
         .compile()
         .unwrap_or_else(|e| panic!("{t:?}: {e}"));
         assert!(program.warnings.is_empty(), "{t:?}: {:?}", program.warnings);
+        if !super::native_target_enabled(t) {
+            continue;
+        }
         let dump = super::perf_codegen::ssa_dump_for(sdk, "f", t, false);
         assert!(!dump.contains("Call"), "{t:?}:\n{dump}");
         assert!(dump.contains("AtomicRmw"), "{t:?}:\n{dump}");
@@ -2111,6 +2123,7 @@ fn msvc_scalar_intrinsics_give_the_documented_values() {
 
 #[cfg(feature = "native-emit")]
 #[test]
+#[cfg(feature = "inline-asm")]
 fn msvc_instruction_intrinsics_encode_their_instructions() {
     crate::badc_codegen::ssa::reg_alloc::with_default_registers(|| {
         use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
@@ -2130,58 +2143,62 @@ fn msvc_instruction_intrinsics_encode_their_instructions() {
             crate::emit_native_with_options(&program, t, opts)
                 .unwrap_or_else(|e| panic!("{t:?}: {e}"))
         };
-        let x64 = [
-            object(&fixture, Target::WindowsX64),
-            object(traps, Target::WindowsX64),
-        ]
-        .concat();
-        // cpuid, rdtsc, pause, lock or [rsp], 0, a gs-relative 8-byte load,
-        // int3, int $0x29.
-        let x64_seqs: [&[u8]; 7] = [
-            &[0x0f, 0xa2],
-            &[0x0f, 0x31],
-            &[0xf3, 0x90],
-            &[0xf0, 0x83, 0x0c, 0x24, 0x00],
-            &[0x65, 0x48, 0x8b],
-            &[0xcc],
-            &[0xcd, 0x29],
-        ];
-        for seq in x64_seqs {
-            assert!(x64.windows(seq.len()).any(|w| w == seq), "x64: {seq:02x?}");
+        if cfg!(badc_x86_64) {
+            let x64 = [
+                object(&fixture, Target::WindowsX64),
+                object(traps, Target::WindowsX64),
+            ]
+            .concat();
+            // cpuid, rdtsc, pause, lock or [rsp], 0, a gs-relative 8-byte load,
+            // int3, int $0x29.
+            let x64_seqs: [&[u8]; 7] = [
+                &[0x0f, 0xa2],
+                &[0x0f, 0x31],
+                &[0xf3, 0x90],
+                &[0xf0, 0x83, 0x0c, 0x24, 0x00],
+                &[0x65, 0x48, 0x8b],
+                &[0xcc],
+                &[0xcd, 0x29],
+            ];
+            for seq in x64_seqs {
+                assert!(x64.windows(seq.len()).any(|w| w == seq), "x64: {seq:02x?}");
+            }
         }
-        let words: Vec<u32> = [fixture.as_str(), traps]
-            .into_iter()
-            .flat_map(|src| {
-                let obj = object(src, Target::WindowsAarch64);
-                let (words, _) = obj.as_chunks::<4>();
-                words
-                    .iter()
-                    .map(|w| u32::from_le_bytes(*w))
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-        // brk #0xf000 and #0xf003, dmb ish, dsb sy, isb, yield, wfe, sev, sevl.
-        for w in [
-            0xd43e0000u32,
-            0xd43e0060,
-            0xd5033bbf,
-            0xd5033f9f,
-            0xd5033fdf,
-            0xd503203f,
-            0xd503205f,
-            0xd503209f,
-            0xd50320bf,
-        ] {
-            assert!(words.contains(&w), "arm64: {w:08x}");
-        }
-        // crc32b, crc32cx, and mrs / msr of FPCR, in any registers.
-        for (mask, bits) in [
-            (0xffe0fc00u32, 0x1ac04000u32),
-            (0xffe0fc00, 0x9ac05c00),
-            (0xffffffe0, 0xd53b4400),
-            (0xffffffe0, 0xd51b4400),
-        ] {
-            assert!(words.iter().any(|w| w & mask == bits), "arm64: {bits:08x}");
+        if cfg!(badc_aarch64) {
+            let words: Vec<u32> = [fixture.as_str(), traps]
+                .into_iter()
+                .flat_map(|src| {
+                    let obj = object(src, Target::WindowsAarch64);
+                    let (words, _) = obj.as_chunks::<4>();
+                    words
+                        .iter()
+                        .map(|w| u32::from_le_bytes(*w))
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            // brk #0xf000 and #0xf003, dmb ish, dsb sy, isb, yield, wfe, sev, sevl.
+            for w in [
+                0xd43e0000u32,
+                0xd43e0060,
+                0xd5033bbf,
+                0xd5033f9f,
+                0xd5033fdf,
+                0xd503203f,
+                0xd503205f,
+                0xd503209f,
+                0xd50320bf,
+            ] {
+                assert!(words.contains(&w), "arm64: {w:08x}");
+            }
+            // crc32b, crc32cx, and mrs / msr of FPCR, in any registers.
+            for (mask, bits) in [
+                (0xffe0fc00u32, 0x1ac04000u32),
+                (0xffe0fc00, 0x9ac05c00),
+                (0xffffffe0, 0xd53b4400),
+                (0xffffffe0, 0xd51b4400),
+            ] {
+                assert!(words.iter().any(|w| w & mask == bits), "arm64: {bits:08x}");
+            }
         }
     })
 }
@@ -2267,38 +2284,42 @@ fn msvc_interlocked_intrinsics_encode_atomic_instructions() {
                      {{ (void)a; (void)b; return _Interlocked{family}{suffix}{order}({args}); }}\n"
                 )
             };
-            let x64 = object(&call(""), Target::WindowsX64);
-            let op = if width == 1 { op_byte } else { op_wide };
-            assert!(
-                x64_has(&x64, lock, width, op),
-                "x64 _Interlocked{family}{suffix}: lock={lock} {op:02x}"
-            );
-            let size = match width {
-                1 => 0u32,
-                2 => 1,
-                4 => 2,
-                _ => 3,
-            };
-            for (order, acquire, release) in [
-                ("", true, true),
-                ("_acq", true, false),
-                ("_rel", false, true),
-                ("_nf", false, false),
-            ] {
-                let bits = if arm64_op == CAS {
-                    u32::from(acquire) << 22 | u32::from(release) << 15
-                } else {
-                    u32::from(acquire) << 23 | u32::from(release) << 22
-                };
-                let want = arm64_op | size << 30 | bits;
-                let obj = object(&call(order), Target::WindowsAarch64);
-                let (words, _) = obj.as_chunks::<4>();
+            if cfg!(badc_x86_64) {
+                let x64 = object(&call(""), Target::WindowsX64);
+                let op = if width == 1 { op_byte } else { op_wide };
                 assert!(
-                    words
-                        .iter()
-                        .any(|w| u32::from_le_bytes(*w) & 0xffe0_fc00 == want),
-                    "arm64 _Interlocked{family}{suffix}{order}: {want:08x}"
+                    x64_has(&x64, lock, width, op),
+                    "x64 _Interlocked{family}{suffix}: lock={lock} {op:02x}"
                 );
+            }
+            if cfg!(badc_aarch64) {
+                let size = match width {
+                    1 => 0u32,
+                    2 => 1,
+                    4 => 2,
+                    _ => 3,
+                };
+                for (order, acquire, release) in [
+                    ("", true, true),
+                    ("_acq", true, false),
+                    ("_rel", false, true),
+                    ("_nf", false, false),
+                ] {
+                    let bits = if arm64_op == CAS {
+                        u32::from(acquire) << 22 | u32::from(release) << 15
+                    } else {
+                        u32::from(acquire) << 23 | u32::from(release) << 22
+                    };
+                    let want = arm64_op | size << 30 | bits;
+                    let obj = object(&call(order), Target::WindowsAarch64);
+                    let (words, _) = obj.as_chunks::<4>();
+                    assert!(
+                        words
+                            .iter()
+                            .any(|w| u32::from_le_bytes(*w) & 0xffe0_fc00 == want),
+                        "arm64 _Interlocked{family}{suffix}{order}: {want:08x}"
+                    );
+                }
             }
         }
     }
@@ -2306,17 +2327,21 @@ fn msvc_interlocked_intrinsics_encode_atomic_instructions() {
     let pointers = "void *x(void *volatile *p, void *a) { return _InterlockedExchangePointer(p, a); }\n\
                     void *c(void *volatile *p, void *a, void *b) \
                     { return _InterlockedCompareExchangePointer(p, a, b); }\n";
-    let x64 = object(pointers, Target::WindowsX64);
-    assert!(x64_has(&x64, false, 8, 0x87) && x64_has(&x64, true, 8, 0xb1));
-    let obj = object(pointers, Target::WindowsAarch64);
-    let (words, _) = obj.as_chunks::<4>();
-    for want in [0xf8e0_8000u32, 0xc8e0_fc00] {
-        assert!(
-            words
-                .iter()
-                .any(|w| u32::from_le_bytes(*w) & 0xffe0_fc00 == want),
-            "arm64 pointer form: {want:08x}"
-        );
+    if cfg!(badc_x86_64) {
+        let x64 = object(pointers, Target::WindowsX64);
+        assert!(x64_has(&x64, false, 8, 0x87) && x64_has(&x64, true, 8, 0xb1));
+    }
+    if cfg!(badc_aarch64) {
+        let obj = object(pointers, Target::WindowsAarch64);
+        let (words, _) = obj.as_chunks::<4>();
+        for want in [0xf8e0_8000u32, 0xc8e0_fc00] {
+            assert!(
+                words
+                    .iter()
+                    .any(|w| u32::from_le_bytes(*w) & 0xffe0_fc00 == want),
+                "arm64 pointer form: {want:08x}"
+            );
+        }
     }
 }
 
@@ -2454,6 +2479,7 @@ fn pragma_intrinsic_reports_names_no_header_or_builtin_provides() {
 /// debugger reads.
 #[cfg(feature = "linker")]
 #[test]
+#[cfg(all(badc_aarch64, feature = "inline-asm"))]
 fn msvc_break_is_brk_of_its_constant() {
     use crate::{CompileOptions, NativeOptions, OutputKind, Target};
     let opts = CompileOptions::default().with_no_entry_point(true);

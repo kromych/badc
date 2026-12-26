@@ -1977,13 +1977,16 @@ fn register_asm_variable_pinned_to_staging_scratch_neighbor() {
         capped, 0,
         "bound register not honored under register pressure"
     );
-    let capped_opt = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
-        jit_exit_native_optimized(src, &["reg-asm-scratch-neighbor-cap-opt"])
-    });
-    assert_eq!(
-        capped_opt, 0,
-        "bound register not honored under pressure (-O)"
-    );
+    #[cfg(feature = "optimizer")]
+    {
+        let capped_opt = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
+            jit_exit_native_optimized(src, &["reg-asm-scratch-neighbor-cap-opt"])
+        });
+        assert_eq!(
+            capped_opt, 0,
+            "bound register not honored under pressure (-O)"
+        );
+    }
 }
 
 #[cfg(all(feature = "inline-asm", feature = "optimizer"))]
@@ -2882,6 +2885,9 @@ fn an_asm_label_naming_a_unit_function_binds_to_it() {
         }
         #[cfg(feature = "native-emit")]
         for target in [crate::Target::LinuxAarch64, crate::Target::LinuxX64] {
+            if !super::native_target_enabled(target) {
+                continue;
+            }
             let program =
                 Compiler::with_options(super::with_prelude(&src), target, Default::default())
                     .compile()
@@ -2908,10 +2914,13 @@ fn an_asm_label_naming_an_internal_definition_keeps_it() {
     }
     #[cfg(feature = "native-emit")]
     for target in [crate::Target::LinuxAarch64, crate::Target::LinuxX64] {
+        if !super::native_target_enabled(target) {
+            continue;
+        }
         let program = Compiler::with_options(super::with_prelude(src), target, Default::default())
             .compile()
             .expect("compile");
-        for optimize in [false, true] {
+        for &optimize in super::optimization_levels() {
             let opts = NativeOptions {
                 optimize,
                 ..NativeOptions::default()
@@ -3626,7 +3635,7 @@ fn a_loaded_program_exposes_its_external_definitions() {
         int add(int a, int b) { return hidden(a) + b + bias; }\n\
         __attribute__((constructor)) static void start(void) { bias = 100; }\n\
         __attribute__((destructor)) static void stop(void) { if (seen) *seen = 7; }\n";
-    for optimize in [false, true] {
+    for &optimize in super::optimization_levels() {
         let front = crate::CompileOptions::default().with_no_entry_point(true);
         let program = Compiler::with_options(SRC.into(), crate::Target::host(), front)
             .compile()

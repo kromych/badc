@@ -655,6 +655,10 @@ END Add;
   local module `EXPORT` / `EXPORT QUALIFIED` (interleaved with dependent
   enclosing declarations), and out-of-order `TYPE`, `CONST`, and `VAR`
   declarations (including deferred inline `POINTER TO RECORD ... END` targets).
+- A local module can import a later sibling or a name the sibling exports
+  unqualified, including members of an enumeration the sibling declares
+  directly. Sibling modules initialize in declaration order and finalize in
+  reverse order. Their exports stay within the enclosing scope.
 - In the gm2 dialects a constant imported implicitly with an enumeration
   type keeps its name when a local enumeration declares a member of the
   same name. The local member draws a `-Wshadowed-binding` warning. ISO
@@ -1022,9 +1026,9 @@ opaque pointers.
 
 ### Remaining smoke results on macOS ARM64
 
-Of the 1,435 checks in the first per-file baseline (`17b42d9cdb`), 1,291
+Of the 1,435 checks in the first per-file baseline (`17b42d9cdb`), 1,292
 are listed as passing, including all 127 negative tests under `-Werror`.
-The 143 misses and one skipped program break down by first diagnostic or
+The 142 misses and one skipped program break down by first diagnostic or
 run outcome as follows.
 
 | Checks | Reason |
@@ -1032,13 +1036,13 @@ run outcome as follows.
 | 80 | Strict dialects reject GNU library extensions. These are ISO definition-module `EXPORT` lists (39), optional parameters (23), `__BUILTIN__` marks (14), PIM `FINALLY` (2), `DISPOSE` on an opaque type in `RTgen` (1) and an opaque string passed as `ADDRESS` in `GetOpt` (1). The GNU library checks above pass. |
 | 44 | The bundled modules lack GNU APIs. These include `M2RTS.Halt`, `HALT` or `ExitOnHalt` (13), `Builtins` stack operations and nonlocal jumps (9), `DynamicStrings` (8), `Preemptive` (3), `MemStream` and `StringConvert` (2 each), and `Args`, `M2LexBuf`, `RndFile.IOChan`, `Selective`, `ShortStr`, `wrapclock` and `wraptime` (1 each). |
 | 11 | ACK library extensions include `D` suffixes on numeric literals (6), arithmetic on `NIL` in `Unix.def` (4) and `LONG` in `RealInOut` (1). |
-| 6 | Two set ranges exceed 65,536 elements. Two programs pass a smaller variable to `VAR WORD`. In `nested5`, a local module imports a name exported by a later sibling. In `const1`, a constant calls `RealMath.sqrt`. |
+| 5 | Two set ranges exceed 65,536 elements. Two programs pass a smaller variable to `VAR WORD`. In `const1`, a constant calls `RealMath.sqrt`. |
 | 2 | The standalone `run/pass` tests `line` and `testparam` contradict their own line number and array bound. GNU's harness does not run them. |
 | 1 | The smoke skips `iso/run/pass/testsystem.mod`. Its printer searches beyond the set's last member and runs for about four billion iterations when out-of-range `IN` returns `FALSE`. |
 
-The 812 additional `@gm2-libs` checks have nine misses. The pinned sources
-lack `M2LexBuf` and `M2Printf`. The other seven repeat `nested5`, the two
-large sets, the two `VAR WORD` cases and the two contradictory tests.
+The 812 additional `@gm2-libs` checks have eight misses. The pinned sources
+lack `M2LexBuf` and `M2Printf`. The other six repeat the two large
+sets, the two `VAR WORD` cases and the two contradictory tests.
 
 ## Limitations and Unimplemented Features
 

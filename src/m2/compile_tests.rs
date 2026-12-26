@@ -614,6 +614,44 @@ END LowLevelAndFp.
     run_all_backends(src, 50);
 }
 
+/// Import a later sibling by name and by an unqualified export passed
+/// through two nested modules. Each call runs the initializers in text order.
+#[test]
+fn local_modules_import_later_siblings_in_a_procedure() {
+    let src = "MODULE Chain;
+PROCEDURE Compute(seed: INTEGER): INTEGER;
+  MODULE Writer;
+    IMPORT value, seed, Step;
+    FROM Step IMPORT one;
+  BEGIN
+    value := seed + Step.one + one
+  END Writer;
+  MODULE Bridge;
+    EXPORT value;
+    MODULE Source;
+      EXPORT value;
+      VAR value: INTEGER;
+    BEGIN
+      INC(value, 2)
+    END Source;
+  BEGIN
+    value := value * 2
+  END Bridge;
+  MODULE Step;
+    EXPORT QUALIFIED one;
+    CONST one = 1;
+  END Step;
+BEGIN
+  RETURN value
+END Compute;
+BEGIN
+  HALT(Compute(6) + Compute(7))
+END Chain.";
+    for dialect in [Dialect::Gm2Pim, Dialect::Gm2Iso] {
+        run_all_backends_in(dialect, src, 42);
+    }
+}
+
 #[test]
 fn exec_multi_module_opaque_local_module_and_init_finally() {
     let def = "

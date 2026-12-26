@@ -1061,12 +1061,10 @@ impl Sema {
         for imp in imports {
             let explicit: BTreeSet<_> = imp.names.iter().map(|n| n.name.as_str()).collect();
             if let Some(from) = &imp.from {
-                let target_mid = self.module_by_name.get(&from.name).copied().or_else(|| {
-                    match enclosing.and_then(|e| e.get(&from.name)) {
-                        Some(Sym::Module(mid)) => Some(*mid),
-                        _ => None,
-                    }
-                });
+                let target_mid = match enclosing.and_then(|e| e.get(&from.name)) {
+                    Some(Sym::Module(mid)) => Some(*mid),
+                    _ => self.module_by_name.get(&from.name).copied(),
+                };
                 if let Some(mid) = target_mid {
                     for name in &imp.names {
                         if let Some(sym) = self.modules[mid].items.get(&name.name).cloned() {
@@ -1101,9 +1099,7 @@ impl Sema {
                 }
             } else {
                 for name in &imp.names {
-                    if let Some(&mid) = self.module_by_name.get(&name.name) {
-                        self.define(name.name.clone(), Sym::Module(mid), name.span);
-                    } else if let Some(sym) = enclosing.and_then(|e| e.get(&name.name)).cloned() {
+                    if let Some(sym) = enclosing.and_then(|e| e.get(&name.name)).cloned() {
                         self.define(name.name.clone(), sym.clone().imported(false), name.span);
                         if let Sym::Type(tid) = sym {
                             let resolved = self.types.resolve_opaque(tid);
@@ -1123,6 +1119,8 @@ impl Sema {
                                 }
                             }
                         }
+                    } else if let Some(&mid) = self.module_by_name.get(&name.name) {
+                        self.define(name.name.clone(), Sym::Module(mid), name.span);
                     } else if self
                         .prefix_stack
                         .last()
@@ -1544,7 +1542,6 @@ impl Sema {
         self.scopes = saved_scopes;
 
         if let Some(exp) = &lm.export {
-            let mid = self.alloc_module(lm.name.name.clone());
             let mut items = BTreeMap::new();
             for n in &exp.names {
                 if let Some(sym) = local_scope.get(&n.name) {
@@ -1579,7 +1576,14 @@ impl Sema {
                     );
                 }
             }
-            self.modules[mid].items = items;
+            // Only the enclosing scope can name this module. Registering it
+            // globally would make it importable in unrelated procedures.
+            let mid = self.modules.len();
+            self.modules.push(ModuleExports {
+                name: lm.name.name.clone(),
+                items,
+                ..ModuleExports::default()
+            });
             if exp.qualified {
                 self.define(lm.name.name.clone(), Sym::Module(mid), lm.name.span);
             } else if let Some(top) = self.scopes.last_mut() {

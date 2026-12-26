@@ -3,10 +3,34 @@
 use super::{
     BTreeMap, BTreeSet, Callee, CaseLabel, CompilationUnit, ConstVal, ConstructorElement, DeclId,
     DeclKind, DefBindingMode, ErrorKind, ExprId, ExprKind, FieldList, FormalType, GlobalVar,
-    LocalId, LocalVar, M2TypeId, M2TypeKind, ParamId, ParamSig, ParamVar, ProcBody, ProcCtx,
-    ProcDecl, ProcHeading, ProcId, ProcSig, Selector, Sema, Span, StaticLinkSource, String, Sym,
-    TypeId, TypeKind, TypedProc, TypedStmt, TypedStmtKind, Vec, format,
+    LocalId, LocalModule, LocalVar, M2TypeId, M2TypeKind, ParamId, ParamSig, ParamVar, ProcBody,
+    ProcCtx, ProcDecl, ProcHeading, ProcId, ProcSig, Selector, Sema, Span, StaticLinkSource,
+    String, Sym, TypeId, TypeKind, TypedProc, TypedStmt, TypedStmtKind, Vec, format, import_names,
 };
+
+/// Visit ready declarations in source order, leaving a nonzero count on
+/// declarations that depend on a cycle or an unavailable name.
+fn dependency_order<'a>(
+    waiting: &'a mut [usize],
+    dependents: &'a [Vec<usize>],
+) -> impl Iterator<Item = usize> + 'a {
+    use alloc::collections::BinaryHeap;
+    use core::cmp::Reverse;
+    let mut ready: BinaryHeap<_> = (0..waiting.len())
+        .filter(|&i| waiting[i] == 0)
+        .map(Reverse)
+        .collect();
+    core::iter::from_fn(move || {
+        let Reverse(i) = ready.pop()?;
+        for &k in &dependents[i] {
+            waiting[k] -= 1;
+            if waiting[k] == 0 {
+                ready.push(Reverse(k));
+            }
+        }
+        Some(i)
+    })
+}
 
 impl Sema {
     pub(super) fn register_decl_headers(
@@ -331,8 +355,8 @@ impl Sema {
         let mut pending_types: BTreeSet<String> = BTreeSet::new();
         let mut pending_values: BTreeSet<String> = BTreeSet::new();
         let mut local_proc_names: BTreeSet<String> = BTreeSet::new();
-        let mut local_mod_names: BTreeSet<String> = BTreeSet::new();
-        let mut has_local_mods = false;
+        let mut local_mods = Vec::new();
+        let mut local_mod_names = BTreeMap::new();
 
         for &did in decls {
             match &unit.decl(did).kind {
@@ -344,20 +368,36 @@ impl Sema {
                     pending_values.extend(vd.vars.iter().map(|v| v.name.name.clone()));
                 }
                 DeclKind::LocalModule(lm) => {
-                    has_local_mods = true;
-                    local_mod_names.insert(lm.name.name.clone());
+                    let i = local_mods.len();
+                    local_mods.push(lm);
                     if let Some(exp) = &lm.export {
-                        for n in &exp.names {
-                            local_mod_names.insert(n.name.clone());
+                        local_mod_names.entry(lm.name.name.as_str()).or_insert(i);
+                        if !exp.qualified {
+                            let exported: BTreeSet<_> =
+                                exp.names.iter().map(|n| n.name.as_str()).collect();
+                            for &name in &exported {
+                                local_mod_names.entry(name).or_insert(i);
+                            }
+                            // An unqualified enum export brings its members
+                            // into the enclosing scope too (check_local_module).
+                            for &id in &lm.block.decls {
+                                if let DeclKind::Type(td) = &unit.decl(id).kind
+                                    && let Some(ty) = td.ty
+                                    && let TypeKind::Enum(members) = &unit.ty(ty).kind
+                                    && exported.contains(td.name.name.as_str())
+                                {
+                                    for member in members {
+                                        local_mod_names.entry(member.name.as_str()).or_insert(i);
+                                    }
+                                }
+                            }
                         }
                     }
                 }
                 _ => {}
             }
         }
-        for name in &local_mod_names {
-            pending_types.insert(name.clone());
-        }
+        pending_types.extend(local_mod_names.keys().copied().map(String::from));
 
         for &did in decls {
             match &unit.decl(did).kind {
@@ -425,7 +465,7 @@ impl Sema {
         let mut done_vars: BTreeSet<u32> = BTreeSet::new();
         let mut done_procs: BTreeSet<u32> = BTreeSet::new();
 
-        if has_local_mods || const_decls.iter().any(|(_, done)| !done) {
+        if !local_mods.is_empty() || const_decls.iter().any(|(_, done)| !done) {
             // A constant may inspect a variable's type or name a procedure
             // inside a constructor. Bind those names before checking it, as
             // for imports of the enclosing scope by local modules.
@@ -459,12 +499,8 @@ impl Sema {
                     }
                 }
             }
-            for &did in decls {
-                if let DeclKind::LocalModule(lm) = &unit.decl(did).kind {
-                    self.check_local_module(unit, lm);
-                }
-            }
-            for name in &local_mod_names {
+            self.check_local_modules(unit, &local_mods, &local_mod_names);
+            for &name in local_mod_names.keys() {
                 pending_types.remove(name);
             }
             self.resolve_types_and_consts_in_order(
@@ -544,6 +580,52 @@ impl Sema {
         }
     }
 
+    /// A local module may import a later sibling or one of its unqualified
+    /// exports. Resolve these names before checking the importing module,
+    /// but keep each module's nested initializers and finalizers in place.
+    fn check_local_modules(
+        &mut self,
+        unit: &CompilationUnit,
+        modules: &[&LocalModule],
+        providers: &BTreeMap<&str, usize>,
+    ) {
+        if modules.len() < 2 {
+            for m in modules {
+                self.check_local_module(unit, m);
+            }
+            return;
+        }
+        let mut waiting = alloc::vec![0usize; modules.len()];
+        let mut dependents = alloc::vec![Vec::new(); modules.len()];
+        for (i, m) in modules.iter().enumerate() {
+            for name in import_names(&m.imports) {
+                if let Some(&j) = providers.get(name)
+                    && j != i
+                {
+                    waiting[i] += 1;
+                    dependents[j].push(i);
+                }
+            }
+        }
+        let mut order: Vec<_> = dependency_order(&mut waiting, &dependents).collect();
+        // Still check cyclic imports, so missing names get normal diagnostics.
+        order.extend((0..modules.len()).filter(|&i| waiting[i] != 0));
+        let mut bodies = alloc::vec![(Vec::new(), Vec::new()); modules.len()];
+        for i in order {
+            let init = self.init_procs.len();
+            let fini = self.finally_procs.len();
+            self.check_local_module(unit, modules[i]);
+            bodies[i] = (
+                self.init_procs.split_off(init),
+                self.finally_procs.split_off(fini),
+            );
+        }
+        for (init, fini) in bodies {
+            self.init_procs.extend(init);
+            self.finally_procs.extend(fini);
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn resolve_types_and_consts_in_order(
         &mut self,
@@ -614,11 +696,7 @@ impl Sema {
                 }
             }
         }
-        let mut ready: alloc::collections::BinaryHeap<core::cmp::Reverse<usize>> = (0..order.len())
-            .filter(|&i| waiting[i] == 0)
-            .map(core::cmp::Reverse)
-            .collect();
-        while let Some(core::cmp::Reverse(i)) = ready.pop() {
+        for i in dependency_order(&mut waiting, &dependents) {
             let (did, _, slot) = order[i];
             match &unit.decl(did).kind {
                 DeclKind::Type(td) => {
@@ -637,12 +715,6 @@ impl Sema {
                     const_decls[slot].1 = true;
                 }
                 _ => {}
-            }
-            for &k in &dependents[i] {
-                waiting[k] -= 1;
-                if waiting[k] == 0 {
-                    ready.push(core::cmp::Reverse(k));
-                }
             }
         }
     }

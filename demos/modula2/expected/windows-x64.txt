@@ -1014,6 +1014,7 @@ pim/pass nested.mod
 pim/pass nested2.mod
 pim/pass nested3.mod
 pim/pass nested4.mod
+pim/pass nested5.mod
 pim/pass nested6.mod
 pim/pass nested7.mod
 pim/pass nestedfor.mod
@@ -1468,6 +1469,7 @@ pim/pass@gm2-libs nested.mod
 pim/pass@gm2-libs nested2.mod
 pim/pass@gm2-libs nested3.mod
 pim/pass@gm2-libs nested4.mod
+pim/pass@gm2-libs nested5.mod
 pim/pass@gm2-libs nested6.mod
 pim/pass@gm2-libs nested7.mod
 pim/pass@gm2-libs nestedfor.mod

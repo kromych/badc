@@ -1505,6 +1505,63 @@ fn declarations_resolve_in_dependency_order() {
     assert!(analyze_unit(&parse_ok(cycle)).is_err());
 }
 
+#[test]
+fn local_module_imports_enumerators_from_a_later_sibling() {
+    let src = "MODULE T;
+        MODULE A; IMPORT red, blue; CONST distance = ORD(blue) - ORD(red); END A;
+        MODULE B; EXPORT Color; TYPE Color = (red, blue); END B;
+    END T.";
+    sema::analyze_unit(&parse_ok(src)).expect("members of exported Color");
+}
+
+#[test]
+fn local_modules_keep_exports_in_their_enclosing_scope() {
+    for (decls, diagnostic) in [
+        (
+            "MODULE A; IMPORT x; END A;
+             MODULE B; EXPORT QUALIFIED x; CONST x = 1; END B;",
+            "unknown import 'x'",
+        ),
+        (
+            "MODULE A; IMPORT red; END A;
+             MODULE B; EXPORT QUALIFIED Color; TYPE Color = (red, blue); END B;",
+            "unknown import 'red'",
+        ),
+        (
+            "MODULE A; IMPORT red; END A;
+             MODULE B; EXPORT x; TYPE Color = (red, blue); CONST x = 1; END B;",
+            "unknown import 'red'",
+        ),
+        (
+            "MODULE A; IMPORT x; END A;
+             MODULE B; EXPORT x; CONST x = 1; END B;
+             MODULE C; EXPORT x; CONST x = 2; END C;",
+            "duplicate declaration of 'x'",
+        ),
+        (
+            "PROCEDURE Left;
+               MODULE Private; EXPORT QUALIFIED x; CONST x = 1; END Private;
+             END Left;
+             PROCEDURE Right;
+               MODULE A; FROM Private IMPORT x; END A;
+             END Right;",
+            "unknown module 'Private'",
+        ),
+        (
+            "MODULE A; IMPORT y; EXPORT x; CONST x = 1; END A;
+             MODULE B; IMPORT x; EXPORT y; CONST y = 2; END B;",
+            "unknown import",
+        ),
+    ] {
+        let src = format!("MODULE T; {decls} END T.");
+        let errors = sema::analyze_unit(&parse_ok(&src)).expect_err("invalid import or export");
+        assert!(
+            errors.iter().any(|e| e.message.contains(diagnostic)),
+            "{errors:?}"
+        );
+    }
+}
+
 /// `<* *>` is a pragma in the PIM dialect too, so a PIM definition module
 /// with a procedure attribute parses.
 #[test]

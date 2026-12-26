@@ -703,7 +703,12 @@ fn unreferenced_internal_functions_are_dropped() {
                fn viadata() int = 7;\n\
                let table: [1]*fn() int = [&viadata];\n\
                export fn live() int = table[0]();\n";
-    for target in [Target::LinuxX64, Target::MacOSAarch64] {
+    for target in [
+        #[cfg(any(feature = "target-x86_64", target_arch = "x86_64"))]
+        Target::LinuxX64,
+        #[cfg(any(feature = "target-aarch64", target_arch = "aarch64"))]
+        Target::MacOSAarch64,
+    ] {
         let mut opts = CheckOptions::new(target);
         opts.read_env_tds = false;
         let out = compile(&[("prune.ha", src)], opts).expect("compile");

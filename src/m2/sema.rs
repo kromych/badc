@@ -269,18 +269,38 @@ pub fn analyze_modules(
     analyze_modules_opt(defs, impls, Some(main))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DefBindingMode {
-    /// The implementation is compiled here; `c_names` keeps the C names.
-    Local {
+/// Where a list of declarations is bound. A procedure body or a local
+/// module starts a new block even inside an implementation for C.
+#[derive(Clone, Copy)]
+enum DeclarationScope<'a> {
+    Block,
+    Implementation {
+        declarations: &'a BTreeMap<String, Sym>,
+        foreign: bool,
+    },
+    /// The definition has an implementation in this compilation.
+    Definition {
         c_names: bool,
     },
-    /// `c_escapes`: GNU Modula-2 reads the constant strings a `FOR "C"`
-    /// module's procedures take with C's escape sequences.
+    /// GNU Modula-2 reads constant string arguments to a FOR "C" procedure
+    /// with C escape sequences.
     ForeignC {
         c_escapes: bool,
     },
     ExternM2,
+}
+
+impl DeclarationScope<'_> {
+    fn is_definition(self) -> bool {
+        matches!(
+            self,
+            Self::Definition { .. } | Self::ForeignC { .. } | Self::ExternM2
+        )
+    }
+
+    fn external(self) -> bool {
+        matches!(self, Self::ForeignC { .. } | Self::ExternM2)
+    }
 }
 
 /// [`analyze_modules_for_target`] for the host target.
@@ -437,19 +457,18 @@ fn prepare_modules<'a>(
     );
     for idx in def_order {
         let (mid, u, dm) = def_mods[idx];
-        sema.def_binding_mode = if impl_names.contains(dm.name.name.as_str()) {
-            DefBindingMode::Local {
+        let scope = if impl_names.contains(dm.name.name.as_str()) {
+            DeclarationScope::Definition {
                 c_names: dm.foreign,
             }
         } else if dm.foreign {
-            DefBindingMode::ForeignC {
+            DeclarationScope::ForeignC {
                 c_escapes: dm.for_c && sema.dialect.gm2(),
             }
         } else {
-            DefBindingMode::ExternM2
+            DeclarationScope::ExternM2
         };
-        sema.check_definition_module(mid, u, dm);
-        sema.def_binding_mode = DefBindingMode::Local { c_names: false };
+        sema.check_definition_module(mid, u, dm, scope);
     }
 
     let def_imports_by_name: BTreeMap<&str, Vec<&str>> = def_mods
@@ -487,7 +506,6 @@ fn prepare_modules<'a>(
 struct ImplementationScope {
     symbols: BTreeMap<String, Sym>,
     priority: Option<i64>,
-    foreign: bool,
 }
 
 struct Sema {
@@ -518,9 +536,6 @@ struct Sema {
     uses_protection: bool,
     uses_termination: bool,
     current_module_priority: Option<i64>,
-    def_binding_mode: DefBindingMode,
-    /// Checking the implementation module of a foreign definition module.
-    impl_of_foreign: bool,
     defer_inline_pointers: bool,
     deferred_ptr_targets: Vec<(M2TypeId, TypeId, Span)>,
     layout_done: BTreeSet<M2TypeId>,
@@ -638,8 +653,6 @@ impl Sema {
             uses_protection: false,
             uses_termination: false,
             current_module_priority: None,
-            def_binding_mode: DefBindingMode::Local { c_names: false },
-            impl_of_foreign: false,
             defer_inline_pointers: false,
             deferred_ptr_targets: Vec::new(),
             layout_done: BTreeSet::new(),
@@ -859,11 +872,11 @@ impl Sema {
     }
 
     /// The link name of a module-level `name`: bare when bound to C, else mangled.
-    fn link_name(&self, name: &str, c_tagged: bool) -> String {
+    fn link_name(&self, name: &str, c_tagged: bool, scope: DeclarationScope<'_>) -> String {
         if c_tagged
             || matches!(
-                self.def_binding_mode,
-                DefBindingMode::ForeignC { .. } | DefBindingMode::Local { c_names: true }
+                scope,
+                DeclarationScope::ForeignC { .. } | DeclarationScope::Definition { c_names: true }
             )
         {
             String::from(name)
@@ -1144,6 +1157,7 @@ impl Sema {
         mid: usize,
         unit: &CompilationUnit,
         dm: &DefinitionModule,
+        binding: DeclarationScope<'_>,
     ) {
         self.prefix_stack.push(dm.name.name.clone());
         self.types.opaque_view = Some(dm.name.name.clone());
@@ -1152,7 +1166,7 @@ impl Sema {
 
         let mut declared_names: Vec<String> = Vec::new();
         self.register_decl_headers(unit, &dm.decls, true, &mut declared_names);
-        self.resolve_decl_types_and_sigs(unit, &dm.decls, true, true, None);
+        self.resolve_decl_types_and_sigs(unit, &dm.decls, binding);
 
         let scope = self.pop_scope();
         let mut decls = BTreeMap::new();
@@ -1280,7 +1294,6 @@ impl Sema {
         let def_imports = self.modules[def_mid].def_imports.clone();
         self.prefix_stack.push(im.name.name.clone());
         self.types.opaque_view = Some(im.name.name.clone());
-        self.impl_of_foreign = self.modules[def_mid].foreign;
         self.push_scope();
         for (k, v) in &def_items {
             if let Some(top) = self.scopes.last_mut() {
@@ -1314,13 +1327,18 @@ impl Sema {
             &im.block.decls
         };
         self.register_decl_headers(unit, decls, false, &mut Vec::new());
-        self.resolve_decl_types_and_sigs(unit, decls, false, false, Some(&def_items));
+        self.resolve_decl_types_and_sigs(
+            unit,
+            decls,
+            DeclarationScope::Implementation {
+                declarations: &def_items,
+                foreign: self.modules[def_mid].foreign,
+            },
+        );
         let scope = ImplementationScope {
             symbols: self.pop_scope(),
             priority: self.current_module_priority.take(),
-            foreign: self.impl_of_foreign,
         };
-        self.impl_of_foreign = false;
         self.prefix_stack.pop();
         (!types_only).then_some(scope)
     }
@@ -1333,12 +1351,10 @@ impl Sema {
     ) {
         self.prefix_stack.push(im.name.name.clone());
         self.types.opaque_view = Some(im.name.name.clone());
-        self.impl_of_foreign = scope.foreign;
         self.current_module_priority = scope.priority;
         self.scopes.push(scope.symbols);
         self.check_module_body(unit, &im.block, false);
         self.current_module_priority = None;
-        self.impl_of_foreign = false;
         self.pop_scope();
         self.prefix_stack.pop();
     }
@@ -1365,7 +1381,7 @@ impl Sema {
     ) -> Option<ProcId> {
         let mut declared = Vec::new();
         self.register_decl_headers(unit, &block.decls, false, &mut declared);
-        self.resolve_decl_types_and_sigs(unit, &block.decls, false, false, None);
+        self.resolve_decl_types_and_sigs(unit, &block.decls, DeclarationScope::Block);
         self.check_module_body(unit, block, is_program)
     }
 

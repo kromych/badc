@@ -2,7 +2,7 @@
 
 use super::{
     BTreeMap, BTreeSet, Callee, CaseLabel, CompilationUnit, ConstVal, ConstructorElement, DeclId,
-    DeclKind, DefBindingMode, ErrorKind, ExprId, ExprKind, FieldList, FormalType, GlobalVar,
+    DeclKind, DeclarationScope, ErrorKind, ExprId, ExprKind, FieldList, FormalType, GlobalVar,
     LocalId, LocalModule, LocalVar, M2TypeId, M2TypeKind, ParamId, ParamSig, ParamVar, ProcBody,
     ProcCtx, ProcDecl, ProcHeading, ProcId, ProcSig, Selector, Sema, Span, StaticLinkSource,
     String, Sym, TypeId, TypeKind, TypedProc, TypedStmt, TypedStmtKind, Vec, format, import_names,
@@ -344,10 +344,9 @@ impl Sema {
         &mut self,
         unit: &CompilationUnit,
         decls: &[DeclId],
-        is_def: bool,
-        exported: bool,
-        def_items: Option<&BTreeMap<String, Sym>>,
+        scope: DeclarationScope<'_>,
     ) {
+        let is_def = scope.is_definition();
         let mut defined_tids = Vec::new();
         let mut type_decls: Vec<(DeclId, bool)> = Vec::new();
         let mut const_decls: Vec<(DeclId, bool)> = Vec::new();
@@ -473,7 +472,7 @@ impl Sema {
                 if let DeclKind::Var(vd) = &unit.decl(did).kind
                     && !Self::type_uses_pending(unit, vd.ty, &pending_types, &pending_values)
                 {
-                    self.register_var_decl(unit, vd, in_proc, exported);
+                    self.register_var_decl(unit, vd, in_proc, scope);
                     for v in &vd.vars {
                         pending_values.remove(&v.name.name);
                     }
@@ -493,7 +492,7 @@ impl Sema {
                             .as_ref()
                             .is_some_and(|r| pending_types.contains(&r.parts[0].name));
                     if !uses_pend {
-                        self.register_proc_heading(unit, pd, is_def, exported, def_items);
+                        self.register_proc_heading(unit, pd, scope);
                         pending_values.remove(&pd.heading.name.name);
                         done_procs.insert(did.0);
                     }
@@ -551,7 +550,7 @@ impl Sema {
             if !done_vars.contains(&did.0)
                 && let DeclKind::Var(vd) = &unit.decl(did).kind
             {
-                self.register_var_decl(unit, vd, in_proc, exported);
+                self.register_var_decl(unit, vd, in_proc, scope);
             }
         }
 
@@ -559,7 +558,7 @@ impl Sema {
             if !done_procs.contains(&did.0)
                 && let DeclKind::Proc(pd) = &unit.decl(did).kind
             {
-                self.register_proc_heading(unit, pd, is_def, exported, def_items);
+                self.register_proc_heading(unit, pd, scope);
             }
         }
         for did in proc_consts {
@@ -724,7 +723,7 @@ impl Sema {
         unit: &CompilationUnit,
         vd: &super::super::ast::VarDecl,
         in_proc: Option<ProcId>,
-        exported: bool,
+        scope: DeclarationScope<'_>,
     ) {
         let ty = self.resolve_storage_type(unit, vd.ty);
         let mut visiting = BTreeSet::new();
@@ -763,16 +762,16 @@ impl Sema {
                     spec.span,
                 );
             } else {
-                let external = !matches!(self.def_binding_mode, DefBindingMode::Local { .. });
-                let name = self.link_name(&spec.name.name, false);
-                if self.def_binding_mode == DefBindingMode::ExternM2 {
+                let external = scope.external();
+                let name = self.link_name(&spec.name.name, false, scope);
+                if matches!(scope, DeclarationScope::ExternM2) {
                     self.defined_elsewhere.insert(name.clone());
                 }
                 let gid = self.alloc_global(GlobalVar {
                     name,
                     qualified_name: self.qualify(&spec.name.name),
                     ty,
-                    exported,
+                    exported: scope.is_definition(),
                     external,
                     address,
                     span: spec.span,
@@ -791,9 +790,7 @@ impl Sema {
         &mut self,
         unit: &CompilationUnit,
         pd: &ProcDecl,
-        is_def: bool,
-        exported: bool,
-        def_items: Option<&BTreeMap<String, Sym>>,
+        scope: DeclarationScope<'_>,
     ) {
         let sig = self.resolve_proc_sig(unit, &pd.heading);
         let written_default = self.param_default(unit, &pd.heading, &sig);
@@ -815,13 +812,25 @@ impl Sema {
             }
         }
 
-        let declared_foreign = self.impl_of_foreign
-            && self.proc_stack.is_empty()
-            && def_items.is_some_and(|d| d.contains_key(&pd.heading.name.name));
+        let previous = match scope {
+            DeclarationScope::Implementation { declarations, .. } => {
+                declarations.get(&pd.heading.name.name)
+            }
+            _ => None,
+        };
+        let declared_foreign = previous.is_some()
+            && matches!(
+                scope,
+                DeclarationScope::Implementation { foreign: true, .. }
+            );
         if declared_foreign {
             self.refuse_open_arrays_for_c(pd);
         }
-        let symbol = self.link_name(&pd.heading.name.name, pd.heading.c_name || declared_foreign);
+        let symbol = self.link_name(
+            &pd.heading.name.name,
+            pd.heading.c_name || declared_foreign,
+            scope,
+        );
         if pd.heading.c_name && !self.proc_stack.is_empty() {
             self.error(
                 ErrorKind::Semantic,
@@ -836,12 +845,8 @@ impl Sema {
             .scopes
             .last()
             .and_then(|s| s.get(&pd.heading.name.name))
-            .cloned()
-            .or_else(|| {
-                def_items
-                    .and_then(|d| d.get(&pd.heading.name.name))
-                    .cloned()
-            });
+            .or(previous)
+            .cloned();
 
         if let Some(Sym::Proc(pid)) = existing {
             let (prev_defined, prev_sig) = {
@@ -929,9 +934,8 @@ impl Sema {
                 ),
             );
         }
-        if is_def && !matches!(self.def_binding_mode, DefBindingMode::Local { .. }) {
-            let c_abi = pd.heading.c_name
-                || matches!(self.def_binding_mode, DefBindingMode::ForeignC { .. });
+        if scope.external() {
+            let c_abi = pd.heading.c_name || matches!(scope, DeclarationScope::ForeignC { .. });
             if !c_abi {
                 self.defined_elsewhere.insert(symbol.clone());
             }
@@ -942,8 +946,7 @@ impl Sema {
                     sig,
                     is_variadic: c_abi && pd.heading.is_variadic,
                     c_abi,
-                    c_escapes: self.def_binding_mode
-                        == DefBindingMode::ForeignC { c_escapes: true },
+                    c_escapes: matches!(scope, DeclarationScope::ForeignC { c_escapes: true }),
                     default_arg,
                 },
                 pd.heading.name.span,
@@ -953,7 +956,7 @@ impl Sema {
 
         let parent = self.proc_stack.last().map(|p| p.id);
         let depth = self.proc_stack.last().map_or(0, |p| p.depth + 1);
-        let defined = matches!(pd.body, ProcBody::Defined(_)) && !is_def;
+        let defined = matches!(pd.body, ProcBody::Defined(_)) && !scope.is_definition();
         let pid = self.alloc_proc(TypedProc {
             id: ProcId(0),
             name: symbol,
@@ -964,7 +967,7 @@ impl Sema {
             body: Vec::new(),
             except_body: None,
             defined,
-            exported: exported || pd.heading.c_name,
+            exported: scope.is_definition() || pd.heading.c_name,
             parent,
             depth,
             needs_static_link: false,
@@ -1104,7 +1107,7 @@ impl Sema {
         let mut declared = Vec::new();
         let prev_inits = self.init_procs.len();
         self.register_decl_headers(unit, &block.decls, false, &mut declared);
-        self.resolve_decl_types_and_sigs(unit, &block.decls, false, false, None);
+        self.resolve_decl_types_and_sigs(unit, &block.decls, DeclarationScope::Block);
         let local_inits: Vec<ProcId> = self.init_procs.drain(prev_inits..).collect();
         for &did in &block.decls {
             if let DeclKind::Proc(nested) = &unit.decl(did).kind {

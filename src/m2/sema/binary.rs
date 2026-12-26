@@ -2,7 +2,8 @@
 
 use super::{
     BinaryOp, Box, CompilationUnit, ErrorKind, ExprId, M2TypeId, M2TypeKind, OpenArraySource,
-    OpenDimLen, Sema, Span, TypedArg, TypedBinaryOp, TypedExpr, TypedExprKind, Vec, is_relation,
+    OpenDimLen, Sema, Span, TypedArg, TypedBinaryOp, TypedExpr, TypedExprKind, Vec, format,
+    is_relation,
 };
 
 impl Sema {
@@ -146,13 +147,32 @@ impl Sema {
         let lhs = self.scalar_operand(lhs);
         if let Some(base) = base_ty
             && lhs.ty != self.types.ty_error
-            && (!self.types.is_ordinal(lhs.ty) || !self.types.is_assignable(base, lhs.ty))
         {
-            self.error(
-                ErrorKind::Type,
-                lhs.span,
-                "left operand of IN is incompatible with SET base type",
-            );
+            if !self.types.is_ordinal(lhs.ty) || !self.types.is_assignable(base, lhs.ty) {
+                self.error(
+                    ErrorKind::Type,
+                    lhs.span,
+                    "left operand of IN is incompatible with SET base type",
+                );
+            } else if self.dialect.gm2() {
+                // Check the folded ordinal even when the set itself is a
+                // variable. The bounds belong to its declared base type.
+                let value = match lhs.kind {
+                    TypedExprKind::Int(n) => Some(n),
+                    TypedExprKind::Char(c) => Some(i128::from(c)),
+                    TypedExprKind::Bool(b) => Some(i128::from(b)),
+                    _ => None,
+                };
+                if let Some(n) = value
+                    && !(low..=high).contains(&n)
+                {
+                    self.error(
+                        ErrorKind::Semantic,
+                        lhs.span,
+                        format!("IN operand {n} is outside the set's range {low}..{high}"),
+                    );
+                }
+            }
         }
         let top = TypedBinaryOp::SetIn { low, high };
         self.binary(top, lhs, rhs, self.types.ty_boolean, span, line)

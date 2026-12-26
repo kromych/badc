@@ -759,8 +759,10 @@ Composite and user-defined types:
 - **Short-circuit booleans**: `AND` (`&`) and `OR` evaluate lazily.
 - **Set operations**: union (`+`), difference (`-`), unary complement (`-s`),
   intersection (`*`), symmetric difference (`/`), subset/superset (`<=`, `>=`,
-  strict `<`, `>`), equality (`=`, `#`), and membership (`IN`; out-of-range
-  ordinals evaluate to `FALSE`), on both scalar and wide sets.
+  strict `<`, `>`), equality (`=`, `#`), and membership (`IN`) on both
+  scalar and wide sets. An out-of-range ordinal evaluates to `FALSE` at
+  run time. Both GNU dialects reject a constant left operand of `IN` that
+  falls outside the declared set bounds.
 - **Value constructors and `CONST` expressions**: set constructors (including
   runtime elements and `lo..hi` ranges), record constructors (including nested
   anonymous `{...}` fields), and array constructors (including `v BY n`

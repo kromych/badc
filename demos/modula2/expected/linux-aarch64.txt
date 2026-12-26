@@ -804,6 +804,7 @@ pim/fail procmod.mod
 pim/fail rotate.mod
 pim/fail rotate2.mod
 pim/fail setbec.mod
+pim/fail setequiv.mod
 pim/fail setsnulf.mod
 pim/fail settype.mod
 pim/fail setunknown.mod

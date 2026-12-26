@@ -5091,6 +5091,54 @@ END RangeConst.
 }
 
 #[test]
+fn gm2_checks_constant_membership_against_the_set_base() {
+    let source = |expression: &str| {
+        alloc::format!(
+            "MODULE Membership;
+         TYPE Colour = (red, green, blue); Shades = [green..blue];
+         CONST missing = 7 + 1;
+         VAR s: SET OF [5..7]; wide: SET OF [1..1024];
+             colours: SET OF Shades; letters: SET OF ['b'..'f'];
+             b: BOOLEAN; n: INTEGER;
+         BEGIN n := 8; b := {expression} END Membership."
+        )
+    };
+    for dialect in [Dialect::Gm2Iso, Dialect::Gm2Pim] {
+        let opts = CompileOptions::default().with_dialect(dialect);
+        for (expr, bounds) in [
+            ("red IN colours", "1..2"),
+            ("missing IN s", "5..7"),
+            ("4 IN s", "5..7"),
+            ("1025 IN wide", "1..1024"),
+            ("'a' IN letters", "98..102"),
+        ] {
+            let errors = compile_with_options(&source(expr), opts.clone()).expect_err(expr);
+            assert!(
+                errors[0].message.contains("IN operand") && errors[0].message.contains(bounds),
+                "{expr}: {errors:?}"
+            );
+        }
+        for expr in [
+            "green IN colours",
+            "5 IN s",
+            "7 IN s",
+            "n IN s",
+            "1024 IN wide",
+        ] {
+            compile_with_options(&source(expr), opts.clone()).expect(expr);
+        }
+    }
+    for dialect in [Dialect::Iso, Dialect::Pim] {
+        run_all_backends_in(
+            dialect,
+            "MODULE Membership; VAR s: SET OF [5..7];
+             BEGIN IF 8 IN s THEN HALT(1) END END Membership.",
+            0,
+        );
+    }
+}
+
+#[test]
 fn gm2_for_bound_and_step_use_expression_compatibility() {
     for dialect in [Dialect::Gm2Iso, Dialect::Gm2Pim] {
         run_all_backends_in(

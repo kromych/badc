@@ -2123,6 +2123,7 @@ suite-lines compile_time_introspection/defined_slice_invalid_type.c3
 suite-lines compile_time_introspection/defined_slice_invalid_type2.c3
 suite-lines compile_time_introspection/defined_slice_invalid_type3.c3
 suite-lines compile_time_introspection/kindof_fn.c3
+suite-lines compile_time_introspection/nameof_err.c3
 suite-lines compile_time_introspection/recursive_tag.c3
 suite-lines compile_time_introspection/recursive_tag2.c3
 suite-lines compile_time_introspection/sizeof_errors.c3

@@ -66,7 +66,7 @@ impl Analyzer {
         }
     }
 
-    pub(super) fn eval_is_defined(&mut self, expr: &Expr) -> bool {
+    pub(in crate::c3::sema) fn eval_is_defined(&mut self, expr: &Expr) -> bool {
         if let ExprKind::BuiltinCall {
             name,
             invoked: false,

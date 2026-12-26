@@ -326,12 +326,7 @@ impl Analyzer {
                 let (gid, offset) = self.const_address(p, temps)?;
                 ConstVal::GlobalAddr { gid, offset }
             }
-            TypedExprKind::SliceLen(x) => match self.fold_const_in(x, temps)? {
-                ConstVal::String(b) | ConstVal::Bytes(b) => ConstVal::Uint(b.len() as u128),
-                ConstVal::List(items) => ConstVal::Uint(items.len() as u128),
-                ConstVal::GlobalSlice { len, .. } => ConstVal::Uint(u128::from(len)),
-                _ => return None,
-            },
+            TypedExprKind::SliceLen(x) => self.fold_slice_len(x, temps)?,
             TypedExprKind::SliceMake { ptr, len } => {
                 let Num::Int(n) = num_of(&self.fold_const_in(len, temps)?)? else {
                     return None;
@@ -457,6 +452,35 @@ impl Analyzer {
             _ => return None,
         };
         Some(self.lanes_of(self.fit_to(value, e.ty), e.ty))
+    }
+
+    /// The length of a slice can be constant even when its data pointer is
+    /// not. Fold the checked bounds without reading through that pointer.
+    fn fold_slice_len(&self, slice: &TypedExpr, temps: &mut FoldTemps) -> Option<ConstVal> {
+        match &slice.kind {
+            TypedExprKind::SliceMake { len, .. } => return self.fold_const_in(len, temps),
+            TypedExprKind::BlockExpr {
+                stmts,
+                value: Some(value),
+            } => {
+                if self.fold_stmts(stmts, temps)?.is_some() {
+                    return None;
+                }
+                return self.fold_slice_len(value, temps);
+            }
+            _ => {}
+        }
+        let len = match self.fold_const_in(slice, temps)? {
+            ConstVal::String(b) => b.len() as u64,
+            ConstVal::Bytes(b) => {
+                let elem = self.types.slice_elem(slice.ty)?;
+                b.len() as u64 / self.types.size_of(elem).max(1)
+            }
+            ConstVal::List(items) => items.len() as u64,
+            ConstVal::GlobalSlice { len, .. } => len,
+            _ => return None,
+        };
+        Some(ConstVal::Uint(u128::from(len)))
     }
 
     /// Fold only the pure numeric builtins. The result is fitted to
@@ -770,7 +794,7 @@ impl Analyzer {
     }
 
     /// The element type of an array, vector or slice type.
-    fn elem_of(&self, ty: TypeId) -> Option<TypeId> {
+    pub(super) fn elem_of(&self, ty: TypeId) -> Option<TypeId> {
         let ty = self.types.underlying_repr(ty);
         (self
             .types

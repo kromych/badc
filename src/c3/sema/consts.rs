@@ -1019,29 +1019,6 @@ impl Analyzer {
         expr(TypedExprKind::Const(cv))
     }
 
-    /// A member read `expr` of a module constant, folded from its checked
-    /// initializer: None when `expr` is not one, Some(None) when the member
-    /// is not a constant, as a union member the initializer did not set.
-    pub(crate) fn fold_const_member_read(
-        &mut self,
-        expr: &Expr,
-    ) -> Option<Option<(TypeId, ConstVal)>> {
-        let mut root = expr;
-        while let ExprKind::Field { base, .. } | ExprKind::Index { base, .. } = &root.kind {
-            root = base;
-        }
-        let id = self.named_const_of(root)?;
-        self.resolve_const(id)?;
-        self.const_table.slot(id).init.as_ref()?;
-        let mark = self.errors.len();
-        let te = self.check_expr(expr, None);
-        if self.errors.len() > mark || !matches!(te.kind, TypedExprKind::Field { .. }) {
-            self.errors.truncate(mark);
-            return None;
-        }
-        Some(self.fold_const(&te).map(|v| (te.ty, v)))
-    }
-
     /// Reports again the errors of constant checks a caller discarded with
     /// its own: they belong to the constant, which is not checked again.
     pub(crate) fn restore_const_check_errors(&mut self) {

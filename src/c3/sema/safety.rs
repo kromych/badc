@@ -2119,7 +2119,7 @@ impl Analyzer {
                 &[8, 9],
                 "Attempted to access 'names' on non enum/fault type.",
             ),
-            "len" | "elements" => (
+            "len" => (
                 &[8, 9, 15, 16, 17],
                 "Attempted to access 'len' on non array type",
             ),

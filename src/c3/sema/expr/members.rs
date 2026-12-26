@@ -363,7 +363,7 @@ impl Analyzer {
             }
             _ if prop == "kind" => self.type_kind_type(),
             _ if matches!(prop, "min" | "max" | "inf" | "nan") => tid,
-            _ if matches!(prop, "size" | "alignment" | "len" | "elements") => TypeId::ISZ,
+            _ if matches!(prop, "size" | "alignment" | "len") => TypeId::ISZ,
             _ if matches!(&self.types.get(tid).kind, TypeKind::Enum(e) if e.variants.iter().any(|v| v.name == prop)) => {
                 tid
             }
@@ -1023,29 +1023,22 @@ impl Analyzer {
             && let Some(tid) = self.find_type_by_stable_id(raw)
             && let Some(cv) = self.eval_type_prop_const(tid, name)
         {
-            if name == "kind" {
-                return Some(TypedExpr {
-                    kind: TypedExprKind::Const(cv),
-                    ty: self.type_kind_type(),
-                    span,
-                });
-            }
-            if let ConstVal::List(items) = cv {
-                let sty = self
-                    .lookup_type_in_scope("String")
-                    .unwrap_or(TypeId::STRING);
-                return Some(self.materialize_const_list_as_slice(&items, sty, span));
-            }
-            let mut te = self.typed_expr_from_const_val(cv, span);
-            if matches!(name, "min" | "max" | "inf" | "nan") {
-                te.ty = match &self.types.get(tid).kind {
-                    TypeKind::Enum(e) if !e.is_constset => e.backing,
-                    _ => tid,
-                };
-            } else if matches!(name, "size" | "alignment" | "len" | "elements") {
-                te.ty = TypeId::ISZ;
-            }
-            return Some(te);
+            return Some(self.typed_type_const(tid, name, cv, None, span));
+        }
+        // A dynamic typeid carries only the run-time metadata below. A
+        // known type without enum names cannot use the dynamic lookup.
+        if name == "alignment"
+            || (name == "names" && matches!(obj.kind, TypedExprKind::Const(ConstVal::Typeid(_))))
+        {
+            self.err(
+                span,
+                format!("The property '{name}' is not available on this typeid."),
+            );
+            return Some(TypedExpr {
+                kind: TypedExprKind::Const(ConstVal::Int(0)),
+                ty: TypeId::ISZ,
+                span,
+            });
         }
         match name {
             "kind" => Some(TypedExpr {
@@ -1064,18 +1057,13 @@ impl Analyzer {
                 ty: TypeId::ISZ,
                 span,
             }),
-            "len" | "elements" => Some(self.wrap_typeid_prop_safety(
+            "len" => Some(self.wrap_typeid_prop_safety(
                 name,
                 obj.clone(),
                 TypeId::ISZ,
                 C3Builtin::TypeidLen,
                 span,
             )),
-            "alignment" => Some(TypedExpr {
-                kind: TypedExprKind::Const(ConstVal::Int(0)),
-                ty: TypeId::ISZ,
-                span,
-            }),
             "inner" => Some(self.wrap_typeid_prop_safety(
                 name,
                 obj.clone(),
@@ -1083,7 +1071,7 @@ impl Analyzer {
                 C3Builtin::TypeidInner,
                 span,
             )),
-            "parent" | "parentof" => Some(TypedExpr {
+            "parent" => Some(TypedExpr {
                 kind: TypedExprKind::Builtin {
                     kind: C3Builtin::TypeidParent,
                     args: alloc::vec![obj.clone()],

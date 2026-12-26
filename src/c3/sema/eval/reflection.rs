@@ -278,7 +278,7 @@ impl Analyzer {
                 }
                 _ => None,
             },
-            "parent" | "parentof" => {
+            "parent" => {
                 let parent = self.types.direct_inline_parent(tid).unwrap_or(TypeId::VOID);
                 Some(ConstVal::Typeid(self.types.stable_typeid(parent)))
             }
@@ -306,7 +306,7 @@ impl Analyzer {
                 }
                 _ => None,
             },
-            "elements" | "len" => match &self.types.get(unw).kind {
+            "len" => match &self.types.get(unw).kind {
                 TypeKind::Enum(e) => Some(ConstVal::Uint(e.variants.len() as u128)),
                 TypeKind::Array { len, .. } | TypeKind::Vector { len, .. } => {
                     Some(ConstVal::Uint(u128::from(*len)))

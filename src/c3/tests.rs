@@ -679,6 +679,84 @@ fn reflection_preserves_property_types_before_and_after_materialization() {
 }
 
 #[test]
+fn inferred_compile_time_variables_keep_checked_member_types() {
+    analyze(
+        r#"enum Fruit : short { APPLE, BANANA }
+        struct Data { short kind; char len; }
+        const int[4] ITEMS = { 3, 4, 5, 6 };
+        fn void check() {
+            var $text = "abc".len;
+            var $items = ITEMS.len;
+            var $part = ITEMS[1:2].len;
+            var $names = Fruit::names.len;
+            var $ordinal = Fruit.BANANA.ordinal;
+            var $data = (Data){4, 2};
+            var $kind = $data.kind;
+            var $field = $data.len;
+            var $bytes = { x"1122", x"3344" };
+            typeid[] $types = {};
+            $types = $types +++ $Typeof($field);
+            $assert $Typeof($text) == sz && $text == 3;
+            $assert $Typeof($items) == sz && $items == 4;
+            $assert $Typeof($part) == sz && $part == 2;
+            $assert $Typeof($names) == sz && $names == 2;
+            $assert $Typeof($ordinal) == short && $ordinal == 1;
+            $assert $Typeof($kind) == short && $kind == 4;
+            $assert $Typeof($field) == char && $field == 2;
+            $assert $bytes.len == 2;
+            $assert $types[0] == char;
+        }"#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn typeid_fields_use_checked_type_properties() {
+    analyze(
+        "enum Fruit { APPLE, BANANA } fn sz f(typeid t) => t.size; \
+         fn void g() { $assert int::typeid.alignment == 4; (void)Fruit::typeid.names; }",
+    )
+    .unwrap();
+    for (receiver, prop) in [
+        ("t", "alignment"),
+        ("t", "elements"),
+        ("t", "parentof"),
+        ("int[3]::typeid", "parentof"),
+        ("int[3]::typeid", "elements"),
+        ("int[3]::typeid", "names"),
+    ] {
+        let src = format!("fn void f(typeid t) {{ (void){receiver}.{prop}; }}");
+        let errors = analyze(&src).unwrap_err();
+        assert!(
+            errors.iter().any(|e| e.message.contains(prop)),
+            "{src}: {errors:?}"
+        );
+    }
+}
+
+#[test]
+fn compile_time_reads_obey_initialization_and_visibility() {
+    let errors = analyze("fn void f() { var $x; var $copy = $x; }").unwrap_err();
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.message.contains("not been initialized")),
+        "{errors:?}"
+    );
+    for member in [".len", "[0]"] {
+        let src = format!(
+            "module other; const int[3] HIDDEN @private = {{ 1, 2, 3 }}; \
+             module demo; import other; fn void f() {{ var $x = other::HIDDEN{member}; }}"
+        );
+        let errors = analyze(&src).unwrap_err();
+        assert!(
+            errors.iter().any(|e| e.message.contains("@private")),
+            "{errors:?}"
+        );
+    }
+}
+
+#[test]
 fn compile_time_conditions_fold_with_their_operand_types() {
     // `$assert` and `$if` fold the checked condition, so arithmetic wraps to
     // the operands' type as in a constant; c3c 0.8.7 accepts each.

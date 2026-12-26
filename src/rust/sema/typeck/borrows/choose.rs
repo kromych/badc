@@ -196,7 +196,8 @@ impl Borrows<'_, '_> {
                     (_, Origin::Any(_)) => true,
                     _ => self.is_universal(b),
                 };
-                if is_demand && !self.is_known(a, b) {
+                // It can outlive what is known to outlive the other one.
+                if is_demand && !known.iter().any(|&l| self.is_known(l, b)) {
                     let is_slot = |l: Life| matches!(origin(l), Origin::Slot(_) | Origin::Outer(_));
                     let is_of_signature = is_slot(a) || is_slot(b);
                     price.cost = price.cost.max(match is_of_signature {

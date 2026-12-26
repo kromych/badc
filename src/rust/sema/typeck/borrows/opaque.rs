@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 
 use super::super::body::RevealOpaque;
 use super::super::lifetimes::{Longer, Lt};
-use super::super::positions::Part;
+use super::super::positions::{Part, Variance};
 use super::super::ty::*;
 use super::Borrows;
 use super::bounds::Known;
@@ -35,7 +35,8 @@ impl Borrows<'_, '_> {
         if let TyKind::Opaque(def, i, _) = self.cx.kind(from)
             && Some(def) == self.def
         {
-            let (ty, lives) = (self.out.opaques[i as usize], self.hidden_lives(i));
+            let ty = self.out.opaques[i as usize];
+            let lives = self.hidden_lives(i, from, lives);
             return match ty == from {
                 true => lives,
                 false => self.revealed_lives(ty, &lives, to),
@@ -50,7 +51,8 @@ impl Borrows<'_, '_> {
         for (from, to) in from.iter().zip(&to) {
             match (from, to) {
                 (Part::Lifetimes(n, _), _) => out.extend_from_slice(rest.take(*n)),
-                (Part::Type(from, _), Part::Type(to, _)) => {
+                (Part::Type(from, _), Part::Type(to, _))
+                | (Part::Result(from), Part::Result(to)) => {
                     let own = rest.take(self.count(*from));
                     out.extend(self.revealed_lives(*from, own, *to));
                 }
@@ -66,9 +68,53 @@ impl Borrows<'_, '_> {
         types.map(|&ty| self.open_live(ty).lives).collect()
     }
 
-    /// The lifetimes in what the type `index` of the function stands for.
-    pub(super) fn hidden_lives(&self, index: u32) -> Vec<Life> {
+    /// The lifetimes in what the type `index` of the function stands for, which is `ty` with
+    /// `lives`. The function knows that for its own lifetimes only.
+    pub(super) fn hidden_lives(&mut self, index: u32, ty: Ty, lives: &[Life]) -> Vec<Life> {
+        let shape = self.shape(ty);
+        let own = self.own.lifetimes.clone();
+        for ((place, &life), own) in shape.positions.iter().zip(lives).zip(own) {
+            if place.variance != Variance::Independent {
+                self.lives.equal(life, own);
+            }
+        }
         self.hidden[index as usize].clone()
+    }
+
+    /// The types `from` and `to` with what the function hides behind its `impl Trait` types, if
+    /// they are one type then.
+    pub(super) fn both_revealed(&mut self, from: &Live, to: &Live) -> Option<(Live, Live)> {
+        let has_opaque = |s: &Self, ty: Ty| s.cx.sema.tys.has(ty, HAS_OPAQUE);
+        let def = self.def?;
+        if self.out.opaques.is_empty() || !has_opaque(self, from.ty) && !has_opaque(self, to.ty) {
+            return None;
+        }
+        let mut f = RevealOpaque::new(def, self.out.opaques.clone());
+        let tys = &mut self.cx.sema.tys;
+        let is_same = tys.fold(from.ty, &mut f) == tys.fold(to.ty, &mut f);
+        is_same.then(|| (self.revealed(from.clone()), self.revealed(to.clone())))
+    }
+
+    /// Demands what the declaration says of the calls of the values of its `impl Trait` types that
+    /// stand for `ty`.
+    pub(in super::super) fn demand_of_results(&mut self, ty: Ty) {
+        let Some(of) = self
+            .declared
+            .clone()
+            .filter(|_| self.out.opaques.contains(&ty))
+        else {
+            return;
+        };
+        let (args, given) = (Rc::clone(&self.own_args), self.own.clone());
+        let own = self.out.opaques.iter().zip(&of.opaques);
+        for (_, opaque) in own.filter(|(hidden, _)| **hidden == ty) {
+            let preds = opaque.demands.preds.iter();
+            for p in preds.filter(|p| matches!(p.pred, Pred::Fn(_))) {
+                let goal = self.goal(p, &args, &given);
+                let goal = self.revealed_goal(goal);
+                self.prove(&goal);
+            }
+        }
     }
 
     /// Demands what the declaration says about these types.

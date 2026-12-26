@@ -1,5 +1,6 @@
 //! What patterns read, borrow, and take of the values that they match.
 
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::super::body::*;
@@ -213,17 +214,40 @@ impl Builder<'_, '_> {
         elements.map(element).collect()
     }
 
+    /// Names the constants of `pat`. To compare the value of the type `ty` with one says nothing
+    /// about the lifetimes of the two types.
+    fn constants(&mut self, pat: &Pat, ty: Ty) {
+        let out = self.out;
+        self.arise(pat.span);
+        match &pat.kind {
+            PatKind::Range { lo, hi, .. } => {
+                for e in [lo, hi].into_iter().flatten() {
+                    self.borrows.named(e, ty);
+                }
+            }
+            _ => {
+                if let Some(Value::Const(def, args)) = out.values.get(&pat_key(pat)) {
+                    self.borrows.constant_in(pat, (*def, args));
+                }
+            }
+        }
+    }
+
     /// The reads that tell whether `place` matches `pat`.
     pub(super) fn tests(&mut self, pat: &Pat, place: &Place, span: Span) -> Res<()> {
+        let steps = place.steps.len();
         let (place, _) = self.look_through(pat, place.clone(), None, span);
+        if place.steps.len() > steps && !self.is_on() {
+            self.event(Event::Name(place.clone()), span);
+        }
         let key = pat_key(pat);
         // What reads the place by itself, by the rules for capturing discriminants and lengths.
-        let is_test = match &pat.kind {
+        let look = match &pat.kind {
             PatKind::Wildcard | PatKind::Or(_) | PatKind::Tuple { .. } | PatKind::Ref { .. } => {
-                false
+                None
             }
-            PatKind::Ident { .. } if self.out.bindings.contains_key(&key) => false,
-            PatKind::Lit(_) | PatKind::Range { .. } => true,
+            PatKind::Ident { .. } if self.out.bindings.contains_key(&key) => None,
+            PatKind::Lit(_) | PatKind::Range { .. } => Some(Look::All),
             PatKind::Ident { .. }
             | PatKind::Path(..)
             | PatKind::QualifiedPath(_)
@@ -231,24 +255,31 @@ impl Builder<'_, '_> {
             | PatKind::Struct(_) => match self.out.variants.get(&key).copied() {
                 Some(v) => {
                     let info = self.cx.sema.adt_info(v.adt)?;
-                    info.kind == AdtKind::Enum && (info.variants.len() > 1 || info.is_open)
+                    let has_others = info.variants.len() > 1 || info.is_open;
+                    (info.kind == AdtKind::Enum && has_others).then_some(Look::Here)
                 }
-                None => true,
+                // A constant.
+                None => Some(Look::All),
             },
             PatKind::Slice(s) => {
                 let is_whole = s.prefix.is_empty() && s.suffix.is_empty() && s.rest.is_some();
-                !is_whole && matches!(self.cx.kind(place.ty()), TyKind::Slice(_))
+                let is_slice = matches!(self.cx.kind(place.ty()), TyKind::Slice(_));
+                (is_slice && !is_whole).then_some(Look::Here)
             }
         };
-        if is_test {
+        if self.is_on() && look == Some(Look::All) {
+            self.constants(pat, place.ty());
+        }
+        if let Some(look) = look {
             self.used(place.clone(), Access::Inspect, span);
             if let Some(examined) = &mut self.examined {
                 let is_same = |p: &Place| {
                     let steps = |p: &Place| p.steps.iter().map(|s| s.0).collect::<Vec<_>>();
                     p.root == place.root && steps(p) == steps(&place)
                 };
-                if !examined.iter().any(is_same) {
-                    examined.push(place.clone());
+                match examined.iter_mut().find(|(p, _)| is_same(p)) {
+                    Some((_, known)) => *known = look.max(*known),
+                    None => examined.push((place.clone(), look)),
                 }
             }
         }
@@ -256,6 +287,10 @@ impl Builder<'_, '_> {
             return alts.iter().try_for_each(|p| self.tests(p, &place, span));
         }
         for (p, part) in self.parts(pat, &place)? {
+            // To look behind a reference takes the reference.
+            if matches!(pat.kind, PatKind::Ref { .. }) && !self.is_on() {
+                self.event(Event::Name(part.clone()), span);
+            }
             self.tests(p, &part, span)?;
         }
         Ok(())
@@ -344,10 +379,19 @@ impl Builder<'_, '_> {
     /// The path of a pattern can write lifetimes of the type of what it matches. The parts then
     /// have the types that they have there.
     fn ascribe(&mut self, pat: &Pat, place: &mut Place, mode: Option<bool>) {
+        let whole: Vec<String>;
         let (named, path, args) = match &pat.kind {
             PatKind::TupleStruct(t) => (borrows::Named::Ctor, &t.path, t.args.adt_args()),
             PatKind::Struct(s) => (borrows::Named::Type, &s.path, &s.ty_args),
             PatKind::Path(path, args) => (borrows::Named::Ctor, path, args),
+            // `Enum::<'a>::Variant`
+            PatKind::QualifiedPath(q) if q.trait_path.is_none() => match &q.self_ty.kind {
+                TypeExprKind::Path { segs, args } => {
+                    whole = segs.iter().chain([&q.item]).cloned().collect();
+                    (borrows::Named::Ctor, &whole, args)
+                }
+                _ => return,
+            },
             _ => return,
         };
         let span = pat.span;

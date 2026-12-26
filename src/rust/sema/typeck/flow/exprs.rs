@@ -241,9 +241,9 @@ impl Builder<'_, '_> {
                     let values = self.operands([&**lhs, rhs], |_, _| None)?;
                     return Ok(self.operated(e, &values));
                 }
-                let left = self.borrow(lhs, false, lhs.span)?;
+                let left = self.compared(lhs)?;
                 self.in_flight.push(left);
-                let right = self.borrow(rhs, false, rhs.span)?;
+                let right = self.compared(rhs)?;
                 self.in_flight.pop();
                 Ok(self.operated(e, &[left, right]))
             }

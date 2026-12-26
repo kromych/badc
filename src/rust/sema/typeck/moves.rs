@@ -10,7 +10,7 @@ use crate::hash::HashMap;
 
 use super::body::*;
 use super::capture::{Mode, call_access, captures_of, has_destructor, taken};
-use super::flow::{Access, Event, Flow, Place, Root, Step};
+use super::flow::{Access, Event, Flow, Place, Root, Step, Typed};
 use super::select::Cx;
 use super::ty::*;
 use crate::rust::ast::FnKind;
@@ -37,6 +37,12 @@ struct State {
     unset: Bits,
     /// It may have a value.
     set: Bits,
+}
+
+impl State {
+    fn has_value(&self, path: Path) -> bool {
+        !self.moved.has(path) && !self.unset.has(path)
+    }
 }
 
 /// A bit for each path. Few bodies have more of them than one word has bits.
@@ -154,8 +160,11 @@ pub(super) fn check(cx: &mut Cx<'_>, out: &BodyTypes, flow: &Flow) -> Vec<RustEr
         // Nothing leads to a point without a state.
         if let Some(state) = state {
             let mut state = state.clone();
-            if let Event::Capture(id) = flow.nodes[i].event {
-                c.check_named(id, &state);
+            match &flow.nodes[i].event {
+                Event::Capture(id) => c.check_named(*id, &state),
+                // To find the place takes the pointers that lead there.
+                Event::Name(place) => c.check_base(place, flow.nodes[i].span, &state),
+                _ => {}
             }
             for (place, access) in uses.at(i) {
                 c.check(place, *access, i as u32, &state);
@@ -266,26 +275,37 @@ impl Check<'_, '_> {
         }
     }
 
-    /// The longest path that `place` is in, and whether it is the place itself.
-    fn find(&self, place: &Place) -> Option<(Path, bool)> {
+    /// The longest path that `place` is in, and the steps from there to the place.
+    fn find<'p>(&self, place: &'p Place) -> Option<(Path, &'p [(Step, Typed)])> {
         let Root::Local(id) = place.root else {
             return None;
         };
         let mut path = *self.variables.get(&id)?;
-        let own = &place.steps[..self.own_steps(place)];
-        for (n, (step, _)) in own.iter().enumerate() {
-            match self.part_of(path, step) {
+        for n in 0..self.own_steps(place) {
+            match self.part_of(path, &place.steps[n].0) {
                 Some(part) => path = part,
-                None => return Some((path, n == place.steps.len())),
+                None => return Some((path, &place.steps[n..])),
             }
         }
-        Some((path, own.len() == place.steps.len()))
+        Some((path, &place.steps[self.own_steps(place)..]))
     }
 
     fn with_parts(&self, path: Path, f: &mut dyn FnMut(Path)) {
+        self.with_sharing(path, &[], f);
+    }
+
+    /// Calls `f` with `path` and with those of its parts that can share memory with the place to
+    /// which `steps` lead from it.
+    fn with_sharing(&self, path: Path, steps: &[(Step, Typed)], f: &mut dyn FnMut(Path)) {
         f(path);
-        for (_, p) in &self.paths[path.0 as usize].parts {
-            self.with_parts(*p, f);
+        for (step, part) in &self.paths[path.0 as usize].parts {
+            match steps {
+                [] => self.with_sharing(*part, &[], f),
+                // It can be each of the elements.
+                [(Step::Index, _), rest @ ..] => self.with_sharing(*part, rest, f),
+                [(own, _), rest @ ..] if own == step => self.with_sharing(*part, rest, f),
+                _ => {}
+            }
         }
     }
 
@@ -347,7 +367,7 @@ impl Check<'_, '_> {
 
     /// What a use changes.
     fn apply(&self, place: &Place, access: Access, state: &mut State) {
-        let (Some((path, true)), Access::Move | Access::Assign | Access::Init) =
+        let (Some((path, [])), Access::Move | Access::Assign | Access::Init) =
             (self.find(place), access)
         else {
             return;
@@ -403,19 +423,15 @@ impl Check<'_, '_> {
 
     /// Checks that `place` and its parts have values. The result is whether there is an error.
     fn check_value(&mut self, place: &Place, access: Access, span: Span, state: &State) -> bool {
-        let Some((path, is_whole)) = self.find(place) else {
+        let Some((path, steps)) = self.find(place) else {
             return false;
         };
         let mut found = None;
-        if state.moved.has(path) || state.unset.has(path) {
-            found = Some(path);
-        } else if is_whole {
-            self.with_parts(path, &mut |p| {
-                if state.moved.has(p) || state.unset.has(p) {
-                    found.get_or_insert(p);
-                }
-            });
-        }
+        self.with_sharing(path, steps, &mut |p| {
+            if !state.has_value(p) {
+                found.get_or_insert(p);
+            }
+        });
         let Some(found) = found else {
             return false;
         };
@@ -477,10 +493,8 @@ impl Check<'_, '_> {
             };
             if needs_value {
                 // The parts of it can have moved.
-                let has_value = self
-                    .find(&base)
-                    .is_none_or(|(path, _)| !state.moved.has(path) && !state.unset.has(path));
-                if !has_value {
+                let found = self.find(&base);
+                if !found.is_some_and(|(path, steps)| steps.is_empty() && state.has_value(path)) {
                     self.check_value(&base, Access::Read, span, state);
                 }
                 return;

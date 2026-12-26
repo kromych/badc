@@ -349,6 +349,18 @@ pub fn legacy_const_positions(attrs: &[Attr]) -> Vec<usize> {
     positions.collect()
 }
 
+/// The feature in `#[unstable(feature = "name")]`.
+pub fn unstable_feature(attrs: &[Attr]) -> Option<alloc::rc::Rc<str>> {
+    let attr = attrs.iter().find(|a| a.path == ["unstable"])?;
+    let AttrArgs::List(list) = &attr.args else {
+        return None;
+    };
+    list.iter().find_map(|m| match m {
+        AttrMeta::NameValue { key, val } if key == "feature" => Some(val.as_str().into()),
+        _ => None,
+    })
+}
+
 /// The message of `diagnostic::on_unimplemented` for a type that has no impl of the trait.
 pub fn unimplemented_message(attrs: &[Attr]) -> Option<String> {
     attrs.iter().find_map(|a| match &a.args {
@@ -649,21 +661,13 @@ impl Family {
             (Family::Async, FnKind::FnOnce) => "AsyncFnOnce",
         }
     }
-
-    /// The trait with this name.
-    pub fn named(name: &str) -> Option<(Self, FnKind)> {
-        let mut all = [Family::Plain, Family::Async]
-            .into_iter()
-            .flat_map(|f| FnKind::ALL.map(|k| (f, k)));
-        all.find(|(f, k)| f.trait_name(*k) == name)
-    }
 }
 
+/// `Name(A) -> R`, the notation for bounds with the function traits.
 #[derive(Debug, Clone)]
 pub struct FnBound {
     pub binder: Binder,
-    pub family: Family,
-    pub kind: FnKind,
+    pub path: Vec<String>,
     pub params: Vec<TypeExpr>,
     /// The result, or the output of the future that a call gives.
     pub ret: Option<Box<TypeExpr>>,

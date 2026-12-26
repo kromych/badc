@@ -372,11 +372,11 @@ impl<'a> Parser<'a> {
             return self.parse_struct_pat(segs, args);
         }
         let (parent, own) = args.into_parts();
-        if !own.is_empty() || parent.is_empty() && segs.len() > 1 {
+        if !own.is_absent() || parent.is_absent() && segs.len() > 1 {
             return Ok(PatKind::Path(segs, own));
         }
         let name = segs.pop().unwrap_or_default();
-        if parent.is_empty() {
+        if parent.is_absent() {
             return self.parse_binding(false, false, &name, context);
         }
         let kind = TypeExprKind::Path { segs, args: parent };

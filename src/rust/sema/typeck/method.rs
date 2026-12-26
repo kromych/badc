@@ -214,9 +214,8 @@ impl Checker<'_> {
     fn missing_feature(&self, def: Def) -> Option<Rc<str>> {
         let krate = self.krate.as_ref()?;
         let feature = self.sema.fn_decl(def)?.unstable.as_ref()?;
-        let declared = self.sema.crate_of(self.sema.module_of_fn(def)?);
-        let is_own = Rc::ptr_eq(declared, krate);
-        (!is_own && !krate.features.contains(&**feature)).then(|| Rc::clone(feature))
+        let owner = self.sema.crate_of(self.sema.module_of_fn(def)?);
+        (!krate.can_use(feature, owner)).then(|| Rc::clone(feature))
     }
 
     /// Whether the code at this place can use the function. The macros of the library can use
@@ -227,6 +226,19 @@ impl Checker<'_> {
                 alloc::format!("use of unstable library feature `{feature}`"),
             ),
             _ => Ok(()),
+        }
+    }
+
+    /// A destructor runs where its value ends, and nothing else can call it.
+    pub(super) fn check_destructor(&mut self, def: DefId) -> Res<()> {
+        let of = match self.sema.def(def) {
+            Def::Trait(trait_id, _) => Some(trait_id),
+            Def::ImplItem(i, _) => self.sema.trait_impls[i].trait_id,
+            _ => None,
+        };
+        match of.is_some() && of == self.lang.drop {
+            true => self.err("explicit use of destructor method"),
+            false => Ok(()),
         }
     }
 

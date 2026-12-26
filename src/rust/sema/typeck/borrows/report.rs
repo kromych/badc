@@ -59,8 +59,10 @@ impl Borrows<'_, '_> {
         let name = place.describe(self.cx, self.out);
         let name = name.map_or_else(|| "value".into(), |n| format!("`{n}`"));
         let message = match access {
-            Access::Assign if loan.is_examined => format!("cannot assign {name} in match guard"),
-            Access::BorrowMut if loan.is_examined => {
+            Access::Assign if loan.examined.is_some() => {
+                format!("cannot assign {name} in match guard")
+            }
+            Access::BorrowMut if loan.examined.is_some() => {
                 format!("cannot mutably borrow {name} in match guard")
             }
             Access::Read | Access::Inspect => {
@@ -261,9 +263,10 @@ impl Borrows<'_, '_> {
             _ => "lifetime may not live long enough".into(),
         };
         let is_of_type = matches!(origin(self, longer), Origin::OfType(_));
-        let message = match self.blame {
-            Some(Blame::All(text)) => text.into(),
-            Some(Blame::Lifetimes(text)) if !is_of_type => text.into(),
+        let message = match &self.blame {
+            Some(Blame::All(text)) => String::from(*text),
+            Some(Blame::One(text)) => text.clone(),
+            Some(Blame::Lifetimes(text)) if !is_of_type => String::from(*text),
             _ => message,
         };
         self.error(span, message);
@@ -273,8 +276,9 @@ impl Borrows<'_, '_> {
     pub(super) fn not_general(&mut self, solver: &mut Solver<'_>, any: Life, other: Life) {
         let Cause { span, why, .. } = self.blamed(solver, any, other);
         self.dump_pair(solver, any, other);
-        let message = match (self.blame, why) {
+        let message = match (&self.blame, why) {
             (Some(Blame::All(text) | Blame::Lifetimes(text)), _) => text,
+            (Some(Blame::One(text)), _) => &text[..],
             (None, Why::Callable) => "mismatched types: one type is more general than the other",
             _ => "lifetime may not live long enough",
         };

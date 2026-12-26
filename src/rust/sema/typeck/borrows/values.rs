@@ -11,7 +11,7 @@ use super::super::flow::{List, Point, Typed};
 use super::super::lifetimes::LtTy;
 use super::super::ty::*;
 use super::bounds::{Given, Gives, Signature as Lifted};
-use super::closures::CalledBy;
+use super::closures::{Asks, CalledBy};
 use super::lives::{Cause, Life, Live, Origin, Why};
 use super::{Borrows, Done};
 use crate::rust::ast::{Block, FnParam, GenericArgs};
@@ -30,6 +30,8 @@ pub(in super::super) struct Signature {
 pub(in super::super) struct Trial {
     pub(super) flows: usize,
     choices: usize,
+    decided: usize,
+    early: usize,
     done: Done,
 }
 
@@ -56,11 +58,20 @@ impl Borrows<'_, '_> {
 
     /// The lifetimes that a value of the type `of` needs.
     pub(in super::super) fn lives_needed(&mut self, of: Typed) -> List {
-        if !self.cx.sema.tys.has(of.ty, HAS_PROJ | HAS_OPAQUE) {
+        if !self.cx.sema.tys.has(of.ty, Self::HAS_BOUNDS) {
             return of.lives;
         }
         let lives: Vec<Life> = self.needs_of(of).into_iter().map(|n| n.0).collect();
+        self.names_more |= lives.len() < of.lives.len as usize;
         self.keep(&lives)
+    }
+
+    /// A value of the type `of` is copied and not moved.
+    pub(in super::super) fn is_copied(&mut self, of: Typed) {
+        if !of.lives.is_empty() {
+            let live = self.live(of);
+            self.demand_copy(&live);
+        }
     }
 
     pub(super) fn lives_of(&self, list: List) -> &[Life] {
@@ -139,6 +150,8 @@ impl Borrows<'_, '_> {
         }
         let of = self.fresh(ty);
         self.locals[id.0 as usize] = Some(of);
+        let span = self.out.locals[id.0 as usize].span;
+        self.everywhere(span, |s| s.is_well_formed(of));
         of
     }
 
@@ -379,7 +392,7 @@ impl Borrows<'_, '_> {
         }
     }
 
-    pub(super) fn count_if_on(&mut self, ty: Ty) -> usize {
+    pub(in super::super) fn count_if_on(&mut self, ty: Ty) -> usize {
         if self.is_on { self.count(ty) } else { 0 }
     }
 
@@ -555,7 +568,7 @@ impl Borrows<'_, '_> {
             _ if matches!(by, Some(CallBy::Closure)) => CalledBy::Borrow(None),
             _ => CalledBy::Value,
         };
-        let found = self.signature(&live, family, None, called);
+        let found = self.signature(&live, family, Asks::Call, called);
         self.call(found)
     }
 
@@ -568,13 +581,27 @@ impl Borrows<'_, '_> {
         Trial {
             flows: self.lives.flows.len(),
             choices: self.lives.choices.len(),
+            decided: self.lives.attempt(),
+            early: self.early.len(),
             done: core::mem::take(&mut self.done),
         }
     }
 
     pub(in super::super) fn end_trial(&mut self, trial: Trial) {
+        self.lives.undo(trial.decided);
+        self.forget_demands(trial);
+    }
+
+    /// Ends a trial, and keeps what it has decided about binders.
+    pub(in super::super) fn end_expectation(&mut self, trial: Trial) {
+        self.lives.keep();
+        self.forget_demands(trial);
+    }
+
+    fn forget_demands(&mut self, trial: Trial) {
         self.lives.flows.truncate(trial.flows);
         self.lives.choices.truncate(trial.choices);
+        self.early.truncate(trial.early);
         self.done = trial.done;
     }
 

@@ -122,3 +122,81 @@ type N = u32; struct Foo<const N: usize>; fn foo<const N: usize>() -> Foo<N> { t
 struct Foo<const N: usize>; fn foo<T>() -> Foo<T> { todo!() } fn main() {}
 -- error
 1:48 type provided when a constant was expected
+== functions that use their own hidden result type
+use std::fmt::{Debug, Display};
+fn depth(n: u8) -> impl Display {
+    if n == 0 {
+        return 0;
+    }
+    let below: i32 = depth(n - 1);
+    below + 1
+}
+fn same(n: u8) -> impl PartialEq<i32> + Debug {
+    if n > 0 {
+        return same(n - 1);
+    }
+    1
+}
+fn compose(n: u8) -> impl Fn(u8) -> u8 {
+    let inner: Box<dyn Fn(u8) -> u8> = match n {
+        0 => Box::new(|x| x),
+        _ => Box::new(compose(n - 1)),
+    };
+    move |x| inner(x) + n
+}
+fn pair(n: u8) -> (impl Debug, impl Clone + Debug) {
+    if n > 1 {
+        let (a, b) = pair(n - 1);
+        let (a, b): (u8, &str) = (a, b);
+        return (a + n, b);
+    }
+    (n, "end")
+}
+fn collect(n: u8) -> impl Iterator<Item = u8> {
+    if n == 0 {
+        return vec![].into_iter();
+    }
+    let mut all: Vec<u8> = collect(n - 1).collect();
+    all.push(n);
+    all.into_iter()
+}
+async fn sum(n: u32) -> u32 {
+    match n {
+        0 => 0,
+        _ => n + Box::pin(sum(n - 1)).await,
+    }
+}
+fn generic<T: Copy + Debug>(t: T, n: u8) -> impl Debug + use<T> {
+    if n > 0 {
+        let own: T = generic(t, n - 1);
+        println!("{own:?} {:?}", generic(n, n - 1));
+    }
+    t
+}
+fn never(n: u8) -> impl Sized {
+    if n == 0 {
+        panic!("end")
+    }
+    never(n - 1)
+}
+fn main() {
+    println!("{} {:?} {}", depth(5), same(4), same(3) == 1);
+    println!("{} {:?}", compose(4)(1), pair(4));
+    println!("{:?}", collect(5).collect::<Vec<_>>());
+    println!("{:?}", generic("x", 2));
+    let mut future = std::pin::pin!(sum(10));
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    println!("{:?}", future.as_mut().poll(&mut cx));
+    std::panic::set_hook(Box::new(|_| {}));
+    println!("{}", std::panic::catch_unwind(|| never(3)).is_err());
+}
+-- prints
+5 1 true
+11 (10, "end")
+[1, 2, 3, 4, 5]
+"x" 1
+2 1
+"x" 2
+"x"
+Ready(55)
+true

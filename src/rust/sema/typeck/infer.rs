@@ -4,6 +4,7 @@ use alloc::vec::Vec;
 
 use crate::hash::HashMap;
 
+use super::defs::DefId;
 use super::ty::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,9 +29,31 @@ enum Undo {
     Projected(Ty),
 }
 
+/// The `impl Trait` types to which a body gives their meaning, those in the result of its function.
+pub(super) struct Hidden {
+    pub def: DefId,
+    /// The arguments with which the function has its own parameters.
+    pub args: Args,
+    /// What the types stand for.
+    pub types: Vec<Ty>,
+}
+
+impl Hidden {
+    /// What `ty` stands for if it is one of them.
+    fn type_of(&self, tys: &TyTable, ty: Ty) -> Option<Ty> {
+        match tys.kind(ty) {
+            TyKind::Opaque(def, i, args) if *def == self.def && *args == self.args => {
+                Some(self.types[*i as usize])
+            }
+            _ => None,
+        }
+    }
+}
+
 /// The variables of one body and what they stand for.
 #[derive(Default)]
 pub(crate) struct Infer {
+    pub(super) hidden: Option<Hidden>,
     vars: Vec<Slot>,
     consts: Vec<Option<Const>>,
     undo: Vec<Undo>,
@@ -334,6 +357,11 @@ impl Infer {
         if a == b {
             return true;
         }
+        if self.hidden.is_some()
+            && let Some(result) = self.unify_hidden(tys, a, b)
+        {
+            return result;
+        }
         match (tys.kind(a).clone(), tys.kind(b).clone()) {
             (TyKind::Error, _) | (_, TyKind::Error) => true,
             (TyKind::Var(i), TyKind::Var(j)) => {
@@ -402,6 +430,24 @@ impl Infer {
             }
             _ => false,
         }
+    }
+
+    /// The same if one of the types is an `impl Trait` type to which the body gives its meaning
+    /// and the other one is not.
+    fn unify_hidden(&mut self, tys: &mut TyTable, a: Ty, b: Ty) -> Option<bool> {
+        for (own, other) in [(a, b), (b, a)] {
+            let Some(var) = self.hidden.as_ref().and_then(|h| h.type_of(tys, own)) else {
+                continue;
+            };
+            let known = self.shallow(tys, var);
+            if known == other {
+                return Some(true);
+            }
+            // A variable gets the name of the type, not what is behind it.
+            let is_open = matches!(tys.kind(other), TyKind::Var(_));
+            return (!is_open).then(|| self.unify(tys, known, other));
+        }
+        None
     }
 
     pub fn unify_list(&mut self, tys: &mut TyTable, a: &[Ty], b: &[Ty]) -> bool {

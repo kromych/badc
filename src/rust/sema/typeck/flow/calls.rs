@@ -349,7 +349,11 @@ impl Builder<'_, '_> {
         let start = self.at.0;
         let captured = self.captured_places(id);
         let first_edge = self.flow.edges.len();
-        let signature = self.borrows.enter_body(id, &captured, first_edge);
+        let written = match &e.kind {
+            ExprKind::Closure { params, .. } => params.iter().map(|p| p.ty.is_some()).collect(),
+            _ => Vec::new(),
+        };
+        let signature = (self.borrows).enter_body(id, (&captured, &written), first_edge);
         let outside = Outside {
             exits: core::mem::take(&mut self.exits),
             tries: core::mem::take(&mut self.tries),

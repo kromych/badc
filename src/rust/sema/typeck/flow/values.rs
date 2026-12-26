@@ -35,8 +35,16 @@ impl Builder<'_, '_> {
     fn waits(&mut self, value: Operand, lives: List, to: [Point; 2]) {
         let ways = self.meets.get(&value.made).into_iter().flatten();
         for from in ways.copied().chain([value.made]) {
-            if !to.contains(&from) {
-                self.borrows.held.push(Held { lives, from, to });
+            let is_instant = to.contains(&from);
+            let to = if is_instant { [from; 2] } else { to };
+            if !is_instant || self.borrows.names_more && lives.len > 0 {
+                let named = value.of.lives;
+                self.borrows.held.push(Held {
+                    lives,
+                    named,
+                    from,
+                    to,
+                });
             }
         }
     }
@@ -363,6 +371,7 @@ impl Builder<'_, '_> {
         if let Some(call) = call {
             self.demand_of_call(call.gives.clone());
         }
+        self.borrows.demand_of_results(ty);
         self.borrows.end_trial(trial);
     }
 
@@ -424,7 +433,7 @@ impl Builder<'_, '_> {
         if let (Some(to), Some(call)) = (expected, call) {
             let trial = self.borrows.begin_trial();
             self.expect_result(call.gives.clone(), to);
-            self.borrows.end_trial(trial);
+            self.borrows.end_expectation(trial);
         }
     }
 
@@ -593,7 +602,12 @@ impl Builder<'_, '_> {
         let values = self.in_flight.split_off(first);
         values.iter().for_each(|v| self.arrives(*v));
         self.arise(e.span);
-        let parts: Vec<Typed> = values.iter().map(|v| v.of).collect();
+        let mut parts: Vec<Typed> = values.iter().map(|v| v.of).collect();
+        if self.is_on() {
+            // Its type tells the type of the result as well.
+            let result = self.returned_by(id);
+            parts.push(self.fresh(result));
+        }
         let ty = self.ty(e);
         let of = self.joined(ty, &parts);
         self.demand_of_closure(id, of);
@@ -732,14 +746,14 @@ impl Builder<'_, '_> {
 
     /// The guard that follows must not change what the patterns have seen at `places`. The
     /// references that the arm binds can lead there.
-    pub(super) fn protect(&mut self, places: &[Place], span: Span) -> Vec<Operand> {
+    pub(super) fn protect(&mut self, places: &[(Place, Look)], span: Span) -> Vec<Operand> {
         let mut out = Vec::with_capacity(places.len());
-        for place in places {
+        for (place, look) in places {
             let (at, ty) = (self.at, place.ty());
             let ty = self.cx.sema.tys.reference(false, ty);
             let (lives, loan) = self.borrow_of(place, false, at, span);
             if let Some(loan) = loan {
-                self.borrows.loans[loan.0 as usize].is_examined = true;
+                self.borrows.loans[loan.0 as usize].examined = Some(*look);
             }
             out.push(self.made(Typed { ty, lives }));
         }

@@ -150,11 +150,17 @@ impl Sema {
             TyKind::Tuple(ts) => self.drop_of_list(&ts),
             TyKind::Closure(id, args) => {
                 let fields = self.fields_of_closure(id, &args);
-                self.drop_of_list(&fields)
+                let result = self.result_of_closure(id, &args);
+                let mut out = self.drop_of_list(&fields)?;
+                out.add(self.drop_all(result, false)?);
+                Ok(out)
             }
             TyKind::Coroutine(id, args) => {
                 let fields = self.fields_of_closure(id, &args);
+                let result = self.result_of_closure(id, &args);
                 let mut out = self.drop_of_list(&fields)?;
+                let captured = out.positions.len();
+                out.add(self.drop_all(result, false)?);
                 let Some(held) = self.held_by(id) else {
                     return self.drop_all(ty, true);
                 };
@@ -170,7 +176,8 @@ impl Sema {
                         || !of.params.is_empty()
                         || !of.assocs.is_empty();
                     if uses_any {
-                        out.positions.iter_mut().for_each(|used| *used = true);
+                        let captured = out.positions[..captured].iter_mut();
+                        captured.for_each(|used| *used = true);
                     }
                 }
                 Ok(out)

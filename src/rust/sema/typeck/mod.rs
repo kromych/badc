@@ -8,6 +8,7 @@ mod coerce;
 mod coherence;
 mod declared;
 pub(crate) mod defs;
+mod destructors;
 mod dropped;
 mod dyn_traits;
 mod exhaustive;

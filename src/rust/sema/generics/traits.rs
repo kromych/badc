@@ -19,13 +19,32 @@ impl Sema {
             return;
         };
         for (_, bound) in tr.decl.self_bounds() {
-            if let Bound::Trait(b) = bound
-                && let Some(id) = self.resolve_trait_path(&b.path, tr.mod_id)
-            {
+            if let Some(id) = self.trait_of(bound, tr.mod_id) {
                 self.add_supertraits(id, seen, out);
             }
         }
         out.push(tid);
+    }
+
+    /// The trait that `bound`, which the module `mod_id` writes, names.
+    pub(crate) fn trait_of(&self, bound: &Bound, mod_id: usize) -> Option<TraitId> {
+        match bound {
+            Bound::Trait(b) => self.resolve_trait_path(&b.path, mod_id),
+            Bound::Fn(f) => self.resolve_trait_path(&f.path, mod_id),
+            Bound::Relaxed(_) | Bound::Outlives(_) | Bound::Captures(_) => None,
+        }
+    }
+
+    /// Whether the trait that `bound` names or one of its supertraits declares the associated
+    /// type `assoc`.
+    pub(crate) fn leads_to(&self, bound: &Bound, mod_id: usize, assoc: &str) -> bool {
+        let id = self.trait_of(bound, mod_id);
+        let traits = id
+            .map(|id| self.collect_supertraits(id))
+            .unwrap_or_default();
+        traits
+            .into_iter()
+            .any(|t| self.declares_assoc_type(t, assoc))
     }
 
     pub(crate) fn declares_assoc_type(&self, tid: TraitId, assoc: &str) -> bool {

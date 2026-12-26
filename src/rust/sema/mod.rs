@@ -132,6 +132,13 @@ pub(crate) struct CrateInfo {
     pub edition: Edition,
 }
 
+impl CrateInfo {
+    /// Whether it can use the items of the crate `owner` that need the unstable feature `feature`.
+    pub fn can_use(&self, feature: &str, owner: &Self) -> bool {
+        core::ptr::eq(self, owner) || self.features.contains(feature)
+    }
+}
+
 /// The impl of which a function has a block.
 #[derive(Debug, Clone, Default)]
 pub(crate) enum ImplOf {

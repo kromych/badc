@@ -705,9 +705,18 @@ impl<'a> Parser<'a> {
             return Ok(bound);
         }
         let (path, span) = self.parse_simple_path()?;
-        if let Some(mut bound) = self.parse_fn_bound(&path, span)? {
-            bound.binder = binder;
-            return Ok(Bound::Fn(Box::new(bound)));
+        if self.at(&TokenKind::ColonColon) && self.peek(1).kind == TokenKind::LParen {
+            self.advance();
+        }
+        if self.eat(&TokenKind::LParen) {
+            let (params, ret) = self.parse_fn_notation()?;
+            return Ok(Bound::Fn(Box::new(FnBound {
+                binder,
+                path,
+                params,
+                ret,
+                span,
+            })));
         }
         let (args, assocs) = match self.enter_generic_args() {
             true => self.parse_path_args_with_assoc()?,
@@ -722,21 +731,8 @@ impl<'a> Parser<'a> {
         }))
     }
 
-    /// Parses `(Params) -> Ret` after the path of one of the function traits.
-    fn parse_fn_bound(
-        &mut self,
-        path: &[String],
-        span: Span,
-    ) -> Result<Option<FnBound>, RustError> {
-        let Some((family, kind)) = path.last().and_then(|name| Family::named(name)) else {
-            return Ok(None);
-        };
-        if self.at(&TokenKind::ColonColon) && self.peek(1).kind == TokenKind::LParen {
-            self.advance();
-        }
-        if !self.eat(&TokenKind::LParen) {
-            return Ok(None);
-        }
+    /// Parses the rest of `(Params) -> Ret` after the path of a trait and the first parenthesis.
+    fn parse_fn_notation(&mut self) -> Result<(Vec<TypeExpr>, Option<Box<TypeExpr>>), RustError> {
         let mut params = Vec::new();
         while !self.at(&TokenKind::RParen) && !self.at_eof() {
             params.push(self.parse_type()?);
@@ -750,14 +746,7 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
-        Ok(Some(FnBound {
-            binder: Binder::new(),
-            family,
-            kind,
-            params,
-            ret,
-            span,
-        }))
+        Ok((params, ret))
     }
 
     /// Parses the generic arguments of a path that names no trait bound.

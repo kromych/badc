@@ -1,7 +1,7 @@
 //! Loans: what a borrow lends out, and which accesses the holder of the reference excludes.
 
 use super::super::capture::Mode;
-use super::super::flow::{Access, List, Place, Point, Root, Step};
+use super::super::flow::{Access, List, Look, Place, Point, Root, Step};
 use super::super::ty::*;
 use super::Borrows;
 use super::lives::{Life, Why};
@@ -34,7 +34,7 @@ pub(in super::super) struct Loan {
     pub captured_by: Option<u32>,
     /// A `match` has looked at the place, and the guard of an arm must not change what it saw.
     /// What the place leads to is not lent.
-    pub is_examined: bool,
+    pub examined: Option<Look>,
 }
 
 impl Loan {
@@ -52,10 +52,13 @@ impl Loan {
 }
 
 /// A value that exists without a place of its own from one point up to another one, or up to one
-/// of two on different ways.
+/// of two on different ways. One that is used where it is made has the same point for all.
 #[derive(Debug, Clone, Copy)]
 pub(in super::super) struct Held {
+    /// The lifetimes that it needs.
     pub lives: List,
+    /// All that its type names.
+    pub named: List,
     pub from: Point,
     pub to: [Point; 2],
 }
@@ -158,7 +161,7 @@ impl Borrows<'_, '_> {
             life,
             span,
             captured_by: None,
-            is_examined: false,
+            examined: None,
         });
         (lives, Some(id))
     }
@@ -235,9 +238,10 @@ impl Borrows<'_, '_> {
         let from = match relation(place, &of.place) {
             Relation::Disjoint => return false,
             Relation::Whole => {
-                return !of.is_examined || place.steps.len() == of.place.steps.len();
+                return of.examined != Some(Look::Here)
+                    || place.steps.len() == of.place.steps.len();
             }
-            Relation::Part(_) if of.is_examined => return true,
+            Relation::Part(_) if of.examined.is_some() => return true,
             Relation::Part(from) => from,
         };
         if reach == Reach::Deep {

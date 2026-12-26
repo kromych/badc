@@ -462,7 +462,7 @@ fn main() {}
 82:34 *
 83:97 *
 84:122 *
-85:* *
+85:61 cannot use the associated type of a trait with uninferred generic parameters
 86:47 implicit elided lifetime not allowed here
 87:41 missing lifetime specifier
 88:22 missing lifetime specifiers
@@ -808,8 +808,8 @@ mod p64 { fn f<'a, T, F>(f: F) where for<'b> &'b F: Fn(&'a T) {} }
 mod p65 { fn f<'a, 'c, F: Fn(&'a &'c u8)>(f: F) {} }
 fn main() {}
 -- errors
-2:131 the parameter type `T` may not live long enough
-3:85 the parameter type `T` may not live long enough
+2:* the parameter type `T` may not live long enough
+3:* the parameter type `T` may not live long enough
 4:* the parameter type `T` may not live long enough
 5:* lifetime may not live long enough
 6:* lifetime may not live long enough
@@ -819,7 +819,7 @@ fn main() {}
 10:124 the parameter type `T` may not live long enough
 11:* the parameter type `T` may not live long enough
 12:* the parameter type `T` may not live long enough
-13:92 the parameter type `T` may not live long enough
+13:* the parameter type `T` may not live long enough
 14:26 the parameter type `T` may not live long enough
 15:58 the parameter type `T` may not live long enough
 16:67 the parameter type `T` may not live long enough
@@ -918,3 +918,280 @@ fn main() {}
 2:20 extern blocks must be unsafe
 4:20 extern blocks must be unsafe
 5:20 extern blocks must be unsafe
+== impls of Drop and Copy
+#![allow(warnings)]
+mod p1 { struct W<'a, T>(&'a T); impl<'a, T> Drop for W<'a, T> { fn drop(&mut self) {} } }
+mod p2 { struct W<T, U>(T, U); impl<U, T> Drop for W<U, T> { fn drop(&mut self) {} } }
+mod p3 { struct W<T: Clone>(T); impl<T: Clone> Drop for W<T> { fn drop(&mut self) {} } }
+mod p4 { struct W<T: Copy>(T); impl<T: Copy + Clone> Drop for W<T> { fn drop(&mut self) {} } }
+mod p5 { struct W<T: ?Sized>(Box<T>); impl<T: ?Sized> Drop for W<T> { fn drop(&mut self) {} } }
+mod p6 { struct W<'a, 'b>(&'a &'b u8); impl<'a, 'b: 'a> Drop for W<'a, 'b> { fn drop(&mut self) {} } }
+mod p7 { struct W<'a, 'b: 'a>(&'a u8, &'b u8); impl<'a, 'b: 'a> Drop for W<'a, 'b> { fn drop(&mut self) {} } }
+mod p8 { struct W<'a, 'b: 'a>(&'a u8, &'b u8); impl<'a, 'b> Drop for W<'a, 'b> { fn drop(&mut self) {} } }
+mod p9 { struct W<'a, 'b: 'a>(&'a u8, &'b u8); impl Drop for W<'_, '_> { fn drop(&mut self) {} } }
+mod p10 { struct W<T: Iterator>(T) where T::Item: Clone; impl<T: Iterator> Drop for W<T> where T::Item: Clone { fn drop(&mut self) {} } }
+mod p11 { struct W<const N: usize>([u8; N]); impl<const M: usize> Drop for W<M> { fn drop(&mut self) {} } }
+mod p12 { struct W(u8); type A = W; impl Drop for A { fn drop(&mut self) {} } }
+mod p13 { trait T {} impl Drop for dyn T { fn drop(&mut self) {} } }
+mod p14 { impl Drop for u8 { fn drop(&mut self) {} } }
+mod p15 { impl<T> Drop for T { fn drop(&mut self) {} } }
+mod p16 { struct W<'a>(&'a u8); impl<'a> Drop for W<'a> { fn drop(&mut self) {} } fn f(w: W) { w.drop(); } }
+mod p17 { struct W; impl Drop for W { fn drop(&mut self) {} } fn f(w: W) { Drop::drop(&mut { w }); } }
+mod p18 { struct W; impl Drop for W { fn drop(&mut self) {} } fn f(w: W) { let g = Drop::drop; g(&mut { w }); } }
+mod p19 { struct W; impl Drop for W { fn drop(&mut self) {} } impl Drop for W { fn drop(&mut self) {} } }
+mod p20 { struct F<'a>(&'a ()); impl Clone for F<'_> { fn clone(&self) -> Self { F(self.0) } } impl Copy for F<'static> {} struct B<'a>(F<'a>); impl Clone for B<'_> { fn clone(&self) -> Self { loop {} } } impl<'x> Copy for B<'x> {} }
+mod p21 { struct F<'a>(&'a ()); impl Clone for F<'_> { fn clone(&self) -> Self { F(self.0) } } impl Copy for F<'static> {} fn f(x: F<'_>) { let a = x; let b = x; } }
+mod p22 { struct F<'a>(&'a ()); impl Clone for F<'_> { fn clone(&self) -> Self { F(self.0) } } impl Copy for F<'static> {} fn f(x: F<'_>) { let a = x; } }
+mod p23 { struct F<'a>(&'a ()); impl Clone for F<'_> { fn clone(&self) -> Self { F(self.0) } } impl Copy for F<'static> {} fn f() { let u = (); let x = F(&u); let a = x; } }
+mod p24 { struct F<'a>(&'a ()); impl Clone for F<'_> { fn clone(&self) -> Self { F(self.0) } } impl Copy for F<'static> {} fn f(x: &F<'_>) { let a = *x; } }
+fn main() {}
+-- errors
+14:36 the `Drop` trait may only be implemented for local structs, enums, and unions
+15:25 the `Drop` trait may only be implemented for local structs, enums, and unions
+16:28 the `Drop` trait may only be implemented for local structs, enums, and unions
+17:98 explicit use of destructor method
+18:76 explicit use of destructor method
+19:84 explicit use of destructor method
+20:63 *
+21:224 the trait `Copy` cannot be implemented for this type
+22:149 lifetime may not live long enough
+23:149 lifetime may not live long enough
+24:155 `u` does not live long enough
+25:150 lifetime may not live long enough
+== impls of Drop and Copy, part 2
+#![allow(warnings)]
+mod p1 { struct W<'a, T>(&'a T); impl<'a, T: 'static> Drop for W<'a, T> { fn drop(&mut self) {} } }
+mod p2 { struct W<'a, T>(&'a T); impl<'a, T> Drop for W<'a, T> where T: 'static { fn drop(&mut self) {} } }
+mod p3 { struct W<'a, T>(&'a T); impl<T> Drop for W<'static, T> { fn drop(&mut self) {} } }
+mod p4 { struct W<'a, T>(&'a T); impl<'a> Drop for W<'a, u8> { fn drop(&mut self) {} } }
+mod p5 { struct W<'a, 'b>(&'a u8, &'b u8); impl<'a> Drop for W<'a, 'a> { fn drop(&mut self) {} } }
+mod p6 { struct W<T, U>(T, U); impl<T> Drop for W<T, T> { fn drop(&mut self) {} } }
+mod p7 { struct W<T>(T); impl<T: Clone> Drop for W<T> { fn drop(&mut self) {} } }
+mod p8 { struct W<T: Copy>(T); impl<T: Clone> Drop for W<T> { fn drop(&mut self) {} } }
+mod p9 { struct W<T: ?Sized>(Box<T>); impl<T> Drop for W<T> { fn drop(&mut self) {} } }
+mod p10 { struct W<'a, 'b>(&'a u8, &'b u8); impl<'a, 'b: 'a> Drop for W<'a, 'b> { fn drop(&mut self) {} } }
+mod p11 { struct W<T: Iterator>(T); impl<T: Iterator> Drop for W<T> where T::Item: Clone { fn drop(&mut self) {} } }
+mod p12 { enum W<T> { A(T) } impl<T: Clone> Drop for W<T> { fn drop(&mut self) {} } }
+mod p13 { struct W<const N: usize>([u8; N]); impl Drop for W<1> { fn drop(&mut self) {} } }
+mod p14 { struct W; impl Drop for W { fn drop(&mut self) {} } impl Clone for W { fn clone(&self) -> W { W } } impl Copy for W {} }
+mod p15 { struct F<'a>(&'a ()); impl Clone for F<'_> { fn clone(&self) -> Self { F(self.0) } } impl Copy for F<'static> {} struct B<'a>(F<'a>); impl Clone for B<'_> { fn clone(&self) -> Self { loop {} } } impl Copy for B<'static> {} }
+mod p16 { struct F<'a>(&'a ()); impl Clone for F<'_> { fn clone(&self) -> Self { F(self.0) } } impl Copy for F<'static> {} fn f(x: F<'static>) { let a = x; let b = x; } }
+fn main() {}
+-- errors
+2:46 `Drop` impl requires `T: 'static` but the struct it is implemented for does not
+3:73 `Drop` impl requires `T: 'static` but the struct it is implemented for does not
+4:* `Drop` impls cannot be specialized
+5:* `Drop` impls cannot be specialized
+6:* `Drop` impls cannot be specialized
+7:* `Drop` impls cannot be specialized
+8:34 `Drop` impl requires `T: Clone` but the struct it is implemented for does not
+9:56 the trait bound `T: Copy` is not satisfied
+10:44 `Drop` impl requires `T: Sized` but the struct it is implemented for does not
+11:* `Drop` impl requires `'b: 'a` but the struct it is implemented for does not
+12:84 `Drop` impl requires `<T as Iterator>::Item: Clone` but the struct it is implemented for does not
+13:38 `Drop` impl requires `T: Clone` but the enum it is implemented for does not
+14:* `Drop` impls cannot be specialized
+15:125 the trait `Copy` cannot be implemented for this type; the type has a destructor
+== results of recursive functions
+#![allow(warnings)]
+mod p1 { trait P<T>: FnOnce() -> T {} fn f<T, Q: P<T>>(q: Q) -> Q::Output { q() } }
+mod p2 { trait P<T>: FnOnce() -> T {} fn f<T, Q: P<T>>(q: Q) -> T { let x: Q::Output = q(); x } }
+mod p3 { trait P: Fn(u8) -> u16 {} fn f<Q: P>(q: Q) -> u16 { let x: Q::Output = q(1); x } }
+mod p4 { fn f<Q: FnOnce() -> u8>(q: Q) -> Q::Output { q() } }
+mod p5 { trait W { fn m(); } trait Tr<T> { type A; } impl<T: for<'a> Tr<&'a ()> + ?Sized> W for T { fn m() {} } fn f() { <dyn for<'a> Tr<&'a (), A = &'a ()> as W>::m(); } }
+mod p6 { trait W { fn m(); } trait Tr<T> { type A; } impl<T: for<'a> Tr<&'a ()> + ?Sized> W for T { fn m() {} } fn f() { <dyn for<'a> Tr<&'a (), A = Vec<&'a u8>> as W>::m(); } }
+mod p7 { fn f(n: u8) -> impl std::fmt::Display { if n == 0 { return 0; } let x: i32 = f(n - 1); x + 1 } }
+mod p8 { fn f(n: u8) -> impl Iterator<Item = u8> { if n == 0 { return vec![].into_iter(); } let v: Vec<u8> = f(n - 1).collect(); v.into_iter() } }
+mod p9 { fn f(n: u8) -> impl Sized { if n == 0 { return None; } Some(f(n - 1)) } }
+mod p10 { fn f(n: u8) -> impl Sized { if n > 0 { let _x = f(n - 1); } n } }
+mod p11 { fn f(n: u8) -> impl PartialEq<i32> { if n > 0 { return f(n - 1); } 1 } }
+mod p12 { fn f() -> impl Sized { f() } }
+mod p13 { fn f() -> impl Sized { f(); } }
+mod p14 { fn f(n: u8) -> impl Sized { if n > 3 { return (f(n - 1), 2).1; } 1u16 } }
+mod p15 { fn f<T>(t: T, n: u8) -> impl Sized { if n > 3 { let x = f(t, n - 1); return x; } t } }
+mod p16 { fn f<T: Clone>(t: T, n: u8) -> impl Clone { if n > 3 { let x = f(1u8, n - 1).clone(); } t } }
+mod p17 { fn f<T: Clone>(t: T, n: u8) -> impl Clone { if n > 3 { let x: u8 = f(1u8, n - 1); } t } }
+mod p18 { fn f<'a>(t: &'a u8, n: u8) -> impl Sized + use<'a> { if n > 3 { let x: &'static u8 = f(t, n - 1); } t } }
+mod p19 { fn f(n: u8) -> impl std::fmt::Debug { if n > 3 { println!("{:?}", f(n - 1)); } n } }
+mod p20 { fn f(n: u8) -> (impl std::fmt::Debug, impl Clone) { if n > 3 { let (a, b) = f(n - 1); let c: u8 = a; let d: &str = b; } (n, "") } }
+mod p21 { fn f(n: u8) -> impl Fn(u8) -> u8 { let g: Box<dyn Fn(u8) -> u8> = if n > 0 { Box::new(f(n - 1)) } else { Box::new(|x| x) }; move |x| g(x) } }
+mod p22 { async fn f(n: u8) -> u8 { if n > 0 { Box::pin(f(n - 1)).await } else { 1 } } }
+fn main() {}
+-- errors
+10:25 cannot resolve opaque type
+18:78 *
+19:* *
+== results of recursive functions, part 2
+#![allow(warnings)]
+mod p1 { fn a() -> impl Sized { (b(),) } fn b() -> impl Sized { (a(),) } }
+mod p2 { fn f(n: u8) -> impl Fn(u8) -> u8 { let g = f(n); move |x| g(x) } }
+mod p3 { async fn f(n: u8) -> u8 { if n > 0 { f(n - 1).await } else { 1 } } }
+fn main() {}
+-- errors
+2:20 cannot resolve opaque type
+3:25 cannot resolve opaque type
+4:10 recursion in an async fn requires boxing
+== associated types of function traits
+#![allow(warnings)]
+mod p1 { fn f<T, Q: Fn(T) -> u8>(q: Q, t: T) -> <Q as FnOnce<(T,)>>::Output { q(t) } }
+mod p2 { trait P<T>: FnOnce() -> T {} fn f<T>(q: impl P<T>) -> T { q() } }
+mod p3 { trait P<T>: FnOnce() -> T {} trait R<T>: P<T> { fn m(self) -> Self::Output; }  }
+mod p4 { trait P<T>: Fn(T) -> T { fn m(&self, t: T) -> Self::Output { self(t) } } fn g<F: P<u8>>(f: F) -> u8 { f.m(1) } }
+mod p5 { trait P<T>: Fn(T) -> T where Self: Sized { fn m(&self, t: T) -> Self::Output { self(t) } } impl<F: Fn(u8) -> u8> P<u8> for F {} fn g() -> u8 { (|x: u8| x).m(1) } }
+mod p6 { fn f<Q>(q: Q) -> Q::Output where Q: Fn() -> u8 { q() } }
+mod p7 { fn f<Q>(q: Q) -> Q::Output where Q: FnMut(u8) -> u8 { let mut q = q; q(1) } }
+mod p8 { fn f<Q>(q: Q) -> Q::Output where Q: AsyncFn() -> u8 { loop {} } }
+mod p9 { fn f<Q>(q: Q) -> Q::Output where Q: Fn() -> u8 + std::ops::Add { loop {} } }
+mod p10 { fn f<Q>(q: Q) -> Q::Output where Q: Fn() -> u8 + Fn(u8) -> u8 { loop {} } }
+mod p11 { trait A { type Output; } trait P: A + Fn() -> u8 {} fn f<Q: P>() -> Option<Q::Output> { None } }
+mod p12 { trait P: FnOnce(u8) -> Self::R { type R; } fn f<Q: P>(q: Q) -> Q::R { q(1) } }
+mod p13 { trait P: FnOnce(u8) -> Vec<Self::R> { type R; } fn f<Q: P>(q: Q) -> Q::Output { q(1) } }
+mod p14 { fn f<'a, Q: Fn(&'a u8) -> &'a u8>(q: Q, r: &'a u8) -> Q::Output { q(r) } }
+mod p15 { fn f<Q: Fn(&u8) -> u8>(q: Q, r: &u8) -> Q::Output { q(r) } }
+mod p16 { fn f<Q: Fn(&u8) -> &u8>(q: Q, r: &u8) -> Q::Output { q(r) } }
+mod p17 { trait P: Fn(&u8) -> &u8 {} fn f<Q: P>(q: Q) { let x: Q::Output = q(&1); } }
+mod p18 { trait P: Fn(&u8) -> u8 {} fn f<Q: P>(q: Q) -> u8 { let x: Q::Output = q(&1); x } }
+mod p19 { trait P: FnOnce() -> u8 {} fn f(q: Box<dyn P>) -> u8 { q() } }
+mod p20 { trait P: Fn() -> u8 {} fn f(q: &dyn P) -> u8 { q() } fn g(q: &dyn P) -> u8 { h(q) } fn h<F: Fn() -> u8 + ?Sized>(f: &F) -> u8 { f() } }
+mod p21 { trait P<F = Self>: Fn() -> u8 {} fn f(q: &dyn P<u8>) -> u8 { q() } }
+mod p22 { trait P: Fn() -> u8 {} fn f(q: &dyn P) -> &dyn Fn() -> u8 { q } }
+mod p23 { trait P: Fn(Self) -> u8 {} fn f(q: &dyn P) {} }
+fn main() {}
+-- errors
+2:49 the precise format of `Fn`-family traits' type parameters is subject to change
+9:27 use of unstable library feature `async_fn_traits`
+10:27 ambiguous associated type `Output` in bounds of `Q`
+11:28 ambiguous associated type `Output` in bounds of `Q`
+12:86 ambiguous associated type `Output` in bounds of `Q`
+16:51 cannot use the associated type of a trait with uninferred generic parameters
+17:52 cannot use the associated type of a trait with uninferred generic parameters
+24:* *
+== associated types of bounds for all lifetimes
+#![allow(warnings)]
+mod p1 { trait Tr<'a> { type A; } fn f<Q: for<'a> Tr<'a>>(q: Q::A) {} }
+mod p2 { trait Tr<'a> { type A; } fn f<Q: for<'a> Tr<'a>>(q: Q) { let x: Q::A; } }
+mod p3 { trait Tr<'a> { type A; } fn f<Q: for<'a> Tr<'a, A = u8>>(q: Q) { let x: Q::A = 1; } }
+mod p4 { trait Tr<T> { type A; } fn f<Q: for<'a> Tr<&'a u8>>(q: Q::A) {} }
+mod p5 { trait Tr<T> { type A; } fn f<Q: for<'a> Tr<&'a u8>>(q: Q) { let x: Option<Q::A> = None; } }
+mod p6 { trait Tr<'a> { type A; } struct S<Q: for<'a> Tr<'a>>(Q::A); }
+mod p7 { trait Tr<'a> { type A; } fn f<Q>(q: Q::A) where Q: for<'a> Tr<'a> {} }
+mod p8 { trait Tr<'a> { type A; } fn f<Q>(q: Q::A) where for<'a> Q: Tr<'a> {} }
+mod p9 { trait Tr<'a> { type A; } trait Su: for<'a> Tr<'a> { fn m(q: Self::A); } }
+mod p10 { trait Tr<'a> { type A; } trait Su: for<'a> Tr<'a> {} fn f<Q: Su>(q: Q::A) {} }
+mod p11 { trait Tr<'a> { type A; } trait Su: for<'a> Tr<'a> {} fn f<Q: Su>(q: Q) { let x: Option<Q::A> = None; } }
+mod p12 { trait Tr<'a> { type A; } trait Su<'b>: Tr<'b> {} fn f<'c, Q: Su<'c>>(q: Q::A) {} }
+mod p13 { trait Tr<'a> { type A; } trait Su<'b>: Tr<'b> {} fn f<Q: for<'c> Su<'c>>(q: Q::A) {} }
+mod p14 { fn f<Q: Fn(&u8)>(q: Q::Output) {} }
+mod p15 { fn f<Q: for<'a> Fn(&'a u8) -> &'a u8>(q: Q::Output) {} }
+mod p16 { fn f<Q: Fn(fn(&u8)) -> u8>(q: Q::Output) -> u8 { q } }
+mod p17 { fn f<'x, Q: Fn(&'x u8) -> &'x u8>(q: Q::Output) -> &'x u8 { q } }
+mod p18 { fn f<'x, 'y, Q: Fn(&'x u8) -> &'x u8>(q: Q::Output) -> &'y u8 { q } }
+mod p19 { trait P<'x>: Fn(&'x u8) -> &'x u8 {} fn f<'y, Q: P<'y>>(q: Q::Output) -> &'y u8 { q } }
+mod p20 { trait P<'x>: Fn(&'x u8) -> &'x u8 {} fn f<'y, 'z, Q: P<'y>>(q: Q::Output) -> &'z u8 { q } }
+mod p21 { trait P<'x>: Fn() -> &'x u8 {} fn f<Q: for<'y> P<'y>>(q: Q) -> &'static u8 { let r: Q::Output = q(); r } }
+mod p22 { struct S<Q: Fn() -> u8>(Q, Q::Output); fn f(s: S<fn() -> u8>) -> u8 { s.1 } }
+mod p23 { struct S<Q: FnOnce() -> T, T>(Option<Q>, Option<Q::Output>); fn f<T: Copy, Q: FnOnce() -> T>(s: S<Q, T>) -> Option<T> { s.1 } }
+mod p24 { fn f<Q: FnOnce() -> T, T>(q: Q) -> T where Q::Output: Clone { q().clone() } }
+mod p25 { fn f<Q: FnOnce() -> T, T: Default>(q: Q) -> T where Q::Output: Clone { let t = q(); t.clone() } }
+mod p26 { trait M { type Out; fn m(self) -> Self::Out; } impl<F: FnOnce() -> R, R> M for F { type Out = F::Output; fn m(self) -> F::Output { self() } } fn g() -> u8 { (|| 3u8).m() } }
+mod p27 { trait M { type Out; } impl<F: FnOnce(u8) -> R, R> M for (F,) { type Out = F::Output; } fn g<T: M<Out = u16>>(t: T) {} fn h() { g((|x: u8| 3u16,)) } }
+fn main() {}
+-- errors
+2:62 cannot use the associated type of a trait with uninferred generic parameters
+5:65 cannot use the associated type of a trait with uninferred generic parameters
+7:63 cannot use the associated type of a trait with uninferred generic parameters
+8:46 cannot use the associated type of a trait with uninferred generic parameters
+9:* *
+10:70 cannot use the associated type of a trait with uninferred generic parameters
+11:79 cannot use the associated type of a trait with uninferred generic parameters
+14:87 cannot use the associated type of a trait with uninferred generic parameters
+15:31 cannot use the associated type of a trait with uninferred generic parameters
+16:52 cannot use the associated type of a trait with uninferred generic parameters
+19:75 lifetime may not live long enough
+21:97 lifetime may not live long enough
+== notation of function traits
+#![allow(warnings)]
+mod p1 { struct S; impl Fn(u8) for S {} }
+mod p2 { fn f<Q: std::ops::Fn(u8)>(q: Q) { q(1) } }
+mod p3 { use std::ops::Fn as G; fn f<Q: G(u8)>(q: Q) { q(1) } }
+mod p4 { trait MyFn<A> { type Output; } fn f<Q: MyFn<(u8,), Output = u8>>(q: Q) {} }
+mod p5 { trait Fn<A> { fn a(&self); } fn f<Q: Fn<u8>>(q: Q) { q.a() } }
+mod p6 { trait Fn { fn a(&self); } fn f<Q: Fn>(q: Q) { q.a() } }
+mod p7 { mod m { pub use std::ops::*; } fn f<Q: m::FnMut(u8) -> u8>(mut q: Q) -> u8 { q(1) } }
+mod p8 { use std::ops::Fn as G; fn f(q: &dyn G(u8) -> u8) -> u8 { q(1) } fn g(q: Box<dyn G()>) { q() } fn h(q: impl G() + Copy) { q(); q() } }
+mod p9 { use std::ops::AsyncFn as G; async fn f(q: impl G(u8) -> u8) -> u8 { q(1).await } }
+mod p10 { use std::ops::Fn as G; fn f<Q: G(u8)>(q: Q) -> Q::Output { q(1) } }
+mod p11 { use std::ops::Fn as G; type A = fn(&dyn for<'a> G(&'a u8) -> &'a u8) -> u8; fn f(a: A) -> u8 { a(&|x| x) } }
+mod p12 { fn f<Q>(q: Q) where for<'a> Q: Fn(&'a u8) -> &'a u8 { q(&1); } }
+mod p13 { macro_rules! m { ($t:path) => { fn f<Q: $t>(q: Q) { q(1) } } } m!(Fn(u8)); }
+mod p14 { macro_rules! m { ($t:ident) => { fn f<Q: $t(u8)>(q: Q) { q(1) } } } m!(Fn); }
+mod p15 { macro_rules! m { ($t:ty) => { fn f(q: &dyn Fn($t) -> $t) -> $t { q(1) } } } m!(u8); }
+fn main() {}
+-- errors
+2:25 *
+== notation of function traits, part 2
+#![allow(warnings)]
+mod p1 { fn f<Q: FnOnce<(u8,)>>(q: Q) {} }
+mod p2 { fn f<Q: FnOnce<(u8,), Output = u8>>(q: Q) {} }
+mod p3 { fn f<Q>(q: Q) where Q: Fn<(u8,)> {} }
+mod p4 { struct S; impl FnOnce<(u8,)> for S { type Output = u8; extern "rust-call" fn call_once(self, a: (u8,)) -> u8 { 1 } } }
+mod p5 { fn f(q: &dyn Fn<(u8,)>) {} }
+mod p6 { trait P: FnOnce<(u8,)> {} }
+mod p7 { fn f(q: impl Fn<(u8,)>) {} }
+mod p8 { fn f<Q: Iterator()>(q: Q) {} }
+mod p9 { fn f<Q: AsyncFn<(u8,)>>(q: Q) {} }
+mod p10 { fn f<Q: Fn>(q: Q) {} }
+mod p11 { fn f<Q: std::ops::Fn>(q: Q) {} }
+mod p12 { fn f(q: Fn(u8)) {} }
+mod p13 { trait MyFn<A> { type Output; } fn f<Q: MyFn(u8) -> u8>(q: Q) {} }
+mod p14 { trait Fn { fn a(&self); } fn f<Q: Fn()>(q: Q) { q.a() } }
+mod p15 { fn f<Q>(q: Q) where Q: Nope(u8) {} }
+mod p16 { struct S; fn f<Q>(q: Q) where Q: S(u8) {} }
+fn main() {}
+-- errors
+2:18 the precise format of `Fn`-family traits' type parameters is subject to change
+3:18 the precise format of `Fn`-family traits' type parameters is subject to change
+4:33 the precise format of `Fn`-family traits' type parameters is subject to change
+5:25 manual implementations of `FnOnce` are experimental
+6:23 the precise format of `Fn`-family traits' type parameters is subject to change
+7:19 the precise format of `Fn`-family traits' type parameters is subject to change
+8:23 the precise format of `Fn`-family traits' type parameters is subject to change
+9:18 parenthetical notation is only stable when used with `Fn`-family traits
+10:18 the precise format of `Fn`-family traits' type parameters is subject to change
+11:19 the precise format of `Fn`-family traits' type parameters is subject to change
+12:19 the precise format of `Fn`-family traits' type parameters is subject to change
+13:19 *
+14:50 parenthetical notation is only stable when used with `Fn`-family traits
+15:45 parenthetical notation is only stable when used with `Fn`-family traits
+16:34 cannot find trait `Nope` in this scope
+17:44 expected trait, found struct `S`
+== lifetimes that bounds determine
+#![allow(warnings)]
+mod p1 { trait T { type A; } impl<'a, F: Fn() -> &'a str> T for F { type A = &'a u8; } }
+mod p2 { trait T { type A; } impl<'a, F> T for F where F: FnOnce() -> &'a str { type A = &'a u8; } }
+mod p3 { trait T { type A; } impl<'a, F: Fn(&'a str)> T for F { type A = &'a u8; } }
+mod p4 { trait T { type A; } impl<'a, X: Iterator<Item = &'a u8>> T for X { type A = &'a u8; } }
+mod p5 { trait T { type A; } impl<'a, X: Iterator<Item = (u8, &'a u8)>> T for (X,) { type A = &'a u8; } }
+mod p6 { trait T { type A; } impl<'a, X: Into<&'a u8>> T for X { type A = &'a u8; } }
+mod p7 { trait T { type A; } struct S<X>(X); impl<'a, 'b, X, Y> T for S<X> where X: Iterator<Item = Y>, Y: Iterator<Item = &'a &'b u8> { type A = &'a &'b u8; } }
+mod p8 { trait T { type A; fn m(self, a: Self::A) -> &'static u8; } impl<'a, F: Fn() -> &'a str> T for F { type A = &'a u8; fn m(self, a: &'a u8) -> &'static u8 { &1 } } }
+mod p9 { trait T { fn m(self) -> u8; } impl<'a, F: Fn() -> &'a str> T for F { fn m(self) -> u8 { self().len() as u8 } } fn f(s: &str) -> u8 { (|| s).m() } }
+mod p10 { trait T { type A; fn m(self) -> Self::A; } impl<'a, F: Fn() -> &'a str> T for F { type A = &'a str; fn m(self) -> &'a str { self() } } fn f<'x>(s: &'x str) -> &'x str { (|| s).m() } }
+mod p11 { trait T { type A; fn m(self) -> Self::A; } impl<'a, F: Fn() -> &'a str> T for F { type A = &'a str; fn m(self) -> &'a str { self() } } fn f<'x>(s: &'x str) -> &'static str { (|| s).m() } }
+mod p12 { trait T {} impl<A> T for fn(A) {} impl<A> T for fn(&'static A) {} }
+mod p13 { trait T<X> {} impl<F: Fn(A), A> T<(A,)> for F {} impl<F: Fn(A, B), A, B> T<(A, B)> for F {} }
+mod p14 { trait T { type A; } trait Tr<'a> { type I; } impl<'a, X: Tr<'a, I = u8>> T for X { type A = &'a u8; } }
+mod p15 { trait T { type A; } trait Tr<'a> { type I; } impl<'a, 'b, X: Tr<'a, I = &'b u8>> T for (X, &'a u8) { type A = &'b u8; } }
+mod p16 { trait T { type A; } trait Tr<'a> { type I; } impl<'a, 'b, X: Tr<'a, I = &'b u8>> T for (X,) { type A = &'b u8; } }
+mod p17 { trait T { type A; } impl<'a, 'b, X: Iterator<Item = &'a u8>, Y: Fn(&'a u8) -> &'b u8> T for (X, Y) { type A = &'b u8; } }
+mod p18 { trait T { type A; } impl<'a, X: Fn() -> F, F: Fn() -> &'a u8> T for X { type A = &'a u8; } }
+mod p19 { trait T { type A; } impl<'a, X: AsyncFn() -> &'a u8> T for X { type A = &'a u8; } }
+fn main() {}
+-- errors
+4:35 the lifetime parameter `'a` is not constrained by the impl trait, self type, or predicates
+7:35 the lifetime parameter `'a` is not constrained by the impl trait, self type, or predicates
+8:117 *
+12:185 lifetime may not live long enough
+13:45 *
+15:61 the lifetime parameter `'a` is not constrained by the impl trait, self type, or predicates
+17:65 the lifetime parameter `'b` is not constrained by the impl trait, self type, or predicates

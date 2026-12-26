@@ -77,6 +77,8 @@ pub(crate) enum Longer {
 pub(crate) struct Outlives {
     pub longer: Longer,
     pub shorter: Lt,
+    /// The place of the bound in the source.
+    pub span: Span,
 }
 
 /// What a declaration demands of its parameters.
@@ -92,6 +94,22 @@ impl Demands {
     /// All until now are of what is around the declaration.
     pub fn end_outer(&mut self) {
         self.outer = (self.preds.len(), self.outlives.len());
+    }
+
+    /// Leaves out what the declaration itself states of the type `ty`.
+    pub fn without(mut self, ty: Ty, tys: &TyTable) -> Self {
+        let (preds, outlives) = self.outer;
+        let mut i = 0;
+        self.preds.retain(|p| {
+            i += 1;
+            i <= preds || p.pred.self_ty(tys) != ty
+        });
+        i = 0;
+        self.outlives.retain(|o| {
+            i += 1;
+            i <= outlives || !matches!(&o.longer, Longer::Type(t) if t.ty == ty)
+        });
+        self
     }
 
     /// Those that the declaration itself states.
@@ -219,6 +237,8 @@ pub(crate) struct Notes {
     is_async: bool,
     /// The names of the lifetimes of the binders around the place, the outermost first.
     binders: Vec<Vec<Option<Symbol>>>,
+    /// Whether a body writes the types, for which the check of borrows finds lifetimes.
+    is_body: bool,
     rules: Rules,
     /// The lifetimes in the types of the parameters of the innermost function signature.
     used: Vec<Found>,
@@ -284,6 +304,7 @@ impl Notes {
             parent: 0,
             is_async: false,
             binders: Vec::new(),
+            is_body: elided.is_open(),
             rules,
             used: Vec::new(),
             of_receiver: Vec::new(),
@@ -727,6 +748,60 @@ impl Lower<'_> {
             .for_each(|names| names.truncate(known));
     }
 
+    /// Moves the lifetimes of the binder of the bound `of` to the innermost one. The result are
+    /// those of `of`, `lts` until now.
+    pub(super) fn bind_those_of(&mut self, of: &TraitRef, lts: &[Lt]) -> Res<Vec<Lt>> {
+        let shape = self.sema.places_of(of)?;
+        let innermost = self.notes.as_mut().and_then(|n| n.binders.last_mut());
+        let mut none = Vec::new();
+        let names = innermost.unwrap_or(&mut none);
+        let known = names.len();
+        let own = shape.positions.iter().map(|p| p.depth);
+        let bound = own.zip(lts).map(|(own, lt)| match *lt {
+            Lt::Bound { depth, index } if depth == own => {
+                let index = known as u32 + index;
+                names.resize(names.len().max(index as usize + 1), None);
+                Lt::Bound { depth, index }
+            }
+            lt => lt,
+        });
+        Ok(bound.collect())
+    }
+
+    /// The lifetimes `lts` of `of` outside of the binder of its bound. In a body, each use of the
+    /// bound chooses those that it binds. In a declaration, nothing does.
+    pub(super) fn outside_of_bound(
+        &mut self,
+        of: &TraitRef,
+        lts: &[Lt],
+        span: Span,
+    ) -> Res<Vec<Lt>> {
+        let Some(is_body) = self.notes.as_ref().map(|n| n.is_body) else {
+            return Ok(Vec::new());
+        };
+        let shape = self.sema.places_of(of)?;
+        let mut is_unknown = false;
+        let own = shape.positions.iter().map(|p| p.depth);
+        let outside = own.zip(lts).map(|(own, lt)| match *lt {
+            Lt::Bound { depth, .. } if depth == own => {
+                is_unknown = true;
+                if is_body { Lt::Open } else { Lt::Error }
+            }
+            Lt::Bound { depth, index } if depth > own => Lt::Bound {
+                depth: depth - 1,
+                index,
+            },
+            lt => lt,
+        });
+        let outside = outside.collect();
+        if let (Some(n), true, false) = (&mut self.notes, is_unknown, is_body) {
+            let message = "cannot use the associated type of a trait with uninferred generic \
+                           parameters";
+            n.error(span, String::from(message));
+        }
+        Ok(outside)
+    }
+
     /// Begins the parameters of a function signature.
     pub(super) fn begin_params(&mut self) -> Option<Outer> {
         self.notes.as_mut().map(|n| n.begin_params())
@@ -1042,7 +1117,11 @@ impl Lower<'_> {
             let shorter = n.here(shorter);
             let lts = lts.into();
             let longer = Longer::Type(LtTy { ty, lts });
-            n.demands.outlives.push(Outlives { longer, shorter });
+            n.demands.outlives.push(Outlives {
+                longer,
+                shorter,
+                span: l.span,
+            });
         }
     }
 
@@ -1079,8 +1158,11 @@ impl Lower<'_> {
             for l in bounds {
                 let shorter = n.written(l, &mut self.sema.tys);
                 let (longer, shorter) = (n.here(longer), n.here(shorter));
-                let longer = Longer::Lifetime(longer);
-                n.demands.outlives.push(Outlives { longer, shorter });
+                n.demands.outlives.push(Outlives {
+                    longer: Longer::Lifetime(longer),
+                    shorter,
+                    span: l.span,
+                });
             }
         }
     }

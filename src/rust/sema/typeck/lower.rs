@@ -11,12 +11,12 @@ use super::super::{Sema, TraitId};
 use super::defs::*;
 use super::infer::Infer;
 use super::lifetimes::{Lt, Notes};
-use super::select::{ASYNC_FN_MUT, ASYNC_FN_ONCE, FN_ONCE};
+use super::select::{ASYNC_FN_MUT, ASYNC_FN_ONCE};
 use super::ty::*;
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::names;
-use crate::rust::span::Span;
+use crate::rust::span::{Origin, Span};
 use crate::rust::types::{TY_USIZE, TypeId, int_type};
 
 pub(crate) struct Lower<'a> {
@@ -51,7 +51,6 @@ impl Sema {
             Name::Int(k) => self.types.type_name(int_type(k)),
             Name::Adt(AdtId::Plain(id)) => self.types.type_name(id),
             Name::Adt(AdtId::Generic(g)) => self.generic_types[g.0 as usize].name.clone(),
-            Name::Trait(FN_ONCE) => String::from("FnOnce"),
             Name::Trait(ASYNC_FN_MUT) => String::from("AsyncFnMut"),
             Name::Trait(ASYNC_FN_ONCE) => String::from("AsyncFnOnce"),
             Name::Trait(t) => self.traits[t.0 as usize].decl.name.clone(),
@@ -315,6 +314,7 @@ impl<'a> Lower<'a> {
                 let self_ty = self.ty(&q.self_ty)?;
                 let self_lts = self.noted(mark);
                 let trait_id = self.trait_id(path, te.span)?;
+                self.check_notation(trait_id, te.span)?;
                 let at = (self.sema.sources).trait_after(q.self_ty.span, te.span, path.len());
                 let given = Given::new(&q.trait_args, at);
                 let args = self.trait_args(trait_id, (self_ty, &self_lts), given)?;
@@ -365,7 +365,7 @@ impl<'a> Lower<'a> {
         let mut out = Vec::new();
         let is_sized = self.sema.is_sized_by_default(bounds, self.scope.mod_id);
         if is_sized {
-            self.sized((ty, &inside.own), &mut out);
+            self.sized((ty, &inside.own), Span::DUMMY, &mut out);
         }
         self.bounds((ty, &inside.own), bounds, &mut out)?;
         self.opaques[index] = out.into();
@@ -406,14 +406,15 @@ impl<'a> Lower<'a> {
         let inside = self.enter_object();
         let (principal, mut assocs) = match principal {
             Some(Bound::Fn(fb)) => {
-                if fb.family == Family::Async {
-                    let name = fb.family.trait_name(fb.kind);
+                let (family, kind) = self.fn_trait(fb)?;
+                if family == Family::Async {
+                    let name = family.trait_name(kind);
                     let msg = alloc::format!("the trait `{name}` is not dyn compatible");
                     return self.err(fb.span, msg);
                 }
                 self.bind(&fb.binder);
                 let (params, ret) = self.signature(&fb.params, fb.ret.as_deref())?;
-                (Principal::Fn(fb.kind, params, ret), Vec::new())
+                (Principal::Fn(kind, params, ret), Vec::new())
             }
             Some(Bound::Trait(t)) => {
                 self.bind(&t.binder);
@@ -438,6 +439,7 @@ impl<'a> Lower<'a> {
     /// The principal trait of a trait object, and the associated types that it fixes.
     fn principal(&mut self, t: &TraitBound) -> Res<(Principal, Vec<Fixed>)> {
         let tid = self.trait_id(&t.path, t.span)?;
+        self.check_notation(tid, t.span)?;
         // The arguments cannot mention `Self`, for which the object has no name.
         let error = self.sema.tys.error;
         let mark = self.mark();
@@ -821,6 +823,8 @@ impl<'a> Lower<'a> {
     ) -> Res<Ty> {
         let mark = self.mark();
         let in_expr = core::mem::take(&mut self.in_expr);
+        // That of the bound which declares it.
+        self.enter_binder(&Binder::new());
         let ty = self.ty(owner)?;
         let self_lts = self.noted(mark);
         let Some(of) = owner.as_ident() else {
@@ -846,34 +850,27 @@ impl<'a> Lower<'a> {
             self.scope.bounds.clone()
         };
         for decls in &bounds {
+            let outside = self.enter_module(decls.mod_id);
             for bound in decls.bounds_of(of) {
-                let b = match bound {
-                    Bound::Trait(b) => b,
-                    Bound::Fn(fb) if name == "Output" => return self.ret(fb.ret.as_deref()),
-                    _ => continue,
-                };
-                // `trait_id` reports the traits that do not exist.
-                let Some(trait_id) = self.sema.resolve_trait_path(&b.path, decls.mod_id) else {
-                    continue;
-                };
-                let mut supers = self.sema.collect_supertraits(trait_id).into_iter();
-                if !supers.any(|t| self.sema.declares_assoc_type(t, name)) {
+                if !self.sema.leads_to(bound, decls.mod_id, name) {
                     continue;
                 }
-                let args = self.trait_args(trait_id, (ty, &self_lts), self.given(b));
-                let args = args.map_err(|e| e.or_at(b.span))?;
-                let lts = self.noted(mark);
-                let tr = TraitRef { trait_id, args };
+                let Some((tr, lts)) = self.trait_of_bound((ty, &self_lts), bound)? else {
+                    continue;
+                };
                 for tr in self.declaring((&tr, &lts), name)? {
                     if !found.iter().any(|f: &(TraitRef, _)| f.0 == tr.0) {
                         found.push(tr);
                     }
                 }
             }
+            self.scope = outside;
         }
+        self.leave_binder();
         match &found[..] {
             [(tr, lts)] => {
-                self.note(lts);
+                let lts = self.outside_of_bound(tr, lts, span)?;
+                self.note(&lts);
                 self.in_expr = in_expr;
                 self.projection(tr, name, args, span)
             }
@@ -888,7 +885,86 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// `tr` and those of its supertraits that declare the associated type `name`.
+    /// Makes `mod_id` the module in which paths begin. The result is the scope until now.
+    fn enter_module(&mut self, mod_id: usize) -> Rc<Scope> {
+        let outside = Rc::clone(&self.scope);
+        if outside.mod_id != mod_id {
+            let mut scope = Scope::clone(&outside);
+            scope.mod_id = mod_id;
+            self.scope = Rc::new(scope);
+        }
+        outside
+    }
+
+    /// Which function trait the bound names.
+    fn fn_trait(&mut self, f: &FnBound) -> Res<(Family, FnKind)> {
+        let trait_id = self.trait_id(&f.path, f.span)?;
+        match self.sema.lang().fn_trait(trait_id) {
+            Some(found) => Ok(found),
+            None => {
+                let message = "parenthetical notation is only stable when used with `Fn`-family \
+                               traits";
+                self.err(f.span, String::from(message))
+            }
+        }
+    }
+
+    /// Checks the use of the trait with arguments in angle brackets.
+    pub(super) fn check_notation(&mut self, trait_id: TraitId, span: Span) -> Res<()> {
+        if self.sema.lang().fn_trait(trait_id).is_none() {
+            return Ok(());
+        }
+        let owner = self
+            .sema
+            .crate_of(self.sema.traits[trait_id.0 as usize].mod_id);
+        let krate = self.sema.crate_of(self.scope.mod_id);
+        if krate.can_use("unboxed_closures", owner) {
+            return Ok(());
+        }
+        let message = "the precise format of `Fn`-family traits' type parameters is subject to \
+                       change";
+        self.err(span, String::from(message))
+    }
+
+    /// The trait that `b` names for the type `ty`, with its lifetimes.
+    fn trait_bound(&mut self, of: (Ty, &[Lt]), b: &TraitBound) -> Res<(TraitRef, Vec<Lt>)> {
+        let trait_id = self.trait_id(&b.path, b.span)?;
+        self.check_notation(trait_id, b.span)?;
+        let mark = self.mark();
+        let args = self.trait_args(trait_id, of, self.given(b));
+        let args = args.map_err(|e| e.or_at(b.span))?;
+        Ok((TraitRef { trait_id, args }, self.noted(mark)))
+    }
+
+    /// The same for a bound of any kind. What it binds is in the innermost binder from now on.
+    pub(super) fn trait_of_bound(
+        &mut self,
+        (ty, lts): (Ty, &[Lt]),
+        bound: &Bound,
+    ) -> Res<Option<(TraitRef, Vec<Lt>)>> {
+        let f = match bound {
+            Bound::Trait(b) => {
+                self.bind(&b.binder);
+                return self.trait_bound((ty, lts), b).map(Some);
+            }
+            Bound::Fn(f) => f,
+            Bound::Relaxed(_) | Bound::Outlives(_) | Bound::Captures(_) => return Ok(None),
+        };
+        let trait_id = self.trait_id(&f.path, f.span)?;
+        self.fn_trait(f)?;
+        self.bind(&f.binder);
+        let mark = self.mark();
+        self.note(lts);
+        let outer = self.begin_params();
+        let params = self.list(&f.params)?;
+        self.end_signature(outer);
+        let params = self.sema.tys.tuple(params);
+        let args: Args = Rc::new([Arg::Ty(ty), Arg::Ty(params)]);
+        Ok(Some((TraitRef { trait_id, args }, self.noted(mark))))
+    }
+
+    /// `tr` and those of its supertraits that declare the associated type `name`. What the
+    /// bounds for these bind comes into the innermost binder.
     pub fn declaring(
         &mut self,
         (tr, lts): (&TraitRef, &[Lt]),
@@ -902,7 +978,10 @@ impl<'a> Lower<'a> {
         let is_noted = self.notes.is_some();
         for (sup, own) in self.sema.supers_with(tr.trait_id, name, is_noted)?.iter() {
             let lts = match is_noted {
-                true => self.sema.lifetimes_of((sup, own), (tr, lts))?,
+                true => {
+                    let own = self.bind_those_of(sup, own)?;
+                    self.sema.lifetimes_of((sup, &own), (tr, lts))?
+                }
                 false => Vec::new(),
             };
             let sup = TraitRef {
@@ -954,12 +1033,22 @@ impl<'a> Lower<'a> {
         span: Span,
     ) -> Res<Ty> {
         let decl = Rc::clone(&self.sema.traits[tr.trait_id.0 as usize].decl);
-        let generics = decl.items.iter().find_map(|it| match it {
+        let mut items = decl.items.iter().zip(&decl.item_attrs);
+        let declared = items.find_map(|(it, attrs)| match it {
             TraitItem::Type {
                 name: n, generics, ..
-            } if n == name => Some(generics),
+            } if n == name => Some((generics, attrs)),
             _ => None,
         });
+        let owner = self.sema.traits[tr.trait_id.0 as usize].mod_id;
+        if let Some(feature) = declared.and_then(|(_, attrs)| unstable_feature(attrs))
+            && !(self.sema.crate_of(self.scope.mod_id)).can_use(&feature, self.sema.crate_of(owner))
+            && self.sema.sources.origin(span) != Origin::Library
+        {
+            let message = alloc::format!("use of unstable library feature `{feature}`");
+            return self.err(span, message);
+        }
+        let generics = declared.map(|(generics, _)| generics);
         let args = match generics {
             Some(generics) if !generics.is_absent() => {
                 let tid = tr.trait_id;
@@ -1016,13 +1105,9 @@ impl<'a> Lower<'a> {
                 }
                 Bound::Captures(_) => continue,
             };
-            let trait_id = self.trait_id(&b.path, b.span)?;
             let names = self.bind(&b.binder);
             let mark = self.mark();
-            let args = self.trait_args(trait_id, (ty, lts), self.given(b));
-            let args = args.map_err(|e| e.or_at(b.span))?;
-            let own = self.noted(mark);
-            let tr = TraitRef { trait_id, args };
+            let (tr, own) = self.trait_bound((ty, lts), b)?;
             for a in &b.assocs {
                 let (of, of_lts) = self.constrained((&tr, &own), &a.name, a.span)?;
                 self.note(&of_lts);
@@ -1069,7 +1154,7 @@ impl<'a> Lower<'a> {
         let mark = self.mark();
         self.note(lts);
         let (params, ret) = self.signature(&fb.params, fb.ret.as_deref())?;
-        let (family, kind) = (fb.family, fb.kind);
+        let (family, kind) = self.fn_trait(fb)?;
         let pred = FnPred {
             family,
             kind,
@@ -1083,10 +1168,10 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 
-    /// Adds that `ty` is `Sized`.
-    pub fn sized(&mut self, (ty, lts): (Ty, &[Lt]), out: &mut Vec<Pred>) {
+    /// Adds that `ty`, which the source declares at `span`, is `Sized`.
+    pub fn sized(&mut self, (ty, lts): (Ty, &[Lt]), span: Span, out: &mut Vec<Pred>) {
         if let Some(pred) = self.sema.sized_bound(ty) {
-            self.demand(pred, lts.to_vec(), Span::DUMMY, out);
+            self.demand(pred, lts.to_vec(), span, out);
         }
     }
 }

@@ -9162,6 +9162,34 @@ pub fn main() u8 {
 }
 
 #[test]
+fn a_comptime_argument_can_select_a_runtime_global_without_replaying_the_call() {
+    let src = r#"
+var byte: u8 = 0;
+var buffer: [1]u8 = .{ 0 };
+inline fn indirect(comptime p: *u8) *u8 {
+    p.* += 1;
+    return &byte;
+}
+inline fn array(comptime p: *u8) *[1]u8 {
+    p.* += 1;
+    return &buffer;
+}
+fn run(n: u8) u8 {
+    comptime var count: u8 = 0;
+    indirect(&count).* = n;
+    const v = indirect(&count).*;
+    @atomicStore(u8, indirect(&count), v + 1, .seq_cst);
+    @memset(array(&count), v);
+    array(&count)[0] += 1;
+    comptime if (count != 5) @compileError("repeated destination");
+    return byte + buffer[0];
+}
+pub fn main() u8 { return run(20); }
+"#;
+    run_zig_both(src, 42);
+}
+
+#[test]
 fn an_inline_for_checks_each_source_once_and_retains_known_fields() {
     let src = r#"
 const layout = struct { sizes: [2]usize }{ .sizes = .{ 19, 23 } };

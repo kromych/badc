@@ -34,6 +34,13 @@ mod statements;
 mod switch;
 mod transfer;
 
+/// A checked pointer operand may address mutable comptime storage or
+/// designate an ordinary runtime address, including a mutable global.
+enum PointerOperand {
+    Comptime(TypedComptime),
+    Runtime(HirExpr),
+}
+
 #[derive(Debug, Clone)]
 enum LocalEntry {
     Runtime {
@@ -868,40 +875,57 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
-    /// Whether the place `lhs` is in a `comptime var`, reached through a pointer.
-    fn in_comptime_var(&mut self, lhs: ExprId) -> bool {
-        if self.expr_references_runtime_local(lhs) {
-            return false;
+    /// Classify destinations by the storage they reference. Running the
+    /// destination under speculation would discard writes in its indices.
+    fn comptime_var_dest(&self, dest: ExprId) -> bool {
+        let ast = &self.sema.files[self.file.0 as usize].ast;
+        match &ast.expr(dest).kind {
+            ExprKind::UnwrapOptional(base)
+            | ExprKind::Field { base, .. }
+            | ExprKind::Index { base, .. }
+            | ExprKind::Deref(base) => self.comptime_var_dest(*base),
+            ExprKind::Slice { base, .. } => {
+                self.stores_into_comptime_var(*base) || self.comptime_var_dest(*base)
+            }
+            ExprKind::Block { stmts, .. }
+                if let Some(&last) = stmts.last()
+                    && let StmtKind::Expr(e) = ast.stmt(last).kind
+                    && let ExprKind::Break { value: Some(v), .. } = ast.expr(e).kind =>
+            {
+                self.comptime_var_dest(v) && !self.expr_references_runtime_local(dest)
+            }
+            ExprKind::Call { args, .. } => {
+                args.iter().any(|&e| self.comptime_reference(e))
+                    && !self.expr_references_runtime_local(dest)
+            }
+            _ => self.comptime_reference(dest),
         }
-        let slots = self.current_comptime_slots();
-        let cp = self.sema.begin_speculation();
-        let addr = (self.sema).eval_comptime_addr_of(self.file, self.cid, slots, lhs);
-        self.sema.end_speculation(cp, false);
-        let heap = &self.sema.heap;
-        addr.is_some_and(|a| {
-            matches!(a.val, ComptimeVal::Ptr(ComptimePtr::Slot { slot, .. }) if !heap.is_const(slot))
+    }
+
+    fn check_pointer_operand(&mut self, expr: ExprId) -> Option<PointerOperand> {
+        if !self.comptime_var_dest(expr) {
+            return Some(PointerOperand::Runtime(self.check_expr(expr, None)));
+        }
+        // Passing a comptime pointer to a function does not force that
+        // function to return the same pointer. Inspect the actual value.
+        let span = self.expr_span(expr);
+        let cv = self.eval_comptime_checked(expr, None, span)?;
+        let storage = match &cv.val {
+            ComptimeVal::Ptr(ComptimePtr::Slot { slot, .. })
+            | ComptimeVal::Slice {
+                ptr: ComptimePtr::Slot { slot, .. },
+                ..
+            } => !self.sema.heap.is_const(*slot),
+            _ => false,
+        };
+        Some(if storage {
+            PointerOperand::Comptime(cv)
+        } else {
+            PointerOperand::Runtime(self.comptime_to_hir(cv, None, span))
         })
     }
 
-    /// The value of `dest` when it points into a `comptime var`.
-    fn comptime_var_dest(&mut self, dest: ExprId) -> Option<TypedComptime> {
-        if self.expr_references_runtime_local(dest) {
-            return None;
-        }
-        let cp = self.sema.begin_speculation();
-        let v = self.eval_comptime_live(dest, None);
-        self.sema.end_speculation(cp, false);
-        let v = v?;
-        let heap = &self.sema.heap;
-        let slot_ptr =
-            |p: &ComptimePtr| matches!(p, ComptimePtr::Slot { slot, .. } if !heap.is_const(*slot));
-        match &v.val {
-            ComptimeVal::Ptr(p) | ComptimeVal::Slice { ptr: p, .. } if slot_ptr(p) => Some(v),
-            _ => None,
-        }
-    }
-
-    fn expr_references_runtime_local(&mut self, expr_id: ExprId) -> bool {
+    fn expr_references_runtime_local(&self, expr_id: ExprId) -> bool {
         let expr = self.sema.files[self.file.0 as usize]
             .ast
             .expr(expr_id)
@@ -1013,7 +1037,7 @@ impl<'a> FnAnalyzer<'a> {
 
     /// [`Self::expr_references_runtime_local`] for a statement of a block: a
     /// run-time `var` the block declares makes its value run-time too.
-    fn stmt_references_runtime_local(&mut self, st: StmtId) -> bool {
+    fn stmt_references_runtime_local(&self, st: StmtId) -> bool {
         match &self.sema.files[self.file.0 as usize]
             .ast
             .stmt(st)

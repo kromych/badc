@@ -617,6 +617,47 @@ impl Sema {
         }
     }
 
+    /// The place selected by a checked pointer or slice. A dereference
+    /// and a store through the same pointer must project the same range.
+    pub(in crate::zig::sema) fn deref_slot(&mut self, v: TypedComptime) -> Option<SlotPlace> {
+        let child = match self.types.get(v.ty).clone() {
+            TypeKind::Pointer(p) if p.size == PtrSize::Slice => match &v.val {
+                ComptimeVal::Slice { len, .. } => {
+                    self.types.intern_array(*len as u64, p.child, p.sentinel)
+                }
+                _ => return None,
+            },
+            TypeKind::Pointer(p) => p.child,
+            _ => return None,
+        };
+        match v.val {
+            ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, offset })
+            | ComptimeVal::Slice {
+                ptr: ComptimePtr::Slot { slot, path, offset },
+                ..
+            } => {
+                let mut path = path;
+                // A pointer to an array within a larger array names a range of it.
+                let held = self.heap.read_path(&self.types, slot, &path);
+                let held_len = held.as_ref().and_then(|h| match h {
+                    ComptimeVal::Array(v) => Some(v.len()),
+                    ComptimeVal::Bytes(b) => Some(b.len()),
+                    _ => None,
+                });
+                match self.types.get(child) {
+                    TypeKind::Array(a) if offset > 0 || held_len != Some(a.len as usize) => {
+                        let len = a.len as usize;
+                        path.push(ComptimePathStep::Range { start: offset, len });
+                    }
+                    _ if offset > 0 => path.push(ComptimePathStep::Index(offset)),
+                    _ => {}
+                }
+                Some((slot, path, child, self.types.pointee_place(v.ty)?))
+            }
+            _ => None,
+        }
+    }
+
     /// Element `idx` of what the pointer `p` at `slot`/`path`/`offset`
     /// points to: a field of a tuple it points to, else an element.
     fn elem_of_slot_ptr(
@@ -882,44 +923,7 @@ impl Sema {
                     EvalFlow::Value(v) => v,
                     _ => return None,
                 };
-                let child = match self.types.get(v.ty).clone() {
-                    TypeKind::Pointer(p) if p.size == PtrSize::Slice => match &v.val {
-                        ComptimeVal::Slice { len, .. } => {
-                            self.types.intern_array(*len as u64, p.child, p.sentinel)
-                        }
-                        _ => return None,
-                    },
-                    TypeKind::Pointer(p) => p.child,
-                    _ => return None,
-                };
-                match v.val {
-                    ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, offset })
-                    | ComptimeVal::Slice {
-                        ptr: ComptimePtr::Slot { slot, path, offset },
-                        ..
-                    } => {
-                        let mut path = path;
-                        // A pointer to an array within a larger array names a range of it.
-                        let held = self.heap.read_path(&self.types, slot, &path);
-                        let held_len = held.as_ref().and_then(|h| match h {
-                            ComptimeVal::Array(v) => Some(v.len()),
-                            ComptimeVal::Bytes(b) => Some(b.len()),
-                            _ => None,
-                        });
-                        match self.types.get(child) {
-                            TypeKind::Array(a)
-                                if offset > 0 || held_len != Some(a.len as usize) =>
-                            {
-                                let len = a.len as usize;
-                                path.push(ComptimePathStep::Range { start: offset, len });
-                            }
-                            _ if offset > 0 => path.push(ComptimePathStep::Index(offset)),
-                            _ => {}
-                        }
-                        Some((slot, path, child, self.types.pointee_place(v.ty)?))
-                    }
-                    _ => None,
-                }
+                self.deref_slot(v)
             }
             ExprKind::Try(inner) | ExprKind::UnwrapOptional(inner) => {
                 let (slot, mut path, ty, attrs) =

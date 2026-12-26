@@ -5,7 +5,7 @@ use super::super::comptime_val::*;
 use super::super::eval::EvalEnv;
 use super::super::options;
 use super::super::{EvalSite, Peer};
-use super::{FnAnalyzer, ResultLoc};
+use super::{FnAnalyzer, PointerOperand, ResultLoc};
 use crate::zig::ast::*;
 use crate::zig::hir::*;
 use crate::zig::span::Span;
@@ -181,10 +181,6 @@ impl<'a> FnAnalyzer<'a> {
         // Purely comptime builtins:
         match name {
             _ if super::super::reify::is_reflection_builtin(name)
-                || (matches!(
-                    name,
-                    "atomicLoad" | "atomicStore" | "atomicRmw" | "cmpxchgStrong" | "cmpxchgWeak"
-                ) && self.comptime_var_dest(args[1]).is_some())
                 || matches!(
                     name,
                     "embedFile"
@@ -758,7 +754,20 @@ impl<'a> FnAnalyzer<'a> {
             .sema
             .eval_type_expr(self.file, self.cid, env, args[0])
             .unwrap_or(TypeId::U64);
-        let ptr = self.check_expr(args[1], None);
+        let ptr = match self.check_pointer_operand(args[1]) {
+            Some(PointerOperand::Runtime(h)) => h,
+            Some(PointerOperand::Comptime(cv)) => {
+                self.sema.ensure_type_laid_out(ty);
+                let result = self
+                    .sema
+                    .eval_atomic_pointer(site, &mut frame, name, args, ty, cv);
+                return match result {
+                    Some(v) => self.comptime_to_hir(v, None, span),
+                    None => self.void_expr(span),
+                };
+            }
+            None => return self.void_expr(span),
+        };
         let Some(dst) = self
             .sema
             .atomic_pointer(self.file, ptr.span, name, ty, ptr.ty)
@@ -1238,15 +1247,18 @@ impl<'a> FnAnalyzer<'a> {
                 };
                 (op, aty, vec![a, b])
             }
-            "memcpy" | "memmove" | "memset" if self.comptime_var_dest(args[0]).is_some() => {
-                // A store into a `comptime var` happens at comptime.
-                let dst = self
-                    .comptime_var_dest(args[0])
-                    .unwrap_or_else(|| unreachable!());
+            "memcpy" | "memmove" | "memset" => {
+                let Some(dst) = self.check_pointer_operand(args[0]) else {
+                    return self.void_expr(span);
+                };
                 let src_target = if name == "memset" {
+                    let ty = match &dst {
+                        PointerOperand::Runtime(h) => h.ty,
+                        PointerOperand::Comptime(v) => v.ty,
+                    };
                     let Some(elem) =
                         self.sema
-                            .memset_element(self.file, self.expr_span(args[0]), dst.ty)
+                            .memset_element(self.file, self.expr_span(args[0]), ty)
                     else {
                         return self.void_expr(span);
                     };
@@ -1254,33 +1266,26 @@ impl<'a> FnAnalyzer<'a> {
                 } else {
                     None
                 };
-                if let Some(src) = self.eval_comptime_checked(args[1], src_target, span) {
-                    if name == "memset" {
-                        self.sema.exec_comptime_memset(&dst, &src);
-                    } else {
-                        self.sema.exec_comptime_memcpy(&dst, &src);
+                let dst = match dst {
+                    PointerOperand::Comptime(v) => {
+                        if let Some(src) = self.eval_comptime_checked(args[1], src_target, span) {
+                            if name == "memset" {
+                                self.sema.exec_comptime_memset(&v, &src);
+                            } else {
+                                self.sema.exec_comptime_memcpy(&v, &src);
+                            }
+                        }
+                        return self.void_expr(span);
                     }
-                }
-                return self.void_expr(span);
-            }
-            "memcpy" | "memmove" => {
-                let dst = self.check_expr(args[0], None);
-                let src = self.check_expr(args[1], None);
-                let op = if name == "memcpy" {
-                    HirBuiltinOp::Memcpy
-                } else {
-                    HirBuiltinOp::Memmove
+                    PointerOperand::Runtime(h) => h,
+                };
+                let src = self.check_expr(args[1], src_target);
+                let (op, src) = match src_target {
+                    Some(ty) => (HirBuiltinOp::Memset, self.coerce_hir(src, ty)),
+                    None if name == "memcpy" => (HirBuiltinOp::Memcpy, src),
+                    None => (HirBuiltinOp::Memmove, src),
                 };
                 (op, TypeId::VOID, vec![dst, src])
-            }
-            "memset" => {
-                let dst = self.check_expr(args[0], None);
-                let Some(elem_ty) = self.sema.memset_element(self.file, dst.span, dst.ty) else {
-                    return self.void_expr(span);
-                };
-                let v0 = self.check_expr(args[1], Some(elem_ty));
-                let val = self.coerce_hir(v0, elem_ty);
-                (HirBuiltinOp::Memset, TypeId::VOID, vec![dst, val])
             }
             "panic" => {
                 self.naked_runtime("@panic", span);

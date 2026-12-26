@@ -185,10 +185,24 @@ impl Sema {
         name: &str,
         args: &[ExprId],
     ) -> Option<TypedComptime> {
-        let EvalSite { file, cid, span } = site;
+        let EvalSite { file, cid, .. } = site;
         let ty = self.arg_type(file, cid, frame, args[0])?;
         self.ensure_type_laid_out(ty);
         let ptr = self.arg_val(file, cid, frame, args[1], None)?;
+        self.eval_atomic_pointer(site, frame, name, args, ty, ptr)
+    }
+
+    /// Fold using the checked pointer, without visiting its syntax again.
+    pub(super) fn eval_atomic_pointer(
+        &mut self,
+        site: EvalSite,
+        frame: &mut EvalFrame,
+        name: &str,
+        args: &[ExprId],
+        ty: TypeId,
+        ptr: TypedComptime,
+    ) -> Option<TypedComptime> {
+        let EvalSite { file, cid, span } = site;
         let loc = self.files[file.0 as usize].ast.expr(args[1]).span;
         let load = name == "atomicLoad";
         let pty = self.atomic_pointer(file, loc, name, ty, ptr.ty)?;

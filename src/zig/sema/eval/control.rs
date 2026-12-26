@@ -89,6 +89,28 @@ impl Sema {
         flow
     }
 
+    /// Complete a checked assignment without evaluating its destination
+    /// again. Read the old value only after the right operand has run.
+    pub(in crate::zig::sema) fn store_comptime_value(
+        &mut self,
+        file: FileId,
+        span: Span,
+        op: AssignOp,
+        (slot, path, dst_ty): (u32, Vec<ComptimePathStep>, TypeId),
+        rhs_val: TypedComptime,
+    ) -> EvalFlow {
+        let cur = self
+            .heap
+            .read_path(&self.types, slot, &path)
+            .unwrap_or(ComptimeVal::Undef);
+        let Some(new_val) = self.apply_comptime_compound_op(file, span, op, dst_ty, cur, rhs_val)
+        else {
+            return EvalFlow::Err;
+        };
+        self.heap.write_path(&self.types, slot, &path, new_val);
+        EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
+    }
+
     pub(super) fn eval_comptime_stmt(
         &mut self,
         file: FileId,
@@ -237,17 +259,7 @@ impl Sema {
                     EvalFlow::Value(v) => v,
                     other => return other,
                 };
-                let cur = self
-                    .heap
-                    .read_path(&self.types, slot, &path)
-                    .unwrap_or(ComptimeVal::Undef);
-                let Some(new_val) =
-                    self.apply_comptime_compound_op(file, stmt.span, *op, dst_ty, cur, rhs_val)
-                else {
-                    return EvalFlow::Err;
-                };
-                self.heap.write_path(&self.types, slot, &path, new_val);
-                EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
+                self.store_comptime_value(file, stmt.span, *op, (slot, path, dst_ty), rhs_val)
             }
             StmtKind::Comptime(e) => frame.with_mode(super::EvalMode::COMPTIME, |f| {
                 self.eval_expr_flow(file, cid, f, *e, None)

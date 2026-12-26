@@ -1691,3 +1691,20 @@ fn negating_inline_constants_preserves_effects_and_precision() {
     let program = crate::zig::compile_source(source).expect("fold checked unary operands");
     assert_eq!(crate::Vm::new(program).run().expect("VM"), 42);
 }
+
+#[test]
+fn memory_builtin_evaluates_a_comptime_destination_once() {
+    let src = r#"
+pub fn main() u8 {
+    comptime var count: usize = 0;
+    comptime var rows = [1][1]u8{.{ 0 }};
+    @memset(&rows[blk: {
+        count += 1;
+        break :blk 0;
+    }], 42);
+    comptime if (count != 1 or rows[0][0] != 42) @compileError("wrong store");
+    return rows[0][0];
+}
+"#;
+    analyze_source(src).unwrap();
+}

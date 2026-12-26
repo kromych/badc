@@ -3,8 +3,8 @@
 use super::super::comptime_val::*;
 use super::super::eval::DeferItem;
 use super::{
-    FnAnalyzer, LocalEntry, ResultLoc, Scope, comptime_number, constant_of, literal_val,
-    take_constant,
+    FnAnalyzer, LocalEntry, PointerOperand, ResultLoc, Scope, comptime_number, constant_of,
+    literal_val, take_constant,
 };
 use crate::zig::ast::*;
 use crate::zig::hir::*;
@@ -448,7 +448,11 @@ impl<'a> FnAnalyzer<'a> {
             ExprKind::Unary {
                 op: UnaryOp::AddrOf,
                 operand,
-            } => self.stores_into_comptime_var(*operand),
+            } => self.stores_into_comptime_var(*operand) || self.comptime_reference(*operand),
+            ExprKind::Slice { base, .. } => {
+                (self.stores_into_comptime_var(*base) || self.comptime_reference(*base))
+                    && !self.expr_references_runtime_local(e)
+            }
             ExprKind::Ident(name) => match self.lookup_local(name) {
                 Some(LocalEntry::Comptime(v)) => v.val.refs_comptime_var(&self.sema.heap),
                 Some(LocalEntry::ComptimeVar { slot, .. }) => self
@@ -472,6 +476,69 @@ impl<'a> FnAnalyzer<'a> {
             }),
             _ => false,
         }
+    }
+
+    /// Consume the pointer that selects a store destination once. A
+    /// comptime argument may produce a runtime pointer to a global.
+    fn indirect_store(
+        &mut self,
+        base: ExprId,
+        index: Option<ExprId>,
+        op: AssignOp,
+        rhs: ExprId,
+        span: Span,
+    ) -> Option<HirExpr> {
+        let dst = self.check_pointer_operand(base)?;
+        let ty = match &dst {
+            PointerOperand::Runtime(h) => h.ty,
+            PointerOperand::Comptime(v) => v.ty,
+        };
+        let TypeKind::Pointer(p) = self.sema.types.get(ty).clone() else {
+            self.sema
+                .err(self.file, span, "cannot assign through a non-pointer");
+            return None;
+        };
+        let child = match self.sema.types.get(p.child) {
+            TypeKind::Array(a) if index.is_some() && p.size == PtrSize::One => a.child,
+            _ => p.child,
+        };
+        let mut cv = match dst {
+            PointerOperand::Runtime(h) => {
+                return Some(match index {
+                    Some(i) => {
+                        let raw = self.check_expr(i, Some(TypeId::USIZE));
+                        let index = self.coerce_hir(raw, TypeId::USIZE);
+                        self.elem_hir(h, index, child, span)
+                    }
+                    None => HirExpr {
+                        kind: HirExprKind::Deref(Box::new(h)),
+                        ty: child,
+                        span,
+                    },
+                });
+            }
+            PointerOperand::Comptime(cv) => cv,
+        };
+        if let Some(i) = index {
+            let at = self.expr_span(i);
+            let idx = self.eval_comptime_checked(i, Some(TypeId::USIZE), at)?;
+            let n = self.sema.checked_usize(self.file, i, idx)?.as_usize()?;
+            if !self.sema.check_array_index(self.file, at, ty, n) {
+                return None;
+            }
+            let ptr_ty = self.sema.types.intern_one_ptr(child, p.is_const);
+            cv = self.sema.seq_elem_ptr(&cv, n, ptr_ty)?;
+        }
+        let (slot, path, dst_ty, attrs) = self.sema.deref_slot(cv)?;
+        if attrs.is_const {
+            self.sema.err(self.file, span, "cannot assign to constant");
+            return None;
+        }
+        let target = self.sema.compound_operand_type(op, dst_ty);
+        let value = self.eval_comptime_checked(rhs, target, span)?;
+        self.sema
+            .store_comptime_value(self.file, span, op, (slot, path, dst_ty), value);
+        None
     }
 
     fn check_stmt(&mut self, stmt: &Stmt, out: &mut Vec<HirStmt>) {
@@ -714,8 +781,21 @@ impl<'a> FnAnalyzer<'a> {
                     }
                     return;
                 }
-                // A store into a `comptime var`, by name or through a pointer, is at comptime.
-                if self.stores_into_comptime_var(*lhs) || self.in_comptime_var(*lhs) {
+                let indirect = match self.sema.files[self.file.0 as usize].ast.expr(*lhs).kind {
+                    ExprKind::Deref(base) => Some((base, None)),
+                    ExprKind::Index { base, index } => Some((base, Some(index))),
+                    _ => None,
+                };
+                let lhs_hir = if let Some((base, index)) = indirect
+                    && !self.stores_into_comptime_var(*lhs)
+                    && self.comptime_var_dest(base)
+                {
+                    let Some(h) = self.indirect_store(base, index, *op, *rhs, span) else {
+                        return;
+                    };
+                    h
+                } else if self.stores_into_comptime_var(*lhs) || self.through_comptime_var_ptr(*lhs)
+                {
                     let diags = self.sema.reports;
                     let slots = self.current_comptime_slots();
                     if let Err(stop) = self
@@ -727,12 +807,13 @@ impl<'a> FnAnalyzer<'a> {
                         self.sema.err_comptime_failed(self.file, span, msg, stop);
                     }
                     return;
-                }
-                let lhs_hir = match self.check_store_place(*lhs) {
-                    super::access::Place::Runtime(h) => h,
-                    super::access::Place::Fixed(field) => {
-                        self.store_comptime_field(*op, *rhs, field, span);
-                        return;
+                } else {
+                    match self.check_store_place(*lhs) {
+                        super::access::Place::Runtime(h) => h,
+                        super::access::Place::Fixed(field) => {
+                            self.store_comptime_field(*op, *rhs, field, span);
+                            return;
+                        }
                     }
                 };
                 self.check_assignable(*lhs, &lhs_hir, span);

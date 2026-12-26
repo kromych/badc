@@ -1701,6 +1701,38 @@ pub fn main() u8 {
 }
 
 #[test]
+fn scalar_token_iterators_keep_independent_delimiters() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+fn check(a: u8, b: u8) u8 {
+    var lines = std.mem.tokenizeScalar(u8, "\n\none\ntwo\n\n", a);
+    var words = std.mem.tokenizeScalar(u8, " red   blue", b);
+    const one = lines.next() orelse return 1;
+    if (!std.mem.eql(u8, one, "one")) return 2;
+    if (!std.mem.eql(u8, words.next() orelse return 3, "red")) return 4;
+    if (!std.mem.eql(u8, lines.rest(), "\ntwo\n\n")) return 5;
+    if (!std.mem.eql(u8, lines.next() orelse return 6, "two")) return 7;
+    if (lines.next() != null) return 8;
+    if (!std.mem.eql(u8, words.next() orelse return 9, "blue")) return 10;
+    var either: std.mem.TokenIterator(u8) = std.mem.tokenizeAny(u8, ",;item;", ",;");
+    if (!std.mem.eql(u8, either.next() orelse return 11, "item")) return 12;
+    if (either.next() != null) return 13;
+    return 42;
+}
+pub fn main() u8 {
+    comptime {
+        var wide = std.mem.tokenizeScalar(u16, &.{ 1000, 42, 1000 }, 1000);
+        if (wide.next().?[0] != 42 or wide.next() != null) @compileError("wrong delimiter");
+    }
+    return check('\n', ' ');
+}
+"#,
+        42,
+    );
+}
+
+#[test]
 fn reified_structs_take_arguments_of_their_declared_types() {
     run_zig_both(
         r#"

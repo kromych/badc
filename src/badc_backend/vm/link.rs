@@ -807,56 +807,7 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
             let file_map = merge_source_files(dbg, &mut file_indices, &u.program, &mut funcs);
             let default_file = file_map[0];
             let typedefs = spelled_typedefs(&u.program);
-            let mut vars_by_pc: BTreeMap<u64, Vec<super::debug::DebugLocal>> = BTreeMap::new();
-            for v in core::mem::take(&mut u.program.variables) {
-                let decl_file = file_map
-                    .get(v.decl_file as usize)
-                    .copied()
-                    .unwrap_or(default_file);
-                vars_by_pc
-                    .entry(b.code.at(super::host_index_u64(v.function_bc_pc)) as u64)
-                    .or_default()
-                    .push(super::debug::DebugLocal {
-                        name: v.name,
-                        type_tag: v.type_tag,
-                        fp_slot: v.fp_slot,
-                        is_parameter: v.is_parameter,
-                        decl_line: v.decl_line,
-                        decl_file,
-                        scope_end_line: v.scope_end_line,
-                        vla_slots: v.vla_slots,
-                        vla_high: v.vla_high,
-                        vla_extra_high_slots: v.vla_extra_high_slots,
-                        slot_offset: v.slot_offset,
-                        array_size: v.array_size,
-                        array_dims: v.array_dims,
-                        fn_ptr_indirection: v.fn_ptr_indirection,
-                        typedef: v.decl_spelling.typedef,
-                    });
-            }
-            // C keeps the identifier on the symbol for asm labels and private
-            // inline bodies. Other frontends record it in the unit's debug map.
-            for s in &u.program.symbols {
-                if s.class == SymbolClass::Fun as i64
-                    && s.defined_here
-                    && !s.name.is_empty()
-                    && s.def_link_name() != s.name
-                {
-                    u.program
-                        .debug_names
-                        .entry(s.def_link_name().into())
-                        .or_insert_with(|| s.name.clone());
-                }
-            }
-            for f in &funcs {
-                let locals = vars_by_pc.remove(&(f.ent_pc as u64)).unwrap_or_default();
-                dbg.funcs.push(super::debug::DebugFuncInfo {
-                    unit_idx: k,
-                    source_name: u.program.debug_names.remove(&f.name),
-                    is_user: u.is_user,
-                    locals,
-                });
-            }
+            merge_debug_functions(dbg, &mut u, k, &funcs, &b.code, &file_map);
             if u.is_user {
                 let mut seen_unit_globals: BTreeSet<(Option<u64>, String)> = BTreeSet::new();
                 for sym in &u.program.symbols {
@@ -963,6 +914,69 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
     out.data = image;
     out.debug = debug_info;
     Ok(out)
+}
+
+/// Keep source names and locals attached to each linked function by its
+/// relocated entry PC, including private functions with identical names.
+fn merge_debug_functions(
+    dbg: &mut super::debug::VmDebugInfo,
+    u: &mut VmUnit,
+    unit_idx: usize,
+    funcs: &[FunctionSsa],
+    code: &CodeLayout,
+    file_map: &[u32],
+) {
+    let default_file = file_map[0];
+    let mut vars_by_pc: BTreeMap<u64, Vec<super::debug::DebugLocal>> = BTreeMap::new();
+    for v in core::mem::take(&mut u.program.variables) {
+        let decl_file = file_map
+            .get(v.decl_file as usize)
+            .copied()
+            .unwrap_or(default_file);
+        vars_by_pc
+            .entry(code.at(super::host_index_u64(v.function_bc_pc)) as u64)
+            .or_default()
+            .push(super::debug::DebugLocal {
+                name: v.name,
+                type_tag: v.type_tag,
+                fp_slot: v.fp_slot,
+                is_parameter: v.is_parameter,
+                decl_line: v.decl_line,
+                decl_file,
+                scope_end_line: v.scope_end_line,
+                vla_slots: v.vla_slots,
+                vla_high: v.vla_high,
+                vla_extra_high_slots: v.vla_extra_high_slots,
+                slot_offset: v.slot_offset,
+                array_size: v.array_size,
+                array_dims: v.array_dims,
+                fn_ptr_indirection: v.fn_ptr_indirection,
+                typedef: v.decl_spelling.typedef,
+            });
+    }
+    // C keeps the identifier on the symbol for asm labels and private
+    // inline bodies. Other frontends record it in the unit's debug map.
+    for s in &u.program.symbols {
+        if s.class == SymbolClass::Fun as i64
+            && s.defined_here
+            && !s.name.is_empty()
+            && s.def_link_name() != s.name
+        {
+            u.program
+                .debug_names
+                .entry(s.def_link_name().into())
+                .or_insert_with(|| s.name.clone());
+        }
+    }
+    for f in funcs {
+        let locals = vars_by_pc.remove(&(f.ent_pc as u64)).unwrap_or_default();
+        dbg.funcs.push(super::debug::DebugFuncInfo {
+            unit_idx,
+            source_name: u.program.debug_names.remove(&f.name),
+            is_user: u.is_user,
+            locals,
+        });
+    }
 }
 
 /// Adds the source files of `program` to the run's table and points the

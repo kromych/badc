@@ -461,6 +461,26 @@ END V.
     parse_pim_ok(pim2_variant);
     let iso_err = parse(pim2_variant).unwrap_err();
     assert!(iso_err.iter().any(|e| e.kind == ErrorKind::Dialect));
+    for dialect in [Dialect::Gm2Iso, Dialect::Gm2Pim] {
+        let options = ParseOptions {
+            dialect,
+            ..ParseOptions::iso()
+        };
+        let unit = parse_with_options(
+            "MODULE V;
+             TYPE R = RECORD CASE CARDINAL OF | 0: a: INTEGER ELSE END END;
+             VAR r: R;
+             END V.",
+            options,
+        )
+        .expect("GNU dialects allow an unnamed tag without a colon");
+        let program = analyze_unit(&unit).expect("valid variant");
+        let types = &program.types;
+        assert_eq!(
+            types.get(program.globals[0].ty).size,
+            types.get(types.ty_integer).size
+        );
+    }
 
     let pim_multi_open = "
 MODULE P;

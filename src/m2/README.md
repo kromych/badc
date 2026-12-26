@@ -522,6 +522,8 @@ the ISO and PIM dialects with these GNU Modula-2 extensions:
 - Under `gm2-iso`, the relations `<`, `<=`, `>`, `>=` of two `ADDRESS`
   values, unsigned, and their difference `a - b`, an `ADDRESS`; the other
   `ADDRESS` arithmetic stays rejected, as in GNU Modula-2's ISO mode.
+- Both GNU dialects allow an unnamed variant tag with or without a colon
+  (`CASE : T OF` or `CASE T OF`). Neither spelling reserves tag storage.
 - A subrange that names no host type and whose bounds are whole-number
   literals, such as `[0..59]`, is unhosted. An operation on unhosted operands
   and whole-number constants computes in `LONGINT`, or `LONGCARD` when only
@@ -1006,7 +1008,6 @@ the smoke's files whose first diagnostic is the construct:
 - ACK's `D` suffix on whole-number and real literals: 6.
 - A `VAR WORD` parameter given a variable smaller than a word: 2.
 - A set base range of more than 65,536 elements: 2.
-- `CASE T OF`, an untagged variant without `:`, under `gm2-iso`: 2.
 - C preprocessor lines: 2.
 - Arithmetic on `CHAR` operands, including `+` on character constants under
   `gm2-pim`: 2.

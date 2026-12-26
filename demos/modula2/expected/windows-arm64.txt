@@ -586,6 +586,8 @@ iso/pass arrayconst2.mod
 iso/pass arrayconst3.mod
 iso/pass arrayconst4.mod
 iso/pass bits32c.mod
+iso/pass caseiso.mod
+iso/pass caseiso2.mod
 iso/pass cast.mod
 iso/pass cast3.mod
 iso/pass castiso.mod

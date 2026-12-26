@@ -1665,7 +1665,7 @@ impl<'a> Parser<'a> {
                 (Some(first), self.parse_qual_ident()?)
             } else {
                 let qual = self.parse_qual_ident_tail(first)?;
-                if self.options.dialect.iso() {
+                if self.options.dialect == Dialect::Iso {
                     self.error(
                         ErrorKind::Dialect,
                         qual.span,

@@ -31,6 +31,8 @@ include = [
 [workspace]
 members = ["src/badc_backend", "src/badc_codegen"]
 default-members = ["."]
+# Validation runs older checkouts and standalone consumer crates under target/.
+exclude = ["target"]
 
 [dependencies]
 badc_backend = { path = "src/badc_backend", version = "=0.6.0", default-features = false }

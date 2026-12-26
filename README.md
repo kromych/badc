@@ -36,8 +36,9 @@ natively. The SSA and the x86-64 and ARM64 assembly of every test fixture are
 kept as snapshots, so each change shows its effect on the code as a diff. Daily
 csmith jobs compare `badc -O` against `-O0` and against the reference compilers.
 
-Each release ships two single-binary compilers per target. `badc` compiles C,
-and `badc-x` compiles all six languages. The project can also be used as a
+Each [driver](doc/languages.md) compiles C. Choose `badc` for C alone,
+`badz` for Zig, `badh` for Hare, `badf` for Fortran, `badc3` for C3, or
+`badm2` for Modula-2. `badx` compiles all six languages. The project can also be used as a
 Rust library.
 
 > * `badc` was bad when the project started, and the name stuck. The letters
@@ -81,13 +82,13 @@ to objects that badc's linker links.
 [Languages](./doc/languages.md) says how to enable and run each one, how they
 mix with C, what is checked, and the limits.
 
-From the repository root, use the Zig frontend in `badc-x` to compile
+From the repository root, use the Zig frontend in `badx` to compile
 [N-queens](https://badc.dev/playground/?engine=wasm#ex=nqueens&l=zig)
 for the host or for WebAssembly with WASI Preview 1.
 
 ```sh
-badc-x -O playground/examples/nqueens/zig/main.zig -o queens
-badc-x -O --target=wasm32-wasi playground/examples/nqueens/zig/main.zig -o queens.wasm
+badx -O playground/examples/nqueens/zig/main.zig -o queens
+badx -O --target=wasm32-wasi playground/examples/nqueens/zig/main.zig -o queens.wasm
 ```
 
 Both programs print `total: 1225` on the last line. Use `wasm32` or `wasm64`

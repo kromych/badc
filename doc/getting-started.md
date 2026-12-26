@@ -17,14 +17,12 @@ builds need. `badc --help` describes the rest.
 
 ## Install
 
-Each [release](https://github.com/kromych/badc/releases/latest) has two
-archives for each of Linux x86-64, Linux ARM64, macOS ARM64, Windows x64, and
-Windows ARM64, named by the tag and the Rust target triple:
-`badc-<tag>-<triple>` (`badc-v0.5.2-x86_64-unknown-linux-gnu.tar.gz`) holds
-the `badc` binary, and `badc-x-<tag>-<triple>` holds `badc-x`, the same
-compiler with the
-[Modula-2, Hare, C3, Zig and Fortran frontends](languages.md). Each
-also holds `README.md` and `LICENSE`. The headers and the C runtime are built
+Each [release](https://github.com/kromych/badc/releases/latest) packages
+[one archive per driver](languages.md) for Linux x86-64, Linux ARM64, macOS
+ARM64, Windows x64, and Windows ARM64. The archive name gives the driver,
+tag, and Rust target triple, for example `badz-v0.6.1-aarch64-apple-darwin.tar.gz`.
+Each archive holds the executable, `README.md`, and `LICENSE`. The all-language
+driver is called `badx` starting in 0.6.1 and `badc-x` in 0.6.0. The headers and the C runtime are built
 into the binary. A release also carries `SHA256SUMS`, and every archive and
 binary has a build-provenance attestation that ties it to the release
 workflow's run: `gh attestation verify <file> --repo kromych/badc` checks
@@ -40,8 +38,10 @@ cargo install badc --features full       # from crates.io
 The `badc` binary requires the `full` feature. The default feature set builds
 only the library: the compiler, the optimizer, the interpreter, and the JIT,
 without the object writers and the linker.
-`--features "full modula2 hare c3 zig fortran"` builds the compiler `badc-x`
-ships.
+Cargo names the result `badc` for any combination of features.
+To build the named release drivers in `out/`, run
+`python3 scripts/build_drivers.py`. Pass a list of names to select a subset,
+for example `python3 scripts/build_drivers.py badz badm2`.
 
 ## First run
 
@@ -120,11 +120,11 @@ export fn add(a: i32, b: i32) i32 {
 }
 ```
 
-Use the release's `badc-x` for [Zig](../src/zig/README.md), or use
+Use the release's `badx` for [Zig](../src/zig/README.md), or use
 `target/release/badc` after `cargo build --release --features "full zig"`.
 
 ```sh
-badc-x --target=wasm32 --no-entry add.zig -o add.wasm
+badx --target=wasm32 --no-entry add.zig -o add.wasm
 ```
 
 To call the exported function from Node.js, save this as `run.mjs` beside

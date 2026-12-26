@@ -34,7 +34,7 @@ target/release/badc -O --target=wasm32-wasi playground/examples/nqueens/zig/main
 
 The resulting WASI Preview 1 command uses the bundled C library to print
 the number of solutions for each board size from 1 to 10. The release
-binary with the Zig frontend is `badc-x`. See [WebAssembly and WASI](../../doc/native-compilation.md#webassembly-and-wasi)
+binary with the Zig frontend is `badx`. See [WebAssembly and WASI](../../doc/native-compilation.md#webassembly-and-wasi)
 for the 64-bit and freestanding targets.
 
 ## Libraries tested

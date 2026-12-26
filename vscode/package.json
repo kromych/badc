@@ -599,7 +599,7 @@
         "badc.cli.path": {
           "type": "string",
           "default": "",
-          "description": "The badc executable the CLI backend runs, a name on PATH or a path. Empty: `badc` for a project of C and assembly, `badc-x` (all front ends) for one with another language, as the release names them."
+          "description": "The badc executable the CLI backend runs, a name on PATH or a path. Empty: `badc` for a project of C and assembly, `badx` (all front ends) for one with another language, as the release names them."
         },
         "badc.runTimeoutSeconds": {
           "type": "number",

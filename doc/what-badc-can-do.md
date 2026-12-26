@@ -100,7 +100,7 @@ interpreter that keeps code apart from data and can check every heap access
 
 ## Compile Modula-2, Hare, C3, Zig, and Fortran
 
-The [opt-in frontends](./languages.md) in `badc-x` lower their sources to the
+The [opt-in frontends](./languages.md) in `badx` lower their sources to the
 same SSA IR as C. They share the optimizer, interpreter, host JIT, and code
 generators for the five native targets and the four WebAssembly targets.
 Modula-2, C3, Zig, and Fortran sources can share a command line with C

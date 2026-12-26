@@ -11,10 +11,20 @@ targets (`linux-x64`, `linux-aarch64`, `macos-aarch64`, `windows-x64`,
 runs none of `wasm32` and `wasm32-wasi`.
 
 Each frontend is an opt-in Cargo feature that is part of neither `default` nor
-`full`. Without it, its source files are unrecognized inputs and its options
-unknown. A release ships two binaries per target: `badc` (`full`) and
-`badc-x` (`full modula2 hare c3 zig fortran`). Each also builds as a library
-under `--no-default-features` (`no_std + alloc`).
+`full`. The release drivers select their frontends at build time. Renaming a
+driver leaves its languages unchanged. A driver given a file it cannot
+compile names the driver that supports it. Each frontend also builds as
+a library under `--no-default-features` (`no_std + alloc`).
+
+| Driver | Languages | Cargo features |
+| --- | --- | --- |
+| `badc` | C | `full` |
+| `badz` | C and Zig | `full zig` |
+| `badh` | C and Hare | `full hare` |
+| `badf` | C and Fortran | `full fortran` |
+| `badc3` | C and C3 | `full c3` |
+| `badm2` | C and Modula-2 | `full modula2` |
+| `badx` | All six | `full modula2 hare c3 zig fortran` |
 
 | | Modula-2 | Hare | C3 | Zig | Fortran |
 |---|---|---|---|---|---|

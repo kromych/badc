@@ -772,6 +772,8 @@ isolib/run/pass raise2.mod
 isolib/run/pass readreal.mod
 isolib/run/pass real2.mod
 isolib/run/pass real3.mod
+isolib/run/pass realconv.mod
+isolib/run/pass realconv2.mod
 isolib/run/pass seqappend.mod
 isolib/run/pass skiplinetest.mod
 isolib/run/pass testappend.mod

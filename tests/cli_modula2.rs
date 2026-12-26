@@ -124,6 +124,31 @@ fn gm2_halt_reports_the_call_site_to_stderr() {
 }
 
 #[test]
+fn real_io_uses_compact_exponents_in_the_gnu_dialects() {
+    let source = "MODULE Compact;
+        FROM SRealIO IMPORT WriteFloat, WriteEng;
+        FROM STextIO IMPORT WriteString;
+        BEGIN
+          WriteFloat(12.3456, 10, 15); WriteString('|');
+          WriteEng(12.3456789, 3, 0); WriteString('|');
+          WriteFloat(0.125, 3, 0); WriteString('|');
+          WriteFloat(0.0, 3, 0); WriteString('|');
+          WriteFloat(12500000000.0, 3, 0)
+        END Compact.";
+    for dialect in ["iso", "pim", "gm2-iso", "gm2-pim"] {
+        let d = format!("--m2-dialect={dialect}");
+        let expected = if dialect.starts_with("gm2-") {
+            " 1.234560000E+1|12.3|1.25E-1|0.00|1.25E+10"
+        } else {
+            "1.234560000E+01|12.3E+00|1.25E-01|0.00E+00|1.25E+10"
+        };
+        let out = run_with_stdin(badc_bin(), &["--interp", &d, "-x", "m2", "-"], source);
+        assert!(out.status.success(), "{dialect}: {out:?}");
+        assert_eq!(stdout_text(&out), expected, "{dialect}");
+    }
+}
+
+#[test]
 fn cli_modula2_interp_jit_and_native_io_with_storage() {
     let dir = TempDir::new("io-storage");
     let src = "

@@ -12,6 +12,7 @@ END __M2RealConv.
 
 pub(super) const M2REALCONV_IMP: &str = "
 IMPLEMENTATION MODULE __M2RealConv;
+IMPORT __M2RT;
 
 PROCEDURE Pow10Pos(e: INTEGER): LONGREAL;
   VAR res, base: LONGREAL; n: INTEGER;
@@ -358,6 +359,7 @@ PROCEDURE PutExp(VAR out: ARRAY OF CHAR; VAR pos: CARDINAL; e: INTEGER);
     buf: ARRAY [0..15] OF CHAR;
     len, i: CARDINAL;
 BEGIN
+  IF __M2RT.GnuDialect & (e = 0) THEN RETURN END;
   PutCh(out, pos, 'E');
   IF e < 0 THEN
     PutCh(out, pos, '-');
@@ -377,7 +379,7 @@ BEGIN
       absE := absE DIV 10
     END
   END;
-  IF len = 1 THEN
+  IF (len = 1) & NOT __M2RT.GnuDialect THEN
     PutCh(out, pos, '0')
   END;
   i := len;

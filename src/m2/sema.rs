@@ -803,6 +803,12 @@ impl Sema {
     fn register_runtime_module(&mut self) {
         let mid = self.alloc_module(String::from("__M2RT"));
         let mut items = BTreeMap::new();
+        // The bundled sources use one parser dialect. Expose the caller's
+        // dialect separately for conventions such as real-number formatting.
+        items.insert(
+            String::from("GnuDialect"),
+            Sym::constant(ConstVal::Bool(self.dialect.gm2()), self.types.ty_boolean),
+        );
         for (name, prim) in [
             ("Malloc", ExternPrim::Malloc),
             ("Free", ExternPrim::Free),

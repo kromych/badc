@@ -297,6 +297,11 @@ and `Vm`'s built-in shims under `--interp` and `no_std`).
 | `libc` | `DEFINITION MODULE FOR "C"` declaring the C library functions of GNU Modula-2's `libc` (`printf`, `malloc`, `exit`, `open`, `read`, `write`, `getenv`, `time`, ...) |
 | `Processes` | ISO cooperative processes: `ProcessId`, `Parameter`, `Body`, `Urgency`, `Sources`, `ProcessesExceptions`, `Create`, `Start`, `StopMe`, `SuspendMe`, `Activate`, `SuspendMeAndActivate`, `Switch`, `Wait`, `Reschedule`, `Attach`, `Detach`, `IsAttached`, `Handler`, `Me`, `MyParam`, `UrgencyOf`, `ProcessesException`, `IsProcessesException` |
 
+`WriteFloat`, `WriteEng` and the corresponding string conversions use
+compact exponents in `gm2-pim` and `gm2-iso`. They omit a zero exponent
+and use the shortest exponent digits, as in `1.23E+3`. The strict
+dialects print at least two exponent digits, including `E+00`.
+
 `LongMath`, `RealMath`, `MathLib0`, `ComplexMath`, and `LongComplexMath` use
 hardware `sqrt`/`sqrtf` SSA intrinsics plus pure IEEE-754 double-precision
 range-reduced algorithms in Modula-2, requiring no `libm` dependency and working
@@ -1041,9 +1046,9 @@ opaque pointers.
 
 ### Remaining smoke results on macOS ARM64
 
-Of the 1,435 checks in the first per-file baseline (`17b42d9cdb`), 1,304
+Of the 1,435 checks in the first per-file baseline (`17b42d9cdb`), 1,306
 are listed as passing, including all 127 negative tests under `-Werror`.
-The 130 misses and one skipped program break down by first diagnostic or
+The 128 misses and one skipped program break down by first diagnostic or
 run outcome as follows.
 
 | Checks | Reason |
@@ -1051,7 +1056,6 @@ run outcome as follows.
 | 80 | Strict dialects reject GNU library extensions. These are ISO definition-module `EXPORT` lists (39), optional parameters (23), `__BUILTIN__` marks (14), PIM `FINALLY` (2), `DISPOSE` on an opaque type in `RTgen` (1) and an opaque string passed as `ADDRESS` in `GetOpt` (1). The GNU library checks above pass. |
 | 35 | The bundled modules lack GNU APIs. These include `M2RTS.HALT` or `ExitOnHalt` (4), `Builtins` stack operations and nonlocal jumps (9), `DynamicStrings` (8), `Preemptive` (3), `MemStream` and `StringConvert` (2 each), and `Args`, `M2LexBuf`, `RndFile.IOChan`, `Selective`, `ShortStr`, `wrapclock` and `wraptime` (1 each). |
 | 11 | ACK library extensions include `D` suffixes on numeric literals (6), arithmetic on `NIL` in `Unix.def` (4) and `LONG` in `RealInOut` (1). |
-| 2 | The bundled `RealConv` pads engineering exponents to two digits and prints a zero exponent. GNU expects an unpadded exponent and omits a zero exponent. |
 | 2 | The standalone `run/pass` tests `line` and `testparam` contradict their own line number and array bound. GNU's harness does not run them. |
 | 1 | The smoke skips `iso/run/pass/testsystem.mod`. Its printer searches beyond the set's last member and runs for about four billion iterations when out-of-range `IN` returns `FALSE`. |
 

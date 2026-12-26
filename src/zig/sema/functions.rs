@@ -79,7 +79,9 @@ impl Sema {
         } else {
             self.eval_return_type(file, cid, env, proto.ret_ty, inferred)?
         };
-        let (cc, stack_align) = if proto.is_inline {
+        let (cc, stack_align) = if let Some(key) = key {
+            self.declared_callconv(key)?
+        } else if proto.is_inline {
             (CallConvKind::Inline, None)
         } else {
             self.eval_callconv(file, cid, env, proto.callconv, proto.linkage)?
@@ -145,32 +147,37 @@ impl Sema {
         self.types.intern_fn(info)
     }
 
-    /// Whether the function `key` is inline: declared `inline fn`, which
-    /// AstGen spells `callconv(.@"inline")`, or with a calling convention
-    /// that evaluates to `.@"inline"` where the function is declared.
-    pub(crate) fn is_inline_fn(&mut self, key: &FnTemplateKey) -> bool {
-        if let Some(&known) = self.inline_fns.get(key) {
-            return known;
+    /// A named function's convention is resolved where it is declared.
+    /// Its parameter bindings are not in scope in the convention expression.
+    fn declared_callconv(&mut self, key: &FnTemplateKey) -> Option<(CallConvKind, Option<u64>)> {
+        if let Some(&cc) = self.conventions.get(key) {
+            return Some(cc);
         }
         let DeclKind::Fn(fdecl) = &self.files[key.file.0 as usize].ast.decl(key.decl).kind else {
-            return false;
+            return None;
         };
-        let (keyword, cc_expr, linkage) = (
-            fdecl.proto.is_inline,
-            fdecl.proto.callconv,
-            fdecl.proto.linkage,
-        );
-        let inline = keyword
-            || cc_expr.is_some() && {
-                let env = const_env(&self.containers[key.container.0 as usize].captured.clone());
-                let cp = self.begin_speculation();
-                let cc = self.eval_callconv(key.file, key.container, &env, cc_expr, linkage);
-                let clean = !self.reported_since(cp);
-                self.end_speculation(cp, false);
-                clean && matches!(cc, Some((CallConvKind::Inline, _)))
-            };
-        self.inline_fns.insert(key.clone(), inline);
-        inline
+        if fdecl.proto.is_inline {
+            return Some((CallConvKind::Inline, None));
+        }
+        let (expr, linkage) = (fdecl.proto.callconv, fdecl.proto.linkage);
+        let Some(expr) = expr else {
+            return Some((Self::default_callconv(linkage), None));
+        };
+        let env = const_env(&self.containers[key.container.0 as usize].captured.clone());
+        let cc = self.eval_callconv(key.file, key.container, &env, Some(expr), linkage)?;
+        self.conventions.insert(key.clone(), cc);
+        Some(cc)
+    }
+
+    pub(crate) fn is_inline_fn(&mut self, key: &FnTemplateKey) -> bool {
+        matches!(self.declared_callconv(key), Some((CallConvKind::Inline, _)))
+    }
+
+    fn default_callconv(linkage: LinkageKind) -> CallConvKind {
+        match linkage {
+            LinkageKind::Extern | LinkageKind::Export => CallConvKind::C,
+            _ => CallConvKind::Auto,
+        }
     }
 
     pub(crate) fn eval_callconv(
@@ -182,11 +189,7 @@ impl Sema {
         linkage: LinkageKind,
     ) -> Option<(CallConvKind, Option<u64>)> {
         let Some(e) = cc_expr else {
-            let default = match linkage {
-                LinkageKind::Extern | LinkageKind::Export => CallConvKind::C,
-                _ => CallConvKind::Auto,
-            };
-            return Some((default, None));
+            return Some((Self::default_callconv(linkage), None));
         };
         // The operand is comptime, and its result type is
         // `std.builtin.CallingConvention`, where a decl literal such as
@@ -610,9 +613,7 @@ impl Sema {
         let generic =
             (proto.params.iter()).any(|p| p.is_comptime || matches!(p.ty, ParamType::Anytype));
         if proto.linkage == LinkageKind::Export && generic {
-            let env = const_env(&self.containers[key.container.0 as usize].captured.clone());
-            let (cc, _) =
-                self.eval_callconv(key.file, key.container, &env, proto.callconv, proto.linkage)?;
+            let (cc, _) = self.declared_callconv(key)?;
             if self.report_comptime_params(key.file, proto, cc) {
                 return None;
             }
@@ -639,13 +640,7 @@ impl Sema {
             .clone()
             .unwrap_or_else(|| format!("anon_{}", fn_id.0));
         let is_exported = proto.linkage == LinkageKind::Export;
-        let (callconv, stack_align) = self.eval_callconv(
-            key.file,
-            key.container,
-            &const_env(&env),
-            proto.callconv,
-            proto.linkage,
-        )?;
+        let (callconv, stack_align) = self.declared_callconv(key)?;
         let sig: Vec<TypeId> = runtime_params.iter().map(|&(_, t)| t).collect();
         self.check_extern_signature(key.file, proto, &sig, ret_ty, callconv);
         let link_name = if is_exported {

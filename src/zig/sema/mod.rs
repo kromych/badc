@@ -395,8 +395,8 @@ pub struct Sema {
     /// The functions with a parameter type that failed before any argument
     /// could decide it: every instance fails, and only the first reports.
     failed_fns: BTreeSet<FnTemplateKey>,
-    /// Whether each function is inline, by `is_inline_fn`.
-    inline_fns: BTreeMap<FnTemplateKey, bool>,
+    /// The declaration's calling convention and incoming stack alignment.
+    conventions: BTreeMap<FnTemplateKey, (CallConvKind, Option<u64>)>,
     /// The analysis units begun so far, and the one under way (0 outside any).
     units_begun: u32,
     unit: u32,
@@ -527,7 +527,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         unit_failed: None,
         failed_decls: Vec::new(),
         failed_fns: BTreeSet::new(),
-        inline_fns: BTreeMap::new(),
+        conventions: BTreeMap::new(),
         units_begun: 0,
         unit: 0,
         diag_units: Vec::new(),

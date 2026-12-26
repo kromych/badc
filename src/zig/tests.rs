@@ -243,6 +243,25 @@ pub fn main() u8 {
 }
 
 #[test]
+fn the_calling_convention_is_evaluated_once_across_specializations() {
+    let errors = compile_errors(
+        r#"
+fn identity(comptime T: type, value: T) callconv(cc: {
+    @compileLog("convention");
+    break :cc .auto;
+}) T { return value; }
+pub fn main() u8 { return identity(u8, 21) + identity(u6, 21); }
+"#,
+    );
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(
+        errors[0].message.matches("convention").count(),
+        1,
+        "{errors:?}"
+    );
+}
+
+#[test]
 fn a_checked_function_alias_compares_by_declaration() {
     run_zig_both(
         r#"

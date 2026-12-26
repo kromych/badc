@@ -30,6 +30,19 @@ expects:
 | `refuse` | a program the suite expects to be rejected is refused under `-Werror` |
 | `run` | a program the suite expects to run exits 0 under `--jit` within 30 s; a module its directory's `.exp` only compiles to an object, as `pim/run/pass` `sys.mod` and `constdef.mod`, compiles with `-c` |
 
+`pim/run/pass` also executes five implementation modules with matching
+definitions. The smoke supplies a program that imports each module so its
+initialization and finalization run under `--jit`. A nonzero exit during
+initialization fails the check.
+
+The smoke runs `badc -x c -E -P` on `iso/pass/realbitscast.mod`, which uses
+the `-fcpp` option in `iso-pass.exp`, and on ACK's `Terminal.mod`, which
+starts with `#`. It keeps the original directory on the module search path.
+For ACK, it also copies the definition files into a temporary include
+directory under their declared module names. This restores the truncated
+names `Conversions`, `RealConversions` and `TableHandler` and lets the syntax
+checks use ACK's library interfaces without building their implementations.
+
 gm2's testsuite has no `.exp` for `run/pass`, so gm2 runs none of its
 programs, and two of them expect what their sources contradict:
 `line.mod` checks `__LINE__` for 11 on its line 27, and `testparam.mod`
@@ -59,7 +72,12 @@ failed fetch, or a badc built without `modula2`, fails it.
 
 The gm2-pim testsuite checks other than `refuse` run once more as
 `<check>@gm2-libs`, with gm2's PIM library (`-I m2/gm2-libs`) ahead of
-badc's bundled modules. That library imports definition modules that
+badc's bundled modules. `extensions/pass@gm2-libs` explicitly supplies
+gm2's `libc.def` so that `SysStorage` can import the allocator. The ordinary
+`extensions/pass` check uses the fixture's `libc.def`, which declares just
+`write` and `exit`.
+
+That library imports definition modules that
 libgm2 implements in C++ (`errno`, `termios`, `wrapc`, `SysExceptions`,
 `ldtoa`, `dtoa`). `libgm2.py` builds those files with the host's C++
 compiler -- `$CXX`, else `c++`, `clang++` or `g++`; on Windows MSVC's cl,

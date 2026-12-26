@@ -956,12 +956,11 @@ Modula-2 library and test programs through the front end, and fails when a
 file listed in `demos/modula2/expected/<host>.txt` misses what its suite
 expects.
 
-The testsuite is compiled against badc's bundled modules. gm2's library
-sources, put on the search path after a test's directory, are compiled with
-that path, where gm2 links its prebuilt library. Then the testsuite's
-`extensions/pass/libc.def` hides gm2's from `SysStorage.mod`, which finds no
-`malloc`. On macOS, `wrapc.def`'s `isnanf` has no definition, as the C library
-there exports `isnan` but not `isnanf`.
+The testsuite runs against badc's bundled modules. The `@gm2-libs` checks
+repeat the positive GNU PIM tests with gm2's PIM sources on the search path
+and its C++ helpers linked for execution. The smoke supplies gm2's full
+`libc.def` explicitly in `extensions/pass@gm2-libs` because the test
+directory's smaller definition omits the allocator used by `SysStorage`.
 
 The strict PIM and ISO dialects diagnose overflow in typed constant
 arithmetic and distinguish arrays whose types were declared separately.
@@ -1011,22 +1010,25 @@ The smoke's object checks compile all 75 implementation modules in
 types to pass one opaque type for another and to call `DISPOSE` on imported
 opaque pointers.
 
-These GNU Modula-2 and ACK extensions are not implemented; each line counts
-the smoke's files whose first diagnostic is the construct:
+### Remaining smoke results on macOS ARM64
 
-- gm2's additions to bundled modules: `InOut.OpenInput`, `RndFile.IOChan`
-  and `Processes.SIGNAL`: 5.
-- An implementation module run as the program: 8.
-- ACK's `D` suffix on whole-number and real literals: 6.
-- A `VAR WORD` parameter given a variable smaller than a word: 2.
-- A set base range of more than 65,536 elements: 2.
-- C preprocessor lines: 2.
-- A library function called in a constant expression: 1.
+Of the 1,435 checks in the first per-file baseline (`17b42d9cdb`), 1,278
+are listed as passing, including all 127 negative tests under `-Werror`.
+The 156 misses and one skipped program break down by first diagnostic or
+run outcome as follows.
 
-Under the strict `iso` and `pim` dialects, 78 library files stop at the gm2
-constructs listed under [Dialects](#dialects): an `EXPORT` list in a
-`DEFINITION MODULE` (39), an optional parameter (23), the `__BUILTIN__`
-procedure marks (14), and a PIM module body's `FINALLY` (2).
+| Checks | Reason |
+|---:|---|
+| 80 | Strict dialects reject GNU library extensions. These are ISO definition-module `EXPORT` lists (39), optional parameters (23), `__BUILTIN__` marks (14), PIM `FINALLY` (2), `DISPOSE` on an opaque type in `RTgen` (1) and an opaque string passed as `ADDRESS` in `GetOpt` (1). The GNU library checks above pass. |
+| 57 | The bundled modules lack GNU APIs. These include `Builtins` (17), `M2RTS.Halt`, `HALT` or `ExitOnHalt` (13), `DynamicStrings` (8), `cbuiltin` (3), `Preemptive` (3), `MemStream`, `StringConvert` and `SMathLib0` (2 each), and `Args`, `M2LexBuf`, `RndFile.IOChan`, `Selective`, `ShortStr`, `wrapclock` and `wraptime` (1 each). |
+| 11 | ACK library extensions include `D` suffixes on numeric literals (6), arithmetic on `NIL` in `Unix.def` (4) and `LONG` in `RealInOut` (1). |
+| 6 | Two set ranges exceed 65,536 elements. Two programs pass a smaller variable to `VAR WORD`. In `nested5`, a local module imports a name exported by a later sibling. In `const1`, a constant calls `RealMath.sqrt`. |
+| 2 | The standalone `run/pass` tests `line` and `testparam` contradict their own line number and array bound. GNU's harness does not run them. |
+| 1 | The smoke skips `iso/run/pass/testsystem.mod`. Its printer searches beyond the set's last member and runs for about four billion iterations when out-of-range `IN` returns `FALSE`. |
+
+The 812 additional `@gm2-libs` checks have nine misses. The pinned sources
+lack `M2LexBuf` and `M2Printf`. The other seven repeat `nested5`, the two
+large sets, the two `VAR WORD` cases and the two contradictory tests.
 
 ## Limitations and Unimplemented Features
 

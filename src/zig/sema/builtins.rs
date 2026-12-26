@@ -1263,44 +1263,17 @@ impl Sema {
                 self.unary_math_value(file, span, name, v, int_dst)
             }
             "mulAdd" => {
-                let ty = self.arg_type(file, cid, frame, *args.first()?)?;
-                let mut values = Vec::with_capacity(3);
-                for &arg in args.get(1..4)? {
+                let &[dst, a, b, c] = args else {
+                    return None;
+                };
+                let ty = self.arg_type(file, cid, frame, dst)?;
+                let mut operand = |arg| {
                     let v = self.arg_val(file, cid, frame, arg, Some(ty))?;
-                    if v.val.holds_runtime() {
-                        return Some(TypedComptime::new(ty, ComptimeVal::RuntimeValue));
-                    }
-                    values.push(self.coerce_comptime(file, span, v, ty).val);
-                }
-                let (elem, len) = match self.types.get(ty) {
-                    TypeKind::Vector(v) => (v.child, Some(v.len)),
-                    _ => (ty, None),
+                    let at = self.files[file.0 as usize].ast.expr(arg).span;
+                    Some(self.coerce_comptime(file, at, v, ty).val)
                 };
-                let fmt = float_format(&self.types, elem);
-                let lane = |i: usize| {
-                    let value = |n: usize| {
-                        let v = match &values[n] {
-                            ComptimeVal::Vector(es) => es.get(i)?,
-                            v => v,
-                        };
-                        match v {
-                            ComptimeVal::Float(x) => Some(*x),
-                            _ => None,
-                        }
-                    };
-                    Some(ComptimeVal::Float(value(0)?.mul_add(
-                        value(1)?,
-                        value(2)?,
-                        fmt,
-                    )))
-                };
-                let val = match len {
-                    Some(n) => {
-                        ComptimeVal::Vector((0..n as usize).map(lane).collect::<Option<_>>()?)
-                    }
-                    None => lane(0)?,
-                };
-                Some(TypedComptime::new(ty, val))
+                let values = [operand(a)?, operand(b)?, operand(c)?];
+                self.mul_add_value(file, span, ty, values)
             }
             "divExact" | "divTrunc" | "divFloor" | "divCeil" | "mod" | "rem" => {
                 // Zig gives the operands no result type: they resolve as peers.
@@ -1457,6 +1430,41 @@ impl Sema {
         );
         self.err(file, span, msg);
         None
+    }
+
+    /// All three operands of `@mulAdd` take the explicit type. Check it
+    /// before deciding whether the fused operation can be folded.
+    pub(super) fn mul_add_value(
+        &mut self,
+        file: FileId,
+        span: Span,
+        ty: TypeId,
+        values: [ComptimeVal; 3],
+    ) -> Option<TypedComptime> {
+        use ComptimeVal::{Float, RuntimeValue, Undef, Vector};
+        if !self.check_float_math_operand(file, span, ty, false) {
+            return None;
+        }
+        if values.iter().any(ComptimeVal::holds_runtime) {
+            return Some(TypedComptime::new(ty, RuntimeValue));
+        }
+        let fmt = float_format(&self.types, self.types.scalar_type(ty));
+        let lane = |i: usize| {
+            let [a, b, c] = values.each_ref().map(|v| match v {
+                Vector(es) => es.get(i),
+                _ => Some(v),
+            });
+            match (a?, b?, c?) {
+                (Float(x), Float(y), Float(z)) => Some(Float(x.mul_add(*y, *z, fmt))),
+                (Undef, _, _) | (_, Undef, _) | (_, _, Undef) => Some(Undef),
+                _ => None,
+            }
+        };
+        let val = match self.types.get(ty) {
+            TypeKind::Vector(v) => Vector((0..v.len as usize).map(lane).collect::<Option<_>>()?),
+            _ => lane(0)?,
+        };
+        Some(TypedComptime::new(ty, val))
     }
 
     /// The operation of `@reduce` that `op` names; `None` after an error.

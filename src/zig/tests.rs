@@ -17235,6 +17235,32 @@ pub fn main() u8 {
 }
 
 #[test]
+fn mul_add_folds_known_operands_and_preserves_runtime_arguments() {
+    run_zig_both(
+        r#"
+const V = @Vector(2, f32);
+fn scalar(x: f32) f32 { return @mulAdd(f32, x, 2, -0.5); }
+fn vector(x: V) V { return @mulAdd(V, x, .{ 2, 3 }, .{ -0.5, 4 }); }
+pub fn main() u8 {
+    const a = comptime scalar(1.5);
+    const v = comptime vector(.{ 1.5, -2 });
+    if (a != 2.5 or v[0] != 2.5 or v[1] != -2) return 1;
+    if (@mulAdd(f32, 1.5, 2, -0.5) != a) return 2;
+    const known = @mulAdd(V, .{ 1.5, -2 }, .{ 2, 3 }, .{ -0.5, 4 });
+    if (known[0] != v[0] or known[1] != v[1]) return 3;
+    var x: V = .{ 1.5, -2 };
+    _ = &x;
+    if (scalar(x[0]) != a) return 4;
+    const runtime = vector(x);
+    if (runtime[0] != v[0] or runtime[1] != v[1]) return 5;
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
 fn comptime_float_operations_round_to_their_type() {
     run_zig_both(
         r#"

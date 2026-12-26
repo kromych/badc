@@ -830,6 +830,50 @@ fn numeric_builtins_check_both_known_and_runtime_operands() {
 }
 
 #[test]
+fn mul_add_requires_a_float_or_vector_of_floats_before_folding_or_lowering() {
+    for (ty, init) in [
+        ("u32", "3"),
+        ("bool", "true"),
+        ("comptime_int", "1"),
+        ("@Vector(2, u32)", ".{ 2, 3 }"),
+        ("[2]f32", ".{ 2.0, 3.0 }"),
+    ] {
+        let want = format!("expected vector of floats or float type, found `{ty}`");
+        for scope in ["comptime", "export fn f() void"] {
+            let src = format!("{scope} {{ const x: {ty} = {init}; _ = @mulAdd({ty}, x, x, x); }}");
+            let errors = analyze_source(&src).expect_err(&src);
+            assert_eq!(errors[0].message, want, "{src}: {errors:?}");
+            assert_eq!(errors[0].span.start as usize, src.find("@mulAdd").unwrap());
+        }
+        if ty != "comptime_int" {
+            let src = format!(
+                "fn f(x: {ty}) void {{ _ = @mulAdd({ty}, x, x, x); }} export fn g() void {{ f({init}); }}"
+            );
+            let errors = analyze_source(&src).expect_err(&src);
+            assert_eq!(errors[0].message, want, "{src}: {errors:?}");
+        }
+    }
+}
+
+#[test]
+fn mul_add_checks_later_operands_even_when_the_first_is_runtime_known() {
+    for call in ["@mulAdd(f32, x, true, 1)", "@mulAdd(f32, x, 1, true)"] {
+        for src in [
+            format!("comptime {{ const x: f32 = 1; _ = {call}; }}"),
+            format!("export fn f(x: f32) void {{ _ = {call}; }}"),
+            format!("export fn f(x: f32) void {{ _ = @TypeOf({call}); }}"),
+        ] {
+            let errors = analyze_source(&src).expect_err(&src);
+            assert_eq!(
+                errors[0].message, "expected type `f32`, found `bool`",
+                "{src}: {errors:?}"
+            );
+            assert_eq!(errors[0].span.start as usize, src.find("true").unwrap());
+        }
+    }
+}
+
+#[test]
 fn reduce_checks_the_vector_and_operation_before_folding_or_lowering() {
     for (ty, value, op, want) in [
         ("u8", "3", "Add", "expected vector, found `u8`"),

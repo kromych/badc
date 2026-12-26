@@ -1101,17 +1101,24 @@ impl<'a> FnAnalyzer<'a> {
                 (op, pty, hargs)
             }
             "mulAdd" => {
-                let ty = self
-                    .sema
-                    .eval_type_expr(self.file, self.cid, env, args[0])
-                    .unwrap_or(TypeId::F32);
-                let a0 = self.check_expr(args[1], Some(ty));
-                let a = self.coerce_value(args[1], a0, ty);
-                let b0 = self.check_expr(args[2], Some(ty));
-                let b = self.coerce_value(args[2], b0, ty);
-                let c0 = self.check_expr(args[3], Some(ty));
-                let c = self.coerce_value(args[3], c0, ty);
-                (HirBuiltinOp::MulAdd, ty, vec![a, b, c])
+                let Some(ty) = self.sema.eval_type_expr(self.file, self.cid, env, args[0]) else {
+                    return self.void_expr(span);
+                };
+                let operands = [args[1], args[2], args[3]].map(|arg| {
+                    let h = self.check_expr(arg, Some(ty));
+                    self.coerce_value(arg, h, ty)
+                });
+                let values = operands.each_ref().map(|h| {
+                    self.constant_operand(h)
+                        .map_or(ComptimeVal::RuntimeValue, |v| v.val)
+                });
+                let Some(result) = self.sema.mul_add_value(self.file, span, ty, values) else {
+                    return self.void_expr(span);
+                };
+                if !matches!(result.val, ComptimeVal::RuntimeValue) {
+                    return self.comptime_to_hir(result, None, span);
+                }
+                (HirBuiltinOp::MulAdd, ty, Vec::from(operands))
             }
             "clz" | "ctz" | "popCount" | "bitReverse" | "byteSwap" => {
                 let a = self.check_expr(args[0], None);

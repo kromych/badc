@@ -22,7 +22,7 @@ fn debug_names_follow_the_subprogram_and_its_entry_headings() {
 }
 
 #[test]
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 fn subroutine_entries_share_the_body_and_its_saved_state() {
     let src = r#"
 subroutine setv(x)
@@ -82,7 +82,7 @@ end program p
 /// Results of the same type are one variable; results of other types listed in
 /// 15.6.2.6p3 share their storage.
 #[test]
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 fn function_entries_return_one_result_variable_or_its_storage() {
     let src = r#"
 integer function f(x)
@@ -158,7 +158,7 @@ end program p
 /// Hidden lengths follow their dummies by name, past the argument registers, and a
 /// character result's own hidden words reach the shared result.
 #[test]
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 fn character_entries_take_their_lengths_by_name() {
     let src = r#"
 function cf(n)
@@ -221,7 +221,7 @@ end program p
 /// `n`, neither `a` nor `tmp` may be referenced, so their bounds are not evaluated.
 /// gfortran evaluates them there and faults.
 #[test]
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 fn dummies_of_other_entries_are_absent() {
     let src = r#"
 module m
@@ -296,7 +296,7 @@ end program p
 }
 
 #[test]
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 fn alternate_returns_through_entries() {
     let src = r#"
 subroutine pick(i, *, *)
@@ -338,7 +338,7 @@ end program p
 /// A BIND(C) entry has its own binding label and takes VALUE dummies, a derived type
 /// and LOGICAL(C_BOOL) among them, as C passes them.
 #[test]
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 fn bind_c_entries_take_values_as_c_passes_them() {
     let src = r#"
 module mb
@@ -409,7 +409,7 @@ end program p
 /// VALUE copies, INTENT(OUT) deallocation and default initialization, TARGET, and
 /// assumed-shape bounds are those of the procedure called.
 #[test]
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 fn entry_dummies_are_set_up_by_the_procedure_called() {
     let src = r#"
 module mv
@@ -494,7 +494,7 @@ end program p
 /// Entries of module procedures are specific procedures of a generic interface, actual
 /// procedure arguments, and array-valued; a submodule's procedure has entries too.
 #[test]
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 fn module_procedure_entries_are_specific_procedures() {
     let src = r#"
 module m
@@ -584,7 +584,7 @@ end program p
 }
 
 #[test]
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 fn fixed_form_entries_without_dummies() {
     let src = concat!(
         "      SUBROUTINE ACC(X, N)\n",

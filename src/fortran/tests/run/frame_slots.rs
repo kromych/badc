@@ -24,7 +24,7 @@ program p
   stop chain(27)
 end program
 "#;
-    #[cfg(feature = "std")]
+    #[cfg(feature = "linker")]
     assert_eq!(run_all(src), 42);
     for target in [Target::LinuxX64, Target::LinuxAarch64, Target::WindowsX64] {
         let opts = CompileOptions::default().with_target(target);
@@ -84,7 +84,7 @@ contains
   end subroutine
 end program
 "#;
-    #[cfg(feature = "std")]
+    #[cfg(feature = "linker")]
     assert_eq!(run_all(src), 42);
     let prog = compile_source(src).unwrap();
     let funcs = ssa::bodies::prebuilt(&prog);

@@ -1,5 +1,6 @@
 //! Interactive source-level debugger over the SSA VM interpreter.
 
+use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -78,6 +79,7 @@ pub(super) struct DebugLocal {
     pub(super) scope_end_line: u32,
     pub(super) vla_slots: Option<(i64, i64)>,
     pub(super) vla_high: bool,
+    pub(super) vla_extra_high_slots: Box<[i64]>,
     pub(super) slot_offset: u32,
     pub(super) array_size: i64,
     pub(super) array_dims: Vec<i64>,
@@ -1410,20 +1412,30 @@ impl<H: Host> VmDebugger<H> {
     ) -> DebugVar {
         let base_type =
             self.format_var_type(unit_idx, local.type_tag, 0, &[], local.fn_ptr_indirection);
-        let ptr_addr = cf
-            .slot_addr(func, ptr_slot)
-            .and_then(|a| mem.peek_bytes(a, 8))
-            .map(|b| u64::from_le_bytes(b.try_into().unwrap()));
+        let read_slot = |slot, offset| {
+            cf.slot_addr(func, slot)
+                .and_then(|a| a.checked_add(offset))
+                .and_then(|a| mem.peek_bytes(a, 8))
+                .map(|b| u64::from_le_bytes(b.try_into().unwrap()))
+        };
+        let ptr_addr = read_slot(ptr_slot, local.slot_offset as usize);
+        let read_bound = |slot, dim: usize| {
+            // A captured open array stores the pointer and every HIGH
+            // together in the enclosing procedure's capture frame.
+            let offset = if local.vla_high && slot == ptr_slot {
+                (local.slot_offset as usize).checked_add(8 * (dim + 1))?
+            } else {
+                0
+            };
+            read_slot(slot, offset)
+        };
         // An SVE object's size is the vector length's (an eighth of it for
         // a predicate), which its declaration does not keep in a slot.
         let sve = self.sve_type(unit_idx, local.type_tag);
         let byte_size = match sve {
             Some(SveType::Vector { .. }) => Some(mem.sve_vl_bytes as u64),
             Some(SveType::Predicate) => Some(mem.sve_vl_bytes as u64 / 8),
-            None => cf
-                .slot_addr(func, size_slot)
-                .and_then(|a| mem.peek_bytes(a, 8))
-                .map(|b| u64::from_le_bytes(b.try_into().unwrap())),
+            None => read_bound(size_slot, 0),
         };
         let (Some(raw_ptr), Some(bytes)) = (ptr_addr, byte_size) else {
             return DebugVar::leaf(
@@ -1444,18 +1456,20 @@ impl<H: Host> VmDebugger<H> {
         let base = host_index_u64(raw_ptr);
         if local.vla_high {
             let elem = self.debug.units[unit_idx].quals.pointee_ty(local.type_tag);
-            let count = bytes.saturating_add(1).min(u64::from(u32::MAX)) as i64;
-            return self.decode_array(
-                &local.name,
-                unit_idx,
-                base,
-                elem,
-                &[count],
-                0,
-                mem,
-                0,
-                budget,
-            );
+            let count = |high: u64| high.saturating_add(1).min(u64::from(u32::MAX)) as i64;
+            let mut dims = vec![count(bytes)];
+            for (i, &slot) in local.vla_extra_high_slots.iter().enumerate() {
+                let Some(high) = read_bound(slot, i + 1) else {
+                    return DebugVar::leaf(
+                        &local.name,
+                        format!("{base_type}[*]"),
+                        "<unavailable>",
+                        None,
+                    );
+                };
+                dims.push(count(high));
+            }
+            return self.decode_array(&local.name, unit_idx, base, elem, &dims, 0, mem, 0, budget);
         }
         if let Some(sve) = sve {
             let type_name = self.debug.units[unit_idx]

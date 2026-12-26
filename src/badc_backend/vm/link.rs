@@ -826,6 +826,7 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
                         scope_end_line: v.scope_end_line,
                         vla_slots: v.vla_slots,
                         vla_high: v.vla_high,
+                        vla_extra_high_slots: v.vla_extra_high_slots,
                         slot_offset: v.slot_offset,
                         array_size: v.array_size,
                         array_dims: v.array_dims,

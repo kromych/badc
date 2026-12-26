@@ -278,14 +278,27 @@ impl M2DwarfBuilder {
             };
             let file = files.get(&pv.span.unit).copied().unwrap_or(0);
             let mut v = variable(ty, ent_pc, &pv.name, at, true, file, pv.decl_line);
-            // A one-dimensional open array shows its elements to its `HIGH`.
-            if let ParamStorage::OpenArray {
-                ptr_slot,
-                high_slots,
-            } = storage
-                && let [high] = high_slots[..]
+            if let M2TypeKind::OpenArray { dims, .. } = types.get(types.resolve_opaque(pv.ty)).kind
             {
-                (v.vla_slots, v.vla_high) = (Some((*ptr_slot, high)), true);
+                // Each dimension has its own HIGH. Captured bounds follow
+                // the pointer in the shared capture frame instead of
+                // occupying independent slots.
+                let (first, rest) = match storage {
+                    ParamStorage::OpenArray { high_slots, .. } => {
+                        let Some((&first, rest)) = high_slots.split_first() else {
+                            continue;
+                        };
+                        (first, rest.into())
+                    }
+                    ParamStorage::Captured(_) => (
+                        v.fp_slot,
+                        alloc::vec![v.fp_slot; dims.saturating_sub(1) as usize].into_boxed_slice(),
+                    ),
+                    _ => unreachable!(),
+                };
+                v.vla_slots = Some((v.fp_slot, first));
+                v.vla_high = true;
+                v.vla_extra_high_slots = rest;
             }
             out.push(v);
         }

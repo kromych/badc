@@ -1,3 +1,4 @@
+use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -938,6 +939,11 @@ pub struct VariableInfo {
     /// Modula-2 open array parameter, passed as a pointer to its first
     /// element, which `type_tag` is the type of.
     pub vla_high: bool,
+    /// The remaining highest-index slots of a multidimensional open
+    /// array, outermost first after the size slot of `vla_slots`. In a
+    /// capture frame the bounds share the pointer's slot and follow the
+    /// pointer at successive eight-byte offsets.
+    pub vla_extra_high_slots: Box<[i64]>,
     /// Byte offset of the object from the address of `fp_slot`, for an
     /// object packed inside a slot's storage, such as a nested procedure's
     /// capture frame.
@@ -973,6 +979,7 @@ impl VariableInfo {
             scope_end_line: 0,
             vla_slots: None,
             vla_high: false,
+            vla_extra_high_slots: Box::default(),
             slot_offset: 0,
         }
     }

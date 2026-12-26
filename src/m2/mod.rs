@@ -19,6 +19,8 @@ pub mod types;
 
 #[cfg(all(test, feature = "std"))]
 mod compile_tests;
+#[cfg(all(test, feature = "std"))]
+mod debug_tests;
 #[cfg(test)]
 mod tests;
 

@@ -18,8 +18,8 @@ use super::CODE_BASE;
 use super::Compiler;
 use super::declarator::Derivation;
 use super::diag::{Category, Operand};
-use crate::badc_codegen::diag::Code;
 use crate::badc_codegen::diag::Site;
+use crate::badc_codegen::diag::{Code, Loc};
 use crate::badc_codegen::error::C5Error;
 use crate::badc_codegen::ir::{LoadKind, MemOrder};
 use crate::badc_codegen::symbol::FnType;
@@ -517,6 +517,10 @@ impl Compiler {
     fn parse_identifier(&mut self) -> Result<(), C5Error> {
         let id_idx = self.lex.curr_id_idx;
         self.warn_deprecated_use(id_idx);
+        // Preserve the name before advancing through a possible call.
+        // A normal binding needs no saved diagnostic location.
+        let undeclared =
+            (self.symbols[id_idx].class == 0).then(|| self.loc_of(&self.lex.file, self.site()));
         self.lvalue_at = self.lex.position();
         // Lookahead can cross a #line. Preserve the identifier's site for
         // diagnostics without adding files or moving debug locations.
@@ -531,7 +535,7 @@ impl Compiler {
         self.next()?;
         if self.lex.tk == '(' {
             self.next()?;
-            let called = self.parse_call(id_idx);
+            let called = self.parse_call(id_idx, undeclared);
             // A call's result designates no object; what its arguments
             // designated does not reach the caller.
             self.pending.object_ref = None;
@@ -554,12 +558,16 @@ impl Compiler {
         {
             self.parse_register_variable(id_idx)
         } else {
-            self.parse_variable(id_idx)?;
+            self.parse_variable(id_idx, undeclared)?;
             if let Some((site, file, other)) = read
                 && let Some(id) = self.ast_acc
             {
                 let pos = self.ast.expr_src[id as usize];
-                if site.line != pos.line as usize || file != pos.file as usize || other.is_some() {
+                if site.line != pos.line as usize
+                    || site.offset != Some(pos.offset)
+                    || file != pos.file as usize
+                    || other.is_some()
+                {
                     let name = other.unwrap_or_else(|| self.source_files[file].clone());
                     self.pending.local_read_sites.insert(id, (name, site));
                 }
@@ -657,7 +665,7 @@ impl Compiler {
         Ok(())
     }
 
-    fn parse_variable(&mut self, id_idx: usize) -> Result<(), C5Error> {
+    fn parse_variable(&mut self, id_idx: usize, undeclared: Option<Loc>) -> Result<(), C5Error> {
         let identifier_is_local = self.symbols[id_idx].class == Token::Loc as i64;
         if identifier_is_local {
             self.symbols[id_idx].binding.was_referenced = true;
@@ -674,9 +682,10 @@ impl Compiler {
             self.ms_noop_value();
             return Ok(());
         } else {
-            return Err(self.compile_err(
+            return Err(Self::error_at_loc(
                 Code::UNDECLARED_IDENTIFIER,
-                format!("undefined variable {}", self.symbols[id_idx].name),
+                undeclared.unwrap_or_else(|| self.loc_of(&self.lex.file, self.site())),
+                &format!("undefined variable {}", self.symbols[id_idx].name),
             ));
         }
         self.ty = self.symbols[id_idx].type_;

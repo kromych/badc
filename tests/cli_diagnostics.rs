@@ -118,23 +118,25 @@ fn uninitialized_reads_use_the_source_site_and_the_requested_level() {
     for mode in [&["-fsyntax-only"][..], &["-c", "-O"]] {
         let all = check(&[mode, &["-Wall"]].concat(), true);
         assert!(
-            all.contains("read.c:3: warning: `a` is used uninitialized [B2027] [-Wuninitialized]"),
-            "{all}"
-        );
-        assert!(
             all.contains(
-                "read.c:7: warning: `x` may be used uninitialized [B2028] [-Wmaybe-uninitialized]"
+                "read.c:3:4: warning: `a` is used uninitialized [B2027] [-Wuninitialized]"
             ),
             "{all}"
         );
         assert!(
-            all.contains("read.c:8: warning: `z` is used uninitialized"),
+            all.contains(
+                "read.c:7:54: warning: `x` may be used uninitialized [B2028] [-Wmaybe-uninitialized]"
+            ),
+            "{all}"
+        );
+        assert!(
+            all.contains("read.c:8:33: warning: `z` is used uninitialized"),
             "{all}"
         );
     }
     let promoted = check(&["-fsyntax-only", "-Werror=uninitialized"], false);
     assert!(
-        promoted.contains("read.c:3: error:") && !promoted.contains("B2028"),
+        promoted.contains("read.c:3:4: error:") && !promoted.contains("B2028"),
         "{promoted}"
     );
     let maybe = check(&["-fsyntax-only", "-Wmaybe-uninitialized"], true);
@@ -239,4 +241,73 @@ fn uninitialized_ignores_escaped_addresses_and_guarded_writes() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+#[test]
+fn c_diagnostics_underline_the_written_name() {
+    let dir = TempDir::new("badc-carets");
+    for (src, name, code) in [
+        (
+            "int f(void) {\n\treturn 1 + missing_name;\n}",
+            "missing_name",
+            "B2022",
+        ),
+        ("int f(void) { return nope(1, 2); }", "nope", "B2022"),
+        (
+            "#define BROKEN missing_name\nint f(void) { /* folded */ return BROKEN; }",
+            "BROKEN",
+            "B2022",
+        ),
+        (
+            "int f(void) { return missing_var\n#line 13 \"other.h\"\n; }",
+            "missing_var",
+            "B2022",
+        ),
+        (
+            "int f(void) { int x; int x = 2; return x; }",
+            "x =",
+            "B2021",
+        ),
+        (
+            "int f(int param) { int unused; return 0; }",
+            "param",
+            "B2002",
+        ),
+        (
+            "int f(int param) { int unused; return 0; }",
+            "unused",
+            "B2001",
+        ),
+    ] {
+        std::fs::write(dir.join("caret.c"), src).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_badc"))
+            .current_dir(&dir)
+            .args(["-Wall", "-Wextra", "-fsyntax-only", "caret.c"])
+            .output()
+            .unwrap();
+        let text = String::from_utf8(output.stderr).unwrap();
+        let (line, source) = src
+            .lines()
+            .enumerate()
+            .filter(|(_, s)| s.contains(name))
+            .last()
+            .unwrap();
+        let at = source.find(name).unwrap();
+        let padding: String = source[..at]
+            .chars()
+            .map(|c| if c == '\t' { c } else { ' ' })
+            .collect();
+        let marker = format!(
+            "{padding}^{}",
+            "~".repeat(name.split_whitespace().next().unwrap().len() - 1)
+        );
+        let mut lines = text.lines().skip_while(|line| !line.contains(code));
+        let want = format!("caret.c:{}:{}:", line + 1, at + 1);
+        assert!(
+            lines.next().is_some_and(|s| s.starts_with(&want)),
+            "{want} in {text}"
+        );
+        assert_eq!(lines.next(), Some(source), "{text}");
+        assert_eq!(lines.next(), Some(marker.as_str()), "{text}");
+    }
 }

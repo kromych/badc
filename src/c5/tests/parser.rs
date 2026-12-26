@@ -1316,7 +1316,7 @@ fn duplicate_label_is_reported_at_its_second_definition() {
     // the second `L37` is on line n + 2 -- not the first one's line.
     expect_compile_error(
         &src,
-        &alloc::format!(":{}: error: redefinition of label `L37`", n + 2),
+        &alloc::format!(":{}:1: error: redefinition of label `L37`", n + 2),
     );
 }
 
@@ -1333,7 +1333,7 @@ fn the_first_undefined_goto_target_is_the_one_reported() {
     // order.
     expect_compile_error(
         &src,
-        &alloc::format!(":{}: error: unresolved label: M0", 3 * n + 3),
+        &alloc::format!(":{}:1: error: unresolved label: M0", 3 * n + 3),
     );
 }
 
@@ -1988,7 +1988,6 @@ fn a_type_qualifier_cannot_begin_a_declarator() {
 #[cfg(all(feature = "headers", feature = "optimizer"))]
 #[test]
 fn a_parameter_array_size_is_evaluated_on_entry() {
-    use crate::{CompileOptions, NativeOptions, OutputKind};
     let fns = "void g(int n, int a[next()]) { (void)n; (void)a; }\n\
                void o(int a[first()], int b[second()]) { (void)a; (void)b; }\n\
                int kr(n, a) int n; int a[n + next()]; { return n + a[0]; }\n\
@@ -2017,30 +2016,35 @@ fn a_parameter_array_size_is_evaluated_on_entry() {
         1,
         "{src}"
     );
-    // Helpers defined elsewhere stay calls under -O.
-    let src = format!("int next(void);\nint first(void);\nint second(void);\n{fns}");
-    let opts = CompileOptions::default()
-        .with_no_entry_point(true)
-        .with_optimize(true);
-    let target = crate::badc_codegen::test_targets::test_elf_target();
-    let program = Compiler::with_options(src, target, opts)
-        .compile()
-        .expect("compile");
-    let nopts = NativeOptions {
-        output_kind: OutputKind::Relocatable,
-        ..NativeOptions::new().with_optimize().with_dump_ssa()
-    };
-    let text = crate::badc_codegen::lower_for(&program, target, nopts)
-        .expect("lower")
-        .ssa_dump;
-    for name in ["g", "o", "kr"] {
-        let body = text
-            .split("; name=")
-            .find(|f| f.starts_with(&format!("{name}\n")))
-            .unwrap_or_else(|| panic!("no `{name}` in the dump:\n{text}"));
-        let body = body.split("\n; ").next().unwrap_or(body);
-        let calls = body.matches("Call {").count();
-        assert_eq!(calls, if name == "o" { 2 } else { 1 }, "{name}:\n{body}");
+    // Textual SSA dumps require the std feature.
+    #[cfg(feature = "std")]
+    {
+        use crate::{CompileOptions, NativeOptions, OutputKind};
+        // Helpers defined elsewhere stay calls under -O.
+        let src = format!("int next(void);\nint first(void);\nint second(void);\n{fns}");
+        let opts = CompileOptions::default()
+            .with_no_entry_point(true)
+            .with_optimize(true);
+        let target = crate::badc_codegen::test_targets::test_elf_target();
+        let program = Compiler::with_options(src, target, opts)
+            .compile()
+            .expect("compile");
+        let nopts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            ..NativeOptions::new().with_optimize().with_dump_ssa()
+        };
+        let text = crate::badc_codegen::lower_for(&program, target, nopts)
+            .expect("lower")
+            .ssa_dump;
+        for name in ["g", "o", "kr"] {
+            let body = text
+                .split("; name=")
+                .find(|f| f.starts_with(&format!("{name}\n")))
+                .unwrap_or_else(|| panic!("no `{name}` in the dump:\n{text}"));
+            let body = body.split("\n; ").next().unwrap_or(body);
+            let calls = body.matches("Call {").count();
+            assert_eq!(calls, if name == "o" { 2 } else { 1 }, "{name}:\n{body}");
+        }
     }
 }
 
@@ -2693,7 +2697,7 @@ fn a_report_about_a_function_points_at_its_definition() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(
-        warns.contains(":3: warning: unused function `f`"),
+        warns.contains(":3:12: warning: unused function `f`"),
         "the definition's line, not the prototype's; got:\n{warns}"
     );
 }
@@ -4937,19 +4941,19 @@ fn a_comma_operator_of_constants_folds_to_its_right_operand() {
 /// have: a one-line file reported line 2.
 #[test]
 fn an_error_at_the_end_of_input_names_the_last_line() {
-    for (src, line) in [
-        ("int x = (", 1),
-        ("int x = (\n", 1),
-        ("int x = (\n\n\n", 3),
-        ("int f(void) {\n    return (", 2),
-        ("int f(void) {\n    return (\n", 2),
+    for (src, line, column) in [
+        ("int x = (", 1, 10),
+        ("int x = (\n", 1, 10),
+        ("int x = (\n\n\n", 3, 1),
+        ("int f(void) {\n    return (", 2, 13),
+        ("int f(void) {\n    return (\n", 2, 13),
     ] {
         let refused = Compiler::new(src.to_string())
             .compile()
             .expect_err("compiles")
             .to_string();
         assert!(
-            refused.contains(&format!(":{line}: ")),
+            refused.contains(&format!(":{line}:{column}: error:")),
             "{src:?}: {refused}"
         );
     }

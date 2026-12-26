@@ -1555,7 +1555,7 @@ pub(super) struct DeclAttrs {
     /// `#pragma export`.
     pub dllexport: bool,
     /// `__declspec(dllimport)`, see [`dllimport`].
-    pub dllimport: bool,
+    pub dllimport: Option<Site>,
     pub constructor: bool,
     pub destructor: bool,
     /// The `N` of `constructor(N)` / `destructor(N)`.

@@ -21,27 +21,26 @@ impl Compiler {
     /// Whether the declaration being parsed asks for `dllimport` on a target
     /// with an import table. The attribute is reported ignored elsewhere.
     pub(super) fn dllimport_requested(&mut self) -> bool {
-        if !self.pending.attrs.dllimport {
+        let Some(at) = self.pending.attrs.dllimport else {
             return false;
-        }
+        };
         if self.target.binary_format() == BinaryFormat::Pe {
             return true;
         }
-        self.pending.attrs.dllimport = false;
+        self.pending.attrs.dllimport = None;
         let text = format!(
             "`dllimport` attribute ignored: {} images have no import table",
             self.target.binary_format().name()
         );
-        self.warn_at(Code::ATTRIBUTES, self.site(), text);
+        self.warn_at(Code::ATTRIBUTES, at, text);
         false
     }
 
     /// `dllimport` on a typedef or a tag, which names no entity.
     pub(super) fn dllimport_on_type(&mut self, was_set: bool) {
-        if self.pending.attrs.dllimport && !was_set {
-            self.pending.attrs.dllimport = false;
+        if !was_set && let Some(at) = self.pending.attrs.dllimport.take() {
             let text = "`dllimport` attribute ignored on a type".into();
-            self.warn_at(Code::ATTRIBUTES, self.site(), text);
+            self.warn_at(Code::ATTRIBUTES, at, text);
         }
     }
 

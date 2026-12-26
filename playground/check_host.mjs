@@ -139,7 +139,7 @@ const RETURN_7 = "int main(void) { return 7; }\n";
   assert.equal(checked.meta.ok, false);
   assert.equal(checked.stdout, "");
   const where = checked.meta.diagnostics.map((d) => `${d.file}:${d.line}:${d.column}:${d.severity}:${d.code}`);
-  assert.deepEqual(where, ["main.c:2:null:warning:B2001", "bad.c:1:null:error:B2022"]);
+  assert.deepEqual(where, ["main.c:2:35:warning:B2001", "bad.c:1:22:error:B2022"]);
   assert.match(checked.meta.error, /1 error/);
 
   const lib = request({ mode: "check", files: [{ name: "lib.c", content: "int f(void) { return 1; }\n" }] });

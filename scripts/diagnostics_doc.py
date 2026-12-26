@@ -19,18 +19,19 @@ DOC = ROOT / "doc" / "diagnostics.md"
 
 HEAD = """# Diagnostics
 
-Every warning and error badc prints ends with its code and its name:
+The first line of a diagnostic gives its position, severity, message,
+code and name. When C, Zig, Fortran or C3 records a token position,
+the column follows the line number. A caret marks the start of the
+token in the source, and tildes underline the rest of the name. In C,
+a macro expansion points back to the invocation. The playground's JSON
+reports the one-based byte column in `column`. A diagnostic with only a
+line number omits the caret.
 
 ```console
-unit.c:3: warning: unused variable `x` [B2001] [-Wunused-variable]
-unit.c:8: error: bad expression: got `;` (in f) [B2020] [syntax]
-```
+unit.c:2:22: error: undefined variable missing [B2022] [undeclared-identifier]
+int f(void) { return missing; }
+                     ^~~~~~~
 
-Where the front end knows the column, as the Zig, Fortran, and C3 front ends
-do, it follows the line, and a caret and tildes mark the span under the
-echoed source line. The playground module's JSON carries it as `column`.
-
-```console
 e.zig:2:19: error: undeclared identifier `nope` [B2021] [invalid-declaration]
     const q: u8 = nope;
                   ^~~~

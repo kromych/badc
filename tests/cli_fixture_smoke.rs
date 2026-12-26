@@ -5026,7 +5026,7 @@ fn a_diagnostic_pragma_governs_a_parser_diagnostic() {
     assert!(!mixed.status.success(), "-Werror must fail the unit");
     let stderr = String::from_utf8_lossy(&mixed.stderr);
     assert!(
-        stderr.contains("mixed.c:1: error:") && stderr.contains("mixed.c:3: warning:"),
+        stderr.contains("mixed.c:1:19: error:") && stderr.contains("mixed.c:3:22: warning:"),
         "the pragma must override -Werror at its position only: {stderr}"
     );
 }
@@ -5315,9 +5315,15 @@ fn a_void_value_read_as_a_value_is_an_error() {
         let out = compile(name, body);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success(), "{name}: {stderr}");
-        let expected =
-            format!("{name}.c:3: error: `void` expression used as a value [B3027] [void-value]");
-        assert!(stderr.contains(&expected), "{name}: {stderr}");
+        assert!(
+            reports_at(
+                &stderr,
+                name,
+                3,
+                "`void` expression used as a value [B3027] [void-value]"
+            ),
+            "{name}: {stderr}"
+        );
     }
     let out = compile("void_return", "void w(void) { return f(); }");
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -5383,11 +5389,7 @@ fn an_operand_outside_its_category_is_an_error() {
         let out = compile(name, body);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success(), "{name}: {stderr}");
-        let at_operand = format!("{name}.c:2: error: ");
-        assert!(
-            stderr.contains(&at_operand) && stderr.contains(code),
-            "{name}: {stderr}"
-        );
+        assert!(reports_at(&stderr, name, 2, code), "{name}: {stderr}");
     }
     let out = compile(
         "valid",
@@ -7047,4 +7049,15 @@ fn response_files_expand_in_place() {
     let out = run("@missing.rsp");
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("@missing.rsp"));
+}
+
+fn reports_at(stderr: &str, name: &str, line: usize, message: &str) -> bool {
+    let location = format!("{name}.c:{line}:");
+    stderr.lines().any(|s| {
+        s.split_once(&location)
+            .and_then(|(_, rest)| rest.split_once(": error: "))
+            .is_some_and(|(column, body)| {
+                column.parse::<usize>().is_ok_and(|c| c > 0) && body.contains(message)
+            })
+    })
 }

@@ -38,7 +38,7 @@ impl Compiler {
         }
         // A dllimport object is declared, never defined, here.
         let extern_seen = extern_seen
-            || self.pending.attrs.dllimport
+            || self.pending.attrs.dllimport.is_some()
                 && self.target.binary_format() == crate::badc_codegen::target::BinaryFormat::Pe;
         let definition = !extern_seen || self.lex.tk == Token::Assign;
         self.zig_note_object(b.id_idx, definition, b.name_at);

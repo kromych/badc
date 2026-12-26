@@ -46,7 +46,7 @@ impl Compiler {
         if !was_sys {
             self.record_function_declaration(id_idx, static_seen, extern_seen);
         }
-        let declarator_at = self.site();
+        let declarator_at = b.name_at;
         let declarator_line = declarator_at.line;
         let mut params = if let Some(pp) = preconsumed_params {
             pp

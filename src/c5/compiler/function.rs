@@ -584,7 +584,13 @@ impl Compiler {
             // callback-registering prototypes); we record the
             // type but don't bind any symbol.
             self.pending.param_decl_context = true;
-            let (param_idx, mut full_ty, array_size, _) = self.parse_declarator(ty)?;
+            // A nested parameter list must not take the enclosing
+            // declarator's name as the site of one of its parameters.
+            let outer = self.pending.declarator_name_at.take();
+            let parsed = self.parse_declarator(ty);
+            let param_name = self.pending.declarator_name_at.take().unwrap_or(param_at);
+            self.pending.declarator_name_at = outer;
+            let (param_idx, mut full_ty, array_size, _) = parsed?;
             let array_quals = core::mem::take(&mut self.pending.param_array_quals);
             if full_ty == ty && array_size == 0 && leading_ptr_count > 0 {
                 self.pending.declarator_outer_restrict = leading_outer_restrict;
@@ -702,7 +708,7 @@ impl Compiler {
             self.symbols[param_idx].binding.register_storage = register;
             self.symbols[param_idx].array_size = 0;
             self.symbols[param_idx].is_zero_len_array = false;
-            self.set_decl_site(param_idx);
+            self.set_decl_site(param_idx, param_name);
             // Unconditional write: a regular scalar/pointer
             // parameter must not inherit a stale fn-ptr lineage
             // from a prior binding of the same name (the

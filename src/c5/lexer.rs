@@ -1428,6 +1428,21 @@ impl Lexer {
             .checked_sub(1)
             .map_or(0, |k| newlines[k] as usize + 1);
         let line = (self.line as u32).saturating_sub(below);
+        self.source_position(line, at, line_start)
+    }
+
+    /// Remap a saved token even after lookahead has crossed a line marker.
+    /// The caller retained its logical line and file at the time of lexing.
+    pub(crate) fn diagnostic_position(&self, line: u32, offset: u32) -> (u32, u32) {
+        let at = (offset as usize).min(self.src.len());
+        let start = self.src[..at]
+            .iter()
+            .rposition(|&b| b == b'\n')
+            .map_or(0, |n| n + 1);
+        self.source_position(line, at, start)
+    }
+
+    fn source_position(&self, line: u32, at: usize, line_start: usize) -> (u32, u32) {
         let k = self.column_places.partition_point(|p| p.at as usize <= at);
         match k.checked_sub(1).map(|k| self.column_places[k]) {
             Some(p) if p.at as usize >= line_start => {

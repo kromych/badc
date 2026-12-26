@@ -229,11 +229,11 @@ fn unused_binding_warnings_cover_the_projects_headers_only() {
     ];
     let err = run_stderr(&dir, &args);
     for want in [
-        "inc/proj.h:1: warning: unused parameter `unused_p`",
-        "inc/proj.h:2: warning: unused function `hs`",
-        "inc/proj.h:3: warning: unused parameter `hp`",
-        "inc/proj.h:3: warning: unused variable `hv`",
-        "main.c:5: warning: unused parameter `argc`",
+        "inc/proj.h:1:26: warning: unused parameter `unused_p`",
+        "inc/proj.h:2:12: warning: unused function `hs`",
+        "inc/proj.h:3:14: warning: unused parameter `hp`",
+        "inc/proj.h:3:24: warning: unused variable `hv`",
+        "main.c:5:14: warning: unused parameter `argc`",
     ] {
         assert!(err.contains(want), "{want}: {err}");
     }
@@ -291,7 +291,7 @@ fn a_system_headers_warnings_are_suppressed_but_warning_directives() {
             "sys/sysnoisy.h:4",
             "inc/projnoisy.h:1",
             "inc/projnoisy.h:4",
-            "inc/projnoisy.h:3",
+            "inc/projnoisy.h:3:20",
             "inc/projnoisy.h:2"
         ],
         "{err}"

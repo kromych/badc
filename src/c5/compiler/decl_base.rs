@@ -46,7 +46,7 @@ struct AttrFlags {
     noreturn: bool,
     returns_twice: bool,
     dllexport: bool,
-    dllimport: bool,
+    dllimport: Option<crate::badc_codegen::diag::Site>,
     aligned: bool,
     constructor: bool,
     destructor: bool,
@@ -78,7 +78,7 @@ impl AttrFlags {
         self.noreturn |= other.noreturn;
         self.returns_twice |= other.returns_twice;
         self.dllexport |= other.dllexport;
-        self.dllimport |= other.dllimport;
+        self.dllimport = self.dllimport.or(other.dllimport);
         self.always_inline |= other.always_inline;
         self.noinline |= other.noinline;
         self.gnu_inline |= other.gnu_inline;
@@ -292,7 +292,7 @@ impl Compiler {
         let leading_alignas = core::mem::take(&mut self.pending.attrs.alignas);
         // An attribute may sit between the keyword and the tag
         // (`struct __attribute__((packed)) name`).
-        let leading_dllimport = self.pending.attrs.dllimport;
+        let leading_dllimport = self.pending.attrs.dllimport.is_some();
         let (packed, head_deprecated) = self.own_deprecated(Self::skip_attribute_specifiers)?;
         self.dllimport_on_type(leading_dllimport);
         let head_transparent = core::mem::take(&mut self.pending.attrs.transparent_union);
@@ -1160,7 +1160,7 @@ impl Compiler {
             Attr::ReturnsTwice => f.returns_twice = true,
             Attr::ThreadLocal => f.thread_local = true,
             Attr::Dllexport => f.dllexport = true,
-            Attr::Dllimport => f.dllimport = true,
+            Attr::Dllimport => f.dllimport = Some(self.site()),
             Attr::Aligned => f.aligned = true,
             // `constructor(N)` / `destructor(N)` run before `main` / after it
             // returns.
@@ -1754,9 +1754,7 @@ impl Compiler {
         if attrs.dllexport {
             self.pending.attrs.dllexport = true;
         }
-        if attrs.dllimport {
-            self.pending.attrs.dllimport = true;
-        }
+        self.pending.attrs.dllimport = self.pending.attrs.dllimport.or(attrs.dllimport);
         if align > 0 {
             self.pending.attrs.align = self.pending.attrs.align.max(align);
         }

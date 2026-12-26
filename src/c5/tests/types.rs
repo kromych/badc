@@ -4,6 +4,16 @@
 
 use super::{compile_fixture, compile_str};
 
+fn warning_at(text: &str, line: usize, message: &str) -> bool {
+    let Some(rest) = text.strip_prefix(&format!("<source>:{line}:")) else {
+        return false;
+    };
+    rest.split_once(": warning: ")
+        .is_some_and(|(column, body)| {
+            column.parse::<usize>().is_ok_and(|c| c > 0) && body.starts_with(message)
+        })
+}
+
 /// C99 6.4.4.4p11: a wide character constant (`L'x'`) has type `wchar_t`,
 /// whose width the target fixes -- 2 bytes on Windows (UTF-16) and 4 on
 /// the Unix targets, matching the `<stddef.h>` typedef. A narrow
@@ -5130,11 +5140,11 @@ fn a_pointer_conversion_that_drops_a_pointee_qualifier_warns() {
         (12, "in assignment (lhs=int*, rhs=const int*)"),
         (13, "(declared=struct T*, init=const struct T*)"),
     ] {
-        let at = format!(":{line}: warning: discards ");
+        let at = |w: &str| warning_at(w, line, "discards ");
         assert!(
             warnings
                 .iter()
-                .any(|w| w.contains(&at) && w.contains(text) && w.contains("[B3031]")),
+                .any(|w| at(w) && w.contains(text) && w.contains("[B3031]")),
             "line {line}: {warnings:?}"
         );
     }
@@ -5163,7 +5173,7 @@ fn a_pointer_conversion_that_drops_a_pointee_qualifier_warns() {
         program.warnings.iter().map(|w| w.to_string()).collect();
     assert!(
         warnings.len() == 1
-            && warnings[0].contains(":2: warning: discards `const`")
+            && warning_at(&warnings[0], 2, "discards `const`")
             && warnings[0].contains("(declared=int (*)[3], init=const int (*)[3])"),
         "{warnings:?}"
     );
@@ -5777,7 +5787,7 @@ fn an_enumerated_type_is_a_type_of_its_own() {
     .map(|e| e.to_string())
     .unwrap_or_default();
     assert!(
-        msg.contains(":4: error: incompatible pointer types in initializer")
+        msg.contains(":4:14: error: incompatible pointer types in initializer")
             && msg.contains("(declared=enum B*, init=enum A*)"),
         "got: {msg}"
     );
@@ -6194,7 +6204,7 @@ fn a_declaration_without_a_type_specifier_takes_int_and_reports_it() {
     let err = compile(Config::new()).err().map(|e| e.to_string());
     let err = err.unwrap_or_default();
     assert!(
-        err.contains(":1: error: type defaults to `int` in declaration of `x` [B2011]"),
+        err.contains(":1:8: error: type defaults to `int` in declaration of `x` [B2011]"),
         "{err}"
     );
     assert_eq!(
@@ -6407,9 +6417,9 @@ fn a_constant_pointer_to_an_array_keeps_its_type() {
         (3, "(declared=int (*)[3], init=const int (*)[3])"),
         (4, "(declared=int (*)[3], init=const int (*)[3])"),
     ] {
-        let at = format!(":{line}: warning: discards `const`");
+        let at = |w: &str| warning_at(w, line, "discards `const`");
         assert!(
-            warnings.iter().any(|w| w.contains(&at) && w.contains(text)),
+            warnings.iter().any(|w| at(w) && w.contains(text)),
             "line {line}: {warnings:?}"
         );
     }
@@ -6465,9 +6475,9 @@ fn a_qualifier_on_a_pointer_to_a_function_type_qualifies_the_pointer() {
         // The return type's own qualifiers stay below the absorbed level.
         (15, "(declared=const char**, init=const char* const *)"),
     ] {
-        let at = format!(":{line}: warning: discards `const`");
+        let at = |w: &str| warning_at(w, line, "discards `const`");
         assert!(
-            warnings.iter().any(|w| w.contains(&at) && w.contains(text)),
+            warnings.iter().any(|w| at(w) && w.contains(text)),
             "line {line}: {warnings:?}"
         );
     }
@@ -6501,9 +6511,9 @@ fn func_name_points_to_const_char() {
         (3, "in initializer (declared=char*, init=const char*)"),
         (7, "in assignment (lhs=char*, rhs=const char*)"),
     ] {
-        let at = format!(":{line}: warning: discards `const`");
+        let at = |w: &str| warning_at(w, line, "discards `const`");
         assert!(
-            warnings.iter().any(|w| w.contains(&at) && w.contains(text)),
+            warnings.iter().any(|w| at(w) && w.contains(text)),
             "line {line}: {warnings:?}"
         );
     }
@@ -6557,7 +6567,7 @@ fn an_incompatible_object_pointer_conversion_is_an_error() {
         .map(|e| e.to_string())
         .unwrap_or_default();
     assert!(
-        msg.contains(":7: error: incompatible pointer types in initializer")
+        msg.contains(":7:17: error: incompatible pointer types in initializer")
             && msg.contains("(declared=struct A*, init=struct B*) [B3029]"),
         "{msg}"
     );
@@ -6591,10 +6601,10 @@ fn an_incompatible_object_pointer_conversion_is_an_error() {
         (15, "__int128*, init=unsigned "),
     ];
     let found = |line: usize, code: &str, text: &str| {
-        let at = format!(":{line}: warning: ");
+        let at = |w: &str| warning_at(w, line, "");
         warnings
             .iter()
-            .any(|w| w.contains(&at) && w.contains(text) && w.contains(code))
+            .any(|w| at(w) && w.contains(text) && w.contains(code))
     };
     for (line, text) in incompatible {
         assert!(
@@ -6667,7 +6677,7 @@ fn a_pointer_to_a_function_converts_as_one() {
     };
     let err = compile(Config::new()).err().map(|e| e.to_string());
     assert!(
-        err.as_deref().is_some_and(|e| e.contains(":17: error")),
+        err.as_deref().is_some_and(|e| e.contains(":17:27: error")),
         "{err:?}"
     );
     let mut lowered = Config::new();
@@ -6758,7 +6768,7 @@ fn a_call_through_any_callee_checks_its_arguments() {
         Compiler::with_options(src.to_string(), Target::LinuxX64, opts).compile()
     };
     let err = compile(Config::new()).err().map(|e| e.to_string());
-    let stops = ":14: error: pointer assigned to integer in argument 1 of `s->cb`";
+    let stops = ":14:8: error: pointer assigned to integer in argument 1 of `s->cb`";
     assert!(err.as_deref().is_some_and(|e| e.contains(stops)), "{err:?}");
     let mut lowered = Config::new();
     lowered.set_level(Code::INCOMPATIBLE_POINTER_TYPES, Level::Warning);
@@ -6848,7 +6858,7 @@ fn a_brace_initializer_compares_function_pointer_leaves() {
         Compiler::with_options(src.to_string(), Target::LinuxX64, opts).compile()
     };
     let err = compile(Config::new()).err().map(|e| e.to_string());
-    let stops = ":5: error: incompatible function pointer types in initializer";
+    let stops = ":5:17: error: incompatible function pointer types in initializer";
     assert!(err.as_deref().is_some_and(|e| e.contains(stops)), "{err:?}");
     let mut lowered = Config::new();
     lowered.set_level(Code::INCOMPATIBLE_POINTER_TYPES, Level::Warning);

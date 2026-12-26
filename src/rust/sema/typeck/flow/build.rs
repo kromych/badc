@@ -327,7 +327,7 @@ impl Builder<'_, '_> {
         }
         let message = alloc::format!("{what} is unsafe and requires unsafe function or block");
         let error = RustError::new(Phase::Sema, span, message);
-        self.flow.unsafe_operations.push(error);
+        self.flow.errors.push(error);
     }
 
     pub(super) fn use_static(&mut self, id: GlobalId, e: &Expr) {

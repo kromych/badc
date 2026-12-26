@@ -1,0 +1,428 @@
+== unions share their memory
+use std::mem::ManuallyDrop;
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct Halves {
+    low: u16,
+    high: u16,
+}
+
+#[repr(C)]
+union Word {
+    whole: u32,
+    halves: Halves,
+    bytes: [u8; 4],
+    float: f32,
+}
+
+union Slot<T> {
+    value: ManuallyDrop<T>,
+    empty: (),
+}
+
+struct Loud(&'static str);
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+
+union Guarded {
+    number: u8,
+}
+
+impl Drop for Guarded {
+    fn drop(&mut self) {
+        println!("drop of the union with {}", unsafe { self.number });
+    }
+}
+
+fn kind(word: &Word) -> &'static str {
+    unsafe {
+        match word {
+            Word { whole: 0 } => "zero",
+            Word { bytes: [1, ..] } => "begins with 1",
+            Word {
+                halves: Halves { high: 0, .. },
+            } => "low half",
+            _ => "other",
+        }
+    }
+}
+
+fn main() {
+    let mut word = Word { whole: 0x0403_0201 };
+    word.halves.high = 7;
+    // Only an assignment to a field or a part of one is safe: an element is found in the array.
+    unsafe { word.bytes[1] = 9 };
+    println!("{:#x} {}", unsafe { word.whole }, kind(&word));
+    word.whole = 5;
+    println!("{} {}", kind(&word), kind(&Word { float: 0.0 }));
+    word.float = 1.0;
+    println!("{:#x} {}", unsafe { word.whole }, kind(&word));
+
+    // What moves out of a field takes the union with it, and a new value gives it back.
+    let mut slot = Slot {
+        value: ManuallyDrop::new(Loud("first")),
+    };
+    let first = unsafe { slot.value };
+    slot.value = ManuallyDrop::new(Loud("second"));
+    drop(ManuallyDrop::into_inner(first));
+    unsafe { ManuallyDrop::drop(&mut slot.value) };
+    slot.empty = ();
+    unsafe { (*slot.value).0 = "not dropped" };
+    println!("{}", unsafe { slot.value.0 });
+
+    let guarded = Guarded { number: 3 };
+    println!("{}", size_of::<Word>() + size_of::<Slot<String>>());
+    let _moved = guarded;
+}
+-- prints
+0x70901 begins with 1
+low half zero
+0x3f800000 other
+drop first
+drop second
+not dropped
+28
+drop of the union with 3
+== rules for unions
+#![allow(warnings)]
+mod p1 { union U { a: u8, b: std::mem::ManuallyDrop<String> } }
+mod p2 { union U { a: (u8, std::mem::ManuallyDrop<String>), b: [std::mem::ManuallyDrop<Vec<u8>>; 2] } }
+mod p3 { union U<'a> { a: &'a mut String, b: &'a Vec<u8> } }
+mod p4 { union U<T: Copy> { a: T } }
+mod p5 { union U<T> { a: std::mem::ManuallyDrop<T>, b: () } }
+mod p6 { union U<'a, T> { a: &'a T, b: &'a mut T, c: *mut T, d: *const T } }
+mod p7 {  #[derive(Clone, Copy)] struct C(u8); union U { a: C } }
+mod p8 { union U { a: std::mem::MaybeUninit<u8> } }
+mod p9 { union U { a: fn(String) -> String, b: std::marker::PhantomData<String> } }
+mod p10 {  #[derive(Clone, Copy)] union V { b: u8 } union U { a: V } }
+mod p11 { type A = (u8, std::mem::ManuallyDrop<String>); union U { a: A } }
+mod p12 { trait T { type O; } impl T for u8 { type O = u16; } union U { a: <u8 as T>::O } }
+mod p13 { trait T { type O: Copy; } union U<X: T> { a: X::O } }
+mod p14 { trait T { type O; } union U<X: T> where X::O: Copy { a: X::O } }
+mod p15 { use std::mem::ManuallyDrop as M; union U { x: M<Vec<u8>>, y: u8 } fn f(u: U) { unsafe { let a = u.y; let a = u.x; } } }
+mod p16 { use std::mem::ManuallyDrop as M; union U { x: M<Vec<u8>>, y: u8 } fn f(mut u: U) { unsafe { let a = u.x; u.y = 1; let b = u.x; } } }
+mod p17 { use std::mem::ManuallyDrop as M; union U { x: M<Vec<u8>>, y: M<Vec<u8>> } fn f(mut u: U) { unsafe { let a = u.x; u.x = M::new(vec![]); let b = u.y; } } }
+mod p18 { union U { x: (u8, u8), y: u16 } fn f(mut u: U) { u.x.0 = 1; u.x = (1, 2); } }
+mod p19 { union U { x: u8, y: u16 } fn f(mut u: U) { unsafe { let a = &u.x; let b = &u.y; a; b; } } }
+mod p20 { union U { x: (u8, u8), y: u16 } fn f(mut u: U) { unsafe { let a = &mut u.x.0; let b = &mut u.x.1; *a = 1; *b = 1; } } }
+mod p21 { union U { x: u8, y: u16 } fn f(u: &mut U) { u.x = 1; } }
+mod p22 { union U { x: u8, y: u16 } fn f(u: &mut U) -> &mut u8 { unsafe { &mut u.x } } }
+mod p23 { use std::mem::ManuallyDrop as M; union U { x: M<Vec<u8>>, y: u8 } fn f(mut u: U) { unsafe { (*u.x).push(1); } } }
+mod p24 { use std::mem::ManuallyDrop as M; union U { x: M<(u8, u8)>, y: u8 } fn f(mut u: U) { unsafe { (*u.x).0 = 1; } } }
+mod p25 { use std::mem::ManuallyDrop as M; union U { x: M<String>, y: u8 } fn f(mut u: U) { unsafe { *u.x = String::new(); } } }
+mod p26 { union U { x: u8, y: u16 } fn f(u: U) { let a = &raw const u.x; } }
+mod p27 { union U { x: u8, y: u16 } fn f(mut u: U) { u.x = 1; } }
+mod p28 { union U { x: u8, y: u16 } fn f(u: U) { let U { x: _ } = u; } }
+mod p29 { union U { x: u8, y: u16 } fn f(u: U) { unsafe { match u { U { x: 1 } => {} U { y } => {} } } } }
+mod p30 {  #[derive(Debug)] union U { x: u8 } }
+mod p31 {  #[derive(Copy, Clone)] union U { x: u8 } }
+mod p32 {  #[derive(PartialEq)] union U { x: u8 } }
+mod p33 { union U { x: u8 } impl Drop for U { fn drop(&mut self) {} } fn f(u: U) { unsafe { let a = u.x; } } }
+mod p34 { union U { x: u8, y: bool } const A: bool = unsafe { U { x: 1 }.y }; }
+fn main() {}
+-- errors
+31:* *
+33:* *
+== rules for unions, part 2
+#![allow(warnings)]
+mod p1 { union U { a: u8, b: String } }
+mod p2 { union U { a: (u8, String) } }
+mod p3 { union U { a: [String; 2] } }
+mod p4 { union U { a: [String; 0] } }
+mod p5 { union U<T> { a: T } }
+mod p6 { union U<T> { a: (T, u8) } }
+mod p7 { struct C(u8); union U { a: C } }
+mod p8 { union U { a: std::cell::Cell<u8> } }
+mod p9 { union U { a: std::mem::MaybeUninit<String> } }
+mod p10 { union U { a: Box<u8> } }
+mod p11 { union U { a: dyn Send } }
+mod p12 { union U { a: [u8] } }
+mod p13 { union U { a: Option<u8>, b: Option<std::mem::ManuallyDrop<String>> } }
+mod p14 { union U { a: V } union V { b: u8 } }
+mod p15 { union U { a: (V,) } union V { b: std::mem::ManuallyDrop<String> } }
+mod p16 { trait T { type O; } impl T for u8 { type O = String; } union U { a: <u8 as T>::O } }
+mod p17 { trait T { type O; } union U<X: T> { a: X::O } }
+mod p18 { union U { a: std::rc::Rc<u8>, b: String } }
+mod p19 { use std::mem::ManuallyDrop as M; union U { x: (M<Vec<u8>>, M<Vec<u8>>), y: M<Vec<u8>> } fn f(u: U) { unsafe { let a = u.x.0; let a = u.y; } } }
+mod p20 { use std::mem::ManuallyDrop as M; union U { x: (M<Vec<u8>>, M<Vec<u8>>), y: M<Vec<u8>> } fn f(u: U) { unsafe { let a = u.x.0; let a = u.x.1; } } }
+mod p21 { use std::mem::ManuallyDrop as M; union U { x: M<Vec<u8>>, y: M<Vec<u8>> } fn f(u: U) { unsafe { let a = u.x; let a = u.y; } } }
+mod p22 { use std::mem::ManuallyDrop as M; union U { x: M<Vec<u8>>, y: M<Vec<u8>> } fn f(u: U) { unsafe { let a = u.x; let a = &u.y; } } }
+mod p23 { use std::mem::ManuallyDrop as M; union U { x: M<Vec<u8>>, y: u8 } fn f(u: U) { unsafe { let a = u.x; let a = u.y; } } }
+mod p24 { use std::mem::ManuallyDrop as M; union U { x: M<Vec<u8>>, y: u8 } fn f(u: U) { unsafe { let a = u.x; let b = u; } } }
+mod p25 { use std::mem::ManuallyDrop as M; union U { x: M<Vec<u8>>, y: u8 } fn f(mut u: U) { unsafe { let a = u.x; u.x = M::new(vec![]); let b = u.x; let c = u.y; } } }
+mod p26 { use std::mem::ManuallyDrop as M; union U { x: (M<Vec<u8>>, u8), y: M<Vec<u8>> } fn f(mut u: U) { unsafe { let a = u.x.0; u.x.0 = M::new(vec![]); let b = u.y; } } }
+mod p27 { use std::mem::ManuallyDrop as M; union U { x: (M<Vec<u8>>, u8), y: M<Vec<u8>> } fn f(mut u: U) { unsafe { let a = u.y; u.x.0 = M::new(vec![]); let b = u.x; } } }
+mod p28 { union U { x: u8, y: u16 } fn f() { let u: U; u.x = 1; unsafe { u.x; } } }
+mod p29 { union U { x: u8, y: u16 } fn f() { let mut u: U; u.x = 1; unsafe { u.y; } } }
+mod p30 { union U { x: u8, y: u16 } fn f() { let mut u: U; u.x = 1; let v = u; } }
+mod p31 { union U { x: (u8, u8), y: u16 } fn f() { let mut u: U; u.x.0 = 1; } }
+mod p32 { union U { x: u8, y: u16 } fn f(mut u: U) { unsafe { let a = &mut u.x; let b = &u.y; *a = 1; } } }
+mod p33 { union U { x: u8, y: u16 } fn f(mut u: U) { unsafe { let a = &mut u.x; u.y = 1; *a = 1; } } }
+mod p34 { union U { x: (u8, u8), y: (u8, u8) } fn f(mut u: U) { unsafe { let a = &mut u.x.0; let b = &mut u.y.1; *a = 1; *b = 1; } } }
+mod p35 { union U { x: u8, y: u16 } fn f(mut u: U) { unsafe { let a = &mut u; let b = u.y; a.x = 1; } } }
+mod p36 { union U { x: u8, y: u16 } fn f(u: U) { unsafe { u.x = 1; } } }
+mod p37 { union U { x: u8, y: u16 } fn f(u: &U) { unsafe { u.x = 1; } } }
+mod p38 { use std::mem::ManuallyDrop as M; union U { x: M<Vec<u8>>, y: u8 } fn f(mut u: U) { unsafe { u.x.push(1); } } }
+mod p39 { use std::mem::ManuallyDrop as M; union U { x: M<(u8, u8)>, y: u8 } fn f(mut u: U) { unsafe { u.x.0 = 1; } } }
+mod p40 { union U { x: u8, y: u16 } fn f(u: U) { u.x; } }
+mod p41 { union U { x: u8, y: u16 } fn f(u: U) { let a = &u.x; } }
+mod p42 { union U { x: u8, y: u16 } fn f(mut u: U) { u.x += 1; } }
+mod p43 { union U { x: u8, y: u16 } fn f(u: U) { let U { x } = u; } }
+mod p44 { union U { x: u8, y: u16 } fn f(u: U) { unsafe { let U { x, y } = u; } } }
+mod p45 { union U { x: u8, y: u16 } fn f(u: U) { unsafe { let U { x, .. } = u; } } }
+mod p46 { union U { x: u8, y: u16 } fn f(u: U) { unsafe { let U { .. } = u; } } }
+mod p47 { union U { x: u8, y: u16 } fn f(u: U) { unsafe { let U { } = u; } } }
+mod p48 { union U { x: u8, y: u16 } fn f(u: U) { unsafe { match u { U { x: 1 } => {} U { y: 2 } => {} } } } }
+mod p49 { union U { x: u8, y: u16 } fn f() { let u = U { x: 1, y: 2 }; } }
+mod p50 { union U { x: u8, y: u16 } fn f() { let u = U { }; } }
+mod p51 { union U { x: u8, y: u16 } fn f(v: U) { let u = U { x: 1, ..v }; } }
+mod p52 { union U { x: u8, y: u16 } fn f() { let u = U { z: 1 }; } }
+mod p53 { union U { } }
+mod p54 { union U { x: u8, x: u16 } }
+mod p55 { use std::mem::ManuallyDrop as M; union U { x: M<String> } impl Drop for U { fn drop(&mut self) {} } fn f(u: U) { unsafe { let a = u.x; } } }
+mod p56 { use std::mem::ManuallyDrop as M; union U { x: M<String> } fn f(u: &U) { unsafe { let a = u.x; } } }
+fn main() {}
+-- errors
+2:27 field must implement `Copy` or be wrapped in `ManuallyDrop<...>` to be used in a union
+3:20 field must implement `Copy` or be wrapped in `ManuallyDrop<...>` to be used in a union
+4:20 field must implement `Copy` or be wrapped in `ManuallyDrop<...>` to be used in a union
+5:20 field must implement `Copy` or be wrapped in `ManuallyDrop<...>` to be used in a union
+6:23 field must implement `Copy` or be wrapped in `ManuallyDrop<...>` to be used in a union
+7:23 field must implement `Copy` or be wrapped in `ManuallyDrop<...>` to be used in a union
+8:34 field must implement `Copy` or be wrapped in `ManuallyDrop<...>` to be used in a union
+9:20 field must implement `Copy` or be wrapped in `ManuallyDrop<...>` to be used in a union
+10:20 field must implement `Copy` or be wrapped in `ManuallyDrop<...>` to be used in a union
+11:21 field must implement `Copy` or be wrapped in `ManuallyDrop<...>` to be used in a union
+12:21 field must implement `Copy` or be wrapped in `ManuallyDrop<...>` to be used in a union
+13:21 field must implement `Copy` or be wrapped in `ManuallyDrop<...>` to be used in a union
+14:36 field must implement `Copy` or be wrapped in `ManuallyDrop<...>` to be used in a union
+15:21 field must implement `Copy` or be wrapped in `ManuallyDrop<...>` to be used in a union
+16:21 field must implement `Copy` or be wrapped in `ManuallyDrop<...>` to be used in a union
+17:76 field must implement `Copy` or be wrapped in `ManuallyDrop<...>` to be used in a union
+18:47 field must implement `Copy` or be wrapped in `ManuallyDrop<...>` to be used in a union
+19:21 field must implement `Copy` or be wrapped in `ManuallyDrop<...>` to be used in a union
+20:144 use of moved value: `u`
+21:144 *
+22:128 use of moved value: `u`
+23:128 borrow of moved value: `u`
+24:120 use of moved value: `u`
+25:120 use of moved value: `u`
+26:159 use of moved value: `u`
+27:164 use of moved value: `u`
+28:130 assign to part of moved value: `u`
+29:56 partially assigned binding `u` isn't fully initialized
+30:60 partially assigned binding `u` isn't fully initialized
+31:60 partially assigned binding `u` isn't fully initialized
+32:66 partially assigned binding `u` isn't fully initialized
+33:89 *
+34:81 cannot assign to `u.y` because it is borrowed
+35:102 *
+36:87 cannot use `u.y` because it was mutably borrowed
+37:59 cannot assign to `u.x`, as `u` is not declared as mutable
+38:60 cannot assign to `u.x`, which is behind a `&` reference
+39:103 not automatically applying `DerefMut` on `ManuallyDrop` union field
+40:104 not automatically applying `DerefMut` on `ManuallyDrop` union field
+41:50 access to union field is unsafe and requires unsafe function or block
+42:59 access to union field is unsafe and requires unsafe function or block
+43:54 access to union field is unsafe and requires unsafe function or block
+44:58 access to union field is unsafe and requires unsafe function or block
+45:63 union patterns should have exactly one field
+46:63 `..` cannot be used in union patterns
+47:63 union patterns should have exactly one field
+48:63 union patterns should have exactly one field
+49:65 *
+50:54 union expressions should have exactly one field
+51:54 union expressions should have exactly one field
+52:* functional record update syntax requires a struct
+53:* *
+54:11 unions cannot have zero fields
+55:28 field `x` is already declared
+56:141 *
+57:100 cannot move out of `u.x` which is behind a shared reference
+== parts of unions
+#![allow(warnings)]
+mod p1 { use std::mem::ManuallyDrop as M; union U { x: (M<Vec<u8>>, u8), y: M<Vec<u8>> } fn f(mut u: U) { unsafe { let a = u.x.0; u.x.0 = M::new(vec![]); } } }
+mod p2 { use std::mem::ManuallyDrop as M; union U { x: (M<Vec<u8>>, u8), y: M<Vec<u8>> } fn f(mut u: U) { unsafe { let a = u.x.0; u.x.1 = 1; } } }
+mod p3 { use std::mem::ManuallyDrop as M; union U { x: (M<Vec<u8>>, u8), y: M<Vec<u8>> } fn f(mut u: U) { unsafe { let a = u.x; u.x.1 = 1; } } }
+mod p4 { use std::mem::ManuallyDrop as M; union U { x: (M<Vec<u8>>, u8), y: M<Vec<u8>> } fn f(mut u: U) { unsafe { let a = u.y; u.x.0 = M::new(vec![]); } } }
+mod p5 { use std::mem::ManuallyDrop as M; union U { x: (M<Vec<u8>>, u8), y: M<Vec<u8>> } fn f(mut u: U) { unsafe { let a = u; u.x.0 = M::new(vec![]); } } }
+mod p6 { use std::mem::ManuallyDrop as M; union U { x: (M<Vec<u8>>, u8), y: M<Vec<u8>> } fn f(mut u: U) { unsafe { let a = u; u.x = (M::new(vec![]), 1); u.y; } } }
+mod p7 { use std::mem::ManuallyDrop as M; union U { x: (M<Vec<u8>>, u8), y: M<Vec<u8>> } fn f(mut u: U) { unsafe { let a = u.x.0; u.x.0 = M::new(vec![]); u.x.0; } } }
+mod p8 { use std::mem::ManuallyDrop as M; union U { x: (M<Vec<u8>>, u8), y: M<Vec<u8>> } fn f(mut u: U) { unsafe { let a = u.x.0; u.x.0 = M::new(vec![]); u.x.1; } } }
+mod p9 { use std::mem::ManuallyDrop as M; union U { x: (M<Vec<u8>>, u8), y: M<Vec<u8>> } struct S { u: U, z: u8 } fn f(mut s: S) { unsafe { let a = s.u.x.0; s.z; s.u.y; } } }
+mod p10 { use std::mem::ManuallyDrop as M; union U { x: (M<Vec<u8>>, u8), y: M<Vec<u8>> } struct S { u: U, z: u8 } fn f(mut s: S) { unsafe { let a = s.u.x.0; let b = s; } } }
+mod p11 { use std::mem::ManuallyDrop as M; union U { x: (M<Vec<u8>>, u8), y: M<Vec<u8>> } struct S { u: U, z: u8 } fn f(mut s: S) { unsafe { let a = s.u.x.0; s.u = U { y: M::new(vec![]) }; let b = s; } } }
+mod p12 { use std::mem::ManuallyDrop as M; union U { x: (M<Vec<u8>>, u8), y: M<Vec<u8>> } struct S { u: U, z: u8 } fn f(mut s: S) { unsafe { let a = s.u.x.0; s.u.y = M::new(vec![]); let b = s; } } }
+mod p13 { use std::mem::ManuallyDrop as M; union U { x: (M<Vec<u8>>, u8), y: M<Vec<u8>> } fn f(mut u: Box<U>) { unsafe { let a = u.x.0; u.y; } } }
+mod p14 { use std::mem::ManuallyDrop as M; union U { x: (M<Vec<u8>>, u8), y: M<Vec<u8>> } fn f(u: &mut U) { unsafe { let a = u.x.0; } } }
+mod p15 { use std::mem::ManuallyDrop as M; union U { x: (M<Vec<u8>>, u8), y: M<Vec<u8>> } fn f(u: U) { unsafe { let U { x: (a, _) } = u; u.y; } } }
+mod p16 { use std::mem::ManuallyDrop as M; union U { x: (M<Vec<u8>>, u8), y: M<Vec<u8>> } fn f(u: U) { unsafe { let U { x: (_, a) } = u; u.y; } } }
+mod p17 { use std::mem::ManuallyDrop as M; union U { x: (M<Vec<u8>>, u8), y: M<Vec<u8>> } fn f(u: U) { unsafe { let U { x: (ref a, _) } = u; u.y; a; } } }
+mod p18 { use std::mem::ManuallyDrop as M; union U { x: (M<Vec<u8>>, u8), y: M<Vec<u8>> } fn f(u: U) { unsafe { match u { U { x: (a, 1) } => {} U { y } => {} } u; } } }
+mod p19 { use std::mem::ManuallyDrop as M; union V { a: M<Vec<u8>>, b: u8 } union U { x: M<V>, y: M<Vec<u8>> } fn f(u: U) { unsafe { let a = u.x; u.y; } } }
+mod p20 { use std::mem::ManuallyDrop as M; union U { x: [M<Vec<u8>>; 2], y: M<Vec<u8>> } fn f(u: U) { unsafe { let [a, _] = u.x; u.y; } } }
+mod p21 { use std::mem::ManuallyDrop as M; union U { x: [M<Vec<u8>>; 2], y: M<Vec<u8>> } fn f(u: U) { unsafe { let a = u.x[0]; } } }
+mod p22 { use std::mem::ManuallyDrop as M; union U { x: (M<Vec<u8>>, u8), y: M<Vec<u8>> } fn f(u: U) { unsafe { loop { let a = u.x.0; } } } }
+mod p23 { use std::mem::ManuallyDrop as M; union U { x: (M<Vec<u8>>, u8), y: M<Vec<u8>> } fn f(mut u: U, c: bool) { unsafe { if c { let a = u.x.0; } u.y; } } }
+mod p24 { use std::mem::ManuallyDrop as M; union U { x: (M<Vec<u8>>, u8), y: M<Vec<u8>> } fn f(u: U) { unsafe { let c = move || { let a = u.x.0; }; u.y; } } }
+mod p25 { use std::mem::ManuallyDrop as M; union U { x: (M<Vec<u8>>, u8), y: M<Vec<u8>> } fn f(u: U) { unsafe { let c = || { let a = u.x.0; }; u.y; } } }
+mod p26 { use std::mem::ManuallyDrop as M; union U { x: (M<Vec<u8>>, u8), y: M<Vec<u8>> } fn f(u: U) { unsafe { let c = || { let a = &u.x.0; }; u.y; c(); } } }
+mod p27 { use std::mem::ManuallyDrop as M; union U { x: (M<Vec<u8>>, u8), y: M<Vec<u8>> } fn f() { let mut u: U; u.x.0 = M::new(vec![]); } }
+mod p28 { use std::mem::ManuallyDrop as M; union U { x: (M<Vec<u8>>, u8), y: M<Vec<u8>> } fn f() { let mut u: U; u.x = (M::new(vec![]), 1); } }
+mod p29 { use std::mem::ManuallyDrop as M; union U { x: (M<Vec<u8>>, u8), y: M<Vec<u8>> } fn f() { let u: U; unsafe { &raw const u.x; } } }
+mod p30 { use std::mem::ManuallyDrop as M; union U { x: M<String>, y: M<Vec<u8>> } fn f(mut u: U) { unsafe { M::drop(&mut u.x); M::take(&mut u.x); } } }
+mod p31 { use std::mem::ManuallyDrop as M; union U { x: M<[u8; 2]>, y: u8 } fn f(mut u: U) { unsafe { u.x[0] = 1; u.x[0]; u.x.len(); &mut u.x[0]; u.x.reverse(); } } }
+mod p32 { use std::mem::ManuallyDrop as M; struct S { a: u8 } union U { x: M<S>, y: u8 } fn f(mut u: U) { unsafe { u.x.a = 1; u.x.a; &mut u.x.a; &u.x.a; u.x.a += 1; let S { a } = &mut *u.x; } } }
+mod p33 { use std::mem::ManuallyDrop as M; struct S { a: u8 } union U { x: (M<S>, u8), y: u8 } fn f(mut u: U) { unsafe { u.x.0.a = 1; } } }
+mod p34 { use std::mem::ManuallyDrop as M; struct S { a: u8 } struct T { m: M<S> } fn f(mut t: T) { t.m.a = 1; } }
+mod p35 { use std::mem::ManuallyDrop as M; struct S { a: u8 } union U { x: M<S>, y: u8 } fn f(u: &mut U) { unsafe { let r = &mut u.x; r.a = 1; } } }
+fn main() {}
+-- errors
+2:131 assign to part of moved value: `u`
+3:131 assign to part of moved value: `u`
+4:129 assign to part of moved value: `u`
+5:129 assign to part of moved value: `u`
+6:127 assign to part of moved value: `u`
+8:155 use of moved value: `u`
+9:155 use of moved value: `u`
+10:163 use of moved value: `s.u`
+11:167 use of partially moved value: `s`
+14:137 use of moved value: `*u`
+15:126 cannot move out of `u.x.0` which is behind a mutable reference
+16:138 use of moved value: `u`
+18:142 cannot move out of `u.y` because it is borrowed
+19:161 use of moved value: `u`
+20:147 use of moved value: `u`
+21:130 use of moved value: `u`
+22:120 cannot move out of type `[ManuallyDrop<Vec<u8>>; 2]`, a non-copy array
+23:128 *
+24:150 use of moved value: `u`
+25:149 use of moved value: `u`
+26:144 use of moved value: `u`
+27:145 cannot move out of `u.y` because it is borrowed
+28:114 partially assigned binding `u` isn't fully initialized
+29:114 partially assigned binding `u` isn't fully initialized
+30:119 used binding `u` isn't initialized
+32:103 not automatically applying `DerefMut` on `ManuallyDrop` union field
+33:116 not automatically applying `DerefMut` on `ManuallyDrop` union field
+34:122 not automatically applying `DerefMut` on `ManuallyDrop` union field
+== declarations of unions
+#![allow(warnings)]
+mod p1 { struct S { x: u8, x: u16 } }
+mod p2 { struct S { pub x: u8, pub(crate) x: u16, x: u32 } }
+mod p3 { enum E { A { x: u8, x: u16 } } }
+mod p4 { enum E { A, A } }
+mod p5 { enum E { A { x: u8 }, A(u8) } }
+mod p6 { union U { x: u8, x: u16 } }
+mod p7 { union U { pub a: u8, pub b: String } }
+mod p8 { union U { pub(crate) b: String } }
+mod p9 { union U { #[allow(unused)] b: String } }
+mod p10 { union U { a: Vec<u8>, b: String } }
+mod p11 { struct S<T>(T); union U<T> { a: S<T>, b: std::mem::ManuallyDrop<S<T>> } }
+mod p12 { fn f() { union U { a: String } } }
+mod p13 { macro_rules! m { ($t:ty) => { union U { a: $t } } } m!(String); }
+fn main() {}
+-- errors
+5:* the name `A` is defined multiple times
+6:* the name `A` is defined multiple times
+== declarations of unions, part 2
+#![allow(warnings)]
+mod p1 { union U { } }
+mod p2 { union U { #[cfg(any())] x: u8 } }
+fn main() {}
+-- errors
+2:10 unions cannot have zero fields
+3:10 unions cannot have zero fields
+== accesses to unions that need unsafe
+#![allow(warnings)]
+mod p1 {  #[derive(Clone, Copy)] struct T { a: u8, b: [u8; 2] } union U { x: u8, a: [u8; 4], t: T, p: *mut u8, r: &'static u8, c: (u8, u8) } fn f(mut u: U) { u.a[0] = 1; } }
+mod p2 {  #[derive(Clone, Copy)] struct T { a: u8, b: [u8; 2] } union U { x: u8, a: [u8; 4], t: T, p: *mut u8, r: &'static u8, c: (u8, u8) } fn f(mut u: U) { u.a = [1; 4]; } }
+mod p3 {  #[derive(Clone, Copy)] struct T { a: u8, b: [u8; 2] } union U { x: u8, a: [u8; 4], t: T, p: *mut u8, r: &'static u8, c: (u8, u8) } fn f(mut u: U) { u.t.a = 1; } }
+mod p4 {  #[derive(Clone, Copy)] struct T { a: u8, b: [u8; 2] } union U { x: u8, a: [u8; 4], t: T, p: *mut u8, r: &'static u8, c: (u8, u8) } fn f(mut u: U) { u.t.b[0] = 1; } }
+mod p5 {  #[derive(Clone, Copy)] struct T { a: u8, b: [u8; 2] } union U { x: u8, a: [u8; 4], t: T, p: *mut u8, r: &'static u8, c: (u8, u8) } fn f(mut u: U) { u.t.b = [1; 2]; } }
+mod p6 {  #[derive(Clone, Copy)] struct T { a: u8, b: [u8; 2] } union U { x: u8, a: [u8; 4], t: T, p: *mut u8, r: &'static u8, c: (u8, u8) } fn f(mut u: U) { u.c.0 = 1; } }
+mod p7 {  #[derive(Clone, Copy)] struct T { a: u8, b: [u8; 2] } union U { x: u8, a: [u8; 4], t: T, p: *mut u8, r: &'static u8, c: (u8, u8) } fn f(mut u: U) { (u.x) = 1; } }
+mod p8 {  #[derive(Clone, Copy)] struct T { a: u8, b: [u8; 2] } union U { x: u8, a: [u8; 4], t: T, p: *mut u8, r: &'static u8, c: (u8, u8) } fn f(mut u: U) { (u.x, u.c) = (1, (2, 3)); } }
+mod p9 {  #[derive(Clone, Copy)] struct T { a: u8, b: [u8; 2] } union U { x: u8, a: [u8; 4], t: T, p: *mut u8, r: &'static u8, c: (u8, u8) } fn f(mut u: U) { u.x += 1; } }
+mod p10 {  #[derive(Clone, Copy)] struct T { a: u8, b: [u8; 2] } union U { x: u8, a: [u8; 4], t: T, p: *mut u8, r: &'static u8, c: (u8, u8) } fn f(u: &mut [U; 2]) { u[1].x = 1; } }
+mod p11 {  #[derive(Clone, Copy)] struct T { a: u8, b: [u8; 2] } union U { x: u8, a: [u8; 4], t: T, p: *mut u8, r: &'static u8, c: (u8, u8) } fn f(u: &mut Box<U>) { u.x = 1; } }
+mod p12 {  #[derive(Clone, Copy)] struct T { a: u8, b: [u8; 2] } union U { x: u8, a: [u8; 4], t: T, p: *mut u8, r: &'static u8, c: (u8, u8) } fn f(mut u: U) { let r = &mut u; r.x = 1; } }
+mod p13 {  #[derive(Clone, Copy)] struct T { a: u8, b: [u8; 2] } union U { x: u8, a: [u8; 4], t: T, p: *mut u8, r: &'static u8, c: (u8, u8) } fn f(mut u: U) { unsafe { *u.p = 1; } } }
+mod p14 {  #[derive(Clone, Copy)] struct T { a: u8, b: [u8; 2] } union U { x: u8, a: [u8; 4], t: T, p: *mut u8, r: &'static u8, c: (u8, u8) } fn f(mut u: U) { u.a[u.x as usize] = 1; } }
+mod p15 { union V { x: u8 } union U { v: V2, b: u8 } #[derive(Clone, Copy)] union V2 { x: u8, y: (u8, u8) } fn f(mut u: U) { u.v.x = 1; u.v.y.0 = 1; } }
+mod p16 { union V { x: u8 } union U<'a> { v: &'a mut V } fn f(mut u: U) { u.v.x = 1; } }
+mod p17 { union V { x: u8 } struct S<'a> { v: &'a mut V } fn f(mut u: S) { u.v.x = 1; } }
+mod p18 { use std::mem::ManuallyDrop as M; union U { x: M<String>, y: u8 } fn f(mut u: U) { u.x = M::new(String::new()); } }
+mod p19 { use std::mem::ManuallyDrop as M; union U { x: (M<String>, u8), y: u8 } fn f(mut u: U) { u.x.0 = M::new(String::new()); } }
+mod p20 { use std::mem::ManuallyDrop as M; union U { x: M<String>, y: u8 } fn f(mut u: U) { *u.x = String::new(); } }
+mod p21 { use std::mem::ManuallyDrop as M; union U { x: M<String>, y: u8 } fn f(mut u: U) { let U { x } = u; } }
+mod p22 { use std::mem::ManuallyDrop as M; union U { x: M<String>, y: u8 } fn f(mut u: U) { let U { x: ref a } = u; } }
+mod p23 { use std::mem::ManuallyDrop as M; union U { x: M<String>, y: u8 } fn f(mut u: U) { if let U { y: 3 } = u {} } }
+mod p24 { use std::mem::ManuallyDrop as M; union U { x: M<String>, y: u8 } fn f(mut u: U) { let _ = u.y; } }
+mod p25 { use std::mem::ManuallyDrop as M; union U { x: M<String>, y: u8 } fn f(mut u: U) { let _ = &raw mut u.y; } }
+mod p26 { use std::mem::ManuallyDrop as M; union U { x: M<String>, y: (u8, u8) } fn f(mut u: U) { let _ = &raw mut u.y.1; } }
+mod p27 { use std::mem::ManuallyDrop as M; union U { x: M<String>, y: [u8; 2] } fn f(mut u: U) { let _ = &raw mut u.y[1]; } }
+mod p28 { union U { x: u8, y: bool } fn f(u: U) -> bool { match u { U { x: _ } => true } } }
+mod p29 { union U { x: u8, y: u16 } struct T { a: u8 } fn h(a: u8) -> T { T { a } } fn f(mut u: U) { h(u.x).a = 1; } }
+mod p30 { union U { x: u8, y: u16 } struct T { a: u8 } fn h(a: u8) -> &'static mut T { loop {} } fn f(mut u: U) { h(u.x).a = 1; } }
+mod p31 { union U { x: u8, y: u16 } fn f(mut u: U, mut v: [u8; 4]) { v[u.x as usize] = 1; } }
+mod p32 { union U { x: u8, y: u16 } fn f(mut u: U) { u.x = u.y as u8; } }
+mod p33 { union U { x: u8, y: u16 } fn f(mut u: U) { u.x = { u.y = 1; 2 }; } }
+mod p34 { union U { x: u8, y: u16 } fn f(mut u: U, mut v: [U; 4]) { v[1].x = 1; v[unsafe { u.x } as usize].y = 1; } }
+mod p35 { union U { x: (u8, u8), y: u16 } fn f(mut u: U, c: bool) { (if c { &mut u } else { &mut u }).x.1 = 1; } }
+mod p36 { union U { x: u8, y: u16 } fn f(mut u: U) { *(&mut u.x) = 1; } }
+fn main() {}
+-- errors
+2:159 access to union field is unsafe and requires unsafe function or block
+5:159 access to union field is unsafe and requires unsafe function or block
+10:159 access to union field is unsafe and requires unsafe function or block
+15:160 access to union field is unsafe and requires unsafe function or block
+17:75 access to union field is unsafe and requires unsafe function or block
+21:94 access to union field is unsafe and requires unsafe function or block
+22:101 access to union field is unsafe and requires unsafe function or block
+23:104 access to union field is unsafe and requires unsafe function or block
+24:107 access to union field is unsafe and requires unsafe function or block
+25:101 access to union field is unsafe and requires unsafe function or block
+27:116 access to union field is unsafe and requires unsafe function or block
+28:115 access to union field is unsafe and requires unsafe function or block
+30:104 access to union field is unsafe and requires unsafe function or block
+31:117 access to union field is unsafe and requires unsafe function or block
+32:72 access to union field is unsafe and requires unsafe function or block
+33:60 access to union field is unsafe and requires unsafe function or block
+37:61 access to union field is unsafe and requires unsafe function or block
+== dereferences in unions that the source does not write
+#![allow(warnings)]
+mod p1 { use std::mem::ManuallyDrop as M; union U { x: M<Vec<u8>>, y: u8 } fn f(u: &mut U) { unsafe { u.x.push(1); } } }
+mod p2 { use std::mem::ManuallyDrop as M; union U { x: M<Vec<u8>>, y: u8 } fn f(u: &mut U) { unsafe { (*u).x.push(1); } } }
+mod p3 { use std::mem::ManuallyDrop as M; union U { x: M<Vec<u8>>, y: u8 } struct S { u: U } fn f(s: &mut S) { unsafe { s.u.x.push(1); } } }
+mod p4 { use std::mem::ManuallyDrop as M; union U { x: M<Vec<u8>>, y: u8 } struct S { u: Box<U> } fn f(s: &mut S) { unsafe { s.u.x.push(1); } } }
+mod p5 { use std::mem::ManuallyDrop as M; union U { x: M<Vec<u8>>, y: u8 } fn f(s: &mut [U]) { unsafe { s[0].x.push(1); } } }
+mod p6 { use std::mem::ManuallyDrop as M; union U { x: M<Vec<u8>>, y: u8 } fn f(s: &mut Vec<U>) { unsafe { s[0].x.push(1); } } }
+mod p7 { use std::mem::ManuallyDrop as M; union U { x: M<(u8, u8)>, y: u8 } fn f(u: &mut U) { unsafe { u.x.0 = 1; u.x.1 += 1; } } }
+mod p8 { use std::mem::ManuallyDrop as M; union U { x: M<(u8, u8)>, y: u8 } impl U { fn g(&mut self) { unsafe { self.x.0 = 1; let r = &mut self.x.1; *r = 1; } } } }
+mod p9 { use std::mem::ManuallyDrop as M; union U<'a> { x: &'a mut M<Vec<u8>>, y: u8 } fn f(u: U) { unsafe { u.x.push(1); } } }
+mod p10 { use std::mem::ManuallyDrop as M; union U { x: M<Box<Vec<u8>>>, y: u8 } fn f(mut u: U) { unsafe { u.x.push(1); } } }
+mod p11 { use std::mem::ManuallyDrop as M; struct W(M<Vec<u8>>); union U { x: M<W>, y: u8 } fn f(mut u: U) { unsafe { (*u.x).0.push(1); } } }
+mod p12 { use std::mem::ManuallyDrop as M; union U { x: M<fn()>, y: u8 } fn f(mut u: U) { unsafe { (u.x)(); } } }
+mod p13 { use std::mem::ManuallyDrop as M; union U { x: M<Vec<u8>>, y: u8 } fn f(mut u: U) { unsafe { u.x.len(); for a in u.x.iter() {} } } }
+mod p14 { use std::mem::ManuallyDrop as M; union U { x: M<Vec<u8>>, y: u8 } fn f(mut u: U) { unsafe { for a in u.x.iter_mut() {} } } }
+mod p15 { use std::mem::ManuallyDrop as M; union U { x: M<Vec<u8>>, y: u8 } union V { u: M<U>, z: u8 } fn f(mut v: V) { unsafe { (*v.u).x.push(1); } } }
+mod p16 { use std::mem::ManuallyDrop as M; union U { x: M<Vec<u8>>, y: u8 } union V { u: M<U>, z: u8 } fn f(mut v: V) { unsafe { v.u.y = 1; } } }
+mod p17 { use std::mem::ManuallyDrop as M; union U { x: M<Vec<u8>>, y: u8 } fn f(mut u: U) { unsafe { (u.x).push(1); } } }
+fn main() {}
+-- errors
+3:103 not automatically applying `DerefMut` on `ManuallyDrop` union field
+4:121 not automatically applying `DerefMut` on `ManuallyDrop` union field
+6:105 not automatically applying `DerefMut` on `ManuallyDrop` union field
+7:108 not automatically applying `DerefMut` on `ManuallyDrop` union field
+10:110 not automatically applying `DerefMut` on `ManuallyDrop` union field
+11:108 not automatically applying `DerefMut` on `ManuallyDrop` union field
+15:112 not automatically applying `DerefMut` on `ManuallyDrop` union field
+16:130 not automatically applying `DerefMut` on `ManuallyDrop` union field
+17:130 not automatically applying `DerefMut` on `ManuallyDrop` union field
+18:103 not automatically applying `DerefMut` on `ManuallyDrop` union field

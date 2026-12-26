@@ -268,8 +268,9 @@ pub(super) struct Flow {
     /// The points after which a panic is possible before the next event. A `loop` counts as well:
     /// what the body borrows for longer has to be there however the loop is left.
     pub panics: Vec<Point>,
-    /// The unsafe operations that are neither in an unsafe function nor in an unsafe block.
-    pub unsafe_operations: Vec<RustError>,
+    /// The unsafe operations that are neither in an unsafe function nor in an unsafe block, and
+    /// the dereferences that have to be written.
+    pub errors: Vec<RustError>,
 }
 
 impl Flow {

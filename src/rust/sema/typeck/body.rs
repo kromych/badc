@@ -614,8 +614,8 @@ impl Checker<'_> {
         super::exhaustive::check(&mut self.cx, &out, decl)?;
         let borrows = super::borrows::Borrows::without_lifetimes(&mut self.cx, &out, decl);
         let (mut flow, _) = super::flow::build(borrows, &out, decl)?;
-        let mut unsafe_operations = core::mem::take(&mut flow.unsafe_operations).into_iter();
-        if let Some(first) = unsafe_operations.next() {
+        let mut errors = core::mem::take(&mut flow.errors).into_iter();
+        if let Some(first) = errors.next() {
             return Err(first);
         }
         let calls = super::capture::analyze(&mut self.cx, &out, decl.def, &flow);

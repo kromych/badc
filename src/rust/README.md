@@ -137,8 +137,10 @@ With the feature `codegen_test` there are aids for work on the checks:
 - **Errors that rustc reports and badc does not.** Among them: generic parameters
   with the name of an outer one (E0403), ambiguous names (E0659), calls of functions
   that are not `const` in constants, bounds that a generic associated type has to
-  repeat, language features without their feature gate (E0658), and all lints. Errors
-  in the declarations of a dependency are not reported either.
+  repeat, language features without their feature gate (E0658), and all lints. The
+  value of a constant for which `unsafe` code has made bytes that its type does not
+  allow is not an error, and the borrows of a `#[thread_local]` static do not end with
+  the thread. Errors in the declarations of a dependency are not reported either.
 - **Library.** Allocator parameters of collections, backtraces, and the vector
   functions of x86-64.
 - **`gen` blocks** run to their end when they are created.

@@ -4,11 +4,13 @@
 //! them, and whatever names the item has to fulfill them.
 
 use alloc::rc::Rc;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::super::generics::GenericTypeKind;
 use super::super::{Sema, TraitId};
-use super::defs::{AdtKind, Def, DefId, ImplInfo, ParamKind, Res, Scope};
+use super::capture::is_copy;
+use super::defs::{AdtKind, CtorKind, Def, DefId, ImplInfo, ParamKind, Res, Scope};
 use super::infer::{all_parts, parts};
 use super::lower::Lower;
 use super::select::{Cx, Holds};
@@ -33,6 +35,18 @@ impl<'a> Check<'a> {
         cx.krate = Some(krate);
         let errors = Vec::new();
         Self { cx, errors }
+    }
+
+    /// Whether a union can have a field of the type (Reference, `items.union.field-restrictions`).
+    fn can_share_memory(&mut self, ty: Ty) -> bool {
+        let ty = self.cx.normalize(ty);
+        match self.cx.kind(ty) {
+            TyKind::Ref(..) | TyKind::Error => true,
+            TyKind::Tuple(ts) => ts.iter().all(|&t| self.can_share_memory(t)),
+            TyKind::Array(t, _) => self.can_share_memory(t),
+            TyKind::Adt(id, _) if Some(id) == self.cx.lang.manually_drop => true,
+            _ => is_copy(&mut self.cx, ty),
+        }
     }
 
     /// Checks what `f` requires, which the source writes at `span`.
@@ -266,9 +280,29 @@ impl Sema {
         if let GenericTypeKind::Adt { where_clause, .. } = &decl.kind {
             check.generics(&scope, &decl.generics, where_clause);
         }
+        let mut can_share_memory = true;
         for (v, declared) in info.variants.iter().zip(decl.variants()) {
             let last = v.fields.len().saturating_sub(1);
+            if info.kind == AdtKind::Union && v.fields.is_empty() {
+                let message = String::from("unions cannot have zero fields");
+                let error = RustError::new(Phase::Sema, decl.span, message);
+                check.errors.push(error);
+            }
             for (i, (f, declared)) in v.fields.iter().zip(declared.fields).enumerate() {
+                if v.ctor == CtorKind::Named && v.fields[..i].iter().any(|o| o.name == f.name) {
+                    let name = check.cx.sema.tys.name(f.name);
+                    let message = alloc::format!("field `{name}` is already declared");
+                    let error = RustError::new(Phase::Sema, declared.span, message);
+                    check.errors.push(error);
+                }
+                if info.kind == AdtKind::Union && can_share_memory && !check.can_share_memory(f.ty)
+                {
+                    can_share_memory = false;
+                    let message = "field must implement `Copy` or be wrapped in \
+                                   `ManuallyDrop<...>` to be used in a union";
+                    let error = RustError::new(Phase::Sema, declared.span, message);
+                    check.errors.push(error);
+                }
                 check.written(&scope, f.ty, declared.ty);
                 if info.kind != AdtKind::Struct || i != last {
                     check.sized(f.ty, declared.ty.span);

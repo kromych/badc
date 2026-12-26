@@ -69,7 +69,7 @@ impl Builder<'_, '_> {
             && self.out.closures.contains_key(&id)
         {
             let place = self.place_or_value(callee, false)?;
-            let place = self.derefs(place, derefs + inner, false, callee.span);
+            let place = self.derefs(place, derefs + inner, false, callee);
             let of = place.typed();
             let call = ClosureCall {
                 callee: expr_key(callee),
@@ -89,7 +89,7 @@ impl Builder<'_, '_> {
         let is_function = matches!(self.cx.kind(called), TyKind::FnPtr(_) | TyKind::FnDef(..));
         let place = self.place_or_value(callee, mutable)?;
         let is_value = place.is_value();
-        let place = self.derefs(place, derefs + inner, mutable, callee.span);
+        let place = self.derefs(place, derefs + inner, mutable, callee);
         let of = place.typed();
         let value = match kind {
             _ if is_value && derefs + inner == 0 => self.made(of),
@@ -144,7 +144,7 @@ impl Builder<'_, '_> {
         if !self.is_on() && place.is_value() && adjust.derefs == 0 {
             return Ok(self.made(ty));
         }
-        let place = self.derefs(place, adjust.derefs, mutable, recv.span);
+        let place = self.derefs(place, adjust.derefs, mutable, recv);
         Ok(match adjust.autoref {
             Autoref::Ref(true) => self.reserved(place, recv.span),
             Autoref::Ref(false) => self.borrowed(place, false, recv.span),

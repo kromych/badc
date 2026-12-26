@@ -920,6 +920,12 @@ fn shift_builtins_check_the_integer_and_the_count_before_folding() {
                 "shift amount `24` is too large for operand type `u24`",
             ),
             (
+                "u200",
+                "1",
+                "200",
+                "shift amount `200` is too large for operand type `u200`",
+            ),
+            (
                 "@Vector(2, u8)",
                 ".{ 2, 4 }",
                 "@Vector(2, bool){ true, false }",

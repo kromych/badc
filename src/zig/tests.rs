@@ -7619,7 +7619,9 @@ pub fn main() u8 {
     var m: i256 = -1;
     _ = &m;
     if (@as(i256, @intCast(@as(i8, -1))) != m or m > 0 or !(m < 1 << 200)) r |= 16;
-    const ov = @shlWithOverflow(x, 200);
+    // A u200 permits shifts through 199. Shift a set bit out of the
+    // top of the last word without using an invalid shift count.
+    const ov = @shlWithOverflow(x + x, 199);
     if (ov[1] != 1 or ov[0] != 0) r |= 32;
     return r;
 }

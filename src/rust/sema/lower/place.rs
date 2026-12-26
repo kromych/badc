@@ -267,17 +267,24 @@ impl Lowerer<'_> {
             }
             kind => HirExpr { kind, ..e },
         };
+        let e = self.lasting(e, mutable);
+        let op = match mutable {
+            true => UnaryOp::AddrOfMut,
+            false => UnaryOp::AddrOf,
+        };
+        unary(op, e, ty)
+    }
+
+    /// The place for a reference to `e`: a static if the place is in a temporary whose value is a
+    /// constant. The check of borrows relies on that.
+    pub(super) fn lasting(&mut self, e: HirExpr, mutable: bool) -> HirExpr {
         // Nothing can be written through a reference to an empty array.
         let is_empty = matches!(self.sema.types.get(e.ty), TypeKind::Array { len: 0, .. });
         let promoted = match !mutable || is_empty {
             true => self.sema.promoted(&e),
             false => None,
         };
-        let op = match mutable {
-            true => UnaryOp::AddrOfMut,
-            false => UnaryOp::AddrOf,
-        };
-        unary(op, promoted.unwrap_or(e), ty)
+        promoted.unwrap_or(e)
     }
 
     fn is_reborrow(&self, ty: TypeId, mutable: bool) -> bool {

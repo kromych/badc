@@ -1345,6 +1345,19 @@ pub struct Pat {
 }
 
 impl Pat {
+    /// Whether `f` holds for one of the variables, given whether it is mutable and whether it is
+    /// a reference.
+    pub fn binds(&self, f: &mut dyn FnMut(bool, bool) -> bool) -> bool {
+        self.any(&mut |p| match &p.kind {
+            PatKind::Ident { is_mut, by_ref, .. } => f(*is_mut, *by_ref),
+            PatKind::Slice(s) => {
+                let rest = s.rest.iter().filter_map(|r| r.binding.as_ref());
+                rest.into_iter().any(|b| f(b.is_mut, b.by_ref))
+            }
+            _ => false,
+        })
+    }
+
     /// Whether `f` holds for the pattern or for one inside of it.
     pub fn any(&self, f: &mut dyn FnMut(&Pat) -> bool) -> bool {
         if f(self) {

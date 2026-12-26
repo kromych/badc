@@ -564,3 +564,193 @@ true 1 6 7
 struct D { f: &'static (dyn Fn() -> u8 + Send + Sync), g: &'static dyn Fn(u8) -> u8 } static A: &D2 = &D2 { f: &|| 5 }; struct D2 { f: &'static (dyn Fn() -> u8 + Send + Sync) } const B: &D = &D { f: &|| 5, g: &|x| x + 1 }; fn main() { println!("{} {} {}", (A.f)(), (B.f)(), (B.g)(3)); }
 -- prints
 5 5 4
+== references to constants live as long as the program
+use std::ops::{Index, Deref};
+#[derive(Debug, PartialEq, Clone, Copy)] struct P { a: u32, b: (u32, u8) }
+#[derive(Debug, PartialEq)] enum E { A(u32), B { x: u32 }, C }
+trait R { fn r(&self) -> &Self { self } } impl R for u32 {} impl R for P {} impl<const N: usize> R for [u32; N] {}
+struct W([u32; 3]); impl Index<usize> for W { type Output = u32; fn index(&self, i: usize) -> &u32 { &self.0[i] } }
+impl Deref for P { type Target = u32; fn deref(&self) -> &u32 { &self.a } }
+const K: P = P { a: 71, b: (72, 7) }; const ARR: [u32; 3] = [81, 82, 83];
+fn f01() -> &'static u32 { let ref x = 101; x }
+fn f02() -> &'static u32 { let (ref x, _) = (102, 1); x }
+fn f03() -> &'static u32 { let [_, ref x, ..] = [1, 103, 3]; x }
+fn f04() -> &'static u32 { let P { b: (ref x, _), .. } = P { a: 1, b: (104, 1) }; x }
+fn f05() -> &'static u32 { match 105 { ref x => x } }
+fn f06() -> &'static u32 { match (106, 'a') { (ref x, 'a') => x, _ => &0 } }
+fn f07() -> &'static u32 { if let ref x = 107 { x } else { &0 } }
+fn f08() -> &'static u32 { if let E::A(ref x) = E::A(108) { x } else { &0 } }
+fn f09() -> &'static u32 { let &ref x = &109; x }
+fn f10() -> &'static u32 { 110.r() }
+fn f11() -> &'static [u32] { &[111, 112, 113][..] }
+fn f12() -> &'static [u32] { &[111, 112, 113][1..] }
+fn f13() -> &'static u32 { let ref x = K; &x.a }
+fn f14() -> &'static u32 { let P { a: ref x, .. } = K; x }
+fn f15() -> &'static u32 { &K.b.0 }
+fn f16() -> &'static P { K.r() }
+fn f17() -> &'static u32 { &W([1, 117, 3])[1] }
+fn f18() -> &'static u32 { let ref x = ARR[1]; x }
+fn f19() -> &'static u32 { &*P { a: 119, b: (0, 0) } }
+fn f20() -> &'static u32 { let E::B { x: ref y } = (E::B { x: 120 }) else { return &0 }; y }
+fn f21() -> &'static u32 { let ref x = if false { 1 } else { 2 }; &121 }
+fn f22() -> &'static Option<String> { let ref x = None; x }
+fn f23() -> &'static u32 { let x @ &y = &123; x }
+fn f24() -> &'static u32 { while let ref x = 124 { return x; } &0 }
+fn f25() -> &'static u32 { let ref x = 100 + 25; x }
+fn f26() -> &'static u32 { let ref x = (126); x }
+fn f27() -> &'static u32 { let ref x = { 127 }; &127 }
+fn f28() -> &'static [u32] { [128, 1].as_slice() }
+fn f29() -> &'static u32 { let x = [1, 129].last().unwrap(); x }
+fn f30() -> &'static str { let ref x = "130"; x }
+fn f31() -> &'static &'static str { let ref x = "131"; x }
+fn f32() -> &'static u32 { let (ref x, y) = (132, 5); x }
+fn f33() -> &'static [u32; 0] { let ref mut x = []; x }
+fn f34() -> &'static u32 { match K { P { ref a, .. } => a } }
+fn clobber(n: u32) -> u64 { let a = [n as u64 * 7; 300]; std::hint::black_box(&a); a.iter().sum::<u64>() + if n > 0 { clobber(n - 1) } else { 0 } }
+macro_rules! all { ($($f:ident)*) => { $( { let x = $f(); let n = clobber(30); let y = std::hint::black_box(x); println!("{} {:?}", stringify!($f), y); } )* } }
+fn main() { all!(f01 f02 f03 f04 f05 f06 f07 f08 f09 f10 f11 f12 f13 f14 f15 f16 f17 f18 f19 f20 f21 f22 f23 f24 f25 f26 f27 f28 f29 f30 f31 f32 f33 f34); }
+-- prints
+f01 101
+f02 102
+f03 103
+f04 104
+f05 105
+f06 106
+f07 107
+f08 108
+f09 109
+f10 110
+f11 [111, 112, 113]
+f12 [112, 113]
+f13 71
+f14 71
+f15 72
+f16 P { a: 71, b: (72, 7) }
+f17 117
+f18 82
+f19 119
+f20 120
+f21 121
+f22 None
+f23 123
+f24 124
+f25 125
+f26 126
+f27 127
+f28 [128, 1]
+f29 129
+f30 "130"
+f31 "131"
+f32 132
+f33 []
+f34 71
+== references to constants of every form
+use std::cell::Cell; use std::time::Duration;
+#[derive(Debug, PartialEq, Clone, Copy)] struct P { a: u32, b: (u32, u8) }
+#[derive(Debug)] struct G<T>(T, u32);
+#[derive(Debug, PartialEq)] enum E { A(u32), B { x: u32 }, C }
+trait T { const V: u32; const N: Option<u32>; } impl T for u8 { const V: u32 = 777; const N: Option<u32> = Some(778); }
+const K: P = P { a: 71, b: (72, 7) }; const ARR: [u32; 3] = [81, 82, 83]; const EMPTY: Option<Cell<u32>> = None; const NOSTR: Option<String> = None;
+fn g01() -> &'static u32 { let ref x: u32 = 101; x }
+fn g02() -> &'static u32 { &{ 102 } }
+fn g03() -> &'static std::ops::Range<u32> { &(1..103) }
+fn g04() -> &'static i32 { &-104 }
+fn g05() -> &'static u32 { &!105 }
+fn g06() -> &'static u32 { &(100 + 6) }
+fn g07() -> &'static u8 { &(107u32 as u8) }
+fn g08() -> &'static u32 { &(27 << 2) }
+fn g09() -> &'static u32 { &(109 / 1) }
+fn g10() -> &'static Option<u32> { &Some(110) }
+fn g11() -> &'static E { &E::A(111) }
+fn g12() -> &'static E { &E::B { x: 112 } }
+fn g13() -> &'static [u32; 4] { &[113; 4] }
+fn g14() -> &'static u32 { &u32::MAX }
+fn g15() -> &'static usize { &std::mem::size_of::<u64>() }
+fn g17() -> &'static Option<Cell<u32>> { &None }
+fn g18() -> &'static Option<Cell<u32>> { &EMPTY }
+fn g19() -> &'static Option<String> { &NOSTR }
+fn g20() -> &'static u32 { &(K.a + 1) }
+fn g21() -> &'static [u32] { &ARR[1..] }
+fn g22() -> &'static u32 { &ARR[5 - 4] }
+fn g23() -> &'static [&'static [u32]] { &[&[123], &[1, 2]] }
+fn g24() -> &'static dyn Fn(u32) -> u32 { &|x| x + 124 }
+fn g25() -> &'static dyn std::fmt::Debug { &125 }
+fn g26<X: T>() -> &'static u32 { &X::V }
+fn g27<X: T>() -> &'static Option<u32> { &X::N }
+fn g28<X: 'static + std::fmt::Debug>() -> &'static Option<X> { &None }
+fn g29() -> &'static G<u8> { &G(1, 129) }
+fn g30() -> &'static (P, E) { &(K, E::C) }
+fn g31() -> &'static u32 { let (_, (ref x, _)) = (1, (131, 'c')); x }
+fn g32() -> &'static u32 { let G(_, ref x) = G("a", 132); x }
+fn g33() -> &'static u32 { match (K, 2) { (P { ref a, .. }, 2) => a, _ => &0 } }
+fn g34() -> &'static u32 { match Some(134) { Some(ref x) if *x > 1 => x, _ => &0 } }
+fn g35() -> &'static u32 { let x = &K; let P { a, .. } = x; a }
+fn g36() -> &'static u32 { let x: &'static [u32] = &[1, 136]; let [_, y] = x else { return &0 }; y }
+fn g37() -> &'static u32 { (|| { let ref x = 137; x })() }
+fn g38() -> &'static u32 { let f = |k: bool| -> &'static u32 { if k { &138 } else { let ref y = 139; y } }; f(false) }
+fn g39() -> &'static str { let ref x = *"140"; x }
+fn g40() -> &'static f64 { let ref x = 1.5 * 2.0; x }
+fn g41() -> &'static bool { let ref x = 1 < 2; x }
+fn g42() -> &'static char { let ref x = 'x'; x }
+fn g43() -> &'static &'static u32 { let ref x = &143; x }
+fn g44() -> &'static u32 { let ref x = const { 100 + 44 }; x }
+fn g45() -> &'static fn() -> &'static u32 { &(g09 as fn() -> &'static u32) }
+fn g46() -> &'static (u32, u32) { let ref x = (1, ARR[2]); x }
+fn g47() -> &'static u32 { let [ref a, .., ref b] = [147, 1, 2]; if *b == 2 { a } else { b } }
+fn g48() -> &'static [u32] { let [_, ref rest @ ..] = [1, 148, 149]; rest }
+fn g49() -> &'static u32 { if let (ref x, true) = (149, 1 + 1 == 2) { x } else { &0 } }
+fn clobber(n: u32) -> u64 { let a = [n as u64 * 7; 300]; std::hint::black_box(&a); a.iter().sum::<u64>() + if n > 0 { clobber(n - 1) } else { 0 } }
+macro_rules! all { ($($f:ident)*) => { $( { let x = $f(); let n = clobber(30); let y = std::hint::black_box(x); println!("{} {:?}", stringify!($f), y); } )* } }
+fn h26() -> &'static u32 { g26::<u8>() }
+fn h27() -> &'static Option<u32> { g27::<u8>() }
+fn h28() -> &'static Option<String> { g28::<String>() }
+fn calls() { let (f, g) = (g24(), g45()); clobber(30); println!("{} {}", f(1), g()); }
+fn main() { calls(); all!(g01 g02 g03 g04 g05 g06 g07 g08 g09 g10 g11 g12 g13 g14 g15 g17 g18 g19 g20 g21 g22 g23 g25 h26 h27 h28 g29 g30 g31 g32 g33 g34 g35 g36 g37 g38 g39 g40 g41 g42 g43 g44 g46 g47 g48 g49 ); }
+-- prints
+125 109
+g01 101
+g02 102
+g03 1..103
+g04 -104
+g05 4294967190
+g06 106
+g07 107
+g08 108
+g09 109
+g10 Some(110)
+g11 A(111)
+g12 B { x: 112 }
+g13 [113, 113, 113, 113]
+g14 4294967295
+g15 8
+g17 None
+g18 None
+g19 None
+g20 72
+g21 [82, 83]
+g22 82
+g23 [[123], [1, 2]]
+g25 125
+h26 777
+h27 Some(778)
+h28 None
+g29 G(1, 129)
+g30 (P { a: 71, b: (72, 7) }, C)
+g31 131
+g32 132
+g33 71
+g34 134
+g35 71
+g36 136
+g37 137
+g38 139
+g39 "140"
+g40 3.0
+g41 true
+g42 'x'
+g43 143
+g44 144
+g46 (1, 83)
+g47 147
+g48 [148, 149]
+g49 149

@@ -1,0 +1,550 @@
+== an async closure that borrows is a closure
+use std::future::Future;
+
+fn call<F: Future<Output = ()>>(f: impl Fn() -> F) {
+    drop(f());
+}
+
+fn main() {
+    let x = 5;
+    let b = Box::new(&x);
+    call(async move || println!("{}", **b));
+}
+-- prints unlike rustc
+
+== a closure has the traits that its body allows
+fn pass<F: FnOnce() -> usize>(f: F) -> F {
+    f
+}
+
+fn twice(f: impl Fn() -> usize) -> usize {
+    f() + f()
+}
+
+fn main() {
+    let s = String::from("abc");
+    println!("{}", twice(pass(move || s.len())));
+}
+-- prints unlike rustc
+6
+== what a result captures does not depend on how a lifetime is written
+fn elided<'a>(x: &'a u8) -> impl Fn() -> &'a u8 {
+    || -> &u8 { x }
+}
+
+fn named<'a>(x: &'a u8) -> impl Fn() -> &'a u8 {
+    || -> &'a u8 { x }
+}
+
+fn main() {
+    println!("{} {}", elided(&1)(), named(&2)());
+}
+-- prints unlike rustc
+1 2
+== a closure that only names a variable becomes a function pointer
+fn main() {
+    let text = String::from("not read");
+    let f: fn() -> usize = || {
+        let _ = text;
+        7
+    };
+    println!("{} {}", f(), text);
+}
+-- prints unlike rustc
+7 not read
+== a float passed to a variadic function gets its type
+use std::ffi::{c_char, c_int};
+
+unsafe extern "C" {
+    fn printf(format: *const c_char, ...) -> c_int;
+}
+
+fn main() {
+    let x = 1.5;
+    unsafe { printf(c"%f\n".as_ptr(), x) };
+    let _: f32 = x;
+}
+-- errors unlike rustc
+9:39 can't pass `f32` to variadic function, cast to `c_double`
+== an empty visibility at the end of a macro call
+macro_rules! item {
+    ($v:vis) => { "matched" };
+}
+
+fn main() {
+    println!("{}", item!(pub));
+    println!("{}", item!());
+}
+-- prints unlike rustc
+matched
+matched
+== a cast to a pointer to a struct that ends in an object
+trait Shape {}
+struct Tagged<T: ?Sized>(u8, T);
+
+fn same_metadata(p: *const Tagged<dyn Shape>) -> *const dyn Shape {
+    p as *const dyn Shape
+}
+
+fn main() {}
+-- prints unlike rustc
+
+== the drop order of a partly moved array
+struct Loud(u8);
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        print!("{} ", self.0);
+    }
+}
+
+fn main() {
+    {
+        let _whole = [Loud(1), Loud(2), Loud(3), Loud(4)];
+    }
+    println!("| whole array");
+    {
+        let array = [Loud(1), Loud(2), Loud(3), Loud(4)];
+        let [_, _, third, _] = array;
+        std::mem::forget(third);
+    }
+    println!("| array without its third element");
+    {
+        let tuple = (Loud(1), Loud(2), Loud(3), Loud(4));
+        let (_, _, third, _) = tuple;
+        std::mem::forget(third);
+    }
+    println!("| tuple without its third field");
+}
+-- prints unlike rustc
+1 2 3 4 | whole array
+1 2 4 | array without its third element
+1 2 4 | tuple without its third field
+== the order of variables after the rest of an array pattern
+struct Noisy(u8);
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        print!("{} ", self.0);
+    }
+}
+
+fn three() -> [Noisy; 3] {
+    [Noisy(1), Noisy(2), Noisy(3)]
+}
+
+fn main() {
+    {
+        let [_a, _b, _c] = three();
+    }
+    println!("<- [a, b, c]");
+    {
+        let [.., _a, _b, _c] = three();
+    }
+    println!("<- [.., a, b, c]");
+    {
+        let [_a, .., _b, _c] = three();
+    }
+    println!("<- [a, .., b, c]");
+}
+-- prints unlike rustc
+3 2 1 <- [a, b, c]
+3 2 1 <- [.., a, b, c]
+3 2 1 <- [a, .., b, c]
+== a value that leaves a scope whose destructor panics is dropped
+use std::panic::{catch_unwind, set_hook};
+
+struct Value(&'static str);
+impl Drop for Value {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+
+struct Panics;
+impl Drop for Panics {
+    fn drop(&mut self) {
+        panic!();
+    }
+}
+
+fn returned() -> Value {
+    let _panics = Panics;
+    Value("returned")
+}
+
+fn from_block() {
+    let _value = {
+        let _panics = Panics;
+        Value("of a block")
+    };
+}
+
+fn from_loop() {
+    let _value = loop {
+        let _panics = Panics;
+        break Value("of a loop");
+    };
+}
+
+fn main() {
+    set_hook(Box::new(|_| {}));
+    for f in [|| drop(returned()), from_block, from_loop] {
+        println!("caught: {}", catch_unwind(f).is_err());
+    }
+}
+-- prints unlike rustc
+drop returned
+caught: true
+drop of a block
+caught: true
+drop of a loop
+caught: true
+== self by a reference to an alias
+struct F(u8);
+type Alias = F;
+
+impl F {
+    fn from_self(self: &Alias, _x: &u8) -> &u8 {
+        &self.0
+    }
+}
+
+fn main() {
+    println!("{}", F(1).from_self(&2));
+}
+-- prints unlike rustc
+1
+== the lifetime of a result comes from self
+struct F(u8);
+type Alias = F;
+
+impl F {
+    fn from_argument(self: &Alias, x: &u8) -> &u8 {
+        x
+    }
+}
+
+fn main() {
+    println!("{}", F(1).from_argument(&2));
+}
+-- errors unlike rustc
+6:9 lifetime may not live long enough
+== the only lifetime of the parameters is the one of the result
+fn first<'a>(x: &'a u8, _y: &'a u8) -> &u8 {
+    x
+}
+
+fn main() {
+    println!("{}", first(&1, &2));
+}
+-- prints unlike rustc
+1
+== the lifetimes in the type of self
+struct F<'a>(&'a u8);
+
+impl<'a> F<'a> {
+    fn get(self: F<'a>) -> &u8 {
+        self.0
+    }
+    fn of(x: F<'a>) -> &u8 {
+        x.0
+    }
+}
+
+fn main() {
+    println!("{} {}", F(&1).get(), F::of(F(&2)));
+}
+-- prints unlike rustc
+1 2
+== a constant pattern matches through a reference
+const ONE: u8 = 1;
+
+fn main() {
+    let number = &1;
+    match number {
+        1 => println!("the literal"),
+        _ => {}
+    }
+    match number {
+        ONE => println!("the constant"),
+        _ => {}
+    }
+}
+-- prints unlike rustc
+the literal
+the constant
+== a borrow returned on one branch ends on the other
+struct List {
+    value: u8,
+    next: Option<Box<List>>,
+}
+
+fn push(mut list: &mut Option<Box<List>>, value: u8) {
+    while let Some(node) = list {
+        if node.next.is_none() {
+            break;
+        }
+        list = &mut node.next;
+    }
+    *list = Some(Box::new(List { value, next: None }));
+}
+
+fn first_or_push(v: &mut Vec<u8>) -> Option<&mut u8> {
+    if let Some(x) = v.first_mut() {
+        return Some(x);
+    }
+    v.push(1);
+    None
+}
+
+fn main() {
+    let mut list = None;
+    push(&mut list, 1);
+    println!("{} {:?}", list.unwrap().value, first_or_push(&mut vec![2]));
+}
+-- prints unlike rustc
+1 Some(2)
+== a future that nobody uses does not use what it holds
+async fn tick() {}
+
+async fn add_twice(count: &mut u8) {
+    let later = async {
+        *count += 1;
+        tick().await;
+        *count += 1;
+    };
+    println!("{count}");
+}
+
+fn main() {
+    drop(add_twice(&mut 1));
+}
+-- prints unlike rustc
+
+== match arms with functions of different generality
+fn same<'a>(x: &'a u8, _: &'a u8) -> &'a u8 {
+    x
+}
+
+fn first<'a, 'b>(x: &'a u8, _: &'b u8) -> &'a u8 {
+    x
+}
+
+fn main() {
+    let of_first = true;
+    let f = match of_first {
+        true => first as fn(_, _) -> _,
+        false => same,
+    };
+    println!("{}", f(&1, &2));
+}
+-- prints unlike rustc
+1
+== types and borrows that would break soundness
+#![allow(dead_code, unused)]
+use std::marker::PhantomData;
+
+// A contravariant parameter loses what the type of the function implies.
+mod implied_bounds {
+    fn shorten<'a, 'b>(_: &'a &'b (), v: &'b str, _: &()) -> &'a str { v }
+    pub fn extend<'a>(x: &'a str) -> &'static str {
+        let f: fn(_, &'a str, &()) -> &'static str = shorten;
+        f(&&(), x, &())
+    }
+}
+// A bound for all lifetimes gives a supertrait whose impl needs more.
+mod supertraits {
+    trait Sup<'a, 'b> { fn conv<T>(x: &'a T) -> &'b T; }
+    trait Sub<'a, 'b, R>: Sup<'a, 'b> {}
+    struct S;
+    impl<'a: 'b, 'b> Sup<'a, 'b> for S { fn conv<T>(x: &'a T) -> &'b T { x } }
+    impl<'a, 'b> Sub<'a, 'b, &'b &'a ()> for S {}
+    fn by_super<'a, 'b, X: for<'x, 'y> Sup<'x, 'y>, T>(x: &'a T) -> &'b T { X::conv(x) }
+    fn by_sub<'a, 'b, X: for<'x, 'y> Sub<'x, 'y, &'y &'x ()>, T>(x: &'a T) -> &'b T {
+        by_super::<X, T>(x)
+    }
+    pub fn extend<'a, T>(x: &'a T) -> &'static T { by_sub::<S, T>(x) }
+}
+// The output of a closure is one type for all lifetimes.
+mod outputs {
+    trait Gives<T>: FnOnce() -> T {}
+    impl<T, F: FnOnce() -> T> Gives<T> for F {}
+    fn same<T, F: for<'a> Gives<&'a T>>(_: F, x: F::Output) -> &'static T { x }
+    pub fn extend<'a, T>(x: &'a T) -> &'static T { same(|| loop {}, x) }
+}
+// The type of what a closure returns need not be well-formed.
+mod results {
+    pub struct Forever<T: 'static>(pub T);
+    trait Call { type Out; fn call(self) -> Self::Out; }
+    impl<T, F: FnOnce() -> T> Call for F { type Out = T; fn call(self) -> T { self() } }
+    trait Keep { fn keep(self) -> Box<dyn std::any::Any>; }
+    impl<T> Keep for Forever<T> { fn keep(self) -> Box<dyn std::any::Any> { Box::new(self.0) } }
+    fn run<F: Call<Out: Keep>>(f: F) -> Box<dyn std::any::Any> { f.call().keep() }
+    pub fn store<T>(x: T) -> Box<dyn std::any::Any> { run(move || Forever(x)) }
+}
+// The associated type of an object type need not be well-formed.
+mod objects {
+    trait Tr<'a> { type A; }
+    trait Conv<'a, 'b> { fn conv<T>(x: &'b T) -> &'a T; }
+    impl<'a, 'b> Conv<'a, 'b> for &'a &'b () { fn conv<T>(x: &'b T) -> &'a T { x } }
+    pub fn extend<'b, T>(x: &'b T) -> &'static T {
+        <dyn for<'a> Tr<'a, A = &'a &'b ()> as Tr<'static>>::A::conv(x)
+    }
+}
+// A call of the function itself does not get the lifetimes that it writes.
+mod recursion {
+    pub fn extend<'a: 'a>(x: &'a u8, again: bool, out: &mut &'static u8) -> impl Sized + use<'a> {
+        if again {
+            let ref y: &'static u8 = extend::<'a>(x, false, out);
+            *out = *y;
+        }
+        x
+    }
+}
+// An element at a constant and one at a computed position can be the same.
+mod elements {
+    pub fn dangling() -> usize {
+        let mut a = [[Box::new(4)]];
+        let r = &mut a[0][{ let [row] = a; drop(row); 0 }];
+        **r
+    }
+}
+// A mutable borrow that waits for its use on one way only.
+mod two_phases {
+    pub fn aliased() -> bool {
+        let mut v = Some(0);
+        let mut r: Option<&mut i32> = None;
+        'b: { r = Some(v.insert(match true { false => break 'b, true => 1 })); }
+        let s = &v;
+        let before = *s;
+        *r.unwrap() = 2;
+        before == *s
+    }
+}
+// A method takes a lifetime of the impl that nothing determines as an empty one.
+mod empty {
+    trait Obj<'a> { fn obj(self) -> Box<dyn std::fmt::Display + 'a>; }
+    impl<'a, T: std::fmt::Display + 'a> Obj<'a> for T {
+        fn obj(self) -> Box<dyn std::fmt::Display + 'a> { Box::new(self) }
+    }
+    pub trait Show { fn show(&self) -> usize; }
+    impl<'a> Show for () where for<'b> &'b str: Obj<'a> {
+        fn show(&self) -> usize { let o = String::from("a").as_str().obj(); o.to_string().len() }
+    }
+    trait All: Show {}
+    impl All for () {}
+    pub fn call() -> usize { (&() as &dyn All).show() }
+}
+// The path of a reserved borrow leads somewhere else before the borrow is used.
+mod reserved {
+    pub fn dangling() -> u64 {
+        let (mut a, mut b) = (vec![1u64], vec![2]);
+        let mut p = &mut a;
+        let s: &u64;
+        p.push({ s = &p[0]; p = &mut b; 0 });
+        for _ in 0..64 { p.push(7); }
+        *s
+    }
+}
+// A variable need not have a well-formed type if its fields get their values later.
+mod variables {
+    pub struct Kept<T: 'static>(pub Option<T>);
+    impl<T: 'static> Drop for Kept<T> {
+        fn drop(&mut self) { let _: Box<dyn std::any::Any> = Box::new(self.0.take()); }
+    }
+    pub fn keep(x: &String) { let mut k = Kept(None); k.0 = Some(x); }
+}
+// The type of an associated constant need not be well-formed as it is written.
+mod constants {
+    trait Id<T> { type Out; }
+    impl<T, U> Id<T> for U { type Out = T; }
+    struct S<'a, 'b>(&'a (), &'b ());
+    impl<'a, 'b> S<'a, 'b> {
+        const C: <&'a &'b () as Id<fn(&'b str) -> &'a str>>::Out = |x| x;
+    }
+    pub fn extend<'b>(x: &'b str) -> &'static str { S::<'static, 'b>::C(x) }
+}
+// A pattern or `_ = ..` goes through a pointer without a value.
+mod pointers {
+    pub fn unset() { let x: &Option<u8>; let &_ = x; }
+    pub fn moved() { let x = Box::new(Box::new(1)); drop(x); _ = **x; }
+}
+// A cast changes the lifetimes in a pointer to a projection that is an object type.
+mod casts {
+    pub trait Ext<'x> {}
+    pub trait Tr { type A<'x>: ?Sized; }
+    pub struct W;
+    impl Tr for W { type A<'x> = dyn Ext<'x>; }
+    fn recast<'a, 'b, T: Tr>(p: *const T::A<'a>) -> *const T::A<'b> { p as _ }
+    pub fn change<'a>(p: *const dyn Ext<'a>) -> *const dyn Ext<'static> { recast::<W>(p) }
+}
+// An operand of inline assembly is not a use of what it has borrowed.
+mod assembly {
+    pub fn changed() {
+        let mut z = 5u32;
+        let r = &z;
+        let mut x: *const &u32 = &r;
+        let m = &mut z;
+        unsafe { std::arch::asm!("/* {x} */", x = inout(reg) x) };
+        *m = 7;
+        let _ = x;
+    }
+}
+fn main() {}
+-- errors unlike rustc
+8:54 lifetime may not live long enough
+21:9 lifetime may not live long enough
+30:52 lifetime may not live long enough
+40:55 the parameter type `T` may not live long enough
+48:9 lifetime may not live long enough
+58:9 lifetime may not live long enough
+65:17 borrow of partially moved value: `a`
+75:17 cannot borrow `v` as immutable because it is also borrowed as mutable
+92:18 lifetime bound not satisfied
+101:9 cannot borrow `*p` as mutable because it is also borrowed as immutable
+112:55 lifetime may not live long enough
+120:9 lifetime bound not satisfied
+122:23 lifetime may not live long enough
+126:51 used binding `x` isn't initialized
+127:66 use of moved value: `x`
+135:71 lifetime may not live long enough
+144:17 cannot borrow `z` as mutable because it is also borrowed as immutable
+== associated types that are well-formed only for some lifetimes
+#![allow(unused)]
+use std::marker::PhantomData;
+
+/// Turns a reference into one with another lifetime, for types that are only well-formed if the
+/// first lifetime outlives the second one.
+trait Proof<'a, 'b> { fn convert(x: &'a str) -> &'b str; }
+impl<'a, 'b> Proof<'a, 'b> for &'b &'a () { fn convert(x: &'a str) -> &'b str { x } }
+impl<'a, 'b> Proof<'a, 'b> for PhantomData<&'b &'a ()> { fn convert(x: &'a str) -> &'b str { x } }
+
+trait Has<'a, 'b> { type Of: Proof<'a, 'b>; }
+fn by_type<'a, 'b, T: ?Sized + Has<'a, 'b>>(x: &'a str) -> &'b str { T::Of::convert(x) }
+
+mod objects {
+    use super::*;
+    pub fn extend<'a>(x: &'a str) -> &'static str {
+        by_type::<dyn for<'x, 'y> Has<'x, 'y, Of = &'y &'x ()>>(x)
+    }
+}
+mod functions {
+    use super::*;
+    impl<'a, 'b, F: Fn(&'a (), &'b ()) -> R, R: Proof<'a, 'b>> Has<'a, 'b> for F { type Of = R; }
+    fn by_value<'a, 'b, T: Has<'a, 'b>>(_: T, x: &'a str) -> &'b str { by_type::<T>(x) }
+    fn item<'a, 'b>(_: &'a (), _: &'b ()) -> PhantomData<&'b &'a ()> { PhantomData }
+    pub fn by_item<'a>(x: &'a str) -> &'static str { by_value(item, x) }
+    pub fn by_pointer<'a>(x: &'a str) -> &'static str {
+        by_value(item as for<'x, 'y> fn(&'x (), &'y ()) -> PhantomData<&'y &'x ()>, x)
+    }
+}
+mod parameters {
+    pub fn use_it<'a>(x: &'a str, f: fn(&str) -> &'static &'_ ()) { f(x); }
+}
+fn main() {}
+-- errors unlike rustc
+16:9 lifetime may not live long enough
+24:54 lifetime may not live long enough
+26:9 lifetime may not live long enough
+30:69 borrowed data escapes outside of function

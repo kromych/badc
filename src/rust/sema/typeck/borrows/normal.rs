@@ -408,6 +408,10 @@ impl Borrows<'_, '_> {
     /// The bounds that the type itself has: those of the associated type that a projection
     /// names, of an `impl Trait` type, or of the trait of an object.
     pub(super) fn own_bounds(&mut self, live: &Live) -> Vec<Fact> {
+        let live = &Live {
+            ty: live.ty,
+            lives: self.lives.settled(&live.lives),
+        };
         let mut of_owner = Vec::new();
         let known = match self.cx.kind(live.ty) {
             TyKind::Proj(ASYNC_FN_MUT | ASYNC_FN_ONCE, _, args) => {

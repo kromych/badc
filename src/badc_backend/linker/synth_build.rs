@@ -609,6 +609,7 @@ fn synth_program(
         data_pad_ranges: Vec::new(),
         data_align_marks: Vec::new(),
         entry_pc: 0,
+        unwind: None,
         warnings: Vec::new(),
         diag_control: Default::default(),
         notes: Vec::new(),
@@ -807,6 +808,7 @@ fn x86_64_unwind(
             steps,
             saves,
             exits,
+            landings: Vec::new(),
         });
     }
     Ok(out)
@@ -842,6 +844,7 @@ fn aarch64_unwind(
             steps,
             exits,
             saves,
+            landings: Vec::new(),
         });
     }
     Ok(out)

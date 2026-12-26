@@ -18,9 +18,11 @@ pub mod clone {
     }
     unsafe impl<T: Clone> CloneToUninit for [T] {
         unsafe fn clone_to_uninit(&self, dest: *mut u8) {
-            for (i, value) in self.iter().enumerate() {
-                unsafe { (dest as *mut T).add(i).write(value.clone()) }
+            let mut clones = unsafe { crate::mem::__Written::at(dest as *mut T) };
+            for value in self {
+                unsafe { clones.push(value.clone()) };
             }
+            clones.keep();
         }
     }
     unsafe impl CloneToUninit for str {
@@ -69,14 +71,7 @@ pub mod clone {
     unsafe impl<T: TrivialClone, const N: usize> TrivialClone for [T; N] {}
     impl<T: Clone, const N: usize> Clone for [T; N] {
         fn clone(&self) -> [T; N] {
-            let mut out = crate::mem::MaybeUninit::<[T; N]>::uninit();
-            let ptr = out.as_mut_ptr() as *mut T;
-            let mut i: usize = 0;
-            while i < N {
-                unsafe { ptr.add(i).write(Clone::clone(&self[i])); }
-                i += 1;
-            }
-            unsafe { out.assume_init() }
+            crate::array::from_fn(|i| self[i].clone())
         }
     }
     const impl<T: ?Sized> Clone for &T { #[inline] fn clone(&self) -> &T { *self } }

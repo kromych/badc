@@ -25,6 +25,7 @@ use crate::rust::types::*;
 
 use super::abi::RustReturnAbi;
 use super::int128::*;
+use super::unwind::Landings;
 use super::{ModuleIrGen, load_kind_for, store_kind_for};
 
 mod atomic;
@@ -77,6 +78,7 @@ pub(super) struct FnIrGen<'a, 'b> {
     endless: Vec<i64>,
     /// The place of the current expression.
     pub(super) span: Span,
+    pub(super) landings: Landings,
 }
 
 fn extract_naked_asm_block(block: &HirBlock) -> Option<&str> {
@@ -317,20 +319,23 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
             async_poll_bbs.push(b.new_block());
         }
         let state = b.load(sp, LoadKind::U32);
+        let running = meta.running();
+        let waits = b.binop_imm(BinOp::Ult, state, running);
+        let bb_disp = b.new_block();
+        b.branch_zero(waits, bb_poison, bb_disp);
+        b.switch_to(bb_disp);
+        // If a panic leaves the coroutine, this is its last state.
+        let running = b.imm(running);
+        b.store(sp, running, StoreKind::I32);
         if async_poll_bbs.is_empty() {
-            b.branch_zero(state, bb_start, bb_poison);
+            b.jmp(bb_start);
         } else {
-            let n_states = (1 + async_poll_bbs.len()) as i64;
-            let inb = b.binop_imm(BinOp::Ult, state, n_states);
-            let bb_disp = b.new_block();
-            b.branch_zero(inb, bb_poison, bb_disp);
-            b.switch_to(bb_disp);
             let mut targets = Vec::with_capacity(1 + async_poll_bbs.len());
             targets.push(bb_start);
             targets.extend_from_slice(&async_poll_bbs);
             b.jump_table(state, targets);
         }
-        async_start_and_poison = Some((bb_start, bb_poison));
+        async_start_and_poison = Some((bb_start, bb_poison, state));
     }
 
     let overflow_checks = m.hir.overflow_checked.contains(&f.id);
@@ -352,19 +357,23 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
         open: HashSet::default(),
         endless: Vec::new(),
         span: f.span,
+        landings: Landings::default(),
     };
 
     ir.set_src(f.span);
-    if let Some((bb_start, bb_poison)) = async_start_and_poison {
+    if let Some((bb_start, bb_poison, state)) = async_start_and_poison
+        && let Some(meta) = &f.async_meta
+    {
         ir.b.switch_to(bb_poison);
+        let has_panicked = ir.b.binop_imm(BinOp::Eq, state, meta.running());
+        ir.trap_if(has_panicked, Check::AsyncPanicked, &[]);
         ir.fail(Check::AsyncResumed, &[]);
         ir.terminated = false;
         ir.b.switch_to(bb_start);
-        if let Some(meta) = &f.async_meta {
-            ir.emit_cancel(None, &meta.unresumed);
-        }
+        ir.emit_cancel(None, &meta.unresumed);
     }
     ir.return_block(&f.body);
+    ir.emit_landings();
     ir.b.close_dead_blocks();
     ir.b.place_region_members();
     ir.b.set_end_pc(ent_pc + 1);
@@ -545,13 +554,18 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
     }
 
-    pub(super) fn emit_async_pending_return(&mut self) {
+    /// Returns `Poll::Pending`. The coroutine goes on in `state`.
+    pub(super) fn emit_async_pending_return(&mut self, state: i64) {
         if self.terminated {
             return;
         }
         let Some(meta) = self.f.async_meta.as_ref() else {
             return;
         };
+        if let Some(at) = self.async_self_ptr {
+            let state = self.b.imm(state);
+            self.b.store(at, state, StoreKind::I32);
+        }
         let pending = meta.pending_variant_idx as usize;
         let dst = self.result_memory();
         let value = self.make_variant(meta.poll_enum_ty, pending, &[], dst);
@@ -561,9 +575,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     /// Without a context, the coroutine is being dropped: that drops the future that it waits
     /// for, runs `drops`, and is the end of the coroutine.
     fn emit_cancel(&mut self, awaited: Option<(ValueId, FnId)>, drops: &HirBlock) {
-        let (Some(meta), Some(state)) = (self.f.async_meta.as_ref(), self.async_self_ptr) else {
+        let Some(meta) = self.f.async_meta.as_ref() else {
             return;
         };
+        let around = self.landings.live;
         let context = meta.cx_local;
         let ty = self.f.locals[context.0 as usize].ty;
         let context = self.load_local_val(context, ty);
@@ -575,17 +590,26 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             self.emit_drop_at(future, drop_fn);
         }
         let _ = self.eval_block(drops);
-        if !self.terminated {
-            let done = self.b.imm(u32::MAX as i64);
-            self.b.store(state, done, StoreKind::I32);
-            self.emit_async_pending_return();
-        }
+        self.emit_async_pending_return(HirAsyncMeta::DONE);
+        self.landings.live = around;
         self.terminated = false;
         self.b.switch_to(bb_resume);
     }
 
+    /// Drops the future for which the coroutine waits at the place `at`.
+    pub(super) fn drop_awaited(&mut self, at: u32) {
+        let Some(meta) = self.f.async_meta.as_ref() else {
+            return;
+        };
+        if let Some(drop_fn) = meta.await_points[at as usize].drop_fn {
+            let place = AggDst::AsyncStateOffset(meta.await_storage_offset as i64);
+            let address = self.agg_dst_addr(place);
+            self.emit_drop_at(address, drop_fn);
+        }
+    }
+
     /// Calls the function `drop_fn` for the value at `address`.
-    fn emit_drop_at(&mut self, address: ValueId, drop_fn: FnId) {
+    pub(super) fn emit_drop_at(&mut self, address: ValueId, drop_fn: FnId) {
         let mut callee = self.callee(drop_fn);
         callee.first = Some(address);
         self.emit_call(callee, &[], TY_UNIT, None);
@@ -876,6 +900,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let n = args.len();
         let conv = CallConv::Target;
         self.b.call(pc, args, n, false, FpMask::EMPTY, conv);
+        self.after_call();
         self.end_code();
     }
 
@@ -903,11 +928,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         text.push_str(msg);
         text.push('\n');
         self.emit_write_stderr_bytes(text.as_bytes());
-        if let Some(pc) = self.m.try_unwind_ent_pc {
-            let _ = self
-                .b
-                .call(pc, Vec::new(), 0, false, FpMask::EMPTY, CallConv::Target);
-        }
         let abort_bind = self.m.ensure_c_binding("abort");
         let _ = self
             .b
@@ -969,7 +989,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.b.jmp(bb_next);
                 self.b.switch_to(bb_else);
                 self.close_scope();
+                let around = self.landings.live;
                 let _ = self.eval_block(&l.otherwise);
+                self.landings.live = around;
                 if !self.terminated {
                     self.trap();
                 }
@@ -982,6 +1004,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let _ = self.eval_expr(expr);
                 self.close_scope();
             }
+            HirStmt::Cleanup(id) => self.enter_cleanup(*id),
         }
     }
 
@@ -1076,7 +1099,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     /// Evaluates a value, into `dst` if it needs memory, and then the statements after it.
     fn eval_then(&mut self, t: &HirThen, dst: Option<AggDst>) -> IrVal {
         let value = self.eval_expr_into(&t.value, dst);
-        let _ = self.eval_block(&t.last);
+        match t.held {
+            Some(held) if !self.terminated => self.hold(value, t.value.ty, held, &t.last),
+            _ => {
+                let _ = self.eval_block(&t.last);
+            }
+        }
         match self.terminated {
             true => IrVal::Void,
             false => value,
@@ -1151,7 +1179,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if !self.terminated
             && let Some(state) = self.async_self_ptr
         {
-            let done = self.b.imm(u32::MAX as i64);
+            let done = self.b.imm(HirAsyncMeta::DONE);
             self.b.store(state, done, StoreKind::I32);
         }
         value
@@ -1486,6 +1514,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             HirExprKind::VaArg(list) => self.va_arg(list, ty),
             HirExprKind::Block { label_id, block } => {
                 if let Some(lid) = *label_id {
+                    let around = self.landings.live;
                     let merge_bb = self.b.new_block();
                     let rslot = if !self.types().is_zero_sized(ty) {
                         Some((self.alloc_temp_slot(ty), ty))
@@ -1516,6 +1545,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     }
                     self.targets.remove(&lid);
                     self.terminated = false;
+                    self.landings.live = around;
                     self.b.switch_to(merge_bb);
                     if let Some((rs, rt)) = rslot {
                         self.load_irval_from_slot(rs, rt)
@@ -1533,6 +1563,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             } => self.eval_if(cond, then_blk, else_expr.as_deref(), ty, None),
             HirExprKind::Match(m) => self.eval_match_into(&m.scrutinee, &m.arms, ty, None),
             HirExprKind::Loop { label_id, body } => {
+                let around = self.landings.live;
                 let bb_head = self.b.new_block();
                 let bb_exit = self.b.new_block();
                 let rslot = if !self.types().is_zero_sized(ty) {
@@ -1558,6 +1589,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     self.b.jmp(bb_head);
                 }
                 self.targets.remove(label_id);
+                self.landings.live = around;
                 if ty == TY_NEVER {
                     self.terminated = true;
                     IrVal::Void
@@ -1883,87 +1915,34 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.b.intrinsic(Intrinsic::CpuRelax as i64, Vec::new());
                 IrVal::Void
             }
-            HirExprKind::DropBoxDyn { ptr: fat, free_mem } => {
-                let fv = self.eval_expr(fat);
+            HirExprKind::DropDyn(ptr) => {
+                let object = self.eval_expr(ptr);
                 if self.terminated {
                     return IrVal::Void;
                 }
-                let faddr = self.materialize_addr(fv, fat.ty);
-                let data_ptr = self.b.load(faddr, LoadKind::I64);
-                let vt_slot = self.b.binop_imm(BinOp::Add, faddr, 8);
-                let vtable_ptr = self.b.load(vt_slot, LoadKind::I64);
-
-                // Call vtable word 0 (`drop_in_place`) if non-null.
-                let drop_fn = self.b.load(vtable_ptr, LoadKind::I64);
-                let bb_call = self.b.new_block();
-                let bb_after_drop = self.b.new_block();
-                self.b.branch_nonzero(drop_fn, bb_call, bb_after_drop);
+                let object = self.materialize_addr(object, ptr.ty);
+                let data = self.b.load(object, LoadKind::I64);
+                let vtable = self.b.binop_imm(BinOp::Add, object, 8);
+                let vtable = self.b.load(vtable, LoadKind::I64);
+                // The first word is null if there is nothing to drop.
+                let drop_fn = self.b.load(vtable, LoadKind::I64);
+                let (bb_call, bb_done) = (self.b.new_block(), self.b.new_block());
+                self.b.branch_nonzero(drop_fn, bb_call, bb_done);
                 self.b.switch_to(bb_call);
-                let mut w = ArgWidths::default();
-                w.set(0, 8);
-                let dc = self.b.call_indirect(
-                    drop_fn,
-                    vec![data_ptr],
-                    false,
-                    1,
-                    false,
-                    FpMask::EMPTY,
-                    CallConv::Target,
-                );
-                self.b.set_call_arg_widths(dc, w);
-                self.b.jmp(bb_after_drop);
-                self.b.switch_to(bb_after_drop);
-
-                if *free_mem {
-                    // Free heap memory if vtable word 1 (`size`) > 0.
-                    let sz_slot = self.b.binop_imm(BinOp::Add, vtable_ptr, 8);
-                    let sz = self.b.load(sz_slot, LoadKind::I64);
-                    let bb_free = self.b.new_block();
-                    let bb_done = self.b.new_block();
-                    self.b.branch_nonzero(sz, bb_free, bb_done);
-                    self.b.switch_to(bb_free);
-                    let free_ptr = if self.m.target.is_windows() {
-                        let align_slot = self.b.binop_imm(BinOp::Add, vtable_ptr, 16);
-                        let align = self.b.load(align_slot, LoadKind::I64);
-                        let sixteen = self.b.imm(16);
-                        let is_over = self.b.binop(BinOp::Ugt, align, sixteen);
-                        let slot = self.b.alloc_synthetic_local();
-                        self.b.store_local(slot, data_ptr, StoreKind::I64);
-                        let bb_over = self.b.new_block();
-                        let bb_call = self.b.new_block();
-                        self.b.branch_nonzero(is_over, bb_over, bb_call);
-                        self.b.switch_to(bb_over);
-                        let hdr_addr = self.b.binop_imm(BinOp::Sub, data_ptr, 8);
-                        let raw_ptr = self.b.load(hdr_addr, LoadKind::I64);
-                        self.b.store_local(slot, raw_ptr, StoreKind::I64);
-                        self.b.jmp(bb_call);
-                        self.b.switch_to(bb_call);
-                        self.b.load_local(slot, LoadKind::I64)
-                    } else {
-                        data_ptr
-                    };
-                    let mut fw = ArgWidths::default();
-                    fw.set(0, 8);
-                    let fc = if let Some(fs_free_pc) = self.m.freestanding_alloc_pc_for("free") {
-                        self.b.call(
-                            fs_free_pc,
-                            vec![free_ptr],
-                            1,
-                            false,
-                            FpMask::EMPTY,
-                            CallConv::Target,
-                        )
-                    } else {
-                        let free_b = self.m.ensure_c_binding("free");
-                        self.b
-                            .call_ext(free_b, vec![free_ptr], FpMask::EMPTY, false)
-                    };
-                    self.b.set_call_arg_widths(fc, fw);
-                    self.b.jmp(bb_done);
-                    self.b.switch_to(bb_done);
-                }
+                let mut widths = ArgWidths::default();
+                widths.set(0, 8);
+                let (args, fp) = (vec![data], FpMask::EMPTY);
+                let conv = CallConv::Target;
+                let call = self
+                    .b
+                    .call_indirect(drop_fn, args, false, 1, false, fp, conv);
+                self.b.set_call_arg_widths(call, widths);
+                self.after_call();
+                self.b.jmp(bb_done);
+                self.b.switch_to(bb_done);
                 IrVal::Void
             }
+            HirExprKind::Catch(call) => self.eval_catch(call),
             HirExprKind::Discriminant(ptr) => {
                 let v = self.eval_expr(ptr);
                 if self.terminated {
@@ -2042,7 +2021,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let await_off = meta.await_storage_offset as i64;
                 let cx_local = meta.cx_local;
                 let cx_ty = self.f.locals[cx_local.0 as usize].ty;
-                let n_awaits = meta.await_points.len();
                 let ap_drop_fn = meta.await_points[*await_idx as usize].drop_fn;
 
                 // 1. Evaluate the sub-future directly into State's unioned await storage.
@@ -2065,9 +2043,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     return IrVal::Void;
                 }
 
-                // 2. Persist state = await_idx + 1 and transfer to the resume/poll block.
-                let st_val = self.b.imm((*await_idx + 1) as i64);
-                self.b.store(sp, st_val, StoreKind::I32);
+                // 2. Transfer to the resume/poll block.
+                let waiting = i64::from(*await_idx) + 1;
                 let bb_poll = self.async_poll_bbs[*await_idx as usize];
                 self.b.jmp(bb_poll);
                 self.b.switch_to(bb_poll);
@@ -2098,7 +2075,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     }
                     (None, None) => return IrVal::Void,
                 };
+                self.landings.live.awaited = ap_drop_fn.map(|_| *await_idx);
                 let poll_res = self.emit_call(callee, &[cx_arg], *poll_ret_ty, None);
+                self.landings.live.awaited = None;
 
                 // The `Poll` of the future has the same variants as that of this coroutine.
                 let ready = meta.ready_variant_idx as usize;
@@ -2106,7 +2085,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 match self.test_variant(poll_res, None, *poll_ret_ty, pending) {
                     // A future that never ends.
                     Test::Always => {
-                        self.emit_async_pending_return();
+                        self.emit_async_pending_return(waiting);
                         return IrVal::Void;
                     }
                     Test::Never => {}
@@ -2114,15 +2093,13 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                         let (bb_pending, bb_ready) = (self.b.new_block(), self.b.new_block());
                         self.b.branch_nonzero(is_pending, bb_pending, bb_ready);
                         self.b.switch_to(bb_pending);
-                        self.emit_async_pending_return();
+                        self.emit_async_pending_return(waiting);
                         self.terminated = false;
                         self.b.switch_to(bb_ready);
                     }
                 }
                 let (ready_val, ..) = self.variant_field(poll_res, None, *poll_ret_ty, ready, 0);
 
-                let running_st = self.b.imm((n_awaits + 1) as i64);
-                self.b.store(sp, running_st, StoreKind::I32);
                 if let Some(drop_fn) = ap_drop_fn {
                     self.emit_drop_at(await_ptr, drop_fn);
                 }

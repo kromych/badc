@@ -211,6 +211,7 @@ impl BlockPlan {
                 CondShape::Jump(t) | CondShape::Branch { other: t, .. } => t,
             },
             Terminator::AsmGoto { table } => func.jump_tables[table as usize][0],
+            Terminator::Invoke { normal, .. } => normal,
             _ => return None,
         };
         (!self.falls_into(b, t)).then_some(t)

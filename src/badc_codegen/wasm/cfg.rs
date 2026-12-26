@@ -327,6 +327,8 @@ impl<'a> TreeBuilder<'a> {
             Terminator::Return(rv) => StructTerm::Return(rv),
             Terminator::TailExt(idx) => StructTerm::TailExt(idx),
             Terminator::Unreachable => StructTerm::Unreachable,
+            // A panic ends the program on WebAssembly.
+            Terminator::Invoke { normal, .. } => StructTerm::Jmp(self.do_branch(x, normal)),
             Terminator::GotoIndirect { .. } | Terminator::AsmGoto { .. } => {
                 unreachable!("GotoIndirect/AsmGoto handled outside reducible tree")
             }

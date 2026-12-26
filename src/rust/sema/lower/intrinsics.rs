@@ -142,6 +142,11 @@ impl Lowerer<'_> {
             // The word after the address in a wide pointer.
             "ptr_metadata" | "slice_len" => HirExprKind::SliceLen(Box::new(values.remove(0))),
             "slice_ptr" => HirExprKind::SlicePtr(Box::new(values.remove(0))),
+            "catch_panic" => {
+                let args = values.split_off(1);
+                let callee = Box::new(values.remove(0));
+                HirExprKind::Catch(Box::new(HirCallIndirect { callee, args }))
+            }
             "__compiler_fence" => HirExprKind::CompilerFence,
             "spin_loop" => HirExprKind::SpinLoop,
             _ => {

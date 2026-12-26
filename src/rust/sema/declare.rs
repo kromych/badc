@@ -157,7 +157,7 @@ impl Sema {
                 self.checks.insert(check, id);
             }
         }
-        self.try_unwind = self.library_fn("panic", "$badc_try_unwind")?;
+        self.unwind = self.unwind_fns()?;
         let of_env = |name: &str| match self.library_name("env", name) {
             Some(ValueName::Static(id)) => Some(id),
             _ => None,
@@ -168,6 +168,26 @@ impl Sema {
         let roots = self.globals.iter().filter(|g| g.is_root()).map(|g| g.id);
         let roots: Vec<GlobalId> = roots.chain(self.args.into_iter().flatten()).collect();
         roots.into_iter().try_for_each(|id| self.use_static(id))
+    }
+
+    /// The functions of the library for panics that run cleanups, if the program has them.
+    fn unwind_fns(&mut self) -> Res<Option<HirUnwind>> {
+        if !self.config.unwinds {
+            return Ok(None);
+        }
+        let mut of = |module, name| self.library_fn(module, name);
+        let (enter, resume) = (of("$unwind", "enter")?, of("$unwind", "resume")?);
+        let cannot_unwind = of("panicking", "panic_cannot_unwind")?;
+        let table = of("$unwind", "frames")?;
+        let of_frames = enter.zip(resume).zip(cannot_unwind).zip(table);
+        Ok(
+            of_frames.map(|(((enter, resume), cannot_unwind), table)| HirUnwind {
+                enter,
+                resume,
+                cannot_unwind,
+                table,
+            }),
+        )
     }
 
     /// The functions that the program has although nothing in it refers to them: the exported

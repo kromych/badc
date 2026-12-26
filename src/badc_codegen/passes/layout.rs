@@ -795,6 +795,10 @@ fn lay_out(
                             stack.push(t);
                         }
                     }
+                    Terminator::Invoke { normal, cleanup } => {
+                        cold.push(cleanup);
+                        stack.push(normal);
+                    }
                     // Label targets first (reversed), fall-through
                     // (row 0) last so it pops first and chains.
                     Terminator::AsmGoto { table } => {

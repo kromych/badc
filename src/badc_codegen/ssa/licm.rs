@@ -833,7 +833,11 @@ fn plan_loads_with(
                 .rev()
                 .find(|&v| !matches!(alias.effect(func, v, dest), Effect::None))
             {
-                Some(w) if w + 1 == range.end => At::After(w),
+                // Nothing goes behind a call that a panic can leave.
+                Some(w) if w + 1 == range.end => match func.blocks[dest as usize].terminator {
+                    Terminator::Invoke { .. } => return None,
+                    _ => At::After(w),
+                },
                 Some(w) => At::Before(w + 1),
                 None => At::Before(at),
             };

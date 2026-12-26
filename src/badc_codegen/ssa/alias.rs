@@ -2916,6 +2916,7 @@ mod tests {
                 extra_arg_widths: alloc::vec::Vec::new(),
                 ret_type_tag: None,
                 must_tail: false,
+                on_panic: Default::default(),
             })
         };
         let mut f_ro = func(alloc::vec![

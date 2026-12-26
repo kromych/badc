@@ -235,6 +235,17 @@ pub const DW_LANG_RUST: u8 = 0x1c;
 /// `DW_AT_language` of a Zig unit (std's `dwarf/LANG.zig`).
 pub const DW_LANG_ZIG: u8 = 0x27;
 
+/// The functions, by their entry PCs, with which a program takes a panic from frame to frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnwindFns {
+    /// Leaves the frame of its caller, a function without a frame of its own.
+    pub enter: usize,
+    /// Goes on with the panic after a cleanup.
+    pub resume: usize,
+    /// Has the table of the frames in place of its code.
+    pub table: usize,
+}
+
 #[derive(Debug, Clone)]
 pub struct Program {
     /// Target the unit was compiled for. Sole source of the target
@@ -336,6 +347,8 @@ pub struct Program {
     /// at scope exit).
     pub data_align_marks: Vec<(i64, i64)>,
     pub entry_pc: usize,
+    /// `None` for a program without panics that run cleanups.
+    pub unwind: Option<UnwindFns>,
     /// Every cataloged diagnostic the front end reported, with the
     /// level it resolved to. `Diagnostic` prints itself, so a caller
     /// that only dumps them needs to know nothing more.
@@ -640,6 +653,7 @@ impl Program {
             data_pad_ranges: Vec::new(),
             data_align_marks: Vec::new(),
             entry_pc: 0,
+            unwind: None,
             warnings: Vec::new(),
             diag_control: Default::default(),
             notes: Vec::new(),
@@ -1153,6 +1167,7 @@ impl DataOffsets for Program {
             data_pad_ranges,
             data_align_marks,
             entry_pc: _,
+            unwind: _,
             warnings: _,
             diag_control: _,
             notes: _,

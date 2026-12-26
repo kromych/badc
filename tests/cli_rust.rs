@@ -2847,3 +2847,84 @@ fn a_unit_of_many_crates_gives_freed_memory_back() {
     assert_eq!(setting(2), "None");
     assert_eq!(setting(40), "Some(\"0\")");
 }
+
+/// A panic ends the program after the destructors of `main`, or at once where it cannot go on:
+/// at the border of a function whose ABI does not unwind, in a cleanup, without memory, and
+/// everywhere with `--rust-panic=abort`.
+#[test]
+fn panics_that_end_the_program() {
+    let dir = TempDir::new("panic-ends");
+    let source = dir.join("main.rs");
+    let text = r#"
+struct Drops;
+impl Drop for Drops {
+    fn drop(&mut self) {
+        println!("dropped");
+    }
+}
+struct Panics;
+impl Drop for Panics {
+    fn drop(&mut self) {
+        panic!("second")
+    }
+}
+extern "C" fn border() {
+    let _inside = Drops;
+    panic!("at the border")
+}
+fn main() {
+    let which = std::env::args().nth(1).unwrap();
+    let _outer = Drops;
+    match which.as_str() {
+        "main" => panic!("in main"),
+        "border" => border(),
+        "cleanup" => {
+            let _panics = Panics;
+            panic!("first")
+        }
+        _ => std::alloc::handle_alloc_error(std::alloc::Layout::new::<[u8; 123]>()),
+    }
+}
+"#;
+    std::fs::write(&source, text).unwrap();
+    let unwinds: [(&str, &str, &[&str]); 4] = [
+        ("main", "dropped\n", &["in main"]),
+        (
+            "border",
+            "dropped\n",
+            &["at the border", "panic in a function that cannot unwind"],
+        ),
+        (
+            "cleanup",
+            "",
+            &["first", "second", "panic in a destructor during cleanup"],
+        ),
+        ("memory", "", &["memory allocation of 123 bytes failed"]),
+    ];
+    let aborts: [(&str, &str, &[&str]); 1] = [("main", "", &["in main"])];
+    for flags in [&[][..], &["-O"], &["--rust-panic=abort"]] {
+        let program = exe_path(&dir, "main");
+        let mut command = badc();
+        let out = command.args(flags).arg(&source).arg("-o").arg(&program);
+        let out = out.output().unwrap();
+        let errors = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{flags:?}: {errors}");
+        let aborting = flags.contains(&"--rust-panic=abort");
+        for &(which, printed, messages) in if aborting { &aborts[..] } else { &unwinds } {
+            let run = Command::new(&program).arg(which).output().unwrap();
+            let errors = String::from_utf8_lossy(&run.stderr);
+            let at = format!("{flags:?} {which}: {:?} {errors}", run.status);
+            let returns = which == "main" && !aborting;
+            assert_eq!(run.status.code() == Some(101), returns, "{at}");
+            assert!(!run.status.success(), "{at}");
+            assert_eq!(String::from_utf8_lossy(&run.stdout), printed, "{at}");
+            let mut rest = &*errors;
+            for message in messages {
+                let found = rest
+                    .find(message)
+                    .unwrap_or_else(|| panic!("{message}? {at}"));
+                rest = &rest[found..];
+            }
+        }
+    }
+}

@@ -14,6 +14,7 @@ pub mod dump;
 pub(crate) mod early_exit;
 pub mod emit_common;
 pub mod float_bits;
+pub(crate) mod frame_table;
 pub(crate) mod licm;
 pub(crate) mod liveness;
 pub(crate) mod loop_saves;

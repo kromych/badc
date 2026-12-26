@@ -50,6 +50,19 @@ pub struct HirGlobalAllocator {
     pub dealloc_fn: FnId,
 }
 
+/// The functions of the library that take a panic from one frame to the next.
+#[derive(Debug, Clone, Copy)]
+pub struct HirUnwind {
+    /// Leaves the frame of its caller, a function without a frame of its own.
+    pub enter: FnId,
+    /// Goes on with the panic after a cleanup.
+    pub resume: FnId,
+    /// Ends the program, for a panic that leaves a function whose ABI does not allow that.
+    pub cannot_unwind: FnId,
+    /// Has the table of the frames in place of its code.
+    pub table: FnId,
+}
+
 #[derive(Debug, Clone)]
 pub struct HirProgram {
     pub types: TypeTable,
@@ -68,8 +81,8 @@ pub struct HirProgram {
     pub checks: BTreeMap<Check, FnId>,
     /// The statics for the parameters of `main`, their number and their address.
     pub args: Option<[GlobalId; 2]>,
-    /// Ends the current function call as a panic does, if the program catches panics.
-    pub try_unwind: Option<FnId>,
+    /// Without it a panic ends the program.
+    pub unwind: Option<HirUnwind>,
     /// `core::panic::Location`
     pub location_ty: Option<TypeId>,
     /// The functions whose last parameter is the `Location` of their caller.
@@ -92,10 +105,11 @@ pub enum Check {
     RemByZero,
     Bounds,
     AsyncResumed,
+    AsyncPanicked,
 }
 
 impl Check {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::AddOverflow,
         Self::SubOverflow,
         Self::MulOverflow,
@@ -108,6 +122,7 @@ impl Check {
         Self::RemByZero,
         Self::Bounds,
         Self::AsyncResumed,
+        Self::AsyncPanicked,
     ];
 
     pub fn overflow(op: BinOpKind) -> Self {
@@ -168,6 +183,10 @@ impl Check {
                 "attempt to calculate the remainder with a divisor of zero",
             ),
             Self::Bounds => ("panic_bounds_check", "index out of bounds"),
+            Self::AsyncPanicked => (
+                "panic_const_async_fn_resumed_panic",
+                "`async fn` resumed after panicking",
+            ),
             Self::AsyncResumed => (
                 "panic_const_async_fn_resumed",
                 "`async fn` resumed after completion",
@@ -270,6 +289,16 @@ pub struct HirAsyncMeta {
     pub unresumed: HirBlock,
 }
 
+/// The states of a coroutine. It starts with 0, and waits at the place `i` in the state `i + 1`.
+impl HirAsyncMeta {
+    pub const DONE: i64 = u32::MAX as i64;
+
+    /// The state while it runs, which stays if a panic leaves it.
+    pub fn running(&self) -> i64 {
+        self.await_points.len() as i64 + 1
+    }
+}
+
 /// The name of a function or a static in the object file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinkName {
@@ -346,11 +375,29 @@ pub struct HirFn {
     pub ret: TypeId,
     pub locals: Vec<HirLocal>,
     pub body: HirBlock,
+    pub cleanups: Vec<HirCleanup>,
     pub async_meta: Option<HirAsyncMeta>,
     pub span: Span,
 }
 
+/// The index of one of the cleanups of a function.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CleanupId(pub u32);
+
+/// What runs when a panic leaves the code in which this is in force.
+#[derive(Debug, Clone)]
+pub struct HirCleanup {
+    pub block: HirBlock,
+    /// What runs after that.
+    pub outer: Option<CleanupId>,
+}
+
 impl HirFn {
+    /// The body, and what a panic runs.
+    pub fn blocks(&self) -> impl Iterator<Item = &HirBlock> {
+        core::iter::once(&self.body).chain(self.cleanups.iter().map(|c| &c.block))
+    }
+
     pub fn symbol(&self) -> String {
         self.head.symbol(self.id)
     }
@@ -368,6 +415,7 @@ impl HirFn {
                 ty: ret,
                 span,
             },
+            cleanups: Vec::new(),
             async_meta: None,
             span,
         }
@@ -579,6 +627,8 @@ pub enum HirStmt {
         span: Span,
     },
     LetElse(Box<HirLetElse>),
+    /// From here on, in the order of evaluation, a panic runs this.
+    Cleanup(Option<CleanupId>),
 }
 
 /// `let pat = init else { otherwise };`.
@@ -1038,7 +1088,7 @@ impl HirExpr {
 impl HirBlock {
     /// Where the value of the block is. Its own variables end with it.
     pub fn source(&self, types: &TypeTable) -> Source {
-        let declares = |s: &HirStmt| !matches!(s, HirStmt::Expr { .. });
+        let declares = |s: &HirStmt| !matches!(s, HirStmt::Expr { .. } | HirStmt::Cleanup(_));
         match &self.tail {
             Some(e) if !self.stmts.iter().any(declares) => e.source(types),
             _ => Source::Own,
@@ -1149,6 +1199,16 @@ pub struct HirAwait {
 pub struct HirThen {
     pub value: HirExpr,
     pub last: HirBlock,
+    pub held: Option<HirHeld>,
+}
+
+/// How a panic drops the value that is kept.
+#[derive(Debug, Clone, Copy)]
+pub struct HirHeld {
+    pub drop_fn: FnId,
+    /// What is in force after the block. A panic in it runs the cleanups up to this one, then
+    /// drops the value, and goes on with this one.
+    pub until: Option<CleanupId>,
 }
 
 #[derive(Debug, Clone)]
@@ -1325,15 +1385,14 @@ pub enum HirExprKind {
     /// condition of an `if` or of a guard, or one of several that `&&` joins.
     Let(Box<HirLet>),
     Then(Box<HirThen>),
+    /// Calls a function pointer. The value is whether a panic left the call.
+    Catch(Box<HirCallIndirect>),
     /// The temporaries of the expression end with it.
     Scope(Box<HirExpr>),
     /// A value whose place is a temporary that lives like the variables of the `let` around it.
     Extended(Box<HirExpr>),
-    /// Drop the concrete value behind a fat `*mut dyn Trait` via vtable word 0, and optionally free heap memory if `size > 0`.
-    DropBoxDyn {
-        ptr: Box<HirExpr>,
-        free_mem: bool,
-    },
+    /// Drops the value of the trait object that the pointer points to.
+    DropDyn(Box<HirExpr>),
     SliceLen(Box<HirExpr>),
     SlicePtr(Box<HirExpr>),
     /// The discriminant of the enum that the pointer points to.
@@ -1379,6 +1438,7 @@ macro_rules! each_part {
                         f($Part::Pat(pat));
                     }
                     HirStmt::Expr { expr, .. } => f($Part::Expr(expr)),
+                    HirStmt::Cleanup(_) => {}
                     HirStmt::LetElse(l) => {
                         let HirLetElse { pat, init, otherwise, .. } = & $($mutable)? **l;
                         f($Part::Expr(init));
@@ -1465,7 +1525,7 @@ macro_rules! each_part {
                     | K::Field { base: e, .. }
                     | K::UnionField { base: e, .. }
                     | K::ArrayToSlice { array_ptr: e, .. }
-                    | K::DropBoxDyn { ptr: e, .. }
+                    | K::DropDyn(e)
                     | K::SliceLen(e)
                     | K::SlicePtr(e)
                     | K::Discriminant(e)
@@ -1496,7 +1556,7 @@ macro_rules! each_part {
                             f($Part::Expr(e));
                         }
                     }
-                    K::CallIndirect(c) => {
+                    K::CallIndirect(c) | K::Catch(c) => {
                         f($Part::Expr(& $($mutable)? c.callee));
                         for e in & $($mutable)? c.args {
                             f($Part::Expr(e));

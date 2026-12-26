@@ -23,6 +23,7 @@ pub(crate) mod if_convert;
 pub(crate) mod index_ext;
 pub(crate) mod index_fold;
 pub(crate) mod inline;
+pub mod invokes;
 pub(crate) mod ipa_const_param;
 pub mod ipsccp;
 pub(crate) mod layout;

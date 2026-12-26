@@ -470,6 +470,8 @@ impl Machine<'_> {
                 HirStmt::Expr { expr, .. } => {
                     self.expr(expr)?;
                 }
+                // A panic is an error of the constant.
+                HirStmt::Cleanup(_) => {}
                 HirStmt::LetElse(l) => {
                     let place = self.place_of(&l.init, false)?;
                     if !self.matches(&l.pat, &place)? {
@@ -872,7 +874,7 @@ impl Machine<'_> {
                 let x = self.float(&image, value.span)?;
                 Self::of_float(scalar::builtin_float(*op, kind, x), size)
             }
-            HirExprKind::DropBoxDyn { ptr, .. } => {
+            HirExprKind::DropDyn(ptr) => {
                 self.expr(ptr)?;
                 Image::zero(size)
             }
@@ -881,6 +883,7 @@ impl Machine<'_> {
                 return self.unsupported("atomic operations", e.span);
             }
             HirExprKind::Await(_) => return self.unsupported("`.await`", e.span),
+            HirExprKind::Catch(_) => return self.unsupported("`catch_unwind`", e.span),
             HirExprKind::NakedAsm(_) | HirExprKind::InlineAsm(_) => {
                 return self.unsupported("assembly", e.span);
             }

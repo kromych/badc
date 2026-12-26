@@ -311,6 +311,7 @@ impl SsaBuilder {
             is_always_inline: false,
             is_noinline: false,
             is_naked: false,
+            leaves_frames: false,
             is_noreturn: false,
             conv: crate::badc_codegen::target::CallConv::Target,
             general_regs_only: false,
@@ -2035,6 +2036,7 @@ impl SsaBuilder {
                 parts: Vec::new(),
                 pack,
                 must_tail: false,
+                on_panic: Default::default(),
             }
             .into(),
         })
@@ -2074,6 +2076,7 @@ impl SsaBuilder {
                 parts: Vec::new(),
                 pack,
                 must_tail: false,
+                on_panic: Default::default(),
             }
             .into(),
         });
@@ -2114,6 +2117,7 @@ impl SsaBuilder {
                 parts: Vec::new(),
                 pack,
                 must_tail: false,
+                on_panic: Default::default(),
             }
             .into(),
         })
@@ -2320,6 +2324,27 @@ impl SsaBuilder {
         self.close(Terminator::AsmGoto { table });
     }
 
+    /// Says what a panic does at the call just pushed.
+    pub fn set_on_panic(&mut self, on_panic: crate::badc_codegen::ir::OnPanic) {
+        if let Some(call) = self
+            .func
+            .insts
+            .last_mut()
+            .and_then(|i| i.call_operands_mut())
+        {
+            call.on_panic = on_panic;
+        }
+    }
+
+    /// Gives the call just pushed, the last instruction of the block, a cleanup, and goes on
+    /// where the call returns.
+    pub fn clean_up(&mut self, cleanup: BlockId) {
+        self.set_on_panic(crate::badc_codegen::ir::OnPanic::Leaves);
+        let normal = self.new_block();
+        self.close(Terminator::Invoke { normal, cleanup });
+        self.switch_to(normal);
+    }
+
     /// Record that the function calls a returns-twice function (the
     /// setjmp family / vfork). See
     /// [`FunctionSsa::has_returns_twice_call`].
@@ -2424,6 +2449,7 @@ impl SsaBuilder {
                 ret_slot_local: 0,
                 pack,
                 must_tail: false,
+                on_panic: Default::default(),
                 ..Default::default()
             }
             .into(),

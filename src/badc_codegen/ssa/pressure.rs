@@ -449,6 +449,7 @@ mod tests {
         super::super::reg_alloc::with_default_registers(|| {
             let f = FunctionSsa {
                 is_naked: true,
+                leaves_frames: false,
                 ..Default::default()
             };
             for target in [Target::LinuxX64, Target::WindowsX64, Target::LinuxAarch64] {

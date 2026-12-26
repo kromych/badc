@@ -154,6 +154,7 @@ fn build_compile_options(cli: &Cli) -> CompileOptions {
         .with_runtime_checks(!cli.front.rust.no_checks)
         .with_test_mode(cli.front.rust.test)
         .with_debug_assertions(rust_debug_assertions_enabled(cli))
+        .with_unwinding(!cli.front.rust.aborts)
         .with_freestanding(cli.front.freestanding || cli.freestanding)
         .with_no_fp_regs(cli.codegen.no_fp_regs);
     opts.debug_info = cli.codegen.emit_debug_info || cli.assembly;

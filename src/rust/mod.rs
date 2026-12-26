@@ -46,6 +46,8 @@ pub struct CompileOptions {
     pub runtime_checks: bool,
     pub test_mode: bool,
     pub debug_assertions: bool,
+    /// See [`SemaConfig::unwinds`].
+    pub unwinds: bool,
     pub freestanding: bool,
     pub no_fp_regs: bool,
     /// The program describes its types and variables to a debugger.
@@ -62,6 +64,7 @@ impl Default for CompileOptions {
             runtime_checks: true,
             test_mode: false,
             debug_assertions: true,
+            unwinds: true,
             freestanding: false,
             no_fp_regs: false,
             debug_info: true,
@@ -85,6 +88,11 @@ impl CompileOptions {
 
     pub fn with_test_mode(mut self, enabled: bool) -> Self {
         self.test_mode = enabled;
+        self
+    }
+
+    pub fn with_unwinding(mut self, enabled: bool) -> Self {
+        self.unwinds = enabled;
         self
     }
 
@@ -122,6 +130,7 @@ impl CompileOptions {
         CfgContext {
             target: self.target,
             debug_assertions: self.debug_assertions,
+            unwinds: self.unwinds,
             test_mode: self.test_mode,
             flags: self.cfg_flags.clone(),
             key_values: self.cfg_kvs.clone(),
@@ -181,6 +190,7 @@ pub fn analyze_graph(graph: CrateGraph, opts: &CompileOptions) -> Result<HirProg
         test_mode: opts.test_mode,
         freestanding: opts.freestanding,
         overflow_checks: opts.debug_assertions,
+        unwinds: opts.unwinds && !opts.freestanding,
     };
     let sources = Rc::clone(&graph.sources);
     if opts.target.is_wasm() {

@@ -201,7 +201,7 @@ impl Walk<'_> {
                 point.drop_fn.into_iter().for_each(|f| self.function(f));
             }
         }
-        self.visit_block(&f.body);
+        f.blocks().for_each(|b| self.visit_block(b));
     }
 }
 

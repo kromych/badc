@@ -497,8 +497,16 @@ mod __btree {
 
         /// Builds a tree of entries that are in order. All nodes but the last ones are full.
         pub fn from_sorted(entries: impl Iterator<Item = (K, V)>) -> Self {
+            /// Drops the entries if there is a panic before the last one.
+            struct Unfinished<K, V>(Tree<K, V>);
+            impl<K, V> Drop for Unfinished<K, V> {
+                fn drop(&mut self) {
+                    drop(crate::mem::replace(&mut self.0, Tree::new()).into_dying());
+                }
+            }
             let mut leaf = Node::new(0);
-            let mut tree = Tree { root: Some(leaf), len: 0, of: PhantomData };
+            let mut unfinished = Unfinished(Tree { root: Some(leaf), len: 0, of: PhantomData });
+            let tree = &mut unfinished.0;
             for entry in entries {
                 tree.len += 1;
                 let mut open = leaf;
@@ -533,7 +541,7 @@ mod __btree {
                 }
                 last = Some(node.child(end));
             }
-            tree
+            crate::mem::replace(tree, Tree::new())
         }
 
         /// Moves the entries from the gap on to a new tree.
@@ -650,8 +658,19 @@ mod __btree {
     }
     impl<K, V> Drop for Dying<K, V> {
         fn drop(&mut self) {
+            /// Goes on behind an entry in whose destructor there is a panic.
+            struct Rest<'a, K, V>(&'a mut Dying<K, V>);
+            impl<K, V> Drop for Rest<'_, K, V> {
+                fn drop(&mut self) {
+                    while let Some(entry) = self.0.next() {
+                        drop(entry);
+                    }
+                }
+            }
             while let Some(entry) = self.next() {
+                let rest = Rest(&mut *self);
                 drop(entry);
+                crate::mem::forget(rest);
             }
         }
     }

@@ -542,7 +542,7 @@ pub(crate) fn test_decrements(func: &mut FunctionSsa) {
     use crate::badc_codegen::ssa::liveness::{self, AT_END};
     use crate::badc_codegen::ssa::mem2reg::{predecessors, successors};
     use crate::badc_codegen::ssa::operands::compute_use_counts;
-    use crate::badc_codegen::ssa::tape::{self, At, Insertion};
+    use crate::badc_codegen::ssa::tape::{self, Insertion};
     let live = compute_use_counts(func);
     let mut cand: alloc::vec::Vec<(BlockId, ValueId, ValueId)> = alloc::vec::Vec::new();
     for (b, block) in func.blocks.iter().enumerate() {
@@ -591,7 +591,7 @@ pub(crate) fn test_decrements(func: &mut FunctionSsa) {
             continue;
         }
         ins.push(Insertion {
-            at: At::After(block.inst_range.end - 1),
+            at: tape::at_end(func, b),
             inst: Inst::BinopI {
                 op: BinOp::Ne,
                 lhs: y,
@@ -761,6 +761,7 @@ mod tests {
             is_always_inline: false,
             is_noinline: false,
             is_naked: false,
+            leaves_frames: false,
             is_noreturn: false,
             conv: crate::badc_codegen::target::CallConv::Target,
             general_regs_only: false,

@@ -1049,6 +1049,7 @@ pub(crate) mod test_support {
             data_pad_ranges: Vec::new(),
             data_align_marks: Vec::new(),
             entry_pc: 0,
+            unwind: None,
             warnings: Vec::new(),
             diag_control: Default::default(),
             notes: Vec::new(),

@@ -156,6 +156,7 @@ pub(crate) fn successors_into(
             fall_through,
             ..
         } => out.extend_from_slice(&[*target, *fall_through]),
+        Terminator::Invoke { normal, cleanup } => out.extend([*normal, *cleanup]),
         Terminator::GotoIndirect { .. } => out.extend_from_slice(cg_targets),
         Terminator::JumpTable { table, .. } | Terminator::AsmGoto { table } => {
             // A short table is searched; a long one would take a search

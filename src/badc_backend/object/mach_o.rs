@@ -2210,6 +2210,7 @@ mod tests {
             steps,
             exits: Vec::new(),
             saves: Vec::new(),
+            landings: Vec::new(),
         };
         let pair = S::SaveReg {
             fp: false,

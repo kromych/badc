@@ -14,6 +14,9 @@ use crate::c3::types::BitFieldInfo;
 
 impl Analyzer {
     pub(super) fn check_field(&mut self, base: &Expr, name: &str, span: Span) -> TypedExpr {
+        if let Some(error) = self.builtin_member_error(base) {
+            return error;
+        }
         let resolved_ct_name: Option<String> = if name.starts_with('$') {
             match self.ct_var_env.get(name) {
                 Some(ConstVal::String(b) | ConstVal::Bytes(b)) => {

@@ -515,6 +515,8 @@ pub enum StmtKind {
     If {
         label: Option<String>,
         cond: IfCond,
+        /// An unbraced then-statement starting after the closing line.
+        misplaced_then: Option<Span>,
         then_br: Box<Stmt>,
         else_br: Option<Box<Stmt>>,
     },
@@ -887,6 +889,8 @@ pub enum ExprKind {
     BuiltinCall {
         name: String,
         args: Vec<Expr>,
+        /// Distinguish a bare builtin from the result of a zero-argument call.
+        invoked: bool,
     },
     CtDefined(Vec<Expr>),
     /// `$stringify(#param)`; the parser turns any other operand into its

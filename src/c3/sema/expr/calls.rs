@@ -988,6 +988,9 @@ impl Analyzer {
         expected: Option<TypeId>,
         span: Span,
     ) -> TypedExpr {
+        if let Some(error) = self.builtin_member_error(base) {
+            return error;
+        }
         let recv = self.check_lvalue_expr(base);
         if self.types.is_optional(recv.ty) {
             return self.lift_one_opt(recv, span, |this, inner| {

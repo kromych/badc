@@ -442,46 +442,17 @@ impl Parser {
         let next_line = *self.peek_kind() != TokenKind::LBrace
             && self.count_newlines_between(rp, self.peek().span) > 0;
         let then_br = Box::new(self.parse_stmt());
-        if next_line {
-            let at = match &then_br.kind {
-                StmtKind::Return(Some(value)) => value.span,
-                StmtKind::Return(None) => self.prev_span(),
-                _ => then_br.span,
-            };
-            self.err(
-                at,
-                "The 'then' part of a single line if-statement must start on the same line as the 'if' or use '{ }'.",
-            );
-        }
+        // Check the condition before reporting a misplaced body. A parser
+        // error here would prevent analysis of the condition altogether.
+        let misplaced_then = next_line.then(|| match &then_br.kind {
+            StmtKind::Return(Some(value)) => value.span,
+            StmtKind::Return(None) => self.prev_span(),
+            _ => then_br.span,
+        });
         self.check_not_bare_defer(&then_br);
         let else_br = if self.eat(&TokenKind::Else) {
             let eb = Box::new(self.parse_stmt());
             self.check_not_bare_defer(&eb);
-            if !matches!(then_br.kind, StmtKind::Block(_)) {
-                self.err(
-                    then_br.span,
-                    "if-statements with an 'else' must use '{ }' even around a single statement.",
-                );
-            }
-            match &eb.kind {
-                StmtKind::Block(_) => {}
-                StmtKind::If {
-                    then_br: else_then, ..
-                } => {
-                    if !matches!(else_then.kind, StmtKind::Block(_)) {
-                        self.err(
-                            else_then.span,
-                            "An 'else if' must use '{ }' even around a single statement.",
-                        );
-                    }
-                }
-                _ => {
-                    self.err(
-                        eb.span,
-                        "An 'else' must use '{ }' even around a single statement.",
-                    );
-                }
-            }
             Some(eb)
         } else {
             None
@@ -491,6 +462,7 @@ impl Parser {
             kind: StmtKind::If {
                 label,
                 cond,
+                misplaced_then,
                 then_br,
                 else_br,
             },

@@ -1006,9 +1006,17 @@ impl Analyzer {
             StmtKind::If {
                 label,
                 cond,
+                misplaced_then,
                 then_br,
                 else_br,
-            } => self.check_if_stmt(label.clone(), cond, then_br, else_br.as_deref(), span),
+            } => self.check_if_stmt(
+                label.clone(),
+                cond,
+                *misplaced_then,
+                then_br,
+                else_br.as_deref(),
+                span,
+            ),
             StmtKind::While { label, cond, body } => {
                 self.check_while_stmt(label.clone(), cond, body, span)
             }
@@ -2369,14 +2377,51 @@ impl Analyzer {
         }
     }
 
+    fn if_body_error(
+        misplaced_then: Option<Span>,
+        then_br: &Stmt,
+        else_br: Option<&Stmt>,
+    ) -> Option<(Span, &'static str)> {
+        if let Some(at) = misplaced_then {
+            return Some((
+                at,
+                "The 'then' part of a single line if-statement must start on the same line as the 'if' or use '{ }'.",
+            ));
+        }
+        let eb = else_br?;
+        if !matches!(then_br.kind, StmtKind::Block(_)) {
+            return Some((
+                then_br.span,
+                "if-statements with an 'else' must use '{ }' even around a single statement.",
+            ));
+        }
+        match &eb.kind {
+            StmtKind::If {
+                then_br: inner,
+                misplaced_then: None,
+                ..
+            } if !matches!(inner.kind, StmtKind::Block(_)) => Some((
+                inner.span,
+                "An 'else if' must use '{ }' even around a single statement.",
+            )),
+            StmtKind::Block(_) | StmtKind::If { .. } => None,
+            _ => Some((
+                eb.span,
+                "An 'else' must use '{ }' even around a single statement.",
+            )),
+        }
+    }
+
     fn check_if_stmt(
         &mut self,
         label: Option<String>,
         cond: &IfCond,
+        misplaced_then: Option<Span>,
         then_br: &Stmt,
         else_br: Option<&Stmt>,
         span: Span,
     ) -> TypedStmt {
+        let before_cond = self.errors.len();
         let try_narrows = self.try_target_opt_locals(cond);
         let catch_narrows = self.catch_target_opt_locals(cond);
         self.scopes.push(BTreeMap::new());
@@ -2436,6 +2481,18 @@ impl Analyzer {
                 extra_exprs,
             } => self.check_catch_bind_cond(name.as_ref(), expr, extra_exprs),
         };
+        if let Some((at, message)) = Self::if_body_error(misplaced_then, then_br, else_br) {
+            if self.errors.len() == before_cond {
+                self.err(at, message);
+            }
+            // The body is not a valid part of this statement. Don't emit
+            // follow-on errors from inside it or leak condition bindings.
+            self.scopes.pop();
+            return TypedStmt {
+                kind: TypedStmtKind::Nop,
+                span,
+            };
+        }
         let label_id = label.map(|lbl| {
             let lid = self.alloc_label();
             self.loop_stack.push(LoopTarget {

@@ -1469,7 +1469,66 @@ fn explicit_casts_require_a_rule_for_the_type_pair() {
 }
 
 #[test]
+fn builtin_members_are_checked_before_the_if_body_layout() {
+    let src = "module std::test;\nfn int main()\n{\n    if ($$veccompne.type == int::typeid)\n    return 0;\n}";
+    let errors = analyze(src).expect_err("a builtin has no fields");
+    let message = "Builtin functions have neither methods nor fields.";
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].message, message, "{errors:?}");
+    assert_eq!(
+        errors[0].span.start as usize,
+        src.find("$$veccompne").unwrap()
+    );
+    let errors = analyze("fn void f() { if ($$popcount.item) return; else {} }").unwrap_err();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].message, message);
+    for expr in [
+        "$$popcount.item()",
+        "($$popcount).item()",
+        "$$sysclock.item",
+    ] {
+        let errors = analyze(&format!("fn void f() {{ (void){expr}; }}")).unwrap_err();
+        assert_eq!(errors[0].message, message, "{expr}: {errors:?}");
+    }
+    analyze(
+        "fn int int.plus(int self) => self + 1;
+         fn void f() {
+             (void)$$popcount(1).plus();
+             (void)$$C_INT_SIZE.plus();
+             (void)$$DATE.len;
+             $assert(!$defined($$popcount.item));
+             $assert(!$defined($$popcount.item()));
+         }",
+    )
+    .expect("constants and call results are values, and failed probes are allowed");
+    let errors = analyze("fn void f() { (void)$$sysclock().item; }").unwrap_err();
+    assert!(!errors.iter().any(|e| e.message == message), "{errors:?}");
+}
+
+#[test]
 fn single_line_if_and_switch_cases_observe_statement_boundaries() {
+    for (stmt, message) in [
+        ("if (true)\n unknown();", "The 'then' part"),
+        (
+            "if (true) unknown(); else {}",
+            "if-statements with an 'else'",
+        ),
+        ("if (true) {} else unknown();", "An 'else' must"),
+        (
+            "if (true) {} else if (true) unknown();",
+            "An 'else if' must",
+        ),
+        (
+            "if (true) {} else if (true)\n unknown();",
+            "The 'then' part",
+        ),
+    ] {
+        let errors = analyze(&format!("fn void f() {{ {stmt} }}")).unwrap_err();
+        assert_eq!(errors.len(), 1, "{stmt}: {errors:?}");
+        assert!(errors[0].message.starts_with(message), "{stmt}: {errors:?}");
+    }
+    analyze("fn void f() { $if false: if (true)\n unknown(); $endif }")
+        .expect("the body of an inactive compile-time branch is not analyzed");
     for (stmt, message) in [
         ("if (x > 1)\n return 1;", "The 'then' part"),
         (

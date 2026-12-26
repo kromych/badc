@@ -34,6 +34,29 @@ use crate::c3::token::{FloatSuffix, IntSuffix};
 use crate::c3::types::{ConstVal, TypeId, TypeKind, fnv1a_64_nonzero};
 
 impl Analyzer {
+    /// This belongs in semantic analysis because a failed lookup inside
+    /// `$defined` is a valid probe. Constants and call results have a type.
+    fn builtin_member_error(&mut self, base: &Expr) -> Option<TypedExpr> {
+        if let ExprKind::BuiltinCall {
+            name,
+            invoked: false,
+            ..
+        } = &base.kind
+            && !is_const_name(name)
+        {
+            self.err(
+                base.span,
+                "Builtin functions have neither methods nor fields.",
+            );
+            return Some(TypedExpr {
+                kind: TypedExprKind::Const(ConstVal::Int(0)),
+                ty: TypeId::INT,
+                span: base.span,
+            });
+        }
+        None
+    }
+
     pub(crate) fn check_expr(&mut self, expr: &Expr, expected: Option<TypeId>) -> TypedExpr {
         if let Some(exp) = expected
             && let Some(gmod) = self.generic_inst_mod_of_type(exp)
@@ -434,7 +457,7 @@ impl Analyzer {
                     }
                 }
             }
-            ExprKind::BuiltinCall { name, args } => self.check_builtin(name, args, span),
+            ExprKind::BuiltinCall { name, args, .. } => self.check_builtin(name, args, span),
             ExprKind::CtDefined(_)
             | ExprKind::CtStringify(_)
             | ExprKind::CtEval(_)

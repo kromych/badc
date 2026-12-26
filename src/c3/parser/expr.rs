@@ -1251,7 +1251,8 @@ impl Parser {
                 self.bump();
                 let mut args = Vec::new();
                 let mut end = tok.span;
-                if name != "FUNCTION" && self.eat(&TokenKind::LParen) {
+                let invoked = name != "FUNCTION" && self.eat(&TokenKind::LParen);
+                if invoked {
                     while !self.at_eof() && *self.peek_kind() != TokenKind::RParen {
                         if self.eat(&TokenKind::Ellipsis) {
                             args.push(self.parse_splat_operand());
@@ -1265,7 +1266,11 @@ impl Parser {
                     end = self.expect(&TokenKind::RParen, "`)`");
                 }
                 Expr {
-                    kind: ExprKind::BuiltinCall { name, args },
+                    kind: ExprKind::BuiltinCall {
+                        name,
+                        args,
+                        invoked,
+                    },
                     span: tok.span.merge(end),
                 }
             }

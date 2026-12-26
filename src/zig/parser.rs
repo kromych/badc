@@ -2642,10 +2642,8 @@ mod tests {
 
     /// Nesting past the parser's depth is an error, not a stack the parser
     /// runs out of; the driver's stack is 64 MiB at the least.
-    #[cfg(feature = "std")]
     #[test]
     fn nesting_past_the_parser_depth_is_an_error() {
-        extern crate std;
         let deep = alloc::format!("const x = {}1{};", "(".repeat(1000), ")".repeat(1000));
         let run = move || assert_eq!(first_error(&deep), "parser recursion limit exceeded");
         let thread = std::thread::Builder::new().stack_size(64 << 20).spawn(run);

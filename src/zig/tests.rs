@@ -1,7 +1,9 @@
 //! End-to-end tests of the Zig frontend: programs compiled to a `Program`,
 //! run under the VM and the JIT, and emitted as objects.
 
-use crate::{NativeOptions, Target, Vm, jit_run};
+#[cfg(feature = "std")]
+use crate::jit_run;
+use crate::{Target, Vm};
 
 use super::*;
 
@@ -14,6 +16,7 @@ fn run_zig_vm(src: &str) -> i64 {
     Vm::new(prog).run().expect("VM execution failed")
 }
 
+#[cfg(feature = "std")]
 fn run_zig_jit(src: &str) -> i64 {
     let prog = compile_source(src).unwrap_or_else(|errs| {
         panic!("Zig compile failed:\n{}", format_errors(src, &errs));
@@ -27,18 +30,22 @@ fn run_zig_both(src: &str, expected: i64) {
     });
     let vm_res = Vm::new(prog.clone()).run().expect("VM failed");
     assert_eq!(vm_res, expected, "VM mismatch");
-    let jit_res = i64::from(jit_run(&prog, &[]).expect("JIT failed"));
-    assert_eq!(jit_res, expected, "JIT mismatch");
-    assert_eq!(run_zig_opt(src), expected, "JIT -O mismatch");
+    #[cfg(feature = "std")]
+    {
+        let jit_res = i64::from(jit_run(&prog, &[]).expect("JIT failed"));
+        assert_eq!(jit_res, expected, "JIT mismatch");
+        assert_eq!(run_zig_opt(src), expected, "JIT -O mismatch");
+    }
 }
 
 /// The exit status of `src` run under the JIT at `-O`, or at `-O0` in a
 /// build without the optimizer, its SSA verified.
+#[cfg(feature = "std")]
 fn run_zig_opt(src: &str) -> i64 {
     let prog = compile_source(src).unwrap_or_else(|errs| {
         panic!("Zig compile failed:\n{}", format_errors(src, &errs));
     });
-    let opts = NativeOptions::new().with_verify_ssa();
+    let opts = crate::NativeOptions::new().with_verify_ssa();
     #[cfg(feature = "optimizer")]
     let opts = opts.with_optimize();
     let res = crate::jit_run_with_options(&prog, &[], opts, &mut |_| {});
@@ -427,7 +434,7 @@ pub fn main() u8 {
 
 #[test]
 fn std_arraylist_and_mem() {
-    let res = run_zig_jit(
+    run_zig_both(
         r#"
 const std = @import("std");
 
@@ -444,8 +451,8 @@ pub fn main() !u8 {
     return @intCast(total);
 }
 "#,
+        42,
     );
-    assert_eq!(res, 42);
 }
 
 #[test]
@@ -465,8 +472,9 @@ test "strings" {
     let prog = compile_source_with_options(src, &opts).unwrap_or_else(|e| {
         panic!("test compile failed:\n{}", format_errors(src, &e));
     });
-    let rc = jit_run(&prog, &[]).expect("JIT test runner failed");
-    assert_eq!(rc, 0);
+    #[cfg(feature = "std")]
+    assert_eq!(jit_run(&prog, &[]).expect("JIT test runner failed"), 0);
+    assert_eq!(Vm::new(prog).run().expect("VM test runner failed"), 0);
 }
 
 #[test]
@@ -491,11 +499,11 @@ export fn zig_add(a: i32, b: i32) i32 {
     ] {
         let opts = CompileOptions::default().with_target(target);
         let prog = compile_source_with_options(src, &opts).expect("compile failed");
-        let nopts = NativeOptions {
+        let nopts = crate::NativeOptions {
             output_kind: crate::OutputKind::Relocatable,
             optimize: true,
             verify_ssa: true,
-            ..NativeOptions::default()
+            ..crate::NativeOptions::default()
         };
         let bytes = crate::emit_native_with_options(&prog, target, nopts).expect("emit failed");
         assert!(!bytes.is_empty());
@@ -528,10 +536,10 @@ export fn addr() usize {
         let opts = CompileOptions::default().with_target(target);
         let prog = compile_source_with_options(src, &opts).expect("compile failed");
         for optimize in [false, true] {
-            let nopts = NativeOptions {
+            let nopts = crate::NativeOptions {
                 output_kind: crate::OutputKind::Relocatable,
                 optimize,
-                ..NativeOptions::default()
+                ..crate::NativeOptions::default()
             };
             let bytes = crate::emit_native_with_options(&prog, target, nopts).expect("emit");
             let obj = crate::parse_et_rel(&bytes, "t.o").expect("parse");
@@ -573,18 +581,21 @@ fn run_zig_opt_verified(src: &str, expected: i64) {
     assert_eq!(vm_res, expected, "VM mismatch");
     #[cfg(all(feature = "native-emit", feature = "optimizer"))]
     {
-        let nopts = NativeOptions {
+        let nopts = crate::NativeOptions {
             output_kind: crate::OutputKind::Relocatable,
             optimize: true,
             verify_ssa: true,
-            ..NativeOptions::default()
+            ..crate::NativeOptions::default()
         };
         let bytes = crate::emit_native_with_options(&prog, Target::host(), nopts)
             .expect("optimized native emit failed");
         assert!(!bytes.is_empty());
     }
-    let jit_res = i64::from(jit_run(&prog, &[]).expect("JIT failed"));
-    assert_eq!(jit_res, expected, "JIT mismatch");
+    #[cfg(feature = "std")]
+    {
+        let jit_res = i64::from(jit_run(&prog, &[]).expect("JIT failed"));
+        assert_eq!(jit_res, expected, "JIT mismatch");
+    }
 }
 
 #[test]
@@ -7386,6 +7397,7 @@ pub fn main() u8 {
 /// A `noinline` function stays out of line at `-O`: `@returnAddress()` in
 /// it is its own call site's.
 #[test]
+#[cfg(feature = "std")]
 fn a_noinline_function_stays_out_of_line() {
     let src = r#"
 noinline fn ra() usize {
@@ -7427,6 +7439,7 @@ pub fn main() u8 {
 /// The caller widens a `u32` call result: at `-O` the callee leaves the
 /// return register's bits above the value as they fall.
 #[test]
+#[cfg(feature = "std")]
 fn a_sub_word_call_result_is_widened_by_the_caller() {
     let src = r#"
 fn f(a: ?u32, b: ?u32) u32 {
@@ -7454,6 +7467,7 @@ pub fn main() u8 {
 /// A `packed struct` of 24 bytes returned from a call the inliner splices
 /// keeps every byte.
 #[test]
+#[cfg(feature = "std")]
 fn a_packed_struct_wider_than_16_bytes_returns_whole() {
     let src = r#"
 const P = packed struct { a: u64, b: u64, c: u64 };
@@ -11104,8 +11118,11 @@ pub fn main() u8 {
     };
     assert!(calls().any(|c| c.args.len() == 10));
     assert!(calls().any(|c| c.arg_aggs.iter().any(Option::is_some)));
-    assert_eq!(run_zig_jit(src), 0);
-    assert_eq!(run_zig_opt(src), 0);
+    #[cfg(feature = "std")]
+    {
+        assert_eq!(run_zig_jit(src), 0);
+        assert_eq!(run_zig_opt(src), 0);
+    }
     let shorter = src
         .replace("1_000_000", "16_384")
         .replace("!= 178", "!= 18")
@@ -11193,6 +11210,7 @@ pub fn main() u8 {
 "#,
         0,
     );
+    #[cfg(feature = "std")]
     let deep = r#"
 fn deep(n: u64, a: u64, b: u64, c: u64) u64 {
     if (n == 0) return a +% b *% 3 +% c *% 5;
@@ -11204,8 +11222,11 @@ pub fn main() u8 {
     return @intFromBool(deep(n, 1, 2, 3) != 1500002166684);
 }
 "#;
-    assert_eq!(run_zig_jit(deep), 0, "JIT mismatch");
-    assert_eq!(run_zig_opt(deep), 0, "JIT -O mismatch");
+    #[cfg(feature = "std")]
+    {
+        assert_eq!(run_zig_jit(deep), 0, "JIT mismatch");
+        assert_eq!(run_zig_opt(deep), 0, "JIT -O mismatch");
+    }
     let pre = "const std = @import(\"std\");\nfn f(n: u32) u32 { return n * 3; }\ninline fn g(n: u32) u32 { return n; }\n";
     for (body, want) in [
         (
@@ -16027,9 +16048,9 @@ pub fn main() u8 {
     ] {
         let opts = CompileOptions::default().with_target(target);
         let prog = compile_source_with_options(SRC, &opts).expect("compile failed");
-        let nopts = NativeOptions {
+        let nopts = crate::NativeOptions {
             output_kind: crate::OutputKind::Relocatable,
-            ..NativeOptions::default()
+            ..crate::NativeOptions::default()
         };
         let bytes = crate::emit_native_with_options(&prog, target, nopts).expect("emit failed");
         let object = crate::parse_native_object(&bytes).expect("object");
@@ -16093,9 +16114,9 @@ comptime {
     ] {
         let opts = CompileOptions::default().with_target(target);
         let prog = compile_source_with_options(SRC, &opts).expect("compile failed");
-        let nopts = NativeOptions {
+        let nopts = crate::NativeOptions {
             output_kind: crate::OutputKind::Relocatable,
-            ..NativeOptions::default()
+            ..crate::NativeOptions::default()
         };
         let bytes = crate::emit_native_with_options(&prog, target, nopts).expect("emit failed");
         let object = crate::parse_native_object(&bytes).expect("object");
@@ -17005,6 +17026,7 @@ test f {}
             panic!("test runner compile failed:\n{}", format_errors(user, &e));
         });
         assert_eq!(Vm::new(prog.clone()).run().expect("VM failed"), expected);
+        #[cfg(feature = "std")]
         assert_eq!(
             i64::from(jit_run(&prog, &[]).expect("JIT failed")),
             expected
@@ -22656,6 +22678,7 @@ fn builtin_cpu_is_the_cpu_the_options_select() {
 /// reads it by name.
 #[test]
 #[cfg(feature = "inline-asm")]
+#[cfg(feature = "std")]
 fn an_asm_operand_bound_to_a_simd_register_takes_it() {
     let src = r#"
 const builtin = @import("builtin");
@@ -22690,6 +22713,7 @@ pub fn main() u8 {
 /// the template calls: `%[f:P]` on x86-64, `%[f]` on AArch64.
 #[test]
 #[cfg(feature = "inline-asm")]
+#[cfg(feature = "std")]
 fn an_x_operand_holding_a_function_address_is_its_symbol() {
     let src = r#"
 const builtin = @import("builtin");
@@ -22963,6 +22987,7 @@ fn a_negated_float_literal_coerces_to_an_optional_result_type() {
 /// constant takes no slot, and the end of its body is unreachable.
 #[test]
 #[cfg(feature = "inline-asm")]
+#[cfg(feature = "std")]
 fn a_naked_function_has_no_frame() {
     let src = r#"
 const builtin = @import("builtin");
@@ -23176,6 +23201,7 @@ fn a_safety_check_in_a_naked_function_is_rejected() {
 /// are values, which need no frame.
 #[test]
 #[cfg(feature = "inline-asm")]
+#[cfg(feature = "std")]
 fn a_naked_function_holds_runtime_constants_in_registers() {
     let src = r#"
 const builtin = @import("builtin");
@@ -23571,6 +23597,7 @@ fn an_initializer_names_fields_of_its_type() {
 /// with that convention's registers reach the function's parameters.
 #[cfg(target_arch = "x86_64")]
 #[test]
+#[cfg(feature = "std")]
 fn the_other_x86_64_calling_convention_takes_its_own_registers() {
     let src = r#"
 const builtin = @import("builtin");
@@ -25271,9 +25298,7 @@ fn a_runtime_load_of_a_comptime_only_type_is_an_error() {
 /// whose condition holds, as a statement and as an expression. The run is
 /// on a thread with the driver's 64 MiB stack.
 #[test]
-#[cfg(feature = "std")]
 fn an_else_if_chain_longer_than_the_parser_depth_takes_its_arm() {
-    extern crate std;
     let arms = 300;
     let stmt: String = (0..arms)
         .map(|i| format!("if (x == {i}) {{\n        r = {i};\n    }} else "))

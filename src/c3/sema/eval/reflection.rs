@@ -811,11 +811,14 @@ impl Analyzer {
             }
             _ => {
                 let err_mark = self.errors.len();
-                let saved_eg = self.evaluating_global.take();
-                let saved_el = self.evaluating_local_init.take();
-                let tid = self.resolve_type_or_expr_type(arg);
-                self.evaluating_global = saved_eg;
-                self.evaluating_local_init = saved_el;
+                let tid = self.with_initializer(
+                    super::super::InitializerContext {
+                        global: None,
+                        local: None,
+                        ..self.initializer
+                    },
+                    |this| this.resolve_type_or_expr_type(arg),
+                );
                 let tid = if prop == "kind" {
                     tid
                 } else {

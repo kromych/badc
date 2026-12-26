@@ -2385,7 +2385,7 @@ impl Analyzer {
     ) -> TypedExpr {
         if let Some(res_lid) = result_local {
             crate::c3::sema::stmt::patch_macro_ret_stmts(&mut macro_body, res_lid, ty, &self.types);
-            if (self.in_global_init || self.in_const_init)
+            if (self.initializer.static_storage || self.initializer.constant)
                 && let Some(ret) = Self::direct_macro_return(&macro_body, res_lid, exit_label)
                 && ret.ty == ty
             {

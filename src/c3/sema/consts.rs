@@ -214,9 +214,7 @@ check_context! {
     cur_fn_opt_returns: Option<Vec<FaultId>>,
     cur_fn_is_naked: bool,
     cur_fn_param_locals: BTreeSet<LocalId>,
-    evaluating_local_init: Option<LocalId>,
-    evaluating_global: Option<GlobalId>,
-    in_global_init: bool,
+    initializer: super::InitializerContext,
     operand: super::OperandContext,
     in_unevaluated_context: bool,
     in_defined_probe: bool,
@@ -259,7 +257,7 @@ type ContextMark = (
     Option<FnId>,
     [usize; 8],
     super::OperandContext,
-    bool,
+    super::InitializerContext,
 );
 
 impl Analyzer {
@@ -276,7 +274,7 @@ impl Analyzer {
             self.generic_type_env.len(),
         ];
         let (m, u, f) = (self.cur_mod.clone(), self.cur_unit_idx, self.cur_fn_id);
-        (m, u, f, lens, self.operand, self.in_global_init)
+        (m, u, f, lens, self.operand, self.initializer)
     }
 
     /// Runs `f` in a fresh check context for a declaration of `module` and `unit`.

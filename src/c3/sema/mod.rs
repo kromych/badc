@@ -421,6 +421,16 @@ struct OperandContext {
     field_base: bool,
 }
 
+/// The declaration being initialized and the storage of any temporaries
+/// it creates. Restored as a unit when the checker follows a reference.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+struct InitializerContext {
+    global: Option<GlobalId>,
+    local: Option<LocalId>,
+    static_storage: bool,
+    constant: bool,
+}
+
 pub(crate) struct Analyzer {
     facts: LoweringFacts,
     pub(crate) target: Target,
@@ -550,11 +560,9 @@ pub(crate) struct Analyzer {
     /// Outermost macro call-site `(span, caller_module, caller_unit_idx)` so `$$LINE`/`$$FILE`/`$$MODULE`
     /// expand to the caller's location even through nested macro calls.
     pub(crate) macro_call_site: Option<(Span, String, usize)>,
-    /// True while checking a global or static-local initializer (so temporary storage
-    /// for `&&expr` and slice literals lives in static `.data` instead of a stack frame).
-    pub(crate) in_global_init: bool,
-    /// True while checking the initializer of a constant or a compile-time variable.
-    pub(crate) in_const_init: bool,
+    initializer: InitializerContext,
+    /// Unlike the check context, this path spans nested declarations.
+    resolving_globals: BTreeSet<GlobalId>,
     /// Generic instances whose declarations are not all registered yet.
     pub(crate) incomplete_modules: BTreeSet<String>,
     /// True while speculatively checking `$defined(...)` (allows method-name probes like `x.popcount`).
@@ -656,8 +664,6 @@ pub(crate) struct Analyzer {
     pub(crate) temp_stack_locals: BTreeSet<LocalId>,
     pub(crate) ct_uninit_vars: BTreeSet<String>,
     pub(crate) ct_uninit_types: BTreeSet<String>,
-    pub(crate) evaluating_global: Option<GlobalId>,
-    pub(crate) evaluating_local_init: Option<LocalId>,
     pub(crate) macro_unbound_ellipsis_params: BTreeSet<String>,
     pub(crate) macro_unbound_frames: Vec<BTreeSet<String>>,
     pub(crate) macro_bound_frames: Vec<BTreeSet<String>>,
@@ -794,6 +800,17 @@ pub(crate) struct LoopTarget {
 }
 
 impl Analyzer {
+    fn with_initializer<T>(
+        &mut self,
+        context: InitializerContext,
+        check: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let saved = core::mem::replace(&mut self.initializer, context);
+        let result = check(self);
+        self.initializer = saved;
+        result
+    }
+
     fn new(target: Target, cfg: &SemaConfig) -> Self {
         let mut a = Self {
             facts: LoweringFacts::default(),
@@ -896,8 +913,8 @@ impl Analyzer {
             cur_mod: String::new(),
             cur_unit_idx: 0,
             macro_call_site: None,
-            in_global_init: false,
-            in_const_init: false,
+            initializer: InitializerContext::default(),
+            resolving_globals: BTreeSet::new(),
             incomplete_modules: BTreeSet::new(),
             in_defined_probe: false,
             cur_fn_id: None,
@@ -978,8 +995,6 @@ impl Analyzer {
             temp_stack_locals: BTreeSet::new(),
             ct_uninit_vars: BTreeSet::new(),
             ct_uninit_types: BTreeSet::new(),
-            evaluating_global: None,
-            evaluating_local_init: None,
             macro_unbound_ellipsis_params: BTreeSet::new(),
             macro_unbound_frames: Vec::new(),
             macro_bound_frames: Vec::new(),
@@ -1257,7 +1272,7 @@ impl Analyzer {
             self.facts.fixed_fns.insert(id);
         }
         // Static local initializers are emitted by the global constructor.
-        if self.in_global_init || self.cur_fn_id.is_none() {
+        if self.initializer.static_storage || self.cur_fn_id.is_none() {
             self.facts.fixed_initializer = true;
         }
     }
@@ -2090,8 +2105,7 @@ impl Analyzer {
         let ct_type_saved = self.ct_type_env.clone();
         let ct_uiv_saved = self.ct_uninit_vars.clone();
         let ct_uit_saved = self.ct_uninit_types.clone();
-        let saved_global_init = self.in_global_init;
-        let saved_const_init = self.in_const_init;
+        let saved_initializer = self.initializer;
         let consts_mark = self.const_table.begin_probe();
 
         let out = f(self);
@@ -2156,8 +2170,7 @@ impl Analyzer {
         self.ct_type_env = ct_type_saved;
         self.ct_uninit_vars = ct_uiv_saved;
         self.ct_uninit_types = ct_uit_saved;
-        self.in_global_init = saved_global_init;
-        self.in_const_init = saved_const_init;
+        self.initializer = saved_initializer;
         self.const_table.end_probe(consts_mark);
 
         (out, ok)
@@ -2176,11 +2189,13 @@ impl Analyzer {
         let unwrap_saved = self.unwrapped_opt_locals.clone();
         let next_lbl = self.next_label_id;
         let saved_uneval = core::mem::replace(&mut self.in_unevaluated_context, true);
-        let saved_ginit = core::mem::replace(&mut self.in_global_init, false);
-
-        let out = f(self);
-
-        self.in_global_init = saved_ginit;
+        let out = self.with_initializer(
+            InitializerContext {
+                static_storage: false,
+                ..self.initializer
+            },
+            f,
+        );
         self.in_unevaluated_context = saved_uneval;
         self.cur_locals.truncate(loc_mark);
         self.scopes = scopes_saved;
@@ -2426,7 +2441,7 @@ impl Analyzer {
         zero_init: bool,
         span: Span,
     ) -> (TypedStmt, TypedExpr) {
-        if self.in_global_init {
+        if self.initializer.static_storage {
             let gid = GlobalId(self.globals.len() as u32);
             let mod_clean = self.cur_mod.replace("::", "_");
             let link_name = format!("__c3_{prefix}_{mod_clean}_{}", gid.0);

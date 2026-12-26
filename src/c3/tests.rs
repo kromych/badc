@@ -991,6 +991,38 @@ fn compile_time_union_reads_take_the_initialized_member() {
     }
 }
 
+#[test]
+fn global_initializers_detect_dependency_cycles_and_allow_addresses() {
+    for src in [
+        "int[*] aa = bb; int[*] bb = aa;",
+        "int[<*>] aa = bb; int[<*>] bb = aa;",
+        "int[*] aa = aa;",
+        "int[*] aa = {bb[0]}; int[*] bb = {aa[0]};",
+        "int[*] aa = {bb.len}; int[*] bb = {aa.len};",
+    ] {
+        let errors = analyze(src).expect_err(src);
+        assert_eq!(errors.len(), 1, "{src}: {errors:?}");
+        assert_eq!(errors[0].message, "Recursive definition of 'aa'.", "{src}");
+        assert_eq!(errors[0].span.start as usize, src.find("aa").unwrap());
+    }
+    let src = "int aa = bb; int bb = aa;";
+    let errors = analyze(src).expect_err(src);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        errors[0]
+            .message
+            .contains("initialization of the variable was circular")
+    );
+    assert_eq!(errors[0].span.start as usize, src.rfind("aa").unwrap());
+    for src in [
+        "int* aa = &bb[0]; int[*] bb = {1, 2};",
+        "int[*] aa = {bb.len}; int[*] bb = {1, 2};",
+        "struct Node { Node* next; } Node aa = { &bb }; Node bb = { &aa };",
+    ] {
+        analyze(src).expect(src);
+    }
+}
+
 /// A constant whose initializer uses, directly or through other constants,
 /// the constant being resolved is circular. As c3c does, it is reported once:
 /// at the use that closes the cycle when the constant has a declared type,

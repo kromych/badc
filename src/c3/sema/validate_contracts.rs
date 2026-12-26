@@ -324,7 +324,8 @@ impl Analyzer {
                 }
                 continue;
             }
-            if allow_runtime_asserts && self.cur_fn_id.is_some() && !self.in_global_init {
+            if allow_runtime_asserts && self.cur_fn_id.is_some() && !self.initializer.static_storage
+            {
                 out.push(self.build_contract_check(c));
             }
         }
@@ -992,11 +993,15 @@ impl Analyzer {
         let Some(fmt_arg) = args.get(arg_fmt_idx) else {
             return;
         };
-        let saved_global_init = core::mem::replace(&mut self.in_global_init, false);
         let em = self.errors.len();
-        let fmt_cv = self.eval_const_expr(&fmt_arg.value);
+        let fmt_cv = self.with_initializer(
+            super::InitializerContext {
+                static_storage: false,
+                ..self.initializer
+            },
+            |this| this.eval_const_expr(&fmt_arg.value),
+        );
         self.errors.truncate(em);
-        self.in_global_init = saved_global_init;
         let Some(ConstVal::String(bytes) | ConstVal::Bytes(bytes)) = fmt_cv else {
             return;
         };

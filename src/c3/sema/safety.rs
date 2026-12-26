@@ -17,7 +17,7 @@ impl Analyzer {
     pub(crate) fn safe_mode_panic_enabled(&self) -> bool {
         self.runtime_checks
             && self.features.contains("SAFE_MODE")
-            && !self.in_global_init
+            && !self.initializer.static_storage
             && !self.in_defined_probe
             && self.lookup_builtin_panic_global().is_some()
     }

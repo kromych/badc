@@ -1225,7 +1225,7 @@ impl Analyzer {
         if let Some((binding, ty)) = self.lookup_scope(name) {
             return match binding {
                 ScopeBinding::Local(lid) => {
-                    if self.evaluating_local_init == Some(lid) && !self.operand.address {
+                    if self.initializer.local == Some(lid) && !self.operand.address {
                         self.err(
                             span,
                             "This looks like the initialization of the variable was circular.",

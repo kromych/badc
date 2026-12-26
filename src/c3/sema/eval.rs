@@ -426,7 +426,7 @@ impl Analyzer {
                     return self.eval_const_addr_of_symbol(sub);
                 }
                 if *op == UnaryOp::TempAddrOf {
-                    if !self.in_global_init {
+                    if !self.initializer.static_storage {
                         return None;
                     }
                     return self.eval_const_typed(expr).map(|(_, cv)| cv);
@@ -1320,7 +1320,7 @@ impl Analyzer {
                 op: UnaryOp::TempAddrOf,
                 expr: sub,
             } => {
-                if !self.in_global_init {
+                if !self.initializer.static_storage {
                     return None;
                 }
                 let (sub_ty, sub_cv) = self.eval_const_typed(sub)?;

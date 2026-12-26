@@ -1305,13 +1305,13 @@ impl Analyzer {
             if let TypedExprKind::AddrOf(inner_base) = bp.kind {
                 if self.types.is_ptr(inner_base.ty) {
                     match inner_base.kind {
-                        TypedExprKind::Local(lid) if self.evaluating_local_init == Some(lid) => {
+                        TypedExprKind::Local(lid) if self.initializer.local == Some(lid) => {
                             self.err(
                                 inner_base.span,
                                 "This looks like the initialization of the variable was circular.",
                             );
                         }
-                        TypedExprKind::Global(gid) if self.evaluating_global == Some(gid) => {
+                        TypedExprKind::Global(gid) if self.initializer.global == Some(gid) => {
                             self.err(
                                 inner_base.span,
                                 "This looks like the initialization of the variable was circular.",

@@ -830,6 +830,61 @@ fn numeric_builtins_check_both_known_and_runtime_operands() {
 }
 
 #[test]
+fn division_builtins_require_numeric_peers() {
+    for op in ["divExact", "divFloor", "divCeil", "divTrunc", "mod", "rem"] {
+        for (ty, value) in [
+            ("bool", "true"),
+            ("@Vector(2, bool)", "@splat(true)"),
+            ("*const u8", "&@as(u8, 1)"),
+        ] {
+            let call = format!("@{op}(x, x)");
+            for src in [
+                format!("comptime {{ const x: {ty} = {value}; _ = {call}; }}"),
+                format!("export fn g() void {{ const x: {ty} = {value}; _ = {call}; }}"),
+                format!(
+                    "fn f(x: {ty}) void {{ _ = {call}; }} export fn g() void {{ f({value}); }}"
+                ),
+                format!(
+                    "fn f(x: {ty}) void {{ _ = @TypeOf({call}); }} export fn g() void {{ f({value}); }}"
+                ),
+            ] {
+                let errors = analyze_source(&src).expect_err(&src);
+                assert!(
+                    errors[0]
+                        .message
+                        .starts_with("invalid operands to binary expression"),
+                    "{src}: {errors:?}"
+                );
+                assert_eq!(errors[0].span.start as usize, src.find(&call).unwrap());
+            }
+        }
+    }
+}
+
+#[test]
+fn division_builtins_accept_integer_and_float_peers() {
+    // Runtime floating-point remainders use the bundled compiler-rt module.
+    use crate::zig::{CompileOptions, analyze_graph, root_graph};
+
+    for op in ["divExact", "divFloor", "divCeil", "divTrunc", "mod", "rem"] {
+        let src = format!(
+            r#"
+const V = @Vector(2, f32);
+fn vector(x: V, y: V) V {{ return @{op}(x, y); }}
+export fn scalar(x: i16, y: i32) i32 {{ return @{op}(x, y); }}
+export fn lane(x: f32) f32 {{ return vector(.{{ x, x }}, @splat(2.0))[0]; }}
+comptime {{
+    _ = scalar(-6, 2);
+    _ = vector(.{{ 8.0, -6.0 }}, @splat(2.0));
+}}
+"#
+        );
+        analyze_graph(root_graph(&src).expect("parse"), &CompileOptions::default())
+            .unwrap_or_else(|errors| panic!("{src}: {errors:?}"));
+    }
+}
+
+#[test]
 fn shift_builtins_check_the_integer_and_the_count_before_folding() {
     for op in ["shlExact", "shrExact", "shlWithOverflow"] {
         for (ty, value, count, want) in [

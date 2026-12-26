@@ -23,7 +23,7 @@ pub(crate) type SeqElems = (
 use super::eval::{EvalEnv, EvalFrame, LocalSlot, const_env};
 use super::layout::LayoutReason;
 use super::options::{self, Operand};
-use super::{ContainerData, DeclBinding, EvalSite, ResultLoc, Sema, collect_decl_map};
+use super::{ContainerData, DeclBinding, EvalSite, Peer, ResultLoc, Sema, collect_decl_map};
 use crate::badc_codegen::bigint::BigInt;
 use crate::badc_codegen::softfloat::{F128, Format};
 
@@ -2328,6 +2328,34 @@ impl Sema {
         TypedComptime::new(TypeId::TYPE, ComptimeVal::FnTemplate(key))
     }
 
+    /// Division and remainder require a numeric peer type, even when the
+    /// operands are identical and no coercion is needed.
+    pub(super) fn division_builtin_type(
+        &mut self,
+        file: FileId,
+        span: Span,
+        lhs: Peer,
+        rhs: Peer,
+    ) -> Option<TypeId> {
+        let reports = self.reports;
+        let ty = self.peer_type_at(file, span, lhs, rhs);
+        if self.reports != reports {
+            return None;
+        }
+        let scalar = self.types.scalar_type(ty);
+        if self.types.is_int(scalar) || self.types.is_float(scalar) {
+            return Some(ty);
+        }
+        let l = self.types.type_name(lhs.0);
+        let r = self.types.type_name(rhs.0);
+        self.err(
+            file,
+            span,
+            format!("invalid operands to binary expression: `{l}` and `{r}`"),
+        );
+        None
+    }
+
     /// `@divExact`, `@divFloor`, `@divCeil`, `@divTrunc`, `@mod` or `@rem` of
     /// comptime-known operands, in their peer type; vectors lane by lane, a
     /// scalar operand splatted.
@@ -2339,12 +2367,11 @@ impl Sema {
         a: TypedComptime,
         b: TypedComptime,
     ) -> Option<TypedComptime> {
+        let pty = self.division_builtin_type(file, span, (a.ty, None), (b.ty, None))?;
         if matches!(a.val, ComptimeVal::RuntimeValue) || matches!(b.val, ComptimeVal::RuntimeValue)
         {
-            let pty = self.peer_type_at(file, span, (a.ty, None), (b.ty, None));
             return Some(TypedComptime::new(pty, ComptimeVal::RuntimeValue));
         }
-        let pty = self.peer_type_at(file, span, (a.ty, None), (b.ty, None));
         if let TypeKind::Vector(vt) = self.types.get(pty).clone() {
             let lanes = |s: &Self, v: &TypedComptime| match (&v.val, s.types.get(v.ty)) {
                 (ComptimeVal::Vector(es), TypeKind::Vector(t)) => Some(

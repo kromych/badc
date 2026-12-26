@@ -1170,7 +1170,14 @@ impl<'a> FnAnalyzer<'a> {
                 let a = self.known_int_operand(a, args[0], b.ty);
                 let b = self.known_int_operand(b, args[1], a.ty);
                 let (a_at, b_at) = (self.expr_span(args[0]), self.expr_span(args[1]));
-                let pty = self.peer(span, (a.ty, Some(a_at)), (b.ty, Some(b_at)));
+                let Some(pty) = self.sema.division_builtin_type(
+                    self.file,
+                    span,
+                    (a.ty, Some(a_at)),
+                    (b.ty, Some(b_at)),
+                ) else {
+                    return self.void_expr(span);
+                };
                 let a = self.coerce_value(args[0], a, pty);
                 let b = self.coerce_value(args[1], b, pty);
                 let op = match name {

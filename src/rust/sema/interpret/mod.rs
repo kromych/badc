@@ -566,24 +566,15 @@ impl Machine<'_> {
         Ok(self.number(&word, span)? as u64)
     }
 
-    /// The elements of an array, a slice, or a string, with their number, and their type.
+    /// The elements of an array or a slice, with their number, and their type.
     fn elements(&mut self, base: &HirExpr) -> Eval<(Place, TypeId)> {
-        let count = |n: u64| Some(Image::number(n.into(), WORD));
-        if let TypeKind::Array { elem, len } = *self.sema.types.get(base.ty) {
-            let mut place = self.place_of(base, true)?;
-            place.meta = count(len);
-            return Ok((place, elem));
-        }
-        let pointer = self.expr(base)?;
-        let mut place = Place::behind(&pointer);
-        let inner = self.sema.types.deref_inner(base.ty).unwrap_or(base.ty);
-        match *self.sema.types.get(inner) {
+        let mut place = self.place_of(base, true)?;
+        match *self.sema.types.get(base.ty) {
             TypeKind::Array { elem, len } => {
-                place.meta = count(len);
+                place.meta = Some(Image::number(len.into(), WORD));
                 Ok((place, elem))
             }
             TypeKind::Slice(elem) => Ok((place, elem)),
-            TypeKind::Str => Ok((place, TY_U8)),
             _ => self.fail(base.span, "the value has no elements"),
         }
     }

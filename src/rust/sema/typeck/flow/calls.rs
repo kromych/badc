@@ -53,7 +53,20 @@ impl Builder<'_, '_> {
     /// The callee, which the call takes by the kind of its function trait.
     fn callee(&mut self, callee: &Expr) -> Res<Called> {
         let Some(&ValueCall { derefs, kind, .. }) = self.out.calls.get(&expr_key(callee)) else {
-            let value = self.consume(callee)?;
+            let value = match &callee.kind {
+                ExprKind::Path { .. } | ExprKind::QualifiedPath(_)
+                    if !self.out.is_place(callee) =>
+                {
+                    let ty = self.ty(callee);
+                    // The call itself demands the bounds if something leads to it.
+                    let of = match self.is_reached() {
+                        true => self.named(callee, ty),
+                        false => self.mentioned(callee, ty),
+                    };
+                    self.made(of)
+                }
+                _ => self.consume(callee)?,
+            };
             let of = value.of;
             return Ok(Called { of, value });
         };
@@ -185,7 +198,7 @@ impl Builder<'_, '_> {
         })?;
         values.iter().for_each(|v| self.arrives(*v));
         let Some(base) = &s.base else {
-            return Ok(self.made(result));
+            return Ok(self.built(result, e.span));
         };
         self.in_flight.extend(&values);
         let place = self.place_or_value(base, false)?;
@@ -200,7 +213,16 @@ impl Builder<'_, '_> {
             let to = self.field_in(result, variant.index, i, f.ty);
             self.pass(value, to, base.span);
         }
-        Ok(self.made(result))
+        Ok(self.built(result, e.span))
+    }
+
+    /// The value of a struct literal. Its destructor relies on a well-formed type.
+    fn built(&mut self, of: Typed, span: Span) -> Operand {
+        if self.is_on() {
+            self.arise(span);
+            self.is_well_formed(of);
+        }
+        self.made(of)
     }
 
     pub(super) fn asm(&mut self, operands: &[AsmOperandSpec]) -> Res<()> {
@@ -263,8 +285,8 @@ impl Builder<'_, '_> {
         };
         let is_own = |i: usize| match place.steps[i].0 {
             Step::Deref => matches!(self.cx.kind(place.before(i)), TyKind::Adt(..)),
-            Step::Field(_) | Step::Variant(_) | Step::Element(_) => true,
-            Step::Overlap(_) | Step::Index | Step::FromEnd { .. } | Step::Rest { .. } => false,
+            Step::Field(_) | Step::Variant(_) | Step::Element(..) => true,
+            Step::Overlap(_) | Step::Index | Step::FromEnd(..) | Step::Rest { .. } => false,
         };
         let once = Some(FnKind::FnOnce);
         if self.out.closures[&id].demanded != once || !(0..place.steps.len()).all(is_own) {
@@ -339,7 +361,7 @@ impl Builder<'_, '_> {
         let own = self.out.closures[&id].locals.start;
         let first = core::mem::replace(&mut self.first_local, own);
         let outer = self.at;
-        self.at = self.point();
+        self.at = self.entry();
         let start = self.at.0;
         let first_edge = self.flow.edges.len();
         let written = match &e.kind {

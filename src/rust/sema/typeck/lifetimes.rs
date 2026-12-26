@@ -117,6 +117,10 @@ impl Demands {
         (&self.preds[self.outer.0..], &self.outlives[self.outer.1..])
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.preds.is_empty() && self.outlives.is_empty()
+    }
+
     /// Whether one of the bounds names the lifetime.
     pub fn names(&self, lt: Lt) -> bool {
         let is_in = |o: &Outlives| {
@@ -816,6 +820,12 @@ impl Lower<'_> {
             .for_each(|names| names.truncate(known));
     }
 
+    /// The names in the innermost binder mean nothing from here on.
+    pub(super) fn end_names(&mut self) {
+        let innermost = self.notes.as_mut().and_then(|n| n.binders.last_mut());
+        innermost.into_iter().for_each(|names| names.fill(None));
+    }
+
     /// Moves the lifetimes of the binder of the bound `of` to the innermost one. The result are
     /// those of `of`, `lts` until now.
     pub(super) fn bind_those_of(&mut self, of: &TraitRef, lts: &[Lt]) -> Res<Vec<Lt>> {
@@ -1152,7 +1162,7 @@ impl Lower<'_> {
     /// (Reference, `type.impl-trait.generic-capture.edition2024`).
     pub(super) fn end_opaque(&mut self, index: usize, inside: InOpaque, span: Span) {
         let InOpaque { own, outer, mark } = inside;
-        let def = self.opaque_of.map(|d| self.sema.def(d));
+        let def = self.opaque_of.ok().map(|d| self.sema.def(d));
         let (Some(n), Some(outer)) = (&mut self.notes, outer) else {
             return;
         };

@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 use super::super::Sema;
 use super::declared::{ImplId, ImplLifetimes};
 use super::defs::{AdtKind, Head, Res};
-use super::lifetimes::{Longer, Lt, LtPred, Outlives};
+use super::lifetimes::{Longer, Lt, LtPred, LtTy, Outlives};
 use super::select::{Cx, Holds};
 use super::ty::*;
 use crate::rust::diag::{Phase, RustError};
@@ -70,6 +70,11 @@ impl Sema {
             AdtKind::Union => "union",
             AdtKind::Struct | AdtKind::Foreign => "struct",
         };
+        let told = self.told_params(&of.demands.preds, &args)?;
+        let mut own = info.generics.identity(&mut self.tys);
+        for (i, t) in &told {
+            own[*i as usize] = Arg::Ty(self.tys.subst(t.ty, &own));
+        }
         let message = |what: &str| {
             format!("`Drop` impl requires `{what}` but the {kind} it is implemented for does not")
         };
@@ -77,7 +82,8 @@ impl Sema {
         for p in &of.demands.preds {
             let mut cx = Cx::new(self, &env);
             let text = message(&cx.show_pred(&p.pred));
-            match cx.holds(&p.pred, 0) {
+            let pred = p.pred.subst(&mut cx.sema.tys, &own);
+            match cx.holds(&pred, 0) {
                 Holds::No => errors.push(RustError::new(Phase::Sema, p.span, text)),
                 _ => rest.push((Extra::Bound(p), text)),
             }
@@ -91,8 +97,43 @@ impl Sema {
             let text = message(&format!("{longer}: {}", name(&o.shorter)));
             rest.push((Extra::Outlives(o), text));
         }
-        errors.extend(self.lifetimes_beyond((id, &args, &env), i, &rest)?);
+        errors.extend(self.lifetimes_beyond((id, &args, &env), (i, &told), &rest)?);
         Ok(errors)
+    }
+
+    /// The parameters of an impl with the bounds `preds` that are not among the arguments `args`
+    /// of its type, with the associated types that tell them. Each comes after those that its
+    /// type has.
+    fn told_params(&mut self, preds: &[LtPred], args: &Args) -> Res<Vec<(u32, LtTy)>> {
+        let mut known = Vec::new();
+        for arg in args.iter() {
+            match arg {
+                Arg::Ty(t) => self.tys.params_of(*t, &mut known),
+                Arg::Const(Const::Param(i, _)) => known.push(*i),
+                Arg::Const(_) => {}
+            }
+        }
+        let mut told = Vec::new();
+        loop {
+            let next = preds.iter().find_map(|p| {
+                let Pred::Proj(ty, value) = p.pred else {
+                    return None;
+                };
+                let &TyKind::Param(i, _) = self.tys.kind(value) else {
+                    return None;
+                };
+                let mut needed = Vec::new();
+                self.tys.params_of(ty, &mut needed);
+                let is_next = !known.contains(&i) && needed.iter().all(|n| known.contains(n));
+                is_next.then_some((i, ty, &p.lts))
+            });
+            let Some((i, ty, lts)) = next else {
+                return Ok(told);
+            };
+            known.push(i);
+            let lts = lts[..self.places(ty)?.positions.len()].into();
+            told.push((i, LtTy { ty, lts }));
+        }
     }
 
     /// Whether the arguments of the type are different parameters of the impl.

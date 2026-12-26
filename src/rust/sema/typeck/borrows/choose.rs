@@ -8,7 +8,7 @@ use super::super::ty::Ty;
 use super::Borrows;
 use super::closures::{Deferred, End};
 use super::graph::Marks;
-use super::lives::{Cause, Flow, Life, Lives, Origin};
+use super::lives::{At, Cause, Flow, Life, Lives, Origin};
 use super::solve::Solver;
 
 /// The pairs of lifetimes of which the first one has to outlive the second one.
@@ -53,7 +53,9 @@ impl Lives {
             return pairs.for_each(|&(longer, shorter)| self.outlives(longer, shorter));
         }
         let cause = self.cause;
-        self.choices.push(Choice { of, reasons, cause });
+        if cause.at != At::Nowhere {
+            self.choices.push(Choice { of, reasons, cause });
+        }
     }
 }
 

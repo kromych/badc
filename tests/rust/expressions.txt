@@ -741,3 +741,115 @@ fn main() {
 -- prints
 true 1..3 ..=4 false
 true true
+== the pointers in a place are read when the place is used
+#[derive(Debug, Clone, Copy)] struct P { a: [i32; 3], b: [[i32; 3]; 2] }
+fn a1(x: &[&[i32]; 1]) -> i32 { let mut x = x; let z: &[i32] = &[1, 2, 3]; let y: &[&[i32]; 1] = &[z]; x[0][{ x = y; 2 }] }
+fn a2(x: &[&[i32; 3]; 1]) -> i32 { let mut x = x; let z: &[i32; 3] = &[1, 2, 3]; let y: &[&[i32; 3]; 1] = &[z]; x[0][{ x = y; 2 }] }
+fn a3() -> i32 { let mut x = [[1, 2], [3, 4]]; x[0][{ x = [[5, 6], [7, 8]]; 1 }] }
+fn a4() -> i32 { let mut x = [[1, 2], [3, 4]]; let mut i = 0; x[i][{ i = 1; x[0][1] = 9; 1 }] }
+fn a5() -> i32 { let mut x = [1, 2]; let mut y = [3, 4]; let mut r = &mut x; r[{ r = &mut y; 1 }] }
+fn a6() -> i32 { let mut p = P { a: [1, 2, 3], b: [[1; 3]; 2] }; p.b[1][{ p.b[1][2] = 7; 2 }] }
+fn a7() -> [i32; 3] { let mut p = P { a: [1, 2, 3], b: [[1; 3]; 2] }; p.b[{ p = P { a: [0; 3], b: [[5; 3]; 2] }; 1 }] }
+fn a8() -> i32 { let mut b = Box::new([1, 2, 3]); b[{ b = Box::new([4, 5, 6]); 1 }] }
+fn a9() -> i32 { let mut b = [Box::new([1, 2, 3])]; b[0][{ b[0] = Box::new([4, 5, 6]); 1 }] }
+fn b1() -> [[i32; 2]; 2] { let mut x = [[1, 2], [3, 4]]; let y = [[5, 6], [7, 8]]; x[0][{ x = y; 1 }] = 0; x }
+fn b2() -> [i32; 2] { let mut x = [1, 2]; let mut y = [3, 4]; { let mut r = &mut x; r[{ r = &mut y; 1 }] = 0; } [x[1], y[1]] }
+fn b3() -> i32 { let mut x = [[1, 2], [3, 4]]; let r = &mut x[1][{ x = [[5, 6], [7, 8]]; 0 }]; *r += 1; x[1][0] }
+fn b4() -> i32 { let mut x = [[1, 2], [3, 4]]; x[1][{ x = [[5, 6], [7, 8]]; 0 }] += 10; x[1][0] }
+fn b5() -> i32 { let mut t = (1, [2, 3]); t.1[{ t = (4, [5, 6]); 0 }] }
+fn b6() -> i32 { let x = [1, 2]; let y = [3, 4]; let mut r = &x; (*r)[{ r = &y; 1 }] }
+fn b7() -> i32 { let mut v = vec![1, 2]; let w = vec![3, 4]; let mut r = &v; r[{ r = &w; 1 }] }
+fn b8() -> i32 { let v = [[1, 2], [3, 4]]; let w = [[5, 6], [7, 8]]; let mut r = &v; r[1][{ r = &w; 1 }] }
+fn main() { println!("{} {} {} {} {} {} {:?} {} {}", a1(&[&[4, 5, 6]]), a2(&[&[4, 5, 6]]), a3(), a4(), a5(), a6(), a7(), a8(), a9());
+  println!("{:?} {:?} {} {} {} {} {} {}", b1(), b2(), b3(), b4(), b5(), b6(), b7(), b8()); }
+-- prints
+3 3 6 9 4 7 [5, 5, 5] 5 5
+[[5, 0], [7, 8]] [2, 0] 8 17 5 4 2 8
+== an index is evaluated and checked before the next one
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+thread_local! { static LOG: RefCell<String> = RefCell::new(String::new()); }
+fn say<T>(s: &str, t: T) -> T { LOG.with(|l| { let mut l = l.borrow_mut(); l.push_str(s); l.push(' '); }); t }
+fn take() -> String { LOG.with(|l| std::mem::take(&mut *l.borrow_mut())) }
+struct D(&'static str, [[i32; 2]; 2]);
+impl Drop for D { fn drop(&mut self) { say(self.0, ()) } }
+struct S<'a> { p: &'a [i32; 2], q: [Box<[i32; 2]>; 2], t: (i32, [i32; 2]) }
+fn made(s: &str) -> Box<[[i32; 2]; 2]> { say(s, Box::new([[1, 2], [3, 4]])) }
+fn order1() -> i32 { made("base")[say("i", 1)][say("j", 0)] }
+fn order2() -> i32 { let x = [[1, 2], [3, 4]]; x[say("i", 1)][say("j", 0)] }
+fn order3() -> i32 { say("value", [[1, 2], [3, 4]])[say("i", 0)][say("j", 1)] }
+fn order4() -> i32 { let v = vec![vec![1, 2], vec![3, 4]]; v[say("i", 1)][say("j", 1)] }
+fn order5() { let mut x = [[1, 2], [3, 4]]; x[say("i", 1)][say("j", 0)] = say("right", 5); }
+fn order6() { let mut x = [[1, 2], [3, 4]]; x[say("i", 1)][say("j", 0)] += say("right", 5); }
+fn order7() { let mut x = [[Cell::new(1)]]; x[say("i", 0)][say("j", 0)].set(say("arg", 5)); }
+fn order8() -> i32 { D("dropped", [[1, 2], [3, 4]]).1[say("i", 1)][say("j", 0)] }
+fn order9() -> i32 { let x = [[1, 2], [3, 4]]; x[{ let d = D("inner", x); say("i", 1) }][say("j", 0)] }
+fn late1() -> i32 { let (a, b) = ([1, 2], [3, 4]); let mut s = S { p: &a, q: [Box::new([5, 6]), Box::new([7, 8])], t: (0, [9, 10]) }; s.p[{ s.p = &b; 0 }] }
+fn late2() -> i32 { let (a, b) = ([1, 2], [3, 4]); let mut s = S { p: &a, q: [Box::new([5, 6]), Box::new([7, 8])], t: (0, [9, 10]) }; s.q[1][{ s.q[1] = Box::new([11, 12]); 1 }] }
+fn late3() -> i32 { let (a, b) = ([1, 2], [3, 4]); let mut s = S { p: &a, q: [Box::new([5, 6]), Box::new([7, 8])], t: (0, [9, 10]) }; s.q[{ s.q = [Box::new([13, 14]), Box::new([15, 16])]; 0 }][1] }
+fn late4() -> i32 { let mut b = Box::new(Box::new([1, 2])); b[{ b = Box::new(Box::new([3, 4])); 1 }] }
+fn late5() -> i32 { let mut b = Box::new(Box::new([1, 2])); b[{ *b = Box::new([5, 6]); 1 }] }
+fn late6() -> i32 { let mut b = [1, 2]; let mut c = [3, 4]; let mut p: *mut [i32; 2] = &mut b; unsafe { (*p)[{ p = &mut c; 1 }] } }
+fn late7() -> i32 { let mut b = Rc::new([1, 2]); b[{ 1 }] }
+fn late8() -> [i32; 2] { let mut a = [1, 2]; let mut b = [3, 4]; let mut r = &mut a; let t = &mut r[{ r = &mut b; 0 }]; *t = 9; [a[0], b[0]] }
+fn late9() -> i32 { let mut b = Box::new([[1, 2], [3, 4]]); b[1][{ b = Box::new([[5, 6], [7, 8]]); 0 }] }
+fn wr1() -> [i32; 2] { let mut a = [1, 2]; let mut b = [3, 4]; { let mut r = &mut a; r[{ r = &mut b; 0 }] += 10; } [a[0], b[0]] }
+fn wr2() -> Box<[i32; 2]> { let mut b = Box::new([1, 2]); b[{ b = Box::new([3, 4]); 0 }] = 7; b }
+fn wr3() -> Box<[String; 2]> { let mut b = Box::new([String::from("a"), String::from("b")]); b[{ b = Box::new([String::from("c"), String::from("d")]); 0 }] = String::from("e"); b }
+fn wr4() -> String { let mut b = Box::new([String::from("a"), String::from("b")]); b[{ b = Box::new([String::from("c"), String::from("d")]); 1 }].push('!'); b.concat() }
+fn wr5() -> String { let mut b = Box::new([String::from("a"), String::from("b")]); b[{ b = Box::new([String::from("c"), String::from("d")]); 1 }].clone() }
+fn cond(c: bool) -> i32 { let (a, b, d) = ([1, 2], [3, 4], [5, 6]); let mut r = &a; r[if c { r = &b; 0 } else { r = &d; 1 }] }
+fn nest() -> i32 { let (a, b) = ([1, 0], [0, 1]); let mut r = &a; let mut i = [0, 1]; i[r[{ r = &b; 0 }] as usize] + 10 * r[0] }
+fn panics(n: usize) -> i32 { let x: &[&[i32]] = &[&[1, 2]]; x[n][say("later", 0)] }
+fn ret(b: Box<[i32; 2]>) -> i32 { let mut b = b; b[{ if b[0] == 1 { return -1; } b = Box::new([8, 9]); 1 }] }
+fn main() {
+    println!("{} {}", order1(), take()); println!("{} {}", order2(), take()); println!("{} {}", order3(), take()); println!("{} {}", order4(), take());
+    order5(); println!("{}", take()); order6(); println!("{}", take()); order7(); println!("{}", take()); println!("{} {}", order8(), take()); println!("{} {}", order9(), take());
+    println!("{} {} {} {} {} {} {} {:?} {}", late1(), late2(), late3(), late4(), late5(), late6(), late7(), late8(), late9());
+    println!("{:?} {:?} {:?} {:?} {:?}", wr1(), wr2(), wr3(), wr4(), wr5()); println!("{} {} {}", cond(true), cond(false), nest());
+    let r = std::panic::catch_unwind(|| panics(3)); println!("{} {}", r.is_err(), take()); println!("{} {}", ret(Box::new([1, 2])), ret(Box::new([2, 2])));
+}
+-- prints
+3 base i j 
+3 i j 
+2 value i j 
+4 i j 
+right i j 
+right i j 
+i j arg 
+3 i j dropped 
+3 i inner j 
+3 12 14 4 6 4 2 [1, 9] 7
+[1, 13] [7, 4] ["e", "d"] "cd!" "d"
+3 6 0
+true 
+-1 9
+== how often a repeated value is evaluated and dropped
+struct D(u8);
+impl Drop for D { fn drop(&mut self) { print!("drop{} ", self.0); } }
+#[derive(Clone, Copy, Debug)] struct C(u8);
+fn mk(n: u8) -> C { print!("mk{n} "); C(n) }
+fn dd(n: u8) -> D { print!("dd{n} "); D(n) }
+const K: D = D(7);
+fn many<const N: usize>() -> usize { let a = [K; N]; print!("[{N}] "); a.len() }
+fn main() {
+    let a = [mk(1); 3]; println!("{a:?}");
+    { let _one = [dd(2); 1]; print!("one "); } println!();
+    { let _none = [dd(3); 0]; print!("none "); } println!();
+    { let _two = [K; 2]; print!("two "); } println!();
+    { let _zero = [K; 0]; print!("zero "); } println!();
+    { let _block = [const { D(8) }; 3]; print!("block "); } println!();
+    println!("{} {}", many::<0>(), many::<2>());
+    { let v: [Vec<u8>; 2] = [const { Vec::new() }; 2]; let mut v = v; v[0].push(1); println!("{v:?}"); }
+    { let x = D(9); let _y = [x; 1]; print!("moved "); } println!();
+}
+-- prints
+mk1 [C(1), C(1), C(1)]
+dd2 one drop2 
+dd3 drop3 none 
+two drop7 drop7 
+zero 
+block drop8 drop8 drop8 
+[0] [2] drop7 drop7 0 2
+[[1], []]
+moved drop9 

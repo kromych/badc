@@ -119,9 +119,13 @@ impl Checker<'_> {
         ))
     }
 
-    /// The target of a smart pointer that patterns look through.
+    /// The target of a smart pointer that patterns look through, which is an unstable feature.
     fn pure_deref(&mut self, ty: Ty) -> Option<Ty> {
+        let features = &self.cx.krate.as_ref()?.features;
         let trait_id = self.cx.lang.deref_pure?;
+        if !features.contains("deref_patterns") {
+            return None;
+        }
         let args = Rc::new([Arg::Ty(ty)]);
         let goal = Pred::Trait(TraitRef { trait_id, args });
         match self.cx.holds(&goal, 0) {

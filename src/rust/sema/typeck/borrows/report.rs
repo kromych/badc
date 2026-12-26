@@ -6,9 +6,9 @@ use alloc::vec::Vec;
 
 use super::super::body::LocalId;
 use super::super::capture::taken;
-use super::super::flow::{Access, Event, Place, Root};
+use super::super::flow::{Access, During, Event, Place, Root};
 use super::super::lifetimes::{Lt, LtTy};
-use super::super::ty::TyKind;
+use super::super::ty::{Name, TyKind};
 use super::Borrows;
 use super::items::Blame;
 use super::lives::{Cause, Life, Origin, Why};
@@ -58,13 +58,22 @@ impl Borrows<'_, '_> {
     fn used_while_lent(&mut self, place: &Place, access: Access, loan: &Loan, span: Span) {
         let name = place.describe(self.cx, self.out);
         let name = name.map_or_else(|| "value".into(), |n| format!("`{n}`"));
-        let message = match access {
-            Access::Assign if loan.examined.is_some() => {
-                format!("cannot assign {name} in match guard")
+        let during = loan.examined.map(|(_, during)| match during {
+            During::Index => "indexing expression",
+            During::Guard => "match guard",
+        });
+        let message = match (access, during) {
+            (Access::Assign, Some(during)) => format!("cannot assign {name} in {during}"),
+            (Access::BorrowMut, Some(during)) => {
+                format!("cannot mutably borrow {name} in {during}")
             }
-            Access::BorrowMut if loan.examined.is_some() => {
-                format!("cannot mutably borrow {name} in match guard")
-            }
+            _ => self.conflict(access, loan, &name),
+        };
+        self.error(span, message);
+    }
+
+    fn conflict(&self, access: Access, loan: &Loan, name: &str) -> String {
+        match access {
             Access::Read | Access::Inspect => {
                 format!("cannot use {name} because it was mutably borrowed")
             }
@@ -83,8 +92,7 @@ impl Borrows<'_, '_> {
             Access::Assign | Access::Init => {
                 format!("cannot assign to {name} because it is borrowed")
             }
-        };
-        self.error(span, message);
+        }
     }
 
     /// The variable or the temporary `place` ends although it is lent.
@@ -190,16 +198,21 @@ impl Borrows<'_, '_> {
     pub(super) fn blamed(&self, solver: &mut Solver<'_>, longer: Life, shorter: Life) -> Cause {
         let way = solver.way(longer, shorter);
         let causes = way.iter().map(|&f| self.lives.flows[f as usize].cause);
-        let last = |why: &[Why]| {
+        let last = |is_one: fn(Why) -> bool| {
             let mut causes = causes.clone();
-            causes.rfind(|c| c.span != Span::DUMMY && why.contains(&c.why))
+            causes.rfind(|c| c.span != Span::DUMMY && is_one(c.why))
         };
-        let of = [
-            &[Why::Returned][..],
-            &[Why::ReturnedInside],
-            &[Why::Other, Why::Called, Why::Callable],
-            &[Why::Given],
-            &[Why::Written],
+        let of: [fn(Why) -> bool; 5] = [
+            |why| why == Why::Returned,
+            |why| why == Why::ReturnedInside,
+            |why| {
+                matches!(
+                    why,
+                    Why::Other | Why::Called | Why::Callable | Why::Implemented(_)
+                )
+            },
+            |why| why == Why::Given,
+            |why| why == Why::Written,
         ];
         let cause = of.into_iter().find_map(last);
         cause.unwrap_or(Cause::always(Span::DUMMY))
@@ -278,11 +291,17 @@ impl Borrows<'_, '_> {
         #[cfg(feature = "codegen_test")]
         self.dump_pair(solver, any, other);
         let message = match (&self.blame, why) {
-            (Some(Blame::All(text) | Blame::Lifetimes(text)), _) => text,
-            (Some(Blame::One(text)), _) => &text[..],
-            (None, Why::Callable) => "mismatched types: one type is more general than the other",
-            _ => "lifetime may not live long enough",
+            (Some(Blame::All(text) | Blame::Lifetimes(text)), _) => String::from(*text),
+            (Some(Blame::One(text)), _) => text.clone(),
+            (None, Why::Callable) => {
+                "mismatched types: one type is more general than the other".into()
+            }
+            (None, Why::Implemented(id)) => {
+                let name = self.cx.sema.name_of(Name::Trait(id));
+                format!("implementation of `{name}` is not general enough")
+            }
+            _ => "lifetime may not live long enough".into(),
         };
-        self.error(span, message.into());
+        self.error(span, message);
     }
 }

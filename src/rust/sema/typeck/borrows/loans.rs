@@ -1,10 +1,10 @@
 //! Loans: what a borrow lends out, and which accesses the holder of the reference excludes.
 
 use super::super::capture::Mode;
-use super::super::flow::{Access, List, Look, Place, Point, Root, Step};
+use super::super::flow::{Access, During, List, Look, Place, Point, Root, Step};
 use super::super::ty::*;
 use super::Borrows;
-use super::lives::{Life, Why};
+use super::lives::Life;
 use crate::rust::span::Span;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -32,9 +32,9 @@ pub(in super::super) struct Loan {
     pub span: Span,
     /// The closure or coroutine that captures the reference.
     pub captured_by: Option<u32>,
-    /// A `match` has looked at the place, and the guard of an arm must not change what it saw.
+    /// Something has looked at the place, and what is evaluated then must not change what it saw.
     /// What the place leads to is not lent.
-    pub examined: Option<Look>,
+    pub examined: Option<(Look, During)>,
 }
 
 impl Loan {
@@ -97,14 +97,17 @@ fn can_meet(a: Step, b: Step) -> bool {
     use Step::*;
     match (a, b) {
         (Field(x), Field(y)) | (Variant(x), Variant(y)) => x == y,
-        (Element(x), Element(y)) => x == y,
-        (FromEnd { at: x, .. }, FromEnd { at: y, .. }) => x == y,
-        // The two are different if even the shortest slice has other elements between them.
-        (Element(i), FromEnd { at, least }) | (FromEnd { at, least }, Element(i)) => {
-            i + u64::from(at) >= u64::from(least)
+        (Element(x, _), Element(y, _)) => x == y,
+        (FromEnd(x, _), FromEnd(y, _)) => x == y,
+        // The two are different if the first one comes earlier in the shortest slice that both
+        // patterns match.
+        (Element(i, a), FromEnd(at, b)) | (FromEnd(at, b), Element(i, a)) => {
+            i + u64::from(at) >= u64::from(a.0.max(b.0))
         }
-        (Element(i), Rest { from, .. }) | (Rest { from, .. }, Element(i)) => i >= u64::from(from),
-        (FromEnd { at, .. }, Rest { to_end, .. }) | (Rest { to_end, .. }, FromEnd { at, .. }) => {
+        (Element(i, _), Rest { from, .. }) | (Rest { from, .. }, Element(i, _)) => {
+            i >= u64::from(from)
+        }
+        (FromEnd(at, _), Rest { to_end, .. }) | (Rest { to_end, .. }, FromEnd(at, _)) => {
             at > to_end
         }
         _ => true,
@@ -130,9 +133,9 @@ fn relation(access: &Place, loan: &Place) -> Relation {
 }
 
 impl Borrows<'_, '_> {
-    /// The lifetimes of a reference to `place` that is made at the point `at`: its own, and
-    /// those of the type of the place. The place is lent for it unless nothing can get in the
-    /// way of the reference.
+    /// The lifetimes of a reference to `place` that is made at the point `at`, where the demands
+    /// arise: its own, and those of the type of the place. The place is lent for it unless nothing
+    /// can get in the way of the reference.
     pub(in super::super) fn borrow_of(
         &mut self,
         place: &Place,
@@ -143,7 +146,6 @@ impl Borrows<'_, '_> {
         if !self.is_on {
             return (List::default(), None);
         }
-        self.arise(at, span, Why::Other);
         let life = self.lives.open();
         let of = place.typed().lives;
         let mut all = alloc::vec![life];
@@ -238,7 +240,7 @@ impl Borrows<'_, '_> {
         let from = match relation(place, &of.place) {
             Relation::Disjoint => return false,
             Relation::Whole => {
-                return of.examined != Some(Look::Here)
+                return !matches!(of.examined, Some((Look::Here, _)))
                     || place.steps.len() == of.place.steps.len();
             }
             Relation::Part(_) if of.examined.is_some() => return true,

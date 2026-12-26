@@ -1270,14 +1270,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
             HirExprKind::UnionField { base, .. } => self.eval_lvalue_addr_impl(base, mutable),
             HirExprKind::Index { base, index } => {
-                let (data_ptr, len_val) = self.eval_seq_ptr_and_len(base);
+                let (data_ptr, len) = self.elements(base);
                 let idx_v = self.eval_expr(index);
                 let idx = self.as_scalar(idx_v, TY_USIZE);
-                if self.m.runtime_checks
-                    && let Some(lv) = len_val
-                {
-                    let oob = self.b.binop(BinOp::Uge, idx, lv);
-                    self.trap_if(oob, Check::Bounds, &[idx, lv]);
+                if self.m.runtime_checks {
+                    let is_out = self.b.binop(BinOp::Uge, idx, len);
+                    self.trap_if(is_out, Check::Bounds, &[idx, len]);
                 }
                 let esz = self.types().size_of(expr.ty) as i64;
                 let off = if esz == 1 {
@@ -1294,37 +1292,16 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
     }
 
-    pub(super) fn eval_seq_ptr_and_len(&mut self, base: &HirExpr) -> (ValueId, Option<ValueId>) {
-        match self.types().get(base.ty).clone() {
-            TypeKind::Array { len, .. } => {
-                let (addr, _) = self.eval_lvalue_addr(base);
-                (addr, Some(self.b.imm(len as i64)))
-            }
-            TypeKind::Ref { inner, .. } | TypeKind::Ptr { inner, .. } => {
-                match self.types().get(inner).clone() {
-                    TypeKind::Array { len, .. } => {
-                        let ptr = self.eval_expr(base);
-                        (self.as_scalar(ptr, base.ty), Some(self.b.imm(len as i64)))
-                    }
-                    TypeKind::Slice(_) | TypeKind::Str => {
-                        let fat = self.eval_expr(base);
-                        let faddr = self.materialize_addr(fat, base.ty);
-                        let ptr = self.b.load(faddr, LoadKind::I64);
-                        let len_addr = self.b.binop_imm(BinOp::Add, faddr, 8);
-                        let len = self.b.load(len_addr, LoadKind::I64);
-                        (ptr, Some(len))
-                    }
-                    _ => {
-                        let ptr = self.eval_expr(base);
-                        (self.as_scalar(ptr, base.ty), None)
-                    }
-                }
-            }
-            _ => {
-                let (addr, _) = self.eval_lvalue_addr(base);
-                (addr, None)
-            }
+    /// The address of the first element of an array or a slice, and the number of the elements.
+    fn elements(&mut self, base: &HirExpr) -> (ValueId, ValueId) {
+        if let Some(found) = self.eval_fat_place_ptr(base) {
+            return found;
         }
+        let len = match *self.types().get(base.ty) {
+            TypeKind::Array { len, .. } => len,
+            _ => unreachable!("only arrays and slices have elements"),
+        };
+        (self.eval_lvalue_addr(base).0, self.b.imm(len as i64))
     }
 
     pub(super) fn eval_expr(&mut self, expr: &HirExpr) -> IrVal {

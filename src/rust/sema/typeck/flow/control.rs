@@ -324,6 +324,7 @@ impl Builder<'_, '_> {
             self.tests(&a.pat, &place, scrutinee.span)?;
             let tested = self.at;
             self.at = self.after(tested);
+            let matched = self.at;
             let block = Until::EndOf(self.scopes.innermost(Kind::Block));
             for (id, _) in self.variables(&a.pat) {
                 self.begins(id, block);
@@ -331,9 +332,10 @@ impl Builder<'_, '_> {
             let mut next = alloc::vec![tested];
             if let Some(g) = &a.guard {
                 let examined = self.examined.take();
-                let seen = self.enter_guard(&a.pat, &place, scrutinee.span)?;
                 let places = examined.as_deref().unwrap_or_default();
-                let protected = self.protect(places, scrutinee.span);
+                let protected = self.protect(places, During::Guard, scrutinee.span);
+                let seen = self.enter_guard(&a.pat, &place, scrutinee.span)?;
+                self.protects(&protected);
                 let outer = self.guarded.len();
                 if self.is_on() {
                     let own = self.variables(&a.pat);
@@ -341,21 +343,24 @@ impl Builder<'_, '_> {
                 }
                 let at = self.condition(g)?;
                 self.guarded.truncate(outer);
-                let guarded = protected.iter().chain(&seen);
+                let guarded = protected.values.iter().chain(&seen);
                 guarded.for_each(|v| self.arrives_at(*v, [at.yes, at.no]));
                 self.at = at.no;
                 self.examined = examined;
                 self.leave_here(depth);
+                if a.pat.has_alternatives() {
+                    // The guard runs for each that matches (Reference,
+                    // `expr.match.guard.next`).
+                    self.edge(self.at, matched);
+                }
                 next.push(self.at);
                 self.at = at.yes;
             }
-            if self.is_on() && a.guard.is_some() {
+            if a.guard.is_some() {
                 self.leave_guard(&a.pat, &place, scrutinee.span)?;
             } else {
                 self.pat(&a.pat, place.clone(), None, scrutinee.span)?;
-                if a.guard.is_none() {
-                    self.init(&a.pat);
-                }
+                self.init(&a.pat);
                 self.begun.clear();
             }
             let examined = self.examined.take();

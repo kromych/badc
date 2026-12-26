@@ -1059,14 +1059,6 @@ impl HirExpr {
             | HirExprKind::Unary {
                 op: UnaryOp::Deref, ..
             } => Source::Place,
-            HirExprKind::Index { base, .. }
-                if matches!(
-                    types.get(base.ty),
-                    TypeKind::Ref { .. } | TypeKind::Ptr { .. }
-                ) =>
-            {
-                Source::Place
-            }
             HirExprKind::Move(_) => Source::Moved,
             HirExprKind::ConstBytes(_) => Source::Constant,
             HirExprKind::Field { base: expr, .. }
@@ -1351,6 +1343,7 @@ pub enum HirExprKind {
         base: Box<HirExpr>,
         field_idx: usize,
     },
+    /// An element of an array or a slice.
     Index {
         base: Box<HirExpr>,
         index: Box<HirExpr>,

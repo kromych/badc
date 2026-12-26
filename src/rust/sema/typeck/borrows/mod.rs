@@ -35,7 +35,6 @@ use super::declared::{DefLifetimes, ImplId};
 use super::defs::{Def, DefId, Res, Scope};
 use super::dropped::Dropped;
 use super::flow::{self, Flow, List, Place, Root, Typed};
-use super::implied::Longest;
 use super::lifetimes::{Demands, Longer};
 use super::select::Cx;
 use super::ty::*;
@@ -45,7 +44,7 @@ use crate::rust::span::Span;
 use bounds::{Fact, Given, Known};
 use closures::{Around, Hint, Inside, Scheme};
 use items::Blame;
-use lives::{Life, Live, Lives, Origin};
+use lives::{At, Life, Live, Lives, Origin};
 
 pub(super) use lives::Why;
 pub(super) use loans::{Active, Held, LoanId};
@@ -56,7 +55,7 @@ pub(super) use written::{Named, Owner};
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct Context {
     /// The point, and the number of the binders around it.
-    place: (Option<u32>, u32),
+    place: (At, u32),
     premises: Vec<(Life, Life)>,
 }
 
@@ -335,20 +334,9 @@ impl<'u, 'a> Borrows<'u, 'a> {
                 }
                 Longer::Type(t) => {
                     let live = self.instance(t, args, given);
-                    match shorter.is_bound() {
-                        true => self.know_static(&live),
-                        false => self.know_type(&live, shorter),
-                    }
+                    self.know_type(&live, shorter);
                 }
             }
-        }
-    }
-
-    /// The type outlives every lifetime, which means that it outlives `'static`.
-    fn know_static(&mut self, live: &Live) {
-        let parts = self.parts_that_outlive(live).into_iter();
-        for part in parts.filter(Longest::is_free) {
-            self.know_part(part, Life::STATIC);
         }
     }
 
@@ -383,10 +371,8 @@ impl<'u, 'a> Borrows<'u, 'a> {
             };
             for lt in outlives.iter() {
                 let shorter = self.lives.of_parameter(*lt, rest);
-                match shorter.is_bound() {
-                    true if needs.is_empty() => self.know_static(&of),
-                    true => {}
-                    false => self.know_type(&of, shorter),
+                if needs.is_empty() || !shorter.is_bound() {
+                    self.know_type(&of, shorter);
                 }
             }
         }

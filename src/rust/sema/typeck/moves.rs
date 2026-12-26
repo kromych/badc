@@ -230,8 +230,8 @@ impl Check<'_, '_> {
     fn own_steps(&self, place: &Place) -> usize {
         let is_own = |i: usize| match place.steps[i].0 {
             Step::Deref => matches!(self.cx.kind(place.before(i)), TyKind::Adt(..)),
-            Step::Field(_) | Step::Variant(_) | Step::Element(_) => true,
-            Step::Overlap(_) | Step::Index | Step::FromEnd { .. } | Step::Rest { .. } => false,
+            Step::Field(_) | Step::Variant(_) | Step::Element(..) => true,
+            Step::Overlap(_) | Step::Index | Step::FromEnd(..) | Step::Rest { .. } => false,
         };
         let count = place.steps.len();
         (0..count).find(|&i| !is_own(i)).unwrap_or(count)
@@ -496,9 +496,9 @@ impl Check<'_, '_> {
             let mut base = place.clone();
             base.steps.truncate(i);
             let needs_value = match place.steps[i].0 {
-                Step::Deref | Step::Index | Step::FromEnd { .. } | Step::Rest { .. } => true,
+                Step::Deref | Step::Index | Step::FromEnd(..) | Step::Rest { .. } => true,
                 Step::Field(_) => has_destructor(self.cx, base.ty()),
-                Step::Overlap(_) | Step::Variant(_) | Step::Element(_) => false,
+                Step::Overlap(_) | Step::Variant(_) | Step::Element(..) => false,
             };
             if needs_value {
                 // The parts of it can have moved.
@@ -655,7 +655,7 @@ impl Check<'_, '_> {
                     let target = place.steps[i].1.ty;
                     if let TyKind::Slice(_) | TyKind::Array(..) = self.cx.kind(target)
                         && place.steps.len() > i + 1
-                        && matches!(place.steps[i + 1].0, Step::Index | Step::Element(_))
+                        && matches!(place.steps[i + 1].0, Step::Index | Step::Element(..))
                     {
                         self.interior_of(target)
                     } else {
@@ -663,7 +663,7 @@ impl Check<'_, '_> {
                     }
                 }
                 (Step::Index, TyKind::Slice(_) | TyKind::Array(..)) => self.interior_of(before),
-                (Step::Element(_), TyKind::Slice(_)) => self.interior_of(before),
+                (Step::Element(..), TyKind::Slice(_)) => self.interior_of(before),
                 (Step::Field(_) | Step::Overlap(_), TyKind::Adt(..))
                     if has_destructor(self.cx, before) =>
                 {

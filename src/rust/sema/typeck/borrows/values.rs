@@ -12,7 +12,7 @@ use super::super::lifetimes::LtTy;
 use super::super::ty::*;
 use super::bounds::{Given, Gives, Signature as Lifted};
 use super::closures::{Asks, CalledBy};
-use super::lives::{Cause, Life, Live, Lives, Why};
+use super::lives::{At, Cause, Life, Live, Lives, Why};
 use super::{Borrows, Done};
 use crate::rust::ast::{Block, FnParam, GenericArgs};
 use crate::rust::span::Span;
@@ -270,7 +270,7 @@ impl Borrows<'_, '_> {
         });
         // What follows for its lifetimes from those of the type holds everywhere.
         let always = Cause {
-            point: None,
+            at: At::Everywhere,
             ..self.lives.cause
         };
         let outer = core::mem::replace(&mut self.lives.cause, always);
@@ -525,6 +525,13 @@ impl Borrows<'_, '_> {
         self.seen_as(&live, ty)
     }
 
+    /// Demands what every function relies on for the type of a parameter. What a value has
+    /// borrowed is there as long as a reference to the value, for one.
+    pub(in super::super) fn is_parameter_type(&mut self, of: Typed) {
+        let live = self.live(of);
+        self.demand_well_formed(&live);
+    }
+
     /// Demands what a call demands of the types of its arguments.
     pub(in super::super) fn demand_of_call(&mut self, gives: Gives) {
         self.finish(gives);
@@ -599,12 +606,12 @@ impl Borrows<'_, '_> {
         self.lives.cause = Cause::always(span);
     }
 
-    /// The next demands arise at `point`.
-    pub(in super::super) fn arise(&mut self, point: Point, span: Span, why: Why) {
-        let point = Some(point.0);
-        if self.lives.cause.point != point {
+    /// The next demands arise at `point`, if something leads there.
+    pub(in super::super) fn arise(&mut self, point: Option<Point>, span: Span, why: Why) {
+        let at = point.map_or(At::Nowhere, |p| At::Point(p.0));
+        if self.lives.cause.at != at {
             self.done = Done::default();
         }
-        self.lives.cause = Cause { point, span, why };
+        self.lives.cause = Cause { at, span, why };
     }
 }

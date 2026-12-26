@@ -119,7 +119,7 @@ pub(in super::super) fn build<'u, 'a>(
         is_given: false,
         taken: HashMap::default(),
     };
-    b.at = b.point();
+    b.at = b.entry();
     if b.is_on() {
         for (id, info) in &out.closures {
             let mut params = info.params.iter();
@@ -173,17 +173,38 @@ impl Builder<'_, '_> {
         self.flow.nodes.push(Node {
             event: Event::None,
             span: Span::DUMMY,
+            is_reached: false,
         });
         Point(self.flow.nodes.len() as u32 - 1)
     }
 
+    /// The first point of a body.
+    pub(super) fn entry(&mut self) -> Point {
+        let at = self.point();
+        self.flow.nodes[at.0 as usize].is_reached = true;
+        at
+    }
+
+    /// Whether something leads to the current point.
+    pub(super) fn is_reached(&self) -> bool {
+        self.flow.nodes[self.at.0 as usize].is_reached
+    }
+
+    /// The edges from a point are made after those that lead to it, but for the ways back to the
+    /// head of a loop, which come from what the head leads to.
     pub(super) fn edge(&mut self, from: Point, to: Point) {
         self.flow.edges.push((from, to));
+        let nodes = &mut self.flow.nodes;
+        nodes[to.0 as usize].is_reached |= nodes[from.0 as usize].is_reached;
     }
 
     pub(super) fn event(&mut self, event: Event, span: Span) {
         let next = Point(self.flow.nodes.len() as u32);
-        self.flow.nodes.push(Node { event, span });
+        self.flow.nodes.push(Node {
+            event,
+            span,
+            is_reached: false,
+        });
         self.edge(self.at, next);
         self.at = next;
     }
@@ -274,6 +295,7 @@ impl Builder<'_, '_> {
             Access::Borrow
         };
         self.used(place.clone(), access, span);
+        self.arise(span);
         let (at, ty) = (self.at, place.ty());
         let ty = self.cx.sema.tys.reference(mutable, ty);
         let (lives, loan) = self.borrow_of(&place, mutable, at, span);
@@ -282,9 +304,10 @@ impl Builder<'_, '_> {
 
     /// Takes the value of the place.
     pub(super) fn consumed(&mut self, place: Place, span: Span) -> Operand {
-        let of = place.typed();
+        let (of, is_value) = (place.typed(), place.is_value());
         self.used(place, Access::Take, span);
-        if self.is_on() && taken(self.cx, Access::Take, of.ty) == Access::Read {
+        // A value that is in no place of its own is only passed on.
+        if self.is_on() && !is_value && taken(self.cx, Access::Take, of.ty) == Access::Read {
             self.arise(span);
             self.borrows.is_copied(of);
         }

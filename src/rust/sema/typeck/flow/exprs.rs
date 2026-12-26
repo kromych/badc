@@ -103,7 +103,8 @@ impl Builder<'_, '_> {
             }
             ExprKind::Path { .. } | ExprKind::QualifiedPath(_) => {
                 let ty = self.ty(e);
-                let of = self.named(e, ty);
+                self.arise(e.span);
+                let of = self.mentioned(e, ty);
                 Ok(self.made(of))
             }
             ExprKind::ConstBlock(block) => {
@@ -307,6 +308,10 @@ impl Builder<'_, '_> {
                 let elem = self.element(result);
                 let one = self.consume(value)?;
                 self.pass(one, elem, value.span);
+                if self.is_on() && self.out.copies.contains(&expr_key(e)) {
+                    self.arise(value.span);
+                    self.is_copied(elem);
+                }
                 Ok(self.made(result))
             }
             ExprKind::StructLit(s) => self.struct_literal(e, s),

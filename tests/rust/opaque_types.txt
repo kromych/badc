@@ -64,3 +64,62 @@ fn run<F: Future>(f: F) -> F::Output { let mut f = pin!(f); loop { if let Poll::
 fn main() { println!("{}", run(async { let a = make(&4).await; let b = a.clone(); let (c, d) = two(7).await; format!("{} {} {} {}", b.name(), c.name(), d[0](), wide(2).await.name()) })); }
 -- prints
 u8 5 u8 7 7 u8 2
+== places of `impl Trait` that cannot have it
+fn a() -> &'static dyn Fn() -> impl Sized { &|| () }
+fn b() -> impl Fn() -> impl Sized { || () }
+fn c(f: impl Fn() -> impl Sized) {}
+fn d(f: fn() -> impl Sized) {}
+fn e(f: &dyn Fn(impl Sized)) {}
+struct F { f: fn(impl Sized) }
+fn g() -> fn(impl Sized) { loop {} }
+fn h() where (): Into<impl Sized> {}
+fn i<T: Fn() -> impl Sized>(t: T) {}
+trait J { fn f() -> impl Fn() -> impl Sized; }
+fn k(x: impl Into<impl Sized>) {}
+fn l() -> impl Into<impl Sized> { 1u8 }
+fn m(x: impl Into<Vec<impl Sized>>) {}
+struct N<T: Into<impl Sized>>(T);
+trait O { type A: Into<impl Sized>; }
+impl P for impl Sized {} trait P {}
+fn q() { let x: impl Sized = 1; }
+static R: impl Sized = 1;
+fn s() { let x = |a: impl Sized| (); }
+extern "C" { fn t(x: impl Sized); }
+fn u() { size_of::<impl Sized>(); }
+enum V { A(impl Sized) }
+fn w<T>(x: T) where T: Iterator<Item = impl Sized> {}
+fn main() {}
+-- errors
+1:* `impl Trait` is not allowed
+2:* `impl Trait` is not allowed
+3:* `impl Trait` is not allowed
+4:* `impl Trait` is not allowed
+5:* `impl Trait` is not allowed
+6:* `impl Trait` is not allowed
+7:* `impl Trait` is not allowed
+8:* `impl Trait` is not allowed
+9:* `impl Trait` is not allowed
+10:* `impl Trait` is not allowed
+11:* nested `impl Trait` is not allowed
+12:* nested `impl Trait` is not allowed
+13:* nested `impl Trait` is not allowed
+14:* `impl Trait` is not allowed
+15:* `impl Trait` is not allowed
+16:* `impl Trait` is not allowed
+17:* `impl Trait` is not allowed
+18:* `impl Trait` is not allowed
+19:* `impl Trait` is not allowed
+20:* `impl Trait` is not allowed
+21:* `impl Trait` is not allowed
+22:* `impl Trait` is not allowed
+23:* `impl Trait` is not allowed
+== places of `impl Trait` in parameters, results, and the bounds of parameters
+fn a(x: impl Iterator<Item = impl Sized>, y: &dyn Iterator<Item = impl Sized>) {}
+fn b(x: (impl Sized, [impl Sized; 2], &impl Sized), y: Vec<impl IntoIterator<Item = impl Sized>>) {}
+fn c() -> (impl Sized, Result<impl Sized, impl std::fmt::Debug>) { (1, Ok::<i32, u8>(1)) }
+fn d<T: Iterator<Item = impl AsRef<[u8]>>>(x: T) -> usize { x.map(|b| b.as_ref().len()).sum() }
+fn e<T: Into<impl Clone>, U: Iterator<Item: Into<impl Clone>>>(x: T, y: U) {}
+trait R { fn r(&self) -> String; } impl<T: Iterator<Item = impl std::fmt::Display> + Clone> R for T { fn r(&self) -> String { self.clone().map(|x| x.to_string()).collect() } }
+fn main() { println!("{} {}", d(["ab", "c"].iter()), [1, 2, 3].iter().r()); }
+-- prints
+3 123

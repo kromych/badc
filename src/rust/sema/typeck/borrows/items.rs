@@ -12,7 +12,7 @@ use super::super::declared::{DefLifetimes, ImplId, ImplLifetimes, TraitLifetimes
 use super::super::defs::{Def, DefId, Res, Scope};
 use super::super::destructors::Extra;
 use super::super::flow::{Event, Flow, Node};
-use super::super::lifetimes::{Lt, LtPred};
+use super::super::lifetimes::{Lt, LtPred, LtTy};
 use super::super::select::Cx;
 use super::super::ty::*;
 use super::Borrows;
@@ -74,6 +74,7 @@ impl<'u, 'a> Borrows<'u, 'a> {
         flow.nodes.push(Node {
             event: Event::None,
             span,
+            is_reached: true,
         });
         let _ = self.solve(&flow, 0..1);
         self.lives.flows.clear();
@@ -291,11 +292,12 @@ impl Sema {
     }
 
     /// Of what the impl `i` of `Drop` demands, that which the type `id` does not say. `args` are
-    /// those of the type, and `env` are its bounds.
+    /// those of the type, `env` are its bounds, and `told` are the parameters of the impl that
+    /// associated types tell.
     pub(in super::super) fn lifetimes_beyond(
         &mut self,
         (id, args, env): (AdtId, &Args, &[Pred]),
-        i: usize,
+        (i, told): (usize, &[(u32, LtTy)]),
         demands: &[(Extra<'_>, String)],
     ) -> Res<Vec<RustError>> {
         let (info, of) = (self.trait_impl(i)?, self.impl_lifetimes(ImplId::Trait(i))?);
@@ -306,6 +308,12 @@ impl Sema {
             let given = b.given_to_adt(id, args, &live.lives);
             b.assume_demands(&adt.demands, args, &given);
             b.assume(&live);
+            let (mut own_args, mut own) = (own_args.to_vec(), own);
+            for (i, t) in told {
+                let live = b.instance(t, &own_args, &own);
+                let i = *i as usize;
+                (own_args[i], own.args[i]) = (Arg::Ty(live.ty), live.lives);
+            }
             for (demand, text) in demands {
                 b.check_item(demand.span(), Blame::One(text.clone()), |b| match demand {
                     Extra::Bound(p) => b.demand_all((slice::from_ref(p), &[]), &own_args, &own),

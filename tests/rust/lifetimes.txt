@@ -1101,7 +1101,7 @@ fn main() {}
 5:65 cannot use the associated type of a trait with uninferred generic parameters
 7:63 cannot use the associated type of a trait with uninferred generic parameters
 8:46 cannot use the associated type of a trait with uninferred generic parameters
-9:* *
+9:46 cannot use the associated type of a trait with uninferred generic parameters
 10:70 cannot use the associated type of a trait with uninferred generic parameters
 11:79 cannot use the associated type of a trait with uninferred generic parameters
 14:87 cannot use the associated type of a trait with uninferred generic parameters
@@ -1363,3 +1363,272 @@ fn main() {}
 41:60 binding for associated type `O` references lifetime `'x`, which does not appear in the trait input types
 43:98 binding for associated type `O` references lifetime `'x`, which does not appear in the trait input types
 45:40 binding for associated type `Output` references lifetime `'x`, which does not appear in the trait input types
+== impls for types that bind lifetimes
+#![allow(warnings)]
+mod p1 { trait Q {} impl Q for fn(fn(&str)) {} fn need<T: Q + ?Sized>() {} fn m0() { need::<fn(fn(&'static str))>() } fn m() {} }
+mod p2 { trait Q { fn q(&self) {} } impl Q for fn(fn(&str)) {} fn m0(b: fn(fn(&'static str))) { b.q() } fn m() {} }
+mod p3 { trait Q {} impl Q for fn(fn(&'static str)) {} fn need<T: Q + ?Sized>() {} fn m0() { need::<fn(fn(&str))>() } fn m() {} }
+mod p4 { trait Q { fn q(&self) {} } impl Q for fn(fn(&'static str)) {} fn m0(b: fn(fn(&str))) { b.q() } fn m() {} }
+mod p5 { trait Q {} impl Q for fn() -> fn(&str) {} fn need<T: Q + ?Sized>() {} fn m0() { need::<fn() -> fn(&'static str)>() } fn m() {} }
+mod p6 { trait Q { fn q(&self) {} } impl Q for fn() -> fn(&str) {} fn m0(b: fn() -> fn(&'static str)) { b.q() } fn m() {} }
+mod p7 { trait Q {} impl Q for fn() -> fn(&'static str) {} fn need<T: Q + ?Sized>() {} fn m0() { need::<fn() -> fn(&str)>() } fn m() {} }
+mod p8 { trait Q { fn q(&self) {} } impl Q for fn() -> fn(&'static str) {} fn m0(b: fn() -> fn(&str)) { b.q() } fn m() {} }
+mod p9 { trait Q {} impl Q for fn(fn(fn(&str))) {} fn need<T: Q + ?Sized>() {} fn m0() { need::<fn(fn(fn(&'static str)))>() } fn m() {} }
+mod p10 { trait Q { fn q(&self) {} } impl Q for fn(fn(fn(&str))) {} fn m0(b: fn(fn(fn(&'static str)))) { b.q() } fn m() {} }
+mod p11 { trait Q {} impl Q for fn(fn(fn(&'static str))) {} fn need<T: Q + ?Sized>() {} fn m0() { need::<fn(fn(fn(&str)))>() } fn m() {} }
+mod p12 { trait Q { fn q(&self) {} } impl Q for fn(fn(fn(&'static str))) {} fn m0(b: fn(fn(fn(&str)))) { b.q() } fn m() {} }
+mod p13 { trait Q {} impl Q for &'static fn(&str) {} fn need<T: Q + ?Sized>() {} fn m0() { need::<&'static fn(&'static str)>() } fn m() {} }
+mod p14 { trait Q { fn q(&self) {} } impl Q for &'static fn(&str) {} fn m0(b: &'static fn(&'static str)) { b.q() } fn m() {} }
+mod p15 { trait Q {} impl Q for &'static fn(&'static str) {} fn need<T: Q + ?Sized>() {} fn m0() { need::<&'static fn(&str)>() } fn m() {} }
+mod p16 { trait Q { fn q(&self) {} } impl Q for &'static fn(&'static str) {} fn m0(b: &'static fn(&str)) { b.q() } fn m() {} }
+mod p17 { trait Q {} impl Q for &'static mut fn(&str) {} fn need<T: Q + ?Sized>() {} fn m0() { need::<&'static mut fn(&'static str)>() } fn m() {} }
+mod p18 { trait Q { fn q(&self) {} } impl Q for &'static mut fn(&str) {} fn m0(b: &'static mut fn(&'static str)) { b.q() } fn m() {} }
+mod p19 { trait Q {} impl Q for &'static mut fn(&'static str) {} fn need<T: Q + ?Sized>() {} fn m0() { need::<&'static mut fn(&str)>() } fn m() {} }
+mod p20 { trait Q { fn q(&self) {} } impl Q for &'static mut fn(&'static str) {} fn m0(b: &'static mut fn(&str)) { b.q() } fn m() {} }
+mod p21 { trait Q {} impl Q for std::cell::Cell<fn(&str)> {} fn need<T: Q + ?Sized>() {} fn m0() { need::<std::cell::Cell<fn(&'static str)>>() } fn m() {} }
+mod p22 { trait Q { fn q(&self) {} } impl Q for std::cell::Cell<fn(&str)> {} fn m0(b: std::cell::Cell<fn(&'static str)>) { b.q() } fn m() {} }
+mod p23 { trait Q {} impl Q for std::cell::Cell<fn(&'static str)> {} fn need<T: Q + ?Sized>() {} fn m0() { need::<std::cell::Cell<fn(&str)>>() } fn m() {} }
+mod p24 { trait Q { fn q(&self) {} } impl Q for std::cell::Cell<fn(&'static str)> {} fn m0(b: std::cell::Cell<fn(&str)>) { b.q() } fn m() {} }
+mod p25 { trait Q {} impl Q for for<'a> fn(&'a str) -> &'a str {} fn need<T: Q + ?Sized>() {} fn m0() { need::<fn(&'static str) -> &'static str>() } fn m() {} }
+mod p26 { trait Q { fn q(&self) {} } impl Q for for<'a> fn(&'a str) -> &'a str {} fn m0(b: fn(&'static str) -> &'static str) { b.q() } fn m() {} }
+mod p27 { trait Q {} impl Q for fn(&'static str) -> &'static str {} fn need<T: Q + ?Sized>() {} fn m0() { need::<for<'a> fn(&'a str) -> &'a str>() } fn m() {} }
+mod p28 { trait Q { fn q(&self) {} } impl Q for fn(&'static str) -> &'static str {} fn m0(b: for<'a> fn(&'a str) -> &'a str) { b.q() } fn m() {} }
+mod p29 { trait Q {} impl Q for for<'a, 'b> fn(&'a str, &'b str) {} fn need<T: Q + ?Sized>() {} fn m0() { need::<for<'a> fn(&'a str, &'a str)>() } fn m() {} }
+mod p30 { trait Q { fn q(&self) {} } impl Q for for<'a, 'b> fn(&'a str, &'b str) {} fn m0(b: for<'a> fn(&'a str, &'a str)) { b.q() } fn m() {} }
+mod p31 { trait Q {} impl Q for for<'a> fn(&'a str, &'a str) {} fn need<T: Q + ?Sized>() {} fn m0() { need::<for<'a, 'b> fn(&'a str, &'b str)>() } fn m() {} }
+mod p32 { trait Q { fn q(&self) {} } impl Q for for<'a> fn(&'a str, &'a str) {} fn m0(b: for<'a, 'b> fn(&'a str, &'b str)) { b.q() } fn m() {} }
+mod p33 { trait Q {} impl Q for &'static dyn Fn(&str) {} fn need<T: Q + ?Sized>() {} fn m0() { need::<&'static dyn Fn(&'static str)>() } fn m() {} }
+mod p34 { trait Q { fn q(&self) {} } impl Q for &'static dyn Fn(&str) {} fn m0(b: &'static dyn Fn(&'static str)) { b.q() } fn m() {} }
+mod p35 { trait Q {} impl Q for &'static dyn Fn(&'static str) {} fn need<T: Q + ?Sized>() {} fn m0() { need::<&'static dyn Fn(&str)>() } fn m() {} }
+mod p36 { trait Q { fn q(&self) {} } impl Q for &'static dyn Fn(&'static str) {} fn m0(b: &'static dyn Fn(&str)) { b.q() } fn m() {} }
+mod p37 { trait Q {} impl Q for Box<dyn Fn(&str)> {} fn need<T: Q + ?Sized>() {} fn m0() { need::<Box<dyn Fn(&'static str)>>() } fn m() {} }
+mod p38 { trait Q { fn q(&self) {} } impl Q for Box<dyn Fn(&str)> {} fn m0(b: Box<dyn Fn(&'static str)>) { b.q() } fn m() {} }
+mod p39 { trait Q {} impl Q for Box<dyn Fn(&'static str)> {} fn need<T: Q + ?Sized>() {} fn m0() { need::<Box<dyn Fn(&str)>>() } fn m() {} }
+mod p40 { trait Q { fn q(&self) {} } impl Q for Box<dyn Fn(&'static str)> {} fn m0(b: Box<dyn Fn(&str)>) { b.q() } fn m() {} }
+mod p41 { trait Q {} impl Q for Box<dyn Fn(&dyn Fn(&str))> {} fn need<T: Q + ?Sized>() {} fn m0() { need::<Box<dyn Fn(&dyn Fn(&'static str))>>() } fn m() {} }
+mod p42 { trait Q { fn q(&self) {} } impl Q for Box<dyn Fn(&dyn Fn(&str))> {} fn m0(b: Box<dyn Fn(&dyn Fn(&'static str))>) { b.q() } fn m() {} }
+mod p43 { trait Q {} impl Q for Box<dyn Fn(&dyn Fn(&'static str))> {} fn need<T: Q + ?Sized>() {} fn m0() { need::<Box<dyn Fn(&dyn Fn(&str))>>() } fn m() {} }
+mod p44 { trait Q { fn q(&self) {} } impl Q for Box<dyn Fn(&dyn Fn(&'static str))> {} fn m0(b: Box<dyn Fn(&dyn Fn(&str))>) { b.q() } fn m() {} }
+mod p45 { trait Q {} impl Q for fn(for<'a> fn(&'a str) -> &'a str) {} fn need<T: Q + ?Sized>() {} fn m0() { need::<fn(fn(&'static str) -> &'static str)>() } fn m() {} }
+mod p46 { trait Q { fn q(&self) {} } impl Q for fn(for<'a> fn(&'a str) -> &'a str) {} fn m0(b: fn(fn(&'static str) -> &'static str)) { b.q() } fn m() {} }
+mod p47 { trait Q {} impl Q for Vec<fn(&str)> {} fn need<T: Q + ?Sized>() {} fn m0() { need::<Vec<fn(&'static str)>>() } fn m() {} }
+mod p48 { trait Q { fn q(&self) {} } impl Q for Vec<fn(&str)> {} fn m0(b: Vec<fn(&'static str)>) { b.q() } fn m() {} }
+mod p49 { trait Q {} impl Q for Vec<fn(&'static str)> {} fn need<T: Q + ?Sized>() {} fn m0() { need::<Vec<fn(&str)>>() } fn m() {} }
+mod p50 { trait Q { fn q(&self) {} } impl Q for Vec<fn(&'static str)> {} fn m0(b: Vec<fn(&str)>) { b.q() } fn m() {} }
+mod p51 { trait Q {} impl Q for std::marker::PhantomData<fn(&str)> {} fn need<T: Q + ?Sized>() {} fn m0() { need::<std::marker::PhantomData<fn(&'static str)>>() } fn m() {} }
+mod p52 { trait Q { fn q(&self) {} } impl Q for std::marker::PhantomData<fn(&str)> {} fn m0(b: std::marker::PhantomData<fn(&'static str)>) { b.q() } fn m() {} }
+mod p53 { trait Q {} impl Q for std::marker::PhantomData<fn(&'static str)> {} fn need<T: Q + ?Sized>() {} fn m0() { need::<std::marker::PhantomData<fn(&str)>>() } fn m() {} }
+mod p54 { trait Q { fn q(&self) {} } impl Q for std::marker::PhantomData<fn(&'static str)> {} fn m0(b: std::marker::PhantomData<fn(&str)>) { b.q() } fn m() {} }
+mod p55 { trait Q {} impl Q for std::marker::PhantomData<fn(fn(&str))> {} fn need<T: Q + ?Sized>() {} fn m0() { need::<std::marker::PhantomData<fn(fn(&'static str))>>() } fn m() {} }
+mod p56 { trait Q { fn q(&self) {} } impl Q for std::marker::PhantomData<fn(fn(&str))> {} fn m0(b: std::marker::PhantomData<fn(fn(&'static str))>) { b.q() } fn m() {} }
+mod p57 { trait Q {} impl Q for for<'a> fn(fn(&'a str)) {} fn need<T: Q + ?Sized>() {} fn m0() { need::<fn(fn(&'static str))>() } fn m() {} }
+mod p58 { trait Q { fn q(&self) {} } impl Q for for<'a> fn(fn(&'a str)) {} fn m0(b: fn(fn(&'static str))) { b.q() } fn m() {} }
+mod p59 { trait Q {} impl Q for fn(fn(&'static str)) {} fn need<T: Q + ?Sized>() {} fn m0() { need::<for<'a> fn(fn(&'a str))>() } fn m() {} }
+mod p60 { trait Q { fn q(&self) {} } impl Q for fn(fn(&'static str)) {} fn m0(b: for<'a> fn(fn(&'a str))) { b.q() } fn m() {} }
+mod p61 { trait Q {} impl Q for for<'a> fn(fn(&'a str)) {} fn need<T: Q + ?Sized>() {} fn m0() { need::<fn(fn(&str))>() } fn m() {} }
+mod p62 { trait Q { fn q(&self) {} } impl Q for for<'a> fn(fn(&'a str)) {} fn m0(b: fn(fn(&str))) { b.q() } fn m() {} }
+mod p63 { trait Q {} impl Q for fn(fn(&str)) {} fn need<T: Q + ?Sized>() {} fn m0() { need::<for<'a> fn(fn(&'a str))>() } fn m() {} }
+mod p64 { trait Q { fn q(&self) {} } impl Q for fn(fn(&str)) {} fn m0(b: for<'a> fn(fn(&'a str))) { b.q() } fn m() {} }
+fn main() {}
+-- errors
+2:86 *
+3:* *
+4:94 *
+5:* *
+6:90 *
+7:* *
+8:98 *
+9:* *
+10:90 *
+11:* *
+12:99 *
+13:* *
+14:92 *
+15:* *
+16:100 *
+17:* *
+18:96 *
+19:* *
+20:104 *
+21:* *
+22:100 *
+23:* *
+24:108 *
+25:* *
+26:105 *
+27:* *
+28:107 *
+29:* *
+30:107 *
+31:* *
+32:103 *
+33:* *
+34:96 *
+35:* *
+36:104 *
+37:* *
+38:92 *
+39:* *
+40:100 *
+41:* *
+42:101 *
+43:* *
+44:109 *
+45:* *
+46:109 *
+47:* *
+48:88 *
+49:* *
+50:96 *
+51:* *
+52:109 *
+53:* *
+54:117 *
+55:* *
+56:113 *
+57:* *
+58:98 *
+59:* *
+60:95 *
+61:* *
+62:98 *
+63:* *
+64:87 *
+65:* *
+== types that items, literals, and repeated values rely on
+#![allow(warnings)]
+mod p1 { struct F<'a, 'b: 'a>(std::marker::PhantomData<(&'a (), &'b ())>); impl<'a, 'b> F<'a, 'b> { fn s(a: &'b str) -> &'a str { a } const K: fn(&'b str) -> &'a str = |a| a; fn mk() -> Self { F(std::marker::PhantomData) } fn r(&self, a: &'b str) -> &'a str { a } fn o(self, a: &'b str) -> &'a str { a } } struct T<'a, X: 'a>(std::marker::PhantomData<&'a X>); trait Sh {} impl Sh for &str {} impl<'a, X> T<'a, X> { fn up(x: X) -> Box<dyn Sh + 'a> where X: Sh { Box::new(x) } } struct N<'a: 'b, 'b> { x: std::cell::Cell<&'a str>, y: std::cell::Cell<&'b str> } struct V<'a: 'b, 'b>(std::cell::Cell<&'a str>, std::cell::Cell<&'b str>); enum E<'a: 'b, 'b> { A { x: std::cell::Cell<&'a str>, y: std::cell::Cell<&'b str> }, B, C(&'a str, &'b str) } fn f() -> &'static str { let s = String::new(); F::s(&s) } fn m() {} }
+mod p2 { struct F<'a, 'b: 'a>(std::marker::PhantomData<(&'a (), &'b ())>); impl<'a, 'b> F<'a, 'b> { fn s(a: &'b str) -> &'a str { a } const K: fn(&'b str) -> &'a str = |a| a; fn mk() -> Self { F(std::marker::PhantomData) } fn r(&self, a: &'b str) -> &'a str { a } fn o(self, a: &'b str) -> &'a str { a } } struct T<'a, X: 'a>(std::marker::PhantomData<&'a X>); trait Sh {} impl Sh for &str {} impl<'a, X> T<'a, X> { fn up(x: X) -> Box<dyn Sh + 'a> where X: Sh { Box::new(x) } } struct N<'a: 'b, 'b> { x: std::cell::Cell<&'a str>, y: std::cell::Cell<&'b str> } struct V<'a: 'b, 'b>(std::cell::Cell<&'a str>, std::cell::Cell<&'b str>); enum E<'a: 'b, 'b> { A { x: std::cell::Cell<&'a str>, y: std::cell::Cell<&'b str> }, B, C(&'a str, &'b str) } fn f() -> &'static str { let s = String::new(); F::<'_, '_>::s(&s) } fn m() {} }
+mod p3 { struct F<'a, 'b: 'a>(std::marker::PhantomData<(&'a (), &'b ())>); impl<'a, 'b> F<'a, 'b> { fn s(a: &'b str) -> &'a str { a } const K: fn(&'b str) -> &'a str = |a| a; fn mk() -> Self { F(std::marker::PhantomData) } fn r(&self, a: &'b str) -> &'a str { a } fn o(self, a: &'b str) -> &'a str { a } } struct T<'a, X: 'a>(std::marker::PhantomData<&'a X>); trait Sh {} impl Sh for &str {} impl<'a, X> T<'a, X> { fn up(x: X) -> Box<dyn Sh + 'a> where X: Sh { Box::new(x) } } struct N<'a: 'b, 'b> { x: std::cell::Cell<&'a str>, y: std::cell::Cell<&'b str> } struct V<'a: 'b, 'b>(std::cell::Cell<&'a str>, std::cell::Cell<&'b str>); enum E<'a: 'b, 'b> { A { x: std::cell::Cell<&'a str>, y: std::cell::Cell<&'b str> }, B, C(&'a str, &'b str) } fn f() -> &'static str { let s = String::new(); { let f = F::s; f(&s) } } fn m() {} }
+mod p4 { struct F<'a, 'b: 'a>(std::marker::PhantomData<(&'a (), &'b ())>); impl<'a, 'b> F<'a, 'b> { fn s(a: &'b str) -> &'a str { a } const K: fn(&'b str) -> &'a str = |a| a; fn mk() -> Self { F(std::marker::PhantomData) } fn r(&self, a: &'b str) -> &'a str { a } fn o(self, a: &'b str) -> &'a str { a } } struct T<'a, X: 'a>(std::marker::PhantomData<&'a X>); trait Sh {} impl Sh for &str {} impl<'a, X> T<'a, X> { fn up(x: X) -> Box<dyn Sh + 'a> where X: Sh { Box::new(x) } } struct N<'a: 'b, 'b> { x: std::cell::Cell<&'a str>, y: std::cell::Cell<&'b str> } struct V<'a: 'b, 'b>(std::cell::Cell<&'a str>, std::cell::Cell<&'b str>); enum E<'a: 'b, 'b> { A { x: std::cell::Cell<&'a str>, y: std::cell::Cell<&'b str> }, B, C(&'a str, &'b str) } fn f<'a, 'b>(x: &'b str) -> &'a str { F::s(x) } fn m() {} }
+mod p5 { struct F<'a, 'b: 'a>(std::marker::PhantomData<(&'a (), &'b ())>); impl<'a, 'b> F<'a, 'b> { fn s(a: &'b str) -> &'a str { a } const K: fn(&'b str) -> &'a str = |a| a; fn mk() -> Self { F(std::marker::PhantomData) } fn r(&self, a: &'b str) -> &'a str { a } fn o(self, a: &'b str) -> &'a str { a } } struct T<'a, X: 'a>(std::marker::PhantomData<&'a X>); trait Sh {} impl Sh for &str {} impl<'a, X> T<'a, X> { fn up(x: X) -> Box<dyn Sh + 'a> where X: Sh { Box::new(x) } } struct N<'a: 'b, 'b> { x: std::cell::Cell<&'a str>, y: std::cell::Cell<&'b str> } struct V<'a: 'b, 'b>(std::cell::Cell<&'a str>, std::cell::Cell<&'b str>); enum E<'a: 'b, 'b> { A { x: std::cell::Cell<&'a str>, y: std::cell::Cell<&'b str> }, B, C(&'a str, &'b str) } fn f<'a, 'b>(x: &'b str) -> &'a str { { let f = F::s; f(x) } } fn m() {} }
+mod p6 { struct F<'a, 'b: 'a>(std::marker::PhantomData<(&'a (), &'b ())>); impl<'a, 'b> F<'a, 'b> { fn s(a: &'b str) -> &'a str { a } const K: fn(&'b str) -> &'a str = |a| a; fn mk() -> Self { F(std::marker::PhantomData) } fn r(&self, a: &'b str) -> &'a str { a } fn o(self, a: &'b str) -> &'a str { a } } struct T<'a, X: 'a>(std::marker::PhantomData<&'a X>); trait Sh {} impl Sh for &str {} impl<'a, X> T<'a, X> { fn up(x: X) -> Box<dyn Sh + 'a> where X: Sh { Box::new(x) } } struct N<'a: 'b, 'b> { x: std::cell::Cell<&'a str>, y: std::cell::Cell<&'b str> } struct V<'a: 'b, 'b>(std::cell::Cell<&'a str>, std::cell::Cell<&'b str>); enum E<'a: 'b, 'b> { A { x: std::cell::Cell<&'a str>, y: std::cell::Cell<&'b str> }, B, C(&'a str, &'b str) } fn f<'a, 'b>(x: &'b str) -> &'a str { F::<'a, 'a>::s(x) } fn m() {} }
+mod p7 { struct F<'a, 'b: 'a>(std::marker::PhantomData<(&'a (), &'b ())>); impl<'a, 'b> F<'a, 'b> { fn s(a: &'b str) -> &'a str { a } const K: fn(&'b str) -> &'a str = |a| a; fn mk() -> Self { F(std::marker::PhantomData) } fn r(&self, a: &'b str) -> &'a str { a } fn o(self, a: &'b str) -> &'a str { a } } struct T<'a, X: 'a>(std::marker::PhantomData<&'a X>); trait Sh {} impl Sh for &str {} impl<'a, X> T<'a, X> { fn up(x: X) -> Box<dyn Sh + 'a> where X: Sh { Box::new(x) } } struct N<'a: 'b, 'b> { x: std::cell::Cell<&'a str>, y: std::cell::Cell<&'b str> } struct V<'a: 'b, 'b>(std::cell::Cell<&'a str>, std::cell::Cell<&'b str>); enum E<'a: 'b, 'b> { A { x: std::cell::Cell<&'a str>, y: std::cell::Cell<&'b str> }, B, C(&'a str, &'b str) } fn f() -> Box<dyn Sh> { let s = String::new(); T::up(&s[..]) } fn m() {} }
+mod p8 { struct F<'a, 'b: 'a>(std::marker::PhantomData<(&'a (), &'b ())>); impl<'a, 'b> F<'a, 'b> { fn s(a: &'b str) -> &'a str { a } const K: fn(&'b str) -> &'a str = |a| a; fn mk() -> Self { F(std::marker::PhantomData) } fn r(&self, a: &'b str) -> &'a str { a } fn o(self, a: &'b str) -> &'a str { a } } struct T<'a, X: 'a>(std::marker::PhantomData<&'a X>); trait Sh {} impl Sh for &str {} impl<'a, X> T<'a, X> { fn up(x: X) -> Box<dyn Sh + 'a> where X: Sh { Box::new(x) } } struct N<'a: 'b, 'b> { x: std::cell::Cell<&'a str>, y: std::cell::Cell<&'b str> } struct V<'a: 'b, 'b>(std::cell::Cell<&'a str>, std::cell::Cell<&'b str>); enum E<'a: 'b, 'b> { A { x: std::cell::Cell<&'a str>, y: std::cell::Cell<&'b str> }, B, C(&'a str, &'b str) } fn f<'b, 'a: 'b>(x: std::cell::Cell<&'a str>, y: std::cell::Cell<&'b str>) { N { x, y }; } fn m() {} }
+mod p9 { struct F<'a, 'b: 'a>(std::marker::PhantomData<(&'a (), &'b ())>); impl<'a, 'b> F<'a, 'b> { fn s(a: &'b str) -> &'a str { a } const K: fn(&'b str) -> &'a str = |a| a; fn mk() -> Self { F(std::marker::PhantomData) } fn r(&self, a: &'b str) -> &'a str { a } fn o(self, a: &'b str) -> &'a str { a } } struct T<'a, X: 'a>(std::marker::PhantomData<&'a X>); trait Sh {} impl Sh for &str {} impl<'a, X> T<'a, X> { fn up(x: X) -> Box<dyn Sh + 'a> where X: Sh { Box::new(x) } } struct N<'a: 'b, 'b> { x: std::cell::Cell<&'a str>, y: std::cell::Cell<&'b str> } struct V<'a: 'b, 'b>(std::cell::Cell<&'a str>, std::cell::Cell<&'b str>); enum E<'a: 'b, 'b> { A { x: std::cell::Cell<&'a str>, y: std::cell::Cell<&'b str> }, B, C(&'a str, &'b str) } fn f<'b, 'a: 'b>(x: std::cell::Cell<&'a str>, y: std::cell::Cell<&'b str>) { let _ = N { x, y }; } fn m() {} }
+mod p10 { struct F<'a, 'b: 'a>(std::marker::PhantomData<(&'a (), &'b ())>); impl<'a, 'b> F<'a, 'b> { fn s(a: &'b str) -> &'a str { a } const K: fn(&'b str) -> &'a str = |a| a; fn mk() -> Self { F(std::marker::PhantomData) } fn r(&self, a: &'b str) -> &'a str { a } fn o(self, a: &'b str) -> &'a str { a } } struct T<'a, X: 'a>(std::marker::PhantomData<&'a X>); trait Sh {} impl Sh for &str {} impl<'a, X> T<'a, X> { fn up(x: X) -> Box<dyn Sh + 'a> where X: Sh { Box::new(x) } } struct N<'a: 'b, 'b> { x: std::cell::Cell<&'a str>, y: std::cell::Cell<&'b str> } struct V<'a: 'b, 'b>(std::cell::Cell<&'a str>, std::cell::Cell<&'b str>); enum E<'a: 'b, 'b> { A { x: std::cell::Cell<&'a str>, y: std::cell::Cell<&'b str> }, B, C(&'a str, &'b str) } fn f<'b, 'a: 'b>(x: std::cell::Cell<&'a str>, y: std::cell::Cell<&'b str>) { let n = V(x, y); } fn m() {} }
+mod p11 { struct F<'a, 'b: 'a>(std::marker::PhantomData<(&'a (), &'b ())>); impl<'a, 'b> F<'a, 'b> { fn s(a: &'b str) -> &'a str { a } const K: fn(&'b str) -> &'a str = |a| a; fn mk() -> Self { F(std::marker::PhantomData) } fn r(&self, a: &'b str) -> &'a str { a } fn o(self, a: &'b str) -> &'a str { a } } struct T<'a, X: 'a>(std::marker::PhantomData<&'a X>); trait Sh {} impl Sh for &str {} impl<'a, X> T<'a, X> { fn up(x: X) -> Box<dyn Sh + 'a> where X: Sh { Box::new(x) } } struct N<'a: 'b, 'b> { x: std::cell::Cell<&'a str>, y: std::cell::Cell<&'b str> } struct V<'a: 'b, 'b>(std::cell::Cell<&'a str>, std::cell::Cell<&'b str>); enum E<'a: 'b, 'b> { A { x: std::cell::Cell<&'a str>, y: std::cell::Cell<&'b str> }, B, C(&'a str, &'b str) } fn f<'b, 'a: 'b>(x: std::cell::Cell<&'a str>, y: std::cell::Cell<&'b str>) { E::C(x.get(), y.get()); } fn m() {} }
+mod p12 { struct F<'a, 'b: 'a>(std::marker::PhantomData<(&'a (), &'b ())>); impl<'a, 'b> F<'a, 'b> { fn s(a: &'b str) -> &'a str { a } const K: fn(&'b str) -> &'a str = |a| a; fn mk() -> Self { F(std::marker::PhantomData) } fn r(&self, a: &'b str) -> &'a str { a } fn o(self, a: &'b str) -> &'a str { a } } struct T<'a, X: 'a>(std::marker::PhantomData<&'a X>); trait Sh {} impl Sh for &str {} impl<'a, X> T<'a, X> { fn up(x: X) -> Box<dyn Sh + 'a> where X: Sh { Box::new(x) } } struct N<'a: 'b, 'b> { x: std::cell::Cell<&'a str>, y: std::cell::Cell<&'b str> } struct V<'a: 'b, 'b>(std::cell::Cell<&'a str>, std::cell::Cell<&'b str>); enum E<'a: 'b, 'b> { A { x: std::cell::Cell<&'a str>, y: std::cell::Cell<&'b str> }, B, C(&'a str, &'b str) } fn f<'b, 'a: 'b>(x: std::cell::Cell<&'a str>, y: std::cell::Cell<&'b str>) { N::<'a, 'b> { x, y }; } fn m() {} }
+mod p13 { struct F<'a, 'b: 'a>(std::marker::PhantomData<(&'a (), &'b ())>); impl<'a, 'b> F<'a, 'b> { fn s(a: &'b str) -> &'a str { a } const K: fn(&'b str) -> &'a str = |a| a; fn mk() -> Self { F(std::marker::PhantomData) } fn r(&self, a: &'b str) -> &'a str { a } fn o(self, a: &'b str) -> &'a str { a } } struct T<'a, X: 'a>(std::marker::PhantomData<&'a X>); trait Sh {} impl Sh for &str {} impl<'a, X> T<'a, X> { fn up(x: X) -> Box<dyn Sh + 'a> where X: Sh { Box::new(x) } } struct N<'a: 'b, 'b> { x: std::cell::Cell<&'a str>, y: std::cell::Cell<&'b str> } struct V<'a: 'b, 'b>(std::cell::Cell<&'a str>, std::cell::Cell<&'b str>); enum E<'a: 'b, 'b> { A { x: std::cell::Cell<&'a str>, y: std::cell::Cell<&'b str> }, B, C(&'a str, &'b str) } fn f<'b, 'a: 'b>(x: std::cell::Cell<&'a str>, y: std::cell::Cell<&'b str>) { let n: E<'a, 'b> = E::B; } fn m() {} }
+mod p14 { struct F<'a, 'b: 'a>(std::marker::PhantomData<(&'a (), &'b ())>); impl<'a, 'b> F<'a, 'b> { fn s(a: &'b str) -> &'a str { a } const K: fn(&'b str) -> &'a str = |a| a; fn mk() -> Self { F(std::marker::PhantomData) } fn r(&self, a: &'b str) -> &'a str { a } fn o(self, a: &'b str) -> &'a str { a } } struct T<'a, X: 'a>(std::marker::PhantomData<&'a X>); trait Sh {} impl Sh for &str {} impl<'a, X> T<'a, X> { fn up(x: X) -> Box<dyn Sh + 'a> where X: Sh { Box::new(x) } } struct N<'a: 'b, 'b> { x: std::cell::Cell<&'a str>, y: std::cell::Cell<&'b str> } struct V<'a: 'b, 'b>(std::cell::Cell<&'a str>, std::cell::Cell<&'b str>); enum E<'a: 'b, 'b> { A { x: std::cell::Cell<&'a str>, y: std::cell::Cell<&'b str> }, B, C(&'a str, &'b str) } fn f<'b, 'a: 'b>(x: std::cell::Cell<&'a str>, y: std::cell::Cell<&'b str>) { E::<'a, 'b>::B; } fn m() {} }
+mod p15 { struct F<'a, 'b: 'a>(std::marker::PhantomData<(&'a (), &'b ())>); impl<'a, 'b> F<'a, 'b> { fn s(a: &'b str) -> &'a str { a } const K: fn(&'b str) -> &'a str = |a| a; fn mk() -> Self { F(std::marker::PhantomData) } fn r(&self, a: &'b str) -> &'a str { a } fn o(self, a: &'b str) -> &'a str { a } } struct T<'a, X: 'a>(std::marker::PhantomData<&'a X>); trait Sh {} impl Sh for &str {} impl<'a, X> T<'a, X> { fn up(x: X) -> Box<dyn Sh + 'a> where X: Sh { Box::new(x) } } struct N<'a: 'b, 'b> { x: std::cell::Cell<&'a str>, y: std::cell::Cell<&'b str> } struct V<'a: 'b, 'b>(std::cell::Cell<&'a str>, std::cell::Cell<&'b str>); enum E<'a: 'b, 'b> { A { x: std::cell::Cell<&'a str>, y: std::cell::Cell<&'b str> }, B, C(&'a str, &'b str) } fn f<'b, 'a: 'b>(x: std::cell::Cell<&'a str>, y: std::cell::Cell<&'b str>) { let n = [N { x, y }]; } fn m() {} }
+mod p16 { struct F<'a, 'b: 'a>(std::marker::PhantomData<(&'a (), &'b ())>); impl<'a, 'b> F<'a, 'b> { fn s(a: &'b str) -> &'a str { a } const K: fn(&'b str) -> &'a str = |a| a; fn mk() -> Self { F(std::marker::PhantomData) } fn r(&self, a: &'b str) -> &'a str { a } fn o(self, a: &'b str) -> &'a str { a } } struct T<'a, X: 'a>(std::marker::PhantomData<&'a X>); trait Sh {} impl Sh for &str {} impl<'a, X> T<'a, X> { fn up(x: X) -> Box<dyn Sh + 'a> where X: Sh { Box::new(x) } } struct N<'a: 'b, 'b> { x: std::cell::Cell<&'a str>, y: std::cell::Cell<&'b str> } struct V<'a: 'b, 'b>(std::cell::Cell<&'a str>, std::cell::Cell<&'b str>); enum E<'a: 'b, 'b> { A { x: std::cell::Cell<&'a str>, y: std::cell::Cell<&'b str> }, B, C(&'a str, &'b str) } fn f<'b, 'a: 'b>(x: std::cell::Cell<&'a str>, y: std::cell::Cell<&'b str>) { let n: N; n = N { x, y }; } fn m() {} }
+mod p17 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [s; 2]; } fn m() {} }
+mod p18 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [s; 1]; } fn m() {} }
+mod p19 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [s; 0]; } fn m() {} }
+mod p20 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [s; N]; } fn m() {} }
+mod p21 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [S; N]; } fn m() {} }
+mod p22 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [S; 2]; } fn m() {} }
+mod p23 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [(S); 2]; } fn m() {} }
+mod p24 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [{ S }; 2]; } fn m() {} }
+mod p25 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [const { String::new() }; N]; } fn m() {} }
+mod p26 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [const { String::new() }; 2]; } fn m() {} }
+mod p27 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [String::new(); 2]; } fn m() {} }
+mod p28 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [String::new(); 1]; } fn m() {} }
+mod p29 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [t; 2]; } fn m() {} }
+mod p30 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [t; 1]; } fn m() {} }
+mod p31 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [c; N]; } fn m() {} }
+mod p32 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [T::C; 2]; } fn m() {} }
+mod p33 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [C::C; N]; } fn m() {} }
+mod p34 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [None::<String>; 2]; } fn m() {} }
+mod p35 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [None::<String>; 1]; } fn m() {} }
+mod p36 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [None::<u8>; 9]; } fn m() {} }
+mod p37 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [L(x); 2]; } fn m() {} }
+mod p38 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [L(x); 1]; } fn m() {} }
+mod p39 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [L(""); 2]; } fn m() {} }
+mod p40 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [L(x); N]; } fn m() {} }
+mod p41 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [K(x); 2]; } fn m() {} }
+mod p42 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [&mut 1; 2]; } fn m() {} }
+mod p43 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [&1; 2]; } fn m() {} }
+mod p44 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [|| 1; 2]; } fn m() {} }
+mod p45 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [|| x.len(); 2]; } fn m() {} }
+mod p46 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [move || x.len(); 2]; } fn m() {} }
+mod p47 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [|| s.len(); 2]; } fn m() {} }
+mod p48 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [move || s.len(); 2]; } fn m() {} }
+mod p49 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [vec![1]; 2]; } fn m() {} }
+mod p50 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [(1, x); 2]; } fn m() {} }
+mod p51 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [(s, 1); 2]; } fn m() {} }
+mod p52 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [[0; 2]; 3]; } fn m() {} }
+mod p53 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [[s]; 2]; } fn m() {} }
+mod p54 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [mk::<T>(); 2]; } fn m() {} }
+mod p55 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [mk::<C>(); 2]; } fn m() {} }
+mod p56 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [mk(); 2] as [u8; 2]; } fn m() {} }
+mod p57 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [loop {}; 2]; } fn m() {} }
+mod p58 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [return; 2]; } fn m() {} }
+mod p59 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [s.clone(); { 1 + 1 }]; } fn m() {} }
+mod p60 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [s.clone(); 2 - 1]; } fn m() {} }
+mod p61 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = { let a: [String; 2] = [mk(); _]; a }; } fn m() {} }
+mod p62 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = { let a: [String; 1] = [mk(); _]; a }; } fn m() {} }
+mod p63 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = { let a: [_; 2] = [mk(); _]; let b: &String = &a[0]; }; } fn m() {} }
+mod p64 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [async {}; 2]; } fn m() {} }
+mod p65 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [std::cell::Cell::new(1); 2]; } fn m() {} }
+mod p66 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [std::marker::PhantomData::<String>; 2]; } fn m() {} }
+mod p67 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [drop::<String>; 2]; } fn m() {} }
+mod p68 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [(); 2]; } fn m() {} }
+mod p69 { struct Z0; #[derive(Clone)] struct L<'a>(&'a str); impl Copy for L<'static> {} #[derive(Clone, Copy)] struct K<'a>(&'a str); const S: String = String::new(); trait Q { const C: Self; } fn mk<T>() -> T { loop {} } fn f<T: Q, C: Q + Copy, const N: usize>(s: String, t: T, c: C, x: &str) { let _z = [Box::new(1) as Box<dyn Fn()>; 2]; } fn m() {} }
+mod p70 { fn take<T>(_: T) -> bool { false } fn no() -> bool { false } struct D; impl Drop for D { fn drop(&mut self) {} } fn f(mut x: D, v: (i32, i32)) { let i: i32; match v { (1, _) | (_, 2) if { drop(x); true } => {} _ => {} } } fn m() {} }
+mod p71 { fn take<T>(_: T) -> bool { false } fn no() -> bool { false } struct D; impl Drop for D { fn drop(&mut self) {} } fn f(mut x: D, v: (i32, i32)) { let i: i32; match v { (1, _) | (_, 2) if { drop(x); x = D; no() } => {} _ => {} } } fn m() {} }
+mod p72 { fn take<T>(_: T) -> bool { false } fn no() -> bool { false } struct D; impl Drop for D { fn drop(&mut self) {} } fn f(mut x: D, v: (i32, i32)) { let i: i32; match v { (1, _) | (_, 2) if { let z; z = 1; no() } => {} _ => {} } } fn m() {} }
+mod p73 { fn take<T>(_: T) -> bool { false } fn no() -> bool { false } struct D; impl Drop for D { fn drop(&mut self) {} } fn f(mut x: D, v: (i32, i32)) { let i: i32; match v { (1, _) if { drop(x); true } => {} _ => {} } } fn m() {} }
+mod p74 { fn take<T>(_: T) -> bool { false } fn no() -> bool { false } struct D; impl Drop for D { fn drop(&mut self) {} } fn f(mut x: D, v: (i32, i32)) { let i: i32; match v { (1, _) if { drop(x); x = D; no() } => {} _ => {} } } fn m() {} }
+mod p75 { fn take<T>(_: T) -> bool { false } fn no() -> bool { false } struct D; impl Drop for D { fn drop(&mut self) {} } fn f(mut x: D, v: (i32, i32)) { let i: i32; match v { (1, _) if { let z; z = 1; no() } => {} _ => {} } } fn m() {} }
+mod p76 { fn take<T>(_: T) -> bool { false } fn no() -> bool { false } struct D; impl Drop for D { fn drop(&mut self) {} } fn f(mut x: D, v: (i32, i32)) { let i: i32; match v { (1 | 2, _) if { drop(x); true } => {} _ => {} } } fn m() {} }
+mod p77 { fn take<T>(_: T) -> bool { false } fn no() -> bool { false } struct D; impl Drop for D { fn drop(&mut self) {} } fn f(mut x: D, v: (i32, i32)) { let i: i32; match v { (1 | 2, _) if { drop(x); x = D; no() } => {} _ => {} } } fn m() {} }
+mod p78 { fn take<T>(_: T) -> bool { false } fn no() -> bool { false } struct D; impl Drop for D { fn drop(&mut self) {} } fn f(mut x: D, v: (i32, i32)) { let i: i32; match v { (1 | 2, _) if { let z; z = 1; no() } => {} _ => {} } } fn m() {} }
+mod p79 { fn take<T>(_: T) -> bool { false } fn no() -> bool { false } struct D; impl Drop for D { fn drop(&mut self) {} } fn f(mut x: D, v: (i32, i32)) { let i: i32; match v { (1..=2 | 5, 2 | 3) if { drop(x); true } => {} _ => {} } } fn m() {} }
+mod p80 { fn take<T>(_: T) -> bool { false } fn no() -> bool { false } struct D; impl Drop for D { fn drop(&mut self) {} } fn f(mut x: D, v: (i32, i32)) { let i: i32; match v { (1..=2 | 5, 2 | 3) if { drop(x); x = D; no() } => {} _ => {} } } fn m() {} }
+mod p81 { fn take<T>(_: T) -> bool { false } fn no() -> bool { false } struct D; impl Drop for D { fn drop(&mut self) {} } fn f(mut x: D, v: (i32, i32)) { let i: i32; match v { (1..=2 | 5, 2 | 3) if { let z; z = 1; no() } => {} _ => {} } } fn m() {} }
+mod p82 { fn take<T>(_: T) -> bool { false } fn no() -> bool { false } struct D; impl Drop for D { fn drop(&mut self) {} } fn f(mut x: D, v: (i32, i32)) { let i: i32; match v { _ | _ if { drop(x); true } => {} _ => {} } } fn m() {} }
+mod p83 { fn take<T>(_: T) -> bool { false } fn no() -> bool { false } struct D; impl Drop for D { fn drop(&mut self) {} } fn f(mut x: D, v: (i32, i32)) { let i: i32; match v { _ | _ if { drop(x); x = D; no() } => {} _ => {} } } fn m() {} }
+mod p84 { fn take<T>(_: T) -> bool { false } fn no() -> bool { false } struct D; impl Drop for D { fn drop(&mut self) {} } fn f(mut x: D, v: (i32, i32)) { let i: i32; match v { _ | _ if { let z; z = 1; no() } => {} _ => {} } } fn m() {} }
+mod p85 { fn take<T>(_: T) -> bool { false } fn no() -> bool { false } struct D; impl Drop for D { fn drop(&mut self) {} } fn f(mut x: D, v: (i32, i32)) { let i: i32; match v { _ if { drop(x); true } => {} _ => {} } } fn m() {} }
+mod p86 { fn take<T>(_: T) -> bool { false } fn no() -> bool { false } struct D; impl Drop for D { fn drop(&mut self) {} } fn f(mut x: D, v: (i32, i32)) { let i: i32; match v { _ if { drop(x); x = D; no() } => {} _ => {} } } fn m() {} }
+mod p87 { fn take<T>(_: T) -> bool { false } fn no() -> bool { false } struct D; impl Drop for D { fn drop(&mut self) {} } fn f(mut x: D, v: (i32, i32)) { let i: i32; match v { _ if { let z; z = 1; no() } => {} _ => {} } } fn m() {} }
+mod p88 { fn take<T>(_: T) -> bool { false } fn no() -> bool { false } struct D; impl Drop for D { fn drop(&mut self) {} } fn f(mut x: D, v: (i32, i32)) { let i: i32; match v { (1, y) | (y, 2) if { drop(x); true } => {} _ => {} } } fn m() {} }
+mod p89 { fn take<T>(_: T) -> bool { false } fn no() -> bool { false } struct D; impl Drop for D { fn drop(&mut self) {} } fn f(mut x: D, v: (i32, i32)) { let i: i32; match v { (1, y) | (y, 2) if { drop(x); x = D; no() } => {} _ => {} } } fn m() {} }
+mod p90 { fn take<T>(_: T) -> bool { false } fn no() -> bool { false } struct D; impl Drop for D { fn drop(&mut self) {} } fn f(mut x: D, v: (i32, i32)) { let i: i32; match v { (1, y) | (y, 2) if { let z; z = 1; no() } => {} _ => {} } } fn m() {} }
+mod p91 { fn take<T>(_: T) -> bool { false } fn no() -> bool { false } struct D; impl Drop for D { fn drop(&mut self) {} } fn f(mut x: D, v: (i32, i32)) { let i: i32; match v { (y, _) if { drop(x); true } => {} _ => {} } } fn m() {} }
+mod p92 { fn take<T>(_: T) -> bool { false } fn no() -> bool { false } struct D; impl Drop for D { fn drop(&mut self) {} } fn f(mut x: D, v: (i32, i32)) { let i: i32; match v { (y, _) if { drop(x); x = D; no() } => {} _ => {} } } fn m() {} }
+mod p93 { fn take<T>(_: T) -> bool { false } fn no() -> bool { false } struct D; impl Drop for D { fn drop(&mut self) {} } fn f(mut x: D, v: (i32, i32)) { let i: i32; match v { (y, _) if { let z; z = 1; no() } => {} _ => {} } } fn m() {} }
+mod p94 { fn take<T>(_: T) -> bool { false } fn no() -> bool { false } struct D; impl Drop for D { fn drop(&mut self) {} } fn f(mut x: D, v: (i32, i32)) { let i: i32; match v { v @ ((1, _) | (_, 2)) if { drop(x); true } => {} _ => {} } } fn m() {} }
+mod p95 { fn take<T>(_: T) -> bool { false } fn no() -> bool { false } struct D; impl Drop for D { fn drop(&mut self) {} } fn f(mut x: D, v: (i32, i32)) { let i: i32; match v { v @ ((1, _) | (_, 2)) if { drop(x); x = D; no() } => {} _ => {} } } fn m() {} }
+mod p96 { fn take<T>(_: T) -> bool { false } fn no() -> bool { false } struct D; impl Drop for D { fn drop(&mut self) {} } fn f(mut x: D, v: (i32, i32)) { let i: i32; match v { v @ ((1, _) | (_, 2)) if { let z; z = 1; no() } => {} _ => {} } } fn m() {} }
+mod p97 { fn take<T>(_: T) -> bool { false } fn no() -> bool { false } struct D; impl Drop for D { fn drop(&mut self) {} } fn f(mut x: D, v: (i32, i32)) { let i: i32; match v { (1 | 1, 2) if { drop(x); true } => {} _ => {} } } fn m() {} }
+mod p98 { fn take<T>(_: T) -> bool { false } fn no() -> bool { false } struct D; impl Drop for D { fn drop(&mut self) {} } fn f(mut x: D, v: (i32, i32)) { let i: i32; match v { (1 | 1, 2) if { drop(x); x = D; no() } => {} _ => {} } } fn m() {} }
+mod p99 { fn take<T>(_: T) -> bool { false } fn no() -> bool { false } struct D; impl Drop for D { fn drop(&mut self) {} } fn f(mut x: D, v: (i32, i32)) { let i: i32; match v { (1 | 1, 2) if { let z; z = 1; no() } => {} _ => {} } } fn m() {} }
+fn main() {}
+-- errors
+2:792 cannot return value referencing local variable `s`
+3:792 cannot return value referencing local variable `s`
+4:808 cannot return value referencing local variable `s`
+5:782 lifetime may not live long enough
+6:798 lifetime may not live long enough
+7:* lifetime may not live long enough
+8:791 cannot return value referencing local variable `s`
+18:308 the trait bound `String: Copy` is not satisfied
+21:308 the trait bound `String: Copy` is not satisfied
+25:308 the trait bound `String: Copy` is not satisfied
+28:308 the trait bound `String: Copy` is not satisfied
+30:308 the trait bound `T: Copy` is not satisfied
+35:308 the trait bound `String: Copy` is not satisfied
+38:* lifetime may not live long enough
+41:* lifetime may not live long enough
+43:308 *
+49:308 *
+50:308 *
+52:308 *
+54:308 the trait bound `String: Copy` is not satisfied
+55:308 the trait bound `T: Copy` is not satisfied
+60:308 the trait bound `String: Copy` is not satisfied
+62:331 the trait bound `String: Copy` is not satisfied
+64:326 the trait bound `String: Copy` is not satisfied
+65:308 the trait bound `{async block@program.rs:65:308}: Copy` is not satisfied
+66:308 *
+70:308 *
+71:204 use of moved value: `x`
+77:199 use of moved value: `x`
+80:207 use of moved value: `x`
+83:194 use of moved value: `x`
+89:204 use of moved value: `x`
+95:210 use of moved value: `x`
+98:199 use of moved value: `x`

@@ -6,10 +6,10 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::super::{Sema, TraitId};
-use super::defs::{Def, Generics, Res};
+use super::defs::{Def, Generics, Param, Res};
 use super::select::Cx;
 use super::ty::{Arg, Const, Folder, HAS_PARAM, Memo, Pred, Ty, TyKind, TyTable};
-use crate::rust::ast::{FnDecl, FnParam, GenericParam, Item, ItemKind, TraitItem};
+use crate::rust::ast::{FnDecl, FnParam, GenericParam, GenericParams, Item, ItemKind, TraitItem};
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::names;
 use crate::rust::span::Span;
@@ -102,6 +102,47 @@ impl Folder for OwnParams {
 
     fn memo(&mut self) -> &mut Memo {
         &mut self.memo
+    }
+}
+
+/// An item of an impl whose generic parameters are compared with those that its trait declares.
+struct Compared<'a> {
+    what: &'a str,
+    name: &'a str,
+    generics: &'a GenericParams,
+    /// The place of the parameters if there are none.
+    span: Span,
+}
+
+impl Compared<'_> {
+    /// Whether it has as many parameters for types and for constants as the item of the trait.
+    fn check(&self, own: [usize; 2], declared: [usize; 2], trait_name: &str) -> Res<()> {
+        let Self { what, name, .. } = self;
+        let is_same_count = own.iter().sum::<usize>() == declared.iter().sum();
+        for (i, noun) in ["type parameter", "const parameter"]
+            .into_iter()
+            .enumerate()
+        {
+            if own[i] == declared[i] {
+                continue;
+            }
+            let span = self.generics.first().map_or(self.span, |g| match g {
+                GenericParam::Type(t) => t.span,
+                GenericParam::Const(c) => c.span,
+            });
+            let (n, expected) = (count(own[i], noun), count(declared[i], noun));
+            let message = match is_same_count {
+                true => format!(
+                    "{what} `{name}` has an incompatible generic parameter for trait \
+                     `{trait_name}`"
+                ),
+                false => {
+                    format!("{what} `{name}` has {n} but its trait declaration has {expected}")
+                }
+            };
+            return Err(error(span, message));
+        }
+        Ok(())
     }
 }
 
@@ -225,6 +266,32 @@ impl Sema {
                     }
                 }
             }
+            (ItemKind::TypeAlias(a), TraitItem::Type { name, generics, .. }) => {
+                let span = block.items[ours.1 as usize].span;
+                let what = "associated type";
+                let of = Compared {
+                    what,
+                    name,
+                    generics: &a.generics,
+                    span,
+                };
+                let counts = |g: &GenericParams| {
+                    let types = g.iter().filter(|p| matches!(p, GenericParam::Type(_)));
+                    let types = types.count();
+                    [types, g.len() - types]
+                };
+                of.check(counts(&a.generics), counts(generics), &decl.name)?;
+                if a.generics.lifetimes.len() == generics.lifetimes.len() {
+                    return Ok(());
+                }
+                let first = a.generics.lifetimes.first();
+                let span = first.map_or(span, |l| l.lifetime.span);
+                let message = format!(
+                    "lifetime parameters or bounds on {what} `{name}` do not match the trait \
+                     declaration"
+                );
+                Err(error(span, message))
+            }
             _ => Ok(()),
         }
     }
@@ -253,43 +320,41 @@ impl Sema {
             }
             _ => {}
         }
-        let [own, declared] = [
-            Def::ImplItem(ours.0, ours.1),
-            Def::Trait(theirs.0, theirs.1),
-        ];
-        let (own, declared) = (self.def_id(own), self.def_id(declared));
-        let (own, declared) = (self.def_info(own)?, self.def_info(declared)?);
-        let own_params = |g: &Generics| g.params.len() - g.parent;
-        let is_same_count = own_params(&own.generics) == own_params(&declared.generics);
-        for (noun, is_const) in [("type parameter", false), ("const parameter", true)] {
-            let of = |g: &Generics| {
-                let own = g.params[g.parent..].iter();
-                own.filter(|p| p.const_ty().is_some() == is_const).count()
-            };
-            let (n, expected) = (of(&own.generics), of(&declared.generics));
-            if n == expected {
-                continue;
-            }
-            // Without parameters, the place where they would be.
-            let end = f.name_span.end_of(0);
-            let span = f.generics.first().map_or(end, |g| match g {
-                GenericParam::Type(t) => t.span,
-                GenericParam::Const(c) => c.span,
-            });
-            let (n, expected) = (count(n, noun), count(expected, noun));
-            let kind = match f.has_self() {
+        let of = Compared {
+            what: match f.has_self() {
                 true => "method",
                 false => "associated function",
+            },
+            name,
+            generics: &f.generics,
+            // Without parameters, the place where they would be.
+            span: f.name_span.end_of(0),
+        };
+        let (own, declared) = (
+            self.def_id(Def::ImplItem(ours.0, ours.1)),
+            self.def_id(Def::Trait(theirs.0, theirs.1)),
+        );
+        let (own, declared) = (self.def_info(own)?, self.def_info(declared)?);
+        let counts = |g: &Generics| {
+            let own = &g.params[g.parent..];
+            let consts = own.iter().filter(|p| p.const_ty().is_some()).count();
+            [own.len() - consts, consts]
+        };
+        of.check(
+            counts(&own.generics),
+            counts(&declared.generics),
+            trait_name,
+        )?;
+        let of_impl = &own.generics.params[own.generics.parent..];
+        let of_trait = &declared.generics.params[declared.generics.parent..];
+        let is_other = |(p, t): (&Param, &Param)| p.is_implicit != t.is_implicit;
+        // Callers can state the arguments of parameters with names only.
+        if let Some(i) = of_impl.iter().zip(of_trait).position(is_other) {
+            let span = match f.generics.get(i) {
+                Some(GenericParam::Type(t)) => t.span,
+                _ => f.name_span,
             };
-            let message = match is_same_count {
-                true => format!(
-                    "{kind} `{name}` has an incompatible generic parameter for trait \
-                     `{trait_name}`"
-                ),
-                false => {
-                    format!("{kind} `{name}` has {n} but its trait declaration has {expected}")
-                }
-            };
+            let message = format!("method `{name}` has incompatible signature for trait");
             return Err(error(span, message));
         }
         let (n, expected) = (own.sig.params.len(), declared.sig.params.len());

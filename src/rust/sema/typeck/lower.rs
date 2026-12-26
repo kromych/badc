@@ -20,13 +20,20 @@ use crate::rust::names;
 use crate::rust::span::{Origin, Span};
 use crate::rust::types::{TY_USIZE, TypeId, int_type};
 
+/// Where a type is that cannot be an `impl Trait` type (Reference, `type.impl-trait`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum NotAllowed {
+    Here,
+    In(&'static str),
+}
+
 pub(crate) struct Lower<'a> {
     pub sema: &'a mut Sema,
     pub scope: Rc<Scope>,
     /// Makes the variables for `_` and for omitted arguments, in a body.
     pub holes: Option<&'a mut Infer>,
     /// The function whose return type is lowered: each `impl Trait` in it is an opaque type.
-    pub opaque_of: Option<DefId>,
+    pub opaque_of: Result<DefId, NotAllowed>,
     pub opaques: Vec<Rc<[Pred]>>,
     /// The arguments that the types of the library ignore.
     pub allocators: Vec<Ty>,
@@ -220,13 +227,20 @@ impl Generic<'_> {
 pub(super) const MISPLACED_HOLE: &str =
     "in expressions, `_` can only be used on the left-hand side of an assignment";
 
+/// The places of parameters and of a result.
+const OF_POINTER: [&str; 2] = ["`fn` pointer parameters", "`fn` pointer return types"];
+const OF_BOUND: [&str; 2] = [
+    "the parameters of `Fn` trait bounds",
+    "the return type of `Fn` trait bounds",
+];
+
 impl<'a> Lower<'a> {
     pub fn new(sema: &'a mut Sema, scope: &Rc<Scope>) -> Self {
         Self {
             sema,
             scope: Rc::clone(scope),
             holes: None,
-            opaque_of: None,
+            opaque_of: Err(NotAllowed::Here),
             opaques: Vec::new(),
             allocators: Vec::new(),
             in_expr: false,
@@ -299,7 +313,8 @@ impl<'a> Lower<'a> {
             }
             TypeExprKind::FnPtr(f) => self.with_notes(|s, mark| {
                 s.enter_binder(&f.binder);
-                let (params, ret) = s.signature(&f.params, f.ret.as_deref())?;
+                let types = (&f.params[..], f.ret.as_deref());
+                let (params, ret) = s.signature(types, OF_POINTER)?;
                 if let Some(te) = &f.ret {
                     s.check_result((&params, mark), (ret, None, te.span), &[])?;
                 }
@@ -324,13 +339,14 @@ impl<'a> Lower<'a> {
                 };
                 let mark = self.mark();
                 let in_expr = core::mem::take(&mut self.in_expr);
-                let self_ty = self.ty(&q.self_ty)?;
+                let self_ty = self.without_impls("paths", |s| s.ty(&q.self_ty))?;
                 let self_lts = self.noted(mark);
                 let trait_id = self.trait_id(path, te.span)?;
                 self.check_notation(trait_id, te.span)?;
                 let at = (self.sema.sources).trait_after(q.self_ty.span, te.span, path.len());
                 let given = Given::new(&q.trait_args, at);
-                let args = self.trait_args(trait_id, (self_ty, &self_lts), given)?;
+                let of = (self_ty, &self_lts[..]);
+                let args = self.without_impls("paths", |s| s.trait_args(trait_id, of, given))?;
                 if !self.sema.declares_assoc_type(trait_id, &q.assoc) {
                     let (name, path) = (&q.assoc, names::path(path));
                     let msg = "cannot find associated type";
@@ -353,12 +369,16 @@ impl<'a> Lower<'a> {
         te.map_or(Ok(self.sema.tys.unit), |t| self.ty(t))
     }
 
-    /// The parameters and the result of a function type or bound.
-    fn signature(&mut self, params: &[TypeExpr], ret: Option<&TypeExpr>) -> Res<(Vec<Ty>, Ty)> {
+    /// The parameters and the result of a function type or bound, whose places have these names.
+    fn signature(
+        &mut self,
+        (params, ret): (&[TypeExpr], Option<&TypeExpr>),
+        [of_params, of_ret]: [&'static str; 2],
+    ) -> Res<(Vec<Ty>, Ty)> {
         let outer = self.begin_params();
-        let params = self.list(params)?;
+        let params = self.without_impls(of_params, |s| s.list(params))?;
         self.begin_output();
-        let ret = self.ret(ret)?;
+        let ret = self.without_impls(of_ret, |s| s.ret(ret))?;
         self.end_signature(outer);
         Ok((params, ret))
     }
@@ -406,9 +426,17 @@ impl<'a> Lower<'a> {
 
     /// The type of the next `impl Trait` in the item.
     fn opaque(&mut self, span: Span, bounds: &[Bound]) -> Res<Ty> {
-        let Some(def) = self.opaque_of else {
-            return self.err(span, String::from("`impl Trait` is not allowed here"));
+        let def = match self.opaque_of {
+            Ok(def) => def,
+            Err(NotAllowed::Here) => {
+                return self.err(span, String::from("`impl Trait` is not allowed here"));
+            }
+            Err(NotAllowed::In(place)) => {
+                let message = alloc::format!("`impl Trait` is not allowed in {place}");
+                return self.err(span, message);
+            }
         };
+        self.no_nested_impl(bounds)?;
         let index = self.opaques.len();
         self.opaques.push(Rc::new([]));
         let args = self.scope.generics.identity(&mut self.sema.tys);
@@ -425,6 +453,22 @@ impl<'a> Lower<'a> {
         self.opaques[index] = out.into();
         self.end_opaque(index, inside, span);
         Ok(ty)
+    }
+
+    /// Reports an `impl Trait` type among the arguments of the traits in the bounds of another.
+    pub fn no_nested_impl(&self, bounds: &[Bound]) -> Res<()> {
+        match bounds.iter().find_map(Bound::nested_impl) {
+            Some(span) => self.err(span, String::from("nested `impl Trait` is not allowed")),
+            None => Ok(()),
+        }
+    }
+
+    /// Runs `f` for types in `place`, which cannot be `impl Trait` types.
+    fn without_impls<R>(&mut self, place: &'static str, f: impl FnOnce(&mut Self) -> R) -> R {
+        let outside = core::mem::replace(&mut self.opaque_of, Err(NotAllowed::In(place)));
+        let out = f(self);
+        self.opaque_of = outside;
+        out
     }
 
     /// The type of trait objects with these bounds.
@@ -467,7 +511,8 @@ impl<'a> Lower<'a> {
                     return self.err(fb.span, msg);
                 }
                 self.bind(&fb.binder);
-                let (params, ret) = self.signature(&fb.params, fb.ret.as_deref())?;
+                let types = (&fb.params[..], fb.ret.as_deref());
+                let (params, ret) = self.signature(types, OF_BOUND)?;
                 if let Some(te) = &fb.ret {
                     let output = (ret, Some("Output"), te.span);
                     self.check_result((&params, mark), output, &[])?;
@@ -735,7 +780,12 @@ impl<'a> Lower<'a> {
                     return Ok(infer.fresh_const());
                 }
             }
-            ExprKind::Block { block, .. } if block.stmts.is_empty() && block.items.is_none() => {
+            ExprKind::Block {
+                is_unsafe: false,
+                label: None,
+                block,
+                ..
+            } if block.stmts.is_empty() && block.items.is_none() => {
                 if let Some(tail) = &block.tail {
                     if matches!(&tail.kind, ExprKind::Path { segs, .. } if segs[..] == ["_"]) {
                         return self.err(tail.span, String::from(MISPLACED_HOLE));
@@ -922,13 +972,17 @@ impl<'a> Lower<'a> {
         };
         for decls in &bounds {
             let outside = self.enter_module(decls.mod_id);
-            for bound in decls.bounds_of(of) {
+            for (binder, bound) in decls.bounds_of(of) {
                 if !self.sema.leads_to(bound, decls.mod_id, name) {
                     continue;
+                }
+                if let Some(binder) = binder {
+                    self.bind(binder);
                 }
                 let Some((tr, lts)) = self.trait_of_bound((ty, &self_lts), bound)? else {
                     continue;
                 };
+                self.end_names();
                 for tr in self.declaring((&tr, &lts), name)? {
                     if !found.iter().any(|f: &(TraitRef, _)| f.0 == tr.0) {
                         found.push(tr);
@@ -1200,19 +1254,15 @@ impl<'a> Lower<'a> {
                 let proj = self.projection(&of, &a.name, &a.args, a.span)?;
                 let list = match &a.kind {
                     AssocConstraintKind::Bounds(list) => list,
-                    AssocConstraintKind::Is(te) => match &te.kind {
-                        // A type of the caller's choice.
-                        TypeExprKind::Impl(list) if self.opaque_of.is_none() => list,
-                        _ => {
-                            let first = self.mark();
-                            let ty = self.ty(te)?;
-                            let own = self.noted_copy(first);
-                            self.check_assoc((&of, &of_lts), (ty, &own), a)?;
-                            let lts = self.noted(mark);
-                            self.demand(Pred::Proj(proj, ty), lts, a.span, out);
-                            continue;
-                        }
-                    },
+                    AssocConstraintKind::Is(te) => {
+                        let first = self.mark();
+                        let ty = self.ty(te)?;
+                        let own = self.noted_copy(first);
+                        self.check_assoc((&of, &of_lts), (ty, &own), a)?;
+                        let lts = self.noted(mark);
+                        self.demand(Pred::Proj(proj, ty), lts, a.span, out);
+                        continue;
+                    }
                 };
                 let lts = self.noted(mark);
                 self.bounds((proj, &lts), list, out)?;
@@ -1244,7 +1294,8 @@ impl<'a> Lower<'a> {
             let names = s.bind(&fb.binder);
             s.note(lts);
             let first = s.mark();
-            let (params, ret) = s.signature(&fb.params, fb.ret.as_deref())?;
+            let types = (&fb.params[..], fb.ret.as_deref());
+            let (params, ret) = s.signature(types, OF_BOUND)?;
             if let Some(te) = &fb.ret {
                 let output = (ret, Some("Output"), te.span);
                 let of_callee = s.sema.named_by_self((callee, lts))?;

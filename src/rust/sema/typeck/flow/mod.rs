@@ -13,6 +13,7 @@ mod scopes;
 mod values;
 
 use alloc::vec::Vec;
+use core::hash::{Hash, Hasher};
 
 use super::super::GlobalId;
 use super::body::{Key, LocalId};
@@ -91,6 +92,23 @@ pub(super) enum Overloaded {
     Index(Ty),
 }
 
+/// The number of elements that a slice has at least where a pattern names one of them. It is no
+/// part of what tells that element from others.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Least(pub u32);
+
+impl PartialEq for Least {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Least {}
+
+impl Hash for Least {
+    fn hash<H: Hasher>(&self, _: &mut H) {}
+}
+
 /// From a place to a part of it, or to what it points to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Step {
@@ -101,13 +119,9 @@ pub(super) enum Step {
     /// The fields of this variant of an enum.
     Variant(u32),
     /// The element at this position, which a pattern names.
-    Element(u64),
-    /// The element at this position from the end of a slice, which has at least `least` elements.
-    /// The last one has the position 1.
-    FromEnd {
-        at: u32,
-        least: u32,
-    },
+    Element(u64, Least),
+    /// The element at this position from the end of a slice. The last one has the position 1.
+    FromEnd(u32, Least),
     /// The elements of a slice after the first `from` ones and before the last `to_end` ones.
     Rest {
         from: u32,
@@ -157,6 +171,18 @@ impl Place {
         i.checked_sub(1).map_or(self.of, |i| self.steps[i].1)
     }
 
+    /// Whether both are reached by the same steps.
+    fn is_same(&self, other: &Self) -> bool {
+        let steps = |p: &Self| p.steps.iter().map(|s| s.0).collect::<Vec<_>>();
+        self.root == other.root && steps(self) == steps(other)
+    }
+
+    /// The place without its steps from `i` on.
+    fn up_to(&self, i: usize) -> Self {
+        let steps = self.steps[..i].to_vec();
+        Self { steps, ..*self }
+    }
+
     fn step(mut self, step: Step, to: impl Into<Typed>) -> Self {
         self.steps.push((step, to.into()));
         self
@@ -186,13 +212,22 @@ pub(super) enum Access {
     Init,
 }
 
-/// How much of the value in a place patterns look at.
+/// How much of the value in a place something looks at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Look {
-    /// The variant of an enum or the length of a slice.
+    /// The variant of an enum, the length of a slice, or the target of a pointer.
     Here,
     /// All of it, to compare it with a constant.
     All,
+}
+
+/// What is evaluated while places that something has looked at must not change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum During {
+    /// The guard of an arm, after the patterns of the `match`.
+    Guard,
+    /// An index, after others in the same place were compared with the lengths of slices.
+    Index,
 }
 
 #[derive(Debug, Clone)]
@@ -233,6 +268,8 @@ pub(super) struct Point(pub u32);
 pub(super) struct Node {
     pub event: Event,
     pub span: Span,
+    /// Whether something leads here from the beginning.
+    pub is_reached: bool,
 }
 
 /// The body of a closure or coroutine. Its points follow one another.

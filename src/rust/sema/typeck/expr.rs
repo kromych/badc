@@ -285,6 +285,15 @@ impl Checker<'_> {
                 self.expr_to(value, elem)?;
                 self.cx.sized.push((elem, value.span));
                 let len = self.lower_with(|l| l.konst(count, crate::rust::types::TY_USIZE))?;
+                if !self.out.is_constant(value) {
+                    let (array, span) = (expr_key(e), value.span);
+                    self.repeats.push(Repeat {
+                        array,
+                        elem,
+                        len,
+                        span,
+                    });
+                }
                 Ok(self.sema.tys.mk(TyKind::Array(elem, len)))
             }
             ExprKind::StructLit(s) => self.struct_literal(e, s, exp),

@@ -307,17 +307,6 @@ impl Lowerer<'_> {
         if overloaded == 0 {
             let index = Box::new(self.expr_to(index, TY_USIZE)?);
             let ty = self.ty_of(e)?;
-            let base = match (self.kind(base.ty), base.kind) {
-                (
-                    TypeKind::Slice(_),
-                    HirExprKind::Unary {
-                        op: UnaryOp::Deref,
-                        expr,
-                    },
-                ) => *expr,
-                (TypeKind::Slice(_), kind) => self.addr_of(HirExpr { kind, ..base }, mutable),
-                (_, kind) => HirExpr { kind, ..base },
-            };
             let base = Box::new(base);
             let kind = HirExprKind::Index { base, index };
             return Ok(Place::Hir(hir(kind, ty, e.span)));

@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 use crate::hash::HashMap;
 
 use super::Borrows;
+use super::lives::At;
 use super::solve::{Holder, Solver};
 
 /// With more lifetimes than that, the first look decides.
@@ -107,9 +108,9 @@ impl Borrows<'_, '_> {
             set(&mut always[rows.row(i)], i);
             for (to, flow) in solver.flows_from(life) {
                 let to = numbers[&to];
-                match self.lives.flows[flow as usize].cause.point {
-                    Some(p) => arise.entry(p - start).or_default().push((i, to)),
-                    None => {
+                match self.lives.flows[flow as usize].cause.at {
+                    At::Point(p) => arise.entry(p - start).or_default().push((i, to)),
+                    At::Everywhere | At::Nowhere => {
                         set(&mut always[rows.row(i)], to);
                     }
                 }

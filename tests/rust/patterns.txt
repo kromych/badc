@@ -224,3 +224,29 @@ fn main() {}
 2:* *
 3:* *
 4:* *
+== a guard runs for each alternative that matches
+use std::cell::Cell;
+fn main() {
+    let n = Cell::new(0);
+    let r = match (1, 2) { (1, _) | (_, 2) if { n.set(n.get() + 1); false } => 1, _ => 2 }; println!("{r} {}", n.get()); n.set(0);
+    let r = match (1, 2) { (1, x) | (x, 2) if { n.set(n.get() + 1); x == 1 } => x, _ => 9 }; println!("{r} {}", n.get()); n.set(0);
+    let r = match Some(3) { Some(1 | 3) | Some(2..=5) | Some(_) if { n.set(n.get() + 1); n.get() == 3 } => 1, _ => 2 }; println!("{r} {}", n.get()); n.set(0);
+    let r = match (1, (2, 3)) { (1 | 1, (2 | _, 3 | _)) if { n.set(n.get() + 1); n.get() == 7 } => 1, _ => 2 }; println!("{r} {}", n.get()); n.set(0);
+    let r = match 5 { 5 | 5 if { n.set(n.get() + 1); false } => 1, 5 if { n.set(n.get() + 10); false } => 3, _ => 2 }; println!("{r} {}", n.get()); n.set(0);
+    let r = matches!((1, 2), (1, _) | (_, 2) if { n.set(n.get() + 1); n.get() == 2 }); println!("{r} {}", n.get());
+}
+-- prints
+2 2
+1 2
+1 3
+1 7
+2 12
+true 2
+== slice patterns do not look through smart pointers
+fn a(b: Box<[i32]>) -> i32 { match b { [1, ..] => 0, _ => 1 } }
+fn b(b: std::rc::Rc<[i32]>) -> i32 { match b { [1, ..] => 0, _ => 1 } }
+fn c(b: Box<[i32]>) -> i32 { match *b { [1, ..] => 0, _ => 1 } }
+fn main() {}
+-- errors
+1:40 expected an array or slice, found `Box<[i32]>`
+2:48 expected an array or slice, found `Rc<[i32]>`

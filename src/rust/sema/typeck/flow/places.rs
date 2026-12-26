@@ -198,7 +198,10 @@ impl Builder<'_, '_> {
                 let place = self.derefs(place, derefs, mutable, base);
                 let elem = self.ty(e);
                 if is_overloaded == 0 {
+                    let slices = self.indexed_slices(&place);
+                    let slices = self.protect(&slices, During::Index, base.span);
                     self.consume(index)?;
+                    slices.values.iter().for_each(|v| self.arrives(*v));
                     // The index is compared with the length, for which the whole has to be there.
                     // That does not look at the elements, so it is in no one's way.
                     match self.cx.kind(place.ty()) {
@@ -232,6 +235,22 @@ impl Builder<'_, '_> {
             }
             _ => Ok(Place::new(Root::Temp, self.ty(e))),
         }
+    }
+
+    /// The last slice on the way to `place` whose length was compared with an index. It stays the
+    /// same one until the last index is evaluated.
+    fn indexed_slices(&self, place: &Place) -> Vec<(Place, Look)> {
+        if !self.is_on() {
+            return Vec::new();
+        }
+        let is_indexed = |i: &usize| {
+            let is_slice = || matches!(self.cx.kind(place.before(*i)), TyKind::Slice(_));
+            place.steps[*i].0 == Step::Index && is_slice()
+        };
+        let last = (0..place.steps.len()).rev().find(is_indexed);
+        last.map(|i| (place.up_to(i), Look::Here))
+            .into_iter()
+            .collect()
     }
 
     /// A field of a struct, a union, or a tuple.
@@ -357,7 +376,7 @@ impl Builder<'_, '_> {
                 }
                 TyKind::Array(t, _) => {
                     let to = self.element_of(place.typed(), t);
-                    place.clone().step(Step::Element(at as u64), to)
+                    place.clone().step(Step::Element(at as u64, Least(0)), to)
                 }
                 TyKind::Adt(id, _) => {
                     let ty = self.cx.sema.adt_info(id)?.variants[0].fields[at].ty;

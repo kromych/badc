@@ -462,3 +462,32 @@ fn main() {
 5
 [('a', 1), ('b', 2)]
 10
+== associated types with other parameters than their trait declares
+trait A { type T<X>; } impl A for u8 { type T = u8; }
+trait B { type T; } impl B for u8 { type T<X> = u8; }
+trait C { type T<'a>; } impl C for u8 { type T = u8; }
+trait D { type T; } impl D for u8 { type T<'a> = &'a u8; }
+trait E { type T<const N: usize>; } impl E for u8 { type T<X> = u8; }
+trait F { type T<'a, X>; } impl F for u8 { type T<'b, Y> = (Y, &'b u8); }
+trait G { fn f<X>(x: X); } impl G for u8 { fn f(x: impl Sized) {} }
+trait H { fn f(x: impl Sized); } impl H for u8 { fn f<X>(x: X) {} }
+fn main() {}
+-- errors
+1:40 associated type `T` has 0 type parameters but its trait declaration has 1 type parameter
+2:* associated type `T` has 1 type parameter but its trait declaration has 0 type parameters
+3:40 lifetime parameters or bounds on associated type `T` do not match the trait declaration
+4:* lifetime parameters or bounds on associated type `T` do not match the trait declaration
+5:* associated type `T` has
+7:* method `f` has incompatible signature for trait
+8:* method `f` has incompatible signature for trait
+== destructors of types whose bounds tell more parameters
+trait Tr { type A: ?Sized; type B; } trait Tr2 { type C; }
+struct F<T: Tr>(T); impl<T: Tr<A = U>, U: ?Sized> Drop for F<T> { fn drop(&mut self) {} }
+struct G<T: Tr<B: Copy>>(T); impl<T: Tr<B = U>, U: Copy> Drop for G<T> { fn drop(&mut self) {} }
+struct H<T: Tr<B: Tr2>>(T); impl<T, U, V> Drop for H<T> where U: Tr2<C = V>, T: Tr<B = U> { fn drop(&mut self) {} }
+struct I<T: Tr>(T); impl<T: Tr<B = U>, U: Copy> Drop for I<T> { fn drop(&mut self) {} }
+struct J<T: Tr>(T); impl<T: Tr<B = U>, U: 'static> Drop for J<T> { fn drop(&mut self) {} }
+fn main() {}
+-- errors
+5:* `Drop` impl requires
+6:* `Drop` impl requires

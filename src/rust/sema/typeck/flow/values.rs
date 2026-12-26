@@ -74,8 +74,12 @@ impl Builder<'_, '_> {
 
     /// The next demands arise here.
     pub(super) fn arise(&mut self, span: Span) {
-        let at = self.at;
-        self.borrows.arise(at, span, Why::Other);
+        self.arise_by(span, Why::Other);
+    }
+
+    fn arise_by(&mut self, span: Span, why: Why) {
+        let at = self.is_reached().then_some(self.at);
+        self.borrows.arise(at, span, why);
     }
 
     /// `value` becomes one of the type `to`.
@@ -105,7 +109,7 @@ impl Builder<'_, '_> {
     pub(super) fn called_with(&mut self, value: Operand, to: Option<Typed>, span: Span) -> Operand {
         if let Some(to) = to.filter(|_| self.is_on()) {
             self.arrives(value);
-            self.borrows.arise(self.at, span, Why::Called);
+            self.arise_by(span, Why::Called);
             self.convert(value.of, to);
             let reserved = value.reserved;
             return Operand {
@@ -120,7 +124,7 @@ impl Builder<'_, '_> {
     pub(super) fn given(&mut self, value: Operand, to: Typed, span: Span) {
         if self.is_on() {
             self.arrives(value);
-            self.borrows.arise(self.at, span, Why::Given);
+            self.arise_by(span, Why::Given);
             self.convert(value.of, to);
         }
     }
@@ -129,8 +133,8 @@ impl Builder<'_, '_> {
     pub(super) fn returned(&mut self, value: Operand, span: Span) {
         if self.is_on() {
             self.arrives(value);
-            let (at, to) = (self.at, self.returns.to);
-            self.borrows.arise(at, span, Why::Returned);
+            self.arise_by(span, Why::Returned);
+            let to = self.returns.to;
             self.convert(value.of, to);
         }
     }
@@ -322,6 +326,7 @@ impl Builder<'_, '_> {
             self.changes_in_guard(&place, Access::BorrowMut, span);
         }
         self.used(place.clone(), Access::Borrow, span);
+        self.arise(span);
         let (at, ty) = (self.at, place.ty());
         let ty = self.cx.sema.tys.reference(true, ty);
         let (lives, loan) = self.borrow_of(&place, true, at, span);
@@ -413,7 +418,7 @@ impl Builder<'_, '_> {
         let ty = self.ty(e);
         self.can_panic();
         values.iter().for_each(|v| self.arrives(*v));
-        self.borrows.arise(self.at, e.span, Why::Called);
+        self.arise_by(e.span, Why::Called);
         let of = match call {
             Some(call) => self.result_of_call(call.gives, ty),
             None => {
@@ -678,6 +683,9 @@ impl Builder<'_, '_> {
         self.arrives(receiver);
         index.into_iter().for_each(|v| self.arrives(v));
         self.arise(span);
+        for parameter in [receiver].into_iter().chain(index) {
+            self.is_parameter_type(parameter.of);
+        }
         let (of, name) = match by {
             Overloaded::Deref(ty) => (ty, ("ops", "Deref", "Target")),
             Overloaded::Index(ty) => (ty, ("ops", "Index", "Output")),
@@ -718,10 +726,8 @@ impl Builder<'_, '_> {
         place: &Place,
         span: Span,
     ) -> Res<Vec<Operand>> {
-        if self.is_on() {
-            self.guard = Guard::Sees(Vec::new());
-            self.pat(pat, place.clone(), None, span)?;
-        }
+        self.guard = Guard::Sees(Vec::new());
+        self.pat(pat, place.clone(), None, span)?;
         let guard = core::mem::replace(&mut self.guard, Guard::None);
         self.init(pat);
         self.begun.clear();
@@ -731,20 +737,51 @@ impl Builder<'_, '_> {
         })
     }
 
-    /// The guard that follows must not change what the patterns have seen at `places`. The
-    /// references that the arm binds can lead there.
-    pub(super) fn protect(&mut self, places: &[(Place, Look)], span: Span) -> Vec<Operand> {
-        let mut out = Vec::with_capacity(places.len());
+    /// What follows must not change what something has seen at `places`, nor the pointers that lead
+    /// there.
+    pub(super) fn protect(
+        &mut self,
+        places: &[(Place, Look)],
+        during: During,
+        span: Span,
+    ) -> Protected {
+        let first = self.borrows.loans.len();
+        let mut all: Vec<(Place, Look)> = Vec::with_capacity(places.len());
         for (place, look) in places {
+            // The references that lead there, or that are there, are used.
+            let pointers = place.steps.iter().enumerate();
+            let pointers = pointers.filter(|(_, s)| s.0 == Step::Deref);
+            let pointers: Vec<Place> = pointers.map(|(i, _)| place.up_to(i)).collect();
+            if !pointers.is_empty() || !place.typed().lives.is_empty() {
+                self.used(place.clone(), Access::Inspect, span);
+            }
+            for p in pointers {
+                if !all.iter().any(|(known, _)| known.is_same(&p)) {
+                    all.push((p, Look::Here));
+                }
+            }
+            all.push((place.clone(), *look));
+        }
+        self.arise(span);
+        let mut values = Vec::with_capacity(all.len());
+        for (place, look) in all {
             let (at, ty) = (self.at, place.ty());
             let ty = self.cx.sema.tys.reference(false, ty);
-            let (lives, loan) = self.borrow_of(place, false, at, span);
+            let (lives, loan) = self.borrow_of(&place, false, at, span);
             if let Some(loan) = loan {
-                self.borrows.loans[loan.0 as usize].examined = Some(*look);
+                self.borrows.loans[loan.0 as usize].examined = Some((look, during));
             }
-            out.push(self.made(Typed { ty, lives }));
+            values.push(self.made(Typed { ty, lives }));
         }
-        out
+        let loans = first..self.borrows.loans.len();
+        Protected { values, loans }
+    }
+
+    /// The protection begins here, where the variables of a pattern have borrowed their parts.
+    pub(super) fn protects(&mut self, protected: &Protected) {
+        let at = self.at;
+        let loans = &mut self.borrows.loans[protected.loans.clone()];
+        loans.iter_mut().for_each(|l| l.at = at);
     }
 
     /// The variables of `pat` that do not bind references get their values after the guard.
@@ -797,6 +834,12 @@ impl Builder<'_, '_> {
             (_, None) => Some(self.consumed(place, value)),
         }
     }
+}
+
+/// Borrows of places that nothing may change as long as `values` are there.
+pub(super) struct Protected {
+    pub values: Vec<Operand>,
+    loans: core::ops::Range<usize>,
 }
 
 /// Which part of an arm with a guard gives the variables of its pattern their values.

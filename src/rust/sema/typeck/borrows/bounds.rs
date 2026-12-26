@@ -781,12 +781,15 @@ impl Borrows<'_, '_> {
         let mut lifetimes: Vec<Option<Life>> = alloc::vec![None; params];
         let mut found: Vec<Option<Vec<Life>>> = alloc::vec![None; args.len()];
         let (mut at, mut next) = (0, 0);
+        // A parameter of the impl cannot stand for what a binder in the type has.
+        let mut is_like = true;
         for i in 0..=lts.len() {
             while let Some(h) = shape.holes.get(next).filter(|h| h.at as usize == i) {
                 next += 1;
                 let of = args[h.param as usize].ty();
                 let count = of.map_or(0, |t| self.count(t));
                 let part = &lives[at..at + count];
+                is_like &= !part.iter().any(|l| l.is_bound_within(h.place.depth));
                 let part: Vec<Life> = part.iter().map(|l| l.outside(h.place.depth)).collect();
                 at += count;
                 match (&found[h.param as usize], of) {
@@ -800,10 +803,11 @@ impl Borrows<'_, '_> {
             let Some(lt) = lts.get(i) else {
                 break;
             };
-            let life = lives[at].outside(shape.positions[i].depth);
+            let depth = shape.positions[i].depth;
+            is_like &= matches!(lt, Lt::Bound { .. }) || !lives[at].is_bound_within(depth);
+            let life = lives[at].outside(depth);
             at += 1;
             match lt {
-                // The binders of the header tell those of the type.
                 Lt::Static => self.lives.equal(life, Life::STATIC),
                 Lt::Param(p) => match lifetimes[*p as usize] {
                     Some(known) => self.lives.equal(known, life),
@@ -817,6 +821,7 @@ impl Borrows<'_, '_> {
         let lifetimes = lifetimes
             .map(|l| l.unwrap_or_else(|| self.lives.open()))
             .collect();
+        let of_impl = args;
         let args = found.into_iter().zip(args).map(|(known, arg)| {
             known.unwrap_or_else(|| {
                 let lives = arg.ty().map_or_else(Vec::new, |t| self.open_live(t).lives);
@@ -824,8 +829,24 @@ impl Borrows<'_, '_> {
                 lives
             })
         });
-        let args = args.collect();
-        (Given { args, lifetimes }, is_told)
+        let given = Given {
+            args: args.collect(),
+            lifetimes,
+        };
+        let outer = self.lives.cause;
+        self.lives.cause.why = Why::Implemented(tr.trait_id);
+        if !is_like {
+            self.lives.never();
+        } else if !shape.binders.is_empty() {
+            // The type binds what the header does.
+            let own = self.filled(&shape, lts, of_impl, &given);
+            let of_goal = self.shape_of(&Pred::Trait(tr.clone()));
+            if own.len() == lives.len() {
+                self.equate_all(&of_goal, &own, lives);
+            }
+        }
+        self.lives.cause = outer;
+        (given, is_told)
     }
 
     /// The bounds in scope and those that the type itself has, as they are written.

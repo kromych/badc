@@ -148,6 +148,13 @@ impl Solver<'_> {
         (self.own.end - self.own.start + self.universal) as usize
     }
 
+    /// Whether the body can have the lifetime. That of a closure cannot have those that are only
+    /// in the body around it.
+    fn has(&self, life: Life) -> bool {
+        let at = life.index() as u32;
+        at < self.universal || self.own.contains(&at)
+    }
+
     /// The number of a lifetime among those that the body can have.
     pub fn number(&self, life: Life) -> u32 {
         let at = life.index() as u32;
@@ -1093,6 +1100,10 @@ impl Borrows<'_, '_> {
             }
             _ => return false,
         };
+        // Whether the value is there for the next look is a question of moves.
+        if matches!(access, Access::Move | Access::Take) && self.loans[i].examined.is_some() {
+            return false;
+        }
         let how = match access {
             Access::Read | Access::Borrow => (Effect::Read, Reach::Deep),
             Access::Inspect => (Effect::Read, Reach::Shallow),
@@ -1213,7 +1224,18 @@ impl Borrows<'_, '_> {
         loop {
             let from = reached.iter().chain(&implied);
             let known = from.map(|&n| self.outlived.get(&solver.life(n)));
-            let known: Vec<Life> = known.flatten().flatten().copied().collect();
+            let mut known: Vec<Life> = known.flatten().flatten().copied().collect();
+            let mut next = 0;
+            while let Some(at) = known.get(next) {
+                next += 1;
+                // Of what is around the body, only what is known counts.
+                if !solver.has(*at) {
+                    let more = self.outlived.get(at).into_iter().flatten().copied();
+                    let more: Vec<Life> = more.filter(|l| !known.contains(l)).collect();
+                    known.extend(more);
+                }
+            }
+            known.retain(|l| solver.has(*l));
             let all = solver.reached_past(&known, Some(life));
             if all.len() == implied.len() {
                 return implied;

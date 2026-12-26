@@ -4,6 +4,7 @@ use alloc::vec::Vec;
 
 use crate::hash::HashMap;
 
+use super::super::super::TraitId;
 use super::super::lifetimes::Lt;
 use super::super::positions::{Nested, Shape, Variance};
 use super::super::ty::Ty;
@@ -135,16 +136,27 @@ pub(in super::super) enum Why {
     Called,
     /// A function has to be callable as a bound or a pointer says.
     Callable,
+    /// An impl of this trait has to be one for the type with what that binds.
+    Implemented(TraitId),
     /// The source writes the type.
     Written,
     Other,
 }
 
+/// Where a demand arises.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum At {
+    Everywhere,
+    /// Where a value passes this point of the flow.
+    Point(u32),
+    /// At a point that nothing leads to. Such demands do not count.
+    Nowhere,
+}
+
 /// Why a lifetime has to outlive another one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Cause {
-    /// The point of the flow at which the value passes. None if it holds everywhere.
-    pub point: Option<u32>,
+    pub at: At,
     pub span: Span,
     pub why: Why,
 }
@@ -153,7 +165,7 @@ impl Cause {
     /// For what the declaration demands.
     pub fn always(span: Span) -> Self {
         Self {
-            point: None,
+            at: At::Everywhere,
             span,
             why: Why::Other,
         }
@@ -224,8 +236,8 @@ impl Lives {
 
     /// The point at which demands arise, and the number of the binders around them. What has been
     /// demanded there does not have to be again.
-    pub fn place(&self) -> (Option<u32>, u32) {
-        (self.cause.point, self.level)
+    pub fn place(&self) -> (At, u32) {
+        (self.cause.at, self.level)
     }
 
     /// The next lifetimes are inside of one more binder, up to [`Self::leave`].
@@ -252,8 +264,8 @@ impl Lives {
     // TODO: two different ones cannot be equal.
     pub fn outlives(&mut self, longer: Life, shorter: Life) {
         let is_bound = longer.is_bound() || shorter.is_bound();
-        if longer != shorter && longer != Life::STATIC && !is_bound {
-            let cause = self.cause;
+        let cause = self.cause;
+        if longer != shorter && longer != Life::STATIC && !is_bound && cause.at != At::Nowhere {
             self.flows.push(Flow {
                 longer,
                 shorter,
@@ -261,6 +273,12 @@ impl Lives {
                 alias: None,
             });
         }
+    }
+
+    /// Notes that something has to hold which cannot.
+    pub fn never(&mut self) {
+        let any = self.any();
+        self.outlives(any, Life::STATIC);
     }
 
     pub fn equal(&mut self, a: Life, b: Life) {
@@ -334,13 +352,18 @@ impl Lives {
                     Variance::Invariant => is_back,
                 };
                 let is_open = is_from_open == (side == Side::From);
-                let life = *found
-                    .entry((side, binder, index))
-                    .or_insert_with(|| match is_open {
+                // The binder is this one of those around the position, from the outside. What an
+                // outer one has cannot be chosen for a lifetime of an inner one.
+                let level = p.depth - depth;
+                let life = *found.entry((side, binder, index)).or_insert_with(|| {
+                    s.level += level - 1;
+                    let life = match is_open {
                         true => s.open(),
                         false => s.any(),
-                    });
-                let level = p.depth - depth;
+                    };
+                    s.level -= level - 1;
+                    life
+                });
                 (life, Some((level, is_open)))
             };
             let (a, b) = (of(self, a, Side::From), of(self, b, Side::To));

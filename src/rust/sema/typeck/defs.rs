@@ -20,7 +20,7 @@ use super::dyn_traits::Dispatch;
 use super::implied::AdtRelations;
 use super::instance::Instances;
 use super::lifetimes::{Lt, Notes};
-use super::lower::{Given, Lower};
+use super::lower::{Given, Lower, NotAllowed};
 use super::opaque::Definers;
 use super::positions::Shapes;
 use super::select::Lang;
@@ -113,15 +113,17 @@ pub(crate) struct BoundDecls {
 }
 
 impl BoundDecls {
-    /// The bounds of the type that is only the name `name`, a parameter or `Self`.
-    pub fn bounds_of(&self, name: &str) -> impl Iterator<Item = &Bound> {
+    /// The bounds of the type that is only the name `name`, a parameter or `Self`, each with the
+    /// binder around the type if it is in a where clause.
+    pub fn bounds_of(&self, name: &str) -> impl Iterator<Item = (Option<&Binder>, &Bound)> {
         let params = self.generics.iter().filter_map(move |gp| match gp {
-            GenericParam::Type(p) if p.name == name => Some(&p.bounds),
+            GenericParam::Type(p) if p.name == name => Some((None, &p.bounds)),
             _ => None,
         });
         let clause = self.where_clause.iter();
         let clause = clause.filter(move |w| w.ty.as_ident() == Some(name));
-        params.chain(clause.map(|w| &w.bounds)).flatten()
+        let all = params.chain(clause.map(|w| (Some(&w.binder), &w.bounds)));
+        all.flat_map(|(binder, bounds)| bounds.iter().map(move |b| (binder, b)))
     }
 }
 
@@ -649,7 +651,7 @@ impl Sema {
             let is_implicit = matches!(gp, GenericParam::Type(p) if p.is_implicit);
             let (name, konst, is_sized) = match gp {
                 GenericParam::Type(p) => {
-                    let bounds = decls.bounds_of(&p.name);
+                    let bounds = decls.bounds_of(&p.name).map(|(_, bound)| bound);
                     let is_sized = self.is_sized_by_default(bounds, decls.mod_id);
                     (&p.name, None, is_sized)
                 }
@@ -699,7 +701,7 @@ impl Sema {
     /// The type of the alias `id` with this scope, whose `impl Trait` types belong to it.
     fn alias_info(&mut self, id: DefId, scope: &Rc<Scope>, ty: &TypeExpr) -> Res<DefInfo> {
         let mut lower = Lower::new(self, scope);
-        lower.opaque_of = Some(id);
+        lower.opaque_of = Ok(id);
         let ty = lower.ty(ty)?;
         let opaques = core::mem::take(&mut lower.opaques);
         Ok(DefInfo {
@@ -838,7 +840,7 @@ impl Sema {
                 FnParam::Variadic { .. } => break,
             });
         }
-        lower.opaque_of = Some(id);
+        lower.opaque_of = Ok(id);
         let ret = match &decl.ret {
             Some(te) => lower.ty(te)?,
             None => lower.sema.tys.unit,
@@ -903,6 +905,7 @@ impl Sema {
             at.mod_id = decls.mod_id;
             let mut lower = Lower::new(self, &Rc::new(at));
             lower.notes = notes.take();
+            lower.opaque_of = Err(NotAllowed::In("bounds"));
             let errors = lower.notes.as_ref().map_or(0, |n| n.errors.len());
             lower.outlives_of_lifetimes(decls);
             for gp in decls.generics.iter() {
@@ -911,6 +914,9 @@ impl Sema {
                     let params = &scope.generics.params;
                     let is_sized = matches!(lower.sema.tys.kind(ty), TyKind::Param(i, _)
                         if params[*i as usize].is_sized);
+                    if p.is_implicit {
+                        lower.no_nested_impl(&p.bounds)?;
+                    }
                     lower.begin_bounds(&Binder::new(), p.is_implicit);
                     if is_sized {
                         lower.sized((ty, &[]), p.span, &mut out);

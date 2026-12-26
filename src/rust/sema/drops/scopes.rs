@@ -119,23 +119,31 @@ struct Use {
     moved: Moved,
     /// A reference to it or to a part of it can be left afterwards.
     is_borrowed: bool,
+    /// Indexes that can change something are evaluated before it is used.
+    is_early: bool,
 }
 
 impl Use {
     fn by_value(moved: Moved) -> Self {
-        let is_borrowed = false;
-        Self { moved, is_borrowed }
+        Self {
+            moved,
+            ..Self::default()
+        }
     }
 
     fn borrowed() -> Self {
-        let (moved, is_borrowed) = (Moved::default(), true);
-        Self { moved, is_borrowed }
+        Self {
+            is_borrowed: true,
+            ..Self::default()
+        }
     }
 
     /// The use by patterns, which move `moved` out of the place.
     fn of(pats: &[&HirPat], moved: Moved) -> Self {
-        let is_borrowed = pats.iter().any(|p| p.borrows());
-        Self { moved, is_borrowed }
+        Self {
+            is_borrowed: pats.iter().any(|p| p.borrows()),
+            ..Self::by_value(moved)
+        }
     }
 
     /// The use of the value whose part at `step` this is.
@@ -277,40 +285,68 @@ fn is_constant(e: &HirExpr) -> bool {
     )
 }
 
-/// The values that lead to the place `e`, in the order of their evaluation.
-fn place_operands<'e>(sema: &Sema, e: &'e mut HirExpr, out: &mut Vec<&'e mut HirExpr>) {
-    let in_box = boxed(sema, e).is_some();
+/// The values that lead to the place `e`, in the order of their evaluation. A pointer that is in a
+/// place itself is not one of them: it is read when the place is used.
+fn place_operands<'e>(e: &'e mut HirExpr, out: &mut Vec<&'e mut HirExpr>) {
     match &mut e.kind {
         HirExprKind::Field { base, .. } | HirExprKind::UnionField { base, .. } => {
-            place_operands(sema, base, out);
+            place_operands(base, out);
         }
         HirExprKind::Unary {
             op: UnaryOp::Deref,
             expr,
-        } => match (in_box, &mut **expr) {
-            (
-                true,
-                HirExpr {
-                    kind: HirExprKind::Field { base, .. },
-                    ..
-                },
-            ) => place_operands(sema, base, out),
-            (_, expr) => out.push(expr),
+        } => match expr.is_place() {
+            true => place_operands(expr, out),
+            false => out.push(expr),
         },
         HirExprKind::Index { base, index } => {
-            match is_pointer(sema, base.ty) {
-                true => out.push(base),
-                false => place_operands(sema, base, out),
-            }
+            place_operands(base, out);
             out.push(index);
         }
         _ => {}
     }
 }
 
-fn is_pointer(sema: &Sema, ty: TypeId) -> bool {
-    let kind = sema.types.get(ty);
-    matches!(kind, TypeKind::Ref { .. } | TypeKind::Ptr { .. })
+/// Whether nothing has to happen before the expression that uses the place `e`: it is no part of
+/// a value, and no index in it can change something or be left.
+fn is_ready(e: &HirExpr) -> bool {
+    match &e.kind {
+        HirExprKind::Local(_) | HirExprKind::Global(_) => true,
+        HirExprKind::Field { base, .. } | HirExprKind::UnionField { base, .. } => is_ready(base),
+        HirExprKind::Unary {
+            op: UnaryOp::Deref,
+            expr,
+        } => !expr.is_place() || is_ready(expr),
+        HirExprKind::Index { base, index } => !index.may_write() && is_ready(base),
+        _ => false,
+    }
+}
+
+/// What the place `e` is a part of, or the place of the pointer that leads to it.
+fn place_before(e: &mut HirExpr) -> Option<&mut HirExpr> {
+    match &mut e.kind {
+        HirExprKind::Field { base, .. }
+        | HirExprKind::UnionField { base, .. }
+        | HirExprKind::Index { base, .. }
+        | HirExprKind::Unary {
+            op: UnaryOp::Deref,
+            expr: base,
+        } => Some(base),
+        _ => None,
+    }
+}
+
+/// The part of the place `e` up to the last index that can change something or be left.
+fn last_effect(e: &mut HirExpr) -> Option<&mut HirExpr> {
+    match &e.kind {
+        HirExprKind::Index { index, .. } if index.may_write() => Some(e),
+        _ => last_effect(place_before(e)?),
+    }
+}
+
+/// Whether the place `e` has an index.
+fn has_index(e: &mut HirExpr) -> bool {
+    matches!(e.kind, HirExprKind::Index { .. }) || place_before(e).is_some_and(has_index)
 }
 
 impl<'a> Drops<'a> {
@@ -969,11 +1005,50 @@ impl<'a> Drops<'a> {
 
     /// The place `e`, in which a value becomes a temporary.
     fn place(&mut self, mut e: HirExpr, use_: Use, out: &mut Vec<HirStmt>) -> Res<HirExpr> {
-        self.root(&mut e, use_, out)?;
+        let is_early = last_effect(&mut e).is_some();
+        self.root(&mut e, Use { is_early, ..use_ }, out)?;
+        if let Some(part) = last_effect(&mut e) {
+            self.indexes(part, out)?;
+        }
         let mut slots = Vec::new();
-        place_operands(self.sema, &mut e, &mut slots);
+        place_operands(&mut e, &mut slots);
         self.operands(slots, out)?;
         Ok(e)
+    }
+
+    /// Puts the indexes in the place `e` into variables. What an index does can change the
+    /// pointers that lead to the place, and comes after the checks of the indexes before it.
+    fn indexes(&mut self, e: &mut HirExpr, out: &mut Vec<HirStmt>) -> Res<()> {
+        match &mut e.kind {
+            HirExprKind::Field { base, .. } | HirExprKind::UnionField { base, .. } => {
+                self.indexes(base, out)
+            }
+            HirExprKind::Unary {
+                op: UnaryOp::Deref,
+                expr,
+            } => match expr.is_place() {
+                true => self.indexes(expr, out),
+                false => self.kept(expr, out),
+            },
+            HirExprKind::Index { base, index } => {
+                self.indexes(base, out)?;
+                if has_index(base) {
+                    out.push(stmt(self.pointer_to((**base).clone())));
+                }
+                self.kept(index, out)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Puts the value of the operand `slot`, which has no destructor, into a variable.
+    fn kept(&mut self, slot: &mut HirExpr, out: &mut Vec<HirStmt>) -> Res<()> {
+        let span = slot.span;
+        let v = self.value(core::mem::replace(slot, unit(span)))?;
+        let (id, ty) = (self.temp("operand", v.ty, span), v.ty);
+        out.push(let_local(id, v));
+        *slot = local(id, ty, span);
+        Ok(())
     }
 
     /// Puts the value into a temporary of which the place `e` is a part.
@@ -985,19 +1060,25 @@ impl<'a> Drops<'a> {
                 let step = Step::field(&self.sema.types, base.ty, *field_idx);
                 self.root(base, use_.within(step), out)
             }
-            HirExprKind::UnionField { base, .. } => self.root(base, use_.of_part(), out),
-            HirExprKind::Index { base, .. } => match is_pointer(self.sema, base.ty) {
-                true => Ok(()),
-                false => self.root(base, use_.of_part(), out),
-            },
+            HirExprKind::UnionField { base, .. } | HirExprKind::Index { base, .. } => {
+                self.root(base, use_.of_part(), out)
+            }
             HirExprKind::Unary {
                 op: UnaryOp::Deref,
                 expr,
-            } => match &mut expr.kind {
-                HirExprKind::Field { base, .. } if in_box => {
+            } => match (expr.is_place(), &mut expr.kind) {
+                (_, HirExprKind::Field { base, .. }) if in_box => {
                     self.root(base, use_.within(Step::Boxed), out)
                 }
-                _ => Ok(()),
+                (true, _) => {
+                    let is_early = use_.is_early;
+                    let pointer = Use {
+                        is_early,
+                        ..Use::default()
+                    };
+                    self.root(expr, pointer, out)
+                }
+                (false, _) => Ok(()),
             },
             _ => {
                 let v = core::mem::replace(e, unit(Span::DUMMY));
@@ -1013,7 +1094,7 @@ impl<'a> Drops<'a> {
             kind => (HirExpr { kind, ..e }, None),
         };
         let v = self.value(e)?;
-        let is_kept = use_.is_borrowed || scope.is_some() || self.awaits.is_some();
+        let is_kept = use_.is_borrowed || use_.is_early || scope.is_some() || self.awaits.is_some();
         if !is_kept && !self.needs_drop(v.ty) {
             // The value only passes through the expression.
             return Ok(match v.is_place() {
@@ -1126,10 +1207,14 @@ impl<'a> Drops<'a> {
                 mut lhs,
                 mut rhs,
             } => {
-                let mut slots = alloc::vec![&mut *rhs];
-                self.root(&mut lhs, Use::default(), &mut out)?;
-                place_operands(self.sema, &mut lhs, &mut slots);
-                self.operands(slots, &mut out)?;
+                if is_ready(&lhs) {
+                    let mut slots = alloc::vec![&mut *rhs];
+                    place_operands(&mut lhs, &mut slots);
+                    self.operands(slots, &mut out)?;
+                } else {
+                    self.kept(&mut rhs, &mut out)?;
+                    *lhs = self.place(*lhs, Use::default(), &mut out)?;
+                }
                 K::CompoundAssign { op, lhs, rhs }
             }
             K::Await(a) => return self.wait(*a, ty, span),
@@ -1159,32 +1244,35 @@ impl<'a> Drops<'a> {
     }
 
     fn asm(&mut self, mut a: HirInlineAsm, out: &mut Vec<HirStmt>) -> Res<HirInlineAsm> {
-        for operand in &mut a.operands {
-            if let HirAsmOperand::Out { place: Some(p), .. }
+        let is_ready = a.operands.iter().all(|operand| match operand {
+            HirAsmOperand::Out { place: Some(p), .. }
             | HirAsmOperand::InOut {
                 out_place: Some(p), ..
-            } = operand
-            {
-                self.root(p, Use::default(), out)?;
-            }
-        }
+            } => is_ready(p),
+            _ => true,
+        });
         let mut slots = Vec::new();
         for operand in &mut a.operands {
-            match operand {
-                HirAsmOperand::In { expr, .. } => slots.push(expr),
-                HirAsmOperand::Out { place, .. } => {
-                    if let Some(p) = place {
-                        place_operands(self.sema, p, &mut slots);
-                    }
-                }
+            let (value, place) = match operand {
+                HirAsmOperand::In { expr, .. } => (Some(expr), None),
+                HirAsmOperand::Out { place, .. } => (None, place.as_mut()),
                 HirAsmOperand::InOut {
                     in_expr, out_place, ..
-                } => {
-                    slots.push(in_expr);
-                    if let Some(p) = out_place {
-                        place_operands(self.sema, p, &mut slots);
-                    }
+                } => (Some(in_expr), out_place.as_mut()),
+            };
+            if is_ready {
+                slots.extend(value);
+                if let Some(p) = place {
+                    place_operands(p, &mut slots);
                 }
+                continue;
+            }
+            if let Some(v) = value {
+                self.kept(v, out)?;
+            }
+            if let Some(p) = place {
+                let e = core::mem::replace(p, unit(Span::DUMMY));
+                *p = self.place(e, Use::default(), out)?;
             }
         }
         self.operands(slots, out)?;
@@ -1248,15 +1336,10 @@ impl<'a> Drops<'a> {
     /// `lhs = rhs`. The value comes before the place, whose old value is dropped then.
     fn assign(&mut self, mut lhs: HirExpr, mut rhs: HirExpr, span: Span) -> Res<HirExpr> {
         let mut out = Vec::new();
-        let mut root = &lhs;
-        while let HirExprKind::Field { base, .. } | HirExprKind::UnionField { base, .. } =
-            &root.kind
-        {
-            root = base;
-        }
-        if !self.needs_drop(lhs.ty) && root.is_place() {
+        let is_plain = !self.needs_drop(lhs.ty);
+        if is_plain && is_ready(&lhs) {
             let mut slots = alloc::vec![&mut rhs];
-            place_operands(self.sema, &mut lhs, &mut slots);
+            place_operands(&mut lhs, &mut slots);
             self.operands(slots, &mut out)?;
             let (lhs, rhs) = (Box::new(lhs), Box::new(rhs));
             let kind = HirExprKind::Assign { lhs, rhs };
@@ -1272,6 +1355,10 @@ impl<'a> Drops<'a> {
         let place = self.place(lhs, Use::default(), &mut out);
         self.scopes.pop();
         let mut place = place?;
+        if is_plain {
+            out.push(assign(place, local(id, ty, at)));
+            return Ok(block(out, unit(span)));
+        }
         let of = path(self.sema, &place);
         let old = of.as_ref().and_then(|(id, steps)| {
             let value = self.values.get(id)?;

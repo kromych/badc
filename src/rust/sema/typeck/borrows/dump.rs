@@ -78,7 +78,7 @@ impl Borrows<'_, '_> {
             );
         }
         for f in &self.lives.flows {
-            std::eprintln!("  {:?} -> {:?} at {:?}", f.longer, f.shorter, f.cause.point);
+            std::eprintln!("  {:?} -> {:?} at {:?}", f.longer, f.shorter, f.cause.at);
         }
         for (i, l) in self.locals.iter().enumerate() {
             if let Some(l) = l {

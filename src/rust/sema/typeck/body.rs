@@ -5,7 +5,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::ops::{Deref, DerefMut};
 
-use crate::hash::HashMap;
+use crate::hash::{HashMap, HashSet};
 
 use super::super::GlobalId;
 use super::super::scope::ValueName;
@@ -159,6 +159,8 @@ pub(crate) struct BodyTypes {
     pub offsets: HashMap<Key, (Ty, Vec<u32>)>,
     /// The types that the `impl Trait` types in the return type of the function stand for.
     pub opaques: Vec<Ty>,
+    /// The array expressions that copy the value which they repeat.
+    pub copies: HashSet<Key>,
     /// The types that the function gives those of aliases, in the parameters of the alias.
     pub defined: HashMap<DefId, Rc<[Ty]>>,
 }
@@ -184,6 +186,13 @@ impl BodyTypes {
         let is_value = |i: usize| consts.is_none_or(|c| !c.contains(&i));
         let values = args.iter().enumerate().filter(|(i, _)| is_value(*i));
         values.map(|(_, e)| e).collect()
+    }
+
+    /// Whether `e` names a constant or is a const block. An array that repeats it evaluates it for
+    /// each element (Reference, `expr.array.repeat-const-item`).
+    pub fn is_constant(&self, e: &Expr) -> bool {
+        matches!(e.kind, ExprKind::ConstBlock(_))
+            || matches!(self.values.get(&expr_key(e)), Some(Value::Const(..)))
     }
 
     /// Whether `e` is a place and not a value.
@@ -254,6 +263,14 @@ pub(super) struct Cast {
     pub target: Span,
 }
 
+/// `[value; len]`, whose expression is `array`.
+pub(super) struct Repeat {
+    pub array: Key,
+    pub elem: Ty,
+    pub len: Const,
+    pub span: Span,
+}
+
 pub(crate) struct Checker<'a> {
     pub cx: Cx<'a>,
     /// The item whose body it is.
@@ -266,6 +283,8 @@ pub(crate) struct Checker<'a> {
     /// of a called function is checked.
     pub(super) call: Option<Vec<Span>>,
     pub(super) casts: Vec<Cast>,
+    /// The array expressions that repeat a value which is no constant.
+    pub(super) repeats: Vec<Repeat>,
     /// The types of the operands of assembly.
     pub(super) registers: Vec<(Ty, Span)>,
     /// The types of the variable arguments of calls.
@@ -320,6 +339,7 @@ impl Sema {
             diverges: false,
             call: None,
             casts: Vec::new(),
+            repeats: Vec::new(),
             registers: Vec::new(),
             variable_args: Vec::new(),
             out: BodyTypes::default(),
@@ -522,6 +542,22 @@ impl Checker<'_> {
         Ok(())
     }
 
+    /// A value that an array has more than once is copied (Reference, `expr.array.repeat-copy`).
+    fn check_repeats(&mut self) {
+        let copy = self.cx.lang.copy;
+        for r in core::mem::take(&mut self.repeats) {
+            if let Const::Value(0 | 1) = self.cx.infer.shallow_const(r.len) {
+                continue;
+            }
+            self.out.copies.insert(r.array);
+            if let Some(trait_id) = copy {
+                let args = Rc::new([Arg::Ty(r.elem)]);
+                self.span = r.span;
+                self.require(Pred::Trait(TraitRef { trait_id, args }), 0);
+            }
+        }
+    }
+
     /// The first of the function's `impl Trait` types that stands for a type with itself in it.
     fn endless_opaque(&mut self, types: &[Ty]) -> Option<usize> {
         let hidden = self.infer.hidden.take()?;
@@ -544,6 +580,7 @@ impl Checker<'_> {
             }
         }
         self.check_casts()?;
+        self.check_repeats();
         self.check_registers()?;
         self.check_variable_args()?;
         self.solve()?;

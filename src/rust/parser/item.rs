@@ -44,6 +44,30 @@ pub(super) struct Contents {
 /// Parses an element of the body of an impl, a trait, or an `extern` block.
 type Element<'a, T> = fn(&mut Parser<'a>, Vec<Attr>, &mut Vec<T>) -> Result<(), RustError>;
 
+/// Makes the `impl Trait` type `t` a parameter in `generics`, which the source does not name.
+fn hide_impl(t: &mut TypeExpr, generics: &mut Vec<GenericParam>) {
+    let TypeExprKind::Impl(bounds) = &mut t.kind else {
+        return;
+    };
+    let path = match bounds.iter().find(|b| b.is_trait()) {
+        Some(Bound::Trait(b)) => &b.path[..],
+        Some(Bound::Fn(f)) => &f.path,
+        _ => &[],
+    };
+    let first = path.last().map_or("", String::as_str);
+    let name = names::unique(&format!("impl {first}"), generics.len() as u32);
+    let bounds = core::mem::take(bounds);
+    t.kind = TypeExpr::ident(&name, t.span).kind;
+    generics.push(GenericParam::Type(Box::new(TypeGenericParam {
+        name,
+        is_implicit: true,
+        bounds,
+        default: None,
+        may_dangle: false,
+        span: t.span,
+    })));
+}
+
 impl<'a> Parser<'a> {
     pub(super) fn parse_file(&mut self) -> Result<Contents, RustError> {
         let attrs = self.parse_inner_attrs()?;
@@ -652,7 +676,6 @@ impl<'a> Parser<'a> {
         self.expect(&TokenKind::LParen)?;
         let types_alone = place == FnPlace::Trait && self.cur().span.edition() == Edition::E2015;
         let (mut params, mut is_variadic) = (Vec::new(), false);
-        let mut counter = 0;
         while !self.at(&TokenKind::RParen) && !self.at_eof() {
             let attrs = self.parse_outer_attrs()?;
             let is_enabled = self.is_enabled(&attrs)?;
@@ -672,8 +695,8 @@ impl<'a> Parser<'a> {
                         let message = "missing pattern for `...` argument";
                         return Err(RustError::new(Phase::Parse, start, message));
                     }
-                    Some(FnParam::Typed { pat, ty, span }) => {
-                        let ty = self.desugar_arg_impl(ty, generics, &mut counter);
+                    Some(FnParam::Typed { pat, mut ty, span }) => {
+                        ty.for_each_impl(&mut |t| hide_impl(t, generics));
                         params.push(FnParam::Typed { pat, ty, span });
                     }
                     // Only a body can use the list.
@@ -796,7 +819,7 @@ impl<'a> Parser<'a> {
         }
         self.expect_kw(Kw::Fn)?;
         let (name, name_span) = self.expect_ident()?;
-        let mut generics = self.parse_generic_params()?;
+        let mut generics = self.parse_open_generics()?;
         let mut params;
         (params, call.is_variadic) = self.parse_params(place, &mut generics)?;
         if is_async && call.is_variadic {
@@ -1288,37 +1311,23 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// Makes each `impl Trait` in the type of a parameter a type parameter of the function.
-    fn desugar_arg_impl(
-        &mut self,
-        mut ty: TypeExpr,
-        generics: &mut Vec<GenericParam>,
-        counter: &mut usize,
-    ) -> TypeExpr {
-        ty.for_each_type(&mut |t| {
-            let TypeExprKind::Impl(bounds) = &mut t.kind else {
-                return;
+    /// The generic parameters of a function or an impl. Each `impl Trait` in their bounds is
+    /// another one.
+    fn parse_open_generics(&mut self) -> Result<GenericParams, RustError> {
+        let mut generics = self.parse_generic_params()?;
+        for i in 0..generics.len() {
+            let GenericParam::Type(p) = &mut generics.params[i] else {
+                continue;
             };
-            let path = match bounds.iter().find(|b| b.is_trait()) {
-                Some(Bound::Trait(b)) => &b.path[..],
-                Some(Bound::Fn(f)) => &f.path,
-                _ => &[],
-            };
-            let first = path.last().map_or("", String::as_str);
-            let name = names::unique(&format!("impl {first}"), *counter as u32);
-            *counter += 1;
-            let bounds = core::mem::take(bounds);
-            t.kind = TypeExpr::ident(&name, t.span).kind;
-            generics.push(GenericParam::Type(Box::new(TypeGenericParam {
-                name,
-                is_implicit: true,
-                bounds,
-                default: None,
-                may_dangle: false,
-                span: t.span,
-            })));
-        });
-        ty
+            let mut bounds = core::mem::take(&mut p.bounds);
+            for b in &mut bounds {
+                b.for_each_impl(true, &mut |t| hide_impl(t, &mut generics));
+            }
+            if let GenericParam::Type(p) = &mut generics.params[i] {
+                p.bounds = bounds;
+            }
+        }
+        Ok(generics)
     }
 
     fn parse_impl_block(
@@ -1327,7 +1336,7 @@ impl<'a> Parser<'a> {
         start: Span,
     ) -> Result<ImplBlock, RustError> {
         self.expect_kw(Kw::Impl)?;
-        let generics = self.parse_generic_params()?;
+        let generics = self.parse_open_generics()?;
         // `#![feature(const_trait_impl)]`: optional `const` / `[const]` trait impl qualifier.
         if self.at_kw(Kw::Const) {
             is_const_impl = true;

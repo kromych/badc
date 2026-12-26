@@ -815,25 +815,32 @@ impl Bound {
         }
     }
 
-    fn for_each_type(&mut self, f: &mut dyn FnMut(&mut TypeExpr)) {
-        match self {
-            Bound::Trait(t) => {
-                types_of_args(&mut t.args, f);
-                for a in &mut t.assocs {
-                    types_of_args(&mut a.args, f);
-                    match &mut a.kind {
-                        AssocConstraintKind::Is(ty) => ty.for_each_type(f),
-                        AssocConstraintKind::Bounds(list) => {
-                            list.iter_mut().for_each(|b| b.for_each_type(f));
-                        }
-                    }
+    /// See [`TypeExpr::for_each_impl`]. In the bounds of another `impl Trait` type, only an
+    /// associated type can be or have one.
+    pub fn for_each_impl(&mut self, in_args: bool, f: &mut dyn FnMut(&mut TypeExpr)) {
+        let Bound::Trait(t) = self else { return };
+        if in_args {
+            impls_of_args(&mut t.args, f);
+        }
+        for a in &mut t.assocs {
+            match &mut a.kind {
+                AssocConstraintKind::Is(ty) => ty.for_each_impl(f),
+                AssocConstraintKind::Bounds(list) => {
+                    list.iter_mut().for_each(|b| b.for_each_impl(true, f));
                 }
             }
-            Bound::Fn(b) => {
-                let types = b.params.iter_mut().chain(b.ret.as_deref_mut());
-                types.for_each(|t| t.for_each_type(f));
-            }
-            Bound::Relaxed(_) | Bound::Outlives(_) | Bound::Captures(_) => {}
+        }
+    }
+
+    /// The place of an `impl Trait` type that is an argument of the trait of another one, whose
+    /// bound this is. Only an associated type can be one.
+    pub fn nested_impl(&self) -> Option<Span> {
+        match self {
+            Bound::Trait(t) => t.args.iter().find_map(|a| match a {
+                GenericArg::Type(t) => t.impl_among_args(),
+                GenericArg::Const(_) => None,
+            }),
+            _ => None,
         }
     }
 }
@@ -1226,30 +1233,46 @@ impl TypeExpr {
         }
     }
 
-    /// Calls `f` for the types written inside this one and then for this one.
-    pub fn for_each_type(&mut self, f: &mut dyn FnMut(&mut TypeExpr)) {
+    /// Calls `f` for each `impl Trait` type that a parameter with this type can have, from the
+    /// inside out. The types and bounds of functions and qualified paths have none.
+    pub fn for_each_impl(&mut self, f: &mut dyn FnMut(&mut TypeExpr)) {
         match &mut self.kind {
-            TypeExprKind::Path { args, .. } => types_of_args(args, f),
-            TypeExprKind::Qualified(q) => {
-                q.self_ty.for_each_type(f);
-                types_of_args(&mut q.trait_args, f);
-                types_of_args(&mut q.args, f);
-            }
-            TypeExprKind::Tuple(ts) => ts.iter_mut().for_each(|t| t.for_each_type(f)),
+            TypeExprKind::Path { args, .. } => impls_of_args(args, f),
+            TypeExprKind::Tuple(ts) => ts.iter_mut().for_each(|t| t.for_each_impl(f)),
             TypeExprKind::Array(t, _)
             | TypeExprKind::Slice(t)
             | TypeExprKind::Ptr { inner: t, .. }
-            | TypeExprKind::Ref { inner: t, .. } => t.for_each_type(f),
-            TypeExprKind::FnPtr(p) => {
-                let types = p.params.iter_mut().chain(p.ret.as_deref_mut());
-                types.for_each(|t| t.for_each_type(f));
+            | TypeExprKind::Ref { inner: t, .. } => t.for_each_impl(f),
+            TypeExprKind::Dyn(list) => list.iter_mut().for_each(|b| b.for_each_impl(true, f)),
+            TypeExprKind::Impl(list) => {
+                list.iter_mut().for_each(|b| b.for_each_impl(false, f));
+                f(self);
             }
-            TypeExprKind::Impl(list) | TypeExprKind::Dyn(list) => {
-                list.iter_mut().for_each(|b| b.for_each_type(f));
-            }
-            TypeExprKind::Never | TypeExprKind::Infer => {}
+            TypeExprKind::Qualified(_)
+            | TypeExprKind::FnPtr(_)
+            | TypeExprKind::Never
+            | TypeExprKind::Infer => {}
         }
-        f(self);
+    }
+
+    fn impl_among_args(&self) -> Option<Span> {
+        let of_args = |args: &[GenericArg]| {
+            args.iter().find_map(|a| match a {
+                GenericArg::Type(t) => t.impl_among_args(),
+                GenericArg::Const(_) => None,
+            })
+        };
+        match &self.kind {
+            TypeExprKind::Impl(_) => Some(self.span),
+            TypeExprKind::Path { args, .. } => of_args(args),
+            TypeExprKind::Tuple(ts) => ts.iter().find_map(TypeExpr::impl_among_args),
+            TypeExprKind::Array(t, _)
+            | TypeExprKind::Slice(t)
+            | TypeExprKind::Ptr { inner: t, .. }
+            | TypeExprKind::Ref { inner: t, .. } => t.impl_among_args(),
+            TypeExprKind::Dyn(list) => list.iter().find_map(Bound::nested_impl),
+            _ => None,
+        }
     }
 
     pub fn is_impl_trait(&self) -> bool {
@@ -1312,10 +1335,10 @@ fn any_arg(args: &GenericArgs, f: &mut dyn FnMut(TypePart<'_>) -> bool) -> bool 
         })
 }
 
-fn types_of_args(args: &mut [GenericArg], f: &mut dyn FnMut(&mut TypeExpr)) {
+fn impls_of_args(args: &mut [GenericArg], f: &mut dyn FnMut(&mut TypeExpr)) {
     for a in args {
         if let GenericArg::Type(t) = a {
-            t.for_each_type(f);
+            t.for_each_impl(f);
         }
     }
 }
@@ -1370,6 +1393,20 @@ pub struct Pat {
 }
 
 impl Pat {
+    /// Whether one value can match it in several ways.
+    pub fn has_alternatives(&self) -> bool {
+        self.any(&mut |p| matches!(&p.kind, PatKind::Or(alts) if alts.len() > 1))
+    }
+
+    /// Whether it matches everything and binds nothing, so that it does not use the value.
+    pub fn is_any(&self) -> bool {
+        match &self.kind {
+            PatKind::Wildcard => true,
+            PatKind::Or(alts) => alts.iter().all(Self::is_any),
+            _ => false,
+        }
+    }
+
     /// Whether `f` holds for one of the variables, given whether it is mutable and whether it is
     /// a reference.
     pub fn binds(&self, f: &mut dyn FnMut(bool, bool) -> bool) -> bool {

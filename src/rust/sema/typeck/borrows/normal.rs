@@ -398,7 +398,11 @@ impl Borrows<'_, '_> {
         // The arguments of the associated type itself come last.
         let own_args = &normal[count..];
         let own = output.params.len() - output.parent;
-        let mut rest = Rest(&own_lives[own_lives.len() - own - self.count_all(own_args)..]);
+        // It is an error of the impl if its type has more lifetimes than that of the trait.
+        let first = own_lives
+            .len()
+            .checked_sub(own + self.count_all(own_args))?;
+        let mut rest = Rest(&own_lives[first..]);
         given.lifetimes.extend_from_slice(rest.take(own));
         given.args.extend(self.split(own_args, rest.0));
         impl_args.extend_from_slice(own_args);

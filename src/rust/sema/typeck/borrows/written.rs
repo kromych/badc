@@ -47,7 +47,7 @@ impl Borrows<'_, '_> {
 
     /// The type is one that the source writes, or that of a variable. The parts of a variable can
     /// get their values one by one.
-    pub(super) fn is_well_formed(&mut self, of: Typed) {
+    pub(in super::super) fn is_well_formed(&mut self, of: Typed) {
         if self.is_on {
             let (ty, lives) = (of.ty, self.lives_of(of.lives).to_vec());
             let live = super::lives::Live { ty, lives };
@@ -168,10 +168,34 @@ impl Borrows<'_, '_> {
                     };
                     self.relate_adt(owner, Named::Ctor, of);
                 }
+                self.is_well_formed(of);
                 of
             }
             _ => self.fresh(ty),
         }
+    }
+
+    /// The same for a path whose value is not called there. If it is a function, its type relies
+    /// on the bounds of the function, as a call does. Arguments that are written have to meet
+    /// these also where nothing leads.
+    pub(in super::super) fn mentioned(&mut self, e: &Expr, ty: Ty) -> Typed {
+        let named = self.named(e, ty);
+        let out = self.out;
+        let Some(Value::Fn(def, args)) = out.values.get(&expr_key(e)).filter(|_| self.is_on) else {
+            return named;
+        };
+        let of = self.cx.sema.def_lifetimes(*def);
+        let Some(of) = self.ok(of).filter(|of| !of.demands.is_empty()) else {
+            return named;
+        };
+        let lives = self.lives_of(named.lives).to_vec();
+        if let Some(given) = self.given_to_function(*def, args, &lives) {
+            match self.has_written(e) {
+                true => self.everywhere(e.span, |s| s.demand(&of.demands, args, &given)),
+                false => self.demand(&of.demands, args, &given),
+            }
+        }
+        named
     }
 
     /// Whether the path writes arguments, or begins with a type that has them.

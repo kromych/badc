@@ -32,6 +32,23 @@ struct Declared {
     of: Option<Vec<Life>>,
 }
 
+impl Declared {
+    /// What the bound `bound` of the type with the lifetimes `of` says about the same type with
+    /// the lifetimes `at_hand`. It holds for whatever a binder of the bound binds: for those at
+    /// hand in their places, and thus for `'static` if it has no place in the type.
+    fn stated(of: &[Life], bound: Life, at_hand: &[Life]) -> Self {
+        let places = of.iter().zip(at_hand).filter(|(o, _)| o.is_bound());
+        let found = |l: Life| places.clone().find(|(o, _)| **o == l).map(|(_, h)| *h);
+        let of: Vec<Life> = of.iter().map(|l| found(*l).unwrap_or(*l)).collect();
+        let bound = match bound.is_bound() {
+            true => found(bound).unwrap_or(Life::STATIC),
+            false => bound,
+        };
+        let of = (*of != *at_hand).then_some(of);
+        Self { bound, of }
+    }
+}
+
 impl Borrows<'_, '_> {
     /// It is known that `longer` outlives `shorter`.
     pub(super) fn know(&mut self, longer: Life, shorter: Life) {
@@ -54,10 +71,20 @@ impl Borrows<'_, '_> {
         }
     }
 
-    /// It is known that the type outlives `shorter`.
+    /// It is known that the type outlives `shorter`. A binder around both can have lifetimes in
+    /// them, for each of which that holds.
     pub(super) fn know_type(&mut self, live: &Live, shorter: Life) {
-        for part in self.components_of(live) {
-            self.know_part(part, shorter);
+        // What outlives every lifetime outlives `'static`.
+        let least = match shorter.is_bound() {
+            true => Life::STATIC,
+            false => shorter,
+        };
+        for part in self.parts_that_outlive(live) {
+            match &part {
+                Longest::Lifetime(l) if l.is_bound() => {}
+                Longest::Alias(..) if !part.is_free() => self.know_part(part, shorter),
+                _ => self.know_part(part, least),
+            }
         }
     }
 
@@ -121,10 +148,12 @@ impl Borrows<'_, '_> {
                     Longest::Lifetime((!is_own).then(|| life.outside(depth))?)
                 }
                 Longest::Param(p) => Longest::Param(p),
-                Longest::Alias(ty, lts) if shape.binders.is_empty() => {
-                    Longest::Alias(ty, lts.iter().map(|l| of(l).0).collect())
+                Longest::Alias(ty, lts) => {
+                    let lives: Vec<Life> = lts.iter().map(|l| of(l).0).collect();
+                    let part = Longest::Alias(ty, lives);
+                    // Whether a binder in the type has a lifetime of it is not looked at.
+                    (shape.binders.is_empty() || part.is_free()).then_some(part)?
                 }
-                Longest::Alias(..) => return None,
             })
         });
         parts.collect()
@@ -296,12 +325,8 @@ impl Borrows<'_, '_> {
 
     /// The lifetimes that the type outlives by its bounds and by those in scope.
     fn declared_bounds(&mut self, live: &Live) -> Vec<Declared> {
-        let for_other = |lives: &[Life]| (*lives != *live.lives).then(|| lives.to_vec());
         let known = self.aliases.iter().filter(|(of, _)| of.ty == live.ty);
-        let known = known.map(|(of, bound)| Declared {
-            bound: *bound,
-            of: for_other(&of.lives),
-        });
+        let known = known.map(|(of, bound)| Declared::stated(&of.lives, *bound, &live.lives));
         let mut out: Vec<Declared> = known.collect();
         let mut own = Vec::new();
         match self.cx.kind(live.ty) {
@@ -342,10 +367,8 @@ impl Borrows<'_, '_> {
             };
             let (first, rest) = k.lives.split_at(live.lives.len());
             for lt in outlives.iter() {
-                out.push(Declared {
-                    bound: self.lives.of_parameter(*lt, rest),
-                    of: for_other(first),
-                });
+                let bound = self.lives.of_parameter(*lt, rest);
+                out.push(Declared::stated(first, bound, &live.lives));
             }
         }
         let is_bound = |l: &Life| l.is_bound();

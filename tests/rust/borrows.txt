@@ -71,7 +71,7 @@ fn main() {}
 28:62 captured variable cannot escape `FnMut` closure body
 29:64 `x` does not live long enough
 30:51 explicit lifetime required in the type of `x`
-31:26 borrowed data escapes outside of function
+31:* borrowed data escapes outside of function
 32:68 cannot assign to `x` because it is borrowed
 34:51 cannot borrow `*x` as mutable because it is also borrowed as immutable
 35:47 cannot assign to `x` because it is borrowed
@@ -826,9 +826,9 @@ fn main() {}
 14:59 the parameter type `T` may not live long enough
 15:55 the parameter type `T` may not live long enough
 16:65 lifetime may not live long enough
-18:* *
+18:* lifetime may not live long enough
 19:60 the parameter type `T` may not live long enough
-20:63 the parameter type `T` may not live long enough
+20:60 the parameter type `T` may not live long enough
 22:82 lifetime may not live long enough
 23:42 the parameter type `T` may not live long enough
 26:62 the parameter type `T` may not live long enough
@@ -1604,7 +1604,7 @@ fn main() {}
 2:315 lifetime may not live long enough
 4:341 lifetime may not live long enough
 6:315 lifetime may not live long enough
-12:141 borrowed data escapes outside of function
+12:141 *
 15:324 lifetime may not live long enough
 16:* lifetime may not live long enough
 17:* lifetime may not live long enough
@@ -1709,8 +1709,8 @@ fn main() {}
 23:142 lifetime may not live long enough
 25:173 lifetime may not live long enough
 26:295 lifetime may not live long enough
-28:* *
-29:* *
+28:* lifetime may not live long enough
+29:* lifetime may not live long enough
 31:129 lifetime may not live long enough
 32:136 lifetime may not live long enough
 34:* borrowed data escapes outside of function
@@ -1730,3 +1730,371 @@ fn main() {}
 71:* the parameter type `T` may not live long enough
 72:* the parameter type `T` may not live long enough
 76:186 the parameter type `T` may not live long enough
+== borrows that operators, indexes, and guards keep
+#![allow(warnings)]
+mod p1 { use std::ops::{Deref, DerefMut, Index, IndexMut}; struct P<'a>(&'a mut i32); impl Deref for P<'_> { type Target = i32; fn deref(&self) -> &i32 { self.0 } } impl DerefMut for P<'_> { fn deref_mut(&mut self) -> &mut i32 { self.0 } } impl Index<u8> for P<'_> { type Output = i32; fn index(&self, _: u8) -> &i32 { self.0 } } impl IndexMut<u8> for P<'_> { fn index_mut(&mut self, _: u8) -> &mut i32 { self.0 } } struct Q<'a>(&'a i32); impl<'a> Deref for Q<'a> { type Target = &'a i32; fn deref(&self) -> &&'a i32 { &self.0 } } fn m() { let mut x = 1; let mut p = P(&mut x); let r = &*p; x = 2; let _z = *r; } }
+mod p2 { use std::ops::{Deref, DerefMut, Index, IndexMut}; struct P<'a>(&'a mut i32); impl Deref for P<'_> { type Target = i32; fn deref(&self) -> &i32 { self.0 } } impl DerefMut for P<'_> { fn deref_mut(&mut self) -> &mut i32 { self.0 } } impl Index<u8> for P<'_> { type Output = i32; fn index(&self, _: u8) -> &i32 { self.0 } } impl IndexMut<u8> for P<'_> { fn index_mut(&mut self, _: u8) -> &mut i32 { self.0 } } struct Q<'a>(&'a i32); impl<'a> Deref for Q<'a> { type Target = &'a i32; fn deref(&self) -> &&'a i32 { &self.0 } } fn m() { let mut x = 1; let mut p = P(&mut x); let r = &p[0]; x = 2; let _z = *r; } }
+mod p3 { use std::ops::{Deref, DerefMut, Index, IndexMut}; struct P<'a>(&'a mut i32); impl Deref for P<'_> { type Target = i32; fn deref(&self) -> &i32 { self.0 } } impl DerefMut for P<'_> { fn deref_mut(&mut self) -> &mut i32 { self.0 } } impl Index<u8> for P<'_> { type Output = i32; fn index(&self, _: u8) -> &i32 { self.0 } } impl IndexMut<u8> for P<'_> { fn index_mut(&mut self, _: u8) -> &mut i32 { self.0 } } struct Q<'a>(&'a i32); impl<'a> Deref for Q<'a> { type Target = &'a i32; fn deref(&self) -> &&'a i32 { &self.0 } } fn m() { let mut x = 1; let mut p = P(&mut x); let r = &mut *p; x = 2; let _z = *r; } }
+mod p4 { use std::ops::{Deref, DerefMut, Index, IndexMut}; struct P<'a>(&'a mut i32); impl Deref for P<'_> { type Target = i32; fn deref(&self) -> &i32 { self.0 } } impl DerefMut for P<'_> { fn deref_mut(&mut self) -> &mut i32 { self.0 } } impl Index<u8> for P<'_> { type Output = i32; fn index(&self, _: u8) -> &i32 { self.0 } } impl IndexMut<u8> for P<'_> { fn index_mut(&mut self, _: u8) -> &mut i32 { self.0 } } struct Q<'a>(&'a i32); impl<'a> Deref for Q<'a> { type Target = &'a i32; fn deref(&self) -> &&'a i32 { &self.0 } } fn m() { let mut x = 1; let mut p = P(&mut x); let r = &mut p[0]; x = 2; let _z = *r; } }
+mod p5 { use std::ops::{Deref, DerefMut, Index, IndexMut}; struct P<'a>(&'a mut i32); impl Deref for P<'_> { type Target = i32; fn deref(&self) -> &i32 { self.0 } } impl DerefMut for P<'_> { fn deref_mut(&mut self) -> &mut i32 { self.0 } } impl Index<u8> for P<'_> { type Output = i32; fn index(&self, _: u8) -> &i32 { self.0 } } impl IndexMut<u8> for P<'_> { fn index_mut(&mut self, _: u8) -> &mut i32 { self.0 } } struct Q<'a>(&'a i32); impl<'a> Deref for Q<'a> { type Target = &'a i32; fn deref(&self) -> &&'a i32 { &self.0 } } fn m() { let mut x = 1; let mut p = P(&mut x); let r = { let r: &i32 = &p; r }; x = 2; let _z = *r; } }
+mod p6 { use std::ops::{Deref, DerefMut, Index, IndexMut}; struct P<'a>(&'a mut i32); impl Deref for P<'_> { type Target = i32; fn deref(&self) -> &i32 { self.0 } } impl DerefMut for P<'_> { fn deref_mut(&mut self) -> &mut i32 { self.0 } } impl Index<u8> for P<'_> { type Output = i32; fn index(&self, _: u8) -> &i32 { self.0 } } impl IndexMut<u8> for P<'_> { fn index_mut(&mut self, _: u8) -> &mut i32 { self.0 } } struct Q<'a>(&'a i32); impl<'a> Deref for Q<'a> { type Target = &'a i32; fn deref(&self) -> &&'a i32 { &self.0 } } fn m() { let mut x = 1; let mut p = P(&mut x); let r = { let r: &mut i32 = &mut p; r }; x = 2; let _z = *r; } }
+mod p7 { use std::ops::{Deref, DerefMut, Index, IndexMut}; struct P<'a>(&'a mut i32); impl Deref for P<'_> { type Target = i32; fn deref(&self) -> &i32 { self.0 } } impl DerefMut for P<'_> { fn deref_mut(&mut self) -> &mut i32 { self.0 } } impl Index<u8> for P<'_> { type Output = i32; fn index(&self, _: u8) -> &i32 { self.0 } } impl IndexMut<u8> for P<'_> { fn index_mut(&mut self, _: u8) -> &mut i32 { self.0 } } struct Q<'a>(&'a i32); impl<'a> Deref for Q<'a> { type Target = &'a i32; fn deref(&self) -> &&'a i32 { &self.0 } } fn m() { let mut x = 1; let mut p = P(&mut x); let r = p.deref(); x = 2; let _z = *r; } }
+mod p8 { use std::ops::{Deref, DerefMut, Index, IndexMut}; struct P<'a>(&'a mut i32); impl Deref for P<'_> { type Target = i32; fn deref(&self) -> &i32 { self.0 } } impl DerefMut for P<'_> { fn deref_mut(&mut self) -> &mut i32 { self.0 } } impl Index<u8> for P<'_> { type Output = i32; fn index(&self, _: u8) -> &i32 { self.0 } } impl IndexMut<u8> for P<'_> { fn index_mut(&mut self, _: u8) -> &mut i32 { self.0 } } struct Q<'a>(&'a i32); impl<'a> Deref for Q<'a> { type Target = &'a i32; fn deref(&self) -> &&'a i32 { &self.0 } } fn m() { let mut x = 1; let mut p = P(&mut x); let r = &**&p; x = 2; let _z = *r; } }
+mod p9 { use std::ops::{Deref, DerefMut, Index, IndexMut}; struct P<'a>(&'a mut i32); impl Deref for P<'_> { type Target = i32; fn deref(&self) -> &i32 { self.0 } } impl DerefMut for P<'_> { fn deref_mut(&mut self) -> &mut i32 { self.0 } } impl Index<u8> for P<'_> { type Output = i32; fn index(&self, _: u8) -> &i32 { self.0 } } impl IndexMut<u8> for P<'_> { fn index_mut(&mut self, _: u8) -> &mut i32 { self.0 } } struct Q<'a>(&'a i32); impl<'a> Deref for Q<'a> { type Target = &'a i32; fn deref(&self) -> &&'a i32 { &self.0 } } fn m() { let mut x = 1; let mut p = P(&mut x); let r = &mut **&mut p; x = 2; let _z = *r; } }
+mod p10 { use std::ops::{Deref, DerefMut, Index, IndexMut}; struct P<'a>(&'a mut i32); impl Deref for P<'_> { type Target = i32; fn deref(&self) -> &i32 { self.0 } } impl DerefMut for P<'_> { fn deref_mut(&mut self) -> &mut i32 { self.0 } } impl Index<u8> for P<'_> { type Output = i32; fn index(&self, _: u8) -> &i32 { self.0 } } impl IndexMut<u8> for P<'_> { fn index_mut(&mut self, _: u8) -> &mut i32 { self.0 } } struct Q<'a>(&'a i32); impl<'a> Deref for Q<'a> { type Target = &'a i32; fn deref(&self) -> &&'a i32 { &self.0 } } fn m() { let mut x = 1; let mut p = P(&mut x); let r = &(*p).clone(); x = 2; let _z = *r; } }
+mod p11 { use std::ops::{Deref, DerefMut, Index, IndexMut}; struct P<'a>(&'a mut i32); impl Deref for P<'_> { type Target = i32; fn deref(&self) -> &i32 { self.0 } } impl DerefMut for P<'_> { fn deref_mut(&mut self) -> &mut i32 { self.0 } } impl Index<u8> for P<'_> { type Output = i32; fn index(&self, _: u8) -> &i32 { self.0 } } impl IndexMut<u8> for P<'_> { fn index_mut(&mut self, _: u8) -> &mut i32 { self.0 } } struct Q<'a>(&'a i32); impl<'a> Deref for Q<'a> { type Target = &'a i32; fn deref(&self) -> &&'a i32 { &self.0 } } fn m() { let mut x = 1; let mut p = P(&mut x); let r = &{ *p }; x = 2; let _z = *r; } }
+mod p12 { use std::ops::{Deref, DerefMut, Index, IndexMut}; struct P<'a>(&'a mut i32); impl Deref for P<'_> { type Target = i32; fn deref(&self) -> &i32 { self.0 } } impl DerefMut for P<'_> { fn deref_mut(&mut self) -> &mut i32 { self.0 } } impl Index<u8> for P<'_> { type Output = i32; fn index(&self, _: u8) -> &i32 { self.0 } } impl IndexMut<u8> for P<'_> { fn index_mut(&mut self, _: u8) -> &mut i32 { self.0 } } struct Q<'a>(&'a i32); impl<'a> Deref for Q<'a> { type Target = &'a i32; fn deref(&self) -> &&'a i32 { &self.0 } } fn m() { let mut x = 1; let mut p = P(&mut x); let r = &{ *p }; drop(r); drop(p); x = 2; } }
+mod p13 { use std::ops::{Deref, DerefMut, Index, IndexMut}; struct P<'a>(&'a mut i32); impl Deref for P<'_> { type Target = i32; fn deref(&self) -> &i32 { self.0 } } impl DerefMut for P<'_> { fn deref_mut(&mut self) -> &mut i32 { self.0 } } impl Index<u8> for P<'_> { type Output = i32; fn index(&self, _: u8) -> &i32 { self.0 } } impl IndexMut<u8> for P<'_> { fn index_mut(&mut self, _: u8) -> &mut i32 { self.0 } } struct Q<'a>(&'a i32); impl<'a> Deref for Q<'a> { type Target = &'a i32; fn deref(&self) -> &&'a i32 { &self.0 } } fn m() { let mut x = 1; let mut b = Box::new(P(&mut x)); let r = &*b; x = 2; let _z = &*r; } }
+mod p14 { use std::ops::{Deref, DerefMut, Index, IndexMut}; struct P<'a>(&'a mut i32); impl Deref for P<'_> { type Target = i32; fn deref(&self) -> &i32 { self.0 } } impl DerefMut for P<'_> { fn deref_mut(&mut self) -> &mut i32 { self.0 } } impl Index<u8> for P<'_> { type Output = i32; fn index(&self, _: u8) -> &i32 { self.0 } } impl IndexMut<u8> for P<'_> { fn index_mut(&mut self, _: u8) -> &mut i32 { self.0 } } struct Q<'a>(&'a i32); impl<'a> Deref for Q<'a> { type Target = &'a i32; fn deref(&self) -> &&'a i32 { &self.0 } } fn m() { let mut x = 1; let mut b = Box::new(P(&mut x)); let r = &**b; x = 2; let _z = &*r; } }
+mod p15 { use std::ops::{Deref, DerefMut, Index, IndexMut}; struct P<'a>(&'a mut i32); impl Deref for P<'_> { type Target = i32; fn deref(&self) -> &i32 { self.0 } } impl DerefMut for P<'_> { fn deref_mut(&mut self) -> &mut i32 { self.0 } } impl Index<u8> for P<'_> { type Output = i32; fn index(&self, _: u8) -> &i32 { self.0 } } impl IndexMut<u8> for P<'_> { fn index_mut(&mut self, _: u8) -> &mut i32 { self.0 } } struct Q<'a>(&'a i32); impl<'a> Deref for Q<'a> { type Target = &'a i32; fn deref(&self) -> &&'a i32 { &self.0 } } fn m() { let mut x = 1; let mut b = Box::new(P(&mut x)); let r = &mut **b; x = 2; let _z = &*r; } }
+mod p16 { use std::ops::{Deref, DerefMut, Index, IndexMut}; struct P<'a>(&'a mut i32); impl Deref for P<'_> { type Target = i32; fn deref(&self) -> &i32 { self.0 } } impl DerefMut for P<'_> { fn deref_mut(&mut self) -> &mut i32 { self.0 } } impl Index<u8> for P<'_> { type Output = i32; fn index(&self, _: u8) -> &i32 { self.0 } } impl IndexMut<u8> for P<'_> { fn index_mut(&mut self, _: u8) -> &mut i32 { self.0 } } struct Q<'a>(&'a i32); impl<'a> Deref for Q<'a> { type Target = &'a i32; fn deref(&self) -> &&'a i32 { &self.0 } } fn m() { let mut x = 1; let mut b = Box::new(P(&mut x)); let r = { let r: &i32 = &b; r }; x = 2; let _z = &*r; } }
+mod p17 { use std::ops::{Deref, DerefMut, Index, IndexMut}; struct P<'a>(&'a mut i32); impl Deref for P<'_> { type Target = i32; fn deref(&self) -> &i32 { self.0 } } impl DerefMut for P<'_> { fn deref_mut(&mut self) -> &mut i32 { self.0 } } impl Index<u8> for P<'_> { type Output = i32; fn index(&self, _: u8) -> &i32 { self.0 } } impl IndexMut<u8> for P<'_> { fn index_mut(&mut self, _: u8) -> &mut i32 { self.0 } } struct Q<'a>(&'a i32); impl<'a> Deref for Q<'a> { type Target = &'a i32; fn deref(&self) -> &&'a i32 { &self.0 } } fn m() { let mut x = 1; let mut b = Box::new(P(&mut x)); let r = &b[0]; x = 2; let _z = &*r; } }
+mod p18 { use std::ops::{Deref, DerefMut, Index, IndexMut}; struct P<'a>(&'a mut i32); impl Deref for P<'_> { type Target = i32; fn deref(&self) -> &i32 { self.0 } } impl DerefMut for P<'_> { fn deref_mut(&mut self) -> &mut i32 { self.0 } } impl Index<u8> for P<'_> { type Output = i32; fn index(&self, _: u8) -> &i32 { self.0 } } impl IndexMut<u8> for P<'_> { fn index_mut(&mut self, _: u8) -> &mut i32 { self.0 } } struct Q<'a>(&'a i32); impl<'a> Deref for Q<'a> { type Target = &'a i32; fn deref(&self) -> &&'a i32 { &self.0 } } fn m() { let mut x = 1; let q = Q(&x); let r: &i32 = *q; x = 2; let _z = *r; } }
+mod p19 { use std::ops::{Deref, DerefMut, Index, IndexMut}; struct P<'a>(&'a mut i32); impl Deref for P<'_> { type Target = i32; fn deref(&self) -> &i32 { self.0 } } impl DerefMut for P<'_> { fn deref_mut(&mut self) -> &mut i32 { self.0 } } impl Index<u8> for P<'_> { type Output = i32; fn index(&self, _: u8) -> &i32 { self.0 } } impl IndexMut<u8> for P<'_> { fn index_mut(&mut self, _: u8) -> &mut i32 { self.0 } } struct Q<'a>(&'a i32); impl<'a> Deref for Q<'a> { type Target = &'a i32; fn deref(&self) -> &&'a i32 { &self.0 } } fn m() { let x = 1; let r: &i32; { let q = Q(&x); r = *q; } let _z = *r; } }
+mod p20 { use std::ops::{Deref, DerefMut, Index, IndexMut}; struct P<'a>(&'a mut i32); impl Deref for P<'_> { type Target = i32; fn deref(&self) -> &i32 { self.0 } } impl DerefMut for P<'_> { fn deref_mut(&mut self) -> &mut i32 { self.0 } } impl Index<u8> for P<'_> { type Output = i32; fn index(&self, _: u8) -> &i32 { self.0 } } impl IndexMut<u8> for P<'_> { fn index_mut(&mut self, _: u8) -> &mut i32 { self.0 } } struct Q<'a>(&'a i32); impl<'a> Deref for Q<'a> { type Target = &'a i32; fn deref(&self) -> &&'a i32 { &self.0 } } fn m() { let x = 1; let r: &i32; { let q = Q(&x); r = &**q; } let _z = *r; } }
+mod p21 { use std::ops::{Deref, DerefMut, Index, IndexMut}; struct P<'a>(&'a mut i32); impl Deref for P<'_> { type Target = i32; fn deref(&self) -> &i32 { self.0 } } impl DerefMut for P<'_> { fn deref_mut(&mut self) -> &mut i32 { self.0 } } impl Index<u8> for P<'_> { type Output = i32; fn index(&self, _: u8) -> &i32 { self.0 } } impl IndexMut<u8> for P<'_> { fn index_mut(&mut self, _: u8) -> &mut i32 { self.0 } } struct Q<'a>(&'a i32); impl<'a> Deref for Q<'a> { type Target = &'a i32; fn deref(&self) -> &&'a i32 { &self.0 } } fn m() { let x = 1; let r: &i32; { let q = Q(&x); r = &q; } let _z = *r; } }
+mod p22 { use std::ops::{Deref, DerefMut, Index, IndexMut}; struct P<'a>(&'a mut i32); impl Deref for P<'_> { type Target = i32; fn deref(&self) -> &i32 { self.0 } } impl DerefMut for P<'_> { fn deref_mut(&mut self) -> &mut i32 { self.0 } } impl Index<u8> for P<'_> { type Output = i32; fn index(&self, _: u8) -> &i32 { self.0 } } impl IndexMut<u8> for P<'_> { fn index_mut(&mut self, _: u8) -> &mut i32 { self.0 } } struct Q<'a>(&'a i32); impl<'a> Deref for Q<'a> { type Target = &'a i32; fn deref(&self) -> &&'a i32 { &self.0 } } fn f<'a, 'b>(p: &'a P<'b>) -> &'b i32 { &*p } fn m() {} }
+mod p23 { use std::ops::{Deref, DerefMut, Index, IndexMut}; struct P<'a>(&'a mut i32); impl Deref for P<'_> { type Target = i32; fn deref(&self) -> &i32 { self.0 } } impl DerefMut for P<'_> { fn deref_mut(&mut self) -> &mut i32 { self.0 } } impl Index<u8> for P<'_> { type Output = i32; fn index(&self, _: u8) -> &i32 { self.0 } } impl IndexMut<u8> for P<'_> { fn index_mut(&mut self, _: u8) -> &mut i32 { self.0 } } struct Q<'a>(&'a i32); impl<'a> Deref for Q<'a> { type Target = &'a i32; fn deref(&self) -> &&'a i32 { &self.0 } } fn f<'a, 'b>(q: &'a Q<'b>) -> &'b i32 { *q } fn m() {} }
+mod p24 { use std::ops::{Deref, DerefMut, Index, IndexMut}; struct P<'a>(&'a mut i32); impl Deref for P<'_> { type Target = i32; fn deref(&self) -> &i32 { self.0 } } impl DerefMut for P<'_> { fn deref_mut(&mut self) -> &mut i32 { self.0 } } impl Index<u8> for P<'_> { type Output = i32; fn index(&self, _: u8) -> &i32 { self.0 } } impl IndexMut<u8> for P<'_> { fn index_mut(&mut self, _: u8) -> &mut i32 { self.0 } } struct Q<'a>(&'a i32); impl<'a> Deref for Q<'a> { type Target = &'a i32; fn deref(&self) -> &&'a i32 { &self.0 } } fn f<'a, 'b>(q: &'a Q<'b>) -> &'b i32 { &q } fn m() {} }
+mod p25 { use std::ops::{Deref, DerefMut, Index, IndexMut}; struct P<'a>(&'a mut i32); impl Deref for P<'_> { type Target = i32; fn deref(&self) -> &i32 { self.0 } } impl DerefMut for P<'_> { fn deref_mut(&mut self) -> &mut i32 { self.0 } } impl Index<u8> for P<'_> { type Output = i32; fn index(&self, _: u8) -> &i32 { self.0 } } impl IndexMut<u8> for P<'_> { fn index_mut(&mut self, _: u8) -> &mut i32 { self.0 } } struct Q<'a>(&'a i32); impl<'a> Deref for Q<'a> { type Target = &'a i32; fn deref(&self) -> &&'a i32 { &self.0 } } fn f<'a, 'b>(q: &'a Q<'b>) -> &'b i32 { **q } fn m() {} }
+mod p26 { use std::ops::{Deref, DerefMut, Index, IndexMut}; struct P<'a>(&'a mut i32); impl Deref for P<'_> { type Target = i32; fn deref(&self) -> &i32 { self.0 } } impl DerefMut for P<'_> { fn deref_mut(&mut self) -> &mut i32 { self.0 } } impl Index<u8> for P<'_> { type Output = i32; fn index(&self, _: u8) -> &i32 { self.0 } } impl IndexMut<u8> for P<'_> { fn index_mut(&mut self, _: u8) -> &mut i32 { self.0 } } struct Q<'a>(&'a i32); impl<'a> Deref for Q<'a> { type Target = &'a i32; fn deref(&self) -> &&'a i32 { &self.0 } } fn f<'a, 'b>(q: &'a Q<'b>) -> &'b i32 { &***q } fn m() {} }
+mod p27 { use std::ops::{Deref, DerefMut, Index, IndexMut}; struct P<'a>(&'a mut i32); impl Deref for P<'_> { type Target = i32; fn deref(&self) -> &i32 { self.0 } } impl DerefMut for P<'_> { fn deref_mut(&mut self) -> &mut i32 { self.0 } } impl Index<u8> for P<'_> { type Output = i32; fn index(&self, _: u8) -> &i32 { self.0 } } impl IndexMut<u8> for P<'_> { fn index_mut(&mut self, _: u8) -> &mut i32 { self.0 } } struct Q<'a>(&'a i32); impl<'a> Deref for Q<'a> { type Target = &'a i32; fn deref(&self) -> &&'a i32 { &self.0 } } fn get<T: Deref<Target = i32>>(t: &T) -> &i32 { &**t } fn m() { let mut x = 1; let p = P(&mut x); let r = get(&p); x = 2; let _z = *r; } }
+mod p28 { use std::ops::{Deref, DerefMut, Index, IndexMut}; struct G<T>(T); impl<T> Deref for G<T> { type Target = T; fn deref(&self) -> &T { &self.0 } } fn m() { let mut x = 1; let g = G(G(&mut x)); let r: &i32 = &g; x = 2; let _z = *r; } }
+mod p29 { use std::ops::{Deref, DerefMut, Index, IndexMut}; struct G<T>(T); impl<T> Deref for G<T> { type Target = T; fn deref(&self) -> &T { &self.0 } } fn m() { let mut x = 1; let g = G(G(&mut x)); let n = g.abs(); x = n; } }
+mod p30 { use std::ops::{Deref, DerefMut, Index, IndexMut}; struct G<T>(T); impl<T> Deref for G<T> { type Target = T; fn deref(&self) -> &T { &self.0 } } fn m() { let mut s = String::new(); let g = G(&mut s); let r = g.as_str(); s.clear(); let _ = r.len(); } }
+mod p31 { use std::rc::Rc; fn m() { let mut x = 1; let g = Rc::new(&mut x); let r: &i32 = &g; x = 2; let _z = *r; } }
+mod p32 { use std::cell::RefCell; fn m() { let mut c = RefCell::new(1); let b = c.borrow(); let r: &i32 = &b; *c.get_mut() = 2; let _z = *r; } }
+mod p33 { struct S<'a> { p: &'a [i32], q: [&'a [i32]; 2], r: &'a [&'a [i32]], b: Box<[Box<[i32]>]>, n: usize } fn f<'a>(mut x: &'a [&'a [i32]], y: &'a [&'a [i32]], mut s: S<'a>, z: &'a [i32]) -> i32 { x[1][{ x = y; 2 }] } fn m() {} }
+mod p34 { struct S<'a> { p: &'a [i32], q: [&'a [i32]; 2], r: &'a [&'a [i32]], b: Box<[Box<[i32]>]>, n: usize } fn f<'a>(mut x: &'a [&'a [i32]], y: &'a [&'a [i32]], mut s: S<'a>, z: &'a [i32]) -> i32 { x[{ x = y; 1 }][2] } fn m() {} }
+mod p35 { struct S<'a> { p: &'a [i32], q: [&'a [i32]; 2], r: &'a [&'a [i32]], b: Box<[Box<[i32]>]>, n: usize } fn f<'a>(mut x: &'a [&'a [i32]], y: &'a [&'a [i32]], mut s: S<'a>, z: &'a [i32]) -> i32 { x[1][{ x = y; 2 }] + 1 } fn m() {} }
+mod p36 { struct S<'a> { p: &'a [i32], q: [&'a [i32]; 2], r: &'a [&'a [i32]], b: Box<[Box<[i32]>]>, n: usize } fn f<'a>(mut x: &'a [&'a [i32]], y: &'a [&'a [i32]], mut s: S<'a>, z: &'a [i32]) -> i32 { (*x)[1][{ x = y; 2 }] } fn m() {} }
+mod p37 { struct S<'a> { p: &'a [i32], q: [&'a [i32]; 2], r: &'a [&'a [i32]], b: Box<[Box<[i32]>]>, n: usize } fn f<'a>(mut x: &'a [&'a [i32]], y: &'a [&'a [i32]], mut s: S<'a>, z: &'a [i32]) -> i32 { x[1][(|| { x = y; 2 })()] } fn m() {} }
+mod p38 { struct S<'a> { p: &'a [i32], q: [&'a [i32]; 2], r: &'a [&'a [i32]], b: Box<[Box<[i32]>]>, n: usize } fn f<'a>(mut x: &'a [&'a [i32]], y: &'a [&'a [i32]], mut s: S<'a>, z: &'a [i32]) -> i32 { x[1][{ if y.len() > 1 { x = y; } 2 }] } fn m() {} }
+mod p39 { struct S<'a> { p: &'a [i32], q: [&'a [i32]; 2], r: &'a [&'a [i32]], b: Box<[Box<[i32]>]>, n: usize } fn f<'a>(mut x: &'a [&'a [i32]], y: &'a [&'a [i32]], mut s: S<'a>, z: &'a [i32]) -> i32 { x[1][{ if y.len() > 1 { x = y; return 3; } 2 }] } fn m() {} }
+mod p40 { struct S<'a> { p: &'a [i32], q: [&'a [i32]; 2], r: &'a [&'a [i32]], b: Box<[Box<[i32]>]>, n: usize } fn f<'a>(mut x: &'a [&'a [i32]], y: &'a [&'a [i32]], mut s: S<'a>, z: &'a [i32]) -> i32 { s.q[1][{ s.q[1] = z; 0 }] } fn m() {} }
+mod p41 { struct S<'a> { p: &'a [i32], q: [&'a [i32]; 2], r: &'a [&'a [i32]], b: Box<[Box<[i32]>]>, n: usize } fn f<'a>(mut x: &'a [&'a [i32]], y: &'a [&'a [i32]], mut s: S<'a>, z: &'a [i32]) -> i32 { s.r[1][{ s.r = y; 0 }] } fn m() {} }
+mod p42 { struct S<'a> { p: &'a [i32], q: [&'a [i32]; 2], r: &'a [&'a [i32]], b: Box<[Box<[i32]>]>, n: usize } fn f<'a>(mut x: &'a [&'a [i32]], y: &'a [&'a [i32]], mut s: S<'a>, z: &'a [i32]) -> i32 { s.r[1][{ s.n = 1; s.n }] } fn m() {} }
+mod p43 { struct S<'a> { p: &'a [i32], q: [&'a [i32]; 2], r: &'a [&'a [i32]], b: Box<[Box<[i32]>]>, n: usize } fn f<'a>(mut x: &'a [&'a [i32]], y: &'a [&'a [i32]], mut s: S<'a>, z: &'a [i32]) -> i32 { s.r[1][{ s.r = &[]; 0 }] } fn m() {} }
+mod p44 { struct S<'a> { p: &'a [i32], q: [&'a [i32]; 2], r: &'a [&'a [i32]], b: Box<[Box<[i32]>]>, n: usize } fn f<'a>(mut x: &'a [&'a [i32]], y: &'a [&'a [i32]], mut s: S<'a>, z: &'a [i32]) -> i32 { s.b[1][{ s.b[1] = Box::new([]); 0 }] } fn m() {} }
+mod p45 { struct S<'a> { p: &'a [i32], q: [&'a [i32]; 2], r: &'a [&'a [i32]], b: Box<[Box<[i32]>]>, n: usize } fn f<'a>(mut x: &'a [&'a [i32]], y: &'a [&'a [i32]], mut s: S<'a>, z: &'a [i32]) -> i32 { s.b[1][{ drop(s.b); 0 }] } fn m() {} }
+mod p46 { struct S<'a> { p: &'a [i32], q: [&'a [i32]; 2], r: &'a [&'a [i32]], b: Box<[Box<[i32]>]>, n: usize } fn f<'a>(mut x: &'a [&'a [i32]], y: &'a [&'a [i32]], mut s: S<'a>, z: &'a [i32]) -> i32 { s.b[{ drop(s.b); 0 }][1] } fn m() {} }
+mod p47 { struct S<'a> { p: &'a [i32], q: [&'a [i32]; 2], r: &'a [&'a [i32]], b: Box<[Box<[i32]>]>, n: usize } fn f<'a>(mut x: &'a [&'a [i32]], y: &'a [&'a [i32]], mut s: S<'a>, z: &'a [i32]) -> i32 { s.b[1][{ drop(s.b); s.b = Box::new([]); 0 }] } fn m() {} }
+mod p48 { struct S<'a> { p: &'a [i32], q: [&'a [i32]; 2], r: &'a [&'a [i32]], b: Box<[Box<[i32]>]>, n: usize } fn f<'a>(mut x: &'a [&'a [i32]], y: &'a [&'a [i32]], mut s: S<'a>, z: &'a [i32]) -> i32 { s.b[1][{ let t = &mut s.b; t[0] = Box::new([]); t.len() }] } fn m() {} }
+mod p49 { struct S<'a> { p: &'a [i32], q: [&'a [i32]; 2], r: &'a [&'a [i32]], b: Box<[Box<[i32]>]>, n: usize } fn f<'a>(mut x: &'a [&'a [i32]], y: &'a [&'a [i32]], mut s: S<'a>, z: &'a [i32])  { x[1][{ x = y; 2 }] = 3; } fn m() {} }
+mod p50 { struct S<'a> { p: &'a [i32], q: [&'a [i32]; 2], r: &'a [&'a [i32]], b: Box<[Box<[i32]>]>, n: usize } fn f<'a>(mut x: &'a [&'a [i32]], y: &'a [&'a [i32]], mut s: S<'a>, z: &'a [i32])  { s.b[1][{ s.b = Box::new([]); 0 }] += 3; } fn m() {} }
+mod p51 { struct S<'a> { p: &'a [i32], q: [&'a [i32]; 2], r: &'a [&'a [i32]], b: Box<[Box<[i32]>]>, n: usize } fn f<'a>(mut x: &'a [&'a [i32]], y: &'a [&'a [i32]], mut s: S<'a>, z: &'a [i32])  { s.b[1][0] = { s.b = Box::new([]); 0 }; } fn m() {} }
+mod p52 { struct S<'a> { p: &'a [i32], q: [&'a [i32]; 2], r: &'a [&'a [i32]], b: Box<[Box<[i32]>]>, n: usize } fn f<'a>(mut x: &'a [&'a [i32]], y: &'a [&'a [i32]], mut s: S<'a>, z: &'a [i32])  { s.b[1] = { s.b = Box::new([]); Box::new([]) }; } fn m() {} }
+mod p53 { struct S<'a> { p: &'a [i32], q: [&'a [i32]; 2], r: &'a [&'a [i32]], b: Box<[Box<[i32]>]>, n: usize } fn f<'a>(mut x: &'a [&'a [i32]], y: &'a [&'a [i32]], mut s: S<'a>, z: &'a [i32])  { let r = &mut s.b[1][0]; s.b = Box::new([]); *r = 1; } fn m() {} }
+mod p54 { struct S<'a> { p: &'a [i32], q: [&'a [i32]; 2], r: &'a [&'a [i32]], b: Box<[Box<[i32]>]>, n: usize } fn f<'a>(mut x: &'a [&'a [i32]], y: &'a [&'a [i32]], mut s: S<'a>, z: &'a [i32])  { let Some(_) = s.b[1].get({ s.b = Box::new([]); 0 }) else { return }; } fn m() {} }
+mod p55 { struct S<'a> { p: &'a [i32], q: [&'a [i32]; 2], r: &'a [&'a [i32]], b: Box<[Box<[i32]>]>, n: usize } fn f<'a>(mut a: &'a [&'a [&'a [i32]]], b: &'a [&'a [&'a [i32]]], mut c: [[[i32; 2]; 2]; 2], mut d: &'a [[&'a [i32]; 2]], mut e: [&'a [[i32; 2]]; 2], g: &'a [[i32; 2]]) -> i32 { a[0][0][{ a = b; 0 }] } fn m() {} }
+mod p56 { struct S<'a> { p: &'a [i32], q: [&'a [i32]; 2], r: &'a [&'a [i32]], b: Box<[Box<[i32]>]>, n: usize } fn f<'a>(mut a: &'a [&'a [&'a [i32]]], b: &'a [&'a [&'a [i32]]], mut c: [[[i32; 2]; 2]; 2], mut d: &'a [[&'a [i32]; 2]], mut e: [&'a [[i32; 2]]; 2], g: &'a [[i32; 2]]) -> i32 { c[0][{ c = [[[1; 2]; 2]; 2]; 0 }][0] } fn m() {} }
+mod p57 { struct S<'a> { p: &'a [i32], q: [&'a [i32]; 2], r: &'a [&'a [i32]], b: Box<[Box<[i32]>]>, n: usize } fn f<'a>(mut a: &'a [&'a [&'a [i32]]], b: &'a [&'a [&'a [i32]]], mut c: [[[i32; 2]; 2]; 2], mut d: &'a [[&'a [i32]; 2]], mut e: [&'a [[i32; 2]]; 2], g: &'a [[i32; 2]]) -> i32 { d[0][{ d = &[]; 0 }][0] } fn m() {} }
+mod p58 { struct S<'a> { p: &'a [i32], q: [&'a [i32]; 2], r: &'a [&'a [i32]], b: Box<[Box<[i32]>]>, n: usize } fn f<'a>(mut a: &'a [&'a [&'a [i32]]], b: &'a [&'a [&'a [i32]]], mut c: [[[i32; 2]; 2]; 2], mut d: &'a [[&'a [i32]; 2]], mut e: [&'a [[i32; 2]]; 2], g: &'a [[i32; 2]]) -> i32 { e[0][1][{ e[0] = g; 0 }] } fn m() {} }
+mod p59 { struct S<'a> { p: &'a [i32], q: [&'a [i32]; 2], r: &'a [&'a [i32]], b: Box<[Box<[i32]>]>, n: usize } fn f<'a>(mut a: &'a [&'a [&'a [i32]]], b: &'a [&'a [&'a [i32]]], mut c: [[[i32; 2]; 2]; 2], mut d: &'a [[&'a [i32]; 2]], mut e: [&'a [[i32; 2]]; 2], g: &'a [[i32; 2]]) -> i32 { e[0][1][{ e = [g; 2]; 0 }] } fn m() {} }
+mod p60 { fn f() -> i32 { let b = Box::new([1, 2]); b[{ drop(b); 0 }] } fn m() { f(); } }
+mod p61 { fn f() -> i32 { let mut b = Box::new([1, 2]); b[{ drop(b); b = Box::new([3, 4]); 0 }] } fn m() { f(); } }
+mod p62 { fn f() -> i32 { let a = [vec![1], vec![2]]; a[{ drop(a); 0 }].len() as i32 } fn m() { f(); } }
+mod p63 { fn f() -> i32 { let a: &[i32]; a[{ a = &[1, 2]; 1 }] } fn m() { f(); } }
+mod p64 { fn f() -> i32 { let mut v = vec![1, 2]; v[{ v.push(3); 0 }] } fn m() { f(); } }
+mod p65 { fn f() -> i32 { let mut v = vec![1, 2]; v[{ v.len() - 1 }] = 5; 0 } fn m() { f(); } }
+mod p66 { fn f() -> i32 { let mut a = [1, 2]; let r = &a; r[{ a = [3, 4]; 0 }] } fn m() { f(); } }
+mod p67 { fn f() -> i32 { let mut a = [1, 2]; let b = [5, 6]; let mut r = &a; r[{ r = &b; a = [7, 8]; 0 }] } fn m() { f(); } }
+mod p68 { fn f() -> i32 { let (mut a, mut b) = ([1, 2], [3, 4]); let mut r = &mut a; r[{ r = &mut b; 0 }] += 1; a[0] } fn m() { f(); } }
+mod p69 { fn f() -> i32 { unsafe { let mut p: *const [&[i32]] = &[&[1i32] as &[i32]]; let q = p; (*p)[0][{ p = q; 0 }] } } fn m() { f(); } }
+mod p70 { fn f(mut x: Option<String>, mut b: Box<[i32]>) -> i32 { match x { None => 0, Some(_) if { drop(x); true } => 1, _ => 2 } } fn m() {} }
+mod p71 { fn f(mut x: Option<String>, mut b: Box<[i32]>) -> i32 { match x { None => 0, Some(_) if { drop(x); false } => 1, Some(ref s) => 2, None => 3 } } fn m() {} }
+mod p72 { fn f(mut x: Option<String>, mut b: Box<[i32]>) -> i32 { match x { None => 0, Some(ref s) if { drop(x); s.len() > 1 } => 1, _ => 2 } } fn m() {} }
+mod p73 { fn f(mut x: Option<String>, mut b: Box<[i32]>) -> i32 { match x { None => 0, Some(_) if { x = None; true } => 1, _ => 2 } } fn m() {} }
+mod p74 { fn f(mut x: Option<String>, mut b: Box<[i32]>) -> i32 { match &x { None => 0, Some(_) if { drop(x); true } => 1, _ => 2 } } fn m() {} }
+mod p75 { fn f(mut x: Option<String>, mut b: Box<[i32]>) -> i32 { match b { [1, ..] => 0, [_, ..] if { drop(b); true } => 1, _ => 2 } } fn m() {} }
+mod p76 { fn f(mut x: Option<String>, mut b: Box<[i32]>) -> i32 { match *b { [1, ..] => 0, [_, ..] if { drop(b); true } => 1, _ => 2 } } fn m() {} }
+mod p77 { fn f(mut x: Option<String>, mut b: Box<[i32]>) -> i32 { match *b { [1, ..] => 0, [_, ..] if { drop(b); false } => 1, [] => 2, _ => 3 } } fn m() {} }
+mod p78 { fn f(mut x: Option<String>, mut b: Box<[i32]>) -> i32 { match *b { [1, ..] => 0, [_, ..] if { b = Box::new([]); true } => 1, _ => 2 } } fn m() {} }
+mod p79 { fn f(mut x: Option<String>, mut b: Box<[i32]>) -> i32 { match *b { [_, ..] if { b[0] = 1; true } => 1, _ => 2 } } fn m() {} }
+mod p80 { fn f(mut x: Option<String>, mut b: Box<[i32]>) -> i32 { match b.len() { 1 if { drop(b); true } => 1, _ => 2 } } fn m() {} }
+fn main() {}
+-- errors
+2:592 cannot assign to `x` because it is borrowed
+3:594 cannot assign to `x` because it is borrowed
+4:596 cannot assign to `x` because it is borrowed
+5:598 cannot assign to `x` because it is borrowed
+6:612 cannot assign to `x` because it is borrowed
+7:620 cannot assign to `x` because it is borrowed
+8:598 cannot assign to `x` because it is borrowed
+9:594 cannot assign to `x` because it is borrowed
+10:602 cannot assign to `x` because it is borrowed
+14:603 cannot assign to `x` because it is borrowed
+15:604 cannot assign to `x` because it is borrowed
+16:608 cannot assign to `x` because it is borrowed
+17:623 cannot assign to `x` because it is borrowed
+18:605 cannot assign to `x` because it is borrowed
+19:590 cannot assign to `x` because it is borrowed
+23:573 lifetime may not live long enough
+24:573 mismatched types
+28:648 cannot assign to `x` because it is borrowed
+29:219 cannot assign to `x` because it is borrowed
+30:211 *
+31:230 cannot borrow `s` as mutable more than once at a time
+32:95 cannot assign to `x` because it is borrowed
+33:112 cannot borrow `c` as mutable because it is also borrowed as immutable
+34:209 cannot assign `x` in indexing expression
+36:209 cannot assign `x` in indexing expression
+37:212 cannot assign `x` in indexing expression
+38:* cannot mutably borrow `x` in indexing expression
+39:226 cannot assign `x` in indexing expression
+42:211 cannot assign `s.r` in indexing expression
+44:211 cannot assign `s.r` in indexing expression
+46:202 *
+47:202 *
+48:222 cannot assign `s.b` in indexing expression
+49:219 cannot mutably borrow `s.b` in indexing expression
+50:196 cannot assign to `x[_][_]`, which is behind a `&` reference
+51:205 cannot assign `s.b` in indexing expression
+54:220 cannot assign to `s.b` because it is borrowed
+55:223 cannot assign to `s.b` because it is borrowed
+56:299 cannot assign `a` in indexing expression
+58:296 cannot assign `d` in indexing expression
+59:299 cannot assign `e[_]` in indexing expression
+60:299 cannot assign `e` in indexing expression
+61:53 *
+63:55 *
+65:55 cannot borrow `v` as mutable because it is also borrowed as immutable
+66:55 cannot borrow `v` as immutable because it is also borrowed as mutable
+67:63 cannot assign to `a` because it is borrowed
+70:108 cannot assign `p` in indexing expression
+72:129 borrow of moved value: `x`
+73:110 cannot move out of `x` because it is borrowed
+74:101 cannot assign `x` in match guard
+75:107 cannot move out of `x` because it is borrowed
+76:77 expected an array or slice, found `Box<[i32]>`
+78:* *
+79:105 cannot assign `b` in match guard
+== code that nothing leads to
+#![allow(warnings)]
+mod p1 { fn need<T: 'static>(t: T) {} fn f<'a>(x: &'a u32) -> &'static u32 { return &1; x } fn m() {} }
+mod p2 { fn need<T: 'static>(t: T) {} fn f<'a>() { return; need(Vec::<&'a u32>::new()); } fn m() {} }
+mod p3 { fn need<T: 'static>(t: T) {} fn f() { return; let r; { let x = 1; r = &x; } drop(r); } fn m() {} }
+mod p4 { fn need<T: 'static>(t: T) {} fn f() { loop {} let mut x = 1; let a = &mut x; let b = &mut x; drop(a); } fn m() {} }
+mod p5 { fn need<T: 'static>(t: T) {} fn f(s: String) { return; drop(s); drop(s); } fn m() {} }
+mod p6 { fn need<T: 'static>(t: T) {} fn f() { return; let x: i32; drop(x) } fn m() {} }
+mod p7 { fn need<T: 'static>(t: T) {} fn f() -> ! { panic!(); let x = 5; x = 6; } fn m() {} }
+mod p8 { fn need<T: 'static>(t: T) {} fn f(c: bool) { if c { return } else { return } let s = String::new(); drop(s); drop(s) } fn m() {} }
+mod p9 { fn need<T: 'static>(t: T) {} fn f() { return; let v = vec![String::new()]; let s = v[0]; } fn m() {} }
+mod p10 { fn need<T: 'static>(t: T) {} fn f(p: *const i32) { return; *p; } fn m() {} }
+mod p11 { fn need<T: 'static>(t: T) {} fn f() { return; match 5 { 1 => {} } } fn m() {} }
+mod p12 { fn need<T: 'static>(t: T) {} fn f() { return; let x: &'static str = &String::new(); } fn m() {} }
+mod p13 { fn need<T: 'static>(t: T) {} fn f<'a>(x: &'a u32) { return; let y: &'static u32 = x; } fn m() {} }
+mod p14 { fn need<T: 'static>(t: T) {} fn f<'a>(x: &'a u32) { return; need(x); } fn m() {} }
+mod p15 { fn need<T: 'static>(t: T) {} fn f<'a>(x: &'a u32) { return; need::<&'a u32>(x); } fn m() {} }
+mod p16 { fn need<T: 'static>(t: T) {} fn f<'a>(x: &'a u32) { return; let y = need::<&'a u32>; } fn m() {} }
+mod p17 { fn need<T: 'static>(t: T) {} fn f(x: &u32) { return; let y = || need(x); } fn m() {} }
+mod p18 { fn need<T: 'static>(t: T) {} fn f(x: &u32) { return; let y = || { need(x); }; } fn m() {} }
+mod p19 { fn need<T: 'static>(t: T) {} fn f() { return; let s = String::new(); let c = || drop(s); drop(s); } fn m() {} }
+mod p20 { fn need<T: 'static>(t: T) {} fn f() { return; let s = String::new(); let c = || { drop(s); drop(s); }; } fn m() {} }
+mod p21 { fn need<T: 'static>(t: T) {} fn f(x: &u32) { let y = 1; return; let c = async { need(x); }; } fn m() {} }
+mod p22 { fn need<T: 'static>(t: T) {} fn f() { let mut v = vec![1]; let r = &v; return; v.push(1); drop(r); } fn m() {} }
+mod p23 { fn need<T: 'static>(t: T) {} fn f() { let x = 1; return; x += 1; } fn m() {} }
+mod p24 { fn need<T: 'static>(t: T) {} fn f<'a, 'b>(x: &'a u32) -> &'b u32 { loop { return &1; return x; } } fn m() {} }
+mod p25 { fn need<T: 'static>(t: T) {} fn f<'a, 'b>(x: &'a u32) -> &'b u32 { loop { break; return x; } &1 } fn m() {} }
+mod p26 { fn need<T: 'static>(t: T) {} fn f<'a, 'b>(x: &'a u32) -> &'b u32 { match () { () => return &1, _ => x } } fn m() {} }
+mod p27 { fn need<T: 'static>(t: T) {} fn f<'a, 'b>(x: &'a u32) -> &'b u32 { if false { return x } &1 } fn m() {} }
+mod p28 { fn need<T: 'static>(t: T) {} fn f<'a, 'b>(x: &'a u32) -> &'b u32 { while false { return x } &1 } fn m() {} }
+mod p29 { fn need<T: 'static>(t: T) {} fn f<'a, 'b>(x: &'a u32, n: std::convert::Infallible) -> &'b u32 { match n {} x } fn m() {} }
+mod p30 { fn need<T: 'static>(t: T) {} fn f<'a, 'b>(x: &'a u32, n: !) -> &'b u32 { n; x } fn m() {} }
+mod p31 { fn need<T: 'static>(t: T) {} fn f<'a, 'b>(x: &'a u32) -> &'b u32 { std::process::exit(1); x } fn m() {} }
+mod p32 { fn need<T: 'static>(t: T) {} fn f<'a, 'b>(x: &'a u32) -> &'b u32 { let y: () = panic!(); x } fn m() {} }
+mod p33 { fn need<T: 'static>(t: T) {} fn never() -> ! { loop {} } fn f<'a, 'b>(x: &'a u32) -> &'b u32 { never(); x } fn m() {} }
+mod p34 { fn need<T: 'static>(t: T) {} fn f<'a, 'b>(x: &'a u32) -> &'b u32 { [panic!(), 1]; x } fn m() {} }
+mod p35 { fn need<T: 'static>(t: T) {} fn f<'a, 'b>(x: &'a u32) -> &'b u32 { (|| -> ! { panic!() })(); x } fn m() {} }
+mod p36 { fn need<T: 'static>(t: T) {} fn never<T>() -> T { loop {} } fn f<'a, 'b>(x: &'a u32) -> &'b u32 { never::<std::convert::Infallible>(); x } fn m() {} }
+mod p37 { fn need<T: 'static>(t: T) {} fn f(s: String) { let t = (return, drop(s), drop(s)); } fn m() {} }
+mod p38 { fn need<T: 'static>(t: T) {} fn f(s: String) { drop(s); return; drop(s); } fn m() {} }
+mod p39 { fn need<T: 'static>(t: T) {} fn f(s: &'static str) -> &'static str { let t = String::new(); return s; &t } fn m() {} }
+mod p40 { fn need<T: 'static>(t: T) {} fn f(s: &'static str) -> &'static str { let t = String::new(); loop {} &t } fn m() {} }
+mod p41 { fn need<T: 'static>(t: T) {} fn f() { return; let mut x = 1; let r = &x; x = 2; drop(r); } fn m() {} }
+mod p42 { fn need<T: 'static>(t: T) {} fn f() { return; let x = String::new(); let r = &x; drop(x); drop(r); } fn m() {} }
+mod p43 { fn need<T: 'static>(t: T) {} fn f() { return; struct S<'a>(&'a u8); impl S<'_> { fn g(&self) -> &'static u8 { self.0 } } } fn m() {} }
+mod p44 { trait Foo { type A<'a> where Self: 'a; fn get(&mut self) -> Self::A<'_>; } trait Out<'a>: 'a {} trait AllOut: 'static {} fn f<T: Foo>(mut t: T) where for<'x> T::A<'x>: 'static { let a = t.get(); let b = t.get(); drop(a); drop(b); } }
+mod p45 { trait Foo { type A<'a> where Self: 'a; fn get(&mut self) -> Self::A<'_>; } trait Out<'a>: 'a {} trait AllOut: 'static {} fn f<T: Foo>(mut t: T) where for<'x> T::A<'x>: 'static { let a = t.get(); drop(t); drop(a); } }
+mod p46 { trait Foo { type A<'a> where Self: 'a; fn get(&mut self) -> Self::A<'_>; } trait Out<'a>: 'a {} trait AllOut: 'static {} fn f<T: Foo>(mut t: T) { let a = t.get(); let b = t.get(); drop(a); } }
+mod p47 { trait Foo { type A<'a> where Self: 'a; fn get(&mut self) -> Self::A<'_>; } trait Out<'a>: 'a {} trait AllOut: 'static {} fn f<T: Foo>(mut t: T) where for<'x> T::A<'x>: 'x { let a = t.get(); let b = t.get(); drop(a); } }
+mod p48 { trait Foo { type A<'a> where Self: 'a; fn get(&mut self) -> Self::A<'_>; } trait Out<'a>: 'a {} trait AllOut: 'static {} fn f<T: Foo>(mut t: T) where for<'x> T::A<'x>: Copy { let a = t.get(); let b = t.get(); drop(a); } }
+mod p49 { trait Foo { type A<'a> where Self: 'a; fn get(&mut self) -> Self::A<'_>; } trait Out<'a>: 'a {} trait AllOut: 'static {} fn f<T: Foo>(mut t: T) where for<'x> T::A<'x>: Copy + 'static { let a = t.get(); let b = t.get(); drop(a); } }
+mod p50 { trait Foo { type A<'a> where Self: 'a; fn get(&mut self) -> Self::A<'_>; } trait Out<'a>: 'a {} trait AllOut: 'static {} fn f<T: Foo>(mut t: T) where for<'x> T::A<'x>: Out<'x> { let a = t.get(); let b = t.get(); drop(a); } }
+mod p51 { trait Foo { type A<'a> where Self: 'a; fn get(&mut self) -> Self::A<'_>; } trait Out<'a>: 'a {} trait AllOut: 'static {} fn f<T: Foo>(mut t: T) where for<'x> T::A<'x>: AllOut { let a = t.get(); let b = t.get(); drop(a); } }
+mod p52 { trait Foo { type A<'a> where Self: 'a; fn get(&mut self) -> Self::A<'_>; } trait Out<'a>: 'a {} trait AllOut: 'static {} fn f<T: Foo>(mut t: T) where for<'x, 'y> T::A<'x>: Out<'y> { let a = t.get(); let b = t.get(); drop(a); } }
+mod p53 { trait Foo { type A<'a> where Self: 'a; fn get(&mut self) -> Self::A<'_>; } trait Out<'a>: 'a {} trait AllOut: 'static {} fn f<T: Foo>(mut t: T) where T::A<'static>: 'static { let a = t.get(); let b = t.get(); drop(a); } }
+mod p54 { fn need<T: 'static>(t: T) {} trait Foo { type A<'a> where Self: 'a; fn get(&mut self) -> Self::A<'_>; } trait Out<'a>: 'a {} trait AllOut: 'static {} fn f<T: Foo>(mut t: T) where for<'x> T::A<'x>: 'static { need(t.get()); } }
+mod p55 { fn need<T: 'static>(t: T) {} trait Foo { type A<'a> where Self: 'a; fn get(&mut self) -> Self::A<'_>; } trait Out<'a>: 'a {} trait AllOut: 'static {} fn f<T: Foo>(mut t: T) where for<'x> T::A<'x>: 'x { need(t.get()); } }
+mod p56 { fn need<T: 'static>(t: T) {} trait Foo { type A<'a> where Self: 'a; fn get(&mut self) -> Self::A<'_>; } trait Out<'a>: 'a {} trait AllOut: 'static {} fn f<T: Foo>(mut t: T) where for<'x, 'y> T::A<'x>: Out<'y> { need(t.get()); } }
+mod p57 { fn need<T: 'static>(t: T) {} trait Foo { type A<'a> where Self: 'a; fn get(&mut self) -> Self::A<'_>; } trait Out<'a>: 'a {} trait AllOut: 'static {} fn f<T: Foo>(mut t: T) where for<'x> T::A<'x>: AllOut { need(t.get()); } }
+mod p58 { fn need<T: 'static>(t: T) {} trait Foo { type A<'a> where Self: 'a; fn get(&mut self) -> Self::A<'_>; } trait Out<'a>: 'a {} trait AllOut: 'static {} fn f<T: Foo>(mut t: T) where for<'x> T::A<'x>: Out<'x> { need(t.get()); } }
+mod p59 { fn need<T: 'static>(t: T) {} trait Foo { type A<'a> where Self: 'a; fn get(&mut self) -> Self::A<'_>; } trait Out<'a>: 'a {} trait AllOut: 'static {} fn f<T: Foo>(mut t: T) { need(t.get()); } }
+mod p60 { fn need<T: 'static>(t: T) {} trait Foo { type A<'a> where Self: 'a; fn get(&mut self) -> Self::A<'_>; } trait Out<'a>: 'a {} trait AllOut: 'static {} fn f<T: Foo>(mut t: T) where T::A<'static>: 'static { need(t.get()); } }
+mod p61 { trait Cap<'a> {} impl<T: ?Sized> Cap<'_> for T {} trait Out<'a>: 'a {} impl<'a, T: 'a> Out<'a> for T {} fn t<'o>(v: &'o Vec<i32>) -> impl Cap<'o> + for<'a> Out<'a> {} fn f() { let a = t(&vec![]); drop(a); } }
+mod p62 { trait Cap<'a> {} impl<T: ?Sized> Cap<'_> for T {} trait Out<'a>: 'a {} impl<'a, T: 'a> Out<'a> for T {} fn t<'o>(v: &'o Vec<i32>) -> impl Cap<'o> {} fn f() { let a = t(&vec![]); drop(a); } }
+mod p63 { trait Cap<'a> {} impl<T: ?Sized> Cap<'_> for T {} trait Out<'a>: 'a {} impl<'a, T: 'a> Out<'a> for T {} fn t<'o>(v: &'o Vec<i32>) -> impl Cap<'o> + Out<'o> {} fn f() { let a = t(&vec![]); drop(a); } }
+mod p64 { trait Cap<'a> {} impl<T: ?Sized> Cap<'_> for T {} trait Out<'a>: 'a {} impl<'a, T: 'a> Out<'a> for T {} fn t<'o>(v: &'o Vec<i32>) -> impl Cap<'o> + 'static {} fn f() { let a = t(&vec![]); drop(a); } }
+mod p65 { trait Cap<'a> {} impl<T: ?Sized> Cap<'_> for T {} trait Out<'a>: 'a {} impl<'a, T: 'a> Out<'a> for T {} fn t<'o>(v: &'o Vec<i32>) -> impl for<'a> Out<'a> + Cap<'o> {} fn f() { let a = t(&vec![]); drop(a); } }
+mod p66 { trait Cap<'a> {} impl<T: ?Sized> Cap<'_> for T {} trait Out<'a>: 'a {} impl<'a, T: 'a> Out<'a> for T {} fn t<'o>(v: &'o Vec<i32>) -> impl Cap<'o> + Out<'static> {} fn f() { let a = t(&vec![]); drop(a); } }
+mod p67 { trait Tr { type A: ?Sized; type B; } trait Tr2 { type C; } struct F<T: Tr>(T); impl<T: Tr<A = U>, U: ?Sized> Drop for F<T> { fn drop(&mut self) {} } }
+mod p68 { trait Tr { type A: ?Sized; type B; } trait Tr2 { type C; } struct F<T: Tr>(T); impl<T: Tr<B = U>, U: Copy> Drop for F<T> { fn drop(&mut self) {} } }
+mod p69 { trait Tr { type A: ?Sized; type B; } trait Tr2 { type C; } struct F<T: Tr<B: Copy>>(T); impl<T: Tr<B = U>, U: Copy> Drop for F<T> { fn drop(&mut self) {} } }
+mod p70 { trait Tr { type A: ?Sized; type B; } trait Tr2 { type C; } struct F<T: Tr<B: Tr2>>(T); impl<T: Tr<B = U>, U: Tr2<C = V>, V> Drop for F<T> { fn drop(&mut self) {} } }
+mod p71 { trait Tr { type A: ?Sized; type B; } trait Tr2 { type C; } struct F<T: Tr<B: Tr2>>(T); impl<T, U, V> Drop for F<T> where U: Tr2<C = V>, T: Tr<B = U> { fn drop(&mut self) {} } }
+mod p72 { trait Tr { type A: ?Sized; type B; } trait Tr2 { type C; } struct F<T: Tr>(T); impl<T: Tr<B = Vec<U>>, U> Drop for F<T> { fn drop(&mut self) {} } }
+mod p73 { trait Tr { type A: ?Sized; type B; } trait Tr2 { type C; } struct F<T: Tr<B = Vec<u8>>>(T); impl<T: Tr<B = Vec<u8>>> Drop for F<T> { fn drop(&mut self) {} } }
+mod p74 { trait Tr { type A: ?Sized; type B; } trait Tr2 { type C; } struct F<T: Tr<B = Vec<u8>>>(T); impl<T: Tr<B = U>, U> Drop for F<T> { fn drop(&mut self) {} } }
+mod p75 { trait Tr { type A: ?Sized; type B; } trait Tr2 { type C; } struct F<T: Tr>(T); impl<T: Tr<B = U>, U: 'static> Drop for F<T> { fn drop(&mut self) {} } }
+mod p76 { trait Tr { type A: ?Sized; type B; } trait Tr2 { type C; } struct F<T: Tr<B: 'static>>(T); impl<T: Tr<B = U>, U: 'static> Drop for F<T> { fn drop(&mut self) {} } }
+mod p77 { trait Tr { type A: ?Sized; type B; } trait Tr2 { type C; } struct F<T: Tr>(T); impl<T: Tr<A = U, B = U>, U> Drop for F<T> { fn drop(&mut self) {} } }
+mod p78 { struct S<'s>(&'s str); impl Drop for S<'_> { fn drop(&mut self) {} } fn no<T>(_: T) -> [T; 0] { [] } fn one<T>(t: T) -> [T; 1] { [t] } fn f() { let mut x = ([], String::new()); { let s = String::new(); let p = S(&s); x.0 = no(p); } } }
+mod p79 { struct S<'s>(&'s str); impl Drop for S<'_> { fn drop(&mut self) {} } fn no<T>(_: T) -> [T; 0] { [] } fn one<T>(t: T) -> [T; 1] { [t] } fn f() { let mut x = ([], String::new()); { let s = String::new(); let p = S(&s); x.0 = one(p); } } }
+mod p80 { struct S<'s>(&'s str); impl Drop for S<'_> { fn drop(&mut self) {} } fn no<T>(_: T) -> [T; 0] { [] } fn one<T>(t: T) -> [T; 1] { [t] } fn f() { let mut x = []; { let s = String::new(); let p = S(&s); x = no(p); } } }
+mod p81 { struct S<'s>(&'s str); impl Drop for S<'_> { fn drop(&mut self) {} } fn no<T>(_: T) -> [T; 0] { [] } fn one<T>(t: T) -> [T; 1] { [t] } fn f() { let x; { let s = String::new(); let p = S(&s); x = no(p); } } }
+mod p82 { struct S<'s>(&'s str); impl Drop for S<'_> { fn drop(&mut self) {} } fn no<T>(_: T) -> [T; 0] { [] } fn one<T>(t: T) -> [T; 1] { [t] } fn f() { let x; { let s = String::new(); let p = S(&s); x = Some(no(p)); } } }
+mod p83 { struct S<'s>(&'s str); impl Drop for S<'_> { fn drop(&mut self) {} } fn no<T>(_: T) -> [T; 0] { [] } fn one<T>(t: T) -> [T; 1] { [t] } fn f() { let x; { let s = String::new(); let p = S(&s); x = Some(no(p)); } drop(x); } }
+mod p84 { struct S<'s>(&'s str); impl Drop for S<'_> { fn drop(&mut self) {} } fn no<T>(_: T) -> [T; 0] { [] } fn one<T>(t: T) -> [T; 1] { [t] } fn f() { let x; { let s = String::new(); let p = S(&s); x = Box::new(no(p)); } } }
+mod p85 { struct S<'s>(&'s str); impl Drop for S<'_> { fn drop(&mut self) {} } fn no<T>(_: T) -> [T; 0] { [] } fn one<T>(t: T) -> [T; 1] { [t] } fn f() { let x; { let s = String::new(); let p = S(&s); x = [no(p)]; } } }
+mod p86 { struct S<'s>(&'s str); impl Drop for S<'_> { fn drop(&mut self) {} } fn no<T>(_: T) -> [T; 0] { [] } fn one<T>(t: T) -> [T; 1] { [t] } fn f() { let x: Vec<[S; 0]>; { let s = String::new(); let p = S(&s); x = vec![no(p)]; } } }
+fn main() {}
+-- errors
+11:70 dereference of raw pointer is unsafe and requires unsafe function or block
+12:63 non-exhaustive patterns: `i32::MIN..=0_i32` and `2_i32..=i32::MAX` not covered
+16:71 lifetime may not live long enough
+17:79 lifetime may not live long enough
+21:107 use of moved value: `s`
+27:* lifetime may not live long enough
+28:96 lifetime may not live long enough
+29:99 lifetime may not live long enough
+31:87 lifetime may not live long enough
+44:121 lifetime may not live long enough
+47:182 cannot borrow `t` as mutable more than once at a time
+48:209 cannot borrow `t` as mutable more than once at a time
+49:211 cannot borrow `t` as mutable more than once at a time
+51:214 cannot borrow `t` as mutable more than once at a time
+54:211 cannot borrow `t` as mutable more than once at a time
+56:213 *
+59:218 *
+60:186 the parameter type `T` may not live long enough
+61:215 *
+63:180 temporary value dropped while borrowed
+64:190 temporary value dropped while borrowed
+69:112 *
+73:101 *
+75:134 type mismatch resolving `<T as Tr>::B == Vec<u8>`
+76:112 *
+78:108 *
+80:234 mismatched types
+84:197 `s` does not live long enough
+== bounds of functions that are only mentioned
+#![allow(warnings)]
+mod p1 { fn need<T: 'static>(t: T) {} fn two<T, U>(t: T, u: U) where T: Out<U> {} trait Out<U> {} impl<'a, 'b: 'a> Out<&'a u8> for &'b u32 {} struct S<T: 'static>(T); enum E<T: 'static> { A(T), B { t: T }, C } struct U<T: 'static>(std::marker::PhantomData<T>); trait Tr { fn m(&self) where Self: 'static {} fn n() where Self: 'static {} const K: i32 = 1; type A; } impl<'a> Tr for &'a u32 { type A = &'a u32; } impl<T: 'static> S<T> { fn new() {} const Z: i32 = 1; } fn f<'a>(x: &'a u32) { let y = need::<&'a u32>; } fn m() {} }
+mod p2 { fn need<T: 'static>(t: T) {} fn two<T, U>(t: T, u: U) where T: Out<U> {} trait Out<U> {} impl<'a, 'b: 'a> Out<&'a u8> for &'b u32 {} struct S<T: 'static>(T); enum E<T: 'static> { A(T), B { t: T }, C } struct U<T: 'static>(std::marker::PhantomData<T>); trait Tr { fn m(&self) where Self: 'static {} fn n() where Self: 'static {} const K: i32 = 1; type A; } impl<'a> Tr for &'a u32 { type A = &'a u32; } impl<T: 'static> S<T> { fn new() {} const Z: i32 = 1; } fn f<'a>(x: &'a u32) { let y = need; y(x); } fn m() {} }
+mod p3 { fn need<T: 'static>(t: T) {} fn two<T, U>(t: T, u: U) where T: Out<U> {} trait Out<U> {} impl<'a, 'b: 'a> Out<&'a u8> for &'b u32 {} struct S<T: 'static>(T); enum E<T: 'static> { A(T), B { t: T }, C } struct U<T: 'static>(std::marker::PhantomData<T>); trait Tr { fn m(&self) where Self: 'static {} fn n() where Self: 'static {} const K: i32 = 1; type A; } impl<'a> Tr for &'a u32 { type A = &'a u32; } impl<T: 'static> S<T> { fn new() {} const Z: i32 = 1; } fn f<'a>(x: &'a u32) { let _ = need::<&'a u32>; } fn m() {} }
+mod p4 { fn need<T: 'static>(t: T) {} fn two<T, U>(t: T, u: U) where T: Out<U> {} trait Out<U> {} impl<'a, 'b: 'a> Out<&'a u8> for &'b u32 {} struct S<T: 'static>(T); enum E<T: 'static> { A(T), B { t: T }, C } struct U<T: 'static>(std::marker::PhantomData<T>); trait Tr { fn m(&self) where Self: 'static {} fn n() where Self: 'static {} const K: i32 = 1; type A; } impl<'a> Tr for &'a u32 { type A = &'a u32; } impl<T: 'static> S<T> { fn new() {} const Z: i32 = 1; } fn f<'a>(x: &'a u32) { let y = E::<&'a u32>::C; } fn m() {} }
+mod p5 { fn need<T: 'static>(t: T) {} fn two<T, U>(t: T, u: U) where T: Out<U> {} trait Out<U> {} impl<'a, 'b: 'a> Out<&'a u8> for &'b u32 {} struct S<T: 'static>(T); enum E<T: 'static> { A(T), B { t: T }, C } struct U<T: 'static>(std::marker::PhantomData<T>); trait Tr { fn m(&self) where Self: 'static {} fn n() where Self: 'static {} const K: i32 = 1; type A; } impl<'a> Tr for &'a u32 { type A = &'a u32; } impl<T: 'static> S<T> { fn new() {} const Z: i32 = 1; } fn f<'a>(x: &'a u32) { let y = <&'a u32 as Tr>::n; } fn m() {} }
+mod p6 { fn need<T: 'static>(t: T) {} fn two<T, U>(t: T, u: U) where T: Out<U> {} trait Out<U> {} impl<'a, 'b: 'a> Out<&'a u8> for &'b u32 {} struct S<T: 'static>(T); enum E<T: 'static> { A(T), B { t: T }, C } struct U<T: 'static>(std::marker::PhantomData<T>); trait Tr { fn m(&self) where Self: 'static {} fn n() where Self: 'static {} const K: i32 = 1; type A; } impl<'a> Tr for &'a u32 { type A = &'a u32; } impl<T: 'static> S<T> { fn new() {} const Z: i32 = 1; } fn f<'a>(x: &'a u32) { let y = S::<&'a u32>::new; } fn m() {} }
+mod p7 { fn need<T: 'static>(t: T) {} fn two<T, U>(t: T, u: U) where T: Out<U> {} trait Out<U> {} impl<'a, 'b: 'a> Out<&'a u8> for &'b u32 {} struct S<T: 'static>(T); enum E<T: 'static> { A(T), B { t: T }, C } struct U<T: 'static>(std::marker::PhantomData<T>); trait Tr { fn m(&self) where Self: 'static {} fn n() where Self: 'static {} const K: i32 = 1; type A; } impl<'a> Tr for &'a u32 { type A = &'a u32; } impl<T: 'static> S<T> { fn new() {} const Z: i32 = 1; } fn f<'a>(x: &'a u32) { let y: fn(&'a u32) = need; } fn m() {} }
+mod p8 { fn need<T: 'static>(t: T) {} fn two<T, U>(t: T, u: U) where T: Out<U> {} trait Out<U> {} impl<'a, 'b: 'a> Out<&'a u8> for &'b u32 {} struct S<T: 'static>(T); enum E<T: 'static> { A(T), B { t: T }, C } struct U<T: 'static>(std::marker::PhantomData<T>); trait Tr { fn m(&self) where Self: 'static {} fn n() where Self: 'static {} const K: i32 = 1; type A; } impl<'a> Tr for &'a u32 { type A = &'a u32; } impl<T: 'static> S<T> { fn new() {} const Z: i32 = 1; } fn f<'a>(x: &'a u32) { let y = |z: &'a u32| need::<&'a u32>; } fn m() {} }
+mod p9 { fn need<T: 'static>(t: T) {} fn two<T, U>(t: T, u: U) where T: Out<U> {} trait Out<U> {} impl<'a, 'b: 'a> Out<&'a u8> for &'b u32 {} struct S<T: 'static>(T); enum E<T: 'static> { A(T), B { t: T }, C } struct U<T: 'static>(std::marker::PhantomData<T>); trait Tr { fn m(&self) where Self: 'static {} fn n() where Self: 'static {} const K: i32 = 1; type A; } impl<'a> Tr for &'a u32 { type A = &'a u32; } impl<T: 'static> S<T> { fn new() {} const Z: i32 = 1; } fn f<'a>(x: &'a u32) { let y = std::mem::drop::<S<&'a u32>>; } fn m() {} }
+mod p10 { fn need<T: 'static>(t: T) {} fn two<T, U>(t: T, u: U) where T: Out<U> {} trait Out<U> {} impl<'a, 'b: 'a> Out<&'a u8> for &'b u32 {} struct S<T: 'static>(T); enum E<T: 'static> { A(T), B { t: T }, C } struct U<T: 'static>(std::marker::PhantomData<T>); trait Tr { fn m(&self) where Self: 'static {} fn n() where Self: 'static {} const K: i32 = 1; type A; } impl<'a> Tr for &'a u32 { type A = &'a u32; } impl<T: 'static> S<T> { fn new() {} const Z: i32 = 1; } fn f<'a>(x: &'a u32) { let y = two::<&'a u32, &'static u8>; } fn m() {} }
+mod p11 { fn need<T: 'static>(t: T) {} fn two<T, U>(t: T, u: U) where T: Out<U> {} trait Out<U> {} impl<'a, 'b: 'a> Out<&'a u8> for &'b u32 {} struct S<T: 'static>(T); enum E<T: 'static> { A(T), B { t: T }, C } struct U<T: 'static>(std::marker::PhantomData<T>); trait Tr { fn m(&self) where Self: 'static {} fn n() where Self: 'static {} const K: i32 = 1; type A; } impl<'a> Tr for &'a u32 { type A = &'a u32; } impl<T: 'static> S<T> { fn new() {} const Z: i32 = 1; } fn f<'a>(x: &'a u32) { let y = two::<&'a u32, _>; y(x, &1); } fn m() {} }
+mod p12 { fn need<T: 'static>(t: T) {} fn two<T, U>(t: T, u: U) where T: Out<U> {} trait Out<U> {} impl<'a, 'b: 'a> Out<&'a u8> for &'b u32 {} struct S<T: 'static>(T); enum E<T: 'static> { A(T), B { t: T }, C } struct U<T: 'static>(std::marker::PhantomData<T>); trait Tr { fn m(&self) where Self: 'static {} fn n() where Self: 'static {} const K: i32 = 1; type A; } impl<'a> Tr for &'a u32 { type A = &'a u32; } impl<T: 'static> S<T> { fn new() {} const Z: i32 = 1; } fn f<'a>(x: &'a u32) { std::hint::black_box(need::<&'a u32>); } fn m() {} }
+mod p13 { fn need<T: 'static>(t: T) {} fn two<T, U>(t: T, u: U) where T: Out<U> {} trait Out<U> {} impl<'a, 'b: 'a> Out<&'a u8> for &'b u32 {} struct S<T: 'static>(T); enum E<T: 'static> { A(T), B { t: T }, C } struct U<T: 'static>(std::marker::PhantomData<T>); trait Tr { fn m(&self) where Self: 'static {} fn n() where Self: 'static {} const K: i32 = 1; type A; } impl<'a> Tr for &'a u32 { type A = &'a u32; } impl<T: 'static> S<T> { fn new() {} const Z: i32 = 1; } fn f<'a>(x: &'a u32) { let y = std::marker::PhantomData::<S<&'a u32>>; } fn m() {} }
+mod p14 { fn need<T: 'static>(t: T) {} fn two<T, U>(t: T, u: U) where T: Out<U> {} trait Out<U> {} impl<'a, 'b: 'a> Out<&'a u8> for &'b u32 {} struct S<T: 'static>(T); enum E<T: 'static> { A(T), B { t: T }, C } struct U<T: 'static>(std::marker::PhantomData<T>); trait Tr { fn m(&self) where Self: 'static {} fn n() where Self: 'static {} const K: i32 = 1; type A; } impl<'a> Tr for &'a u32 { type A = &'a u32; } impl<T: 'static> S<T> { fn new() {} const Z: i32 = 1; } fn f<'a>(x: &'a u32) { let y = E::B::<&'a u32> { t: x }; } fn m() {} }
+mod p15 { fn need<T: 'static>(t: T) {} fn two<T, U>(t: T, u: U) where T: Out<U> {} trait Out<U> {} impl<'a, 'b: 'a> Out<&'a u8> for &'b u32 {} struct S<T: 'static>(T); enum E<T: 'static> { A(T), B { t: T }, C } struct U<T: 'static>(std::marker::PhantomData<T>); trait Tr { fn m(&self) where Self: 'static {} fn n() where Self: 'static {} const K: i32 = 1; type A; } impl<'a> Tr for &'a u32 { type A = &'a u32; } impl<T: 'static> S<T> { fn new() {} const Z: i32 = 1; } fn f<'a>(x: &'a u32) { let y = std::ptr::null::<S<&'a u32>>(); } fn m() {} }
+mod p16 { fn need<T: 'static>(t: T) {} fn two<T, U>(t: T, u: U) where T: Out<U> {} trait Out<U> {} impl<'a, 'b: 'a> Out<&'a u8> for &'b u32 {} struct S<T: 'static>(T); enum E<T: 'static> { A(T), B { t: T }, C } struct U<T: 'static>(std::marker::PhantomData<T>); trait Tr { fn m(&self) where Self: 'static {} fn n() where Self: 'static {} const K: i32 = 1; type A; } impl<'a> Tr for &'a u32 { type A = &'a u32; } impl<T: 'static> S<T> { fn new() {} const Z: i32 = 1; } fn g<T>() { let y = need::<T>; } fn m() {} }
+mod p17 { fn need<T: 'static>(t: T) {} fn two<T, U>(t: T, u: U) where T: Out<U> {} trait Out<U> {} impl<'a, 'b: 'a> Out<&'a u8> for &'b u32 {} struct S<T: 'static>(T); enum E<T: 'static> { A(T), B { t: T }, C } struct U<T: 'static>(std::marker::PhantomData<T>); trait Tr { fn m(&self) where Self: 'static {} fn n() where Self: 'static {} const K: i32 = 1; type A; } impl<'a> Tr for &'a u32 { type A = &'a u32; } impl<T: 'static> S<T> { fn new() {} const Z: i32 = 1; } fn g<T>(t: T) { let y = need; y(t); } fn m() {} }
+mod p18 { fn need<T: 'static>(t: T) {} fn two<T, U>(t: T, u: U) where T: Out<U> {} trait Out<U> {} impl<'a, 'b: 'a> Out<&'a u8> for &'b u32 {} struct S<T: 'static>(T); enum E<T: 'static> { A(T), B { t: T }, C } struct U<T: 'static>(std::marker::PhantomData<T>); trait Tr { fn m(&self) where Self: 'static {} fn n() where Self: 'static {} const K: i32 = 1; type A; } impl<'a> Tr for &'a u32 { type A = &'a u32; } impl<T: 'static> S<T> { fn new() {} const Z: i32 = 1; } fn g<'a>() -> impl Fn(&'a u32) { need::<&'a u32> } fn m() {} }
+mod p19 { fn need<T: 'static>(t: T) {} fn two<T, U>(t: T, u: U) where T: Out<U> {} trait Out<U> {} impl<'a, 'b: 'a> Out<&'a u8> for &'b u32 {} struct S<T: 'static>(T); enum E<T: 'static> { A(T), B { t: T }, C } struct U<T: 'static>(std::marker::PhantomData<T>); trait Tr { fn m(&self) where Self: 'static {} fn n() where Self: 'static {} const K: i32 = 1; type A; } impl<'a> Tr for &'a u32 { type A = &'a u32; } impl<T: 'static> S<T> { fn new() {} const Z: i32 = 1; } static X: fn(&'static u32) = need::<&'static u32>; fn m() {} }
+mod p20 { fn need<T: 'static>(t: T) {} fn two<T, U>(t: T, u: U) where T: Out<U> {} trait Out<U> {} impl<'a, 'b: 'a> Out<&'a u8> for &'b u32 {} struct S<T: 'static>(T); enum E<T: 'static> { A(T), B { t: T }, C } struct U<T: 'static>(std::marker::PhantomData<T>); trait Tr { fn m(&self) where Self: 'static {} fn n() where Self: 'static {} const K: i32 = 1; type A; } impl<'a> Tr for &'a u32 { type A = &'a u32; } impl<T: 'static> S<T> { fn new() {} const Z: i32 = 1; } fn h(f: impl Fn(&u32)) {} fn g() { h(need); } fn m() {} }
+fn main() {}
+-- errors
+2:499 lifetime may not live long enough
+3:* *
+4:499 lifetime may not live long enough
+5:499 lifetime may not live long enough
+6:499 lifetime may not live long enough
+7:499 lifetime may not live long enough
+8:512 lifetime may not live long enough
+9:512 lifetime may not live long enough
+10:499 lifetime may not live long enough
+11:500 lifetime may not live long enough
+13:513 lifetime may not live long enough
+14:500 lifetime may not live long enough
+15:500 lifetime may not live long enough
+16:500 lifetime may not live long enough
+17:489 the parameter type `T` may not live long enough
+18:493 the parameter type `T` may not live long enough
+19:502 lifetime may not live long enough
+21:504 *
+== pointers that lead to what a match has seen
+#![allow(warnings)]
+mod p1 { struct S<'a> { p: &'a Option<i32>, m: &'a mut Option<i32>, i: i32, t: (Option<i32>, i32), v: Vec<i32> } fn set<T>(_: &mut T) -> bool { true } fn get<T>(_: &T) -> bool { true } fn f<'a>(mut x: &'a mut &'a Option<&'a i32>, y: &'a Option<&'a i32>, mut z: &'a mut &'a Option<&'a i32>, mut s: S<'a>, mut b: Box<Option<Box<i32>>>, mut v: &'a [&'a [i32]], w: &'a [&'a [i32]], mut n: &'a mut Option<i32>, c: bool) { match **x { None if { *x = y; c } => {} _ => {} } } }
+mod p2 { struct S<'a> { p: &'a Option<i32>, m: &'a mut Option<i32>, i: i32, t: (Option<i32>, i32), v: Vec<i32> } fn set<T>(_: &mut T) -> bool { true } fn get<T>(_: &T) -> bool { true } fn f<'a>(mut x: &'a mut &'a Option<&'a i32>, y: &'a Option<&'a i32>, mut z: &'a mut &'a Option<&'a i32>, mut s: S<'a>, mut b: Box<Option<Box<i32>>>, mut v: &'a [&'a [i32]], w: &'a [&'a [i32]], mut n: &'a mut Option<i32>, c: bool) { match **x { None if { (|| { *x = y; c })() } => {} _ => {} } } }
+mod p3 { struct S<'a> { p: &'a Option<i32>, m: &'a mut Option<i32>, i: i32, t: (Option<i32>, i32), v: Vec<i32> } fn set<T>(_: &mut T) -> bool { true } fn get<T>(_: &T) -> bool { true } fn f<'a>(mut x: &'a mut &'a Option<&'a i32>, y: &'a Option<&'a i32>, mut z: &'a mut &'a Option<&'a i32>, mut s: S<'a>, mut b: Box<Option<Box<i32>>>, mut v: &'a [&'a [i32]], w: &'a [&'a [i32]], mut n: &'a mut Option<i32>, c: bool) { match **x { None if { (|| *x = y)(); c } => {} _ => {} } } }
+mod p4 { struct S<'a> { p: &'a Option<i32>, m: &'a mut Option<i32>, i: i32, t: (Option<i32>, i32), v: Vec<i32> } fn set<T>(_: &mut T) -> bool { true } fn get<T>(_: &T) -> bool { true } fn f<'a>(mut x: &'a mut &'a Option<&'a i32>, y: &'a Option<&'a i32>, mut z: &'a mut &'a Option<&'a i32>, mut s: S<'a>, mut b: Box<Option<Box<i32>>>, mut v: &'a [&'a [i32]], w: &'a [&'a [i32]], mut n: &'a mut Option<i32>, c: bool) { match **x { None if { set(x) } => {} _ => {} } } }
+mod p5 { struct S<'a> { p: &'a Option<i32>, m: &'a mut Option<i32>, i: i32, t: (Option<i32>, i32), v: Vec<i32> } fn set<T>(_: &mut T) -> bool { true } fn get<T>(_: &T) -> bool { true } fn f<'a>(mut x: &'a mut &'a Option<&'a i32>, y: &'a Option<&'a i32>, mut z: &'a mut &'a Option<&'a i32>, mut s: S<'a>, mut b: Box<Option<Box<i32>>>, mut v: &'a [&'a [i32]], w: &'a [&'a [i32]], mut n: &'a mut Option<i32>, c: bool) { match **x { None if { set(&mut *x) } => {} _ => {} } } }
+mod p6 { struct S<'a> { p: &'a Option<i32>, m: &'a mut Option<i32>, i: i32, t: (Option<i32>, i32), v: Vec<i32> } fn set<T>(_: &mut T) -> bool { true } fn get<T>(_: &T) -> bool { true } fn f<'a>(mut x: &'a mut &'a Option<&'a i32>, y: &'a Option<&'a i32>, mut z: &'a mut &'a Option<&'a i32>, mut s: S<'a>, mut b: Box<Option<Box<i32>>>, mut v: &'a [&'a [i32]], w: &'a [&'a [i32]], mut n: &'a mut Option<i32>, c: bool) { match **x { None if { set(&mut x) } => {} _ => {} } } }
+mod p7 { struct S<'a> { p: &'a Option<i32>, m: &'a mut Option<i32>, i: i32, t: (Option<i32>, i32), v: Vec<i32> } fn set<T>(_: &mut T) -> bool { true } fn get<T>(_: &T) -> bool { true } fn f<'a>(mut x: &'a mut &'a Option<&'a i32>, y: &'a Option<&'a i32>, mut z: &'a mut &'a Option<&'a i32>, mut s: S<'a>, mut b: Box<Option<Box<i32>>>, mut v: &'a [&'a [i32]], w: &'a [&'a [i32]], mut n: &'a mut Option<i32>, c: bool) { match **x { None if { { x = z; c } } => {} _ => {} } } }
+mod p8 { struct S<'a> { p: &'a Option<i32>, m: &'a mut Option<i32>, i: i32, t: (Option<i32>, i32), v: Vec<i32> } fn set<T>(_: &mut T) -> bool { true } fn get<T>(_: &T) -> bool { true } fn f<'a>(mut x: &'a mut &'a Option<&'a i32>, y: &'a Option<&'a i32>, mut z: &'a mut &'a Option<&'a i32>, mut s: S<'a>, mut b: Box<Option<Box<i32>>>, mut v: &'a [&'a [i32]], w: &'a [&'a [i32]], mut n: &'a mut Option<i32>, c: bool) { match **x { None if { std::mem::swap(x, z); c } => {} _ => {} } } }
+mod p9 { struct S<'a> { p: &'a Option<i32>, m: &'a mut Option<i32>, i: i32, t: (Option<i32>, i32), v: Vec<i32> } fn set<T>(_: &mut T) -> bool { true } fn get<T>(_: &T) -> bool { true } fn f<'a>(mut x: &'a mut &'a Option<&'a i32>, y: &'a Option<&'a i32>, mut z: &'a mut &'a Option<&'a i32>, mut s: S<'a>, mut b: Box<Option<Box<i32>>>, mut v: &'a [&'a [i32]], w: &'a [&'a [i32]], mut n: &'a mut Option<i32>, c: bool) { match **x { None if { get(x) } => {} _ => {} } } }
+mod p10 { struct S<'a> { p: &'a Option<i32>, m: &'a mut Option<i32>, i: i32, t: (Option<i32>, i32), v: Vec<i32> } fn set<T>(_: &mut T) -> bool { true } fn get<T>(_: &T) -> bool { true } fn f<'a>(mut x: &'a mut &'a Option<&'a i32>, y: &'a Option<&'a i32>, mut z: &'a mut &'a Option<&'a i32>, mut s: S<'a>, mut b: Box<Option<Box<i32>>>, mut v: &'a [&'a [i32]], w: &'a [&'a [i32]], mut n: &'a mut Option<i32>, c: bool) { match **x { None if { get(&x) } => {} _ => {} } } }
+mod p11 { struct S<'a> { p: &'a Option<i32>, m: &'a mut Option<i32>, i: i32, t: (Option<i32>, i32), v: Vec<i32> } fn set<T>(_: &mut T) -> bool { true } fn get<T>(_: &T) -> bool { true } fn f<'a>(mut x: &'a mut &'a Option<&'a i32>, y: &'a Option<&'a i32>, mut z: &'a mut &'a Option<&'a i32>, mut s: S<'a>, mut b: Box<Option<Box<i32>>>, mut v: &'a [&'a [i32]], w: &'a [&'a [i32]], mut n: &'a mut Option<i32>, c: bool) { match **x { None if { x.is_some() } => {} _ => {} } } }
+mod p12 { struct S<'a> { p: &'a Option<i32>, m: &'a mut Option<i32>, i: i32, t: (Option<i32>, i32), v: Vec<i32> } fn set<T>(_: &mut T) -> bool { true } fn get<T>(_: &T) -> bool { true } fn f<'a>(mut x: &'a mut &'a Option<&'a i32>, y: &'a Option<&'a i32>, mut z: &'a mut &'a Option<&'a i32>, mut s: S<'a>, mut b: Box<Option<Box<i32>>>, mut v: &'a [&'a [i32]], w: &'a [&'a [i32]], mut n: &'a mut Option<i32>, c: bool) { match **x { None if { { let t = &mut x; c } } => {} _ => {} } } }
+mod p13 { struct S<'a> { p: &'a Option<i32>, m: &'a mut Option<i32>, i: i32, t: (Option<i32>, i32), v: Vec<i32> } fn set<T>(_: &mut T) -> bool { true } fn get<T>(_: &T) -> bool { true } fn f<'a>(mut x: &'a mut &'a Option<&'a i32>, y: &'a Option<&'a i32>, mut z: &'a mut &'a Option<&'a i32>, mut s: S<'a>, mut b: Box<Option<Box<i32>>>, mut v: &'a [&'a [i32]], w: &'a [&'a [i32]], mut n: &'a mut Option<i32>, c: bool) { match **x { None if { { let t = &mut *x; c } } => {} _ => {} } } }
+mod p14 { struct S<'a> { p: &'a Option<i32>, m: &'a mut Option<i32>, i: i32, t: (Option<i32>, i32), v: Vec<i32> } fn set<T>(_: &mut T) -> bool { true } fn get<T>(_: &T) -> bool { true } fn f<'a>(mut x: &'a mut &'a Option<&'a i32>, y: &'a Option<&'a i32>, mut z: &'a mut &'a Option<&'a i32>, mut s: S<'a>, mut b: Box<Option<Box<i32>>>, mut v: &'a [&'a [i32]], w: &'a [&'a [i32]], mut n: &'a mut Option<i32>, c: bool) { match **x { None if { { let t = &x; c } } => {} _ => {} } } }
+mod p15 { struct S<'a> { p: &'a Option<i32>, m: &'a mut Option<i32>, i: i32, t: (Option<i32>, i32), v: Vec<i32> } fn set<T>(_: &mut T) -> bool { true } fn get<T>(_: &T) -> bool { true } fn f<'a>(mut x: &'a mut &'a Option<&'a i32>, y: &'a Option<&'a i32>, mut z: &'a mut &'a Option<&'a i32>, mut s: S<'a>, mut b: Box<Option<Box<i32>>>, mut v: &'a [&'a [i32]], w: &'a [&'a [i32]], mut n: &'a mut Option<i32>, c: bool) { match **x { None if { (|| x.is_some())() } => {} _ => {} } } }
+mod p16 { struct S<'a> { p: &'a Option<i32>, m: &'a mut Option<i32>, i: i32, t: (Option<i32>, i32), v: Vec<i32> } fn set<T>(_: &mut T) -> bool { true } fn get<T>(_: &T) -> bool { true } fn f<'a>(mut x: &'a mut &'a Option<&'a i32>, y: &'a Option<&'a i32>, mut z: &'a mut &'a Option<&'a i32>, mut s: S<'a>, mut b: Box<Option<Box<i32>>>, mut v: &'a [&'a [i32]], w: &'a [&'a [i32]], mut n: &'a mut Option<i32>, c: bool) { match **x { None if { (move || x.is_some())() } => {} _ => {} } } }
+mod p17 { struct S<'a> { p: &'a Option<i32>, m: &'a mut Option<i32>, i: i32, t: (Option<i32>, i32), v: Vec<i32> } fn set<T>(_: &mut T) -> bool { true } fn get<T>(_: &T) -> bool { true } fn f<'a>(mut x: &'a mut &'a Option<&'a i32>, y: &'a Option<&'a i32>, mut z: &'a mut &'a Option<&'a i32>, mut s: S<'a>, mut b: Box<Option<Box<i32>>>, mut v: &'a [&'a [i32]], w: &'a [&'a [i32]], mut n: &'a mut Option<i32>, c: bool) { match **x { None if { { let q = x; c } } => {} _ => {} } } }
+mod p18 { struct S<'a> { p: &'a Option<i32>, m: &'a mut Option<i32>, i: i32, t: (Option<i32>, i32), v: Vec<i32> } fn set<T>(_: &mut T) -> bool { true } fn get<T>(_: &T) -> bool { true } fn f<'a>(mut x: &'a mut &'a Option<&'a i32>, y: &'a Option<&'a i32>, mut z: &'a mut &'a Option<&'a i32>, mut s: S<'a>, mut b: Box<Option<Box<i32>>>, mut v: &'a [&'a [i32]], w: &'a [&'a [i32]], mut n: &'a mut Option<i32>, c: bool) { match *s.p { None if { { s.p = &None; c } } => {} _ => {} } } }
+mod p19 { struct S<'a> { p: &'a Option<i32>, m: &'a mut Option<i32>, i: i32, t: (Option<i32>, i32), v: Vec<i32> } fn set<T>(_: &mut T) -> bool { true } fn get<T>(_: &T) -> bool { true } fn f<'a>(mut x: &'a mut &'a Option<&'a i32>, y: &'a Option<&'a i32>, mut z: &'a mut &'a Option<&'a i32>, mut s: S<'a>, mut b: Box<Option<Box<i32>>>, mut v: &'a [&'a [i32]], w: &'a [&'a [i32]], mut n: &'a mut Option<i32>, c: bool) { match *s.p { None if { set(&mut s) } => {} _ => {} } } }
+mod p20 { struct S<'a> { p: &'a Option<i32>, m: &'a mut Option<i32>, i: i32, t: (Option<i32>, i32), v: Vec<i32> } fn set<T>(_: &mut T) -> bool { true } fn get<T>(_: &T) -> bool { true } fn f<'a>(mut x: &'a mut &'a Option<&'a i32>, y: &'a Option<&'a i32>, mut z: &'a mut &'a Option<&'a i32>, mut s: S<'a>, mut b: Box<Option<Box<i32>>>, mut v: &'a [&'a [i32]], w: &'a [&'a [i32]], mut n: &'a mut Option<i32>, c: bool) { match *s.p { None if { { *s.m = None; c } } => {} _ => {} } } }
+mod p21 { struct S<'a> { p: &'a Option<i32>, m: &'a mut Option<i32>, i: i32, t: (Option<i32>, i32), v: Vec<i32> } fn set<T>(_: &mut T) -> bool { true } fn get<T>(_: &T) -> bool { true } fn f<'a>(mut x: &'a mut &'a Option<&'a i32>, y: &'a Option<&'a i32>, mut z: &'a mut &'a Option<&'a i32>, mut s: S<'a>, mut b: Box<Option<Box<i32>>>, mut v: &'a [&'a [i32]], w: &'a [&'a [i32]], mut n: &'a mut Option<i32>, c: bool) { match s.t.0 { None if { set(&mut s.t.1) } => {} _ => {} } } }
+mod p22 { struct S<'a> { p: &'a Option<i32>, m: &'a mut Option<i32>, i: i32, t: (Option<i32>, i32), v: Vec<i32> } fn set<T>(_: &mut T) -> bool { true } fn get<T>(_: &T) -> bool { true } fn f<'a>(mut x: &'a mut &'a Option<&'a i32>, y: &'a Option<&'a i32>, mut z: &'a mut &'a Option<&'a i32>, mut s: S<'a>, mut b: Box<Option<Box<i32>>>, mut v: &'a [&'a [i32]], w: &'a [&'a [i32]], mut n: &'a mut Option<i32>, c: bool) { match s { S { t: (None, _), .. } if { { s.t.1 = 1; c } } => {} _ => {} } } }
+mod p23 { struct S<'a> { p: &'a Option<i32>, m: &'a mut Option<i32>, i: i32, t: (Option<i32>, i32), v: Vec<i32> } fn set<T>(_: &mut T) -> bool { true } fn get<T>(_: &T) -> bool { true } fn f<'a>(mut x: &'a mut &'a Option<&'a i32>, y: &'a Option<&'a i32>, mut z: &'a mut &'a Option<&'a i32>, mut s: S<'a>, mut b: Box<Option<Box<i32>>>, mut v: &'a [&'a [i32]], w: &'a [&'a [i32]], mut n: &'a mut Option<i32>, c: bool) { match *b { None if { { b = Box::new(None); c } } => {} _ => {} } } }
+mod p24 { struct S<'a> { p: &'a Option<i32>, m: &'a mut Option<i32>, i: i32, t: (Option<i32>, i32), v: Vec<i32> } fn set<T>(_: &mut T) -> bool { true } fn get<T>(_: &T) -> bool { true } fn f<'a>(mut x: &'a mut &'a Option<&'a i32>, y: &'a Option<&'a i32>, mut z: &'a mut &'a Option<&'a i32>, mut s: S<'a>, mut b: Box<Option<Box<i32>>>, mut v: &'a [&'a [i32]], w: &'a [&'a [i32]], mut n: &'a mut Option<i32>, c: bool) { match *b { None if { { drop(b); c } } => {} _ => {} } } }
+mod p25 { struct S<'a> { p: &'a Option<i32>, m: &'a mut Option<i32>, i: i32, t: (Option<i32>, i32), v: Vec<i32> } fn set<T>(_: &mut T) -> bool { true } fn get<T>(_: &T) -> bool { true } fn f<'a>(mut x: &'a mut &'a Option<&'a i32>, y: &'a Option<&'a i32>, mut z: &'a mut &'a Option<&'a i32>, mut s: S<'a>, mut b: Box<Option<Box<i32>>>, mut v: &'a [&'a [i32]], w: &'a [&'a [i32]], mut n: &'a mut Option<i32>, c: bool) { match v { [] if { { v = &v[1..]; c } } => {} _ => {} } } }
+mod p26 { struct S<'a> { p: &'a Option<i32>, m: &'a mut Option<i32>, i: i32, t: (Option<i32>, i32), v: Vec<i32> } fn set<T>(_: &mut T) -> bool { true } fn get<T>(_: &T) -> bool { true } fn f<'a>(mut x: &'a mut &'a Option<&'a i32>, y: &'a Option<&'a i32>, mut z: &'a mut &'a Option<&'a i32>, mut s: S<'a>, mut b: Box<Option<Box<i32>>>, mut v: &'a [&'a [i32]], w: &'a [&'a [i32]], mut n: &'a mut Option<i32>, c: bool) { match v[0] { [1, ..] if { get(v[0]) } => {} _ => {} } } }
+mod p27 { struct S<'a> { p: &'a Option<i32>, m: &'a mut Option<i32>, i: i32, t: (Option<i32>, i32), v: Vec<i32> } fn set<T>(_: &mut T) -> bool { true } fn get<T>(_: &T) -> bool { true } fn f<'a>(mut x: &'a mut &'a Option<&'a i32>, y: &'a Option<&'a i32>, mut z: &'a mut &'a Option<&'a i32>, mut s: S<'a>, mut b: Box<Option<Box<i32>>>, mut v: &'a [&'a [i32]], w: &'a [&'a [i32]], mut n: &'a mut Option<i32>, c: bool) { match n { Some(ref mut k) if { { *n = None; c } } => {} _ => {} } } }
+mod p28 { struct S<'a> { p: &'a Option<i32>, m: &'a mut Option<i32>, i: i32, t: (Option<i32>, i32), v: Vec<i32> } fn set<T>(_: &mut T) -> bool { true } fn get<T>(_: &T) -> bool { true } fn f<'a>(mut x: &'a mut &'a Option<&'a i32>, y: &'a Option<&'a i32>, mut z: &'a mut &'a Option<&'a i32>, mut s: S<'a>, mut b: Box<Option<Box<i32>>>, mut v: &'a [&'a [i32]], w: &'a [&'a [i32]], mut n: &'a mut Option<i32>, c: bool) { match n { Some(k) if { { let q = k; c } } => {} _ => {} } } }
+mod p29 { struct S<'a> { p: &'a Option<i32>, m: &'a mut Option<i32>, i: i32, t: (Option<i32>, i32), v: Vec<i32> } fn set<T>(_: &mut T) -> bool { true } fn get<T>(_: &T) -> bool { true } fn f<'a>(mut x: &'a mut &'a Option<&'a i32>, y: &'a Option<&'a i32>, mut z: &'a mut &'a Option<&'a i32>, mut s: S<'a>, mut b: Box<Option<Box<i32>>>, mut v: &'a [&'a [i32]], w: &'a [&'a [i32]], mut n: &'a mut Option<i32>, c: bool) { match (x, 1) { (None, 1) if { c } => {} _ => {} } } }
+mod p30 { struct S<'a> { p: &'a Option<i32>, m: &'a mut Option<i32>, i: i32, t: (Option<i32>, i32), v: Vec<i32> } fn set<T>(_: &mut T) -> bool { true } fn get<T>(_: &T) -> bool { true } fn f<'a>(mut x: &'a mut &'a Option<&'a i32>, y: &'a Option<&'a i32>, mut z: &'a mut &'a Option<&'a i32>, mut s: S<'a>, mut b: Box<Option<Box<i32>>>, mut v: &'a [&'a [i32]], w: &'a [&'a [i32]], mut n: &'a mut Option<i32>, c: bool) { match s.v.as_slice() { [1, ..] if { { s.v.push(1); c } } => {} _ => {} } } }
+mod p31 { struct S<'a> { p: &'a Option<i32>, m: &'a mut Option<i32>, i: i32, t: (Option<i32>, i32), v: Vec<i32> } fn set<T>(_: &mut T) -> bool { true } fn get<T>(_: &T) -> bool { true } fn f<'a>(mut x: &'a mut &'a Option<&'a i32>, y: &'a Option<&'a i32>, mut z: &'a mut &'a Option<&'a i32>, mut s: S<'a>, mut b: Box<Option<Box<i32>>>, mut v: &'a [&'a [i32]], w: &'a [&'a [i32]], mut n: &'a mut Option<i32>, c: bool) { match s.i { 1..=5 if { { s.t.1 = 1; c } } => {} _ => {} } } }
+mod p32 { struct S<'a> { p: &'a Option<i32>, m: &'a mut Option<i32>, i: i32, t: (Option<i32>, i32), v: Vec<i32> } fn set<T>(_: &mut T) -> bool { true } fn get<T>(_: &T) -> bool { true } fn f<'a>(mut x: &'a mut &'a Option<&'a i32>, y: &'a Option<&'a i32>, mut z: &'a mut &'a Option<&'a i32>, mut s: S<'a>, mut b: Box<Option<Box<i32>>>, mut v: &'a [&'a [i32]], w: &'a [&'a [i32]], mut n: &'a mut Option<i32>, c: bool) { match "a" { "b" if { { *x = y; c } } => {} _ => {} } } }
+mod p33 { struct S<'a> { p: &'a Option<i32>, m: &'a mut Option<i32>, i: i32, t: (Option<i32>, i32), v: Vec<i32> } fn set<T>(_: &mut T) -> bool { true } fn get<T>(_: &T) -> bool { true } fn f<'a>(mut x: &'a mut &'a Option<&'a i32>, y: &'a Option<&'a i32>, mut z: &'a mut &'a Option<&'a i32>, mut s: S<'a>, mut b: Box<Option<Box<i32>>>, mut v: &'a [&'a [i32]], w: &'a [&'a [i32]], mut n: &'a mut Option<i32>, c: bool) { if let Some(q) = **x && { *x = y; c } {} } }
+mod p34 { struct S<'a> { p: &'a Option<i32>, m: &'a mut Option<i32>, i: i32, t: (Option<i32>, i32), v: Vec<i32> } fn set<T>(_: &mut T) -> bool { true } fn get<T>(_: &T) -> bool { true } fn f<'a>(mut x: &'a mut &'a Option<&'a i32>, y: &'a Option<&'a i32>, mut z: &'a mut &'a Option<&'a i32>, mut s: S<'a>, mut b: Box<Option<Box<i32>>>, mut v: &'a [&'a [i32]], w: &'a [&'a [i32]], mut n: &'a mut Option<i32>, c: bool) { while let Some(q) = **x && { *x = y; c } {} } }
+mod p35 { struct S<'a> { p: &'a Option<i32>, m: &'a mut Option<i32>, i: i32, t: (Option<i32>, i32), v: Vec<i32> } fn set<T>(_: &mut T) -> bool { true } fn get<T>(_: &T) -> bool { true } fn f<'a>(mut x: &'a mut &'a Option<&'a i32>, y: &'a Option<&'a i32>, mut z: &'a mut &'a Option<&'a i32>, mut s: S<'a>, mut b: Box<Option<Box<i32>>>, mut v: &'a [&'a [i32]], w: &'a [&'a [i32]], mut n: &'a mut Option<i32>, c: bool) { match **x { Some(q) if let Some(r) = y && { *x = y; c } => {} _ => {} } } }
+mod p36 { struct S<'a> { p: &'a Option<i32>, m: &'a mut Option<i32>, i: i32, t: (Option<i32>, i32), v: Vec<i32> } fn set<T>(_: &mut T) -> bool { true } fn get<T>(_: &T) -> bool { true } fn f<'a>(mut x: &'a mut &'a Option<&'a i32>, y: &'a Option<&'a i32>, mut z: &'a mut &'a Option<&'a i32>, mut s: S<'a>, mut b: Box<Option<Box<i32>>>, mut v: &'a [&'a [i32]], w: &'a [&'a [i32]], mut n: &'a mut Option<i32>, c: bool) { match **x { None | Some(1) if { *x = y; c } => {} _ => {} } } }
+mod p37 { struct S<'a> { p: &'a Option<i32>, m: &'a mut Option<i32>, i: i32, t: (Option<i32>, i32), v: Vec<i32> } fn set<T>(_: &mut T) -> bool { true } fn get<T>(_: &T) -> bool { true } fn f<'a>(mut x: &'a mut &'a Option<&'a i32>, y: &'a Option<&'a i32>, mut z: &'a mut &'a Option<&'a i32>, mut s: S<'a>, mut b: Box<Option<Box<i32>>>, mut v: &'a [&'a [i32]], w: &'a [&'a [i32]], mut n: &'a mut Option<i32>, c: bool) { match **x { None if match **x { None if { *x = y; c } => true, _ => false } => {} _ => {} } } }
+mod p38 { struct S<'a> { p: &'a Option<i32>, m: &'a mut Option<i32>, i: i32, t: (Option<i32>, i32), v: Vec<i32> } fn set<T>(_: &mut T) -> bool { true } fn get<T>(_: &T) -> bool { true } fn f<'a>(mut x: &'a mut &'a Option<&'a i32>, y: &'a Option<&'a i32>, mut z: &'a mut &'a Option<&'a i32>, mut s: S<'a>, mut b: Box<Option<Box<i32>>>, mut v: &'a [&'a [i32]], w: &'a [&'a [i32]], mut n: &'a mut Option<i32>, c: bool) { match **x { None => { *x = y; } _ => {} } } }
+mod p39 { struct S<'a> { p: &'a Option<i32>, m: &'a mut Option<i32>, i: i32, t: (Option<i32>, i32), v: Vec<i32> } fn set<T>(_: &mut T) -> bool { true } fn get<T>(_: &T) -> bool { true } fn f<'a>(mut x: &'a mut &'a Option<&'a i32>, y: &'a Option<&'a i32>, mut z: &'a mut &'a Option<&'a i32>, mut s: S<'a>, mut b: Box<Option<Box<i32>>>, mut v: &'a [&'a [i32]], w: &'a [&'a [i32]], mut n: &'a mut Option<i32>, c: bool) { match **x { None if c => { *x = y; } _ => {} } } }
+mod p40 { struct S<'a> { p: &'a Option<i32>, m: &'a mut Option<i32>, i: i32, t: (Option<i32>, i32), v: Vec<i32> } fn set<T>(_: &mut T) -> bool { true } fn get<T>(_: &T) -> bool { true } fn f<'a>(mut x: &'a mut &'a Option<&'a i32>, y: &'a Option<&'a i32>, mut z: &'a mut &'a Option<&'a i32>, mut s: S<'a>, mut b: Box<Option<Box<i32>>>, mut v: &'a [&'a [i32]], w: &'a [&'a [i32]], mut n: &'a mut Option<i32>, c: bool) { let k = matches!(**x, None if { *x = y; c }); } }
+mod p41 { struct S<'a> { p: &'a Option<i32>, m: &'a mut Option<i32>, i: i32, t: (Option<i32>, i32), v: Vec<i32> } fn set<T>(_: &mut T) -> bool { true } fn get<T>(_: &T) -> bool { true } fn f<'a>(mut x: &'a mut &'a Option<&'a i32>, y: &'a Option<&'a i32>, mut z: &'a mut &'a Option<&'a i32>, mut s: S<'a>, mut b: Box<Option<Box<i32>>>, mut v: &'a [&'a [i32]], w: &'a [&'a [i32]], mut n: &'a mut Option<i32>, c: bool) { match **x { _ if { *x = y; c } => {} _ => {} } } }
+mod p42 { struct S<'a> { p: &'a Option<i32>, m: &'a mut Option<i32>, i: i32, t: (Option<i32>, i32), v: Vec<i32> } fn set<T>(_: &mut T) -> bool { true } fn get<T>(_: &T) -> bool { true } fn f<'a>(mut x: &'a mut &'a Option<&'a i32>, y: &'a Option<&'a i32>, mut z: &'a mut &'a Option<&'a i32>, mut s: S<'a>, mut b: Box<Option<Box<i32>>>, mut v: &'a [&'a [i32]], w: &'a [&'a [i32]], mut n: &'a mut Option<i32>, c: bool) { match **x { Some(_) if c => {} Some(&q) if { *x = y; q > 1 } => {} _ => {} } } }
+fn main() {}
+-- errors
+2:440 cannot assign `*x` in match guard
+3:* cannot mutably borrow `*x` in match guard
+4:* cannot mutably borrow `*x` in match guard
+5:* cannot mutably borrow `*x` in match guard
+6:444 cannot mutably borrow `*x` in match guard
+7:444 cannot mutably borrow `x` in match guard
+8:442 cannot assign `x` in match guard
+9:* cannot mutably borrow `*x` in match guard
+13:451 cannot mutably borrow `x` in match guard
+14:451 cannot mutably borrow `*x` in match guard
+19:444 cannot assign `s.p` in match guard
+20:446 cannot mutably borrow `s` in match guard
+24:442 cannot assign `b` in match guard
+26:439 cannot assign `v` in match guard
+27:449 the size for values of type `[i32]` cannot be known at compilation time
+28:434 cannot explicitly borrow within an implicitly-borrowing pattern
+29:452 cannot move out of `k` in pattern guard
+31:457 cannot borrow `s.v` as mutable because it is also borrowed as immutable
+36:463 cannot assign `*x` in match guard
+37:451 cannot assign `*x` in match guard
+38:461 cannot assign `*x` in match guard
+41:451 cannot assign `*x` in match guard
+43:464 cannot assign `*x` in match guard

@@ -11,16 +11,22 @@ use super::super::select::Holds;
 use super::super::ty::*;
 use super::Borrows;
 use super::bounds::Known;
-use super::lives::{Life, Live, Lives};
+use super::lives::{At, Life, Live, Lives};
 use super::normal::Rest;
 use crate::rust::ast::{Family, FnKind};
 
-/// The references that lead to a value, the outermost first, and whether they are mutable. A
-/// new reference to it has the lifetime `to`.
+/// What leads to a value, the outermost first. A new reference to it has the lifetime `to`.
 #[derive(Default)]
 struct Crossed {
-    of: Vec<(Life, bool)>,
+    of: Vec<Crossing>,
     to: Option<Life>,
+}
+
+enum Crossing {
+    /// A reference, which is mutable or not.
+    Reference(Life, bool),
+    /// A value whose `Deref` impl gives a reference for one to the value.
+    Smart(Live),
 }
 
 /// The variance of what a pointer points to.
@@ -94,7 +100,7 @@ impl Borrows<'_, '_> {
             (TyKind::Never, _) => true,
             (TyKind::Ref(is_mut, a), TyKind::Ref(m, b)) => {
                 let crossed = Crossed {
-                    of: alloc::vec![(from.lives[0], is_mut)],
+                    of: alloc::vec![Crossing::Reference(from.lives[0], is_mut)],
                     to: Some(to.lives[0]),
                 };
                 let (a, b) = (
@@ -143,11 +149,16 @@ impl Borrows<'_, '_> {
     ) -> bool {
         let found = self.reaches_target(from, to, mutable, &mut crossed);
         if let Some(to) = crossed.to {
-            // What is behind a shared reference does not need those before it.
-            for (life, is_mut) in crossed.of.into_iter().rev() {
-                self.lives.outlives(life, to);
-                if !is_mut {
-                    break;
+            for crossing in crossed.of.into_iter().rev() {
+                match crossing {
+                    // What is behind a shared reference does not need those before it.
+                    Crossing::Reference(life, false) => {
+                        self.lives.outlives(life, to);
+                        break;
+                    }
+                    Crossing::Reference(life, true) => self.lives.outlives(life, to),
+                    // The reference to it that the impl gets is well-formed.
+                    Crossing::Smart(value) => self.type_outlives(&value, to),
                 }
             }
         }
@@ -185,7 +196,7 @@ impl Borrows<'_, '_> {
                     if mutable && !is_mut {
                         self.not_mutable("a `&` reference");
                     }
-                    crossed.of.push((from.lives[0], is_mut));
+                    crossed.of.push(Crossing::Reference(from.lives[0], is_mut));
                     self.behind(t, &from.lives[1..])
                 }
                 TyKind::Adt(AdtId::Generic(g), args) if Some(g) == self.cx.lang.boxed => {
@@ -206,6 +217,7 @@ impl Borrows<'_, '_> {
                         let what = by.describe(self.cx, true);
                         self.not_mutable(&what);
                     }
+                    crossed.of.push(Crossing::Smart(from));
                     self.live(target)
                 }
             };
@@ -216,7 +228,9 @@ impl Borrows<'_, '_> {
     /// The target of a mutable reference is in what `what` names.
     fn not_mutable(&mut self, what: &str) {
         let message = alloc::format!("cannot borrow data in {what} as mutable");
-        self.error(self.lives.cause.span, message);
+        if self.lives.cause.at != At::Nowhere {
+            self.error(self.lives.cause.span, message);
+        }
     }
 
     /// Whether `from: Unsize<to>`.

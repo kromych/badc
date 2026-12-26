@@ -281,10 +281,7 @@ impl<'a> Moves<'a> {
                 self.place(base);
             }
             HirExprKind::Index { base, index } => {
-                match self.sema.types.get(base.ty) {
-                    TypeKind::Ref { .. } | TypeKind::Ptr { .. } => self.value(base),
-                    _ => self.place(base),
-                }
+                self.place(base);
                 self.value(index);
             }
             HirExprKind::Unary {

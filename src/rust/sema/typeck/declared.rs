@@ -11,6 +11,7 @@ use super::super::constant::Queries;
 use super::super::generics::{GenericTypeId, GenericTypeKind};
 use super::super::{Sema, TraitId};
 use super::defs::*;
+use super::implied::Longest;
 use super::lifetimes::*;
 use super::lower::{Given, Lower};
 use super::select::Cx;
@@ -204,6 +205,42 @@ impl Sema {
         }
     }
 
+    /// What makes the type of an inherent impl well-formed. Its items rely on that, as those of a
+    /// trait impl do, which the use of the trait demands.
+    fn demands_of_type(&mut self, of: &LtTy, info: &DefInfo, span: Span) -> Res<Vec<Outlives>> {
+        let lt = |lt: &Lt| match lt {
+            Lt::Param(i) => of.lts[*i as usize],
+            other => *other,
+        };
+        let is_free = |l: &Lt| matches!(l, Lt::Param(_) | Lt::Static);
+        let mut out = Vec::new();
+        for r in self.relations(of.ty)?.iter() {
+            let longer = match &r.longer {
+                Longest::Lifetime(l) if is_free(&lt(l)) => Longer::Lifetime(lt(l)),
+                Longest::Lifetime(_) => continue,
+                Longest::Param(p) => {
+                    let name = info.generics.params[*p as usize].name;
+                    let ty = self.tys.mk(TyKind::Param(*p, name));
+                    let lts = Rc::new([]);
+                    Longer::Type(LtTy { ty, lts })
+                }
+                Longest::Alias(ty, lts) => {
+                    let (ty, lts) = (*ty, lts.iter().map(lt).collect());
+                    Longer::Type(LtTy { ty, lts })
+                }
+            };
+            let shorter = lt(&r.shorter);
+            if is_free(&shorter) {
+                out.push(Outlives {
+                    longer,
+                    shorter,
+                    span,
+                });
+            }
+        }
+        Ok(out)
+    }
+
     fn make_def_lifetimes(&mut self, id: DefId) -> Res<DefLifetimes> {
         let def = self.def(id);
         let info = self.def_info(id)?;
@@ -223,6 +260,14 @@ impl Sema {
             notes.trait_lts = identity(notes.params.len());
         }
         notes.parent = notes.params.len();
+        if let (Def::Inherent(i, _), Some(of)) = (def, &within) {
+            let decl = self.fn_decl(def);
+            // Whoever has a receiver sees to it that its type is well-formed.
+            if !decl.is_some_and(|f| f.has_self()) {
+                let span = self.generic_impls[i].block.target.span;
+                notes.demands.outlives = self.demands_of_type(&of.self_ty, &info, span)?;
+            }
+        }
         let is_inside = matches!(def, Def::Inherent(..) | Def::ImplItem(..) | Def::Trait(..));
         let parents = usize::from(is_inside);
         if let Some(decl) = self.fn_decl(def).cloned() {
@@ -263,7 +308,9 @@ impl Sema {
         }
         self.defs.lifetimes.counts.insert(id, notes.params.len());
         let mut lower = Lower::new(self, &info.scope);
-        lower.opaque_of = is_alias.then_some(id);
+        if is_alias {
+            lower.opaque_of = Ok(id);
+        }
         lower.notes = Some(Box::new(notes));
         if let Def::Alias(gid) = def {
             let decl = Rc::clone(&lower.sema.generic_types[gid.0 as usize]);
@@ -385,7 +432,7 @@ impl Sema {
         }
         let mut lower = Lower::new(self, &info.scope);
         lower.notes = notes;
-        lower.opaque_of = Some(id);
+        lower.opaque_of = Ok(id);
         let output = match &decl.ret {
             Some(te) => lower.with_lifetimes(te)?,
             None => LtTy {

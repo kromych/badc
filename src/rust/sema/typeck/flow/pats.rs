@@ -129,7 +129,7 @@ impl Builder<'_, '_> {
                 for (i, p) in at {
                     let mut part = self.field_of(&base, variant.index, i, fields[i].ty);
                     if info.kind == AdtKind::Union {
-                        if !matches!(p.kind, PatKind::Wildcard) {
+                        if !p.is_any() {
                             self.needs_unsafe("access to union field", p.span);
                         }
                         if let Some((step, _)) = part.steps.last_mut() {
@@ -156,21 +156,18 @@ impl Builder<'_, '_> {
                     _ => return Ok(out),
                 };
                 let to = self.element_of(place.typed(), elem);
-                let least = (s.prefix.len() + s.suffix.len()) as u32;
+                let least = Least((s.prefix.len() + s.suffix.len()) as u32);
                 let last = s.suffix.len();
                 // The first pass knows no positions in slices: closures capture them whole.
                 let is_on = self.is_on();
                 let from_start = |i: usize| match len {
                     None if !is_on => Step::Index,
-                    _ => Step::Element(i as u64),
+                    _ => Step::Element(i as u64, least),
                 };
                 let from_end = |i: usize| match len {
-                    Some(n) => Step::Element((n + i as u64).wrapping_sub(last as u64)),
+                    Some(n) => Step::Element((n + i as u64).wrapping_sub(last as u64), least),
                     None if !is_on => Step::Index,
-                    None => Step::FromEnd {
-                        at: (last - i) as u32,
-                        least,
-                    },
+                    None => Step::FromEnd((last - i) as u32, least),
                 };
                 let prefix = s.prefix.iter().enumerate();
                 let prefix = prefix.map(|(i, p)| (p, from_start(i)));
@@ -210,7 +207,7 @@ impl Builder<'_, '_> {
         let to = self.element_of(place.typed(), elem);
         let end = len as u64 - pat.suffix.len() as u64;
         let elements = pat.prefix.len() as u64..end;
-        let element = |i| place.clone().step(Step::Element(i), to);
+        let element = |i| place.clone().step(Step::Element(i, Least(0)), to);
         elements.map(element).collect()
     }
 
@@ -273,11 +270,7 @@ impl Builder<'_, '_> {
         if let Some(look) = look {
             self.used(place.clone(), Access::Inspect, span);
             if let Some(examined) = &mut self.examined {
-                let is_same = |p: &Place| {
-                    let steps = |p: &Place| p.steps.iter().map(|s| s.0).collect::<Vec<_>>();
-                    p.root == place.root && steps(p) == steps(&place)
-                };
-                match examined.iter_mut().find(|(p, _)| is_same(p)) {
+                match examined.iter_mut().find(|(p, _)| p.is_same(&place)) {
                     Some((_, known)) => *known = look.max(*known),
                     None => examined.push((place.clone(), look)),
                 }

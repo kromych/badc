@@ -188,7 +188,25 @@ impl Lowerer<'_> {
                 let TypeKind::Array { len, .. } = *self.sema.types.get(ty) else {
                     return self.err(span, "the value is not an array");
                 };
-                let value = Box::new(self.expr_to(value, elem)?);
+                let is_constant = self.types.is_constant(value);
+                let value = self.expr_to(value, elem)?;
+                if len == 0 {
+                    // The value of anything but a constant is evaluated, and dropped at once.
+                    let stmts = match is_constant {
+                        true => Vec::new(),
+                        false => alloc::vec![stmt(value)],
+                    };
+                    let none = hir(HirExprKind::ArrayInit(Vec::new()), ty, span);
+                    let block = Box::new(HirBlock {
+                        stmts,
+                        ty,
+                        tail: Some(Box::new(none)),
+                        span,
+                    });
+                    let label_id = None;
+                    return Ok(hir(HirExprKind::Block { label_id, block }, ty, span));
+                }
+                let value = Box::new(value);
                 HirExprKind::ArrayRepeat { value, len }
             }
             ExprKind::StructLit(s) => return self.struct_literal(e, s, ty),

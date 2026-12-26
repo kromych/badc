@@ -138,7 +138,9 @@ impl Sema {
             | TyKind::Ref(..)
             | TyKind::Ptr(..)
             | TyKind::FnPtr(_)
-            | TyKind::FnDef(..) => self.drop_all(ty, false),
+            | TyKind::FnDef(..)
+            // There are no elements.
+            | TyKind::Array(_, Const::Value(0)) => self.drop_all(ty, false),
             TyKind::Param(i, _) => Ok(Dropped {
                 has_destructor: false,
                 positions: Vec::new(),

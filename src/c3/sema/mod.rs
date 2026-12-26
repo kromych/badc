@@ -1,5 +1,6 @@
 //! Multi-module semantic analysis, generic instantiation, and macro expansion for C3.
 
+mod aliases;
 mod builtins;
 mod consts;
 mod ct_check;
@@ -217,6 +218,7 @@ pub(crate) struct ModuleScopeInner {
     pub imports: Vec<String>,
     pub public_imports: Vec<String>,
     pub types: BTreeMap<String, TypeId>,
+    pub type_aliases: BTreeMap<String, usize>,
     pub consts: BTreeMap<String, ConstId>,
     pub faults: BTreeMap<String, FaultId>,
     pub globals: BTreeMap<String, GlobalId>,
@@ -244,6 +246,7 @@ impl ModuleScopeInner {
             || self.globals.contains_key(name)
             || self.consts.contains_key(name)
             || self.types.contains_key(name)
+            || self.type_aliases.contains_key(name)
             || self.faults.contains_key(name)
     }
 }
@@ -259,6 +262,7 @@ impl ModuleScope {
             imports: Vec::new(),
             public_imports: Vec::new(),
             types: BTreeMap::new(),
+            type_aliases: BTreeMap::new(),
             consts: BTreeMap::new(),
             faults: BTreeMap::new(),
             globals: BTreeMap::new(),
@@ -489,7 +493,8 @@ pub(crate) struct Analyzer {
     /// is not computed yet, laid out on their first need.
     pub(crate) layout_decls: BTreeMap<TypeId, LayoutDecl>,
     seeded_structs: BTreeSet<(usize, Span)>,
-    probing_alias_at: Option<u32>,
+    type_aliases: Vec<aliases::AliasState>,
+    pending_alias_names: BTreeMap<String, usize>,
     /// The layouts being computed, with the name a cycle through them is
     /// reported by, taken when it is reported.
     pub(crate) layouts_in_progress: Vec<(TypeId, Span, Option<String>)>,
@@ -856,7 +861,8 @@ impl Analyzer {
             pending_structs: Vec::new(),
             layout_decls: BTreeMap::new(),
             seeded_structs: BTreeSet::new(),
-            probing_alias_at: None,
+            type_aliases: Vec::new(),
+            pending_alias_names: BTreeMap::new(),
             layouts_in_progress: Vec::new(),
             all_resolved_structs: Vec::new(),
             all_resolved_struct_tids: BTreeSet::new(),
@@ -1114,19 +1120,6 @@ impl Analyzer {
 
     pub(crate) fn attrs_enabled(&mut self, attrs: &[Attribute]) -> bool {
         self.decl_attrs_enabled(attrs, false)
-    }
-
-    /// Evaluate `@if(...)` attributes returning `Some(true)` if all hold, `Some(false)` if any
-    /// definitely fails, or `None` if a condition cannot yet be evaluated.
-    pub(crate) fn eval_if_attrs_status(&mut self, attrs: &[Attribute]) -> Option<bool> {
-        let mark = self.errors.len();
-        let enabled = self.attrs_enabled(attrs);
-        if self.errors.len() > mark {
-            self.errors.truncate(mark);
-            None
-        } else {
-            Some(enabled)
-        }
     }
 
     fn check_pending_ct_asserts(&mut self) {
@@ -1902,6 +1895,11 @@ impl Analyzer {
         }
         self.pass4_complete = true;
         self.resolve_pending_types_and_consts();
+        // Unused aliases are still declarations to validate. Signatures
+        // referenced by $Typeof have been registered at this point.
+        for id in 0..self.type_aliases.len() {
+            self.require_type_alias(id);
+        }
         self.check_ct_expand_out_of_order_generics();
         self.validate_post_pass4();
         let all_aliases = core::mem::take(&mut self.all_aliases);

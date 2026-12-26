@@ -51,6 +51,11 @@ const TYPES: Namespace<TypeId> = Namespace {
     local: Some(|m| &m.local_types),
     rule: Search::Type,
 };
+const TYPE_ALIASES: Namespace<usize> = Namespace {
+    items: |m| &m.type_aliases,
+    local: None,
+    rule: Search::Type,
+};
 const MACROS: Namespace<MacroDecl> = Namespace {
     items: |m| &m.macros,
     local: Some(|m| &m.local_macros),
@@ -285,6 +290,17 @@ impl Analyzer {
         name: &str,
     ) -> Option<(String, ConstId)> {
         CONSTANTS.qualified(self, prefix, name, 0)
+    }
+
+    pub(super) fn pending_type_alias(&self, prefix: Option<&str>, name: &str) -> Option<usize> {
+        if !self.pending_alias_names.contains_key(name) {
+            return None;
+        }
+        match prefix {
+            Some(prefix) => TYPE_ALIASES.qualified(self, prefix, name, 0),
+            None => TYPE_ALIASES.unqualified(self, name, 0),
+        }
+        .map(|(_, id)| id)
     }
 
     pub(crate) fn lookup_type_in_scope_with_mod(&self, name: &str) -> Option<(String, TypeId)> {

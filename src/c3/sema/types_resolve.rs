@@ -492,6 +492,9 @@ impl Analyzer {
                     return tid;
                 }
             }
+            if let Some(id) = self.pending_type_alias(Some(&mod_prefix), tname) {
+                self.require_type_alias(id);
+            }
             if let Some((owner, tid)) = self.lookup_type_qualified_with_mod(&mod_prefix, tname) {
                 self.check_visibility(&owner, tname, span);
                 return tid;
@@ -702,19 +705,12 @@ impl Analyzer {
             LayoutDeclKind::Bitstruct(d) => (d.name_span, d.name.clone()),
             LayoutDeclKind::Typedef(d) => (d.span, d.name.clone()),
         };
-        // A failed alias probe can read a layout whose members still need
-        // other aliases. Retry that declaration with its dependencies in scope.
-        let mark = self.errors.len();
-        let original =
-            (self.probing_alias_at == Some(self.generic_depth)).then(|| self.types.get(t).clone());
         self.layouts_in_progress.push((t, at, Some(name)));
         self.in_decl_context(&ld.module, ld.unit, ld.env.as_deref(), |this| {
             match &ld.decl {
                 LayoutDeclKind::Struct(decl) => {
                     this.finish_struct_layout(&ld.module, t, decl);
-                    if original.is_none() || this.errors.len() == mark {
-                        this.record_resolved_struct(&ld.module, ld.unit, t, decl);
-                    }
+                    this.record_resolved_struct(&ld.module, ld.unit, t, decl);
                 }
                 LayoutDeclKind::Bitstruct(decl) => {
                     this.finish_bitstruct_layout(&ld.module, t, decl)
@@ -723,16 +719,6 @@ impl Analyzer {
             }
         });
         self.layouts_in_progress.pop();
-        if let Some(original) = original
-            && self.errors.len() > mark
-        {
-            self.types.entries[t.index()] = original;
-            if matches!(ld.decl, LayoutDeclKind::Typedef(_)) {
-                self.unresolved_typedef_ids.insert(t);
-            }
-            self.layout_decls.insert(t, ld);
-            return false;
-        }
         true
     }
 

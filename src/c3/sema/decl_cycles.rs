@@ -8,7 +8,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::{Analyzer, has_attr};
+use super::Analyzer;
 use crate::c3::ast::{AliasDecl, AliasTarget, TypeExpr};
 use crate::c3::span::Span;
 use crate::c3::types::{InterfaceLayout, TypeId};
@@ -30,83 +30,48 @@ pub(super) struct PendingParents {
     pub parents: Vec<TypeExpr>,
 }
 
-/// A walk over declarations in dependency order.
-struct Walk {
-    state: Vec<Visit>,
-    stack: Vec<usize>,
-    on_cycle: Vec<bool>,
-}
-
-impl Walk {
-    fn new(n: usize) -> Self {
-        Walk {
-            state: vec![Visit::New; n],
-            stack: Vec::new(),
-            on_cycle: vec![false; n],
-        }
-    }
-}
-
 impl Analyzer {
-    /// Reports each cycle among the aliases left unresolved, and resolves
-    /// the aliases on a cycle to `int` so that their uses report nothing
-    /// more.
-    pub(super) fn report_alias_cycles(&mut self, rem: &mut Vec<(String, usize, AliasDecl)>) {
-        let on_cycle = self.alias_cycles(rem);
-        let mut kept = Vec::with_capacity(rem.len());
-        for ((mname, uidx, al), cyclic) in rem.drain(..).zip(on_cycle) {
-            if cyclic {
-                let is_builtin = has_attr(&al.attrs, "builtin");
-                self.install_type_alias(&mname, al.name, TypeId::INT, is_builtin);
-            } else {
-                kept.push((mname, uidx, al));
-            }
-        }
-        *rem = kept;
-    }
-
-    /// Reports each cycle among the aliases `decls` and returns which of
-    /// them are on one.
-    pub(super) fn alias_cycles(&mut self, decls: &[(String, usize, AliasDecl)]) -> Vec<bool> {
-        let edges: Vec<Vec<usize>> = (decls.iter())
-            .map(|(m, _, al)| alias_deps(decls, m, al))
-            .collect();
-        let mut walk = Walk::new(decls.len());
+    /// Path aliases resolve at the point of use, but a cycle is an
+    /// invalid declaration even if no expression names the alias.
+    pub(super) fn check_path_alias_cycles(&mut self, decls: &[(String, usize, AliasDecl)]) {
+        let mut visits = vec![Visit::New; decls.len()];
         for root in 0..decls.len() {
-            self.visit_alias(root, &edges, &mut walk, decls);
+            self.visit_alias(root, &mut visits, decls);
         }
-        walk.on_cycle
     }
 
     fn visit_alias(
         &mut self,
         i: usize,
-        edges: &[Vec<usize>],
-        walk: &mut Walk,
-        rem: &[(String, usize, AliasDecl)],
+        visits: &mut [Visit],
+        decls: &[(String, usize, AliasDecl)],
     ) {
-        if walk.state[i] != Visit::New {
-            return;
+        let (module, unit, alias) = &decls[i];
+        match visits[i] {
+            Visit::Done => return,
+            Visit::Running => {
+                self.recursive_definition(module, *unit, &alias.name, alias.span);
+                return;
+            }
+            Visit::New => visits[i] = Visit::Running,
         }
-        walk.state[i] = Visit::Running;
-        walk.stack.push(i);
-        for &j in &edges[i] {
-            match walk.state[j] {
-                Visit::New => self.visit_alias(j, edges, walk, rem),
-                Visit::Running => {
-                    let (mname, uidx, al) = &rem[j];
-                    self.recursive_definition(mname, *uidx, &al.name, al.span);
-                    let from = (walk.stack.iter().position(|&k| k == j))
-                        .expect("a running alias is on the walk's stack");
-                    for &k in &walk.stack[from..] {
-                        walk.on_cycle[k] = true;
-                    }
+        if let AliasTarget::Path { path, .. } = &alias.target
+            && let Some((name, prefix)) = path.split_last()
+        {
+            let prefix = prefix.join("::");
+            let suffix = format!("::{prefix}");
+            for (j, (owner, _, target)) in decls.iter().enumerate() {
+                let in_module = if prefix.is_empty() {
+                    owner == module
+                } else {
+                    *owner == prefix || owner.ends_with(&suffix)
+                };
+                if in_module && target.name == *name {
+                    self.visit_alias(j, visits, decls);
                 }
-                Visit::Done => {}
             }
         }
-        walk.stack.pop();
-        walk.state[i] = Visit::Done;
+        visits[i] = Visit::Done;
     }
 
     /// Merges each interface's parents into it, parents first.
@@ -114,7 +79,7 @@ impl Analyzer {
         let index: BTreeMap<TypeId, usize> = (pending.iter().enumerate())
             .map(|(i, p)| (p.tid, i))
             .collect();
-        let mut walk = Walk::new(pending.len());
+        let mut walk = vec![Visit::New; pending.len()];
         for i in 0..pending.len() {
             self.inherit_interface(i, pending, &index, &mut walk);
         }
@@ -125,12 +90,12 @@ impl Analyzer {
         i: usize,
         pending: &[PendingParents],
         index: &BTreeMap<TypeId, usize>,
-        walk: &mut Walk,
+        walk: &mut [Visit],
     ) {
-        if walk.state[i] != Visit::New {
+        if walk[i] != Visit::New {
             return;
         }
-        walk.state[i] = Visit::Running;
+        walk[i] = Visit::Running;
         let p = &pending[i];
         let mut parents = Vec::with_capacity(p.parents.len());
         for pte in &p.parents {
@@ -139,7 +104,7 @@ impl Analyzer {
             let ptid = self.resolve_type(pte);
             let up = self.types.underlying_repr(ptid);
             if let Some(&j) = index.get(&up) {
-                match walk.state[j] {
+                match walk[j] {
                     Visit::New => self.inherit_interface(j, pending, index, walk),
                     Visit::Running => {
                         let q = &pending[j];
@@ -152,7 +117,7 @@ impl Analyzer {
             parents.push(up);
         }
         self.merge_interface_parents(p.tid, &parents);
-        walk.state[i] = Visit::Done;
+        walk[i] = Visit::Done;
     }
 
     /// Adds the parents, their ancestors, and the methods the interface
@@ -212,37 +177,4 @@ impl Analyzer {
         self.cur_unit_idx = uidx;
         self.err(span, format!("Recursive definition of '{name}'."));
     }
-}
-
-/// The aliases of `rem` that alias `al` of module `mname` names, by an
-/// unqualified name in its own module or by a qualified name.
-fn alias_deps(rem: &[(String, usize, AliasDecl)], mname: &str, al: &AliasDecl) -> Vec<usize> {
-    let mut out = Vec::new();
-    let mut add = |path: &[String]| {
-        let Some((name, prefix)) = path.split_last() else {
-            return;
-        };
-        let prefix = prefix.join("::");
-        let suffix = format!("::{prefix}");
-        out.extend((rem.iter().enumerate()).filter_map(|(j, (m, _, a))| {
-            let in_module = if prefix.is_empty() {
-                m == mname
-            } else {
-                *m == prefix || m.ends_with(&suffix)
-            };
-            (a.name == *name && in_module).then_some(j)
-        }));
-    };
-    match &al.target {
-        AliasTarget::Path { path, .. } => add(path),
-        AliasTarget::Type(te) => te.for_each_named(&mut add),
-        AliasTarget::CondType {
-            then_ty, else_ty, ..
-        } => {
-            then_ty.for_each_named(&mut add);
-            else_ty.for_each_named(&mut add);
-        }
-        _ => {}
-    }
-    out
 }

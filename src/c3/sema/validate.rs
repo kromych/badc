@@ -1095,14 +1095,7 @@ impl Analyzer {
                     }
                 }
             }
-            AliasTarget::ConstType(expr) => {
-                if !matches!(self.eval_const_expr(expr), Some(ConstVal::Typeid(_))) {
-                    self.err(
-                        al.span,
-                        "A type alias requires a type or a constant typeid.",
-                    );
-                }
-            }
+            AliasTarget::ConstType(_) => {} // Checked when resolving the alias.
             AliasTarget::Path { path, generic_args } => {
                 let leaf = path.last().map(String::as_str).unwrap_or("");
                 if leaf.starts_with('@') && !al.name.starts_with('@') {
@@ -1319,7 +1312,7 @@ impl Analyzer {
         span: Span,
     ) -> Option<(String, TypeId)> {
         let eff_unit = self.eff_unit_idx();
-        if let Some(m) = self.modules.get(&self.cur_mod) {
+        while let Some(m) = self.modules.get(&self.cur_mod) {
             if !m.local_types.is_empty()
                 && let Some(&tid) = m.local_types.get(&(eff_unit, String::from(name)))
             {
@@ -1330,6 +1323,10 @@ impl Analyzer {
             {
                 return Some((self.cur_mod.clone(), tid));
             }
+            if let Some(&id) = m.type_aliases.get(name) {
+                self.require_type_alias(id);
+                continue;
+            }
             // Builtin prelude (`@builtin` types without a path) takes priority before imports.
             if let Some(&tid) = self
                 .modules
@@ -1337,6 +1334,12 @@ impl Analyzer {
                 .and_then(|p| p.types.get(name))
             {
                 return Some((String::from("__prelude__"), tid));
+            }
+            // Check all visible imports before testing for ambiguity. A
+            // local type above must not force resolution of a hidden alias.
+            if let Some(id) = self.pending_type_alias(None, name) {
+                self.require_type_alias(id);
+                continue;
             }
             let mut cands: Vec<(String, TypeId)> = Vec::new();
             for imp in &m.imports {
@@ -1390,6 +1393,7 @@ impl Analyzer {
                 }
                 return Some((first_mod, first_tid));
             }
+            break;
         }
         self.lookup_type_in_scope_with_mod(name)
     }

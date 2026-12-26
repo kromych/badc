@@ -5,12 +5,12 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::{
-    Analyzer, Attribute, ConstVal, ContractClause, EntryKind, ExternFnInfo, FaultId, FaultInfo,
-    FnDecl, FnId, FnParamSig, FnSig, GenericItemTemplate, GlobalId, GlobalInfo, InterfaceLayout,
+    Analyzer, Attribute, ContractClause, EntryKind, ExternFnInfo, FaultId, FaultInfo, FnDecl, FnId,
+    FnParamSig, FnSig, GenericItemTemplate, GlobalId, GlobalInfo, InterfaceLayout,
     InterfaceMethodSig, LayoutDecl, LayoutDeclKind, MacroDecl, ModuleScope, ModuleSection,
     ResolvedStructRecord, Span, StructDecl, TopDecl, TypeExpr, TypeId, TypeTable, TypedefDecl,
-    Visibility, const_is_truthy, decl_cycles, enum_has_values, generic_item_info, has_attr,
-    mangle_method, mangle_sym, method_generic_receiver_name, parse_operator_kind, visibility_of,
+    Visibility, decl_cycles, enum_has_values, generic_item_info, has_attr, mangle_method,
+    mangle_sym, method_generic_receiver_name, parse_operator_kind, visibility_of,
 };
 
 impl Analyzer {
@@ -682,10 +682,12 @@ impl Analyzer {
                     self.ct_type_env.contains_key(n)
                         || self.generic_type_env.contains_key(n)
                         || self.lookup_type_in_scope(n).is_some()
+                        || self.pending_type_alias(None, n).is_some()
                 } else {
                     let p = path[..path.len() - 1].join("::");
                     let leaf = path.last().unwrap();
                     self.lookup_type_qualified_with_mod(&p, leaf).is_some()
+                        || self.pending_type_alias(Some(&p), leaf).is_some()
                 }
             }
             TypeExprKind::Typeof(_) => false,
@@ -793,11 +795,10 @@ impl Analyzer {
             }
         }
 
-        // Install path aliases first. Retry aliases whose names depend on
-        // another alias as names become available. Constants and layouts
-        // resolve on demand in their declaring scopes.
+        // Enter names before resolving any target. Layout and constant
+        // checks can then demand an alias through the usual type lookup.
         let aliases = core::mem::take(&mut self.pending_aliases);
-        let mut rem_aliases = Vec::new();
+        let first_alias = self.type_aliases.len();
         let mut path_decls = Vec::new();
         for (mname, uidx, al) in aliases {
             if matches!(al.target, crate::c3::ast::AliasTarget::Path { .. }) {
@@ -842,158 +843,12 @@ impl Analyzer {
                         .expr_aliases
                         .insert(al.name, expr);
                 }
-                _ => rem_aliases.push((mname, uidx, al)),
+                _ => self.register_type_alias(mname, uidx, al),
             }
         }
-        self.alias_cycles(&path_decls);
-        let saved_probe = self.probing_alias_at.replace(self.generic_depth);
-        loop {
-            let mut progressed = false;
-            let mut next_aliases = Vec::new();
-            for (mname, uidx, al) in rem_aliases {
-                self.cur_mod = mname.clone();
-                self.cur_unit_idx = uidx;
-                if let Some(ref dc) = al.doc_contracts
-                    && !dc.opt_returns.is_empty()
-                {
-                    self.alias_opt_returns
-                        .insert((mname.clone(), al.name.clone()), dc.opt_returns.clone());
-                }
-                let if_status = self.eval_if_attrs_status(&al.attrs);
-                if if_status == Some(false) {
-                    continue;
-                }
-                if if_status.is_none() {
-                    next_aliases.push((mname, uidx, al));
-                    continue;
-                }
-                let is_builtin = has_attr(&al.attrs, "builtin");
-                let err_mark = self.errors.len();
-                let resolved = match &al.target {
-                    crate::c3::ast::AliasTarget::Type(ty_expr) => {
-                        if matches!(ty_expr.kind, crate::c3::ast::TypeExprKind::Typeof(_))
-                            || self.can_resolve_type_silently(ty_expr)
-                        {
-                            Some(self.resolve_type(ty_expr))
-                        } else {
-                            None
-                        }
-                    }
-                    crate::c3::ast::AliasTarget::CondType {
-                        cond,
-                        then_ty,
-                        else_ty,
-                    } => {
-                        if let Some(cv) = self.eval_const_expr(cond) {
-                            let chosen = if const_is_truthy(&cv) {
-                                then_ty
-                            } else {
-                                else_ty
-                            };
-                            if self.can_resolve_type_silently(chosen) {
-                                Some(self.resolve_type(chosen))
-                            } else {
-                                None
-                            }
-                        } else {
-                            None
-                        }
-                    }
-                    crate::c3::ast::AliasTarget::ConstType(expr) => {
-                        if let Some(ConstVal::Typeid(raw)) = self.eval_const_expr(expr) {
-                            self.find_type_by_stable_id(raw)
-                        } else {
-                            None
-                        }
-                    }
-                    crate::c3::ast::AliasTarget::Path { .. }
-                    | crate::c3::ast::AliasTarget::Expr(_)
-                    | crate::c3::ast::AliasTarget::Module(_) => None,
-                };
-                if self.errors.len() > err_mark {
-                    self.errors.truncate(err_mark);
-                    next_aliases.push((mname, uidx, al));
-                } else if let Some(tid) = resolved {
-                    self.record_weak_type_alias_early(&mname, &al);
-                    self.install_type_alias(&mname, al.name, tid, is_builtin);
-                    progressed = true;
-                } else {
-                    next_aliases.push((mname, uidx, al));
-                }
-            }
-            rem_aliases = next_aliases;
-            if !progressed || rem_aliases.is_empty() {
-                break;
-            }
-        }
-        self.probing_alias_at = saved_probe;
-        self.report_alias_cycles(&mut rem_aliases);
-        // A generic value argument in a remaining alias can require a cast
-        // to a typedef. Resolve its representation before checking the cast.
+        self.check_path_alias_cycles(&path_decls);
+        let end_alias = self.type_aliases.len();
         self.resolve_pending_typedefs();
-        // Partition remaining aliases: defer `$Typeof(...)` aliases until after interfaces finish
-        // (e.g. `alias WriteFn = $Typeof(OutStream.write);`) and finalize all other aliases now.
-        let mut typeof_aliases = Vec::new();
-        for (mname, uidx, al) in rem_aliases {
-            self.cur_mod = mname.clone();
-            self.cur_unit_idx = uidx;
-            if !self.attrs_enabled(&al.attrs) {
-                continue;
-            }
-            if matches!(
-                al.target,
-                crate::c3::ast::AliasTarget::Type(crate::c3::ast::TypeExpr {
-                    kind: crate::c3::ast::TypeExprKind::Typeof(_)
-                        | crate::c3::ast::TypeExprKind::CtTypefrom(_),
-                    ..
-                })
-            ) {
-                typeof_aliases.push((mname, uidx, al));
-                continue;
-            }
-            let is_builtin = has_attr(&al.attrs, "builtin");
-            let tid = match &al.target {
-                crate::c3::ast::AliasTarget::Type(ty_expr) => self.resolve_type(ty_expr),
-                crate::c3::ast::AliasTarget::CondType {
-                    cond,
-                    then_ty,
-                    else_ty,
-                } => {
-                    // Probing may defer a forward reference. On the final
-                    // pass an unresolved condition selects neither branch.
-                    let mark = self.errors.len();
-                    if let Some(value) = self.eval_const_expr(cond) {
-                        self.resolve_type(if const_is_truthy(&value) {
-                            then_ty
-                        } else {
-                            else_ty
-                        })
-                    } else {
-                        if self.errors.len() == mark {
-                            let msg = match Self::expr_display_name(cond) {
-                                Some(name) => format!(
-                                    "'{name}' is not a constant condition for a type alias."
-                                ),
-                                None => String::from("A type alias requires a constant condition."),
-                            };
-                            self.err(cond.span, msg);
-                        }
-                        TypeId::INT
-                    }
-                }
-                crate::c3::ast::AliasTarget::ConstType(expr) => match self.eval_const_expr(expr) {
-                    Some(ConstVal::Typeid(raw)) => {
-                        self.find_type_by_stable_id(raw).unwrap_or(TypeId::INT)
-                    }
-                    _ => TypeId::INT,
-                },
-                crate::c3::ast::AliasTarget::Path { .. }
-                | crate::c3::ast::AliasTarget::Expr(_)
-                | crate::c3::ast::AliasTarget::Module(_) => continue,
-            };
-            self.record_weak_type_alias_early(&mname, &al);
-            self.install_type_alias(&mname, al.name, tid, is_builtin);
-        }
 
         // Resolve bitstructs before structs so structs containing bitstructs get exact sizes.
         let bitstructs = core::mem::take(&mut self.pending_bitstructs);
@@ -1011,20 +866,12 @@ impl Analyzer {
         // Resolve interface method signatures before `$Typeof(Iface.method)` aliases & structs.
         self.resolve_pending_interfaces();
 
-        // Now resolve deferred `$Typeof(...)` / `$Typefrom(...)` aliases.
-        for (mname, uidx, al) in typeof_aliases {
-            self.cur_mod = mname.clone();
-            self.cur_unit_idx = uidx;
-            let is_builtin = has_attr(&al.attrs, "builtin");
-            let err_mark = self.errors.len();
-            if let crate::c3::ast::AliasTarget::Type(ref ty_expr) = al.target {
-                let tid = self.resolve_type(ty_expr);
-                if !self.pass4_complete && self.errors.len() > err_mark {
-                    self.errors.truncate(err_mark);
-                    self.pending_aliases.push((mname, uidx, al));
-                } else {
-                    self.install_type_alias(&mname, al.name, tid, is_builtin);
-                }
+        // A generic instantiation must finish its own exports before
+        // returning to its caller. The top level checks unused aliases
+        // once all function and global signatures are available.
+        if self.generic_depth != 0 || self.pass4_complete {
+            for id in first_alias..end_alias {
+                self.require_type_alias(id);
             }
         }
 
@@ -1096,15 +943,11 @@ impl Analyzer {
         // A generic module instantiated by a field can contain the enclosing
         // struct by value even when the field is just a pointer. Lay out only
         // the types actually needed, then drain its queue with the caller's.
-        if self
-            .probing_alias_at
-            .is_some_and(|d| d < self.generic_depth)
-            || self.generic_type_env.values().any(|arg| {
-                self.layouts_in_progress
-                    .iter()
-                    .any(|(open, ..)| open == arg)
-            })
-        {
+        if self.generic_type_env.values().any(|arg| {
+            self.layouts_in_progress
+                .iter()
+                .any(|(open, ..)| open == arg)
+        }) {
             return;
         }
         let start_idx = if self.generic_depth == 0 {

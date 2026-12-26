@@ -3750,6 +3750,56 @@ fn analysis_accepts_typed_programs_and_refuses_ill_typed_ones() {
 }
 
 #[test]
+fn aliases_are_resolved_in_their_own_file_on_first_use() {
+    let units = [
+        (
+            "use.c3",
+            "module app; import second; struct Pair { Size x; Word y; } \
+                    $assert Pair::size == 16;",
+        ),
+        ("alias.c3", "module app; import first; alias Size = Word;"),
+        ("first.c3", "module first; alias Word = short;"),
+        ("second.c3", "module second; alias Word = long;"),
+    ]
+    .map(parsed_unit);
+    analyze_units(&units, crate::badc_codegen::target::Target::LinuxX64)
+        .expect("the alias sees its own imports");
+    let errs = analyze(
+        "module a; alias Word = short; module b; alias Word = int; \
+                        module client; import a, b; struct Cell { Word x; }",
+    )
+    .unwrap_err();
+    assert!(
+        errs.iter().any(|e| e.message.contains("defined in both")),
+        "{errs:?}"
+    );
+    analyze(
+        "alias Word @if(true) = short; alias Word @if(false) = int; \
+             struct Cell { Word x; } $assert Cell::size == 2;",
+    )
+    .expect("a disabled alternative cannot shadow the selected alias");
+}
+
+#[test]
+fn unused_type_aliases_still_report_cycles_and_invalid_typeids() {
+    let units = [
+        ("first.c3", "module a; import b; alias First = Second*;"),
+        ("second.c3", "module b; import a; alias Second = a::First;"),
+    ]
+    .map(parsed_unit);
+    let errs = analyze_units(&units, crate::badc_codegen::target::Target::LinuxX64)
+        .expect_err("alias cycle");
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert_eq!(errs[0].file.as_deref(), Some("first.c3"));
+    assert_eq!(errs[0].message, "Recursive definition of 'First'.");
+    let errs = analyze("alias Unused = 42;").unwrap_err();
+    assert!(
+        errs.iter().any(|e| e.message.contains("constant typeid")),
+        "{errs:?}"
+    );
+}
+
+#[test]
 fn conditional_aliases_and_layout_constants_cannot_default_on_failure() {
     let errs = analyze("alias Pick = MISSING ? int : Never; Pick x;").unwrap_err();
     assert_eq!(errs.len(), 1, "{errs:?}");

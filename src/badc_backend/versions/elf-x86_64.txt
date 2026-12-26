@@ -4,7 +4,7 @@
 #
 # ABI floor: glibc 2.17. Each symbol takes the newest version
 # at or below the floor, else the oldest version it has, unless
-# libc/versions/minimums.txt raises it -- which it does only where
+# src/badc_backend/versions/minimums.txt raises it -- which it does only where
 # the older definition implements a different interface, and says so.
 # Reference library: ldd (GNU libc) 2.44.
 #
@@ -1006,7 +1006,7 @@ finitel                                  GLIBC_2.2.5
 flistxattr                               GLIBC_2.3
 flock                                    GLIBC_2.2.5
 flockfile                                GLIBC_2.2.5
-fmemopen                                 GLIBC_2.22  # minimum from libc/versions/minimums.txt
+fmemopen                                 GLIBC_2.22  # minimum from src/badc_backend/versions/minimums.txt
 fmtmsg                                   GLIBC_2.2.5
 fnmatch                                  GLIBC_2.2.5
 fopen                                    GLIBC_2.2.5
@@ -3415,22 +3415,22 @@ frexpf32x              GLIBC_2.27
 frexpf64               GLIBC_2.27
 frexpf64x              GLIBC_2.27
 frexpl                 GLIBC_2.2.5
-fromfp                 GLIBC_2.43  # minimum from libc/versions/minimums.txt
-fromfpf                GLIBC_2.43  # minimum from libc/versions/minimums.txt
-fromfpf128             GLIBC_2.43  # minimum from libc/versions/minimums.txt
-fromfpf32              GLIBC_2.43  # minimum from libc/versions/minimums.txt
-fromfpf32x             GLIBC_2.43  # minimum from libc/versions/minimums.txt
-fromfpf64              GLIBC_2.43  # minimum from libc/versions/minimums.txt
-fromfpf64x             GLIBC_2.43  # minimum from libc/versions/minimums.txt
-fromfpl                GLIBC_2.43  # minimum from libc/versions/minimums.txt
-fromfpx                GLIBC_2.43  # minimum from libc/versions/minimums.txt
-fromfpxf               GLIBC_2.43  # minimum from libc/versions/minimums.txt
-fromfpxf128            GLIBC_2.43  # minimum from libc/versions/minimums.txt
-fromfpxf32             GLIBC_2.43  # minimum from libc/versions/minimums.txt
-fromfpxf32x            GLIBC_2.43  # minimum from libc/versions/minimums.txt
-fromfpxf64             GLIBC_2.43  # minimum from libc/versions/minimums.txt
-fromfpxf64x            GLIBC_2.43  # minimum from libc/versions/minimums.txt
-fromfpxl               GLIBC_2.43  # minimum from libc/versions/minimums.txt
+fromfp                 GLIBC_2.43  # minimum from src/badc_backend/versions/minimums.txt
+fromfpf                GLIBC_2.43  # minimum from src/badc_backend/versions/minimums.txt
+fromfpf128             GLIBC_2.43  # minimum from src/badc_backend/versions/minimums.txt
+fromfpf32              GLIBC_2.43  # minimum from src/badc_backend/versions/minimums.txt
+fromfpf32x             GLIBC_2.43  # minimum from src/badc_backend/versions/minimums.txt
+fromfpf64              GLIBC_2.43  # minimum from src/badc_backend/versions/minimums.txt
+fromfpf64x             GLIBC_2.43  # minimum from src/badc_backend/versions/minimums.txt
+fromfpl                GLIBC_2.43  # minimum from src/badc_backend/versions/minimums.txt
+fromfpx                GLIBC_2.43  # minimum from src/badc_backend/versions/minimums.txt
+fromfpxf               GLIBC_2.43  # minimum from src/badc_backend/versions/minimums.txt
+fromfpxf128            GLIBC_2.43  # minimum from src/badc_backend/versions/minimums.txt
+fromfpxf32             GLIBC_2.43  # minimum from src/badc_backend/versions/minimums.txt
+fromfpxf32x            GLIBC_2.43  # minimum from src/badc_backend/versions/minimums.txt
+fromfpxf64             GLIBC_2.43  # minimum from src/badc_backend/versions/minimums.txt
+fromfpxf64x            GLIBC_2.43  # minimum from src/badc_backend/versions/minimums.txt
+fromfpxl               GLIBC_2.43  # minimum from src/badc_backend/versions/minimums.txt
 fsqrt                  GLIBC_2.35
 fsqrtl                 GLIBC_2.35
 fsub                   GLIBC_2.28
@@ -3860,22 +3860,22 @@ tgammaf32x             GLIBC_2.27
 tgammaf64              GLIBC_2.27
 tgammaf64x             GLIBC_2.27
 tgammal                GLIBC_2.2.5
-totalorder             GLIBC_2.31  # minimum from libc/versions/minimums.txt
-totalorderf            GLIBC_2.31  # minimum from libc/versions/minimums.txt
-totalorderf128         GLIBC_2.31  # minimum from libc/versions/minimums.txt
-totalorderf32          GLIBC_2.31  # minimum from libc/versions/minimums.txt
-totalorderf32x         GLIBC_2.31  # minimum from libc/versions/minimums.txt
-totalorderf64          GLIBC_2.31  # minimum from libc/versions/minimums.txt
-totalorderf64x         GLIBC_2.31  # minimum from libc/versions/minimums.txt
-totalorderl            GLIBC_2.31  # minimum from libc/versions/minimums.txt
-totalordermag          GLIBC_2.31  # minimum from libc/versions/minimums.txt
-totalordermagf         GLIBC_2.31  # minimum from libc/versions/minimums.txt
-totalordermagf128      GLIBC_2.31  # minimum from libc/versions/minimums.txt
-totalordermagf32       GLIBC_2.31  # minimum from libc/versions/minimums.txt
-totalordermagf32x      GLIBC_2.31  # minimum from libc/versions/minimums.txt
-totalordermagf64       GLIBC_2.31  # minimum from libc/versions/minimums.txt
-totalordermagf64x      GLIBC_2.31  # minimum from libc/versions/minimums.txt
-totalordermagl         GLIBC_2.31  # minimum from libc/versions/minimums.txt
+totalorder             GLIBC_2.31  # minimum from src/badc_backend/versions/minimums.txt
+totalorderf            GLIBC_2.31  # minimum from src/badc_backend/versions/minimums.txt
+totalorderf128         GLIBC_2.31  # minimum from src/badc_backend/versions/minimums.txt
+totalorderf32          GLIBC_2.31  # minimum from src/badc_backend/versions/minimums.txt
+totalorderf32x         GLIBC_2.31  # minimum from src/badc_backend/versions/minimums.txt
+totalorderf64          GLIBC_2.31  # minimum from src/badc_backend/versions/minimums.txt
+totalorderf64x         GLIBC_2.31  # minimum from src/badc_backend/versions/minimums.txt
+totalorderl            GLIBC_2.31  # minimum from src/badc_backend/versions/minimums.txt
+totalordermag          GLIBC_2.31  # minimum from src/badc_backend/versions/minimums.txt
+totalordermagf         GLIBC_2.31  # minimum from src/badc_backend/versions/minimums.txt
+totalordermagf128      GLIBC_2.31  # minimum from src/badc_backend/versions/minimums.txt
+totalordermagf32       GLIBC_2.31  # minimum from src/badc_backend/versions/minimums.txt
+totalordermagf32x      GLIBC_2.31  # minimum from src/badc_backend/versions/minimums.txt
+totalordermagf64       GLIBC_2.31  # minimum from src/badc_backend/versions/minimums.txt
+totalordermagf64x      GLIBC_2.31  # minimum from src/badc_backend/versions/minimums.txt
+totalordermagl         GLIBC_2.31  # minimum from src/badc_backend/versions/minimums.txt
 trunc                  GLIBC_2.2.5
 truncf                 GLIBC_2.2.5
 truncf128              GLIBC_2.26
@@ -3884,22 +3884,22 @@ truncf32x              GLIBC_2.27
 truncf64               GLIBC_2.27
 truncf64x              GLIBC_2.27
 truncl                 GLIBC_2.2.5
-ufromfp                GLIBC_2.43  # minimum from libc/versions/minimums.txt
-ufromfpf               GLIBC_2.43  # minimum from libc/versions/minimums.txt
-ufromfpf128            GLIBC_2.43  # minimum from libc/versions/minimums.txt
-ufromfpf32             GLIBC_2.43  # minimum from libc/versions/minimums.txt
-ufromfpf32x            GLIBC_2.43  # minimum from libc/versions/minimums.txt
-ufromfpf64             GLIBC_2.43  # minimum from libc/versions/minimums.txt
-ufromfpf64x            GLIBC_2.43  # minimum from libc/versions/minimums.txt
-ufromfpl               GLIBC_2.43  # minimum from libc/versions/minimums.txt
-ufromfpx               GLIBC_2.43  # minimum from libc/versions/minimums.txt
-ufromfpxf              GLIBC_2.43  # minimum from libc/versions/minimums.txt
-ufromfpxf128           GLIBC_2.43  # minimum from libc/versions/minimums.txt
-ufromfpxf32            GLIBC_2.43  # minimum from libc/versions/minimums.txt
-ufromfpxf32x           GLIBC_2.43  # minimum from libc/versions/minimums.txt
-ufromfpxf64            GLIBC_2.43  # minimum from libc/versions/minimums.txt
-ufromfpxf64x           GLIBC_2.43  # minimum from libc/versions/minimums.txt
-ufromfpxl              GLIBC_2.43  # minimum from libc/versions/minimums.txt
+ufromfp                GLIBC_2.43  # minimum from src/badc_backend/versions/minimums.txt
+ufromfpf               GLIBC_2.43  # minimum from src/badc_backend/versions/minimums.txt
+ufromfpf128            GLIBC_2.43  # minimum from src/badc_backend/versions/minimums.txt
+ufromfpf32             GLIBC_2.43  # minimum from src/badc_backend/versions/minimums.txt
+ufromfpf32x            GLIBC_2.43  # minimum from src/badc_backend/versions/minimums.txt
+ufromfpf64             GLIBC_2.43  # minimum from src/badc_backend/versions/minimums.txt
+ufromfpf64x            GLIBC_2.43  # minimum from src/badc_backend/versions/minimums.txt
+ufromfpl               GLIBC_2.43  # minimum from src/badc_backend/versions/minimums.txt
+ufromfpx               GLIBC_2.43  # minimum from src/badc_backend/versions/minimums.txt
+ufromfpxf              GLIBC_2.43  # minimum from src/badc_backend/versions/minimums.txt
+ufromfpxf128           GLIBC_2.43  # minimum from src/badc_backend/versions/minimums.txt
+ufromfpxf32            GLIBC_2.43  # minimum from src/badc_backend/versions/minimums.txt
+ufromfpxf32x           GLIBC_2.43  # minimum from src/badc_backend/versions/minimums.txt
+ufromfpxf64            GLIBC_2.43  # minimum from src/badc_backend/versions/minimums.txt
+ufromfpxf64x           GLIBC_2.43  # minimum from src/badc_backend/versions/minimums.txt
+ufromfpxl              GLIBC_2.43  # minimum from src/badc_backend/versions/minimums.txt
 y0                     GLIBC_2.2.5
 y0f                    GLIBC_2.2.5
 y0f128                 GLIBC_2.26

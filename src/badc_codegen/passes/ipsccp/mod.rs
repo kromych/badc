@@ -33,7 +33,7 @@ pub(crate) type CtfeEvaluator = fn(
 ) -> Result<i64, crate::badc_codegen::error::C5Error>;
 
 /// Configuration for deterministic compile-time function execution (CTFE).
-pub(crate) struct CtfeConfig<'a> {
+pub struct CtfeConfig<'a> {
     pub step_limit: u64,
     pub call_depth_limit: usize,
     pub mutable_data_ranges: &'a [(usize, usize)],
@@ -59,7 +59,7 @@ pub(crate) struct CtfeConfig<'a> {
 /// file-scope compound literal included, C17 6.5.2.5p5), so its
 /// translation-time bytes are no constant. An object not yet placed in the
 /// image lies past its end, where a read fails the evaluation.
-pub(crate) fn ctfe_mutable_objects(
+pub fn ctfe_mutable_objects(
     symbols: &[crate::badc_codegen::symbol::Symbol],
     image_end: usize,
     size_of: impl Fn(&crate::badc_codegen::symbol::Symbol) -> usize,

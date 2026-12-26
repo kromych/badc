@@ -19,7 +19,7 @@ use crate::badc_codegen::target::Arch;
 /// Leaf kind, after flattening nested structs / arrays / bitfields.
 /// Width is carried separately in [`FlatField`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ScalarKind {
+pub enum ScalarKind {
     Int,
     F32,
     F64,
@@ -38,7 +38,7 @@ pub(crate) enum ScalarKind {
 impl ScalarKind {
     /// Whether the leaf is a floating-point scalar. A vector leaf is
     /// not, so the per-member floating-point gates skip it.
-    pub(crate) fn is_fp_scalar(self) -> bool {
+    pub fn is_fp_scalar(self) -> bool {
         matches!(
             self,
             ScalarKind::F32 | ScalarKind::F64 | ScalarKind::F80 | ScalarKind::F128
@@ -50,7 +50,7 @@ impl ScalarKind {
 /// the aggregate's start, its byte width, and its scalar kind.
 /// Produced by [`super::aggregate::flatten_struct_fields`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct FlatField {
+pub struct FlatField {
     pub offset: u32,
     pub size: u32,
     pub kind: ScalarKind,
@@ -70,7 +70,7 @@ pub(crate) struct FlatField {
 /// base type, element `k` at `k * width` -- a floating-point type (HFA) or
 /// a 64- or 128-bit short vector, vectors of one width being one type (HVA).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct HomogeneousAggregate {
+pub struct HomogeneousAggregate {
     kind: ScalarKind,
     width: u8,
     count: u8,
@@ -78,7 +78,7 @@ pub(crate) struct HomogeneousAggregate {
 
 impl HomogeneousAggregate {
     /// Whether a leaf of `kind` and `width` bytes is a base type.
-    pub(crate) fn is_base(kind: ScalarKind, width: u32) -> bool {
+    pub fn is_base(kind: ScalarKind, width: u32) -> bool {
         matches!(
             (kind, width),
             (ScalarKind::F32, 4)
@@ -88,7 +88,7 @@ impl HomogeneousAggregate {
         )
     }
 
-    pub(crate) fn new(kind: ScalarKind, width: u32, count: u32) -> Option<Self> {
+    pub fn new(kind: ScalarKind, width: u32, count: u32) -> Option<Self> {
         if !Self::is_base(kind, width) {
             return None;
         }
@@ -100,7 +100,7 @@ impl HomogeneousAggregate {
         })
     }
 
-    pub(crate) fn count(self) -> usize {
+    pub fn count(self) -> usize {
         usize::from(self.count)
     }
 
@@ -125,7 +125,7 @@ impl HomogeneousAggregate {
 
 /// The register class a single eightbyte / member slot occupies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RegClass {
+pub enum RegClass {
     /// An integer / general-purpose register.
     Integer,
     /// The low eight bytes of a floating-point (SSE / NEON) register.
@@ -163,7 +163,7 @@ impl RegClass {
 /// The System V slots of `classes` that take a register, in register order,
 /// each with the offset of the bytes it carries: the slots tile the
 /// aggregate from offset 0, `width()` bytes apiece.
-pub(crate) fn register_slots(classes: &[RegClass]) -> impl Iterator<Item = (RegClass, u32)> + '_ {
+pub fn register_slots(classes: &[RegClass]) -> impl Iterator<Item = (RegClass, u32)> + '_ {
     classes
         .iter()
         .scan(0u32, |off, &class| {
@@ -177,7 +177,7 @@ pub(crate) fn register_slots(classes: &[RegClass]) -> impl Iterator<Item = (RegC
 /// How an aggregate is passed as an argument or produced as a
 /// return value on the host ABI.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum AggClass {
+pub enum AggClass {
     /// Passed / returned in these register slots, in order. The
     /// k-th slot holds bytes `[8*k, 8*k+8)` (an HFA's slots hold
     /// the consecutive members). All-or-nothing for arguments: if
@@ -233,7 +233,7 @@ fn vector_reg_class(width: u32) -> Option<RegClass> {
 /// flattening keeps a vector of such a width whole; at any other width
 /// neither ABI names a vector, so its lanes stand as the members they
 /// are and the composite rules decide.
-pub(crate) fn is_abi_vector_width(width: u32) -> bool {
+pub fn is_abi_vector_width(width: u32) -> bool {
     vector_reg_class(width).is_some()
 }
 
@@ -266,7 +266,7 @@ pub(crate) fn arg_align(align: u32, member_align: u32, abi: Abi) -> u32 {
 /// Classify the aggregate `desc` lays out for `abi`. `is_return` picks
 /// the return-value rules (indirect via hidden pointer) over the
 /// argument rules (by-reference / by-stack).
-pub(crate) fn classify_aggregate(desc: &AggDesc, abi: Abi, is_return: bool) -> AggClass {
+pub fn classify_aggregate(desc: &AggDesc, abi: Abi, is_return: bool) -> AggClass {
     match abi.arch {
         Arch::X86_64 => {
             if abi.position_indexed_args {

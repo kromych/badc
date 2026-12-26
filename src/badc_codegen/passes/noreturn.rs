@@ -25,7 +25,7 @@ use crate::badc_codegen::symbol::SymbolClass;
 
 /// Seal every call to a function that does not return, in `funcs`, and
 /// with `infer` the calls to the functions of `funcs` found not to.
-pub(crate) fn run(funcs: &mut [FunctionSsa], program: &Program, infer: bool) {
+pub fn run(funcs: &mut [FunctionSsa], program: &Program, infer: bool) {
     let known = Known::of(program, funcs);
     seal_all(funcs, known, infer);
 }

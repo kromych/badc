@@ -6,16 +6,16 @@ use crate::badc_codegen::ir::{BinOp, BitCountOp, LoadKind, StoreKind, ValueId};
 
 /// An IEEE binary interchange format by its exponent and fraction widths.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct BinFormat {
+pub struct BinFormat {
     pub(crate) exp: u32,
     pub(crate) frac: u32,
 }
 
 impl BinFormat {
-    pub(crate) const F16: Self = Self { exp: 5, frac: 10 };
-    pub(crate) const BF16: Self = Self { exp: 8, frac: 7 };
-    pub(crate) const F32: Self = Self { exp: 8, frac: 23 };
-    pub(crate) const F64: Self = Self { exp: 11, frac: 52 };
+    pub const F16: Self = Self { exp: 5, frac: 10 };
+    pub const BF16: Self = Self { exp: 8, frac: 7 };
+    pub const F32: Self = Self { exp: 8, frac: 23 };
+    pub const F64: Self = Self { exp: 11, frac: 52 };
 
     fn bias(self) -> i64 {
         (1 << (self.exp - 1)) - 1
@@ -31,12 +31,7 @@ impl SsaBuilder {
     /// rounded once to nearest even, as IEEE 754 5.4.2 converts, with a NaN
     /// quiet and keeping its sign and leading payload, as FCVT, BFCVT, and
     /// compiler-rt's truncation give.
-    pub(crate) fn narrow_float_bits(
-        &mut self,
-        x: ValueId,
-        src: BinFormat,
-        dst: BinFormat,
-    ) -> ValueId {
+    pub fn narrow_float_bits(&mut self, x: ValueId, src: BinFormat, dst: BinFormat) -> ValueId {
         assert!(dst.exp + dst.frac == 15 && src.frac > dst.frac && src.exp >= dst.exp);
         let shift = i64::from(src.frac - dst.frac);
         let sign_s = self.binop_imm(BinOp::Shru, x, i64::from(src.exp + src.frac));
@@ -153,7 +148,7 @@ impl SsaBuilder {
     /// The binary32 bits of the 16-bit format `src` value with bits `h`, which
     /// it holds exactly. A binary16 NaN is quieted, as FCVT does; a bfloat16
     /// value is its bits shifted, as LLVM extends it.
-    pub(crate) fn widen_half_bits(&mut self, h: ValueId, src: BinFormat) -> ValueId {
+    pub fn widen_half_bits(&mut self, h: ValueId, src: BinFormat) -> ValueId {
         if src == BinFormat::BF16 {
             let h16 = self.binop_imm(BinOp::And, h, 0xffff);
             return self.binop_imm(BinOp::Shl, h16, 16);

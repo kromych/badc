@@ -270,7 +270,7 @@ fn expand_response_files(args: &[String]) -> Vec<String> {
 
 /// Run the ld driver over `args` (program name and any `--ld` marker
 /// already stripped). Returns the process exit code.
-pub fn run_ld(args: &[String]) -> i32 {
+pub fn run_ld(args: &[String], build_info: &str) -> i32 {
     let mut a = match LdArgs::parse(&expand_response_files(args)) {
         Ok(a) => a,
         Err(code) => return code,
@@ -279,7 +279,7 @@ pub fn run_ld(args: &[String]) -> i32 {
         a.script = a.default_script.take();
     }
     if a.print_version {
-        print_ld_version();
+        print_ld_version(build_info);
         return 0;
     }
     let target = match a.emulation.as_deref() {
@@ -307,8 +307,8 @@ pub fn run_ld(args: &[String]) -> i32 {
 /// implement, not by the version. The provenance tail is absent when
 /// badc was built outside a checkout, so it is appended rather than
 /// printed as its own line: an empty tail must not leave a blank one.
-fn print_ld_version() {
-    let git_tail = crate::BUILD_INFO
+fn print_ld_version(build_info: &str) {
+    let git_tail = build_info
         .split_once('\n')
         .map(|(_, tail)| tail)
         .unwrap_or("");

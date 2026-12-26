@@ -909,7 +909,7 @@ pub(crate) fn lower_unit(
 /// The runtime selects members in link order. The lowering reports
 /// the references that each selected member leaves unresolved.
 #[cfg(feature = "linker")]
-pub(crate) trait Runtime {
+pub trait Runtime {
     fn select(
         &self,
         target: Target,

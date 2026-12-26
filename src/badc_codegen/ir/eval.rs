@@ -136,7 +136,7 @@ pub(crate) fn udiv128(hi: i64, lo: i64, divisor: i64) -> Option<i64> {
 /// `Inst::Extend`: discard the bits above `kind`'s width and
 /// replicate the sign bit (C99 6.3.1.3). Kinds outside the signed
 /// narrow set pass through unchanged.
-pub(crate) fn eval_extend(raw: i64, kind: LoadKind) -> i64 {
+pub fn eval_extend(raw: i64, kind: LoadKind) -> i64 {
     match kind {
         LoadKind::I8 => raw as i8 as i64,
         LoadKind::I16 => raw as i16 as i64,

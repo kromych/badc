@@ -25,11 +25,10 @@ mod tests;
 
 pub use catalog::{Row, rows};
 pub use code::{Class, Code, Groups, Level, Status};
-pub(crate) const UNKNOWN_PRAGMA: Code = Code::new(1004);
+pub const UNKNOWN_PRAGMA: Code = Code::new(1004);
 pub use control::{Config, Control, Selector, WarningOption};
 pub use foreign::defined_elsewhere;
-#[cfg(feature = "zig")]
-pub(crate) use foreign::{foreign_warning_slot, foreign_warning_slot_of};
+pub use foreign::{foreign_warning_slot, foreign_warning_slot_of};
 pub use message::{Columns, Diagnostic, Loc, Note};
 pub use print::{RESET, Severity, explain, list_catalog};
 pub use sink::Sink;
@@ -39,13 +38,13 @@ pub use sink::Sink;
 /// which the diagnostic pragmas resolve (C99 6.10.9); else they resolve at
 /// the line's start.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Site {
+pub struct Site {
     pub line: usize,
     pub offset: Option<u32>,
 }
 
 impl Site {
-    pub(crate) fn line(line: usize) -> Self {
+    pub fn line(line: usize) -> Self {
         Site { line, offset: None }
     }
 }

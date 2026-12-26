@@ -22,7 +22,7 @@
 /// Whether the platform's `std` reads a clock. `wasm32-unknown-unknown`'s
 /// does not: `SystemTime::now` and `Instant::now` panic there, so a time is
 /// the embedder's to supply.
-pub(crate) const STD_HAS_CLOCK: bool = !cfg!(all(target_family = "wasm", target_os = "unknown"));
+pub const STD_HAS_CLOCK: bool = !cfg!(all(target_family = "wasm", target_os = "unknown"));
 
 use alloc::string::String;
 use alloc::vec::Vec;

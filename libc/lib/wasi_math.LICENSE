@@ -87,7 +87,7 @@ from the files src/math ports, the libm crate 0.2.16's: wasi_math.c holds
 cbrt.rs, wasi_math_exp.c holds exp.rs, exp2.rs, pow.rs, expf.rs, exp2f.rs
 and powf.rs, and wasi_math_log.c holds log.rs, log2.rs, logf.rs and
 log2f.rs, in C, so that the two give the same results bit for bit. The
-crate's files port FreeBSD's msun and CORE-MATH; src/math/LICENSE
+crate's files port FreeBSD's msun and CORE-MATH; src/badc_codegen/math/LICENSE
 identifies the crate.
 
 musl's license follows, its copyright sign written "(c)" and its authors'
@@ -206,7 +206,7 @@ Will Dietz
 William Haddon
 William Pitcock
 
-Much of the math library code (src/math/* and src/complex/*) is
+Much of the math library code (src/badc_codegen/math/* and src/complex/*) is
 Copyright (c) 1993,2004 Sun Microsystems or
 Copyright (c) 2003-2011 David Schultz or
 Copyright (c) 2003-2009 Steven G. Kargl or

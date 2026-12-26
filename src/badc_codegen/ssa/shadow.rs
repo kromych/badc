@@ -285,7 +285,7 @@ impl LiveSets {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum Node {
+pub enum Node {
     Func(usize),
     Data(usize),
 }
@@ -337,8 +337,8 @@ pub(crate) fn data_object_starts(program: &Program) -> Vec<i64> {
 
 /// Function and data reachability of a unit (C99 6.2.2: an unreferenced internal
 /// definition is dropped); a pass adds each function's own edges.
-pub(crate) struct ReachGraph<'p> {
-    pub(crate) program: &'p Program,
+pub struct ReachGraph<'p> {
+    pub program: &'p Program,
     /// The object format whose spelling asm templates name symbols in.
     asm_format: crate::badc_codegen::target::BinaryFormat,
     data_len: i64,
@@ -464,18 +464,18 @@ impl<'p> ReachGraph<'p> {
             })
     }
 
-    pub(crate) fn data(&self, off: i64) -> Option<Node> {
+    pub fn data(&self, off: i64) -> Option<Node> {
         self.interval(off).map(Node::Data)
     }
 
     /// The definition of the unit an extern reference to symbol `sym` binds
     /// to by name, as an assembler binds a reference within its file.
-    pub(crate) fn extern_symbol(&self, sym: u32) -> Option<Node> {
+    pub fn extern_symbol(&self, sym: u32) -> Option<Node> {
         let s = self.program.symbols.get(sym as usize)?;
         (!s.defined_here).then(|| self.binds.get(s.link_name()).copied())?
     }
 
-    pub(crate) fn asm_names(&self, text: &[u8], work: &mut Vec<Node>) {
+    pub fn asm_names(&self, text: &[u8], work: &mut Vec<Node>) {
         push_asm_names(text, &self.named, self.asm_format, work);
     }
 
@@ -549,7 +549,7 @@ impl<'p> ReachGraph<'p> {
 
     /// Close the roots over the `.data` edges and those `body_edges` pushes per
     /// reached pc: the reached pcs (import placeholders among them), live intervals.
-    pub(crate) fn solve(
+    pub fn solve(
         &self,
         defined: &alloc::collections::BTreeSet<usize>,
         reachable_owners: Option<&alloc::collections::BTreeSet<usize>>,

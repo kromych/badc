@@ -24,7 +24,7 @@ pub(crate) enum Mode {
     /// `<soname> <symbol>` per line, and exit. Takes no source.
     DumpBindings,
     /// `--dump-c-library` -- print the C library the bundled headers
-    /// describe for the target, as `libc/bindings/<target>.txt` records
+    /// describe for the target, as `src/badc_codegen/bindings/<target>.txt` records
     /// it, and exit. Takes no source.
     DumpCLibrary,
     /// `--install [<dir>]` -- write every embedded header and the

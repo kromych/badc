@@ -27,7 +27,7 @@ mod wasm;
 
 #[cfg(test)]
 pub(crate) use headers::full_set;
-pub use headers::{c_library_table, library_bindings};
+pub use headers::{TargetCLibrary, c_library_table, library_bindings};
 pub use on_demand::OnDemandSources;
 pub use pool_index::source_definitions;
 pub use runtime_set::{

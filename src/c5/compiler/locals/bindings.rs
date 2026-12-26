@@ -1,5 +1,6 @@
 //! Block-scope function declarations and bindings for linked names.
 
+use super::super::stmt::BindingExt;
 use alloc::format;
 
 use super::{BlockFunction, C5Error, Code, Compiler, Token, remove_ptr_level};

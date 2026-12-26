@@ -6,7 +6,7 @@ use crate::badc_codegen::op::VaArgDesc;
 use crate::badc_codegen::target::{CallConv, Target};
 
 impl VaArgDesc {
-    pub(crate) fn new(size: u32, kind: u8, align: u32) -> Self {
+    pub fn new(size: u32, kind: u8, align: u32) -> Self {
         Self {
             size,
             kind,
@@ -19,7 +19,7 @@ impl VaArgDesc {
 
     /// Classify the argument and indicate whether the backend gathers
     /// pieces from separate register save slots into a temporary.
-    pub(crate) fn aggregate(agg: &AggDesc, target: Target, wasm_by_ref: bool) -> (Self, bool) {
+    pub fn aggregate(agg: &AggDesc, target: Target, wasm_by_ref: bool) -> (Self, bool) {
         let abi_obj = target.abi();
         let row = target.abi_row(CallConv::Target);
         let by_ref = match row {

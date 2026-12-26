@@ -65,6 +65,10 @@ def std_free(manifest: str) -> list[str]:
     lists = feature_lists(manifest)
 
     def free(name: str) -> bool:
+        # The lower crates mirror our feature graph. An edge such as
+        # badc_codegen/headers forwards the current feature to that crate.
+        if name.startswith(("badc_codegen/", "badc_backend/")):
+            return name.split("/", 1)[1] != "std"
         return name != "std" and name in lists and all(free(d) for d in lists[name])
 
     return [n for n in features(manifest) if free(n)]
@@ -89,7 +93,7 @@ def self_test() -> int:
     sample = (
         '[package]\nname = "x"\n[features]\n# default = ["no"]\n'
         'default = ["std"]\nstd = []\nlinker = ["emit", "headers"]\n'
-        'full = [\n    "linker",\n    "emit",\n]\nemit = ["std"]\nheaders = []\n'
+        'full = [\n    "linker",\n    "emit",\n]\nemit = ["std"]\nheaders = ["badc_codegen/headers"]\n'
         '[dependencies]\nhashbrown = { version = "1", features = ["raw"] }\n'
     )
     got = features(sample)

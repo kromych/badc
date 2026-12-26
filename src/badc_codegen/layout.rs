@@ -18,7 +18,7 @@ use alloc::vec::Vec;
 // ------------------------------------------------------------------
 
 /// Unsigned width a layout cursor can be rounded on.
-pub(crate) trait AlignInt: Copy {
+pub trait AlignInt: Copy {
     fn round_up_to(self, align: Self) -> Self;
 }
 
@@ -37,7 +37,7 @@ impl_align_int!(u32, u64, usize);
 /// unchanged. Overflow-free over the whole range, unlike the
 /// `(n + align - 1) & !(align - 1)` form, and correct for a non-power-of-two
 /// alignment, which that form silently mis-rounds.
-pub(crate) fn round_up<T: AlignInt>(n: T, align: T) -> T {
+pub fn round_up<T: AlignInt>(n: T, align: T) -> T {
     n.round_up_to(align)
 }
 
@@ -83,7 +83,7 @@ pub(crate) const DATA_ALIGN_MIN: usize = 8;
 /// Bytes `.data` opens with so that no object's offset is 0: an offset is
 /// an address in the interpreter and in constant folding, where 0 is the
 /// null pointer constant.
-pub(crate) const DATA_GUARD: usize = 1;
+pub const DATA_GUARD: usize = 1;
 
 /// Minimum alignment of the `.bss` image and of a compacted object's
 /// packed base. Covers `_Alignas(16)` and 16-byte aggregates.
@@ -100,13 +100,13 @@ pub(crate) fn data_image_align(declared: usize) -> usize {
 
 /// Minimum alignment of the thread-local image: the boundary every
 /// object wider than a byte is placed on.
-pub(crate) const TLS_ALIGN_MIN: usize = 8;
+pub const TLS_ALIGN_MIN: usize = 8;
 
 /// Alignment of the thread-local image, given the largest alignment among
 /// its objects. The loader places each thread's copy on it, so it is the
 /// ELF `PT_TLS` `p_align` and the rounding of the block's offset from the
 /// thread pointer.
-pub(crate) fn tls_image_align(declared: usize) -> usize {
+pub fn tls_image_align(declared: usize) -> usize {
     declared.max(TLS_ALIGN_MIN)
 }
 
@@ -297,7 +297,7 @@ pub(crate) fn data_object_extent(
 // ------------------------------------------------------------------
 
 /// How the compaction pass moves one data object.
-pub(crate) trait DataRemap {
+pub trait DataRemap {
     /// Whether `off` names a byte of the image being repacked. An offset
     /// outside it (a TLS-image offset, an `ent_pc`, a sentinel) is not a
     /// `.data` reference and passes through untouched.
@@ -317,13 +317,13 @@ pub(crate) trait DataRemap {
 /// here, past any `.data` offset, until the unit's image is complete and
 /// [`crate::badc_codegen::program::Program::place_zero_region`] moves them past
 /// `data` as its zero-filled storage. Their bytes are never materialized.
-pub(crate) const ZERO_REGION_BASE: i64 = 1 << 40;
+pub const ZERO_REGION_BASE: i64 = 1 << 40;
 
 /// The objects the parser placed in the zero region: its length and
 /// alignment, and the starts, padding and alignment marks of the objects in
 /// it, kept apart from `.data`'s, which a parse rollback truncates by offset.
 #[derive(Debug, Default)]
-pub(crate) struct ZeroRegion {
+pub struct ZeroRegion {
     pub len: usize,
     pub align: usize,
     pub starts: alloc::vec::Vec<i64>,
@@ -333,7 +333,7 @@ pub(crate) struct ZeroRegion {
 
 /// Where a [`ZeroRegion`] stands, for [`ZeroRegion::rewind`].
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct ZeroMark {
+pub struct ZeroMark {
     len: usize,
     align: usize,
     lists: [usize; 3],
@@ -341,7 +341,7 @@ pub(crate) struct ZeroMark {
 
 impl ZeroRegion {
     /// Where the region stands.
-    pub(crate) fn mark(&self) -> ZeroMark {
+    pub fn mark(&self) -> ZeroMark {
         ZeroMark {
             len: self.len,
             align: self.align,
@@ -350,7 +350,7 @@ impl ZeroRegion {
     }
 
     /// Retire the objects placed since `m`.
-    pub(crate) fn rewind(&mut self, m: ZeroMark) {
+    pub fn rewind(&mut self, m: ZeroMark) {
         (self.len, self.align) = (m.len, m.align);
         self.starts.truncate(m.lists[0]);
         self.pads.truncate(m.lists[1]);
@@ -358,7 +358,7 @@ impl ZeroRegion {
     }
 
     /// A provisional offset for `bytes` on `align`.
-    pub(crate) fn reserve(&mut self, align: usize, bytes: usize) -> i64 {
+    pub fn reserve(&mut self, align: usize, bytes: usize) -> i64 {
         let at = self.len.next_multiple_of(align.max(1));
         if at > self.len {
             self.pads.push((
@@ -378,7 +378,7 @@ impl ZeroRegion {
 }
 
 /// Whether `off` is a provisional offset in the zero region.
-pub(crate) fn in_zero_region(off: i64) -> bool {
+pub fn in_zero_region(off: i64) -> bool {
     off >= ZERO_REGION_BASE
 }
 
@@ -418,13 +418,13 @@ impl DataRemap for ZeroRegionPlacement {
 /// Implementations destructure their type exhaustively, so a new
 /// offset-bearing field is a compile error rather than an offset the
 /// compaction pass leaves pointing into repacked bytes.
-pub(crate) trait DataOffsets {
+pub trait DataOffsets {
     fn remap_data_offsets(&mut self, r: &dyn DataRemap);
 }
 
 /// Rewrite a self-anchored offset, collapsing a dropped object to 0 --
 /// the offset of the leading NULL guard, which every image keeps.
-pub(crate) fn remap_self(off: &mut i64, r: &dyn DataRemap) {
+pub fn remap_self(off: &mut i64, r: &dyn DataRemap) {
     if r.in_data(*off) {
         *off = r.remap(*off, *off).unwrap_or(0);
     }
@@ -439,7 +439,7 @@ pub(crate) fn remap_self_u64(off: &mut u64, r: &dyn DataRemap) {
 
 /// Remap a self-anchored offset that goes with its object: `false` once the
 /// object is dropped, rather than a record left on the NULL guard.
-pub(crate) fn remap_kept_u64(off: &mut u64, r: &dyn DataRemap) -> bool {
+pub fn remap_kept_u64(off: &mut u64, r: &dyn DataRemap) -> bool {
     let v = *off as i64;
     if !r.in_data(v) {
         return true;

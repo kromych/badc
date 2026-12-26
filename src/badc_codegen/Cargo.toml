@@ -1,0 +1,43 @@
+[package]
+name = "badc_codegen"
+version = "0.6.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/kromych/badc"
+description = "SSA, optimization, assembly and machine code generation for badc"
+links = "badc_codegen"
+exclude = ["**/tests/**", "**/tests.rs", "**/*_tests.rs"]
+
+# Unit tests that need a source frontend run in badc's test harness.
+[lib]
+path = "lib.rs"
+test = false
+
+[features]
+default = ["std"]
+std = []
+native-emit = ["std"]
+debuginfo = ["native-emit"]
+linker = ["native-emit", "headers"]
+full = [
+    "linker",
+    "native-emit",
+    "debuginfo",
+    "headers",
+    "optimizer",
+    "target-aarch64",
+    "target-x86_64",
+    "target-wasm",
+    "inline-asm",
+    "assembler",
+    "listing",
+]
+listing = ["native-emit"]
+headers = []
+optimizer = []
+target-aarch64 = []
+target-x86_64 = []
+target-wasm = []
+inline-asm = []
+assembler = ["inline-asm"]
+codegen_test = ["std"]

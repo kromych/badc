@@ -59,7 +59,7 @@ pub(crate) mod pe_rsrc;
 pub(crate) mod relr;
 pub(crate) mod section_table;
 pub(crate) mod sha1;
-pub(crate) mod sha256;
+pub mod sha256;
 #[cfg(feature = "std")]
 pub(crate) mod so_versions;
 #[cfg(feature = "std")]
@@ -159,7 +159,7 @@ pub(crate) fn apply_merged_dwarf_data_reloc(
 /// the PE `.rdata` tail) so decoders never walk into it.
 #[cfg(feature = "native-emit")]
 fn provenance_comment() -> Vec<u8> {
-    let mut v = crate::OUTPUT_MARKER.as_bytes().to_vec();
+    let mut v = crate::badc_codegen::OUTPUT_MARKER.as_bytes().to_vec();
     v.push(0);
     v
 }
@@ -498,7 +498,7 @@ fn bss_segregation_disabled() -> bool {
 }
 
 #[cfg(feature = "native-emit")]
-pub(crate) fn emit_native_reporting(
+pub fn emit_native_reporting(
     program: Program,
     target: Target,
     options: NativeOptions,

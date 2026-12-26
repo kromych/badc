@@ -5,7 +5,7 @@ use crate::badc_codegen::ir::{BinOp, LoadKind, StoreKind, ValueId};
 use crate::badc_codegen::softfloat::Format;
 
 impl SsaBuilder {
-    pub(crate) fn store_wide_float(&mut self, at: ValueId, image: u128) {
+    pub fn store_wide_float(&mut self, at: ValueId, image: u128) {
         let lo = self.imm(image as i64);
         self.store(at, lo, StoreKind::I64);
         let hi = self.imm((image >> 64) as i64);
@@ -14,7 +14,7 @@ impl SsaBuilder {
     }
 
     /// Clear or flip the sign of the value at `at` in its own format.
-    pub(crate) fn change_float_sign(&mut self, at: ValueId, fmt: Format, abs: bool) {
+    pub fn change_float_sign(&mut self, at: ValueId, fmt: Format, abs: bool) {
         let sign = if fmt == Format::F80 { 0x8000 } else { i64::MIN };
         let p = self.binop_imm(BinOp::Add, at, 8);
         let hi = self.load(p, LoadKind::I64);
@@ -29,7 +29,7 @@ impl SsaBuilder {
 
 /// The libgcc routine by its binary128 name and, for a comparison, the
 /// relation of its result to zero that makes the comparison true.
-pub(crate) fn routine(op: BinOp) -> (&'static str, Option<BinOp>) {
+pub fn routine(op: BinOp) -> (&'static str, Option<BinOp>) {
     match op {
         BinOp::Fadd | BinOp::Add => ("__addtf3", None),
         BinOp::Fsub | BinOp::Sub => ("__subtf3", None),

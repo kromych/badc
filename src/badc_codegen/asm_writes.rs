@@ -10,7 +10,7 @@ use crate::badc_codegen::target::Target;
 /// each register it names and each one its instructions write implicitly, less
 /// the stack and frame pointers. An asm block whose clobbers the language infers
 /// takes these.
-pub(crate) fn asm_template_writes(target: Target, template: &[u8]) -> (u32, u32) {
+pub fn asm_template_writes(target: Target, template: &[u8]) -> (u32, u32) {
     use crate::badc_codegen::asm::{AsmComments, strip_asm_comments};
     let a64 = target.is_aarch64();
     let raw = alloc::string::String::from_utf8_lossy(template);

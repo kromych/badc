@@ -14,7 +14,7 @@ use core::fmt;
 pub struct Code(u16);
 
 impl Code {
-    pub(crate) const fn new(value: u16) -> Self {
+    pub const fn new(value: u16) -> Self {
         Self(value)
     }
 

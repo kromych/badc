@@ -276,7 +276,7 @@ impl Host for CtfeHost {
 /// sandbox. Returns the raw scalar result (`i64`, or `f64::to_bits() as i64` for
 /// floating-point returns) or an error if the call performs an impure operation
 /// or exceeds the step / recursion budget.
-pub(crate) fn run_ctfe_call(
+pub fn run_ctfe_call(
     funcs: &[FunctionSsa],
     data: &[u8],
     entry_pc: usize,
@@ -306,7 +306,7 @@ pub(crate) fn run_ctfe_call(
 /// Execute a struct-returning `constexpr` function call in the CTFE sandbox
 /// and return the raw bytes of the returned aggregate.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn run_ctfe_agg_call(
+pub fn run_ctfe_agg_call(
     funcs: &[FunctionSsa],
     data: &[u8],
     entry_pc: usize,

@@ -281,7 +281,7 @@ impl Target {
 
     /// Whether an object without an inline atomic width can use the
     /// size-taking libatomic ABI.
-    pub(crate) fn has_atomic_libcalls(self) -> bool {
+    pub fn has_atomic_libcalls(self) -> bool {
         matches!(
             self,
             Target::LinuxX64 | Target::LinuxAarch64 | Target::MacOSAarch64
@@ -704,7 +704,7 @@ pub enum CodeModel {
 /// The instruction set the lowering emits for a target. The object
 /// writers name the same choice [`Machine`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Arch {
+pub enum Arch {
     Aarch64,
     X86_64,
     Wasm32,
@@ -723,7 +723,7 @@ pub(crate) enum Arch {
 /// xmm6..xmm15 callee-saved) and `SysV` is [`Target::LinuxX64`]'s. See
 /// [`Target::abi_row`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
-pub(crate) enum CallConv {
+pub enum CallConv {
     /// The target's own convention.
     #[default]
     Target,
@@ -746,7 +746,7 @@ pub(crate) enum CallConv {
 /// `MAX_FRAME_ALIGN`. 64 KiB is the largest page size in common use and the
 /// granularity a PE image loads at; a Mach-O image keeps less
 /// (`BinaryFormat::max_object_align`).
-pub(crate) const MAX_STATIC_ALIGN: usize = 65536;
+pub const MAX_STATIC_ALIGN: usize = 65536;
 
 /// Windows PE subsystem selector, mirroring `<winnt.h>`'s
 /// `IMAGE_SUBSYSTEM_*`. The PE writer reads it for the optional

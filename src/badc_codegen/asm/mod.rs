@@ -22,21 +22,21 @@ mod template;
 mod text;
 mod unit;
 
-pub(crate) use unit::AsmUnit;
+pub use unit::AsmUnit;
 pub use unit::{AssemblerOptions, assemble};
 
 #[cfg(test)]
 mod tests;
 
 pub(crate) use align::*;
-pub(crate) use constraint::*;
+pub use constraint::*;
 pub(crate) use directive::*;
 pub(crate) use expr::*;
 pub(crate) use macros::*;
 
 /// The error a build without the `inline-asm` feature gives an `asm`
 /// statement.
-pub(crate) const NO_INLINE_ASM: &str =
+pub const NO_INLINE_ASM: &str =
     "this build of badc has no inline assembler (the `inline-asm` feature)";
 
 /// The error a build without the `assembler` feature gives file-scope
@@ -49,4 +49,4 @@ pub(crate) use section::*;
 pub(crate) use sink::*;
 pub(crate) use source::*;
 pub(crate) use template::*;
-pub(crate) use text::*;
+pub use text::*;

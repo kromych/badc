@@ -111,7 +111,7 @@ const SECTION_ATTRIBUTES: [(&str, u32); 8] = [
 /// A section specifier `segname,sectname[,type[,attributes[,stub size]]]`
 /// as ld64's assembler and clang read one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct MachOSection<'a> {
+pub struct MachOSection<'a> {
     pub seg: &'a str,
     pub sect: &'a str,
     /// The `section_64` flags: the type and the attributes.
@@ -120,7 +120,7 @@ pub(crate) struct MachOSection<'a> {
 }
 
 impl<'a> MachOSection<'a> {
-    pub(crate) fn parse(spec: &'a str) -> Result<Self, &'static str> {
+    pub fn parse(spec: &'a str) -> Result<Self, &'static str> {
         Self::from_fields(spec.split(','))
     }
 
@@ -185,7 +185,7 @@ impl<'a> MachOSection<'a> {
 
     /// How badc's ELF objects carry the section for a function (`code`) or
     /// an object; the segment decides the access, as ld64 places it.
-    pub(crate) fn elf_form(&self, code: bool) -> Result<ElfForm, alloc::string::String> {
+    pub fn elf_form(&self, code: bool) -> Result<ElfForm, alloc::string::String> {
         if !self.kind_is_modeled() {
             let ty = self.kind_name();
             return Err(alloc::format!(
@@ -295,7 +295,7 @@ pub(crate) fn literal_type(size: u8) -> u32 {
 }
 
 /// A Mach-O section as badc's ELF objects carry it ([`MachOSection::elf_form`]).
-pub(crate) struct ElfForm {
+pub struct ElfForm {
     pub name: alloc::string::String,
     pub flags: alloc::string::String,
     pub nobits: bool,

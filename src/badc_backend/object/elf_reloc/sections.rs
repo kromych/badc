@@ -105,7 +105,7 @@ impl<'a> RelocWriter<'a> {
         }
         let mut strings: Vec<&str> = Vec::new();
         if !program.asm_unit {
-            strings.push(crate::OUTPUT_MARKER);
+            strings.push(crate::badc_codegen::OUTPUT_MARKER);
         }
         strings.extend(program.asm_idents.iter().map(|s| s.as_str()));
         let comment = (!strings.is_empty()).then(|| {

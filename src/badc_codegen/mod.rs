@@ -4,6 +4,26 @@
 //! Native lowering assigns registers and emits code and fixups for the
 //! object writers. WebAssembly lowering builds a module for its writer.
 
+/// Keep the driver banner and the reproducible object marker in step.
+#[macro_export]
+macro_rules! compiler_version {
+    (gnu) => { "4.3.0" };
+    (line $(, $tail:expr)*) => {
+        concat!(
+            "badc ",
+            env!("CARGO_PKG_VERSION"),
+            " (gcc-compatible, GNU C ",
+            $crate::compiler_version!(gnu),
+            $($tail,)*
+            ")"
+        )
+    };
+}
+
+/// Stable producer string for object files. The driver adds its own build
+/// provenance only when reporting its version to a user.
+pub const OUTPUT_MARKER: &str = compiler_version!(line);
+
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -19,13 +39,13 @@ mod options;
 mod symbols;
 mod unwind;
 
-pub(crate) use abi::*;
+pub use abi::*;
 pub(crate) use fixups::*;
 pub use fixups::{
     CompactUnwind, DataImportBind, EhFrameBlock, EhFrameField, EhFrameTarget, ExportForm,
     NamedSection, PointerSlot,
 };
-pub(crate) use options::*;
+pub use options::*;
 pub use options::{
     BuildId, DEFAULT_SSP_BUFFER_SIZE, ElfImageOptions, EntryArea, ExecForm, FixedReg, FixedRegs,
     GuardCfLink, GuardSeg, GuardSlot, GuardSymbol, GuardTableSymbol, Hardening, IndirectBranch,
@@ -34,36 +54,36 @@ pub use options::{
     stack_guard_sysreg,
 };
 pub use symbols::InitFiniArrays;
-pub(crate) use symbols::*;
+pub use symbols::*;
 pub(crate) use unwind::*;
 
 pub(crate) mod aarch64_isa;
 pub(crate) mod aarch64_simd;
 pub(crate) mod aarch64_sve;
-pub(crate) mod asm;
+pub mod asm;
 pub mod bigint;
 pub(crate) mod crt_symbols;
 pub mod diag;
 #[cfg_attr(not(feature = "native-emit"), allow(dead_code))]
 pub(crate) mod elf_reloc_types;
-pub(crate) mod error;
-pub(crate) mod ir;
+pub mod error;
+pub mod ir;
 #[cfg(feature = "std")]
 pub(crate) mod jobserver;
-pub(crate) mod layout;
-pub(crate) mod line_marker;
-pub(crate) mod mach_o_name;
-pub(crate) mod op;
-pub(crate) mod program;
-pub(crate) mod simd;
+pub mod layout;
+pub mod line_marker;
+pub mod mach_o_name;
+pub mod op;
+pub mod program;
+pub mod simd;
 pub mod softfloat;
-pub(crate) mod softfp;
-pub(crate) mod symbol;
-pub(crate) mod target;
+pub mod softfp;
+pub mod symbol;
+pub mod target;
 #[cfg(test)]
 pub(crate) mod test_targets;
 pub(crate) mod threads;
-pub(crate) mod types;
+pub mod types;
 pub(crate) mod wasm_simd;
 pub(crate) mod x86_isa;
 pub(crate) mod x86_simd;
@@ -90,27 +110,24 @@ pub(crate) mod aarch64;
 // the walker once struct arguments / returns route through the host
 // ABI; the rules + unit tests land first as a standalone unit.
 #[allow(dead_code)]
-pub(crate) mod abi_classify;
-pub(crate) mod aggregate;
+pub mod abi_classify;
+pub mod aggregate;
 pub(crate) mod asm_fold;
-#[cfg(feature = "c3")]
 mod asm_writes;
 mod c_library;
-#[cfg(feature = "c3")]
-pub(crate) use asm_writes::asm_template_writes;
+pub use asm_writes::asm_template_writes;
 pub use c_library::CExport;
 pub(crate) mod listing;
 pub(crate) mod magic;
 pub(crate) mod map_syms;
-pub(crate) mod passes;
-pub(crate) mod ssa;
-#[cfg(any(feature = "hare", feature = "zig"))]
+pub mod passes;
+pub mod ssa;
 mod va_arg;
 pub use ssa::reg_alloc::{AllocationStats, allocation_stats};
 #[cfg(feature = "target-wasm")]
 #[cfg_attr(not(feature = "native-emit"), allow(dead_code))]
-pub(crate) mod wasm;
-pub(crate) mod x86_64;
+pub mod wasm;
+pub mod x86_64;
 
 /// The link tests check the emitter's recorded unwind steps against it.
 #[cfg(all(test, feature = "linker", badc_x86_64))]
@@ -932,7 +949,7 @@ fn pow2_align(align: u32) -> u32 {
 
 /// Alignment storage that is `base`-aligned guarantees at byte offset
 /// `off`: the largest power of two dividing both.
-pub(crate) fn offset_align(base: u32, off: i64) -> u32 {
+pub fn offset_align(base: u32, off: i64) -> u32 {
     let base = pow2_align(base);
     if off == 0 {
         return base;
@@ -1082,7 +1099,7 @@ pub(crate) fn emit_ssa_dump(build: &mut Build) {
 }
 
 /// Write out `--dump-ssa` text a caller kept until its build was final.
-pub(crate) fn print_ssa_dump(dump: &str) {
+pub fn print_ssa_dump(dump: &str) {
     #[cfg(feature = "std")]
     eprint!("{dump}");
     #[cfg(not(feature = "std"))]
@@ -2194,7 +2211,7 @@ pub(crate) fn zeroed_bytes(len: usize) -> Option<alloc::vec::Vec<u8>> {
 ///
 /// Picked well above `STACK_BASE` (0x1000_0000) so a runaway data segment
 /// can't accidentally collide with code addresses.
-pub(crate) const CODE_BASE: usize = 0x2000_0000;
+pub const CODE_BASE: usize = 0x2000_0000;
 
 /// The bytes above [`CODE_BASE`] that code addresses take; no data object,
 /// heap block included, lies in them.

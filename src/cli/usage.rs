@@ -59,7 +59,7 @@ Output mode -- pick at most one (defaults to a native binary):
                            `<soname> <symbol>` per line, and exit.
   --dump-c-library         Print the C library the bundled headers
                            describe for --target, as
-                           libc/bindings/<target>.txt records it, and
+                           src/badc_codegen/bindings/<target>.txt records it, and
                            exit.
   --dump-native-link <obj>...
                            Merge the relocatable objects and print the

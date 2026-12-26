@@ -234,7 +234,6 @@ pub struct TypedefLayout {
 /// `DW_AT_language` of a C unit.
 pub const DW_LANG_C99: u8 = 0x0c;
 /// `DW_AT_language` of a Zig unit (std's `dwarf/LANG.zig`).
-#[cfg(feature = "zig")]
 pub const DW_LANG_ZIG: u8 = 0x27;
 
 #[derive(Debug, Clone)]
@@ -403,22 +402,22 @@ pub struct Program {
     pub code_relocs: Vec<CodeReloc>,
     /// `(ent_pc, binding index)` of each libc trampoline: the function a static
     /// initializer stores in place of a binding's load-time address.
-    pub(crate) sys_trampolines: Vec<(u64, i64)>,
+    pub sys_trampolines: Vec<(u64, i64)>,
     /// A data slot naming a trampoline names the binding's import instead: the
     /// address code takes, as C99 6.5.9p6 requires of two pointers to one function.
-    pub(crate) bind_trampoline_slots: bool,
+    pub bind_trampoline_slots: bool,
     /// References name a weak definition by its symbol (relocatable output).
-    pub(crate) weak_refs_by_name: bool,
+    pub weak_refs_by_name: bool,
     /// References name an interposable definition by its symbol, so the link
     /// decides its preemption (position-independent ELF relocatable output);
     /// see [`crate::badc_codegen::symbol::Symbol::is_interposable_definition`].
-    pub(crate) interposable_refs: bool,
+    pub interposable_refs: bool,
     /// `-fno-plt` in effect: a call to a function the link resolves goes
     /// through the address its GOT entry holds.
-    pub(crate) no_plt_calls: bool,
+    pub no_plt_calls: bool,
     /// `-ffp-contract=fast`: `-O` contracts any product the add or subtract
     /// using it is the only use of, not only a contractible one.
-    pub(crate) fp_contract_fast: bool,
+    pub fp_contract_fast: bool,
     /// Address-constant initializers of `_Thread_local` objects (C99
     /// 6.7.8p4). `data_offset` is a byte offset into [`Self::tls_data`],
     /// the initialization template the runtime copies per thread; the
@@ -466,7 +465,7 @@ pub struct Program {
     ///   exist on disk.
     ///
     /// The VM ignores this field; only `emit_native` reaches for it.
-    pub(crate) dylibs: Vec<DylibSpec>,
+    pub dylibs: Vec<DylibSpec>,
     /// Bytecode PC of a user-defined `DllMain` function, if the
     /// source declared one. Used by the PE writer for
     /// `--shared` output: when present, `AddressOfEntryPoint`
@@ -525,7 +524,7 @@ pub struct Program {
     /// The DWARF emitter walks member offsets and bitfield layouts
     /// to produce `DW_TAG_structure_type` and `DW_TAG_union_type` DIEs.
     pub structs: Vec<crate::badc_codegen::types::StructDef>,
-    pub(crate) quals: crate::badc_codegen::types::QualifierTable,
+    pub quals: crate::badc_codegen::types::QualifierTable,
     /// The file-scope typedef names and the layouts of the types they name.
     pub typedefs: Vec<TypedefLayout>,
     /// Each file-scope function, extern object, and named record's member
@@ -566,17 +565,17 @@ pub struct Program {
     pub auto_includes: Vec<AutoInclude>,
     /// `-ffreestanding`: an `_Atomic` object takes the freestanding layout
     /// ([`crate::badc_codegen::types::atomic_layout`]).
-    pub(crate) freestanding: bool,
+    pub freestanding: bool,
     /// The x86 extensions the unit targets (`-m<ext>`, `-march=`), which
     /// decide the vector widths its operations lower at.
-    pub(crate) x86_features: crate::badc_codegen::X86Features,
+    pub x86_features: crate::badc_codegen::X86Features,
     /// `-mno-sse` / `-mgeneral-regs-only`: no operation lowers to the
     /// vector registers.
-    pub(crate) no_fp_regs: bool,
+    pub no_fp_regs: bool,
     /// `-msimd128`: 16-byte vectors and the vectorizer use Wasm `v128`.
-    pub(crate) wasm_simd128: bool,
+    pub wasm_simd128: bool,
     /// `-fno-builtin` leaves a call to the C library `strlen` foldable.
-    pub(crate) strlen_folds: bool,
+    pub strlen_folds: bool,
     /// Source-declared Windows subsystem. Set by
     /// `#pragma subsystem(<kind>)`; `None` falls back to the
     /// PE writer's default (`Console`). Read only by the PE
@@ -584,13 +583,13 @@ pub struct Program {
     /// field.
     pub subsystem: Option<crate::badc_codegen::target::Subsystem>,
     /// The function bodies, in the form the frontend hands them over.
-    pub(crate) bodies: crate::badc_codegen::ssa::bodies::Bodies,
+    pub bodies: crate::badc_codegen::ssa::bodies::Bodies,
     /// Symbol-table snapshot taken at `compile()` close. The AST
     /// walker reads `array_size` (for the C99 6.3.2.1p3
     /// array-to-pointer decay detection) and `type_` (for
     /// `Decl::Local` width selection) off this slice. Empty for
     /// `Program` shapes built outside the parser pipeline.
-    pub(crate) symbols: alloc::vec::Vec<crate::badc_codegen::symbol::Symbol>,
+    pub symbols: alloc::vec::Vec<crate::badc_codegen::symbol::Symbol>,
     /// Cross-TU user-function imports surfaced by the parser
     /// for the `-c` (`OutputKind::Relocatable`) path. Each
     /// entry is `(placeholder_pc, symbol_name)`:
@@ -605,7 +604,7 @@ pub struct Program {
     /// `pc_to_native`. Empty for builds without
     /// `CompileOptions::no_entry_point`; the regular single-
     /// TU compile errors out on undefined externs earlier.
-    pub(crate) extern_function_imports: alloc::vec::Vec<(usize, alloc::string::String)>,
+    pub extern_function_imports: alloc::vec::Vec<(usize, alloc::string::String)>,
     /// Functions tagged `__attribute__((constructor))` /
     /// `((destructor))`, in source order. The native emit path lowers
     /// these into `.init_array` / `.fini_array`; the VM and JIT run
@@ -740,7 +739,7 @@ impl Program {
 
     /// Move the objects the parser placed in the zero region past `data`, on
     /// the region's alignment, as the image's zero-filled storage.
-    pub(crate) fn place_zero_region(&mut self, region: crate::badc_codegen::layout::ZeroRegion) {
+    pub fn place_zero_region(&mut self, region: crate::badc_codegen::layout::ZeroRegion) {
         let crate::badc_codegen::layout::ZeroRegion {
             len,
             align,
@@ -889,7 +888,7 @@ impl Program {
     /// [`Self::external_definitions`] with the names a link also takes each to
     /// define, with its weakness: on a Windows target, a table function's
     /// other name ([`program_alias`](crate::badc_codegen::crt_symbols::program_alias)).
-    pub(crate) fn link_definitions(&self) -> (BTreeSet<String>, BTreeSet<String>) {
+    pub fn link_definitions(&self) -> (BTreeSet<String>, BTreeSet<String>) {
         use crate::badc_codegen::crt_symbols::program_alias;
         let (mut strong, mut weak) = self.external_definitions();
         if self.target.is_windows() {
@@ -1341,9 +1340,9 @@ pub struct Binding {
 #[cfg(feature = "linker")]
 /// One source, compiled, with the external names it defines.
 pub struct Member {
-    pub(crate) program: Program,
-    pub(crate) strong: BTreeSet<String>,
-    pub(crate) weak: BTreeSet<String>,
+    pub program: Program,
+    pub strong: BTreeSet<String>,
+    pub weak: BTreeSet<String>,
 }
 
 #[cfg(test)]

@@ -265,7 +265,7 @@ void cfmakeraw(struct termios *termios_p);
 // redefined the codes to match, keeping the index form as the
 // compatibility definition. The import is pinned at the ABI floor, so
 // these name the index form on every glibc from the floor up; see
-// libc/versions/minimums.txt. Elsewhere a code is the rate itself.
+// src/badc_codegen/versions/minimums.txt. Elsewhere a code is the rate itself.
 #ifndef B0
 #define B0 0
 #endif

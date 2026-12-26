@@ -811,7 +811,6 @@ pub(crate) fn clobber_by_name(name: &str) -> Option<(u32, u32)> {
 /// The `(gpr, fpr)` masks of the registers instruction `name` writes without
 /// an operand naming them (Arm ARM C6.2): the branch-with-link forms and the
 /// LR-signing hints write x30, the `1716` pointer-authentication hints x17.
-#[cfg(feature = "c3")]
 pub(crate) fn implicit_writes(name: &str) -> (u32, u32) {
     match name {
         "bl" | "blr" | "blraa" | "blraaz" | "blrab" | "blrabz" | "paciasp" | "pacibsp"

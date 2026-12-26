@@ -15,7 +15,7 @@ use crate::badc_codegen::program::Program;
 use crate::badc_codegen::symbol::Symbol;
 
 /// A body's entry pc and the names it goes by.
-pub(crate) struct Head<'a> {
+pub struct Head<'a> {
     pub ent_pc: usize,
     /// The assembler name, which asm templates and the link see.
     pub link_name: &'a str,
@@ -26,16 +26,14 @@ pub(crate) struct Head<'a> {
 
 /// The inputs of a lowering to SSA that the lowering's options fix.
 #[derive(Clone, Copy)]
-pub(crate) struct BodyOptions {
+pub struct BodyOptions {
     pub target: Target,
     pub optimize: bool,
     pub jump_tables: bool,
 }
 
 /// A frontend's function bodies as the backend reads them.
-pub(crate) trait FunctionBodies:
-    DataOffsets + core::fmt::Debug + Send + core::any::Any
-{
+pub trait FunctionBodies: DataOffsets + core::fmt::Debug + Send + core::any::Any {
     /// Every body.
     fn heads<'a>(&'a self, symbols: &'a [Symbol]) -> Vec<Head<'a>>;
     /// The bodies a root of `graph` reaches, every object live under `all_data`.
@@ -67,10 +65,10 @@ pub(crate) trait FunctionBodies:
 }
 
 /// A unit's [`FunctionBodies`].
-pub(crate) struct Bodies(Box<dyn FunctionBodies>);
+pub struct Bodies(Box<dyn FunctionBodies>);
 
 impl Bodies {
-    pub(crate) fn new(bodies: impl FunctionBodies) -> Self {
+    pub fn new(bodies: impl FunctionBodies) -> Self {
         Bodies(Box::new(bodies))
     }
 
@@ -114,7 +112,7 @@ impl core::ops::DerefMut for Bodies {
 
 /// Bodies a frontend lowered to SSA itself.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct SsaBodies(pub(crate) Vec<FunctionSsa>);
+pub struct SsaBodies(pub Vec<FunctionSsa>);
 
 /// Resolve calls and stack switches before any pass can reuse frame slots.
 /// A function pointer can reach a different body through memory or an
@@ -316,7 +314,7 @@ pub(crate) fn prebuilt(program: &Program) -> &[FunctionSsa] {
 }
 
 /// Each import binding `funcs` call or take the address of, first use first.
-pub(crate) fn ssa_imports(funcs: &[FunctionSsa], used: &mut dyn FnMut(i64)) {
+pub fn ssa_imports(funcs: &[FunctionSsa], used: &mut dyn FnMut(i64)) {
     for func in funcs {
         for inst in &func.insts {
             if let Inst::CallExt { binding_idx, .. } | Inst::ImmExtCode(binding_idx) = inst {
@@ -333,7 +331,7 @@ pub(crate) fn ssa_imports(funcs: &[FunctionSsa], used: &mut dyn FnMut(i64)) {
 
 /// The functions a body the compiler built in SSA calls or takes the
 /// address of.
-pub(crate) fn synthetic_body_edges(f: &FunctionSsa, work: &mut Vec<Node>) {
+pub fn synthetic_body_edges(f: &FunctionSsa, work: &mut Vec<Node>) {
     for inst in &f.insts {
         if let Inst::Call { target_pc: pc, .. } | Inst::ImmCode(pc) = inst {
             work.push(Node::Func(*pc));
@@ -413,7 +411,6 @@ mod tests {
         }
     }
 
-    #[cfg(any(feature = "c3", feature = "fortran", feature = "hare"))]
     fn check_returns_twice_import(program: &super::Program) {
         for optimize in [false, true] {
             let funcs =
@@ -428,7 +425,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "c3")]
     #[test]
     fn returns_twice_uses_the_c3_link_name() {
         let program = crate::c3::compile_source_with_options(
@@ -447,7 +443,6 @@ mod tests {
         check_returns_twice_import(&program);
     }
 
-    #[cfg(feature = "hare")]
     #[test]
     fn returns_twice_uses_the_hare_link_name() {
         let program = crate::hare::compile_source(
@@ -463,7 +458,6 @@ mod tests {
         check_returns_twice_import(&program);
     }
 
-    #[cfg(feature = "fortran")]
     #[test]
     fn returns_twice_uses_the_fortran_binding_label() {
         let program = crate::fortran::compile_source_with_options(
@@ -494,7 +488,6 @@ mod tests {
         check_returns_twice_import(&program);
     }
 
-    #[cfg(feature = "modula2")]
     #[test]
     fn returns_twice_guards_a_modula2_procedure_parameter() {
         let target = Target::LinuxX64;

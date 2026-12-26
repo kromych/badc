@@ -14,7 +14,7 @@ static ISSUED: AtomicU64 = AtomicU64::new(0);
 /// A vector whose every mutable access drops its stamp. Reading the stamp
 /// of one that holds none issues a fresh one, so two equal stamps name
 /// the same contents: the same array, or a clone of it, unwritten since.
-pub(crate) struct Stamped<T> {
+pub struct Stamped<T> {
     items: Vec<T>,
     /// Zero while none is held. Readers that race to issue one keep the
     /// first that lands.

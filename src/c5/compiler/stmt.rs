@@ -126,14 +126,21 @@ impl BlockShadow {
     }
 }
 
-impl crate::badc_codegen::symbol::ScopedBinding {
+/// C declarations update a binding through frontend-specific types.
+pub(super) trait BindingExt {
+    fn complete_enum(&mut self, c: &super::enum_decl::EnumCompletion);
+    fn fn_entity(&self) -> FnEntity;
+    fn set_fn_entity(&mut self, e: &FnEntity);
+}
+
+impl BindingExt for crate::badc_codegen::symbol::ScopedBinding {
     /// Rewrite the binding's types an enum definition completes.
-    pub(super) fn complete_enum(&mut self, c: &super::enum_decl::EnumCompletion) {
+    fn complete_enum(&mut self, c: &super::enum_decl::EnumCompletion) {
         c.ty(&mut self.type_, &mut self.incomplete_enum_tag);
         c.fn_type(&mut self.fn_type);
     }
 
-    pub(super) fn fn_entity(&self) -> FnEntity {
+    fn fn_entity(&self) -> FnEntity {
         FnEntity {
             class: self.class,
             type_: self.type_,
@@ -146,7 +153,7 @@ impl crate::badc_codegen::symbol::ScopedBinding {
         }
     }
 
-    pub(super) fn set_fn_entity(&mut self, e: &FnEntity) {
+    fn set_fn_entity(&mut self, e: &FnEntity) {
         self.class = e.class;
         self.type_ = e.type_;
         self.incomplete_enum_tag = e.incomplete_enum_tag;

@@ -37,7 +37,7 @@ pub(crate) fn link_position(i: usize, ahead: usize) -> usize {
 /// the first weak one. Every other unit refers to it by name. Two strong
 /// ones are an error unless both are members of the same COMDAT group.
 #[cfg(feature = "linker")]
-pub(crate) fn settle(units: &mut [Program]) -> Result<(), C5Error> {
+pub fn settle(units: &mut [Program]) -> Result<(), C5Error> {
     let member = |unit: &Program, name: &str| {
         unit.symbols
             .iter()

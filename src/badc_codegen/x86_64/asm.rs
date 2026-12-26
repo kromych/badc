@@ -550,7 +550,6 @@ pub(crate) fn numbered_clobber(n: u32, clang: bool) -> Option<(u32, u32)> {
 
 /// Whether `name` is an instruction prefix written as its own word (`lock`,
 /// `rep`, a segment override), and whether it repeats a string operation.
-#[cfg(feature = "c3")]
 pub(crate) fn prefix_kind(name: &str) -> Option<bool> {
     match mnemonic_by_name(name)? {
         Mnemonic::Prefix(b) => Some(matches!(b, 0xF2 | 0xF3)),
@@ -563,7 +562,6 @@ pub(crate) fn prefix_kind(name: &str) -> Option<bool> {
 /// `operands` counts its explicit operands; `rep` marks a repeat prefix. The
 /// TDX calls return in registers their leaf selects, so they take every
 /// general register but the stack and frame pointers.
-#[cfg(feature = "c3")]
 pub(crate) fn implicit_writes(name: &str, operands: usize, rep: bool) -> (u32, u32) {
     const AX: u32 = 1;
     const CX: u32 = 1 << 1;
@@ -680,7 +678,7 @@ fn named_reg_operand(name: &str) -> Option<AsmOpnd> {
 /// Map an AT&T register name (without the `%` prefix) to its
 /// architectural number and access size. Covers the 8/16/32/64-bit
 /// names for the 16 GPRs.
-pub(crate) fn reg_by_name(name: &str) -> Option<(u8, AsmRegSize)> {
+pub fn reg_by_name(name: &str) -> Option<(u8, AsmRegSize)> {
     use AsmRegSize::*;
     let n = name;
     if let Some(i) = GPR_Q.iter().position(|&r| r == n) {

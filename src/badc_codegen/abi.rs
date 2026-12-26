@@ -10,7 +10,7 @@ use super::*;
 /// it. Built from a [`ResolvedImport::return_type_tag`] via
 /// [`return_extension`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ReturnExt {
+pub enum ReturnExt {
     /// Already 64-bit (pointer, `long long`, LP64 `long`, FP), or no
     /// value at all (`void`) -- the caller takes the host return
     /// register as it is.
@@ -57,7 +57,7 @@ pub(crate) fn call_result_extension(
 /// per-arch emitter turns each variant into the right load /
 /// store instruction pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ArgPlacement {
+pub enum ArgPlacement {
     /// Goes into this integer arg register (one of `Abi::int_arg_regs`).
     IntReg(u8),
     /// Goes into a floating-point arg register. Index is the
@@ -126,7 +126,7 @@ impl ArgPlacement {
 /// the emitter picks the integer vs FP load without re-deriving the
 /// class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ClassReg {
+pub struct ClassReg {
     pub reg: u8,
     pub is_fp: bool,
 }
@@ -134,7 +134,7 @@ pub(crate) struct ClassReg {
 /// Per-call argument plan + the host outgoing-args reservation
 /// the call site has to pre-allocate before staging the args.
 #[derive(Debug, Clone)]
-pub(crate) struct CallPlan {
+pub struct CallPlan {
     /// One entry per c5-stack arg, in source order. Length
     /// matches `arg_count`.
     pub placements: alloc::vec::Vec<ArgPlacement>,
@@ -280,7 +280,7 @@ pub(crate) fn plan_call_args(
 /// alignment, which the placement carries to the marshalling site.
 #[derive(Clone)]
 #[allow(dead_code)] // constructed by the per-arch emit's struct path
-pub(crate) struct ArgAgg {
+pub struct ArgAgg {
     pub class: abi_classify::AggClass,
     pub size: u32,
     pub align: u32,
@@ -294,7 +294,7 @@ pub(crate) struct ArgAgg {
 impl ArgAgg {
     /// An SVE vector, or predicate when `pred`, which the planner places
     /// by [`abi_classify::AggClass::Scalable`]'s rule.
-    pub(crate) fn scalable(pred: bool) -> Self {
+    pub fn scalable(pred: bool) -> Self {
         Self {
             class: abi_classify::AggClass::Scalable { pred },
             size: 8,
@@ -305,7 +305,7 @@ impl ArgAgg {
     }
 
     /// The classification every call site and callee entry takes for `desc`.
-    pub(crate) fn new(desc: &crate::badc_codegen::ir::AggDesc, abi: Abi) -> Self {
+    pub fn new(desc: &crate::badc_codegen::ir::AggDesc, abi: Abi) -> Self {
         Self {
             class: abi_classify::classify_aggregate(desc, abi, false),
             size: desc.size,
@@ -742,7 +742,7 @@ pub(crate) fn plan_call_args_aggs(
 /// parameter passed by value. Mirrors the caller's
 /// [`plan_call_args_aggs`] so both ends agree on register
 /// assignment.
-pub(crate) fn plan_param_regs_aggs(
+pub fn plan_param_regs_aggs(
     n_params: usize,
     fp_mask: &crate::badc_codegen::ir::FpMask,
     abi: Abi,
@@ -826,7 +826,7 @@ pub(crate) fn return_extension(return_type_tag: i64, target: Target) -> ReturnEx
 /// return leaves the rest of the register unspecified): `long` on LLP64,
 /// and the types narrower than `int` on every target. A caller reading such
 /// a result above the type's width extends it itself.
-pub(crate) fn return_rides_low_word(return_type_tag: i64, target: Target) -> bool {
+pub fn return_rides_low_word(return_type_tag: i64, target: Target) -> bool {
     use crate::badc_codegen::types as ty_helpers;
     use crate::badc_codegen::types::Ty;
     if ty_helpers::is_void_ty(return_type_tag) {
@@ -858,7 +858,7 @@ pub(crate) fn return_rides_low_word(return_type_tag: i64, target: Target) -> boo
 /// both arches without a big sum type at the use site -- the
 /// per-arch lowering wraps the bytes in its own `Reg`.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Abi {
+pub struct Abi {
     /// Arch the lowering should produce instructions for. The
     /// `lower_for` dispatch already keys on this, but having it
     /// inside `Abi` lets ABI-aware helpers (entry stubs, fixup
@@ -968,7 +968,7 @@ impl Abi {
     /// (`position_indexed_args`, shadow space, no `al`) and from
     /// the aarch64 targets. The caller passes the real `fp_arg_mask`
     /// for such a callee so floating-point varargs land in xmm0..xmm7.
-    pub(crate) fn sysv_host_variadic(self) -> bool {
+    pub fn sysv_host_variadic(self) -> bool {
         matches!(self.arch, Arch::X86_64)
             && self.shadow_space == 0
             && !self.position_indexed_args
@@ -985,7 +985,7 @@ impl Abi {
     /// the plain AAPCS64 target sets neither, so this gate selects
     /// Linux aarch64 alone. The caller passes the real `fp_arg_mask`
     /// for such a callee so floating-point varargs land in d0..d7.
-    pub(crate) fn aarch64_host_variadic(self) -> bool {
+    pub fn aarch64_host_variadic(self) -> bool {
         matches!(self.arch, Arch::Aarch64) && !self.variadic_on_stack && !self.variadic_int_only
     }
 
@@ -993,7 +993,7 @@ impl Abi {
     /// named and variadic arguments alike ride x0..x7 then the stack, a
     /// floating-point one as its bits, a composite as if no SIMD and
     /// floating-point register existed.
-    pub(crate) fn win_arm64_variadic(self) -> bool {
+    pub fn win_arm64_variadic(self) -> bool {
         matches!(self.arch, Arch::Aarch64) && self.variadic_int_only
     }
 
@@ -1028,7 +1028,7 @@ impl Target {
     /// allocator's register banks, the callee-saved FP predicate --
     /// take the substituted row; nothing about the object format,
     /// relocation shapes or type widths changes.
-    pub(crate) fn abi_row(self, conv: CallConv) -> Target {
+    pub fn abi_row(self, conv: CallConv) -> Target {
         match (self, conv) {
             (Target::LinuxX64 | Target::WindowsX64, CallConv::Ms) => Target::WindowsX64,
             (Target::LinuxX64 | Target::WindowsX64, CallConv::SysV) => Target::LinuxX64,
@@ -1037,7 +1037,7 @@ impl Target {
     }
 
     /// [`Self::abi`] for a function or call site following `conv`.
-    pub(crate) fn abi_for(self, conv: CallConv) -> Abi {
+    pub fn abi_for(self, conv: CallConv) -> Abi {
         self.abi_row(conv).abi()
     }
 
@@ -1045,7 +1045,7 @@ impl Target {
     /// lowering pass and the entry-stub builders. Kept as a
     /// match against `Target` so adding a target is one row
     /// here.
-    pub(crate) fn abi(self) -> Abi {
+    pub fn abi(self) -> Abi {
         // Register-number constants for the per-arch register
         // banks. These match `aarch64::Reg::X0`..`X7` and
         // `x86_64::Reg::RAX`..`R15`; spelled out as raw bytes
@@ -1193,7 +1193,7 @@ impl Target {
 
     /// Width of `long` for this target, in bytes. LP64 (Linux,
     /// macOS) -- 8 bytes; LLP64 (Windows) and ILP32 (Wasm32) -- 4 bytes.
-    pub(crate) fn long_width_bytes(self) -> usize {
+    pub fn long_width_bytes(self) -> usize {
         match self {
             Target::WindowsX64 | Target::WindowsAarch64 | Target::Wasm32 | Target::Wasm32Wasi => 4,
             Target::MacOSAarch64

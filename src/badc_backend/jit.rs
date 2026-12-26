@@ -125,7 +125,7 @@ pub fn host_environment() -> *const *const core::ffi::c_char {
     }
 }
 
-pub(crate) fn run(
+pub fn run(
     program: &Program,
     args: &[String],
     options: NativeOptions,
@@ -266,7 +266,7 @@ impl Drop for JitModule {
     }
 }
 
-pub(crate) fn jit_load(
+pub fn jit_load(
     program: &Program,
     options: NativeOptions,
     #[cfg(feature = "linker")] sources: &dyn crate::badc_backend::linker::on_demand::RuntimeSources,
@@ -368,7 +368,7 @@ impl JitProcess {
 }
 
 #[cfg(feature = "linker")]
-pub(crate) fn jit_load_process(
+pub fn jit_load_process(
     program: &Program,
     options: NativeOptions,
     sources: &dyn crate::badc_backend::linker::on_demand::RuntimeSources,

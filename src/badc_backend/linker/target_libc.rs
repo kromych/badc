@@ -28,7 +28,7 @@
 //! bindings cover in full. After the on-demand sources a name is looked up
 //! in the C library's own exports: libSystem's on Mach-O
 //! (`dylibs/libSystem.txt`), glibc's on ELF, which the symbol-version
-//! manifest lists (`libc/versions/elf-<arch>.txt`), and msvcrt.dll's, then
+//! manifest lists (`src/badc_codegen/versions/elf-<arch>.txt`), and msvcrt.dll's, then
 //! ucrtbase.dll's, on PE.
 
 #![cfg(feature = "std")]
@@ -104,7 +104,7 @@ pub fn c_library_part(name: &str, target: Target) -> bool {
     }
 }
 
-pub(crate) trait HeaderBindings: Sync + core::panic::RefUnwindSafe {
+pub trait HeaderBindings: Sync + core::panic::RefUnwindSafe {
     fn candidates(&self, name: &str) -> (&'static [&'static str], &'static [&'static str]);
     fn libraries(&self, target: Target, header: &str) -> Option<alloc::vec::Vec<DylibSpec>>;
 }
@@ -144,7 +144,7 @@ fn no_exports(soname: &str, target: Target) -> SharedLibrary {
 }
 
 impl TargetCLibrary {
-    pub(crate) fn with_headers(target: Target, headers: &'static dyn HeaderBindings) -> Self {
+    pub fn with_headers(target: Target, headers: &'static dyn HeaderBindings) -> Self {
         let pe = target.binary_format() == BinaryFormat::Pe;
         Self {
             headers,
@@ -341,7 +341,7 @@ impl TargetCLibrary {
     }
 
     /// The declaring header and minimum alignment of a data copy.
-    pub(crate) fn data_binding(&self, name: &str) -> Option<(&'static str, u64)> {
+    pub fn data_binding(&self, name: &str) -> Option<(&'static str, u64)> {
         let &header = self.data_headers.get(name)?;
         let machine = match self.target.is_x86_64() {
             true => Machine::X86_64,
@@ -356,7 +356,7 @@ impl TargetCLibrary {
     /// library bindings into the export set. A header that does not
     /// stand alone on this target (a Windows header on an ELF target,
     /// say) contributes nothing, the same as one with no bindings.
-    pub(crate) fn scan(&mut self, header: &'static str) {
+    pub fn scan(&mut self, header: &'static str) {
         if !self.scanned.insert(header) {
             return;
         }
@@ -411,7 +411,7 @@ impl TargetCLibrary {
 }
 
 impl TargetCLibrary {
-    pub(crate) fn table(&self) -> String {
+    pub fn table(&self) -> String {
         let id = self.target.id_str();
         let mut out = alloc::format!(
             "# The C library the bundled headers describe for {id}.\n\
@@ -449,19 +449,20 @@ mod tests {
     use crate::runtime::{c_library_table, full_set};
     use alloc::vec::Vec;
 
-    /// `libc/bindings/` states, for every target, the C library the bundled
+    /// `src/badc_codegen/bindings/` states, for every target, the C library the bundled
     /// headers describe, which the front ends read in place of the headers.
     #[test]
     fn the_committed_c_library_tables_match_the_headers() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("libc/bindings");
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/badc_codegen/bindings");
         for target in Target::ALL {
             let id = target.id_str();
             let committed = std::fs::read_to_string(dir.join(alloc::format!("{id}.txt")));
             assert!(
                 committed.is_ok_and(|t| t.replace("\r\n", "\n") == c_library_table(target)),
-                "libc/bindings/{id}.txt does not state the C library the bundled headers \
+                "src/badc_codegen/bindings/{id}.txt does not state the C library the bundled headers \
                  describe; regenerate it with \
-                 `badc --dump-c-library --target={id} > libc/bindings/{id}.txt`"
+                 `badc --dump-c-library --target={id} > src/badc_codegen/bindings/{id}.txt`"
             );
         }
     }
@@ -479,7 +480,7 @@ mod tests {
             Target::WindowsAarch64,
         ] {
             let full = full_set(target);
-            let mut lazy = TargetCLibrary::new(target);
+            let mut lazy = crate::TargetCLibrary::new(target);
             let parts = full.parts.iter().flat_map(|(_, l)| &l.exports);
             let missed: Vec<&String> = (full.lib.exports.iter().chain(parts))
                 .filter(|n| !lazy.admit(n))
@@ -502,14 +503,14 @@ mod tests {
     /// symbol once admitted; one it exports as itself reports none.
     #[test]
     fn an_admitted_name_reports_the_symbol_the_library_exports() {
-        let mut lib = TargetCLibrary::new(Target::WindowsX64);
+        let mut lib = crate::TargetCLibrary::new(Target::WindowsX64);
         for (name, symbol) in [("isascii", Some("__isascii")), ("strdup", Some("_strdup"))] {
             assert!(lib.admit(name), "{name}");
             assert_eq!(lib.export_symbol(name), symbol, "{name}");
         }
         assert!(lib.admit("strnlen"));
         assert_eq!(lib.export_symbol("strnlen"), None);
-        let mut lib = TargetCLibrary::new(Target::MacOSAarch64);
+        let mut lib = crate::TargetCLibrary::new(Target::MacOSAarch64);
         assert!(lib.admit("strsep"));
         assert_eq!(lib.export_symbol("strsep"), Some("_strsep"));
     }
@@ -519,7 +520,7 @@ mod tests {
     /// keeps its symbol, and no other target has the list.
     #[test]
     fn a_name_only_libsystem_exports_is_admitted_from_its_export_list() {
-        let mut mac = TargetCLibrary::new(Target::MacOSAarch64);
+        let mut mac = crate::TargetCLibrary::new(Target::MacOSAarch64);
         for (name, symbol) in [
             ("__sincosf_stret", "___sincosf_stret"),
             ("__cxa_atexit", "___cxa_atexit"),
@@ -533,7 +534,7 @@ mod tests {
         assert!(mac.admit_system("acosl"));
         assert_eq!(mac.export_symbol("acosl"), Some("_acos"));
         assert!(!mac.admit_system("__sincosf_stret_r"));
-        let mut linux = TargetCLibrary::new(Target::LinuxX64);
+        let mut linux = crate::TargetCLibrary::new(Target::LinuxX64);
         assert!(!linux.admit_system("__sincosf_stret"));
         let list: Vec<&str> = (LIBSYSTEM_EXPORTS.lines())
             .filter(|l| !l.starts_with('#'))
@@ -551,7 +552,7 @@ mod tests {
             (Target::LinuxX64, "ld-linux-x86-64.so.2", 32),
             (Target::LinuxAarch64, "ld-linux-aarch64.so.1", 8),
         ] {
-            let mut lib = TargetCLibrary::new(target);
+            let mut lib = crate::TargetCLibrary::new(target);
             let soname = |lib: &TargetCLibrary, name: &str| {
                 (lib.libraries().find(|l| l.exports.contains(name))).map(|l| l.soname.clone())
             };
@@ -588,7 +589,7 @@ mod tests {
     #[test]
     fn a_name_only_the_crt_dlls_export_is_admitted_from_their_lists() {
         for target in [Target::WindowsX64, Target::WindowsAarch64] {
-            let mut lib = TargetCLibrary::new(target);
+            let mut lib = crate::TargetCLibrary::new(target);
             let soname = |lib: &TargetCLibrary, name: &str| {
                 (lib.libraries().find(|l| l.exports.contains(name))).map(|l| l.soname.clone())
             };
@@ -653,15 +654,15 @@ mod tests {
     /// `__errno_location`, and msvcrt.dll exports `strdup` as `_strdup`.
     #[test]
     fn a_functions_library_symbol_is_admitted_as_an_export() {
-        let mut mac = TargetCLibrary::new(Target::MacOSAarch64);
+        let mut mac = crate::TargetCLibrary::new(Target::MacOSAarch64);
         assert!(mac.admit("__error"));
         assert_eq!(mac.export_symbol("__error"), Some("___error"));
         for target in [Target::LinuxX64, Target::LinuxAarch64] {
-            let mut lib = TargetCLibrary::new(target);
+            let mut lib = crate::TargetCLibrary::new(target);
             assert!(lib.admit("__errno_location"), "{}", target.id_str());
             assert_eq!(lib.export_symbol("__errno_location"), None);
         }
-        let mut win = TargetCLibrary::new(Target::WindowsX64);
+        let mut win = crate::TargetCLibrary::new(Target::WindowsX64);
         assert!(win.admit("_strdup"));
         assert_eq!(win.export_symbol("_strdup"), None);
     }
@@ -676,7 +677,7 @@ mod tests {
     fn copy_definitions_define_each_object_at_its_declared_size() {
         use crate::badc_codegen::{NativeOptions, OutputKind};
         for target in [Target::LinuxX64, Target::LinuxAarch64] {
-            let mut lib = TargetCLibrary::new(target);
+            let mut lib = crate::TargetCLibrary::new(target);
             for name in ["optind", "optarg", "stdout", "printf"] {
                 assert!(lib.admit(name), "{}: {name}", target.id_str());
             }
@@ -727,7 +728,7 @@ mod tests {
             }
         }
         assert!(
-            TargetCLibrary::new(Target::LinuxX64)
+            crate::TargetCLibrary::new(Target::LinuxX64)
                 .copy_definitions(&["optind".to_string()].into_iter().collect())
                 .is_none(),
             "a name not admitted is not the library's"
@@ -757,7 +758,7 @@ mod tests {
     /// the socket family's entry points have to be bound one for one.
     #[test]
     fn the_linux_socket_entry_points_are_bound() {
-        let mut linux = TargetCLibrary::new(Target::LinuxX64);
+        let mut linux = crate::TargetCLibrary::new(Target::LinuxX64);
         for name in [
             "socket",
             "bind",
@@ -784,7 +785,7 @@ mod tests {
     #[test]
     fn a_pe_target_names_msvcrt() {
         for target in [Target::WindowsX64, Target::WindowsAarch64] {
-            let mut win = TargetCLibrary::new(target);
+            let mut win = crate::TargetCLibrary::new(target);
             assert!(
                 win.admit("puts"),
                 "{}: msvcrt exports puts",
@@ -804,7 +805,7 @@ mod tests {
     #[test]
     fn a_self_declared_function_of_another_part_is_admitted() {
         for target in [Target::LinuxX64, Target::LinuxAarch64] {
-            let mut lib = TargetCLibrary::new(target);
+            let mut lib = crate::TargetCLibrary::new(target);
             for name in ["cos", "dlopen", "puts"] {
                 assert!(lib.admit(name), "{target:?} {name}");
             }
@@ -813,7 +814,7 @@ mod tests {
             assert!(part("libdl.so.2").exports.contains("dlopen"));
             assert!(part("libc.so.6").exports.contains("puts"));
         }
-        let mut mac = TargetCLibrary::new(Target::MacOSAarch64);
+        let mut mac = crate::TargetCLibrary::new(Target::MacOSAarch64);
         assert!(mac.admit("dlopen") && mac.admit("cos"));
         assert_eq!(mac.libraries().filter(|l| !l.exports.is_empty()).count(), 1);
     }
@@ -827,7 +828,7 @@ mod tests {
     #[test]
     fn a_pe_target_takes_ucrtbase_bindings() {
         for target in [Target::WindowsX64, Target::WindowsAarch64] {
-            let mut win = TargetCLibrary::new(target);
+            let mut win = crate::TargetCLibrary::new(target);
             for name in [
                 "__stdio_common_vsnwprintf_s",
                 "__stdio_common_vsprintf",
@@ -870,7 +871,7 @@ mod tests {
                 .collect()
         };
         for target in [Target::WindowsX64, Target::WindowsAarch64] {
-            let mut win = TargetCLibrary::new(target);
+            let mut win = crate::TargetCLibrary::new(target);
             for name in ["puts", "GetLastError", "lstrlenA", "GetLastError"] {
                 assert!(win.admit(name), "{name}");
             }
@@ -883,12 +884,12 @@ mod tests {
             assert!(ucrt.0 == "ucrtbase.dll" && !ucrt.1.contains(&"GetLastError".to_string()));
             assert_eq!(kernel32.0, "kernel32.dll");
             assert_eq!(kernel32.1, ["GetLastError", "lstrlenA"]);
-            let mut native = TargetCLibrary::new(target);
+            let mut native = crate::TargetCLibrary::new(target);
             native.drop_default_dll();
             assert!(native.admit("puts") && !native.admit("GetLastError"));
             assert_eq!(names(&native).len(), 2);
         }
-        let mut linux = TargetCLibrary::new(Target::LinuxX64);
+        let mut linux = crate::TargetCLibrary::new(Target::LinuxX64);
         assert!(!linux.admit("GetLastError"));
         assert!(
             !names(&linux)
@@ -902,7 +903,7 @@ mod tests {
     /// Mach-O leading underscore.
     #[test]
     fn a_renamed_entry_point_carries_the_library_symbol() {
-        let mut win = TargetCLibrary::new(Target::WindowsX64);
+        let mut win = crate::TargetCLibrary::new(Target::WindowsX64);
         for (name, symbol) in [("write", "_write"), ("strdup", "_strdup")] {
             assert!(win.admit(name));
             assert_eq!(
@@ -913,7 +914,7 @@ mod tests {
         // A name msvcrt exports verbatim states no other symbol.
         assert!(win.admit("puts"));
         assert!(!win.lib.export_symbols.contains_key("puts"));
-        let mut macos = TargetCLibrary::new(Target::MacOSAarch64);
+        let mut macos = crate::TargetCLibrary::new(Target::MacOSAarch64);
         assert!(macos.admit("puts"));
         assert_eq!(
             macos.lib.export_symbols.get("puts").map(String::as_str),

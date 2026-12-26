@@ -359,7 +359,7 @@ platform's linker resolves it through the libraries the driver adds:
 | image  | export list                                       | consulted as        |
 |--------|---------------------------------------------------|---------------------|
 | Mach-O | libSystem's, in `src/badc_backend/linker/dylibs/libSystem.txt` | ld64's `-lSystem` |
-| ELF    | libc.so.6's, libm.so.6's and the dynamic linker's, in `libc/versions/elf-<arch>.txt` | GNU ld's `-lc` |
+| ELF    | libc.so.6's, libm.so.6's and the dynamic linker's, in `src/badc_codegen/versions/elf-<arch>.txt` | GNU ld's `-lc` |
 | PE     | msvcrt.dll's, then ucrtbase.dll's, in `src/badc_backend/linker/dlls` | link.exe's import libraries, msvcrt's first |
 
 Such a name is a function of a header badc does not bundle (`cexp`,
@@ -638,7 +638,7 @@ from it. Another target's headers bind the same name elsewhere: `puts` from
 `libc.so.6` on Linux and from `msvcrt.dll` on Windows.
 `badc --dump-bindings --target=<t>` lists every binding the bundled headers
 state for a target, and `badc --dump-c-library --target=<t>` the C library
-they describe, which `libc/bindings/<t>.txt` records for the other
+they describe, which `src/badc_codegen/bindings/<t>.txt` records for the other
 frontends.
 
 A binding declares nothing. From C99 on, a call to an undeclared function is

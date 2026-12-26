@@ -17,7 +17,7 @@ pub(crate) const SVE_BASE: u32 = 2 << 16;
 pub(crate) const WASM_BASE: u32 = 3 << 16;
 
 /// The row an op id names.
-pub(crate) fn get(op: u32) -> &'static SimdOp {
+pub fn get(op: u32) -> &'static SimdOp {
     if let Some(i) = op.checked_sub(WASM_BASE) {
         return crate::badc_codegen::wasm_simd::get(i as usize);
     }
@@ -32,7 +32,7 @@ pub(crate) fn get(op: u32) -> &'static SimdOp {
 
 /// The op id of the SIMD builtin `name` of any target, or `None`; an SVE
 /// builtin's is the first row of its family.
-pub(crate) fn lookup(name: &str) -> Option<u32> {
+pub fn lookup(name: &str) -> Option<u32> {
     crate::badc_codegen::x86_simd::lookup(name)
         .or_else(|| crate::badc_codegen::aarch64_simd::lookup(name).map(|i| i + A64_BASE))
         .or_else(|| crate::badc_codegen::aarch64_sve::lookup(name).map(|i| i + SVE_BASE))
@@ -40,7 +40,7 @@ pub(crate) fn lookup(name: &str) -> Option<u32> {
 
 /// The op id of the row of SVE builtin `name` over lanes of `lane` bytes
 /// of element `kind` whose shape `fits`.
-pub(crate) fn select_sve(
+pub fn select_sve(
     name: &str,
     lane: u8,
     kind: SveElem,
@@ -50,7 +50,7 @@ pub(crate) fn select_sve(
 }
 
 /// The architecture whose instruction an op id's row names.
-pub(crate) fn arch(op: u32) -> &'static str {
+pub fn arch(op: u32) -> &'static str {
     if op >= WASM_BASE {
         "WebAssembly"
     } else if op >= A64_BASE {
@@ -65,7 +65,7 @@ pub(crate) fn arch(op: u32) -> &'static str {
 /// enable: x86-64 code assumes AVX2, and a 64-byte row needs AVX-512F, or
 /// AVX-512BW for byte and word lanes. `None` when the target has no such
 /// row; a consumer then computes the operation another way.
-pub(crate) fn find(
+pub fn find(
     target: crate::badc_codegen::Target,
     x86: crate::badc_codegen::X86Features,
     sem: Sem,
@@ -92,7 +92,7 @@ pub(crate) fn find(
 }
 
 /// Whether `target` runs the instruction an op id's row names.
-pub(crate) fn on_target(op: u32, target: crate::badc_codegen::Target) -> bool {
+pub fn on_target(op: u32, target: crate::badc_codegen::Target) -> bool {
     if op >= WASM_BASE {
         target.is_wasm()
     } else if op >= A64_BASE {
@@ -106,7 +106,7 @@ pub(crate) fn on_target(op: u32, target: crate::badc_codegen::Target) -> bool {
 /// operand is a constant expression and the low quad of a register
 /// otherwise; the byte-granular shift has the immediate form only.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Form {
+pub enum Form {
     /// `v128 = op(v128, v128)`.
     Vv,
     /// `v128 = op(v128, v128, imm8)`.
@@ -162,14 +162,14 @@ pub(crate) enum Form {
 /// An SVE row's operand shape and the element kinds its vectors take. A
 /// governing predicate leads the operands of the shapes that have one.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct SveForm {
+pub struct SveForm {
     pub shape: SveShape,
     pub elems: SveElems,
 }
 
 /// The operands and result of an SVE row.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum SveShape {
+pub enum SveShape {
     /// `v = op(pg, a, b)`, the inactive lanes as the predication says.
     Binary(SvePred),
     /// `v = op(pg, a)`, or `op(pg, inactive, a)` in the merging form, the
@@ -237,7 +237,7 @@ pub(crate) enum SveShape {
 
 /// The bits of a predicate a test reads (`ptest`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum SveTest {
+pub enum SveTest {
     Any,
     First,
     Last,
@@ -246,7 +246,7 @@ pub(crate) enum SveTest {
 /// The inactive lanes of a predicated result: the first operand's (`_m`),
 /// zero (`_z`), or any value (`_x`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum SvePred {
+pub enum SvePred {
     Merge,
     Zero,
     Any,
@@ -254,7 +254,7 @@ pub(crate) enum SvePred {
 
 /// The element kinds of the vector types an SVE row takes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum SveElems {
+pub enum SveElems {
     /// Signed and unsigned integers, whose operation does not tell them apart.
     Int,
     Signed,
@@ -296,7 +296,7 @@ impl SveShape {
     }
 
     /// Whether a governing predicate is operand 0.
-    pub(crate) fn governed(self) -> bool {
+    pub fn governed(self) -> bool {
         self.governs_low() || self.on_predicates() || self == SveShape::Select
     }
 
@@ -316,7 +316,7 @@ impl SveShape {
     }
 
     /// Whether every operand is a predicate.
-    pub(crate) fn on_predicates(self) -> bool {
+    pub fn on_predicates(self) -> bool {
         matches!(
             self,
             SveShape::PredSelect
@@ -342,7 +342,7 @@ pub(crate) fn sve_float_result(op: u32) -> bool {
 /// Whether SVE row `op` is a reduction into 64 bits whatever its lanes'
 /// width: the integer sum (`saddv`, `uaddv`); the others reduce into a
 /// value of the lane's type.
-pub(crate) fn sve_widening_sum(op: u32) -> bool {
+pub fn sve_widening_sum(op: u32) -> bool {
     matches!(get(op).sem, Sem::Across(AcrossOp::Add, ..))
 }
 
@@ -370,7 +370,7 @@ pub(crate) fn sve_narrow_result(op: u32) -> Option<crate::badc_codegen::ir::Load
 /// The element kind of the vectors SVE row `op` gives where it is not its
 /// operands' (ACLE): an unsigned count of bits (svcnt, svclz, svcls), or
 /// a conversion's type.
-pub(crate) fn sve_result_elems(op: u32) -> Option<SveElem> {
+pub fn sve_result_elems(op: u32) -> Option<SveElem> {
     use crate::badc_codegen::simd::SveElem as E;
     if !sve_row(op) {
         return None;
@@ -413,7 +413,7 @@ pub(crate) fn sve_result(op: u32) -> Option<crate::badc_codegen::ir::LoadKind> {
 /// Result type, as the builtin's prototype declares it: one of the headers'
 /// `vector_size(16)` typedefs, `int`, or `void` for the store.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Ret {
+pub enum Ret {
     V16qi,
     V8hi,
     V4si,
@@ -469,7 +469,7 @@ impl Ret {
     }
 
     /// Lane type of a vector result; `None` for a scalar or void one.
-    pub(crate) fn lane_ty(self) -> Option<Ty> {
+    pub fn lane_ty(self) -> Option<Ty> {
         match self {
             Ret::V16qi => Some(Ty::Char),
             Ret::V8hi => Some(Ty::Short),
@@ -500,7 +500,7 @@ impl Ret {
 
 /// Value semantics, evaluated by the interpreter. Lane widths are in bytes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Sem {
+pub enum Sem {
     Add(u8),
     Sub(u8),
     /// Low half of the lane-wise product.
@@ -906,7 +906,7 @@ pub(crate) enum Sem {
 
 /// The permutation of a [`Sem::Perm`] form.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum PermOp {
+pub enum PermOp {
     /// The lanes of one half of each vector, interleaved: the low half,
     /// or the high in the second form.
     Zip,
@@ -918,7 +918,7 @@ pub(crate) enum PermOp {
 
 /// The reduction of an across-lanes form.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum AcrossOp {
+pub enum AcrossOp {
     Add,
     AddLong,
     Max,
@@ -931,7 +931,7 @@ pub(crate) enum AcrossOp {
 /// The operation of a widening form: on the narrow lanes, its result as
 /// wide as their double.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum LongOp {
+pub enum LongOp {
     Add,
     Sub,
     Mul,
@@ -951,7 +951,7 @@ pub(crate) enum LongOp {
 /// subtracted, or subtracted in the even or in the odd lanes only
 /// (`vfmaddsub`, `vfmsubadd`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Addend {
+pub enum Addend {
     Plus,
     Minus,
     MinusEven,
@@ -962,7 +962,7 @@ pub(crate) enum Addend {
 /// saturated to the signed or the unsigned range, from a signed or (`Uns`)
 /// unsigned lane.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum NarrowKind {
+pub enum NarrowKind {
     Trunc,
     SatSigned,
     SatUns,
@@ -1005,7 +1005,7 @@ impl Sem {
 /// sign cleared too (`fabd`), and MULX a product with infinity times zero 2
 /// (`fmulx`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum FOp {
+pub enum FOp {
     Add,
     Sub,
     Mul,
@@ -1025,7 +1025,7 @@ pub(crate) enum FOp {
 /// with ties to even or away from zero, toward +infinity, -infinity or
 /// zero, or the environment's.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum RoundTo {
+pub enum RoundTo {
     NearestEven,
     NearestAway,
     Up,
@@ -1036,7 +1036,7 @@ pub(crate) enum RoundTo {
 
 /// The round function of a SHA-1 hash update.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Sha1F {
+pub enum Sha1F {
     Choose,
     Parity,
     Majority,
@@ -1046,7 +1046,7 @@ pub(crate) enum Sha1F {
 /// result, the rest zero. An int32 result is 0x80000000 for a NaN or a value
 /// out of range.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Cvt {
+pub enum Cvt {
     IntToSingle,
     SingleToInt {
         truncate: bool,
@@ -1129,7 +1129,7 @@ pub(crate) trait FloatEnv {
     fn round_to_integral(&mut self, a: u64, to: RoundTo, exact: bool) -> u64;
 }
 
-pub(crate) struct SimdOp {
+pub struct SimdOp {
     pub name: &'static str,
     /// Instruction mnemonic, resolved through the x86 assembler's tables.
     pub mnem: &'static str,
@@ -1173,7 +1173,7 @@ impl SimdOp {
 
 impl Form {
     /// Number of source operands the builtin call takes.
-    pub(crate) fn arity(self) -> usize {
+    pub fn arity(self) -> usize {
         match self {
             Form::V | Form::Load | Form::MoveMask | Form::RdRand | Form::ToInt | Form::Zext => 1,
             Form::Vv | Form::VI | Form::Shift | Form::Store | Form::Extract | Form::Narrow => 2,
@@ -1221,7 +1221,7 @@ impl Form {
 
     /// Whether the last operand must be an integer constant expression that
     /// the instruction encodes as `imm8`.
-    pub(crate) fn takes_imm(self) -> bool {
+    pub fn takes_imm(self) -> bool {
         matches!(
             self,
             Form::VvI
@@ -1236,7 +1236,7 @@ impl Form {
     }
 
     /// Whether the result is a vector rather than an `int`.
-    pub(crate) fn returns_vector(self) -> bool {
+    pub fn returns_vector(self) -> bool {
         matches!(
             self,
             Form::Vv
@@ -1283,7 +1283,7 @@ impl SimdOp {
     /// destination: `bytes`, `int_width` for a part, or the wide first
     /// operand of a form that adds narrow lanes to it or accumulates
     /// into it.
-    pub(crate) fn arg_bytes(&self, i: usize) -> u8 {
+    pub fn arg_bytes(&self, i: usize) -> u8 {
         if let Sem::ByElement(..) = self.sem
             && i + 2 == self.form.arity()
         {
@@ -1310,7 +1310,7 @@ impl SimdOp {
     }
 
     /// Width in bytes of a vector result.
-    pub(crate) fn ret_bytes(&self) -> u8 {
+    pub fn ret_bytes(&self) -> u8 {
         match self.ret.bytes() {
             0 if self.form == Form::Narrow => self.int_width,
             0 => self.bytes,

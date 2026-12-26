@@ -322,7 +322,7 @@ double log1p(double x)
 	return s*(hfsq+R) + (dk*ln2_lo+c) - hfsq + f + dk*ln2_hi;
 }
 
-/* src/math/asinh.c */
+/* src/badc_codegen/math/asinh.c */
 double asinh(double x)
 {
 	union {double f; uint64_t i;} u = {.f = x};
@@ -348,7 +348,7 @@ double asinh(double x)
 	return s ? -x : x;
 }
 
-/* src/math/acosh.c */
+/* src/badc_codegen/math/acosh.c */
 #if FLT_EVAL_METHOD==2
 #undef sqrt
 #define sqrt sqrtl
@@ -371,7 +371,7 @@ double acosh(double x)
 }
 #undef sqrt
 
-/* src/math/atanh.c */
+/* src/badc_codegen/math/atanh.c */
 double atanh(double x)
 {
 	union {double f; uint64_t i;} u = {.f = x};
@@ -613,7 +613,7 @@ float log1pf(float x)
 	return s*(hfsq+R) + (dk*ln2_lof+c) - hfsq + f + dk*ln2_hif;
 }
 
-/* src/math/asinhf.c */
+/* src/badc_codegen/math/asinhf.c */
 float asinhf(float x)
 {
 	union {float f; uint32_t i;} u = {.f = x};
@@ -639,7 +639,7 @@ float asinhf(float x)
 	return s ? -x : x;
 }
 
-/* src/math/acoshf.c */
+/* src/badc_codegen/math/acoshf.c */
 #if FLT_EVAL_METHOD==2
 #undef sqrtf
 #define sqrtf sqrtl
@@ -664,7 +664,7 @@ float acoshf(float x)
 }
 #undef sqrtf
 
-/* src/math/atanhf.c */
+/* src/badc_codegen/math/atanhf.c */
 float atanhf(float x)
 {
 	union {float f; uint32_t i;} u = {.f = x};

@@ -74,7 +74,7 @@ pub struct Diagnostic {
     /// `source_line` is still to be read from the unit: an error is built
     /// on paths a trial parse discards, so the compiler reads the line only
     /// when the diagnostic leaves it.
-    pub(crate) echo_pending: bool,
+    pub echo_pending: bool,
 }
 
 impl Diagnostic {
@@ -91,7 +91,7 @@ impl Diagnostic {
     }
 
     /// Mark `source_line` as the line `loc` points at, read later.
-    pub(crate) fn with_pending_echo(mut self) -> Self {
+    pub fn with_pending_echo(mut self) -> Self {
         self.echo_pending = true;
         self
     }

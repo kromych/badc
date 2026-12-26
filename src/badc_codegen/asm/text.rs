@@ -1135,7 +1135,7 @@ mod asm_noop_tests {
 /// file's name ([`crate::badc_codegen::mach_o_name::name`]), except a numeric or `.L`
 /// label, which the assembler resolves and keeps out of the object. ELF
 /// and PE assembly writes the symbols as they are.
-pub(crate) fn asm_symbol_name(
+pub fn asm_symbol_name(
     format: crate::badc_codegen::target::BinaryFormat,
     name: &str,
 ) -> alloc::borrow::Cow<'_, str> {
@@ -1147,7 +1147,7 @@ pub(crate) fn asm_symbol_name(
 
 /// How assembly for `format` spells badc's symbol `name`, the inverse of
 /// [`asm_symbol_name`].
-pub(crate) fn asm_symbol_spelling(
+pub fn asm_symbol_spelling(
     format: crate::badc_codegen::target::BinaryFormat,
     name: &str,
 ) -> alloc::borrow::Cow<'_, str> {

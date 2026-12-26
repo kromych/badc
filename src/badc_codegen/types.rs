@@ -27,7 +27,7 @@
 //! with the next struct id.
 
 use crate::badc_codegen::ir::LoadKind;
-pub(crate) use crate::badc_codegen::layout::round_up;
+pub use crate::badc_codegen::layout::round_up;
 use crate::badc_codegen::simd::SveElem;
 use crate::badc_codegen::types;
 use alloc::boxed::Box;
@@ -35,13 +35,13 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 mod qualifiers;
-pub(crate) use qualifiers::{ATOMIC_BIT, CONST_BIT, QualifierTable, RESTRICT_BIT};
+pub use qualifiers::{ATOMIC_BIT, CONST_BIT, QualifierTable, RESTRICT_BIT};
 use qualifiers::{BASE_VOLATILE, LEVEL_MASK};
 
 /// Base values of the scalar type bands and the pointer stride.
 #[repr(i64)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Ty {
+pub enum Ty {
     Char = 0,
     Int = 1,
     Ptr = 2,
@@ -77,21 +77,21 @@ const FP_BAND_SIZE: i64 = 100;
 /// Bit chosen well above the band ranges: `STRUCT_BASE +
 /// N*STRIDE` for any plausible N stays under 1<<30, and the
 /// non-struct bands max out at 400.
-pub(crate) const UNSIGNED_BIT: i64 = 1 << 30;
+pub const UNSIGNED_BIT: i64 = 1 << 30;
 
 /// `true` if `ty`'s underlying integer is tagged unsigned.
-pub(crate) fn is_unsigned_ty(ty: i64) -> bool {
+pub fn is_unsigned_ty(ty: i64) -> bool {
     (ty & UNSIGNED_BIT) != 0
 }
 
 /// `ty` tagged unsigned.
-pub(crate) fn unsigned_ty(ty: i64) -> i64 {
+pub fn unsigned_ty(ty: i64) -> i64 {
     ty | UNSIGNED_BIT
 }
 
 /// The `size_t` type tag: `unsigned long` on LP64 and ILP32,
 /// `unsigned long long` on LLP64.
-pub(crate) fn size_t_ty(target: crate::badc_codegen::Target) -> i64 {
+pub fn size_t_ty(target: crate::badc_codegen::Target) -> i64 {
     match target.is_windows() {
         true => unsigned_ty(Ty::LongLong as i64),
         false => unsigned_ty(Ty::Long as i64),
@@ -100,19 +100,19 @@ pub(crate) fn size_t_ty(target: crate::badc_codegen::Target) -> i64 {
 
 /// `ty` without the unsigned marker; [`strip_unsigned`] drops the other
 /// markers as well.
-pub(crate) fn signed_ty(ty: i64) -> i64 {
+pub fn signed_ty(ty: i64) -> i64 {
     ty & !UNSIGNED_BIT
 }
 
 /// `ty` with its signedness forgotten: the unsigned and plain-`char`
 /// markers dropped, so the three character types and an integer's two
 /// signednesses compare equal.
-pub(crate) fn sign_blind(ty: i64) -> i64 {
+pub fn sign_blind(ty: i64) -> i64 {
     ty & !(UNSIGNED_BIT | PLAIN_CHAR_BIT)
 }
 
 /// `ty` tagged with the signedness `of` carries.
-pub(crate) fn with_signedness_of(ty: i64, of: i64) -> i64 {
+pub fn with_signedness_of(ty: i64, of: i64) -> i64 {
     ty | (of & UNSIGNED_BIT)
 }
 
@@ -126,13 +126,13 @@ pub(crate) fn with_signedness_of(ty: i64, of: i64) -> i64 {
 pub(crate) const PLAIN_CHAR_BIT: i64 = 1 << 61;
 
 /// The tag of plain `char`, `signed` on a target whose plain char is.
-pub(crate) fn plain_char_ty(signed: bool) -> i64 {
+pub fn plain_char_ty(signed: bool) -> i64 {
     let ty = Ty::Char as i64 | PLAIN_CHAR_BIT;
     if signed { ty } else { ty | UNSIGNED_BIT }
 }
 
 /// Whether `ty` is plain `char` ([`PLAIN_CHAR_BIT`]).
-pub(crate) fn is_plain_char_ty(ty: i64) -> bool {
+pub fn is_plain_char_ty(ty: i64) -> bool {
     ty & PLAIN_CHAR_BIT != 0
 }
 
@@ -159,7 +159,7 @@ const ENUM_ID_MASK: i64 = ((1 << ENUM_ID_BITS) - 1) << ENUM_ID_SHIFT;
 /// The tag of the enumerated type with registry id `id` over the integer
 /// type `underlying`. TODO: an id past the field keeps the integer type
 /// alone.
-pub(crate) fn enum_ty(underlying: i64, id: usize) -> i64 {
+pub fn enum_ty(underlying: i64, id: usize) -> i64 {
     let id = id as i64;
     if id >> ENUM_ID_BITS != 0 {
         return underlying;
@@ -168,12 +168,12 @@ pub(crate) fn enum_ty(underlying: i64, id: usize) -> i64 {
 }
 
 /// The registry id of the enumerated type `ty` is or is derived from.
-pub(crate) fn enum_id_of(ty: i64) -> Option<usize> {
+pub fn enum_id_of(ty: i64) -> Option<usize> {
     (ty & ENUM_BIT != 0).then_some(((ty & ENUM_ID_MASK) >> ENUM_ID_SHIFT) as usize)
 }
 
 /// `ty` with its enumerated type replaced by the compatible integer type.
-pub(crate) fn without_enum(ty: i64) -> i64 {
+pub fn without_enum(ty: i64) -> i64 {
     if ty & ENUM_BIT != 0 {
         ty & !(ENUM_BIT | ENUM_ID_MASK)
     } else {
@@ -184,7 +184,7 @@ pub(crate) fn without_enum(ty: i64) -> i64 {
 /// C99 6.2.7p1 over two tags that may name enumerated types: equal, or
 /// equal once the one enumerated type is replaced by its integer type
 /// (6.7.2.2p4). Two enumerated types are compatible only with themselves.
-pub(crate) fn enum_compatible(a: i64, b: i64) -> bool {
+pub fn enum_compatible(a: i64, b: i64) -> bool {
     a == b
         || (without_enum(a) == without_enum(b)
             && (enum_id_of(a).is_none() || enum_id_of(b).is_none()))
@@ -198,22 +198,22 @@ pub(crate) fn enum_compatible(a: i64, b: i64) -> bool {
 /// access to a volatile object). Orthogonal to the band scheme like
 /// [`UNSIGNED_BIT`] and stripped by [`strip_unsigned`]. Type identity reads the exact
 /// levels stored by the qualifier table and ignores this bit.
-pub(crate) const VOLATILE_BIT: i64 = 1 << 29;
+pub const VOLATILE_BIT: i64 = 1 << 29;
 
 /// `true` if `ty` carries the volatile qualifier at any level.
-pub(crate) fn is_volatile_ty(ty: i64) -> bool {
+pub fn is_volatile_ty(ty: i64) -> bool {
     (ty & VOLATILE_BIT) != 0
 }
 
 /// `ty` without [`VOLATILE_BIT`], its levels' volatile markers kept.
-pub(crate) fn without_volatile_bit(ty: i64) -> i64 {
+pub fn without_volatile_bit(ty: i64) -> i64 {
     ty & !VOLATILE_BIT
 }
 
 /// Code generation for an atomic object's value needs the underlying
 /// storage type, retaining named address spaces and pointer width. It
 /// never needs to intern a new qualified C type.
-pub(crate) fn storage_ty(ty: i64) -> i64 {
+pub fn storage_ty(ty: i64) -> i64 {
     ty & !LEVEL_MASK
 }
 
@@ -223,33 +223,33 @@ pub(crate) fn is_atomic_base_ty(ty: i64) -> bool {
 }
 
 /// Bit-field accesses preserve the base type's volatility and address space.
-pub(crate) fn access_quals(ty: i64) -> i64 {
+pub fn access_quals(ty: i64) -> i64 {
     ty & (VOLATILE_BIT | BASE_VOLATILE | SEG_MASK)
 }
 
 /// The qualifiers of `ty`'s derivations ([`DERIVATION_QUAL_MASK`]).
-pub(crate) fn derivation_quals(ty: i64) -> i64 {
+pub fn derivation_quals(ty: i64) -> i64 {
     ty & DERIVATION_QUAL_MASK
 }
 
 /// `ty` without [`derivation_quals`].
-pub(crate) fn without_derivation_quals(ty: i64) -> i64 {
+pub fn without_derivation_quals(ty: i64) -> i64 {
     ty & !DERIVATION_QUAL_MASK
 }
 
 /// `ty` with the qualifier bits `quals` taken from another tag by one of
 /// the extractors above.
-pub(crate) fn with_quals(ty: i64, quals: i64) -> i64 {
+pub fn with_quals(ty: i64, quals: i64) -> i64 {
     ty | quals
 }
 
 /// `ty` with [`VOLATILE_BIT`] where `of` has it.
-pub(crate) fn with_volatile_bit_of(ty: i64, of: i64) -> i64 {
+pub fn with_volatile_bit_of(ty: i64, of: i64) -> i64 {
     ty | (of & VOLATILE_BIT)
 }
 
 /// The marker bits of `ty`: those [`strip_unsigned`] drops.
-pub(crate) fn markers_of(ty: i64) -> i64 {
+pub fn markers_of(ty: i64) -> i64 {
     ty ^ strip_unsigned(ty)
 }
 
@@ -258,25 +258,25 @@ pub(crate) const DERIVATION_QUAL_MASK: i64 = VOLATILE_BIT | LEVEL_MASK | SEG_MAS
 
 /// Add one pointer derivation level. The pointer object is unqualified
 /// until a post-`*` qualifier says otherwise.
-pub(crate) fn add_ptr_level(ty: i64) -> i64 {
+pub fn add_ptr_level(ty: i64) -> i64 {
     ty + Ty::Ptr as i64
 }
 
 /// `ty` with its outermost pointer level removed and every qualifier bit
 /// kept, as the tag spells the level below; [`QualifierTable::pointee_ty`] also drops the
 /// removed level's qualifiers.
-pub(crate) fn remove_ptr_level(ty: i64) -> i64 {
+pub fn remove_ptr_level(ty: i64) -> i64 {
     ty - Ty::Ptr as i64
 }
 
 /// `ty` with every pointer level removed and every qualifier bit kept: the
 /// type its derivations start from, as the tag spells it.
-pub(crate) fn strip_ptr_levels(ty: i64) -> i64 {
+pub fn strip_ptr_levels(ty: i64) -> i64 {
     ty - ptr_depth_of(ty) * Ty::Ptr as i64
 }
 
 /// `ty` with `depth` pointer levels added.
-pub(crate) fn add_ptr_levels(ty: i64, depth: i64) -> i64 {
+pub fn add_ptr_levels(ty: i64, depth: i64) -> i64 {
     ty + depth * Ty::Ptr as i64
 }
 
@@ -284,11 +284,7 @@ pub(crate) fn add_ptr_levels(ty: i64, depth: i64) -> i64 {
 /// pointer (4 for a 32-bit one), the ABI width of a scalar (`long` is 4
 /// under LLP64, a `long double` the target's format), the laid-out size of
 /// an aggregate in `structs`. `float` is IEEE 754 single precision.
-pub(crate) fn value_size(
-    ty: i64,
-    structs: &[StructDef],
-    target: crate::badc_codegen::Target,
-) -> usize {
+pub fn value_size(ty: i64, structs: &[StructDef], target: crate::badc_codegen::Target) -> usize {
     if is_long_double_scalar(ty) {
         return target.long_double().size();
     }
@@ -314,18 +310,18 @@ pub(crate) fn value_size(
 
 /// The pointer levels a type may have: a level is 2 in a tag's band of
 /// 100, so a 50th would read as another type. C17 5.2.4.1 asks for 12.
-pub(crate) const MAX_PTR_LEVELS: i64 = 49;
+pub const MAX_PTR_LEVELS: i64 = 49;
 
 /// The largest object type, in bytes: what the lower half of a 48-bit
 /// address space holds, the most an image of any target here can. C17
 /// 5.2.4.1 asks for 65,535.
-pub(crate) const MAX_OBJECT_BYTES: i64 = (1 << 47) - 1;
+pub const MAX_OBJECT_BYTES: i64 = (1 << 47) - 1;
 
 /// MSVC's `__ptr32`: the third address space of the [`SEG_MASK`] field,
 /// recorded at the level of the type the 32-bit pointer points to. The
 /// value widens by sign extension (`__sptr`), so a 64-bit register holds it
 /// sign-extended, a load extends and a store truncates.
-pub(crate) const PTR32_SPACE: i64 = SEG_GS_BIT | SEG_FS_BIT;
+pub const PTR32_SPACE: i64 = SEG_GS_BIT | SEG_FS_BIT;
 
 /// The levels [`QualifierTable::apply_qual_bits`] records for a `__ptr32` beside a segment
 /// qualifier and for one that follows no `*`, which [`ptr32_misplaced`]
@@ -334,14 +330,14 @@ const PTR32_CONFLICT: i64 = 0x1E;
 const PTR32_MISPLACED: i64 = 0x1F;
 
 /// Whether `ty` is a 32-bit (`__ptr32`) pointer.
-pub(crate) fn is_ptr32_ty(ty: i64) -> bool {
+pub fn is_ptr32_ty(ty: i64) -> bool {
     ty & SEG_MASK == PTR32_SPACE
         && is_pointer_ty(ty)
         && ((ty & SEG_LVL_MASK) >> SEG_LVL_SHIFT) + 1 == ptr_depth_of(ty)
 }
 
 /// The error a `__ptr32` that cannot apply to `ty` gives, if one did not.
-pub(crate) fn ptr32_misplaced(ty: i64) -> Option<&'static str> {
+pub fn ptr32_misplaced(ty: i64) -> Option<&'static str> {
     if ty & SEG_MASK != PTR32_SPACE {
         return None;
     }
@@ -368,9 +364,9 @@ pub(crate) fn ptr32_misplaced(ty: i64) -> Option<&'static str> {
 /// [`segment_of_object_ty`] answers per derivation with no per-site
 /// bookkeeping: the qualifier governs an access exactly when the tag's
 /// depth equals the recorded level.
-pub(crate) const SEG_GS_BIT: i64 = 1 << 31;
-pub(crate) const SEG_FS_BIT: i64 = 1 << 32;
-pub(crate) const SEG_MASK: i64 = SEG_GS_BIT | SEG_FS_BIT;
+pub const SEG_GS_BIT: i64 = 1 << 31;
+pub const SEG_FS_BIT: i64 = 1 << 32;
+pub const SEG_MASK: i64 = SEG_GS_BIT | SEG_FS_BIT;
 
 /// Pointer level the segment qualifier applies at (5 bits: levels below
 /// [`PTR32_CONFLICT`]). Zero, and meaningless, when no segment bit is set.
@@ -381,7 +377,7 @@ const SEG_LVL_MASK: i64 = 0x1F << SEG_LVL_SHIFT;
 
 /// The generic atomic library functions (the libatomic ABI): link name,
 /// declaring slot, prototype.
-pub(crate) const ATOMIC_LIBCALLS: &[(&str, &str, &str)] = &[
+pub const ATOMIC_LIBCALLS: &[(&str, &str, &str)] = &[
     (
         "__atomic_load",
         "__atomic_load.libcall",
@@ -410,7 +406,7 @@ pub(crate) const ATOMIC_LIBCALLS: &[(&str, &str, &str)] = &[
 /// with `.libcall` appended, the slot no source name reaches.
 const LD_ARITH: &str = "long double(long double, long double)";
 const LD_COMPARE: &str = "int(long double, long double)";
-pub(crate) const LONG_DOUBLE_LIBCALLS: &[(&str, &str, &str)] = &[
+pub const LONG_DOUBLE_LIBCALLS: &[(&str, &str, &str)] = &[
     ("__addtf3", "__addxf3", LD_ARITH),
     ("__subtf3", "__subxf3", LD_ARITH),
     ("__multf3", "__mulxf3", LD_ARITH),
@@ -455,24 +451,24 @@ pub(crate) const LONG_DOUBLE_LIBCALLS: &[(&str, &str, &str)] = &[
 /// How an `_Atomic` object is reached: the instructions over this many
 /// bytes, a spin on the lock word at this offset, or [`ATOMIC_LIBCALLS`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum AtomicAccess {
+pub enum AtomicAccess {
     Inline(u8),
     LockWord(usize),
     Library,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct AtomicLayout {
-    pub(crate) size: usize,
-    pub(crate) align: usize,
-    pub(crate) access: AtomicAccess,
+pub struct AtomicLayout {
+    pub size: usize,
+    pub align: usize,
+    pub access: AtomicAccess,
 }
 
 /// An `_Atomic` object over a type of `size` bytes and alignment `align`
 /// (C11 6.2.5p27), laid out as the target's system compiler does: MSVC, and
 /// a freestanding unit, append a lock word as `struct { T v; int lock; }`;
 /// clang rounds below 16 up to a power of two; gcc keeps the size.
-pub(crate) fn atomic_layout(
+pub fn atomic_layout(
     size: usize,
     align: usize,
     target: crate::badc_codegen::target::Target,
@@ -530,34 +526,34 @@ pub(crate) const LONG_DOUBLE_BIT: i64 = 1 << 43;
 /// True when `ty`'s base type was spelled `long double`, at any
 /// qualification or pointer depth.
 /// `ty`, a `double` tag, made `long double`.
-pub(crate) fn as_long_double(ty: i64) -> i64 {
+pub fn as_long_double(ty: i64) -> i64 {
     ty | LONG_DOUBLE_BIT
 }
 
 /// The `long double` type tag.
-pub(crate) fn long_double_ty() -> i64 {
+pub fn long_double_ty() -> i64 {
     as_long_double(Ty::Double as i64)
 }
 
-pub(crate) fn is_long_double_ty(ty: i64) -> bool {
+pub fn is_long_double_ty(ty: i64) -> bool {
     (ty & LONG_DOUBLE_BIT) != 0
 }
 
 /// True for a scalar `long double` -- not a pointer to one.
-pub(crate) fn is_long_double_scalar(ty: i64) -> bool {
+pub fn is_long_double_scalar(ty: i64) -> bool {
     is_long_double_ty(ty) && strip_unsigned(ty) == Ty::Double as i64
 }
 
 /// The x86 named address space a type tag carries.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Segment {
+pub enum Segment {
     Gs,
     Fs,
 }
 
 /// The named address space qualifying `ty` at any derivation level,
 /// or `None`.
-pub(crate) fn segment_of_ty(ty: i64) -> Option<Segment> {
+pub fn segment_of_ty(ty: i64) -> Option<Segment> {
     match ty & SEG_MASK {
         SEG_GS_BIT => Some(Segment::Gs),
         SEG_FS_BIT => Some(Segment::Fs),
@@ -569,7 +565,7 @@ pub(crate) fn segment_of_ty(ty: i64) -> Option<Segment> {
 /// or `None` when the tag is unqualified or the qualifier sits on a
 /// pointee below the outermost derivation (`int __seg_gs *p`: `p`
 /// itself is a generic-space object; `*p` is not).
-pub(crate) fn segment_of_object_ty(ty: i64) -> Option<Segment> {
+pub fn segment_of_object_ty(ty: i64) -> Option<Segment> {
     let seg = segment_of_ty(ty)?;
     if (ty & SEG_LVL_MASK) >> SEG_LVL_SHIFT == ptr_depth_of(ty) {
         Some(seg)
@@ -592,7 +588,7 @@ pub(crate) fn dwarf_segment_address_space(ty: i64) -> Option<(u32, u8)> {
 
 /// Remove access and object address-space markers without changing
 /// the type's per-level qualifiers.
-pub(crate) fn without_object_markers(ty: i64) -> i64 {
+pub fn without_object_markers(ty: i64) -> i64 {
     let ty = without_volatile_bit(ty);
     if segment_of_object_ty(ty).is_some() {
         ty & !(SEG_MASK | SEG_LVL_MASK)
@@ -604,7 +600,7 @@ pub(crate) fn without_object_markers(ty: i64) -> i64 {
 /// The segment-qualifier bit pattern of `ty` when the qualifier
 /// applies to the object itself, else 0. For re-application onto a
 /// derived tag through [`QualifierTable::apply_qual_bits`].
-pub(crate) fn object_segment_bits(ty: i64) -> i64 {
+pub fn object_segment_bits(ty: i64) -> i64 {
     if segment_of_object_ty(ty).is_some() {
         ty & SEG_MASK
     } else {
@@ -655,7 +651,7 @@ pub(crate) fn derivation_of(ty: i64) -> Option<(Derivation, i64)> {
 }
 
 /// Pointer-derivation depth of a tag, across every band.
-pub(crate) fn ptr_depth_of(ty: i64) -> i64 {
+pub fn ptr_depth_of(ty: i64) -> i64 {
     let ty = strip_unsigned(ty);
     if is_struct_ty(ty) {
         struct_ptr_depth(ty)
@@ -681,7 +677,7 @@ pub(crate) fn ptr_depth_of(ty: i64) -> i64 {
 /// included). Used by the constant-expression evaluator so a cast
 /// like `(int)UINT_MAX` folds to `-1` at parse time rather than
 /// retaining the un-narrowed operand.
-pub(crate) fn narrow_const_int(bytes: usize, unsigned: bool, is_bool: bool, v: i128) -> i128 {
+pub fn narrow_const_int(bytes: usize, unsigned: bool, is_bool: bool, v: i128) -> i128 {
     if is_bool {
         return (v != 0) as i128;
     }
@@ -707,7 +703,7 @@ pub(crate) fn narrow_const_int(bytes: usize, unsigned: bool, is_bool: bool, v: i
 /// this module call this at their entry; outside callers only need it
 /// when storing a type tag where a non-bit-flagged tag is expected
 /// (e.g., switch-table comparisons against `Ty::Int as i64`).
-pub(crate) fn strip_unsigned(ty: i64) -> i64 {
+pub fn strip_unsigned(ty: i64) -> i64 {
     without_enum(ty)
         & !(UNSIGNED_BIT | PLAIN_CHAR_BIT | DERIVATION_QUAL_MASK | VOID_BIT | LONG_DOUBLE_BIT)
 }
@@ -717,7 +713,7 @@ pub(crate) fn strip_unsigned(ty: i64) -> i64 {
 /// targets give it, over the integer type `underlying` the definition
 /// chose: the enumerated type at the same derivations and qualifiers. A
 /// type built on anything else is returned unchanged.
-pub(crate) fn rebase_enum_placeholder(ty: i64, id: usize, underlying: i64) -> i64 {
+pub fn rebase_enum_placeholder(ty: i64, id: usize, underlying: i64) -> i64 {
     let placeholder = if is_struct_ty(ty) && struct_id_of(ty) == id {
         struct_ty_for(id)
     } else if !is_struct_ty(ty) && enum_id_of(ty) == Some(id) {
@@ -733,23 +729,23 @@ pub(crate) fn rebase_enum_placeholder(ty: i64, id: usize, underlying: i64) -> i6
 }
 
 /// The scalar `void` type tag.
-pub(crate) fn void_ty() -> i64 {
+pub fn void_ty() -> i64 {
     Ty::Char as i64 | UNSIGNED_BIT | VOID_BIT
 }
 
 /// The `void *` type tag.
-pub(crate) fn void_ptr_ty() -> i64 {
+pub fn void_ptr_ty() -> i64 {
     void_ty() + Ty::Ptr as i64
 }
 
 /// True for scalar `void`, at any qualification.
-pub(crate) fn is_void_ty(ty: i64) -> bool {
+pub fn is_void_ty(ty: i64) -> bool {
     (ty & VOID_BIT) != 0 && strip_unsigned(ty) == Ty::Char as i64
 }
 
 /// True for a depth-1 `void *`, at any qualification. Exact: character
 /// pointers carry no [`VOID_BIT`] and answer false.
-pub(crate) fn is_void_ptr_ty(ty: i64) -> bool {
+pub fn is_void_ptr_ty(ty: i64) -> bool {
     (ty & VOID_BIT) != 0 && strip_unsigned(ty) == Ty::Char as i64 + Ty::Ptr as i64
 }
 
@@ -850,7 +846,7 @@ impl QualifierTable {
 /// may have a flexible outer bound in another unit. A first pass leaves it
 /// open, a second includes it only where the type supplies all such bounds.
 #[derive(Default)]
-pub(crate) struct TypeClass {
+pub struct TypeClass {
     open: core::cell::RefCell<alloc::vec::Vec<usize>>,
     pub include_bounds: bool,
     pub has_bounds: core::cell::Cell<bool>,
@@ -890,7 +886,7 @@ impl TypeClass {
 /// shares, declared in the same translation unit or another. A class holds
 /// the untagged aggregates being expanded, so a cycle among them ends.
 #[derive(Clone, Copy)]
-pub(crate) enum TypeText<'a> {
+pub enum TypeText<'a> {
     Spelling,
     /// The address type for a C prototype compatibility probe.
     Prototype,
@@ -899,7 +895,7 @@ pub(crate) enum TypeText<'a> {
 
 impl QualifierTable {
     /// The text of `ty`, a type that leads to no function.
-    pub(crate) fn type_text(
+    pub fn type_text(
         &self,
         ty: i64,
         structs: &[StructDef],
@@ -1015,7 +1011,7 @@ impl QualifierTable {
     /// renderer looks up the struct's source name; the fallback
     /// `struct@N` shows up only when the table isn't reachable
     /// (e.g. unit tests that build types by hand).
-    pub(crate) fn format_type(&self, ty: i64, structs: &[StructDef]) -> alloc::string::String {
+    pub fn format_type(&self, ty: i64, structs: &[StructDef]) -> alloc::string::String {
         use alloc::format;
         let unsigned = (ty & UNSIGNED_BIT) != 0;
         let bare = strip_unsigned(ty);
@@ -1149,7 +1145,7 @@ impl QualifierTable {
     /// shapes side-by-side. `structs` plumbs through to `format_type` so
     /// struct-typed parameters render as `struct Name *` instead of
     /// `struct@N *`.
-    pub(crate) fn format_signature(
+    pub fn format_signature(
         &self,
         return_ty: i64,
         params: &[i64],
@@ -1218,7 +1214,7 @@ impl QualifierTable {
     /// The spelling of a value tagged `tag` that leads to `f`, `depth` levels
     /// above it: the tag holds the return type plus a pointer level for each
     /// pointer in the chain, one for a designator.
-    pub(crate) fn fn_type_spelling(
+    pub fn fn_type_spelling(
         &self,
         tag: i64,
         f: &crate::badc_codegen::symbol::FnType,
@@ -1229,7 +1225,7 @@ impl QualifierTable {
     }
 
     /// [`Self::fn_type_spelling`], or the type's class.
-    pub(crate) fn fn_type_text_as(
+    pub fn fn_type_text_as(
         &self,
         tag: i64,
         f: &crate::badc_codegen::symbol::FnType,
@@ -1305,17 +1301,17 @@ impl QualifierTable {
     }
 }
 
-pub(crate) fn is_struct_ty(ty: i64) -> bool {
+pub fn is_struct_ty(ty: i64) -> bool {
     let ty = strip_unsigned(ty);
     ty >= STRUCT_BASE
 }
 
-pub(crate) fn struct_id_of(ty: i64) -> usize {
+pub fn struct_id_of(ty: i64) -> usize {
     let ty = strip_unsigned(ty);
     ((ty - STRUCT_BASE) / STRUCT_STRIDE) as usize
 }
 
-pub(crate) fn struct_ptr_depth(ty: i64) -> i64 {
+pub fn struct_ptr_depth(ty: i64) -> i64 {
     let ty = strip_unsigned(ty);
     ((ty - STRUCT_BASE) % STRUCT_STRIDE) / Ty::Ptr as i64
 }
@@ -1325,14 +1321,14 @@ pub(crate) fn struct_ptr_depth(ty: i64) -> i64 {
 /// distinction decides whether a type is copied by extent or held in a
 /// register, so it gates aggregate assignment, argument passing, member
 /// access and the initializer traversal.
-pub(crate) fn is_struct_value_ty(ty: i64) -> bool {
+pub fn is_struct_value_ty(ty: i64) -> bool {
     is_struct_ty(ty) && struct_ptr_depth(ty) == 0
 }
 
 /// True when `ty` is a character type (C99 6.2.5p3: `char`, `signed
 /// char`, `unsigned char`) rather than a pointer to one. The `-fstack-
 /// protector` buffer-size rule applies to arrays of these only.
-pub(crate) fn is_char_value_ty(ty: i64) -> bool {
+pub fn is_char_value_ty(ty: i64) -> bool {
     strip_unsigned(ty) == Ty::Char as i64
 }
 
@@ -1345,7 +1341,7 @@ pub(crate) fn is_char_value_ty(ty: i64) -> bool {
 /// array, and an aggregate contributes whatever its members do. A
 /// multidimensional array's element type is the inner array, not the
 /// character type, so it counts as an array only.
-pub(crate) fn ssp_classify(
+pub fn ssp_classify(
     structs: &[StructDef],
     ty: i64,
     array_size: i64,
@@ -1402,7 +1398,7 @@ pub(crate) fn ssp_classify(
 /// aggregate `id`: an aggregate whose element is another one (a
 /// variable-length array of rows) contributes its bounds, as an array of
 /// arrays is (C99 6.7.5.2p3). A negative bound is unspecified or variable.
-pub(crate) fn array_shape(structs: &[StructDef], mut id: usize) -> (i64, alloc::vec::Vec<i64>) {
+pub fn array_shape(structs: &[StructDef], mut id: usize) -> (i64, alloc::vec::Vec<i64>) {
     let mut dims = alloc::vec::Vec::new();
     loop {
         let f = &structs[id].fields[0];
@@ -1418,13 +1414,13 @@ pub(crate) fn array_shape(structs: &[StructDef], mut id: usize) -> (i64, alloc::
     }
 }
 
-pub(crate) fn struct_ty_for(id: usize) -> i64 {
+pub fn struct_ty_for(id: usize) -> i64 {
     STRUCT_BASE + (id as i64) * STRUCT_STRIDE
 }
 
 /// `true` when `ty` is a GNU C vector type: an aggregate *value* (not a
 /// pointer to one) whose synthesized `StructDef` carries `is_vector`.
-pub(crate) fn is_vector_ty(structs: &[StructDef], ty: i64) -> bool {
+pub fn is_vector_ty(structs: &[StructDef], ty: i64) -> bool {
     if !is_struct_ty(ty) || struct_ptr_depth(ty) != 0 {
         return false;
     }
@@ -1456,21 +1452,21 @@ fn band_ptr_depth(ty: i64, base: i64) -> i64 {
 /// 100-wide band starting at `Ty::Bool` (600); the same +2-per-`*`
 /// scheme as the integer family applies inside the band, so
 /// `_Bool*` = 602, `_Bool**` = 604, etc.
-pub(crate) fn is_bool_ty(ty: i64) -> bool {
+pub fn is_bool_ty(ty: i64) -> bool {
     in_band(ty, Ty::Bool as i64)
 }
 
 /// Pointer depth within the bool band. Returns 0 for a scalar
 /// `_Bool`, 1 for `_Bool*`, etc.
-pub(crate) fn bool_ptr_depth(ty: i64) -> i64 {
+pub fn bool_ptr_depth(ty: i64) -> i64 {
     band_ptr_depth(ty, Ty::Bool as i64)
 }
 
-pub(crate) fn is_float_ty(ty: i64) -> bool {
+pub fn is_float_ty(ty: i64) -> bool {
     in_band(ty, Ty::Float as i64)
 }
 
-pub(crate) fn is_double_ty(ty: i64) -> bool {
+pub fn is_double_ty(ty: i64) -> bool {
     in_band(ty, Ty::Double as i64)
 }
 
@@ -1478,7 +1474,7 @@ pub(crate) fn is_double_ty(ty: i64) -> bool {
 /// 100-wide band starting at `Ty::Long`; the same +2-per-`*`
 /// scheme as the integer family applies inside the band, so
 /// `long*` = 302, `long**` = 304, etc.
-pub(crate) fn is_long_ty(ty: i64) -> bool {
+pub fn is_long_ty(ty: i64) -> bool {
     in_band(ty, Ty::Long as i64)
 }
 
@@ -1492,7 +1488,7 @@ pub(crate) fn long_ptr_depth(ty: i64) -> i64 {
 /// its own 100-wide band starting at `Ty::LongLong` (500); the
 /// same +2-per-`*` scheme as the integer family applies inside
 /// the band, so `long long*` = 502, `long long**` = 504, etc.
-pub(crate) fn is_long_long_ty(ty: i64) -> bool {
+pub fn is_long_long_ty(ty: i64) -> bool {
     in_band(ty, Ty::LongLong as i64)
 }
 
@@ -1510,7 +1506,7 @@ pub(crate) fn long_long_ptr_depth(ty: i64) -> i64 {
 /// signed `Ty::Int` -- the "convert to unsigned int" branch of the
 /// C99 rule never fires here. An enumerated type yields its compatible
 /// integer type (C99 6.7.2.2p4) at every rank.
-pub(crate) fn integer_promote(ty: i64) -> i64 {
+pub fn integer_promote(ty: i64) -> i64 {
     let stripped = strip_unsigned(ty);
     // `_Bool` (6.3.1.1) and the sub-int integer types all have a
     // rank below `int` and every value they hold fits in a signed
@@ -1525,7 +1521,7 @@ pub(crate) fn integer_promote(ty: i64) -> i64 {
 /// The type the default argument promotions (C99 6.5.2.2p6) give a value
 /// of type `ty`, where they change it: `int` for the types of rank below
 /// it, `double` for `float`.
-pub(crate) fn argument_promotion(ty: i64) -> Option<i64> {
+pub fn argument_promotion(ty: i64) -> Option<i64> {
     let base = strip_unsigned(ty);
     if base == Ty::Float as i64 {
         return Some(Ty::Double as i64);
@@ -1610,7 +1606,7 @@ fn signed_holds_unsigned(
 /// long can hold all unsigned int values (long is wider); on LLP64
 /// it can't (long and unsigned int are both 32-bit), so unsigned
 /// wins. `Ty::LongLong` wins everywhere it appears.
-pub(crate) fn usual_arith_common_ty(a: i64, b: i64, target: crate::badc_codegen::Target) -> i64 {
+pub fn usual_arith_common_ty(a: i64, b: i64, target: crate::badc_codegen::Target) -> i64 {
     let a = integer_promote(a);
     let b = integer_promote(b);
     let a_unsigned = is_unsigned_ty(a);
@@ -1659,7 +1655,7 @@ pub(crate) fn usual_arith_common_ty(a: i64, b: i64, target: crate::badc_codegen:
 /// 100-wide band starting at `Ty::Short` (400); the same +2-per-`*`
 /// scheme as the integer family applies inside the band, so
 /// `short*` = 402, `short**` = 404, etc.
-pub(crate) fn is_short_ty(ty: i64) -> bool {
+pub fn is_short_ty(ty: i64) -> bool {
     in_band(ty, Ty::Short as i64)
 }
 
@@ -1670,12 +1666,12 @@ pub(crate) fn short_ptr_depth(ty: i64) -> i64 {
 }
 
 /// `ty` is a value of any floating-point type (or pointer to one).
-pub(crate) fn is_floating_ty(ty: i64) -> bool {
+pub fn is_floating_ty(ty: i64) -> bool {
     is_float_ty(ty) || is_double_ty(ty)
 }
 
 /// `ty` is a *scalar* float/double -- not a pointer to one.
-pub(crate) fn is_floating_scalar(ty: i64) -> bool {
+pub fn is_floating_scalar(ty: i64) -> bool {
     let ty = strip_unsigned(ty);
     ty == Ty::Float as i64 || ty == Ty::Double as i64
 }
@@ -1684,7 +1680,7 @@ pub(crate) fn is_floating_scalar(ty: i64) -> bool {
 /// `long long` / `_Bool`, signed or unsigned) with no pointer level --
 /// i.e. a value that folds to an `i64`. Excludes pointers, structs, and
 /// floating types. Used to gate `const`-object value folding.
-pub(crate) fn is_integer_scalar_ty(ty: i64) -> bool {
+pub fn is_integer_scalar_ty(ty: i64) -> bool {
     !is_pointer_ty(ty) && !is_struct_ty(ty) && !is_floating_scalar(ty)
 }
 
@@ -1704,7 +1700,7 @@ pub(crate) fn fp_ptr_depth(ty: i64) -> i64 {
 /// quick proxy for "is a pointer"; the bands for floats, longs,
 /// and structs have their own depth predicates that this helper
 /// unifies.
-pub(crate) fn is_pointer_ty(ty: i64) -> bool {
+pub fn is_pointer_ty(ty: i64) -> bool {
     let ty = strip_unsigned(ty);
     if is_struct_ty(ty) {
         struct_ptr_depth(ty) > 0
@@ -1725,7 +1721,7 @@ pub(crate) fn is_pointer_ty(ty: i64) -> bool {
 
 /// Pointee width for pointer arithmetic on non-aggregate types.
 /// A pointer to a struct needs the corresponding layout table.
-pub(crate) fn pointee_size_no_struct(ty: i64, target: crate::badc_codegen::Target) -> i64 {
+pub fn pointee_size_no_struct(ty: i64, target: crate::badc_codegen::Target) -> i64 {
     if ptr_depth_of(ty) > 1 {
         return if is_ptr32_ty(remove_ptr_level(ty)) {
             4
@@ -1759,7 +1755,7 @@ pub(crate) fn pointee_size_no_struct(ty: i64, target: crate::badc_codegen::Targe
 /// Result type for a binary operation with a floating operand: C99
 /// 6.3.1.8p1 takes `long double` if either operand is one, else `double`
 /// if either is, else `float`.
-pub(crate) fn fp_result_ty(lhs: i64, rhs: i64) -> i64 {
+pub fn fp_result_ty(lhs: i64, rhs: i64) -> i64 {
     if is_long_double_scalar(lhs) || is_long_double_scalar(rhs) {
         return Ty::Double as i64 | LONG_DOUBLE_BIT;
     }
@@ -1793,11 +1789,7 @@ pub(crate) fn fp_result_ty(lhs: i64, rhs: i64) -> i64 {
 /// backend: the parser's trailing-load classifier carries the f64 bit
 /// pattern in a GPR (it passes `LoadKind::I64`), while the SSA backend
 /// loads a `double` into an FP register (it passes `LoadKind::F64`).
-pub(crate) fn load_kind(
-    ty: i64,
-    target: crate::badc_codegen::Target,
-    double_kind: LoadKind,
-) -> LoadKind {
+pub fn load_kind(ty: i64, target: crate::badc_codegen::Target, double_kind: LoadKind) -> LoadKind {
     let unsigned = is_unsigned_ty(ty);
     let stripped = strip_unsigned(ty);
     if is_pointer_ty(ty) {
@@ -1846,7 +1838,7 @@ pub(crate) fn load_kind(
     }
 }
 
-pub(crate) fn load_op_for(ty: i64, target: crate::badc_codegen::Target) -> LoadKind {
+pub fn load_op_for(ty: i64, target: crate::badc_codegen::Target) -> LoadKind {
     // The parser carries a `double` as its 8-byte f64 bit pattern in a
     // GPR, so the double leaf is I64.
     load_kind(ty, target, LoadKind::I64)
@@ -2025,7 +2017,7 @@ pub enum SveType {
 
 impl SveType {
     /// The builtin name that spells the type, the inverse of [`Self::of_name`].
-    pub(crate) fn builtin_name(self) -> String {
+    pub fn builtin_name(self) -> String {
         let (kind, size) = match self {
             SveType::Predicate => return String::from("__SVBool_t"),
             SveType::Vector { size, kind } => (kind, size),
@@ -2040,7 +2032,7 @@ impl SveType {
     }
 
     /// The type the builtin name spells (ACLE, SVE types).
-    pub(crate) fn of_name(name: &str) -> Option<Self> {
+    pub fn of_name(name: &str) -> Option<Self> {
         use SveElem::*;
         let (kind, bits) = match name.strip_prefix("__SV")?.strip_suffix("_t")? {
             "Bool" => return Some(SveType::Predicate),
@@ -2088,7 +2080,7 @@ impl StructDef {
     }
 
     /// A tag declared without its body: an incomplete type (C99 6.7.2.3).
-    pub(crate) fn incomplete_tag(name: &str, is_union: bool, is_enum: bool) -> Self {
+    pub fn incomplete_tag(name: &str, is_union: bool, is_enum: bool) -> Self {
         StructDef {
             name: name.to_string(),
             size: 0,
@@ -2119,14 +2111,7 @@ impl StructDef {
     }
 
     /// A complete aggregate (`struct` or `union`) with no members yet.
-    #[cfg(any(
-        feature = "modula2",
-        feature = "hare",
-        feature = "c3",
-        feature = "zig",
-        feature = "fortran"
-    ))]
-    pub(crate) fn empty(name: String, size: usize, align: usize, is_union: bool) -> Self {
+    pub fn empty(name: String, size: usize, align: usize, is_union: bool) -> Self {
         StructDef {
             size,
             align,
@@ -2138,15 +2123,14 @@ impl StructDef {
     }
 
     /// An enum tag placeholder carrying `underlying` for DWARF / debugger lookup.
-    #[cfg(any(feature = "modula2", feature = "hare", feature = "c3", feature = "zig"))]
-    pub(crate) fn enum_tag(name: String, underlying: i64) -> Self {
+    pub fn enum_tag(name: String, underlying: i64) -> Self {
         let mut sd = Self::incomplete_tag(&name, false, true);
         sd.enum_underlying = Some(underlying);
         sd
     }
 
     /// The keyword that declared the tag.
-    pub(crate) fn keyword(&self) -> &'static str {
+    pub fn keyword(&self) -> &'static str {
         if self.is_enum {
             "enum"
         } else if self.is_union {
@@ -2285,7 +2269,7 @@ pub struct StructField {
     /// parameter type (C99 6.5.2.2p7), splits the list at the fixed count
     /// for the host variadic ABI, and marshals by the convention, which
     /// the EFI boot- and runtime-services tables declare on their members.
-    pub(crate) fn_type: crate::badc_codegen::symbol::FnType,
+    pub fn_type: crate::badc_codegen::symbol::FnType,
     /// Non-zero for a field promoted from an anonymous union (C11
     /// 6.7.2.1p13). All members of one anonymous union share the same
     /// value; the same id groups them so a brace-list initializer
@@ -2332,15 +2316,7 @@ pub struct StructField {
 
 impl StructField {
     /// A regular, non-bitfield, non-array member at byte offset `offset`.
-    #[cfg(any(
-        test,
-        feature = "modula2",
-        feature = "hare",
-        feature = "c3",
-        feature = "zig",
-        feature = "fortran"
-    ))]
-    pub(crate) fn plain(name: String, offset: usize, ty: i64) -> Self {
+    pub fn plain(name: String, offset: usize, ty: i64) -> Self {
         StructField {
             name,
             offset,

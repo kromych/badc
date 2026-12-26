@@ -170,7 +170,7 @@ fn matching_index(body: &str) -> Option<usize> {
 /// for such a constraint and needs no addressing-mode analysis to place.
 /// Only a constraint with no register alternative at all (`m`, `=m`) takes
 /// the memory path.
-pub(crate) fn parse_asm_constraint(
+pub fn parse_asm_constraint(
     cstr: &str,
     is_output: bool,
     n_outputs: usize,
@@ -320,7 +320,7 @@ pub(crate) fn parse_asm_constraint(
 }
 
 /// The diagnostic for a constraint [`parse_asm_constraint`] refuses.
-pub(crate) fn asm_constraint_error(cstr: &str, is_output: bool, n_outputs: usize) -> String {
+pub fn asm_constraint_error(cstr: &str, is_output: bool, n_outputs: usize) -> String {
     match matching_index(cstr) {
         Some(_) if !is_output => match n_outputs.checked_sub(1) {
             Some(last) => alloc::format!(
@@ -336,10 +336,7 @@ pub(crate) fn asm_constraint_error(cstr: &str, is_output: bool, n_outputs: usize
 
 /// The register class an operand with `constraint` takes: a matching input
 /// takes the class of the output it names.
-pub(crate) fn asm_constraint_class(
-    operands: &[AsmOperand],
-    constraint: AsmConstraint,
-) -> AsmConstraint {
+pub fn asm_constraint_class(operands: &[AsmOperand], constraint: AsmConstraint) -> AsmConstraint {
     match constraint {
         AsmConstraint::Match(n) => operands
             .get(n as usize)
@@ -350,7 +347,7 @@ pub(crate) fn asm_constraint_class(
 
 /// What the operand rules read of an operand's type.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct AsmOperandType {
+pub struct AsmOperandType {
     pub size: u64,
     /// A floating scalar.
     pub floating: bool,
@@ -362,7 +359,7 @@ pub(crate) struct AsmOperandType {
 /// An operand's access width for its register class `class`, and whether an
 /// x86 `x` operand is a floating scalar passed by value, or the diagnostic
 /// for a type the class cannot take.
-pub(crate) fn asm_operand_width(
+pub fn asm_operand_width(
     target: Target,
     cstr: &str,
     class: AsmConstraint,
@@ -421,11 +418,7 @@ pub(crate) fn asm_operand_width(
 /// no register alternative to fall back on: a non-constant (`value` `None`)
 /// or out-of-range operand cannot be satisfied. The letters and their ranges
 /// are target-specific.
-pub(crate) fn check_asm_immediate(
-    cstr: &str,
-    is_x86: bool,
-    value: Option<i64>,
-) -> Result<(), String> {
+pub fn check_asm_immediate(cstr: &str, is_x86: bool, value: Option<i64>) -> Result<(), String> {
     let body = cstr.trim_start_matches(['=', '+', '&', '%']);
     let letter = if is_x86 {
         x86_imm_constraint_letter(body)
@@ -461,7 +454,7 @@ pub(crate) fn check_asm_immediate(
 }
 
 /// An `&` output: the template writes it before it has read every input.
-pub(crate) fn asm_early_clobber(cstr: &str) -> bool {
+pub fn asm_early_clobber(cstr: &str) -> bool {
     cstr.chars()
         .take_while(|c| matches!(c, '=' | '+' | '&' | '%'))
         .any(|c| c == '&')
@@ -470,7 +463,7 @@ pub(crate) fn asm_early_clobber(cstr: &str) -> bool {
 /// The SIMD registers an `Fp` operand of constraint `cstr` may take, as
 /// [`AsmOperand::fp_regs`] holds them: AArch64 `x` / `y` v0-v15 / v0-v7, x86
 /// `Yz` xmm0; 0 for any, as `w` beside the AArch64 classes takes.
-pub(crate) fn asm_fp_regs(target: Target, constraint: AsmConstraint, cstr: &str) -> u32 {
+pub fn asm_fp_regs(target: Target, constraint: AsmConstraint, cstr: &str) -> u32 {
     match constraint {
         AsmConstraint::Fp if !target.is_aarch64() => u32::from(cstr.contains("Yz")),
         AsmConstraint::Fp if !cstr.contains('w') => {
@@ -486,7 +479,7 @@ pub(crate) fn asm_fp_regs(target: Target, constraint: AsmConstraint, cstr: &str)
 
 /// The registers and memory a clobber list names.
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct AsmClobbers {
+pub struct AsmClobbers {
     pub regs: u32,
     pub fp_regs: u32,
     pub memory: bool,
@@ -496,7 +489,7 @@ impl AsmClobbers {
     /// Add one clobber string: a register after one `%` or `#`, or `cc` /
     /// `memory` after one `%`; `cc` needs nothing, no flags outlive the
     /// statement.
-    pub(crate) fn add(&mut self, target: Target, cstr: &str) -> Result<(), String> {
+    pub fn add(&mut self, target: Target, cstr: &str) -> Result<(), String> {
         let (sigil, name) = match cstr.as_bytes().first() {
             Some(&c @ (b'%' | b'#')) => (Some(c), &cstr[1..]),
             _ => (None, cstr),
@@ -556,7 +549,7 @@ pub(crate) fn assign_fp_operands(
 /// Two outputs bound to one fixed register leave two values in it, which is
 /// refused; an input and an output may share one as a tied pair, the
 /// register carrying the input value in and the output value out.
-pub(crate) fn check_fixed_outputs(operands: &[AsmOperand]) -> Result<(), &'static str> {
+pub fn check_fixed_outputs(operands: &[AsmOperand]) -> Result<(), &'static str> {
     for (i, a) in operands.iter().enumerate() {
         let Some(r) = fixed_register(a).filter(|_| a.is_output) else {
             continue;
@@ -582,7 +575,7 @@ fn fixed_register(op: &AsmOperand) -> Option<u8> {
 /// statement preserves like clobbered ones. A `Bound` operand is left out:
 /// preserving the register the asm was asked to see and affect would defeat
 /// the binding.
-pub(crate) fn fixed_operand_registers(operands: &[AsmOperand]) -> u32 {
+pub fn fixed_operand_registers(operands: &[AsmOperand]) -> u32 {
     operands
         .iter()
         .filter_map(fixed_register)
@@ -593,7 +586,7 @@ pub(crate) fn fixed_operand_registers(operands: &[AsmOperand]) -> u32 {
 /// (one modifier letter, e.g. `%c[x]` / `%w[x]`) become `%N` /
 /// `%<modifier>N` with `N` the operand's position. `%l[label]` is the
 /// `asm goto` label reference and is left as it is.
-pub(crate) fn rewrite_named_operand_refs(
+pub fn rewrite_named_operand_refs(
     template: &[u8],
     names: &[Option<String>],
 ) -> Result<Vec<u8>, String> {

@@ -42,7 +42,7 @@ fn round_to_f64(sign: u64, exp: i64, frac: u64, sticky: bool) -> u64 {
 /// fraction digits `frac` (other bytes are skipped) and binary exponent
 /// `exp`, rounded once to nearest, ties to even: to binary64, or to
 /// binary32 held as binary64 when `single` (C17 6.4.4.2p3).
-pub(crate) fn hex_float(int: &[u8], frac: &[u8], exp: i64, single: bool) -> f64 {
+pub fn hex_float(int: &[u8], frac: &[u8], exp: i64, single: bool) -> f64 {
     // The first 32 significant hex digits; later non-zero ones are sticky.
     let (mut mant, mut sticky, mut exp2) = (0u128, false, exp);
     let int_digits = int.iter().map(|&b| (b, false));
@@ -88,7 +88,7 @@ pub(crate) fn hex_float(int: &[u8], frac: &[u8], exp: i64, single: bool) -> f64 
 /// Narrow a binary64 bit pattern to binary32, rounding to nearest with
 /// ties to even. A NaN keeps its quiet bit and its payload's leading bits,
 /// so a binary32 NaN carried in binary64 narrows back unchanged.
-pub(crate) fn f64_to_f32(bits: u64) -> u32 {
+pub fn f64_to_f32(bits: u64) -> u32 {
     if (bits >> 52) & 0x7ff == 0x7ff && bits & ((1 << 52) - 1) != 0 {
         let sign = ((bits >> 63) as u32) << 31;
         return sign | 0x7f80_0000 | ((bits >> 29) as u32 & 0x007f_ffff).max(1);

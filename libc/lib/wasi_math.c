@@ -283,67 +283,67 @@ float nanf(const char *tagp) {
 }
 
 
-/* src/math/__math_xflow.c */
+/* src/badc_codegen/math/__math_xflow.c */
 double __math_xflow(uint32_t sign, double y)
 {
 	return eval_as_double(fp_barrier(sign ? -y : y) * y);
 }
 
-/* src/math/__math_oflow.c */
+/* src/badc_codegen/math/__math_oflow.c */
 double __math_oflow(uint32_t sign)
 {
 	return __math_xflow(sign, 0x1p769);
 }
 
-/* src/math/__math_uflow.c */
+/* src/badc_codegen/math/__math_uflow.c */
 double __math_uflow(uint32_t sign)
 {
 	return __math_xflow(sign, 0x1p-767);
 }
 
-/* src/math/__math_divzero.c */
+/* src/badc_codegen/math/__math_divzero.c */
 double __math_divzero(uint32_t sign)
 {
 	return fp_barrier(sign ? -1.0 : 1.0) / 0.0;
 }
 
-/* src/math/__math_invalid.c */
+/* src/badc_codegen/math/__math_invalid.c */
 double __math_invalid(double x)
 {
 	return (x - x) / (x - x);
 }
 
-/* src/math/__math_xflowf.c */
+/* src/badc_codegen/math/__math_xflowf.c */
 float __math_xflowf(uint32_t sign, float y)
 {
 	return eval_as_float(fp_barrierf(sign ? -y : y) * y);
 }
 
-/* src/math/__math_oflowf.c */
+/* src/badc_codegen/math/__math_oflowf.c */
 float __math_oflowf(uint32_t sign)
 {
 	return __math_xflowf(sign, 0x1p97f);
 }
 
-/* src/math/__math_uflowf.c */
+/* src/badc_codegen/math/__math_uflowf.c */
 float __math_uflowf(uint32_t sign)
 {
 	return __math_xflowf(sign, 0x1p-95f);
 }
 
-/* src/math/__math_divzerof.c */
+/* src/badc_codegen/math/__math_divzerof.c */
 float __math_divzerof(uint32_t sign)
 {
 	return fp_barrierf(sign ? -1.0f : 1.0f) / 0.0f;
 }
 
-/* src/math/__math_invalidf.c */
+/* src/badc_codegen/math/__math_invalidf.c */
 float __math_invalidf(float x)
 {
 	return (x - x) / (x - x);
 }
 
-/* src/math/frexp.c */
+/* src/badc_codegen/math/frexp.c */
 double frexp(double x, int *e)
 {
 	union { double d; uint64_t i; } y = { x };
@@ -365,7 +365,7 @@ double frexp(double x, int *e)
 	return y.d;
 }
 
-/* src/math/frexpf.c */
+/* src/badc_codegen/math/frexpf.c */
 float frexpf(float x, int *e)
 {
 	union { float f; uint32_t i; } y = { x };
@@ -387,7 +387,7 @@ float frexpf(float x, int *e)
 	return y.f;
 }
 
-/* src/math/scalbn.c, as ldexp */
+/* src/badc_codegen/math/scalbn.c, as ldexp */
 double ldexp(double x, int n)
 {
 	union {double f; uint64_t i;} u;
@@ -418,7 +418,7 @@ double ldexp(double x, int n)
 	return x;
 }
 
-/* src/math/scalbnf.c, as ldexpf */
+/* src/badc_codegen/math/scalbnf.c, as ldexpf */
 float ldexpf(float x, int n)
 {
 	union {float f; uint32_t i;} u;
@@ -448,7 +448,7 @@ float ldexpf(float x, int n)
 	return x;
 }
 
-/* src/math/modf.c */
+/* src/badc_codegen/math/modf.c */
 double modf(double x, double *iptr)
 {
 	union {double f; uint64_t i;} u = {x};
@@ -480,7 +480,7 @@ double modf(double x, double *iptr)
 	return x - u.f;
 }
 
-/* src/math/modff.c */
+/* src/badc_codegen/math/modff.c */
 float modff(float x, float *iptr)
 {
 	union {float f; uint32_t i;} u = {x};
@@ -513,7 +513,7 @@ float modff(float x, float *iptr)
 	return x - u.f;
 }
 
-/* src/math/round.c */
+/* src/badc_codegen/math/round.c */
 #if FLT_EVAL_METHOD==0 || FLT_EVAL_METHOD==1
 #define EPS DBL_EPSILON
 #elif FLT_EVAL_METHOD==2
@@ -549,7 +549,7 @@ double round(double x)
 }
 #undef EPS
 
-/* src/math/roundf.c */
+/* src/badc_codegen/math/roundf.c */
 #if FLT_EVAL_METHOD==0
 #define EPS FLT_EPSILON
 #elif FLT_EVAL_METHOD==1
@@ -586,7 +586,7 @@ float roundf(float x)
 }
 #undef EPS
 
-/* origin: musl src/math/rint.c; other rounding directions come from fegetround */
+/* origin: musl src/badc_codegen/math/rint.c; other rounding directions come from fegetround */
 #if FLT_EVAL_METHOD==0 || FLT_EVAL_METHOD==1
 #define EPS DBL_EPSILON
 #elif FLT_EVAL_METHOD==2
@@ -623,7 +623,7 @@ double rint(double x)
 }
 #undef EPS
 
-/* origin: musl src/math/rintf.c; other rounding directions come from fegetround */
+/* origin: musl src/badc_codegen/math/rintf.c; other rounding directions come from fegetround */
 #if FLT_EVAL_METHOD==0
 #define EPS FLT_EPSILON
 #elif FLT_EVAL_METHOD==1
@@ -662,7 +662,7 @@ float rintf(float x)
 }
 #undef EPS
 
-/* src/math/nearbyint.c */
+/* src/badc_codegen/math/nearbyint.c */
 double nearbyint(double x)
 {
 #ifdef FE_INEXACT
@@ -679,7 +679,7 @@ double nearbyint(double x)
 	return x;
 }
 
-/* src/math/nearbyintf.c */
+/* src/badc_codegen/math/nearbyintf.c */
 float nearbyintf(float x)
 {
 #ifdef FE_INEXACT
@@ -696,55 +696,55 @@ float nearbyintf(float x)
 	return x;
 }
 
-/* origin: musl src/math/lrint.c, its generic form, so rint takes the rounding mode */
+/* origin: musl src/badc_codegen/math/lrint.c, its generic form, so rint takes the rounding mode */
 long lrint(double x)
 {
 	return rint(x);
 }
 
-/* src/math/lrintf.c */
+/* src/badc_codegen/math/lrintf.c */
 long lrintf(float x)
 {
 	return rintf(x);
 }
 
-/* src/math/llrint.c */
+/* src/badc_codegen/math/llrint.c */
 long long llrint(double x)
 {
 	return rint(x);
 }
 
-/* src/math/llrintf.c */
+/* src/badc_codegen/math/llrintf.c */
 long long llrintf(float x)
 {
 	return rintf(x);
 }
 
-/* src/math/lround.c */
+/* src/badc_codegen/math/lround.c */
 long lround(double x)
 {
 	return round(x);
 }
 
-/* src/math/lroundf.c */
+/* src/badc_codegen/math/lroundf.c */
 long lroundf(float x)
 {
 	return roundf(x);
 }
 
-/* src/math/llround.c */
+/* src/badc_codegen/math/llround.c */
 long long llround(double x)
 {
 	return round(x);
 }
 
-/* src/math/llroundf.c */
+/* src/badc_codegen/math/llroundf.c */
 long long llroundf(float x)
 {
 	return roundf(x);
 }
 
-/* src/math/fmin.c */
+/* src/badc_codegen/math/fmin.c */
 double fmin(double x, double y)
 {
 	if (isnan(x) && isnan(y))
@@ -752,7 +752,7 @@ double fmin(double x, double y)
 	return isnan(y) || x < y ? x : y;
 }
 
-/* src/math/fminf.c */
+/* src/badc_codegen/math/fminf.c */
 float fminf(float x, float y)
 {
 	if (isnan(x) && isnan(y))
@@ -760,7 +760,7 @@ float fminf(float x, float y)
 	return isnan(y) || x < y ? x : y;
 }
 
-/* src/math/fmax.c */
+/* src/badc_codegen/math/fmax.c */
 double fmax(double x, double y)
 {
 	if (isnan(x) && isnan(y))
@@ -768,7 +768,7 @@ double fmax(double x, double y)
 	return isnan(x) || x < y ? y : x;
 }
 
-/* src/math/fmaxf.c */
+/* src/badc_codegen/math/fmaxf.c */
 float fmaxf(float x, float y)
 {
 	if (isnan(x) && isnan(y))
@@ -776,7 +776,7 @@ float fmaxf(float x, float y)
 	return isnan(x) || x < y ? y : x;
 }
 
-/* src/math/ilogb.c */
+/* src/badc_codegen/math/ilogb.c */
 int ilogb(double x)
 {
 	#pragma STDC FENV_ACCESS ON
@@ -801,7 +801,7 @@ int ilogb(double x)
 	return e - 0x3ff;
 }
 
-/* src/math/ilogbf.c */
+/* src/badc_codegen/math/ilogbf.c */
 int ilogbf(float x)
 {
 	#pragma STDC FENV_ACCESS ON
@@ -826,7 +826,7 @@ int ilogbf(float x)
 	return e - 0x7f;
 }
 
-/* src/math/logb.c */
+/* src/badc_codegen/math/logb.c */
 double logb(double x)
 {
 	if (!isfinite(x))
@@ -836,7 +836,7 @@ double logb(double x)
 	return ilogb(x);
 }
 
-/* src/math/logbf.c */
+/* src/badc_codegen/math/logbf.c */
 float logbf(float x)
 {
 	if (!isfinite(x))
@@ -846,7 +846,7 @@ float logbf(float x)
 	return ilogbf(x);
 }
 
-/* src/math/nextafter.c */
+/* src/badc_codegen/math/nextafter.c */
 double nextafter(double x, double y)
 {
 	union {double f; uint64_t i;} ux={x}, uy={y};
@@ -877,7 +877,7 @@ double nextafter(double x, double y)
 	return ux.f;
 }
 
-/* src/math/nextafterf.c */
+/* src/badc_codegen/math/nextafterf.c */
 float nextafterf(float x, float y)
 {
 	union {float f; uint32_t i;} ux={x}, uy={y};
@@ -907,7 +907,7 @@ float nextafterf(float x, float y)
 	return ux.f;
 }
 
-/* origin: musl src/math/nexttoward.c; y is compared through its binary128 bits */
+/* origin: musl src/badc_codegen/math/nexttoward.c; y is compared through its binary128 bits */
 double nexttoward(double x, long double y)
 {
 	union {double f; uint64_t i;} ux = {x};
@@ -944,7 +944,7 @@ double nexttoward(double x, long double y)
 	return ux.f;
 }
 
-/* origin: musl src/math/nexttowardf.c; y is compared through its binary128 bits */
+/* origin: musl src/badc_codegen/math/nexttowardf.c; y is compared through its binary128 bits */
 float nexttowardf(float x, long double y)
 {
 	union {float f; uint32_t i;} ux = {x};
@@ -981,7 +981,7 @@ float nexttowardf(float x, long double y)
 	return ux.f;
 }
 
-/* src/math/fmod.c */
+/* src/badc_codegen/math/fmod.c */
 double fmod(double x, double y)
 {
 	union {double f; uint64_t i;} ux = {x}, uy = {y};
@@ -1045,7 +1045,7 @@ double fmod(double x, double y)
 	return ux.f;
 }
 
-/* src/math/fmodf.c */
+/* src/badc_codegen/math/fmodf.c */
 float fmodf(float x, float y)
 {
 	union {float f; uint32_t i;} ux = {x}, uy = {y};
@@ -1108,7 +1108,7 @@ float fmodf(float x, float y)
 	return ux.f;
 }
 
-/* src/math/remquo.c */
+/* src/badc_codegen/math/remquo.c */
 double remquo(double x, double y, int *quo)
 {
 	union {double f; uint64_t i;} ux = {x}, uy = {y};
@@ -1189,7 +1189,7 @@ end:
 	return sx ? -x : x;
 }
 
-/* src/math/remquof.c */
+/* src/badc_codegen/math/remquof.c */
 float remquof(float x, float y, int *quo)
 {
 	union {float f; uint32_t i;} ux = {x}, uy = {y};
@@ -1270,21 +1270,21 @@ end:
 	return sx ? -x : x;
 }
 
-/* src/math/remainder.c */
+/* src/badc_codegen/math/remainder.c */
 double remainder(double x, double y)
 {
 	int q;
 	return remquo(x, y, &q);
 }
 
-/* src/math/remainderf.c */
+/* src/badc_codegen/math/remainderf.c */
 float remainderf(float x, float y)
 {
 	int q;
 	return remquof(x, y, &q);
 }
 
-/* src/math/fma.c */
+/* src/badc_codegen/math/fma.c */
 #define ASUINT64(x) ((union {double f; uint64_t i;}){x}).i
 #define ZEROINFNAN (0x7ff-0x3ff-52-1)
 
@@ -1503,7 +1503,7 @@ float fmaf(float x, float y, float z)
 	return z;
 }
 
-/* src/math/hypot.c */
+/* src/badc_codegen/math/hypot.c */
 #if FLT_EVAL_METHOD > 1U && LDBL_MANT_DIG == 64
 #define SPLIT (0x1p32 + 1)
 #else
@@ -1566,7 +1566,7 @@ double hypot(double x, double y)
 }
 #undef SPLIT
 
-/* src/math/hypotf.c */
+/* src/badc_codegen/math/hypotf.c */
 float hypotf(float x, float y)
 {
 	union {float f; uint32_t i;} ux = {x}, uy = {y}, ut;
@@ -1723,7 +1723,7 @@ float cbrtf(float x)
 	return T;
 }
 
-/* src/math/cbrtl.c */
+/* src/badc_codegen/math/cbrtl.c */
 long double cbrtl(long double x)
 {
 	union ldshape u = {x}, v;
@@ -1785,7 +1785,7 @@ long double cbrtl(long double x)
 	return t;
 }
 
-/* src/math/hypotl.c */
+/* src/badc_codegen/math/hypotl.c */
 #define SPLITL (0x1p57L+1)
 
 static void sq_l(long double *hi, long double *lo, long double x)
@@ -1859,7 +1859,7 @@ long double sqrtl(long double x) { return sqrtq(x); }
 long double fmodl(long double x, long double y) { return fmodq(x, y); }
 long double fmal(long double x, long double y, long double z) { return fmaq(x, y, z); }
 
-/* origin: musl src/math/copysignl.c, with the sign cleared */
+/* origin: musl src/badc_codegen/math/copysignl.c, with the sign cleared */
 long double fabsl(long double x)
 {
 	union ldshape u = {x};
@@ -1868,7 +1868,7 @@ long double fabsl(long double x)
 	return u.f;
 }
 
-/* src/math/copysignl.c */
+/* src/badc_codegen/math/copysignl.c */
 long double copysignl(long double x, long double y)
 {
 	union ldshape ux = {x}, uy = {y};
@@ -1880,7 +1880,7 @@ long double copysignl(long double x, long double y)
 // 1/LDBL_EPSILON, which -O0 would divide at run time.
 #define TOINTL 0x1p112L
 
-/* origin: musl src/math/rintl.c; other rounding directions come from fegetround */
+/* origin: musl src/badc_codegen/math/rintl.c; other rounding directions come from fegetround */
 static long double rintl_to_nearest(long double x)
 {
 	union ldshape u = {x};
@@ -1909,7 +1909,7 @@ long double rintl(long double x)
 	return rintl_to_nearest(x);
 }
 
-/* src/math/nearbyintl.c */
+/* src/badc_codegen/math/nearbyintl.c */
 long double nearbyintl(long double x)
 {
 #ifdef FE_INEXACT
@@ -1925,31 +1925,31 @@ long double nearbyintl(long double x)
 	return x;
 }
 
-/* origin: musl src/math/lrintl.c, its generic form, so rintl takes the rounding mode */
+/* origin: musl src/badc_codegen/math/lrintl.c, its generic form, so rintl takes the rounding mode */
 long lrintl(long double x)
 {
 	return rintl(x);
 }
 
-/* origin: musl src/math/llrintl.c, its generic form */
+/* origin: musl src/badc_codegen/math/llrintl.c, its generic form */
 long long llrintl(long double x)
 {
 	return rintl(x);
 }
 
-/* src/math/lroundl.c */
+/* src/badc_codegen/math/lroundl.c */
 long lroundl(long double x)
 {
 	return roundl(x);
 }
 
-/* src/math/llroundl.c */
+/* src/badc_codegen/math/llroundl.c */
 long long llroundl(long double x)
 {
 	return roundl(x);
 }
 
-/* src/math/modfl.c */
+/* src/badc_codegen/math/modfl.c */
 long double modfl(long double x, long double *iptr)
 {
 	union ldshape u = {x};
@@ -1987,7 +1987,7 @@ long double modfl(long double x, long double *iptr)
 	return -y;
 }
 
-/* src/math/frexpl.c */
+/* src/badc_codegen/math/frexpl.c */
 long double frexpl(long double x, int *e)
 {
 	union ldshape u = {x};
@@ -2009,7 +2009,7 @@ long double frexpl(long double x, int *e)
 	return u.f;
 }
 
-/* src/math/scalbnl.c */
+/* src/badc_codegen/math/scalbnl.c */
 long double scalbnl(long double x, int n)
 {
 	union ldshape u;
@@ -2038,7 +2038,7 @@ long double scalbnl(long double x, int n)
 	return x * u.f;
 }
 
-/* src/math/scalblnl.c */
+/* src/badc_codegen/math/scalblnl.c */
 long double scalblnl(long double x, long n)
 {
 	if (n > INT_MAX)
@@ -2048,13 +2048,13 @@ long double scalblnl(long double x, long n)
 	return scalbnl(x, n);
 }
 
-/* src/math/ldexpl.c */
+/* src/badc_codegen/math/ldexpl.c */
 long double ldexpl(long double x, int n)
 {
 	return scalbnl(x, n);
 }
 
-/* src/math/ilogbl.c */
+/* src/badc_codegen/math/ilogbl.c */
 int ilogbl(long double x)
 {
 	#pragma STDC FENV_ACCESS ON
@@ -2078,7 +2078,7 @@ int ilogbl(long double x)
 	return e - 0x3fff;
 }
 
-/* src/math/logbl.c */
+/* src/badc_codegen/math/logbl.c */
 long double logbl(long double x)
 {
 	if (!isfinite(x))
@@ -2088,7 +2088,7 @@ long double logbl(long double x)
 	return ilogbl(x);
 }
 
-/* src/math/nextafterl.c */
+/* src/badc_codegen/math/nextafterl.c */
 long double nextafterl(long double x, long double y)
 {
 	union ldshape ux, uy;
@@ -2120,13 +2120,13 @@ long double nextafterl(long double x, long double y)
 	return ux.f;
 }
 
-/* src/math/nexttowardl.c */
+/* src/badc_codegen/math/nexttowardl.c */
 long double nexttowardl(long double x, long double y)
 {
 	return nextafterl(x, y);
 }
 
-/* src/math/fmaxl.c */
+/* src/badc_codegen/math/fmaxl.c */
 long double fmaxl(long double x, long double y)
 {
 	if (isnan(x))
@@ -2139,7 +2139,7 @@ long double fmaxl(long double x, long double y)
 	return x < y ? y : x;
 }
 
-/* src/math/fminl.c */
+/* src/badc_codegen/math/fminl.c */
 long double fminl(long double x, long double y)
 {
 	if (isnan(x))
@@ -2152,7 +2152,7 @@ long double fminl(long double x, long double y)
 	return x < y ? x : y;
 }
 
-/* src/math/fdiml.c */
+/* src/badc_codegen/math/fdiml.c */
 long double fdiml(long double x, long double y)
 {
 	if (isnan(x))
@@ -2162,7 +2162,7 @@ long double fdiml(long double x, long double y)
 	return x > y ? x - y : 0;
 }
 
-/* origin: musl src/math/remquol.c, with y's low significand word read from y */
+/* origin: musl src/badc_codegen/math/remquol.c, with y's low significand word read from y */
 long double remquol(long double x, long double y, int *quo)
 {
 	union ldshape ux = {x}, uy = {y};
@@ -2248,7 +2248,7 @@ long double remquol(long double x, long double y, int *quo)
 	return sx ? -x : x;
 }
 
-/* src/math/remainderl.c */
+/* src/badc_codegen/math/remainderl.c */
 long double remainderl(long double x, long double y)
 {
 	int q;

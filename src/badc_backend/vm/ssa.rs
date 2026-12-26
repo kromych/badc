@@ -29,7 +29,7 @@ mod win32;
 pub(super) use asm_x86::crc32;
 use asm_x86::{run_inline_asm, run_x86_simd, width_load_kind, width_store_kind};
 use ctfe::ctfe_track_addr;
-pub(crate) use ctfe::{run_ctfe_agg_call, run_ctfe_call};
+pub use ctfe::{run_ctfe_agg_call, run_ctfe_call};
 use dispatch::dispatch_callext;
 pub(super) use dispatch::{dispatch_host_or_lib, interp_supplies};
 use formatting::format_printf;

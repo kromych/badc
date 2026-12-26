@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use super::TargetCLibrary;
 use crate::badc_codegen::{C5Error, Program, Target};
 
-pub(crate) use crate::badc_codegen::program::Member;
+pub use crate::badc_codegen::program::Member;
 
 /// An ordered archive whose index can answer a request without
 /// constructing a program when no definition is wanted.
@@ -41,7 +41,7 @@ pub fn map_concurrently<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Syn
 /// `undefined`, globally or weakly (gABI, Symbol Table), until a pass pulls
 /// none; `pull` joins a member and returns the strong references it leaves
 /// undefined.
-pub(crate) fn select(
+pub fn select(
     pool: &dyn RuntimeMembers,
     defined: &mut BTreeSet<String>,
     undefined: &mut BTreeSet<String>,

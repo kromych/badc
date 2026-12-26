@@ -3216,7 +3216,7 @@ fn windows_bindings_name_exports_of_their_dlls() {
 /// On a macOS or Linux host, every binding the bundled headers state for the
 /// host's target names an export of its library, so an image importing it
 /// loads. A Mach-O symbol carries the leading underscore `dlsym` does not
-/// take. A binding whose glibc version node (`libc/versions`) is newer than
+/// take. A binding whose glibc version node (`src/badc_codegen/versions`) is newer than
 /// the host's glibc is not looked for: an image importing it needs that
 /// glibc.
 #[cfg(all(

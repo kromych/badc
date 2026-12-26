@@ -291,7 +291,7 @@ fn cfg_key(func: &FunctionSsa) -> CfgKey {
 /// A body's successor graph and dominator tree, each held with the state
 /// of the arrays it was derived from.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct HeldCfg {
+pub struct HeldCfg {
     graph: crate::badc_codegen::ir::Derived<CfgKey, alloc::sync::Arc<SuccGraph>>,
     idom: crate::badc_codegen::ir::Derived<CfgKey, alloc::sync::Arc<Vec<BlockId>>>,
 }

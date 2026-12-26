@@ -12,7 +12,7 @@ use crate::badc_codegen::ir::{Derived, FunctionSsa, Inst, ValueId};
 /// floating-point environment. Keep one revision of each and share the
 /// immutable vectors across readers and cloned functions.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct HeldCounts {
+pub struct HeldCounts {
     raw: Derived<(u64, u64), Arc<Vec<u32>>>,
     live: Derived<(u64, u64, bool), Arc<Vec<u32>>>,
 }

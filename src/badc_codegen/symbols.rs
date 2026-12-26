@@ -992,7 +992,7 @@ impl DataImportSlots {
 /// link binds it: a weak one, and an interposable one
 /// ([`Symbol::is_interposable_definition`]).
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct NamedRefs {
+pub struct NamedRefs {
     pub weak: bool,
     pub interposable: bool,
     /// [`crate::badc_codegen::program::Program::no_plt_calls`].
@@ -1000,7 +1000,7 @@ pub(crate) struct NamedRefs {
 }
 
 impl NamedRefs {
-    pub(crate) fn of(program: &crate::badc_codegen::program::Program) -> Self {
+    pub fn of(program: &crate::badc_codegen::program::Program) -> Self {
         Self {
             weak: program.weak_refs_by_name,
             interposable: program.interposable_refs,
@@ -1008,7 +1008,7 @@ impl NamedRefs {
         }
     }
 
-    pub(crate) fn names(self, s: &Symbol) -> bool {
+    pub fn names(self, s: &Symbol) -> bool {
         (self.weak && s.is_weak_definition())
             || (self.interposable && s.is_interposable_definition())
     }
@@ -1016,7 +1016,7 @@ impl NamedRefs {
     /// `-fno-plt`: a call to a library binding or to a function this unit
     /// declares without defining loads the callee from its GOT entry,
     /// unless its visibility binds it within the component.
-    pub(crate) fn calls_through_got(self, s: &Symbol) -> bool {
+    pub fn calls_through_got(self, s: &Symbol) -> bool {
         use crate::badc_codegen::program::SymVisibility;
         self.got_calls
             && (s.class == SymbolClass::Sys as i64 || (s.is_fun_entity() && !s.defined_here))

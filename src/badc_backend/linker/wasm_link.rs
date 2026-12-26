@@ -119,7 +119,7 @@ pub enum WasmLinkItem {
     Group(bool),
 }
 
-pub(crate) fn link_wasm_items(
+pub fn link_wasm_items(
     items: Vec<WasmLinkItem>,
     options: &WasmLinkOptions,
     runtime: &dyn LinkRuntime,
@@ -463,7 +463,7 @@ fn collect_objects(
     Ok((objs, on_demand_start))
 }
 
-pub(crate) trait LinkRuntime: crate::badc_codegen::wasm::Runtime {
+pub trait LinkRuntime: crate::badc_codegen::wasm::Runtime {
     fn object(
         &self,
         target: Target,
@@ -473,11 +473,11 @@ pub(crate) trait LinkRuntime: crate::badc_codegen::wasm::Runtime {
 
 /// Object cache for the members of one runtime on one target.
 #[derive(Default)]
-pub(crate) struct RuntimeObjects(core::cell::RefCell<BTreeMap<String, WasmObject>>);
+pub struct RuntimeObjects(core::cell::RefCell<BTreeMap<String, WasmObject>>);
 
 impl RuntimeObjects {
     /// The object of member `m`, lowered on first use.
-    pub(crate) fn object(
+    pub fn object(
         &self,
         runtime: &dyn crate::badc_codegen::wasm::Runtime,
         m: &super::on_demand::Member,

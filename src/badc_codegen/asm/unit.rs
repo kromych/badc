@@ -74,7 +74,7 @@ pub fn assemble(text: &str, opts: AssemblerOptions) -> Result<Program, C5Error> 
 }
 
 #[derive(Default)]
-pub(crate) struct AsmUnit {
+pub struct AsmUnit {
     /// File-scope `asm("...")` templates, validated at parse time.
     /// The codegen materializes them
     /// into the object's named sections under the emit target's
@@ -83,7 +83,7 @@ pub(crate) struct AsmUnit {
 
     /// `.weak` symbol names from file-scope asm, bound STB_WEAK by the
     /// object writer wherever the name surfaces.
-    pub(crate) asm_weak_names: Vec<String>,
+    pub asm_weak_names: Vec<String>,
     /// `.globl` symbol names from file-scope asm, given an undefined global
     /// entry when the unit neither defines nor references the name.
     asm_global_names: Vec<String>,
@@ -93,7 +93,7 @@ pub(crate) struct AsmUnit {
     /// file-scope asm.
     asm_visibility: Vec<(String, crate::badc_codegen::program::SymVisibility)>,
     /// Names `.variant_pcs` marks in file-scope asm.
-    pub(crate) asm_variant_pcs: Vec<String>,
+    pub asm_variant_pcs: Vec<String>,
     /// `.set name, target` symbol aliases from file-scope asm, merged
     /// onto `Program::function_aliases`.
     asm_sym_sets: Vec<(String, String, i64)>,
@@ -110,11 +110,11 @@ pub(crate) struct AsmUnit {
     /// Names given external linkage by a file-scope `asm(".globl name");`.
     /// The directive may precede the definition, so the names are applied
     /// once the unit is complete.
-    pub(crate) pending_asm_globl: Vec<String>,
+    pub pending_asm_globl: Vec<String>,
 }
 
 impl AsmUnit {
-    pub(crate) fn add_weak(&mut self, name: String) {
+    pub fn add_weak(&mut self, name: String) {
         if self.asm_bound_names[0].insert(name.clone()) {
             self.asm_weak_names.push(name);
         }
@@ -128,7 +128,7 @@ impl AsmUnit {
 
     /// Record a `.set` alias of the unit, a later assignment to the same name
     /// winning.
-    pub(crate) fn set_alias(&mut self, name: &str, target: &str, addend: i64) {
+    pub fn set_alias(&mut self, name: &str, target: &str, addend: i64) {
         let e = (String::from(name), String::from(target), addend);
         match self.asm_sym_sets.iter_mut().find(|(n, _, _)| n == name) {
             Some(slot) => *slot = e,
@@ -143,7 +143,7 @@ impl AsmUnit {
     /// Shared by the file-scope `asm("...")` parse and the assembler driver so
     /// both accept the same constructs and reject the rest identically,
     /// every bad statement at its line of `text`.
-    pub(crate) fn ingest(
+    pub fn ingest(
         &mut self,
         text: &str,
         target: Target,
@@ -327,7 +327,7 @@ impl AsmUnit {
 
     /// The assembler's contribution to a program. C supplies any aliases
     /// declared outside asm and extends the result with its own data and bodies.
-    pub(crate) fn into_program(self, target: Target, mut aliases: Vec<FunctionAlias>) -> Program {
+    pub fn into_program(self, target: Target, mut aliases: Vec<FunctionAlias>) -> Program {
         let asm_definitions = self.definitions(target);
         // A .set takes its binding from .globl or .weak in either order.
         for (name, target, addend) in self.asm_sym_sets {

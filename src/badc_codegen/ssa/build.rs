@@ -34,14 +34,8 @@ use super::super::ir::{
 /// as the external function at entry `pc`, which the link takes from badc's
 /// C library, with `fixed` named arguments when variadic. Either call widens a
 /// narrow integer result as a binding's return type states.
-#[cfg(any(
-    feature = "modula2",
-    feature = "c3",
-    feature = "zig",
-    feature = "fortran"
-))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CCallee {
+pub enum CCallee {
     Binding(i64),
     External {
         pc: usize,
@@ -54,15 +48,9 @@ pub(crate) enum CCallee {
     },
 }
 
-#[cfg(any(
-    feature = "modula2",
-    feature = "c3",
-    feature = "zig",
-    feature = "fortran"
-))]
 impl CCallee {
     /// The external function at `pc` returning a value of type `ret_tag`.
-    pub(crate) fn external(
+    pub fn external(
         pc: usize,
         fixed: Option<usize>,
         ret_tag: Option<i64>,
@@ -84,8 +72,7 @@ impl CCallee {
 
     /// The external function at `pc` of the C prototype `params` and `ret_tag`.
     /// A typed call signature (Wasm) takes each argument at its parameter's size.
-    #[cfg(any(feature = "zig", feature = "fortran"))]
-    pub(crate) fn prototyped(
+    pub fn prototyped(
         pc: usize,
         params: &[i64],
         ret_tag: i64,
@@ -102,8 +89,7 @@ impl CCallee {
 }
 
 /// The argument widths of a call of the C prototype whose parameters are `params`.
-#[cfg(any(feature = "zig", feature = "fortran"))]
-pub(crate) fn prototype_arg_widths(
+pub fn prototype_arg_widths(
     params: &[i64],
     target: crate::badc_codegen::target::Target,
 ) -> crate::badc_codegen::ir::ArgWidths {
@@ -130,7 +116,7 @@ type LocalCache = crate::hash::HashMap<i64, alloc::vec::Vec<(LoadKind, ValueId)>
 /// the outermost function's: past `slot_base` lie the funclet's own
 /// temporaries, below it each level's objects, reached through
 /// [`Inst::ParentLocalAddr`] from the frame value the handler passes.
-pub(crate) struct ParentFrame {
+pub struct ParentFrame {
     /// Innermost first.
     pub levels: Vec<FrameLevel>,
     pub slot_base: i64,
@@ -141,7 +127,7 @@ pub(crate) struct ParentFrame {
 /// An enclosing function: the slots the parser numbered past `slot_base` are
 /// its own, as `off + slot_base`; the outermost one, at 0, also owns the
 /// parameters.
-pub(crate) struct FrameLevel {
+pub struct FrameLevel {
     pub parent: usize,
     pub slot_base: i64,
     /// Its `funclet_slots`, which the funclet extends.
@@ -228,7 +214,7 @@ enum PureKey {
 
 /// Builder over a [`FunctionSsa`]. Each method that defines a value
 /// returns its [`ValueId`]; terminators close the current block.
-pub(crate) struct SsaBuilder {
+pub struct SsaBuilder {
     func: FunctionSsa,
     /// Block currently receiving inst pushes. `None` after a
     /// terminator closes the block until [`Self::switch_to`] picks
@@ -293,7 +279,7 @@ impl SsaBuilder {
     /// implicit uses must be recorded. The CFG must describe all transfers,
     /// including the flags for returns-twice calls and stack-pointer asm.
     /// `declared` counts cells already assigned before lowering the body.
-    pub(crate) fn with_movable_slots(
+    pub fn with_movable_slots(
         ent_pc: usize,
         n_params: usize,
         is_variadic: bool,
@@ -308,7 +294,7 @@ impl SsaBuilder {
 
     /// A function whose frame must retain its original slot numbers.
     /// The entry block (block 0) is the builder's initial focus.
-    pub(crate) fn hand_built(ent_pc: usize, n_params: usize, is_variadic: bool) -> Self {
+    pub fn hand_built(ent_pc: usize, n_params: usize, is_variadic: bool) -> Self {
         let func = FunctionSsa {
             name: alloc::string::String::new(),
             ent_pc,
@@ -412,7 +398,7 @@ impl SsaBuilder {
     /// `own_slots` the parser numbered past `frame.slot_base`; one that
     /// `allocates` keeps its own alloca arena. Returns the builder and the
     /// slot holding the first argument.
-    pub(crate) fn new_funclet(
+    pub fn new_funclet(
         ent_pc: usize,
         frame: ParentFrame,
         own_slots: i64,
@@ -445,7 +431,7 @@ impl SsaBuilder {
     }
 
     /// The function's own slot `off` names, `None` for an enclosing one's.
-    pub(crate) fn own_slot(&self, off: i64) -> Option<i64> {
+    pub fn own_slot(&self, off: i64) -> Option<i64> {
         match self.frame_slot(off) {
             FrameSlot::Own(o) => Some(o),
             FrameSlot::Parent(_) => None,
@@ -504,7 +490,7 @@ impl SsaBuilder {
     /// names reached through a slot holding their address, then the levels
     /// enclosing it, which the funclet takes until
     /// [`Self::adopt_child_frame`] returns them.
-    pub(crate) fn child_frame(
+    pub fn child_frame(
         &mut self,
         slot_base: i64,
         indirect: alloc::collections::BTreeSet<i64>,
@@ -537,7 +523,7 @@ impl SsaBuilder {
     /// gave it: this function's slots, each object reached through a slot
     /// holding its address stored there here, ahead of the funclet's
     /// region, and the levels enclosing it.
-    pub(crate) fn adopt_child_frame(&mut self, mut levels: Vec<FrameLevel>) {
+    pub fn adopt_child_frame(&mut self, mut levels: Vec<FrameLevel>) {
         let own = levels.remove(0);
         let base = self.parent_frame.as_ref().map_or(0, |p| p.slot_base);
         let mut slots = own.slots;
@@ -557,7 +543,7 @@ impl SsaBuilder {
     }
 
     /// The funclet and what it reached of the frames enclosing it.
-    pub(crate) fn finish_funclet(mut self) -> (FunctionSsa, Vec<FrameLevel>) {
+    pub fn finish_funclet(mut self) -> (FunctionSsa, Vec<FrameLevel>) {
         let frame = (self.parent_frame.take()).expect("a funclet builder");
         (self.finish(), frame.levels)
     }
@@ -567,35 +553,35 @@ impl SsaBuilder {
     /// `FinishedFunction::end_pc` set this so the SSA tier knows
     /// the function's PC range without consulting a parser-side
     /// counter post-walk.
-    pub(crate) fn set_end_pc(&mut self, end_pc: usize) {
+    pub fn set_end_pc(&mut self, end_pc: usize) {
         self.func.end_pc = end_pc;
     }
 
     /// Record the definition's calling convention
     /// (`__attribute__((ms_abi))` / `((sysv_abi))`).
-    pub(crate) fn set_conv(&mut self, conv: crate::badc_codegen::target::CallConv) {
+    pub fn set_conv(&mut self, conv: crate::badc_codegen::target::CallConv) {
         self.func.conv = conv;
     }
 
-    pub(crate) fn set_restrict_params(&mut self, mask: u64) {
+    pub fn set_restrict_params(&mut self, mask: u64) {
         self.func.restrict_params = mask;
     }
 
     /// Enable the register-divisor modulo split. See [`Self::binop`].
-    pub(crate) fn set_split_modulo(&mut self, on: bool) {
+    pub fn set_split_modulo(&mut self, on: bool) {
         self.split_modulo = on;
     }
 
     /// Leave constant divides to `passes::divmod_const`. See
     /// [`Self::divmod_const`].
-    pub(crate) fn set_defer_divmod(&mut self, on: bool) {
+    pub fn set_defer_divmod(&mut self, on: bool) {
         self.defer_divmod = on;
     }
 
     /// Make the `size`-byte automatic object at `slot`, aligned above the
     /// 8-byte frame slot, a member of the over-aligned frame region (C11
     /// 6.7.5). [`Self::place_region_members`] lays the region out.
-    pub(crate) fn add_region_member(&mut self, slot: i64, align: i64, size: i64) {
+    pub fn add_region_member(&mut self, slot: i64, align: i64, size: i64) {
         let Some(slot) = self.own_slot(slot) else {
             debug_assert!(false, "a filter funclet's region holds no parent object");
             return;
@@ -611,19 +597,19 @@ impl SsaBuilder {
     }
 
     /// Record a declared object of `cells` frame slots based at `base`.
-    pub(crate) fn add_multi_cell(&mut self, base: i64, cells: i64) {
+    pub fn add_multi_cell(&mut self, base: i64, cells: i64) {
         if let Some(base) = self.own_slot(base) {
             self.func.multi_cell_slots.push((base, cells));
         }
     }
 
     /// Record a parameter whose entry copy [`crate::badc_codegen::ir::OwnedParam`] describes.
-    pub(crate) fn add_owned_param(&mut self, p: crate::badc_codegen::ir::OwnedParam) {
+    pub fn add_owned_param(&mut self, p: crate::badc_codegen::ir::OwnedParam) {
         self.func.owned_params.push(p);
     }
 
     /// Record a declared array based at `slot`.
-    pub(crate) fn add_array_slot(&mut self, slot: i64) {
+    pub fn add_array_slot(&mut self, slot: i64) {
         if let Some(slot) = self.own_slot(slot) {
             self.func.array_slots.push(slot);
         }
@@ -633,7 +619,7 @@ impl SsaBuilder {
     /// recording the placements, the region alignment and its byte size for
     /// the per-arch frame layout and the VM. Returns the region alignment,
     /// 0 when there is no member.
-    pub(crate) fn place_region_members(&mut self) -> i64 {
+    pub fn place_region_members(&mut self) -> i64 {
         if self.func.over_aligned.is_empty() {
             return 0;
         }
@@ -652,7 +638,7 @@ impl SsaBuilder {
 
     /// Record the front end's stack-protector classification of the
     /// function's declared automatic objects.
-    pub(crate) fn set_ssp(&mut self, ssp: crate::badc_codegen::ir::SspFacts) {
+    pub fn set_ssp(&mut self, ssp: crate::badc_codegen::ir::SspFacts) {
         self.func.ssp = ssp;
     }
 
@@ -660,14 +646,14 @@ impl SsaBuilder {
     /// it for symbol-table and DWARF emission; the builder's
     /// default is an empty string, which the consumers replace
     /// with a `fn_<ent_pc>` placeholder.
-    pub(crate) fn set_name(&mut self, name: alloc::string::String) {
+    pub fn set_name(&mut self, name: alloc::string::String) {
         self.func.name = name;
     }
 
     /// Reserve a new basic block and return its id. The new block
     /// is not made current; the caller drives that via
     /// [`Self::switch_to`].
-    pub(crate) fn new_block(&mut self) -> BlockId {
+    pub fn new_block(&mut self) -> BlockId {
         let id = self.block_starts.len() as BlockId;
         self.func.block_seh.push(self.seh_current);
         self.func.predicted.push(None);
@@ -679,14 +665,13 @@ impl SsaBuilder {
     }
 
     /// Whether a terminator closed so far branches to `block`.
-    #[cfg(feature = "hare")]
-    pub(crate) fn is_branch_target(&self, block: BlockId) -> bool {
+    pub fn is_branch_target(&self, block: BlockId) -> bool {
         self.branch_targets[block as usize]
     }
 
     /// Make `block` the current insertion point. Subsequent pushes
     /// land in this block until a terminator closes it.
-    pub(crate) fn switch_to(&mut self, block: BlockId) {
+    pub fn switch_to(&mut self, block: BlockId) {
         // Re-anchor the block's inst-start to the current end of
         // the inst list. This handles the natural construction
         // order where new_block reserves an id before the prior
@@ -746,7 +731,7 @@ impl SsaBuilder {
     /// value's C type is `float` (C99 6.3.1.8) so the per-arch emit
     /// keeps it in the low 32 bits of an FP register and selects the
     /// single-precision encoder. Idempotent.
-    pub(crate) fn mark_f32(&mut self, v: ValueId) -> ValueId {
+    pub fn mark_f32(&mut self, v: ValueId) -> ValueId {
         if let Some(slot) = self.func.f32_values.get_mut(v as usize) {
             *slot = true;
         }
@@ -758,60 +743,60 @@ impl SsaBuilder {
     /// [`FunctionSsa::param_fp_mask`]. The callee emit consumes the
     /// mask to resolve each parameter's incoming register through the
     /// same `plan_call_args` the caller runs.
-    pub(crate) fn mark_param_fp(&mut self, i: usize) {
+    pub fn mark_param_fp(&mut self, i: usize) {
         self.func.param_fp_mask.set(i);
     }
 
     /// Set the incoming argument count, a hidden result pointer included.
-    pub(crate) fn set_n_params(&mut self, n: usize) {
+    pub fn set_n_params(&mut self, n: usize) {
         self.func.n_params = n;
     }
 
     /// Record [`FunctionSsa::param_widths`].
-    pub(crate) fn set_param_widths(&mut self, widths: crate::badc_codegen::ir::ArgWidths) {
+    pub fn set_param_widths(&mut self, widths: crate::badc_codegen::ir::ArgWidths) {
         self.func.param_widths = widths;
     }
 
     /// Record that the function returns a floating-point scalar. See
     /// [`FunctionSsa::ret_is_fp`].
-    pub(crate) fn set_ret_is_fp(&mut self, is_fp: bool) {
+    pub fn set_ret_is_fp(&mut self, is_fp: bool) {
         self.func.ret_is_fp = is_fp;
     }
 
     /// Record that the function follows the SVE PCS, with each parameter's
     /// SVE kind. See [`FunctionSsa::sve_pcs`].
-    pub(crate) fn set_sve_pcs(&mut self, kinds: Vec<Option<LoadKind>>) {
+    pub fn set_sve_pcs(&mut self, kinds: Vec<Option<LoadKind>>) {
         self.func.sve_pcs = Some(kinds);
     }
 
     /// The SVE value a call left in z0 or p0.
-    pub(crate) fn sve_result(&mut self, kind: LoadKind) -> ValueId {
+    pub fn sve_result(&mut self, kind: LoadKind) -> ValueId {
         self.push(Inst::RetPart { slot: 0, kind })
     }
 
     /// Merge whole scalable registers at the start of a join block.
-    pub(crate) fn sve_phi(&mut self, kind: LoadKind, incoming: Vec<(BlockId, ValueId)>) -> ValueId {
+    pub fn sve_phi(&mut self, kind: LoadKind, incoming: Vec<(BlockId, ValueId)>) -> ValueId {
         debug_assert!(kind.is_sve());
         self.push(Inst::Phi { incoming, kind })
     }
 
     /// Record the declared return type and whether `target` returns it in
     /// the low word. See [`FunctionSsa::ret_type_tag`].
-    pub(crate) fn set_ret_type_tag(&mut self, tag: i64, target: crate::badc_codegen::Target) {
+    pub fn set_ret_type_tag(&mut self, tag: i64, target: crate::badc_codegen::Target) {
         self.func.ret_type_tag = Some(tag);
         self.func.ret_low_word = crate::badc_codegen::return_rides_low_word(tag, target);
     }
 
     /// The accumulated per-parameter FP mask. See
     /// [`FunctionSsa::param_fp_mask`].
-    pub(crate) fn param_fp_mask(&self) -> &crate::badc_codegen::ir::FpMask {
+    pub fn param_fp_mask(&self) -> &crate::badc_codegen::ir::FpMask {
         &self.func.param_fp_mask
     }
 
     /// Intern an aggregate layout into the function's `agg_descs`,
     /// returning its index for a call's `arg_aggs` or the function's
     /// `param_aggs`.
-    pub(crate) fn intern_agg_desc(&mut self, desc: crate::badc_codegen::ir::AggDesc) -> u32 {
+    pub fn intern_agg_desc(&mut self, desc: crate::badc_codegen::ir::AggDesc) -> u32 {
         let idx = self.func.agg_descs.len() as u32;
         self.func.agg_descs.push(desc);
         idx
@@ -820,28 +805,28 @@ impl SsaBuilder {
     /// Record the per-parameter aggregate map and the matching
     /// body-local slots (host-ABI struct parameters). Both vectors
     /// are parallel to the declared parameter list.
-    pub(crate) fn set_param_aggs(&mut self, param_aggs: Vec<Option<u32>>, local_slots: Vec<i64>) {
+    pub fn set_param_aggs(&mut self, param_aggs: Vec<Option<u32>>, local_slots: Vec<i64>) {
         self.func.param_aggs = param_aggs;
         self.func.param_local_slots = local_slots;
     }
 
     /// Record that this function returns `agg_descs[idx]` by value
     /// through the host ABI (registers or x8).
-    pub(crate) fn set_ret_agg(&mut self, idx: u32) {
+    pub fn set_ret_agg(&mut self, idx: u32) {
         self.func.ret_agg = Some(idx);
     }
 
     /// Record the body-local slot holding the incoming x8 indirect-
     /// result pointer for a function returning an aggregate larger
     /// than 16 bytes.
-    pub(crate) fn set_indirect_result_slot(&mut self, slot: i64) {
+    pub fn set_indirect_result_slot(&mut self, slot: i64) {
         self.func.indirect_result_slot = slot;
     }
 
     /// Mark the call instruction whose result is `v` as returning the
     /// aggregate `agg_descs[ret_agg]` into the result temporary at
     /// frame slot `ret_slot_local`.
-    pub(crate) fn set_call_ret_agg(&mut self, v: ValueId, ret_agg: u32, ret_slot_local: i64) {
+    pub fn set_call_ret_agg(&mut self, v: ValueId, ret_agg: u32, ret_slot_local: i64) {
         let ret_slot_local = self.call_result_slot(ret_slot_local);
         // A vector result's temporary is an object of the vector type.
         let vector = self
@@ -871,7 +856,7 @@ impl SsaBuilder {
     /// travels with the instruction through the optimizer.
     /// Record the result object an out-pointer call writes through its
     /// first argument, `ret_agg` left unset.
-    pub(crate) fn set_call_out_slot(&mut self, v: ValueId, slot: i64) {
+    pub fn set_call_out_slot(&mut self, v: ValueId, slot: i64) {
         let slot = self.call_result_slot(slot);
         if let Inst::Call { call, .. }
         | Inst::CallIndirect { call, .. }
@@ -898,11 +883,7 @@ impl SsaBuilder {
     }
 
     /// Record the call's `arg_widths` ([`Inst::Call`]).
-    pub(crate) fn set_call_arg_widths(
-        &mut self,
-        v: ValueId,
-        widths: crate::badc_codegen::ir::ArgWidths,
-    ) {
+    pub fn set_call_arg_widths(&mut self, v: ValueId, widths: crate::badc_codegen::ir::ArgWidths) {
         match &mut self.func.insts[v as usize] {
             Inst::Call { call, .. }
             | Inst::CallIndirect { call, .. }
@@ -915,7 +896,7 @@ impl SsaBuilder {
     }
 
     /// Record overflow argument widths for call arguments at index >= 64.
-    pub(crate) fn set_call_extra_arg_widths(&mut self, v: ValueId, extra: Vec<u8>) {
+    pub fn set_call_extra_arg_widths(&mut self, v: ValueId, extra: Vec<u8>) {
         if extra.is_empty() {
             return;
         }
@@ -930,7 +911,7 @@ impl SsaBuilder {
     }
 
     /// Record the declared C return type tag of a call site.
-    pub(crate) fn set_call_ret_type_tag(&mut self, v: ValueId, ty: Option<i64>) {
+    pub fn set_call_ret_type_tag(&mut self, v: ValueId, ty: Option<i64>) {
         match &mut self.func.insts[v as usize] {
             Inst::Call { call, .. }
             | Inst::CallIndirect { call, .. }
@@ -942,12 +923,12 @@ impl SsaBuilder {
     }
 
     /// Record overflow parameter widths for parameters at index >= 64.
-    pub(crate) fn set_extra_param_widths(&mut self, extra: Vec<u8>) {
+    pub fn set_extra_param_widths(&mut self, extra: Vec<u8>) {
         self.func.extra_param_widths = extra;
     }
 
     /// Record the call's `low_word_args` ([`Inst::Call`]).
-    pub(crate) fn set_call_low_word_args(&mut self, v: ValueId, mask: u64) {
+    pub fn set_call_low_word_args(&mut self, v: ValueId, mask: u64) {
         match &mut self.func.insts[v as usize] {
             Inst::Call { call, .. }
             | Inst::CallIndirect { call, .. }
@@ -959,7 +940,7 @@ impl SsaBuilder {
         }
     }
 
-    pub(crate) fn set_call_arg_aggs(&mut self, v: ValueId, arg_aggs: Vec<Option<u32>>) {
+    pub fn set_call_arg_aggs(&mut self, v: ValueId, arg_aggs: Vec<Option<u32>>) {
         match &mut self.func.insts[v as usize] {
             Inst::Call { call, .. }
             | Inst::CallIndirect { call, .. }
@@ -971,7 +952,7 @@ impl SsaBuilder {
         }
     }
 
-    pub(crate) fn set_call_variadic(&mut self, v: ValueId, fixed: usize) {
+    pub fn set_call_variadic(&mut self, v: ValueId, fixed: usize) {
         match &mut self.func.insts[v as usize] {
             Inst::Call { call, .. }
             | Inst::CallExt { call, .. }
@@ -984,18 +965,17 @@ impl SsaBuilder {
     }
 
     /// The next call pushed ends in `__builtin_va_arg_pack()`.
-    pub(crate) fn pack_next_call(&mut self) {
+    pub fn pack_next_call(&mut self) {
         self.pack_next_call = true;
     }
 
-    pub(crate) fn pack_pending(&self) -> bool {
+    pub fn pack_pending(&self) -> bool {
         self.pack_next_call
     }
 
     /// The caller returns this call directly. Its result uses the caller's
     /// ABI, including any aggregate descriptor, without a temporary slot.
-    #[cfg(feature = "zig")]
-    pub(crate) fn set_must_tail(&mut self, v: ValueId) {
+    pub fn set_must_tail(&mut self, v: ValueId) {
         match &mut self.func.insts[v as usize] {
             Inst::Call { call, .. }
             | Inst::CallIndirect { call, .. }
@@ -1008,12 +988,12 @@ impl SsaBuilder {
     }
 
     /// True when value `v` was previously marked single-precision.
-    pub(crate) fn is_f32(&self, v: ValueId) -> bool {
+    pub fn is_f32(&self, v: ValueId) -> bool {
         self.func.is_f32(v)
     }
 
     /// `Intrinsic::BuiltinArg` of `v`, in `v`'s register file.
-    pub(crate) fn builtin_arg(&mut self, v: ValueId) -> ValueId {
+    pub fn builtin_arg(&mut self, v: ValueId) -> ValueId {
         use crate::badc_codegen::op::Intrinsic;
         let kind = match self.is_fp(v) {
             true => Intrinsic::BuiltinArgFp,
@@ -1027,14 +1007,14 @@ impl SsaBuilder {
     }
 
     /// True when value `v` is in the FP register file.
-    pub(crate) fn is_fp(&self, v: ValueId) -> bool {
+    pub fn is_fp(&self, v: ValueId) -> bool {
         super::reg_alloc::produces_fp_result(&self.func.insts[v as usize])
     }
 
     /// Set the source position stamped on every subsequent [`Self::push`]
     /// until the next call. Used by the walker to drive per-statement
     /// DWARF rows and to place the lowering's diagnostics.
-    pub(crate) fn set_src(&mut self, src: crate::badc_codegen::ir::InstSrc) {
+    pub fn set_src(&mut self, src: crate::badc_codegen::ir::InstSrc) {
         self.cur_src = src;
     }
 
@@ -1042,11 +1022,11 @@ impl SsaBuilder {
     /// same ValueId. Pure value, no aliasing concerns; the
     /// `switch_to` block-boundary clear is the only invalidation.
     /// `Inst::Undef`: a value no store has defined.
-    pub(crate) fn undef(&mut self) -> ValueId {
+    pub fn undef(&mut self) -> ValueId {
         self.push(Inst::Undef)
     }
 
-    pub(crate) fn imm(&mut self, v: i64) -> ValueId {
+    pub fn imm(&mut self, v: i64) -> ValueId {
         if let Some(cached) = self.lookup_pure(PureKey::Imm(v)) {
             return cached;
         }
@@ -1058,7 +1038,7 @@ impl SsaBuilder {
     /// `Inst::Imm` carrying an f32 bit pattern, tagged f32 (a `float`
     /// constant, C99 6.4.4.2p4). Cached under its own key so it never
     /// unifies with an integer imm of equal payload.
-    pub(crate) fn imm_f32(&mut self, f32_bits: u32) -> ValueId {
+    pub fn imm_f32(&mut self, f32_bits: u32) -> ValueId {
         let v = f32_bits as i64;
         if let Some(cached) = self.lookup_pure(PureKey::ImmF32(v)) {
             return cached;
@@ -1072,7 +1052,7 @@ impl SsaBuilder {
     /// `imm`. Externally-resolved data offsets use
     /// `imm_data_extern`, which records a per-site reloc entry
     /// and must NOT be CSE'd.
-    pub(crate) fn imm_data(&mut self, off: i64) -> ValueId {
+    pub fn imm_data(&mut self, off: i64) -> ValueId {
         if let Some(cached) = self.lookup_pure(PureKey::ImmData(off)) {
             return cached;
         }
@@ -1084,7 +1064,7 @@ impl SsaBuilder {
     /// `Inst::ImmData(0)` whose target lives in another TU.
     /// Records the parser-symbol index for later linker
     /// resolution.
-    pub(crate) fn imm_data_extern(&mut self, sym_idx: u32) -> ValueId {
+    pub fn imm_data_extern(&mut self, sym_idx: u32) -> ValueId {
         let v = self.push(Inst::ImmData(0));
         self.func.extern_imm_data_refs.push((v, sym_idx));
         v
@@ -1093,7 +1073,7 @@ impl SsaBuilder {
     /// `Inst::ImmCode` (function-pointer literal). Same CSE shape
     /// as `imm`; the extern variant `imm_code_extern` skips the
     /// cache for per-site reloc accounting.
-    pub(crate) fn imm_code(&mut self, target_pc: usize) -> ValueId {
+    pub fn imm_code(&mut self, target_pc: usize) -> ValueId {
         if let Some(cached) = self.lookup_pure(PureKey::ImmCode(target_pc)) {
             return cached;
         }
@@ -1107,7 +1087,7 @@ impl SsaBuilder {
     /// goto successor so the CFG treats every `goto *` as branching
     /// to it. Not CSE'd: distinct `&&label` sites must stay separate
     /// defs so the allocator keeps each live as needed.
-    pub(crate) fn block_addr(&mut self, block: BlockId) -> ValueId {
+    pub fn block_addr(&mut self, block: BlockId) -> ValueId {
         if !self.func.computed_goto_targets.contains(&block) {
             self.func.computed_goto_targets.push(block);
         }
@@ -1119,7 +1099,7 @@ impl SsaBuilder {
     /// (`&&label` in a static initializer). The block joins the
     /// computed-goto target set: its address escapes into memory, so
     /// every `goto *` may reach it and the block must stay live.
-    pub(crate) fn label_data_block(&mut self, data_offset: u64, block: BlockId) {
+    pub fn label_data_block(&mut self, data_offset: u64, block: BlockId) {
         if !self.func.computed_goto_targets.contains(&block) {
             self.func.computed_goto_targets.push(block);
         }
@@ -1132,7 +1112,7 @@ impl SsaBuilder {
     /// Close the current block with `Terminator::GotoIndirect`
     /// (`goto *expr`); `target` holds the destination code
     /// address.
-    pub(crate) fn goto_indirect(&mut self, target: ValueId) {
+    pub fn goto_indirect(&mut self, target: ValueId) {
         self.close(Terminator::GotoIndirect { target });
     }
 
@@ -1140,7 +1120,7 @@ impl SsaBuilder {
     /// control transfers to `targets[idx]`. The caller must have
     /// proven `idx` in `0..targets.len()` (an unsigned bounds
     /// check branching to the default block).
-    pub(crate) fn jump_table(&mut self, idx: ValueId, targets: alloc::vec::Vec<BlockId>) {
+    pub fn jump_table(&mut self, idx: ValueId, targets: alloc::vec::Vec<BlockId>) {
         let table = self.func.jump_tables.len() as u32;
         self.func.jump_tables.push(targets);
         self.close(Terminator::JumpTable { idx, table });
@@ -1149,7 +1129,7 @@ impl SsaBuilder {
     /// `Inst::ImmCode(0)` whose target lives in another TU.
     /// Records the parser-symbol index for later linker
     /// resolution.
-    pub(crate) fn imm_code_extern(&mut self, sym_idx: u32) -> ValueId {
+    pub fn imm_code_extern(&mut self, sym_idx: u32) -> ValueId {
         let v = self.push(Inst::ImmCode(0));
         self.func.extern_imm_code_refs.push((v, sym_idx));
         v
@@ -1159,7 +1139,7 @@ impl SsaBuilder {
     /// function (`&strcmp`, `fp = strcmp`). Not CSE'd: every site
     /// materializes its own address with its own PLT-call fixup, the
     /// same way each call to an import records its own call site.
-    pub(crate) fn imm_ext_code(&mut self, binding_idx: i64) -> ValueId {
+    pub fn imm_ext_code(&mut self, binding_idx: i64) -> ValueId {
         self.push(Inst::ImmExtCode(binding_idx))
     }
 
@@ -1167,13 +1147,13 @@ impl SsaBuilder {
     /// bookkeeping slot. Slot 0 means "no alloca in this function"; a
     /// nonzero slot gives the frame a stack pointer that moves at run
     /// time. It emits no code.
-    pub(crate) fn alloca_init(&mut self, slot: i64) -> ValueId {
+    pub fn alloca_init(&mut self, slot: i64) -> ValueId {
         self.push(Inst::AllocaInit(slot))
     }
 
     /// `Inst::LifetimeEnd` -- the end of the automatic object at `slot`
     /// (C99 6.2.4p2). No value, no code; `ssa::slot_coalesce` reads it.
-    pub(crate) fn lifetime_end(&mut self, slot: i64) -> ValueId {
+    pub fn lifetime_end(&mut self, slot: i64) -> ValueId {
         match self.frame_slot(slot) {
             FrameSlot::Own(slot) => self.push(Inst::LifetimeEnd(slot)),
             FrameSlot::Parent(_) => NO_VALUE,
@@ -1189,7 +1169,7 @@ impl SsaBuilder {
     /// SSA value. `kind` records the parameter's natural load
     /// width so mem2reg's narrow-load rewrite skips the redundant
     /// `Inst::Extend` when the LoadLocal kind matches.
-    pub(crate) fn param_ref(&mut self, idx: u32, kind: LoadKind) -> ValueId {
+    pub fn param_ref(&mut self, idx: u32, kind: LoadKind) -> ValueId {
         self.push(Inst::ParamRef { idx, kind })
     }
 
@@ -1198,7 +1178,7 @@ impl SsaBuilder {
     /// every load-local CSE entry. The address materialization
     /// itself is pure but is deliberately NOT CSE'd -- see the
     /// `PureKey` comment for why.
-    pub(crate) fn local_addr(&mut self, off: i64) -> ValueId {
+    pub fn local_addr(&mut self, off: i64) -> ValueId {
         let off = match self.frame_slot(off) {
             FrameSlot::Own(off) => off,
             FrameSlot::Parent(off) => return self.parent_addr(off),
@@ -1212,7 +1192,7 @@ impl SsaBuilder {
     /// pure (a per-thread block + offset materialization with no
     /// per-arch fusion against subsequent Load / Store), so the
     /// address ValueId is CSE-eligible.
-    pub(crate) fn tls_addr(&mut self, off: i64) -> ValueId {
+    pub fn tls_addr(&mut self, off: i64) -> ValueId {
         if let Some(cached) = self.lookup_pure(PureKey::TlsAddr(off)) {
             return cached;
         }
@@ -1225,7 +1205,7 @@ impl SsaBuilder {
     /// `Inst::TlsAddr(0)` whose target lives in another TU.
     /// Records the parser-symbol index for later linker
     /// resolution.
-    pub(crate) fn tls_addr_extern(&mut self, sym_idx: u32) -> ValueId {
+    pub fn tls_addr_extern(&mut self, sym_idx: u32) -> ValueId {
         let v = self.push(Inst::TlsAddr(0));
         self.func.extern_tls_refs.push((v, sym_idx));
         v
@@ -1235,12 +1215,12 @@ impl SsaBuilder {
     /// load (`LoadKind::F32`) yields a single-precision value (C99
     /// 6.3.1.8); tag it f32 so the codegen keeps it in the s-view of an
     /// FP register without a widening conversion.
-    pub(crate) fn load(&mut self, addr: ValueId, kind: LoadKind) -> ValueId {
+    pub fn load(&mut self, addr: ValueId, kind: LoadKind) -> ValueId {
         self.load_vol(addr, kind, false)
     }
 
     /// [`Self::load`] with an explicit volatile mark (C99 6.7.3p6).
-    pub(crate) fn load_vol(&mut self, addr: ValueId, kind: LoadKind, volatile: bool) -> ValueId {
+    pub fn load_vol(&mut self, addr: ValueId, kind: LoadKind, volatile: bool) -> ValueId {
         self.load_at(addr, kind, volatile, 0)
     }
 
@@ -1253,7 +1233,7 @@ impl SsaBuilder {
     /// Open a `__try` region inside the current one, handled by `handler`
     /// and, for an `__except`, entering `target`: the blocks created from
     /// here on lie in it.
-    pub(crate) fn open_seh_scope(
+    pub fn open_seh_scope(
         &mut self,
         target: Option<BlockId>,
         handler: crate::badc_codegen::ir::ScopeHandler,
@@ -1269,12 +1249,12 @@ impl SsaBuilder {
     }
 
     /// Close region `id`; the blocks created from here on lie in its parent.
-    pub(crate) fn close_seh_scope(&mut self, id: u32) {
+    pub fn close_seh_scope(&mut self, id: u32) {
         self.seh_current = self.func.seh_scopes[id as usize].parent;
     }
 
     /// A new block outside region `id`, in its parent.
-    pub(crate) fn new_block_outside(&mut self, id: u32) -> BlockId {
+    pub fn new_block_outside(&mut self, id: u32) -> BlockId {
         let current = self.seh_current;
         self.seh_current = self.func.seh_scopes[id as usize].parent;
         let block = self.new_block();
@@ -1283,26 +1263,20 @@ impl SsaBuilder {
     }
 
     /// Place `block`, created ahead of its statement, in the current region.
-    pub(crate) fn place_in_current_seh_scope(&mut self, block: BlockId) {
+    pub fn place_in_current_seh_scope(&mut self, block: BlockId) {
         if let Some(scope) = self.func.block_seh.get_mut(block as usize) {
             *scope = self.seh_current;
         }
     }
 
     /// The exception code a region's handler entry receives.
-    pub(crate) fn exception_code(&mut self) -> ValueId {
+    pub fn exception_code(&mut self) -> ValueId {
         self.push(Inst::ExceptionCode)
     }
 
     /// [`Self::load_vol`] with the address's proven alignment; see
     /// [`Inst::Load`]. Zero means naturally aligned for the width.
-    pub(crate) fn load_at(
-        &mut self,
-        addr: ValueId,
-        kind: LoadKind,
-        volatile: bool,
-        align: u8,
-    ) -> ValueId {
+    pub fn load_at(&mut self, addr: ValueId, kind: LoadKind, volatile: bool, align: u8) -> ValueId {
         let volatile = volatile || self.in_seh_region();
         let v = self.push(Inst::Load {
             addr,
@@ -1321,7 +1295,7 @@ impl SsaBuilder {
     /// The `size` bytes, at most eight, of the aggregate at `addr` as an
     /// integer, the first byte least significant: accesses that stay inside
     /// the object, each carrying the alignment its offset has from `align`.
-    pub(crate) fn aggregate_bits(
+    pub fn aggregate_bits(
         &mut self,
         addr: ValueId,
         size: u32,
@@ -1360,12 +1334,12 @@ impl SsaBuilder {
     /// may
     /// alias a local whose address escaped earlier; drop every
     /// CSE entry so a later `load_local` re-reads the slot.
-    pub(crate) fn store(&mut self, addr: ValueId, value: ValueId, kind: StoreKind) -> ValueId {
+    pub fn store(&mut self, addr: ValueId, value: ValueId, kind: StoreKind) -> ValueId {
         self.store_vol(addr, value, kind, false)
     }
 
     /// [`Self::store`] with an explicit volatile mark (C99 6.7.3p6).
-    pub(crate) fn store_vol(
+    pub fn store_vol(
         &mut self,
         addr: ValueId,
         value: ValueId,
@@ -1377,7 +1351,7 @@ impl SsaBuilder {
 
     /// [`Self::store_vol`] with the address's proven alignment; see
     /// [`Inst::Load`].
-    pub(crate) fn store_at(
+    pub fn store_at(
         &mut self,
         addr: ValueId,
         value: ValueId,
@@ -1400,7 +1374,7 @@ impl SsaBuilder {
 
     /// `Inst::SegLoad` -- a load through an x86 `__seg_gs` / `__seg_fs`
     /// pointer, riding a segment-override prefix. `seg` is `Gs` or `Fs`.
-    pub(crate) fn seg_load(
+    pub fn seg_load(
         &mut self,
         addr: ValueId,
         kind: LoadKind,
@@ -1423,7 +1397,7 @@ impl SsaBuilder {
     /// `Inst::SegStore` -- the store companion to [`Self::seg_load`]. A
     /// segment store names memory disjoint from any local slot, but the
     /// local-load cache is cleared conservatively as for [`Self::store_vol`].
-    pub(crate) fn seg_store(
+    pub fn seg_store(
         &mut self,
         addr: ValueId,
         value: ValueId,
@@ -1449,7 +1423,7 @@ impl SsaBuilder {
     /// (allocator, per-arch emit) see fewer redundant load
     /// instructions; the codegen drops one local-slot load per
     /// match.
-    pub(crate) fn load_local(&mut self, off: i64, kind: LoadKind) -> ValueId {
+    pub fn load_local(&mut self, off: i64, kind: LoadKind) -> ValueId {
         self.load_local_vol(off, kind, false)
     }
 
@@ -1457,7 +1431,7 @@ impl SsaBuilder {
     /// load bypasses the CSE cache both ways: it never reuses a cached
     /// value and never seeds one, so every source-level read performs
     /// a memory access (C99 5.1.2.3p2).
-    pub(crate) fn load_local_vol(&mut self, off: i64, kind: LoadKind, volatile: bool) -> ValueId {
+    pub fn load_local_vol(&mut self, off: i64, kind: LoadKind, volatile: bool) -> ValueId {
         let off = match self.frame_slot(off) {
             FrameSlot::Own(off) => off,
             FrameSlot::Parent(off) => {
@@ -1499,12 +1473,12 @@ impl SsaBuilder {
     /// for inputs outside the narrow range. I64-store-then-I64-
     /// load would be safe, but special-casing it isn't worth the
     /// surface area; the next `load_local` simply re-emits.
-    pub(crate) fn store_local(&mut self, off: i64, value: ValueId, kind: StoreKind) -> ValueId {
+    pub fn store_local(&mut self, off: i64, value: ValueId, kind: StoreKind) -> ValueId {
         self.store_local_vol(off, value, kind, false)
     }
 
     /// [`Self::store_local`] with an explicit volatile mark.
-    pub(crate) fn store_local_vol(
+    pub fn store_local_vol(
         &mut self,
         off: i64,
         value: ValueId,
@@ -1516,7 +1490,7 @@ impl SsaBuilder {
 
     /// [`Self::store_local_vol`] carrying the `nsw` mark of
     /// [`Inst::StoreLocal`].
-    pub(crate) fn store_local_marked(
+    pub fn store_local_marked(
         &mut self,
         off: i64,
         value: ValueId,
@@ -1558,7 +1532,7 @@ impl SsaBuilder {
     /// `Mod` when nothing else consumes it. An immediate divisor stays
     /// whole: `divmod_const` strength-reduces it, and a zero one is
     /// left to the hardware divide.
-    pub(crate) fn binop(&mut self, op: BinOp, lhs: ValueId, rhs: ValueId) -> ValueId {
+    pub fn binop(&mut self, op: BinOp, lhs: ValueId, rhs: ValueId) -> ValueId {
         let key = PureKey::Binop { op, lhs, rhs };
         if let Some(cached) = self.lookup_pure(key) {
             return cached;
@@ -1593,7 +1567,7 @@ impl SsaBuilder {
     /// expansion of at most one instruction is not deferred: the operand
     /// itself, a constant, a shift, a mask or a comparison bounds the
     /// result as tightly, and keeps its shape for the passes in between.
-    pub(crate) fn divmod_const(
+    pub fn divmod_const(
         &mut self,
         op: BinOp,
         lhs: ValueId,
@@ -1614,7 +1588,7 @@ impl SsaBuilder {
     /// out to a constant -- which catches recursive constant
     /// expressions (e.g. `arr[K]` lowers to `arr + (K * sizeof)`,
     /// and the inner `K * sizeof` walks down to an `Imm`).
-    pub(crate) fn peek_imm(&self, v: ValueId) -> Option<i64> {
+    pub fn peek_imm(&self, v: ValueId) -> Option<i64> {
         match self.func.insts.get(v as usize) {
             Some(Inst::Imm(k)) => Some(*k),
             _ => None,
@@ -1625,7 +1599,7 @@ impl SsaBuilder {
     /// or a `Binop`, `BinopI` or `Extend` over such values, at most `depth`
     /// operations deep. The fold is [`fold_int_binop_imm`]'s, so an
     /// operation it leaves to run time has no value here.
-    pub(crate) fn peek_const(&self, v: ValueId, depth: u32) -> Option<i64> {
+    pub fn peek_const(&self, v: ValueId, depth: u32) -> Option<i64> {
         if self.func.f32_values.get(v as usize) == Some(&true) {
             return None;
         }
@@ -1671,7 +1645,7 @@ impl SsaBuilder {
     ///   narrowing happens at materialization). The original
     ///   `lhs` BinopI may become dead and the existing DCE pass
     ///   skips it.
-    pub(crate) fn binop_imm(&mut self, op: BinOp, lhs: ValueId, rhs_imm: i64) -> ValueId {
+    pub fn binop_imm(&mut self, op: BinOp, lhs: ValueId, rhs_imm: i64) -> ValueId {
         // Constant-fold `(Imm k1) op k2` directly to `Imm(k1 op k2)`.
         // The 64-bit SSA value model uses wrapping arithmetic for
         // Add/Sub/Mul and discards out-of-range Imm operands for
@@ -1829,7 +1803,7 @@ impl SsaBuilder {
     /// `fma` / `fmaf` intrinsic call; the optimizer's contraction pass
     /// produces the same node directly from a multiply feeding an
     /// add/sub. The caller marks the result f32 for `fmaf`.
-    pub(crate) fn fma(
+    pub fn fma(
         &mut self,
         a: ValueId,
         b: ValueId,
@@ -1849,7 +1823,7 @@ impl SsaBuilder {
     /// `Inst::Neg` -- two's-complement negation of the full 64-bit
     /// value, wrapping. A constant operand folds the same way.
     /// CSE-eligible.
-    pub(crate) fn neg(&mut self, v: ValueId) -> ValueId {
+    pub fn neg(&mut self, v: ValueId) -> ValueId {
         if let Some(k) = self.peek_imm(v)
             && !self.is_f32(v)
         {
@@ -1867,7 +1841,7 @@ impl SsaBuilder {
     /// `Inst::Fneg`. Pure value; same input -> same output bit
     /// pattern. CSE-eligible. A constant operand folds: IEEE 754
     /// negation flips the sign bit, exactly for every value.
-    pub(crate) fn fneg(&mut self, v: ValueId) -> ValueId {
+    pub fn fneg(&mut self, v: ValueId) -> ValueId {
         if let Some(&Inst::Imm(k)) = self.func.insts.get(v as usize) {
             return if self.is_f32(v) {
                 self.imm_f32(k as u32 ^ 0x8000_0000)
@@ -1888,13 +1862,13 @@ impl SsaBuilder {
     /// `value` to 64 bits. `kind` is a signed narrow load kind
     /// (`I8`, `I16`, `I32`). A constant operand folds to the
     /// sign-extended constant. See [`Inst::Extend`].
-    pub(crate) fn extend(&mut self, value: ValueId, kind: LoadKind) -> ValueId {
+    pub fn extend(&mut self, value: ValueId, kind: LoadKind) -> ValueId {
         self.extend_marked(value, kind, false)
     }
 
     /// [`Self::extend`] carrying the `nsw` mark of [`Inst::Extend`]. A
     /// cached copy keeps the conjunction of the two marks.
-    pub(crate) fn extend_marked(&mut self, value: ValueId, kind: LoadKind, nsw: bool) -> ValueId {
+    pub fn extend_marked(&mut self, value: ValueId, kind: LoadKind, nsw: bool) -> ValueId {
         let bits = match kind {
             LoadKind::I8 => 8,
             LoadKind::I16 => 16,
@@ -1921,7 +1895,7 @@ impl SsaBuilder {
 
     /// `Inst::Bswap` -- reverse the low `width` bytes of `value`,
     /// zero-extended. A constant operand folds. CSE-eligible.
-    pub(crate) fn bswap(&mut self, value: ValueId, width: u8) -> ValueId {
+    pub fn bswap(&mut self, value: ValueId, width: u8) -> ValueId {
         if let Some(k) = self.peek_imm(value) {
             return self.imm(crate::badc_codegen::ir::eval::eval_bswap(k, width));
         }
@@ -1936,7 +1910,7 @@ impl SsaBuilder {
 
     /// `Inst::BitCount` -- the `op` count over the low `width` bytes of
     /// `value`. A constant operand folds. CSE-eligible.
-    pub(crate) fn bit_count(&mut self, op: BitCountOp, value: ValueId, width: u8) -> ValueId {
+    pub fn bit_count(&mut self, op: BitCountOp, value: ValueId, width: u8) -> ValueId {
         if let Some(k) = self.peek_imm(value) {
             return self.imm(crate::badc_codegen::ir::eval::eval_bit_count(op, k, width));
         }
@@ -1954,7 +1928,7 @@ impl SsaBuilder {
     /// from `kind`: `F64ToF32` and `IntToFp`-to-float callers mark via
     /// the dedicated [`Self::fp_narrow_to_f32`] / [`Self::mark_f32`] helpers;
     /// `F32ToF64` clears it.
-    pub(crate) fn fp_cast(&mut self, kind: FpCastKind, value: ValueId) -> ValueId {
+    pub fn fp_cast(&mut self, kind: FpCastKind, value: ValueId) -> ValueId {
         let key = PureKey::FpCast {
             kind,
             value,
@@ -1973,7 +1947,7 @@ impl SsaBuilder {
     /// picks the single-precision converter (`scvtf s` / `cvtsi2ss`) from
     /// the value's f32 marker, so no `double`-then-narrow pair is built.
     /// Keyed apart from the f64-producing [`Self::fp_cast`].
-    pub(crate) fn fp_cast_to_f32(&mut self, kind: FpCastKind, value: ValueId) -> ValueId {
+    pub fn fp_cast_to_f32(&mut self, kind: FpCastKind, value: ValueId) -> ValueId {
         let key = PureKey::FpCast {
             kind,
             value,
@@ -1990,7 +1964,7 @@ impl SsaBuilder {
     /// Widen a single-precision value to double (C99 6.3.1.5). If
     /// `value` is not actually f32 (already double), returns it
     /// unchanged. The result is double (not f32-marked).
-    pub(crate) fn fp_widen_to_f64(&mut self, value: ValueId) -> ValueId {
+    pub fn fp_widen_to_f64(&mut self, value: ValueId) -> ValueId {
         if !self.is_f32(value) {
             return value;
         }
@@ -2000,7 +1974,7 @@ impl SsaBuilder {
     /// Narrow a double-precision value to single (C99 6.3.1.5). If
     /// `value` is already f32, returns it unchanged. The result is
     /// f32-marked.
-    pub(crate) fn fp_narrow_to_f32(&mut self, value: ValueId) -> ValueId {
+    pub fn fp_narrow_to_f32(&mut self, value: ValueId) -> ValueId {
         if self.is_f32(value) {
             return value;
         }
@@ -2009,7 +1983,7 @@ impl SsaBuilder {
     }
 
     /// `Inst::Call` -- direct user-function call (see `cross_call`).
-    pub(crate) fn call(
+    pub fn call(
         &mut self,
         target_pc: usize,
         args: Vec<ValueId>,
@@ -2048,7 +2022,7 @@ impl SsaBuilder {
     /// lives in another translation unit. Records the parser-
     /// symbol index in `extern_call_refs` so the linker can
     /// resolve to the merged ent_pc after symbol unification.
-    pub(crate) fn call_extern(
+    pub fn call_extern(
         &mut self,
         sym_idx: u32,
         args: Vec<ValueId>,
@@ -2087,7 +2061,7 @@ impl SsaBuilder {
 
     /// `Inst::CallIndirect` -- function-pointer call.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn call_indirect(
+    pub fn call_indirect(
         &mut self,
         target: ValueId,
         args: Vec<ValueId>,
@@ -2129,7 +2103,7 @@ impl SsaBuilder {
     /// initializer's bytes were staged in `.data`. `align` is the
     /// alignment both endpoints satisfy. dst may alias any escaped
     /// local; invalidate the CSE cache.
-    pub(crate) fn mcpy(&mut self, dst: ValueId, src: ValueId, size: i64, align: u32) -> ValueId {
+    pub fn mcpy(&mut self, dst: ValueId, src: ValueId, size: i64, align: u32) -> ValueId {
         self.local_cache.clear();
         self.push(Inst::Mcpy {
             dst,
@@ -2140,13 +2114,13 @@ impl SsaBuilder {
     }
 
     /// `Inst::Mzero` -- zero `size` bytes at `dst`.
-    pub(crate) fn mzero(&mut self, dst: ValueId, size: i64, align: u32) -> ValueId {
+    pub fn mzero(&mut self, dst: ValueId, size: i64, align: u32) -> ValueId {
         self.local_cache.clear();
         self.push(Inst::Mzero { dst, size, align })
     }
 
     /// `Inst::Udiv128`, folded when all three operands are constants.
-    pub(crate) fn udiv128(&mut self, hi: ValueId, lo: ValueId, divisor: ValueId) -> ValueId {
+    pub fn udiv128(&mut self, hi: ValueId, lo: ValueId, divisor: ValueId) -> ValueId {
         if let (Some(h), Some(l), Some(d)) =
             (self.peek_imm(hi), self.peek_imm(lo), self.peek_imm(divisor))
             && let Some(q) = crate::badc_codegen::ir::eval::udiv128(h, l, d)
@@ -2161,7 +2135,7 @@ impl SsaBuilder {
     /// id; its value is the object's prior contents. Atomics are not pure
     /// and must not be CSE'd, and they write through `addr` (which may
     /// alias an escaped local), so the CSE cache is invalidated.
-    pub(crate) fn atomic_rmw(
+    pub fn atomic_rmw(
         &mut self,
         op: AtomicRmwOp,
         addr: ValueId,
@@ -2183,7 +2157,7 @@ impl SsaBuilder {
     /// `addr` (C11 7.17.7.2), zero-extended. Not pure and, for an order
     /// above relaxed, an ordering point later loads may not move above,
     /// so the CSE cache is invalidated.
-    pub(crate) fn atomic_load(&mut self, addr: ValueId, width: u8, order: MemOrder) -> ValueId {
+    pub fn atomic_load(&mut self, addr: ValueId, width: u8, order: MemOrder) -> ValueId {
         self.local_cache.clear();
         self.push(Inst::AtomicLoad { addr, width, order })
     }
@@ -2191,7 +2165,7 @@ impl SsaBuilder {
     /// `Inst::AtomicStore` -- atomic store of the low `width` bytes of
     /// `value` to `addr` (C11 7.17.7.1). Writes through `addr`, so the
     /// CSE cache is invalidated.
-    pub(crate) fn atomic_store(
+    pub fn atomic_store(
         &mut self,
         addr: ValueId,
         value: ValueId,
@@ -2212,7 +2186,7 @@ impl SsaBuilder {
     /// Returns the inst's id; its value is the prior contents,
     /// zero-extended. Writes through `addr`, so the CSE cache is
     /// invalidated.
-    pub(crate) fn atomic_cas(
+    pub fn atomic_cas(
         &mut self,
         addr: ValueId,
         expected: ValueId,
@@ -2234,7 +2208,7 @@ impl SsaBuilder {
     /// replacement at the addresses `expected` and `desired`. Its value is
     /// whether it matched. Writes through `addr` and `expected`, so the CSE
     /// cache is invalidated.
-    pub(crate) fn atomic_cas16(
+    pub fn atomic_cas16(
         &mut self,
         addr: ValueId,
         expected: ValueId,
@@ -2258,7 +2232,7 @@ impl SsaBuilder {
     /// block, va_start / va_arg may write through caller buffers.
     /// `Inst::Simd` -- one x86 SIMD instruction. Writes through the
     /// destination address in `args[0]`, so the local caches are cleared.
-    pub(crate) fn vec_binop(
+    pub fn vec_binop(
         &mut self,
         (op, lane, bytes): (BinOp, crate::badc_codegen::ir::VecLane, u8),
         lhs: ValueId,
@@ -2274,16 +2248,16 @@ impl SsaBuilder {
     }
 
     /// `Inst::SimdVal` of row `op`, which reads and writes no memory.
-    pub(crate) fn simd_val(&mut self, op: u32, imm: Option<u8>, args: Vec<ValueId>) -> ValueId {
+    pub fn simd_val(&mut self, op: u32, imm: Option<u8>, args: Vec<ValueId>) -> ValueId {
         self.push(Inst::SimdVal { op, imm, args })
     }
 
-    pub(crate) fn simd(&mut self, op: u32, imm: Option<u8>, args: Vec<ValueId>) -> ValueId {
+    pub fn simd(&mut self, op: u32, imm: Option<u8>, args: Vec<ValueId>) -> ValueId {
         self.local_cache.clear();
         self.push(Inst::Simd { op, imm, args })
     }
 
-    pub(crate) fn intrinsic(&mut self, kind: i64, args: Vec<ValueId>) -> ValueId {
+    pub fn intrinsic(&mut self, kind: i64, args: Vec<ValueId>) -> ValueId {
         self.local_cache.clear();
         let id = self.push(Inst::Intrinsic { kind, args });
         if super::reg_alloc::is_setjmp_barrier(&self.func.insts[id as usize]) {
@@ -2298,7 +2272,7 @@ impl SsaBuilder {
     /// Conservative like a call: clear the CSE cache, since the asm may
     /// write through the output addresses or (with a `"memory"` clobber)
     /// order surrounding accesses.
-    pub(crate) fn inline_asm(
+    pub fn inline_asm(
         &mut self,
         asm: alloc::boxed::Box<crate::badc_codegen::ir::AsmBlock>,
         args: Vec<ValueId>,
@@ -2311,7 +2285,7 @@ impl SsaBuilder {
     /// instruction and close the block with `Terminator::AsmGoto`.
     /// `targets[0]` is the fall-through block; entries 1.. are the
     /// label targets in label-list order.
-    pub(crate) fn asm_goto(
+    pub fn asm_goto(
         &mut self,
         asm: alloc::boxed::Box<crate::badc_codegen::ir::AsmBlock>,
         args: Vec<ValueId>,
@@ -2327,7 +2301,7 @@ impl SsaBuilder {
     /// Record that the function calls a returns-twice function (the
     /// setjmp family / vfork). See
     /// [`FunctionSsa::has_returns_twice_call`].
-    pub(crate) fn mark_returns_twice(&mut self) {
+    pub fn mark_returns_twice(&mut self) {
         self.func.has_returns_twice_call = true;
     }
 
@@ -2337,7 +2311,7 @@ impl SsaBuilder {
     /// slot). Used as a phi substitute since the SSA model
     /// carries values through a single accumulator + block-
     /// exit-acc rather than explicit phi instructions.
-    pub(crate) fn alloc_synthetic_local(&mut self) -> i64 {
+    pub fn alloc_synthetic_local(&mut self) -> i64 {
         self.func.locals += 1;
         -self.func.locals - self.parent_frame.as_ref().map_or(0, |p| p.slot_base)
     }
@@ -2347,7 +2321,7 @@ impl SsaBuilder {
     /// the group. A whole-struct `Mcpy` from that address covers the
     /// reserved bytes. Used for an aggregate temporary; an `align` above
     /// the slot's 8 bytes places it in the over-aligned region.
-    pub(crate) fn alloc_synthetic_struct(&mut self, size: i64, align: i64) -> i64 {
+    pub fn alloc_synthetic_struct(&mut self, size: i64, align: i64) -> i64 {
         let nslots = ((size + 7) / 8).max(1);
         let mut base = 0;
         for k in 0..nslots {
@@ -2366,13 +2340,7 @@ impl SsaBuilder {
     }
 
     /// A call of `callee`, with the operands [`Self::call_ext`] takes.
-    #[cfg(any(
-        feature = "modula2",
-        feature = "c3",
-        feature = "zig",
-        feature = "fortran"
-    ))]
-    pub(crate) fn call_c(
+    pub fn call_c(
         &mut self,
         callee: CCallee,
         args: Vec<ValueId>,
@@ -2412,7 +2380,7 @@ impl SsaBuilder {
     }
 
     /// `Inst::CallExt` -- libc / external call (see `cross_call`).
-    pub(crate) fn call_ext(
+    pub fn call_ext(
         &mut self,
         binding_idx: i64,
         args: Vec<ValueId>,
@@ -2441,14 +2409,14 @@ impl SsaBuilder {
     }
 
     /// Close the current block with `Terminator::Jmp`.
-    pub(crate) fn jmp(&mut self, target: BlockId) {
+    pub fn jmp(&mut self, target: BlockId) {
         self.close(Terminator::Jmp(target));
     }
 
     /// Close the current block with `Terminator::Bz`. `cond` is the
     /// value tested; control transfers to `target` when zero, else
     /// falls through to `fall_through`.
-    pub(crate) fn branch_zero(&mut self, cond: ValueId, target: BlockId, fall_through: BlockId) {
+    pub fn branch_zero(&mut self, cond: ValueId, target: BlockId, fall_through: BlockId) {
         self.predict(false);
         self.close(Terminator::Bz {
             cond,
@@ -2458,7 +2426,7 @@ impl SsaBuilder {
     }
 
     /// Close the current block with `Terminator::Bnz`.
-    pub(crate) fn branch_nonzero(&mut self, cond: ValueId, target: BlockId, fall_through: BlockId) {
+    pub fn branch_nonzero(&mut self, cond: ValueId, target: BlockId, fall_through: BlockId) {
         self.predict(true);
         self.close(Terminator::Bnz {
             cond,
@@ -2468,12 +2436,12 @@ impl SsaBuilder {
     }
 
     /// Close the current block with a `Terminator::Return` of `value`.
-    pub(crate) fn return_(&mut self, value: ValueId) {
+    pub fn return_(&mut self, value: ValueId) {
         self.close(Terminator::Return(Some(value)));
     }
 
     /// Close the current block with a `Terminator::Return` of no value.
-    pub(crate) fn return_none(&mut self) {
+    pub fn return_none(&mut self) {
         self.close(Terminator::Return(None));
     }
 
@@ -2482,7 +2450,7 @@ impl SsaBuilder {
     /// control cannot fall off its end (C11 6.7.4p8). Unlike a sealing
     /// `return`, this is not counted as a return path by the inliner and
     /// lowers to a trap.
-    pub(crate) fn unreachable(&mut self) {
+    pub fn unreachable(&mut self) {
         self.close(Terminator::Unreachable);
     }
 
@@ -2491,7 +2459,7 @@ impl SsaBuilder {
     /// `jmp [iat]` host instruction. The caller's own argument
     /// setup owns the host ABI; the trampoline itself doesn't
     /// touch the stack.
-    pub(crate) fn tail_ext(&mut self, binding_idx: i64) {
+    pub fn tail_ext(&mut self, binding_idx: i64) {
         self.close(Terminator::TailExt(binding_idx));
     }
 
@@ -2500,11 +2468,11 @@ impl SsaBuilder {
     /// terminator and the next `switch_to`. Used by the AST
     /// walker to decide whether to synthesize a fallthrough
     /// terminator at function-end.
-    pub(crate) fn is_block_open(&self) -> bool {
+    pub fn is_block_open(&self) -> bool {
         self.current.is_some()
     }
 
-    pub(crate) fn current_block(&self) -> Option<BlockId> {
+    pub fn current_block(&self) -> Option<BlockId> {
         self.current
     }
 
@@ -2515,7 +2483,7 @@ impl SsaBuilder {
     /// reached. Without this, `finish()` would panic on an open
     /// block; the synthetic return is unreachable in practice
     /// but keeps the SSA well-formed.
-    pub(crate) fn close_dead_blocks(&mut self) {
+    pub fn close_dead_blocks(&mut self) {
         let n = self.block_terminators.len();
         for i in 0..n {
             if self.block_terminators[i].is_none() {
@@ -2528,7 +2496,7 @@ impl SsaBuilder {
 
     /// The truth `__builtin_expect` predicts for the condition of the
     /// conditional branch closing the current block.
-    pub(crate) fn expect(&mut self, truthy: Option<bool>) {
+    pub fn expect(&mut self, truthy: Option<bool>) {
         self.expected = truthy;
     }
 
@@ -2574,7 +2542,7 @@ impl SsaBuilder {
     /// after a later-allocated block's `switch_to` re-anchors its
     /// own start, so the ID-pair-walk loses track of where each
     /// block actually lives in the flat inst vector.
-    pub(crate) fn finish(mut self) -> FunctionSsa {
+    pub fn finish(mut self) -> FunctionSsa {
         let n = self.block_starts.len();
         let mut blocks: Vec<Block> = Vec::with_capacity(n);
         for i in 0..n {
@@ -2623,7 +2591,7 @@ impl SsaBuilder {
 /// width_bits`, so 32 -> I32, 48 -> I16, 56 -> I8. Other amounts are
 /// genuine shifts (or sub-word bitfield extractions) and are left
 /// alone.
-pub(crate) fn sign_narrow_kind(k: i64) -> Option<LoadKind> {
+pub fn sign_narrow_kind(k: i64) -> Option<LoadKind> {
     match k {
         32 => Some(LoadKind::I32),
         48 => Some(LoadKind::I16),
@@ -2668,12 +2636,6 @@ impl super::super::magic::DivSink for SsaBuilder {
 mod tests {
     use super::*;
 
-    #[cfg(any(
-        feature = "modula2",
-        feature = "c3",
-        feature = "zig",
-        feature = "fortran"
-    ))]
     #[test]
     fn external_c_calls_keep_the_declared_return_type_on_every_target() {
         use crate::badc_codegen::{Target, ir::FpMask, types};

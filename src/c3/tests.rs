@@ -2371,6 +2371,49 @@ fn checked_constant_calls_preserve_their_types_across_nested_folds() {
 }
 
 #[test]
+fn memory_builtins_require_pointer_operands() {
+    for call in [
+        "volatile_load(1)",
+        "volatile_store(1, 2)",
+        "unaligned_load(1, 1, false)",
+        "unaligned_store(1, 2, 1, false)",
+        "atomic_load(1, false, 2, 4)",
+        "atomic_store(1, 2, false, 3, 4)",
+        "atomic_fetch_add(1, 2, false, 5, 4)",
+        "compare_exchange(1, 2, 3, false, false, 5, 2, 4)",
+        "overflow_add(1, 2, 3)",
+    ] {
+        let src = format!("fn void test() {{ $${call}; }}");
+        let errs = analyze(&src).expect_err(&src);
+        assert!(
+            errs.iter().any(|e| e.message == "Expected a pointer."),
+            "{src}: {errs:?}"
+        );
+    }
+    for call in [
+        "volatile_load(p)",
+        "atomic_load(p, false, 2, 4)",
+        "overflow_sub(1, 2, p)",
+    ] {
+        let src = format!("fn void test(void* p) {{ $${call}; }}");
+        let errs = analyze(&src).expect_err(&src);
+        assert!(
+            errs.iter()
+                .any(|e| e.message == "Expected a typed pointer."),
+            "{src}: {errs:?}"
+        );
+    }
+    assert_eq!(
+        run_all(
+            "fn int main() { int n = 0; void* p = &n; \
+                       $$volatile_store(p, 10); int old = $$atomic_fetch_add(p, 2, false, 5, 4); \
+                       return old + $$volatile_load(&n); }"
+        ),
+        22
+    );
+}
+
+#[test]
 fn failed_builtin_arguments_and_expansions_are_diagnosed() {
     for (body, message) in [
         (

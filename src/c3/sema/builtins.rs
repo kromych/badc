@@ -566,7 +566,9 @@ impl Analyzer {
                     self.keep_current_frame();
                 }
                 let p = self.check_expr(&args[0], None);
-                let elem = self.types.ptr_elem(p.ty).unwrap_or(TypeId::INT);
+                let Some(elem) = self.builtin_pointee(&p, None) else {
+                    return Some(p);
+                };
                 Some(TypedExpr {
                     kind: TypedExprKind::Deref(Box::new(p)),
                     ty: elem,
@@ -578,8 +580,9 @@ impl Analyzer {
                     self.keep_current_frame();
                 }
                 let p = self.check_expr(&args[0], None);
-                let elem = self.types.ptr_elem(p.ty).unwrap_or(TypeId::INT);
-                let v = self.check_expr(&args[1], Some(elem));
+                let Some((elem, v)) = self.builtin_store_value(&p, &args[1]) else {
+                    return Some(p);
+                };
                 let v = self.coerce_expr(v, elem);
                 Some(TypedExpr {
                     kind: TypedExprKind::Assign {
@@ -721,6 +724,35 @@ impl Analyzer {
         }
     }
 
+    /// A store or read-modify-write through void* gets its width from the
+    /// value operand. A load and an overflow result need a typed pointer.
+    fn builtin_pointee(&mut self, ptr: &TypedExpr, value: Option<TypeId>) -> Option<TypeId> {
+        match self.types.ptr_elem(ptr.ty) {
+            Some(TypeId::VOID) => {
+                if let Some(ty) = value
+                    && ty != TypeId::VOID
+                {
+                    return Some(ty);
+                }
+                self.err(ptr.span, "Expected a typed pointer.");
+            }
+            Some(elem) => return Some(elem),
+            None => self.err(ptr.span, "Expected a pointer."),
+        }
+        None
+    }
+
+    fn builtin_store_value(
+        &mut self,
+        ptr: &TypedExpr,
+        value: &Expr,
+    ) -> Option<(TypeId, TypedExpr)> {
+        let expected = self.types.ptr_elem(ptr.ty).filter(|ty| *ty != TypeId::VOID);
+        let val = self.check_expr(value, expected);
+        let elem = self.builtin_pointee(ptr, Some(val.ty))?;
+        Some((elem, val))
+    }
+
     fn lower_atomic_cas_loop_builtin(
         &mut self,
         name: &str,
@@ -728,11 +760,9 @@ impl Analyzer {
         span: Span,
     ) -> TypedExpr {
         let ptr = self.check_expr(&args[0], None);
-        let Some(elem) = self.types.ptr_elem(ptr.ty) else {
-            self.err(args[0].span, "Expected a pointer.");
+        let Some((elem, val)) = self.builtin_store_value(&ptr, &args[1]) else {
             return ptr;
         };
-        let val = self.check_expr(&args[1], Some(elem));
         if name == "atomic_fetch_nand" {
             // AtomicLoad and AtomicCas support up to a machine word.
             // A wider value must never be silently narrowed to eight bytes.
@@ -2099,16 +2129,9 @@ impl Analyzer {
             "memcpy" | "memcpy_inline" => (C3Builtin::Memcpy, TypeId::VOID),
             "memset" | "memset_inline" => (C3Builtin::Memset, TypeId::VOID),
             "memmove" => (C3Builtin::Memmove, TypeId::VOID),
-            "abs" => (
-                C3Builtin::Abs,
-                targs.first().map(|a| a.ty).unwrap_or(TypeId::INT),
-            ),
+            "abs" => (C3Builtin::Abs, targs[0].ty),
             "min" | "max" => {
-                let ty = if targs.len() >= 2 {
-                    self.common_arith_type(targs[0].ty, targs[1].ty)
-                } else {
-                    TypeId::INT
-                };
+                let ty = self.common_arith_type(targs[0].ty, targs[1].ty);
                 for a in &mut targs {
                     *a = self.coerce_expr(a.clone(), ty);
                 }
@@ -2137,11 +2160,9 @@ impl Analyzer {
                 (k, ty)
             }
             "overflow_add" | "overflow_sub" | "overflow_mul" => {
-                let elem_ty = targs
-                    .get(2)
-                    .and_then(|p| self.types.ptr_elem(p.ty))
-                    .or_else(|| targs.first().map(|a| a.ty))
-                    .unwrap_or(TypeId::INT);
+                let Some(elem_ty) = self.builtin_pointee(&targs[2], None) else {
+                    return targs.remove(2);
+                };
                 if let Some(a0) = targs.get_mut(0) {
                     *a0 = self.coerce_expr(a0.clone(), elem_ty);
                 }
@@ -2201,17 +2222,15 @@ impl Analyzer {
                 (elementwise_builtin_kind(name).unwrap(), ty)
             }
             "atomic_load" => {
-                let elem = targs
-                    .first()
-                    .and_then(|a| self.types.ptr_elem(a.ty))
-                    .unwrap_or(TypeId::INT);
+                let Some(elem) = self.builtin_pointee(&targs[0], None) else {
+                    return targs.remove(0);
+                };
                 (C3Builtin::AtomicLoad, elem)
             }
             "atomic_store" => {
-                let elem = targs
-                    .first()
-                    .and_then(|a| self.types.ptr_elem(a.ty))
-                    .unwrap_or(TypeId::INT);
+                let Some(elem) = self.builtin_pointee(&targs[0], Some(targs[1].ty)) else {
+                    return targs.remove(0);
+                };
                 if let Some(a1) = targs.get_mut(1) {
                     *a1 = self.coerce_expr(a1.clone(), elem);
                 }
@@ -2223,10 +2242,9 @@ impl Analyzer {
             | "atomic_fetch_or"
             | "atomic_fetch_xor"
             | "atomic_fetch_exchange" => {
-                let elem = targs
-                    .first()
-                    .and_then(|a| self.types.ptr_elem(a.ty))
-                    .unwrap_or(TypeId::INT);
+                let Some(elem) = self.builtin_pointee(&targs[0], Some(targs[1].ty)) else {
+                    return targs.remove(0);
+                };
                 if let Some(a1) = targs.get_mut(1) {
                     *a1 = self.coerce_expr(a1.clone(), elem);
                 }
@@ -2241,10 +2259,9 @@ impl Analyzer {
                 (k, elem)
             }
             "compare_exchange" => {
-                let elem = targs
-                    .first()
-                    .and_then(|a| self.types.ptr_elem(a.ty))
-                    .unwrap_or(TypeId::INT);
+                let Some(elem) = self.builtin_pointee(&targs[0], Some(targs[1].ty)) else {
+                    return targs.remove(0);
+                };
                 if let Some(a1) = targs.get_mut(1) {
                     *a1 = self.coerce_expr(a1.clone(), elem);
                 }

@@ -234,13 +234,14 @@ pub(crate) struct Notes {
     pub params: Vec<LtParam>,
     /// The number of the parameters of what encloses the item.
     pub parent: usize,
+    /// For the signature of a function, which of the declared parameters belong to the function
+    /// itself, and not to each call of it.
+    pub early: Option<Vec<bool>>,
     is_async: bool,
     /// The names of the lifetimes of the binders around the place, the outermost first.
     binders: Vec<Vec<Option<Symbol>>>,
     /// Whether a body writes the types, for which the check of borrows finds lifetimes.
     is_body: bool,
-    /// Whether only the lifetimes matter that types bind.
-    only_binders: bool,
     rules: Rules,
     /// The lifetimes in the types of the parameters of the innermost function signature.
     used: Vec<Found>,
@@ -304,10 +305,10 @@ impl Notes {
             list: Vec::new(),
             params: Vec::new(),
             parent: 0,
+            early: None,
             is_async: false,
             binders: Vec::new(),
             is_body: elided.is_open(),
-            only_binders: false,
             rules,
             used: Vec::new(),
             of_receiver: Vec::new(),
@@ -620,7 +621,8 @@ impl Lower<'_> {
         let is_noted = self.notes.is_some();
         if !is_noted {
             let mut notes = Notes::new(Elided::Open);
-            notes.only_binders = true;
+            // A bound with a function trait has a binder around it.
+            notes.binders.push(Vec::new());
             // `Self` and the trait have lifetimes as well, which are none of the binders here.
             let scope = Rc::clone(&self.scope);
             if let Some(ty) = scope.self_ty {
@@ -757,6 +759,43 @@ impl Lower<'_> {
     pub(super) fn leave_binder(&mut self) {
         if let Some(n) = &mut self.notes {
             n.binders.pop();
+        }
+    }
+
+    /// Whether the innermost binder has lifetimes with names.
+    pub(super) fn names_bound(&self) -> bool {
+        let innermost = self.notes.as_ref().and_then(|n| n.binders.last());
+        innermost.is_some_and(|names| names.iter().any(Option::is_some))
+    }
+
+    /// Reports the lifetimes of the innermost binder that are in `named` and not in `fixed`: the
+    /// associated type `name` or the result of a function pointer has them, and nothing in front
+    /// of it tells them.
+    pub(super) fn not_determined(
+        &mut self,
+        (named, fixed): (&[u32], &[u32]),
+        name: Option<&str>,
+        span: Span,
+    ) {
+        for i in named.iter().filter(|i| !fixed.contains(i)) {
+            let Some(n) = &mut self.notes else {
+                return;
+            };
+            let lifetime = n.binders.last().and_then(|names| *names.get(*i as usize)?);
+            let Some(lifetime) = lifetime.map(|l| self.sema.tys.name(l)) else {
+                continue;
+            };
+            let message = match name {
+                None => alloc::format!(
+                    "return type references lifetime `'{lifetime}`, which is not constrained by \
+                     the fn input types"
+                ),
+                Some(name) => alloc::format!(
+                    "binding for associated type `{name}` references lifetime `'{lifetime}`, \
+                     which does not appear in the trait input types"
+                ),
+            };
+            n.error(span, message);
         }
     }
 
@@ -982,10 +1021,6 @@ impl Lower<'_> {
     ) -> Res<()> {
         self.leave_binder();
         self.restore(outside);
-        if let Some(n) = self.notes.as_mut().filter(|n| n.only_binders) {
-            n.list.push(Lt::Open);
-            return Ok(());
-        }
         let of_trait = match (principal, outside) {
             (Principal::Trait(tid, _), Some(_)) => self.sema.trait_outlives(*tid)?,
             _ => Rc::new([]),
@@ -1030,17 +1065,21 @@ impl Lower<'_> {
                 by_trait.push(lt);
             }
         }
-        // The Reference looks at the type around the object first. The library relies on the
-        // order of rustc: what implements `Any` is `'static`, also behind a reference.
-        let found = match by_trait[..] {
+        let is_fixed = |found| match (found, &n.early) {
+            (Found::Bound { .. }, _) => false,
+            (Found::Param(i), Some(early)) => early.get(i as usize) == Some(&true),
+            _ => true,
+        };
+        let found = match (n.rules.object, &by_trait[..]) {
+            // The Reference looks at the type around the object first. Programs rely on the other
+            // order: what implements `Any` is `'static`, also behind a reference. It is that for
+            // all lifetimes but those that each use of the type chooses.
             _ if by_trait.contains(&Found::Static) => Found::Static,
-            [one] => one,
-            [] => match n.rules.object {
-                ObjectBound::Is(found) => found,
-                ObjectBound::Unclear => n.error(span, unclear.into()),
-                ObjectBound::OfTrait if n.rules.elided.is_open() => Found::Open,
-                ObjectBound::OfTrait => Found::Static,
-            },
+            (_, &[one]) if is_fixed(one) => one,
+            (ObjectBound::Is(found), _) => found,
+            (_, &[one]) => one,
+            (ObjectBound::OfTrait, []) if n.rules.elided.is_open() => Found::Open,
+            (ObjectBound::OfTrait, []) => Found::Static,
             _ => n.error(span, unclear.into()),
         };
         n.list.push(n.here(found));

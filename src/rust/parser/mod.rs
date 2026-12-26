@@ -254,7 +254,6 @@ pub(crate) struct Parser<'a> {
     cursor: Cursor<'a>,
     /// Whether the parse only looks for the end of a macro fragment.
     pub(crate) skip_macros: bool,
-    pub(crate) no_bare_plus_type: bool,
     pub(crate) gen_buf_name: Option<String>,
     /// How deep the current construct is inside of others, and how deep what has been read of it
     /// nests. All later phases walk down the whole tree.
@@ -276,7 +275,6 @@ impl<'a> Parser<'a> {
             stream: 0,
             cursor: Cursor::of_parser(tokens),
             skip_macros: false,
-            no_bare_plus_type: false,
             gen_buf_name: None,
             nesting: 0,
             height: 0,

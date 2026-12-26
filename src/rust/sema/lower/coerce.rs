@@ -4,6 +4,7 @@ use super::super::generics::MonoArg;
 use super::super::typeck::ty::{AdtId, Principal, TyKind};
 use super::*;
 use crate::rust::call_kind::CallKind;
+use crate::rust::types::BoundLifetimes;
 
 /// How a pointer to a sized value becomes a pointer to an unsized one.
 enum Unsize {
@@ -230,12 +231,11 @@ impl Sema {
             }
             _ => return Err(self.type_error("the type is not a function", ty)),
         };
-        let binds = None;
         Ok(self.types.intern_fn_ptr(FnPtrType {
             params,
             ret,
             call,
-            binds,
+            binds: BoundLifetimes::None,
         }))
     }
 

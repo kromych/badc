@@ -11,7 +11,6 @@ use super::super::select::Holds;
 use super::super::ty::*;
 use super::Borrows;
 use super::bounds::Known;
-use super::closures::Reached;
 use super::lives::{Life, Live, Lives};
 use super::normal::Rest;
 use crate::rust::ast::{Family, FnKind};
@@ -337,54 +336,20 @@ impl Borrows<'_, '_> {
             // They differ in the kind of the call. The positions are the same.
             return self.flow(to.ty, &from.lives, &to.lives);
         }
-        let is_told = self.decide_by_function(from, to);
         self.lives.enter();
         let shape = self.shape(to.ty);
-        let to_lives = match is_told {
-            true => to.lives.clone(),
-            false => self.decided_signature(&shape, &to.lives, 0, &f.params),
-        };
-        let lives = self.lives.release(&shape, &to_lives, 1, Lives::any);
+        let lives = self.lives.release(&shape, &to.lives, 1, Lives::any);
         let goal = FnPred {
             family: Family::Plain,
             kind: FnKind::Fn,
             callee: from.ty,
             params: f.params.clone(),
             ret: f.ret,
+            binds: f.binds.clone(),
         };
         let all = [&from.lives[..], &lives].concat();
         self.prove_call(&goal, &all, Variance::Covariant);
         self.lives.leave();
-    }
-
-    /// A function or closure becomes a pointer of a type that nothing has written. Its binder
-    /// has the lifetimes for all of which the function can be called. The result is false if the
-    /// function does not tell them.
-    fn decide_by_function(&mut self, from: &Live, to: &Live) -> bool {
-        let open = to.lives.iter().map(|l| self.lives.known(*l));
-        let open: Vec<Life> = open.collect();
-        if !open.iter().any(|l| self.lives.is_undecided(*l)) {
-            return true;
-        }
-        let bound = self.general_lifetimes(from);
-        let Some(bound) = bound.filter(|b| b.len() == open.len()) else {
-            return false;
-        };
-        let shape = self.shape(to.ty);
-        for ((life, of), position) in open.into_iter().zip(bound).zip(&shape.positions) {
-            if self.lives.is_undecided(life) {
-                // The binder of the pointer is the outermost one.
-                let outer = position.depth - 1;
-                match of {
-                    Reached::All(index) => self.lives.decide(life, Life::bound(outer, index)),
-                    Reached::Inner(bound) => self.lives.decide(life, bound),
-                    Reached::One => self.lives.decide_open(life),
-                    // What the pointer is used for can tell it.
-                    Reached::Unknown => {}
-                }
-            }
-        }
-        true
     }
 
     /// `expr as T`. A cast between pointers does not look at the lifetimes in their targets,
@@ -435,45 +400,5 @@ impl Borrows<'_, '_> {
     /// trait has the lifetimes `of_trait`.
     fn bounds_as_object(&mut self, of: &Live, d: &DynTy, of_trait: &[Life]) -> Vec<Known> {
         self.bounds_with_self(of, d, of_trait)
-    }
-
-    /// The lifetimes of a signature whose binder nothing has told: by the rules for elided
-    /// ones, those in the parameters are different and that in the result is the only one of
-    /// the parameters.
-    pub(super) fn decided_signature(
-        &mut self,
-        shape: &super::super::positions::Shape,
-        lives: &[Life],
-        first: usize,
-        params: &[Ty],
-    ) -> Vec<Life> {
-        let is_open = |s: &Self, l: &Life| {
-            let known = s.lives.known(*l);
-            s.lives.is_undecided(known)
-        };
-        if !lives[first..].iter().any(|l| is_open(self, l)) {
-            return lives.to_vec();
-        }
-        let count: usize = params.iter().map(|&t| self.count(t)).sum();
-        let mut next = self.lives.count_bound(shape, lives, 1);
-        let mut only = None;
-        for (i, &life) in lives.iter().enumerate().skip(first) {
-            let life = self.lives.known(life);
-            if !self.lives.is_undecided(life) || shape.positions[i].depth != 1 {
-                continue;
-            }
-            if i < first + count {
-                let own = Life::bound(0, next);
-                next += 1;
-                only = if only.is_none() { Some(own) } else { only };
-                self.lives.decide(life, own);
-            } else {
-                match only {
-                    Some(own) => self.lives.decide(life, own),
-                    None => self.lives.decide(life, Life::STATIC),
-                }
-            }
-        }
-        lives.iter().map(|l| self.lives.known(*l)).collect()
     }
 }

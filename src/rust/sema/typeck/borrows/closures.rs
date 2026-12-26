@@ -13,7 +13,7 @@ use super::super::ty::*;
 use super::Borrows;
 use super::bounds::{Gives, Signature as Lifted};
 use super::choose::Choice;
-use super::lives::{Cause, Flow, Life, Live, Origin, Slot, Why};
+use super::lives::{Cause, Flow, Life, Live, Lives, Origin, Slot, Why};
 use super::loans::{Held, Loan};
 use super::solve::Solved;
 use super::values::Signature;
@@ -35,8 +35,6 @@ pub(super) struct Scheme {
     pub params: Vec<Ty>,
     /// The result, or the output of the future.
     pub ret: Option<Ty>,
-    /// The positions of the signature that are lifetimes of binders in it.
-    pub bound: Vec<(u32, Life)>,
     /// What tells the positions of the result.
     pub told: Vec<Told>,
     pub demands: Vec<Demand>,
@@ -77,19 +75,6 @@ pub(super) struct Deferred {
     /// In each pair the first one outlives the second one.
     pub reasons: Vec<Vec<(End, End)>>,
     pub span: Span,
-}
-
-/// A lifetime in the signature of a function or closure, for a pointer to it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Reached {
-    /// The function can be called for all lifetimes here. Those with the same number are one.
-    All(u32),
-    /// One of a binder inside of the signature.
-    Inner(Life),
-    /// A certain one.
-    One,
-    /// Nothing in the function tells it.
-    Unknown,
 }
 
 /// `longer` has to outlive `shorter`, for what the body does at `span`.
@@ -141,8 +126,6 @@ pub(super) struct Borrowed {
 /// What the first use of a closure says about its signature.
 #[derive(Debug)]
 pub(super) struct Hint {
-    /// The types of the parameters. Of the lifetimes, only those of binders are known.
-    params: Vec<Live>,
     /// The type of the result, or of the output of the future.
     result: Ty,
     /// The positions of the parameters for all lifetimes of which it wants the signature.
@@ -207,25 +190,10 @@ fn steps_in(of: &capture::Place, place: &Place) -> Option<usize> {
 
 impl Borrows<'_, '_> {
     /// The type `ty` in the signature of a closure, whose positions are numbered from `next` on.
-    /// `like` is the same type where the closure is used, which tells what its binders have.
-    fn slots(
-        &mut self,
-        ty: Ty,
-        slot: fn(u32) -> Slot,
-        next: &mut u32,
-        like: Option<&[Life]>,
-    ) -> Typed {
-        let shape = self.shape(ty);
-        let mut lives = Vec::with_capacity(shape.positions.len());
-        for (i, p) in shape.positions.iter().enumerate() {
-            let known = like.and_then(|l| l.get(i)).map(|&l| self.lives.known(l));
-            let slot = slot(*next + i as u32);
-            lives.push(match known {
-                Some(l) if l.is_bound_within(p.depth) => l,
-                Some(l) if !self.lives.is_undecided(l) => self.lives.add(Origin::Slot(slot)),
-                _ => self.lives.open_at(p.depth, Some(slot)),
-            });
-        }
+    fn slots(&mut self, ty: Ty, slot: fn(u32) -> Slot, next: &mut u32) -> Typed {
+        let first = *next;
+        let of = |lives: &mut Lives, i: u32| lives.add(Origin::Slot(slot(first + i)));
+        let lives = self.lives_with(ty, of);
         *next += lives.len() as u32;
         self.typed(&Live { ty, lives })
     }
@@ -251,14 +219,13 @@ impl Borrows<'_, '_> {
             }
     }
 
-    /// Begins the body of the closure or coroutine `id`, which captures the places `captured`.
-    /// The result has the types of its parameters and of its result. `written` tells of which
-    /// parameters the source has the types.
-    /// Its first edge will have the number `first_edge`.
+    /// Begins the body of the closure or coroutine `id`. The result has the types of its
+    /// parameters and of its result. `written` tells of which parameters the source has the
+    /// types. Its first edge will have the number `first_edge`.
     pub(in super::super) fn enter_body(
         &mut self,
         id: u32,
-        (captured, written): (&[Place], &[bool]),
+        written: &[bool],
         first_edge: usize,
     ) -> Signature {
         let out = self.out;
@@ -280,13 +247,9 @@ impl Borrows<'_, '_> {
         };
         let mut next = 0;
         let mut fields = Vec::with_capacity(captures.len());
-        for (c, place) in captures.iter().zip(captured) {
+        for c in captures.iter() {
             let ty = c.field_ty(&mut self.cx.sema.tys);
-            let mut like = self.lives_of(place.typed().lives).to_vec();
-            if c.mode != Mode::Value {
-                like.insert(0, Life::STATIC);
-            }
-            fields.push(self.slots(ty, Slot::Capture, &mut next, Some(&like)));
+            fields.push(self.slots(ty, Slot::Capture, &mut next));
         }
         let is_kept = def.is_some_and(|d| d.kind != FnKind::FnOnce) && !self.is_future(id);
         let call = is_kept.then(|| Borrowed {
@@ -340,14 +303,12 @@ impl Borrows<'_, '_> {
             first_life,
             first_edge,
         });
-        let hints = hint.map(|hint| hint.params).unwrap_or_default();
         let mut next = 0;
         let mut params = Vec::with_capacity(info.params.len());
-        for (i, &ty) in info.params.iter().enumerate() {
-            let like = hints.get(i).filter(|l| l.ty == ty).map(|l| &l.lives[..]);
-            params.push(self.slots(ty, Slot::Signature, &mut next, like));
+        for &ty in &info.params {
+            params.push(self.slots(ty, Slot::Signature, &mut next));
         }
-        let ret = self.slots(ret, Slot::Signature, &mut next, None);
+        let ret = self.slots(ret, Slot::Signature, &mut next);
         // Who calls the closure sees to it that these types are well-formed.
         for of in params.iter().chain([&ret]) {
             let live = self.live(*of);
@@ -409,7 +370,7 @@ impl Borrows<'_, '_> {
         let mut made: HashMap<Life, Life> = HashMap::default();
         let (lives, universal) = (&mut self.lives, self.universal);
         let mut inside = |l: &Life| {
-            let l = lives.known(*l);
+            let l = *l;
             match l.is_bound() || (l.index() as u32) < universal {
                 true => l,
                 false => *made.entry(l).or_insert_with(|| lives.add(Origin::Outer(l))),
@@ -433,8 +394,8 @@ impl Borrows<'_, '_> {
     }
 
     /// The callee is to be called as `f` says, whose parameters and result have the lifetimes
-    /// `lives`. If it is a closure whose body has not been checked, that says what the binders in
-    /// the types of its parameters have, and which lifetimes of these the result has.
+    /// `lives`. If it is a closure whose body has not been checked, that says which lifetimes of
+    /// its parameters the result has.
     pub(super) fn hint(&mut self, callee: &Live, f: &FnPred, lives: &[Life]) {
         let TyKind::Closure(id, _) = self.cx.kind(callee.ty) else {
             return;
@@ -442,9 +403,6 @@ impl Borrows<'_, '_> {
         if self.schemes.contains_key(&id) {
             return;
         }
-        let types = f.params.iter().chain([&f.ret]).copied();
-        let types: Vec<Ty> = types.collect();
-        let lives: Vec<Life> = lives.iter().map(|&l| self.lives.known(l)).collect();
         let first = lives.len() - self.count(f.ret);
         let (of_params, of_result) = lives.split_at(first);
         let general = of_params.iter().map(|&l| self.lives.is_any(l)).collect();
@@ -453,19 +411,8 @@ impl Borrows<'_, '_> {
             of_params.iter().position(is_same).map(|k| k as u32)
         });
         let same = same.collect();
-        // What a trial has decided for its own lifetimes is lost after it.
-        let decided = lives
-            .iter()
-            .map(|&l| match self.lives.is_undecided(l) || l.is_bound() {
-                true => l,
-                false => Life::STATIC,
-            });
-        let decided: Vec<Life> = decided.collect();
-        let mut params = self.split_types(&types, &decided);
-        params.pop();
         let result = f.ret;
         let hint = Hint {
-            params,
             result,
             general,
             same,
@@ -514,8 +461,6 @@ impl Borrows<'_, '_> {
             held,
         } = self.solve(flow, points.clone());
         self.cx.sema.set_held(id, held.into());
-        let mut bound = Vec::new();
-        let mut at = 0;
         let params = signature.params.iter().map(|p| p.lives.len).sum::<u32>();
         let all = params + signature.ret.lives.len;
         let inside = self.inside.as_ref().expect("the body is that of a closure");
@@ -541,19 +486,9 @@ impl Borrows<'_, '_> {
             Self::told_by((&demands, &choices), &general, i, expected)
         });
         let told = told.collect();
-        for of in signature.params.iter().chain([&signature.ret]) {
-            for life in self.lives_of(of.lives) {
-                let known = self.lives.known(*life);
-                if known.is_bound() {
-                    bound.push((at, known));
-                }
-                at += 1;
-            }
-        }
         let scheme = Scheme {
             params: signature.params.iter().map(|p| p.ty).collect(),
             ret: Some(signature.ret.ty),
-            bound,
             told,
             demands,
             choices,
@@ -642,16 +577,9 @@ impl Borrows<'_, '_> {
         }
         let mut own = Vec::new();
         let mut open = |s: &mut Self, ty: Ty| {
-            let shape = s.shape(ty);
-            let first = own.len() as u32;
-            for (i, p) in (first..).zip(&shape.positions) {
-                let bound = scheme.bound.iter().find(|b| b.0 == i);
-                own.push(bound.map_or_else(|| s.lives.open_at(p.depth, None), |b| b.1));
-            }
-            Live {
-                ty,
-                lives: own[first as usize..].to_vec(),
-            }
+            let live = s.open_live(ty);
+            own.extend_from_slice(&live.lives);
+            live
         };
         let params: Vec<Live> = scheme.params.iter().map(|&t| open(self, t)).collect();
         let mut ret = open(self, scheme.ret?);
@@ -765,73 +693,6 @@ impl Borrows<'_, '_> {
         };
         let gives = Gives::Is(ret);
         Lifted { params, gives }
-    }
-
-    /// What each position of the signature of a function or closure is.
-    pub(super) fn general_lifetimes(&mut self, callee: &Live) -> Option<Vec<Reached>> {
-        match self.cx.kind(callee.ty) {
-            TyKind::FnDef(def, args) => {
-                let of = self.cx.sema.def_lifetimes(def);
-                let of = self.ok(of)?;
-                let given = self.given_to_function(def, &args, &callee.lives)?;
-                let late = given.lifetimes.iter().zip(&of.is_late);
-                let late = late.map(|(life, is_late)| is_late.then_some(*life));
-                let late: Vec<Option<Life>> = late.collect();
-                let mark = self.begin_trial();
-                let signature = self.function(def, &args, given)?;
-                let ret = self.finish(signature.gives);
-                self.end_trial(mark);
-                let all = signature.params.iter().chain([&ret]);
-                let all = all.flat_map(|p| p.lives.iter().copied());
-                let reached = |l: Life| {
-                    let l = self.lives.known(l);
-                    if l.is_bound() {
-                        return Reached::Inner(l);
-                    }
-                    match late.iter().position(|own| *own == Some(l)) {
-                        Some(i) => Reached::All(i as u32),
-                        None => Reached::One,
-                    }
-                };
-                Some(all.map(reached).collect())
-            }
-            TyKind::Closure(id, _) => {
-                let scheme = self.scheme(id)?;
-                let count: usize = scheme.params.iter().map(|&t| self.count(t)).sum();
-                let all = count + self.count(scheme.ret?);
-                let mut out = Vec::with_capacity(all);
-                for i in 0..all as u32 {
-                    if let Some((_, life)) = scheme.bound.iter().find(|b| b.0 == i) {
-                        out.push(Reached::Inner(*life));
-                        continue;
-                    }
-                    let own = End::Of(Slot::Signature(i));
-                    let others = scheme.demands.iter().filter_map(|d| match d {
-                        d if d.longer == own => Some(d.shorter),
-                        d if d.shorter == own => Some(d.longer),
-                        _ => None,
-                    });
-                    let others: Vec<End> = others.collect();
-                    let is_param = |e: &End| match e {
-                        End::Of(Slot::Signature(k)) if (*k as usize) < count => Reached::All(*k),
-                        _ => Reached::One,
-                    };
-                    let is_signature = |e: &End| matches!(e, End::Of(Slot::Signature(_)));
-                    out.push(match (i as usize) < count {
-                        true if others.iter().all(is_signature) => Reached::All(i),
-                        true => Reached::One,
-                        // The result has the lifetime of the only parameter that it is from.
-                        false => match others[..] {
-                            [] => Reached::Unknown,
-                            [ref one] => is_param(one),
-                            _ => Reached::One,
-                        },
-                    });
-                }
-                Some(out)
-            }
-            _ => None,
-        }
     }
 
     fn futures_of(&self, id: u32) -> Option<Futures> {

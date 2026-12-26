@@ -12,7 +12,7 @@ use super::super::lifetimes::LtTy;
 use super::super::ty::*;
 use super::bounds::{Given, Gives, Signature as Lifted};
 use super::closures::{Asks, CalledBy};
-use super::lives::{Cause, Life, Live, Origin, Why};
+use super::lives::{Cause, Life, Live, Lives, Why};
 use super::{Borrows, Done};
 use crate::rust::ast::{Block, FnParam, GenericArgs};
 use crate::rust::span::Span;
@@ -30,7 +30,6 @@ pub(in super::super) struct Signature {
 pub(in super::super) struct Trial {
     pub(super) flows: usize,
     choices: usize,
-    decided: usize,
     early: usize,
     done: Done,
 }
@@ -94,9 +93,31 @@ impl Borrows<'_, '_> {
     }
 
     pub(super) fn open_live(&mut self, ty: Ty) -> Live {
-        let shape = self.shape(ty);
-        let lives = self.lives.open_list(&shape);
+        let lives = self.lives_with(ty, |lives, _| lives.open());
         Live { ty, lives }
+    }
+
+    /// The lifetime at each position of `ty`: that of a binder in the type, or what `free` gives
+    /// for the number of the position.
+    pub(super) fn lives_with(
+        &mut self,
+        ty: Ty,
+        mut free: impl FnMut(&mut Lives, u32) -> Life,
+    ) -> Vec<Life> {
+        // The captures of a closure can have binders that its type does not show.
+        if !self.cx.sema.tys.has(ty, HAS_BINDER | HAS_LOCAL) {
+            let count = self.count(ty) as u32;
+            return (0..count).map(|i| free(&mut self.lives, i)).collect();
+        }
+        let places = self.cx.sema.in_binders(ty);
+        let places = self.ok(places).unwrap_or_default();
+        let places = places.iter().zip(0..);
+        places
+            .map(|(place, i)| match *place {
+                Some((depth, index)) => Life::bound(depth, index),
+                None => free(&mut self.lives, i),
+            })
+            .collect()
     }
 
     /// The type `ty` with lifetimes that the check finds.
@@ -124,13 +145,7 @@ impl Borrows<'_, '_> {
         if !self.is_on {
             return ty.into();
         }
-        let shape = self.shape(ty);
-        let position = |depth: u32| match depth {
-            0 => Life::STATIC,
-            _ => self.lives.add(Origin::Undecided(None)),
-        };
-        let lives = shape.positions.iter().map(|p| p.depth).map(position);
-        let lives = lives.collect();
+        let lives = self.lives_with(ty, |_, _| Life::STATIC);
         self.typed(&Live { ty, lives })
     }
 
@@ -510,14 +525,6 @@ impl Borrows<'_, '_> {
         self.seen_as(&live, ty)
     }
 
-    /// A call that gives `gives` will be used as one of the type `to`.
-    pub(in super::super) fn expect_result(&mut self, gives: Gives, to: Typed) {
-        let (from, to) = (self.output_of_call(gives), self.live(to));
-        if from.ty == to.ty {
-            self.flow(from.ty, &from.lives, &to.lives);
-        }
-    }
-
     /// Demands what a call demands of the types of its arguments.
     pub(in super::super) fn demand_of_call(&mut self, gives: Gives) {
         self.finish(gives);
@@ -574,24 +581,12 @@ impl Borrows<'_, '_> {
         Trial {
             flows: self.lives.flows.len(),
             choices: self.lives.choices.len(),
-            decided: self.lives.attempt(),
             early: self.early.len(),
             done: core::mem::take(&mut self.done),
         }
     }
 
     pub(in super::super) fn end_trial(&mut self, trial: Trial) {
-        self.lives.undo(trial.decided);
-        self.forget_demands(trial);
-    }
-
-    /// Ends a trial, and keeps what it has decided about binders.
-    pub(in super::super) fn end_expectation(&mut self, trial: Trial) {
-        self.lives.keep();
-        self.forget_demands(trial);
-    }
-
-    fn forget_demands(&mut self, trial: Trial) {
         self.lives.flows.truncate(trial.flows);
         self.lives.choices.truncate(trial.choices);
         self.early.truncate(trial.early);

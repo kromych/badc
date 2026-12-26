@@ -17,7 +17,7 @@ use super::super::select::Cx;
 use super::super::ty::*;
 use super::Borrows;
 use super::bounds::{Given, Known};
-use super::lives::{Cause, Life, Live, Origin};
+use super::lives::{Cause, Life, Live};
 use super::normal::Rest;
 use crate::rust::ast::{ImplBlock, ItemKind, LifetimeName, LifetimeParam, TraitItem};
 use crate::rust::diag::{Phase, RustError};
@@ -60,13 +60,7 @@ impl<'u, 'a> Borrows<'u, 'a> {
     fn of_item(cx: &'u mut Cx<'a>, out: &'u BodyTypes, scope: &Rc<Scope>, count: usize) -> Self {
         let mut b = Self::new(cx, out, None, scope);
         b.is_on = true;
-        let generics = Rc::clone(&scope.generics);
-        b.own_args = generics.identity(&mut b.cx.sema.tys).into();
-        for i in 0..count as u32 {
-            let life = b.lives.add(Origin::Param(i));
-            b.own.lifetimes.push(life);
-        }
-        b.add_types(generics.params.len());
+        b.add_params(count);
         b
     }
 

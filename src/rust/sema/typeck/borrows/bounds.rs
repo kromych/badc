@@ -218,7 +218,8 @@ impl Borrows<'_, '_> {
         let shape = self.shape_of(pred);
         let trial = self.begin_trial();
         let before = (self.lives.flows.len(), self.lives.choices.len());
-        let lives = self.lives.open_list(&shape);
+        let lives = shape.positions.iter().map(|_| self.lives.open());
+        let lives = lives.collect();
         let pred_for = pred.clone();
         self.prove_at(&Known {
             pred: pred_for,
@@ -318,10 +319,6 @@ impl Borrows<'_, '_> {
 
     /// Demands what makes the bound hold.
     pub(super) fn prove(&mut self, goal: &Known) {
-        let goal = &Known {
-            pred: goal.pred.clone(),
-            lives: self.lives.settled(&goal.lives),
-        };
         let depth = self.open_goals.len() as u32;
         if self.open_goals.contains(goal) || self.cx.is_too_deep(&goal.pred, depth) {
             return;
@@ -532,11 +529,18 @@ impl Borrows<'_, '_> {
         Need { longer, shorter }
     }
 
-    /// The lifetimes of the bound for some of its binder, which the check finds.
-    pub(super) fn use_fact(&mut self, fact: &Fact) -> Vec<Life> {
+    /// The lifetimes of the bound for some of its binder: those with which its first positions
+    /// have the lifetimes `first`. The check finds the others.
+    pub(super) fn use_fact(&mut self, fact: &Fact, first: &[Life]) -> Vec<Life> {
         let shape = self.shape_of(&fact.bound.pred);
         let mut binder = Binder::default();
         let lives = &fact.bound.lives;
+        for ((p, own), life) in shape.positions.iter().zip(lives).zip(first) {
+            if let Some((depth, index)) = own.in_binder().filter(|b| b.0 == p.depth) {
+                debug_assert_eq!(depth, p.depth);
+                binder.tell(index, life.outside(p.depth));
+            }
+        }
         let lives = self
             .lives
             .release_for(&mut binder, &shape, lives, 0, Lives::open);
@@ -861,7 +865,7 @@ impl Borrows<'_, '_> {
         let Some(found) = fitting.iter().min_by_key(rank) else {
             return;
         };
-        let own = self.use_fact(found);
+        let own = self.use_fact(found, lives);
         if own.len() == lives.len() {
             let shape = self.shape_of(&found.bound.pred);
             self.equate_all(&shape, &own, lives);
@@ -941,8 +945,7 @@ impl Borrows<'_, '_> {
             }
             TyKind::FnPtr(f) => {
                 let shape = self.shape(callee.ty);
-                let lives = self.decided_signature(&shape, &callee.lives, 0, &f.params);
-                Some(self.released(&shape, &lives, 1, 0, &f.params, f.ret))
+                Some(self.released(&shape, &callee.lives, 1, 0, &f.params, f.ret))
             }
             TyKind::Closure(id, _) => self.closure_signature(id, callee, (family, asks), by),
             TyKind::Ref(_, t) => {
@@ -977,12 +980,6 @@ impl Borrows<'_, '_> {
         family: Family,
         params: Option<&[Ty]>,
     ) -> Option<Signature> {
-        if let TyKind::Dyn(d) = self.cx.kind(callee.ty)
-            && let Principal::Fn(_, types, _) = &d.principal
-        {
-            let shape = self.shape(callee.ty);
-            self.decided_signature(&shape, &callee.lives, 0, types);
-        }
         let known = self.known_of(callee).into_iter();
         let known = known.filter(|k| {
                     matches!(&k.bound.pred, Pred::Fn(f)
@@ -1188,14 +1185,8 @@ impl Borrows<'_, '_> {
                 let mut part = |t: Ty| self.normalized_part(t, &mut rest, &mut out);
                 let callee = part(f.callee);
                 let params = f.params.iter().map(|&t| part(t)).collect();
-                FnPred {
-                    family: f.family,
-                    kind: f.kind,
-                    callee,
-                    params,
-                    ret: part(f.ret),
-                }
-                .into_pred()
+                let ret = part(f.ret);
+                f.with(&self.cx.sema.tys, callee, params, ret)
             }
         };
         Known { pred, lives: out }

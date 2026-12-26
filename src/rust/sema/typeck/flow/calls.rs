@@ -41,13 +41,10 @@ impl Builder<'_, '_> {
     }
 
     pub(super) fn call(&mut self, e: &Expr, callee: &Expr, args: &[Expr]) -> Res<Operand> {
-        let expected = self.expected.take();
         let called = self.callee(callee)?;
         self.in_flight.push(called.value);
         let es = self.out.values_of(callee, args);
         let call = self.call_of(callee, &called);
-        self.expected = expected;
-        self.expect(e, call.as_ref());
         let values = self.arguments(es.iter().copied(), call.as_ref(), 0)?;
         self.in_flight.pop();
         Ok(self.call_with(e, Some(called.value), call, &values))
@@ -114,11 +111,8 @@ impl Builder<'_, '_> {
             let name = self.cx.sema.path_of(def);
             self.needs_unsafe(&format!("call to unsafe function `{name}`"), e.span);
         }
-        let expected = self.expected.take();
         let receiver = self.receiver(key, &m.receiver)?;
         let call = self.call_at(key, &m.ty_args, e.span);
-        self.expected = expected;
-        self.expect(e, call.as_ref());
         let first = call.as_ref().and_then(|c| c.params.first().copied());
         let receiver = self.called_with(receiver, first, m.receiver.span);
         self.in_flight.push(receiver);
@@ -347,13 +341,12 @@ impl Builder<'_, '_> {
         let outer = self.at;
         self.at = self.point();
         let start = self.at.0;
-        let captured = self.captured_places(id);
         let first_edge = self.flow.edges.len();
         let written = match &e.kind {
             ExprKind::Closure { params, .. } => params.iter().map(|p| p.ty.is_some()).collect(),
             _ => Vec::new(),
         };
-        let signature = (self.borrows).enter_body(id, (&captured, &written), first_edge);
+        let signature = (self.borrows).enter_body(id, &written, first_edge);
         let outside = Outside {
             exits: core::mem::take(&mut self.exits),
             tries: core::mem::take(&mut self.tries),

@@ -14,6 +14,7 @@ use super::lifetimes::{Lt, Notes};
 use super::select::{ASYNC_FN_MUT, ASYNC_FN_ONCE};
 use super::ty::*;
 use crate::rust::ast::*;
+use crate::rust::call_kind::CallKind;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::names;
 use crate::rust::span::{Origin, Span};
@@ -299,6 +300,9 @@ impl<'a> Lower<'a> {
             TypeExprKind::FnPtr(f) => self.with_notes(|s, mark| {
                 s.enter_binder(&f.binder);
                 let (params, ret) = s.signature(&f.params, f.ret.as_deref())?;
+                if let Some(te) = &f.ret {
+                    s.check_result((&params, mark), (ret, None, te.span), &[])?;
+                }
                 s.leave_binder();
                 let parts: Vec<Ty> = params.iter().chain([&ret]).copied().collect();
                 let binds = s.sema.binds(0, &parts, &s.noted_copy(mark))?;
@@ -357,6 +361,47 @@ impl<'a> Lower<'a> {
         let ret = self.ret(ret)?;
         self.end_signature(outer);
         Ok((params, ret))
+    }
+
+    /// Reports the lifetimes of the binder that the result of a function names and its parameters
+    /// `inputs` do not determine. Theirs are noted from `mark` on, and then those of the result,
+    /// which is an associated type of that name if it has one. The callee determines `others`.
+    fn check_result(
+        &mut self,
+        (inputs, mark): (&[Ty], usize),
+        (output, name, span): (Ty, Option<&str>, Span),
+        others: &[u32],
+    ) -> Res<()> {
+        if !self.names_bound() {
+            return Ok(());
+        }
+        let list = self.noted_copy(mark);
+        let mut first = 0;
+        for ty in inputs {
+            first += self.sema.places(*ty)?.positions.len();
+        }
+        let (of_inputs, of_output) = list.split_at(first);
+        let mut fixed = self.sema.named(inputs, of_inputs, true)?;
+        fixed.extend_from_slice(others);
+        let named = self.sema.named(&[output], of_output, false)?;
+        self.not_determined((&named, &fixed), name, span);
+        Ok(())
+    }
+
+    /// The same for the associated type `a` of the trait `of`, which is `ty`.
+    fn check_assoc(
+        &mut self,
+        (of, of_lts): (&TraitRef, &[Lt]),
+        (ty, lts): (Ty, &[Lt]),
+        a: &AssocConstraint,
+    ) -> Res<()> {
+        if !self.names_bound() {
+            return Ok(());
+        }
+        let fixed = self.sema.named_by_trait(of, of_lts)?;
+        let named = self.sema.named(&[ty], lts, false)?;
+        self.not_determined((&named, &fixed), Some(&a.name), a.span);
+        Ok(())
     }
 
     /// The type of the next `impl Trait` in the item.
@@ -423,6 +468,10 @@ impl<'a> Lower<'a> {
                 }
                 self.bind(&fb.binder);
                 let (params, ret) = self.signature(&fb.params, fb.ret.as_deref())?;
+                if let Some(te) = &fb.ret {
+                    let output = (ret, Some("Output"), te.span);
+                    self.check_result((&params, mark), output, &[])?;
+                }
                 (Principal::Fn(kind, params, ret), Vec::new())
             }
             Some(Bound::Trait(t)) => {
@@ -438,13 +487,7 @@ impl<'a> Lower<'a> {
         let assocs = assocs.into_iter().map(|a| (a.name, a.ty)).collect();
         autos.sort_unstable_by_key(|t| t.0);
         autos.dedup();
-        let own = match principal {
-            Principal::Trait(tid, _) => {
-                let decl = &self.sema.traits[tid.0 as usize].decl;
-                decl.generics.lifetimes.len()
-            }
-            _ => 0,
-        };
+        let own = self.sema.own_lifetimes(&principal);
         let binds = OwnLifetimes::default();
         let mut object = DynTy {
             principal,
@@ -467,6 +510,8 @@ impl<'a> Lower<'a> {
         let args = self.trait_args(tid, (error, &[]), self.given(t));
         let args = args.map_err(|e| e.or_at(t.span))?;
         let mut assocs = Vec::new();
+        let trait_id = tid;
+        let of = (TraitRef { trait_id, args }, self.noted_copy(mark));
         for a in &t.assocs {
             let AssocConstraintKind::Is(te) = &a.kind else {
                 let msg = "associated type bounds are not allowed in `dyn` types";
@@ -474,12 +519,17 @@ impl<'a> Lower<'a> {
             };
             let first = self.mark();
             let ty = self.ty(te)?;
+            let lts = self.noted(first);
+            if let Some((tr, own)) = self.declaring((&of.0, &of.1), &a.name)?.first() {
+                self.check_assoc((tr, own), (ty, &lts), a)?;
+            }
             assocs.push(Fixed {
                 name: self.sema.tys.symbol(&a.name),
                 ty,
-                lts: self.noted(first),
+                lts,
             });
         }
+        let args = of.0.args;
         let supers = self.sema.trait_info(tid)?.supers.clone();
         for (i, p) in supers.iter().enumerate() {
             let Pred::Proj(proj, ty) = p else {
@@ -1100,6 +1150,21 @@ impl<'a> Lower<'a> {
         Ok(self.sema.tys.mk(TyKind::Proj(tr.trait_id, name, args)))
     }
 
+    /// Adds what the predicate `w` of a where clause demands.
+    pub(super) fn predicate(&mut self, w: &WherePredicate, out: &mut Vec<Pred>) -> Res<()> {
+        if self.notes.is_none() && !w.binder.is_empty() {
+            // A bound with a function trait tells which of these lifetimes it has.
+            return self.with_notes(|s, _| s.predicate(w, out));
+        }
+        self.begin_bounds(&w.binder, false);
+        let mark = self.mark();
+        let ty = self.ty(&w.ty)?;
+        let lts = self.noted(mark);
+        self.bounds((ty, &lts), &w.bounds, out)?;
+        self.leave_binder();
+        Ok(())
+    }
+
     /// Adds what the bounds of `ty` demand, inside of a binder.
     pub fn bounds<'b>(
         &mut self,
@@ -1139,7 +1204,10 @@ impl<'a> Lower<'a> {
                         // A type of the caller's choice.
                         TypeExprKind::Impl(list) if self.opaque_of.is_none() => list,
                         _ => {
+                            let first = self.mark();
                             let ty = self.ty(te)?;
+                            let own = self.noted_copy(first);
+                            self.check_assoc((&of, &of_lts), (ty, &own), a)?;
                             let lts = self.noted(mark);
                             self.demand(Pred::Proj(proj, ty), lts, a.span, out);
                             continue;
@@ -1171,22 +1239,57 @@ impl<'a> Lower<'a> {
         fb: &FnBound,
         out: &mut Vec<Pred>,
     ) -> Res<()> {
-        let names = self.bind(&fb.binder);
-        let mark = self.mark();
-        self.note(lts);
-        let (params, ret) = self.signature(&fb.params, fb.ret.as_deref())?;
         let (family, kind) = self.fn_trait(fb)?;
-        let pred = FnPred {
-            family,
-            kind,
-            callee,
-            params,
-            ret,
-        };
-        let lts = self.noted(mark);
-        self.demand(pred.into_pred(), lts, fb.span, out);
-        self.unbind(names);
-        Ok(())
+        self.with_notes(|s, mark| {
+            let names = s.bind(&fb.binder);
+            s.note(lts);
+            let first = s.mark();
+            let (params, ret) = s.signature(&fb.params, fb.ret.as_deref())?;
+            if let Some(te) = &fb.ret {
+                let output = (ret, Some("Output"), te.span);
+                let of_callee = s.sema.named_by_self((callee, lts))?;
+                s.check_result((&params, first), output, &of_callee)?;
+            }
+            let parts: Vec<Ty> = params.iter().chain([&ret]).copied().collect();
+            let binds = s.sema.binds(0, &parts, &s.noted_copy(first))?;
+            let pred = FnPred {
+                family,
+                kind,
+                callee,
+                params,
+                ret,
+                binds,
+            };
+            let lts = s.noted(mark);
+            s.demand(pred.into_pred(), lts, fb.span, out);
+            s.unbind(names);
+            Ok(())
+        })
+    }
+
+    /// The type of a pointer to a closure with these parameters, except for its result: it binds
+    /// each lifetime that the types leave out. One without a type has a variable.
+    pub(super) fn pointer_to_closure(&mut self, params: &[ClosureParam]) -> Res<Ty> {
+        let kind = self.with_notes(|s, mark| {
+            s.enter_binder(&Binder::new());
+            let outer = s.begin_params();
+            let types = params.iter().map(|p| match &p.ty {
+                Some(te) => s.ty(te),
+                None => s.hole(),
+            });
+            let params: Vec<Ty> = types.collect::<Res<_>>()?;
+            s.end_signature(outer);
+            s.leave_binder();
+            let binds = s.sema.binds(0, &params, &s.noted_copy(mark))?;
+            let (ret, call) = (s.sema.tys.unit, CallKind::default());
+            Ok(TyKind::FnPtr(Rc::new(FnPtrTy {
+                params,
+                ret,
+                call,
+                binds,
+            })))
+        })?;
+        Ok(self.sema.tys.mk(kind))
     }
 
     /// Adds that `ty`, which the source declares at `span`, is `Sized`.

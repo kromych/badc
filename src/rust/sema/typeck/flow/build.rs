@@ -60,8 +60,8 @@ pub(in super::super) struct Builder<'u, 'a> {
     /// For a value that several ways give, by the point where they meet, where each of them has
     /// made its own.
     pub(super) meets: HashMap<Point, Vec<Point>>,
-    /// The closures of which the context can tell something: they have a parameter whose type has
-    /// a binder, or lifetimes in the types of parameters and of the result.
+    /// The closures of which the context can tell something: they have lifetimes in the types of
+    /// parameters and of the result.
     pub(super) hinted: Vec<u32>,
     /// Whether the variables that begin are parameters.
     pub(super) is_given: bool,
@@ -126,10 +126,7 @@ pub(in super::super) fn build<'u, 'a>(
             let has_lives = |b: &mut Borrows<'_, '_>, ty: Ty| b.count_if_on(ty) > 0;
             // The future that a call of an async closure gives has the parameters.
             let result = b.borrows.returned_by(*id);
-            if params.clone().any(|&t| b.borrows.has_binder(t))
-                || has_lives(&mut b.borrows, result)
-                    && params.any(|&t| has_lives(&mut b.borrows, t))
-            {
+            if has_lives(&mut b.borrows, result) && params.any(|&t| has_lives(&mut b.borrows, t)) {
                 b.hinted.push(*id);
             }
         }

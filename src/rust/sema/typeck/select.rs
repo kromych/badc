@@ -146,6 +146,8 @@ pub(crate) struct ClosureSig {
     /// The result, or the output of the future that is one or that a call gives.
     pub ret: Ty,
     pub futures: Option<Futures>,
+    /// What a pointer to the closure binds.
+    pub binds: OwnLifetimes,
 }
 
 /// The state to which `Cx::undo` returns.
@@ -175,6 +177,8 @@ pub(crate) struct Cx<'a> {
     /// The crate whose code is checked. Only the impls of its dependencies count there; for a
     /// type of an instance, all do.
     pub krate: Option<Rc<CrateInfo>>,
+    /// The item whose body is checked, and its scope: the bounds there can have lifetimes.
+    pub item: Option<(DefId, Rc<Scope>)>,
     /// Whether `impl Trait` types are replaced by what they stand for.
     pub reveals: bool,
     pub defining: Vec<Defining>,
@@ -193,8 +197,10 @@ pub(crate) struct Cx<'a> {
     assumed_at: HashMap<TraitRef, usize>,
     /// The bounds whose arguments are being normalized.
     normalizing: Vec<TraitRef>,
+    /// The types for which it is being found out where the lifetimes are that they bind.
+    pub(super) placing: Vec<Ty>,
     pub(super) holds_cache: HashMap<TraitRef, Holds>,
-    bounds_cache: HashMap<Ty, Rc<[Pred]>>,
+    bounds_cache: HashMap<Exact<Ty>, Rc<[Pred]>>,
     /// The error for something that nests deeper than the crate allows. No answer counts then.
     overflow: Option<RustError>,
 }
@@ -274,6 +280,7 @@ impl<'a> Cx<'a> {
             pointers: Vec::new(),
             lang,
             krate: None,
+            item: None,
             reveals: false,
             defining: Vec::new(),
             closures: HashMap::default(),
@@ -283,6 +290,7 @@ impl<'a> Cx<'a> {
             assumed: Vec::new(),
             assumed_at: HashMap::default(),
             normalizing: Vec::new(),
+            placing: Vec::new(),
             holds_cache: HashMap::default(),
             bounds_cache: HashMap::default(),
             overflow: None,
@@ -505,7 +513,7 @@ impl<'a> Cx<'a> {
     /// names, of an `impl Trait` type, or of the trait of an object.
     pub fn bounds_of(&mut self, ty: Ty) -> Rc<[Pred]> {
         let ty = self.resolve(ty);
-        if let Some(b) = self.bounds_cache.get(&ty) {
+        if let Some(b) = self.bounds_cache.get(&Exact(ty)) {
             return Rc::clone(b);
         }
         let mut out = match self.kind(ty) {
@@ -543,7 +551,7 @@ impl<'a> Cx<'a> {
         self.elaborate(&mut out);
         let out: Rc<[Pred]> = out.into();
         if !self.sema.tys.has(ty, HAS_VAR) {
-            self.bounds_cache.insert(ty, Rc::clone(&out));
+            self.bounds_cache.insert(Exact(ty), Rc::clone(&out));
         }
         out
     }
@@ -581,6 +589,7 @@ impl<'a> Cx<'a> {
                     callee: ty,
                     params: params.clone(),
                     ret: *ret,
+                    binds: d.binds.clone(),
                 }
                 .into_pred(),
             ),
@@ -770,6 +779,7 @@ impl<'a> Cx<'a> {
                             callee: tr.self_ty(),
                             params: params.to_vec(),
                             ret: c.ret,
+                            binds: OwnLifetimes::default(),
                         };
                         Answer::Yes(Selection::Builtin(alloc::vec![pred.into_pred()]))
                     }
@@ -1602,6 +1612,8 @@ impl<'a> Cx<'a> {
             params: c.params.iter().map(|&p| subst(p)).collect(),
             ret: subst(c.ret),
             futures: c.futures,
+            // Only the body with the closure makes a pointer that has no type yet.
+            binds: OwnLifetimes::default(),
         })
     }
 
@@ -1725,22 +1737,15 @@ impl<'a> Cx<'a> {
             return None;
         };
         let info = self.sema.def_info(def).ok()?;
-        let (params, ret) = self.instantiate_sig(&info.sig, &args);
         let binds = self.sema.binds_of_fn(def).ok()?;
-        let declared = info.sig.params.iter().chain([&info.sig.ret]);
-        let binds = match binds.0 {
-            Some(_) => {
-                let types = params.iter().chain([&ret]);
-                self.sema.tys.kept(&binds, declared, types)
-            }
-            None => binds,
-        };
-        Some(self.sema.tys.mk(TyKind::FnPtr(Rc::new(FnPtrTy {
-            params,
-            ret,
+        let pointer = self.sema.tys.mk(TyKind::FnPtr(Rc::new(FnPtrTy {
+            params: info.sig.params.clone(),
+            ret: info.sig.ret,
             call: info.sig.call,
             binds,
-        }))))
+        })));
+        let pointer = self.sema.tys.subst(pointer, &args);
+        Some(self.normalize(pointer))
     }
 
     /// The type that an impl gives the `impl Trait` type `i` in the signature of a method of its
@@ -2020,7 +2025,8 @@ impl<'a> Cx<'a> {
         for (from, to) in replace.consts.iter_mut() {
             *to = self.normalize_const(*from);
         }
-        self.sema.tys.fold_parts(ty, &mut replace)
+        let to = self.sema.tys.fold_parts(ty, &mut replace);
+        self.with_places(ty, to)
     }
 
     /// `c` with the value of an expression. [`Sema::check_type_constants`] reports its error.
@@ -2044,14 +2050,12 @@ impl<'a> Cx<'a> {
                 args: self.normalize_args(&t.args).into(),
             }),
             Pred::Proj(p, t) => Pred::Proj(self.normalize(*p), self.normalize(*t)),
-            Pred::Fn(f) => FnPred {
-                family: f.family,
-                kind: f.kind,
-                callee: self.normalize(f.callee),
-                params: f.params.iter().map(|&p| self.normalize(p)).collect(),
-                ret: self.normalize(f.ret),
+            Pred::Fn(f) => {
+                let callee = self.normalize(f.callee);
+                let params = f.params.iter().map(|&p| self.normalize(p)).collect();
+                let ret = self.normalize(f.ret);
+                f.with(&self.sema.tys, callee, params, ret)
             }
-            .into_pred(),
         }
     }
 

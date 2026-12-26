@@ -506,7 +506,7 @@ impl<'a> Parser<'a> {
             // `expr as Type` (precedence 12).
             if self.at_kw(Kw::As) && 12 >= min_prec {
                 self.advance();
-                let ty = self.parse_type_no_bare_plus()?;
+                let ty = self.parse_type_no_bounds()?;
                 let span = lhs.span.merge(ty.span);
                 lhs = Expr {
                     kind: ExprKind::Cast {

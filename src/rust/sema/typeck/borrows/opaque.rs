@@ -190,14 +190,8 @@ impl Borrows<'_, '_> {
             Pred::Fn(f) => {
                 let callee = part(self, f.callee);
                 let params = f.params.iter().map(|&t| part(self, t)).collect();
-                FnPred {
-                    family: f.family,
-                    kind: f.kind,
-                    callee,
-                    params,
-                    ret: part(self, f.ret),
-                }
-                .into_pred()
+                let ret = part(self, f.ret);
+                f.with(&self.cx.sema.tys, callee, params, ret)
             }
             Pred::Trait(t) => {
                 let own = self.cx.sema.traits[t.trait_id.0 as usize]

@@ -16,6 +16,15 @@ use crate::rust::names;
 use crate::rust::span::Span;
 use crate::rust::token::{FragGroup, Kw, TokenKind};
 
+/// What a `+` after a type is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Plus {
+    /// The type can have several bounds.
+    OfType,
+    /// It would belong to what is around the type.
+    Outside,
+}
+
 /// The type of the trait objects with these bounds.
 fn dyn_type(bounds: Vec<Bound>, span: Span) -> TypeExpr {
     let kind = TypeExprKind::Dyn(bounds);
@@ -23,20 +32,17 @@ fn dyn_type(bounds: Vec<Bound>, span: Span) -> TypeExpr {
 }
 
 impl<'a> Parser<'a> {
-    /// Parse a Rust type expression.
-    pub(crate) fn parse_type_no_bare_plus(&mut self) -> Result<TypeExpr, RustError> {
-        let prev = self.no_bare_plus_type;
-        self.no_bare_plus_type = true;
-        let res = self.parse_type();
-        self.no_bare_plus_type = prev;
-        res
-    }
-
     pub(crate) fn parse_type(&mut self) -> Result<TypeExpr, RustError> {
-        self.nested(Self::parse_type_inner)
+        self.nested(|p| p.parse_type_with(Plus::OfType))
     }
 
-    fn parse_type_inner(&mut self) -> Result<TypeExpr, RustError> {
+    /// Parses a type at a place where one with several bounds needs parentheses (Reference,
+    /// `type.name.parenthesized`): `TypeNoBounds` in the grammar.
+    pub(crate) fn parse_type_no_bounds(&mut self) -> Result<TypeExpr, RustError> {
+        self.nested(|p| p.parse_type_with(Plus::Outside))
+    }
+
+    fn parse_type_with(&mut self, plus: Plus) -> Result<TypeExpr, RustError> {
         let start = self.cur().span;
         // Handle synthetic invisible fragment wrapper from macro expansion.
         if self.eat(&TokenKind::FragOpen(FragGroup::Ty)) {
@@ -86,40 +92,20 @@ impl<'a> Parser<'a> {
                     span: start.merge(end),
                 });
             }
-            let prev_no_plus = self.no_bare_plus_type;
-            self.no_bare_plus_type = false;
-            let first = self.parse_type();
-            let first = match first {
-                Ok(t) => t,
-                Err(e) => {
-                    self.no_bare_plus_type = prev_no_plus;
-                    return Err(e);
-                }
-            };
+            let first = self.parse_type()?;
             if self.eat(&TokenKind::Comma) {
                 let mut elems = vec![first];
                 while !self.at(&TokenKind::RParen) && !self.at_eof() {
-                    match self.parse_type() {
-                        Ok(t) => elems.push(t),
-                        Err(e) => {
-                            self.no_bare_plus_type = prev_no_plus;
-                            return Err(e);
-                        }
-                    }
+                    elems.push(self.parse_type()?);
                     if !self.eat(&TokenKind::Comma) {
                         break;
                     }
                 }
-                self.no_bare_plus_type = prev_no_plus;
                 let end = self.expect(&TokenKind::RParen)?;
                 return Ok(TypeExpr {
                     kind: TypeExprKind::Tuple(elems),
                     span: start.merge(end),
                 });
-            }
-            self.no_bare_plus_type = prev_no_plus;
-            if self.eat(&TokenKind::Plus) {
-                let _ = self.parse_bounds()?;
             }
             let end = self.expect(&TokenKind::RParen)?;
             return Ok(TypeExpr {
@@ -159,7 +145,7 @@ impl<'a> Parser<'a> {
                     "expected `const` or `mut` after `*` in pointer type",
                 ));
             };
-            let inner = self.parse_type()?;
+            let inner = self.parse_type_no_bounds()?;
             let span = start.merge(inner.span);
             return Ok(TypeExpr {
                 kind: TypeExprKind::Ptr {
@@ -174,7 +160,7 @@ impl<'a> Parser<'a> {
         if self.eat_first(&TokenKind::And) {
             let lifetime = self.parse_lifetime().map(Box::new);
             let mutable = self.eat_kw(Kw::Mut);
-            let inner = self.parse_type()?;
+            let inner = self.parse_type_no_bounds()?;
             let span = start.merge(inner.span);
             return Ok(TypeExpr {
                 kind: TypeExprKind::Ref {
@@ -240,7 +226,7 @@ impl<'a> Parser<'a> {
             }
             let mut end = self.expect(&TokenKind::RParen)?;
             let ret = if self.eat(&TokenKind::Arrow) {
-                let r = self.parse_type()?;
+                let r = self.parse_type_no_bounds()?;
                 end = r.span;
                 Some(Box::new(r))
             } else {
@@ -258,7 +244,7 @@ impl<'a> Parser<'a> {
         }
 
         if self.eat_kw(Kw::Impl) {
-            let bounds = self.parse_bounds()?;
+            let bounds = self.parse_own_bounds(start, Binder::new(), plus)?;
             let span = start.merge(self.prev_span());
             if !bounds.iter().any(Bound::is_trait) {
                 let msg = "at least one trait must be specified";
@@ -282,7 +268,8 @@ impl<'a> Parser<'a> {
             )
         {
             self.advance();
-            return self.parse_dyn_bounds(start, binder);
+            let bounds = self.parse_own_bounds(start, binder, plus)?;
+            return self.object_type(bounds, start);
         }
 
         // Named path or macro invocation in type position.
@@ -301,7 +288,8 @@ impl<'a> Parser<'a> {
                 }
                 // Bare Edition 2015/2018 trait object without `dyn`: e.g. `Fn() + Send + Sync`.
                 self.cursor.reset(save_start);
-                return self.parse_dyn_bounds(start, binder);
+                let bounds = self.parse_bounds_after(binder, plus)?;
+                return self.object_type(bounds, start);
             }
             if self.at(&TokenKind::Bang) {
                 let call = self.finish_macro_call(segs, CallSite { span, context })?;
@@ -329,7 +317,7 @@ impl<'a> Parser<'a> {
             }
             let is_object = !binder.is_empty();
             if is_object
-                || !self.no_bare_plus_type
+                || plus == Plus::OfType
                     && self.at(&TokenKind::Plus)
                     && matches!(
                         self.peek(1).kind,
@@ -345,7 +333,8 @@ impl<'a> Parser<'a> {
             {
                 // Bare Edition 2015/2018 trait object without `dyn`: e.g. `Box<Any + 'static>`.
                 self.cursor.reset(save_start);
-                return self.parse_dyn_bounds(start, binder);
+                let bounds = self.parse_bounds_after(binder, plus)?;
+                return self.object_type(bounds, start);
             }
             if !assocs.is_empty() && !self.at(&TokenKind::ColonColon) {
                 // Bare Edition 2015/2018 trait object with associated type bindings
@@ -545,9 +534,25 @@ impl<'a> Parser<'a> {
         Ok(out)
     }
 
-    /// Parses the bounds of a trait object.
-    fn parse_dyn_bounds(&mut self, start: Span, binder: Binder) -> Result<TypeExpr, RustError> {
-        let bounds = self.parse_bounds_after(binder)?;
+    /// Parses the bounds after the `impl` or `dyn` at `start`.
+    fn parse_own_bounds(
+        &mut self,
+        start: Span,
+        first: Binder,
+        plus: Plus,
+    ) -> Result<Vec<Bound>, RustError> {
+        let bounds = self.parse_bounds_after(first, plus)?;
+        if self.eat(&TokenKind::Plus) {
+            self.parse_bounds()?;
+            let span = start.merge(self.prev_span());
+            let message = "ambiguous `+` in a type";
+            return Err(RustError::new(Phase::Parse, span, message));
+        }
+        Ok(bounds)
+    }
+
+    /// The type of the trait objects with `bounds`, which begins at `start` and ends here.
+    fn object_type(&self, bounds: Vec<Bound>, start: Span) -> Result<TypeExpr, RustError> {
         let span = start.merge(self.prev_span());
         let has_trait = bounds.iter().any(Bound::is_trait);
         if !has_trait && !self.skip_macros {
@@ -559,13 +564,6 @@ impl<'a> Parser<'a> {
 
     /// Parses `<Args, Name = Type, Name: Bounds>` after the path of a type or a trait.
     pub(crate) fn parse_path_args_with_assoc(&mut self) -> Result<GenericArgList, RustError> {
-        let prev_no_plus = core::mem::replace(&mut self.no_bare_plus_type, false);
-        let res = self.parse_args_and_constraints();
-        self.no_bare_plus_type = prev_no_plus;
-        res
-    }
-
-    fn parse_args_and_constraints(&mut self) -> Result<GenericArgList, RustError> {
         self.expect_first(&TokenKind::Lt)?;
         let mut lifetimes = Vec::new();
         let mut args = Vec::new();
@@ -626,11 +624,12 @@ impl<'a> Parser<'a> {
 
     /// Parses the bounds after `:`, `impl`, or `dyn`.
     pub(crate) fn parse_bounds(&mut self) -> Result<Vec<Bound>, RustError> {
-        self.parse_bounds_after(Binder::new())
+        self.parse_bounds_after(Binder::new(), Plus::OfType)
     }
 
-    /// Parses bounds of which the first one has the binder `first`.
-    fn parse_bounds_after(&mut self, first: Binder) -> Result<Vec<Bound>, RustError> {
+    /// Parses bounds of which the first one has the binder `first`: only that one if a `+` after
+    /// it does not belong to the type.
+    fn parse_bounds_after(&mut self, first: Binder, plus: Plus) -> Result<Vec<Bound>, RustError> {
         let mut out = Vec::new();
         let mut first = Some(first).filter(|b| !b.is_empty());
         loop {
@@ -667,7 +666,7 @@ impl<'a> Parser<'a> {
             } else {
                 break;
             }
-            if !self.eat(&TokenKind::Plus) {
+            if plus == Plus::Outside || !self.eat(&TokenKind::Plus) {
                 break;
             }
         }
@@ -738,7 +737,7 @@ impl<'a> Parser<'a> {
         }
         self.expect(&TokenKind::RParen)?;
         let ret = if self.eat(&TokenKind::Arrow) {
-            Some(Box::new(self.parse_type_no_bare_plus()?))
+            Some(Box::new(self.parse_type_no_bounds()?))
         } else {
             None
         };

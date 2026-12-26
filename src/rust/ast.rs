@@ -1271,6 +1271,28 @@ pub enum ExprPart<'a> {
     Block(&'a Block),
 }
 
+impl GenericParams {
+    /// Whether a bound of these parameters, or one in the where clause `clause`, names the
+    /// lifetime.
+    pub fn bounds_name(&self, clause: &WhereClause, name: &LifetimeName) -> bool {
+        let is_it = |l: &Lifetime| l.name == *name;
+        let in_lifetimes = |of: &Lifetime, bounds: &[Lifetime]| {
+            !bounds.is_empty() && (is_it(of) || bounds.iter().any(is_it))
+        };
+        let mut is_part = |p: TypePart<'_>| matches!(p, TypePart::Lifetime(l) if is_it(l));
+        let mut own = self.lifetimes.iter();
+        let mut of_types = self.iter().filter_map(|p| match p {
+            GenericParam::Type(p) => Some(&p.bounds),
+            GenericParam::Const(_) => None,
+        });
+        own.any(|p| in_lifetimes(&p.lifetime, &p.bounds))
+            || (clause.lifetimes.iter()).any(|p| in_lifetimes(&p.lifetime, &p.bounds))
+            || of_types.any(|bounds| bounds.iter().any(|b| b.any(&mut is_part)))
+            || (clause.types.iter())
+                .any(|w| w.ty.any(&mut is_part) || w.bounds.iter().any(|b| b.any(&mut is_part)))
+    }
+}
+
 /// A part of a type that [`TypeExpr::any`] looks at.
 pub enum TypePart<'a> {
     Type(&'a TypeExpr),

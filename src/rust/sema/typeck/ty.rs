@@ -32,6 +32,11 @@ pub(crate) struct Ty {
 }
 
 impl Ty {
+    /// One for each type and form.
+    fn number(self) -> u64 {
+        u64::from(self.id) << 32 | u64::from(self.form)
+    }
+
     /// Whether the two types are equal and have the same form.
     pub fn is(self, other: Self) -> bool {
         (self.id, self.form) == (other.id, other.form)
@@ -221,6 +226,17 @@ pub(crate) enum TyKind {
     Dyn(Rc<DynTy>),
     Var(u32),
     Error,
+}
+
+impl TyKind {
+    /// What the type itself binds.
+    pub fn binds(&self) -> &BoundLifetimes {
+        match self {
+            TyKind::FnPtr(f) => &f.binds.0,
+            TyKind::Dyn(d) => &d.binds.0,
+            _ => &BoundLifetimes::None,
+        }
+    }
 }
 
 pub(crate) const HAS_VAR: u8 = 1;
@@ -494,7 +510,11 @@ impl TyTable {
             return Ty { id, form: 0 };
         };
         let id = known.unwrap_or_else(|| {
-            let plain = self.replaced(&kind, &mut WithoutForms(Memo::default()));
+            let plain = self.replaced(
+                &kind,
+                OwnLifetimes::default(),
+                &mut WithoutForms(Memo::default()),
+            );
             self.add(plain.unwrap_or_else(|| kind.clone()).without_binds())
         });
         let next = self.formed.len() as u32 + 1;
@@ -507,12 +527,8 @@ impl TyTable {
 
     /// That of the type `kind`, if it has one.
     fn form_of(&self, kind: &TyKind) -> Option<Form> {
-        let own = match kind {
-            TyKind::FnPtr(f) => f.binds.0.clone(),
-            TyKind::Dyn(d) => d.binds.0.clone(),
-            _ => None,
-        };
-        let mut has_form = own.is_some();
+        let own = kind.binds().clone();
+        let mut has_form = own != BoundLifetimes::None;
         super::infer::parts(kind, &mut |t| has_form |= t.form != 0);
         has_form.then(|| {
             let mut parts = Vec::new();
@@ -639,14 +655,21 @@ impl TyTable {
     /// `ty` with `f` applied to its parts.
     pub fn fold_parts(&mut self, ty: Ty, f: &mut dyn Folder) -> Ty {
         let kind = self.kind(ty).clone();
-        match self.replaced(&kind, f) {
+        let lost = OwnLifetimes(BoundLifetimes::Lost(ty.number()));
+        match self.replaced(&kind, lost, f) {
             Some(kind) => self.mk(kind),
             None => ty,
         }
     }
 
-    /// `kind` with `f` applied to its parts, if it can have any.
-    fn replaced(&mut self, kind: &TyKind, f: &mut dyn Folder) -> Option<TyKind> {
+    /// `kind` with `f` applied to its parts, if it can have any. It binds `lost` if nothing tells
+    /// where the lifetimes are that it has bound.
+    fn replaced(
+        &mut self,
+        kind: &TyKind,
+        lost: OwnLifetimes,
+        f: &mut dyn Folder,
+    ) -> Option<TyKind> {
         Some(match kind.clone() {
             TyKind::Slice(t) => TyKind::Slice(self.fold(t, f)),
             TyKind::Array(t, c) => TyKind::Array(self.fold(t, f), f.konst(c)),
@@ -661,7 +684,8 @@ impl TyTable {
                     binds: OwnLifetimes::default(),
                 };
                 let (old, parts) = (p.params.iter().chain([&p.ret]), new.params.iter());
-                new.binds = self.kept(&p.binds, old, parts.chain([&new.ret]));
+                let binds = self.kept(&p.binds, old, parts.chain([&new.ret]));
+                new.binds = binds.unwrap_or(lost);
                 TyKind::FnPtr(Rc::new(new))
             }
             TyKind::Adt(id, a) => TyKind::Adt(id, self.fold_args(&a, f)),
@@ -686,9 +710,10 @@ impl TyTable {
                     autos: d.autos.clone(),
                     binds: OwnLifetimes::default(),
                 };
-                if d.binds.0.is_some() {
+                if d.binds.0 != BoundLifetimes::None {
                     let (old, parts) = (d.parts(), new.parts());
-                    new.binds = self.kept(&d.binds, old.iter(), parts.iter());
+                    let binds = self.kept(&d.binds, old.iter(), parts.iter());
+                    new.binds = binds.unwrap_or(lost);
                 }
                 TyKind::Dyn(Rc::new(new))
             }
@@ -696,17 +721,16 @@ impl TyTable {
         })
     }
 
-    /// The lifetimes `binds` of a type whose parts were `old` and are `new` now. The place of a
-    /// lifetime in a projection is lost with that. The type stays another one than those without
-    /// the lifetime.
+    /// The lifetimes `binds` of a type whose parts were `old` and are `new` now, unless one of
+    /// them was in a projection that has been replaced.
     pub fn kept<'t>(
         &self,
         binds: &OwnLifetimes,
         old: impl Iterator<Item = &'t Ty> + Clone,
         new: impl Iterator<Item = &'t Ty> + Clone,
-    ) -> OwnLifetimes {
-        let Some(list) = &binds.0 else {
-            return OwnLifetimes::default();
+    ) -> Option<OwnLifetimes> {
+        let BoundLifetimes::At(list) = &binds.0 else {
+            return Some(binds.clone());
         };
         let is_kept = |at: &BoundAt| {
             let mut parts = at.way.split_last().map_or(&[][..], |(_, parts)| parts);
@@ -734,17 +758,7 @@ impl TyTable {
                 here = part(a, next).zip(part(b, next));
             }
         };
-        if list.iter().all(is_kept) {
-            return binds.clone();
-        }
-        let moved = list.iter().map(|at| match is_kept(at) {
-            true => at.clone(),
-            false => BoundAt {
-                way: alloc::vec![u16::MAX],
-                ..*at
-            },
-        });
-        OwnLifetimes(Some(moved.collect()))
+        list.iter().all(is_kept).then(|| binds.clone())
     }
 
     pub fn subst(&mut self, ty: Ty, args: &[Arg]) -> Ty {
@@ -800,7 +814,7 @@ pub(crate) enum Pred {
 }
 
 /// `callee: Fn(params) -> ret`, or one of the other traits of the two families. Of an async one,
-/// `ret` is the output of the futures.
+/// `ret` is the output of the futures. The bound is for all of the lifetimes `binds` in both.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct FnPred {
     pub family: Family,
@@ -808,6 +822,24 @@ pub(crate) struct FnPred {
     pub callee: Ty,
     pub params: Vec<Ty>,
     pub ret: Ty,
+    pub binds: OwnLifetimes,
+}
+
+impl FnPred {
+    /// The bound with other types: `callee`, the parameters, and the result. What nothing tells
+    /// the places of is not bound then.
+    pub fn with(&self, table: &TyTable, callee: Ty, params: Vec<Ty>, ret: Ty) -> Pred {
+        let (old, new) = (self.params.iter(), params.iter());
+        let binds = table.kept(&self.binds, old.chain([&self.ret]), new.chain([&ret]));
+        Pred::Fn(Box::new(Self {
+            family: self.family,
+            kind: self.kind,
+            binds: binds.unwrap_or_default(),
+            callee,
+            params,
+            ret,
+        }))
+    }
 }
 
 impl Pred {
@@ -829,13 +861,12 @@ impl Pred {
                 args: table.fold_args(&t.args, f),
             }),
             Pred::Proj(p, t) => Pred::Proj(table.fold(*p, f), table.fold(*t, f)),
-            Pred::Fn(p) => Pred::Fn(Box::new(FnPred {
-                family: p.family,
-                kind: p.kind,
-                callee: table.fold(p.callee, f),
-                params: table.fold_list(&p.params, f),
-                ret: table.fold(p.ret, f),
-            })),
+            Pred::Fn(p) => {
+                let callee = table.fold(p.callee, f);
+                let params = table.fold_list(&p.params, f);
+                let ret = table.fold(p.ret, f);
+                p.with(table, callee, params, ret)
+            }
         }
     }
 

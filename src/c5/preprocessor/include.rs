@@ -146,8 +146,7 @@ pub(super) struct Resolved {
 }
 
 impl Resolved {
-    /// A body served from a file on disk.
-    #[cfg(feature = "std")]
+    /// A body served from a supplied file or from disk.
     fn file(body: String, path: String, id: FileId, step: SearchStep, dir: &str) -> Self {
         Resolved {
             body,
@@ -308,31 +307,23 @@ impl Preprocessor {
         quoted: bool,
         filename: &str,
     ) -> Option<(String, Vec<u8>)> {
-        #[cfg(feature = "std")]
-        {
-            let name = if self.target.ms_extensions() {
-                name.replace('\\', "/")
-            } else {
-                name.to_string()
-            };
-            let read = |dir: &str| {
-                let path = join_include_path(dir, &name);
-                self.read_file(&path, |_| false)
-                    .map(|(bytes, _)| (path, bytes))
-            };
-            if std::path::Path::new(&name).is_absolute() {
-                return read("");
-            }
-            if quoted && let Some(found) = read(&include_parent_dir(filename).unwrap_or_default()) {
-                return Some(found);
-            }
-            self.embed_search_paths.iter().find_map(|dir| read(dir))
+        let name = if self.target.ms_extensions() {
+            name.replace('\\', "/")
+        } else {
+            name.to_string()
+        };
+        let read = |dir: &str| {
+            let path = join_include_path(dir, &name);
+            self.read_file(&path, |_| false)
+                .map(|(bytes, _)| (path, bytes))
+        };
+        if absolute_path(&name) {
+            return read("");
         }
-        #[cfg(not(feature = "std"))]
-        {
-            let _ = (name, quoted, filename);
-            None
+        if quoted && let Some(found) = read(&include_parent_dir(filename).unwrap_or_default()) {
+            return Some(found);
         }
+        self.embed_search_paths.iter().find_map(|dir| read(dir))
     }
 
     /// Whether no `--embed-dir` directory was given.
@@ -479,8 +470,10 @@ impl Preprocessor {
 
     /// Whether search directory `dir` is the one `-print-file-name=include`
     /// names ([`Preprocessor::set_compiler_include_dir`]).
-    #[cfg(feature = "std")]
     fn is_compiler_include_dir(&self, dir: &str) -> bool {
+        #[cfg(not(feature = "std"))]
+        let same = |c: &String| normal_path(c) == normal_path(dir);
+        #[cfg(feature = "std")]
         let same = |c: &String| std::path::Path::new(c) == std::path::Path::new(dir);
         self.compiler_include_dir.as_ref().is_some_and(same)
     }
@@ -546,12 +539,19 @@ impl Preprocessor {
             SearchStart::After(frame) => frame.dir.as_deref().map(|d| (d, canonical_dir(d))),
             _ => None,
         };
-        #[cfg(feature = "std")]
         let probe = |step: SearchStep, dir: &str| {
+            #[cfg(feature = "std")]
             let alias = |(d, canon): &(&str, Option<std::path::PathBuf>)| {
                 path_dirs_equal(dir, d, canon.as_deref())
             };
-            if !runs(step) || supplier.as_ref().is_some_and(alias) {
+            #[cfg(feature = "std")]
+            let duplicate = || supplier.as_ref().is_some_and(alias);
+            #[cfg(not(feature = "std"))]
+            let duplicate = || {
+                matches!(start, SearchStart::After(frame)
+                if frame.dir.as_ref().is_some_and(|d| normal_path(d) == normal_path(dir)))
+            };
+            if !runs(step) || duplicate() {
                 return None;
             }
             if let SearchStep::Framework(_) = step {
@@ -566,9 +566,8 @@ impl Preprocessor {
             }
             self.probe_dir(name, dir, step)
         };
-        #[cfg(feature = "std")]
         {
-            if std::path::Path::new(name).is_absolute() {
+            if absolute_path(name) {
                 return self.probe_dir(name, "", SearchStep::Absolute);
             }
             if let SearchStart::Quoted(dirs) = &start
@@ -664,7 +663,6 @@ impl Preprocessor {
         // `libfdt.h`) falls back to the sysroot's system directories,
         // probed only here so a standard header still resolves to the
         // embedded copy above. They are the C library's.
-        #[cfg(feature = "std")]
         if !self.nostdlibinc {
             for (i, dir) in self.system_fallback_paths.iter().enumerate() {
                 if let Some(found) = probe(SearchStep::System(i), dir) {
@@ -693,9 +691,15 @@ impl Preprocessor {
     }
 }
 
+fn absolute_path(name: &str) -> bool {
+    #[cfg(feature = "std")]
+    return std::path::Path::new(name).is_absolute();
+    #[cfg(not(feature = "std"))]
+    name.starts_with(['/', '\\'])
+}
+
 /// Join a search directory and an include name. An empty directory
 /// yields the bare name, which resolves against the working directory.
-#[cfg(feature = "std")]
 fn join_include_path(dir: &str, name: &str) -> String {
     if dir.is_empty() {
         name.to_string()
@@ -706,7 +710,6 @@ fn join_include_path(dir: &str, name: &str) -> String {
     }
 }
 
-#[cfg(feature = "std")]
 impl Preprocessor {
     /// `name` in `dir`, as a resolved include supplied by `step`. A file
     /// the include drops ([`Self::include_dropped`]) is left unread.
@@ -738,16 +741,24 @@ impl Preprocessor {
                 return Some((body.clone(), FileId::Path(k.clone())));
             }
         }
-        use std::io::Read;
-        let mut file = std::fs::File::open(path).ok()?;
-        let meta = file.metadata().ok();
-        let id = file_id(&file, meta.as_ref(), path);
-        if unread(&id) {
-            return Some((Vec::new(), id));
+        #[cfg(not(feature = "std"))]
+        {
+            let _ = unread;
+            None
         }
-        let mut bytes = Vec::with_capacity(meta.as_ref().map_or(0, |m| m.len() as usize));
-        file.read_to_end(&mut bytes).ok()?;
-        Some((bytes, id))
+        #[cfg(feature = "std")]
+        {
+            use std::io::Read;
+            let mut file = std::fs::File::open(path).ok()?;
+            let meta = file.metadata().ok();
+            let id = file_id(&file, meta.as_ref(), path);
+            if unread(&id) {
+                return Some((Vec::new(), id));
+            }
+            let mut bytes = Vec::with_capacity(meta.as_ref().map_or(0, |m| m.len() as usize));
+            file.read_to_end(&mut bytes).ok()?;
+            Some((bytes, id))
+        }
     }
 }
 

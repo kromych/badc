@@ -155,9 +155,8 @@ pub(crate) struct Preprocessor {
     msvc_include_search: bool,
     /// `#include` search paths (the CLI's `-I` plus the driver's
     /// overlays), probed in order before the bundled in-binary headers,
-    /// so an on-disk copy of a bundled header overrides it. Read only
-    /// under `cfg(feature = "std")`; the no_std build keeps the field
-    /// and resolves from the embedded set.
+    /// so a supplied or on-disk copy of a bundled header overrides it.
+    /// Without std only the supplied and embedded files are available.
     search_paths: SearchPaths,
     /// User framework roots (`-F`), after `-I` and before `-isystem`.
     framework_paths: SearchPaths,
@@ -340,7 +339,6 @@ impl SearchPaths {
         }
     }
 
-    #[cfg(feature = "std")]
     pub(super) fn iter(&self) -> impl Iterator<Item = &String> {
         self.order.iter()
     }

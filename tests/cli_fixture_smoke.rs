@@ -2302,6 +2302,11 @@ fn a_run_passes_option_like_arguments_to_the_program() {
         };
         let after = ["-v", "--", "x y", "-o"];
         assert_eq!(
+            run(&[], &src, &["payload.zig"]),
+            (Some(2), "[payload.zig]".into()),
+            "{mode}"
+        );
+        assert_eq!(
             run(&[], &src, &after),
             (Some(5), "[-v][--][x y][-o]".into()),
             "{mode}"
@@ -7064,19 +7069,26 @@ fn reports_at(stderr: &str, name: &str, line: usize, message: &str) -> bool {
 
 #[test]
 fn a_missing_frontend_names_its_driver() {
-    for (name, enabled, driver) in [
-        ("a.zig", cfg!(feature = "zig"), "badz"),
-        ("a.ha", cfg!(feature = "hare"), "badh"),
-        ("a.c3i", cfg!(feature = "c3"), "badc3"),
-        ("a.F90", cfg!(feature = "fortran"), "badf"),
-        ("a.MOD", cfg!(feature = "modula2"), "badm2"),
+    for (name, language, enabled, driver) in [
+        ("a.zig", "zig", cfg!(feature = "zig"), "badz"),
+        ("a.ha", "hare", cfg!(feature = "hare"), "badh"),
+        ("a.c3i", "c3i", cfg!(feature = "c3"), "badc3"),
+        ("a.F90", "f90-cpp-input", cfg!(feature = "fortran"), "badf"),
+        ("a.MOD", "modula2-pim", cfg!(feature = "modula2"), "badm2"),
     ] {
         if enabled {
             continue;
         }
-        for mode in ["-c", "--interp"] {
+        for args in [
+            &["-c", name][..],
+            &["--interp", name],
+            &["--interp", "-lm", name],
+            &["--jit", "-lm", name],
+            &["-c", "-x", language, name],
+            &["-fsyntax-only", "-x", language, "-"],
+        ] {
             let output = Command::new(env!("CARGO_BIN_EXE_badc"))
-                .args([mode, name])
+                .args(args)
                 .output()
                 .unwrap();
             let message = String::from_utf8_lossy(&output.stderr);

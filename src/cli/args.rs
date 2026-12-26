@@ -1447,6 +1447,21 @@ fn native_aarch64_features() -> Option<badc::Aarch64Features> {
 /// The language an `-x` name selects, `None` for `none`: the
 /// languages badc translates.
 fn source_language(name: &str) -> Result<Option<SourceKind>, ParseError> {
+    // Keep each -x spelling visible in every build. Only the expression
+    // constructing the corresponding source kind needs its frontend.
+    macro_rules! frontend {
+        ($feature:literal, $driver:literal, $kind:expr) => {{
+            #[cfg(feature = $feature)]
+            {
+                $kind
+            }
+            #[cfg(not(feature = $feature))]
+            return Err(ParseError::diag(format!(
+                "badc: error: this build cannot compile `-x {name}`. Use `{}` or `badx`.",
+                $driver
+            )));
+        }};
+    }
     Ok(Some(match name {
         "none" => return Ok(None),
         "c" => SourceKind::C {
@@ -1455,45 +1470,43 @@ fn source_language(name: &str) -> Result<Option<SourceKind>, ParseError> {
         "cpp-output" => SourceKind::C { preprocessed: true },
         "assembler" => SourceKind::Asm { preprocess: false },
         "assembler-with-cpp" => SourceKind::Asm { preprocess: true },
-        #[cfg(feature = "modula2")]
-        "modula2" | "m2" => SourceKind::Modula2 { dialect: None },
-        #[cfg(feature = "modula2")]
-        "modula2-iso" => SourceKind::Modula2 {
-            dialect: Some(badc::m2::Dialect::Iso),
-        },
-        #[cfg(feature = "modula2")]
-        "modula2-pim" | "m2-pim" => SourceKind::Modula2 {
-            dialect: Some(badc::m2::Dialect::Pim),
-        },
-        #[cfg(feature = "hare")]
-        "hare" => SourceKind::Hare,
-        #[cfg(feature = "c3")]
-        "c3" => SourceKind::C3 { interface: false },
-        #[cfg(feature = "c3")]
-        "c3i" => SourceKind::C3 { interface: true },
-        #[cfg(feature = "zig")]
-        "zig" => SourceKind::Zig,
-        #[cfg(feature = "fortran")]
-        "fortran" | "f90" | "f95" | "f03" | "f08" | "fortran-free" => SourceKind::Fortran {
-            form: badc::fortran::SourceForm::Free,
-            cpp: false,
-        },
-        #[cfg(feature = "fortran")]
-        "f90-cpp-input" | "f95-cpp-input" | "f03-cpp-input" | "f08-cpp-input"
-        | "fortran-cpp-input" => SourceKind::Fortran {
-            form: badc::fortran::SourceForm::Free,
-            cpp: true,
-        },
-        #[cfg(feature = "fortran")]
-        "f77" | "fortran-fixed" => SourceKind::Fortran {
-            form: badc::fortran::SourceForm::Fixed { line_length: 72 },
-            cpp: false,
-        },
-        #[cfg(feature = "fortran")]
-        "f77-cpp-input" | "fortran-fixed-cpp-input" => SourceKind::Fortran {
-            form: badc::fortran::SourceForm::Fixed { line_length: 72 },
-            cpp: true,
-        },
+        "modula2" | "m2" | "modula2-iso" | "modula2-pim" | "m2-pim" => frontend!(
+            "modula2",
+            "badm2",
+            SourceKind::Modula2 {
+                dialect: match name {
+                    "modula2-iso" => Some(badc::m2::Dialect::Iso),
+                    "modula2-pim" | "m2-pim" => Some(badc::m2::Dialect::Pim),
+                    _ => None,
+                },
+            }
+        ),
+        "hare" => frontend!("hare", "badh", SourceKind::Hare),
+        "c3" | "c3i" => frontend!(
+            "c3",
+            "badc3",
+            SourceKind::C3 {
+                interface: name == "c3i"
+            }
+        ),
+        "zig" => frontend!("zig", "badz", SourceKind::Zig),
+        "fortran" | "f90" | "f95" | "f03" | "f08" | "fortran-free" | "f90-cpp-input"
+        | "f95-cpp-input" | "f03-cpp-input" | "f08-cpp-input" | "fortran-cpp-input" => frontend!(
+            "fortran",
+            "badf",
+            SourceKind::Fortran {
+                form: badc::fortran::SourceForm::Free,
+                cpp: name.ends_with("-cpp-input"),
+            }
+        ),
+        "f77" | "fortran-fixed" | "f77-cpp-input" | "fortran-fixed-cpp-input" => frontend!(
+            "fortran",
+            "badf",
+            SourceKind::Fortran {
+                form: badc::fortran::SourceForm::Fixed { line_length: 72 },
+                cpp: name.ends_with("-cpp-input"),
+            }
+        ),
         _ => {
             return Err(ParseError::diag(format!(
                 "badc: error: language `{name}` not recognized"

@@ -634,7 +634,9 @@ impl Inputs {
                 .extension()
                 .and_then(|s| s.to_str())
                 .unwrap_or("");
-            if (!takes_prog_args || named.is_empty())
+            // Link markers can already be in `named` before the first
+            // positional input. Only a later argument can belong to main.
+            if (!takes_prog_args || i == 1)
                 && !cli.front.languages.contains_key(a)
                 && let Some((language, bin)) = missing_driver(a, ext)
             {

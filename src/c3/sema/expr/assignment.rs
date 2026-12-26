@@ -59,18 +59,143 @@ impl Analyzer {
                     ExprKind::Ident(n) if n.starts_with('$') && self.ct_var_env.contains_key(n)
                 ) =>
             {
-                let (elem_ty, old_cv) = self.eval_const_typed(sub)?;
                 let op = if delta > 0 {
                     BinaryOp::Add
                 } else {
                     BinaryOp::Sub
                 };
-                let new_cv = self.fold_binary(op, old_cv.clone(), ConstVal::Int(1), elem_ty)?;
-                self.update_ct_subscript(sub, span, |_, _| Some(new_cv.clone()));
-                let ret_cv = if is_post { old_cv } else { new_cv };
-                Some(self.materialize_const_val(ret_cv, Some(elem_ty), expected, span))
+                Some(
+                    self.update_ct_element(sub, span, expected, is_post, |this, _, ty, old| {
+                        let value = this.fold_binary(op, old, ConstVal::Int(1), ty)?;
+                        Some((ty, value))
+                    }),
+                )
             }
             _ => None,
+        }
+    }
+
+    pub(in crate::c3::sema) fn assign_ct_element(
+        &mut self,
+        op: AssignOp,
+        lhs: &Expr,
+        rhs: &Expr,
+        span: Span,
+    ) -> TypedExpr {
+        self.update_ct_element(lhs, span, None, false, |this, elem, ty, old| {
+            if op == AssignOp::Assign {
+                return match elem {
+                    Some(t) => this.checked_const(rhs, Some(t)),
+                    None => this.eval_const_typed(rhs),
+                };
+            }
+            let left = this.materialize_const_val(old, Some(ty), None, lhs.span);
+            let right = this.check_value_expr(rhs, None);
+            let mut out = this.check_compound_binary(op.binary(), left, right, span);
+            if let Some(elem) = elem {
+                out = this.coerce_expr(out, elem);
+            }
+            Some((out.ty, this.fold_const(&out)?))
+        })
+    }
+
+    /// Resolve the slot once. The right operand can change another slot of
+    /// the same sequence, so write through its current binding after folding.
+    fn update_ct_element(
+        &mut self,
+        lhs: &Expr,
+        span: Span,
+        expected: Option<TypeId>,
+        post: bool,
+        update: impl FnOnce(&mut Self, Option<TypeId>, TypeId, ConstVal) -> Option<(TypeId, ConstVal)>,
+    ) -> TypedExpr {
+        let ExprKind::Index {
+            base,
+            index,
+            from_end,
+        } = &lhs.kind
+        else {
+            unreachable!()
+        };
+        let ExprKind::Ident(name) = &base.kind else {
+            unreachable!()
+        };
+        let mark = self.errors.len();
+        let result = (|| {
+            let raw = self.eval_const_int(index)?;
+            let elem = self.ct_var_types.get(name).and_then(|&t| self.elem_of(t));
+            let byte_ty = elem.unwrap_or(TypeId::CHAR);
+            let width = self.types.size_of(byte_ty).max(1) as usize;
+            let len = match self.ct_var_env.get(name) {
+                Some(ConstVal::List(items)) => items.len(),
+                Some(ConstVal::String(b) | ConstVal::Bytes(b)) => b.len() / width,
+                Some(_) => {
+                    self.err(base.span, "Expected an indexable compile time value.");
+                    return None;
+                }
+                None => {
+                    self.err(base.span, "Expected a compile time variable.");
+                    return None;
+                }
+            };
+            let slot = self.ct_index(raw, *from_end, len, index.span)?;
+            let old = match self.ct_var_env.get(name)? {
+                ConstVal::List(items) => items[slot].clone(),
+                ConstVal::String(b) | ConstVal::Bytes(b) => {
+                    self.decode_const_elem(b, slot, byte_ty)?
+                }
+                _ => unreachable!(),
+            };
+            let (hint, old) = old.into_list_item();
+            let old_ty = elem
+                .or(hint)
+                .unwrap_or_else(|| self.const_default_type(&old));
+            let old = self.bytes_as_scalar(old, old_ty);
+            let prior = post.then(|| (old_ty, old.clone()));
+            let (ty, value) = update(self, elem, old_ty, old)?;
+            if self.errors.len() != mark {
+                return None;
+            }
+            match self.ct_var_env.get(name)? {
+                ConstVal::List(_) => {
+                    let stored = if elem.is_none() {
+                        self.list_item(ty, value.clone())
+                    } else {
+                        value.clone()
+                    };
+                    let ConstVal::List(items) = self.ct_var_env.get_mut(name)? else {
+                        unreachable!()
+                    };
+                    *items.get_mut(slot)? = stored;
+                }
+                ConstVal::String(_) | ConstVal::Bytes(_) => {
+                    let data = self
+                        .serialize_const_bytes(&value, byte_ty)
+                        .filter(|b| b.len() == width)?;
+                    let (ConstVal::String(bytes) | ConstVal::Bytes(bytes)) =
+                        self.ct_var_env.get_mut(name)?
+                    else {
+                        unreachable!()
+                    };
+                    bytes
+                        .get_mut(slot * width..(slot + 1) * width)?
+                        .copy_from_slice(&data);
+                }
+                _ => return None,
+            }
+            Some(prior.unwrap_or((ty, value)))
+        })();
+        if let Some((ty, value)) = result {
+            return self.materialize_const_val(value, Some(ty), expected, span);
+        }
+        if self.errors.len() == mark {
+            self.err(lhs.span, "The argument must be a constant value.");
+        }
+        let ty = expected.unwrap_or(TypeId::INT);
+        TypedExpr {
+            kind: TypedExprKind::Const(self.zero_const(ty)),
+            ty,
+            span,
         }
     }
 
@@ -201,6 +326,9 @@ impl Analyzer {
             _ => false,
         };
         if is_ct_lhs {
+            if matches!(lhs.kind, ExprKind::Index { .. }) {
+                return self.assign_ct_element(op, lhs, rhs, span);
+            }
             self.exec_ct_step(&Expr {
                 kind: ExprKind::Assign {
                     op,
@@ -441,7 +569,7 @@ impl Analyzer {
                     ),
                 );
             }
-            let bin_op = assign_to_binary_op(op);
+            let bin_op = op.binary();
             let (setup, l_once) = self.stabilize_lvalue(l, span);
             let mac_bin = if !self.types.is_optional(l_once.ty)
                 && !self.types.is_optional(r.ty)
@@ -2234,7 +2362,7 @@ impl Analyzer {
                         }
                     };
                 }
-                let bin_op = assign_to_binary_op(op);
+                let bin_op = op.binary();
                 this.emit_op_index_mutate_inner(
                     target,
                     idx_val,
@@ -2394,7 +2522,7 @@ impl Analyzer {
         }
         let r = self.coerce_vector_operand(r, swiz_ty);
         let (setup, bobj_once) = self.stabilize_lvalue(bobj, span);
-        let bin_op = assign_to_binary_op(op);
+        let bin_op = op.binary();
         let cur = TypedExpr {
             kind: TypedExprKind::VectorSwizzle {
                 base: Box::new(bobj_once.clone()),
@@ -2436,19 +2564,21 @@ impl Analyzer {
     }
 }
 
-fn assign_to_binary_op(op: AssignOp) -> BinaryOp {
-    match op {
-        AssignOp::AddAssign => BinaryOp::Add,
-        AssignOp::SubAssign => BinaryOp::Sub,
-        AssignOp::MulAssign => BinaryOp::Mul,
-        AssignOp::DivAssign => BinaryOp::Div,
-        AssignOp::ModAssign => BinaryOp::Mod,
-        AssignOp::ShlAssign => BinaryOp::Shl,
-        AssignOp::ShrAssign => BinaryOp::Shr,
-        AssignOp::BitAndAssign => BinaryOp::BitAnd,
-        AssignOp::BitOrAssign => BinaryOp::BitOr,
-        AssignOp::BitXorAssign => BinaryOp::BitXor,
-        AssignOp::CtConcatEq => BinaryOp::CtConcat,
-        AssignOp::Assign => unreachable!(),
+impl AssignOp {
+    pub(in crate::c3::sema) fn binary(self) -> BinaryOp {
+        match self {
+            AssignOp::AddAssign => BinaryOp::Add,
+            AssignOp::SubAssign => BinaryOp::Sub,
+            AssignOp::MulAssign => BinaryOp::Mul,
+            AssignOp::DivAssign => BinaryOp::Div,
+            AssignOp::ModAssign => BinaryOp::Mod,
+            AssignOp::ShlAssign => BinaryOp::Shl,
+            AssignOp::ShrAssign => BinaryOp::Shr,
+            AssignOp::BitAndAssign => BinaryOp::BitAnd,
+            AssignOp::BitOrAssign => BinaryOp::BitOr,
+            AssignOp::BitXorAssign => BinaryOp::BitXor,
+            AssignOp::CtConcatEq => BinaryOp::CtConcat,
+            AssignOp::Assign => unreachable!(),
+        }
     }
 }

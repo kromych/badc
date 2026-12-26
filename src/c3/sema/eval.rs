@@ -406,50 +406,6 @@ impl Analyzer {
         Some((ty, cv))
     }
 
-    fn eval_const_assign_expr(&mut self, expr: &Expr) -> Option<ConstVal> {
-        let ExprKind::Assign { lhs, .. } = &expr.kind else {
-            return None;
-        };
-        let target_ct: Option<(String, Option<(Expr, bool)>)> = match &lhs.kind {
-            ExprKind::Ident(n) if n.starts_with('$') && self.ct_var_env.contains_key(n) => {
-                Some((n.clone(), None))
-            }
-            ExprKind::Index {
-                base,
-                index,
-                from_end,
-            } => {
-                if let ExprKind::Ident(n) = &base.kind
-                    && n.starts_with('$')
-                    && self.ct_var_env.contains_key(n)
-                {
-                    Some((n.clone(), Some((index.as_ref().clone(), *from_end))))
-                } else {
-                    None
-                }
-            }
-            _ => None,
-        };
-        let (name, idx_opt) = target_ct?;
-        self.exec_ct_step(expr);
-        if let Some((idx_e, from_end)) = idx_opt {
-            let synth = Expr {
-                kind: ExprKind::Index {
-                    base: Box::new(Expr {
-                        kind: ExprKind::Ident(name),
-                        span: lhs.span,
-                    }),
-                    index: Box::new(idx_e),
-                    from_end,
-                },
-                span: lhs.span,
-            };
-            self.eval_const_expr(&synth)
-        } else {
-            self.ct_var_env.get(&name).cloned()
-        }
-    }
-
     pub(crate) fn eval_const_str_name(&mut self, expr: &Expr) -> Option<String> {
         match self.eval_const_expr(expr)? {
             ConstVal::String(b) | ConstVal::Bytes(b) => {
@@ -583,10 +539,6 @@ impl Analyzer {
             }
             ExprKind::Index { base, .. } | ExprKind::Slice { base, .. } => {
                 self.eval_const_subscript(expr, base)
-            }
-            ExprKind::Assign { .. } => {
-                let cv = self.eval_const_assign_expr(expr)?;
-                Some((self.const_default_type(&cv), cv))
             }
             ExprKind::InitList(elems) => Some((
                 TypeId::CT_UNTYPED_LIST,

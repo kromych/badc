@@ -1933,6 +1933,32 @@ fn compile_time_arguments_and_elements_check_the_declared_type() {
 }
 
 #[test]
+fn compile_time_element_updates_resolve_the_slot_once() {
+    analyze(
+        r#"
+        fn void f() {
+            int[3] $a = { 4, 5, 6 };
+            int $i = 0;
+            int $old = $a[$i++]++;
+            $assert $i == 1 && $old == 4 && $a[0] == 5;
+            int $next = ++$a[$i++];
+            $assert $i == 2 && $next == 6 && $a[1] == 6;
+            int $value = ($a[^$i--] -= 2);
+            $assert $i == 1 && $value == 4 && $a[1] == 4;
+            $a[$i--] += ++$a[2];
+            $assert $i == 0 && $a[1] == 11 && $a[2] == 7;
+            int $stored = ($a[$i++] = 9);
+            $assert $stored == 9 && $i == 1 && $a[0] == 9;
+            char[3] $bytes = {};
+            $assert $Typeof(($bytes[0] = 3)) == char;
+            $assert $Typeof(($bytes[1] += 4)) == char;
+        }
+        "#,
+    )
+    .expect("a compile-time assignment reads, writes and returns the same element");
+}
+
+#[test]
 fn vector_broadcasts_are_contextual() {
     for body in [
         "int[<2>] v; v = x;",

@@ -204,7 +204,7 @@ impl Analyzer {
 
     /// Preserve a checked element type until extraction from a heterogeneous
     /// sequence. Ordinary literals already carry their natural type.
-    pub(super) fn list_item(&self, ty: TypeId, value: ConstVal) -> ConstVal {
+    pub(in crate::c3::sema) fn list_item(&self, ty: TypeId, value: ConstVal) -> ConstVal {
         if ty.is_ct_only()
             || matches!(value, ConstVal::ListItem { .. })
             || (!matches!(value, ConstVal::Bytes(_)) && ty == self.const_default_type(&value))
@@ -319,78 +319,6 @@ impl Analyzer {
         cv
     }
 
-    pub(in crate::c3::sema) fn update_ct_subscript(
-        &mut self,
-        lhs: &Expr,
-        at: crate::c3::span::Span,
-        value: impl FnOnce(&mut Self, Option<TypeId>) -> Option<ConstVal>,
-    ) {
-        let ExprKind::Index {
-            base,
-            index,
-            from_end,
-        } = &lhs.kind
-        else {
-            return;
-        };
-        let ExprKind::Ident(name) = &base.kind else {
-            return;
-        };
-        let Some(idx_raw) = self.eval_const_int(index) else {
-            self.err(index.span, "The argument must be a constant value.");
-            return;
-        };
-        let elem_ty_opt = self.ct_var_types.get(name).copied().and_then(|t| {
-            let u = self.types.unwrap_distinct(t);
-            self.types
-                .array_info(u)
-                .map(|(e, _)| e)
-                .or_else(|| self.types.vector_info(u).map(|(e, _)| e))
-                .or_else(|| self.types.slice_elem(u))
-        });
-        let Some(mut cur) = self.ct_var_env.get(name).cloned() else {
-            self.err(base.span, "Expected a compile time variable.");
-            return;
-        };
-        let elem_ty = elem_ty_opt.unwrap_or(TypeId::CHAR);
-        let esz = self.types.size_of(elem_ty).max(1) as usize;
-        let len = match &cur {
-            ConstVal::List(items) => items.len(),
-            ConstVal::String(bytes) | ConstVal::Bytes(bytes) => bytes.len() / esz,
-            _ => {
-                self.err(base.span, "Expected an indexable compile time value.");
-                return;
-            }
-        };
-        let Some(slot) = self.ct_index(idx_raw, *from_end, len, index.span) else {
-            return;
-        };
-        let mark = self.errors.len();
-        let value = value(self, elem_ty_opt);
-        let Some(value) = value else {
-            if self.errors.len() == mark {
-                self.err(at, "The argument must be a constant value.");
-            }
-            return;
-        };
-        match &mut cur {
-            ConstVal::List(items) => items[slot] = value,
-            ConstVal::String(bytes) | ConstVal::Bytes(bytes) => {
-                let Some(enc) = self
-                    .cast_const_val(value, elem_ty)
-                    .and_then(|v| self.serialize_const_bytes(&v, elem_ty))
-                    .filter(|enc| enc.len() == esz)
-                else {
-                    self.err(at, "Expected a constant value of the element type.");
-                    return;
-                };
-                bytes[slot * esz..(slot + 1) * esz].copy_from_slice(&enc);
-            }
-            _ => unreachable!(),
-        }
-        self.ct_var_env.insert(name.clone(), cur);
-    }
-
     pub(crate) fn exec_ct_step(&mut self, expr: &Expr) {
         use crate::c3::ast::AssignOp;
         match &expr.kind {
@@ -450,22 +378,7 @@ impl Analyzer {
                 if let ExprKind::Index { base, .. } = &lhs.kind
                     && matches!(&base.kind, ExprKind::Ident(name) if name.starts_with('$'))
                 {
-                    self.update_ct_subscript(lhs, rhs.span, |this, elem_ty_opt| {
-                        if *op != AssignOp::Assign {
-                            this.ct_binary_value(
-                                assign_op_to_bin(*op),
-                                lhs,
-                                rhs,
-                                rhs.span,
-                                elem_ty_opt,
-                            )
-                            .map(|(_, cv)| cv)
-                        } else if let Some(ty) = elem_ty_opt {
-                            this.checked_const(rhs, Some(ty)).map(|(_, cv)| cv)
-                        } else {
-                            this.eval_const_expr(rhs)
-                        }
-                    });
+                    self.assign_ct_element(*op, lhs, rhs, expr.span);
                     return;
                 }
                 if let ExprKind::Ident(name) = &lhs.kind
@@ -480,7 +393,7 @@ impl Analyzer {
                     }
                     if !matches!(op, AssignOp::Assign | AssignOp::CtConcatEq) {
                         if self.ct_var_env.contains_key(name) {
-                            self.ct_update(name, assign_op_to_bin(*op), lhs, rhs, rhs.span);
+                            self.ct_update(name, op.binary(), lhs, rhs, rhs.span);
                         }
                         return;
                     }
@@ -616,23 +529,5 @@ impl Analyzer {
             span,
         };
         self.checked_const(&bin, expected)
-    }
-}
-
-fn assign_op_to_bin(op: crate::c3::ast::AssignOp) -> BinaryOp {
-    use crate::c3::ast::AssignOp;
-    match op {
-        AssignOp::AddAssign => BinaryOp::Add,
-        AssignOp::SubAssign => BinaryOp::Sub,
-        AssignOp::MulAssign => BinaryOp::Mul,
-        AssignOp::DivAssign => BinaryOp::Div,
-        AssignOp::ModAssign => BinaryOp::Mod,
-        AssignOp::ShlAssign => BinaryOp::Shl,
-        AssignOp::ShrAssign => BinaryOp::Shr,
-        AssignOp::BitAndAssign => BinaryOp::BitAnd,
-        AssignOp::BitOrAssign => BinaryOp::BitOr,
-        AssignOp::BitXorAssign => BinaryOp::BitXor,
-        AssignOp::CtConcatEq => BinaryOp::CtConcat,
-        AssignOp::Assign => unreachable!(),
     }
 }

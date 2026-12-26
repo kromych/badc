@@ -1529,6 +1529,20 @@ fn cli_hare_x64_returns_the_hidden_result_pointer() {
         r#"
 export type big = struct { a: u64, b: u64, c: u64 };
 export fn make_big(n: u64) big = big { a = n, b = n + 1, c = n + 2 };
+fn record(n: u64) void;
+export fn forward_big(n: u64) big = {
+    defer record(n);
+    if (n == 0) return make_big(10);
+    return make_big(n + 1);
+};
+export type large = struct { words: [1024]u64 };
+export fn make_large(n: u64) large = large { words = [n...] };
+
+// A separately compiled object leaves the large aggregate copy to the runtime.
+export @symbol("rt.memcpy") fn copy_bytes(dst: *opaque, src: *opaque, n: size) void = {
+    let d = dst: *[*]u8, s = src: *[*]u8;
+    for (let i = 0z; i < n; i += 1) d[i] = s[i];
+};
 "#,
     )
     .unwrap();
@@ -1537,11 +1551,21 @@ export fn make_big(n: u64) big = big { a = n, b = n + 1, c = n + 2 };
         &c,
         r#"
 struct big { unsigned long long a, b, c; };
+struct large { unsigned long long words[1024]; };
 extern void *make_big(struct big *, unsigned long long);
+extern void *forward_big(struct big *, unsigned long long);
+extern void *make_large(struct large *, unsigned long long);
+static unsigned long long seen = 99;
+void record(unsigned long long n) { seen = n; }
 int main(void) {
     struct big x;
+    struct large y;
     if (make_big(&x, 40) != &x) return 1;
-    return x.a != 40 || x.b != 41 || x.c != 42;
+    if (x.a != 40 || x.b != 41 || x.c != 42) return 2;
+    if (forward_big(&x, 0) != &x || x.a != 10 || x.c != 12 || seen != 0) return 3;
+    if (forward_big(&x, 6) != &x || x.a != 7 || x.c != 9 || seen != 6) return 4;
+    if (make_large(&y, 73) != &y) return 5;
+    return y.words[0] != 73 || y.words[1023] != 73;
 }
 "#,
     )
@@ -1556,35 +1580,37 @@ int main(void) {
             cfg!(all(target_os = "windows", target_arch = "x86_64")),
         ),
     ] {
-        let obj = dir.join(format!("{target}.o"));
-        let exe = dir.join(format!("{target}.exe"));
-        let flag = format!("--target={target}");
-        let out = Command::new(badc_bin())
-            .args(["--hare", &flag, "-O", "--verify-ssa", "-c", "-o"])
-            .arg(&obj)
-            .arg(&ha)
-            .output()
-            .expect("compile Hare");
-        assert!(
-            out.status.success(),
-            "{target}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let out = Command::new(badc_bin())
-            .args([&flag[..], "-o"])
-            .arg(&exe)
-            .arg(&c)
-            .arg(&obj)
-            .output()
-            .expect("link C caller");
-        assert!(
-            out.status.success(),
-            "{target}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        if native {
-            let status = Command::new(&exe).status().expect("run C caller");
-            assert_eq!(status.code(), Some(0), "{target}");
+        for opt in ["-O0", "-O"] {
+            let obj = dir.join(format!("{target}{opt}.o"));
+            let exe = dir.join(format!("{target}{opt}.exe"));
+            let flag = format!("--target={target}");
+            let out = Command::new(badc_bin())
+                .args(["--hare", &flag, opt, "--verify-ssa", "-c", "-o"])
+                .arg(&obj)
+                .arg(&ha)
+                .output()
+                .expect("compile Hare");
+            assert!(
+                out.status.success(),
+                "{target} {opt}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let out = Command::new(badc_bin())
+                .args([&flag[..], "-o"])
+                .arg(&exe)
+                .arg(&c)
+                .arg(&obj)
+                .output()
+                .expect("link C caller");
+            assert!(
+                out.status.success(),
+                "{target} {opt}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            if native {
+                let status = Command::new(&exe).status().expect("run C caller");
+                assert_eq!(status.code(), Some(0), "{target} {opt}");
+            }
         }
     }
     let _ = std::fs::remove_dir_all(dir);

@@ -1920,6 +1920,69 @@ fn debug_declaration_lines_come_from_each_global_and_parameter() {
     assert_eq!(params, [("x", 1, 4, 0), ("y", 1, 5, 0)]);
 }
 
+/// Read the emitted DWARF back so the test covers the symbol-to-DIE mapping
+/// as well as the difference between a source result and its ABI.
+#[cfg(feature = "debuginfo")]
+#[test]
+fn debug_info_uses_declared_function_results() {
+    use crate::badc_backend::debug_model::Type;
+    let src = "\
+export type count = u32;
+export type point = struct { x: int, y: int };
+export let total: count = 5;
+export fn plus(x: count, y: count) count = x + y;
+export fn pair(x: int, y: int) point = point { x = x, y = y };
+export fn next() *count = &total;
+export fn numbers() [2]int = [1, 2];
+export fn double(i: int) int = i * 2;
+export fn callback() *fn(x: int) int = &double;
+export fn main() void = { total = plus(total, 1); };
+";
+    let mut opts = CheckOptions::new(Target::LinuxX64);
+    opts.emit_native_init_funcs = true;
+    opts.runtime_fallback = true;
+    let prog = compile(&[("results.ha", src)], opts)
+        .expect("compile")
+        .program;
+    let info = crate::badc_backend::elf_debug_info(&prog, Target::LinuxX64);
+    let result = |name: &str| {
+        let f = info.units[0]
+            .functions
+            .iter()
+            .find(|f| f.name == name)
+            .unwrap_or_else(|| panic!("missing {name}"));
+        let Type::Function { ret, .. } = &info.types[f.ty] else {
+            panic!("expected function {name}")
+        };
+        ret.map(|id| &info.types[id])
+    };
+    assert_eq!(result("main"), None);
+    assert!(matches!(result("double"), Some(Type::Base { name, .. }) if name == "int"));
+    assert!(matches!(result("plus"), Some(Type::Typedef { name, .. }) if name == "count"));
+    assert!(matches!(result("pair"), Some(Type::Aggregate { name: Some(n), .. }) if n == "point"));
+    assert!(
+        matches!(result("next"), Some(Type::Pointer { pointee: Some(t), .. }) if Some(&info.types[*t]) == result("plus"))
+    );
+    assert!(
+        matches!(result("numbers"), Some(Type::Array { element: Some(t), dims }) if dims == &[Some(2)] && Some(&info.types[*t]) == result("double"))
+    );
+    let Some(Type::Typedef {
+        inner: Some(ptr), ..
+    }) = result("callback")
+    else {
+        panic!("expected callback typedef")
+    };
+    let Type::Pointer {
+        pointee: Some(f), ..
+    } = info.types[*ptr]
+    else {
+        panic!("expected function pointer")
+    };
+    assert!(
+        matches!(&info.types[f], Type::Function { ret: Some(t), params, .. } if params == &[Some(*t)] && Some(&info.types[*t]) == result("double"))
+    );
+}
+
 /// `-g` describes a Hare unit's variables: a global under its source name,
 /// each function's parameters and locals with a frame location, a local
 /// declared with an alias by the alias's typedef, and a struct-typed one

@@ -87,8 +87,8 @@ impl<'a> DataBuilder<'a> {
             str_obj_cache: BTreeMap::new(),
             errors: Vec::new(),
         };
-        db.register_functions();
         db.register_typedefs();
+        db.register_functions();
         db.register_globals();
         db.populate_global_inits();
         db.emit_hare_sections();
@@ -138,10 +138,11 @@ impl<'a> DataBuilder<'a> {
             else {
                 continue;
             };
-            let is_c_variadic = matches!(
-                self.unit.types.get(self.unit.types.dealias(ty)).kind,
-                TyKind::Func(ref sig) if sig.variadism == Variadism::C
-            );
+            let types = &self.unit.types;
+            let TyKind::Func(sig) = &types.get(types.dealias(ty)).kind else {
+                unreachable!()
+            };
+            let is_c_variadic = sig.variadism == Variadism::C;
             let is_main = self.unit.main_sym == Some(sym.id);
             if defined_here {
                 let Some(&(ent_pc, body_loc)) = defined_set.get(&sym.id) else {
@@ -168,6 +169,10 @@ impl<'a> DataBuilder<'a> {
                 };
                 c5s.binding.decl_file = body_loc.file as u32;
                 c5s.binding.decl_line = body_loc.line as usize;
+                // Describe the declared result, independent of how the ABI
+                // passes it (e.g. a hidden pointer for a large aggregate).
+                (c5s.type_, c5s.binding.decl_spelling.typedef) =
+                    self.dwarf.return_type(types, sig.result);
                 c5s.fn_type.params.variadic = is_c_variadic;
                 c5s.fn_type.params.prototyped = true;
                 let _ = self.alloc_c5_sym(c5s);

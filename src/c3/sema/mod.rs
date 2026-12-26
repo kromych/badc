@@ -412,6 +412,15 @@ pub(crate) type PendingCtExpand = (
 );
 pub(crate) type FnCallMeta = (String, Vec<Option<String>>, Vec<Option<super::ast::Expr>>);
 
+/// Only the operand itself inherits an enclosing write or address-of.
+/// Expressions that compute its index or value are independent reads.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+struct OperandContext {
+    writing: bool,
+    address: bool,
+    field_base: bool,
+}
+
 pub(crate) struct Analyzer {
     facts: LoweringFacts,
     pub(crate) target: Target,
@@ -535,7 +544,7 @@ pub(crate) struct Analyzer {
     pub(crate) runtime_checks: bool,
     optimize: bool,
     translation_time: i64,
-    pub(crate) in_addr_of_deref: bool,
+    operand: OperandContext,
     pub(crate) cur_mod: String,
     pub(crate) cur_unit_idx: usize,
     /// Outermost macro call-site `(span, caller_module, caller_unit_idx)` so `$$LINE`/`$$FILE`/`$$MODULE`
@@ -652,8 +661,6 @@ pub(crate) struct Analyzer {
     pub(crate) macro_unbound_ellipsis_params: BTreeSet<String>,
     pub(crate) macro_unbound_frames: Vec<BTreeSet<String>>,
     pub(crate) macro_bound_frames: Vec<BTreeSet<String>>,
-    pub(crate) in_addr_of_operand: u32,
-    pub(crate) in_write_lhs: u32,
     pub(crate) fn_type_call_meta: BTreeMap<TypeId, FnCallMeta>,
     pub(crate) fn_raw_opt_returns: BTreeMap<FnId, (String, Vec<super::ast::Expr>)>,
     pub(crate) fn_format_attrs: BTreeMap<FnId, usize>,
@@ -885,7 +892,7 @@ impl Analyzer {
             translation_time: cfg
                 .translation_time
                 .unwrap_or_else(crate::translation_time::default_translation_time),
-            in_addr_of_deref: false,
+            operand: OperandContext::default(),
             cur_mod: String::new(),
             cur_unit_idx: 0,
             macro_call_site: None,
@@ -976,8 +983,6 @@ impl Analyzer {
             macro_unbound_ellipsis_params: BTreeSet::new(),
             macro_unbound_frames: Vec::new(),
             macro_bound_frames: Vec::new(),
-            in_addr_of_operand: 0,
-            in_write_lhs: 0,
             fn_type_call_meta: BTreeMap::new(),
             fn_raw_opt_returns: BTreeMap::new(),
             fn_format_attrs: BTreeMap::new(),

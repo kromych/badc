@@ -516,7 +516,7 @@ impl Analyzer {
         span: Span,
     ) -> TypedExpr {
         if !self.safe_mode_panic_enabled()
-            || self.in_addr_of_deref
+            || self.operand.field_base
             || matches!(
                 ptr.kind,
                 TypedExprKind::AddrOf(_) | TypedExprKind::CStringLit(_)

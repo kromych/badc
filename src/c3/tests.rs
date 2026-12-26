@@ -9,6 +9,31 @@ use alloc::vec::Vec;
 mod frame_slots;
 
 #[test]
+fn addressing_a_field_still_checks_reads_in_the_subscript() {
+    let src = r#"
+        module std::core::builtin;
+        alias PanicFn = fn void(String msg, String file, String fun, uint line, String fmt, any[] args);
+        PanicFn panic;
+        module test;
+        struct Cell { int value; }
+        Cell[4] cells;
+        fn int* at(int* index) => &cells[*index].value;
+    "#;
+    for runtime_checks in [false, true] {
+        let cfg = SemaConfig {
+            runtime_checks,
+            ..SemaConfig::default()
+        };
+        let program = analyze_with(src, &cfg).0.unwrap();
+        let at = program.fns.iter().find(|f| f.name == "at").unwrap();
+        assert_eq!(
+            at.locals.iter().any(|l| l.name == "__chk_ptr"),
+            runtime_checks
+        );
+    }
+}
+
+#[test]
 fn checked_subscripts_preserve_parameter_contracts() {
     // A panic handler enables the same dereference and bounds checks as the stdlib.
     let checked = r#"

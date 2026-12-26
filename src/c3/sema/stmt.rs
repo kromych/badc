@@ -100,7 +100,7 @@ impl Analyzer {
     /// A use of global `gid` by name; a use from its own initializer is
     /// circular unless only its address is taken.
     pub(crate) fn use_named_global(&mut self, gid: GlobalId, span: Span) {
-        if self.evaluating_global == Some(gid) && self.in_addr_of_operand == 0 {
+        if self.evaluating_global == Some(gid) && !self.operand.address {
             self.err(
                 span,
                 "This looks like the initialization of the variable was circular.",
@@ -3862,9 +3862,7 @@ impl Analyzer {
         let saved_eval_glob = self.evaluating_global.take();
         let saved_ginit = core::mem::replace(&mut self.in_global_init, false);
         let saved_cinit = core::mem::replace(&mut self.in_const_init, false);
-        let saved_wlhs = core::mem::replace(&mut self.in_write_lhs, 0);
-        let saved_ao = core::mem::replace(&mut self.in_addr_of_operand, 0);
-        let saved_aod = core::mem::replace(&mut self.in_addr_of_deref, false);
+        let saved_operand = core::mem::take(&mut self.operand);
         let saved_iasm = core::mem::replace(&mut self.in_inline_asm, false);
         let saved_uneval = core::mem::replace(&mut self.in_unevaluated_context, false);
         let saved_unbound = self.macro_unbound_ellipsis_params.clone();
@@ -3926,9 +3924,7 @@ impl Analyzer {
         self.evaluating_global = saved_eval_glob;
         self.in_global_init = saved_ginit;
         self.in_const_init = saved_cinit;
-        self.in_write_lhs = saved_wlhs;
-        self.in_addr_of_operand = saved_ao;
-        self.in_addr_of_deref = saved_aod;
+        self.operand = saved_operand;
         self.in_inline_asm = saved_iasm;
         self.in_unevaluated_context = saved_uneval;
         self.macro_unbound_ellipsis_params = saved_unbound;

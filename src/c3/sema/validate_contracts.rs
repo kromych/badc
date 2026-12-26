@@ -546,7 +546,7 @@ impl Analyzer {
     }
 
     pub(crate) fn check_out_param_index_read(&mut self, obj: &TypedExpr, span: Span) {
-        if self.in_defined_probe || self.in_unevaluated_context || self.in_write_lhs > 0 {
+        if self.in_defined_probe || self.in_unevaluated_context || self.operand.writing {
             return;
         }
         // Plain dereferences already check the read in check_unary.
@@ -616,7 +616,7 @@ impl Analyzer {
     }
 
     pub(crate) fn check_out_param_read(&mut self, expr: &TypedExpr, span: Span) {
-        if self.in_defined_probe || self.in_unevaluated_context || self.in_write_lhs > 0 {
+        if self.in_defined_probe || self.in_unevaluated_context || self.operand.writing {
             return;
         }
         if self.lvalue_is_out_param(expr) {

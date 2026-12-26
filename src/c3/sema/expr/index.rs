@@ -59,11 +59,7 @@ impl Analyzer {
             return self.index_untyped_list(items.to_vec(), index, from_end, span);
         }
         let idx_hint = self.operator_index_param_ty(obj.ty);
-        let sw = core::mem::replace(&mut self.in_write_lhs, 0);
-        let saved_ao = core::mem::replace(&mut self.in_addr_of_operand, 0);
-        let idx = self.check_expr(index, idx_hint);
-        self.in_addr_of_operand = saved_ao;
-        self.in_write_lhs = sw;
+        let idx = self.check_value_expr(index, idx_hint);
         if self.types.is_optional(obj.ty) {
             return self.lift_one_opt(obj, span, |this, inner| {
                 if this.types.is_optional(idx.ty) {

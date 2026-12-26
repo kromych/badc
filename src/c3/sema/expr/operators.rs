@@ -62,9 +62,7 @@ impl Analyzer {
             }
             UnaryOp::Deref => {
                 let ptr_name = Self::expr_display_name(sub);
-                let saved_ao = core::mem::replace(&mut self.in_addr_of_operand, 0);
-                let e = self.check_expr(sub, None);
-                self.in_addr_of_operand = saved_ao;
+                let e = self.check_value_expr(sub, None);
                 if self.types.is_optional(e.ty) {
                     return self.lift_one_opt(e, span, |this, inner| {
                         let elem = this.types.ptr_elem(inner.ty).unwrap_or_else(|| {

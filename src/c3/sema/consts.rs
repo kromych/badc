@@ -217,8 +217,7 @@ check_context! {
     evaluating_local_init: Option<LocalId>,
     evaluating_global: Option<GlobalId>,
     in_global_init: bool,
-    in_addr_of_operand: u32,
-    in_addr_of_deref: bool,
+    operand: super::OperandContext,
     in_unevaluated_context: bool,
     in_defined_probe: bool,
     defer_stack: Vec<(usize, usize)>,
@@ -254,7 +253,14 @@ check_context! {
 }
 
 #[cfg(debug_assertions)]
-type ContextMark = (String, usize, Option<FnId>, [usize; 8], u32, bool);
+type ContextMark = (
+    String,
+    usize,
+    Option<FnId>,
+    [usize; 8],
+    super::OperandContext,
+    bool,
+);
 
 impl Analyzer {
     #[cfg(debug_assertions)]
@@ -270,7 +276,7 @@ impl Analyzer {
             self.generic_type_env.len(),
         ];
         let (m, u, f) = (self.cur_mod.clone(), self.cur_unit_idx, self.cur_fn_id);
-        (m, u, f, lens, self.in_addr_of_operand, self.in_global_init)
+        (m, u, f, lens, self.operand, self.in_global_init)
     }
 
     /// Runs `f` in a fresh check context for a declaration of `module` and `unit`.
@@ -773,7 +779,7 @@ impl Analyzer {
             )),
             _ => None,
         };
-        if self.in_addr_of_operand == 0 || ty.is_none() {
+        if !self.operand.address || ty.is_none() {
             if ty.is_some() {
                 let msg = "This looks like the initialization of the variable was circular.";
                 self.err(span, msg);

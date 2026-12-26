@@ -1,7 +1,9 @@
-store_of_constant.c:27: warning: implicit conversion from `int` to `unsigned char` changes value from 383 to 127 [B3010] [-Wconstant-conversion]
+store_of_constant.c:27:12: warning: implicit conversion from `int` to `unsigned char` changes value from 383 to 127 [B3010] [-Wconstant-conversion]
     f->b = 256 + 0x7f;
-store_of_constant.c:28: warning: implicit conversion from `int` to `unsigned short` changes value from 74565 to 9029 [B3010] [-Wconstant-conversion]
+           ^~~
+store_of_constant.c:28:12: warning: implicit conversion from `int` to `unsigned short` changes value from 74565 to 9029 [B3010] [-Wconstant-conversion]
     f->h = 0x12345;
+           ^~~~~~~
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=put_fields
 fn ent_pc=0 n_params=1 variadic=false locals=0

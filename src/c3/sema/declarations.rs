@@ -745,6 +745,7 @@ impl Analyzer {
                         default: p.default.clone(),
                         vararg_elem,
                         is_vararg_untyped: p.is_vararg_untyped,
+                        nonnull: p.is_ref,
                         inout_mode: crate::c3::ast::ParamInOutMode::Any,
                     });
                 }
@@ -1300,6 +1301,7 @@ impl Analyzer {
                 default: p.default.clone(),
                 vararg_elem,
                 is_vararg_untyped: p.is_vararg_untyped,
+                nonnull: p.is_ref || p.name.as_ref().is_some_and(|n| f.ref_params.contains(n)),
                 inout_mode,
             });
         }

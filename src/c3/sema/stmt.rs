@@ -92,9 +92,7 @@ impl Analyzer {
         if decl.body.is_some() {
             if self.safe_mode_panic_enabled() {
                 for (i, p) in sig.params.iter().enumerate() {
-                    let is_ref_syntax = decl.params.get(i).is_some_and(|ap| ap.is_ref);
-                    let is_ref_doc = p.name.as_ref().is_some_and(|n| decl.ref_params.contains(n));
-                    if (is_ref_syntax || is_ref_doc) && self.types.is_ptr(p.ty) {
+                    if p.nonnull && self.types.is_ptr(p.ty) {
                         let pname = p.name.as_deref().unwrap_or("self");
                         body.push(self.build_ref_param_null_check(
                             param_ids[i],
@@ -218,6 +216,9 @@ impl Analyzer {
                 }
             }
             None => {}
+        }
+        if !ext_only && self.errors.len() == fn_err_before {
+            self.check_null_arguments(&body, &param_ids);
         }
         self.cur_fn_ensures.clear();
         self.cur_fn_opt_returns = None;

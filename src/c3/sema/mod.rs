@@ -15,6 +15,7 @@ pub use featdef::is_builtin_feature;
 mod generics;
 mod initializers;
 mod names;
+mod non_null;
 mod safety;
 mod stmt;
 mod tags;
@@ -100,6 +101,7 @@ pub(crate) struct FnParamSig {
     pub default: Option<super::ast::Expr>,
     pub vararg_elem: Option<TypeId>,
     pub is_vararg_untyped: bool,
+    pub nonnull: bool,
     pub inout_mode: super::ast::ParamInOutMode,
 }
 

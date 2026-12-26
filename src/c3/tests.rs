@@ -10,6 +10,55 @@ mod frame_slots;
 mod sequence;
 
 #[test]
+fn nonnull_contracts_apply_to_nested_calls_and_allow_nullable_varargs() {
+    let prelude = r#"
+        module test;
+        <* @param [&in] p *>
+        fn void required(int* p) {}
+        <* @param [in] p *>
+        fn void nullable(int* p) {}
+        <* @param [&in] p *>
+        fn int*[] ptrs(int* p) => {};
+        fn void take(int x, int*... args) {}
+        fn int index(int* p) => 0;
+        extern fn void stop() @noreturn;
+        fn void set(int** addr, int* value) { *addr = value; }
+    "#;
+    let check = |body| analyze(&format!("{prelude} fn void demo(int* q) {{ {body} }}"));
+    assert!(
+        check("if (false) required(null);")
+            .unwrap_err()
+            .iter()
+            .any(|e| e.message.contains("pass null"))
+    );
+    for body in [
+        "int* p = null; take(1, ...ptrs(p));",
+        "int* p; int* r = p; required(r);",
+        "q = null; required(q);",
+        "int* p = q; take(1, p = null); required(p);",
+    ] {
+        let errors = check(body).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.message.contains("parameter must be non-null")),
+            "{body}: {errors:?}"
+        );
+    }
+    for body in [
+        "int* p = null; nullable(p); take(1, p);",
+        "int* p = null; if (p) required(p);",
+        "int* p = null; stop(); required(p);",
+        "int* p = null; set(&p, q); required(p);",
+        "int* p = null; p = q; required(p);",
+        "int* p = q; int*[1] a; a[index(p = q)] = p = null; required(p);",
+        "int*[2] arr = { q, null }; take(1, ...arr[:1], q);",
+    ] {
+        check(body).unwrap();
+    }
+}
+
+#[test]
 fn addressing_a_field_still_checks_reads_in_the_subscript() {
     let src = r#"
         module std::core::builtin;

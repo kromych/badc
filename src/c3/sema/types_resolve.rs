@@ -2574,6 +2574,7 @@ impl Analyzer {
                 default: None,
                 vararg_elem: None,
                 is_vararg_untyped: false,
+                nonnull: false,
                 inout_mode: crate::c3::ast::ParamInOutMode::Any,
             });
             psigs.extend(raw_psigs);
@@ -2605,6 +2606,7 @@ impl Analyzer {
                     default: None,
                     vararg_elem: None,
                     is_vararg_untyped: false,
+                    nonnull: false,
                     inout_mode: crate::c3::ast::ParamInOutMode::Any,
                 })
                 .collect();

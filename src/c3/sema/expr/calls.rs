@@ -1713,6 +1713,12 @@ impl Analyzer {
         for (i, p) in sig.params.iter().enumerate() {
             if let Some(arg_e) = final_args.get(i) {
                 self.check_call_arg_inout_and_const(p.inout_mode, arg_e, arg_e.span);
+                if p.nonnull
+                    && self.types.is_ptr(p.ty)
+                    && matches!(arg_e.kind, TypedExprKind::Const(ConstVal::Null))
+                {
+                    self.err(arg_e.span, "You may not pass null to the '&' parameter.");
+                }
             }
         }
         self.check_fn_static_requires(fid, &final_args, span);

@@ -1756,6 +1756,7 @@ impl Analyzer {
                 default: None,
                 vararg_elem: None,
                 is_vararg_untyped: false,
+                nonnull: p.is_ref,
                 inout_mode: crate::c3::ast::ParamInOutMode::Any,
             });
         }

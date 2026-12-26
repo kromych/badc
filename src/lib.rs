@@ -154,6 +154,8 @@ mod emit;
 mod execute;
 #[cfg(feature = "fortran")]
 pub mod fortran;
+#[cfg(test)]
+mod function_body_tests;
 #[cfg(feature = "hare")]
 pub mod hare;
 #[cfg(test)]

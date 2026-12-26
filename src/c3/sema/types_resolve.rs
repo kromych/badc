@@ -5,7 +5,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::stmt::InitRule;
+use super::initializers::InitRule;
 use super::{Analyzer, LayoutDeclKind, has_attr};
 use crate::c3::ast::{
     BitstructDecl, EnumDecl, PrimType, StructDecl, StructMember, TypeExpr, TypeExprKind,

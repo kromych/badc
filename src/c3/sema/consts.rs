@@ -8,7 +8,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::stmt::{InitRule, StaticInit};
+use super::initializers::{InitRule, StaticInit};
 use super::{
     Analyzer, GlobalInfo, LoopTarget, MacroBodyFrame, MacroExprBinding, MacroReturnTarget,
     MacroVaFrame, ModuleScope, ScopeBinding, has_attr, mangle_sym,

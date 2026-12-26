@@ -56,6 +56,106 @@ fn c3_duplicate_globals_report_both_declarations_in_each_object_mode() {
 }
 
 #[test]
+fn c3_path_aliases_bind_in_their_declaration_file() {
+    let dir = TempDir::new("badc-c3-alias-scope");
+    for (file, src) in [
+        (
+            "red.c3",
+            "module red::store; const int COUNT = 4; int value = 7;",
+        ),
+        (
+            "blue.c3",
+            "module blue::store; const int COUNT = 9; long value = 3;",
+        ),
+        (
+            "facade.c3",
+            "module facade; import red::store; alias TOTAL = store::COUNT; alias number = store::value;",
+        ),
+        (
+            "other.c3",
+            "module facade; import blue::store; alias OTHER = store::COUNT;",
+        ),
+        (
+            "app.c3",
+            "module app; import facade; import blue::store; \
+                    $assert facade::TOTAL == 4; $assert facade::OTHER == 9; \
+                    $assert $Typeof(facade::number) == int;",
+        ),
+    ] {
+        std::fs::write(dir.join(file), src).unwrap();
+    }
+    let mut files = ["red.c3", "blue.c3", "facade.c3", "other.c3", "app.c3"];
+    for _ in 0..2 {
+        let out = badc()
+            .current_dir(&dir)
+            .args(["-fsyntax-only", "--c3-no-stdlib"])
+            .args(files)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        files.reverse();
+    }
+}
+
+#[test]
+fn c3_path_alias_targets_require_visibility_at_declaration() {
+    let dir = TempDir::new("badc-c3-alias-visibility");
+    for (decl, diagnostic) in [
+        ("alias TOTAL = UNKNOWN;", "could not be found"),
+        ("alias TOTAL = store::COUNT;", "could not be found"),
+        (
+            "alias src = module store; alias TOTAL = src::COUNT;",
+            "could not be found",
+        ),
+        ("import store; alias TOTAL = store::SECRET;", "@private"),
+    ] {
+        let src = format!(
+            "module store; const int COUNT = 4; const int SECRET @private = 9;\n\
+             module facade; {decl}\n\
+             module app; import store; import facade;\n"
+        );
+        std::fs::write(dir.join("names.c3"), src).unwrap();
+        let out = badc()
+            .current_dir(&dir)
+            .args(["-fsyntax-only", "--c3-no-stdlib", "names.c3"])
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && err.contains("names.c3:2:") && err.contains(diagnostic),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+fn c3_path_alias_cycles_follow_the_selected_module() {
+    let dir = TempDir::new("badc-c3-alias-cycles");
+    for target in ["red", "blue"] {
+        let src = format!(
+            "module red::store; const int COUNT = 4;\n\
+             module blue::store; import facade; alias COUNT = facade::TOTAL;\n\
+             module facade; import {target}::store; alias TOTAL = store::COUNT;\n"
+        );
+        std::fs::write(dir.join("names.c3"), src).unwrap();
+        let out = badc()
+            .current_dir(&dir)
+            .args(["-fsyntax-only", "--c3-no-stdlib", "names.c3"])
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.success(), target == "red", "{err}");
+        if target == "blue" {
+            assert!(err.contains("Recursive definition of 'COUNT'."), "{err}");
+        }
+    }
+}
+
+#[test]
 fn c3_macro_errors_use_the_definition_and_the_call_site() {
     let dir = TempDir::new("badc-c3-macro-diagnostics");
     std::fs::write(

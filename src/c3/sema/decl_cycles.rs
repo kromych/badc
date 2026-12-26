@@ -31,47 +31,75 @@ pub(super) struct PendingParents {
 }
 
 impl Analyzer {
-    /// Path aliases resolve at the point of use, but a cycle is an
-    /// invalid declaration even if no expression names the alias.
-    pub(super) fn check_path_alias_cycles(&mut self, decls: &[(String, usize, AliasDecl)]) {
+    /// Bind each qualified path where it is declared. Lookup and cycle
+    /// detection use the same module even when several imports share a suffix.
+    pub(super) fn bind_path_aliases(&mut self, decls: &[(String, usize, AliasDecl)]) {
+        let index: BTreeMap<_, _> = decls
+            .iter()
+            .enumerate()
+            .map(|(i, (module, _, alias))| ((module.as_str(), alias.name.as_str()), i))
+            .collect();
+        let mut edges = vec![None; decls.len()];
+        for (i, (module, unit, alias)) in decls.iter().enumerate() {
+            let AliasTarget::Path { path, .. } = &alias.target else {
+                unreachable!("expected a path alias");
+            };
+            let Some((leaf, prefix)) = path.split_last() else {
+                continue;
+            };
+            if prefix.is_empty() {
+                edges[i] = index.get(&(module.as_str(), leaf.as_str())).copied();
+                continue;
+            }
+            let prefix = prefix.join("::");
+            let owner = self.in_decl_context(module, *unit, None, |this| {
+                this.path_alias_owner(&prefix, leaf)
+            });
+            let Some(owner) = owner else { continue };
+            edges[i] = index.get(&(owner.as_str(), leaf.as_str())).copied();
+            let mut bind = |key: &str| {
+                if let Some((stored, _)) = self
+                    .modules
+                    .get_mut(key)
+                    .and_then(|m| m.fn_aliases.get_mut(&alias.name))
+                    && stored == path
+                {
+                    *stored = owner
+                        .split("::")
+                        .map(String::from)
+                        .chain(core::iter::once(leaf.clone()))
+                        .collect();
+                }
+            };
+            bind(module);
+            if super::has_attr(&alias.attrs, "builtin") {
+                bind("__prelude__");
+            }
+        }
         let mut visits = vec![Visit::New; decls.len()];
         for root in 0..decls.len() {
-            self.visit_alias(root, &mut visits, decls);
-        }
-    }
-
-    fn visit_alias(
-        &mut self,
-        i: usize,
-        visits: &mut [Visit],
-        decls: &[(String, usize, AliasDecl)],
-    ) {
-        let (module, unit, alias) = &decls[i];
-        match visits[i] {
-            Visit::Done => return,
-            Visit::Running => {
-                self.recursive_definition(module, *unit, &alias.name, alias.span);
-                return;
-            }
-            Visit::New => visits[i] = Visit::Running,
-        }
-        if let AliasTarget::Path { path, .. } = &alias.target
-            && let Some((name, prefix)) = path.split_last()
-        {
-            let prefix = prefix.join("::");
-            let suffix = format!("::{prefix}");
-            for (j, (owner, _, target)) in decls.iter().enumerate() {
-                let in_module = if prefix.is_empty() {
-                    owner == module
-                } else {
-                    *owner == prefix || owner.ends_with(&suffix)
-                };
-                if in_module && target.name == *name {
-                    self.visit_alias(j, visits, decls);
+            let mut next = Some(root);
+            while let Some(i) = next {
+                match visits[i] {
+                    Visit::Done => break,
+                    Visit::Running => {
+                        let (module, unit, alias) = &decls[i];
+                        self.recursive_definition(module, *unit, &alias.name, alias.span);
+                        break;
+                    }
+                    Visit::New => visits[i] = Visit::Running,
                 }
+                next = edges[i];
+            }
+            next = Some(root);
+            while let Some(i) = next {
+                if visits[i] == Visit::Done {
+                    break;
+                }
+                visits[i] = Visit::Done;
+                next = edges[i];
             }
         }
-        visits[i] = Visit::Done;
     }
 
     /// Merges each interface's parents into it, parents first.

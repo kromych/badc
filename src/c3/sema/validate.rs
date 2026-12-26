@@ -137,7 +137,7 @@ impl Analyzer {
             Some((m, u)) if m == &self.cur_mod => (m.as_str(), *u),
             _ => (self.cur_mod.as_str(), self.cur_unit_idx),
         };
-        let (eff_mod, eff_unit) = self.effective_vis_origin(raw_eff_mod, raw_eff_unit);
+        let (eff_mod, _) = self.effective_vis_origin(raw_eff_mod, raw_eff_unit);
         if eff_target_mod == eff_mod || raw_eff_mod == target_mod {
             return true;
         }
@@ -147,15 +147,6 @@ impl Analyzer {
             }
             if eff_target_mod == "std::core" || eff_target_mod.starts_with("std::core::") {
                 return true;
-            }
-            if let Some(by_unit) = self.unit_module_aliases.get(eff_mod) {
-                for u in [eff_unit, raw_eff_unit] {
-                    if let Some(als) = by_unit.get(&u)
-                        && als.values().any(|v| v == eff_target_mod)
-                    {
-                        return true;
-                    }
-                }
             }
         }
         self.imported_from_current_unit(target_mod, require_public_import)
@@ -1070,6 +1061,18 @@ impl Analyzer {
             AliasTarget::ConstType(_) => {} // Checked when resolving the alias.
             AliasTarget::Path { path, generic_args } => {
                 let leaf = path.last().map(String::as_str).unwrap_or("");
+                if generic_args.is_empty() && !path.is_empty() {
+                    let prefix = path[..path.len() - 1].join("::");
+                    if let Some(owner) = self.path_alias_owner(&prefix, leaf) {
+                        self.check_visibility(&owner, leaf, al.span);
+                    } else {
+                        let target = path.join("::");
+                        self.err(
+                            al.span,
+                            format!("'{target}' could not be found, did you spell it right?"),
+                        );
+                    }
+                }
                 if leaf.starts_with('@') && !al.name.starts_with('@') {
                     self.err(al.span, "An at-macro alias must also start with '@'.");
                 }

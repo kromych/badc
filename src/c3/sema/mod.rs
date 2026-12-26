@@ -251,6 +251,9 @@ impl ModuleScopeInner {
             || self.consts.contains_key(name)
             || self.types.contains_key(name)
             || self.type_aliases.contains_key(name)
+            || self.pending_signatures.contains_key(name)
+            || self.fn_aliases.contains_key(name)
+            || self.expr_aliases.contains_key(name)
             || self.faults.contains_key(name)
     }
 }

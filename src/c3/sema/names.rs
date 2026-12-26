@@ -102,7 +102,12 @@ impl<T: Clone> Namespace<T> {
         }
         let (leaf, prefix) = path.split_last()?;
         if !prefix.is_empty() {
-            return self.qualified(a, &prefix.join("::"), leaf, depth + 1);
+            let bound = prefix.join("::");
+            let target = a.modules.get(&bound)?;
+            if let Some(item) = (self.items)(target).get(leaf) {
+                return Some((bound, item.clone()));
+            }
+            return self.alias(a, &bound, target, leaf, depth + 1);
         }
         if leaf == name {
             return None;
@@ -184,23 +189,53 @@ impl<T: Clone> Namespace<T> {
         name: &str,
         depth: usize,
     ) -> Option<(String, T)> {
-        let aliased = if depth == 0 {
-            a.resolve_module_alias_prefix(raw_prefix)
-        } else {
-            None
-        };
-        let prefix = aliased.as_deref().unwrap_or(raw_prefix);
-        let suffix = format!("::{prefix}");
-        let resolve = |owner: &str| {
+        a.select_qualified(raw_prefix, name, depth, |owner| {
             let module = a.modules.get(owner)?;
             if let Some(item) = (self.items)(module).get(name) {
                 Some((String::from(owner), item.clone()))
             } else {
                 self.alias(a, owner, module, name, depth)
             }
+        })
+    }
+}
+
+impl Analyzer {
+    pub(super) fn path_alias_owner(&self, prefix: &str, leaf: &str) -> Option<String> {
+        if prefix.is_empty() {
+            return self
+                .allowed_unqualified_symbol_modules()
+                .into_iter()
+                .find(|owner| self.modules.get(owner).is_some_and(|m| m.declares(leaf)))
+                .or_else(|| {
+                    self.find_generic_item_in_scope(leaf)
+                        .map(|(owner, _)| owner)
+                });
+        }
+        self.select_qualified(prefix, leaf, 0, |owner| {
+            self.modules
+                .get(owner)?
+                .declares(leaf)
+                .then(|| String::from(owner))
+        })
+    }
+
+    fn select_qualified<T>(
+        &self,
+        raw_prefix: &str,
+        name: &str,
+        depth: usize,
+        resolve: impl Fn(&str) -> Option<T>,
+    ) -> Option<T> {
+        let aliased = if depth == 0 {
+            self.resolve_module_alias_prefix(raw_prefix)
+        } else {
+            None
         };
-        if a.cur_mod_matches_qualified(prefix, &suffix)
-            && let Some(found) = resolve(&a.cur_mod)
+        let prefix = aliased.as_deref().unwrap_or(raw_prefix);
+        let suffix = format!("::{prefix}");
+        if self.cur_mod_matches_qualified(prefix, &suffix)
+            && let Some(found) = resolve(&self.cur_mod)
         {
             return Some(found);
         }
@@ -208,23 +243,23 @@ impl<T: Clone> Namespace<T> {
         // macro in the prelude must not take precedence over an imported
         // function with the same path, or vice versa.
         if depth == 0
-            && let Some(owner) = a.imported_owner_of_shared_path(prefix, name)
+            && let Some(owner) = self.imported_owner_of_shared_path(prefix, name)
         {
             return resolve(&owner);
         }
         let mut fallback = None;
         let mut candidate = |owner: &str| {
             let found = resolve(owner)?;
-            if depth == 0 && !a.is_module_visible_from_current_unit(owner, false) {
+            if depth == 0 && !self.is_module_visible_from_current_unit(owner, false) {
                 return None;
             }
-            if a.is_item_accessible(owner, name) {
+            if self.is_item_accessible(owner, name) {
                 return Some(found);
             }
             fallback.get_or_insert(found);
             None
         };
-        if let Some(current) = a.modules.get(&a.cur_mod) {
+        if let Some(current) = self.modules.get(&self.cur_mod) {
             for import in &current.imports {
                 if (import == prefix || import.ends_with(&suffix))
                     && let Some(found) = candidate(import)
@@ -233,7 +268,7 @@ impl<T: Clone> Namespace<T> {
                 }
             }
         }
-        if let Some(owner) = a.generic_infer_mod_matching(prefix, &suffix)
+        if let Some(owner) = self.generic_infer_mod_matching(prefix, &suffix)
             && let Some(found) = resolve(owner)
         {
             return Some(found);
@@ -241,7 +276,7 @@ impl<T: Clone> Namespace<T> {
         if let Some(found) = candidate(prefix) {
             return Some(found);
         }
-        for owner in a.modules.keys() {
+        for owner in self.modules.keys() {
             if owner.ends_with(&suffix)
                 && let Some(found) = candidate(owner)
             {
@@ -250,9 +285,7 @@ impl<T: Clone> Namespace<T> {
         }
         fallback
     }
-}
 
-impl Analyzer {
     pub(super) fn pending_signature(&self, expr: &Expr) -> Option<(String, usize)> {
         use crate::c3::ast::ExprKind;
         match &expr.kind {

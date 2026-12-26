@@ -942,7 +942,7 @@ impl Analyzer {
                 _ => self.register_type_alias(mname, uidx, al),
             }
         }
-        self.check_path_alias_cycles(&path_decls);
+        self.bind_path_aliases(&path_decls);
         let end_alias = self.type_aliases.len();
         self.resolve_pending_typedefs();
 

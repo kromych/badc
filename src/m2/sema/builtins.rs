@@ -875,6 +875,22 @@ impl Sema {
         }
     }
 
+    /// GNU Modula-2's CAST compares the byte width of a set's elements,
+    /// excluding padding. BITSET and sets fitting in CARDINAL are scalar
+    /// operands for this check, even when our storage uses a larger word.
+    fn gm2_cast_width(&self, ty: M2TypeId) -> (u64, bool) {
+        let ty = self.types.resolve_opaque(ty);
+        let scalar = self.types.get(self.types.ty_cardinal).size;
+        if ty == self.types.ty_bitset {
+            (scalar, false)
+        } else if let Some((low, high, _)) = self.types.set_info(ty) {
+            let bytes = (high.abs_diff(low) + 1).div_ceil(8) as u64;
+            (bytes, bytes > scalar)
+        } else {
+            (self.types.get(ty).size, false)
+        }
+    }
+
     fn check_builtin_cast(&mut self, call: BuiltinCall<'_>) -> TypedExpr {
         let BuiltinCall {
             unit,
@@ -893,6 +909,23 @@ impl Sema {
         let e = self.scalar_operand(e);
         let e = self.transfer_operand(e, to);
         let from = e.ty;
+        if self.dialect == super::Dialect::Gm2Iso
+            && (self.types.is_set(from) || self.types.is_set(to))
+            && from != self.types.ty_error
+            && to != self.types.ty_error
+            && !super::fold::is_constant_node(&e.kind)
+        {
+            let (src, src_set) = self.gm2_cast_width(from);
+            let (dst, dst_set) = self.gm2_cast_width(to);
+            if (src_set || dst_set) && src != dst {
+                self.error(
+                    ErrorKind::Type,
+                    span,
+                    format!("SYSTEM.CAST involving a non-scalar set requires equal widths, got {src} and {dst} bytes"),
+                );
+                return err(self.types.ty_error);
+            }
+        }
         TypedExpr {
             kind: TypedExprKind::BitCast {
                 expr: Box::new(e),

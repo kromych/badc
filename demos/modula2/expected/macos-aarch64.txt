@@ -591,6 +591,7 @@ iso/fail isoa.mod
 iso/fail lengthsubexpr.mod
 iso/fail proc.mod
 iso/fail proccard.mod
+iso/fail realbitscast.mod
 iso/fail varient.mod
 iso/fail varient2.mod
 iso/pass ChanConsts.mod

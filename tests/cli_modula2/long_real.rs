@@ -9,6 +9,43 @@ use std::process::Command;
 const GNU: [Dialect; 2] = [Dialect::Gm2Pim, Dialect::Gm2Iso];
 
 #[test]
+fn gm2_iso_checks_non_scalar_set_cast_widths() {
+    let source = |statement: &str| {
+        format!(
+            "MODULE Transfer;
+         FROM SYSTEM IMPORT CAST;
+         TYPE B32=SET OF [0..31]; B33=SET OF [10..42];
+              B57=SET OF [1..57]; B64=SET OF [0..63];
+         VAR s: SHORTREAL; r: REAL; n: CARDINAL;
+             small: B32; bits: B64; middle: B33; padded: B57;
+         BEGIN {statement} END Transfer."
+        )
+    };
+    let opts = CompileOptions::default().with_dialect(Dialect::Gm2Iso);
+    for statement in [
+        "bits := CAST(B64, s)",
+        "s := CAST(SHORTREAL, bits)",
+        "middle := CAST(B33, r)",
+        "bits := CAST(B64, middle)",
+    ] {
+        let errors = compile_with_options(&source(statement), opts.clone()).expect_err(statement);
+        assert!(
+            errors[0].message.contains("requires equal widths"),
+            "{statement}: {errors:?}"
+        );
+    }
+    for statement in [
+        "small := CAST(B32, s)",
+        "bits := CAST(B64, r)",
+        "padded := CAST(B57, r)",
+        "bits := CAST(B64, FLOATS(1))",
+        "n := CAST(CARDINAL, CAST(BITSET, n))",
+    ] {
+        compile_with_options(&source(statement), opts.clone()).expect(statement);
+    }
+}
+
+#[test]
 fn gm2_floats_and_floatl_choose_the_declared_precision() {
     let src = "MODULE Convert;
         CONST small = FLOATS(16777217); large = FLOATL(16777217);

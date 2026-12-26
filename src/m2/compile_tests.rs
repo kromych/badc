@@ -5083,20 +5083,25 @@ fn pim_transfers_cardinal_values_to_and_from_addresses() {
 FROM SYSTEM IMPORT ADDRESS;
 TYPE CP = PROCEDURE(CARDINAL); AP = PROCEDURE(ADDRESS);
 VAR a: ADDRESS; c, n: CARDINAL; b: BOOLEAN; cp: CP; ap: AP;
-PROCEDURE A(v: ADDRESS); BEGIN a := v; n := v END A;
+PROCEDURE A(v: ADDRESS); BEGIN a := v END A;
 PROCEDURE C(v: CARDINAL); BEGIN n := v END C;
 PROCEDURE VA(VAR v: ADDRESS); BEGIN v := ADDRESS(17) END VA;
-PROCEDURE VC(VAR v: CARDINAL); BEGIN v := 19 END VC;
+PROCEDURE VC(VAR v: CARDINAL);
+BEGIN
+  v := 19;
+  (* The write must be visible through the original address before return. *)
+  IF a # ADDRESS(19) THEN HALT(8) END
+END VC;
 BEGIN "#;
     let src = format!(
         "{decls}
   c := 7; a := c; c := c + a; IF c # 14 THEN HALT(1) END;
   a := a + c; c := a; IF c # 21 THEN HALT(2) END;
-  A(c); IF n # 21 THEN HALT(3) END;
+  a := NIL; A(c); IF a # ADDRESS(21) THEN HALT(3) END;
   C(a); IF n # 21 THEN HALT(4) END;
   VC(a); c := a; IF c # 19 THEN HALT(5) END;
   ap := C; ap(a); IF n # 19 THEN HALT(6) END;
-  cp := A; cp(27); IF (n # 27) OR (a # ADDRESS(27)) THEN HALT(7) END;
+  cp := A; c := 0FFFFFFFFH; cp(c); IF a # ADDRESS(0FFFFFFFFH) THEN HALT(7) END;
   HALT(0)
 END M."
     );
@@ -5123,6 +5128,16 @@ END M."
         let indirect = format!("{decls} ap := C END M.");
         compile_with_options(&indirect, for_target(Target::Wasm32)).unwrap();
         compile_with_options(&indirect, for_target(Target::Wasm64)).unwrap_err();
+    }
+    for dialect in [Dialect::Iso, Dialect::Gm2Iso] {
+        let opts = CompileOptions::default().with_dialect(dialect);
+        compile_with_options(&format!("{decls} END M."), opts.clone()).unwrap();
+        for transfer in ["A(c)", "C(a)", "VA(c)", "VC(a)", "ap := C", "cp := A"] {
+            let src = format!("{decls} {transfer} END M.");
+            let errors = compile_with_options(&src, opts.clone()).expect_err(transfer);
+            assert_eq!(errors.len(), 1, "{dialect:?} {transfer}: {errors:?}");
+            assert_eq!(errors[0].kind, ErrorKind::Type, "{transfer}: {errors:?}");
+        }
     }
 }
 

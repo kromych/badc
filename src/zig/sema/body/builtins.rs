@@ -53,6 +53,11 @@ impl<'a> FnAnalyzer<'a> {
             false => None,
         };
         let v = self.check_expr(args[0], inner_target);
+        // An operand such as `p orelse return null` can leave its inline
+        // function. There is then no result to cast.
+        if v.ty == TypeId::NORETURN {
+            return v;
+        }
         // With no result type, `@constCast` and `@volatileCast` drop their qualifier.
         let own = match name {
             "constCast" => self.sema.types.without_qualifier(v.ty, true),
@@ -742,21 +747,10 @@ impl<'a> FnAnalyzer<'a> {
             && let TypeKind::Pointer(p) = self.sema.types.get(ptr.ty)
             && p.is_const
         {
-            let volatile = p.is_volatile;
             self.sema
                 .atomic_orders(site, &mut frame, Atomic::Load, args, true);
-            if !volatile
-                && !self.has_effects(args[1])
-                && let Some(v) = self.try_eval_comptime(args[1], None)
-                && self.sema.coercion_ok(v.ty, dst, true)
-                && match &v.val {
-                    ComptimeVal::Ptr(ComptimePtr::Slot { slot, .. }) => {
-                        self.sema.heap.is_const(*slot)
-                    }
-                    ComptimeVal::Ptr(ComptimePtr::Const { .. }) => true,
-                    _ => false,
-                }
-                && let Some(value) = self.sema.read_comptime_ptr(&v.val, ty)
+            if self.sema.coercion_ok(ptr.ty, dst, true)
+                && let Some(value) = self.constant_pointee(&ptr, ty)
                 && !value.holds_runtime()
             {
                 return self.comptime_to_hir(TypedComptime::new(ty, value), None, span);
@@ -1263,21 +1257,23 @@ impl<'a> FnAnalyzer<'a> {
             "trap" | "breakpoint" => (HirBuiltinOp::Trap, TypeId::NORETURN, Vec::new()),
             "returnAddress" => (HirBuiltinOp::ReturnAddress, TypeId::USIZE, Vec::new()),
             "frameAddress" => (HirBuiltinOp::FrameAddress, TypeId::USIZE, Vec::new()),
-            // A name of a comptime-known operand is a string literal.
-            "errorName" | "tagName"
-                if let Some(cv) = self.fold_comptime_builtin(name, args, span) =>
-            {
-                return self.comptime_to_hir(cv, None, span);
-            }
-            "errorName" => {
-                let err = self.check_expr(args[0], None);
-                let str_ty = (self.sema.types).intern_slice(TypeId::U8, true, Some(Sentinel::ZERO));
-                (HirBuiltinOp::ErrorName, str_ty, vec![err])
-            }
-            "tagName" => {
-                let val = self.check_expr(args[0], None);
-                let str_ty = (self.sema.types).intern_slice(TypeId::U8, true, Some(Sentinel::ZERO));
-                (HirBuiltinOp::TagName, str_ty, vec![val])
+            "errorName" | "tagName" => {
+                let arg = self.check_expr(args[0], None);
+                if let Some(value) = self.known_operand(&arg)
+                    && let Some(text) = self.sema.builtin_name_value(name, value)
+                {
+                    return Self::after_operand(arg, self.comptime_to_hir(text, None, span));
+                }
+                let op = if name == "tagName" {
+                    HirBuiltinOp::TagName
+                } else {
+                    HirBuiltinOp::ErrorName
+                };
+                let str_ty = self
+                    .sema
+                    .types
+                    .intern_slice(TypeId::U8, true, Some(Sentinel::ZERO));
+                (op, str_ty, vec![arg])
             }
             "fence" => (HirBuiltinOp::Fence, TypeId::VOID, Vec::new()),
             _ => {

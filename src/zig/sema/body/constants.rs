@@ -83,6 +83,17 @@ impl<'a> FnAnalyzer<'a> {
     /// global that the slot lowers to.
     fn const_ptr_as_global(&mut self, cv: TypedComptime, span: Span) -> TypedComptime {
         let (slot, path, offset, len) = match &cv.val {
+            // An erased pointer (e.g. a reflected sentinel) still points
+            // at the original typed object. Materialize it as an ordinary
+            // immutable global so a cast back can recover its value.
+            ComptimeVal::Ptr(ComptimePtr::Const { val, ty })
+                if matches!(self.sema.types.get(cv.ty), TypeKind::Pointer(p) if p.child != *ty)
+                    && let Some(slot) = self
+                        .sema
+                        .const_slot(&TypedComptime::new(*ty, (**val).clone())) =>
+            {
+                (slot, Vec::new(), 0, None)
+            }
             ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, offset }) => {
                 (*slot, path.clone(), *offset, None)
             }
@@ -162,12 +173,70 @@ impl<'a> FnAnalyzer<'a> {
         (Some(base), seq)
     }
 
+    /// A load from a known immutable place. An address in the HIR keeps
+    /// its original object, including the slot of a named constant.
+    pub(super) fn constant_pointee(&self, ptr: &HirExpr, child: TypeId) -> Option<ComptimeVal> {
+        let TypeKind::Pointer(p) = self.sema.types.get(ptr.ty) else {
+            return None;
+        };
+        if p.is_volatile || p.child != child {
+            return None;
+        }
+        match &ptr.kind {
+            HirExprKind::AddrOf(h) if h.ty == child => Some(self.constant_operand(h)?.val),
+            HirExprKind::ConstData { bytes, relocs, .. }
+                if relocs.is_empty() && self.sema.types.int_info(child).is_some() =>
+            {
+                deserialize_comptime(&self.sema.types, child, bytes)
+            }
+            _ => {
+                let val = self.constant_operand(ptr)?.val;
+                match &val {
+                    ComptimeVal::Ptr(ComptimePtr::Slot { slot, .. })
+                        if self.sema.heap.is_const(*slot) => {}
+                    ComptimeVal::Ptr(ComptimePtr::Const { .. }) => {}
+                    _ => return None,
+                }
+                self.sema.read_comptime_ptr(&val, child)
+            }
+        }
+    }
+
     /// An operand that can be folded without discarding side effects.
     pub(super) fn constant_operand(&self, e: &HirExpr) -> Option<TypedComptime> {
         let val = match &e.kind {
+            HirExprKind::AddrOf(base) if let HirExprKind::Global(id) = base.kind => {
+                ComptimeVal::Ptr(ComptimePtr::Slot {
+                    slot: self.sema.heap.global_const_slot(id)?,
+                    path: Vec::new(),
+                    offset: 0,
+                })
+            }
+            HirExprKind::Deref(ptr) => self.constant_pointee(ptr, e.ty)?,
             HirExprKind::Global(id) => self.sema.heap.global_const_value(*id)?.clone(),
             HirExprKind::EnumLiteral(name) => ComptimeVal::EnumLiteral(name.clone()),
+            HirExprKind::Null if matches!(self.sema.types.get(e.ty), TypeKind::Optional(_)) => {
+                ComptimeVal::Optional(None)
+            }
             HirExprKind::Null => ComptimeVal::Null,
+            HirExprKind::OptionalUnwrap { base, .. } => {
+                let ComptimeVal::Optional(Some(v)) = self.constant_operand(base)?.val else {
+                    return None;
+                };
+                *v
+            }
+            HirExprKind::OptionalWrap(inner) => {
+                ComptimeVal::Optional(Some(Box::new(self.constant_operand(inner)?.val)))
+            }
+            HirExprKind::ErrorUnionOk(inner) => {
+                ComptimeVal::ErrorUnion(Ok(Box::new(self.constant_operand(inner)?.val)))
+            }
+            HirExprKind::ErrorUnionErr(inner) => {
+                let ComptimeVal::Error(code) = self.constant_operand(inner)?.val else {
+                    return None;
+                };
+                ComptimeVal::ErrorUnion(Err(code))
+            }
             HirExprKind::ErrorCode(e) => ComptimeVal::Error(*e),
             HirExprKind::Field { base, field_idx } => {
                 let ComptimeVal::Struct(fields) = self.constant_operand(base)?.val else {
@@ -225,7 +294,10 @@ impl<'a> FnAnalyzer<'a> {
     /// A constant, including a value produced after runtime effects. The
     /// folded result must retain those effects through `after_operand`.
     pub(super) fn known_operand(&self, e: &HirExpr) -> Option<TypedComptime> {
-        self.constant_operand(e).or_else(|| self.known_value(e))
+        match &e.kind {
+            HirExprKind::Block(b) if b.label.is_none() => self.known_operand(b.result.as_deref()?),
+            _ => self.constant_operand(e),
+        }
     }
 
     /// Yield `result` after the effects of a known operand. A single-result
@@ -296,7 +368,7 @@ impl<'a> FnAnalyzer<'a> {
         } else if !numeric(types.scalar_type(a.ty)) {
             return None;
         }
-        let (x, y) = (self.constant_operand(a)?, self.constant_operand(b)?);
+        let (x, y) = (self.known_operand(a)?, self.known_operand(b)?);
         let reports = self.sema.reports;
         match self.sema.eval_binary_values(self.file, span, op, x, y) {
             super::super::eval::EvalFlow::Value(cv) => Some(self.folded_operand(cv, span)),
@@ -681,6 +753,38 @@ impl<'a> FnAnalyzer<'a> {
                     ty: rty,
                     span,
                 }
+            }
+            // Keep the discriminant and payload visible to the checked
+            // operand of if, try, catch and orelse.
+            ComptimeVal::Optional(payload)
+                if let TypeKind::Optional(child) = *self.sema.types.get(ty) =>
+            {
+                let kind = match payload {
+                    Some(v) => HirExprKind::OptionalWrap(Box::new(self.comptime_to_hir(
+                        TypedComptime::new(child, *v),
+                        None,
+                        span,
+                    ))),
+                    None => HirExprKind::Null,
+                };
+                HirExpr { kind, ty, span }
+            }
+            ComptimeVal::ErrorUnion(value)
+                if let TypeKind::ErrorUnion { err, payload } = *self.sema.types.get(ty) =>
+            {
+                let kind = match value {
+                    Ok(v) => HirExprKind::ErrorUnionOk(Box::new(self.comptime_to_hir(
+                        TypedComptime::new(payload, *v),
+                        None,
+                        span,
+                    ))),
+                    Err(c) => HirExprKind::ErrorUnionErr(Box::new(HirExpr {
+                        kind: HirExprKind::ErrorCode(c),
+                        ty: err,
+                        span,
+                    })),
+                };
+                HirExpr { kind, ty, span }
             }
             // A comptime-only aggregate keeps its fields for subsequent
             // projections and method calls. Its layout cannot represent them.

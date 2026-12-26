@@ -91,11 +91,10 @@ impl<'a> FnAnalyzer<'a> {
 
         // `orelse`: `opt orelse default`
         if op == BinaryOp::Orelse {
-            if let Some(taken) = self.unwrap_taken_branch(lhs_expr, None, rhs_expr, rl, span, true)
-            {
-                return taken;
-            }
             let l = self.check_expr(lhs_expr, None);
+            if let Some(taken) = self.unwrap_taken_branch(&l, None, rhs_expr, rl, span, true) {
+                return Self::after_operand(l, taken);
+            }
             // An optional or a C pointer; `null orelse b` is `b`.
             let (inner_ty, c_ptr) = match self.sema.types.get(l.ty) {
                 TypeKind::Optional(c) => (*c, false),
@@ -296,6 +295,27 @@ impl<'a> FnAnalyzer<'a> {
         self.binary_operation(op, (l, lhs_expr), (r, rhs_expr), span)
     }
 
+    /// Fold a checked, nonnumeric equality while both operands still
+    /// carry the payload or discriminant that runtime lowering extracts.
+    fn fold_equality(
+        &mut self,
+        op: BinaryOp,
+        l: &HirExpr,
+        r: &HirExpr,
+        span: Span,
+    ) -> Option<HirExpr> {
+        let (x, y) = (self.known_operand(l)?, self.known_operand(r)?);
+        if self.sema.null_unknown(&x.val) || self.sema.null_unknown(&y.val) {
+            return None;
+        }
+        match self.sema.eval_binary_values(self.file, span, op, x, y) {
+            super::super::eval::EvalFlow::Value(v) if v.ty == TypeId::BOOL => {
+                Some(self.folded_operand(v, span))
+            }
+            _ => None,
+        }
+    }
+
     /// `l op r` of the checked operands of `lhs_expr op rhs_expr`, which an
     /// operator and a compound assignment share.
     pub(super) fn binary_operation(
@@ -365,6 +385,9 @@ impl<'a> FnAnalyzer<'a> {
         if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
             && (is_eu(self, l.ty) && is_set(self, r.ty) || is_set(self, l.ty) && is_eu(self, r.ty))
         {
+            if let Some(h) = self.fold_equality(op, &l, &r, span) {
+                return Self::after_operand(l, Self::after_operand(r, h));
+            }
             let code = |e: HirExpr, s: &Self| {
                 let e = match s.sema.types.get(e.ty) {
                     TypeKind::ErrorUnion { err, .. } => HirExpr {
@@ -419,6 +442,11 @@ impl<'a> FnAnalyzer<'a> {
         if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
             let l_null = l.ty == TypeId::NULL || self.is_null_literal(lhs_expr);
             let r_null = r.ty == TypeId::NULL || self.is_null_literal(rhs_expr);
+            if (optional(self, l.ty) && r_null || l_null && optional(self, r.ty))
+                && let Some(h) = self.fold_equality(op, &l, &r, span)
+            {
+                return Self::after_operand(l, Self::after_operand(r, h));
+            }
             if matches!(self.sema.types.get(l.ty), TypeKind::Optional(_)) && r_null {
                 let is_some = HirExpr {
                     kind: HirExprKind::OptionalIsSome(Box::new(l)),
@@ -475,6 +503,16 @@ impl<'a> FnAnalyzer<'a> {
                     ty: TypeId::BOOL,
                     span,
                 };
+            }
+            if matches!(
+                self.sema.types.get(pty),
+                TypeKind::ErrorSet(_)
+                    | TypeKind::AnyError
+                    | TypeKind::Enum(_)
+                    | TypeKind::Optional(_)
+            ) && let Some(h) = self.fold_equality(op, &l, &r, span)
+            {
+                return Self::after_operand(l, Self::after_operand(r, h));
             }
         }
 
@@ -601,7 +639,7 @@ impl<'a> FnAnalyzer<'a> {
                 _ => r,
             };
             if let Some(h) = self.fold_numeric(op, &l, &r, span) {
-                return h;
+                return Self::after_operand(l, Self::after_operand(r, h));
             }
             return HirExpr {
                 kind: HirExprKind::Binary {
@@ -621,7 +659,7 @@ impl<'a> FnAnalyzer<'a> {
         // Two known numbers may each lie outside the other's type. Compare
         // their values before trying to find a common runtime type.
         if cmp && let Some(h) = self.fold_numeric(op, &l, &r, span) {
-            return h;
+            return Self::after_operand(l, Self::after_operand(r, h));
         }
         if cmp && let Some(known) = self.cmp_out_of_range(op, &l, &r) {
             return HirExpr {
@@ -658,7 +696,7 @@ impl<'a> FnAnalyzer<'a> {
         let l = self.coerce_hir(l, pty);
         let r = self.coerce_hir(r, pty);
         if !cmp && let Some(h) = self.fold_numeric(op, &l, &r, span) {
-            return h;
+            return Self::after_operand(l, Self::after_operand(r, h));
         }
         if matches!(op, BinaryOp::Div | BinaryOp::Rem) {
             let known = |e| {

@@ -1091,24 +1091,9 @@ impl Sema {
                     ComptimeVal::Error(code),
                 ))
             }
-            "errorName" => {
+            "errorName" | "tagName" => {
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                // A value not known at comptime has no name to give.
-                let ComptimeVal::Error(c @ 1..) = val.val else {
-                    return None;
-                };
-                let ename = self.types.error_names.get(usize::from(c - 1))?.clone();
-                Some(self.string_literal(ename.into_bytes()))
-            }
-            "tagName" => {
-                let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let tname = match (self.types.get(val.ty), &val.val) {
-                    (TypeKind::Union(u), ComptimeVal::Union { field_idx, .. }) => {
-                        u.fields.get(*field_idx)?.name.clone()
-                    }
-                    _ => self.enum_tag_name(&val)?,
-                };
-                Some(self.string_literal(tname.into_bytes()))
+                self.builtin_name_value(name, val)
             }
             "errorCast" => {
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
@@ -2727,6 +2712,30 @@ impl Sema {
             }
             _ => None,
         }
+    }
+
+    /// The string literal naming a known error or tag.
+    pub(super) fn builtin_name_value(
+        &mut self,
+        name: &str,
+        val: TypedComptime,
+    ) -> Option<TypedComptime> {
+        let text = match name {
+            "errorName" => {
+                let ComptimeVal::Error(c @ 1..) = val.val else {
+                    return None;
+                };
+                self.types.error_names.get(usize::from(c - 1))?.clone()
+            }
+            "tagName" => match (self.types.get(val.ty), &val.val) {
+                (TypeKind::Union(u), ComptimeVal::Union { field_idx, .. }) => {
+                    u.fields.get(*field_idx)?.name.clone()
+                }
+                _ => self.enum_tag_name(&val)?,
+            },
+            _ => unreachable!("expected a name builtin"),
+        };
+        Some(self.string_literal(text.into_bytes()))
     }
 
     /// `bytes` as a string literal: a constant pointer to a zero-terminated array.

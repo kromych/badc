@@ -154,7 +154,7 @@ impl<'a> FnAnalyzer<'a> {
     pub(super) fn take_sole_break(&mut self, stmts: &mut [HirStmt], id: u32) -> Option<HirExpr> {
         let mut taken = None;
         let mut take = |s: &mut Self, v: Option<HirExpr>, _| match v {
-            Some(v) if comptime_number(v.ty) || s.known_value(&v).is_some() => {
+            Some(v) if comptime_number(v.ty) || s.known_operand(&v).is_some() => {
                 taken = Some(v);
                 None
             }
@@ -410,7 +410,7 @@ impl<'a> FnAnalyzer<'a> {
     #[allow(clippy::too_many_arguments)]
     fn check_comptime_if(
         &mut self,
-        cond_expr: ExprId,
+        cond: (ExprId, TypedComptime),
         capture: Option<&Capture>,
         then_expr: ExprId,
         else_capture: Option<&Capture>,
@@ -418,14 +418,7 @@ impl<'a> FnAnalyzer<'a> {
         rl: &ResultLoc,
         span: Span,
     ) -> Option<HirExpr> {
-        let cv = (self.try_eval_comptime(cond_expr, None))
-            .filter(|v| !self.sema.null_unknown(&v.val))?;
-        if !self
-            .sema
-            .check_condition(self.file, cond_expr, cv.ty, capture, else_capture)
-        {
-            return Some(self.void_expr(span));
-        }
+        let (cond_expr, cv) = cond;
         let cv = self.sema.capture_condition(cv, capture);
         match self.sema.types.get(cv.ty).clone() {
             TypeKind::Bool => {
@@ -508,17 +501,6 @@ impl<'a> FnAnalyzer<'a> {
         rl: &ResultLoc,
         span: Span,
     ) -> HirExpr {
-        if let Some(h) = self.check_comptime_if(
-            cond_expr,
-            capture,
-            then_expr,
-            else_capture,
-            else_expr,
-            rl,
-            span,
-        ) {
-            return h;
-        }
         let (target_ty, elems) = (rl.ty(), rl.elems());
 
         let cond = self.check_expr(cond_expr, None);
@@ -527,6 +509,21 @@ impl<'a> FnAnalyzer<'a> {
             .check_condition(self.file, cond_expr, cond.ty, capture, else_capture)
         {
             return self.void_expr(span);
+        }
+        if let Some(cv) = self
+            .known_operand(&cond)
+            .filter(|v| !self.sema.null_unknown(&v.val))
+            && let Some(h) = self.check_comptime_if(
+                (cond_expr, cv),
+                capture,
+                then_expr,
+                else_capture,
+                else_expr,
+                rl,
+                span,
+            )
+        {
+            return Self::after_operand(cond, h);
         }
         // A condition analysis folded, such as an `and` its comptime-known
         // left operand decides, selects one branch.

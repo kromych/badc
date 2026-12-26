@@ -129,6 +129,19 @@ impl<'a> FnAnalyzer<'a> {
         let ret_val = match val {
             Some((raw, may_err)) => {
                 let coerced = self.coerce_hir(raw, self.ret_ty);
+                // A known payload may depend on an inline local (e.g. an
+                // immutable load). Keep it before leaving the callee's scope.
+                let coerced = if !self.inlined.is_empty()
+                    && matches!(
+                        coerced.kind,
+                        HirExprKind::OptionalWrap(_) | HirExprKind::ErrorUnionOk(_)
+                    )
+                    && let Some(cv) = self.constant_operand(&coerced)
+                {
+                    self.comptime_to_hir(cv, None, span)
+                } else {
+                    coerced
+                };
                 let may_err = may_err && !self.known_non_error(&coerced);
                 let is_eu = matches!(
                     self.sema.types.get(self.ret_ty),

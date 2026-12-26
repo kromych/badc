@@ -23959,6 +23959,81 @@ pub fn main() u8 {
     );
 }
 
+#[test]
+fn an_inline_call_with_a_known_payload_takes_only_its_live_branch() {
+    run_zig_both(
+        r#"
+inline fn tick(p: *u8) bool {
+    p.* += 1;
+    return true;
+}
+inline fn maybe(p: *u8) ?u8 {
+    p.* += 1;
+    return 9;
+}
+inline fn success(p: *u8) error{E}!u8 {
+    p.* += 1;
+    return 10;
+}
+pub fn main() u8 {
+    var x: u8 = 0;
+    const a = if (tick(&x)) @as(u8, 20) else @compileError("dead");
+    const b = maybe(&x) orelse @compileError("dead");
+    const c = success(&x) catch @compileError("dead");
+    return a + b + c + x;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn checked_conditions_fold_discriminants_and_keep_inline_effects() {
+    run_zig_both(
+        r#"
+const E = enum { a, b };
+inline fn success(p: *u8) error{E}!u8 {
+    p.* += 1;
+    return 39;
+}
+inline fn failure(p: *u8) error{E}!u8 {
+    p.* += 1;
+    return error.E;
+}
+fn run() error{E}!u8 {
+    if (E.a != E.a or E.a == .b) @compileError("enum");
+    if (@as(?u8, null) != null or @as(?u8, 3) == null) @compileError("optional");
+    if (@as(?u8, 3).? != 3 or @as(?u8, 3) != 3) @compileError("payload");
+    if (@as(error{E}!u8, error.E) != error.E) @compileError("error");
+    if (@as(error{E}!u8, 3) == error.E) @compileError("success");
+    var x: u8 = 0;
+    const a = try success(&x);
+    const b = failure(&x) catch |e| if (e == error.E) @as(u8, 1) else @compileError("bad error");
+    return a + b + x;
+}
+pub fn main() u8 { return run() catch 0; }
+"#,
+        42,
+    );
+}
+
+#[test]
+fn an_inline_call_preserves_early_return_from_a_pointer_cast() {
+    run_zig_both(
+        r#"
+fn sentinel(comptime T: type) u8 {
+    const p = @typeInfo(T).pointer;
+    if (p.sentinel()) |v| return @intCast(comptime v);
+    return 35;
+}
+pub fn main() u8 {
+    return sentinel([]const u8) + sentinel([:7]const i16);
+}
+"#,
+        42,
+    );
+}
+
 /// An inline call's result is comptime-known when its body returns a value
 /// known at comptime, whatever its arguments: a length and a condition take
 /// it, while a result that reads an argument or a run-time variable, or

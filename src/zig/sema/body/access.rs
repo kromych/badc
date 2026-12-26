@@ -949,7 +949,9 @@ impl<'a> FnAnalyzer<'a> {
         // `elemVal`, which rejects a runtime index.
         if self.sema.comptime_only(elem_ty) {
             if let Some(i) = known
-                && let Some(base) = self.constant_operand(&b)
+                && let Some(base) = self
+                    .bound_constant(base)
+                    .or_else(|| self.constant_operand(&b))
                 && let super::super::eval::EvalFlow::Value(cv) =
                     self.sema
                         .eval_comptime_index(self.file, span, base, i, super::EvalMode::FOLD)

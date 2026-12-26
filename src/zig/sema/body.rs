@@ -15,7 +15,7 @@ use crate::zig::types::*;
 
 use super::comptime_val::*;
 use super::eval::{DeferItem, EvalEnv, EvalMode, EvalStop, LocalSlot};
-use super::{CallPos, DeclBinding, EvalSite, Peer, ResultLoc, Sema};
+use super::{CallPos, DeclBinding, Peer, ResultLoc, Sema};
 use crate::badc_codegen::bigint::BigInt;
 use crate::badc_codegen::softfloat::F128;
 
@@ -447,6 +447,20 @@ impl<'a> FnAnalyzer<'a> {
         None
     }
 
+    /// A comptime binding may hold a runtime pointer into data that
+    /// has no runtime layout. Project from the original typed value,
+    /// keeping the pointer's ordinary runtime representation elsewhere.
+    fn bound_constant(&self, expr: ExprId) -> Option<TypedComptime> {
+        let ExprKind::Ident(name) = &self.sema.files[self.file.0 as usize].ast.expr(expr).kind
+        else {
+            return None;
+        };
+        match self.lookup_local(name)? {
+            LocalEntry::Comptime(cv) => Some(cv),
+            _ => None,
+        }
+    }
+
     /// A runtime local of type `ty` as the evaluator sees it: its value when the
     /// type has only one.
     fn runtime_value(&self, ty: TypeId) -> TypedComptime {
@@ -457,29 +471,6 @@ impl<'a> FnAnalyzer<'a> {
     /// The bindings a comptime evaluation sees, as [`Self::current_comptime_slots`].
     fn current_comptime_env(&mut self) -> EvalEnv {
         self.current_comptime_slots()
-    }
-
-    /// The comptime value of `@name(args)` when its operands are comptime-known,
-    /// reporting nothing otherwise.
-    fn fold_comptime_builtin(
-        &mut self,
-        name: &str,
-        args: &[ExprId],
-        span: Span,
-    ) -> Option<TypedComptime> {
-        if args.iter().any(|&a| self.expr_references_runtime_local(a)) {
-            return None;
-        }
-        let env = self.current_comptime_env();
-        let cp = self.sema.begin_speculation();
-        let mut frame = super::eval::EvalFrame::new(&env);
-        let site = EvalSite {
-            file: self.file,
-            cid: self.cid,
-            span,
-        };
-        let res = (self.sema).eval_comptime_builtin(site, &mut frame, name, args, None);
-        self.keep_speculation(cp, res)
     }
 
     /// The bindings a comptime evaluation sees: each local by name, and as
@@ -1063,32 +1054,6 @@ impl<'a> FnAnalyzer<'a> {
             | ExprKind::UnwrapOptional(operand)
             | ExprKind::Try(operand)
             | ExprKind::Field { base: operand, .. } => self.expr_references_runtime_local(*operand),
-            // An operand known at comptime to decide `and` or `or` decides it
-            // alone. The left one short-circuits; the right one drops the left
-            // from a folded result, which must then have no effects.
-            ExprKind::Binary {
-                op: op @ (BinaryOp::And | BinaryOp::Or),
-                lhs,
-                rhs,
-                ..
-            } => {
-                let decides = *op == BinaryOp::Or;
-                let (l, r) = (*lhs, *rhs);
-                let decided = |s: &mut Self, e: ExprId| {
-                    !s.expr_references_runtime_local(e)
-                        && s.try_eval_comptime(e, Some(TypeId::BOOL))
-                            .is_some_and(|v| v.val.as_bool() == Some(decides))
-                };
-                match (
-                    self.expr_references_runtime_local(l),
-                    self.expr_references_runtime_local(r),
-                ) {
-                    (false, false) => false,
-                    (false, true) => !decided(self, l),
-                    (true, false) => self.has_effects(l) || !decided(self, r),
-                    (true, true) => true,
-                }
-            }
             ExprKind::Binary { lhs, rhs, .. } | ExprKind::Catch { lhs, rhs, .. } => {
                 self.expr_references_runtime_local(*lhs) || self.expr_references_runtime_local(*rhs)
             }
@@ -1119,28 +1084,17 @@ impl<'a> FnAnalyzer<'a> {
                     self.expr_references_runtime_local(*value)
                 }
             }),
-            // A comptime-known condition or operand selects one branch: only a
-            // run-time local in that one stops the evaluation.
+            // Only checking an expression decides which branches are live.
+            // A dependency walk must never evaluate the condition itself.
             ExprKind::If {
                 cond,
                 then_expr,
                 else_expr,
                 ..
             } => {
-                if self.expr_references_runtime_local(*cond) {
-                    return true;
-                }
-                match self
-                    .try_eval_comptime(*cond, None)
-                    .and_then(|c| c.val.as_bool())
-                {
-                    Some(true) => self.expr_references_runtime_local(*then_expr),
-                    Some(false) => else_expr.is_some_and(|e| self.expr_references_runtime_local(e)),
-                    None => {
-                        self.expr_references_runtime_local(*then_expr)
-                            || else_expr.is_some_and(|e| self.expr_references_runtime_local(e))
-                    }
-                }
+                self.expr_references_runtime_local(*cond)
+                    || self.expr_references_runtime_local(*then_expr)
+                    || else_expr.is_some_and(|e| self.expr_references_runtime_local(e))
             }
             ExprKind::Switch { cond, prongs, .. } => {
                 self.expr_references_runtime_local(*cond)
@@ -1163,19 +1117,6 @@ impl<'a> FnAnalyzer<'a> {
 
     /// [`Self::expr_references_runtime_local`] for a statement of a block: a
     /// run-time `var` the block declares makes its value run-time too.
-    /// Whether `e` can have run-time effects: it holds a call or a block.
-    fn has_effects(&self, e: ExprId) -> bool {
-        self.sema.files[self.file.0 as usize].ast.any_expr(e, |k| {
-            matches!(
-                k,
-                ExprKind::Call { .. }
-                    | ExprKind::BuiltinCall { .. }
-                    | ExprKind::Block { .. }
-                    | ExprKind::Asm(_)
-            )
-        })
-    }
-
     fn stmt_references_runtime_local(&mut self, st: StmtId) -> bool {
         match &self.sema.files[self.file.0 as usize]
             .ast
@@ -1747,9 +1688,10 @@ impl<'a> FnAnalyzer<'a> {
                 // A payload of a comptime-only type has no run-time value: a
                 // comptime-known optional decides the unwrap, as Zig's
                 // `zirOptionalPayload`.
-                if let Some(cv) = self.try_eval_comptime(base, None)
-                    && let TypeKind::Optional(payload) = *self.sema.types.get(cv.ty)
+                let b = self.check_expr(base, None);
+                if let TypeKind::Optional(payload) = *self.sema.types.get(b.ty)
                     && self.sema.comptime_only(payload)
+                    && let Some(cv) = self.constant_operand(&b)
                 {
                     match cv.val {
                         ComptimeVal::Optional(Some(v)) => {
@@ -1766,7 +1708,6 @@ impl<'a> FnAnalyzer<'a> {
                         _ => {}
                     }
                 }
-                let b = self.check_expr(base, None);
                 let inner_ty = match self.sema.types.get(b.ty) {
                     TypeKind::Optional(c) => *c,
                     _ => return b,
@@ -1909,12 +1850,14 @@ impl<'a> FnAnalyzer<'a> {
     ) -> HirExpr {
         if op == UnaryOp::AddrOf {
             // `&func` is the function's address.
-            match self.try_eval_comptime(operand, None) {
+            let inner_target = self.sema.ref_operand_ty(self.file, operand, target_ty);
+            let mut known = self.try_eval_comptime(operand, inner_target);
+            match &known {
                 Some(TypedComptime {
                     val: ComptimeVal::FnTemplate(key),
                     ..
                 }) => {
-                    if let Some(fid) = self.sema.instantiate_concrete(&key, self.site(span)) {
+                    if let Some(fid) = self.sema.instantiate_concrete(key, self.site(span)) {
                         let ptr_ty = self.sema.fn_ptr_type(fid);
                         return HirExpr {
                             kind: HirExprKind::FnAddr(fid),
@@ -1928,8 +1871,8 @@ impl<'a> FnAnalyzer<'a> {
                     ty,
                 }) => {
                     return HirExpr {
-                        kind: HirExprKind::ExternFnAddr(eid),
-                        ty: self.sema.extern_fn_ptr_type(eid, ty),
+                        kind: HirExprKind::ExternFnAddr(*eid),
+                        ty: self.sema.extern_fn_ptr_type(*eid, *ty),
                         span,
                     };
                 }
@@ -1938,11 +1881,10 @@ impl<'a> FnAnalyzer<'a> {
             if self.passes_result(operand, &ResultLoc::Ref(None)) {
                 return self.check_expr_rl(operand, &ResultLoc::Ref(target_ty));
             }
-            let inner_target = self.sema.ref_operand_ty(self.file, operand, target_ty);
             // In Zig, `&rvalue` of a comptime-known non-lvalue (e.g. `&.{ .drain = ... }`,
             // `&[_]u8{1, 2}`) has static lifetime and lives in static constant data.
             if !self.is_place_syntax(operand)
-                && let Some(cv) = self.try_eval_comptime(operand, inner_target)
+                && let Some(cv) = known.take()
                 && !matches!(cv.val, ComptimeVal::RuntimeValue)
             {
                 let to = self.sema.ref_value_ty(target_ty, cv.ty).or(inner_target);
@@ -1963,7 +1905,7 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
             // A comptime-only value has no run-time place.
-            if let Some(cv) = self.try_eval_comptime(operand, inner_target)
+            if let Some(cv) = known
                 && !matches!(cv.val, ComptimeVal::RuntimeValue)
                 && self.sema.comptime_only(cv.ty)
             {

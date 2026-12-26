@@ -176,19 +176,6 @@ impl<'a> FnAnalyzer<'a> {
         let decl_call = decl_call.and_then(|(c, args, lparen)| {
             Some((self.decl_literal_fn(c, target_ty)?, args, lparen))
         });
-        // A comptime-known operand decides the branch by its value, which
-        // leaves its inferred error set unresolved, as in Zig.
-        let known = match decl_call {
-            Some(_) => None,
-            None => self.try_eval_comptime(inner_expr, None),
-        };
-        let known_err = match known.map(|cv| (self.sema.types.get(cv.ty).clone(), cv.val)) {
-            Some((TypeKind::ErrorUnion { payload, .. }, ComptimeVal::ErrorUnion(Ok(v)))) => {
-                return self.comptime_to_hir(TypedComptime::new(payload, *v), None, span);
-            }
-            Some((TypeKind::ErrorUnion { .. }, _)) => true,
-            _ => false,
-        };
         let inner = match decl_call {
             Some((key, args, lparen)) => {
                 let pos = CallPos {
@@ -199,6 +186,17 @@ impl<'a> FnAnalyzer<'a> {
                 self.call_fn_template(&key, None, &args, None, pos)
             }
             None => self.check_expr(inner_expr, None),
+        };
+        // A comptime-known operand decides the branch by its value, which
+        // leaves its inferred error set unresolved, as in Zig.
+        let known = self.known_operand(&inner);
+        let known_err = match known.map(|cv| (self.sema.types.get(cv.ty).clone(), cv.val)) {
+            Some((TypeKind::ErrorUnion { payload, .. }, ComptimeVal::ErrorUnion(Ok(v)))) => {
+                let h = self.comptime_to_hir(TypedComptime::new(payload, *v), None, span);
+                return Self::after_operand(inner, h);
+            }
+            Some((TypeKind::ErrorUnion { .. }, _)) => true,
+            _ => false,
         };
         if !matches!(self.sema.types.get(inner.ty), TypeKind::ErrorUnion { .. }) {
             self.expect_error_union(&inner, diags);
@@ -719,7 +717,7 @@ impl<'a> FnAnalyzer<'a> {
     /// its own type, `capture` holding the comptime-known error.
     pub(super) fn unwrap_taken_branch(
         &mut self,
-        lhs_expr: ExprId,
+        lhs: &HirExpr,
         capture: Option<&str>,
         rhs_expr: ExprId,
         rl: &ResultLoc,
@@ -727,8 +725,9 @@ impl<'a> FnAnalyzer<'a> {
         optional: bool,
     ) -> Option<HirExpr> {
         let target_ty = rl.ty();
-        let cv =
-            (self.try_eval_comptime(lhs_expr, None)).filter(|v| !self.sema.null_unknown(&v.val))?;
+        let cv = self
+            .known_operand(lhs)
+            .filter(|v| !self.sema.null_unknown(&v.val))?;
         let cv = if optional {
             self.sema.c_pointer_optional(cv)
         } else {
@@ -765,12 +764,11 @@ impl<'a> FnAnalyzer<'a> {
         span: Span,
     ) -> HirExpr {
         let target_ty = rl.ty();
-        if let Some(taken) = self.unwrap_taken_branch(lhs_expr, capture, rhs_expr, rl, span, false)
-        {
-            return taken;
-        }
         let diags = self.sema.reports;
         let lhs = self.check_expr(lhs_expr, None);
+        if let Some(taken) = self.unwrap_taken_branch(&lhs, capture, rhs_expr, rl, span, false) {
+            return Self::after_operand(lhs, taken);
+        }
         let (err_ty, payload_ty) = match self.sema.types.get(lhs.ty).clone() {
             TypeKind::ErrorUnion { err, payload } => (err, payload),
             // An error set is always an error: as Zig's `is_non_err` decides

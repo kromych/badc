@@ -367,6 +367,15 @@ impl<'a> FnAnalyzer<'a> {
     pub(super) fn known_slice_len(&self, value: &HirExpr) -> Option<usize> {
         match &value.kind {
             HirExprKind::SliceInit { len, .. } => self.known_operand(len)?.as_usize(),
+            // Empty slices and slices of zero-sized elements can retain
+            // their static representation. The length word is independent
+            // of any relocation on the address.
+            HirExprKind::ConstAggregate { bytes, .. } if self.sema.types.is_slice(value.ty) => {
+                let types = &self.sema.types;
+                let word = types.target.ptr_width_bytes();
+                let len = deserialize_comptime(types, TypeId::USIZE, bytes.get(word..)?)?;
+                usize::try_from(len.as_int()?).ok()
+            }
             HirExprKind::Block(b) if b.label.is_none() => {
                 self.known_slice_len(b.result.as_deref()?)
             }

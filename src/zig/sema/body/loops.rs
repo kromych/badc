@@ -581,23 +581,10 @@ impl<'a> FnAnalyzer<'a> {
         self.loop_with_else_breaks(res, else_brk, span)
     }
 
-    /// The comptime-known length of the range `start..end`.
-    fn range_len(&mut self, start: ExprId, end: Option<ExprId>) -> Option<u64> {
-        let s = self
-            .try_eval_comptime(start, Some(TypeId::USIZE))?
-            .val
-            .as_int()?;
-        let e = self
-            .try_eval_comptime(end?, Some(TypeId::USIZE))?
-            .val
-            .as_int()?;
-        u64::try_from(e.checked_sub(s)?).ok()
-    }
-
-    /// The comptime-known length of the `for` operand `e` of type `ty`: an
+    /// The comptime-known length of a checked `for` operand: an
     /// array's or vector's, or a comptime-known slice's.
-    fn for_operand_len(&mut self, e: ExprId, ty: TypeId) -> Option<u64> {
-        match self.sema.types.get(ty).clone() {
+    fn for_operand_len(&self, value: &HirExpr) -> Option<u64> {
+        match self.sema.types.get(value.ty) {
             TypeKind::Array(a) => Some(a.len),
             TypeKind::Vector(v) => Some(u64::from(v.len)),
             TypeKind::Pointer(p) if p.size == PtrSize::One => match self.sema.types.get(p.child) {
@@ -605,9 +592,7 @@ impl<'a> FnAnalyzer<'a> {
                 _ => None,
             },
             TypeKind::Pointer(p) if p.size == PtrSize::Slice => {
-                let cv = self.try_eval_comptime(e, None)?;
-                let list = self.sema.extract_val_list(&cv.val)?;
-                Some(list.len() as u64)
+                self.known_slice_len(value).map(|n| n as u64)
             }
             _ => None,
         }
@@ -702,10 +687,8 @@ impl<'a> FnAnalyzer<'a> {
         for (i, inp) in inputs.iter().enumerate() {
             match inp {
                 ForInput::Range { start, end } => {
-                    if let Some(n) = self.range_len(*start, *end) {
-                        known.push((self.expr_span(*start), n));
-                    }
                     let s = self.check_expr(*start, Some(TypeId::USIZE));
+                    let lo = self.known_operand(&s).and_then(|v| v.val.as_int());
                     let s = self.coerce_hir(s, TypeId::USIZE);
                     let sloc =
                         self.alloc_local(format!("__fstart{i}"), TypeId::USIZE, false, None, span);
@@ -716,6 +699,12 @@ impl<'a> FnAnalyzer<'a> {
                     });
                     if let Some(ee) = end {
                         let e = self.check_expr(*ee, Some(TypeId::USIZE));
+                        if let Some(lo) = lo
+                            && let Some(hi) = self.known_operand(&e).and_then(|v| v.val.as_int())
+                            && let Some(n) = hi.checked_sub(lo).and_then(|d| u64::try_from(d).ok())
+                        {
+                            known.push((self.expr_span(*start), n));
+                        }
                         let e = self.coerce_hir(e, TypeId::USIZE);
                         let el = self.alloc_local(
                             format!("__fend{i}"),
@@ -753,7 +742,7 @@ impl<'a> FnAnalyzer<'a> {
                     let v = self.check_expr(*e, None);
                     let vty = v.ty;
                     operands.push((*e, vty, captures.get(i)));
-                    if let Some(n) = self.for_operand_len(*e, vty) {
+                    if let Some(n) = self.for_operand_len(&v) {
                         known.push((self.expr_span(*e), n));
                     }
                     match self.sema.types.get(vty).clone() {

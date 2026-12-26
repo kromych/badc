@@ -565,8 +565,12 @@ impl ComptimeHeap {
         self.global_consts.insert(gid, slot);
     }
 
+    pub(super) fn global_const_slot(&self, gid: GlobalId) -> Option<u32> {
+        self.global_consts.get(&gid).copied()
+    }
+
     pub(super) fn global_const_value(&self, gid: GlobalId) -> Option<&ComptimeVal> {
-        self.read_slot(*self.global_consts.get(&gid)?)
+        self.read_slot(self.global_const_slot(gid)?)
     }
 
     /// A pointer's position in a slot, including an anonymous constant that

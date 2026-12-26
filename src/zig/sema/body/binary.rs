@@ -103,6 +103,19 @@ impl<'a> FnAnalyzer<'a> {
         // `orelse`: `opt orelse default`
         if op == BinaryOp::Orelse {
             let l = self.check_expr(lhs_expr, None);
+            // A present C pointer is its own payload. Keep its checked
+            // address and effects instead of rebuilding a pointer literal.
+            if self.sema.types.is_c_ptr(l.ty)
+                && !matches!(rl, ResultLoc::Ref(_))
+                && let Some(cv) = self.known_operand(&l)
+                && !self.sema.null_unknown(&cv.val)
+                && matches!(
+                    self.sema.c_pointer_optional(cv).val,
+                    ComptimeVal::Optional(Some(_))
+                )
+            {
+                return self.check_branch(l, rl.ty());
+            }
             if let Some(taken) = self.unwrap_taken_branch(&l, None, rhs_expr, rl, span, true) {
                 return Self::after_operand(l, taken);
             }

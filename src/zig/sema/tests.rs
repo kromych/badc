@@ -1612,3 +1612,56 @@ fn branch_hints_are_first_statements_of_functions_or_branches() {
         analyze_source(&src).unwrap_or_else(|errs| panic!("{src}: {errs:?}"));
     }
 }
+
+#[test]
+fn empty_tuple_pointers_preserve_the_known_slice_length() {
+    let source = r#"
+        pub fn main() u8 {
+            const ptr = &.{};
+            const bytes: []const u8 = ptr;
+            const empty: []const struct {} = ptr;
+            const records: []align(64) const struct { x: u8 } = ptr;
+            comptime if (bytes.len != 0 or empty.len != 0 or records.len != 0)
+                @compileError("bad length");
+            return 0;
+        }
+    "#;
+    let program = crate::zig::compile_source(source).expect("empty slice coercions");
+    assert_eq!(crate::Vm::new(program).run().expect("VM"), 0);
+}
+
+#[test]
+fn a_labeled_switch_keeps_a_known_exit_after_runtime_dispatch() {
+    let source = r#"
+        const E = enum { a, b, c };
+        const U = union(E) { a: u32, b: u16, c: u8 };
+        fn dispatch(n: u8) bool {
+            return s: switch (@as(u8, 0)) {
+                0 => continue :s n,
+                1 => break :s true,
+                else => break :s false,
+            };
+        }
+        pub fn main() u8 {
+            if (!dispatch(1) or dispatch(2)) return 0;
+            const selected = s: switch (@as(u32, 6)) {
+                6...7 => break :s true,
+                else => break :s false,
+            };
+            comptime if (!selected) @compileError("selection");
+            var visits: u8 = 0;
+            const ok = label: switch (U{ .a = 123 }) {
+                else => |u| {
+                    visits += 1;
+                    const y: u32 = switch (u) { inline else => |n| n };
+                    if (y == 456) break :label true;
+                    continue :label .{ .b = 456 };
+                },
+            };
+            comptime if (!ok) @compileError("result");
+            return visits;
+        }
+    "#;
+    let program = crate::zig::compile_source(source).expect("known exit");
+    assert_eq!(crate::Vm::new(program).run().expect("VM"), 2);
+}

@@ -57,6 +57,9 @@ impl<'a> FnAnalyzer<'a> {
         let e = self.sema.files[self.file.0 as usize].ast.expr(expr);
         let span = e.span;
         match e.kind.clone() {
+            ExprKind::Ident(n) if let Some(slot) = self.known_local_slot(&n) => {
+                self.decl_place_hir(slot, span)
+            }
             ExprKind::Ident(n)
                 if self.lookup_local(&n).is_none()
                     && let Some(owner) = self.sema.declaring_container(self.cid, &n)
@@ -548,6 +551,140 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
+    /// Address of a checked immutable object, with its original allocation
+    /// and path. Projecting a field or an element must not copy it.
+    pub(super) fn constant_place(&self, base: &HirExpr) -> Option<ComptimePtr> {
+        let (ptr, step) = match &base.kind {
+            HirExprKind::Global(id) => {
+                return Some(ComptimePtr::Slot {
+                    slot: self.sema.heap.global_const_slot(*id)?,
+                    path: vec![],
+                    offset: 0,
+                });
+            }
+            HirExprKind::Field { base, field_idx } => (
+                self.constant_place(base)?,
+                ComptimePathStep::Field(*field_idx),
+            ),
+            HirExprKind::Index { base, index } => {
+                let i = self.constant_operand(index)?.as_usize()?;
+                let ptr = match self.sema.types.get(base.ty) {
+                    TypeKind::Array(_) => self.constant_place(base)?,
+                    TypeKind::Pointer(_) => match self.constant_operand(base)?.val {
+                        ComptimeVal::Ptr(ptr) | ComptimeVal::Slice { ptr, .. } => ptr,
+                        _ => return None,
+                    },
+                    _ => return None,
+                };
+                (ptr, ComptimePathStep::Index(i))
+            }
+            HirExprKind::OptionalUnwrap { base, .. }
+                if matches!(
+                    self.constant_operand(base)?.val,
+                    ComptimeVal::Optional(Some(_))
+                ) =>
+            {
+                (self.constant_place(base)?, ComptimePathStep::Payload)
+            }
+            HirExprKind::Deref(h) => match self.constant_operand(h)?.val {
+                ComptimeVal::Ptr(p) => return Some(p),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let ComptimePtr::Slot {
+            slot,
+            mut path,
+            offset,
+        } = ptr
+        else {
+            return None;
+        };
+        if let ComptimePathStep::Index(i) = step {
+            path.push(ComptimePathStep::Index(offset.checked_add(i)?));
+        } else {
+            if offset != 0 {
+                path.push(ComptimePathStep::Index(offset));
+            }
+            path.push(step);
+        }
+        Some(ComptimePtr::Slot {
+            slot,
+            path,
+            offset: 0,
+        })
+    }
+
+    /// Take the address of a known array in place. Other sequences
+    /// already carry their address as part of the checked value.
+    fn slice_base(&mut self, h: &HirExpr, attrs: PlaceAttrs) -> Option<TypedComptime> {
+        match self.sema.types.get(h.ty) {
+            TypeKind::Array(_) => {
+                let ptr = self.constant_place(h)?;
+                let ty = self.sema.types.place_ptr(h.ty, attrs);
+                Some(TypedComptime::new(ty, ComptimeVal::Ptr(ptr)))
+            }
+            TypeKind::Pointer(p) if !p.is_volatile => self.constant_operand(h),
+            _ => None,
+        }
+    }
+
+    /// Fold only bounds and sentinel checks that are known to succeed.
+    /// Otherwise retain the runtime checks and any operand side effects.
+    fn fold_slice(
+        &mut self,
+        base: TypedComptime,
+        (start, end): (usize, usize),
+        len: u64,
+        sent: Option<Sentinel>,
+        span: Span,
+    ) -> Option<HirExpr> {
+        use super::super::eval::{EvalFlow, SliceEnd};
+        let len = usize::try_from(len).ok()?;
+        let extra = self.sema.types.seq_sentinel(base.ty).is_some();
+        if start > end
+            || end.checked_add(sent.is_some() as usize)? > len.checked_add(extra as usize)?
+        {
+            return None;
+        }
+        let sentinel = if let Some(s) = sent {
+            let EvalFlow::Value(actual) = self.sema.eval_comptime_index(
+                self.file,
+                span,
+                base.clone(),
+                end,
+                super::EvalMode::FOLD,
+            ) else {
+                return None;
+            };
+            let expected = self.sema.types.sentinel_val(s);
+            if actual.val.as_int().is_none() || actual.val.as_int() != expected.as_int() {
+                return None;
+            }
+            Some((
+                self.file,
+                span,
+                TypedComptime::new(actual.ty, expected.clone()),
+            ))
+        } else {
+            None
+        };
+        let EvalFlow::Value(value) = self.sema.eval_comptime_slice(
+            base,
+            Some(start),
+            SliceEnd::Explicit(Some(end)),
+            sentinel,
+            None,
+            super::EvalMode::FOLD,
+        ) else {
+            return None;
+        };
+        // A projected pointer retains both the backing object and its
+        // offset. Lowering to bytes here would lose that information.
+        let slot = self.sema.const_slot(&value)?;
+        Some(self.decl_place_hir(slot, span))
+    }
+
     pub(super) fn check_slice(
         &mut self,
         base_expr: ExprId,
@@ -584,6 +721,12 @@ impl<'a> FnAnalyzer<'a> {
                 is_const: self.place_is_const(&base),
                 ..self.place_attrs(&base)
             },
+        };
+        let known_base = self.slice_base(&base, attrs);
+        let known_len = match known_base.as_ref().map(|b| &b.val) {
+            Some(ComptimeVal::Slice { len, .. }) => Some(*len as u64),
+            Some(ComptimeVal::Bytes(b)) => Some(b.len() as u64),
+            _ => None,
         };
         let (base_ptr, base_len, base_ct_len, elem_ty) = match self.sema.types.get(base.ty).clone()
         {
@@ -649,7 +792,7 @@ impl<'a> FnAnalyzer<'a> {
                         ty: TypeId::USIZE,
                         span,
                     };
-                    (ptr, Some(len), None, p.child)
+                    (ptr, Some(len), known_len, p.child)
                 }
                 PtrSize::One => {
                     if let TypeKind::Array(a) = self.sema.types.get(p.child).clone() {
@@ -725,6 +868,19 @@ impl<'a> FnAnalyzer<'a> {
                 span,
             }),
         };
+
+        if let Some(base) = known_base
+            && let Some(start) = self.constant_operand(&lo).and_then(|v| v.as_usize())
+            && let Some(end) = if end_expr.is_none() {
+                ct_end.map(|n| n as usize)
+            } else {
+                self.constant_operand(&hi).and_then(|v| v.as_usize())
+            }
+            && let Some(len) = base_ct_len
+            && let Some(h) = self.fold_slice(base, (start, end), len, sent, span)
+        {
+            return h;
+        }
 
         let lo_local = self.alloc_local(String::from("__slo"), TypeId::USIZE, false, None, span);
         let attrs = self.sema.types.elem_place(attrs, elem_ty, ct_start);

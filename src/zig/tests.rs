@@ -15466,6 +15466,35 @@ pub fn main() u8 {
 }
 
 #[test]
+fn a_projected_zero_size_argument_determines_the_next_method_result_type() {
+    let src = r#"
+const Spec = union(enum) {
+    imm: struct { bits: comptime_int },
+    reg: u8,
+
+    fn Storage(comptime spec: Spec) type {
+        return switch (spec) {
+            .imm => |i| @Int(.unsigned, i.bits),
+            .reg => u16,
+        };
+    }
+    fn parse(comptime spec: Spec, token: u8) ?Storage(spec) {
+        return token;
+    }
+};
+fn decode(comptime Result: type, value: anytype) Result {
+    return .{ .imm = .{ .bits = value.bits } };
+}
+const instruction = .{ .symbols = .{ .m = .{ .bits = 8 } } };
+fn use(n: u8) ?u8 {
+    return decode(Spec, @field(instruction.symbols, "m")).parse(n);
+}
+pub fn main() u8 { return use(42).?; }
+"#;
+    run_zig_both(src, 42);
+}
+
+#[test]
 fn checked_calls_retain_known_receivers_and_returned_functions() {
     let src = r#"
 const Op = enum {
@@ -15511,6 +15540,42 @@ pub fn main() u8 {
     const sub = data[0..][1..2 :@intCast(end)];
     comptime if (front[2] != end or sub[1] != end) @compileError("bad sentinel");
     return @intCast(front[0] + sub[0]);
+}
+"#;
+    run_zig_both(src, 42);
+}
+
+#[test]
+fn checked_slices_keep_their_typed_extent_and_original_storage() {
+    let src = r#"
+fn pick(comptime fmt: []const u8) u8 {
+    const part = fmt[2..4].*;
+    comptime if (part[0] != 'o' or part[1] != 'k') @compileError("bad substring");
+    const data: [3:0]u16 = .{ 1, 2, 42 };
+    const slice: [:0]const u16 = &data;
+    const array = slice.*;
+    const array_ptr = &slice.*;
+    const tail = slice[1..];
+    comptime {
+        if (array[2] != 42 or array_ptr[3] != 0) @compileError("wrong extent");
+        if (&array_ptr[1] != &tail[0]) @compileError("copied");
+    }
+    return if (&array_ptr[1] == &tail[0]) @intCast(tail[1]) else 0;
+}
+pub fn main() u8 { return pick("<<ok>>"); }
+"#;
+    run_zig_both(src, 42);
+}
+
+#[test]
+fn an_address_through_an_optional_uses_the_known_payload_slot() {
+    let src = r#"
+pub fn main() u8 {
+    const opt: ?*u8 = @ptrFromInt(0x1000);
+    const outer: [*c]const ?*u8 = &opt;
+    const payload = &outer.*.?;
+    comptime if (@intFromPtr(payload.*) != 0x1000) @compileError("bad pointer");
+    return if (payload == &opt.?) 42 else 0;
 }
 "#;
     run_zig_both(src, 42);

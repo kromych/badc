@@ -3,6 +3,7 @@
 use super::super::EvalSite;
 use super::super::Peer;
 use super::super::comptime_val::*;
+use super::super::switch_cover::CheckedProng;
 use super::{
     FnAnalyzer, LocalEntry, MAX_INLINE_PRONG_VALUES, ResultLoc, Scope, SwitchArmOperand,
     take_sole_constant,
@@ -57,17 +58,6 @@ impl<'a> FnAnalyzer<'a> {
         other: Option<Peer>,
     ) -> HirExpr {
         let target_ty = rl.ty();
-        // A comptime-known operand selects one prong, unless a `continue`
-        // to the switch's label can dispatch again on a runtime value.
-        let ast = &self.sema.files[self.file.0 as usize].ast;
-        let is_loop = label.is_some_and(|l| {
-            prongs.iter().any(|p| {
-                ast.any_expr(
-                    p.body,
-                    |k| matches!(k, ExprKind::Continue { label: Some(c), .. } if c == l),
-                )
-            })
-        });
         let cond = self.check_expr(cond_expr, None);
         let cond_ty = cond.ty;
         let env = self.current_comptime_env();
@@ -77,9 +67,9 @@ impl<'a> FnAnalyzer<'a> {
             span,
         };
         let checked = self.sema.check_switch_items(site, cond_ty, prongs, &env);
-        if !is_loop
-            && let Some(cv) = self.known_operand(&cond)
-            && let Some(index) = self.sema.chosen_prong(&checked, &cv)
+        if let Some(cv) = self.known_operand(&cond)
+            && let Some((index, cond_expr, cv)) =
+                self.known_prong(label, (cond_expr, cv), prongs, &checked)
         {
             let p = &prongs[index];
             let lid = label.map(|_| self.sema.fresh_label());
@@ -112,6 +102,9 @@ impl<'a> FnAnalyzer<'a> {
             let res = self.check_expr_rl(p.body, rl);
             let popped = self.scopes.pop().unwrap();
             let result = match lid.filter(|_| !popped.breaks.is_empty()) {
+                Some(id) if res.ty == TypeId::NORETURN && popped.breaks.len() == 1 => {
+                    self.finish_block(popped, Some(id), true, vec![HirStmt::Expr(res)], span)
+                }
                 Some(id) => {
                     let mut peers = popped.breaks;
                     peers.push((res.ty, Some(res.span)));
@@ -299,21 +292,19 @@ impl<'a> FnAnalyzer<'a> {
         if let Some(ty) = res_ty {
             self.check_runtime_merge(ty, results, cond_expr, span);
         }
-        // As Zig's block with one result, a run-time switch whose one value
-        // is a comptime number literal has that value after its control flow,
-        // whether a prong or a `break` gives it.
+        // As with a labeled block, a single known break value follows
+        // the switch's effects even when the dispatch stays at runtime.
         let bodies_yield = (cases.iter().map(|c| &c.body))
             .chain(else_hir.as_ref())
             .any(|b| b.ty != TypeId::NORETURN);
         let sole = match (res_ty.is_some_and(|t| self.sema.comptime_only(t)), breaks) {
-            (false, _) => None,
             (true, 0) => take_sole_constant(
                 cases
                     .iter_mut()
                     .map(|c| &mut c.body)
                     .chain(else_hir.as_mut()),
             ),
-            (true, 1) if !bodies_yield => sw_label.and_then(|lid| {
+            (_, 1) if !bodies_yield && !merged => sw_label.and_then(|lid| {
                 let bodies = cases.iter_mut().map(|c| &mut c.body);
                 self.take_sole_break_in(bodies.chain(else_hir.as_mut()), lid, span)
             }),
@@ -376,6 +367,64 @@ impl<'a> FnAnalyzer<'a> {
             ty,
             span,
         }
+    }
+
+    /// A known switch operand selects one prong. Direct jumps to a literal
+    /// select another without running any code. A cycle or a possible runtime
+    /// jump requires normal dispatch, including its operand storage.
+    fn known_prong(
+        &self,
+        label: Option<&str>,
+        (mut expr, mut cv): (ExprId, TypedComptime),
+        prongs: &[SwitchProng],
+        checked: &[CheckedProng],
+    ) -> Option<(usize, ExprId, TypedComptime)> {
+        // Each direct jump has one fixed destination. Revisiting a prong
+        // cannot select a different result.
+        for _ in 0..prongs.len() {
+            let index = self.sema.chosen_prong(checked, &cv)?;
+            let ast = &self.sema.files[self.file.0 as usize].ast;
+            let body = prongs[index].body;
+            let jumps = label.is_some_and(|name| {
+                ast.any_expr(
+                    body,
+                    |k| matches!(k, ExprKind::Continue { label: Some(c), .. } if c == name),
+                )
+            });
+            if !jumps {
+                return Some((index, expr, cv));
+            }
+            let ExprKind::Continue {
+                value: Some(next), ..
+            } = ast.expr(body).kind
+            else {
+                return None;
+            };
+            // Never analyze an operand speculatively. If the jump may
+            // run code, analyze it once in the ordinary switch below.
+            let types = &self.sema.types;
+            cv.val = match &ast.expr(next).kind {
+                ExprKind::IntLit(n) => {
+                    let n = BigInt::from_u128(*n);
+                    if cv.ty != TypeId::COMPTIME_INT {
+                        let (signed, bits) = types.int_info(cv.ty)?;
+                        if !n.fits(signed, bits) {
+                            return None;
+                        }
+                    }
+                    switch_comptime(types, cv.ty, n)
+                }
+                ExprKind::EnumLiteral(name) => {
+                    let TypeKind::Enum(e) = types.get(cv.ty) else {
+                        return None;
+                    };
+                    e.fields.iter().find(|f| f.name == *name)?.value().clone()
+                }
+                _ => return None,
+            };
+            expr = next;
+        }
+        None
     }
 
     /// The values an `inline else` prong is analyzed with, as Zig's

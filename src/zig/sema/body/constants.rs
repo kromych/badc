@@ -84,14 +84,12 @@ impl<'a> FnAnalyzer<'a> {
     /// global that the slot lowers to.
     fn const_ptr_as_global(&mut self, cv: TypedComptime, span: Span) -> TypedComptime {
         let (slot, path, offset, len) = match &cv.val {
-            // An erased pointer (e.g. a reflected sentinel) still points
-            // at the original typed object. Materialize it as an ordinary
-            // immutable global so a cast back can recover its value.
+            // A pointer to a constant object retains its typed elements,
+            // even if erased or if some elements require relocations.
             ComptimeVal::Ptr(ComptimePtr::Const { val, ty })
-                if matches!(self.sema.types.get(cv.ty), TypeKind::Pointer(p) if p.child != *ty)
-                    && let Some(slot) = self
-                        .sema
-                        .const_slot(&TypedComptime::new(*ty, (**val).clone())) =>
+                if let Some(slot) = self
+                    .sema
+                    .const_slot(&TypedComptime::new(*ty, (**val).clone())) =>
             {
                 (slot, Vec::new(), 0, None)
             }
@@ -196,6 +194,10 @@ impl<'a> FnAnalyzer<'a> {
                     ComptimeVal::Ptr(ComptimePtr::Slot { slot, .. })
                         if self.sema.heap.is_const(*slot) => {}
                     ComptimeVal::Ptr(ComptimePtr::Const { .. }) => {}
+                    ComptimeVal::Ptr(ComptimePtr::Bytes { bytes, offset, .. })
+                        if matches!(self.sema.types.get(child), TypeKind::Array(a)
+                            if a.child == TypeId::U8 && bytes.len().checked_sub(*offset) == Some(a.len as usize)) =>
+                        {}
                     _ => return None,
                 }
                 self.sema.read_comptime_ptr(&val, child)
@@ -206,13 +208,7 @@ impl<'a> FnAnalyzer<'a> {
     /// An operand that can be folded without discarding side effects.
     pub(super) fn constant_operand(&self, e: &HirExpr) -> Option<TypedComptime> {
         let val = match &e.kind {
-            HirExprKind::AddrOf(base) if let HirExprKind::Global(id) = base.kind => {
-                ComptimeVal::Ptr(ComptimePtr::Slot {
-                    slot: self.sema.heap.global_const_slot(id)?,
-                    path: Vec::new(),
-                    offset: 0,
-                })
-            }
+            HirExprKind::AddrOf(base) => ComptimeVal::Ptr(self.constant_place(base)?),
             HirExprKind::Void if e.ty == TypeId::VOID => ComptimeVal::Void,
             HirExprKind::Undef if e.ty == TypeId::UNDEFINED => ComptimeVal::Undef,
             // A concrete function body remains a known value through an
@@ -234,6 +230,15 @@ impl<'a> FnAnalyzer<'a> {
                 };
                 if !ptr.is_const || ptr.is_volatile || ptr.size != PtrSize::One {
                     return None;
+                }
+                if bytes.is_empty()
+                    && matches!(self.sema.types.get(ptr.child), TypeKind::Struct(s) if s.is_tuple && s.fields.is_empty())
+                {
+                    let ptr = ComptimePtr::Const {
+                        ty: ptr.child,
+                        val: Box::new(ComptimeVal::Struct(vec![])),
+                    };
+                    return Some(TypedComptime::new(e.ty, ComptimeVal::Ptr(ptr)));
                 }
                 let TypeKind::Array(a) = self.sema.types.get(ptr.child) else {
                     return None;
@@ -331,6 +336,12 @@ impl<'a> FnAnalyzer<'a> {
                     return None;
                 };
                 ComptimeVal::Slice { ptr, len: n }
+            }
+            HirExprKind::SlicePtr(base) => {
+                let ComptimeVal::Slice { ptr, .. } = self.constant_operand(base)?.val else {
+                    return None;
+                };
+                ptr.into_val()
             }
             HirExprKind::SliceLen(base) => {
                 let len = match self.constant_operand(base)?.val {
@@ -864,10 +875,10 @@ impl<'a> FnAnalyzer<'a> {
                 };
                 HirExpr { kind, ty, span }
             }
-            // A comptime-only aggregate keeps its fields for subsequent
-            // projections and method calls. Its layout cannot represent them.
+            // A comptime-only aggregate or one with no runtime bits still
+            // carries fields for subsequent projections and method calls.
             v @ (ComptimeVal::Union { .. } | ComptimeVal::Struct(_) | ComptimeVal::Array(_))
-                if self.sema.comptime_only(ty) =>
+                if self.sema.comptime_only(ty) || self.sema.size_of(ty) == 0 =>
             {
                 HirExpr {
                     kind: HirExprKind::Comptime(v),

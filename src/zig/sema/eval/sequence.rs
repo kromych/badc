@@ -291,7 +291,7 @@ impl Sema {
     /// `base[lo..hi :sentinel]`, `lo` `None` where only known at run time,
     /// the sentinel with the file and span it is written at; `place` is the
     /// array place a run-time array `base` is in.
-    pub(super) fn eval_comptime_slice(
+    pub(in crate::zig::sema) fn eval_comptime_slice(
         &mut self,
         base: TypedComptime,
         lo_known: Option<usize>,

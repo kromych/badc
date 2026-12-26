@@ -831,7 +831,7 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
-    /// The global of the container-level constant held in `slot`, as a place.
+    /// The global of the constant held in `slot`, as a place.
     fn decl_place_hir(&mut self, slot: u32, span: Span) -> HirExpr {
         let gid = self.sema.const_slot_global(slot, self.file, span);
         let ty = self.sema.hir_globals[gid.0 as usize].ty;
@@ -1161,55 +1161,28 @@ impl<'a> FnAnalyzer<'a> {
         matches!(self.sema.types.get(ty), TypeKind::Struct(s) if s.fields.iter().any(|f| f.is_comptime))
     }
 
-    /// `&x` of a local constant whose value is comptime-known: the value in
-    /// constant data, which outlives the frame, as Zig places a comptime
-    /// value whose address is taken.
-    fn known_const_addr(&mut self, operand: ExprId, span: Span) -> Option<HirExpr> {
-        let ExprKind::Ident(name) = &self.sema.files[self.file.0 as usize].ast.expr(operand).kind
-        else {
-            return None;
-        };
-        let (ty, cv, align, ptr_ty) = match self.lookup_local(name)? {
+    /// An address into a known immutable local uses the same storage as
+    /// `&local` itself, including when the local states an alignment.
+    fn known_local_slot(&mut self, name: &str) -> Option<u32> {
+        match self.lookup_local(name)? {
             LocalEntry::Runtime {
                 id,
-                ty,
                 comptime_val: Some(cv),
+                ..
             } => {
                 let local = &self.locals[id.0 as usize];
                 if local.is_var || local.is_param {
                     return None;
                 }
-                let align = local.align.unwrap_or(1);
-                let place = HirExpr {
-                    kind: HirExprKind::Local(id),
-                    ty,
-                    span,
-                };
-                (ty, cv, align, self.place_ptr_ty(&place, ty, true))
+                if local.align.is_some() {
+                    self.aligned_const_slot(id, &cv)
+                } else {
+                    self.sema.const_slot(&cv)
+                }
             }
-            LocalEntry::Comptime(cv)
-                if !self.sema.comptime_only(cv.ty)
-                    && !cv.val.refs_comptime_var(&self.sema.heap) =>
-            {
-                let ptr_ty = self.sema.types.intern_one_ptr(cv.ty, true);
-                (cv.ty, cv, 1, ptr_ty)
-            }
-            _ => return None,
-        };
-        if matches!(cv.val, ComptimeVal::RuntimeValue) {
-            return None;
+            LocalEntry::Comptime(cv) => self.sema.const_slot(&cv),
+            _ => None,
         }
-        let align = self.sema.align_of(ty).max(align) as usize;
-        let (bytes, relocs) = self.sema.serialize_value(ty, &cv.val, self.file, span);
-        Some(HirExpr {
-            kind: HirExprKind::ConstData {
-                bytes,
-                align,
-                relocs,
-            },
-            ty: ptr_ty,
-            span,
-        })
     }
 
     fn lvalue_root_is_runtime_local(&self, expr_id: ExprId) -> bool {
@@ -1796,9 +1769,6 @@ impl<'a> FnAnalyzer<'a> {
                 return self.check_expr_rl(operand, &ResultLoc::Ref(target_ty));
             }
             if let Some(h) = self.check_addr_of_unwrap(operand, span) {
-                return h;
-            }
-            if let Some(h) = self.known_const_addr(operand, span) {
                 return h;
             }
             // The address of a part of a `comptime var` is comptime-known.

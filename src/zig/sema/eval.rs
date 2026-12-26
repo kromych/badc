@@ -48,7 +48,7 @@ enum ComptimeAlloc {
 /// The end of a slicing: the sequence's length, or an explicit end, which
 /// may not be comptime-known.
 #[derive(Clone, Copy)]
-enum SliceEnd {
+pub(super) enum SliceEnd {
     Len,
     Explicit(Option<usize>),
 }

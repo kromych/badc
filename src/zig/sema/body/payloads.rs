@@ -271,11 +271,10 @@ impl<'a> FnAnalyzer<'a> {
                 span,
             };
         }
-        // Keep addressed array elements typed through a subsequent slice
-        // coercion. Strings in an array cannot be recovered from bytes alone.
-        if matches!(cv.val, ComptimeVal::Array(_))
-            && let Some(global) = self.const_global_expr(&cv, None, None, span)
-        {
+        // Keep the typed pointee as well as its runtime representation.
+        // A pointer, or an array of strings, cannot be recovered from bytes.
+        if let Some(slot) = self.sema.const_slot(&cv) {
+            let global = self.decl_place_hir(slot, span);
             return HirExpr {
                 kind: HirExprKind::AddrOf(Box::new(global)),
                 ty: self.sema.types.intern_one_ptr(child_ty, true),

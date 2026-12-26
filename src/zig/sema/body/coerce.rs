@@ -112,12 +112,14 @@ impl<'a> FnAnalyzer<'a> {
                     val: Box::new(a.val),
                     ty: arr,
                 };
-                let ptr = self.comptime_to_hir(
-                    TypedComptime::new(aptr, ComptimeVal::Ptr(ptr)),
-                    None,
-                    span,
-                );
-                followed_by(expr, ptr, span)
+                // Keep the element values and length on the checked slice.
+                // Even an empty tuple can coerce to several element types.
+                let value = ComptimeVal::Slice {
+                    ptr,
+                    len: n as usize,
+                };
+                let slice = self.comptime_to_hir(TypedComptime::new(dst_ty, value), None, span);
+                return Some(followed_by(expr, slice, span));
             }
             None => {
                 let loaded = HirExpr {

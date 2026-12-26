@@ -1319,6 +1319,55 @@ END StringsAndHalt.
     run_all_backends(src, 60);
 }
 
+/// The standalone GNU run/pass copies have stale expectations. Account for
+/// leading comments in __LINE__ and reindex an open array from zero.
+#[test]
+fn gm2_source_lines_and_rebased_open_array_bounds() {
+    let source = format!(
+        "{}MODULE Positions;
+TYPE Values = ARRAY [1..20] OF INTEGER;
+VAR data: Values;
+PROCEDURE Check(a: ARRAY OF INTEGER);
+BEGIN
+  IF (HIGH(a) # 19) OR (a[0] # 5) OR (a[19] # 9) THEN HALT(1) END
+END Check;
+BEGIN
+  IF __LINE__ # 27 THEN HALT(2) END;
+  data[1] := 5; data[20] := 9;
+  Check(data)
+END Positions.",
+        "(* header *)\n".repeat(18)
+    );
+    run_all_backends_in(Dialect::Gm2Pim, &source, 0);
+}
+
+/// Like GNU's iso/run/pass/testsystem, but stop at the end of the set
+/// when searching for a member after the last one.
+#[test]
+fn gm2_wide_set_scans_stop_at_the_upper_bound() {
+    let src = r#"
+MODULE Scan;
+FROM SYSTEM IMPORT SHIFT, ROTATE;
+TYPE Members = SET OF [0..1023];
+VAR s, shifted: Members;
+PROCEDURE Next(start: CARDINAL; VAR m: Members): CARDINAL;
+BEGIN
+  WHILE (start < 1024) AND NOT (start IN m) DO INC(start) END;
+  RETURN start
+END Next;
+BEGIN
+  s := Members{0, 63..65, 129};
+  IF (Next(1, s) # 63) OR (Next(130, s) # 1024) THEN HALT(1) END;
+  shifted := SHIFT(s, -1);
+  IF shifted # Members{62..64, 128} THEN HALT(2) END;
+  shifted := ROTATE(s, -1);
+  IF (Next(129, shifted) # 1023) OR (Next(1024, shifted) # 1024) THEN HALT(3) END;
+  IF ROTATE(shifted, 1) # s THEN HALT(4) END
+END Scan.
+"#;
+    run_all_backends_in(Dialect::Gm2Iso, src, 0);
+}
+
 #[test]
 fn exec_wide_sets_char_set_and_complex_longcomplex() {
     let src = "

@@ -265,13 +265,13 @@ pub(crate) fn print_operand_refs(
 // zero, so restarting adds no collision the link does not handle.
 // Thread-local under `std`: lowerings run concurrently under the test
 // harness and must not share a sequence a peer can reset.
-#[cfg(feature = "std")]
+#[cfg(any(feature = "std", test))]
 std::thread_local! {
     static ASM_INSTANCE: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
 }
 
 /// Next value of the per-lowering asm-instance sequence.
-#[cfg(feature = "std")]
+#[cfg(any(feature = "std", test))]
 pub(crate) fn next_asm_instance() -> u32 {
     debug_assert!(!crate::badc_codegen::ssa::thread_state::settings().in_pool);
     ASM_INSTANCE.with(|c| {
@@ -282,21 +282,21 @@ pub(crate) fn next_asm_instance() -> u32 {
 }
 
 /// Restart the asm-instance sequence. Called once per lowering.
-#[cfg(feature = "std")]
+#[cfg(any(feature = "std", test))]
 pub(crate) fn reset_asm_instance() {
     ASM_INSTANCE.with(|c| c.set(0));
 }
 
 /// no_std has no thread-local storage; the sequence is a plain atomic.
-#[cfg(not(feature = "std"))]
+#[cfg(not(any(feature = "std", test)))]
 static ASM_INSTANCE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
-#[cfg(not(feature = "std"))]
+#[cfg(not(any(feature = "std", test)))]
 pub(crate) fn next_asm_instance() -> u32 {
     ASM_INSTANCE.fetch_add(1, core::sync::atomic::Ordering::Relaxed)
 }
 
-#[cfg(not(feature = "std"))]
+#[cfg(not(any(feature = "std", test)))]
 pub(crate) fn reset_asm_instance() {
     ASM_INSTANCE.store(0, core::sync::atomic::Ordering::Relaxed);
 }

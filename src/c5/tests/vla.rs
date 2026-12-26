@@ -228,6 +228,7 @@ fn typeof_of_a_vla_is_rejected() {
     ),
     all(target_os = "macos", target_arch = "aarch64"),
 ))]
+#[cfg(feature = "std")]
 mod jit_lane {
     use crate::{Compiler, jit_run};
 

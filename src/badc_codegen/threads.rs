@@ -227,6 +227,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "std")]
     fn results_keep_the_order_of_the_items() {
         let budget: &'static Budget =
             alloc::boxed::Box::leak(alloc::boxed::Box::new(Budget::new(3)));
@@ -242,8 +243,10 @@ mod tests {
     }
 
     /// A jobserver holding `k` tokens.
+    #[cfg(feature = "std")]
     struct Fake(AtomicUsize);
 
+    #[cfg(feature = "std")]
     impl crate::badc_codegen::jobserver::Tokens for Fake {
         fn try_take(&self) -> bool {
             take_up_to(&self.0, 1) == 1
@@ -255,6 +258,7 @@ mod tests {
 
     /// `work` run under a jobserver of `k` tokens; the most items it ran at
     /// once and the tokens free after.
+    #[cfg(feature = "std")]
     fn under_jobserver(k: usize, work: impl Fn(usize) + Sync) -> (usize, usize) {
         let tokens: &'static Fake = alloc::boxed::Box::leak(alloc::boxed::Box::new(Fake(k.into())));
         let budget: &'static Budget =
@@ -279,6 +283,7 @@ mod tests {
     /// A lent thread takes a token besides the caller's implicit slot, and
     /// every token comes back, a panicking item's run included.
     #[test]
+    #[cfg(feature = "std")]
     fn a_jobserver_bounds_the_threads_and_gets_its_tokens_back() {
         for k in [0, 1, 3] {
             let (most, free) = under_jobserver(k, |_| {});
@@ -290,6 +295,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "std")]
     fn the_lowest_index_panic_is_raised() {
         let budget: &'static Budget =
             alloc::boxed::Box::leak(alloc::boxed::Box::new(Budget::new(3)));

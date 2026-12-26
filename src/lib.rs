@@ -23,7 +23,10 @@
 //! Everything else -- lexer, compiler, VM dispatch, pointer tracking,
 //! mprotect, optimizer -- runs on `extern crate alloc`.
 
-#![cfg_attr(not(feature = "std"), no_std)]
+// The host test harness uses std even when the library under test has
+// no host services enabled. Keep feature selection independent of the
+// test harness's prelude.
+#![cfg_attr(not(any(feature = "std", test)), no_std)]
 // A build without a feature of `full` gates out the users of code it
 // still compiles: the writers' support without `native-emit`, the link's
 // without `linker`, the emitter for the other architecture without its

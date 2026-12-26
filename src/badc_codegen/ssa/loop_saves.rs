@@ -245,7 +245,10 @@ impl<'a> LoopSaves<'a> {
     }
 
     /// Whether region `outer` is `l` or encloses it.
-    #[cfg(any(feature = "codegen_test", all(debug_assertions, feature = "std")))]
+    #[cfg(any(
+        feature = "codegen_test",
+        all(debug_assertions, any(feature = "std", test))
+    ))]
     pub(crate) fn encloses(&self, outer: u32, l: u32) -> bool {
         self.get().is_some_and(|r| r.encloses(outer, l))
     }

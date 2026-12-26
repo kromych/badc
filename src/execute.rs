@@ -1,7 +1,7 @@
 //! In-process entry points. Supply the bundled runtime unless the caller
 //! has already chosen the sources for the run.
 
-#[cfg(feature = "std")]
+#[cfg(any(feature = "std", test))]
 use crate::StdHost;
 use crate::badc_backend::jit;
 use crate::badc_codegen::diag::Diagnostic;
@@ -101,7 +101,7 @@ pub fn jit_load_process(
 /// `Vm::new` is only available with the `std` feature; it picks the
 /// `StdHost` adapter as the default. In `no_std`, callers must use
 /// [`Vm::with_host`] and supply their own host.
-#[cfg(feature = "std")]
+#[cfg(any(feature = "std", test))]
 impl Vm<StdHost> {
     /// Construct a `Vm` with the default (std-backed) host. Trace is
     /// off by default -- chain [`Vm::with_trace`] to opt in.
@@ -134,7 +134,7 @@ impl<H: Host> Vm<H> {
     }
 }
 
-#[cfg(feature = "std")]
+#[cfg(any(feature = "std", test))]
 impl VmDebugger<StdHost> {
     pub fn new(program: Program) -> Self {
         Self::with_host(program, StdHost::default())

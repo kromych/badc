@@ -615,6 +615,7 @@ fn the_variable_shifts_are_rows_the_interpreter_runs() {
 /// interpreter gives; elsewhere the interpreter's run stands alone.
 fn natively_on_avx512(src: &str, want: i32) {
     #[cfg(all(
+        feature = "std",
         target_arch = "x86_64",
         any(target_os = "linux", target_os = "windows")
     ))]
@@ -650,6 +651,7 @@ fn natively_on_avx512(src: &str, want: i32) {
     any(target_os = "linux", target_os = "windows")
 ))]
 #[test]
+#[cfg(feature = "std")]
 fn a_spilled_zero_vector_keeps_its_width() {
     use crate::{CompileOptions, Compiler, NativeOptions, Target, jit_run_with_options};
     let src = "#include <emmintrin.h>\n\

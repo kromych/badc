@@ -1932,7 +1932,7 @@ fn fp_double(func: &FunctionSsa, value: ValueId) -> bool {
 
 /// Run `f` with phi promotion on this thread forced to `value`, restoring
 /// the prior setting on return or unwind.
-#[cfg(feature = "std")]
+#[cfg(any(feature = "std", test))]
 #[allow(dead_code)]
 pub(crate) fn with_phi_promote_override<R>(value: bool, f: impl FnOnce() -> R) -> R {
     super::thread_state::with_settings(|s| s.phi_promote = Some(value), f)

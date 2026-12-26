@@ -752,6 +752,7 @@ fn the_move_functions_own_body_is_left_alone() {
     ),
     all(target_os = "macos", target_arch = "aarch64"),
 ))]
+#[cfg(feature = "std")]
 mod run {
     use crate::{CompileOptions, Compiler, NativeOptions, Target, jit_run_with_options};
 

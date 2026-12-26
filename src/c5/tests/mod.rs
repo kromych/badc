@@ -39,6 +39,7 @@ mod compound_assign;
 #[cfg(all(feature = "linker", feature = "optimizer"))]
 mod computed_goto;
 mod constexpr_ctfe;
+#[cfg(feature = "std")]
 mod deferred;
 mod diag_cases;
 mod divmod;
@@ -49,6 +50,7 @@ mod fault_delivery;
 #[cfg(feature = "linker")]
 mod fixed_regs;
 mod fixture_tables;
+#[cfg(feature = "std")]
 mod frame_slot_fuzz;
 #[cfg(feature = "headers")]
 mod header_constants;
@@ -56,6 +58,7 @@ mod inline_asm;
 #[cfg(feature = "linker")]
 mod inline_linkage;
 mod intrinsics;
+#[cfg(feature = "std")]
 mod jit;
 mod lexer;
 #[cfg(feature = "headers")]

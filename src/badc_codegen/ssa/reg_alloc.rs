@@ -44,7 +44,10 @@ mod fold;
 mod hints;
 mod registers;
 mod results;
-#[cfg(any(feature = "codegen_test", all(debug_assertions, feature = "std")))]
+#[cfg(any(
+    feature = "codegen_test",
+    all(debug_assertions, any(feature = "std", test))
+))]
 mod verify;
 mod weights;
 
@@ -53,7 +56,10 @@ pub(crate) use fold::*;
 pub(crate) use hints::*;
 pub(crate) use registers::*;
 pub(crate) use results::*;
-#[cfg(any(feature = "codegen_test", all(debug_assertions, feature = "std")))]
+#[cfg(any(
+    feature = "codegen_test",
+    all(debug_assertions, any(feature = "std", test))
+))]
 use verify::*;
 pub(crate) use weights::*;
 
@@ -601,13 +607,19 @@ pub(crate) fn allocate(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> 
 /// the module docs for the algorithm.
 pub(crate) fn allocate_in(func: &FunctionSsa, cx: super::selection::Context<'_>) -> Allocation {
     let alloc = allocate_rounds(func, cx);
-    #[cfg(any(feature = "codegen_test", all(debug_assertions, feature = "std")))]
+    #[cfg(any(
+        feature = "codegen_test",
+        all(debug_assertions, any(feature = "std", test))
+    ))]
     verify_scratch_sites(func, cx.target, &alloc);
     alloc
 }
 
 /// [`check_scratch_sites`] where [`verify_allocation`] checks.
-#[cfg(any(feature = "codegen_test", all(debug_assertions, feature = "std")))]
+#[cfg(any(
+    feature = "codegen_test",
+    all(debug_assertions, any(feature = "std", test))
+))]
 fn verify_scratch_sites(func: &FunctionSsa, target: Target, alloc: &Allocation) {
     if cfg!(debug_assertions)
         || super::thread_state::settings().check_allocations
@@ -629,7 +641,10 @@ fn verify_scratch_sites(func: &FunctionSsa, target: Target, alloc: &Allocation) 
 /// register at the call: another value takes the register between its
 /// definition and the call, or, on x86-64, the register is one of
 /// [`X86_SCRATCH_PAIR`], which the call's lowering writes.
-#[cfg(any(feature = "codegen_test", all(debug_assertions, feature = "std")))]
+#[cfg(any(
+    feature = "codegen_test",
+    all(debug_assertions, any(feature = "std", test))
+))]
 fn call_read_overwritten(
     func: &FunctionSsa,
     target: Target,
@@ -688,7 +703,10 @@ fn call_read_overwritten(
 /// What [`allocate_in`] leaves true on x86-64: no value holds a register of
 /// [`X86_SCRATCH_PAIR`] at a site whose plan then has fewer than two
 /// scratch registers, so a site borrows the pair at worst.
-#[cfg(any(feature = "codegen_test", all(debug_assertions, feature = "std")))]
+#[cfg(any(
+    feature = "codegen_test",
+    all(debug_assertions, any(feature = "std", test))
+))]
 fn check_scratch_sites(func: &FunctionSsa, target: Target, alloc: &Allocation) {
     let Some(sites) = alloc.scratch_sites.as_ref() else {
         return;
@@ -1669,7 +1687,10 @@ impl RoundInput<'_> {
         if let Some(r) = region_base.filter(|r| !gpr_used_callee.contains(r)) {
             gpr_used_callee.push(r);
         }
-        #[cfg(any(feature = "codegen_test", all(debug_assertions, feature = "std")))]
+        #[cfg(any(
+            feature = "codegen_test",
+            all(debug_assertions, any(feature = "std", test))
+        ))]
         verify_allocation(
             func,
             &places,
@@ -2356,14 +2377,14 @@ pub(crate) fn with_allocation_check<R>(f: impl FnOnce() -> R) -> R {
 /// Run `f` on the whole register file in its default order, which the
 /// pressure caps and `BADC_X86_SCRATCH_FIRST` change otherwise: for a test
 /// that asserts on the registers or bytes an allocation gives.
-#[cfg(all(test, feature = "std"))]
+#[cfg(test)]
 pub(crate) fn with_default_registers<R>(f: impl FnOnce() -> R) -> R {
     with_pool_size_override(usize::MAX, usize::MAX, f)
 }
 
 /// Run `f` with the per-thread register-pressure caps set to
 /// `(max_gpr, max_fpr)`, restoring the prior value on return or unwind.
-#[cfg(all(test, feature = "std"))]
+#[cfg(test)]
 pub(crate) fn with_pool_size_override<R>(
     max_gpr: usize,
     max_fpr: usize,
@@ -2430,7 +2451,7 @@ const PHI_CROWD_BOUND: usize = 8 * CROWD_BOUND;
 
 /// Run `f` with this thread's crowd bounds set, as
 /// [`with_pool_size_override`] sets the register caps.
-#[cfg(all(test, feature = "std"))]
+#[cfg(test)]
 pub(crate) fn with_crowd_bounds<R>(bounds: (usize, usize), f: impl FnOnce() -> R) -> R {
     super::thread_state::with_settings(|s| s.crowd_bounds = Some(bounds), f)
 }

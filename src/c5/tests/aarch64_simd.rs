@@ -3119,6 +3119,7 @@ fn an_overloaded_sve_intrinsic_names_each_operand_once() {
 ))]
 #[cfg(all(feature = "headers", feature = "inline-asm", feature = "optimizer"))]
 #[test]
+#[cfg(feature = "std")]
 fn a_spilled_zero_vector_keeps_its_width() {
     use crate::{CompileOptions, Compiler, NativeOptions, Target, jit_run_with_options};
     let src = "#include <arm_neon.h>\n\

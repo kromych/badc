@@ -302,7 +302,7 @@ const EROFS: i64 = 30;
 /// The VM translates this host code to the guest's ENOTEMPTY.
 pub(crate) const ENOTEMPTY: i64 = 39;
 
-#[cfg(feature = "std")]
+#[cfg(any(feature = "std", test))]
 mod std_host {
     use super::{FileStat, Host, OpenHow, Overwrite, StatOf};
     use crate::hash::HashMap;
@@ -1012,7 +1012,7 @@ mod std_host {
     }
 }
 
-#[cfg(feature = "std")]
+#[cfg(any(feature = "std", test))]
 pub use std_host::StdHost;
 
 #[cfg(all(test, feature = "std"))]

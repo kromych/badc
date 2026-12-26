@@ -1932,7 +1932,7 @@ const MATRIX_MAX: usize = 1 << 22;
 
 /// Run `f` with this thread coloring every function's scalar slots by
 /// spans, as a function past [`MATRIX_MAX`] is.
-#[cfg(feature = "std")]
+#[cfg(any(feature = "std", test))]
 #[allow(dead_code)]
 pub(crate) fn with_spans<R>(f: impl FnOnce() -> R) -> R {
     super::thread_state::with_settings(|s| s.spans = true, f)

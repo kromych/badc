@@ -120,7 +120,7 @@ fn run<C: Send, R: Send>(
 }
 
 /// `f`'s result and the work it counted, the thread's own count kept.
-#[cfg(test)]
+#[cfg(all(test, feature = "std"))]
 fn counted<R>(f: impl FnOnce() -> R) -> (R, super::thread_state::Work) {
     use super::thread_state::{Work, count, take_work};
     struct Restore(Work);
@@ -147,7 +147,7 @@ pub(crate) fn with_threads<R>(n: usize, f: impl FnOnce() -> R) -> R {
     super::thread_state::with_settings(|s| s.threads = Some(n), f)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "std"))]
 mod tests {
     use super::*;
     use crate::badc_codegen::ssa::thread_state::{self, count, work};

@@ -79,6 +79,7 @@ fn every_uninitialized_object_is_filled_under_llp64() {
     ),
     all(target_os = "macos", target_arch = "aarch64"),
 ))]
+#[cfg(feature = "std")]
 mod jit_lane {
     use super::fixture_program;
     use crate::{AutoVarInit, jit_run};

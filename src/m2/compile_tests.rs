@@ -5891,28 +5891,28 @@ fn debug_info_describes_declared_procedure_results() {
         let f = info.units[0]
             .functions
             .iter()
-            .find(|f| f.name == name)
+            .find(|f| f.name.ends_with(name))
             .unwrap_or_else(|| panic!("no {name}"));
         let Type::Function { ret, .. } = info.types[f.ty] else {
             panic!("{name}")
         };
         ret
     };
-    assert_eq!(result("Debug__Set"), None);
-    let int = result("Debug__Number").expect("INTEGER");
+    assert_eq!(result("Set"), None);
+    let int = result("Number").expect("INTEGER");
     assert_eq!(result("main"), Some(int));
     assert!(matches!(&info.types[int], Type::Base { name, size: 4, .. } if name == "int"));
-    assert!(matches!(&info.types[result("Debug__Value").expect("REAL")],
+    assert!(matches!(&info.types[result("Value").expect("REAL")],
         Type::Base { name, size: 8, .. } if name == "double"));
-    let pixel = result("Debug__Copy").expect("Pixel");
+    let pixel = result("Copy").expect("Pixel");
     assert!(matches!(&info.types[pixel], Type::Aggregate { name: Some(n), .. } if n == "Pixel"));
-    assert!(matches!(info.types[result("Debug__Ptr").expect("pointer")],
+    assert!(matches!(info.types[result("Ptr").expect("pointer")],
         Type::Pointer { pointee: Some(id), .. } if id == pixel));
-    assert!(matches!(&info.types[result("Debug__All").expect("array")],
+    assert!(matches!(&info.types[result("All").expect("array")],
         Type::Array { element: Some(id), dims } if *id == int && dims == &[Some(8)]));
     let Type::Typedef {
         inner: Some(ptr), ..
-    } = info.types[result("Debug__Fn").expect("callback")]
+    } = info.types[result("Fn").expect("callback")]
     else {
         panic!("missing procedure type");
     };
@@ -5923,6 +5923,53 @@ fn debug_info_describes_declared_procedure_results() {
         panic!("missing procedure pointer");
     };
     assert!(matches!(info.types[sig], Type::Function { ret: Some(id), .. } if id == int));
+}
+
+#[cfg(feature = "debuginfo")]
+#[test]
+fn debug_info_points_enum_members_and_results_to_their_definitions() {
+    use crate::badc_backend::debug_model::Type;
+    let src = "MODULE Debug;
+        TYPE Unused = (one, two);
+             Shade = (red, green, blue);
+             Direction = (left, right);
+             Pixel = RECORD shade: Shade; direction: Direction END;
+        VAR pixel: Pixel;
+        PROCEDURE Read(): Shade; BEGIN RETURN pixel.shade END Read;
+        BEGIN pixel.shade := Read(); pixel.direction := left END Debug.";
+    let target = crate::Target::LinuxX64;
+    let prog = compile_with_options(
+        src,
+        CompileOptions {
+            target,
+            ..Default::default()
+        },
+    )
+    .expect("compile");
+    assert_eq!(prog.enums.len(), 2);
+    let info = crate::badc_backend::elf_debug_info(&prog, target);
+    let unit = &info.units[0];
+    let pixel = unit
+        .globals
+        .iter()
+        .find(|g| g.name == "Debug.pixel")
+        .expect("pixel");
+    let Type::Aggregate { members, .. } = &info.types[pixel.ty.expect("Pixel")] else {
+        panic!("missing Pixel record");
+    };
+    let shade = members[0].ty.expect("Shade");
+    let direction = members[1].ty.expect("Direction");
+    assert!(matches!(&info.types[shade],
+        Type::Enum { name: Some(n), size: 1, enumerators }
+        if n == "Shade" && enumerators == &[("red".into(), 0), ("green".into(), 1), ("blue".into(), 2)]));
+    assert!(matches!(&info.types[direction],
+        Type::Enum { name: Some(n), .. } if n == "Direction"));
+    let read = unit
+        .functions
+        .iter()
+        .find(|f| f.name.ends_with("Read"))
+        .expect("Read");
+    assert!(matches!(info.types[read.ty], Type::Function { ret: Some(id), .. } if id == shade));
 }
 
 /// A program exercising GNU Modula-2's ASM statement in `x86` or AArch64

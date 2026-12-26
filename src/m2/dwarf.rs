@@ -1,7 +1,7 @@
 //! The debug description of a Modula-2 program: its record and enumeration
 //! types as `StructDef` / `EnumDef`, and its objects' types and variables.
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -15,7 +15,7 @@ use crate::badc_codegen::types::Ty;
 use crate::badc_codegen::types::{EnumDef, StructDef, StructField};
 use crate::badc_codegen::types::{UNSIGNED_BIT, enum_ty, struct_ty_for};
 
-use super::hir::TypedProc;
+use super::hir::{TypedProc, TypedProgram};
 use super::irgen::{LocalStorage, ParamStorage};
 use super::types::{IntWidth, M2TypeId, M2TypeKind, RealWidth, RecordField, TypeTable};
 
@@ -37,8 +37,42 @@ pub(crate) struct VarSlot {
     pub offset: u32,
 }
 
+/// The type table includes the temporary denoters copied into named types.
+/// Only publish enumerators reachable from actual objects or signatures,
+/// following recursive records and pointers at most once per type.
+fn referenced_types(program: &TypedProgram) -> BTreeSet<M2TypeId> {
+    let mut pending: Vec<_> = program.globals.iter().map(|g| g.ty).collect();
+    for proc in &program.procs {
+        pending.extend(proc.return_type);
+        pending.extend(proc.params.iter().map(|p| p.ty));
+        pending.extend(proc.locals.iter().map(|l| l.ty));
+    }
+    let mut seen = BTreeSet::new();
+    while let Some(ty) = pending.pop() {
+        let ty = program.types.base_type(ty);
+        if !seen.insert(ty) {
+            continue;
+        }
+        match &program.types.get(ty).kind {
+            M2TypeKind::Pointer { target } => pending.push(*target),
+            M2TypeKind::Array { elem, .. } | M2TypeKind::OpenArray { elem, .. } => {
+                pending.push(*elem);
+            }
+            M2TypeKind::Record { fields, .. } => pending.extend(fields.iter().map(|f| f.ty)),
+            M2TypeKind::Procedure(sig) => {
+                pending.extend(sig.return_type);
+                pending.extend(sig.params.iter().map(|p| p.ty));
+            }
+            _ => {}
+        }
+    }
+    seen
+}
+
 impl M2DwarfBuilder {
-    pub(crate) fn from_types(types: &TypeTable) -> Self {
+    pub(crate) fn from_program(program: &TypedProgram) -> Self {
+        let types = &program.types;
+        let referenced = referenced_types(program);
         let mut me = Self {
             structs: Vec::new(),
             enums: Vec::new(),
@@ -75,6 +109,9 @@ impl M2DwarfBuilder {
                     sd.spelled_name = true;
                     me.structs.push(sd);
                     me.type_to_enum_id.insert(tid, sid);
+                    if !referenced.contains(&tid) {
+                        continue;
+                    }
                     let constants = (variants.iter().enumerate())
                         .map(|(i, n)| (n.clone(), i as i64))
                         .collect();

@@ -166,6 +166,17 @@ impl<'a> FnAnalyzer<'a> {
     pub(super) fn constant_operand(&self, e: &HirExpr) -> Option<TypedComptime> {
         let val = match &e.kind {
             HirExprKind::Global(id) => self.sema.heap.global_const_value(*id)?.clone(),
+            HirExprKind::EnumLiteral(name) => ComptimeVal::EnumLiteral(name.clone()),
+            HirExprKind::Null => ComptimeVal::Null,
+            HirExprKind::ErrorCode(e) => ComptimeVal::Error(*e),
+            HirExprKind::SliceLen(base) => {
+                let len = match self.constant_operand(base)?.val {
+                    ComptimeVal::Slice { len, .. } => len,
+                    ComptimeVal::Bytes(bytes) => bytes.len(),
+                    _ => return None,
+                };
+                ComptimeVal::Int(len as i128)
+            }
             HirExprKind::VectorInit(lanes) => {
                 let values = lanes
                     .iter()
@@ -177,21 +188,60 @@ impl<'a> FnAnalyzer<'a> {
         (!val.holds_runtime()).then_some(TypedComptime::new(e.ty, val))
     }
 
-    pub(super) fn fold_arithmetic(
+    /// A checked operand for a shared evaluator. The runtime marker preserves
+    /// the type while leaving evaluation of side effects in the HIR.
+    pub(super) fn typed_operand(&self, h: &HirExpr) -> TypedComptime {
+        self.constant_operand(h)
+            .unwrap_or_else(|| TypedComptime::new(h.ty, ComptimeVal::RuntimeValue))
+    }
+
+    /// Keep folded vector lanes available to an enclosing operation. Turning
+    /// them into a byte image here would lose undefined lanes and require
+    /// decoding the image just to operate on those same values.
+    pub(super) fn folded_operand(&mut self, value: TypedComptime, span: Span) -> HirExpr {
+        let ty = value.ty;
+        if let ComptimeVal::Vector(lanes) = value.val {
+            let elem = self.sema.types.scalar_type(ty);
+            let elems = lanes
+                .into_iter()
+                .map(|v| self.comptime_to_hir(TypedComptime::new(elem, v), None, span))
+                .collect();
+            return HirExpr {
+                kind: HirExprKind::VectorInit(elems),
+                ty,
+                span,
+            };
+        }
+        self.comptime_to_hir(value, None, span)
+    }
+
+    pub(super) fn fold_numeric(
         &mut self,
         op: BinaryOp,
         a: &HirExpr,
         b: &HirExpr,
         span: Span,
     ) -> Option<HirExpr> {
-        let scalar = self.sema.types.scalar_type(a.ty);
-        if !(self.sema.types.is_int(scalar) || self.sema.types.is_float(scalar)) {
+        let types = &self.sema.types;
+        let compare = matches!(
+            op,
+            BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+        );
+        let numeric = |ty| types.is_int(ty) || types.is_float(ty);
+        if compare {
+            let bools = matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                && a.ty == TypeId::BOOL
+                && b.ty == TypeId::BOOL;
+            if !(bools || numeric(a.ty) && numeric(b.ty)) {
+                return None;
+            }
+        } else if !numeric(types.scalar_type(a.ty)) {
             return None;
         }
         let (x, y) = (self.constant_operand(a)?, self.constant_operand(b)?);
         let reports = self.sema.reports;
         match self.sema.eval_binary_values(self.file, span, op, x, y) {
-            super::super::eval::EvalFlow::Value(cv) => Some(self.comptime_to_hir(cv, None, span)),
+            super::super::eval::EvalFlow::Value(cv) => Some(self.folded_operand(cv, span)),
             _ if self.sema.reports != reports => Some(self.void_expr(span)),
             _ => None,
         }
@@ -358,15 +408,16 @@ impl<'a> FnAnalyzer<'a> {
                     span,
                 }
             }
-            // A `comptime_int` above i128::MAX is held at run time as a `u128`.
-            ComptimeVal::BigInt(v) if v.fits(false, 128) => HirExpr {
-                kind: HirExprKind::Int(v.low_u128() as i128),
-                ty: TypeId::U128,
-                span,
-            },
+            // A comptime_int has no fixed width. Keep an exact integer until
+            // a coercion supplies the runtime representation, even at 2^127.
             ComptimeVal::BigInt(v) if ty == TypeId::COMPTIME_INT => HirExpr {
                 kind: HirExprKind::WideInt(*v),
                 ty,
+                span,
+            },
+            ComptimeVal::BigInt(v) if v.fits(false, 128) => HirExpr {
+                kind: HirExprKind::Int(v.low_u128() as i128),
+                ty: TypeId::U128,
                 span,
             },
             ComptimeVal::BigInt(v) => {
@@ -564,6 +615,13 @@ impl<'a> FnAnalyzer<'a> {
                     span,
                 }
             }
+            // A comptime-only union (including @typeInfo) must keep its
+            // active field. Its runtime layout cannot represent the payload.
+            v @ ComptimeVal::Union { .. } if self.sema.comptime_only(ty) => HirExpr {
+                kind: HirExprKind::Comptime(v),
+                ty,
+                span,
+            },
             other => {
                 // Serialize any aggregate / slice / optional / error union / array / vector / struct constant into static data
                 let rty = ty;

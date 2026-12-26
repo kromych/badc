@@ -1302,6 +1302,32 @@ fn known_sized_arithmetic_rejects_illegal_results() {
             "overflow of integer type `u8` with value `300`",
         ),
         (
+            "_ = @bitReverse(@as(u8, 1)) + 128;",
+            "overflow of integer type `u8`",
+        ),
+        (
+            "_ = @byteSwap(@as(u16, 255)) + 256;",
+            "overflow of integer type `u16`",
+        ),
+        ("_ = @clz(@as(u8, 0)) + 8;", "overflow of integer type `u4`"),
+        ("_ = @ctz(@as(u8, 0)) + 8;", "overflow of integer type `u4`"),
+        (
+            "_ = @popCount(@as(u8, 255)) + 8;",
+            "overflow of integer type `u4`",
+        ),
+        (
+            "_ = @reduce(.Add, @bitReverse(@Vector(2,u8){1,0})) + 128;",
+            "overflow of integer type `u8`",
+        ),
+        (
+            "_ = @intFromBool(@as(f32, 3) > @as(f32, 2)) + 1;",
+            "overflow of integer type `u1`",
+        ),
+        (
+            "_ = @intFromBool(@as(u160, 1) < @as(u160, 2)) + 1;",
+            "overflow of integer type `u1`",
+        ),
+        (
             "const a: u8 = 10; const z: u8 = 0; _ = a / z;",
             "division by zero",
         ),
@@ -1335,6 +1361,7 @@ fn sized_arithmetic_keeps_runtime_and_wrapping_operations() {
         "return (a + b) / b;",
         "return @as(u8, @intCast(@as(u16, a) + b));",
         "return @shlExact(a, 1) +% @mod(a, b);",
+        "return @bitReverse(a) +% @byteSwap(b) +% @popCount(a);",
         "const x: u8 = 200; const y: u8 = 100; return a +% b +% (x +% y) +% (x +| y);",
     ] {
         let src = format!("export fn f(a: u8, b: u8) u8 {{ {body} }}");

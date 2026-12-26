@@ -1431,7 +1431,7 @@ impl<'a> FnAnalyzer<'a> {
     /// Zig's `fixed_float` peer strategy admits it.
     fn known_int_operand(&mut self, h: HirExpr, e: ExprId, other: TypeId) -> HirExpr {
         let t = &self.sema.types;
-        if !t.is_int(h.ty) || !t.is_float(other) || self.try_eval_comptime(e, None).is_none() {
+        if !t.is_int(h.ty) || !t.is_float(other) || self.constant_operand(&h).is_none() {
             return h;
         }
         self.coerce_value(e, h, other)
@@ -2033,77 +2033,31 @@ impl<'a> FnAnalyzer<'a> {
                 None => self.void_expr(span),
             };
         }
-        // A comptime-known `comptime_int` negates exactly: its run-time form
-        // past i128::MAX is a `u128`.
-        if matches!(op, UnaryOp::Neg | UnaryOp::NegWrap)
-            && let Some(cv) = self.try_eval_comptime(operand, None)
-            && cv.ty == TypeId::COMPTIME_INT
-            && let Some(v) = int_value(&self.sema.types, &cv.val, cv.ty)
-        {
-            let neg = ComptimeVal::from_big(v.neg());
-            return self.comptime_to_hir(TypedComptime::new(TypeId::COMPTIME_INT, neg), None, span);
-        }
         // The operand has no result type, as AstGen evaluates it.
         let inner = self.check_expr(operand, None);
-        if op == UnaryOp::Neg && !self.sema.check_negation(self.file, span, inner.ty) {
-            return self.void_expr(span);
-        }
+        let value = self.typed_operand(&inner);
+        let diags = self.sema.reports;
+        let rty = match self.sema.eval_unary_val(self.file, span, op, value) {
+            super::eval::EvalFlow::Value(v) if matches!(v.val, ComptimeVal::RuntimeValue) => v.ty,
+            super::eval::EvalFlow::Value(v) => return self.folded_operand(v, span),
+            _ => {
+                if self.sema.reports == diags {
+                    let name = self.sema.types.type_name(inner.ty);
+                    self.sema.err(
+                        self.file,
+                        span,
+                        format!("invalid unary operand of type `{name}`"),
+                    );
+                }
+                return self.void_expr(span);
+            }
+        };
         let hop = match op {
             UnaryOp::Not => HirUnaryOp::Not,
             UnaryOp::Neg => HirUnaryOp::Neg,
             UnaryOp::NegWrap => HirUnaryOp::NegWrap,
             UnaryOp::BitNot => HirUnaryOp::BitNot,
             UnaryOp::AddrOf => unreachable!(),
-        };
-        // Fold literal unary negation/not directly so comptime_int/comptime_float
-        // literals keep their exact constant value during coercion.
-        match (hop, &inner.kind) {
-            (
-                HirUnaryOp::Neg | HirUnaryOp::NegWrap,
-                HirExprKind::Int(_) | HirExprKind::WideInt(_),
-            ) => {
-                let v = literal_val(&inner.kind)
-                    .and_then(|v| int_value(&self.sema.types, &v, inner.ty))
-                    .unwrap_or_else(|| BigInt::from_i128(0));
-                let wrap = hop == HirUnaryOp::NegWrap;
-                let Some(r) = int_of_type(&self.sema.types, &v.neg(), inner.ty, wrap) else {
-                    self.sema.int_overflow(self.file, span, inner.ty, &v.neg());
-                    return HirExpr {
-                        kind: HirExprKind::Int(0),
-                        ty: inner.ty,
-                        span,
-                    };
-                };
-                return self.comptime_to_hir(TypedComptime::new(inner.ty, r), None, span);
-            }
-            (HirUnaryOp::Neg | HirUnaryOp::NegWrap, HirExprKind::Float(v)) => {
-                return HirExpr {
-                    kind: HirExprKind::Float(-*v),
-                    ty: inner.ty,
-                    span,
-                };
-            }
-            (HirUnaryOp::BitNot, HirExprKind::Int(_) | HirExprKind::WideInt(_)) => {
-                let r = literal_val(&inner.kind)
-                    .and_then(|v| int_value(&self.sema.types, &v, inner.ty))
-                    .and_then(|v| int_of_type(&self.sema.types, &v.not(), inner.ty, true))
-                    .unwrap_or(ComptimeVal::Int(0));
-                return self.comptime_to_hir(TypedComptime::new(inner.ty, r), None, span);
-            }
-            (HirUnaryOp::Not, HirExprKind::Bool(b)) => {
-                return HirExpr {
-                    kind: HirExprKind::Bool(!*b),
-                    ty: TypeId::BOOL,
-                    span,
-                };
-            }
-            _ => {}
-        }
-        let is_vector = matches!(self.sema.types.get(inner.ty), TypeKind::Vector(_));
-        let rty = if hop == HirUnaryOp::Not && !is_vector {
-            TypeId::BOOL
-        } else {
-            inner.ty
         };
         HirExpr {
             kind: HirExprKind::Unary {

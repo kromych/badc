@@ -90,9 +90,17 @@ impl<'a> FnAnalyzer<'a> {
 
     fn projection_base(&mut self, expr: ExprId, store: bool) -> Place {
         if store {
-            self.check_store_place(expr)
-        } else {
-            Runtime(self.check_expr(expr, None))
+            return self.check_store_place(expr);
+        }
+        match self.check_expr(expr, None) {
+            // A payload projected from a comptime-only union is a value,
+            // even when the payload itself has a runtime representation.
+            HirExpr {
+                kind: HirExprKind::Comptime(v @ ComptimeVal::Union { .. }),
+                ty,
+                ..
+            } => Fixed(TypedComptime::new(ty, v)),
+            h => Runtime(h),
         }
     }
 

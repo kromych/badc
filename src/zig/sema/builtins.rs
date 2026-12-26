@@ -50,7 +50,70 @@ impl Sema {
         }
     }
 
-    pub(super) fn bit_builtin_type(
+    /// Scalar and vector `@intFromBool` map each boolean lane to a u1.
+    pub(super) fn int_from_bool(
+        &mut self,
+        file: FileId,
+        span: Span,
+        val: TypedComptime,
+    ) -> Option<TypedComptime> {
+        if self.types.scalar_type(val.ty) != TypeId::BOOL {
+            let name = self.types.type_name(val.ty);
+            self.err(file, span, format!("expected type `bool`, found `{name}`"));
+            return None;
+        }
+        if let TypeKind::Vector(vt) = self.types.get(val.ty).clone() {
+            let ty = self.types.intern_vector(vt.len, TypeId::U1);
+            let ComptimeVal::Vector(elems) = &val.val else {
+                return Some(TypedComptime::new(ty, ComptimeVal::RuntimeValue));
+            };
+            let bits = elems.iter().map(|e| match e {
+                ComptimeVal::Bool(b) => Some(ComptimeVal::Int(i128::from(*b))),
+                _ => None,
+            });
+            return Some(TypedComptime::new(
+                ty,
+                ComptimeVal::Vector(bits.collect::<Option<_>>()?),
+            ));
+        }
+        if matches!(val.val, ComptimeVal::RuntimeValue) {
+            return Some(TypedComptime::new(TypeId::U1, ComptimeVal::RuntimeValue));
+        }
+        let b = self.comptime_cond(file, span, &val)?;
+        Some(TypedComptime::new(
+            TypeId::U1,
+            ComptimeVal::Int(i128::from(b)),
+        ))
+    }
+
+    /// Determine the result type for a runtime operand and compute the same
+    /// operation at the declared lane width for a known operand.
+    pub(super) fn bit_builtin_value(
+        &mut self,
+        file: FileId,
+        at: Span,
+        name: &str,
+        v: TypedComptime,
+    ) -> Option<TypedComptime> {
+        let rty = self.bit_builtin_type(file, at, name, v.ty)?;
+        let elem_ty = self.types.scalar_type(v.ty);
+        let elem_rty = self.types.scalar_type(rty);
+        let (_, bits) = self.types.int_info(elem_ty)?;
+        let one = |x: &ComptimeVal| {
+            let r = bit_builtin(name, &int_value(&self.types, x, elem_ty)?, bits);
+            int_of_type(&self.types, &r, elem_rty, true)
+        };
+        let val = match &v.val {
+            val if val.holds_runtime() => ComptimeVal::RuntimeValue,
+            ComptimeVal::Vector(es) => {
+                ComptimeVal::Vector(es.iter().map(one).collect::<Option<Vec<_>>>()?)
+            }
+            val => one(val)?,
+        };
+        Some(TypedComptime::new(rty, val))
+    }
+
+    fn bit_builtin_type(
         &mut self,
         file: FileId,
         span: Span,
@@ -939,28 +1002,7 @@ impl Sema {
             }
             "intFromBool" => {
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                if let TypeKind::Vector(vt) = self.types.get(val.ty).clone() {
-                    let ty = self.types.intern_vector(vt.len, TypeId::U1);
-                    let ComptimeVal::Vector(elems) = &val.val else {
-                        return Some(TypedComptime::new(ty, ComptimeVal::RuntimeValue));
-                    };
-                    let bits = elems.iter().map(|e| match e {
-                        ComptimeVal::Bool(b) => Some(ComptimeVal::Int(i128::from(*b))),
-                        _ => None,
-                    });
-                    return Some(TypedComptime::new(
-                        ty,
-                        ComptimeVal::Vector(bits.collect::<Option<_>>()?),
-                    ));
-                }
-                if matches!(val.val, ComptimeVal::RuntimeValue) {
-                    return Some(TypedComptime::new(TypeId::U1, ComptimeVal::RuntimeValue));
-                }
-                let b = self.comptime_cond(file, span, &val)?;
-                Some(TypedComptime::new(
-                    TypeId::U1,
-                    ComptimeVal::Int(i128::from(b)),
-                ))
+                self.int_from_bool(file, span, val)
             }
             "intFromEnum" | "backingInt" => {
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
@@ -1250,22 +1292,7 @@ impl Sema {
             "popCount" | "clz" | "ctz" | "bitReverse" | "byteSwap" => {
                 let v = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let at = self.expr_span(file, args[0]);
-                let rty = self.bit_builtin_type(file, at, name, v.ty)?;
-                let elem_ty = self.types.scalar_type(v.ty);
-                let elem_rty = self.types.scalar_type(rty);
-                let (_, bits) = self.types.int_info(elem_ty)?;
-                let one = |x: &ComptimeVal| {
-                    let r = bit_builtin(name, &int_value(&self.types, x, elem_ty)?, bits);
-                    int_of_type(&self.types, &r, elem_rty, true)
-                };
-                let val = match &v.val {
-                    val if val.holds_runtime() => ComptimeVal::RuntimeValue,
-                    ComptimeVal::Vector(es) => {
-                        ComptimeVal::Vector(es.iter().map(one).collect::<Option<Vec<_>>>()?)
-                    }
-                    val => one(val)?,
-                };
-                Some(TypedComptime::new(rty, val))
+                self.bit_builtin_value(file, at, name, v)
             }
             "shlExact" | "shrExact" | "shlWithOverflow" => {
                 let &[lhs, rhs] = args else { return None };

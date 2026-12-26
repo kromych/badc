@@ -1,7 +1,7 @@
 //! Binary operations, pointer arithmetic, and comparisons.
 
 use super::super::comptime_val::*;
-use super::{FnAnalyzer, ResultLoc, after_effects, known_bool, literal_val};
+use super::{FnAnalyzer, ResultLoc, after_effects, known_bool};
 use crate::zig::ast::*;
 use crate::zig::hir::*;
 use crate::zig::span::Span;
@@ -10,7 +10,6 @@ use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
-use core::cmp::Ordering;
 
 impl<'a> FnAnalyzer<'a> {
     pub(super) fn check_binary(
@@ -87,56 +86,6 @@ impl<'a> FnAnalyzer<'a> {
                     }
                     self.void_expr(span)
                 }
-            };
-        }
-
-        // Short-circuit comptime `and` / `or` so dead RHS (e.g. `@TypeOf(x) == T and x.field`) is not analyzed
-        if op == BinaryOp::And
-            && let Some(lv) = self.try_eval_comptime(lhs_expr, Some(TypeId::BOOL))
-            && let Some(b) = lv.val.as_bool()
-        {
-            if !b {
-                return HirExpr {
-                    kind: HirExprKind::Bool(false),
-                    ty: TypeId::BOOL,
-                    span,
-                };
-            }
-            let rv = self.check_expr(rhs_expr, Some(TypeId::BOOL));
-            return self.coerce_value(rhs_expr, rv, TypeId::BOOL);
-        }
-        if op == BinaryOp::Or
-            && let Some(lv) = self.try_eval_comptime(lhs_expr, Some(TypeId::BOOL))
-            && let Some(b) = lv.val.as_bool()
-        {
-            if b {
-                return HirExpr {
-                    kind: HirExprKind::Bool(true),
-                    ty: TypeId::BOOL,
-                    span,
-                };
-            }
-            let rv = self.check_expr(rhs_expr, Some(TypeId::BOOL));
-            return self.coerce_value(rhs_expr, rv, TypeId::BOOL);
-        }
-
-        // Operands of comptime-only types (`u8 != u16`, `180.0 / math.pi`) have
-        // no run-time values: fold them at their own precision before coercing
-        // to `target_ty`. A shift of one takes any comptime-known amount.
-        let shift = matches!(op, BinaryOp::Shl | BinaryOp::ShlSat | BinaryOp::Shr);
-        if !matches!(op, BinaryOp::Orelse | BinaryOp::And | BinaryOp::Or)
-            && let (Some(lv), Some(rv)) = (
-                self.try_eval_comptime(lhs_expr, None),
-                self.try_eval_comptime(rhs_expr, None),
-            )
-            && self.sema.comptime_only(lv.ty)
-            && (self.sema.comptime_only(rv.ty) || shift)
-        {
-            return match self.sema.eval_binary_values(self.file, span, op, lv, rv) {
-                super::super::eval::EvalFlow::Value(cv) => {
-                    self.comptime_to_hir(cv, target_ty, span)
-                }
-                _ => self.void_expr(span),
             };
         }
 
@@ -261,11 +210,11 @@ impl<'a> FnAnalyzer<'a> {
             };
             (lv, rv)
         } else {
-            let lv = self.check_expr(lhs_expr, None);
-            // A left operand analysis folded decides `and` and `or` as a
-            // comptime-known one does.
-            if matches!(op, BinaryOp::And | BinaryOp::Or)
-                && let Some(b) = known_bool(&lv)
+            let logical = matches!(op, BinaryOp::And | BinaryOp::Or);
+            let lv = self.check_expr(lhs_expr, logical.then_some(TypeId::BOOL));
+            // Check the left operand once. Keep its effects even when it
+            // decides the branch and the right operand is unreachable.
+            if logical && let Some(b) = known_bool(&lv).or_else(|| self.const_value(&lv)?.as_bool())
             {
                 let rest = if b == (op == BinaryOp::Or) {
                     HirExpr {
@@ -309,11 +258,9 @@ impl<'a> FnAnalyzer<'a> {
             let mut rv = self.check_expr(rhs_expr, rhs_target);
             // A comptime-known right operand of `and` and `or` is a constant
             // operand, whose value decides the result in `binary_hir`.
-            if matches!(op, BinaryOp::And | BinaryOp::Or)
+            if logical
                 && known_bool(&rv).is_none()
-                && let Some(b) = self
-                    .try_eval_comptime(rhs_expr, Some(TypeId::BOOL))
-                    .and_then(|v| v.val.as_bool())
+                && let Some(b) = self.const_value(&rv).and_then(|v| v.as_bool())
             {
                 let kind = HirExprKind::Bool(b);
                 let span = rv.span;
@@ -328,6 +275,23 @@ impl<'a> FnAnalyzer<'a> {
             }
             (lv, rv)
         };
+        // A comptime-only operation keeps its own precision until its
+        // result is coerced. Use the checked operands, including a known
+        // shift amount of any integer type.
+        let shift = matches!(op, BinaryOp::Shl | BinaryOp::ShlSat | BinaryOp::Shr);
+        let tagged = |ty, tag| matches!(self.sema.types.get(ty), TypeKind::Union(u) if u.tag_ty == Some(tag));
+        let tag_cmp =
+            matches!(op, BinaryOp::Eq | BinaryOp::Ne) && (tagged(l.ty, r.ty) || tagged(r.ty, l.ty));
+        if (tag_cmp || self.sema.comptime_only(l.ty) && (shift || self.sema.comptime_only(r.ty)))
+            && let (Some(lv), Some(rv)) = (self.constant_operand(&l), self.constant_operand(&r))
+        {
+            return match self.sema.eval_binary_values(self.file, span, op, lv, rv) {
+                super::super::eval::EvalFlow::Value(cv) => {
+                    self.comptime_to_hir(cv, target_ty, span)
+                }
+                _ => self.void_expr(span),
+            };
+        }
         self.binary_operation(op, (l, lhs_expr), (r, rhs_expr), span)
     }
 
@@ -439,14 +403,10 @@ impl<'a> FnAnalyzer<'a> {
             op,
             BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
         ) {
-            for (h, expr) in [(&mut l, lhs_expr), (&mut r, rhs_expr)] {
+            for h in [&mut l, &mut r] {
                 if self.sema.types.is_float(h.ty)
                     && !matches!(h.kind, HirExprKind::Float(_))
-                    && !self.has_effects(expr)
-                    && let Some(TypedComptime {
-                        val: ComptimeVal::Float(f),
-                        ..
-                    }) = self.try_eval_comptime(expr, None)
+                    && let Some(ComptimeVal::Float(f)) = self.const_value(h)
                 {
                     *h = self.float_lit(f, h.ty, h.span);
                 }
@@ -640,7 +600,7 @@ impl<'a> FnAnalyzer<'a> {
                 },
                 _ => r,
             };
-            if let Some(h) = self.fold_arithmetic(op, &l, &r, span) {
+            if let Some(h) = self.fold_numeric(op, &l, &r, span) {
                 return h;
             }
             return HirExpr {
@@ -654,14 +614,16 @@ impl<'a> FnAnalyzer<'a> {
             };
         }
 
-        if let Some(known) = self.cmp_constants(hop, &l, &r) {
-            return HirExpr {
-                kind: HirExprKind::Bool(known),
-                ty: TypeId::BOOL,
-                span,
-            };
+        let cmp = matches!(
+            op,
+            BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+        );
+        // Two known numbers may each lie outside the other's type. Compare
+        // their values before trying to find a common runtime type.
+        if cmp && let Some(h) = self.fold_numeric(op, &l, &r, span) {
+            return h;
         }
-        if let Some(known) = self.cmp_out_of_range(hop, &l, &r) {
+        if cmp && let Some(known) = self.cmp_out_of_range(op, &l, &r) {
             return HirExpr {
                 kind: HirExprKind::Block(HirBlock {
                     label: None,
@@ -679,10 +641,6 @@ impl<'a> FnAnalyzer<'a> {
             };
         }
 
-        let cmp = matches!(
-            hop,
-            HirBinOp::Eq | HirBinOp::Ne | HirBinOp::Lt | HirBinOp::Le | HirBinOp::Gt | HirBinOp::Ge
-        );
         let (l, r) = if cmp {
             let lt = l.ty;
             (
@@ -699,7 +657,7 @@ impl<'a> FnAnalyzer<'a> {
         let operands = (l.ty, r.ty);
         let l = self.coerce(src.map(|(a, _)| a), l, pty);
         let r = self.coerce(src.map(|(_, b)| b), r, pty);
-        if !cmp && let Some(h) = self.fold_arithmetic(op, &l, &r, span) {
+        if !cmp && let Some(h) = self.fold_numeric(op, &l, &r, span) {
             return h;
         }
         if matches!(op, BinaryOp::Div | BinaryOp::Rem) {
@@ -806,24 +764,6 @@ impl<'a> FnAnalyzer<'a> {
         bin(HirBinOp::Div, bytes, n)
     }
 
-    /// Two integer constants compare at comptime.
-    fn cmp_constants(&self, op: HirBinOp, l: &HirExpr, r: &HirExpr) -> Option<bool> {
-        let (HirExprKind::Int(a), HirExprKind::Int(b)) = (&l.kind, &r.kind) else {
-            return None;
-        };
-        let types = &self.sema.types;
-        let ord = int_key(types, *a, l.ty).cmp(&int_key(types, *b, r.ty));
-        Some(match op {
-            HirBinOp::Eq => ord.is_eq(),
-            HirBinOp::Ne => ord.is_ne(),
-            HirBinOp::Lt => ord.is_lt(),
-            HirBinOp::Le => ord.is_le(),
-            HirBinOp::Gt => ord.is_gt(),
-            HirBinOp::Ge => ord.is_ge(),
-            _ => return None,
-        })
-    }
-
     /// A known float compared with an integer is converted exactly. The
     /// integer never has to fit in the significand of the float.
     fn float_cmp_integer(&mut self, e: HirExpr, other: TypeId) -> HirExpr {
@@ -837,39 +777,24 @@ impl<'a> FnAnalyzer<'a> {
     }
 
     /// A comparison whose result is fixed for all values of one operand.
-    fn cmp_out_of_range(&self, op: HirBinOp, l: &HirExpr, r: &HirExpr) -> Option<bool> {
-        let (c, c_ty, other_ty, c_left) = match (literal_val(&l.kind), literal_val(&r.kind)) {
-            (Some(c), None) => (c, l.ty, r.ty, true),
-            (None, Some(c)) => (c, r.ty, l.ty, false),
-            _ => return None,
-        };
-        let types = &self.sema.types;
-        let holds: fn(Ordering) -> bool = match op {
-            HirBinOp::Eq => |o| o.is_eq(),
-            HirBinOp::Ne => |o| o.is_ne(),
-            HirBinOp::Lt => |o| o.is_lt(),
-            HirBinOp::Le => |o| o.is_le(),
-            HirBinOp::Gt => |o| o.is_gt(),
-            HirBinOp::Ge => |o| o.is_ge(),
-            _ => return None,
-        };
-        let other = if c_left { r } else { l };
-        if matches!(op, HirBinOp::Eq | HirBinOp::Ne)
-            && let HirExprKind::UnionTag(base) = &other.kind
-            && let TypeKind::Union(u) = types.get(base.ty)
-            && u.tag_ty == Some(c_ty)
-            && let Some(i) = u.field_with_tag(types, &c)
-            && no_possible_value(types, u.fields[i].ty)
-        {
-            return Some(op == HirBinOp::Ne);
+    fn cmp_out_of_range(&self, op: BinaryOp, l: &HirExpr, r: &HirExpr) -> Option<bool> {
+        let (a, b) = (self.typed_operand(l), self.typed_operand(r));
+        if let Some(known) = self.sema.cmp_over_type(op, &a, &b) {
+            return Some(known);
         }
-        known_number_comparison(
-            types,
-            &TypedComptime::new(c_ty, c),
-            c_left,
-            other_ty,
-            op == HirBinOp::Ne,
-            holds,
-        )
+        let types = &self.sema.types;
+        if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
+            for (tag, other) in [(&a, r), (&b, l)] {
+                if let HirExprKind::UnionTag(base) = &other.kind
+                    && let TypeKind::Union(u) = types.get(base.ty)
+                    && u.tag_ty == Some(tag.ty)
+                    && let Some(i) = u.field_with_tag(types, &tag.val)
+                    && no_possible_value(types, u.fields[i].ty)
+                {
+                    return Some(op == BinaryOp::Ne);
+                }
+            }
+        }
+        None
     }
 }

@@ -385,6 +385,21 @@ pub fn main() u8 {
 }
 
 #[test]
+fn a_known_union_tag_in_a_loop_condition_skips_the_dead_body() {
+    run_zig_both(
+        r#"
+fn f(v: u8) u8 {
+    while (@typeInfo(@TypeOf(v)) == .pointer) { @compileError("unexpected pointer"); }
+    while (.int != @typeInfo(@TypeOf(v))) { @compileError("expected integer"); }
+    return v;
+}
+pub fn main() u8 { return f(42); }
+"#,
+        42,
+    );
+}
+
+#[test]
 fn comptime_type_info_and_inline_for() {
     run_zig_both(
         r#"

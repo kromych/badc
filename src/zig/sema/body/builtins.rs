@@ -291,12 +291,14 @@ impl<'a> FnAnalyzer<'a> {
             "intFromBool" => {
                 // A vector of `bool` converts lane by lane to a vector of `u1`.
                 let v = self.check_expr(args[0], Some(TypeId::BOOL));
-                let (v, ty) = match self.sema.types.get(v.ty).clone() {
-                    TypeKind::Vector(vt) if vt.child == TypeId::BOOL => {
-                        (v, self.sema.types.intern_vector(vt.len, TypeId::U1))
-                    }
-                    _ => (self.coerce_value(args[0], v, TypeId::BOOL), TypeId::U1),
+                let operand = self.typed_operand(&v);
+                let Some(result) = self.sema.int_from_bool(self.file, span, operand) else {
+                    return self.void_expr(span);
                 };
+                if !matches!(result.val, ComptimeVal::RuntimeValue) {
+                    return self.folded_operand(result, span);
+                }
+                let ty = result.ty;
                 HirExpr {
                     kind: HirExprKind::Cast {
                         kind: HirCastKind::BoolToInt,
@@ -937,15 +939,13 @@ impl<'a> FnAnalyzer<'a> {
                     return self.void_expr(span);
                 };
                 let v = self.check_expr(args[1], None);
-                let operand = self
-                    .constant_operand(&v)
-                    .unwrap_or_else(|| TypedComptime::new(v.ty, ComptimeVal::RuntimeValue));
+                let operand = self.typed_operand(&v);
                 let at = self.expr_span(args[1]);
                 let Some(result) = self.sema.reduce_value(self.file, at, Some(op), operand) else {
                     return self.void_expr(span);
                 };
                 if !matches!(result.val, ComptimeVal::RuntimeValue) {
-                    return self.comptime_to_hir(result, None, span);
+                    return self.folded_operand(result, span);
                 }
                 return HirExpr {
                     kind: HirExprKind::Reduce {
@@ -1128,16 +1128,20 @@ impl<'a> FnAnalyzer<'a> {
                     return self.void_expr(span);
                 };
                 if !matches!(result.val, ComptimeVal::RuntimeValue) {
-                    return self.comptime_to_hir(result, None, span);
+                    return self.folded_operand(result, span);
                 }
                 (HirBuiltinOp::MulAdd, ty, Vec::from(operands))
             }
             "clz" | "ctz" | "popCount" | "bitReverse" | "byteSwap" => {
                 let a = self.check_expr(args[0], None);
                 let at = self.expr_span(args[0]);
-                let Some(rty) = self.sema.bit_builtin_type(self.file, at, name, a.ty) else {
+                let operand = self.typed_operand(&a);
+                let Some(result) = self.sema.bit_builtin_value(self.file, at, name, operand) else {
                     return self.void_expr(span);
                 };
+                if !matches!(result.val, ComptimeVal::RuntimeValue) {
+                    return self.folded_operand(result, span);
+                }
                 let op = match name {
                     "clz" => HirBuiltinOp::Clz,
                     "ctz" => HirBuiltinOp::Ctz,
@@ -1145,7 +1149,7 @@ impl<'a> FnAnalyzer<'a> {
                     "bitReverse" => HirBuiltinOp::BitReverse,
                     _ => HirBuiltinOp::ByteSwap,
                 };
-                (op, rty, vec![a])
+                (op, result.ty, vec![a])
             }
             "divExact" | "divFloor" | "divCeil" | "divTrunc" | "mod" | "rem" => {
                 // Zig gives the operands no result type: they resolve as peers.

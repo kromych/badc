@@ -291,7 +291,12 @@ impl Sema {
     /// The comparison of a run-time integer with an integer constant that
     /// every value of the run-time operand's type gives, as Zig's
     /// `compareIntsOnlyPossibleResult` decides it.
-    fn cmp_over_type(&self, op: BinaryOp, lv: &TypedComptime, rv: &TypedComptime) -> Option<bool> {
+    pub(in crate::zig::sema) fn cmp_over_type(
+        &self,
+        op: BinaryOp,
+        lv: &TypedComptime,
+        rv: &TypedComptime,
+    ) -> Option<bool> {
         let (c, other_ty, c_left) = match (&lv.val, &rv.val) {
             (ComptimeVal::RuntimeValue, ComptimeVal::RuntimeValue) => return None,
             (ComptimeVal::RuntimeValue, _) => (rv, lv.ty, false),

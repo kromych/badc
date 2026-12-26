@@ -230,18 +230,27 @@ fn forward_result(
     }
 }
 
-/// The source name of each master in DWARF: the link name of its subprogram.
-pub(crate) fn master_debug_names(hir: &HirProgram) -> BTreeMap<String, String> {
-    (hir.procs.iter())
-        .filter_map(|p| match p.entry {
-            Some(HirEntry::Thunk {
-                master,
-                selector: 0,
-            }) => Some((
+/// Each ENTRY has its own name. The shared body takes the original
+/// subprogram's name from the thunk with selector zero.
+pub(crate) fn debug_names(hir: &HirProgram) -> BTreeMap<String, String> {
+    let mut names = BTreeMap::new();
+    for p in &hir.procs {
+        if p.is_external_only || matches!(p.entry, Some(HirEntry::Master)) || p.name.is_empty() {
+            continue;
+        }
+        if p.link_name != p.name {
+            names.insert(p.link_name.clone(), p.name.clone());
+        }
+        if let Some(HirEntry::Thunk {
+            master,
+            selector: 0,
+        }) = p.entry
+        {
+            names.insert(
                 hir.procs[master.0 as usize].link_name.clone(),
-                p.link_name.clone(),
-            )),
-            _ => None,
-        })
-        .collect()
+                p.name.clone(),
+            );
+        }
+    }
+    names
 }

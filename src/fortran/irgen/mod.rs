@@ -1343,7 +1343,7 @@ impl<'a> ModuleIrGen<'a> {
             dllmain_pc: None,
             source_files,
             dwarf_language: crate::badc_codegen::program::DW_LANG_C99,
-            debug_names: entry::master_debug_names(self.hir),
+            debug_names: entry::debug_names(self.hir),
             source_path,
             variables: self.variables,
             structs: self.structs,

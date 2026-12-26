@@ -4,6 +4,24 @@
 use super::*;
 
 #[test]
+fn debug_names_follow_the_subprogram_and_its_entry_headings() {
+    let prog = compile_source(
+        "subroutine first()\nreturn\nentry second()\nend subroutine first\n\
+         subroutine ordinary()\nend subroutine ordinary\n",
+    )
+    .unwrap();
+    let names = &prog.debug_names;
+    assert_eq!(
+        names.values().filter(|name| *name == "first").count(),
+        2,
+        "{names:?}"
+    );
+    for expected in ["second", "ordinary"] {
+        assert!(names.values().any(|name| name == expected), "{names:?}");
+    }
+}
+
+#[test]
 #[cfg(feature = "std")]
 fn subroutine_entries_share_the_body_and_its_saved_state() {
     let src = r#"

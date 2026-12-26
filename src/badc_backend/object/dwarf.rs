@@ -1350,6 +1350,7 @@ mod tests {
 
     /// A predicted early return follows its test, ahead of the signed frame
     /// path, and no row after the body restates the entry's rules.
+    #[cfg(all(feature = "optimizer", feature = "debuginfo", badc_aarch64))]
     #[test]
     fn debug_frame_takes_a_predicted_early_return_ahead_of_the_frame() {
         use crate::badc_codegen::aarch64::encode;
@@ -1388,6 +1389,7 @@ mod tests {
     /// The frame path signs x30 at the `PACIASP` past the entry's test, where
     /// the FDE flips the return-address state; the early return after the
     /// body states the entry's rules again, the return address unsigned.
+    #[cfg(all(feature = "optimizer", feature = "debuginfo", badc_aarch64))]
     #[test]
     fn debug_frame_signs_the_frame_path_past_an_early_return() {
         use crate::badc_codegen::aarch64::encode;

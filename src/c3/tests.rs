@@ -3165,6 +3165,35 @@ fn a_shared_module_path_prefers_the_imported_module() {
     assert_eq!(run_all(src), 7);
 }
 
+#[test]
+fn qualified_aliases_share_their_declaring_scope_across_symbol_kinds() {
+    let storage = r#"module storage;
+        const int COUNT = 4;
+        int value;
+        fn int get() => 2;
+        macro int one() => 1;
+    "#;
+    let facade = r#"module facade;
+        import storage;
+        alias TOTAL = storage::COUNT;
+        alias indirect = storage::value;
+        alias number = indirect;
+        alias fetch = storage::get;
+        alias delta = storage::one;
+    "#;
+    let app = r#"module app;
+        import facade;
+        $assert facade::TOTAL == 4;
+        fn int main() {
+            facade::number = 35;
+            return facade::number + facade::TOTAL + facade::fetch() + facade::delta();
+        }
+    "#;
+    for parts in [[storage, facade, app], [app, facade, storage]] {
+        assert_eq!(run_all(&parts.join("\n")), 42);
+    }
+}
+
 /// A macro call without an argument for a parameter that has no default
 /// is refused with c3c 0.8.7's message.
 #[test]

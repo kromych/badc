@@ -12,6 +12,7 @@ mod featdef;
 mod fold;
 pub use featdef::is_builtin_feature;
 mod generics;
+mod names;
 mod safety;
 mod stmt;
 mod tags;

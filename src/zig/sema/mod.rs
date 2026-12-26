@@ -936,6 +936,12 @@ impl Sema {
         }
     }
 
+    /// Token to point at when an operand fails a semantic check. The full
+    /// expression range is still used for source containment and traversal.
+    fn expr_span(&self, file: FileId, expr: ExprId) -> Span {
+        self.files[file.0 as usize].ast.expr(expr).diagnostic_span()
+    }
+
     // Each independent test can fail. Keep its diagnostic even when an
     // earlier file has already exhausted a single program's allowance.
     fn diagnostic_limit(&self) -> usize {

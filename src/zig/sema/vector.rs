@@ -70,8 +70,7 @@ impl Sema {
         elem: TypeId,
         pred: TypeId,
     ) -> Option<(TypeId, TypeId)> {
-        let ast = &self.files[file.0 as usize].ast;
-        let (elem_at, pred_at) = (ast.expr(args[0]).span, ast.expr(args[1]).span);
+        let (elem_at, pred_at) = (self.expr_span(file, args[0]), self.expr_span(file, args[1]));
         self.check_lane_type(file, elem_at, elem)?;
         let len = self.vector_len(file, pred_at, pred, None)?;
         Some((
@@ -88,8 +87,7 @@ impl Sema {
         input: [TypeId; 2],
         mask: Option<TypedComptime>,
     ) -> Option<Shuffle> {
-        let ast = &self.files[file.0 as usize].ast;
-        let [elem_at, a_at, b_at, at] = [0, 1, 2, 3].map(|i| ast.expr(args[i]).span);
+        let [elem_at, a_at, b_at, at] = [0, 1, 2, 3].map(|i| self.expr_span(file, args[i]));
         self.check_lane_type(file, elem_at, elem)?;
         let Some(mask) = mask.filter(|m| !m.val.holds_runtime()) else {
             self.err_with_notes(

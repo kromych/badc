@@ -702,11 +702,22 @@ impl<'a> FnAnalyzer<'a> {
         if !cmp && let Some(h) = self.fold_arithmetic(op, &l, &r, span) {
             return h;
         }
-        if !self
-            .sema
-            .check_runtime_division(self.file, span, op, operands, pty)
-        {
-            return self.void_expr(span);
+        if matches!(op, BinaryOp::Div | BinaryOp::Rem) {
+            let known = |e| {
+                if op == BinaryOp::Rem {
+                    self.constant_operand(e).map(|v| v.val)
+                } else {
+                    None
+                }
+            };
+            let (x, y) = (known(&l), known(&r));
+            let args = [(operands.0, x.as_ref()), (operands.1, y.as_ref())];
+            if !self
+                .sema
+                .check_runtime_division(self.file, span, op, args, pty)
+            {
+                return self.void_expr(span);
+            }
         }
 
         let res_ty = if matches!(

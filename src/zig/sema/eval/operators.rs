@@ -220,7 +220,7 @@ impl Sema {
                     self.end_speculation(cp, known.is_some());
                     return bool_val(known.map_or(ComptimeVal::RuntimeValue, ComptimeVal::Bool));
                 }
-                let lspan = self.files[file.0 as usize].ast.expr(lhs_expr).span;
+                let lspan = self.expr_span(file, lhs_expr);
                 let Some(lb) = self.comptime_cond(file, lspan, &lv) else {
                     return EvalFlow::Err;
                 };
@@ -234,7 +234,7 @@ impl Sema {
                 if matches!(rv.val, ComptimeVal::RuntimeValue) {
                     return bool_val(ComptimeVal::RuntimeValue);
                 }
-                let rspan = self.files[file.0 as usize].ast.expr(rhs_expr).span;
+                let rspan = self.expr_span(file, rhs_expr);
                 return match self.comptime_cond(file, rspan, &rv) {
                     Some(b) => bool_val(ComptimeVal::Bool(b)),
                     None => EvalFlow::Err,
@@ -311,13 +311,14 @@ impl Sema {
     }
 
     /// A signed division needs an explicit rounding direction once either
-    /// operand is unknown. Remainder also needs a sign rule on floats.
+    /// operand is unknown. Remainder needs a sign rule only if an original
+    /// operand can be negative, even when its peer is signed.
     pub(in crate::zig::sema) fn check_runtime_division(
         &mut self,
         file: FileId,
         span: Span,
         op: BinaryOp,
-        operands: (TypeId, TypeId),
+        operands: [(TypeId, Option<&ComptimeVal>); 2],
         peer: TypeId,
     ) -> bool {
         if !matches!(op, BinaryOp::Div | BinaryOp::Rem) {
@@ -328,7 +329,26 @@ impl Sema {
         if !(signed || op == BinaryOp::Rem && self.types.is_float(scalar)) {
             return true;
         }
-        self.report_division(file, span, op, operands);
+        if op == BinaryOp::Rem {
+            let nonnegative = |v: &ComptimeVal| match v {
+                ComptimeVal::Int(x) => *x >= 0,
+                ComptimeVal::BigInt(x) => !x.is_neg(),
+                ComptimeVal::Float(x) => x.compare(F128::ZERO).is_some_and(Ordering::is_ge),
+                _ => false,
+            };
+            if operands.into_iter().all(|(ty, value)| {
+                let elem = self.types.scalar_type(ty);
+                matches!(self.types.int_info(elem), Some((false, _)))
+                    || match value {
+                        Some(ComptimeVal::Vector(lanes)) => lanes.iter().all(nonnegative),
+                        Some(v) => nonnegative(v),
+                        None => false,
+                    }
+            }) {
+                return true;
+            }
+        }
+        self.report_division(file, span, op, (operands[0].0, operands[1].0));
         false
     }
 
@@ -402,7 +422,8 @@ impl Sema {
             } else {
                 self.peer_type_at(file, span, (lv.ty, None), (rv.ty, None))
             };
-            if !self.check_runtime_division(file, span, op, (lv.ty, rv.ty), res_ty) {
+            let operands = [(lv.ty, Some(&lv.val)), (rv.ty, Some(&rv.val))];
+            if !self.check_runtime_division(file, span, op, operands, res_ty) {
                 return EvalFlow::Err;
             }
             return EvalFlow::Value(TypedComptime::new(res_ty, ComptimeVal::RuntimeValue));

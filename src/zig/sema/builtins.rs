@@ -355,7 +355,7 @@ impl Sema {
                         }
                         _ => cv.ty,
                     };
-                    peers.push((ty, Some(self.files[file.0 as usize].ast.expr(a).span)));
+                    peers.push((ty, Some(self.expr_span(file, a))));
                 }
                 let res_ty = self.peer_types_at(file, span, &peers);
                 Some(TypedComptime::new(TypeId::TYPE, ComptimeVal::Type(res_ty)))
@@ -376,7 +376,7 @@ impl Sema {
             }
             "sizeOf" => {
                 let ty = self.arg_type(file, cid, frame, *args.first()?)?;
-                let at = self.files[file.0 as usize].ast.expr(args[0]).span;
+                let at = self.expr_span(file, args[0]);
                 if !self.ensure_layout_resolved(file, at, ty, LayoutReason::SizeOf) {
                     return None;
                 }
@@ -388,7 +388,7 @@ impl Sema {
             }
             "bitSizeOf" => {
                 let ty = self.arg_type(file, cid, frame, *args.first()?)?;
-                let at = self.files[file.0 as usize].ast.expr(args[0]).span;
+                let at = self.expr_span(file, args[0]);
                 if !self.ensure_layout_resolved(file, at, ty, LayoutReason::SizeOf) {
                     return None;
                 }
@@ -400,7 +400,7 @@ impl Sema {
             }
             "alignOf" => {
                 let ty = self.arg_type(file, cid, frame, *args.first()?)?;
-                let at = self.files[file.0 as usize].ast.expr(args[0]).span;
+                let at = self.expr_span(file, args[0]);
                 if !self.ensure_layout_resolved(file, at, ty, LayoutReason::AlignOf) {
                     return None;
                 }
@@ -475,7 +475,7 @@ impl Sema {
                     _ => None,
                 };
                 let Some(fty) = fty else {
-                    let at = self.files[file.0 as usize].ast.expr(args[1]).span;
+                    let at = self.expr_span(file, args[1]);
                     let fname = String::from(fname);
                     self.report_missing_field(file, at, ty, &fname);
                     return None;
@@ -493,7 +493,7 @@ impl Sema {
                     self.err(file, span, "@fieldParentPtr must have a known result type");
                     return None;
                 };
-                let at = |e: ExprId| self.files[file.0 as usize].ast.expr(e).span;
+                let at = |e: ExprId| self.expr_span(file, e);
                 let spans = (at(args[0]), at(args[1]), span);
                 self.comptime_field_parent_ptr(file, spans, (&fname, args[1]), ptr, dst)
             }
@@ -505,7 +505,7 @@ impl Sema {
                 let ty = base.ty;
                 let v = self.eval_comptime_field_access(file, cid, base, fname, span);
                 if v.is_none() {
-                    let at = self.files[file.0 as usize].ast.expr(*args.get(1)?).span;
+                    let at = self.expr_span(file, *args.get(1)?);
                     self.report_missing_field(file, at, ty, fname);
                 }
                 v
@@ -556,7 +556,7 @@ impl Sema {
                 }
                 let ty = if name == "wasmMemoryGrow" {
                     let delta = self.arg_val(file, cid, frame, args[1], Some(TypeId::USIZE))?;
-                    let at = self.files[file.0 as usize].ast.expr(args[1]).span;
+                    let at = self.expr_span(file, args[1]);
                     if delta.val.holds_runtime() {
                         if !self.coercion_ok(delta.ty, TypeId::USIZE, false) {
                             self.err_coercion(file, at, delta.ty, TypeId::USIZE);
@@ -620,7 +620,7 @@ impl Sema {
             }
             "extern" => {
                 let ty = self.arg_type(file, cid, frame, *args.first()?)?;
-                let ty_span = self.files[file.0 as usize].ast.expr(args[0]).span;
+                let ty_span = self.expr_span(file, args[0]);
                 let opt = options::EXTERN_OPTIONS;
                 let opts = self.builtin_option((file, cid), frame, *args.get(1)?, opt, false);
                 self.extern_symbol((file, span), (ty, ty_span), &opts.known()?)
@@ -697,7 +697,7 @@ impl Sema {
             }
             "memset" => {
                 let dst = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let at = self.files[file.0 as usize].ast.expr(args[0]).span;
+                let at = self.expr_span(file, args[0]);
                 let elem = self.memset_element(file, at, dst.ty)?;
                 let val = self.arg_val(file, cid, frame, *args.get(1)?, Some(elem))?;
                 let val = self.coerce_comptime(file, span, val, elem);
@@ -948,7 +948,7 @@ impl Sema {
             | "intFromFloat" => {
                 let dst = self.require_result_type(file, span, name, target_ty)?;
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let at = self.files[file.0 as usize].ast.expr(args[0]).span;
+                let at = self.expr_span(file, args[0]);
                 if !self.check_cast_types(file, span, name, dst, at, val.ty) {
                     return None;
                 }
@@ -1012,7 +1012,7 @@ impl Sema {
                 let dst = self.require_result_type(file, span, name, target_ty)?;
                 self.ensure_type_laid_out(dst);
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let at = self.files[file.0 as usize].ast.expr(args[0]).span;
+                let at = self.expr_span(file, args[0]);
                 if !self.check_cast_types(file, span, name, dst, at, val.ty) {
                     return None;
                 }
@@ -1186,8 +1186,7 @@ impl Sema {
                 let &[lhs, rhs] = args else { return None };
                 let a = self.arg_val(file, cid, frame, lhs, None)?;
                 let b = self.arg_val(file, cid, frame, rhs, None)?;
-                let ast = &self.files[file.0 as usize].ast;
-                let (a_at, b_at) = (ast.expr(lhs).span, ast.expr(rhs).span);
+                let (a_at, b_at) = (self.expr_span(file, lhs), self.expr_span(file, rhs));
                 let ty = self.peer_type_at(file, span, (a.ty, Some(a_at)), (b.ty, Some(b_at)));
                 let a = self.coerce_comptime(file, span, a, ty);
                 let b = self.coerce_comptime(file, span, b, ty);
@@ -1199,7 +1198,7 @@ impl Sema {
             "bitCast" => {
                 let dst = self.require_result_type(file, span, name, target_ty)?;
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let at = self.files[file.0 as usize].ast.expr(args[0]).span;
+                let at = self.expr_span(file, args[0]);
                 self.check_bitcast(file, span, at, val.ty, dst);
                 Some(self.comptime_bitcast(val, dst))
             }
@@ -1207,7 +1206,7 @@ impl Sema {
                 let is_max = name == "max";
                 let mut vals = Vec::with_capacity(args.len());
                 for &a in args {
-                    let at = self.files[file.0 as usize].ast.expr(a).span;
+                    let at = self.expr_span(file, a);
                     let v = self.arg_val(file, cid, frame, a, None)?;
                     if !self.check_numeric_operand(file, at, name, v.ty) {
                         return None;
@@ -1218,7 +1217,7 @@ impl Sema {
             }
             "abs" => {
                 let v = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let at = self.files[file.0 as usize].ast.expr(args[0]).span;
+                let at = self.expr_span(file, args[0]);
                 if !self.check_numeric_operand(file, at, name, v.ty) {
                     return None;
                 }
@@ -1231,7 +1230,7 @@ impl Sema {
                     .filter(|&t| self.types.is_int(t))
                     .filter(|_| rounds);
                 let arg = *args.first()?;
-                let at = self.files[file.0 as usize].ast.expr(arg).span;
+                let at = self.expr_span(file, arg);
                 let operand = self.float_operand_loc(file, at, name, target_ty).ok()?;
                 let v = self.arg_val_rl(file, cid, frame, arg, &operand)?;
                 let v = match operand {
@@ -1253,7 +1252,7 @@ impl Sema {
                 let ty = self.arg_type(file, cid, frame, dst)?;
                 let mut operand = |arg| {
                     let v = self.arg_val(file, cid, frame, arg, Some(ty))?;
-                    let at = self.files[file.0 as usize].ast.expr(arg).span;
+                    let at = self.expr_span(file, arg);
                     Some(self.coerce_comptime(file, at, v, ty).val)
                 };
                 let values = [operand(a)?, operand(b)?, operand(c)?];
@@ -1267,7 +1266,7 @@ impl Sema {
             }
             "popCount" | "clz" | "ctz" | "bitReverse" | "byteSwap" => {
                 let v = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let at = self.files[file.0 as usize].ast.expr(args[0]).span;
+                let at = self.expr_span(file, args[0]);
                 let rty = self.bit_builtin_type(file, at, name, v.ty)?;
                 let elem_ty = self.types.scalar_type(v.ty);
                 let elem_rty = self.types.scalar_type(rty);
@@ -1289,7 +1288,7 @@ impl Sema {
                 let &[lhs, rhs] = args else { return None };
                 let a = self.arg_val(file, cid, frame, lhs, None)?;
                 let count = self.shift_builtin_count_type(file, span, name, lhs, a.ty)?;
-                let at = self.files[file.0 as usize].ast.expr(rhs).span;
+                let at = self.expr_span(file, rhs);
                 let cp = self.checkpoint();
                 let b = self.arg_val(file, cid, frame, rhs, Some(count))?;
                 let b = self.coerce_comptime(file, at, b, count);
@@ -1340,8 +1339,7 @@ impl Sema {
                 let b = self.arg_val(file, cid, frame, args[2], None)?;
                 let mask = self.arg_val(file, cid, frame, args[3], None)?;
                 let plan = self.shuffle_plan(file, args, elem, [a.ty, b.ty], Some(mask))?;
-                let ast = &self.files[file.0 as usize].ast;
-                let (a_at, b_at) = (ast.expr(args[1]).span, ast.expr(args[2]).span);
+                let (a_at, b_at) = (self.expr_span(file, args[1]), self.expr_span(file, args[2]));
                 let a = self.coerce_comptime(file, a_at, a, plan.a);
                 let b = self.coerce_comptime(file, b_at, b, plan.b);
                 let mut out = Vec::with_capacity(plan.mask.len());
@@ -1361,8 +1359,7 @@ impl Sema {
                 let (mask, result) = self.select_types(file, args, elem, pred.ty)?;
                 let a = self.arg_val(file, cid, frame, args[2], None)?;
                 let b = self.arg_val(file, cid, frame, args[3], None)?;
-                let ast = &self.files[file.0 as usize].ast;
-                let [p_at, a_at, b_at] = [1, 2, 3].map(|i| ast.expr(args[i]).span);
+                let [p_at, a_at, b_at] = [1, 2, 3].map(|i| self.expr_span(file, args[i]));
                 let pred = self.coerce_comptime(file, p_at, pred, mask);
                 let a = self.coerce_comptime(file, a_at, a, result);
                 let b = self.coerce_comptime(file, b_at, b, result);
@@ -1388,14 +1385,14 @@ impl Sema {
             }
             "reduce" => {
                 let opt = options::REDUCE_OP;
-                let at = self.files[file.0 as usize].ast.expr(args[0]).span;
+                let at = self.expr_span(file, args[0]);
                 let op = match self.builtin_option((file, cid), frame, args[0], opt, false) {
                     Operand::Known(cv) => Some(self.reduce_op(file, at, &cv)?),
                     Operand::Runtime => None,
                     Operand::Failed => return None,
                 };
                 let v = self.arg_val(file, cid, frame, args[1], None)?;
-                let at = self.files[file.0 as usize].ast.expr(args[1]).span;
+                let at = self.expr_span(file, args[1]);
                 self.reduce_value(file, at, op, v)
             }
             _ => {
@@ -2469,7 +2466,7 @@ impl Sema {
         let at = if overflow {
             span
         } else {
-            self.files[file.0 as usize].ast.expr(lhs).span
+            self.expr_span(file, lhs)
         };
         let found = self.types.type_name(self.types.scalar_type(ty));
         self.err(

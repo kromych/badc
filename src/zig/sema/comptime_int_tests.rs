@@ -45,6 +45,30 @@ fn signed_division_and_remainder_need_a_rule_at_run_time() {
     .expect("explicit runtime rules and known operands");
 }
 
+#[test]
+fn an_unsigned_operand_and_a_nonnegative_signed_constant_have_unambiguous_remainder() {
+    analyze_source(
+        "export fn f(x: u8) i32 { const d: i32 = 5; \
+         if (@TypeOf(x % d) != i32) @compileError(\"type\"); \
+         return x % d + d % x; }",
+    )
+    .expect("both orders, including a runtime operand under @TypeOf");
+    for expr in ["x % @as(i32, -5)", "@as(i32, -5) % x", "x / @as(i32, 5)"] {
+        let src = format!("export fn f(x: u8) void {{ _ = {expr}; }}");
+        let errs = analyze_source(&src).expect_err(&src);
+        assert!(errs[0].message.contains("must use @"), "{src}: {errs:?}");
+    }
+    let vector = |first| {
+        format!(
+            "fn f(x: @Vector(2, u8)) void {{ _ = x % @Vector(2, i32){{ {first}, 4 }}; }} \
+             export fn g() void {{ f(.{{3, 4}}); }}"
+        )
+    };
+    analyze_source(&vector(5)).expect("every lane is nonnegative");
+    let errors = analyze_source(&vector(-5)).expect_err("one ambiguous lane");
+    assert!(errors[0].message.contains("must use @rem or @mod"));
+}
+
 /// Analyzes every case as a container-level `comptime` block on its own
 /// line and returns the cases whose outcome differs from the expected one.
 /// Sema keeps the first 32 errors, so a source holds at most 16 cases that

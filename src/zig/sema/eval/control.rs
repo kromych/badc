@@ -218,7 +218,7 @@ impl Sema {
                 ) {
                     return match self.eval_expr_flow(file, cid, frame, *rhs, None) {
                         EvalFlow::Value(v) => {
-                            let span = self.files[file.0 as usize].ast.expr(*rhs).span;
+                            let span = self.expr_span(file, *rhs);
                             if !self.ensure_result_non_error(file, span, v.ty) {
                                 return EvalFlow::Err;
                             }
@@ -307,7 +307,7 @@ impl Sema {
         capture: Option<&Capture>,
         else_capture: Option<&Capture>,
     ) -> bool {
-        let at = self.files[file.0 as usize].ast.expr(cond).span;
+        let at = self.expr_span(file, cond);
         let want = match (capture, else_capture, self.types.get(ty)) {
             (_, _, TypeKind::NoReturn) => return true,
             (None, Some(_), TypeKind::ErrorUnion { payload, .. })
@@ -428,7 +428,7 @@ impl Sema {
                 _ => EvalFlow::Err,
             },
             _ => {
-                let cspan = self.files[file.0 as usize].ast.expr(cond).span;
+                let cspan = self.expr_span(file, cond);
                 let Some(taken) = self.comptime_cond(file, cspan, &cv) else {
                     return EvalFlow::Err;
                 };
@@ -477,7 +477,7 @@ impl Sema {
                 None => EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void)),
             };
             frame.pop_scope();
-            let at = body.map(|b| self.files[file.0 as usize].ast.expr(b).span);
+            let at = body.map(|b| self.expr_span(file, b));
             match flow {
                 EvalFlow::Value(v) if res.0 == TypeId::NORETURN => res = (v.ty, at),
                 EvalFlow::Value(v) => {
@@ -510,7 +510,7 @@ impl Sema {
         loop {
             self.eval_steps += 1;
             if self.eval_steps > self.eval_quota {
-                let span = self.files[file.0 as usize].ast.expr(cond).span;
+                let span = self.expr_span(file, cond);
                 self.err(file, span, "comptime evaluation exceeded branch quota");
                 return EvalFlow::Err;
             }
@@ -540,7 +540,7 @@ impl Sema {
                     _ => (false, None, None),
                 },
                 _ => {
-                    let cspan = self.files[file.0 as usize].ast.expr(cond).span;
+                    let cspan = self.expr_span(file, cond);
                     match self.comptime_cond(file, cspan, &cv) {
                         Some(b) => (b, None, None),
                         None => return EvalFlow::Err,
@@ -679,7 +679,7 @@ impl Sema {
         for i in 0..count {
             self.eval_steps += 1;
             if self.eval_steps > self.eval_quota {
-                let span = self.files[file.0 as usize].ast.expr(body).span;
+                let span = self.expr_span(file, body);
                 self.err(file, span, "comptime evaluation exceeded branch quota");
                 return EvalFlow::Err;
             }
@@ -782,7 +782,7 @@ impl Sema {
     fn used_result(&mut self, file: FileId, e: ExprId, flow: EvalFlow) -> EvalFlow {
         match flow {
             EvalFlow::Value(v) => {
-                let span = self.files[file.0 as usize].ast.expr(e).span;
+                let span = self.expr_span(file, e);
                 match self.ensure_result_used(file, span, v.ty) {
                     true => EvalFlow::Value(v),
                     false => EvalFlow::Err,
@@ -846,11 +846,11 @@ impl Sema {
                 } if cl.as_deref() == Some(label) => {
                     self.eval_steps += 1;
                     if self.eval_steps > self.eval_quota {
-                        let span = self.files[file.0 as usize].ast.expr(cond_expr).span;
+                        let span = self.expr_span(file, cond_expr);
                         self.err(file, span, "comptime evaluation exceeded branch quota");
                         break EvalFlow::Err;
                     }
-                    let span = self.files[file.0 as usize].ast.expr(cond_expr).span;
+                    let span = self.expr_span(file, cond_expr);
                     cur_cond = self.coerce_comptime(file, span, next_val, operand_ty);
                 }
                 EvalFlow::Break { label: bl, value } if bl.as_deref() == Some(label) => {
@@ -956,7 +956,7 @@ impl Sema {
                 };
                 let place = self.types.field_place(attrs, cond.ty, i);
                 let fptr = self.types.place_ptr(u.fields[i].ty, place);
-                let at = self.files[file.0 as usize].ast.expr(*ce).span;
+                let at = self.expr_span(file, *ce);
                 result.ty =
                     self.peer_type_at(file, prong.span, (result.ty, None), (fptr, Some(at)));
             }
@@ -1062,7 +1062,7 @@ impl Sema {
         target_ty: Option<TypeId>,
     ) -> EvalFlow {
         if cur_cond.val.holds_runtime() && !self.typeof_operand {
-            let span = self.files[file.0 as usize].ast.expr(cond_expr).span;
+            let span = self.expr_span(file, cond_expr);
             self.err(file, span, "unable to resolve comptime value");
             return EvalFlow::Err;
         }
@@ -1117,7 +1117,7 @@ impl Sema {
             }
         }
         let Some(prong) = matched.or(else_prong) else {
-            let span = self.files[file.0 as usize].ast.expr(cond_expr).span;
+            let span = self.expr_span(file, cond_expr);
             self.err(file, span, "no matching switch prong at comptime");
             return EvalFlow::Err;
         };

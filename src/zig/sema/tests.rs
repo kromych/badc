@@ -52,6 +52,22 @@ fn binary_errors_name_the_operator_at_runtime_and_comptime() {
             "signed integers must use",
         ),
         ("comptime { _ = 7 / 0; }", "/", "division by zero"),
+        (
+            "comptime { const z: f64 = @floor(1 + 1); _ = z; }",
+            "+",
+            "expected float or vector type",
+        ),
+        (
+            "comptime { _ = @popCount(false and true); }",
+            "and",
+            "expected integer or vector",
+        ),
+        (
+            "export fn f(x: bool) void { _ = @popCount(x and true); }",
+            "and",
+            "expected integer or vector",
+        ),
+        ("comptime { if (1 + 1) {} }", "+", "expected type `bool`"),
     ] {
         let errors = analyze_source(src).expect_err(src);
         let err = &errors[0];

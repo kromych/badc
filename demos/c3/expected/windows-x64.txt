@@ -1943,6 +1943,7 @@ suite weak/weak_mismatch_fn.c3
 suite weak/weak_test.c3t
 suite-lines any/casting_voidptr_to_any.c3
 suite-lines any/interface_fault.c3
+suite-lines any/interface_inheritance_fail.c3
 suite-lines any/interface_name_shadow.c3
 suite-lines any/interface_no_fn.c3
 suite-lines any/interface_optional.c3
@@ -1953,6 +1954,7 @@ suite-lines arrays/array_limit.c3
 suite-lines arrays/array_limit_const.c3
 suite-lines arrays/array_of_inferred_array.c3
 suite-lines arrays/compare_fnptr_and_other_in_slice.c3
+suite-lines arrays/global_array_non_const.c3
 suite-lines arrays/global_init_array_out_of_range.c3
 suite-lines arrays/infer_multiple_err.c3
 suite-lines arrays/inferred_array_slice_fail.c3
@@ -1966,11 +1968,13 @@ suite-lines arrays/subscript_error.c3
 suite-lines asm/naked_rethrow.c3
 suite-lines assert/assert_arguments_ct.c3
 suite-lines assert/assert_with_void.c3
+suite-lines assert/format_ct_assert.c3
 suite-lines assert/global_static_assert_not_constant.c3
 suite-lines assert/local_static_assert_not_constant.c3
 suite-lines assert/static_assert.c3
 suite-lines assignment/assign_to_a_const_subscript.c3
 suite-lines assignment/var_variable.c3
+suite-lines attributes/attr_eval_with_return.c3
 suite-lines attributes/attr_link_err.c3
 suite-lines attributes/attr_not_imported.c3
 suite-lines attributes/attrdef_err.c3
@@ -2004,11 +2008,13 @@ suite-lines bitstruct/cast_bitstruct_as_const_value_fail.c3
 suite-lines bitstruct/designated_init_range_overflow.c3
 suite-lines bitstruct/fault_to_arrptr.c3
 suite-lines bitstruct/invalid_bitstruct_member_types.c3
+suite-lines bitstruct/invalid_bitstruct_name_other_ident.c3
 suite-lines bitstruct/invalid_bitstruct_type.c3
 suite-lines bitstruct/invalid_empty_struct_union.c3
 suite-lines bitstruct/missing_bitstruct_type.c3
 suite-lines builtins/builtin_alignment_too_large.c3
 suite-lines builtins/builtin_crash_example.c3
+suite-lines builtins/builtin_crash_example2.c3
 suite-lines builtins/builtin_named.c3
 suite-lines builtins/builtin_props.c3
 suite-lines builtins/builtin_subscript.c3
@@ -2034,6 +2040,7 @@ suite-lines cast/cast_empty_string_to_array.c3
 suite-lines cast/cast_enum_to_distinct_of_enum.c3
 suite-lines cast/cast_enum_to_int_message.c3
 suite-lines cast/cast_error_hints_optional.c3
+suite-lines cast/cast_explicit_slice_to_pointer.c3
 suite-lines cast/cast_float16_bfloat_implicit.c3
 suite-lines cast/cast_inline_distinct_signed_to_unsigned.c3
 suite-lines cast/cast_int_ptr_errors.c3
@@ -2056,10 +2063,12 @@ suite-lines cast/implicit_void_ptr_deep.c3
 suite-lines cast/inner_type_cast.c3
 suite-lines cast/out_of_range_unlong.c3
 suite-lines cast/ptrdiff.c3
+suite-lines cast/slice_to_array_ptr.c3
 suite-lines cast/top_down_cast_fails.c3
 suite-lines comments/complex_nesting.c3
 suite-lines compile_time/access_typecall_property.c3
 suite-lines compile_time/add_to_ct_undefined.c3
+suite-lines compile_time/compile_time_untyped.c3
 suite-lines compile_time/concat_invalid_reflect.c3t
 suite-lines compile_time/concat_slice_array.c3
 suite-lines compile_time/ct_assert_bug.c3
@@ -2089,6 +2098,7 @@ suite-lines compile_time/featdef_missing_eos.c3
 suite-lines compile_time/featdef_redecl_errors.c3
 suite-lines compile_time/featdef_resolve_errors.c3
 suite-lines compile_time/inc_non_defined_ct.c3
+suite-lines compile_time/not_cost.c3
 suite-lines compile_time/not_yet_initialized.c3
 suite-lines compile_time/reflect_generics_no_generic.c3
 suite-lines compile_time/typefrom_errors.c3t
@@ -2102,6 +2112,7 @@ suite-lines compile_time/undefined_arg_type.c3
 suite-lines compile_time/untyped_list_rtype.c3
 suite-lines compile_time/var_must_be_ct.c3
 suite-lines compile_time_introspection/ct_defined_body.c3
+suite-lines compile_time_introspection/ct_tags_none.c3
 suite-lines compile_time_introspection/defined_decl.c3
 suite-lines compile_time_introspection/defined_err.c3
 suite-lines compile_time_introspection/defined_slice_invalid_type.c3
@@ -2181,6 +2192,7 @@ suite-lines dynamic/same_method_twice.c3
 suite-lines enumerations/associated_value_not_lvalue.c3
 suite-lines enumerations/cast_to_wrong.c3
 suite-lines enumerations/constdef_lookup.c3
+suite-lines enumerations/constdef_self_ref.c3
 suite-lines enumerations/empty_enum.c3
 suite-lines enumerations/enum_cast_error.c3
 suite-lines enumerations/enum_const_inline_interface.c3
@@ -2196,6 +2208,7 @@ suite-lines enumerations/enum_vector_ordinal.c3
 suite-lines enumerations/enum_void_associated_value.c3
 suite-lines enumerations/enum_with_associated_value_decl.c3
 suite-lines enumerations/enum_with_bad_overload.c3
+suite-lines enumerations/inc_assign.c3
 suite-lines enumerations/inc_assign_enum_vector.c3
 suite-lines enumerations/lookup_errors.c3
 suite-lines enumerations/missing_type.c3
@@ -2238,7 +2251,9 @@ suite-lines expressions/bad_number_args_2096.c3
 suite-lines expressions/call_arg_types.c3
 suite-lines expressions/casts/cast_const.c3
 suite-lines expressions/casts/cast_enum_const_to_distinct.c3
+suite-lines expressions/casts/cast_enum_to_various.c3
 suite-lines expressions/casts/cast_failable.c3
+suite-lines expressions/casts/cast_func_to_various.c3
 suite-lines expressions/casts/cast_implicit_inline_distinct.c3
 suite-lines expressions/casts/cast_to_nonscalar.c3
 suite-lines expressions/casts/cast_vector_fail.c3
@@ -2255,6 +2270,7 @@ suite-lines expressions/const_array_shift_typedef.c3
 suite-lines expressions/ct_void_assign.c3
 suite-lines expressions/defined_overlapping_swizzle.c3
 suite-lines expressions/discarded_binary.c3
+suite-lines expressions/enum_ct_sub.c3t
 suite-lines expressions/fail_index_usize.c3
 suite-lines expressions/keyword_expression.c3
 suite-lines expressions/negate_int.c3
@@ -2308,6 +2324,7 @@ suite-lines functions/vaarg_no_name_macro.c3
 suite-lines functions/vaarg_raw.c3
 suite-lines functions/vaarg_regression.c3
 suite-lines functions/vararg_argument_fails.c3
+suite-lines functions/vararg_then_param_no_args.c3
 suite-lines functions/void_params.c3
 suite-lines generic/different_generic_def.c3
 suite-lines generic/generic_but_builtin_crash.c3
@@ -2362,6 +2379,8 @@ suite-lines initializer_lists/disallowed_lists.c3
 suite-lines initializer_lists/init_any_interface.c3
 suite-lines initializer_lists/initializers_to_macros.c3
 suite-lines initializer_lists/zero_inferred_array.c3
+suite-lines interfaces/interface_inherit_cycle_fail.c3
+suite-lines interfaces/interface_no_use.c3
 suite-lines lambda/lambda_broken_in_expr.c3
 suite-lines lambda/lambda_checks.c3
 suite-lines lambda/lambda_error_reported_once.c3
@@ -2384,6 +2403,7 @@ suite-lines macros/body_arg_is_keyword.c3
 suite-lines macros/body_ref_param.c3
 suite-lines macros/empty_vaarg_splat_inferred.c3
 suite-lines macros/hash_ident.c3
+suite-lines macros/hash_ident_folding.c3
 suite-lines macros/implicit_return_opt.c3
 suite-lines macros/macro_arg_out_of_order.c3
 suite-lines macros/macro_body_as_value.c3
@@ -2406,6 +2426,7 @@ suite-lines macros/param_trace_definition.c3
 suite-lines macros/trailing_body_named.c3
 suite-lines macros/trailing_body_type.c3
 suite-lines macros/vasplat_function_call.c3
+suite-lines macros/vasplat_range_fail.c3
 suite-lines methods/ambiguous_equals.c3
 suite-lines methods/assign_to_method.c3
 suite-lines methods/dynamic_method_fails.c3
@@ -2491,6 +2512,7 @@ suite-lines struct/empty_struct_if.c3
 suite-lines struct/flex_array_comparison.c3
 suite-lines struct/flex_array_max_type.c3
 suite-lines struct/flex_array_struct_err.c3
+suite-lines struct/flex_more_errors.c3
 suite-lines struct/flexible_array_resolve.c3
 suite-lines struct/inner_struct_name.c3
 suite-lines struct/lengthof_inline_member.c3
@@ -2539,7 +2561,9 @@ suite-lines variables/consts.c3
 suite-lines variables/noinit_with_val.c3
 suite-lines vector/optional_swizzle_assign.c3
 suite-lines vector/slice_to_vector_but_not_allowed_base.c3
+suite-lines vector/swizzling.c3
 suite-lines vector/vec_compare_int.c3
+suite-lines vector/vector_conversion_scalar.c3
 suite-lines vector/vector_inc_dec_invalid.c3
 suite-lines vector/vector_init_swizzle.c3
 suite-lines vector/vector_limit.c3
@@ -2558,6 +2582,7 @@ suite-lines visibility/private_import.c3
 suite-lines visibility/private_import2.c3
 suite-lines visibility/recurse_private_import.c3
 suite-lines weak/weak_global_mismatch.c3
+suite-lines weak/weak_global_mismatch2.c3
 suite-lines weak/weak_mismatch_fn.c3
 unit regression
 unit stdlib

@@ -53,7 +53,7 @@ impl Analyzer {
         attrs: &[Attribute],
         sec_attrs: &[Attribute],
     ) {
-        let cname = if mname == "std::core::string" && name == "String" {
+        let cname = if self.unit_is_stdlib(self.cur_unit_idx) && name == "String" {
             Some(String::from("String"))
         } else {
             self.eval_attr_string(attrs, "cname")

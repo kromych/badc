@@ -357,9 +357,7 @@ impl Analyzer {
             "AUTHORS" | "AUTHOR_EMAILS" | "TEST_NAMES" | "BENCHMARK_NAMES"
         ) {
             let sty = self
-                .lookup_type_qualified_with_mod("std::core::string", "String")
-                .map(|(_, t)| t)
-                .or_else(|| self.lookup_type_in_scope("String"))
+                .lookup_type_in_scope("String")
                 .unwrap_or(TypeId::STRING);
             let ty = self.types.make_slice(sty);
             return self.empty_slice_expr(sty, ty, span);

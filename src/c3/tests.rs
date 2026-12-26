@@ -468,6 +468,44 @@ fn analyze(src: &str) -> Result<hir::TypedProgram, Vec<C3Error>> {
     analyze_units(&[unit], crate::badc_codegen::target::Target::LinuxX64)
 }
 
+#[test]
+fn only_library_units_supply_the_default_prelude_types() {
+    let source = |is_stdlib| SourceUnit {
+        default_module: String::from("core"),
+        file_name: String::from("core.c3"),
+        external_only: false,
+        is_stdlib,
+        is_interface: false,
+        file: parse(
+            "module std::core::string; typedef String = char; typedef ZString = char; \
+             typedef WString = char; module std::core::mem::alloc; typedef Allocator = char;",
+        )
+        .unwrap(),
+    };
+    for is_stdlib in [false, true] {
+        let (string_size, other_size) = if is_stdlib { (1, 1) } else { (16, 8) };
+        let assertions = format!(
+            "module demo; $assert String::size == {string_size}; \
+             $assert ZString::size == {other_size}; $assert WString::size == {other_size}; \
+             $assert Allocator::size == {other_size}; \
+             $assert std::core::string::String::size == 1;"
+        );
+        let app = SourceUnit {
+            default_module: String::from("demo"),
+            file_name: String::from("app.c3"),
+            external_only: false,
+            is_stdlib: false,
+            is_interface: false,
+            file: parse(&assertions).unwrap(),
+        };
+        analyze_units(
+            &[source(is_stdlib), app],
+            crate::badc_codegen::target::Target::LinuxX64,
+        )
+        .unwrap();
+    }
+}
+
 /// The 128-bit pattern of the `bits`-wide value `v`, sign-extended for a
 /// signed type.
 fn widen_bits(v: u128, bits: u32, signed: bool) -> u128 {

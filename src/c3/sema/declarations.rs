@@ -315,10 +315,14 @@ impl Analyzer {
         } else {
             m.types.insert(name.clone(), tid);
         }
-        let is_core_prelude_override = (mname == "std::core::string"
-            && matches!(name.as_str(), "String" | "ZString" | "WString"))
-            || (mname == "std::core::mem::alloc" && name == "Allocator");
-        if has_attr(item_attrs, "builtin") || is_core_prelude_override {
+        // A user's module can have the same name as a standard library
+        // module. Only library declarations supply the prelude defaults.
+        let replaces_default = self.unit_is_stdlib(self.cur_unit_idx)
+            && matches!(
+                name.as_str(),
+                "String" | "ZString" | "WString" | "Allocator"
+            );
+        if has_attr(item_attrs, "builtin") || replaces_default {
             self.modules
                 .get_mut("__prelude__")
                 .unwrap()

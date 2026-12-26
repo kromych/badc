@@ -88,6 +88,42 @@ fn run_with_stdin(program: &str, args: &[&str], stdin_data: &str) -> std::proces
 }
 
 #[test]
+fn gm2_halt_reports_the_call_site_to_stderr() {
+    for mode in ["--interp", "--jit"] {
+        for (d, function, line, expected) in [
+            (
+                "--m2-dialect=gm2-pim",
+                "Read",
+                "123",
+                "user.mod:123:in Read has caused unexpected value",
+            ),
+            (
+                "--m2-dialect=gm2-iso",
+                "",
+                "0",
+                "user.mod:0:unexpected value",
+            ),
+            (
+                "--m2-dialect=gm2-iso",
+                "",
+                "4294967295",
+                "user.mod:4294967295:unexpected value",
+            ),
+        ] {
+            let source = format!(
+                "MODULE Error; FROM M2RTS IMPORT Halt;
+                BEGIN Halt('unexpected value', 'user.mod', '{function}', {line}); HALT(9) END Error."
+            );
+            let out = run_with_stdin(badc_bin(), &[mode, d, "-x", "m2", "-"], &source);
+            let err = String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n");
+            assert_eq!(out.status.code(), Some(1), "{mode} {d}: {err}");
+            assert!(out.stdout.is_empty());
+            assert_eq!(err, format!("{expected}\n"), "{mode} {d}");
+        }
+    }
+}
+
+#[test]
 fn cli_modula2_interp_jit_and_native_io_with_storage() {
     let dir = TempDir::new("io-storage");
     let src = "

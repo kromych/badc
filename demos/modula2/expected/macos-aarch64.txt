@@ -18,6 +18,7 @@ ack/test m2p.mod
 ack/test queens.mod
 complex/pass arith.mod
 complex/pass arith2.mod
+complex/pass arith3.mod
 complex/pass arith4.mod
 complex/pass arith5.mod
 complex/pass arith6.mod
@@ -33,6 +34,9 @@ complex/pass var5.mod
 complex/pass var6.mod
 complex/pass var7.mod
 complex/pass var8.mod
+complex/run/pass arith3.mod
+complex/run/pass arith4.mod
+complex/run/pass arith5.mod
 complex/run/pass arith6.mod
 complex/run/pass arith7.mod
 complex/run/pass arith8.mod
@@ -766,6 +770,8 @@ isolib/run/pass openlibc.mod
 isolib/run/pass raise.mod
 isolib/run/pass raise2.mod
 isolib/run/pass readreal.mod
+isolib/run/pass real2.mod
+isolib/run/pass real3.mod
 isolib/run/pass seqappend.mod
 isolib/run/pass skiplinetest.mod
 isolib/run/pass testappend.mod
@@ -1213,6 +1219,7 @@ pim/pass testpimsize.mod
 pim/pass testrecursive.mod
 pim/pass testreturnstr.mod
 pim/pass testset.mod
+pim/pass testshort.mod
 pim/pass testsinf.mod
 pim/pass testsinl.mod
 pim/pass testsize.mod

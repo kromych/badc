@@ -288,7 +288,7 @@ and `Vm`'s built-in shims under `--interp` and `no_std`).
 | `M2EXCEPTION` | `TYPE M2Exceptions = (indexException, rangeException, caseSelectException, invalidLocation, functionException, wholeValueException, wholeDivException, realValueException, realDivException, complexValueException, complexDivException, protException, sysException, coException, exException)`, `M2Exception`, `IsM2Exception` |
 | `COROUTINES` | `TYPE COROUTINE` (opaque), `INTERRUPTSOURCE = CARDINAL`, `PROTECTION = [0..32767]`, `NEWCOROUTINE`, `TRANSFER`, `IOTRANSFER`, `ATTACH`, `DETACH`, `IsATTACHED`, `HANDLER`, `CURRENT`, `LISTEN`, `PROT` |
 | `StdIO` | `TYPE ProcWrite`, `ProcRead`, `Read`, `Write`, `PushOutput`, `PopOutput`, `GetCurrentOutput`, `PushInput`, `PopInput`, `GetCurrentInput`: the character streams the modules below read and write, redirected by a stack of procedures |
-| `M2RTS` | Only `Length`, which counts the characters up to the first NUL or the end of the array |
+| `M2RTS` | `Length` counts the characters up to the first NUL or the end of the array. `Halt` writes the file, line, optional function and message to standard error and exits with status 1. |
 | `StrLib` | `StrConCat`, `StrLess`, `StrEqual`, `StrLen`, `StrCopy`, `IsSubString`, `StrRemoveWhitePrefix` |
 | `StrIO` | `WriteLn`, `ReadString` (one line), `WriteString`, through `StdIO` |
 | `NumberIO` | `ReadCard`, `WriteCard`, `ReadHex`, `WriteHex`, `ReadInt`, `WriteInt`, `ReadOct`, `WriteOct`, `ReadBin`, `WriteBin`, the `CardToStr`/`StrToCard` conversions for each base, `StrToBinInt`, `StrToHexInt`, `StrToOctInt` |
@@ -1041,16 +1041,17 @@ opaque pointers.
 
 ### Remaining smoke results on macOS ARM64
 
-Of the 1,435 checks in the first per-file baseline (`17b42d9cdb`), 1,297
+Of the 1,435 checks in the first per-file baseline (`17b42d9cdb`), 1,304
 are listed as passing, including all 127 negative tests under `-Werror`.
-The 137 misses and one skipped program break down by first diagnostic or
+The 130 misses and one skipped program break down by first diagnostic or
 run outcome as follows.
 
 | Checks | Reason |
 |---:|---|
 | 80 | Strict dialects reject GNU library extensions. These are ISO definition-module `EXPORT` lists (39), optional parameters (23), `__BUILTIN__` marks (14), PIM `FINALLY` (2), `DISPOSE` on an opaque type in `RTgen` (1) and an opaque string passed as `ADDRESS` in `GetOpt` (1). The GNU library checks above pass. |
-| 44 | The bundled modules lack GNU APIs. These include `M2RTS.Halt`, `HALT` or `ExitOnHalt` (13), `Builtins` stack operations and nonlocal jumps (9), `DynamicStrings` (8), `Preemptive` (3), `MemStream` and `StringConvert` (2 each), and `Args`, `M2LexBuf`, `RndFile.IOChan`, `Selective`, `ShortStr`, `wrapclock` and `wraptime` (1 each). |
+| 35 | The bundled modules lack GNU APIs. These include `M2RTS.HALT` or `ExitOnHalt` (4), `Builtins` stack operations and nonlocal jumps (9), `DynamicStrings` (8), `Preemptive` (3), `MemStream` and `StringConvert` (2 each), and `Args`, `M2LexBuf`, `RndFile.IOChan`, `Selective`, `ShortStr`, `wrapclock` and `wraptime` (1 each). |
 | 11 | ACK library extensions include `D` suffixes on numeric literals (6), arithmetic on `NIL` in `Unix.def` (4) and `LONG` in `RealInOut` (1). |
+| 2 | The bundled `RealConv` pads engineering exponents to two digits and prints a zero exponent. GNU expects an unpadded exponent and omits a zero exponent. |
 | 2 | The standalone `run/pass` tests `line` and `testparam` contradict their own line number and array bound. GNU's harness does not run them. |
 | 1 | The smoke skips `iso/run/pass/testsystem.mod`. Its printer searches beyond the set's last member and runs for about four billion iterations when out-of-range `IN` returns `FALSE`. |
 

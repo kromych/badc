@@ -18,6 +18,7 @@ ack/test m2p.mod
 ack/test queens.mod
 complex/pass arith.mod
 complex/pass arith2.mod
+complex/pass arith3.mod
 complex/pass arith4.mod
 complex/pass arith5.mod
 complex/pass arith6.mod
@@ -1187,6 +1188,7 @@ pim/pass testpimsize.mod
 pim/pass testrecursive.mod
 pim/pass testreturnstr.mod
 pim/pass testset.mod
+pim/pass testshort.mod
 pim/pass testsinf.mod
 pim/pass testsinl.mod
 pim/pass testsize.mod

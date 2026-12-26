@@ -297,10 +297,12 @@ impl Sema {
         lv: &TypedComptime,
         rv: &TypedComptime,
     ) -> Option<bool> {
-        let (c, other_ty, c_left) = match (&lv.val, &rv.val) {
-            (ComptimeVal::RuntimeValue, ComptimeVal::RuntimeValue) => return None,
-            (ComptimeVal::RuntimeValue, _) => (rv, lv.ty, false),
-            (_, ComptimeVal::RuntimeValue) => (lv, rv.ty, true),
+        // A comparison decided for the entire range never reads an
+        // undefined operand. Its type is enough, just like a runtime one.
+        let unknown = |v: &ComptimeVal| matches!(v, ComptimeVal::RuntimeValue | ComptimeVal::Undef);
+        let (c, other_ty, c_left) = match (unknown(&lv.val), unknown(&rv.val)) {
+            (true, false) => (rv, lv.ty, false),
+            (false, true) => (lv, rv.ty, true),
             _ => return None,
         };
         let holds: fn(Ordering) -> bool = match op {
@@ -391,12 +393,17 @@ impl Sema {
             BinaryOp::Eq | BinaryOp::Ne => (self.null_tested(lv), self.null_tested(rv)),
             _ => (lv, rv),
         };
+        if let Some(b) = self.cmp_over_type(op, &lv, &rv) {
+            return EvalFlow::Value(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(b)));
+        }
+        if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+            && (lv.ty == TypeId::UNDEFINED || rv.ty == TypeId::UNDEFINED)
+        {
+            return EvalFlow::Value(TypedComptime::new(TypeId::BOOL, ComptimeVal::Undef));
+        }
         if matches!(lv.val, ComptimeVal::RuntimeValue)
             || matches!(rv.val, ComptimeVal::RuntimeValue)
         {
-            if let Some(b) = self.cmp_over_type(op, &lv, &rv) {
-                return EvalFlow::Value(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(b)));
-            }
             let res_ty = if matches!(
                 op,
                 BinaryOp::Eq

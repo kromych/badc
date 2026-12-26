@@ -1654,7 +1654,11 @@ impl<'a> FnAnalyzer<'a> {
                 // `analyzeLoad`; one of a comptime-only type is comptime-known.
                 self.sema.ensure_type_laid_out(child);
                 if child != b.ty && self.sema.comptime_only(child) {
-                    if let Some(cv) = self.try_eval_comptime(expr_id, None) {
+                    if let Some(v) = self.constant_pointee(&b, child).or_else(|| {
+                        let cv = self.bound_constant(base)?;
+                        self.sema.read_comptime_ptr(&cv.val, child)
+                    }) {
+                        let cv = TypedComptime::new(child, v);
                         return self.comptime_to_hir(cv, None, span);
                     }
                     let (cn, pn) = (
@@ -1710,7 +1714,7 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
             ExprKind::Index { base, index } => self
-                .check_index(base, index, span, false)
+                .check_index(base, index, span, access::Access::Value)
                 .read(self, None, span),
             ExprKind::Slice {
                 base,

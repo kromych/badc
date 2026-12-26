@@ -405,8 +405,16 @@ impl Sema {
             _ => None,
         };
         if elem_ty == TypeId::U8
-            && let Some(bytes) = base.val.as_bytes(&self.heap, &self.types)
+            && let Some(mut bytes) = base.val.as_bytes(&self.heap, &self.types)
         {
+            // A slice may explicitly include the sentinel as its final
+            // element. The backing sequence omits it from its normal length.
+            if end.is_some_and(|hi| hi > bytes.len())
+                && let Some(s) = seq_sentinel
+                && let Some(v) = self.types.sentinel_val(s).as_int()
+            {
+                bytes.push(v as u8);
+            }
             let stop = end.unwrap_or(bytes.len()).min(bytes.len());
             // A slice of a pointer's bytes is into the string they are part of.
             let within = match &base.val {
@@ -446,7 +454,12 @@ impl Sema {
             };
             return EvalFlow::Value(TypedComptime::new(result_ty, value(ptr)));
         }
-        if let Some(elems) = self.extract_val_list(&base.val) {
+        if let Some(mut elems) = self.extract_val_list(&base.val) {
+            if end.is_some_and(|hi| hi > elems.len())
+                && let Some(s) = seq_sentinel
+            {
+                elems.push(self.types.sentinel_val(s).clone());
+            }
             let stop = end.unwrap_or(elems.len()).min(elems.len());
             let sub = elems.get(lo..stop).unwrap_or(&[]).to_vec();
             let arr_ty = self

@@ -213,6 +213,12 @@ impl<'a> FnAnalyzer<'a> {
                 })
             }
             HirExprKind::Void if e.ty == TypeId::VOID => ComptimeVal::Void,
+            HirExprKind::Undef if e.ty == TypeId::UNDEFINED => ComptimeVal::Undef,
+            // A concrete function body remains a known value through an
+            // optional wrap and unwrap. A function pointer is a distinct type.
+            HirExprKind::FnAddr(id) if matches!(self.sema.types.get(e.ty), TypeKind::Fn(_)) => {
+                ComptimeVal::FnConcrete(*id)
+            }
             HirExprKind::Deref(ptr) => self.constant_pointee(ptr, e.ty)?,
             HirExprKind::Global(id) => self.sema.heap.global_const_value(*id)?.clone(),
             // A string or a folded byte sequence still denotes its own
@@ -545,7 +551,7 @@ impl<'a> FnAnalyzer<'a> {
         // or a subsequent concatenation may still need their typed elements.
         if matches!(
             coerced.val,
-            ComptimeVal::Slice { .. } | ComptimeVal::Union { .. }
+            ComptimeVal::Slice { .. } | ComptimeVal::Union { .. } | ComptimeVal::Struct(_)
         ) && let Some(h) = self.const_global_expr(&coerced, None, None, span)
         {
             return h;
@@ -570,6 +576,11 @@ impl<'a> FnAnalyzer<'a> {
             ComptimeVal::Bool(b) => HirExpr {
                 kind: HirExprKind::Bool(b),
                 ty: TypeId::BOOL,
+                span,
+            },
+            ComptimeVal::EnumLiteral(name) => HirExpr {
+                kind: HirExprKind::EnumLiteral(name),
+                ty,
                 span,
             },
             ComptimeVal::Int(i) | ComptimeVal::Ptr(ComptimePtr::Address(i)) => HirExpr {

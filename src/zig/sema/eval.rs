@@ -1257,11 +1257,9 @@ impl Sema {
             },
             None => SliceEnd::Len,
         };
-        let sent = sentinel.and_then(|s| match self.eval_expr_flow(file, cid, frame, s, None) {
-            EvalFlow::Value(v) => Some((file, self.expr_span(file, s), v)),
-            _ => None,
-        });
-        if let Some((slot, path, bty, attrs)) = self.resolve_place(file, cid, frame, base, true)
+        // Slice an array through the place it names, preserving its address.
+        let (base_val, place) = if let Some((slot, path, bty, attrs)) =
+            self.resolve_place(file, cid, frame, base, true)
             && matches!(self.types.get(bty), TypeKind::Array(_))
         {
             let ptr_ty = self.types.place_ptr(bty, attrs);
@@ -1270,31 +1268,38 @@ impl Sema {
                 path,
                 offset: 0,
             };
-            let at = TypedComptime::new(ptr_ty, ComptimeVal::Ptr(ptr));
-            return self.eval_comptime_slice(at, lo_known, hi, sent, None, frame.mode);
-        }
-        // A global array is sliced through its address, which is comptime-known.
-        if let Some((id, offset, gty, attrs)) =
+            (TypedComptime::new(ptr_ty, ComptimeVal::Ptr(ptr)), None)
+        } else if let Some((id, offset, gty, attrs)) =
             self.resolve_comptime_global_lvalue(file, cid, frame, base)
             && matches!(self.types.get(gty), TypeKind::Array(_))
         {
             let ptr_ty = self.types.place_ptr(gty, attrs);
-            let at = TypedComptime::new(ptr_ty, self.global_addr(id, offset));
-            return self.eval_comptime_slice(at, lo_known, hi, sent, None, frame.mode);
-        }
-        let base_val = match self.eval_expr_flow(file, cid, frame, base, None) {
-            EvalFlow::Value(v) => v,
-            other => return other,
+            (
+                TypedComptime::new(ptr_ty, self.global_addr(id, offset)),
+                None,
+            )
+        } else {
+            let v = match self.eval_expr_flow(file, cid, frame, base, None) {
+                EvalFlow::Value(v) => v,
+                other => return other,
+            };
+            let place = self
+                .in_runtime_local(file, frame, base)
+                .then(|| self.runtime_place_attrs(file, cid, frame, base));
+            (v, place)
         };
-        if !matches!(
-            self.types.get(base_val.ty),
-            TypeKind::Array(_) | TypeKind::Pointer(_)
-        ) {
+        let Some(elem_ty) = self.list_elem_ty(base_val.ty) else {
             self.report_slice_base(file, site.span, base_val.ty);
             return EvalFlow::Err;
-        }
-        let place = (self.in_runtime_local(file, frame, base))
-            .then(|| self.runtime_place_attrs(file, cid, frame, base));
+        };
+        let sent = if let Some(s) = sentinel {
+            match self.eval_expr_flow(file, cid, frame, s, Some(elem_ty)) {
+                EvalFlow::Value(v) => Some((file, self.expr_span(file, s), v)),
+                other => return other,
+            }
+        } else {
+            None
+        };
         self.eval_comptime_slice(base_val, lo_known, hi, sent, place, frame.mode)
     }
 

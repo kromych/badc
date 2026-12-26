@@ -15265,6 +15265,157 @@ pub fn main() u8 {
     assert!(!errs.is_empty());
 }
 
+#[test]
+fn an_inline_switch_capture_reaches_the_type_returning_receiver() {
+    let src = r#"
+const Mode = enum {
+    read, write, none,
+    fn Backend(comptime tag: Mode) type {
+        return switch (tag) {
+            .read => Reader, .write => Writer, .none => comptime unreachable,
+        };
+    }
+};
+const Reader = struct {
+    fn start() error{NoInput}!u8 { return 11; }
+};
+const Writer = struct {
+    fn start() error{NoOutput}!u8 { return 21; }
+};
+fn start(which: Mode) !u8 {
+    switch (which) {
+        .none => unreachable,
+        inline else => |mode| {
+            const value = try mode.Backend().start();
+            return value;
+        },
+    }
+}
+const Errors = @typeInfo(@typeInfo(@TypeOf(start)).@"fn".return_type.?).error_union.error_set;
+fn reopen() error{NoOutput}!u8 { return 21; }
+pub fn main() u8 {
+    var mode: Mode = .write;
+    _ = &mode;
+    const other: (Errors || error{Other})!u8 = reopen();
+    return (start(mode) catch 1) + (other catch 2);
+}
+"#;
+    run_zig_both(src, 42);
+}
+
+#[test]
+fn calling_a_function_pointer_field_checks_its_receiver_once() {
+    let src = r#"
+const Op = struct { call: *const fn () u8 };
+fn run() u8 { return 41; }
+inline fn op(comptime p: *u8) Op {
+    comptime p.* += 1;
+    return .{ .call = &run };
+}
+pub fn main() u8 {
+    comptime var count: u8 = 0;
+    var x = op(&count).call();
+    _ = &x;
+    return x + count;
+}
+"#;
+    run_zig_both(src, 42);
+}
+
+#[test]
+fn checked_calls_retain_known_receivers_and_returned_functions() {
+    let src = r#"
+const Op = enum {
+    keep, drop,
+    inline fn allowed(self: Op) bool { return self == .keep; }
+};
+fn get() fn () type { return integer; }
+fn integer() type { return u8; }
+
+pub fn main() u8 {
+    const tag: Op = .keep;
+    if (!tag.allowed()) @compileError("known receiver");
+    if (get()() != u8) @compileError("known function");
+    const value: u8 = undefined;
+    if (value >= 256) @compileError("outside range");
+    return 42;
+}
+"#;
+    run_zig_both(src, 42);
+}
+
+#[test]
+fn a_type_query_resolves_a_volatile_union_behind_a_pointer() {
+    let src = r#"
+const D = extern union { a: u32, b: i32 };
+const C = extern struct { value: *volatile D };
+pub fn main() u8 {
+    var c: *C = undefined;
+    if (@TypeOf(&c.value.a) == *volatile u32) return 42;
+    return 0;
+}
+"#;
+    run_zig_both(src, 42);
+}
+
+#[test]
+fn the_element_type_reaches_the_sentinel_of_a_known_slice() {
+    let src = r#"
+pub fn main() u8 {
+    const end = 65535;
+    const data: [3]u16 = .{ 19, 23, end };
+    const front = data[0..2 :@intCast(end)];
+    const sub = data[0..][1..2 :@intCast(end)];
+    comptime if (front[2] != end or sub[1] != end) @compileError("bad sentinel");
+    return @intCast(front[0] + sub[0]);
+}
+"#;
+    run_zig_both(src, 42);
+}
+
+#[test]
+fn checked_index_reads_fold_without_losing_addressable_elements() {
+    let src = r#"
+pub fn main() u8 {
+    const scale: @Vector(2, f16) = .{ 1.5, 2.5 };
+    if (scale[1] != 2.5) @compileError("known lane");
+    const text = "hi";
+    const copy = text[0..text.len + 1].*;
+    if (copy[2] != 0) @compileError("known terminator");
+
+    var items = [_]u8{ 0, 38 };
+    const p = &items[1];
+    p.* += 2;
+    items[1] += 2;
+    return items[1];
+}
+"#;
+    run_zig_both(src, 42);
+}
+
+#[test]
+fn comparing_literal_bindings_and_unwrapping_a_function_body_preserve_their_values() {
+    let src = r#"
+fn answer() !u8 { return 42; }
+fn use(comptime fnopt: ?fn () anyerror!u8) u8 { return fnopt.?() catch 0; }
+const Operation = union {
+    run: fn () u8,
+    fn call() u8 { return use(answer); }
+};
+pub fn main() u8 {
+    const x = .keep;
+    const y = .other;
+    if (x == y) @compileError("different literals");
+    var flag = undefined == 77;
+    flag = true;
+    const op: Operation = .{ .run = Operation.call };
+    if (op.run != Operation.call) return 1;
+    return if (flag) op.run() else 0;
+}
+"#;
+    run_zig_both(src, 42);
+}
+
 /// A comptime pointer reads the sentinel of the array it reaches at that
 /// array's length, whatever type the pointer was cast to.
 #[test]

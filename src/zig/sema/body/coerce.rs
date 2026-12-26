@@ -328,7 +328,11 @@ impl<'a> FnAnalyzer<'a> {
             return if target == dst {
                 result
             } else {
-                self.coerce_hir(result, dst)
+                // The folded value already has the payload type. Lower the
+                // enclosing optional or error union directly. Checking the
+                // same known payload against the wrapper again can repeat
+                // the identical coercion without consuming a layer.
+                self.lower_coercion(result, dst)
             };
         }
         if accepted || enum_union {

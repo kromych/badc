@@ -1865,19 +1865,15 @@ impl Sema {
             return None;
         }
 
+        // A pointer's child can still have lazy fields at this point, for
+        // both structs and unions. Resolve them before looking up the field.
+        self.ensure_fields(cur_ty);
         match self.types.get(cur_ty).clone() {
             TypeKind::Array(a) if fname == "len" => Some(TypedComptime::new(
                 TypeId::USIZE,
                 ComptimeVal::Int(i128::from(a.len)),
             )),
             TypeKind::Struct(s) => {
-                if let Some(tcid) = s.container_id {
-                    self.ensure_container_fields(tcid);
-                }
-                let s = match self.types.get(cur_ty).clone() {
-                    TypeKind::Struct(si) => si,
-                    _ => return None,
-                };
                 if s.is_tuple && fname == "len" {
                     let len = ComptimeVal::Int(s.fields.len() as i128);
                     return Some(TypedComptime::new(TypeId::USIZE, len));

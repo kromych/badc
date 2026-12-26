@@ -33,8 +33,8 @@ impl Place {
     }
 }
 
-#[derive(PartialEq, Eq)]
-enum Access {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Access {
     Value,
     Address,
     Store,
@@ -56,16 +56,18 @@ impl<'a> FnAnalyzer<'a> {
     pub(super) fn check_place_expr(&mut self, expr: ExprId, target: Option<TypeId>) -> HirExpr {
         let e = self.sema.files[self.file.0 as usize].ast.expr(expr);
         let span = e.span;
-        if let ExprKind::Field {
-            base,
-            name,
-            name_at,
-        } = e.kind.clone()
-        {
-            self.check_field_as(base, (&name, name_at), target, span, Access::Address)
-                .read(self, target, span)
-        } else {
-            self.check_expr(expr, target)
+        match e.kind.clone() {
+            ExprKind::Field {
+                base,
+                name,
+                name_at,
+            } => self
+                .check_field_as(base, (&name, name_at), target, span, Access::Address)
+                .read(self, target, span),
+            ExprKind::Index { base, index } => self
+                .check_index(base, index, span, Access::Address)
+                .read(self, target, span),
+            _ => self.check_expr(expr, target),
         }
     }
 
@@ -83,16 +85,20 @@ impl<'a> FnAnalyzer<'a> {
             ExprKind::BuiltinCall { name, args } if name == "field" && args.len() == 2 => {
                 self.check_builtin_field(&args, None, span, true)
             }
-            ExprKind::Index { base, index } => self.check_index(base, index, span, true),
+            ExprKind::Index { base, index } => self.check_index(base, index, span, Access::Store),
             _ => Runtime(self.check_expr(expr, None)),
         }
     }
 
-    fn projection_base(&mut self, expr: ExprId, store: bool) -> Place {
-        if store {
-            return self.check_store_place(expr);
-        }
-        match self.check_expr(expr, None) {
+    fn projection_base(&mut self, expr: ExprId, access: Access) -> Place {
+        let base = match access {
+            Access::Store => return self.check_store_place(expr),
+            Access::Address if !self.decl_places.contains_key(&expr) => {
+                self.check_place_expr(expr, None)
+            }
+            _ => self.check_expr(expr, None),
+        };
+        match base {
             // A field projected from a comptime-only aggregate is a value,
             // even when the field itself has a runtime representation.
             HirExpr {
@@ -165,9 +171,38 @@ impl<'a> FnAnalyzer<'a> {
         span: Span,
         access: Access,
     ) -> Place {
-        // First check if `base_expr` is a comptime type / namespace (e.g. `std.math.pi`, `MyEnum.foo`)
-        // or a comptime value (e.g. `f.value` on `std.builtin.Type.EnumField` in `inline for`).
-        if let Some(mut cv) = self.try_eval_comptime(base_expr, None) {
+        let projected = self.projection_base(base_expr, access);
+        let known = match &projected {
+            Runtime(h) => self
+                .bound_constant(base_expr)
+                .or_else(|| self.constant_operand(h)),
+            Fixed(_) => None,
+        };
+        self.project_field(projected, known, (fname, name_at), target_ty, span, access)
+    }
+
+    /// The checked receiver of a call can select a field in place of a
+    /// method. Resolve it without repeating receiver analysis.
+    pub(super) fn receiver_field(
+        &mut self,
+        receiver: HirExpr,
+        known: Option<TypedComptime>,
+        name: (&str, Span),
+        span: Span,
+    ) -> Place {
+        self.project_field(Runtime(receiver), known, name, None, span, Access::Value)
+    }
+
+    fn project_field(
+        &mut self,
+        projected: Place,
+        known: Option<TypedComptime>,
+        (fname, name_at): (&str, Span),
+        target_ty: Option<TypeId>,
+        span: Span,
+        access: Access,
+    ) -> Place {
+        if let Some(mut cv) = known {
             // A single-item pointer to a type reaches its declarations. A
             // field read through an inline capture also has a known value
             // when the pointer addresses immutable comptime data.
@@ -224,13 +259,13 @@ impl<'a> FnAnalyzer<'a> {
                                 | ComptimeVal::EnumLiteral(_)
                         ))
             {
-                return Runtime(self.comptime_to_hir(val, target_ty, span));
+                return Fixed(val);
             }
         }
 
         // A pointer field fixes only the pointer itself. A projection
         // through it therefore reads the pointer and resumes ordinary access.
-        let mut base = match self.projection_base(base_expr, access == Access::Store) {
+        let mut base = match projected {
             Fixed(v)
                 if matches!(
                     self.sema.types.get(v.ty),
@@ -250,7 +285,8 @@ impl<'a> FnAnalyzer<'a> {
                 }
                 return Runtime(self.void_expr(span));
             }
-            place => place.read(self, None, self.expr_span(base_expr)),
+            Runtime(h) => h,
+            Fixed(v) => self.comptime_to_hir(v, None, span),
         };
 
         // Auto-dereference a single-item pointer: `ptr.field`, `ptr.len`.
@@ -809,9 +845,9 @@ impl<'a> FnAnalyzer<'a> {
         base: ExprId,
         index: ExprId,
         span: Span,
-        store: bool,
+        access: Access,
     ) -> Place {
-        let mut b = match self.projection_base(base, store) {
+        let mut b = match self.projection_base(base, access) {
             Fixed(v)
                 if matches!(
                     self.sema.types.get(v.ty),
@@ -945,20 +981,25 @@ impl<'a> FnAnalyzer<'a> {
                 return Runtime(self.void_expr(span));
             }
         };
-        // An element of a comptime-only type is comptime-known, as Zig's
-        // `elemVal`, which rejects a runtime index.
-        if self.sema.comptime_only(elem_ty) {
-            if let Some(i) = known
-                && let Some(base) = self
-                    .bound_constant(base)
-                    .or_else(|| self.constant_operand(&b))
-                && let super::super::eval::EvalFlow::Value(cv) =
-                    self.sema
-                        .eval_comptime_index(self.file, span, base, i, super::EvalMode::FOLD)
-                && !cv.val.holds_runtime()
-            {
-                return Fixed(cv);
-            }
+        // A read can project a known value from the checked sequence.
+        // Stores and addresses must keep the original place. Volatile
+        // pointer reads must still reach the backend.
+        let required = self.sema.comptime_only(elem_ty);
+        if (required || access == Access::Value)
+            && let Some(i) = known
+            && !matches!(self.sema.types.get(b.ty), TypeKind::Pointer(p) if p.is_volatile)
+            && let Some(v) = self
+                .bound_constant(base)
+                .or_else(|| self.constant_operand(&b))
+            && (required || !v.val.refs_comptime_var(&self.sema.heap))
+            && let super::super::eval::EvalFlow::Value(cv) =
+                self.sema
+                    .eval_comptime_index(self.file, span, v, i, super::EvalMode::FOLD)
+            && !cv.val.holds_runtime()
+        {
+            return Fixed(cv);
+        }
+        if required {
             let tn = self.sema.types.type_name(b.ty);
             let msg = format!(
                 "values of type `{tn}` must be comptime-known, but index value is runtime-known"

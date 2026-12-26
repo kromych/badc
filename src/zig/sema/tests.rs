@@ -1052,6 +1052,32 @@ fn mul_add_checks_later_operands_even_when_the_first_is_runtime_known() {
 }
 
 #[test]
+fn a_known_tuple_is_wrapped_once_per_optional_or_error_union() {
+    for (result, unwrap) in [
+        ("?Pair", "f(flag) orelse return false"),
+        ("error{Bad}!Pair", "f(flag) catch return false"),
+        (
+            "error{Bad}!?Pair",
+            "(f(flag) catch return false) orelse return false",
+        ),
+    ] {
+        let src = format!(
+            "const A = enum(u8) {{ cat, dog }};
+             const B = enum(u8) {{ red, blue }};
+             const Pair = struct {{ A, B }};
+             fn f(flag: bool) {result} {{
+                 return if (flag) .{{ .dog, .blue }} else .{{ .cat, .red }};
+             }}
+             export fn probe(flag: bool) bool {{
+                 const p = {unwrap};
+                 return p[1] == .blue;
+             }}"
+        );
+        analyze_source(&src).unwrap();
+    }
+}
+
+#[test]
 fn zero_bit_vector_operations_have_a_single_result() {
     analyze_source(
         r#"

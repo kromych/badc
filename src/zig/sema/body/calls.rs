@@ -81,7 +81,9 @@ impl<'a> FnAnalyzer<'a> {
         {
             // The same checked base supplies the namespace or method receiver.
             let recv_hir = self.check_expr(base, None);
-            let recv_ct = self.constant_operand(&recv_hir);
+            let recv_ct = self
+                .bound_constant(base)
+                .or_else(|| self.constant_operand(&recv_hir));
             if let Some(cv) = &recv_ct
                 && cv.ty == TypeId::TYPE
                 && let Some(target_t) = cv.val.as_type()
@@ -113,12 +115,12 @@ impl<'a> FnAnalyzer<'a> {
             if let Some((id, ty)) = method.as_ref().and_then(DeclBinding::extern_fn) {
                 return self.call_extern_fn(id, ty, Some(recv_hir), arg_exprs, pos);
             }
-            if let Some(h) = self.call_known_fn(callee_expr, arg_exprs, target_ty, pos) {
-                return h;
-            }
-            // Otherwise, `obj.fn_ptr_field(args...)`
-            let field_hir = self.check_field(base, (&name, name_at), None, span);
-            return self.call_indirect(field_hir, arg_exprs, pos);
+            return match self.receiver_field(recv_hir, recv_ct, (&name, name_at), span) {
+                super::access::Place::Fixed(v) => {
+                    self.call_binding(DeclBinding::Comptime(v), arg_exprs, target_ty, pos)
+                }
+                super::access::Place::Runtime(h) => self.call_indirect(h, arg_exprs, pos),
+            };
         }
 
         // 3. Direct identifier call (`foo(args...)`).
@@ -133,12 +135,13 @@ impl<'a> FnAnalyzer<'a> {
         }
 
         // 4. Indirect call through function pointer or comptime-resolved template.
-        if !matches!(ce.kind, ExprKind::Call { .. })
-            && let Some(h) = self.call_known_fn(callee_expr, arg_exprs, target_ty, pos)
-        {
-            return h;
-        }
         let cal = self.check_expr(callee_expr, None);
+        if let Some(cv) = self.known_operand(&cal)
+            && let Some(key) = cv.fn_template(&self.sema.types)
+        {
+            let call = self.call_fn_template(key, None, arg_exprs, target_ty, pos);
+            return Self::after_operand(cal, call);
+        }
         self.call_indirect(cal, arg_exprs, pos)
     }
 
@@ -157,25 +160,6 @@ impl<'a> FnAnalyzer<'a> {
         }
         let callee = self.binding_to_hir(binding, None, pos.span);
         self.call_indirect(callee, arg_exprs, pos)
-    }
-
-    /// A callee that is a comptime-known function body, such as a field of a
-    /// comptime-known struct, is called directly, generic or not.
-    fn call_known_fn(
-        &mut self,
-        callee_expr: ExprId,
-        arg_exprs: &[ExprId],
-        target_ty: Option<TypeId>,
-        pos: CallPos,
-    ) -> Option<HirExpr> {
-        let cv = self.try_eval_comptime(callee_expr, None)?;
-        if let Some(key) = cv.fn_template(&self.sema.types) {
-            return Some(self.call_fn_template(key, None, arg_exprs, target_ty, pos));
-        }
-        match cv.val {
-            ComptimeVal::ExternFn(id) => Some(self.call_extern_fn(id, cv.ty, None, arg_exprs, pos)),
-            _ => None,
-        }
     }
 
     pub(super) fn call_fn_template(
@@ -198,7 +182,8 @@ impl<'a> FnAnalyzer<'a> {
 
         let inline = self.sema.is_inline_fn(key);
         let returns_type = self.sema.is_bare_ident(key.file, proto.ret_ty, "type");
-        if returns_type && !inline && pos.inline != Some(true) {
+        // Methods must include their receiver, which is not in arg_exprs.
+        if returns_type && receiver.is_none() && !inline && pos.inline != Some(true) {
             let mut ct_args = Vec::new();
             for &ae in arg_exprs {
                 let env = self.current_comptime_env();
@@ -240,7 +225,9 @@ impl<'a> FnAnalyzer<'a> {
 
             if pi == 0 && has_recv {
                 let (mut recv, recv_ct) = receiver.clone().unwrap();
-                if p_is_comptime && let Some(cv) = recv_ct {
+                if (p_is_comptime || inline && p_expected == Some(recv.ty))
+                    && let Some(cv) = recv_ct
+                {
                     let coerced = if let Some(et) = p_expected {
                         self.sema.coerce_comptime(self.file, span, cv, et)
                     } else {

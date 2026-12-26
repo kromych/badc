@@ -835,9 +835,21 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         in_ty: TypeId,
         ret_ty: TypeId,
     ) -> ValueId {
-        // An `f16` is held as its bits: the operation runs on the operands
-        // widened to `f32`, exactly, and its result is rounded back.
+        // An `f16` is held as its bits. Widen the operands exactly and
+        // round the result back to half precision.
         if self.types().float_bits(in_ty) == Some(16) {
+            if op == HirBuiltinOp::MulAdd {
+                // A half product is exact in f64. Adding even the smallest
+                // half to a product at a half midpoint must affect which
+                // way it rounds. An intermediate f32 sum can lose that bit.
+                let [x, y, z] = [args[0], args[1], args[2]].map(|v| {
+                    let single = self.emit_f16_to_f32(v);
+                    self.b.fp_widen_to_f64(single)
+                });
+                let product = self.b.binop(BinOp::Fmul, x, y);
+                let sum = self.b.binop(BinOp::Fadd, product, z);
+                return self.emit_f64_to_f16(sum);
+            }
             let wide: Vec<ValueId> = args.iter().map(|&a| self.emit_f16_to_f32(a)).collect();
             let half = self.types().float_bits(ret_ty) == Some(16);
             let ret = if half { TypeId::F32 } else { ret_ty };
@@ -957,13 +969,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 if is_f32 { self.b.mark_f32(r) } else { r }
             }
             HirBuiltinOp::MulAdd => {
-                let r = if self.m.target.is_wasm() {
-                    let prod = self.b.binop(BinOp::Fmul, args[0], args[1]);
-                    let prod = if is_f32 { self.b.mark_f32(prod) } else { prod };
-                    self.b.binop(BinOp::Fadd, prod, args[2])
-                } else {
-                    self.b.fma(args[0], args[1], args[2], false, false)
-                };
+                // Targets without a fused instruction use compiler-rt above.
+                // Splitting the operation would round the product too early.
+                let r = self.b.fma(args[0], args[1], args[2], false, false);
                 if is_f32 { self.b.mark_f32(r) } else { r }
             }
             HirBuiltinOp::Abs => {

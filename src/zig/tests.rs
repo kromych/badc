@@ -17265,6 +17265,25 @@ pub fn main() u8 {
 }
 
 #[test]
+fn half_mul_add_keeps_the_bit_above_a_midpoint() {
+    run_zig_both(
+        r#"
+fn f(x: f16, y: f16, z: f16) u16 { return @bitCast(@mulAdd(f16, x, y, z)); }
+pub fn main() u8 {
+    const exact = comptime f(1.015625, 1.03125, 0x1p-24);
+    if (exact != 0x3c31) return 1;
+    var small: f16 = 0x1p-24;
+    _ = &small;
+    if (f(1.015625, 1.03125, small) != exact) return 2;
+    if (f(1.015625, 1.03125, -small) != 0x3c30) return 3;
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
 fn mul_add_folds_known_operands_and_preserves_runtime_arguments() {
     run_zig_both(
         r#"

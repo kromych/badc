@@ -2,8 +2,8 @@
 //! bundled in `compiler_rt.zig`: every one of them for `f128`, and for
 //! `f80` but on x86-64, where the x87 instructions compute arithmetic,
 //! square roots, and conversions from `f32` and `f64`. For `f32` and `f64`
-//! the remainder, and on x86-64, whose baseline has no instruction for
-//! them, rounding to an integer and fused multiply-add.
+//! the remainder, plus rounding to an integer on baseline x86-64 and
+//! fused multiply-add on both baseline x86-64 and WebAssembly.
 
 use alloc::format;
 use alloc::string::String;
@@ -54,7 +54,11 @@ pub fn routine(op: RtOp, bits: u16, target: Target) -> Option<String> {
     let called = match bits {
         80 => !(target.is_x86_64() && arithmetic),
         128 => true,
-        32 | 64 => op == RtOp::Fmod || (target.is_x86_64() && !arithmetic),
+        32 | 64 => {
+            op == RtOp::Fmod
+                || (target.is_x86_64() && !arithmetic)
+                || (target.is_wasm() && op == RtOp::Fma)
+        }
         _ => false,
     };
     called.then(|| format!("{}_f{bits}", op.name()))

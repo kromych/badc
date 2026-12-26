@@ -132,6 +132,10 @@ fn run_wasi(
 }
 
 fn run_node_js(wasm_path: &Path, js_body: &str) -> NodeOut {
+    run_module(wasm_path, js_body, false)
+}
+
+fn run_module(wasm_path: &Path, js_body: &str, wasi: bool) -> NodeOut {
     let script = format!(
         r#"
         const fs = require('node:fs');
@@ -141,8 +145,11 @@ fn run_node_js(wasm_path: &Path, js_body: &str) -> NodeOut {
             process.exit(2);
         }}
         const mod = new WebAssembly.Module(bytes);
-        const inst = new WebAssembly.Instance(mod, {{}});
-        if (typeof inst.exports.__wasm_call_ctors === 'function') {{
+        const wasi = {wasi} ? new (require('node:wasi').WASI)({{ version: 'preview1', returnOnExit: true }}) : null;
+        const inst = new WebAssembly.Instance(mod, wasi ? wasi.getImportObject() : {{}});
+        if (wasi) {{
+            wasi.initialize(inst);
+        }} else if (typeof inst.exports.__wasm_call_ctors === 'function') {{
             inst.exports.__wasm_call_ctors();
         }}
         {js_body}
@@ -881,6 +888,69 @@ export fn check(n: u32) u32 { return down(n, .{ .x = 12, .y = 15 }); }
             );
             assert_eq!(run.exit, 0, "{target}: {}", run.stderr);
             assert_eq!(run.stdout.trim(), "42");
+        }
+    }
+}
+
+/// Both products round to 1 before subtraction if multiplication and
+/// addition are emitted separately. Supply the operands from the host
+/// so the frontend cannot fold them.
+#[test]
+fn zig_wasm_mul_add_rounds_only_once() {
+    let dir = tempdir("zig-fma");
+    write_src(
+        &dir,
+        "fma.zig",
+        r#"
+export fn fused32(x: f32, y: f32, z: f32) f32 {
+    return @mulAdd(f32, x, y, z);
+}
+export fn fused64(x: f64, y: f64, z: f64) f64 {
+    return @mulAdd(f64, x, y, z);
+}
+export fn half(x: u16, y: u16, z: u16) u16 {
+    return @bitCast(@mulAdd(f16, @bitCast(x), @bitCast(y), @bitCast(z)));
+}
+export fn vector(x: f32, y: f32, z: f32) f32 {
+    const V = @Vector(2, f32);
+    return @mulAdd(V, V{1, x}, V{1, y}, V{1, z})[1];
+}
+"#,
+    );
+    for target in ["wasm32", "wasm64", "wasm32-wasi", "wasm64-wasi"] {
+        for level in ["-O0", "-O"] {
+            let output = format!("fma-{target}{level}.wasm");
+            must_badc(
+                &dir,
+                &[
+                    "--target",
+                    target,
+                    "--no-entry",
+                    level,
+                    "--verify-ssa",
+                    "fma.zig",
+                    "-o",
+                    &output,
+                ],
+            );
+            let path = dir.join(&output);
+            if common::engine_runs(&path) {
+                let run = run_module(
+                    &path,
+                    r#"
+const {fused32, fused64, vector, half} = inst.exports;
+if (half(0x3c10, 0x3c20, 1) !== 0x3c31) throw Error("double-rounded an f16 midpoint");
+for (const f of [fused32, vector]) {
+    if (f(1 + 2**-13, 1 - 2**-13, -1) !== -(2**-26)) throw Error("lost f32 residual");
+    if (f(1.000244140625, 1.000244140625, 2**-60) !== 1 + 4097 * 2**-23)
+        throw Error("double-rounded a result just above an f32 midpoint");
+}
+if (fused64(1 + 2**-27, 1 - 2**-27, -1) !== -(2**-54)) throw Error("lost f64 residual");
+"#,
+                    target.ends_with("-wasi"),
+                );
+                assert_eq!(run.exit, 0, "{output}: {}", run.stderr);
+            }
         }
     }
 }

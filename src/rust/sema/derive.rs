@@ -110,12 +110,32 @@ fn field_expr(base: &str, field: FieldName) -> Expr {
     }
 }
 
-fn named_field(base: &str, name: &str) -> Expr {
-    field_expr(base, FieldName::Named(String::from(name)))
-}
-
-fn index_field(base: &str, idx: usize) -> Expr {
-    field_expr(base, FieldName::Index(idx as u32))
+/// References to the fields of `base`. Those of a packed struct can be where no reference can
+/// point to, so that these are references to copies.
+fn field_refs(base: &str, kind: &StructKind, is_packed: bool) -> Vec<Expr> {
+    let names: Vec<FieldName> = match kind {
+        StructKind::Unit => Vec::new(),
+        StructKind::Tuple(fields) => (0..fields.len() as u32).map(FieldName::Index).collect(),
+        StructKind::Named(fields) => {
+            let names = fields.iter().map(|f| FieldName::Named(f.name.clone()));
+            names.collect()
+        }
+    };
+    let refs = names.into_iter().map(|name| {
+        let field = field_expr(base, name);
+        ref_expr(match is_packed {
+            true => Expr {
+                kind: ExprKind::Block {
+                    label: None,
+                    block: Box::new(block_of(Vec::new(), Some(field))),
+                    is_unsafe: false,
+                },
+                span: D,
+            },
+            false => field,
+        })
+    });
+    refs.collect()
 }
 
 pub(super) fn call_expr(callee: Expr, args: Vec<Expr>) -> Expr {
@@ -180,6 +200,7 @@ impl Header {
             name_span,
             where_clause,
             body,
+            ..
         } = &decl.kind
         else {
             return None;
@@ -356,7 +377,7 @@ fn sized(field: Expr, is_last: bool) -> Expr {
     if is_last { ref_expr(field) } else { field }
 }
 
-fn build_debug_body(name: &str, body: &AdtBody) -> Block {
+fn build_debug_body(name: &str, body: &AdtBody, is_packed: bool) -> Block {
     match body {
         AdtBody::Struct(kind) => {
             let expr = match kind {
@@ -377,8 +398,8 @@ fn build_debug_body(name: &str, body: &AdtBody) -> Block {
                             span: D,
                         }],
                     );
-                    for i in 0..tfs.len() {
-                        let field = sized(ref_expr(index_field("self", i)), i + 1 == tfs.len());
+                    for (i, field) in field_refs("self", kind, is_packed).into_iter().enumerate() {
+                        let field = sized(field, i + 1 == tfs.len());
                         chain = method_expr(chain, "field", vec![field]);
                     }
                     method_expr(chain, "finish", Vec::new())
@@ -392,12 +413,12 @@ fn build_debug_body(name: &str, body: &AdtBody) -> Block {
                             span: D,
                         }],
                     );
-                    for (i, f) in nfs.iter().enumerate() {
+                    let fields = field_refs("self", kind, is_packed);
+                    for (i, (f, field)) in nfs.iter().zip(fields).enumerate() {
                         let name = Expr {
                             kind: ExprKind::StrLit(f.name.clone()),
                             span: D,
                         };
-                        let field = ref_expr(named_field("self", &f.name));
                         let field = sized(field, i + 1 == nfs.len());
                         chain = method_expr(chain, "field", vec![name, field]);
                     }
@@ -490,28 +511,18 @@ fn build_debug_body(name: &str, body: &AdtBody) -> Block {
     }
 }
 
-fn build_clone_body(body: &AdtBody) -> Block {
+fn build_clone_body(body: &AdtBody, is_packed: bool) -> Block {
     let clone_fn = || path_expr(&["core", "clone", "Clone", "clone"]);
     match body {
         AdtBody::Struct(kind) => {
+            let fields = field_refs("self", kind, is_packed).into_iter();
+            let clones = fields.map(|field| call_expr(clone_fn(), vec![field]));
             let expr = match kind {
                 StructKind::Unit => path_expr(&["Self"]),
-                StructKind::Tuple(tfs) => {
-                    let args = (0..tfs.len())
-                        .map(|i| call_expr(clone_fn(), vec![ref_expr(index_field("self", i))]))
-                        .collect();
-                    call_expr(path_expr(&["Self"]), args)
-                }
+                StructKind::Tuple(_) => call_expr(path_expr(&["Self"]), clones.collect()),
                 StructKind::Named(nfs) => {
-                    let fields = nfs
-                        .iter()
-                        .map(|f| {
-                            (
-                                f.name.clone(),
-                                call_expr(clone_fn(), vec![ref_expr(named_field("self", &f.name))]),
-                            )
-                        })
-                        .collect();
+                    let names = nfs.iter().map(|f| f.name.clone());
+                    let fields = names.zip(clones).collect();
                     Expr {
                         kind: ExprKind::StructLit(Box::new(StructLitExpr {
                             path: vec![String::from("Self")],
@@ -707,29 +718,12 @@ fn chain_eq_pairs(pairs: Vec<(Expr, Expr)>) -> Expr {
     acc
 }
 
-fn build_partial_eq_body(body: &AdtBody) -> Block {
+fn build_partial_eq_body(body: &AdtBody, is_packed: bool) -> Block {
     match body {
         AdtBody::Struct(kind) => {
-            let pairs = match kind {
-                StructKind::Unit => Vec::new(),
-                StructKind::Tuple(tfs) => (0..tfs.len())
-                    .map(|i| {
-                        (
-                            ref_expr(index_field("self", i)),
-                            ref_expr(index_field("other", i)),
-                        )
-                    })
-                    .collect(),
-                StructKind::Named(nfs) => nfs
-                    .iter()
-                    .map(|f| {
-                        (
-                            ref_expr(named_field("self", &f.name)),
-                            ref_expr(named_field("other", &f.name)),
-                        )
-                    })
-                    .collect(),
-            };
+            let [own, others] =
+                ["self", "other"].map(|base| field_refs(base, kind, is_packed).into_iter());
+            let pairs = own.zip(others).collect();
             block_of(Vec::new(), Some(chain_eq_pairs(pairs)))
         }
         AdtBody::Enum(variants) => {
@@ -858,29 +852,12 @@ fn variant_disc_expr(scrutinee: &str) -> Expr {
     call_expr(function, vec![path_expr(&[scrutinee])])
 }
 
-fn build_ord_body(body: &AdtBody, is_partial: bool) -> Block {
+fn build_ord_body(body: &AdtBody, is_partial: bool, is_packed: bool) -> Block {
     match body {
         AdtBody::Struct(kind) => {
-            let pairs = match kind {
-                StructKind::Unit => Vec::new(),
-                StructKind::Tuple(tfs) => (0..tfs.len())
-                    .map(|i| {
-                        (
-                            ref_expr(index_field("self", i)),
-                            ref_expr(index_field("other", i)),
-                        )
-                    })
-                    .collect(),
-                StructKind::Named(nfs) => nfs
-                    .iter()
-                    .map(|f| {
-                        (
-                            ref_expr(named_field("self", &f.name)),
-                            ref_expr(named_field("other", &f.name)),
-                        )
-                    })
-                    .collect(),
-            };
+            let [own, others] =
+                ["self", "other"].map(|base| field_refs(base, kind, is_packed).into_iter());
+            let pairs = own.zip(others).collect();
             block_of(Vec::new(), Some(chain_cmp_pairs(pairs, is_partial)))
         }
         AdtBody::Enum(variants) => {
@@ -951,7 +928,7 @@ fn build_ord_body(body: &AdtBody, is_partial: bool) -> Block {
     }
 }
 
-fn build_hash_body(body: &AdtBody) -> Block {
+fn build_hash_body(body: &AdtBody, is_packed: bool) -> Block {
     let hash_field = |e: Expr| Stmt {
         kind: StmtKind::Expr {
             expr: call_expr(
@@ -964,17 +941,8 @@ fn build_hash_body(body: &AdtBody) -> Block {
     };
     match body {
         AdtBody::Struct(kind) => {
-            let stmts = match kind {
-                StructKind::Unit => Vec::new(),
-                StructKind::Tuple(tfs) => (0..tfs.len())
-                    .map(|i| hash_field(ref_expr(index_field("self", i))))
-                    .collect(),
-                StructKind::Named(nfs) => nfs
-                    .iter()
-                    .map(|f| hash_field(ref_expr(named_field("self", &f.name))))
-                    .collect(),
-            };
-            block_of(stmts, None)
+            let fields = field_refs("self", kind, is_packed);
+            block_of(fields.into_iter().map(hash_field).collect(), None)
         }
         AdtBody::Enum(variants) => {
             let mut arms = Vec::with_capacity(variants.len());
@@ -1111,6 +1079,7 @@ impl Sema {
             self.errors.push(error);
         };
         let is_union = matches!(body, AdtBody::Union(_));
+        let is_packed = pd.decl.repr.packed.is_some();
         // A `Copy` type without type parameters is cloned by copying it.
         let by_copy = is_union || has_derive(&pd.attrs, "Copy") && !original.has_type_params();
         let this = || {
@@ -1136,12 +1105,12 @@ impl Sema {
                 let kind = ExprKind::Match { scrutinee, arms };
                 Some(value(Expr { kind, span: D }))
             }
-            "Clone" => Some(build_clone_body(body)),
-            "Debug" => Some(build_debug_body(&pd.decl.name, body)),
-            "PartialEq" => Some(build_partial_eq_body(body)),
-            "PartialOrd" => Some(build_ord_body(body, true)),
-            "Ord" => Some(build_ord_body(body, false)),
-            _ => Some(build_hash_body(body)),
+            "Clone" => Some(build_clone_body(body, is_packed)),
+            "Debug" => Some(build_debug_body(&pd.decl.name, body, is_packed)),
+            "PartialEq" => Some(build_partial_eq_body(body, is_packed)),
+            "PartialOrd" => Some(build_ord_body(body, true, is_packed)),
+            "Ord" => Some(build_ord_body(body, false, is_packed)),
+            _ => Some(build_hash_body(body, is_packed)),
         };
         let path = |module: &str, name: &str| -> Vec<String> { names::library(&[module, name]) };
         let own = path(module, name);
@@ -1150,6 +1119,10 @@ impl Sema {
             "Default" if matches!(body, AdtBody::Enum(_)) => original.bounded(&[]),
             "Clone" | "TrivialClone" if is_union => {
                 original.bounded(&[path("clone", "Clone"), path("marker", "Copy")])
+            }
+            // The method copies the fields, as nothing can refer to them.
+            _ if is_packed && method.is_some() && name != "Default" => {
+                original.bounded(&[own.clone(), path("marker", "Copy")])
             }
             _ => original.bounded(core::slice::from_ref(&own)),
         };
@@ -1208,6 +1181,7 @@ impl Sema {
             block: alloc::rc::Rc::new(ImplBlock {
                 is_negative: false,
                 is_default: false,
+                is_derived: true,
                 generics: header.generics,
                 where_clause: header.where_clause,
                 trait_path: Some((own, GenericArgs::EMPTY)),

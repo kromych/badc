@@ -160,6 +160,7 @@ fn binds_a_reference(p: &Pat) -> bool {
         }
         PatKind::Ref { .. }
         | PatKind::Wildcard
+        | PatKind::Rest
         | PatKind::Lit(_)
         | PatKind::Range { .. }
         | PatKind::Path(..)

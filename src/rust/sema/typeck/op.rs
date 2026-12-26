@@ -186,6 +186,26 @@ impl Checker<'_> {
         self.normalize(proj)
     }
 
+    fn no_unary<T>(&mut self, op: UnaryOp, ty: Ty) -> Res<T> {
+        let op = if op == UnaryOp::Neg { '-' } else { '!' };
+        let ty = self.show(ty);
+        self.err(alloc::format!(
+            "cannot apply unary operator `{op}` to type `{ty}`"
+        ))
+    }
+
+    /// Checks that the literals with a sign have types that can have one, which are known now.
+    pub(super) fn check_negated(&mut self) -> Res<()> {
+        for (ty, span) in core::mem::take(&mut self.negated) {
+            let ty = self.resolve(ty);
+            if matches!(self.kind(ty), TyKind::Int(k) if !k.signed()) {
+                self.cx.span = span;
+                return self.no_unary(UnaryOp::Neg, ty);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn unary(&mut self, key: Key, op: UnaryOp, operand: &Expr, exp: Expect) -> Res<Ty> {
         let (name, mutable) = match op {
             UnaryOp::AddrOf | UnaryOp::RawAddrOfConst => ("", false),
@@ -235,8 +255,11 @@ impl Checker<'_> {
         let t = self.expr(operand, exp)?;
         let t = self.known(t)?;
         let is_literal = self.cx.infer.var_kind(&self.cx.sema.tys, t).is_some();
+        if is_literal && op == UnaryOp::Neg {
+            self.negated.push((t, self.cx.span));
+        }
         let is_builtin = match self.kind(t) {
-            TyKind::Int(_) => true,
+            TyKind::Int(k) => op == UnaryOp::Not || k.signed(),
             TyKind::Bool => op == UnaryOp::Not,
             TyKind::Float(_) => op == UnaryOp::Neg,
             _ => is_literal,
@@ -246,6 +269,9 @@ impl Checker<'_> {
         }
         let trait_id = self.core_trait("ops", name)?;
         let goal = self.trait_goal(trait_id, alloc::vec![t]);
+        if self.holds(&goal, 0) == Holds::No {
+            return self.no_unary(op, t);
+        }
         self.require(goal, 0);
         let method = if op == UnaryOp::Neg { "neg" } else { "not" };
         self.call_method(key, trait_id, method, &[t])?;

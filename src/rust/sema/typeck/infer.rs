@@ -38,18 +38,6 @@ pub(super) struct Hidden {
     pub types: Vec<Ty>,
 }
 
-impl Hidden {
-    /// What `ty` stands for if it is one of them.
-    fn type_of(&self, tys: &TyTable, ty: Ty) -> Option<Ty> {
-        match tys.kind(ty) {
-            TyKind::Opaque(def, i, args) if *def == self.def && *args == self.args => {
-                Some(self.types[*i as usize])
-            }
-            _ => None,
-        }
-    }
-}
-
 /// The variables of one body and what they stand for.
 #[derive(Default)]
 pub(crate) struct Infer {
@@ -319,7 +307,8 @@ impl Infer {
         }
     }
 
-    fn occurs(&self, tys: &TyTable, var: u32, ty: Ty) -> bool {
+    /// Whether `ty` has the open variable `var` in it.
+    pub fn occurs(&self, tys: &TyTable, var: u32, ty: Ty) -> bool {
         if !tys.has(ty, HAS_VAR) {
             return false;
         }
@@ -434,11 +423,31 @@ impl Infer {
         }
     }
 
+    /// What `ty` stands for if it is one of the `impl Trait` types to which the body gives their
+    /// meaning. The arguments are then the function's own parameters, or such types that stand for
+    /// them.
+    fn hidden_type(&self, tys: &TyTable, ty: Ty) -> Option<Ty> {
+        let hidden = self.hidden.as_ref()?;
+        let TyKind::Opaque(def, i, args) = tys.kind(ty) else {
+            return None;
+        };
+        let is_own = |(arg, own): (&Arg, &Arg)| match (arg, own) {
+            (Arg::Ty(arg), Arg::Ty(own)) => {
+                let arg = self.shallow(tys, *arg);
+                let known = || Some(self.shallow(tys, self.hidden_type(tys, arg)?));
+                arg == *own || known() == Some(*own)
+            }
+            _ => arg == own,
+        };
+        let is_it = *def == hidden.def && args.iter().zip(hidden.args.iter()).all(is_own);
+        is_it.then(|| hidden.types[*i as usize])
+    }
+
     /// The same if one of the types is an `impl Trait` type to which the body gives its meaning
     /// and the other one is not.
     fn unify_hidden(&mut self, tys: &mut TyTable, a: Ty, b: Ty) -> Option<bool> {
         for (own, other) in [(a, b), (b, a)] {
-            let Some(var) = self.hidden.as_ref().and_then(|h| h.type_of(tys, own)) else {
+            let Some(var) = self.hidden_type(tys, own) else {
                 continue;
             };
             let known = self.shallow(tys, var);

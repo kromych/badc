@@ -12,10 +12,12 @@ use super::body::{Body, BodyDecl, BodyTypes};
 use super::defs::*;
 use super::select::Cx;
 use super::ty::{AdtId, Args, Ty};
+use crate::hash::HashSet;
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hir::ExternFnId;
 use crate::rust::span::Span;
+use crate::rust::types::TypeId;
 
 pub(crate) type Bodies = Queries<DefId, Rc<BodyTypes>>;
 
@@ -56,7 +58,13 @@ impl Sema {
     /// The name and the place of the declaration of `def`.
     pub(crate) fn item_name(&self, def: Def) -> (String, Span) {
         if let Some(f) = self.fn_decl(def) {
-            return (f.name.clone(), f.span);
+            let span = match def {
+                Def::ImplItem(i, _) if self.trait_impls[i].block.is_derived => {
+                    self.trait_impls[i].block.place()
+                }
+                _ => f.span,
+            };
+            return (f.name.clone(), span);
         }
         let of_item = |it: &Item| match &it.kind {
             ItemKind::Const(c) => (c.name.clone(), c.span),
@@ -261,10 +269,7 @@ impl Sema {
                 }
                 _ => self.body_types(id).map(|_| ()),
             };
-            if let Err(e) = checked {
-                errors.push(e.or_at(self.item_name(def).1));
-            }
-            errors.append(&mut self.more_errors);
+            self.found(&mut errors, checked.err(), |s| s.item_name(def).1);
             own.push(id);
         }
         if errors.is_empty() {
@@ -279,6 +284,22 @@ impl Sema {
         errors
     }
 
+    /// Adds the errors of an item and those that its check met on the way. What has no place
+    /// gets that of the item.
+    fn found(
+        &mut self,
+        errors: &mut Vec<RustError>,
+        own: impl IntoIterator<Item = RustError>,
+        place: impl FnOnce(&Self) -> Span,
+    ) {
+        let others = core::mem::take(&mut self.more_errors);
+        let mut all = own.into_iter().chain(others).peekable();
+        if all.peek().is_some() {
+            let span = place(self);
+            errors.extend(all.map(|e| e.or_at(span)));
+        }
+    }
+
     /// The errors in the types and bounds of this crate's items.
     fn check_own_declarations(&mut self) -> Vec<RustError> {
         let is_own = |s: &Self, mod_id: usize| s.modules[mod_id].crate_root == 0;
@@ -288,24 +309,32 @@ impl Sema {
         for i in 0..self.trait_impls.len() {
             if is_own(self, self.trait_impls[i].mod_id) {
                 impls.push(i);
-                match self.trait_impl(i) {
-                    Ok(_) => {
-                        let items = 0..self.trait_impls[i].block.items.len() as u32;
-                        defs.extend(items.map(|k| Def::ImplItem(i, k)));
-                    }
-                    Err(e) => errors.push(e.or_at(self.trait_impls[i].block.span)),
+                let known = self.trait_impl(i);
+                if known.is_ok() {
+                    let items = 0..self.trait_impls[i].block.items.len() as u32;
+                    defs.extend(items.map(|k| Def::ImplItem(i, k)));
                 }
+                self.found(&mut errors, known.err(), |s| s.trait_impls[i].block.place());
             }
         }
         for i in 0..self.generic_impls.len() {
             if is_own(self, self.generic_impls[i].mod_id) {
-                match self.inherent_impl(i) {
-                    Ok(_) => {
-                        let items = 0..self.generic_impls[i].block.items.len() as u32;
-                        defs.extend(items.map(|k| Def::Inherent(i, k)));
-                    }
-                    Err(e) => errors.push(e.or_at(self.generic_impls[i].block.span)),
+                let known = self.inherent_impl(i);
+                if known.is_ok() {
+                    let items = 0..self.generic_impls[i].block.items.len() as u32;
+                    defs.extend(items.map(|k| Def::Inherent(i, k)));
                 }
+                self.found(&mut errors, known.err(), |s| {
+                    s.generic_impls[i].block.place()
+                });
+            }
+        }
+        let mut plain: Vec<TypeId> = self.plain_types.keys().copied().collect();
+        plain.sort_unstable();
+        for id in plain.into_iter().map(AdtId::Plain) {
+            if self.is_own(id) {
+                let error = self.adt_info(id).and(self.adt_preds(id)).err();
+                self.found(&mut errors, error, |s| s.place_of_type(id));
             }
         }
         for i in 0..self.generic_types.len() {
@@ -318,8 +347,9 @@ impl Sema {
             match is_alias {
                 true => defs.push(Def::Alias(gid)),
                 false => {
-                    let checked = self.adt_info(AdtId::Generic(gid));
-                    errors.extend(checked.err().map(|e| e.or_at(span)));
+                    let id = AdtId::Generic(gid);
+                    let error = self.adt_info(id).and(self.adt_preds(id)).err();
+                    self.found(&mut errors, error, |_| span);
                 }
             }
         }
@@ -341,32 +371,61 @@ impl Sema {
                     errors.push(RustError::new(Phase::Sema, b.span, message));
                 }
             }
-            match self.trait_info(tid) {
-                Ok(_) => {
-                    let items = decl.items.iter().enumerate();
-                    let items = items.filter(|(_, it)| !matches!(it, TraitItem::Type { .. }));
-                    defs.extend(items.map(|(k, _)| Def::Trait(tid, k as u32)));
-                }
-                Err(e) => errors.push(e.or_at(decl.span)),
+            let known = self.trait_info(tid);
+            if known.is_ok() {
+                let items = decl.items.iter().enumerate();
+                let items = items.filter(|(_, it)| !matches!(it, TraitItem::Type { .. }));
+                defs.extend(items.map(|(k, _)| Def::Trait(tid, k as u32)));
             }
+            self.found(&mut errors, known.err(), |_| decl.span);
         }
+        // Nothing else looks at the types of foreign statics, which have no values.
+        let foreign = self.constants.all().filter(|&(def, mod_id)| {
+            matches!(def, Def::Static(_)) && is_own(self, mod_id) && self.body_of(def).is_none()
+        });
+        let mut foreign: Vec<Def> = foreign.map(|(def, _)| def).collect();
+        foreign.sort_by_key(|&def| self.item_name(def).1.start());
+        defs.extend(foreign);
         for def in defs {
             let id = self.def_id(def);
-            if let Err(e) = self.def_info(id) {
-                errors.push(e.or_at(self.item_name(def).1));
-            }
+            let error = self.def_info(id).err();
+            self.found(&mut errors, error, |s| s.item_name(def).1);
         }
-        if errors.is_empty() {
-            for &i in &impls {
-                errors.extend(self.check_impl_items(i));
-            }
-            errors.extend(self.check_overlaps(Some(&impls)));
+        let first = errors.len();
+        for &i in &impls {
+            let own = self.check_impl_items(i);
+            self.found(&mut errors, own, |s| s.trait_impls[i].block.place());
+        }
+        // Without errors, the items of an impl can be used as those of its trait.
+        self.defs.has_wrong_items = errors.len() > first;
+        if !self.defs.has_wrong_items {
             errors.extend(self.check_bounds_of_declarations(is_own));
         }
-        if errors.is_empty() {
-            errors = self.lay_out_own_types();
+        impls.retain(|&i| {
+            let error = self.orphan_error(i);
+            let is_allowed = error.is_none();
+            errors.extend(error);
+            is_allowed
+        });
+        for i in 0..self.generic_impls.len() {
+            if is_own(self, self.generic_impls[i].mod_id) {
+                errors.extend(self.foreign_impl_error(i));
+            }
         }
+        errors.extend(self.check_overlaps(Some(&impls)));
+        errors.extend(self.check_inherent_overlaps(is_own));
+        if errors.is_empty() {
+            return self.lay_out_own_types();
+        }
+        // Whatever uses an item that has an error gets the same one.
+        errors.sort_by_key(|e| e.span.start());
+        let mut seen = HashSet::default();
+        errors.retain(|e| seen.insert((e.span, e.message.clone())));
         errors
+    }
+
+    fn place_of_type(&self, id: AdtId) -> Span {
+        self.adt_decl(id).map_or(Span::DUMMY, |d| d.span)
     }
 
     /// The bounds that the declarations of the crates `of` do not keep.
@@ -381,34 +440,39 @@ impl Sema {
         let types: Vec<AdtId> = plain.chain(generic).collect();
         for id in types {
             if self.adt_decl(id).is_ok_and(|d| of(self, d.mod_id)) {
-                errors.extend(self.check_type_declaration(id));
-                errors.extend(self.field_lifetime_errors(id));
+                let mut own = self.check_type_declaration(id);
+                own.extend(self.field_lifetime_errors(id));
+                self.found(&mut errors, own, |s| s.place_of_type(id));
             }
         }
         for i in 0..self.trait_impls.len() {
             if of(self, self.trait_impls[i].mod_id) {
-                errors.extend(self.check_trait_header(i));
-                errors.extend(self.check_impl_of_language(i));
-                errors.extend(self.impl_lifetime_errors(i));
+                let mut own = self.check_trait_header(i);
+                own.extend(self.check_impl_of_language(i));
+                own.extend(self.impl_lifetime_errors(i));
+                self.found(&mut errors, own, |s| s.trait_impls[i].block.place());
             }
         }
         for i in 0..self.generic_impls.len() {
             if of(self, self.generic_impls[i].mod_id) {
-                errors.extend(self.check_inherent_header(i));
-                errors.extend(self.inherent_bound_errors(i));
+                let mut own = self.check_inherent_header(i);
+                own.extend(self.inherent_bound_errors(i));
+                self.found(&mut errors, own, |s| s.generic_impls[i].block.place());
             }
         }
         for i in 0..self.traits.len() {
             if of(self, self.traits[i].mod_id) {
-                errors.extend(self.check_trait_declaration(TraitId(i as u32)));
-                errors.extend(self.trait_bound_errors(TraitId(i as u32)));
+                let mut own = self.check_trait_declaration(TraitId(i as u32));
+                own.extend(self.trait_bound_errors(TraitId(i as u32)));
+                self.found(&mut errors, own, |s| s.traits[i].decl.span);
             }
         }
         for (def, mod_id) in self.all_items() {
             if of(self, mod_id) {
                 let id = self.def_id(def);
-                errors.extend(self.check_signature(id));
-                errors.extend(self.item_bound_errors(id));
+                let mut own = self.check_signature(id);
+                own.extend(self.item_bound_errors(id));
+                self.found(&mut errors, own, |s| s.item_name(def).1);
             }
         }
         errors.extend(self.lifetime_errors(of));

@@ -49,6 +49,19 @@ pub(super) fn check(items: &[Item], errors: &mut Vec<RustError>) {
         match &item.kind {
             ItemKind::Mod(m) => check(&m.items, errors),
             ItemKind::Impl(imp) => check(&imp.items, errors),
+            ItemKind::Trait(t) => {
+                let mut seen = BTreeSet::new();
+                for item in &t.items {
+                    let (name, span) = match item {
+                        TraitItem::Fn(f) => ((Namespace::Value, &f.name), f.span),
+                        TraitItem::Const { name, span, .. } => ((Namespace::Value, name), *span),
+                        TraitItem::Type { name, span, .. } => ((Namespace::Type, name), *span),
+                    };
+                    if !seen.insert(name) {
+                        errors.push(repeated(name.1, span));
+                    }
+                }
+            }
             ItemKind::Adt(d) if let AdtBody::Enum(variants) = &d.body => {
                 let mut seen = BTreeSet::new();
                 for v in variants.iter().filter(|v| !seen.insert(&v.name)) {

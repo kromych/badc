@@ -342,9 +342,13 @@ impl<'u, 'a> Borrows<'u, 'a> {
 
     /// The types of the parameters and of the result are well-formed.
     fn assume_types_of(&mut self, of: &DefLifetimes, args: &[Arg], given: &Given) {
-        for t in of.inputs.iter().chain([&of.output]) {
+        for (i, t) in of.inputs.iter().chain([&of.output]).enumerate() {
             let written = self.written_instance(t, args, given);
             self.assume(&written);
+            // What an impl chooses for the `impl Trait` types of its trait is to be checked.
+            if i == of.inputs.len() && !of.opaques.is_empty() {
+                continue;
+            }
             let live = self.normalized(written.clone());
             if live != written {
                 self.assume(&live);

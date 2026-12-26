@@ -84,7 +84,6 @@ impl P for impl Sized {} trait P {}
 fn q() { let x: impl Sized = 1; }
 static R: impl Sized = 1;
 fn s() { let x = |a: impl Sized| (); }
-extern "C" { fn t(x: impl Sized); }
 fn u() { size_of::<impl Sized>(); }
 enum V { A(impl Sized) }
 fn w<T>(x: T) where T: Iterator<Item = impl Sized> {}
@@ -112,7 +111,6 @@ fn main() {}
 20:* `impl Trait` is not allowed
 21:* `impl Trait` is not allowed
 22:* `impl Trait` is not allowed
-23:* `impl Trait` is not allowed
 == places of `impl Trait` in parameters, results, and the bounds of parameters
 fn a(x: impl Iterator<Item = impl Sized>, y: &dyn Iterator<Item = impl Sized>) {}
 fn b(x: (impl Sized, [impl Sized; 2], &impl Sized), y: Vec<impl IntoIterator<Item = impl Sized>>) {}
@@ -123,3 +121,129 @@ trait R { fn r(&self) -> String; } impl<T: Iterator<Item = impl std::fmt::Displa
 fn main() { println!("{} {}", d(["ab", "c"].iter()), [1, 2, 3].iter().r()); }
 -- prints
 3 123
+== a function that calls itself with its own opaque result
+fn steps<'a>(mut words: impl Iterator<Item = &'a str> + 'a, n: u8) -> Option<impl Iterator<Item = &'a str> + 'a> {
+    let first = words.next()?;
+    println!("{n} {first}");
+    match n {
+        0 => steps(words, 1),
+        1 => Some(words),
+        _ => { let rest = steps(words, 1); steps(rest?, n - 2) }
+    }
+}
+fn main() {
+    println!("{:?}", steps("a b c d e f g".split(' '), 4).map(|w| w.collect::<Vec<_>>()));
+    println!("{:?}", steps("a b".split(' '), 4).is_none());
+}
+-- prints
+4 a
+1 b
+2 c
+1 d
+0 e
+1 f
+Some(["g"])
+4 a
+1 b
+true
+== an opaque type in the bound of another, with a cast
+fn numbers() -> impl Iterator<Item = impl Clone + std::fmt::Debug> { Box::new(1..4) as Box<dyn Iterator<Item = _>> }
+fn main() { for n in numbers() { print!("{:?} ", n.clone()); } println!(); }
+-- prints
+1 2 3 
+== what an opaque type inside of an async function captures, edition 2021
+async fn a(x: &mut u8) -> impl Send { x }
+async fn b<'a>(x: &'a mut u8) -> impl Send + 'a { x }
+async fn c(x: &mut u8) -> impl Send { *x += 1; }
+fn need<T: 'static>(t: T) {}
+async fn d() { let mut u = 1; need(c(&mut u).await); }
+fn main() {}
+-- errors
+1:* *
+== what an opaque type inside of an async function captures
+async fn a(x: &mut u8) -> impl Send { x }
+async fn c(x: &mut u8) -> impl Send { *x += 1; }
+async fn e(x: &mut u8) -> impl Send + use<> { *x += 1; }
+fn need<T: 'static>(t: T) {}
+async fn d() { let mut u = 1; need(c(&mut u).await); }
+async fn f() { let mut u = 1; need(e(&mut u).await); }
+fn main() {}
+-- errors
+5:38 `u` does not live long enough
+== the type that an impl has for an opaque result of its trait
+use std::{fmt::Display, rc::Rc, vec::IntoIter};
+trait A { fn a() -> impl Display; fn b(&self) -> impl Send; fn c(&self) -> impl Iterator<Item = u8>; async fn d(&self) -> u8; fn e() -> Option<impl Display>; }
+impl A for u8 {
+    fn a() -> () {}
+    fn b(&self) -> Rc<u8> { todo!() }
+    fn c(&self) -> IntoIter<u16> { todo!() }
+    async fn d(&self) -> u16 { 1 }
+    fn e() -> Result<u8, u8> { Ok(1) }
+}
+impl A for u16 {
+    fn a() -> u8 { 1 }
+    fn b(&self) -> impl Send + Copy { *self }
+    fn c(&self) -> impl Iterator<Item = u8> { [1u8].into_iter() }
+    async fn d(&self) -> u8 { 1 }
+    fn e() -> Option<char> { None }
+}
+fn main() {}
+-- errors
+4:15 *
+5:20 `Rc<u8>` cannot be sent between threads safely
+6:20 *
+7:* *
+8:15 method `e` has an incompatible
+== a foreign function has no opaque parameters
+unsafe extern "C" { fn t(x: impl Sized); }
+fn main() {}
+-- errors
+1:29 `impl Trait` is not allowed
+== what an opaque type can capture
+struct S;
+fn a(x: impl Sized + use<>) {}
+fn b() -> impl Sized + use<T> {}
+fn c() -> impl Sized + use<Self> {}
+impl S { fn d() -> impl Sized + use<Self> {} }
+fn e<'a>(x: &'a u8) -> impl Sized + use<'static> {}
+fn f<'a, T>(x: &'a T) -> impl Sized + use<'a> {}
+fn g<'a, T>(x: &'a T) -> impl Sized + use<'a, T, T> {}
+fn h<'a, T>(x: &'a T) -> impl Sized + use<'a, 'a, T> {}
+fn i<'a, T>(x: &'a T) -> impl Sized + use<'a, T> + use<T> {}
+fn j<const N: usize>() -> impl Sized + use<> {}
+fn k<T: use<>>() {}
+trait T { fn l<'a>(x: &'a u8) -> impl Sized + use<'a>; }
+trait H<'a> { type A; }
+impl<'a> H<'a> for () { type A = (); }
+fn m() -> impl for<'a> H<'a, A = impl Send + 'a> {}
+fn main() {}
+-- errors
+2:22 `use<...>` precise capturing syntax not allowed in argument-position `impl Trait`
+3:28 *
+4:28 cannot find type or const parameter `Self` in this scope
+5:37 `Self` can't be captured in `use<...>` precise captures list, since it is an alias
+6:41 expected lifetime parameter in `use<...>` precise captures list, found `'static`
+7:26 `impl Trait` must mention all type parameters in scope in `use<...>`
+8:* *
+9:* *
+10:* *
+11:27 `impl Trait` must mention all const parameters in scope in `use<...>`
+12:9 `use<...>` precise capturing syntax not allowed in bounds
+13:34 `impl Trait` must mention the `Self` type of the trait in `use<...>`
+16:* *
+== whether threads can take the opaque result of a method
+use std::rc::Rc;
+trait F { fn a() -> impl Sized; fn b() -> impl Sized + Send; async fn c(&self); }
+impl F for u8 { fn a() -> u8 { 1 } fn b() -> u8 { 1 } async fn c(&self) {} }
+impl F for u16 { fn a() -> Rc<u8> { todo!() } fn b() -> u8 { 1 } async fn c(&self) {} }
+fn need<T: Send>(t: T) {}
+fn a<T: F>(t: &T) { need(T::a()); }
+fn b<T: F>(t: &T) { need(T::b()); }
+fn c<T: F>(t: &T) { need(t.c()); }
+fn d() { need(u8::a()); need(1u8.c()); }
+fn e() { need(u16::a()); }
+fn main() {}
+-- errors
+6:26 `impl Sized` cannot be sent between threads safely
+8:26 *
+10:15 `Rc<u8>` cannot be sent between threads safely

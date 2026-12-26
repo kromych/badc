@@ -13,9 +13,24 @@ impl Sema {
         }
         let mut errors = self.import_errors(false);
         errors.extend(self.check_overlaps(None));
+        // The library is several crates for the reference and one here.
+        fn is_other(s: &Sema, mod_id: usize) -> bool {
+            let library = s.core_trait_id("marker", "Sized");
+            let library = library.map(|t| s.modules[s.traits[t.0 as usize].mod_id].crate_root);
+            Some(s.modules[mod_id].crate_root) != library
+        }
         for i in 0..self.trait_impls.len() {
             errors.extend(self.check_impl_items(i));
+            if is_other(self, self.trait_impls[i].mod_id) {
+                errors.extend(self.orphan_error(i));
+            }
         }
+        for i in 0..self.generic_impls.len() {
+            if is_other(self, self.generic_impls[i].mod_id) {
+                errors.extend(self.foreign_impl_error(i));
+            }
+        }
+        errors.extend(self.check_inherent_overlaps(is_other));
         errors.extend(self.check_bounds_of_declarations(|_, _| true));
         self.show("DECL", "", errors);
         for (def, _) in self.all_bodies() {

@@ -2,8 +2,8 @@
 
 use super::super::generics::MonoArg;
 use super::super::typeck::body::CallBy;
-use super::super::typeck::defs::Def;
-use super::super::typeck::ty::{Arg, DynTy, OwnLifetimes, Pred, Principal, TraitRef, TyKind};
+use super::super::typeck::defs::{Def, DefId};
+use super::super::typeck::ty::{Arg, Args, DynTy, OwnLifetimes, Pred, Principal, TraitRef, TyKind};
 use super::*;
 
 #[derive(Clone)]
@@ -83,15 +83,19 @@ impl Sema {
         let ty = self.ty_of(concrete);
         let mut methods = Vec::with_capacity(layout.slots.len());
         for slot in &layout.slots {
-            methods.push(Some(match slot {
+            methods.push(match slot {
                 Slot::Method(t, item) => {
                     let mut args = t.args.to_vec();
                     args[0] = Arg::Ty(ty);
+                    let args: Args = args.into();
                     let def = self.def_id(Def::Trait(t.trait_id, *item));
-                    self.fn_value(def, &args.into())?
+                    match self.is_callable(def, &args)? {
+                        true => Some(self.fn_value(def, &args)?),
+                        false => None,
+                    }
                 }
-                Slot::Call(kind, params, ret) => self.call_slot(ty, *kind, params, *ret)?,
-            }));
+                Slot::Call(kind, params, ret) => Some(self.call_slot(ty, *kind, params, *ret)?),
+            });
         }
         let mut super_vtables = Vec::with_capacity(layout.supers.len());
         for &s in &layout.supers {
@@ -108,6 +112,17 @@ impl Sema {
         });
         self.vtable_cache.insert((concrete, object), id);
         Ok(id)
+    }
+
+    /// Whether the where clause of the method `def` holds for `args`. Otherwise nothing can call
+    /// it.
+    fn is_callable(&mut self, def: DefId, args: &Args) -> Res<bool> {
+        let decl = self.fn_decl(self.def(def));
+        if decl.is_none_or(|decl| decl.where_clause.is_empty()) {
+            return Ok(true);
+        }
+        let preds = Rc::clone(&self.def_info(def)?.preds);
+        self.can_hold(&preds, args)
     }
 
     /// The function that calls a value of type `ty` through a pointer to it, or through the

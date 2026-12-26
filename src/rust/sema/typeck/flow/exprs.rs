@@ -267,6 +267,15 @@ impl Builder<'_, '_> {
             }
             ExprKind::Assign { lhs, rhs } => {
                 let value = self.consume(rhs)?;
+                // The value is coerced before the place is looked at.
+                let to = self.ty(lhs);
+                let value = match value.of.ty.is(to) {
+                    true => value,
+                    false => {
+                        let to = self.is_on().then(|| self.fresh(to));
+                        self.passed(value, to, rhs.span)
+                    }
+                };
                 self.in_flight.push(value);
                 self.assign(lhs, Some(value), e.span)?;
                 self.in_flight.pop();
@@ -392,7 +401,7 @@ impl Builder<'_, '_> {
 
     /// `lhs op= rhs`. If both types are primitive, the value on the right is evaluated first. In
     /// other cases it is the second operand of a method (Reference,
-    /// `expr.compound-assign.evaluation-order`).
+    /// `expr.compound-assign.operand-order`).
     fn compound_assign(&mut self, e: &Expr, lhs: &Expr, rhs: &Expr) -> Res<()> {
         if self.is_builtin_op(lhs, rhs) {
             self.consume(rhs)?;

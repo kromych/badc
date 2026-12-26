@@ -10,7 +10,7 @@ use super::super::positions::{Part, Variance};
 use super::super::ty::*;
 use super::Borrows;
 use super::bounds::Known;
-use super::lives::{Life, Live, Origin};
+use super::lives::{Life, Live, Origin, Why};
 use super::normal::Rest;
 use crate::rust::span::Span;
 
@@ -130,18 +130,36 @@ impl Borrows<'_, '_> {
             };
             let lives = self.hidden[i].clone();
             let all = self.lives.add(Origin::Hidden(i as u32));
+            let mut captured = Vec::new();
             for (k, &life) in given.lifetimes.iter().enumerate() {
                 let is_it = |l: &Lt| *l == Lt::Param(k as u32);
                 if opaque.captures.as_ref().is_none_or(|c| c.iter().any(is_it)) {
                     self.know(life, all);
+                    captured.push(life);
                 }
             }
             for k in 0..self.types.len() {
                 self.know(self.types[k], all);
             }
+            // Two `impl Trait` types that capture the same are equal. So the captured lifetimes
+            // have to tell the hidden one: it is one of them, or what they have in common.
+            let tells_all = captured.len() == given.lifetimes.len();
+            let outer = self.lives.cause;
+            self.lives.cause.why = Why::Hidden(i as u32);
             for life in lives {
-                self.lives.outlives(life, all);
+                if tells_all {
+                    self.lives.outlives(life, all);
+                    continue;
+                }
+                let mut common = alloc::vec![(life, all)];
+                common.extend(captured.iter().map(|&c| (c, life)));
+                let mut reasons = alloc::vec![common];
+                let one = captured.iter().map(|&c| alloc::vec![(life, c), (c, life)]);
+                reasons.extend(one);
+                reasons.push(alloc::vec![(life, Life::STATIC)]);
+                self.lives.one_of(None, reasons);
             }
+            self.lives.cause = outer;
             for p in &opaque.demands.preds {
                 let goal = self.goal(p, &args, &given);
                 let goal = self.revealed_goal(goal);

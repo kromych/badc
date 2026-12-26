@@ -992,6 +992,7 @@ pub mod boxed {
         }
     }
 
+    impl<T: ?Sized> crate::ops::LegacyReceiver for Box<T> {}
     unsafe impl<T: ?Sized> crate::ops::DerefPure for Box<T> {}
     impl<T: ?Sized> crate::ops::Deref for Box<T> {
         type Target = T;

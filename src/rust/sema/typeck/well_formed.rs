@@ -11,13 +11,14 @@ use super::super::generics::GenericTypeKind;
 use super::super::{Sema, TraitId};
 use super::capture::is_copy;
 use super::defs::{AdtKind, CtorKind, Def, DefId, ImplInfo, ParamKind, Res, Scope};
-use super::infer::{all_parts, parts};
+use super::infer::all_parts;
 use super::lower::Lower;
+use super::positions::Variance;
 use super::select::{Cx, Holds};
-use super::ty::{AdtId, Arg, Const, HAS_PARAM, Pred, Ty, TyKind};
+use super::ty::{AdtId, Arg, Const, HAS_PARAM, Pred, TraitRef, Ty, TyKind, TyTable};
 use crate::rust::ast::{
-    Bound, FnParam, GenericParam, ItemKind, TraitItem, TypeExpr, TypeExprKind, TypePart,
-    WherePredicate,
+    Bound, FnParam, GenericParam, ItemKind, LifetimeName, TraitItem, TypeExpr, TypeExprKind,
+    TypePart, WherePredicate,
 };
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::span::Span;
@@ -61,6 +62,27 @@ impl<'a> Check<'a> {
         self.errors.extend(result.err().map(|e| e.or_at(span)));
     }
 
+    /// Checks that the bounds of a trait hold for `args`, and all that they imply: whoever
+    /// relies on a bound relies on that, too, and the impl that fulfills the bound can be one.
+    fn all_hold<'p>(
+        &mut self,
+        bounds: impl Iterator<Item = &'p Pred>,
+        args: &[Arg],
+        span: impl Fn(&TyTable, &Pred) -> Span,
+    ) {
+        let bounds = bounds.map(|p| p.subst(&mut self.cx.sema.tys, args));
+        let mut bounds: Vec<Pred> = bounds.collect();
+        let (stated, first) = (bounds.len(), self.errors.len());
+        self.cx.elaborate(&mut bounds);
+        for (i, p) in bounds.iter().enumerate() {
+            if i >= stated && self.errors.len() > first {
+                return;
+            }
+            let span = span(&self.cx.sema.tys, p);
+            self.holds(p, span);
+        }
+    }
+
     fn ty(&mut self, ty: Ty, span: Span) {
         self.at(span, |cx| cx.well_formed(ty));
     }
@@ -96,6 +118,63 @@ impl<'a> Check<'a> {
         self.errors.append(&mut found);
     }
 
+    /// The type `ty` of `self` leads to the type `own` of the impl or trait through pointers that
+    /// can be there (Reference, `items.associated.fn.method.self-ty`). The parameters of the
+    /// function are those from `first` on.
+    fn receiver(&mut self, (ty, own): (Ty, Ty), first: usize, span: Span) {
+        let known = |s: &mut Self, ty: Ty| {
+            let ty = s.cx.normalize(ty);
+            // Whatever keeps it from being known is reported elsewhere.
+            let _ = s.cx.solve();
+            s.cx.resolve(ty)
+        };
+        let (own, limit) = (known(self, own), self.cx.limit());
+        let krate = self.cx.krate.clone();
+        let has = |f: &str| krate.as_ref().is_some_and(|k| k.features.contains(f));
+        let mut at = known(self, ty);
+        let mut feature: Option<&str> = None;
+        let mut why = "invalid `self` parameter type";
+        for taken in 0.. {
+            if at == own {
+                let Some(feature) = feature.filter(|f| !has(f)) else {
+                    return;
+                };
+                let ty = self.cx.show(ty);
+                let message = alloc::format!(
+                    "`{ty}` cannot be used as the type of `self` without the `{feature}` feature"
+                );
+                return self.errors.push(RustError::new(Phase::Sema, span, message));
+            }
+            let target = match self.cx.kind(at) {
+                TyKind::Error => return,
+                TyKind::Ptr(_, t) => {
+                    feature = Some("arbitrary_self_types_pointers");
+                    Some(t)
+                }
+                TyKind::Param(i, _) if i as usize >= first => {
+                    why = "invalid generic `self` parameter type";
+                    None
+                }
+                _ => self.cx.deref(at),
+            };
+            let Some(target) = target.filter(|_| limit.allows(taken)) else {
+                break;
+            };
+            let args = Rc::new([Arg::Ty(at)]);
+            let is_receiver = self.cx.lang.receiver.is_some_and(|trait_id| {
+                let goal = Pred::Trait(TraitRef { trait_id, args });
+                self.cx.holds(&goal, 0) == Holds::Yes
+            });
+            if !is_receiver {
+                feature = feature.or(Some("arbitrary_self_types"));
+            }
+            at = known(self, target);
+        }
+        let ty = self.cx.show(ty);
+        let message = alloc::format!("{why}: `{ty}`");
+        self.errors.push(RustError::new(Phase::Sema, span, message));
+    }
+
     fn sized(&mut self, ty: Ty, span: Span) {
         self.at(span, |cx| {
             cx.require_sized(ty);
@@ -113,6 +192,20 @@ impl<'a> Check<'a> {
 
     /// The parameters and the where clause of a declaration.
     fn generics(&mut self, scope: &Rc<Scope>, params: &[GenericParam], clause: &[WherePredicate]) {
+        let known = &scope.generics.params;
+        let first = known.len().saturating_sub(params.len());
+        for (i, p) in params.iter().enumerate() {
+            let name = known[first + i].name;
+            if known[..first + i].iter().any(|other| other.name == name) {
+                let name = self.cx.sema.tys.name(name);
+                let message = alloc::format!(
+                    "the name `{name}` is already used for a generic parameter in this item's \
+                     generic parameters"
+                );
+                let error = RustError::new(Phase::Sema, p.span(), message);
+                self.errors.push(error);
+            }
+        }
         for p in params {
             match p {
                 GenericParam::Type(p) => {
@@ -128,7 +221,8 @@ impl<'a> Check<'a> {
                 self.written(scope, ty, &w.ty);
             }
             let first = self.errors.len();
-            self.bounds(scope, ty, &w.bounds, !w.names_lifetime());
+            let in_self = self.cx.sema.has_lifetimes(scope.self_ty).unwrap_or(true);
+            self.bounds(scope, ty, &w.bounds, !w.names_lifetime(in_self));
             // One that never holds is an error of the whole predicate.
             for e in &mut self.errors[first..] {
                 e.span = w.ty.span.merge(e.span);
@@ -177,7 +271,7 @@ impl<'a> Check<'a> {
             let span = match b {
                 Bound::Trait(b) => b.span,
                 Bound::Fn(b) => b.span,
-                Bound::Relaxed(_) | Bound::Outlives(_) | Bound::Captures(_) => continue,
+                Bound::Relaxed(_) | Bound::Outlives(_) | Bound::Captures(..) => continue,
             };
             let mut preds = Vec::new();
             let lowered = Lower::new(self.cx.sema, scope).bounds((ty, &[]), [b], &mut preds);
@@ -304,19 +398,22 @@ impl Sema {
                     check.errors.push(error);
                 }
                 check.written(&scope, f.ty, declared.ty);
-                if info.kind != AdtKind::Struct || i != last {
+                // To drop the last field of a packed struct, it is moved to where it is aligned.
+                let is_moved = decl.repr.packed.is_some()
+                    && check.cx.sema.dropped(f.ty).is_ok_and(|d| d.is_needed());
+                if info.kind != AdtKind::Struct || i != last || is_moved {
                     check.sized(f.ty, declared.ty.span);
                 }
             }
         }
         let mut errors = check.errors;
+        errors.extend(self.wrong_layout(&decl, id, &preds));
         errors.extend(self.check_discriminants(id).err());
-        let mut used = Vec::new();
-        for i in 0..decl.generics.len() as u32 {
-            if self.uses_param(id, i).unwrap_or(true) {
-                used.push(i);
-            }
-        }
+        // Without a use, nothing tells how the type varies with the parameter.
+        let variance = self.adt_variance(id).ok();
+        let is_used = |v: &Variance| *v != Variance::Independent;
+        let params = variance.iter().flat_map(|v| &v.params).zip(0..);
+        let mut used: Vec<u32> = params.filter(|(v, _)| is_used(v)).map(|(_, i)| i).collect();
         self.constrain(&preds, &mut used);
         for (i, param) in decl.generics.iter().enumerate() {
             let GenericParam::Type(p) = param else {
@@ -346,6 +443,22 @@ impl Sema {
             };
             let message = alloc::format!("type parameter `{}` is {how}", p.name);
             errors.push(RustError::new(Phase::Sema, p.span, message));
+        }
+        let lifetimes = variance.iter().flat_map(|v| &v.lifetimes).zip(0..);
+        let mut told: Vec<u32> = lifetimes
+            .filter(|(v, _)| is_used(v))
+            .map(|(_, i)| i)
+            .collect();
+        if let Ok(of) = self.adt_lifetimes(id) {
+            // What cannot be known has an error of its own.
+            let _ = self.tell_lifetimes(&of.demands, &used, &mut told);
+        }
+        let lifetimes = decl.generics.lifetimes.iter().zip(0..);
+        for (l, _) in lifetimes.filter(|(_, i)| !told.contains(i)) {
+            if let LifetimeName::Named(name) = &l.lifetime.name {
+                let message = alloc::format!("lifetime parameter `'{name}` is never used");
+                errors.push(RustError::new(Phase::Sema, l.lifetime.span, message));
+            }
         }
         errors
     }
@@ -431,69 +544,6 @@ impl Sema {
         found.contains(&index)
     }
 
-    /// Whether the fields of the type `id` depend on its parameter `index`. It is not enough
-    /// that an argument of another type names the parameter, if that type does not use it.
-    fn uses_param(&mut self, id: AdtId, index: u32) -> Res<bool> {
-        loop {
-            let before = self.defs.used_params.len();
-            let mut seen = Vec::new();
-            if self.finds_use(id, index, &mut seen)? {
-                return Ok(true);
-            }
-            // Types that contain each other are looked at until no pass finds another use.
-            if self.defs.used_params.len() == before {
-                return Ok(false);
-            }
-        }
-    }
-
-    fn finds_use(&mut self, id: AdtId, index: u32, seen: &mut Vec<(AdtId, u32)>) -> Res<bool> {
-        let param = (id, index);
-        if self.defs.used_params.contains(&param) {
-            return Ok(true);
-        }
-        if seen.contains(&param) {
-            return Ok(false);
-        }
-        seen.push(param);
-        let info = self.adt_info(id)?;
-        let mut is_used = self.core_adt("marker", "PhantomData") == Some(id);
-        for f in info.variants.iter().flat_map(|v| &v.fields) {
-            is_used = is_used || self.finds_use_in(f.ty, index, seen)?;
-        }
-        if is_used {
-            self.defs.used_params.insert(param);
-        }
-        Ok(is_used)
-    }
-
-    fn finds_use_in(&mut self, ty: Ty, index: u32, seen: &mut Vec<(AdtId, u32)>) -> Res<bool> {
-        if !self.names_param(ty, index) {
-            return Ok(false);
-        }
-        let TyKind::Adt(id, args) = self.tys.kind(ty).clone() else {
-            let mut inner = Vec::new();
-            parts(self.tys.kind(ty), &mut |t| inner.push(t));
-            let is_direct = !inner.iter().any(|&t| self.names_param(t, index));
-            for t in inner {
-                if self.finds_use_in(t, index, seen)? {
-                    return Ok(true);
-                }
-            }
-            return Ok(is_direct);
-        };
-        for (i, arg) in args.iter().enumerate() {
-            let is_used = match arg {
-                Arg::Ty(t) => self.finds_use_in(*t, index, seen)?,
-                Arg::Const(_) => false,
-            };
-            if is_used && self.finds_use(id, i as u32, seen)? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
     /// The errors in the types that the function, constant, or static `id` declares.
     pub(super) fn check_signature(&mut self, id: DefId) -> Vec<RustError> {
         let def = self.def(id);
@@ -518,6 +568,18 @@ impl Sema {
         };
         check.generics(&info.scope, &decl.generics, &decl.where_clause);
         check.no_defaults(&decl.generics);
+        let of_result = decl.ret.as_ref().map_or(whole, |te| te.span);
+        for p in info.opaques.iter().flat_map(|bounds| bounds.iter()) {
+            check.at(of_result, |cx| cx.well_formed_bound(p));
+        }
+        if let (Some(&ty), Some(own), Some(FnParam::Typed { ty: te, .. })) = (
+            info.sig.params.first(),
+            info.scope.self_ty,
+            decl.params.first(),
+        ) && decl.has_self()
+        {
+            check.receiver((ty, own), info.generics.parent, te.span);
+        }
         for (&ty, p) in info.sig.params.iter().zip(decl.params.iter()) {
             match p {
                 FnParam::SelfParam { span, .. } => check.ty(ty, *span),
@@ -592,15 +654,13 @@ impl Sema {
         for ty in tr.args[1..].iter().filter_map(Arg::ty) {
             check.ty(ty, block.trait_span);
         }
-        for p in of_trait.supers.iter().chain(preds.iter()) {
-            let p = p.subst(&mut check.cx.sema.tys, &tr.args);
-            let is_about_self = p.self_ty(&check.cx.sema.tys) == info.self_ty;
-            let span = match is_about_self {
+        let demands = of_trait.supers.iter().chain(preds.iter());
+        check.all_hold(demands, &tr.args, |tys, p| {
+            match p.self_ty(tys) == info.self_ty {
                 true => block.target.span,
                 false => block.trait_span,
-            };
-            check.holds(&p, span);
-        }
+            }
+        });
         let mut errors = check.errors;
         errors.append(&mut self.unconstrained_params(&info, &block.generics));
         for (k, item) in block.items.iter().enumerate() {
@@ -621,10 +681,7 @@ impl Sema {
             args.extend_from_slice(&identity[own.generics.parent..]);
             let mut check = Check::new(self, &preds, mod_id);
             check.written(&own.scope, own.sig.ret, &a.ty);
-            for p in bounds.iter() {
-                let p = p.subst(&mut check.cx.sema.tys, &args);
-                check.holds(&p, a.ty.span);
-            }
+            check.all_hold(bounds.iter(), &args, |_, _| a.ty.span);
             errors.append(&mut check.errors);
         }
         errors

@@ -17,7 +17,7 @@ use super::capture::Capture;
 use super::declared::LifetimeTable;
 use super::dropped::DropTable;
 use super::dyn_traits::Dispatch;
-use super::implied::AdtRelations;
+use super::implied::{AdtRelations, Relations};
 use super::instance::Instances;
 use super::lifetimes::{Lt, Notes};
 use super::lower::{Given, Lower, NotAllowed};
@@ -204,6 +204,17 @@ pub(crate) enum AdtKind {
     Foreign,
 }
 
+impl AdtKind {
+    pub fn noun(self) -> &'static str {
+        match self {
+            AdtKind::Struct => "struct",
+            AdtKind::Union => "union",
+            AdtKind::Enum => "enum",
+            AdtKind::Foreign => "extern type",
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct AdtInfo {
     pub kind: AdtKind,
@@ -326,8 +337,9 @@ pub(crate) struct DefTable {
     /// What objects can do with the functions of traits.
     pub(super) dispatch: HashMap<DefId, Dispatch>,
     pub(super) dyn_compatible: HashMap<TraitId, bool>,
-    /// The parameters that the fields of types use.
-    pub(super) used_params: HashSet<(AdtId, u32)>,
+    /// Whether items of impls of the crate are others than their traits declare, so that types can
+    /// have other lifetimes than expected. Bodies are not checked for borrows then.
+    pub(super) has_wrong_items: bool,
     /// The associated types that object types state.
     pub(super) open_types: HashMap<TraitId, Rc<[(TraitId, Symbol)]>>,
     traits: Queries<TraitId, Rc<TraitInfo>>,
@@ -336,6 +348,8 @@ pub(crate) struct DefTable {
     pub(super) shapes: Shapes,
     pub(super) dropped: DropTable,
     pub(super) relations: AdtRelations,
+    /// The same for the associated types of traits.
+    pub(super) assoc_relations: HashMap<(TraitId, Symbol), Relations>,
     /// The same for whole types.
     pub(super) type_relations: HashMap<Ty, super::implied::Relations>,
     /// Whether these bounds, which have no parameters, hold for all lifetimes in their types.
@@ -621,7 +635,7 @@ impl Sema {
                 let id = self.resolve_trait_path(&t.path, mod_id);
                 id.is_some_and(|id| lang.always.contains(&id))
             }
-            Bound::Fn(_) | Bound::Outlives(_) | Bound::Captures(_) => false,
+            Bound::Fn(_) | Bound::Outlives(_) | Bound::Captures(..) => false,
         })
     }
 
@@ -916,6 +930,7 @@ impl Sema {
                         if params[*i as usize].is_sized);
                     if p.is_implicit {
                         lower.no_nested_impl(&p.bounds)?;
+                        lower.no_captures(&p.bounds)?;
                     }
                     lower.begin_bounds(&Binder::new(), p.is_implicit);
                     if is_sized {
@@ -935,7 +950,7 @@ impl Sema {
             for w in decls.where_clause.iter() {
                 let first = out.len();
                 lower.predicate(w, &mut out)?;
-                if w.names_lifetime() {
+                if w.names_lifetime(lower.sema.has_lifetimes(scope.self_ty)?) {
                     continue;
                 }
                 for p in &out[first..] {
@@ -953,6 +968,14 @@ impl Sema {
             }
         }
         Ok(out.into())
+    }
+
+    /// Whether `Self` is a type with lifetimes.
+    pub(super) fn has_lifetimes(&mut self, self_ty: Option<Ty>) -> Res<bool> {
+        Ok(match self_ty {
+            Some(ty) => !self.places(ty)?.positions.is_empty(),
+            None => false,
+        })
     }
 
     pub(crate) fn trait_info(&mut self, tid: TraitId) -> Res<Rc<TraitInfo>> {

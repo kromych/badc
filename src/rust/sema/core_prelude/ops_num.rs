@@ -267,6 +267,13 @@ pub mod ops {
         fn deref_mut(&mut self) -> &mut Self::Target;
     }
 
+    /// The pointers in the type of `self` can be of these types.
+    #[unstable(feature = "legacy_receiver_trait")]
+    pub trait LegacyReceiver: crate::marker::PointeeSized {}
+
+    impl<T: ?Sized> LegacyReceiver for &T {}
+    impl<T: ?Sized> LegacyReceiver for &mut T {}
+
     /// Patterns look through pointers of these types.
     ///
     /// # Safety

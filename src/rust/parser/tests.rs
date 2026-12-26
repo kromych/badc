@@ -722,12 +722,8 @@ fn a_type_fragment_does_not_begin_a_path() {
 fn malformed_patterns() {
     let rejected = [
         "1..=",
-        "..",
         "P { .., }",
         "P { a: 1, .., }",
-        "(.., ..)",
-        "[.., a, ..]",
-        "x @ ..",
         "-(3)",
         "box x",
         "G<u8>(x)",
@@ -740,6 +736,11 @@ fn malformed_patterns() {
         assert!(parse(&[("main.rs", &text)]).is_err(), "{pattern}");
     }
     let accepted = [
+        // The syntax has `..` at each place.
+        "..",
+        "(.., ..)",
+        "[.., a, ..]",
+        "x @ ..",
         "n @ 1..=K",
         "n @ (5 | 6)",
         "ref n @ 7..",

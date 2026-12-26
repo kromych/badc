@@ -198,6 +198,9 @@ enum Need {
     /// their fields.
     Places,
     Variance,
+    /// The variance as far as it is known while that of the types is being found. What is in an
+    /// invariant type is fixed even if nothing else uses it.
+    Uses,
 }
 
 /// What a type consists of, in the order of its positions.
@@ -320,7 +323,7 @@ impl Parts<'_> {
                     self.lifetimes(decl.generics.lifetimes.len(), Covariant);
                     self.args(&args, Covariant);
                 }
-                Need::Variance => {
+                Need::Variance | Need::Uses => {
                     let of = self.sema.adt_variance(id)?;
                     of.lifetimes.iter().for_each(|&v| self.lifetimes(1, v));
                     for (arg, &v) in args.iter().zip(&of.params) {
@@ -343,7 +346,7 @@ impl Parts<'_> {
                         self.lifetimes(count, Invariant);
                     }
                     // The type does not depend on lifetimes that it does not capture.
-                    Need::Variance => {
+                    Need::Variance | Need::Uses => {
                         let of = self.sema.def_lifetimes(def)?;
                         let captures = of.opaques.get(i as usize).and_then(|o| o.captures.clone());
                         for k in 0..of.params.len() as u32 {
@@ -441,7 +444,15 @@ impl Walk<'_> {
             });
             return Ok(());
         }
-        let parts = self.sema.collect_parts(self.need, |p| p.ty(ty))?;
+        let mut parts = self.sema.collect_parts(self.need, |p| p.ty(ty))?;
+        let is_adt = matches!(self.sema.tys.kind(ty), TyKind::Adt(..));
+        if self.need == Need::Uses && is_adt && at.variance == Variance::Invariant {
+            for part in &mut parts {
+                if let Part::Lifetimes(_, v) | Part::Type(_, v) = part {
+                    *v = Variance::Invariant;
+                }
+            }
+        }
         self.parts(&parts, at)
     }
 }
@@ -677,7 +688,7 @@ impl Sema {
         }
         let declared = self.adt_lifetimes(id)?;
         for field in declared.fields.iter().flatten() {
-            let shape = self.walk_type(field.ty, Need::Variance)?;
+            let shape = self.walk_type(field.ty, Need::Uses)?;
             for (p, lt) in shape.positions.iter().zip(field.lts.iter()) {
                 if let Lt::Param(i) = lt {
                     let v = &mut out.lifetimes[*i as usize];

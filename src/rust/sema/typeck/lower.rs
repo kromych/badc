@@ -408,17 +408,22 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 
-    /// The same for the associated type `a` of the trait `of`, which is `ty`.
+    /// The same for the associated type `a` of the trait `of`, which is `ty`. `proj` is the
+    /// projection to it with the lifetimes among its own arguments.
     fn check_assoc(
         &mut self,
         (of, of_lts): (&TraitRef, &[Lt]),
+        proj: Option<(Ty, &[Lt])>,
         (ty, lts): (Ty, &[Lt]),
         a: &AssocConstraint,
     ) -> Res<()> {
         if !self.names_bound() {
             return Ok(());
         }
-        let fixed = self.sema.named_by_trait(of, of_lts)?;
+        let mut fixed = self.sema.named_by_trait(of, of_lts)?;
+        if let Some((proj, lts)) = proj {
+            fixed.extend(self.sema.named_by_projection((of, proj), lts)?);
+        }
         let named = self.sema.named(&[ty], lts, false)?;
         self.not_determined((&named, &fixed), Some(&a.name), a.span);
         Ok(())
@@ -443,13 +448,18 @@ impl<'a> Lower<'a> {
         let kind = TyKind::Opaque(def, index as u32, args.into());
         let ty = self.sema.tys.mk(kind);
         let inside = self.begin_opaque(bounds);
-        self.captures(bounds, span);
+        if let Err(error) = self.captures(bounds, span)
+            && let Some(notes) = &mut self.notes
+        {
+            notes.errors.push(error);
+        }
         let mut out = Vec::new();
         let is_sized = self.sema.is_sized_by_default(bounds, self.scope.mod_id);
         if is_sized {
             self.sized((ty, &inside.own), Span::DUMMY, &mut out);
         }
-        self.bounds((ty, &inside.own), bounds, &mut out)?;
+        let others = bounds.iter().filter(|b| !matches!(b, Bound::Captures(..)));
+        self.bounds((ty, &inside.own), others, &mut out)?;
         self.opaques[index] = out.into();
         self.end_opaque(index, inside, span);
         Ok(ty)
@@ -461,6 +471,18 @@ impl<'a> Lower<'a> {
             Some(span) => self.err(span, String::from("nested `impl Trait` is not allowed")),
             None => Ok(()),
         }
+    }
+
+    /// Reports `use<..>` in the bounds of an `impl Trait` type of a parameter.
+    pub fn no_captures(&self, bounds: &[Bound]) -> Res<()> {
+        let mut found = bounds.iter().filter_map(|b| match b {
+            Bound::Captures(_, span) => Some(*span),
+            _ => None,
+        });
+        found.next().map_or(Ok(()), |span| {
+            let what = "precise capturing syntax not allowed in argument-position `impl Trait`";
+            self.err(span, alloc::format!("`use<...>` {what}"))
+        })
     }
 
     /// Runs `f` for types in `place`, which cannot be `impl Trait` types.
@@ -490,7 +512,7 @@ impl<'a> Lower<'a> {
                     return self.err(span, String::from(msg));
                 }
                 Bound::Outlives(_) => continue,
-                Bound::Captures(_) => {
+                Bound::Captures(..) => {
                     let msg = "`use<...>` precise capturing syntax not allowed in `dyn` trait \
                                object bounds";
                     return self.err(span, String::from(msg));
@@ -566,7 +588,14 @@ impl<'a> Lower<'a> {
             let ty = self.ty(te)?;
             let lts = self.noted(first);
             if let Some((tr, own)) = self.declaring((&of.0, &of.1), &a.name)?.first() {
-                self.check_assoc((tr, own), (ty, &lts), a)?;
+                self.check_assoc((tr, own), None, (ty, &lts), a)?;
+                let name = self.sema.tys.symbol(&a.name);
+                let (generics, _) = self.sema.assoc_scope(tr.trait_id, name)?;
+                if !generics.is_empty() || !generics.lifetimes.is_empty() {
+                    let name = &self.sema.traits[tid.0 as usize].decl.name;
+                    let message = alloc::format!("the trait `{name}` is not dyn compatible");
+                    return self.err(t.span, message);
+                }
             }
             assocs.push(Fixed {
                 name: self.sema.tys.symbol(&a.name),
@@ -1073,7 +1102,7 @@ impl<'a> Lower<'a> {
                 return self.trait_bound((ty, lts), b).map(Some);
             }
             Bound::Fn(f) => f,
-            Bound::Relaxed(_) | Bound::Outlives(_) | Bound::Captures(_) => return Ok(None),
+            Bound::Relaxed(_) | Bound::Outlives(_) | Bound::Captures(..) => return Ok(None),
         };
         let trait_id = self.trait_id(&f.path, f.span)?;
         self.fn_trait(f)?;
@@ -1243,7 +1272,10 @@ impl<'a> Lower<'a> {
                     self.outlives((ty, lts), l);
                     continue;
                 }
-                Bound::Captures(_) => continue,
+                Bound::Captures(_, span) => {
+                    let message = "`use<...>` precise capturing syntax not allowed in bounds";
+                    return self.err(*span, String::from(message));
+                }
             };
             let names = self.bind(&b.binder);
             let mark = self.mark();
@@ -1251,14 +1283,17 @@ impl<'a> Lower<'a> {
             for a in &b.assocs {
                 let (of, of_lts) = self.constrained((&tr, &own), &a.name, a.span)?;
                 self.note(&of_lts);
+                let first = self.mark();
                 let proj = self.projection(&of, &a.name, &a.args, a.span)?;
+                let own_lts = self.noted_copy(first);
                 let list = match &a.kind {
                     AssocConstraintKind::Bounds(list) => list,
                     AssocConstraintKind::Is(te) => {
                         let first = self.mark();
                         let ty = self.ty(te)?;
                         let own = self.noted_copy(first);
-                        self.check_assoc((&of, &of_lts), (ty, &own), a)?;
+                        let proj_lts = Some((proj, &own_lts[..]));
+                        self.check_assoc((&of, &of_lts), proj_lts, (ty, &own), a)?;
                         let lts = self.noted(mark);
                         self.demand(Pred::Proj(proj, ty), lts, a.span, out);
                         continue;

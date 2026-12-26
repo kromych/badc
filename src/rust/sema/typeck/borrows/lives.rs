@@ -138,6 +138,8 @@ pub(in super::super) enum Why {
     Callable,
     /// An impl of this trait has to be one for the type with what that binds.
     Implemented(TraitId),
+    /// The `impl Trait` type of the function with this index stands for it.
+    Hidden(u32),
     /// The source writes the type.
     Written,
     Other,

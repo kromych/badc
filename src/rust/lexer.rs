@@ -46,6 +46,13 @@ fn word(text: &str) -> TokenKind {
     }
 }
 
+/// Whether the raw identifier or lifetime has a name that none can have (Reference,
+/// `ident.raw.allowed`, `lex.token.life.raw.reserved`).
+fn cannot_be_raw(text: &str) -> bool {
+    let name = text.trim_start_matches('\'').trim_start_matches("r#");
+    matches!(name, "_" | "crate" | "self" | "Self" | "super")
+}
+
 /// The length of the prefix of a token that is one only since edition 2021. Before that, the
 /// prefix is a token of its own.
 fn separate_prefix(kind: &RTok) -> Option<usize> {
@@ -131,6 +138,14 @@ fn lex_with(
                         None => TokenKind::Ident(hidden().unwrap_or_else(|| String::from(text))),
                     };
                     raw_tokens.push(Token::new(kind, span));
+                }
+                RTok::RawIdent | RTok::RawLifetime if cannot_be_raw(text) => {
+                    let (name, what) = match text.strip_prefix("'r#") {
+                        Some(name) => (name, "lifetime"),
+                        None => (text.trim_start_matches("r#"), "identifier"),
+                    };
+                    let message = format!("`{name}` cannot be a raw {what}");
+                    errors.push(RustError::new(Phase::Lex, span, message));
                 }
                 RTok::RawIdent => {
                     let name = text.strip_prefix("r#").unwrap_or(text);

@@ -853,3 +853,67 @@ block drop8 drop8 drop8
 [0] [2] drop7 drop7 0 2
 [[1], []]
 moved drop9 
+== an operator after a statement with a block
+fn f(a: i32, b: i32) -> bool { { a } == { b } }
+fn main() {}
+-- errors
+1:38 expected expression, found `==`
+== the value of a statement with a block
+fn f(a: i32) -> i32 { { a } - 1 }
+fn g(a: bool) -> bool { if a { true } else { false } && a }
+fn main() {}
+-- errors
+1:* *
+2:* *
+== a statement ends with the block of its expression
+fn f(a: bool) -> i32 {
+    if a { 1 } else { 2 };
+    match a { _ => {} }
+    -1
+}
+fn g(a: &i32) -> &i32 {
+    {}
+    &*a
+}
+fn h() -> [i32; 1] {
+    loop { break }
+    [1]
+}
+fn t() -> (i32, i32) {
+    unsafe {}
+    (1, 2)
+}
+fn c() -> impl Fn(i32) -> i32 {
+    while false {}
+    |x| x + 1
+}
+fn m(a: bool) -> String {
+    match a { x => x }.to_string() + "."
+}
+fn main() {
+    println!("{} {} {:?} {:?} {} {}", f(true), g(&3), h(), t(), c()(4), m(true));
+}
+-- prints
+-1 3 [1] (1, 2) 5 true.
+== signs of values without one
+use std::num::Wrapping;
+fn a(a: u32) { let _ = -a; }
+fn b(b: &u32) { let _ = -b; }
+fn c(c: bool) { let _ = -c; }
+fn d(d: char) { let _ = !d; }
+fn e(e: Wrapping<u32>) { let _ = -e; }
+fn f() { let _: u8 = -1; }
+fn g() { let _ = -1usize; }
+fn h() { let _: i8 = -1; let _: u8 = !1; }
+fn i() { let n = -1; let _: usize = n; }
+fn j(a: &str) { let _ = !a; }
+fn main() {}
+-- errors
+2:24 cannot apply unary operator `-` to type `u32`
+3:25 cannot apply unary operator `-` to type `&u32`
+4:25 cannot apply unary operator `-` to type `bool`
+5:25 cannot apply unary operator `!` to type `char`
+7:22 cannot apply unary operator `-` to type `u8`
+8:18 cannot apply unary operator `-` to type `usize`
+10:18 *
+11:25 cannot apply unary operator `!` to type `&str`

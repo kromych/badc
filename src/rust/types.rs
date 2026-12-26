@@ -25,6 +25,8 @@ pub struct TypeId(pub u32);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Repr {
+    /// The default representation is written out.
+    pub is_rust: bool,
     pub is_c: bool,
     pub is_transparent: bool,
     pub packed: Option<u32>,

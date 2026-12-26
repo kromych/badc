@@ -129,3 +129,44 @@ fn main() {
 }
 -- error
 3:13 reserved multi-hash token is forbidden
+== words that only newer editions reserve, edition 2015
+fn a(async: u8, dyn: u8, await: u8, try: u8, gen: u8) {}
+fn b<'async, 'await>(x: &'async u8, y: &'await u8) {}
+mod dyn { pub fn gen() {} }
+fn c() { ::dyn::gen(); let r#fn = 1; let raw = 2; let union = 3; let auto = 4; }
+fn d(abstract: u8) {}
+fn main() {}
+-- errors
+5:6 expected identifier, found reserved keyword `abstract`
+== words that the edition 2024 reserves, edition 2021
+fn a(gen: u8) {}
+fn b<'gen>(x: &'gen u8) {}
+fn c() { 'gen: loop { break 'gen; } let safe = 1; }
+fn d(async: u8) {}
+fn main() {}
+-- errors
+4:6 expected identifier, found keyword `async`
+== lifetimes and labels have no reserved names
+fn a<'fn>(x: &'fn u8) {}
+fn b() { 'loop: loop { break; } }
+fn c<'gen>(x: &'gen u8) {}
+fn d() { 'gen: loop { break 'gen; } }
+fn e<'union, 'raw, 'safe>(x: &'union u8) {}
+fn f() { 'auto: loop { continue 'auto; } }
+fn main() {}
+-- errors
+1:6 lifetimes cannot use keyword names
+2:10 labels cannot use keyword names
+3:6 lifetimes cannot use keyword names
+4:10 labels cannot use keyword names
+== a reserved word is no name of a field
+struct C { final: u8 }
+fn main() {}
+-- errors
+1:12 expected identifier, found reserved keyword `final`
+== a word that the edition 2024 reserves is no name
+fn e(r#gen: u8) { let safe = r#gen; }
+fn a(gen: u8) {}
+fn main() {}
+-- errors
+2:6 expected identifier, found reserved keyword `gen`

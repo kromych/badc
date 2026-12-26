@@ -498,14 +498,14 @@ fn main() {}
 30:52 lifetime may not live long enough
 40:55 the parameter type `T` may not live long enough
 48:9 lifetime may not live long enough
-58:9 lifetime may not live long enough
+55:38 lifetime may not live long enough
 65:17 borrow of partially moved value: `a`
 75:17 cannot borrow `v` as immutable because it is also borrowed as mutable
 92:18 lifetime bound not satisfied
 101:9 cannot borrow `*p` as mutable because it is also borrowed as immutable
 112:55 lifetime may not live long enough
 120:9 lifetime bound not satisfied
-122:23 lifetime may not live long enough
+122:53 lifetime may not live long enough
 126:51 used binding `x` isn't initialized
 127:66 use of moved value: `x`
 135:71 lifetime may not live long enough

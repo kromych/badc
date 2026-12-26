@@ -5,13 +5,14 @@ use alloc::vec::Vec;
 
 use super::super::body::*;
 use super::super::borrows::{self, Owner};
-use super::super::capture::{binds_mut, positions, taken};
+use super::super::capture::{binds_mut, is_copy, positions, taken};
 use super::super::defs::{AdtKind, Res};
 use super::super::ty::*;
 use super::scopes::Kind;
 use super::values::{Guard, Until};
 use super::*;
 use crate::rust::ast::*;
+use crate::rust::diag::{Phase, RustError};
 
 /// How the names of a pattern bind what they match.
 struct Named {
@@ -240,9 +241,11 @@ impl Builder<'_, '_> {
         let key = pat_key(pat);
         // What reads the place by itself, by the rules for capturing discriminants and lengths.
         let look = match &pat.kind {
-            PatKind::Wildcard | PatKind::Or(_) | PatKind::Tuple { .. } | PatKind::Ref { .. } => {
-                None
-            }
+            PatKind::Wildcard
+            | PatKind::Rest
+            | PatKind::Or(_)
+            | PatKind::Tuple { .. }
+            | PatKind::Ref { .. } => None,
             PatKind::Ident { .. } if self.out.bindings.contains_key(&key) => None,
             PatKind::Lit(_) | PatKind::Range { .. } => Some(Look::All),
             PatKind::Ident { .. }
@@ -302,11 +305,6 @@ impl Builder<'_, '_> {
         self.ascribe(pat, &mut place, mode);
         let variable = self.out.bindings.get(&pat_key(pat)).copied();
         let mut inner = mode;
-        // What the inner pattern of `x @ pattern` copies is read before `x` borrows the whole.
-        let is_last = self.is_on() && matches!(pat.kind, PatKind::Ident { .. });
-        if is_last {
-            self.pat_parts(pat, &place, mode, span)?;
-        }
         let named = match &pat.kind {
             PatKind::Ident { is_mut, by_ref, .. } if variable.is_some() => Some(Named {
                 by_ref: *by_ref,
@@ -321,16 +319,30 @@ impl Builder<'_, '_> {
             }
             _ => None,
         };
-        if let Some(Named { by_ref, is_mut }) = named {
+        let binds = named.map(|n| match (n.by_ref, mode) {
+            (true, _) => Some(n.is_mut),
+            (false, mode) => mode.filter(|_| !n.is_mut),
+        });
+        if let Some(by) = binds
+            && !self.is_on()
+        {
+            self.meets_names_around(by, place.ty());
+        }
+        // What the inner pattern of `x @ pattern` copies is read before `x` takes the whole.
+        let is_last = matches!(pat.kind, PatKind::Ident { .. });
+        if is_last {
+            let mark = self.around.len();
+            self.around
+                .extend(binds.map(|by| (by, place.ty(), pat.span)));
+            self.pat_parts(pat, &place, mode, span)?;
+            self.around.truncate(mark);
+        }
+        if let Some(by) = binds {
             let places = match &pat.kind {
                 PatKind::Slice(s) => self.rest_of(s, &place),
                 _ => alloc::vec![place.clone()],
             };
             for place in places {
-                let by = match (by_ref, mode) {
-                    (true, _) => Some(is_mut),
-                    (false, mode) => mode.filter(|_| !is_mut),
-                };
                 let value = self.matched(place, by, (pat.span, span));
                 if let (Some(id), Some(value)) = (variable, value) {
                     self.bound(id, value, pat.span);
@@ -366,6 +378,37 @@ impl Builder<'_, '_> {
         match is_last {
             true => Ok(()),
             false => self.pat_parts(pat, &place, inner, span),
+        }
+    }
+
+    /// A name binds by a reference that is mutable or not, or takes the value of the type `ty`.
+    /// The names of the patterns around it bind the same value, so that only copies and shared
+    /// references go together.
+    fn meets_names_around(&mut self, by: Option<bool>, ty: Ty) {
+        if self.around.is_empty() || by.is_none() && is_copy(self.cx, ty) {
+            return;
+        }
+        for (whole, ty, span) in self.around.clone() {
+            let message = match (whole, by) {
+                (Some(false), Some(false)) => continue,
+                (None, _) if is_copy(self.cx, ty) => continue,
+                (None, None) => "use of partially moved value",
+                (None, Some(_)) => "borrow of moved value",
+                (Some(_), None) => "cannot move out of value because it is borrowed",
+                (Some(true), Some(true)) => {
+                    "cannot borrow value as mutable more than once at a time"
+                }
+                (Some(true), Some(false)) => {
+                    "cannot borrow value as immutable because it is also borrowed as mutable"
+                }
+                (Some(false), Some(true)) => {
+                    "cannot borrow value as mutable because it is also borrowed as immutable"
+                }
+            };
+            if self.flow.errors.iter().all(|e| e.span != span) {
+                let error = RustError::new(Phase::Sema, span, message);
+                self.flow.errors.push(error);
+            }
         }
     }
 

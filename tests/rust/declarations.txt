@@ -394,3 +394,29 @@ fn main() {
 }
 -- prints
 7 10
+== a name is declared once in a trait and for each type
+trait F { fn f(); fn f(); type A; type A; const C: u8; fn C(); type f; }
+fn main() {}
+-- errors
+1:19 the name `f` is defined multiple times
+== a name is declared once for a type in all of its impls
+struct S<T>(T);
+impl S<u8> { fn a() {} }
+impl S<u16> { fn a() {} }
+impl<T: Clone> S<T> { fn b() {} const c: u8 = 1; }
+impl S<i8> { fn b() {} }
+impl<T> S<Vec<T>> { fn c() {} }
+fn main() {}
+-- errors
+4:23 duplicate definitions with name `b`
+== a parameter has a name of its own
+struct S<T>(T);
+fn g<T, T>() {}
+trait G<T> { fn g<T>(); }
+impl<T> S<T> { fn h<const T: usize>() {} }
+fn o<T>() { fn i<T>() {} }
+fn main() {}
+-- errors
+2:9 the name `T` is already used for a generic parameter in this item's generic parameters
+3:19 the name `T` is already used for a generic parameter in this item's generic parameters
+4:* *

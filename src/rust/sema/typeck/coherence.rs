@@ -2,13 +2,38 @@
 
 use alloc::collections::BTreeSet;
 use alloc::rc::Rc;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::super::{Sema, TraitId};
+use super::defs::Head;
 use super::select::{Cx, Holds};
-use super::ty::TraitRef;
+use super::ty::{AdtId, Arg, Principal, Symbol, TraitRef, Ty, TyKind};
+use crate::hash::HashMap;
+use crate::rust::ast::ItemKind;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::span::Span;
+
+fn is_primitive(kind: &TyKind) -> bool {
+    matches!(
+        kind,
+        TyKind::Never
+            | TyKind::Bool
+            | TyKind::Char
+            | TyKind::Int(_)
+            | TyKind::Float(_)
+            | TyKind::Str
+    )
+}
+
+/// Whose a type in the header of an impl is.
+enum Place {
+    /// This crate declares the type.
+    Local,
+    /// Any type can be there: the parameter with this name.
+    Uncovered(Symbol),
+    Foreign,
+}
 
 /// Two impls that apply to a common type, the later one last.
 struct Overlap {
@@ -36,6 +61,205 @@ impl Sema {
             errors.push(RustError::new(Phase::Sema, span, msg));
         }
         errors
+    }
+
+    fn declares_trait(&self, root: usize, tid: TraitId) -> bool {
+        self.modules[self.traits[tid.0 as usize].mod_id].crate_root == root
+    }
+
+    fn declares_type(&self, root: usize, id: AdtId) -> bool {
+        let decl = self.adt_decl(id);
+        decl.is_ok_and(|decl| self.modules[decl.mod_id].crate_root == root)
+    }
+
+    /// What `ty` is for the orphan rules in the crate `root`. A reference, a `Box`, and a `Pin` are
+    /// what they point to (Reference, `items.impl.trait.fundamental`).
+    fn place_of(&self, root: usize, mut ty: Ty) -> Place {
+        let pointers = [self.core_adt("boxed", "Box"), self.core_adt("pin", "Pin")];
+        loop {
+            ty = match self.tys.kind(ty) {
+                TyKind::Ref(_, t) => *t,
+                TyKind::Adt(id, args) => match args.first().and_then(Arg::ty) {
+                    Some(t) if pointers.contains(&Some(*id)) => t,
+                    _ if self.declares_type(root, *id) => return Place::Local,
+                    _ => return Place::Foreign,
+                },
+                TyKind::Dyn(d) => match &d.principal {
+                    Principal::Trait(t, _) if self.declares_trait(root, *t) => {
+                        return Place::Local;
+                    }
+                    _ => return Place::Foreign,
+                },
+                TyKind::Param(_, name) => return Place::Uncovered(*name),
+                _ => return Place::Foreign,
+            };
+        }
+    }
+
+    /// The error if only another crate can have the trait impl `idx` (Reference,
+    /// `items.impl.trait.orphan-rule`).
+    pub(super) fn orphan_error(&mut self, idx: usize) -> Option<RustError> {
+        let info = self.trait_impl(idx).ok()?;
+        let tr = info.trait_ref.clone()?;
+        let block = Rc::clone(&self.trait_impls[idx].block);
+        let root = self.modules[self.trait_impls[idx].mod_id].crate_root;
+        let error = |message| Some(RustError::new(Phase::Sema, block.trait_span, message));
+        let name = self.traits[tr.trait_id.0 as usize].decl.name.clone();
+        if Some(tr.trait_id) == self.lang().sized {
+            return error(alloc::format!(
+                "explicit impls for the `{name}` trait are not permitted"
+            ));
+        }
+        if self.declares_trait(root, tr.trait_id) {
+            return None;
+        }
+        let mut cx = Cx::new(self, &info.preds);
+        let types: Vec<Ty> = tr.args.iter().filter_map(Arg::ty).collect();
+        let types: Vec<Ty> = types.into_iter().map(|ty| cx.normalize(ty)).collect();
+        let mut uncovered = None;
+        let mut local = None;
+        for &ty in &types {
+            match self.place_of(root, ty) {
+                Place::Local => {
+                    local = Some(ty);
+                    break;
+                }
+                Place::Uncovered(param) => uncovered = uncovered.or(Some(param)),
+                Place::Foreign => {}
+            }
+        }
+        let self_ty = types[0];
+        let is_adt =
+            matches!(self.tys.kind(self_ty), TyKind::Adt(id, _) if self.declares_type(root, *id));
+        match (uncovered.map(|param| self.tys.name(param)), local) {
+            (Some(param), Some(local)) => {
+                let local = self.show_ty(local);
+                error(alloc::format!(
+                    "type parameter `{param}` must be covered by another type when it appears \
+                     before the first local type (`{local}`)"
+                ))
+            }
+            (Some(param), None) => error(alloc::format!(
+                "type parameter `{param}` must be used as an argument to some local type (e.g., \
+                 `MyStruct<{param}>`)"
+            )),
+            (None, None) => {
+                let what = match self.tys.kind(self_ty) {
+                    TyKind::Adt(..) | TyKind::Dyn(_) => "types defined outside of the crate",
+                    kind if is_primitive(kind) => "primitive types",
+                    _ => "arbitrary types",
+                };
+                error(alloc::format!(
+                    "only traits defined in the current crate can be implemented for {what}"
+                ))
+            }
+            // An auto trait holds for other types by their parts.
+            (None, Some(_)) if self.traits[tr.trait_id.0 as usize].decl.is_auto && !is_adt => {
+                let ty = self.show_ty(self_ty);
+                error(alloc::format!(
+                    "cross-crate traits with a default impl, like `{name}`, can only be \
+                     implemented for a struct/enum type, not `{ty}`"
+                ))
+            }
+            (None, Some(_)) => None,
+        }
+    }
+
+    /// The error if the inherent impl `idx` is not one for a type of this crate.
+    pub(super) fn foreign_impl_error(&mut self, idx: usize) -> Option<RustError> {
+        let info = self.inherent_impl(idx).ok()?;
+        let root = self.modules[self.generic_impls[idx].mod_id].crate_root;
+        let message = match self.tys.kind(info.self_ty) {
+            TyKind::Adt(id, _) if self.declares_type(root, *id) => return None,
+            TyKind::Dyn(d) if matches!(&d.principal, Principal::Trait(t, _) if self.declares_trait(root, *t)) =>
+            {
+                return None;
+            }
+            TyKind::Error => return None,
+            TyKind::Adt(..) | TyKind::Dyn(_) => {
+                "cannot define inherent `impl` for a type outside of the crate where the type is \
+                 defined"
+            }
+            TyKind::Param(..) | TyKind::Proj(..) | TyKind::Opaque(..) => {
+                "no nominal type found for inherent implementation"
+            }
+            _ => "cannot define inherent `impl` for primitive types",
+        };
+        let span = self.generic_impls[idx].block.target.span;
+        Some(RustError::new(Phase::Sema, span, message))
+    }
+
+    /// One error for each item of an inherent impl of the crates `of` whose name one of another
+    /// impl for a common type has, too.
+    pub(super) fn check_inherent_overlaps(
+        &mut self,
+        of: fn(&Self, usize) -> bool,
+    ) -> Vec<RustError> {
+        let mut by_name: HashMap<(Head, bool, String), Vec<(usize, Span)>> = HashMap::default();
+        for i in 0..self.generic_impls.len() {
+            if !of(self, self.generic_impls[i].mod_id) {
+                continue;
+            }
+            let Some(head) = self
+                .inherent_impl(i)
+                .ok()
+                .and_then(|x| self.head_of(x.self_ty))
+            else {
+                continue;
+            };
+            for item in &self.generic_impls[i].block.items {
+                let (is_type, name) = match &item.kind {
+                    ItemKind::Fn(f) => (false, &f.name),
+                    ItemKind::Const(c) => (false, &c.name),
+                    ItemKind::TypeAlias(a) => (true, &a.name),
+                    _ => continue,
+                };
+                let key = (head, is_type, name.clone());
+                by_name.entry(key).or_default().push((i, item.span));
+            }
+        }
+        let mut known: HashMap<(usize, usize), bool> = HashMap::default();
+        let mut errors = Vec::new();
+        for ((_, _, name), items) in by_name {
+            for (n, &(a, span)) in items.iter().enumerate() {
+                let has_common = |s: &mut Self, b: usize| {
+                    let found = known.get(&(a, b)).copied();
+                    found.unwrap_or_else(|| {
+                        let found = s.have_common_type(a, b);
+                        known.insert((a, b), found);
+                        found
+                    })
+                };
+                let mut has_common = has_common;
+                let others = items[n + 1..].iter().filter(|(b, _)| *b != a);
+                if others.into_iter().any(|&(b, _)| has_common(self, b)) {
+                    let message = alloc::format!("duplicate definitions with name `{name}`");
+                    errors.push(RustError::new(Phase::Sema, span, message));
+                    break;
+                }
+            }
+        }
+        errors.sort_by_key(|e| e.span.start());
+        errors
+    }
+
+    /// Whether the two inherent impls apply to a common type.
+    fn have_common_type(&mut self, a: usize, b: usize) -> bool {
+        let (Ok(first), Ok(second)) = (self.inherent_impl(a), self.inherent_impl(b)) else {
+            return false;
+        };
+        let mut cx = Cx::new(self, &[]);
+        let mut goals = Vec::new();
+        let [first, second] = [first, second].map(|info| {
+            let args = cx.fresh_args(&info.generics);
+            let preds = info.preds.iter();
+            goals.extend(preds.map(|p| p.subst(&mut cx.sema.tys, &args)));
+            let ty = cx.sema.tys.subst(info.self_ty, &args);
+            cx.normalize(ty)
+        });
+        cx.unify(first, second)
+            && cx.resolve(first).is(cx.resolve(second))
+            && cx.can_all_hold(goals)
     }
 
     /// The pairs of impls of one trait that apply to a common type, which coherence forbids

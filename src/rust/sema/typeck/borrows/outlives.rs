@@ -336,6 +336,7 @@ impl Borrows<'_, '_> {
                     let given = self.given_to_projection(tid, &args, &live.lives);
                     own = self.outlived_by_itself(&of.demands, &given);
                 }
+                self.stated_by_clauses(live, &mut out);
             }
             TyKind::Opaque(def, i, args) => {
                 let of = self.cx.sema.def_lifetimes(def);
@@ -374,6 +375,36 @@ impl Borrows<'_, '_> {
         let is_bound = |l: &Life| l.is_bound();
         out.retain(|d| !d.bound.is_bound() && !d.of.iter().flatten().any(is_bound));
         out
+    }
+
+    /// Adds what the where clauses of traits state for the associated type `live`. That of the
+    /// trait of an associated type which leads to it can do so, too.
+    fn stated_by_clauses(&mut self, live: &Live, out: &mut Vec<Declared>) {
+        let mut of = live.clone();
+        while let TyKind::Proj(tid, name, args) = self.cx.kind(of.ty)
+            && !is_async_call(tid)
+        {
+            let clauses = self.cx.sema.assoc_clauses(tid, name);
+            let clauses = self.ok(clauses).unwrap_or_default();
+            if !clauses.outlives.is_empty() {
+                let given = self.given_to_projection(tid, &args, &of.lives);
+                for o in &clauses.outlives {
+                    let Longer::Type(longer) = &o.longer else {
+                        continue;
+                    };
+                    let longer = self.written_instance(longer, &args, &given);
+                    if longer.ty == live.ty {
+                        let bound = self.lives.of_parameter(o.shorter, &given.lifetimes);
+                        out.push(Declared::stated(&longer.lives, bound, &live.lives));
+                    }
+                }
+            }
+            let Some(owner) = args[0].ty() else {
+                return;
+            };
+            of.lives.truncate(self.count(owner));
+            of.ty = owner;
+        }
     }
 
     /// The lifetimes that the bounds of an associated type or an `impl Trait` type state for the

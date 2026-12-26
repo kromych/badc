@@ -58,13 +58,9 @@ impl<'a> Parser<'a> {
     ) -> Result<(Vec<Pat>, Option<Rest>, bool), RustError> {
         let (mut pats, mut rest, mut has_comma) = (Vec::new(), None, false);
         while !self.at(close) && !self.at_eof() {
-            let span = self.cur().span;
             match self.parse_pat_elem()? {
                 PatElem::Pat(p) => pats.push(p),
-                PatElem::Rest(_) if rest.is_some() => {
-                    let msg = "`..` can only be used once per pattern";
-                    return Err(RustError::new(Phase::Parse, span, msg));
-                }
+                PatElem::Rest(another) if rest.is_some() => pats.push(another.into_pat()),
                 PatElem::Rest(b) => rest = Some((pats.len(), b)),
             }
             if !self.eat(&TokenKind::Comma) {
@@ -272,8 +268,7 @@ impl<'a> Parser<'a> {
             let msg = "inclusive range with no end";
             return Err(RustError::new(Phase::Parse, op.span, msg));
         } else if lo.is_none() {
-            let msg = "`..` patterns are not allowed here";
-            return Err(RustError::new(Phase::Parse, op.span, msg));
+            return Ok(PatKind::Rest);
         } else {
             None
         };

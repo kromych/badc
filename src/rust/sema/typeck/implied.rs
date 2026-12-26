@@ -5,10 +5,11 @@
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 
-use super::super::Sema;
+use super::super::{Sema, TraitId};
 use super::defs::*;
-use super::lifetimes::{Longer, Lt};
+use super::lifetimes::{Longer, Lt, Outlives};
 use super::positions::{Nested, Part};
+use super::select::is_async_call;
 use super::ty::*;
 use crate::hash::{HashMap, HashSet};
 
@@ -53,6 +54,11 @@ impl<'l, L> At<'l, L> {
         let depth = self.depth;
         At { ty, lives, depth }
     }
+}
+
+/// Whether the lifetime is none of the parameters of a declaration.
+fn is_of_binder(lt: Lt) -> bool {
+    !matches!(lt, Lt::Param(_) | Lt::Static)
 }
 
 impl Sema {
@@ -115,55 +121,12 @@ impl Sema {
                 let (own, rest) = lives.split_at(own);
                 let known = self.defs.relations.get(&id).cloned().unwrap_or_default();
                 let parts = self.split_lives(&args, rest)?;
-                for Relation {
-                    longer, shorter, ..
-                } in known.iter()
-                {
-                    let shorter = match *shorter {
-                        Lt::Param(i) => own[i as usize],
-                        Lt::Static => L::STATIC,
-                        _ => continue,
-                    };
-                    match longer {
-                        Longest::Lifetime(Lt::Param(i)) => {
-                            let of = own[*i as usize];
-                            if of != shorter && !is_bound(of) && !is_bound(shorter) {
-                                let longer = Longest::Lifetime(of);
-                                f(Relation {
-                                    longer,
-                                    shorter,
-                                    depth,
-                                });
-                            }
-                        }
-                        Longest::Lifetime(_) => {}
-                        Longest::Param(p) => {
-                            if let Some(Arg::Ty(ty)) = args.get(*p as usize) {
-                                let (ty, lives) = (*ty, parts[*p as usize]);
-                                self.outlive(at.part(ty, lives), shorter, is_bound, f)?;
-                            }
-                        }
-                        Longest::Alias(ty, lts) => {
-                            let shape = self.places(*ty)?;
-                            let depths = |i: u32| self.depths_of(args[i as usize]);
-                            let lives = shape.fill(lts, own, &parts, depths, |_| L::STATIC);
-                            let ty = self.tys.subst(*ty, &args);
-                            if !is_bound(shorter) {
-                                let longer = Longest::Alias(ty, lives);
-                                f(Relation {
-                                    longer,
-                                    shorter,
-                                    depth,
-                                });
-                            }
-                        }
-                    }
-                }
+                self.declared_relations(&known, (&args, own, &parts), depth, is_bound, f)?;
                 self.relations_of_args(&args, (rest, depth), is_bound, f)
             }
             // The type has the trait, and the arguments are well-formed.
-            TyKind::Proj(tid, ..) => {
-                let (mut rest, mut own) = (lives, None);
+            TyKind::Proj(tid, name, args) => {
+                let (mut rest, mut own, mut types) = (lives, Vec::new(), Vec::new());
                 for part in self.parts(ty)? {
                     let count = match part {
                         Part::Lifetimes(count, _) => count,
@@ -172,23 +135,34 @@ impl Sema {
                     };
                     let (lives, after) = rest.split_at(count);
                     rest = after;
-                    if let Part::Type(ty, _) = part {
-                        own.get_or_insert(at.part(ty, lives));
-                        self.relations_at(at.part(ty, lives), is_bound, f)?;
+                    match part {
+                        Part::Type(ty, _) => {
+                            types.push(lives);
+                            self.relations_at(at.part(ty, lives), is_bound, f)?;
+                        }
+                        _ => own.extend_from_slice(lives),
                     }
                 }
-                let Some(own) = own.filter(|_| !super::select::is_async_call(tid)) else {
+                let Some(self_ty) = args[0].ty().filter(|_| !is_async_call(tid)) else {
                     return Ok(());
                 };
+                let self_ty = at.part(self_ty, types[0]);
                 for lt in self.trait_outlives(tid)?.iter() {
                     let shorter = match *lt {
-                        Lt::Param(i) => lives[own.lives.len() + i as usize],
+                        Lt::Param(i) => own[i as usize],
                         Lt::Static => L::STATIC,
                         _ => continue,
                     };
-                    self.outlive(own, shorter, is_bound, f)?;
+                    self.outlive(self_ty, shorter, is_bound, f)?;
                 }
-                Ok(())
+                let known = self.assoc_relations(tid, name)?;
+                let mut types = types.into_iter();
+                let parts = args.iter().map(|arg| match arg {
+                    Arg::Ty(_) => types.next().unwrap_or_default(),
+                    Arg::Const(_) => &[],
+                });
+                let parts: Vec<&[L]> = parts.collect();
+                self.declared_relations(&known, (&args, &own, &parts), depth, is_bound, f)
             }
             // What the trait demands of every type that has it.
             TyKind::Dyn(d) => {
@@ -216,6 +190,108 @@ impl Sema {
             }
             _ => self.relations_of_parts(at, is_bound, f),
         }
+    }
+
+    /// The relations `known` between the parameters of a declaration, for these arguments with
+    /// the lifetimes `own` and those of each argument.
+    fn declared_relations<L: Nested + PartialEq>(
+        &mut self,
+        known: &[Relation<Lt>],
+        (args, own, parts): (&Args, &[L], &[&[L]]),
+        depth: u32,
+        is_bound: &dyn Fn(L) -> bool,
+        f: &mut dyn FnMut(Relation<L>),
+    ) -> Res<()> {
+        for Relation {
+            longer, shorter, ..
+        } in known
+        {
+            let shorter = match *shorter {
+                Lt::Param(i) => own[i as usize],
+                Lt::Static => L::STATIC,
+                _ => continue,
+            };
+            match longer {
+                Longest::Lifetime(Lt::Param(i)) => {
+                    let of = own[*i as usize];
+                    if of != shorter && !is_bound(of) && !is_bound(shorter) {
+                        let longer = Longest::Lifetime(of);
+                        f(Relation {
+                            longer,
+                            shorter,
+                            depth,
+                        });
+                    }
+                }
+                Longest::Lifetime(_) => {}
+                Longest::Param(p) => {
+                    if let Some(Arg::Ty(ty)) = args.get(*p as usize) {
+                        let (ty, lives) = (*ty, parts[*p as usize]);
+                        self.outlive(At { ty, lives, depth }, shorter, is_bound, f)?;
+                    }
+                }
+                Longest::Alias(ty, lts) => {
+                    let shape = self.places(*ty)?;
+                    let depths = |i: u32| self.depths_of(args[i as usize]);
+                    let lives = shape.fill(lts, own, parts, depths, |_| L::STATIC);
+                    let ty = self.tys.subst(*ty, args);
+                    if !is_bound(shorter) {
+                        let longer = Longest::Alias(ty, lives);
+                        f(Relation {
+                            longer,
+                            shorter,
+                            depth,
+                        });
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// What the trait demands of its parameters, and its associated type `name` of all of them.
+    fn assoc_relations(&mut self, tid: TraitId, name: Symbol) -> Res<Relations> {
+        if let Some(known) = self.defs.assoc_relations.get(&(tid, name)) {
+            return Ok(Rc::clone(known));
+        }
+        let mut out = Vec::new();
+        for of in [None, Some(name)] {
+            let clauses = self.trait_clauses(tid, of)?;
+            self.relations_in_clauses(clauses.own().1, &mut |found| {
+                if !out.contains(&found) {
+                    out.push(found);
+                }
+            })?;
+        }
+        let out: Relations = out.into();
+        let known = &mut self.defs.assoc_relations;
+        known.insert((tid, name), Rc::clone(&out));
+        Ok(out)
+    }
+
+    /// Those that the clauses `outlives` of a declaration state between its parameters.
+    fn relations_in_clauses(
+        &mut self,
+        outlives: &[Outlives],
+        add: &mut dyn FnMut(Relation<Lt>),
+    ) -> Res<()> {
+        for o in outlives {
+            match &o.longer {
+                Longer::Lifetime(l) if !is_of_binder(*l) && !is_of_binder(o.shorter) => {
+                    add(Relation {
+                        longer: Longest::Lifetime(*l),
+                        shorter: o.shorter,
+                        depth: 0,
+                    });
+                }
+                Longer::Lifetime(_) => {}
+                Longer::Type(t) => {
+                    let (ty, lives, depth) = (t.ty, &t.lts[..], 0);
+                    self.outlive(At { ty, lives, depth }, o.shorter, &is_of_binder, add)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn relations_of_parts<L: Nested + PartialEq>(
@@ -373,7 +449,6 @@ impl Sema {
     }
 
     fn relations_by_fields(&mut self, id: AdtId) -> Res<Vec<Relation<Lt>>> {
-        let is_bound = |l: Lt| !matches!(l, Lt::Param(_) | Lt::Static);
         let mut out: Vec<Relation<Lt>> = Vec::new();
         // In the declaration, these are about the parameters alone.
         let mut add = |found: Relation<Lt>| {
@@ -383,25 +458,10 @@ impl Sema {
             }
         };
         let declared = self.adt_lifetimes(id)?;
-        for o in &declared.demands.outlives {
-            match &o.longer {
-                Longer::Lifetime(l) if !is_bound(*l) && !is_bound(o.shorter) => {
-                    add(Relation {
-                        longer: Longest::Lifetime(*l),
-                        shorter: o.shorter,
-                        depth: 0,
-                    });
-                }
-                Longer::Lifetime(_) => {}
-                Longer::Type(t) => {
-                    let (ty, lives, depth) = (t.ty, &t.lts[..], 0);
-                    self.outlive(At { ty, lives, depth }, o.shorter, &is_bound, &mut add)?;
-                }
-            }
-        }
+        self.relations_in_clauses(&declared.demands.outlives, &mut add)?;
         for field in declared.fields.iter().flatten() {
             let (ty, lives, depth) = (field.ty, &field.lts[..], 0);
-            self.relations_at(At { ty, lives, depth }, &is_bound, &mut add)?;
+            self.relations_at(At { ty, lives, depth }, &is_of_binder, &mut add)?;
         }
         Ok(out)
     }

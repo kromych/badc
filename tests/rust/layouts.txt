@@ -518,3 +518,163 @@ fn main() {
 [2, 0, 4]
 [2, 0, 4]
 [10, 8, 0]
+== references to parts of packed structs
+#![allow(dead_code, unused)]
+use std::marker::PhantomData;
+#[repr(packed)]
+struct P { a: u8, b: u32, c: (u16, [u8; 3]) }
+#[repr(packed(2))]
+struct Q { a: u8, b: u16, c: u32 }
+#[repr(packed(8))]
+struct R { a: u64, b: u128 }
+#[repr(packed)]
+struct G<T>(u8, T);
+#[repr(packed)]
+struct M<T>(u8, *const T, PhantomData<T>);
+struct Inner(u32);
+#[repr(packed)]
+struct Outer<'a> { by_value: Inner, by_ref: &'a Inner }
+#[repr(packed)]
+union U { a: u8, b: u32 }
+
+fn parts(p: &P) {
+    let _ = &p.a;
+    let _ = &p.b;
+    let _ = &p.c;
+    let _ = &p.c.1;
+    let _ = &p.c.1[2];
+    let (_, d) = &p.c;
+    let P { c: (e, _), .. } = p;
+    let P { c: (_, f), .. } = p;
+}
+fn packings(q: &Q, r: &R) {
+    let _ = &q.b;
+    let _ = &q.c;
+    let _ = &r.a;
+    let _ = &r.b;
+}
+fn generic<T>(g: &G<T>, h: &G<[bool; 3]>, m: &M<T>) {
+    let _ = &g.1;
+    let _ = &h.1;
+    let _ = &m.1;
+    let _ = &m.2;
+}
+fn nested(o: &Outer<'_>) {
+    let _ = &o.by_value.0;
+    let _ = &o.by_ref;
+    let _ = &o.by_ref.0;
+}
+fn unions(u: &U) {
+    let _ = unsafe { &u.a };
+    let _ = unsafe { &u.b };
+    let _ = unsafe { u.b };
+}
+fn uses(mut p: P) -> *const u32 {
+    println!("{}", { p.b });
+    println!("{}", p.b);
+    p.b += 1;
+    p.b.to_string();
+    p.b.pow(2);
+    match p.b { ref x => {} }
+    match p.b { x @ 1 => {} _ => {} }
+    let by_value = || p.b;
+    let by_reference = || { let x = &p.b; };
+    &raw const p.b
+}
+fn main() {}
+-- errors
+21:13 reference to field of packed struct is unaligned
+22:13 reference to field of packed struct is unaligned
+25:18 reference to field of packed struct is unaligned
+26:17 reference to field of packed struct is unaligned
+31:13 reference to field of packed struct is unaligned
+33:13 reference to field of packed struct is unaligned
+36:13 reference to field of packed struct is unaligned
+38:13 reference to field of packed struct is unaligned
+42:13 reference to field of packed struct is unaligned
+43:13 reference to field of packed struct is unaligned
+48:22 reference to field of packed
+53:20 reference to field of packed struct is unaligned
+55:5 reference to field of packed struct is unaligned
+57:17 reference to field of packed struct is unaligned
+60:37 reference to field of packed struct is unaligned
+== layouts that attributes cannot have
+#![allow(dead_code)]
+use std::marker::PhantomData;
+#[repr(C, align(4))]
+struct Aligned(u8);
+#[repr(packed, align(4))]
+struct Both(u8);
+#[repr(C, packed)]
+struct Around(u8, Aligned);
+#[repr(packed)]
+struct Fine(u8, Aligned);
+#[repr(packed)]
+enum Packed { A }
+#[repr(u8)]
+struct Tag(u8);
+#[repr(u8)]
+enum Empty {}
+#[repr(transparent)]
+struct Two(u8, u8);
+#[repr(transparent)]
+struct One<T>(T, PhantomData<T>, [u8; 0], ());
+#[repr(transparent)]
+struct Zero(u8, [u16; 0]);
+#[repr(transparent)]
+enum Variants { A(u8), B }
+#[repr(transparent)]
+enum Single { A(u8) }
+#[repr(packed)]
+struct Moved(u8, dyn std::fmt::Debug);
+#[repr(packed)]
+struct Kept(u8, [u8]);
+fn main() {}
+-- errors
+6:1 type has conflicting packed and align representation hints
+8:1 packed type cannot transitively contain a `#[repr(align)]` type
+11:* *
+13:* *
+15:* *
+18:1 transparent struct needs at most one non-trivial field, but has 2
+22:1 transparent struct needs at most one non-trivial field, but has 2
+24:1 transparent enum needs exactly one variant, but has 2
+28:18 the size for values of type
+== hints that contradict each other or do not exist
+#![allow(dead_code)]
+#[repr(align(3))]
+struct A(u8);
+#[repr(align(1073741824))]
+struct B(u8);
+#[repr(packed(2), packed(4))] struct C(u8);
+#[repr(u8, u16)]
+enum D { A }
+#[repr(D)]
+struct E(u8);
+#[repr(Rust, C)]
+struct F(u8);
+#[repr(transparent, C)]
+struct G(u8);
+#[repr(u8, C, align(8))]
+enum H { A(u8) }
+#[repr(u8, C)]
+enum J { A }
+#[repr(align(4, 2))]
+struct K(u8);
+#[repr = "C"]
+struct M(u8);
+#[repr(align(4))]
+#[repr(align(2))]
+struct I(u8);
+fn main() {}
+-- errors
+2:* *
+4:* *
+6:* *
+7:* *
+9:* *
+11:* *
+13:* *
+17:* *
+19:* *
+21:* *

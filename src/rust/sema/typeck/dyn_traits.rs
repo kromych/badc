@@ -192,10 +192,14 @@ impl Sema {
             return Ok(Some(message));
         }
         let open = self.open_types(*id)?;
-        let is_missing = |(_, name): &&(TraitId, Symbol)| {
-            !object.assocs.iter().any(|(stated, _)| stated == name)
+        // The object type names those of the trait itself before those of its supertraits.
+        let is_missing = |(i, (of, name)): &(usize, &(TraitId, Symbol))| {
+            let mut before = open[..*i].iter();
+            let is_hidden = before.any(|(other, same)| same == name && other != of);
+            is_hidden || !object.assocs.iter().any(|(stated, _)| stated == name)
         };
-        let missing = open.iter().filter(is_missing).map(|(of, name)| {
+        let missing = open.iter().enumerate().filter(is_missing);
+        let missing = missing.map(|(_, (of, name))| {
             let of = &self.traits[of.0 as usize].decl.name;
             format!("`{}` in `{of}`", self.tys.name(*name))
         });

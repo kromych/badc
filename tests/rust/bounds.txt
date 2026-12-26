@@ -287,3 +287,70 @@ impl<T, U> Layout for DstMaybe<T, U> where <Dst<T, U> as Field<F1>>::Type: Layou
 fn main() { println!("{} {}", <Dst<u8, u16> as Layout>::from_len(4), <<Dst<u8, u16> as Layout>::Maybe as Layout>::from_len(3)); }
 -- prints
 9 8
+== what the where clause of a trait says of its associated types
+use std::fmt::Debug;
+trait Shown where Self::A: Debug { type A; fn get(self) -> Self::A; }
+trait Lent where for<'a> Self::A<'a>: Debug { type A<'a> where Self: 'a; fn get(&self) -> Self::A<'_>; }
+trait Inner { type C; }
+trait Nested where <Self::A as Inner>::C: Debug + Clone { type A: Inner; fn get(self) -> <Self::A as Inner>::C; }
+trait Bytes where Self::A: Iterator<Item = u8> { type A; fn get(self) -> Self::A; }
+trait Into1: Sized where Self::A: From<Self> { type A; }
+fn a<T: Shown>(x: T) -> String { format!("{:?}", x.get()) }
+fn b<T: Lent>(x: &T) -> String { format!("{:?}", x.get()) }
+fn c<T: Nested>(x: T) -> String { format!("{:?}", x.get().clone()) }
+fn d<T: Bytes>(x: T) -> u32 { let mut n = 0; for i in x.get() { n += u32::from(i); } n }
+fn e<T: Into1>(x: T) -> T::A { x.into() }
+impl Shown for u8 { type A = [u8; 2]; fn get(self) -> [u8; 2] { [self; 2] } }
+impl Lent for String { type A<'a> = &'a str; fn get(&self) -> &str { &self[1..] } }
+impl Inner for u8 { type C = char; }
+impl Nested for u16 { type A = u8; fn get(self) -> char { 'c' } }
+impl Bytes for u32 { type A = std::vec::IntoIter<u8>; fn get(self) -> Self::A { vec![1, 2, 3].into_iter() } }
+impl Into1 for u32 { type A = u64; }
+fn main() { println!("{} {} {} {} {}", a(1u8), b(&String::from("abc")), c(2u16), d(3u32), e(4u32)); }
+-- prints
+[1, 1] "bc" 'c' 6 4
+== bounds of associated types that name others
+use std::ops::Mul;
+trait Module: Sized + Copy + Mul<<Self as Module>::Ring, Output = Self> { type Ring; }
+trait Space { type Vector: Module<Ring = Self::Real>; type Real: Copy; }
+trait Translation<E: Space> {
+    fn vector(&self) -> E::Vector;
+    fn scaled(&self, n: <E::Vector as Module>::Ring) -> E::Vector { self.vector() * n }
+}
+fn twice<E: Space>(v: E::Vector, r: E::Real) -> E::Vector { v * r * r }
+trait Pick<T> { type O; fn pick(&self, t: T) -> Self::O; }
+trait Make: Sized {
+    type A: Pick<Self::B, O = Self>; type B; const OF: Self::A;
+    fn make<U>(u: U) -> <Self::A as Pick<U>>::O where Self::A: Pick<U> { <Self::A as Pick<U>>::pick(&Self::OF, u) }
+}
+fn made<T: Make<B = i32>>(b: i32) -> T where T::A: Pick<i32> { T::make(b) }
+#[derive(Clone, Copy, Debug)] struct V(i32);
+impl Mul<i32> for V { type Output = V; fn mul(self, n: i32) -> V { V(self.0 * n) } }
+impl Module for V { type Ring = i32; }
+struct Plane; impl Space for Plane { type Vector = V; type Real = i32; }
+struct T(V); impl Translation<Plane> for T { fn vector(&self) -> V { self.0 } }
+struct P; impl Pick<i32> for P { type O = V; fn pick(&self, t: i32) -> V { V(t + 1) } }
+impl Make for V { type A = P; type B = i32; const OF: P = P; }
+fn main() { println!("{:?} {:?} {:?}", T(V(3)).scaled(5), twice::<Plane>(V(2), 3), made::<V>(6)); }
+-- prints
+V(15) V(18) V(7)
+== what the where clause of a trait does not say of others
+use std::fmt::Debug;
+trait Of { type A; }
+trait Whole where Vec<Self::A>: Debug { type A; }
+trait Behind where for<'a> &'a Self::A: Debug { type A; }
+trait Param<X> where X: Debug {}
+trait Sub: Of where Self::A: Debug {}
+trait One where Self::A<u8>: Debug { type A<X>; }
+fn a<T: Whole>(x: Vec<T::A>) { println!("{x:?}") }
+fn b<T: Behind>(x: &T::A) { println!("{x:?}") }
+fn c<X, T: Param<X>>(x: X) { println!("{x:?}") }
+fn d<T: Sub>(x: T::A) { println!("{x:?}") }
+fn e<T: One>(x: T::A<u16>) { println!("{x:?}") }
+fn main() {}
+-- errors
+8:9 *
+9:9 *
+10:12 *
+11:9 *
+12:9 *

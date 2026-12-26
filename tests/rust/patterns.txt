@@ -250,3 +250,113 @@ fn main() {}
 -- errors
 1:40 expected an array or slice, found `Box<[i32]>`
 2:48 expected an array or slice, found `Rc<[i32]>`
+== a constant of bytes is one of the values of a slice
+const C: &[u8] = b"\x00";
+const D: &[u8; 2] = b"ab";
+fn a(x: &[u8]) -> u8 { match x { &[] => 0, &[1..=255] => 1, C => 2, &[_, _, ..] => 3 } }
+fn b(x: &[u8; 2]) -> u8 { match x { D => 0, [b'a', _] => 1, [_, b'b'] => 2, _ => 3 } }
+fn main() {
+    println!("{} {} {} {}", a(b""), a(b"x"), a(b"\0"), a(b"xyz"));
+    println!("{} {} {} {}", b(b"ab"), b(b"ax"), b(b"xb"), b(b"xy"));
+}
+-- prints
+0 1 2 3
+0 1 2 3
+== a macro can take the rest of a list as a pattern
+macro_rules! drop_pat { ($p:pat) => { 0 } }
+macro_rules! first { ($p:pat, $e:expr) => { { let (x, $p) = $e; x } } }
+macro_rules! last { ($p:pat, $e:expr) => { { let [$p, x] = $e; x } } }
+fn main() {
+    println!("{}", drop_pat!(..) + drop_pat!(.. | ..) + drop_pat!(&..) + drop_pat!(x @ ..) + drop_pat!((.., P, ..)) + drop_pat!([a @ .., ..]) + drop_pat!(A(.., ..)));
+    println!("{} {}", first!(.., (1, 2, 3)), last!(.., [1, 2, 3]));
+    println!("{}", last!(y @ .., [1, 2, 3]));
+}
+-- prints
+0
+1 3
+3
+== names around and inside of a pattern bind the same value
+struct A { s: String, n: u8 }
+fn a(v: Option<A>) { match v { Some(x @ A { s: ref y, .. }) => {} _ => {} } }
+fn b(v: Option<A>) { match v { Some(ref x @ A { s: y, .. }) => {} _ => {} } }
+fn c(v: Option<A>) { match v { Some(x @ A { s: y, .. }) => {} _ => {} } }
+fn d(mut v: Option<A>) { match v { Some(ref x @ A { s: ref mut y, .. }) => {} _ => {} } }
+fn e(mut v: Option<A>) { match v { Some(ref mut x @ A { s: ref y, .. }) => {} _ => {} } }
+fn f(mut v: Option<A>) { match v { Some(ref mut x @ A { s: ref mut y, .. }) => {} _ => {} } }
+fn g() { let x @ (y, z) = (String::new(), 1); }
+fn h(x @ [y, ..]: [String; 2]) {}
+fn i(v: Option<A>) { match v { Some(ref x @ A { s: ref y, n }) => {} _ => {} } }
+fn main() {}
+-- errors
+2:37 borrow of moved value
+3:37 cannot move out of value because it is borrowed
+4:37 use of partially moved value
+5:41 cannot borrow value as mutable because it is also borrowed as immutable
+6:41 cannot borrow value as immutable because it is also borrowed as mutable
+7:41 cannot borrow value as mutable more than once at a time
+8:14 use of partially moved value
+9:6 use of partially moved value
+== the rest of a list is no pattern of its own
+fn a() { let ..; }
+fn b() { let .. = 1; }
+fn c() { match 1 { .. => {} } }
+fn d() { let &.. = &1; }
+fn e() { let x @ .. = 1; }
+fn f() { let (.., a, ..) = (1, 2); }
+fn g() { let [.., a, ..] = [1, 2]; }
+struct T(u8, u8);
+fn h() { let T(.., ..) = T(1, 2); }
+fn main() {}
+-- errors
+1:14 `..` patterns are not allowed here
+2:14 `..` patterns are not allowed here
+3:20 `..` patterns are not allowed here
+4:15 `..` patterns are not allowed here
+5:18 `..` patterns are not allowed here
+6:22 `..` can only be used once per tuple pattern
+7:22 `..` can only be used once per slice pattern
+9:20 `..` can only be used once per tuple struct pattern
+== what the inner pattern copies is read before the name takes the whole
+#[derive(Clone, Copy, Debug)] struct C(i32);
+#[derive(Debug)] struct B { a: i32, b: C, s: String }
+fn make(a: i32) -> Option<B> { Some(B { a, b: C(a + 1), s: format!("s{a}") }) }
+fn main() {
+    let v = make(1);
+    match v { Some(x @ B { a, b: y, .. }) => println!("{x:?} {a} {y:?}"), None => {} }
+    let v = make(2);
+    if let Some(x @ B { b: mut y @ C(z), .. }) = v { y.0 += 10; println!("{x:?} {y:?} {z}"); }
+    let v = make(3);
+    let Some(x @ B { b, .. }) = v else { panic!() };
+    println!("{} {b:?}", x.s);
+    let v = [make(4), make(5)];
+    for w in v { if let Some(x @ B { a: 5, b: C(c), .. }) = w { println!("{} {c}", x.s); } }
+    let v = make(6);
+    if let Some(ref x @ B { ref s, a, .. }) = v { println!("{} {s} {a}", x.a); }
+    let mut v = (1, [2, 3]);
+    let (ref mut p, ref q @ [r, ..]) = v; *p += r; println!("{p} {q:?}");
+    println!("{v:?}");
+}
+-- prints
+B { a: 1, b: C(2), s: "s1" } 1 C(2)
+B { a: 2, b: C(3), s: "s2" } C(13) 3
+s3 C(4)
+s5 6
+6 s6 6
+3 [2, 3]
+(3, [2, 3])
+== patterns for a value that never arrives
+fn stop(n: u8) -> ! { println!("stop {n}"); std::process::exit(0) }
+fn a(n: u8) -> u8 {
+    if n == 1 { let (a, b): (u8, String) = panic!(); return a + b.len() as u8; }
+    if n == 2 { let (a, b) = todo!(); let c: u8 = a; let d: u8 = b; return c + d; }
+    if n == 3 { match unreachable!() { Some(x) => { let y: u8 = x; return y } None => {} } }
+    if n == 4 { if let Some((x, (1u8, y))) = panic!() { let (z, w): (u8, u8) = (x, y); return z + w; } }
+    if n == 5 { let x: u8 = match { return 7 } { &1 => 2, _ => 3 }; return x; }
+    match stop(n) { 1 => 1, _ => 2 }
+}
+const F: &&u32 = &&42;
+fn f(n: u8) -> u8 { match { return n } { &&42 => 1, F => 2, _ => 3 } }
+fn main() { println!("{} {}", a(5), f(9)); a(0); }
+-- prints
+7 9
+stop 0

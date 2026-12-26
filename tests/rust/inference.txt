@@ -313,3 +313,40 @@ delay 2
 sleep 20
 8
 Ready(3)
+== a type that is known later is unsized when it is known
+use std::{fmt::Debug, rc::Rc};
+fn byte(x: u8) -> u8 { x }
+fn same<T: ?Sized>(x: &T) -> &T { x }
+fn main() {
+    let x = Default::default(); let y: &dyn Debug = &x; println!("{y:?}"); byte(x);
+    let x = Default::default(); let y: Box<dyn Debug> = Box::new(x); println!("{y:?}"); byte(x);
+    let x = Default::default(); let y: Rc<dyn Debug> = Rc::new(x); println!("{y:?}"); byte(x);
+    let x = Default::default(); let y: &dyn Debug = same(&x); println!("{y:?}"); byte(x);
+    let mut v = Vec::new(); { let y: &dyn Debug = &v; println!("{y:?}"); } v.push(1u8); println!("{v:?}");
+    let mut list: Vec<Box<dyn Debug>> = Vec::new(); let z = Default::default(); list.push(Box::new(z)); println!("{list:?} {}", byte(z));
+}
+-- prints
+0
+0
+0
+0
+[]
+[1]
+[0] 0
+== a method is looked for before the dereferences decide open types
+use std::ops::Deref;
+trait Own { fn name(&self) -> &str { "own" } }
+trait Other { fn name(&self) -> &str { "other" } }
+struct W<T>(T);
+impl Own for W<u32> {}
+impl Other for u8 {}
+struct Hidden; impl Hidden { fn name(&self) -> &str { "hidden" } }
+impl Deref for W<()> { type Target = Hidden; fn deref(&self) -> &Hidden { &Hidden } }
+fn main() {
+    let mut w: Option<W<_>> = None;
+    for i in 0..2 { if i == 1 { println!("{}", w.as_ref().unwrap().name()); } else { w = Some(W(0)); } }
+    println!("{} {}", W(()).name(), 1u8.name());
+}
+-- prints
+own
+hidden other

@@ -10,6 +10,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::rust::ast::*;
+use crate::rust::diag::RustError;
 use crate::rust::span::Span;
 use crate::rust::types::*;
 
@@ -51,6 +52,7 @@ pub(crate) enum GenericTypeKind {
         name_span: Span,
         where_clause: WhereClause,
         body: AdtBody,
+        hints: Option<ReprAttr>,
     },
     Alias(TypeExpr),
     /// `type Name;` in an extern block
@@ -66,6 +68,13 @@ impl GenericTypeKind {
             GenericTypeKind::Foreign => "foreign type",
         }
     }
+}
+
+/// The attribute with the representation of a type.
+#[derive(Debug, Clone)]
+pub(crate) struct ReprAttr {
+    pub span: Span,
+    pub errors: Vec<RustError>,
 }
 
 #[derive(Debug, Clone)]

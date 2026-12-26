@@ -434,7 +434,12 @@ impl Borrows<'_, '_> {
                     of_owner = self.own_bounds(&Live { ty, lives });
                     of_owner.retain(|k| k.bound.pred.self_ty(&self.cx.sema.tys) == live.ty);
                 }
-                self.instances(&of.demands, &args, &given)
+                let mut known = self.instances(&of.demands, &args, &given);
+                let clauses = self.cx.sema.assoc_clauses(tid, name);
+                if let Some(clauses) = self.ok(clauses) {
+                    known.extend(self.instances(&clauses, &args, &given));
+                }
+                known
             }
             TyKind::Opaque(def, i, args) => {
                 let of = self.cx.sema.def_lifetimes(def);

@@ -12,6 +12,7 @@ use super::fields::OwnField;
 use super::fields::Rest;
 use super::infer::VarKind;
 use super::method::first_param;
+use super::pat::PatternOf;
 use super::select::{Answer, Callable, ClosureSig};
 use super::ty::*;
 use crate::rust::ast::*;
@@ -369,6 +370,14 @@ impl Checker<'_> {
         }
     }
 
+    /// The type for which patterns match `e`, which has the type `ty`. A place is not coerced.
+    fn matched_ty(&mut self, e: &Expr, ty: Ty) -> Ty {
+        match self.out.is_place(e) {
+            true => ty,
+            false => self.value_ty(ty),
+        }
+    }
+
     fn int_literal(
         &mut self,
         value: u128,
@@ -524,7 +533,7 @@ impl Checker<'_> {
             }
             self.diverges = diverges;
         }
-        let bindings = self.pattern(&l.pat, ty)?;
+        let bindings = self.pattern(&l.pat, ty, PatternOf::Let)?;
         self.bind(bindings);
         Ok(())
     }
@@ -532,8 +541,8 @@ impl Checker<'_> {
     /// `let pat = scrutinee` in a condition. Its variables stay in scope.
     fn let_condition(&mut self, pat: &Pat, scrutinee: &Expr) -> Res<()> {
         let ty = self.expr(scrutinee, Expect::None)?;
-        let ty = self.value_ty(ty);
-        let bindings = self.pattern(pat, ty)?;
+        let ty = self.matched_ty(scrutinee, ty);
+        let bindings = self.pattern(pat, ty, PatternOf::Let)?;
         self.bind(bindings);
         Ok(())
     }
@@ -590,11 +599,11 @@ impl Checker<'_> {
         if arms.is_empty() {
             return Ok(self.sema.tys.never);
         }
-        let ty = self.value_ty(ty);
+        let ty = self.matched_ty(scrutinee, ty);
         let outer = core::mem::replace(&mut self.diverges, false);
         let mut bindings = Vec::with_capacity(arms.len());
         for arm in arms {
-            bindings.push(self.pattern(&arm.pat, ty)?);
+            bindings.push(self.pattern(&arm.pat, ty, PatternOf::Match)?);
         }
         let (hint, target) = self.arm_target(exp)?;
         let mut join = Join::new(target);
@@ -691,7 +700,7 @@ impl Checker<'_> {
         let item = self.assoc_type(next, "Item", alloc::vec![iter]);
         let names = self.names.len();
         self.enter_loop(f.label.as_ref(), None);
-        let bindings = self.pattern(&f.pat, item)?;
+        let bindings = self.pattern(&f.pat, item, PatternOf::For)?;
         self.bind(bindings);
         self.unit_block(&f.body)?;
         self.leave_exit()?;
@@ -1215,8 +1224,9 @@ impl Checker<'_> {
             None => ret,
         };
         self.nested_body(Some(id), given, |s| {
+            let first = s.names.len();
             for (p, t) in params.iter().zip(types) {
-                s.param(&p.pat, t)?;
+                s.param(&p.pat, t, first)?;
             }
             match (future, futures) {
                 (Some(a), Some(f)) => s.future(body, a, f.lent, ret),
@@ -1249,11 +1259,20 @@ impl Checker<'_> {
             }
             _ => return None,
         };
+        let own = match self.kind(ty) {
+            TyKind::Var(v) => Some(v),
+            _ => None,
+        };
         let mut found: Option<FnPred> = None;
         for p in preds {
             let Pred::Fn(f) = p else {
                 continue;
             };
+            // A signature in terms of the closure's own type tells nothing.
+            let names_own = |t: &Ty| own.is_some_and(|v| self.infer.occurs(&self.sema.tys, v, *t));
+            if f.params.iter().chain([&f.ret]).any(names_own) {
+                continue;
+            }
             match &mut found {
                 Some(d) => d.kind = d.kind.min(f.kind),
                 None => found = Some(*f),

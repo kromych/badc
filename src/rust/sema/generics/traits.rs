@@ -31,7 +31,7 @@ impl Sema {
         match bound {
             Bound::Trait(b) => self.resolve_trait_path(&b.path, mod_id),
             Bound::Fn(f) => self.resolve_trait_path(&f.path, mod_id),
-            Bound::Relaxed(_) | Bound::Outlives(_) | Bound::Captures(_) => None,
+            Bound::Relaxed(_) | Bound::Outlives(_) | Bound::Captures(..) => None,
         }
     }
 

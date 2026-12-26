@@ -173,6 +173,35 @@ fn domain(kind: IntKind) -> (u128, u128) {
     }
 }
 
+/// The value of a constant that is a pattern.
+fn constant(cx: &mut Cx<'_>, v: &Value, span: Span) -> Res<Constant> {
+    let open = HAS_VAR | HAS_PARAM | HAS_PROJ | HAS_LOCAL;
+    match v {
+        Value::Const(def, args) if !cx.sema.tys.args_have(args, open) => {
+            cx.sema.const_value(*def, args)
+        }
+        _ => {
+            let msg = "constant pattern cannot depend on generic parameters";
+            Err(RustError::new(Phase::Sema, span, msg))
+        }
+    }
+}
+
+/// Reports the first constant in a pattern that cannot be one (Reference, `patterns.const`).
+pub(super) fn check_constants(
+    cx: &mut Cx<'_>,
+    out: &BodyTypes,
+    constants: &[ConstantPat],
+) -> Res<()> {
+    for c in constants {
+        if let Some(v) = out.values.get(&c.key) {
+            let (value, ty) = constant(cx, v, c.span)?;
+            cx.sema.const_pat(&value, ty, c.span)?;
+        }
+    }
+    Ok(())
+}
+
 /// Reports the first `match` or binding of `decl` that leaves out a value.
 pub(super) fn check(cx: &mut Cx<'_>, out: &BodyTypes, decl: &BodyDecl<'_>) -> Res<()> {
     let features = cx.krate.as_ref().map(|k| &k.features);
@@ -407,7 +436,7 @@ impl Check<'_, '_> {
     fn target_decon(&mut self, p: &Pat) -> Res<Decon> {
         let key = pat_key(p);
         Ok(match &p.kind {
-            PatKind::Wildcard => Decon::new(Ctor::Wild, Vec::new()),
+            PatKind::Wildcard | PatKind::Rest => Decon::new(Ctor::Wild, Vec::new()),
             PatKind::Ident { subpat, .. } => match subpat {
                 Some(p) => self.decon(p)?,
                 None if self.out.bindings.contains_key(&key) => Decon::new(Ctor::Wild, Vec::new()),
@@ -453,11 +482,7 @@ impl Check<'_, '_> {
                 LitPat::Bool(b) => Decon::value(i128::from(*b)),
                 LitPat::Char(c) => Decon::value(i128::from(u32::from(*c))),
                 LitPat::Byte(b) => Decon::value(i128::from(*b)),
-                LitPat::ByteStr(b) => {
-                    let bytes = b.iter().map(|b| Decon::value(i128::from(*b))).collect();
-                    let bytes = Decon::new(Ctor::Slice { is_open: false }, positions(bytes, None));
-                    Decon::new(Ctor::Deref, vec![(At::Start(0), bytes)])
-                }
+                LitPat::ByteStr(b) => byte_string(b),
                 LitPat::Float { .. } | LitPat::Str(_) | LitPat::Invalid(_) => {
                     Decon::new(Ctor::Value, Vec::new())
                 }
@@ -488,24 +513,11 @@ impl Check<'_, '_> {
         }
         match self.out.values.get(&key).cloned() {
             Some(v) => {
-                let (cv, ty) = self.constant(&v, p.span)?;
+                let (cv, ty) = constant(self.cx, &v, p.span)?;
                 let p = self.cx.sema.const_pat(&cv, ty, p.span)?;
                 Ok(hir_decon(&p))
             }
             None => Ok(Decon::new(Ctor::Value, Vec::new())),
-        }
-    }
-
-    fn constant(&mut self, v: &Value, span: Span) -> Res<Constant> {
-        let open = HAS_VAR | HAS_PARAM | HAS_PROJ | HAS_LOCAL;
-        match v {
-            Value::Const(def, args) if !self.cx.sema.tys.args_have(args, open) => {
-                self.cx.sema.const_value(*def, args)
-            }
-            _ => {
-                let msg = "constant pattern cannot depend on generic parameters";
-                Err(RustError::new(Phase::Sema, span, msg))
-            }
         }
     }
 
@@ -520,7 +532,7 @@ impl Check<'_, '_> {
                 expr,
             } => self.end(expr)?.map(i128::wrapping_neg),
             _ => match self.out.values.get(&expr_key(e)).cloned() {
-                Some(v) => self.constant(&v, e.span)?.0.as_i128(),
+                Some(v) => constant(self.cx, &v, e.span)?.0.as_i128(),
                 None => None,
             },
         })
@@ -1036,9 +1048,16 @@ fn hir_decon(p: &HirPat) -> Decon {
             Decon::new(Ctor::Deref, vec![(At::Start(0), hir_decon(p))])
         }
         HirPatKind::Or(ps) => Decon::new(Ctor::Or, list(ps)),
-        HirPatKind::FloatLit(_)
-        | HirPatKind::FloatRange { .. }
-        | HirPatKind::StrLit(_)
-        | HirPatKind::ByteStrLit(_) => Decon::new(Ctor::Value, Vec::new()),
+        HirPatKind::FloatLit(_) | HirPatKind::FloatRange { .. } | HirPatKind::StrLit(_) => {
+            Decon::new(Ctor::Value, Vec::new())
+        }
+        HirPatKind::ByteStrLit(bytes) => byte_string(bytes),
     }
+}
+
+/// A reference to exactly these bytes.
+fn byte_string(bytes: &[u8]) -> Decon {
+    let bytes = bytes.iter().map(|b| Decon::value(i128::from(*b))).collect();
+    let bytes = Decon::new(Ctor::Slice { is_open: false }, positions(bytes, None));
+    Decon::new(Ctor::Deref, vec![(At::Start(0), bytes)])
 }

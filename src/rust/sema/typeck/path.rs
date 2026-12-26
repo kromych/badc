@@ -417,12 +417,7 @@ impl Checker<'_> {
             | TyKind::Error => "type",
             TyKind::Tuple(ts) if ts.is_empty() => "unit type",
             TyKind::Tuple(_) => "tuple",
-            TyKind::Adt(id, _) => match self.sema.adt_info(id)?.kind {
-                AdtKind::Struct => "struct",
-                AdtKind::Enum => "enum",
-                AdtKind::Union => "union",
-                AdtKind::Foreign => "extern type",
-            },
+            TyKind::Adt(id, _) => self.sema.adt_info(id)?.kind.noun(),
             TyKind::Array(..) => "array",
             TyKind::Slice(_) => "slice",
             TyKind::Ptr(..) => "raw pointer",

@@ -208,7 +208,7 @@ impl Borrows<'_, '_> {
             |why| {
                 matches!(
                     why,
-                    Why::Other | Why::Called | Why::Callable | Why::Implemented(_)
+                    Why::Other | Why::Called | Why::Callable | Why::Implemented(_) | Why::Hidden(_)
                 )
             },
             |why| why == Why::Given,
@@ -226,6 +226,18 @@ impl Borrows<'_, '_> {
             _ => "lifetime may not live long enough",
         };
         self.error(span, message.into());
+    }
+
+    /// The `impl Trait` type `index` of the function stands for something with a lifetime that it
+    /// does not capture.
+    fn hides_too_much(&mut self, index: u32) -> String {
+        let info = self.def.and_then(|d| self.cx.sema.def_info(d).ok());
+        let bounds = info.and_then(|d| d.opaques.get(index as usize).cloned());
+        let of = self
+            .cx
+            .sema
+            .show_opaque(bounds.as_deref().unwrap_or_default());
+        format!("hidden type for `{of}` captures lifetime that does not appear in bounds")
     }
 
     /// The function demands more of the lifetimes of its declaration than that says.
@@ -252,14 +264,9 @@ impl Borrows<'_, '_> {
                 let name = generics.map_or("Self", |p| self.cx.sema.tys.name(p.name));
                 format!("the parameter type `{name}` may not live long enough")
             }
-            (Origin::Param(_), Origin::Hidden(i)) => {
-                let info = self.def.and_then(|d| self.cx.sema.def_info(d).ok());
-                let bounds = info.and_then(|d| d.opaques.get(i as usize).cloned());
-                let of = self
-                    .cx
-                    .sema
-                    .show_opaque(bounds.as_deref().unwrap_or_default());
-                format!("hidden type for `{of}` captures lifetime that does not appear in bounds")
+            (Origin::Param(_), Origin::Hidden(i)) => self.hides_too_much(i),
+            (Origin::Param(_), Origin::Param(_)) if let Why::Hidden(i) = why => {
+                self.hides_too_much(i)
             }
             (Origin::Param(a), Origin::Static)
                 if why == Why::Called && self.parameter_with(a).is_some() =>

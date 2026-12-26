@@ -189,7 +189,7 @@ impl<'a> Parser<'a> {
         if self.at_macro_call() && self.parse_macro_stmt(body)? {
             return Ok(());
         }
-        let expr = self.parse_expr_in_block()?;
+        let expr = self.parse_stmt_expr()?;
         let has_semi = self.eat(&TokenKind::Semi);
         let is_last = self.at(&TokenKind::RBrace) || self.at_eof();
         if !has_semi && !is_last && !is_block_like_expr(&expr) {
@@ -259,7 +259,7 @@ impl<'a> Parser<'a> {
         } else if self.at_macro_rules() || self.is_stmt_item_start() {
             self.skip_item()?;
         } else {
-            self.parse_expr_in_block()?;
+            self.parse_stmt_expr()?;
         }
         Ok(())
     }
@@ -355,60 +355,10 @@ impl<'a> Parser<'a> {
         )
     }
 
-    /// Continuation tokens after an `ExpressionWithBlock` in statement position.
-    /// Tokens that can start a new statement (`-`, `(`, `[`, `*`, `&`, `|`, `||`, `..`, `..=`, `<`, `<<`)
-    /// MUST NOT continue the preceding block expression (e.g., `if ... { ... }\n -1` or
-    /// `mac! { ... }\n <_ as Trait>::f(x)`).
-    fn is_block_stmt_continuation(&self) -> bool {
-        matches!(
-            self.cur().kind,
-            TokenKind::Dot
-                | TokenKind::Question
-                | TokenKind::Kw(Kw::As)
-                | TokenKind::Plus
-                | TokenKind::Slash
-                | TokenKind::Percent
-                | TokenKind::Caret
-                | TokenKind::Shr
-                | TokenKind::EqEq
-                | TokenKind::Ne
-                | TokenKind::Le
-                | TokenKind::Gt
-                | TokenKind::Ge
-                | TokenKind::AndAnd
-                | TokenKind::Eq
-                | TokenKind::PlusEq
-                | TokenKind::MinusEq
-                | TokenKind::StarEq
-                | TokenKind::SlashEq
-                | TokenKind::PercentEq
-                | TokenKind::AndEq
-                | TokenKind::OrEq
-                | TokenKind::CaretEq
-                | TokenKind::ShlEq
-                | TokenKind::ShrEq
-        )
-    }
-
-    /// Parse an expression in statement position inside a block: if a block-like
-    /// expression (`if`, `match`, `loop`, `while`, `for`, `{}`) is NOT followed by
-    /// an unambiguous continuation operator, stop right after its closing `}`.
-    fn parse_expr_in_block(&mut self) -> Result<Expr, RustError> {
-        if self.starts_block_like_expr() {
-            let expr = self.parse_primary_expr(true)?;
-            if !self.is_block_stmt_continuation() {
-                return Ok(expr);
-            }
-            let lhs = self.parse_postfix_from(expr, true)?;
-            return self.parse_pratt_rhs(lhs, 1, true);
-        }
-        self.parse_pratt(1, true)
-    }
-
-    /// Parse a match-arm body expression: after an `ExpressionWithBlock`, only `.` or `?`
-    /// continues the arm expression; otherwise stop so the next arm's pattern (e.g. `(2, _)`)
-    /// is never consumed as a postfix call or binary operator.
-    fn parse_expr_in_match_arm(&mut self) -> Result<Expr, RustError> {
+    /// An expression where a statement or the body of a match arm begins. One with a block ends
+    /// after it, whatever follows (Reference, `statement.expr.restriction-semicolon`), except for
+    /// a method call, a field, and `?`.
+    fn parse_stmt_expr(&mut self) -> Result<Expr, RustError> {
         if self.starts_block_like_expr() {
             let expr = self.parse_primary_expr(true)?;
             if !matches!(self.cur().kind, TokenKind::Dot | TokenKind::Question) {
@@ -766,7 +716,12 @@ impl<'a> Parser<'a> {
                     };
                     continue;
                 }
-                let (name, fspan) = self.expect_ident()?;
+                let (name, fspan) = match &self.cur().kind {
+                    TokenKind::Ident(name) if name == "await" => {
+                        (String::from("await"), self.advance())
+                    }
+                    _ => self.expect_ident()?,
+                };
                 let ty_args = self.parse_segment_args(PathStyle::Expr)?;
                 if self.eat(&TokenKind::LParen) {
                     let (args, end) = self.parse_expr_list(&TokenKind::RParen)?;
@@ -863,7 +818,7 @@ impl<'a> Parser<'a> {
 
     /// Skips an expression in the place of a statement. Returns whether it needs no `;`.
     pub(super) fn skip_stmt_expr(&mut self) -> Result<bool, RustError> {
-        Ok(is_block_like_expr(&self.parse_expr_in_block()?))
+        Ok(is_block_like_expr(&self.parse_stmt_expr()?))
     }
 
     fn parse_primary_expr(&mut self, allow_struct: bool) -> Result<Expr, RustError> {
@@ -891,6 +846,15 @@ impl<'a> Parser<'a> {
                 kind: ExprKind::QualifiedPath(q),
                 span: start.merge(self.prev_span()),
             });
+        }
+
+        // What an assignment discards, or an array length that the context tells.
+        if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "_") {
+            let segs = vec![String::from("_")];
+            let args = PathArgs::EMPTY;
+            let kind = ExprKind::Path { segs, args };
+            let span = self.advance();
+            return Ok(Expr { kind, span });
         }
 
         // Contextual `try { ... }` and `try bikeshed <Ty> { ... }` blocks (`#![feature(try_blocks)]`).
@@ -1344,6 +1308,7 @@ impl<'a> Parser<'a> {
 
     /// The label after `break` or `continue`.
     fn eat_label(&mut self) -> Option<String> {
+        self.check_lifetime_name("labels");
         let TokenKind::Lifetime(name) = &self.cur().kind else {
             return None;
         };
@@ -1355,6 +1320,7 @@ impl<'a> Parser<'a> {
     /// `'label: loop { ... }` and the like.
     fn parse_labeled_expr(&mut self, start: Span) -> Result<Expr, RustError> {
         let outer = self.place.text.clone();
+        self.check_lifetime_name("labels");
         let label = self.bump();
         let TokenKind::Lifetime(name) = &label.kind else {
             return self.parse_expr();
@@ -1498,7 +1464,7 @@ impl<'a> Parser<'a> {
                     None
                 };
                 self.expect(&TokenKind::FatArrow)?;
-                let body = self.parse_expr_in_match_arm()?;
+                let body = self.parse_stmt_expr()?;
                 Ok((pat, guard, body))
             })();
             self.place.text = outer;

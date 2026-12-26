@@ -268,6 +268,7 @@ macro_rules! __shared_pointer {
                 $Rc { $ptr: self.$ptr, owns: PhantomData }
             }
         }
+        impl<T: ?Sized> crate::ops::LegacyReceiver for $Rc<T> {}
         unsafe impl<T: ?Sized> crate::ops::DerefPure for $Rc<T> {}
         impl<T: ?Sized> crate::ops::Deref for $Rc<T> {
             type Target = T;

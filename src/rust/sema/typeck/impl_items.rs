@@ -6,7 +6,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::super::{Sema, TraitId};
+use super::body::RevealOpaque;
 use super::defs::{Def, Generics, Param, Res};
+use super::lifetimes::LtPred;
 use super::select::Cx;
 use super::ty::{Arg, Const, Folder, HAS_PARAM, Memo, Pred, Ty, TyKind, TyTable};
 use crate::rust::ast::{FnDecl, FnParam, GenericParam, GenericParams, Item, ItemKind, TraitItem};
@@ -115,6 +117,20 @@ struct Compared<'a> {
 }
 
 impl Compared<'_> {
+    /// Whether the constants that it has for parameters have the types that the trait declares.
+    fn check_types(&self, own: &[Param], declared: &[Param], trait_name: &str) -> Res<()> {
+        let mut pairs = own.iter().zip(declared);
+        let Some(i) = pairs.position(|(p, t)| p.const_ty() != t.const_ty()) else {
+            return Ok(());
+        };
+        let Self { what, name, .. } = self;
+        let span = self.generics.get(i).map_or(self.span, GenericParam::span);
+        let message = format!(
+            "{what} `{name}` has an incompatible generic parameter for trait `{trait_name}`"
+        );
+        Err(error(span, message))
+    }
+
     /// Whether it has as many parameters for types and for constants as the item of the trait.
     fn check(&self, own: [usize; 2], declared: [usize; 2], trait_name: &str) -> Res<()> {
         let Self { what, name, .. } = self;
@@ -282,7 +298,18 @@ impl Sema {
                 };
                 of.check(counts(&a.generics), counts(generics), &decl.name)?;
                 if a.generics.lifetimes.len() == generics.lifetimes.len() {
-                    return Ok(());
+                    let item = self.def_id(Def::ImplItem(ours.0, ours.1));
+                    let own = self.def_lifetimes(item)?;
+                    let info = self.def_info(item)?;
+                    let args = self.args_of_trait(ours, &info.generics)?;
+                    let name = self.tys.symbol(name);
+                    let (_, scope) = self.assoc_scope(theirs.0, name)?;
+                    let of_trait = &scope.generics.params[scope.generics.parent..];
+                    let of_impl = &info.generics.params[info.generics.parent..];
+                    of.check_types(of_impl, of_trait, &decl.name)?;
+                    let declared = self.trait_clauses(theirs.0, Some(name))?;
+                    let declared = (declared.own().0, &args[..]);
+                    return self.compare_bounds(ours.0, own.demands.own().0, declared);
                 }
                 let first = a.generics.lifetimes.first();
                 let span = first.map_or(span, |l| l.lifetime.span);
@@ -347,6 +374,7 @@ impl Sema {
         )?;
         let of_impl = &own.generics.params[own.generics.parent..];
         let of_trait = &declared.generics.params[declared.generics.parent..];
+        of.check_types(of_impl, of_trait, trait_name)?;
         let is_other = |(p, t): (&Param, &Param)| p.is_implicit != t.is_implicit;
         // Callers can state the arguments of parameters with names only.
         if let Some(i) = of_impl.iter().zip(of_trait).position(is_other) {
@@ -375,18 +403,34 @@ impl Sema {
         if own.sig.call != declared.sig.call {
             return Err(incompatible(f.span));
         }
-        // The result of a method with `impl Trait` in it is for the impl to choose.
-        let is_open = !declared.opaques.is_empty();
+        let args = self.args_of_trait(ours, &own.generics)?;
+        let item = self.def_id(Def::ImplItem(ours.0, ours.1));
+        let like = self.def_id(Def::Trait(theirs.0, theirs.1));
+        let (of_item, of_like) = (self.def_lifetimes(item)?, self.def_lifetimes(like)?);
+        let declared_bounds = of_like.demands.own().0;
+        self.compare_bounds(ours.0, of_item.demands.own().0, (declared_bounds, &args))?;
         let (mut cx, sigs) = self.signatures(ours, theirs)?;
-        let [(expected, expected_ret), (found, found_ret)] = sigs;
+        let [(expected, _), (found, found_ret)] = sigs;
+        // An `impl Trait` type in the result is for the impl to choose.
+        let hidden: Vec<Ty> = declared.opaques.iter().map(|_| cx.fresh()).collect();
+        let mut chosen = RevealOpaque::new(like, hidden);
+        let expected_ret = cx.sema.tys.subst(declared.sig.ret, &args);
+        let expected_ret = cx.sema.tys.fold(expected_ret, &mut chosen);
+        let expected_ret = cx.normalize(expected_ret);
         let params = expected.into_iter().zip(found).enumerate();
-        let ret = (!is_open).then_some((n, (expected_ret, found_ret)));
-        for (i, (expected, found)) in params.chain(ret) {
+        for (i, (expected, found)) in params.chain([(n, (expected_ret, found_ret))]) {
             if !cx.unify(expected, found) || cx.solve().is_err() {
                 return Err(incompatible(type_span(f, i)));
             }
         }
-        Ok(())
+        cx.span = type_span(f, n);
+        for p in declared.opaques.iter().flat_map(|bounds| bounds.iter()) {
+            let p = p.subst(&mut cx.sema.tys, &args);
+            let p = p.fold(&mut cx.sema.tys, &mut chosen);
+            let p = cx.normalize_goal(&p);
+            cx.require(p, 0);
+        }
+        cx.solve()
     }
 
     /// The first parameter of a method, as messages have it.
@@ -409,6 +453,43 @@ impl Sema {
         })
     }
 
+    /// The bounds `own` of an item of the impl have to follow from those of the impl and from
+    /// `declared`, which the trait has for the same item: whoever uses that knows no others.
+    /// `args` are the arguments of the trait's item.
+    fn compare_bounds(
+        &mut self,
+        idx: usize,
+        own: &[LtPred],
+        (declared, args): (&[LtPred], &[Arg]),
+    ) -> Res<()> {
+        if own.is_empty() {
+            return Ok(());
+        }
+        let mut known = self.trait_impl(idx)?.preds.to_vec();
+        let declared = declared.iter();
+        known.extend(declared.map(|p| p.pred.subst(&mut self.tys, args)));
+        let mut cx = Cx::new(self, &known);
+        for p in own {
+            cx.span = p.span;
+            let goal = cx.normalize_goal(&p.pred);
+            cx.require(goal, 0);
+            if cx.solve().is_err() {
+                let message = String::from("impl has stricter requirements than trait");
+                return Err(error(p.span, message));
+            }
+        }
+        Ok(())
+    }
+
+    /// The arguments of the trait's item in the parameters `own` of the impl's item.
+    fn args_of_trait(&mut self, ours: (usize, u32), own: &Generics) -> Res<Vec<Arg>> {
+        let header = self.trait_impl(ours.0)?.trait_ref.clone();
+        let mut args = header.map_or_else(Vec::new, |tr| tr.args.to_vec());
+        let identity = own.identity(&mut self.tys);
+        args.extend_from_slice(&identity[own.parent..]);
+        Ok(args)
+    }
+
     /// The parameters and the results that the trait and the impl declare, in the parameters of
     /// the impl's item.
     #[allow(clippy::type_complexity)]
@@ -420,14 +501,9 @@ impl Sema {
         let own = self.def_id(Def::ImplItem(ours.0, ours.1));
         let declared = self.def_id(Def::Trait(theirs.0, theirs.1));
         let (own, declared) = (self.def_info(own)?, self.def_info(declared)?);
-        let header = self.trait_impl(ours.0)?.trait_ref.clone();
-        let header = header.map_or_else(Vec::new, |tr| tr.args.to_vec());
+        let args = self.args_of_trait(ours, &own.generics)?;
         let identity = own.generics.identity(&mut self.tys);
-        let of_trait = header.len();
-        let args: Vec<Arg> = header
-            .into_iter()
-            .chain(identity[own.generics.parent..].iter().copied())
-            .collect();
+        let of_trait = args.len() - (identity.len() - own.generics.parent);
         // The bounds of the trait's method on its own parameters hold in the impl as well.
         let mut preds = own.preds.to_vec();
         for p in declared.preds.iter() {

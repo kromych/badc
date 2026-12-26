@@ -6,7 +6,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::hygiene::Context;
-use super::span::Span;
+use super::span::{Edition, Span};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kw {
@@ -335,6 +335,16 @@ impl Token {
         }
     }
 
+    /// The name that the token is, if it is no reserved word.
+    pub fn name(&self) -> Option<&str> {
+        match &self.kind {
+            TokenKind::Ident(name) if self.is_raw || !is_reserved(name, self.span.edition()) => {
+                Some(name)
+            }
+            _ => None,
+        }
+    }
+
     /// The token as messages name it.
     pub fn description(&self) -> String {
         match &self.kind {
@@ -586,5 +596,16 @@ impl TokenKind {
             TokenKind::ShrEq => String::from(">>="),
             TokenKind::Eof => String::from("<eof>"),
         }
+    }
+}
+
+/// Whether the word is reserved in `edition` and no keyword of its own for the lexer.
+pub fn is_reserved(word: &str, edition: Edition) -> bool {
+    match word {
+        "_" | "abstract" | "become" | "box" | "do" | "final" | "macro" | "override" | "priv"
+        | "typeof" | "unsized" | "virtual" | "yield" => true,
+        "async" | "await" | "dyn" | "try" => edition >= Edition::E2018,
+        "gen" => edition >= Edition::E2024,
+        _ => false,
     }
 }

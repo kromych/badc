@@ -473,9 +473,9 @@ trait G { fn f<X>(x: X); } impl G for u8 { fn f(x: impl Sized) {} }
 trait H { fn f(x: impl Sized); } impl H for u8 { fn f<X>(x: X) {} }
 fn main() {}
 -- errors
-1:40 associated type `T` has 0 type parameters but its trait declaration has 1 type parameter
+1:* associated type `T` has 0 type parameters but its trait declaration has 1 type parameter
 2:* associated type `T` has 1 type parameter but its trait declaration has 0 type parameters
-3:40 lifetime parameters or bounds on associated type `T` do not match the trait declaration
+3:* lifetime parameters or bounds on associated type `T` do not match the trait declaration
 4:* lifetime parameters or bounds on associated type `T` do not match the trait declaration
 5:* associated type `T` has
 7:* method `f` has incompatible signature for trait
@@ -491,3 +491,101 @@ fn main() {}
 -- errors
 5:* `Drop` impl requires
 6:* `Drop` impl requires
+== an item of an impl demands no more than the trait says
+trait T<X> { type A<Y>; fn f<F: Fn()>(f: F); fn g(x: X); fn h<A, B>(a: A, b: B) -> impl Sized; fn i<F: Fn() + Send>(f: F); }
+impl<X> T<X> for u8 {
+    type A<Y> = Vec<Y> where Y: Copy;
+    fn f<F: Fn() + Send>(f: F) {}
+    fn g(x: X) where X: Copy {}
+    fn h<A, B>(a: A, b: B) -> impl Sized where A: PartialEq<B> {}
+    fn i<F: Fn()>(f: F) {}
+}
+impl<X: Copy> T<X> for u16 {
+    type A<Y> = Vec<Y>;
+    fn f<F>(f: F) where F: Fn() + Copy {}
+    fn g(x: X) where X: Copy {}
+    fn h<A, B>(a: A, b: B) -> impl Sized {}
+    fn i<F: Fn() + Send>(f: F) {}
+}
+fn main() {}
+-- errors
+3:33 impl has stricter requirements than trait
+4:20 impl has stricter requirements than trait
+5:25 impl has stricter requirements than trait
+6:51 impl has stricter requirements than trait
+11:35 impl has stricter requirements than trait
+== an impl has to show what the supertraits of its trait demand
+trait Sup: Copy {}
+trait Sub: Sup {}
+impl<T: Sub> Sup for T {}
+impl<T> Sub for Vec<T> {}
+impl Sub for u8 {}
+trait Partial<X: ?Sized>: Copy {}
+trait Complete { type Assoc: Partial<Self>; }
+impl<T: Complete> Partial<T> for T::Assoc {}
+impl<T> Complete for [T; 1] { type Assoc = [T; 1]; }
+fn main() {}
+-- errors
+4:17 the trait bound `Vec<T>: Copy` is not satisfied
+9:44 the trait bound `T: Copy` is not satisfied
+== which crate can have an impl
+use std::fmt::{Display, Formatter, Result};
+struct L; struct M<T>(T); trait Own {}
+impl Display for Vec<u8> { fn fmt(&self, f: &mut Formatter<'_>) -> Result { Ok(()) } }
+impl Display for Box<L> { fn fmt(&self, f: &mut Formatter<'_>) -> Result { Ok(()) } }
+impl Display for Vec<L> { fn fmt(&self, f: &mut Formatter<'_>) -> Result { Ok(()) } }
+impl Display for dyn Own { fn fmt(&self, f: &mut Formatter<'_>) -> Result { Ok(()) } }
+impl<T> PartialEq<L> for Box<T> { fn eq(&self, o: &L) -> bool { true } }
+impl<T> PartialEq<T> for L { fn eq(&self, o: &T) -> bool { true } }
+impl<T> Extend<T> for (L, T) { fn extend<I: IntoIterator<Item = T>>(&mut self, i: I) {} }
+impl<T> Iterator for (L, T) { type Item = T; fn next(&mut self) -> Option<T> { None } }
+impl Copy for i32 {}
+impl Unpin for dyn Own {}
+unsafe impl<T> Send for M<*mut T> {}
+unsafe impl Send for &M<*mut u8> {}
+impl Sized for L {}
+impl<X> Own for Vec<X> {}
+fn main() {}
+-- errors
+3:* *
+5:* *
+7:* *
+9:* *
+10:* *
+11:* *
+12:* *
+14:* *
+15:* *
+== for which types a crate can have inherent impls
+#![allow(dead_code)]
+struct L;
+type Same = L;
+union U { a: u8 }
+trait Tr { type A; }
+impl Tr for u8 { type A = L; }
+type List = Vec<u8>;
+impl L {}
+impl Same {}
+impl U {}
+impl dyn Tr<A = u8> {}
+impl dyn Tr<A = u8> + Send {}
+impl List {}
+impl Box<L> {}
+impl dyn std::fmt::Debug + Send {}
+impl u8 {}
+impl &L {}
+impl (L, L) {}
+impl [L] {}
+impl<T> T {}
+impl <u8 as Tr>::A {}
+fn main() {}
+-- errors
+13:* *
+14:* *
+15:* *
+16:* *
+17:* *
+18:* *
+19:* *
+20:* *
+21:* *

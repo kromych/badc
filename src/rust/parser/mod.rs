@@ -40,7 +40,7 @@ use super::macro_names::{Local, MacroNames, ModId, ProcMacro, TextScope};
 use super::macros::{self, FragSpec, MacroDef};
 use super::names;
 use super::span::{CrateText, Edition, Origin, Source, SourceMap, Span};
-use super::token::{Delim, FragGroup, Kw, Token, TokenKind};
+use super::token::{Delim, FragGroup, Kw, Token, TokenKind, is_reserved};
 
 pub use cfg::CfgContext;
 use expand::CallSite;
@@ -209,6 +209,8 @@ impl<'a> ParseEnv<'a> {
             Err(e) => errors.push(e),
         }
         errors.sort_by_key(|e| e.span);
+        // Tokens that were parsed twice have their errors twice.
+        errors.dedup_by(|a, b| (a.span, &a.message) == (b.span, &b.message));
         Err(errors)
     }
 }
@@ -423,41 +425,65 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// The name that comes next. A reserved word is none (Reference, `lex.keywords`).
     pub(crate) fn expect_ident(&mut self) -> Result<(String, Span), RustError> {
-        match &self.cur().kind {
-            TokenKind::Ident(s) => {
-                let name = s.clone();
-                let sp = self.advance();
-                Ok((name, sp))
-            }
-            _ => Err(RustError::new(
-                Phase::Parse,
-                self.cur().span,
-                format!(
-                    "expected identifier, found `{}`",
-                    self.cur().kind.to_source_string()
-                ),
-            )),
+        match self.cur().name() {
+            Some(name) => Ok((String::from(name), self.advance())),
+            None => Err(self.expected_ident()),
         }
+    }
+
+    /// The same where an item can have `_` in the place of its name.
+    pub(crate) fn expect_ident_or_underscore(&mut self) -> Result<(String, Span), RustError> {
+        match &self.cur().kind {
+            TokenKind::Ident(name) if name == "_" => Ok((String::from("_"), self.advance())),
+            _ => self.expect_ident(),
+        }
+    }
+
+    fn expected_ident(&self) -> RustError {
+        let token = self.cur();
+        let text = token.kind.to_source_string();
+        let what = match &token.kind {
+            TokenKind::Ident(name) if name == "_" => "reserved identifier ",
+            TokenKind::Ident(name) if matches!(name.as_str(), "async" | "await" | "dyn") => {
+                "keyword "
+            }
+            TokenKind::Ident(_) => "reserved keyword ",
+            TokenKind::Kw(_) => "keyword ",
+            _ => "",
+        };
+        let message = format!("expected identifier, found {what}`{text}`");
+        RustError::new(Phase::Parse, token.span, message)
+    }
+
+    /// Reports the lifetime that comes next if its name is a keyword (Reference,
+    /// `lex.token.life.syntax`). `what` are the lifetimes of its kind.
+    fn check_lifetime_name(&self, what: &str) {
+        let token = self.cur();
+        let TokenKind::Lifetime(name) = &token.kind else {
+            return;
+        };
+        let is_label = what == "labels";
+        let message = match name.as_str() {
+            "static" | "_" if !is_label => return,
+            _ if token.is_raw => return,
+            word if Kw::parse(word).is_some() || is_reserved(word, token.span.edition()) => {
+                format!("{what} cannot use keyword names")
+            }
+            _ => return,
+        };
+        let error = RustError::new(Phase::Parse, token.span, message);
+        self.env.errors.borrow_mut().push(error);
     }
 
     pub(crate) fn expect_path_seg(&mut self) -> Result<(String, Span), RustError> {
         match &self.cur().kind {
-            TokenKind::Ident(s) => {
-                let name = s.clone();
-                let sp = self.advance();
-                Ok((name, sp))
-            }
             TokenKind::Kw(k) if k.is_path_root() => {
                 let name = String::from(k.as_str());
-                let sp = self.advance();
-                Ok((name, sp))
+                Ok((name, self.advance()))
             }
-            _ => Err(RustError::new(
-                Phase::Parse,
-                self.cur().span,
-                format!("expected identifier, found {}", self.cur().description()),
-            )),
+            _ => self.expect_ident(),
         }
     }
 
@@ -620,7 +646,7 @@ impl<'a> Parser<'a> {
             FragSpec::Path => self.parse_type_path_fragment()?,
             FragSpec::Expr | FragSpec::Expr2021 { .. } => drop(self.parse_expr()?),
             FragSpec::Ty => drop(self.parse_type()?),
-            FragSpec::Pat => drop(self.parse_pat_elem()?),
+            FragSpec::Pat => drop(self.parse_pat()?),
             FragSpec::PatParam { .. } => drop(self.parse_pat_no_or()?),
             FragSpec::Stmt => self.parse_stmt_fragment()?,
             FragSpec::Item => {

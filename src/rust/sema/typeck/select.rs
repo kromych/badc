@@ -41,6 +41,7 @@ pub(crate) struct Lang {
     pub into_iterator: Option<TraitId>,
     pub deref: Option<TraitId>,
     pub deref_pure: Option<TraitId>,
+    pub receiver: Option<TraitId>,
     pub drop: Option<TraitId>,
     pub unsize: Option<TraitId>,
     pub coerce_unsized: Option<TraitId>,
@@ -203,6 +204,8 @@ pub(crate) struct Cx<'a> {
     bounds_cache: HashMap<Exact<Ty>, Rc<[Pred]>>,
     /// The error for something that nests deeper than the crate allows. No answer counts then.
     overflow: Option<RustError>,
+    /// How deep types are normalized: what a step of a proof normalizes is deeper than the step.
+    depth: u32,
 }
 
 impl Lang {
@@ -223,6 +226,7 @@ impl Lang {
             into_iterator: get("iter", "IntoIterator"),
             deref: get("ops", "Deref"),
             deref_pure: get("ops", "DerefPure"),
+            receiver: get("ops", "LegacyReceiver"),
             drop: get("ops", "Drop"),
             unsize: get("marker", "Unsize"),
             coerce_unsized: get("ops", "CoerceUnsized"),
@@ -294,6 +298,7 @@ impl<'a> Cx<'a> {
             holds_cache: HashMap::default(),
             bounds_cache: HashMap::default(),
             overflow: None,
+            depth: 0,
         };
         let mut env = preds.to_vec();
         if !cx.sema.defs.global_bounds.is_empty() {
@@ -529,6 +534,10 @@ impl<'a> Cx<'a> {
                 if is_async_call(t) {
                     out.extend(self.sema.sized_bound(ty));
                     out.extend(self.future_bounds(ty, &args));
+                } else {
+                    let clauses = self.sema.assoc_clauses(t, n).unwrap_or_default();
+                    let clauses = clauses.preds.iter();
+                    out.extend(clauses.map(|p| p.pred.subst(&mut self.sema.tys, &args)));
                 }
                 // A bound `Trait<Name: ..>` of the type that has this one.
                 let of = args[0].ty().map(|of| self.bounds_of(of));
@@ -683,8 +692,20 @@ impl<'a> Cx<'a> {
         }
     }
 
+    /// Runs `f`, which is a step of a proof at `depth`.
+    fn at_depth<R>(&mut self, depth: u32, f: impl FnOnce(&mut Self) -> R) -> R {
+        let outer = core::mem::replace(&mut self.depth, depth + 1);
+        let found = f(self);
+        self.depth = outer;
+        found
+    }
+
     /// Finds what makes `tr` hold. The variables of `tr` are not bound yet.
     pub fn select(&mut self, tr: &TraitRef, depth: u32) -> Answer<Selection> {
+        self.at_depth(depth, |s| s.find_selection(tr, depth))
+    }
+
+    fn find_selection(&mut self, tr: &TraitRef, depth: u32) -> Answer<Selection> {
         let self_ty = self.shallow(tr.self_ty());
         if self.lang.always.contains(&tr.trait_id) || self.is_error(self_ty) {
             return Answer::Yes(Selection::Builtin(Vec::new()));
@@ -699,11 +720,22 @@ impl<'a> Cx<'a> {
             return Answer::Maybe;
         }
         // Those in scope come before those that the type itself has.
-        let (scope, own) = (self.scope_bounds(self_ty), self.bounds_of(self_ty));
-        for bounds in [&scope[..], &own[..]] {
-            if let Some(answer) = self.select_bound(bounds, tr) {
-                return answer;
-            }
+        let scope = self.scope_bounds(self_ty);
+        if let Some(answer) = self.select_bound(&scope, tr) {
+            return answer;
+        }
+        let own = self.bounds_of(self_ty);
+        if let Some(answer) = self.select_bound(&own, tr) {
+            return match (&answer, self.kind(self_ty)) {
+                (Answer::Yes(Selection::Bound(b)), TyKind::Dyn(d)) => {
+                    match self.probe(|s| s.object_fits(&d, b, depth)) {
+                        Holds::Yes => answer,
+                        Holds::Maybe => Answer::Maybe,
+                        Holds::No => Answer::No,
+                    }
+                }
+                _ => answer,
+            };
         }
         if let Some((Family::Plain, kind)) = self.lang.fn_trait(tr.trait_id)
             && let Some(answer) = self.select_callable(tr, kind, depth)
@@ -755,6 +787,21 @@ impl<'a> Cx<'a> {
             _ if literal || self.args_open(&tr.args) => Answer::Maybe,
             [idx, ..] => Answer::Yes(Selection::Impl(idx)),
         }
+    }
+
+    /// Whether the associated types that the object type `d` states meet the bounds that the trait
+    /// of `tr` declares for them. No impl is there that has shown it.
+    fn object_fits(&mut self, d: &DynTy, tr: &TraitRef, depth: u32) -> Holds {
+        let mut goals = Vec::new();
+        for &(name, _) in &d.assocs {
+            let bounds = self.sema.assoc_bounds(tr.trait_id, name);
+            let clauses = self.sema.assoc_clauses(tr.trait_id, name);
+            let clauses = clauses.iter().flat_map(|c| &c.preds).map(|p| &p.pred);
+            let bounds = bounds.iter().flat_map(|b| b.iter()).chain(clauses);
+            goals.extend(bounds.map(|p| p.subst(&mut self.sema.tys, &tr.args)));
+        }
+        let goals = goals.iter().map(|p| self.normalize_goal(p)).collect();
+        self.all_hold(goals, depth + 1)
     }
 
     /// The same for a function trait, unless the impls for the type decide it.
@@ -860,6 +907,8 @@ impl<'a> Cx<'a> {
             }
             TyKind::Opaque(def, i, args) => match self.sema.opaque_ty(def, i, &args) {
                 Ok(t) => alloc::vec![self.normalize(t)],
+                // Any impl can choose the type, and the bounds do not say it.
+                Err(_) if matches!(self.sema.def(def), Def::Trait(..)) => return Answer::No,
                 // The declaration of the function depends on the answer.
                 Err(_) => Vec::new(),
             },
@@ -1019,6 +1068,18 @@ impl<'a> Cx<'a> {
         args
     }
 
+    /// Whether the projection `of_bound`, which a bound is about, is `proj`.
+    fn is_projection_of(&mut self, of_bound: Ty, proj: Ty) -> bool {
+        let mut of_bound = of_bound;
+        if let TyKind::Proj(trait_id, name, args) = self.kind(of_bound)
+            && self.sema.tys.args_have(&args[1..], HAS_PROJ | HAS_OPAQUE)
+        {
+            let args = self.normalized_bound(&TraitRef { trait_id, args });
+            of_bound = self.sema.tys.mk(TyKind::Proj(trait_id, name, args.into()));
+        }
+        self.unify(of_bound, proj)
+    }
+
     fn unify_trait(&mut self, a: &TraitRef, b: &TraitRef) -> bool {
         a.trait_id == b.trait_id && self.infer.unify_args(&mut self.sema.tys, &a.args, &b.args)
     }
@@ -1078,6 +1139,12 @@ impl<'a> Cx<'a> {
         }
     }
 
+    /// Whether the bounds, which are not normalized, can hold together.
+    pub(super) fn can_all_hold(&mut self, bounds: Vec<Pred>) -> bool {
+        let goals = bounds.iter().map(|p| self.normalize_goal(p)).collect();
+        self.all_hold(goals, 0) != Holds::No
+    }
+
     /// Whether the bounds of all `impls`, each with its arguments, can hold together.
     pub(super) fn impls_hold(&mut self, impls: &[(usize, Vec<Arg>)]) -> Holds {
         let mut goals = Vec::new();
@@ -1089,14 +1156,14 @@ impl<'a> Cx<'a> {
     }
 
     fn impl_holds(&mut self, idx: usize, tr: &TraitRef, depth: u32) -> Holds {
-        match self.match_impl(idx, tr) {
+        self.at_depth(depth, |s| match s.match_impl(idx, tr) {
             Some(args) => {
-                let mut nested = self.impl_bounds(idx, &args);
-                nested.extend(self.pending.drain(..).map(|o| o.pred));
-                self.all_hold(nested, depth)
+                let mut nested = s.impl_bounds(idx, &args);
+                nested.extend(s.pending.drain(..).map(|o| o.pred));
+                s.all_hold(nested, depth)
             }
             None => Holds::No,
-        }
+        })
     }
 
     /// Decides the goals together. The types of projections bind variables, which can decide
@@ -1253,6 +1320,10 @@ impl<'a> Cx<'a> {
 
     /// Selects for `goal` and binds its variables.
     pub(super) fn advance(&mut self, goal: &Pred, depth: u32) -> Answer<Vec<Pred>> {
+        self.at_depth(depth, |s| s.take_step(goal, depth))
+    }
+
+    fn take_step(&mut self, goal: &Pred, depth: u32) -> Answer<Vec<Pred>> {
         match goal {
             Pred::Trait(tr) if self.is_unsizing(tr) => {
                 let (Some(from), Some(to)) = (tr.args[0].ty(), tr.args[1].ty()) else {
@@ -1804,6 +1875,10 @@ impl<'a> Cx<'a> {
 
     /// What the projection `proj` stands for.
     pub fn project(&mut self, proj: Ty, depth: u32) -> Projected {
+        self.at_depth(depth, |s| s.find_projection(proj, depth))
+    }
+
+    fn find_projection(&mut self, proj: Ty, depth: u32) -> Projected {
         let (trait_id, name, args) = match self.kind(proj) {
             TyKind::Proj(trait_id, name, args) => (trait_id, name, args),
             TyKind::Opaque(def, i, args) => return self.trait_opaque(def, i, &args, depth),
@@ -1850,7 +1925,7 @@ impl<'a> Cx<'a> {
                 if let &Pred::Proj(q, ty) = p
                     && matches!(self.sema.tys.kind(q), TyKind::Proj(t, n, _) if (*t, *n) == (trait_id, name))
                     && !found.contains(&(q, ty))
-                    && self.probe(|s| s.unify(q, proj))
+                    && self.probe(|s| s.is_projection_of(q, proj))
                 {
                     found.push((q, ty));
                 }
@@ -1858,7 +1933,7 @@ impl<'a> Cx<'a> {
             match found[..] {
                 [] => {}
                 [(q, ty)] => {
-                    self.unify(q, proj);
+                    self.is_projection_of(q, proj);
                     return Projected::Ty(self.normalize_at(ty, depth + 1));
                 }
                 _ => return Projected::Maybe,
@@ -1946,7 +2021,7 @@ impl<'a> Cx<'a> {
     }
 
     pub fn normalize(&mut self, ty: Ty) -> Ty {
-        self.normalize_at(ty, 0)
+        self.normalize_at(ty, self.depth)
     }
 
     fn is_defining(&self, alias: DefId) -> bool {
@@ -2082,7 +2157,7 @@ impl<'a> Cx<'a> {
                 self.require_all(&preds, args);
             }
             TyKind::Array(t, _) | TyKind::Slice(t) => self.require_sized(*t),
-            TyKind::Proj(trait_id, _, args) if !is_async_call(*trait_id) => {
+            TyKind::Proj(trait_id, name, args) if !is_async_call(*trait_id) => {
                 let count = self.sema.trait_info(*trait_id)?.generics.params.len();
                 let tr = TraitRef {
                     trait_id: *trait_id,
@@ -2090,6 +2165,12 @@ impl<'a> Cx<'a> {
                 };
                 let goal = self.normalize_goal(&Pred::Trait(tr));
                 self.require(goal, 0);
+                // What the trait demands of its parameters can tell which types they are.
+                for of in [None, Some(*name)] {
+                    let clauses = self.sema.trait_clauses(*trait_id, of)?;
+                    let preds = clauses.own().0.iter().map(|p| p.pred.clone());
+                    self.require_all(&preds.collect::<Vec<Pred>>(), args);
+                }
             }
             TyKind::Tuple(ts) => {
                 let all_but_last = ts.iter().rev().skip(1);

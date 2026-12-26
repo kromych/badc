@@ -41,7 +41,7 @@ pub(crate) struct DefLifetimes {
     pub demands: Demands,
     pub opaques: Vec<OpaqueLifetimes>,
     /// Those of `Self` in an impl, and of the trait that is declared or that the impl is for.
-    self_lts: Rc<[Lt]>,
+    pub self_lts: Rc<[Lt]>,
     trait_lts: Rc<[Lt]>,
     pub errors: Vec<RustError>,
 }
@@ -103,6 +103,8 @@ pub(crate) struct LifetimeTable {
     traits: Queries<TraitId, Rc<TraitLifetimes>>,
     assocs: Queries<(TraitId, Symbol), Rc<TraitLifetimes>>,
     clauses: Queries<(TraitId, Option<Symbol>), Rc<Demands>>,
+    /// Those clauses of a trait that are about one of its associated types.
+    of_assocs: HashMap<(TraitId, Symbol), Rc<Demands>>,
     outlived: Queries<TraitId, Rc<[Lt]>>,
     /// The number of lifetime parameters of the functions whose parameters are lowered.
     counts: HashMap<DefId, usize>,
@@ -160,12 +162,16 @@ impl Cx<'_> {
         te: &TypeExpr,
         in_expr: bool,
     ) -> Res<(LtTy, Vec<RustError>)> {
-        let mut notes = Notes::new(Elided::Open);
-        if let Some(of) = of {
-            notes.params.clone_from(&of.params);
-            notes.self_lts = Rc::clone(&of.self_lts);
-            notes.trait_lts = Rc::clone(&of.trait_lts);
-        }
+        let notes = match of {
+            Some(of) => {
+                let mut notes = Notes::new(Elided::Open);
+                notes.params.clone_from(&of.params);
+                notes.self_lts = Rc::clone(&of.self_lts);
+                notes.trait_lts = Rc::clone(&of.trait_lts);
+                notes
+            }
+            None => Notes::without_declaration(self.sema, scope)?,
+        };
         let mut lower = Lower::new(self.sema, scope);
         lower.holes = Some(&mut self.infer);
         lower.in_expr = in_expr;
@@ -647,6 +653,83 @@ impl Sema {
         self.query(|s| &mut s.defs.lifetimes.clauses, (tid, name), cycle, make)
     }
 
+    /// What the where clause of the trait says of its associated type `name` or of one to which
+    /// that leads. It holds for every type with the trait, as the bounds of the associated type.
+    pub(crate) fn assoc_clauses(&mut self, tid: TraitId, name: Symbol) -> Res<Rc<Demands>> {
+        if let Some(known) = self.defs.lifetimes.of_assocs.get(&(tid, name)) {
+            return Ok(Rc::clone(known));
+        }
+        let mut about = Demands::default();
+        if !self.traits[tid.0 as usize].decl.where_clause.is_empty() {
+            let scope = Rc::clone(&self.trait_info(tid)?.scope);
+            let args = scope.generics.identity(&mut self.tys);
+            let ty = self.tys.mk(TyKind::Proj(tid, name, args.into()));
+            let clauses = self.trait_clauses(tid, None)?;
+            let (preds, outlives) = clauses.own();
+            let is_about = |mut of: Ty| {
+                while of != ty
+                    && let TyKind::Proj(_, _, args) = self.tys.kind(of)
+                    && let Some(owner) = args[0].ty()
+                {
+                    of = owner;
+                }
+                of == ty
+            };
+            let preds = preds.iter().filter(|p| is_about(p.pred.self_ty(&self.tys)));
+            about.preds.extend(preds.cloned());
+            let of_type = |o: &&Outlives| matches!(&o.longer, Longer::Type(t) if is_about(t.ty));
+            about
+                .outlives
+                .extend(outlives.iter().filter(of_type).cloned());
+        }
+        let about = Rc::new(about);
+        let known = Rc::clone(&about);
+        self.defs.lifetimes.of_assocs.insert((tid, name), known);
+        Ok(about)
+    }
+
+    /// Adds to `told` the lifetime parameters that `demands` tells: an associated type or the
+    /// result of a call tells its own if all that it depends on are known (Reference,
+    /// `items.impl.generics.constrain`). `types` are the known type parameters.
+    pub(super) fn tell_lifetimes(
+        &mut self,
+        demands: &Demands,
+        types: &[u32],
+        told: &mut Vec<u32>,
+    ) -> Res<()> {
+        let mut open: Vec<(Vec<u32>, Vec<u32>)> = Vec::new();
+        for p in &demands.preds {
+            let mut needed = Vec::new();
+            let output = match &p.pred {
+                Pred::Proj(proj, ty) => {
+                    self.tys.params_of(*proj, &mut needed);
+                    *ty
+                }
+                Pred::Fn(f) => {
+                    let of = f.params.iter().chain([&f.callee]);
+                    of.for_each(|&t| self.tys.params_of(t, &mut needed));
+                    f.ret
+                }
+                Pred::Trait(_) => continue,
+            };
+            if !needed.iter().all(|i| types.contains(i)) {
+                continue;
+            }
+            let count = self.places(output)?.positions.len();
+            let (of, lts) = p.lts.split_at(p.lts.len() - count);
+            let of = of.iter().filter_map(|lt| match lt {
+                Lt::Param(i) => Some(*i),
+                _ => None,
+            });
+            open.push((of.collect(), self.fixed_params(output, lts)?));
+        }
+        let is_told = |told: &[u32], of: &[u32]| of.iter().all(|i| told.contains(i));
+        while let Some(i) = open.iter().position(|(of, _)| is_told(told, of)) {
+            told.append(&mut open.swap_remove(i).1);
+        }
+        Ok(())
+    }
+
     /// The parameters of the associated type `name` of a trait, and the scope inside of it.
     pub(super) fn assoc_scope(
         &mut self,
@@ -798,7 +881,7 @@ impl Sema {
                             other => Some(*other),
                         }));
                     }
-                    Bound::Fn(_) | Bound::Relaxed(_) | Bound::Captures(_) => {}
+                    Bound::Fn(_) | Bound::Relaxed(_) | Bound::Captures(..) => {}
                 }
             }
             Ok(out.into())

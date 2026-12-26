@@ -708,7 +708,7 @@ pub enum Bound {
     /// The lifetimes in the type outlive this one.
     Outlives(Lifetime),
     /// `use<'a, T>`: the parameters that the `impl Trait` type can depend on.
-    Captures(GenericArgs),
+    Captures(GenericArgs, Span),
 }
 
 #[derive(Debug, Clone)]
@@ -744,10 +744,15 @@ pub struct WherePredicate {
 }
 
 impl WherePredicate {
-    /// Whether it names a lifetime other than `'static`.
-    pub fn names_lifetime(&self) -> bool {
-        let mut is_named =
-            |p: TypePart<'_>| matches!(p, TypePart::Lifetime(l) if l.name != LifetimeName::Static);
+    /// Whether it names a lifetime other than `'static`. With `in_self`, `Self` has one.
+    pub fn names_lifetime(&self, in_self: bool) -> bool {
+        let mut is_named = |p: TypePart<'_>| match p {
+            TypePart::Lifetime(l) => l.name != LifetimeName::Static,
+            TypePart::Type(te) => {
+                in_self && matches!(&te.kind, TypeExprKind::Path { segs, .. } if segs[0] == "Self")
+            }
+            TypePart::Const(_) => false,
+        };
         self.ty.any(&mut is_named) || self.bounds.iter().any(|b| b.any(&mut is_named))
     }
 }
@@ -810,7 +815,7 @@ impl Bound {
             }
             Bound::Fn(b) => b.any(f),
             Bound::Outlives(l) => f(TypePart::Lifetime(l)),
-            Bound::Captures(args) => any_arg(args, f),
+            Bound::Captures(args, _) => any_arg(args, f),
             Bound::Relaxed(_) => false,
         }
     }
@@ -1184,6 +1189,8 @@ pub enum TraitItem {
 pub struct ImplBlock {
     pub is_negative: bool,
     pub is_default: bool,
+    /// Whether it is what `#[derive(..)]` stands for.
+    pub is_derived: bool,
     pub generics: GenericParams,
     pub where_clause: WhereClause,
     pub trait_path: Option<(Vec<String>, GenericArgs)>,
@@ -1192,6 +1199,18 @@ pub struct ImplBlock {
     pub target: TypeExpr,
     pub items: Vec<Item>,
     pub span: Span,
+}
+
+impl ImplBlock {
+    /// The place for errors without one of their own: the attribute that it stands for, or all
+    /// of the impl.
+    pub fn place(&self) -> Span {
+        if self.is_derived {
+            self.trait_span
+        } else {
+            self.span
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1273,6 +1292,11 @@ impl TypeExpr {
             TypeExprKind::Dyn(list) => list.iter().find_map(Bound::nested_impl),
             _ => None,
         }
+    }
+
+    /// Whether it is `<T as Trait>::Name`.
+    pub fn is_qualified_with_trait(&self) -> bool {
+        matches!(&self.kind, TypeExprKind::Qualified(q) if q.trait_path.is_some())
     }
 
     pub fn is_impl_trait(&self) -> bool {
@@ -1392,7 +1416,34 @@ pub struct Pat {
     pub span: Span,
 }
 
+impl RestPat {
+    /// The same outside of a list, where only the syntax allows it.
+    pub fn into_pat(self) -> Pat {
+        let span = self.span;
+        let rest = PatKind::Rest;
+        let kind = match self.binding {
+            Some(b) => PatKind::Ident {
+                is_mut: b.is_mut,
+                by_ref: b.by_ref,
+                name: b.name,
+                subpat: Some(Box::new(Pat { kind: rest, span })),
+            },
+            None => rest,
+        };
+        Pat { kind, span }
+    }
+}
+
 impl Pat {
+    /// Whether it is `..` or `name @ ..`.
+    pub fn is_rest(&self) -> bool {
+        match &self.kind {
+            PatKind::Rest => true,
+            PatKind::Ident { subpat, .. } => subpat.as_ref().is_some_and(|p| p.is_rest()),
+            _ => false,
+        }
+    }
+
     /// Whether one value can match it in several ways.
     pub fn has_alternatives(&self) -> bool {
         self.any(&mut |p| matches!(&p.kind, PatKind::Or(alts) if alts.len() > 1))
@@ -1433,6 +1484,7 @@ impl Pat {
             PatKind::Slice(s) => s.prefix.iter().chain(&s.suffix).any(|p| p.any(f)),
             PatKind::Ref { inner, .. } => inner.any(f),
             PatKind::Wildcard
+            | PatKind::Rest
             | PatKind::Lit(_)
             | PatKind::Range { .. }
             | PatKind::Path(..)
@@ -1497,6 +1549,8 @@ pub struct RestBinding {
 #[derive(Debug, Clone)]
 pub enum PatKind {
     Wildcard,
+    /// `..` outside of a list of patterns. Only the syntax allows it, so that a macro can take it.
+    Rest,
     Ident {
         is_mut: bool,
         by_ref: bool,

@@ -262,3 +262,45 @@ fn main() {
 5 5
 7 6
 true
+== a method whose where clause does not hold for the type
+trait Loud { fn shout(&self) -> String; }
+trait Item { type A; fn plain(&self) -> u8 { 1 } fn loud(&self) -> String where Self::A: Loud; fn made(&self) -> u8 where Self::A: Default { 2 } }
+impl<T: Copy> Item for T { type A = T; fn loud(&self) -> String where T: Loud { self.shout() } }
+impl Loud for u16 { fn shout(&self) -> String { format!("{self}!") } }
+fn main() {
+    let (a, b): (&dyn Item<A = u8>, &dyn Item<A = u16>) = (&1u8, &2u16);
+    println!("{} {} {} {} {}", a.plain(), a.made(), b.plain(), b.loud(), b.made());
+}
+-- prints
+1 2 1 2! 2
+== an object cannot call what does not hold for its associated type
+trait Loud { fn shout(&self); }
+trait Item { type A; fn loud(&self) where Self::A: Loud; }
+impl<T: Copy> Item for T { type A = T; fn loud(&self) where T: Loud { self.shout() } }
+fn main() {
+    let a: &dyn Item<A = u8> = &1u8;
+    a.loud();
+}
+-- errors
+6:7 the trait bound `u8: Loud` is not satisfied
+== an object type has its trait only if its associated types meet their bounds
+trait Setup { type From: Copy; fn get(&self) -> Self::From; }
+trait Sub: Setup {}
+trait Clause where Self::X: Copy { type X; }
+fn copy<U: Setup + ?Sized>(from: &U::From) -> U::From { *from }
+fn a<T>(t: &T) -> T { copy::<dyn Setup<From = T>>(t) }
+fn b<T: Copy>(t: &T) -> T { copy::<dyn Setup<From = T>>(t) }
+fn c<T>(x: &dyn Setup<From = T>) -> T { x.get() }
+fn need<T: Setup + ?Sized>() {}
+fn d() { need::<dyn Sub<From = String>>(); need::<dyn Sub<From = u8>>(); }
+fn clause<T: Clause + ?Sized>() {}
+fn e() { clause::<dyn Clause<X = String>>(); }
+fn items<I: Iterator + ?Sized>() {}
+fn f() { items::<dyn Iterator<Item = str>>(); }
+fn main() {}
+-- errors
+5:30 *
+7:43 *
+9:17 *
+11:19 *
+13:18 *

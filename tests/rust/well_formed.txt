@@ -348,3 +348,73 @@ fn take(v: Vec<u8, Missing>) -> usize {
 fn main() {}
 -- error
 2:20 cannot find type `Missing` in this scope
+== parameters that a type uses by way of itself or of its bounds
+use std::{cell::Cell, marker::PhantomData};
+struct Loop<T>(Option<Cell<Box<Loop<T>>>>);
+struct Ptr<T>(*mut Ptr<T>);
+struct Shared<'a>(Option<Cell<Box<Shared<'a>>>>);
+trait Family { type Of<T>; }
+struct Boxes; impl Family for Boxes { type Of<T> = Box<T>; }
+enum Node<T, F: Family> where F::Of<Node<T, F>>: Sized { Cons(F::Of<Node<T, F>>), Nil }
+struct Items<'a, I: Iterator<Item = &'a u8> + 'a>(I);
+struct Made<'a, F>(F) where F: Fn(u8) -> &'a str;
+struct Deep<'a, I, J>(I, PhantomData<J>) where I: Iterator<Item = J>, J: Iterator<Item = &'a u8>;
+trait With<'a> { type A; }
+struct Told<'a, 'b, I>(I, &'a u8) where I: With<'a, A = &'b u8>;
+impl<'a, 'b> With<'a> for &'b u8 { type A = &'b u8; }
+fn main() {
+    let l: Loop<u8> = Loop(None); let p: Ptr<u8> = Ptr(std::ptr::null_mut()); let s = Shared(None);
+    println!("{} {} {}", l.0.is_none(), p.0.is_null(), s.0.is_none());
+    let n: Node<i32, Boxes> = Node::Cons(Box::new(Node::Nil));
+    println!("{}", matches!(n, Node::Cons(b) if matches!(*b, Node::Nil)));
+    println!("{:?} {}", Items([1u8, 2].iter()).0.max(), Made(|n| if n > 0 { "some" } else { "none" }).0(1));
+    println!("{} {}", Deep([[1u8].iter()].into_iter(), PhantomData).0.count(), Told(&3u8, &4).0);
+}
+-- prints
+true true true
+true
+Some(2) some
+1 3
+== a type whose bound cannot hold is never laid out
+struct No; trait Tr { type A; }
+enum E<'a> where &'a No: Tr { V(<&'a No as Tr>::A) }
+struct R<'a>(&'a u8) where Self: Tr<A = u8>;
+struct Q<'a>(<Q<'a> as Tr>::A) where Q<'a>: Tr<A = u8>;
+enum C<'a> where Self: ToOwned<Owned = Box<Self>> { V(W<std::borrow::Cow<'a, C<'a>>>) }
+struct W<T>(T);
+fn f<'a>(_: &'a No) where &'a No: Tr { let x: Option<<&'a No as Tr>::A> = None; drop(x) }
+fn main() { println!("{}", size_of::<No>()); }
+-- prints
+0
+== parameters that no type uses
+use std::cell::Cell;
+struct A<T>(Option<Box<A<T>>>);
+struct B<T>(Option<Box<B<B<T>>>>);
+struct C<T>(fn(C<T>) -> C<T>);
+struct D<'a>(Option<Box<D<'a>>>);
+struct E<'a, I: Iterator + 'a>(I);
+trait With<'a> { type A; }
+struct F<'a, I>(I) where I: With<'a, A = u8>;
+struct G<'a, F>(F) where F: Fn(&'a u8) -> u8;
+struct H<'a, I>(I) where I: Iterator<Item = <u8 as With<'a>>::A>, u8: With<'a>;
+fn main() {}
+-- errors
+2:* *
+3:* *
+4:* *
+5:10 lifetime parameter `'a` is never used
+6:10 lifetime parameter `'a` is never used
+8:10 lifetime parameter `'a` is never used
+9:10 lifetime parameter `'a` is never used
+10:10 lifetime parameter `'a` is never used
+== the length of an array in a type calls the type's own function
+struct S<'a> { of: &'a u8, own: [u8; S::len()], more: [u8; S::MORE] }
+impl<'a> S<'a> {
+    const MORE: usize = 2;
+    const fn len() -> usize { let at: Option<&S> = None; match at { Some(_) => 1, None => 3 } }
+    fn new(of: &'a u8) -> Self { Self { of, own: [*of; Self::len()], more: [0; Self::MORE] } }
+    fn count(&self) -> usize { [0u8; Self::MORE].len() + const { Self::MORE + 1 } + self.own.len() + self.more.len() }
+}
+fn main() { let s = S::new(&7); println!("{} {:?} {}", s.count(), s.own, s.of); }
+-- prints
+10 [7, 7, 7] 7

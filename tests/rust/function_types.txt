@@ -975,3 +975,18 @@ retbox 10
 dynfn 10
 inner 1
 send 11
+== a result with a lifetime that only an associated type of the parameters has
+struct S {}
+trait T<'a> { type A; }
+impl T<'_> for S { type A = u32; }
+fn a(x: impl Fn(<S as T<'_>>::A) -> <S as T<'_>>::A) {}
+fn b<F: for<'a> Fn(<S as T<'a>>::A) -> <S as T<'a>>::A>(x: F) {}
+fn c<F>(x: F) where F: for<'a> Fn(<S as T<'a>>::A) -> &'a u8 {}
+type P = for<'a> fn(<S as T<'a>>::A) -> <S as T<'a>>::A;
+fn d<F>(x: F) where F: for<'a> Fn(<S as T<'a>>::A, &'a u8) -> <S as T<'a>>::A {}
+fn main() {}
+-- errors
+4:37 binding for associated type `Output` references an anonymous lifetime, which does not appear in the trait input types
+5:40 binding for associated type `Output` references lifetime `'a`, which does not appear in the trait input types
+6:55 binding for associated type `Output` references lifetime `'a`, which does not appear in the trait input types
+7:41 return type references lifetime `'a`, which is not constrained by the fn input types

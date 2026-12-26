@@ -1193,3 +1193,39 @@ fn main() {
 4
 1
 two
+== closures and functions that are not safe become one pointer type
+unsafe fn add(a: i32, b: i32) -> i32 { a + b }
+fn mul(a: i32, b: i32) -> i32 { a * b }
+fn pick(n: u8) -> unsafe fn(i32, i32) -> i32 {
+    let f = match n { 0 => add, 1 => |a, b| a - b, 2 => mul, _ => unimplemented!() };
+    f
+}
+fn first(n: u8) -> i32 {
+    let f = match n { 0 => |a: i32, b: i32| a - b, 1 => add, _ => mul };
+    // SAFETY: none of the functions has a requirement.
+    unsafe { f(9, 4) }
+}
+fn main() {
+    for n in 0..3 { println!("{} {}", unsafe { pick(n)(5, 3) }, first(n)); }
+}
+-- prints
+8 5
+2 13
+15 36
+== a bound in terms of the closure's own type tells nothing of its signature
+trait Input<'a> { type Of; }
+impl<F: Fn(u32) -> u32> Input<'_> for F { type Of = u32; }
+trait Unary: for<'a> Input<'a> + for<'a> Fn(<Self as Input<'a>>::Of) -> u32 {}
+impl<T> Unary for T where T: for<'a> Fn(<Self as Input<'a>>::Of) -> u32 + for<'a> Input<'a> {}
+fn size<F: Unary>(_: F) -> usize { size_of::<F>() }
+fn main() { let k = 7u16; println!("{} {}", size(|n: u32| n + 1), size(move |n: u32| n + u32::from(k))); }
+-- prints
+0 2
+== a closure that captures a value whose type has the closure in it
+struct D<T>(T);
+fn a() { let mut x = None; x = Some(D(|| { let y = &x; })); }
+fn b() { let mut x = None; let f = || { let y = &x; }; x = Some(f); }
+fn main() {}
+-- errors
+2:39 mismatched types
+3:36 mismatched types

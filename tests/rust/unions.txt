@@ -183,9 +183,10 @@ mod p50 { union U { x: u8, y: u16 } fn f() { let u = U { }; } }
 mod p51 { union U { x: u8, y: u16 } fn f(v: U) { let u = U { x: 1, ..v }; } }
 mod p52 { union U { x: u8, y: u16 } fn f() { let u = U { z: 1 }; } }
 mod p53 { union U { } }
-mod p54 { union U { x: u8, x: u16 } }
-mod p55 { use std::mem::ManuallyDrop as M; union U { x: M<String> } impl Drop for U { fn drop(&mut self) {} } fn f(u: U) { unsafe { let a = u.x; } } }
-mod p56 { use std::mem::ManuallyDrop as M; union U { x: M<String> } fn f(u: &U) { unsafe { let a = u.x; } } }
+mod p54 {  #[derive(Clone)] union U { x: u8 } }
+mod p55 { union U { x: u8, x: u16 } }
+mod p56 { use std::mem::ManuallyDrop as M; union U { x: M<String> } impl Drop for U { fn drop(&mut self) {} } fn f(u: U) { unsafe { let a = u.x; } } }
+mod p57 { use std::mem::ManuallyDrop as M; union U { x: M<String> } fn f(u: &U) { unsafe { let a = u.x; } } }
 fn main() {}
 -- errors
 2:27 field must implement `Copy` or be wrapped in `ManuallyDrop<...>` to be used in a union
@@ -241,9 +242,10 @@ fn main() {}
 52:* functional record update syntax requires a struct
 53:* *
 54:11 unions cannot have zero fields
-55:28 field `x` is already declared
-56:141 *
-57:100 cannot move out of `u.x` which is behind a shared reference
+55:* *
+56:28 field `x` is already declared
+57:141 *
+58:100 cannot move out of `u.x` which is behind a shared reference
 == parts of unions
 #![allow(warnings)]
 mod p1 { use std::mem::ManuallyDrop as M; union U { x: (M<Vec<u8>>, u8), y: M<Vec<u8>> } fn f(mut u: U) { unsafe { let a = u.x.0; u.x.0 = M::new(vec![]); } } }

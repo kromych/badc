@@ -67,10 +67,11 @@ impl Sema {
             self.check_nesting(t)?;
         }
         let info = self.def_info(def)?;
+        // The layout of the type can depend on a constant that calls the function.
         let self_ty = match info.scope.self_ty {
             Some(t) => {
                 let t = self.instance_ty(t, args)?;
-                Some(self.type_id_of(t)?)
+                Some(self.name_type(t)?)
             }
             None => None,
         };

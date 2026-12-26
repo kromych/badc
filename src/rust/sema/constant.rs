@@ -117,10 +117,7 @@ impl Constants {
     pub fn all(&self) -> impl Iterator<Item = (Def, usize)> {
         let items = self.items.iter().enumerate();
         let items = items.map(|(i, item)| (Def::Const(ConstId(i as u32)), item.0));
-        let statics = self
-            .statics
-            .iter()
-            .filter(|(_, item)| item.1.init.is_some());
+        let statics = self.statics.iter();
         items.chain(statics.map(|(&id, item)| (Def::Static(id), item.0)))
     }
 

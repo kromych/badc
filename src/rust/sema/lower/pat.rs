@@ -65,6 +65,12 @@ impl Lowerer<'_> {
         if !is_same || is_reborrow || !self.is_place(e) {
             let value = as_value(self.expr_to(e, to)?);
             let mut place = self.extended_value(e, value);
+            if place.ty == TY_NEVER
+                && let Some(pat) = pats.first()
+            {
+                let ty = self.pat_ty(pat)?;
+                place = self.never_there(place, ty);
+            }
             if pats.iter().any(|p| binds_ref(p)) {
                 place = self.lasting(place, pats.iter().any(|p| binds_mut(p, false)));
             }
@@ -106,6 +112,23 @@ impl Lowerer<'_> {
         };
         let parts = Some(Parts { at, places });
         Ok(Scrutinee { place, parts })
+    }
+
+    /// The value of the type `ty` that the code after `never` would have, which does not return.
+    fn never_there(&mut self, never: HirExpr, ty: TypeId) -> HirExpr {
+        if ty == TY_NEVER {
+            return never;
+        }
+        let span = never.span;
+        let id = self.temp("never", ty, span);
+        let pat = Box::new(binding(id, false, ty, span));
+        let declared = HirStmt::Let {
+            pat,
+            init: None,
+            span,
+        };
+        let ends = HirStmt::Expr { expr: never, span };
+        block(alloc::vec![declared, ends], local(id, ty, span))
     }
 
     /// An unsized place as the target of a wide pointer.
@@ -239,7 +262,7 @@ impl Lowerer<'_> {
         let types = Rc::clone(&self.types);
         let fields: Vec<(usize, &Pat)> = match &p.kind {
             // A closure captures an array or a slice as a whole.
-            PatKind::Wildcard | PatKind::Slice(_) => Vec::new(),
+            PatKind::Wildcard | PatKind::Rest | PatKind::Slice(_) => Vec::new(),
             PatKind::Or(alts) => {
                 let mut rows = Vec::new();
                 for p in alts {
@@ -385,7 +408,7 @@ impl Lowerer<'_> {
         let (span, key) = (p.span, pat_key(p));
         let types = Rc::clone(&self.types);
         let kind = match &p.kind {
-            PatKind::Wildcard => HirPatKind::Wildcard,
+            PatKind::Wildcard | PatKind::Rest => HirPatKind::Wildcard,
             PatKind::Ident {
                 is_mut,
                 by_ref,

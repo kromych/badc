@@ -12,9 +12,10 @@ use super::super::declared::ImplId;
 use super::super::defs::{AdtKind, Def, DefId};
 use super::super::flow::Typed;
 use super::super::lower::Generic;
+use super::super::select::is_async_call;
 use super::super::ty::*;
 use super::Borrows;
-use super::bounds::Given;
+use super::bounds::{Given, Known};
 use super::lives::{Cause, Life, Why};
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
@@ -56,8 +57,9 @@ impl Borrows<'_, '_> {
         }
     }
 
-    /// Demands the bounds of the structs, enums, and unions in the type.
-    fn demand_bounds_in(&mut self, live: &super::lives::Live) {
+    /// Demands the bounds of the structs, enums, and unions in the type, and the traits whose
+    /// associated types it names.
+    pub(super) fn demand_bounds_in(&mut self, live: &super::lives::Live) {
         if live.lives.is_empty() || !self.has_bounds(live.ty) {
             return;
         }
@@ -67,26 +69,58 @@ impl Borrows<'_, '_> {
                 let given = self.given_to_adt(id, &args, &live.lives);
                 self.demand_all((&of.demands.preds, &[]), &args, &given);
             }
+        } else if let Some((pred, count)) = self.trait_of_projection(live.ty) {
+            let lives = live.lives[..count].to_vec();
+            self.prove(&Known { pred, lives });
+            if let TyKind::Proj(tid, name, args) = self.cx.kind(live.ty) {
+                let given = self.given_to_projection(tid, &args, &live.lives);
+                for of in [None, Some(name)] {
+                    let clauses = self.cx.sema.trait_clauses(tid, of);
+                    if let Some(clauses) = self.ok(clauses) {
+                        self.demand_all((clauses.own().0, &[]), &args, &given);
+                    }
+                }
+            }
         }
         for part in self.parts_of(live) {
             self.demand_bounds_in(&part);
         }
     }
 
-    /// Whether the type has a struct, enum, or union in it whose bounds depend on lifetimes.
-    fn has_bounds(&mut self, ty: Ty) -> bool {
+    /// The bound that the type relies on if it is an associated type, and the number of the
+    /// positions of the bound, which come first in the type.
+    fn trait_of_projection(&mut self, ty: Ty) -> Option<(Pred, usize)> {
+        let TyKind::Proj(trait_id, _, args) = self.cx.kind(ty) else {
+            return None;
+        };
+        if is_async_call(trait_id) {
+            return None;
+        }
+        let count = self.cx.sema.traits[trait_id.0 as usize].decl.generics.len() + 1;
+        let args = args[..count].into();
+        let pred = Pred::Trait(TraitRef { trait_id, args });
+        let shape = self.cx.sema.shape_of_pred(&pred);
+        let count = self.ok(shape)?.positions.len();
+        Some((pred, count))
+    }
+
+    /// Whether one of these bounds depends on lifetimes.
+    pub(super) fn has_bounds(&mut self, ty: Ty) -> bool {
         if let Some(known) = self.bounded.get(&ty) {
             return *known;
         }
+        let depends = |s: &mut Self, pred: &Pred| !s.is_trivial(pred) && !s.is_free(pred);
         let mut found = false;
         if let TyKind::Adt(id, args) = self.cx.kind(ty) {
             let of = self.cx.sema.adt_lifetimes(id);
             if let Some(of) = self.ok(of) {
                 found = of.demands.preds.iter().any(|p| {
                     let pred = p.pred.subst(&mut self.cx.sema.tys, &args);
-                    !self.is_trivial(&pred) && !self.is_free(&pred)
+                    depends(self, &pred)
                 });
             }
+        } else if let Some((pred, _)) = self.trait_of_projection(ty) {
+            found = depends(self, &pred);
         }
         let mut parts = Vec::new();
         super::super::infer::parts(&self.cx.kind(ty), &mut |t| parts.push(t));
@@ -97,7 +131,10 @@ impl Borrows<'_, '_> {
 
     /// The same without that demand. With `in_expr`, the type begins a path in an expression.
     pub(in super::super) fn written_as(&mut self, te: &TypeExpr, ty: Ty, in_expr: bool) -> Typed {
-        if self.count_if_on(ty) == 0 {
+        // An associated type without lifetimes can be one of a trait with lifetimes.
+        let is_qualified =
+            |p: TypePart<'_>| matches!(p, TypePart::Type(t) if t.is_qualified_with_trait());
+        if self.count_if_on(ty) == 0 && !(self.is_on && te.any(&mut { is_qualified })) {
             return ty.into();
         }
         let scope = Rc::clone(&self.scope);
@@ -112,13 +149,15 @@ impl Borrows<'_, '_> {
         let shape = self.shape(written.ty);
         let (args, given) = (Rc::clone(&self.own_args), self.own.clone());
         let lives = self.filled(&shape, &written.lts, &args, &given);
-        self.seen_as(
-            &super::lives::Live {
-                ty: written.ty,
-                lives,
-            },
-            ty,
-        )
+        let ty_written = written.ty;
+        let live = super::lives::Live {
+            ty: ty_written,
+            lives,
+        };
+        if self.cx.sema.tys.has(ty_written, HAS_PROJ) {
+            self.everywhere(te.span, |s| s.demand_bounds_in(&live));
+        }
+        self.seen_as(&live, ty)
     }
 
     /// The lifetime that the source writes as `l`.

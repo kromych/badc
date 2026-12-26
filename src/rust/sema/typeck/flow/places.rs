@@ -460,7 +460,10 @@ impl Builder<'_, '_> {
                 _ => break,
             }
         }
-        let value = self.borrow(e, mutable, span)?;
+        let outer = core::mem::replace(&mut self.is_raw, true);
+        let value = self.borrow(e, mutable, span);
+        self.is_raw = outer;
+        let value = value?;
         self.raw_places.truncate(known);
         // The pointer has no lifetime of its own.
         let (ty, lives) = match self.cx.kind(value.of.ty) {

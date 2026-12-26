@@ -1,6 +1,9 @@
 //! The values of constants, and the expressions and patterns that they are.
 
+use core::cell::RefCell;
+
 use super::typeck::defs::Res;
+use super::typeck::ty::TyKind;
 use super::*;
 
 /// The value of a constant of a type that goes with it.
@@ -158,24 +161,66 @@ impl Sema {
         HirExpr { kind, ty, span }
     }
 
-    /// The pattern that only values equal to `value` match.
-    pub(crate) fn const_pat(&self, value: &ConstVal, ty: TypeId, span: Span) -> Res<HirPat> {
-        self.pat_at(&value.data(&self.types, ty), 0, ty, span)
+    /// The pattern that only values equal to `value` match. The value has to be equal to others by
+    /// its parts (Reference, `patterns.const.structural-equality`).
+    pub(crate) fn const_pat(&mut self, value: &ConstVal, ty: TypeId, span: Span) -> Res<HirPat> {
+        let adts = RefCell::default();
+        let data = value.data(&self.types, ty);
+        let found = self.pat_at((&data, 0), ty, span, &adts)?;
+        for ty in adts.into_inner() {
+            if !self.is_structural(ty) {
+                let name = self.types.type_name(ty);
+                let message = format!("constant of non-structural type `{name}` in a pattern");
+                return Err(RustError::new(Phase::Sema, span, message));
+            }
+        }
+        Ok(found)
     }
 
-    fn pat_at(&self, data: &Data, at: usize, ty: TypeId, span: Span) -> Res<HirPat> {
+    /// Whether the struct or enum compares its values part by part: `PartialEq` is derived for it,
+    /// or the library says so.
+    fn is_structural(&mut self, ty: TypeId) -> bool {
+        let of = self.ty_of(ty);
+        let TyKind::Adt(id, _) = *self.tys.kind(of) else {
+            return true;
+        };
+        let head = self.head_of(of);
+        [("cmp", "PartialEq"), ("marker", "StructuralPartialEq")]
+            .into_iter()
+            .any(|(module, name)| {
+                let trait_id = self.core_trait_id(module, name);
+                let impls = trait_id.map(|t| self.impls_for(t, head, false));
+                impls.unwrap_or_default().into_iter().any(|i| {
+                    let is_own = self.trait_impl(i).is_ok_and(
+                        |info| matches!(self.tys.kind(info.self_ty), TyKind::Adt(own, _) if *own == id),
+                    );
+                    is_own && (module == "marker" || self.trait_impls[i].block.is_derived)
+                })
+            })
+    }
+
+    /// The pattern for the part of the type `ty` that begins at `at`. The structs and enums in it
+    /// are added to `adts`.
+    fn pat_at(
+        &self,
+        (data, at): (&Data, usize),
+        ty: TypeId,
+        span: Span,
+        adts: &RefCell<Vec<TypeId>>,
+    ) -> Res<HirPat> {
         let types = &self.types;
         let size = types.size_of(ty) as usize;
         let own = data.bytes.get(at..at + size).unwrap_or(&[]);
-        if own.is_empty() {
-            let kind = HirPatKind::Wildcard;
-            return Ok(HirPat { kind, ty, span });
-        }
-        let error = || {
-            let message = "constant value cannot be used as a pattern";
-            RustError::new(Phase::Sema, span, message)
+        let error = |message: &str| RustError::new(Phase::Sema, span, message);
+        let unfit = || error("constant value cannot be used as a pattern");
+        let address = || {
+            error(
+                "function pointers and raw pointers not derived from integers in patterns behave \
+                 unpredictably and should not be relied upon",
+            )
         };
-        let part = |offset: u64, ty: TypeId| self.pat_at(data, at + offset as usize, ty, span);
+        let part =
+            |offset: u64, ty: TypeId| self.pat_at((data, at + offset as usize), ty, span, adts);
         let fields = |of: &[StructFieldInfo]| {
             let of = of.iter().enumerate();
             let pats = of.map(|(i, f)| Ok((i, part(f.offset, f.ty)?)));
@@ -185,10 +230,18 @@ impl Sema {
             TypeKind::Bool => HirPatKind::BoolLit(own[0] != 0),
             TypeKind::Char => HirPatKind::IntLit(int_of(IntKind::U32, own)),
             TypeKind::Int(kind) => HirPatKind::IntLit(int_of(*kind, own)),
-            TypeKind::Float(kind) => HirPatKind::FloatLit(float_of(*kind, own)),
+            TypeKind::Float(kind) => {
+                let value = float_of(*kind, own);
+                if value.is_nan() {
+                    return Err(error("cannot use NaN in patterns"));
+                }
+                HirPatKind::FloatLit(value)
+            }
             TypeKind::Array { elem, len } => {
                 let stride = types.size_of(*elem);
-                let elems = (0..*len).map(|i| Ok((i as usize, part(i * stride, *elem)?)));
+                // Without a size, all elements are the same.
+                let len = if stride == 0 { (*len).min(1) } else { *len };
+                let elems = (0..len).map(|i| Ok((i as usize, part(i * stride, *elem)?)));
                 HirPatKind::Array {
                     elems: elems.collect::<Res<_>>()?,
                 }
@@ -200,11 +253,15 @@ impl Sema {
                     elems: elems.collect::<Res<_>>()?,
                 }
             }
-            TypeKind::Struct(s) => HirPatKind::Struct {
-                fields: fields(&s.fields)?,
-            },
+            TypeKind::Struct(s) => {
+                adts.borrow_mut().push(ty);
+                HirPatKind::Struct {
+                    fields: fields(&s.fields)?,
+                }
+            }
             TypeKind::Enum(e) => {
-                let index = self.variant_at(e, data, at).ok_or_else(error)?;
+                adts.borrow_mut().push(ty);
+                let index = self.variant_at(e, data, at).ok_or_else(unfit)?;
                 let variant = &e.variants[index];
                 HirPatKind::EnumVariant(Box::new(HirEnumVariantPat {
                     variant_idx: index,
@@ -216,22 +273,22 @@ impl Sema {
                 let (bytes, relocs) = match (data.behind(at), unsized_len) {
                     (Some(found), _) => found,
                     (None, Some(0)) => (&[][..], &[][..]),
-                    (None, _) => return Err(error()),
+                    (None, _) => return Err(unfit()),
                 };
                 match (types.get(*inner), unsized_len) {
                     (TypeKind::Str, Some(len)) => {
                         let text = bytes.get(..len).and_then(|b| core::str::from_utf8(b).ok());
-                        HirPatKind::StrLit(text.ok_or_else(error)?.into())
+                        HirPatKind::StrLit(text.ok_or_else(unfit)?.into())
                     }
                     (TypeKind::Slice(elem), Some(len)) if *elem == TY_U8 => {
-                        HirPatKind::ByteStrLit(bytes.get(..len).ok_or_else(error)?.to_vec())
+                        HirPatKind::ByteStrLit(bytes.get(..len).ok_or_else(unfit)?.to_vec())
                     }
                     (kind, len) => {
                         let behind = Data {
                             bytes: bytes.to_vec(),
                             relocs: relocs.to_vec(),
                         };
-                        let part = |at, ty| self.pat_at(&behind, at, ty, span);
+                        let part = |at, ty| self.pat_at((&behind, at), ty, span, adts);
                         match (kind, len) {
                             (TypeKind::Slice(elem), Some(len)) => {
                                 let stride = types.size_of(*elem) as usize;
@@ -243,7 +300,7 @@ impl Sema {
                                 }))
                             }
                             (_, None) => HirPatKind::Deref(Box::new(part(0, *inner)?)),
-                            _ => return Err(error()),
+                            _ => return Err(unfit()),
                         }
                     }
                 }
@@ -251,8 +308,13 @@ impl Sema {
             TypeKind::Ptr { .. } if own.len() == 8 && !data.has_address(at, 8) => {
                 HirPatKind::IntLit(int_of(IntKind::Usize, own))
             }
-            _ => return Err(error()),
+            TypeKind::Ptr { .. } | TypeKind::FnPtr { .. } => return Err(address()),
+            TypeKind::Union(_) => return Err(error("cannot use unions in constant patterns")),
+            _ if own.is_empty() => HirPatKind::Wildcard,
+            _ => return Err(unfit()),
         };
+        let is_empty = own.is_empty();
+        let kind = if is_empty { HirPatKind::Wildcard } else { kind };
         Ok(HirPat { kind, ty, span })
     }
 

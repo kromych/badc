@@ -19,7 +19,7 @@ use super::Borrows;
 use super::bounds::{Given, Known};
 use super::lives::{Cause, Life, Live};
 use super::normal::Rest;
-use crate::rust::ast::{ImplBlock, ItemKind, LifetimeName, LifetimeParam, TraitItem};
+use crate::rust::ast::{FnParam, ImplBlock, ItemKind, LifetimeName, LifetimeParam, TraitItem};
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::span::Span;
 
@@ -129,6 +129,34 @@ impl<'u, 'a> Borrows<'u, 'a> {
         Header { args, given }
     }
 
+    /// Reports the bounds that the types do not meet which the declaration writes at these places.
+    fn check_types<'t>(&mut self, written: impl IntoIterator<Item = (&'t LtTy, Span)>) {
+        let (args, given) = (Rc::clone(&self.own_args), self.own.clone());
+        for (t, span) in written {
+            if !t.lts.is_empty() && self.has_bounds(t.ty) {
+                let blame = Blame::Lifetimes("lifetime bound not satisfied");
+                self.check_item(span, blame, |b| {
+                    let live = b.written_instance(t, &args, &given);
+                    b.demand_bounds_in(&live);
+                });
+            }
+        }
+    }
+
+    /// The type of `self` that the declaration writes at `span` has the type of the impl in it,
+    /// with the same lifetimes.
+    fn check_receiver(&mut self, own: &LtTy, receiver: &LtTy, span: Span) {
+        let (args, given) = (Rc::clone(&self.own_args), self.own.clone());
+        self.check_item(span, Blame::All("mismatched `self` parameter type"), |b| {
+            let own = b.instance(own, &args, &given);
+            let receiver = b.instance(receiver, &args, &given);
+            // What leads to it comes first.
+            if let Some(at) = receiver.lives.len().checked_sub(own.lives.len()) {
+                b.equate(own.ty, &own.lives, &receiver.lives[at..]);
+            }
+        });
+    }
+
     /// Reports the types in `bounds` that are not well-formed, and the traits that are not for
     /// their arguments.
     fn check_bounds<'d>(&mut self, bounds: impl IntoIterator<Item = &'d LtPred>) {
@@ -147,13 +175,21 @@ impl<'u, 'a> Borrows<'u, 'a> {
             Pred::Trait(tr) => {
                 let header = self.header_of(tr, &lives);
                 for ty in header.types() {
+                    if !ty.lives.iter().any(|l| l.is_bound()) {
+                        self.demand_bounds_in(&ty);
+                    }
                     self.demand_known(&[ty]);
                 }
                 self.demand_clauses(tr.trait_id, &header);
             }
             &Pred::Proj(p, ty) => {
-                let lives = lives[self.count(p)..].to_vec();
-                self.demand_well_formed(&Live { ty, lives });
+                let (of_type, of_value) = lives.split_at(self.count(p));
+                let of = |ty, lives: &[Life]| Live {
+                    ty,
+                    lives: lives.to_vec(),
+                };
+                self.demand_known(&[of(p, of_type)]);
+                self.demand_well_formed(&of(ty, of_value));
             }
             Pred::Fn(f) => {
                 let mut rest = Rest(&lives[self.count(f.callee)..]);
@@ -376,8 +412,10 @@ impl Sema {
                 b.check_item(block.target.span, blame, |b| {
                     b.demand(&of_trait.demands, &h.args, &h.given);
                     b.demand_clauses(header.trait_id, &h);
+                    h.types().for_each(|ty| b.demand_bounds_in(&ty));
                 });
                 b.check_bounds(&of.demands.preds);
+                b.check_types([(&of.self_ty, block.target.span)]);
             }
         });
         for k in 0..block.items.len() {
@@ -466,18 +504,24 @@ impl Sema {
                     return Ok(alloc::vec![RustError::new(Phase::Sema, span, message)]);
                 }
                 let lifetimes = own.parent + like.params.len() - like.parent;
-                Ok(self.with_item(place, lifetimes, |b| {
+                // What stands for an `impl Trait` type of the trait is an associated type.
+                let mut errors = match like.opaques.is_empty() {
+                    true => Vec::new(),
+                    false => self.unconstrained_lifetimes(block, of, &own),
+                };
+                errors.extend(self.with_item(place, lifetimes, |b| {
                     if let Some(h) = b.assume_impl(header, of) {
                         b.check_method(&h, (&own, f.name_span), (&like, params));
                     }
-                }))
+                }));
+                Ok(errors)
             }
             _ => Ok(Vec::new()),
         }
     }
 
     /// An associated type can only depend on lifetimes of the impl that tell which impl it is
-    /// (Reference, `items.impl.generics.constraint`).
+    /// (Reference, `items.impl.generics.constrain`).
     fn unconstrained_lifetimes(
         &mut self,
         block: &ImplBlock,
@@ -485,30 +529,18 @@ impl Sema {
         value: &DefLifetimes,
     ) -> Vec<RustError> {
         let told = of.self_ty.lts.iter().chain(of.of_trait.iter());
-        let mut told: Vec<Lt> = told.copied().collect();
-        // An associated type or the result of a call tells its lifetimes if all that it depends
-        // on are known.
-        let mut open: Vec<(&[Lt], &[Lt])> = Vec::new();
-        for p in &of.demands.preds {
-            let output = match &p.pred {
-                Pred::Proj(_, ty) => *ty,
-                Pred::Fn(f) => f.ret,
-                Pred::Trait(_) => continue,
-            };
-            let count = self.places(output).map_or(0, |s| s.positions.len());
-            open.push(p.lts.split_at(p.lts.len() - count));
-        }
-        let is_known = |told: &[Lt], lt: &Lt| !matches!(lt, Lt::Param(_)) || told.contains(lt);
-        while let Some(i) = (open.iter()).position(|(of, _)| of.iter().all(|l| is_known(&told, l)))
-        {
-            told.extend_from_slice(open.swap_remove(i).1);
-        }
-        let declared = block.generics.lifetimes.iter().enumerate();
-        let open = declared.filter(|(i, _)| {
-            let lt = Lt::Param(*i as u32);
-            value.output.lts.contains(&lt) && !told.contains(&lt)
+        let told = told.filter_map(|lt| match lt {
+            Lt::Param(i) => Some(*i),
+            _ => None,
         });
-        let error = |(_, l): (usize, &LifetimeParam)| {
+        let mut told: Vec<u32> = told.collect();
+        let types: Vec<u32> = (0..block.generics.len() as u32).collect();
+        // What cannot be known has an error of its own.
+        let _ = self.tell_lifetimes(&of.demands, &types, &mut told);
+        let declared = block.generics.lifetimes.iter().zip(0..);
+        let open = declared
+            .filter(|(_, i)| value.output.lts.contains(&Lt::Param(*i)) && !told.contains(i));
+        let error = |(l, _): (&LifetimeParam, u32)| {
             let LifetimeName::Named(name) = &l.lifetime.name else {
                 return None;
             };
@@ -542,16 +574,39 @@ impl Sema {
             let bounds: Vec<&LtPred> = bounds.collect();
             let has_params = s.tys.has(of.output.ty, HAS_PARAM);
             let type_matters = !is_fn && (has_params || !of.output.lts.is_empty());
-            if bounds.is_empty() && !type_matters || !of.errors.is_empty() {
+            let mut types = of.inputs.iter().chain([&of.output]);
+            let has_lifetimes = is_fn && types.any(|t| !t.lts.is_empty());
+            let is_plain = bounds.is_empty() && !type_matters && !has_lifetimes;
+            if is_plain || !of.errors.is_empty() {
                 return Ok(Vec::new());
             }
             let whole = s.item_name(def).1;
+            let decl = s.fn_decl(def).cloned();
+            let own_type = info.scope.self_ty.map(|ty| LtTy {
+                ty,
+                lts: Rc::clone(&of.self_lts),
+            });
             let place = (&info.scope, &info.preds[..]);
             Ok(s.with_item(place, of.params.len(), |b| {
                 if b.assume_declared(id, &of).is_err() {
                     return;
                 }
                 b.check_bounds(bounds);
+                if let Some(decl) = &decl {
+                    let spans = decl.params.iter().map(|p| match p {
+                        FnParam::Typed { ty, .. } => ty.span,
+                        FnParam::SelfParam { span, .. } | FnParam::Variadic { span, .. } => *span,
+                    });
+                    b.check_types(of.inputs.iter().zip(spans));
+                    let span = decl.ret.as_ref().map_or(whole, |te| te.span);
+                    b.check_types([(&of.output, span)]);
+                    if let (Some(own), Some(FnParam::Typed { ty, .. })) =
+                        (&own_type, decl.params.first())
+                        && decl.has_self()
+                    {
+                        b.check_receiver(own, &of.inputs[0], ty.span);
+                    }
+                }
                 if type_matters {
                     let blame = Blame::Lifetimes("lifetime bound not satisfied");
                     b.check_item(whole, blame, |b| {
@@ -573,6 +628,7 @@ impl Sema {
             if of.demands.preds.is_empty() || !of.errors.is_empty() {
                 return Ok(Vec::new());
             }
+            let span = s.generic_impls[i].block.target.span;
             let place = (&info.scope, &info.preds[..]);
             Ok(s.with_item(place, of.params.len(), |b| {
                 let (args, given) = (Rc::clone(&b.own_args), b.own.clone());
@@ -580,6 +636,7 @@ impl Sema {
                 let self_ty = b.instance(&of.self_ty, &args, &given);
                 b.assume(&self_ty);
                 b.check_bounds(&of.demands.preds);
+                b.check_types([(&of.self_ty, span)]);
             }))
         };
         find(self).unwrap_or_default()
@@ -628,7 +685,7 @@ impl Sema {
 
     /// The demands on lifetimes that the fields of the type `id` do not meet. Those between the
     /// parameters are bounds that the type has without saying so; only what has to outlive
-    /// `'static` needs one (Reference, `trait-bounds.implied`).
+    /// `'static` needs one (Reference, `bound.implied.trait`).
     pub(in super::super) fn field_lifetime_errors(&mut self, id: AdtId) -> Vec<RustError> {
         let find = |s: &mut Self| -> Res<Vec<RustError>> {
             let decl = s.adt_decl(id)?;
@@ -648,6 +705,7 @@ impl Sema {
                 let fields = of.fields.iter().flatten();
                 let fields: Vec<Live> = fields.map(|f| b.instance(f, &args, &given)).collect();
                 fields.iter().for_each(|live| b.assume_between(live));
+                b.check_types(of.fields.iter().flatten().zip(spans.iter().copied()));
                 for (live, span) in fields.iter().zip(spans) {
                     let blame = Blame::Lifetimes("lifetime bound not satisfied");
                     b.check_item(span, blame, |b| b.demand_well_formed(live));

@@ -257,6 +257,8 @@ pub(crate) struct Notes {
     missing: Option<(Span, u32)>,
     pub demands: Demands,
     pub opaques: Vec<OpaqueLifetimes>,
+    /// The number of the binders around the innermost `impl Trait` type that is being lowered.
+    opaque_from: Option<u32>,
     pub errors: Vec<RustError>,
     /// Those of `Self`, and of the trait that an impl is for.
     pub self_lts: Rc<[Lt]>,
@@ -320,10 +322,25 @@ impl Notes {
             missing: None,
             demands: Demands::default(),
             opaques: Vec::new(),
+            opaque_from: None,
             errors: Vec::new(),
             self_lts: Rc::new([]),
             trait_lts: Rc::new([]),
         }
+    }
+
+    /// Those of code in `scope` that belongs to no item, so that nothing tells the lifetimes of
+    /// `Self` and of the trait.
+    pub(super) fn without_declaration(sema: &mut super::super::Sema, scope: &Scope) -> Res<Self> {
+        let mut notes = Self::new(Elided::Open);
+        let open = |count| core::iter::repeat_n(Lt::Open, count).collect();
+        if let Some(ty) = scope.self_ty {
+            notes.self_lts = open(sema.places(ty)?.positions.len());
+        }
+        if let Some(of) = &scope.self_trait {
+            notes.trait_lts = open(sema.places_of(of)?.positions.len());
+        }
+        Ok(notes)
     }
 
     fn error(&mut self, span: Span, message: String) -> Found {
@@ -436,6 +453,13 @@ impl Notes {
             let name = tys.name(name);
             self.error(l.span, format!("use of undeclared lifetime name `'{name}`"))
         });
+        if let Found::Bound { binder, .. } = found
+            && self.opaque_from.is_some_and(|first| binder < first)
+        {
+            let message = "`impl Trait` cannot capture higher-ranked lifetime from outer \
+                           `impl Trait`";
+            return self.error(l.span, message.into());
+        }
         self.in_bounds.push(found);
         found
     }
@@ -605,6 +629,8 @@ pub(super) struct InOpaque {
     pub own: Vec<Lt>,
     /// The demands of the declaration around it.
     outer: Option<Demands>,
+    /// What [`Notes::opaque_from`] was before.
+    opaque_from: Option<u32>,
     /// The number of the lifetimes in bounds before it.
     mark: usize,
 }
@@ -624,19 +650,9 @@ impl Lower<'_> {
     pub(super) fn with_notes<T>(&mut self, f: impl FnOnce(&mut Self, usize) -> Res<T>) -> Res<T> {
         let is_noted = self.notes.is_some();
         if !is_noted {
-            let mut notes = Notes::new(Elided::Open);
+            let mut notes = Notes::without_declaration(self.sema, &self.scope)?;
             // A bound with a function trait has a binder around it.
             notes.binders.push(Vec::new());
-            // `Self` and the trait have lifetimes as well, which are none of the binders here.
-            let scope = Rc::clone(&self.scope);
-            if let Some(ty) = scope.self_ty {
-                let count = self.sema.places(ty)?.positions.len();
-                notes.self_lts = core::iter::repeat_n(Lt::Open, count).collect();
-            }
-            if let Some(of) = &scope.self_trait {
-                let count = self.sema.places_of(of)?.positions.len();
-                notes.trait_lts = core::iter::repeat_n(Lt::Open, count).collect();
-            }
             self.notes = Some(Box::new(notes));
         }
         let result = f(self, self.mark());
@@ -766,10 +782,10 @@ impl Lower<'_> {
         }
     }
 
-    /// Whether the innermost binder has lifetimes with names.
+    /// Whether the innermost binder has lifetimes.
     pub(super) fn names_bound(&self) -> bool {
         let innermost = self.notes.as_ref().and_then(|n| n.binders.last());
-        innermost.is_some_and(|names| names.iter().any(Option::is_some))
+        innermost.is_some_and(|names| !names.is_empty())
     }
 
     /// Reports the lifetimes of the innermost binder that are in `named` and not in `fixed`: the
@@ -786,17 +802,18 @@ impl Lower<'_> {
                 return;
             };
             let lifetime = n.binders.last().and_then(|names| *names.get(*i as usize)?);
-            let Some(lifetime) = lifetime.map(|l| self.sema.tys.name(l)) else {
-                continue;
+            let lifetime = match lifetime {
+                Some(l) => alloc::format!("lifetime `'{}`", self.sema.tys.name(l)),
+                None => "an anonymous lifetime".into(),
             };
             let message = match name {
                 None => alloc::format!(
-                    "return type references lifetime `'{lifetime}`, which is not constrained by \
-                     the fn input types"
+                    "return type references {lifetime}, which is not constrained by the fn input \
+                     types"
                 ),
                 Some(name) => alloc::format!(
-                    "binding for associated type `{name}` references lifetime `'{lifetime}`, \
-                     which does not appear in the trait input types"
+                    "binding for associated type `{name}` references {lifetime}, which does not \
+                     appear in the trait input types"
                 ),
             };
             n.error(span, message);
@@ -1103,7 +1120,7 @@ impl Lower<'_> {
             return InOpaque::default();
         };
         let captures = bounds.iter().find_map(|b| match b {
-            Bound::Captures(args) => Some(args.lifetimes()),
+            Bound::Captures(args, _) => Some(args.lifetimes()),
             _ => None,
         });
         let captures = captures.map(|list| {
@@ -1116,58 +1133,115 @@ impl Lower<'_> {
             captures,
             ..OpaqueLifetimes::default()
         });
+        let first = n.binders.len() as u32;
+        let opaque_from = n.opaque_from.replace(first);
         n.binders.push(Vec::new());
         InOpaque {
+            opaque_from,
             own: (0..n.params.len() as u32).map(Lt::Param).collect(),
             outer: Some(core::mem::take(&mut n.demands)),
             mark: n.in_bounds.len(),
         }
     }
 
-    /// Checks that `use<..>` in the bounds of an `impl Trait` type at `span` names all parameters
-    /// that are no lifetimes (Reference, `bound.use`).
-    pub(super) fn captures(&mut self, bounds: &[Bound], span: Span) {
-        let Some(n) = &mut self.notes else {
-            return;
-        };
-        let captures = bounds.iter().find_map(|b| match b {
-            Bound::Captures(args) => Some(args),
+    /// Checks that `use<..>` in the bounds of an `impl Trait` type at `span` names parameters, each
+    /// once, and all that are no lifetimes (Reference, `bound.use`).
+    pub(super) fn captures(&mut self, bounds: &[Bound], span: Span) -> Res<()> {
+        let lists = bounds.iter().filter_map(|b| match b {
+            Bound::Captures(args, span) => Some((args, *span)),
             _ => None,
         });
-        let Some(args) = captures else {
-            return;
+        let lists: Vec<(&GenericArgs, Span)> = lists.collect();
+        let (Some(&(args, _)), true) = (lists.first(), self.notes.is_some()) else {
+            return Ok(());
         };
-        let tys = &self.sema.tys;
-        let is_named = |name: Symbol| {
-            args.iter().any(|a| {
-                let written = match a {
-                    GenericArg::Type(t) => t.as_ident(),
-                    GenericArg::Const(e) => match &e.kind {
-                        ExprKind::Path { segs, .. } => segs.last().map(String::as_str),
-                        _ => None,
-                    },
-                };
-                written == Some(tys.name(name))
-            })
-        };
-        let mut params = self.scope.generics.params.iter();
-        if !params.all(|p| tys.name(p.name) == "Self" || is_named(p.name)) {
-            let message = "`impl Trait` must mention all type parameters in scope in `use<...>`";
-            n.error(span, message.into());
+        if let Some(&(_, again)) = lists.get(1) {
+            let message = "duplicate `use<...>` precise capturing syntax";
+            return Err(RustError::new(Phase::Sema, again, message));
         }
+        let twice = |what: &str, span| {
+            let message = format!("cannot capture parameter `{what}` twice");
+            Err(RustError::new(Phase::Sema, span, message))
+        };
+        let lifetimes = args.lifetimes();
+        for (i, l) in lifetimes.iter().enumerate() {
+            match &l.name {
+                LifetimeName::Static => {
+                    let message = "expected lifetime parameter in `use<...>` precise captures \
+                                   list, found `'static`";
+                    return Err(RustError::new(Phase::Sema, l.span, message));
+                }
+                LifetimeName::Named(name) if lifetimes[..i].iter().any(|o| o.name == l.name) => {
+                    return twice(&format!("'{name}"), l.span);
+                }
+                _ => {}
+            }
+        }
+        let mut named: Vec<Symbol> = Vec::new();
+        for arg in args.iter() {
+            let written = match arg {
+                GenericArg::Type(t) => t.as_ident(),
+                GenericArg::Const(e) => match &e.kind {
+                    ExprKind::Path { segs, .. } if segs.len() == 1 => Some(segs[0].as_str()),
+                    _ => None,
+                },
+            };
+            let name = self.sema.tys.symbol(written.unwrap_or_default());
+            if self.scope.generics.params.iter().all(|p| p.name != name) {
+                return self.no_parameter(written, arg.span());
+            }
+            if named.contains(&name) {
+                return twice(self.sema.tys.name(name), arg.span());
+            }
+            named.push(name);
+        }
+        let mut params = self.scope.generics.params.iter();
+        if let Some(p) = params.find(|p| !named.contains(&p.name)) {
+            let kind = match p.const_ty() {
+                _ if self.sema.tys.name(p.name) == "Self" => "the `Self` type of the trait",
+                Some(_) => "all const parameters in scope",
+                None => "all type parameters in scope",
+            };
+            let message = format!("`impl Trait` must mention {kind} in `use<...>`");
+            return Err(RustError::new(Phase::Sema, span, message));
+        }
+        Ok(())
+    }
+
+    /// The error for something in `use<..>` that is no parameter.
+    fn no_parameter(&mut self, written: Option<&str>, span: Span) -> Res<()> {
+        let message = match written {
+            Some("Self") if self.scope.self_ty.is_some() => {
+                "`Self` can't be captured in `use<...>` precise captures list, since it is an alias"
+                    .into()
+            }
+            Some(name) => {
+                format!("cannot find type or const parameter `{name}` in this scope")
+            }
+            None => "expected type or const parameter".into(),
+        };
+        Err(RustError::new(Phase::Sema, span, message))
     }
 
     /// Ends the bounds of the `impl Trait` type `index` at `span`. Before the edition of 2024, a
     /// free function or one of an inherent impl captures only the lifetimes in the bounds
     /// (Reference, `type.impl-trait.generic-capture.edition2024`).
     pub(super) fn end_opaque(&mut self, index: usize, inside: InOpaque, span: Span) {
-        let InOpaque { own, outer, mark } = inside;
+        let InOpaque {
+            own,
+            outer,
+            opaque_from,
+            mark,
+        } = inside;
         let def = self.opaque_of.ok().map(|d| self.sema.def(d));
         let (Some(n), Some(outer)) = (&mut self.notes, outer) else {
             return;
         };
         n.binders.pop();
-        let is_plain = matches!(def, Some(Def::Free(_) | Def::Inherent(..))) && !n.is_async;
+        n.opaque_from = opaque_from;
+        // The first one of an async function is its future, which captures everything.
+        let is_future = n.is_async && index == 0;
+        let is_plain = matches!(def, Some(Def::Free(_) | Def::Inherent(..))) && !is_future;
         let opaque = &mut n.opaques[index];
         if is_plain && span.edition() < Edition::E2024 && opaque.captures.is_none() {
             let named = own.iter().filter(|lt| match lt {

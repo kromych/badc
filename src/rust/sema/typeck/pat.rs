@@ -31,9 +31,30 @@ enum PatPath {
     Variant(Variant, Vec<Arg>),
 }
 
+/// What a pattern is a part of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PatternOf {
+    Let,
+    Match,
+    For,
+    Parameter,
+}
+
+impl PatternOf {
+    fn noun(self) -> &'static str {
+        match self {
+            PatternOf::Let => "let binding",
+            PatternOf::Match => "match binding",
+            PatternOf::For => "for binding",
+            PatternOf::Parameter => "function parameter",
+        }
+    }
+}
+
 impl Checker<'_> {
-    pub(super) fn pattern(&mut self, pat: &Pat, ty: Ty) -> Res<Bindings> {
+    pub(super) fn pattern(&mut self, pat: &Pat, ty: Ty, of: PatternOf) -> Res<Bindings> {
         let mut out = Vec::new();
+        self.pattern_of = of;
         self.out.pats.insert(pat_key(pat), ty);
         self.pat(pat, ty, None, &mut out)?;
         Ok(out)
@@ -46,8 +67,20 @@ impl Checker<'_> {
             .extend(names.map(|b| InScope::Local(b.name, b.local)));
     }
 
-    pub(super) fn param(&mut self, pat: &Pat, ty: Ty) -> Res<()> {
-        let bindings = self.pattern(pat, ty)?;
+    /// The names of the parameters before it are those in scope from the number `first` on.
+    pub(super) fn param(&mut self, pat: &Pat, ty: Ty, first: usize) -> Res<()> {
+        let bindings = self.pattern(pat, ty, PatternOf::Parameter)?;
+        let is_known = |b: &&Binding| {
+            let mut known = self.names[first..].iter();
+            known.any(|n| matches!(n, InScope::Local(name, _) if *name == b.name))
+        };
+        if let Some(b) = bindings.iter().find(is_known) {
+            self.span = self.out.locals[b.local.0 as usize].span;
+            let name = names::written(&b.name);
+            return self.err(alloc::format!(
+                "identifier `{name}` is bound more than once in this parameter list"
+            ));
+        }
         self.bind(bindings);
         Ok(())
     }
@@ -103,9 +136,20 @@ impl Checker<'_> {
             (false, Some(m)) if !is_mut => self.sema.tys.reference(m, ty),
             _ => ty,
         };
+        if out.iter().any(|b| b.name == name) {
+            return self.bound_twice(name);
+        }
         let id = self.bind_name(name, bound, key, out);
         self.out.locals[id.0 as usize].is_mut = is_mut && !by_ref;
         Ok(())
+    }
+
+    /// A name is unique within a pattern (Reference, `patterns.ident.unique`).
+    fn bound_twice<T>(&self, name: &str) -> Res<T> {
+        let name = names::written(name);
+        self.err(alloc::format!(
+            "identifier `{name}` is bound more than once in the same pattern"
+        ))
     }
 
     /// Since the edition 2024, a part of a pattern states how it binds only where nothing
@@ -134,24 +178,41 @@ impl Checker<'_> {
         }
     }
 
+    /// The parts of a list of patterns do not contain a second `..`.
+    fn one_rest(&mut self, parts: [&[Pat]; 2], list: &str) -> Res<()> {
+        match parts.into_iter().flatten().find(|p| p.is_rest()) {
+            Some(p) => {
+                self.span = p.span;
+                self.err(alloc::format!(
+                    "`..` can only be used once per {list} pattern"
+                ))
+            }
+            None => Ok(()),
+        }
+    }
+
     /// Checks `pat` against `ty`. In a `mode`, an identifier binds by reference.
     fn pat(&mut self, pat: &Pat, ty: Ty, mode: Option<bool>, out: &mut Bindings) -> Res<()> {
         self.span = pat.span;
         let key = pat_key(pat);
         match &pat.kind {
             PatKind::Wildcard => Ok(()),
+            PatKind::Rest => self.err("`..` patterns are not allowed here"),
             PatKind::Ident {
                 is_mut,
                 by_ref,
                 name,
                 subpat,
             } => {
-                if !is_mut
-                    && !by_ref
-                    && subpat.is_none()
-                    && let Some(p) = self.pat_name(name)?
-                {
-                    return self.path_pat(key, p, ty, mode);
+                if let Some((value, of_value)) = self.pat_name(name)? {
+                    // A path takes precedence (Reference, `patterns.ident.precedent`).
+                    let is_path = !is_mut && !by_ref && subpat.is_none();
+                    if is_path && matches!(value, Value::Unit(..) | Value::Const(..)) {
+                        let p = self.value_pat(value, of_value)?;
+                        return self.path_pat(key, p, ty, mode);
+                    }
+                    let (of, found) = (self.pattern_of.noun(), self.kind_of_value(&value)?);
+                    return self.err(alloc::format!("{of}s cannot shadow {found}s"));
                 }
                 self.binding((name, *by_ref, *is_mut), ty, mode, key, out)?;
                 match subpat {
@@ -178,6 +239,7 @@ impl Checker<'_> {
                 self.path_pat(key, p, ty, mode)
             }
             PatKind::TupleStruct(p) => {
+                self.one_rest([&p.elems, &[]], "tuple struct")?;
                 let (variant, args) = self.tuple_path(&p.path, &p.args, pat.span)?;
                 let (_, mode) = self.peel_to(key, ty, mode, &variant, &args)?;
                 let fields = self.variant_fields(&variant, &args)?;
@@ -197,6 +259,7 @@ impl Checker<'_> {
                 Ok(())
             }
             PatKind::Tuple { elems, rest_pos } => {
+                self.one_rest([elems, &[]], "tuple")?;
                 let (ty, mode) = self.peel(key, ty, mode, None)?;
                 let len = match self.kind(ty) {
                     TyKind::Tuple(ts) if rest_pos.is_some() => ts.len().max(elems.len()),
@@ -214,6 +277,7 @@ impl Checker<'_> {
                 self.elems(elems, rest_pos.map(|p| p as usize), &fields, mode, out)
             }
             PatKind::Slice(p) => {
+                self.one_rest([&p.prefix, &p.suffix], "slice")?;
                 let (ty, mode) = self.peel(key, ty, mode, None)?;
                 let count = p.prefix.len() + p.suffix.len();
                 if self.is_var(ty) && p.rest.is_none() {
@@ -228,11 +292,17 @@ impl Checker<'_> {
                     TyKind::Array(t, len) => {
                         let len = self.cx.infer.shallow_const(len);
                         let rest = match len {
-                            Const::Value(n) if n >= count as i128 => {
+                            Const::Value(n)
+                                if n == count as i128 || p.rest.is_some() && n > count as i128 =>
+                            {
                                 Const::Value(n - count as i128)
                             }
-                            Const::Value(_) => {
-                                return self.err("the pattern has more elements than the array");
+                            Const::Value(n) => {
+                                let least = if p.rest.is_some() { "at least " } else { "" };
+                                let s = if count == 1 { "" } else { "s" };
+                                return self.err(alloc::format!(
+                                    "pattern requires {least}{count} element{s} but array has {n}"
+                                ));
                             }
                             _ if p.rest.is_none() => {
                                 let n = Const::Value(count as i128);
@@ -313,7 +383,13 @@ impl Checker<'_> {
                         same.keys.extend(b.keys);
                     }
                 }
-                out.extend(first.unwrap_or_default());
+                for b in first.unwrap_or_default() {
+                    if out.iter().any(|known| known.name == b.name) {
+                        self.span = self.out.locals[b.local.0 as usize].span;
+                        return self.bound_twice(&b.name);
+                    }
+                    out.push(b);
+                }
                 Ok(())
             }
         }
@@ -394,19 +470,20 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// The constant, unit struct, or unit variant that an identifier pattern names.
-    fn pat_name(&mut self, name: &str) -> Res<Option<PatPath>> {
+    /// The value that an identifier in a pattern names, unless a variable can hide it.
+    fn pat_name(&mut self, name: &str) -> Res<Option<(Value, Ty)>> {
         let name = names::written(name);
+        let mut params = self.scope.generics.params.iter();
+        if params.any(|p| p.const_ty().is_some() && self.sema.tys.name(p.name) == name) {
+            return self.err("constant parameters cannot be referenced in patterns");
+        }
         // Most identifiers name nothing; the lookup needs no result type then.
         let path = [String::from(name)];
         let value = self.sema.name_if_usable::<ValueName>(&path, self.mod_id());
         if value.is_none() {
             return Ok(None);
         }
-        match self.value_of_name(name)? {
-            Some((value, ty)) => self.value_pat(value, ty).map(Some),
-            None => Ok(None),
-        }
+        self.value_of_name(name)
     }
 
     fn pat_path(&mut self, segs: &[String], args: &[GenericArg]) -> Res<PatPath> {
@@ -434,6 +511,18 @@ impl Checker<'_> {
         match p {
             PatPath::Const(value, t) => {
                 self.out.values.insert(key, value);
+                let equal = self.core_trait("cmp", "PartialEq")?;
+                self.constants.push(ConstantPat {
+                    key,
+                    span: self.span,
+                });
+                let is_equal = self.trait_goal(equal, alloc::vec![t, t]);
+                if self.holds(&is_equal, 0) == Holds::No {
+                    let ty = self.show(t);
+                    return self.err(alloc::format!(
+                        "constant of non-structural type `{ty}` in a pattern"
+                    ));
+                }
                 let ty = self.structural(ty)?;
                 if self.unify(ty, t) {
                     return Ok(());

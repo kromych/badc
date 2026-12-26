@@ -140,6 +140,18 @@ impl Sema {
         Ok(t)
     }
 
+    /// Whether all of `preds` can hold for `args`. An item with others has no instance.
+    pub(crate) fn can_hold(&mut self, preds: &[Pred], args: &[Arg]) -> Res<bool> {
+        self.in_instance(|cx| {
+            let mut can_hold = |p: &Pred| {
+                let p = p.subst(&mut cx.sema.tys, args);
+                let p = cx.normalize_goal(&p);
+                cx.holds(&p, 0) != Holds::No
+            };
+            Ok(preds.iter().all(&mut can_hold))
+        })
+    }
+
     fn make_concrete(&mut self, ty: Ty) -> Res<Ty> {
         let kind = self.tys.kind(ty).clone();
         let mut replace = Replace::parts_of(&kind);

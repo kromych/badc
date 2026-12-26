@@ -41,8 +41,13 @@ pub(in super::super) struct Builder<'u, 'a> {
     pub(super) raw_places: Vec<Key>,
     /// Whether the place is the target of an assignment, which can be a field of a union.
     pub(super) is_target: bool,
+    /// Whether the place is borrowed as a raw pointer.
+    pub(super) is_raw: bool,
     /// The values that others are evaluated after, up to the use of all.
     pub(super) in_flight: Vec<Operand>,
+    /// How the names `x` of the patterns `x @ ..` around the current one bind, what type that
+    /// has, and where they are.
+    pub(super) around: Vec<(Option<bool>, Ty, Span)>,
     /// What the variables get that begin next.
     pub(super) bindings: Vec<(LocalId, Operand, Span)>,
     /// The variables that have begun in each alternative of a pattern.
@@ -106,7 +111,9 @@ pub(in super::super) fn build<'u, 'a>(
         in_constant: matches!(decl.body, Body::Value(_)),
         raw_places: Vec::new(),
         is_target: false,
+        is_raw: false,
         in_flight: Vec::new(),
+        around: Vec::new(),
         bindings: Vec::new(),
         begun: Vec::new(),
         extended: HashMap::default(),
@@ -277,6 +284,26 @@ impl Builder<'_, '_> {
         }
     }
 
+    /// Whether the place is a part of a packed struct or union that can need another alignment
+    /// than it has there, so that no reference can point to it (Reference,
+    /// `layout.repr.alignment`).
+    fn is_unaligned(&mut self, place: &Place) -> bool {
+        let mut packing: Option<u32> = None;
+        for (i, (step, _)) in place.steps.iter().enumerate().rev() {
+            if matches!(step, Step::Deref) {
+                break;
+            }
+            if let TyKind::Adt(id, _) = self.cx.kind(place.before(i)) {
+                let own = self.cx.sema.adt_decl(id).ok().and_then(|d| d.repr.packed);
+                packing = own.into_iter().chain(packing).min();
+            }
+        }
+        packing.is_some_and(|packing| {
+            let extent = self.cx.extent(place.ty());
+            extent.is_none_or(|e| e.align > u64::from(packing))
+        })
+    }
+
     /// Borrows the place. The result is the reference.
     pub(super) fn borrowed(&mut self, place: Place, mutable: bool, span: Span) -> Operand {
         self.lent(place, mutable, span).0
@@ -294,6 +321,12 @@ impl Builder<'_, '_> {
         } else {
             Access::Borrow
         };
+        if !self.is_on() && !self.is_raw && self.is_unaligned(&place) {
+            let message = "reference to field of packed struct is unaligned";
+            self.flow
+                .errors
+                .push(RustError::new(Phase::Sema, span, message));
+        }
         self.used(place.clone(), access, span);
         self.arise(span);
         let (at, ty) = (self.at, place.ty());

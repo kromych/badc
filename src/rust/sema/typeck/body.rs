@@ -14,6 +14,7 @@ use super::coerce::Join;
 use super::defs::*;
 use super::infer::Hidden;
 use super::lower::Lower;
+use super::pat::PatternOf;
 use super::select::Cx;
 use super::ty::*;
 use crate::rust::ast::*;
@@ -277,12 +278,17 @@ pub(crate) struct Checker<'a> {
     pub(super) def: Option<DefId>,
     pub(super) scope: Rc<Scope>,
     pub(super) names: Vec<InScope>,
+    /// What the pattern that is being checked is a part of.
+    pub(super) pattern_of: PatternOf,
     pub(super) frames: Vec<Frame>,
     pub(super) diverges: bool,
     /// The places of the arguments, the receiver of a method first, while the path or the name
     /// of a called function is checked.
     pub(super) call: Option<Vec<Span>>,
     pub(super) casts: Vec<Cast>,
+    pub(super) constants: Vec<ConstantPat>,
+    /// The types of the literals behind a `-`.
+    pub(super) negated: Vec<(Ty, Span)>,
     /// The array expressions that repeat a value which is no constant.
     pub(super) repeats: Vec<Repeat>,
     /// The types of the operands of assembly.
@@ -303,6 +309,12 @@ impl<'a> DerefMut for Checker<'a> {
     fn deref_mut(&mut self) -> &mut Cx<'a> {
         &mut self.cx
     }
+}
+
+/// A pattern that is a constant.
+pub(super) struct ConstantPat {
+    pub key: Key,
+    pub span: Span,
 }
 
 /// A body with the parameters and the result type that it is checked against.
@@ -335,10 +347,13 @@ impl Sema {
             def: decl.def,
             scope: Rc::clone(&decl.scope),
             names: Vec::new(),
+            pattern_of: PatternOf::Let,
             frames: Vec::new(),
             diverges: false,
             call: None,
             casts: Vec::new(),
+            constants: Vec::new(),
+            negated: Vec::new(),
             repeats: Vec::new(),
             registers: Vec::new(),
             variable_args: Vec::new(),
@@ -472,11 +487,12 @@ impl Checker<'_> {
             self.require_shared(id, ret);
         }
         let mut types = params.iter();
+        let first = self.names.len();
         for p in decl.params {
             if let FnParam::Variadic { pat, .. } = p {
                 let id = self.core_adt("ffi", "VaList")?;
                 let list = self.sema.tys.adt(id, Vec::new());
-                self.param(pat, list)?;
+                self.param(pat, list, first)?;
                 break;
             }
             let Some(&ty) = types.next() else {
@@ -491,7 +507,7 @@ impl Checker<'_> {
                 }
                 FnParam::Typed { pat, ty: te, .. } => {
                     self.cx.sized.push((ty, te.span));
-                    self.param(pat, ty)?;
+                    self.param(pat, ty, first)?;
                 }
             }
         }
@@ -558,6 +574,41 @@ impl Checker<'_> {
         }
     }
 
+    /// The place of the first closure or coroutine that captures something with its own type.
+    fn endless_closure(&self, out: &BodyTypes) -> Option<Span> {
+        let tys = &self.sema.tys;
+        let captured = |id: u32, open: &mut Vec<Ty>| {
+            let captures = super::capture::captures_of(&self.cx, id);
+            let types = captures.iter().map(|c| c.place.ty());
+            open.extend(types.filter(|&t| tys.has(t, HAS_LOCAL)));
+        };
+        let is_endless = |&id: &u32| {
+            let (mut open, mut seen) = (Vec::new(), HashSet::default());
+            captured(id, &mut open);
+            while let Some(ty) = open.pop() {
+                if !seen.insert(ty) {
+                    continue;
+                }
+                let kind = tys.kind(ty);
+                if let TyKind::Closure(inner, _) | TyKind::Coroutine(inner, _) = kind {
+                    if *inner == id {
+                        return true;
+                    }
+                    captured(*inner, &mut open);
+                }
+                super::infer::parts(kind, &mut |t| {
+                    if tys.has(t, HAS_LOCAL) {
+                        open.push(t);
+                    }
+                });
+            }
+            false
+        };
+        let found = out.closures.keys().filter(|id| is_endless(id));
+        let places = found.map(|&id| self.sema.defs.unnamed[id as usize].span);
+        places.min_by_key(|span| span.start())
+    }
+
     /// The first of the function's `impl Trait` types that stands for a type with itself in it.
     fn endless_opaque(&mut self, types: &[Ty]) -> Option<usize> {
         let hidden = self.infer.hidden.take()?;
@@ -573,13 +624,15 @@ impl Checker<'_> {
         let never = self.sema.tys.never;
         self.cx.infer.apply_defaults(&mut self.cx.sema.tys, never);
         self.solve()?;
+        self.check_casts()?;
+        self.solve()?;
         // A function whose result comes only from itself does not return.
         for &ty in &opaques {
             if self.is_var(ty) {
                 self.equate(ty, never)?;
             }
         }
-        self.check_casts()?;
+        self.check_negated()?;
         self.check_repeats();
         self.check_registers()?;
         self.check_variable_args()?;
@@ -648,14 +701,20 @@ impl Checker<'_> {
         if open_args {
             return self.err("type annotations needed for the arguments of a function");
         }
+        super::exhaustive::check_constants(&mut self.cx, &out, &self.constants)?;
         super::exhaustive::check(&mut self.cx, &out, decl)?;
         let borrows = super::borrows::Borrows::without_lifetimes(&mut self.cx, &out, decl);
         let (mut flow, _) = super::flow::build(borrows, &out, decl)?;
-        let mut errors = core::mem::take(&mut flow.errors).into_iter();
-        if let Some(first) = errors.next() {
-            return Err(first);
-        }
+        // The bodies of other crates have been checked with them.
+        let is_own = self.cx.sema.modules[decl.scope.mod_id].crate_root == 0
+            && !self.cx.sema.defs.has_wrong_items;
+        self.report(core::mem::take(&mut flow.errors), is_own)?;
         let calls = super::capture::analyze(&mut self.cx, &out, decl.def, &flow);
+        if let Some(span) = self.endless_closure(&out) {
+            let msg = "mismatched types: a closure cannot capture a value whose type contains the \
+                       closure";
+            return Err(RustError::new(Phase::Sema, span, msg));
+        }
         for (id, span) in core::mem::take(&mut self.cx.pointers) {
             if !super::capture::captures_of(&self.cx, id).is_empty() {
                 let msg = "mismatched types: closures can only be coerced to `fn` types if they do not capture any \
@@ -670,8 +729,6 @@ impl Checker<'_> {
                 c.kind = kind;
             }
         }
-        // The bodies of other crates have been checked with them.
-        let is_own = self.cx.sema.modules[decl.scope.mod_id].crate_root == 0;
         // Whether another thread can take a future depends on what it holds while it waits.
         let is_asked = !flow.waits.is_empty() && !self.cx.waiting.is_empty();
         let is_surveyed = self.cx.sema.is_surveyed;
@@ -688,15 +745,21 @@ impl Checker<'_> {
         if !has_moves {
             errors.extend(self.solve().err());
         }
+        self.report(errors, is_own)?;
+        Ok(out)
+    }
+
+    /// The first of the errors is that of the body.
+    fn report(&mut self, mut errors: Vec<RustError>, is_own: bool) -> Res<()> {
         errors.sort_by_key(|e| e.span.start());
         let mut errors = errors.into_iter();
-        if let Some(first) = errors.next() {
-            if is_own {
-                self.cx.sema.more_errors.extend(errors);
-            }
-            return Err(first);
+        let Some(first) = errors.next() else {
+            return Ok(());
+        };
+        if is_own {
+            self.cx.sema.more_errors.extend(errors);
         }
-        Ok(out)
+        Err(first)
     }
 
     pub(super) fn declare(&mut self, name: &str, ty: Ty, span: Span) -> LocalId {

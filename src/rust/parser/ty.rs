@@ -382,6 +382,7 @@ impl<'a> Parser<'a> {
 
     /// The lifetime that comes next.
     pub(super) fn parse_lifetime(&mut self) -> Option<Lifetime> {
+        self.check_lifetime_name("lifetimes");
         let TokenKind::Lifetime(name) = &self.cur().kind else {
             return None;
         };
@@ -641,12 +642,17 @@ impl<'a> Parser<'a> {
             if let Some(lifetime) = self.parse_lifetime() {
                 out.push(Bound::Outlives(lifetime));
             } else if self.eat_kw(Kw::Use) {
+                let start = self.prev_span();
                 let args = match self.at_generic_args() {
                     true => self.parse_type_generic_args()?,
                     false => GenericArgs::EMPTY,
                 };
-                out.push(Bound::Captures(args));
+                out.push(Bound::Captures(args, start.merge(self.prev_span())));
             } else if self.eat(&TokenKind::LParen) {
+                if self.at(&TokenKind::Kw(Kw::Use)) {
+                    let message = "precise capturing lists may not be parenthesized";
+                    return Err(RustError::new(Phase::Parse, self.cur().span, message));
+                }
                 out.append(&mut self.parse_bounds()?);
                 self.expect(&TokenKind::RParen)?;
             } else if self.eat(&TokenKind::Question) {

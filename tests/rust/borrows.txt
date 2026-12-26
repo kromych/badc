@@ -965,46 +965,50 @@ fn main() {}
 #![allow(warnings)]
 mod p1 { fn t() -> u8 { 1 } fn f() { let r = &{ &t() }; } }
 mod p2 { fn t() -> u8 { 1 } fn f() { let r = &mut { &t() }; } }
-mod p3 { fn t() -> u8 { 1 } fn f() { &{ &t() }; } }
-mod p4 { fn t() -> u8 { 1 } fn f() { (&{ &t() }); } }
-mod p5 { fn t() -> u8 { 1 } fn g<T>(x: T) {} fn f() { g(&{ &t() }); } }
-mod p6 { fn t() -> u8 { 1 } fn g<T>(x: T) {} fn f() { g({ &t() }); } }
-mod p7 { fn t() -> u8 { 1 } struct P<'a>(&'a u8); fn f() { P({ &t() }); } }
-mod p8 { fn t() -> u8 { 1 } fn f() { ({ &t() }, 1); } }
-mod p9 { fn t() -> u8 { 1 } fn f() { [{ &t() }]; } }
-mod p10 { fn t() -> u8 { 1 } fn f() { { &t() }; } }
-mod p11 { fn t() -> u8 { 1 } fn f() { let _ = { &t() }; } }
-mod p12 { fn t() -> u8 { 1 } fn f() { let x = { &t() }; } }
-mod p13 { fn t() -> u8 { 1 } fn f() { { { &t() } }; } }
-mod p14 { fn t() -> u8 { 1 } fn f() { match { &t() } { _ => {} } } }
-mod p15 { fn t() -> u8 { 1 } fn f() { match { &t() } { x => {} } } }
-mod p16 { fn t() -> u8 { 1 } fn f() { *{ &t() }; } }
-mod p17 { fn t() -> u8 { 1 } fn f() { { &t() } as *const u8; } }
-mod p18 { fn t() -> u8 { 1 } fn f() { if true { &t() } else { &2 }; } }
-mod p19 { fn t() -> u8 { 1 } fn f() { loop { break { &t() } }; } }
-mod p20 { fn t() -> u8 { 1 } fn f() { let x; x = { &t() }; } }
-mod p21 { fn t() -> u8 { 1 } fn g() { let x; { let y = 1; x = (&y, 1); } let (_, a) = x; } }
-mod p22 { fn t() -> u8 { 1 } fn g() { let x; { let y = 1; x = (&y, 1); } x.1; } }
-mod p23 { fn t() -> u8 { 1 } fn g() { let x; { let y = 1; x = (&y, 1); } let c = || x.1; } }
-mod p24 { fn t() -> u8 { 1 } fn g() { let x; { let y = 1; x = &y; } x; } }
+mod p3 { fn t() -> u8 { 1 } fn f() { { &t() }; } }
+mod p4 { fn t() -> u8 { 1 } fn f() { let _ = { &t() }; } }
+mod p5 { fn t() -> u8 { 1 } fn f() { let x = { &t() }; } }
+mod p6 { fn t() -> u8 { 1 } fn f() { { { &t() } }; } }
+mod p7 { fn t() -> u8 { 1 } fn f() { { &t() } as *const u8; } }
+mod p8 { fn t() -> u8 { 1 } fn f() { if true { &t() } else { &2 }; } }
+mod p9 { fn t() -> u8 { 1 } fn f() { loop { break { &t() } }; } }
 fn main() {}
 -- errors
-4:42 temporary value dropped while borrowed
-5:43 temporary value dropped while borrowed
-6:61 temporary value dropped while borrowed
-7:60 temporary value dropped while borrowed
-8:65 temporary value dropped while borrowed
-9:42 temporary value dropped while borrowed
-10:42 temporary value dropped while borrowed
-15:48 temporary value dropped while borrowed
-16:48 temporary value dropped while borrowed
-17:43 temporary value dropped while borrowed
-18:42 temporary value dropped while borrowed
-21:53 temporary value dropped while borrowed
-22:64 `y` does not live long enough
-23:64 `y` does not live long enough
-24:64 `y` does not live long enough
-25:63 `y` does not live long enough
+8:47 expected expression, found `as`
+== values of blocks, part 2
+#![allow(warnings)]
+mod p1 { fn t() -> u8 { 1 } fn f() { &{ &t() }; } }
+mod p2 { fn t() -> u8 { 1 } fn f() { (&{ &t() }); } }
+mod p3 { fn t() -> u8 { 1 } fn g<T>(x: T) {} fn f() { g(&{ &t() }); } }
+mod p4 { fn t() -> u8 { 1 } fn g<T>(x: T) {} fn f() { g({ &t() }); } }
+mod p5 { fn t() -> u8 { 1 } struct P<'a>(&'a u8); fn f() { P({ &t() }); } }
+mod p6 { fn t() -> u8 { 1 } fn f() { ({ &t() }, 1); } }
+mod p7 { fn t() -> u8 { 1 } fn f() { [{ &t() }]; } }
+mod p8 { fn t() -> u8 { 1 } fn f() { match { &t() } { _ => {} } } }
+mod p9 { fn t() -> u8 { 1 } fn f() { match { &t() } { x => {} } } }
+mod p10 { fn t() -> u8 { 1 } fn f() { *{ &t() }; } }
+mod p11 { fn t() -> u8 { 1 } fn f() { let x; x = { &t() }; } }
+mod p12 { fn t() -> u8 { 1 } fn g() { let x; { let y = 1; x = (&y, 1); } let (_, a) = x; } }
+mod p13 { fn t() -> u8 { 1 } fn g() { let x; { let y = 1; x = (&y, 1); } x.1; } }
+mod p14 { fn t() -> u8 { 1 } fn g() { let x; { let y = 1; x = (&y, 1); } let c = || x.1; } }
+mod p15 { fn t() -> u8 { 1 } fn g() { let x; { let y = 1; x = &y; } x; } }
+fn main() {}
+-- errors
+2:42 temporary value dropped while borrowed
+3:43 temporary value dropped while borrowed
+4:61 temporary value dropped while borrowed
+5:60 temporary value dropped while borrowed
+6:65 temporary value dropped while borrowed
+7:42 temporary value dropped while borrowed
+8:42 temporary value dropped while borrowed
+9:47 temporary value dropped while borrowed
+10:47 temporary value dropped while borrowed
+11:43 temporary value dropped while borrowed
+12:53 temporary value dropped while borrowed
+13:64 `y` does not live long enough
+14:64 `y` does not live long enough
+15:64 `y` does not live long enough
+16:63 `y` does not live long enough
 == async closures
 #![allow(warnings)]
 mod p1 { async fn f() { let mut s = String::new(); let c = async || { s.push('a'); }; drop(s); } }

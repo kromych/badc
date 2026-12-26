@@ -361,16 +361,13 @@ impl Checker<'_> {
         }
     }
 
-    fn search_method(
-        &mut self,
-        recv: Ty,
-        name: &str,
-        all: bool,
-    ) -> Res<Option<(Candidate, Adjust)>> {
+    /// The types to which a receiver of the type `recv` leads, whether an array is at the end,
+    /// and the methods `name` that the types have themselves.
+    fn receivers(&mut self, recv: Ty, name: &str) -> Res<(Vec<Ty>, bool, Vec<Candidate>)> {
         let mut derefs = Derefs::new(recv);
         let mut steps = Vec::new();
         while let Some((_, t)) = derefs.next(self) {
-            steps.push(t);
+            steps.push(self.resolve(t));
         }
         let last = steps[steps.len() - 1];
         let last = self.known(last)?;
@@ -381,16 +378,51 @@ impl Checker<'_> {
                 target = self.known(t)?;
             }
         }
-        let is_array = matches!(self.kind(last), TyKind::Array(..));
-        let mut adjusts = Vec::new();
+        let mut inherent = Vec::new();
+        for &t in &steps {
+            self.inherent(t, name, &mut inherent);
+        }
+        let array = match self.kind(last) {
+            TyKind::Array(elem, _) => Some(elem),
+            _ => None,
+        };
+        if let Some(elem) = array {
+            let slice = self.sema.tys.mk(TyKind::Slice(elem));
+            self.inherent(slice, name, &mut inherent);
+        }
+        Ok((steps, array.is_some(), inherent))
+    }
+
+    fn search_method(
+        &mut self,
+        recv: Ty,
+        name: &str,
+        all: bool,
+    ) -> Res<Option<(Candidate, Adjust)>> {
+        let (steps, is_array, mut inherent) = self.probe(|s| s.receivers(recv, name))?;
+        let mut extension = self.extension(name);
+        if !all {
+            inherent.retain(|c| self.missing_feature(c.def()).is_none());
+            extension.retain(|c| self.missing_feature(c.def()).is_none());
+        }
+        // What a dereference tells of an open type says nothing about the types before it.
+        let is_open = steps.iter().any(|&t| self.sema.tys.has(t, HAS_VAR));
+        let mut derefs = Derefs::new(recv);
         for (i, &t) in steps.iter().enumerate() {
+            let t = match is_open {
+                true => match derefs.next(self) {
+                    Some((_, t)) => t,
+                    None => break,
+                },
+                false => t,
+            };
             let adjust = |unsize, autoref| Adjust {
                 derefs: i as u32,
                 unsize,
                 autoref,
             };
             let refs = [Autoref::Ref(false), Autoref::Ref(true)];
-            adjusts.push(adjust(false, Autoref::None));
+            let mut adjusts = alloc::vec![adjust(false, Autoref::None)];
             adjusts.extend(refs.map(|r| adjust(false, r)));
             if matches!(self.kind(t), TyKind::Ptr(true, _)) {
                 adjusts.push(adjust(false, Autoref::ConstPtr));
@@ -398,25 +430,12 @@ impl Checker<'_> {
             if is_array && i == steps.len() - 1 {
                 adjusts.extend(refs.map(|r| adjust(true, r)));
             }
-        }
-        let mut inherent = Vec::new();
-        for &t in &steps {
-            self.inherent(t, name, &mut inherent);
-        }
-        if let TyKind::Array(elem, _) = self.kind(last) {
-            let slice = self.sema.tys.mk(TyKind::Slice(elem));
-            self.inherent(slice, name, &mut inherent);
-        }
-        let mut extension = self.extension(name);
-        if !all {
-            inherent.retain(|c| self.missing_feature(c.def()).is_none());
-            extension.retain(|c| self.missing_feature(c.def()).is_none());
-        }
-        for adjust in adjusts {
-            let ty = self.adjusted_place(steps[adjust.derefs as usize], &adjust);
-            for list in [&inherent, &extension] {
-                if let Some(c) = self.pick(list, ty, Mode::Method)? {
-                    return Ok(Some((c, adjust)));
+            for adjust in adjusts {
+                let ty = self.adjusted_place(t, &adjust);
+                for list in [&inherent, &extension] {
+                    if let Some(c) = self.pick(list, ty, Mode::Method)? {
+                        return Ok(Some((c, adjust)));
+                    }
                 }
             }
         }

@@ -229,7 +229,7 @@ impl Cx<'_> {
         loop {
             ty = self.resolve(ty);
             // A struct that contains itself is an error of its own.
-            if inside.contains(&ty) {
+            if inside.contains(&ty) || !self.limit().allows(inside.len()) {
                 return Ok(Tail::Sized);
             }
             inside.push(ty);
@@ -253,11 +253,11 @@ impl Cx<'_> {
                 return Ok(Tail::Sized);
             };
             let last = self.sema.tys.subst(last.ty, &args);
-            // The length of an array need not have a value.
-            if matches!(self.sema.tys.kind(last), TyKind::Array(..)) {
-                return Ok(Tail::Sized);
-            }
-            if !self.sema.tys.has(last, HAS_PROJ | HAS_OPAQUE) {
+            // What a type depends on inside need not be known.
+            if !matches!(
+                self.sema.tys.kind(last),
+                TyKind::Proj(..) | TyKind::Opaque(..)
+            ) {
                 ty = last;
                 continue;
             }
@@ -357,7 +357,12 @@ impl Cx<'_> {
         match (self.kind(from), self.kind(to)) {
             (TyKind::Ref(m, a), TyKind::Ref(n, b) | TyKind::Ptr(n, b))
             | (TyKind::Ptr(m, a), TyKind::Ptr(n, b)) => {
-                m >= n && !self.is_var(a) && !self.is_var(b) && self.unsize(a, b)
+                m >= n
+                    && !self.is_var(b)
+                    && match self.is_var(a) {
+                        true => self.unsizes_later(a, b),
+                        false => self.unsize(a, b),
+                    }
             }
             (TyKind::Adt(i, x), TyKind::Adt(j, y)) if i == j && x != y => {
                 let Some(trait_id) = self.lang.coerce_unsized else {
@@ -374,13 +379,43 @@ impl Cx<'_> {
                     }
                     match self.advance(&goal, 0) {
                         Answer::Yes(nested) => open.extend(nested),
-                        _ => return false,
+                        Answer::Maybe => match &goal {
+                            Pred::Trait(t) if Some(t.trait_id) == self.lang.unsize => {
+                                let (Some(a), Some(b)) = (t.args[0].ty(), t.args[1].ty()) else {
+                                    return false;
+                                };
+                                if !self.unsizes_later(a, b) {
+                                    return false;
+                                }
+                            }
+                            _ => return false,
+                        },
+                        Answer::No => return false,
                     }
                 }
                 true
             }
             _ => false,
         }
+    }
+
+    /// Whether `from`, which is not known yet, has to be unsized to become `to`: a type that must
+    /// be `Sized` is no object. What that needs is an obligation then.
+    fn unsizes_later(&mut self, from: Ty, to: Ty) -> bool {
+        let (from, to) = (self.shallow(from), self.shallow(to));
+        let Some(trait_id) = self.lang.unsize else {
+            return false;
+        };
+        if !self.is_var(from) || !matches!(self.kind(to), TyKind::Dyn(_)) {
+            return false;
+        }
+        let must = self.sized.clone();
+        if !must.iter().any(|(ty, _)| self.shallow(*ty) == from) {
+            return false;
+        }
+        let args = Rc::new([Arg::Ty(from), Arg::Ty(to)]);
+        self.require(Pred::Trait(TraitRef { trait_id, args }), 0);
+        true
     }
 
     /// The type of the coercion site if a value of type `from` can be used where `to` is
@@ -556,13 +591,21 @@ impl Checker<'_> {
             return Ok(());
         };
         let prev = self.structural(prev)?;
-        if prev == new {
+        if prev.is(new) {
             return Ok(());
         }
         if let (Some(a), Some(b)) = (self.fn_item_sig(prev), self.fn_item_sig(new)) {
-            if self.unify(prev, new) {
+            // Items for types that bind other lifetimes are different ones.
+            if self.unify(prev, new) && self.resolve(prev).is(self.resolve(new)) {
                 return Ok(());
             }
+            // If one is unsafe, so is the pointer that can be either.
+            let call = |s: &Self, ty| match s.kind(ty) {
+                TyKind::FnPtr(f) => f.call,
+                _ => CallKind::default(),
+            };
+            let (of_a, of_b) = (call(self, a), call(self, b));
+            let (a, b) = (self.as_unsafe_as(a, of_b), self.as_unsafe_as(b, of_a));
             self.equate(a, b)?;
             for ty in [prev, new] {
                 if let TyKind::Closure(id, _) = self.kind(ty) {
@@ -571,6 +614,9 @@ impl Checker<'_> {
                 }
             }
             join.merged = Some(a);
+            return Ok(());
+        }
+        if prev == new {
             return Ok(());
         }
         if self.try_coerce(new, prev) {

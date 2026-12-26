@@ -136,9 +136,30 @@ impl Sema {
     /// The lifetimes of the binder around `types` that these name, which have the lifetimes
     /// `lts`: with `is_fixed` those that every type for which they stand has.
     pub(super) fn named(&mut self, types: &[Ty], lts: &[Lt], is_fixed: bool) -> Res<Vec<u32>> {
+        self.numbers(types, lts, &number_in_binder, is_fixed)
+    }
+
+    /// The lifetime parameters that every type has for which `ty` with the lifetimes `lts`
+    /// stands.
+    pub(super) fn fixed_params(&mut self, ty: Ty, lts: &[Lt]) -> Res<Vec<u32>> {
+        let number = |lt, _| match lt {
+            Lt::Param(i) => Some(i),
+            _ => None,
+        };
+        self.numbers(&[ty], lts, &number, true)
+    }
+
+    /// The numbers that `number` gives the lifetimes `lts` of `types`.
+    fn numbers(
+        &mut self,
+        types: &[Ty],
+        lts: &[Lt],
+        number: &dyn Fn(Lt, u32) -> Option<u32>,
+        is_fixed: bool,
+    ) -> Res<Vec<u32>> {
         let mut search = Search {
             lts: lts.iter(),
-            number: &number_in_binder,
+            number,
             way: Vec::new(),
             seen: Vec::new(),
             found: Vec::new(),
@@ -150,22 +171,39 @@ impl Sema {
         Ok(search.seen)
     }
 
-    /// The same for the trait `tr`, whose types every impl for the lifetimes has.
-    pub(super) fn named_by_trait(&mut self, tr: &TraitRef, lts: &[Lt]) -> Res<Vec<u32>> {
-        let types: Vec<Ty> = tr.args[1..].iter().filter_map(Arg::ty).collect();
+    /// The same for the types among `args`, whose lifetimes are the last ones of `lts`. The
+    /// others come second.
+    fn named_by_args<'l>(&mut self, args: &[Arg], lts: &'l [Lt]) -> Res<(Vec<u32>, &'l [Lt])> {
+        let types: Vec<Ty> = args.iter().filter_map(Arg::ty).collect();
         let mut count = 0;
         for &ty in &types {
             count += self.places(ty)?.positions.len();
         }
+        let (others, of_types) = lts.split_at(lts.len() - count);
+        Ok((self.named(&types, of_types, true)?, others))
+    }
+
+    /// The same for the trait `tr`, whose types every impl for the lifetimes has.
+    pub(super) fn named_by_trait(&mut self, tr: &TraitRef, lts: &[Lt]) -> Res<Vec<u32>> {
+        let (mut out, rest) = self.named_by_args(&tr.args[1..], lts)?;
         let own = self.own_lifetimes(&Principal::Trait(tr.trait_id, Vec::new()));
-        let (rest, of_types) = lts.split_at(lts.len() - count);
         let (of_self, own) = rest.split_at(rest.len() - own);
-        let mut out: Vec<u32> = own
-            .iter()
-            .filter_map(|lt| number_in_binder(*lt, 0))
-            .collect();
+        out.extend(own.iter().filter_map(|lt| number_in_binder(*lt, 0)));
         out.extend(self.named_by_self((tr.self_ty(), of_self))?);
-        out.extend(self.named(&types, of_types, true)?);
+        Ok(out)
+    }
+
+    /// The same for the arguments that the associated type `proj` of the trait `tr` has itself.
+    pub(super) fn named_by_projection(
+        &mut self,
+        (tr, proj): (&TraitRef, Ty),
+        lts: &[Lt],
+    ) -> Res<Vec<u32>> {
+        let TyKind::Proj(_, _, args) = self.tys.kind(proj).clone() else {
+            return Ok(Vec::new());
+        };
+        let (mut out, own) = self.named_by_args(&args[tr.args.len()..], lts)?;
+        out.extend(own.iter().filter_map(|lt| number_in_binder(*lt, 0)));
         Ok(out)
     }
 

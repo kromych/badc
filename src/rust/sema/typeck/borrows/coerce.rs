@@ -261,7 +261,7 @@ impl Borrows<'_, '_> {
                 }
                 true
             }
-            // The last field of a struct loses its size (Reference, `coerce.unsize.composite`).
+            // The last field of a struct loses its size (Reference, `coerce.unsized.composite`).
             (TyKind::Adt(i, x), TyKind::Adt(j, y))
                 if i == j && x != y && self.cx.probe(|cx| cx.unsize(from.ty, to.ty)) =>
             {

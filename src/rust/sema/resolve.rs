@@ -9,6 +9,7 @@ use super::Sema;
 use super::generics::*;
 use super::scope::TypeName;
 use crate::rust::ast::*;
+use crate::rust::diag::{Phase, RustError};
 use crate::rust::hir::*;
 use crate::rust::names;
 use crate::rust::token::IntSuffix;
@@ -110,9 +111,11 @@ pub(super) fn attr_str(attrs: &[Attr], name: &str) -> Option<String> {
     None
 }
 
-/// What the attributes of a type say about its layout.
-pub(super) fn parse_repr_attrs(attrs: &[Attr]) -> Repr {
+/// What the attributes of a type say about its layout, and the errors in that.
+pub(super) fn parse_repr_attrs(attrs: &[Attr]) -> (Repr, Vec<RustError>) {
     let mut repr = Repr::default();
+    let mut errors = Vec::new();
+    let error = |at: &Attr, message| RustError::new(Phase::Sema, at.span, message);
     for a in attrs {
         let [name] = &a.path[..] else {
             continue;
@@ -120,9 +123,11 @@ pub(super) fn parse_repr_attrs(attrs: &[Attr]) -> Repr {
         match (name.as_str(), &a.args) {
             ("repr", AttrArgs::List(items)) => {
                 for item in items {
-                    read_repr(item, &mut repr);
+                    let wrong = read_repr(item, &mut repr).err();
+                    errors.extend(wrong.map(|message| error(a, message)));
                 }
             }
+            ("repr", _) => errors.push(error(a, MALFORMED_REPR)),
             ("lang", AttrArgs::EqStr(item)) => {
                 repr.is_cell |= item == "unsafe_cell";
             }
@@ -137,28 +142,54 @@ pub(super) fn parse_repr_attrs(attrs: &[Attr]) -> Repr {
             _ => {}
         }
     }
-    repr
+    (repr, errors)
 }
 
-fn read_repr(item: &AttrMeta, repr: &mut Repr) {
-    let mut pack = |to: u32| repr.packed = Some(repr.packed.map_or(to, |p| p.min(to)));
-    match item {
-        AttrMeta::Word(w) => match w.as_str() {
-            "C" => repr.is_c = true,
-            "transparent" => repr.is_transparent = true,
-            "simd" => repr.is_simd = true,
-            "packed" => pack(1),
-            other => repr.int_tag = IntKind::from_repr_name(other).or(repr.int_tag),
+const MALFORMED_REPR: &str = "malformed `repr` attribute input";
+
+/// Reads a hint (Reference, `layout.repr`).
+fn read_repr(item: &AttrMeta, repr: &mut Repr) -> Result<(), &'static str> {
+    let (name, value) = match item {
+        AttrMeta::Word(name) => (name.as_str(), None),
+        AttrMeta::List { name, items } => match items[..] {
+            [AttrMeta::Int(n)] => (name.as_str(), Some(u32::try_from(n).unwrap_or(u32::MAX))),
+            _ => return Err(MALFORMED_REPR),
         },
-        AttrMeta::List { name, items } if name == "packed" => {
-            pack(first_int(items).map_or(1, |n| n as u32));
+        _ => return Err(MALFORMED_REPR),
+    };
+    if let Some(value) = value.filter(|_| matches!(name, "packed" | "align")) {
+        if !value.is_power_of_two() {
+            return Err("invalid alignment value: not a power of two");
         }
-        AttrMeta::List { name, items } if name == "align" => {
-            let align = first_int(items).map(|n| n as u32);
-            repr.align = repr.align.max(align);
+        if value > 1 << 29 {
+            return Err("invalid alignment value: larger than 2^29");
         }
-        _ => {}
     }
+    let before = *repr;
+    match (name, value) {
+        ("Rust", None) => repr.is_rust = true,
+        ("C", None) => repr.is_c = true,
+        ("transparent", None) => repr.is_transparent = true,
+        ("simd", None) => repr.is_simd = true,
+        ("packed", _) => {
+            let to = value.unwrap_or(1);
+            repr.packed = Some(before.packed.map_or(to, |p| p.min(to)));
+            if before.packed.is_some_and(|other| other != to) {
+                return Err("type has conflicting packed representation hints");
+            }
+        }
+        ("align", Some(_)) => repr.align = before.align.max(value),
+        (name, None) => {
+            let kind = IntKind::from_repr_name(name).ok_or(MALFORMED_REPR)?;
+            repr.int_tag = Some(kind);
+        }
+        (_, Some(_)) => return Err(MALFORMED_REPR),
+    }
+    let has_other_tag = before.int_tag.is_some() && before.int_tag != repr.int_tag;
+    if has_other_tag || repr.is_rust && (repr.is_c || repr.int_tag.is_some()) {
+        return Err("conflicting representation hints");
+    }
+    Ok(())
 }
 
 fn first_int(items: &[AttrMeta]) -> Option<i64> {

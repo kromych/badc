@@ -50,6 +50,7 @@ pub mod marker {
     const impl<T: ?Sized> crate::default::Default for PhantomData<T> {
         fn default() -> PhantomData<T> { PhantomData }
     }
+    impl<T: ?Sized> StructuralPartialEq for PhantomData<T> {}
     impl<T: ?Sized> crate::cmp::PartialEq for PhantomData<T> {
         fn eq(&self, _other: &PhantomData<T>) -> bool { true }
     }
@@ -1783,6 +1784,7 @@ pub mod pin {
         }
     }
 
+    impl<Ptr: crate::ops::LegacyReceiver> crate::ops::LegacyReceiver for Pin<Ptr> {}
     unsafe impl<Ptr: crate::ops::DerefPure> crate::ops::DerefPure for Pin<Ptr> {}
     const impl<Ptr: Deref> Deref for Pin<Ptr> {
         type Target = Ptr::Target;

@@ -394,7 +394,7 @@ impl<'a> Parser<'a> {
             false => self.expect_ident()?.0,
         };
         let alias = match self.eat_kw(Kw::As) {
-            true => Some(self.expect_ident()?.0),
+            true => Some(self.expect_ident_or_underscore()?.0),
             false => None,
         };
         let end = self.expect(&TokenKind::Semi)?;
@@ -696,7 +696,10 @@ impl<'a> Parser<'a> {
                         return Err(RustError::new(Phase::Parse, start, message));
                     }
                     Some(FnParam::Typed { pat, mut ty, span }) => {
-                        ty.for_each_impl(&mut |t| hide_impl(t, generics));
+                        // A foreign function has no parameters for types.
+                        if place != FnPlace::Extern {
+                            ty.for_each_impl(&mut |t| hide_impl(t, generics));
+                        }
                         params.push(FnParam::Typed { pat, ty, span });
                     }
                     // Only a body can use the list.
@@ -820,6 +823,14 @@ impl<'a> Parser<'a> {
         self.expect_kw(Kw::Fn)?;
         let (name, name_span) = self.expect_ident()?;
         let mut generics = self.parse_open_generics()?;
+        if let (FnPlace::Extern, Some(p)) = (place, generics.first()) {
+            let (kind, span) = match p {
+                GenericParam::Type(p) => ("type", p.span),
+                GenericParam::Const(p) => ("const", p.span),
+            };
+            let message = format!("foreign items may not have {kind} parameters");
+            return Err(RustError::new(Phase::Parse, span, message));
+        }
         let mut params;
         (params, call.is_variadic) = self.parse_params(place, &mut generics)?;
         if is_async && call.is_variadic {
@@ -1094,7 +1105,7 @@ impl<'a> Parser<'a> {
 
     fn parse_const_decl(&mut self, start: Span) -> Result<ConstDecl, RustError> {
         self.expect_kw(Kw::Const)?;
-        let (name, _) = self.expect_ident()?;
+        let (name, _) = self.expect_ident_or_underscore()?;
         self.expect(&TokenKind::Colon)?;
         let ty = self.parse_type()?;
         self.expect(&TokenKind::Eq)?;
@@ -1330,13 +1341,27 @@ impl<'a> Parser<'a> {
         Ok(generics)
     }
 
+    /// Whether the `<` after `impl` begins a type like `<T as Trait>::Name` and no parameters.
+    fn at_qualified_type(&self) -> bool {
+        use TokenKind::{Colon, Comma, Eq, Gt, Ident, Kw, Lifetime, Lt, Pound};
+        let is_params = match &self.peek(1).kind {
+            Gt | Pound | Lifetime(_) | Kw(crate::rust::token::Kw::Const) => true,
+            Ident(_) => matches!(self.peek(2).kind, Gt | Comma | Colon | Eq),
+            _ => false,
+        };
+        self.at(&Lt) && !is_params
+    }
+
     fn parse_impl_block(
         &mut self,
         mut is_const_impl: bool,
         start: Span,
     ) -> Result<ImplBlock, RustError> {
         self.expect_kw(Kw::Impl)?;
-        let generics = self.parse_open_generics()?;
+        let generics = match self.at_qualified_type() {
+            true => GenericParams::default(),
+            false => self.parse_open_generics()?,
+        };
         // `#![feature(const_trait_impl)]`: optional `const` / `[const]` trait impl qualifier.
         if self.at_kw(Kw::Const) {
             is_const_impl = true;
@@ -1389,6 +1414,7 @@ impl<'a> Parser<'a> {
         Ok(ImplBlock {
             is_negative,
             is_default: items.iter().any(|i| i.is_default),
+            is_derived: false,
             generics,
             where_clause,
             trait_path,
@@ -1551,7 +1577,7 @@ impl<'a> Parser<'a> {
             return Ok(UseTree::Path { prefix: name, rest });
         }
         let alias = match self.eat_kw(Kw::As) {
-            true => Some(self.expect_ident()?.0),
+            true => Some(self.expect_ident_or_underscore()?.0),
             false => None,
         };
         Ok(UseTree::Name { name, alias })

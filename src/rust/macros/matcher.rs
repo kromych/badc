@@ -11,8 +11,7 @@ use alloc::vec::Vec;
 use super::{Binding, Bindings, FragSpec, FragmentParser, MatcherItem, RepKind, collect_vars};
 use crate::rust::cursor::{Cursor, Mark};
 use crate::rust::diag::{Phase, RustError};
-use crate::rust::span::Edition;
-use crate::rust::token::{Delim, FragGroup, Kw, Token, TokenKind};
+use crate::rust::token::{Delim, FragGroup, Kw, Token, TokenKind, is_reserved};
 
 #[derive(Debug, Clone)]
 enum Step {
@@ -310,17 +309,6 @@ fn is_same(expected: &Token, token: &Token) -> bool {
         || !token.kind.is_literal() || expected.to_source_string() == token.to_source_string();
     let has_same_kind = expected.kind == token.kind && expected.is_raw == token.is_raw;
     !is_border && has_same_kind && has_same_text()
-}
-
-/// Whether the word is reserved in `edition` and no keyword of its own for the lexer.
-fn is_reserved(word: &str, edition: Edition) -> bool {
-    match word {
-        "_" | "abstract" | "become" | "box" | "do" | "final" | "macro" | "override" | "priv"
-        | "typeof" | "unsized" | "virtual" | "yield" => true,
-        "async" | "await" | "dyn" | "try" => edition >= Edition::E2018,
-        "gen" => edition >= Edition::E2024,
-        _ => false,
-    }
 }
 
 fn is_literal(kind: &TokenKind) -> bool {

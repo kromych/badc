@@ -8,7 +8,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::Sema;
-use super::generics::{GenericTypeId, GenericTypeKind, GenericTypeTemplate};
+use super::generics::{GenericTypeId, GenericTypeKind, GenericTypeTemplate, ReprAttr};
 use super::resolve::{has_attr, parse_repr_attrs};
 use super::typeck::defs::{AdtKind, CtorKind, Res, Scope};
 use super::typeck::ty::{AdtId, Args};
@@ -143,16 +143,22 @@ impl Sema {
         vis: Vis,
         span: Span,
     ) {
+        let (repr, errors) = parse_repr_attrs(&attrs);
+        let hint = attrs.iter().find(|a| a.path == ["repr"]);
         let decl = GenericTypeTemplate {
             mod_id,
             span,
             name: decl.name,
             generics: decl.generics,
-            repr: parse_repr_attrs(&attrs),
+            repr,
             kind: GenericTypeKind::Adt {
                 name_span: decl.name_span,
                 where_clause: decl.where_clause,
                 body: decl.body,
+                hints: hint.map(|a| ReprAttr {
+                    span: a.span,
+                    errors,
+                }),
             },
         };
         self.declare_nominal(Rc::new(decl), attrs, vis);

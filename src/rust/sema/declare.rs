@@ -80,9 +80,15 @@ impl Sema {
         let mut own: Vec<TypeId> = self.plain_types.keys().copied().collect();
         own.retain(|&id| self.is_own(AdtId::Plain(id)));
         own.sort_unstable();
-        let results = own
-            .into_iter()
-            .map(|id| self.demand_layout(id, Span::DUMMY));
+        let lay_out = |id| {
+            // The bounds of a type with lifetimes need not hold, if nothing uses the type.
+            let preds = self.adt_preds(AdtId::Plain(id))?;
+            match self.can_hold(&preds, &[])? {
+                true => self.demand_layout(id, Span::DUMMY),
+                false => Ok(()),
+            }
+        };
+        let results = own.into_iter().map(lay_out);
         results.filter_map(Result::err).collect()
     }
 

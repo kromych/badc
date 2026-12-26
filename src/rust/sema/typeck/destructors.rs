@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 
 use super::super::Sema;
 use super::declared::{ImplId, ImplLifetimes};
-use super::defs::{AdtKind, Head, Res};
+use super::defs::{Head, Res};
 use super::lifetimes::{Longer, Lt, LtPred, LtTy, Outlives};
 use super::select::{Cx, Holds};
 use super::ty::*;
@@ -65,11 +65,7 @@ impl Sema {
         }
         let env = self.adt_preds(id)?;
         let env: Vec<Pred> = env.iter().map(|p| p.subst(&mut self.tys, &args)).collect();
-        let kind = match self.adt_info(id)?.kind {
-            AdtKind::Enum => "enum",
-            AdtKind::Union => "union",
-            AdtKind::Struct | AdtKind::Foreign => "struct",
-        };
+        let kind = self.adt_info(id)?.kind.noun();
         let told = self.told_params(&of.demands.preds, &args)?;
         let mut own = info.generics.identity(&mut self.tys);
         for (i, t) in &told {

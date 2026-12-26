@@ -313,7 +313,11 @@ impl Analyzer {
             TypeExprKind::Named { path, generic_args } => {
                 self.resolve_named_type(path, generic_args, te.span)
             }
-            TypeExprKind::TypeAssoc { ty, prop } => {
+            TypeExprKind::TypeAssoc {
+                ty,
+                prop,
+                prop_span,
+            } => {
                 let tid = self.resolve_type(ty);
                 if let Some(ConstVal::Typeid(raw)) = self.eval_type_prop_const(tid, prop)
                     && let Some(inner) = self.find_type_by_stable_id(raw)
@@ -322,7 +326,7 @@ impl Analyzer {
                 }
                 let name = super::eval::short_type_display(&self.types, tid);
                 self.err(
-                    te.span,
+                    *prop_span,
                     format!("'{prop}' is not a valid property for '{name}'."),
                 );
                 TypeId::INT

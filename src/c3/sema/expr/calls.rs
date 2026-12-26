@@ -75,7 +75,7 @@ impl Analyzer {
         let args = expanded_args.as_slice();
 
         if args.len() == 1
-            && let ExprKind::TypeProp { ty, prop } = &callee.kind
+            && let ExprKind::TypeProp { ty, prop, .. } = &callee.kind
             && matches!(prop.as_str(), "has_tag" | "get_tag")
         {
             let tid = self.resolve_type(ty);
@@ -91,7 +91,7 @@ impl Analyzer {
         }
 
         // `Type::is_generic(Template)` compile-time predicate in runtime/contract expressions.
-        if let ExprKind::TypeProp { ty, prop } = &callee.kind
+        if let ExprKind::TypeProp { ty, prop, .. } = &callee.kind
             && prop == "is_generic"
         {
             let tid = self.resolve_type(ty);

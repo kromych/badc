@@ -444,7 +444,11 @@ impl Analyzer {
                 body,
             } => self.check_lambda(ret.as_ref(), params, attrs, body, expected, span),
             ExprKind::Lengthof(sub) => self.check_lengthof(sub, span),
-            ExprKind::TypeProp { ty, prop } => self.check_type_prop(ty, prop, expected, span),
+            ExprKind::TypeProp {
+                ty,
+                prop,
+                prop_span,
+            } => self.check_type_prop(ty, prop, *prop_span, expected, span),
             ExprKind::TypeAccess { ty, name } => self.check_type_access(ty, name, expected, span),
             ExprKind::TypePropEval { ty, prop_expr } => {
                 if let Some(name) = self.eval_const_str_name(prop_expr) {
@@ -1423,7 +1427,7 @@ impl Analyzer {
                 },
                 span,
             };
-            return self.check_type_prop(&te, &segments[1], None, span);
+            return self.check_type_prop(&te, &segments[1], span, None, span);
         }
         if segments.len() == 1 && !generic_args.is_empty() {
             let name = &segments[0];

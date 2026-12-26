@@ -3593,7 +3593,7 @@ impl Analyzer {
                 *op == AssignOp::Assign
                     && matches!(
                         &lhs.kind,
-                        ExprKind::TypeProp { ty, prop }
+                        ExprKind::TypeProp { ty, prop, .. }
                             if prop == "typeid"
                                 && matches!(
                                     &ty.kind,

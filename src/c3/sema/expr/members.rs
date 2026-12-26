@@ -206,6 +206,7 @@ impl Analyzer {
         &mut self,
         ty: &crate::c3::ast::TypeExpr,
         prop: &str,
+        prop_span: Span,
         expected: Option<TypeId>,
         span: Span,
     ) -> TypedExpr {
@@ -231,15 +232,15 @@ impl Analyzer {
                 matches!(prop, "kind" | "qname")
             };
             if !allowed {
-                return self.invalid_type_property(tid, prop, expected, span);
+                return self.invalid_type_property(tid, prop, prop_span, expected, span);
             }
         }
         if !TYPE_PROPERTIES.contains(&prop) {
-            return self.invalid_type_property(tid, prop, expected, span);
+            return self.invalid_type_property(tid, prop, prop_span, expected, span);
         }
         match self.eval_type_prop_const(tid, prop) {
             Some(cv) => self.typed_type_const(tid, prop, cv, expected, span),
-            None => self.invalid_type_property(tid, prop, expected, span),
+            None => self.invalid_type_property(tid, prop, prop_span, expected, span),
         }
     }
 
@@ -247,6 +248,7 @@ impl Analyzer {
         &mut self,
         tid: TypeId,
         prop: &str,
+        prop_span: Span,
         expected: Option<TypeId>,
         span: Span,
     ) -> TypedExpr {
@@ -258,7 +260,7 @@ impl Analyzer {
             ),
             "is_generic" => self.err(span, "A tag name must be given."),
             _ => self.err(
-                span,
+                prop_span,
                 format!("'{prop}' is not a valid property for '{tdisp}'."),
             ),
         }
@@ -1209,7 +1211,7 @@ impl Analyzer {
         prop_name: &str,
     ) -> Option<TypeId> {
         match &callee.kind {
-            ExprKind::TypeProp { ty, prop } if prop == prop_name => {
+            ExprKind::TypeProp { ty, prop, .. } if prop == prop_name => {
                 let tid = self.resolve_type(ty);
                 if matches!(self.types.get(tid).kind, TypeKind::Enum(_)) {
                     Some(tid)

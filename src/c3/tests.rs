@@ -8846,6 +8846,21 @@ fn type_properties_distinguish_builtin_and_user_defined_receivers() {
 
 #[test]
 fn terminal_type_properties_require_an_applicable_receiver() {
+    for source in [
+        "alias Bad = int::inner;",
+        "fn void f() { var $x = (int::\n inner); }",
+    ] {
+        let errors = analyze(source).expect_err(source);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].span.start as usize, source.find("inner").unwrap());
+    }
+    for member in ["typeid", "int"] {
+        let source = format!("fn void f() {{ var $x = int.{member}; }}");
+        let errors = parse(&source).expect_err(&source);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].message, "A type can't appear here.");
+        assert_eq!(errors[0].span.start as usize, source.rfind(member).unwrap());
+    }
     for (ty, prop) in [
         ("int", "inner"),
         ("int", "returns"),
@@ -8857,16 +8872,14 @@ fn terminal_type_properties_require_an_applicable_receiver() {
         let src = format!("fn void f() {{ var $x = {ty}::{prop}; }}");
         let errors = analyze(&src).expect_err(&src);
         let expected = format!("'{prop}' is not a valid property for '{ty}'.");
-        assert!(
-            errors.iter().any(|e| e.message == expected),
-            "{src}: {errors:?}"
-        );
+        assert_eq!(errors.len(), 1, "{src}: {errors:?}");
+        assert_eq!(errors[0].message, expected, "{src}");
+        assert_eq!(errors[0].span.start as usize, src.find(prop).unwrap());
     }
     for stmt in ["int[2]::inner x;", "var $x = int[2]::inner::size;"] {
         let src = format!("fn void f() {{ {stmt} }}");
         analyze(&src).expect_err("a typeid property is a value");
     }
-    analyze("alias Bad = int::inner;").expect_err("inner requires a compound type");
     analyze("alias Op = fn int(); alias Ret = Op::returns; alias Elem = int[2]::inner; fn void f() { var $x = int[2]::inner; var $y = Op::returns; }")
         .expect("array element and function return types");
 }

@@ -306,6 +306,7 @@ impl Parser {
                         kind: TypeExprKind::TypeAssoc {
                             ty: Box::new(ty),
                             prop,
+                            prop_span: psp,
                         },
                         span,
                     };

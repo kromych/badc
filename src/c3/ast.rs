@@ -495,6 +495,7 @@ pub enum TypeExprKind {
     TypeAssoc {
         ty: Box<TypeExpr>,
         prop: String,
+        prop_span: Span,
     },
     Simd(Box<TypeExpr>),
 }
@@ -877,6 +878,7 @@ pub enum ExprKind {
     TypeProp {
         ty: TypeExpr,
         prop: String,
+        prop_span: Span,
     },
     /// `Type.name`: an enum constant, a member, or a method of the type.
     TypeAccess {

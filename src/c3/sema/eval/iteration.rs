@@ -76,7 +76,7 @@ impl Analyzer {
         {
             return super::super::builtins::builtin_min_arity(name).is_some();
         }
-        if let ExprKind::TypeProp { ty, prop } = &expr.kind
+        if let ExprKind::TypeProp { ty, prop, .. } = &expr.kind
             && prop == "members"
         {
             let err_mark = self.errors.len();
@@ -240,7 +240,7 @@ impl Analyzer {
                 .iter()
                 .map(|e| self.checked_const(e, None).map(|(_, v)| v))
                 .collect(),
-            ExprKind::TypeProp { ty, prop } => {
+            ExprKind::TypeProp { ty, prop, .. } => {
                 let tid = self.resolve_type(ty);
                 let unw = self.types.unwrap_distinct(tid);
                 if prop == "params" {
@@ -469,7 +469,7 @@ impl Analyzer {
             }
             ExprKind::Assign { op, lhs, rhs } => {
                 if *op == AssignOp::Assign
-                    && let ExprKind::TypeProp { ty, prop } = &lhs.kind
+                    && let ExprKind::TypeProp { ty, prop, .. } = &lhs.kind
                     && prop == "typeid"
                     && let crate::c3::ast::TypeExprKind::Named { path, generic_args } = &ty.kind
                     && generic_args.is_empty()

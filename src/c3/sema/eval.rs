@@ -28,7 +28,7 @@ pub(crate) type DesignatedPlace = (
 impl Analyzer {
     pub(crate) fn resolve_type_or_expr_type(&mut self, expr: &Expr) -> TypeId {
         match &expr.kind {
-            ExprKind::TypeProp { ty, prop } if prop == "typeid" => self.resolve_type(ty),
+            ExprKind::TypeProp { ty, prop, .. } if prop == "typeid" => self.resolve_type(ty),
             ExprKind::CtVaarg(idx_e) => self
                 .eval_const_int(idx_e)
                 .and_then(|idx| usize::try_from(idx).ok())
@@ -150,7 +150,7 @@ impl Analyzer {
 
     pub(crate) fn try_resolve_expr_as_type_id(&mut self, expr: &Expr) -> Option<TypeId> {
         match &expr.kind {
-            ExprKind::TypeProp { ty, prop } if prop == "typeid" => Some(self.resolve_type(ty)),
+            ExprKind::TypeProp { ty, prop, .. } if prop == "typeid" => Some(self.resolve_type(ty)),
             ExprKind::Ident(name) => {
                 if name.starts_with('#')
                     && let Some(binding) = self
@@ -388,7 +388,7 @@ impl Analyzer {
             } => self.eval_const_path_expr(segments, generic_args, expr.span),
             ExprKind::TypedInit { .. } => self.checked_init_value(expr).map(|(_, v)| v),
             ExprKind::Assign { .. } => self.eval_const_assign_expr(expr),
-            ExprKind::TypeProp { ty, prop } if TYPE_PROPERTIES.contains(&prop.as_str()) => {
+            ExprKind::TypeProp { ty, prop, .. } if TYPE_PROPERTIES.contains(&prop.as_str()) => {
                 let tid = self.resolve_type(ty);
                 self.eval_type_prop_const(tid, prop)
             }
@@ -844,7 +844,7 @@ impl Analyzer {
         {
             return self.tag_query_const(&owner, name, &args[0].value);
         }
-        if let ExprKind::TypeProp { ty, prop } = &callee.kind
+        if let ExprKind::TypeProp { ty, prop, .. } = &callee.kind
             && matches!(prop.as_str(), "has_tag" | "get_tag")
             && args.len() == 1
         {
@@ -879,7 +879,7 @@ impl Analyzer {
             return self.eval_const_bitcast(Some(src_ty), val, target);
         }
         if args.len() == 1
-            && let ExprKind::TypeProp { ty, prop } = &callee.kind
+            && let ExprKind::TypeProp { ty, prop, .. } = &callee.kind
             && prop == "is_generic"
         {
             let tid = self.resolve_type(ty);
@@ -1430,7 +1430,7 @@ impl Analyzer {
                 };
                 Some((rty, cv))
             }
-            ExprKind::TypeProp { ty, prop } if TYPE_PROPERTIES.contains(&prop.as_str()) => {
+            ExprKind::TypeProp { ty, prop, .. } if TYPE_PROPERTIES.contains(&prop.as_str()) => {
                 let tid = self.resolve_type(ty);
                 let cv = self.eval_type_prop_const(tid, prop)?;
                 let rty = if prop == "kind" {
@@ -2022,7 +2022,7 @@ impl Analyzer {
     /// (struct, union, array, vector) or scalar `ConstVal` for enum associated
     /// values and static initializers.
     pub(crate) fn ct_foreach_enum_item_ty(&mut self, iterable: &Expr) -> Option<TypeId> {
-        if let ExprKind::TypeProp { ty, prop } = &iterable.kind
+        if let ExprKind::TypeProp { ty, prop, .. } = &iterable.kind
             && prop == "values"
         {
             let etid = self.resolve_type(ty);

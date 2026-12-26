@@ -114,7 +114,7 @@ impl Analyzer {
                         let p = segments[..segments.len() - 1].join("::");
                         Some((Some(p), segments.last().unwrap().as_str()))
                     }
-                    ExprKind::TypeProp { ty, prop } if prop == "typeid" => match &ty.kind {
+                    ExprKind::TypeProp { ty, prop, .. } if prop == "typeid" => match &ty.kind {
                         crate::c3::ast::TypeExprKind::Named { path, .. } if path.len() == 1 => {
                             Some((None, path[0].as_str()))
                         }
@@ -1489,6 +1489,7 @@ impl Analyzer {
             ExprKind::TypeProp {
                 ty: arg_ty,
                 prop: arg_prop,
+                ..
             } if arg_prop == "typeid" => match &arg_ty.kind {
                 TypeExprKind::Named { path, generic_args }
                     if generic_args.is_empty() && !path.is_empty() =>

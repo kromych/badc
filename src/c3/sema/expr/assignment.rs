@@ -2031,7 +2031,7 @@ impl Analyzer {
                 .map(|(e, _)| e)
                 .or_else(|| self.types.vector_info(bty).map(|(e, _)| e))
                 .or_else(|| self.types.slice_elem(bty))
-        } else if let ExprKind::TypeProp { ty, prop } = &base.kind
+        } else if let ExprKind::TypeProp { ty, prop, .. } = &base.kind
             && prop == "values"
         {
             Some(self.resolve_type(ty))

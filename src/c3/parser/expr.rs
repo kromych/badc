@@ -1399,9 +1399,18 @@ impl Parser {
     fn parse_type_prop_or_typed_init(&mut self, ty: TypeExpr) -> Expr {
         // Associated types can supply an alias or a generic argument. As
         // expressions they are typeid queries subject to property checks.
-        if let TypeExprKind::TypeAssoc { ty: base, prop } = ty.kind {
+        if let TypeExprKind::TypeAssoc {
+            ty: base,
+            prop,
+            prop_span,
+        } = ty.kind
+        {
             return Expr {
-                kind: ExprKind::TypeProp { ty: *base, prop },
+                kind: ExprKind::TypeProp {
+                    ty: *base,
+                    prop,
+                    prop_span,
+                },
                 span: ty.span,
             };
         }
@@ -1426,10 +1435,13 @@ impl Parser {
             }
             let next = self.peek().clone();
             if is_access {
-                if next.kind == TokenKind::Typeid {
+                let (name, nspan) = if next.kind.is_primitive_type() {
                     self.err(next.span, "A type can't appear here.");
-                }
-                let (name, nspan) = self.expect_any_ident("member or method name");
+                    self.bump();
+                    (self.source_text(next.span.start, next.span.end), next.span)
+                } else {
+                    self.expect_any_ident("member or method name")
+                };
                 let span = ty.span.merge(nspan);
                 return Expr {
                     kind: ExprKind::TypeAccess { ty, name },
@@ -1453,7 +1465,11 @@ impl Parser {
             };
             let span = ty.span.merge(pspan);
             return Expr {
-                kind: ExprKind::TypeProp { ty, prop },
+                kind: ExprKind::TypeProp {
+                    ty,
+                    prop,
+                    prop_span: pspan,
+                },
                 span,
             };
         }
@@ -1463,6 +1479,7 @@ impl Parser {
             kind: ExprKind::TypeProp {
                 ty,
                 prop: String::from("typeid"),
+                prop_span: span,
             },
             span,
         }

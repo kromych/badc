@@ -1577,60 +1577,36 @@ impl Analyzer {
                 .unwrap_or(32);
             return self.wrap_scalar_shift_safety(op, l, r, lty, shift_ty, lhs_bits, span);
         }
-        // A distinct or constset integer combined with a constant integer keeps its type.
-        if self.is_distinct_int(l.ty)
-            && !self.is_distinct_int(r.ty)
-            && self.types.is_int(r.ty)
-            && matches!(
-                r.kind,
-                TypedExprKind::Const(ConstVal::Int(_) | ConstVal::Uint(_))
-            )
-        {
-            let lty = l.ty;
-            let r_coerced = TypedExpr {
-                kind: TypedExprKind::Cast {
-                    from: r.ty,
-                    to: lty,
-                    expr: Box::new(r),
-                },
-                ty: lty,
-                span,
+        // A distinct integer keeps its type when paired with a representable
+        // constant. Check the narrowing before building a cast in either order.
+        let constant_for = |value: &TypedExpr, ty: TypeId| {
+            self.is_distinct_int(ty)
+                && !self.is_distinct_int(value.ty)
+                && self.types.is_int(value.ty)
+                && self.eval_typed_const_num(value).is_some()
+        };
+        let target = if constant_for(&r, l.ty) {
+            Some((l.ty, true))
+        } else if constant_for(&l, r.ty) {
+            Some((r.ty, false))
+        } else {
+            None
+        };
+        if let Some((ty, right)) = target {
+            let operand = if right { &r } else { &l };
+            self.check_implicit_numeric_cast(operand, self.types.underlying_repr(ty));
+            let (lhs, rhs) = if right {
+                (l, self.cast_internal(r, ty))
+            } else {
+                (self.cast_internal(l, ty), r)
             };
             return TypedExpr {
                 kind: TypedExprKind::Binary {
                     op,
-                    lhs: Box::new(l),
-                    rhs: Box::new(r_coerced),
+                    lhs: Box::new(lhs),
+                    rhs: Box::new(rhs),
                 },
-                ty: lty,
-                span,
-            };
-        }
-        if self.is_distinct_int(r.ty)
-            && !self.is_distinct_int(l.ty)
-            && self.types.is_int(l.ty)
-            && matches!(
-                l.kind,
-                TypedExprKind::Const(ConstVal::Int(_) | ConstVal::Uint(_))
-            )
-        {
-            let rty = r.ty;
-            let l_coerced = TypedExpr {
-                kind: TypedExprKind::Cast {
-                    from: l.ty,
-                    to: rty,
-                    expr: Box::new(l),
-                },
-                ty: rty,
-                span,
-            };
-            return TypedExpr {
-                kind: TypedExprKind::Binary {
-                    op,
-                    lhs: Box::new(l_coerced),
-                    rhs: Box::new(r),
-                },
-                ty: rty,
+                ty,
                 span,
             };
         }

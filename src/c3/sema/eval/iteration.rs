@@ -486,18 +486,16 @@ impl Analyzer {
         rhs: &Expr,
         span: crate::c3::span::Span,
     ) {
-        if let Some(&ty) = self.ct_var_types.get(name)
-            && let TypeKind::Distinct { inner, .. } = self.types.get(ty).kind
-            && self.types.is_int(inner)
-            && let Some(left) = self.ct_var_env.get(name).cloned()
-            && let Some((_, right)) = self.checked_const(rhs, None)
-            && let Some(value) = self.fold_binary(op, left, right, inner)
-        {
-            self.ct_var_env.insert(String::from(name), value);
-            return;
-        }
         let mark = self.errors.len();
-        match self.ct_binary_value(op, lhs, rhs, span, None) {
+        let bin = Expr {
+            kind: ExprKind::Binary {
+                op,
+                lhs: alloc::boxed::Box::new(lhs.clone()),
+                rhs: alloc::boxed::Box::new(rhs.clone()),
+            },
+            span,
+        };
+        match self.checked_const(&bin, None) {
             Some((ty, v)) => {
                 self.ct_var_types.insert(String::from(name), ty);
                 self.ct_var_env.insert(String::from(name), v);
@@ -510,24 +508,5 @@ impl Analyzer {
             }
             None => {}
         }
-    }
-
-    fn ct_binary_value(
-        &mut self,
-        op: BinaryOp,
-        lhs: &Expr,
-        rhs: &Expr,
-        span: crate::c3::span::Span,
-        expected: Option<TypeId>,
-    ) -> Option<(TypeId, ConstVal)> {
-        let bin = Expr {
-            kind: ExprKind::Binary {
-                op,
-                lhs: alloc::boxed::Box::new(lhs.clone()),
-                rhs: alloc::boxed::Box::new(rhs.clone()),
-            },
-            span,
-        };
-        self.checked_const(&bin, expected)
     }
 }

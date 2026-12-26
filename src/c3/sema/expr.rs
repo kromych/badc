@@ -1103,10 +1103,12 @@ impl Analyzer {
                 if let Some(et_raw) = expected {
                     let et = self.types.unwrap_optional(et_raw);
                     let et_base = self.types.unwrap_distinct(et);
-                    if matches!(
-                        self.types.get(et_base).kind,
-                        TypeKind::Int { .. } | TypeKind::Float { .. }
-                    ) && super::validate_casts::unsigned_int_fits_type(&self.types, v, et_base)
+                    if !self.types.is_non_inline_distinct(et)
+                        && matches!(
+                            self.types.get(et_base).kind,
+                            TypeKind::Int { .. } | TypeKind::Float { .. }
+                        )
+                        && super::validate_casts::unsigned_int_fits_type(&self.types, v, et_base)
                     {
                         et
                     } else if v <= i32::MAX as u128 {

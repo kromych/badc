@@ -1959,6 +1959,25 @@ fn compile_time_element_updates_resolve_the_slot_once() {
 }
 
 #[test]
+fn distinct_integer_updates_check_the_same_operand_at_compile_time_and_runtime() {
+    for name in ["n", "$n"] {
+        let check = |body: &str| {
+            let src =
+                format!("typedef Count = int; fn void f() {{ Count {name} = (Count)2; {body} }}");
+            analyze(&src)
+        };
+        check(&format!("{name} += (short)1; {name} -= 1;"))
+            .expect("representable integer operands");
+        check(&format!("{name} += 2147483648l;"))
+            .expect_err("a wide constant cannot be narrowed to Count");
+    }
+    for decl in ["Count n = 2;", "Count $n = 2;"] {
+        analyze(&format!("typedef Count = int; fn void f() {{ {decl} }}"))
+            .expect_err("an integer initializer needs a cast to the distinct type");
+    }
+}
+
+#[test]
 fn vector_broadcasts_are_contextual() {
     for body in [
         "int[<2>] v; v = x;",
@@ -6029,7 +6048,7 @@ fn types_optionals_operators_inline_methods_and_errors() {
             // 5. Inline distinct vs strict distinct
             InlineInt ii = 12;
             int plain = ii;
-            Meter m = 5;
+            Meter m = (Meter)5;
             if (plain != 12 || (int)m != 5) return 13;
 
             // 6. Labeled `if` and nested loop break
@@ -6057,7 +6076,7 @@ fn types_optionals_operators_inline_methods_and_errors() {
     // Negative diagnostics checks:
     let bad_cases = [
         // Distinct non-inline cannot convert implicitly to int
-        "typedef Meter = int; fn int main() { Meter m = 5; int x = m; return x; }",
+        "typedef Meter = int; fn int main() { Meter m = (Meter)5; int x = m; return x; }",
         // int cannot implicitly convert to distinct or inline distinct
         "typedef InlineInt = inline int; fn int main() { int x = 5; InlineInt m = x; return (int)m; }",
         // Float to int narrowing requires cast
@@ -6940,7 +6959,7 @@ fn bitstructs_lifted_calls_casts_defers_upcasts_and_operator_lookup() {
             void_opt_contract()!!;
 
             // (28) & (32): $Typefrom(METERS_TID), Meters * 3, symmetric 5 != TagBox
-            $Typefrom(METERS_TID) m1 = 4;
+            $Typefrom(METERS_TID) m1 = (Meters)4;
             Meters m2 = m1 * 3;
             if ((int)m2 != 12) return 25;
             TagBox tb = { 5 };

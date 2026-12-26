@@ -65,22 +65,15 @@ mod __auto_traits {
     owners! {
         crate::vec::Vec, <T>;
         crate::vec::IntoIter, <T>;
-        crate::option::Iter, <T>;
-        crate::option::IterMut, <T>;
     }
 
-    /// The same for types that hold mutable references, which are not `UnwindSafe`.
-    macro_rules! borrowers {
-        ($($name:path, <$($t:ident),*>;)*) => { $(
-            unsafe impl<$($t: Send),*> Send for $name<$($t),*> {}
-            unsafe impl<$($t: Sync),*> Sync for $name<$($t),*> {}
-            impl<$($t),*> !UnwindSafe for $name<$($t),*> {}
-        )* };
-    }
-    borrowers! {
-        crate::collections::hash_map::IterMut, <K, V>;
-        crate::collections::hash_map::ValuesMut, <K, V>;
-    }
+    // These hold mutable references.
+    unsafe impl<K: Send, V: Send> Send for crate::collections::hash_map::IterMut<'_, K, V> {}
+    unsafe impl<K: Sync, V: Sync> Sync for crate::collections::hash_map::IterMut<'_, K, V> {}
+    impl<K, V> !UnwindSafe for crate::collections::hash_map::IterMut<'_, K, V> {}
+    unsafe impl<K: Send, V: Send> Send for crate::collections::hash_map::ValuesMut<'_, K, V> {}
+    unsafe impl<K: Sync, V: Sync> Sync for crate::collections::hash_map::ValuesMut<'_, K, V> {}
+    impl<K, V> !UnwindSafe for crate::collections::hash_map::ValuesMut<'_, K, V> {}
     unsafe impl<T: Send> Send for crate::collections::vec_deque::Drain<'_, T> {}
     unsafe impl<T: Sync> Sync for crate::collections::vec_deque::Drain<'_, T> {}
     impl<T: RefUnwindSafe> UnwindSafe for crate::collections::vec_deque::Drain<'_, T> {}

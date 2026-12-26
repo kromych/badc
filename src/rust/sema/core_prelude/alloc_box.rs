@@ -727,7 +727,10 @@ pub mod boxed {
             Box { __ptr: raw }
         }
 
-        pub fn leak(b: Box<T>) -> &mut T {
+        pub fn leak<'a>(b: Box<T>) -> &'a mut T
+        where
+            T: 'a,
+        {
             unsafe { &mut *Box::into_raw(b) }
         }
 
@@ -852,8 +855,8 @@ pub mod boxed {
         }
     }
 
-    impl<T: crate::clone::Clone> crate::convert::From<crate::borrow::Cow<[T]>> for Box<[T]> {
-        fn from(c: crate::borrow::Cow<[T]>) -> Box<[T]> {
+    impl<T: crate::clone::Clone> crate::convert::From<crate::borrow::Cow<'_, [T]>> for Box<[T]> {
+        fn from(c: crate::borrow::Cow<'_, [T]>) -> Box<[T]> {
             match c {
                 crate::borrow::Cow::Borrowed(s) => <Box<[T]> as crate::convert::From<&[T]>>::from(s),
                 crate::borrow::Cow::Owned(v) => v.into_boxed_slice(),
@@ -861,8 +864,8 @@ pub mod boxed {
         }
     }
 
-    impl crate::convert::From<crate::borrow::Cow<str>> for Box<str> {
-        fn from(c: crate::borrow::Cow<str>) -> Box<str> {
+    impl crate::convert::From<crate::borrow::Cow<'_, str>> for Box<str> {
+        fn from(c: crate::borrow::Cow<'_, str>) -> Box<str> {
             match c {
                 crate::borrow::Cow::Borrowed(s) => <Box<str> as crate::convert::From<&str>>::from(s),
                 crate::borrow::Cow::Owned(s) => s.into_boxed_str(),

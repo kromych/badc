@@ -178,7 +178,7 @@ impl Sema {
         let mut of = |module, name| self.library_fn(module, name);
         let (enter, resume) = (of("$unwind", "enter")?, of("$unwind", "resume")?);
         let cannot_unwind = of("panicking", "panic_cannot_unwind")?;
-        let table = of("$unwind", "frames")?;
+        let table = of("$unwind", "table")?;
         let of_frames = enter.zip(resume).zip(cannot_unwind).zip(table);
         Ok(
             of_frames.map(|(((enter, resume), cannot_unwind), table)| HirUnwind {
@@ -280,8 +280,8 @@ impl Sema {
         let decl = FnDecl {
             name,
             name_span: span,
-            generics: Vec::new(),
-            where_clause: Vec::new(),
+            generics: GenericParams::default(),
+            where_clause: WhereClause::default(),
             call: CallKind::default(),
             is_const: false,
             params: Rc::new([]),

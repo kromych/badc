@@ -759,3 +759,47 @@ heap
 ordered map
 hash map
 hash set
+== a panic goes through functions in sections of their own
+use std::panic::{catch_unwind, resume_unwind};
+
+struct Note(&'static str);
+impl Drop for Note {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+#[cfg_attr(target_vendor = "apple", unsafe(link_section = "__TEXT,__own_a"))]
+#[cfg_attr(not(target_vendor = "apple"), unsafe(link_section = ".own.a"))]
+#[inline(never)]
+fn first(n: i32) -> i32 {
+    let _note = Note("first");
+    second(n) + 1
+}
+#[cfg_attr(target_vendor = "apple", unsafe(link_section = "__TEXT,__own_b"))]
+#[cfg_attr(not(target_vendor = "apple"), unsafe(link_section = ".own.b"))]
+#[inline(never)]
+fn second(n: i32) -> i32 {
+    let _note = Note("second");
+    third(n) + 1
+}
+#[inline(never)]
+fn third(n: i32) -> i32 {
+    let _note = Note("third");
+    if n > 1 {
+        resume_unwind(Box::new(n));
+    }
+    n
+}
+fn main() {
+    println!("{:?}", catch_unwind(|| first(1)).ok());
+    println!("{:?}", catch_unwind(|| first(2)).unwrap_err().downcast_ref::<i32>());
+}
+-- prints
+drop third
+drop second
+drop first
+Some(3)
+drop third
+drop second
+drop first
+Some(2)

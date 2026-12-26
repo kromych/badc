@@ -45,7 +45,7 @@ pub use cfg::CfgContext;
 use expand::CallSite;
 use files::{Dirs, ModuleFile};
 
-pub(crate) type GenericArgList = (Vec<GenericArg>, Vec<AssocConstraint>);
+pub(crate) type GenericArgList = (GenericArgs, Vec<AssocConstraint>);
 
 const MAX_NESTING: usize = 256;
 

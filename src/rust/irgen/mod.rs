@@ -104,6 +104,7 @@ pub fn lower_to_program(hir: &HirProgram, target: Target, opts: LowerOptions) ->
     ctx.layout_vtables();
     ctx.layout_globals();
     ctx.emit_freestanding_alloc_fns();
+    ctx.emit_frame_tables();
     ctx.lower_all_fns();
     ctx.emit_entry_wrapper();
     ctx.finish()
@@ -176,6 +177,7 @@ pub fn lower_to_program_consuming(
     ctx.layout_vtables();
     ctx.layout_globals();
     ctx.emit_freestanding_alloc_fns();
+    ctx.emit_frame_tables();
     ctx.lower_all_fns_consuming(&mut fn_bodies);
     ctx.emit_entry_wrapper();
     ctx.finish()
@@ -301,6 +303,8 @@ pub(crate) struct ModuleIrGen<'a> {
     /// The functions that a panic can leave.
     pub(crate) panicking: Vec<bool>,
     pub(crate) freestanding_alloc_pcs: Option<alloc_fs::FreestandingAllocPcs>,
+    /// The entries of the tables of the frames, by the sections whose code they describe.
+    frame_tables: Vec<(Option<String>, usize)>,
 }
 
 impl<'a> ModuleIrGen<'a> {
@@ -382,6 +386,7 @@ impl<'a> ModuleIrGen<'a> {
             asm_sym_globals: reach.asm_sym_globals,
             panicking: reach.panicking,
             freestanding_alloc_pcs: None,
+            frame_tables: Vec::new(),
         }
     }
 
@@ -813,6 +818,7 @@ impl<'a> ModuleIrGen<'a> {
         }
 
         self.predeclare_freestanding_alloc();
+        self.predeclare_frame_tables();
 
         for ef in &self.hir.extern_fns {
             if !self.reachable_externs[ef.id.0 as usize] {
@@ -1039,19 +1045,21 @@ impl<'a> ModuleIrGen<'a> {
         }
     }
 
-    fn finish_fn(&self, ssa: &mut FunctionSsa, f: &HirFn) {
-        set_head(ssa, &f.head);
+    fn lower_fn(&mut self, f: &HirFn) {
+        let mut ssa = match self.hir.unwind {
+            Some(u) if u.table == f.id => self.frame_table_fn(f),
+            _ => expr::lower_fn(self, f),
+        };
+        set_head(&mut ssa, &f.head);
         ssa.leaves_frames = self.hir.unwind.is_some_and(|u| u.enter == f.id);
+        self.ssa_funcs.push(ssa);
     }
 
     fn lower_all_fns(&mut self) {
         for f in &self.hir.fns {
-            if !self.reachable_fns[f.id.0 as usize] {
-                continue;
+            if self.reachable_fns[f.id.0 as usize] {
+                self.lower_fn(f);
             }
-            let mut ssa = expr::lower_fn(self, f);
-            self.finish_fn(&mut ssa, f);
-            self.ssa_funcs.push(ssa);
         }
     }
 
@@ -1060,16 +1068,14 @@ impl<'a> ModuleIrGen<'a> {
             let Some(taken) = body_slot.take() else {
                 continue;
             };
-            let tmp = HirFn {
+            let f = HirFn {
                 body: taken.body,
                 locals: taken.locals,
                 cleanups: taken.cleanups,
                 async_meta: taken.async_meta,
                 ..self.hir.fns[idx].clone()
             };
-            let mut ssa = expr::lower_fn(self, &tmp);
-            self.finish_fn(&mut ssa, &tmp);
-            self.ssa_funcs.push(ssa);
+            self.lower_fn(&f);
         }
     }
 
@@ -1140,7 +1146,7 @@ impl<'a> ModuleIrGen<'a> {
         let unwind = self.hir.unwind.map(|u| UnwindFns {
             enter: self.entry_of(u.enter),
             resume: self.entry_of(u.resume),
-            table: self.entry_of(u.table),
+            tables: self.frame_tables.iter().map(|t| t.1).collect(),
         });
         type DylibGroup = (String, String, Vec<(usize, Binding)>);
         let mut dylib_groups: Vec<DylibGroup> = Vec::new();

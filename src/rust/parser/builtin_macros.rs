@@ -266,6 +266,7 @@ fn literal_text(literal: &ExprKind) -> Option<String> {
 /// `::core::option::Option::<&str>::Some(value)`, or `None` of that type.
 fn option_literal(value: Option<String>, span: Span) -> Expr {
     let text = TypeExprKind::Ref {
+        lifetime: None,
         mutable: false,
         inner: Box::new(TypeExpr::ident("str", span)),
     };

@@ -185,10 +185,82 @@ impl core::fmt::Display for IntLitVal {
     }
 }
 
+/// A lifetime that the source writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lifetime {
+    pub name: LifetimeName,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LifetimeName {
+    Static,
+    /// `'_`
+    Anonymous,
+    Named(String),
+}
+
+/// `<'a, T, 3>`, the arguments of one segment of a path. It is the list of those that are no
+/// lifetimes, which come first.
+#[derive(Debug, Clone, Default)]
+pub struct GenericArgs(Option<Box<GenericArgsInner>>);
+
+#[derive(Debug, Clone, Default)]
+struct GenericArgsInner {
+    lifetimes: Vec<Lifetime>,
+    args: Vec<GenericArg>,
+}
+
+impl GenericArgs {
+    pub const EMPTY: Self = Self(None);
+
+    pub fn new(lifetimes: Vec<Lifetime>, args: Vec<GenericArg>) -> Self {
+        match lifetimes.is_empty() && args.is_empty() {
+            true => Self(None),
+            false => Self(Some(Box::new(GenericArgsInner { lifetimes, args }))),
+        }
+    }
+
+    pub fn lifetimes(&self) -> &[Lifetime] {
+        self.0.as_ref().map_or(&[], |inner| &inner.lifetimes)
+    }
+
+    /// Whether there are not even lifetimes.
+    pub fn is_absent(&self) -> bool {
+        self.0.is_none()
+    }
+}
+
+impl core::ops::Deref for GenericArgs {
+    type Target = [GenericArg];
+
+    fn deref(&self) -> &[GenericArg] {
+        self.0.as_ref().map_or(&[], |inner| &inner.args)
+    }
+}
+
+impl core::ops::DerefMut for GenericArgs {
+    fn deref_mut(&mut self) -> &mut [GenericArg] {
+        self.0.as_mut().map_or(&mut [], |inner| &mut inner.args)
+    }
+}
+
+impl From<Vec<GenericArg>> for GenericArgs {
+    fn from(args: Vec<GenericArg>) -> Self {
+        Self::new(Vec::new(), args)
+    }
+}
+
+impl core::iter::FromIterator<GenericArg> for GenericArgs {
+    fn from_iter<I: IntoIterator<Item = GenericArg>>(args: I) -> Self {
+        args.into_iter().collect::<Vec<_>>().into()
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct PathArgsInner {
-    pub parent_ty_args: Vec<GenericArg>,
-    pub ty_args: Vec<GenericArg>,
+    pub parent_ty_args: GenericArgs,
+    pub ty_args: GenericArgs,
 }
 
 /// Optional boxed turbofish generic arguments for `ExprKind::Path`.
@@ -200,60 +272,49 @@ pub struct PathArgs(Option<Box<PathArgsInner>>);
 impl PathArgs {
     pub const EMPTY: Self = Self(None);
 
-    #[inline]
-    pub fn new(parent_ty_args: Vec<GenericArg>, ty_args: Vec<GenericArg>) -> Self {
-        if parent_ty_args.is_empty() && ty_args.is_empty() {
-            Self(None)
-        } else {
-            Self(Some(Box::new(PathArgsInner {
+    pub fn new(parent: impl Into<GenericArgs>, own: impl Into<GenericArgs>) -> Self {
+        let (parent_ty_args, ty_args) = (parent.into(), own.into());
+        match parent_ty_args.is_absent() && ty_args.is_absent() {
+            true => Self(None),
+            false => Self(Some(Box::new(PathArgsInner {
                 parent_ty_args,
                 ty_args,
-            })))
+            }))),
         }
     }
 
-    #[inline]
-    pub fn parent_ty_args(&self) -> &[GenericArg] {
-        match &self.0 {
-            Some(inner) => &inner.parent_ty_args,
-            None => &[],
-        }
+    pub fn parent_ty_args(&self) -> &GenericArgs {
+        const NONE: &GenericArgs = &GenericArgs::EMPTY;
+        self.0.as_ref().map_or(NONE, |inner| &inner.parent_ty_args)
     }
 
-    #[inline]
-    pub fn ty_args(&self) -> &[GenericArg] {
-        match &self.0 {
-            Some(inner) => &inner.ty_args,
-            None => &[],
-        }
+    pub fn ty_args(&self) -> &GenericArgs {
+        const NONE: &GenericArgs = &GenericArgs::EMPTY;
+        self.0.as_ref().map_or(NONE, |inner| &inner.ty_args)
     }
 
     /// The arguments of the type that a constructor makes: `E::A::<u8>` or `E::<u8>::A`.
-    pub fn adt_args(&self) -> &[GenericArg] {
+    pub fn adt_args(&self) -> &GenericArgs {
         match self.ty_args() {
-            [] => self.parent_ty_args(),
+            own if own.is_absent() => self.parent_ty_args(),
             own => own,
         }
     }
 
-    pub fn into_adt_args(self) -> Vec<GenericArg> {
+    pub fn into_adt_args(self) -> GenericArgs {
         match self.into_parts() {
-            (parent, own) if own.is_empty() => parent,
+            (parent, own) if own.is_absent() => parent,
             (_, own) => own,
         }
     }
 
-    #[inline]
     pub fn is_empty(&self) -> bool {
         self.0.is_none()
     }
 
-    #[inline]
-    pub fn into_parts(self) -> (Vec<GenericArg>, Vec<GenericArg>) {
-        match self.0 {
-            Some(inner) => (inner.parent_ty_args, inner.ty_args),
-            None => (Vec::new(), Vec::new()),
-        }
+    pub fn into_parts(self) -> (GenericArgs, GenericArgs) {
+        let inner = self.0.map_or_else(Default::default, |inner| *inner);
+        (inner.parent_ty_args, inner.ty_args)
     }
 }
 
@@ -398,8 +459,8 @@ impl BlockItems {
 #[derive(Debug, Clone)]
 pub struct TypeAliasDecl {
     pub name: String,
-    pub generics: Vec<GenericParam>,
-    pub where_clause: Vec<WherePredicate>,
+    pub generics: GenericParams,
+    pub where_clause: WhereClause,
     pub ty: TypeExpr,
 }
 
@@ -600,6 +661,7 @@ impl Family {
 
 #[derive(Debug, Clone)]
 pub struct FnBound {
+    pub binder: Binder,
     pub family: Family,
     pub kind: FnKind,
     pub params: Vec<TypeExpr>,
@@ -615,19 +677,27 @@ impl FnBound {
     }
 }
 
-/// One of the bounds in `A<X> + Fn(Y) -> Z + ?Sized`. Lifetimes are not kept.
+/// `for<'a>`, the lifetimes for all of which the type or the bound after it is meant.
+pub type Binder = ThinVec<Lifetime>;
+
+/// One of the bounds in `A<X> + Fn(Y) -> Z + ?Sized + 'a + use<'a, T>`.
 #[derive(Debug, Clone)]
 pub enum Bound {
     Trait(TraitBound),
     Fn(Box<FnBound>),
     /// `?Trait`, which takes back a bound that a declaration has without saying so.
     Relaxed(TraitBound),
+    /// The lifetimes in the type outlive this one.
+    Outlives(Lifetime),
+    /// `use<'a, T>`: the parameters that the `impl Trait` type can depend on.
+    Captures(GenericArgs),
 }
 
 #[derive(Debug, Clone)]
 pub struct TraitBound {
+    pub binder: Binder,
     pub path: Vec<String>,
-    pub args: Vec<GenericArg>,
+    pub args: GenericArgs,
     pub assocs: Vec<AssocConstraint>,
     pub span: Span,
 }
@@ -636,7 +706,7 @@ pub struct TraitBound {
 #[derive(Debug, Clone)]
 pub struct AssocConstraint {
     pub name: String,
-    pub args: Vec<GenericArg>,
+    pub args: GenericArgs,
     pub kind: AssocConstraintKind,
     pub span: Span,
 }
@@ -650,13 +720,62 @@ pub enum AssocConstraintKind {
 /// `Type: Bounds` in a where clause.
 #[derive(Debug, Clone)]
 pub struct WherePredicate {
+    pub binder: Binder,
     pub ty: TypeExpr,
     pub bounds: Vec<Bound>,
+}
+
+impl WherePredicate {
     /// Whether it names a lifetime other than `'static`.
-    pub has_lifetime: bool,
+    pub fn names_lifetime(&self) -> bool {
+        let mut is_named =
+            |p: TypePart<'_>| matches!(p, TypePart::Lifetime(l) if l.name != LifetimeName::Static);
+        self.ty.any(&mut is_named) || self.bounds.iter().any(|b| b.any(&mut is_named))
+    }
+}
+
+/// `'a: 'b + 'c` in a where clause.
+#[derive(Debug, Clone)]
+pub struct LifetimePredicate {
+    pub lifetime: Lifetime,
+    pub bounds: Vec<Lifetime>,
+}
+
+/// A where clause. It is the list of what it demands of types.
+#[derive(Debug, Clone, Default)]
+pub struct WhereClause {
+    pub lifetimes: ThinVec<LifetimePredicate>,
+    pub types: Vec<WherePredicate>,
+}
+
+impl WhereClause {
+    pub fn append(&mut self, other: Self) {
+        let lifetimes = other.lifetimes.into_vec().into_iter();
+        lifetimes.for_each(|p| self.lifetimes.push(p));
+        self.types.extend(other.types);
+    }
+}
+
+impl core::ops::Deref for WhereClause {
+    type Target = Vec<WherePredicate>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.types
+    }
+}
+
+impl core::ops::DerefMut for WhereClause {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.types
+    }
 }
 
 impl Bound {
+    /// Whether it demands a trait.
+    pub fn is_trait(&self) -> bool {
+        matches!(self, Bound::Trait(_) | Bound::Fn(_))
+    }
+
     pub const WRONGLY_RELAXED: &str = "bound modifier `?` can only be applied to `Sized`";
 
     fn any(&self, f: &mut dyn FnMut(TypePart<'_>) -> bool) -> bool {
@@ -672,6 +791,8 @@ impl Bound {
                     })
             }
             Bound::Fn(b) => b.any(f),
+            Bound::Outlives(l) => f(TypePart::Lifetime(l)),
+            Bound::Captures(args) => any_arg(args, f),
             Bound::Relaxed(_) => false,
         }
     }
@@ -694,7 +815,7 @@ impl Bound {
                 let types = b.params.iter_mut().chain(b.ret.as_deref_mut());
                 types.for_each(|t| t.for_each_type(f));
             }
-            Bound::Relaxed(_) => {}
+            Bound::Relaxed(_) | Bound::Outlives(_) | Bound::Captures(_) => {}
         }
     }
 }
@@ -706,7 +827,46 @@ pub struct TypeGenericParam {
     pub is_implicit: bool,
     pub bounds: Vec<Bound>,
     pub default: Option<TypeExpr>,
+    /// `#[may_dangle]`: the destructor that the impl declares does not use values of the type.
+    pub may_dangle: bool,
     pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct LifetimeParam {
+    pub lifetime: Lifetime,
+    pub bounds: Vec<Lifetime>,
+    /// See [`TypeGenericParam::may_dangle`].
+    pub may_dangle: bool,
+}
+
+/// `<'a: 'b, T: Bound, const N: usize>`, the parameters of an item. It is the list of those that
+/// are no lifetimes, which come first.
+#[derive(Debug, Clone, Default)]
+pub struct GenericParams {
+    pub lifetimes: ThinVec<LifetimeParam>,
+    pub params: Vec<GenericParam>,
+}
+
+impl GenericParams {
+    /// Whether there are not even lifetimes.
+    pub fn is_absent(&self) -> bool {
+        self.lifetimes.is_empty() && self.params.is_empty()
+    }
+}
+
+impl core::ops::Deref for GenericParams {
+    type Target = Vec<GenericParam>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.params
+    }
+}
+
+impl core::ops::DerefMut for GenericParams {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.params
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -721,6 +881,15 @@ pub struct ConstGenericParam {
 pub enum GenericParam {
     Type(Box<TypeGenericParam>),
     Const(Box<ConstGenericParam>),
+}
+
+impl GenericParam {
+    pub fn span(&self) -> Span {
+        match self {
+            GenericParam::Type(p) => p.span,
+            GenericParam::Const(p) => p.span,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -742,8 +911,8 @@ impl GenericArg {
 pub struct FnDecl {
     pub name: String,
     pub name_span: Span,
-    pub generics: Vec<GenericParam>,
-    pub where_clause: Vec<WherePredicate>,
+    pub generics: GenericParams,
+    pub where_clause: WhereClause,
     pub call: CallKind,
     pub is_const: bool,
     /// Shared by the clones of the declaration, as the body is.
@@ -776,12 +945,23 @@ impl FnDecl {
     }
 }
 
+/// How a method takes `self`.
+#[derive(Debug, Clone)]
+pub enum SelfBy {
+    /// `self`, or `mut self`
+    Value { is_mut: bool },
+    /// `&self`, `&'a self`, or `&'a mut self`
+    Ref {
+        lifetime: Option<Box<Lifetime>>,
+        mutable: bool,
+    },
+}
+
 #[derive(Debug, Clone)]
 #[allow(clippy::large_enum_variant)]
 pub enum FnParam {
     SelfParam {
-        is_ref: bool,
-        is_mut: bool,
+        by: SelfBy,
         span: Span,
     },
     Typed {
@@ -802,8 +982,8 @@ pub enum FnParam {
 pub struct AdtDecl {
     pub name: String,
     pub name_span: Span,
-    pub generics: Vec<GenericParam>,
-    pub where_clause: Vec<WherePredicate>,
+    pub generics: GenericParams,
+    pub where_clause: WhereClause,
     pub body: AdtBody,
 }
 
@@ -924,10 +1104,10 @@ pub struct ExternBlock {
 #[derive(Debug, Clone)]
 pub struct TraitDecl {
     pub name: String,
-    pub generics: Vec<GenericParam>,
+    pub generics: GenericParams,
     /// The supertraits.
     pub bounds: Vec<Bound>,
-    pub where_clause: Vec<WherePredicate>,
+    pub where_clause: WhereClause,
     pub items: Vec<TraitItem>,
     /// The attributes of each of `items`.
     pub item_attrs: Vec<Vec<Attr>>,
@@ -939,11 +1119,14 @@ pub struct TraitDecl {
 }
 
 impl TraitDecl {
-    /// The bounds of `Self`, which declare the supertraits.
-    pub fn self_bounds(&self) -> impl Iterator<Item = &Bound> {
+    /// The bounds of `Self`, which declare the supertraits, each with the lifetimes that the
+    /// where clause binds for it.
+    pub fn self_bounds(&self) -> impl Iterator<Item = (&Binder, &Bound)> {
+        const NONE: &Binder = &Binder::new();
         let is_self = |w: &&WherePredicate| w.ty.as_ident() == Some("Self");
         let clause = self.where_clause.iter().filter(is_self);
-        self.bounds.iter().chain(clause.flat_map(|w| &w.bounds))
+        let clause = clause.flat_map(|w| w.bounds.iter().map(|b| (&w.binder, b)));
+        self.bounds.iter().map(|b| (NONE, b)).chain(clause)
     }
 }
 
@@ -952,11 +1135,9 @@ pub enum TraitItem {
     Fn(FnDecl),
     Type {
         name: String,
-        generics: Vec<GenericParam>,
-        /// Whether it has parameters, lifetimes included.
-        is_generic: bool,
+        generics: GenericParams,
         bounds: Vec<Bound>,
-        where_clause: Vec<WherePredicate>,
+        where_clause: WhereClause,
         default: Option<TypeExpr>,
         span: Span,
     },
@@ -972,9 +1153,9 @@ pub enum TraitItem {
 pub struct ImplBlock {
     pub is_negative: bool,
     pub is_default: bool,
-    pub generics: Vec<GenericParam>,
-    pub where_clause: Vec<WherePredicate>,
-    pub trait_path: Option<(Vec<String>, Vec<GenericArg>)>,
+    pub generics: GenericParams,
+    pub where_clause: WhereClause,
+    pub trait_path: Option<(Vec<String>, GenericArgs)>,
     /// The place of the trait, or else of the type.
     pub trait_span: Span,
     pub target: TypeExpr,
@@ -993,7 +1174,7 @@ impl TypeExpr {
         Self {
             kind: TypeExprKind::Path {
                 segs: alloc::vec![String::from(name)],
-                args: ThinVec::new(),
+                args: GenericArgs::EMPTY,
             },
             span,
         }
@@ -1011,9 +1192,10 @@ impl TypeExpr {
             }
             TypeExprKind::Tuple(ts) => ts.iter().any(|t| t.any(f)),
             TypeExprKind::Array(t, len) => t.any(f) || f(TypePart::Const(len)),
-            TypeExprKind::Slice(t)
-            | TypeExprKind::Ptr { inner: t, .. }
-            | TypeExprKind::Ref { inner: t, .. } => t.any(f),
+            TypeExprKind::Slice(t) | TypeExprKind::Ptr { inner: t, .. } => t.any(f),
+            TypeExprKind::Ref {
+                lifetime, inner, ..
+            } => lifetime.iter().any(|l| f(TypePart::Lifetime(l))) || inner.any(f),
             TypeExprKind::FnPtr(p) => p.params.iter().chain(p.ret.as_deref()).any(|t| t.any(f)),
             TypeExprKind::Impl(list) | TypeExprKind::Dyn(list) => list.iter().any(|b| b.any(f)),
             TypeExprKind::Never | TypeExprKind::Infer => false,
@@ -1072,13 +1254,16 @@ pub enum ExprPart<'a> {
 pub enum TypePart<'a> {
     Type(&'a TypeExpr),
     Const(&'a Expr),
+    Lifetime(&'a Lifetime),
 }
 
-fn any_arg(args: &[GenericArg], f: &mut dyn FnMut(TypePart<'_>) -> bool) -> bool {
-    args.iter().any(|a| match a {
-        GenericArg::Type(t) => t.any(f),
-        GenericArg::Const(e) => f(TypePart::Const(e)),
-    })
+fn any_arg(args: &GenericArgs, f: &mut dyn FnMut(TypePart<'_>) -> bool) -> bool {
+    let mut lifetimes = args.lifetimes().iter();
+    lifetimes.any(|l| f(TypePart::Lifetime(l)))
+        || args.iter().any(|a| match a {
+            GenericArg::Type(t) => t.any(f),
+            GenericArg::Const(e) => f(TypePart::Const(e)),
+        })
 }
 
 fn types_of_args(args: &mut [GenericArg], f: &mut dyn FnMut(&mut TypeExpr)) {
@@ -1093,13 +1278,14 @@ fn types_of_args(args: &mut [GenericArg], f: &mut dyn FnMut(&mut TypeExpr)) {
 pub struct QualifiedTypeExpr {
     pub self_ty: Box<TypeExpr>,
     pub trait_path: Option<Vec<String>>,
-    pub trait_args: Vec<GenericArg>,
+    pub trait_args: GenericArgs,
     pub assoc: String,
-    pub args: Vec<GenericArg>,
+    pub args: GenericArgs,
 }
 
 #[derive(Debug, Clone)]
 pub struct FnPtrTypeExpr {
+    pub binder: Binder,
     pub params: Vec<TypeExpr>,
     pub ret: Option<Box<TypeExpr>>,
     pub call: CallKind,
@@ -1109,7 +1295,7 @@ pub struct FnPtrTypeExpr {
 pub enum TypeExprKind {
     Path {
         segs: Vec<String>,
-        args: ThinVec<GenericArg>,
+        args: GenericArgs,
     },
     Qualified(Box<QualifiedTypeExpr>),
     Tuple(Vec<TypeExpr>),
@@ -1120,6 +1306,7 @@ pub enum TypeExprKind {
         inner: Box<TypeExpr>,
     },
     Ref {
+        lifetime: Option<Box<Lifetime>>,
         mutable: bool,
         inner: Box<TypeExpr>,
     },
@@ -1160,7 +1347,7 @@ impl Pat {
 
 impl PatKind {
     pub fn path(segs: Vec<String>) -> Self {
-        PatKind::Path(segs, ThinVec::default())
+        PatKind::Path(segs, GenericArgs::EMPTY)
     }
 
     pub fn tuple_struct(path: Vec<String>, elems: Vec<Pat>, rest_pos: Option<usize>) -> Self {
@@ -1184,7 +1371,7 @@ pub struct TupleStructPat {
 #[derive(Debug, Clone)]
 pub struct StructPat {
     pub path: Vec<String>,
-    pub ty_args: Vec<GenericArg>,
+    pub ty_args: GenericArgs,
     pub fields: Vec<FieldPat>,
     pub rest: bool,
 }
@@ -1227,7 +1414,7 @@ pub enum PatKind {
         inclusive: bool,
     },
     /// A constant, unit struct, or unit variant, with the arguments of its last segment.
-    Path(Vec<String>, ThinVec<GenericArg>),
+    Path(Vec<String>, GenericArgs),
     QualifiedPath(Box<QualifiedPathExpr>),
     TupleStruct(Box<TupleStructPat>),
     Struct(Box<StructPat>),
@@ -1417,9 +1604,9 @@ impl FloatLitExpr {
 pub struct QualifiedPathExpr {
     pub self_ty: Box<TypeExpr>,
     pub trait_path: Option<Vec<String>>,
-    pub trait_args: Vec<GenericArg>,
+    pub trait_args: GenericArgs,
     pub item: String,
-    pub ty_args: Vec<GenericArg>,
+    pub ty_args: GenericArgs,
 }
 
 #[derive(Debug, Clone)]
@@ -1459,14 +1646,14 @@ pub struct MethodCallExpr {
     pub method: String,
     /// From the name of the method to the end of the call.
     pub span: Span,
-    pub ty_args: Vec<GenericArg>,
+    pub ty_args: GenericArgs,
     pub args: Vec<Expr>,
 }
 
 #[derive(Debug, Clone)]
 pub struct StructLitExpr {
     pub path: Vec<String>,
-    pub ty_args: Vec<GenericArg>,
+    pub ty_args: GenericArgs,
     pub fields: Vec<(String, Expr)>,
     /// `..value`
     pub base: Option<Box<Expr>>,

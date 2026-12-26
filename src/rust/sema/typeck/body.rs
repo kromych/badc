@@ -450,13 +450,10 @@ impl Checker<'_> {
             };
             match p {
                 FnParam::Variadic { .. } => {}
-                FnParam::SelfParam {
-                    span,
-                    is_mut,
-                    is_ref,
-                } => {
+                FnParam::SelfParam { by, span } => {
                     let id = self.declare("self", ty, *span);
-                    self.out.locals[id.0 as usize].is_mut = *is_mut && !is_ref;
+                    let is_mut = matches!(by, SelfBy::Value { is_mut: true });
+                    self.out.locals[id.0 as usize].is_mut = is_mut;
                 }
                 FnParam::Typed { pat, ty: te, .. } => {
                     self.cx.sized.push((ty, te.span));

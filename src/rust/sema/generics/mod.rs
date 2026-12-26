@@ -49,7 +49,7 @@ pub(crate) enum MonoArg {
 pub(crate) enum GenericTypeKind {
     Adt {
         name_span: Span,
-        where_clause: Vec<WherePredicate>,
+        where_clause: WhereClause,
         body: AdtBody,
     },
     Alias(TypeExpr),
@@ -73,7 +73,7 @@ pub(crate) struct GenericTypeTemplate {
     pub mod_id: usize,
     pub span: Span,
     pub name: String,
-    pub generics: Vec<GenericParam>,
+    pub generics: GenericParams,
     pub repr: Repr,
     pub kind: GenericTypeKind,
 }

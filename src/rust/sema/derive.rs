@@ -84,7 +84,7 @@ pub(super) fn path_ty(segs: &[&str]) -> TypeExpr {
     TypeExpr {
         kind: TypeExprKind::Path {
             segs: full,
-            args: ThinVec::new(),
+            args: GenericArgs::EMPTY,
         },
         span: D,
     }
@@ -134,7 +134,7 @@ fn method_expr(receiver: Expr, method: &str, args: Vec<Expr>) -> Expr {
             receiver: Box::new(receiver),
             method: String::from(method),
             span: D,
-            ty_args: Vec::new(),
+            ty_args: GenericArgs::EMPTY,
             args,
         })),
         span: D,
@@ -165,8 +165,8 @@ pub(super) fn block_of(stmts: Vec<Stmt>, tail: Option<Expr>) -> Block {
 /// The declared parts of a derived impl.
 #[derive(Clone)]
 struct Header {
-    generics: Vec<GenericParam>,
-    where_clause: Vec<WherePredicate>,
+    generics: GenericParams,
+    where_clause: WhereClause,
     target: TypeExpr,
     /// The types of fields that are associated types of a parameter, `T::Name`. The derived
     /// trait must hold for them and for the parameters.
@@ -187,7 +187,7 @@ impl Header {
         let (name, generics) = (&decl.name, &decl.generics);
         let mut generics = generics.clone();
         let mut args = Vec::with_capacity(generics.len());
-        for g in &mut generics {
+        for g in generics.iter_mut() {
             args.push(match g {
                 GenericParam::Type(p) => {
                     p.default = None;
@@ -216,9 +216,10 @@ impl Header {
                 false
             });
         }
+        let lifetimes = generics.lifetimes.iter().map(|p| p.lifetime.clone());
         let kind = TypeExprKind::Path {
             segs: vec![name.clone()],
-            args: args.into(),
+            args: GenericArgs::new(lifetimes.collect(), args),
         };
         let header = Self {
             generics,
@@ -241,16 +242,16 @@ impl Header {
     fn bounded(&self, traits: &[Vec<String>]) -> Self {
         let mut out = self.clone();
         let bounds: Vec<Bound> = traits.iter().cloned().map(trait_bound).collect();
-        for g in &mut out.generics {
+        for g in out.generics.iter_mut() {
             if let GenericParam::Type(p) = g {
                 p.bounds.extend_from_slice(&bounds);
             }
         }
         for ty in &self.projections {
             out.where_clause.push(WherePredicate {
+                binder: Binder::new(),
                 ty: ty.clone(),
                 bounds: bounds.clone(),
-                has_lifetime: false,
             });
         }
         out
@@ -259,8 +260,9 @@ impl Header {
 
 fn trait_bound(path: Vec<String>) -> Bound {
     Bound::Trait(TraitBound {
+        binder: Binder::new(),
         path,
-        args: Vec::new(),
+        args: GenericArgs::EMPTY,
         assocs: Vec::new(),
         span: D,
     })
@@ -268,8 +270,10 @@ fn trait_bound(path: Vec<String>) -> Bound {
 
 fn self_ref_param() -> FnParam {
     FnParam::SelfParam {
-        is_ref: true,
-        is_mut: false,
+        by: SelfBy::Ref {
+            lifetime: None,
+            mutable: false,
+        },
         span: D,
     }
 }
@@ -279,6 +283,7 @@ fn other_ref_param() -> FnParam {
         pat: ident_pat("other"),
         ty: TypeExpr {
             kind: TypeExprKind::Ref {
+                lifetime: None,
                 mutable: false,
                 inner: Box::new(path_ty(&["Self"])),
             },
@@ -333,7 +338,7 @@ fn variant_pat(v: &VariantDecl, prefix: &str) -> (Pat, Vec<(String, String)>) {
                 Pat {
                     kind: PatKind::Struct(Box::new(StructPat {
                         path: vec![String::from("Self"), v.name.clone()],
-                        ty_args: Vec::new(),
+                        ty_args: GenericArgs::EMPTY,
                         fields: pfields,
                         rest: false,
                     })),
@@ -510,7 +515,7 @@ fn build_clone_body(body: &AdtBody) -> Block {
                     Expr {
                         kind: ExprKind::StructLit(Box::new(StructLitExpr {
                             path: vec![String::from("Self")],
-                            ty_args: Vec::new(),
+                            ty_args: GenericArgs::EMPTY,
                             fields,
                             base: None,
                             has_rest: false,
@@ -559,7 +564,7 @@ fn build_clone_body(body: &AdtBody) -> Block {
                         Expr {
                             kind: ExprKind::StructLit(Box::new(StructLitExpr {
                                 path: vec![String::from("Self"), v.name.clone()],
-                                ty_args: Vec::new(),
+                                ty_args: GenericArgs::EMPTY,
                                 fields,
                                 base: None,
                                 has_rest: false,
@@ -622,7 +627,7 @@ fn build_default_body(body: &AdtBody) -> Option<Block> {
                     Expr {
                         kind: ExprKind::StructLit(Box::new(StructLitExpr {
                             path: vec![String::from("Self")],
-                            ty_args: Vec::new(),
+                            ty_args: GenericArgs::EMPTY,
                             fields,
                             base: None,
                             has_rest: false,
@@ -664,7 +669,7 @@ fn build_default_body(body: &AdtBody) -> Option<Block> {
                     Expr {
                         kind: ExprKind::StructLit(Box::new(StructLitExpr {
                             path: vec![String::from("Self"), v.name.clone()],
-                            ty_args: Vec::new(),
+                            ty_args: GenericArgs::EMPTY,
                             fields,
                             base: None,
                             has_rest: false,
@@ -1021,6 +1026,7 @@ fn mut_ref_param(name: &str, ty: &[&str]) -> FnParam {
         pat: ident_pat(name),
         ty: TypeExpr {
             kind: TypeExprKind::Ref {
+                lifetime: None,
                 mutable: true,
                 inner: Box::new(path_ty(ty)),
             },
@@ -1149,13 +1155,14 @@ impl Sema {
         };
         let items = method.zip(block).map(|(method, block)| {
             let (params, ret) = signature(method);
-            let mut generics = Vec::new();
+            let mut generics = GenericParams::default();
             if method == "hash" {
                 generics.push(GenericParam::Type(Box::new(TypeGenericParam {
                     name: String::from("$H"),
                     is_implicit: false,
                     bounds: vec![trait_bound(path("hash", "Hasher"))],
                     default: None,
+                    may_dangle: false,
                     span: D,
                 })));
             }
@@ -1163,7 +1170,7 @@ impl Sema {
                 name_span: D,
                 name: String::from(method),
                 generics,
-                where_clause: Vec::new(),
+                where_clause: WhereClause::default(),
                 call: CallKind::default(),
                 is_const: has_derive_const(&pd.attrs, name),
                 params: params.into(),
@@ -1201,7 +1208,7 @@ impl Sema {
                 is_default: false,
                 generics: header.generics,
                 where_clause: header.where_clause,
-                trait_path: Some((own, Vec::new())),
+                trait_path: Some((own, GenericArgs::EMPTY)),
                 trait_span: derive_of(&pd.attrs, name).map_or(D, |a| a.span),
                 target: header.target,
                 items: items.into_iter().collect(),

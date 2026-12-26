@@ -457,7 +457,7 @@ impl<'a> Parser<'a> {
             let mut where_clause = self.parse_where_clause()?;
             self.expect(&TokenKind::Eq)?;
             let ty = self.parse_type()?;
-            where_clause.append(&mut self.parse_where_clause()?);
+            where_clause.append(self.parse_where_clause()?);
             let end = self.expect(&TokenKind::Semi)?;
             let decl = TypeAliasDecl {
                 name,
@@ -695,14 +695,17 @@ impl<'a> Parser<'a> {
     fn parse_param(&mut self, is_first: bool, types_alone: bool) -> Result<FnParam, RustError> {
         let start = self.cur().span;
         if is_first && self.is_self_param() {
-            let is_ref = self.eat(&TokenKind::And);
-            if is_ref && matches!(self.cur().kind, TokenKind::Lifetime(_)) {
-                self.advance();
-            }
-            let is_mut = self.eat_kw(Kw::Mut);
+            let by = match self.eat(&TokenKind::And) {
+                true => SelfBy::Ref {
+                    lifetime: self.parse_lifetime().map(Box::new),
+                    mutable: self.eat_kw(Kw::Mut),
+                },
+                false => SelfBy::Value {
+                    is_mut: self.eat_kw(Kw::Mut),
+                },
+            };
             return Ok(FnParam::SelfParam {
-                is_ref,
-                is_mut,
+                by,
                 span: start.merge(self.expect_kw(Kw::SelfLower)?),
             });
         }
@@ -718,21 +721,24 @@ impl<'a> Parser<'a> {
                 span: start.merge(self.expect_kw(Kw::SelfLower)?),
             };
             self.expect(&TokenKind::Colon)?;
-            let ty = self.parse_type()?;
+            let mut ty = self.parse_type()?;
             let span = start.merge(ty.span);
             let is_self = |t: &TypeExpr| t.as_ident() == Some("Self");
-            let (is_ref, is_mut) = match &ty.kind {
-                TypeExprKind::Ref { mutable, inner } if is_self(inner) && !is_mut => {
-                    (true, *mutable)
+            let by = match &mut ty.kind {
+                TypeExprKind::Ref {
+                    lifetime,
+                    mutable,
+                    inner,
+                } if is_self(inner) && !is_mut => SelfBy::Ref {
+                    lifetime: lifetime.take(),
+                    mutable: *mutable,
+                },
+                TypeExprKind::Path { segs, args } if *segs == ["Self"] && args.is_absent() => {
+                    SelfBy::Value { is_mut }
                 }
-                _ if is_self(&ty) => (false, is_mut),
                 _ => return Ok(FnParam::Typed { pat, ty, span }),
             };
-            return Ok(FnParam::SelfParam {
-                is_ref,
-                is_mut,
-                span,
-            });
+            return Ok(FnParam::SelfParam { by, span });
         }
         if types_alone && !self.is_plain_param() {
             let ty = self.parse_type()?;
@@ -822,11 +828,12 @@ impl<'a> Parser<'a> {
             });
             let span = start.merge(end);
             let bound = Bound::Trait(TraitBound {
+                binder: Binder::new(),
                 path: names::library(&["future", "Future"]),
-                args: Vec::new(),
+                args: GenericArgs::EMPTY,
                 assocs: vec![AssocConstraint {
                     name: String::from("Output"),
-                    args: Vec::new(),
+                    args: GenericArgs::EMPTY,
                     kind: AssocConstraintKind::Is(out_te.clone()),
                     span,
                 }],
@@ -1228,7 +1235,6 @@ impl<'a> Parser<'a> {
         self.parse_vis()?;
         let item = if self.eat_kw(Kw::Type) {
             let (name, _) = self.expect_ident()?;
-            let is_generic = self.at(&TokenKind::Lt);
             let generics = self.parse_generic_params()?;
             let mut bounds = Vec::new();
             if self.eat(&TokenKind::Colon) {
@@ -1242,7 +1248,6 @@ impl<'a> Parser<'a> {
             TraitItem::Type {
                 name,
                 generics,
-                is_generic,
                 bounds,
                 where_clause,
                 default,
@@ -1284,7 +1289,7 @@ impl<'a> Parser<'a> {
             let TypeExprKind::Impl(bounds) = &mut t.kind else {
                 return;
             };
-            let first = match bounds.first() {
+            let first = match bounds.iter().find(|b| b.is_trait()) {
                 Some(Bound::Trait(b)) => b.path.last().map_or("", String::as_str),
                 Some(Bound::Fn(f)) => f.kind.trait_name(),
                 _ => "",
@@ -1298,6 +1303,7 @@ impl<'a> Parser<'a> {
                 is_implicit: true,
                 bounds,
                 default: None,
+                may_dangle: false,
                 span: t.span,
             })));
         });
@@ -1330,7 +1336,7 @@ impl<'a> Parser<'a> {
         let trait_span = first_ty.span;
         let (trait_path, target) = if self.eat_kw(Kw::For) {
             let tp = match first_ty.kind {
-                TypeExprKind::Path { segs, args } => (segs, args.into_vec()),
+                TypeExprKind::Path { segs, args } => (segs, args),
                 _ => {
                     return Err(RustError::new(
                         Phase::Parse,
@@ -1566,12 +1572,11 @@ fn moved_params(params: &mut [FnParam]) -> Vec<Stmt> {
     let mut stmts = Vec::with_capacity(params.len());
     for (i, param) in params.iter_mut().enumerate() {
         match param {
-            FnParam::SelfParam {
-                is_ref,
-                is_mut,
-                span,
-            } => {
-                let is_mut = !*is_ref && core::mem::replace(is_mut, false);
+            FnParam::SelfParam { by, span } => {
+                let is_mut = match by {
+                    SelfBy::Value { is_mut } => core::mem::take(is_mut),
+                    SelfBy::Ref { .. } => false,
+                };
                 let mut pat = variable("self", is_mut, *span);
                 move_param(i, &mut pat, *span, &mut stmts);
             }

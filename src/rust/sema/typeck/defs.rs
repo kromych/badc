@@ -14,10 +14,13 @@ use super::super::generics::{
 };
 use super::super::{ExternFnId, GlobalId, Sema, TraitId};
 use super::capture::Capture;
+use super::declared::LifetimeTable;
 use super::dyn_traits::Dispatch;
 use super::instance::Instances;
-use super::lower::Lower;
+use super::lifetimes::{Lt, Notes};
+use super::lower::{Given, Lower};
 use super::opaque::Definers;
+use super::positions::Shapes;
 use super::select::Lang;
 use super::ty::*;
 use crate::rust::ast::*;
@@ -103,8 +106,8 @@ impl Generics {
 #[derive(Debug, Clone)]
 pub(crate) struct BoundDecls {
     pub mod_id: usize,
-    pub generics: Vec<GenericParam>,
-    pub where_clause: Vec<WherePredicate>,
+    pub generics: GenericParams,
+    pub where_clause: WhereClause,
 }
 
 impl BoundDecls {
@@ -302,6 +305,9 @@ struct TraitImpls {
     heads: HashMap<Head, Vec<usize>>,
 }
 
+/// Traits, each with its lifetimes.
+pub(super) type LtTraits = Rc<[(TraitRef, Vec<Lt>)]>;
+
 #[derive(Default)]
 pub(crate) struct DefTable {
     defs: Vec<Def>,
@@ -318,7 +324,9 @@ pub(crate) struct DefTable {
     /// The associated types that object types state.
     pub(super) open_types: HashMap<TraitId, Rc<[(TraitId, Symbol)]>>,
     traits: Queries<TraitId, Rc<TraitInfo>>,
-    supers_with: Queries<(TraitId, Symbol), Rc<[TraitRef]>>,
+    supers_with: Queries<(TraitId, Symbol, bool), LtTraits>,
+    pub(super) lifetimes: LifetimeTable,
+    pub(super) shapes: Shapes,
     trait_impls: Queries<usize, Rc<ImplInfo>>,
     inherent_impls: Queries<usize, Rc<ImplInfo>>,
     impl_assocs: HashMap<(usize, Symbol), Option<Ty>>,
@@ -359,11 +367,11 @@ impl DefTable {
 pub(crate) type Res<T> = Result<T, RustError>;
 
 /// The error of a definition whose kind has no signature or no fields.
-fn no_item() -> RustError {
+pub(super) fn no_item() -> RustError {
     RustError::new(Phase::Sema, Span::DUMMY, "the item has no such declaration")
 }
 
-fn impl_cycle(block: &ImplBlock) -> RustError {
+pub(super) fn impl_cycle(block: &ImplBlock) -> RustError {
     let message = "cycle detected when computing the header of the impl";
     RustError::new(Phase::Sema, block.span, message)
 }
@@ -589,7 +597,7 @@ impl Sema {
                 let id = self.resolve_trait_path(&t.path, mod_id);
                 id.is_some_and(|id| lang.always.contains(&id))
             }
-            Bound::Fn(_) => false,
+            Bound::Fn(_) | Bound::Outlives(_) | Bound::Captures(_) => false,
         })
     }
 
@@ -615,7 +623,7 @@ impl Sema {
         } else {
             outer.generics.parent
         };
-        for gp in &decls.generics {
+        for gp in decls.generics.iter() {
             let is_implicit = matches!(gp, GenericParam::Type(p) if p.is_implicit);
             let (name, konst, is_sized) = match gp {
                 GenericParam::Type(p) => {
@@ -791,17 +799,12 @@ impl Sema {
         let mut has_self = false;
         for p in decl.params.iter() {
             params.push(match p {
-                FnParam::SelfParam {
-                    is_ref,
-                    is_mut,
-                    span,
-                } => {
+                FnParam::SelfParam { by, span } => {
                     has_self = true;
                     let self_ty = lower.self_ty(*span)?;
-                    if *is_ref {
-                        lower.sema.tys.reference(*is_mut, self_ty)
-                    } else {
-                        self_ty
+                    match by {
+                        SelfBy::Value { .. } => self_ty,
+                        SelfBy::Ref { mutable, .. } => lower.sema.tys.reference(*mutable, self_ty),
                     }
                 }
                 FnParam::Typed { pat, ty, .. } => {
@@ -851,29 +854,64 @@ impl Sema {
 
     /// The bounds that the declarations of `scope` write.
     pub(crate) fn preds_of(&mut self, scope: &Rc<Scope>) -> Res<Rc<[Pred]>> {
+        self.declared_preds(scope, &mut None, 0)
+    }
+
+    /// The same. `notes` gets their lifetimes, and the errors of the declarations after the
+    /// first `parents`.
+    pub(super) fn declared_preds(
+        &mut self,
+        scope: &Rc<Scope>,
+        notes: &mut Option<Box<Notes>>,
+        parents: usize,
+    ) -> Res<Rc<[Pred]>> {
         let mut out = Vec::new();
-        if let (Some(tr), true) = (&scope.self_trait, scope.self_is_param(&self.tys)) {
-            out.push(Pred::Trait(tr.clone()));
+        let is_trait = scope.self_is_param(&self.tys);
+        if let Some(tr) = scope.self_trait.as_ref().filter(|_| is_trait) {
+            let mut lower = Lower::new(self, scope);
+            lower.notes = notes.take();
+            lower.note_trait_of_self();
+            let lts = lower.noted(0);
+            lower.demand(Pred::Trait(tr.clone()), lts, &mut out);
+            *notes = lower.notes;
         }
-        for decls in scope.bounds.clone() {
+        for (i, decls) in scope.bounds.clone().iter().enumerate() {
             let mut at = Scope::clone(scope);
             at.mod_id = decls.mod_id;
             let mut lower = Lower::new(self, &Rc::new(at));
-            for gp in &decls.generics {
+            lower.notes = notes.take();
+            let errors = lower.notes.as_ref().map_or(0, |n| n.errors.len());
+            lower.outlives_of_lifetimes(decls);
+            for gp in decls.generics.iter() {
                 if let GenericParam::Type(p) = gp {
                     let ty = lower.param(&p.name, p.span)?;
                     let params = &scope.generics.params;
                     let is_sized = matches!(lower.sema.tys.kind(ty), TyKind::Param(i, _)
                         if params[*i as usize].is_sized);
-                    out.extend(lower.sema.sized_bound(ty).filter(|_| is_sized));
-                    lower.bounds(ty, &p.bounds, &mut out)?;
+                    lower.begin_bounds(&Binder::new(), p.is_implicit);
+                    if is_sized {
+                        lower.sized((ty, &[]), &mut out);
+                    }
+                    lower.bounds((ty, &[]), &p.bounds, &mut out)?;
+                    lower.leave_binder();
+                } else if let (GenericParam::Const(p), true) = (gp, lower.notes.is_some()) {
+                    // Its type has no lifetimes, but the source can write some.
+                    lower.begin_bounds(&Binder::new(), false);
+                    let mark = lower.mark();
+                    lower.ty(&p.ty)?;
+                    lower.noted(mark);
+                    lower.leave_binder();
                 }
             }
-            for w in &decls.where_clause {
+            for w in decls.where_clause.iter() {
+                lower.begin_bounds(&w.binder, false);
+                let mark = lower.mark();
                 let ty = lower.ty(&w.ty)?;
+                let lts = lower.noted(mark);
                 let first = out.len();
-                lower.bounds(ty, &w.bounds, &mut out)?;
-                if w.has_lifetime {
+                lower.bounds((ty, &lts), &w.bounds, &mut out)?;
+                lower.leave_binder();
+                if w.names_lifetime() {
                     continue;
                 }
                 for p in &out[first..] {
@@ -883,6 +921,10 @@ impl Sema {
                         lower.sema.defs.global_bounds.insert(t.clone());
                     }
                 }
+            }
+            *notes = lower.notes;
+            if let Some(n) = notes.as_mut().filter(|_| i < parents) {
+                n.errors.truncate(errors);
             }
         }
         Ok(out.into())
@@ -908,7 +950,7 @@ impl Sema {
                 let mut supers = Vec::new();
                 let mut lower = Lower::new(s, &scope);
                 let self_ty = lower.self_ty(decl.span)?;
-                lower.bounds(self_ty, decl.self_bounds(), &mut supers)?;
+                lower.self_bounds(self_ty, &decl, &mut supers)?;
                 Ok(Rc::new(TraitInfo {
                     generics: Rc::clone(&scope.generics),
                     supers: supers.into(),
@@ -919,9 +961,14 @@ impl Sema {
     }
 
     /// The supertraits of `tid`, of any depth, that declare the associated type `name`, in the
-    /// parameters of `tid`. Only the bounds that lead to one are lowered, as the arguments of a
-    /// supertrait can name the associated types of another.
-    pub(super) fn supers_with(&mut self, tid: TraitId, name: Symbol) -> Res<Rc<[TraitRef]>> {
+    /// parameters of `tid`, with their lifetimes if `is_noted`. Only the bounds that lead to one
+    /// are lowered, as the arguments of a supertrait can name the associated types of another.
+    pub(super) fn supers_with(
+        &mut self,
+        tid: TraitId,
+        name: Symbol,
+        is_noted: bool,
+    ) -> Res<LtTraits> {
         let cycle = |s: &Self| {
             let decl = &s.traits[tid.0 as usize].decl;
             let message = alloc::format!(
@@ -934,18 +981,18 @@ impl Sema {
         };
         self.query(
             |s| &mut s.defs.supers_with,
-            (tid, name),
+            (tid, name, is_noted),
             cycle,
-            |s| s.find_supers_with(tid, name),
+            |s| s.find_supers_with(tid, name, is_noted),
         )
     }
 
-    fn find_supers_with(&mut self, tid: TraitId, name: Symbol) -> Res<Rc<[TraitRef]>> {
+    fn find_supers_with(&mut self, tid: TraitId, name: Symbol, is_noted: bool) -> Res<LtTraits> {
         let tpl = &self.traits[tid.0 as usize];
         let (mod_id, decl) = (tpl.mod_id, Rc::clone(&tpl.decl));
         let name = String::from(self.tys.name(name));
-        let mut found = Vec::new();
-        for bound in decl.self_bounds() {
+        let mut found: Vec<(TraitRef, Vec<Lt>)> = Vec::new();
+        for (binder, bound) in decl.self_bounds() {
             let Bound::Trait(b) = bound else {
                 continue;
             };
@@ -957,11 +1004,16 @@ impl Sema {
                 continue;
             }
             let scope = self.trait_scope(&decl, mod_id, Some(tid))?;
+            let notes = is_noted.then(|| self.trait_notes(&decl));
             let mut lower = Lower::new(self, &scope);
+            lower.notes = notes;
+            lower.enter_binder(binder);
+            lower.bind(&b.binder);
             let self_ty = lower.self_ty(decl.span)?;
-            let args = lower.trait_args(trait_id, self_ty, &b.args)?;
-            for tr in lower.declaring(&TraitRef { trait_id, args }, &name)? {
-                if !found.contains(&tr) {
+            let args = lower.trait_args(trait_id, (self_ty, &[]), lower.given(b))?;
+            let lts = lower.noted(0);
+            for tr in lower.declaring((&TraitRef { trait_id, args }, &lts), &name)? {
+                if !found.iter().any(|f| f.0 == tr.0) {
                     found.push(tr);
                 }
             }
@@ -1036,7 +1088,7 @@ impl Sema {
             let ty = self.tys.mk(TyKind::Proj(tid, name, args.into()));
             let is_sized = self.is_sized_by_default(bounds, scope.mod_id);
             out.extend(self.sized_bound(ty).filter(|_| is_sized));
-            Lower::new(self, &scope).bounds(ty, bounds, &mut out)?;
+            Lower::new(self, &scope).bounds((ty, &[]), bounds, &mut out)?;
         }
         let out: Rc<[Pred]> = out.into();
         self.defs.assoc_bounds.insert((tid, name), Rc::clone(&out));
@@ -1072,7 +1124,8 @@ impl Sema {
         scope.self_ty = Some(self_ty);
         if let (Some(trait_id), Some((_, args))) = (tid, &block.trait_path) {
             let mut lower = Lower::new(self, &Rc::new(scope.clone()));
-            let args = lower.trait_args(trait_id, self_ty, args);
+            let given = Given::new(args, block.trait_span);
+            let args = lower.trait_args(trait_id, (self_ty, &[]), given);
             let args = args.map_err(|e| e.or_at(block.trait_span))?;
             allocators.append(&mut lower.allocators);
             scope.self_trait = Some(TraitRef { trait_id, args });
@@ -1161,7 +1214,7 @@ impl Sema {
         let bounds = BoundDecls {
             mod_id: tr.scope.mod_id,
             generics,
-            where_clause: Vec::new(),
+            where_clause: WhereClause::default(),
         };
         let scope = self.extend_scope(&tr.scope, bounds, true).ok()?;
         let ty = Lower::new(self, &scope).ty(default).ok()?;
@@ -1324,7 +1377,7 @@ impl Sema {
             generics: decl.generics.clone(),
             where_clause: match &decl.kind {
                 GenericTypeKind::Adt { where_clause, .. } => where_clause.clone(),
-                GenericTypeKind::Alias(_) | GenericTypeKind::Foreign => Vec::new(),
+                GenericTypeKind::Alias(_) | GenericTypeKind::Foreign => WhereClause::default(),
             },
         };
         let scope = self.extend_scope(&Scope::default(), bounds, false)?;

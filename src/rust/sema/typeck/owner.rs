@@ -282,7 +282,7 @@ impl Sema {
             if !is_own(self, mod_id) {
                 continue;
             }
-            for bound in decl.self_bounds() {
+            for (_, bound) in decl.self_bounds() {
                 if let Bound::Trait(b) = bound
                     && let Some(id) = self.resolve_trait_path(&b.path, mod_id)
                     && self.collect_supertraits(id).contains(&tid)
@@ -358,6 +358,9 @@ impl Sema {
                 errors.extend(self.check_signature(id));
             }
         }
+        if self.config.checks_borrows {
+            errors.extend(self.lifetime_errors(of));
+        }
         errors.sort_by_key(|e| e.span.start());
         errors.dedup_by(|a, b| (a.span, &a.message) == (b.span, &b.message));
         errors
@@ -392,7 +395,7 @@ impl Sema {
     }
 
     /// The functions, constants, and statics, and the modules that they are in.
-    fn all_items(&self) -> Vec<(Def, usize)> {
+    pub(super) fn all_items(&self) -> Vec<(Def, usize)> {
         let mut all: Vec<(Def, usize)> = self.constants.all().collect();
         for (i, (mod_id, _)) in self.extern_decls.iter().enumerate() {
             all.push((Def::Extern(ExternFnId(i as u32)), *mod_id));

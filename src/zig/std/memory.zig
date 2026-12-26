@@ -352,20 +352,31 @@ pub const mem = struct {
     }
 
     pub fn TokenIterator(comptime T: type) type {
+        return TokenIteratorFor(T, []const T);
+    }
+
+    // A scalar delimiter belongs to the iterator. A slice into the
+    // constructor's temporary array would dangle as soon as it returns.
+    fn TokenIteratorFor(comptime T: type, comptime Delimiter: type) type {
         return struct {
             buffer: []const T,
-            delimiter: []const T,
+            delimiter: Delimiter,
             index: usize,
 
             const Self = @This();
 
+            fn isDelimiter(self: *const Self, value: T) bool {
+                if (Delimiter == T) return self.delimiter == value;
+                return indexOfScalar(T, self.delimiter, value) != null;
+            }
+
             pub fn next(self: *Self) ?[]const T {
-                while (self.index < self.buffer.len and indexOfScalar(T, self.delimiter, self.buffer[self.index]) != null) {
+                while (self.index < self.buffer.len and self.isDelimiter(self.buffer[self.index])) {
                     self.index += 1;
                 }
                 if (self.index >= self.buffer.len) return null;
                 const start = self.index;
-                while (self.index < self.buffer.len and indexOfScalar(T, self.delimiter, self.buffer[self.index]) == null) {
+                while (self.index < self.buffer.len and !self.isDelimiter(self.buffer[self.index])) {
                     self.index += 1;
                 }
                 return self.buffer[start..self.index];
@@ -381,8 +392,8 @@ pub const mem = struct {
         return .{ .buffer = buffer, .delimiter = delimiters, .index = 0 };
     }
 
-    pub fn tokenizeScalar(comptime T: type, buffer: []const T, delimiter: T) TokenIterator(T) {
-        return .{ .buffer = buffer, .delimiter = &[_]T{delimiter}, .index = 0 };
+    pub fn tokenizeScalar(comptime T: type, buffer: []const T, delimiter: T) TokenIteratorFor(T, T) {
+        return .{ .buffer = buffer, .delimiter = delimiter, .index = 0 };
     }
 
     pub fn span(ptr: [*:0]const u8) [:0]const u8 {

@@ -36,6 +36,11 @@ const FUNCTIONS: Namespace<FnId> = Namespace {
     local: Some(|m| &m.local_fns),
     rule: Search::Value,
 };
+const SIGNATURES: Namespace<usize> = Namespace {
+    items: |m| &m.pending_signatures,
+    local: None,
+    rule: Search::Value,
+};
 const GLOBALS: Namespace<GlobalId> = Namespace {
     items: |m| &m.globals,
     local: Some(|m| &m.local_globals),
@@ -248,6 +253,22 @@ impl<T: Clone> Namespace<T> {
 }
 
 impl Analyzer {
+    pub(super) fn pending_signature(&self, expr: &Expr) -> Option<(String, usize)> {
+        use crate::c3::ast::ExprKind;
+        match &expr.kind {
+            ExprKind::Ident(name) => SIGNATURES.unqualified(self, name, 0),
+            ExprKind::Path {
+                segments,
+                generic_args,
+            } if generic_args.is_empty() => {
+                let (name, prefix) = segments.split_last()?;
+                SIGNATURES.qualified(self, &prefix.join("::"), name, 0)
+            }
+            ExprKind::Call { callee, .. } => self.pending_signature(callee),
+            _ => None,
+        }
+    }
+
     pub(crate) fn lookup_fn_in_scope(&self, name: &str) -> Option<FnId> {
         self.lookup_fn_in_scope_with_mod(name).map(|(_, f)| f)
     }

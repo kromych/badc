@@ -62,6 +62,17 @@ impl Analyzer {
     }
 
     pub(crate) fn check_expr(&mut self, expr: &Expr, expected: Option<TypeId>) -> TypedExpr {
+        if self.in_unevaluated_context
+            && !self.pending_signatures.is_empty()
+            && let Some((owner, id)) = self.pending_signature(expr)
+            && !self.require_signature(&owner, id)
+        {
+            return TypedExpr {
+                kind: TypedExprKind::Const(ConstVal::Int(0)),
+                ty: TypeId::INT,
+                span: expr.span,
+            };
+        }
         if let Some(exp) = expected
             && let Some(gmod) = self.generic_inst_mod_of_type(exp)
         {

@@ -13,6 +13,25 @@ use super::{
     mangle_sym, method_generic_receiver_name, parse_operator_kind, visibility_of,
 };
 
+pub(super) struct PendingSignature {
+    unit: usize,
+    attrs: Vec<Attribute>,
+    decl: TopDecl,
+}
+
+pub(super) enum SignatureState {
+    Resolving,
+    Done,
+}
+
+fn signature_name(decl: &TopDecl) -> Option<(&str, Span)> {
+    match decl {
+        TopDecl::Fn(f) if f.receiver_type.is_none() => Some((&f.name, f.name_span)),
+        TopDecl::GlobalVar(g) => Some((&g.name, g.name_span)),
+        _ => None,
+    }
+}
+
 impl Analyzer {
     fn register_free_macro(
         &mut self,
@@ -66,11 +85,12 @@ impl Analyzer {
             .unwrap_or(false)
     }
 
-    pub(super) fn index_pending_pass2_methods(
+    pub(super) fn index_pending_signatures(
         &mut self,
         concrete_sections: &[(usize, String, ModuleSection)],
     ) {
         self.pending_pass2_methods.clear();
+        self.clear_pending_signatures();
         for (unit_idx, mname, sec) in concrete_sections {
             self.cur_mod = mname.clone();
             self.cur_unit_idx = *unit_idx;
@@ -98,9 +118,73 @@ impl Analyzer {
                         sec.attrs.clone(),
                         decl,
                     ));
+                } else if let Some((name, _)) = signature_name(&decl) {
+                    let id = *self
+                        .modules
+                        .get_mut(mname)
+                        .unwrap()
+                        .pending_signatures
+                        .entry(String::from(name))
+                        .or_insert_with(|| {
+                            self.pending_signatures.push(Vec::new());
+                            self.pending_signatures.len() - 1
+                        });
+                    self.pending_signatures[id].push(PendingSignature {
+                        unit: *unit_idx,
+                        attrs: sec.attrs.clone(),
+                        decl,
+                    });
                 }
             }
         }
+    }
+
+    pub(super) fn clear_pending_signatures(&mut self) {
+        if self.pending_signatures.is_empty() {
+            return;
+        }
+        self.pending_signatures.clear();
+        for scope in self.modules.values_mut() {
+            if !scope.pending_signatures.is_empty() {
+                scope.pending_signatures.clear();
+            }
+        }
+    }
+
+    /// A type expression can need a global or function while checking a
+    /// field, before the regular pass over signatures. Register the same
+    /// declaration in its original context, including conditional choices.
+    pub(super) fn require_signature(&mut self, owner: &str, id: usize) -> bool {
+        for index in 0..self.pending_signatures[id].len() {
+            let candidate = &self.pending_signatures[id][index];
+            let unit = candidate.unit;
+            let (name, span) = signature_name(&candidate.decl).unwrap();
+            match self.signature_states.get(&(unit, span)) {
+                Some(SignatureState::Resolving) => {
+                    self.err_in_unit(unit, span, format!("Recursive definition of '{name}'."));
+                    return false;
+                }
+                Some(SignatureState::Done) => continue,
+                None => {}
+            }
+            let attrs = candidate.attrs.clone();
+            let decl = candidate.decl.clone();
+            self.signature_states
+                .insert((unit, span), SignatureState::Resolving);
+            self.in_decl_context(owner, unit, None, |this| {
+                let enabled = match &decl {
+                    TopDecl::GlobalVar(g) => this.attrs_enabled(&g.attrs),
+                    TopDecl::Fn(f) => this.attrs_enabled(&f.attrs),
+                    _ => unreachable!("only globals and free functions have pending signatures"),
+                };
+                if enabled {
+                    this.register_pass2_decl(owner, decl, &attrs);
+                }
+            });
+            self.signature_states
+                .insert((unit, span), SignatureState::Done);
+        }
+        true
     }
 
     /// On-demand registration of Pass-4 methods during Pass-3 `$defined(T.method)` probes so
@@ -873,7 +957,7 @@ impl Analyzer {
 
         // A generic instantiation must finish its own exports before
         // returning to its caller. The top level checks unused aliases
-        // once all function and global signatures are available.
+        // after visiting the concrete sections and compile-time expansions.
         if self.generic_depth != 0 || self.pass4_complete {
             for id in first_alias..end_alias {
                 self.require_type_alias(id);
@@ -1008,166 +1092,177 @@ impl Analyzer {
             {
                 continue;
             }
-            match decl {
-                TopDecl::Typedef(_) | TopDecl::Bitstruct(_) | TopDecl::Interface(_) => {}
-                TopDecl::Macro(m) => {
-                    self.check_macro_decl_validation(mname, &m, &sec.attrs);
-                    if let Some(ref recv_ty) = m.receiver_type {
-                        let rtid = self.resolve_type(recv_ty);
-                        self.check_receiver_method_and_operator_rules(
-                            rtid, &m.name, &m.attrs, m.span,
+            if self.generic_depth == 0
+                && !self.pending_signatures.is_empty()
+                && let Some((_, span)) = signature_name(&decl)
+            {
+                let key = (self.cur_unit_idx, span);
+                if self.signature_states.contains_key(&key) {
+                    continue;
+                }
+                self.signature_states.insert(key, SignatureState::Resolving);
+                self.register_pass2_decl(mname, decl, &sec.attrs);
+                self.signature_states.insert(key, SignatureState::Done);
+            } else {
+                self.register_pass2_decl(mname, decl, &sec.attrs);
+            }
+        }
+    }
+
+    fn register_pass2_decl(&mut self, mname: &str, decl: TopDecl, attrs: &[Attribute]) {
+        match decl {
+            TopDecl::Typedef(_) | TopDecl::Bitstruct(_) | TopDecl::Interface(_) => {}
+            TopDecl::Macro(m) => {
+                self.check_macro_decl_validation(mname, &m, attrs);
+                if let Some(ref recv_ty) = m.receiver_type {
+                    let rtid = self.resolve_type(recv_ty);
+                    self.check_receiver_method_and_operator_rules(rtid, &m.name, &m.attrs, m.span);
+                    let vis = visibility_of(&m.attrs, &[]);
+                    if vis != Visibility::Public {
+                        self.method_vis.insert(
+                            (rtid, m.name.clone()),
+                            (String::from(mname), vis, self.cur_unit_idx),
                         );
-                        let vis = visibility_of(&m.attrs, &[]);
-                        if vis != Visibility::Public {
-                            self.method_vis.insert(
-                                (rtid, m.name.clone()),
-                                (String::from(mname), vis, self.cur_unit_idx),
-                            );
-                        }
-                        self.try_register_macro_operator_fn(mname, &m, &sec.attrs);
-                        for a in &m.attrs {
-                            if matches!(a.name.as_str(), "operator" | "operator_s" | "operator_r")
-                                && let Some(op_str) = a.args.first().and_then(|e| match &e.kind {
-                                    crate::c3::ast::ExprKind::StringLit(b) => {
-                                        core::str::from_utf8(b).ok()
-                                    }
-                                    _ => None,
-                                })
-                                && let Some(ok) = parse_operator_kind(op_str, m.params.len())
-                            {
-                                if a.name != "operator_r" {
-                                    self.macro_operators
-                                        .entry((rtid, ok, false))
-                                        .or_default()
-                                        .push((String::from(mname), self.cur_unit_idx, m.clone()));
+                    }
+                    self.try_register_macro_operator_fn(mname, &m, attrs);
+                    for a in &m.attrs {
+                        if matches!(a.name.as_str(), "operator" | "operator_s" | "operator_r")
+                            && let Some(op_str) = a.args.first().and_then(|e| match &e.kind {
+                                crate::c3::ast::ExprKind::StringLit(b) => {
+                                    core::str::from_utf8(b).ok()
                                 }
-                                if matches!(a.name.as_str(), "operator_s" | "operator_r") {
-                                    self.macro_operators
-                                        .entry((rtid, ok, true))
-                                        .or_default()
-                                        .push((String::from(mname), self.cur_unit_idx, m.clone()));
-                                }
+                                _ => None,
+                            })
+                            && let Some(ok) = parse_operator_kind(op_str, m.params.len())
+                        {
+                            if a.name != "operator_r" {
+                                self.macro_operators
+                                    .entry((rtid, ok, false))
+                                    .or_default()
+                                    .push((String::from(mname), self.cur_unit_idx, m.clone()));
+                            }
+                            if matches!(a.name.as_str(), "operator_s" | "operator_r") {
+                                self.macro_operators
+                                    .entry((rtid, ok, true))
+                                    .or_default()
+                                    .push((String::from(mname), self.cur_unit_idx, m.clone()));
                             }
                         }
-                        self.macro_methods.insert(
-                            (rtid, m.name.clone()),
-                            (String::from(mname), self.cur_unit_idx, m),
-                        );
-                    } else if has_attr(&m.attrs, "if") {
-                        self.register_free_macro(mname, m, &sec.attrs);
                     }
+                    self.macro_methods.insert(
+                        (rtid, m.name.clone()),
+                        (String::from(mname), self.cur_unit_idx, m),
+                    );
+                } else if has_attr(&m.attrs, "if") {
+                    self.register_free_macro(mname, m, attrs);
                 }
-                TopDecl::GlobalVar(gv) => {
-                    let ty = gv.ty.as_ref().map_or(TypeId::INT, |t| self.resolve_type(t));
-                    let gv_attrs = self.expand_attrs(&gv.attrs);
-                    let is_weak = has_attr(&gv_attrs, "weak") || has_attr(&sec.attrs, "weak");
-                    if !self.check_global_var_validation(mname, &gv, &gv_attrs, &sec.attrs, ty) {
-                        continue;
-                    }
-                    let gid = GlobalId(self.globals.len() as u32);
-                    let links = self.link_names(&gv_attrs, &sec.attrs);
-                    if !links.is_empty() {
-                        self.global_links.insert(gid, links);
-                    }
-                    let is_exported = self.is_export(&gv_attrs, &sec.attrs);
-                    let vis = visibility_of(&gv_attrs, &sec.attrs);
-                    let is_tu_public = vis == Visibility::Public
-                        && (is_weak || !self.unit_is_stdlib(self.cur_unit_idx))
-                        && !self.generic_inst_mods.contains(mname);
-                    let ext_only = self
-                        .unit_external_only
-                        .get(self.cur_unit_idx)
-                        .copied()
-                        .unwrap_or(false);
-                    let ext_only = ext_only && !(is_weak && self.unit_is_stdlib(self.cur_unit_idx));
-                    let is_extern = gv.is_extern
-                        || self.in_interface()
-                        || (ext_only && (is_exported || is_tu_public));
-                    let section = self.eval_attr_string(&gv_attrs, "section");
-                    let link_name = self.explicit_link_name(&gv_attrs).unwrap_or_else(|| {
-                        if gv.is_extern {
-                            gv.name.clone()
-                        } else if is_exported {
-                            self.export_extern_name(mname, &gv.name, None)
-                        } else {
-                            mangle_sym(mname, &gv.name)
-                        }
-                    });
-                    self.globals.push(GlobalInfo {
-                        section,
-                        id: gid,
-                        name: gv.name.clone(),
-                        link_name,
-                        ty,
-                        is_const: gv.is_const,
-                        is_tlocal: gv.is_tlocal,
-                        is_extern,
-                        is_exported: is_exported && !ext_only,
-                        is_external_linkage: !ext_only && is_tu_public && !is_extern,
-                        is_weak,
-                        is_nostrip: has_attr(&gv_attrs, "nostrip"),
-                        is_stdlib: self.unit_is_stdlib(self.cur_unit_idx),
-                        qualified_name: format!("{mname}::{}", gv.name),
-                        source_file: self.cur_unit_idx as u32,
-                        local: None,
-                        artificial: false,
-                        const_init: None,
-                    });
-                    let gtags = self.tags_in(mname, &gv_attrs);
-                    if !gtags.is_empty() {
-                        self.global_tags.insert(gid, gtags);
-                    }
-                    self.global_inits.push(None);
-                    self.record_vis(mname, &gv.name, &gv_attrs, &sec.attrs);
-                    let prev_replaced = if vis != Visibility::Local {
-                        self.modules
-                            .get(mname)
-                            .and_then(|ms| ms.globals.get(&gv.name).copied())
-                    } else {
-                        None
-                    };
-                    if let Some(prev_gid) = prev_replaced {
-                        self.globals[prev_gid.0 as usize].is_external_linkage = false;
-                        self.globals[prev_gid.0 as usize].is_exported = false;
-                        self.globals[prev_gid.0 as usize].link_name =
-                            format!("__weak_replaced_g_{}", prev_gid.0);
-                    }
-                    let mscope = self.modules.get_mut(mname).unwrap();
-                    if vis == Visibility::Local {
-                        mscope
-                            .local_globals
-                            .insert((self.cur_unit_idx, gv.name.clone()), gid);
-                        mscope.globals.entry(gv.name.clone()).or_insert(gid);
-                    } else {
-                        mscope.globals.insert(gv.name.clone(), gid);
-                    }
-                    if has_attr(&gv_attrs, "builtin") {
-                        self.modules
-                            .get_mut("__prelude__")
-                            .unwrap()
-                            .globals
-                            .insert(gv.name.clone(), gid);
-                    }
-                    if !is_extern {
-                        self.pending_globals.push((
-                            String::from(mname),
-                            self.cur_unit_idx,
-                            gid,
-                            gv,
-                        ));
-                    }
+            }
+            TopDecl::GlobalVar(gv) => {
+                let ty = gv.ty.as_ref().map_or(TypeId::INT, |t| self.resolve_type(t));
+                let gv_attrs = self.expand_attrs(&gv.attrs);
+                let is_weak = has_attr(&gv_attrs, "weak") || has_attr(attrs, "weak");
+                if !self.check_global_var_validation(mname, &gv, &gv_attrs, attrs, ty) {
+                    return;
                 }
-                TopDecl::Fn(f) => {
-                    if f.body.is_none() && !f.is_extern && !self.in_interface() {
-                        self.err(
+                let gid = GlobalId(self.globals.len() as u32);
+                let links = self.link_names(&gv_attrs, attrs);
+                if !links.is_empty() {
+                    self.global_links.insert(gid, links);
+                }
+                let is_exported = self.is_export(&gv_attrs, attrs);
+                let vis = visibility_of(&gv_attrs, attrs);
+                let is_tu_public = vis == Visibility::Public
+                    && (is_weak || !self.unit_is_stdlib(self.cur_unit_idx))
+                    && !self.generic_inst_mods.contains(mname);
+                let ext_only = self
+                    .unit_external_only
+                    .get(self.cur_unit_idx)
+                    .copied()
+                    .unwrap_or(false);
+                let ext_only = ext_only && !(is_weak && self.unit_is_stdlib(self.cur_unit_idx));
+                let is_extern = gv.is_extern
+                    || self.in_interface()
+                    || (ext_only && (is_exported || is_tu_public));
+                let section = self.eval_attr_string(&gv_attrs, "section");
+                let link_name = self.explicit_link_name(&gv_attrs).unwrap_or_else(|| {
+                    if gv.is_extern {
+                        gv.name.clone()
+                    } else if is_exported {
+                        self.export_extern_name(mname, &gv.name, None)
+                    } else {
+                        mangle_sym(mname, &gv.name)
+                    }
+                });
+                self.globals.push(GlobalInfo {
+                    section,
+                    id: gid,
+                    name: gv.name.clone(),
+                    link_name,
+                    ty,
+                    is_const: gv.is_const,
+                    is_tlocal: gv.is_tlocal,
+                    is_extern,
+                    is_exported: is_exported && !ext_only,
+                    is_external_linkage: !ext_only && is_tu_public && !is_extern,
+                    is_weak,
+                    is_nostrip: has_attr(&gv_attrs, "nostrip"),
+                    is_stdlib: self.unit_is_stdlib(self.cur_unit_idx),
+                    qualified_name: format!("{mname}::{}", gv.name),
+                    source_file: self.cur_unit_idx as u32,
+                    local: None,
+                    artificial: false,
+                    const_init: None,
+                });
+                let gtags = self.tags_in(mname, &gv_attrs);
+                if !gtags.is_empty() {
+                    self.global_tags.insert(gid, gtags);
+                }
+                self.global_inits.push(None);
+                self.record_vis(mname, &gv.name, &gv_attrs, attrs);
+                let prev_replaced = if vis != Visibility::Local {
+                    self.modules
+                        .get(mname)
+                        .and_then(|ms| ms.globals.get(&gv.name).copied())
+                } else {
+                    None
+                };
+                if let Some(prev_gid) = prev_replaced {
+                    self.globals[prev_gid.0 as usize].is_external_linkage = false;
+                    self.globals[prev_gid.0 as usize].is_exported = false;
+                    self.globals[prev_gid.0 as usize].link_name =
+                        format!("__weak_replaced_g_{}", prev_gid.0);
+                }
+                let mscope = self.modules.get_mut(mname).unwrap();
+                if vis == Visibility::Local {
+                    mscope
+                        .local_globals
+                        .insert((self.cur_unit_idx, gv.name.clone()), gid);
+                    mscope.globals.entry(gv.name.clone()).or_insert(gid);
+                } else {
+                    mscope.globals.insert(gv.name.clone(), gid);
+                }
+                if has_attr(&gv_attrs, "builtin") {
+                    self.modules
+                        .get_mut("__prelude__")
+                        .unwrap()
+                        .globals
+                        .insert(gv.name.clone(), gid);
+                }
+                if !is_extern {
+                    self.pending_globals
+                        .push((String::from(mname), self.cur_unit_idx, gid, gv));
+                }
+            }
+            TopDecl::Fn(f) => {
+                if f.body.is_none() && !f.is_extern && !self.in_interface() {
+                    self.err(
                             f.name_span,
                             "Expected a function body, if you want to declare an extern function use 'extern' or place it in an .c3i file.",
                         );
-                    }
-                    self.register_fn_sig(mname, f, &sec.attrs);
                 }
-                _ => {}
+                self.register_fn_sig(mname, f, attrs);
             }
+            _ => {}
         }
     }
 

@@ -3927,6 +3927,49 @@ fn unused_type_aliases_still_report_cycles_and_invalid_typeids() {
 }
 
 #[test]
+fn typeof_demands_later_function_and_global_signatures() {
+    let src = "alias Result = $Typeof(value()); \
+               struct Pair { Result x; $Typeof(item) y; } \
+               fn $Typeof(item) value() => item; \
+               short item @if(true) = 7; int item @if(false); \
+               $assert Pair::size == 4; fn int main() => value();";
+    assert_eq!(run_all(src), 7);
+    let units = [
+        (
+            "app.c3",
+            "module app; import lib; \
+                    alias Result = $Typeof(lib::value()); \
+                    struct Cell { Result x; } $assert Cell::size == 2;",
+        ),
+        ("lib.c3", "module lib; import defs; fn Word value() => 1;"),
+        ("defs.c3", "module defs; alias Word = short;"),
+    ]
+    .map(parsed_unit);
+    analyze_units(&units, crate::badc_codegen::target::Target::LinuxX64)
+        .expect("the signature uses its defining file's imports");
+}
+
+#[test]
+fn typeof_signature_cycles_are_diagnosed_once() {
+    for (src, name) in [
+        ("alias Front = $Typeof(foo()); fn Front foo()=>1;", "Front"),
+        ("alias Front = $Typeof(item); Front item;", "Front"),
+        ("$Typeof(other) item; $Typeof(item) other;", "item"),
+        (
+            "fn $Typeof(other()) foo()=>1; fn $Typeof(foo()) other()=>1;",
+            "foo",
+        ),
+    ] {
+        let errs = analyze(src).expect_err(src);
+        assert_eq!(errs.len(), 1, "{src}: {errs:?}");
+        assert_eq!(
+            errs[0].message,
+            format!("Recursive definition of '{name}'.")
+        );
+    }
+}
+
+#[test]
 fn conditional_aliases_and_layout_constants_cannot_default_on_failure() {
     let errs = analyze("alias Pick = MISSING ? int : Never; Pick x;").unwrap_err();
     assert_eq!(errs.len(), 1, "{errs:?}");

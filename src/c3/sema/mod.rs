@@ -225,6 +225,8 @@ pub(crate) struct ModuleScopeInner {
     pub faults: BTreeMap<String, FaultId>,
     pub globals: BTreeMap<String, GlobalId>,
     pub fns: BTreeMap<String, FnId>,
+    /// Index of the declaration group until Pass 4 registers its signatures.
+    pending_signatures: BTreeMap<String, usize>,
     pub macros: BTreeMap<String, MacroDecl>,
     pub fn_aliases: BTreeMap<String, (Vec<String>, Vec<super::ast::GenericArg>)>,
     pub expr_aliases: BTreeMap<String, super::ast::Expr>,
@@ -269,6 +271,7 @@ impl ModuleScope {
             faults: BTreeMap::new(),
             globals: BTreeMap::new(),
             fns: BTreeMap::new(),
+            pending_signatures: BTreeMap::new(),
             macros: BTreeMap::new(),
             fn_aliases: BTreeMap::new(),
             expr_aliases: BTreeMap::new(),
@@ -479,6 +482,8 @@ pub(crate) struct Analyzer {
     #[allow(clippy::type_complexity)]
     pub(crate) pending_pass2_methods:
         BTreeMap<String, Vec<(String, usize, Vec<Attribute>, TopDecl)>>,
+    pending_signatures: Vec<Vec<declarations::PendingSignature>>,
+    signature_states: BTreeMap<(usize, Span), declarations::SignatureState>,
     /// User-defined attribute macros (`attrmacro @Foo(x) = @cname(x), ...;`).
     pub(crate) attr_defs: BTreeMap<String, (String, super::ast::AttrDefDecl)>,
     pub(crate) operators: CowBox<BTreeMap<(TypeId, OperatorKind), Vec<FnId>>>,
@@ -852,6 +857,8 @@ impl Analyzer {
             fn_tags: CowBox::default(),
             field_tags: BTreeMap::new(),
             pending_pass2_methods: BTreeMap::new(),
+            pending_signatures: Vec::new(),
+            signature_states: BTreeMap::new(),
             attr_defs: BTreeMap::new(),
             operators: CowBox::default(),
             symmetric_ops: CowBox::default(),
@@ -1221,7 +1228,7 @@ impl Analyzer {
                 }
             }
             self.attach_generic_item_methods(concrete_sections);
-            self.index_pending_pass2_methods(concrete_sections);
+            self.index_pending_signatures(concrete_sections);
             self.resolve_pending_types_and_consts();
             pending.extend(self.pending_ct_expands.drain(..).map(|e| (None, e)));
         }
@@ -1883,11 +1890,16 @@ impl Analyzer {
         // Attach non-generic method declarations targeting item-level generic types (`Atomic.load`, etc.)
         // BEFORE Pass 3 so generic instantiations triggered during layout already have all methods.
         self.attach_generic_item_methods(&concrete_sections);
-        self.index_pending_pass2_methods(&concrete_sections);
+        self.index_pending_signatures(&concrete_sections);
 
         // Pass 3: resolve aliases, typedefs, enums, bitstructs, struct layouts, interfaces, consts.
         self.resolve_pending_types_and_consts();
         self.expand_pending_ct_expands(&mut concrete_sections);
+        // Validate unused aliases too. Like a field that needs a type
+        // earlier, $Typeof in the alias can demand a signature here.
+        for id in 0..self.type_aliases.len() {
+            self.require_type_alias(id);
+        }
         self.pending_pass2_methods.clear();
 
         // Pass 4: register globals and function signatures (including methods and operators).
@@ -1896,12 +1908,9 @@ impl Analyzer {
             self.register_section_pass2(mname, sec);
         }
         self.pass4_complete = true;
+        self.clear_pending_signatures();
+        self.signature_states.clear();
         self.resolve_pending_types_and_consts();
-        // Unused aliases are still declarations to validate. Signatures
-        // referenced by $Typeof have been registered at this point.
-        for id in 0..self.type_aliases.len() {
-            self.require_type_alias(id);
-        }
         self.check_ct_expand_out_of_order_generics();
         self.validate_post_pass4();
         let all_aliases = core::mem::take(&mut self.all_aliases);

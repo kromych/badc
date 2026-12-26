@@ -16,6 +16,7 @@ was run to verify it. This page lists what that takes.
 
 ## Before you start
 
+- See the [release priorities](doc/release-plan.md) for the current areas of work and their tracking issues.
 - Find the issue, or open one with a reduced repro. Say on the issue that you
   are working on it.
 - Work lands first on the current `debt/release-*` branch and reaches `master`

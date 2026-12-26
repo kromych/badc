@@ -575,8 +575,8 @@ pub(crate) enum Expr {
         elem_ty: i64,
         ty: i64,
     },
-    /// x86 SIMD intrinsic (`__builtin_ia32_*`). `op` indexes
-    /// [`crate::badc_codegen::x86_simd::OPS`]; `args` are the operand expressions in
+    /// x86 SIMD intrinsic (`__builtin_ia32_*`). `op` indexes the operation
+    /// table in [`crate::badc_codegen::x86_simd`]. `args` are the operand expressions in
     /// source order, with a constant immediate or shift count already
     /// removed and folded into `imm`. `ty` is the result type -- a 16-byte
     /// vector or `int`.

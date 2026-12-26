@@ -50,11 +50,27 @@ pub struct LowerOptions {
 
 /// Lower a semantically analyzed Fortran [`HirProgram`] into a [`Program`].
 pub fn lower_to_program(hir: &HirProgram, target: Target, opts: LowerOptions) -> Program {
-    let mut m = ModuleIrGen::new(hir, target, opts);
+    // HIR supplied directly carries no declaration-level VOLATILE information.
+    lower_with_frame_model(hir, target, opts, false)
+}
+
+pub(super) fn lower_with_frame_model(
+    hir: &HirProgram,
+    target: Target,
+    opts: LowerOptions,
+    movable_slots: bool,
+) -> Program {
+    let mut m = ModuleIrGen::new(hir, target, opts, movable_slots);
     m.layout_commons_and_globals();
     m.predeclare_procs();
     m.lower_all_procs();
     m.emit_entry_main();
+    if !movable_slots {
+        // An inlined procedure would inherit its caller's slot model.
+        for f in &mut m.ssa_funcs {
+            f.is_noinline = true;
+        }
+    }
     m.finish()
 }
 
@@ -213,6 +229,7 @@ pub(crate) const DEFAULT_RNG_SEED: i64 = 0x2545_F491_4F6C_DD1Du64 as i64;
 pub(crate) struct ModuleIrGen<'a> {
     pub hir: &'a HirProgram,
     pub target: Target,
+    movable_slots: bool,
     pub debug_sources: Vec<(String, LineMap)>,
     pub primary_source_idx: usize,
 
@@ -288,7 +305,18 @@ impl<'g> TypeShapes for DebugShapes<'g, '_> {
 }
 
 impl<'a> ModuleIrGen<'a> {
-    fn new(hir: &'a HirProgram, target: Target, opts: LowerOptions) -> Self {
+    /// Procedures and generated helpers use the builder's allocator.
+    /// EQUIVALENCE groups occupy one object, and addresses passed by
+    /// reference or captured in a static link escape through the SSA.
+    fn builder(&self, pc: usize, n_params: usize) -> SsaBuilder {
+        if self.movable_slots {
+            SsaBuilder::with_movable_slots(pc, n_params, false, 0)
+        } else {
+            SsaBuilder::hand_built(pc, n_params, false)
+        }
+    }
+
+    fn new(hir: &'a HirProgram, target: Target, opts: LowerOptions, movable_slots: bool) -> Self {
         let mut structs = Vec::new();
         let complex4_sid = structs.len();
         let mut c4 = StructDef::empty(String::from("complex(4)"), 8, 4, false);
@@ -325,6 +353,7 @@ impl<'a> ModuleIrGen<'a> {
         let mut me = Self {
             hir,
             target,
+            movable_slots,
             debug_sources: opts.debug_sources,
             primary_source_idx: opts.primary_source_idx,
             data: alloc::vec![0u8; crate::badc_codegen::layout::DATA_GUARD],
@@ -544,7 +573,7 @@ impl<'a> ModuleIrGen<'a> {
             }
         }
 
-        let mut b = SsaBuilder::hand_built(thunk_pc, thunk_slots.len(), false);
+        let mut b = self.builder(thunk_pc, thunk_slots.len());
         b.set_name(thunk_name.clone());
         b.set_param_widths(thunk_widths);
         if !thunk_extra_widths.is_empty() {
@@ -965,7 +994,7 @@ impl<'a> ModuleIrGen<'a> {
 
         let (argc_g, argv_g) = self.ensure_argc_argv_globals();
 
-        let mut b = SsaBuilder::hand_built(ent_pc, 2, false);
+        let mut b = self.builder(ent_pc, 2);
         b.set_name(String::from("main"));
         let ptr_w = self.ptr_size();
         let ptr_lk = self.ptr_load_kind();

@@ -8,6 +8,7 @@ mod control;
 mod derived_types;
 mod entry;
 mod fold;
+mod frame_slots;
 mod intrinsics;
 mod io;
 mod legacy;

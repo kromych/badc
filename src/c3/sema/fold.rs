@@ -233,7 +233,7 @@ impl Analyzer {
     /// Whether bitstruct value `e` is a cast of an integer, directly or as
     /// a constant's initializer: c3c recasts a bitstruct to an integer, and
     /// only a recast of an integer constant is a compile-time integer.
-    fn int_recast(&self, e: &TypedExpr) -> bool {
+    pub(super) fn int_recast(&self, e: &TypedExpr) -> bool {
         match &e.kind {
             TypedExprKind::Cast { expr, .. } if self.is_bitstruct(expr.ty) => self.int_recast(expr),
             TypedExprKind::Cast { expr, .. } => self.scalar(expr.ty).is_some(),

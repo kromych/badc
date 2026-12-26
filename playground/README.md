@@ -64,12 +64,13 @@ shows how to save the same program as a `.wasm` file.
   page's next frame, as a native swap waits for vertical sync. The page draws
   with WebGL2, or with Canvas2D (no 3D or shaders) where WebGL2 is
   unavailable.
-* **Debug:** an interactive source-level debugger over the SSA interpreter
+* **Debug:** an interactive source-level debugger
   with breakpoints -- set from the gutter, with F9, or with the
   *Breakpoint* button for the cursor's line -- Continue / Step Over / Step
-  Into / Step Out / Pause, selectable call stack frames, and typed inspection
-  of parameters, locals, globals, structs, bitfields, arrays, strings, and
-  pointers (including post-mortem inspection on runtime faults). The
+  Into / Step Out / Pause and selectable call stack frames. The default
+  interpreter shows parameters, locals, globals, structs, bitfields, arrays,
+  strings and pointers, including after runtime faults. The WebAssembly
+  debugger supports downloaded data and shows memory-backed scalars. The
   program compiles first and runs with the breakpoints set when it starts;
   stops, faults and breakpoint changes are announced to screen readers.
 * **Assembly, SSA, `-E`:** the x86-64 or AArch64 listing of the object, with
@@ -147,8 +148,7 @@ where a program names its target.
   `pg_frame()`, `pg_present()` or a sleep suspends the program through
   JavaScript Promise Integration.
 * **Interpreter:** the unoptimized SSA of the selected platform, with that
-  platform's types and macros. The debugger, `--track-pointers` and `--trace`
-  exist here alone.
+  platform's types and macros. It supports `--track-pointers` and `--trace`.
 
 *Run programs* in Settings picks the engine, and `?engine=auto`, `wasm` or
 `interp` in the page's address takes its place. *Automatic* uses WebAssembly
@@ -176,6 +176,28 @@ A program with an error can behave differently under WebAssembly:
   other than the interpreter's.
 
 A sleep works under WebAssembly and is not implemented in the interpreter.
+
+### Debugging a WebAssembly program
+
+Open **Settings**, choose **As WebAssembly** under **Debug programs**, then
+start Debug. This setting takes effect with the next session and is
+independent of *Run programs*. The browser needs `WebAssembly.Suspending`.
+Both debuggers disable optimizations. Choose the interpreter for null
+pointer reads, double frees, stack overflow and inspection after a fault.
+
+The worker reads the linked program's DWARF line table and inserts a
+hook at each recorded user location after the function prologue. The
+program tracks the call stack and checks breakpoints and step depth in
+WebAssembly. Only a stop calls the JavaScript debugger. Pause and changes
+to breakpoints take effect when the worker can receive commands, such as
+at a graphics wait. Stop replaces the worker if a tight loop never yields.
+
+The Variables panel reads scalar values from the selected frame's memory.
+Parameters held in Wasm locals may appear as `<unavailable>`. The line
+table can group several statements on one line. The current debug data
+lacks lexical lifetime ranges, global variables and aggregate layouts.
+The WebAssembly debugger supports up to 262,144 locations and 4,096
+instrumented calls on the stack, subject to the browser's stack limit.
 
 ## MCP server
 
@@ -238,14 +260,16 @@ archives and links requiring a custom runtime ABI still use the sources.
 
 * `wasm/` -- the crate the page calls: request parsing (`flags.rs`), the
   compile, link and run paths (`lib.rs`, `link.rs`), the interactive debugger
-  session (`debug.rs`), the build of a WebAssembly run (`wasm_build.rs`), the
+  session (`debug.rs`), the build of a WebAssembly run (`wasm_build.rs`),
+  its optional debugger hooks (`debug_hooks.c`), the
   graphics of `<playground.h>` (`gfx.rs`) and their calls from such a run
   (`program.rs`), and the JSON replies (`json.rs`).
 * `site/` -- the page (`index.html`, `style.css`), the UI (`app.js`,
   `app_elements.js`, `project_context.js`, `source_view.js`, `debug_session.js`,
   `debugger_ui.js`, `example_picker.js`, `theme_menu.js`), the module worker that hosts the
   module (`worker.js`), the requests it sends the module (`protocol.js`), the
-  host of a WebAssembly run (`program.js`) and its faults (`traps.js`), the
+  host of a WebAssembly run (`program.js`) and its faults (`traps.js`),
+  its debugger (`debug_wasm.js`, `debug_dwarf.js`, `debug_instrument.js`), the
   highlighter, the project store, share links, import and export, the
   starter programs, the Mach-O and PE signers, and the assistant
   (`app_assistant.js`, `ai_client.js`, `ai_ui.js`, `ai_bench.js`, and `text_edit.js`, which the
@@ -274,8 +298,8 @@ archives and links requiring a custom runtime ABI still use the sources.
   and they last until it ends. In a program without `data`, opening a file that
   exists fails under both engines: the interpreter has no files but those of
   `tmpfile()`, and a program behaves the same under each. One with `data` runs
-  as WebAssembly only: the debugger, and a browser without
-  `WebAssembly.Suspending`, refuse it with the reason.
+  and debugs as WebAssembly only. The interpreter and a browser without
+  `WebAssembly.Suspending` explain the limitation.
 * `links` in an `example.json` lists pages of the example, such as its source
   and its licenses, each with a `label` and a `url`. The page shows them above
   the editor while the example is open.
@@ -301,7 +325,8 @@ WebAssembly and need Node 26.
   `worker.js` under each engine.
 * `node playground/check_themes.mjs` -- the color schemes and their contrast.
 * `node playground/check_debugger.mjs` -- debug sessions through the module's
-  exports and through `worker.js` in a worker thread.
+  exports and through `worker.js` in a worker thread. Node 26 also tests
+  stepping, data and graphics waits under WebAssembly.
 * `node playground/check_host.mjs` -- what a host other than the page
   uses (see *Hosts*).
 * `node playground/check_gfx.mjs` -- the frames the module encodes for
@@ -325,15 +350,14 @@ WebAssembly and need Node 26.
   the `Host` and `Origin` checks, and the sync with a page in the headless
   browser.
 
-### WebAssembly breakpoint experiment
+### Measuring WebAssembly debugger overhead
 
 After building the playground and a CLI with `--features full`, run
 `node playground/debug_probe/run.mjs` with Node 26. Set `BADC` to choose
-a compiler other than `target/release/badc` and `LLVM_DWARFDUMP` to choose
-the path to `llvm-dwarfdump` (tested with LLVM 21).
+a compiler other than `target/release/badc`.
 
-The probe compiles the C wave simulation at `-O0 -g` and adds guards at
-the linked module's source-line locations. It pauses once at line 22 of
+The probe compiles the C wave simulation at `-O0 -g` and uses the page's
+DWARF reader, debugger and hooks. It pauses once at line 22 of
 `drop_ripple` through `WebAssembly.Suspending`, reads `x = 36` and `y = 42`
 from the live frame, and resumes. It checks every frame, both output
 streams and the exit status against an uninstrumented run.
@@ -352,7 +376,6 @@ Ten alternating runs per build measure 64 frame intervals each and omit
 the first eight from timing. The suspended run is separate. The probe
 reads frame-backed values and does not track promoted locals, lexical
 lifetimes or individual statements sharing a source line.
-The page continues to use the interpreter for debugging.
 
 ## Hosts
 
@@ -371,6 +394,11 @@ itself, and uses what the page does and also:
   `-fsyntax-only` does: nothing is emitted or run, no entry point is needed,
   and the reply carries every unit's diagnostics. `-fsyntax-only` in the
   flags of a run or view request makes it a check; `-E` takes precedence.
+* A `debug_start` worker message defaults to the interpreter. Set
+  `engine: "wasm"` for WebAssembly and pass any downloaded files as
+  `dataFiles`, as for a run. After `ready`, send `begin` with the
+  breakpoints and start action. Use `frame_vars` while paused to read
+  scalar values and their linear memory addresses in the selected frame.
 * The debug command `breakable_lines` answers the lines of each file a
   breakpoint verifies on (`{ ok, lines: { file: [line, ...] } }`), from the
   session's start; a host offers them as breakpoint locations.

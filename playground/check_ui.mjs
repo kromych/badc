@@ -1823,7 +1823,7 @@ async function run(cdp, origin) {
     scale: document.getElementById("set-ui-scale").value,
     projects: [...document.getElementById("project-select").options].map((o) => o.textContent),
   }))()`);
-  assert.deepEqual(fresh.settings, { theme: "system", uiScale: "1", editorFont: "system", editorFontSize: "13", runTimeoutSec: 20, runEngine: "auto" });
+  assert.deepEqual(fresh.settings, { theme: "system", uiScale: "1", editorFont: "system", editorFontSize: "13", runTimeoutSec: 20, runEngine: "auto", debugEngine: "interp" });
   assert.deepEqual([fresh.theme, fresh.scale, fresh.projects.length], ["system", "1", 1]);
   const prefixed = [...Object.keys(stored.local), ...Object.keys(stored.session)].filter((k) => k.startsWith("badc_playground_"));
   cdp.ok(`20. clear saved data: listed; Cancel and Escape keep; ${prefixed.length} keys deleted, 2 others kept; defaults: ok`);
@@ -2055,11 +2055,26 @@ int main(void) {
   assert.equal(fetched, 1, "the second visit fetches nothing");
 
   await click("debug-btn");
-  await cdp.waitFor(`document.getElementById("run-error").textContent === "Not implemented for this program just yet. Check back later!"`, "the debugger's refusal");
+  await cdp.waitFor(`document.getElementById("run-error").textContent === "This project needs downloaded files. In Settings, choose As WebAssembly under Debug programs."`, "the debugger's refusal");
   assert.deepEqual(await bar(), links, "beside the refusal");
   await cdp.shot("data-debugger");
   await click("run-btn");
   await ends("exit 0", "the run after the refusal");
+  const debugEngine = (engine) => cdp.eval(`(() => {
+    const select = document.getElementById("set-debug-engine");
+    select.value = ${q(engine)};
+    select.dispatchEvent(new Event("change"));
+  })()`);
+  await debugEngine("wasm");
+  await click("debug-btn");
+  await cdp.waitFor(pausedAt(3), "WebAssembly debugger at the call to fopen");
+  await click("dbg-continue-btn");
+  await cdp.waitFor(`${pill} === "exit 0"`, "the data-backed debug run");
+  assert.equal(await cdp.eval('document.getElementById("dbg-stdout-pre").textContent'), `data run ${raw[7]}\n`);
+  assert.equal(fetched, 1, "WebAssembly debugging uses the same cached data");
+  await debugEngine("interp");
+  await cdp.eval(`document.querySelector('.tab[data-mode="run"]').click()`);
+  await ends("exit 0", "the run after WebAssembly debugging");
   await loadProgram(cdp, source.replace("data run", "edited"));
   await click("share-btn");
   const edited = await cdp.waitFor(`location.hash.startsWith("#v1") && location.hash`, "the link to the edited example");
@@ -2091,7 +2106,7 @@ int main(void) {
   assert.equal(fetched, 1, "nothing is fetched for a run that cannot start");
   await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
   overlay.clear();
-  cdp.ok("24. an example's links and data: missing, wrong, stopped, kept for later runs and visits, cleared; the debugger and a browser without suspension say why they cannot run it: ok");
+  cdp.ok("24. example data is verified, reused for WebAssembly debugging and cleared. The interpreter and a browser without suspension explain the limitation: ok");
 }
 
 // 26. An example, a link, and a saved project opened after an example with
@@ -2124,7 +2139,7 @@ int main(void) { /* reads data */
   const pill = `document.getElementById("status-pill").textContent`;
   const refused = `["run-error", "dbg-error"].some((id) => {
     const banner = document.getElementById(id);
-    return !banner.classList.contains("hidden") && banner.textContent === "Not implemented for this program just yet. Check back later!";
+    return !banner.classList.contains("hidden") && banner.textContent === "This project needs downloaded files. In Settings, choose As WebAssembly under Debug programs.";
   })`;
   const question = `document.getElementById("dbg-confirm-dialog").open`;
   const click = (id) => cdp.eval(`document.getElementById("${id}").click()`);

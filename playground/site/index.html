@@ -188,7 +188,7 @@
           <span class="select-label">Output</span>
           <select id="output-select">
             <option value="run">Run</option>
-            <option value="debug">Debug (SSA Debugger)</option>
+            <option value="debug">Debug</option>
             <option value="asm">Assembly (-S)</option>
             <option value="ssa">SSA IR (--dump-ssa)</option>
             <option value="pp">Preprocess (-E)</option>
@@ -885,7 +885,7 @@
       <h3>Controls &amp; Output Modes</h3>
       <ul>
         <li><strong>Platform:</strong> Selects target OS, ABI, bundled headers, and machine code (<code>linux-x64</code>, <code>linux-aarch64</code>, <code>macos-aarch64</code>, <code>windows-x64</code>, <code>windows-arm64</code>).</li>
-        <li><strong>Output:</strong> Switch between <em>Run</em> (as WebAssembly or in the SSA interpreter, as Settings has it), <em>Debug (SSA Debugger)</em>, <em>Assembly (-S)</em>, <em>SSA IR (--dump-ssa)</em>, <em>Preprocess (-E)</em>, and <em>Download Binary</em>.</li>
+        <li><strong>Output:</strong> Switch between <em>Run</em> (as WebAssembly or in the SSA interpreter, as Settings has it), <em>Debug</em>, <em>Assembly (-S)</em>, <em>SSA IR (--dump-ssa)</em>, <em>Preprocess (-E)</em>, and <em>Download Binary</em>.</li>
         <li><strong>Debugger:</strong> Click any line number in the gutter to set breakpoints across files. Starting <em>Debug</em> runs to the first breakpoint (or pauses at the entry of <code>main</code> when no breakpoints are set). Inspect call stack frames, parameters, locals, globals, structs, bitfields, arrays, C-strings, and dereferenceable pointers, or inspect live stack and variables after a runtime fault.</li>
         <li><strong>Binary:</strong> Choose Executable, Shared Library (<code>.so</code>/<code>.dylib</code>/<code>.dll</code>), Relocatable Object (<code>.o</code>), Windows GUI (<code>.exe</code>), Kernel Driver (<code>.sys</code>), NT Native (<code>.exe</code>), UEFI (<code>.efi</code>/<code>.rom</code>), Freestanding ELF, or macOS Bundle (<code>.bundle</code>).</li>
         <li><strong>Build downloads</strong> &mdash; <strong>Download .wasm</strong> saves the module from a WebAssembly run. <strong>Build ZIP</strong> includes a native binary or module and a manifest with its compiler version, target, options, and checksums. Use the project ZIP to keep the source files.</li>
@@ -1051,7 +1051,17 @@
               <option value="interp">In the interpreter</option>
             </select>
           </div>
-          <p id="set-run-engine-hint" class="settings-hint">Automatic runs a program as WebAssembly for wasm32-wasi, where long and pointers have 32 bits, and in the interpreter when its flags or its code need that. The debugger always uses the interpreter.</p>
+          <p id="set-run-engine-hint" class="settings-hint">Automatic runs a program as WebAssembly for wasm32-wasi, where long and pointers have 32 bits, and in the interpreter when its flags or its code need that.</p>
+        </div>
+        <div class="settings-field">
+          <label for="set-debug-engine">Debug programs</label>
+          <div class="settings-select-wrap">
+            <select id="set-debug-engine" class="settings-control" aria-describedby="set-debug-engine-hint">
+              <option value="interp">In the interpreter</option>
+              <option value="wasm">As WebAssembly</option>
+            </select>
+          </div>
+          <p id="set-debug-engine-hint" class="settings-hint">The interpreter checks memory errors and shows full variables. WebAssembly supports downloaded files and faster graphics, with scalar variables stored in memory. It requires WebAssembly.Suspending. Changes apply to the next session.</p>
         </div>
       </fieldset>
       <fieldset class="settings-group">
@@ -1091,7 +1101,7 @@
         </div>
         <div>
           <dt>Execution</dt>
-          <dd>In a Web Worker: programs compiled to WebAssembly; the SSA interpreter for the debugger, and for runs that need it; the native backends, assembler, and linker for ELF, Mach-O, and PE32+ builds</dd>
+          <dd>In a Web Worker: programs compiled to WebAssembly; debugging in WebAssembly or the SSA interpreter; the native backends, assembler, and linker for ELF, Mach-O, and PE32+ builds</dd>
         </div>
         <div>
           <dt>Languages</dt>

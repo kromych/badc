@@ -1035,11 +1035,17 @@ struct RunRequest<'a> {
 fn wasm_run_reply(
     run: &RunRequest<'_>,
     files: &BTreeMap<String, Vec<u8>>,
+    debug: bool,
 ) -> Result<u64, (String, Vec<Diagnostic>)> {
     let t0 = now_ms();
     let epoch = epoch_secs();
-    let parsed = parse_cli_flags(run.flags, wasm_build::TARGET, epoch)
+    let mut parsed = parse_cli_flags(run.flags, wasm_build::TARGET, epoch)
         .map_err(|msg| (format!("badc: error: {msg}"), Vec::new()))?;
+    if debug {
+        parsed.copts = parsed.copts.with_optimize(false);
+        parsed.nopts.optimize = false;
+        parsed.nopts.debug_info = true;
+    }
     let copts = (parsed.copts)
         .with_static_storage_limit(STATIC_STORAGE_LIMIT)
         .with_macro_expansion_limit(MACRO_EXPANSION_LIMIT);
@@ -1370,7 +1376,7 @@ fn handle_request(req: &[u8], resumable: bool) -> u64 {
                 resumable,
             };
             if engine == Engine::Wasm {
-                match wasm_run_reply(&run, &copts.files) {
+                match wasm_run_reply(&run, &copts.files, mode_s == "debug-wasm") {
                     Ok(reply) => return reply,
                     Err((msg, diags)) if asked_engine == Engine::Wasm => {
                         return error_response("run", target.id_str(), &msg, Some(&diags));

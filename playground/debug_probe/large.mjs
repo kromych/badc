@@ -22,7 +22,7 @@ export async function largeWorkload(root) {
   const path = "/data/freedoom1.wad";
   const data = [{ path, bytes: await readFile(wad) }];
   return {
-    name: "doom-headless",
+    name: "doom-headless", driver: join(demo, "headless.c"),
     fn: "hash_frame", line: 40,
     expected: { i: 0, h: "0xcbf29ce484222325" },
     async sources(dir) {
@@ -39,16 +39,16 @@ export async function largeWorkload(root) {
       return ["-I" + src, "-I" + demo, ...defines.map((d) => "-D" + d),
         ...units.map((u) => join(src, u + ".c")), driver];
     },
-    async run(pg, image, count, tick) {
+    async run(pg, image, count, tick, debug) {
       let files;
       const imports = pg.program.graphicsImport;
       pg.program.graphicsImport = (name, next) =>
-        name === "__debug_tick" ? () => tick(performance.now()) : imports(name, next);
+        name === "__debug_tick" ? () => tick(performance.now()) : imports.call(pg.program, name, next);
       try {
         const outcome = await pg.program.run(image, {
           argv: ["benchmark", "-iwad", path, "-hl-frames", String(count),
             "-hl-out", "/tmp/hashes.txt", "-playdemo", "demo1"],
-          data,
+          data, debug,
           write: (fd, bytes) => pg.write(fd, bytes),
           onCompiled() { files = pg.program.current.files; },
         });

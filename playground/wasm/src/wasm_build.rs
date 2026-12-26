@@ -70,6 +70,24 @@ pub fn build_wasm_program(
         for (name, bytes) in &objects {
             parsed.push(parse_wasm_object(bytes, name)?);
         }
+        // Only the page's debugger needs a breakpoint table, a shadow call
+        // stack and the suspension import. Keep normal runs free of all three.
+        let mut exports = Vec::new();
+        if reloc_opts.debug_info {
+            let label = "<playground-debug>";
+            let (bytes, _) = compile_embedded_reloc(
+                label,
+                include_str!("debug_hooks.c").to_owned(),
+                TARGET,
+                epoch_secs,
+                &[],
+                &NativeOptions::new().with_optimize(),
+            )?;
+            parsed.push(parse_wasm_object(&bytes, label)?);
+            exports = ["enter", "leave", "line", "arm", "frame"]
+                .map(|name| format!("__badc_dbg_{name}"))
+                .into();
+        }
         let supplied = |field: &str| {
             PlaygroundGfx::supplies(field)
                 && !parsed
@@ -99,7 +117,8 @@ pub fn build_wasm_program(
             stack_size: WASM_STACK_BYTES as u32,
             max_memory: Some(VM_MEMORY_LIMIT as u32),
             pull_wasi_libc: true,
-            strip_debug: true,
+            strip_debug: !reloc_opts.debug_info,
+            exports,
             ..WasmLinkOptions::default()
         };
         match crate::link::runtime_set(TARGET, true) {

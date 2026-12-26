@@ -89,6 +89,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   editorFontSize: "13",
   runTimeoutSec: 20,
   runEngine: "auto",
+  debugEngine: "interp",
 });
 const WORKER_URL = new URL("./worker.js", import.meta.url);
 const WASM_URL = new URL("./badc_playground.wasm", import.meta.url).href;
@@ -409,7 +410,9 @@ const debugSession = createDebugSession({
   showAbortMessage,
   spawnWorker,
   syncEditorScroll,
-  get NOT_IMPLEMENTED() { return NOT_IMPLEMENTED; },
+  get debugEngine() { return settings.debugEngine; },
+  get dataFiles() { return dataFiles; },
+  canRunWasm,
   execute,
   selectMode,
   renderFileTabs,
@@ -552,6 +555,7 @@ function normalizeSettings(raw) {
       ? Math.min(max, Math.max(min, Math.round(secs)))
       : DEFAULT_SETTINGS.runTimeoutSec,
     runEngine: pick(els.setRunEngine, "runEngine"),
+    debugEngine: pick(els.setDebugEngine, "debugEngine"),
   };
 }
 
@@ -596,6 +600,7 @@ function syncSettingsControls() {
   els.setEditorSize.value = settings.editorFontSize;
   els.setRunTimeout.value = String(settings.runTimeoutSec);
   els.setRunEngine.value = settings.runEngine;
+  els.setDebugEngine.value = settings.debugEngine;
 }
 
 function applySettings(next) {
@@ -1571,10 +1576,6 @@ function showEngineNote(meta) {
   els.runNote.textContent = note;
   els.runNote.classList.toggle("hidden", !meta.ok);
 }
-
-// The debugger's answer to a program that reads downloaded data, which the
-// interpreter does not have.
-const NOT_IMPLEMENTED = "Not implemented for this program just yet. Check back later!";
 
 function showDownload(label, received, total) {
   const done = Math.min(received, total);
@@ -3755,6 +3756,7 @@ els.setRunTimeout.addEventListener("change", () => {
   updateSetting("runTimeoutSec", Number.isFinite(secs) ? secs : settings.runTimeoutSec);
 });
 els.setRunEngine.addEventListener("change", () => updateSetting("runEngine", els.setRunEngine.value));
+els.setDebugEngine.addEventListener("change", () => updateSetting("debugEngine", els.setDebugEngine.value));
 els.settingsReset.addEventListener("click", () => {
   applySettings(DEFAULT_SETTINGS);
   saveSettings();

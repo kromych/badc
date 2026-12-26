@@ -1,15 +1,14 @@
-// Offline experiment. The page and its interpreter debugger never load this file.
+// Offline measurements using the page's Wasm debugger and its hooks.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { setImmediate } from "node:timers/promises";
 import { Playground, assertSameRun } from "../engines.mjs";
 import { encodeInputSnapshot } from "../site/protocol.js";
-import { instrument } from "./instrument.mjs";
+import { instrument } from "../site/debug_instrument.js";
 import { largeWorkload } from "./large.mjs";
-import { locations } from "./locations.mjs";
+import { WasmDebugSession } from "../site/debug_wasm.js";
 
 const root = resolve(import.meta.dirname, "../..");
 const wave = {
@@ -21,9 +20,9 @@ const wave = {
     await writeFile(join(dir, "playground.h"), header.replace(/^extern /gm, '__attribute__((import_module("playground"))) extern '));
     return ["-I" + dir, join(root, "playground/examples/gfx-wave-pde/c/main.c")];
   },
-  async run(pg, image, count, tick) {
+  async run(pg, image, count, tick, debug) {
     const outcome = await pg.program.run(image, {
-      argv: ["wave"],
+      argv: ["wave"], debug,
       write: (fd, bytes) => pg.write(fd, bytes),
       waitFrame: async (_tag, elapsed) => {
         const n = tick(elapsed);
@@ -40,59 +39,42 @@ if (process.argv.length > 3 || (process.argv.length === 3 && process.argv[2] !==
 }
 const workload = process.argv[2] === "--large" ? await largeWorkload(root) : wave;
 
-// Compile with the CLI so the normal playground needs no DWARF reader.
+// Compile with the CLI to use the local benchmark inputs directly.
 // Keep the same JS import in both builds, without shifting function indices.
 async function build() {
   const compiler = process.env.BADC || join(root, "target/release", process.platform === "win32" ? "badc.exe" : "badc");
   const dir = await mkdtemp(join(tmpdir(), "badc-debug-probe-"));
   try {
-    const shim = join(dir, "probe.c");
-    await writeFile(shim, `
-      __attribute__((import_module("playground"), import_name("__debug_stop")))
-      extern void __debug_stop(unsigned site, unsigned fp);
-      void __keep_debug_stop(void) { __debug_stop(0, 0); }
-    `);
     const inputs = await workload.sources(dir);
     const output = join(dir, "probe.wasm");
-    execFileSync(compiler, ["-q", "--target=wasm32-wasi", "-O0", "-g", ...inputs, shim,
-      "--export=__keep_debug_stop", "-o", output]);
-    const dump = execFileSync(process.env.LLVM_DWARFDUMP || "llvm-dwarfdump",
-      ["--debug-info", "--debug-line", output], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
-    return { binary: await readFile(output), sites: locations(dump) };
+    const hooks = join(root, "playground/wasm/src/debug_hooks.c");
+    const helpers = join(dir, "debug_hooks.o");
+    // Match wasm_build.rs: optimize the hook table, keep user code at -O0.
+    execFileSync(compiler, ["-q", "--target=wasm32-wasi", "-O", "-c", hooks, "-o", helpers]);
+    const exports = ["enter", "leave", "line", "arm", "frame"].map((fn) => "--export=__badc_dbg_" + fn);
+    execFileSync(compiler, ["-q", "--target=wasm32-wasi", "-O0", "-g", ...inputs, helpers, ...exports, "-o", output]);
+    const sources = inputs.filter((name) => name.endsWith(".c"));
+    if (workload.driver) sources.push(workload.driver);
+    return { binary: await readFile(output), files: sources.map((name) => ({ name })) };
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
 }
 
-const { binary, sites } = await build();
-const breakpoint = sites.findIndex((s) => s.fn === workload.fn && s.line === workload.line);
-assert.notEqual(breakpoint, -1, `no line record for ${workload.fn}:${workload.line}`);
-const plain = instrument(binary, []);
-const idle = instrument(binary, sites);
-const armed = instrument(binary, sites, breakpoint + 1);
+const { binary, files } = await build();
 const pg = await Playground.load();
-const graphics = pg.program.graphicsImport.bind(pg.program);
 const stops = [];
-pg.program.graphicsImport = (name, nextFrame) => {
-  if (name !== "__debug_stop") return graphics(name, nextFrame);
-  return new WebAssembly.Suspending((id, fp) => {
-    const run = pg.program.current;
-    return run.suspended(async () => {
-      // Cross an event-loop turn while the Wasm activation is suspended.
-      await setImmediate();
-      const site = sites[id - 1];
-      const view = new DataView(run.memory.buffer);
-      const locals = {};
-      for (const { name, type, offset } of site.locals) {
-        const addr = (fp >>> 0) + offset;
-        if (type === "int" || type === "long") locals[name] = view.getInt32(addr, true);
-        if (type === "float") locals[name] = view.getFloat32(addr, true);
-        if (type === "unsigned long long") locals[name] = "0x" + view.getBigUint64(addr, true).toString(16);
-      }
-      stops.push({ id, fn: site.fn, line: site.line, locals });
-    });
-  });
-};
+const debug = new WasmDebugSession(pg.program, binary, files, {}, (event) => {
+  const { frames, variables, location } = event;
+  const locals = Object.fromEntries(variables.locals.map(({ name, value }) => [name, value]));
+  stops.push({ fn: frames[0].function, line: location.line, locals });
+  debug.setBreakpoints([]);
+  setImmediate(() => debug.command({ op: "continue" }));
+});
+const { sites, binary: idle } = debug;
+const site = sites.find((s) => s.fn === workload.fn && s.line === workload.line);
+assert.ok(site, `no line record for ${workload.fn}:${workload.line}`);
+const plain = instrument(binary, []);
 
 const frames = 64;
 async function run(image, samples) {
@@ -104,7 +86,7 @@ async function run(image, samples) {
     if (n > 8) samples?.push(elapsed - last);
     last = elapsed;
     return n++;
-  });
+  }, image === plain ? null : debug);
   assert.equal(n, frames + 1);
   return result;
 }
@@ -122,11 +104,13 @@ for (let i = 0; i < 10; i++) {
   cases.reverse();
 }
 assert.equal(stops.length, 0, "disarmed hook called JavaScript");
-check("resumed", await run(armed));
+debug.setBreakpoints([{ file: site.file, line: site.line }]);
+check("resumed", await run(idle));
 assert.equal(stops.length, 1);
-assert.equal(stops[0].id, breakpoint + 1);
+assert.equal(stops[0].fn, workload.fn);
+assert.equal(stops[0].line, workload.line);
 for (const [name, value] of Object.entries(workload.expected)) {
-  assert.equal(stops[0].locals[name], value, `unexpected value of ${name}`);
+  assert.equal(BigInt(stops[0].locals[name]), BigInt(value), `unexpected value of ${name}`);
 }
 function timing(samples) {
   samples.sort((a, b) => a - b);

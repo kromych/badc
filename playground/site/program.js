@@ -143,8 +143,9 @@ class ProgramFiles {
 // encoded input of the page's next frame. `data`, when given, is the files of
 // /data, as `[{ path, bytes }]`.
 class ProgramRun {
-  constructor(host, { argv, write, waitFrame, data }) {
+  constructor(host, { argv, write, waitFrame, data, debug }) {
     this.host = host;
+    this.debug = debug;
     this.argv = argv.map((a) => encoder.encode(`${a}\0`));
     this.write = write;
     this.waitFrame = waitFrame;
@@ -419,7 +420,9 @@ class ProgramRun {
     for (const { module: from, name } of WebAssembly.Module.imports(module)) {
       let supplied = null;
       if (from === "wasi_snapshot_preview1") supplied = wasi[name];
-      else if (from === "playground") supplied = this.host.graphicsImport(name, (tag) => this.nextFrame(tag));
+      else if (from === "playground" && name === "__debug_stop" && this.debug) {
+        supplied = new WebAssembly.Suspending((id, fp) => this.suspended(() => this.debug.pause(id, fp)));
+      } else if (from === "playground") supplied = this.host.graphicsImport(name, (tag) => this.nextFrame(tag));
       (imports[from] ??= {})[name] =
         supplied ||
         (() => {
@@ -433,7 +436,9 @@ class ProgramRun {
     const module = await WebAssembly.compile(binary);
     onCompiled?.(module);
     const instance = await WebAssembly.instantiate(module, this.importObject(module));
+    if (this.host.current !== this) await new Promise(() => {});
     this.memory = instance.exports.memory;
+    this.debug?.attach(instance.exports);
     this.startMs = this.sliceMs = performance.now();
     const outcome = { ok: true, exit_code: 0, error: "" };
     try {

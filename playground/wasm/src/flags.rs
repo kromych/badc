@@ -56,11 +56,11 @@ pub enum Engine {
 }
 
 impl Engine {
-    /// The engine a request's mode names: `run`, `run-auto` or `run-wasm`.
+    /// A debug build must return the module before any user code executes.
     pub fn of_mode(mode: &str) -> Self {
         match mode {
             "run-auto" => Self::Auto,
-            "run-wasm" => Self::Wasm,
+            "run-wasm" | "debug-wasm" => Self::Wasm,
             _ => Self::Interp,
         }
     }

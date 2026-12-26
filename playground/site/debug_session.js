@@ -12,9 +12,10 @@ import { projectTotalBytes } from "./projects.js";
 import { els } from "./app_elements.js";
 
 export function createDebugSession(host) {
-  // Interactive SSA debugger state
+  // The interpreter and WebAssembly use the same session protocol.
   const breakpoints = new Map(); // filename -> Set<number>
   let nextDebugSessionId = 1;
+  let loadingSession = 0;
   let debugStreamRaf = 0;
   // A stop posted to a running session is answered once the worker ends its
   // slice. A worker that does not answer within STOP_ACK_MS is replaced; the
@@ -24,6 +25,7 @@ export function createDebugSession(host) {
   const debugState = {
     status: "idle", // "idle" | "starting" | "running" | "paused" | "exited" | "faulted"
     sessionId: 0,
+    engine: "interp",
     startAction: null, // the action asked for, or null to follow the breakpoints
     stepSeq: 0,
     pauseRequested: false,
@@ -177,7 +179,7 @@ export function createDebugSession(host) {
     els.debugBtn.classList.toggle("is-active-session", active);
     els.debugBtn.title = active
       ? "Return to active debug session"
-      : "Start interactive SSA debugger (F5)";
+      : "Start interactive debugger (F5)";
     if (active !== lastDebugActive) {
       lastDebugActive = active;
       if (active) {
@@ -296,7 +298,11 @@ export function createDebugSession(host) {
     }
     els.dbgLocText.textContent = locText;
 
-    if (els.optSelect.value === "O") {
+    if ((isDebugActive() ? debugState.engine : host.debugEngine) === "wasm") {
+      els.dbgNote.textContent =
+        "Debugging unoptimized wasm32-wasi. Only memory-backed scalars are visible. Pause takes effect at a graphics wait. For memory checks and full variables, choose the interpreter in Settings.";
+      els.dbgNote.classList.remove("hidden");
+    } else if (els.optSelect.value === "O") {
       els.dbgNote.textContent =
         "Note: Debug runs badc's unoptimized SSA interpreter so source lines and variables stay exact. -O applies to Assembly, SSA IR, and Download Binary.";
       els.dbgNote.classList.remove("hidden");
@@ -353,6 +359,11 @@ export function createDebugSession(host) {
   }
 
   function clearDebugSessionFields(status, sessionId) {
+    if (loadingSession) {
+      loadingSession = 0;
+      host.dataFiles.cancel();
+      els.runDownload.classList.add("hidden");
+    }
     host.cancelDbgGfxLoop();
     if (els.dbgGfxCard) els.dbgGfxCard.classList.add("hidden");
     if (host.gfxState.dbgRenderer) host.gfxState.dbgRenderer.resetSession();
@@ -522,13 +533,40 @@ export function createDebugSession(host) {
     host.assistant.schedulePush();
   }
 
+  async function debugWithData(request, entries) {
+    const { sessionId } = request;
+    loadingSession = sessionId;
+    host.setStatus("muted", "loading data…");
+    try {
+      const dataFiles = await host.dataFiles.load(entries);
+      if (debugState.sessionId !== sessionId) return;
+      host.setStatus("muted", "debugging…");
+      host.worker.postMessage({ ...request, dataFiles });
+    } catch (err) {
+      handleDebugEvent({ sessionId, data: { ok: false, error: err.message } });
+    } finally {
+      if (loadingSession === sessionId) {
+        loadingSession = 0;
+        els.runDownload.classList.add("hidden");
+      }
+    }
+  }
+
   function startDebugSession({ startAction = null } = {}) {
-    if (host.projectContext.currentProject().data) {
+    const engine = host.debugEngine;
+    const data = host.projectContext.currentProject().data;
+    if (engine === "wasm" ? !host.canRunWasm : data) {
       // The page is left on Run, which the main button then does.
       host.hideSharedRunGate();
       host.selectMode("run", false);
-      debugState.error = host.NOT_IMPLEMENTED;
-      host.showAbortMessage("warn", "cannot debug", host.NOT_IMPLEMENTED);
+      if (engine === "wasm") {
+        debugState.error = data
+          ? "Debugging this project requires a browser with WebAssembly.Suspending."
+          : "This browser lacks WebAssembly.Suspending. Choose the interpreter under Debug programs in Settings.";
+      } else {
+        debugState.error = "This project needs downloaded files. In Settings, choose As WebAssembly under Debug programs.";
+      }
+      host.showAbortMessage("warn", "cannot debug", debugState.error);
       return false;
     }
     // Entering the mode shows the gate for shared code; starting the session
@@ -541,7 +579,7 @@ export function createDebugSession(host) {
     host.projectContext.currentFile().content = els.codeEditor.value;
 
     if (!host.projectContext.isCompilableLang()) {
-      debugState.error = "Current project has no compilable source files for the SSA debugger.";
+      debugState.error = "Current project has no compilable source files for the debugger.";
       host.setStatus("warn", "cannot debug");
       renderDebugUI();
       return false;
@@ -568,19 +606,23 @@ export function createDebugSession(host) {
 
     const sid = nextDebugSessionId++;
     clearDebugSessionFields("starting", sid);
+    debugState.engine = engine;
     debugState.startAction = startAction;
 
     host.setStatus("muted", "debugging\u2026");
     els.timingText.textContent = "";
     renderDebugUI();
 
-    host.worker.postMessage({
+    const request = {
       type: "debug_start",
+      engine,
       sessionId: sid,
       target: els.targetSelect.value,
       flags: host.projectContext.effectiveFlags(),
       files: proj.files.map((f) => ({ name: f.name, content: f.content })),
-    });
+    };
+    if (proj.data) debugWithData(request, proj.data);
+    else host.worker.postMessage(request);
     return true;
   }
 

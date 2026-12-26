@@ -86,6 +86,7 @@ export const els = {
   setEditorSize: document.getElementById("set-editor-size"),
   setRunTimeout: document.getElementById("set-run-timeout"),
   setRunEngine: document.getElementById("set-run-engine"),
+  setDebugEngine: document.getElementById("set-debug-engine"),
   settingsReset: document.getElementById("settings-reset"),
   savedDataList: document.getElementById("saved-data-list"),
   clearDataBtn: document.getElementById("clear-data-btn"),

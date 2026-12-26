@@ -711,7 +711,9 @@ Composite and user-defined types:
   lvalues as 1-element strings), as well as arbitrary scalars, strings, fixed
   arrays, and single- or multi-dimensional open arrays for `ARRAY OF BYTE`/`LOC`/`WORD`.
 - **Records and variant records**: natural field alignment; `CASE [tag:] T OF ... [ELSE ...] END`
-  arms overlay as a union at a shared offset.
+  arms overlay as a union at a shared offset. In `gm2-iso` a variant must
+  cover every value of its tag type or include an `ELSE` arm, which can
+  be empty.
 - **Sets**: `SET OF T` and `PACKEDSET OF T` support ordinal base ranges up to
   65,536 elements (including `SET OF CHAR` as a 32-byte bitset). Ranges of up
   to 64 elements use a scalar bitmask (8 bytes for `SET`, or the narrowest

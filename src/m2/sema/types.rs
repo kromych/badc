@@ -327,6 +327,29 @@ impl Sema {
         self.resolve_type(unit, id)
     }
 
+    /// In GNU ISO mode a variant part without ELSE must cover its entire
+    /// tag type. Walk the sorted, disjoint label intervals only, even for
+    /// a tag with as many values as LONGCARD.
+    fn check_variant_coverage(&mut self, tag: M2TypeId, span: Span, labels: &BTreeMap<i128, i128>) {
+        let Some((mut next, high)) = self.types.ordinal_bounds(tag) else {
+            return;
+        };
+        for (&lo, &hi) in labels {
+            if lo != next {
+                break;
+            }
+            if hi == high {
+                return;
+            }
+            next = hi + 1;
+        }
+        self.error(
+            ErrorKind::Semantic,
+            span,
+            format!("variant record has no alternative for tag value {next} and no ELSE"),
+        );
+    }
+
     /// Lay out `fields` from `start_offset`, aligning to at least `default`
     /// bytes or, for a zero default, packing ordinal fields bit by bit.
     fn layout_field_lists(
@@ -452,6 +475,7 @@ impl Sema {
                     let mut union_align = 1u64;
                     let mut union_size = 0u64;
                     let mut seen_labels = BTreeMap::new();
+                    let before_labels = self.error_count;
                     for v in variants {
                         self.check_case_labels(unit, &v.labels, tag_ty, false, &mut seen_labels);
                         let arm = self.layout_field_lists(unit, &v.fields, 0, default, seen);
@@ -464,6 +488,10 @@ impl Sema {
                         union_align = union_align.max(arm.2);
                         union_size = union_size.max(arm.1);
                         arm_layouts.push(arm);
+                    } else if self.dialect == super::Dialect::Gm2Iso
+                        && self.error_count == before_labels
+                    {
+                        self.check_variant_coverage(tag_ty, tag_type.span, &seen_labels);
                     }
                     max_align = max_align.max(union_align);
                     let union_start = cur

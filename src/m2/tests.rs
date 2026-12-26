@@ -1572,6 +1572,46 @@ fn every_bundled_module_analyzes() {
 }
 
 #[test]
+fn gm2_iso_requires_exhaustive_variant_records() {
+    let check = |dialect, branches: &str| {
+        let src = format!(
+            "MODULE V; TYPE E = (red, green, blue); Digit = [0..9];
+             R = RECORD CASE {branches} END END; END V."
+        );
+        let opts = ParseOptions {
+            dialect,
+            ..ParseOptions::iso()
+        };
+        analyze_unit(&parse_with_options(&src, opts).expect(branches))
+    };
+    for (branches, missing) in [
+        ("t: E OF green..blue: i: INTEGER", 0),
+        (": Digit OF 0..3: n: INTEGER | 5..9: c: CHAR", 4),
+        ("t: CARDINAL OF 0..2: c: CHAR", 3),
+        ("t: BOOLEAN OF FALSE: i: INTEGER", 1),
+    ] {
+        let errors = check(Dialect::Gm2Iso, branches).expect_err(branches);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            errors[0]
+                .message
+                .contains(&format!("tag value {missing} and no ELSE")),
+            "{errors:?}"
+        );
+        check(Dialect::Gm2Pim, branches).expect("GNU PIM permits partial variants");
+    }
+    for branches in [
+        "t: E OF green, blue: i: INTEGER | red: c: CHAR",
+        ": Digit OF 5..9: i: INTEGER | 0..4: c: CHAR",
+        "t: LONGCARD OF 0..MAX(LONGCARD): n: INTEGER",
+        "t: CARDINAL OF 0..2: n: INTEGER ELSE",
+        "t: BOOLEAN OF FALSE: i: INTEGER ELSE c: CHAR",
+    ] {
+        check(Dialect::Gm2Iso, branches).expect(branches);
+    }
+}
+
+#[test]
 fn gm2_real_properties_follow_the_target_format() {
     for (target, real, places, min, max, iec559) in [
         (Target::LinuxX64, "SHORTREAL", 6, -125, 128, "TRUE"),

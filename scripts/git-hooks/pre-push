@@ -389,10 +389,11 @@ def check_tree(root: Path) -> int:
     # above skips the `badc` binary and the CLI integration tests (both
     # gated on `full`). Lint them too.
     rc = run(
-        "cargo clippy --all-targets --features full -- -D warnings",
+        "cargo clippy --workspace --all-targets --features full -- -D warnings",
         [
             "cargo",
             "clippy",
+            "--workspace",
             "--all-targets",
             "--features",
             "full",
@@ -413,8 +414,8 @@ def check_tree(root: Path) -> int:
     # The `fmt + clippy` job's `cargo doc` step: every documentation link
     # names an item that exists.
     rc = run(
-        "cargo doc --no-deps --features full --document-private-items",
-        ["cargo", "doc", "--no-deps", "--features", "full", "--document-private-items"],
+        "cargo doc --workspace --no-deps --features full --document-private-items",
+        ["cargo", "doc", "--workspace", "--no-deps", "--features", "full", "--document-private-items"],
         root,
         env={**os.environ, "RUSTDOCFLAGS": "-D warnings -A rustdoc::private_intra_doc_links"},
     )

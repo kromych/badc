@@ -2,7 +2,7 @@
 """Build the crate in every feature configuration a consumer can select:
 the default, no features, no default features with every feature that
 turns on no `std`, each feature of Cargo.toml alone on top of the default,
-the examples, and all features. Warnings are errors. CI's
+the per-language drivers, the examples, and all features. Warnings are errors. CI's
 `feature combos` job runs this, and so do the local gate's Linux lanes:
 every other local build is `full` or `--all-features`, where an item only
 a slimmer build leaves unused is still used.
@@ -25,6 +25,8 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+
+from build_drivers import DRIVERS
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -76,7 +78,15 @@ def std_free(manifest: str) -> list[str]:
 
 def rows(manifest: str) -> list[tuple[str, list[str]]]:
     """Each configuration's name and its cargo command."""
-    alone = [(f, ["check", "--lib", "--features", f]) for f in features(manifest)]
+    available = features(manifest)
+    alone = [(f, ["check", "--lib", "--features", f]) for f in available]
+    # Each binary includes the C driver. The isolated library checks above
+    # omit CLI dispatch and the all-frontend build omits absent-language paths.
+    drivers = [
+        (name, ["check", "--bin", "badc", "--features", ",".join(selected.split())])
+        for name, selected in DRIVERS.items()
+        if name not in ("badc", "badx") and set(selected.split()).issubset(available)
+    ]
     bare = ["check", "--no-default-features", "--lib"]
     free = std_free(manifest)
     return [
@@ -84,6 +94,7 @@ def rows(manifest: str) -> list[tuple[str, list[str]]]:
         ("no default features", bare),
         *([("no std, every other feature", [*bare, "--features", ",".join(free)])] if free else []),
         *alone,
+        *drivers,
         ("examples", ["build", "--examples"]),
         ("all features", ["build", "--all-features"]),
     ]
@@ -109,11 +120,18 @@ def self_test() -> int:
     if names[:3] != first or names[-1] != "all features":
         print(f"feature_combos self-test: rows {names}", file=sys.stderr)
         return 1
-    real = features((REPO_ROOT / "Cargo.toml").read_text())
+    manifest = (REPO_ROOT / "Cargo.toml").read_text()
+    real = features(manifest)
+    plan = dict(rows(manifest))
+    for name, selected in DRIVERS.items():
+        expected = ["check", "--bin", "badc", "--features", ",".join(selected.split())]
+        if name not in ("badc", "badx") and plan.get(name) != expected:
+            print(f"feature_combos self-test: missing driver {name}", file=sys.stderr)
+            return 1
     if "linker" not in real or "std" in real or "default" in real:
         print(f"feature_combos self-test: Cargo.toml rows {real}", file=sys.stderr)
         return 1
-    free = std_free((REPO_ROOT / "Cargo.toml").read_text())
+    free = std_free(manifest)
     if "zig" not in free or "linker" in free or "codegen_test" in free:
         print(f"feature_combos self-test: Cargo.toml std-free {free}", file=sys.stderr)
         return 1

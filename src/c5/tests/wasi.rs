@@ -175,7 +175,7 @@ fn wasm_dwarf_tracks_locals_after_stack_slot_coalescing() {
             ..Default::default()
         };
         let build = lower_unit(
-            &crate::runtime::BundledRuntime,
+            Some(&crate::runtime::BundledRuntime),
             crate::badc_backend::vm::run_ctfe_call,
             &program,
             target,

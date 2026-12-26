@@ -1169,6 +1169,7 @@ impl Compiler {
         // may reach its closing brace without a `return value;`.
         // Run before `ast_finish_function` moves the body AST.
         self.check_non_void_fall_off();
+        self.check_uninitialized();
         self.ast_finish_function(
             ent_pc,
             n_params,

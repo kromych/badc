@@ -1459,6 +1459,10 @@ pub(in crate::c5::compiler) struct Pending {
     /// context discarding that value restores the flag.
     pub value_assignment: Option<(crate::c5::ast::ExprId, usize, bool)>,
 
+    /// Identifier sites for the uninitialized-read diagnostics when
+    /// lookahead has advanced the AST position to another line or file.
+    pub local_read_sites: alloc::collections::BTreeMap<crate::c5::ast::ExprId, (String, Site)>,
+
     /// AST id of the rhs expression that the bitfield write path
     /// (`emit_bitfield_access`'s Assign branch) just parsed. The
     /// storage emit the same routine produces afterwards triggers
@@ -1799,6 +1803,7 @@ impl Default for Pending {
             last_loaded_local_prior_was_read: false,
             last_loaded_local_prior_pending: Vec::new(),
             value_assignment: None,
+            local_read_sites: Default::default(),
             bf_assign_rhs: None,
             last_emit_was_indirect_call: false,
             last_imm_was_zero: false,

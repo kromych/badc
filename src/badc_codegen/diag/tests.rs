@@ -480,6 +480,8 @@ fn color_keys_on_the_level() {
 fn the_named_codes_match_their_rows() {
     for (code, name) in [
         (Code::UNUSED_VARIABLE, "unused-variable"),
+        (Code::UNINITIALIZED, "uninitialized"),
+        (Code::MAYBE_UNINITIALIZED, "maybe-uninitialized"),
         (Code::UNUSED_PARAMETER, "unused-parameter"),
         (Code::UNUSED_BUT_SET_PARAMETER, "unused-but-set-parameter"),
         (Code::UNUSED_BUT_SET_VARIABLE, "unused-but-set-variable"),

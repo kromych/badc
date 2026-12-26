@@ -8,6 +8,8 @@
 //! Warnings go through `Compiler::sink` and never fail the compile
 //! at their site.
 
+mod uninitialized;
+
 use super::super::ast::expr_ty;
 use super::super::ast::{Expr, ExprId, ShortCircuitOp, Stmt, StmtId, UnOp};
 use super::super::irgen::fold_const_int_binop;

@@ -518,6 +518,16 @@ impl Compiler {
         let id_idx = self.lex.curr_id_idx;
         self.warn_deprecated_use(id_idx);
         self.lvalue_at = self.lex.position();
+        // Lookahead can cross a #line. Preserve the identifier's site for
+        // diagnostics without adding files or moving debug locations.
+        let read = (self.symbols[id_idx].class == Token::Loc as i64
+            && self.uninitialized_enabled())
+        .then(|| {
+            let file = self.last_source_file;
+            let other = (self.source_files.get(file) != Some(&self.lex.file))
+                .then(|| self.lex.file.clone());
+            (self.site(), file, other)
+        });
         self.next()?;
         if self.lex.tk == '(' {
             self.next()?;
@@ -544,7 +554,17 @@ impl Compiler {
         {
             self.parse_register_variable(id_idx)
         } else {
-            self.parse_variable(id_idx)
+            self.parse_variable(id_idx)?;
+            if let Some((site, file, other)) = read
+                && let Some(id) = self.ast_acc
+            {
+                let pos = self.ast.expr_src[id as usize];
+                if site.line != pos.line as usize || file != pos.file as usize || other.is_some() {
+                    let name = other.unwrap_or_else(|| self.source_files[file].clone());
+                    self.pending.local_read_sites.insert(id, (name, site));
+                }
+            }
+            Ok(())
         }
     }
 

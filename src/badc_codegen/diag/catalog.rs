@@ -181,6 +181,12 @@ catalog! {
     2026, "unused-but-set-parameter", [], Ignore, Controllable,
         [EXTRA], Live,
         "a parameter assigned in the function body but never otherwise used";
+    2027, "uninitialized", [], Ignore, Controllable,
+        [ALL], Live,
+        "an automatic scalar read before any store reaches the use";
+    2028, "maybe-uninitialized", [], Ignore, Controllable,
+        [ALL], Live,
+        "an automatic scalar read after a branch that initializes it on only some paths";
     3001, "int-conversion", [], Error, Controllable,
         [DEFAULT], Live,
         "an integer and a pointer exchanged with no cast";
@@ -550,6 +556,8 @@ impl Code {
     pub const UNUSED_VARIABLE: Code = Code::new(2001);
     pub const UNUSED_PARAMETER: Code = Code::new(2002);
     pub const UNUSED_BUT_SET_PARAMETER: Code = Code::new(2026);
+    pub const UNINITIALIZED: Code = Code::new(2027);
+    pub const MAYBE_UNINITIALIZED: Code = Code::new(2028);
     pub const UNUSED_BUT_SET_VARIABLE: Code = Code::new(2003);
     pub const UNUSED_FUNCTION: Code = Code::new(2004);
     pub const IMPLICIT_FUNCTION_DECLARATION: Code = Code::new(2005);

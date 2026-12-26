@@ -148,7 +148,7 @@ pub(crate) fn resolve_asm_symbol_target(
 /// `shrl`). `suffix_of` yields the suffix for an operand's width, `None`
 /// when the width has no suffix. Returns `None` when the template carries
 /// no such reference.
-pub(crate) fn expand_size_suffix_refs(
+pub fn expand_size_suffix_refs(
     text: &str,
     suffix_of: &dyn Fn(u8) -> Option<&'static str>,
 ) -> Result<Option<alloc::string::String>, alloc::string::String> {
@@ -361,7 +361,7 @@ pub(crate) const INST_BYTES_DIRECTIVE: &str = ".c5_inst_bytes";
 /// architecture, or `None`. `.word` is 2 bytes on x86 and 4 on
 /// AArch64, which also names 8 bytes `.xword` and `.dword`; `.value` is
 /// x86's alone.
-pub(crate) fn data_directive_width(tok: &str, aarch64: bool) -> Option<usize> {
+pub fn data_directive_width(tok: &str, aarch64: bool) -> Option<usize> {
     Some(match tok {
         ".byte" | INST_BYTES_DIRECTIVE => 1,
         ".2byte" | ".short" | ".hword" => 2,

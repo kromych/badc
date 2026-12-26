@@ -77,6 +77,10 @@ fn main() {
     // The in-tree test harness includes the lower layers as modules.
     // Reuse the tables their build scripts generated for this target.
     println!(
+        "cargo:rustc-env=BADC_ELF_TABLES={}",
+        env::var("DEP_BADC_BACKEND_TABLES").unwrap()
+    );
+    println!(
         "cargo:rustc-env=BADC_TABLES={}",
         env::var("DEP_BADC_CODEGEN_TABLES").unwrap()
     );

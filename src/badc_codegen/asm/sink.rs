@@ -151,7 +151,7 @@ impl AsmSinkNames<'_> {
         self.labels.get(name)
     }
 
-    pub(crate) fn section(&self, name: &str) -> Option<&str> {
+    pub fn section(&self, name: &str) -> Option<&str> {
         sink_section_key(self.sections, name)
     }
 }
@@ -270,7 +270,7 @@ impl AsmSectionSink {
         self.sections.len()
     }
 
-    pub(crate) fn section(&self, i: usize) -> &AsmSection {
+    pub fn section(&self, i: usize) -> &AsmSection {
         self.sections.at(i)
     }
 

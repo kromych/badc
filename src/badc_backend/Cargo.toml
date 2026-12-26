@@ -1,0 +1,47 @@
+[package]
+name = "badc_backend"
+version = "0.6.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/kromych/badc"
+description = "Native objects, linker, archiver, JIT and interpreter for badc"
+links = "badc_backend"
+exclude = ["**/tests/**", "**/tests.rs", "**/*_tests.rs"]
+
+# Unit tests that need a source frontend run in badc's test harness.
+[lib]
+path = "lib.rs"
+test = false
+
+[dependencies]
+badc_codegen = { path = "../badc_codegen", version = "=0.6.0", default-features = false }
+
+[features]
+default = ["std"]
+std = ["badc_codegen/std"]
+native-emit = ["badc_codegen/native-emit", "std"]
+debuginfo = ["badc_codegen/debuginfo", "native-emit"]
+linker = ["badc_codegen/linker", "native-emit", "headers"]
+full = [
+    "badc_codegen/full",
+    "linker",
+    "native-emit",
+    "debuginfo",
+    "headers",
+    "optimizer",
+    "target-aarch64",
+    "target-x86_64",
+    "target-wasm",
+    "inline-asm",
+    "assembler",
+    "listing",
+]
+listing = ["badc_codegen/listing", "native-emit"]
+headers = ["badc_codegen/headers"]
+optimizer = ["badc_codegen/optimizer"]
+target-aarch64 = ["badc_codegen/target-aarch64"]
+target-x86_64 = ["badc_codegen/target-x86_64"]
+target-wasm = ["badc_codegen/target-wasm"]
+inline-asm = ["badc_codegen/inline-asm"]
+assembler = ["badc_codegen/assembler", "inline-asm"]
+codegen_test = ["badc_codegen/codegen_test", "std"]

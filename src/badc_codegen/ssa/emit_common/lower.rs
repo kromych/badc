@@ -939,7 +939,7 @@ impl<'a> UnitAllocation<'a> {
 /// register allocation, the per-function walk, and the post-walk fixup and
 /// trampoline passes.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn lower_unit<B: LowerTarget>(
+pub fn lower_unit<B: LowerTarget>(
     evaluate: passes::ipsccp::CtfeEvaluator,
     b: &mut B,
     program: &Program,

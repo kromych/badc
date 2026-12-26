@@ -56,7 +56,7 @@ pub(crate) struct VForm {
     pub xmm0: bool,
 }
 
-pub(crate) use super::isa_x86_simd_table::SMnem;
+pub use super::isa_x86_simd_table::SMnem;
 use super::isa_x86_simd_table::{EVEX_FIRST, FORMS, SMNEMS, START};
 
 impl SMnem {
@@ -242,7 +242,7 @@ fn mem_width(p: VPat) -> Option<u8> {
 /// Encode `m` over `ops`, in Intel order. A `width` an AT&T suffix states
 /// sizes the general-register slot; then the shortest encoding wins, then one
 /// without W (`movq m64, xmm` is `66 0F D6`), then database order.
-pub(crate) fn encode(
+pub fn encode(
     code: &mut Vec<u8>,
     mode: Mode,
     addr: u8,
@@ -422,7 +422,7 @@ pub(crate) const RC_ER: u8 = 2;
 /// An EVEX rounding control: a static rounding mode (0..=3 for `{rn-sae}`,
 /// `{rd-sae}`, `{ru-sae}`, `{rz-sae}`, EVEX.L'L's coding) or `{sae}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Rc {
+pub enum Rc {
     Round(u8),
     Sae,
 }
@@ -430,7 +430,7 @@ pub(crate) enum Rc {
 /// The EVEX decorators: the opmask register (0: none), `{z}`, the element
 /// count a `{1toN}` broadcast names (0: none), and a rounding control.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct Decor {
+pub struct Decor {
     pub mask: u8,
     pub zeroing: bool,
     pub bcast: u8,

@@ -715,7 +715,7 @@ pub(crate) const X86_MOVE_ORDER: [u8; 14] = [10, 11, 9, 8, 0, 1, 2, 6, 7, 3, 12,
 /// What the x86-64 emitter plans each site's scratch from
 /// ([`Allocation::scratch_sites`]).
 #[derive(Debug, Clone)]
-pub(crate) struct ScratchSites {
+pub struct ScratchSites {
     pub masks: liveness::RegisterMasks,
     /// The first of the two spill slots past the allocation's own that a
     /// borrowed scratch register keeps its value in, which the frame adds

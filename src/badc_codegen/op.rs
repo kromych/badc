@@ -361,7 +361,7 @@ impl VaArgDesc {
             | i64::from(self.size & 0xffff)
     }
 
-    pub(crate) fn unpack(d: i64) -> Self {
+    pub fn unpack(d: i64) -> Self {
         Self {
             size: (d & 0xffff) as u32,
             kind: ((d >> 16) & 0xff) as u8,
@@ -482,7 +482,7 @@ impl Intrinsic {
     }
 
     /// The lane bytes of a governed SVE load or store, and whether it stores.
-    pub(crate) fn sve_lanes(self) -> Option<(u8, bool)> {
+    pub fn sve_lanes(self) -> Option<(u8, bool)> {
         use Intrinsic as I;
         Some(match self {
             I::SveLd1B => (1, false),

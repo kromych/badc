@@ -65,7 +65,7 @@ pub(crate) type CoalesceDwarf = BTreeMap<usize, Moves<Option<i64>>>;
 
 /// The slot that still holds this variable for its entire lifetime.
 /// Promotion and slot sharing leave no single address for a debugger.
-pub(crate) fn debug_slot(
+pub fn debug_slot(
     moves: &CoalesceDwarf,
     promoted: &BTreeMap<usize, Vec<i64>>,
     ent_pc: usize,
@@ -1818,7 +1818,7 @@ fn slot_accesses(
 /// cells `lo..=hi` that moved in order to `to` and above, as an aggregate
 /// does. In the pass's report `T` is `None` where storage is shared.
 #[derive(Debug, Default)]
-pub(crate) struct Moves<T> {
+pub struct Moves<T> {
     cells: BTreeMap<i64, T>,
     runs: BTreeMap<i64, (i64, T)>,
     /// In the report, the movable slots `lo..=hi`: one with no entry was

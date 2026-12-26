@@ -16,20 +16,20 @@ use crate::badc_codegen::map_syms::{MapClass, MapMarks};
 // the top two bits; `DW_CFA_ADVANCE_LOC_HI`, `DW_CFA_OFFSET_HI` and
 // `DW_CFA_RESTORE_HI` are those prefixes.
 pub(crate) const DW_CFA_NOP: u8 = 0x00;
-pub(crate) const DW_CFA_ADVANCE_LOC_HI: u8 = 0x40;
-pub(crate) const DW_CFA_OFFSET_HI: u8 = 0x80;
-pub(crate) const DW_CFA_RESTORE_HI: u8 = 0xc0;
-pub(crate) const DW_CFA_ADVANCE_LOC1: u8 = 0x02;
-pub(crate) const DW_CFA_ADVANCE_LOC2: u8 = 0x03;
-pub(crate) const DW_CFA_ADVANCE_LOC4: u8 = 0x04;
+pub const DW_CFA_ADVANCE_LOC_HI: u8 = 0x40;
+pub const DW_CFA_OFFSET_HI: u8 = 0x80;
+pub const DW_CFA_RESTORE_HI: u8 = 0xc0;
+pub const DW_CFA_ADVANCE_LOC1: u8 = 0x02;
+pub const DW_CFA_ADVANCE_LOC2: u8 = 0x03;
+pub const DW_CFA_ADVANCE_LOC4: u8 = 0x04;
 pub(crate) const DW_CFA_OFFSET_EXTENDED: u8 = 0x05;
 pub(crate) const DW_CFA_RESTORE_EXTENDED: u8 = 0x06;
-pub(crate) const DW_CFA_UNDEFINED: u8 = 0x07;
+pub const DW_CFA_UNDEFINED: u8 = 0x07;
 pub(crate) const DW_CFA_SAME_VALUE: u8 = 0x08;
 pub(crate) const DW_CFA_REGISTER: u8 = 0x09;
 pub(crate) const DW_CFA_REMEMBER_STATE: u8 = 0x0a;
 pub(crate) const DW_CFA_RESTORE_STATE: u8 = 0x0b;
-pub(crate) const DW_CFA_DEF_CFA: u8 = 0x0c;
+pub const DW_CFA_DEF_CFA: u8 = 0x0c;
 pub(crate) const DW_CFA_DEF_CFA_REGISTER: u8 = 0x0d;
 pub(crate) const DW_CFA_DEF_CFA_OFFSET: u8 = 0x0e;
 pub(crate) const DW_CFA_OFFSET_EXTENDED_SF: u8 = 0x11;
@@ -37,7 +37,7 @@ pub(crate) const DW_CFA_DEF_CFA_OFFSET_SF: u8 = 0x13;
 pub(crate) const DW_CFA_VAL_OFFSET: u8 = 0x14;
 pub(crate) const DW_CFA_VAL_OFFSET_SF: u8 = 0x15;
 /// `DW_CFA_GNU_window_save`, and on AArch64 `DW_CFA_AARCH64_negate_ra_state`.
-pub(crate) const DW_CFA_NEGATE_RA_STATE: u8 = 0x2d;
+pub const DW_CFA_NEGATE_RA_STATE: u8 = 0x2d;
 
 /// `DW_EH_PE_pcrel | DW_EH_PE_sdata4`: the FDE pointer encoding the `zR`
 /// augmentation advertises. A 4-byte PC-relative displacement keeps the
@@ -47,7 +47,7 @@ const DW_EH_PE_PCREL_SDATA4: u8 = 0x1b;
 /// Which of the two tables a unit's CFI lands in. `.cfi_sections` sets it;
 /// with no directive the unit emits `.eh_frame` alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CfiSections {
+pub struct CfiSections {
     pub eh_frame: bool,
     pub debug_frame: bool,
 }
@@ -62,7 +62,7 @@ impl Default for CfiSections {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CfiArch {
+pub enum CfiArch {
     X86,
     X86_64,
     Aarch64,
@@ -70,7 +70,7 @@ pub(crate) enum CfiArch {
 
 /// Address width and architecture of the unit the frames describe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CfiTarget {
+pub struct CfiTarget {
     pub arch: CfiArch,
     pub addr_bytes: u8,
 }
@@ -139,7 +139,7 @@ impl CfiTarget {
 /// time, where the address width that picks between the 32- and 64-bit x86
 /// numbering is known.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum CfiReg {
+pub enum CfiReg {
     Num(u64),
     Name(String),
 }
@@ -203,7 +203,7 @@ fn reg_number(name: &str, t: CfiTarget) -> Option<u64> {
 
 /// One `.cfi_*` directive, with operands parsed but registers unresolved.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum CfiOp {
+pub enum CfiOp {
     StartProc {
         simple: bool,
     },
@@ -250,7 +250,7 @@ pub(crate) enum CfiOp {
 /// its prologue steps as the PE unwind codes describe them, and on arm64
 /// each epilogue's.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum SehOp {
+pub enum SehOp {
     Proc(String),
     Step(crate::badc_codegen::PrologueStep),
     /// One arm64 instruction's step, in a prologue or an epilogue.
@@ -1097,7 +1097,7 @@ fn record_align(t: CfiTarget, eh: bool) -> usize {
 /// DWARF 4 7.6 unsigned LEB128. The single encoder for every consumer in
 /// the tree: the CFI tables here and the `.debug_*` writers under
 /// `object`, which depends on `codegen` rather than the reverse.
-pub(crate) fn write_uleb128(out: &mut Vec<u8>, mut value: u64) {
+pub fn write_uleb128(out: &mut Vec<u8>, mut value: u64) {
     loop {
         let mut b = (value & 0x7f) as u8;
         value >>= 7;
@@ -1114,7 +1114,7 @@ pub(crate) fn write_uleb128(out: &mut Vec<u8>, mut value: u64) {
 /// DWARF 4 7.6 signed LEB128. The continuation test reads the shifted
 /// value against the sign bit of the group just emitted, so the result is
 /// the canonical shortest encoding.
-pub(crate) fn write_sleb128(out: &mut Vec<u8>, mut value: i64) {
+pub fn write_sleb128(out: &mut Vec<u8>, mut value: i64) {
     loop {
         let mut b = (value & 0x7f) as u8;
         value >>= 7;
@@ -1289,7 +1289,7 @@ impl A64Frame {
 }
 
 /// A function's CFI, each instruction at its offset from the function's start.
-pub(crate) type FrameOps = Vec<(u32, CfiOp)>;
+pub type FrameOps = Vec<(u32, CfiOp)>;
 
 /// The CFI of an arm64 function from what its emitter recorded, at offsets
 /// from its start: the prologue's steps, one instruction each, from `frame`
@@ -1299,7 +1299,7 @@ pub(crate) type FrameOps = Vec<(u32, CfiOp)>;
 /// of its own does that -- and a restore-state past its `ret` or branch;
 /// and the entry state again from `early`, an early return's start, to the
 /// end.
-pub(crate) fn a64_frame_ops(
+pub fn a64_frame_ops(
     u: &crate::badc_codegen::A64Unwind,
     frame: u32,
     early: Option<u32>,
@@ -1368,7 +1368,7 @@ pub(crate) fn a64_frame_ops(
 /// from its start: the prologue's steps, each later save from its store,
 /// each epilogue between remember- and restore-state, and the entry rules
 /// again from `early`, an early return's start.
-pub(crate) fn x64_frame_ops(u: &crate::badc_codegen::FnUnwind, early: Option<u32>) -> FrameOps {
+pub fn x64_frame_ops(u: &crate::badc_codegen::FnUnwind, early: Option<u32>) -> FrameOps {
     use crate::badc_codegen::{PrologueStep as P, X64ExitStep as E};
     // System V AMD64 3.6.2 numbers rax, rdx, rcx, rbx, rsi, rdi, rbp, rsp,
     // then r8-r15, the return address and xmm0-15.
@@ -1496,7 +1496,7 @@ pub(crate) fn x64_frame_ops(u: &crate::badc_codegen::FnUnwind, early: Option<u32
 
 /// The compact unwind mode an arm64 function's body frame fits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum A64Body {
+pub enum A64Body {
     /// The entry's rules: sp unmoved and nothing saved.
     Frameless,
     /// The CFA at `x29 + 16`, the frame record below it, nothing else saved.
@@ -1505,7 +1505,7 @@ pub(crate) enum A64Body {
     Fde,
 }
 
-pub(crate) fn a64_body(u: &crate::badc_codegen::A64Unwind) -> A64Body {
+pub fn a64_body(u: &crate::badc_codegen::A64Unwind) -> A64Body {
     let mut f = A64Frame::default();
     let mut ops = Vec::new();
     for &step in &u.steps {
@@ -1523,7 +1523,7 @@ pub(crate) fn a64_body(u: &crate::badc_codegen::A64Unwind) -> A64Body {
 
 /// The instructions of an FDE for `ops` at offsets from its function's
 /// start, under a CIE that states `t`'s entry rules.
-pub(crate) fn fde_instructions(ops: &[(u32, CfiOp)], t: CfiTarget) -> Result<Vec<u8>, String> {
+pub fn fde_instructions(ops: &[(u32, CfiOp)], t: CfiTarget) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     let mut cfa = CfaState::default();
     let mut at = 0;
@@ -1563,7 +1563,7 @@ fn text_fdes(funcs: &[(u32, u32, FrameOps)]) -> Vec<Fde> {
 /// A relocatable object's `.eh_frame` for `funcs` -- each its `[begin,
 /// end)` text offsets and its CFI at offsets from `begin` -- each FDE's
 /// PC-relative pointer relocated against its function's text.
-pub(crate) fn eh_frame_section(
+pub fn eh_frame_section(
     funcs: &[(u32, u32, FrameOps)],
     t: CfiTarget,
 ) -> Result<AsmSection, String> {
@@ -1581,7 +1581,7 @@ pub(crate) fn eh_frame_section(
 /// FDE's offset with its function's.
 ///
 /// [`EhFrameBlock`]: crate::badc_codegen::EhFrameBlock
-pub(crate) fn eh_frame_block(
+pub fn eh_frame_block(
     funcs: &[(u32, u32, FrameOps)],
     t: CfiTarget,
 ) -> Result<crate::badc_codegen::EhFrameBlock, String> {

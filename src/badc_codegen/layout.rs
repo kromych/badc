@@ -43,7 +43,7 @@ pub fn round_up<T: AlignInt>(n: T, align: T) -> T {
 
 /// The first offset at or past `cursor` congruent to `old` modulo `align`:
 /// the base at which an object moved from `old` keeps its offset's residue.
-pub(crate) fn congruent_at(cursor: u64, old: u64, align: u64) -> u64 {
+pub fn congruent_at(cursor: u64, old: u64, align: u64) -> u64 {
     let align = align.max(1);
     cursor + (old % align + align - cursor % align) % align
 }
@@ -52,7 +52,7 @@ pub(crate) fn congruent_at(cursor: u64, old: u64, align: u64) -> u64 {
 /// `#[repr(C)]` on-disk headers whose in-memory layout is the file
 /// layout; badc's targets are little-endian, so no byte swap is needed.
 #[cfg(any(feature = "native-emit", feature = "linker"))]
-pub(crate) fn write_struct<T: Copy>(out: &mut Vec<u8>, value: &T) {
+pub fn write_struct<T: Copy>(out: &mut Vec<u8>, value: &T) {
     const _: () = assert!(
         cfg!(target_endian = "little"),
         "object writers assume a little-endian host; emit bytes manually to cross-build from big-endian"
@@ -67,7 +67,7 @@ pub(crate) fn write_struct<T: Copy>(out: &mut Vec<u8>, value: &T) {
 
 /// Zero-pad `out` up to the next multiple of `align`.
 #[cfg(any(feature = "native-emit", feature = "linker"))]
-pub(crate) fn pad_to_align(out: &mut Vec<u8>, align: usize) {
+pub fn pad_to_align(out: &mut Vec<u8>, align: usize) {
     out.resize(round_up(out.len(), align), 0);
 }
 
@@ -78,7 +78,7 @@ pub(crate) fn pad_to_align(out: &mut Vec<u8>, align: usize) {
 /// Minimum alignment of the `.data` image. C99 6.2.8: an object must sit
 /// at an address suitable for its type, and 8 is the widest scalar badc
 /// places in `.data`.
-pub(crate) const DATA_ALIGN_MIN: usize = 8;
+pub const DATA_ALIGN_MIN: usize = 8;
 
 /// Bytes `.data` opens with so that no object's offset is 0: an offset is
 /// an address in the interpreter and in constant folding, where 0 is the
@@ -87,14 +87,14 @@ pub const DATA_GUARD: usize = 1;
 
 /// Minimum alignment of the `.bss` image and of a compacted object's
 /// packed base. Covers `_Alignas(16)` and 16-byte aggregates.
-pub(crate) const BSS_ALIGN_MIN: usize = 16;
+pub const BSS_ALIGN_MIN: usize = 16;
 
 /// Page size of an arm64 Mach-O image, the unit the kernel slides it by.
-pub(crate) const MACHO_PAGE_SIZE: usize = 0x4000;
+pub const MACHO_PAGE_SIZE: usize = 0x4000;
 
 /// Alignment the `.data` image is placed at, given a unit's declared
 /// requirement.
-pub(crate) fn data_image_align(declared: usize) -> usize {
+pub fn data_image_align(declared: usize) -> usize {
     declared.max(DATA_ALIGN_MIN)
 }
 
@@ -113,7 +113,7 @@ pub fn tls_image_align(declared: usize) -> usize {
 /// Alignment the `.bss` image is placed at, given a unit's declared
 /// requirement. Also the granularity of a compacted image's region
 /// boundaries, and the ceiling on a packed object's own alignment.
-pub(crate) fn bss_image_align(declared: usize) -> usize {
+pub fn bss_image_align(declared: usize) -> usize {
     declared.max(BSS_ALIGN_MIN).next_power_of_two()
 }
 
@@ -167,7 +167,7 @@ pub(crate) fn data_object_aligns(
 /// ascending, with the alignment every writer places it on: its defining
 /// symbol's `data_align` or a `Program::data_align_marks` entry, the
 /// larger where both name it. The bytes up to the next start move with it.
-pub(crate) fn data_start_aligns(
+pub fn data_start_aligns(
     program: &crate::badc_codegen::program::Program,
     len: i64,
 ) -> alloc::vec::Vec<(i64, i64)> {
@@ -225,7 +225,7 @@ pub(crate) fn data_offset_align(starts: &[(i64, i64)], off: i64) -> i64 {
 /// A zero-length array (`T x[] = {}`, `T x[0]`) is the one object whose
 /// recorded size is a real zero rather than an absent record, so it is
 /// answered before the fallback runs.
-pub(crate) fn data_object_byte_size(sym: &crate::badc_codegen::symbol::Symbol) -> u64 {
+pub fn data_object_byte_size(sym: &crate::badc_codegen::symbol::Symbol) -> u64 {
     use crate::badc_codegen::types::Ty;
     use crate::badc_codegen::types::{is_pointer_ty, strip_unsigned};
     if sym.data_byte_size > 0 {
@@ -269,16 +269,14 @@ pub(crate) fn data_object_byte_size(sym: &crate::badc_codegen::symbol::Symbol) -
 /// tentative-definition path applies (C99 6.9.2); `copy` is the object's
 /// own size, which is what moves when the object is carved out into a
 /// named section. They differ only in the trailing padding.
-pub(crate) struct DataObjectExtent {
+pub struct DataObjectExtent {
     pub copy: u64,
     pub extent: u64,
 }
 
 /// Measure a defined data global. Returns `None` for a symbol that
 /// reserved no storage.
-pub(crate) fn data_object_extent(
-    sym: &crate::badc_codegen::symbol::Symbol,
-) -> Option<DataObjectExtent> {
+pub fn data_object_extent(sym: &crate::badc_codegen::symbol::Symbol) -> Option<DataObjectExtent> {
     let computed = data_object_byte_size(sym);
     let extent = (sym.reserved_data_bytes as u64).max(computed);
     if extent == 0 {

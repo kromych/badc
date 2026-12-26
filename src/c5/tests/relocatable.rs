@@ -1542,7 +1542,11 @@ fn build_id_note_is_emitted_and_stable() {
             .expect("the descriptor in the file");
         let mut zeroed = one.clone();
         zeroed[at..at + len].fill(0);
-        assert_eq!(desc, &style.digest(&zeroed)[..], "{style:?}");
+        assert_eq!(
+            desc,
+            &crate::badc_backend::object::build_id_digest(style, &zeroed)[..],
+            "{style:?}"
+        );
     }
 }
 

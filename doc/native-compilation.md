@@ -7,14 +7,16 @@ covers the targets, object and image formats, the linker, the bundled headers
 and their library bindings, the instruction-set baseline, optimization, and the
 code-generation options for kernel and firmware builds.
 
-All six frontends supply a `Program` and its function bodies to
-`src/badc_codegen`. C lowers reachable functions on demand. C3, Fortran,
+The Cargo workspace has three crates. The six frontends in `badc`
+supply a `Program` and its function bodies to
+[`badc_codegen`](../src/badc_codegen). C lowers reachable functions on demand. C3, Fortran,
 Hare, Modula-2, and Zig supply SSA directly. The same code selects the
 reachable bodies, optimizes them, allocates registers, and assembles
-instructions. `src/badc_backend` writes object files and images, links
+instructions. [`badc_backend`](../src/badc_backend) depends on `badc_codegen`, writes object files and images, links
 programs, and runs them through the JIT or interpreter. `src/runtime`
 compiles the bundled sources and supplies their definitions and library
-bindings to those stages.
+bindings to those stages. Neither lower crate depends on a language frontend.
+Applications can continue to import compiler types through `badc`.
 
 ## Contents
 
@@ -359,7 +361,7 @@ platform's linker resolves it through the libraries the driver adds:
 | image  | export list                                       | consulted as        |
 |--------|---------------------------------------------------|---------------------|
 | Mach-O | libSystem's, in `src/badc_backend/linker/dylibs/libSystem.txt` | ld64's `-lSystem` |
-| ELF    | libc.so.6's, libm.so.6's and the dynamic linker's, in `src/badc_codegen/versions/elf-<arch>.txt` | GNU ld's `-lc` |
+| ELF    | libc.so.6's, libm.so.6's and the dynamic linker's, in `src/badc_backend/versions/elf-<arch>.txt` | GNU ld's `-lc` |
 | PE     | msvcrt.dll's, then ucrtbase.dll's, in `src/badc_backend/linker/dlls` | link.exe's import libraries, msvcrt's first |
 
 Such a name is a function of a header badc does not bundle (`cexp`,

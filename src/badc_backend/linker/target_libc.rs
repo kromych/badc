@@ -28,7 +28,7 @@
 //! bindings cover in full. After the on-demand sources a name is looked up
 //! in the C library's own exports: libSystem's on Mach-O
 //! (`dylibs/libSystem.txt`), glibc's on ELF, which the symbol-version
-//! manifest lists (`src/badc_codegen/versions/elf-<arch>.txt`), and msvcrt.dll's, then
+//! manifest lists (`src/badc_backend/versions/elf-<arch>.txt`), and msvcrt.dll's, then
 //! ucrtbase.dll's, on PE.
 
 #![cfg(feature = "std")]

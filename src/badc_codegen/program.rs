@@ -79,10 +79,7 @@ pub struct FunctionAlias {
 }
 
 /// The end of an alias's `.set` chain and the offsets accumulated along it.
-pub(crate) fn alias_chain_end<'p>(
-    aliases: &'p [FunctionAlias],
-    a: &'p FunctionAlias,
-) -> (&'p str, i64) {
+pub fn alias_chain_end<'p>(aliases: &'p [FunctionAlias], a: &'p FunctionAlias) -> (&'p str, i64) {
     let mut target = a.target.as_str();
     let mut off = a.addend;
     for _ in 0..aliases.len() {
@@ -806,7 +803,7 @@ impl Program {
     }
 
     /// The link names the unit declares or defines weak.
-    pub(crate) fn weak_link_names(&self) -> alloc::collections::BTreeSet<&str> {
+    pub fn weak_link_names(&self) -> alloc::collections::BTreeSet<&str> {
         (self.symbols.iter())
             .filter(|s| s.is_weak && s.is_link_entity())
             .map(|s| s.link_name())
@@ -818,7 +815,7 @@ impl Program {
     /// definition, and what file-scope asm defines and binds global or weak.
     /// TODO: a label a function's asm defines and binds global is missing;
     /// which functions the object keeps, and their templates, are the codegen's.
-    pub(crate) fn external_definitions(&self) -> (BTreeSet<String>, BTreeSet<String>) {
+    pub fn external_definitions(&self) -> (BTreeSet<String>, BTreeSet<String>) {
         use crate::badc_codegen::symbol::Linkage;
         use crate::badc_codegen::symbol::SymbolClass;
         let (mut strong, mut weak) = (BTreeSet::new(), BTreeSet::new());
@@ -876,7 +873,7 @@ impl Program {
 
     /// An entry pc past every function's, body or import, and its extent.
     #[cfg(feature = "linker")]
-    pub(crate) fn free_pc(&self) -> usize {
+    pub fn free_pc(&self) -> usize {
         let functions = self.symbols.iter().filter(|s| s.is_fun_entity());
         (self.bodies.heads(&self.symbols).iter().map(|h| h.ent_pc))
             .chain(self.extern_function_imports.iter().map(|&(pc, _)| pc))

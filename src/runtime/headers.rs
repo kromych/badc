@@ -81,7 +81,7 @@ impl TargetCLibrary {
 
 /// Every `(soname, symbol)` the bundled headers bind for `target`, in
 /// sorted order. The link's description of the target's libraries: the
-/// symbol-version manifest under `src/badc_codegen/versions/` is keyed by it, and
+/// symbol-version manifest under `src/badc_backend/versions/` is keyed by it, and
 /// `--dump-bindings` prints it.
 pub fn library_bindings(target: Target) -> alloc::vec::Vec<(String, String)> {
     let mut out = alloc::vec::Vec::new();

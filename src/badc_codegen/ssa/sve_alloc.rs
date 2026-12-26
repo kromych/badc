@@ -32,7 +32,7 @@ pub(crate) const PRED_OPERAND: u8 = 15;
 /// Where an SVE predicate value lives: a register, or a slot of the
 /// VL-scaled region.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PredPlace {
+pub enum PredPlace {
     Reg(u8),
     Slot(u32),
 }
@@ -40,7 +40,7 @@ pub(crate) enum PredPlace {
 /// The SVE side of an allocation: each predicate's place, and the vector
 /// and predicate slots of the VL-scaled region.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct SveAlloc {
+pub struct SveAlloc {
     pub pred: BTreeMap<ValueId, PredPlace>,
     pub z_slots: u32,
     pub p_slots: u32,

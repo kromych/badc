@@ -330,7 +330,7 @@ impl SveShape {
 }
 
 /// Whether op id `op` names an SVE row.
-pub(crate) fn sve_row(op: u32) -> bool {
+pub fn sve_row(op: u32) -> bool {
     (SVE_BASE..WASM_BASE).contains(&op)
 }
 
@@ -1097,7 +1097,7 @@ pub enum Cvt {
 /// The floating-point environment a row's lanes compute in, which rounds in
 /// its direction and raises its exceptions. A lane is a `double` bit
 /// pattern, a `float` one widened.
-pub(crate) trait FloatEnv {
+pub trait FloatEnv {
     fn arith(&mut self, op: FOp, a: u64, b: u64, single: bool) -> u64;
     /// `None` when unordered. A signaling comparison raises invalid for
     /// any NaN, a quiet one for a signaling NaN.
@@ -1212,7 +1212,7 @@ impl Form {
 
     /// Whether the form takes an opmask, which only EVEX encodes at every
     /// vector length.
-    pub(crate) fn is_opmask(self) -> bool {
+    pub fn is_opmask(self) -> bool {
         matches!(
             self,
             Form::CmpMask | Form::MaskBlend | Form::MaskLoad | Form::MaskStore
@@ -1302,7 +1302,7 @@ impl SimdOp {
     }
 
     /// The operation a by-element row applies, or the row's own.
-    pub(crate) fn base_sem(&self) -> Sem {
+    pub fn base_sem(&self) -> Sem {
         match self.sem {
             Sem::ByElement(base, _) => *base,
             sem => sem,
@@ -1560,7 +1560,7 @@ fn wide_lanes(a: &[u8; 16], b: &[u8; 16], w: u8, i: usize, signed: bool) -> (i12
 /// A by-element row's operation and its last vector operand `last` with
 /// the lane `imm` names in every lane, and no immediate left; any other
 /// row's own.
-pub(crate) fn by_element(sem: Sem, last: &[u8; 16], imm: u8) -> (Sem, [u8; 16], u8) {
+pub fn by_element(sem: Sem, last: &[u8; 16], imm: u8) -> (Sem, [u8; 16], u8) {
     match sem {
         Sem::ByElement(base, w) => (*base, splat(w, lane(last, w, usize::from(imm)) as i64), 0),
         _ => (sem, *last, imm),
@@ -1569,7 +1569,7 @@ pub(crate) fn by_element(sem: Sem, last: &[u8; 16], imm: u8) -> (Sem, [u8; 16], 
 
 /// Whether `sem` computes in a floating-point environment, whose rounding
 /// direction and exception flags at run time its result depends on.
-pub(crate) fn floating(sem: Sem) -> bool {
+pub fn floating(sem: Sem) -> bool {
     struct Probe;
     impl FloatEnv for Probe {
         fn arith(&mut self, _: FOp, a: u64, _: u64, _: bool) -> u64 {
@@ -1642,7 +1642,7 @@ pub(crate) fn eval_constant_int(op: u32, imm: Option<u8>, a: &[u8; 16]) -> Optio
 /// [`eval`] over 8-byte operands, the low halves of `a` and `b`. A pairwise
 /// form reads the two operands as one: its result is the 16-byte form's
 /// over `a` and `b` side by side.
-pub(crate) fn eval64(sem: Sem, a: &[u8; 16], b: &[u8; 16], imm: u8, count: u64) -> [u8; 16] {
+pub fn eval64(sem: Sem, a: &[u8; 16], b: &[u8; 16], imm: u8, count: u64) -> [u8; 16] {
     let pairwise = matches!(
         sem,
         Sem::HAdd(..) | Sem::HSub(..) | Sem::PairMax(..) | Sem::PairMin(..)
@@ -1662,7 +1662,7 @@ pub(crate) fn eval64(sem: Sem, a: &[u8; 16], b: &[u8; 16], imm: u8, count: u64) 
 /// the lane-wise result of `a` and `b` ([`Sem::MulAcc`], [`Sem::MulSub`],
 /// [`Sem::AbsDiffAcc`], [`Sem::BitSelect`], [`Sem::LongAcc`]); `None` for
 /// another semantics.
-pub(crate) fn eval_acc(sem: Sem, acc: &[u8; 16], a: &[u8; 16], b: &[u8; 16]) -> Option<[u8; 16]> {
+pub fn eval_acc(sem: Sem, acc: &[u8; 16], a: &[u8; 16], b: &[u8; 16]) -> Option<[u8; 16]> {
     let (w, part) = match sem {
         Sem::MulAcc(w) | Sem::MulSub(w) => (w, eval(Sem::MulLo(w), a, b, 0, 0)),
         Sem::AbsDiffAcc(w, signed) => (w, eval(Sem::AbsDiff(w, signed), a, b, 0, 0)),
@@ -1802,7 +1802,7 @@ pub(crate) fn eval_acc(sem: Sem, acc: &[u8; 16], a: &[u8; 16], b: &[u8; 16]) -> 
     Some(eval(combine, acc, &part, 0, 0))
 }
 
-pub(crate) fn eval(sem: Sem, a: &[u8; 16], b: &[u8; 16], imm: u8, count: u64) -> [u8; 16] {
+pub fn eval(sem: Sem, a: &[u8; 16], b: &[u8; 16], imm: u8, count: u64) -> [u8; 16] {
     let mut o = [0u8; 16];
     match sem {
         Sem::Add(w) => {
@@ -2759,7 +2759,7 @@ fn eval_crypto(sem: Sem, a: &[u8; 16], b: &[u8; 16], imm: u8) -> [u8; 16] {
 
 /// `Form::CmpMask`: bit `i` set where lane `i` of width `w` satisfies the
 /// predicate between `a` and `b`, over the first `n` bytes.
-pub(crate) fn eval_cmp_mask(sem: Sem, a: &[u8; 64], b: &[u8; 64], imm: u8, n: usize) -> u64 {
+pub fn eval_cmp_mask(sem: Sem, a: &[u8; 64], b: &[u8; 64], imm: u8, n: usize) -> u64 {
     let Sem::CmpPred(w, signed) = sem else {
         return 0;
     };
@@ -2797,7 +2797,7 @@ pub(crate) fn eval_cmp_mask(sem: Sem, a: &[u8; 64], b: &[u8; 64], imm: u8, n: us
 /// 128-bit lanes or an operation of three sources over the whole vectors,
 /// any other operation on each 16 bytes. `a` and `b` are the first two
 /// operands (the data and indices of `vpermd`), `c` the third.
-pub(crate) fn eval_wide(
+pub fn eval_wide(
     sem: Sem,
     (a, b, c): (&[u8; 64], &[u8; 64], &[u8; 64]),
     imm: u8,
@@ -3186,12 +3186,7 @@ fn set_flane(v: &mut [u8; 16], width: u8, i: usize, x: u64) {
 
 /// `Form::ToInt`: the low lane converted, in `env`; `None` for another
 /// semantics.
-pub(crate) fn eval_to_int(
-    env: &mut impl FloatEnv,
-    sem: Sem,
-    a: &[u8; 16],
-    bits: u32,
-) -> Option<i64> {
+pub fn eval_to_int(env: &mut impl FloatEnv, sem: Sem, a: &[u8; 16], bits: u32) -> Option<i64> {
     match sem {
         Sem::ToInt(w, truncate) => Some(env.to_int(flane(a, w, 0), truncate, bits, true)),
         _ => None,
@@ -3199,7 +3194,7 @@ pub(crate) fn eval_to_int(
 }
 
 /// The floating-point rows, in `env`; `None` for another semantics.
-pub(crate) fn eval_float(
+pub fn eval_float(
     env: &mut impl FloatEnv,
     sem: Sem,
     a: &[u8; 16],
@@ -3212,7 +3207,7 @@ pub(crate) fn eval_float(
 /// One floating lane of `op` over the `double` bit patterns `x` and `y` in
 /// `env`, for an operation that does not select an operand's bits (all but
 /// MIN and MAX).
-pub(crate) fn float_lane(env: &mut impl FloatEnv, op: FOp, x: u64, y: u64, single: bool) -> u64 {
+pub fn float_lane(env: &mut impl FloatEnv, op: FOp, x: u64, y: u64, single: bool) -> u64 {
     use core::cmp::Ordering::{Equal, Greater};
     let quiet = |v: u64| is_nan(v) && v & 1 << 51 != 0;
     let (inf, zero) = (
@@ -3273,7 +3268,7 @@ fn is_nan(x: u64) -> bool {
 
 /// [`eval_float`] over the low `bytes` of the operands, the lanes of an
 /// 8-byte form; the others keep the first operand's.
-pub(crate) fn eval_float_in(
+pub fn eval_float_in(
     env: &mut impl FloatEnv,
     sem: Sem,
     a: &[u8; 16],
@@ -3523,7 +3518,7 @@ pub(crate) fn eval_float_in(
 /// A form that accumulates into its first operand in `env`, over the low
 /// `bytes` of the operands ([`Sem::FloatFma`]); `None` for another
 /// semantics.
-pub(crate) fn eval_float_acc(
+pub fn eval_float_acc(
     env: &mut impl FloatEnv,
     sem: Sem,
     (acc, a, b): (&[u8; 16], &[u8; 16], &[u8; 16]),
@@ -3551,13 +3546,13 @@ pub(crate) fn eval_float_acc(
 }
 
 /// `Form::Extract`: the selected lane, zero-extended.
-pub(crate) fn eval_extract(a: &[u8; 16], width: u8, imm: u8) -> u64 {
+pub fn eval_extract(a: &[u8; 16], width: u8, imm: u8) -> u64 {
     let lanes = 16 / width as usize;
     lane(a, width, imm as usize % lanes)
 }
 
 /// `Form::MoveMask`: the sign bit of each byte lane, lane `i` at bit `i`.
-pub(crate) fn eval_movemask(a: &[u8; 16]) -> u64 {
+pub fn eval_movemask(a: &[u8; 16]) -> u64 {
     let mut m = 0u64;
     for (i, &byte) in a.iter().enumerate() {
         m |= ((byte >> 7) as u64) << i;
@@ -3566,7 +3561,7 @@ pub(crate) fn eval_movemask(a: &[u8; 16]) -> u64 {
 }
 
 /// `Form::Insert`: `a` with the selected lane replaced.
-pub(crate) fn eval_insert(a: &[u8; 16], width: u8, imm: u8, value: u64) -> [u8; 16] {
+pub fn eval_insert(a: &[u8; 16], width: u8, imm: u8, value: u64) -> [u8; 16] {
     let lanes = 16 / width as usize;
     let mut o = *a;
     set_lane(&mut o, width, imm as usize % lanes, value & mask(width));

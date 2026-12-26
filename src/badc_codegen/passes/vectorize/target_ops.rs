@@ -76,7 +76,7 @@ pub(crate) enum BinPlan {
 }
 
 impl BinPlan {
-    pub(crate) fn emit(self, lane: VecLane, bytes: u8, lhs: ValueId, rhs: ValueId) -> Inst {
+    pub fn emit(self, lane: VecLane, bytes: u8, lhs: ValueId, rhs: ValueId) -> Inst {
         match self {
             BinPlan::VecBinop(op) => Inst::VecBinop {
                 op,
@@ -250,7 +250,7 @@ impl UnaryPlan {
         }
     }
 
-    pub(crate) fn emit(self, lane: VecLane, bytes: u8, src: ValueId, aux: Option<ValueId>) -> Inst {
+    pub fn emit(self, lane: VecLane, bytes: u8, src: ValueId, aux: Option<ValueId>) -> Inst {
         match self {
             UnaryPlan::SimdRow(op) => Inst::SimdVal {
                 op,
@@ -511,7 +511,7 @@ pub(crate) enum BlendPlan {
 }
 
 impl BlendPlan {
-    pub(crate) fn emit(self, mask: ValueId, v_true: ValueId, v_false: ValueId) -> Inst {
+    pub fn emit(self, mask: ValueId, v_true: ValueId, v_false: ValueId) -> Inst {
         match self {
             BlendPlan::A64BitSelect(op) => Inst::SimdVal {
                 op,

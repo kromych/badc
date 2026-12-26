@@ -55,7 +55,7 @@ impl SectionLabelOffsets {
     }
     /// The section key a label reference is defined in; two labels fold to a
     /// constant difference only when this agrees.
-    pub(crate) fn section(&self, name: &str) -> Option<&str> {
+    pub fn section(&self, name: &str) -> Option<&str> {
         self.map
             .get(numeric_label_digits(name).unwrap_or(name))
             .map(|(s, _)| s.as_str())
@@ -757,7 +757,7 @@ impl AsmParseFold {
 
     /// The expression's value when it is a constant at this point of the
     /// parse, which is when it folds into the operand.
-    pub(crate) fn fold(&self, expr: &str, const_of: &dyn Fn(u8) -> Option<i64>) -> Option<i64> {
+    pub fn fold(&self, expr: &str, const_of: &dyn Fn(u8) -> Option<i64>) -> Option<i64> {
         let ctx = AsmExprCtx {
             resolve: &|t| self.leaf(t),
             const_of,

@@ -1,5 +1,5 @@
 //! Lowering choices that depend on both SSA operands and register placement.
-pub(crate) mod aarch64;
+pub mod aarch64;
 pub(crate) mod x86_64;
 use super::reg_alloc::{
     LoopSaveCode, Place, X86_SCRATCH_PAIR, is_call_site, produces_value, tls_addr_is_call,
@@ -45,7 +45,7 @@ impl<'a> Context<'a> {
 /// sign-narrowing shifts it folds, the increments an aarch64 select alone
 /// reads, the comparisons fused into their branch, and the mask tests.
 #[derive(Debug, Clone)]
-pub(crate) struct SelectionPlan {
+pub struct SelectionPlan {
     /// For `BinopI(Shr, X, K)` insts the allocator recognized as
     /// the upper half of a sign-narrow `Shl K; Shr K` pair (K in
     /// {32, 48, 56}), the original pre-narrow value (the Shl's

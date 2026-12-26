@@ -5,7 +5,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 
 /// Which native binary to produce. Adding a target is a structural
-/// change (new variant, new match arm in [`crate::emit_native`]) rather than
+/// change (new variant, new match arm in `badc::emit_native`) rather than
 /// a silent string parse, and gives `--target=...` somewhere to grow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
@@ -554,7 +554,7 @@ impl Target {
     }
 
     /// Default target -- used when callers (mostly tests) construct a
-    /// [`crate::Compiler`] without an explicit `--target` choice. Picks the
+    /// `badc::Compiler` without an explicit `--target` choice. Picks the
     /// target matching the host badc is running on; someone running
     /// `badc foo.c` without naming a target gets a binary that runs
     /// on this machine. Cross-compilation always goes through
@@ -679,7 +679,7 @@ fn is_versioned_macos_aarch64_triple(spec: &str) -> bool {
 /// `e_machine`, dynamic-linker path, relocation type, and `_start`
 /// stub generator. Mach-O has its own dispatch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Machine {
+pub enum Machine {
     Aarch64,
     X86_64,
 }

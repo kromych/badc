@@ -10,6 +10,3 @@ extern crate alloc;
 pub mod badc_codegen;
 pub mod hash;
 pub mod math;
-
-#[path = "../badc_backend/mod.rs"]
-pub mod badc_backend;

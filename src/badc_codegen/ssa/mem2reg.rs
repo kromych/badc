@@ -224,7 +224,7 @@ const MERGE_INDEX_MIN: usize = 16;
 /// in the incoming list of the merge's first phi, so no list is searched
 /// for each edge. [`income`] checks a position against the list it reads.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct MergeIndex(alloc::collections::BTreeMap<(BlockId, BlockId), u32>);
+pub struct MergeIndex(alloc::collections::BTreeMap<(BlockId, BlockId), u32>);
 
 impl MergeIndex {
     pub(crate) fn new(func: &FunctionSsa) -> Self {

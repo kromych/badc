@@ -53,22 +53,22 @@ pub(crate) enum A64Field {
 /// A relocation of a field of the text, as the listing names it.
 #[cfg(feature = "listing")]
 #[derive(Clone, Debug)]
-pub(crate) struct Reloc {
-    pub(crate) symbol: String,
-    pub(crate) addend: i64,
+pub struct Reloc {
+    pub symbol: String,
+    pub addend: i64,
     /// The field is measured from the instruction's end (x86-64).
-    pub(crate) pcrel: bool,
+    pub pcrel: bool,
     /// The operator ahead of the symbol, as `:lo12:`, or the directive
     /// that marks the instruction, as `.tlsdesccall`.
-    pub(crate) spec: &'static str,
+    pub spec: &'static str,
     /// The operator after the symbol, as `@tpoff`.
-    pub(crate) suffix: &'static str,
+    pub suffix: &'static str,
 }
 
 /// An instruction's text; its operand, when it has one, is inserted at byte
 /// `slot` of `text`.
 #[derive(Clone, Debug)]
-pub(crate) struct Text {
+pub struct Text {
     pub(crate) text: String,
     pub(crate) operand: Option<(usize, Operand)>,
 }
@@ -111,7 +111,7 @@ impl Text {
 }
 
 #[cfg(feature = "listing")]
-pub(crate) use rows::{Listing, render};
+pub use rows::{Listing, render};
 
 #[cfg(feature = "listing")]
 mod rows {
@@ -139,7 +139,7 @@ mod rows {
     /// The rows of a unit's text in offset order, the blocks' start offsets,
     /// and the bytes the object holds once its writer has them.
     #[derive(Clone, Debug, Default)]
-    pub(crate) struct Listing {
+    pub struct Listing {
         rows: Vec<Row>,
         labels: Vec<(usize, u32)>,
         text: Option<Vec<u8>>,
@@ -235,7 +235,7 @@ mod rows {
 
         /// The instruction at `at` was rewritten into one reading `text`,
         /// whose operand slot, at byte `slot`, keeps the operand it had.
-        pub(crate) fn retext(&mut self, at: usize, text: String, slot: Option<usize>) {
+        pub fn retext(&mut self, at: usize, text: String, slot: Option<usize>) {
             let Ok(i) = self.rows.binary_search_by_key(&at, |r| r.at) else {
                 debug_assert!(false, "no listing row at {at:#x} to rewrite into `{text}`");
                 return;
@@ -249,7 +249,7 @@ mod rows {
         }
 
         /// The instruction at `at` was rewritten into one reading `text`.
-        pub(crate) fn replace(&mut self, at: usize, text: Text) {
+        pub fn replace(&mut self, at: usize, text: Text) {
             match self.rows.binary_search_by_key(&at, |r| r.at) {
                 Ok(i) => self.rows[i].text = text,
                 Err(_) => debug_assert!(false, "no listing row at {at:#x} to rewrite"),
@@ -261,7 +261,7 @@ mod rows {
         /// `relocs` name the symbol each field at an offset resolves
         /// against, and `objects` the objects and functions a section's
         /// own symbol plus an addend reaches.
-        pub(crate) fn set_final(
+        pub fn set_final(
             &mut self,
             text: Vec<u8>,
             words: bool,
@@ -572,9 +572,9 @@ mod rows {
     /// A rendered listing and, per line of its text, the source position
     /// (`Program::source_files` index, line) of the instruction the line
     /// shows.
-    pub(crate) struct Rendered {
-        pub(crate) text: String,
-        pub(crate) sources: Vec<Option<(u32, u32)>>,
+    pub struct Rendered {
+        pub text: String,
+        pub sources: Vec<Option<(u32, u32)>>,
     }
 
     /// The listing of a unit's text: each function's instructions with
@@ -584,7 +584,7 @@ mod rows {
     /// of the last line row at or before it in its function, and one ahead
     /// of every row, the prologue, takes the function's first row, as the
     /// DWARF line program places them; directives and padding take none.
-    pub(crate) fn render(listing: &Listing, program: &Program, build: &Build) -> Rendered {
+    pub fn render(listing: &Listing, program: &Program, build: &Build) -> Rendered {
         use crate::badc_codegen::symbol::SymbolClass;
         let bytes = listing.text.as_deref().unwrap_or(&build.text);
         let entries: BTreeMap<usize, &str> = (build.func_ent_pcs.iter().zip(&build.func_names))

@@ -1300,7 +1300,7 @@ pub enum VecLane {
 }
 
 impl VecLane {
-    pub(crate) fn bytes(self) -> u8 {
+    pub fn bytes(self) -> u8 {
         match self {
             VecLane::I8 => 1,
             VecLane::I16 => 2,
@@ -1476,7 +1476,7 @@ impl LoadKind {
     }
 
     /// Whether the kind is an SVE register's, of no static size.
-    pub(crate) fn is_sve(self) -> bool {
+    pub fn is_sve(self) -> bool {
         matches!(self, LoadKind::SveVector | LoadKind::SvePredicate)
     }
 
@@ -1561,7 +1561,7 @@ impl StoreKind {
     }
 
     /// Bytes the access writes; an `F80` writes 10 of its object's 16.
-    pub(crate) fn bytes(self) -> u8 {
+    pub fn bytes(self) -> u8 {
         match self {
             StoreKind::I8 => 1,
             StoreKind::I16 => 2,
@@ -1722,12 +1722,12 @@ pub(crate) fn fp_relation(op: BinOp) -> BinOp {
 }
 
 /// Whether a floating compare raises invalid for a quiet NaN operand too.
-pub(crate) fn fp_compare_signals(op: BinOp) -> bool {
+pub fn fp_compare_signals(op: BinOp) -> bool {
     matches!(op, BinOp::Flt | BinOp::Fgt | BinOp::Fle | BinOp::Fge)
 }
 
 /// Floating-point arithmetic or comparison.
-pub(crate) fn is_fp_op(op: BinOp) -> bool {
+pub fn is_fp_op(op: BinOp) -> bool {
     is_fp_arith_op(op) || is_fp_comparison_op(op)
 }
 
@@ -1763,7 +1763,7 @@ pub fn imm_safe_binop(op: BinOp) -> bool {
 }
 
 /// [`Inst::BitField`]'s value for `x`.
-pub(crate) fn eval_bit_field(x: i64, lsb: u8, width: u8, signed: bool) -> i64 {
+pub fn eval_bit_field(x: i64, lsb: u8, width: u8, signed: bool) -> i64 {
     let left = x.wrapping_shl(64 - u32::from(lsb) - u32::from(width));
     let down = 64 - u32::from(width);
     if signed {
@@ -2824,7 +2824,7 @@ impl FunctionSsa {
         inst.is_pure() && !(self.fenv_access && inst.touches_fenv())
     }
 
-    pub(crate) fn has_seh(&self) -> bool {
+    pub fn has_seh(&self) -> bool {
         !self.seh_scopes.is_empty()
     }
 
@@ -2975,7 +2975,7 @@ impl FunctionSsa {
     /// Each value output of the asm statement at `site` with its value: the
     /// statement's own for the first, the following [`Inst::AsmOut`] for a
     /// later one, `NO_VALUE` for a dead one.
-    pub(crate) fn asm_output_values(&self, site: ValueId) -> Vec<(usize, ValueId)> {
+    pub fn asm_output_values(&self, site: ValueId) -> Vec<(usize, ValueId)> {
         let Some(Inst::InlineAsm { asm, .. }) = self.insts.get(site as usize) else {
             return Vec::new();
         };

@@ -28,7 +28,7 @@ pub use unit::{AssemblerOptions, assemble};
 #[cfg(test)]
 mod tests;
 
-pub(crate) use align::*;
+pub use align::*;
 pub use constraint::*;
 pub(crate) use directive::*;
 pub(crate) use expr::*;
@@ -44,9 +44,9 @@ pub const NO_INLINE_ASM: &str =
 pub(crate) const NO_ASSEMBLER: &str =
     "this build of badc has no assembler (the `assembler` feature)";
 pub(crate) use layout::*;
-pub(crate) use operand::*;
-pub(crate) use section::*;
+pub use operand::*;
+pub use section::*;
 pub(crate) use sink::*;
 pub(crate) use source::*;
-pub(crate) use template::*;
+pub use template::*;
 pub use text::*;

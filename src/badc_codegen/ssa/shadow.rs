@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 /// slots the passes that produced them promoted out (the debug-info
 /// emitter drops those stale locations).
 #[derive(Debug, Default)]
-pub(crate) struct PrebuiltSsa {
+pub struct PrebuiltSsa {
     pub funcs: Vec<FunctionSsa>,
     pub promoted_local_slots: alloc::collections::BTreeMap<usize, Vec<i64>>,
     /// The functions reachable before the -O pipeline ran, which the
@@ -30,7 +30,7 @@ pub(crate) type ParamRanges =
 /// What a [`super::super::LowerMode::DataLivenessProbe`] lowering stops at: the static DCE's live
 /// sets and the post-inline bodies they were read from, lowered against the compacted `.data`.
 #[derive(Debug)]
-pub(crate) struct DataLiveness {
+pub struct DataLiveness {
     pub sets: LiveSets,
     pub ssa: PrebuiltSsa,
 }
@@ -84,7 +84,7 @@ pub(crate) fn drop_unreachable_statics(
 }
 
 /// The program's bodies a root reaches, in SSA and section order.
-pub(crate) fn produce_ssa_funcs(
+pub fn produce_ssa_funcs(
     program: &Program,
     target: Target,
     optimize: bool,
@@ -204,7 +204,7 @@ pub(crate) fn alias_import_bindings(
 
 /// Rewrite call and code-address sites carrying an import placeholder
 /// that [`alias_import_bindings`] resolves to a function of this unit.
-pub(crate) fn bind_alias_imports(program: &Program, funcs: &mut [FunctionSsa]) {
+pub fn bind_alias_imports(program: &Program, funcs: &mut [FunctionSsa]) {
     use crate::badc_codegen::ir::Inst;
     let map = alias_import_bindings(program);
     if map.is_empty() {
@@ -264,7 +264,7 @@ fn order_by_section(mut funcs: Vec<FunctionSsa>, program: &Program) -> Vec<Funct
 /// data-object start offsets, and the per-object live flag (interval i
 /// spans `[starts[i], starts[i+1])`, the last running to the data end).
 #[derive(Debug)]
-pub(crate) struct LiveSets {
+pub struct LiveSets {
     pub func_pcs: alloc::collections::BTreeSet<usize>,
     pub starts: Vec<i64>,
     pub data_live: Vec<bool>,
@@ -272,7 +272,7 @@ pub(crate) struct LiveSets {
 
 impl LiveSets {
     /// Every function and data object of `program` live.
-    pub(crate) fn everything(program: &Program) -> Self {
+    pub fn everything(program: &Program) -> Self {
         let starts = data_object_starts(program);
         LiveSets {
             func_pcs: (program.bodies.heads(&program.symbols).iter())
@@ -840,7 +840,7 @@ fn remap_data_off(off: i64, starts: &[i64], new_base: &[i64], data_len: i64) -> 
 /// Where each object of the input image landed in the packed one:
 /// `(packed base, length, input offset)`, ascending by packed base, for
 /// resolving a packed offset back.
-pub(crate) struct DataMap {
+pub struct DataMap {
     kept: Vec<(i64, i64, i64)>,
 }
 
@@ -872,7 +872,7 @@ impl DataMap {
     /// program with a compaction of that program, so
     /// [`apply_data_liveness`] carries each body's `ImmData` offsets
     /// straight onto the new layout.
-    pub(crate) fn identity(program: &Program) -> DataMap {
+    pub fn identity(program: &Program) -> DataMap {
         let starts = data_object_starts(program);
         let data_len = program.image_len() as i64;
         let obj_lens: Vec<i64> = (0..starts.len())
@@ -883,7 +883,7 @@ impl DataMap {
 }
 
 /// Whether `BADC_NO_DATA_DCE` keeps the unpruned `.data`; read only under `codegen_test`.
-pub(crate) fn data_dce_disabled() -> bool {
+pub fn data_dce_disabled() -> bool {
     #[cfg(feature = "codegen_test")]
     {
         std::env::var("BADC_NO_DATA_DCE").is_ok()
@@ -981,7 +981,7 @@ fn image_bytes(data: &[u8], lo: usize, hi: usize) -> (&[u8], usize) {
 
 /// Which wholly-zero objects take zero-fill storage (`.bss`).
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ZeroFill {
+pub enum ZeroFill {
     /// None: every object is file-backed.
     Off,
     /// Those no initializer names (gcc `-fno-zero-initialized-in-bss`).
@@ -1013,7 +1013,7 @@ pub(crate) enum ZeroFill {
 /// regions) ends on past the kept objects' own alignment: the JIT maps the
 /// image at one base and protects the prefix a page at a time; the image
 /// writers pass 1.
-pub(crate) fn apply_data_liveness(
+pub fn apply_data_liveness(
     mut out: Program,
     sets: &LiveSets,
     live_func_pcs: &alloc::collections::BTreeSet<usize>,

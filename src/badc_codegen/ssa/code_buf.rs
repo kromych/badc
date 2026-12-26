@@ -101,7 +101,7 @@ impl ScratchPlan {
     }
 }
 
-pub(crate) struct CodeBuf {
+pub struct CodeBuf {
     bytes: Vec<u8>,
     stored: [SpillStore; 8],
     stored_len: u8,
@@ -231,7 +231,7 @@ impl BranchWindows {
 }
 
 impl CodeBuf {
-    pub(crate) fn into_bytes(self) -> Vec<u8> {
+    pub fn into_bytes(self) -> Vec<u8> {
         self.bytes
     }
 
@@ -271,7 +271,7 @@ impl CodeBuf {
 
     /// Whether each instruction's text is recorded.
     #[inline(always)]
-    pub(crate) fn listing(&self) -> bool {
+    pub fn listing(&self) -> bool {
         #[cfg(feature = "listing")]
         return self.listing.is_some();
         #[cfg(not(feature = "listing"))]

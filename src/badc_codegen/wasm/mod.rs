@@ -13,15 +13,15 @@
 //! - [`wat`] -- Structured deterministic WAT text renderer for `-S` listings
 //!   and snapshots.
 
-pub(crate) mod abi;
+pub mod abi;
 pub(crate) mod cfg;
-pub(crate) mod debug;
-pub(crate) mod emit;
-pub(crate) mod encode;
+pub mod debug;
+pub mod emit;
+pub mod encode;
 pub(crate) mod locals;
-pub(crate) mod reloc;
+pub mod reloc;
 #[cfg_attr(not(any(feature = "listing", test)), allow(dead_code))]
-pub(crate) mod wat;
+pub mod wat;
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -47,21 +47,21 @@ use reloc::{
 };
 
 /// Default shadow-stack reservation (1 MiB, matching WASI SDK default).
-pub(crate) const DEFAULT_STACK_SIZE: u32 = 1_048_576;
+pub const DEFAULT_STACK_SIZE: u32 = 1_048_576;
 /// WebAssembly linear memory page size (64 KiB).
-pub(crate) const WASM_PAGE_SIZE: u32 = 65_536;
+pub const WASM_PAGE_SIZE: u32 = 65_536;
 /// Global index of the mutable shadow-stack pointer `$__stack_pointer`.
-pub(crate) const GLOBAL_STACK_POINTER: u32 = 0;
+pub const GLOBAL_STACK_POINTER: u32 = 0;
 /// Global index of mutable `$__tls_base` under `-matomics`.
-pub(crate) const GLOBAL_TLS_BASE: u32 = 3;
+pub const GLOBAL_TLS_BASE: u32 = 3;
 /// Global index of immutable `$__tls_size` under `-matomics`.
-pub(crate) const GLOBAL_TLS_SIZE: u32 = 4;
+pub const GLOBAL_TLS_SIZE: u32 = 4;
 /// Global index of immutable `$__tls_align` under `-matomics`.
-pub(crate) const GLOBAL_TLS_ALIGN: u32 = 5;
+pub const GLOBAL_TLS_ALIGN: u32 = 5;
 
 /// An imported Wasm function declared in section 2 (`Import`).
 #[derive(Debug, Clone)]
-pub(crate) struct WasmImport {
+pub struct WasmImport {
     pub module: String,
     pub field: String,
     pub local_name: String,
@@ -72,7 +72,7 @@ pub(crate) struct WasmImport {
 
 /// One defined Wasm function body ready for the `Code` section.
 #[derive(Debug, Clone)]
-pub(crate) struct WasmFunc {
+pub struct WasmFunc {
     pub name: String,
     pub ent_pc: usize,
     pub type_idx: u32,
@@ -88,7 +88,7 @@ pub(crate) struct WasmFunc {
 
 /// One Wasm module export entry (section 7).
 #[derive(Debug, Clone)]
-pub(crate) struct WasmExport {
+pub struct WasmExport {
     pub name: String,
     pub kind: u8,
     pub index: u32,
@@ -96,7 +96,7 @@ pub(crate) struct WasmExport {
 
 /// One active or passive linear-memory data segment (section 11).
 #[derive(Debug, Clone)]
-pub(crate) struct WasmDataSeg {
+pub struct WasmDataSeg {
     pub offset: u32,
     pub bytes: Vec<u8>,
     /// True for passive segments (flags=1, initialized via `memory.init`).
@@ -107,7 +107,7 @@ pub(crate) struct WasmDataSeg {
 
 /// Complete lowered WebAssembly build produced from one or more optimized units.
 #[derive(Debug, Clone)]
-pub(crate) struct WasmBuild {
+pub struct WasmBuild {
     pub types: Vec<WasmFuncType>,
     pub imports: Vec<WasmImport>,
     pub funcs: Vec<WasmFunc>,
@@ -405,7 +405,7 @@ fn emit_unit_data_segments<'a>(
 
 /// Fresh memory starts at zero. Split after relocation and before assigning
 /// the passive TLS segment its index in `memory.init`.
-pub(crate) fn compact_active_data(segments: &mut Vec<WasmDataSeg>) {
+pub fn compact_active_data(segments: &mut Vec<WasmDataSeg>) {
     // An active segment needs at most 13 bytes of framing for a u32 offset.
     const MIN_GAP: usize = 16;
     if segments.iter().all(|s| s.bytes.len() < MIN_GAP)
@@ -461,7 +461,7 @@ pub(crate) fn compact_active_data(segments: &mut Vec<WasmDataSeg>) {
 /// When `feature = "linker"` is enabled and emitting a standalone module, any
 /// unresolved freestanding compiler-rt helpers (`__divti3`, `__addtf3`,
 /// `__extendhfsf2`, etc.) are pulled on demand from the bundled runtime sources.
-pub(crate) fn lower_unit(
+pub fn lower_unit(
     #[cfg(feature = "linker")] runtime: &dyn Runtime,
     evaluate: crate::badc_codegen::passes::ipsccp::CtfeEvaluator,
     program: &Program,
@@ -1907,7 +1907,7 @@ fn build_data_segments(
 
 /// Encode the instruction stream for `__wasm_init_tls(ptr: ptr_ty)`.
 #[cfg_attr(not(feature = "linker"), allow(dead_code))]
-pub(crate) fn encode_init_tls_body(
+pub fn encode_init_tls_body(
     is_wasm64: bool,
     passive_tls_seg: Option<(u32, u32)>,
     tls_size: u32,

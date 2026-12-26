@@ -6,6 +6,7 @@ version = 4
 name = "badc"
 version = "0.6.0"
 dependencies = [
+ "badc_backend",
  "badc_codegen",
 ]
 
@@ -14,6 +15,13 @@ name = "badc-playground-wasm"
 version = "0.1.0"
 dependencies = [
  "badc",
+]
+
+[[package]]
+name = "badc_backend"
+version = "0.6.0"
+dependencies = [
+ "badc_codegen",
 ]
 
 [[package]]

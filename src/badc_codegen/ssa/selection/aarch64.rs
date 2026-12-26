@@ -132,7 +132,7 @@ pub(crate) enum InsertStep {
 }
 
 #[derive(Default, Clone, Debug)]
-pub(crate) struct Candidates {
+pub struct Candidates {
     inserts: Vec<Insert>,
     indices: Vec<Index>,
     masks: Vec<(ValueId, ValueId)>,

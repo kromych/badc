@@ -224,7 +224,7 @@ pub(super) const IMPORT_THUNK_TAG: i64 = 1 << 48;
 pub(crate) const SVE_DEFAULT_VL_BYTES: usize = 16;
 
 /// The default of the bytes the guest memory may span
-/// ([`crate::Vm::with_memory_limit`]). A request past the bound, or past what
+/// ([`super::Vm::with_memory_limit`]). A request past the bound, or past what
 /// the host reserves, is space that cannot be allocated, for which the
 /// allocation functions return a null pointer (C99 7.20.3).
 pub(crate) const MEMORY_LIMIT: u64 = 4 << 30;

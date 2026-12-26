@@ -10,7 +10,7 @@ use crate::badc_codegen::ir::{BinOp, BitCountOp, LoadKind, eval_int_binop};
 /// re-wraps `message()` into its runtime error; the fold gate refuses the
 /// operands instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EvalTrap {
+pub enum EvalTrap {
     Div,
     Mod,
     Divu,
@@ -30,7 +30,7 @@ impl EvalTrap {
         }
     }
 
-    pub(crate) fn message(self) -> &'static str {
+    pub fn message(self) -> &'static str {
         match self {
             EvalTrap::Div => "vm_ssa: signed integer division by zero",
             EvalTrap::Mod => "vm_ssa: signed integer modulo by zero",
@@ -47,7 +47,7 @@ impl EvalTrap {
 /// arithmetic. A non-f32 (double) value passes through unchanged. The
 /// flag is `None` for SSA built outside the walker (no f32 tracking),
 /// which also passes through as double.
-pub(crate) fn round_if_f32(bits: i64, f32_flag: Option<&bool>) -> i64 {
+pub fn round_if_f32(bits: i64, f32_flag: Option<&bool>) -> i64 {
     if matches!(f32_flag, Some(true)) {
         (f64::from_bits(bits as u64) as f32 as f64).to_bits() as i64
     } else {
@@ -60,7 +60,7 @@ pub(crate) fn round_if_f32(bits: i64, f32_flag: Option<&bool>) -> i64 {
 /// [`EvalTrap`]. The FP arms treat each operand as the bit pattern of an
 /// `f64` and return a fresh bit pattern (arithmetic) or 0 / 1 (compares).
 /// Mulh / Mulhu / Ror have no C operator, so they are evaluated here.
-pub(crate) fn apply_binop(op: BinOp, lhs: i64, rhs: i64) -> Result<i64, EvalTrap> {
+pub fn apply_binop(op: BinOp, lhs: i64, rhs: i64) -> Result<i64, EvalTrap> {
     let r = match op {
         BinOp::Mulh => (((lhs as i128) * (rhs as i128)) >> 64) as i64,
         BinOp::Mulhu => (((lhs as u64 as u128) * (rhs as u64 as u128)) >> 64) as i64,
@@ -128,7 +128,7 @@ pub(crate) fn fold_binop(op: BinOp, lhs: i64, rhs: i64) -> Option<i64> {
 
 /// `Inst::Udiv128`; `None` where the quotient passes 64 bits (`hi >=
 /// divisor`, zero included), where x86-64 `div` faults.
-pub(crate) fn udiv128(hi: i64, lo: i64, divisor: i64) -> Option<i64> {
+pub fn udiv128(hi: i64, lo: i64, divisor: i64) -> Option<i64> {
     let (hi, lo, divisor) = (hi as u64, lo as u64, divisor as u64);
     (hi < divisor).then(|| ((u128::from(hi) << 64 | u128::from(lo)) / u128::from(divisor)) as i64)
 }
@@ -147,7 +147,7 @@ pub fn eval_extend(raw: i64, kind: LoadKind) -> i64 {
 
 /// `Inst::Bswap`: reverse the low `width` bytes (2, 4, or 8) and
 /// zero-extend. Operand bits above the width are ignored.
-pub(crate) fn eval_bswap(raw: i64, width: u8) -> i64 {
+pub fn eval_bswap(raw: i64, width: u8) -> i64 {
     match width {
         2 => (raw as u16).swap_bytes() as i64,
         4 => (raw as u32).swap_bytes() as i64,
@@ -157,7 +157,7 @@ pub(crate) fn eval_bswap(raw: i64, width: u8) -> i64 {
 
 /// `Inst::BitCount`: count over the low `width` bytes (4 or 8); a leading
 /// or trailing count of 0 is the bit width.
-pub(crate) fn eval_bit_count(op: BitCountOp, raw: i64, width: u8) -> i64 {
+pub fn eval_bit_count(op: BitCountOp, raw: i64, width: u8) -> i64 {
     let n = if width == 4 {
         let x = raw as u32;
         match op {
@@ -179,7 +179,7 @@ pub(crate) fn eval_bit_count(op: BitCountOp, raw: i64, width: u8) -> i64 {
 }
 
 /// `Inst::Fneg` on an f64 bit pattern.
-pub(crate) fn eval_fneg(raw: i64) -> i64 {
+pub fn eval_fneg(raw: i64) -> i64 {
     (-f64::from_bits(raw as u64)).to_bits() as i64
 }
 

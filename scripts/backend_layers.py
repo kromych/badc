@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def main() -> None:
-    for package in ("badc_codegen",):
+    for package in ("badc_codegen", "badc_backend"):
         for features in (["--no-default-features"], ["--features", "full"]):
             subprocess.run(
                 ["cargo", "check", "--locked", "--lib", "-p", package, *features],

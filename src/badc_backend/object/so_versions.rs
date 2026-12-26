@@ -11,7 +11,7 @@
 //! Two sources state it, neither of them the machine running the link:
 //! a shared library the command line named, whose bytes the link reads
 //! anyway for its export set ([`parse_export_versions`]); and the
-//! target's manifest, `src/badc_codegen/versions/elf-<arch>.txt`, for a library the
+//! target's manifest, `src/badc_backend/versions/elf-<arch>.txt`, for a library the
 //! target describes with no file behind it. The manifest records the
 //! version at the pinned ABI floor for every name the bundled headers
 //! bind and every public export of libc.so.6, libm.so.6 and the dynamic
@@ -22,7 +22,7 @@
 //! The floor picks among definitions of one interface. Where glibc
 //! gave a name a second definition with a different meaning, the pin
 //! and the interface the bundled header declares have to be the same
-//! decision; `src/badc_codegen/versions/minimums.txt` records which definition
+//! decision; `src/badc_backend/versions/minimums.txt` records which definition
 //! that is for every symbol in that position, and why.
 
 use crate::badc_backend::object::elf_abi::{
@@ -36,7 +36,7 @@ use alloc::vec::Vec;
 use crate::badc_codegen::target::Machine;
 
 mod manifest {
-    include!(concat!(env!("BADC_TABLES"), "/elf_symbol_versions.rs"));
+    include!(concat!(env!("BADC_ELF_TABLES"), "/elf_symbol_versions.rs"));
 }
 
 /// An export the manifest lists: the name, its library, and a data
@@ -300,7 +300,7 @@ mod tests {
             }
             assert!(
                 missing.is_empty(),
-                "{machine:?}: src/badc_codegen/versions/ states no requirement for {missing:?}; \
+                "{machine:?}: src/badc_backend/versions/ states no requirement for {missing:?}; \
                  regenerate with scripts/gen_elf_symbol_versions.py"
             );
         }
@@ -421,7 +421,7 @@ mod tests {
         for (soname, symbol, _, reason) in manifest::MINIMUMS {
             assert!(
                 !reason.trim().is_empty(),
-                "{soname} {symbol}: src/badc_codegen/versions/minimums.txt states no reason"
+                "{soname} {symbol}: src/badc_backend/versions/minimums.txt states no reason"
             );
         }
     }
@@ -464,7 +464,7 @@ mod tests {
                 assert_eq!(
                     takes_literal, literal,
                     "{machine:?}: <termios.h> defines B9600 as {b9600} but {symbol} \
-                     is pinned at {pinned}; see src/badc_codegen/versions/minimums.txt"
+                     is pinned at {pinned}; see src/badc_backend/versions/minimums.txt"
                 );
             }
         }

@@ -477,7 +477,7 @@ pub(crate) const CANARY_REGION_BYTES: u32 = 16;
 
 /// User-controllable knobs for the native lowering pass; the platform
 /// ABI comes from the [`Target`]. Threaded through
-/// [`crate::emit_native_with_options`] and [`crate::jit_run_with_options`];
+/// `badc::emit_native_with_options` and `badc::jit_run_with_options`;
 /// the zero-arg public functions (`emit_native`, ...) construct
 /// `NativeOptions::default()` and delegate.
 #[derive(Debug, Clone)]
@@ -535,9 +535,7 @@ pub struct NativeOptions {
     /// The level each diagnostic the lowering reports resolves to, as
     /// the `-W` family left it. A lowering reports through a sink built
     /// from this and hands the results to its caller; a row this raised
-    /// to an error fails the lowering. See [`emit_native_reporting`].
-    ///
-    /// [`emit_native_reporting`]: crate::emit_native_reporting
+    /// to an error fails the lowering. See `badc::emit_native_reporting`.
     pub diag: crate::badc_codegen::diag::Config,
     /// Segregate wholly-zero data objects into a no-file-backing
     /// `.bss` region instead of packing them into the file image.

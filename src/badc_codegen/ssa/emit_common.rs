@@ -1704,7 +1704,7 @@ pub(crate) fn time_passes_enabled() -> bool {
 /// value-producing closure in place. A no-op (the closure still runs)
 /// outside the `codegen_test` feature.
 #[cfg(feature = "codegen_test")]
-pub(crate) fn time_pass<R>(label: &str, f: impl FnOnce() -> R) -> R {
+pub fn time_pass<R>(label: &str, f: impl FnOnce() -> R) -> R {
     if !time_passes_enabled() {
         return f();
     }
@@ -1716,7 +1716,7 @@ pub(crate) fn time_pass<R>(label: &str, f: impl FnOnce() -> R) -> R {
 }
 
 #[cfg(not(feature = "codegen_test"))]
-pub(crate) fn time_pass<R>(_label: &str, f: impl FnOnce() -> R) -> R {
+pub fn time_pass<R>(_label: &str, f: impl FnOnce() -> R) -> R {
     f()
 }
 
@@ -1739,13 +1739,13 @@ pub(crate) fn time_pass_arch<R>(_label: &str, _arch: &str, f: impl FnOnce() -> R
 /// for it; the reason reaches the diagnostic verbatim, at the instruction
 /// it is about when there is one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Unsupported {
+pub struct Unsupported {
     reason: alloc::borrow::Cow<'static, str>,
     site: Option<super::super::ir::ValueId>,
 }
 
 impl Unsupported {
-    pub(crate) fn new(reason: impl Into<alloc::borrow::Cow<'static, str>>) -> Self {
+    pub fn new(reason: impl Into<alloc::borrow::Cow<'static, str>>) -> Self {
         Self {
             reason: reason.into(),
             site: None,
@@ -1780,7 +1780,7 @@ fn fail<B: EmitBackend, T>(reason: &'static str) -> Emit<T> {
 /// Diagnostic for a function the emit could not lower, at `loc`, where
 /// the instruction it names was written. No `std` gate: a `no_std` build
 /// reports the same text.
-pub(crate) fn unsupported_error(
+pub fn unsupported_error(
     e: &Unsupported,
     arch: &str,
     name: &str,

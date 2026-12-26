@@ -158,7 +158,7 @@ impl Drop for LentThreads {
 /// each result at its item's index. Items are handed out in index order;
 /// after a panic no more are, and the lowest-index item's panic is raised.
 #[cfg(feature = "std")]
-pub(crate) fn run_on<I: Send, R: Send>(
+pub fn run_on<I: Send, R: Send>(
     items: Vec<I>,
     lent: &LentThreads,
     work: impl Fn(I) -> R + Sync,

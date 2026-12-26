@@ -22,7 +22,7 @@ use crate::badc_codegen::ssa::code_buf::CodeBuf;
 /// from, and whether REX (so 64-bit operands, `r8`..`r15`, and RIP-relative
 /// addressing) exists at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum Mode {
+pub enum Mode {
     Bits16,
     Bits32,
     #[default]

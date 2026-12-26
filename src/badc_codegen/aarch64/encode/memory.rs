@@ -172,7 +172,7 @@ pub(crate) fn enc_mem(op: MemOp, rt: u8, rn: Reg, off: MemOff) -> Insn {
 
 /// `LDR <Xt>, [<Xn|SP>, #imm]` -- 64-bit load, immediate offset
 /// scaled by 8. `imm` is the byte offset; range `[0, 32760]`.
-pub(crate) fn enc_ldr_imm(rt: Reg, rn: Reg, imm: u32) -> Insn {
+pub fn enc_ldr_imm(rt: Reg, rn: Reg, imm: u32) -> Insn {
     enc_mem(LDR_X, rt.0, rn, LDR_X.scaled(imm))
 }
 

@@ -308,9 +308,9 @@ accepts and does not apply.
 
 A GNU linker takes each import's symbol version from the shared library on its
 link path, so the image depends on the C library of the build machine. badc
-reads the versions from `src/badc_codegen/versions/elf-<arch>.txt` instead. Each entry is
+reads the versions from `src/badc_backend/versions/elf-<arch>.txt` instead. Each entry is
 the newest version at or below a glibc 2.17 floor, or the symbol's oldest
-version where the floor predates it. `src/badc_codegen/versions/minimums.txt` lists the
+version where the floor predates it. `src/badc_backend/versions/minimums.txt` lists the
 symbols whose floor definition behaves differently from the current one,
 states which interface the bundled headers declare, and raises the version
 where only the newer definition implements it. A library named with `-l`

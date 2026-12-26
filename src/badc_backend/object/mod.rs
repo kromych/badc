@@ -1007,15 +1007,14 @@ fn write_image_for(
     }
 }
 
+/// The build ID of an image whose descriptor bytes are still zero.
 #[cfg(feature = "native-emit")]
-impl crate::badc_codegen::BuildId {
-    /// The id of `image`, whose descriptor bytes are still zero.
-    pub(crate) fn digest(self, image: &[u8]) -> Vec<u8> {
-        match self {
-            Self::None => Vec::new(),
-            Self::Sha1 => sha1::sha1(image).to_vec(),
-            Self::Fast => xxh3::build_id_fast(image).to_vec(),
-        }
+pub(crate) fn build_id_digest(style: crate::badc_codegen::BuildId, image: &[u8]) -> Vec<u8> {
+    use crate::badc_codegen::BuildId;
+    match style {
+        BuildId::None => Vec::new(),
+        BuildId::Sha1 => sha1::sha1(image).to_vec(),
+        BuildId::Fast => xxh3::build_id_fast(image).to_vec(),
     }
 }
 

@@ -1233,7 +1233,7 @@ impl Liveness {
 /// Registers of the values at each point of a function, one bit per
 /// general register.
 #[derive(Debug, Clone)]
-pub(crate) struct RegisterMasks {
+pub struct RegisterMasks {
     /// Per instruction, the values live across it: live after it, itself
     /// excepted.
     pub(crate) through: Vec<u16>,

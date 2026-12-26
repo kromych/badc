@@ -122,7 +122,7 @@ pub use badc_codegen::OUTPUT_MARKER;
 #[path = "badc_backend/mod.rs"]
 mod backend;
 #[cfg(not(test))]
-use ::badc_codegen::badc_backend as backend;
+use ::badc_backend::badc_backend as backend;
 #[cfg(not(test))]
 pub use ::badc_codegen::{badc_codegen, hash, math};
 

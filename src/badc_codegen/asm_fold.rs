@@ -15,7 +15,7 @@ use crate::badc_codegen::target::Target;
 /// image: a byte offset within `Build::text` or within the data image
 /// (`Build::data` plus its zero-fill tail).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AsmLabelPlacement {
+pub enum AsmLabelPlacement {
     Text(usize),
     Data(usize),
 }
@@ -28,7 +28,7 @@ impl AsmLabelPlacement {
         }
     }
 
-    pub(crate) fn as_def(self) -> UnitDef {
+    pub fn as_def(self) -> UnitDef {
         match self {
             Self::Text(o) => UnitDef::Text(o),
             Self::Data(o) => UnitDef::Data(o as u64),
@@ -81,7 +81,7 @@ fn image_field_fixup(
 /// the payload lands under its own access rights instead of the
 /// enclosing region's and a reference needing a load-time relocation
 /// stops being a diagnostic here.
-pub(crate) fn fold_asm_sections(
+pub fn fold_asm_sections(
     program: &crate::badc_codegen::program::Program,
     build: &mut Build,
     target: Target,
@@ -454,7 +454,7 @@ pub(crate) fn fold_asm_sections(
 /// of `labels`, else a function in `defs`, which a call through a
 /// declaration whose asm label names it reaches. A site naming neither
 /// stays for the caller.
-pub(crate) fn bind_label_calls(
+pub fn bind_label_calls(
     build: &mut Build,
     labels: &alloc::collections::BTreeMap<String, AsmLabelPlacement>,
     defs: &super::UnitDefs,

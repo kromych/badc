@@ -52,7 +52,7 @@ use crate::badc_codegen::target::Target;
 /// the "I passed `1` for a register and `1` for an immediate to the
 /// same encoder" bug class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Reg(pub u8);
+pub struct Reg(pub u8);
 
 // Some Reg constants here aren't reached by every lowering path
 // but are kept for completeness so the assembler-style API stays
@@ -100,8 +100,8 @@ impl Reg {
 /// text is formed: fixed, or by a closure over the encoder's operands that
 /// the sink calls only when a listing is open.
 #[derive(Clone, Copy)]
-pub(crate) struct Insn {
-    pub(crate) word: u32,
+pub struct Insn {
+    pub word: u32,
     #[cfg(feature = "listing")]
     text: TextOf,
 }
@@ -151,7 +151,7 @@ impl Insn {
     }
 
     #[cfg(feature = "listing")]
-    pub(crate) fn text(&self) -> super::listing::Text {
+    pub fn text(&self) -> super::listing::Text {
         match self.text {
             TextOf::Fixed(s) => super::listing::Text::from(alloc::string::String::from(s)),
             TextOf::Lazy(l) => l.text(),
@@ -189,6 +189,7 @@ pub(crate) use insn;
 
 mod memory;
 
+pub use memory::enc_ldr_imm;
 pub(crate) use memory::*;
 
 /// General register `r` as an operand of form `f`, at the form's width.
@@ -269,7 +270,7 @@ fn move_wide(f: &Form, rd: Reg, imm16: u16, hw: u8) -> u32 {
 ///
 /// `hw` selects which 16-bit lane: 0 = `bits[15:0]`, 1 = `bits[31:16]`,
 /// 2 = `bits[47:32]`, 3 = `bits[63:48]`.
-pub(crate) fn enc_movz(rd: Reg, imm16: u16, hw: u8) -> Insn {
+pub fn enc_movz(rd: Reg, imm16: u16, hw: u8) -> Insn {
     debug_assert!(hw < 4, "movz: hw must be 0..=3");
     insn!(
         move_wide(const { tb::form("movz", &[X, Imm, OptLsl]) }, rd, imm16, hw),
@@ -282,7 +283,7 @@ pub(crate) fn enc_movz(rd: Reg, imm16: u16, hw: u8) -> Insn {
 /// `Xd` with `imm16`, leaving the other lanes intact. Combined with
 /// `movz` it builds an arbitrary 64-bit constant in 1-4 instructions
 /// (see [`load_imm64`]).
-pub(crate) fn enc_movk(rd: Reg, imm16: u16, hw: u8) -> Insn {
+pub fn enc_movk(rd: Reg, imm16: u16, hw: u8) -> Insn {
     debug_assert!(hw < 4, "movk: hw must be 0..=3");
     insn!(
         move_wide(const { tb::form("movk", &[X, Imm, OptLsl]) }, rd, imm16, hw),
@@ -305,7 +306,7 @@ pub(crate) fn enc_movn(rd: Reg, imm16: u16, hw: u8) -> Insn {
 /// `RET <Xn>` -- branch to the address in `Xn` (default `x30`/`lr`).
 /// AAPCS64 puts the return address in `x30` on entry, so the bare form
 /// `ret` (= `ret x30`) is the usual one.
-pub(crate) fn enc_ret(rn: Reg) -> Insn {
+pub fn enc_ret(rn: Reg) -> Insn {
     insn!(r(const { tb::form("ret", &[X]) }, rn), "ret", [t::x(rn)])
 }
 
@@ -315,7 +316,7 @@ pub(crate) fn enc_ret(rn: Reg) -> Insn {
 /// bytes/4); ARM ARM allows the range +/-128 MiB. We sign-mask down
 /// to 26 bits so a negative offset (calling backwards) emits the
 /// right two's-complement bits.
-pub(crate) fn enc_bl(imm26: i32) -> Insn {
+pub fn enc_bl(imm26: i32) -> Insn {
     debug_assert!(
         (-(1 << 25)..(1 << 25)).contains(&imm26),
         "bl: offset {imm26} out of range (must fit in signed 26 bits)"
@@ -385,7 +386,7 @@ fn pair(forms: [&Form; 3], form: PairForm, a: u8, b: u8, rn: Reg, imm: i32) -> u
 ///
 /// Used in function prologues: `stp x29, x30, [sp, #-16]!` saves the
 /// caller's frame pointer + link register and bumps sp in one go.
-pub(crate) fn enc_stp_pre(rt: Reg, rt2: Reg, rn: Reg, imm: i32) -> Insn {
+pub fn enc_stp_pre(rt: Reg, rt2: Reg, rn: Reg, imm: i32) -> Insn {
     insn!(
         enc_pair(false, PairForm::Pre, 8, rt, rt2, rn, imm),
         "stp",
@@ -603,7 +604,7 @@ fn addsub_imm(f: &Form, rd: Reg, rn: Reg, imm12: u32, lsl12: bool) -> u32 {
     tb::place(f, &[g(f, rd), g(f, rn), Opnd::Imm(imm12.into()), shift])
 }
 
-pub(crate) fn enc_add_imm(rd: Reg, rn: Reg, imm12: u32) -> Insn {
+pub fn enc_add_imm(rd: Reg, rn: Reg, imm12: u32) -> Insn {
     debug_assert!(imm12 < 4096, "add imm: {imm12} > 12-bit max");
     insn!(
         addsub_imm(
@@ -909,7 +910,7 @@ pub(crate) fn enc_addsub_imm_w(sub: bool, rd: Reg, rn: Reg, k: u32) -> Insn {
 }
 
 /// `ADD <Xd>, <Xn>, <Xm>` -- 64-bit register add, no shift.
-pub(crate) fn enc_add_reg(rd: Reg, rn: Reg, rm: Reg) -> Insn {
+pub fn enc_add_reg(rd: Reg, rn: Reg, rm: Reg) -> Insn {
     insn!(
         rrr(ADD_REG, rd, rn, rm),
         "add",
@@ -919,7 +920,7 @@ pub(crate) fn enc_add_reg(rd: Reg, rn: Reg, rm: Reg) -> Insn {
 
 /// `ADD <Xd>, <Xn>, <Xm>, LSL #<shift>` -- 64-bit add of a left-shifted
 /// register. `shift` is a 6-bit amount.
-pub(crate) fn enc_add_reg_lsl(rd: Reg, rn: Reg, rm: Reg, shift: u32) -> Insn {
+pub fn enc_add_reg_lsl(rd: Reg, rn: Reg, rm: Reg, shift: u32) -> Insn {
     enc_rrr_shifted(ADD_REG, rd, rn, rm, RegShift::Lsl, shift)
 }
 
@@ -1479,7 +1480,7 @@ pub(crate) fn enc_fmov_d_d(dd: u8, dn: u8) -> Insn {
 }
 
 /// VFPExpandImm: the pattern `FMOV <Dd>|<Sd>, #imm8` writes, zero-extended.
-pub(crate) fn vfp_expand_imm(imm8: u8, single: bool) -> u64 {
+pub fn vfp_expand_imm(imm8: u8, single: bool) -> u64 {
     let (e, f) = if single { (8u32, 23u32) } else { (11, 52) };
     let b = u64::from((imm8 >> 6) & 1);
     let exp = ((b ^ 1) << (e - 1)) | ((b * ((1 << (e - 3)) - 1)) << 2) | u64::from((imm8 >> 4) & 3);
@@ -2436,7 +2437,7 @@ pub(crate) fn enc_mov_v16b(vd: u8, vn: u8) -> Insn {
 /// 21-bit offset) into `Xd`. Used by the AArch64 setjmp intrinsic
 /// to capture the resume address that a later longjmp branches to.
 /// Offset is in bytes from the ADR's own PC.
-pub(crate) fn enc_adr(rd: Reg, off_bytes: i32) -> Insn {
+pub fn enc_adr(rd: Reg, off_bytes: i32) -> Insn {
     debug_assert!((-(1 << 20)..(1 << 20)).contains(&off_bytes), "adr off");
     let off = (off_bytes as u32) & 0x001F_FFFF;
     let immlo = off & 0x3;
@@ -2729,7 +2730,7 @@ pub(crate) fn enc_cset(rd: Reg, cond: Cond) -> Insn {
 
 /// `B <label>` -- unconditional branch, PC-relative offset measured
 /// in instructions. Same encoding family as `BL` minus the link bit.
-pub(crate) fn enc_b(imm26: i32) -> Insn {
+pub fn enc_b(imm26: i32) -> Insn {
     debug_assert!(
         (-(1 << 25)..(1 << 25)).contains(&imm26),
         "b: offset {imm26} out of range"
@@ -2842,7 +2843,7 @@ pub(crate) fn enc_b_cond_code(cond: u8, imm19: i32) -> Insn {
 }
 
 /// `BRK #imm16`.
-pub(crate) fn enc_brk(imm16: u16) -> Insn {
+pub fn enc_brk(imm16: u16) -> Insn {
     insn!(
         tb::place(
             const { tb::form("brk", &[Imm]) },
@@ -2853,7 +2854,7 @@ pub(crate) fn enc_brk(imm16: u16) -> Insn {
     )
 }
 
-pub(crate) fn enc_blr(rn: Reg) -> Insn {
+pub fn enc_blr(rn: Reg) -> Insn {
     insn!(
         regs(const { tb::form("blr", &[X]) }, [rn.0]),
         "blr",
@@ -2864,7 +2865,7 @@ pub(crate) fn enc_blr(rn: Reg) -> Insn {
 /// `BTI C` -- branch-target landing pad accepting an indirect call
 /// (`BLR`, PSTATE.BTYPE 0b10) and a `BR` through x16/x17 (0b01).
 /// `HINT #34`, so it decodes as a NOP where FEAT_BTI is absent.
-pub(crate) const BTI_C: Insn = Insn::fixed(0xD503_245F, "bti c");
+pub const BTI_C: Insn = Insn::fixed(0xD503_245F, "bti c");
 
 /// `BTI J` -- landing pad accepting a `BR` through any register
 /// (PSTATE.BTYPE 0b11) as well as 0b01. `HINT #36`.
@@ -2874,7 +2875,7 @@ pub(crate) const BTI_J: Insn = Insn::fixed(0xD503_249F, "bti j");
 /// decodes as a NOP where FEAT_PAuth is absent. Also a landing pad
 /// for PSTATE.BTYPE 0b01 / 0b10, which is every way a function entry
 /// is reached indirectly (Arm ARM D24.2.2).
-pub(crate) const PACIASP: Insn = Insn::of_form(tb::form("paciasp", &[]));
+pub const PACIASP: Insn = Insn::of_form(tb::form("paciasp", &[]));
 
 /// `AUTIASP` -- authenticate x30 with key A, modifier sp. `HINT #29`.
 /// The modifier must match the one `PACIASP` signed with, so sp has to
@@ -2883,7 +2884,7 @@ pub(crate) const AUTIASP: Insn = Insn::of_form(tb::form("autiasp", &[]));
 
 /// `PACIBSP` / `AUTIBSP` -- `PACIASP` / `AUTIASP` with key B. `HINT #27`
 /// and `HINT #31`.
-pub(crate) const PACIBSP: Insn = Insn::of_form(tb::form("pacibsp", &[]));
+pub const PACIBSP: Insn = Insn::of_form(tb::form("pacibsp", &[]));
 pub(crate) const AUTIBSP: Insn = Insn::of_form(tb::form("autibsp", &[]));
 
 /// The sign and authenticate instructions of the key `hardening` names.
@@ -2901,14 +2902,14 @@ pub(crate) fn pac_pair(hardening: crate::badc_codegen::Hardening) -> (Insn, Insn
 pub(crate) const XPACLRI: Insn = Insn::fixed(0xD503_20FF, "xpaclri");
 
 /// `NOP` (`HINT #0`).
-pub(crate) const NOP: Insn = Insn::of_form(tb::form("nop", &[]));
+pub const NOP: Insn = Insn::of_form(tb::form("nop", &[]));
 
 /// `BR <Xn>` -- branch (no link) to the address in `Xn`. Used by
 /// the `Terminator::TailExt` lowering to forward control to the
 /// IAT/GOT-resolved libc address without saving a return point:
 /// the libc fn's `RET` lands back at the c5 caller's post-call
 /// continuation instead of bouncing back through the trampoline.
-pub(crate) fn enc_br(rn: Reg) -> Insn {
+pub fn enc_br(rn: Reg) -> Insn {
     insn!(
         regs(const { tb::form("br", &[X]) }, [rn.0]),
         "br",
@@ -2919,7 +2920,7 @@ pub(crate) fn enc_br(rn: Reg) -> Insn {
 /// `SVC #imm16` -- supervisor call (system call). On Linux/aarch64
 /// the kernel reads the intrinsic number from `x8` and the arguments
 /// from `x0..x5`; the immediate is conventionally zero.
-pub(crate) fn enc_svc(imm16: u16) -> Insn {
+pub fn enc_svc(imm16: u16) -> Insn {
     insn!(
         tb::place(
             const { tb::form("svc", &[Imm]) },
@@ -3138,7 +3139,7 @@ pub(crate) fn enc_sxtb(rd: Reg, rn: Reg) -> Insn {
 /// PC-relative label. `imm21` is signed, in *pages* (4096 bytes).
 /// Pair with [`enc_add_imm`] using the in-page offset to get the
 /// final address.
-pub(crate) fn enc_adrp(rd: Reg, imm21: i32) -> Insn {
+pub fn enc_adrp(rd: Reg, imm21: i32) -> Insn {
     debug_assert!(
         (-(1 << 20)..(1 << 20)).contains(&imm21),
         "adrp: page offset {imm21} out of signed 21-bit range"
@@ -3218,7 +3219,7 @@ fn is_branch_word(word: u32) -> bool {
 /// with its text. Every encoder in this module funnels through here so
 /// the byte order can't get accidentally inverted.
 #[inline(always)]
-pub(crate) fn emit(code: &mut CodeBuf, insn: Insn) {
+pub fn emit(code: &mut CodeBuf, insn: Insn) {
     if is_branch_word(insn.word) {
         code.note_branch();
     }
@@ -3232,7 +3233,7 @@ pub(crate) fn emit(code: &mut CodeBuf, insn: Insn) {
 
 /// Append `insn`'s word to bytes no listing reads: a writer's stub in an
 /// executable or a library.
-pub(crate) fn put(code: &mut Vec<u8>, insn: Insn) {
+pub fn put(code: &mut Vec<u8>, insn: Insn) {
     code.extend_from_slice(&insn.word.to_le_bytes());
 }
 
@@ -3276,7 +3277,7 @@ pub(crate) const UDF: Insn = Insn::fixed(0, "udf #0x0");
 
 /// Rewrite the instruction at `at` into `insn`.
 #[inline(always)]
-pub(crate) fn patch(code: &mut CodeBuf, at: usize, insn: Insn) {
+pub fn patch(code: &mut CodeBuf, at: usize, insn: Insn) {
     code[at..at + 4].copy_from_slice(&insn.word.to_le_bytes());
     #[cfg(feature = "listing")]
     code.redescribe(at, || insn.text());

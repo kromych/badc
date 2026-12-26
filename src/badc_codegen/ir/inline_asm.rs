@@ -14,7 +14,7 @@ pub enum AsmRegSize {
 }
 
 impl AsmRegSize {
-    pub(crate) fn from_width(width: u8) -> AsmRegSize {
+    pub fn from_width(width: u8) -> AsmRegSize {
         match width {
             1 => AsmRegSize::Byte,
             2 => AsmRegSize::Word,
@@ -22,7 +22,7 @@ impl AsmRegSize {
             _ => AsmRegSize::Quad,
         }
     }
-    pub(crate) fn bytes(self) -> u8 {
+    pub fn bytes(self) -> u8 {
         match self {
             AsmRegSize::Byte => 1,
             AsmRegSize::Word => 2,

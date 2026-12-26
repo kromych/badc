@@ -29,6 +29,18 @@ jobs read the same file. Use `rustup show active-toolchain` to check for
 a local override. The published crate omits the checkout's test fixtures,
 reference measurements, and unit test sources.
 
+The root package runs the unit tests for all three crates. It includes the
+lower modules in its test harness so tests can inspect internal state while
+compiling real source programs. The command-line tests link the same three
+crates as a release driver. Run `python3 scripts/backend_layers.py` to check
+each lower crate independently, with and without the full set of backends.
+
+Use `cargo package --workspace --locked --all-features` to verify all three
+release archives together, including dependencies at versions that have not
+yet been published. Each compressed archive must fit within 10 MiB.
+Update the three package versions and exact dependency requirements together.
+Publish `badc_codegen` first, then `badc_backend`, then `badc`.
+
 ```sh
 cargo test --features full
 ```
@@ -350,7 +362,7 @@ build comparisons from the Linux runners.
 | `build badc` | all five, and `ubuntu-24.04` | the release binary that later jobs use |
 | `test` | all five | the test suites in a debug build, the `--no-default-features` build, and most demo smokes |
 | `pressure` | Linux x86-64 and ARM64 | the library tests and twelve demos with the register allocator limited to N registers per bank, N in 2, 3, 5, 7, 8, 9 and 16, and on x86-64 N = 4 with the x86-64 scratch pair first in the bank and every allocation checked |
-| `feature combos` | Linux x86-64 | Checks all feature combinations in `scripts/feature_combos.py`, code generation and backend builds without frontends, the all-features crate build and its compressed size against the 10 MiB upload limit, and the playground crate for `wasm32-unknown-unknown`. |
+| `feature combos` | Linux x86-64 | Checks all feature combinations in `scripts/feature_combos.py`, code generation and backend builds without frontends, the all-features package builds and their compressed sizes against the 10 MiB upload limit, and the playground crate for `wasm32-unknown-unknown`. |
 | `frontends` | all five | Runs unit and CLI tests with all five opt-in frontends, including shared debugger and WebAssembly checks. Repeats unit tests in debug on Linux x86-64 and CLI tests in debug on macOS. Also runs the Modula-2 suites, the Hare toolchain (Linux), the C3 compiler and suites (Linux and macOS), and Clippy and documentation checks (Linux x86-64). |
 | `snapshots clean` | Linux x86-64 | `scripts/snapshots.py --check` |
 | `perf comparison` | Linux x86-64 and ARM64, Windows x64 and ARM64 | the benchmarks and the compile-throughput check |

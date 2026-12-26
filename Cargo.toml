@@ -29,10 +29,11 @@ include = [
 ]
 
 [workspace]
-members = ["src/badc_codegen"]
+members = ["src/badc_backend", "src/badc_codegen"]
 default-members = ["."]
 
 [dependencies]
+badc_backend = { path = "src/badc_backend", version = "=0.6.0", default-features = false }
 badc_codegen = { path = "src/badc_codegen", version = "=0.6.0", default-features = false }
 
 [lib]
@@ -159,16 +160,16 @@ default = ["std"]
 # the std::error::Error impl on C5Error (the c5-dialect error type).
 # Without it, the library builds under no_std + alloc and callers must
 # supply their own Host impl.
-std = ["badc_codegen/std"]
+std = ["badc_backend/std"]
 # Enables on-disk native output: the per-format container writers
 # (ELF / PE / Mach-O) and `emit_native*`, which turn a lowered program
 # into an executable / object image. Without it the library keeps the
 # in-memory JIT (`jit_run`) and the codegen passes but cannot write a
 # native binary. Requires `std`.
-native-emit = ["badc_codegen/native-emit", "std"]
+native-emit = ["badc_backend/native-emit", "std"]
 # The DWARF and PDB writers `NativeOptions::debug_info` (`-g`) runs.
 # Without it a lowering that asks for them is refused.
-debuginfo = ["badc_codegen/debuginfo", "native-emit"]
+debuginfo = ["badc_backend/debuginfo", "native-emit"]
 # The cross-translation-unit linker: writing and reading relocatable ELF
 # objects (`.o`, the format `-c` writes for every target) and ar(5)
 # archives (`.a`), the native object readers, and the `link_units` driver that merges objects into a
@@ -176,12 +177,12 @@ debuginfo = ["badc_codegen/debuginfo", "native-emit"]
 # linkage tracking (external vs internal) and the corresponding
 # undefined-symbol relocation machinery. The runtime it compiles on demand
 # includes the bundled headers.
-linker = ["badc_codegen/linker", "native-emit", "headers"]
+linker = ["badc_backend/linker", "native-emit", "headers"]
 # The full standalone-compiler feature set the `badc` binary needs
 # (`-c`, `.o` / `.a` inputs, `-L`, `-l`, `-O`, `asm`). Library callers that
 # want only the host JIT keep the default.
 full = [
-    "badc_codegen/full",
+    "badc_backend/full",
     "linker",
     "native-emit",
     "debuginfo",
@@ -197,27 +198,27 @@ full = [
 # The assembly listing of a relocatable object (`-S`): each emitter records
 # an instruction's text where it forms the bytes. Without it a lowering
 # that asks for one is refused.
-listing = ["badc_codegen/listing", "native-emit"]
+listing = ["badc_backend/listing", "native-emit"]
 # Embeds the bundled C library and compiler headers (`<stdio.h>`,
 # `<arm_neon.h>`, ...) and the index of the names each declares, which the
 # include search, the auto-include retry and the B2022 hint read. Without
 # it an `#include` searches the include path alone.
-headers = ["badc_codegen/headers"]
+headers = ["badc_backend/headers"]
 # The SSA optimization passes `NativeOptions::optimize` (`-O`) runs. Without
 # it a lowering that asks for them is refused.
-optimizer = ["badc_codegen/optimizer"]
+optimizer = ["badc_backend/optimizer"]
 # The backend of an architecture other than the host's; the host's is
 # always built.
-target-aarch64 = ["badc_codegen/target-aarch64"]
-target-x86_64 = ["badc_codegen/target-x86_64"]
-target-wasm = ["badc_codegen/target-wasm"]
+target-aarch64 = ["badc_backend/target-aarch64"]
+target-x86_64 = ["badc_backend/target-x86_64"]
+target-wasm = ["badc_backend/target-wasm"]
 # `asm` statements: their operands and the host's instruction encoders.
 # Without it the compiler refuses one.
-inline-asm = ["badc_codegen/inline-asm"]
+inline-asm = ["badc_backend/inline-asm"]
 # File-scope `asm` and assembly source: the GNU as directives, sections and
 # macros, over the `inline-asm` encoders. Without it the compiler refuses
 # file-scope `asm`.
-assembler = ["badc_codegen/assembler", "inline-asm"]
+assembler = ["badc_backend/assembler", "inline-asm"]
 # Exposes the register-allocator pressure knobs (per-bank GPR / FP
 # count caps) to the test harness and the `badc` CLI (`--max-gpr=N`,
 # `--max-fpr=N`, and the `BADC_MAX_GPR` / `BADC_MAX_FPR` environment
@@ -225,7 +226,7 @@ assembler = ["badc_codegen/assembler", "inline-asm"]
 # codegen validation. Off by default: a production build ignores the
 # caps entirely and the allocator always sees the full register file.
 # Pulls in `std` for the env-var knobs and the thread-local override.
-codegen_test = ["badc_codegen/codegen_test", "std"]
+codegen_test = ["badc_backend/codegen_test", "std"]
 # The opt-in Modula-2 front end (`badc::m2`), outside `default` and `full`.
 # It builds under `--no-default-features --features modula2` (`no_std +
 # alloc`).

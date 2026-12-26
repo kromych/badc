@@ -13,14 +13,14 @@
 
 /// What a run of bytes holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MapClass {
+pub enum MapClass {
     Code,
     Data,
 }
 
 impl MapClass {
     /// The name the ABI gives a run of this kind.
-    pub(crate) fn symbol_name(self) -> &'static str {
+    pub fn symbol_name(self) -> &'static str {
         match self {
             MapClass::Code => "$x",
             MapClass::Data => "$d",
@@ -30,7 +30,7 @@ impl MapClass {
 
 /// One recorded range of a section's bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct MapMark {
+pub struct MapMark {
     pub at: u32,
     pub len: u32,
     pub class: MapClass,
@@ -43,7 +43,7 @@ pub(crate) struct MapMark {
 /// Ranges recorded as a section's bytes are laid down, in the order the
 /// producer wrote them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct MapMarks(alloc::vec::Vec<MapMark>);
+pub struct MapMarks(alloc::vec::Vec<MapMark>);
 
 impl MapMarks {
     /// Record `len` bytes of `class` at `at`.
@@ -75,7 +75,7 @@ impl MapMarks {
 
     /// The marks shifted by `base`, for a payload placed inside a larger
     /// section.
-    pub(crate) fn shifted(&self, base: u32) -> impl Iterator<Item = MapMark> + '_ {
+    pub fn shifted(&self, base: u32) -> impl Iterator<Item = MapMark> + '_ {
         self.0.iter().map(move |m| MapMark {
             at: m.at + base,
             ..*m
@@ -85,7 +85,7 @@ impl MapMarks {
 
 /// The marks of a code stream `len` bytes long whose only data are
 /// `ranges`, each `(offset, len)`, in ascending order.
-pub(crate) fn code_stream_marks(len: usize, ranges: &[(usize, usize)]) -> alloc::vec::Vec<MapMark> {
+pub fn code_stream_marks(len: usize, ranges: &[(usize, usize)]) -> alloc::vec::Vec<MapMark> {
     let mut marks = MapMarks::default();
     let mut at = 0usize;
     for &(start, n) in ranges {
@@ -109,11 +109,7 @@ pub(crate) fn code_stream_marks(len: usize, ranges: &[(usize, usize)]) -> alloc:
 /// opening mark appear, and then starts at the offset the data did. A
 /// start on the offset of the previous start replaces it, and a start on
 /// the section's end marks no bytes and is dropped.
-pub(crate) fn fold(
-    marks: &mut [MapMark],
-    len: usize,
-    exec: bool,
-) -> alloc::vec::Vec<(u32, MapClass)> {
+pub fn fold(marks: &mut [MapMark], len: usize, exec: bool) -> alloc::vec::Vec<(u32, MapClass)> {
     marks.sort_by_key(|m| (m.at, !m.opens));
     let mut starts: alloc::vec::Vec<(u32, MapClass)> = alloc::vec::Vec::new();
     let mut state: Option<MapClass> = None;

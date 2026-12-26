@@ -6,7 +6,7 @@ use crate::badc_codegen::aarch64::{Reg, asm, encode, table};
 /// Encode instruction lines in an executable file-scope inline-asm section
 /// (`.pushsection .text,"ax"`) to machine bytes. A file-scope block has no
 /// operands, so every instruction must be register-concrete.
-pub(crate) fn encode_a64_file_asm_section_code(
+pub fn encode_a64_file_asm_section_code(
     blocks: &mut [crate::badc_codegen::asm::AsmSectionBlock],
     format: crate::badc_codegen::target::BinaryFormat,
 ) -> Result<(), crate::badc_codegen::asm::AsmErrors> {

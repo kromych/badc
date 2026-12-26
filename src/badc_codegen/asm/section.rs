@@ -17,7 +17,7 @@ use crate::badc_codegen::ssa::cfi;
 
 /// One value of a section data directive.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum AsmSectionValue {
+pub enum AsmSectionValue {
     /// Held at 128 bits so `.octa` carries its full field.
     Const(i128),
     /// `%N` / `%cN` / `%c[name]` (canonicalized): the operand's
@@ -80,7 +80,7 @@ pub(crate) enum AsmSectionValue {
 
 /// One item of an in-template section block, in source order.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum AsmSectionItem {
+pub enum AsmSectionItem {
     /// A `.byte`-family directive: element width plus its values.
     Data {
         width: u8,
@@ -263,7 +263,7 @@ pub(crate) enum AsmSectionItem {
 /// A section item and the line, from 1, of the statement that wrote it, where
 /// its errors are reported; 0 when no statement did (a flushed literal pool).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AsmLineItem {
+pub struct AsmLineItem {
     pub line: u32,
     pub item: AsmSectionItem,
 }
@@ -327,7 +327,7 @@ impl From<AsmSectionItem> for Encoded {
 /// text of each diagnostic the branch raises, in order: its `.warning`s and
 /// its first `.error`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AsmCondArm {
+pub struct AsmCondArm {
     pub tok: alloc::string::String,
     pub cond: alloc::string::String,
     pub diags: alloc::vec::Vec<(u32, crate::badc_codegen::diag::Code, alloc::string::String)>,
@@ -337,7 +337,7 @@ pub(crate) struct AsmCondArm {
 /// loads' 19-bit displacements resolve against; several loads share an
 /// entry when they request the same width and value.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AsmPoolEntry {
+pub struct AsmPoolEntry {
     /// Entry width in bytes: 4, 8, or 16.
     pub size: u8,
     pub label: alloc::string::String,
@@ -347,7 +347,7 @@ pub(crate) struct AsmPoolEntry {
 /// A literal-pool entry's value: a constant truncated to the entry width, or
 /// a link-time address the entry relocates to.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum AsmPoolValue {
+pub enum AsmPoolValue {
     Const(i128),
     Sym {
         name: alloc::string::String,
@@ -377,7 +377,7 @@ pub(crate) fn literal_pool_layout(
 
 /// A parsed `.pushsection` / `.section` block of a template.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AsmSectionBlock {
+pub struct AsmSectionBlock {
     pub name: alloc::string::String,
     /// Flag letters from the `"flags"` argument (`a`, `w`, `x`, ...).
     pub flags: alloc::string::String,
@@ -403,7 +403,7 @@ pub(crate) struct AsmSectionBlock {
 /// linkage makes it a `GRP_COMDAT` group. `selection` is the COFF COMDAT
 /// selection the COFF form of the directive names, `None` for the ELF form.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AsmSectionGroup {
+pub struct AsmSectionGroup {
     pub name: alloc::string::String,
     pub comdat: bool,
     pub selection: Option<ComdatSelection>,
@@ -412,7 +412,7 @@ pub(crate) struct AsmSectionGroup {
 /// A COFF COMDAT selection (PE/COFF, "COMDAT Sections"), as the COFF form
 /// `.section NAME, "FLAGS", SELECTION, SYMBOL` spells it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ComdatSelection {
+pub enum ComdatSelection {
     /// `IMAGE_COMDAT_SELECT_NODUPLICATES`.
     OneOnly,
     /// `IMAGE_COMDAT_SELECT_ANY`.
@@ -430,7 +430,7 @@ pub(crate) enum ComdatSelection {
 }
 
 impl ComdatSelection {
-    pub(crate) fn keyword(self) -> &'static str {
+    pub fn keyword(self) -> &'static str {
         match self {
             Self::OneOnly => "one_only",
             Self::Discard => "discard",
@@ -486,7 +486,7 @@ impl AsmSectionBlock {
 /// one keeps its relocation); the page/lo12 kinds always reach the
 /// object writer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum AsmRelocKind {
+pub enum AsmRelocKind {
     #[default]
     Data,
     /// 26-bit branch (`b` / `bl`); `link` selects CALL26 over JUMP26.
@@ -537,7 +537,7 @@ impl AsmRelocKind {
     /// so the relocation names the symbol, never its section: a relocation
     /// operator's, or an aarch64 GOT access, whose addend would offset the
     /// slot.
-    pub(crate) fn names_own_symbol(self) -> bool {
+    pub fn names_own_symbol(self) -> bool {
         matches!(
             self,
             AsmRelocKind::Op { .. } | AsmRelocKind::A64GotPage21 | AsmRelocKind::A64GotLo12
@@ -549,7 +549,7 @@ impl AsmRelocKind {
 /// GOT: `adrp :got:s` addresses `s`'s page and the `ldr :got_lo12:s` that
 /// reads the slot becomes `add :lo12:s`, as a link relaxes the pair for a
 /// symbol it binds locally. Other kinds are returned unchanged.
-pub(crate) fn relax_a64_got(
+pub fn relax_a64_got(
     kind: AsmRelocKind,
     code: &mut [u8],
     at: usize,
@@ -576,7 +576,7 @@ pub(crate) fn relax_a64_got(
 
 /// An x86 relocation operator written on a symbol (`sym@PLT`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AsmRelocOp {
+pub enum AsmRelocOp {
     Plt,
     Got,
     GotPcRel,
@@ -591,7 +591,7 @@ pub(crate) enum AsmRelocOp {
 /// Whether a GOT field's instruction is one the psABI lets the link relax
 /// (`R_X86_64_[REX_]GOTPCRELX`, `R_386_GOT32X`), and whether it has a REX.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum AsmGotRelax {
+pub enum AsmGotRelax {
     #[default]
     No,
     Relaxable,
@@ -640,7 +640,7 @@ impl AsmRelocKind {
 
 /// A relocation of a materialized section against the object.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AsmSectionReloc {
+pub struct AsmSectionReloc {
     /// Byte offset of the field within the section. For an AArch64
     /// instruction kind, the offset of the instruction word.
     pub offset: u32,
@@ -671,14 +671,14 @@ pub(crate) struct AsmSectionReloc {
 /// field's reach. A non-branch field's width is settled earlier, when the
 /// instruction is parsed ([`AsmParseFold`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AsmShortBranch {
+pub struct AsmShortBranch {
     pub bytes: alloc::vec::Vec<u8>,
     pub reloc: AsmSectionReloc,
 }
 
 /// Relocation target of a section field.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum AsmSectionTarget {
+pub enum AsmSectionTarget {
     /// A byte offset into the emitted text (a resolved template label).
     Text(usize),
     /// A named symbol.
@@ -751,7 +751,7 @@ pub(crate) enum AsmSpace {
 /// Returns `false` for a kind that must keep its relocation: an absolute
 /// data field, and the page / lo12 forms whose value is a link-time
 /// address.
-pub(crate) fn patch_asm_insn_field(
+pub fn patch_asm_insn_field(
     buf: &mut [u8],
     at: usize,
     kind: AsmRelocKind,
@@ -878,7 +878,7 @@ pub(crate) fn store_asm_insn_const(
 /// across the unit's inline-asm statements. The object writers append
 /// one output section per distinct `(name, group)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AsmSection {
+pub struct AsmSection {
     pub name: alloc::string::String,
     pub flags: alloc::string::String,
     pub sh_type: Option<alloc::string::String>,
@@ -932,7 +932,7 @@ pub(crate) fn check_section_size(bytes: i64) -> Result<(), alloc::string::String
 
 /// ELF symbol type set by a section's `.type name, @function|@object`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum AsmSymType {
+pub enum AsmSymType {
     #[default]
     NoType,
     Func,
@@ -943,7 +943,7 @@ pub(crate) enum AsmSymType {
 
 /// Binding a symbol directive requests; `Default` leaves the symbol's own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum AsmSymBind {
+pub enum AsmSymBind {
     #[default]
     Default,
     Global,
@@ -955,7 +955,7 @@ pub(crate) enum AsmSymBind {
 /// constant, which binds the name `SHN_ABS`, or another symbol at a byte
 /// offset, whose definition the name takes.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum AsmSymValue {
+pub enum AsmSymValue {
     Abs(i64),
     Sym(alloc::string::String, i64),
 }
@@ -968,7 +968,7 @@ pub(crate) enum AsmSymValue {
 /// decided from the parse, which a function-scope template runs after. The
 /// file-scope parse applies it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct AsmSymDecl {
+pub struct AsmSymDecl {
     pub name: alloc::string::String,
     pub bind: AsmSymBind,
     pub sym_type: AsmSymType,
@@ -981,7 +981,7 @@ pub(crate) struct AsmSymDecl {
 
 /// A label defined inside a named section.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct AsmSectionLabel {
+pub struct AsmSectionLabel {
     pub name: alloc::string::String,
     /// Byte offset of the definition within the section's own bytes.
     pub offset: u32,
@@ -1041,7 +1041,7 @@ pub(crate) fn literal_pool_key(b: &AsmSectionBlock) -> alloc::string::String {
 }
 
 /// The same identity key for a section already in the sink.
-pub(crate) fn section_key_of(s: &AsmSection) -> alloc::string::String {
+pub fn section_key_of(s: &AsmSection) -> alloc::string::String {
     alloc::format!(
         "{}\u{0}{}\u{0}{:?}\u{0}{:?}\u{0}{:?}",
         s.name,

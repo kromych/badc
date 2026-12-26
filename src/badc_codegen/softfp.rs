@@ -99,7 +99,7 @@ pub fn f64_to_f32(bits: u64) -> u32 {
 /// Widen a binary64 bit pattern to the x87 80-bit extended format:
 /// `(fraction, sign_exponent)` where `fraction` holds the explicit
 /// integer bit at bit 63. Exact for every input.
-pub(crate) fn f64_to_f80(bits: u64) -> (u64, u16) {
+pub fn f64_to_f80(bits: u64) -> (u64, u16) {
     let sign = ((bits >> 63) as u16) << 15;
     let e = (bits >> 52) & 0x7ff;
     let m = bits & ((1u64 << 52) - 1);
@@ -124,7 +124,7 @@ pub(crate) fn f64_to_f80(bits: u64) -> (u64, u16) {
 /// nearest with ties to even. An encoding with a clear integer bit
 /// and a non-zero exponent (unnormal, pseudo-infinity, pseudo-NaN)
 /// converts to the indefinite QNaN, as FSTP m64 does.
-pub(crate) fn f80_to_f64(frac: u64, sign_exp: u16) -> u64 {
+pub fn f80_to_f64(frac: u64, sign_exp: u16) -> u64 {
     let sign = (sign_exp >> 15) as u64;
     let e = (sign_exp & 0x7fff) as i64;
     if e != 0 && frac >> 63 == 0 {
@@ -150,7 +150,7 @@ pub(crate) fn f80_to_f64(frac: u64, sign_exp: u16) -> u64 {
 
 /// Widen a binary64 bit pattern to IEEE binary128 as `(low, high)`
 /// 64-bit halves. Exact for every input.
-pub(crate) fn f64_to_f128(bits: u64) -> (u64, u64) {
+pub fn f64_to_f128(bits: u64) -> (u64, u64) {
     let sign = (bits >> 63) << 63;
     let e = (bits >> 52) & 0x7ff;
     let m = bits & ((1u64 << 52) - 1);
@@ -175,7 +175,7 @@ pub(crate) fn f64_to_f128(bits: u64) -> (u64, u64) {
 
 /// Narrow an IEEE binary128 value to binary64, rounding to nearest
 /// with ties to even.
-pub(crate) fn f128_to_f64(lo: u64, hi: u64) -> u64 {
+pub fn f128_to_f64(lo: u64, hi: u64) -> u64 {
     let sign = hi >> 63;
     let e = ((hi >> 48) & 0x7fff) as i64;
     let mh = hi & ((1u64 << 48) - 1);

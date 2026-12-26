@@ -558,7 +558,7 @@ pub(super) fn instruction_segment(
 /// base or index register it names, or the mode default when the operand names
 /// no register or the register comes from a template operand (always 64-bit).
 /// `encode_in` emits the `67` prefix when this differs from the mode default.
-pub(crate) fn addr_size(insn: &AsmInsn, mode: table::Mode) -> u8 {
+pub fn addr_size(insn: &AsmInsn, mode: table::Mode) -> u8 {
     let of = |b: AsmMemBase| match b {
         AsmMemBase::Reg { size, .. } => Some(size.bytes()),
         AsmMemBase::Ref(_) => None,
@@ -580,7 +580,7 @@ pub(crate) fn addr_size(insn: &AsmInsn, mode: table::Mode) -> u8 {
 /// AT&T order; `addr` is the address size in bytes the memory operand was
 /// written at, from [`addr_size`]. Returns an error for an unsupported
 /// mnemonic / operand form.
-pub(crate) fn encode(
+pub fn encode(
     code: &mut Vec<u8>,
     addr: u8,
     mnemonic: Mnemonic,

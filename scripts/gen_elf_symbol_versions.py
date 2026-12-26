@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate `src/badc_codegen/versions/elf-<arch>.txt`, the symbol-version manifest
+"""Regenerate `src/badc_backend/versions/elf-<arch>.txt`, the symbol-version manifest
 the ELF writer stamps into `.gnu.version_r` and the export list a hosted
 link resolves a name no bundled header binds against.
 
@@ -32,7 +32,7 @@ can be compared against; those take the reference library's default.
 The floor cannot decide a symbol whose newer version implements a
 different interface rather than the same one. Every symbol whose floor
 pick and the library's current default are distinct implementations --
-different addresses -- must be listed in `src/badc_codegen/versions/minimums.txt`,
+different addresses -- must be listed in `src/badc_backend/versions/minimums.txt`,
 which states either the minimum version the bundled headers' interface
 needs or that the two implement the same interface, and why. An
 unreviewed one stops the run.
@@ -174,12 +174,12 @@ def release(version: str) -> tuple[int, ...] | None:
     return tuple(int(p) for p in m.group(1).split(".")) if m else None
 
 
-MINIMUMS = REPO / "src" / "badc_codegen" / "versions" / "minimums.txt"
+MINIMUMS = REPO / "src" / "badc_backend" / "versions" / "minimums.txt"
 
 
 def read_minimums() -> dict[tuple[str, str], tuple[str | None, str]]:
     """`(soname, symbol) -> (minimum version or None, reason)` from
-    `src/badc_codegen/versions/minimums.txt`. A `[version]` or `[-]` head opens a
+    `src/badc_backend/versions/minimums.txt`. A `[version]` or `[-]` head opens a
     section and states its reason, continued on indented lines; the
     rows under it are `<soname> <symbol>` at column zero."""
     out: dict[tuple[str, str], tuple[str | None, str]] = {}
@@ -296,12 +296,12 @@ def main() -> int:
             if shape is not None:
                 entry += f" data {shape[0]} {shape[1]}"
             if raised:
-                entry += "  # minimum from src/badc_codegen/versions/minimums.txt"
+                entry += "  # minimum from src/badc_backend/versions/minimums.txt"
             body.append(entry)
         body.append("")
     if unreviewed:
         sys.exit(
-            "src/badc_codegen/versions/minimums.txt states nothing for a symbol whose "
+            "src/badc_backend/versions/minimums.txt states nothing for a symbol whose "
             "floor pick is a different implementation from the library's "
             "current default:\n  " + "\n  ".join(unreviewed)
         )
@@ -313,7 +313,7 @@ def main() -> int:
         "#",
         f"# ABI floor: glibc {args.floor}. Each symbol takes the newest version",
         "# at or below the floor, else the oldest version it has, unless",
-        "# src/badc_codegen/versions/minimums.txt raises it -- which it does only where",
+        "# src/badc_backend/versions/minimums.txt raises it -- which it does only where",
         "# the older definition implements a different interface, and says so.",
         f"# Reference library: {reference or 'unknown'}.",
         "#",
@@ -328,7 +328,7 @@ def main() -> int:
         "# holds the manifest, the headers and the library in step.",
         "",
     ] + body
-    out = Path(args.out) if args.out else REPO / "src" / "badc_codegen" / "versions" / f"elf-{args.arch}.txt"
+    out = Path(args.out) if args.out else REPO / "src" / "badc_backend" / "versions" / f"elf-{args.arch}.txt"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("\n".join(text).rstrip("\n") + "\n")
     print(f"{out}: {sum(1 for l in body if l and not l.startswith('['))} symbols")

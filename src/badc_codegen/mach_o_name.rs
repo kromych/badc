@@ -6,10 +6,10 @@
 use alloc::borrow::Cow;
 
 /// Leads the name of a Mach-O symbol written without the C underscore.
-pub(crate) const RAW: char = '\u{1}';
+pub const RAW: char = '\u{1}';
 
 /// How Mach-O spells the symbol `name`.
-pub(crate) fn spelling(name: &str) -> Cow<'_, str> {
+pub fn spelling(name: &str) -> Cow<'_, str> {
     match name.strip_prefix(RAW) {
         Some(raw) => Cow::Borrowed(raw),
         None => Cow::Owned(alloc::format!("_{name}")),
@@ -26,7 +26,7 @@ pub fn name(sym: &str) -> Cow<'_, str> {
 }
 
 /// `text` without the marker, which leaves a raw name as the file spells it.
-pub(crate) fn shown(text: &str) -> Cow<'_, str> {
+pub fn shown(text: &str) -> Cow<'_, str> {
     match text.contains(RAW) {
         true => Cow::Owned(text.replace(RAW, "")),
         false => Cow::Borrowed(text),
@@ -36,7 +36,7 @@ pub(crate) fn shown(text: &str) -> Cow<'_, str> {
 /// The ELF section badc's objects spell the Apple section `seg,sect` as: one
 /// the Mach-O writer lays out itself. Another pair keeps `seg,sect` as its
 /// name.
-pub(crate) fn standard_section(seg: &str, sect: &str) -> Option<&'static str> {
+pub fn standard_section(seg: &str, sect: &str) -> Option<&'static str> {
     match (seg, sect) {
         ("__TEXT", "__text") => Some(".text"),
         ("__TEXT", "__const") => Some(".rodata"),
@@ -53,7 +53,7 @@ fn section_field(f: &str) -> bool {
 }
 
 /// The segment and section of a section named `seg,sect`.
-pub(crate) fn section_pair(name: &str) -> Option<(&str, &str)> {
+pub fn section_pair(name: &str) -> Option<(&str, &str)> {
     let (seg, sect) = name.split_once(',')?;
     (section_field(seg) && section_field(sect)).then_some((seg, sect))
 }
@@ -179,7 +179,7 @@ impl<'a> MachOSection<'a> {
         }
     }
 
-    pub(crate) fn literal_size(&self) -> Option<u8> {
+    pub fn literal_size(&self) -> Option<u8> {
         literal_size(self.kind())
     }
 
@@ -271,7 +271,7 @@ impl core::fmt::Display for MachOSection<'_> {
 }
 
 /// The constant size of the literal section type `kind`: 1 for strings.
-pub(crate) fn literal_size(kind: u32) -> Option<u8> {
+pub fn literal_size(kind: u32) -> Option<u8> {
     match kind {
         S_CSTRING_LITERALS => Some(1),
         S_4BYTE_LITERALS => Some(4),
@@ -282,7 +282,7 @@ pub(crate) fn literal_size(kind: u32) -> Option<u8> {
 }
 
 /// The literal section type whose constants are `size` bytes.
-pub(crate) fn literal_type(size: u8) -> u32 {
+pub fn literal_type(size: u8) -> u32 {
     [
         S_CSTRING_LITERALS,
         S_4BYTE_LITERALS,
@@ -326,7 +326,7 @@ fn parse_size(text: &str) -> Option<u32> {
 /// The section `seg,sect` whose start (`true`) or end ld64's
 /// `section$start$seg$sect` / `section$end$seg$sect` names, given badc's name
 /// of the symbol. The segment ends at the first `$`.
-pub(crate) fn section_bound(name: &str) -> Option<(&str, &str, bool)> {
+pub fn section_bound(name: &str) -> Option<(&str, &str, bool)> {
     let raw = name.strip_prefix(RAW)?;
     let (rest, start) = match raw.strip_prefix("section$start$") {
         Some(rest) => (rest, true),

@@ -675,7 +675,7 @@ impl<'a> LdsLinker<'a> {
             && self.outs[out].shtype != SHT_NOBITS
         {
             let at = (file_off[&out] + off + 16) as usize;
-            let digest = self.opts.build_id.digest(image);
+            let digest = crate::badc_backend::object::build_id_digest(self.opts.build_id, image);
             if let Some(field) = image.get_mut(at..at + digest.len()) {
                 field.copy_from_slice(&digest);
             }

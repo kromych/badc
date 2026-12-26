@@ -13,7 +13,7 @@ use alloc::vec::Vec;
 
 /// One mnemonic of the x87 set.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct X87 {
+pub struct X87 {
     pub name: &'static str,
     /// `(width in bytes, opcode bytes, ModRM reg)`, narrowest first.
     mem: &'static [(u8, &'static [u8], u8)],
@@ -246,7 +246,7 @@ pub(crate) enum Encoding {
     Memory(&'static [u8], u8),
 }
 
-pub(crate) fn encode(x: &X87, width: Option<u8>, operands: &[Operand]) -> Result<Encoding, String> {
+pub fn encode(x: &X87, width: Option<u8>, operands: &[Operand]) -> Result<Encoding, String> {
     let bad = || alloc::format!("inline asm: `{}` does not take these operands", x.name);
     let with = |(opcode, modrm): (u8, u8), i: u8| Encoding::Bytes(alloc::vec![opcode, modrm + i]);
     match operands {

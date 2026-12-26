@@ -30,12 +30,12 @@ use crate::badc_codegen::ir::AsmRegSize;
 
 mod encoding;
 
-pub(crate) use encoding::*;
+pub use encoding::*;
 
 /// Base mnemonic of a template instruction (AT&T size suffix folded
 /// out into [`AsmInsn::suffix`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Mnemonic {
+pub enum Mnemonic {
     Shl,
     Shr,
     Sar,
@@ -194,7 +194,7 @@ pub(crate) enum Mnemonic {
 
 /// One symbolic operand of a template instruction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AsmOpnd {
+pub enum AsmOpnd {
     /// `%N` / `%<size>N`: operand N of the asm statement, at the named
     /// register-name size (or the operand's own width when unmodified).
     Ref { idx: u8, size: Option<AsmRegSize> },
@@ -309,7 +309,7 @@ pub(crate) enum AsmOpnd {
 
 /// Base register of an explicit template memory operand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AsmMemBase {
+pub enum AsmMemBase {
     /// An explicit `%%reg` (architectural GP number) at the width it was
     /// written, which selects the instruction's address size.
     Reg { num: u8, size: AsmRegSize },
@@ -320,7 +320,7 @@ pub(crate) enum AsmMemBase {
 
 /// One instruction of a parsed template, in AT&T operand order.
 #[derive(Debug, Clone)]
-pub(crate) struct AsmInsn {
+pub struct AsmInsn {
     pub mnemonic: Mnemonic,
     /// The mnemonic as the template spells it; empty for a label, a
     /// directive or a raw-byte piece.
@@ -358,7 +358,7 @@ pub(crate) struct AsmInsn {
 /// immediate. Produced by the emitter / interpreter from an [`AsmOpnd`]
 /// once the operand's register assignment (or constant value) is known.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Concrete {
+pub enum Concrete {
     Reg {
         reg: u8,
         size: AsmRegSize,
@@ -424,7 +424,7 @@ pub(crate) enum Concrete {
 /// Reject any `%N` template reference past the end of the operand list.
 /// Both the native emitter and the interpreter index the operand list by
 /// a reference's number, so the bound is checked once, up front.
-pub(crate) fn check_operand_refs(insns: &[AsmInsn], n_operands: usize) -> Result<(), String> {
+pub fn check_operand_refs(insns: &[AsmInsn], n_operands: usize) -> Result<(), String> {
     for insn in insns {
         for o in &insn.operands {
             if let AsmOpnd::Ref { idx, .. } | AsmOpnd::HighRef(idx) = *o
@@ -628,7 +628,7 @@ pub(crate) fn gpr_att_name(num: u8, width: u8) -> Option<&'static str> {
 
 /// AT&T operand-size suffix of a `width`-byte integer operand, the letter
 /// a `%z` reference prints. `None` for a width with no suffix.
-pub(crate) fn att_size_suffix(width: u8) -> Option<&'static str> {
+pub fn att_size_suffix(width: u8) -> Option<&'static str> {
     Some(match width {
         1 => "b",
         2 => "w",
@@ -640,7 +640,7 @@ pub(crate) fn att_size_suffix(width: u8) -> Option<&'static str> {
 
 /// Resolve a `%h` reference: the high byte of operand `idx`'s register,
 /// which must be one of rax / rcx / rdx / rbx.
-pub(crate) fn resolve_high_ref(
+pub fn resolve_high_ref(
     idx: u8,
     operands: &[crate::badc_codegen::ir::AsmOperand],
     op_reg: &[Option<u8>],
@@ -837,7 +837,7 @@ const WIN64_POOL: [u8; 14] = [0, 1, 2, 8, 9, 10, 11, 3, 6, 7, 12, 13, 14, 15];
 /// admits, and takes no register then; nor does a memory operand
 /// `mem_direct` names RIP-relative. Shared by the emitter and the
 /// interpreter so both resolve `%N` alike.
-pub(crate) fn assign_operand_regs(
+pub fn assign_operand_regs(
     operands: &[crate::badc_codegen::ir::AsmOperand],
     clobber_regs: u32,
     clobber_fp_regs: u32,
@@ -1122,7 +1122,7 @@ fn rex_prefix_byte(name: &str) -> Option<u8> {
 /// bits join the instruction's own REX byte, which follows the legacy
 /// prefixes and immediately precedes the opcode. A VEX / EVEX
 /// encoding carries the same bits in its own prefix and admits no REX byte.
-pub(crate) fn splice_rex(code: &mut Vec<u8>, at: usize, rex: u8) -> Result<(), String> {
+pub fn splice_rex(code: &mut Vec<u8>, at: usize, rex: u8) -> Result<(), String> {
     let mut i = at;
     while i < code.len()
         && matches!(
@@ -1906,7 +1906,7 @@ pub(crate) use crate::badc_codegen::asm::{NAMED_LABEL_BASE, scan_label_names, sp
 
 /// Parse an AT&T extended-asm template into its instruction sequence.
 /// Instructions are separated by `;` or newlines; operands by commas.
-pub(crate) fn parse_template(tmpl: &[u8]) -> Result<Vec<AsmInsn>, String> {
+pub fn parse_template(tmpl: &[u8]) -> Result<Vec<AsmInsn>, String> {
     parse_template_in(tmpl, false)
 }
 

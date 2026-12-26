@@ -57,7 +57,7 @@ pub(crate) mod iv;
 /// signed integer. `i128` so intersection and the +-1 steps below cannot
 /// overflow at the extremes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct Range {
+pub struct Range {
     lo: i128,
     hi: i128,
 }

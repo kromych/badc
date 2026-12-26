@@ -8,7 +8,7 @@ use super::*;
 /// [`ResolvedImports::resolve`] from the `#pragma binding(...)`
 /// table the preprocessor parsed out of the included headers.
 #[derive(Debug, Clone)]
-pub(crate) struct ResolvedImport {
+pub struct ResolvedImport {
     /// Flat index into the program's `#pragma binding(...)` table
     /// -- the value the parser stored in the symbol's `val` field
     /// and emitted as `Inst::CallExt`'s `binding_idx`. The
@@ -82,7 +82,7 @@ impl ResolvedImport {
 
 /// What an import names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ImportKind {
+pub enum ImportKind {
     /// A function, or a reference with no type information (`STT_FUNC`).
     Function,
     /// A data object an input symbol table typed `STT_OBJECT`.
@@ -101,7 +101,7 @@ pub(crate) enum ImportKind {
 /// emitted them as placeholders paired with reloc records.
 #[allow(dead_code)]
 #[derive(Debug, Clone, Default)]
-pub(crate) struct MergedDwarf {
+pub struct MergedDwarf {
     pub debug_info: Vec<u8>,
     pub debug_abbrev: Vec<u8>,
     pub debug_line: Vec<u8>,
@@ -130,7 +130,7 @@ pub(crate) struct MergedDwarf {
 /// A merged `.debug_*` section outside the four [`MergedDwarf`] names,
 /// with its placeholders.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct MergedDwarfSection {
+pub struct MergedDwarfSection {
     pub name: String,
     pub bytes: Vec<u8>,
     pub text_relocs: Vec<DwarfTextReloc>,
@@ -140,7 +140,7 @@ pub(crate) struct MergedDwarfSection {
 /// One text-targeting DWARF relocation surfaced through [`MergedDwarf`].
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct DwarfTextReloc {
+pub struct DwarfTextReloc {
     pub byte_offset: u64,
     pub merged_text_offset: u64,
     pub width: u8,
@@ -149,7 +149,7 @@ pub(crate) struct DwarfTextReloc {
 /// One data-targeting DWARF reloc surfaced through [`MergedDwarf`].
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct DwarfDataReloc {
+pub struct DwarfDataReloc {
     pub byte_offset: u64,
     pub merged_data_offset: u64,
     pub width: u8,
@@ -160,7 +160,7 @@ pub(crate) struct DwarfDataReloc {
 /// dylibs whose bindings the program *uses* -- declaring `<windows.h>`
 /// without calling any of its symbols won't pull in `kernel32.dll`.
 #[derive(Debug, Clone)]
-pub(crate) struct ResolvedDylib {
+pub struct ResolvedDylib {
     /// Header-side handle (`"libc"`, `"kernel32"`). Currently used
     /// only for error messages.
     #[allow(dead_code)]
@@ -202,7 +202,7 @@ impl ResolvedDylib {
 /// slot index, so the lowering pass and the wire-format writer share
 /// a single enumeration without coordinating through a static table.
 #[derive(Debug, Default, Clone)]
-pub(crate) struct ResolvedImports {
+pub struct ResolvedImports {
     pub imports: Vec<ResolvedImport>,
     pub dylibs: Vec<ResolvedDylib>,
     /// Data symbols bound to a host data object via `#pragma
@@ -559,7 +559,7 @@ fn lookup_binding(
 /// ELF writer exports `host_symbol` at that runtime address and emits
 /// an `R_*_COPY` so the loader binds the host's object into the image.
 #[derive(Debug, Clone)]
-pub(crate) struct CopyRelocReq {
+pub struct CopyRelocReq {
     pub host_symbol: String,
     pub local_offset: u64,
     pub is_bss: bool,
@@ -581,7 +581,7 @@ pub(crate) struct CopyRelocReq {
 /// attributes the defining unit's `.symtab` gave the symbol, so the
 /// writers republish them rather than re-deriving them.
 #[derive(Debug, Clone)]
-pub(crate) struct DynamicExport {
+pub struct DynamicExport {
     pub name: String,
     pub section: DynamicExportSection,
     /// Byte offset within the section's offset space (see
@@ -602,7 +602,7 @@ pub(crate) struct DynamicExport {
 /// defines, with the type, binding, size and visibility its `.symtab`
 /// gave it.
 #[derive(Debug, Clone)]
-pub(crate) struct ImageSymbol {
+pub struct ImageSymbol {
     pub name: String,
     pub place: SymbolPlace,
     pub size: u64,
@@ -616,7 +616,7 @@ pub(crate) struct ImageSymbol {
 /// [`Build::data`], in the zero-fill past it, or in the thread-local block
 /// (`.tdata` then `.tbss`), or a link-time constant (`SHN_ABS`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SymbolPlace {
+pub enum SymbolPlace {
     Text(u64),
     Data(u64),
     Bss(u64),
@@ -628,7 +628,7 @@ pub(crate) enum SymbolPlace {
 /// the offset to a runtime address and to the output section that
 /// holds it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DynamicExportSection {
+pub enum DynamicExportSection {
     /// Byte offset within [`Build::text`].
     Text,
     /// Byte offset within the merged data-byte space
@@ -662,16 +662,16 @@ pub struct InitFiniArrays {
 
 /// A name's place in the unit's own image: a data or a text offset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum UnitDef {
+pub enum UnitDef {
     Data(u64),
     Text(usize),
 }
 
-pub(crate) type UnitDefs = alloc::collections::BTreeMap<String, UnitDef>;
+pub type UnitDefs = alloc::collections::BTreeMap<String, UnitDef>;
 
 impl UnitDef {
     /// Record the fixup of `part` at `instr_offset` to this plus `addend`.
-    pub(crate) fn bind(self, build: &mut Build, instr_offset: usize, part: AddrPart, addend: i64) {
+    pub fn bind(self, build: &mut Build, instr_offset: usize, part: AddrPart, addend: i64) {
         match self {
             UnitDef::Data(data_offset) => build.data_fixups.push(DataFixup {
                 instr_offset,
@@ -743,7 +743,7 @@ pub(crate) fn unit_names<'a>(
 }
 
 /// [`unit_names`] over the lowered functions, placed in the unit's image.
-pub(crate) fn unit_definitions(program: &Program, build: &Build) -> UnitDefs {
+pub fn unit_definitions(program: &Program, build: &Build) -> UnitDefs {
     let lowered = (build.func_names.iter().zip(&build.func_ent_pcs))
         .filter(|&(_, &pc)| build.pc_to_native.get(pc).is_some())
         .map(|(name, &pc)| (name.as_str(), pc));
@@ -779,14 +779,14 @@ pub(crate) fn section_bound_names(name: &str, target: Target) -> Option<[String;
 /// bfd's test for a section name a `__start_` / `__stop_` pair can be
 /// spliced onto: every byte alphanumeric or `_`, so no standard family
 /// name qualifies -- each carries a `.`.
-pub(crate) fn is_c_identifier(name: &str) -> bool {
+pub fn is_c_identifier(name: &str) -> bool {
     !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 /// The bounds of each section the unit's functions or objects name that a
 /// link bounds, which its own image defines as a link does: the lowering
 /// groups a section's functions and the layout its objects.
-pub(crate) fn section_bounds(program: &Program, build: &Build) -> Vec<(String, UnitDef)> {
+pub fn section_bounds(program: &Program, build: &Build) -> Vec<(String, UnitDef)> {
     use crate::badc_codegen::symbol::SymbolClass;
     fn named(s: &crate::badc_codegen::symbol::Symbol, target: Target) -> Option<&str> {
         (s.section_name.as_deref()).filter(|n| section_bound_names(n, target).is_some())
@@ -839,13 +839,13 @@ pub(crate) fn section_bounds(program: &Program, build: &Build) -> Vec<(String, U
 }
 
 /// Whether the RIP-relative field at `field` is the operand of a `lea`.
-pub(crate) fn x86_64_lea_rip(code: &[u8], field: usize) -> bool {
+pub fn x86_64_lea_rip(code: &[u8], field: usize) -> bool {
     field >= 2 && code[field - 2] == 0x8D && code[field - 1] & 0xC7 == 0x05
 }
 
 /// The GOT slots through which a unit's own image reaches the imported
 /// objects (`#pragma binding(data ...)`) it names, registered on first use.
-pub(crate) struct DataImportSlots {
+pub struct DataImportSlots {
     hosts: alloc::collections::BTreeMap<String, (String, usize)>,
     slots: alloc::collections::BTreeMap<String, usize>,
     /// The loader looks each up by name alone, not in its binding's library.
@@ -854,7 +854,7 @@ pub(crate) struct DataImportSlots {
 }
 
 impl DataImportSlots {
-    pub(crate) fn new(build: &Build, flat: bool, path: &'static str) -> Self {
+    pub fn new(build: &Build, flat: bool, path: &'static str) -> Self {
         let hosts = (build.imports.data_bindings.iter())
             .map(|(local, host, dylib)| (local.clone(), (host.clone(), *dylib)))
             .collect();
@@ -866,14 +866,14 @@ impl DataImportSlots {
         }
     }
 
-    pub(crate) fn binds(&self, name: &str) -> bool {
+    pub fn binds(&self, name: &str) -> bool {
         self.hosts.contains_key(name)
     }
 
     /// Take `name`, which nothing binds, as the loaded libraries' export
     /// `host`, as a dynamic linker's flat lookup finds it; false where the
     /// lookup is not flat.
-    pub(crate) fn admit_flat(&mut self, name: &str, host: &str) -> bool {
+    pub fn admit_flat(&mut self, name: &str, host: &str) -> bool {
         if self.flat {
             self.hosts.insert(name.into(), (host.into(), 0));
         }
@@ -882,11 +882,7 @@ impl DataImportSlots {
 
     /// Route `r` through its object's slot, which stands in for the address
     /// alone: an x86-64 asm `sym(%rip)` qualifies only as a `lea` operand.
-    pub(crate) fn route_ref(
-        &mut self,
-        build: &mut Build,
-        r: &UserExternDataRef,
-    ) -> Result<(), C5Error> {
+    pub fn route_ref(&mut self, build: &mut Build, r: &UserExternDataRef) -> Result<(), C5Error> {
         if let Some(addend) = r.direct_pcrel
             && (addend != -4 || !x86_64_lea_rip(&build.text, r.instr_offset + 3))
         {
@@ -903,7 +899,7 @@ impl DataImportSlots {
     }
 
     /// The same for an aarch64 asm `adrp` or `add :lo12:` operand.
-    pub(crate) fn route_asm_operand(
+    pub fn route_asm_operand(
         &mut self,
         build: &mut Build,
         fx: &AsmSymFixup,
@@ -930,7 +926,7 @@ impl DataImportSlots {
     }
 
     /// Bind the data slot `r` to its object at load; false when no binding names it.
-    pub(crate) fn bind_slot(&mut self, build: &mut Build, r: &program::ExternDataReloc) -> bool {
+    pub fn bind_slot(&mut self, build: &mut Build, r: &program::ExternDataReloc) -> bool {
         if !self.binds(&r.symbol_name) {
             return false;
         }

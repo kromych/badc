@@ -19,7 +19,7 @@ use crate::badc_codegen::types::{
 
 /// A concrete WebAssembly function signature (`params -> results`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct WasmFuncType {
+pub struct WasmFuncType {
     pub params: Vec<ValType>,
     pub results: Vec<ValType>,
 }

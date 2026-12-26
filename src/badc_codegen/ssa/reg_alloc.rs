@@ -83,7 +83,7 @@ use crate::badc_codegen::target::Target;
 
 /// Where the allocator placed an SSA value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Place {
+pub enum Place {
     /// Integer / pointer GPR, by its architectural number.
     IntReg(u8),
     /// Floating-point register (d-reg on aarch64, xmm on x86_64).
@@ -130,7 +130,7 @@ impl Place {
 
 /// Per-function allocation result. Indexed by `ValueId`.
 #[derive(Debug, Clone)]
-pub(crate) struct Allocation {
+pub struct Allocation {
     /// Where each SSA value lives.
     pub places: Vec<Place>,
     /// Total spill slots reserved (in 8-byte units). The emit
@@ -213,7 +213,7 @@ pub(crate) struct Allocation {
 
 /// What a call's marshaling sets an argument from ([`FoldedOperands::call_set`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ArgSet {
+pub enum ArgSet {
     /// A constant.
     Imm(i64),
     /// The address of the local at this slot offset.
@@ -229,7 +229,7 @@ pub(crate) enum ArgSet {
 /// calls that store once where they are defined ([`save_store_blocks`]).
 /// Each list is in ascending block order.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct LoopSaveCode {
+pub struct LoopSaveCode {
     /// Per block: saves stored at its end, ahead of its phi moves.
     pub stores: Vec<(crate::badc_codegen::ir::BlockId, Vec<CallSave>)>,
     /// Per block: saves stored at its start, past its loads there.
@@ -283,7 +283,7 @@ impl LoopSaveCode {
 
 /// A register a call saves and restores around itself ([`Allocation::call_saves`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct CallSave {
+pub struct CallSave {
     pub reg: u8,
     pub is_fp: bool,
     pub wide: VecWidth,
@@ -316,7 +316,7 @@ fn asm_output_places(
 
 /// The analyses only emission reads ([`Allocation::emit_only`]).
 #[derive(Debug, Clone)]
-pub(crate) struct EmitOnly {
+pub struct EmitOnly {
     arm_forms: super::selection::aarch64::Forms,
     /// Per value: an `Imm` whose register already holds its constant
     /// ([`imm_already_held`]), which emits nothing.
@@ -1805,7 +1805,7 @@ impl RoundInput<'_> {
 /// They are decided before coloring, so the values they cover take no
 /// register.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct FoldedOperands {
+pub struct FoldedOperands {
     pub arm: super::selection::aarch64::Candidates,
     /// True for a store, or an x86-64 locked read-modify-write, that takes
     /// its operand, an `Imm`, from its own encoding ([`store_immediate`]).

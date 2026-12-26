@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Check that the VS Code extension carries the crate's version.
+"""Check that the compiler crates and VS Code extension share one version.
 
     python3 scripts/version_sync.py --check
     python3 scripts/version_sync.py --self-test
 
-`--check` exits 1, naming both versions, when `vscode/package.json` and the
-`[package]` version in `Cargo.toml` differ.
+`--check` names the file and exits 1 on a version mismatch. All three
+crates identify the producer of an object by their own package version.
 """
 
 from __future__ import annotations
@@ -41,6 +41,15 @@ def mismatch(cargo_toml: str, package_json: str) -> str | None:
     return None
 
 
+def lower_versions(root: Path, version: str) -> str | None:
+    for name in ("badc_codegen", "badc_backend"):
+        manifest = Path("src") / name / "Cargo.toml"
+        actual = crate_version((root / manifest).read_text())
+        if actual != version:
+            return f"{manifest.as_posix()} is {actual}, Cargo.toml is {version}"
+    return None
+
+
 def self_test() -> int:
     cargo = '[package]\nname = "badc"\nversion = "1.2.3"\n\n[dependencies]\nx = { version = "9" }\n'
     assert crate_version(cargo) == "1.2.3"
@@ -56,10 +65,13 @@ def main(argv: list[str]) -> int:
     if argv != ["--check"]:
         print(__doc__, file=sys.stderr)
         return 2
+    cargo = (REPO_ROOT / "Cargo.toml").read_text()
     problem = mismatch(
-        (REPO_ROOT / "Cargo.toml").read_text(),
+        cargo,
         (REPO_ROOT / "vscode" / "package.json").read_text(),
     )
+    if not problem:
+        problem = lower_versions(REPO_ROOT, crate_version(cargo) or "")
     if problem:
         print(f"version_sync: {problem}", file=sys.stderr)
         return 1

@@ -35,7 +35,7 @@ pub(crate) const CRT_DEFINED: &[&str] = &[
 ];
 
 /// The function a bundled Windows header's `__c5_X` names.
-pub(crate) fn crt_function(link: &str) -> Option<&str> {
+pub fn crt_function(link: &str) -> Option<&str> {
     link.strip_prefix("__c5_")
         .filter(|x| CRT_DEFINED.binary_search(x).is_ok())
 }

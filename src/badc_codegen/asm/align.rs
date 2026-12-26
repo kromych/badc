@@ -11,7 +11,7 @@ use crate::badc_codegen::map_syms::MapClass;
 /// and `.code64` share one set; the 16-bit forms are their own, since a
 /// 32-bit no-op decodes to a different length under 16-bit addressing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum AlignNops {
+pub enum AlignNops {
     #[default]
     X86,
     X86Bits16,
@@ -87,7 +87,7 @@ pub(crate) fn align_directive(tok: &str) -> Option<(AlignKind, u8)> {
 /// of the unit repeated over the gap. The value is truncated to the width and
 /// laid down little-endian.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct AlignFill {
+pub struct AlignFill {
     pub(crate) value: u32,
     pub(crate) width: u8,
 }
@@ -105,7 +105,7 @@ impl AlignFill {
 /// stands, so only definitions the layout has already placed
 /// resolve and a forward reference has no value.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum AlignSpec {
+pub enum AlignSpec {
     /// Already read under the directive's convention.
     Bytes(u32),
     /// Read under `pow2` -- the `.p2align` exponent convention -- once the
@@ -327,7 +327,7 @@ pub(crate) fn push_align_fill(
 
 /// The AArch64 NOP, `d503201f`. Its length is the instruction size, the
 /// boundary code and alignment padding split on.
-pub(crate) const A64_NOP: [u8; 4] = [0x1f, 0x20, 0x03, 0xd5];
+pub const A64_NOP: [u8; 4] = [0x1f, 0x20, 0x03, 0xd5];
 
 /// Fill an AArch64 executable alignment gap: the gap's sub-word
 /// remainder as zeros, then whole NOPs. Returns the zero run's

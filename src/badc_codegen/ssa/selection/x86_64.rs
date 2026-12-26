@@ -132,7 +132,7 @@ pub(crate) fn condition(func: &FunctionSsa, v: ValueId, low_word: bool) -> Optio
 /// One comparison supplies CF to the only select reading it. Adding
 /// CF uses adc r,0. Adding its complement uses sbb r,-1.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct CarryIncrement {
+pub struct CarryIncrement {
     pub base: ValueId,
     pub on_set: bool,
     pub threshold: i64,
@@ -197,7 +197,7 @@ pub(super) fn carry_increment(
 /// An adjacent load folded into a VEX instruction after coloring.
 /// Neither address formation nor the consuming instruction needs scratch.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct VectorMemory {
+pub struct VectorMemory {
     pub base: u8,
     pub index: Option<u8>,
     pub disp: i32,

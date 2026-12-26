@@ -2,7 +2,9 @@ use super::*;
 
 mod section;
 
-pub(crate) use section::*;
+pub(super) use section::encode_a64_asm_section_code;
+pub use section::encode_a64_file_asm_section_code;
+use section::*;
 
 /// The `asm goto` context: the `jump_tables` row
 /// `[fall_through, labels...]` and the function's branch-fixup lists. A
@@ -596,7 +598,7 @@ struct AsmSymbols<'a> {
 /// A statement's operands with their assigned registers: what the
 /// template substitution, the operand converter and the capture / load /
 /// store-back sequences read.
-pub(crate) struct AsmOperands<'a> {
+pub struct AsmOperands<'a> {
     asm: &'a super::super::ir::AsmBlock,
     args: &'a [u32],
     func: &'a FunctionSsa,
@@ -608,7 +610,7 @@ pub(crate) struct AsmOperands<'a> {
 impl<'a> AsmOperands<'a> {
     /// The operands of `asm` at `args` of `func`, in the registers `op_reg`
     /// assigns, for resolving template operands as the lowering does.
-    pub(crate) fn new(
+    pub fn new(
         asm: &'a super::super::ir::AsmBlock,
         args: &'a [u32],
         func: &'a FunctionSsa,
@@ -780,7 +782,7 @@ impl<'a> AsmOperands<'a> {
 
     /// Resolve one symbolic operand to a table operand; label references
     /// have no table form and are handled by the branch path.
-    pub(crate) fn conv(
+    pub fn conv(
         &self,
         o: &super::asm::AsmOpndA64,
     ) -> Result<super::table::Opnd, alloc::string::String> {

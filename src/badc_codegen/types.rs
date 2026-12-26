@@ -138,7 +138,7 @@ pub fn is_plain_char_ty(ty: i64) -> bool {
 
 /// `ty` with the markers of `of` that tell types of one band apart: its
 /// signedness, plain `char` and `void`.
-pub(crate) fn with_identity_markers_of(ty: i64, of: i64) -> i64 {
+pub fn with_identity_markers_of(ty: i64, of: i64) -> i64 {
     ty | (of & (UNSIGNED_BIT | VOID_BIT | PLAIN_CHAR_BIT))
 }
 
@@ -511,7 +511,7 @@ pub fn atomic_layout(
 /// band classifiers and codegen are unaffected; identity-sensitive
 /// sites ([`is_void_ty`], [`is_void_ptr_ty`], the 6.5.15p6 conditional
 /// rule, `_Generic` matching) test the bit.
-pub(crate) const VOID_BIT: i64 = 1 << 28;
+pub const VOID_BIT: i64 = 1 << 28;
 
 /// High-bit flag marking a type tag whose base type was spelled `long
 /// double`: a `double`-band type whose storage follows the target
@@ -577,7 +577,7 @@ pub fn segment_of_object_ty(ty: i64) -> Option<Segment> {
 /// DWARF `DW_AT_address_class` value and derivation level for an x86 named
 /// address space (`__seg_fs` = 1, `__seg_gs` = 2, matching GCC's
 /// `ADDR_SPACE_SEG_FS` / `ADDR_SPACE_SEG_GS`), or `None`.
-pub(crate) fn dwarf_segment_address_space(ty: i64) -> Option<(u32, u8)> {
+pub fn dwarf_segment_address_space(ty: i64) -> Option<(u32, u8)> {
     let class = match segment_of_ty(ty)? {
         Segment::Fs => 1,
         Segment::Gs => 2,
@@ -610,7 +610,7 @@ pub fn object_segment_bits(ty: i64) -> i64 {
 
 /// What a tag's pointer derivations start from (C17 6.2.5p20).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Derivation {
+pub enum Derivation {
     /// The struct of this id.
     Struct(usize),
     /// The scalar whose band the tag is in: its base tag, `Ty::Char` or
@@ -621,7 +621,7 @@ pub(crate) enum Derivation {
 /// A tag's [`Derivation`] and its pointer depth, ignoring the marker
 /// bits; `None` for a tag in no band, or between two pointer levels of a
 /// struct's band.
-pub(crate) fn derivation_of(ty: i64) -> Option<(Derivation, i64)> {
+pub fn derivation_of(ty: i64) -> Option<(Derivation, i64)> {
     let ptr = Ty::Ptr as i64;
     let bare = strip_unsigned(ty);
     if bare < 0 {
@@ -775,7 +775,7 @@ impl QualifierTable {
     /// `ty` spelled over the typedef `name` of type `base_ty`: its qualifiers
     /// and the pointer levels `ty` adds to it kept. `None` when `ty` is not
     /// `base_ty` with pointer levels added.
-    pub(crate) fn format_type_over(
+    pub fn format_type_over(
         &self,
         ty: i64,
         name: &str,

@@ -65,7 +65,7 @@ pub(crate) fn produces_pred_result(inst: &Inst) -> bool {
 /// vector, takes one unit of the coloring; its slot then lies in the
 /// VL-scaled region ([`sve_alloc`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum VecWidth {
+pub enum VecWidth {
     #[default]
     Scalar,
     V128,

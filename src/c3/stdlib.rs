@@ -2010,6 +2010,14 @@ pub fn is_stdlib_module(name: &str) -> bool {
     BUNDLED_MODULES.iter().any(|&(m, _)| m == name)
 }
 
+/// Resolve the synthetic file name assigned by `resolve_stdlib_units`.
+pub(super) fn bundled_source(file: &str) -> Option<&'static str> {
+    let module = file.strip_prefix("<stdlib:")?.strip_suffix('>')?;
+    BUNDLED_MODULES
+        .iter()
+        .find_map(|&(name, source)| (name == module).then_some(source))
+}
+
 pub fn collect_unit_imports(file: &ModuleFile) -> Vec<String> {
     let mut out = Vec::new();
     for sec in &file.sections {

@@ -70,6 +70,15 @@ impl C3Error {
 
 /// The location of `span` in `file`, whose text is `source`, and the text of its line.
 pub(crate) fn locate(span: Span, file: &str, source: &str, map: &LineMap) -> (Loc, Option<String>) {
+    // A bundled unit isn't among the caller's source files. Its offsets
+    // refer to the embedded module even when the caller supplies main.c3.
+    let bundled;
+    let (source, map) = if let Some(text) = super::stdlib::bundled_source(file) {
+        bundled = LineMap::new(text);
+        (text, &bundled)
+    } else {
+        (source, map)
+    };
     let lc = map.line_col(span.start);
     let width = span.end.saturating_sub(span.start);
     let loc = Loc::new(file, lc.line).with_columns(lc.col, width);

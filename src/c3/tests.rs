@@ -3515,6 +3515,28 @@ fn imports_pull_the_bundled_standard_library_modules() {
 }
 
 #[test]
+fn bundled_diagnostics_locate_the_token_in_the_module_text() {
+    let file = "<stdlib:std::io>";
+    let text = super::stdlib::bundled_source(file).unwrap();
+    let offset = text.find("data += size;").unwrap() + "data += ".len();
+    let err = C3Error::new(
+        super::diag::Phase::Sema,
+        Span::new(offset as u32, offset as u32 + 4),
+        "bad stride",
+    )
+    .with_file(file);
+    let src = "import std::io;\nfn int main() => 0;\n";
+    let diagnostic = err.to_diagnostic("main.c3", src, &LineMap::new(src));
+    let loc = diagnostic.loc.unwrap();
+    assert_eq!(loc.file, file);
+    assert_eq!(loc.line as usize, text[..offset].lines().count());
+    let line = diagnostic.source_line.unwrap();
+    let columns = loc.columns.unwrap();
+    assert_eq!(columns.start as usize, line.find("size").unwrap() + 1);
+    assert_eq!(columns.width, 4);
+}
+
+#[test]
 fn io_collection_stride_matches_the_targets_pointer_width() {
     let src = "import std::io; fn int main() { io::printfn(\"%d\", 42); return 0; }";
     for target in [Target::Wasm32Wasi, Target::Wasm64Wasi] {

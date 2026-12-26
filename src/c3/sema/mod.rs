@@ -1135,12 +1135,19 @@ impl Analyzer {
         &mut self,
         concrete_sections: &mut Vec<(usize, String, ModuleSection)>,
     ) {
-        for _ in 0..8 {
-            let expands = core::mem::take(&mut self.pending_ct_expands);
-            if expands.is_empty() {
-                break;
-            }
-            for (mname, uidx, imports, attrs, expr, span) in expands {
+        // Generated declarations can add further expansions. Keep the
+        // ancestry of each one, so a recursive expansion is diagnosed
+        // without bounding valid chains or rejecting independent repeats.
+        let mut parents: Vec<(Option<usize>, Vec<u8>, Span)> = Vec::new();
+        let mut pending: Vec<_> = self
+            .pending_ct_expands
+            .drain(..)
+            .map(|e| (None, e))
+            .collect();
+        while !pending.is_empty() {
+            'expand: for (parent, (mname, uidx, imports, attrs, expr, span)) in
+                core::mem::take(&mut pending)
+            {
                 self.cur_mod = mname.clone();
                 self.cur_unit_idx = uidx;
                 self.in_top_level_ct_expand = true;
@@ -1150,6 +1157,15 @@ impl Analyzer {
                     self.err(span, "$expand requires a compile-time string");
                     continue;
                 };
+                let mut ancestor: Option<usize> = parent;
+                while let Some(index) = ancestor {
+                    let (previous, source, root) = &parents[index];
+                    if *source == bytes {
+                        self.err(*root, "Recursive top-level $expand.");
+                        continue 'expand;
+                    }
+                    ancestor = *previous;
+                }
                 let Ok(src) = core::str::from_utf8(&bytes) else {
                     self.err(span, "$expand string is not valid UTF-8");
                     continue;
@@ -1166,6 +1182,14 @@ impl Analyzer {
                             span,
                         };
                         self.register_section_pass1(&mname, &synth);
+                        if !self.pending_ct_expands.is_empty() {
+                            let index = parents.len();
+                            let root = parent.map_or(span, |index| parents[index].2);
+                            parents.push((parent, bytes, root));
+                            pending.extend(
+                                self.pending_ct_expands.drain(..).map(|e| (Some(index), e)),
+                            );
+                        }
                         concrete_sections.push((uidx, mname, synth));
                     }
                     Err(perrs) => {
@@ -1179,6 +1203,7 @@ impl Analyzer {
             self.attach_generic_item_methods(concrete_sections);
             self.index_pending_pass2_methods(concrete_sections);
             self.resolve_pending_types_and_consts();
+            pending.extend(self.pending_ct_expands.drain(..).map(|e| (None, e)));
         }
     }
 

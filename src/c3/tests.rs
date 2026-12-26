@@ -1830,6 +1830,45 @@ fn signed_byte_array_and_c_string_elements_are_constant_operands() {
 }
 
 #[test]
+fn top_level_expansion_follows_generated_declarations_and_reports_cycles() {
+    let mut src = String::new();
+    for i in 0..12 {
+        src.push_str(&format!("const NEXT_{i} = \"$expand(NEXT_{});\";\n", i + 1));
+    }
+    let valid = format!(
+        "{src}const NEXT_12 = \"fn int get() => 42;\";\n\
+                         $expand(NEXT_0);\nfn int main() => get();"
+    );
+    assert_eq!(run_all(&valid), 42);
+    let invalid = format!(
+        "{src}const NEXT_12 = \"fn int bad() => missing;\";\n\
+                           $expand(NEXT_0);"
+    );
+    let errors = analyze(&invalid).expect_err("a generated function must still be checked");
+    assert!(
+        errors.iter().any(|e| e.message.contains("missing")),
+        "{errors:?}"
+    );
+    for body in [
+        "const A = \"$expand(A);\";\n$expand(A);",
+        "const A = \"$expand(B);\";\nconst B = \"$expand(A);\";\n$expand(A);",
+    ] {
+        let errors = analyze(body).expect_err("direct and mutual cycles must stop");
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            errors[0].message.contains("Recursive top-level $expand"),
+            "{errors:?}"
+        );
+        assert_eq!(
+            errors[0].span.start as usize,
+            body.rfind("$expand(A)").unwrap()
+        );
+    }
+    analyze("const CHECK = \"$assert true;\"; $expand(CHECK); $expand(CHECK);")
+        .expect("independent expansions");
+}
+
+#[test]
 fn lifted_arguments_do_not_leak_between_macro_expansions() {
     for kind in ["fn", "macro"] {
         let decls = format!(

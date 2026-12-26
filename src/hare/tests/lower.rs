@@ -1899,6 +1899,27 @@ fn an_optimized_program_keeps_only_the_fallback_it_calls() {
     assert!(!calls_libc(&emit(true)), "{:?}", emit(true));
 }
 
+#[test]
+fn debug_declaration_lines_come_from_each_global_and_parameter() {
+    let globals = "\nexport let total: int = 0;\n";
+    let funcs = "\n\nexport fn add(\n    x: int,\n    y: int\n) void = { total = x + y; };\n";
+    let prog = compile(
+        &[("globals.ha", globals), ("funcs.ha", funcs)],
+        CheckOptions::new(Target::LinuxX64),
+    )
+    .expect("compile")
+    .program;
+    let total = prog.symbols.iter().find(|s| s.name == "total").unwrap();
+    assert_eq!((total.binding.decl_file, total.binding.decl_line), (0, 2));
+    let params: Vec<_> = prog
+        .variables
+        .iter()
+        .filter(|v| v.is_parameter)
+        .map(|v| (v.name.as_str(), v.decl_file, v.decl_line, v.scope_end_line))
+        .collect();
+    assert_eq!(params, [("x", 1, 4, 0), ("y", 1, 5, 0)]);
+}
+
 /// `-g` describes a Hare unit's variables: a global under its source name,
 /// each function's parameters and locals with a frame location, a local
 /// declared with an alias by the alias's typedef, and a struct-typed one

@@ -1182,31 +1182,15 @@ impl Sema {
                 };
                 Some(TypedComptime::new(ty, result))
             }
-            "addWithOverflow" | "subWithOverflow" | "mulWithOverflow" | "shlWithOverflow" => {
-                let a = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let shl = name == "shlWithOverflow";
-                // Zig gives the operands no result type, and an amount of
-                // `@shlWithOverflow` the operand's `Log2Int`.
-                let hint = if shl {
-                    self.types.log2_int_type(a.ty)
-                } else {
-                    None
-                };
-                let b = self.arg_val(file, cid, frame, *args.get(1)?, hint)?;
-                let ty = if shl {
-                    a.ty
-                } else {
-                    let at =
-                        |s: &Self, i: usize| Some(s.files[file.0 as usize].ast.expr(args[i]).span);
-                    let (a_at, b_at) = (at(self, 0), at(self, 1));
-                    self.peer_type_at(file, span, (a.ty, a_at), (b.ty, b_at))
-                };
+            "addWithOverflow" | "subWithOverflow" | "mulWithOverflow" => {
+                let &[lhs, rhs] = args else { return None };
+                let a = self.arg_val(file, cid, frame, lhs, None)?;
+                let b = self.arg_val(file, cid, frame, rhs, None)?;
+                let ast = &self.files[file.0 as usize].ast;
+                let (a_at, b_at) = (ast.expr(lhs).span, ast.expr(rhs).span);
+                let ty = self.peer_type_at(file, span, (a.ty, Some(a_at)), (b.ty, Some(b_at)));
                 let a = self.coerce_comptime(file, span, a, ty);
-                let b = if shl {
-                    b
-                } else {
-                    self.coerce_comptime(file, span, b, ty)
-                };
+                let b = self.coerce_comptime(file, span, b, ty);
                 if !self.check_overflow_type(file, span, ty) {
                     return None;
                 }
@@ -1301,11 +1285,22 @@ impl Sema {
                 };
                 Some(TypedComptime::new(rty, val))
             }
-            "shlExact" | "shrExact" => {
-                let a = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let hint = self.types.log2_int_type(a.ty);
-                let b = self.arg_val(file, cid, frame, *args.get(1)?, hint)?;
-                self.comptime_exact_shift(file, span, name, a, b)
+            "shlExact" | "shrExact" | "shlWithOverflow" => {
+                let &[lhs, rhs] = args else { return None };
+                let a = self.arg_val(file, cid, frame, lhs, None)?;
+                let count = self.shift_builtin_count_type(file, span, name, lhs, a.ty)?;
+                let at = self.files[file.0 as usize].ast.expr(rhs).span;
+                let cp = self.checkpoint();
+                let b = self.arg_val(file, cid, frame, rhs, Some(count))?;
+                let b = self.coerce_comptime(file, at, b, count);
+                if self.reported_since(cp) || !self.check_builtin_shift(file, at, a.ty, &b.val) {
+                    return None;
+                }
+                if name == "shlWithOverflow" {
+                    self.comptime_overflow_op(name, a.ty, &a.val, &b)
+                } else {
+                    self.comptime_exact_shift(file, span, name, a, b)
+                }
             }
             _ => self.eval_comptime_vector_builtin(site, frame, name, args, target_ty),
         }
@@ -2423,6 +2418,41 @@ impl Sema {
         None
     }
 
+    /// Exact shifts take a comptime integer or a fixed-width integer
+    /// (possibly a vector). An overflow bit requires a fixed width.
+    pub(super) fn shift_builtin_count_type(
+        &mut self,
+        file: FileId,
+        span: Span,
+        name: &str,
+        lhs: ExprId,
+        ty: TypeId,
+    ) -> Option<TypeId> {
+        let overflow = name == "shlWithOverflow";
+        if ty == TypeId::COMPTIME_INT {
+            if overflow {
+                self.check_overflow_type(file, span, ty);
+                return None;
+            }
+            return Some(ty);
+        }
+        if let Some(count) = self.types.log2_int_type(ty) {
+            return Some(count);
+        }
+        let at = if overflow {
+            span
+        } else {
+            self.files[file.0 as usize].ast.expr(lhs).span
+        };
+        let found = self.types.type_name(self.types.scalar_type(ty));
+        self.err(
+            file,
+            at,
+            format!("bit shifting operation expected integer type, found `{found}`"),
+        );
+        None
+    }
+
     /// `@shlExact` or `@shrExact` of comptime-known operands; shifting out a
     /// set bit is an error.
     pub(crate) fn comptime_exact_shift(
@@ -2457,19 +2487,6 @@ impl Sema {
         }
         let x = int_value(&self.types, &a.val, a.ty)?;
         let s = int_value(&self.types, &b.val, b.ty)?.to_i128()?;
-        let bits = self
-            .types
-            .int_info(a.ty)
-            .map(|(_, bits)| i128::from(bits.max(1)));
-        if s < 0 || bits.is_some_and(|bits| s >= bits) {
-            let tn = self.types.type_name(a.ty);
-            self.err(
-                file,
-                span,
-                format!("shift amount `{s}` is out of range for operand type `{tn}`"),
-            );
-            return None;
-        }
         let (r, shl) = match name {
             "shlExact" => (x.shl(s as u64), true),
             _ => (x.shr(s as u64), false),

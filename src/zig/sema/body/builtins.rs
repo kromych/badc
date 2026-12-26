@@ -817,6 +817,39 @@ impl<'a> FnAnalyzer<'a> {
         HirExpr { kind, ty, span }
     }
 
+    /// Give the amount its operand's `Log2Int` type before folding.
+    fn check_shift_builtin_operands(
+        &mut self,
+        name: &str,
+        args: &[ExprId],
+        span: Span,
+    ) -> Option<(HirExpr, HirExpr)> {
+        let a = self.check_expr(args[0], None);
+        let count = self
+            .sema
+            .shift_builtin_count_type(self.file, span, name, args[0], a.ty)?;
+        let cp = self.sema.checkpoint();
+        let b = self.check_expr(args[1], Some(count));
+        if count == TypeId::COMPTIME_INT && self.constant_operand(&b).is_none() {
+            let msg =
+                "LHS of shift must be a fixed-width integer type, or RHS must be comptime-known";
+            self.sema.err(self.file, span, msg);
+            return None;
+        }
+        let b = self.coerce_value(args[1], b, count);
+        if self.sema.reported_since(cp) {
+            return None;
+        }
+        if let Some(value) = self.constant_operand(&b)
+            && !self
+                .sema
+                .check_builtin_shift(self.file, self.expr_span(args[1]), a.ty, &value.val)
+        {
+            return None;
+        }
+        Some((a, b))
+    }
+
     /// The vector, overflow-arithmetic and atomic builtins, and those that map
     /// to a [`HirBuiltinOp`].
     fn check_operation_builtin(
@@ -937,28 +970,25 @@ impl<'a> FnAnalyzer<'a> {
                 };
             }
             "addWithOverflow" | "subWithOverflow" | "mulWithOverflow" | "shlWithOverflow" => {
-                // The operands resolve as peers, but the amount of
-                // `@shlWithOverflow` is a `Log2Int` of the operand.
-                let a = self.check_expr(args[0], None);
-                let shl = name == "shlWithOverflow";
-                let amount_ty = shl.then(|| self.sema.types.log2_int_type(a.ty)).flatten();
-                let b = self.check_expr(args[1], amount_ty);
-                let lty = match shl {
-                    true => a.ty,
-                    false => {
-                        let (a_at, b_at) = (self.expr_span(args[0]), self.expr_span(args[1]));
-                        self.peer(span, (a.ty, Some(a_at)), (b.ty, Some(b_at)))
+                let (a, b) = if name == "shlWithOverflow" {
+                    let Some(operands) = self.check_shift_builtin_operands(name, args, span) else {
+                        return self.void_expr(span);
+                    };
+                    operands
+                } else {
+                    let a = self.check_expr(args[0], None);
+                    let b = self.check_expr(args[1], None);
+                    let (a_at, b_at) = (self.expr_span(args[0]), self.expr_span(args[1]));
+                    let ty = self.peer(span, (a.ty, Some(a_at)), (b.ty, Some(b_at)));
+                    if !self.sema.check_overflow_type(self.file, span, ty) {
+                        return self.void_expr(span);
                     }
+                    (
+                        self.coerce_value(args[0], a, ty),
+                        self.coerce_value(args[1], b, ty),
+                    )
                 };
-                if !self.sema.check_overflow_type(self.file, span, lty) {
-                    return self.void_expr(span);
-                }
-                let b_ty = match shl {
-                    true => self.sema.types.log2_int_type(lty).unwrap_or(lty),
-                    false => lty,
-                };
-                let a = self.coerce_value(args[0], a, lty);
-                let b = self.coerce_value(args[1], b, b_ty);
+                let lty = a.ty;
                 let op = match name {
                     "addWithOverflow" => HirOverflowOp::Add,
                     "subWithOverflow" => HirOverflowOp::Sub,
@@ -1154,23 +1184,13 @@ impl<'a> FnAnalyzer<'a> {
                 (op, pty, vec![a, b])
             }
             "shlExact" | "shrExact" => {
-                // The operand has no result type, the amount its `Log2Int`.
-                let a = self.check_expr(args[0], None);
-                let amount_ty = self.sema.types.log2_int_type(a.ty);
-                let b = self.check_expr(args[1], amount_ty);
+                let Some((a, b)) = self.check_shift_builtin_operands(name, args, span) else {
+                    return self.void_expr(span);
+                };
                 if let Some(h) = self.fold_binary_builtin(name, &a, &b, span) {
                     return h;
                 }
-                if a.ty == TypeId::COMPTIME_INT {
-                    let msg = "LHS of shift must be a fixed-width integer type, or RHS must be comptime-known";
-                    self.sema.err(self.file, span, msg);
-                    return self.void_expr(span);
-                }
                 let aty = a.ty;
-                let b = match amount_ty {
-                    Some(t) => self.coerce_value(args[1], b, t),
-                    None => b,
-                };
                 let op = if name == "shlExact" {
                     HirBuiltinOp::ShlExact
                 } else {

@@ -830,6 +830,107 @@ fn numeric_builtins_check_both_known_and_runtime_operands() {
 }
 
 #[test]
+fn shift_builtins_check_the_integer_and_the_count_before_folding() {
+    for op in ["shlExact", "shrExact", "shlWithOverflow"] {
+        for (ty, value, count, want) in [
+            (
+                "bool",
+                "true",
+                "1",
+                "bit shifting operation expected integer type, found `bool`",
+            ),
+            (
+                "f32",
+                "1.0",
+                "1",
+                "bit shifting operation expected integer type, found `f32`",
+            ),
+            (
+                "@Vector(2, f32)",
+                ".{ 1, 2 }",
+                "@splat(1)",
+                "bit shifting operation expected integer type, found `f32`",
+            ),
+            ("u8", "2", "true", "expected type `u3`, found `bool`"),
+            (
+                "u8",
+                "2",
+                "8",
+                "type `u3` cannot represent integer value `8`",
+            ),
+            (
+                "u24",
+                "2",
+                "24",
+                "shift amount `24` is too large for operand type `u24`",
+            ),
+            (
+                "@Vector(2, u8)",
+                ".{ 2, 4 }",
+                "@Vector(2, bool){ true, false }",
+                "expected type `@Vector(2, u3)`",
+            ),
+            (
+                "@Vector(2, u8)",
+                ".{ 2, 4 }",
+                "@Vector(1, u3){ 1 }",
+                "expected type `@Vector(2, u3)`",
+            ),
+            (
+                "@Vector(2, u24)",
+                ".{ 2, 4 }",
+                "@Vector(2, u5){ 1, 24 }",
+                "shift amount `24` is too large for operand type `u24`",
+            ),
+        ] {
+            let call = format!("@{op}(x, {count})");
+            for src in [
+                format!("comptime {{ const x: {ty} = {value}; _ = {call}; }}"),
+                format!(
+                    "fn f(x: {ty}) void {{ _ = {call}; }} export fn g() void {{ f({value}); }}"
+                ),
+                format!(
+                    "fn f(x: {ty}) void {{ _ = @TypeOf({call}); }} export fn g() void {{ f({value}); }}"
+                ),
+            ] {
+                let errors = analyze_source(&src).expect_err(&src);
+                assert!(errors[0].message.contains(want), "{src}: {errors:?}");
+                if count == "true" {
+                    assert_eq!(errors[0].span.start as usize, src.rfind(count).unwrap());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn shift_builtins_coerce_counts_per_lane() {
+    analyze_source(
+        r#"
+const V = @Vector(2, u8);
+fn check(x: V, n: @Vector(2, u2)) V {
+    const a = @shlExact(x, n);
+    const b = @shrExact(a, @splat(1));
+    return @shlWithOverflow(b, n)[0];
+}
+export fn f(x: u8) void {
+    const n: u2 = @truncate(x);
+    _ = check(.{ x, x }, .{ n, n });
+    _ = @shlWithOverflow(x, n);
+}
+comptime {
+    const v = check(.{ 2, 4 }, .{ 1, 2 });
+    if (v[0] != 4 or v[1] != 32) @compileError("shift");
+    const ov = @shlWithOverflow(V{ 128, 4 }, @splat(1));
+    if (ov[0][1] != 8 or ov[1][0] != 1 or ov[1][1] != 0) @compileError("overflow");
+    if (@shrExact(256, 2) != 64 or @shlExact(1, 80) != 1 << 80) @compileError("unbounded");
+}
+"#,
+    )
+    .expect("valid scalar and vector shift counts");
+}
+
+#[test]
 fn mul_add_requires_a_float_or_vector_of_floats_before_folding_or_lowering() {
     for (ty, init) in [
         ("u32", "3"),

@@ -139,6 +139,26 @@ impl Sema {
         EvalFlow::Value(TypedComptime::new(ty, ComptimeVal::Vector(out)))
     }
 
+    /// A known count can fit `Log2Int` and still reach the bit width of a
+    /// non-power-of-two integer, even when the shifted value is runtime-known.
+    pub(in crate::zig::sema) fn check_builtin_shift(
+        &mut self,
+        file: FileId,
+        at: Span,
+        ty: TypeId,
+        count: &ComptimeVal,
+    ) -> bool {
+        let elem = self.types.scalar_type(ty);
+        let mut valid = |v: &ComptimeVal| match v {
+            ComptimeVal::Int(n) => self.check_shift(file, at, *n, elem),
+            _ => true,
+        };
+        match count {
+            ComptimeVal::Vector(lanes) => lanes.iter().all(valid),
+            _ => valid(count),
+        }
+    }
+
     /// Reports a shift Zig rejects at comptime: a negative amount, or an
     /// nonzero amount at or above the width of a sized operand.
     fn check_shift(&mut self, file: FileId, span: Span, y: i128, ty: TypeId) -> bool {

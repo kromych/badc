@@ -31,6 +31,9 @@ pub(crate) struct DefLifetimes {
     /// and those that no argument tells.
     pub is_late: Vec<bool>,
     pub inputs: Vec<LtTy>,
+    /// The parameter that is the lifetime of the list of variadic arguments (Reference,
+    /// `items.fn.c-variadic.lifetime`).
+    pub variadic: Option<u32>,
     /// The result of a function, or the type of anything else.
     pub output: LtTy,
     pub demands: Demands,
@@ -62,7 +65,8 @@ pub(crate) struct ImplLifetimes {
 #[derive(Debug)]
 pub(crate) struct TraitLifetimes {
     pub params: Vec<LtParam>,
-    /// Those of the supertraits, in the order of [`TraitInfo::supers`].
+    /// Those of the supertraits, in the order of [`TraitInfo::supers`], or those of an
+    /// associated type.
     pub demands: Demands,
     pub errors: Vec<RustError>,
 }
@@ -81,6 +85,7 @@ pub(crate) struct LifetimeTable {
     impls: Queries<ImplId, Rc<ImplLifetimes>>,
     traits: Queries<TraitId, Rc<TraitLifetimes>>,
     assocs: Queries<(TraitId, Symbol), Rc<TraitLifetimes>>,
+    clauses: Queries<(TraitId, Option<Symbol>), Rc<Demands>>,
     outlived: Queries<TraitId, Rc<[Lt]>>,
     /// The number of lifetime parameters of the functions whose parameters are lowered.
     counts: HashMap<DefId, usize>,
@@ -99,6 +104,23 @@ impl Lower<'_> {
         self.noted_type(ty, mark)
     }
 
+    /// Notes the errors in the lifetimes of the defaults of these parameters.
+    fn defaults(&mut self, params: &GenericParams) -> Res<()> {
+        let never = Elided::Never(Never::Bound);
+        let outside = self.notes.as_mut().map(|n| n.set_elided(never));
+        for p in params.iter() {
+            if let GenericParam::Type(p) = p
+                && let Some(te) = &p.default
+            {
+                self.with_lifetimes(te)?;
+            }
+        }
+        if let (Some(notes), Some(outside)) = (&mut self.notes, outside) {
+            notes.set_elided(outside);
+        }
+        Ok(())
+    }
+
     fn noted_type(&mut self, ty: Ty, mark: usize) -> Res<LtTy> {
         let lts: Rc<[Lt]> = self.noted(mark).into();
         let count = self.sema.places(ty)?.positions.len();
@@ -112,12 +134,14 @@ impl Lower<'_> {
 
 impl Cx<'_> {
     /// The type that the body of an item with the lifetimes `of` writes as `te`, with the
-    /// errors in its lifetimes. Those that it leaves out are open.
+    /// errors in its lifetimes. Those that it leaves out are open. With `in_expr`, it begins a
+    /// path in an expression, which can leave out all arguments.
     pub(super) fn written_lifetimes(
         &mut self,
         scope: &Rc<Scope>,
         of: Option<&DefLifetimes>,
         te: &TypeExpr,
+        in_expr: bool,
     ) -> Res<(LtTy, Vec<RustError>)> {
         let mut notes = Notes::new(Elided::Open);
         if let Some(of) = of {
@@ -127,6 +151,7 @@ impl Cx<'_> {
         }
         let mut lower = Lower::new(self.sema, scope);
         lower.holes = Some(&mut self.infer);
+        lower.in_expr = in_expr;
         lower.notes = Some(Box::new(notes));
         let written = lower.with_lifetimes(te)?;
         let errors = lower.notes.map_or_else(Vec::new, |n| n.errors);
@@ -224,6 +249,10 @@ impl Sema {
         let mut lower = Lower::new(self, &info.scope);
         lower.opaque_of = is_alias.then_some(id);
         lower.notes = Some(Box::new(notes));
+        if let Def::Alias(gid) = def {
+            let decl = Rc::clone(&lower.sema.generic_types[gid.0 as usize]);
+            lower.defaults(&decl.generics)?;
+        }
         let output = lower.with_lifetimes(&te)?;
         let mut notes = lower.notes;
         self.declared_preds(&info.scope, &mut notes, parents)?;
@@ -233,6 +262,7 @@ impl Sema {
             params: notes.params,
             parent: notes.parent,
             inputs: Vec::new(),
+            variadic: None,
             output,
             demands: notes.demands,
             opaques: notes.opaques,
@@ -253,6 +283,7 @@ impl Sema {
             parent: 0,
             is_late: alloc::vec![false; notes.params.len()],
             inputs: of.fields[variant as usize].clone(),
+            variadic: None,
             output: LtTy {
                 ty: self.tys.adt(adt, args),
                 lts: identity(notes.params.len()),
@@ -317,6 +348,11 @@ impl Sema {
         // The bounds can add parameters, which the result can depend on.
         let mut notes = lower.notes;
         let used = notes.as_mut().map(|n| n.end_params());
+        let is_variadic = |p: &FnParam| matches!(p, FnParam::Variadic { .. });
+        let notes_of_list = notes
+            .as_mut()
+            .filter(|_| decl.params.iter().any(is_variadic));
+        let variadic = notes_of_list.map(|n| n.unnamed());
         self.declared_preds(&info.scope, &mut notes, parents)?;
         if let (Some(n), Some(used)) = (&mut notes, used) {
             n.begin_output(used, receiver);
@@ -347,6 +383,7 @@ impl Sema {
             params: notes.params,
             parent: notes.parent,
             inputs,
+            variadic,
             output,
             demands: notes.demands,
             opaques: notes.opaques,
@@ -408,6 +445,7 @@ impl Sema {
             let of_variant = v.fields.iter().map(|f| lower.with_lifetimes(f.ty));
             fields.push(of_variant.collect::<Res<Vec<_>>>()?);
         }
+        lower.defaults(&decl.generics)?;
         let mut notes = lower.notes;
         self.declared_preds(&scope, &mut notes, 0)?;
         let notes = *notes.ok_or_else(no_item)?;
@@ -493,6 +531,7 @@ impl Sema {
             lower.notes = Some(notes);
             let self_ty = lower.self_ty(decl.span)?;
             lower.self_bounds(self_ty, &decl, &mut Vec::new())?;
+            lower.defaults(&decl.generics)?;
             let notes = *lower.notes.ok_or_else(no_item)?;
             Ok(Rc::new(TraitLifetimes {
                 params: notes.params,
@@ -501,6 +540,61 @@ impl Sema {
             }))
         };
         self.query(|s| &mut s.defs.lifetimes.traits, tid, cycle, make)
+    }
+
+    /// What the trait demands of its parameters and in its where clause, or its associated type
+    /// `name` in the same places. First is that `Self` has the trait.
+    pub(crate) fn trait_clauses(&mut self, tid: TraitId, name: Option<Symbol>) -> Res<Rc<Demands>> {
+        let decl = Rc::clone(&self.traits[tid.0 as usize].decl);
+        let cycle = |_: &Self| {
+            let of = &decl.name;
+            let message =
+                alloc::format!("cycle detected when computing the where clause of `{of}`");
+            RustError::new(Phase::Sema, decl.span, message)
+        };
+        let make = |s: &mut Self| {
+            let mut notes = s.trait_notes(&decl);
+            let scope = match name {
+                Some(name) => {
+                    let (generics, scope) = s.assoc_scope(tid, name)?;
+                    notes.parent = notes.params.len();
+                    notes.declare(&generics.lifetimes, &mut s.tys);
+                    scope
+                }
+                None => Rc::clone(&s.trait_info(tid)?.scope),
+            };
+            let mut notes = Some(notes);
+            s.declared_preds(&scope, &mut notes, usize::from(name.is_some()))?;
+            Ok(Rc::new(notes.ok_or_else(no_item)?.demands))
+        };
+        self.query(|s| &mut s.defs.lifetimes.clauses, (tid, name), cycle, make)
+    }
+
+    /// The parameters of the associated type `name` of a trait, and the scope inside of it.
+    pub(super) fn assoc_scope(
+        &mut self,
+        tid: TraitId,
+        name: Symbol,
+    ) -> Res<(GenericParams, Rc<Scope>)> {
+        let decl = Rc::clone(&self.traits[tid.0 as usize].decl);
+        let text = self.tys.name(name);
+        let item = decl.items.iter().find_map(|item| match item {
+            TraitItem::Type {
+                name,
+                generics,
+                where_clause,
+                ..
+            } if name == text => Some((generics, where_clause)),
+            _ => None,
+        });
+        let (generics, where_clause) = item.ok_or_else(no_item)?;
+        let scope = Rc::clone(&self.trait_info(tid)?.scope);
+        let decls = BoundDecls {
+            mod_id: scope.mod_id,
+            generics: generics.clone(),
+            where_clause: where_clause.clone(),
+        };
+        Ok((generics.clone(), self.extend_scope(&scope, decls, true)?))
     }
 
     /// The bounds that the trait puts on its associated type `name`.
@@ -518,24 +612,14 @@ impl Sema {
         };
         let make = |s: &mut Self| {
             let text = String::from(s.tys.name(name));
-            let item = decl.items.iter().find_map(|item| match item {
+            let bounds = decl.items.iter().find_map(|item| match item {
                 TraitItem::Type {
-                    name: n,
-                    generics,
-                    bounds,
-                    where_clause,
-                    ..
-                } if *n == text => Some((generics, bounds, where_clause)),
+                    name: n, bounds, ..
+                } if *n == text => Some(bounds),
                 _ => None,
             });
-            let (generics, bounds, where_clause) = item.ok_or_else(no_item)?;
-            let scope = Rc::clone(&s.trait_info(tid)?.scope);
-            let decls = BoundDecls {
-                mod_id: scope.mod_id,
-                generics: generics.clone(),
-                where_clause: where_clause.clone(),
-            };
-            let scope = s.extend_scope(&scope, decls, true)?;
+            let bounds = bounds.ok_or_else(no_item)?;
+            let (generics, scope) = s.assoc_scope(tid, name)?;
             let mut notes = s.trait_notes(&decl);
             notes.parent = notes.params.len();
             notes.errors.clear();

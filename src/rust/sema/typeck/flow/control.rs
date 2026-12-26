@@ -22,8 +22,10 @@ pub(super) struct Exit {
     pub depth: usize,
     /// The number of the values that wait for it.
     pub waiting: usize,
-    /// The type of the value of the loop or block.
-    pub result: Typed,
+    /// Where the value of the loop or block goes.
+    pub to: Dest,
+    /// The values that each `break` gives.
+    pub values: Vec<Operand>,
 }
 
 /// A `try` block.
@@ -31,7 +33,9 @@ pub(super) struct Try {
     pub end: Point,
     pub depth: usize,
     pub waiting: usize,
-    pub result: Typed,
+    pub to: Dest,
+    /// The value of each failure.
+    pub values: Vec<Operand>,
 }
 
 /// The end of a function or a closure.
@@ -42,15 +46,21 @@ pub(super) struct Return {
     pub depth: usize,
 }
 
+/// Where the value of an expression goes. If it has several ways, each of its values does.
+#[derive(Clone, Copy)]
+pub(super) enum Dest {
+    /// It becomes one of this type.
+    Value(Typed),
+    /// It is the result of the function or closure.
+    Caller,
+}
+
 /// What the value of a block becomes before its temporaries end.
 #[derive(Clone, Copy)]
 pub(super) enum To {
     /// One of this type.
     Type(Ty),
-    /// One of this type with these lifetimes.
-    Value(Typed),
-    /// The result of the function or closure.
-    Caller,
+    Dest(Dest),
 }
 
 /// Where the flow goes on after a condition.
@@ -69,22 +79,56 @@ impl Builder<'_, '_> {
         }
     }
 
-    fn as_wanted(&mut self, value: Operand, to: To, span: Span) -> Operand {
+    /// The type of what goes to `to`.
+    pub(super) fn type_of(&self, to: Dest) -> Typed {
         match to {
-            To::Type(ty) => self.as_one_of(ty, value, span),
-            To::Value(to) => self.passed(value, Some(to), span),
-            To::Caller => {
+            Dest::Value(of) => of,
+            Dest::Caller => self.returns.to,
+        }
+    }
+
+    /// `value` goes to `to`. The result is what waits there.
+    pub(super) fn goes(&mut self, value: Operand, to: Dest, span: Span) -> Operand {
+        match to {
+            // Each of its ways has already led there.
+            _ if self.is_on() && value.of == self.type_of(to) => value,
+            Dest::Value(to) => self.passed(value, Some(to), span),
+            Dest::Caller => {
                 self.returned(value, span);
                 self.made(self.returns.to)
             }
         }
     }
 
+    /// Where `e` goes, if that is known and has the type of `e`.
+    pub(super) fn known_dest(&mut self, e: &Expr) -> Option<Dest> {
+        let expected = self.expected.take().filter(|x| x.0 == expr_key(e));
+        let ty = self.ty(e);
+        expected
+            .map(|x| x.1)
+            .filter(|to| self.type_of(*to).ty == ty)
+    }
+
+    /// Where the values of `e` go, which has several ways. Each of them is coerced itself
+    /// (Reference, `coerce.site.subexpr`).
+    pub(super) fn dest(&mut self, e: &Expr) -> Dest {
+        match self.known_dest(e) {
+            Some(to) => to,
+            None => Dest::Value(self.result(e)),
+        }
+    }
+
+    fn as_wanted(&mut self, value: Operand, to: To, span: Span) -> Operand {
+        match to {
+            To::Type(ty) => self.as_one_of(ty, value, span),
+            To::Dest(to) => self.goes(value, to, span),
+        }
+    }
+
     fn hint_tail(&mut self, tail: &Expr, to: To) {
         let to = match to {
             To::Type(_) => None,
-            To::Value(to) => Some(to),
-            To::Caller => Some(self.returns.to),
+            To::Dest(to) => Some(to),
         };
         self.hint(tail, to, None);
     }
@@ -96,7 +140,8 @@ impl Builder<'_, '_> {
             match &s.kind {
                 StmtKind::Expr { expr, .. } => {
                     self.enter(Kind::Temporaries);
-                    self.consume(expr)?;
+                    let value = self.consume(expr)?;
+                    self.discard(value);
                     self.leave();
                 }
                 StmtKind::Let(l) => self.let_statement(l)?,
@@ -128,11 +173,21 @@ impl Builder<'_, '_> {
     }
 
     /// The block of a branch or of a loop, whose temporaries end with it.
-    fn body(&mut self, b: &Block, to: Typed) -> Res<()> {
+    fn body(&mut self, b: &Block, to: Dest) -> Res<Operand> {
         self.enter(Kind::Temporaries);
-        self.block(b, To::Value(to))?;
+        let value = self.block(b, To::Dest(to))?;
         self.leave();
-        Ok(())
+        Ok(value)
+    }
+
+    /// The value of the branch `e`, which goes to `to` and outlasts the temporaries of the branch.
+    fn branch(&mut self, e: &Expr, to: Dest) -> Res<Operand> {
+        self.enter(Kind::Temporaries);
+        self.hint(e, Some(to), None);
+        let value = self.consume(e)?;
+        let value = self.goes(value, to, e.span);
+        self.leave();
+        Ok(value)
     }
 
     fn let_statement(&mut self, l: &LetStmt) -> Res<()> {
@@ -156,13 +211,14 @@ impl Builder<'_, '_> {
         if !l.is_super {
             self.enter(Kind::Temporaries);
         }
-        self.hint(init, to, None);
+        self.hint(init, to.map(Dest::Value), None);
         let place = self.scrutinee_as(init, &[&l.pat], to)?;
         self.tests(&l.pat, &place, init.span)?;
         if let Some(b) = &l.else_blk {
             let tested = self.at;
             self.at = self.after(tested);
-            self.body(b, self.cx.sema.tys.never.into())?;
+            let never = Dest::Value(self.cx.sema.tys.never.into());
+            self.body(b, never)?;
             // The block does not end.
             self.at = self.after(tested);
         }
@@ -234,35 +290,34 @@ impl Builder<'_, '_> {
         depth: usize,
         then: &Block,
         other: Option<&Expr>,
-        result: Typed,
-    ) -> Res<()> {
+        to: Dest,
+    ) -> Res<Operand> {
         self.at = at.yes;
-        self.body(then, result)?;
+        let value = self.body(then, to)?;
         self.leave_here(depth);
         let end = self.at;
         self.at = at.no;
         self.leave_all(depth);
-        if let Some(e) = other {
-            self.enter(Kind::Temporaries);
-            let value = self.consume(e)?;
-            self.pass(value, result, e.span);
-            self.leave();
-        }
+        let other = match other {
+            Some(e) => Some(self.branch(e, to)?),
+            None => None,
+        };
         self.join(&[end, self.at]);
-        Ok(())
+        Ok(self.meet([value].into_iter().chain(other), to))
     }
 
     pub(super) fn match_expr(
         &mut self,
         scrutinee: &Expr,
         arms: &[MatchArm],
-        result: Typed,
-    ) -> Res<()> {
+        to: Dest,
+    ) -> Res<Operand> {
         let pats: Vec<&Pat> = arms.iter().map(|a| &a.pat).collect();
         let place = self.scrutinee(scrutinee, &pats)?;
         let has_guard = self.is_on() && arms.iter().any(|a| a.guard.is_some());
         let outside = core::mem::replace(&mut self.examined, has_guard.then(Vec::new));
         let mut ends = Vec::with_capacity(arms.len());
+        let mut values = Vec::with_capacity(arms.len());
         for a in arms {
             let depth = self.scopes.depth();
             self.enter(Kind::Condition);
@@ -304,10 +359,7 @@ impl Builder<'_, '_> {
                 self.begun.clear();
             }
             let examined = self.examined.take();
-            self.enter(Kind::Temporaries);
-            let value = self.consume(&a.body)?;
-            self.pass(value, result, a.body.span);
-            self.leave();
+            values.push(self.branch(&a.body, to)?);
             self.examined = examined;
             self.leave_all(depth);
             ends.push(self.at);
@@ -316,30 +368,31 @@ impl Builder<'_, '_> {
         self.examined = outside;
         // Some arm matches.
         self.join(&ends);
-        Ok(())
+        Ok(self.meet(values, to))
     }
 
     /// Runs `body` as a loop with the head at the current point and the end `end`. The scopes
-    /// inside the loop at `depth` end with each round.
+    /// inside the loop at `depth` end with each round. The result is what each `break` gives.
     fn repeat(
         &mut self,
         label: Option<&String>,
         (head, end): (Point, Point),
         depth: usize,
         body: &Block,
-        result: Typed,
-    ) -> Res<()> {
+        to: Dest,
+    ) -> Res<Vec<Operand>> {
         self.exits.push(Exit {
             label: label.cloned(),
             head: Some(head),
             end,
             depth,
             waiting: self.in_flight.len(),
-            result,
+            to,
+            values: Vec::new(),
         });
-        self.body(body, self.cx.sema.tys.unit.into())?;
-        self.exits.pop();
-        Ok(())
+        let unit = Dest::Value(self.cx.sema.tys.unit.into());
+        self.body(body, unit)?;
+        Ok(self.exits.pop().map_or_else(Vec::new, |x| x.values))
     }
 
     fn head(&mut self) -> Point {
@@ -351,15 +404,15 @@ impl Builder<'_, '_> {
         &mut self,
         label: Option<&String>,
         body: &Block,
-        result: Typed,
-    ) -> Res<()> {
+        to: Dest,
+    ) -> Res<Operand> {
         let (head, end) = (self.head(), self.point());
         self.can_panic();
         let depth = self.scopes.depth();
-        self.repeat(label, (head, end), depth, body, result)?;
+        let values = self.repeat(label, (head, end), depth, body, to)?;
         self.edge(self.at, head);
         self.at = end;
-        Ok(())
+        Ok(self.meet(values, to))
     }
 
     /// `while`, whose condition is evaluated by `condition` in a scope with the body.
@@ -369,7 +422,7 @@ impl Builder<'_, '_> {
         condition: impl FnOnce(&mut Self) -> Res<Decided>,
         body: &Block,
     ) -> Res<()> {
-        let unit = Typed::from(self.cx.sema.tys.unit);
+        let unit = Dest::Value(self.cx.sema.tys.unit.into());
         let (head, end) = (self.head(), self.point());
         let depth = self.scopes.depth();
         self.enter(Kind::Condition);
@@ -386,7 +439,7 @@ impl Builder<'_, '_> {
     }
 
     pub(super) fn for_expr(&mut self, f: &ForExpr) -> Res<()> {
-        let unit = Typed::from(self.cx.sema.tys.unit);
+        let unit = Dest::Value(self.cx.sema.tys.unit.into());
         // The temporaries of the iterator expression live as long as the loop.
         self.enter(Kind::Temporaries);
         let iter = self.consume(&f.iter)?;
@@ -411,8 +464,8 @@ impl Builder<'_, '_> {
     }
 
     /// What `break` or `continue` leaves.
-    fn exit(&self, label: Option<&String>) -> Option<&Exit> {
-        let mut exits = self.exits.iter().rev();
+    fn exit(&mut self, label: Option<&String>) -> Option<&mut Exit> {
+        let mut exits = self.exits.iter_mut().rev();
         match label {
             Some(l) => exits.find(|x| x.label.as_ref() == Some(l)),
             None => exits.find(|x| x.head.is_some()),
@@ -420,7 +473,7 @@ impl Builder<'_, '_> {
     }
 
     /// A block that `break` can leave.
-    pub(super) fn labeled_block(&mut self, label: &str, block: &Block, result: Typed) -> Res<()> {
+    pub(super) fn labeled_block(&mut self, label: &str, block: &Block, to: Dest) -> Res<Operand> {
         let end = self.point();
         self.exits.push(Exit {
             label: Some(label.into()),
@@ -428,28 +481,34 @@ impl Builder<'_, '_> {
             end,
             depth: self.scopes.depth(),
             waiting: self.in_flight.len(),
-            result,
+            to,
+            values: Vec::new(),
         });
-        self.block(block, To::Value(result))?;
-        self.exits.pop();
+        let value = self.block(block, To::Dest(to))?;
+        let values = self.exits.pop().map_or_else(Vec::new, |x| x.values);
         self.edge(self.at, end);
         self.at = end;
-        Ok(())
+        Ok(self.meet(values.into_iter().chain([value]), to))
     }
 
     pub(super) fn break_expr(&mut self, label: Option<&String>, value: Option<&Expr>) -> Res<()> {
+        let to = self.exit(label).map(|x| x.to);
         let value = match value {
-            Some(e) => Some((self.consume(e)?, e.span)),
+            Some(e) => {
+                self.hint(e, to, None);
+                Some((self.consume(e)?, e.span))
+            }
             None => None,
         };
         let Some(exit) = self.exit(label) else {
             self.stop();
             return Ok(());
         };
-        let (end, depth, result) = (exit.end, exit.depth, exit.result);
-        let waiting = exit.waiting;
+        let (end, depth, waiting, to) = (exit.end, exit.depth, exit.waiting, exit.to);
         if let Some((value, span)) = value {
-            self.pass(value, result, span);
+            let value = self.goes(value, to, span);
+            let exit = self.exit(label);
+            exit.into_iter().for_each(|x| x.values.push(value));
         }
         self.drop_waiting(waiting);
         self.leave_to(depth, end);
@@ -469,6 +528,7 @@ impl Builder<'_, '_> {
 
     pub(super) fn return_expr(&mut self, value: Option<&Expr>) -> Res<()> {
         if let Some(e) = value {
+            self.hint(e, Some(Dest::Caller), None);
             let value = self.consume(e)?;
             self.returned(value, e.span);
         }
@@ -478,10 +538,13 @@ impl Builder<'_, '_> {
         Ok(())
     }
 
-    /// A failure leaves the innermost `try` block or the function.
-    pub(super) fn fail(&mut self) {
-        let (end, depth, waiting) = match self.tries.last() {
-            Some(t) => (t.end, t.depth, t.waiting),
+    /// A failure leaves the innermost `try` block or the function with `value`.
+    pub(super) fn fail(&mut self, value: Operand) {
+        let (end, depth, waiting) = match self.tries.last_mut() {
+            Some(t) => {
+                t.values.push(value);
+                (t.end, t.depth, t.waiting)
+            }
             None => (self.returns.end, self.returns.depth, 0),
         };
         let at = self.at;
@@ -491,24 +554,28 @@ impl Builder<'_, '_> {
         self.at = self.after(at);
     }
 
-    /// The type in which a failure is, and where that is.
-    pub(super) fn failure(&self) -> Typed {
-        self.tries.last().map_or(self.returns.to, |t| t.result)
+    /// Where a failure goes.
+    pub(super) fn failure(&self) -> Dest {
+        self.tries.last().map_or(Dest::Caller, |t| t.to)
     }
 
-    pub(super) fn try_block(&mut self, t: &TryBlockExpr, result: Typed) -> Res<()> {
+    pub(super) fn try_block(&mut self, t: &TryBlockExpr, to: Dest) -> Res<Operand> {
         let end = self.point();
         self.tries.push(Try {
             end,
             depth: self.scopes.depth(),
             waiting: self.in_flight.len(),
-            result,
+            to,
+            values: Vec::new(),
         });
-        let output = self.output_of_try(result, t.body.span);
-        self.block(&t.body, To::Value(output))?;
-        self.tries.pop();
+        let output = self.output_of_try(self.type_of(to), t.body.span);
+        let value = self.block(&t.body, To::Dest(Dest::Value(output)))?;
+        let failures = self.tries.pop().map_or_else(Vec::new, |t| t.values);
+        // It becomes one of the type of the block here.
+        self.arrives(value);
+        let value = self.made(self.type_of(to));
         self.edge(self.at, end);
         self.at = end;
-        Ok(())
+        Ok(self.meet(failures.into_iter().chain([value]), to))
     }
 }

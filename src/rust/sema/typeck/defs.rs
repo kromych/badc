@@ -237,8 +237,8 @@ pub(crate) enum UnnamedKind {
     AsyncBlock,
     /// The body of an async function.
     AsyncFn(Option<DefId>),
-    /// The body of an async closure.
-    AsyncBody,
+    /// The body of the async closure with this id.
+    AsyncBody(u32),
 }
 
 /// A type without a name in the source, and where it is.
@@ -274,6 +274,9 @@ pub(crate) struct ClosureDef {
     pub is_lending: bool,
     /// The function whose body contains the closure.
     pub owner: Option<DefId>,
+    /// The types of the values that a coroutine can hold while it waits, once something has
+    /// asked for them.
+    pub held: Option<Rc<[Ty]>>,
 }
 
 /// The outermost constructor of a type, by which impls are found.
@@ -876,8 +879,9 @@ impl Sema {
             lower.notes = notes.take();
             lower.note_trait_of_self();
             let lts = lower.noted(0);
-            lower.demand(Pred::Trait(tr.clone()), lts, &mut out);
+            lower.demand(Pred::Trait(tr.clone()), lts, Span::DUMMY, &mut out);
             *notes = lower.notes;
+            notes.iter_mut().for_each(|n| n.demands.end_outer());
         }
         for (i, decls) in scope.bounds.clone().iter().enumerate() {
             let mut at = Scope::clone(scope);
@@ -929,6 +933,7 @@ impl Sema {
             *notes = lower.notes;
             if let Some(n) = notes.as_mut().filter(|_| i < parents) {
                 n.errors.truncate(errors);
+                n.demands.end_outer();
             }
         }
         Ok(out.into())

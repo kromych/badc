@@ -14,7 +14,7 @@ use crate::hash::HashMap;
 use super::super::{Sema, TraitId};
 use super::defs::{AdtKind, Res};
 use super::lifetimes::Lt;
-use super::select::is_call;
+use super::select::{ASYNC_FN_MUT, is_call};
 use super::ty::*;
 use crate::rust::ast::TraitItem;
 
@@ -247,7 +247,10 @@ impl Parts<'_> {
     /// The arguments of a trait, `Self` first, and those of its associated type `name`.
     fn projection(&mut self, tid: TraitId, name: Symbol, args: &[Arg]) {
         if is_call(tid) {
-            return self.args(args, Variance::Invariant);
+            self.args(args, Variance::Invariant);
+            // The future of a call that borrows the callee has the lifetime of that.
+            let own = usize::from(tid == ASYNC_FN_MUT);
+            return self.lifetimes(own, Variance::Invariant);
         }
         let decl = Rc::clone(&self.sema.traits[tid.0 as usize].decl);
         let name = self.sema.tys.name(name);

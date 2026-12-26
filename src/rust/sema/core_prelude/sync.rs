@@ -936,7 +936,9 @@ pub mod sync {
     __shared_pointer!(Arc, ArcInner, __arc_ptr, __ArcCount, dyn crate::any::Any + Send + Sync);
 
     impl<T: ?Sized + crate::error::Error> crate::error::Error for Arc<T> {
-        fn source(&self) -> crate::option::Option<&dyn crate::error::Error> { (**self).source() }
+        fn source(&self) -> crate::option::Option<&(dyn crate::error::Error + 'static)> {
+            (**self).source()
+        }
         fn cause(&self) -> crate::option::Option<&dyn crate::error::Error> { (**self).cause() }
     }
 

@@ -57,6 +57,15 @@ impl Borrows<'_, '_> {
         }
     }
 
+    /// The same for what it demands of parameters, and not for what has to outlive `'static`.
+    pub(super) fn assume_between(&mut self, live: &Live) {
+        for (longer, shorter) in self.relations_of(live) {
+            if shorter != Life::STATIC {
+                self.know_part(longer, shorter);
+            }
+        }
+    }
+
     /// Something relies on the type being well-formed.
     pub(super) fn demand_well_formed(&mut self, live: &Live) {
         for (longer, shorter) in self.relations_of(live) {
@@ -124,7 +133,7 @@ impl Borrows<'_, '_> {
             }
             reasons.push(reason);
         }
-        self.lives.one_of(reasons);
+        self.lives.one_of(Some(live.ty), reasons);
     }
 
     /// The lifetimes that a value of the type `of` needs, each with the number of its position,

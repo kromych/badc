@@ -958,7 +958,7 @@ pub mod boxed {
     }
 
     impl<T: crate::error::Error> crate::error::Error for Box<T> {
-        fn source(&self) -> crate::option::Option<&dyn crate::error::Error> {
+        fn source(&self) -> crate::option::Option<&(dyn crate::error::Error + 'static)> {
             (**self).source()
         }
         fn cause(&self) -> crate::option::Option<&dyn crate::error::Error> {

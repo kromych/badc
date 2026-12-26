@@ -1131,34 +1131,43 @@ impl<'a> Parser<'a> {
 
     fn parse_extern_block(&mut self) -> Result<ExternBlock, RustError> {
         let start = self.cur().span;
-        let _ = self.eat_kw(Kw::Unsafe);
+        let is_unsafe = self.eat_kw(Kw::Unsafe);
         self.expect_kw(Kw::Extern)?;
         let abi = self.parse_abi()?;
         self.expect(&TokenKind::LBrace)?;
         let _ = self.parse_inner_attrs()?;
-        let mut items = Vec::new();
-        self.parse_body(&mut items, Self::parse_extern_item)?;
-        for item in &mut items {
+        let mut parsed = Vec::new();
+        self.parse_body(&mut parsed, Self::parse_extern_item)?;
+        let end = self.expect(&TokenKind::RBrace)?;
+        let mut block = ExternBlock {
+            is_unsafe,
+            items: Vec::with_capacity(parsed.len()),
+            qualified: Vec::new(),
+            span: start.merge(end),
+        };
+        for (is_qualified, mut item) in parsed {
             if let ItemKind::Fn(f) = &mut item.kind {
                 f.call.abi = abi;
             }
+            if is_qualified {
+                block.qualified.push(item.span);
+            }
+            block.items.push(item);
         }
-        let end = self.expect(&TokenKind::RBrace)?;
-        Ok(ExternBlock {
-            items,
-            span: start.merge(end),
-        })
+        Ok(block)
     }
 
+    /// Adds an item, and whether it says `safe` or `unsafe`.
     fn parse_extern_item(
         &mut self,
         attrs: Vec<Attr>,
-        items: &mut Vec<Item>,
+        items: &mut Vec<(bool, Item)>,
     ) -> Result<(), RustError> {
         let start = self.cur().span;
         let vis = self.parse_vis()?;
         let is_safe = matches!(&self.cur().kind, TokenKind::Ident(s) if s == "safe");
-        if is_safe || self.at_kw(Kw::Unsafe) {
+        let is_qualified = is_safe || self.at_kw(Kw::Unsafe);
+        if is_qualified {
             self.advance();
         }
         let (kind, span) = if self.at_kw(Kw::Static) {
@@ -1179,14 +1188,15 @@ impl<'a> Parser<'a> {
             let span = decl.span;
             (ItemKind::Fn(Box::new(decl)), span)
         };
-        items.push(Item {
+        let item = Item {
             attrs,
             vis,
             is_default: false,
             kind,
             span,
             blocks: ThinVec::new(),
-        });
+        };
+        items.push((is_qualified, item));
         Ok(())
     }
 

@@ -1,0 +1,576 @@
+//! What declarations demand of lifetimes: the items of an impl keep what those of the trait
+//! promise (Reference, `items.impl.trait`), and the types that others rely on are well-formed.
+
+use alloc::rc::Rc;
+use alloc::vec::Vec;
+
+use super::super::super::{Sema, TraitId};
+use super::super::body::BodyTypes;
+use super::super::declared::{DefLifetimes, ImplId, ImplLifetimes, TraitLifetimes};
+use super::super::defs::{Def, DefId, Res, Scope};
+use super::super::flow::{Event, Flow, Node};
+use super::super::lifetimes::{Lt, LtPred};
+use super::super::select::Cx;
+use super::super::ty::*;
+use super::Borrows;
+use super::bounds::{Given, Known};
+use super::lives::{Cause, Life, Live, Origin};
+use super::normal::Rest;
+use crate::rust::ast::{ImplBlock, ItemKind, LifetimeName, LifetimeParam, TraitItem};
+use crate::rust::diag::{Phase, RustError};
+use crate::rust::span::Span;
+
+/// The message for a demand that a declaration does not meet.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Blame {
+    /// Whatever does not live long enough.
+    All(&'static str),
+    /// A lifetime does not. For type parameters and associated types there is a message of its
+    /// own.
+    Lifetimes(&'static str),
+}
+
+/// The trait that an impl is for, in the parameters of the impl.
+pub(super) struct Header {
+    args: Args,
+    given: Given,
+}
+
+impl Header {
+    /// The types among the arguments.
+    fn types(&self) -> impl Iterator<Item = Live> {
+        let types = self.args.iter().zip(&self.given.args);
+        types.filter_map(|(arg, lives)| {
+            let lives = lives.clone();
+            Some(Live {
+                ty: arg.ty()?,
+                lives,
+            })
+        })
+    }
+}
+
+impl<'u, 'a> Borrows<'u, 'a> {
+    /// For a declaration in `scope` with the lifetime parameters `count`.
+    fn of_item(cx: &'u mut Cx<'a>, out: &'u BodyTypes, scope: &Rc<Scope>, count: usize) -> Self {
+        let mut b = Self::new(cx, out, None, scope);
+        b.is_on = true;
+        let generics = Rc::clone(&scope.generics);
+        b.own_args = generics.identity(&mut b.cx.sema.tys).into();
+        for i in 0..count as u32 {
+            let life = b.lives.add(Origin::Param(i));
+            b.own.lifetimes.push(life);
+        }
+        b.add_types(generics.params.len());
+        b
+    }
+
+    /// Reports what `f` demands and the declaration does not say.
+    fn check_item(&mut self, span: Span, blame: Blame, f: impl FnOnce(&mut Self)) {
+        self.lives.cause = Cause::always(span);
+        self.done = Default::default();
+        self.blame = Some(blame);
+        f(self);
+        let mut flow = Flow::default();
+        flow.nodes.push(Node {
+            event: Event::None,
+            span,
+        });
+        let _ = self.solve(&flow, 0..1);
+        self.lives.flows.clear();
+        self.lives.choices.clear();
+        self.blame = None;
+    }
+
+    /// The bounds of an impl hold, and the types in its header are well-formed. The result is
+    /// the trait that it is for.
+    pub(super) fn assume_impl(&mut self, header: &TraitRef, of: &ImplLifetimes) -> Option<Header> {
+        let (args, given) = (Rc::clone(&self.own_args), self.own.clone());
+        self.assume_demands(&of.demands, &args, &given);
+        let self_ty = self.instance(&of.self_ty, &args, &given);
+        self.assume(&self_ty);
+        self.assume_header(header, of)
+    }
+
+    pub(super) fn assume_header(
+        &mut self,
+        header: &TraitRef,
+        of: &ImplLifetimes,
+    ) -> Option<Header> {
+        let (args, given) = (Rc::clone(&self.own_args), self.own.clone());
+        let p = LtPred {
+            pred: Pred::Trait(header.clone()),
+            lts: Rc::clone(&of.of_trait),
+            span: Span::DUMMY,
+        };
+        let header = self.goal(&p, &args, &given);
+        let Pred::Trait(tr) = &header.pred else {
+            return None;
+        };
+        let header = self.header_of(tr, &header.lives);
+        header.types().for_each(|live| self.assume(&live));
+        Some(header)
+    }
+
+    /// The parts of the trait `tr` with the lifetimes `lives`.
+    fn header_of(&mut self, tr: &TraitRef, lives: &[Life]) -> Header {
+        let decl = &self.cx.sema.traits[tr.trait_id.0 as usize].decl;
+        let own = decl.generics.lifetimes.len();
+        let mut rest = Rest(lives);
+        let mut given = Given::default();
+        for (i, arg) in tr.args.iter().enumerate() {
+            let count = arg.ty().map_or(0, |ty| self.count(ty));
+            given.args.push(rest.take(count).to_vec());
+            if i == 0 {
+                given.lifetimes = rest.take(own).to_vec();
+            }
+        }
+        let args = Rc::clone(&tr.args);
+        Header { args, given }
+    }
+
+    /// Reports the types in `bounds` that are not well-formed, and the traits that are not for
+    /// their arguments.
+    fn check_bounds<'d>(&mut self, bounds: impl IntoIterator<Item = &'d LtPred>) {
+        let (args, given) = (Rc::clone(&self.own_args), self.own.clone());
+        for p in bounds {
+            if !self.is_trivial(&p.pred) {
+                let blame = Blame::Lifetimes("lifetime bound not satisfied");
+                self.check_item(p.span, blame, |b| b.demand_bound(p, &args, &given));
+            }
+        }
+    }
+
+    fn demand_bound(&mut self, p: &LtPred, args: &[Arg], given: &Given) {
+        let Known { pred, lives } = self.as_written(p, args, given);
+        match &pred {
+            Pred::Trait(tr) => {
+                let header = self.header_of(tr, &lives);
+                for ty in header.types() {
+                    self.demand_known(&[ty]);
+                }
+                self.demand_clauses(tr.trait_id, &header);
+            }
+            &Pred::Proj(p, ty) => {
+                let lives = lives[self.count(p)..].to_vec();
+                self.demand_well_formed(&Live { ty, lives });
+            }
+            Pred::Fn(f) => {
+                let mut rest = Rest(&lives[self.count(f.callee)..]);
+                let mut types = Vec::new();
+                for &ty in f.params.iter().chain([&f.ret]) {
+                    let lives = rest.take(self.count(ty)).to_vec();
+                    types.push(Live { ty, lives });
+                }
+                let ret = types.pop().expect("a function has a result");
+                self.demand_known(&types);
+                self.demand_well_formed(&ret);
+            }
+        }
+    }
+
+    /// Demands that the arguments of a bound are well-formed. A bound for all lifetimes is one for
+    /// those with which its arguments are.
+    fn demand_known(&mut self, args: &[Live]) {
+        let mut is_known = true;
+        for live in args {
+            let shape = self.shape(live.ty);
+            let mut lives = shape.positions.iter().zip(&live.lives);
+            is_known &= lives.all(|(p, l)| !l.is_bound() || l.is_bound_within(p.depth));
+        }
+        if is_known {
+            args.iter().for_each(|live| self.demand_well_formed(live));
+        }
+    }
+
+    /// Demands what the trait `tid` demands of its parameters.
+    fn demand_clauses(&mut self, tid: TraitId, header: &Header) {
+        let clauses = self.cx.sema.trait_clauses(tid, None);
+        let Some(clauses) = self.ok(clauses) else {
+            return;
+        };
+        let (preds, outlives) = clauses.own();
+        let mut lives = header.given.args.iter().flatten();
+        let has_bound = lives.any(|l| l.is_bound());
+        let has_bound = has_bound || header.given.lifetimes.iter().any(|l| l.is_bound());
+        // Bounds on what a binder has are looked at where the bound is used.
+        let preds = if has_bound { &[] } else { preds };
+        self.demand_all((preds, outlives), &header.args, &header.given);
+    }
+
+    /// The arguments of an item of the trait: those of the trait, and the parameters of the item
+    /// itself, which are the last ones here.
+    fn with_own(&self, header: &Header, lifetimes: usize, params: usize) -> (Args, Given) {
+        let mut given = header.given.clone();
+        let own = &self.own;
+        given
+            .lifetimes
+            .extend_from_slice(&own.lifetimes[own.lifetimes.len() - lifetimes..]);
+        given
+            .args
+            .extend_from_slice(&own.args[own.args.len() - params..]);
+        let own = &self.own_args[self.own_args.len() - params..];
+        let args = header.args.iter().chain(own).copied().collect();
+        (args, given)
+    }
+
+    /// The function `of` of the impl can be used as the function `like` of the trait.
+    fn check_method(
+        &mut self,
+        header: &Header,
+        (of, span): (&DefLifetimes, Span),
+        (like, params): (&DefLifetimes, usize),
+    ) {
+        let own = like.params.len() - like.parent;
+        let (args, given) = self.with_own(header, own, params);
+        self.assume_demands(&like.demands, &args, &given);
+        self.assume_types_of(like, &args, &given);
+        let mut of_impl = self.own.clone();
+        of_impl.lifetimes.truncate(of.parent);
+        for _ in of.parent..of.params.len() {
+            of_impl.lifetimes.push(self.lives.open());
+        }
+        let impl_args = Rc::clone(&self.own_args);
+        let stricter = Blame::All("impl has stricter requirements than trait");
+        self.check_item(span, stricter, |b| {
+            b.demand(&of.demands, &impl_args, &of_impl);
+        });
+        let other = Blame::All("method not compatible with trait");
+        self.check_item(span, other, |b| {
+            for (from, to) in like.inputs.iter().zip(&of.inputs) {
+                let from = b.instance(from, &args, &given);
+                let to = b.instance(to, &impl_args, &of_impl);
+                b.used_as(&from, &to);
+            }
+            let from = b.instance(&of.output, &impl_args, &of_impl);
+            let to = b.instance(&like.output, &args, &given);
+            b.used_as(&from, &to);
+            for opaque in &like.opaques {
+                b.demand(&opaque.demands, &args, &given);
+            }
+        });
+    }
+
+    /// A value of the type `from` is used as one of the type `to`.
+    fn used_as(&mut self, from: &Live, to: &Live) {
+        if from.ty == to.ty {
+            self.flow(from.ty, &from.lives, &to.lives);
+        }
+    }
+}
+
+/// An associated function or type of an impl, and the item of the trait that it is.
+struct Pair {
+    own: DefId,
+    of_trait: u32,
+}
+
+impl Sema {
+    /// Runs `f` with what the declaration in `scope` can use. The result are the errors.
+    fn with_item(
+        &mut self,
+        (scope, preds): (&Rc<Scope>, &[Pred]),
+        lifetimes: usize,
+        f: impl FnOnce(&mut Borrows<'_, '_>),
+    ) -> Vec<RustError> {
+        let krate = Rc::clone(self.crate_of(scope.mod_id));
+        let mut cx = Cx::new(self, preds);
+        cx.krate = Some(krate);
+        let out = BodyTypes::default();
+        let mut b = Borrows::of_item(&mut cx, &out, scope, lifetimes);
+        f(&mut b);
+        b.errors
+    }
+
+    /// The demands on lifetimes that the trait impl `i` does not meet.
+    pub(in super::super) fn impl_lifetime_errors(&mut self, i: usize) -> Vec<RustError> {
+        // Whatever keeps the lifetimes from being known is reported elsewhere.
+        self.find_impl_errors(i).unwrap_or_default()
+    }
+
+    fn find_impl_errors(&mut self, i: usize) -> Res<Vec<RustError>> {
+        let info = self.trait_impl(i)?;
+        let of = self.impl_lifetimes(ImplId::Trait(i))?;
+        let block = Rc::clone(&self.trait_impls[i].block);
+        let Some(header) = info.trait_ref.clone().filter(|_| !block.is_negative) else {
+            return Ok(Vec::new());
+        };
+        if !of.errors.is_empty() {
+            return Ok(Vec::new());
+        }
+        let of_trait = self.trait_lifetimes(header.trait_id)?;
+        let place = (&info.scope, &info.preds[..]);
+        let mut errors = self.with_item(place, of.params.len(), |b| {
+            if let Some(h) = b.assume_impl(&header, &of) {
+                let blame = Blame::Lifetimes("lifetime bound not satisfied");
+                b.check_item(block.target.span, blame, |b| {
+                    b.demand(&of_trait.demands, &h.args, &h.given);
+                    b.demand_clauses(header.trait_id, &h);
+                });
+                b.check_bounds(&of.demands.preds);
+            }
+        });
+        for k in 0..block.items.len() {
+            let name = match &block.items[k].kind {
+                ItemKind::Fn(f) => &f.name,
+                ItemKind::TypeAlias(a) => &a.name,
+                _ => continue,
+            };
+            let items = &self.traits[header.trait_id.0 as usize].decl.items;
+            let is_it = |t: &TraitItem| match t {
+                TraitItem::Fn(f) => f.name == *name,
+                TraitItem::Type { name: n, .. } => n == name,
+                _ => false,
+            };
+            let Some(t) = items.iter().position(is_it) else {
+                continue;
+            };
+            let own = self.def_id(Def::ImplItem(i, k as u32));
+            let of_trait = t as u32;
+            let pair = Pair { own, of_trait };
+            errors.extend(self.find_item_errors(pair, &block, (&header, &of), k)?);
+        }
+        Ok(errors)
+    }
+
+    fn find_item_errors(
+        &mut self,
+        pair: Pair,
+        block: &ImplBlock,
+        (header, of): (&TraitRef, &ImplLifetimes),
+        k: usize,
+    ) -> Res<Vec<RustError>> {
+        let info = self.def_info(pair.own)?;
+        let own = self.def_lifetimes(pair.own)?;
+        if !own.errors.is_empty() {
+            return Ok(Vec::new());
+        }
+        // The information about an alias leaves out the bounds that it can use.
+        let preds = self.preds_of(&info.scope)?;
+        let place = (&info.scope, &preds[..]);
+        let params = info.generics.params.len() - info.generics.parent;
+        match &block.items[k].kind {
+            ItemKind::TypeAlias(a) => {
+                let name = self.tys.symbol(&a.name);
+                let like = self.assoc_lifetimes(header.trait_id, name)?;
+                let clauses = self.trait_clauses(header.trait_id, Some(name))?;
+                let mut errors = self.unconstrained_lifetimes(block, of, &own);
+                errors.extend(self.with_item(place, own.params.len(), |b| {
+                    let Some(h) = b.assume_impl(header, of) else {
+                        return;
+                    };
+                    let count = own.params.len() - own.parent;
+                    let (args, given) = b.with_own(&h, count, params);
+                    b.assume_demands(&clauses, &args, &given);
+                    let (own_args, own_given) = (Rc::clone(&b.own_args), b.own.clone());
+                    let stricter = Blame::All("impl has stricter requirements than trait");
+                    b.check_item(a.ty.span, stricter, |b| {
+                        b.demand(&own.demands, &own_args, &own_given);
+                    });
+                    let blame = Blame::Lifetimes("lifetime bound not satisfied");
+                    b.check_item(a.ty.span, blame, |b| {
+                        let live = b.instance(&own.output, &own_args, &own_given);
+                        b.demand_well_formed(&live);
+                        b.demand(&like.demands, &args, &given);
+                    });
+                    b.check_bounds(own.demands.own().0);
+                }));
+                Ok(errors)
+            }
+            ItemKind::Fn(f) => {
+                let like = self.def_id(Def::Trait(header.trait_id, pair.of_trait));
+                let of_trait = self.def_info(like)?;
+                let like = self.def_lifetimes(like)?;
+                let is_like = of_trait.generics.params.len() - of_trait.generics.parent == params;
+                if !is_like || !like.errors.is_empty() || like.inputs.len() != own.inputs.len() {
+                    return Ok(Vec::new());
+                }
+                let early = |d: &DefLifetimes| {
+                    let own = &d.is_late[d.parent..];
+                    own.iter().filter(|is_late| !**is_late).count()
+                };
+                if early(&own) != early(&like) {
+                    let first = f.generics.lifetimes.first();
+                    let span = first.map_or(f.name_span, |l| l.lifetime.span);
+                    let message = "lifetime parameters do not match the trait definition";
+                    return Ok(alloc::vec![RustError::new(Phase::Sema, span, message)]);
+                }
+                let lifetimes = own.parent + like.params.len() - like.parent;
+                Ok(self.with_item(place, lifetimes, |b| {
+                    if let Some(h) = b.assume_impl(header, of) {
+                        b.check_method(&h, (&own, f.name_span), (&like, params));
+                    }
+                }))
+            }
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    /// An associated type can only depend on lifetimes of the impl that tell which impl it is
+    /// (Reference, `items.impl.generics.constraint`).
+    fn unconstrained_lifetimes(
+        &mut self,
+        block: &ImplBlock,
+        of: &ImplLifetimes,
+        value: &DefLifetimes,
+    ) -> Vec<RustError> {
+        let is_projection = |p: &&LtPred| matches!(p.pred, Pred::Proj(..));
+        let told = of.demands.preds.iter().filter(is_projection);
+        let told = told.flat_map(|p| p.lts.iter());
+        let told = told.chain(of.self_ty.lts.iter()).chain(of.of_trait.iter());
+        let told: Vec<Lt> = told.copied().collect();
+        let declared = block.generics.lifetimes.iter().enumerate();
+        let open = declared.filter(|(i, _)| {
+            let lt = Lt::Param(*i as u32);
+            value.output.lts.contains(&lt) && !told.contains(&lt)
+        });
+        let error = |(_, l): (usize, &LifetimeParam)| {
+            let LifetimeName::Named(name) = &l.lifetime.name else {
+                return None;
+            };
+            let message = alloc::format!(
+                "the lifetime parameter `'{name}` is not constrained by the impl trait, self \
+                 type, or predicates"
+            );
+            Some(RustError::new(Phase::Sema, l.lifetime.span, message))
+        };
+        open.filter_map(error).collect()
+    }
+
+    /// The demands on lifetimes of the bounds of the function `id`, or of the type of a constant.
+    /// An `impl Fn(T)` type in the result demands nothing: whoever calls the value has a `T`.
+    pub(in super::super) fn item_bound_errors(&mut self, id: DefId) -> Vec<RustError> {
+        let find = |s: &mut Self| -> Res<Vec<RustError>> {
+            let def = s.def(id);
+            let (is_fn, sized) = (s.fn_decl(def).is_some(), s.lang().sized);
+            // Those of an associated type are looked at with its impl or trait.
+            if !is_fn && !s.is_constant(id) {
+                return Ok(Vec::new());
+            }
+            let (info, of) = (s.def_info(id)?, s.def_lifetimes(id)?);
+            let opaques = of.opaques.iter().flat_map(|o| &o.demands.preds);
+            let opaques = opaques.filter(|p| !matches!(p.pred, Pred::Fn(_)));
+            let says_more = |p: &&LtPred| match &p.pred {
+                Pred::Trait(t) => Some(t.trait_id) != sized,
+                _ => true,
+            };
+            let bounds = of.demands.own().0.iter().chain(opaques).filter(says_more);
+            let bounds: Vec<&LtPred> = bounds.collect();
+            let has_params = s.tys.has(of.output.ty, HAS_PARAM);
+            let type_matters = !is_fn && (has_params || !of.output.lts.is_empty());
+            if bounds.is_empty() && !type_matters || !of.errors.is_empty() {
+                return Ok(Vec::new());
+            }
+            let whole = s.item_name(def).1;
+            let place = (&info.scope, &info.preds[..]);
+            Ok(s.with_item(place, of.params.len(), |b| {
+                if b.assume_declared(id, &of).is_err() {
+                    return;
+                }
+                b.check_bounds(bounds);
+                if type_matters {
+                    let blame = Blame::Lifetimes("lifetime bound not satisfied");
+                    b.check_item(whole, blame, |b| {
+                        let (args, given) = (Rc::clone(&b.own_args), b.own.clone());
+                        let live = b.instance(&of.output, &args, &given);
+                        b.demand_well_formed(&live);
+                    });
+                }
+            }))
+        };
+        find(self).unwrap_or_default()
+    }
+
+    /// The same for the bounds of an inherent impl.
+    pub(in super::super) fn inherent_bound_errors(&mut self, i: usize) -> Vec<RustError> {
+        let find = |s: &mut Self| -> Res<Vec<RustError>> {
+            let info = s.inherent_impl(i)?;
+            let of = s.impl_lifetimes(ImplId::Inherent(i))?;
+            if of.demands.preds.is_empty() || !of.errors.is_empty() {
+                return Ok(Vec::new());
+            }
+            let place = (&info.scope, &info.preds[..]);
+            Ok(s.with_item(place, of.params.len(), |b| {
+                let (args, given) = (Rc::clone(&b.own_args), b.own.clone());
+                b.assume_demands(&of.demands, &args, &given);
+                let self_ty = b.instance(&of.self_ty, &args, &given);
+                b.assume(&self_ty);
+                b.check_bounds(&of.demands.preds);
+            }))
+        };
+        find(self).unwrap_or_default()
+    }
+
+    /// The same for the trait `tid` and its associated types.
+    pub(in super::super) fn trait_bound_errors(&mut self, tid: TraitId) -> Vec<RustError> {
+        let find = |s: &mut Self| -> Res<Vec<RustError>> {
+            let of = s.trait_lifetimes(tid)?;
+            if !of.errors.is_empty() {
+                return Ok(Vec::new());
+            }
+            let scope = Rc::clone(&s.trait_info(tid)?.scope);
+            let mut errors = s.errors_in_bounds((tid, None), &scope, &of)?;
+            let decl = Rc::clone(&s.traits[tid.0 as usize].decl);
+            for item in &decl.items {
+                let TraitItem::Type { name, .. } = item else {
+                    continue;
+                };
+                let name = s.tys.symbol(name);
+                let of = s.assoc_lifetimes(tid, name)?;
+                if of.errors.is_empty() {
+                    let (_, scope) = s.assoc_scope(tid, name)?;
+                    errors.extend(s.errors_in_bounds((tid, Some(name)), &scope, &of)?);
+                }
+            }
+            Ok(errors)
+        };
+        find(self).unwrap_or_default()
+    }
+
+    fn errors_in_bounds(
+        &mut self,
+        (tid, name): (TraitId, Option<Symbol>),
+        scope: &Rc<Scope>,
+        of: &TraitLifetimes,
+    ) -> Res<Vec<RustError>> {
+        let clauses = self.trait_clauses(tid, name)?;
+        let preds = self.preds_of(scope)?;
+        Ok(self.with_item((scope, &preds[..]), of.params.len(), |b| {
+            let (args, given) = (Rc::clone(&b.own_args), b.own.clone());
+            b.assume_demands(&clauses, &args, &given);
+            b.check_bounds(of.demands.preds.iter().chain(clauses.own().0));
+        }))
+    }
+
+    /// The demands on lifetimes that the fields of the type `id` do not meet. Those between the
+    /// parameters are bounds that the type has without saying so; only what has to outlive
+    /// `'static` needs one (Reference, `trait-bounds.implied`).
+    pub(in super::super) fn field_lifetime_errors(&mut self, id: AdtId) -> Vec<RustError> {
+        let find = |s: &mut Self| -> Res<Vec<RustError>> {
+            let decl = s.adt_decl(id)?;
+            let scope = s.decl_scope(id, &decl)?;
+            let preds = s.adt_preds(id)?;
+            let of = s.adt_lifetimes(id)?;
+            if !of.errors.is_empty() {
+                return Ok(Vec::new());
+            }
+            let count = decl.generics.lifetimes.len();
+            let variants = decl.variants();
+            let spans = variants.iter().flat_map(|v| v.fields.iter());
+            let spans: Vec<Span> = spans.map(|f| f.ty.span).collect();
+            Ok(s.with_item((&scope, &preds[..]), count, |b| {
+                let (args, given) = (Rc::clone(&b.own_args), b.own.clone());
+                b.assume_demands(&of.demands, &args, &given);
+                let fields = of.fields.iter().flatten();
+                let fields: Vec<Live> = fields.map(|f| b.instance(f, &args, &given)).collect();
+                fields.iter().for_each(|live| b.assume_between(live));
+                for (live, span) in fields.iter().zip(spans) {
+                    let blame = Blame::Lifetimes("lifetime bound not satisfied");
+                    b.check_item(span, blame, |b| b.demand_well_formed(live));
+                }
+                b.check_bounds(&of.demands.preds);
+            }))
+        };
+        find(self).unwrap_or_default()
+    }
+}

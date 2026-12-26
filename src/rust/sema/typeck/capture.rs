@@ -8,7 +8,7 @@ use crate::hash::HashMap;
 
 use super::body::*;
 use super::defs::*;
-use super::flow::{self, Access, ClosureCall, Event, Flow, Region, Root};
+use super::flow::{self, Access, ClosureCall, Event, Flow, Point, Region, Root};
 use super::select::{Cx, Holds};
 use super::ty::*;
 use crate::rust::ast::*;
@@ -112,6 +112,10 @@ pub(super) fn analyze(
 ) -> Vec<(Key, FnKind)> {
     // From here on the closures are looked up among the finished ones.
     cx.closures.clear();
+    // The regions inside of others come first.
+    let region_of = |p: Point| flow.regions.iter().find(|r| r.points.contains(&p.0));
+    let waiting = flow.waits.iter().filter_map(|w| region_of(w.at));
+    let waiting: Vec<u32> = waiting.map(|r| r.id).collect();
     let mut inner: HashMap<u32, u32> = HashMap::default();
     for region in &flow.regions {
         let info = &out.closures[&region.id];
@@ -141,6 +145,7 @@ pub(super) fn analyze(
                 }
                 Event::Capture(id) => uses.capture(*id),
                 Event::None
+                | Event::Name(_)
                 | Event::Declare(_)
                 | Event::Drop(_)
                 | Event::End(_)
@@ -165,6 +170,7 @@ pub(super) fn analyze(
             futures: info.futures,
             is_lending: false,
             owner,
+            held: (!waiting.contains(&region.id)).then(|| Rc::new([]) as Rc<[Ty]>),
         };
         if let Some(f) = info.futures {
             def.is_lending = futures(cx, f, &info.locals, &def);

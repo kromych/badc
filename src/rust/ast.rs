@@ -1097,7 +1097,10 @@ pub struct StaticDecl {
 
 #[derive(Debug, Clone)]
 pub struct ExternBlock {
+    pub is_unsafe: bool,
     pub items: Vec<Item>,
+    /// The items that say `safe` or `unsafe`.
+    pub qualified: Vec<Span>,
     pub span: Span,
 }
 

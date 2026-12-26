@@ -122,6 +122,21 @@ impl<'a> Check<'a> {
         }
     }
 
+    /// Only types and traits have defaults for their parameters.
+    fn no_defaults(&mut self, params: &[GenericParam]) {
+        for p in params {
+            let has_default = match p {
+                GenericParam::Type(p) => p.default.is_some(),
+                GenericParam::Const(p) => p.default.is_some(),
+            };
+            if has_default {
+                let message = "defaults for generic parameters are not allowed here";
+                let error = RustError::new(Phase::Sema, p.span(), message);
+                self.errors.push(error);
+            }
+        }
+    }
+
     /// The type of a const parameter (Reference, `items.generics.const.allowed-types`).
     fn const_param(&mut self, scope: &Rc<Scope>, te: &TypeExpr) {
         let Ok(ty) = Lower::new(self.cx.sema, scope).ty(te) else {
@@ -468,6 +483,7 @@ impl Sema {
             return check.errors;
         };
         check.generics(&info.scope, &decl.generics, &decl.where_clause);
+        check.no_defaults(&decl.generics);
         for (&ty, p) in info.sig.params.iter().zip(decl.params.iter()) {
             match p {
                 FnParam::SelfParam { span, .. } => check.ty(ty, *span),
@@ -510,6 +526,7 @@ impl Sema {
         let block = Rc::clone(&self.generic_impls[idx].block);
         let mut check = Check::new(self, &info.preds, info.scope.mod_id);
         check.generics(&info.scope, &block.generics, &block.where_clause);
+        check.no_defaults(&block.generics);
         check.written(&info.scope, info.self_ty, &block.target);
         let mut errors = check.errors;
         errors.append(&mut self.unconstrained_params(&info, &block.generics));
@@ -536,6 +553,7 @@ impl Sema {
         let mod_id = info.scope.mod_id;
         let mut check = Check::new(self, &info.preds, mod_id);
         check.generics(&info.scope, &block.generics, &block.where_clause);
+        check.no_defaults(&block.generics);
         check.written(&info.scope, info.self_ty, &block.target);
         for ty in tr.args[1..].iter().filter_map(Arg::ty) {
             check.ty(ty, block.trait_span);

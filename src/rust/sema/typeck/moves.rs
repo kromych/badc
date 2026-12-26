@@ -10,7 +10,7 @@ use crate::hash::HashMap;
 
 use super::body::*;
 use super::capture::{Mode, call_access, captures_of, has_destructor, taken};
-use super::flow::{Access, Event, Flow, Overloaded, Place, Root, Step};
+use super::flow::{Access, Event, Flow, Place, Root, Step};
 use super::select::Cx;
 use super::ty::*;
 use crate::rust::ast::FnKind;
@@ -154,6 +154,9 @@ pub(super) fn check(cx: &mut Cx<'_>, out: &BodyTypes, flow: &Flow) -> Vec<RustEr
         // Nothing leads to a point without a state.
         if let Some(state) = state {
             let mut state = state.clone();
+            if let Event::Capture(id) = flow.nodes[i].event {
+                c.check_named(id, &state);
+            }
             for (place, access) in uses.at(i) {
                 c.check(place, *access, i as u32, &state);
                 c.apply(place, *access, &mut state);
@@ -187,10 +190,29 @@ impl Check<'_, '_> {
                 }
             }
             Event::None
+            | Event::Name(_)
             | Event::Declare(_)
             | Event::Drop(_)
             | Event::End(_)
             | Event::Activate(_) => {}
+        }
+    }
+
+    /// What the patterns of a closure name has a value where the closure is made (Reference,
+    /// `type.closure.capture.precision.wildcard.initialized`).
+    fn check_named(&mut self, id: u32, state: &State) {
+        let Some(region) = self.flow.regions.iter().find(|r| r.id == id) else {
+            return;
+        };
+        let own = self.out.closures[&id].locals.clone();
+        for i in region.points.clone() {
+            let node = &self.flow.nodes[i as usize];
+            if let Event::Name(place) = &node.event
+                && let Root::Local(local) = place.root
+                && !own.contains(&local.0)
+            {
+                self.check_value(place, Access::Inspect, node.span, state);
+            }
         }
     }
 
@@ -525,7 +547,7 @@ impl Check<'_, '_> {
                 }
                 TyKind::Ptr(true, _) => return,
                 TyKind::Ref(false, _) => match (i, place.root) {
-                    (0, Root::Returned(by, _)) => self.describe_result(by, true),
+                    (0, Root::Returned(by, _)) => by.describe(self.cx, true),
                     _ => String::from("a `&` reference"),
                 },
                 TyKind::Ptr(false, _) => String::from("a `*const` pointer"),
@@ -647,7 +669,7 @@ impl Check<'_, '_> {
     /// The error for a value that moves although the step `i` leads behind a pointer.
     fn behind(&mut self, place: &Place, i: usize) -> String {
         if let (0, Root::Returned(by, _)) = (i, place.root) {
-            return format!("cannot move out of {}", self.describe_result(by, false));
+            return format!("cannot move out of {}", by.describe(self.cx, false));
         }
         let pointer = match self.cx.kind(place.before(i)) {
             TyKind::Ref(false, _) => "shared reference",
@@ -690,24 +712,6 @@ impl Check<'_, '_> {
         let info = self.cx.sema.adt_info(id).ok()?;
         let name = info.variants.get(index as usize)?.name;
         Some(self.cx.sema.tys.name(name).into())
-    }
-
-    /// Names the target of what a method returned.
-    fn describe_result(&mut self, by: Overloaded, is_borrow: bool) -> String {
-        let article = |s: String| if is_borrow { format!("an {s}") } else { s };
-        match by {
-            Overloaded::Deref(ty) => {
-                if let TyKind::Adt(id, _) = self.cx.kind(ty) {
-                    for (module, name) in [("rc", "Rc"), ("sync", "Arc")] {
-                        if self.cx.sema.core_adt(module, name) == Some(id) {
-                            return format!("an `{name}`");
-                        }
-                    }
-                }
-                format!("dereference of `{}`", self.cx.sema.show_ty(ty))
-            }
-            Overloaded::Index(ty) => article(format!("index of `{}`", self.cx.sema.show_ty(ty))),
-        }
     }
 
     fn name_of(&mut self, path: Path) -> String {

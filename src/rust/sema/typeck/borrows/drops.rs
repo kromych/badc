@@ -9,9 +9,12 @@ use super::super::lifetimes::Lt;
 use super::super::ty::*;
 use super::Borrows;
 use super::lives::{Life, Live};
+use crate::hash::HashMap;
 
 /// With more types than that in one value, all that it has is used.
-const MAX_TYPES: usize = 256;
+const MAX_TYPES: usize = 1 << 16;
+/// Types that contain each other in associated types can go on for ever, each one deeper.
+const MAX_DEPTH: usize = 64;
 
 /// The type of a value that is dropped with another one.
 struct Owned {
@@ -44,12 +47,18 @@ impl Borrows<'_, '_> {
     /// its values own.
     fn find_drops(&mut self, ty: Ty) {
         let mut nodes = alloc::vec![self.node_of_drop(ty)];
+        let mut numbers: HashMap<Ty, usize> = HashMap::default();
+        numbers.insert(ty, 0);
         let mut next = 0;
         while next < nodes.len() {
             for i in 0..nodes[next].owns.len() {
                 let ty = nodes[next].owns[i].ty;
-                let is_known = self.drops.contains_key(&ty) || nodes.iter().any(|n| n.ty == ty);
-                if !is_known && nodes.len() < MAX_TYPES {
+                let is_known = self.drops.contains_key(&ty) || numbers.contains_key(&ty);
+                if !is_known
+                    && nodes.len() < MAX_TYPES
+                    && self.cx.sema.is_nested_below(ty, MAX_DEPTH)
+                {
+                    numbers.insert(ty, nodes.len());
                     nodes.push(self.node_of_drop(ty));
                 }
             }
@@ -61,8 +70,7 @@ impl Borrows<'_, '_> {
                 let mut of = nodes[i].of.clone();
                 for owned in &nodes[i].owns {
                     let known = self.drops.get(&owned.ty).map(|d| &**d);
-                    let known =
-                        known.or_else(|| Some(&nodes.iter().find(|n| n.ty == owned.ty)?.of));
+                    let known = known.or_else(|| Some(&nodes[*numbers.get(&owned.ty)?].of));
                     of.has_destructor |= !owned.is_promised && known.is_none_or(Dropped::is_needed);
                     for (at, from) in owned.from.iter().enumerate() {
                         if known.is_none_or(|of| of.positions[at]) {

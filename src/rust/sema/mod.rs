@@ -55,8 +55,7 @@ pub struct SemaConfig {
     pub overflow_checks: bool,
     /// A panic runs the destructors of the frames that it leaves; else it ends the program.
     pub unwinds: bool,
-    /// Lifetimes and borrows are checked.
-    // TODO: always, when the check is complete.
+    /// The lifetimes and borrows in the crate that is compiled are checked.
     pub checks_borrows: bool,
 }
 
@@ -68,7 +67,7 @@ impl Default for SemaConfig {
             freestanding: false,
             overflow_checks: true,
             unwinds: true,
-            checks_borrows: false,
+            checks_borrows: true,
         }
     }
 }
@@ -221,6 +220,8 @@ pub(crate) struct Sema {
     pub(crate) entry_fn: Option<FnId>,
     pub(crate) native_links: Vec<(String, Option<String>)>,
     pub(crate) errors: Vec<RustError>,
+    /// The errors of the bodies of the crate after the first one of each.
+    pub(crate) more_errors: Vec<RustError>,
     #[cfg(feature = "std")]
     stats_start: Option<std::time::Instant>,
 
@@ -326,6 +327,7 @@ impl Sema {
             entry_fn: None,
             native_links: Vec::new(),
             errors: Vec::new(),
+            more_errors: Vec::new(),
             #[cfg(feature = "std")]
             stats_start: std::env::var_os("BADC_RUST_STATS")
                 .is_some()

@@ -152,8 +152,31 @@ impl Sema {
                 let fields = self.fields_of_closure(id, &args);
                 self.drop_of_list(&fields)
             }
+            TyKind::Coroutine(id, args) => {
+                let fields = self.fields_of_closure(id, &args);
+                let mut out = self.drop_of_list(&fields)?;
+                let Some(held) = self.held_by(id) else {
+                    return self.drop_all(ty, true);
+                };
+                for &t in held.iter() {
+                    let t = self.tys.subst(t, &args);
+                    let of = self.drop_of(t)?;
+                    if !of.is_needed() {
+                        continue;
+                    }
+                    out.has_destructor = true;
+                    // The lifetimes in what it holds are among those that it has captured.
+                    let uses_any = of.positions.contains(&true)
+                        || !of.params.is_empty()
+                        || !of.assocs.is_empty();
+                    if uses_any {
+                        out.positions.iter_mut().for_each(|used| *used = true);
+                    }
+                }
+                Ok(out)
+            }
             // Nothing tells what the value is, or which other values it has.
-            TyKind::Coroutine(..) | TyKind::Dyn(_) | TyKind::Opaque(..) => self.drop_all(ty, true),
+            TyKind::Dyn(_) | TyKind::Opaque(..) => self.drop_all(ty, true),
             TyKind::Proj(..) => {
                 let count = self.places(ty)?.positions.len();
                 Ok(Dropped {
@@ -220,7 +243,8 @@ impl Sema {
         }
     }
 
-    fn is_nested_below(&self, ty: Ty, depth: usize) -> bool {
+    /// Whether no type is inside of more than `depth` others in `ty`.
+    pub(super) fn is_nested_below(&self, ty: Ty, depth: usize) -> bool {
         let mut is_below = depth > 0;
         if is_below {
             super::infer::parts(self.tys.kind(ty), &mut |t| {
@@ -247,9 +271,17 @@ impl Sema {
             {
                 found.push(*id);
             }
-            TyKind::Closure(id, args) => {
+            TyKind::Closure(id, args) | TyKind::Coroutine(id, args) => {
                 for t in self.fields_of_closure(*id, args) {
                     self.find_dropped_adts(t, found);
+                }
+                if let TyKind::Coroutine(..) = &kind
+                    && let Some(held) = self.held_by(*id)
+                {
+                    for &t in held.iter() {
+                        let t = self.tys.subst(t, args);
+                        self.find_dropped_adts(t, found);
+                    }
                 }
             }
             _ => {}

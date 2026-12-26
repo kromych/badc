@@ -4,7 +4,9 @@
 
 use alloc::vec::Vec;
 
+use super::super::ty::Ty;
 use super::Borrows;
+use super::closures::{Deferred, End};
 use super::lives::{Cause, Flow, Life, Lives, Origin};
 use super::solve::Solver;
 
@@ -14,6 +16,8 @@ pub(super) type Reason = Vec<(Life, Life)>;
 /// Reasons of which one has to hold.
 #[derive(Debug, Clone)]
 pub(super) struct Choice {
+    /// The associated or `impl Trait` type that outlives something then.
+    of: Option<Ty>,
     reasons: Vec<Reason>,
     cause: Cause,
 }
@@ -31,8 +35,8 @@ enum Cost {
 }
 
 impl Lives {
-    /// Demands that one of `reasons` holds.
-    pub fn one_of(&mut self, mut reasons: Vec<Reason>) {
+    /// Demands that one of `reasons` holds. If it is for a type, that is `of`.
+    pub fn one_of(&mut self, of: Option<Ty>, mut reasons: Vec<Reason>) {
         for r in &mut reasons {
             r.retain(|&(longer, shorter)| {
                 let (longer, shorter) = (self.known(longer), self.known(shorter));
@@ -48,7 +52,7 @@ impl Lives {
             return pairs.for_each(|&(longer, shorter)| self.outlives(longer, shorter));
         }
         let cause = self.cause;
-        self.choices.push(Choice { reasons, cause });
+        self.choices.push(Choice { of, reasons, cause });
     }
 }
 
@@ -86,12 +90,21 @@ fn reached(links: &[Vec<u32>], first: u32, is_end: &dyn Fn(u32) -> bool) -> Vec<
     out
 }
 
+/// What a reason demands, and the pairs of lifetimes for which that is a matter of the
+/// signature of the closure.
+struct Price {
+    cost: Cost,
+    of_signature: Vec<(Life, Life)>,
+}
+
 impl Borrows<'_, '_> {
-    /// Takes for each choice the reason that demands the least of the body.
-    pub(super) fn choose(&mut self, solver: &Solver<'_>) {
+    /// Takes for each choice the reason that demands the least of the body. The result are those
+    /// of a closure of which its signature decides.
+    pub(super) fn choose(&mut self, solver: &Solver<'_>) -> Vec<Deferred> {
         let choices = core::mem::take(&mut self.lives.choices);
+        let mut deferred = Vec::new();
         if choices.is_empty() {
-            return;
+            return deferred;
         }
         let none = alloc::vec![Vec::new(); solver.count()];
         let mut ways = Ways {
@@ -101,24 +114,34 @@ impl Borrows<'_, '_> {
         for f in &self.lives.flows {
             ways.add(solver.number(f.longer), solver.number(f.shorter));
         }
-        for Choice { reasons, cause } in choices {
+        for Choice { of, reasons, cause } in choices {
             let reasons = reasons.into_iter().map(|r| self.settled(r));
             let reasons: Vec<Reason> = reasons.collect();
-            let costs = reasons.iter().map(|r| {
-                let costs = r.iter().map(|&pair| self.cost(solver, &ways, pair));
-                costs.max().unwrap_or(Cost::Nothing)
-            });
-            let costs: Vec<Cost> = costs.collect();
-            let least = (0..reasons.len()).min_by_key(|&i| costs[i]);
+            let prices = reasons.iter().map(|r| self.price(solver, &ways, r));
+            let prices: Vec<Price> = prices.collect();
+            let least = (0..reasons.len()).min_by_key(|&i| prices[i].cost);
+            if least.is_some_and(|i| prices[i].cost == Cost::Demand) {
+                let open = prices.iter().filter(|p| p.cost == Cost::Demand);
+                let ends = |&(a, b): &(Life, Life)| (self.end_of(a), self.end_of(b));
+                let reasons = open.map(|p| p.of_signature.iter().map(ends).collect());
+                let reasons: Vec<Vec<(End, End)>> = reasons.collect();
+                if reasons.len() > 1 {
+                    let span = cause.span;
+                    deferred.push(Deferred { of, reasons, span });
+                    continue;
+                }
+            }
             for &(longer, shorter) in least.map_or(&[][..], |i| &reasons[i]) {
                 ways.add(solver.number(longer), solver.number(shorter));
                 self.lives.flows.push(Flow {
                     longer,
                     shorter,
                     cause,
+                    alias: of,
                 });
             }
         }
+        deferred
     }
 
     fn settled(&self, reason: Reason) -> Reason {
@@ -130,7 +153,24 @@ impl Borrows<'_, '_> {
             .collect()
     }
 
-    fn cost(&self, solver: &Solver<'_>, ways: &Ways, (longer, shorter): (Life, Life)) -> Cost {
+    fn price(&self, solver: &Solver<'_>, ways: &Ways, reason: &Reason) -> Price {
+        let mut price = Price {
+            cost: Cost::Nothing,
+            of_signature: Vec::new(),
+        };
+        for &pair in reason {
+            self.add_price(solver, ways, pair, &mut price);
+        }
+        price
+    }
+
+    fn add_price(
+        &self,
+        solver: &Solver<'_>,
+        ways: &Ways,
+        (longer, shorter): (Life, Life),
+        price: &mut Price,
+    ) {
         let origin = |l: Life| self.lives.origins[l.index()];
         // What a lifetime of a binder demands is a matter of its own.
         let is_end = |n: u32| matches!(origin(solver.life(n)), Origin::Any(_));
@@ -140,10 +180,9 @@ impl Borrows<'_, '_> {
         };
         let longer = of(&ways.to, longer);
         let shorter = of(&ways.from, shorter);
-        let mut cost = match self.loans.iter().any(|l| longer.contains(&l.life)) {
-            true => Cost::Loans,
-            false => Cost::Nothing,
-        };
+        if self.loans.iter().any(|l| longer.contains(&l.life)) {
+            price.cost = price.cost.max(Cost::Loans);
+        }
         for &a in &longer {
             // What follows already costs nothing.
             let known = match matches!(origin(a), Origin::Any(_)) || self.is_universal(a) {
@@ -158,14 +197,17 @@ impl Borrows<'_, '_> {
                     _ => self.is_universal(b),
                 };
                 if is_demand && !self.is_known(a, b) {
-                    let is_slot = |l: Life| matches!(origin(l), Origin::Slot(_));
-                    cost = cost.max(match is_slot(a) || is_slot(b) {
+                    let is_slot = |l: Life| matches!(origin(l), Origin::Slot(_) | Origin::Outer(_));
+                    let is_of_signature = is_slot(a) || is_slot(b);
+                    price.cost = price.cost.max(match is_of_signature {
                         true => Cost::Demand,
                         false => Cost::Error,
                     });
+                    if is_of_signature {
+                        price.of_signature.push((a, b));
+                    }
                 }
             }
         }
-        cost
     }
 }

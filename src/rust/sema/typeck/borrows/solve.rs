@@ -11,11 +11,12 @@ use core::ops::Range;
 use crate::hash::HashMap;
 
 use super::super::capture::taken;
-use super::super::flow::{Access, Event, Flow, Place, Root, Typed};
+use super::super::flow::{Access, Event, Flow, Place, Root, Step, Typed};
+use super::super::ty::{Ty, TyKind, TyTable};
 use super::Borrows;
-use super::closures::{Demand, End};
+use super::closures::{Deferred, Demand, End};
 use super::graph::{Graph, Links, Marks, Points};
-use super::lives::{Life, Origin, Slot};
+use super::lives::{Cause, Life, Origin, Slot, Why};
 use super::loans::{Effect, Held, LoanId, Reach};
 
 /// What happens to a variable at a point.
@@ -88,6 +89,18 @@ pub(super) struct Solver<'f> {
     marks: Marks,
     after: Marks,
     lives: Marks,
+    /// The choices that are left to who uses the closure.
+    deferred: Vec<Deferred>,
+    /// The types of the variables.
+    types: Vec<Ty>,
+}
+
+/// What the check of the body of a closure or coroutine finds for others.
+pub(super) struct Solved {
+    pub demands: Vec<Demand>,
+    pub choices: Vec<Deferred>,
+    /// The types of what the coroutine can hold where it waits.
+    pub held: Vec<Ty>,
 }
 
 impl Solver<'_> {
@@ -253,6 +266,41 @@ impl Solver<'_> {
         points
     }
 
+    /// The points at which there can be a reference to the variable.
+    fn lent(&mut self, variable: u32, tys: &TyTable) -> Points {
+        let (flow, start) = (self.flow, self.graph.start);
+        let v = &self.variables[variable as usize];
+        let is_borrow = |p: u32| match &flow.nodes[(p + start) as usize].event {
+            Event::Use(place, Access::Borrow | Access::BorrowMut) => {
+                // What a pointer points to is not a part of the variable.
+                let is_pointer = |i: usize| {
+                    let before = tys.kind(place.before(i));
+                    matches!(before, TyKind::Ref(..) | TyKind::Ptr(..))
+                };
+                !(0..place.steps.len()).any(|i| place.steps[i].0 == Step::Deref && is_pointer(i))
+            }
+            _ => false,
+        };
+        let borrows = v.happens.iter().map(|h| h.0).filter(|&p| is_borrow(p));
+        let mut open: Vec<u32> = borrows.collect();
+        self.marks.clear();
+        let mut out = Vec::new();
+        while let Some(p) = open.pop() {
+            for &q in self.graph.next.of(p) {
+                if !self.marks.mark(q) {
+                    continue;
+                }
+                out.push(q);
+                let i = v.happens.partition_point(|h| h.0 < q);
+                let mut here = v.happens[i..].iter().take_while(|h| h.0 == q);
+                if !here.any(|h| h.1 != Happens::Use) {
+                    open.push(q);
+                }
+            }
+        }
+        Points::new(out)
+    }
+
     /// Whether the variable can have a value after what happens at `p`.
     pub fn is_filled_after(&mut self, variable: u32, p: u32) -> bool {
         let mut is_filled = self.filled(variable).contains(p);
@@ -402,12 +450,15 @@ impl Borrows<'_, '_> {
             lives: Marks::new((own.end - own.start + universal) as usize),
             own,
             universal,
+            deferred: Vec::new(),
+            types: Vec::new(),
         };
         solver.held_at.resize(solver.held.len(), None);
         self.settle();
-        self.choose(&solver);
+        solver.deferred = self.choose(&solver);
         self.raise(&solver);
-        self.choose(&solver);
+        let more = self.choose(&solver);
+        solver.deferred.extend(more);
         let flows: Vec<(u32, u32)> = self
             .lives
             .flows
@@ -496,7 +547,7 @@ impl Borrows<'_, '_> {
                         true => {
                             self.lives.cause = self.lives.flows[order[edge] as usize].cause;
                             let reasons = above.iter().map(|&least| alloc::vec![(life, least)]);
-                            self.lives.one_of(reasons.collect());
+                            self.lives.one_of(None, reasons.collect());
                         }
                         false => open.push(longer),
                     }
@@ -571,6 +622,7 @@ impl Borrows<'_, '_> {
         for (root, &n) in &solver.numbers {
             solver.variables[n as usize].order = self.order.get(root).copied();
         }
+        solver.types = types.iter().map(|of| of.ty).collect();
         for (n, of) in types.iter().enumerate() {
             if of.lives.is_empty() {
                 continue;
@@ -603,7 +655,7 @@ impl Borrows<'_, '_> {
 
     /// Checks the body with these points, and all that belongs to it. The result is what it
     /// demands of the lifetimes of the closure that it is the body of.
-    pub(super) fn solve(&mut self, flow: &Flow, points: Range<u32>) -> Vec<Demand> {
+    pub(super) fn solve(&mut self, flow: &Flow, points: Range<u32>) -> Solved {
         let mut solver = self.new_solver(flow, &points);
         self.dump(&solver);
         let demands = self.check_universal(&mut solver);
@@ -612,7 +664,50 @@ impl Borrows<'_, '_> {
             self.check_loan(&mut solver, i, &mut conflicts);
         }
         self.report(&mut solver, conflicts);
-        demands
+        let held = self.held_at_waits(&mut solver);
+        Solved {
+            demands,
+            choices: solver.deferred,
+            held,
+        }
+    }
+
+    /// The types of what the body can hold at the points where it waits: variables and
+    /// temporaries that are used or dropped later, or to which there can be a reference.
+    fn held_at_waits(&mut self, solver: &mut Solver<'_>) -> Vec<Ty> {
+        let flow = solver.flow;
+        let start = solver.graph.start;
+        let own = start..start + solver.graph.len;
+        let is_own = |p: u32| own.contains(&p) && !self.checked.iter().any(|r| r.contains(&p));
+        let waits = flow.waits.iter().filter(|w| is_own(w.at.0));
+        let waits: Vec<_> = waits.collect();
+        let mut out: Vec<Ty> = waits.iter().flat_map(|w| &w.types).copied().collect();
+        let first = self.inside.as_ref().map_or(0, |i| i.first_local);
+        let roots: Vec<(Root, u32)> = solver.numbers.iter().map(|(r, n)| (*r, *n)).collect();
+        for (root, n) in roots {
+            // What the coroutine has captured is a part of it anyway, and promoted constants are
+            // in no scope.
+            let is_captured = matches!(root, Root::Local(id) if id.0 < first);
+            let is_promoted = solver.variables[n as usize].order.is_none();
+            if waits.is_empty() || is_captured || is_promoted {
+                continue;
+            }
+            let ty = solver.types[n as usize];
+            let filled = solver.filled(n);
+            let mut at = waits.iter().map(|w| w.at.0 - start);
+            let is_held = |s: &mut Self, solver: &mut Solver<'_>, p: u32| {
+                filled.contains(p)
+                    && (solver.used(n).contains(p)
+                        || solver.lent(n, &s.cx.sema.tys).contains(p)
+                        || s.is_dropped(ty) && solver.dropped(n).contains(p))
+            };
+            if at.any(|p| is_held(self, solver, p)) {
+                out.push(ty);
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 
     /// Finds the accesses that conflict with the loan `i` while it is needed.
@@ -792,8 +887,24 @@ impl Borrows<'_, '_> {
                 | Origin::Param(_)
                 | Origin::OfType(_)
                 | Origin::Slot(_)
+                | Origin::Outer(_)
                 | Origin::Hidden(_)
         )
+    }
+
+    /// What a lifetime for which that holds is outside of the body of a closure.
+    pub(super) fn end_of(&self, life: Life) -> End {
+        match self.lives.origins[life.index()] {
+            Origin::Slot(slot) => End::Of(slot),
+            Origin::Outer(outer) => End::Outer(outer),
+            _ => End::Outer(life),
+        }
+    }
+
+    /// Whether the declarations tell all that is known of the lifetime.
+    fn is_declared(&self, life: Life) -> bool {
+        let origin = self.lives.origins[life.index()];
+        self.is_universal(life) && !matches!(origin, Origin::Slot(_) | Origin::Outer(_))
     }
 
     /// Checks that the lifetimes of the declaration outlive those that they have to, and finds
@@ -824,13 +935,11 @@ impl Borrows<'_, '_> {
                 if other == life || !self.is_universal(other) {
                     continue;
                 }
-                let end = |s: &Self, l: Life| match s.lives.origins[l.index()] {
-                    Origin::Slot(slot) => End::Of(slot),
-                    _ => End::Outer(l),
-                };
-                let (a, b) = (end(self, life), end(self, other));
+                let (a, b) = (self.end_of(life), self.end_of(other));
                 match (a, b) {
-                    (End::Outer(a), End::Outer(b)) => {
+                    (End::Outer(a), End::Outer(b))
+                        if self.is_declared(life) && self.is_declared(other) =>
+                    {
                         if !self.is_known(a, b) {
                             self.too_short(solver, a, b);
                         }
@@ -838,7 +947,7 @@ impl Borrows<'_, '_> {
                     (_, End::Of(Slot::Call | Slot::Own)) => {}
                     _ if self.is_known(life, other) => {}
                     (longer, shorter) => {
-                        let span = self.blamed(solver, life, other);
+                        let Cause { span, why, .. } = self.blamed(solver, life, other);
                         if self.stays_inside(longer) {
                             let id = self.inside.as_ref().map(|i| i.id);
                             id.into_iter().for_each(|id| self.escapes_body(id, span));
@@ -848,6 +957,7 @@ impl Borrows<'_, '_> {
                             longer,
                             shorter,
                             span,
+                            is_returned: why == Why::Returned,
                         });
                     }
                 }

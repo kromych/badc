@@ -8,7 +8,7 @@ use super::super::borrows::Call;
 use super::super::defs::Res;
 use super::super::expr::takes_apart;
 use super::super::extend::FinalBorrows;
-use super::control::{Decided, To};
+use super::control::{Decided, Dest, To};
 use super::scopes::Kind;
 use super::*;
 use crate::rust::ast::*;
@@ -34,7 +34,7 @@ impl Builder<'_, '_> {
         let first = self.in_flight.len();
         for (i, e) in es.into_iter().enumerate() {
             let to = to(self, (i, e));
-            self.hint(e, to, None);
+            self.hint(e, to.map(Dest::Value), None);
             let value = self.consume(e)?;
             let value = self.passed(value, to, e.span);
             self.in_flight.push(value);
@@ -54,7 +54,8 @@ impl Builder<'_, '_> {
         let params = call.and_then(|c| c.params.get(first..)).unwrap_or_default();
         let first = self.in_flight.len();
         for (i, e) in es.into_iter().enumerate() {
-            self.hint(e, params.get(i).copied(), call);
+            let to = params.get(i).copied().map(Dest::Value);
+            self.hint(e, to, call);
             let is_reborrow = self.out.reborrows.get(&expr_key(e)) == Some(&true);
             let value = match is_reborrow && self.out.is_place(e) {
                 true => {
@@ -64,7 +65,7 @@ impl Builder<'_, '_> {
                 }
                 false => self.consume(e)?,
             };
-            let value = self.passed(value, params.get(i).copied(), e.span);
+            let value = self.called_with(value, params.get(i).copied(), e.span);
             self.in_flight.push(value);
         }
         Ok(self.in_flight.split_off(first))
@@ -129,11 +130,13 @@ impl Builder<'_, '_> {
                 self.is_unsafe |= *is_unsafe;
                 let value = match label {
                     Some(l) => {
-                        let result = self.result(e);
-                        self.labeled_block(l, block, result)?;
-                        self.made(result)
+                        let to = self.dest(e);
+                        self.labeled_block(l, block, to)?
                     }
-                    None => self.block(block, To::Type(self.ty(e)))?,
+                    None => {
+                        let to = self.known_dest(e).map(To::Dest);
+                        self.block(block, to.unwrap_or(To::Type(self.ty(e))))?
+                    }
                 };
                 self.is_unsafe = outer;
                 Ok(value)
@@ -143,22 +146,20 @@ impl Builder<'_, '_> {
                 then_blk,
                 else_expr,
             } => {
-                let (result, depth) = (self.result(e), self.scopes.depth());
+                let (to, depth) = (self.dest(e), self.scopes.depth());
                 self.enter(Kind::Condition);
                 let at = self.condition(cond)?;
-                self.branches(at, depth, then_blk, else_expr.as_deref(), result)?;
-                Ok(self.made(result))
+                self.branches(at, depth, then_blk, else_expr.as_deref(), to)
             }
             ExprKind::IfLet(i) => {
-                let (result, depth) = (self.result(e), self.scopes.depth());
+                let (to, depth) = (self.dest(e), self.scopes.depth());
                 // Before the edition of 2024, the temporaries are those of the statement.
                 self.enter(match e.span.edition() >= Edition::E2024 {
                     true => Kind::Condition,
                     false => Kind::Block,
                 });
                 let at = self.let_condition(&i.pat, &i.scrutinee)?;
-                self.branches(at, depth, &i.then_blk, i.else_expr.as_deref(), result)?;
-                Ok(self.made(result))
+                self.branches(at, depth, &i.then_blk, i.else_expr.as_deref(), to)
             }
             ExprKind::Let { .. }
             | ExprKind::Binary {
@@ -170,14 +171,12 @@ impl Builder<'_, '_> {
                 Ok(self.boolean())
             }
             ExprKind::Match { scrutinee, arms } => {
-                let result = self.result(e);
-                self.match_expr(scrutinee, arms, result)?;
-                Ok(self.made(result))
+                let to = self.dest(e);
+                self.match_expr(scrutinee, arms, to)
             }
             ExprKind::Loop { label, body } => {
-                let result = self.result(e);
-                self.loop_expr(label.as_ref(), body, result)?;
-                Ok(self.made(result))
+                let to = self.dest(e);
+                self.loop_expr(label.as_ref(), body, to)
             }
             ExprKind::While(w) => {
                 self.while_expr(w.label.as_ref(), |s| s.condition(&w.cond), &w.body)?;
@@ -209,8 +208,8 @@ impl Builder<'_, '_> {
                     Some(e) => self.consume(e)?,
                     None => self.unit(),
                 };
-                self.yields_failure(value, e.span);
-                self.fail();
+                let failure = self.yields_failure(value, e.span);
+                self.fail(failure);
                 self.stop();
                 Ok(self.nothing(e))
             }
@@ -218,15 +217,14 @@ impl Builder<'_, '_> {
                 let value = self.consume(x)?;
                 let (output, residual) = self.branched(value, e.span);
                 self.in_flight.push(output);
-                self.fails_with(residual, e.span);
-                self.fail();
+                let failure = self.fails_with(residual, e.span);
+                self.fail(failure);
                 self.in_flight.pop();
                 Ok(self.as_one_of(self.ty(e), output, e.span))
             }
             ExprKind::TryBlock(t) => {
-                let result = self.result(e);
-                self.try_block(t, result)?;
-                Ok(self.made(result))
+                let to = self.dest(e);
+                self.try_block(t, to)
             }
             ExprKind::Unary { op, expr } => match op {
                 UnaryOp::AddrOf => self.borrow(expr, false, e.span),
@@ -253,16 +251,17 @@ impl Builder<'_, '_> {
                 self.compound_assign(e, lhs, rhs)?;
                 Ok(self.unit())
             }
+            // It is a block: a `let` for the parts, and then the assignments (Reference,
+            // `expr.assign.destructure`).
             ExprKind::Assign { lhs, rhs } if takes_apart(lhs) => {
-                let place = match self.out.is_place(rhs) {
-                    true => self.place(rhs, false)?,
-                    false => {
-                        let value = self.walk(rhs)?;
-                        self.kept(value, rhs)
-                    }
-                };
+                self.enter(Kind::Block);
+                self.extend_to_block(rhs);
+                self.enter(Kind::Temporaries);
+                let place = self.named_place(rhs, false)?;
                 self.take_apart(lhs, place, rhs.span)?;
+                self.leave();
                 self.assign(lhs, None, e.span)?;
+                self.leave();
                 Ok(self.unit())
             }
             ExprKind::Assign { lhs, rhs } => {
@@ -323,6 +322,7 @@ impl Builder<'_, '_> {
                     s.bind_param(&p.pat, *of)?;
                 }
                 s.enter(Kind::Temporaries);
+                s.hint(body, Some(Dest::Caller), None);
                 let value = s.consume(body)?;
                 s.returned(value, body.span);
                 s.leave();
@@ -337,7 +337,7 @@ impl Builder<'_, '_> {
                 self.region(e, is_move, owns_params, |s, _| {
                     s.annotated(a.ret.as_deref(), s.returns.to);
                     s.enter(Kind::Temporaries);
-                    s.block(&a.body, To::Caller)?;
+                    s.block(&a.body, To::Dest(Dest::Caller))?;
                     s.leave();
                     Ok(())
                 })

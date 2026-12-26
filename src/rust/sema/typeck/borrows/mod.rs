@@ -12,6 +12,7 @@ mod drops;
 mod dump;
 mod exact;
 mod graph;
+mod items;
 mod lives;
 mod loans;
 mod normal;
@@ -28,12 +29,12 @@ use core::ops::Range;
 
 use crate::hash::{HashMap, HashSet};
 
-use super::body::{BodyDecl, BodyTypes};
-use super::declared::{DefLifetimes, ImplId, ImplLifetimes};
+use super::body::{BodyDecl, BodyTypes, LocalId};
+use super::declared::{DefLifetimes, ImplId};
 use super::defs::{Def, DefId, Res, Scope};
 use super::dropped::Dropped;
 use super::flow::{self, Flow, List, Place, Root, Typed};
-use super::lifetimes::{Longer, LtPred};
+use super::lifetimes::{Demands, Longer};
 use super::select::Cx;
 use super::ty::*;
 use crate::rust::diag::RustError;
@@ -41,12 +42,13 @@ use crate::rust::span::Span;
 
 use bounds::{Given, Known};
 use closures::{Around, Inside, Scheme};
+use items::Blame;
 use lives::{Life, Live, Lives, Origin};
 
 pub(super) use lives::Why;
 pub(super) use loans::{Active, Held, LoanId};
 pub(super) use values::Call;
-pub(super) use written::Owner;
+pub(super) use written::{Named, Owner};
 
 /// What has been demanded at the current point. The parts of nested types meet again and again.
 #[derive(Default)]
@@ -69,8 +71,8 @@ pub(super) struct Borrows<'u, 'a> {
     /// The number of the scope of each variable and temporary, and its number there. Of two that
     /// exist together, the greater one ends first.
     pub order: HashMap<Root, (u32, u32)>,
-    /// The variables that are parameters of the function.
-    parameters: Vec<u32>,
+    /// The variables that are the parameters of the function. One with a pattern has none.
+    parameters: Vec<Option<LocalId>>,
     fields: HashMap<(Typed, u32, u32), Typed>,
     /// What dropping values of these types does.
     drops: HashMap<Ty, Rc<Dropped>>,
@@ -95,7 +97,7 @@ pub(super) struct Borrows<'u, 'a> {
     own_args: Args,
     scope: Rc<Scope>,
     /// The lifetimes of the types that the `impl Trait` types of the function stand for.
-    hidden: Vec<Option<Vec<Life>>>,
+    hidden: Vec<Vec<Life>>,
     /// The goals that are being proven, the outermost first.
     open_goals: Vec<Known>,
     /// The bounds in scope whose types are being normalized.
@@ -111,6 +113,8 @@ pub(super) struct Borrows<'u, 'a> {
     checked: Vec<Range<u32>>,
     /// How often nothing told what the lifetimes of a value are.
     pub guesses: u32,
+    /// The message for the demands of a declaration.
+    blame: Option<Blame>,
     pub errors: Vec<RustError>,
 }
 
@@ -120,7 +124,7 @@ pub(super) fn check(cx: &mut Cx<'_>, out: &BodyTypes, decl: &BodyDecl<'_>) -> Re
     let (flow, mut borrows) = flow::build(borrows, out, decl)?;
     borrows.check_hidden();
     let points = 0..flow.nodes.len() as u32;
-    borrows.solve(&flow, points);
+    let _ = borrows.solve(&flow, points);
     borrows.errors.sort_by_key(|e| e.span.start());
     Ok(borrows.errors)
 }
@@ -128,6 +132,10 @@ pub(super) fn check(cx: &mut Cx<'_>, out: &BodyTypes, decl: &BodyDecl<'_>) -> Re
 impl<'u, 'a> Borrows<'u, 'a> {
     /// For the pass that does not follow lifetimes.
     pub fn without_lifetimes(cx: &'u mut Cx<'a>, out: &'u BodyTypes, decl: &BodyDecl<'_>) -> Self {
+        Self::new(cx, out, decl.def, &decl.scope)
+    }
+
+    fn new(cx: &'u mut Cx<'a>, out: &'u BodyTypes, def: Option<DefId>, scope: &Rc<Scope>) -> Self {
         Self {
             cx,
             out,
@@ -147,11 +155,11 @@ impl<'u, 'a> Borrows<'u, 'a> {
             outlived: HashMap::default(),
             aliases: Vec::new(),
             universal: 1,
-            def: decl.def,
+            def,
             declared: None,
             own: Given::default(),
             own_args: Rc::new([]),
-            scope: Rc::clone(&decl.scope),
+            scope: Rc::clone(scope),
             hidden: Vec::new(),
             open_goals: Vec::new(),
             normalizing: Vec::new(),
@@ -162,6 +170,7 @@ impl<'u, 'a> Borrows<'u, 'a> {
             inside: None,
             checked: Vec::new(),
             guesses: 0,
+            blame: None,
             errors: Vec::new(),
         }
     }
@@ -170,7 +179,6 @@ impl<'u, 'a> Borrows<'u, 'a> {
         let mut b = Self::without_lifetimes(cx, out, decl);
         b.is_on = true;
         b.locals = alloc::vec![None; out.locals.len()];
-        b.hidden = alloc::vec![None; out.opaques.len()];
         let generics = Rc::clone(&decl.scope.generics);
         b.own_args = generics.identity(&mut b.cx.sema.tys).into();
         let Some(def) = decl.def else {
@@ -183,22 +191,35 @@ impl<'u, 'a> Borrows<'u, 'a> {
             b.own.lifetimes.push(life);
         }
         b.add_types(generics.params.len());
-        let of_impl = match b.cx.sema.def(def) {
-            Def::Inherent(i, _) => Some(ImplId::Inherent(i)),
-            Def::ImplItem(i, _) => Some(ImplId::Trait(i)),
-            _ => None,
-        };
-        let of_impl = of_impl.map(|id| b.cx.sema.impl_lifetimes(id)).transpose()?;
+        b.hidden = b.lives_of_hidden();
         b.declared = Some(Rc::clone(&declared));
-        b.assume_bounds(&declared);
-        b.assume_types(&declared);
-        if let Some(of) = &of_impl {
-            let (args, given) = (Rc::clone(&b.own_args), b.own.clone());
-            let live = b.instance(&of.self_ty, &args, &given);
-            b.assume(&live);
-            b.assume_trait(def, of);
-        }
+        b.assume_declared(def, &declared)?;
         Ok(b)
+    }
+
+    /// What the declaration of `def` and that around it say about their parameters holds.
+    fn assume_declared(&mut self, def: DefId, declared: &DefLifetimes) -> Res<()> {
+        let (args, given) = (Rc::clone(&self.own_args), self.own.clone());
+        self.assume_demands(&declared.demands, &args, &given);
+        let def = self.cx.sema.def(def);
+        // Whoever calls a function has values of these types.
+        if self.cx.sema.fn_decl(def).is_some() {
+            self.assume_types_of(declared, &args, &given);
+        }
+        let id = match def {
+            Def::Inherent(i, _) => ImplId::Inherent(i),
+            Def::ImplItem(i, _) => ImplId::Trait(i),
+            _ => return Ok(()),
+        };
+        let of = self.cx.sema.impl_lifetimes(id)?;
+        let live = self.instance(&of.self_ty, &args, &given);
+        self.assume(&live);
+        if let Def::ImplItem(i, _) = def
+            && let Some(header) = &self.cx.sema.trait_impl(i)?.trait_ref
+        {
+            self.assume_header(header, &of);
+        }
+        Ok(())
     }
 
     /// Each type parameter has a lifetime that all in it outlive.
@@ -211,15 +232,15 @@ impl<'u, 'a> Borrows<'u, 'a> {
         self.universal = self.lives.origins.len() as u32;
     }
 
-    /// The bounds that the declaration states hold.
-    fn assume_bounds(&mut self, of: &DefLifetimes) {
-        let (args, given) = (Rc::clone(&self.own_args), self.own.clone());
-        let preds = of.demands.preds.iter();
-        let known = preds.map(|p| self.as_written(p, &args, &given));
+    /// The bounds of a declaration hold for these arguments.
+    fn assume_demands(&mut self, demands: &Demands, args: &[Arg], given: &Given) {
+        let preds = demands.preds.iter();
+        let known = preds.map(|p| self.as_written(p, args, given));
         let known: Vec<Known> = known.collect();
-        self.env = self.with_supertraits(known).into();
-        self.assume_known();
-        for o in &of.demands.outlives {
+        let known = self.with_supertraits(known);
+        self.assume_known(&known);
+        self.env = self.env.iter().cloned().chain(known).collect();
+        for o in &demands.outlives {
             let of = |s: &mut Self, lt| s.lives.of_parameter(lt, &given.lifetimes);
             let shorter = of(self, o.shorter);
             match &o.longer {
@@ -228,7 +249,7 @@ impl<'u, 'a> Borrows<'u, 'a> {
                     self.know(longer, shorter);
                 }
                 Longer::Type(t) => {
-                    let live = self.instance(t, &args, &given);
+                    let live = self.instance(t, args, given);
                     self.know_type(&live, shorter);
                 }
             }
@@ -236,10 +257,9 @@ impl<'u, 'a> Borrows<'u, 'a> {
     }
 
     /// The types of the parameters and of the result are well-formed.
-    fn assume_types(&mut self, of: &DefLifetimes) {
-        let (args, given) = (Rc::clone(&self.own_args), self.own.clone());
+    fn assume_types_of(&mut self, of: &DefLifetimes, args: &[Arg], given: &Given) {
         for t in of.inputs.iter().chain([&of.output]) {
-            let written = self.written_instance(t, &args, &given);
+            let written = self.written_instance(t, args, given);
             self.assume(&written);
             let live = self.normalized(written.clone());
             if live != written {
@@ -248,44 +268,9 @@ impl<'u, 'a> Borrows<'u, 'a> {
         }
     }
 
-    /// The arguments of the trait that the impl of the item `def` is for are well-formed.
-    fn assume_trait(&mut self, def: DefId, of: &ImplLifetimes) {
-        let Def::ImplItem(i, _) = self.cx.sema.def(def) else {
-            return;
-        };
-        let info = self.cx.sema.trait_impl(i);
-        let Some(Some(header)) = self.ok(info).map(|i| i.trait_ref.clone()) else {
-            return;
-        };
-        let p = LtPred {
-            pred: Pred::Trait(header),
-            lts: Rc::clone(&of.of_trait),
-        };
-        let (args, given) = (Rc::clone(&self.own_args), self.own.clone());
-        let header = self.goal(&p, &args, &given);
-        let Pred::Trait(tr) = &header.pred else {
-            return;
-        };
-        let own = self.cx.sema.traits[tr.trait_id.0 as usize]
-            .decl
-            .generics
-            .lifetimes
-            .len();
-        let mut rest = normal::Rest(&header.lives);
-        for (i, ty) in tr.args.iter().enumerate() {
-            if let Some(ty) = ty.ty() {
-                let lives = rest.take(self.count(ty)).to_vec();
-                self.assume(&Live { ty, lives });
-            }
-            if i == 0 {
-                rest.take(own);
-            }
-        }
-    }
-
     /// What has a trait outlives what the trait demands.
-    fn assume_known(&mut self) {
-        for k in Rc::clone(&self.env).iter() {
+    fn assume_known(&mut self, known: &[Known]) {
+        for k in known {
             let Pred::Trait(tr) = &k.pred else {
                 continue;
             };

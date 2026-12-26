@@ -201,7 +201,8 @@ macro_rules! writeln {
 }
 
 macro_rules! format {
-    ($($arg:tt)*) => { $crate::fmt::format($crate::format_args!($($arg)*)) };
+    // The temporaries of the arguments end with the block.
+    ($($arg:tt)*) => {{ $crate::fmt::format($crate::format_args!($($arg)*)) }};
 }
 
 macro_rules! print {

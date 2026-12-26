@@ -1255,6 +1255,19 @@ impl<'a> Parser<'a> {
                 })
             }
             TokenKind::Kw(Kw::While) => self.parse_while_expr(None, start),
+            // `for<'a> |x: &'a T| ...`, an unstable part of the language.
+            TokenKind::Kw(Kw::For)
+                if self.peek(1).kind == TokenKind::Lt
+                    && matches!(self.peek(2).kind, TokenKind::Gt | TokenKind::Lifetime(_)) =>
+            {
+                self.parse_binder()?;
+                let span = start.merge(self.prev_span());
+                if !self.skip_macros {
+                    let message = "`for<...>` binders for closures are experimental";
+                    return Err(RustError::new(Phase::Parse, span, message));
+                }
+                self.parse_primary_expr(allow_struct)
+            }
             TokenKind::Kw(Kw::For) => self.parse_for_expr(None, start),
             TokenKind::Kw(Kw::Break) => {
                 self.advance();

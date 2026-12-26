@@ -1160,8 +1160,8 @@ impl Checker<'_> {
             (None, None) => self.fresh(),
         };
         let futures = future.map(|_| Futures {
-            lent: self.new_unnamed(UnnamedKind::AsyncBody, body.span),
-            owned: self.new_unnamed(UnnamedKind::AsyncBody, body.span),
+            lent: self.new_unnamed(UnnamedKind::AsyncBody(id), body.span),
+            owned: self.new_unnamed(UnnamedKind::AsyncBody(id), body.span),
         });
         self.out.nested.insert(expr_key(e), id);
         let args = self.own_args();
@@ -1204,7 +1204,12 @@ impl Checker<'_> {
             }
             match (future, futures) {
                 (Some(a), Some(f)) => s.future(body, a, f.lent, ret),
-                _ => s.expr(body, Expect::Has(ret)),
+                _ => {
+                    // The result is a coercion site as that of a function is.
+                    let ty = s.expr(body, Expect::Has(ret))?;
+                    s.reborrow(body, ty, ret);
+                    Ok(ty)
+                }
             }
         })?;
         self.names.truncate(names);
@@ -1278,9 +1283,9 @@ impl Checker<'_> {
             (None, None) => self.fresh(),
         };
         let kind = match a.of {
-            AsyncOf::Block { .. } => UnnamedKind::AsyncBlock,
+            // The body of an async closure is checked with the closure.
+            AsyncOf::Block { .. } | AsyncOf::Closure => UnnamedKind::AsyncBlock,
             AsyncOf::Fn => UnnamedKind::AsyncFn(self.def),
-            AsyncOf::Closure => UnnamedKind::AsyncBody,
         };
         let id = self.new_unnamed(kind, e.span);
         self.future(e, a, id, output)

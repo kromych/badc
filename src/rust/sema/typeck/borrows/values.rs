@@ -315,9 +315,14 @@ impl Borrows<'_, '_> {
         };
         let mut out = Vec::with_capacity(types.len());
         for (i, ty) in types {
-            out.push(match of.inputs.get(i) {
-                Some(t) => self.declared_as(t, ty),
-                None => self.fresh(ty),
+            out.push(match (of.inputs.get(i), of.variadic) {
+                (Some(t), _) => self.declared_as(t, ty),
+                (None, Some(list)) if self.count(ty) == 1 => {
+                    let lives = [self.own.lifetimes[list as usize]];
+                    let lives = self.keep(&lives);
+                    Typed { ty, lives }
+                }
+                _ => self.fresh(ty),
             });
         }
         out
@@ -327,10 +332,10 @@ impl Borrows<'_, '_> {
     pub(in super::super) fn name_parameters(&mut self, decl: &BodyDecl<'_>) {
         for p in decl.params {
             match p {
-                FnParam::SelfParam { .. } => self.parameters.push(0),
+                FnParam::SelfParam { .. } => self.parameters.push(Some(LocalId(0))),
                 FnParam::Typed { pat, .. } | FnParam::Variadic { pat, .. } => {
-                    let id = self.out.bindings.get(&pat_key(pat));
-                    self.parameters.extend(id.map(|id| id.0));
+                    let id = self.out.bindings.get(&pat_key(pat)).copied();
+                    self.parameters.push(id);
                 }
             }
         }
@@ -525,6 +530,7 @@ impl Borrows<'_, '_> {
         let ty = self.cx.sema.tys.mk(ty);
         let of = self.open_live(ty);
         let given = self.given_to_function(callee.def, &callee.args, &of.lives)?;
+        // The caller has said that these demands hold everywhere.
         self.relate_own((callee.def, &callee.args), &given, written, false);
         let found = self.function(callee.def, &callee.args, given);
         self.call(found)
@@ -543,11 +549,13 @@ impl Borrows<'_, '_> {
             None => crate::rust::ast::Family::Plain,
         };
         let live = self.live(of);
-        let by = match self.cx.kind(borrow.ty) {
+        let called = match self.cx.kind(borrow.ty) {
             TyKind::Ref(..) => CalledBy::Borrow(self.lives_of(borrow.lives).first().copied()),
+            // An async closure gives the same future if this call takes it.
+            _ if matches!(by, Some(CallBy::Closure)) => CalledBy::Borrow(None),
             _ => CalledBy::Value,
         };
-        let found = self.signature(&live, family, None, by);
+        let found = self.signature(&live, family, None, called);
         self.call(found)
     }
 

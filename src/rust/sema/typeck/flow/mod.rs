@@ -136,6 +136,14 @@ impl Place {
         self.steps.last().map_or(self.of, |s| s.1)
     }
 
+    /// Something looks at the place as one of the type `of`, which differs in lifetimes.
+    pub fn see_as(&mut self, of: Typed) {
+        match self.steps.last_mut() {
+            Some(last) => last.1 = of,
+            None => self.of = of,
+        }
+    }
+
     pub fn ty(&self) -> Ty {
         self.typed().ty
     }
@@ -183,6 +191,9 @@ pub(super) enum Event {
     None,
     /// A new variable has no value yet.
     Declare(LocalId),
+    /// Patterns are for the place, whether they look at its value or not. Only the first pass has
+    /// this.
+    Name(Place),
     Use(Place, Access),
     /// The closure or coroutine takes what it captures.
     Capture(u32),
@@ -229,6 +240,14 @@ pub(super) struct Region {
     pub points: core::ops::Range<u32>,
 }
 
+/// A point where the body of a coroutine waits for a future.
+#[derive(Debug)]
+pub(super) struct Wait {
+    pub at: Point,
+    /// The types of that future, and of the values that the expressions around it already have.
+    pub types: Vec<Ty>,
+}
+
 /// The points of a body. The first one starts it.
 #[derive(Debug, Default)]
 pub(super) struct Flow {
@@ -236,6 +255,7 @@ pub(super) struct Flow {
     pub edges: Vec<(Point, Point)>,
     /// The inner ones come before those around them.
     pub regions: Vec<Region>,
+    pub waits: Vec<Wait>,
     /// The points after which a panic is possible before the next event. A `loop` counts as well:
     /// what the body borrows for longer has to be there however the loop is left.
     pub panics: Vec<Point>,

@@ -641,6 +641,7 @@ impl Lowerer<'_> {
             let rhs = Box::new(self.expr_to(rhs, lhs.ty)?);
             return Ok(hir(HirExprKind::Assign { lhs, rhs }, TY_UNIT, span));
         }
+        self.extends_like_let(rhs);
         let init = self.expr(rhs)?;
         let mut targets = Vec::new();
         let pat = Box::new(self.targets(lhs, init.ty, &mut targets)?);

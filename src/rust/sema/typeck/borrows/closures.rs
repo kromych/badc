@@ -7,15 +7,17 @@ use core::ops::Range;
 
 use super::super::body::LocalId;
 use super::super::capture::{self, Capture, Mode};
-use super::super::defs::UnnamedKind;
+use super::super::defs::{Futures, UnnamedKind};
 use super::super::flow::{Place, Root, Step, Typed};
 use super::super::ty::*;
 use super::Borrows;
 use super::bounds::{Gives, Signature as Lifted};
 use super::choose::Choice;
-use super::lives::{Cause, Flow, Life, Live, Origin, Slot};
+use super::lives::{Cause, Flow, Life, Live, Origin, Slot, Why};
 use super::loans::{Held, Loan};
+use super::solve::Solved;
 use super::values::Signature;
+use crate::hash::HashMap;
 use crate::rust::ast::{Family, FnKind};
 use crate::rust::span::Span;
 
@@ -36,6 +38,17 @@ pub(super) struct Scheme {
     /// The positions of the signature that are lifetimes of binders in it.
     pub bound: Vec<(u32, Life)>,
     pub demands: Vec<Demand>,
+    pub choices: Vec<Deferred>,
+}
+
+/// Reasons of which one has to hold for what the body does at `span`. Which one that can be is
+/// known where the closure is used.
+#[derive(Debug, Clone)]
+pub(super) struct Deferred {
+    pub of: Option<Ty>,
+    /// In each pair the first one outlives the second one.
+    pub reasons: Vec<Vec<(End, End)>>,
+    pub span: Span,
 }
 
 /// A lifetime in the signature of a function or closure, for a pointer to it.
@@ -57,6 +70,8 @@ pub(super) struct Demand {
     pub longer: End,
     pub shorter: End,
     pub span: Span,
+    /// Whether the body returns something there.
+    pub is_returned: bool,
 }
 
 /// How a call uses the closure.
@@ -100,8 +115,8 @@ pub(super) struct Around {
     checked: Vec<Range<u32>>,
     inside: Option<Inside>,
     captured: Vec<Captured>,
-    /// How many associated types were known to outlive something.
-    aliases: usize,
+    aliases: Vec<(Live, Life)>,
+    hidden: Vec<Vec<Life>>,
 }
 
 /// A variable that the closure captures: its type outside, and where it ends there.
@@ -214,6 +229,8 @@ impl Borrows<'_, '_> {
             };
         }
         let first_life = self.lives.origins.len() as u32;
+        // What is known has lifetimes of the body around it.
+        self.done = Default::default();
         let def = self.cx.sema.defs.closures.get(&id).cloned();
         let captures: Rc<[Capture]> = match &def {
             Some(d) => Rc::clone(&d.captures),
@@ -234,6 +251,7 @@ impl Borrows<'_, '_> {
             captured: self.lives.add(Origin::Slot(Slot::Call)),
             own: self.lives.add(Origin::Slot(Slot::Own)),
         });
+        let (hidden, aliases) = self.known_inside();
         let mut around = Around {
             loans: core::mem::take(&mut self.loans),
             held: core::mem::take(&mut self.held),
@@ -242,7 +260,8 @@ impl Borrows<'_, '_> {
             checked: core::mem::take(&mut self.checked),
             inside: self.inside.take(),
             captured: Vec::new(),
-            aliases: self.aliases.len(),
+            aliases: core::mem::replace(&mut self.aliases, aliases),
+            hidden: core::mem::replace(&mut self.hidden, hidden),
         };
         for c in captures.iter() {
             let id = c.place.local;
@@ -276,6 +295,29 @@ impl Borrows<'_, '_> {
             self.assume(&live);
         }
         Signature { params, ret }
+    }
+
+    /// What the body of a closure knows of the types that the `impl Trait` types stand for, and
+    /// of those that outlive something.
+    fn known_inside(&mut self) -> (Vec<Vec<Life>>, Vec<(Live, Life)>) {
+        let mut made: HashMap<Life, Life> = HashMap::default();
+        let (lives, universal) = (&mut self.lives, self.universal);
+        let mut inside = |l: &Life| {
+            let l = lives.known(*l);
+            match l.is_bound() || (l.index() as u32) < universal {
+                true => l,
+                false => *made.entry(l).or_insert_with(|| lives.add(Origin::Outer(l))),
+            }
+        };
+        let hidden = self.hidden.iter();
+        let hidden = hidden
+            .map(|h| h.iter().map(&mut inside).collect())
+            .collect();
+        let aliases = self.aliases.iter().map(|(of, bound)| {
+            let lives = of.lives.iter().map(&mut inside).collect();
+            (Live { ty: of.ty, lives }, inside(bound))
+        });
+        (hidden, aliases.collect())
     }
 
     /// Whether it is the future of an `async` block or of an async function or closure.
@@ -340,7 +382,12 @@ impl Borrows<'_, '_> {
         signature: &Signature,
         points: Range<u32>,
     ) {
-        let demands = self.solve(flow, points.clone());
+        let Solved {
+            demands,
+            choices,
+            held,
+        } = self.solve(flow, points.clone());
+        self.cx.sema.set_held(id, held.into());
         let mut bound = Vec::new();
         let mut at = 0;
         for of in signature.params.iter().chain([&signature.ret]) {
@@ -357,8 +404,10 @@ impl Borrows<'_, '_> {
             ret: Some(signature.ret.ty),
             bound,
             demands,
+            choices,
         };
         self.schemes.insert(id, Rc::new(scheme));
+        self.done = Default::default();
         let around = self.around.pop().expect("the closure is in a body");
         self.loans = around.loans;
         self.held = around.held;
@@ -367,7 +416,8 @@ impl Borrows<'_, '_> {
         self.checked = around.checked;
         self.checked.push(points);
         self.inside = around.inside;
-        self.aliases.truncate(around.aliases);
+        self.aliases = around.aliases;
+        self.hidden = around.hidden;
         for Captured { id, of, order } in around.captured {
             self.locals[id.0 as usize] = of;
             self.order.remove(&Root::Local(id));
@@ -392,15 +442,24 @@ impl Borrows<'_, '_> {
                 self.lives.outlives(longer, shorter);
             }
         }
+        for c in &scheme.choices {
+            let pair = |(a, b): &(End, End)| Some((end(a)?, end(b)?));
+            let reasons = c.reasons.iter().map(|r| r.iter().map(pair).collect());
+            if let Some(reasons) = reasons.collect() {
+                self.lives.cause.span = c.span;
+                self.lives.one_of(c.of, reasons);
+            }
+        }
     }
 
     /// The signature of the closure or coroutine `id` with the captures of `value`, for
-    /// lifetimes that the check finds. The call borrows the closure as `by` says.
+    /// lifetimes that the check finds. The call borrows the closure as `by` says. If the
+    /// signature has to be that of a bound, the body is to blame for what it demands.
     pub(super) fn closure_signature(
         &mut self,
         id: u32,
         value: &Live,
-        family: Family,
+        (family, is_bound): (Family, bool),
         by: CalledBy,
     ) -> Option<Lifted> {
         let scheme = Rc::clone(self.schemes.get(&id)?);
@@ -439,22 +498,39 @@ impl Borrows<'_, '_> {
         };
         let outer = self.lives.cause;
         for d in &scheme.demands {
+            if is_bound {
+                self.lives.cause.span = d.span;
+                self.lives.cause.why = match d.is_returned {
+                    true => Why::ReturnedInside,
+                    false => outer.why,
+                };
+            }
             let (longer, shorter) = (of(&d.longer), of(&d.shorter));
             self.lives.outlives(longer, shorter);
         }
+        for c in &scheme.choices {
+            if is_bound {
+                self.lives.cause.span = c.span;
+                self.lives.cause.why = outer.why;
+            }
+            let reasons = c.reasons.iter();
+            let reasons = reasons.map(|r| r.iter().map(|(a, b)| (of(a), of(b))).collect());
+            self.lives.one_of(c.of, reasons.collect());
+        }
         self.lives.cause = outer;
-        let ret = match (family, futures) {
-            // The future owns what the closure has captured.
-            (Family::Plain, Some(futures)) => {
-                let args = match self.cx.kind(value.ty) {
-                    TyKind::Closure(_, args) => args,
-                    _ => return None,
-                };
+        let is_owned = family == Family::Plain || by == CalledBy::Value;
+        let ret = match (futures.filter(|_| is_owned), self.cx.kind(value.ty)) {
+            (Some(futures), TyKind::Closure(_, args)) => {
                 let ty = TyKind::Coroutine(futures.owned, args);
                 let ty = self.cx.sema.tys.mk(ty);
-                let count = self.count(ty) - value.lives.len().min(self.count(ty));
-                let of_arguments = &ret.lives[..count.min(ret.lives.len())];
-                let lives = [of_arguments, &value.lives[..]].concat();
+                let lives = match self.takes_captures(futures) {
+                    // After the arguments the future has what the closure has captured.
+                    true => {
+                        let count = self.count(ty) - value.lives.len();
+                        [&ret.lives[..count], &value.lives[..]].concat()
+                    }
+                    false => ret.lives,
+                };
                 Live { ty, lives }
             }
             _ => ret,
@@ -530,18 +606,51 @@ impl Borrows<'_, '_> {
         }
     }
 
-    fn futures_of(&self, id: u32) -> Option<super::super::defs::Futures> {
+    fn futures_of(&self, id: u32) -> Option<Futures> {
         self.cx.sema.defs.closures.get(&id)?.futures
+    }
+
+    /// Whether the future that owns something has the captures of the closure, and the other one
+    /// has not.
+    fn takes_captures(&self, futures: Futures) -> bool {
+        let of = |id| self.cx.sema.defs.closures.get(&id).map(|d| &d.captures);
+        match (of(futures.lent), of(futures.owned)) {
+            (Some(lent), Some(owned)) => !Rc::ptr_eq(lent, owned),
+            _ => false,
+        }
     }
 
     /// The output of the coroutine `id`.
     pub(super) fn output_of(&mut self, id: u32, value: &Live) -> Option<Live> {
-        if let Some(signature) = self.closure_signature(id, value, Family::Plain, CalledBy::Value) {
-            return Some(self.finish(signature.gives));
+        let (id, value) = match self.cx.sema.defs.unnamed[id as usize].kind {
+            UnnamedKind::AsyncBody(closure) => self.as_lent(closure, id, value)?,
+            _ => (id, value.clone()),
+        };
+        let family = (Family::Plain, false);
+        let signature = self.closure_signature(id, &value, family, CalledBy::Value)?;
+        Some(self.finish(signature.gives))
+    }
+
+    /// The future `value` of the async closure `closure` as the one whose body is checked.
+    fn as_lent(&mut self, closure: u32, id: u32, value: &Live) -> Option<(u32, Live)> {
+        let futures = self.futures_of(closure)?;
+        if id == futures.lent || !self.takes_captures(futures) {
+            return Some((futures.lent, value.clone()));
         }
-        // The future of an async closure that owns its captures has the output of the other one.
-        let of = self.cx.sema.defs.closures.get(&id)?.ret;
-        let lives = self.mixed(&value.lives, of);
-        Some(Live { ty: of, lives })
+        let TyKind::Coroutine(_, args) = self.cx.kind(value.ty) else {
+            return None;
+        };
+        let ty = self.cx.sema.tys.mk(TyKind::Closure(closure, args));
+        let (arguments, captured) = value.lives.split_at(value.lives.len() - self.count(ty));
+        let lives = captured.to_vec();
+        let by = CalledBy::Borrow(None);
+        let family = (Family::Async, false);
+        let called = self.closure_signature(closure, &Live { ty, lives }, family, by)?;
+        let lent = self.finish(called.gives);
+        // The arguments come first in both.
+        for (a, b) in arguments.iter().zip(&lent.lives) {
+            self.lives.equal(*a, *b);
+        }
+        Some((futures.lent, lent))
     }
 }

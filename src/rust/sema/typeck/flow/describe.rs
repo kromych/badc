@@ -9,6 +9,47 @@ use super::super::ty::*;
 use super::*;
 use crate::rust::names;
 
+impl Overloaded {
+    /// Names the target of what the method returns, in a message about a borrow or a move.
+    pub fn describe(self, cx: &Cx<'_>, is_borrow: bool) -> String {
+        match self {
+            Overloaded::Deref(ty) => {
+                if let TyKind::Adt(id, _) = cx.kind(ty) {
+                    for (module, name) in [("rc", "Rc"), ("sync", "Arc")] {
+                        if cx.sema.core_adt(module, name) == Some(id) {
+                            return format!("an `{name}`");
+                        }
+                    }
+                }
+                format!("dereference of `{}`", cx.sema.show_ty(ty))
+            }
+            Overloaded::Index(ty) => {
+                let article = if is_borrow { "an " } else { "" };
+                format!("{article}index of `{}`", cx.sema.show_ty(ty))
+            }
+        }
+    }
+
+    /// Whether the type implements `DerefMut` or `IndexMut`.
+    pub fn has_mutable(self, cx: &mut Cx<'_>) -> bool {
+        let (ty, name) = match self {
+            Overloaded::Deref(ty) => (ty, "DerefMut"),
+            Overloaded::Index(ty) => (ty, "IndexMut"),
+        };
+        let Some(trait_id) = cx.sema.core_trait_id("ops", name) else {
+            return false;
+        };
+        match cx.sema.head_of(ty) {
+            Some(head) => {
+                let impls = cx.sema.impls_for(trait_id, Some(head), false);
+                !impls.is_empty()
+            }
+            // A bound tells it, which the type check has seen.
+            None => true,
+        }
+    }
+}
+
 impl Place {
     /// The text that names a place, unless a value of an expression is in it.
     pub fn describe(&self, cx: &mut Cx<'_>, out: &BodyTypes) -> Option<String> {

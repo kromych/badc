@@ -286,7 +286,7 @@ impl Analyzer {
         if v.is_some() {
             temps.refused = outer;
         } else if temps.refused.is_none() {
-            temps.refused = Some(expr_construct(&e.kind));
+            temps.refused = Some(e.kind.description());
         }
         v
     }
@@ -1402,39 +1402,6 @@ impl Analyzer {
             },
             _ => !boxed,
         }
-    }
-}
-
-/// The construct `k` names, for a diagnostic about a value it does not have.
-fn expr_construct(k: &TypedExprKind) -> &'static str {
-    use TypedExprKind as K;
-    match k {
-        K::Local(..) => "a run-time variable",
-        K::Global(..) => "a global variable",
-        K::FnRef(..) | K::ExternFnRef(..) => "a function",
-        K::Deref(..) => "a dereference",
-        K::AddrOf(..) => "an address",
-        K::Field { .. } => "a member",
-        K::Index { .. } | K::VectorSwizzle { .. } => "an element",
-        K::SliceMake { .. } | K::SlicePtr(..) | K::SliceLen(..) => "a slice",
-        K::AnyMake { .. } | K::AnyPtr(..) | K::AnyTypeid(..) => "an `any` value",
-        K::Bitcast(..) => "a bitcast",
-        K::Assign { .. } | K::IncDec { .. } | K::VectorSwizzleAssign { .. } => "an assignment",
-        K::Call { .. } | K::InterfaceCall { .. } => "a function call",
-        K::Builtin { .. } => "a builtin call",
-        K::StructLit { .. } => "a struct literal",
-        K::CStringLit(..) => "a C string literal",
-        K::OptionalOk(..)
-        | K::OptionalErr(..)
-        | K::OptionalVal(..)
-        | K::OptionalFault(..)
-        | K::Rethrow(..)
-        | K::ForceUnwrap(..)
-        | K::OptionalOr { .. }
-        | K::TryBind { .. }
-        | K::CatchBind { .. } => "an optional",
-        K::BlockExpr { .. } => "a macro body",
-        _ => "an operation",
     }
 }
 

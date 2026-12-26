@@ -554,6 +554,43 @@ pub enum TypedExprKind {
     },
 }
 
+impl TypedExprKind {
+    /// Description for folding and lowering diagnostics.
+    pub(crate) fn description(&self) -> &'static str {
+        use TypedExprKind as K;
+        match self {
+            K::Local(..) => "a run-time variable",
+            K::Global(..) => "a global variable",
+            K::FnRef(..) | K::ExternFnRef(..) => "a function",
+            K::Deref(..) => "a dereference",
+            K::AddrOf(..) => "an address",
+            K::Field { .. } => "a member",
+            K::Index { .. } | K::VectorSwizzle { .. } => "an element",
+            K::SliceMake { .. } | K::SlicePtr(..) | K::SliceLen(..) => "a slice",
+            K::AnyMake { .. } | K::AnyPtr(..) | K::AnyTypeid(..) => "an `any` value",
+            K::Bitcast(..) => "a bitcast",
+            K::Assign { .. } | K::IncDec { .. } | K::VectorSwizzleAssign { .. } => "an assignment",
+            K::Call { .. } | K::InterfaceCall { .. } => "a function call",
+            K::Builtin { .. } => "a builtin call",
+            K::StructLit { .. } => "a struct literal",
+            K::ArrayLit(..) => "an array literal",
+            K::VectorSplat(..) => "a vector splat",
+            K::CStringLit(..) => "a C string literal",
+            K::OptionalOk(..)
+            | K::OptionalErr(..)
+            | K::OptionalVal(..)
+            | K::OptionalFault(..)
+            | K::Rethrow(..)
+            | K::ForceUnwrap(..)
+            | K::OptionalOr { .. }
+            | K::TryBind { .. }
+            | K::CatchBind { .. } => "an optional",
+            K::BlockExpr { .. } => "a macro body",
+            _ => "an operation",
+        }
+    }
+}
+
 impl TypedExpr {
     /// Move a substituted expression into the using function's source file.
     /// An expansion can contain nested blocks even in an index, initializer

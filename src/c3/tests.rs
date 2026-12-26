@@ -1011,6 +1011,39 @@ fn constant_cycle_reports_the_original_declaration_in_another_file() {
     assert_eq!(errors[0].span.start as usize, first.find("FIRST").unwrap());
 }
 
+// Deliberately corrupt the checked tree. Neither lowering path may turn
+// an unsupported expression into a successful source-level zero.
+fn lower_invalid_initializer(src: &str, invalid: hir::TypedExprKind) {
+    let mut typed = analyze(src).unwrap();
+    let main = typed.fns.iter_mut().find(|f| f.name == "main").unwrap();
+    let hir::TypedStmtKind::VarInit {
+        init: Some(value), ..
+    } = &mut main.body[0].kind
+    else {
+        panic!("expected an initializer");
+    };
+    value.kind = invalid;
+    lower_to_program(&typed, crate::Target::LinuxX64, LowerOptions::default());
+}
+
+#[test]
+#[should_panic(expected = "internal compiler error: cannot lower an array literal as scalar")]
+fn scalar_lowering_refuses_an_unhandled_form() {
+    lower_invalid_initializer(
+        "fn int main() { int x = 1; return x; }",
+        hir::TypedExprKind::ArrayLit(Vec::new()),
+    );
+}
+
+#[test]
+#[should_panic(expected = "internal compiler error: cannot store a C string literal as aggregate")]
+fn aggregate_lowering_refuses_an_unhandled_form() {
+    lower_invalid_initializer(
+        "fn int main() { int[2] x = {1, 2}; return x[0]; }",
+        hir::TypedExprKind::CStringLit(Vec::new()),
+    );
+}
+
 #[test]
 fn imported_constant_spans_separate_the_read_from_its_initializer() {
     let app = "module app;\nimport library;\nfn int get() => library::NUMBER;\n\

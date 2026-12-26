@@ -313,7 +313,17 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 }
                 self.emit_load_scalar(dst, ty)
             }
-            _ => self.emit_zero_scalar(ty),
+            TypedExprKind::SliceMake { .. }
+            | TypedExprKind::AnyMake { .. }
+            | TypedExprKind::ArrayLit(_)
+            | TypedExprKind::VectorSplat(_)
+            | TypedExprKind::VectorSwizzle { .. }
+            | TypedExprKind::VectorSwizzleAssign { .. } => panic!(
+                "internal compiler error: cannot lower {} as scalar `{}` at {}",
+                expr.kind.description(),
+                self.m.typed.types.type_name(ty),
+                self.source_position(expr.span),
+            ),
         }
     }
 
@@ -612,7 +622,13 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     .array_info(ty)
                     .or_else(|| self.m.typed.types.vector_info(ty))
                     .map(|(e, _)| e)
-                    .unwrap_or(TypeId::INT);
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "internal compiler error: cannot store an array literal as `{}` at {}",
+                            self.m.typed.types.type_name(ty),
+                            self.source_position(expr.span),
+                        )
+                    });
                 let esz = self.m.typed.types.size_of(elem_ty) as i64;
                 for (i, el) in elems.iter().enumerate() {
                     if self.terminated {
@@ -935,11 +951,12 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     self.b.mcpy(dst, src, sz, al);
                 }
             }
-            _ => {
-                if sz > 0 {
-                    self.b.mzero(dst, sz, al);
-                }
-            }
+            _ => panic!(
+                "internal compiler error: cannot store {} as aggregate `{}` at {}",
+                expr.kind.description(),
+                self.m.typed.types.type_name(ty),
+                self.source_position(expr.span),
+            ),
         }
     }
 

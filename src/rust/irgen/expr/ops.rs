@@ -26,6 +26,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             let _ = self.eval_expr(cond);
             return IrVal::Void;
         }
+        let around = self.landings.live;
         let bb_then = self.b.new_block();
         let has_val = !self.types().is_zero_sized(ty);
         if else_expr.is_none() && !has_val {
@@ -41,6 +42,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.b.jmp(bb_merge);
             }
             self.terminated = false;
+            self.landings.live = around;
             self.b.switch_to(bb_merge);
             self.end_slots(&of_cond);
             return IrVal::Void;
@@ -76,6 +78,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             self.b.jmp(bb_merge);
         }
 
+        self.landings.live = around;
         self.b.switch_to(bb_else);
         self.terminated = false;
         self.end_slots(&of_cond);
@@ -93,6 +96,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             self.b.jmp(bb_merge);
         }
         let else_term = self.terminated;
+        self.landings.live = around;
 
         if then_term && else_term {
             self.terminated = true;
@@ -388,11 +392,14 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.b.branch_nonzero(ls, bb_done, bb_rhs);
             }
             self.b.switch_to(bb_rhs);
+            let around = self.landings.live;
             let rv = self.eval_expr(rhs);
             if !self.terminated {
                 let rs = self.as_scalar(rv, TY_BOOL);
                 self.b.store_local(rslot, rs, StoreKind::I8);
                 self.b.jmp(bb_done);
+            } else {
+                self.landings.live = around;
             }
             self.terminated = false;
             self.b.switch_to(bb_done);

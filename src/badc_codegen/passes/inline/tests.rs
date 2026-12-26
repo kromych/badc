@@ -21,6 +21,7 @@ fn call_to(target_pc: usize) -> Inst {
             extra_arg_widths: alloc::vec::Vec::new(),
             ret_type_tag: None,
             must_tail: false,
+            on_panic: Default::default(),
         }
         .into(),
     }
@@ -349,6 +350,7 @@ fn indirect_call_callee_shares_region_across_sites() {
                 extra_arg_widths: alloc::vec::Vec::new(),
                 ret_type_tag: None,
                 must_tail: false,
+                on_panic: Default::default(),
             }
             .into()
         },
@@ -976,6 +978,7 @@ fn self_recursive_callee_is_rejected() {
             extra_arg_widths: alloc::vec::Vec::new(),
             ret_type_tag: None,
             must_tail: false,
+            on_panic: Default::default(),
         }
         .into(),
     };
@@ -1935,6 +1938,7 @@ fn naked_function_is_never_inlined() {
     };
     let f = FunctionSsa {
         is_naked: true,
+        leaves_frames: false,
         insts: alloc::vec![
             Inst::InlineAsm {
                 asm: alloc::boxed::Box::new(asm),
@@ -2037,6 +2041,7 @@ fn unhonoured_flags_only_called_callees() {
                 extra_arg_widths: alloc::vec::Vec::new(),
                 ret_type_tag: None,
                 must_tail: false,
+                on_panic: Default::default(),
             }
             .into(),
         }]
@@ -2137,6 +2142,7 @@ fn unhonoured_names_the_intrinsic() {
             extra_arg_widths: alloc::vec::Vec::new(),
             ret_type_tag: None,
             must_tail: false,
+            on_panic: Default::default(),
         }
         .into(),
     };
@@ -2439,6 +2445,7 @@ fn assigned_stack_passed_parameter_cell_is_materialized() {
             extra_arg_widths: alloc::vec::Vec::new(),
             ret_type_tag: None,
             must_tail: false,
+            on_panic: Default::default(),
         }
         .into(),
     };
@@ -2682,6 +2689,7 @@ fn indirect_pair_caller(ent_pc: usize, k: usize, callee_variadic: bool) -> Funct
                 extra_arg_widths: alloc::vec::Vec::new(),
                 ret_type_tag: None,
                 must_tail: false,
+                on_panic: Default::default(),
             }
             .into()
         },
@@ -3172,4 +3180,67 @@ fn a_splice_declines_an_aggregate_argument_in_pieces() {
     let address = alloc::vec![Inst::LocalAddr(-4)];
     let bound = splice_arg_addresses(&address, &[0], &[Some(0)], &callee);
     assert_eq!(bound, Some(alloc::vec![0]));
+}
+
+/// The body of 10 has a call that a panic can leave, one that none leaves, and a cleanup of its
+/// own for a third, behind which the panic goes on. The caller has a cleanup for the call of 10.
+#[test]
+fn a_spliced_body_takes_over_the_cleanup_of_its_call() {
+    use crate::badc_codegen::ir::{FpMask, OnPanic};
+    use crate::badc_codegen::passes::invokes;
+    use crate::badc_codegen::target::CallConv;
+    let (caller, _) = invokes::tests::with_cleanup();
+    let mut b = crate::badc_codegen::ssa::build::SsaBuilder::new(10, 0, false);
+    let cleanup = b.new_block();
+    let call = |b: &mut crate::badc_codegen::ssa::build::SsaBuilder, callee, on_panic| {
+        let v = b.call(
+            callee,
+            Vec::new(),
+            0,
+            false,
+            FpMask::EMPTY,
+            CallConv::Target,
+        );
+        b.set_on_panic(on_panic);
+        v
+    };
+    call(&mut b, 30, OnPanic::Leaves);
+    call(&mut b, 31, OnPanic::Never);
+    let result = call(&mut b, 32, OnPanic::Leaves);
+    b.clean_up(cleanup);
+    b.return_(result);
+    b.switch_to(cleanup);
+    call(&mut b, 33, OnPanic::Never);
+    call(&mut b, 34, OnPanic::GoesOn);
+    b.unreachable();
+    let mut funcs = alloc::vec![caller, b.finish()];
+    let abi = Target::LinuxX64.abi();
+    run(&mut funcs, 32, abi, &BTreeMap::new());
+    let caller = &funcs[0];
+    crate::badc_codegen::ssa::verify::check(caller).unwrap();
+
+    let called = |v: ValueId| match &caller.insts[v as usize] {
+        Inst::Call { target_pc, .. } => Some(*target_pc),
+        _ => None,
+    };
+    // What a panic runs that leaves the call of `callee`, up to the end of the function.
+    let after_panic_in = |callee: usize| -> Option<Vec<usize>> {
+        let ends = |b: &&Block| invokes::last_call(caller, b).and_then(called) == Some(callee);
+        let block = caller.blocks.iter().find(ends)?;
+        let Terminator::Invoke { cleanup, .. } = block.terminator else {
+            return None;
+        };
+        let (mut at, mut calls) = (cleanup, Vec::new());
+        loop {
+            let block = &caller.blocks[at as usize];
+            calls.extend(block.inst_range.clone().filter_map(called));
+            match block.terminator {
+                Terminator::Jmp(next) => at = next,
+                _ => return Some(calls),
+            }
+        }
+    };
+    assert_eq!(after_panic_in(30), Some(alloc::vec![20]));
+    assert_eq!(after_panic_in(31), None);
+    assert_eq!(after_panic_in(32), Some(alloc::vec![33, 20]));
 }

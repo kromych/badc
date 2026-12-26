@@ -26,6 +26,7 @@ fn fresh(insts: Vec<Inst>, term: Terminator) -> FunctionSsa {
         is_always_inline: false,
         is_noinline: false,
         is_naked: false,
+        leaves_frames: false,
         is_noreturn: false,
         conv: crate::badc_codegen::target::CallConv::Target,
         general_regs_only: false,
@@ -1323,6 +1324,7 @@ fn store_local_does_not_forward_across_call() {
                     extra_arg_widths: alloc::vec::Vec::new(),
                     ret_type_tag: None,
                     must_tail: false,
+                    on_panic: Default::default(),
                 }
                 .into()
             },
@@ -1545,6 +1547,7 @@ fn call_ret_slot_does_not_forward() {
                     extra_arg_widths: alloc::vec::Vec::new(),
                     ret_type_tag: None,
                     must_tail: false,
+                    on_panic: Default::default(),
                 }
                 .into()
             },

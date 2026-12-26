@@ -1,6 +1,8 @@
 //! Remap values and merge the callee body and stack frame at each call site.
 
 use super::*;
+use crate::badc_codegen::ir::OnPanic;
+use crate::badc_codegen::passes::invokes;
 use crate::badc_codegen::passes::result_in_place::is_result_address;
 
 /// Map a single operand `v` through `remap`. `NO_VALUE` stays.
@@ -39,6 +41,15 @@ fn shift_ret_slot(inst: &mut Inst, region_base: i64, (own, ret_slot): (i64, i64)
         *slot = ret_slot;
     } else if *slot < 0 {
         *slot -= region_base;
+    }
+}
+
+/// A panic that cannot leave the call `on_panic` describes leaves none of the body in its place.
+fn keep_panics(inst: &mut Inst, on_panic: OnPanic) {
+    if on_panic == OnPanic::Never
+        && let Some(call) = inst.call_operands_mut()
+    {
+        call.on_panic = OnPanic::Never;
     }
 }
 
@@ -354,6 +365,7 @@ pub(in super::super) fn remap_terminator(term: &mut Terminator, remap: &[ValueId
         Terminator::Jmp(_)
         | Terminator::TailExt(_)
         | Terminator::AsmGoto { .. }
+        | Terminator::Invoke { .. }
         | Terminator::Unreachable => {}
         Terminator::Bz { cond, .. } | Terminator::Bnz { cond, .. } => {
             *cond = map_v(*cond, remap);
@@ -553,6 +565,7 @@ struct Site<'a> {
     pack: ArgPack,
     ret_slot: i64,
     region_base: i64,
+    on_panic: OnPanic,
 }
 
 /// What a site's splice derives before the emission, and the ids the
@@ -587,6 +600,7 @@ struct SitePlan<'a> {
     pieces_base: u32,
     agg_join_phi: ValueId,
     callee_remap: Vec<ValueId>,
+    on_panic: OnPanic,
 }
 
 impl<'a> SitePlan<'a> {
@@ -740,6 +754,7 @@ impl<'a> SitePlan<'a> {
             pieces_base: 0,
             agg_join_phi: NO_VALUE,
             callee_remap: vec![NO_VALUE; callee.insts.len()],
+            on_panic: site.on_panic,
         }
     }
 
@@ -1070,6 +1085,7 @@ fn emit_callee_body(
                         Some(mut translated) => {
                             let result = (callee.indirect_result_slot, p.ret_slot);
                             shift_ret_slot(&mut translated, p.region_base, result);
+                            keep_panics(&mut translated, p.on_panic);
                             out.push(translated, f32)
                         }
                         None => continue,
@@ -1132,6 +1148,10 @@ fn emit_callee_body(
             },
             Terminator::AsmGoto { table } => Terminator::AsmGoto {
                 table: p.jt_base + table,
+            },
+            Terminator::Invoke { normal, cleanup } => Terminator::Invoke {
+                normal: shift(normal),
+                cleanup: shift(cleanup),
             },
         };
         new_blocks.push(Block {
@@ -1243,6 +1263,10 @@ fn splice_sites(caller: &mut FunctionSsa, sites: &[Site<'_>], whole_vector: u32,
             // `merged_jump_tables` with the table index kept, so both
             // terminators carry their index through unchanged.
             Terminator::AsmGoto { table } => Terminator::AsmGoto { table },
+            Terminator::Invoke { normal, cleanup } => Terminator::Invoke {
+                normal: entry_of(normal),
+                cleanup: entry_of(cleanup),
+            },
             Terminator::JumpTable { idx, table } => Terminator::JumpTable {
                 idx: map_v(idx, remap),
                 table,
@@ -1571,6 +1595,7 @@ fn splice_sites(caller: &mut FunctionSsa, sites: &[Site<'_>], whole_vector: u32,
         no_instrument: original.no_instrument,
         no_stack_protector: original.no_stack_protector,
         is_naked: original.is_naked,
+        leaves_frames: original.leaves_frames,
         is_noreturn: original.is_noreturn,
         conv: original.conv,
         general_regs_only: original.general_regs_only,
@@ -1638,6 +1663,18 @@ fn splice_sites(caller: &mut FunctionSsa, sites: &[Site<'_>], whole_vector: u32,
         edges_split: original.edges_split,
         fenv_access: frame.fenv_access,
     };
+    for p in &plans {
+        // The continuation has the exits of the block, a cleanup among them if the call had one.
+        let last = caller.blocks[p.postfix_id as usize].terminator;
+        if matches!(last, Terminator::Invoke { .. })
+            && invokes::last_call(caller, &caller.blocks[p.postfix_id as usize]).is_none()
+        {
+            let of_callee = p.callee_base..p.callee_base + p.callee.blocks.len() as BlockId;
+            let start = |b: BlockId| (b, caller.blocks[b as usize].inst_range.start);
+            let spans: Vec<(BlockId, ValueId)> = of_callee.map(start).collect();
+            invokes::hand_on(caller, p.postfix_id, &spans);
+        }
+    }
 }
 
 /// The caller's frame records with the spliced callees' merged in.
@@ -1971,6 +2008,8 @@ pub(super) fn inline_caller(
         }
     }
     let mut spliced_optional: Vec<usize> = Vec::new();
+    // The blocks whose cleanup was for a spliced call, and where its body starts.
+    let mut bodies: Vec<(BlockId, ValueId)> = Vec::new();
     let mut tape = Rebuild::with_capacity(0);
     // `remap[old_id]` is the new ValueId in the spliced caller. An
     // inlined Call's slot maps to the callee's translated Return value.
@@ -2055,9 +2094,11 @@ pub(super) fn inline_caller(
             spliced_code_refs.clear();
             spliced_tls_refs.clear();
             spliced_optional.clear();
+            bodies.clear();
             let before = remap.clone();
-            for block in &caller.blocks {
+            for (b, block) in caller.blocks.iter().enumerate() {
                 new_block_starts.push(tape.next());
+                let has_cleanup = matches!(block.terminator, Terminator::Invoke { .. });
                 for old_pc in block.inst_range.start..block.inst_range.end {
                     let src_pos = caller
                         .inst_src
@@ -2074,6 +2115,9 @@ pub(super) fn inline_caller(
                             .map(|m| m.as_slice())
                             .unwrap_or(&[]);
                         any_change = true;
+                        if has_cleanup && old_pc + 1 == block.inst_range.end {
+                            bodies.push((b as BlockId, tape.next()));
+                        }
                         let remapped_args: Vec<ValueId> =
                             call_args.iter().map(|&a| map_v(a, &remap)).collect();
                         let Inst::Call { call, .. } = inst else {
@@ -2207,13 +2251,14 @@ pub(super) fn inline_caller(
                                 }
                                 _ => {}
                             }
-                            if let Some(translated) = rewrite_callee_inst(
+                            if let Some(mut translated) = rewrite_callee_inst(
                                 cinst,
                                 &remapped_args,
                                 &callee_remap,
                                 agg_map,
                                 &pack,
                             ) {
+                                keep_panics(&mut translated, call.on_panic);
                                 let f32 = callee.f32_values.get(ce_pc as usize).copied();
                                 callee_remap[ce_pc as usize] =
                                     tape.add(translated, src_pos, f32.unwrap_or(false));
@@ -2333,6 +2378,9 @@ pub(super) fn inline_caller(
         caller
             .extern_tls_refs
             .extend(spliced_tls_refs.iter().copied());
+        for body in bodies {
+            invokes::hand_on(caller, body.0, &[body]);
+        }
     }
 
     let spliced = splice_multi_block(caller, callees, facts, placement);
@@ -2484,6 +2532,7 @@ fn splice_multi_block(
                         pack: ArgPack::at(call),
                         ret_slot: *ret_slot_local,
                         region_base,
+                        on_panic: call.on_panic,
                     });
                 }
             }

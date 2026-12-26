@@ -975,6 +975,9 @@ Rust options (the `rust` feature; `.rs` inputs are Rust sources):
   --rust-[no-]debug-assertions
                            Set `debug_assertions` and check integer overflow
                            (default: unless -O).
+  --rust-panic=<unwind|abort>
+                           Whether a panic runs the destructors on its way to
+                           `catch_unwind` (default) or ends the program.
   --rust-optimize-macros   Build procedural macros with -O. They take longer
                            to build, once, and less time to run.
   --rust-test              Synthesize a `main` that runs every `#[test]`

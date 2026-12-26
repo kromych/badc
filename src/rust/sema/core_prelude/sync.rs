@@ -196,7 +196,10 @@ macro_rules! __shared_pointer {
             pub fn clone_from_ref(value: &T) -> $Rc<T> {
                 unsafe {
                     let ptr = __allocate(Layout::for_value(value), value as *const T);
+                    // Frees the memory if there is no value for it.
+                    let weak = Weak { $ptr: ptr };
                     value.clone_to_uninit(&raw mut (*ptr).value as *mut u8);
+                    mem::forget(weak);
                     $Rc { $ptr: ptr }
                 }
             }

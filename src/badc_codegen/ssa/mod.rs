@@ -15,6 +15,7 @@ pub(crate) mod early_exit;
 pub(crate) mod emit_common;
 #[cfg(any(feature = "zig", feature = "c3"))]
 pub(crate) mod float_bits;
+pub(crate) mod frame_table;
 pub(crate) mod licm;
 pub(crate) mod liveness;
 pub(crate) mod loop_saves;

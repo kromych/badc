@@ -463,8 +463,12 @@ pub mod string {
                     unsafe { self.s.vec.set_len(new_len) };
                 }
             }
-            let len = self.len();
-            let mut guard = SetLenOnDrop { s: self, idx: 0, del_bytes: 0 };
+            // The text stays as it is up to the first character that goes.
+            let Some((first, ch)) = self.char_indices().find(|&(_, ch)| !f(ch)) else {
+                return;
+            };
+            let (len, del_bytes) = (self.len(), ch.len_utf8());
+            let mut guard = SetLenOnDrop { s: self, idx: first + del_bytes, del_bytes };
             while guard.idx < len {
                 let rest = unsafe { guard.s.as_str().get_unchecked(guard.idx..len) };
                 let ch = rest.chars().next().unwrap();

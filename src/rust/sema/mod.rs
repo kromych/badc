@@ -53,6 +53,8 @@ pub struct SemaConfig {
     pub freestanding: bool,
     /// Integer arithmetic panics on overflow.
     pub overflow_checks: bool,
+    /// A panic runs the destructors of the frames that it leaves; else it ends the program.
+    pub unwinds: bool,
 }
 
 impl Default for SemaConfig {
@@ -62,6 +64,7 @@ impl Default for SemaConfig {
             test_mode: false,
             freestanding: false,
             overflow_checks: true,
+            unwinds: true,
         }
     }
 }
@@ -286,7 +289,7 @@ pub(crate) struct Sema {
     /// The functions of the library that report the failures of operators.
     pub(crate) checks: BTreeMap<Check, FnId>,
     args: Option<[GlobalId; 2]>,
-    try_unwind: Option<FnId>,
+    pub(crate) unwind: Option<HirUnwind>,
     pub(crate) global_allocator_static: Option<GlobalId>,
     pub(crate) global_allocator: Option<HirGlobalAllocator>,
     pub(crate) file_asm: Vec<HirNakedAsm>,
@@ -373,7 +376,7 @@ impl Sema {
             panic_handler: None,
             checks: BTreeMap::new(),
             args: None,
-            try_unwind: None,
+            unwind: None,
             global_allocator_static: None,
             global_allocator: None,
             file_asm: Vec::new(),
@@ -564,7 +567,7 @@ impl Sema {
             overflow_checked,
             checks: self.checks,
             args: self.args,
-            try_unwind: self.try_unwind,
+            unwind: self.unwind,
             location_ty,
             tracked: self.track_caller_fns,
             native_links: self.native_links,
@@ -744,18 +747,6 @@ impl Sema {
         }
     }
 
-    pub(crate) fn add_body(
-        &mut self,
-        id: FnId,
-        params: Vec<LocalId>,
-        locals: Vec<HirLocal>,
-        body: HirBlock,
-        span: Span,
-    ) {
-        let f = self.hir_fn(id, params, locals, body, span);
-        self.completed_hir_fns.push(f);
-    }
-
     fn load_builtin_core(&mut self) {
         let core_mod = self.modules.len();
         self.modules.push(ModuleScope {
@@ -765,7 +756,12 @@ impl Sema {
             ..Default::default()
         });
         self.core_mod_id = Some(core_mod);
-        match parse_library(&self.sources, self.config.target) {
+        let cfg = CfgContext {
+            debug_assertions: self.config.overflow_checks,
+            unwinds: self.config.unwinds,
+            ..CfgContext::for_target(self.config.target)
+        };
+        match parse_library(&self.sources, &cfg) {
             Ok((texts, imports)) => {
                 self.macro_imports.extend(imports);
                 for mut text in texts {
@@ -836,21 +832,20 @@ fn strip_struct_kind_attrs(kind: &mut StructKind) {
     }
 }
 
-/// Parses the texts of the bundled library, which are the parts of one crate.
-/// The texts of the bundled library, and the names of all macros in them.
+/// The parsed texts of the bundled library, which are the parts of one crate, and the names of
+/// all macros in them.
 fn parse_library(
     sources: &SourceMap,
-    target: Target,
+    cfg: &CfgContext,
 ) -> Result<(Vec<Crate>, MacroImports), Vec<RustError>> {
     let names = RefCell::new(MacroNames::new(sources)?);
-    let cfg = CfgContext::for_target(target);
     let mut texts = Vec::new();
     let names_of_texts: &[&str] = &[SourceMap::CORE, SourceMap::STD];
     for name in names_of_texts {
         let Some(source) = sources.named(name) else {
             continue;
         };
-        let mut env = ParseEnv::new(sources, &names, &cfg);
+        let mut env = ParseEnv::new(sources, &names, cfg);
         env.part = Origin::Library.into();
         names.borrow_mut().set_std(env.root);
         texts.push(env.parse(&source)?);

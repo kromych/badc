@@ -1273,6 +1273,76 @@ pub(crate) fn write_atomic_result<B: EmitBackend>(
     }
 }
 
+/// Whether a phi at the head of block `to` has a value for the edge from `from`.
+fn has_phi_from(
+    func: &super::super::ir::FunctionSsa,
+    to: super::super::ir::BlockId,
+    from: super::super::ir::BlockId,
+) -> bool {
+    use super::super::ir::Inst;
+    let mut insts = func.blocks[to as usize].inst_range.clone();
+    let phis = insts
+        .by_ref()
+        .map_while(|id| match &func.insts[id as usize] {
+            Inst::Phi { incoming, .. } => Some(incoming),
+            _ => None,
+        });
+    phis.flatten().any(|(p, _)| *p == from)
+}
+
+/// The end of a block whose call a panic can leave, until the layout of the function is final.
+pub(crate) struct OpenLanding {
+    pub call: super::super::ir::ValueId,
+    /// The offset of the return address.
+    pub call_end: usize,
+    /// The call's arguments lie below where the body keeps the stack pointer.
+    pub is_lowered: bool,
+    pub cleanup: super::super::ir::BlockId,
+    /// The code that makes good what the call would have done after its return, if there is any.
+    pub before: Option<usize>,
+}
+
+impl OpenLanding {
+    /// The landing of the call that ends `block`, whose code is in `code` from `start` on, unless
+    /// that call was lowered to other instructions.
+    pub(crate) fn of(
+        func: &super::super::ir::FunctionSsa,
+        block: &super::super::ir::Block,
+        cleanup: super::super::ir::BlockId,
+        code: &CodeBuf,
+        start: usize,
+    ) -> Option<Self> {
+        let (call_end, is_lowered) = code.call_end_since(start)?;
+        Some(Self {
+            call: super::super::passes::invokes::last_call(func, block)?,
+            call_end,
+            is_lowered,
+            cleanup,
+            before: None,
+        })
+    }
+
+    /// The registers to reload before the cleanup.
+    pub(crate) fn saves<'a>(
+        &self,
+        alloc: &'a super::reg_alloc::Allocation,
+    ) -> &'a [super::reg_alloc::CallSave] {
+        let site = alloc
+            .call_saves
+            .binary_search_by_key(&self.call, |&(site, _)| site);
+        site.map_or(&[], |i| alloc.call_saves[i].1.as_slice())
+    }
+
+    /// The landing at offsets from the function's start, `blocks` being those of its blocks.
+    pub(crate) fn at(&self, start: usize, blocks: &[usize]) -> crate::badc_codegen::Landing {
+        let cleanup = self.before.unwrap_or(blocks[self.cleanup as usize]);
+        crate::badc_codegen::Landing {
+            call_end: (self.call_end - start) as u32,
+            cleanup: (cleanup - start) as u32,
+        }
+    }
+}
+
 /// Emit the predecessor-exit phi moves for `self_block`: for each successor,
 /// collect every phi's incoming value into one integer and one FP parallel copy
 /// (the register files do not alias) and schedule each. An integer copy that
@@ -1291,7 +1361,7 @@ pub(crate) fn emit_phi_predecessor_moves<B: EmitBackend>(
     fp_hold: u8,
     fp_stage: u8,
 ) -> Emit {
-    use super::super::ir::{Inst, Terminator};
+    use super::super::ir::Terminator;
     use super::reg_alloc::Place;
     let succs: alloc::vec::Vec<super::super::ir::BlockId> =
         match func.blocks[self_block as usize].terminator {
@@ -1306,6 +1376,14 @@ pub(crate) fn emit_phi_predecessor_moves<B: EmitBackend>(
                 fall_through,
                 ..
             } => alloc::vec![target, fall_through],
+            // A panic passes over what follows the call, so that `split_crit_edges` has given
+            // the edge to a cleanup with phis a block of its own.
+            Terminator::Invoke { normal, cleanup } => {
+                if has_phi_from(func, cleanup, self_block) {
+                    return fail::<B, _>("Invoke: phi across an unsplit cleanup edge");
+                }
+                alloc::vec![normal]
+            }
             Terminator::GotoIndirect { .. } => {
                 // The branch reads an address-taken label's own block
                 // address, so `split_crit_edges` cannot route its edges
@@ -1313,17 +1391,8 @@ pub(crate) fn emit_phi_predecessor_moves<B: EmitBackend>(
                 // moves emitted here would run on every edge; refuse the
                 // function rather than clobber the alternate paths.
                 let targets = &func.computed_goto_targets;
-                if targets.len() > 1 {
-                    for &t in targets {
-                        for id in func.blocks[t as usize].inst_range.clone() {
-                            let Inst::Phi { incoming, .. } = &func.insts[id as usize] else {
-                                break;
-                            };
-                            if incoming.iter().any(|(p, _)| *p == self_block) {
-                                return fail::<B, _>("GotoIndirect: phi on a multi-target edge");
-                            }
-                        }
-                    }
+                if targets.len() > 1 && targets.iter().any(|&t| has_phi_from(func, t, self_block)) {
+                    return fail::<B, _>("GotoIndirect: phi on a multi-target edge");
                 }
                 targets.to_vec()
             }
@@ -1353,14 +1422,8 @@ pub(crate) fn emit_phi_predecessor_moves<B: EmitBackend>(
                         // trampoline reuses the fall-through path.
                         continue;
                     }
-                    let range = func.blocks[t as usize].inst_range.clone();
-                    for id in range {
-                        let Inst::Phi { incoming, .. } = &func.insts[id as usize] else {
-                            break;
-                        };
-                        if incoming.iter().any(|(p, _)| *p == self_block) {
-                            return fail::<B, _>("AsmGoto: phi across an unsplit label edge");
-                        }
+                    if has_phi_from(func, t, self_block) {
+                        return fail::<B, _>("AsmGoto: phi across an unsplit label edge");
                     }
                 }
                 alloc::vec![row[0]]

@@ -2,12 +2,12 @@
 
 mod glue;
 mod moves;
+mod parts;
 mod scopes;
 
 use super::Sema;
 use super::generics::TraitId;
-use super::scope::ValueName;
-use super::typeck::defs::{Def, Res};
+use super::typeck::defs::Res;
 use super::typeck::ty::AdtId;
 use crate::rust::diag::RustError;
 use crate::rust::hir::*;
@@ -93,53 +93,6 @@ impl Sema {
             dealloc_fn,
         });
         Ok(())
-    }
-
-    pub(super) fn resolve_core_alloc_free(&self) -> Option<ExternFnId> {
-        match self.library_name("alloc", "free")? {
-            ValueName::Fn(Def::Extern(id)) => Some(id),
-            _ => None,
-        }
-    }
-    pub(super) fn adjust_free_ptr_expr(
-        &mut self,
-        ptr_u8: HirExpr,
-        elem_ty: TypeId,
-        span: Span,
-    ) -> HirExpr {
-        if self.config.target.is_windows() && self.types.align_of(elem_ty) > 16 {
-            let u8_ptr = self.types.intern_ptr(true, crate::rust::types::TY_U8);
-            let ptr_to_u8_ptr = self.types.intern_ptr(false, u8_ptr);
-            let as_usize = HirExpr {
-                kind: HirExprKind::Cast {
-                    expr: alloc::boxed::Box::new(ptr_u8),
-                },
-                ty: crate::rust::types::TY_USIZE,
-                span,
-            };
-            let hdr_addr = HirExpr::wrapping(
-                BuiltinIntOp::WrappingSub,
-                as_usize,
-                HirExpr::int(8, crate::rust::types::TY_USIZE, span),
-            );
-            let hdr_ptr = HirExpr {
-                kind: HirExprKind::Cast {
-                    expr: alloc::boxed::Box::new(hdr_addr),
-                },
-                ty: ptr_to_u8_ptr,
-                span,
-            };
-            HirExpr {
-                kind: HirExprKind::Unary {
-                    op: crate::rust::ast::UnaryOp::Deref,
-                    expr: alloc::boxed::Box::new(hdr_ptr),
-                },
-                ty: u8_ptr,
-                span,
-            }
-        } else {
-            ptr_u8
-        }
     }
 
     /// Adds the destructors to all functions, and those of the values in the vtables.

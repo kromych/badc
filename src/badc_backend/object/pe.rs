@@ -2709,6 +2709,7 @@ mod tests {
             steps: alloc::vec![crate::badc_codegen::A64Step::SaveFpLr(512)],
             exits: Vec::new(),
             saves: Vec::new(),
+            landings: Vec::new(),
         };
         let arm64 =
             build_aarch64_pdata(0x1000, 16, 0, (0, 0, &[]), &[a64], &[], &[], seh).map(|_| ());

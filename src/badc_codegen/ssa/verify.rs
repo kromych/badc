@@ -15,7 +15,8 @@
 //! only on the forms that read them (`narrow::check_marks`). A call's
 //! `parts` are the operands of its `AggParts` arguments. The returns of a
 //! function all have a value or none has, except where the value is an
-//! aggregate's address. An operand reads
+//! aggregate's address. A block with a cleanup ends in a call, whose value
+//! the cleanup does not read. An operand reads
 //! a value of the register file its position takes. A required tail call
 //! is what its block returns.
 
@@ -64,6 +65,9 @@ pub(crate) fn check(f: &FunctionSsa) -> Result<(), String> {
                 fall_through,
                 ..
             } => [target, fall_through].into_iter().find(|t| outside(t)),
+            Terminator::Invoke { normal, cleanup } => {
+                [normal, cleanup].into_iter().find(|t| outside(t))
+            }
             Terminator::JumpTable { table, .. } | Terminator::AsmGoto { table } => {
                 let Some(targets) = f.jump_tables.get(table as usize) else {
                     return Err(format!(
@@ -198,11 +202,67 @@ pub(crate) fn check(f: &FunctionSsa) -> Result<(), String> {
             "block {p} branches more than one way and feeds a phi of block {s}"
         ));
     }
+    invokes(f, &graph)?;
     call_parts(f)?;
     must_tail_calls(f)?;
     sve_files(f)?;
     scalar_files(f)?;
     crate::badc_codegen::passes::narrow::check_marks(f)
+}
+
+/// A block with a cleanup ends in the call that a panic can leave, and nothing reads the value
+/// of the call where it has not returned.
+fn invokes(f: &FunctionSsa, graph: &SuccGraph) -> Result<(), String> {
+    for (b, blk) in f.blocks.iter().enumerate() {
+        let Terminator::Invoke { cleanup, .. } = blk.terminator else {
+            continue;
+        };
+        let Some(call) = super::super::passes::invokes::last_call(f, blk) else {
+            return Err(format!(
+                "block {b} has a cleanup and does not end in a call"
+            ));
+        };
+        let results = call..blk.inst_range.end;
+        // The blocks that the cleanup leads to without another run of the call.
+        let mut reached = alloc::vec![cleanup];
+        let mut seen = alloc::vec![false; f.blocks.len()];
+        (seen[b], seen[cleanup as usize]) = (true, true);
+        let mut next = 0;
+        while let Some(&c) = reached.get(next) {
+            next += 1;
+            for &s in graph.of(c) {
+                if !core::mem::replace(&mut seen[s as usize], true) {
+                    reached.push(s);
+                }
+            }
+        }
+        for c in reached {
+            let blk = &f.blocks[c as usize];
+            let mut reads = false;
+            for pc in blk.inst_range.clone() {
+                match &f.insts[pc as usize] {
+                    Inst::Phi { incoming, .. } => {
+                        let without = |p: BlockId| match p as usize == b {
+                            true => c == cleanup,
+                            false => seen[p as usize],
+                        };
+                        reads |= incoming
+                            .iter()
+                            .any(|&(p, v)| results.contains(&v) && without(p));
+                    }
+                    inst => inst.for_each_operand(|v| reads |= results.contains(&v)),
+                }
+            }
+            blk.terminator
+                .for_each_operand(|v| reads |= results.contains(&v));
+            if reads {
+                return Err(format!(
+                    "block {c} reads v{call}, the value of a call that a panic has left"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A call names in `parts` the operands of the `AggParts` among its

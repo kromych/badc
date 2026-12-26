@@ -1365,6 +1365,12 @@ fn ipsccp(cx: &mut Cx<'_>, funcs: &mut Funcs) {
         .collect();
     let res = passes::ipsccp::run(cx.evaluate, funcs, cx.program, cx.target, &hooked);
     let mut touched = res.touched;
+    // The calls whose results it found are gone.
+    super::pool::for_each_mut(funcs, |f| {
+        if touched.contains(&f.ent_pc) {
+            passes::invokes::run_one(f);
+        }
+    });
     for (pc, ranges) in res.param_ranges {
         match cx.param_ranges.get_mut(&pc) {
             Some(existing) if existing.len() == ranges.len() => {

@@ -13,9 +13,10 @@ pub mod rt {
             // A write to a closed pipe is an error and does not end the program.
             unsafe { signal(SIGPIPE, SIG_IGN) };
         }
-        #[cfg(any(unix, windows))]
-        crate::__std_panicking::enter_main();
-        return crate::thread::__run_main(|| main().report().__number());
+        return crate::thread::__run_main(|| {
+            // A panic that nothing else catches ends the program.
+            crate::panic::catch_unwind(|| main().report().__number()).unwrap_or(101)
+        });
     }
 
     /// `panic!` with a value that is not a format string.

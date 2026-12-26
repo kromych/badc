@@ -552,6 +552,35 @@ pub mod mem {
         let _ = crate::mem::ManuallyDrop::new(t);
     }
 
+    /// Values that are written one after the other to memory of which nothing else knows yet.
+    /// They are dropped unless they are kept.
+    pub(crate) struct __Written<T> {
+        first: *mut T,
+        len: usize,
+    }
+    impl<T> __Written<T> {
+        /// There must be room for all values at `first`.
+        pub unsafe fn at(first: *mut T) -> Self {
+            __Written { first, len: 0 }
+        }
+        #[inline]
+        pub unsafe fn push(&mut self, value: T) {
+            unsafe { self.first.add(self.len).write(value) };
+            self.len += 1;
+        }
+        /// Leaves the values where they are, and returns their number.
+        #[inline]
+        pub fn keep(self) -> usize {
+            crate::mem::ManuallyDrop::new(self).len
+        }
+    }
+    impl<T> crate::ops::Drop for __Written<T> {
+        fn drop(&mut self) {
+            let values = crate::ptr::slice_from_raw_parts_mut(self.first, self.len);
+            unsafe { crate::ptr::drop_in_place(values) }
+        }
+    }
+
     #[inline]
     pub const fn swap<T>(x: &mut T, y: &mut T) {
         unsafe {

@@ -1922,6 +1922,7 @@ mod frame_tests {
                 save(16, false, 20, Some(21), 64),
                 save(20, true, 8, None, 48)
             ],
+            landings: Vec::new(),
         };
         let rows = rows(&a64_frame_ops(&u, 0, None));
         let record = [(29, -16), (30, -8)];
@@ -1957,6 +1958,7 @@ mod frame_tests {
                 steps: alloc::vec![S::SaveFpLr(16), pair, S::PacSignLr],
             }],
             saves: Vec::new(),
+            landings: Vec::new(),
         };
         let rows = rows(&a64_frame_ops(&u, 8, Some(0x30)));
         let body = [(19, -32), (20, -24), (29, -16), (30, -8)];
@@ -1996,6 +1998,7 @@ mod frame_tests {
                 steps: alloc::vec![(0x31, E::Pop(12)), (0x32, E::Pop(3)), (0x33, E::Leave)],
                 end: 0x34,
             }],
+            landings: Vec::new(),
         };
         let entry = row((7, 8), &[(16, -8)], false);
         let rows = rows_from(&x64_frame_ops(&u, Some(0x38)), &entry);
@@ -2035,6 +2038,7 @@ mod frame_tests {
                 ],
                 end: 0x37,
             }],
+            landings: Vec::new(),
         };
         let entry = row((7, 8), &[(16, -8)], false);
         let rows = rows_from(&x64_frame_ops(&u, Some(0x38)), &entry);

@@ -634,18 +634,18 @@ pub mod vec {
         let source = iter.source();
         let at = source.buf.as_ptr().cast::<I::Item>();
         let bytes = source.buf.capacity() * size_of::<I::Element>();
-        let mut len = 0;
+        let mut items = unsafe { mem::__Written::at(at) };
         while let Some(item) = iter.next() {
             // The iterator has read at least one more element than there are items before.
-            unsafe { at.add(len).write(item) };
-            len += 1;
+            unsafe { items.push(item) };
         }
-        // The buffer leaves the iterator, which drops the elements that are left.
+        // Drops the elements that are left, before the buffer leaves the iterator.
         let source = iter.source();
         let rest = ptr::from_mut(source.as_mut_slice());
-        mem::forget(mem::replace(&mut source.buf, RawVec::new()));
         (source.start, source.end) = (0, 0);
         unsafe { ptr::drop_in_place(rest) };
+        let len = items.keep();
+        mem::forget(mem::replace(&mut source.buf, RawVec::new()));
 
         let (size, align) = (size_of::<I::Item>(), align_of::<I::Item>());
         let (capacity, mut buf) = (bytes / size, at);

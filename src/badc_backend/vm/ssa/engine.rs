@@ -16,12 +16,12 @@ use super::{
     ArgCopies, CODE_POSITION_FIELD, CODE_POSITION_FIELD_32, CallLink, Flow, Frame, Memory, Program,
     branch, collect_call_args, ctfe_track_addr, decode_import_addr, dispatch_callext,
     dispatch_host_or_lib, enter_frame, eval_phis, finish_agg_return, function_at, pass_sve_args,
-    run_inst, slot_addr, stage_main_args,
+    run_inst, slot_addr, stage_main_args, word_at,
 };
 use crate::badc_backend::host::{Host, HostCall};
-use crate::badc_backend::vm::{Launch, RunOptions, host_index};
+use crate::badc_backend::vm::{Launch, RunOptions, host_index, host_index_u64};
 use crate::badc_codegen::error::C5Error;
-use crate::badc_codegen::ir::{CallOperands, FunctionSsa, Inst, NO_VALUE, ValueId};
+use crate::badc_codegen::ir::{CallOperands, FunctionSsa, Inst, NO_VALUE, Terminator, ValueId};
 use crate::badc_codegen::op::Intrinsic;
 
 /// A frame of a run: the function's [`Frame`], where it resumes, the call
@@ -826,6 +826,54 @@ fn set_jump<H: Host, M: Monitor>(
     completed(cx, active, v)
 }
 
+/// The call `v` of a function that leaves frames ([`FunctionSsa::leaves_frames`]), beginning with
+/// the top one: they end up to one whose block has a cleanup for the call in it. The two frame
+/// addresses are at `frames`.
+fn leave_frames<H: Host, M: Monitor>(
+    cx: &mut Cx<'_, '_, H, M>,
+    active: &mut Stack<'_, M::Data>,
+    mut v: ValueId,
+    frames: usize,
+) -> Result<(), C5Error> {
+    let border = host_index_u64(word_at(cx.mem, frames + 8));
+    while let Some(top) = active.frames.last_mut() {
+        let frame = &mut top.frame;
+        let block = &frame.func.blocks[frame.block_idx];
+        if let Terminator::Invoke { cleanup, .. } = block.terminator
+            && crate::badc_codegen::passes::invokes::last_call(frame.func, block) == Some(v)
+        {
+            cx.mem
+                .write_bytes(frames, &(frame.record as u64).to_le_bytes())?;
+            top.cursor = Cursor {
+                prev_block: Some(frame.block_idx as u32),
+                ..Cursor::default()
+            };
+            frame.block_idx = cleanup as usize;
+            return Ok(());
+        }
+        if frame.record == border {
+            break;
+        }
+        let stack_base = frame.stack_base;
+        active.frames.pop();
+        cx.mem.release_frame(stack_base);
+        let Some(caller) = active.frames.last_mut() else {
+            break;
+        };
+        let Wait::Call {
+            v: call, copies, ..
+        } = core::mem::take(&mut caller.wait)
+        else {
+            break;
+        };
+        cx.mem.release_frame(copies);
+        v = call;
+    }
+    Err(C5Error::Runtime(
+        "vm_ssa: a panic left a cleanup, or a frame of another language".to_string(),
+    ))
+}
+
 /// `longjmp(buffer, value)`: the frames above that of the `setjmp` end.
 fn jump<H: Host, M: Monitor>(
     cx: &mut Cx<'_, '_, H, M>,
@@ -1009,6 +1057,11 @@ fn enter<'a, H: Host, M: Monitor>(
 ) -> Result<(), C5Error> {
     if call.must_tail {
         return tail_enter(cx, active, v, callee, call);
+    }
+    if cx.prog.funcs[callee].leaves_frames {
+        let top = active.frames.last().expect("the calling frame");
+        let frames = host_index(top.frame.regs[call.args[0] as usize]);
+        return leave_frames(cx, active, v, frames);
     }
     let CallOperands {
         arg_aggs,

@@ -121,9 +121,13 @@ fn drop_calls(func: &mut FunctionSsa, quiet: &BTreeSet<usize>, entry_of: &BTreeM
         })
         .map(|(i, _)| i)
         .collect();
+    if dead.is_empty() {
+        return;
+    }
     for i in dead {
         func.blank(i);
     }
+    super::invokes::run_one(func);
 }
 
 #[cfg(test)]

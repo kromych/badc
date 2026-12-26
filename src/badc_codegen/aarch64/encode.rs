@@ -3556,6 +3556,24 @@ impl super::ssa::emit_common::LowerTarget for Aarch64Lower {
         }
     }
 
+    /// `sp`.
+    const FRAME_AT_ENTRY: (u64, i64) = (31, 0);
+
+    fn described<'s>(
+        &'s self,
+        st: &'s super::ssa::emit_common::LowerState,
+    ) -> alloc::collections::BTreeMap<usize, super::ssa::frame_table::Described<'s>> {
+        let framed = st.a64_unwind.iter().filter(|u| !u.steps.is_empty());
+        let of = |u: &'s super::A64Unwind| {
+            let early = st.early_return_at(u.begin);
+            let (frame, exit) = (early.map_or(0, |e| e.frame), early.map(|e| e.exit));
+            let ops = super::ssa::cfi::a64_frame_ops(u, frame, exit);
+            let (begin, landings) = (u.begin as usize, u.landings.as_slice());
+            (begin, super::ssa::frame_table::Described { ops, landings })
+        };
+        framed.map(of).collect()
+    }
+
     fn take_fixups(&mut self) -> Vec<Fixup> {
         core::mem::take(&mut self.fixups)
     }

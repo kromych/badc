@@ -149,6 +149,8 @@ struct FunctionEmitter<'a, 'b> {
     /// Template `%lK` branches that reach their label's block with no
     /// operand frame in the way; encoded against `block_offsets`.
     direct_goto_branches: Vec<AsmGotoDirectBranch>,
+    /// Where panics leave the calls of the blocks.
+    landings: Vec<super::ssa::emit_common::OpenLanding>,
     /// `Inst::BlockAddr` sites: `(site, target_block, rd)` of each `ADR`
     /// placeholder.
     block_addr_fixups: Vec<(usize, BlockId, Reg)>,
@@ -382,6 +384,7 @@ pub(crate) fn emit_function(
         branch_fixups: Vec::new(),
         far_cond: alloc::vec![false; func.blocks.len()],
         direct_goto_branches: Vec::new(),
+        landings: Vec::new(),
         block_addr_fixups: Vec::new(),
         jump_table_fixups: Vec::new(),
         fp_literals: Vec::new(),
@@ -421,12 +424,16 @@ pub(crate) fn emit_function(
         });
         (core::mem::take(&mut em.exits), saves.collect())
     };
+    let landings = em.landings.iter();
+    let landings = landings.map(|l| l.at(begin as usize, &em.block_offsets));
+    let landings = landings.collect();
     em.cx.a64_unwind.push(super::A64Unwind {
         begin,
         end: em.cx.code.len() as u32,
         steps,
         exits,
         saves,
+        landings,
     });
     Ok(())
 }
@@ -450,6 +457,7 @@ impl FunctionEmitter<'_, '_> {
             self.place_fp_params();
             self.place_pred_params()?;
             self.emit_blocks()?;
+            self.emit_landings();
             let early_far = !self.emit_early_return();
             let grew = self.mark_far_branches();
             if !grew && !early_far {
@@ -460,6 +468,7 @@ impl FunctionEmitter<'_, '_> {
             self.block_offsets.fill(0);
             self.branch_fixups.clear();
             self.direct_goto_branches.clear();
+            self.landings.clear();
             self.block_addr_fixups.clear();
             self.jump_table_fixups.clear();
             self.fp_literals.clear();
@@ -1060,6 +1069,33 @@ impl FunctionEmitter<'_, '_> {
         Ok(())
     }
 
+    /// The code between a call that a panic leaves and the cleanup: the stack pointer and the
+    /// registers that the call would have reloaded.
+    fn emit_landings(&mut self) {
+        let FnCtx { alloc, frame, .. } = self.fcx;
+        for i in 0..self.landings.len() {
+            let landing = &self.landings[i];
+            let (saves, is_lowered) = (landing.saves(alloc), landing.is_lowered);
+            if saves.is_empty() && !is_lowered {
+                continue;
+            }
+            let cleanup = self.plan.resolve(landing.cleanup);
+            self.align_stream();
+            self.landings[i].before = Some(self.cx.code.len());
+            self.cx.code.begin_block();
+            if is_lowered {
+                restore_dynamic_sp(self.cx.code, frame);
+                if frame.realign_align > 0 {
+                    emit_realign_sp(self.cx.code, frame);
+                }
+            }
+            for s in saves {
+                call_save(self.cx.code, frame, s, false);
+            }
+            self.emit_branch(0, cleanup, LocalBranchKind::B);
+        }
+    }
+
     /// A block the plan leaves out writes nothing when lowered: its
     /// instructions, then the moves of its outgoing edge.
     #[cfg(debug_assertions)]
@@ -1378,6 +1414,18 @@ impl FunctionEmitter<'_, '_> {
             Terminator::AsmGoto { table } => {
                 let fall = func.jump_tables[table as usize][0];
                 return self.branch_unless_next(block_idx, fall);
+            }
+            Terminator::Invoke { normal, cleanup } => {
+                let start = self.block_offsets[block_idx];
+                let landing = super::ssa::emit_common::OpenLanding::of(
+                    func,
+                    block,
+                    cleanup,
+                    self.cx.code,
+                    start,
+                );
+                self.landings.extend(landing);
+                return self.branch_unless_next(block_idx, normal);
             }
             // Tail-jump through the GOT-patched trampoline; the writer fills
             // the adrp / ldr immediates once the target's RVA is final.

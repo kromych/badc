@@ -127,7 +127,10 @@ impl Layout {
                 func.blocks[p].inst_range.end == func.blocks[b].inst_range.start
                     && preds[b].len() == 1
                     && preds[b][0] as usize == p
-                    && !matches!(func.blocks[p].terminator, Terminator::AsmGoto { .. })
+                    && !matches!(
+                        func.blocks[p].terminator,
+                        Terminator::AsmGoto { .. } | Terminator::Invoke { .. }
+                    )
             });
             if !chains {
                 chain += 1;
@@ -185,7 +188,7 @@ fn end_position(func: &FunctionSsa, layout: &Layout, b: BlockId) -> At {
     {
         return At::Before(cond);
     }
-    At::After(range.end - 1)
+    super::tape::at_end(func, b)
 }
 
 /// Blocks a path from a value's definition, not through it again, enters past a call.
@@ -788,6 +791,7 @@ mod tests {
                 extra_arg_widths: alloc::vec::Vec::new(),
                 ret_type_tag: None,
                 must_tail: false,
+                on_panic: Default::default(),
             }
             .into(),
         };

@@ -200,7 +200,10 @@ fn shape_admits(
             // postfix merge for it. The multi-block splice preserves it
             // as-is (it has no successor and no block-id operands).
             Terminator::Unreachable => {}
-            Terminator::Jmp(_) | Terminator::Bz { .. } | Terminator::Bnz { .. } => {}
+            Terminator::Jmp(_)
+            | Terminator::Bz { .. }
+            | Terminator::Bnz { .. }
+            | Terminator::Invoke { .. } => {}
         }
     }
     // A call to a function that never returns ends the path it is on.

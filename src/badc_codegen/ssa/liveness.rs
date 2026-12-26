@@ -1697,6 +1697,7 @@ mod tests {
             is_always_inline: false,
             is_noinline: false,
             is_naked: false,
+            leaves_frames: false,
             is_noreturn: false,
             conv: crate::badc_codegen::target::CallConv::Target,
             general_regs_only: false,
@@ -2120,6 +2121,7 @@ mod tests {
                 extra_arg_widths: alloc::vec::Vec::new(),
                 ret_type_tag: None,
                 must_tail: false,
+                on_panic: Default::default(),
             }
             .into(),
         }

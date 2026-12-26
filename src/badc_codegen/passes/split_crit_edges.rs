@@ -234,6 +234,10 @@ pub(crate) fn split(func: &mut FunctionSsa) -> Vec<(BlockId, BlockId)> {
                 }
                 term
             }
+            Terminator::Invoke { normal, cleanup } => Terminator::Invoke {
+                normal: to(normal),
+                cleanup: to(cleanup),
+            },
             other => other,
         };
     }
@@ -274,6 +278,7 @@ fn successors(term: &Terminator, jump_tables: &[Vec<BlockId>]) -> Vec<BlockId> {
             fall_through,
             ..
         } => alloc::vec![*target, *fall_through],
+        Terminator::Invoke { normal, cleanup } => alloc::vec![*normal, *cleanup],
         // Distinct targets, in the table's order: one split per edge.
         Terminator::JumpTable { table, .. } | Terminator::AsmGoto { table } => {
             let mut seen: BTreeSet<BlockId> = BTreeSet::new();
@@ -315,6 +320,7 @@ mod tests {
             is_always_inline: false,
             is_noinline: false,
             is_naked: false,
+            leaves_frames: false,
             is_noreturn: false,
             conv: crate::badc_codegen::target::CallConv::Target,
             general_regs_only: false,

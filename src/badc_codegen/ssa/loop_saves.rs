@@ -606,7 +606,7 @@ fn preorder(n: usize, roots: &[usize], kids: &[Vec<usize>]) -> (Vec<usize>, Vec<
 }
 
 /// The heads of the arms: a reachable block whose one predecessor has
-/// another successor and does not end in `asm goto`.
+/// another successor and does not end in `asm goto` or a call with a cleanup.
 fn arm_heads(
     func: &FunctionSsa,
     order: &[BlockId],
@@ -623,7 +623,11 @@ fn arm_heads(
         };
         let p = p as usize;
         let branches = succs.of(p as BlockId).iter().any(|&s| s != h);
-        if branches && !matches!(func.blocks[p].terminator, Terminator::AsmGoto { .. }) {
+        let leaves_inside = matches!(
+            func.blocks[p].terminator,
+            Terminator::AsmGoto { .. } | Terminator::Invoke { .. }
+        );
+        if branches && !leaves_inside {
             out.push(h);
         }
     }

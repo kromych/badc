@@ -815,6 +815,7 @@ pub(super) fn emit_call(
         None => {
             clear_upper(code, frame, wide_args(args, &aggs, &plan, alloc));
             emit_call_to(code, fixups, target_pc);
+            code.end_call(plan.scratch_bytes > 0);
         }
     }
     if ends_path {
@@ -919,6 +920,7 @@ pub(super) fn emit_call_ext(
     });
     super::encode::emit_call_rel32(code, 0);
     code.name_last(|| t::Operand::Import(import_index));
+    code.end_call(plan.scratch_bytes > 0);
     if ends_path {
         return Ok(());
     }
@@ -1134,6 +1136,7 @@ pub(super) fn emit_call_indirect(
             pad_group(out.cx.code, 0, super::encode::call_mem_len(mem), Ends::Call);
             let field = super::encode::emit_call_mem(out.cx.code, mem);
             super::inst::record_folded_pc_rel(out, field, target, fcx);
+            out.cx.code.end_call(wplan.scratch_bytes > 0);
             if ends_path {
                 return Ok(());
             }
@@ -1267,6 +1270,7 @@ pub(super) fn emit_call_indirect(
         }
         clear_upper(code, frame, wide_args(args, &aggs, &plan, alloc));
         emit_indirect_call(code, call_r, guarded, extern_sites, extern_data_refs);
+        code.end_call(plan.scratch_bytes > 0);
         if ends_path {
             return Ok(());
         }
@@ -1316,6 +1320,7 @@ pub(super) fn emit_call_indirect(
             }
             clear_upper(code, frame, wide_args(args, &aggs, &plan, alloc));
             emit_indirect_call(code, t, guarded, extern_sites, extern_data_refs);
+            code.end_call(false);
             if ends_path {
                 return Ok(());
             }
@@ -1350,6 +1355,7 @@ pub(super) fn emit_call_indirect(
             }
             clear_upper(code, frame, wide_args(args, &aggs, &plan, alloc));
             emit_indirect_call(code, t, guarded, extern_sites, extern_data_refs);
+            code.end_call(true);
             if ends_path {
                 return Ok(());
             }

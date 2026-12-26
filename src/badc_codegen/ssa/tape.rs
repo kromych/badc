@@ -11,7 +11,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::super::ir::{Block, BlockId, FunctionSsa, Inst, NO_VALUE, ValueId};
+use super::super::ir::{Block, BlockId, FunctionSsa, Inst, NO_VALUE, Terminator, ValueId};
 
 /// The parts of a [`FunctionSsa`] keyed by value id.
 struct Keyed<'a> {
@@ -44,6 +44,7 @@ fn keyed(func: &mut FunctionSsa) -> Keyed<'_> {
         is_always_inline: _,
         is_noinline: _,
         is_naked: _,
+        leaves_frames: _,
         is_noreturn: _,
         conv: _,
         general_regs_only: _,
@@ -301,6 +302,19 @@ impl At {
     }
 }
 
+/// Where what all successors of block `b` can use goes at its end: ahead of a call that a panic
+/// can leave for one of them.
+pub(crate) fn at_end(func: &FunctionSsa, b: BlockId) -> At {
+    let block = &func.blocks[b as usize];
+    let has_cleanup = matches!(block.terminator, Terminator::Invoke { .. });
+    let call = crate::badc_codegen::passes::invokes::last_call(func, block);
+    match call.filter(|_| has_cleanup) {
+        Some(call) => At::Before(call),
+        None if block.inst_range.is_empty() => At::Empty(b),
+        None => At::After(block.inst_range.end - 1),
+    }
+}
+
 /// One instruction to place at `at`. Operands are old value ids, which
 /// [`insert`] maps with the rest; one at or past the old tape's length
 /// names the insertion that far past it in the slice [`insert`] takes,
@@ -385,7 +399,11 @@ fn sort(ins: &mut Vec<Insertion>, blocks: &[Block], n_old: usize) -> Vec<usize> 
 /// inserted value takes the source position of the instruction it goes
 /// ahead of or after, or of the one after an empty block.
 pub(crate) fn insert(func: &mut FunctionSsa, ins: &[Insertion]) -> Rewrite {
-    insert_keeping(func, ins, false).0
+    let rewrite = insert_keeping(func, ins, false).0;
+    if ins.iter().any(|i| matches!(i.at, At::After(_))) {
+        crate::badc_codegen::passes::invokes::run_one(func);
+    }
+    rewrite
 }
 
 /// [`insert`], and the [`Undo`] that restores the function as it was.

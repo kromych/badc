@@ -127,7 +127,10 @@ fn plan(func: &FunctionSsa, alloc: &Allocation) -> Vec<Run> {
             func.blocks[p].inst_range.end == block.inst_range.start
                 && preds[b].len() == 1
                 && preds[b][0] as usize == p
-                && !matches!(func.blocks[p].terminator, Terminator::AsmGoto { .. })
+                && !matches!(
+                    func.blocks[p].terminator,
+                    Terminator::AsmGoto { .. } | Terminator::Invoke { .. }
+                )
         });
         prev = Some(b);
         if !chains {

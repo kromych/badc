@@ -2466,6 +2466,7 @@ fn phi_back_edge_source_coalesces_with_phi_result() {
         is_always_inline: false,
         is_noinline: false,
         is_naked: false,
+        leaves_frames: false,
         is_noreturn: false,
         conv: crate::badc_codegen::target::CallConv::Target,
         general_regs_only: false,
@@ -2730,6 +2731,7 @@ fn func_with(insts: Vec<Inst>, blocks: Vec<crate::badc_codegen::ir::Block>) -> F
         is_always_inline: false,
         is_noinline: false,
         is_naked: false,
+        leaves_frames: false,
         is_noreturn: false,
         conv: crate::badc_codegen::target::CallConv::Target,
         general_regs_only: false,
@@ -2853,6 +2855,7 @@ fn indirect_call_target_is_read_once() {
             extra_arg_widths: alloc::vec::Vec::new(),
             ret_type_tag: None,
             must_tail: false,
+            on_panic: Default::default(),
         }
         .into(),
     };
@@ -3396,6 +3399,7 @@ fn a_read_by_a_skipped_instruction_crosses_no_call() {
                     extra_arg_widths: alloc::vec::Vec::new(),
                     ret_type_tag: None,
                     must_tail: false,
+                    on_panic: Default::default(),
                 }
                 .into(),
             },
@@ -3614,6 +3618,7 @@ fn a_result_register_stays_free_until_its_part() {
                 extra_arg_widths: alloc::vec::Vec::new(),
                 ret_type_tag: None,
                 must_tail: false,
+                on_panic: Default::default(),
             }
             .into(),
         };
@@ -3694,6 +3699,7 @@ fn a_value_saved_around_a_call_stays_off_its_result_registers() {
             extra_arg_widths: alloc::vec::Vec::new(),
             ret_type_tag: None,
             must_tail: false,
+            on_panic: Default::default(),
         }
         .into(),
     };

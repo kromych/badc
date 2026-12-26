@@ -1750,6 +1750,7 @@ fn aggregate_return_temp_not_split() {
                 extra_arg_widths: alloc::vec::Vec::new(),
                 ret_type_tag: None,
                 must_tail: false,
+                on_panic: Default::default(),
             }
             .into()
         }, // v0
@@ -1914,6 +1915,7 @@ fn call_to(target_pc: usize, args: Vec<ValueId>) -> Inst {
             extra_arg_widths: alloc::vec::Vec::new(),
             ret_type_tag: None,
             must_tail: false,
+            on_panic: Default::default(),
         }
         .into(),
     }
@@ -1976,6 +1978,7 @@ fn param_footprint_absent_when_the_pointer_escapes() {
     };
     let naked = FunctionSsa {
         is_naked: true,
+        leaves_frames: false,
         ..callee(300, alloc::vec![Inst::Imm(0)], Terminator::Return(Some(0)))
     };
     let fps = param_footprints(&[escaping, variadic, naked]);

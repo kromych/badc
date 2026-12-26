@@ -114,6 +114,9 @@ pub(crate) struct CodeBuf {
     branched: bool,
     /// Where the current instruction's bytes begin.
     inst_start: usize,
+    /// Behind the last call instruction, where the callee returns, and whether the call's
+    /// arguments lie below where the body keeps the stack pointer.
+    call_end: (usize, bool),
     /// The keep slots the lowerings took since [`Self::take_kept`], one bit each.
     kept: u32,
     /// The current site's plan; the target's default with none set.
@@ -155,6 +158,7 @@ impl Default for CodeBuf {
             copies_at: 0,
             branched: false,
             inst_start: 0,
+            call_end: (0, false),
             kept: 0,
             scratch: None,
             between: None,
@@ -218,6 +222,19 @@ pub(crate) struct BranchWindows {
     /// Where the open group's prefixes may start, in an earlier block.
     pub(crate) open_from: Option<usize>,
     pub(crate) prefixes: super::super::x86_64::prefix_pad::PrefixPads,
+}
+
+impl CodeBuf {
+    /// Notes that the instruction before this offset is a call, for which the stack pointer
+    /// was lowered if `is_lowered`.
+    pub(crate) fn end_call(&mut self, is_lowered: bool) {
+        self.call_end = (self.bytes.len(), is_lowered);
+    }
+
+    /// The last call if it is among the instructions from `start` on.
+    pub(crate) fn call_end_since(&self, start: usize) -> Option<(usize, bool)> {
+        Some(self.call_end).filter(|&(at, _)| at > start)
+    }
 }
 
 impl BranchWindows {

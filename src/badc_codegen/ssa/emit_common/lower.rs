@@ -3,6 +3,7 @@
 use super::*;
 #[cfg(feature = "std")]
 use crate::badc_codegen::ssa::dump;
+use crate::badc_codegen::ssa::frame_table::{Described, frame_table};
 use crate::badc_codegen::ssa::{
     alias, cfi, licm, mem2reg, pipeline, pool, pressure, pressure_order, reg_alloc, remat,
     selection, shadow, tape, vector_slots,
@@ -99,6 +100,12 @@ impl LowerState {
             pc_to_native: alloc::vec::Vec::new(),
             rodata: RodataBuild::default(),
         }
+    }
+
+    /// The early return of the function at the offset `begin`, if it has one.
+    pub(crate) fn early_return_at(&self, begin: u32) -> Option<&EarlyReturn> {
+        let found = self.early_returns.binary_search_by_key(&begin, |e| e.begin);
+        found.ok().map(|i| &self.early_returns[i])
     }
 
     /// The emit outputs one function's lowering writes to, as disjoint
@@ -238,6 +245,16 @@ pub(crate) trait LowerTarget {
 
     /// Settle target-specific per-function output once the walk is done.
     fn after_functions(&mut self, st: &mut LowerState, native: &NativeOptions);
+
+    /// The register and the distance from which the canonical frame address follows at the entry
+    /// of a function, as DWARF numbers it.
+    const FRAME_AT_ENTRY: (u64, i64);
+
+    /// The functions with a frame, by their starts.
+    fn described<'s>(
+        &'s self,
+        st: &'s LowerState,
+    ) -> alloc::collections::BTreeMap<usize, Described<'s>>;
 
     /// The branch fixups the walk recorded, taken out of the target.
     fn take_fixups(&mut self) -> alloc::vec::Vec<Self::Fixup>;
@@ -663,6 +680,20 @@ fn entry_offset<B: LowerTarget>(
 
 /// Place a function's entry: align it, write the sanitizer prefix ahead of
 /// it, open its patchable no-op area, and record where it starts.
+/// Writes the table of the frames behind the functions, as the code of the function `table`.
+fn write_frame_table<B: LowerTarget>(b: &B, st: &mut LowerState, table: usize) {
+    let starts = st.func_ent_pcs.iter().map(|&pc| st.pc_to_native[pc]);
+    let ends: alloc::vec::Vec<_> = starts.zip(st.func_ends.iter().copied()).collect();
+    while !st.code.len().is_multiple_of(4) {
+        st.code.push(0);
+    }
+    let at = st.code.len();
+    let bytes = frame_table(at, B::FRAME_AT_ENTRY, &ends, &b.described(st));
+    st.code.extend_from_slice(&bytes);
+    st.text_data_ranges.push((at, bytes.len()));
+    st.pc_to_native[table] = at;
+}
+
 fn place_entry<B: LowerTarget>(
     b: &mut B,
     st: &mut LowerState,
@@ -1049,6 +1080,8 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         .filter(|f| f.is_variadic)
         .map(|f| f.ent_pc)
         .collect();
+    // The table takes the place of its code.
+    ssa_funcs.retain(|f| program.unwind.is_none_or(|u| u.table != f.ent_pc));
     b.note_callees(&ssa_funcs);
     {
         use crate::badc_codegen::symbol::Linkage;
@@ -1213,6 +1246,9 @@ pub(crate) fn lower_unit<B: LowerTarget>(
     #[cfg(feature = "std")]
     let start = timed.then(std::time::Instant::now);
     b.after_functions(&mut st, &native);
+    if let Some(unwind) = program.unwind {
+        write_frame_table(b, &mut st, unwind.table);
+    }
     #[cfg(feature = "std")]
     if let Some(start) = start {
         let arch = pipeline.arch;

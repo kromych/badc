@@ -1343,7 +1343,7 @@ fn normalize_loop_entries(
         if r.contains(&cond) && !matches!(func.insts[cond as usize], Inst::Phi { .. }) {
             return (!r.contains(&x) || x < cond).then_some(At::Before(cond));
         }
-        Some(At::After(r.end - 1))
+        Some(crate::badc_codegen::ssa::tape::at_end(func, pred))
     };
     plans.retain(|p| (p.entering.iter()).all(|&(pred, x)| end_of(func, pred, x).is_some()));
     for _ in 0..3 {
@@ -1433,6 +1433,7 @@ mod tests {
             is_always_inline: false,
             is_noinline: false,
             is_naked: false,
+            leaves_frames: false,
             is_noreturn: false,
             conv: crate::badc_codegen::target::CallConv::Target,
             general_regs_only: false,
@@ -2397,6 +2398,7 @@ mod tests {
                         extra_arg_widths: alloc::vec::Vec::new(),
                         ret_type_tag: None,
                         must_tail: false,
+                        on_panic: Default::default(),
                     }
                     .into(),
                 },
@@ -2474,6 +2476,7 @@ mod tests {
                             extra_arg_widths: alloc::vec::Vec::new(),
                             ret_type_tag: None,
                             must_tail: false,
+                            on_panic: Default::default(),
                         }
                         .into(),
                     },
@@ -2604,6 +2607,7 @@ mod tests {
                         extra_arg_widths: alloc::vec::Vec::new(),
                         ret_type_tag: None,
                         must_tail: false,
+                        on_panic: Default::default(),
                     }
                     .into(),
                 },

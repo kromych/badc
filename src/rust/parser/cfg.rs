@@ -12,6 +12,8 @@ use crate::rust::ast::*;
 pub struct CfgContext {
     pub target: Target,
     pub debug_assertions: bool,
+    /// Whether a panic runs destructors, for `cfg(panic = "unwind")`.
+    pub unwinds: bool,
     pub test_mode: bool,
     pub flags: BTreeSet<String>,
     pub key_values: BTreeMap<String, Vec<String>>,
@@ -60,6 +62,7 @@ impl CfgContext {
         Self {
             target,
             debug_assertions: true,
+            unwinds: true,
             test_mode: false,
             flags: BTreeSet::new(),
             key_values: BTreeMap::new(),
@@ -85,6 +88,7 @@ impl CfgContext {
                 "target_env" => val == target_names(self.target).env,
                 "target_vendor" => val == target_names(self.target).vendor,
                 "target_endian" => val == "little",
+                "panic" => val == if self.unwinds { "unwind" } else { "abort" },
                 "target_pointer_width" => {
                     val.parse() == Ok(8 * self.target.ptr_width_bytes() as u32)
                 }
@@ -132,7 +136,6 @@ impl CfgContext {
                             .is_some_and(|vals| vals.iter().any(|v| v == val))
                 }
                 "target_abi" => val.is_empty(),
-                "panic" => val == "abort",
                 other => self
                     .key_values
                     .get(other)

@@ -549,6 +549,9 @@ fn fmt_terminator(t: Terminator) -> String {
             format!("JumpTable {{ idx=v{idx}, table={table} }}")
         }
         Terminator::AsmGoto { table } => format!("AsmGoto {{ table={table} }}"),
+        Terminator::Invoke { normal, cleanup } => {
+            format!("Invoke {{ normal=b{normal}, cleanup=b{cleanup} }}")
+        }
         Terminator::Unreachable => "Unreachable".to_string(),
     }
 }

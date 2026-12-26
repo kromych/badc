@@ -9,6 +9,7 @@ pub mod dwarf;
 pub mod expr;
 pub mod int128;
 mod pat;
+mod unwind;
 
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -21,7 +22,7 @@ use core::cmp::Ordering;
 use crate::badc_codegen::ir::{AggDesc, ArgWidths, FpMask, FunctionSsa, LoadKind, StoreKind};
 use crate::badc_codegen::program::{
     Binding, CodeReloc, DataReloc, DylibSpec, ExportedFunction, ExternDataReloc, Program,
-    VariableInfo,
+    UnwindFns, VariableInfo,
 };
 use crate::badc_codegen::ssa::build::SsaBuilder;
 use crate::badc_codegen::symbol::{Linkage, Symbol, SymbolClass};
@@ -30,6 +31,7 @@ use crate::badc_codegen::types::{Ty, UNSIGNED_BIT};
 use crate::badc_codegen::{CExport, CODE_BASE};
 
 use crate::rust::ast::{BinOpKind, UnaryOp};
+use crate::rust::call_kind::Abi;
 use crate::rust::hir::*;
 use crate::rust::span::{LineCol, Origin, Span};
 use crate::rust::types::*;
@@ -78,6 +80,7 @@ pub fn prune_unreachable_bodies(hir: &mut HirProgram, freestanding: bool) -> (us
             f.body.stmts = Vec::new();
             f.body.tail = None;
             f.locals = Vec::new();
+            f.cleanups = Vec::new();
             f.async_meta = None;
         }
     }
@@ -113,7 +116,14 @@ fn set_head(ssa: &mut FunctionSsa, head: &FnHead) {
     ssa.section = head.link_section.clone();
 }
 
-type ConsumedFnBody = (HirBlock, Vec<HirLocal>, Option<HirAsyncMeta>);
+/// The body of a function, which its lowering frees.
+struct TakenBody {
+    body: HirBlock,
+    locals: Vec<HirLocal>,
+    cleanups: Vec<HirCleanup>,
+    async_meta: Option<HirAsyncMeta>,
+}
+
 type SharedBytes = (Rc<Vec<u8>>, Rc<Vec<HirReloc>>);
 
 pub fn lower_to_program_consuming(
@@ -129,7 +139,7 @@ pub fn lower_to_program_consuming(
             *init = HirGlobalInit::Missing;
         }
     }
-    let mut fn_bodies: Vec<Option<ConsumedFnBody>> = Vec::with_capacity(hir.fns.len());
+    let mut fn_bodies: Vec<Option<TakenBody>> = Vec::with_capacity(hir.fns.len());
     for f in &mut hir.fns {
         if reach.fns[f.id.0 as usize] {
             let (bty, bspan) = (f.body.ty, f.body.span);
@@ -142,13 +152,17 @@ pub fn lower_to_program_consuming(
                     span: bspan,
                 },
             );
-            let locals = core::mem::take(&mut f.locals);
-            let async_meta = f.async_meta.take();
-            fn_bodies.push(Some((body, locals, async_meta)));
+            fn_bodies.push(Some(TakenBody {
+                body,
+                locals: core::mem::take(&mut f.locals),
+                cleanups: core::mem::take(&mut f.cleanups),
+                async_meta: f.async_meta.take(),
+            }));
         } else {
             f.body.stmts = Vec::new();
             f.body.tail = None;
             f.locals = Vec::new();
+            f.cleanups = Vec::new();
             f.async_meta = None;
             fn_bodies.push(None);
         }
@@ -283,7 +297,8 @@ pub(crate) struct ModuleIrGen<'a> {
     pub(crate) reachable_vtables: Vec<bool>,
     pub(crate) asm_sym_fns: alloc::collections::BTreeSet<FnId>,
     pub(crate) asm_sym_globals: alloc::collections::BTreeSet<GlobalId>,
-    pub(crate) try_unwind_ent_pc: Option<usize>,
+    /// The functions that a panic can leave.
+    pub(crate) panicking: Vec<bool>,
     pub(crate) freestanding_alloc_pcs: Option<alloc_fs::FreestandingAllocPcs>,
 }
 
@@ -364,7 +379,7 @@ impl<'a> ModuleIrGen<'a> {
             reachable_vtables: reach.vtables,
             asm_sym_fns: reach.asm_sym_fns,
             asm_sym_globals: reach.asm_sym_globals,
-            try_unwind_ent_pc: None,
+            panicking: reach.panicking,
             freestanding_alloc_pcs: None,
         }
     }
@@ -760,9 +775,6 @@ impl<'a> ModuleIrGen<'a> {
             }
             let pc = self.alloc_ent_pc();
             self.fn_ent_pcs.insert(f.id, pc);
-            if self.hir.try_unwind == Some(f.id) {
-                self.try_unwind_ent_pc = Some(pc);
-            }
             let param_tys: Vec<TypeId> = f.params.iter().map(|&(_, t)| t).collect();
             let abi = compute_abi_sig(
                 &self.hir.types,
@@ -803,14 +815,6 @@ impl<'a> ModuleIrGen<'a> {
 
         for ef in &self.hir.extern_fns {
             if !self.reachable_externs[ef.id.0 as usize] {
-                continue;
-            }
-            if self.target == Target::WindowsAarch64
-                && matches!(
-                    ef.link_name.as_str(),
-                    "__c5_aarch64_setjmp" | "__c5_aarch64_longjmp"
-                )
-            {
                 continue;
             }
             let abi = compute_abi_sig(
@@ -1034,28 +1038,36 @@ impl<'a> ModuleIrGen<'a> {
         }
     }
 
+    fn finish_fn(&self, ssa: &mut FunctionSsa, f: &HirFn) {
+        set_head(ssa, &f.head);
+        ssa.leaves_frames = self.hir.unwind.is_some_and(|u| u.enter == f.id);
+    }
+
     fn lower_all_fns(&mut self) {
         for f in &self.hir.fns {
             if !self.reachable_fns[f.id.0 as usize] {
                 continue;
             }
             let mut ssa = expr::lower_fn(self, f);
-            set_head(&mut ssa, &f.head);
+            self.finish_fn(&mut ssa, f);
             self.ssa_funcs.push(ssa);
         }
     }
 
-    fn lower_all_fns_consuming(&mut self, fn_bodies: &mut [Option<ConsumedFnBody>]) {
+    fn lower_all_fns_consuming(&mut self, fn_bodies: &mut [Option<TakenBody>]) {
         for (idx, body_slot) in fn_bodies.iter_mut().enumerate() {
-            let Some((body, locals, async_meta)) = body_slot.take() else {
+            let Some(taken) = body_slot.take() else {
                 continue;
             };
-            let mut tmp = self.hir.fns[idx].clone();
-            tmp.body = body;
-            tmp.locals = locals;
-            tmp.async_meta = async_meta;
+            let tmp = HirFn {
+                body: taken.body,
+                locals: taken.locals,
+                cleanups: taken.cleanups,
+                async_meta: taken.async_meta,
+                ..self.hir.fns[idx].clone()
+            };
             let mut ssa = expr::lower_fn(self, &tmp);
-            set_head(&mut ssa, &tmp.head);
+            self.finish_fn(&mut ssa, &tmp);
             self.ssa_funcs.push(ssa);
         }
     }
@@ -1124,6 +1136,11 @@ impl<'a> ModuleIrGen<'a> {
     }
 
     fn finish(mut self) -> Program {
+        let unwind = self.hir.unwind.map(|u| UnwindFns {
+            enter: self.entry_of(u.enter),
+            resume: self.entry_of(u.resume),
+            table: self.entry_of(u.table),
+        });
         type DylibGroup = (String, String, Vec<(usize, Binding)>);
         let mut dylib_groups: Vec<DylibGroup> = Vec::new();
         for (old_idx, ((name, path), binding)) in self.bindings.into_iter().enumerate() {
@@ -1244,6 +1261,7 @@ impl<'a> ModuleIrGen<'a> {
             data_pad_ranges: self.data_pad_ranges,
             data_align_marks: self.data_align_marks,
             entry_pc: self.entry_pc,
+            unwind,
             warnings: Vec::new(),
             diag_control: Default::default(),
             notes: Vec::new(),
@@ -1465,10 +1483,17 @@ struct Reachability {
     vtables: Vec<bool>,
     asm_sym_fns: alloc::collections::BTreeSet<FnId>,
     asm_sym_globals: alloc::collections::BTreeSet<GlobalId>,
+    /// The functions that a panic can leave.
+    panicking: Vec<bool>,
 }
 
 struct ReachState<'a> {
     hir: &'a HirProgram,
+    current: FnId,
+    /// The callees and their callers.
+    calls: Vec<(FnId, FnId)>,
+    /// The functions with a call of an unknown function.
+    panicking: Vec<bool>,
     /// Whether the integer arithmetic of the current function panics on overflow.
     overflow_checks: bool,
     fns: Vec<bool>,
@@ -1485,8 +1510,43 @@ struct ReachState<'a> {
 impl ReachState<'_> {
     fn mark_check(&mut self, check: Check) {
         if let Some(&id) = self.hir.checks.get(&check) {
-            self.mark_fn(id);
+            self.mark_call(id);
         }
+    }
+
+    fn mark_call(&mut self, callee: FnId) {
+        self.calls.push((callee, self.current));
+        self.mark_fn(callee);
+    }
+
+    /// Notes that the current function calls one that is not known.
+    fn mark_unknown_call(&mut self, abi: Abi) {
+        self.panicking[self.current.0 as usize] |= abi.unwinds();
+    }
+
+    /// The functions that a panic can leave: those that call one of them.
+    fn panicking(mut self) -> Vec<bool> {
+        let Some(unwind) = self.hir.unwind else {
+            return self.panicking;
+        };
+        self.calls.sort_unstable();
+        self.calls.dedup();
+        self.panicking[unwind.enter.0 as usize] = true;
+        let ids = (0..self.panicking.len()).filter(|&i| self.panicking[i]);
+        let mut queue: Vec<FnId> = ids.map(|i| FnId(i as u32)).collect();
+        while let Some(id) = queue.pop() {
+            if !self.hir.fns[id.0 as usize].head.call.abi.unwinds() {
+                self.panicking[id.0 as usize] = false;
+                continue;
+            }
+            let from = self.calls.partition_point(|c| c.0 < id);
+            for &(_, caller) in self.calls[from..].iter().take_while(|c| c.0 == id) {
+                if !core::mem::replace(&mut self.panicking[caller.0 as usize], true) {
+                    queue.push(caller);
+                }
+            }
+        }
+        self.panicking
     }
 
     /// Marks what reports the failures of `op`.
@@ -1561,7 +1621,7 @@ impl ReachState<'_> {
     fn visit_pat(&mut self, pat: &HirPat) {
         pat.walk(&mut |p| {
             if let HirPatKind::Overloaded { deref, .. } = p.kind {
-                self.mark_fn(deref);
+                self.mark_call(deref);
             }
         });
     }
@@ -1583,9 +1643,28 @@ impl ReachState<'_> {
             HirExprKind::Global(gid) => self.mark_glo(*gid),
             HirExprKind::ConstBytes(cb) => self.visit_relocs(&cb.relocs),
             HirExprKind::UnsizeToDyn { vtable, .. } => self.mark_vt(*vtable),
-            HirExprKind::CallDirect { callee, .. } => self.mark_fn(*callee),
-            HirExprKind::CallExtern { callee, .. } => self.mark_ext(*callee),
-            HirExprKind::Await(aw) => aw.poll_fn.into_iter().for_each(|f| self.mark_fn(f)),
+            HirExprKind::CallDirect { callee, .. } => self.mark_call(*callee),
+            HirExprKind::CallExtern { callee, .. } => {
+                self.mark_ext(*callee);
+                let f = &self.hir.extern_fns[callee.0 as usize];
+                self.mark_unknown_call(f.call.abi);
+            }
+            HirExprKind::CallIndirect(call) => {
+                let ty = self.hir.types.get(call.callee.ty);
+                self.mark_unknown_call(match ty {
+                    TypeKind::FnPtr(f) => f.call.abi,
+                    _ => Abi::RUST,
+                });
+            }
+            HirExprKind::DynMethodCall(call) => self.mark_unknown_call(call.abi),
+            HirExprKind::DropDyn(_) => self.mark_unknown_call(Abi::RUST),
+            HirExprKind::Await(aw) => match aw.poll_fn {
+                Some(f) => self.mark_call(f),
+                None => self.mark_unknown_call(Abi::RUST),
+            },
+            HirExprKind::Then(t) => {
+                t.held.iter().for_each(|h| self.mark_fn(h.drop_fn));
+            }
             HirExprKind::InlineAsm(asm) => self.mark_asm(&asm.sym_fns, &asm.sym_globals),
             HirExprKind::NakedAsm(na) => self.mark_asm(&na.sym_fns, &na.sym_globals),
             _ => {}
@@ -1610,6 +1689,9 @@ fn compute_reachability(hir: &HirProgram, freestanding: bool) -> Reachability {
     let mut st = ReachState {
         hir,
         overflow_checks: false,
+        current: FnId(0),
+        calls: Vec::new(),
+        panicking: vec![false; hir.fns.len()],
         fns: vec![false; hir.fns.len()],
         externs: vec![false; hir.extern_fns.len()],
         globals: vec![false; hir.globals.len()],
@@ -1628,6 +1710,10 @@ fn compute_reachability(hir: &HirProgram, freestanding: bool) -> Reachability {
     }
     if let Some(ph) = hir.panic_handler {
         st.mark_fn(ph);
+    }
+    if let Some(u) = hir.unwind {
+        let fns = [u.enter, u.resume, u.cannot_unwind, u.table];
+        fns.into_iter().for_each(|f| st.mark_fn(f));
     }
     if freestanding && let Some(ga) = hir.global_allocator {
         st.mark_glo(ga.global);
@@ -1664,17 +1750,19 @@ fn compute_reachability(hir: &HirProgram, freestanding: bool) -> Reachability {
     while !st.fn_queue.is_empty() || !st.glo_queue.is_empty() || !st.vt_queue.is_empty() {
         while let Some(fid) = st.fn_queue.pop() {
             let hfn = &hir.fns[fid.0 as usize];
+            st.current = fid;
             st.overflow_checks = hir.overflow_checked.contains(&fid);
             if let Some(meta) = &hfn.async_meta {
                 st.mark_check(Check::AsyncResumed);
+                st.mark_check(Check::AsyncPanicked);
                 st.mark_fn(meta.drop_fn);
                 for ap in &meta.await_points {
                     if let Some(df) = ap.drop_fn {
-                        st.mark_fn(df);
+                        st.mark_call(df);
                     }
                 }
             }
-            st.visit_block(&hfn.body);
+            hfn.blocks().for_each(|b| st.visit_block(b));
         }
         while let Some(gid) = st.glo_queue.pop() {
             if let Some(HirGlobalInit::Bytes { relocs, .. }) = hir.globals[gid.0 as usize].init() {
@@ -1695,12 +1783,14 @@ fn compute_reachability(hir: &HirProgram, freestanding: bool) -> Reachability {
         }
     }
 
+    let take = core::mem::take::<Vec<bool>>;
     Reachability {
-        fns: st.fns,
-        externs: st.externs,
-        globals: st.globals,
-        vtables: st.vtables,
-        asm_sym_fns: st.asm_sym_fns,
-        asm_sym_globals: st.asm_sym_globals,
+        fns: take(&mut st.fns),
+        externs: take(&mut st.externs),
+        globals: take(&mut st.globals),
+        vtables: take(&mut st.vtables),
+        asm_sym_fns: core::mem::take(&mut st.asm_sym_fns),
+        asm_sym_globals: core::mem::take(&mut st.asm_sym_globals),
+        panicking: st.panicking(),
     }
 }

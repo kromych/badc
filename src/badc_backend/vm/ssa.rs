@@ -1176,6 +1176,8 @@ pub(super) fn branch(
                 "vm_ssa: Terminator::TailExt not implemented".to_string(),
             ));
         }
+        // A panic in the call does not come back here.
+        Terminator::Invoke { normal, .. } => Flow::Goto(normal as usize),
         Terminator::AsmGoto { .. } => {
             // The template's label branches have no interpreted
             // form; asm goto is native-only.

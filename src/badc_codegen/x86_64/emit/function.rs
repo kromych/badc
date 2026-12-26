@@ -479,6 +479,7 @@ pub(crate) fn emit_function(
             branch_short: Vec::new(),
             seh_placed: Vec::new(),
             exits: Vec::new(),
+            landings: Vec::new(),
             block_addr_fixups: Vec::new(),
             jump_table_fixups: Vec::new(),
         };
@@ -665,6 +666,8 @@ struct FnEmit<'a, 'b> {
     /// Per recorded branch, whether the layout pass chose the rel8 form;
     /// empty on the first pass.
     branch_short: Vec<bool>,
+    /// Where panics leave the calls of the blocks.
+    landings: Vec<super::ssa::emit_common::OpenLanding>,
     /// `(lea_start, target_block)` per `Inst::BlockAddr`; the disp32 resolves
     /// against `block_offsets` once the layout is final.
     block_addr_fixups: Vec<(usize, u32)>,
@@ -755,6 +758,9 @@ impl FnEmit<'_, '_> {
             rodata.literals.load_disp32(field, bits, width);
         }
         uw.end = self.out.cx.code.len() as u32;
+        let landings = self.landings.iter();
+        let landings = landings.map(|l| l.at(self.start, &self.block_offsets));
+        uw.landings = landings.collect();
         if !uw.leaf {
             uw.exits = core::mem::take(&mut self.exits);
         }
@@ -993,6 +999,7 @@ impl FnEmit<'_, '_> {
             self.jump_table_fixups.clear();
             self.seh_placed.clear();
             self.exits.clear();
+            self.landings.clear();
             self.out.cx.code.windows.prefixes.begin_pass();
             for block_idx in 0..self.fcx.func.blocks.len() {
                 if self.plan.is_skipped(block_idx) {
@@ -1005,6 +1012,7 @@ impl FnEmit<'_, '_> {
                     self.emit_block(block_idx)?;
                 }
             }
+            self.emit_landings();
             self.out.cx.code.windows.prefixes.hold();
             // A block left out stands where its edges land, for every
             // reader of the offsets.
@@ -1059,6 +1067,33 @@ impl FnEmit<'_, '_> {
             w.open = None;
         }
         Ok(body)
+    }
+
+    /// The code between a call that a panic leaves and the cleanup: the stack pointer and the
+    /// registers that the call would have reloaded.
+    fn emit_landings(&mut self) {
+        let FnCtx { alloc, frame, .. } = self.fcx;
+        for i in 0..self.landings.len() {
+            let landing = &self.landings[i];
+            let (saves, is_lowered) = (landing.saves(alloc), landing.is_lowered);
+            if saves.is_empty() && !is_lowered {
+                continue;
+            }
+            let cleanup = self.plan.resolve(landing.cleanup);
+            self.landings[i].before = Some(self.out.cx.code.len());
+            let code = &mut *self.out.cx.code;
+            code.begin_block();
+            if is_lowered {
+                emit_lea_r_mem(code, Reg::RSP, Reg::RBP, -(frame.frame_bytes as i32));
+                if frame.realign_align > 0 {
+                    emit_realign_rsp(code, frame);
+                }
+            }
+            for s in saves {
+                call_save(code, frame, s, false);
+            }
+            self.emit_local(LocalBranchKind::Jmp, cleanup);
+        }
     }
 
     /// Record where block `block_idx` starts for the scope table. Where the
@@ -1516,6 +1551,18 @@ impl FnEmit<'_, '_> {
                 target,
                 fall_through,
             } => self.emit_cond_branch(block_idx, block_idx, cond, target, fall_through, false),
+            Terminator::Invoke { normal, cleanup } => {
+                let start = self.block_offsets[block_idx];
+                let landing = super::ssa::emit_common::OpenLanding::of(
+                    func,
+                    block,
+                    cleanup,
+                    self.out.cx.code,
+                    start,
+                );
+                self.landings.extend(landing);
+                self.jump_unless_next(block_idx, normal)
+            }
             Terminator::GotoIndirect { target } => self.emit_goto_indirect(target),
             // Table dispatch through the read-only blob; the preceding
             // bounds check proves the index in range. An image reads a

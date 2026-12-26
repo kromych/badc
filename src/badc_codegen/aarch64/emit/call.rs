@@ -558,6 +558,7 @@ pub(super) fn emit_call_ext(
         // The patcher rewrites only imm26, so the placeholder must be `bl`.
         emit(code, enc_bl(0));
     }
+    code.end_call(lowered > 0);
     if ops.ends_path {
         return Ok(());
     }
@@ -984,6 +985,7 @@ pub(super) fn emit_call(
         });
         emit(code, enc_bl(0));
     }
+    code.end_call(lowered > 0);
     if ops.ends_path {
         return Ok(());
     }
@@ -1310,6 +1312,7 @@ pub(super) fn emit_call_indirect(
     } else {
         emit(code, enc_blr(call_reg));
     }
+    code.end_call(lowered > 0);
     if ops.ends_path {
         return Ok(());
     }

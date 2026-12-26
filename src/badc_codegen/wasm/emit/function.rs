@@ -878,6 +878,12 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             Terminator::Return(rv) => self.emit_return(rv),
             Terminator::TailExt(binding_idx) => self.emit_tail_ext(binding_idx)?,
             Terminator::Unreachable => self.enc.unreachable(),
+            Terminator::Invoke { normal, .. } => {
+                self.emit_phi_moves(block, normal);
+                self.enc.i32_const(block_to_id[&normal]);
+                self.enc.local_set(state);
+                self.enc.br(loop_depth);
+            }
             Terminator::AsmGoto { .. } => {
                 return Err(self.unsupported("`asm goto`"));
             }

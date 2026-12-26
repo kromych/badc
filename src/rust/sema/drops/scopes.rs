@@ -1,55 +1,22 @@
 //! Makes the drops of a function explicit. What has to be dropped is in a variable or in a
 //! temporary, which is dropped at the end of its scope and on each way out of the scope, unless
-//! the value was moved away.
+//! the value was moved away. For a panic, each value has a cleanup that drops it and then goes
+//! on with the values from before it.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use crate::hash::HashMap;
 
+use super::Res;
 use super::moves::{Moved, Moves, Path, Step, boxed, moved_parts, path};
+use super::parts::{Cleanups, Value, assign, is_packed, when};
 use crate::rust::ast::{BinOpKind, UnaryOp};
-use crate::rust::diag::RustError;
 use crate::rust::hir::*;
 use crate::rust::sema::Sema;
-use crate::rust::sema::lower::{
-    binding, block, cast, hir, let_local, local, pat, stmt, unary, unit,
-};
-use crate::rust::sema::typeck::capture::Step as Part;
+use crate::rust::sema::lower::{binding, block, hir, let_local, local, pat, stmt, unary, unit};
 use crate::rust::span::Span;
 use crate::rust::types::*;
-
-type Res<T> = Result<T, RustError>;
-
-/// A variable that has to be dropped, or a part of it.
-#[derive(Debug, Clone)]
-struct Value {
-    ty: TypeId,
-    /// The variable that is true while the value is there. A part without one is there with
-    /// the whole, and a variable without one as long as its scope lasts.
-    flag: Option<LocalId>,
-    /// The parts that are moved separately.
-    parts: Vec<(Step, Value)>,
-}
-
-impl Value {
-    fn at(&self, steps: &[Step]) -> Option<&Value> {
-        match steps.split_first() {
-            None => Some(self),
-            Some((first, rest)) => self.part(*first)?.at(rest),
-        }
-    }
-
-    fn part(&self, step: Step) -> Option<&Value> {
-        let mut parts = self.parts.iter();
-        parts.find(|(s, _)| *s == step).map(|(_, v)| v)
-    }
-
-    fn flags(&self, out: &mut Vec<LocalId>) {
-        out.extend(self.flag);
-        self.parts.iter().for_each(|(_, v)| v.flags(out));
-    }
-}
 
 enum Kind {
     /// The variables of a function or of a block, with the label for jumps out of the block.
@@ -63,14 +30,23 @@ enum Kind {
 }
 
 #[derive(Clone, Copy)]
-enum Item {
+enum Held {
     Variable(LocalId),
     /// The value of an operand, and the variable that holds it if a way out drops it.
     Operand(TypeId, Option<LocalId>),
 }
 
+#[derive(Clone, Copy)]
+struct Item {
+    held: Held,
+    /// What drops it, and then the items before it, when a panic leaves the code.
+    cleanup: Option<CleanupId>,
+}
+
 struct Scope {
     kind: Kind,
+    /// What a panic runs with the items so far.
+    cleanup: Option<CleanupId>,
     /// How many branches and loops are around it.
     depth: u32,
     /// In the order in which they came to life.
@@ -80,9 +56,9 @@ struct Scope {
     flags: Vec<LocalId>,
 }
 
-struct Drops<'a> {
-    sema: &'a mut Sema,
-    locals: Vec<HirLocal>,
+pub(super) struct Drops<'a> {
+    pub sema: &'a mut Sema,
+    pub locals: Vec<HirLocal>,
     /// The places where a coroutine waits.
     awaits: Option<Vec<HirAwaitPoint>>,
     moved: HashMap<LocalId, Moved>,
@@ -91,6 +67,13 @@ struct Drops<'a> {
     /// The scope for the variables of the `let` around the expression.
     extended: usize,
     depth: u32,
+    pub cleanups: Cleanups,
+}
+
+/// The drops on a way out of some scopes, and what holds the value that leaves them.
+struct Last {
+    stmts: Vec<HirStmt>,
+    held: Option<HirHeld>,
 }
 
 impl Sema {
@@ -103,20 +86,13 @@ impl Sema {
             Some(meta) => meta.capture_locals.iter().rev().map(|c| c.0).collect(),
             None => f.params.iter().map(|p| p.0).collect(),
         };
-        let mut drops = Drops {
-            sema: self,
-            locals: core::mem::take(&mut f.locals),
-            awaits: f.async_meta.is_some().then(Vec::new),
-            moved,
-            values: HashMap::default(),
-            scopes: Vec::new(),
-            extended: 0,
-            depth: 0,
-        };
+        let mut drops = Drops::new(self, core::mem::take(&mut f.locals));
+        drops.awaits = f.async_meta.is_some().then(Vec::new);
+        drops.moved = moved;
         let mut unresumed = Vec::new();
         for &id in own.iter().rev() {
             let place = drops.variable(id);
-            unresumed.extend(drops.drop_call(place)?);
+            drops.drop_call(place, &mut unresumed)?;
         }
         drops.push(Kind::Block(None));
         let mut first = Vec::new();
@@ -128,6 +104,7 @@ impl Sema {
         let value = drops.close(first, value)?;
         f.body = into_block(value, ty);
         f.locals = drops.locals;
+        f.cleanups = drops.cleanups.list;
         if let (Some(meta), Some(awaits)) = (&mut f.async_meta, drops.awaits) {
             meta.await_points = awaits;
             meta.unresumed.stmts = unresumed;
@@ -183,17 +160,14 @@ fn after(stmts: Vec<HirStmt>, value: HirExpr) -> HirExpr {
 }
 
 /// The value `value`, after which `last` runs.
-fn then(value: HirExpr, last: Vec<HirStmt>) -> HirExpr {
-    let (ty, span) = (value.ty, value.span);
+fn then(value: HirExpr, last: Last) -> HirExpr {
+    let (ty, span, held) = (value.ty, value.span, last.held);
     let last = HirBlock {
-        stmts: last,
+        stmts: last.stmts,
         ..HirBlock::empty(span)
     };
-    hir(
-        HirExprKind::Then(Box::new(HirThen { value, last })),
-        ty,
-        span,
-    )
+    let kind = HirExprKind::Then(Box::new(HirThen { value, last, held }));
+    hir(kind, ty, span)
 }
 
 fn block_expr(b: HirBlock, label_id: Option<u32>) -> HirExpr {
@@ -222,27 +196,6 @@ fn truth(b: bool) -> HirExpr {
     hir(HirExprKind::BoolLit(b), TY_BOOL, Span::DUMMY)
 }
 
-fn assign(lhs: HirExpr, rhs: HirExpr) -> HirStmt {
-    let span = rhs.span;
-    let (lhs, rhs) = (Box::new(lhs), Box::new(rhs));
-    stmt(hir(HirExprKind::Assign { lhs, rhs }, TY_UNIT, span))
-}
-
-/// `if cond { stmts }`.
-fn when(cond: HirExpr, stmts: Vec<HirStmt>) -> HirStmt {
-    let span = cond.span;
-    let then_blk = Box::new(HirBlock {
-        stmts,
-        ..HirBlock::empty(span)
-    });
-    let kind = HirExprKind::If {
-        cond: Box::new(cond),
-        then_blk,
-        else_expr: None,
-    };
-    stmt(hir(kind, TY_UNIT, span))
-}
-
 fn declaration(id: LocalId, ty: TypeId) -> HirStmt {
     HirStmt::Let {
         pat: Box::new(binding(id, false, ty, Span::DUMMY)),
@@ -268,6 +221,42 @@ fn has_patterns(e: &HirExpr) -> bool {
         } => has_patterns(lhs) || has_patterns(rhs),
         _ => false,
     }
+}
+
+/// Whether the evaluation of `e` only puts values together, so that nothing can leave it.
+fn is_quiet(e: &HirExpr) -> bool {
+    use HirExprKind as K;
+    let is_quiet_itself = match &e.kind {
+        K::Local(_)
+        | K::Global(_)
+        | K::Move(_)
+        | K::Field { .. }
+        | K::UnionField { .. }
+        | K::ConstBytes(_)
+        | K::CallerLocation
+        | K::Cast { .. }
+        | K::Transmute(_)
+        | K::UnsizeToDyn { .. }
+        | K::StructInit { .. }
+        | K::UnionInit(_)
+        | K::EnumInit(_)
+        | K::TupleInit(_)
+        | K::ArrayInit(_)
+        | K::ArrayRepeat { .. }
+        | K::ArrayToSlice { .. }
+        | K::MakeSlice { .. }
+        | K::SliceLen(_)
+        | K::SlicePtr(_)
+        | K::Scope(_)
+        | K::Extended(_) => true,
+        K::Unary { op, .. } => *op != UnaryOp::Neg,
+        _ => is_constant(e),
+    };
+    let mut is_quiet_inside = true;
+    e.each_part(&mut |part| {
+        is_quiet_inside &= matches!(part, HirPart::Expr(e) if is_quiet(e));
+    });
+    is_quiet_itself && is_quiet_inside
 }
 
 /// Whether the value does not depend on when the expression is evaluated.
@@ -319,27 +308,35 @@ fn place_operands<'e>(sema: &Sema, e: &'e mut HirExpr, out: &mut Vec<&'e mut Hir
     }
 }
 
-/// Whether the place can have a lower alignment than its type.
-fn is_packed(types: &TypeTable, place: &HirExpr) -> bool {
-    match &place.kind {
-        HirExprKind::Field { base, .. } => {
-            types.packed_align(base.ty).is_some() || is_packed(types, base)
-        }
-        _ => false,
-    }
-}
-
 fn is_pointer(sema: &Sema, ty: TypeId) -> bool {
     let kind = sema.types.get(ty);
     matches!(kind, TypeKind::Ref { .. } | TypeKind::Ptr { .. })
 }
 
-impl Drops<'_> {
-    fn needs_drop(&mut self, ty: TypeId) -> bool {
+impl<'a> Drops<'a> {
+    pub fn new(sema: &'a mut Sema, locals: Vec<HirLocal>) -> Self {
+        let cleanups = Cleanups {
+            list: Vec::new(),
+            is_on: sema.unwind.is_some(),
+        };
+        Self {
+            sema,
+            locals,
+            awaits: None,
+            moved: HashMap::default(),
+            values: HashMap::default(),
+            scopes: Vec::new(),
+            extended: 0,
+            depth: 0,
+            cleanups,
+        }
+    }
+
+    pub fn needs_drop(&mut self, ty: TypeId) -> bool {
         self.sema.type_needs_drop(ty)
     }
 
-    fn temp(&mut self, name: &'static str, ty: TypeId, span: Span) -> LocalId {
+    pub fn temp(&mut self, name: &'static str, ty: TypeId, span: Span) -> LocalId {
         let id = LocalId(self.locals.len() as u32);
         self.locals.push(HirLocal {
             id,
@@ -353,7 +350,7 @@ impl Drops<'_> {
         id
     }
 
-    fn variable(&self, id: LocalId) -> HirExpr {
+    pub fn variable(&self, id: LocalId) -> HirExpr {
         local(id, self.locals[id.0 as usize].ty, Span::DUMMY)
     }
 
@@ -362,12 +359,59 @@ impl Drops<'_> {
     fn push(&mut self, kind: Kind) -> usize {
         self.scopes.push(Scope {
             kind,
+            cleanup: self.cleanup(),
             depth: self.depth,
             items: Vec::new(),
             declared: Vec::new(),
             flags: Vec::new(),
         });
         self.scopes.len() - 1
+    }
+
+    /// What a panic runs with all the items so far.
+    fn cleanup(&self) -> Option<CleanupId> {
+        self.scopes.last().and_then(|s| s.cleanup)
+    }
+
+    /// Adds an item to the scope `at`, which can be around others.
+    fn hold(&mut self, at: usize, held: Held) -> Res<()> {
+        let stmts = match self.cleanups.is_on {
+            true => self.cleanup_of(|s, out| s.drop_held(held, None, out))?,
+            false => Vec::new(),
+        };
+        let scope = &mut self.scopes[at];
+        let outer = scope.cleanup;
+        scope.cleanup = self.cleanups.add(stmts, outer);
+        let cleanup = scope.cleanup.filter(|_| scope.cleanup != outer);
+        scope.items.push(Item { held, cleanup });
+        if cleanup.is_some() {
+            self.renew_cleanups(at + 1);
+        }
+        Ok(())
+    }
+
+    /// Makes the cleanups of the scopes from `at` on again, as those of the scope around them
+    /// have changed.
+    fn renew_cleanups(&mut self, at: usize) {
+        let (around, scopes) = self.scopes.split_at_mut(at);
+        let mut outer = around.last().and_then(|s| s.cleanup);
+        for scope in scopes {
+            for item in &mut scope.items {
+                if let Some(id) = item.cleanup {
+                    let stmts = self.cleanups.list[id.0 as usize].block.stmts.clone();
+                    outer = self.cleanups.add(stmts, outer);
+                    item.cleanup = outer;
+                }
+            }
+            scope.cleanup = outer;
+        }
+    }
+
+    /// The statement after which a panic runs `cleanup`.
+    pub fn enter(&self, cleanup: Option<CleanupId>, out: &mut Vec<HirStmt>) {
+        if self.cleanups.is_on {
+            out.push(HirStmt::Cleanup(cleanup));
+        }
     }
 
     /// The innermost scope of temporaries.
@@ -392,12 +436,31 @@ impl Drops<'_> {
     /// Ends the innermost scope, in which `first` and then `value` are evaluated.
     fn close(&mut self, first: Vec<HirStmt>, value: HirExpr) -> Res<HirExpr> {
         let at = self.scopes.len() - 1;
-        let mut last = Vec::new();
-        self.drop_items(at, &mut last)?;
+        let last = self.end_of(at, value.ty)?;
         let mut stmts = self.declarations(at);
         stmts.extend(first);
         self.scopes.pop();
         Ok(self.between(stmts, value, last))
+    }
+
+    /// The drops at the end of the scope `at`, which a value of the type `ty` leaves.
+    fn end_of(&mut self, at: usize, ty: TypeId) -> Res<Last> {
+        let mut stmts = Vec::new();
+        self.drop_items(at, &mut stmts)?;
+        self.last(at, ty, stmts)
+    }
+
+    /// The drops `stmts` on the way out of the scopes from `at` on. A panic in one of them also
+    /// drops the value of the type `ty` that leaves the scopes.
+    fn last(&mut self, at: usize, ty: TypeId, stmts: Vec<HirStmt>) -> Res<Last> {
+        if stmts.is_empty() || !self.cleanups.is_on {
+            return Ok(Last { stmts, held: None });
+        }
+        let drop_fn = self.sema.get_or_create_drop_glue(ty, Span::DUMMY)?;
+        let around = at.checked_sub(1).map(|i| &self.scopes[i]);
+        let until = around.and_then(|s| s.cleanup);
+        let held = drop_fn.map(|drop_fn| HirHeld { drop_fn, until });
+        Ok(Last { stmts, held })
     }
 
     /// Ends the innermost scope after `out`, a statement that gives values to `ids`. What it
@@ -433,8 +496,8 @@ impl Drops<'_> {
         Ok(())
     }
 
-    fn between(&mut self, first: Vec<HirStmt>, value: HirExpr, last: Vec<HirStmt>) -> HirExpr {
-        if last.is_empty() {
+    fn between(&mut self, first: Vec<HirStmt>, value: HirExpr, last: Last) -> HirExpr {
+        if last.stmts.is_empty() {
             return after(first, value);
         }
         let (ty, span) = (value.ty, value.span);
@@ -446,21 +509,21 @@ impl Drops<'_> {
         &self,
         mut stmts: Vec<HirStmt>,
         tail: Option<HirExpr>,
-        last: Vec<HirStmt>,
+        last: Last,
         ty: TypeId,
         span: Span,
     ) -> HirBlock {
         let tail = match tail {
-            Some(e) if last.is_empty() || e.ty == TY_NEVER => Some(e),
+            Some(e) if last.stmts.is_empty() || e.ty == TY_NEVER => Some(e),
             Some(e) if e.ty == TY_UNIT => {
                 stmts.push(stmt(e));
-                stmts.extend(last);
+                stmts.extend(last.stmts);
                 None
             }
             Some(e) => Some(then(e, last)),
             None if ty == TY_NEVER => None,
             None => {
-                stmts.extend(last);
+                stmts.extend(last.stmts);
                 None
             }
         };
@@ -494,7 +557,8 @@ impl Drops<'_> {
         if is_there {
             self.mark(&(id, Vec::new()), true, out);
         }
-        self.scopes[scope].items.push(Item::Variable(id));
+        self.hold(scope, Held::Variable(id))?;
+        self.enter(self.cleanup(), out);
         Ok(())
     }
 
@@ -511,22 +575,6 @@ impl Drops<'_> {
             }
         }
         Ok(Value { ty, flag, parts })
-    }
-
-    fn part_ty(&self, ty: TypeId, step: Step) -> Option<TypeId> {
-        if step == Step::Boxed {
-            return self.sema.box_inner_ty(ty);
-        }
-        match (self.sema.types.get(ty), step) {
-            (TypeKind::Struct(s), Step::Field(i)) => s.fields.get(i).map(|f| f.ty),
-            (TypeKind::Tuple(t), Step::Field(i)) => t.elems.get(i).copied(),
-            (TypeKind::Enum(e), Step::Payload(v, i)) => {
-                let fields = e.variants.get(v).map(|v| &v.fields)?;
-                fields.get(i).map(|f| f.ty)
-            }
-            (TypeKind::Array { elem, .. }, Step::Element(_)) => Some(*elem),
-            _ => None,
-        }
     }
 
     /// Notes that a part of a variable is there from here on, or that it is moved away.
@@ -620,21 +668,43 @@ impl Drops<'_> {
 
     fn drop_items(&mut self, scope: usize, out: &mut Vec<HirStmt>) -> Res<()> {
         for i in (0..self.scopes[scope].items.len()).rev() {
-            let item = self.scopes[scope].items[i];
-            match item {
-                Item::Variable(id) => {
-                    let value = self.values[&id].clone();
-                    let place = self.variable(id);
-                    self.drop_value(&value, place, out)?;
-                }
-                Item::Operand(ty, held) if self.needs_drop(ty) => {
-                    let id = held.unwrap_or_else(|| self.temp("operand", ty, Span::DUMMY));
-                    self.scopes[scope].items[i] = Item::Operand(ty, Some(id));
-                    let place = self.variable(id);
-                    out.extend(self.drop_call(place)?);
-                }
-                Item::Operand(..) => {}
+            let mut item = self.scopes[scope].items[i];
+            if let Held::Operand(ty, None) = item.held
+                && self.needs_drop(ty)
+            {
+                let id = self.temp("operand", ty, Span::DUMMY);
+                item.held = Held::Operand(ty, Some(id));
+                self.scopes[scope].items[i] = item;
             }
+            let outer = match item.cleanup {
+                Some(id) => self.cleanups.list[id.0 as usize].outer,
+                None => None,
+            };
+            if item.cleanup.is_some() {
+                self.enter(outer, out);
+            }
+            self.drop_held(item.held, outer, out)?;
+        }
+        Ok(())
+    }
+
+    fn drop_held(
+        &mut self,
+        held: Held,
+        outer: Option<CleanupId>,
+        out: &mut Vec<HirStmt>,
+    ) -> Res<()> {
+        match held {
+            Held::Variable(id) => {
+                let value = self.values[&id].clone();
+                let place = self.variable(id);
+                self.drop_value(&value, place, outer, out)?;
+            }
+            Held::Operand(ty, Some(id)) if self.needs_drop(ty) => {
+                let place = self.variable(id);
+                self.drop_call(place, out)?;
+            }
+            Held::Operand(..) => {}
         }
         Ok(())
     }
@@ -645,7 +715,7 @@ impl Drops<'_> {
         for at in (to..self.scopes.len()).rev() {
             self.drop_items(at, &mut out)?;
             let scope = &mut self.scopes[at];
-            let holds = |i: &Item| matches!(i, Item::Operand(_, Some(_)));
+            let holds = |i: &Item| matches!(i.held, Held::Operand(_, Some(_)));
             let needed = match waits {
                 true => scope.items.len() + 1,
                 false if scope.items.iter().any(holds) => scope.items.len(),
@@ -656,159 +726,6 @@ impl Drops<'_> {
             }
         }
         Ok(out)
-    }
-
-    /// The call that drops the value in `place`, if its type needs it.
-    fn drop_call(&mut self, place: HirExpr) -> Res<Option<HirStmt>> {
-        let Some(callee) = self.sema.get_or_create_drop_glue(place.ty, place.span)? else {
-            return Ok(None);
-        };
-        let ptr = self.pointer_to(place);
-        let args = alloc::vec![ptr];
-        let kind = HirExprKind::CallDirect { callee, args };
-        Ok(Some(stmt(hir(kind, TY_UNIT, Span::DUMMY))))
-    }
-
-    fn pointer_to(&mut self, place: HirExpr) -> HirExpr {
-        let ty = self.sema.types.intern_ptr(true, place.ty);
-        match place.kind {
-            HirExprKind::Unary {
-                op: UnaryOp::Deref,
-                expr,
-            } => match expr.ty == ty {
-                true => *expr,
-                false => cast(*expr, ty),
-            },
-            kind => unary(UnaryOp::RawAddrOfMut, HirExpr { kind, ..place }, ty),
-        }
-    }
-
-    /// Drops what is left of the value `v` in `place`.
-    fn drop_value(&mut self, v: &Value, place: HirExpr, out: &mut Vec<HirStmt>) -> Res<()> {
-        let mut own = Vec::new();
-        if v.parts.is_empty() {
-            own.extend(self.drop_call(place)?);
-        } else {
-            self.drop_parts(v, place, &mut own)?;
-        }
-        match v.flag {
-            Some(flag) if !own.is_empty() => out.push(when(self.variable(flag), own)),
-            _ => out.append(&mut own),
-        }
-        Ok(())
-    }
-
-    fn drop_part(
-        &mut self,
-        v: &Value,
-        step: Step,
-        place: HirExpr,
-        out: &mut Vec<HirStmt>,
-    ) -> Res<()> {
-        match v.part(step) {
-            Some(part) => self.drop_value(part, place, out),
-            None => {
-                out.extend(self.drop_call(place)?);
-                Ok(())
-            }
-        }
-    }
-
-    fn drop_parts(&mut self, v: &Value, place: HirExpr, out: &mut Vec<HirStmt>) -> Res<()> {
-        let span = place.span;
-        if self.sema.box_inner_ty(v.ty).is_some() {
-            let step = Part::Deref;
-            let target = self.sema.part_of(place.clone(), step)?;
-            self.drop_part(v, Step::Boxed, target, out)?;
-            out.extend(self.free(place));
-            return Ok(());
-        }
-        let kind = self.sema.types.get(v.ty).clone();
-        match kind {
-            TypeKind::Struct(_) | TypeKind::Tuple(_) => {
-                for i in 0.. {
-                    let Some(ty) = self.part_ty(v.ty, Step::Field(i)) else {
-                        break;
-                    };
-                    if self.needs_drop(ty) {
-                        let step = Part::Field(i as u32);
-                        let field = self.sema.part_of(place.clone(), step)?;
-                        self.drop_part(v, Step::Field(i), field, out)?;
-                    }
-                }
-            }
-            TypeKind::Enum(e) => {
-                let mut arms = Vec::new();
-                for (index, variant) in e.variants.iter().enumerate() {
-                    let is_split =
-                        |(s, _): &(Step, Value)| matches!(s, Step::Payload(of, _) if *of == index);
-                    if !v.parts.iter().any(is_split) {
-                        continue;
-                    }
-                    let (mut fields, mut stmts) = (Vec::new(), Vec::new());
-                    for (i, f) in variant.fields.iter().enumerate() {
-                        if !self.needs_drop(f.ty) {
-                            continue;
-                        }
-                        let ty = self.sema.types.intern_ref(true, f.ty);
-                        let id = self.temp("part", ty, span);
-                        fields.push((i, binding(id, true, f.ty, span)));
-                        let field = unary(UnaryOp::Deref, local(id, ty, span), f.ty);
-                        self.drop_part(v, Step::Payload(index, i), field, &mut stmts)?;
-                    }
-                    let kind = HirPatKind::EnumVariant(Box::new(HirEnumVariantPat {
-                        variant_idx: index,
-                        fields,
-                    }));
-                    arms.push((pat(kind, v.ty, span), stmts));
-                }
-                if arms.len() < e.variants.len() {
-                    let rest = self.drop_call(place.clone())?;
-                    let any = pat(HirPatKind::Wildcard, v.ty, span);
-                    arms.push((any, rest.into_iter().collect()));
-                }
-                let arm = |(pat, stmts)| HirMatchArm {
-                    pat,
-                    guard: None,
-                    body: block(stmts, unit(span)),
-                    span,
-                };
-                let kind = HirExprKind::Match(Box::new(HirMatch {
-                    scrutinee: Box::new(place),
-                    arms: arms.into_iter().map(arm).collect(),
-                    drop_before_else: false,
-                }));
-                out.push(stmt(hir(kind, TY_UNIT, span)));
-            }
-            TypeKind::Array { elem, len } => {
-                for i in 0..len {
-                    let kind = HirExprKind::Index {
-                        base: Box::new(place.clone()),
-                        index: Box::new(HirExpr::int(i128::from(i), TY_USIZE, span)),
-                    };
-                    let at = Step::Element(i as usize);
-                    self.drop_part(v, at, hir(kind, elem, span), out)?;
-                }
-            }
-            _ => out.extend(self.drop_call(place)?),
-        }
-        Ok(())
-    }
-
-    /// Frees the memory of the box in `place`, whose value is gone.
-    fn free(&mut self, place: HirExpr) -> Option<HirStmt> {
-        let inner = self.sema.box_inner_ty(place.ty)?;
-        if self.sema.types.size_of(inner) == 0 {
-            return None;
-        }
-        let callee = self.sema.resolve_core_alloc_free()?;
-        let bytes = self.sema.types.intern_ptr(true, TY_U8);
-        let target = self.sema.part_of(place, Part::Deref);
-        let ptr = cast(self.pointer_to(target.ok()?), bytes);
-        let ptr = self.sema.adjust_free_ptr_expr(ptr, inner, Span::DUMMY);
-        let args = alloc::vec![ptr];
-        let kind = HirExprKind::CallExtern { callee, args };
-        Some(stmt(hir(kind, TY_UNIT, Span::DUMMY)))
     }
 
     // Statements
@@ -830,8 +747,7 @@ impl Drops<'_> {
             None => None,
         };
         out.append(&mut self.declarations(at));
-        let mut last = Vec::new();
-        self.drop_items(at, &mut last)?;
+        let last = self.end_of(at, tail.as_ref().map_or(TY_UNIT, |e| e.ty))?;
         self.scopes.pop();
         Ok(self.block_of(out, tail, last, ty, span))
     }
@@ -878,6 +794,7 @@ impl Drops<'_> {
                 init: Some(e),
                 span,
             } => self.declare(*pat, *e, None, span, &mut own)?,
+            HirStmt::Cleanup(_) => {}
             HirStmt::LetElse(l) => {
                 let HirLetElse {
                     pat,
@@ -991,13 +908,17 @@ impl Drops<'_> {
     /// expression or waits is in variables by then.
     fn operands(&mut self, slots: Vec<&mut HirExpr>, out: &mut Vec<HirStmt>) -> Res<()> {
         let at = self.push(Kind::Operands { bound: 0 });
+        let last = self.last_way_out(&slots);
+        // Each with what a panic runs behind it: a later one can add temporaries.
         let mut done = Vec::with_capacity(slots.len());
-        for slot in slots {
+        for (i, slot) in slots.into_iter().enumerate() {
             let span = slot.span;
             let v = self.value(core::mem::replace(slot, unit(span)))?;
-            self.scopes[at].items.push(Item::Operand(v.ty, None));
+            let is_held = i < last && self.needs_drop(v.ty);
+            let held = is_held.then(|| self.temp("operand", v.ty, span));
+            self.hold(at, Held::Operand(v.ty, held))?;
             *slot = v;
-            done.push(slot);
+            done.push((slot, self.cleanup()));
         }
         let Some(scope) = self.scopes.pop() else {
             return Ok(());
@@ -1005,8 +926,12 @@ impl Drops<'_> {
         let Kind::Operands { bound } = scope.kind else {
             return Ok(());
         };
-        for (slot, item) in done.into_iter().zip(scope.items).take(bound) {
-            let Item::Operand(ty, held) = item else {
+        let bound = match scope.items.iter().any(|i| i.cleanup.is_some()) {
+            true => bound.max(last + 1),
+            false => bound,
+        };
+        for ((slot, cleanup), item) in done.into_iter().zip(scope.items).take(bound) {
+            let Held::Operand(ty, held) = item.held else {
                 continue;
             };
             if is_constant(slot) {
@@ -1017,8 +942,29 @@ impl Drops<'_> {
             let operand = self.used_up(local(id, ty, span));
             let v = core::mem::replace(slot, operand);
             out.push(let_local(id, v));
+            if item.cleanup.is_some() {
+                self.enter(cleanup, out);
+            }
+        }
+        // What the operands go to owns them.
+        if bound > 0 && scope.cleanup != self.cleanup() {
+            self.enter(self.cleanup(), out);
         }
         Ok(())
+    }
+
+    /// The index of the last operand whose evaluation a panic can leave, if one with a
+    /// destructor comes before it, or else 0.
+    fn last_way_out(&mut self, slots: &[&mut HirExpr]) -> usize {
+        if !self.cleanups.is_on {
+            return 0;
+        }
+        let last = slots.iter().rposition(|e| !is_quiet(e)).unwrap_or(0);
+        let mut before = slots[..last].iter();
+        match before.any(|e| self.needs_drop(e.ty)) {
+            true => last,
+            false => 0,
+        }
     }
 
     /// The place `e`, in which a value becomes a temporary.
@@ -1115,19 +1061,25 @@ impl Drops<'_> {
             return self.read(e);
         }
         let (ty, span) = (e.ty, e.span);
+        let around = self.cleanup();
         let mut out = Vec::new();
         let kind = match e.kind {
             K::Scope(e) => return self.ended(*e),
             K::Extended(e) => return self.value(*e),
             K::Block { label_id, block } => {
                 let block = Box::new(self.block(*block, label_id)?);
-                K::Block { label_id, block }
+                let value = hir(K::Block { label_id, block }, ty, span);
+                return Ok(match label_id {
+                    Some(_) => self.merged(around, value),
+                    None => value,
+                });
             }
             K::Loop { label_id, body } => {
                 self.depth += 1;
                 let body = Box::new(self.block(*body, Some(label_id))?);
                 self.depth -= 1;
-                K::Loop { label_id, body }
+                let value = hir(K::Loop { label_id, body }, ty, span);
+                return Ok(self.merged(around, value));
             }
             K::If {
                 cond,
@@ -1274,7 +1226,8 @@ impl Drops<'_> {
         let Some(value) = value else {
             return Ok(block(drops, hir(kind(None), TY_NEVER, span)));
         };
-        let value = Box::new(then(value, drops));
+        let last = self.last(to, value.ty, drops)?;
+        let value = Box::new(then(value, last));
         Ok(hir(kind(Some(value)), TY_NEVER, span))
     }
 
@@ -1313,26 +1266,37 @@ impl Drops<'_> {
         let (ty, at) = (v.ty, v.span);
         let id = self.temp("assigned", ty, at);
         out.push(let_local(id, v));
-        let mut place = self.place(lhs, Use::default(), &mut out)?;
+        let scope = self.push(Kind::Operands { bound: 0 });
+        self.hold(scope, Held::Operand(ty, Some(id)))?;
+        self.enter(self.cleanup(), &mut out);
+        let place = self.place(lhs, Use::default(), &mut out);
+        self.scopes.pop();
+        let mut place = place?;
         let of = path(self.sema, &place);
         let old = of.as_ref().and_then(|(id, steps)| {
             let value = self.values.get(id)?;
             Some(value.at(steps).cloned())
         });
-        match old {
-            Some(Some(value)) => self.drop_value(&value, place.clone(), &mut out)?,
-            // A part that is never moved, or a value behind a pointer.
-            _ => {
-                if of.is_none() {
-                    let ptr = self.pointer_to(place);
-                    let (target, ptr_ty) = (ty, ptr.ty);
-                    let to = self.temp("target", ptr_ty, span);
-                    out.push(let_local(to, ptr));
-                    place = unary(UnaryOp::Deref, local(to, ptr_ty, span), target);
-                }
-                out.extend(self.drop_call(place.clone())?);
-            }
+        if old.is_none() && of.is_none() {
+            let ptr = self.pointer_to(place);
+            let (target, ptr_ty) = (ty, ptr.ty);
+            let to = self.temp("target", ptr_ty, span);
+            out.push(let_local(to, ptr));
+            place = unary(UnaryOp::Deref, local(to, ptr_ty, span), target);
         }
+        // The new value takes its place also if the destructor of the old one panics.
+        let mut last = alloc::vec![assign(place.clone(), local(id, ty, at))];
+        if let Some(path) = &of {
+            self.mark(path, true, &mut last);
+        }
+        let outer = self.cleanups.add(last, self.cleanup());
+        self.enter(outer, &mut out);
+        match old {
+            Some(Some(value)) => self.drop_value(&value, place.clone(), outer, &mut out)?,
+            // A part that is never moved, or a value behind a pointer.
+            _ => self.drop_call(place.clone(), &mut out)?,
+        }
+        self.enter(self.cleanup(), &mut out);
         out.push(assign(place, local(id, ty, at)));
         if let Some(path) = of {
             self.mark(&path, true, &mut out);
@@ -1398,18 +1362,18 @@ impl Drops<'_> {
         else_expr: Option<HirExpr>,
         (ty, span): (TypeId, Span),
     ) -> Res<HirExpr> {
-        let mut first = Vec::new();
-        let (mut last, mut failed) = (Vec::new(), Vec::new());
+        let around = self.cleanup();
+        let (mut first, mut failed) = (Vec::new(), Vec::new());
         let (cond, then_blk) = if has_patterns(&cond) {
             let at = self.push(Kind::Temporaries);
             self.depth += 1;
             let cond = self.condition(cond)?;
             let then_blk = self.block(then_blk, None)?;
-            self.drop_items(at, &mut last)?;
+            let last = self.end_of(at, then_blk.ty)?;
             self.drop_items(at, &mut failed)?;
             first = self.declarations(at);
             self.scopes.pop();
-            (cond, then_blk)
+            (cond, self.after_block(then_blk, last))
         } else {
             let cond = self.lazy_operand(cond)?;
             self.depth += 1;
@@ -1420,13 +1384,6 @@ impl Drops<'_> {
             None => None,
         };
         self.depth -= 1;
-        let then_blk = match last.is_empty() {
-            true => then_blk,
-            false => {
-                let (ty, span) = (then_blk.ty, then_blk.span);
-                self.block_of(Vec::new(), Some(block_expr(then_blk, None)), last, ty, span)
-            }
-        };
         if !failed.is_empty() {
             let otherwise = else_expr.unwrap_or_else(|| unit(span));
             else_expr = Some(block(failed, otherwise));
@@ -1436,7 +1393,28 @@ impl Drops<'_> {
             then_blk: Box::new(then_blk),
             else_expr: else_expr.map(Box::new),
         };
-        Ok(after(first, hir(kind, ty, span)))
+        let value = self.merged(around, hir(kind, ty, span));
+        Ok(after(first, value))
+    }
+
+    /// The block `b` with the drops `last` at the end.
+    fn after_block(&self, b: HirBlock, last: Last) -> HirBlock {
+        if last.stmts.is_empty() {
+            return b;
+        }
+        let (ty, span) = (b.ty, b.span);
+        self.block_of(Vec::new(), Some(block_expr(b, None)), last, ty, span)
+    }
+
+    /// The value `e` of branches or of a loop. After them the same is in force as `before`, so
+    /// this adds what they put into the scopes around them.
+    fn merged(&self, before: Option<CleanupId>, e: HirExpr) -> HirExpr {
+        let now = self.cleanup();
+        if now == before || e.ty == TY_NEVER || !self.cleanups.is_on {
+            return e;
+        }
+        let (stmts, held) = (alloc::vec![HirStmt::Cleanup(now)], None);
+        then(e, Last { stmts, held })
     }
 
     fn match_expr(&mut self, m: HirMatch, ty: TypeId, span: Span) -> Res<HirExpr> {
@@ -1444,6 +1422,7 @@ impl Drops<'_> {
         let pats: Vec<&HirPat> = m.arms.iter().map(|a| &a.pat).collect();
         let use_ = Use::of(&pats, self.moves_of(&pats));
         let place = self.place(*m.scrutinee, use_, &mut out)?;
+        let around = self.cleanup();
         let of = path(self.sema, &place);
         self.depth += 1;
         let mut arms = Vec::with_capacity(m.arms.len());
@@ -1457,6 +1436,9 @@ impl Drops<'_> {
             };
             let waits = before != self.awaits.as_ref().map(Vec::len);
             let mut own = Vec::new();
+            if has_guard {
+                self.enter(self.cleanup(), &mut own);
+            }
             self.take_parts(&a.pat, &place, &of, &mut own);
             self.register_names(&a.pat, at, &mut own)?;
             let mut body = self.ended(a.body)?;
@@ -1474,7 +1456,7 @@ impl Drops<'_> {
         }
         self.depth -= 1;
         let value = self.choose(place, arms, (ty, span), &mut out);
-        Ok(after(out, value))
+        Ok(after(out, self.merged(around, value)))
     }
 
     /// A guard, whose temporaries and variables live to the end of the arm. The innermost scope
@@ -1515,6 +1497,7 @@ impl Drops<'_> {
             expr: holds(),
         };
         first.push(when(hir(kind, TY_BOOL, span), failed));
+        self.enter(self.cleanup(), &mut first);
         Ok(block(first, *holds()))
     }
 

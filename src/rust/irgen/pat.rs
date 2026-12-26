@@ -59,6 +59,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             return IrVal::Void;
         };
         let mut any_reached_merge = false;
+        let around = self.landings.live;
 
         let mut start_arm = 0usize;
         let mut emit_trailing_trap = true;
@@ -88,6 +89,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     } else {
                         self.b.new_block()
                     };
+                    self.landings.live = around;
                     let (scrut_val, scrut_addr) = self.load_staged(staged.0, sty);
                     self.emit_pat_with_addr(scrut_val, scrut_addr, sty, ep, Some(fail_target));
                     if !self.terminated {
@@ -110,6 +112,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 continue;
             }
 
+            self.landings.live = around;
             let (scrut_val, scrut_addr) = self.load_staged(staged.0, sty);
             self.emit_pat_with_addr(scrut_val, scrut_addr, sty, &arm.pat, Some(bb_next_arm));
             if !self.terminated
@@ -126,6 +129,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             self.b.switch_to(bb_next_arm);
         }
 
+        self.landings.live = around;
         // Exhaustive match: fallback block is unreachable.
         if emit_trailing_trap {
             self.trap();
@@ -755,6 +759,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if arms.is_empty() {
             return None;
         }
+        let around = self.landings.live;
         let mut cur_ty = sty;
         let mut deref_depth = 0usize;
         while let TypeKind::Ref { inner, .. } = self.types().get(cur_ty) {
@@ -910,6 +915,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
 
         for (chain_bb, entries) in deferred_chains {
             self.terminated = false;
+            self.landings.live = around;
             self.b.switch_to(chain_bb);
             for (ei, entry) in entries.iter().enumerate() {
                 let is_last = ei + 1 == entries.len();
@@ -953,6 +959,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 }
                 if !is_last {
                     self.terminated = false;
+                    self.landings.live = around;
                     self.b.switch_to(fail_bb);
                 }
             }
@@ -960,6 +967,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
 
         if let Some((bind_bb, ci, body_bb)) = catch_all_bind_bb {
             self.terminated = false;
+            self.landings.live = around;
             self.b.switch_to(bind_bb);
             let (sv, sa) = self.load_staged(staged, sty);
             self.emit_pat_with_addr(sv, sa, sty, &arms[ci].pat, None);
@@ -974,6 +982,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 continue;
             };
             self.terminated = false;
+            self.landings.live = around;
             self.b.switch_to(body_bb);
             self.end_slots(of_scrutinee);
             let body = &arms[arm_idx].body;

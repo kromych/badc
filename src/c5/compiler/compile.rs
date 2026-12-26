@@ -1327,6 +1327,7 @@ impl Compiler {
             data_pad_ranges: self.data_pad_ranges,
             data_align_marks: self.data_align_marks,
             entry_pc,
+            unwind: None,
             warnings: self.sink.take(),
             diag_control: self.sink.control().clone(),
             notes: self.notes,

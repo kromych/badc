@@ -2012,6 +2012,7 @@ fn expand_writes(func: &mut FunctionSsa, splits: &BTreeMap<u32, Expansion>) {
         block.terminator.for_each_operand_mut(|v| *v = remap(*v));
     }
     tape.install(func);
+    super::invokes::run_one(func);
 }
 
 /// Instruction count an old tape position expands to.

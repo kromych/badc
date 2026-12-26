@@ -39,6 +39,7 @@ fn push_successors(t: &Terminator, out: &mut Vec<BlockId>) {
             out.push(target);
             out.push(fall_through);
         }
+        Terminator::Invoke { normal, cleanup } => out.extend([normal, cleanup]),
         Terminator::Return(_)
         | Terminator::TailExt(_)
         | Terminator::Unreachable
@@ -238,6 +239,7 @@ mod tests {
                         extra_arg_widths: alloc::vec::Vec::new(),
                         ret_type_tag: None,
                         must_tail: false,
+                        on_panic: Default::default(),
                     }
                     .into(),
                 }, // v2 (b2, dead)
@@ -367,6 +369,7 @@ mod tests {
                         extra_arg_widths: alloc::vec::Vec::new(),
                         ret_type_tag: None,
                         must_tail: false,
+                        on_panic: Default::default(),
                     }
                     .into(),
                 }, // v2 (b2, dead)

@@ -311,6 +311,27 @@ pub mod alloc {
         }
     }
 
+    /// Memory for a value that is not there yet. It is freed unless it is kept.
+    pub(crate) struct __Memory {
+        pub ptr: *mut u8,
+        layout: Layout,
+    }
+    impl __Memory {
+        pub fn new(layout: Layout) -> Self {
+            __Memory { ptr: __allocate(layout), layout }
+        }
+        pub fn keep(self) -> *mut u8 {
+            crate::mem::ManuallyDrop::new(self).ptr
+        }
+    }
+    impl crate::ops::Drop for __Memory {
+        fn drop(&mut self) {
+            if self.layout.size() > 0 {
+                unsafe { dealloc(self.ptr, self.layout) }
+            }
+        }
+    }
+
     /// Memory for `layout`; for a layout of size 0, a dangling pointer.
     pub fn __try_allocate(layout: Layout) -> crate::result::Result<*mut u8, AllocError> {
         if layout.size() == 0 {
@@ -325,7 +346,7 @@ pub mod alloc {
     }
 
     pub const fn handle_alloc_error(layout: Layout) -> ! {
-        panic!("memory allocation of {} bytes failed", layout.size())
+        crate::panicking::panic_out_of_memory(layout.size())
     }
 
     pub unsafe trait GlobalAlloc {
@@ -665,7 +686,8 @@ pub mod boxed {
         }
     }
 
-    /// Frees the allocation of a box whose value is moved out.
+    /// Frees the allocation of a box whose value is gone.
+    #[inline]
     pub unsafe fn __free<T: ?Sized>(ptr: *mut T) {
         unsafe {
             let layout = crate::alloc::Layout::for_value_raw(ptr);
@@ -678,10 +700,10 @@ pub mod boxed {
     impl<T: ?Sized + crate::clone::CloneToUninit> Box<T> {
         #[unstable(feature = "clone_from_ref")]
         pub fn clone_from_ref(value: &T) -> Box<T> {
+            let memory = crate::alloc::__Memory::new(crate::alloc::Layout::for_value(value));
             unsafe {
-                let data = crate::alloc::__allocate(crate::alloc::Layout::for_value(value));
-                value.clone_to_uninit(data);
-                Box { __ptr: crate::ptr::__with_metadata_of(data, value as *const T) }
+                value.clone_to_uninit(memory.ptr);
+                Box { __ptr: crate::ptr::__with_metadata_of(memory.keep(), value as *const T) }
             }
         }
     }
@@ -887,14 +909,10 @@ pub mod boxed {
     }
 
     impl<T: ?Sized> crate::ops::Drop for Box<T> {
+        /// The compiler drops the value before this, unless that is moved out.
+        #[inline]
         fn drop(&mut self) {
-            unsafe {
-                let layout = crate::alloc::Layout::for_value_raw(self.__ptr);
-                crate::ptr::drop_in_place(self.__ptr);
-                if layout.size() > 0 {
-                    crate::alloc::dealloc(self.__ptr as *mut u8, layout);
-                }
-            }
+            unsafe { __free(self.__ptr) }
         }
     }
 

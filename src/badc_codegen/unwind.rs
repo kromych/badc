@@ -35,6 +35,7 @@ pub(crate) struct FnUnwind {
     pub saves: alloc::vec::Vec<X64Save>,
     /// The epilogues, which the DWARF frame tables describe.
     pub exits: alloc::vec::Vec<X64Exit>,
+    pub landings: alloc::vec::Vec<Landing>,
 }
 
 impl FnUnwind {
@@ -112,6 +113,15 @@ pub(crate) struct A64Unwind {
     /// Empty for a frameless function, which states no prologue.
     pub exits: Vec<A64Exit>,
     pub saves: Vec<A64Save>,
+    pub landings: Vec<Landing>,
+}
+
+/// Where a panic that leaves a call goes on: the offsets of the return address and of the
+/// cleanup code from the function's start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Landing {
+    pub call_end: u32,
+    pub cleanup: u32,
 }
 
 impl A64Unwind {

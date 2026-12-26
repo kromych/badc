@@ -117,7 +117,16 @@ pub mod panic {
         pub(crate) message: Option<&'a fmt::Arguments<'a>>,
         pub(crate) payload: &'a (dyn Any + Send),
         pub(crate) location: &'static Location<'static>,
-        pub(crate) can_unwind: bool,
+        pub(crate) end: __End,
+    }
+
+    /// What follows the message of a panic.
+    #[derive(Copy, Clone, PartialEq, Eq)]
+    pub(crate) enum __End {
+        Unwind,
+        Abort,
+        /// The program ends without the hook, for which there can be no memory.
+        OutOfMemory,
     }
     pub type PanicHookInfo<'a> = PanicInfo<'a>;
 
@@ -126,7 +135,7 @@ pub mod panic {
             message: &'a fmt::Arguments<'a>,
             location: &'static Location<'static>,
         ) -> Self {
-            Self { message: Some(message), payload: &(), location, can_unwind: true }
+            Self { message: Some(message), payload: &(), location, end: __End::Unwind }
         }
         pub fn message(&self) -> PanicMessage<'_> {
             PanicMessage { message: self.message }
@@ -146,7 +155,7 @@ pub mod panic {
         }
         #[unstable(feature = "panic_can_unwind")]
         pub fn can_unwind(&self) -> bool {
-            self.can_unwind
+            self.end == __End::Unwind
         }
     }
     impl fmt::Display for PanicInfo<'_> {
@@ -164,7 +173,7 @@ pub mod panic {
             f.debug_struct("PanicHookInfo")
                 .field("payload", &self.payload)
                 .field("location", &self.location)
-                .field("can_unwind", &self.can_unwind)
+                .field("can_unwind", &self.can_unwind())
                 .finish()
         }
     }
@@ -208,9 +217,7 @@ pub mod panic {
     }
 }
 
-/// From a panic to its hook and to what catches it. A jump out of the panicking function takes
-/// the place of unwinding.
-// TODO: the values that the functions between them own are not dropped.
+/// From a panic to its hook and to what catches it.
 #[cfg(any(unix, windows))]
 mod __std_panicking {
     use crate::any::Any;
@@ -218,10 +225,9 @@ mod __std_panicking {
     use crate::cell::Cell;
     use crate::fmt;
     use crate::io::Write;
-    use crate::mem;
-    use crate::panic::{Location, PanicInfo, PanicMessage, UnwindSafe};
+    use crate::mem::{self, ManuallyDrop};
+    use crate::panic::{__End, Location, PanicInfo, PanicMessage, UnwindSafe};
     use crate::process;
-    use crate::ptr;
     use crate::string::{String, ToString};
     use crate::sync::{PoisonError, RwLock};
     use crate::thread;
@@ -276,19 +282,10 @@ mod __std_panicking {
         panics: Cell<usize>,
         /// Whether the hook is running.
         in_hook: Cell<bool>,
-        /// The innermost `catch_unwind`: null in a thread that does not come from this library,
-        /// `PROGRAM` outside of all of them in the main thread.
-        frame: Cell<*mut Frame>,
     }
 
-    const PROGRAM: *mut Frame = ptr::without_provenance_mut(1);
-
     #[thread_local]
-    static STATE: State = State {
-        panics: Cell::new(0),
-        in_hook: Cell::new(false),
-        frame: Cell::new(ptr::null_mut()),
-    };
+    static STATE: State = State { panics: Cell::new(0), in_hook: Cell::new(false) };
 
     type Hook = Box<dyn Fn(&PanicInfo<'_>) + Sync + Send>;
 
@@ -297,11 +294,6 @@ mod __std_panicking {
 
     pub fn panicking() -> bool {
         STATE.panics.get() != 0
-    }
-
-    /// A panic of the current thread that nothing catches ends the program.
-    pub fn enter_main() {
-        STATE.frame.set(PROGRAM);
     }
 
     fn change_hook(change: impl FnOnce(Hook) -> Option<Hook>) {
@@ -337,7 +329,7 @@ mod __std_panicking {
         change_hook(|old| Some(Box::new(move |info: &PanicInfo<'_>| hook(&*old, info))));
     }
 
-    fn report(message: fmt::Arguments<'_>) {
+    pub fn report(message: fmt::Arguments<'_>) {
         let _ = crate::io::stderr().write_fmt(message);
     }
 
@@ -356,6 +348,10 @@ mod __std_panicking {
     /// Where the panics of `core` arrive.
     pub fn panic_handler(info: &PanicInfo<'_>) -> ! {
         let message = info.message();
+        if info.end == __End::OutOfMemory {
+            report(format_args!("{message}\n"));
+            process::abort();
+        }
         match message.as_str() {
             Some(text) => run_hook(&mut Value(Some(text)), info),
             None => run_hook(&mut Text { message, text: None }, info),
@@ -366,12 +362,12 @@ mod __std_panicking {
     #[track_caller]
     pub fn panic_any<M: 'static + Any + Send>(value: M) -> ! {
         let location = Location::caller();
-        let info = PanicInfo { message: None, payload: &(), location, can_unwind: true };
+        let info = PanicInfo { message: None, payload: &(), location, end: __End::Unwind };
         run_hook(&mut Value(Some(value)), &info)
     }
 
     fn run_hook(payload: &mut dyn Payload, info: &PanicInfo<'_>) -> ! {
-        let &PanicInfo { message, location, can_unwind, .. } = info;
+        let &PanicInfo { message, location, end, .. } = info;
         if STATE.in_hook.get() {
             let text = info.message().as_str().unwrap_or("");
             report(format_args!(
@@ -381,13 +377,13 @@ mod __std_panicking {
         }
         STATE.panics.set(STATE.panics.get() + 1);
         STATE.in_hook.set(true);
-        let info = PanicInfo { message, payload: payload.get(), location, can_unwind };
+        let info = PanicInfo { message, payload: payload.get(), location, end };
         match &*HOOK.read().unwrap_or_else(PoisonError::into_inner) {
             Some(hook) => hook(&info),
             None => default_hook(&info),
         }
         STATE.in_hook.set(false);
-        if !can_unwind {
+        if end != __End::Unwind {
             report(format_args!("thread caused non-unwinding panic. aborting.\n"));
             process::abort();
         }
@@ -404,80 +400,34 @@ mod __std_panicking {
         raise(payload)
     }
 
-    /// The registers at a call of `catch_unwind`, and what a panic leaves for it.
-    #[repr(C, align(16))]
-    struct Frame {
-        registers: [u64; 64],
-        outer: *mut Frame,
-        payload: Option<Box<dyn Any + Send>>,
-    }
-
-    #[cfg(unix)]
-    unsafe extern "C" {
-        fn _setjmp(registers: *mut u8) -> i32;
-        fn _longjmp(registers: *mut u8, value: i32) -> !;
-    }
-    #[cfg(all(windows, target_arch = "x86_64"))]
-    unsafe extern "C" {
-        fn setjmp(registers: *mut u8, frame: *mut u8) -> i32;
-        fn longjmp(registers: *mut u8, value: i32) -> !;
-    }
-    #[cfg(all(windows, target_arch = "aarch64"))]
-    unsafe extern "C" {
-        fn __c5_aarch64_setjmp(registers: *mut u8) -> i32;
-        fn __c5_aarch64_longjmp(registers: *mut u8, value: i32) -> !;
-    }
-
     fn raise(payload: Box<dyn Any + Send>) -> ! {
-        let frame = STATE.frame.get();
-        if frame == PROGRAM {
-            process::exit(101);
-        }
-        if frame.is_null() {
-            report(format_args!("fatal runtime error: failed to initiate panic, aborting\n"));
+        #[cfg(panic = "unwind")]
+        crate::__unwind::raise(payload);
+        #[cfg(not(panic = "unwind"))]
+        {
+            let _ = payload;
             process::abort();
         }
-        unsafe {
-            (*frame).payload = Some(payload);
-            let registers = frame.cast::<u8>();
-            #[cfg(unix)]
-            _longjmp(registers, 1);
-            #[cfg(all(windows, target_arch = "x86_64"))]
-            longjmp(registers, 1);
-            #[cfg(all(windows, target_arch = "aarch64"))]
-            __c5_aarch64_longjmp(registers, 1);
-        }
     }
 
-    #[inline(never)]
     pub fn catch_unwind<F: FnOnce() -> R + UnwindSafe, R>(f: F) -> thread::Result<R> {
-        // After the jump back, a local that has changed since `setjmp` has no certain value, so
-        // none tells whether `f` was called.
-        let f = mem::ManuallyDrop::new(f);
-        let outer = STATE.frame.get();
-        let mut frame = Frame { registers: [0; 64], outer, payload: None };
-        let this = &raw mut frame;
-        STATE.frame.set(this);
-        let registers = this.cast::<u8>();
-        unsafe {
-            // The function whose registers are saved must not return before the jump.
-            #[cfg(unix)]
-            let caught = _setjmp(registers);
-            #[cfg(all(windows, target_arch = "x86_64"))]
-            let caught = setjmp(registers, ptr::null_mut());
-            #[cfg(all(windows, target_arch = "aarch64"))]
-            let caught = __c5_aarch64_setjmp(registers);
-            if caught == 0 {
-                let value = ptr::read(&*f)();
-                STATE.frame.set((*this).outer);
-                return Ok(value);
+        union Data<F, R> {
+            f: ManuallyDrop<F>,
+            value: ManuallyDrop<R>,
+        }
+        unsafe fn call<F: FnOnce() -> R, R>(data: *mut u8) {
+            let data = data.cast::<Data<F, R>>();
+            unsafe {
+                let f = ManuallyDrop::take(&mut (*data).f);
+                (*data).value = ManuallyDrop::new(f());
             }
-            let frame = &mut *STATE.frame.get();
-            STATE.frame.set(frame.outer);
-            STATE.panics.set(STATE.panics.get() - 1);
-            match frame.payload.take() {
-                Some(payload) => Err(payload),
-                None => process::abort(),
+        }
+        let mut data = Data { f: ManuallyDrop::new(f) };
+        match unsafe { crate::__unwind::catch(call::<F, R>, (&raw mut data).cast()) } {
+            None => Ok(ManuallyDrop::into_inner(unsafe { data.value })),
+            Some(payload) => {
+                STATE.panics.set(STATE.panics.get() - 1);
+                Err(payload)
             }
         }
     }

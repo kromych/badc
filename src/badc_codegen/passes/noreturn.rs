@@ -125,8 +125,34 @@ fn seal(func: &mut FunctionSsa, ends: &Known) -> bool {
         else {
             continue;
         };
-        if call + 1 == range.end && matches!(func.blocks[b].terminator, Terminator::Unreachable) {
-            continue;
+        let is_last = super::invokes::last_call(func, &func.blocks[b]) == Some(call);
+        if is_last || call + 1 == range.end {
+            match func.blocks[b].terminator {
+                Terminator::Unreachable if call + 1 == range.end => continue,
+                // The cleanup stays with the call.
+                Terminator::Invoke { normal, cleanup } => {
+                    let next = &func.blocks[normal as usize];
+                    if next.inst_range.is_empty() && next.terminator == Terminator::Unreachable {
+                        continue;
+                    }
+                    let rest = super::invokes::split_behind(func, b as BlockId, call);
+                    let behind = func.blocks.len() as BlockId;
+                    let end = Block {
+                        start_pc: 0,
+                        term_src: func.blocks[b].term_src,
+                        inst_range: func.blocks[rest as usize].inst_range.clone(),
+                        terminator: Terminator::Unreachable,
+                    };
+                    func.push_block_in_scope_of(end, b as BlockId);
+                    func.blocks[b].terminator = Terminator::Invoke {
+                        normal: behind,
+                        cleanup,
+                    };
+                    split = true;
+                    continue;
+                }
+                _ => {}
+            }
         }
         // The rest of the block, with its exit, becomes a block no edge
         // reaches; the phis past it take that block as the predecessor.

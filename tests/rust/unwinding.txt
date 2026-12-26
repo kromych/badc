@@ -1,0 +1,761 @@
+== a panic drops the live values of each frame
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+
+struct D(&'static str);
+impl Drop for D {
+    fn drop(&mut self) {
+        println!("  drop {}, panicking: {}", self.0, std::thread::panicking());
+    }
+}
+
+trait Act {
+    fn act(&self, value: D);
+}
+struct Actor;
+impl Act for Actor {
+    fn act(&self, _value: D) {
+        panic!("in a method")
+    }
+}
+
+/// Catches a panic of its own while another one runs its destructor.
+struct Nested;
+impl Drop for Nested {
+    fn drop(&mut self) {
+        let caught = catch_unwind(|| {
+            let _inside = D("inside");
+            panic!("nested")
+        });
+        println!("  nested panic caught: {}", caught.is_err());
+    }
+}
+
+fn boxed() -> Box<dyn FnOnce(D) -> D> {
+    let captured = D("captured");
+    Box::new(move |_value| {
+        let _captured = captured;
+        panic!("in a closure")
+    })
+}
+
+fn call<T>(value: T, f: fn(T)) {
+    let _around = D("around");
+    f(value)
+}
+
+fn recurse(depth: u32) -> u32 {
+    let _frame = D("frame");
+    if depth == 0 {
+        panic!("deep")
+    }
+    recurse(depth - 1) + 1
+}
+
+fn large(numbers: [u64; 100]) -> [u64; 100] {
+    let _large = D("large");
+    if numbers[3] == 7 {
+        panic!("{}", numbers[99])
+    }
+    numbers
+}
+
+fn run(name: &str, f: impl FnOnce()) {
+    println!("{name}");
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(()) => println!("  returned"),
+        Err(e) => match (e.downcast_ref::<&str>(), e.downcast_ref::<String>()) {
+            (Some(text), _) => println!("  {text}"),
+            (_, Some(text)) => println!("  {text}"),
+            _ => println!("  a value"),
+        },
+    }
+}
+
+fn main() {
+    std::panic::set_hook(Box::new(|_| {}));
+    run("closure", || {
+        boxed()(D("argument"));
+    });
+    run("method", || {
+        let actor: Box<dyn Act> = Box::new(Actor);
+        let _local = D("local");
+        actor.act(D("argument"));
+    });
+    run("function pointer", || call(D("argument"), |_| panic!("called")));
+    run("nested", || {
+        let _nested = Nested;
+        let _local = D("local");
+        panic!("outer")
+    });
+    run("resumed", || {
+        let _first = D("first");
+        let caught = catch_unwind(|| {
+            let _inside = D("inside");
+            panic!("again")
+        });
+        let _second = D("second");
+        resume_unwind(caught.unwrap_err())
+    });
+    run("index", || {
+        let _local = D("local");
+        let numbers = vec![1, 2, 3];
+        println!("{}", numbers[numbers.len()])
+    });
+    run("division", || {
+        let _local = D("local");
+        println!("{}", 1 / std::hint::black_box(0))
+    });
+    run("loop", || {
+        for i in 0..5 {
+            let _turn = D("turn");
+            if i == 2 {
+                panic!("in a loop")
+            }
+        }
+    });
+    run("recursion", || {
+        recurse(2);
+    });
+    run("large", || {
+        println!("{}", large([7; 100])[0]);
+    });
+    run("match", || match (D("matched"), 5) {
+        (ref d, n) if n > 3 => {
+            let _arm = D("arm");
+            let _ = d;
+            panic!("in an arm")
+        }
+        _ => {}
+    });
+    run("let else", || {
+        let Some(_x) = Some(D("found")) else { return };
+        let None::<D> = Some(D("other")) else {
+            panic!("no match")
+        };
+    });
+    run("label", || {
+        let _value = 'a: {
+            let _local = D("local");
+            if std::hint::black_box(true) {
+                break 'a D("value");
+            }
+            D("other")
+        };
+        panic!("behind a label")
+    });
+    println!("panicking: {}", std::thread::panicking());
+}
+-- prints
+closure
+  drop captured, panicking: true
+  drop argument, panicking: true
+  in a closure
+method
+  drop argument, panicking: true
+  drop local, panicking: true
+  in a method
+function pointer
+  drop argument, panicking: true
+  drop around, panicking: true
+  called
+nested
+  drop local, panicking: true
+  drop inside, panicking: true
+  nested panic caught: true
+  outer
+resumed
+  drop inside, panicking: true
+  drop second, panicking: true
+  drop first, panicking: true
+  again
+index
+  drop local, panicking: true
+  index out of bounds: the len is 3 but the index is 3
+division
+  drop local, panicking: true
+  attempt to divide by zero
+loop
+  drop turn, panicking: false
+  drop turn, panicking: false
+  drop turn, panicking: true
+  in a loop
+recursion
+  drop frame, panicking: true
+  drop frame, panicking: true
+  drop frame, panicking: true
+  deep
+large
+  drop large, panicking: true
+  7
+match
+  drop arm, panicking: true
+  drop matched, panicking: true
+  in an arm
+let else
+  drop other, panicking: false
+  drop found, panicking: true
+  no match
+label
+  drop local, panicking: false
+  drop value, panicking: true
+  behind a label
+panicking: false
+== a panic in a destructor goes on with the values that are left
+use std::panic::{catch_unwind, set_hook, AssertUnwindSafe};
+
+struct D(&'static str);
+impl Drop for D {
+    fn drop(&mut self) {
+        print!(" {}", self.0);
+    }
+}
+struct Bad(&'static str);
+impl Drop for Bad {
+    fn drop(&mut self) {
+        print!(" {}!", self.0);
+        panic!()
+    }
+}
+enum Either {
+    Bad(Bad),
+    Good(D),
+}
+struct Fields {
+    first: D,
+    second: Bad,
+    third: (D, Box<D>),
+}
+struct Outer(D, D);
+impl Drop for Outer {
+    fn drop(&mut self) {
+        print!(" outer!");
+        panic!()
+    }
+}
+
+fn run(name: &str, f: impl FnOnce()) {
+    print!("{name}:");
+    let caught = catch_unwind(AssertUnwindSafe(f)).is_err();
+    println!(" caught {caught}");
+}
+fn fails() -> D {
+    panic!()
+}
+fn two(_: D, _: D) {}
+
+fn main() {
+    set_hook(Box::new(|_| {}));
+    run("fields", || {
+        let _before = D("before");
+        let _value = Fields { first: D("1"), second: Bad("2"), third: (D("3"), Box::new(D("4"))) };
+    });
+    run("destructor of its own", || drop(Outer(D("1"), D("2"))));
+    run("box", || drop(Box::new((D("1"), Bad("2"), D("3")))));
+    run("object", || {
+        let _value: Box<dyn std::any::Any> = Box::new((Bad("1"), D("2")));
+    });
+    run("array", || drop([Either::Good(D("1")), Either::Bad(Bad("2")), Either::Good(D("3"))]));
+    run("vector", || drop(vec![Either::Bad(Bad("1")), Either::Good(D("2")), Either::Good(D("3"))]));
+    run("boxed slice", || {
+        let _value: Box<[Either]> = Box::new([Either::Bad(Bad("1")), Either::Good(D("2"))]);
+    });
+    run("rest of a value", || {
+        let value = Fields { first: D("1"), second: Bad("2"), third: (D("3"), Box::new(D("4"))) };
+        drop(value.first);
+        let (_a, _) = value.third;
+        print!(" moved");
+    });
+    run("assignment", || {
+        let mut value = Either::Bad(Bad("old"));
+        let _later = D("later");
+        value = Either::Good(D("new"));
+    });
+    run("assignment to a field", || {
+        let mut value = (D("0"), Either::Bad(Bad("old")));
+        value.1 = Either::Good(D("new"));
+    });
+    run("operands", || two(D("1"), fails()));
+    run("elements", || drop([D("1"), D("2"), fails()]));
+    run("temporaries", || {
+        let _value = (Bad("1"), D("2")).1;
+    });
+    run("closure", || {
+        let captured = (D("1"), Bad("2"), D("3"));
+        drop(move || drop(captured));
+    });
+}
+-- prints
+fields: 1 2! 3 4 before caught true
+destructor of its own: outer! 1 2 caught true
+box: 1 2! 3 caught true
+object: 1! 2 caught true
+array: 1 2! 3 caught true
+vector: 1! 2 3 caught true
+boxed slice: 1! 2 caught true
+rest of a value: 1 moved 3 2! 4 caught true
+assignment: old! later new caught true
+assignment to a field: old! 0 new caught true
+operands: 1 caught true
+elements: 2 1 caught true
+temporaries: 1! 2 caught true
+closure: 1 2! 3 caught true
+== locks and cells after a panic
+use std::cell::{OnceCell, RefCell};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::{Mutex, Once, OnceLock, RwLock};
+
+fn fails(f: impl FnOnce()) {
+    assert!(catch_unwind(AssertUnwindSafe(f)).is_err());
+}
+
+fn main() {
+    std::panic::set_hook(Box::new(|_| {}));
+    let mutex = Mutex::new(5);
+    fails(|| {
+        let mut guard = mutex.lock().unwrap();
+        *guard = 6;
+        panic!()
+    });
+    println!("mutex {} {:?}", mutex.is_poisoned(), mutex.lock().map(|_| ()).is_err());
+    println!("{}", mutex.lock().unwrap_or_else(|e| e.into_inner()));
+    mutex.clear_poison();
+    println!("{:?} {}", mutex.lock().map(|g| *g).ok(), mutex.is_poisoned());
+
+    let lock = RwLock::new(1);
+    fails(|| {
+        let _guard = lock.read().unwrap();
+        panic!()
+    });
+    println!("reader {}", lock.is_poisoned());
+    fails(|| {
+        let _guard = lock.write().unwrap();
+        panic!()
+    });
+    println!("writer {}", lock.is_poisoned());
+
+    let cell = RefCell::new(1);
+    fails(|| {
+        let _guard = cell.borrow_mut();
+        panic!()
+    });
+    println!("cell {:?}", cell.try_borrow().is_ok());
+
+    let once = Once::new();
+    fails(|| once.call_once(|| panic!()));
+    fails(|| once.call_once(|| {}));
+    once.call_once_force(|state| println!("once {}", state.is_poisoned()));
+
+    let cell = OnceLock::new();
+    fails(|| {
+        cell.get_or_init(|| panic!());
+    });
+    println!("once lock {:?} {}", cell.get(), cell.get_or_init(|| 7));
+    let cell = OnceCell::new();
+    fails(|| {
+        cell.get_or_init(|| panic!());
+    });
+    println!("once cell {:?} {}", cell.get(), cell.get_or_init(|| 8));
+}
+-- prints
+mutex true true
+6
+Some(6) false
+reader false
+writer true
+cell true
+once true
+once lock None 7
+once cell None 8
+== a panic ends a thread and not the others
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
+
+struct D(&'static str);
+impl Drop for D {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+
+fn main() {
+    std::panic::set_hook(Box::new(|_| {}));
+    let mutex = Arc::new(Mutex::new(5));
+    let shared = mutex.clone();
+    let result = thread::spawn(move || {
+        let _guard = shared.lock().unwrap();
+        let _local = D("local");
+        panic!("in a thread")
+    });
+    let result: Result<(), _> = result.join();
+    println!("{:?}", result.unwrap_err().downcast_ref::<&str>());
+    println!("{} {}", mutex.is_poisoned(), Arc::strong_count(&mutex));
+
+    let (sender, receiver) = mpsc::channel::<i32>();
+    let thread = thread::spawn(move || {
+        sender.send(1).unwrap();
+        let _sender = sender;
+        panic!()
+    });
+    println!("{:?} {:?}", receiver.recv(), receiver.recv());
+    println!("{}", thread.join().is_err());
+
+    let caught = std::panic::catch_unwind(|| {
+        thread::scope(|s| {
+            let first = s.spawn(|| panic!("first"));
+            println!("{}", first.join().is_err());
+            s.spawn(|| {
+                let _local = D("scoped");
+                panic!("second")
+            });
+        })
+    });
+    println!("{:?}", caught.unwrap_err().downcast_ref::<&str>());
+}
+-- prints
+drop local
+Some("in a thread")
+true 1
+Ok(1) Err(RecvError)
+true
+true
+drop scoped
+Some("a scoped thread panicked")
+== futures after a panic
+use std::future::{poll_fn, Future};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::pin::Pin;
+use std::task::{Context, Poll, Waker};
+
+struct D(&'static str);
+impl Drop for D {
+    fn drop(&mut self) {
+        print!(" ~{}", self.0);
+    }
+}
+
+async fn turn(value: D) {
+    let _value = value;
+    let mut is_second = false;
+    poll_fn(move |_| match std::mem::replace(&mut is_second, true) {
+        true => Poll::Ready(()),
+        false => Poll::Pending,
+    })
+    .await
+}
+
+async fn steps(captured: D, at: u32) -> u32 {
+    let _first = D("first");
+    if at == 0 {
+        panic!("0")
+    }
+    turn(D("awaited")).await;
+    let _second = D("second");
+    if at == 1 {
+        panic!("1")
+    }
+    let nested = async {
+        let _nested = D("nested");
+        turn(D("inner")).await;
+        if at == 2 {
+            panic!("2")
+        }
+        drop(captured);
+        at
+    };
+    nested.await
+}
+
+fn main() {
+    std::panic::set_hook(Box::new(|_| {}));
+    let mut context = Context::from_waker(Waker::noop());
+    for at in 0..4 {
+        print!("{at}:");
+        let mut future = Box::pin(steps(D("captured"), at));
+        for _ in 0..5 {
+            let polled = catch_unwind(AssertUnwindSafe(|| future.as_mut().poll(&mut context)));
+            match polled {
+                Ok(Poll::Pending) => print!(" pending"),
+                Ok(Poll::Ready(n)) => print!(" ready {n}"),
+                Err(e) => {
+                    let text = e.downcast_ref::<&str>().copied();
+                    let text = text.or(e.downcast_ref::<String>().map(|s| s.as_str()));
+                    print!(" [{}]", text.unwrap());
+                }
+            }
+        }
+        print!(" |");
+        drop(future);
+        println!();
+    }
+}
+-- prints
+0: ~first ~captured [0] [`async fn` resumed after panicking] [`async fn` resumed after panicking] [`async fn` resumed after panicking] [`async fn` resumed after panicking] |
+1: pending ~awaited ~second ~first ~captured [1] [`async fn` resumed after panicking] [`async fn` resumed after panicking] [`async fn` resumed after panicking] |
+2: pending ~awaited pending ~inner ~nested ~captured ~second ~first [2] [`async fn` resumed after panicking] [`async fn` resumed after panicking] |
+3: pending ~awaited pending ~inner ~captured ~nested ~second ~first ready 3 [`async fn` resumed after completion] [`async fn` resumed after completion] |
+== a value that leaves a scope is dropped when a destructor panics
+use std::panic::{catch_unwind, set_hook, AssertUnwindSafe};
+
+struct D(&'static str);
+impl Drop for D {
+    fn drop(&mut self) {
+        print!(" {}", self.0);
+    }
+}
+struct Bad;
+impl Drop for Bad {
+    fn drop(&mut self) {
+        print!(" !");
+        panic!()
+    }
+}
+
+fn returned() -> D {
+    let _first = D("first");
+    let _bad = Bad;
+    let _last = D("last");
+    D("value")
+}
+fn returned_early(is_early: bool) -> Result<Box<D>, D> {
+    let _first = D("first");
+    let _bad = Bad;
+    if is_early {
+        return Err(D("early"));
+    }
+    Ok(Box::new(D("late")))
+}
+fn with_parameters(_bad: Bad, _other: D) -> D {
+    D("value")
+}
+
+fn run(name: &str, f: impl FnOnce()) {
+    print!("{name}:");
+    let _ = catch_unwind(AssertUnwindSafe(f));
+    println!();
+}
+
+fn main() {
+    set_hook(Box::new(|_| {}));
+    run("return", || drop(returned()));
+    run("early return", || drop(returned_early(true)));
+    run("late return", || drop(returned_early(false)));
+    run("parameters", || drop(with_parameters(Bad, D("other"))));
+    run("block", || {
+        let _around = D("around");
+        let _value = {
+            let _bad = Bad;
+            D("value")
+        };
+    });
+    run("loop", || {
+        let _around = D("around");
+        let _value = loop {
+            let _bad = Bad;
+            break D("value");
+        };
+    });
+    run("branch", || {
+        let _value = if std::hint::black_box(true) {
+            let _bad = Bad;
+            Some(D("value"))
+        } else {
+            None
+        };
+    });
+    run("arm", || {
+        let _value = match (Bad, D("value")) {
+            (_bad, value) => value,
+        };
+    });
+    run("closure", || {
+        let _value = Some(D("value")).map(|value| {
+            let _bad = Bad;
+            value
+        });
+    });
+}
+-- prints
+return: last ! first value
+early return: ! first early
+late return: ! first late
+parameters: other ! value
+block: ! value around
+loop: ! value around
+branch: ! value
+arm: ! value
+closure: ! value
+== what callbacks of collections leave when they panic is dropped once
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet, LinkedList, VecDeque};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::rc::Rc;
+
+thread_local! {
+    static CALLS_LEFT: Cell<u32> = const { Cell::new(0) };
+    static ALIVE: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Panics at the call to which the counter leads.
+fn call() {
+    let left = CALLS_LEFT.get();
+    CALLS_LEFT.set(left.saturating_sub(1));
+    if left == 1 {
+        panic!()
+    }
+}
+
+/// A value that notes how often it is dropped.
+struct V(u32, usize);
+impl V {
+    fn new(n: u32) -> V {
+        let id = ALIVE.with_borrow_mut(|a| {
+            a.push(1);
+            a.len() - 1
+        });
+        V(n, id)
+    }
+}
+impl Drop for V {
+    fn drop(&mut self) {
+        ALIVE.with_borrow_mut(|a| a[self.1] = a[self.1].wrapping_sub(1));
+        if !std::thread::panicking() {
+            call();
+        }
+    }
+}
+impl Clone for V {
+    fn clone(&self) -> V {
+        call();
+        V::new(self.0)
+    }
+}
+impl PartialEq for V {
+    fn eq(&self, other: &V) -> bool {
+        call();
+        self.0 == other.0
+    }
+}
+impl Eq for V {}
+impl PartialOrd for V {
+    fn partial_cmp(&self, other: &V) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for V {
+    fn cmp(&self, other: &V) -> std::cmp::Ordering {
+        call();
+        self.0.cmp(&other.0)
+    }
+}
+impl std::hash::Hash for V {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        call();
+        self.0.hash(state)
+    }
+}
+
+fn values(n: u32) -> Vec<V> {
+    (0..n).map(|i| V::new(i * 7 % 11)).collect()
+}
+
+/// Runs `f` with a panic at each of its calls in turn.
+fn check<T>(name: &str, make: impl Fn() -> T, f: impl Fn(&mut T)) {
+    let mut panics = 0;
+    for at in 1.. {
+        ALIVE.take();
+        let mut of = make();
+        CALLS_LEFT.set(at);
+        let caught = catch_unwind(AssertUnwindSafe(|| f(&mut of))).is_err();
+        CALLS_LEFT.set(0);
+        drop(of);
+        let left = ALIVE.take();
+        assert!(left.iter().all(|&n| n == 0), "{name} at call {at}: {left:?}");
+        if !caught {
+            break;
+        }
+        panics += 1;
+    }
+    assert!(panics > 0, "{name}");
+    println!("{name}");
+}
+
+fn main() {
+    std::panic::set_hook(Box::new(|_| {}));
+    let vec = || values(12);
+    check("retain", vec, |v| v.retain(|e| e.clone().0 % 3 != 0));
+    check("dedup", vec, |v| v.dedup());
+    check("sort", vec, |v| v.sort());
+    check("sort_unstable", || values(40), |v| v.sort_unstable());
+    check("drain", vec, |v| drop(v.drain(2..7)));
+    check("splice", vec, |v| drop(v.splice(2..5, values(3).into_iter().inspect(|_| call()))));
+    check("extend", vec, |v| v.extend(values(4).into_iter().map(|e| e.clone())));
+    check("resize", vec, |v| v.resize(20, V::new(1)));
+    check("truncate", vec, |v| v.truncate(5));
+    check("clone_from", vec, |v| v.clone_from(&values(5)));
+    check("fill", vec, |v| v.fill(V::new(3)));
+    check("collect in place", vec, |v| {
+        let all = std::mem::take(v).into_iter().inspect(|_| call());
+        v.extend(all.collect::<Vec<V>>())
+    });
+    check("boxed slice", vec, |v| drop(v.clone().into_boxed_slice().clone()));
+    check("shared slice", vec, |v| drop(Rc::<[V]>::from(&v[..])));
+    check("array", vec, |v| {
+        let array: [V; 4] = std::array::from_fn(|i| v[i].clone());
+        drop(array.clone().map(|e| e.clone()));
+    });
+    check("deque", || VecDeque::from(values(12)), |v| {
+        v.rotate_left(5);
+        v.retain(|e| e.clone().0 % 2 == 0);
+        v.extend(values(9));
+        v.clear();
+    });
+    check("list", || LinkedList::from_iter(values(5)), |v| {
+        let mut other = v.clone();
+        v.append(&mut other);
+        v.clear();
+    });
+    check("heap", || values(12), |v| {
+        let mut heap = BinaryHeap::from(std::mem::take(v));
+        heap.push(V::new(5));
+        heap.pop();
+        drop(heap.into_sorted_vec());
+    });
+    check("ordered map", || values(20), |v| {
+        let mut map = BTreeMap::from_iter(v.iter().map(|e| (V::new(e.0), e.clone())));
+        map.insert(V::new(50), V::new(1));
+        map.remove(&V::new(3));
+        map.retain(|k, _| k.clone().0 % 2 == 0);
+        drop(map.clone());
+    });
+    check("hash map", || values(20), |v| {
+        let mut map = HashMap::new();
+        map.extend(v.iter().map(|e| (V::new(e.0), e.clone())));
+        map.insert(V::new(50), V::new(1));
+        map.remove(&V::new(3));
+        map.retain(|k, _| k.clone().0 % 2 == 0);
+        map.clear();
+    });
+    check("hash set", || values(20), |v| drop(HashSet::<V>::from_iter(v.drain(..))));
+}
+-- prints
+retain
+dedup
+sort
+sort_unstable
+drain
+splice
+extend
+resize
+truncate
+clone_from
+fill
+collect in place
+boxed slice
+shared slice
+array
+deque
+list
+heap
+ordered map
+hash map
+hash set

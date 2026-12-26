@@ -2597,6 +2597,23 @@ impl super::ssa::emit_common::LowerTarget for X64Lower<'_> {
         }
     }
 
+    /// `rsp`, at which the return address is.
+    const FRAME_AT_ENTRY: (u64, i64) = (7, 8);
+
+    fn described<'s>(
+        &'s self,
+        st: &'s super::ssa::emit_common::LowerState,
+    ) -> alloc::collections::BTreeMap<usize, super::ssa::frame_table::Described<'s>> {
+        let framed = self.fn_unwind.iter().filter(|u| !u.leaf);
+        let of = |u: &'s super::FnUnwind| {
+            let early = st.early_return_at(u.begin).map(|e| e.exit);
+            let ops = super::ssa::cfi::x64_frame_ops(u, early);
+            let (begin, landings) = (u.begin as usize, u.landings.as_slice());
+            (begin, super::ssa::frame_table::Described { ops, landings })
+        };
+        framed.map(of).collect()
+    }
+
     fn take_fixups(&mut self) -> Vec<Fixup> {
         core::mem::take(&mut self.fixups)
     }

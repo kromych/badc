@@ -3,8 +3,6 @@
 use alloc::vec::Vec;
 
 use crate::badc_codegen::ir::{ArgWidths, BinOp, FpMask, LoadKind, StoreKind, ValueId};
-use crate::badc_codegen::op::Intrinsic;
-use crate::badc_codegen::target::Target;
 use crate::rust::call_kind::Abi;
 use crate::rust::hir::*;
 use crate::rust::types::*;
@@ -26,6 +24,8 @@ pub(super) struct Callee {
     /// The value of the first parameter, if that is a pointer without an expression.
     pub first: Option<ValueId>,
     is_variadic: bool,
+    /// Whether a panic can leave it.
+    can_panic: bool,
 }
 
 impl<'a, 'b> FnIrGen<'a, 'b> {
@@ -47,12 +47,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     pub(super) fn eval_call(&mut self, e: &HirExpr, slot: Option<i64>) -> Option<IrVal> {
         let (callee, args) = match &e.kind {
             HirExprKind::CallDirect { callee, args } => (self.callee(*callee), args),
-            HirExprKind::CallExtern { callee, args } => {
-                if let Some(value) = self.eval_frame_jump(*callee, args) {
-                    return Some(value);
-                }
-                (self.foreign_callee(*callee), args)
-            }
+            HirExprKind::CallExtern { callee, args } => (self.foreign_callee(*callee), args),
             HirExprKind::CallIndirect(call) => {
                 let TypeKind::FnPtr(f) = self.types().get(call.callee.ty).clone() else {
                     return Some(IrVal::Void);
@@ -69,6 +64,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     params: f.params.to_vec(),
                     first: None,
                     is_variadic: f.call.is_variadic,
+                    can_panic: f.call.abi.unwinds(),
                 };
                 (callee, &call.args)
             }
@@ -88,32 +84,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         Some(self.emit_call(callee, args, e.ty, slot))
     }
 
-    /// The two functions of the library that save and restore a frame of Windows on AArch64.
-    fn eval_frame_jump(&mut self, f: ExternFnId, args: &[HirExpr]) -> Option<IrVal> {
-        if self.m.target != Target::WindowsAarch64 {
-            return None;
-        }
-        let intrinsic = match self.m.hir.extern_fns[f.0 as usize].link_name.as_str() {
-            "__c5_aarch64_setjmp" => Intrinsic::SetjmpAArch64,
-            "__c5_aarch64_longjmp" => Intrinsic::LongjmpAArch64,
-            _ => return None,
-        };
-        let mut values = Vec::with_capacity(args.len());
-        for arg in args {
-            let value = self.eval_expr(arg);
-            if self.terminated {
-                return Some(IrVal::Void);
-            }
-            values.push(self.as_scalar(value, arg.ty));
-        }
-        let result = self.b.intrinsic(intrinsic as i64, values);
-        if matches!(intrinsic, Intrinsic::LongjmpAArch64) {
-            self.end_code();
-            return Some(IrVal::Void);
-        }
-        Some(IrVal::Scalar(result))
-    }
-
     /// The function `id` of the program.
     pub(super) fn callee(&mut self, id: FnId) -> Callee {
         let f = &self.m.hir.fns[id.0 as usize];
@@ -124,6 +94,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             abi: self.m.fn_abis[&id].clone(),
             first: None,
             is_variadic,
+            can_panic: self.m.panicking[id.0 as usize],
         }
     }
 
@@ -142,6 +113,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             params: f.params.clone(),
             first: None,
             is_variadic: f.call.is_variadic,
+            can_panic: f.call.abi.unwinds(),
         }
     }
 
@@ -168,6 +140,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             params,
             first: Some(data),
             is_variadic: false,
+            can_panic: abi.unwinds(),
         }
     }
 
@@ -184,6 +157,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             params: param_tys,
             first: first_raw_ptr,
             is_variadic,
+            can_panic,
         } = callee;
         let conv = abi.conv;
         let mut call_args = Vec::new();
@@ -311,6 +285,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             let idx = self.b.intern_agg_desc(desc.clone());
             self.b.set_call_ret_agg(call_v, idx, slot);
             ret_slot = Some(slot);
+        }
+        if can_panic {
+            self.after_call();
         }
 
         given.into_iter().for_each(|slot| self.end_storage(slot));

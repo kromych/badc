@@ -79,6 +79,17 @@ impl Abi {
         NAMES[usize::from(self.0)].1
     }
 
+    /// Whether a panic goes on in the caller of a function with this ABI. At the others it ends
+    /// the program.
+    pub fn unwinds(self) -> bool {
+        let name = self.name();
+        name.ends_with("-unwind")
+            || matches!(
+                name,
+                "Rust" | "rust-call" | "rust-cold" | "rust-preserve-none"
+            )
+    }
+
     pub(crate) fn is_supported(self, target: Target) -> bool {
         match NAMES[usize::from(self.0)].2 {
             On::Every => true,

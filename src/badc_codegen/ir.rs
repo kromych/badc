@@ -30,6 +30,18 @@ pub(crate) const NO_VALUE: ValueId = u32::MAX;
 /// Index into a function's block list.
 pub(crate) type BlockId = u32;
 
+/// What a panic does at a call.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum OnPanic {
+    /// None leaves the call for this function or its caller.
+    #[default]
+    Never,
+    /// It leaves the call, for the cleanup in the terminator of the block or for the caller.
+    Leaves,
+    /// The call is the end of a cleanup and goes on with the panic in the caller.
+    GoesOn,
+}
+
 /// The operands of a call, which few instructions carry: boxed in
 /// [`Inst::Call`], [`Inst::CallIndirect`] and [`Inst::CallExt`] so every
 /// instruction stays small.
@@ -116,6 +128,7 @@ pub(crate) struct CallOperands {
     /// cannot. The frontend checks that the signatures match, so incoming
     /// argument slots can hold the callee's arguments.
     pub must_tail: bool,
+    pub on_panic: OnPanic,
 }
 
 impl CallOperands {
@@ -2091,6 +2104,9 @@ pub(crate) enum Terminator {
     /// `Terminator` is `Copy`; every edge is opaque to the branch
     /// folds (the asm decides at runtime).
     AsmGoto { table: u32 },
+    /// The block's last instruction is a call. Control goes on at `normal` when it returns, and
+    /// at `cleanup` when a panic leaves it. There the result of the call has no value.
+    Invoke { normal: BlockId, cleanup: BlockId },
     /// Control cannot reach here: the block's last real instruction
     /// diverges (a call to a `_Noreturn` function, C11 6.7.4p8). The
     /// block has no successor and yields no value; the per-arch
@@ -2123,6 +2139,7 @@ impl Terminator {
             Terminator::Jmp(_)
             | Terminator::TailExt(_)
             | Terminator::AsmGoto { .. }
+            | Terminator::Invoke { .. }
             | Terminator::Unreachable => None,
         }
     }
@@ -2142,6 +2159,7 @@ impl Terminator {
             Terminator::Jmp(_)
             | Terminator::TailExt(_)
             | Terminator::AsmGoto { .. }
+            | Terminator::Invoke { .. }
             | Terminator::Unreachable => {}
         }
     }
@@ -2464,6 +2482,11 @@ pub(crate) struct FunctionSsa {
     /// prologue/epilogue and no implicit return; the body (inline asm) is the
     /// function's entire machine code. Used for interrupt service routines.
     pub is_naked: bool,
+    /// Whether the function leaves the frame of its caller, and those behind it up to one with a
+    /// cleanup for the call in it. Its argument is the address of two frame addresses: that in
+    /// which the cleanup runs, which it stores, and that which it must not leave. The
+    /// interpreter does this itself in place of the naked body.
+    pub leaves_frames: bool,
     /// True if any declaration of the function carried `_Noreturn` /
     /// `noreturn` (C11 6.7.4): a call to it ends the path it is on. The
     /// inliner keeps such a call out of line unless the request is
@@ -3253,6 +3276,7 @@ impl crate::badc_codegen::layout::DataOffsets for FunctionSsa {
             is_always_inline: _,
             is_noinline: _,
             is_naked: _,
+            leaves_frames: _,
             is_noreturn: _,
             conv: _,
             general_regs_only: _,

@@ -1141,6 +1141,10 @@ impl<'a> Solver<'a> {
                     self.mark_edge(fi, bid, t);
                 }
             }
+            Terminator::Invoke { normal, cleanup } => {
+                self.mark_edge(fi, bid, normal);
+                self.mark_edge(fi, bid, cleanup);
+            }
             Terminator::GotoIndirect { .. } => {
                 let targets = self.funcs[fi].computed_goto_targets.clone();
                 for t in targets {

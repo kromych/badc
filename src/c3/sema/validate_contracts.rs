@@ -1062,6 +1062,26 @@ impl Analyzer {
 
     pub(crate) fn validate_builtin_call_rules(&mut self, name: &str, args: &[Expr], _span: Span) {
         match name {
+            "atomic_fetch_nand" if args.len() >= 5 => {
+                if let Some(extra) = args.get(5) {
+                    self.err(extra.span, "Too many arguments.");
+                }
+                if !matches!(
+                    self.eval_const_expr(&args[2]),
+                    Some(ConstVal::Bool(_) | ConstVal::Int(_) | ConstVal::Uint(_))
+                ) {
+                    self.err(
+                        args[2].span,
+                        "'is_volatile' must be a compile time constant.",
+                    );
+                }
+                match self.eval_const_int(&args[3]) {
+                    Some(0..=6) => {}
+                    Some(_) => self.err(args[3].span, "Expected a constant integer value < 7."),
+                    None => self.err(args[3].span, "Ordering must be a compile time constant."),
+                }
+                self.check_builtin_align_arg(&args[4], true);
+            }
             "unaligned_load" if args.len() >= 2 => {
                 self.check_builtin_align_arg(&args[1], false);
             }

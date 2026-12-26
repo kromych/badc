@@ -61,7 +61,7 @@ pub(super) fn builtin_min_arity(name: &str) -> Option<usize> {
         | "masked_store"
         | "scatter"
         | "str_replace" => Some(3),
-        "matrix_mul" => Some(5),
+        "atomic_fetch_nand" | "matrix_mul" => Some(5),
         _ => None,
     }
 }
@@ -796,9 +796,10 @@ impl Analyzer {
             }
             "atomic_fetch_max"
             | "atomic_fetch_min"
+            | "atomic_fetch_nand"
             | "atomic_fetch_inc_wrap"
             | "atomic_fetch_dec_wrap"
-                if args.len() >= 2 =>
+                if args.len() >= builtin_min_arity(name)? =>
             {
                 Some(self.lower_atomic_cas_loop_builtin(name, args, span))
             }
@@ -813,8 +814,25 @@ impl Analyzer {
         span: Span,
     ) -> TypedExpr {
         let ptr = self.check_expr(&args[0], None);
-        let elem = self.types.ptr_elem(ptr.ty).unwrap_or(TypeId::INT);
+        let Some(elem) = self.types.ptr_elem(ptr.ty) else {
+            self.err(args[0].span, "Expected a pointer.");
+            return ptr;
+        };
         let val = self.check_expr(&args[1], Some(elem));
+        if name == "atomic_fetch_nand" {
+            // AtomicLoad and AtomicCas support up to a machine word.
+            // A wider value must never be silently narrowed to eight bytes.
+            if self.types.size_of(elem) > 8 {
+                self.err(args[0].span, "Atomic NAND supports at most 64 bits.");
+                return val;
+            }
+            if !(self.types.is_int(elem) || self.types.is_bool(elem))
+                || !(self.types.is_int(val.ty) || self.types.is_bool(val.ty))
+            {
+                self.err(args[1].span, "Expected a boolean or integer value.");
+                return val;
+            }
+        }
         let val = self.coerce_expr(val, elem);
         let ptr_ty = ptr.ty;
         let ptr_lid = self.alloc_local(String::from("__at_p"), ptr_ty, false);
@@ -842,6 +860,26 @@ impl Analyzer {
             span,
         };
         let next_expr = match name {
+            "atomic_fetch_nand" => TypedExpr {
+                kind: TypedExprKind::Unary {
+                    op: if self.types.is_bool(elem) {
+                        crate::c3::hir::TypedUnaryOp::LogNot
+                    } else {
+                        crate::c3::hir::TypedUnaryOp::BitNot
+                    },
+                    expr: Box::new(TypedExpr {
+                        kind: TypedExprKind::Binary {
+                            op: BinaryOp::BitAnd,
+                            lhs: Box::new(old_ref.clone()),
+                            rhs: Box::new(val_ref.clone()),
+                        },
+                        ty: elem,
+                        span,
+                    }),
+                },
+                ty: elem,
+                span,
+            },
             "atomic_fetch_max" => TypedExpr {
                 kind: TypedExprKind::Builtin {
                     kind: C3Builtin::Max,

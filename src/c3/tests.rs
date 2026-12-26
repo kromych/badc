@@ -7012,6 +7012,51 @@ fn stdlib_prelude_try_and_slice_coercions() {
 
 #[test]
 #[cfg(feature = "std")]
+fn atomic_fetch_nand_returns_the_old_value_and_evaluates_inputs_once() {
+    let src = r#"
+        $assert $defined($$atomic_fetch_nand);
+        fn int main() {
+            int[2] xs = { 15, 5 };
+            int i = 0;
+            int y = 3;
+            if ($$atomic_fetch_nand(&xs[i++], y++, false, 5, 4) != 15) return 1;
+            if (xs[0] != -4 || xs[1] != 5 || i != 1 || y != 4) return 2;
+            if ($$atomic_fetch_nand(&xs[0], 7, true, 5, 0) != -4 || xs[0] != -5) return 3;
+            char v = 0xff;
+            if ($$atomic_fetch_nand(&v, 0xf0, false, 5, 1) != 0xff || v != 15) return 4;
+            long z = -1;
+            if ($$atomic_fetch_nand(&z, 0x100000000, false, 5, 8) != -1 || z != -4294967297) return 5;
+            bool b = true;
+            if (!$$atomic_fetch_nand(&b, true, false, 5, 1) || b) return 6;
+            if ($$atomic_fetch_nand(&b, false, false, 5, 1) || !b) return 7;
+            return 42;
+        }
+    "#;
+    assert_eq!(run_all(src), 42);
+}
+
+#[test]
+fn atomic_fetch_nand_checks_the_operands() {
+    for args in [
+        "&x, 3",
+        "x, 3, false, 5, 0",
+        "&x, 3.0, false, 5, 0",
+        "&x, 3, v, 5, 0",
+        "&x, 3, false, order, 0",
+        "&x, 3, false, 7, 0",
+        "&x, 3, false, 5, 3",
+        "&x, 3, false, 5, 0, 0",
+        "&wide, 3, false, 5, 0",
+    ] {
+        let src = format!(
+            "fn void f(bool v, int order) {{ int x; int128 wide; $$atomic_fetch_nand({args}); }}"
+        );
+        assert!(analyze(&src).is_err(), "unexpectedly accepted {src}");
+    }
+}
+
+#[test]
+#[cfg(feature = "std")]
 fn atomics_copysign_vec_abi_inferred_consts_and_switch_eq() {
     let src = r#"
     module app;

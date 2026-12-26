@@ -242,6 +242,28 @@ pub fn main() u8 {
     );
 }
 
+#[test]
+fn an_inferred_switch_result_keeps_the_known_integer_sign() {
+    run_zig_both(
+        r#"
+const Payload = union(enum) { u: u64, i: i64 };
+fn make(value: anytype) Payload {
+    const sign = switch (@typeInfo(@TypeOf(value))) {
+        .int => |info| info.signedness,
+        .comptime_int => if (value < 0) .signed else .unsigned,
+        else => unreachable,
+    };
+    return if (sign == .signed) .{ .i = value } else .{ .u = value };
+}
+fn read(x: i64, y: u64) u8 {
+    return if (make(x).i == -1 and make(y).u == 4) 42 else 1;
+}
+pub fn main() u8 { return read(-1, 4); }
+"#,
+        42,
+    );
+}
+
 /// A comptime `@reduce` gives the run-time one's value and the scalar fold of
 /// its lanes, for lanes of any width. Integer `.Add` and `.Mul` wrap at the
 /// lane width, and float `.Min` and `.Max` skip NaN.
@@ -15263,6 +15285,32 @@ pub fn main() u8 {
         panic!("`1 ++ 2` compiled");
     };
     assert!(!errs.is_empty());
+}
+
+#[test]
+fn empty_array_storage_resolves_its_element_layout() {
+    let src = r#"
+pub fn main() u8 {
+    const T = struct { missing: []void };
+    const empty: []const T = &[_]T{};
+    return @intCast(42 + empty.len);
+}
+"#;
+    run_zig_both(src, 42);
+}
+
+#[test]
+fn a_known_slice_of_strings_concatenates_with_reflected_field_names() {
+    let src = r#"
+inline fn fieldList(nodes: anytype) u8 {
+    const names = @typeInfo(@TypeOf(nodes)).@"struct".field_names;
+    const all = @as([]const []const u8, &.{ "a", "b" }) ++ names;
+    comptime if (all.len != 3 or all[0][0] != 'a' or all[2][0] != 'c') @compileError("wrong");
+    return all.len + 39;
+}
+pub fn main() u8 { return fieldList(.{ .c = @as(u8, 42) }); }
+"#;
+    run_zig_both(src, 42);
 }
 
 #[test]

@@ -315,6 +315,16 @@ impl<'a> FnAnalyzer<'a> {
             }
             "intFromEnum" | "backingInt" => {
                 let mut v = self.check_expr(args[0], None);
+                let dst = self
+                    .sema
+                    .backing_int_result(v.ty)
+                    .or(target_ty)
+                    .unwrap_or(TypeId::I64);
+                if let Some(value) = self.known_operand(&v)
+                    && let Some(value) = self.sema.fold_backing_int(value, dst)
+                {
+                    return Self::after_operand(v, self.folded_operand(value, span));
+                }
                 if let TypeKind::Union(u) = self.sema.types.get(v.ty).clone()
                     && let Some(tty) = u.tag_ty
                 {
@@ -324,12 +334,6 @@ impl<'a> FnAnalyzer<'a> {
                         span,
                     };
                 }
-                let dst = self
-                    .sema
-                    .types
-                    .backing_int_of(v.ty)
-                    .or(target_ty)
-                    .unwrap_or(TypeId::I64);
                 let kind = if matches!(
                     self.sema.types.get(v.ty),
                     TypeKind::Struct(_) | TypeKind::Union(_)

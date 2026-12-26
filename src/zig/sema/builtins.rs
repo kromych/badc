@@ -43,6 +43,37 @@ pub(crate) fn cast_unwraps(name: &str) -> Option<(bool, bool)> {
 }
 
 impl Sema {
+    pub(super) fn backing_int_result(&mut self, ty: TypeId) -> Option<TypeId> {
+        let source = match self.types.get(ty) {
+            TypeKind::Union(u) if u.layout != ContainerLayout::Packed => u.tag_ty?,
+            _ => ty,
+        };
+        self.types.backing_int_of(source)
+    }
+
+    /// The backing integer keeps its declared width until the enclosing
+    /// expression coerces it. A tagged union contributes the active tag.
+    pub(super) fn fold_backing_int(
+        &mut self,
+        val: TypedComptime,
+        dst: TypeId,
+    ) -> Option<TypedComptime> {
+        if self.types.is_packed(val.ty) {
+            return Some(self.comptime_bitcast(val, dst));
+        }
+        let bits = match val.val {
+            v @ (ComptimeVal::Int(_)
+            | ComptimeVal::BigInt(_)
+            | ComptimeVal::Undef
+            | ComptimeVal::RuntimeValue) => v,
+            ComptimeVal::Union { field_idx, .. } => {
+                self.types.union_field_tag(val.ty, field_idx)?.clone()
+            }
+            _ => return None,
+        };
+        Some(TypedComptime::new(dst, bits))
+    }
+
     pub(super) fn int_from_ptr_type(&mut self, ty: TypeId) -> TypeId {
         match self.types.get(ty) {
             TypeKind::Vector(v) => self.types.intern_vector(v.len, TypeId::USIZE),
@@ -1019,28 +1050,11 @@ impl Sema {
             }
             "intFromEnum" | "backingInt" => {
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let tag_int = match self.types.get(val.ty) {
-                    TypeKind::Union(u) if u.layout != ContainerLayout::Packed => u.tag_ty,
-                    _ => Some(val.ty),
-                };
-                let tag_int = tag_int.and_then(|t| self.types.backing_int_of(t));
-                let dst = tag_int.or(target_ty).unwrap_or(TypeId::COMPTIME_INT);
-                if self.types.is_packed(val.ty) {
-                    let v = self.comptime_bitcast(val, dst);
-                    return Some(match target_ty {
-                        Some(t) if t != dst => self.coerce_comptime(file, span, v, t),
-                        _ => v,
-                    });
-                }
-                let iv = match val.val {
-                    ref v @ (ComptimeVal::Int(_) | ComptimeVal::BigInt(_)) => v.clone(),
-                    ComptimeVal::Union { field_idx, .. } => {
-                        let tag = self.types.union_field_tag(val.ty, field_idx);
-                        tag.cloned().unwrap_or(ComptimeVal::Undef)
-                    }
-                    _ => ComptimeVal::Int(0),
-                };
-                let v = TypedComptime::new(tag_int.unwrap_or(dst), iv);
+                let dst = self
+                    .backing_int_result(val.ty)
+                    .or(target_ty)
+                    .unwrap_or(TypeId::COMPTIME_INT);
+                let v = self.fold_backing_int(val, dst)?;
                 match target_ty {
                     Some(t) if t != v.ty => Some(self.coerce_comptime(file, span, v, t)),
                     _ => Some(v),

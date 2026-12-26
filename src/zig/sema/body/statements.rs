@@ -633,6 +633,15 @@ impl<'a> FnAnalyzer<'a> {
                     if !vd.is_const {
                         return None;
                     }
+                    // A dead branch can mention a runtime value even when
+                    // the selected initializer is known. Keep its checked
+                    // value and still emit the initialization for its effects.
+                    if let Some(h) = init_coerced.as_ref()
+                        && h.ty == ty
+                        && let Some(cv) = self.known_operand(h)
+                    {
+                        return Some(cv);
+                    }
                     self.sema.ensure_type_laid_out(ty);
                     one_possible_value(&self.sema.types, ty).map(|v| TypedComptime::new(ty, v))
                 });

@@ -22,6 +22,7 @@ impl<'a> FnAnalyzer<'a> {
         target_ty: Option<TypeId>,
         span: Span,
     ) -> Option<HirExpr> {
+        self.sema.ensure_type_laid_out(cv.ty);
         if !self.sema.types.is_aggregate(cv.ty) || target_ty.is_some_and(|t| t != cv.ty) {
             return None;
         }
@@ -309,6 +310,24 @@ impl<'a> FnAnalyzer<'a> {
                     None => ComptimeVal::Void,
                 }),
             },
+            // A whole-array pointer coerces to a slice of its elements.
+            HirExprKind::SliceInit { ptr, len }
+                if let HirExprKind::Cast {
+                    kind: HirCastKind::PtrToPtr,
+                    operand,
+                } = &ptr.kind
+                    && let TypeKind::Pointer(p) = self.sema.types.get(operand.ty)
+                    && p.size == PtrSize::One
+                    && let TypeKind::Array(a) = self.sema.types.get(p.child)
+                    && self.sema.list_elem_ty(e.ty) == Some(a.child)
+                    && let Some(n) = self.constant_operand(len)?.as_usize()
+                    && n as u64 == a.len =>
+            {
+                let ComptimeVal::Ptr(ptr) = self.constant_operand(operand)?.val else {
+                    return None;
+                };
+                ComptimeVal::Slice { ptr, len: n }
+            }
             HirExprKind::SliceLen(base) => {
                 let len = match self.constant_operand(base)?.val {
                     ComptimeVal::Slice { len, .. } => len,

@@ -1052,6 +1052,58 @@ fn mul_add_checks_later_operands_even_when_the_first_is_runtime_known() {
 }
 
 #[test]
+fn an_unselected_runtime_operand_keeps_the_selected_constant_known() {
+    analyze_source(
+        r#"
+        export fn run(x: u8) u8 {
+            const action: enum { no, one, two } = choice: {
+                if (false) {
+                    if (x == 2) break :choice .two;
+                    break :choice .one;
+                }
+                break :choice .no;
+            };
+            return switch (action) {
+                .no => 42,
+                .one => @compileError("unselected prong"),
+                .two => 1,
+            };
+        }
+        "#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn known_enum_integers_preserve_ranges_and_slice_lengths() {
+    analyze_source(
+        r#"
+        const Index = enum(u8) { first = 1, end = 3, _ };
+        fn start(v: u8) u7 {
+            return switch (v) {
+                @intFromEnum(Index.first)...@intFromEnum(Index.end) => @intFromEnum(Index.first),
+                else => 0,
+            };
+        }
+        export fn probe(buf: *[8]u8, v: u8) usize {
+            const part = buf[@backingInt(Index.first)..@backingInt(Index.end)];
+            var x: [part.len]u8 = undefined;
+            _ = &x;
+            return x.len + start(v);
+        }
+        "#,
+    )
+    .unwrap();
+    let errors = analyze_source(
+        "const E = enum(u8) { large = 128 };
+         fn f() u7 { return @intFromEnum(E.large); }
+         export fn probe() u8 { return f(); }",
+    )
+    .unwrap_err();
+    assert!(errors[0].message.contains("u7"), "{errors:?}");
+}
+
+#[test]
 fn a_known_tuple_is_wrapped_once_per_optional_or_error_union() {
     for (result, unwrap) in [
         ("?Pair", "f(flag) orelse return false"),

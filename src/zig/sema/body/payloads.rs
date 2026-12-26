@@ -258,6 +258,17 @@ impl<'a> FnAnalyzer<'a> {
     ) -> HirExpr {
         let child_ty = inner_target.unwrap_or(cv.ty);
         let cv = self.sema.coerce_comptime(self.file, span, cv, child_ty);
+        // Keep addressed array elements typed through a subsequent slice
+        // coercion. Strings in an array cannot be recovered from bytes alone.
+        if matches!(cv.val, ComptimeVal::Array(_))
+            && let Some(global) = self.const_global_expr(&cv, None, None, span)
+        {
+            return HirExpr {
+                kind: HirExprKind::AddrOf(Box::new(global)),
+                ty: self.sema.types.intern_one_ptr(child_ty, true),
+                span,
+            };
+        }
         let (bytes, relocs) = (self.sema).serialize_value(child_ty, &cv.val, self.file, span);
         let align = self.sema.align_of(child_ty).max(1) as usize;
         HirExpr {

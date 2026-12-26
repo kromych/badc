@@ -1096,7 +1096,7 @@ impl<H: Host> VmDebugger<H> {
     }
 
     /// Pause the run at the next boundary in user code, within
-    /// [`LANDING_STEPS`] instructions, else where it is. A session not
+    /// `LANDING_STEPS` instructions, else where it is. A session not
     /// started yet starts paused as [`StepMode::StartPaused`] starts it; a
     /// paused one stays where it is.
     pub fn pause_now(&mut self) -> Result<DebugStop, C5Error> {
@@ -1188,7 +1188,7 @@ impl<H: Host> VmDebugger<H> {
     }
 
     /// Return the active call stack, innermost frame first.
-    /// Very deep stacks are bounded to [`MAX_STACK_FRAMES`], preserving the
+    /// Very deep stacks are bounded to `MAX_STACK_FRAMES`, preserving the
     /// innermost frames and the outermost root frames with their true indices.
     pub fn stack_frames(&self) -> Vec<StackFrameInfo> {
         let Ok(funcs) = self.ssa_funcs.as_ref() else {

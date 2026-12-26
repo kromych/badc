@@ -110,7 +110,7 @@ pub struct EhFrameField {
 }
 
 /// A text offset, a data offset attributed to the region of `anchor` (as
-/// [`DataPcRelReloc`] does), or a slot.
+/// `DataPcRelReloc` does), or a slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EhFrameTarget {
     Text(u64),

@@ -307,14 +307,14 @@ pub struct CompileOptions {
     /// directories leave the `#include` search, so only `-I`, `-iquote`
     /// and the including file's directory resolve a name. The auto-include
     /// retry is off with it: a unit that asked for no library headers must
-    /// not be given one. See [`Preprocessor::set_nostdinc`].
+    /// not be given one. See `Preprocessor::set_nostdinc`.
     pub nostdinc: bool,
     /// clang's `-nostdlibinc` -- as `nostdinc`, keeping the compiler's
-    /// own headers. See [`Preprocessor::set_nostdlibinc`].
+    /// own headers. See `Preprocessor::set_nostdlibinc`.
     pub nostdlibinc: bool,
     /// The directory `-print-file-name=include` names, which serves the
     /// compiler's own headers wherever a search path names it. See
-    /// [`Preprocessor::set_compiler_include_dir`].
+    /// `Preprocessor::set_compiler_include_dir`.
     pub compiler_include_dir: Option<String>,
     /// `-fno-builtin`, which `-ffreestanding` implies -- a call spelled
     /// with a library function's own name is an ordinary call, not a
@@ -357,7 +357,7 @@ pub struct CompileOptions {
     pub keep_pragmas: bool,
     /// The source is preprocessed already (a `.i` unit): the
     /// preprocessor reads its line markers and pragmas, expands nothing
-    /// and includes nothing. See [`Preprocessor::set_preprocessed`].
+    /// and includes nothing. See `Preprocessor::set_preprocessed`.
     pub preprocessed: bool,
     /// The level each diagnostic reports at, as the `-W` family left
     /// it. The pragmas in the unit apply on top of this.
@@ -392,7 +392,7 @@ pub struct CompileOptions {
     pub default_visibility: Option<crate::badc_codegen::program::SymVisibility>,
     /// `--gnu` -- when true the preprocessor defines the GCC identity
     /// macros (`__GNUC__` and the rest, via
-    /// [`Preprocessor::enable_gnu`]). Off by default: badc implements
+    /// `Preprocessor::enable_gnu`). Off by default: badc implements
     /// most but not all of the GNU C surface, so it claims `__GNUC__`
     /// only when the caller opts in.
     pub gnu: bool,
@@ -400,7 +400,7 @@ pub struct CompileOptions {
     /// place of [`crate::GNU_COMPAT_VERSION`].
     pub gnuc_version: Option<[u32; 3]>,
     /// `--msvc`: the MSVC identity predefines in place of `__STDC__`
-    /// ([`Preprocessor::enable_msvc`]); the Windows targets only.
+    /// (`Preprocessor::enable_msvc`); the Windows targets only.
     pub msvc: bool,
     /// Library functions another input of the link defines. A `#pragma
     /// binding` of one is dropped, so the header declares an ordinary
@@ -410,9 +410,9 @@ pub struct CompileOptions {
     /// single flag selects release semantics (optimization passes plus
     /// asserts compiled out). Explicit `-D` / `-U` flags override.
     pub optimize: bool,
-    /// `-Wvla-larger-than=N`, in bytes; see [`vla_bound`].
+    /// `-Wvla-larger-than=N`, in bytes; see `vla_bound`.
     pub vla_larger_than: Option<u64>,
-    /// `-fgnu89-inline` -- make [`crate::badc_codegen::symbol::InlineModel::Gnu89`] the unit's
+    /// `-fgnu89-inline` -- make `crate::badc_codegen::symbol::InlineModel::Gnu89` the unit's
     /// default inline linkage model instead of C99's, and predefine
     /// `__GNUC_GNU_INLINE__` in place of `__GNUC_STDC_INLINE__`.
     pub gnu89_inline: bool,

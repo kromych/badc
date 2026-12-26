@@ -95,7 +95,7 @@ pub enum IndirectBranch {
 }
 
 /// `-fstack-protector*`: which functions get a stack canary. The per-
-/// function decision reads [`crate::badc_codegen::ir::SspFacts`], which the front
+/// function decision reads `crate::badc_codegen::ir::SspFacts`, which the front
 /// end records from the declared automatic objects.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum StackProtector {
@@ -546,7 +546,7 @@ pub struct NativeOptions {
     pub zero_init_in_bss: bool,
     /// Keep compiler-generated code off the floating-point / SIMD
     /// register file (`-mno-sse` on x86_64, `-mgeneral-regs-only` on
-    /// aarch64). See [`Abi::no_fp_regs`], which this sets.
+    /// aarch64). See `Abi::no_fp_regs`, which this sets.
     pub no_fp_regs: bool,
     /// The x86 extensions `-m<ext>` and `-march=` select; under AVX the
     /// 32-byte vectors are values in ymm registers.
@@ -570,8 +570,8 @@ pub struct NativeOptions {
     /// and return marshalling) then cap their transfer width at the
     /// alignment the operand types guarantee instead of using 8-byte
     /// units, and a register-passed eightbyte or HFA member composes
-    /// from accesses of that width. See [`access_chunk`] and
-    /// [`access_pieces`].
+    /// from accesses of that width. See `access_chunk` and
+    /// `access_pieces`.
     pub strict_align: bool,
     /// Whether a switch may dispatch through a jump table
     /// (`-fno-jump-tables` clears it). Cleared, a dense switch lowers
@@ -676,7 +676,7 @@ pub struct NativeOptions {
     /// (`-fmin-function-alignment=N` / `-falign-functions=N`). 1 is the
     /// default and pads nothing, which is what a function packed against
     /// its predecessor gets. A larger value fills the gap with the
-    /// target's NOP encoding and raises [`Build::text_align`] to match,
+    /// target's NOP encoding and raises `Build::text_align` to match,
     /// so the alignment holds absolutely once the section is placed.
     /// A symbol's `st_size`
     /// covers its code only; the fill belongs to no function.
@@ -684,7 +684,7 @@ pub struct NativeOptions {
     /// x86-64 `-m[no-]branches-within-32B-boundaries`: function entries on
     /// 32 bytes, and no jump or fused compare-and-jump crossing or ending on
     /// a 32-byte boundary, everywhere or nowhere; unset, those of the blocks
-    /// that run repeatedly under `-O` ([`Self::branch_padding`]).
+    /// that run repeatedly under `-O` (`Self::branch_padding`).
     pub branches_within_32b: Option<bool>,
     /// Leave the program, the lowering and dead bodies unfreed to the process exit.
     pub freed_by_exit: bool,
@@ -743,7 +743,7 @@ impl Profiling {
 }
 
 /// A function's `-fpatchable-function-entry` NOP area: the index into
-/// [`Build::func_ent_pcs`] and the area's first byte in [`Build::text`].
+/// `Build::func_ent_pcs` and the area's first byte in `Build::text`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EntryArea {
     pub func: usize,

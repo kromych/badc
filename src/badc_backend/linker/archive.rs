@@ -389,7 +389,7 @@ pub fn read_indexed_archive_at(
 ///
 /// Names longer than 15 bytes spill through a GNU `//` string table,
 /// which is emitted only when one does. An archive holding a Mach-O object
-/// takes the BSD form instead ([`write_bsd_archive`]).
+/// takes the BSD form instead (`write_bsd_archive`).
 pub fn write_archive(
     members: &[ArchiveMember],
     symbols_by_member: &[(usize, Vec<String>)],

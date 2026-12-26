@@ -111,7 +111,7 @@ pub enum Trace {
 }
 
 /// Virtual machine that executes a [`Program`]. The interpreter
-/// walks the per-function [`FunctionSsa`] lift produced by
+/// walks the per-function `FunctionSsa` lift produced by
 /// `produce_ssa_funcs`; `launch` carries the program's static
 /// segment + the concatenated TLS block; `host` plumbs IO and
 /// libdl through the [`Host`] trait.

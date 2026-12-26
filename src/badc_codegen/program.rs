@@ -392,13 +392,13 @@ pub struct Program {
     /// equivalent extern-array decay). The target is defined in another
     /// translation unit, so the slot at `data_offset` must hold that
     /// symbol's runtime address, resolved by name at link time -- unlike
-    /// [`DataReloc`], whose target is a known offset in this unit's data.
+    /// `DataReloc`, whose target is a known offset in this unit's data.
     pub extern_data_relocs: Vec<ExternDataReloc>,
     /// Function-pointer initializers in the data segment. Each
     /// entry says "byte `data_offset` of the data segment must
     /// hold the runtime code address of the function whose first
     /// instruction is at ent_pc `target_ent_pc`". Per-format
-    /// writer handling mirrors `data_relocs` -- see [`CodeReloc`]
+    /// writer handling mirrors `data_relocs` -- see `CodeReloc`
     /// for the per-format strategy.
     pub code_relocs: Vec<CodeReloc>,
     /// `(ent_pc, binding index)` of each libc trampoline: the function a static
@@ -422,16 +422,16 @@ pub struct Program {
     /// Address-constant initializers of `_Thread_local` objects (C99
     /// 6.7.8p4). `data_offset` is a byte offset into [`Self::tls_data`],
     /// the initialization template the runtime copies per thread; the
-    /// target is an object in [`Self::data`], as for [`DataReloc`].
+    /// target is an object in [`Self::data`], as for `DataReloc`.
     /// The relocation applies to the template image at load time and the
     /// per-thread copies inherit the relocated value: every supported
     /// format materializes the template as ordinary loadable bytes
     /// (`.tdata`, `__DATA,__thread_data`, the PE `.data` TLS blob) and
     /// applies image relocations before any thread's block exists.
     pub tls_data_relocs: Vec<DataReloc>,
-    /// [`ExternDataReloc`] whose slot is in [`Self::tls_data`].
+    /// `ExternDataReloc` whose slot is in [`Self::tls_data`].
     pub tls_extern_data_relocs: Vec<ExternDataReloc>,
-    /// [`CodeReloc`] whose slot is in [`Self::tls_data`].
+    /// `CodeReloc` whose slot is in [`Self::tls_data`].
     pub tls_code_relocs: Vec<CodeReloc>,
     /// Functions the program asked to expose externally via
     /// `#pragma export(<name>)`. Each entry pairs the source
@@ -1003,7 +1003,7 @@ pub struct VariableInfo {
     /// one-dimensional array, whose extent `array_size` already gives.
     pub array_dims: Vec<i64>,
     /// How the declaration spelled the type; see
-    /// [`crate::badc_codegen::symbol::DeclSpelling`]. Debug info only.
+    /// `crate::badc_codegen::symbol::DeclSpelling`. Debug info only.
     pub decl_spelling: crate::badc_codegen::symbol::DeclSpelling,
     /// Closing line of the lexical block owning this local in `decl_file`,
     /// or `0` for function-scope bindings.

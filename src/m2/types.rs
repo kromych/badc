@@ -331,7 +331,7 @@ pub struct TypeTable {
     pub ty_word32: M2TypeId,
     pub ty_word64: M2TypeId,
     pub ty_byte: M2TypeId,
-    /// Whether [`TypeTable::gm2_reference`] applies.
+    /// Whether `TypeTable::gm2_reference` applies.
     pub gm2_references: bool,
     /// GNU compatibility of fixed arrays declared separately.
     gm2_arrays: bool,

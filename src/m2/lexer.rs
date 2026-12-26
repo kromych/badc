@@ -67,7 +67,7 @@ pub fn lex_with_defines_and_undefines(
 }
 
 /// [`lex_with_defines_and_undefines`], with the pragma symbols that name
-/// `target` ([`target_symbols`]) defined before `defines`. The source is
+/// `target` (`target_symbols`) defined before `defines`. The source is
 /// bytes: a string literal holds the bytes between its quotes.
 pub fn lex_for_target(
     source: &(impl AsRef<[u8]> + ?Sized),

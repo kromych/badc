@@ -2322,7 +2322,7 @@ pub struct StructField {
     /// the alignment of its storage unit in the MS layout.
     pub align: u32,
     /// How the member declaration spelled the type; see
-    /// [`crate::badc_codegen::symbol::DeclSpelling`]. Debug info only.
+    /// `crate::badc_codegen::symbol::DeclSpelling`. Debug info only.
     /// `packed` on the aggregate, the member's declaration or the member
     /// (gcc's `DECL_PACKED`): a packed bit-field wider than a byte is laid
     /// out as a bit-field wherever it starts.

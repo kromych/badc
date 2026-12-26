@@ -126,6 +126,69 @@ fn wasm_object_checks_local_indices_before_tracing_relocations() {
 }
 
 #[test]
+fn wasm_extern_arrays_have_no_storage_in_declaring_objects() {
+    let mut runner = NodeWorker::spawn();
+    for target in [Target::Wasm32, Target::Wasm64] {
+        for optimize in [false, true] {
+            let object = |source, name| {
+                let emitted = compile_emit_wasm(
+                    source,
+                    target,
+                    OutputKind::Relocatable,
+                    WasmExtFlags {
+                        optimize,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                if name != "defs.o" {
+                    assert!(
+                        emitted.image.len() < 4096,
+                        "{target:?} {name}: {} bytes",
+                        emitted.image.len()
+                    );
+                }
+                parse_wasm_object(&emitted.image, name).unwrap()
+            };
+            let decls = object(
+                "extern const int table[250000]; extern int counts[250000];
+                 extern int unused[250000];
+                 static const int *const ref = table + 1;
+                 static const char marker[] = \"OK\";
+                 int read_entry(int i) { counts[i] = table[i]; return *ref + marker[i]; }",
+                "decls.o",
+            );
+            let main = object(
+                "extern int counts[250000]; extern const int table[250000];
+                 int read_entry(int);
+                 int main(void) { return read_entry(0) != 42 + 'O' || counts[0] != 17 || table[1] != 42; }",
+                "main.o",
+            );
+            let defs = object(
+                "extern const int table[250000]; const int table[250000] = {17, 42};
+                 int counts[250000]; extern int counts[250000];",
+                "defs.o",
+            );
+            let wasm = link_wasm_objects(
+                vec![main, decls, defs],
+                &WasmLinkOptions {
+                    target,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert!(wasm.len() < 65536, "{target:?} {} bytes", wasm.len());
+            if let Some(runner) = runner.as_mut().filter(|_| engine_runs(&wasm)) {
+                assert_eq!(
+                    runner.call_main(&wasm, target.is_wasm64(), &["extern"]),
+                    CallResult::Ok(0)
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn wasm_gc_traces_individual_data_objects_and_their_relocations() {
     let lib = "
         static const unsigned table[4] __attribute__((aligned(64))) = {0x11223344, 42, 0x99aabbcc, 17};

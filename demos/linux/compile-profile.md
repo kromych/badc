@@ -1,13 +1,81 @@
 # Compile profile for 0.6.1
 
-This follow-up to #608 measures the compiler at `289c9ed023` on an
-Apple M1 Ultra running macOS ARM64. Both inputs target Linux x86-64 at
-`-O`. The first is the SQLite 3.54.1 amalgamation from the large-unit
-profile. The second reproduces the section and label pattern from the
-kernel export-table regression test. A configured kernel tree was unavailable
-for this run. The results describe these inputs only.
+On a sample of 491 Linux kernel units, preprocessing and parsing took
+79.7% of elapsed compile time. The SQLite amalgamation spent 80.3% in
+optimization and register allocation. Choose the workload that exercises
+the code being changed.
 
-## SQLite
+## Linux 7.2.9 defconfig
+
+The [#608](https://github.com/kromych/badc/issues/608) follow-up at
+`7ebb1504d2` used a Linux x86-64 host with an Intel Core i7-8700, one job
+and one backend thread. The replay took every sixth path in sorted order
+from 2,941 recorded kernel C commands and kept each optimization level.
+Both badc and GCC 16.2.1 compiled all 491 units. The host was shared.
+
+| Measurement | Result |
+|---|---:|
+| Total CPU time for badc | 258.1 s |
+| Total CPU time for GCC | 231.0 s |
+| Ratio of totals | 1.12 |
+| Median badc CPU time per unit | 501 ms |
+| 90th percentile | 763 ms |
+| 99th percentile | 1,349 ms |
+| Maximum | 2,695 ms |
+
+The pass timers use wall time. The denominator below is the sum of the
+491 compile durations, 259.588 s. It excludes the separate preprocessing
+and GCC invocations.
+
+| Phase | Seconds | Share |
+|---|---:|---:|
+| Parsing and AST construction | 113.323 | 43.7% |
+| Preprocessing | 93.575 | 36.0% |
+| Middle end | 16.874 | 6.5% |
+| Uninstrumented | 16.826 | 6.5% |
+| SSA construction | 7.573 | 2.9% |
+| Register allocation | 4.009 | 1.5% |
+| Native emission | 2.671 | 1.0% |
+| Post-parse work | 2.513 | 1.0% |
+| Other timed work | 1.140 | 0.4% |
+| Object writing | 1.083 | 0.4% |
+
+The largest relative gap was `.vmlinux.export.c` at 2.00 CPU seconds for
+badc and 0.79 for GCC. It accounted for 0.8% of badc CPU time. Excluding
+it leaves 490 units with 43.8% of wall time in parsing and 36.2% in
+preprocessing. These are the first places to profile for improvements
+across the kernel.
+
+A separate three-run export-table replay took 2.070 s of wall time in the
+selected compile. The uninstrumented 0.765 s exceeded the largest measured
+phase, parsing at 0.638 s. Account for that time before optimizing the
+object writer, which took 0.262 s. Keep this unit in scaling tests for
+the section and label indexes.
+
+To repeat the measurements, set `KERNEL_DIR` to a completed x86-64
+defconfig build with its Kbuild command files.
+
+```sh
+cargo build --release --locked --features full,codegen_test --bin badc
+python3 demos/linux/timing.py --kernel-dir "$KERNEL_DIR" \
+    --badc target/release/badc --stride 6 --mode both --backend-threads 1 \
+    --time-passes --reference gcc -j1 --out kernel.json
+python3 demos/linux/timing_report.py kernel.json
+python3 demos/linux/timing_report.py kernel.json --exclude .vmlinux.export.c
+python3 demos/linux/timing.py --kernel-dir "$KERNEL_DIR" \
+    --badc target/release/badc --only .vmlinux.export.c --mode both \
+    --backend-threads 1 --time-passes --reference gcc -j1 --reps 3 --out exports.json
+python3 demos/linux/timing_report.py exports.json
+```
+
+## Standalone inputs
+
+The following runs used `289c9ed023` on an Apple M1 Ultra running macOS
+ARM64. Both inputs target Linux x86-64 at `-O`. One is the SQLite 3.54.1
+amalgamation. The other reproduces the section and label pattern from
+the kernel export-table regression test.
+
+### SQLite
 
 The middle end and register allocation together account for 80.3% of
 elapsed time with a single backend thread. The largest individual cost is
@@ -40,7 +108,7 @@ subtracts top-level elapsed times from invocation wall time. Liveness
 timers run inside allocation and appear only in the detailed ranking.
 With parallel lowering these nested timers can overlap across workers.
 
-## Kernel export-table pattern
+### Kernel export-table pattern
 
 Each generated C macro invocation emits file-scope assembly with a shared
 string section and one section per symbol. The generator follows
@@ -57,9 +125,7 @@ Doubling from 4,096 to 8,192 symbols cost 2.23 times as much CPU.
 At 12,961 symbols the largest timers were parse and AST (0.278 s) and
 relocatable object writing (0.160 s). Of 0.819 s elapsed, 0.281 s fell
 outside the timers. Attribute this remainder before selecting more
-optimizations. A full kernel profile should also sample ordinary units
-separately using the [recorded-command replay](README.md#cost-of-a-compile-timingpy-timing_reportpy)
-and `--exclude .vmlinux.export.c`.
+optimizations.
 
 ## Work since the original profile
 
@@ -74,7 +140,7 @@ and `--exclude .vmlinux.export.c`.
 | Repeated analysis (#2343) | `32fecedc13` caches inline candidacy, `22cd8fd719` retains use counts and `24b50bdc66` reuses value ranges. Rewritten bodies can still require new analysis. |
 | Allocation traffic (#880) | `48e1ff9d64` pools macro hidesets. The pass timers cannot isolate allocator self time. A fresh symbol profile is needed to rank the remaining calls. |
 
-## Reproduce
+## Reproduce the standalone runs
 
 Run from the repository root. `--reps 3` selects the lowest CPU cost of
 three invocations for each of `-E` and `-c`. Pass and wall times come

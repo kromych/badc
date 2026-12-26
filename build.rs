@@ -47,7 +47,21 @@ fn recorded_provenance() -> BTreeMap<String, String> {
     out
 }
 
+/// A native backend is available on its own architecture and in builds
+/// that enable it for cross-compilation.
+fn emit_native_backends() {
+    let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+    for backend in ["aarch64", "x86_64"] {
+        println!("cargo::rustc-check-cfg=cfg(badc_{backend})");
+        let feature = format!("CARGO_FEATURE_TARGET_{}", backend.to_ascii_uppercase());
+        if arch == backend || env::var_os(feature).is_some() {
+            println!("cargo::rustc-cfg=badc_{backend}");
+        }
+    }
+}
+
 fn main() {
+    emit_native_backends();
     emit_binding_to_header_index();
     emit_elf_symbol_versions();
     emit_c_library_tables();

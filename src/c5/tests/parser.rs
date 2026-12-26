@@ -1427,6 +1427,9 @@ fn thread_local_compiles_to_op_tlslea() {
         crate::badc_codegen::target::Target::WindowsAarch64,
         crate::badc_codegen::target::Target::MacOSAarch64,
     ] {
+        if !super::native_target_enabled(target) {
+            continue;
+        }
         let p = super::Compiler::with_target(super::with_prelude(src), target)
             .compile()
             .unwrap_or_else(|e| panic!("`{target:?}` compile failed: {e}"));
@@ -1985,7 +1988,7 @@ fn a_type_qualifier_cannot_begin_a_declarator() {
 #[cfg(all(feature = "headers", feature = "optimizer"))]
 #[test]
 fn a_parameter_array_size_is_evaluated_on_entry() {
-    use crate::{CompileOptions, NativeOptions, OutputKind, Target};
+    use crate::{CompileOptions, NativeOptions, OutputKind};
     let fns = "void g(int n, int a[next()]) { (void)n; (void)a; }\n\
                void o(int a[first()], int b[second()]) { (void)a; (void)b; }\n\
                int kr(n, a) int n; int a[n + next()]; { return n + a[0]; }\n\
@@ -2019,14 +2022,15 @@ fn a_parameter_array_size_is_evaluated_on_entry() {
     let opts = CompileOptions::default()
         .with_no_entry_point(true)
         .with_optimize(true);
-    let program = Compiler::with_options(src, Target::LinuxX64, opts)
+    let target = crate::badc_codegen::test_targets::test_elf_target();
+    let program = Compiler::with_options(src, target, opts)
         .compile()
         .expect("compile");
     let nopts = NativeOptions {
         output_kind: OutputKind::Relocatable,
         ..NativeOptions::new().with_optimize().with_dump_ssa()
     };
-    let text = crate::badc_codegen::lower_for(&program, Target::LinuxX64, nopts)
+    let text = crate::badc_codegen::lower_for(&program, target, nopts)
         .expect("lower")
         .ssa_dump;
     for name in ["g", "o", "kr"] {
@@ -3322,16 +3326,20 @@ fn direct_seg_access_lowers_on_x86_and_is_rejected_elsewhere() {
          return *(unsigned long __seg_gs *)(__UINTPTR_TYPE__)&v; } int main(void){ return 0; }";
     let write = "extern unsigned long v; void w(unsigned long x){ \
          *(unsigned long __seg_gs *)(__UINTPTR_TYPE__)&v = x; } int main(void){ return 0; }";
-    emit(read, Target::LinuxX64).expect("x86 seg read lowers");
-    emit(write, Target::LinuxX64).expect("x86 seg write lowers");
-    let read_err = emit(read, Target::LinuxAarch64)
-        .expect_err("aarch64 rejects a direct seg read")
-        .to_string();
-    let write_err = emit(write, Target::LinuxAarch64)
-        .expect_err("aarch64 rejects a direct seg write")
-        .to_string();
-    assert!(read_err.contains("__seg_gs/__seg_fs access (x86 only)"));
-    assert!(write_err.contains("__seg_gs/__seg_fs access (x86 only)"));
+    if cfg!(badc_x86_64) {
+        emit(read, Target::LinuxX64).expect("x86 seg read lowers");
+        emit(write, Target::LinuxX64).expect("x86 seg write lowers");
+    }
+    if cfg!(badc_aarch64) {
+        let read_err = emit(read, Target::LinuxAarch64)
+            .expect_err("aarch64 rejects a direct seg read")
+            .to_string();
+        let write_err = emit(write, Target::LinuxAarch64)
+            .expect_err("aarch64 rejects a direct seg write")
+            .to_string();
+        assert!(read_err.contains("__seg_gs/__seg_fs access (x86 only)"));
+        assert!(write_err.contains("__seg_gs/__seg_fs access (x86 only)"));
+    }
 }
 
 #[test]

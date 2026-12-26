@@ -447,6 +447,7 @@ impl Misses {
 /// A contracted `a * b + c` is one fused operation, also under
 /// `FENV_ACCESS` on, where a multiply left behind unread would still run and
 /// raise the flags of a rounding the expression no longer has.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_contraction_leaves_no_multiply_under_fenv_access() {
     const SRC: &str = "#pragma STDC FENV_ACCESS ON\n\
@@ -477,6 +478,7 @@ fn a_contraction_leaves_no_multiply_under_fenv_access() {
 /// default; under the pragma they stay where the program performs them,
 /// a quotient of constants is not evaluated at translation time, and a
 /// quotient nothing reads is still performed (C17 7.6.1p2, F.8.4, F.9.1).
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn floating_invariants_move_unless_fenv_access_is_on() {
     const SRC: &str = "void f(double *a, const double *b, double x, double y, int n)\n\
@@ -633,6 +635,7 @@ const DROP: &str = "#include <stdlib.h>\nvoid drop(void *p) { free(p); }\n";
 
 const MID: &str = "int mid(int lo, int hi) { return (lo + hi) / 2; }\n";
 
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn codeless_blocks_cost_no_branch() {
     let mut m = Misses::default();
@@ -649,6 +652,7 @@ fn codeless_blocks_cost_no_branch() {
     m.finish();
 }
 
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn counted_loop_is_entered_through_its_guard() {
     let mut m = Misses::default();
@@ -668,6 +672,7 @@ fn counted_loop_is_entered_through_its_guard() {
 /// Under `n >= 2` the decrement `n - 2` stays inside `int`, so only the
 /// parameter's entry extension remains. The early return after the body
 /// extends its own result.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn guarded_decrement_is_not_renormalized() {
     let mut m = Misses::default();
@@ -689,6 +694,7 @@ fn guarded_decrement_is_not_renormalized() {
 }
 
 /// `i` stays in `[0, 1000]`, so no use of it needs a sign extension.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn bounded_counter_is_not_renormalized() {
     let mut m = Misses::default();
@@ -784,6 +790,7 @@ const UNBOUNDED_COUNTERS: [&str; 6] = [
 
 /// Under `-fwrapv` the step wraps, so such a counter keeps its extension.
 /// On aarch64 the subscript's access may perform it.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn counter_that_can_leave_int_keeps_its_extension_under_wrapv() {
     let mut m = Misses::default();
@@ -801,6 +808,7 @@ fn counter_that_can_leave_int_keeps_its_extension_under_wrapv() {
 }
 
 /// Without `-fwrapv` the overflow is undefined, so the loop holds none.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn counter_whose_overflow_is_undefined_holds_no_extension() {
     let mut m = Misses::default();
@@ -821,6 +829,7 @@ fn counter_whose_overflow_is_undefined_holds_no_extension() {
 /// loop holds no extension. `i < n` leaves room for `i + 1` whatever `n`
 /// is; the decreasing counter ends at -1; an unsigned counter below an
 /// unsigned bound cannot reach 2^32.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn bounded_counters_hold_no_extension_in_their_loops() {
     const SRCS: [&str; 4] = [
@@ -850,6 +859,7 @@ fn bounded_counters_hold_no_extension_in_their_loops() {
 /// nothing about `i + 1`: the sum is renormalized past the increment for
 /// its 64-bit read. Under a guard on `i` itself it is not, and the one
 /// extension is the parameter's, ahead of the increment.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn unguarded_increment_keeps_its_renormalization() {
     const SRCS: [(&str, bool); 3] = [
@@ -902,6 +912,7 @@ fn unguarded_increment_keeps_its_renormalization() {
     m.finish();
 }
 
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_an_alu_write_can_supply_the_zero_extension() {
     const SRC: &str = "
@@ -929,6 +940,7 @@ fn x64_an_alu_write_can_supply_the_zero_extension() {
 /// An unsigned renormalization read above bit 31 stays: a conversion to
 /// `unsigned long`, a right shift, a division, a 64-bit comparison, an
 /// 8-byte store and a call argument.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn unsigned_renormalization_read_at_64_bits_is_kept() {
     const SRCS: [&str; 6] = [
@@ -962,6 +974,7 @@ fn unsigned_renormalization_read_at_64_bits_is_kept() {
 
 /// `a + b` wraps to zero for a = b = INT_MIN. Its zero test reads the low
 /// word; a test of the whole register sees the carry above it.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn zero_test_of_a_wrapped_sum_reads_the_low_word() {
     const SRC: &str = "int f(int a, int b) { if ((a + b) != 0) return 1; return 0; }";
@@ -984,6 +997,7 @@ fn zero_test_of_a_wrapped_sum_reads_the_low_word() {
 
 /// `n % 10` lies in `(-10, 10)`: the promoted `digit` needs no extension
 /// past the one of `n` at the loop head and the one of the `int` result.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn remainder_by_a_constant_is_not_renormalized() {
     let mut m = Misses::default();
@@ -1000,6 +1014,7 @@ fn remainder_by_a_constant_is_not_renormalized() {
 /// path from the swap's extension of `j` to its second one that does not
 /// run the first again, so the second reads the first: x86-64 extends
 /// nothing between the swap's two stores.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn swap_extends_an_index_once() {
     const QS: &str = "void qs(int *a, int lo, int hi) {\n\
@@ -1028,6 +1043,7 @@ fn swap_extends_an_index_once() {
 
 /// Of the two masks in `s * K + C`, only the second one's result is read
 /// above bit 31; the parameter's entry conversion is one more.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn unsigned_chain_masks_once_per_iteration() {
     let mut m = Misses::default();
@@ -1048,6 +1064,7 @@ fn unsigned_chain_masks_once_per_iteration() {
 /// The 32-bit value a store forwards to a later read of its location is
 /// not masked where every reader sees only the low word: the extension
 /// standing for the read is removed after store forwarding runs.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn forwarded_word_read_at_32_bits_is_not_masked() {
     const SRC: &str = "unsigned twice(unsigned *s, unsigned x) { s[0] = x * 3; return s[0] + 1; }\n\
@@ -1072,6 +1089,7 @@ fn forwarded_word_read_at_32_bits_is_not_masked() {
 /// A parameter's home is written at the object's width, as the body's
 /// stores of it are, so an assigned one leaves its slot whatever its type:
 /// unsigned, `_Bool`, an enumeration, and `long` where it is 32 bits wide.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn assigned_narrow_parameter_is_promoted() {
     const SRC: &str = "enum tone { LOW, HIGH };\n\
@@ -1097,6 +1115,7 @@ fn assigned_narrow_parameter_is_promoted() {
 }
 
 /// `a /= 10` divides by the same constant as `a = a / 10`.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn compound_division_by_a_constant_takes_no_divide() {
     const SRC: &str = "int tenth(int a) { a /= 10; return a; }\n\
@@ -1122,6 +1141,7 @@ fn compound_division_by_a_constant_takes_no_divide() {
 /// constant as an unsigned one: no arithmetic shift and no sign fix-up
 /// (`>> 63` added back), under an `if` and as a digit loop's condition,
 /// at 32 and 64 bits.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn guarded_positive_dividend_takes_no_sign_fix_up() {
     const SRC: &str = "int pos(int n) { if (n > 0) return n / 10; return 0; }\n\
@@ -1156,6 +1176,7 @@ fn guarded_positive_dividend_takes_no_sign_fix_up() {
 /// Above half the range the quotient is a comparison, and the remainder
 /// reads it (C17 6.5.5p6): the comparison the remainder's lowering writes
 /// takes the 32-bit form the quotient's has, so the two are one.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn quotient_and_remainder_by_a_large_divisor_share_a_compare() {
     const SRC: &str = "unsigned both(const unsigned *p) {\n\
@@ -1170,6 +1191,7 @@ fn quotient_and_remainder_by_a_large_divisor_share_a_compare() {
 
 /// Every 128-bit division form steps by one `div` on x86-64 and by two
 /// 32-bit quotient digits over `udiv` on aarch64; none loops over bits.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn int128_division_takes_no_bit_loop() {
     const SRC: &str = "typedef unsigned long long u64;\n\
@@ -1214,6 +1236,7 @@ fn int128_division_takes_no_bit_loop() {
 
 /// A byte access through an `int` index addresses `base + index` in the
 /// access itself.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn byte_index_folds_into_the_access() {
     let mut m = Misses::default();
@@ -1235,6 +1258,7 @@ fn byte_index_folds_into_the_access() {
 }
 
 /// `ldrsw x0, [x0, w1, sxtw #2]` extends the index inside the access.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_int_index_extends_inside_the_access() {
     const SRC: &str = "long at(const int *a, int i) { return a[i]; }\n";
@@ -1257,6 +1281,7 @@ const A64_SXTW: u32 = 0b110;
 /// Every element size and both signednesses of the load take an `int`
 /// index as `sxtw` and an `unsigned` one as `uxtw`, with no extension left
 /// outside the access; a store does the same.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_word_index_extends_at_every_element_size() {
     let mut m = Misses::default();
@@ -1297,6 +1322,7 @@ fn a64_word_index_extends_at_every_element_size() {
 
 /// The index also reaches a 64-bit addition: the extension keeps its
 /// register for that reader, and the access reads the register whole.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_index_extension_with_a_full_width_reader_stays_in_a_register() {
     const SRC: &str = "long keep(const int *a, int n) { int i = n * 3; return a[i] + (long)i; }\n";
@@ -1311,6 +1337,7 @@ fn a64_index_extension_with_a_full_width_reader_stays_in_a_register() {
 }
 
 /// A `long` index has no extension to take.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_full_width_index_keeps_lsl() {
     const SRC: &str = "long atl(const int *a, long i) { return a[i]; }\n\
@@ -1325,6 +1352,7 @@ fn a64_full_width_index_keeps_lsl() {
 /// x86-64 has no extending index: the same subscripts lower with the
 /// index extended in a register, and a floating element, which takes no
 /// indexed form, lowers on both targets.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn word_index_lowers_where_no_access_extends_it() {
     const SRC: &str = "long at(const int *a, int i) { return a[i]; }\n\
@@ -1338,6 +1366,7 @@ fn word_index_lowers_where_no_access_extends_it() {
 }
 
 /// x86-64 stores an immediate byte without a register.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_constant_store_takes_an_immediate() {
     let insns = x64(MARK, "mark");
@@ -1350,6 +1379,7 @@ fn x64_constant_store_takes_an_immediate() {
 /// Every store form writes a constant from the instruction, at each width,
 /// through a segment and for a floating constant's bits, with no register
 /// loaded. The encodings are clang's.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_constant_store_is_one_instruction_in_every_form() {
     const SRC: &str = "struct s { long a; int b; short c; char d; };\n\
@@ -1405,6 +1435,7 @@ fn x64_constant_store_is_one_instruction_in_every_form() {
 /// A constant keeps its register where the store cannot carry it -- a
 /// quadword beyond a sign-extended imm32 -- and where it has another
 /// reader, here the returned value.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_constant_store_keeps_a_register_the_constant_needs() {
     const SRC: &str = "void wide(long *p) { *p = 0x80000000L; }\n\
@@ -1420,6 +1451,7 @@ fn x64_constant_store_keeps_a_register_the_constant_needs() {
 
 /// The zero test of a loaded byte a branch reads takes the byte from
 /// memory in the compare. The arm stores, so the branch stays.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_zero_test_of_a_loaded_byte_reads_memory() {
     const SRC: &str = "void mark_zero(const char *p, char *q, int n) {\n\
@@ -1446,6 +1478,7 @@ fn x64_encodings(src: &str, name: &str) -> Vec<Vec<u8>> {
 /// A load that only a branch reads is compared in memory at its own
 /// width, whatever its signedness and addressing form; AArch64 keeps the
 /// load and its `cbz`.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_zero_test_compares_memory_at_the_load_width() {
     const SRC: &str = "struct s { long a; short b; };\n\
@@ -1496,6 +1529,7 @@ fn x64_zero_test_compares_memory_at_the_load_width() {
 /// The load stays a load when its value has another reader, when it is
 /// volatile, and when an instruction between it and the branch writes the
 /// flags.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_zero_test_keeps_the_load_where_memory_cannot_stand_in() {
     const SRC: &str = "long other_reader(const signed char *p) {\n\
@@ -1525,6 +1559,7 @@ fn x64_zero_test_keeps_the_load_where_memory_cannot_stand_in() {
 /// width: no register load and no `test`. A volatile load keeps its load
 /// and `test`, and a 32-bit test of a quadword load never compares the
 /// quadword.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_zero_test_of_a_segment_load_compares_memory() {
     const SRC: &str = "long z64(const long __seg_gs *p) { if (*p) return 1; return 2; }\n\
@@ -1570,6 +1605,7 @@ fn x64_zero_test_of_a_segment_load_compares_memory() {
 /// A comparison that reaches its branch through a one-input phi -- the
 /// second operand of `&&`, the return of an inlined predicate -- decides
 /// the branch through the flags.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn comparison_behind_a_join_branches_on_the_flags() {
     const BOTH: &str = "int g(int);\n\
@@ -1592,7 +1628,7 @@ fn comparison_behind_a_join_branches_on_the_flags() {
 
 /// The SSA dump of `name`, at `-O` or at the default level.
 pub(super) fn ssa_dump(src: &str, name: &str, optimize: bool) -> String {
-    ssa_dump_for(src, name, Target::LinuxX64, optimize)
+    ssa_dump_for(src, name, super::test_elf_target(), optimize)
 }
 
 /// The SSA dump of `name` lowered for `target`.
@@ -1628,6 +1664,7 @@ pub(super) fn ssa_dump_for(src: &str, name: &str, target: Target, optimize: bool
 /// The `-O` pipeline hands the allocator no one-input phi and no block
 /// that only continues its single predecessor; the default level keeps
 /// the blocks the walker made.
+#[cfg(feature = "optimizer")]
 #[test]
 fn straight_line_blocks_are_merged_at_o_only() {
     const BOTH: &str = "int g(int);\n\
@@ -1652,6 +1689,7 @@ fn straight_line_blocks_are_merged_at_o_only() {
 }
 
 /// The divisor is a constant once `dv` is inlined.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn division_by_an_inlined_constant_takes_no_divide() {
     const SRC: &str = "static int dv(int a, int d) { return a / d; }\n\
@@ -1670,6 +1708,7 @@ fn division_by_an_inlined_constant_takes_no_divide() {
 }
 
 /// `a[i] * a[i]` reads the element once.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn repeated_indexed_load_reads_memory_once() {
     const SRC: &str = "long sq(const int *a, int i) { return (long)a[i] * a[i]; }\n";
@@ -1691,6 +1730,7 @@ fn repeated_indexed_load_reads_memory_once() {
 }
 
 /// `free` returns nothing, so its call site has no result to extend.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn void_external_call_result_is_not_extended() {
     let mut m = Misses::default();
@@ -1827,6 +1867,7 @@ fn a_return_narrower_than_the_register_at_the_target_rides_the_low_word() {
 /// A function returning a 32-bit `long` (LLP64) leaves the bits above it
 /// unwritten, as one returning `int` does; under LP64 the conversion from
 /// `int` widens. Both exits of a recursive one alike.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_32_bit_long_return_takes_no_widening() {
     use super::codegen::function_bytes;
@@ -1880,6 +1921,7 @@ const NARROW_EXTENSIONS: [(&str, u32, u16); 4] = [
 
 /// The host ABIs leave the bits above a narrow result unspecified, so a
 /// result that is read is extended at the call site.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn read_narrow_external_result_keeps_its_extension() {
     let mut m = Misses::default();
@@ -1899,6 +1941,7 @@ fn read_narrow_external_result_keeps_its_extension() {
 }
 
 /// A result nothing reads takes no extension, whatever its width.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn unread_narrow_external_result_is_not_extended() {
     let mut m = Misses::default();
@@ -1935,6 +1978,7 @@ const RETURN_WIDTHS: &str = "int ret_int(int n) { return n * 3; }\n\
 /// nothing. A `long` return reads the whole register and keeps its
 /// extension, and a `short` / `char` return keeps the narrowing to its own
 /// width -- that width is part of the result.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_low_word_return_is_not_renormalized() {
     let mut m = Misses::default();
@@ -1967,6 +2011,7 @@ fn a_low_word_return_is_not_renormalized() {
 /// The reading side widens the result instead: a caller that reads a
 /// same-unit `int` call at 64 bits extends it, one that reads its low word
 /// or tests it against zero does not.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_call_result_is_extended_where_it_is_read_wide() {
     let mut m = Misses::default();
@@ -1993,6 +2038,7 @@ fn a_call_result_is_extended_where_it_is_read_wide() {
 }
 
 /// No lowering in `drop` writes x19, so the frame has no slot for it.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_external_call_alone_does_not_save_x19() {
     let ws = a64(DROP, "drop");
@@ -2007,6 +2053,7 @@ fn a64_external_call_alone_does_not_save_x19() {
 /// x19 is saved in exactly the functions a lowering writes it in. Capped to
 /// one or two registers per bank, a modulo's dividend, divisor and result all
 /// spill and the quotient takes x19; with a register to spare it does not.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_x19_is_saved_exactly_where_it_is_written() {
     const SRC: &str = "long rem(long a, long b, long c, long d, long n) {\n\
@@ -2031,6 +2078,7 @@ fn a64_x19_is_saved_exactly_where_it_is_written() {
 }
 
 /// The bias of a signed division by 2 is the sign bit: one logical shift.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn signed_halving_reads_the_sign_bit_once() {
     let mut m = Misses::default();
@@ -2077,6 +2125,7 @@ fn a64_early_return(ws: &[u32]) -> Option<&[u32]> {
 /// The base case of `fib` reaches its `ret` without building the frame: the
 /// test comes ahead of the frame and the return it branches to touches no
 /// memory.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn early_return_precedes_the_frame() {
     let mut m = Misses::default();
@@ -2107,6 +2156,7 @@ fn early_return_precedes_the_frame() {
 /// Under FENV_ACCESS the multiply's overflow flag is the program's to test
 /// (C17 7.6.1p2), so the early return does not skip the multiply: it runs
 /// ahead of the test, whatever the function returns.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn fenv_access_keeps_floating_work_ahead_of_an_early_return() {
     const SRC: &str = "\
@@ -2148,6 +2198,7 @@ double fd(double a, double b, int n) {
 }
 
 /// `b - t` with `t` already in the result register needs no staging copy.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_reversed_subtract_takes_no_staging_copy() {
     const SRC: &str = "long sub_rev(long a, long b) { long t = a * 3; return b - t; }\n";
@@ -2158,6 +2209,7 @@ fn x64_reversed_subtract_takes_no_staging_copy() {
 /// A reversed floating quotient keeps the divisor out of the result's
 /// register, so `divsd` reads it where it was computed, not from one of
 /// the scratch registers xmm13..xmm15.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_reversed_fp_quotient_takes_no_staging_copy() {
     const SRC: &str = "double fdiv_rev(double a, double b) { double t = a * 3.0; return b / t; }\n";
@@ -2173,6 +2225,7 @@ fn saves_rcx(i: &X64Insn) -> bool {
 /// A variable shift in a loop takes `shlx` / `shrx`, which read the
 /// count in whatever register holds it and write no flags (BMI2, the
 /// x86-64-v3 baseline), so rcx is neither saved nor reserved.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_variable_shift_saves_no_rcx() {
     const SRC: &str = "unsigned long ones(unsigned long v, int n) {\n\
@@ -2187,6 +2240,7 @@ fn x64_variable_shift_saves_no_rcx() {
 /// A value that arrives in rcx and is read after a variable shift -- a
 /// fourth parameter -- stays in rcx: the shift's count rides its own
 /// register, so nothing is saved or moved.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_variable_shift_leaves_a_live_value_in_rcx() {
     const SRC: &str =
@@ -2209,6 +2263,7 @@ fn uses_rdx_rax(i: &X64Insn) -> bool {
 /// A division, a remainder and a division by a constant (a high multiply)
 /// save neither rax nor rdx when neither holds a value across them, on
 /// either x86-64 convention and at either width.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_division_saves_nothing_it_does_not_clobber() {
     const SRC: &str = "long q2(long a, long b) { return a / b * 3; }\n\
@@ -2235,6 +2290,7 @@ fn x64_division_saves_nothing_it_does_not_clobber() {
 /// caller-saved registers outside rdx:rax, leave one in rax or rdx, which
 /// the division keeps around itself -- pushed, or stored below rsp in a
 /// frame with no pointer -- and it keeps nothing in the other.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_division_saves_the_one_of_rdx_rax_a_live_value_holds() {
     const SRC: &str = "long keep(long a, long b, long c, long d, long e, const long *p) {\n\
@@ -2269,6 +2325,7 @@ fn x64_division_saves_the_one_of_rdx_rax_a_live_value_holds() {
 }
 
 /// The parameter's entry extension reads the incoming register.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn parameter_entry_extension_is_one_instruction() {
     let mut m = Misses::default();
@@ -2299,6 +2356,7 @@ fn parameter_entry_extension_is_one_instruction() {
 
 /// Each narrow kind converts in its entry move, also where the home is the
 /// incoming register.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn narrow_parameter_converts_in_its_entry_move() {
     const SRC: &str = "long w8(signed char c) { return c; }\n\
@@ -2330,6 +2388,7 @@ fn narrow_parameter_converts_in_its_entry_move() {
 /// library or variadic call taking the argument in the low word (`wrap` of
 /// `tail_call_outside_return_block.c`); a narrower argument keeps its
 /// extension to 32 bits.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_32_bit_argument_is_passed_without_extension() {
     const SRC: &str = "#include <stdio.h>\n\
@@ -2383,6 +2442,7 @@ fn a_32_bit_argument_is_passed_without_extension() {
 
 /// The `int` entry conversion is left out where only the low word is read;
 /// a `signed char` one is not, since it sets the low word too.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn parameter_conversion_follows_the_bits_read() {
     const SRC: &str = "void put(int n, int *p) { *p = n; }\n\
@@ -2413,6 +2473,7 @@ fn parameter_conversion_follows_the_bits_read() {
 
 /// Nothing reads the counter above bit 31: the multiply, the increment and
 /// the 32-bit compare use its low word. The one extension left is the result's.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn unread_block_exit_value_keeps_no_extension() {
     const SRC: &str = "int low_only(int n) {\n\
@@ -2430,6 +2491,7 @@ fn unread_block_exit_value_keeps_no_extension() {
 }
 
 /// `sqrt` lowers to one instruction, which needs no frame and no scratch.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn inline_intrinsic_keeps_the_leaf_frameless() {
     const SRC: &str = "#include <math.h>\ndouble root(double x) { return sqrt(x); }\n";
@@ -2462,6 +2524,7 @@ fn x64_has_frame_record(insns: &[X64Insn]) -> bool {
 /// registers once the reads of instructions no emitter lowers -- the
 /// division's pieces the value numbering merged away -- keep nothing live,
 /// so neither target saves a register or takes a frame.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn munchausen_predicate_is_a_frameless_leaf() {
     const SRC: &str = "int cache[10];\n\
@@ -2488,6 +2551,7 @@ fn munchausen_predicate_is_a_frameless_leaf() {
 /// without a frame record: the rounding and absolute-value forms, a trap, a
 /// `va_list` walked by the cursor or System V forms, and a thread-local
 /// access that is no call.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn register_only_intrinsics_keep_the_leaf_frameless() {
     const SRC: &str = "#include <math.h>\n\
@@ -2515,6 +2579,7 @@ fn register_only_intrinsics_keep_the_leaf_frameless() {
 /// function that holds nothing else. The stack pointer a function reads is
 /// then not above the frame pointer another reads at the same depth, which
 /// `register_var_stack_pointer.c` checks at run time.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn frame_bound_intrinsics_keep_the_frame_record() {
     const SRC: &str = "#include <stdarg.h>\n\
@@ -2546,6 +2611,7 @@ fn frame_bound_intrinsics_keep_the_frame_record() {
 /// The Mach-O thread-local access calls the descriptor's routine through
 /// `blr`, which overwrites x30: the same function that is a frameless leaf on
 /// ELF keeps its frame record there.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn macho_thread_local_access_keeps_the_frame_record() {
     const SRC: &str = "_Thread_local int tv;\nint tls(void) { return tv; }\n";
@@ -2561,6 +2627,7 @@ fn macho_thread_local_access_keeps_the_frame_record() {
 /// The x86-64 frame of `fib`: a 16-byte `sub` fits the imm8 form, a
 /// callee-saved register is saved by `push`, and zeroing a low register
 /// needs no REX.W.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_frame_takes_the_short_encodings() {
     let mut m = Misses::default();
@@ -2586,6 +2653,7 @@ fn x64_frame_takes_the_short_encodings() {
 /// A 32-bit zero test of a sum whose high half nothing else reads branches
 /// on the low word: `cbz w` / `test r32`, with no compare and no entry
 /// extension of the operands.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn wrapped_zero_test_branches_on_the_low_word() {
     const SRC: &str = "int nz(int a, int b) { if ((a + b) != 0) return 1; return 0; }\n";
@@ -2615,6 +2683,7 @@ fn wrapped_zero_test_branches_on_the_low_word() {
 /// A branch on a 32-bit conversion of a 64-bit value tests the low word:
 /// `cbz w` / `test r32`, with no sign or zero extension into a scratch
 /// register.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn zero_test_of_a_32_bit_conversion_branches_on_the_low_word() {
     const SRC: &str = "\
@@ -2648,6 +2717,7 @@ long long lu32(long long k, long long x) { long long n = 0; for (; (unsigned)k; 
 }
 
 /// Unoptimized, the low words of two `int` reloads decide their compare.
+#[cfg(all(badc_aarch64, badc_x86_64))]
 #[test]
 fn unoptimized_int_compare_reads_the_low_words() {
     const SRC: &str =
@@ -2669,6 +2739,7 @@ fn unoptimized_int_compare_reads_the_low_words() {
 /// An `int` loads with a plain 32-bit `mov` unless a reader takes its high
 /// word (an index, a `long` return, store or argument, a division): a local
 /// unoptimized, an absolute-base table element at -O.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_int_reload_widens_only_for_a_high_word_reader() {
     const SRC: &str = "int count(int n) { int c = 0; for (int i = 0; i < n; i++) c++; return c; }\n\
@@ -2719,6 +2790,7 @@ long abs_get_long(unsigned i) { return tab[i]; }\n";
 /// reads that slot once. It compares the low word (the loop runs while
 /// bits 0..31 are not all zero), never the quadword: `cmpq $0, mem` loops
 /// forever on `k = 1 << 32`.
+#[cfg(badc_x86_64)]
 #[test]
 fn x64_low_word_test_of_a_slot_compares_four_bytes() {
     const SRC: &str = "long long lw(long long x) { long long n = 0;\n\
@@ -2741,6 +2813,7 @@ for (long long k = 1LL << 32; (int)k; k += x) n++; return n; }\n";
 /// An aarch64 indirect call whose target sits in a register no argument
 /// lands in calls through it; a target in a register an argument takes
 /// moves out of the way first, and the call reads the copy.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_indirect_call_takes_its_target_where_the_arguments_leave_it() {
     const SRC: &str = "long call1(long (*f)(long), long a) { return f(a) + 1; }\n\
@@ -2772,6 +2845,7 @@ int driver(void) { g_x = 7; g_y = 35; g_adder(&g_out, g_x, g_y); return g_out; }
 
 /// A call target that is also its first argument branches through that
 /// register; one reloaded while every argument sits in its register, x16.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn indirect_call_targets_need_no_move() {
     const SRC: &str = "typedef long (*fself)(void *, long);\n\
@@ -2813,6 +2887,7 @@ v9 * 10 + v10 * 11 + v11 * 12 + a + b;\n}\n";
 /// A value whose own register hint is taken leaves the hints of the
 /// values still to be colored alone, so the arguments of a call land in
 /// their registers: no rotation through x16 ahead of the call.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn call_arguments_need_no_rotation() {
     const SRC: &str = "int g_x, g_y, g_out; void (*g_adder)(int *, int, int);\n\
@@ -2829,6 +2904,7 @@ int driver(void) { g_x = 7; g_y = 35; g_adder(&g_out, g_x, g_y); return g_out; }
 /// A self tail call under a constant accumulator -- `1 + f(x)`,
 /// `f(x) - k`, `f(x) * 2` folded to a shift -- becomes a loop: the
 /// functions call nothing.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn tail_call_under_a_constant_accumulator_becomes_a_loop() {
     const SRC: &str = "long depth(const unsigned char *pc) { if (*pc) return 1 + depth(pc + 1); return 0; }\n\
@@ -2853,6 +2929,7 @@ long twice(long n) { if (n) return twice(n - 1) * 2; return 1; }\n";
 /// `tbz` / `tbnz` for one bit in either half, x86-64 `test $imm` at the
 /// narrowest width that holds the mask, or `bt` for a bit above them. No
 /// `and` into a scratch register.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn zero_test_of_a_mask_tests_the_bits_in_place() {
     const SRC: &str = "int m1(long k) { if (k & 1) return 3; return 5; }\n\
@@ -2892,6 +2969,7 @@ int mneg(long k) { if (k & -8) return 3; return 5; }\n";
 /// A volatile element at a constant index, and a packed field at an
 /// unaligned offset, are one access through the base with the offset in
 /// the instruction, as a plain field is: no separate `lea` / `add`.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn volatile_or_packed_access_takes_its_offset_in_the_instruction() {
     const SRC: &str = "void g(volatile unsigned *r) { r[4] = 0; }\n\
@@ -2924,6 +3002,7 @@ void sy(struct P *p, long v) { p->y = v; }\n";
 /// A constant passed before and after a call is set again after it, not
 /// kept across it in a callee-saved register: the registers that survive
 /// the calls hold the target, `x` and the first result only.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn constant_is_not_kept_across_a_call() {
     const SRC: &str = "long twice(long (*f)(long, long, long, long, long, long, long), long x) {\n\
@@ -2986,6 +3065,7 @@ fn allocation_of(src: &str, name: &str, target: Target) -> (u32, Vec<u8>) {
 /// a caller-saved register on both targets, and `main` of the vfork one,
 /// whose values each take a slot of their own, fills the callee-saved
 /// bank before it spills.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn aarch64_frames_spill_only_past_the_callee_saved_bank() {
     let fixture = |name: &str| {
@@ -3024,6 +3104,12 @@ fn aarch64_frames_spill_only_past_the_callee_saved_bank() {
 /// a lane's values together, it spills none and saves no callee-saved vector
 /// register: the eight-lane NEON syndrome on AArch64, and a four-lane one in
 /// GNU vectors on x86-64.
+#[cfg(all(
+    badc_aarch64,
+    badc_x86_64,
+    feature = "optimizer",
+    feature = "inline-asm"
+))]
 #[test]
 fn a_body_issued_lane_by_stage_is_reordered_to_spill_nothing() {
     const SRC: &str = "typedef unsigned v4u __attribute__((vector_size(16)));\n\
@@ -3073,6 +3159,7 @@ void syndrome4(const v4u *src, v4u *out, int disks) {\n\
 /// overwritten operand of a 132/213 form (the addend then stays in
 /// place), and a dying addend keeps the 231 form. No operand is
 /// copied to a scratch register on the way.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_fma_form_follows_the_dying_operand() {
     const SRC: &str = "double f(double a, double b, double c) { return a * b + c; }\n\
@@ -3100,6 +3187,7 @@ fn x64_fma_form_follows_the_dying_operand() {
 /// the two-operand row would stage a copy first -- and keeps the
 /// two-operand row when the destination is the dying lhs register, the
 /// copy-free case where both rows are four bytes.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_scalar_fp_arith_picks_the_vex_three_operand_row() {
     const SRC: &str = "double g, h, k;\n\
@@ -3135,6 +3223,7 @@ fn x64_scalar_fp_arith_picks_the_vex_three_operand_row() {
 /// 32-bit form (`idiv` / `div` on the 32-bit registers, `cdq` seeding
 /// edx), which is markedly faster on the x86-64-v3 baseline; a 64-bit
 /// operand keeps `cqo` and the REX.W form.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_division_of_32_bit_operands_takes_the_32_bit_form() {
     const SRC: &str = "int q(int a, int b) { return a / b; }\n\
@@ -3169,6 +3258,7 @@ fn a64_divides(ws: &[u32]) -> Vec<bool> {
 
 /// An `int` and an `unsigned` division and remainder pair each issue one
 /// 32-bit divide on both targets (C99 6.5.5p6).
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_divmod_pair_shares_one_32_bit_divide() {
     const SRC: &str = "int si(int a, int b, int q, int r) {\n\
@@ -3194,6 +3284,7 @@ fn a_divmod_pair_shares_one_32_bit_divide() {
 /// A `long long` division of `int` values keeps the 64-bit `idiv`, its
 /// INT_MIN / -1 being defined (C99 6.5.5p6); an `int` one under `-fwrapv`
 /// does not.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_wider_division_of_int_values_keeps_the_64_bit_divide() {
     const SRC: &str = "int q(int a, int b) { return (int)((long long)a / (long long)b); }\n\
@@ -3231,6 +3322,7 @@ fn unoptimized_int_division_takes_no_renormalization() {
 /// at it, so no copy stages the operand: the timestamp halves pack with
 /// `shl $32, %rdx; or %rdx, %rax`, and a chain whose operands die keeps one
 /// copy, for the value read twice.
+#[cfg(all(badc_x86_64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn x64_two_address_result_takes_a_dying_operand_register() {
     const SRC: &str = "unsigned long tick(void) {\n\
@@ -3257,6 +3349,12 @@ fn x64_two_address_result_takes_a_dying_operand_register() {
 /// read between two `swapgs` is `swapgs; rdgsbase %rax; swapgs; ret` and
 /// nothing else, and a system-register read on AArch64
 /// is `mrs; ret`. An output into a volatile local is still written to it.
+#[cfg(all(
+    badc_aarch64,
+    badc_x86_64,
+    feature = "optimizer",
+    feature = "inline-asm"
+))]
 #[test]
 fn asm_register_output_keeps_the_local_out_of_the_frame() {
     const X64: &str = "__attribute__((noinline)) unsigned long rdgs(void) {\n\
@@ -3303,6 +3401,12 @@ return v;\n}\n";
 /// go unread is the call alone; on AArch64 two `mrs` outputs sum in their
 /// registers, and a dead one takes x16. Every output past the first went
 /// through a frame slot before.
+#[cfg(all(
+    badc_aarch64,
+    badc_x86_64,
+    feature = "optimizer",
+    feature = "inline-asm"
+))]
 #[test]
 fn asm_outputs_past_the_first_are_values() {
     const X64: &str = "unsigned long rd(void) {\n\
@@ -3370,6 +3474,7 @@ fn asm_outputs_past_the_first_are_values() {
 /// register, so `add2` is the read-write input's move into the return
 /// register, the template and `ret`, and `mix` the template and `ret`.
 /// Staged, each took a frame, a `%rbx` save and a move per operand.
+#[cfg(all(badc_x86_64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn x86_asm_register_operands_bind_to_their_values() {
     const SRC: &str = "unsigned long add2(unsigned long x, unsigned long y) {\n\
@@ -3400,6 +3505,12 @@ fn x86_asm_register_operands_bind_to_their_values() {
 /// A non-volatile asm with one register output and no memory operand or
 /// clobber writes no memory, so a load past it of the location just stored
 /// takes the stored value: the store is the function's only memory access.
+#[cfg(all(
+    badc_aarch64,
+    badc_x86_64,
+    feature = "optimizer",
+    feature = "inline-asm"
+))]
 #[test]
 fn load_past_a_register_only_asm_takes_the_stored_value() {
     const X64: &str = "long f(long *p, long x) {\n\
@@ -3428,6 +3539,7 @@ long y; *p = x; __asm__(\"rev %0, %1\" : \"=r\"(y) : \"r\"(x)); return *p + y; }
 /// the low lane of a zero vector set from such a value moves nothing: the
 /// fixture's `fmla .2s`, `fcvtn .2s` and `mov d, v.d[1]` results took a
 /// `fmov dN, dN` each.
+#[cfg(all(badc_aarch64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn low_lane_over_zero_takes_no_clear_after_a_d_register_write() {
     let src = include_str!("../../../tests/fixtures/c/arm_neon_float_vectors.c");
@@ -3443,6 +3555,7 @@ fn low_lane_over_zero_takes_no_clear_after_a_d_register_write() {
 /// operands are their values' registers, so no memory access goes through
 /// sp and the inner loop moves no vector. Staged through a frame scratch,
 /// the function took 48 bytes.
+#[cfg(all(badc_aarch64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn neon_intrinsic_chain_takes_no_frame() {
     const SRC: &str = "#include <arm_neon.h>\n\
@@ -3494,6 +3607,7 @@ void gen4(int disks, unsigned long bytes, unsigned char **dptr) {\n\
 /// The same syndrome step with each intrinsic's result passed straight to
 /// the next: the statement-expression wrappers' vectors are values too, and
 /// the function takes no frame.
+#[cfg(all(badc_aarch64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn nested_neon_intrinsics_take_no_frame() {
     const SRC: &str = "#include <arm_neon.h>\n\
@@ -3522,6 +3636,7 @@ void step4(unsigned char *p, const unsigned char *d) {\n\
 /// `ret`, and a loop over parameters keeps them in registers. Stored to
 /// the frame on entry and returned through it, the loop below took 49
 /// instructions.
+#[cfg(all(badc_aarch64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn vector_parameters_and_results_stay_in_registers() {
     const SRC: &str = "#include <arm_neon.h>\n\
@@ -3554,6 +3669,12 @@ uint32x4_t round4(uint32x4_t a, uint32x4_t b, uint32x4_t c, uint32x4_t d, int n)
 /// operator (`Inst::VecBinop`): `a * x + y` over `float` lanes is `fmul`,
 /// `fadd` and `ret` on AArch64 and `mulps`, `addps` and `ret` on x86-64.
 /// Lowered per lane, it took 59 instructions.
+#[cfg(all(
+    badc_aarch64,
+    badc_x86_64,
+    feature = "optimizer",
+    feature = "inline-asm"
+))]
 #[test]
 fn vector_arithmetic_is_one_instruction_per_operator() {
     const SRC: &str = "typedef float v4f __attribute__((vector_size(16)));\n\
@@ -3610,6 +3731,7 @@ __m64 mu(__m64 a, __m64 b) { return _mm_mul_su32(a, b); }\n";
 /// two of their SIMD rows, and a 64-byte sum four `add v.4s`; on x86-64
 /// without AVX-512 the 64-byte sum is two `vpaddd ymm`. Each took a load,
 /// an operation and a store per lane.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_vector_wider_than_the_registers_takes_register_wide_parts() {
     const SRC: &str = "typedef int v8si __attribute__((vector_size(32)));\n\
@@ -3653,6 +3775,7 @@ void add64(v16si *r, const v16si *a, const v16si *b) { *r = *a + *b; }\n";
 /// (`_mm256_extracti128_si256`) or a vector of the upper lanes. Each
 /// loaded the whole vector into a scratch register and took the part from
 /// it.
+#[cfg(all(badc_x86_64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn a_part_of_a_spilled_vector_loads_from_its_slot() {
     const SRC: &str = "#include <immintrin.h>\n\
@@ -3677,6 +3800,7 @@ v2l part(v4l a) { g(); return (v2l){a[2], a[3]}; }\n";
 /// A permute by a register of controls is its one instruction: `vpermilps`
 /// and `vpermilpd` in their three-operand 0F38 form, and `ret`. Each was a
 /// lane read per lane.
+#[cfg(all(badc_x86_64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn a_permute_by_a_register_is_one_instruction() {
     const SRC: &str = "#include <immintrin.h>\n\
@@ -3696,6 +3820,7 @@ __m128d pd(__m128d a, __m128i c) { return _mm_permutevar_pd(a, c); }\n";
 /// SSE4.1's dot product, INSERTPS, PHMINPOSUW and MPSADBW intrinsics are
 /// one instruction each, and `ret`: `vdpps` and `vinsertps` in their VEX
 /// form, `phminposuw`, and `vmpsadbw`. Each was a C loop over the lanes.
+#[cfg(all(badc_x86_64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn an_sse41_dot_insert_minpos_or_sad_is_one_instruction() {
     const SRC: &str = "#include <immintrin.h>\n\
@@ -3725,6 +3850,7 @@ __m128i sad(__m128i a, __m128i b) { return _mm_mpsadbw_epu8(a, b, 5); }\n";
 /// `__m64` widens to `__m128i` by one `vmovq` and narrows by none. Each
 /// was a loop over the lanes, and the widening a trip through a general
 /// register.
+#[cfg(all(badc_x86_64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn the_m64_forms_are_their_128_bit_instructions() {
     const SRC: &str = "#include <tmmintrin.h>\n\
@@ -3757,6 +3883,12 @@ __m64 lo(__m128i a) { return _mm_movepi64_pi64(a); }\n";
 /// `_mm_packs_epi32` over constants is `mov $0x7fff, %eax` and `ret`, a
 /// sum whose lanes agree is the splat constant, and an AArch64 lane read of
 /// `vqaddq_s16` over constants is `mov` and `ret`. Each ran the instruction.
+#[cfg(all(
+    badc_aarch64,
+    badc_x86_64,
+    feature = "optimizer",
+    feature = "inline-asm"
+))]
 #[test]
 fn an_integer_simd_row_over_constants_folds() {
     const X: &str = "#include <immintrin.h>\n\
@@ -3786,6 +3918,7 @@ int lane(void) { return vgetq_lane_s16(vqaddq_s16(vdupq_n_s16(30000), vdupq_n_s1
 /// A lane of an uninitialized vector is indeterminate and reads as zero;
 /// the branch it decides folds before the target passes, so the function
 /// is `mov $3` and `ret` with no test, call or frame.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_branch_on_an_indeterminate_vector_lane_folds() {
     const SRC: &str = "typedef int v4 __attribute__((vector_size(16)));\n\
@@ -3801,6 +3934,7 @@ fn a_branch_on_an_indeterminate_vector_lane_folds() {
 /// `_mm_floor_ps`, `vroundpd` on ymm for `_mm256_round_pd` and the
 /// three-operand `vroundsd` for `_mm_ceil_sd`, and `ret`. Each was a C
 /// emulation over the lane's bits.
+#[cfg(all(badc_x86_64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn a_rounding_intrinsic_is_one_instruction() {
     const SRC: &str = "#include <immintrin.h>\n\
@@ -3826,6 +3960,7 @@ __m128d cs(__m128d d, __m128d a) { return _mm_ceil_sd(d, a); }\n";
 /// A blend intrinsic is its one instruction: `vpblendvb` and `vblendvps`
 /// with the mask in the trailing register, `vblendpd` with its immediate,
 /// and `ret`. Each took a select per lane.
+#[cfg(all(badc_x86_64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn a_blend_intrinsic_is_one_instruction() {
     const SRC: &str = "#include <immintrin.h>\n\
@@ -3848,6 +3983,7 @@ __m256d bpd(__m256d a, __m256d b) { return _mm256_blend_pd(a, b, 5); }\n";
 /// AVX2 shift by a count per lane, `vpsllvd`, `vpsravd` or `vpsrlvq`, and
 /// `ret`; on AArch64 `ushl` for a left shift and `neg` and `sshl` or `ushl`
 /// for a right one, and `ret`. Each took a scalar shift per lane.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_vector_shifted_by_a_vector_is_one_shift() {
     const SRC: &str = "typedef int v4si __attribute__((vector_size(16)));\n\
@@ -3883,6 +4019,7 @@ v2du shr(v2du a, v2du c) { return a >> c; }\n";
 /// (`vinserti128`), with no move of the low pair over itself; lanes in
 /// general registers take `vmovq` and `vpinsrq`. Each lane took a general
 /// register, and the low pair a `vmovdqa` onto its own register.
+#[cfg(all(badc_x86_64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn a_vector_of_loaded_lanes_is_built_in_the_vector_registers() {
     const SRC: &str = "#include <immintrin.h>\n\
@@ -3916,6 +4053,7 @@ __m256i four(long long a, long long b, long long c, long long d) {\n\
 /// in the accumulator's register: a step of `y = a * x + y` over 8 floats
 /// is two loads, `vfmadd231ps` and a store. Each took a scalar fused
 /// multiply-add per lane.
+#[cfg(all(badc_x86_64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn an_fma_intrinsic_is_one_instruction() {
     const SRC: &str = "#include <immintrin.h>\n\
@@ -3938,6 +4076,7 @@ void axpy(float *y, const float *x, float a, int n) {\n\
 /// and one store, through an inlined function's result too, and one value
 /// in every lane is a broadcast and a store. Each took a frame copy, and
 /// the broadcast a store per lane.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_vector_object_moves_whole_without_a_simd_operation() {
     const SRC: &str = "typedef signed char v8c __attribute__((vector_size(8)));\n\
@@ -3977,6 +4116,7 @@ void wrap(v16c *r, const signed char *p) { *r = load(p); }\n";
 /// whole are one insert: nothing for the low half, `mov d0, v0.d[1]` and
 /// `mov v0.d[1], v1.d[0]` on AArch64, each from a store to the frame and a
 /// reload.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn vector_halves_move_in_registers() {
     const SRC: &str = "typedef signed char i8x16 __attribute__((vector_size(16)));\n\
@@ -4009,6 +4149,7 @@ i8x16 comb(i8x8 a, i8x8 b) {\n\
 /// written over the value's register copies the vector's high lane beside
 /// it. A vector of two doubles needs no zero under its low half, and a
 /// scalar read of lane 0 already in its register emits nothing.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_64_bit_lane_moves_in_one_instruction() {
     const SRC: &str = "typedef double d1 __attribute__((vector_size(8)));\n\
@@ -4038,6 +4179,7 @@ d2 pair(d2 a, d2 b) { return (d2){b[0], a[0]}; }\n";
 /// An x86-64 select writes its result over an arm that dies at it: `cmov`
 /// overwrites its destination, and the lowering inverts the condition when
 /// the destination holds the other arm.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_select_writes_over_an_arm_it_consumes() {
     const SRC: &str = "long swap_if(long a, long b, int c) {\n\
@@ -4050,6 +4192,7 @@ fn a_select_writes_over_an_arm_it_consumes() {
 
 /// An initializer storing every byte of its object zeroes none first; one
 /// leaving members or padding unnamed zeroes those bytes (C17 6.7.9p21).
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn an_initializer_naming_every_byte_zeroes_none() {
     const SRC: &str = "typedef signed char c8 __attribute__((vector_size(8)));\n\
@@ -4094,6 +4237,7 @@ void put4(struct R *o, char c, int i) { *o = (struct R){c, i}; }\n";
 
 /// A `continue` reaches the latch ahead of its header backward, one branch
 /// per iteration, rather than forward to a latch below the body and back.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_continue_branches_back_to_a_latch_ahead_of_its_header() {
     const SRC: &str = "int count(const unsigned char *cell, const int *w) {\n\
@@ -4134,6 +4278,7 @@ fn a_continue_branches_back_to_a_latch_ahead_of_its_header() {
 /// Ten values used in one inner loop live through a second that never reads
 /// them; they give their registers up for its duration, stored ahead of it
 /// and loaded past it, so the second loop's own values touch no frame slot.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_loop_takes_the_registers_of_values_living_through_it() {
     const SRC: &str = "long f(const unsigned char *a, const unsigned char *b, long n, long m,\n\
@@ -4225,6 +4370,7 @@ fn a_loop_takes_the_registers_of_values_living_through_it() {
 /// exit, so its products touch no frame slot. AArch64 runs over a pool of
 /// eight registers a bank, which the loop's values fill as they fill
 /// x86-64's.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_switch_case_takes_the_registers_of_values_living_through_it() {
     const SRC: &str = "typedef unsigned long u;\n\
@@ -4291,6 +4437,7 @@ u f(const unsigned char *ops, long n, const u *o, u *t) {\n\
 /// Twelve values carried around a loop with its counter, its bound and one
 /// temporary hold fifteen general registers at once: the x86-64 banks give
 /// r10 and r11 with the rest, so nothing reaches the frame.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_loop_holding_fifteen_values_keeps_them_in_registers() {
     const SRC: &str = "typedef unsigned long u;\n\
@@ -4322,6 +4469,7 @@ u f(const u *p, long n) {\n\
 /// access's own displacement, composed with the member's offset where the
 /// element's address feeds several members: no `lea` on x86-64, an
 /// unscaled `ldur` / `stur` and no `sub` on AArch64.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_negative_offset_is_the_access_displacement() {
     const SRC: &str = "typedef struct { long u; long tag; } V;\n\
@@ -4347,6 +4495,7 @@ long rd(V *sp) { V *p = sp - 3; return p->u + p->tag; }\n";
 /// The arm `__builtin_expect` predicts against is laid out past the
 /// function's return, in a loop, in straight-line code, and in a function
 /// dispatching through computed `goto`, whose CFG is irreducible.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn an_arm_predicted_against_follows_the_return() {
     const SRC: &str = "#define unlikely(x) __builtin_expect(!!(x), 0)\n\
@@ -4384,6 +4533,7 @@ end: return acc;\n\
 /// Stores that tile a word with one value and zeros beside it, or with
 /// constants only, are one store of the word: a union written through a
 /// narrower member, a flag beside its tag, and a constant initializer.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn stores_tiling_a_word_are_one_store() {
     const SRC: &str = "typedef union { int i; long l; } U;\n\
@@ -4410,6 +4560,7 @@ void consts(struct S *s) { *s = (struct S){ 1, 2, 3, 4 }; }\n";
 /// A vector whose every lane is the lane at one shift of a wider vector is
 /// that vector's part: a 128-bit half of a 256-bit one is its low register
 /// or one `vextracti128`, an 8-byte half of a 16-byte one one lane move.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_vector_of_another_vectors_lanes_is_its_part() {
     const SRC: &str = "typedef long long v4l __attribute__((vector_size(32)));\n\
@@ -4437,6 +4588,7 @@ i2 g(i4 a, i2 b) { return top(a) + b; }\n";
 /// A vector written lane by lane over every byte reads nothing under its
 /// first lane: that lane loads into the result's register, which holds no
 /// value yet, with no zero or copy ahead of it.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_vector_built_lane_by_lane_starts_from_nothing() {
     const SRC: &str = "typedef unsigned char u8x16 __attribute__((vector_size(16)));\n\
@@ -4460,6 +4612,7 @@ u8x16 load16(const unsigned char *p) {\n\
 /// The members of a structure of two 8-byte vectors, read back where it was
 /// built, are the vectors' registers: the copy of the structure moves each
 /// cell as an integer, and its bits come back to the vector file unchanged.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_pair_of_8_byte_vectors_reads_back_its_registers() {
     const SRC: &str = "typedef signed char c8 __attribute__((vector_size(8)));\n\
@@ -4477,6 +4630,7 @@ c8 sum(c8 a, c8 b) { c8x2 r = mk(a, b); return r.v[0] + r.v[1]; }\n";
 /// A pair of 8-byte vectors returned in a structure and copied out stores
 /// each vector from its register: the copy's 64-bit reloads of the
 /// doubles just stored read those registers.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_pair_of_8_byte_vectors_stores_from_its_registers() {
     const SRC: &str = "typedef signed char c8 __attribute__((vector_size(8)));\n\
@@ -4493,6 +4647,7 @@ void pair(c8x2 *o, const c8 *a, const c8 *b) { *o = mk(*a, *b); }\n";
 
 /// A lane written from memory or written to it moves through the pointer
 /// alone: `ld1` / `st1` of the lane, and `str` of the low lane's width.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a_lane_load_or_store_is_one_instruction() {
     const SRC: &str = "typedef unsigned short u16x8 __attribute__((vector_size(16)));\n\
@@ -4516,6 +4671,7 @@ void st0(float *p, f4 v) { *p = v[0]; }\n";
 /// A vector of one scalar lane over zeros is the scalar's move into the
 /// vector register, which clears the bytes above it: the zero under it is
 /// never materialized.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_scalar_in_a_zero_vector_is_one_move() {
     const SRC: &str = "typedef unsigned u4 __attribute__((vector_size(16)));\n\
@@ -4536,6 +4692,7 @@ d2 dz(double x) { return (d2){x}; }\n";
     m.finish();
 }
 
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_signed_word_load_can_supply_its_only_unsigned_cast() {
     const SRC: &str = "
@@ -4553,6 +4710,7 @@ fn a_signed_word_load_can_supply_its_only_unsigned_cast() {
     assert!(x64(SRC, "two").iter().any(|i| i.op == 0x63 && i.rex_w()));
 }
 
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_index_add_extends_a_single_use_word() {
     const SRC: &str = "
@@ -4579,6 +4737,7 @@ fn a64_index_add_extends_a_single_use_word() {
 
 /// Volatile stores keep the producer and its only reader more than
 /// four tape positions apart. The index and the multiply can still fold.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_in_place_folds_cross_independent_stores() {
     const SRC: &str = "
@@ -4617,6 +4776,7 @@ fn a64_in_place_folds_cross_independent_stores() {
     }
 }
 
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_masked_arithmetic_with_a_materialized_constant() {
     const SRC: &str = "
@@ -4635,6 +4795,7 @@ fn a64_masked_arithmetic_with_a_materialized_constant() {
     assert_eq!(pair[2], 0x2A00_03E0);
 }
 
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_masked_arithmetic_writes_a_word_directly() {
     const SRC: &str = "
@@ -4668,6 +4829,7 @@ fn a64_masked_arithmetic_writes_a_word_directly() {
 /// A 32-bit unsigned rotate by a constant is the 32-bit rotate
 /// instruction: `ror w0, w0, #2` and `rorl $2, %eax`; by a runtime count
 /// to the left, the rotate right by its negation.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_32_bit_rotate_is_one_instruction() {
     const SRC: &str = "unsigned r(unsigned x) { return x << 30 | x >> 2; }\n\
@@ -4693,6 +4855,7 @@ unsigned v(unsigned x, unsigned n) { return x << n | x >> (32 - n); }\n";
 /// the code generator's x86-64-v3 baseline allows: the result forms in its
 /// register with no copy of a source first, including a subtraction whose
 /// result takes the second operand's register, and an SSE intrinsic's row.
+#[cfg(all(badc_x86_64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn a_vector_operation_writes_its_result_directly() {
     const SRC: &str = "#include <emmintrin.h>\n\
@@ -4718,6 +4881,7 @@ __m128i isub(__m128i a, __m128i b) { return _mm_sub_epi32(b, a); }\n";
 /// truncated: the floor idiom `(a < (int)a) ? (int)a - 1 : (int)a` takes no
 /// `sxtw`, and compares against `frintz` rather than `scvtf` of the
 /// integer.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a_float_to_int_conversion_needs_no_sign_extension() {
     const SRC: &str = "int ff(float a) { int ai = (int)a; return (a < ai) ? ai - 1 : ai; }\n";
@@ -4738,6 +4902,7 @@ fn a_float_to_int_conversion_needs_no_sign_extension() {
 /// halves -- the low one in both lanes and the high one inserted over it --
 /// rather than an immediate move and an insert per lane; equal halves are
 /// one broadcast.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_vector_of_constant_lanes_is_its_two_halves() {
     const SRC: &str = "typedef unsigned char u8x16 __attribute__((vector_size(16)));\n\
@@ -4764,6 +4929,7 @@ v4 same(void) { int w = 5; return (v4){w, w + 1, w, w + 1}; }\n";
 /// the lane has the modified-immediate form, `vpxor` for zero, `vpcmpeqd`
 /// for all ones. Each was the operation on a vector built through a
 /// general register.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn constant_vectors_and_their_identities() {
     const SRC: &str = "typedef int v4 __attribute__((vector_size(16)));\n\
@@ -4816,6 +4982,7 @@ v8c f(void) { signed char b = 1; return (v8c){b, 2, 3, 4, 5, 6, 7, (signed char)
 /// AArch64; on x86-64 `vmovd` and `vpbroadcastd`, or one `vbroadcastss`,
 /// and `ret`, at 16 and 32 bytes, from an insert per lane. A lane read of
 /// one is the value.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_vector_of_one_value_is_a_broadcast() {
     const SRC: &str = "typedef int v4si __attribute__((vector_size(16)));\n\
@@ -4853,6 +5020,7 @@ int lane(int x) { v4si v = (v4si){x, x, x, x}; return v[2]; }\n";
 /// A `memcpy` between an 8-byte vector and bytes of any alignment is one
 /// transfer, as a 16-byte one is: `ldr d0, [x0]` or `str d0, [x0]` and
 /// `ret`, and on x86-64 a `movq` and `ret`, from a frame round trip.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn an_8_byte_vector_copied_from_bytes_is_one_transfer() {
     const SRC: &str = "typedef unsigned char u8x8 __attribute__((vector_size(8)));\n\
@@ -4873,6 +5041,7 @@ void st(unsigned char *p, u8x8 v) { __builtin_memcpy(p, &v, 8); }\n";
 /// Under `-mstrict-align` a vector copied from or to bytes moves in the
 /// pieces their alignment allows, `ldrb` and `strb` with no `ldr q` or
 /// `str q`; a vector at its own alignment is one `ldr q`.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn strict_align_splits_a_vector_copy_to_its_alignment() {
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, emit_native_with_options};
@@ -4921,6 +5090,7 @@ u8x16 ldv(const u8x16 *p) { return *p; }\n";
 /// a store, `vzeroupper` and `ret`. A sum over an array keeps
 /// its accumulator in a register across the loop, with no store before the
 /// one after it.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn ymm_vector_arithmetic_stays_in_registers() {
     const SRC: &str = "typedef int v8i __attribute__((vector_size(32)));\n\
@@ -4953,6 +5123,7 @@ v8i acc(const v8i *p, int n) { v8i s = {0}; for (int i = 0; i < n; i++) s = s + 
 /// access; a lane of a ymm value is `vextracti128` and `vpextrd`. Each went
 /// through the vector's stack slot, the lane stored and the whole vector
 /// reloaded.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn vector_lanes_stay_in_registers() {
     const SRC: &str = "typedef long long v2l __attribute__((vector_size(16)));\n\
@@ -4996,6 +5167,7 @@ long sx(v8s v) { return v[3]; }\n";
 /// `vinserti128`, writes into both halves of a loaded vector take each half
 /// out once and put it back once, and a read of the low half reads the
 /// register. Each lane access took its half out (and a write put it back).
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn ymm_lane_writes_chain_per_half() {
     const SRC: &str = "typedef long long v4l __attribute__((vector_size(32)));\n\
@@ -5035,6 +5207,7 @@ int none(const v4l *a, const v4l *b) {\n\
 /// frame region reads the template the constructor's literal was copied
 /// from, a copy of a frame range one fill covers carrying that fill. The
 /// packs clamped in line on lanes read from the stack.
+#[cfg(all(badc_x86_64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn constant_mmx_packs_fold_through_parameter_copies() {
     const SRC: &str = "#include <pmmintrin.h>\n\
@@ -5067,6 +5240,7 @@ int main(void) { return mmx(); }\n";
 /// `vadd_s32(a, b)` returned is `add v0.2s, v0.2s, v1.2s` and `ret`. The
 /// result went through the frame twice, once as a `double` and once as an
 /// integer word.
+#[cfg(all(badc_aarch64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn an_8_byte_neon_vector_crosses_calls_in_its_register() {
     const SRC: &str = "#include <arm_neon.h>\n\
@@ -5086,6 +5260,7 @@ float32x4_t add4(float32x4_t a, float32x4_t b) { return vaddq_f32(a, b); }\n";
 /// local are a `vmovups` from their image, with no stack copy. The
 /// constructor was a call building the vector byte by byte, and the local
 /// took two 16-byte copies to the stack and a 32-byte load from it.
+#[cfg(all(badc_x86_64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn constant_vectors_are_one_load() {
     const SRC: &str = "#include <immintrin.h>\n\
@@ -5121,6 +5296,7 @@ void x(__m256i *p, int n) {\n\
 /// the lanes is spliced at both of its call sites: the bodies the inliner
 /// measures hold one instruction per lane write, the 128-bit part split
 /// coming after it.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn lane_wise_vector_helpers_inline_before_the_part_split() {
     const SRC: &str = "typedef long long v4l __attribute__((vector_size(32)));\n\
@@ -5137,6 +5313,7 @@ int f(const v4l *p) { return tc(p[0], p[1]) + tnzc(p[1], p[2]); }\n";
 /// splice has grown the caller's frame: the frame-growth bound counts its
 /// parameter and the vectors it builds as values, as they are once
 /// spliced, not as the frame cells they occupy before.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn by_value_vector_helpers_inline_at_every_site() {
     const SRC: &str = "typedef long long v4l __attribute__((vector_size(32)));\n\
@@ -5157,6 +5334,7 @@ int f(const v4l *p) { return hs(p[0]) + hs(p[1]); }\n";
 /// `_mm256_adds_epu8` over an array keeps its accumulator in a register,
 /// with no store in the loop. Each was the SSE instruction on each half,
 /// its operands split and joined through memory.
+#[cfg(all(badc_x86_64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn avx2_intrinsics_are_ymm_instructions() {
     const SRC: &str = "#include <immintrin.h>\n\
@@ -5184,6 +5362,7 @@ int mask(const __m256i *p) { return _mm256_movemask_epi8(_mm256_shuffle_epi8(p[0
 /// round loop over four `__m128i` parameters makes no memory access. Each
 /// intrinsic read its operands from the frame and wrote its result back,
 /// 85 instructions where it is now 19.
+#[cfg(all(badc_x86_64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn sse_intrinsic_values_stay_in_registers() {
     const SRC: &str = "#include <emmintrin.h>\n\
@@ -5210,6 +5389,7 @@ __m128i round4(__m128i a, __m128i b, __m128i c, __m128i d, int n) {\n\
 /// The 8-byte `<arm_neon.h>` forms and 4- and 8-byte `w` outputs pass their
 /// values in SIMD registers: each function is its instructions and `ret`,
 /// with no frame.
+#[cfg(all(badc_aarch64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn eight_byte_simd_values_take_no_frame() {
     const SRC: &str = "#include <arm_neon.h>\n\
@@ -5269,6 +5449,7 @@ float sqrt_s(float x) { float r; __asm__(\"fsqrt %s0, %s1\" : \"=w\"(r) : \"w\"(
 /// and by a phi income through a split edge is set again after the call:
 /// no callee-saved register holds one, `ret` and `flag` save none, and
 /// `fm` builds its constant after the call.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn constant_read_past_a_call_is_set_again_after_it() {
     const SRC: &str = "long f(long);\n\
@@ -5338,6 +5519,7 @@ int flag(long x) { int ok = 1; if (f(x)) ok = 0; return ok; }\n";
 /// An indirect call whose target sits in a register the argument moves
 /// leave alone calls through it: no copy to a scratch, no spill. Here the
 /// target survives the first call in a callee-saved register.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_indirect_call_takes_its_target_in_place() {
     const SRC: &str = "long twice(long (*f)(long, long, long, long, long, long, long), long x) {\n\
@@ -5358,6 +5540,7 @@ return a + f(x, 6, 5, 4, 3, 2, 1);\n}\n";
 
 /// A negated floating constant is a constant: no sign flip at run time,
 /// for a literal, a float, a stored zero and an inlined negation.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn negated_floating_constant_is_folded() {
     const SRC: &str = "double f(void) { return -2.5; }\n\
@@ -5384,6 +5567,7 @@ double k(void) { return neg(1.5); }\n";
 
 /// A floating comparison that an `int` result carries into a branch
 /// fuses into the branch: no flag materialized, masked and retested.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn floating_compare_through_an_int_result_fuses_into_the_branch() {
     const SRC: &str = "static int lt(double a, double b) { return a < b; }\n\
@@ -5439,6 +5623,7 @@ fn a64_literal_load(ws: &[u32], single: bool) -> bool {
 /// register they read: `fmov #imm8` in its own precision, `movi` for +0.0,
 /// one integer move and a transfer for a pattern one move builds, and a
 /// read-only literal past that -- also as a select's arm.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_floating_constants_are_built_in_fp_registers() {
     const SRC: &str = "double imm(double x) { return x * 2.5 + 1.0; }\n\
@@ -5492,6 +5677,7 @@ double phi(int c) { return c ? 2.5 : 0.001; }\n";
 /// arm of a select -- is built in the FP register file: nothing defines it
 /// in a general register. `k` becomes a select; the three-way join of `k3`
 /// keeps a phi over a select.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_constant_only_a_phi_reads_has_no_definition() {
     const SRC: &str = "double k(int c, double y) { double r = c ? 1.0 : 0.001; return r * y; }\n\
@@ -5507,6 +5693,7 @@ double k3(int c, double y) { double r = c == 1 ? 1.0 : c == 2 ? 0.5 : 0.001; ret
 
 /// The negative side: a constant an integer store also reads keeps its
 /// general register, and the floating reader takes a transfer of it.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_constant_with_an_integer_reader_stays_in_a_general_register() {
     const SRC: &str = "double m(double x, long *p) { *p = 0x4004000000000000; return x * 2.5; }\n";
@@ -5530,6 +5717,7 @@ fn a64_fp_arith_regs(w: u32) -> Option<[u32; 3]> {
 /// Twelve floating values live at once take the volatile registers past
 /// the argument ones -- d19..d31 on AArch64, xmm8..xmm12 on System V
 /// x86-64 -- before a callee-saved register that costs a save, or a spill.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn floating_pressure_takes_the_volatile_registers_first() {
     const SRC: &str = "double spread(double a, double b) {\n\
@@ -5654,6 +5842,7 @@ int l(unsigned long long x) { return __builtin_parityll(x); }\n";
 /// AArch64 counts with `clz`, `rbit` + `clz` and `cnt` + `addv` through a
 /// SIMD register, in the `W` forms for the 32-bit builtins: a zero operand
 /// gives the register width with no further instruction.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_bit_counts_take_the_count_instructions() {
     let mut m = Misses::default();
@@ -5692,6 +5881,7 @@ fn a64_bit_counts_take_the_count_instructions() {
 /// x86-64 counts with `bsr` / `bsf` and `popcnt` at the builtin's operand
 /// size, never `lzcnt` / `tzcnt`: a zero operand sets ZF, and `cmovz` then
 /// takes `2 * bits - 1` into the `xor bits - 1` for clz, `bits` for ctz.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_bit_counts_take_the_base_instructions() {
     let obj = object_at(COUNTS, Target::LinuxX64, true);
@@ -5887,6 +6077,7 @@ fn a64_mul(w: u32) -> bool {
 /// AArch64 negates with one `neg`: no constant register, no multiply.
 /// The folds that reach the same instruction -- `0 - x`, `x * -1` -- land
 /// there too, and the ones that cancel it leave nothing behind.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_negation_takes_one_neg() {
     let mut m = Misses::default();
@@ -5938,6 +6129,7 @@ return c ? d : 0;\n}\n";
 
 /// The branch or conditional move reads flags a test or a compare set,
 /// never the ones the intervening `negq` left.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_negation_does_not_fuse_a_comparison_into_the_branch() {
     let insns = x64(NEG_IN_FLAG_WINDOW, "guard");
@@ -5962,6 +6154,7 @@ fn x64_negation_does_not_fuse_a_comparison_into_the_branch() {
 /// compare; two values chosen by one compare or one bit test read its
 /// flags; and x86-64 reads a floating `!=` with `cmovne` and `cmovp`. No
 /// `cset` / `setcc` materializes a condition and no zero test reads one.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn short_branch_choosing_values_is_a_select() {
     const SRC: &str = "long count_below(const int *p, int n, int k) {\n\
@@ -6032,6 +6225,7 @@ long pick_ne(double x, double y, long a, long b) { long r = b; if (x != y) r = a
 /// x16 / x17), and `r` stores nothing. `w` writes its parameter only
 /// through its own accesses, so the copy stays and its loop touches no
 /// memory.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_by_reference_parameter_is_used_in_place() {
     const SRC: &str = "struct S { long a, b, c; };\n\
@@ -6068,6 +6262,7 @@ long w(struct S s) { long t = 0; for (; s.a < s.b; s.a++) t += s.c; return t; }\
 /// An atomic read-modify-write whose prior contents nothing reads is one
 /// locked operation on the object, a constant operand its immediate: no
 /// `xadd`, no `cmpxchg` retry, and nothing else but the return.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_unread_atomic_update_is_one_locked_operation() {
     const SRC: &str = "void add1(long *p) { __atomic_fetch_add(p, 1, __ATOMIC_SEQ_CST); }\n\
@@ -6097,6 +6292,7 @@ void xorb(unsigned char *p) { __atomic_fetch_xor(p, 0x81, __ATOMIC_SEQ_CST); }\n
 /// A constant whose register still holds it from an earlier definition of
 /// the same constant in the block is not set again: `return a` after
 /// `*p = 200` reads the 200 the store took from x0.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_constant_its_register_holds_is_not_set_again() {
     const SRC: &str = "int f(void) { int a; int *p; a = 100; p = &a; *p = 200; return a; }\n";
@@ -6109,6 +6305,7 @@ fn a64_constant_its_register_holds_is_not_set_again() {
 /// A floating comparison of two constants neither of which is a NaN folds,
 /// since it raises no exception and its result is fixed, at either
 /// precision; one with a NaN operand keeps its compare.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn floating_comparison_of_constants_folds() {
     const SRC: &str = "int gt(void) { return __builtin_isgreater(2.0, 1.0); }\n\
@@ -6140,6 +6337,7 @@ int nan(void) { return __builtin_isless(__builtin_nan(\"\"), 1.0); }\n";
 /// The members of a by-value struct an inlined helper reads are constants
 /// once sroa splits the object; they fold before the FMA matcher fuses the
 /// multiply and add, so the function returns the constant.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn constant_members_of_an_inlined_by_value_struct_fold_before_fma() {
     const SRC: &str = "struct p { float a, b; };\n\
@@ -6154,6 +6352,7 @@ fn constant_members_of_an_inlined_by_value_struct_fold_before_fma() {
 /// A table address the call-free first loop reads is set before it, even
 /// though setting the second loop's before it would hold a callee-saved
 /// register across its calls, which rejects the whole plan.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_call_free_loop_keeps_its_hoisted_address() {
     const SRC: &str = "extern void g(int);\n\
@@ -6175,6 +6374,7 @@ int f(const unsigned char *p, int n) {\n\
     assert!(!ws[first].iter().any(|&w| adrp(w)), "{ws:08x?}");
 }
 
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_a_movabs_reciprocal_hoists_out_of_a_call_free_loop() {
     const SRC: &str = "\
@@ -6239,6 +6439,7 @@ fn compile_growth(
 
 /// The tests that time a pass against a larger input; the test runner
 /// runs them apart from the rest, one at a time.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 mod scaling {
     use super::*;
 
@@ -6625,7 +6826,7 @@ fn block_scoped_locals_take_live_lists_at_o0() {
     }
     src.push_str("    return s;\n}\n");
     let before = thread_state::work().coalesce_listed;
-    assert!(!object_at(&src, Target::LinuxX64, false).is_empty());
+    assert!(!object_at(&src, super::test_elf_target(), false).is_empty());
     assert_eq!(thread_state::work().coalesce_listed - before, 1);
 }
 
@@ -6676,6 +6877,7 @@ fn locals_colored_by_spans_keep_their_values() {
 /// loop's header: it walks back from the header and ahead only through
 /// what that reached, so the walks stay in the loop's own blocks, where
 /// each covered the rest of the function.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn the_blocks_between_a_hoist_and_its_loop_are_found_inside_the_loop() {
     use core::fmt::Write;
@@ -6703,6 +6905,7 @@ fn the_blocks_between_a_hoist_and_its_loop_are_found_inside_the_loop() {
 /// forward only, so each link took a pass of its own and the analyses
 /// built for it: 4,000 links took 7.7 s at -O. The scan returns to a
 /// threaded predecessor, and the passes do not grow with the chain.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_chain_of_merges_threads_in_one_pass() {
     let passes = |n: usize| {
@@ -6727,6 +6930,7 @@ fn a_chain_of_merges_threads_in_one_pass() {
 /// with, a copy that grew with the line: 8,000 `&&` operands took 1.55 s
 /// at -O and take 0.31 s. The copies left are those of a block with two
 /// heirs, and do not grow with the line.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_line_of_blocks_hands_its_forwarding_state_along() {
     let copies = |n: usize| {
@@ -6750,6 +6954,7 @@ fn a_line_of_blocks_hands_its_forwarding_state_along() {
 /// and a phi a variable. Walked for each edge, its lists cost the square of
 /// the labels (8,000 of 16 variables: 20.2 s at -O, now 3.74 s); the entries
 /// searched, read, and asked about grow with the labels.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_wide_merge_is_not_walked_for_each_edge() {
     const VARS: usize = 16;
@@ -6838,6 +7043,7 @@ fn values_carried_around_a_loop(n: usize) -> String {
     ),
     all(target_os = "macos", target_arch = "aarch64"),
 ))]
+#[cfg(feature = "optimizer")]
 #[test]
 fn values_carried_around_a_loop_keep_their_values_out_of_the_graph() {
     use crate::{Compiler, NativeOptions, jit_run_with_options};
@@ -6855,6 +7061,7 @@ fn values_carried_around_a_loop_keep_their_values_out_of_the_graph() {
 
 /// A loop carrying thousands of values had an edge for each pair (4,000:
 /// 5.46 s, 1.9 GB). Four times the values list at most eight times the pairs.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 #[cfg_attr(debug_assertions, ignore = "release builds run it")]
 fn the_graph_of_a_loop_grows_with_the_values_it_carries() {
@@ -6873,6 +7080,7 @@ fn the_graph_of_a_loop_grows_with_the_values_it_carries() {
 /// With more live values than x86-64 has registers, sites starve for scratch
 /// and the allocator colors in rounds. A round repeats the coloring alone:
 /// 12 colorings here, which took 12 analyses and take 1.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn scratch_rounds_color_over_one_analysis() {
     let vars: Vec<String> = (0..64).map(|j| format!("v{j}")).collect();
@@ -6904,6 +7112,7 @@ fn scratch_rounds_color_over_one_analysis() {
 /// copies; past the bound the function is allocated once, then once per
 /// transformation: on x86-64 the loads, the pure copies and the split,
 /// and on AArch64 the materials, the loads and the pure copies.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_large_function_takes_one_trial_per_transformation() {
     use core::fmt::Write;
@@ -6946,6 +7155,7 @@ fn a_large_function_takes_one_trial_per_transformation() {
 /// its own computed ahead of it, the calls visit one entry in all, where a
 /// scan of the cache per call visits every value the block computed
 /// before it (two million here). Counted in cache entries visited.
+#[cfg(badc_x86_64)]
 #[test]
 fn a_call_drops_only_the_cached_operand_free_values() {
     use core::fmt::Write;
@@ -7039,14 +7249,16 @@ fn wide_block_growth(
 /// Either target's -O build sizes the frame for both 8-byte units of each
 /// crowded vector's slot, which a debug build checks as it computes the
 /// slot's offset.
+#[cfg(feature = "optimizer")]
 #[test]
 fn crowded_vectors_take_slots_the_frame_holds() {
     let src = super::crowded_vectors_across_a_call_source();
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         object_at(&src, target, true);
     }
 }
 
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn splitting_a_wide_block_examines_each_value_once() {
     let before = thread_state::work().sroa_unread_scan;
@@ -7064,6 +7276,7 @@ fn splitting_a_wide_block_examines_each_value_once() {
 /// visits stay within a few per site (1 and 12 here), where a walk per
 /// edge visits every block of the function per site. Counted in blocks
 /// visited, which no host load moves.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn threaded_edges_settle_reachability_per_component() {
     use core::fmt::Write;
@@ -7096,6 +7309,7 @@ fn threaded_edges_settle_reachability_per_component() {
 /// A computed-goto dispatch is a cycle entered at every label, no natural
 /// loop. The table address its dispatches read is set once, ahead of the
 /// cycle, where the entry's own dispatch reads it too.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn computed_goto_dispatch_sets_its_table_address_once() {
     const SRC: &str = "int run(const unsigned char *pc, int acc) {\n\
@@ -7113,6 +7327,7 @@ halt: return acc;\n}\n";
 /// A select or a branch on an `int` parameter tests its low word, so the
 /// parameter takes no entry sign extension; one the function also reads
 /// at 64 bits keeps it.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn int_condition_is_tested_in_its_low_word() {
     const SRC: &str = "long sel(long x, int c) { long r = x + 1; if (c) r = x; return r; }\n\
@@ -7136,6 +7351,7 @@ long both(long x, int c) { long y = c ? x : 5; return y + c; }\n";
 /// compare on x86-64, at the load's width, as a branch does: no register
 /// load and `test`. In `count` the load precedes the arm's increment and
 /// moves with the comparison past it.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_select_on_a_loaded_zero_test_compares_memory() {
     const SRC: &str = "long nz(const int *p, long a, long b) { return *p ? a : b; }\n\
@@ -7159,6 +7375,7 @@ long count(const char *p, int n) {\n\
 
 /// A branch on `islessgreater` reads the `fcmp` flags with two `b.cond`,
 /// one for each condition that takes it: no `cset` / `csinc` and no `cbz`.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_islessgreater_branches_on_the_flags() {
     const SRC: &str = "extern void hit(void);\n\
@@ -7183,6 +7400,7 @@ void g(double a, double b) { if (!__builtin_islessgreater(a, b)) hit(); }\n";
 /// A store to a local nothing reads once the forwarding replaced its load
 /// goes, and the frame with it; a local whose address a call receives
 /// keeps its stores.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_store_to_a_local_nothing_reads_goes() {
     const SRC: &str = "int f(void) { int a; int *p; a = 100; p = &a; *p = 200; return a; }\n\
@@ -7198,6 +7416,7 @@ long g(void) { long a[2]; a[0] = 1; a[1] = 2; return use(a); }\n";
 
 /// A multiply by `2^k + 1` is one `add xd, xn, xn, lsl #k` on AArch64,
 /// with no constant to build and no `mul`.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_multiply_by_power_of_two_plus_one_is_a_shifted_add() {
     const SRC: &str = "long m3(long x) { return x * 3; }\n\
@@ -7221,6 +7440,7 @@ int m33(int x) { return x * 33; }\n";
 }
 
 /// x86-64 negates with `neg`, never the three-operand `imul` by -1.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_negation_takes_neg() {
     // `F7 /3` is NEG r/m; `69` / `6B` / `0F AF` are the IMUL forms.
@@ -7251,6 +7471,7 @@ fn x64_negation_takes_neg() {
 
 /// x86-64 complements a register with `not`, never `xor` by -1, whether
 /// the source spells `~x` or `x ^ -1`.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_complement_takes_not() {
     const SRC: &str = "long cpl(long x) { return ~x; }\n\
@@ -7282,6 +7503,7 @@ int clz_any(unsigned x) { return __builtin_clz(x); }\n";
 /// The x86-64 zero guard -- the width constant and the `cmovz` that takes
 /// it when `bsf` / `bsr` leave the destination undefined -- is emitted
 /// only where the operand can be zero.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_count_drops_the_zero_guard_over_a_nonzero_operand() {
     let obj = object_at(COUNT_GUARDS, Target::LinuxX64, true);
@@ -7306,6 +7528,7 @@ fn x64_count_drops_the_zero_guard_over_a_nonzero_operand() {
 
 /// AArch64's `clz` / `rbit` + `clz` are total, so the non-zero fact
 /// changes nothing there: both operand shapes take the same count.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_counts_are_the_same_over_a_nonzero_operand() {
     let mut m = Misses::default();
@@ -7327,6 +7550,7 @@ fn a64_counts_are_the_same_over_a_nonzero_operand() {
 /// A function whose locals all come from the callees it inlines has its
 /// frame compacted like any other: the spliced slots the promotion leaves
 /// unreferenced are dropped and the live-disjoint ones share.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_frame_built_only_by_inlining_is_compacted() {
     let mut src = String::from(
@@ -7371,6 +7595,7 @@ fn a_frame_built_only_by_inlining_is_compacted() {
 /// instances of one callee's object around another's share with it. The
 /// callees are `always_inline`, as their frames are past the
 /// large-stack-frame bound of the caller's.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn escaped_block_scope_objects_in_a_loop_share_a_slot() {
     const SRC: &str = "struct big { char buf[600]; };\n\
@@ -7413,6 +7638,7 @@ fn escaped_block_scope_objects_in_a_loop_share_a_slot() {
 /// A call's aggregate result temporary ends with its full expression
 /// (C17 6.2.4p8), so the temporaries of successive statements share
 /// storage even where an address of one reaches a phi.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn call_result_temporaries_of_successive_statements_share_a_slot() {
     const SRC: &str = "struct fx { long v; };\n\
@@ -7441,6 +7667,7 @@ fn call_result_temporaries_of_successive_statements_share_a_slot() {
 /// into the cycle a call: a caller that walks a tree through two mutually
 /// recursive helpers takes one level of them, not the recursion unrolled
 /// to the round limit.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn an_inlined_call_cycle_is_not_unrolled() {
     const SRC: &str = "struct node { struct node *next, *child; int type, start, num; };\n\
@@ -7463,6 +7690,7 @@ fn an_inlined_call_cycle_is_not_unrolled() {
 /// A constant passed on the stack is set from its encoding by the call's
 /// marshaling, so a call with more constant arguments than registers holds
 /// none of them in a register ahead of it and spills none.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn constant_stack_arguments_take_no_register() {
     let args: String = (0..128).map(|i| format!(", {}", i % 64)).collect();
@@ -7511,6 +7739,7 @@ fn constant_stack_arguments_take_no_register() {
 /// per bank and the parameters live across the call, they took spill slots,
 /// a store each and a reload into the argument register; now none is
 /// loaded ahead of the call.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn register_arguments_the_call_sets_take_no_slot() {
     const SRC: &str = "void sink(char *p, char *q, char *r, long k, long j, long v);\n\
@@ -7582,6 +7811,7 @@ fn register_arguments_the_call_sets_take_no_slot() {
 /// set by the call's marshaling, RIP-relative on x86-64 and by an `adrp` /
 /// `add` pair on AArch64, with nothing loaded into an argument register
 /// ahead of the call, under two registers per bank.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn address_arguments_the_call_sets_take_no_slot() {
     const SRC: &str = "int table[4];\n\
@@ -7637,6 +7867,7 @@ fn address_arguments_the_call_sets_take_no_slot() {
 /// AArch64: a local's address one `sub` from fp reaches, read by a call
 /// ahead of a loop and by one inside it, is set by each call; no
 /// callee-saved register holds it across the loop.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a_near_local_address_is_set_by_each_call() {
     const SRC: &str = "void use(char *p, int i);\nvoid init(char *p);\n\
@@ -7676,6 +7907,7 @@ fn a_near_local_address_is_set_by_each_call() {
 /// followed, across one instruction naming neither, by a store of that
 /// register back into the slot. The fixture's vector lanes keep the
 /// scratch pair borrowed from one lane to the next.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_borrowed_scratch_is_not_reloaded_to_be_stored_back() {
     const SRC: &str = include_str!("../../../tests/fixtures/c/values_saved_around_calls.c");
@@ -7706,6 +7938,7 @@ fn a_borrowed_scratch_is_not_reloaded_to_be_stored_back() {
 /// legacy SSE instruction: a run of `movsd` / `addsd` / `mulsd` took 150 ms
 /// against 23 on a Ryzen 7 3700X. In layout order no legacy SSE instruction
 /// follows a 256-bit one without a `vzeroupper` between them.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn the_code_after_a_vector_loop_runs_with_the_upper_halves_clean() {
     const SRC: &str = "double f(double *a, int n, double x) {\n\
@@ -7739,6 +7972,7 @@ fn the_code_after_a_vector_loop_runs_with_the_upper_halves_clean() {
 /// predecessors' edge moves have set when the loop header is entered: no
 /// `vzeroupper` stands inside a loop running 256-bit code, where it would
 /// clear the upper lanes of the running sum on every iteration.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn no_upper_clear_falls_inside_a_vector_loop() {
     const SRC: &str = "int sum(const int *a, int n) {\n\
@@ -7774,6 +8008,7 @@ fn no_upper_clear_falls_inside_a_vector_loop() {
 /// 256-bit instruction; a vector loop with no running sum, dirty again on
 /// every iteration, clears at its exit, outside the remainder loop it runs
 /// into. Each function clears once.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn no_loop_runs_an_upper_clear() {
     const SRC: &str = "long long f(const long long *x, int n) {\n\
@@ -7815,6 +8050,7 @@ fn no_loop_runs_an_upper_clear() {
 /// AArch64: a select's zero arm is `xzr`: no register holds the constant
 /// and no instruction sets it, so each function is the compare, the
 /// `csel` reading `xzr`, and the return, with the subtraction ahead.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a_zero_select_arm_reads_the_zero_register() {
     const SRC: &str = "long clamp(long a, long b) { return a > b ? 0 : a - b; }\n\
@@ -7833,6 +8069,7 @@ fn a_zero_select_arm_reads_the_zero_register() {
 /// AArch64: a data address evaluated ahead of a conditional argument and
 /// read by the call alone is set by the call, an `adrp` / `add` pair into
 /// x0 just before the `bl`, not held in a register across the branch.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn an_address_one_call_reads_is_set_by_it() {
     const SRC: &str = "void sink(const char *a, const char *b, long k);\n\
@@ -7862,6 +8099,7 @@ fn an_address_one_call_reads_is_set_by_it() {
 /// none, so the stack is the array, the frame's own 16 bytes, and the
 /// call target, which a variadic call filling every argument register
 /// keeps in a pushed callee-saved register or in a slot.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn local_array_stack_arguments_take_no_register() {
     let args: String = (0..63).map(|i| format!(", tmp[{i}]")).collect();
@@ -7890,6 +8128,7 @@ fn local_array_stack_arguments_take_no_register() {
 /// time, as an integer argument or result computed from it is: a function
 /// that computes no floating-point value at run time compiles under
 /// `-mno-sse` / `-mgeneral-regs-only`, at -O0 and -O.
+#[cfg(feature = "optimizer")]
 #[test]
 fn constant_floating_point_arithmetic_needs_no_fp_registers() {
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, emit_native_with_options};
@@ -7897,7 +8136,7 @@ fn constant_floating_point_arithmetic_needs_no_fp_registers() {
                        ms(const unsigned int m) { return m; }\n\
                        unsigned long delay(void) { return ms(1.5 * 3000); }\n\
                        unsigned int half(void) { return 9.0 / 2 - 0.25f * 2; }\n";
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         for optimize in [false, true] {
             let program = Compiler::with_options(
                 SRC.to_string(),
@@ -7927,6 +8166,7 @@ fn constant_floating_point_arithmetic_needs_no_fp_registers() {
 /// `-mgeneral-regs-only` keeps the AArch64 population count off the SIMD
 /// registers: the general-register reduction, at both widths. `-mno-sse`
 /// leaves x86-64 its `popcnt`, a general-register instruction.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn popcount_without_fp_registers_uses_none() {
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, emit_native_with_options};
@@ -7975,6 +8215,7 @@ fn popcount_without_fp_registers_uses_none() {
 /// to the 32-bit operand leaves no mask, while a mask inside the width, a
 /// mask feeding the 64-bit count, and the zero extension of a 32-bit
 /// parameter into it all stay.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_count_reads_its_operand_at_its_width() {
     const SRC: &str = "int word(unsigned long long x) { return __builtin_popcount(x); }\n\
@@ -8017,6 +8258,7 @@ int wide(unsigned x) { return __builtin_popcountll(x); }\n";
 /// The count's range is `0..=bits`: a comparison with the width stays, one
 /// past it folds, and an inlined count of a constant folds to the width at
 /// 0 and to the width's set bits at all-ones.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_count_ranges_over_zero_to_the_width() {
     const SRC: &str = "int full(unsigned x) { return __builtin_clz(x) == 32; }\n\
@@ -8069,6 +8311,7 @@ long zeros(void) {\n\
 /// A count between a comparison and its branch: AArch64's count instructions
 /// leave the flags alone, so the comparison still feeds the branch; x86-64's
 /// write them, so the comparison is materialized ahead of the count.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_count_keeps_the_flags_only_on_aarch64() {
     const SRC: &str = "long pick(long a, long b, unsigned x) {\n\
@@ -8101,6 +8344,7 @@ fn a_count_keeps_the_flags_only_on_aarch64() {
 /// Counts of one value keep their operators: the builder's cache and the
 /// value numbering key the operator, so a leading, trailing and set-bit
 /// count of one operand stay three instructions.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn counts_of_one_value_do_not_merge() {
     const SRC: &str = "int trio(unsigned x) {\n\
@@ -8187,6 +8431,7 @@ const KEEP: &str = "void sink(double *);\n\
 
 /// A load through the address of a local slot reads the slot directly: the
 /// frame offset folds into the load, so no address is materialized.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_load_through_a_local_address_folds_the_frame_offset() {
     let mut m = Misses::default();
@@ -8220,6 +8465,7 @@ fn a_load_through_a_local_address_folds_the_frame_offset() {
 
 /// An address-taken parameter whose slot the body writes first is stored
 /// once: the prologue's home store has no reader and is dropped.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn an_address_taken_parameter_is_homed_once() {
     let mut m = Misses::default();
@@ -8270,6 +8516,7 @@ const WIDE: &str = "long double wide(double d) { return *(long double *)&d; }\n"
 
 /// The prologue stores a floating parameter out of its own register bank;
 /// the general bank is not a stop on the way to the cell.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_floating_parameter_homes_from_its_own_bank() {
     let mut m = Misses::default();
@@ -8301,6 +8548,7 @@ fn a_floating_parameter_homes_from_its_own_bank() {
 /// The cases the frame-offset fold and the home-store elision must leave
 /// alone: a store narrower than the cell the prologue fills, a volatile
 /// access, and an object whose alignment puts it in the realigned region.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_local_access_folds_only_where_the_slot_form_says_the_same_thing() {
     // `p`'s address escapes and the body writes 4 of the 8 bytes the
@@ -8435,6 +8683,7 @@ const FAR_SLOTS: &str = "void use(void *);\n\
 
 /// An inlined helper's object and the caller's zero-initialized one escape
 /// on paths that do not meet, so the frame holds one copy of 33 cells.
+#[cfg(feature = "optimizer")]
 #[test]
 fn objects_escaping_on_disjoint_paths_share_storage() {
     const SRC: &str = "struct st { unsigned long long v[32]; unsigned sr, cr; };\n\
@@ -8465,6 +8714,7 @@ fn objects_escaping_on_disjoint_paths_share_storage() {
 
 /// A struct an inlined helper returns through the out-pointer, its body
 /// ending in a lifetime marker, is built in the caller's object.
+#[cfg(feature = "optimizer")]
 #[test]
 fn an_out_pointer_return_ending_in_a_marker_is_built_in_place() {
     const SRC: &str = "typedef struct { double a, b, c; } d3;\n\
@@ -8478,6 +8728,7 @@ fn an_out_pointer_return_ending_in_a_marker_is_built_in_place() {
 /// A helper stays out of line until IPSCCP evaluates the call guarding its
 /// large arm; the inline run after IPSCCP splices it, and the caller's local
 /// whose address the helper took is promoted, leaving no frame access.
+#[cfg(feature = "optimizer")]
 #[test]
 fn a_local_passed_to_a_helper_inlined_after_ipsccp_is_promoted() {
     let arm: String = (0..32).map(|i| format!("heavy(k + {i});")).collect();
@@ -8509,6 +8760,7 @@ fn a_local_passed_to_a_helper_inlined_after_ipsccp_is_promoted() {
 /// the prologue left it; with alloca or an asm sp move the base register
 /// captured after the prologue (`mov x19, sp`) addresses it the same way,
 /// where the fp form would build the 4 KiB multiple first.
+#[cfg(all(badc_aarch64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn a64_far_local_is_addressed_off_the_fixed_sp() {
     let mut m = Misses::default();
@@ -8577,6 +8829,7 @@ const FAR_SLOTS_X19_ASM: &str = "void use(void *);\n\
 /// past fp's unscaled reach, while the array itself is reached through
 /// one address: the slots' reloads are what selects the locals base,
 /// which then addresses each of them in one instruction.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_far_spill_slots_select_the_locals_base() {
     const SRC: &str = "void use(void *p, void *q);\n\
@@ -8634,6 +8887,7 @@ fn a64_load_off_sp(w: u32) -> bool {
 /// pointer in its teardown (`mov sp, x29` / `leave`), so sp is
 /// re-established at the frame bottom first only for restores that
 /// address from it: none where the frame saves no register.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn dynamic_frame_resets_sp_only_for_sp_relative_restores() {
     let mut m = Misses::default();
@@ -8678,6 +8932,7 @@ fn dynamic_frame_resets_sp_only_for_sp_relative_restores() {
 /// x19 itself last, and resets nothing ahead: sp is taken from fp after.
 /// The folded shape, whose last restore post-indexes sp, resets sp from
 /// x19 first.
+#[cfg(all(badc_aarch64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn a64_locals_base_frame_restores_off_the_base() {
     const FOLDED: &str = "void use(volatile char *);\n\
@@ -8728,6 +8983,7 @@ fn a64_locals_base_frame_restores_off_the_base() {
 /// register restores, on the fall-through and on each `asm goto` label --
 /// after x19 has changed, so a frame holding one takes no locals base:
 /// nothing captures sp in x19 and the far locals keep the fp form.
+#[cfg(all(badc_aarch64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn a64_asm_writing_x19_leaves_the_locals_base_unselected() {
     let mut m = Misses::default();
@@ -8746,6 +9002,7 @@ fn a64_asm_writing_x19_leaves_the_locals_base_unselected() {
 /// pointer and result do -- borrow it where it holds the locals base:
 /// `str x19, [sp, #-16]!` before the write, `ldr x19, [sp], #16` after,
 /// with no access off x19 in between.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_third_scratch_lowerings_borrow_the_locals_base() {
     const SRC: &str = "#include <stdarg.h>\n\
@@ -8821,6 +9078,7 @@ fn a64_third_scratch_lowerings_borrow_the_locals_base() {
 /// target in a cell above its nine stack arguments and reloads it into x16
 /// for the `blr`, at -O0 and -O. `jit::staged_indirect_call_target_
 /// reaches_its_callee` runs the same program.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_indirect_call_without_a_free_register_stages_its_target() {
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, emit_native_with_options};
@@ -8874,6 +9132,7 @@ fn a64_indirect_call_without_a_free_register_stages_its_target() {
 /// a packed unit combine in one `orr .., lsl #16`, and `a - (b >> 3)`,
 /// `a ^ (b >> 7)` and `a + b * 8` take one instruction each. A shift read
 /// twice stays a shift.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_a_single_use_shift_is_its_readers_operand() {
     const SRC: &str = "#pragma pack(push, 1)\n\
@@ -8919,6 +9178,7 @@ fn a64_a_single_use_shift_is_its_readers_operand() {
 
 /// A left shift can use a word destination when its sole reader masks to
 /// 32 bits. A right shift still needs the high half of its input.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_shifted_word_results_clear_the_high_half_in_place() {
     const SRC: &str = "typedef unsigned long long T;\n\
@@ -8952,6 +9212,7 @@ fn a64_shifted_word_results_clear_the_high_half_in_place() {
 
 /// Only a disjoint low field can replace the zero bits of the shifted
 /// input. The load and store keep the pointer live across the join.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_only_disjoint_word_fields_use_bfxil() {
     const SRC: &str = "unsigned join(unsigned *p) {\n\
@@ -8976,6 +9237,7 @@ fn a64_only_disjoint_word_fields_use_bfxil() {
 /// A shift whose one reader combines it with an immediate the emit builds
 /// into a register is that reader's shifted operand over the built
 /// immediate; an immediate the instruction encodes keeps the shift.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_a_shift_beside_a_built_immediate_is_its_readers_operand() {
     const SRC: &str = "unsigned long orimm(unsigned long x) { return (x << 32) | 0x181c; }\n\
@@ -9007,6 +9269,7 @@ fn a64_a_shift_beside_a_built_immediate_is_its_readers_operand() {
 /// one (`f`); and the `sxtw` of a sign-narrowing shift pair around one
 /// (`sx`). The test ahead of the frame shifts in place on either side of
 /// a commutative op, also for a shift read twice that stays unfused (`q`).
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_a_fused_shift_keeps_the_early_return_the_flags_and_sxtw() {
     const SRC: &str = "extern long foo(long);\n\
@@ -9084,6 +9347,7 @@ fn a64_a_fused_shift_keeps_the_early_return_the_flags_and_sxtw() {
 /// `-ffixed-` set: with x9 or rax reserved the entry test takes the next
 /// temporary and still precedes the frame, and with all of x9..x15
 /// reserved the AArch64 function builds its frame first.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn early_return_temporaries_skip_reserved_registers() {
     const SRC: &str = "extern long foo(long);\n\
@@ -9132,6 +9396,7 @@ fn early_return_temporaries_skip_reserved_registers() {
 /// above it, unsigned above bit 0, in the first and the second word. So
 /// are the shift pairs and the masked shift that extract a field from a
 /// register.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_a_bit_field_extract_is_one_instruction() {
     const SRC: &str = "struct S { int a : 22; unsigned b : 7; int c : 3;\n\
@@ -9174,6 +9439,7 @@ fn a64_a_bit_field_extract_is_one_instruction() {
 /// computes one (`gm`), the compare's flags for a branch across one
 /// (`fm`), and the `sxtw` of a sign-narrowing shift pair around one
 /// (`sxm`).
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_a_multiply_add_keeps_the_early_return_the_flags_and_sxtw() {
     const SRC: &str = "extern long foo(long);\n\
@@ -9224,6 +9490,7 @@ fn a64_a_multiply_add_keeps_the_early_return_the_flags_and_sxtw() {
 
 /// A field of a local struct whose address escapes is one `ldr` / `str`
 /// off the frame base, not an access through a built address.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_frame_object_access_at_a_displacement_is_one_instruction() {
     const SRC: &str = "struct Pair { long a, b, c, d; };\n\
@@ -9275,6 +9542,12 @@ const SP_SWITCH: &str = "long mix(long);\n\
 
 /// After an asm statement moves sp, the spill slots are reached through the
 /// frame pointer and the epilogue re-establishes sp from it.
+#[cfg(all(
+    badc_aarch64,
+    badc_x86_64,
+    feature = "optimizer",
+    feature = "inline-asm"
+))]
 #[test]
 fn spills_after_an_asm_sp_move_are_addressed_off_the_frame_pointer() {
     let mut m = Misses::default();
@@ -9356,6 +9629,7 @@ const GPR_FP_STORE: &str = "long via_gpr(double *p, long n) { *p = 0.0; return n
 
 /// A store of zero writes the zero register: no constant is built, and
 /// every width has a form that reads xzr / wzr.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_store_of_zero_reads_the_zero_register() {
     let mut m = Misses::default();
@@ -9396,6 +9670,7 @@ fn a_store_of_zero_reads_the_zero_register() {
 /// An FP-typed store of a value the allocator placed in the general bank
 /// issues from it: `str x` writes the bits `fmov` into a V register and
 /// `str d` would.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a_floating_store_of_a_general_register_value_stays_in_the_bank() {
     let mut m = Misses::default();
@@ -9448,6 +9723,7 @@ const COPIES: &str = "typedef struct { long v; long tag; } Value;\n\
 /// site and moves 16 bytes per access: no save around it, one pair
 /// (aarch64) or one `movups` (x86-64) per 16 bytes written in place, and
 /// past the inline bound a loop of one such access.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn aggregate_copy_saves_nothing_and_moves_sixteen_bytes() {
     let mut m = Misses::default();
@@ -9508,6 +9784,7 @@ const REGISTER_AGGREGATES: &str = "struct P { long a, b; };\n\
 /// moving straight through. `by_value` is an add and a return, `make_pair`
 /// hands its arguments on, `swap` exchanges the pair through the scratch
 /// register, and two `int`s in one register are shifted, not stored.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn register_aggregate_keeps_no_frame_object() {
     let mut m = Misses::default();
@@ -9570,6 +9847,7 @@ const PARTS_ACROSS_CALL: &str = "struct P { long a, b; };\n\
 /// The constant parts of a return in registers are set again after a call
 /// (`ssa::remat`) straight into the return registers their hints name, so
 /// no callee-saved register holds them across it.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn constant_parts_are_set_again_after_a_call() {
     let mut m = Misses::default();
@@ -9627,6 +9905,7 @@ const CALL_RESULTS: &str = "struct S { long a, b, c, d; };\n\
 /// destination behind a pointer, or one whose address escaped before the
 /// call, keeps the temporary and its copy. A result in registers is
 /// stored through the destination pointer with no temporary.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn call_results_land_in_their_destination() {
     let mut m = Misses::default();
@@ -9715,6 +9994,7 @@ const LEAF_ATOMICS: &str = "long add(long *p) { return __atomic_fetch_add(p, 1, 
 /// `ldapr x0, [x0]; ret`, and a `casal` on a copy of the comparand; on
 /// x86-64 `movl $1, %eax; lock xaddq %rax, (%rdi); retq`, one `movq`, and
 /// one `lock cmpxchgq` on a copy of the comparand in rax.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn leaf_atomics_are_one_instruction() {
     let mut m = Misses::default();
@@ -9768,6 +10048,7 @@ fn leaf_atomics_are_one_instruction() {
 /// loads of each width, stores of a register and of an immediate, float
 /// accesses, a zero test that branches, and, at `-O` where the member
 /// offset folds into the access, struct members.
+#[cfg(badc_x86_64)]
 #[test]
 fn static_object_access_is_rip_relative() {
     let src = "long q; int w; short h; signed char b; double d; float f;\n\
@@ -9779,7 +10060,7 @@ fn static_object_access_is_rip_relative() {
                double fp(void) { f = (float)d; d = 2.5; return d + f; }\n\
                long mem(void) { s.a = 1; return s.c + s.a; }";
     let rip = |i: &X64Insn| i.op != 0x8D && i.modrm.is_some_and(|m| m & 0xC7 == 0x05);
-    for optimize in [false, true] {
+    for &optimize in super::optimization_levels() {
         let members = if optimize { &["mem"][..] } else { &[] };
         for &name in ["lq", "st", "imm", "zt", "fp"].iter().chain(members) {
             let insns = x64_at(src, name, optimize);
@@ -9795,6 +10076,7 @@ fn static_object_access_is_rip_relative() {
 /// the `adrp` page alone, the access carrying the low 12 bits: no `add`
 /// of the page offset, the `adrp` hoisted out of a loop. A member at a
 /// displacement, and an address that escapes, keep the `add`.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn static_object_access_takes_the_page_offset_in_the_access() {
     let src = "long q; int w; char b; double d; float f; struct { int a; long c; } s;\n\
@@ -9823,6 +10105,7 @@ fn static_object_access_takes_the_page_offset_in_the_access() {
 /// reads at constant offsets are loaded once, before it: the loop body
 /// reads `xs[i]` and nothing else. Each table entry was loaded every
 /// iteration.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn table_loads_leave_a_loop_that_writes_nothing() {
     const SRC: &str = "static double coef[3];\n\
@@ -9874,6 +10157,7 @@ void g(double v) { coef[1] = v; }\n";
 /// pointer is. In `sum` the loop reads fifteen of the polynomial's sixteen
 /// coefficients in its multiply-adds and the frame holds none of them;
 /// `lin` and `sq` read every constant in the op that uses it.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_static_floating_load_is_its_readers_rip_operand() {
     const SRC: &str = "static double c[16];\n\
@@ -9945,6 +10229,7 @@ static double bench_ms(void) {\n\
 /// would crowd out its own values, keeps its loads. Over a 24-register
 /// floating bank on AArch64 neither loop stores or reloads a value. Each
 /// loop reread the slots its spilled copies took, every iteration.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn moved_loads_past_the_bank_are_read_where_they_are_used() {
     let src = horner_perf_source();
@@ -10001,6 +10286,7 @@ fn moved_loads_past_the_bank_are_read_where_they_are_used() {
 /// each `c[k]` is a displacement and each product fused, is spliced at its
 /// call sites under the default cap, where its arena of index chains and
 /// separate multiplies and adds measured over it.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_leaf_is_weighed_at_its_folded_size() {
     const SRC: &str = "static double h(const double *c, double x) {\n\
@@ -10030,6 +10316,7 @@ double f(const double *c, const double *xs, int n) {\n\
 /// parts: a constant compound literal reaches its registers as immediates
 /// and an object read through a pointer as its two loads, with no frame
 /// object staging either.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_a_two_register_aggregate_argument_goes_as_its_parts() {
     const SRC: &str = "typedef struct { long u, tag; } V;\n\
@@ -10059,6 +10346,7 @@ V caller(void *c, V *p) { return callee(c, p[-1], (V){ 0, 3 }); }\n";
 /// in registers: the address is read by that load alone, which reads the
 /// slot as a load of the local does, so the slot is promoted like one no
 /// address names.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_a_local_read_through_its_cast_address_stays_in_registers() {
     const SRC: &str = "long long f(const unsigned char *p) {\n\
@@ -10085,6 +10373,7 @@ return *(long long *)&k;\n}\n";
 /// never redefined, is stored once where it is defined: the call only
 /// reloads it. Here more values cross the call than the callee-saved
 /// registers hold, so the row, column and box indices are saved around it.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_value_saved_around_a_call_in_a_loop_is_stored_before_the_loop() {
     const SRC: &str = "struct board { unsigned row[9], col[9], box[9]; unsigned char cell[81];\n\
@@ -10136,6 +10425,7 @@ void block(unsigned out[16], const unsigned in[16]) {\n\
 
 /// An ALU operand spilled by the instruction just before is read from the
 /// register the store wrote it from, not back from its slot.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_an_operand_just_spilled_is_read_from_its_register() {
     let insns = x64_at(CHACHA_BLOCK, "block", true);
@@ -10156,6 +10446,7 @@ fn x64_an_operand_just_spilled_is_read_from_its_register() {
 /// loading the next operation's first operand then overwrites: the
 /// just-spilled second operand is read from its slot, never from the
 /// overwritten register.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_an_overwritten_spill_register_leaves_the_slot_read() {
     let object = object_with_pool(CHACHA_BLOCK, Target::LinuxX64, (2, 2));
@@ -10189,6 +10480,7 @@ fn x64_an_overwritten_spill_register_leaves_the_slot_read() {
     );
 }
 
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_spilled_indirect_call_target_reloads_from_its_slot() {
     const SRC: &str = "typedef int (*vfn)(char *, unsigned long, const char *, ...);\n\
@@ -10212,6 +10504,7 @@ return 0;\n}\n";
 /// AArch64: a read-write register operand (`+r`, `+w`) binds to its value's
 /// register, as an input or output does, with no staging through the frame;
 /// a 16-byte `w` input named by an lvalue reads through its address.
+#[cfg(all(badc_aarch64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn a64_read_write_asm_operands_bind_without_the_frame() {
     const SRC: &str = "typedef float f4 __attribute__((vector_size(16)));\n\
@@ -10238,6 +10531,7 @@ __asm__(\"fmla %0.4s, %1.4s, %2.4s\" : \"+w\"(acc) : \"w\"(*b), \"w\"(*c)); *d =
 /// Integer arithmetic over values the loop does not change is computed
 /// once before it: `x * y + 3` here, where the loop keeps only its own
 /// multiply-add.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_invariant_arithmetic_is_computed_before_the_loop() {
     const SRC: &str = "long scale(long *a, long n, long x, long y) {\n\
@@ -10259,6 +10553,7 @@ long s = 0; for (long i = 0; i < n; i++) s += a[i] * (x * y + 3); return s; }\n"
 /// A bit count and a floating negation of a parameter are computed once
 /// before the loop that reads them, as the arithmetic they stand for is:
 /// `popcnt` / `cnt` and `xorpd` / `fneg` precede the loop head.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn invariant_bit_count_and_fneg_are_computed_before_the_loop() {
     const SRC: &str = "long pop(long *a, long n, unsigned long x) {\n\
@@ -10299,6 +10594,7 @@ double s = 0; for (long i = 0; i < n; i++) s += a[i] * -x; return s; }\n";
 /// value under AAPCS64 or a 256-bit one under System V, so set ahead of the
 /// outer loop they are stored to the frame and reloaded after each call;
 /// they are set ahead of the inner loop instead.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_vector_constant_stays_inside_a_loop_that_makes_a_call() {
     const SRC: &str = "\
@@ -10334,6 +10630,7 @@ void f(unsigned char *p, int n, int m) {
 /// velocity fields of rows `i` and `j`. Row `j`'s position and mass are one
 /// load per field in the loop: the stores between the mass's three reads
 /// leave it in a register.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn fields_a_strided_loop_does_not_store_are_read_before_it() {
     const SRC: &str = "struct body { double x, y, z, vx, vy, vz, mass; };\n\
@@ -10380,6 +10677,7 @@ void pull(void) {\n\
 /// reads are set once before it: the `sub xN, x29, #imm` of each local
 /// array and the `fmov dN, #4.0` the compare takes, which the loop would
 /// otherwise form every iteration.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_frame_addresses_and_float_constants_are_set_before_the_loop() {
     const SRC: &str = "extern void use(int *, int *);\n\
@@ -10411,6 +10709,7 @@ int outside(const double *x, const double *y, int n) {\n\
     assert!(!body(&ws).iter().any(|&w| fmov_imm(w)), "{ws:08x?}");
 }
 
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_loop_carried_unsigned_is_zero_extended_ahead_of_the_loop() {
     const SRC: &str = "unsigned table[256];\n\
@@ -10448,6 +10747,7 @@ unsigned crc(unsigned crc, const unsigned char *p, unsigned long len) {\n\
     m.finish();
 }
 
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_pointer_stepped_in_a_loop_is_read_through_its_step() {
     const SRC: &str = "unsigned sum(const unsigned char *p, unsigned long n) {\n\
@@ -10475,6 +10775,7 @@ fn a_pointer_stepped_in_a_loop_is_read_through_its_step() {
     m.finish();
 }
 
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_counted_loop_closes_on_its_decrement() {
     const SRC: &str = "unsigned long post(const unsigned char *p, unsigned long n) {\n\
@@ -10515,6 +10816,7 @@ unsigned long pre(const unsigned char *p, unsigned long n) {\n\
     m.finish();
 }
 
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_cmn_reads_only_the_comparison_width() {
     const SRC: &str = "
@@ -10544,6 +10846,7 @@ fn a64_cmn_reads_only_the_comparison_width() {
 
 /// A 32-bit rotate reads only the low word of its operand, so the
 /// truncation of a 64-bit value it rotates needs no zero extension.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_a_word_rotate_reads_only_the_low_word() {
     const SRC: &str = "
@@ -10563,6 +10866,7 @@ fn a64_a_word_rotate_reads_only_the_low_word() {
     );
 }
 
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_a_compare_with_a_small_negative_is_cmn() {
     const SRC: &str = "int f(long x) { return x == -7 ? 3 : 5; }\n";
@@ -10579,6 +10883,7 @@ fn a64_a_compare_with_a_small_negative_is_cmn() {
 /// the first pass closed pads, so the loop's padding stays what the branch
 /// relaxation counted and its backward rel8 jump stays in range under the
 /// `-O` default's loop padding.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_a_left_branch_group_pads_nothing() {
     let src = "int a, c;\n\
@@ -10634,6 +10939,7 @@ fn x64_jumps_off_windows(code: &[u8], start: usize) -> Vec<bool> {
 /// groups under `-mno-` at some entry shift (`-fpatchable-function-entry`),
 /// and under `-O` with neither the loops' groups alone keep off the
 /// boundaries at every shift.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_branch_groups_stay_within_32_byte_windows() {
     use crate::{
@@ -10709,6 +11015,7 @@ fn x64_branch_groups_stay_within_32_byte_windows() {
 /// a stack allocation's probe loop -- keep off 32-byte boundaries under
 /// `-mbranches-within-32B-boundaries` as a block's jumps do, at every entry
 /// shift. `va_arg`'s were emitted outside the groups and crossed.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_lowering_jumps_stay_within_32_byte_windows() {
     use crate::{
@@ -10776,6 +11083,7 @@ unsigned long mix(struct big *d, const struct big *s, unsigned long *w, double x
 /// `cmp` and `jl`, took the padding its 8-byte rel32 form of the first pass
 /// needed. At every entry shift the NOPs and `cs` prefixes since the last
 /// transfer are padding the group needs, and the loop's are prefixes alone.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_branch_groups_pad_at_their_final_length() {
     use crate::{
@@ -10989,6 +11297,7 @@ fn objdump_decoding_skips_a_drive_letter_path_line() {
 /// llvm-objdump's decoding, prefixes lie in the span of rel8 and rel32 jumps
 /// both ways, and on Linux x86-64 the program computes its sum. The latch
 /// lengths reach all four span kinds under the default register allocation.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_jumps_across_padding_prefixes_land_on_their_targets() {
     crate::badc_codegen::ssa::reg_alloc::with_default_registers(jumps_across_padding_prefixes);
@@ -11107,6 +11416,7 @@ fn jumps_across_padding_prefixes() {
 /// fused with it 28 bytes on measure 34 bytes with the rel32 `jne` and 30
 /// with the short one; padding the shorter group would put the loop's
 /// short back edge out of range.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_a_group_the_first_pass_measured_past_a_window_takes_no_padding() {
     const SRC: &str = "int a, e, f, h;\nlong b;\nint c[][1];\nint *volatile d;\nchar g;\n\
@@ -11128,6 +11438,7 @@ fn x64_a_group_the_first_pass_measured_past_a_window_takes_no_padding() {
 /// Under `-O`'s default only a loop's jumps pad, and only a group that may
 /// pad keeps room for it: a function with no loop and no call to itself
 /// takes the jump forms it takes with padding off.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_jumps_that_never_pad_reserve_no_room() {
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, emit_native_with_options};
@@ -11173,6 +11484,7 @@ fn x64_jumps_that_never_pad_reserve_no_room() {
 /// boundaries as a loop's jumps do, at every entry shift, and so they do
 /// under `-mbranches-within-32B-boundaries`, which leaves a call that runs
 /// once where it falls; under `-mno-` some call crosses or ends on one.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_calls_and_returns_that_repeat_stay_within_32_byte_windows() {
     use crate::{
@@ -11264,6 +11576,7 @@ int once(int x) {\n\
 /// of the result to the same bytes -- through a pointer or in a frame
 /// object -- is one memory-destination instruction at the store's width, an
 /// immediate taken at that width.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_a_location_updated_in_place_is_one_instruction() {
     const SRC: &str = "struct obj { int ref_count; };\n\
@@ -11310,6 +11623,7 @@ void frame(long k) { struct pair r = {1, 2}; use(&r); r.x += 5; r.y -= k; use(&r
 /// the location once, at any width and signedness: on x86-64 the
 /// memory-destination instruction and a branch on its flags, on AArch64 one
 /// load, the flag-setting update and the store.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn an_update_tested_for_zero_reads_the_location_once() {
     const SRC: &str = "void release(void *);\n\
@@ -11344,6 +11658,7 @@ int take(struct obj *p) { if (p) { if ((p->n -= 5) != 0) return 1; } return 2; }
 /// A struct assignment from a `const` object of static duration stores the
 /// object's bytes as an immediate: no load of the object, through a pointer
 /// or at an index.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_copy_out_of_a_const_object_stores_its_bytes() {
     const SRC: &str = "typedef struct { unsigned long long bits; } Ref;\n\
@@ -11374,6 +11689,7 @@ void setp(struct pair *p) { *p = Z; }\n";
 
 /// Copies out of const data in blocks the tape holds against their layout
 /// order each store their own bytes.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn copies_out_of_const_data_in_blocks_off_tape_order_store_their_bytes() {
     const SRC: &str = "char buf[4];\nchar *b;\nint a;\n\
@@ -11394,6 +11710,7 @@ void c(void) {\n\
 
 /// Stores to one member in sequence, with no read between, leave the last:
 /// one store on both targets.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn stores_overwritten_before_a_read_leave_one() {
     const SRC: &str = "typedef struct { int tag; long long bits; } S;\n\
@@ -11424,6 +11741,7 @@ void set3(int *p, int a) { *p = a; *p = a + 1; *p = a + 2; }\n";
 /// are saved around the calls or spilled, which costs only where the calls
 /// run. Before, every argument the calls kept alive took a callee-saved
 /// register, which the prologue saved on every call.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn values_crossing_calls_on_a_cold_path_open_no_callee_saved_register() {
     const SRC: &str = "typedef struct { int n; } Ctx;\n\
@@ -11471,6 +11789,7 @@ int cmp(Ctx *t, int *seen, const void *p1, int n1, const unsigned char *p2, int 
 /// definition ahead of it; the function is compiled under the allocation
 /// check, not run.
 #[cfg(feature = "codegen_test")]
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn values_saved_around_calls_lend_no_register_to_a_loop() {
     const SRC: &str = "int pending, option;\n\
@@ -11521,6 +11840,7 @@ int parse(void) {\n\
 /// addresses off the frame register with the object's offset as the
 /// displacement, `mov r, [rbp + index * 8 - disp]`, with no `lea` of the
 /// object's address ahead of it; the one `lea` passes the array to the call.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_a_frame_array_element_addresses_off_the_frame() {
     const SRC: &str = "void fill(long *p);\n\
@@ -11573,6 +11893,7 @@ long mix(int n) {\n\
 /// A rotate by an immediate whose source stays live is one `rorx` into the
 /// result's register (BMI2, part of the x86-64-v3 baseline), not a copy and
 /// a `ror`; the 32-bit rotate takes the W0 form.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_a_rotate_into_another_register_is_rorx() {
     const SRC: &str = "unsigned long sigma(unsigned long x) {\n\
@@ -11595,6 +11916,7 @@ unsigned sigma32(unsigned x) { return (x >> 7 | x << 25) ^ (x >> 18 | x << 14) ^
 /// An operand read of the spill slot the previous instruction just stored
 /// takes the register it was stored from: no load of the slot follows the
 /// store, for an integer and for a scalar.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_a_spill_slot_read_right_after_its_store_is_no_load() {
     const SRC: &str = "long f(const unsigned char *p, const long *t, long a, long b, long c, long d) {\n\
@@ -11637,6 +11959,7 @@ double g(const double *p, double a, double b, double c) {\n\
 /// AArch64 reads a spill slot right after the store that filled it from the
 /// stored register: under two registers per bank, no `ldr`/`ldur` from the
 /// frame follows a `str`/`stur` to the same slot.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_a_spill_slot_read_right_after_its_store_is_no_load() {
     const SRC: &str = "long f(const unsigned char *p, const long *t, long a, long b, long c, long d) {\n\
@@ -11682,6 +12005,7 @@ double g(const double *p, double a, double b, double c) {\n\
 /// A prototyped library call returning a value that needs no extension is
 /// a tail call, a non-variadic one leaves `al` alone, and a variadic one
 /// still passes its vector-register count (System V AMD64 3.2.3).
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_a_library_call_in_tail_position_is_a_jump() {
     const SRC: &str = "#include <stdio.h>\n\
@@ -11712,6 +12036,7 @@ int show(double d) { return printf(\"%f\\n\", d); }\n";
 
 /// A function returning nothing ends in its last call: a library call and a
 /// call to another function both become the jump that returns to its caller.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_a_void_functions_last_call_is_a_jump() {
     const SRC: &str = "#include <stdlib.h>\n\
@@ -11739,6 +12064,7 @@ void forward(int x) { note(x + 1); note(x); }\n";
 /// AArch64 makes the tail calls x86-64 makes: a returned call, a library
 /// call whose result needs no extension and a void function's last call end
 /// the function as `b`, with no `bl` and no `ret`.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_a_call_in_tail_position_is_a_branch() {
     const SRC: &str = "#include <stdlib.h>\n\
@@ -11765,6 +12091,7 @@ void forward(int x) { note(x + 1); note(x); }\n";
 /// A floating constant a reader takes in an xmm register is built there:
 /// +0.0 by a zeroing xor, the rest by a load of a read-only literal of its
 /// precision, with no general register between.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_a_floating_constant_is_built_in_an_xmm_register() {
     const SRC: &str = "double mix(double a, double b, double t) { return a * (1.0 - t) + b * t; }\n\
@@ -11792,6 +12119,7 @@ double clamp0(double x) { return x > 0.0 ? x : 0.0; }\n";
 /// element at the symbol plus the addend, so no reference enters one ahead of
 /// its start: an x86-64 literal load, whose addend carries -4, reaches plain
 /// read-only data, and an AArch64 page reference its mergeable constants.
+#[cfg(feature = "optimizer")]
 #[test]
 fn no_section_reference_lands_ahead_of_a_mergeable_element() {
     // Patterns no immediate form builds, so each is a literal on both targets.
@@ -11799,7 +12127,7 @@ fn no_section_reference_lands_ahead_of_a_mergeable_element() {
 float shrink(float x) { return x * 0.3f; }\n";
     use crate::badc_backend::linker::relocatable::{EtSymRef, parse_et_rel};
     use crate::badc_backend::object::elf_abi::{SHF_MERGE, STT_SECTION};
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         let obj = parse_et_rel(&object_at(SRC, target, true), "a.o").expect("parse");
         let mut literal_refs = 0;
         for r in obj.sections.iter().flat_map(|s| &s.relocs) {
@@ -11828,6 +12156,7 @@ float shrink(float x) { return x * 0.3f; }\n";
 /// An early return `__builtin_expect` predicts follows its test, ahead of
 /// the frame, and the test branches to the frame path; an unpredicted one
 /// is placed after the body.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_predicted_early_return_follows_its_test() {
     const SRC: &str = "void slow(int);\n\
@@ -11864,6 +12193,7 @@ int plain(int x) { if (x > 0) return x; slow(x); return 0; }\n";
 /// apart from its source takes the VEX form, whose other lanes come from
 /// the source: the SSE form merges into the destination and so waits on
 /// that register's last writer.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_a_scalar_unary_op_apart_from_its_source_reads_no_destination() {
     const SRC: &str = "double s(double x) { return __builtin_sqrt(x) + x; }\n\
@@ -11882,6 +12212,7 @@ float n(double x) { return (float)x * (float)(x * 3.0); }\n";
 /// A big-endian 64-bit value assembled from its bytes, with the `int`
 /// shifts of the usual idiom and the two halves summed, is one load and a
 /// byte reversal.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_big_endian_word_built_from_bytes_is_one_load() {
     const SRC: &str = "unsigned long long be64(const unsigned char *p) {\n\
@@ -11907,6 +12238,7 @@ fn a_big_endian_word_built_from_bytes_is_one_load() {
 
 /// An index scaled once for two arrays, of integers or of doubles, folds
 /// into both accesses: no shift or address add stays in the loop.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_shared_scaled_index_folds_into_every_access() {
     const SRC: &str = "void icopy(int *a, const int *b, int n) {\n\
@@ -11951,6 +12283,7 @@ void fscale(double *a, const double *b, double x, int n) {\n\
 /// A 16-byte FMA row takes the VEX lowering the wide rows take, and a result
 /// it spills is stored as 16 bytes: a 32-byte store overwrote the slot
 /// beside it, with another value live there.
+#[cfg(all(badc_x86_64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn x64_a_spilled_16_byte_fma_result_takes_16_bytes() {
     const SRC: &str = "#include <immintrin.h>\n\
@@ -11978,6 +12311,7 @@ __m128 k(__m128 a, __m128 b, __m128 c, __m128 d) {\n\
 /// A floating load whose one reader is the next instruction, an add,
 /// subtract, multiply, divide or fused multiply-add, is that reader's
 /// memory operand, through a pointer and through a scaled index.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_a_floating_load_read_once_is_its_readers_memory_operand() {
     const SRC: &str = "double scale(double a, const double *p) { return a * p[2]; }\n\
@@ -12018,6 +12352,7 @@ double dot(const double *x, const double *y, int n) {\n\
 /// A floating constant every reader of which takes a memory operand is read
 /// off its read-only literal by each and holds no register, a comparison
 /// reading it on the side `[u]comis` takes from memory included.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_a_floating_constant_read_by_arithmetic_is_a_literal_operand() {
     const SRC: &str = "double lit(double a, double b) { return (a + 2.0) * (b - 2.0) + a * 0.5; }\n\
@@ -12056,6 +12391,7 @@ int cmp(double a, double b) { return a + 2.0 < b * 2.0 && a > 2.0; }\n";
 
 /// A fused multiply-add writes its result over an operand dying at it, the
 /// VEX forms taking any of the three: no register copy precedes one.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_a_fused_multiply_add_result_takes_a_dying_operands_register() {
     const SRC: &str = "double k(double a, double b, double c, double d) {\n\
@@ -12082,6 +12418,7 @@ fn x64_a_fused_multiply_add_result_takes_a_dying_operands_register() {
 /// An integer converted to `double` in a loop is converted once ahead of
 /// it; under `FENV_ACCESS` on, where a conversion is an operation on the
 /// environment, it stays.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_narrow_integer_converted_in_a_loop_is_converted_before_it() {
     const BODIES: &str = "void addk(double *a, const double *b, int k, int n) {\n\
@@ -12139,6 +12476,7 @@ void addl(double *a, const double *b, long k, int n) {\n\
 /// A parameter live across a call and across a division, which writes
 /// rdx:rax, is saved around the call in a register the division leaves
 /// alone: no push and pop of rdx surround the `idiv`.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_a_value_saved_around_a_call_avoids_the_registers_a_division_writes() {
     const SRC: &str = "int add64(long *a, long b);\n\
@@ -12163,6 +12501,7 @@ long f(long a, long b, long *out, int op) {\n\
 
 /// A recursion accumulating its result with `|` becomes a loop as one
 /// accumulating with `+` does: no call to itself is left.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_a_bitwise_accumulating_recursion_is_a_loop() {
     const SRC: &str = "int load_le32(const unsigned char *p, int i) {\n\
@@ -12175,6 +12514,7 @@ fn x64_a_bitwise_accumulating_recursion_is_a_loop() {
 
 /// A constant call fits the memoized evaluator's budget independently of
 /// the number of self-inline rounds the target register bank permits.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn ipsccp_memoizes_self_calls_before_target_dependent_expansion() {
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, emit_native_reporting};
@@ -12216,6 +12556,7 @@ fn ipsccp_memoizes_self_calls_before_target_dependent_expansion() {
 /// nested loops around the one call left. One with more values live across
 /// its recursive call than the callee-saved registers hold, levels deep,
 /// keeps its call: `place` still has its one loop.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_a_small_recursion_goes_into_itself_while_its_values_fit_the_saved_registers() {
     const SRC: &str = "long fib(int n) { if (n < 2) return n; return fib(n - 1) + fib(n - 2); }\n\
@@ -12247,6 +12588,7 @@ long place(unsigned cols, unsigned left, unsigned right, unsigned full) {\n\
 
 /// An `always_inline` function calling itself is not spliced into itself:
 /// the mandatory splice has no level bound, so the compile would not end.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn an_always_inline_recursion_is_not_spliced_into_itself() {
     const SRC: &str = "__attribute__((always_inline)) static int rec(int n) {\n\
@@ -12259,6 +12601,7 @@ int main(void) { return rec(5) & 1; }\n";
 
 /// A constant-size copy into a local read back whole right after is one
 /// load from the source: no frame slot, no store, no reload.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_a_value_copied_out_by_memcpy_is_loaded_from_its_source() {
     const SRC: &str = "#include <string.h>\n\
@@ -12278,6 +12621,7 @@ uint64_t f(const uint16_t *p) { return read_u32(p + 1) + read_u64(p + 3); }\n";
 
 /// A conditional of struct type reads the value its arm stored: no object
 /// in the frame, no store and reload through the chosen address.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_a_struct_conditional_reads_its_arm_without_the_frame() {
     const SRC: &str = "typedef struct { unsigned long bits; } Ref;\n\
@@ -12292,6 +12636,7 @@ unsigned long pick(void *p, int c) { Ref r = c ? borrow(p) : steal(p); return r.
 /// An inlined function's two `return` statements each hand back the
 /// address of their own object; the caller's copy reads it a jump past the
 /// merge, which takes each object's value, so neither stays in the frame.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_an_inlined_struct_return_reads_its_object_without_the_frame() {
     const SRC: &str = "typedef struct { unsigned long bits; } Ref;\n\
@@ -12307,6 +12652,7 @@ unsigned long pair(unsigned long *p, unsigned long *q) {\n\
 
 /// A one-word aggregate passed by value takes the register a scalar of its
 /// bank takes, so the call reads its value and the object is no frame slot.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_a_one_word_aggregate_argument_is_passed_without_the_frame() {
     const SRC: &str = "typedef struct { unsigned long bits; } Ref;\n\
@@ -12320,6 +12666,7 @@ void drop(unsigned long *p) { Ref r = { *p | 1 }; close_ref(r); }\n";
 /// An inlined function's objects end when it returns (C99 6.2.4p2), so the
 /// arrays four splices pass to an external function share one storage
 /// although each splice has slots of its own.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_escaped_objects_of_inlined_calls_share_storage() {
     const SRC: &str = "void sink(unsigned *p);\n\
@@ -12340,6 +12687,7 @@ void many(void) { fill(1); fill(2); fill(3); fill(4); }\n";
 /// field is written, is a load of that width, so the local keeps no
 /// address: with another local's address escaping, which leaves every
 /// store to the frame in place, the loop stores nothing into the frame.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_a_word_copied_into_a_local_is_a_load_of_that_width() {
     const SRC: &str = "typedef unsigned short u16; typedef unsigned int u32;\n\
@@ -12360,6 +12708,7 @@ unsigned long words(const u16 *p, int n) {\n\
 /// one does, so a value computed ahead of the arguments and passed on the
 /// stack keeps out of the argument registers, and no argument is built in
 /// one register to be moved to another.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_floating_arguments_are_built_in_their_registers() {
     const SRC: &str = "double reals(double a, double b, double c, double d, double e, \
@@ -12375,6 +12724,7 @@ double one(const double *x) { double t = x[0]; return reals(1, 2, 3, 4, 5, 6, 7,
 /// stores on both targets without extra `mov.16b` copies on AArch64, while
 /// skipping 2-lane SLP on odd-stride 56-byte array elements that would split
 /// cache lines across consecutive elements.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn slp_pairs_nbody_velocity_and_position_updates_on_both_targets() {
     const SRC: &str = "struct body { double x, y, z, pad, vx, vy, vz, mass; };\n\
@@ -12460,6 +12810,7 @@ void add4(struct d4 *restrict r, const struct d4 *restrict x, const struct d4 *r
 /// End-to-end execution check for SLP across `double`, `float`, `int`,
 /// narrow `short` C integer promotion (`(a + b) >> 3`), and intervening
 /// aliasing stores.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn slp_preserves_semantics_across_lanes_promotions_and_aliasing() {
     const SRC: &str = "struct pair { double x, y; };\n\
@@ -12533,6 +12884,7 @@ int main(void) {\n\
     assert_eq!(status, 0);
 }
 
+#[cfg(feature = "optimizer")]
 #[test]
 fn loop_vec_uses_the_low_word_for_an_unsigned_trip_bound() {
     const SRC: &str = "
@@ -12555,7 +12907,7 @@ fn loop_vec_uses_the_low_word_for_an_unsigned_trip_bound() {
             }
             return 0;
         }";
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         for name in ["sum", "low"] {
             let dump = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(
                 usize::MAX,
@@ -12582,6 +12934,7 @@ fn loop_vec_uses_the_low_word_for_an_unsigned_trip_bound() {
     assert_eq!(status, 0);
 }
 
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn loop_vec_vectorizes_counted_array_loops_on_both_targets() {
     const SRC: &str = "\
@@ -12647,6 +13000,7 @@ void add_may_alias(float *a, const float *b, const float *c, int n) {
     );
 }
 
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn loop_vec_preserves_semantics_across_trip_counts_and_overlap() {
     const SRC: &str = "\
@@ -12731,6 +13085,7 @@ int main(void) {
     assert_eq!(status, 0);
 }
 
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn loop_vec_reduces_integers_and_spectral_norm_and_blends_selects_on_both_targets() {
     const SRC: &str = "\
@@ -12871,6 +13226,7 @@ void blend_gt(
     );
 }
 
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn loop_vec_preserves_reduction_select_and_iv_step_semantics() {
     const SRC: &str = "\
@@ -13080,6 +13436,7 @@ int main(void) {
 /// C17 6.7.3.1p3: `q + d`, with `d` chosen by `q + 2 == p`, is based on the
 /// restrict parameter `p`, so the store through `*p` may change `q[d]`. gcc
 /// and clang at -O2 forward the earlier store to `q[d]` instead.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn an_index_chosen_by_comparing_with_a_restrict_parameter_is_based_on_it() {
     const SRC: &str = "\
@@ -13116,6 +13473,7 @@ int main(void) {
     assert_eq!(status, 0);
 }
 
+#[cfg(feature = "optimizer")]
 #[test]
 fn vectorize_fixtures_stay_scalar_without_vectorizer_and_vectorize_at_o() {
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind};
@@ -13212,7 +13570,7 @@ fn vectorize_fixtures_stay_scalar_without_vectorizer_and_vectorize_at_o() {
         ),
     ];
 
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for &target in super::ELF_TARGETS {
         for &(label, src, must_vec, must_stay_scalar) in fixtures {
             let scalar_dump = dump_unit(src, target, false);
             assert!(
@@ -13257,6 +13615,7 @@ fn vectorize_fixtures_stay_scalar_without_vectorizer_and_vectorize_at_o() {
     }
 }
 
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn vectorize_adversarial_edge_cases_preserve_relocations_avx512_and_semantics() {
     use crate::badc_backend::linker::relocatable::parse_et_rel;
@@ -13428,6 +13787,7 @@ void eval_a(const double *restrict u, double *restrict au, int n) {
 /// A loop accumulator read again after a call keeps a callee-saved
 /// register; the `xor` feeding its next value writes that register in
 /// place instead of a fresh one copied back before the `imul`.
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_an_accumulator_intermediate_shares_its_register() {
     const SRC: &str = "
@@ -13454,6 +13814,7 @@ fn x64_an_accumulator_intermediate_shares_its_register() {
     assert_eq!(copies, 0, "{insns:x?}");
 }
 
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_aggregate_tags_use_the_return_register_after_a_call() {
     const SRC: &str = "
@@ -13474,6 +13835,7 @@ fn x64_aggregate_tags_use_the_return_register_after_a_call() {
     );
 }
 
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn an_unused_recurrence_does_not_block_a_vector_sum() {
     const SRC: &str = "
@@ -13497,6 +13859,7 @@ fn an_unused_recurrence_does_not_block_a_vector_sum() {
 
 /// The selects of a recurrence nothing reads set no arm: a zero they read
 /// is still materialized for the store, the return and the phi reading it.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a_zero_a_dead_recurrence_reads_keeps_its_other_readers() {
     const STORE: &str = "
@@ -13564,6 +13927,7 @@ fn a_zero_a_dead_recurrence_reads_keeps_its_other_readers() {
     assert_eq!(status, 0);
 }
 
+#[cfg(all(badc_x86_64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn x64_split_memory_access_ends_a_flag_window() {
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, emit_native_with_options};
@@ -13747,6 +14111,7 @@ fn x64_flag_write(i: &X64Insn) -> Option<&'static str> {
     }
 }
 
+#[cfg(all(badc_x86_64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn x64_a_split_access_writes_no_flags_between_a_condition_and_its_reader() {
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, emit_native_with_options};
@@ -13788,6 +14153,7 @@ fn x64_a_split_access_writes_no_flags_between_a_condition_and_its_reader() {
     target_arch = "x86_64",
     any(target_os = "linux", target_os = "windows")
 ))]
+#[cfg(feature = "optimizer")]
 #[test]
 fn x64_flag_readers_across_split_accesses_run() {
     use crate::{Compiler, NativeOptions, jit_run_with_options};
@@ -13830,6 +14196,7 @@ int main(void) {
 /// A select reading the low word of `x & m` fuses the mask into its test
 /// only when `m` lies in the low word: `tst` / `test` read the whole
 /// immediate. A wider `m` keeps its `and` and tests the 32-bit result.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_select_on_the_low_word_fuses_only_a_low_word_mask() {
     const SRC: &str =
@@ -13872,6 +14239,7 @@ fn a_select_on_the_low_word_fuses_only_a_low_word_mask() {
     m.finish();
 }
 
+#[cfg(all(badc_x86_64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn x64_asm_flags_feed_select_and_branch_across_the_select_join() {
     const SRC: &str = r#"
@@ -13910,6 +14278,7 @@ U overwrite(U x, U y, U *p) {
     }
 }
 
+#[cfg(all(badc_x86_64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn x64_flag_output_branch_fuses_sign_and_overflow_inversions() {
     const SRC: &str = "\
@@ -13939,6 +14308,7 @@ void check_overflow(long x, long y) {
     }
 }
 
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_u32_high_dead_alu_folds_inline_immediate() {
     const SRC: &str = "\
@@ -13958,6 +14328,7 @@ unsigned int mix(unsigned int x) {
     );
 }
 
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn ptrdiff_power_of_two_and_odd_struct_avoid_div() {
     const SRC: &str = "\
@@ -13978,6 +14349,7 @@ long diff24(const struct s24 *p, const struct s24 *q) { return p - q; }
     );
 }
 
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn void_conditional_call_tail_calls_through_empty_return() {
     const SRC: &str = "\
@@ -13999,6 +14371,7 @@ void fast_or_slow(long x) {
     );
 }
 
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_a_wide_constant_offset_folds_into_disp32() {
     const SRC: &str = "\
@@ -14020,6 +14393,7 @@ int read_neg(const int *p) { return p[-128]; }
     );
 }
 
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_indexed_and_pc_relative_rmw_is_one_instruction() {
     const SRC: &str = "\
@@ -14041,6 +14415,7 @@ void inc_global(void) { g_cnt += 1; }
     );
 }
 
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_indexed_base_offset_folds_into_the_displacement() {
     const SRC: &str = "\
@@ -14066,6 +14441,7 @@ void xor_elem(struct tab *t, long i, int mask) { t->arr[i] ^= mask; }
 /// next loop over the blocks that promotion added: the block weights it
 /// costs that plan by are taken again, not reused from the function
 /// before the promotion.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn a_loop_planned_after_a_promotion_reads_weights_of_the_blocks_it_added() {
     const SRC: &str = "\
@@ -14088,6 +14464,7 @@ u64 rounds(u64 *in, int n) {
     }
 }
 
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn triangular_pair_loop_promotes_outer_struct_rmw() {
     const SRC: &str = "\
@@ -14162,6 +14539,7 @@ void accum(double *acc, double *other, int n) {
     );
 }
 
+#[cfg(all(badc_aarch64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn a64_early_clobber_inline_asm_binds_directly() {
     const SRC: &str = "\
@@ -14185,6 +14563,7 @@ long read_pair(long *ptr) {
     }
 }
 
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn early_exit_test_reads_a_sum_of_int_parameters() {
     const SRC: &str = "\
@@ -14231,6 +14610,7 @@ long guard(int i, int j, int t) {
 /// A byte swap, a bit count, a negation and a data address neither trap nor
 /// touch memory or a saved register, so an entry block computing one for
 /// the frame path still tests and returns ahead of the prologue.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn early_exit_test_precedes_the_frame_past_unary_ops_and_data_addresses() {
     const SRC: &str = "\
@@ -14284,6 +14664,7 @@ long address(long n) {
     }
 }
 
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn multi_test_fp_early_exit_skips_frame() {
     const SRC: &str = "\
@@ -14344,6 +14725,7 @@ double and_guard(int a, int b, double x) {
     }
 }
 
+#[cfg(all(badc_aarch64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn a64_non_volatile_pure_asm_cses_and_hoists_while_volatile_and_mem_stay() {
     const SRC: &str = "\
@@ -14417,6 +14799,7 @@ int pure_hoisted_loop(int n) {
     );
 }
 
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_call_write_summaries_hoist_disjoint_loop_loads_and_keep_clobbered() {
     const SRC: &str = "
@@ -14496,6 +14879,7 @@ long forward_const_across_ro(struct State *s) {
     );
 }
 
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn indirect_tail_calls_lower_as_sibling_jumps_on_x64_and_a64() {
     const SRC: &str = "
@@ -14532,6 +14916,7 @@ void call_void(void (*fn)(int), int x) {
     }
 }
 
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn f32_store_forwards_to_subsequent_f32_load() {
     const SRC: &str = "
@@ -14568,6 +14953,7 @@ double bounce_f32_to_f64(float *p, float x) {
 
 /// A `BTI c` entry admits `br` only through x16 or x17, the emitter's scratch
 /// pair: under BTI an indirect call in tail position stays a `blr`.
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_indirect_tail_call_under_bti_stays_a_call() {
     use crate::{
@@ -14605,6 +14991,7 @@ fn a64_indirect_tail_call_under_bti_stays_a_call() {
     );
 }
 
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn early_devirtualize_enables_inlining_of_const_vtable_call() {
     const SRC: &str = "
@@ -14628,6 +15015,7 @@ int run_ops(int x, int y) {
     );
 }
 
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_folds_single_use_int_loads_into_alu_cmp_test_and_indirect_transfers() {
     const SRC: &str = "
@@ -14737,6 +15125,7 @@ int sw_dense(int x, int y) {
     });
 }
 
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_computed_goto_merge_block_goes_when_every_jump_folds() {
     const SRC: &str = "
@@ -14767,6 +15156,7 @@ op_end:
     );
 }
 
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_frame_slots_take_sp_offsets() {
     const SRC: &str = "
@@ -14788,6 +15178,7 @@ long local_sp_slots(long x) {
     );
 }
 
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_adjacent_accesses_pair_into_ldp_stp() {
     const SRC: &str = "
@@ -14821,6 +15212,7 @@ void zero_pair(struct Pair *p) {
     );
 }
 
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_bit_tests_branch_across_a_block_and_a_complement_folds_into_bic_orn_eon() {
     const SRC: &str = "
@@ -14884,6 +15276,7 @@ unsigned long do_eon(unsigned long a, unsigned long b) { return a ^ ~b; }
     );
 }
 
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_callee_saved_order_takes_r13_and_r12_last() {
     const SRC: &str = "
@@ -14902,6 +15295,7 @@ long two_callee(long a, long b) {
     );
 }
 
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_and_of_a_complement_selects_andn() {
     const SRC: &str = "
@@ -14924,12 +15318,13 @@ unsigned long andn_mem(const unsigned long *p, unsigned long b) { return *p & ~b
 /// A location updated in place by an and with a complement keeps the
 /// complement: `andn` writes a register, so the update is not the
 /// memory-destination `and` (opcode 21) of the uncomplemented operand.
+#[cfg(badc_x86_64)]
 #[test]
 fn x64_an_and_assign_of_a_complement_through_a_pointer_takes_andn() {
     const SRC: &str = "
 void clear(unsigned long *p, unsigned long m) { *p &= ~m; }
 ";
-    for optimize in [false, true] {
+    for &optimize in super::optimization_levels() {
         let c = x64_at(SRC, "clear", optimize);
         assert!(
             c.iter().any(|i| i.vex && i.op == 0x38F2)
@@ -14940,6 +15335,7 @@ void clear(unsigned long *p, unsigned long m) { *p &= ~m; }
     }
 }
 
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn sparse_switch_onto_few_targets_dispatches_by_bit_mask() {
     const SRC: &str = "
@@ -14972,6 +15368,7 @@ int is_ws(int c) {
     );
 }
 
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn ipsccp_return_range_and_statically_true_fold() {
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, emit_native_with_options};
@@ -15019,6 +15416,7 @@ int a(const unsigned char *c) { return f(len(c)); }
     }
 }
 
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn late_inline_runs_after_folds_shrink_without_ipsccp() {
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, emit_native_with_options};
@@ -15078,6 +15476,7 @@ fn flags_survive_bswap_guards_16bit_rol() {
     assert!(flags_survive(&Inst::LifetimeEnd(0), true));
 }
 
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_small_constant_multiplies_use_shift_add_or_sub() {
     const SRC: &str = "\
@@ -15115,6 +15514,7 @@ long mn6(long x) { return x * -6; }\n";
     m.finish();
 }
 
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_stack_aggregate_tail_copies_widest_units() {
     const SRC: &str = "\
@@ -15149,6 +15549,7 @@ void pass12(struct s12 *p) { take12(0, 1, 2, 3, 4, 5, 6, 7, *p); }\n";
     );
 }
 
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn win_arm64_variadic_call_arg_hints_use_integer_bank() {
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, emit_native_with_options};
@@ -15185,6 +15586,7 @@ int call_vhfa(int h, struct H x) { return vhfa(h, x, 7, 0.5); }\n";
     }
 }
 
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_bit_counts_guarded_by_low_word_zero_test_omit_zero_cmov() {
     const SRC: &str = "\
@@ -15208,6 +15610,7 @@ int f_full_vs_32(long x) { if (x == 0) return -1; return __builtin_ctz((unsigned
     m.finish();
 }
 
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
 #[test]
 fn x64_dead_over_aligned_vector_stores_and_frame_region_elided() {
     const SRC: &str = "\
@@ -15228,6 +15631,7 @@ long get_i16(v16i v) { return (v + v)[14]; }\n";
     );
 }
 
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn early_exit_shrink_wraps_mul_and_global_load() {
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, emit_native_with_options};
@@ -15305,6 +15709,7 @@ long f(long n, long m) {
     }
 }
 
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_omit_frame_pointer_frees_x29_on_linux_only() {
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, emit_native_with_options};
@@ -15359,6 +15764,7 @@ int f2(int x) { return g(x) + x; }\n";
     }
 }
 
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
 #[test]
 fn a64_omit_fp_leaf_binary128_never_clobbers_unsaved_lr() {
     let is_bl_or_blr =
@@ -15393,6 +15799,7 @@ fn a64_omit_fp_leaf_binary128_never_clobbers_unsaved_lr() {
 
 /// An asm statement that clobbers x30 keeps the frame record, so even under
 /// `-fomit-frame-pointer` the prologue saves the return address it overwrites.
+#[cfg(all(badc_aarch64, feature = "optimizer", feature = "inline-asm"))]
 #[test]
 fn a64_asm_clobbering_x30_saves_lr() {
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, emit_native_with_options};
@@ -15430,6 +15837,7 @@ fn a64_asm_clobbering_x30_saves_lr() {
     );
 }
 
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
 #[test]
 fn adjacent_gpr_round_trip_copies_elided() {
     let x64_mov_rr = |i: &X64Insn| -> Option<(u8, u8)> {
@@ -15527,14 +15935,8 @@ fn unit_of_many_functions(n: usize) -> String {
 fn a_unit_lowers_to_the_same_object_on_one_thread_and_on_four() {
     use crate::badc_codegen::ssa::pool::with_threads;
     let src = unit_of_many_functions(80);
-    for target in [
-        Target::LinuxX64,
-        Target::LinuxAarch64,
-        Target::MacOSAarch64,
-        Target::WindowsX64,
-        Target::WindowsAarch64,
-    ] {
-        for optimize in [false, true] {
+    for target in super::native_targets() {
+        for &optimize in super::optimization_levels() {
             let one = with_threads(1, || object_at(&src, target, optimize));
             let four = with_threads(4, || object_at(&src, target, optimize));
             assert!(one == four, "{target:?} optimize={optimize}");

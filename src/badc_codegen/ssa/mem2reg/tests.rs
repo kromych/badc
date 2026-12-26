@@ -171,7 +171,7 @@ fn a_split_read_follows_the_phi_its_predecessor_branches_on() {
                    return 0 == *h;\n\
                }\n\
                int b(void) { int c; return a(&c); }\n";
-    for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+    for &target in crate::badc_codegen::test_targets::ELF_TARGETS {
         let opts = crate::CompileOptions::default()
             .with_no_entry_point(true)
             .with_optimize(true);

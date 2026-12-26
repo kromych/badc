@@ -51,8 +51,6 @@ impl<'a> Walker<'a> {
         // functions with the size.
         if matches!(kind, AtomicKind::LoadInto | AtomicKind::StoreFrom)
             && !matches!(width, 1 | 2 | 4 | 8)
-            && !self.target.is_windows()
-            && !self.target.is_wasm()
         {
             let obj = self.walk_expr_rvalue(b, args[0])?;
             let other = self.walk_expr_rvalue(b, args[1])?;

@@ -1351,7 +1351,7 @@ impl Compiler {
         {
             let size = self.size_of_type(elem_ty);
             if !matches!(size, 1 | 2 | 4 | 8 | 16) || self.align_of_type(elem_ty) < size {
-                if self.target.is_windows() || self.target.is_wasm() {
+                if !self.target.has_atomic_libcalls() {
                     return Err(self.compile_err(Code::UNSUPPORTED, format!(
                         "`{name}` requires a generic atomic runtime for this object on this target"
                     )));

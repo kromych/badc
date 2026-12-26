@@ -485,7 +485,7 @@ pub(crate) fn atomic_layout(
     };
     match size {
         1 | 2 | 4 | 8 => inline(size),
-        _ if freestanding || target.is_windows() || target.is_wasm() => {
+        _ if freestanding || !target.has_atomic_libcalls() => {
             let lock = round_up(size, 4);
             let align = align.max(4);
             AtomicLayout {

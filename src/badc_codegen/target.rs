@@ -279,6 +279,15 @@ impl Target {
         matches!(self, Target::WindowsX64 | Target::WindowsAarch64)
     }
 
+    /// Whether an object without an inline atomic width can use the
+    /// size-taking libatomic ABI.
+    pub(crate) fn has_atomic_libcalls(self) -> bool {
+        matches!(
+            self,
+            Target::LinuxX64 | Target::LinuxAarch64 | Target::MacOSAarch64
+        )
+    }
+
     /// Whether the target is WebAssembly (32-bit or 64-bit, freestanding or WASI).
     pub fn is_wasm(self) -> bool {
         matches!(

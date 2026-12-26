@@ -167,6 +167,13 @@ impl<'a> Walker<'a> {
         name: &str,
         args: alloc::vec::Vec<ValueId>,
     ) -> Result<ValueId, WalkError> {
+        // A program parsed for another target may already have the slots.
+        // Their presence does not mean the destination can supply the calls.
+        if !self.target.has_atomic_libcalls() {
+            return Err(WalkError::Unsupported(
+                "this target has no generic atomic runtime for this object",
+            ));
+        }
         let slot_name = (ATOMIC_LIBCALLS.iter().find(|e| e.0 == name)).map(|e| e.1);
         let found = slot_name.and_then(|s| self.symbols.iter().position(|sym| sym.name == s));
         let Some(sym) = found else {

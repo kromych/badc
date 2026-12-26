@@ -1508,7 +1508,7 @@ fn atomic_operators_yield_their_values_under_the_interpreter() {
 
 /// gcc's generic `__atomic_load` and `__atomic_store` on an object of a
 /// size no instruction covers call the runtime's generic functions with
-/// the size and the order; Windows, whose runtime has none, refuses them.
+/// the size and the order.
 #[test]
 fn generic_load_and_store_of_an_odd_size_call_the_runtime() {
     use crate::badc_codegen::ir::Inst;
@@ -1542,14 +1542,44 @@ fn generic_load_and_store_of_an_odd_size_call_the_runtime() {
             "{target:?}"
         );
     }
-    let err = Compiler::with_target(src.into(), Target::WindowsX64)
-        .compile()
-        .and_then(|p| {
-            crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&p, Target::WindowsX64, false, true)
+}
+
+#[test]
+fn generic_atomics_require_a_runtime_on_the_output_target() {
+    for op in [
+        "__atomic_load(&x, &y, 2)",
+        "__atomic_store(&x, &y, 3)",
+        "__atomic_exchange(&x, &y, &z, 3)",
+        "__atomic_compare_exchange(&x, &z, &y, 0, 5, 5)",
+    ] {
+        let src = alloc::format!(
+            "struct s3 {{ char c[3]; }} x, y, z; int main(void) {{ {op}; return 0; }}"
+        );
+        let program = super::compile_str_bare_for(&src, Target::LinuxAarch64);
+        for target in [
+            Target::WindowsX64,
+            Target::WindowsAarch64,
+            Target::Wasm32,
+            Target::Wasm32Wasi,
+            Target::Wasm64,
+            Target::Wasm64Wasi,
+        ] {
+            let parse = Compiler::with_target(src.clone(), target)
+                .compile()
                 .map(|_| ())
-                .map_err(|e| crate::badc_codegen::C5Error::Runtime(alloc::format!("{e:?}")))
-        });
-    assert!(err.is_err(), "Windows has no generic atomic runtime");
+                .expect_err("no generic atomic runtime");
+            let lower =
+                crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+                    .map(|_| ())
+                    .expect_err("retargeting must not import a missing runtime");
+            for err in [parse, lower] {
+                assert!(
+                    alloc::format!("{err}").contains("generic atomic runtime"),
+                    "{op} for {target:?}: {err}"
+                );
+            }
+        }
+    }
 }
 
 /// Plain structures that have no lock-free width use the libatomic ABI

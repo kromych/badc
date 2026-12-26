@@ -137,15 +137,19 @@ fn deliberate_walker_rejection_is_not_an_internal_error() {
     // A construct the backend does not provide is the caller's to work
     // around, so it reads as an ordinary error; the `internal compiler
     // error` marker stays reserved for a broken invariant.
-    let program = super::compile_str(
+    // Parse for a target with the runtime so this reaches the walker
+    // even on a Windows host, where parsing already rejects the call.
+    let program = super::compile_str_bare_for(
         "struct T { char c[3]; } g, r;\n\
          int main(void){ __atomic_load(&g, &r, __ATOMIC_SEQ_CST); return 0; }",
+        Target::LinuxAarch64,
     );
     let err = crate::badc_backend::object::emit_native_single_tu_for_test(
         &program,
         Target::WindowsAarch64,
         NativeOptions::default(),
     )
+    .map(|_| ())
     .expect_err("a 3-byte atomic object has no lowering on Windows");
     let msg = format!("{err}");
     assert!(
@@ -154,7 +158,7 @@ fn deliberate_walker_rejection_is_not_an_internal_error() {
     );
     assert!(msg.starts_with("error: "), "normal error prefix: {msg}");
     assert!(
-        msg.contains("1/2/4/8-byte scalar object"),
+        msg.contains("generic atomic runtime"),
         "names the missing lowering: {msg}"
     );
     assert!(

@@ -250,6 +250,8 @@ pub struct StructDecl {
 pub enum StructMember {
     Field {
         ty: TypeExpr,
+        /// The first declarator, distinct from the span of its type.
+        name_span: Span,
         names: Vec<String>,
         is_inline: bool,
         attrs: Vec<Attribute>,

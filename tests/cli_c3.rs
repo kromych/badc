@@ -65,6 +65,41 @@ $assert Params == $Typeof(Data.apply)::param_struct;
 }
 
 #[test]
+fn c3_typeof_reports_the_recursive_field_in_its_own_declaration() {
+    let dir = TempDir::new("badc-c3-field-typeof");
+    let check = |source: &str| {
+        std::fs::write(dir.join("fields.c3"), source).unwrap();
+        badc()
+            .current_dir(&dir)
+            .args(["-fsyntax-only", "--c3-no-stdlib", "fields.c3"])
+            .output()
+            .unwrap()
+    };
+    let bad = check(
+        "module fields;\nfn Foo foo() => (Foo){};\nfn Bar bar() => (Bar){};\n\
+         struct Bar {\n    $Typeof(foo().foo)\n    bar;\n}\n\
+         struct Foo { $Typeof(bar().bar) foo; }",
+    );
+    let err = String::from_utf8_lossy(&bad.stderr);
+    assert!(!bad.status.success());
+    assert!(
+        err.contains("fields.c3:6:5: error: Recursive definition of 'bar'."),
+        "{err}"
+    );
+    assert_eq!(err.matches("error:").count(), 1, "{err}");
+    let ok = check(
+        "module fields; fn Cell read() => (Cell){};\n\
+         struct Cell { short value; $Typeof(read().value) copy; }\n\
+         $assert Cell::size == 4;",
+    );
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+}
+
+#[test]
 fn c3_duplicate_globals_report_both_declarations_in_each_object_mode() {
     let dir = TempDir::new("badc-c3-duplicate-global");
     std::fs::write(dir.join("a.c3"), "module t::one;\nfn int f() => 1;\n").unwrap();

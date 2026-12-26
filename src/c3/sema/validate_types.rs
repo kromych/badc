@@ -693,6 +693,7 @@ impl Analyzer {
                     is_inline,
                     attrs,
                     span,
+                    ..
                 } => {
                     let first_direct = next_direct;
                     next_direct += names.len();

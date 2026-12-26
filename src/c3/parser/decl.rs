@@ -1089,6 +1089,7 @@ impl Parser {
             }
             let is_inline = self.eat(&TokenKind::Inline);
             let ty = self.parse_type();
+            let name_span = self.peek().span;
             let mut names = Vec::new();
             loop {
                 let msg =
@@ -1106,6 +1107,7 @@ impl Parser {
             let end = self.expect(&TokenKind::Semi, "`;`");
             members.push(StructMember::Field {
                 ty,
+                name_span,
                 names,
                 is_inline,
                 attrs,

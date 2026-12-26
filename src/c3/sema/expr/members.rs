@@ -913,12 +913,40 @@ impl Analyzer {
             }
         }
         // Struct / union / bitstruct field (including inline sub-structs and `inline` distinct)
-        self.require_layout(oty);
-        if let Some((offset, fty, bitfield)) = self
-            .types
-            .lookup_field(oty, name)
-            .or_else(|| self.types.lookup_field(inline_unw_oty, name))
+        let mut field = None;
+        if self.in_unevaluated_context
+            && let Some(open) = self
+                .fields_in_progress
+                .iter()
+                .rev()
+                .find(|f| f.owner == inline_unw_oty)
         {
+            if open.name == name {
+                self.err_in_unit(
+                    open.unit,
+                    open.at,
+                    format!("Recursive definition of '{name}'."),
+                );
+                return TypedExpr {
+                    kind: TypedExprKind::Const(ConstVal::Int(0)),
+                    ty: TypeId::INT,
+                    span,
+                };
+            }
+            field = open
+                .previous
+                .iter()
+                .find(|f| f.name == name)
+                .map(|f| (f.offset, f.ty, f.bitfield));
+        }
+        if field.is_none() {
+            self.require_layout(oty);
+            field = self
+                .types
+                .lookup_field(oty, name)
+                .or_else(|| self.types.lookup_field(inline_unw_oty, name));
+        }
+        if let Some((offset, fty, bitfield)) = field {
             if self.inactive_literal_member(&obj, name) {
                 self.err(
                     span,

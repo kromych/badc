@@ -508,6 +508,8 @@ pub(crate) struct Analyzer {
     /// The layouts being computed, with the name a cycle through them is
     /// reported by, taken when it is reported.
     pub(crate) layouts_in_progress: Vec<(TypeId, Span, Option<String>)>,
+    /// Member types being inferred from expressions in unfinished layouts.
+    fields_in_progress: Vec<ResolvingField>,
     pub(crate) all_resolved_structs: Vec<ResolvedStructRecord>,
     pub(crate) all_resolved_struct_tids: BTreeSet<TypeId>,
     pub(crate) const_table: consts::ConstTable,
@@ -716,6 +718,14 @@ pub(crate) struct LayoutDecl {
     pub decl: LayoutDeclKind,
 }
 
+struct ResolvingField {
+    owner: TypeId,
+    unit: usize,
+    at: Span,
+    name: String,
+    previous: Vec<super::types::FieldLayout>,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) enum LayoutDeclKind {
     Struct(StructDecl),
@@ -876,6 +886,7 @@ impl Analyzer {
             type_aliases: Vec::new(),
             pending_alias_names: BTreeMap::new(),
             layouts_in_progress: Vec::new(),
+            fields_in_progress: Vec::new(),
             all_resolved_structs: Vec::new(),
             all_resolved_struct_tids: BTreeSet::new(),
             const_table: consts::ConstTable::default(),

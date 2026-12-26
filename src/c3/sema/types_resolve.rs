@@ -791,6 +791,7 @@ impl Analyzer {
             match m {
                 StructMember::Field {
                     ty,
+                    name_span,
                     names,
                     is_inline,
                     attrs,
@@ -799,7 +800,26 @@ impl Analyzer {
                     if !self.attrs_enabled(attrs) {
                         continue;
                     }
-                    let fty = self.resolve_type(ty);
+                    // A $Typeof can reach this same layout through the
+                    // return type of a function. Its earlier fields already
+                    // have types and offsets, while this one is unresolved.
+                    let fty = if matches!(ty.kind, TypeExprKind::Typeof(_))
+                        && let Some(&(owner, ..)) = self.layouts_in_progress.last()
+                        && let Some(name) = names.first()
+                    {
+                        self.fields_in_progress.push(super::ResolvingField {
+                            owner,
+                            unit: self.cur_unit_idx,
+                            at: *name_span,
+                            name: name.clone(),
+                            previous: core::mem::take(&mut fields),
+                        });
+                        let ty = self.resolve_type(ty);
+                        fields = self.fields_in_progress.pop().unwrap().previous;
+                        ty
+                    } else {
+                        self.resolve_type(ty)
+                    };
                     if !self.require_layout(fty) {
                         continue;
                     }

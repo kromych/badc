@@ -163,6 +163,7 @@ pub struct FnDecl {
     /// Optional receiver type for methods: `fn int Point.len(&self)`.
     pub receiver_type: Option<TypeExpr>,
     pub name: String,
+    pub name_span: Span,
     pub generic_params: Vec<GenericParam>,
     pub params: Vec<Param>,
     pub is_variadic: bool,

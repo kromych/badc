@@ -823,7 +823,7 @@ macro bool @ok(#expr) @builtin {
     return true;
 }
 
-macro void? @try(#v, #expr) @builtin {
+macro void? @try(#v, #expr) @builtin @maydiscard {
     var res = #expr;
     if (catch err = res) return err~;
     #v = res;
@@ -839,7 +839,7 @@ macro bool? @try_catch(#v, #expr, fault expected_fault) @builtin {
     return false;
 }
 
-macro @swap(#a, #b) @builtin {
+macro void @swap(#a, #b) @builtin {
     var tmp = #a;
     #a = #b;
     #b = tmp;
@@ -863,8 +863,8 @@ macro @min(#a, #b) @builtin { var a = #a; var b = #b; return a < b ? a : b; }
 macro @max(#a, #b) @builtin { var a = #a; var b = #b; return a > b ? a : b; }
 macro @volatile_load(#x) @builtin => $$volatile_load(&#x);
 macro @volatile_store(#x, val) @builtin => $$volatile_store(&#x, val);
-macro bool @likely(bool #v, $p = 1.0) @builtin => #v;
-macro bool @unlikely(bool #v, $p = 1.0) @builtin => #v;
+macro bool @likely(bool #value, $probability = 1.0) @builtin => #value;
+macro bool @unlikely(bool #value, $probability = 1.0) @builtin => #value;
 macro swizzle(v, ...) @builtin => $$swizzle(v, ...$vaarg);
 macro swizzle2(v, v2, ...) @builtin => $$swizzle2(v, v2, ...$vaarg);
 macro void* tmalloc(usz size, usz align = 0) @builtin => __c3_bi_malloc(size);

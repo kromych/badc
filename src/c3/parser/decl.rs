@@ -286,6 +286,7 @@ impl Parser {
         let start = self.expect(&TokenKind::Fn, "`fn`");
         let ret = self.parse_type();
         let (receiver_type, name) = self.parse_callable_name(false);
+        let name_span = self.prev_span();
         let mut generic_params = if *self.peek_kind() == TokenKind::Lt {
             self.parse_optional_generic_params()
         } else {
@@ -349,6 +350,7 @@ impl Parser {
             ret,
             receiver_type,
             name,
+            name_span,
             generic_params,
             params,
             is_variadic,
@@ -369,6 +371,19 @@ impl Parser {
         });
         let span = self.peek().span;
         let is_at = is_macro && matches!(self.peek_kind(), TokenKind::AtIdent(_));
+        if self.peek_kind().is_primitive_type() {
+            let name = self.source_text(span.start, span.end);
+            self.bump();
+            if is_macro {
+                self.err(span, "A type name was expected here.");
+            } else {
+                self.err(
+                    span,
+                    format!("A function name may not use a reserved type name like '{name}'."),
+                );
+            }
+            return (receiver, name);
+        }
         match self.peek_kind() {
             TokenKind::Ident(name) if name != "_" => {}
             _ if is_at => {}
@@ -566,6 +581,10 @@ impl Parser {
             let name = if matches!(self.peek_kind(), TokenKind::Ident(_)) {
                 let (n, _) = self.expect_any_ident("parameter name");
                 Some(n)
+            } else if self.peek_kind().is_primitive_type() {
+                let span = self.bump().span;
+                self.err(span, "Expected a parameter.");
+                None
             } else {
                 None
             };
@@ -876,10 +895,11 @@ impl Parser {
     }
 
     fn is_macro_name_next(&self) -> bool {
-        matches!(
+        (matches!(
             self.peek_kind(),
             TokenKind::AtIdent(_) | TokenKind::Ident(_)
-        ) && matches!(self.peek_at(1), TokenKind::LParen | TokenKind::Lt)
+        ) || self.peek_kind().is_primitive_type())
+            && matches!(self.peek_at(1), TokenKind::LParen | TokenKind::Lt)
     }
 
     fn parse_macro_param(&mut self) -> (Option<TypeExpr>, MacroParamKind, String, bool) {
@@ -989,11 +1009,15 @@ impl Parser {
     }
 
     /// A field or associated value is always a lower-case identifier.
-    /// The lexer also uses Ident for the placeholder and untypedlist.
+    /// The lexer also uses Ident for the placeholder.
     fn expect_member_name(&mut self, msg: &str) -> String {
         let token = self.peek_kind();
-        if token.as_ident_str().is_some()
-            && !matches!(token, TokenKind::Ident(name) if name != "_" && name != "untypedlist")
+        if token.is_primitive_type() {
+            let span = self.bump().span;
+            self.err(span, msg);
+            return self.source_text(span.start, span.end);
+        }
+        if token.as_ident_str().is_some() && !matches!(token, TokenKind::Ident(name) if name != "_")
         {
             self.err(self.peek().span, msg);
         }
@@ -1650,7 +1674,7 @@ impl Parser {
             } else {
                 self.peek().span
             };
-            let (name, nsp) = self.expect_any_ident("variable name");
+            let (name, nsp) = self.expect_variable_name(true);
             if is_const && !is_valid_const_name(&name) {
                 self.err(nsp, "Constant names must be all uppercase.");
             }

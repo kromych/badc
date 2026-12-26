@@ -167,14 +167,36 @@ fn literal_suffixes_use_letters_and_put_unsigned_first() {
 
 #[test]
 fn type_queries_use_the_capitalized_typeof_keyword() {
-    let errs = analyze("fn void f(int x) { $typeof(x) a = 2; }").expect_err("lowercase type");
-    assert!(errs[0].message.contains("expected `;`"), "{errs:?}");
+    let src = "fn void f(int x) { $typeof(x) a = 2; }";
+    let errs = analyze(src).expect_err("lowercase type");
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert_eq!(errs[0].message, "Expected ';'");
+    assert_eq!(errs[0].span.start as usize, src.find(" a =").unwrap());
     let errs = analyze("fn void f() { int a = $sizeof(int); }").expect_err("unknown query");
+    assert_eq!(errs.len(), 1, "{errs:?}");
     assert!(
         errs[0].message.contains("'$sizeof' could not be found"),
         "{errs:?}"
     );
     analyze("fn void f(int x) { $Typeof(x) a = 2; }").expect("capitalized type");
+}
+
+#[test]
+fn function_declarations_in_source_files_require_a_body_or_extern() {
+    for (src, name) in [
+        ("fn int abs(int x); fn int main() => abs(-3) - 3;", "abs"),
+        ("struct Foo { int x; } fn int Foo.get(&self);", "get"),
+    ] {
+        let errors = analyze(src).expect_err(src);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        let err = &errors[0];
+        assert!(err.message.starts_with("Expected a function body"));
+        assert_eq!(&src[err.span.start as usize..err.span.end as usize], name);
+    }
+    analyze("extern fn int abs(int x); fn int main() => abs(-3) - 3;")
+        .expect("an explicit external declaration");
+    analyze("interface Reader { fn int read(); } fn int unused() @if(false);")
+        .expect("interface methods and inactive declarations");
 }
 
 #[test]
@@ -1650,9 +1672,12 @@ fn single_line_if_and_switch_cases_observe_statement_boundaries() {
 #[test]
 fn pointer_offsets_and_constant_casts_observe_target_size() {
     for (stmt, message) in [
-        ("p += n + 4;", "widening"),
+        ("p += n + 4;", "an explicit cast to 'sz' (long)"),
         ("p -= n + 4;", "widening"),
-        ("p += u;", "narrowed"),
+        (
+            "p += u;",
+            "'usz' (ulong) cannot implicitly be narrowed to 'sz' (long)",
+        ),
         ("p -= u;", "narrowed"),
         ("p = p - u;", "narrowed"),
         ("p = (char*)(sz)-1;", "does not fit in a pointer"),
@@ -8201,7 +8226,7 @@ fn variadic_candidates_keep_the_callers_compile_time_bindings() {
 #[cfg(feature = "std")]
 #[test]
 fn bundled_builtin_inventory() {
-    use alloc::collections::BTreeSet;
+    use alloc::collections::{BTreeMap, BTreeSet};
     use ast::TopDecl;
     use sema::{Visibility, has_attr, visibility_of};
 
@@ -8244,6 +8269,28 @@ fn bundled_builtin_inventory() {
         names
     }
 
+    // Compare the header tokens, including defaults, parameter names and
+    // attributes. The implementation and whitespace may differ.
+    fn signatures<'a>(
+        file: &'a ast::ModuleFile,
+        source: &str,
+        shared: &BTreeSet<&str>,
+    ) -> BTreeMap<&'a str, Vec<TokenKind>> {
+        let mut signatures = BTreeMap::new();
+        for decl in file.sections.iter().flat_map(|s| &s.decls) {
+            if let TopDecl::Macro(m) = decl
+                && shared.contains(m.name.as_str())
+                && has_attr(&m.attrs, "builtin")
+            {
+                let end = m.attrs.last().unwrap().span.end;
+                let header = &source[m.span.start as usize..end as usize];
+                let tokens = lex(header).unwrap().into_iter().map(|t| t.kind).collect();
+                signatures.insert(m.name.as_str(), tokens);
+            }
+        }
+        signatures
+    }
+
     let documented = |row: &str| {
         include_str!("README.md")
             .lines()
@@ -8254,6 +8301,7 @@ fn bundled_builtin_inventory() {
     let bundled = documented("| Bundled library |");
     let external = documented("| External library |");
     let compiler = documented("| Compiler |");
+    let extra = documented("| badc only |");
     assert_eq!(compiler, BTreeSet::from(["bitcast"]));
     let all = &(&bundled | &external) | &compiler;
     assert_eq!(all.len(), 44, "public names in c3c 0.8.7's builtin.c3");
@@ -8261,20 +8309,25 @@ fn bundled_builtin_inventory() {
         .into_iter()
         .find(|u| u.default_module == "std::core::builtin")
         .unwrap();
-    // badc also provides names outside the upstream module.
     let declared = public_builtins(&builtin.file);
     assert_eq!(&declared & &all, bundled);
+    assert_eq!(&declared - &all, extra);
     assert!(external.is_disjoint(&declared));
 
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("demos/c3/src/lib/std/core/builtin.c3");
     if path.is_file() {
-        let reference = parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let source = std::fs::read_to_string(path).unwrap();
+        let reference = parse(&source).unwrap();
         let upstream = public_builtins(&reference);
         assert_eq!(
             all, upstream,
             "update the builtin inventory in src/c3/README.md"
         );
+        let ours = stdlib::bundled_source(&builtin.file_name).unwrap();
+        let shared = signatures(&reference, &source, &bundled);
+        assert_eq!(shared.len(), 10);
+        assert_eq!(signatures(&builtin.file, ours, &bundled), shared);
     }
 }
 
@@ -8740,6 +8793,55 @@ fn macho_section_bounds_use_the_assembly_spelling() {
         let wanted = mach_o_symbol_name(bound);
         assert!(p.symbols.iter().any(|s| s.name == wanted), "{bound}");
     }
+}
+
+#[test]
+fn untypedlist_is_a_reserved_type_name() {
+    for src in [
+        "int untypedlist = 1;",
+        "fn void f(){ int untypedlist = 1; }",
+        "fn void f(int untypedlist) {}",
+        "fn void untypedlist() {}",
+        "macro untypedlist() => 1;",
+        "struct Foo { int untypedlist; }",
+    ] {
+        let errors = parse(src).expect_err(src);
+        assert_eq!(errors.len(), 1, "{src}: {errors:?}");
+        assert_eq!(
+            errors[0].span.start as usize,
+            src.find("untypedlist").unwrap()
+        );
+    }
+    analyze("fn void f() { untypedlist $x = {1, 2}; $assert $x.len == 2; }")
+        .expect("the type is available for compile-time lists");
+}
+
+#[test]
+fn type_properties_distinguish_builtin_and_user_defined_receivers() {
+    for prop in ["cname", "is_anonymous", "is_nested", "tags", "is_generic"] {
+        let src = format!("fn void f() {{ var $x = int::{prop}; }}");
+        let errs = analyze(&src).expect_err(&src);
+        assert_eq!(errs.len(), 1, "{src}: {errs:?}");
+        let expected = match prop {
+            "tags" => "'tags' is not defined for builtin types like 'int'.",
+            "is_generic" => "A tag name must be given.",
+            _ => "is not a valid property for 'int'",
+        };
+        assert!(errs[0].message.contains(expected), "{src}: {errs:?}");
+    }
+    analyze(
+        r#"struct Row { int value; }
+           fn void f() {
+               $assert int::generic_qname == "";
+               $assert int::generic_args.len == 0;
+               $assert Row::generic_qname == "";
+               $assert Row::generic_args.len == 0;
+               $assert !Row::is_anonymous && !Row::is_nested;
+               $assert $defined(Row::cname) && $defined(Row::tags);
+               $assert !$defined(int::cname);
+           }"#,
+    )
+    .expect("non-generic types have no type arguments");
 }
 
 #[test]

@@ -251,10 +251,17 @@ impl Analyzer {
         span: Span,
     ) -> TypedExpr {
         let tdisp = crate::c3::sema::eval::short_type_display(&self.types, tid);
-        self.err(
-            span,
-            format!("'{prop}' is not a valid property for '{tdisp}'."),
-        );
+        match prop {
+            "tags" => self.err(
+                span,
+                format!("'tags' is not defined for builtin types like '{tdisp}'."),
+            ),
+            "is_generic" => self.err(span, "A tag name must be given."),
+            _ => self.err(
+                span,
+                format!("'{prop}' is not a valid property for '{tdisp}'."),
+            ),
+        }
         TypedExpr {
             kind: TypedExprKind::Const(ConstVal::Int(0)),
             ty: expected.unwrap_or(TypeId::INT),

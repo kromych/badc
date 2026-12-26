@@ -139,7 +139,10 @@ fn c3_macro_errors_stop_after_a_failed_constant_argument() {
         .unwrap();
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("app.c3:4:24: error: cannot apply"), "{err}");
+    assert!(
+        err.contains("app.c3:4:24: error: Cannot bit negate 'String'."),
+        "{err}"
+    );
     assert!(
         err.contains("app.c3:7:32: note: Macro called here."),
         "{err}"

@@ -1031,6 +1031,7 @@ fn keyword_of(s: &str) -> Option<TokenKind> {
         "void" => TokenKind::Void,
         "any" => TokenKind::Any,
         "fault" => TokenKind::Fault,
+        "untypedlist" => TokenKind::UntypedList,
         "bool" => TokenKind::Bool,
         "char" => TokenKind::Char,
         "ichar" => TokenKind::Ichar,

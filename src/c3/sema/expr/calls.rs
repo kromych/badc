@@ -91,12 +91,16 @@ impl Analyzer {
         }
 
         // `Type::is_generic(Template)` compile-time predicate in runtime/contract expressions.
-        if args.len() == 1
-            && let ExprKind::TypeProp { ty, prop } = &callee.kind
+        if let ExprKind::TypeProp { ty, prop } = &callee.kind
             && prop == "is_generic"
         {
             let tid = self.resolve_type(ty);
-            let val = self.validate_and_eval_is_generic(tid, &args[0].value);
+            let val = if let [arg] = args {
+                self.validate_and_eval_is_generic(tid, &arg.value)
+            } else {
+                self.err(span, "'is_generic' requires an argument.");
+                false
+            };
             return TypedExpr {
                 kind: TypedExprKind::Const(ConstVal::Bool(val)),
                 ty: TypeId::BOOL,
@@ -482,6 +486,7 @@ impl Analyzer {
 
         // Indirect function-pointer call (including distinct & optional `FnPtr?` call lifting)
         let callee_name = Self::expr_display_name(callee);
+        let before_callee = self.errors.len();
         let cexpr = self.check_expr(callee, None);
         if self.types.is_optional(cexpr.ty)
             && matches!(
@@ -507,7 +512,9 @@ impl Analyzer {
             return self.build_indirect_call_named(cexpr, callee_name, args, span);
         }
 
-        self.err(span, "callee is not callable");
+        if self.errors.len() == before_callee {
+            self.err(span, "callee is not callable");
+        }
         TypedExpr {
             kind: TypedExprKind::Const(ConstVal::Int(0)),
             ty: expected.unwrap_or(TypeId::INT),

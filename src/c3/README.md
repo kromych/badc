@@ -101,10 +101,19 @@ first three rows by default. For the remaining names, pass
 | External library | `any_make`, `anycast`, `bitsizeof`, `enum_by_name`, `may_member_eq`, `member_eq` |
 | External library | `@str_camelcase`, `@str_capitalize`, `@str_constantcase`, `@str_find`, `@str_hash`, `@str_lower`, `@str_pascalcase`, `@str_replace`, `@str_snakecase`, `@str_uncapitalize`, `@str_upper` |
 
-The `bundled_builtin_inventory` test checks the table against the bundled
+The bundled `std::core::builtin` module also exposes the following names
+that c3c 0.8.7 does not mark as public builtins in that module. Code using
+them without an import may need changes when compiled with c3c.
+
+| Provided by | Additional names |
+| --- | --- |
+| badc only | `OVERFLOW`, `UNDERFLOW`, `INVALID_ARG`, `OUT_OF_BOUNDS`, `FORMAT_ERROR`, `IO_ERROR`, `MALFORMED_UTF8` |
+| badc only | `mem`, `tmem`, `min`, `max`, `@min`, `@max`, `@volatile_load`, `@volatile_store`, `tmalloc`, `tcalloc`, `@pool` |
+
+The `bundled_builtin_inventory` test checks both tables against the bundled
 declarations. When the pinned c3c tree from
-[`demos/c3/setup.py`](../../demos/c3/setup.py) is present, it compares the
-complete table with that tree's public declarations too.
+[`demos/c3/setup.py`](../../demos/c3/setup.py) is present, it compares public
+names in both directions and checks the signatures of the shared macros.
 
 ## CLI usage
 

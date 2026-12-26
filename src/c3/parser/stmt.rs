@@ -14,6 +14,20 @@ use crate::c3::span::Span;
 use crate::c3::token::TokenKind;
 
 impl Parser {
+    pub(super) fn expect_variable_name(&mut self, global: bool) -> (String, Span) {
+        if self.peek_kind().is_primitive_type() {
+            let span = self.bump().span;
+            let message = if global {
+                "The name of a global variable was expected here"
+            } else {
+                "A type cannot be used as a variable name, you must use a different identifier."
+            };
+            self.err(span, message);
+            return (self.source_text(span.start, span.end), span);
+        }
+        self.expect_any_ident("variable name")
+    }
+
     pub(crate) fn parse_block_stmts(&mut self) -> (Vec<Stmt>, Span) {
         let start = self.expect(&TokenKind::LBrace, "`{`");
         let mut stmts = Vec::new();
@@ -158,8 +172,13 @@ impl Parser {
                 ) {
                     self.eat(&TokenKind::Semi);
                     self.prev_span()
+                } else if !matches!(self.peek_kind(), TokenKind::Semi) {
+                    let end = self.prev_span().end;
+                    let missing = Span::new(end, end);
+                    self.err(missing, "Expected ';'");
+                    missing
                 } else {
-                    self.expect(&TokenKind::Semi, "`;`")
+                    self.bump().span
                 };
                 Stmt {
                     kind: StmtKind::Expr(expr),
@@ -1531,7 +1550,7 @@ impl Parser {
                 self.peek_kind(),
                 TokenKind::CtIdent(_) | TokenKind::CtConstIdent(_) | TokenKind::CtTypeIdent(_)
             );
-            let (raw, nsp) = self.expect_any_ident("variable name");
+            let (raw, nsp) = self.expect_variable_name(false);
             let name = if is_ct { format!("${raw}") } else { raw };
             if is_const && !is_ct && !super::decl::is_valid_const_name(&name) {
                 self.err(nsp, "Constant names must be all uppercase.");
@@ -1577,7 +1596,7 @@ impl Parser {
                 self.peek_kind(),
                 TokenKind::CtIdent(_) | TokenKind::CtConstIdent(_) | TokenKind::CtTypeIdent(_)
             );
-            let (raw, nsp) = self.expect_any_ident("variable name");
+            let (raw, nsp) = self.expect_variable_name(false);
             let name = if is_ct { format!("${raw}") } else { raw };
             if is_const && !is_ct && !super::decl::is_valid_const_name(&name) {
                 self.err(nsp, "Constant names must be all uppercase.");

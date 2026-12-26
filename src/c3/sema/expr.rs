@@ -1812,6 +1812,7 @@ impl Analyzer {
             ret: synthetic_ret,
             receiver_type: None,
             name,
+            name_span: span,
             generic_params: Vec::new(),
             params: params.to_vec(),
             is_variadic: false,

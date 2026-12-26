@@ -1310,6 +1310,12 @@ impl Analyzer {
                     }
                 }
                 TopDecl::Fn(f) => {
+                    if f.body.is_none() && !f.is_extern && !self.in_interface() {
+                        self.err(
+                            f.name_span,
+                            "Expected a function body, if you want to declare an extern function use 'extern' or place it in an .c3i file.",
+                        );
+                    }
                     self.register_fn_sig(mname, f, &sec.attrs);
                 }
                 _ => {}
@@ -1385,6 +1391,7 @@ impl Analyzer {
         };
         let synth = FnDecl {
             name: format!("__macop_{}", m.name),
+            name_span: m.span,
             receiver_type: Some(recv_ty.clone()),
             generic_params: Vec::new(),
             ret,

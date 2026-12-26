@@ -494,10 +494,12 @@ impl Analyzer {
                         self.types.is_int(vu) || self.types.is_bool(vu)
                     });
                 if !ok_bitnot {
-                    self.err(
-                        span,
-                        format!("cannot apply `~` to `{}`", self.types.type_name(ty)),
-                    );
+                    let name = if matches!(e.kind, TypedExprKind::StringLit(_)) {
+                        String::from("String")
+                    } else {
+                        self.canonical_type_short_name(ty)
+                    };
+                    self.err(span, format!("Cannot bit negate '{name}'."));
                 }
                 // C3: `~` on a constant or compound-literal bitstruct (`~(Flags){}`, `~FLAGS`)
                 // inverts only the declared bitstruct fields, whereas runtime `~flags` inverts all backing bits.

@@ -107,6 +107,7 @@ pub enum TokenKind {
     Void,
     Any,
     Fault,
+    UntypedList,
     Bool,
     Char,
     Ichar,
@@ -228,6 +229,7 @@ impl TokenKind {
             TokenKind::Void
                 | TokenKind::Any
                 | TokenKind::Fault
+                | TokenKind::UntypedList
                 | TokenKind::Bool
                 | TokenKind::Char
                 | TokenKind::Ichar

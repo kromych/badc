@@ -3,6 +3,7 @@
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::Analyzer;
@@ -192,6 +193,15 @@ fn pow2_f64(exp: i32) -> f64 {
 }
 
 impl Analyzer {
+    fn conversion_type_name(&self, ty: TypeId) -> String {
+        let name = self.types.type_name(ty);
+        match ty {
+            TypeId::ISZ => format!("'sz' ({name})"),
+            TypeId::USZ => format!("'usz' ({name})"),
+            _ => format!("'{name}'"),
+        }
+    }
+
     /// Internal unchecked HIR cast for compiler-generated desugarings (`safety.rs`, `builtins.rs`).
     pub(crate) fn cast_internal(&self, expr: TypedExpr, to: TypeId) -> TypedExpr {
         if expr.ty == to {
@@ -638,8 +648,8 @@ impl Analyzer {
                 self.err(
                     expr.span,
                     format!(
-                        "This conversion requires an explicit cast to '{}', because the widening of the expression may be done in more than one way.",
-                        self.types.type_name(target_ty)
+                        "This conversion requires an explicit cast to {}, because the widening of the expression may be done in more than one way.",
+                        self.conversion_type_name(target_ty)
                     ),
                 );
                 return false;
@@ -656,8 +666,8 @@ impl Analyzer {
                 self.err(
                     expr.span,
                     format!(
-                        "This conversion requires an explicit cast to '{}', because the widening of the expression may be done in more than one way.",
-                        self.types.type_name(target_ty)
+                        "This conversion requires an explicit cast to {}, because the widening of the expression may be done in more than one way.",
+                        self.conversion_type_name(target_ty)
                     ),
                 );
                 return false;
@@ -731,9 +741,9 @@ impl Analyzer {
                 self.err(
                     problem.span,
                     format!(
-                        "'{}' cannot implicitly be narrowed to '{}', but you may use a cast.",
-                        self.types.type_name(problem.ty),
-                        self.types.type_name(target_ty)
+                        "{} cannot implicitly be narrowed to {}, but you may use a cast.",
+                        self.conversion_type_name(problem.ty),
+                        self.conversion_type_name(target_ty)
                     ),
                 );
             }

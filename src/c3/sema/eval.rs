@@ -29,24 +29,11 @@ impl Analyzer {
     pub(crate) fn resolve_type_or_expr_type(&mut self, expr: &Expr) -> TypeId {
         match &expr.kind {
             ExprKind::TypeProp { ty, prop } if prop == "typeid" => self.resolve_type(ty),
-            ExprKind::CtVaarg(idx_e) => {
-                if let Some(idx) = self.eval_const_int(idx_e)
-                    && idx >= 0
-                    && let Some(frame) = self.macro_va_frames.pop()
-                {
-                    let saved_mod = core::mem::replace(&mut self.cur_mod, frame.caller_mod.clone());
-                    let res = frame
-                        .args
-                        .get(idx as usize)
-                        .cloned()
-                        .map(|arg| self.resolve_type_or_expr_type(&arg))
-                        .unwrap_or(TypeId::INT);
-                    self.cur_mod = saved_mod;
-                    self.macro_va_frames.push(frame);
-                    return res;
-                }
-                TypeId::INT
-            }
+            ExprKind::CtVaarg(idx_e) => self
+                .eval_const_int(idx_e)
+                .and_then(|idx| usize::try_from(idx).ok())
+                .and_then(|idx| self.with_vaarg(idx, Self::resolve_type_or_expr_type))
+                .unwrap_or(TypeId::INT),
             ExprKind::Ident(name) => {
                 if name.starts_with('#')
                     && let Some(binding) = self
@@ -441,16 +428,7 @@ impl Analyzer {
             ExprKind::CtVaarg(idx_e) => {
                 let raw_idx = self.eval_const_int(idx_e)?;
                 let idx = usize::try_from(raw_idx).ok()?;
-                let frame = self.macro_va_frames.pop()?;
-                let saved_mod = core::mem::replace(&mut self.cur_mod, frame.caller_mod.clone());
-                let res = frame
-                    .args
-                    .get(idx)
-                    .cloned()
-                    .and_then(|arg| self.eval_const_expr(&arg));
-                self.cur_mod = saved_mod;
-                self.macro_va_frames.push(frame);
-                res
+                self.with_vaarg(idx, Self::eval_const_expr)?
             }
             ExprKind::Unary { op, expr: sub } => {
                 if *op == UnaryOp::AddrOf {

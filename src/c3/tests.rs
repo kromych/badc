@@ -7898,6 +7898,25 @@ fn bundled_in_checks_every_constant_candidate_without_imports() {
 
 #[cfg(feature = "std")]
 #[test]
+fn variadic_candidates_keep_the_callers_compile_time_bindings() {
+    let src = r#"
+        macro bool @forward($needle, ...) @const => @in($needle, ...$vaarg);
+        fn int main() {
+            var $i = 2;
+            var $found = 4;
+            var $needle = 5;
+            $assert @in(2, $i, 9);
+            $assert @in(4, $found);
+            $assert !@in(1, $needle);
+            $assert @forward(5, $i, $found, $needle);
+            return $i + $found + $needle;
+        }
+    "#;
+    assert_eq!(run_all(src), 11);
+}
+
+#[cfg(feature = "std")]
+#[test]
 fn bundled_builtin_inventory() {
     use alloc::collections::BTreeSet;
     use ast::TopDecl;

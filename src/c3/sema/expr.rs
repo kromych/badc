@@ -1024,36 +1024,20 @@ impl Analyzer {
                         span,
                     };
                 }
-                let Some(frame) = self.macro_va_frames.pop() else {
-                    self.err(span, "$vaarg used outside a variadic macro");
-                    return TypedExpr {
-                        kind: TypedExprKind::Const(ConstVal::Int(0)),
-                        ty: expected.unwrap_or(TypeId::INT),
-                        span,
-                    };
-                };
                 let idx = idx_i as usize;
-                let res = if let Some(arg) = frame.args.get(idx).cloned() {
-                    self.with_caller_context(
-                        frame.caller_mod.clone(),
-                        frame.caller_scope_depth,
-                        frame.caller_ret_depth,
-                        frame.caller_owner_depth,
-                        |this| this.check_expr(&arg, expected),
-                    )
-                } else {
-                    self.err(
-                        span,
-                        format!("$vaarg[{idx}] out of bounds (len {})", frame.args.len()),
-                    );
-                    TypedExpr {
-                        kind: TypedExprKind::Const(ConstVal::Int(0)),
-                        ty: expected.unwrap_or(TypeId::INT),
-                        span,
-                    }
-                };
-                self.macro_va_frames.push(frame);
-                res
+                self.with_vaarg(idx, |this, arg| this.check_expr(arg, expected))
+                    .unwrap_or_else(|| {
+                        let len = self
+                            .macro_va_frames
+                            .last()
+                            .map_or(0, |frame| frame.args.len());
+                        self.err(span, format!("$vaarg[{idx}] out of bounds (len {len})"));
+                        TypedExpr {
+                            kind: TypedExprKind::Const(ConstVal::Int(0)),
+                            ty: expected.unwrap_or(TypeId::INT),
+                            span,
+                        }
+                    })
             }
             ExprKind::CtVasplat(_) => {
                 self.err(

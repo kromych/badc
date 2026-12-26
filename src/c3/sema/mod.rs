@@ -704,9 +704,22 @@ pub(crate) struct MacroExprBinding {
     pub snapshot: Option<MacroContextSnapshot>,
 }
 
+/// The compile-time bindings saved on entry to a macro. A deferred
+/// variadic argument needs these same bindings while it is checked.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct MacroCtBindings {
+    vars: BTreeMap<String, ConstVal>,
+    var_types: BTreeMap<String, TypeId>,
+    untyped_vars: BTreeSet<String>,
+    types: BTreeMap<String, TypeId>,
+    uninit_vars: BTreeSet<String>,
+    uninit_types: BTreeSet<String>,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct MacroVaFrame {
     pub args: Vec<super::ast::Expr>,
+    pub caller_ct: MacroCtBindings,
     pub caller_scope_depth: usize,
     pub caller_ret_depth: usize,
     pub caller_owner_depth: usize,

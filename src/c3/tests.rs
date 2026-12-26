@@ -6,7 +6,6 @@ use crate::c3::token::TokenKind;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-#[cfg(feature = "std")]
 mod frame_slots;
 
 #[test]
@@ -241,7 +240,6 @@ fn type_table_layouts_follow_the_c3_type_sizes() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn struct_members_after_inner_aggregates_follow_their_padded_size() {
     // An inner struct or union is a type laid out by its own `@packed` and
     // `@align`; the next member starts past its padded size, and in a
@@ -332,7 +330,6 @@ fn c_char_signedness_follows_the_target_c_abi() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn stringify_returns_the_source_text() {
     // `$stringify` of an expression is the source text between the
     // parentheses; of a `#` parameter, the text of the argument bound to it,
@@ -678,7 +675,6 @@ fn compile_time_messages_format_their_constant_arguments() {
 }
 
 /// `@if` on a local declaration is a checked condition that must fold.
-#[cfg(feature = "std")]
 #[test]
 fn a_local_if_attribute_is_a_checked_condition() {
     let main =
@@ -696,7 +692,6 @@ fn a_local_if_attribute_is_a_checked_condition() {
 
 /// A `$switch` folds its scrutinee and each `$case` with the scrutinee's
 /// type; a range is for integers only, and a value may appear once.
-#[cfg(feature = "std")]
 #[test]
 fn compile_time_switch_cases_take_the_scrutinee_type() {
     let body = |b: &str| alloc::format!("enum Ee {{ AA, BB, CC }}\nfn int main() {{ {b} }}\n");
@@ -1352,7 +1347,6 @@ fn compile_time_loop_operands_and_messages_must_be_constant() {
     analyze("int g = 5; constdef Bar : int { X = g }").unwrap_err();
 }
 
-#[cfg(feature = "std")]
 #[test]
 fn compile_time_loops_fold_values_with_their_types() {
     let src = r#"
@@ -1373,7 +1367,6 @@ fn compile_time_loops_fold_values_with_their_types() {
 /// A layout first needed while a macro of another module expands, or while
 /// a generic module is instantiated, is computed in its declaration's
 /// context, before the declarations it reads.
-#[cfg(feature = "std")]
 #[test]
 fn a_layout_first_needed_in_a_macro_or_a_generic_instance_is_computed_in_place() {
     let src = "module lib;\n\
@@ -1392,7 +1385,6 @@ fn a_layout_first_needed_in_a_macro_or_a_generic_instance_is_computed_in_place()
     assert_eq!(run_all(src), 0);
 }
 
-#[cfg(feature = "std")]
 #[test]
 fn layout_reads_resolve_chains_and_enclosing_offsets() {
     let mut src = String::from(
@@ -1434,7 +1426,6 @@ fn layout_reads_resolve_chains_and_enclosing_offsets() {
     }
 }
 
-#[cfg(feature = "std")]
 #[test]
 fn layout_reads_in_aliases_and_conditions_use_completed_members() {
     let src = r#"
@@ -1471,7 +1462,6 @@ fn generic_alias_layout_waits_for_its_members_aliases() {
     .expect("the field uses the completed typedef");
 }
 
-#[cfg(feature = "std")]
 #[test]
 fn checked_arithmetic_in_array_lengths_macro_arguments_and_lists() {
     let src = r#"
@@ -1996,7 +1986,6 @@ fn inferred_lengths_designators_and_lane_indices_require_constants() {
     }
 }
 
-#[cfg(feature = "std")]
 #[test]
 fn lengths_follow_the_checked_initializer_and_expanded_splats() {
     let src = r#"
@@ -2018,7 +2007,6 @@ fn lengths_follow_the_checked_initializer_and_expanded_splats() {
     assert_eq!(run_all(src), 26);
 }
 
-#[cfg(feature = "std")]
 #[test]
 fn a_macro_can_edit_a_slice_of_structs_returned_by_another_macro() {
     let src = r#"
@@ -2080,7 +2068,6 @@ fn a_constant_initializer_error_is_reported_once() {
 
 /// An interface or `any` member or element of a constant keeps the type id
 /// its initializer gave it; the value is c3c 0.8.7's.
-#[cfg(feature = "std")]
 #[test]
 fn a_constant_keeps_the_type_ids_of_its_any_and_interface_members() {
     let src = "interface Shower { fn int show(); }\n\
@@ -2103,7 +2090,6 @@ fn a_constant_keeps_the_type_ids_of_its_any_and_interface_members() {
 /// initializer, and in a macro expanded in one; a macro returning it is a
 /// constant initializer. The elements of a slice constant are one array,
 /// whether reached through its value or its object.
-#[cfg(feature = "std")]
 #[test]
 fn a_constant_has_one_address() {
     let src = "const int X = 5;\nconst int* P1 = &X;\nconst int* P2 = &X;\n\
@@ -2120,7 +2106,6 @@ fn a_constant_has_one_address() {
 
 /// A global initialized at run time from a constant declared after it reads
 /// the constant's value.
-#[cfg(feature = "std")]
 #[test]
 fn a_global_initializer_runs_after_the_constants_it_reads() {
     let src = "int*[3] g = { &&5, B[0], B[1] };\nconst int*[2] B = { &&7, &&8 };\n\
@@ -2133,7 +2118,6 @@ fn a_global_initializer_runs_after_the_constants_it_reads() {
 /// later operand writes it: a call, an assignment, or a macro body, in a
 /// vector, bitstruct, and comparison operation and a compound assignment.
 /// The values are c3c 0.8.7's.
-#[cfg(feature = "std")]
 #[test]
 fn an_aggregate_operand_keeps_its_value_when_a_later_operand_writes_it() {
     let head = concat!(
@@ -2170,7 +2154,6 @@ fn an_aggregate_operand_keeps_its_value_when_a_later_operand_writes_it() {
     }
 }
 
-#[cfg(feature = "std")]
 #[test]
 fn unresolved_binary_operands_report_each_missing_name_once() {
     for src in [
@@ -2193,7 +2176,6 @@ fn unresolved_binary_operands_report_each_missing_name_once() {
 /// An associated value is a checked constant: one naming a global holds its
 /// address, also in a generic module and when read at run time; one that is
 /// not a constant or names nothing is reported, as c3c 0.8.7 reports it.
-#[cfg(feature = "std")]
 #[test]
 fn enum_associated_values_are_checked_constants() {
     let src = "module m;\nimport gm;\nint via_enum = 5;\n\
@@ -2221,7 +2203,6 @@ fn enum_associated_values_are_checked_constants() {
 /// A constset member value names an earlier member by its bare name, before
 /// a module constant of that name, or by the constset's name; naming a later
 /// member, or a value that is not a constant, is refused, as c3c 0.8.7 rules.
-#[cfg(feature = "std")]
 #[test]
 fn constset_members_name_earlier_members() {
     let src = "constdef Foo : int { A = 1 + 2, B = A * 2, C = Foo.B + A, D = Foo.A }\n\
@@ -2246,7 +2227,6 @@ fn constset_members_name_earlier_members() {
 
 /// A constset integer combined with a constant integer keeps the constset's
 /// type; it does not convert to the underlying type implicitly.
-#[cfg(feature = "std")]
 #[test]
 fn constset_integers_take_constant_operands() {
     let src = "constdef Foo : int { A = 3, B = 4 }\nconst Foo X = Foo.A * 2;\n\
@@ -2260,7 +2240,6 @@ fn constset_integers_take_constant_operands() {
 /// A member whose `@if` or `@feat` does not hold is dropped, with its value
 /// unevaluated, before the rest are numbered; dropping every member is an
 /// error.
-#[cfg(feature = "std")]
 #[test]
 fn members_under_a_false_condition_are_dropped() {
     let src = "$featdef ON;\nenum Opt : int (int v) { A { 1 }, B @if(false) { undefined_y },\n\
@@ -2281,7 +2260,6 @@ fn members_under_a_false_condition_are_dropped() {
 
 /// An aggregate associated value or constset value is held as its bytes,
 /// which a read at run time copies whole.
-#[cfg(feature = "std")]
 #[test]
 fn aggregate_associated_and_constset_values_are_read_whole() {
     let src = "enum Ht : uint (uint w, ulong[3] st) { A { 1, { 0x6a09e667f3bcc908, 2, 3 } },\n\
@@ -2296,7 +2274,6 @@ fn aggregate_associated_and_constset_values_are_read_whole() {
 }
 
 /// A struct constant holding a string is a constant, here in a tag value.
-#[cfg(feature = "std")]
 #[test]
 fn a_struct_constant_holding_a_string_is_a_constant() {
     let src = "attrmacro @Tagged(value) = @tag(\"foo\", (Vh[*]){ value });\n\
@@ -2308,7 +2285,6 @@ fn a_struct_constant_holding_a_string_is_a_constant() {
 
 /// A tag's value keeps the type of its expression, read at run time, in a
 /// constant, and in `$if`, for every kind of tag owner.
-#[cfg(feature = "std")]
 #[test]
 fn a_tag_value_keeps_its_type() {
     let pre = "struct Vh { int value; int thing; }\nconst Vh VS = { 30, 2 };\n\
@@ -2342,7 +2318,6 @@ fn a_tag_value_keeps_its_type() {
 
 /// A tag value is evaluated in the declaring module, so it may name that
 /// module's private declarations.
-#[cfg(feature = "std")]
 #[test]
 fn a_tag_value_is_evaluated_in_its_module() {
     let src = "module a;\nconst int HIDDEN @private = 32;\n\
@@ -2354,7 +2329,6 @@ fn a_tag_value_is_evaluated_in_its_module() {
 }
 
 /// A later tag with the same key replaces the earlier one in place.
-#[cfg(feature = "std")]
 #[test]
 fn a_repeated_tag_key_takes_the_last_value() {
     let src = "struct Sg @tag(\"a\", 1) @tag(\"b\", 5) @tag(\"a\", 2) { int x; }\n\
@@ -2413,7 +2387,6 @@ fn variable_tags_are_only_visible_through_reflection() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn variable_tag_does_not_hide_a_method() {
     assert_eq!(
         run_all(
@@ -2458,7 +2431,6 @@ fn malformed_tags_and_missing_tag_keys_are_refused() {
 
 /// A brace list with no type to take is an untyped list: indexed,
 /// sliced, and measured at compile time, from a macro, a tag, or a constant.
-#[cfg(feature = "std")]
 #[test]
 fn an_untyped_list_is_indexed_at_compile_time() {
     let pre = "macro m() => { 1, 31 };\nmacro mb() { return { 1, 31 }; }\n\
@@ -2568,7 +2540,6 @@ fn untyped_list_misuse_is_refused() {
 
 /// A generic value parameter named in a constant's initializer has the
 /// parameter's type.
-#[cfg(feature = "std")]
 #[test]
 fn a_generic_value_parameter_keeps_its_type_in_a_constant() {
     let src = "module m;\nimport g;\nenum Abc { ONE, TWO }\n\
@@ -2620,7 +2591,6 @@ fn a_slice_checks_the_backing_storage_through_bounds_checks_and_subslices() {
 
 /// A constant slice initializes a constant or global array of its length,
 /// as c3c's conversion of a constant slice to an array permits.
-#[cfg(feature = "std")]
 #[test]
 fn a_constant_slice_initializes_an_array_of_its_length() {
     let src = "macro int[] mk() { int[] $a = { 1, 2 }; $a +++= { 3 }; return $a; }\n\
@@ -2631,7 +2601,6 @@ fn a_constant_slice_initializes_an_array_of_its_length() {
 
 /// A constant interface built from an address keeps its type id, also as
 /// a member of a constant struct; c3c 0.8.7 runs this to 15.
-#[cfg(feature = "std")]
 #[test]
 fn a_constant_interface_holds_its_address_and_type() {
     let src = "interface Show { fn int show(); }\nint dummy;\n\
@@ -2645,7 +2614,6 @@ fn a_constant_interface_holds_its_address_and_type() {
 /// The address of a global array converts to a constant slice of its
 /// length, also as an element of a constant slice; c3c 0.8.7 runs these to
 /// 43 and 143.
-#[cfg(feature = "std")]
 #[test]
 fn a_constant_slice_from_an_array_address_keeps_its_length() {
     let src = "int[4] g = { 1, 2, 3, 4 };\nconst int[] GS = &g;\n\
@@ -2659,7 +2627,6 @@ fn a_constant_slice_from_an_array_address_keeps_its_length() {
 /// The zero of an aggregate is a constant of its type: an empty initializer
 /// for an interface or a string constdef, and a typed compile-time variable
 /// with no initializer; c3c 0.8.7 runs this to 47.
-#[cfg(feature = "std")]
 #[test]
 fn an_aggregate_zero_is_a_constant_of_its_type() {
     let src = "interface Show { fn int show(); }\nstruct Holder { Show s; }\n\
@@ -2673,7 +2640,6 @@ fn an_aggregate_zero_is_a_constant_of_its_type() {
 
 /// A compile-time list of structs initializes a run-time slice member by
 /// member; c3c 0.8.7 runs this to 5.
-#[cfg(feature = "std")]
 #[test]
 fn a_compile_time_list_of_structs_initializes_a_slice() {
     let src = "struct OfStruct { int type; }\n\
@@ -2684,7 +2650,6 @@ fn a_compile_time_list_of_structs_initializes_a_slice() {
 
 /// The length of a reflected member list is a constant, and the list itself
 /// has no run-time type, as in c3c 0.8.7.
-#[cfg(feature = "std")]
 #[test]
 fn a_reflected_member_list_is_compile_time_only() {
     let src = "struct Outer { Inner a; } struct Inner { int b; } \
@@ -2708,7 +2673,6 @@ fn a_reflected_member_list_is_compile_time_only() {
 /// `$if`, a constant, and a global's initializer, and runs it at run time.
 /// One cast from an integer is folded everywhere, also through a constant,
 /// and any constant bitstruct converts to bool.
-#[cfg(feature = "std")]
 #[test]
 fn a_bitstruct_recast_to_an_integer_is_not_a_compile_time_integer() {
     let head = "bitstruct Bs : uint { uint val : 0..31; }\n\
@@ -2760,7 +2724,6 @@ fn a_bitstruct_recast_to_an_integer_is_not_a_compile_time_integer() {
 
 /// A compile-time bitstruct with an integer backing is that integer, read by
 /// its members, casts, and run-time copies; the values are c3c 0.8.7's.
-#[cfg(feature = "std")]
 #[test]
 fn a_compile_time_bitstruct_is_its_backing_integer() {
     let decl = "bitstruct Flags : int { bool a : 0; int b : 1..4; }\n";
@@ -2789,7 +2752,6 @@ fn a_compile_time_bitstruct_is_its_backing_integer() {
 
 /// A macro whose body returns from a compile-time branch folds in a
 /// constant's initializer, taking the branch the condition selects.
-#[cfg(feature = "std")]
 #[test]
 fn a_macro_returning_from_a_branch_folds_in_a_constant() {
     let src = "struct ValueHere { int value; String thing; }\n\
@@ -2807,7 +2769,6 @@ fn a_macro_returning_from_a_branch_folds_in_a_constant() {
 /// A constant's macro body holding a statement the fold does not run, a
 /// condition that is not constant, or a loop is not a compile-time value;
 /// a compile-time branch not taken is not run.
-#[cfg(feature = "std")]
 #[test]
 fn a_macro_body_the_fold_cannot_run_is_not_a_constant() {
     let pre = "int g = 1;\nfn int f() => 3;\n";
@@ -2827,7 +2788,6 @@ fn a_macro_body_the_fold_cannot_run_is_not_a_constant() {
     assert_eq!(run_all(&src), 4);
 }
 
-#[cfg(feature = "std")]
 #[test]
 fn macro_constants_check_the_expanded_body_and_return_type() {
     for src in [
@@ -2845,7 +2805,6 @@ fn macro_constants_check_the_expanded_body_and_return_type() {
     assert_eq!(run_all(src), 3);
 }
 
-#[cfg(feature = "std")]
 #[test]
 fn enum_arithmetic_requires_an_operator_in_constants_and_functions() {
     let decl = "enum Foo { A, B, C, D }";
@@ -2865,7 +2824,6 @@ fn enum_arithmetic_requires_an_operator_in_constants_and_functions() {
 
 /// c3c folds an equality of constant vectors and no vector arithmetic, so
 /// a static initializer computing a vector is not a constant.
-#[cfg(feature = "std")]
 #[test]
 fn vector_arithmetic_is_not_a_constant() {
     let ops = ["+ (int[<2>]){3, 4}", "* 3", "<< 1", ">> 1", "& 3", "/ 1"];
@@ -2881,7 +2839,6 @@ fn vector_arithmetic_is_not_a_constant() {
 
 /// A shift by a constant amount is a constant where safe mode guards the
 /// amount, so it widens implicitly as c3c's folded constant does.
-#[cfg(feature = "std")]
 #[test]
 fn a_guarded_shift_by_a_constant_amount_is_a_constant() {
     let src = r#"
@@ -2898,7 +2855,6 @@ fn a_guarded_shift_by_a_constant_amount_is_a_constant() {
 /// A pointer constant is its address: a global initialized from it, from
 /// an element address through it, or from its dereference holds an address
 /// in the array it points into.
-#[cfg(feature = "std")]
 #[test]
 fn a_pointer_constant_initializes_globals_with_its_address() {
     let src = "int[4] g = { 1, 2, 3, 4 };\nconst int* P = &g[1];\n\
@@ -2914,7 +2870,6 @@ fn a_pointer_constant_initializes_globals_with_its_address() {
 /// element, or a member; c3c 0.8.7 runs each to the value given. An
 /// optional constant that is not a fault is its value, and c3c refuses an
 /// optional element or member.
-#[cfg(feature = "std")]
 #[test]
 fn every_constant_form_reads_back_from_every_place() {
     const DECLS: &str = "int g1 = 5;\nint[4] garr = { 1, 2, 3, 4 };\n\
@@ -3022,7 +2977,6 @@ fn every_constant_form_reads_back_from_every_place() {
 /// aggregate initialized from an address or value, from a constant, or by
 /// designators, read from a constant, a compile-time variable, a part of a
 /// constant held by one, a global, and a local; c3c 0.8.7 gives 5 for each.
-#[cfg(feature = "std")]
 #[test]
 fn every_boxed_and_id_member_reads_back_from_every_holder() {
     const DECLS: &str = "int g1 = 5;\nalias Fnp = fn int();\nfn int five() => 5;\n\
@@ -3096,7 +3050,6 @@ fn every_boxed_and_id_member_reads_back_from_every_holder() {
 /// A slice literal of `any` or interface values in the initializer of a
 /// constant or a compile-time variable keeps its elements in a constant, so a
 /// compile-time variable holds the slice and an element of it; c3c gives 63.
-#[cfg(feature = "std")]
 #[test]
 fn a_compile_time_variable_holds_a_slice_of_boxed_values_and_its_elements() {
     let src = "interface Shower { fn int show(); }\n\
@@ -3119,7 +3072,6 @@ fn a_compile_time_variable_holds_a_slice_of_boxed_values_and_its_elements() {
 
 /// A pointer cast of a type id is a compile-time value: the id, as a
 /// run-time cast of it gives.
-#[cfg(feature = "std")]
 #[test]
 fn a_type_id_cast_to_a_pointer_is_a_compile_time_value() {
     let src = "fn int main()\n{\n\
@@ -3132,7 +3084,6 @@ fn a_type_id_cast_to_a_pointer_is_a_compile_time_value() {
 /// resolves to the module the unit imports before a std::core module, which
 /// every unit sees, as c3c 0.8.7 resolves it: here the function, not the
 /// macro.
-#[cfg(feature = "std")]
 #[test]
 fn a_shared_module_path_prefers_the_imported_module() {
     let src = "module std::core::log;\nmacro int info(String fmt, ...) => 1;\n\
@@ -3206,7 +3157,6 @@ fn a_macro_call_missing_an_argument_is_refused() {
 /// A compile-time variable takes the value of a run-time constant: a
 /// constant's member, whichever union member its initializer set, or an
 /// address; c3c 0.8.7 runs these to 9 and 23.
-#[cfg(feature = "std")]
 #[test]
 fn a_compile_time_variable_takes_a_run_time_constant() {
     let src = "struct Deep { union { struct { int x; int y; } long l; } }\n\
@@ -3351,7 +3301,6 @@ fn constant_pointer_arithmetic_counts_elements() {
 /// Declarations that name later ones resolve at any chain length: aliases,
 /// global aliases, interface parents, and typedefs, whose size, implicit
 /// conversion, and use as a switch operand reach the end of the chain.
-#[cfg(feature = "std")]
 #[test]
 fn declaration_chains_resolve_at_any_length() {
     let n = 40;
@@ -3560,7 +3509,6 @@ fn shared_variable_declarations_and_reserved_size_type() {
 
 /// `Type::prop` names a type property and `Type.name` an enum constant, a
 /// member, or a method; a method named like a property is reached by `.`.
-#[cfg(feature = "std")]
 #[test]
 fn type_properties_and_type_members_take_their_own_separator() {
     let src = r#"
@@ -3722,7 +3670,6 @@ fn init_and_finalizer_priorities_are_checked() {
 
 /// `...$vaarg[range]` splats the arguments in the range, its end included,
 /// into an initializer list, a call, and a macro call.
-#[cfg(feature = "std")]
 #[test]
 fn a_vaarg_range_includes_its_end() {
     let digits = |s: &str| s.bytes().fold(9, |r, b| r * 10 + i64::from(b - b'0'));
@@ -3765,7 +3712,6 @@ fn a_vaarg_range_includes_its_end() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn a_variadic_range_sets_the_length_of_a_macro_result() {
     let src = r#"
         macro int[*] @pair(...) => { 7, ...$vaarg[0..1], 8 };
@@ -3900,7 +3846,6 @@ fn io_collection_stride_matches_the_targets_pointer_width() {
     }
 }
 
-#[cfg(feature = "std")]
 fn run_vm(src: &str) -> i64 {
     let prog = compile_source(src).unwrap_or_else(|errs| {
         let map = LineMap::new(src);
@@ -3950,13 +3895,12 @@ fn run_all(src: &str) -> i64 {
     vm_res
 }
 
-#[cfg(all(feature = "std", not(feature = "optimizer")))]
+#[cfg(not(all(feature = "std", feature = "optimizer")))]
 fn run_all(src: &str) -> i64 {
     run_vm(src)
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn arithmetic_control_flow_and_recursion() {
     let src = r#"
         fn int fib(int n) {
@@ -3985,7 +3929,6 @@ fn arithmetic_control_flow_and_recursion() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn labeled_loops_and_switch_ranges_nextcase() {
     let src = r#"
         fn int classify(int x) {
@@ -4027,7 +3970,6 @@ fn labeled_loops_and_switch_ranges_nextcase() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn structs_unions_inline_and_methods() {
     let src = r#"
         struct Base {
@@ -4060,7 +4002,6 @@ fn structs_unions_inline_and_methods() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn slices_subscripting_and_foreach() {
     let src = r#"
         fn int sum_slice(int[] s) {
@@ -4092,7 +4033,6 @@ fn slices_subscripting_and_foreach() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn enums_associated_values_and_bitstructs() {
     let src = r#"
         enum Color : int (int weight) {
@@ -4120,7 +4060,6 @@ fn enums_associated_values_and_bitstructs() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn optionals_faults_and_defer_unwind() {
     let src = r#"
         faultdef DIV_ZERO, NEGATIVE;
@@ -4161,7 +4100,6 @@ fn optionals_faults_and_defer_unwind() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn macros_lambdas_distinct_and_compile_time() {
     let src = r#"
         typedef Meters = int;
@@ -4200,7 +4138,6 @@ fn macros_lambdas_distinct_and_compile_time() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn int128_and_builtins() {
     let src = r#"
         fn int main() {
@@ -4227,7 +4164,6 @@ fn int128_and_builtins() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn generic_module_and_stdlib_list() {
     let src = r#"
         module pair{First, Second};
@@ -4262,7 +4198,6 @@ fn generic_module_and_stdlib_list() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn any_typeid_and_tlocal() {
     let any_src = r#"
         fn int inspect(any v) {
@@ -4294,7 +4229,6 @@ fn any_typeid_and_tlocal() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn init_and_multi_unit_compilation() {
     let lib_src = r#"
         module mathutil;
@@ -4328,12 +4262,14 @@ fn init_and_multi_unit_compilation() {
     let prog = compile_units(&[u1, u2], &CompileOptions::default()).expect("compile multi-unit");
     let vm_res = crate::Vm::new(prog.clone()).run().expect("vm run");
     assert_eq!(vm_res, 42);
-    let jit_res = crate::jit_run(&prog, &[String::from("app")]).expect("jit run");
-    assert_eq!(jit_res, 42);
+    #[cfg(feature = "std")]
+    {
+        let jit_res = crate::jit_run(&prog, &[String::from("app")]).expect("jit run");
+        assert_eq!(jit_res, 42);
+    }
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn int128_full_ops_and_enum_struct_assoc() {
     let src = r#"
         struct Rgb { int r; int g; int b; }
@@ -4370,7 +4306,6 @@ fn int128_full_ops_and_enum_struct_assoc() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn interfaces_and_dynamic_dispatch() {
     let src = r#"
         interface Shape {
@@ -4451,7 +4386,6 @@ fn interfaces_and_dynamic_dispatch() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn operator_overloading() {
     let src = r#"
         struct Vec2 {
@@ -4512,7 +4446,6 @@ fn operator_overloading() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn visibility_private_and_local() {
     let mk = |name: &str, src: &str| SourceUnit {
         default_module: String::from(name),
@@ -4570,7 +4503,6 @@ fn visibility_private_and_local() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn macro_body_trailing_blocks_and_ct_params() {
     let src = r#"
         macro void @repeat(int n; @body(int idx)) {
@@ -4619,7 +4551,6 @@ fn macro_body_trailing_blocks_and_ct_params() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn typed_varargs_and_splat() {
     let src = r#"
         fn int sum_all(int base, int... nums) {
@@ -4660,7 +4591,6 @@ fn typed_varargs_and_splat() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn ct_for_foreach_switch_and_eval() {
     let src = r#"
         enum Mode : int {
@@ -4713,7 +4643,6 @@ fn ct_for_foreach_switch_and_eval() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn vector_shift_assignments_take_runtime_lane_counts() {
     let src = r#"
         fn int main() {
@@ -4734,7 +4663,6 @@ fn vector_shift_assignments_take_runtime_lane_counts() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn simd_vectors_broadcast_and_swizzles() {
     let src = r#"
         fn int main() {
@@ -4790,7 +4718,7 @@ fn simd_vectors_broadcast_and_swizzles() {
 
 #[test]
 #[cfg(all(feature = "std", feature = "inline-asm"))]
-fn inline_asm_and_at_test_runner() {
+fn inline_asm_executes_on_the_host() {
     let asm_src = if cfg!(target_arch = "aarch64") {
         r#"
             fn int main() {
@@ -4819,7 +4747,10 @@ fn inline_asm_and_at_test_runner() {
     let prog = compile_source(asm_src).expect("compile inline asm");
     let rc = crate::jit_run(&prog, &[String::from("asm_test")]).expect("jit run");
     assert_eq!(rc, 42);
+}
 
+#[test]
+fn test_runner_executes_passing_and_failing_suites() {
     let pass_suite = r#"
         faultdef BOOM;
         fn void test_plain() @test {
@@ -4832,6 +4763,7 @@ fn inline_asm_and_at_test_runner() {
     let opts = CompileOptions::default().with_test_mode(true);
     let pprog = compile_source_with_options(pass_suite, &opts).expect("compile pass suite");
     assert_eq!(crate::Vm::new(pprog.clone()).run().expect("vm"), 0);
+    #[cfg(feature = "std")]
     assert_eq!(
         crate::jit_run(&pprog, &[String::from("t")]).expect("jit"),
         0
@@ -4845,6 +4777,7 @@ fn inline_asm_and_at_test_runner() {
     "#;
     let fprog = compile_source_with_options(fail_suite, &opts).expect("compile fail suite");
     assert_eq!(crate::Vm::new(fprog.clone()).run().expect("vm"), 1);
+    #[cfg(feature = "std")]
     assert_eq!(
         crate::jit_run(&fprog, &[String::from("t")]).expect("jit"),
         1
@@ -4852,7 +4785,6 @@ fn inline_asm_and_at_test_runner() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn stdlib_dstring_and_hashmap() {
     let src = r#"
         import std::core::dstring;
@@ -4899,7 +4831,6 @@ fn diagnostics_report_line_and_column() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn static_locals_block_defer_assignment_order_strings_nextcase_and_unary_promotion() {
     let src = r#"
         import std::core::dstring;
@@ -5085,7 +5016,6 @@ fn static_locals_block_defer_assignment_order_strings_nextcase_and_unary_promoti
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn types_optionals_operators_inline_methods_and_errors() {
     let src = r#"
         faultdef BAD_VAL, BOOM;
@@ -5353,11 +5283,8 @@ fn sysclock_reads_the_processors_counter() {
             .flat_map(|d| d.bindings.iter().map(|b| b.local_name.as_str()))
             .collect();
         assert!(bound.is_empty(), "{target:?}: {bound:?}");
-        #[cfg(feature = "std")]
-        {
-            let got = crate::Vm::new(prog).run().expect("runs");
-            assert_eq!(got, 100, "{target:?}");
-        }
+        let got = crate::Vm::new(prog).run().expect("runs");
+        assert_eq!(got, 100, "{target:?}");
     }
     #[cfg(feature = "std")]
     for opts in [
@@ -5436,7 +5363,6 @@ fn an_extern_function_binds_as_the_headers_bind_it() {
 /// where signed division wraps: `long::min / -1` is `long::min`, and no
 /// division is left to trap at run time on x86-64.
 #[test]
-#[cfg(feature = "std")]
 fn const_locals_take_their_compile_time_value() {
     let src = r#"
     fn int main() {
@@ -5456,7 +5382,6 @@ fn const_locals_take_their_compile_time_value() {
 /// the return register's bits past the result's width are unspecified, and
 /// an x86-64 callee that loads an `int` leaves them zero.
 #[test]
-#[cfg(feature = "std")]
 fn narrow_call_results_are_extended() {
     let src = r#"
     bitstruct Bits : uint { int a : 0..7; }
@@ -5572,7 +5497,6 @@ fn nostrip_keeps_an_unreferenced_private_definition() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn ct_ops_variadic_macros_contracts_bitstructs_stdlib_and_dwarf() {
     let src = r#"
         import std::io;
@@ -5779,27 +5703,30 @@ fn ct_ops_variadic_macros_contracts_bitstructs_stdlib_and_dwarf() {
         .run()
         .unwrap_or_else(|e| panic!("VM run failed: {e}"));
     assert_eq!(vm_res, 84);
-    let mut ignore_diag = |_: &crate::diag::Diagnostic| {};
-    let jit_o0 = crate::jit_run_with_options(
-        &prog,
-        &[String::from("test")],
-        crate::NativeOptions::new().with_verify_ssa(),
-        &mut ignore_diag,
-    )
-    .unwrap_or_else(|e| panic!("JIT -O0 run failed: {e}"));
-    assert_eq!(jit_o0, 84);
-    #[cfg(feature = "optimizer")]
+    #[cfg(feature = "std")]
     {
-        let jit_opt = crate::jit_run_with_options(
+        let mut ignore_diag = |_: &crate::diag::Diagnostic| {};
+        let jit_o0 = crate::jit_run_with_options(
             &prog,
             &[String::from("test")],
-            crate::NativeOptions::new()
-                .with_optimize()
-                .with_verify_ssa(),
+            crate::NativeOptions::new().with_verify_ssa(),
             &mut ignore_diag,
         )
-        .unwrap_or_else(|e| panic!("JIT -O run failed: {e}"));
-        assert_eq!(jit_opt, 84);
+        .unwrap_or_else(|e| panic!("JIT -O0 run failed: {e}"));
+        assert_eq!(jit_o0, 84);
+        #[cfg(feature = "optimizer")]
+        {
+            let jit_opt = crate::jit_run_with_options(
+                &prog,
+                &[String::from("test")],
+                crate::NativeOptions::new()
+                    .with_optimize()
+                    .with_verify_ssa(),
+                &mut ignore_diag,
+            )
+            .unwrap_or_else(|e| panic!("JIT -O run failed: {e}"));
+            assert_eq!(jit_opt, 84);
+        }
     }
 
     // Negative contract checks: constant @require violation rejected at compile time;
@@ -5891,7 +5818,6 @@ fn ct_ops_variadic_macros_contracts_bitstructs_stdlib_and_dwarf() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn bitstructs_lifted_calls_casts_defers_upcasts_and_operator_lookup() {
     // Covers:
     // (1) char[4] bitstruct OOB corruption, (2) void fn optional-lifted call dropped,
@@ -6226,7 +6152,6 @@ fn bitstructs_lifted_calls_casts_defers_upcasts_and_operator_lookup() {
 }
 
 #[test]
-#[cfg(all(feature = "std", feature = "optimizer"))]
 fn macro_returns_trap_and_parser_termination() {
     let src = r#"
     macro int factorial($n)
@@ -6281,7 +6206,6 @@ fn macro_returns_trap_and_parser_termination() {
 }
 
 #[test]
-#[cfg(all(feature = "std", feature = "optimizer"))]
 fn syntax_and_semantics_of_c3_0_8() {
     let src = r#"
     excuse
@@ -6745,7 +6669,6 @@ fn double_dollar_builtins_constants_and_ct_macros() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn recursive_imports_at_if_bootstrap_and_wildcard_vectors() {
     let src = r#"
     module pkg::gated @if(cfg::DISABLED);
@@ -6794,7 +6717,6 @@ fn recursive_imports_at_if_bootstrap_and_wildcard_vectors() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn constinit_reflect_expand_optional_methods_and_global_aliases() {
     let src = r#"
     module lib;
@@ -6870,7 +6792,6 @@ fn constinit_reflect_expand_optional_methods_and_global_aliases() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn macro_hygiene_chained_typedef_and_local_const_ct() {
     let src = r#"
     module helper;
@@ -6949,7 +6870,6 @@ fn macro_hygiene_chained_typedef_and_local_const_ct() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn named_self_default_arg_scope_iface_typeof_and_int_aliases() {
     let src = r#"
     module defs;
@@ -6997,7 +6917,6 @@ fn named_self_default_arg_scope_iface_typeof_and_int_aliases() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn eval_order_eq_incdec_vec_cast_and_static_temp() {
     let src = r#"
     module aligned <ALIGN>;
@@ -7088,7 +7007,6 @@ fn eval_order_eq_incdec_vec_cast_and_static_temp() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn defined_typefrom_ct_vectors_ranges_and_conversions() {
     let src = r#"
     module helper;
@@ -7183,7 +7101,6 @@ fn defined_typefrom_ct_vectors_ranges_and_conversions() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn stdlib_prelude_try_and_slice_coercions() {
     let src = r#"
     module app;
@@ -7257,7 +7174,6 @@ fn stdlib_prelude_try_and_slice_coercions() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn atomic_fetch_nand_returns_the_old_value_and_evaluates_inputs_once() {
     let src = r#"
         $assert $defined($$atomic_fetch_nand);
@@ -7302,7 +7218,6 @@ fn atomic_fetch_nand_checks_the_operands() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn atomics_copysign_vec_abi_inferred_consts_and_switch_eq() {
     let src = r#"
     module app;
@@ -7419,7 +7334,6 @@ fn atomics_copysign_vec_abi_inferred_consts_and_switch_eq() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn malformed_programs_are_refused_and_edge_semantics_run() {
     // UTF-8 non-ASCII byte lexing returns clean error without panicking
     assert!(lex("fn int main() { return \u{00e9}; }").is_err());
@@ -7578,7 +7492,6 @@ fn malformed_programs_are_refused_and_edge_semantics_run() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn depth_limits_layout_checks_and_slice_vector_edges() {
     // Cycles & recursion depth limits return clean errors (never stack overflow)
     let deep_parens = format!(
@@ -7790,7 +7703,6 @@ fn depth_limits_layout_checks_and_slice_vector_edges() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn flow_contract_and_ct_checks_refuse_programs() {
     for bad in [
         // Discarded optional and @nodiscard return values
@@ -7919,7 +7831,6 @@ fn flow_contract_and_ct_checks_refuse_programs() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn malformed_literals_and_declarations_are_refused() {
     let deep_parens = format!(
         "int a = {}0{};\nint b = 1;\n",
@@ -8307,7 +8218,6 @@ fn flushing_stdout_leaves_other_streams() {
     assert_eq!(status, Ok(3));
 }
 
-#[cfg(feature = "std")]
 #[test]
 fn bundled_in_checks_every_constant_candidate_without_imports() {
     assert_eq!(
@@ -8332,7 +8242,6 @@ fn bundled_in_checks_every_constant_candidate_without_imports() {
     }
 }
 
-#[cfg(feature = "std")]
 #[test]
 fn variadic_candidates_keep_the_callers_compile_time_bindings() {
     let src = r#"
@@ -8351,7 +8260,6 @@ fn variadic_candidates_keep_the_callers_compile_time_bindings() {
     assert_eq!(run_all(src), 11);
 }
 
-#[cfg(feature = "std")]
 #[test]
 fn bundled_builtin_inventory() {
     use alloc::collections::{BTreeMap, BTreeSet};
@@ -8666,7 +8574,6 @@ fn undeclared_and_unknown_features_warn() {
 /// `lengthof` counts an untyped list's elements and does not look through
 /// an `inline` member; `assert(...)` takes a trailing comma.
 #[test]
-#[cfg(feature = "std")]
 fn lengthof_counts_untyped_lists_and_not_inline_members() {
     let src = "fn int main()\n{\n  $assert lengthof({ 1, 2, 3 }) == 3;\n  $assert lengthof({}) == 0;\n\
                assert(lengthof({ 4, 5 }) == 2, \"two\", );\n  return (int)lengthof({ 7, 8, 9, 10 });\n}\n";
@@ -8683,7 +8590,6 @@ fn lengthof_counts_untyped_lists_and_not_inline_members() {
 /// `.ordinal` of an enum vector and `Enum::from_ordinal` of an integer
 /// vector convert lane by lane; a constant lane out of range is refused.
 #[test]
-#[cfg(feature = "std")]
 fn enum_vectors_convert_to_and_from_ordinals() {
     let src = "enum Foo { ABC, DEF, GHI, JKL }\nint[<3>] ords = { 1, 3, 2 };\n\
                fn int main()\n{\n  Foo[<3>] f = Foo::from_ordinal(ords);\n\
@@ -8732,7 +8638,6 @@ fn enum_vectors_convert_to_and_from_ordinals() {
 /// instance, a call to a member whose parameters its arguments do not
 /// determine takes the instance's.
 #[test]
-#[cfg(feature = "std")]
 fn a_grouped_generic_call_takes_the_instance_parameters() {
     let src = "struct Box <Type> { Type v; }\nfn int width(int x) <Type> => x + (int)Type::size;\n\
                fn int Box.get(&self) => width(1);\n\
@@ -8742,7 +8647,6 @@ fn a_grouped_generic_call_takes_the_instance_parameters() {
 
 /// An `@operator` argument is one operator; `float128` is an identifier.
 #[test]
-#[cfg(feature = "std")]
 fn operator_arguments_are_one_operator_and_float128_is_a_name() {
     let errs = parse("struct Foo { int x; }\nfn int Foo.a(&self) @operator(&x) => 0;")
         .expect_err("an operand after the operator");
@@ -8760,7 +8664,6 @@ fn operator_arguments_are_one_operator_and_float128_is_a_name() {
 /// `$defined` of a macro, by name or by module path, holds when the module
 /// may call it, as for a function.
 #[test]
-#[cfg(feature = "std")]
 fn defined_holds_for_a_macro_the_module_may_call() {
     let src = "module m;\nmacro int twice(x) => x * 2;\nmacro int hidden() @private => 1;\n\
                fn int f() => 1;\nmodule main;\nimport m;\nmacro int local_mac() => 7;\n\
@@ -8773,7 +8676,6 @@ fn defined_holds_for_a_macro_the_module_may_call() {
 /// A case condition that diverges ends the dispatch: no jump to the default
 /// or the exit follows `case $$trap():`, and the cases before it still match.
 #[test]
-#[cfg(feature = "std")]
 fn a_case_condition_that_diverges_ends_the_dispatch() {
     let src = r#"
         fn int pick(int x) {
@@ -8792,7 +8694,6 @@ fn a_case_condition_that_diverges_ends_the_dispatch() {
 /// it diverges and takes the type its context expects, also where a safe-mode
 /// panic handler reports the fault.
 #[test]
-#[cfg(feature = "std")]
 fn a_fault_made_an_optional_and_force_unwrapped_takes_the_expected_type() {
     let src = r#"
         module std::core::builtin;
@@ -9013,7 +8914,6 @@ fn terminal_type_properties_require_an_applicable_receiver() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn a_computed_type_property_supplies_a_generic_argument() {
     let src = "fn int width() <Type> => (int)Type::size; \
                fn int main() { int* ip; return width{$Typeof(ip)::inner}(); }";

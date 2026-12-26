@@ -501,6 +501,9 @@ WebAssembly requires matching scalar widths for indirect calls, and
 `Dialect::Gm2Iso` and `Dialect::Gm2Pim` (`--m2-dialect=gm2-iso|gm2-pim`) are
 the ISO and PIM dialects with these GNU Modula-2 extensions:
 
+- Constant expressions can call the bundled `RealMath.sqrt` and
+  `LongMath.sqrt` with a constant argument. Both use the target's
+  `LONGREAL` precision for the square root, as their implementations do.
 - Binary integer literals use the suffix `A`. For example, `0101A` is 5,
   while `01AH` is hexadecimal 26.
 - The predefined `CONVERT(T, value)` performs the same value conversion
@@ -1038,9 +1041,9 @@ opaque pointers.
 
 ### Remaining smoke results on macOS ARM64
 
-Of the 1,435 checks in the first per-file baseline (`17b42d9cdb`), 1,296
+Of the 1,435 checks in the first per-file baseline (`17b42d9cdb`), 1,297
 are listed as passing, including all 127 negative tests under `-Werror`.
-The 138 misses and one skipped program break down by first diagnostic or
+The 137 misses and one skipped program break down by first diagnostic or
 run outcome as follows.
 
 | Checks | Reason |
@@ -1048,7 +1051,6 @@ run outcome as follows.
 | 80 | Strict dialects reject GNU library extensions. These are ISO definition-module `EXPORT` lists (39), optional parameters (23), `__BUILTIN__` marks (14), PIM `FINALLY` (2), `DISPOSE` on an opaque type in `RTgen` (1) and an opaque string passed as `ADDRESS` in `GetOpt` (1). The GNU library checks above pass. |
 | 44 | The bundled modules lack GNU APIs. These include `M2RTS.Halt`, `HALT` or `ExitOnHalt` (13), `Builtins` stack operations and nonlocal jumps (9), `DynamicStrings` (8), `Preemptive` (3), `MemStream` and `StringConvert` (2 each), and `Args`, `M2LexBuf`, `RndFile.IOChan`, `Selective`, `ShortStr`, `wrapclock` and `wraptime` (1 each). |
 | 11 | ACK library extensions include `D` suffixes on numeric literals (6), arithmetic on `NIL` in `Unix.def` (4) and `LONG` in `RealInOut` (1). |
-| 1 | In `const1`, a constant calls `RealMath.sqrt`. |
 | 2 | The standalone `run/pass` tests `line` and `testparam` contradict their own line number and array bound. GNU's harness does not run them. |
 | 1 | The smoke skips `iso/run/pass/testsystem.mod`. Its printer searches beyond the set's last member and runs for about four billion iterations when out-of-range `IN` returns `FALSE`. |
 

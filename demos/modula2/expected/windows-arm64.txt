@@ -620,6 +620,7 @@ iso/pass caseiso2.mod
 iso/pass cast.mod
 iso/pass cast3.mod
 iso/pass castiso.mod
+iso/pass const1.mod
 iso/pass constreal.mod
 iso/pass constructor1.mod
 iso/pass constructor2.mod

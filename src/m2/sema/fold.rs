@@ -9,12 +9,12 @@ use alloc::format;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::{Sema, floor_div_mod};
+use super::{STDLIB_UNIT, Sema, floor_div_mod};
 use crate::badc_codegen::softfloat::{F128, Format};
 use crate::m2::diag::ErrorKind;
 use crate::m2::hir::{
-    ConstVal, OpenArraySource, TypedBinaryOp as Op, TypedExpr, TypedExprKind, TypedSetElem,
-    TypedUnaryOp,
+    Callee, ConstVal, OpenArraySource, TypedArg, TypedBinaryOp as Op, TypedExpr, TypedExprKind,
+    TypedSetElem, TypedUnaryOp,
 };
 use crate::m2::span::Span;
 use crate::m2::types::{M2TypeId, M2TypeKind, RealWidth};
@@ -162,6 +162,32 @@ impl Sema {
             | TypedExprKind::ForeignProcAddr(_) => Err(NoConst::Address(span)),
             TypedExprKind::String(s) => Ok(ConstVal::String(s.clone())),
             TypedExprKind::ConstAggregate(bytes) => Ok(self.aggregate_const(bytes, e.ty)),
+            // GNU permits the library square root in a constant. Require
+            // both the declaration and the body from the bundled library,
+            // so a user-defined sqrt is never evaluated as an intrinsic.
+            TypedExprKind::Call {
+                callee: Callee::Direct { proc, .. },
+                args,
+            } if self.dialect.gm2() => {
+                let p = &self.procs[proc.index()];
+                let [TypedArg::Value(arg)] = args.as_slice() else {
+                    return Err(NoConst::Operand);
+                };
+                if !p.defined
+                    || p.span.unit != STDLIB_UNIT
+                    || !p.params.first().is_some_and(|v| v.span.unit == STDLIB_UNIT)
+                    || !matches!(p.name.as_str(), "RealMath__sqrt" | "LongMath__sqrt")
+                {
+                    return Err(NoConst::Operand);
+                }
+                let ConstVal::Real(value) = self.fold(arg)? else {
+                    return Err(NoConst::Operand);
+                };
+                // Both modules call __M2RT.Sqrt at LONGREAL precision.
+                let width = self.types.real_width(self.types.ty_longreal).unwrap();
+                let root = value.sqrt(width.format());
+                Ok(ConstVal::Real(self.round_real(root, e.ty)))
+            }
             TypedExprKind::Unary { op, operand } => {
                 let v = self.fold(operand)?;
                 self.fold_unary(*op, v, e.ty, span)

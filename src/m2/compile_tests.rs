@@ -1341,6 +1341,60 @@ END Positions.",
     run_all_backends_in(Dialect::Gm2Pim, &source, 0);
 }
 
+#[test]
+fn gm2_constant_square_roots_use_the_bundled_procedure() {
+    let src = r#"
+MODULE Roots;
+FROM RealMath IMPORT sqrt;
+IMPORT LongMath;
+CONST root = sqrt(2.0);
+      exact = LongMath.sqrt(9.0);
+VAR x: REAL;
+BEGIN
+  x := 2.0;
+  IF (sqrt(x) # root) OR (root < 1.41) OR (root > 1.42) OR (exact # 3.0) THEN HALT(1) END
+END Roots.
+"#;
+    for d in [Dialect::Gm2Iso, Dialect::Gm2Pim] {
+        run_all_backends_in(d, src, 0);
+        let opts = CompileOptions::default().with_dialect(d);
+        let local = "MODULE User; PROCEDURE sqrt(x: REAL): REAL; BEGIN RETURN x END sqrt;
+             CONST y = sqrt(4.0); END User.";
+        let errors = compile_with_options(local, opts.clone()).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.message.contains("compile-time constant")),
+            "{errors:?}"
+        );
+        let def = "DEFINITION MODULE RealMath; PROCEDURE sqrt(x: REAL): REAL; END RealMath.";
+        let imp = "IMPLEMENTATION MODULE RealMath; PROCEDURE sqrt(x: REAL): REAL;
+                   BEGIN RETURN x END sqrt; END RealMath.";
+        let main = "MODULE User; FROM RealMath IMPORT sqrt; CONST y = sqrt(4.0); END User.";
+        let errors = compile_modules(&[def], &[imp], main, opts).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.message.contains("compile-time constant")),
+            "{errors:?}"
+        );
+    }
+    for d in [Dialect::Iso, Dialect::Pim] {
+        let errors =
+            compile_with_options(src, CompileOptions::default().with_dialect(d)).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.message.contains("compile-time constant")),
+            "{errors:?}"
+        );
+    }
+    let complex = "MODULE Sample; FROM RealMath IMPORT sqrt;
+        CONST z = CMPLX(0.0, 1.0 / sqrt(2.0));
+        BEGIN IF (IM(z) < 0.707) OR (IM(z) > 0.708) THEN HALT(1) END END Sample.";
+    run_all_backends_in(Dialect::Gm2Iso, complex, 0);
+}
+
 /// The full CARDINAL domain needs a 33-bit count. The type itself is
 /// cheap to declare and query. Use a smaller set to exercise actual bits.
 #[test]

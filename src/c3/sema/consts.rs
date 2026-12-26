@@ -226,7 +226,6 @@ check_context! {
     const_locals: BTreeSet<LocalId>,
     temp_stack_locals: BTreeSet<LocalId>,
     switch_nextcases: Vec<(u32, Vec<(TypedExpr, Span)>)>,
-    lifted_opt_call_spans: BTreeSet<Span>,
     cur_locals: Vec<LocalInfo>,
     local_tags: BTreeMap<LocalId, super::Tags>,
     local_const_vals: BTreeMap<LocalId, ConstVal>,

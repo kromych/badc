@@ -177,6 +177,8 @@ pub struct LocalInfo {
     pub ty: TypeId,
     pub is_param: bool,
     pub is_runtime_binding: bool,
+    /// The result temporary of a call made optional by one of its arguments.
+    pub is_lifted_call_result: bool,
     /// Source offset of the statement declaring the local.
     pub decl: u32,
     /// Source offset where the local's scope ends, 0 for the end of the

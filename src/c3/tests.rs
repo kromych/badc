@@ -1840,6 +1840,29 @@ fn signed_byte_array_and_c_string_elements_are_constant_operands() {
 }
 
 #[test]
+fn lifted_arguments_do_not_leak_between_macro_expansions() {
+    for kind in ["fn", "macro"] {
+        let decls = format!(
+            "{kind} int? get(int x) @maydiscard => x;\n\
+             macro int? @relay(#x) @maydiscard => get(#x);\n\
+             fn int? maybe() => 42;\n"
+        );
+        let valid = format!(
+            "{decls}fn void f() {{ (void)@relay(maybe()); @relay(42); @relay(maybe()); get(42); }}"
+        );
+        analyze(&valid).expect("only the argument of the inner call is lifted");
+        let invalid = format!("{decls}fn void f() {{ @relay(42); get(maybe()); }}");
+        let errors = analyze(&invalid).expect_err("a directly lifted call must be handled");
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].message.contains("optional due to its argument"));
+        assert_eq!(
+            errors[0].span.start as usize,
+            invalid.find("get(maybe())").unwrap()
+        );
+    }
+}
+
+#[test]
 fn checked_constant_calls_preserve_their_types_across_nested_folds() {
     analyze(
         r#"enum Colour { RED, GREEN }

@@ -761,8 +761,7 @@ impl Analyzer {
         }
         let call_attrs = self.direct_call_discard_flags(raw_e, checked);
         if self.types.is_optional(checked.ty) {
-            let lifted_from_arg = self.lifted_opt_call_spans.contains(&checked.span)
-                || self.lifted_opt_call_spans.contains(&raw_e.span);
+            let lifted_from_arg = self.lifted_call_result(checked).is_some();
             if matches!(raw_e.kind, ExprKind::Assign { .. }) && !lifted_from_arg {
                 return;
             }

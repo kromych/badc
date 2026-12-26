@@ -658,7 +658,6 @@ pub(crate) struct Analyzer {
     pub(crate) fn_format_attrs: BTreeMap<FnId, usize>,
     pub(crate) alias_opt_returns: BTreeMap<(String, String), Vec<super::ast::Expr>>,
     pub(crate) switch_nextcases: Vec<(u32, Vec<(TypedExpr, Span)>)>,
-    pub(crate) lifted_opt_call_spans: BTreeSet<Span>,
     pub(crate) in_unevaluated_context: bool,
 }
 
@@ -983,7 +982,6 @@ impl Analyzer {
             fn_format_attrs: BTreeMap::new(),
             alias_opt_returns: BTreeMap::new(),
             switch_nextcases: Vec::new(),
-            lifted_opt_call_spans: BTreeSet::new(),
             in_unevaluated_context: false,
         };
         a.seed_target_features(target);
@@ -2020,7 +2018,6 @@ impl Analyzer {
         let cloc_saved = self.const_locals.clone();
         let tstack_saved = self.temp_stack_locals.clone();
         let unwrap_saved = self.unwrapped_opt_locals.clone();
-        let lifted_saved = self.lifted_opt_call_spans.clone();
         let modules_saved = self.modules.clone();
         let gen_inst_saved = self.generic_instances.clone();
         let gen_mods_saved = self.generic_inst_mods.clone();
@@ -2079,7 +2076,6 @@ impl Analyzer {
         self.const_locals = cloc_saved;
         self.temp_stack_locals = tstack_saved;
         self.unwrapped_opt_locals = unwrap_saved;
-        self.lifted_opt_call_spans = lifted_saved;
         self.modules = modules_saved;
         self.generic_instances = gen_inst_saved;
         self.generic_inst_mods = gen_mods_saved;
@@ -2147,7 +2143,6 @@ impl Analyzer {
         let cloc_saved = self.const_locals.clone();
         let tstack_saved = self.temp_stack_locals.clone();
         let unwrap_saved = self.unwrapped_opt_locals.clone();
-        let lifted_saved = self.lifted_opt_call_spans.clone();
         let next_lbl = self.next_label_id;
         let saved_uneval = core::mem::replace(&mut self.in_unevaluated_context, true);
         let saved_ginit = core::mem::replace(&mut self.in_global_init, false);
@@ -2164,7 +2159,6 @@ impl Analyzer {
         self.const_locals = cloc_saved;
         self.temp_stack_locals = tstack_saved;
         self.unwrapped_opt_locals = unwrap_saved;
-        self.lifted_opt_call_spans = lifted_saved;
         self.next_label_id = next_lbl;
         self.macro_exit_labels.split_off(&next_lbl);
         out

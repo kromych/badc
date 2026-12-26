@@ -536,7 +536,6 @@ impl Analyzer {
         self.const_locals.clear();
         self.temp_stack_locals.clear();
         self.switch_nextcases.clear();
-        self.lifted_opt_call_spans.clear();
         self.cur_locals.clear();
         self.local_tags.clear();
         self.local_const_vals.clear();
@@ -724,6 +723,7 @@ impl Analyzer {
             ty,
             is_param,
             is_runtime_binding: false,
+            is_lifted_call_result: false,
             decl: self.cur_stmt_start,
             scope_end: self.scope_ends.last().copied().unwrap_or(0),
         });
@@ -3852,7 +3852,6 @@ impl Analyzer {
         let saved_consts = self.const_locals.clone();
         let saved_temps = self.temp_stack_locals.clone();
         let saved_nextcases = self.switch_nextcases.clone();
-        let saved_lifted = self.lifted_opt_call_spans.clone();
         let saved_locals = self.cur_locals.clone();
         let saved_ltags = self.local_tags.clone();
         let saved_lconsts = self.local_const_vals.clone();
@@ -3917,7 +3916,6 @@ impl Analyzer {
         self.const_locals = saved_consts;
         self.temp_stack_locals = saved_temps;
         self.switch_nextcases = saved_nextcases;
-        self.lifted_opt_call_spans = saved_lifted;
         self.cur_locals = saved_locals;
         self.local_tags = saved_ltags;
         self.local_const_vals = saved_lconsts;

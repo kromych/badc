@@ -1718,7 +1718,6 @@ impl Analyzer {
         self.check_fn_static_requires(fid, &final_args, span);
 
         let call_expr = if has_lifted_opt {
-            self.lifted_opt_call_spans.insert(span);
             self.wrap_lifted_opt_call(fid, &sig, final_args, span)
         } else {
             TypedExpr {

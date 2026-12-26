@@ -889,6 +889,11 @@ impl Analyzer {
             .iter()
             .any(|s| matches!(s, MacroArgStep::OptCheck { .. }));
         if !has_opt {
+            // An expression macro may forward a lifted call directly. Its
+            // own result is then governed by the macro's discard contract.
+            if let Some(id) = self.lifted_call_result(&result) {
+                self.cur_locals[id.0 as usize].is_lifted_call_result = false;
+            }
             if arg_steps.is_empty() {
                 return result;
             }
@@ -926,6 +931,7 @@ impl Analyzer {
         }
         let res_opt_ty = self.types.make_optional(result.ty);
         let out_lid = self.alloc_local(String::from("__mac_opt_res"), res_opt_ty, false);
+        self.cur_locals[out_lid.0 as usize].is_lifted_call_result = true;
         let out_ref = TypedExpr {
             kind: TypedExprKind::Local(out_lid),
             ty: res_opt_ty,
@@ -1554,12 +1560,6 @@ impl Analyzer {
         self.macro_call_site = saved_call_site;
         if self.errors.len() > mark {
             return result;
-        }
-        if arg_steps
-            .iter()
-            .any(|s| matches!(s, MacroArgStep::OptCheck { .. }))
-        {
-            self.lifted_opt_call_spans.insert(span);
         }
         // Keep definition spans during checking, then move an imported
         // expansion into the caller's file before adding its argument steps.

@@ -297,7 +297,12 @@ impl Analyzer {
         decl: TypeId,
         init: &crate::c3::ast::Expr,
     ) -> TypedExpr {
+        let before = self.errors.len();
         let checked = self.check_expr(init, Some(decl));
+        // A failed initializer has no reliable length or type to convert.
+        if self.errors.len() != before {
+            return checked;
+        }
         let ty = self.inferred_init_type(Some(decl), &checked, init, init.span);
         self.coerce_vector_operand(checked, ty)
     }
@@ -1753,6 +1758,7 @@ impl Analyzer {
         if prebound_lid.is_some() {
             self.evaluating_local_init = prebound_lid;
         }
+        let before_init = self.errors.len();
         let (ty, init) = match (resolved_ty, &vd.init) {
             (Some(t), Some(init_e)) => {
                 let coerced = self.check_init_for(t, init_e);
@@ -1824,12 +1830,15 @@ impl Analyzer {
             }
         }
         let mut init = init;
-        let folded = (init.as_ref())
-            .and_then(|ie| self.fold_const(ie))
-            .filter(|cv| self.scalar_const_of_type(cv, ty).is_some());
+        // Only successful constant initializers need folding. Re-evaluating
+        // an invalid one repeats its diagnostics and can cache a bogus value.
         if vd.is_const
+            && self.errors.len() == before_init
             && let Some(ref init_e) = vd.init
-            && let Some(cv) = folded
+            && let Some(cv) = init
+                .as_ref()
+                .and_then(|ie| self.fold_const(ie))
+                .filter(|cv| self.scalar_const_of_type(cv, ty).is_some())
                 .or_else(|| self.eval_const_for_type(init_e, ty))
                 .or_else(|| self.eval_const_expr(init_e))
         {

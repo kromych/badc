@@ -273,7 +273,7 @@ impl Analyzer {
                         "Invalid codepoint in string: a 16-bit wide-string cannot accommodate codepoints over U+FFFF.",
                     );
                 }
-                let nul = self.wide_string_nul(args);
+                let nul = self.wide_string_nul(args)?;
                 let mut units: Vec<ConstVal> = s
                     .encode_utf16()
                     .map(|u| ConstVal::Uint(u128::from(u)))
@@ -285,7 +285,7 @@ impl Analyzer {
             }
             "wstr32" => {
                 let s = self.eval_const_string(args.first()?)?;
-                let nul = self.wide_string_nul(args);
+                let nul = self.wide_string_nul(args)?;
                 let mut units: Vec<ConstVal> = s
                     .chars()
                     .map(|c| ConstVal::Uint(u128::from(c as u32)))
@@ -366,15 +366,18 @@ impl Analyzer {
         None
     }
 
-    fn wide_string_nul(&mut self, args: &[Expr]) -> bool {
+    fn wide_string_nul(&mut self, args: &[Expr]) -> Option<bool> {
         let Some(arg) = args.get(1) else {
-            return true;
+            return Some(true);
         };
+        let mark = self.errors.len();
         match self.eval_const_expr(arg) {
-            Some(ConstVal::Bool(b)) => b,
+            Some(ConstVal::Bool(b)) => Some(b),
             _ => {
-                self.err(arg.span, "Expected a boolean compile time constant.");
-                false
+                if self.errors.len() == mark {
+                    self.err(arg.span, "Expected a boolean compile time constant.");
+                }
+                None
             }
         }
     }
@@ -520,13 +523,16 @@ impl Analyzer {
             } else {
                 TypeId::UINT
             };
+            let before = self.errors.len();
             let units = match self.eval_builtin_const(name, args, invoked, span) {
                 Some(ConstVal::List(units)) => units,
                 _ => {
-                    self.err(
-                        span,
-                        "You need a compile time constant string to convert to a wide string.",
-                    );
+                    if self.errors.len() == before {
+                        self.err(
+                            args.first().map_or(span, |arg| arg.span),
+                            "You need a compile time constant string to convert to a wide string.",
+                        );
+                    }
                     Vec::new()
                 }
             };

@@ -1847,6 +1847,25 @@ fn failed_builtin_arguments_and_expansions_are_diagnosed() {
             "constant limit",
         ),
         (r#"String s = $$sprintf("%s", n);"#, "constant expression"),
+        (r#"const S = $$sprintf("%s", n);"#, "constant expression"),
+        (
+            r#"const S = $$str_replace("aa", "a", "b", n);"#,
+            "constant limit",
+        ),
+        (
+            r#"const ushort[2] W = $$wstr16("a", n);"#,
+            "boolean compile time constant",
+        ),
+        ("ushort[2] w = $$wstr16(str);", "constant string"),
+        ("uint[2] w = $$wstr32(str);", "constant string"),
+        (
+            "int[<2>] a; int[<2>] b = $$swizzle(a, 0, n);",
+            "compile time constants",
+        ),
+        (
+            "int[<2>] a; int[<2>] b = $$swizzle2(a, a, 0, 4);",
+            "range 0-3",
+        ),
         (
             r#"uint[2] w = $$wstr32("a", n);"#,
             "boolean compile time constant",
@@ -1869,17 +1888,17 @@ fn failed_builtin_arguments_and_expansions_are_diagnosed() {
             "Unexpected token after expression",
         ),
     ] {
-        let src = format!("fn void f(int n, int* p) {{ {body} }}");
+        let src = format!("fn void f(int n, int* p, String str) {{ {body} }}");
         let errs = analyze(&src).expect_err(body);
-        assert!(
-            errs.iter().any(|e| e.message.contains(message)),
-            "{body}: {errs:?}"
-        );
+        assert_eq!(errs.len(), 1, "{body}: {errs:?}");
+        assert!(errs[0].message.contains(message), "{body}: {errs:?}");
     }
     analyze(
         r#"fn void f(int n, int* p) {
         String a = $$str_replace("aaa", "a", "b", 1);
         String b = $$sprintf("%s", "ok");
+        ushort[2] wide = $$wstr16("a", true);
+        uint[1] short_wide = $$wstr32("a", false);
         bool[<2>] m = $$int_to_mask(n, 2);
         int v = $$unaligned_load(p, 1, false);
         int k = $expand("1+2");

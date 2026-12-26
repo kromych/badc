@@ -1060,10 +1060,20 @@ impl Sema {
     /// The sentinel of the array a comptime pointer `p` reaches, which
     /// follows its elements in memory whatever the pointer's own type.
     pub(super) fn pointee_sentinel(&self, p: &ComptimeVal) -> Option<Sentinel> {
-        let ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, .. }) = p else {
-            return None;
+        let ty = match p {
+            ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, .. }) => {
+                self.slot_place(*slot, path)?.0
+            }
+            ComptimeVal::Ptr(ComptimePtr::Const { ty, .. }) => *ty,
+            ComptimeVal::Ptr(ComptimePtr::Bytes {
+                nul_terminated: true,
+                ..
+            }) => {
+                return Some(Sentinel::ZERO);
+            }
+            _ => return None,
         };
-        match self.types.get(self.slot_place(*slot, path)?.0) {
+        match self.types.get(ty) {
             TypeKind::Array(a) => a.sentinel,
             _ => None,
         }

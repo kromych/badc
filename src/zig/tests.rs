@@ -15546,6 +15546,23 @@ pub fn main() u8 {
 }
 
 #[test]
+fn a_slice_pointer_still_reaches_its_backing_array_sentinel() {
+    let src = r#"
+fn read() u8 {
+    const bytes: []const u8 = &[_:0]u8{ 1, 2, 3 };
+    const words: []const u16 = &[_:42]u16{ 1, 2, 3 };
+    const str: []const u8 = "zig";
+    return @intCast(bytes.ptr[bytes.len] + words.ptr[words.len] + str.ptr[str.len]);
+}
+pub fn main() u8 {
+    comptime if (read() != 42) @compileError("missing sentinel");
+    return read();
+}
+"#;
+    run_zig_both(src, 42);
+}
+
+#[test]
 fn checked_slices_keep_their_typed_extent_and_original_storage() {
     let src = r#"
 fn pick(comptime fmt: []const u8) u8 {

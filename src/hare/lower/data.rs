@@ -6,6 +6,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::Target;
+use crate::badc_codegen::library_fns::LibraryFn;
 use crate::badc_codegen::program::{CodeReloc, DataReloc, ExternDataReloc, InitFunc, Program};
 use crate::badc_codegen::symbol::SymbolClass;
 use crate::badc_codegen::symbol::{Linkage, Symbol as C5Symbol};
@@ -1009,10 +1010,10 @@ fn empty_program(target: Target) -> Program {
         linker_directives: Vec::new(),
         auto_includes: Vec::new(),
         freestanding: false,
+        library_fns: LibraryFn::ALL.to_vec(),
         x86_features: crate::badc_codegen::X86Features::NONE,
         no_fp_regs: false,
         wasm_simd128: false,
-        strlen_folds: false,
         subsystem: None,
         bodies: Default::default(),
         symbols: Vec::new(),

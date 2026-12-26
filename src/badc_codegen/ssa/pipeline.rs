@@ -871,6 +871,13 @@ pub(crate) static O: &[Pass] = &[
         when: walked,
         run: |_, funcs| passes::constfold::run(funcs),
     },
+    // The sizes that inlining has made constants are folded now, and what
+    // the copies wrote to memory is about to be promoted.
+    Pass {
+        name: "passes::mem_calls::run",
+        when: walked,
+        run: |cx, funcs| passes::mem_calls::run(funcs, cx.program),
+    },
     // Re-run mem2reg on callers the inliner spliced into. A relocated
     // callee local can land on an address-free, single-width slot that
     // pre-inline mem2reg never saw (it did not exist then), so its store

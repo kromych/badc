@@ -27,6 +27,7 @@ pub(crate) mod invokes;
 pub(crate) mod ipa_const_param;
 pub(crate) mod ipsccp;
 pub(crate) mod layout;
+pub(crate) mod mem_calls;
 pub(crate) mod merge_blocks;
 pub(crate) mod merge_stores;
 pub(crate) mod mul_add;

@@ -11708,6 +11708,48 @@ fn no_builtin_stops_the_library_name_folds_but_not_the_builtin_spellings() {
     );
 }
 
+/// C17 7.1.4p1 lets instructions take the place of a library call. The
+/// sizes here are constants only once the calls are inlined.
+#[test]
+#[cfg(feature = "linker")]
+fn copies_whose_sizes_inlining_makes_constant_are_no_calls() {
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
+    const SRC: &str = "typedef __SIZE_TYPE__ size_t;\n\
+         void *memcpy(void *, const void *, size_t);\n\
+         void *memmove(void *, const void *, size_t);\n\
+         void *memset(void *, int, size_t);\n\
+         static void copy(void *d, const void *s, size_t n) { memcpy(d, s, n); }\n\
+         static void shift(void *d, const void *s, size_t n) { memmove(d, s, n); }\n\
+         static void fill(void *d, size_t n) { memset(d, 7, n); }\n\
+         void f(char *d, const char *s) { copy(d, s, 4); shift(d + 1, d, 12); fill(d, 3); }\n";
+    const NAMES: [&str; 3] = ["memcpy", "memmove", "memset"];
+    let base = || {
+        CompileOptions::default()
+            .with_no_entry_point(true)
+            .with_optimize(true)
+    };
+    let opts = NativeOptions {
+        output_kind: OutputKind::Relocatable,
+        optimize: true,
+        ..NativeOptions::default()
+    };
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let calls = |co: CompileOptions| -> alloc::vec::Vec<&str> {
+            let prog = Compiler::with_options(SRC.to_string(), target, co)
+                .compile()
+                .unwrap_or_else(|e| panic!("compile: {e}"));
+            let bytes = crate::emit_native_with_options(&prog, target, opts.clone()).expect("emit");
+            let undefined = elf_undefined_names(&bytes);
+            let is_called = |name: &&str| undefined.iter().any(|u| u == name);
+            NAMES.into_iter().filter(is_called).collect()
+        };
+        assert_eq!(calls(base()), [""; 0], "{target:?}");
+        assert_eq!(calls(base().with_no_builtin(true)), NAMES, "{target:?}");
+        let one = base().with_no_builtin_fns(alloc::vec!["memmove".to_string()]);
+        assert_eq!(calls(one), ["memmove"], "{target:?}");
+    }
+}
+
 /// The header operations no library defines stay inline under
 /// `-fno-builtin` and `-ffreestanding` on every target: the C11 7.17
 /// generic functions, `alloca`, and the frame a Windows `setjmp` records.

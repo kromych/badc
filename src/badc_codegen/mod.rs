@@ -53,6 +53,7 @@ pub(crate) mod ir;
 #[cfg(feature = "std")]
 pub(crate) mod jobserver;
 pub(crate) mod layout;
+pub(crate) mod library_fns;
 pub(crate) mod line_marker;
 pub(crate) mod mach_o_name;
 pub(crate) mod op;

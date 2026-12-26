@@ -1223,6 +1223,192 @@ pub mod fmt {
         )
     }
 
+    /// Digits by arithmetic in 64 bits, of which the last ones are not certain. Without a result
+    /// they do not decide; then [`Finite`] has to compute with exact numbers. This is the
+    /// algorithm Grisu3 of Loitsch, "Printing Floating-Point Numbers Quickly and Accurately with
+    /// Integers" (2010).
+    mod __fast_digits {
+        /// The mantissas, with the highest bit set, of the powers of ten from -348 on, each 8
+        /// more than the one before.
+        const POWERS: [u64; 87] = [
+            0xfa8fd5a0081c0288, 0xbaaee17fa23ebf76, 0x8b16fb203055ac76, 0xcf42894a5dce35ea,
+            0x9a6bb0aa55653b2d, 0xe61acf033d1a45df, 0xab70fe17c79ac6ca, 0xff77b1fcbebcdc4f,
+            0xbe5691ef416bd60c, 0x8dd01fad907ffc3c, 0xd3515c2831559a83, 0x9d71ac8fada6c9b5,
+            0xea9c227723ee8bcb, 0xaecc49914078536d, 0x823c12795db6ce57, 0xc21094364dfb5637,
+            0x9096ea6f3848984f, 0xd77485cb25823ac7, 0xa086cfcd97bf97f4, 0xef340a98172aace5,
+            0xb23867fb2a35b28e, 0x84c8d4dfd2c63f3b, 0xc5dd44271ad3cdba, 0x936b9fcebb25c996,
+            0xdbac6c247d62a584, 0xa3ab66580d5fdaf6, 0xf3e2f893dec3f126, 0xb5b5ada8aaff80b8,
+            0x87625f056c7c4a8b, 0xc9bcff6034c13053, 0x964e858c91ba2655, 0xdff9772470297ebd,
+            0xa6dfbd9fb8e5b88f, 0xf8a95fcf88747d94, 0xb94470938fa89bcf, 0x8a08f0f8bf0f156b,
+            0xcdb02555653131b6, 0x993fe2c6d07b7fac, 0xe45c10c42a2b3b06, 0xaa242499697392d3,
+            0xfd87b5f28300ca0e, 0xbce5086492111aeb, 0x8cbccc096f5088cc, 0xd1b71758e219652c,
+            0x9c40000000000000, 0xe8d4a51000000000, 0xad78ebc5ac620000, 0x813f3978f8940984,
+            0xc097ce7bc90715b3, 0x8f7e32ce7bea5c70, 0xd5d238a4abe98068, 0x9f4f2726179a2245,
+            0xed63a231d4c4fb27, 0xb0de65388cc8ada8, 0x83c7088e1aab65db, 0xc45d1df942711d9a,
+            0x924d692ca61be758, 0xda01ee641a708dea, 0xa26da3999aef774a, 0xf209787bb47d6b85,
+            0xb454e4a179dd1877, 0x865b86925b9bc5c2, 0xc83553c5c8965d3d, 0x952ab45cfa97a0b3,
+            0xde469fbd99a05fe3, 0xa59bc234db398c25, 0xf6c69a72a3989f5c, 0xb7dcbf5354e9bece,
+            0x88fcf317f22241e2, 0xcc20ce9bd35c78a5, 0x98165af37b2153df, 0xe2a0b5dc971f303a,
+            0xa8d9d1535ce3b396, 0xfb9b7cd9a4a7443c, 0xbb764c4ca7a44410, 0x8bab8eefb6409c1a,
+            0xd01fef10a657842c, 0x9b10a4e5e9913129, 0xe7109bfba19c0c9d, 0xac2820d9623bf429,
+            0x80444b5e7aa7cf85, 0xbf21e44003acdd2d, 0x8e679c2f5e44ff8f, 0xd433179d9c8cb841,
+            0x9e19db92b4e31ba9, 0xeb96bf6ebadf77d9, 0xaf87023b9bf0ee6b,
+        ];
+
+        /// `mant * 2^exp`, times a power of ten, as an integer and a fraction of `bits` bits.
+        struct Scaled {
+            bits: u32,
+            /// The power of ten.
+            exp10: i32,
+            power: u64,
+        }
+
+        impl Scaled {
+            /// For numbers `m * 2^exp` whose `m` has the highest bit set. The integer part then has
+            /// 4 to 32 bits.
+            fn of(exp: i32) -> Scaled {
+                // The least power of ten for which the exponent of the product is -60 or more.
+                let least = ((-61 - exp) as i64 * 1_292_913_986 >> 32) as i32 + 1;
+                let index = (least + 348 + 7) / 8;
+                let exp10 = 8 * index - 348;
+                let power_exp = (exp10 * 217_706 >> 16) - 63;
+                let bits = -(exp + power_exp + 64) as u32;
+                Scaled { bits, exp10, power: POWERS[index as usize] }
+            }
+            /// The product, which is less than one unit off.
+            fn mul(&self, m: u64) -> u64 {
+                let product = m as u128 * self.power as u128;
+                ((product + (1 << 63)) >> 64) as u64
+            }
+        }
+
+        /// The greatest power of ten that is not greater than `n`, and its number of digits.
+        fn first_place(n: u32) -> (u32, i32) {
+            let digits = (32 - (n | 1).leading_zeros()) * 1233 >> 12;
+            let place = 10u32.pow(digits);
+            if place > n && digits > 0 { (place / 10, digits as i32) } else { (place, digits as i32 + 1) }
+        }
+
+        /// The shortest digits of a number between `low` and `high`, both times `2^exp`, and of
+        /// these the ones nearest to `mant`. Returns their number, and the point `p` of
+        /// `0.DIGITS * 10^p`.
+        pub fn shortest(low: u64, mant: u64, high: u64, exp: i32, buf: &mut [u8]) -> Option<(usize, i32)> {
+            let shift = high.leading_zeros();
+            let scaled = Scaled::of(exp - shift as i32);
+            let [low, mant, high] = [low, mant, high].map(|m| scaled.mul(m << shift));
+            // The bounds are less than one unit off, too: the digits have to be between the
+            // inner ones to be certain, and between the outer ones to be possible.
+            let (outer_low, outer_high) = (low - 1, high + 1);
+            let mut width = outer_high - outer_low;
+            // The distance from the upper bound.
+            let mut wanted = outer_high - mant;
+            let mut unit = 1;
+            let mut whole = (outer_high >> scaled.bits) as u32;
+            let mut rest = outer_high & ((1 << scaled.bits) - 1);
+            let (mut place, digits) = first_place(whole);
+            let point = digits - scaled.exp10;
+            let mut len = 0;
+            loop {
+                buf[len] = b'0' + (whole / place) as u8;
+                whole %= place;
+                len += 1;
+                let left = ((whole as u64) << scaled.bits) + rest;
+                if left < width {
+                    let step = (place as u64) << scaled.bits;
+                    return nearest(&mut buf[..len], left, step, wanted, width, unit).then_some((len, point));
+                }
+                if place == 1 {
+                    break;
+                }
+                place /= 10;
+            }
+            loop {
+                (rest, width, wanted, unit) = (rest * 10, width * 10, wanted * 10, unit * 10);
+                buf[len] = b'0' + (rest >> scaled.bits) as u8;
+                rest &= (1 << scaled.bits) - 1;
+                len += 1;
+                if rest < width {
+                    let step = 1 << scaled.bits;
+                    return nearest(&mut buf[..len], rest, step, wanted, width, unit).then_some((len, point));
+                }
+            }
+        }
+
+        /// Lowers the last digit, each time by `step`, until the number is nearest to the wanted
+        /// one. All are given by their distances from the upper bound: that of the digits, that of
+        /// the wanted number, and that of the lower bound; `unit` is by how much they can be off.
+        /// Returns whether the result is certain.
+        fn nearest(digits: &mut [u8], mut at: u64, step: u64, wanted: u64, width: u64, unit: u64) -> bool {
+            let is_lower_better = |at: u64, wanted: u64| {
+                at < wanted
+                    && width - at >= step
+                    && (at + step < wanted || wanted - at >= at + step - wanted)
+            };
+            let last = digits.len() - 1;
+            while is_lower_better(at, wanted - unit) {
+                digits[last] -= 1;
+                at += step;
+            }
+            // It must not matter where in its range the wanted number is.
+            !is_lower_better(at, wanted + unit) && at >= 2 * unit && at <= width - 4 * unit
+        }
+
+        /// The digits of `mant * 2^exp` rounded to the number of them that `len` gives for the
+        /// point.
+        pub fn exact(mant: u64, exp: i32, buf: &mut [u8], len: impl FnOnce(i32) -> i32) -> Option<(usize, i32)> {
+            let shift = mant.leading_zeros();
+            let scaled = Scaled::of(exp - shift as i32);
+            let number = scaled.mul(mant << shift);
+            let mut whole = (number >> scaled.bits) as u32;
+            let mut rest = number & ((1 << scaled.bits) - 1);
+            let (mut place, digits) = first_place(whole);
+            let point = digits - scaled.exp10;
+            let wanted = len(point);
+            // More digits than these are never certain.
+            if wanted <= 0 || wanted > 17 {
+                return None;
+            }
+            let (wanted, mut len, mut unit) = (wanted as usize, 0, 1);
+            loop {
+                buf[len] = b'0' + (whole / place) as u8;
+                whole %= place;
+                len += 1;
+                if len == wanted {
+                    let left = ((whole as u64) << scaled.bits) + rest;
+                    return rounded(&mut buf[..len], left, (place as u64) << scaled.bits, unit, point);
+                }
+                if place == 1 {
+                    break;
+                }
+                place /= 10;
+            }
+            loop {
+                (rest, unit) = (rest * 10, unit * 10);
+                buf[len] = b'0' + (rest >> scaled.bits) as u8;
+                rest &= (1 << scaled.bits) - 1;
+                len += 1;
+                if len == wanted {
+                    return rounded(&mut buf[..len], rest, 1 << scaled.bits, unit, point);
+                }
+            }
+        }
+
+        /// Rounds the digits, of which `left` of a `step` of the last one are cut off.
+        fn rounded(digits: &mut [u8], left: u64, step: u64, unit: u64, point: i32) -> Option<(usize, i32)> {
+            if unit >= step || step - unit <= unit {
+                return None;
+            }
+            if left < step - left && step - 2 * left >= 2 * unit {
+                return Some((digits.len(), point));
+            }
+            if left > unit && step - (left - unit) <= left - unit {
+                let len = digits.len();
+                return Some(super::increment(digits, len, point));
+            }
+            None
+        }
+    }
+
     /// An unsigned integer of at most 1,280 bits.
     #[derive(Copy, Clone)]
     struct Big {
@@ -1366,6 +1552,28 @@ pub mod fmt {
             (scale, point)
         }
 
+        /// What [`Finite::shortest`] or [`Finite::exact`] finds, if fast arithmetic is certain of it.
+        fn fast_digits(
+            &self,
+            precision: Option<usize>,
+            notation: Notation,
+            buf: &mut [u8],
+        ) -> Option<(usize, i32)> {
+            let (mant, exp) = (self.mant, self.exp);
+            match (precision, notation) {
+                (None, _) => {
+                    let (low, high) = (mant - self.below, mant + self.above);
+                    __fast_digits::shortest(low, mant, high, exp, buf)
+                }
+                (Some(p), Notation::Fixed(_)) => {
+                    __fast_digits::exact(mant, exp, buf, |point| point.saturating_add(p as i32))
+                }
+                (Some(p), Notation::Exp(_)) => {
+                    __fast_digits::exact(mant, exp, buf, |_| (p as i32).saturating_add(1))
+                }
+            }
+        }
+
         /// The shortest digits that no other number rounds to; the nearest ones of these.
         fn shortest(&self, buf: &mut [u8]) -> (usize, i32) {
             let mut rest = Big::new(self.mant);
@@ -1451,7 +1659,7 @@ pub mod fmt {
 
     fn write_float(f: &mut Formatter<'_>, is_neg: bool, n: Class, notation: Notation) -> Result {
         let precision = f.precision();
-        let mut buf = [0; 768];
+        let mut buf = [0; 20];
         let (len, point) = match n {
             Class::Nan => return f.pad_number("", "", &[Part::Text("NaN")]),
             Class::Infinite => return f.pad_number(f.sign_of(is_neg), "", &[Part::Text("inf")]),
@@ -1462,13 +1670,35 @@ pub mod fmt {
                     (1, 1)
                 }
             },
-            Class::Finite(n) => match (precision, notation) {
-                (None, _) => n.shortest(&mut buf),
-                (Some(p), Notation::Fixed(_)) => n.exact(&mut buf, |point| point + p as i32),
-                (Some(p), Notation::Exp(_)) => n.exact(&mut buf, |_| p as i32 + 1),
+            Class::Finite(n) => match n.fast_digits(precision, notation, &mut buf) {
+                Some(found) => found,
+                None => return write_exactly(f, is_neg, n, notation),
             },
         };
-        let (sign, digits) = (f.sign_of(is_neg), text(&buf[..len]));
+        write_digits(f, is_neg, text(&buf[..len]), point, notation)
+    }
+
+    /// Writes a number whose digits need exact arithmetic.
+    #[cold]
+    fn write_exactly(f: &mut Formatter<'_>, is_neg: bool, n: Finite, notation: Notation) -> Result {
+        let mut buf = [0; 768];
+        let (len, point) = match (f.precision(), notation) {
+            (None, _) => n.shortest(&mut buf),
+            (Some(p), Notation::Fixed(_)) => n.exact(&mut buf, |point| point + p as i32),
+            (Some(p), Notation::Exp(_)) => n.exact(&mut buf, |_| p as i32 + 1),
+        };
+        write_digits(f, is_neg, text(&buf[..len]), point, notation)
+    }
+
+    /// Writes `0.DIGITS * 10^point`.
+    fn write_digits(
+        f: &mut Formatter<'_>,
+        is_neg: bool,
+        digits: &str,
+        point: i32,
+        notation: Notation,
+    ) -> Result {
+        let (sign, precision) = (f.sign_of(is_neg), f.precision());
         match notation {
             Notation::Fixed(min) => write_fixed(f, sign, digits, point, precision.unwrap_or(min)),
             Notation::Exp(e) => {

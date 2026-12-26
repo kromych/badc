@@ -19,11 +19,11 @@
 //! the value makes unreachable -- the shape a build-time assertion, or a
 //! call to an `__attribute__((error))` helper, is compiled into.
 
-use crate::badc_codegen::ir::CallOperands;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 use crate::badc_codegen::ir::{BinOp, FunctionSsa, Inst, LoadKind, ValueId};
+use crate::badc_codegen::library_fns::{LibraryCalls, LibraryFn};
 use crate::badc_codegen::program::Program;
 use crate::badc_codegen::ssa::tape::{self, At, Insertion};
 use crate::badc_codegen::symbol::Linkage;
@@ -98,11 +98,7 @@ pub(crate) struct ConstData<'a> {
     /// Ascending by offset. `None` marks a slot whose value has no IR
     /// form: a `&&label`, an unresolvable symbol.
     relocs: Vec<(i64, Option<AddrConst>)>,
-    /// The C library `strlen`: its binding and its extern entry.
-    strlen: (Option<i64>, Option<usize>),
-    /// The unit lets a `strlen` call fold; `-fno-builtin` folds only the
-    /// builtin spelling's.
-    strlen_folds: bool,
+    library: LibraryCalls,
     /// Pointer byte width of the target unit (`4` on wasm32, `8` elsewhere).
     ptr_width: i64,
     data: &'a [u8],
@@ -214,20 +210,11 @@ impl<'a> ConstData<'a> {
             .chain(program.const_data_ranges.iter().copied())
             .collect();
         objects.sort_unstable();
-        let strlen = (
-            (program.symbols.iter())
-                .find(|s| s.name == "strlen" && s.class == SymbolClass::Sys as i64)
-                .map(|s| s.val),
-            (program.extern_function_imports.iter())
-                .find(|(_, name)| name == "strlen")
-                .map(|&(pc, _)| pc),
-        );
         ConstData {
             intervals,
             objects,
             relocs,
-            strlen,
-            strlen_folds: program.strlen_folds,
+            library: LibraryCalls::of(program),
             ptr_width: program.target.ptr_width_bytes() as i64,
             data: &program.data,
         }
@@ -489,13 +476,6 @@ fn is_wrapper(kind: i64) -> bool {
     kind == SUBOBJECT_BOUND || crate::badc_codegen::op::Intrinsic::is_builtin_arg(kind)
 }
 
-/// Whether a library call on `arg` folds: the unit lets the library name
-/// fold, or the call was spelled as the builtin.
-fn folds_as_builtin(func: &FunctionSsa, arg: ValueId, library_folds: bool) -> bool {
-    library_folds
-        || matches!(func.insts.get(arg as usize), Some(Inst::Intrinsic { kind, .. }) if crate::badc_codegen::op::Intrinsic::is_builtin_arg(*kind))
-}
-
 /// The bytes left in the subobject `v` points into by its call-site bound:
 /// none past its end, unknown ahead of its start.
 fn subobject_left(func: &FunctionSsa, v: ValueId, depth: u32) -> Option<i64> {
@@ -585,29 +565,12 @@ pub(crate) fn fold_data_queries(func: &mut FunctionSsa, cd: &ConstData<'_>) -> b
                     _ => None,
                 }
             }
-            Inst::CallExt {
-                binding_idx,
-                call: cop,
-                ..
-            } if Some(*binding_idx) == cd.strlen.0
-                && cop.args.len() == 1
-                && folds_as_builtin(func, cop.args[0], cd.strlen_folds) =>
-            {
-                let CallOperands { args, .. } = &**cop;
-                data_offset(func, &ext, args[0], 8).and_then(|o| cd.string_len(o))
-            }
-            Inst::Call {
-                target_pc,
-                call: cop,
-                ..
-            } if Some(*target_pc) == cd.strlen.1
-                && cop.args.len() == 1
-                && folds_as_builtin(func, cop.args[0], cd.strlen_folds) =>
-            {
-                let CallOperands { args, .. } = &**cop;
-                data_offset(func, &ext, args[0], 8).and_then(|o| cd.string_len(o))
-            }
-            _ => None,
+            inst => match cd.library.get(func, inst) {
+                Some((LibraryFn::Strlen, &[s])) => {
+                    data_offset(func, &ext, s, 8).and_then(|o| cd.string_len(o))
+                }
+                _ => None,
+            },
         };
         if let Some(n) = folded {
             func.insts[i] = Inst::Imm(n);
@@ -1302,8 +1265,7 @@ mod tests {
             ]),
             objects: Vec::new(),
             relocs: Vec::new(),
-            strlen: (None, None),
-            strlen_folds: true,
+            library: LibraryCalls::default(),
             ptr_width: 8,
             data: &data,
         };
@@ -1326,8 +1288,7 @@ mod tests {
             intervals: Vec::new(),
             objects: alloc::vec![(8, 128)],
             relocs: Vec::new(),
-            strlen: (None, None),
-            strlen_folds: true,
+            library: LibraryCalls::default(),
             ptr_width: 8,
             data: &data,
         };

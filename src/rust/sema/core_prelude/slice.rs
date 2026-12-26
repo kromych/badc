@@ -1179,11 +1179,10 @@ pub mod slice {
     }
 }
 
-/// Sorting. Whenever a comparison is called, the slice holds each of its elements exactly once,
-/// so a comparison that panics loses and repeats nothing.
+/// Sorting. If a comparison panics, the slice has each of its elements exactly once.
 mod __slice_sort {
     use crate::cmp;
-    use crate::mem::MaybeUninit;
+    use crate::mem::{ManuallyDrop, MaybeUninit};
     use crate::ptr;
     use crate::vec::Vec;
 
@@ -1204,19 +1203,46 @@ mod __slice_sort {
         (n, descends)
     }
 
-    /// Sorts `v`, whose first `sorted` elements are sorted.
+    /// An element without a place in the slice, and the place that is open instead, where it goes
+    /// in the end.
+    struct Open<T> {
+        element: ManuallyDrop<T>,
+        place: *mut T,
+    }
+    impl<T> Open<T> {
+        unsafe fn at(place: *mut T) -> Self {
+            Open { element: ManuallyDrop::new(unsafe { place.read() }), place }
+        }
+    }
+    impl<T> Drop for Open<T> {
+        #[inline]
+        fn drop(&mut self) {
+            unsafe { ptr::copy_nonoverlapping(&*self.element, self.place, 1) }
+        }
+    }
+
+    /// Sorts `v`, whose first `sorted` elements are sorted. There is at least one of them.
     fn insert<T>(v: &mut [T], sorted: usize, less: &mut impl FnMut(&T, &T) -> bool) {
+        let first = v.as_mut_ptr();
         for i in sorted..v.len() {
-            let mut at = i;
-            while at > 0 && less(&v[i], &v[at - 1]) {
-                at -= 1;
-            }
-            // SAFETY: the element moves over those between the two places.
+            // SAFETY: the places are in the slice.
             unsafe {
-                let place = v.as_mut_ptr().add(at);
-                let element = ptr::read(&v[i]);
-                ptr::copy(place, place.add(1), i - at);
-                ptr::write(place, element);
+                let mut before = first.add(i - 1);
+                if !less(&*before.add(1), &*before) {
+                    continue;
+                }
+                let mut open = Open::at(before.add(1));
+                loop {
+                    ptr::copy_nonoverlapping(before, open.place, 1);
+                    open.place = before;
+                    if before == first {
+                        break;
+                    }
+                    before = before.sub(1);
+                    if !less(&open.element, &*before) {
+                        break;
+                    }
+                }
             }
         }
     }
@@ -1255,22 +1281,43 @@ mod __slice_sort {
         }
     }
 
-    /// Merges the sorted parts before and behind `mid` in the buffer, then copies them back.
+    /// Merges the sorted parts before and behind `mid`. The first one goes to the buffer.
     fn merge<T>(
         v: &mut [T],
         mid: usize,
         buffer: &mut [MaybeUninit<T>],
         less: &mut impl FnMut(&T, &T) -> bool,
     ) {
-        let (mut a, mut b) = (0, mid);
-        for place in &mut buffer[..v.len()] {
-            let is_second = a == mid || (b < v.len() && less(&v[b], &v[a]));
-            let next = if is_second { &mut b } else { &mut a };
-            place.write(unsafe { ptr::read(&v[*next]) });
-            *next += 1;
+        /// The elements that are left in the buffer, and the open places for them.
+        struct Rest<T> {
+            next: *const T,
+            end: *const T,
+            place: *mut T,
         }
-        // SAFETY: the buffer holds each element once.
-        unsafe { ptr::copy_nonoverlapping(buffer.as_ptr().cast::<T>(), v.as_mut_ptr(), v.len()) }
+        impl<T> Drop for Rest<T> {
+            fn drop(&mut self) {
+                unsafe {
+                    let count = self.end.offset_from_unsigned(self.next);
+                    ptr::copy_nonoverlapping(self.next, self.place, count);
+                }
+            }
+        }
+        // SAFETY: there are as many open places as elements in the buffer. They end where the
+        // rest of the second part begins.
+        unsafe {
+            let (place, next) = (v.as_mut_ptr(), buffer.as_mut_ptr().cast::<T>());
+            ptr::copy_nonoverlapping(place, next, mid);
+            let mut rest = Rest { next, end: next.add(mid), place };
+            let (mut second, end) = (place.add(mid).cast_const(), place.add(v.len()).cast_const());
+            while rest.next != rest.end && second != end {
+                let is_second = less(&*second, &*rest.next);
+                let from = if is_second { second } else { rest.next };
+                ptr::copy_nonoverlapping(from, rest.place, 1);
+                rest.place = rest.place.add(1);
+                second = second.add(is_second as usize);
+                rest.next = rest.next.add(!is_second as usize);
+            }
+        }
     }
 
     pub fn unstable<T>(v: &mut [T], less: &mut impl FnMut(&T, &T) -> bool) {
@@ -1323,16 +1370,39 @@ mod __slice_sort {
     ) -> (usize, bool) {
         let is_least = before.is_some_and(|before| !less(before, &v[pivot]));
         v.swap(0, pivot);
-        let mut mid = 0;
-        for i in 1..v.len() {
-            let is_left = if is_least { !less(&v[0], &v[i]) } else { less(&v[i], &v[0]) };
-            if is_left {
-                mid += 1;
-                v.swap(mid, i);
-            }
-        }
+        let (pivot, others) = v.split_first_mut().unwrap();
+        let mid = match is_least {
+            true => partition(others, |x| !less(pivot, x)),
+            false => partition(others, |x| less(x, pivot)),
+        };
         v.swap(0, mid);
         (mid, is_least)
+    }
+
+    /// Moves the elements for which `is_left` holds before the others, and returns their number.
+    /// No branch depends on the result.
+    fn partition<T>(v: &mut [T], mut is_left: impl FnMut(&T) -> bool) -> usize {
+        if v.is_empty() {
+            return 0;
+        }
+        let (first, mut count) = (v.as_mut_ptr(), 0);
+        // SAFETY: all places are in the slice. The open one is the last that was looked at, behind
+        // the elements of the right side, the first of which moves there.
+        unsafe {
+            let mut open = Open::at(first);
+            for i in 1..v.len() {
+                let (next, end) = (first.add(i), first.add(count));
+                let goes_left = is_left(&*next);
+                ptr::copy(end, open.place, 1);
+                ptr::copy_nonoverlapping(next, end, 1);
+                open.place = next;
+                count += goes_left as usize;
+            }
+            let (goes_left, end) = (is_left(&open.element), first.add(count));
+            ptr::copy(end, open.place, 1);
+            open.place = end;
+            count + goes_left as usize
+        }
     }
 
     /// The position of the median of three elements.

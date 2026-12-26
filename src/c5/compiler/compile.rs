@@ -4,6 +4,8 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+use crate::badc_codegen::library_fns::LibraryFn;
+
 use super::{
     C5Error, Code, CompileOptions, Compiler, DeclAttrs, Diagnostic, FpContract, LaxVectors, Level,
     Lexer, LocalLabelScopes, Pending, PpReuse, Preprocessor, Program, StructDef, Target, Token,
@@ -1292,7 +1294,9 @@ impl Compiler {
         // `.set name, target` aliases from file-scope asm. The binding follows
         // the unit's `.globl` / `.weak` directives, in either order and from
         // either statement, so the object writer settles it.
-        let strlen_folds = !self.library_name_is_opaque("strlen");
+        let library_fns = LibraryFn::ALL.into_iter();
+        let library_fns = library_fns.filter(|f| !self.library_name_is_opaque(f.name()));
+        let library_fns = library_fns.collect();
         let variant_pcs = self.variant_pcs_names();
         let asm_definitions = self.file_scope_asm_definitions();
         let mut function_aliases = self.function_aliases;
@@ -1383,10 +1387,10 @@ impl Compiler {
             linker_directives: core::mem::take(&mut self.pp_linker_directives),
             auto_includes: Vec::new(),
             freestanding: self.freestanding,
+            library_fns,
             x86_features: self.x86_features,
             no_fp_regs: self.no_fp_regs,
             wasm_simd128: self.wasm_simd128,
-            strlen_folds,
             subsystem: self.pp_subsystem,
             bodies: crate::badc_codegen::ssa::bodies::Bodies::new(
                 crate::c5::irgen::bodies::CBodies {

@@ -1,0 +1,347 @@
+//! Calls of the C library that copy or fill a few bytes.
+//!
+//! The frontends expand such a call when its size is a constant in the source. Where only
+//! inlining makes it one, this pass puts loads and stores in place of the call, within the same
+//! limits. A program without the reserved meaning of the names (C17 7.1.3; `-ffreestanding`,
+//! `-fno-builtin`) keeps its calls.
+
+use alloc::vec::Vec;
+
+use crate::badc_codegen::ir::{
+    BinOp, FunctionSsa, Inst, LoadKind, MAX_MEM_FILL_ACCESSES, StoreKind, ValueId,
+};
+use crate::badc_codegen::library_fns::{LibraryCalls, LibraryFn};
+use crate::badc_codegen::program::Program;
+use crate::badc_codegen::ssa::tape::{self, At, Insertion};
+
+/// The most bytes of a block copy or a block fill with zeros.
+const MAX_BLOCK: i64 = 256;
+/// The most values that are in registers between the loads and the stores of a move.
+const MAX_MOVE_ACCESSES: usize = 8;
+
+pub(crate) fn run(funcs: &mut [FunctionSsa], program: &Program) {
+    let library = LibraryCalls::of(program);
+    if !library.is_empty() {
+        crate::badc_codegen::ssa::pool::for_each_mut(funcs, |f| run_one(f, &library));
+    }
+}
+
+fn run_one(func: &mut FunctionSsa, library: &LibraryCalls) {
+    let mut expanded: Vec<(ValueId, ValueId)> = Vec::new();
+    let mut plan = Plan {
+        first: func.insts.len() as ValueId,
+        ins: Vec::new(),
+    };
+    for v in func.blocks.iter().flat_map(|b| b.inst_range.clone()) {
+        let Some((callee, &[dst, from, size])) = library.get(func, &func.insts[v as usize]) else {
+            continue;
+        };
+        let Inst::Imm(size) = func.insts[size as usize] else {
+            continue;
+        };
+        if plan.expand(func, At::Before(v), callee, dst, from, size) {
+            expanded.push((v, dst));
+        }
+    }
+    if expanded.is_empty() {
+        return;
+    }
+    expanded.sort_unstable();
+    let rewrite = tape::insert(func, &plan.ins);
+    // The functions return their first argument.
+    let result = |v: ValueId| {
+        let mut v = v;
+        while let Ok(i) =
+            expanded.binary_search_by_key(&v, |&(call, _)| rewrite.remap[call as usize])
+        {
+            v = rewrite.remap[expanded[i].1 as usize];
+        }
+        v
+    };
+    for inst in &mut func.insts {
+        inst.for_each_operand_mut(|v| *v = result(*v));
+    }
+    for block in &mut func.blocks {
+        block.terminator.for_each_operand_mut(|v| *v = result(*v));
+    }
+    for &(call, _) in &expanded {
+        func.blank(rewrite.remap[call as usize] as usize);
+    }
+    super::invokes::run_one(func);
+}
+
+/// The instructions in place of the calls.
+struct Plan {
+    /// The number of the first of them.
+    first: ValueId,
+    ins: Vec<Insertion>,
+}
+
+impl Plan {
+    fn push(&mut self, at: At, inst: Inst) -> ValueId {
+        self.ins.push(Insertion {
+            at,
+            inst,
+            is_f32: false,
+            copy_of: None,
+        });
+        self.first + self.ins.len() as ValueId - 1
+    }
+
+    /// Puts the call before `at` in instructions, unless it is too large for that. `from` is the
+    /// address of the source or the byte of a fill.
+    fn expand(
+        &mut self,
+        func: &FunctionSsa,
+        at: At,
+        callee: LibraryFn,
+        dst: ValueId,
+        from: ValueId,
+        size: i64,
+    ) -> bool {
+        if size == 0 {
+            return true;
+        }
+        if callee == LibraryFn::Strlen {
+            return false;
+        }
+        let pieces = pieces(size);
+        if callee == LibraryFn::Memset {
+            let Inst::Imm(byte) = func.insts[from as usize] else {
+                return false;
+            };
+            if byte as u8 == 0 && pieces.len() > 1 && size <= MAX_BLOCK {
+                let align = alignment(func, dst);
+                self.push(at, Inst::Mzero { dst, size, align });
+                return true;
+            }
+            if size < 0 || pieces.len() as i64 > MAX_MEM_FILL_ACCESSES {
+                return false;
+            }
+            let bytes = i64::from_ne_bytes([byte as u8; 8]);
+            for (disp, width) in pieces {
+                let value = match width {
+                    8 => bytes,
+                    _ => bytes & ((1 << (8 * width)) - 1),
+                };
+                let value = self.push(at, Inst::Imm(value));
+                self.store(func, at, (dst, disp), width, value);
+            }
+            return true;
+        }
+        if callee == LibraryFn::Memcpy && pieces.len() > 1 {
+            if !(0..=MAX_BLOCK).contains(&size) {
+                return false;
+            }
+            let align = alignment(func, dst).min(alignment(func, from));
+            let src = from;
+            self.push(
+                at,
+                Inst::Mcpy {
+                    dst,
+                    src,
+                    size,
+                    align,
+                },
+            );
+            return true;
+        }
+        if size < 0 || pieces.len() > MAX_MOVE_ACCESSES {
+            return false;
+        }
+        // All of the source is read before a part of the destination is written.
+        let load = |&(disp, width): &(i32, u32)| {
+            let load = Inst::Load {
+                addr: from,
+                disp,
+                kind: match width {
+                    1 => LoadKind::U8,
+                    2 => LoadKind::U16,
+                    4 => LoadKind::U32,
+                    _ => LoadKind::I64,
+                },
+                volatile: false,
+                align: bound(func, (from, disp), width),
+                pc_rel: false,
+            };
+            self.push(at, load)
+        };
+        let values: Vec<ValueId> = pieces.iter().map(load).collect();
+        for ((disp, width), value) in pieces.into_iter().zip(values) {
+            self.store(func, at, (dst, disp), width, value);
+        }
+        true
+    }
+
+    fn store(
+        &mut self,
+        func: &FunctionSsa,
+        at: At,
+        (addr, disp): (ValueId, i32),
+        width: u32,
+        value: ValueId,
+    ) {
+        let store = Inst::Store {
+            addr,
+            disp,
+            value,
+            kind: match width {
+                1 => StoreKind::I8,
+                2 => StoreKind::I16,
+                4 => StoreKind::I32,
+                _ => StoreKind::I64,
+            },
+            volatile: false,
+            align: bound(func, (addr, disp), width),
+            pc_rel: false,
+        };
+        self.push(at, store);
+    }
+}
+
+/// The offsets and the widths of the accesses for `size` bytes, the widest first.
+fn pieces(size: i64) -> Vec<(i32, u32)> {
+    let (mut at, mut out) = (0, Vec::new());
+    while at < size && out.len() <= MAX_BLOCK as usize {
+        let width = [8, 4, 2, 1].into_iter().find(|w| *w <= size - at);
+        let width = width.unwrap_or(1);
+        out.push((at as i32, width as u32));
+        at += width;
+    }
+    out
+}
+
+/// The alignment that the address `v` has: that of the frame slots, or none that is known.
+fn alignment(func: &FunctionSsa, v: ValueId) -> u32 {
+    let (mut v, mut disp) = (v, 0);
+    loop {
+        match func.insts[v as usize] {
+            Inst::LocalAddr(_) => return 1 << (disp | 8i64).trailing_zeros(),
+            Inst::BinopI {
+                op: BinOp::Add,
+                lhs,
+                rhs_imm,
+            } => (v, disp) = (lhs, disp + rhs_imm),
+            _ => return 1,
+        }
+    }
+}
+
+/// The `align` of an access of `width` bytes: 0 if the address has the alignment of the width.
+fn bound(func: &FunctionSsa, (addr, disp): (ValueId, i32), width: u32) -> u8 {
+    let align = 1 << (disp | alignment(func, addr) as i32).trailing_zeros();
+    if align >= width { 0 } else { align as u8 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::badc_codegen::ir::FpMask;
+    use crate::badc_codegen::ssa::build::SsaBuilder;
+    use crate::badc_codegen::ssa::verify;
+
+    /// Calls the function 0 with a constant size and returns its result.
+    fn calls(from: impl Fn(&mut SsaBuilder) -> ValueId, size: i64) -> FunctionSsa {
+        let mut b = SsaBuilder::new(1, 2, false);
+        let dst = b.param_ref(0, LoadKind::I64);
+        let from = from(&mut b);
+        let size = b.imm(size);
+        let call = b.call_ext(0, alloc::vec![dst, from, size], FpMask::EMPTY, false);
+        b.return_(call);
+        b.finish()
+    }
+
+    fn after(mut f: FunctionSsa, kind: LibraryFn) -> Vec<Inst> {
+        run_one(&mut f, &LibraryCalls::binding(0, kind));
+        verify::check(&f).unwrap();
+        let ids = f.blocks.iter().flat_map(|b| b.inst_range.clone());
+        ids.map(|v| f.insts[v as usize].clone()).collect()
+    }
+
+    fn count(insts: &[Inst], is_it: impl Fn(&Inst) -> bool) -> usize {
+        insts.iter().filter(|i| is_it(i)).count()
+    }
+
+    #[test]
+    fn a_copy_of_one_word_is_a_load_and_a_store() {
+        let source = |b: &mut SsaBuilder| b.param_ref(1, LoadKind::I64);
+        for kind in [LibraryFn::Memcpy, LibraryFn::Memmove] {
+            let insts = after(calls(source, 4), kind);
+            assert_eq!(count(&insts, |i| matches!(i, Inst::CallExt { .. })), 0);
+            let is_load = |i: &Inst| {
+                matches!(
+                    i,
+                    Inst::Load {
+                        kind: LoadKind::U32,
+                        align: 1,
+                        ..
+                    }
+                )
+            };
+            assert_eq!(count(&insts, is_load), 1);
+            let is_store = |i: &Inst| {
+                matches!(
+                    i,
+                    Inst::Store {
+                        kind: StoreKind::I32,
+                        ..
+                    }
+                )
+            };
+            assert_eq!(count(&insts, is_store), 1);
+        }
+    }
+
+    #[test]
+    fn a_move_reads_everything_before_it_writes() {
+        let source = |b: &mut SsaBuilder| b.param_ref(1, LoadKind::I64);
+        let insts = after(calls(source, 15), LibraryFn::Memmove);
+        let is_store = |i: &Inst| matches!(i, Inst::Store { .. });
+        let first = insts.iter().position(is_store).unwrap();
+        assert_eq!(
+            count(&insts[..first], |i| matches!(i, Inst::Load { .. })),
+            4
+        );
+        assert_eq!(count(&insts[first..], is_store), 4);
+    }
+
+    #[test]
+    fn large_and_unknown_sizes_stay_calls() {
+        let source = |b: &mut SsaBuilder| b.param_ref(1, LoadKind::I64);
+        let is_call = |i: &Inst| matches!(i, Inst::CallExt { .. });
+        for (kind, size) in [
+            (LibraryFn::Memcpy, 257),
+            (LibraryFn::Memmove, 65),
+            (LibraryFn::Memcpy, -1),
+        ] {
+            assert_eq!(
+                count(&after(calls(source, size), kind), is_call),
+                1,
+                "{kind:?} {size}"
+            );
+        }
+        // The byte of a fill has to be known.
+        assert_eq!(
+            count(&after(calls(source, 8), LibraryFn::Memset), is_call),
+            1
+        );
+    }
+
+    #[test]
+    fn a_fill_repeats_its_byte() {
+        let insts = after(calls(|b| b.imm(0x1ab), 6), LibraryFn::Memset);
+        let bytes: Vec<i64> = insts
+            .iter()
+            .filter_map(|i| match i {
+                Inst::Imm(n) if *n > 0x1ab => Some(*n),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bytes, [0xabab_abab, 0xabab]);
+        let zeros = after(calls(|b| b.imm(0), 64), LibraryFn::Memset);
+        assert_eq!(
+            count(&zeros, |i| matches!(i, Inst::Mzero { size: 64, .. })),
+            1
+        );
+    }
+}

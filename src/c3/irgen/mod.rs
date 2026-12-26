@@ -18,6 +18,7 @@ use alloc::vec::Vec;
 use crate::badc_codegen::ir::{
     AggDesc, ArgWidths, BinOp, FpMask, FunctionSsa, LoadKind, StoreKind, ValueId,
 };
+use crate::badc_codegen::library_fns::LibraryFn;
 use crate::badc_codegen::op::Intrinsic;
 use crate::badc_codegen::program::{Binding, DylibSpec};
 use crate::badc_codegen::program::{DataReloc, ExportedFunction, InitFunc, Program, VariableInfo};
@@ -2088,10 +2089,10 @@ impl<'a> ModuleIrGen<'a> {
             linker_directives: Vec::new(),
             auto_includes: Vec::new(),
             freestanding: false,
+            library_fns: LibraryFn::ALL.to_vec(),
             x86_features: crate::badc_codegen::X86Features::NONE,
             no_fp_regs: false,
             wasm_simd128: false,
-            strlen_folds: false,
             subsystem: None,
             bodies: crate::badc_codegen::ssa::bodies::Bodies::new(
                 crate::badc_codegen::ssa::bodies::SsaBodies(self.ssa_funcs),

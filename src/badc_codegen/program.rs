@@ -2,6 +2,8 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::badc_codegen::library_fns::LibraryFn;
+
 /// One `#pragma export(<name>)` resolved against the
 /// compiled program: the externally visible name plus the
 /// function's `ent_pc` identifier. Shared-object writers
@@ -582,6 +584,9 @@ pub struct Program {
     /// `-ffreestanding`: an `_Atomic` object takes the freestanding layout
     /// ([`crate::badc_codegen::types::atomic_layout`]).
     pub(crate) freestanding: bool,
+    /// The library functions whose names have their reserved meaning in the unit (C17 7.1.3p1).
+    /// `-ffreestanding` and `-fno-builtin` leave none, `-fno-builtin-<name>` leaves out one.
+    pub(crate) library_fns: Vec<LibraryFn>,
     /// The x86 extensions the unit targets (`-m<ext>`, `-march=`), which
     /// decide the vector widths its operations lower at.
     pub(crate) x86_features: crate::badc_codegen::X86Features,
@@ -590,8 +595,6 @@ pub struct Program {
     pub(crate) no_fp_regs: bool,
     /// `-msimd128`: 16-byte vectors and the vectorizer use Wasm `v128`.
     pub(crate) wasm_simd128: bool,
-    /// `-fno-builtin` leaves a call to the C library `strlen` foldable.
-    pub(crate) strlen_folds: bool,
     /// Source-declared Windows subsystem. Set by
     /// `#pragma subsystem(<kind>)`; `None` falls back to the
     /// PE writer's default (`Console`). Read only by the PE
@@ -1128,10 +1131,10 @@ impl DataOffsets for Program {
             linker_directives: _,
             auto_includes: _,
             freestanding: _,
+            library_fns: _,
             x86_features: _,
             no_fp_regs: _,
             wasm_simd128: _,
-            strlen_folds: _,
             subsystem: _,
             bodies,
             symbols,
@@ -1363,10 +1366,10 @@ mod data_offset_tests {
             linker_directives: Vec::new(),
             auto_includes: Vec::new(),
             freestanding: false,
+            library_fns: LibraryFn::ALL.to_vec(),
             x86_features: crate::badc_codegen::X86Features::NONE,
             no_fp_regs: false,
             wasm_simd128: false,
-            strlen_folds: false,
             data_align: 8,
             image_align_error: None,
             subsystem: None,

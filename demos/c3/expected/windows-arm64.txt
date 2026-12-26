@@ -301,6 +301,7 @@ suite assignment/alignment_index.c3t
 suite assignment/assign_to_a_const_subscript.c3
 suite assignment/int_assign.c3t
 suite assignment/maybe_deref_out.c3t
+suite assignment/maybe_deref_out_err.c3
 suite assignment/var_variable.c3
 suite attributes/attr_eval_with_return.c3
 suite attributes/attr_link_err.c3
@@ -761,6 +762,7 @@ suite constants/enum_assoc_private_visibility.c3t
 suite constants/float_type.c3t
 suite constants/recursive_constant.c3
 suite constants/self_ref_through_access.c3
+suite contracts/const_slice_out.c3
 suite contracts/constant_out.c3
 suite contracts/contract_copy_optret.c3
 suite contracts/contract_deprecation.c3
@@ -774,6 +776,7 @@ suite contracts/ensure_regression.c3t
 suite contracts/ensure_unsigned.c3
 suite contracts/ensure_with_void_2098.c3t
 suite contracts/in_array.c3
+suite contracts/in_deref_array.c3
 suite contracts/in_out.c3
 suite contracts/in_out_foreach_slice.c3
 suite contracts/inout_in.c3
@@ -1973,6 +1976,7 @@ suite-lines assert/global_static_assert_not_constant.c3
 suite-lines assert/local_static_assert_not_constant.c3
 suite-lines assert/static_assert.c3
 suite-lines assignment/assign_to_a_const_subscript.c3
+suite-lines assignment/maybe_deref_out_err.c3
 suite-lines assignment/var_variable.c3
 suite-lines attributes/attr_eval_with_return.c3
 suite-lines attributes/attr_link_err.c3
@@ -2147,9 +2151,11 @@ suite-lines constants/constant_with_optional_in_initializer_list.c3
 suite-lines constants/empty_byte_literal.c3
 suite-lines constants/recursive_constant.c3
 suite-lines constants/self_ref_through_access.c3
+suite-lines contracts/const_slice_out.c3
 suite-lines contracts/constant_out.c3
 suite-lines contracts/contracts_not_allowed.c3
 suite-lines contracts/ct_eval_of_ensure.c3
+suite-lines contracts/in_deref_array.c3
 suite-lines contracts/in_out.c3
 suite-lines contracts/inout_in.c3
 suite-lines contracts/inout_macro.c3

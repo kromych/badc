@@ -517,6 +517,46 @@ impl Analyzer {
         }
     }
 
+    // C3 checks the directly indexed parameter, not an arbitrary expression
+    // derived from it. wrap_deref_safety first saves the pointer in a temporary.
+    fn indexed_parameter_mode(&self, obj: &TypedExpr) -> Option<ParamInOutMode> {
+        let source = if let TypedExprKind::BlockExpr {
+            stmts,
+            value: Some(value),
+        } = &obj.kind
+            && let TypedExprKind::Deref(ptr) = &value.kind
+            && let TypedExprKind::Local(id) = ptr.kind
+            && let TypedStmtKind::VarInit {
+                local,
+                init: Some(init),
+                ..
+            } = &stmts.first()?.kind
+            && *local == id
+        {
+            init
+        } else if let TypedExprKind::Deref(ptr) = &obj.kind {
+            ptr.as_ref()
+        } else {
+            obj
+        };
+        let TypedExprKind::Local(id) = source.kind else {
+            return None;
+        };
+        self.local_inout.get(&id).copied()
+    }
+
+    pub(crate) fn check_out_param_index_read(&mut self, obj: &TypedExpr, span: Span) {
+        if self.in_defined_probe || self.in_unevaluated_context || self.in_write_lhs > 0 {
+            return;
+        }
+        // Plain dereferences already check the read in check_unary.
+        if !matches!(obj.kind, TypedExprKind::Deref(_))
+            && self.indexed_parameter_mode(obj) == Some(ParamInOutMode::Out)
+        {
+            self.err(span, "'out' parameters may not be read.");
+        }
+    }
+
     pub(crate) fn is_in_param_write_target(&self, lhs: &TypedExpr) -> bool {
         match &lhs.kind {
             TypedExprKind::Deref(ptr) => self.expr_is_in_param_ref(ptr),
@@ -533,7 +573,11 @@ impl Analyzer {
                         TypedExprKind::Local(lid) => {
                             self.local_inout.get(lid) == Some(&ParamInOutMode::In)
                         }
-                        TypedExprKind::AddrOf(inner) => self.is_in_param_write_target(inner),
+                        // Only a directly dereferenced array retains the contract
+                        // after decay. C3 permits p.field[i] and p[0][i] writes.
+                        TypedExprKind::AddrOf(inner) => {
+                            self.indexed_parameter_mode(inner) == Some(ParamInOutMode::In)
+                        }
                         TypedExprKind::Cast { expr: sub, .. } if !self.types.is_ptr(sub.ty) => {
                             self.is_in_param_write_target(sub)
                         }
@@ -543,6 +587,9 @@ impl Analyzer {
                 self.is_in_param_write_target(base)
             }
             TypedExprKind::Cast { expr: sub, .. } => self.is_in_param_write_target(sub),
+            TypedExprKind::BlockExpr {
+                value: Some(val), ..
+            } => self.is_in_param_write_target(val),
             _ => false,
         }
     }
@@ -586,6 +633,23 @@ impl Analyzer {
         }
         match &sl.kind {
             TypedExprKind::StringLit(_) | TypedExprKind::BytesLit(_) => true,
+            // Taking the address of an indexed constant can materialize
+            // its slice descriptor. Only the backing array decides whether
+            // an element is writable, e.g. a constant slice can refer to a
+            // mutable global array.
+            TypedExprKind::Global(gid) => {
+                let g = &self.globals[gid.0 as usize];
+                g.is_const
+                    && !g.is_extern
+                    && g.const_init.as_ref().is_some_and(|init| {
+                        matches!(
+                            init.kind,
+                            TypedExprKind::Const(ConstVal::GlobalSlice { .. })
+                                | TypedExprKind::StringLit(_)
+                                | TypedExprKind::BytesLit(_)
+                        ) && self.is_const_slice_data(init)
+                    })
+            }
             TypedExprKind::Const(ConstVal::GlobalSlice { gid, .. }) => {
                 if *gid == u32::MAX {
                     false
@@ -635,6 +699,9 @@ impl Analyzer {
                 _ => false,
             },
             TypedExprKind::Cast { expr: sub, .. } => self.is_const_write_target(sub),
+            TypedExprKind::BlockExpr {
+                value: Some(val), ..
+            } => self.is_const_write_target(val),
             _ => false,
         }
     }
@@ -651,6 +718,7 @@ impl Analyzer {
         }
         match &expr.kind {
             TypedExprKind::AddrOf(inner) => self.is_const_write_target(inner),
+            TypedExprKind::SlicePtr(slice) => self.is_const_slice_data(slice),
             TypedExprKind::Const(ConstVal::GlobalAddr { gid, .. }) => {
                 let g = &self.globals[*gid as usize];
                 g.is_const && !g.is_extern

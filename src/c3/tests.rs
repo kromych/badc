@@ -10,6 +10,58 @@ use alloc::vec::Vec;
 mod frame_slots;
 
 #[test]
+fn checked_subscripts_preserve_parameter_contracts() {
+    // A panic handler enables the same dereference and bounds checks as the stdlib.
+    let checked = r#"
+        module std::core::builtin;
+        alias PanicFn = fn void(String msg, String file, String fun, uint line, String fmt, any[] args);
+        PanicFn panic;
+    "#;
+    for prelude in ["", checked] {
+        let valid = format!(
+            r#"{prelude}
+            module test;
+            <* @param [in] p *>
+            fn void read_array(int[2]* p) {{ int a = (*p)[0]; int b = p.[1]; }}
+            <* @param [out] p *>
+            fn void write_array(int[2]* p) {{ (*p)[0] = 1; p.[1] = 2; }}
+            <* @param [in] p *>
+            fn void write_slice(int[]* p) {{ (*p)[0] = 1; p.[1] = 2; }}
+            <* @param [in] p *>
+            fn void write_pointee(int** p) {{ (*p)[0] = 1; }}
+            struct Foo {{ int[2] a; }}
+            <* @param [in] p *>
+            fn void write_field(Foo* p) {{ p.a[0] = 1; }}
+            <* @param [in] p *>
+            fn void write_nested(int[2]* p) {{ p[0][0] = 1; (*(p + 1))[0] = 2; }}
+            "#
+        );
+        analyze(&valid).expect("access through the parameter is permitted");
+        for (mode, ty, body) in [
+            ("in", "int[2]*", "(*p)[0] = 1;"),
+            ("in", "int[2]*", "p.[0] = 1;"),
+            ("in", "int[]", "p[0] = 1;"),
+            ("out", "int[2]*", "(*p)[0] = 1; p.[0];"),
+            ("out", "int[2]*", "int x = (*p)[0];"),
+            ("out", "int[]*", "p.[0];"),
+            ("out", "int[]", "p[0];"),
+            ("out", "int*", "int x = p[0];"),
+        ] {
+            let src = format!(
+                "{prelude} module test; <* @param [{mode}] p *> fn void f({ty} p) {{ {body} }}"
+            );
+            let errors = analyze(&src).expect_err(&src);
+            assert_eq!(errors.len(), 1, "{src}: {errors:?}");
+            let expected = match mode {
+                "in" => "'in' parameters may not be assigned to.",
+                _ => "'out' parameters may not be read.",
+            };
+            assert_eq!(errors[0].message, expected, "{src}");
+        }
+    }
+}
+
+#[test]
 fn lexer_comments_literals_and_ident_classes() {
     let src = r#"
         /* outer /* nested */ still outer */
@@ -2370,6 +2422,47 @@ fn a_generic_value_parameter_keeps_its_type_in_a_constant() {
                fn int main() { Abc e = g::Z{Abc.TWO}; return (int)e; }\n\
                module g <FOO>;\nconst Z = FOO;\n";
     assert_eq!(run_all(src), 1);
+}
+
+#[test]
+fn a_slice_checks_the_backing_storage_through_bounds_checks_and_subslices() {
+    let decls = r#"
+        module std::core::builtin;
+        alias PanicFn = fn void(String msg, String file, String fun, uint line, String fmt, any[] args);
+        PanicFn panic;
+        module test;
+        const int[] DATA = { 1, 2, 3 };
+        int[3] buf;
+        const int[] VIEW = &buf;
+        const int[][] VIEWS = { &buf };
+        extern const int[] EXT;
+        <* @param [out] p *>
+        fn void write(int* p) { *p = 42; }
+        <* @param [inout] s *>
+        fn void edit(int[] s) { s[0] = 42; }
+    "#;
+    for runtime_checks in [false, true] {
+        let cfg = SemaConfig {
+            runtime_checks,
+            ..SemaConfig::default()
+        };
+        let check = |body: &str| {
+            let src = format!("{decls}fn void f(int i) {{ {body} }}");
+            analyze_with(&src, &cfg).0
+        };
+        check("VIEW[i] = 1; edit(VIEW); write(&VIEW[1]); VIEWS[i][0] = 2; write(&VIEWS[0][2]); EXT[i] = 3; write(&EXT[0]);")
+            .expect("writable or external backing array");
+        for (stmt, expected) in [
+            ("DATA[0] = 3;", "cannot assign to an element of a constant"),
+            ("DATA[i] = 2;", "cannot assign to an element of a constant"),
+            ("write(&DATA[1]);", "const parameter may not be passed"),
+            ("edit(DATA[i..]);", "const parameter may not be passed"),
+        ] {
+            let errors = check(stmt).expect_err(stmt);
+            assert_eq!(errors.len(), 1, "{stmt}: {errors:?}");
+            assert!(errors[0].message.contains(expected), "{stmt}: {errors:?}");
+        }
+    }
 }
 
 /// A constant slice initializes a constant or global array of its length,

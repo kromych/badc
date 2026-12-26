@@ -9161,6 +9161,28 @@ pub fn main() u8 {
     );
 }
 
+#[test]
+fn an_inline_for_checks_each_source_once_and_retains_known_fields() {
+    let src = r#"
+const layout = struct { sizes: [2]usize }{ .sizes = .{ 19, 23 } };
+fn inspect(x: u8) u8 {
+    comptime var count: usize = 0;
+    var total: u8 = 0;
+    inline for (blk: {
+        comptime count += 1;
+        break :blk [_]u8{ x, 1 };
+    }) |v| total += v;
+    comptime if (count != 1) @compileError("replayed sequence");
+    comptime var size: usize = 0;
+    inline for (layout.sizes) |n| size += n;
+    comptime if (size != 42) @compileError("lost array");
+    return total;
+}
+pub fn main() u8 { return inspect(41); }
+"#;
+    run_zig_both(src, 42);
+}
+
 /// An `inline for` over a pointer into a `comptime var` captures, by
 /// reference, comptime pointers to its elements, typed from the sequence
 /// pointer, which store into the variable.

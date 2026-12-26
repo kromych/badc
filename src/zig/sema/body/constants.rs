@@ -118,60 +118,6 @@ impl<'a> FnAnalyzer<'a> {
         TypedComptime::new(cv.ty, val)
     }
 
-    /// A `*const T` to the first element of `cv`, the comptime-known sequence
-    /// `expr` gives with `elem` its element type, sentinel and length: the
-    /// address `expr` has at run time, which pointers taken into it share,
-    /// none for a sequence in a comptime variable. With it, the comptime
-    /// pointer to the sequence when there is one.
-    pub(super) fn inline_seq_base(
-        &mut self,
-        expr: ExprId,
-        cv: TypedComptime,
-        elem: (TypeId, Option<Sentinel>, usize),
-        span: Span,
-    ) -> (Option<HirExpr>, Option<TypedComptime>) {
-        let (ety, sent, len) = elem;
-        let addr = if matches!(self.sema.types.get(cv.ty), TypeKind::Pointer(_)) {
-            Some(cv.clone())
-        } else {
-            let slots = self.current_comptime_slots();
-            let cp = self.sema.begin_speculation();
-            let a = (self.sema).eval_comptime_addr_of(self.file, self.cid, slots, expr);
-            let a = a.filter(|_| !self.sema.reported_since(cp));
-            self.sema.end_speculation(cp, a.is_some());
-            a.filter(|a| !a.val.refs_comptime_var(&self.sema.heap))
-        };
-        if addr
-            .as_ref()
-            .is_some_and(|a| a.val.refs_comptime_var(&self.sema.heap))
-        {
-            return (None, addr);
-        }
-        let seq = addr.clone();
-        let ptr = match addr {
-            Some(a) if self.sema.types.is_slice(a.ty) => {
-                let mptr = self.sema.types.intern_many_ptr(ety, true, sent);
-                let slice = self.comptime_to_hir(a, None, span);
-                HirExpr {
-                    kind: HirExprKind::SlicePtr(Box::new(slice)),
-                    ty: mptr,
-                    span,
-                }
-            }
-            Some(a) => self.comptime_to_hir(a, None, span),
-            None => self.const_seq_ptr(ety, sent, &cv.val, len, span),
-        };
-        let base = HirExpr {
-            kind: HirExprKind::Cast {
-                kind: HirCastKind::PtrToPtr,
-                operand: Box::new(ptr),
-            },
-            ty: self.sema.types.intern_one_ptr(ety, true),
-            span,
-        };
-        (Some(base), seq)
-    }
-
     /// A load from a known immutable place. An address in the HIR keeps
     /// its original object, including the slot of a named constant.
     pub(super) fn constant_pointee(&self, ptr: &HirExpr, child: TypeId) -> Option<ComptimeVal> {
@@ -672,7 +618,11 @@ impl<'a> FnAnalyzer<'a> {
         // or a subsequent concatenation may still need their typed elements.
         if matches!(
             coerced.val,
-            ComptimeVal::Slice { .. } | ComptimeVal::Union { .. } | ComptimeVal::Struct(_)
+            ComptimeVal::Slice { .. }
+                | ComptimeVal::Union { .. }
+                | ComptimeVal::Struct(_)
+                | ComptimeVal::Array(_)
+                | ComptimeVal::Bytes(_)
         ) && let Some(h) = self.const_global_expr(&coerced, None, None, span)
         {
             return h;

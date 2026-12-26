@@ -1146,6 +1146,61 @@ impl<'a> FnAnalyzer<'a> {
         stmts
     }
 
+    /// A pointer capture always has a pointer or slice operand. Keep that
+    /// checked address for both the comptime and runtime views of each item.
+    fn inline_seq_base(
+        &mut self,
+        cv: &TypedComptime,
+        elem: TypeId,
+        sent: Option<Sentinel>,
+        span: Span,
+    ) -> Option<HirExpr> {
+        debug_assert!(matches!(self.sema.types.get(cv.ty), TypeKind::Pointer(_)));
+        if cv.val.refs_comptime_var(&self.sema.heap) {
+            return None;
+        }
+        let mut ptr = self.comptime_to_hir(cv.clone(), None, span);
+        if self.sema.types.is_slice(cv.ty) {
+            ptr = HirExpr {
+                kind: HirExprKind::SlicePtr(Box::new(ptr)),
+                ty: self.sema.types.intern_many_ptr(elem, true, sent),
+                span,
+            };
+        }
+        Some(HirExpr {
+            kind: HirExprKind::Cast {
+                kind: HirCastKind::PtrToPtr,
+                operand: Box::new(ptr),
+            },
+            ty: self.sema.types.intern_one_ptr(elem, true),
+            span,
+        })
+    }
+
+    /// The value used to unroll a range or the checked runtime bound.
+    /// Preserve any runtime effects that precede a known bound.
+    fn inline_bound(
+        &mut self,
+        expr: ExprId,
+        init: &mut Vec<HirStmt>,
+    ) -> Result<usize, Box<HirExpr>> {
+        let h = self.check_expr(expr, Some(TypeId::USIZE));
+        if let Some(v) = self.known_operand(&h)
+            && let Some(i) = self
+                .sema
+                .checked_usize(self.file, expr, v)
+                .and_then(|v| v.as_usize())
+        {
+            if matches!(h.kind, HirExprKind::Block(_)) {
+                let tail = self.void_expr(h.span);
+                init.push(HirStmt::Expr(Self::after_operand(h, tail)));
+            }
+            Ok(i)
+        } else {
+            Err(Box::new(self.coerce_hir(h, TypeId::USIZE)))
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn unroll_inline_for(
         &mut self,
@@ -1158,7 +1213,6 @@ impl<'a> FnAnalyzer<'a> {
         is_statement: bool,
         span: Span,
     ) -> HirExpr {
-        let env = self.current_comptime_env();
         enum InlineSrc {
             Range(usize),
             List {
@@ -1166,7 +1220,7 @@ impl<'a> FnAnalyzer<'a> {
                 /// For pointer captures: a `*const T` to the first element at
                 /// run time, and the pointer to the sequence when it is
                 /// comptime-known.
-                base: Option<Box<(Option<HirExpr>, Option<TypedComptime>)>>,
+                base: Option<Box<(Option<HirExpr>, TypedComptime)>>,
             },
             RuntimeSeq {
                 loc: LocalId,
@@ -1182,47 +1236,63 @@ impl<'a> FnAnalyzer<'a> {
         for (idx, inp) in inputs.iter().enumerate() {
             match inp {
                 ForInput::Range { start, end } => {
-                    let Some(s) = self
-                        .sema
-                        .eval_comptime_usize(self.file, self.cid, &env, *start)
-                    else {
-                        let h = self.check_expr(*start, Some(TypeId::USIZE));
-                        let h = self.coerce_hir(h, TypeId::USIZE);
-                        let loc = self.alloc_local(
-                            format!("__ifstart{idx}"),
-                            TypeId::USIZE,
-                            false,
-                            None,
-                            span,
-                        );
-                        init_stmts.push(HirStmt::InitLocal {
-                            local: loc,
-                            value: Some(h),
-                            span,
-                        });
-                        runtime_len = true;
-                        srcs.push(InlineSrc::RuntimeRange(loc));
-                        continue;
+                    let start_val = self.inline_bound(*start, &mut init_stmts);
+                    let s = match start_val {
+                        Ok(s) => Some(s),
+                        Err(h) => {
+                            let loc = self.alloc_local(
+                                format!("__ifstart{idx}"),
+                                TypeId::USIZE,
+                                false,
+                                None,
+                                span,
+                            );
+                            init_stmts.push(HirStmt::InitLocal {
+                                local: loc,
+                                value: Some(*h),
+                                span,
+                            });
+                            runtime_len = true;
+                            srcs.push(InlineSrc::RuntimeRange(loc));
+                            None
+                        }
                     };
-                    let e = end.and_then(|ee| {
-                        self.sema.eval_comptime_usize(self.file, self.cid, &env, ee)
+                    let e = end.and_then(|ee| match self.inline_bound(ee, &mut init_stmts) {
+                        Ok(n) => Some(n),
+                        Err(h) => {
+                            init_stmts.push(HirStmt::Expr(*h));
+                            runtime_len = true;
+                            None
+                        }
                     });
-                    if let Some(ev) = e {
-                        let n = ev.saturating_sub(s);
-                        known.push((self.expr_span(*start), n as u64));
+                    if let Some(s) = s {
+                        if let Some(ev) = e {
+                            known.push((self.expr_span(*start), ev.saturating_sub(s) as u64));
+                        }
+                        srcs.push(InlineSrc::Range(s));
                     }
-                    if e.is_none() && end.is_some() {
-                        runtime_len = true;
-                    }
-                    srcs.push(InlineSrc::Range(s));
                 }
                 ForInput::Expr(e) => {
-                    if let Some(cv) = self
-                        .sema
-                        .eval_comptime_expr(self.file, self.cid, &env, *e, None)
+                    let hir = if self.comptime_reference(*e) {
+                        let Some(v) = self.eval_comptime_checked(*e, None, span) else {
+                            return self.void_expr(span);
+                        };
+                        HirExpr {
+                            kind: HirExprKind::Comptime(v.val),
+                            ty: v.ty,
+                            span: self.expr_span(*e),
+                        }
+                    } else {
+                        self.check_expr(*e, None)
+                    };
+                    if let Some(cv) = self.bound_constant(*e).or_else(|| self.known_operand(&hir))
                         && !cv.val.holds_runtime()
                         && let Some(list) = self.sema.seq_elems(&cv)
                     {
+                        if matches!(hir.kind, HirExprKind::Block(_)) {
+                            let tail = self.void_expr(hir.span);
+                            init_stmts.push(HirStmt::Expr(Self::after_operand(hir, tail)));
+                        }
                         if !self.capture_operand_ok(*e, cv.ty, captures.get(idx)) {
                             return self.void_expr(span);
                         }
@@ -1235,12 +1305,8 @@ impl<'a> FnAnalyzer<'a> {
                                 if self.sema.size_of(ety) == 0 || self.sema.comptime_only(ety) {
                                     None
                                 } else {
-                                    Some(Box::new(self.inline_seq_base(
-                                        *e,
-                                        cv.clone(),
-                                        (ety, sent, typed_list.len()),
-                                        span,
-                                    )))
+                                    let ptr = self.inline_seq_base(&cv, ety, sent, span);
+                                    Some(Box::new((ptr, cv)))
                                 }
                             })
                         } else {
@@ -1255,7 +1321,6 @@ impl<'a> FnAnalyzer<'a> {
                     }
                     // Runtime fixed-length array, vector, pointer-to-array, or tuple:
                     // unroll using its comptime-known length and bind runtime elements.
-                    let hir = self.check_expr(*e, None);
                     let hty = hir.ty;
                     if !self.capture_operand_ok(*e, hty, captures.get(idx)) {
                         return self.void_expr(span);
@@ -1379,17 +1444,16 @@ impl<'a> FnAnalyzer<'a> {
                             .cloned()
                             .unwrap_or((ComptimeVal::Undef, TypeId::VOID));
                         if cap.is_ptr {
-                            let seq = base.as_ref().and_then(|b| b.1.clone());
-                            let pty =
-                                match seq.as_ref().map(|s| self.sema.types.pointee_place(s.ty)) {
-                                    Some(Some(a)) => {
-                                        let a = self.sema.types.elem_place(a, ety, Some(i as u64));
-                                        self.sema.types.place_ptr(ety, a)
-                                    }
-                                    _ => self.sema.types.intern_one_ptr(ety, true),
-                                };
+                            let seq = base.as_ref().map(|b| &b.1);
+                            let pty = match seq.and_then(|s| self.sema.types.pointee_place(s.ty)) {
+                                Some(a) => {
+                                    let a = self.sema.types.elem_place(a, ety, Some(i as u64));
+                                    self.sema.types.place_ptr(ety, a)
+                                }
+                                _ => self.sema.types.intern_one_ptr(ety, true),
+                            };
                             let ct_ptr = seq
-                                .and_then(|s| self.sema.seq_elem_ptr(&s, i, pty))
+                                .and_then(|s| self.sema.seq_elem_ptr(s, i, pty))
                                 .unwrap_or_else(|| {
                                     let ptr = ComptimePtr::Const {
                                         val: Box::new(ev),

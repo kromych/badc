@@ -409,20 +409,6 @@ impl Sema {
         }
     }
 
-    pub(crate) fn eval_comptime_usize(
-        &mut self,
-        file: FileId,
-        cid: ContainerId,
-        env: &EvalEnv,
-        expr: ExprId,
-    ) -> Option<usize> {
-        let v = self.eval_comptime_expr(file, cid, env, expr, Some(TypeId::USIZE))?;
-        if matches!(v.val, ComptimeVal::RuntimeValue) {
-            return None;
-        }
-        self.checked_usize(file, expr, v)?.as_usize()
-    }
-
     pub(crate) fn eval_comptime_with_target(
         &mut self,
         file: FileId,

@@ -1164,9 +1164,7 @@ impl Analyzer {
                 if generic_args.is_empty() && segments.len() == 2 && segments[0] == "untypedlist" {
                     let cv = self.eval_type_prop_const(TypeId::CT_UNTYPED_LIST, &segments[1])?;
                     let rty = if segments[1] == "kind" {
-                        self.lookup_type_qualified_with_mod("std::core::types", "TypeKind")
-                            .map(|(_, t)| t)
-                            .unwrap_or(TypeId::INT)
+                        self.type_kind_type()
                     } else {
                         self.const_default_type(&cv)
                     };
@@ -1199,9 +1197,7 @@ impl Analyzer {
                 let tid = self.resolve_type(ty);
                 let cv = self.eval_type_prop_const(tid, prop)?;
                 let rty = if prop == "kind" {
-                    self.lookup_type_qualified_with_mod("std::core::types", "TypeKind")
-                        .map(|(_, t)| t)
-                        .unwrap_or(TypeId::INT)
+                    self.type_kind_type()
                 } else if prop == "values"
                     && let TypeKind::Enum(ref el) = self.types.get(tid).kind
                 {
@@ -1248,11 +1244,7 @@ impl Analyzer {
                 }
                 if name == "kind" {
                     let cv = self.eval_const_field(base, name)?;
-                    let tk_ty = self
-                        .lookup_type_qualified_with_mod("std::core::types", "TypeKind")
-                        .map(|(_, t)| t)
-                        .unwrap_or(TypeId::INT);
-                    return Some((tk_ty, cv));
+                    return Some((self.type_kind_type(), cv));
                 }
                 if let Some(enum_tid) = match &base.kind {
                     ExprKind::Ident(tname) => self.lookup_type_in_scope(tname),

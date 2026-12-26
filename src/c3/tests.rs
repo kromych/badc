@@ -1830,6 +1830,40 @@ fn signed_byte_array_and_c_string_elements_are_constant_operands() {
 }
 
 #[test]
+fn type_kind_matches_the_core_enum_or_its_byte_backing() {
+    for (prelude, ty) in [
+        ("", "char"),
+        (
+            "module std::core::types; enum TypeKind : char { VOID, BOOL, SIGNED_INT }",
+            "TypeKind",
+        ),
+    ] {
+        let src = format!(
+            "{prelude}\nmodule app;\nstruct Foo {{ int a; }}\nfn void f(typeid tid) {{\n\
+                $assert $Typeof(int::kind) == {ty};\n\
+                $assert $Typeof(int::typeid.kind) == {ty};\n\
+                $assert $Typeof(int[2]::inner.kind) == {ty};\n\
+                $assert $Typeof(untypedlist::kind) == {ty};\n\
+                $assert $Typeof(tid.kind) == {ty};\n\
+                $assert $Typeof(Foo::kind)::size == 1;\n\
+            }}"
+        );
+        analyze(&src).expect(&src);
+    }
+    for value in ["int", "x", "Foo.a"] {
+        let src = format!(
+            "struct Foo {{ int a; }} fn void f(int x) {{ var $k = $reflect({value}).kind; }}"
+        );
+        let errors = analyze(&src).expect_err(&src);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            errors[0].message.contains("no property 'kind'"),
+            "{errors:?}"
+        );
+    }
+}
+
+#[test]
 fn top_level_expansion_follows_generated_declarations_and_reports_cycles() {
     let mut src = String::new();
     for i in 0..12 {

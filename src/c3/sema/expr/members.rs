@@ -61,17 +61,6 @@ impl Analyzer {
             && args.len() == 1
         {
             if let Some(cv) = self.eval_reflect_prop(&args[0].value, name) {
-                if name == "kind" {
-                    let tk_ty = self
-                        .lookup_type_qualified_with_mod("std::core::types", "TypeKind")
-                        .map(|(_, t)| t)
-                        .unwrap_or(TypeId::INT);
-                    return TypedExpr {
-                        kind: TypedExprKind::Const(cv),
-                        ty: tk_ty,
-                        span,
-                    };
-                }
                 if let ConstVal::List(items) = cv {
                     let elem_ty = match name {
                         "generic_args" => TypeId::TYPEID,
@@ -102,13 +91,9 @@ impl Analyzer {
             && let Some(cv) = self.eval_member_prop(owner_ty, field_idx, name)
         {
             if name == "kind" {
-                let tk_ty = self
-                    .lookup_type_qualified_with_mod("std::core::types", "TypeKind")
-                    .map(|(_, t)| t)
-                    .unwrap_or(TypeId::INT);
                 return TypedExpr {
                     kind: TypedExprKind::Const(cv),
-                    ty: tk_ty,
+                    ty: self.type_kind_type(),
                     span,
                 };
             }
@@ -122,13 +107,9 @@ impl Analyzer {
         {
             if let Some(cv) = self.eval_member_access(base, owner_ty, field_idx, name) {
                 if name == "kind" {
-                    let tk_ty = self
-                        .lookup_type_qualified_with_mod("std::core::types", "TypeKind")
-                        .map(|(_, t)| t)
-                        .unwrap_or(TypeId::INT);
                     return TypedExpr {
                         kind: TypedExprKind::Const(cv),
-                        ty: tk_ty,
+                        ty: self.type_kind_type(),
                         span,
                     };
                 }
@@ -158,13 +139,9 @@ impl Analyzer {
                 .or_else(|| self.resolve_type_member_const(tid, name))
             {
                 if name == "kind" {
-                    let tk_ty = self
-                        .lookup_type_qualified_with_mod("std::core::types", "TypeKind")
-                        .map(|(_, t)| t)
-                        .unwrap_or(TypeId::INT);
                     return TypedExpr {
                         kind: TypedExprKind::Const(cv),
-                        ty: tk_ty,
+                        ty: self.type_kind_type(),
                         span,
                     };
                 }
@@ -371,13 +348,9 @@ impl Analyzer {
         span: Span,
     ) -> TypedExpr {
         if prop == "kind" {
-            let tk_ty = self
-                .lookup_type_qualified_with_mod("std::core::types", "TypeKind")
-                .map(|(_, t)| t)
-                .unwrap_or(TypeId::INT);
             return TypedExpr {
                 kind: TypedExprKind::Const(cv),
-                ty: tk_ty,
+                ty: self.type_kind_type(),
                 span,
             };
         }
@@ -1111,13 +1084,9 @@ impl Analyzer {
             && let Some(cv) = self.eval_type_prop_const(tid, name)
         {
             if name == "kind" {
-                let tk_ty = self
-                    .lookup_type_qualified_with_mod("std::core::types", "TypeKind")
-                    .map(|(_, t)| t)
-                    .unwrap_or(TypeId::INT);
                 return Some(TypedExpr {
                     kind: TypedExprKind::Const(cv),
-                    ty: tk_ty,
+                    ty: self.type_kind_type(),
                     span,
                 });
             }
@@ -1139,20 +1108,14 @@ impl Analyzer {
             return Some(te);
         }
         match name {
-            "kind" => {
-                let tk_ty = self
-                    .lookup_type_qualified_with_mod("std::core::types", "TypeKind")
-                    .map(|(_, t)| t)
-                    .unwrap_or(TypeId::INT);
-                Some(TypedExpr {
-                    kind: TypedExprKind::Builtin {
-                        kind: C3Builtin::TypeidKind,
-                        args: alloc::vec![obj.clone()],
-                    },
-                    ty: tk_ty,
-                    span,
-                })
-            }
+            "kind" => Some(TypedExpr {
+                kind: TypedExprKind::Builtin {
+                    kind: C3Builtin::TypeidKind,
+                    args: alloc::vec![obj.clone()],
+                },
+                ty: self.type_kind_type(),
+                span,
+            }),
             "size" => Some(TypedExpr {
                 kind: TypedExprKind::Builtin {
                     kind: C3Builtin::TypeidSize,

@@ -549,6 +549,13 @@ impl Analyzer {
         false
     }
 
+    /// Type properties and runtime typeids share the same representation.
+    /// Without the core enum c3c exposes its unsigned byte backing type.
+    pub(crate) fn type_kind_type(&self) -> TypeId {
+        self.lookup_type_qualified_with_mod("std::core::types", "TypeKind")
+            .map_or(TypeId::CHAR, |(_, ty)| ty)
+    }
+
     pub(crate) fn canonical_type_kind(&self, tid: TypeId) -> i128 {
         if tid == TypeId::CT_UNTYPED_LIST {
             return 21;
@@ -682,6 +689,11 @@ impl Analyzer {
     }
 
     pub(crate) fn eval_reflect_prop(&mut self, arg: &Expr, prop: &str) -> Option<ConstVal> {
+        // `kind` belongs to types and typeids. A reflected expression does
+        // not expose it, even if the underlying value has a known type.
+        if prop == "kind" {
+            return None;
+        }
         // Reflection measures the storage of a value or a member. A type
         // expression has none; its layout is queried with Type::size.
         if matches!(prop, "size" | "alignment") && self.try_resolve_expr_as_type_id(arg).is_some() {

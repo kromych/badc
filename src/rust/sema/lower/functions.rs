@@ -59,7 +59,7 @@ impl Sema {
     /// the worklist reaches it.
     pub(crate) fn fn_instance(&mut self, def: DefId, args: &Args) -> Res<FnId> {
         let declared = self.def(def);
-        let key = (def, Rc::clone(args));
+        let key = Exact((Rc::clone(args), def));
         if let Some(&id) = self.defs.instances.fns.get(&key) {
             return Ok(id);
         }
@@ -99,8 +99,9 @@ impl Sema {
         self.intrinsic_fns.extend(intrinsic.map(|name| (id, name)));
         self.fn_sigs.push(FnSig::new(head, Vec::new(), TY_UNIT));
         // Entered before its types, which can need the function itself.
-        self.defs.instances.fns.insert(key.clone(), id);
-        self.defs.instances.keys.insert(id, key.clone());
+        self.defs.instances.fns.insert(key, id);
+        let keys = &mut self.defs.instances.keys;
+        keys.insert(id, (def, Rc::clone(args)));
         let (mut params, ret) = self.fn_types(def, args)?;
         if self.is_tracked(id) {
             params.push(self.location_ref());
@@ -160,7 +161,7 @@ impl Sema {
             Resolved::Builtin(tr, item) => return self.builtin_fn(&tr, item),
             Resolved::Virtual(..) => {}
         }
-        let key = (def, Rc::clone(args));
+        let key = Exact((Rc::clone(args), def));
         if let Some(&id) = self.defs.instances.fns.get(&key) {
             return Ok(id);
         }
@@ -217,7 +218,7 @@ impl Sema {
 
     /// The method `item` of a trait that the compiler implements for the type.
     pub(crate) fn builtin_fn(&mut self, tr: &TraitRef, item: u32) -> Res<FnId> {
-        let key = (tr.clone(), item);
+        let key = Exact((tr.clone(), item));
         if let Some(&id) = self.defs.instances.builtins.get(&key) {
             return Ok(id);
         }

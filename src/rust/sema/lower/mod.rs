@@ -30,7 +30,7 @@ use super::constant::ValueBody;
 use super::typeck::body::{Body, BodyTypes, Key, LocalId as Var, expr_key, pat_key};
 use super::typeck::capture::{Place as Captured, Step};
 use super::typeck::defs::{DefId, Res};
-use super::typeck::ty::{Args, Ty};
+use super::typeck::ty::{Args, Exact, Ty};
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hir::*;
@@ -66,7 +66,7 @@ pub(crate) struct Lowerer<'a> {
     types: Rc<BodyTypes>,
     /// The arguments for the parameters of the function.
     args: Args,
-    ids: HashMap<Ty, TypeId>,
+    ids: HashMap<Exact<Ty>, TypeId>,
     /// The modules of the function and of the enclosing blocks with items.
     mods: Vec<usize>,
     frames: Vec<Frame>,
@@ -285,12 +285,12 @@ impl Lowerer<'_> {
 
     /// The layout of a type of the body.
     fn id_of(&mut self, ty: Ty) -> Res<TypeId> {
-        if let Some(&id) = self.ids.get(&ty) {
+        if let Some(&id) = self.ids.get(&Exact(ty)) {
             return Ok(id);
         }
         let concrete = self.sema.instance_ty(ty, &self.args)?;
         let id = self.sema.type_id_of(concrete)?;
-        self.ids.insert(ty, id);
+        self.ids.insert(Exact(ty), id);
         Ok(id)
     }
 

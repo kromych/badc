@@ -27,19 +27,23 @@ impl Lowerer<'_> {
         if from == to || from == TY_NEVER {
             return Ok(v);
         }
+        if self.sema.is_subtype(from, to) {
+            return Ok(HirExpr { ty: to, ..v });
+        }
         match (self.kind(from), self.kind(to)) {
             (TypeKind::Ref { inner: a, .. }, TypeKind::Ref { mutable, inner: b }) => {
                 if let Some(u) = self.unsizing(a, b)? {
                     return self.unsize(v, u, to);
                 }
-                if a == b {
+                if self.sema.is_subtype(a, b) {
                     return Ok(cast(v, to));
                 }
                 let mut p = Place::Hir(v);
                 loop {
                     p = self.deref(p, mutable)?;
                     let e = self.reached(p)?;
-                    if e.ty == b {
+                    if self.sema.is_subtype(e.ty, b) {
+                        let e = HirExpr { ty: b, ..e };
                         return Ok(self.addr_of(e, mutable));
                     }
                     p = Place::Hir(e);
@@ -50,7 +54,7 @@ impl Lowerer<'_> {
                 TypeKind::Ptr { inner: b, .. },
             ) => match self.unsizing(a, b)? {
                 Some(u) => self.unsize(v, u, to),
-                None if a == b => Ok(cast(v, to)),
+                None if self.sema.is_subtype(a, b) => Ok(cast(v, to)),
                 None => self.mismatch(from, to, v.span),
             },
             (TypeKind::Struct(_), TypeKind::FnPtr(_)) => self.fn_pointer(v, to),
@@ -77,15 +81,18 @@ impl Lowerer<'_> {
 
     /// How a pointer to `a` coerces to a pointer to the unsized `b`.
     fn unsizing(&mut self, a: TypeId, b: TypeId) -> Res<Option<Unsize>> {
-        if a == b {
+        if self.sema.is_subtype(a, b) {
             return Ok(None);
         }
         self.sema.demand_layout(a, Span::DUMMY)?;
         self.sema.demand_layout(b, Span::DUMMY)?;
+        if let (&TypeKind::Array { elem, len }, &TypeKind::Slice(e)) =
+            (self.sema.types.get(a), self.sema.types.get(b))
+            && self.sema.is_subtype(elem, e)
+        {
+            return Ok(Some(Unsize::Slice(len)));
+        }
         Ok(match (self.sema.types.get(a), self.sema.types.get(b)) {
-            (TypeKind::Array { elem, len }, TypeKind::Slice(e)) if elem == e => {
-                Some(Unsize::Slice(*len))
-            }
             (TypeKind::DynTrait(_), TypeKind::DynTrait(_)) => {
                 Some(Unsize::Upcast { from: a, to: b })
             }
@@ -168,6 +175,9 @@ impl Lowerer<'_> {
         if from == to || from == TY_NEVER {
             return Ok(v);
         }
+        if self.sema.is_subtype(from, to) {
+            return Ok(HirExpr { ty: to, ..v });
+        }
         if self.is_cast_as_f64(from) {
             let method = ("$float", "CastFloat", "to_f64");
             let v = self.call_trait(method, &[from], alloc::vec![v])?;
@@ -220,7 +230,13 @@ impl Sema {
             }
             _ => return Err(self.type_error("the type is not a function", ty)),
         };
-        Ok(self.types.intern_fn_ptr(FnPtrType { params, ret, call }))
+        let binds = None;
+        Ok(self.types.intern_fn_ptr(FnPtrType {
+            params,
+            ret,
+            call,
+            binds,
+        }))
     }
 
     /// The function that does the coercion of the struct `from` to `to`. The coerced value is an

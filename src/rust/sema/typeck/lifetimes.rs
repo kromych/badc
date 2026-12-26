@@ -239,6 +239,8 @@ pub(crate) struct Notes {
     binders: Vec<Vec<Option<Symbol>>>,
     /// Whether a body writes the types, for which the check of borrows finds lifetimes.
     is_body: bool,
+    /// Whether only the lifetimes matter that types bind.
+    only_binders: bool,
     rules: Rules,
     /// The lifetimes in the types of the parameters of the innermost function signature.
     used: Vec<Found>,
@@ -305,6 +307,7 @@ impl Notes {
             is_async: false,
             binders: Vec::new(),
             is_body: elided.is_open(),
+            only_binders: false,
             rules,
             used: Vec::new(),
             of_receiver: Vec::new(),
@@ -609,6 +612,32 @@ impl Lower<'_> {
     /// The number of lifetimes that are noted.
     pub(super) fn mark(&self) -> usize {
         self.notes.as_ref().map_or(0, |n| n.list.len())
+    }
+
+    /// Calls `f` with the current mark. If nothing asks for notes, they are only taken for that:
+    /// the lifetimes that a type binds are a part of it.
+    pub(super) fn with_notes<T>(&mut self, f: impl FnOnce(&mut Self, usize) -> Res<T>) -> Res<T> {
+        let is_noted = self.notes.is_some();
+        if !is_noted {
+            let mut notes = Notes::new(Elided::Open);
+            notes.only_binders = true;
+            // `Self` and the trait have lifetimes as well, which are none of the binders here.
+            let scope = Rc::clone(&self.scope);
+            if let Some(ty) = scope.self_ty {
+                let count = self.sema.places(ty)?.positions.len();
+                notes.self_lts = core::iter::repeat_n(Lt::Open, count).collect();
+            }
+            if let Some(of) = &scope.self_trait {
+                let count = self.sema.places_of(of)?.positions.len();
+                notes.trait_lts = core::iter::repeat_n(Lt::Open, count).collect();
+            }
+            self.notes = Some(Box::new(notes));
+        }
+        let result = f(self, self.mark());
+        if !is_noted {
+            self.notes = None;
+        }
+        result
     }
 
     /// Takes the lifetimes that were noted since `mark`.
@@ -953,6 +982,10 @@ impl Lower<'_> {
     ) -> Res<()> {
         self.leave_binder();
         self.restore(outside);
+        if let Some(n) = self.notes.as_mut().filter(|n| n.only_binders) {
+            n.list.push(Lt::Open);
+            return Ok(());
+        }
         let of_trait = match (principal, outside) {
             (Principal::Trait(tid, _), Some(_)) => self.sema.trait_outlives(*tid)?,
             _ => Rc::new([]),

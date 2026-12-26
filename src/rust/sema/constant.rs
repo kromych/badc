@@ -8,7 +8,7 @@ use super::lower::Closures;
 use super::typeck::body::{Body, BodyDecl, BodyTypes};
 use super::typeck::defs::{Def, DefId, Res, Scope, Sig};
 use super::typeck::instance::Resolved;
-use super::typeck::ty::{Args, Const, Pred, TraitRef, Ty, TyKind};
+use super::typeck::ty::{Args, Const, Exact, Pred, TraitRef, Ty, TyKind};
 use super::value::ConstVal;
 use super::*;
 use crate::rust::hir::HirFn;
@@ -58,7 +58,7 @@ type Declared<D> = (usize, Rc<D>);
 pub(crate) struct Constants {
     items: Vec<Declared<ConstDecl>>,
     statics: HashMap<GlobalId, Declared<StaticDecl>>,
-    values: Queries<(DefId, Args), Constant>,
+    values: Queries<Exact<(Args, DefId)>, Constant>,
     exprs: Vec<Rc<TypeExprConst>>,
     expr_values: Queries<ExprId, Const>,
     /// The statics that are a part of the program, and those of them that need their value.
@@ -183,7 +183,7 @@ impl Sema {
             let message = format!("cycle detected when evaluating the {what} `{name}`");
             RustError::new(Phase::Sema, span, message)
         };
-        let key = (def, args.clone());
+        let key = Exact((args.clone(), def));
         let value = self.query(
             |s| &mut s.constants.values,
             key.clone(),
@@ -370,7 +370,7 @@ impl Sema {
 
     /// Whether the first value of the static `id` is being computed.
     pub(super) fn is_initializing(&mut self, id: GlobalId) -> bool {
-        let key = (self.def_id(Def::Static(id)), Args::default());
+        let key = Exact((Args::default(), self.def_id(Def::Static(id))));
         matches!(self.constants.values.get(&key), Some(Query::Running))
     }
 

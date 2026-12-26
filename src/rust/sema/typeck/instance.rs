@@ -72,22 +72,22 @@ impl Entry {
 
 #[derive(Default)]
 pub(crate) struct Instances {
-    types: HashMap<Ty, Ty>,
-    providers: HashMap<TraitRef, Provider>,
+    types: HashMap<Exact<Ty>, Ty>,
+    providers: HashMap<Exact<TraitRef>, Provider>,
     holds: HashMap<TraitRef, Holds>,
     depth: usize,
-    pub(crate) fns: HashMap<(DefId, Args), FnId>,
+    pub(crate) fns: HashMap<Exact<(Args, DefId)>, FnId>,
     /// What the functions in `fns` are.
     pub(crate) keys: HashMap<FnId, (DefId, Args)>,
     /// The functions of closures and coroutines.
-    pub(crate) closures: HashMap<(Ty, Entry), FnId>,
+    pub(crate) closures: HashMap<Exact<(Ty, Entry)>, FnId>,
     /// The functions that coerce a struct to another.
     pub(crate) coercions: HashMap<(TypeId, TypeId), FnId>,
     /// The methods that the compiler implements.
-    pub(crate) builtins: HashMap<(TraitRef, u32), FnId>,
+    pub(crate) builtins: HashMap<Exact<(TraitRef, u32)>, FnId>,
     pub(crate) objects: HashMap<TypeId, Rc<ObjectLayout>>,
     /// The call operators in vtables, by whether they consume the callee.
-    pub(crate) call_slots: HashMap<(Ty, bool), FnId>,
+    pub(crate) call_slots: HashMap<Exact<(Ty, bool)>, FnId>,
 }
 
 impl Sema {
@@ -132,11 +132,11 @@ impl Sema {
         if !self.tys.has(ty, HAS_PROJ | HAS_OPAQUE) {
             return Ok(ty);
         }
-        if let Some(&t) = self.defs.instances.types.get(&ty) {
+        if let Some(&t) = self.defs.instances.types.get(&Exact(ty)) {
             return Ok(t);
         }
         let t = self.make_concrete(ty)?;
-        self.defs.instances.types.insert(ty, t);
+        self.defs.instances.types.insert(Exact(ty), t);
         Ok(t)
     }
 
@@ -234,7 +234,8 @@ impl Sema {
 
     /// What provides the items of `tr`, whose arguments are concrete.
     pub(crate) fn provider(&mut self, tr: &TraitRef) -> Res<Provider> {
-        if let Some(p) = self.defs.instances.providers.get(tr) {
+        let key = Exact(tr.clone());
+        if let Some(p) = self.defs.instances.providers.get(&key) {
             return Ok(p.clone());
         }
         let found = self.in_instance(|cx| {
@@ -263,7 +264,7 @@ impl Sema {
             p => p,
         };
         let providers = &mut self.defs.instances.providers;
-        providers.insert(tr.clone(), found.clone());
+        providers.insert(key, found.clone());
         Ok(found)
     }
 

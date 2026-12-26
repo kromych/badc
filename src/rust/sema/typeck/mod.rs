@@ -16,6 +16,7 @@ pub(crate) mod expr;
 pub(crate) mod extend;
 mod fields;
 mod flow;
+mod forms;
 mod impl_items;
 mod implied;
 pub(crate) mod infer;

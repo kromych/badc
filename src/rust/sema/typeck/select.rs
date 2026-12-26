@@ -722,6 +722,15 @@ impl<'a> Cx<'a> {
             self.is_dependency(self.sema.trait_impls[idx].mod_id)
                 && self.probe(|s| s.match_impl(idx, tr).is_some())
         });
+        if candidates.len() > 1 && self.sema.tys.args_have(&tr.args, HAS_BINDER) {
+            // Of impls for `fn(A)` and `fn(&A)`, one is for the type.
+            let fitting = candidates.iter().copied();
+            let fitting = fitting.filter(|&idx| self.probe(|s| s.is_impl_for(idx, tr)));
+            let fitting: Vec<usize> = fitting.collect();
+            if !fitting.is_empty() {
+                candidates = fitting;
+            }
+        }
         if candidates.len() > 1 {
             candidates.retain(|&idx| self.probe(|s| s.impl_holds(idx, tr, depth + 1)) != Holds::No);
         }
@@ -1013,6 +1022,24 @@ impl<'a> Cx<'a> {
         let header = self.normalize_args(&header);
         let fits = self.infer.unify_args(&mut self.sema.tys, &header, &tr.args);
         (fits && self.sized_args(&info.generics, &args)).then_some(args)
+    }
+
+    /// Whether the impl is for types that bind the same lifetimes as those of `tr`.
+    pub(super) fn is_impl_for(&mut self, idx: usize, tr: &TraitRef) -> bool {
+        let Some(args) = self.match_impl(idx, tr) else {
+            return false;
+        };
+        let info = self.sema.trait_impl(idx).ok();
+        let Some(header) = info.and_then(|info| info.trait_ref.clone()) else {
+            return false;
+        };
+        let header: Args = self.sema.tys.subst_args(&header.args, &args);
+        let header = self.normalize_args(&header);
+        let mut resolved = |args: &[Arg]| -> Args {
+            let args = self.infer.resolve_args(&mut self.sema.tys, args);
+            args.into()
+        };
+        Exact(resolved(&header)) == Exact(resolved(&tr.args))
     }
 
     /// Whether no parameter that must be `Sized` stands for an unsized type.
@@ -1699,10 +1726,20 @@ impl<'a> Cx<'a> {
         };
         let info = self.sema.def_info(def).ok()?;
         let (params, ret) = self.instantiate_sig(&info.sig, &args);
+        let binds = self.sema.binds_of_fn(def).ok()?;
+        let declared = info.sig.params.iter().chain([&info.sig.ret]);
+        let binds = match binds.0 {
+            Some(_) => {
+                let types = params.iter().chain([&ret]);
+                self.sema.tys.kept(&binds, declared, types)
+            }
+            None => binds,
+        };
         Some(self.sema.tys.mk(TyKind::FnPtr(Rc::new(FnPtrTy {
             params,
             ret,
             call: info.sig.call,
+            binds,
         }))))
     }
 
@@ -2204,7 +2241,7 @@ impl Replace {
             memo: Memo::default(),
         };
         all_parts(kind, &mut |part| match part {
-            Arg::Ty(t) if out.types.iter().all(|(from, _)| *from != t) => out.types.push((t, t)),
+            Arg::Ty(t) if !out.types.iter().any(|(from, _)| from.is(t)) => out.types.push((t, t)),
             Arg::Const(c) if out.consts.iter().all(|(from, _)| *from != c) => {
                 out.consts.push((c, c));
             }
@@ -2216,7 +2253,7 @@ impl Replace {
 
 impl Folder for Replace {
     fn ty(&mut self, _: &mut TyTable, ty: Ty) -> Option<Ty> {
-        let found = self.types.iter().find(|(from, _)| *from == ty);
+        let found = self.types.iter().find(|(from, _)| from.is(ty));
         found.map(|(_, to)| *to)
     }
     fn konst(&mut self, c: Const) -> Const {

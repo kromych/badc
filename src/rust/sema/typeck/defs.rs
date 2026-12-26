@@ -351,7 +351,7 @@ pub(crate) struct DefTable {
     by_item: HashMap<String, NamedItems>,
     by_item_len: usize,
     pub(crate) from_ids: HashMap<TypeId, Ty>,
-    pub(crate) to_ids: HashMap<Ty, TypeId>,
+    pub(crate) to_ids: HashMap<Exact<Ty>, TypeId>,
     /// The closures and coroutines, by their ids.
     pub(crate) closures: HashMap<u32, Rc<ClosureDef>>,
     /// What the closures and coroutines are in the source, by their ids.
@@ -432,6 +432,7 @@ impl Sema {
                 params: f.params.iter().map(|&p| self.ty_of(p)).collect(),
                 ret: self.ty_of(f.ret),
                 call: f.call,
+                binds: OwnLifetimes(f.binds),
             })),
             TypeKind::DynTrait(d) => {
                 let principal = match d.fn_sig {
@@ -456,12 +457,19 @@ impl Sema {
                     assocs: assocs.collect(),
                     autos: d.autos.iter().map(|(t, _)| TraitId(*t as u32)).collect(),
                     principal,
+                    binds: OwnLifetimes(d.binds),
                 }))
             }
         };
         let ty = self.tys.mk(kind);
         self.defs.from_ids.insert(id, ty);
         ty
+    }
+
+    /// Whether a value of the type `a` can have the type `b`, as the checker has found. Then the
+    /// two differ at most in what their function pointers and objects bind.
+    pub(crate) fn is_subtype(&mut self, a: TypeId, b: TypeId) -> bool {
+        a == b || self.ty_of(a) == self.ty_of(b)
     }
 
     pub(crate) fn args_of(&mut self, args: &[MonoArg]) -> Vec<Arg> {
@@ -484,7 +492,7 @@ impl Sema {
     /// known of the type but its name.
     pub(crate) fn name_type(&mut self, ty: Ty) -> Res<TypeId> {
         use crate::rust::types::*;
-        if let Some(&id) = self.defs.to_ids.get(&ty) {
+        if let Some(&id) = self.defs.to_ids.get(&Exact(ty)) {
             return Ok(id);
         }
         let not_concrete = |s: &Self| Err(s.type_error("the type is not concrete", ty));
@@ -522,6 +530,7 @@ impl Sema {
                     params: self.name_types(&f.params)?,
                     ret: self.name_type(f.ret)?,
                     call: f.call,
+                    binds: f.binds.0.clone(),
                 };
                 self.types.intern_fn_ptr(f)
             }
@@ -570,11 +579,12 @@ impl Sema {
                     assoc_bindings,
                     fn_sig,
                     autos,
+                    binds: d.binds.0.clone(),
                 })
             }
             _ => return not_concrete(self),
         };
-        self.defs.to_ids.insert(ty, id);
+        self.defs.to_ids.insert(Exact(ty), id);
         Ok(id)
     }
 

@@ -1,11 +1,18 @@
 //! The types that the checker works with. A generic body is checked once, so they include type
 //! parameters, projections of them, and the unnamed types of functions, closures, and opaque
 //! types. Types are interned: equal types have equal ids.
+//!
+//! Lifetimes are no part of these types: inference and the choice of impls do not depend on
+//! them. But `for<'a> fn(&'a u8)` and `fn(&'static u8)` are two types, and an instance of an item
+//! for one is not that for the other. So a type has a form: which lifetimes the function
+//! pointers and objects in it bind. Equality leaves that out, and [`Exact`] does not.
 
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cmp::Ordering;
+use core::hash::{Hash, Hasher};
 
 use crate::hash::HashMap;
 
@@ -15,10 +22,118 @@ use super::super::generics::GenericTypeId;
 use super::defs::DefId;
 use crate::rust::ast::{Family, FnKind};
 use crate::rust::call_kind::CallKind;
-use crate::rust::types::{FloatKind, IntKind, TypeId};
+use crate::rust::types::{BoundAt, BoundLifetimes, FloatKind, IntKind, TypeId};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub(crate) struct Ty(u32);
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Ty {
+    id: u32,
+    /// 0 if nothing in the type binds a lifetime.
+    form: u32,
+}
+
+impl Ty {
+    /// Whether the two types are equal and have the same form.
+    pub fn is(self, other: Self) -> bool {
+        (self.id, self.form) == (other.id, other.form)
+    }
+}
+
+impl PartialEq for Ty {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl Eq for Ty {}
+
+impl Hash for Ty {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.id.hash(state);
+    }
+}
+
+impl PartialOrd for Ty {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Ty {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.id.cmp(&other.id)
+    }
+}
+
+/// Something with types that is equal to another one only if the types have the same forms.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Exact<T>(pub T);
+
+pub(crate) trait Forms {
+    /// Calls `f` with the forms of the types.
+    fn forms(&self, f: &mut dyn FnMut(u32));
+}
+
+impl Forms for Ty {
+    fn forms(&self, f: &mut dyn FnMut(u32)) {
+        f(self.form);
+    }
+}
+
+impl Forms for Args {
+    fn forms(&self, f: &mut dyn FnMut(u32)) {
+        self.iter().filter_map(Arg::ty).for_each(|t| f(t.form));
+    }
+}
+
+impl Forms for TraitRef {
+    fn forms(&self, f: &mut dyn FnMut(u32)) {
+        self.args.forms(f);
+    }
+}
+
+/// With something that has no types.
+impl<T: Forms, U> Forms for (T, U) {
+    fn forms(&self, f: &mut dyn FnMut(u32)) {
+        self.0.forms(f);
+    }
+}
+
+impl<T: Forms + PartialEq> PartialEq for Exact<T> {
+    fn eq(&self, other: &Self) -> bool {
+        if self.0 != other.0 {
+            return false;
+        }
+        let (mut own, mut others) = (Vec::new(), Vec::new());
+        self.0.forms(&mut |form| own.push(form));
+        other.0.forms(&mut |form| others.push(form));
+        own == others
+    }
+}
+
+impl<T: Forms + Eq> Eq for Exact<T> {}
+
+impl<T: Forms + Hash> Hash for Exact<T> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.hash(state);
+        // Few types have a form, and equality tells them apart.
+    }
+}
+
+/// The lifetimes that the binder of a type binds. Equality of types leaves them out.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct OwnLifetimes(pub BoundLifetimes);
+
+impl PartialEq for OwnLifetimes {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for OwnLifetimes {}
+
+impl Hash for OwnLifetimes {
+    fn hash<H: Hasher>(&self, _: &mut H) {}
+}
 
 /// An interned name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -56,6 +171,7 @@ pub(crate) struct FnPtrTy {
     pub params: Vec<Ty>,
     pub ret: Ty,
     pub call: CallKind,
+    pub binds: OwnLifetimes,
 }
 
 /// The principal trait of a trait object.
@@ -74,6 +190,7 @@ pub(crate) struct DynTy {
     pub assocs: Vec<(Symbol, Ty)>,
     /// The auto traits, in the order of their ids.
     pub autos: Vec<TraitId>,
+    pub binds: OwnLifetimes,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -114,6 +231,8 @@ pub(crate) const HAS_PROJ: u8 = 4;
 pub(crate) const HAS_LOCAL: u8 = 8;
 pub(crate) const HAS_ERROR: u8 = 16;
 pub(crate) const HAS_OPAQUE: u8 = 32;
+/// Function pointers and objects, which can bind lifetimes.
+pub(crate) const HAS_BINDER: u8 = 64;
 
 struct Entry {
     kind: TyKind,
@@ -123,9 +242,20 @@ struct Entry {
     size: u32,
 }
 
+/// The form of a type: those of its parts, and what it binds itself.
+#[derive(PartialEq, Eq, Hash)]
+struct Form {
+    parts: Vec<u32>,
+    own: BoundLifetimes,
+}
+
 pub(crate) struct TyTable {
+    /// The types without forms.
     entries: Vec<Entry>,
-    ids: HashMap<TyKind, Ty>,
+    ids: HashMap<TyKind, u32>,
+    /// The types with the forms 1, 2, and so on.
+    formed: Vec<TyKind>,
+    forms: HashMap<(u32, Form), u32>,
     names: Vec<Rc<str>>,
     name_ids: HashMap<Rc<str>, Symbol>,
     pub unit: Ty,
@@ -142,13 +272,13 @@ pub(crate) struct Memo {
     /// The first ones, which most types do not go beyond.
     few: [(Ty, Ty); Memo::FEW],
     len: usize,
-    rest: HashMap<Ty, Ty>,
+    rest: HashMap<Exact<Ty>, Ty>,
 }
 
 impl Default for Memo {
     fn default() -> Self {
         Self {
-            few: [(Ty(0), Ty(0)); Memo::FEW],
+            few: [(Ty { id: 0, form: 0 }, Ty { id: 0, form: 0 }); Memo::FEW],
             len: 0,
             rest: HashMap::default(),
         }
@@ -159,11 +289,11 @@ impl Memo {
     const FEW: usize = 12;
 
     fn get(&self, ty: Ty) -> Option<Ty> {
-        let few = self.few[..self.len].iter().find(|(from, _)| *from == ty);
+        let few = self.few[..self.len].iter().find(|(from, _)| from.is(ty));
         match few {
             Some((_, to)) => Some(*to),
             None if self.rest.is_empty() => None,
-            None => self.rest.get(&ty).copied(),
+            None => self.rest.get(&Exact(ty)).copied(),
         }
     }
 
@@ -174,7 +304,7 @@ impl Memo {
                 self.len += 1;
             }
             None => {
-                self.rest.insert(from, to);
+                self.rest.insert(Exact(from), to);
             }
         }
     }
@@ -226,12 +356,76 @@ impl Folder for Subst<'_> {
     }
 }
 
+/// Replaces types by those without forms.
+struct WithoutForms(Memo);
+
+impl Folder for WithoutForms {
+    fn ty(&mut self, _: &mut TyTable, ty: Ty) -> Option<Ty> {
+        Some(Ty { form: 0, ..ty })
+    }
+
+    fn flags(&self) -> u8 {
+        HAS_BINDER
+    }
+
+    fn memo(&mut self) -> &mut Memo {
+        &mut self.0
+    }
+}
+
+/// The part of the type `kind` with this number.
+fn part(kind: &TyKind, number: u16) -> Option<Ty> {
+    let (mut found, mut left) = (None, number);
+    super::infer::parts(kind, &mut |t| {
+        if left == 0 && found.is_none() {
+            found = Some(t);
+        }
+        left = left.saturating_sub(1);
+    });
+    found
+}
+
+impl TyKind {
+    fn without_binds(self) -> Self {
+        match self {
+            TyKind::FnPtr(f) => TyKind::FnPtr(Rc::new(FnPtrTy {
+                binds: OwnLifetimes::default(),
+                ..(*f).clone()
+            })),
+            TyKind::Dyn(d) => TyKind::Dyn(Rc::new(DynTy {
+                binds: OwnLifetimes::default(),
+                ..(*d).clone()
+            })),
+            other => other,
+        }
+    }
+}
+
+impl DynTy {
+    /// The types in the type, in the order of its positions.
+    pub fn parts(&self) -> Vec<Ty> {
+        let mut parts = Vec::new();
+        match &self.principal {
+            Principal::Trait(_, args) => parts.extend(args.iter().filter_map(Arg::ty)),
+            Principal::Fn(_, params, ret) => {
+                parts.extend_from_slice(params);
+                parts.push(*ret);
+            }
+            Principal::None => {}
+        }
+        parts.extend(self.assocs.iter().map(|(_, t)| *t));
+        parts
+    }
+}
+
 impl TyTable {
     pub fn new() -> Self {
-        let none = Ty(0);
+        let none = Ty { id: 0, form: 0 };
         let mut t = Self {
             entries: Vec::new(),
             ids: HashMap::default(),
+            formed: Vec::new(),
+            forms: HashMap::default(),
             names: Vec::new(),
             name_ids: HashMap::default(),
             unit: none,
@@ -271,11 +465,14 @@ impl TyTable {
     }
 
     pub fn kind(&self, ty: Ty) -> &TyKind {
-        &self.entries[ty.0 as usize].kind
+        match ty.form {
+            0 => &self.entries[ty.id as usize].kind,
+            form => &self.formed[form as usize - 1],
+        }
     }
 
     pub fn has(&self, ty: Ty, flags: u8) -> bool {
-        self.entries[ty.0 as usize].flags & flags != 0
+        self.entries[ty.id as usize].flags & flags != 0
     }
 
     pub fn arg_has(&self, arg: &Arg, flags: u8) -> bool {
@@ -290,28 +487,61 @@ impl TyTable {
     }
 
     pub fn mk(&mut self, kind: TyKind) -> Ty {
-        if let Some(&t) = self.ids.get(&kind) {
-            return t;
+        let form = self.form_of(&kind);
+        let known = self.ids.get(&kind).copied();
+        let Some(form) = form else {
+            let id = known.unwrap_or_else(|| self.add(kind));
+            return Ty { id, form: 0 };
+        };
+        let id = known.unwrap_or_else(|| {
+            let plain = self.replaced(&kind, &mut WithoutForms(Memo::default()));
+            self.add(plain.unwrap_or_else(|| kind.clone()).without_binds())
+        });
+        let next = self.formed.len() as u32 + 1;
+        let form = *self.forms.entry((id, form)).or_insert(next);
+        if form == next {
+            self.formed.push(kind);
         }
+        Ty { id, form }
+    }
+
+    /// That of the type `kind`, if it has one.
+    fn form_of(&self, kind: &TyKind) -> Option<Form> {
+        let own = match kind {
+            TyKind::FnPtr(f) => f.binds.0.clone(),
+            TyKind::Dyn(d) => d.binds.0.clone(),
+            _ => None,
+        };
+        let mut has_form = own.is_some();
+        super::infer::parts(kind, &mut |t| has_form |= t.form != 0);
+        has_form.then(|| {
+            let mut parts = Vec::new();
+            super::infer::parts(kind, &mut |t| parts.push(t.form));
+            Form { parts, own }
+        })
+    }
+
+    /// The number of the new type `kind`, which has no form.
+    fn add(&mut self, kind: TyKind) -> u32 {
         let flags = self.flags_of(&kind);
         let (mut nesting, mut size) = (0, 1u32);
         super::infer::parts(&kind, &mut |t| {
             nesting = nesting.max(self.nesting(t) + 1);
-            size = size.saturating_add(self.entries[t.0 as usize].size);
+            size = size.saturating_add(self.entries[t.id as usize].size);
         });
-        let ty = Ty(self.entries.len() as u32);
+        let id = self.entries.len() as u32;
         self.entries.push(Entry {
             kind: kind.clone(),
             flags,
             nesting,
             size,
         });
-        self.ids.insert(kind, ty);
-        ty
+        self.ids.insert(kind, id);
+        id
     }
 
     fn flags_of(&self, kind: &TyKind) -> u8 {
-        let of = |t: &Ty| self.entries[t.0 as usize].flags;
+        let of = |t: &Ty| self.entries[t.id as usize].flags;
         let all = |ts: &[Ty]| ts.iter().fold(0, |f, t| f | of(t));
         let args = |args: &[Arg]| {
             args.iter().fold(0, |f, a| {
@@ -331,7 +561,7 @@ impl TyTable {
             TyKind::Slice(t) | TyKind::Ptr(_, t) | TyKind::Ref(_, t) => of(t),
             TyKind::Array(t, c) => of(t) | const_flags(*c),
             TyKind::Tuple(ts) => all(ts),
-            TyKind::FnPtr(f) => all(&f.params) | of(&f.ret),
+            TyKind::FnPtr(f) => all(&f.params) | of(&f.ret) | HAS_BINDER,
             TyKind::Adt(_, a) => args(a),
             TyKind::FnDef(_, a) => args(a),
             TyKind::Param(..) => HAS_PARAM,
@@ -344,7 +574,8 @@ impl TyTable {
                     Principal::Fn(_, params, ret) => all(params) | of(ret),
                     Principal::None => 0,
                 };
-                d.assocs.iter().fold(principal, |f, (_, t)| f | of(t))
+                let own = principal | HAS_BINDER;
+                d.assocs.iter().fold(own, |f, (_, t)| f | of(t))
             }
             TyKind::Var(_) => HAS_VAR,
             TyKind::Error => HAS_ERROR,
@@ -353,7 +584,7 @@ impl TyTable {
 
     /// How deep types are nested in `ty`.
     pub fn nesting(&self, ty: Ty) -> u32 {
-        self.entries[ty.0 as usize].nesting
+        self.entries[ty.id as usize].nesting
     }
 
     pub fn int(&mut self, k: IntKind) -> Ty {
@@ -407,17 +638,32 @@ impl TyTable {
 
     /// `ty` with `f` applied to its parts.
     pub fn fold_parts(&mut self, ty: Ty, f: &mut dyn Folder) -> Ty {
-        let kind = match self.kind(ty).clone() {
+        let kind = self.kind(ty).clone();
+        match self.replaced(&kind, f) {
+            Some(kind) => self.mk(kind),
+            None => ty,
+        }
+    }
+
+    /// `kind` with `f` applied to its parts, if it can have any.
+    fn replaced(&mut self, kind: &TyKind, f: &mut dyn Folder) -> Option<TyKind> {
+        Some(match kind.clone() {
             TyKind::Slice(t) => TyKind::Slice(self.fold(t, f)),
             TyKind::Array(t, c) => TyKind::Array(self.fold(t, f), f.konst(c)),
             TyKind::Ptr(m, t) => TyKind::Ptr(m, self.fold(t, f)),
             TyKind::Ref(m, t) => TyKind::Ref(m, self.fold(t, f)),
             TyKind::Tuple(ts) => TyKind::Tuple(self.fold_list(&ts, f)),
-            TyKind::FnPtr(p) => TyKind::FnPtr(Rc::new(FnPtrTy {
-                params: self.fold_list(&p.params, f),
-                ret: self.fold(p.ret, f),
-                call: p.call,
-            })),
+            TyKind::FnPtr(p) => {
+                let mut new = FnPtrTy {
+                    params: self.fold_list(&p.params, f),
+                    ret: self.fold(p.ret, f),
+                    call: p.call,
+                    binds: OwnLifetimes::default(),
+                };
+                let (old, parts) = (p.params.iter().chain([&p.ret]), new.params.iter());
+                new.binds = self.kept(&p.binds, old, parts.chain([&new.ret]));
+                TyKind::FnPtr(Rc::new(new))
+            }
             TyKind::Adt(id, a) => TyKind::Adt(id, self.fold_args(&a, f)),
             TyKind::Proj(t, n, a) => TyKind::Proj(t, n, self.fold_args(&a, f)),
             TyKind::FnDef(d, a) => TyKind::FnDef(d, self.fold_args(&a, f)),
@@ -434,16 +680,71 @@ impl TyTable {
                 };
                 let assocs = d.assocs.iter();
                 let assocs = assocs.map(|(n, t)| (*n, self.fold(*t, f))).collect();
-                let autos = d.autos.clone();
-                TyKind::Dyn(Rc::new(DynTy {
+                let mut new = DynTy {
                     principal,
                     assocs,
-                    autos,
-                }))
+                    autos: d.autos.clone(),
+                    binds: OwnLifetimes::default(),
+                };
+                if d.binds.0.is_some() {
+                    let (old, parts) = (d.parts(), new.parts());
+                    new.binds = self.kept(&d.binds, old.iter(), parts.iter());
+                }
+                TyKind::Dyn(Rc::new(new))
             }
-            _ => return ty,
+            _ => return None,
+        })
+    }
+
+    /// The lifetimes `binds` of a type whose parts were `old` and are `new` now. The place of a
+    /// lifetime in a projection is lost with that. The type stays another one than those without
+    /// the lifetime.
+    pub fn kept<'t>(
+        &self,
+        binds: &OwnLifetimes,
+        old: impl Iterator<Item = &'t Ty> + Clone,
+        new: impl Iterator<Item = &'t Ty> + Clone,
+    ) -> OwnLifetimes {
+        let Some(list) = &binds.0 else {
+            return OwnLifetimes::default();
         };
-        self.mk(kind)
+        let is_kept = |at: &BoundAt| {
+            let mut parts = at.way.split_last().map_or(&[][..], |(_, parts)| parts);
+            let Some((&first, rest)) = parts.split_first() else {
+                return true;
+            };
+            parts = rest;
+            let mut here = old
+                .clone()
+                .nth(first as usize)
+                .zip(new.clone().nth(first as usize));
+            let mut here = here.take().map(|(a, b)| (*a, *b));
+            loop {
+                let Some((a, b)) = here else {
+                    return false;
+                };
+                let (a, b) = (self.kind(a), self.kind(b));
+                if core::mem::discriminant(a) != core::mem::discriminant(b) {
+                    return false;
+                }
+                let Some((&next, rest)) = parts.split_first() else {
+                    return true;
+                };
+                parts = rest;
+                here = part(a, next).zip(part(b, next));
+            }
+        };
+        if list.iter().all(is_kept) {
+            return binds.clone();
+        }
+        let moved = list.iter().map(|at| match is_kept(at) {
+            true => at.clone(),
+            false => BoundAt {
+                way: alloc::vec![u16::MAX],
+                ..*at
+            },
+        });
+        OwnLifetimes(Some(moved.collect()))
     }
 
     pub fn subst(&mut self, ty: Ty, args: &[Arg]) -> Ty {
@@ -559,7 +860,7 @@ impl Pred {
 impl TyTable {
     pub fn show(&self, ty: Ty, names: &dyn Fn(Name) -> String) -> String {
         // Nobody reads the whole text of a type that is as large as that.
-        let levels = match self.entries[ty.0 as usize].size > 500 {
+        let levels = match self.entries[ty.id as usize].size > 500 {
             true => 8,
             false => u32::MAX,
         };

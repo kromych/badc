@@ -3,7 +3,7 @@
 use super::super::generics::MonoArg;
 use super::super::typeck::body::CallBy;
 use super::super::typeck::defs::Def;
-use super::super::typeck::ty::{Arg, DynTy, Pred, Principal, TraitRef, TyKind};
+use super::super::typeck::ty::{Arg, DynTy, OwnLifetimes, Pred, Principal, TraitRef, TyKind};
 use super::*;
 
 #[derive(Clone)]
@@ -59,6 +59,7 @@ impl Sema {
                     principal: Principal::Trait(t.trait_id, t.args[1..].into()),
                     assocs: Vec::new(),
                     autos: Vec::new(),
+                    binds: OwnLifetimes::default(),
                 })));
                 let id = self.type_id_of(object)?;
                 if !self.object_layout(id)?.slots.is_empty() {
@@ -113,7 +114,8 @@ impl Sema {
     /// box of a value that the call consumes.
     fn call_slot(&mut self, ty: Ty, kind: FnKind, params: &[Ty], ret: Ty) -> Res<FnId> {
         let consumes = kind == FnKind::FnOnce;
-        if let Some(&id) = self.defs.instances.call_slots.get(&(ty, consumes)) {
+        let key = Exact((ty, consumes));
+        if let Some(&id) = self.defs.instances.call_slots.get(&key) {
             return Ok(id);
         }
         let concrete = self.type_id_of(ty)?;
@@ -132,7 +134,7 @@ impl Sema {
             l.call_value(callee, (CallBy::Trait(Family::Plain), kind), args, ret)
         })?;
         let slots = &mut self.defs.instances.call_slots;
-        slots.insert((ty, consumes), id);
+        slots.insert(key, id);
         Ok(id)
     }
 }

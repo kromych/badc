@@ -222,6 +222,14 @@ the `.wasm` by `fetch`, which a browser refuses from `file://`; `127.0.0.1` or
 `localhost` is a secure context, which the SHA-256 of a built binary and the
 clipboard need.
 
+`build.py` first runs the host compiler to prepare the native and WASI
+runtime archives. The WebAssembly module embeds them compressed, so the
+first build for a target can link the runtime without compiling its C
+sources in the browser or fetching extra files. To reuse matching archives
+from a host build with Fortran enabled, set `BADC_RUNTIME_SETS` to the
+directory passed to `badc --emit-runtime-sets`. Direct Cargo builds without
+archives and links requiring a custom runtime ABI still use the sources.
+
 `build.py` builds `wasm/` against the badc in this tree with fat LTO, at
 `opt-level = "s"`, with an 8 MiB stack (`wasm/.cargo/config.toml`), and runs
 `wasm-opt -Oz` when binaryen is installed (`--no-opt` skips it).

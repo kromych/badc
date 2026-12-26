@@ -11,6 +11,7 @@ import argparse
 import gzip
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -159,6 +160,21 @@ def bundle_examples(extra: list[Path]) -> None:
     print(f"{EXAMPLES_JS.relative_to(HERE)}: {len(out)} examples")
 
 
+def runtime_sets(target_dir: Path) -> str:
+    """Build the archives on the host so the browser can link them directly."""
+    provided = os.environ.get("BADC_RUNTIME_SETS")
+    if provided:
+        return str(Path(provided).resolve())
+    root = target_dir / "runtime-sets"
+    # Fortran contributes extra C library members to the playground's pool.
+    subprocess.run(
+        ["cargo", "run", "--locked", "--features", "full,fortran", "--bin", "badc",
+         "--target-dir", str(target_dir), "--", "--emit-runtime-sets", str(root)],
+        cwd=HERE.parent, check=True,
+    )
+    return str(root)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--target-dir", type=Path, default=CRATE / "target")
@@ -175,7 +191,8 @@ def main() -> int:
     # The crate's .cargo/config.toml sets the module's stack size, so cargo
     # runs from the crate's directory.
     cmd = ["cargo", "build", "--release", "--locked", "--target", TARGET]
-    subprocess.run(cmd + ["--target-dir", str(target_dir)], cwd=CRATE, check=True)
+    env = dict(os.environ, BADC_RUNTIME_SETS=runtime_sets(target_dir))
+    subprocess.run(cmd + ["--target-dir", str(target_dir)], cwd=CRATE, check=True, env=env)
     shutil.copyfile(target_dir / TARGET / "release" / "badc_playground_wasm.wasm", MODULE)
     if not args.no_opt and shutil.which("wasm-opt"):
         flags = wasm_opt_features()

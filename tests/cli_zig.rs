@@ -597,6 +597,54 @@ fn zig_safety_panic_goes_to_stderr() {
     }
 }
 
+/// A failed sentinel check prints every digit, even for non-word widths
+/// and a signed minimum whose magnitude does not fit in the signed type.
+#[test]
+fn zig_wide_sentinel_mismatches_print_both_values() {
+    let dir = TempDir::new("badc-cli-zig-wide-sentinel");
+    let high = "115792089237316195423570985008687907853269984665640564039457584007913129639936";
+    for (ty, expected, found) in [
+        ("u100", "0", "18446744073709551616"),
+        ("i128", "-5", "-170141183460469231731687303715884105728"),
+        ("u128", "340282366920938463463374607431768211455", "0"),
+        ("u257", high, "7"),
+        ("u257", "1", high),
+    ] {
+        let src = dir.join("sentinel.zig");
+        std::fs::write(
+            &src,
+            format!(
+                "var buf = [_]{ty}{{ 1, {found} }};\n\
+                 pub fn main() void {{\n\
+                     var n: usize = 1; _ = &n;\n\
+                     const s: [:{expected}]{ty} = buf[0..n :{expected}]; _ = s;\n\
+                 }}\n"
+            ),
+        )
+        .unwrap();
+        let bin = exe_path(&dir, "sentinel");
+        let out = badc()
+            .args(["--zig-mode=debug", "-O", "--verify-ssa"])
+            .arg(&src)
+            .arg("-o")
+            .arg(&bin)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{ty}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let run = Command::new(&bin).output().unwrap();
+        assert!(!run.status.success(), "{ty}");
+        assert_eq!(
+            String::from_utf8_lossy(&run.stderr),
+            format!("panic: sentinel mismatch: expected {expected}, found {found}\n"),
+            "{ty}"
+        );
+    }
+}
+
 /// A shift amount that does not fit `Log2Int` of the shifted type, in
 /// a compound assignment or an operator, panics in a Debug build at -O0
 /// and at -O.

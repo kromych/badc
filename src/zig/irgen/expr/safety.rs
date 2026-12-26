@@ -179,7 +179,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     }
 
     /// Panics as `sentinelMismatch(expected, found)` with `operands`, or
-    /// with a message that prints integers of up to 64 bits.
+    /// with a message that prints both integers in decimal.
     pub(super) fn sentinel_mismatch(&mut self, operands: &[HirExpr]) {
         let ty = operands[0].ty;
         let handlers = &self.m.hir.panic_handlers.generic;
@@ -194,15 +194,30 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             self.b.unreachable();
             return;
         }
-        let Some((signed, _)) = self.types().int_info(ty).filter(|i| i.1 <= 64) else {
+        let Some((signed, bits)) = self.types().int_info(ty) else {
             return self.panic_with("sentinel mismatch");
         };
+        let text = "sentinel mismatch: expected ";
+        if bits > 64 {
+            // The sentinel is a constant. Only the element read at the end
+            // of the slice needs conversion on the failing path.
+            let text = match &operands[0].kind {
+                HirExprKind::Int(x) if !signed => format!("{text}{}, found ", *x as u128),
+                HirExprKind::Int(x) => format!("{text}{x}, found "),
+                HirExprKind::WideInt(x) => format!("{text}{x}, found "),
+                _ => return self.panic_with("sentinel mismatch"),
+            };
+            let v = self.lower_expr(&operands[1]);
+            let addr = self.as_addr(v, ty);
+            let limbs = self.load_int_limbs(addr, ty);
+            let found = decimal_string(&mut self.b, &limbs, signed);
+            return self.panic_operands(&text, found, "", None, STR_OPERAND);
+        }
         let v = self.lower_expr(&operands[0]);
         let expected = self.as_scalar(v, ty);
         let v = self.lower_expr(&operands[1]);
         let found = self.as_scalar(v, ty);
         let flags = i64::from(signed) * (SIGNED_OPERAND | SIGNED_OPERAND << 1);
-        let text = "sentinel mismatch: expected ";
         self.panic_operands(text, expected, ", found ", Some(found), flags);
     }
 

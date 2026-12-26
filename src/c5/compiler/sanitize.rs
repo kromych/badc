@@ -604,7 +604,7 @@ impl Compiler {
         };
         let len = (bytes / stride) as u64;
         let types = [
-            self.ubsan_array_type(elem_ty, len),
+            self.ubsan_array_type(elem_ty, len, base.element_typedef),
             self.ubsan_type(index_ty),
         ];
         let data = self.ubsan_site_at(begin, &types);
@@ -1160,7 +1160,7 @@ impl Compiler {
 
     /// The `TypeDescriptor` of an array of `len` elements of `elem_ty`,
     /// named as C spells the type: `'int[10]'`, `'int[3][5]'`.
-    fn ubsan_array_type(&mut self, elem_ty: i64, len: u64) -> i64 {
+    fn ubsan_array_type(&mut self, elem_ty: i64, len: u64, typedef: Option<u32>) -> i64 {
         let elem = clang_spelling(
             &self
                 .quals
@@ -1169,6 +1169,19 @@ impl Compiler {
         let name = match elem.find('[') {
             Some(i) => alloc::format!("'{}[{len}]{}'", elem[..i].trim_end(), &elem[i..]),
             None => alloc::format!("'{elem}[{len}]'"),
+        };
+        // The declarator may add a pointer or the typedef may itself
+        // name an array. Only a typedef for the element fits before [len].
+        let name = match typedef.map(|t| &self.symbols[t as usize]) {
+            Some(t)
+                if t.array_size == 0
+                    && self.quals.unqualified_version_ty(t.type_)
+                        == self.quals.unqualified_version_ty(elem_ty)
+                    && t.name != elem =>
+            {
+                alloc::format!("'{}[{len}]' (aka {name})", t.name)
+            }
+            _ => name,
         };
         self.type_descriptor((name, TK_UNKNOWN, 0))
     }

@@ -138,6 +138,8 @@ pub struct ObjectRef {
     /// whatever the offset: the bound `-fsanitize=bounds` holds a subscript
     /// to. `None` for a pointer's target and an array of no known bound.
     pub bound: Option<i64>,
+    /// The element typedef from this array's declaration, for bounds reports.
+    pub element_typedef: Option<u32>,
     /// The array is a trailing member taken to extend past its bound
     /// ([`Compiler::member_is_unbounded`] through a pointer):
     /// `-fsanitize=bounds` leaves its subscripts alone, `bounds-strict`
@@ -157,6 +159,7 @@ impl ObjectRef {
         at_end: true,
         element_of: None,
         bound: None,
+        element_typedef: None,
         flexible: false,
     };
 
@@ -174,6 +177,7 @@ impl ObjectRef {
             at_end: true,
             element_of: None,
             bound: array,
+            element_typedef: None,
             flexible: false,
         }
     }

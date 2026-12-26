@@ -2365,3 +2365,53 @@ fn a_check_decided_at_translation_time_inserts_nothing() {
     let calls = text.matches("__ubsan_handle_shift_out_of_bounds").count();
     assert_eq!(calls, 1, "{text}");
 }
+
+#[test]
+fn bounds_reports_retain_the_declared_element_typedef() {
+    let dir = TempDir::new("badc-sanitize-array-typedef");
+    let src = dir.join("array.c");
+    std::fs::write(
+        &src,
+        r#"
+        typedef unsigned char byte;
+        typedef unsigned char octet;
+        struct S { octet field[320]; int padding; };
+        int main(void) {
+            volatile int i = 321;
+            byte data[320];
+            unsigned char raw[320];
+            struct S s;
+            (void)&data[i];
+            (void)&s.field[i];
+            (void)&raw[i];
+            return 0;
+        }
+    "#,
+    )
+    .unwrap();
+    for opt in ["-O0", "-O"] {
+        let exe = dir.join(format!("bounds{opt}"));
+        let built = Command::new(env!("CARGO_BIN_EXE_badc"))
+            .args(["-q", opt, "-fsanitize=undefined", "-o"])
+            .arg(&exe)
+            .arg(&src)
+            .output()
+            .expect("run badc");
+        assert!(
+            built.status.success(),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let output = run(&exe, &[]);
+        let text = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            text.contains("for type 'byte[320]' (aka 'unsigned char[320]')"),
+            "{text}"
+        );
+        assert!(
+            text.contains("for type 'octet[320]' (aka 'unsigned char[320]')"),
+            "{text}"
+        );
+        assert!(text.contains("for type 'unsigned char[320]'"), "{text}");
+    }
+}

@@ -771,6 +771,7 @@ impl Compiler {
         };
         Some(super::ObjectRef {
             addr: true,
+            element_typedef: self.symbols[id_idx].binding.decl_spelling.typedef,
             ..super::ObjectRef::declared(bytes, Some(bytes))
         })
     }

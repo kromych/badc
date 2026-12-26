@@ -1113,7 +1113,7 @@ impl Checker<'_> {
             let t = self.structural(t)?;
             demand = self.demanded(t);
         }
-        let demand = demand.filter(|(_, c)| c.params.len() == params.len());
+        let demand = demand.filter(|d| d.params.len() == params.len());
         let future = match &body.kind {
             ExprKind::Async(a) if a.of == AsyncOf::Closure => Some(&**a),
             _ => None,
@@ -1125,7 +1125,7 @@ impl Checker<'_> {
         let id = self.new_unnamed(kind, e.span);
         let mut types = Vec::with_capacity(params.len());
         for (i, p) in params.iter().enumerate() {
-            let want = demand.as_ref().map(|(_, c)| c.params[i]);
+            let want = demand.as_ref().map(|d| d.params[i]);
             let given = match &p.ty {
                 Some(te) => Some(self.lower_ty(te)?),
                 None => None,
@@ -1141,9 +1141,10 @@ impl Checker<'_> {
         // The result, or the output of the future.
         let declared = future.map_or(ret, |a| a.ret.as_deref());
         let want = match (&demand, future) {
-            (Some((Family::Plain, c)), None) | (Some((Family::Async, c)), Some(_)) => Some(c.ret),
-            (Some((Family::Plain, c)), Some(_)) => {
-                let t = self.structural(c.ret)?;
+            (Some(d), None) if d.family == Family::Plain => Some(d.ret),
+            (Some(d), Some(_)) if d.family == Family::Async => Some(d.ret),
+            (Some(d), Some(_)) => {
+                let t = self.structural(d.ret)?;
                 self.expected_output(t)
             }
             _ => None,
@@ -1172,6 +1173,10 @@ impl Checker<'_> {
             params: types.clone(),
             ret,
             futures,
+            binds: match &demand {
+                Some(d) => d.binds.clone(),
+                None => self.bound_by_params(params)?,
+            },
         };
         self.cx.closures.insert(id, sig);
         self.out.closures.insert(
@@ -1180,7 +1185,7 @@ impl Checker<'_> {
                 params: types.clone(),
                 ret,
                 futures,
-                demanded: demand.map(|(_, c)| c.kind),
+                demanded: demand.map(|d| d.kind),
                 names: Vec::new(),
                 locals: 0..0,
             },
@@ -1193,6 +1198,7 @@ impl Checker<'_> {
                     params: Vec::new(),
                     ret,
                     futures: None,
+                    binds: OwnLifetimes::default(),
                 };
                 self.cx.closures.insert(f.owned, sig);
                 self.sema.tys.mk(TyKind::Coroutine(f.lent, args))
@@ -1218,38 +1224,44 @@ impl Checker<'_> {
     }
 
     /// The signature that the expected type demands of a closure, and the family of the trait.
-    fn demanded(&mut self, ty: Ty) -> Option<(Family, Callable)> {
+    fn demanded(&mut self, ty: Ty) -> Option<FnPred> {
         let preds: Vec<Pred> = match self.kind(ty) {
             TyKind::Var(_) => self.pending_bounds(ty),
             TyKind::Dyn(_) | TyKind::Opaque(..) => self.bounds_of(ty).to_vec(),
             TyKind::FnPtr(f) => {
-                let c = Callable {
+                return Some(FnPred {
+                    family: Family::Plain,
                     kind: FnKind::Fn,
+                    callee: ty,
                     params: f.params.clone(),
                     ret: f.ret,
-                };
-                return Some((Family::Plain, c));
+                    binds: f.binds.clone(),
+                });
             }
             _ => return None,
         };
-        let mut found: Option<(Family, Callable)> = None;
+        let mut found: Option<FnPred> = None;
         for p in preds {
             let Pred::Fn(f) = p else {
                 continue;
             };
             match &mut found {
-                Some((_, c)) => c.kind = c.kind.min(f.kind),
-                None => {
-                    let c = Callable {
-                        kind: f.kind,
-                        params: f.params,
-                        ret: f.ret,
-                    };
-                    found = Some((f.family, c));
-                }
+                Some(d) => d.kind = d.kind.min(f.kind),
+                None => found = Some(*f),
             }
         }
         found
+    }
+
+    /// What a pointer to a closure with these parameters binds, if its context does not tell its
+    /// signature.
+    fn bound_by_params(&mut self, params: &[ClosureParam]) -> Res<OwnLifetimes> {
+        if params.iter().all(|p| p.ty.is_none()) {
+            return Ok(OwnLifetimes::default());
+        }
+        let pointer = self.lower_with(|l| l.pointer_to_closure(params))?;
+        let pointer = self.normalize(pointer);
+        Ok(OwnLifetimes(self.sema.tys.kind(pointer).binds().clone()))
     }
 
     /// What the open obligations say about the variable `ty`, with the supertraits.
@@ -1298,6 +1310,7 @@ impl Checker<'_> {
             params: Vec::new(),
             ret: output,
             futures: None,
+            binds: OwnLifetimes::default(),
         };
         self.cx.closures.insert(id, sig);
         self.out.nested.insert(expr_key(e), id);

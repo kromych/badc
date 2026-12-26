@@ -69,7 +69,9 @@ conflicts with a borrow that is still needed is an error.
   each position (`positions.rs`), whose variance is computed once per type. What
   function pointers and objects in a type bind is its form (`forms.rs`), which
   equality leaves out. It tells `for<'a> fn(&'a u8)` from `fn(&'static u8)` where that
-  matters: for `TypeId`, for instances, and between two impls.
+  matters: for `TypeId`, for instances, and between two impls. Which lifetimes a type
+  binds is never a matter of inference: its form tells it, also after a projection has
+  been replaced by the type that it stands for.
 - **Declarations** (`lifetimes.rs`, `declared.rs`, `implied.rs`): elision, default
   bounds of objects, and what a well-formed type implies. Whoever relies on a
   well-formed type has it demanded.

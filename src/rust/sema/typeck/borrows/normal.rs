@@ -101,6 +101,7 @@ impl Borrows<'_, '_> {
     /// The lifetimes of the type `to` for which nothing tells how they follow from `lives`. Each
     /// can be any of them, and has to do for all.
     pub(super) fn mixed(&mut self, lives: &[Life], to: Ty) -> Vec<Life> {
+        self.is_unsure |= lives.iter().any(|l| l.is_bound());
         let shape = self.shape(to);
         let out = self.open_live(to).lives;
         for (&own, place) in out.iter().zip(&shape.positions) {
@@ -342,7 +343,11 @@ impl Borrows<'_, '_> {
             let Pred::Proj(q, ty) = known.bound.pred else {
                 continue;
             };
-            let lives = self.use_fact(&known);
+            let first = match own_lives.len() == self.count(q) {
+                true => &own_lives[..],
+                false => &[],
+            };
+            let lives = self.use_fact(&known, first);
             let (of_proj, of_type) = lives.split_at(self.count(q));
             if of_proj.len() == own_lives.len() {
                 self.equate(q, of_proj, &own_lives);
@@ -408,10 +413,6 @@ impl Borrows<'_, '_> {
     /// The bounds that the type itself has: those of the associated type that a projection
     /// names, of an `impl Trait` type, or of the trait of an object.
     pub(super) fn own_bounds(&mut self, live: &Live) -> Vec<Fact> {
-        let live = &Live {
-            ty: live.ty,
-            lives: self.lives.settled(&live.lives),
-        };
         let mut of_owner = Vec::new();
         let known = match self.cx.kind(live.ty) {
             TyKind::Proj(ASYNC_FN_MUT | ASYNC_FN_ONCE, _, args) => {

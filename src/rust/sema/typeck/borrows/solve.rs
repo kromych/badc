@@ -572,7 +572,6 @@ impl Borrows<'_, '_> {
             types: Vec::new(),
         };
         solver.held_at.resize(solver.held.len(), None);
-        self.settle();
         solver.deferred = self.choose(&solver);
         self.raise(&solver);
         let more = self.choose(&solver);
@@ -601,17 +600,6 @@ impl Borrows<'_, '_> {
             .filter(|&p| is_own(p));
         solver.panics = panics.map(|p| p - points.start).collect();
         solver
-    }
-
-    /// The flows between the lifetimes that undecided ones have turned out to be.
-    fn settle(&mut self) {
-        let mut flows = core::mem::take(&mut self.lives.flows);
-        flows.retain_mut(|f| {
-            f.longer = self.lives.known(f.longer);
-            f.shorter = self.lives.known(f.shorter);
-            !f.longer.is_bound() && !f.shorter.is_bound() && f.longer != f.shorter
-        });
-        self.lives.flows = flows;
     }
 
     /// A lifetime of a binder stands for all, also for `'static`. What is outside of the binder
@@ -757,7 +745,6 @@ impl Borrows<'_, '_> {
                 false => self.positions_of_drop(of.ty),
             };
             for (life, i) in needs {
-                let life = self.lives.known(life);
                 if life.is_bound() {
                     continue;
                 }
@@ -770,8 +757,7 @@ impl Borrows<'_, '_> {
         }
         for i in 0..solver.held.len() {
             let (held, holder) = (solver.held[i], Holder::Held(i as u32));
-            for life in self.lives_of(held.lives) {
-                let life = self.lives.known(*life);
+            for &life in self.lives_of(held.lives) {
                 if !life.is_bound() {
                     let number = solver.number(life);
                     solver.holders.push((number, holder));
@@ -800,7 +786,7 @@ impl Borrows<'_, '_> {
     }
 
     fn add_named(&self, solver: &mut Solver<'_>, lives: List, holder: Holder) {
-        let lives = self.lives_of(lives).iter().map(|&l| self.lives.known(l));
+        let lives = self.lives_of(lives).iter().copied();
         for life in lives.filter(|l| !l.is_bound()) {
             let number = solver.number(life);
             solver.named.push((number, holder));
@@ -962,7 +948,7 @@ impl Borrows<'_, '_> {
 
     /// Who has a reference with the lifetime `life`, and where.
     fn needed(&mut self, solver: &mut Solver<'_>, life: Life) -> Needed {
-        let reached = solver.reached(self.lives.known(life));
+        let reached = solver.reached(life);
         let droppers = solver.dropped_with_reached();
         if reached.iter().any(|&l| self.is_universal(solver.life(l))) {
             return Needed {
@@ -1167,12 +1153,12 @@ impl Borrows<'_, '_> {
             if at == 0 || !is_any && !self.is_universal(life) {
                 continue;
             }
-            // It also outlives what those outlive that it is known to outlive.
-            let mut implied = Vec::new();
-            if let Some(shorter) = self.outlived.get(&life).filter(|_| is_any) {
-                implied = solver.reached_past(shorter, Some(life));
-            }
-            for n in solver.reached(life) {
+            let reached = solver.reached(life);
+            let implied = match is_any {
+                true => self.implied_past(solver, life, &reached),
+                false => Vec::new(),
+            };
+            for n in reached {
                 let other = solver.life(n);
                 if let Origin::Any(level) = origin {
                     let is_outside = match self.lives.origins[other.index()] {
@@ -1218,6 +1204,22 @@ impl Borrows<'_, '_> {
         demands.sort_unstable();
         demands.dedup();
         demands
+    }
+
+    /// What `life` outlives because something that it has to outlive, which is in `reached`, is
+    /// known to outlive others, and so on.
+    fn implied_past(&self, solver: &mut Solver<'_>, life: Life, reached: &[u32]) -> Vec<u32> {
+        let mut implied: Vec<u32> = Vec::new();
+        loop {
+            let from = reached.iter().chain(&implied);
+            let known = from.map(|&n| self.outlived.get(&solver.life(n)));
+            let known: Vec<Life> = known.flatten().flatten().copied().collect();
+            let all = solver.reached_past(&known, Some(life));
+            if all.len() == implied.len() {
+                return implied;
+            }
+            implied = all;
+        }
     }
 
     /// Whether the declarations tell that `longer` outlives `shorter`.

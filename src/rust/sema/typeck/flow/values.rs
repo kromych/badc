@@ -351,8 +351,8 @@ impl Builder<'_, '_> {
         }
     }
 
-    /// `e` will be used as a value of the type `to`, or as an argument of `call`. If a closure in
-    /// it has a parameter whose type has a binder, that tells what the binder has.
+    /// `e` will be used as a value of the type `to`, or as an argument of `call`. That tells
+    /// which lifetimes of its parameters the result of a closure in it has.
     pub(super) fn hint(&mut self, e: &Expr, to: Option<Dest>, call: Option<&Call>) {
         if !self.is_on() {
             return;
@@ -422,19 +422,6 @@ impl Builder<'_, '_> {
             }
         };
         self.made(of)
-    }
-
-    /// If the type of the value of the call `e` is known, that tells what binders in the
-    /// signature have.
-    pub(super) fn expect(&mut self, e: &Expr, call: Option<&Call>) {
-        let expected = self.expected.take().filter(|x| x.0 == expr_key(e));
-        let expected = expected.map(|x| self.type_of(x.1));
-        let expected = expected.filter(|to| self.borrows.has_binder(to.ty));
-        if let (Some(to), Some(call)) = (expected, call) {
-            let trial = self.borrows.begin_trial();
-            self.expect_result(call.gives.clone(), to);
-            self.borrows.end_expectation(trial);
-        }
     }
 
     /// The signature with which `callee` is called.

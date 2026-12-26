@@ -321,6 +321,15 @@ impl Sema {
         (mut notes, parents): (Notes, usize),
     ) -> Res<DefLifetimes> {
         notes.declare(&decl.generics.lifetimes, &mut self.tys);
+        let own = decl.generics.lifetimes.iter().map(|p| {
+            let name = &p.lifetime.name;
+            decl.generics.bounds_name(&decl.where_clause, name)
+        });
+        notes.early = Some(
+            core::iter::repeat_n(true, notes.parent)
+                .chain(own)
+                .collect(),
+        );
         let mut lower = Lower::new(self, &info.scope);
         lower.notes = Some(Box::new(notes));
         let outer = lower.begin_params();
@@ -704,9 +713,10 @@ impl Sema {
     }
 
     /// The lifetimes that every type with an impl of the trait outlives, in the parameters of
-    /// the trait.
+    /// the trait. The headers of the trait and of its supertraits tell them without their types.
     pub(super) fn trait_outlives(&mut self, tid: TraitId) -> Res<Rc<[Lt]>> {
-        let decl = Rc::clone(&self.traits[tid.0 as usize].decl);
+        let info = &self.traits[tid.0 as usize];
+        let (decl, mod_id) = (Rc::clone(&info.decl), info.mod_id);
         let cycle = |_: &Self| {
             let message = alloc::format!(
                 "cycle detected when computing the super clauses of `{}`",
@@ -715,28 +725,35 @@ impl Sema {
             RustError::new(Phase::Sema, decl.span, message)
         };
         let make = |s: &mut Self| {
-            let is_self = |s: &Self, t: Ty| matches!(s.tys.kind(t), TyKind::Param(0, _));
-            let demands = &s.trait_lifetimes(tid)?.demands;
+            let own = &decl.generics.lifetimes;
+            let declared = |l: &Lifetime| match &l.name {
+                LifetimeName::Static => Some(Lt::Static),
+                LifetimeName::Anonymous => None,
+                LifetimeName::Named(_) => {
+                    let i = own.iter().position(|p| p.lifetime.name == l.name)?;
+                    Some(Lt::Param(i as u32))
+                }
+            };
+            let scope = Rc::new(Scope {
+                mod_id,
+                ..Scope::default()
+            });
             let mut out = Vec::new();
-            for o in &demands.outlives {
-                if matches!(&o.longer, Longer::Type(t) if is_self(s, t.ty)) {
-                    out.push(o.shorter);
+            for (_, bound) in decl.self_bounds() {
+                match bound {
+                    Bound::Outlives(l) => out.extend(declared(l)),
+                    Bound::Trait(b) => {
+                        let id = Lower::new(s, &scope).trait_id(&b.path, b.span)?;
+                        let given = b.args.lifetimes();
+                        let inherited = s.trait_outlives(id)?;
+                        out.extend(inherited.iter().filter_map(|l| match l {
+                            Lt::Param(i) => declared(given.get(*i as usize)?),
+                            other => Some(*other),
+                        }));
+                    }
+                    Bound::Fn(_) | Bound::Relaxed(_) | Bound::Captures(_) => {}
                 }
             }
-            for p in &demands.preds {
-                let Pred::Trait(tr) = &p.pred else {
-                    continue;
-                };
-                if !is_self(s, tr.self_ty()) {
-                    continue;
-                }
-                let inherited = s.trait_outlives(tr.trait_id)?;
-                out.extend(inherited.iter().map(|l| match l {
-                    Lt::Param(i) => p.lts[*i as usize],
-                    other => *other,
-                }));
-            }
-            out.retain(|l| !matches!(l, Lt::Bound { .. }));
             Ok(out.into())
         };
         self.query(|s| &mut s.defs.lifetimes.outlived, tid, cycle, make)

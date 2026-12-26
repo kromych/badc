@@ -326,8 +326,17 @@ pub struct TupleType {
     pub align: u64,
 }
 
-/// The lifetimes that the binder of a function pointer or an object type binds, if any.
-pub type BoundLifetimes = Option<Rc<[BoundAt]>>;
+/// The lifetimes that the binder of a function pointer or an object type binds.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub enum BoundLifetimes {
+    #[default]
+    None,
+    /// Each place of one.
+    At(Rc<[BoundAt]>),
+    /// They were in a projection or an `impl Trait` type, and nothing tells where they are in the
+    /// type that it stands for. The number is that of the type which had it.
+    Lost(u64),
+}
 
 /// The place of a lifetime of a binder.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

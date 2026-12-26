@@ -132,7 +132,7 @@ impl Borrows<'_, '_> {
 
     /// Whether what has the lifetime can still be used when the function is over.
     fn is_always_needed(&self, solver: &mut Solver<'_>, life: Life) -> bool {
-        let reached = solver.reached(self.lives.known(life));
+        let reached = solver.reached(life);
         let mut reached = reached.into_iter().map(|n| solver.life(n));
         reached.any(|l| self.is_universal(l))
     }
@@ -169,7 +169,6 @@ impl Borrows<'_, '_> {
 
     /// If the function returns what has the lifetime `life`, where it does.
     fn returned_at(&self, solver: &mut Solver<'_>, life: Life) -> Option<Span> {
-        let life = self.lives.known(life);
         let reached = solver.reached(life);
         for n in reached {
             let other = solver.life(n);

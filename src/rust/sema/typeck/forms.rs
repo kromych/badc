@@ -1,7 +1,4 @@
 //! Which lifetimes function pointers and object types bind. That is the form of a type.
-//!
-//! TODO: a lifetime in a projection, as in `for<'a> fn(<S<'a> as Tr>::Of)`, has no place in the
-//! type that the projection stands for. Such a type is equal to none that is written otherwise.
 
 use alloc::rc::Rc;
 use alloc::vec::Vec;
@@ -10,8 +7,9 @@ use super::super::Sema;
 use super::defs::{DefId, Res};
 use super::lifetimes::Lt;
 use super::positions::Part;
+use super::select::Cx;
 use super::ty::*;
-use crate::rust::types::BoundAt;
+use crate::rust::types::{BoundAt, BoundLifetimes};
 
 /// Finds the places of the lifetimes of one binder.
 struct Search<'l> {
@@ -24,6 +22,17 @@ struct Search<'l> {
     /// The lifetimes of the binder that have a place, in the order of the first ones.
     seen: Vec<u32>,
     found: Vec<BoundAt>,
+    /// Whether projections and `impl Trait` types do not count: the types for which they stand
+    /// can lack their lifetimes.
+    is_fixed: bool,
+}
+
+/// The number of a lifetime that a binder with `between` others inside of it has.
+fn number_in_binder(lt: Lt, between: u32) -> Option<u32> {
+    match lt {
+        Lt::Bound { depth, index } if depth == between => Some(index),
+        _ => None,
+    }
 }
 
 impl Search<'_> {
@@ -49,6 +58,11 @@ impl Search<'_> {
     }
 
     fn part(&mut self, sema: &mut Sema, number: u16, ty: Ty, depth: u32) -> Res<()> {
+        if self.is_fixed && matches!(sema.tys.kind(ty), TyKind::Proj(..) | TyKind::Opaque(..)) {
+            let count = sema.places(ty)?.positions.len();
+            self.lts.by_ref().take(count).for_each(drop);
+            return Ok(());
+        }
         self.way.push(number);
         let (mut inner, mut own, mut next) = (depth, 0, 0);
         for part in sema.parts(ty)? {
@@ -87,24 +101,81 @@ impl Sema {
             way: Vec::new(),
             seen: Vec::new(),
             found: Vec::new(),
+            is_fixed: false,
         };
         search.lifetimes(0, own, 0);
         for (i, &ty) in parts.iter().enumerate() {
             search.part(self, i as u16, ty, 0)?;
         }
-        let found = search.found;
-        Ok(OwnLifetimes((!found.is_empty()).then(|| Rc::from(found))))
+        Ok(OwnLifetimes(match search.found.is_empty() {
+            true => BoundLifetimes::None,
+            false => BoundLifetimes::At(search.found.into()),
+        }))
     }
 
-    /// The same for a type that the source writes.
+    /// The number of the lifetimes that the principal trait of an object has itself.
+    pub(super) fn own_lifetimes(&self, principal: &Principal) -> usize {
+        match principal {
+            Principal::Trait(tid, _) => {
+                let decl = &self.traits[tid.0 as usize].decl;
+                decl.generics.lifetimes.len()
+            }
+            _ => 0,
+        }
+    }
+
+    /// The same for a type that the source writes, or for the parameters and the result in a
+    /// bound with a function trait.
     pub(super) fn binds(&mut self, own: usize, parts: &[Ty], lts: &[Lt]) -> Res<OwnLifetimes> {
         if !lts.iter().any(|lt| matches!(lt, Lt::Bound { .. })) {
             return Ok(OwnLifetimes::default());
         }
-        self.find_bound(own, parts, lts, &|lt, between| match lt {
-            Lt::Bound { depth, index } if depth == between => Some(index),
-            _ => None,
-        })
+        self.find_bound(own, parts, lts, &number_in_binder)
+    }
+
+    /// The lifetimes of the binder around `types` that these name, which have the lifetimes
+    /// `lts`: with `is_fixed` those that every type for which they stand has.
+    pub(super) fn named(&mut self, types: &[Ty], lts: &[Lt], is_fixed: bool) -> Res<Vec<u32>> {
+        let mut search = Search {
+            lts: lts.iter(),
+            number: &number_in_binder,
+            way: Vec::new(),
+            seen: Vec::new(),
+            found: Vec::new(),
+            is_fixed,
+        };
+        for &ty in types {
+            search.part(self, 0, ty, 0)?;
+        }
+        Ok(search.seen)
+    }
+
+    /// The same for the trait `tr`, whose types every impl for the lifetimes has.
+    pub(super) fn named_by_trait(&mut self, tr: &TraitRef, lts: &[Lt]) -> Res<Vec<u32>> {
+        let types: Vec<Ty> = tr.args[1..].iter().filter_map(Arg::ty).collect();
+        let mut count = 0;
+        for &ty in &types {
+            count += self.places(ty)?.positions.len();
+        }
+        let own = self.own_lifetimes(&Principal::Trait(tr.trait_id, Vec::new()));
+        let (rest, of_types) = lts.split_at(lts.len() - count);
+        let (of_self, own) = rest.split_at(rest.len() - own);
+        let mut out: Vec<u32> = own
+            .iter()
+            .filter_map(|lt| number_in_binder(*lt, 0))
+            .collect();
+        out.extend(self.named_by_self((tr.self_ty(), of_self))?);
+        out.extend(self.named(&types, of_types, true)?);
+        Ok(out)
+    }
+
+    /// The same for the type that a bound is for. An `impl Trait` type tells none, and its
+    /// declaration can be the one with the bound.
+    pub(super) fn named_by_self(&mut self, (ty, lts): (Ty, &[Lt])) -> Res<Vec<u32>> {
+        match self.tys.kind(ty) {
+            TyKind::Opaque(..) => Ok(Vec::new()),
+            _ => self.named(&[ty], lts, true),
+        }
     }
 
     /// The lifetimes that the pointer type of the function `def` binds: those that are no
@@ -121,5 +192,130 @@ impl Sema {
             Lt::Param(i) if of.is_late.get(i as usize) == Some(&true) => Some(i),
             _ => None,
         })
+    }
+}
+
+/// For each position of a type how many binders are between it and the one that has the lifetime,
+/// and the number of the lifetime there.
+pub(super) type InBinders = Rc<[Option<(u32, u32)>]>;
+
+/// Finds the binders that have the lifetimes of a type.
+struct Places<'s> {
+    sema: &'s mut Sema,
+    /// What the binders around the current part bind, and the length of the way to each.
+    around: Vec<(BoundLifetimes, usize)>,
+    way: Vec<u16>,
+    found: Vec<Option<(u32, u32)>>,
+}
+
+impl Places<'_> {
+    fn ty(&mut self, ty: Ty) -> Res<()> {
+        let (mut own, mut next) = (0, 0);
+        for part in self.sema.parts(ty)? {
+            match part {
+                Part::Lifetimes(count, _) => {
+                    for i in own..own + count {
+                        self.way.push(i as u16);
+                        let found = self.binder();
+                        self.found.push(found);
+                        self.way.pop();
+                    }
+                    own += count;
+                }
+                Part::Type(ty, _) | Part::Result(ty) => {
+                    self.way.push(next);
+                    self.ty(ty)?;
+                    self.way.pop();
+                    next += 1;
+                }
+                Part::Binder => {
+                    let binds = self.sema.tys.kind(ty).binds().clone();
+                    self.around.push((binds, self.way.len()));
+                }
+                Part::EndOfBinder => _ = self.around.pop(),
+            }
+        }
+        Ok(())
+    }
+
+    /// The binder that has the lifetime at the end of the current way.
+    fn binder(&self) -> Option<(u32, u32)> {
+        let binders = || self.around.iter().rev().zip(0..);
+        let known = binders().find_map(|((binds, start), depth)| {
+            let BoundLifetimes::At(list) = binds else {
+                return None;
+            };
+            let at = list.iter().find(|at| at.way == self.way[*start..])?;
+            Some((depth, u32::from(at.lifetime)))
+        });
+        // Where nothing tells the places, the most general type has each lifetime for all.
+        let is_lost =
+            |b: &(&(BoundLifetimes, usize), u32)| matches!(b.0.0, BoundLifetimes::Lost(_));
+        known.or_else(|| Some((binders().find(is_lost)?.1, self.found.len() as u32)))
+    }
+}
+
+impl Sema {
+    /// For each position of `ty` the binder in the type that has it, if one has.
+    pub(super) fn in_binders(&mut self, ty: Ty) -> Res<InBinders> {
+        if let Some(known) = self.defs.in_binders.get(&Exact(ty)) {
+            return Ok(Rc::clone(known));
+        }
+        let mut places = Places {
+            sema: self,
+            around: Vec::new(),
+            way: Vec::new(),
+            found: Vec::new(),
+        };
+        places.ty(ty)?;
+        let found: InBinders = places.found.into();
+        self.defs.in_binders.insert(Exact(ty), Rc::clone(&found));
+        Ok(found)
+    }
+}
+
+impl Cx<'_> {
+    /// `to`, which is `from` with other parts. If that has lost the places of lifetimes that it
+    /// binds, the projections whose types are in it now tell them.
+    pub(super) fn with_places(&mut self, from: Ty, to: Ty) -> Ty {
+        let binds = |ty: Ty| self.sema.tys.kind(ty).binds();
+        let has_lost = matches!(binds(to), BoundLifetimes::Lost(_));
+        if !has_lost || !matches!(binds(from), BoundLifetimes::At(_)) {
+            return to;
+        }
+        // The parameters of an impl are variables that its trait has told.
+        let (from, to) = (self.resolve(from), self.resolve(to));
+        let places = super::borrows::places_after(self, from, to);
+        let found = places.map(|places| self.bound_at(to, places));
+        found.and_then(Res::ok).unwrap_or(to)
+    }
+
+    /// `ty`, whose positions are in the binders `places`.
+    fn bound_at(&mut self, ty: Ty, places: Vec<Option<(u32, u32)>>) -> Res<Ty> {
+        let lts = places.into_iter().map(|place| match place {
+            Some((depth, index)) => Lt::Bound { depth, index },
+            None => Lt::Open,
+        });
+        let lts: Vec<Lt> = lts.collect();
+        let kind = match self.sema.tys.kind(ty).clone() {
+            TyKind::FnPtr(f) => {
+                let parts: Vec<Ty> = f.params.iter().chain([&f.ret]).copied().collect();
+                let binds = self.sema.binds(0, &parts, &lts)?;
+                TyKind::FnPtr(Rc::new(FnPtrTy {
+                    binds,
+                    ..(*f).clone()
+                }))
+            }
+            TyKind::Dyn(d) => {
+                let own = self.sema.own_lifetimes(&d.principal);
+                let binds = self.sema.binds(own, &d.parts(), &lts)?;
+                TyKind::Dyn(Rc::new(DynTy {
+                    binds,
+                    ..(*d).clone()
+                }))
+            }
+            _ => return Ok(ty),
+        };
+        Ok(self.sema.tys.mk(kind))
     }
 }

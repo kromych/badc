@@ -126,14 +126,13 @@ impl Borrows<'_, '_> {
     /// The indices of those in `own` that flow into `life`. `first` is the first flow that can
     /// tell it.
     fn sources_of(&self, life: Life, own: &[Life], first: usize) -> Vec<u32> {
-        let mut reached = alloc::vec![self.lives.known(life)];
+        let mut reached = alloc::vec![life];
         let mut next = 0;
         while let Some(&at) = reached.get(next) {
             next += 1;
             for f in &self.lives.flows[first..] {
-                let longer = self.lives.known(f.longer);
-                if self.lives.known(f.shorter) == at && !reached.contains(&longer) {
-                    reached.push(longer);
+                if f.shorter == at && !reached.contains(&f.longer) {
+                    reached.push(f.longer);
                 }
             }
         }

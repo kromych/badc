@@ -40,8 +40,8 @@ impl Lives {
     pub fn one_of(&mut self, of: Option<Ty>, mut reasons: Vec<Reason>) {
         for r in &mut reasons {
             r.retain(|&(longer, shorter)| {
-                let (longer, shorter) = (self.known(longer), self.known(shorter));
-                longer != shorter && longer != Life::STATIC && !longer.is_bound()
+                let is_bound = longer.is_bound() || shorter.is_bound();
+                longer != shorter && longer != Life::STATIC && !is_bound
             });
         }
         if reasons.iter().any(Vec::is_empty) {
@@ -133,8 +133,6 @@ impl Borrows<'_, '_> {
             ways.add(solver.number(f.longer), solver.number(f.shorter));
         }
         for Choice { of, reasons, cause } in choices {
-            let reasons = reasons.into_iter().map(|r| self.settled(r));
-            let reasons: Vec<Reason> = reasons.collect();
             let prices = reasons.iter().map(|r| self.price(solver, &mut ways, r));
             let prices: Vec<Price> = prices.collect();
             let least = (0..reasons.len()).min_by_key(|&i| prices[i].cost);
@@ -160,15 +158,6 @@ impl Borrows<'_, '_> {
             }
         }
         deferred
-    }
-
-    fn settled(&self, reason: Reason) -> Reason {
-        let pairs = reason.into_iter();
-        let pairs = pairs.map(|(a, b)| (self.lives.known(a), self.lives.known(b)));
-        let is_open = |(a, b): &(Life, Life)| a != b && *a != Life::STATIC;
-        pairs
-            .filter(|p| is_open(p) && !p.0.is_bound() && !p.1.is_bound())
-            .collect()
     }
 
     fn price(&self, solver: &Solver<'_>, ways: &mut Ways, reason: &Reason) -> Price {

@@ -309,6 +309,7 @@ impl Sema {
     pub(crate) fn check_body_types(&mut self, decl: &BodyDecl<'_>) -> Res<BodyTypes> {
         let krate = Rc::clone(self.crate_of(decl.scope.mod_id));
         let mut cx = Cx::new(self, &decl.preds);
+        cx.item = decl.def.map(|def| (def, Rc::clone(&decl.scope)));
         cx.krate = Some(krate);
         let c = Checker {
             cx,

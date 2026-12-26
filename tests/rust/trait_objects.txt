@@ -194,3 +194,71 @@ fn f(t: &dyn T) {}
 fn main() {}
 -- error
 * the trait `T` is not dyn compatible
+== several bounds behind a reference need parentheses
+trait Shape {}
+
+fn area(_: &dyn Shape + Send) {}
+
+fn main() {}
+-- error
+3:13 ambiguous `+` in a type
+== several bounds behind a pointer need parentheses
+trait Shape {}
+
+fn area(_: *const dyn Shape + 'static) {}
+
+fn main() {}
+-- error
+3:19 ambiguous `+` in a type
+== several bounds in the result of a function trait need parentheses
+trait Shape {}
+
+fn make<F: Fn() -> &'static dyn Shape + Send>(_: F) {}
+
+fn main() {}
+-- error
+3:29 ambiguous `+` in a type
+== several bounds in the result of a function pointer need parentheses
+trait Shape {}
+
+type Make = fn() -> dyn Shape + Send;
+
+fn main() {}
+-- error
+3:21 ambiguous `+` in a type
+== parentheses around several bounds
+trait Shape {
+    fn area(&self) -> u32;
+}
+
+impl Shape for u32 {
+    fn area(&self) -> u32 {
+        *self
+    }
+}
+
+macro_rules! behind {
+    ($($name:ident: $t:ty),*) => {
+        $(fn $name(shape: &$t) -> u32 {
+            shape.area()
+        })*
+    };
+}
+
+behind!(any: dyn Shape + Send, one: dyn Shape);
+
+fn call<F: Fn() -> (&'static (dyn Shape + Send)) + Send>(f: F) -> u32 {
+    f().area()
+}
+
+fn main() {
+    let shape: &'static (dyn Shape + Send) = &5u32;
+    let pointer: fn() -> &'static u32 = || &6;
+    println!("{} {}", any(shape), one(shape));
+    println!("{} {}", call(|| &7u32), pointer().area());
+    println!("{}", *shape.area().to_string().as_str() == *"5" && 1 as u32 + 1 == 2);
+}
+-- prints
+5 5
+7 6
+true

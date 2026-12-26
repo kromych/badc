@@ -352,6 +352,7 @@ pub(crate) struct DefTable {
     by_item_len: usize,
     pub(crate) from_ids: HashMap<TypeId, Ty>,
     pub(crate) to_ids: HashMap<Exact<Ty>, TypeId>,
+    pub(super) in_binders: HashMap<Exact<Ty>, super::forms::InBinders>,
     /// The closures and coroutines, by their ids.
     pub(crate) closures: HashMap<u32, Rc<ClosureDef>>,
     /// What the closures and coroutines are in the source, by their ids.
@@ -926,13 +927,8 @@ impl Sema {
                 }
             }
             for w in decls.where_clause.iter() {
-                lower.begin_bounds(&w.binder, false);
-                let mark = lower.mark();
-                let ty = lower.ty(&w.ty)?;
-                let lts = lower.noted(mark);
                 let first = out.len();
-                lower.bounds((ty, &lts), &w.bounds, &mut out)?;
-                lower.leave_binder();
+                lower.predicate(w, &mut out)?;
                 if w.names_lifetime() {
                     continue;
                 }

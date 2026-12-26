@@ -137,6 +137,8 @@ pub(super) struct Borrows<'u, 'a> {
     checked: Vec<Range<u32>>,
     /// The message for the demands of a declaration.
     blame: Option<Blame>,
+    /// Whether nothing has told where the lifetimes of a binder are in a type.
+    is_unsure: bool,
     pub errors: Vec<RustError>,
 }
 
@@ -163,6 +165,39 @@ pub(super) fn check(cx: &mut Cx<'_>, out: &BodyTypes, decl: &BodyDecl<'_>) -> Re
     let _ = borrows.solve(&flow, points);
     borrows.errors.sort_by_key(|e| e.span.start());
     Ok(borrows.errors)
+}
+
+/// For each position of `to`, the normal form of `from`, the binder in the type that has it, if
+/// one has. The result is `None` if the declarations do not tell that.
+pub(super) fn places_after(cx: &mut Cx<'_>, from: Ty, to: Ty) -> Option<Vec<Option<(u32, u32)>>> {
+    // A bound of the item can have the type itself.
+    if cx.placing.iter().any(|ty| ty.is(from)) {
+        return None;
+    }
+    cx.placing.push(from);
+    let places = Borrows::find_places(cx, from, to);
+    cx.placing.pop();
+    places
+}
+
+impl Borrows<'_, '_> {
+    fn find_places(cx: &mut Cx<'_>, from: Ty, to: Ty) -> Option<Vec<Option<(u32, u32)>>> {
+        let (out, item) = (BodyTypes::default(), cx.item.clone());
+        let scope = item.as_ref().map(|(_, scope)| Rc::clone(scope));
+        // What its own `impl Trait` types stand for is not known yet.
+        let mut borrows = Borrows::new(cx, &out, None, &scope.unwrap_or_default());
+        borrows.is_on = true;
+        if let Some((def, _)) = item {
+            let declared = borrows.cx.sema.def_lifetimes(def).ok()?;
+            borrows.add_params(declared.params.len());
+            let (args, given) = (Rc::clone(&borrows.own_args), borrows.own.clone());
+            borrows.assume_demands(&declared.demands, &args, &given);
+        }
+        let lives = borrows.open_live(from).lives;
+        let lives = borrows.lives_after(from, &lives, to);
+        let is_told = !borrows.is_unsure && borrows.errors.is_empty();
+        is_told.then(|| lives.iter().map(|l| l.in_binder()).collect())
+    }
 }
 
 impl<'u, 'a> Borrows<'u, 'a> {
@@ -212,6 +247,7 @@ impl<'u, 'a> Borrows<'u, 'a> {
             inside: None,
             checked: Vec::new(),
             blame: None,
+            is_unsure: false,
             errors: Vec::new(),
         }
     }
@@ -220,22 +256,27 @@ impl<'u, 'a> Borrows<'u, 'a> {
         let mut b = Self::without_lifetimes(cx, out, decl);
         b.is_on = true;
         b.locals = alloc::vec![None; out.locals.len()];
-        let generics = Rc::clone(&decl.scope.generics);
-        b.own_args = generics.identity(&mut b.cx.sema.tys).into();
         let Some(def) = decl.def else {
-            b.add_types(generics.params.len());
+            b.add_params(0);
             return Ok(b);
         };
         let declared = b.cx.sema.def_lifetimes(def)?;
-        for i in 0..declared.params.len() as u32 {
-            let life = b.lives.add(Origin::Param(i));
-            b.own.lifetimes.push(life);
-        }
-        b.add_types(generics.params.len());
+        b.add_params(declared.params.len());
         b.hidden = b.lives_of_hidden();
         b.declared = Some(Rc::clone(&declared));
         b.assume_declared(def, &declared)?;
         Ok(b)
+    }
+
+    /// The parameters of the item are its own arguments, `lifetimes` of them lifetimes.
+    fn add_params(&mut self, lifetimes: usize) {
+        let generics = Rc::clone(&self.scope.generics);
+        self.own_args = generics.identity(&mut self.cx.sema.tys).into();
+        for i in 0..lifetimes as u32 {
+            let life = self.lives.add(Origin::Param(i));
+            self.own.lifetimes.push(life);
+        }
+        self.add_types(generics.params.len());
     }
 
     /// What the declaration of `def` and that around it say about their parameters holds.

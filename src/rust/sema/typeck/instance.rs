@@ -16,7 +16,7 @@ use super::ty::*;
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::span::Span;
-use crate::rust::types::TypeId;
+use crate::rust::types::{BoundLifetimes, TypeId};
 
 /// What provides the items of a trait for a type.
 #[derive(Debug, Clone)]
@@ -149,7 +149,11 @@ impl Sema {
         for (from, to) in replace.consts.iter_mut() {
             *to = self.evaluated(*from)?;
         }
-        let ty = self.tys.fold_parts(ty, &mut replace);
+        let to = self.tys.fold_parts(ty, &mut replace);
+        let ty = match self.tys.kind(to).binds() {
+            BoundLifetimes::Lost(_) => self.in_instance(|cx| Ok(cx.with_places(ty, to)))?,
+            _ => to,
+        };
         let t = match self.tys.kind(ty).clone() {
             TyKind::Proj(..) => self.in_instance(|cx| {
                 let Projected::Ty(t) = cx.project(ty, 0) else {

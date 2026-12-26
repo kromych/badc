@@ -31,7 +31,7 @@ impl Life {
     }
 
     /// The number of `depth` other binders between it and its binder, and its index there.
-    fn in_binder(self) -> Option<(u32, u32)> {
+    pub fn in_binder(self) -> Option<(u32, u32)> {
         self.is_bound()
             .then_some(((self.0 & !Self::BOUND) >> 16, self.0 & 0xffff))
     }
@@ -120,10 +120,6 @@ pub(super) enum Origin {
     Any(u32),
     /// One that the check finds, inside of the binders of this level.
     Open(u32),
-    /// One in a type with binders that nothing has written, such as `fn(&u8)`. The first value
-    /// of the type tells whether a binder has it. If not, it is the slot or an open one.
-    Undecided(Option<Slot>),
-    Is(Life),
 }
 
 /// What makes a value become another one.
@@ -181,10 +177,6 @@ pub(super) struct Lives {
     /// That of the next flows.
     pub cause: Cause,
     level: u32,
-    /// How many attempts are open, and the lifetimes that they have decided, with what these
-    /// were before.
-    attempts: u32,
-    decided: Vec<(Life, Origin)>,
 }
 
 /// The lifetimes of a type whose binders have been opened.
@@ -218,8 +210,6 @@ impl Lives {
             choices: Vec::new(),
             cause: Cause::always(Span::DUMMY),
             level: 0,
-            attempts: 0,
-            decided: Vec::new(),
         }
     }
 
@@ -232,31 +222,10 @@ impl Lives {
         self.add(Origin::Open(self.level))
     }
 
-    /// One lifetime for each position of `shape`, which the check finds.
-    pub fn open_list(&mut self, shape: &Shape) -> Vec<Life> {
-        let positions = shape.positions.iter();
-        positions.map(|p| self.open_at(p.depth, None)).collect()
-    }
-
-    /// The lifetime of a position inside of `depth` binders, or the one of a closure.
-    pub fn open_at(&mut self, depth: u32, slot: Option<Slot>) -> Life {
-        match (depth, slot) {
-            (0, None) => self.open(),
-            (0, Some(slot)) => self.add(Origin::Slot(slot)),
-            _ => self.add(Origin::Undecided(slot)),
-        }
-    }
-
     /// The point at which demands arise, and the number of the binders around them. What has been
     /// demanded there does not have to be again.
     pub fn place(&self) -> (Option<u32>, u32) {
         (self.cause.point, self.level)
-    }
-
-    /// `lives` with those that have turned out to be others replaced. Only then do the lifetimes
-    /// of binders in a type show that they are.
-    pub fn settled(&self, lives: &[Life]) -> Vec<Life> {
-        lives.iter().map(|&l| self.known(l)).collect()
     }
 
     /// The next lifetimes are inside of one more binder, up to [`Self::leave`].
@@ -273,111 +242,15 @@ impl Lives {
         self.add(Origin::Any(self.level))
     }
 
-    /// What `life` has turned out to be.
-    pub fn known(&self, mut life: Life) -> Life {
-        while !life.is_bound()
-            && let Origin::Is(other) = self.origins[life.index()]
-        {
-            life = other;
-        }
-        life
-    }
-
-    fn undecided(&self, life: Life) -> Option<Option<Slot>> {
-        match !life.is_bound() {
-            true => match self.origins[life.index()] {
-                Origin::Undecided(slot) => Some(slot),
-                _ => None,
-            },
-            false => None,
-        }
-    }
-
     /// Whether something has to hold for all lifetimes in the place of `life`.
     pub fn is_any(&self, life: Life) -> bool {
         !life.is_bound() && matches!(self.origins[life.index()], Origin::Any(_))
-    }
-
-    pub fn is_undecided(&self, life: Life) -> bool {
-        self.undecided(life).is_some()
-    }
-
-    /// Begins something whose decisions [`Self::undo`] takes back. The result is for that.
-    pub fn attempt(&mut self) -> usize {
-        self.attempts += 1;
-        self.decided.len()
-    }
-
-    /// Ends it, and keeps the decisions.
-    pub fn keep(&mut self) {
-        self.attempts -= 1;
-        if self.attempts == 0 {
-            self.decided.clear();
-        }
-    }
-
-    pub fn undo(&mut self, mark: usize) {
-        self.attempts -= 1;
-        for (life, origin) in self.decided.drain(mark..).rev() {
-            self.origins[life.index()] = origin;
-        }
-    }
-
-    fn set(&mut self, life: Life, origin: Origin) {
-        let before = core::mem::replace(&mut self.origins[life.index()], origin);
-        if self.attempts > 0 {
-            self.decided.push((life, before));
-        }
-    }
-
-    /// `life`, which is undecided, is `other`.
-    pub fn decide(&mut self, life: Life, other: Life) {
-        if life != other {
-            self.set(life, Origin::Is(other));
-        }
-    }
-
-    /// No binder has the undecided `life`.
-    fn decide_free(&mut self, life: Life, slot: Option<Slot>) {
-        let origin = match slot {
-            Some(slot) => Origin::Slot(slot),
-            None => Origin::Open(self.level),
-        };
-        self.set(life, origin);
-    }
-
-    /// No binder has the undecided `life`.
-    pub fn decide_open(&mut self, life: Life) {
-        if let Some(slot) = self.undecided(life) {
-            self.decide_free(life, slot);
-        }
-    }
-
-    /// Two types are the same without lifetimes. The binders of one tell those of the other.
-    fn decide_by(&mut self, depth: u32, a: Life, b: Life) -> (Life, Life) {
-        let (a, b) = (self.known(a), self.known(b));
-        let (life, by) = match (self.undecided(a), self.undecided(b)) {
-            (Some(_), Some(_)) => {
-                self.decide(a, b);
-                return (b, b);
-            }
-            (Some(slot), None) => ((a, slot), b),
-            (None, Some(slot)) => ((b, slot), a),
-            (None, None) => return (a, b),
-        };
-        let (life, slot) = life;
-        match by.is_bound_within(depth) {
-            true => self.decide(life, by),
-            false => self.decide_free(life, slot),
-        }
-        (self.known(a), self.known(b))
     }
 
     /// Notes that `longer` has to outlive `shorter`. Nothing is known of one that a binder around
     /// both types has.
     // TODO: two different ones cannot be equal.
     pub fn outlives(&mut self, longer: Life, shorter: Life) {
-        let (longer, shorter) = (self.known(longer), self.known(shorter));
         let is_bound = longer.is_bound() || shorter.is_bound();
         if longer != shorter && longer != Life::STATIC && !is_bound {
             let cause = self.cause;
@@ -408,25 +281,10 @@ impl Lives {
     /// lifetimes is expected (Reference, `subtyping`). `shape` is that of the type. The result
     /// are the two sides for each way in which binders in the type have been opened.
     pub fn flow(&mut self, shape: &Shape, from: &[Life], to: &[Life]) -> Vec<[Opened; 2]> {
-        if shape.binders.is_empty() {
+        let is_bound = |l: &Life| l.is_bound();
+        if shape.binders.is_empty() || !from.iter().chain(to).any(is_bound) {
             let lives = from.iter().zip(to);
             for (p, (&a, &b)) in shape.positions.iter().zip(lives) {
-                self.relate(p.variance, a, b);
-            }
-            return Vec::new();
-        }
-        let mut pairs = Vec::with_capacity(from.len());
-        let mut has_bound = false;
-        for (p, (&a, &b)) in shape.positions.iter().zip(from.iter().zip(to)) {
-            let (a, b) = match p.depth {
-                0 => (a, b),
-                depth => self.decide_by(depth, a, b),
-            };
-            has_bound |= a.is_bound() || b.is_bound();
-            pairs.push((a, b));
-        }
-        if !has_bound {
-            for (p, (a, b)) in shape.positions.iter().zip(pairs) {
                 self.relate(p.variance, a, b);
             }
             return Vec::new();
@@ -436,6 +294,8 @@ impl Lives {
         let is_equal = |v: Variance| v == Variance::Invariant;
         let has_equal = shape.binders.iter().any(|b| is_equal(b.variance));
         self.enter();
+        let pairs = from.iter().copied().zip(to.iter().copied());
+        let pairs: Vec<(Life, Life)> = pairs.collect();
         let mut out = alloc::vec![self.flow_in_binders(shape, &pairs, false)];
         if has_equal {
             out.push(self.flow_in_binders(shape, &pairs, true));
@@ -512,7 +372,7 @@ impl Lives {
     /// or of the outermost one in them if `inside` is 1.
     pub fn count_bound(&self, shape: &Shape, lives: &[Life], inside: u32) -> u32 {
         let own = shape.positions.iter().zip(lives);
-        let own = own.filter_map(|(p, l)| match self.known(*l).in_binder() {
+        let own = own.filter_map(|(p, l)| match l.in_binder() {
             Some((depth, index)) if depth + inside == p.depth => Some(index + 1),
             _ => None,
         });
@@ -554,15 +414,11 @@ impl Lives {
         inside: u32,
         f: &mut impl FnMut(&mut Self) -> Life,
     ) -> Life {
-        let life = self.known(life);
         match life.in_binder() {
             Some((depth, _)) if depth + inside > at => life.outside(1),
             Some((depth, index)) if depth + inside == at => {
-                let i = index as usize;
-                if binder.0.len() <= i {
-                    binder.0.resize(i + 1, None);
-                }
-                *binder.0[i].get_or_insert_with(|| f(self))
+                let known = binder.at(index);
+                known.get_or_insert_with(|| f(self)).under(at - inside)
             }
             _ => life,
         }
@@ -572,3 +428,18 @@ impl Lives {
 /// What stands for the lifetimes of a binder, by their indices there.
 #[derive(Debug, Default)]
 pub(super) struct Binder(Vec<Option<Life>>);
+
+impl Binder {
+    fn at(&mut self, index: u32) -> &mut Option<Life> {
+        let i = index as usize;
+        if self.0.len() <= i {
+            self.0.resize(i + 1, None);
+        }
+        &mut self.0[i]
+    }
+
+    /// `life`, as it is outside of the binder, stands for the lifetime `index` if none does yet.
+    pub fn tell(&mut self, index: u32, life: Life) {
+        self.at(index).get_or_insert(life);
+    }
+}

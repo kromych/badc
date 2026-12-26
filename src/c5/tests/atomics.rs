@@ -635,6 +635,88 @@ fn a64_ordering(words: &[u32]) -> A64Ordering {
     o
 }
 
+/// Each integer extremum uses one LSE access. Check the opcode, size and
+/// ordering, ignoring the three register choices (A64 atomic memory ops).
+#[test]
+#[cfg(badc_aarch64)]
+fn atomic_extrema_use_one_lse_access() {
+    let src = "
+        int f_smax(signed char *p, signed char x) { return __atomic_fetch_max(p, x, 0); }
+        int f_smin(short *p, short x) { return __atomic_min_fetch(p, x, 2); }
+        unsigned f_umax(unsigned *p, unsigned x) { return __atomic_max_fetch(p, x, 3); }
+        unsigned long long f_umin(unsigned long long *p, unsigned long long x) {
+            return __atomic_fetch_umin(p, x, 5);
+        }
+        void f_drop(int *p, int x) { __atomic_fetch_min(p, x, 3); }
+        void f_acquire(int *p, int x) { __atomic_fetch_max(p, x, 2); }
+    ";
+    for &opt in super::optimization_levels() {
+        let code = function_bytes_of(src, Target::LinuxAarch64, opt);
+        for (name, opcode) in [
+            ("f_smax", 0x3820_4000),
+            ("f_smin", 0x78A0_5000),
+            ("f_umax", 0xB860_6000),
+            ("f_umin", 0xF8E0_7000),
+            ("f_drop", 0xB860_5000),
+            ("f_acquire", 0xB8A0_4000),
+        ] {
+            let words = a64_words(lookup(&code, name).1);
+            let ord = a64_ordering(&words);
+            assert_eq!(ord.lse.len(), 1, "{name}: {words:08x?}");
+            assert!(!ord.exclusive, "{name}: {words:08x?}");
+            let word = words
+                .iter()
+                .find(|&&w| w & 0xFFE0_FC00 == opcode)
+                .unwrap_or_else(|| panic!("{name}: {words:08x?}"));
+            if name == "f_acquire" {
+                assert_ne!(word & 31, 31, "an acquire cannot discard the load");
+            }
+        }
+    }
+}
+
+#[test]
+fn atomic_extrema_use_cas_without_lse() {
+    use crate::badc_codegen::ir::Inst;
+    let src = "int a; int main(void) { return __atomic_fetch_min(&a, -1, 5); }";
+    for target in [Target::LinuxX64, Target::Wasm32, Target::Wasm64] {
+        let p = Compiler::with_target(src.into(), target)
+            .compile()
+            .expect("compile");
+        let funcs = crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&p, target, false, true)
+            .expect("ssa");
+        let f = funcs.iter().find(|f| f.name == "main").unwrap();
+        assert!(
+            f.insts.iter().any(|i| matches!(i, Inst::AtomicCas { .. })),
+            "{target:?}"
+        );
+        assert!(
+            !f.insts.iter().any(|i| matches!(i, Inst::AtomicRmw { .. })),
+            "{target:?}"
+        );
+    }
+}
+
+#[test]
+fn atomic_extrema_compare_at_the_object_width() {
+    let src = "
+        int main(void) {
+            signed char s = -100;
+            unsigned short u = 0xf000;
+            unsigned long long v = 1;
+            if (__atomic_fetch_max(&s, 5, 0) != -100 || s != 5) return 1;
+            if (__atomic_min_fetch(&s, -40, 5) != -40 || s != -40) return 2;
+            if (__atomic_fetch_min(&u, 42, 3) != 0xf000 || u != 42) return 3;
+            if (__atomic_max_fetch(&u, 0x8100, 2) != 0x8100 || u != 0x8100) return 4;
+            if (__atomic_fetch_max(&v, ~0ULL, 4) != 1 || v != ~0ULL) return 5;
+            return 0;
+        }";
+    let p = Compiler::with_target(src.into(), Target::LinuxAarch64)
+        .compile()
+        .expect("compile");
+    assert_eq!(crate::badc_backend::Vm::new(p).run().expect("run"), 0);
+}
+
 /// The x86-64 lowering of every form: `Op::Rmw` is a `LOCK`-prefixed
 /// `XADD` / `CMPXCHG` or an `XCHG` against memory, which is locked
 /// implicitly (Intel SDM Vol.2); a seq_cst `Op::Store` is the `XCHG`

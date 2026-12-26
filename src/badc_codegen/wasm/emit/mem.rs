@@ -511,7 +511,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         addr: ValueId,
         value: ValueId,
         width: u8,
-    ) {
+    ) -> Result<(), C5Error> {
         if self.ctx.wasm_atomics {
             let want_i32 = self.val_type(v) == ValType::I32 && width <= 4;
             let (slot, align) = atomic_op::slot(want_i32, width);
@@ -522,6 +522,9 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 AtomicRmwOp::Or => atomic_op::RMW_OR_BASE,
                 AtomicRmwOp::Xor => atomic_op::RMW_XOR_BASE,
                 AtomicRmwOp::Xchg => atomic_op::RMW_XCHG_BASE,
+                AtomicRmwOp::Smax | AtomicRmwOp::Smin | AtomicRmwOp::Umax | AtomicRmwOp::Umin => {
+                    return Err(self.unsupported("atomic extrema require a compare-exchange retry"));
+                }
             };
             self.emit_addr(addr);
             if want_i32 {
@@ -531,7 +534,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             }
             self.enc.atomic_mem(base + slot, MemArg::new(align, 0));
             self.store_dst(v);
-            return;
+            return Ok(());
         }
         let ptr = if self.ctx.is_wasm64() {
             self.scratch_i64(2)
@@ -550,6 +553,9 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
 
         self.enc.local_get(ptr);
         match rop {
+            AtomicRmwOp::Smax | AtomicRmwOp::Smin | AtomicRmwOp::Umax | AtomicRmwOp::Umin => {
+                return Err(self.unsupported("atomic extrema require a compare-exchange retry"));
+            }
             AtomicRmwOp::Xchg => self.enc.local_get(val),
             AtomicRmwOp::Add => {
                 self.enc.local_get(old);
@@ -584,6 +590,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             self.enc.op(op::I32_WRAP_I64);
         }
         self.store_dst(v);
+        Ok(())
     }
 
     pub(crate) fn emit_atomic_cas(

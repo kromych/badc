@@ -1891,7 +1891,8 @@ pub(super) fn emit_atomic_rmw(
             Op::Sub => Mnem::Sub,
             Op::And => Mnem::And,
             Op::Or => Mnem::Or,
-            _ => Mnem::Xor,
+            Op::Xor => Mnem::Xor,
+            _ => return fail("AtomicRmw: expected a locked arithmetic operation"),
         };
         if alloc
             .folded
@@ -1940,6 +1941,9 @@ pub(super) fn emit_atomic_rmw(
         Op::And => Mnem::And,
         Op::Or => Mnem::Or,
         Op::Xor => Mnem::Xor,
+        Op::Smax | Op::Smin | Op::Umax | Op::Umin => {
+            return fail("AtomicRmw: extrema require a compare-exchange retry");
+        }
     };
     let Some(x) = materialize_int(code, place_of(alloc, value), S0, frame) else {
         return fail("AtomicRmw: operand not int reg / spill");

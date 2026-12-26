@@ -1527,6 +1527,19 @@ fn run_memory_inst(
                 AtomicRmwOp::And => old & operand,
                 AtomicRmwOp::Or => old | operand,
                 AtomicRmwOp::Xor => old ^ operand,
+                // atomic_kinds sign-extends the loaded value. Compare at
+                // the object's width, including for narrow unsigned loads.
+                AtomicRmwOp::Smax => old.max(narrow_store(operand, sk)),
+                AtomicRmwOp::Smin => old.min(narrow_store(operand, sk)),
+                AtomicRmwOp::Umax | AtomicRmwOp::Umin => {
+                    let mask = u64::MAX >> (64 - 8 * width);
+                    let (a, b) = (old as u64 & mask, operand as u64 & mask);
+                    if *op == AtomicRmwOp::Umax {
+                        a.max(b) as i64
+                    } else {
+                        a.min(b) as i64
+                    }
+                }
             };
             store_to_memory(mem, host_index(a), narrow_store(new, sk), sk)?;
             frame.regs[v as usize] = old;

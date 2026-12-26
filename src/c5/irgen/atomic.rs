@@ -183,20 +183,36 @@ impl<'a> Walker<'a> {
                 let value = self.walk_expr_rvalue(b, args[1])?;
                 let value = self.extend_atomic_result(b, value, elem_ty);
                 let signed = !is_unsigned_ty(elem_ty);
-                let (prior, new) = self.cas_retry(b, addr, width, order, elem_ty, |b, old| {
-                    if matches!(kind, AtomicKind::FetchNand | AtomicKind::NandFetch) {
+                let nand = matches!(kind, AtomicKind::FetchNand | AtomicKind::NandFetch);
+                let max = matches!(kind, AtomicKind::FetchMax | AtomicKind::MaxFetch);
+                let next = |b: &mut SsaBuilder, old| {
+                    if nand {
                         let both = b.binop(BinOp::And, old, value);
                         return b.binop_imm(BinOp::Xor, both, -1);
                     }
                     let lt = if signed { BinOp::Lt } else { BinOp::Ult };
-                    let (l, r) = if matches!(kind, AtomicKind::FetchMax | AtomicKind::MaxFetch) {
-                        (old, value)
-                    } else {
-                        (value, old)
-                    };
+                    let (l, r) = if max { (old, value) } else { (value, old) };
                     let take = b.binop(lt, l, r);
                     Self::atomic_select(b, take, old, value)
-                });
+                };
+                // LSE returns the previous bits. The *_fetch forms compute
+                // the new value from them without rereading the object.
+                if self.target.is_aarch64() && !nand && !is_pointer_ty(elem_ty) {
+                    let op = match (signed, max) {
+                        (true, true) => AtomicRmwOp::Smax,
+                        (true, false) => AtomicRmwOp::Smin,
+                        (false, true) => AtomicRmwOp::Umax,
+                        (false, false) => AtomicRmwOp::Umin,
+                    };
+                    let raw = b.atomic_rmw(op, addr, value, width, order);
+                    let old = self.extend_atomic_result(b, raw, elem_ty);
+                    return Ok(if kind.returns_new() {
+                        next(b, old)
+                    } else {
+                        old
+                    });
+                }
+                let (prior, new) = self.cas_retry(b, addr, width, order, elem_ty, next);
                 Ok(if kind.returns_new() {
                     self.extend_atomic_result(b, new, elem_ty)
                 } else {

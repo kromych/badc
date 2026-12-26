@@ -1061,7 +1061,8 @@ pub(super) fn emit_atomic_store(
 }
 
 /// C11 7.17.7.2-7.17.7.5 read-modify-write as one LSE instruction (ARM
-/// ARM C6.2): `SWP`, `LDADD`, `LDSET`, `LDEOR`, and `LDADD` of the
+/// ARM C6.2): signed/unsigned min and max, `SWP`, `LDADD`, `LDSET`,
+/// `LDEOR`, and `LDADD` of the
 /// negated operand for subtraction, `LDCLR` of the complemented one for
 /// conjunction. The order sets the acquire and release bits, seq_cst
 /// both (ARM's C/C++11 mappings). An unread result goes to the zero
@@ -1097,6 +1098,10 @@ pub(super) fn emit_atomic_rmw(
         Op::Add => (LseOp::Add, x),
         Op::Or => (LseOp::Set, x),
         Op::Xor => (LseOp::Eor, x),
+        Op::Smax => (LseOp::Smax, x),
+        Op::Smin => (LseOp::Smin, x),
+        Op::Umax => (LseOp::Umax, x),
+        Op::Umin => (LseOp::Umin, x),
         Op::Sub | Op::And => {
             let Some(t) = regs.take(code) else {
                 return fail("AtomicRmw: no register for the operand");

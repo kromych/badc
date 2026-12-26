@@ -1892,6 +1892,12 @@ pub(crate) enum AtomicRmwOp {
     And,
     Or,
     Xor,
+    // Integer extrema use these operations on AArch64. Other targets
+    // expand them to an AtomicCas retry during lowering.
+    Smax,
+    Smin,
+    Umax,
+    Umin,
 }
 
 /// C11 7.17.1 memory order of an atomic access or fence. `consume`

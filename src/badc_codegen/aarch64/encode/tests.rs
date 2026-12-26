@@ -787,6 +787,12 @@ fn lse_rmw_orders_widths_and_operations() {
     assert_eq!(lse(LseOp::Eor, true, true, 9, 10, 11, 8), 0xF8E9_216A);
     assert_eq!(lse(LseOp::Set, true, true, 9, 10, 11, 8), 0xF8E9_316A);
     assert_eq!(lse(LseOp::Swp, true, true, 9, 10, 11, 8), 0xF8E9_816A);
+    // ldsmaxb, ldsminah, ldumaxl, lduminal and the release store alias.
+    assert_eq!(lse(LseOp::Smax, false, false, 9, 10, 11, 1), 0x3829_416A);
+    assert_eq!(lse(LseOp::Smin, true, false, 9, 10, 11, 2), 0x78A9_516A);
+    assert_eq!(lse(LseOp::Umax, false, true, 9, 10, 11, 4), 0xB869_616A);
+    assert_eq!(lse(LseOp::Umin, true, true, 9, 10, 11, 8), 0xF8E9_716A);
+    assert_eq!(lse(LseOp::Smin, false, true, 9, 31, 11, 4), 0xB869_517F);
     // swpb / swpah w9, w10, [x11]; swpl w9, w10, [sp]
     assert_eq!(lse(LseOp::Swp, false, false, 9, 10, 11, 1), 0x3829_816A);
     assert_eq!(lse(LseOp::Swp, true, false, 9, 10, 11, 2), 0x78A9_816A);

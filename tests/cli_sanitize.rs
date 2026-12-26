@@ -238,6 +238,133 @@ fn compound_assignment_increment_and_negation_are_checked() {
     }
 }
 
+/// Wide integer checks must read the original operands by address, even
+/// when a compound assignment overwrites the original object.
+const WIDE: &str = "typedef __int128 I;
+typedef unsigned __int128 U;
+int main(void) {
+    volatile I a = (I)1 << 126;
+    volatile I max = (I)(((U)1 << 127) - 1);
+    volatile I min = -max - 1;
+    volatile int exponent = 130;
+    volatile I large = (I)1 << 64;
+    volatile I neg = -1;
+    volatile I result;
+    result = a * 4;
+    result = a << exponent;
+    result = -a - a - a;
+    result = max + 1;
+    result = -min;
+    result = min / neg;
+    result = min % neg;
+    result = a << 1;
+    result = neg << 0;
+    result = a >> neg;
+    result = a << large;
+    result = a << (I)1;
+    result = a << (I)0;
+    volatile I slot[2] = {max, min};
+    int i = 0;
+    result = slot[i++]++;
+    if (i != 1 || result != max || slot[0] != min) return 1;
+    result = --slot[i];
+    if (result != max) return 2;
+    slot[i] *= 2;
+    if (slot[i] != -2) return 3;
+    slot[i] >>= exponent;
+    volatile U u = ~(U)0;
+    u += 1;
+    if (u != 0) return 4;
+    u -= 1;
+    u <<= 128;
+    result = (U)1 << 127;
+    result = min * 1;
+    result = (I)1 << 126;
+    result = neg >> 127;
+    volatile int small = 1;
+    small >>= large;
+    result = small << large;
+    return 0;
+}
+";
+
+#[test]
+fn wide_integer_checks_report_full_values_and_preserve_side_effects() {
+    let dir = TempDir::new("badc-sanitize-wide");
+    let src = dir.join("overflow.c");
+    std::fs::write(&src, WIDE).unwrap();
+    let a = 1_i128 << 126;
+    let (min, max) = (i128::MIN, i128::MAX);
+    let signed = |op: &str| {
+        format!("signed integer overflow: {op} cannot be represented in type '__int128'")
+    };
+    let too_large =
+        |value| format!("shift exponent {value} is too large for 128-bit type '__int128'");
+    let division = format!("division of {min} by -1 cannot be represented in type '__int128'");
+    let shift = format!("left shift of {a} by 1 places cannot be represented in type '__int128'");
+    let expected = [
+        signed(&format!("{a} * 4")),
+        too_large(130_i128),
+        signed(&format!("{min} - {a}")),
+        signed(&format!("{max} + 1")),
+        format!(
+            "negation of {min} cannot be represented in type '__int128'; cast to an unsigned type to negate this value to itself"
+        ),
+        division.clone(),
+        division,
+        shift.clone(),
+        "left shift of negative value -1".into(),
+        "shift exponent -1 is negative".into(),
+        too_large(1_i128 << 64),
+        shift,
+        signed(&format!("{max} + 1")),
+        signed(&format!("{min} - 1")),
+        signed(&format!("{max} * 2")),
+        too_large(130),
+        format!(
+            "unsigned integer overflow: {} + 1 cannot be represented in type 'unsigned __int128'",
+            u128::MAX
+        ),
+        "unsigned integer overflow: 0 - 1 cannot be represented in type 'unsigned __int128'".into(),
+        "shift exponent 128 is too large for 128-bit type 'unsigned __int128'".into(),
+        "shift exponent 18446744073709551616 is too large for 32-bit type 'int'".into(),
+        "shift exponent 18446744073709551616 is too large for 32-bit type 'int'".into(),
+    ];
+    for opt in ["-O0", "-O"] {
+        for flag in [
+            "-fsanitize=undefined",
+            "-fsanitize=undefined,unsigned-integer-overflow",
+        ] {
+            let exe = dir.join(format!("wide{opt}"));
+            let built = Command::new(env!("CARGO_BIN_EXE_badc"))
+                .args(["-q", opt, flag, "-o"])
+                .arg(&exe)
+                .arg(&src)
+                .output()
+                .expect("run badc");
+            assert!(
+                built.status.success(),
+                "{}",
+                String::from_utf8_lossy(&built.stderr)
+            );
+            let o = run(&exe, &[]);
+            assert!(o.status.success(), "{opt} {flag}: {o:?}");
+            let lines = reports(&o);
+            let got: Vec<_> = lines
+                .iter()
+                .map(|line| line.split_once(": runtime error: ").unwrap().1)
+                .collect();
+            let want: Vec<_> = expected
+                .iter()
+                .filter(|msg| {
+                    flag.contains("unsigned") || !msg.starts_with("unsigned integer overflow")
+                })
+                .collect();
+            assert_eq!(got, want, "{opt} {flag}");
+        }
+    }
+}
+
 const UNSIGNED: &str = "#include <limits.h>
 #include <stdio.h>
 int main(int argc, char **argv) {

@@ -1345,7 +1345,7 @@ impl Compiler {
 
     /// Check the `++` or `--` at node `id`, whose overflow is then not
     /// assumed away.
-    fn check_inc(&mut self, id: ExprId, by: i64, ty: i64) {
+    pub(super) fn check_inc(&mut self, id: ExprId, by: i64, ty: i64) {
         let op = if by > 0 {
             crate::badc_codegen::ir::BinOp::Add
         } else {

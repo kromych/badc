@@ -534,7 +534,7 @@ impl Compiler {
             return Ok((bop, lhs_ty));
         }
         if matches!(bop, B::Shl | B::Shr | B::Shru) {
-            self.narrow_int128_shift_count(lhs_ty);
+            self.narrow_int128_shift_count(lhs_ty, bop == B::Shl);
             return Ok((bop, integer_promote(lhs_ty)));
         }
         if !op_is_fp {
@@ -968,7 +968,7 @@ impl Compiler {
             self.ast_binop(signed);
             return Ok(());
         }
-        self.narrow_int128_shift_count(lhs_ty);
+        self.narrow_int128_shift_count(lhs_ty, op.tok == Token::ShlOp);
         // C99 6.5.7p3: the type of the promoted left operand.
         let result_ty = integer_promote(lhs_ty);
         let amount_ty = integer_promote(self.ty);
@@ -1108,8 +1108,12 @@ impl Compiler {
     /// C99 6.5.7p3 promotes each operand of a shift on its own. An
     /// `__int128` count of a narrower left operand converts to `long long`,
     /// which holds every count the shift is defined for.
-    fn narrow_int128_shift_count(&mut self, lhs_ty: i64) {
-        if self.is_int128_ty(self.ty) && !self.is_int128_ty(lhs_ty) {
+    /// A checked shift must retain even the invalid counts for reporting.
+    fn narrow_int128_shift_count(&mut self, lhs_ty: i64, left: bool) {
+        if self.is_int128_ty(self.ty)
+            && !self.is_int128_ty(lhs_ty)
+            && self.shift_checks(left, integer_promote(lhs_ty)) == 0
+        {
             self.ast_apply_assign_conv(Ty::LongLong as i64);
             self.ty = Ty::LongLong as i64;
         }

@@ -16,7 +16,7 @@ impl<'a> Walker<'a> {
     }
 
     /// Store a lo/hi half pair into the 128-bit object at `addr`.
-    pub(super) fn int128_store(&mut self, b: &mut SsaBuilder, addr: ValueId, pair: Halves) {
+    pub(super) fn int128_store(&self, b: &mut SsaBuilder, addr: ValueId, pair: Halves) {
         self.int128_store_vol(b, addr, pair, false);
     }
 
@@ -54,7 +54,7 @@ impl<'a> Walker<'a> {
     /// [`Self::int128_store`] with the C99 6.7.3p6 volatile access rule
     /// applied to both halves.
     pub(super) fn int128_store_vol(
-        &mut self,
+        &self,
         b: &mut SsaBuilder,
         addr: ValueId,
         (lo, hi): Halves,
@@ -79,7 +79,7 @@ impl<'a> Walker<'a> {
 
     /// Materialize a half pair as a fresh 16-byte object and return its
     /// address (the struct-rvalue address-as-value rule).
-    pub(super) fn int128_materialize(&mut self, b: &mut SsaBuilder, pair: Halves) -> ValueId {
+    pub(super) fn int128_materialize(&self, b: &mut SsaBuilder, pair: Halves) -> ValueId {
         let slot = b.alloc_synthetic_struct(16, 8);
         let addr = b.local_addr(slot);
         self.int128_store(b, addr, pair);
@@ -818,21 +818,31 @@ impl<'a> Walker<'a> {
             }
             BinOp::Div | BinOp::Divu | BinOp::Mod | BinOp::Modu => {
                 let c = self.int128_operand(b, rhs)?;
-                let (q, r) = if matches!(op, BinOp::Div | BinOp::Mod) {
-                    self.int128_sdivmod(b, a, c)
-                } else {
-                    self.int128_udivmod(b, a, c)
-                };
-                Ok(if matches!(op, BinOp::Div | BinOp::Divu) {
-                    q
-                } else {
-                    r
-                })
+                Ok(self.int128_div_or_rem(b, op, a, c))
             }
             _ => Err(WalkError::InvalidExpr {
                 id: lhs,
                 kind: "128-bit operator",
             }),
+        }
+    }
+
+    pub(super) fn int128_div_or_rem(
+        &mut self,
+        b: &mut SsaBuilder,
+        op: BinOp,
+        a: Halves,
+        c: Halves,
+    ) -> Halves {
+        let (q, r) = if matches!(op, BinOp::Div | BinOp::Mod) {
+            self.int128_sdivmod(b, a, c)
+        } else {
+            self.int128_udivmod(b, a, c)
+        };
+        if matches!(op, BinOp::Div | BinOp::Divu) {
+            q
+        } else {
+            r
         }
     }
 
@@ -890,9 +900,16 @@ impl<'a> Walker<'a> {
         b: &mut SsaBuilder,
         lvalue: ExprId,
         by: i64,
+        ty: i64,
         yields: crate::c5::irgen::Yields,
+        check: Option<crate::c5::ast::SanitizeCheck>,
     ) -> Result<ValueId, WalkError> {
-        self.int128_rmw(b, lvalue, yields, |_, b, old| {
+        self.int128_rmw(b, lvalue, yields, |this, b, old| {
+            if let Some(check) = check {
+                let op = if by > 0 { BinOp::Add } else { BinOp::Sub };
+                let step = (b.imm(1), b.imm(0));
+                return Ok(this.checked_int128_arith(b, check, op, old, step, ty));
+            }
             let lo = b.imm(by);
             let step = (lo, b.imm(by >> 63));
             Ok(Self::int128_add(b, old, step))
@@ -908,11 +925,14 @@ impl<'a> Walker<'a> {
         op: BinOp,
         lhs: ExprId,
         rhs: ExprId,
-        ty: i64,
-        op_ty: i64,
+        (ty, op_ty): (i64, i64),
+        check: Option<crate::c5::ast::SanitizeCheck>,
     ) -> Result<ValueId, WalkError> {
         let signed = !is_unsigned_ty(ty);
         self.int128_rmw(b, lhs, crate::c5::irgen::Yields::New, |this, b, a| {
+            if let Some(check) = check {
+                return this.checked_int128_binary(b, check, op, a, rhs, op_ty);
+            }
             if !is_floating_scalar(op_ty) {
                 return this.int128_binary_pair(b, op, a, lhs, rhs);
             }

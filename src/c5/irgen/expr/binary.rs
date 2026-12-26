@@ -306,11 +306,6 @@ impl<'a> Walker<'a> {
         (lv, rv): (ValueId, ValueId),
         (rhs_ty, op_ty): (i64, i64),
     ) -> ValueId {
-        if matches!(op, BinOp::Shl | BinOp::Shr | BinOp::Shru) {
-            let flag = self.shift_flag(b, check, op, (lv, rv), op_ty);
-            self.report_failed_check(b, check, flag, &[lv, rv]);
-            return Self::int_binop_values(b, op, lv, rv, None, 0);
-        }
         let rv = self.convert_scalar_value(b, rv, rhs_ty, op_ty);
         if matches!(op, BinOp::Div | BinOp::Mod | BinOp::Divu | BinOp::Modu) {
             let flag = self.divide_flag(b, check, (lv, rv), op_ty);
@@ -601,7 +596,7 @@ impl<'a> Walker<'a> {
             return self.walk_atomic_compound_assign(b, op, lhs, rhs, lhs_ty, op_ty);
         }
         if self.is_int128_value_ty(ty) {
-            return self.walk_int128_compound_assign(b, op, lhs, rhs, ty, op_ty);
+            return self.walk_int128_compound_assign(b, op, lhs, rhs, (ty, op_ty), check);
         }
         if self.wide_ld(ty) {
             let dst = self.walk_expr_lvalue(b, lhs)?;
@@ -624,7 +619,11 @@ impl<'a> Walker<'a> {
         };
         let new_val = if self.is_int128_value_ty(op_ty) {
             let a = self.int128_widen(b, old, ty);
-            let pair = self.int128_binary_pair(b, op, a, lhs, rhs)?;
+            let pair = if let Some(check) = check {
+                self.checked_int128_binary(b, check, op, a, rhs, op_ty)?
+            } else {
+                self.int128_binary_pair(b, op, a, lhs, rhs)?
+            };
             self.int128_narrow(b, pair, store_ty)
         } else if is_floating_scalar(op_ty) {
             let lv = self.convert_scalar_value(b, old, ty, op_ty);
@@ -642,9 +641,13 @@ impl<'a> Walker<'a> {
             // but for a shift's amount, the right converted to it; the store
             // narrows the result to `ty`.
             let lv = self.convert_scalar_value(b, old, ty, op_ty);
-            let rhs_ty = expr_ty(self.ast.expr(rhs)).unwrap_or(op_ty);
-            let rv = self.walk_expr_rvalue(b, rhs)?;
-            self.checked_compound_operation(b, check, op, (lv, rv), (rhs_ty, op_ty))
+            if matches!(op, BinOp::Shl | BinOp::Shr | BinOp::Shru) {
+                self.checked_scalar_shift(b, check, op, lv, rhs, op_ty)?
+            } else {
+                let rhs_ty = expr_ty(self.ast.expr(rhs)).unwrap_or(op_ty);
+                let rv = self.walk_expr_rvalue(b, rhs)?;
+                self.checked_compound_operation(b, check, op, (lv, rv), (rhs_ty, op_ty))
+            }
         } else {
             self.walk_int_binop(b, op, old, lhs, rhs, ty)?
         };

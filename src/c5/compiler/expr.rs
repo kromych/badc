@@ -1596,6 +1596,7 @@ impl Compiler {
         let by = if is_inc { 1 } else { -1 };
         let src = self.ast_src_pos();
         let expr = if postfix {
+            self.operator_at = self.lex.position();
             self.next()?;
             super::super::ast::Expr::PostInc {
                 lvalue,
@@ -1612,6 +1613,9 @@ impl Compiler {
             }
         };
         let id = self.ast.push_expr(expr, src);
+        if self.is_int128_ty(ty) {
+            self.check_inc(id, by, ty);
+        }
         self.ast_acc = Some(id);
         self.ty = ty;
         Ok(())

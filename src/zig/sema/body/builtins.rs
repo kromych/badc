@@ -297,7 +297,7 @@ impl<'a> FnAnalyzer<'a> {
                     return self.void_expr(span);
                 };
                 if !matches!(result.val, ComptimeVal::RuntimeValue) {
-                    return self.folded_operand(result, span);
+                    return Self::after_operand(v, self.folded_operand(result, span));
                 }
                 let ty = result.ty;
                 HirExpr {
@@ -395,11 +395,19 @@ impl<'a> FnAnalyzer<'a> {
             }
             "intFromError" => {
                 let v = self.check_expr(args[0], None);
-                if let Some(code) = self.sema.sole_error_code(v.ty) {
-                    return HirExpr {
-                        kind: HirExprKind::Int(code),
-                        ty: TypeId::U16,
-                        span,
+                let operand = self.typed_operand(&v);
+                let runtime = matches!(operand.val, ComptimeVal::RuntimeValue);
+                let at = self.expr_span(args[0]);
+                let Some(result) = self.sema.int_from_error(self.file, at, operand) else {
+                    return self.void_expr(span);
+                };
+                if !matches!(result.val, ComptimeVal::RuntimeValue) {
+                    let code = self.folded_operand(result, span);
+                    // A call returning a singleton set still has to run.
+                    return if runtime {
+                        super::after_effects(v, code)
+                    } else {
+                        Self::after_operand(v, code)
                     };
                 }
                 HirExpr {
@@ -431,6 +439,14 @@ impl<'a> FnAnalyzer<'a> {
             }
             "intFromPtr" => {
                 let v = self.check_expr(args[0], None);
+                if let Some(ptr) = self.initializer_value(&v)
+                    && let Some(addr) = self.sema.int_from_ptr(ptr)
+                    && !addr.val.holds_runtime()
+                {
+                    // Retain the cast's null and alignment checks and the
+                    // effects of computing the pointer.
+                    return super::after_effects(v, self.folded_operand(addr, span));
+                }
                 let ty = self.sema.int_from_ptr_type(v.ty);
                 HirExpr {
                     kind: HirExprKind::Cast {
@@ -573,10 +589,10 @@ impl<'a> FnAnalyzer<'a> {
         {
             return self.void_expr(span);
         }
-        if let Some(val) = self.constant_operand(&v) {
+        if let Some(val) = self.known_operand(&v) {
             let reports = self.sema.reports;
             match self.sema.numeric_cast(name, self.file, span, val, dst) {
-                Some(folded) => return self.comptime_to_hir(folded, None, span),
+                Some(folded) => return Self::after_operand(v, self.folded_operand(folded, span)),
                 None if reports != self.sema.reports => return self.void_expr(span),
                 None => {}
             }
@@ -847,7 +863,7 @@ impl<'a> FnAnalyzer<'a> {
             .shift_builtin_count_type(self.file, span, name, args[0], a.ty)?;
         let cp = self.sema.checkpoint();
         let b = self.check_expr(args[1], Some(count));
-        if count == TypeId::COMPTIME_INT && self.constant_operand(&b).is_none() {
+        if count == TypeId::COMPTIME_INT && self.known_operand(&b).is_none() {
             let msg =
                 "LHS of shift must be a fixed-width integer type, or RHS must be comptime-known";
             self.sema.err(self.file, span, msg);
@@ -857,7 +873,7 @@ impl<'a> FnAnalyzer<'a> {
         if self.sema.reported_since(cp) {
             return None;
         }
-        if let Some(value) = self.constant_operand(&b)
+        if let Some(value) = self.known_operand(&b)
             && !self
                 .sema
                 .check_builtin_shift(self.file, self.expr_span(args[1]), a.ty, &value.val)
@@ -995,7 +1011,7 @@ impl<'a> FnAnalyzer<'a> {
                     return self.void_expr(span);
                 };
                 if !matches!(result.val, ComptimeVal::RuntimeValue) {
-                    return self.folded_operand(result, span);
+                    return Self::after_operand(v, self.folded_operand(result, span));
                 }
                 return HirExpr {
                     kind: HirExprKind::Reduce {
@@ -1171,15 +1187,16 @@ impl<'a> FnAnalyzer<'a> {
                     let h = self.check_expr(arg, Some(ty));
                     self.coerce_hir(h, ty)
                 });
-                let values = operands.each_ref().map(|h| {
-                    self.constant_operand(h)
-                        .map_or(ComptimeVal::RuntimeValue, |v| v.val)
-                });
+                let values = operands.each_ref().map(|h| self.typed_operand(h).val);
                 let Some(result) = self.sema.mul_add_value(self.file, span, ty, values) else {
                     return self.void_expr(span);
                 };
                 if !matches!(result.val, ComptimeVal::RuntimeValue) {
-                    return self.folded_operand(result, span);
+                    let value = self.folded_operand(result, span);
+                    return operands
+                        .into_iter()
+                        .rev()
+                        .fold(value, |v, h| Self::after_operand(h, v));
                 }
                 (HirBuiltinOp::MulAdd, ty, Vec::from(operands))
             }
@@ -1191,7 +1208,7 @@ impl<'a> FnAnalyzer<'a> {
                     return self.void_expr(span);
                 };
                 if !matches!(result.val, ComptimeVal::RuntimeValue) {
-                    return self.folded_operand(result, span);
+                    return Self::after_operand(a, self.folded_operand(result, span));
                 }
                 let op = match name {
                     "clz" => HirBuiltinOp::Clz,
@@ -1207,7 +1224,7 @@ impl<'a> FnAnalyzer<'a> {
                 let a = self.check_expr(args[0], None);
                 let b = self.check_expr(args[1], None);
                 if let Some(h) = self.fold_binary_builtin(name, &a, &b, span) {
-                    return h;
+                    return Self::after_operand(a, Self::after_operand(b, h));
                 }
                 let a = self.known_int_operand(a, b.ty);
                 let b = self.known_int_operand(b, a.ty);
@@ -1237,7 +1254,7 @@ impl<'a> FnAnalyzer<'a> {
                     return self.void_expr(span);
                 };
                 if let Some(h) = self.fold_binary_builtin(name, &a, &b, span) {
-                    return h;
+                    return Self::after_operand(a, Self::after_operand(b, h));
                 }
                 let aty = a.ty;
                 let op = if name == "shlExact" {

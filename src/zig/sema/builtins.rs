@@ -81,6 +81,50 @@ impl Sema {
         }
     }
 
+    /// Only integer addresses are known at comptime. An absent optional
+    /// pointer has address zero.
+    pub(super) fn int_from_ptr(&mut self, val: TypedComptime) -> Option<TypedComptime> {
+        let ty = self.int_from_ptr_type(val.ty);
+        let address = |v| {
+            let addr = match v {
+                ComptimeVal::Optional(Some(p)) => *p,
+                ComptimeVal::Optional(None) => ComptimeVal::Null,
+                v => v,
+            };
+            match addr {
+                ComptimeVal::Int(_) | ComptimeVal::Undef | ComptimeVal::RuntimeValue => Some(addr),
+                ComptimeVal::Null => Some(ComptimeVal::Int(0)),
+                _ => None,
+            }
+        };
+        let result = match val.val {
+            ComptimeVal::Vector(v) => {
+                ComptimeVal::Vector(v.into_iter().map(address).collect::<Option<_>>()?)
+            }
+            v => address(v)?,
+        };
+        Some(TypedComptime::new(ty, result))
+    }
+
+    /// The code of an error value or the sole code its type permits.
+    pub(super) fn int_from_error(
+        &mut self,
+        file: FileId,
+        span: Span,
+        val: TypedComptime,
+    ) -> Option<TypedComptime> {
+        let known = !matches!(val.val, ComptimeVal::RuntimeValue);
+        if !self.coercion_ok(val.ty, TypeId::ANYERROR, known) {
+            self.err_coercion(file, span, val.ty, TypeId::ANYERROR);
+            return None;
+        }
+        let code = match val.val {
+            ComptimeVal::Error(e) => ComptimeVal::Int(i128::from(e)),
+            v => self.sole_error_code(val.ty).map_or(v, ComptimeVal::Int),
+        };
+        Some(TypedComptime::new(TypeId::U16, code))
+    }
+
     /// Scalar and vector `@intFromBool` map each boolean lane to a u1.
     pub(super) fn int_from_bool(
         &mut self,
@@ -131,6 +175,12 @@ impl Sema {
         let elem_rty = self.types.scalar_type(rty);
         let (_, bits) = self.types.int_info(elem_ty)?;
         let one = |x: &ComptimeVal| {
+            // Bit operations preserve an undefined integer, including a
+            // single lane of an otherwise known vector. The result still
+            // has the type computed by the builtin.
+            if matches!(x, ComptimeVal::Undef) {
+                return Some(ComptimeVal::Undef);
+            }
             let r = bit_builtin(name, &int_value(&self.types, x, elem_ty)?, bits);
             int_of_type(&self.types, &r, elem_rty, true)
         };
@@ -1083,15 +1133,7 @@ impl Sema {
             }
             "intFromError" => {
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let code = match val.val {
-                    ComptimeVal::Error(e) => i128::from(e),
-                    ComptimeVal::Int(i) => i,
-                    _ => match self.sole_error_code(val.ty) {
-                        Some(c) => c,
-                        None => return Some(TypedComptime::new(TypeId::U16, val.val)),
-                    },
-                };
-                Some(TypedComptime::new(TypeId::U16, ComptimeVal::Int(code)))
+                self.int_from_error(file, self.expr_span(file, args[0]), val)
             }
             "errorFromInt" => {
                 let val = self.arg_val(file, cid, frame, *args.first()?, Some(TypeId::U16))?;
@@ -1163,32 +1205,9 @@ impl Sema {
                 self.ensure_pointee_layout(dst);
                 Some(self.pointer_from_integer(val, dst))
             }
-            // Only an address given as an integer is known at comptime; a
-            // null optional pointer's is 0.
             "intFromPtr" => {
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let ty = self.int_from_ptr_type(val.ty);
-                let address = |v| {
-                    let addr = match v {
-                        ComptimeVal::Optional(Some(p)) => *p,
-                        ComptimeVal::Optional(None) => ComptimeVal::Null,
-                        v => v,
-                    };
-                    match addr {
-                        ComptimeVal::Int(_) | ComptimeVal::Undef | ComptimeVal::RuntimeValue => {
-                            Some(addr)
-                        }
-                        ComptimeVal::Null => Some(ComptimeVal::Int(0)),
-                        _ => None,
-                    }
-                };
-                let result = match val.val {
-                    ComptimeVal::Vector(v) => {
-                        ComptimeVal::Vector(v.into_iter().map(address).collect::<Option<_>>()?)
-                    }
-                    v => address(v)?,
-                };
-                Some(TypedComptime::new(ty, result))
+                self.int_from_ptr(val)
             }
             "addWithOverflow" | "subWithOverflow" | "mulWithOverflow" => {
                 let &[lhs, rhs] = args else { return None };

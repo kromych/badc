@@ -422,30 +422,15 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
-    /// A checked operand for a shared evaluator. The runtime marker preserves
-    /// the type while leaving evaluation of side effects in the HIR.
+    /// A checked operand for a shared evaluator. A folded result must retain
+    /// the operand's effects, even when the value is known.
     pub(super) fn typed_operand(&self, h: &HirExpr) -> TypedComptime {
-        self.constant_operand(h)
+        self.known_operand(h)
             .unwrap_or_else(|| TypedComptime::new(h.ty, ComptimeVal::RuntimeValue))
     }
 
-    /// Keep folded vector lanes available to an enclosing operation. Turning
-    /// them into a byte image here would lose undefined lanes and require
-    /// decoding the image just to operate on those same values.
+    /// A folded value already has the type of the operation.
     pub(super) fn folded_operand(&mut self, value: TypedComptime, span: Span) -> HirExpr {
-        let ty = value.ty;
-        if let ComptimeVal::Vector(lanes) = value.val {
-            let elem = self.sema.types.scalar_type(ty);
-            let elems = lanes
-                .into_iter()
-                .map(|v| self.comptime_to_hir(TypedComptime::new(elem, v), None, span))
-                .collect();
-            return HirExpr {
-                kind: HirExprKind::VectorInit(elems),
-                ty,
-                span,
-            };
-        }
         self.comptime_to_hir(value, None, span)
     }
 
@@ -489,7 +474,7 @@ impl<'a> FnAnalyzer<'a> {
         b: &HirExpr,
         span: Span,
     ) -> Option<HirExpr> {
-        let (x, y) = (self.constant_operand(a)?, self.constant_operand(b)?);
+        let (x, y) = (self.known_operand(a)?, self.known_operand(b)?);
         let reports = self.sema.reports;
         let folded = match name {
             "shlExact" | "shrExact" => self.sema.comptime_exact_shift(self.file, span, name, x, y),
@@ -594,6 +579,20 @@ impl<'a> FnAnalyzer<'a> {
             cv
         };
         let ty = coerced.ty;
+        // Keep typed lanes for subsequent operations, including across an
+        // inline return. A byte image would lose undefined lanes.
+        if let ComptimeVal::Vector(lanes) = coerced.val {
+            let elem = self.sema.types.scalar_type(ty);
+            let elems = lanes
+                .into_iter()
+                .map(|v| self.folded_operand(TypedComptime::new(elem, v), span))
+                .collect();
+            return HirExpr {
+                kind: HirExprKind::VectorInit(elems),
+                ty,
+                span,
+            };
+        }
         if !self.sema.comptime_only(ty) && coerced.val.refs_comptime_var(&self.sema.heap) {
             self.sema.err_with_notes(
                 self.file,
@@ -924,7 +923,7 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
             other => {
-                // Serialize any aggregate / slice / optional / error union / array / vector / struct constant into static data
+                // Serialize the remaining aggregates into static data.
                 let rty = ty;
                 if self.sema.size_of(rty) == 0 {
                     return HirExpr {

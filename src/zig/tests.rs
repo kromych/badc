@@ -2168,6 +2168,27 @@ pub fn main() u8 {
 }
 
 #[test]
+fn bit_builtins_preserve_the_type_of_undefined_inputs_and_known_neighboring_lanes() {
+    run_zig_both(
+        r#"
+inline fn write(buffer: *[4]u8, value: u32, big: bool) void {
+    buffer.* = if (big) @bitCast(@byteSwap(value)) else @bitCast(value);
+}
+pub fn main() u8 {
+    var buffer: [4]u8 = undefined;
+    write(&buffer, undefined, true);
+    write(&buffer, 0x2a000000, true);
+    const v: @Vector(2, u16) = .{ undefined, 0x2a00 };
+    const swapped = comptime @byteSwap(v);
+    if (swapped[1] != 42) return 1;
+    return buffer[0];
+}
+"#,
+        42,
+    );
+}
+
+#[test]
 fn bit_builtins_apply_to_each_vector_element() {
     run_zig_both(
         r#"
@@ -24452,6 +24473,116 @@ pub fn main() u8 {
         "{}",
         format_errors(src, &errs)
     );
+}
+
+#[test]
+fn folded_builtins_keep_the_effects_of_inline_arguments() {
+    run_zig_both(
+        r#"
+var hits: u8 = 0;
+inline fn num(comptime value: u8) u8 {
+    hits += 1;
+    return value;
+}
+inline fn flag() bool {
+    hits += 1;
+    return true;
+}
+inline fn vector() @Vector(2, u8) {
+    hits += 1;
+    return comptime @as(@Vector(2, u8), .{ 3, 7 });
+}
+inline fn real(comptime value: f32) f32 {
+    hits += 1;
+    return value;
+}
+inline fn amount() comptime_int {
+    hits += 1;
+    return 2;
+}
+pub fn main() u8 {
+    if (@popCount(num(3)) != 2) @compileError("popcount");
+    if (@intFromBool(flag()) != 1) @compileError("bool");
+    if (@reduce(.Add, vector()) != 10) @compileError("reduce");
+    if (@divExact(num(30), num(5)) != 6) @compileError("divide");
+    if (@shlExact(num(3), amount()) != 12) @compileError("shift");
+    if (@mulAdd(f32, real(3), real(2), real(1)) != 7) @compileError("muladd");
+    if (@shlExact(3, amount()) != 12) @compileError("shift count");
+    if (@as(u16, @intCast(num(3))) != 3) @compileError("cast");
+    return 30 + hits;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn folded_builtins_keep_effects_when_recovering_an_integer_address() {
+    run_zig_both(
+        r#"
+var hits: u8 = 0;
+inline fn address() usize {
+    hits += 1;
+    return 4096;
+}
+pub fn main() u8 {
+    if (@intFromPtr(@as(*u8, @ptrFromInt(address()))) != 4096) @compileError("address");
+    if (@intFromPtr(@as(?*u8, null)) != 0) @compileError("optional");
+    return 41 + hits;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn folded_builtins_keep_a_call_returning_a_singleton_error_set() {
+    run_zig_both(
+        r#"
+var hits: u8 = 0;
+fn next() error{Oops} {
+    hits += 1;
+    return error.Oops;
+}
+pub fn main() u8 {
+    _ = @intFromError(next());
+    return 41 + hits;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn folded_builtins_report_invalid_operations_before_execution() {
+    let src = r#"
+var hits: u8 = 0;
+inline fn one() u8 {
+    hits += 1;
+    return 1;
+}
+pub fn main() u8 {
+    return @divExact(one(), @as(u8, 2));
+}
+"#;
+    let errs = compile_errors(src);
+    assert!(
+        errs.iter()
+            .any(|e| e.message == "exact division produced remainder"),
+        "{}",
+        format_errors(src, &errs)
+    );
+    for src in [
+        "pub fn main() void { _ = @intFromError(1); }",
+        "comptime { _ = @intFromError(1); }",
+    ] {
+        let errs = compile_errors(src);
+        assert!(
+            errs.iter().any(|e| e.message.contains("anyerror")),
+            "{}",
+            format_errors(src, &errs)
+        );
+    }
 }
 
 #[test]

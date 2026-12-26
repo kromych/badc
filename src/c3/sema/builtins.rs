@@ -8,11 +8,63 @@ use alloc::vec::Vec;
 use crate::badc_codegen::target::Target;
 
 use super::Analyzer;
+use super::eval::is_const_name;
 use crate::c3::ast::{BinaryOp, Expr, ExprKind};
 use crate::c3::hir::{C3Builtin, TypedExpr, TypedExprKind, TypedStmt, TypedStmtKind};
 use crate::c3::span::Span;
 use crate::c3::token::IntSuffix;
 use crate::c3::types::{ConstVal, TypeId, fnv1a_64_nonzero};
+
+/// Look up a builtin function without attempting an invocation. In particular,
+/// `$defined($$sin)` asks whether the compiler recognizes the function name.
+/// These lower bounds include shortened forms supported by badc. Builtins
+/// with special operand rules also validate those in their own handlers.
+pub(super) fn builtin_min_arity(name: &str) -> Option<usize> {
+    match name {
+        "trap" | "unreachable" | "breakpoint" | "get_rounding_mode" | "rnd" | "sysclock"
+        | "sponentry" => Some(0),
+        "abs" | "neg" | "sqrt" | "floor" | "ceil" | "trunc" | "round" | "roundeven" | "rint"
+        | "nearbyint" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sinh" | "cosh"
+        | "tanh" | "exp" | "exp2" | "exp10" | "log" | "log2" | "log10" | "clz" | "ctz"
+        | "popcount" | "bswap" | "bitreverse" | "atomic_load" | "fence" | "frameaddress"
+        | "mask_to_int" | "reduce_add" | "reduce_and" | "reduce_max" | "reduce_min"
+        | "reduce_mul" | "reduce_or" | "reduce_xor" | "reverse" | "returnaddress"
+        | "set_rounding_mode" | "str_hash" | "str_lower" | "str_pascalcase" | "str_upper"
+        | "str_snakecase" | "volatile_load" | "wasm_memory_size" | "sprintf" | "syscall"
+        | "wstr16" | "wstr32" | "unaligned_load" => Some(1),
+        "add" | "sub" | "mul" | "div" | "min" | "max" | "sat_add" | "sat_sub" | "sat_mul"
+        | "sat_shl" | "copysign" | "mod" | "pow" | "pow_int" => Some(2),
+        "atomic_store"
+        | "atomic_fetch_add"
+        | "atomic_fetch_sub"
+        | "atomic_fetch_and"
+        | "atomic_fetch_or"
+        | "atomic_fetch_xor"
+        | "atomic_fetch_exchange"
+        | "atomic_fetch_max"
+        | "atomic_fetch_min"
+        | "atomic_fetch_inc_wrap"
+        | "atomic_fetch_dec_wrap" => Some(2),
+        "any_make" | "expect" | "int_to_mask" | "reduce_fadd" | "reduce_fmul" | "str_find"
+        | "veccomplt" | "veccomple" | "veccompgt" | "veccompge" | "veccompeq" | "veccompne"
+        | "volatile_store" | "wasm_memory_grow" | "swizzle" | "unaligned_store" => Some(2),
+        "memcpy" | "memcpy_inline" | "memset" | "memset_inline" | "memmove" | "fshl" | "fshr"
+        | "overflow_add" | "overflow_sub" | "overflow_mul" | "fma" | "fmuladd"
+        | "compare_exchange" => Some(3),
+        "expect_with_probability"
+        | "matrix_transpose"
+        | "prefetch"
+        | "select"
+        | "swizzle2"
+        | "gather"
+        | "masked_load"
+        | "masked_store"
+        | "scatter"
+        | "str_replace" => Some(3),
+        "matrix_mul" => Some(5),
+        _ => None,
+    }
+}
 
 impl Analyzer {
     /// Evaluate a `$$` constant or compile-time `$$` builtin to a `ConstVal`.
@@ -20,8 +72,14 @@ impl Analyzer {
         &mut self,
         name: &str,
         args: &[Expr],
+        invoked: bool,
         span: Span,
     ) -> Option<ConstVal> {
+        // Never fold an invalid invocation, even on the speculative
+        // constant path. The expression checker owns its diagnostic.
+        if invoked == is_const_name(name) {
+            return None;
+        }
         let expanded_buf: Vec<Expr>;
         let args: &[Expr] = if args
             .iter()
@@ -328,7 +386,30 @@ impl Analyzer {
         }
     }
 
-    pub(crate) fn check_builtin(&mut self, name: &str, args: &[Expr], span: Span) -> TypedExpr {
+    pub(crate) fn check_builtin(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        invoked: bool,
+        span: Span,
+    ) -> TypedExpr {
+        if invoked == is_const_name(name) {
+            if invoked {
+                self.err(
+                    span,
+                    "This value cannot be invoked, did you accidentally add ()?",
+                );
+            } else if builtin_min_arity(name).is_some() {
+                self.err(span, "A builtin must be followed by ().");
+            } else {
+                self.err(span, format!("Unsupported builtin '{name}'."));
+            }
+            return TypedExpr {
+                kind: TypedExprKind::Const(ConstVal::Int(0)),
+                ty: TypeId::INT,
+                span,
+            };
+        }
         // Expand variadic macro splats (`...$vaarg`) in builtin arguments.
         let expanded_buf: Vec<Expr>;
         let args: &[Expr] = if args
@@ -439,7 +520,7 @@ impl Analyzer {
             } else {
                 TypeId::UINT
             };
-            let units = match self.eval_builtin_const(name, args, span) {
+            let units = match self.eval_builtin_const(name, args, invoked, span) {
                 Some(ConstVal::List(units)) => units,
                 _ => {
                     self.err(
@@ -467,7 +548,7 @@ impl Analyzer {
 
         // 3. Compile-time `$$` constants & string utilities
         let before_eval = self.errors.len();
-        if let Some(cv) = self.eval_builtin_const(name, args, span) {
+        if let Some(cv) = self.eval_builtin_const(name, args, invoked, span) {
             if matches!(cv, ConstVal::String(_)) {
                 return self.materialize_const_val(cv, None, None, span);
             }
@@ -1913,38 +1994,7 @@ impl Analyzer {
         let mut targs: Vec<TypedExpr> = args.iter().map(|a| self.check_expr(a, None)).collect();
 
         // Enforce required minimum arity before lowering so IRgen never indexes OOB.
-        let min_arity: Option<usize> = match name {
-            "trap" | "unreachable" | "breakpoint" => Some(0),
-            "abs" | "neg" | "sqrt" | "floor" | "ceil" | "trunc" | "round" | "roundeven"
-            | "rint" | "nearbyint" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sinh"
-            | "cosh" | "tanh" | "exp" | "exp2" | "exp10" | "log" | "log2" | "log10" | "clz"
-            | "ctz" | "popcount" | "bswap" | "bitreverse" | "atomic_load" => Some(1),
-            "add"
-            | "sub"
-            | "mul"
-            | "div"
-            | "min"
-            | "max"
-            | "sat_add"
-            | "sat_sub"
-            | "sat_mul"
-            | "sat_shl"
-            | "copysign"
-            | "mod"
-            | "pow"
-            | "atomic_store"
-            | "atomic_fetch_add"
-            | "atomic_fetch_sub"
-            | "atomic_fetch_and"
-            | "atomic_fetch_or"
-            | "atomic_fetch_xor"
-            | "atomic_fetch_exchange" => Some(2),
-            "memcpy" | "memcpy_inline" | "memset" | "memset_inline" | "memmove" | "fshl"
-            | "fshr" | "overflow_add" | "overflow_sub" | "overflow_mul" | "fma" | "fmuladd"
-            | "compare_exchange" => Some(3),
-            _ => None,
-        };
-        if let Some(need) = min_arity
+        if let Some(need) = builtin_min_arity(name)
             && targs.len() < need
         {
             self.err(

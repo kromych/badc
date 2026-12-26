@@ -611,9 +611,11 @@ impl Analyzer {
                     _ => None,
                 }
             }
-            ExprKind::BuiltinCall { name, args, .. } => {
-                self.eval_builtin_const(name, args, expr.span)
-            }
+            ExprKind::BuiltinCall {
+                name,
+                args,
+                invoked,
+            } => self.eval_builtin_const(name, args, *invoked, expr.span),
             ExprKind::Call { callee, args, .. } => self.eval_const_call_expr(callee, args, expr),
             ExprKind::Lengthof(sub) => {
                 if let ExprKind::InitList(elems) = &sub.kind
@@ -1597,8 +1599,12 @@ impl Analyzer {
                 let rty = elem.unwrap_or_else(|| self.const_default_type(&cv));
                 Some((rty, cv))
             }
-            ExprKind::BuiltinCall { name, args, .. } => {
-                let cv = self.eval_builtin_const(name, args, expr.span)?;
+            ExprKind::BuiltinCall {
+                name,
+                args,
+                invoked,
+            } => {
+                let cv = self.eval_builtin_const(name, args, *invoked, expr.span)?;
                 if matches!(name.as_str(), "wstr16" | "wstr32")
                     && let ConstVal::List(ref items) = cv
                 {

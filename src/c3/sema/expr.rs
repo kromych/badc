@@ -44,10 +44,14 @@ impl Analyzer {
         } = &base.kind
             && !is_const_name(name)
         {
-            self.err(
-                base.span,
-                "Builtin functions have neither methods nor fields.",
-            );
+            if super::builtins::builtin_min_arity(name).is_some() {
+                self.err(
+                    base.span,
+                    "Builtin functions have neither methods nor fields.",
+                );
+            } else {
+                self.err(base.span, format!("Unsupported builtin '{name}'."));
+            }
             return Some(TypedExpr {
                 kind: TypedExprKind::Const(ConstVal::Int(0)),
                 ty: TypeId::INT,
@@ -457,7 +461,11 @@ impl Analyzer {
                     }
                 }
             }
-            ExprKind::BuiltinCall { name, args, .. } => self.check_builtin(name, args, span),
+            ExprKind::BuiltinCall {
+                name,
+                args,
+                invoked,
+            } => self.check_builtin(name, args, *invoked, span),
             ExprKind::CtDefined(_)
             | ExprKind::CtStringify(_)
             | ExprKind::CtEval(_)

@@ -2514,6 +2514,16 @@ impl Analyzer {
 
     pub(crate) fn resolve_typeof_preserving_fn(&mut self, e: &crate::c3::ast::Expr) -> TypeId {
         use crate::c3::ast::{ExprKind, UnaryOp};
+        if let ExprKind::BuiltinCall {
+            name,
+            invoked: false,
+            ..
+        } = &e.kind
+            && super::builtins::builtin_min_arity(name).is_some()
+        {
+            self.err(e.span, "A builtin function has no defined type.");
+            return TypeId::INT;
+        }
         let inner = match &e.kind {
             ExprKind::Unary {
                 op: UnaryOp::AddrOf,

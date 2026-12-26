@@ -1469,6 +1469,52 @@ fn explicit_casts_require_a_rule_for_the_type_pair() {
 }
 
 #[test]
+fn builtin_names_and_invocations_have_distinct_compile_time_semantics() {
+    analyze(
+        r#"
+        $assert $defined($$sin);
+        $assert !$defined($$bas);
+        $assert $defined($$veccompeq, $$str_upper, $$atomic_fetch_add, $$sysclock);
+        $assert $defined($$sin(1.0));
+        $assert !$defined($$LINE());
+        $assert $defined($$LINE, $$DATE);
+        const VALUE = $$rnd();
+        fn void f() {
+            $Typeof($$sysclock()) t = $$sysclock();
+            $assert $defined($$FUNCTION);
+            (void)&$$FUNCTION;
+            $if false: $$trap; $endif
+        }
+        "#,
+    )
+    .expect("an existence probe can name a function without calling it");
+    for (src, message) in [
+        (
+            "fn void f() { $$trap; }",
+            "A builtin must be followed by ().",
+        ),
+        (
+            "fn void f() { $$sin; }",
+            "A builtin must be followed by ().",
+        ),
+        ("const VALUE = $$rnd;", "A builtin must be followed by ()."),
+        (
+            "fn void f() { $Typeof($$sysclock) x; }",
+            "A builtin function has no defined type.",
+        ),
+        ("fn void f() { $$bas.item; }", "Unsupported builtin 'bas'."),
+        ("const VALUE = $$TIME();", "This value cannot be invoked"),
+        (
+            "fn void f() { (void)$$FILE(1); }",
+            "This value cannot be invoked",
+        ),
+    ] {
+        let errors = analyze(src).expect_err(src);
+        assert!(errors[0].message.starts_with(message), "{src}: {errors:?}");
+    }
+}
+
+#[test]
 fn builtin_members_are_checked_before_the_if_body_layout() {
     let src = "module std::test;\nfn int main()\n{\n    if ($$veccompne.type == int::typeid)\n    return 0;\n}";
     let errors = analyze(src).expect_err("a builtin has no fields");

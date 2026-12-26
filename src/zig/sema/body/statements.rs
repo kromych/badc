@@ -487,11 +487,12 @@ impl<'a> FnAnalyzer<'a> {
         op: AssignOp,
         rhs: ExprId,
         span: Span,
+        out: &mut Vec<HirStmt>,
     ) -> Option<HirExpr> {
         let dst = self.check_pointer_operand(base)?;
         let ty = match &dst {
             PointerOperand::Runtime(h) => h.ty,
-            PointerOperand::Comptime(v) => v.ty,
+            PointerOperand::Comptime(v, _) => v.ty,
         };
         let TypeKind::Pointer(p) = self.sema.types.get(ty).clone() else {
             self.sema
@@ -517,7 +518,15 @@ impl<'a> FnAnalyzer<'a> {
                     },
                 });
             }
-            PointerOperand::Comptime(cv) => cv,
+            PointerOperand::Comptime(cv, checked) => {
+                if let Some(call) = checked {
+                    out.push(HirStmt::Expr(Self::after_operand(
+                        *call,
+                        self.void_expr(span),
+                    )));
+                }
+                cv
+            }
         };
         if let Some(i) = index {
             let at = self.expr_span(i);
@@ -790,7 +799,7 @@ impl<'a> FnAnalyzer<'a> {
                     && !self.stores_into_comptime_var(*lhs)
                     && self.comptime_var_dest(base)
                 {
-                    let Some(h) = self.indirect_store(base, index, *op, *rhs, span) else {
+                    let Some(h) = self.indirect_store(base, index, *op, *rhs, span, out) else {
                         return;
                     };
                     h

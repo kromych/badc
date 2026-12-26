@@ -255,7 +255,9 @@ impl<'a> FnAnalyzer<'a> {
                 break;
             };
 
-            if p_is_comptime {
+            // An inlined body can consume a pointer to comptime storage
+            // even when its parameter has an ordinary pointer type.
+            if p_is_comptime || inline && self.comptime_reference(ae) {
                 let env = self.current_comptime_env();
                 let diags = self.sema.reports;
                 let cv = (self.sema)
@@ -300,7 +302,7 @@ impl<'a> FnAnalyzer<'a> {
 
         // An inline call may have run-time side effects and yield a type.
         if inline && let Some(body) = fdecl.body {
-            return self.inline_call(key, proto, body, &arg_specs, runtime_args, span);
+            return self.inline_call(key, proto, body, &arg_specs, runtime_args, pos);
         }
         let eval_ret_ty =
             self.sema
@@ -370,8 +372,9 @@ impl<'a> FnAnalyzer<'a> {
         body: ExprId,
         specs: &[(TypeId, Option<TypedComptime>)],
         args: Vec<HirExpr>,
-        span: Span,
+        pos: CallPos,
     ) -> HirExpr {
+        let span = pos.span;
         // As an instantiation, an analysis that failed inlines nothing more.
         if self.sema.unit_failed == Some(true) {
             return self.void_expr(span);
@@ -410,6 +413,8 @@ impl<'a> FnAnalyzer<'a> {
         self.inlined.push(InlineFrame {
             key: key.clone(),
             comptime_args,
+            pointer_operand: pos.pointer_operand,
+            comptime_pointer: None,
             label,
             call,
         });
@@ -452,7 +457,20 @@ impl<'a> FnAnalyzer<'a> {
             stmts.push(HirStmt::Expr(end));
         }
         let popped = self.leave_body(caller);
-        self.inlined.pop();
+        let frame = self.inlined.pop().unwrap();
+        if let Some(at) = frame.comptime_pointer
+            && popped.breaks.len() > 1
+        {
+            self.sema.err_with_notes(
+                frame.key.file,
+                at,
+                "runtime value contains reference to comptime var",
+                vec![(
+                    at,
+                    "comptime var pointers are not available at runtime".into(),
+                )],
+            );
+        }
         self.finish_block(popped, Some(label), true, stmts, span)
     }
 

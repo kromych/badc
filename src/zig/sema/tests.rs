@@ -1708,3 +1708,26 @@ pub fn main() u8 {
 "#;
     analyze_source(src).unwrap();
 }
+
+#[test]
+fn an_inline_pointer_cannot_merge_comptime_storage_at_runtime() {
+    let src = r#"
+var byte: u8 = 0;
+var flag: bool = false;
+inline fn same(comptime p: *u8) *u8 {
+    if (flag) return p;
+    return &byte;
+}
+pub fn main() u8 {
+    comptime var a: u8 = 0;
+    same(&a).* = 42;
+    return byte;
+}
+"#;
+    let errors = analyze_source(src).unwrap_err();
+    assert_eq!(
+        errors[0].message,
+        "runtime value contains reference to comptime var"
+    );
+    assert_eq!(errors[0].span.start as usize, src.find("p;").unwrap());
+}

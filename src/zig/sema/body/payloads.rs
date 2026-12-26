@@ -182,6 +182,7 @@ impl<'a> FnAnalyzer<'a> {
                     span,
                     lparen,
                     inline: None,
+                    pointer_operand: false,
                 };
                 self.call_fn_template(&key, None, &args, None, pos)
             }

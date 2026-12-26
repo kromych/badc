@@ -772,14 +772,18 @@ impl<'a> FnAnalyzer<'a> {
             .unwrap_or(TypeId::U64);
         let ptr = match self.check_pointer_operand(args[1]) {
             Some(PointerOperand::Runtime(h)) => h,
-            Some(PointerOperand::Comptime(cv)) => {
+            Some(PointerOperand::Comptime(cv, checked)) => {
                 self.sema.ensure_type_laid_out(ty);
                 let result = self
                     .sema
                     .eval_atomic_pointer(site, &mut frame, name, args, ty, cv);
-                return match result {
+                let h = match result {
                     Some(v) => self.comptime_to_hir(v, None, span),
                     None => self.void_expr(span),
+                };
+                return match checked {
+                    Some(call) => Self::after_operand(*call, h),
+                    None => h,
                 };
             }
             None => return self.void_expr(span),
@@ -1271,7 +1275,7 @@ impl<'a> FnAnalyzer<'a> {
                 let src_target = if name == "memset" {
                     let ty = match &dst {
                         PointerOperand::Runtime(h) => h.ty,
-                        PointerOperand::Comptime(v) => v.ty,
+                        PointerOperand::Comptime(v, _) => v.ty,
                     };
                     let Some(elem) =
                         self.sema
@@ -1284,7 +1288,7 @@ impl<'a> FnAnalyzer<'a> {
                     None
                 };
                 let dst = match dst {
-                    PointerOperand::Comptime(v) => {
+                    PointerOperand::Comptime(v, checked) => {
                         if let Some(src) = self.eval_comptime_checked(args[1], src_target, span) {
                             if name == "memset" {
                                 self.sema.exec_comptime_memset(&v, &src);
@@ -1292,7 +1296,11 @@ impl<'a> FnAnalyzer<'a> {
                                 self.sema.exec_comptime_memcpy(&v, &src);
                             }
                         }
-                        return self.void_expr(span);
+                        let h = self.void_expr(span);
+                        return match checked {
+                            Some(call) => Self::after_operand(*call, h),
+                            None => h,
+                        };
                     }
                     PointerOperand::Runtime(h) => h,
                 };

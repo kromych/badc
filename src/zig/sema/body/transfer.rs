@@ -67,6 +67,25 @@ impl<'a> FnAnalyzer<'a> {
             self.sema.err_with_notes(self.file, span, msg, note);
         }
         let val = val_expr.map(|ve| {
+            // Keep a pointer to comptime storage typed until its immediate
+            // consumer, without turning it into a runtime address.
+            if self.inlined.last().is_some_and(|f| f.pointer_operand) && self.comptime_reference(ve)
+            {
+                let Some(cv) = self.eval_comptime_checked(ve, Some(self.ret_ty), span) else {
+                    return (self.void_expr(span), false);
+                };
+                let cv = self.sema.coerce_comptime(self.file, span, cv, self.ret_ty);
+                let at = self.expr_span(ve);
+                self.inlined.last_mut().unwrap().comptime_pointer = Some(at);
+                return (
+                    HirExpr {
+                        kind: HirExprKind::Comptime(cv.val),
+                        ty: cv.ty,
+                        span,
+                    },
+                    false,
+                );
+            }
             let raw = self.check_expr(ve, Some(self.ret_ty));
             // As Zig's `ret_is_non_err`, an operand that cannot be an error
             // runs no errdefer, which is then never analyzed.

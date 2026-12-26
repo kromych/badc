@@ -9189,6 +9189,7 @@ var byte: u8 = 0;
 var buffer: [1]u8 = .{ 0 };
 inline fn indirect(comptime p: *u8) *u8 {
     p.* += 1;
+    byte += 1;
     return &byte;
 }
 inline fn array(comptime p: *u8) *[1]u8 {
@@ -9205,7 +9206,32 @@ fn run(n: u8) u8 {
     comptime if (count != 5) @compileError("repeated destination");
     return byte + buffer[0];
 }
-pub fn main() u8 { return run(20); }
+pub fn main() u8 { return run(19); }
+"#;
+    run_zig_both(src, 42);
+}
+
+#[test]
+fn an_inline_comptime_pointer_result_preserves_the_calls_runtime_effects() {
+    let src = r#"
+var calls: u8 = 0;
+inline fn same(comptime p: *u8) *u8 {
+    calls += 1;
+    return p;
+}
+inline fn buf(p: *[1]u8) *[1]u8 {
+    calls += 1;
+    return p;
+}
+pub fn main() u8 {
+    comptime var byte: u8 = 0;
+    comptime var data = [_]u8{0};
+    same(&byte).* = 12;
+    @atomicStore(u8, same(&byte), 17, .seq_cst);
+    @memset(buf(&data), 22);
+    comptime if (byte != 17 or data[0] != 22) @compileError("store lost");
+    return byte + data[0] + calls;
+}
 "#;
     run_zig_both(src, 42);
 }

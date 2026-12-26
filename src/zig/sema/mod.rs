@@ -197,6 +197,8 @@ pub(crate) struct CallPos {
     pub span: Span,
     pub lparen: u32,
     pub inline: Option<bool>,
+    /// A consumer will use the returned pointer before lowering to runtime.
+    pub pointer_operand: bool,
 }
 
 /// The value of a `std.builtin.CallModifier`.

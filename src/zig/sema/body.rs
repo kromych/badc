@@ -37,7 +37,7 @@ mod transfer;
 /// A checked pointer operand may address mutable comptime storage or
 /// designate an ordinary runtime address, including a mutable global.
 enum PointerOperand {
-    Comptime(TypedComptime),
+    Comptime(TypedComptime, Option<Box<HirExpr>>),
     Runtime(HirExpr),
 }
 
@@ -138,6 +138,9 @@ pub struct FnAnalyzer<'a> {
 struct InlineFrame {
     key: FnTemplateKey,
     comptime_args: bool,
+    pointer_operand: bool,
+    /// The span of a comptime pointer that may not cross a runtime merge.
+    comptime_pointer: Option<Span>,
     label: u32,
     /// Where the call is, in the file of the function analyzed.
     call: Span,
@@ -909,7 +912,33 @@ impl<'a> FnAnalyzer<'a> {
         // Passing a comptime pointer to a function does not force that
         // function to return the same pointer. Inspect the actual value.
         let span = self.expr_span(expr);
-        let cv = self.eval_comptime_checked(expr, None, span)?;
+        let (cv, checked) = if let ExprKind::Call {
+            callee,
+            args,
+            lparen,
+        } = self.sema.files[self.file.0 as usize]
+            .ast
+            .expr(expr)
+            .kind
+            .clone()
+        {
+            // An inline call can address comptime storage and still perform
+            // runtime operations. Keep the checked call and its effects.
+            let inline = self.sema.call_inline.get(&(self.file, expr)).copied();
+            let pos = CallPos {
+                span,
+                lparen,
+                inline,
+                pointer_operand: true,
+            };
+            let h = self.check_call(callee, &args, None, pos);
+            let Some(v) = self.known_operand(&h) else {
+                return Some(PointerOperand::Runtime(h));
+            };
+            (v, Some(h))
+        } else {
+            (self.eval_comptime_checked(expr, None, span)?, None)
+        };
         let storage = match &cv.val {
             ComptimeVal::Ptr(ComptimePtr::Slot { slot, .. })
             | ComptimeVal::Slice {
@@ -919,9 +948,9 @@ impl<'a> FnAnalyzer<'a> {
             _ => false,
         };
         Some(if storage {
-            PointerOperand::Comptime(cv)
+            PointerOperand::Comptime(cv, checked.map(Box::new))
         } else {
-            PointerOperand::Runtime(self.comptime_to_hir(cv, None, span))
+            PointerOperand::Runtime(checked.unwrap_or_else(|| self.comptime_to_hir(cv, None, span)))
         })
     }
 
@@ -1600,6 +1629,7 @@ impl<'a> FnAnalyzer<'a> {
                     span,
                     lparen,
                     inline,
+                    pointer_operand: false,
                 };
                 self.check_call(callee, &args, target_ty, pos)
             }

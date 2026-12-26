@@ -142,3 +142,57 @@ fn generated_entry_and_test_wrappers_use_the_builder_frame() {
         assert_eq!(entry.synthetic_base, 0);
     }
 }
+
+#[test]
+fn only_private_argument_copies_are_reusable_after_a_call() {
+    let src = r#"
+        struct Boxed { long a; long b; long c; long d; }
+        fn long consume(Boxed copy, Boxed* source) {
+            copy.a++;
+            source.b++;
+            return copy.a + source.b;
+        }
+        fn int main() {
+            Boxed item = { 7, 0, 0, 0 };
+            long a = consume(item, &item);
+            long b = consume(item, &item);
+            long c = consume(item, &item);
+            long d = consume(item, &item);
+            return (int)(a + b + c + d + item.a - 7);
+        }
+    "#;
+    assert_eq!(run_all(src), 42);
+    for target in [
+        Target::LinuxAarch64,
+        Target::WindowsX64,
+        Target::WindowsAarch64,
+    ] {
+        let opts = CompileOptions::default()
+            .with_target(target)
+            .with_stdlib(false);
+        let prog = compile_source_with_options(src, &opts).unwrap();
+        let mut funcs = ssa::bodies::prebuilt(&prog).to_vec();
+        let caller = funcs
+            .iter()
+            .find(|f| {
+                f.insts
+                    .iter()
+                    .any(|inst| matches!(inst, Inst::LifetimeEnd(_)))
+            })
+            .expect("caller owns ABI copies");
+        let pc = caller.ent_pc;
+        let copies: Vec<_> = caller
+            .insts
+            .iter()
+            .filter_map(|inst| match inst {
+                Inst::LifetimeEnd(slot) => Some(*slot),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(copies.len(), 4, "{target:?}");
+        let moves = ssa::slot_coalesce::run(&mut funcs, true, Default::default());
+        for slot in copies {
+            assert_eq!(moves[&pc].get(slot), Some(None), "{target:?}");
+        }
+    }
+}

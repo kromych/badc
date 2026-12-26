@@ -181,6 +181,27 @@ fn type_queries_use_the_capitalized_typeof_keyword() {
 }
 
 #[test]
+fn recursive_requirements_stop_at_the_function_declaration() {
+    for src in [
+        "<* @require test(3) *>\nfn void? test(int a) {}",
+        "<* @require test(a) *>\nfn bool test(int a) => true;",
+        "<* @require other(3) *>\nfn bool test(int a) => true;\n\
+         <* @require test(3) *>\nfn bool other(int a) => true;",
+    ] {
+        let errors = analyze(src).expect_err(src);
+        let mut cycles = errors.iter().filter(|e| {
+            e.message
+                .starts_with("Contract resolution exceeded the maximum depth")
+        });
+        let first = cycles.next().expect("recursive requirement");
+        assert_eq!(first.span.start as usize, src.find("test(int").unwrap());
+        assert!(cycles.next().is_none(), "{errors:?}");
+    }
+    analyze("<* @require a >= 0 *>\nfn int count(int a) => a ? count(a - 1) : 0;")
+        .expect("ordinary recursion is outside the requirement");
+}
+
+#[test]
 fn function_declarations_in_source_files_require_a_body_or_extern() {
     for (src, name) in [
         ("fn int abs(int x); fn int main() => abs(-3) - 3;", "abs"),

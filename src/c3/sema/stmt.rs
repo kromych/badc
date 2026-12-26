@@ -577,9 +577,11 @@ impl Analyzer {
                     }
                 }
             }
+            self.active_requires.push(fid);
             for c in decl.contracts.iter().filter(|c| !c.is_ensure) {
                 body.push(self.check_contract_assert(c));
             }
+            self.active_requires.pop();
         }
         let is_void_like = sig.ret == TypeId::VOID
             || (self.types.is_optional(sig.ret)

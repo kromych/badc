@@ -341,6 +341,29 @@ impl Analyzer {
         if sig.requires.is_empty() {
             return;
         }
+        if let Some(start) = self.active_requires.iter().position(|id| *id == fid) {
+            // A nested call in a requirement can re-enter this check.
+            // The cycle is a declaration error, even if the caller later
+            // discards diagnostics from a speculative constant fold.
+            let (unit, at) = self
+                .pending_fn_bodies
+                .iter()
+                .find(|(_, _, id, _)| *id == fid)
+                .map_or((self.cur_unit_idx, call_span), |(_, unit, _, decl)| {
+                    (*unit, decl.name_span)
+                });
+            let caller = core::mem::replace(&mut self.cur_unit_idx, unit);
+            self.fatal_err(
+                at,
+                "Contract resolution exceeded the maximum depth for this function; remaining contracts will be ignored.",
+            );
+            self.cur_unit_idx = caller;
+            // Report a cycle only once, including mutual recursion.
+            for id in &self.active_requires[start..] {
+                self.fn_sigs[id.0 as usize].requires.clear();
+            }
+            return;
+        }
         let mut bound_names: Vec<(String, Option<ConstVal>, Option<TypeId>)> = Vec::new();
         for (p, arg) in sig.params.iter().zip(final_args.iter()) {
             let Some(ref pname) = p.name else {
@@ -355,6 +378,7 @@ impl Analyzer {
         if bound_names.is_empty() {
             return;
         }
+        self.active_requires.push(fid);
         let saved_mod = core::mem::replace(&mut self.cur_mod, sig.module);
         for c in &sig.requires {
             if let Some(ref filter) = c.param_filter
@@ -390,6 +414,7 @@ impl Analyzer {
             }
         }
         self.cur_mod = saved_mod;
+        self.active_requires.pop();
         for (name, prev_v, prev_t) in bound_names.into_iter().rev() {
             if let Some(v) = prev_v {
                 self.ct_var_env.insert(name.clone(), v);

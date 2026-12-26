@@ -431,6 +431,8 @@ pub(crate) struct Analyzer {
     pub(crate) anon_sub_types: BTreeSet<TypeId>,
     pub(crate) faults: Vec<FaultInfo>,
     pub(crate) fn_sigs: Vec<FnSig>,
+    /// Function requirements being checked, across nested calls.
+    active_requires: Vec<FnId>,
     pub(crate) fn_links: BTreeMap<FnId, Vec<String>>,
     pub(crate) global_links: BTreeMap<GlobalId, Vec<String>>,
     pub(crate) extern_fns: Vec<ExternFnInfo>,
@@ -805,6 +807,7 @@ impl Analyzer {
             anon_sub_types: BTreeSet::new(),
             faults: Vec::new(),
             fn_sigs: Vec::new(),
+            active_requires: Vec::new(),
             fn_links: BTreeMap::new(),
             global_links: BTreeMap::new(),
             extern_fns: Vec::new(),

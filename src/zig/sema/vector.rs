@@ -1,6 +1,6 @@
 //! The operand types and lane indices shared by both paths of `@select` and `@shuffle`.
 use super::Sema;
-use super::comptime_val::{ComptimeVal, TypedComptime};
+use super::comptime_val::{ComptimeVal, TypedComptime, one_possible_value};
 use crate::zig::ast::{ExprId, PtrSize};
 use crate::zig::span::Span;
 use crate::zig::types::{FileId, TypeId, TypeKind};
@@ -73,10 +73,14 @@ impl Sema {
         let (elem_at, pred_at) = (self.expr_span(file, args[0]), self.expr_span(file, args[1]));
         self.check_lane_type(file, elem_at, elem)?;
         let len = self.vector_len(file, pred_at, pred, None)?;
-        Some((
-            self.types.intern_vector(len, TypeId::BOOL),
-            self.types.intern_vector(len, elem),
-        ))
+        // The mask is coerced lane by lane. An empty mask has no
+        // conversions and its expression still has to run.
+        let mask = if len == 0 {
+            pred
+        } else {
+            self.types.intern_vector(len, TypeId::BOOL)
+        };
+        Some((mask, self.types.intern_vector(len, elem)))
     }
 
     pub(super) fn shuffle_plan(
@@ -148,11 +152,65 @@ impl Sema {
             mask: indices,
         })
     }
+
+    /// Even an undefined lane has the element's only value when its type
+    /// has just one. Validate the mask and operands before folding.
+    pub(super) fn fold_shuffle(
+        &self,
+        plan: &Shuffle,
+        a: &TypedComptime,
+        b: &TypedComptime,
+    ) -> Option<TypedComptime> {
+        if let Some(value) = one_possible_value(&self.types, plan.result) {
+            return Some(TypedComptime::new(plan.result, value));
+        }
+        let mut out = Vec::with_capacity(plan.mask.len());
+        for &m in &plan.mask {
+            let v = match m {
+                Some(i) if i >= 0 => lane(&a.val, i as usize)?.clone(),
+                Some(i) => lane(&b.val, !i as usize)?.clone(),
+                None => ComptimeVal::Undef,
+            };
+            out.push(v);
+        }
+        Some(TypedComptime::new(plan.result, ComptimeVal::Vector(out)))
+    }
+
+    pub(super) fn fold_select(
+        &self,
+        result: TypeId,
+        pred: &TypedComptime,
+        a: &TypedComptime,
+        b: &TypedComptime,
+    ) -> Option<TypedComptime> {
+        if let Some(value) = one_possible_value(&self.types, result) {
+            return Some(TypedComptime::new(result, value));
+        }
+        if [pred, a, b].iter().any(|v| v.val.holds_runtime()) {
+            return Some(TypedComptime::new(result, ComptimeVal::RuntimeValue));
+        }
+        let ComptimeVal::Vector(pv) = &pred.val else {
+            return Some(TypedComptime::new(result, ComptimeVal::Undef));
+        };
+        let mut out = Vec::with_capacity(pv.len());
+        for (i, p) in pv.iter().enumerate() {
+            let v = match p {
+                ComptimeVal::Undef => ComptimeVal::Undef,
+                ComptimeVal::Bool(take_a) => {
+                    let selected = if *take_a { a } else { b };
+                    lane(&selected.val, i)?.clone()
+                }
+                _ => return None,
+            };
+            out.push(v);
+        }
+        Some(TypedComptime::new(result, ComptimeVal::Vector(out)))
+    }
 }
 
 /// Coercion has already checked the length and element type. A wholly
 /// undefined vector has no element list to index.
-pub(super) fn lane(value: &ComptimeVal, index: usize) -> Option<&ComptimeVal> {
+fn lane(value: &ComptimeVal, index: usize) -> Option<&ComptimeVal> {
     match value {
         ComptimeVal::Vector(v) => v.get(index),
         ComptimeVal::Undef | ComptimeVal::RuntimeValue => Some(value),

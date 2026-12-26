@@ -459,7 +459,21 @@ impl<'a> FnAnalyzer<'a> {
                 };
                 let v = self.check_expr(args[0], None);
                 let at = self.sema.files[self.file.0 as usize].ast.expr(args[0]).span;
+                let cp = self.sema.checkpoint();
                 self.sema.check_bitcast(self.file, span, at, v.ty, dst);
+                if self.sema.reported_since(cp) {
+                    return self.void_expr(span);
+                }
+                // A later integer coercion depends on the value *after*
+                // the sign bit has been reinterpreted at the given width.
+                if matches!(self.sema.types.get(v.ty), TypeKind::Int { .. })
+                    && matches!(self.sema.types.get(dst), TypeKind::Int { .. })
+                    && let Some(value) = self.known_operand(&v)
+                    && !matches!(value.val, ComptimeVal::Undef)
+                {
+                    let result = self.sema.comptime_bitcast(value, dst);
+                    return Self::after_operand(v, self.folded_operand(result, span));
+                }
                 HirExpr {
                     kind: HirExprKind::Cast {
                         kind: HirCastKind::BitCast,
@@ -890,13 +904,22 @@ impl<'a> FnAnalyzer<'a> {
                 else {
                     return self.void_expr(span);
                 };
+                let a = self.coerce_hir(a, plan.a);
+                let b = self.coerce_hir(b, plan.b);
+                if let Some(av) = self.known_operand(&a)
+                    && let Some(bv) = self.known_operand(&b)
+                    && let Some(value) = self.sema.fold_shuffle(&plan, &av, &bv)
+                {
+                    let h = self.folded_operand(value, span);
+                    return Self::after_operand(a, Self::after_operand(b, h));
+                }
                 // Undefined mask lanes can use any value. The lowerer skips
                 // a lane of the first input when that input is empty.
                 let mask = plan.mask.into_iter().map(|m| m.unwrap_or(0)).collect();
                 return HirExpr {
                     kind: HirExprKind::Shuffle {
-                        a: Box::new(self.coerce_hir(a, plan.a)),
-                        b: Box::new(self.coerce_hir(b, plan.b)),
+                        a: Box::new(a),
+                        b: Box::new(b),
                         mask,
                     },
                     ty: plan.result,
@@ -915,11 +938,24 @@ impl<'a> FnAnalyzer<'a> {
                 let pred = self.coerce_hir(pred, mask);
                 let a = self.check_expr(args[2], None);
                 let b = self.check_expr(args[3], None);
+                let a = self.coerce_hir(a, result);
+                let b = self.coerce_hir(b, result);
+                if let Some(pv) = self.known_operand(&pred)
+                    && let Some(av) = self.known_operand(&a)
+                    && let Some(bv) = self.known_operand(&b)
+                    && let Some(value) = self.sema.fold_select(result, &pv, &av, &bv)
+                {
+                    let h = self.folded_operand(value, span);
+                    return Self::after_operand(
+                        pred,
+                        Self::after_operand(a, Self::after_operand(b, h)),
+                    );
+                }
                 return HirExpr {
                     kind: HirExprKind::Select {
                         pred: Box::new(pred),
-                        a: Box::new(self.coerce_hir(a, result)),
-                        b: Box::new(self.coerce_hir(b, result)),
+                        a: Box::new(a),
+                        b: Box::new(b),
                     },
                     ty: result,
                     span,

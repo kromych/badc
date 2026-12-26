@@ -1052,6 +1052,51 @@ fn mul_add_checks_later_operands_even_when_the_first_is_runtime_known() {
 }
 
 #[test]
+fn zero_bit_vector_operations_have_a_single_result() {
+    analyze_source(
+        r#"
+        comptime {
+            const p = @Vector(2, bool){ false, true };
+            const a = @select(u0, p, undefined, undefined);
+            const b = @shuffle(u0, a, a, @Vector(2, i32){ undefined, -1 });
+            if (a[0] != 0 or a[1] != 0 or b[0] != 0 or b[1] != 0) unreachable;
+        }
+        export fn probe() void {
+            var m = @Vector(0, i32){};
+            _ = &m;
+            const r = @select(i32, m, m, m);
+            comptime if (@as(u0, @bitCast(r)) != 0) unreachable;
+        }
+        "#,
+    )
+    .unwrap();
+    let errors = analyze_source(
+        "comptime { const v = @Vector(1, u0){0}; _ = @shuffle(u0, v, v, [1]i32{1}); }",
+    )
+    .unwrap_err();
+    assert!(errors[0].message.contains("out-of-bounds index"));
+}
+
+#[test]
+fn an_integer_bitcast_retains_its_checked_value_for_later_coercions() {
+    for (bits, accepted) in [("0x123456789a", true), ("0x8000000000", false)] {
+        let src = format!(
+            "fn take(comptime T: type, v: T) T {{ return @byteSwap(v); }}
+             export fn probe() u64 {{
+                return take(u40, @as(i40, @bitCast(@as(u40, {bits}))));
+             }}"
+        );
+        let result = analyze_source(&src);
+        if accepted {
+            result.unwrap();
+        } else {
+            let errors = result.unwrap_err();
+            assert!(errors[0].message.contains("u40"), "{errors:?}");
+        }
+    }
+}
+
+#[test]
 fn vector_selection_checks_operands_at_comptime_and_runtime() {
     for (call, message) in [
         (

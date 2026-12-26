@@ -1350,16 +1350,7 @@ impl Sema {
                 let (a_at, b_at) = (self.expr_span(file, args[1]), self.expr_span(file, args[2]));
                 let a = self.coerce_comptime(file, a_at, a, plan.a);
                 let b = self.coerce_comptime(file, b_at, b, plan.b);
-                let mut out = Vec::with_capacity(plan.mask.len());
-                for m in plan.mask {
-                    let v = match m {
-                        Some(i) if i >= 0 => super::vector::lane(&a.val, i as usize)?.clone(),
-                        Some(i) => super::vector::lane(&b.val, !i as usize)?.clone(),
-                        None => ComptimeVal::Undef,
-                    };
-                    out.push(v);
-                }
-                Some(TypedComptime::new(plan.result, ComptimeVal::Vector(out)))
+                self.fold_shuffle(&plan, &a, &b)
             }
             "select" => {
                 let elem = self.arg_type(file, cid, frame, args[0])?;
@@ -1371,25 +1362,7 @@ impl Sema {
                 let pred = self.coerce_comptime(file, p_at, pred, mask);
                 let a = self.coerce_comptime(file, a_at, a, result);
                 let b = self.coerce_comptime(file, b_at, b, result);
-                if [&pred, &a, &b].iter().any(|v| v.val.holds_runtime()) {
-                    return Some(TypedComptime::new(result, ComptimeVal::RuntimeValue));
-                }
-                let ComptimeVal::Vector(pv) = pred.val else {
-                    return Some(TypedComptime::new(result, ComptimeVal::Undef));
-                };
-                let mut out = Vec::with_capacity(pv.len());
-                for (i, p) in pv.into_iter().enumerate() {
-                    let v = match p {
-                        ComptimeVal::Undef => ComptimeVal::Undef,
-                        ComptimeVal::Bool(take_a) => {
-                            let selected = if take_a { &a } else { &b };
-                            super::vector::lane(&selected.val, i)?.clone()
-                        }
-                        _ => return None,
-                    };
-                    out.push(v);
-                }
-                Some(TypedComptime::new(result, ComptimeVal::Vector(out)))
+                self.fold_select(result, &pred, &a, &b)
             }
             "reduce" => {
                 let opt = options::REDUCE_OP;

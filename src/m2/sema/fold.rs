@@ -614,7 +614,7 @@ impl Sema {
                 ar.mul(br, f).sub(ai.mul(bi, f), f),
                 ar.mul(bi, f).add(ai.mul(br, f), f),
             ),
-            _ => {
+            Op::ComplexDiv => {
                 if br.is_zero() && bi.is_zero() {
                     self.error(ErrorKind::Semantic, span, "division by zero in constant");
                     return Err(NoConst::Reported);
@@ -635,6 +635,7 @@ impl Sema {
                     )
                 }
             }
+            _ => unreachable!("expected complex arithmetic"),
         };
         if !re.is_finite() || !im.is_finite() {
             self.error(
@@ -667,7 +668,8 @@ impl Sema {
             Op::SetSubset => ConstVal::Bool(subset()),
             Op::SetSuperset => ConstVal::Bool(superset()),
             Op::SetStrictSubset => ConstVal::Bool(subset() && !equal()),
-            _ => ConstVal::Bool(superset() && !equal()),
+            Op::SetStrictSuperset => ConstVal::Bool(superset() && !equal()),
+            _ => unreachable!("expected a set operation"),
         }
     }
 

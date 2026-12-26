@@ -1,4 +1,4 @@
-//! Multiword set construction, operations and tests.
+//! Set layout, construction, operations and tests.
 
 use super::{
     BinOp, FuncIrGen, LoadKind, M2TypeId, SsaBuilder, StoreKind, TypedBinaryOp, TypedExpr,
@@ -6,6 +6,14 @@ use super::{
 };
 
 impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
+    /// Semantic analysis has already checked the operand of a set operation.
+    /// Guessing a word count here could silently truncate a multiword value.
+    pub(super) fn set_layout(&self, ty: M2TypeId) -> (i128, i128, u32) {
+        self.types()
+            .set_info(ty)
+            .expect("set operation on a non-set type")
+    }
+
     fn emit_wide_set_set_bit(&mut self, base: ValueId, idx: ValueId, max_idx: i64) {
         let in_range = self.b.binop_imm(BinOp::Ule, idx, max_idx);
         let do_blk = self.b.new_block();
@@ -32,7 +40,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
         ty: M2TypeId,
         dst_addr: ValueId,
     ) {
-        let (slo, shi, words) = self.types().set_info(ty).unwrap_or((low, low + 63, 1));
+        let (slo, shi, words) = self.set_layout(ty);
         let max_idx = (shi - slo) as i64;
         self.b.mzero(dst_addr, words as i64 * 8, 8);
         for el in elements {
@@ -106,7 +114,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
         ty: M2TypeId,
         dst_addr: ValueId,
     ) {
-        let (_, _, words) = self.types().set_info(ty).unwrap_or((0, 63, 1));
+        let (_, _, words) = self.set_layout(ty);
         let laddr = self.emit_expr(lhs);
         let raddr = self.emit_expr(rhs);
         let idx_slot = self.b.alloc_synthetic_local();
@@ -150,7 +158,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
         ty: M2TypeId,
         dst_addr: ValueId,
     ) {
-        let (lo, hi, words) = self.types().set_info(ty).unwrap_or((0, 63, 1));
+        let (lo, hi, words) = self.set_layout(ty);
         let nbits = (hi - lo + 1).max(1) as u64;
         let saddr = self.emit_expr(operand);
         let idx_slot = self.b.alloc_synthetic_local();
@@ -196,11 +204,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
         dst_addr: ValueId,
     ) {
         let nbits = (bits as i64).max(1);
-        let (_, _, words) = self.types().set_info(ty).unwrap_or((
-            0,
-            nbits as i128 - 1,
-            (nbits as u32).div_ceil(64),
-        ));
+        let (_, _, words) = self.set_layout(ty);
         let bytes = (words as i64) * 8;
         let src_addr = self.emit_expr(set);
         let nv = self.emit_expr(shift);
@@ -439,7 +443,44 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
         self.b.switch_to(done);
     }
 
-    pub(super) fn emit_wide_set_cmp(
+    fn word_subset(&mut self, left: ValueId, right: ValueId) -> ValueId {
+        let inv = self.b.binop_imm(BinOp::Xor, right, -1);
+        let rem = self.b.binop(BinOp::And, left, inv);
+        self.b.binop_imm(BinOp::Eq, rem, 0)
+    }
+
+    pub(super) fn emit_set_cmp(
+        &mut self,
+        op: TypedBinaryOp,
+        left: ValueId,
+        right: ValueId,
+        ty: M2TypeId,
+    ) -> ValueId {
+        use TypedBinaryOp::*;
+        // The operands have already been evaluated in source order.
+        let (op, left, right) = match op {
+            SetSuperset => (SetSubset, right, left),
+            SetStrictSuperset => (SetStrictSubset, right, left),
+            _ => (op, left, right),
+        };
+        let (_, _, words) = self.set_layout(ty);
+        if words > 1 {
+            return self.emit_wide_set_cmp(op, left, right, words);
+        }
+        match op {
+            SetEq => self.b.binop(BinOp::Eq, left, right),
+            SetNe => self.b.binop(BinOp::Ne, left, right),
+            SetSubset => self.word_subset(left, right),
+            SetStrictSubset => {
+                let subset = self.word_subset(left, right);
+                let different = self.b.binop(BinOp::Ne, left, right);
+                self.b.binop(BinOp::And, subset, different)
+            }
+            _ => unreachable!("expected a set comparison"),
+        }
+    }
+
+    fn emit_wide_set_cmp(
         &mut self,
         op: TypedBinaryOp,
         laddr: ValueId,
@@ -451,7 +492,10 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
         let zero = self.b.imm(0);
         let one = self.b.imm(1);
         self.b.store_local(idx_slot, zero, StoreKind::I64);
-        let init_val = if op == TypedBinaryOp::SetNe {
+        // Strict inclusion needs at least one unequal word and no word
+        // violating inclusion. Track both in one pass over the set.
+        let strict = op == TypedBinaryOp::SetStrictSubset;
+        let init_val = if strict || op == TypedBinaryOp::SetNe {
             zero
         } else {
             one
@@ -474,19 +518,9 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
         let lw = self.b.load(lp, LoadKind::I64);
         let rw = self.b.load(rp, LoadKind::I64);
         let ok = match op {
-            TypedBinaryOp::SetEq => self.b.binop(BinOp::Eq, lw, rw),
-            TypedBinaryOp::SetNe => self.b.binop(BinOp::Eq, lw, rw),
-            TypedBinaryOp::SetSubset => {
-                let inv = self.b.binop_imm(BinOp::Xor, rw, -1);
-                let rem = self.b.binop(BinOp::And, lw, inv);
-                self.b.binop_imm(BinOp::Eq, rem, 0)
-            }
-            TypedBinaryOp::SetSuperset => {
-                let inv = self.b.binop_imm(BinOp::Xor, lw, -1);
-                let rem = self.b.binop(BinOp::And, rw, inv);
-                self.b.binop_imm(BinOp::Eq, rem, 0)
-            }
-            _ => unreachable!(),
+            TypedBinaryOp::SetEq | TypedBinaryOp::SetNe => self.b.binop(BinOp::Eq, lw, rw),
+            TypedBinaryOp::SetSubset | TypedBinaryOp::SetStrictSubset => self.word_subset(lw, rw),
+            _ => unreachable!("expected a set comparison"),
         };
         self.b.branch_zero(ok, fail, step);
         self.b.switch_to(fail);
@@ -498,6 +532,12 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
         self.b.store_local(res_slot, fail_val, StoreKind::I8);
         self.b.jmp(exit);
         self.b.switch_to(step);
+        if strict {
+            let seen = self.b.load_local(res_slot, LoadKind::U8);
+            let different = self.b.binop(BinOp::Ne, lw, rw);
+            let seen = self.b.binop(BinOp::Or, seen, different);
+            self.b.store_local(res_slot, seen, StoreKind::I8);
+        }
         let next = self.b.binop_imm(BinOp::Add, i, 1);
         self.b.store_local(idx_slot, next, StoreKind::I64);
         self.b.jmp(head);

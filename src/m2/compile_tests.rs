@@ -487,6 +487,36 @@ END ArraysAndSort.
     run_all_backends(src, 45);
 }
 
+/// Folded and run-time relations agree when the only differing bit is
+/// in the first or last word, and when a later word disproves inclusion.
+#[test]
+fn set_comparisons_use_the_declared_range() {
+    for high in [46, 146] {
+        let source = format!(
+            "MODULE Sets;
+TYPE S = SET OF [17..{high}];
+CONST
+  A = S{{17}};
+  B = S{{17, {high}}};
+  C = S{{{high}}};
+  proper = (A < B) AND (B > C) AND (A # C);
+VAR a, b, c: S; first, last: INTEGER;
+BEGIN
+  first := 17; last := {high};
+  a := S{{first}}; b := a; INCL(b, last);
+  c := b; EXCL(c, first);
+  IF (a # A) OR (b # B) OR (c # C) THEN HALT(1) END;
+  IF NOT proper OR NOT ((a < b) AND (b > c) AND (a # c)) THEN HALT(2) END;
+  IF (a < c) OR (c < a) OR (a > c) OR (c > a) THEN HALT(3) END;
+  IF (b < B) OR (b > B) OR NOT ((b <= B) AND (b >= B)) THEN HALT(4) END;
+  IF (b <= a) OR (c >= b) OR (a = c) THEN HALT(5) END;
+  HALT(42)
+END Sets."
+        );
+        run_all_backends(&source, 42);
+    }
+}
+
 #[test]
 fn exec_sets_packedsets_and_dynamic_ranges() {
     let src = "

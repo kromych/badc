@@ -3,9 +3,9 @@
 use super::super::types::PackedField;
 use super::{
     BinOp, F128, FuncIrGen, IntWidth, LoadKind, LocalStorage, M2TypeId, M2TypeKind, ModuleIrGen,
-    OpenArraySource, OpenDimLen, ParamStorage, RealWidth, StoreKind, TypedBinaryOp, TypedExpr,
-    TypedExprKind, TypedLValue, TypedLValueKind, TypedSetElem, TypedUnaryOp, UpvalueTarget,
-    ValueId, load_kind_for, store_kind_for,
+    OpenArraySource, OpenDimLen, ParamStorage, StoreKind, TypedBinaryOp, TypedExpr, TypedExprKind,
+    TypedLValue, TypedLValueKind, TypedSetElem, TypedUnaryOp, UpvalueTarget, ValueId,
+    load_kind_for, store_kind_for,
 };
 
 impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
@@ -410,9 +410,8 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                     }
                     TypedUnaryOp::SetComplement => {
                         let inv = self.b.binop_imm(BinOp::Xor, v, -1);
-                        if let Some((lo, hi, 1)) = self.types().set_info(expr.ty)
-                            && (hi - lo + 1) < 64
-                        {
+                        let (lo, hi, _) = self.set_layout(expr.ty);
+                        if hi - lo + 1 < 64 {
                             let mask = ((1u64 << ((hi - lo + 1) as u32)) - 1) as i64;
                             self.b.binop_imm(BinOp::And, inv, mask)
                         } else {
@@ -821,76 +820,12 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
             }
             TypedBinaryOp::SetInter => self.b.binop(BinOp::And, lv, rv),
             TypedBinaryOp::SetSymDiff => self.b.binop(BinOp::Xor, lv, rv),
-            TypedBinaryOp::SetEq => {
-                if let Some((_, _, words)) = self.types().set_info(lhs.ty)
-                    && words > 1
-                {
-                    self.emit_wide_set_cmp(TypedBinaryOp::SetEq, lv, rv, words)
-                } else {
-                    self.b.binop(BinOp::Eq, lv, rv)
-                }
-            }
-            TypedBinaryOp::SetNe => {
-                if let Some((_, _, words)) = self.types().set_info(lhs.ty)
-                    && words > 1
-                {
-                    self.emit_wide_set_cmp(TypedBinaryOp::SetNe, lv, rv, words)
-                } else {
-                    self.b.binop(BinOp::Ne, lv, rv)
-                }
-            }
-            TypedBinaryOp::SetSubset => {
-                if let Some((_, _, words)) = self.types().set_info(lhs.ty)
-                    && words > 1
-                {
-                    self.emit_wide_set_cmp(TypedBinaryOp::SetSubset, lv, rv, words)
-                } else {
-                    let inv = self.b.binop_imm(BinOp::Xor, rv, -1);
-                    let rem = self.b.binop(BinOp::And, lv, inv);
-                    self.b.binop_imm(BinOp::Eq, rem, 0)
-                }
-            }
-            TypedBinaryOp::SetSuperset => {
-                if let Some((_, _, words)) = self.types().set_info(lhs.ty)
-                    && words > 1
-                {
-                    self.emit_wide_set_cmp(TypedBinaryOp::SetSuperset, lv, rv, words)
-                } else {
-                    let inv = self.b.binop_imm(BinOp::Xor, lv, -1);
-                    let rem = self.b.binop(BinOp::And, rv, inv);
-                    self.b.binop_imm(BinOp::Eq, rem, 0)
-                }
-            }
-            TypedBinaryOp::SetStrictSubset => {
-                if let Some((_, _, words)) = self.types().set_info(lhs.ty)
-                    && words > 1
-                {
-                    let sub = self.emit_wide_set_cmp(TypedBinaryOp::SetSubset, lv, rv, words);
-                    let neq = self.emit_wide_set_cmp(TypedBinaryOp::SetNe, lv, rv, words);
-                    self.b.binop(BinOp::And, sub, neq)
-                } else {
-                    let inv = self.b.binop_imm(BinOp::Xor, rv, -1);
-                    let rem = self.b.binop(BinOp::And, lv, inv);
-                    let sub = self.b.binop_imm(BinOp::Eq, rem, 0);
-                    let neq = self.b.binop(BinOp::Ne, lv, rv);
-                    self.b.binop(BinOp::And, sub, neq)
-                }
-            }
-            TypedBinaryOp::SetStrictSuperset => {
-                if let Some((_, _, words)) = self.types().set_info(lhs.ty)
-                    && words > 1
-                {
-                    let sup = self.emit_wide_set_cmp(TypedBinaryOp::SetSuperset, lv, rv, words);
-                    let neq = self.emit_wide_set_cmp(TypedBinaryOp::SetNe, lv, rv, words);
-                    self.b.binop(BinOp::And, sup, neq)
-                } else {
-                    let inv = self.b.binop_imm(BinOp::Xor, lv, -1);
-                    let rem = self.b.binop(BinOp::And, rv, inv);
-                    let sup = self.b.binop_imm(BinOp::Eq, rem, 0);
-                    let neq = self.b.binop(BinOp::Ne, lv, rv);
-                    self.b.binop(BinOp::And, sup, neq)
-                }
-            }
+            TypedBinaryOp::SetEq
+            | TypedBinaryOp::SetNe
+            | TypedBinaryOp::SetSubset
+            | TypedBinaryOp::SetSuperset
+            | TypedBinaryOp::SetStrictSubset
+            | TypedBinaryOp::SetStrictSuperset => self.emit_set_cmp(op, lv, rv, lhs.ty),
             TypedBinaryOp::SetIn { low, high } => {
                 if self.types().is_wide_set(rhs.ty) {
                     self.emit_wide_set_in(lv, rv, low, high)
@@ -907,7 +842,10 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 }
             }
             TypedBinaryOp::ComplexEq | TypedBinaryOp::ComplexNe => {
-                let rw = self.types().complex_width(lhs.ty).unwrap_or(RealWidth::F64);
+                let rw = self
+                    .types()
+                    .complex_width(lhs.ty)
+                    .expect("complex comparison requires a complex operand");
                 let (ar, ai) = self.complex_parts(rw, lv);
                 let (br, bi) = self.complex_parts(rw, rv);
                 let (cmp, combine) = if op == TypedBinaryOp::ComplexEq {
@@ -944,7 +882,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
     }
 
     fn emit_set_ctor(&mut self, low: i128, elements: &[TypedSetElem], ty: M2TypeId) -> ValueId {
-        let (slo, shi, _) = self.types().set_info(ty).unwrap_or((low, low + 63, 1));
+        let (slo, shi, _) = self.set_layout(ty);
         let max_idx = (shi - slo) as i64;
         let full_mask: i64 = if max_idx >= 63 {
             -1i64
@@ -1052,7 +990,10 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
         ty: M2TypeId,
         dst_addr: ValueId,
     ) {
-        let rw = self.types().complex_width(ty).unwrap_or(RealWidth::F64);
+        let rw = self
+            .types()
+            .complex_width(ty)
+            .expect("complex arithmetic requires a complex result");
         let laddr = self.emit_expr(lhs);
         let raddr = self.emit_expr(rhs);
         let (ar, ai) = self.complex_parts(rw, laddr);

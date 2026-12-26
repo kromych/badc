@@ -300,12 +300,9 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 } else {
                     self.b.binop_imm(BinOp::Sub, ev, *low as i64)
                 };
-                let (slo, shi, _words) =
-                    self.types()
-                        .set_info(target.ty)
-                        .unwrap_or((*low, *low + 63, 1));
+                let (slo, shi, words) = self.set_layout(target.ty);
                 let max_idx = (shi - slo) as i64;
-                if self.types().is_wide_set(target.ty) {
+                if words > 1 {
                     let base = self.emit_lvalue_addr(target);
                     let in_range = self.b.binop_imm(BinOp::Ule, shift, max_idx);
                     if self.module.runtime_checks {

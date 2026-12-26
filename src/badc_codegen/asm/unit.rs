@@ -75,8 +75,8 @@ pub fn assemble(text: &str, opts: AssemblerOptions) -> Result<Program, C5Error> 
 
 #[derive(Default)]
 pub(crate) struct AsmUnit {
-    /// File-scope `asm("...")` templates, validated at parse time
-    /// (section data directives only). The codegen materializes them
+    /// File-scope `asm("...")` templates, validated at parse time.
+    /// The codegen materializes them
     /// into the object's named sections under the emit target's
     /// directive conventions.
     file_asm: Vec<String>,
@@ -120,6 +120,12 @@ impl AsmUnit {
         }
     }
 
+    fn add_global(&mut self, name: String) {
+        if self.asm_bound_names[1].insert(name.clone()) {
+            self.asm_global_names.push(name);
+        }
+    }
+
     /// Record a `.set` alias of the unit, a later assignment to the same name
     /// winning.
     pub(crate) fn set_alias(&mut self, name: &str, target: &str, addend: i64) {
@@ -131,8 +137,8 @@ impl AsmUnit {
     }
 
     /// Run one assembly source unit through the section-directive engine and
-    /// record it for the object writers. `globl_shortcut` routes a stream of
-    /// nothing but `.globl` at C symbols, which only a translation unit has.
+    /// record it for the object writers. `bind_c_names` also forwards a
+    /// stream of nothing but `.globl` to the C declaration resolver.
     ///
     /// Shared by the file-scope `asm("...")` parse and the assembler driver so
     /// both accept the same constructs and reject the rest identically,
@@ -142,7 +148,7 @@ impl AsmUnit {
         text: &str,
         target: Target,
         elf_class: ElfClass,
-        globl_shortcut: bool,
+        bind_c_names: bool,
     ) -> Result<Vec<super::AsmError>, super::AsmErrors> {
         if !cfg!(feature = "assembler") {
             return Err(super::NO_ASSEMBLER.into());
@@ -180,19 +186,19 @@ impl AsmUnit {
         let sym = |n: &str| super::asm_symbol_name(format, n).into_owned();
         // Errors at lines of the prepared text.
         let mut later = Vec::new();
-        // The stream outside pushed sections is either linkage directives only
-        // (`.globl name`, applied to a C symbol) or a trampoline body (labels +
-        // instructions in the default `.text` section). The first routes through
-        // `.globl` collection; the second is assembled as a `.text` section.
-        // The probe runs the function-scope extractor, which rejects forms
-        // only the file-scope one accepts (`.text` switches, `.subsection`),
-        // so its error falls through to the file-scope parse.
         let dialect = super::AsmDialect::of(aarch64, format);
+        // A linkage-only template may name a C declaration. Keep its
+        // directives in the assembly stream too: another template can
+        // define the label, or the name can remain an undefined global.
         let mut blocks = match super::extract_asm_sections(text, dialect) {
-            Ok(Some(ex)) if globl_shortcut && ex.is_linkage_only() => {
-                for name in ex.globl_names() {
-                    self.pending_asm_globl.push(sym(name));
+            Ok(Some(ex)) if ex.is_linkage_only() => {
+                for name in ex.globl_names().map(sym) {
+                    if bind_c_names {
+                        self.pending_asm_globl.push(name.clone());
+                    }
+                    self.add_global(name);
                 }
+                self.asm_validate_sink.push_sym_decls(&ex.sym_items)?;
                 ex.blocks
             }
             _ => super::extract_file_scope_asm_sections_noting(text, dialect, &mut later),
@@ -219,12 +225,7 @@ impl AsmUnit {
                     AsmSectionItem::Weak(name) => {
                         self.add_weak(sym(name));
                     }
-                    AsmSectionItem::Global(name) => {
-                        let name = sym(name);
-                        if self.asm_bound_names[1].insert(name.clone()) {
-                            self.asm_global_names.push(name);
-                        }
-                    }
+                    AsmSectionItem::Global(name) => self.add_global(sym(name)),
                     AsmSectionItem::Visibility { name, vis } => {
                         let name = sym(name);
                         match self.asm_visibility.iter_mut().find(|(n, _)| *n == name) {

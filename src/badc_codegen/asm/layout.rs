@@ -3035,6 +3035,13 @@ pub(crate) fn materialize_asm_sections(
     bind_declared_names(sink, (&weak_names, &global_names));
     define_set_locations(sink, blocks, &measured);
     settle_touched(sink, &touched);
+    // A section's pending labels are gone. Keep a .globl without a
+    // definition in the unit so a later template inherits the binding.
+    for name in global_names {
+        if sink.label_slots.all(&name).is_empty() {
+            sink.push_sym_decls(&[AsmSectionItem::Global(name)])?;
+        }
+    }
     Ok(defined)
 }
 
@@ -3088,9 +3095,8 @@ pub(crate) fn prepare_file_asm_text(text: &str, comments: AsmComments) -> AsmPre
 }
 
 /// Materialize a unit's file-scope `asm("...")` templates into `sink`.
-/// The parse validated each template as section data directives only,
-/// so there is no code stream: label references resolve as named-symbol
-/// relocations and there are no operands.
+/// Use the same file-scope extraction as validation, including a template
+/// that declares only the binding of a name defined in another template.
 pub(crate) fn materialize_file_asm(
     templates: &[alloc::string::String],
     dialect: AsmDialect,
@@ -3101,22 +3107,13 @@ pub(crate) fn materialize_file_asm(
     for text in templates {
         let stripped = strip_asm_comments(text, comments);
         let text = stripped.as_deref().unwrap_or(text);
-        // The stream outside pushed sections is either linkage-only (`.globl`,
-        // no bytes to emit here) or a trampoline body assembled as `.text`.
-        // The probe runs the function-scope extractor, which rejects forms
-        // only the file-scope one accepts; its error falls through.
         let mut blocks = match extract_asm_sections(text, dialect) {
             Ok(Some(ex)) if ex.is_linkage_only() => {
-                let mut blocks = ex.blocks;
-                // `.globl` is unit-level, so it binds a label this template
-                // defines in one of its sections as well as the C symbol the
-                // parse already applied it to.
-                if let Some(first) = blocks.first_mut() {
-                    for name in ex.sym_items {
-                        first.push(0, name);
-                    }
-                }
-                blocks
+                // The default stream has no bytes or labels. Keep its
+                // declarations in the unit even when this template has
+                // no sections to carry them.
+                sink.push_sym_decls(&ex.sym_items)?;
+                ex.blocks
             }
             _ => extract_file_scope_asm_sections(text, dialect)?,
         };

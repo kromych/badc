@@ -36,6 +36,7 @@ CHECKS = [
     ["scripts/frontend_checks.py", "--self-test"],
     ["scripts/validate_local_boxes.py", "--self-test"],
     ["scripts/cargo_test.py", "--self-test"],
+    ["scripts/compile_throughput.py", "--self-test"],
     ["scripts/measure_header_targets.py", "--self-test"],
     ["scripts/feature_combos.py", "--self-test"],
     ["tests/perf/run.py", "--self-test"],

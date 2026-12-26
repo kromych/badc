@@ -23,6 +23,7 @@ mod reify;
 mod switch_cover;
 mod symbols;
 mod type_info;
+mod vector;
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;

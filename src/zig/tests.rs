@@ -188,6 +188,36 @@ pub fn main() u8 {
 }
 
 #[test]
+fn select_and_shuffle_coerce_inputs_and_use_the_selected_lanes() {
+    run_zig_both(
+        r#"
+fn check(a: [2]u8, b: @Vector(3, u8), p: @Vector(2, bool)) u8 {
+    const v = @shuffle(u16, a, b, [4]i8{ 1, -3, -1, 0 });
+    if (@TypeOf(v) != @Vector(4, u16)) return 1;
+    if (v[0] != 2 or v[1] != 5 or v[2] != 3 or v[3] != 1) return 2;
+    const s = @select(u16, p, a, @Vector(2, u16){ 30, 40 });
+    if (s[0] != 1 or s[1] != 40) return 3;
+    const t = @select(u8, [2]bool{ false, true }, a, [2]u8{ 5, 6 });
+    if (t[0] != 5 or t[1] != 2) return 4;
+    const r = @shuffle(u8, undefined, b, @Vector(3, i32){ -2, undefined, -3 });
+    if (r[0] != 4 or r[2] != 5) return 5;
+    const empty = @shuffle(u8, [0]u8{}, undefined, [1]i32{ undefined });
+    if (@TypeOf(empty) != @Vector(1, u8)) return 6;
+    if (@TypeOf(@shuffle(u8, a, b, [2]i32{ 0, -1 })) != @Vector(2, u8)) return 7;
+    if (@TypeOf(@select(u8, p, a, a)) != @Vector(2, u8)) return 8;
+    return 0;
+}
+pub fn main() u8 {
+    const folded = comptime check(.{ 1, 2 }, .{ 3, 4, 5 }, .{ true, false });
+    if (folded != 0) return folded;
+    return check(.{ 1, 2 }, .{ 3, 4, 5 }, .{ true, false });
+}
+"#,
+        0,
+    );
+}
+
+#[test]
 fn vectors_splat_shuffle_select_reduce() {
     run_zig_both(
         r#"

@@ -1340,50 +1340,56 @@ impl Sema {
                 Some(TypedComptime::new(dst, v))
             }
             "shuffle" => {
-                let elem_ty = self.arg_type(file, cid, frame, *args.first()?)?;
-                let a = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
-                let b = self.arg_val(file, cid, frame, *args.get(2)?, None)?;
-                let mask_cv = self.arg_val(file, cid, frame, *args.get(3)?, None)?;
-                let av = self.extract_val_list(&a.val).unwrap_or_default();
-                let bv = self.extract_val_list(&b.val).unwrap_or_default();
-                let mask = self.extract_val_list(&mask_cv.val).unwrap_or_default();
-                let mut out = Vec::with_capacity(mask.len());
-                for m in mask {
-                    let idx = m.as_int().unwrap_or(0);
-                    if idx >= 0 {
-                        out.push(av.get(idx as usize).cloned().unwrap_or(ComptimeVal::Int(0)));
-                    } else {
-                        let bi = (!idx) as usize;
-                        out.push(bv.get(bi).cloned().unwrap_or(ComptimeVal::Int(0)));
-                    }
+                let elem = self.arg_type(file, cid, frame, args[0])?;
+                let a = self.arg_val(file, cid, frame, args[1], None)?;
+                let b = self.arg_val(file, cid, frame, args[2], None)?;
+                let mask = self.arg_val(file, cid, frame, args[3], None)?;
+                let plan = self.shuffle_plan(file, args, elem, [a.ty, b.ty], Some(mask))?;
+                let ast = &self.files[file.0 as usize].ast;
+                let (a_at, b_at) = (ast.expr(args[1]).span, ast.expr(args[2]).span);
+                let a = self.coerce_comptime(file, a_at, a, plan.a);
+                let b = self.coerce_comptime(file, b_at, b, plan.b);
+                let mut out = Vec::with_capacity(plan.mask.len());
+                for m in plan.mask {
+                    let v = match m {
+                        Some(i) if i >= 0 => super::vector::lane(&a.val, i as usize)?.clone(),
+                        Some(i) => super::vector::lane(&b.val, !i as usize)?.clone(),
+                        None => ComptimeVal::Undef,
+                    };
+                    out.push(v);
                 }
-                let rty = self.types.intern_vector(out.len() as u32, elem_ty);
-                Some(TypedComptime::new(rty, ComptimeVal::Vector(out)))
+                Some(TypedComptime::new(plan.result, ComptimeVal::Vector(out)))
             }
             "select" => {
-                let elem_ty = self.arg_type(file, cid, frame, *args.first()?)?;
-                let pred = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
-                let a = self.arg_val(file, cid, frame, *args.get(2)?, None)?;
-                let b = self.arg_val(file, cid, frame, *args.get(3)?, None)?;
+                let elem = self.arg_type(file, cid, frame, args[0])?;
+                let pred = self.arg_val(file, cid, frame, args[1], None)?;
+                let (mask, result) = self.select_types(file, args, elem, pred.ty)?;
+                let a = self.arg_val(file, cid, frame, args[2], None)?;
+                let b = self.arg_val(file, cid, frame, args[3], None)?;
+                let ast = &self.files[file.0 as usize].ast;
+                let [p_at, a_at, b_at] = [1, 2, 3].map(|i| ast.expr(args[i]).span);
+                let pred = self.coerce_comptime(file, p_at, pred, mask);
+                let a = self.coerce_comptime(file, a_at, a, result);
+                let b = self.coerce_comptime(file, b_at, b, result);
                 if [&pred, &a, &b].iter().any(|v| v.val.holds_runtime()) {
-                    let len = match self.types.get(pred.ty) {
-                        TypeKind::Vector(v) => v.len,
+                    return Some(TypedComptime::new(result, ComptimeVal::RuntimeValue));
+                }
+                let ComptimeVal::Vector(pv) = pred.val else {
+                    return Some(TypedComptime::new(result, ComptimeVal::Undef));
+                };
+                let mut out = Vec::with_capacity(pv.len());
+                for (i, p) in pv.into_iter().enumerate() {
+                    let v = match p {
+                        ComptimeVal::Undef => ComptimeVal::Undef,
+                        ComptimeVal::Bool(take_a) => {
+                            let selected = if take_a { &a } else { &b };
+                            super::vector::lane(&selected.val, i)?.clone()
+                        }
                         _ => return None,
                     };
-                    let rty = self.types.intern_vector(len, elem_ty);
-                    return Some(TypedComptime::new(rty, ComptimeVal::RuntimeValue));
+                    out.push(v);
                 }
-                let pv = self.extract_val_list(&pred.val).unwrap_or_default();
-                let av = self.extract_val_list(&a.val).unwrap_or_default();
-                let bv = self.extract_val_list(&b.val).unwrap_or_default();
-                let mut out = Vec::with_capacity(pv.len());
-                for (i, p) in pv.iter().enumerate() {
-                    let take_a = p.as_bool()?;
-                    let chosen = if take_a { av.get(i) } else { bv.get(i) };
-                    out.push(chosen.cloned().unwrap_or(ComptimeVal::Int(0)));
-                }
-                let rty = self.types.intern_vector(out.len() as u32, elem_ty);
-                Some(TypedComptime::new(rty, ComptimeVal::Vector(out)))
+                Some(TypedComptime::new(result, ComptimeVal::Vector(out)))
             }
             "reduce" => {
                 let opt = options::REDUCE_OP;

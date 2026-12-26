@@ -874,6 +874,124 @@ fn mul_add_checks_later_operands_even_when_the_first_is_runtime_known() {
 }
 
 #[test]
+fn vector_selection_checks_operands_at_comptime_and_runtime() {
+    for (call, message) in [
+        (
+            "@select(u8, true, x, x)",
+            "expected vector or array, found `bool`",
+        ),
+        ("@select(u8, x, x, x)", "expected type `@Vector(2, bool)`"),
+        (
+            "@TypeOf(@select(u8, x, x, x))",
+            "expected type `@Vector(2, bool)`",
+        ),
+        (
+            "@select(u8, [2]u8{ 1, 0 }, x, x)",
+            "expected type `@Vector(2, bool)`",
+        ),
+        (
+            "@select(u8, [1]bool{ true }, x, x)",
+            "expected type `@Vector(1, u8)`",
+        ),
+        (
+            "@select(u8, [2]bool{ true, true }, x, [1]u8{ 0 })",
+            "expected type `@Vector(2, u8)`",
+        ),
+        (
+            "@select(void, [2]bool{true, false}, x, x)",
+            "for the vector element type",
+        ),
+        (
+            "@shuffle(void, x, x, [1]i32{ 0 })",
+            "for the vector element type",
+        ),
+        ("@shuffle(u8, x, x, 0)", "expected vector or array"),
+        (
+            "@shuffle(u8, x, x, [1]bool{ true })",
+            "expected type `@Vector(1, i32)`",
+        ),
+        (
+            "@shuffle(u8, x, false, [1]i32{ 0 })",
+            "expected vector of `u8`",
+        ),
+        (
+            "@TypeOf(@shuffle(u8, x, x, [1]i32{ 2 }))",
+            "mask element at index `0` selects out-of-bounds index",
+        ),
+        (
+            "@shuffle(u8, x, undefined, [1]i32{ -1 })",
+            "mask element at index `0` selects out-of-bounds index",
+        ),
+        (
+            "@shuffle(u8, x, x, [1]i32{ -2147483648 })",
+            "mask element at index `0` selects out-of-bounds index",
+        ),
+    ] {
+        for src in [
+            format!("comptime {{ const x = @Vector(2, u8){{ 3, 4 }}; _ = {call}; }}"),
+            format!(
+                "fn f(x: @Vector(2, u8)) void {{ _ = {call}; }} export fn g() void {{ f(.{{ 3, 4 }}); }}"
+            ),
+        ] {
+            let errs = analyze_source(&src).expect_err(&src);
+            assert!(errs[0].message.contains(message), "{src}: {errs:?}");
+        }
+    }
+}
+
+#[test]
+fn shuffle_checks_each_mask_lane_against_the_input_it_names() {
+    for (raw, idx, src_arg, hint) in [(2, 2, "a", true), (3, 3, "a", false), (-4, 3, "b", false)] {
+        let call = format!("@shuffle(u8, a, b, [3]i32{{ 1, -3, {raw} }})");
+        for src in [
+            format!(
+                "comptime {{ const a = [2]u8{{ 1, 2 }}; const b = [3]u8{{ 3, 4, 5 }}; _ = {call}; }}"
+            ),
+            format!(
+                "fn f(a: [2]u8, b: [3]u8) void {{ _ = {call}; }} export fn g() void {{ f(.{{1,2}}, .{{3,4,5}}); }}"
+            ),
+        ] {
+            let errors = analyze_source(&src).expect_err(&src);
+            let error = &errors[0];
+            assert_eq!(
+                error.message, "mask element at index `2` selects out-of-bounds index",
+                "{src}: {error:?}"
+            );
+            let note = &error.notes[0];
+            assert!(
+                note.message
+                    .contains(&format!("index `{idx}` exceeds bounds"))
+            );
+            assert_eq!(
+                &src[note.span.start as usize..note.span.end as usize],
+                src_arg
+            );
+            assert_eq!(
+                error
+                    .notes
+                    .iter()
+                    .any(|n| n.message.contains("index into second vector")),
+                hint,
+                "{src}: {error:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn shuffle_requires_a_comptime_known_mask() {
+    let src = "fn f(m: [2]i32) void { _ = @shuffle(u8, [2]u8{ 1, 2 }, undefined, m); }
+        export fn g() void { f(.{ 0, 1 }); }";
+    let errors = analyze_source(src).expect_err(src);
+    assert_eq!(errors[0].message, "unable to resolve comptime value");
+    assert!(
+        errors[0].notes[0]
+            .message
+            .contains("mask must be comptime-known")
+    );
+}
+
+#[test]
 fn reduce_checks_the_vector_and_operation_before_folding_or_lowering() {
     for (ty, value, op, want) in [
         ("u8", "3", "Add", "expected vector, found `u8`"),

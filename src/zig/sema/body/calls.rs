@@ -612,29 +612,6 @@ impl<'a> FnAnalyzer<'a> {
         self.coerce_hir(recv, et)
     }
 
-    /// An array or vector operand of `@shuffle` or `@select` as a vector of `elem`.
-    pub(super) fn vector_operand(&mut self, op: HirExpr, elem: TypeId) -> HirExpr {
-        let len = match self.sema.types.get(op.ty) {
-            TypeKind::Array(a) => a.len as u32,
-            TypeKind::Vector(v) => v.len,
-            _ if op.ty == TypeId::UNDEFINED => return op,
-            _ => {
-                let (en, on) = (
-                    self.sema.types.type_name(elem),
-                    self.sema.types.type_name(op.ty),
-                );
-                self.sema.err(
-                    self.file,
-                    op.span,
-                    format!("expected vector of `{en}`, found `{on}`"),
-                );
-                return op;
-            }
-        };
-        let vty = self.sema.types.intern_vector(len, elem);
-        self.coerce_hir(op, vty)
-    }
-
     /// The comptime values of a call's arguments: those analyzed as
     /// comptime-known and the others evaluated now; none when one is known
     /// only at run time.

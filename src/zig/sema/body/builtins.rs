@@ -856,61 +856,56 @@ impl<'a> FnAnalyzer<'a> {
                 };
             }
             "shuffle" => {
-                let elem_ty = self
-                    .sema
-                    .eval_type_expr(self.file, self.cid, env, args[0])
-                    .unwrap_or(TypeId::F32);
+                let Some(elem) = self.sema.eval_type_expr(self.file, self.cid, env, args[0]) else {
+                    return self.void_expr(span);
+                };
                 let a = self.check_expr(args[1], None);
-                let b = self.check_expr(args[2], Some(a.ty));
-                let (a, b) = (
-                    self.vector_operand(a, elem_ty),
-                    self.vector_operand(b, elem_ty),
-                );
-                let mask_cv = self
+                let b = self.check_expr(args[2], None);
+                let cp = self.sema.checkpoint();
+                let mask = self.sema.full_comptime_scope(|s| {
+                    s.eval_comptime_expr(self.file, self.cid, env, args[3], None)
+                });
+                if self.sema.reported_since(cp) {
+                    return self.void_expr(span);
+                }
+                let Some(plan) = self
                     .sema
-                    .eval_comptime_expr(self.file, self.cid, env, args[3], None);
-                let mask: Vec<i32> = mask_cv
-                    .and_then(|c| self.sema.extract_val_list(&c.val))
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|v| v.as_int().unwrap_or(0) as i32)
-                    .collect();
-                let rty = self.sema.types.intern_vector(mask.len() as u32, elem_ty);
+                    .shuffle_plan(self.file, args, elem, [a.ty, b.ty], mask)
+                else {
+                    return self.void_expr(span);
+                };
+                // Undefined mask lanes can use any value. The lowerer skips
+                // a lane of the first input when that input is empty.
+                let mask = plan.mask.into_iter().map(|m| m.unwrap_or(0)).collect();
                 return HirExpr {
                     kind: HirExprKind::Shuffle {
-                        a: Box::new(a),
-                        b: Box::new(b),
+                        a: Box::new(self.coerce_value(args[1], a, plan.a)),
+                        b: Box::new(self.coerce_value(args[2], b, plan.b)),
                         mask,
                     },
-                    ty: rty,
+                    ty: plan.result,
                     span,
                 };
             }
             "select" => {
-                let elem_ty = self
-                    .sema
-                    .eval_type_expr(self.file, self.cid, env, args[0])
-                    .unwrap_or(TypeId::F32);
+                let Some(elem) = self.sema.eval_type_expr(self.file, self.cid, env, args[0]) else {
+                    return self.void_expr(span);
+                };
                 let pred = self.check_expr(args[1], None);
-                let pred = if matches!(self.sema.types.get(pred.ty), TypeKind::Array(_)) {
-                    self.vector_operand(pred, TypeId::BOOL)
-                } else {
-                    pred
+                let Some((mask, result)) = self.sema.select_types(self.file, args, elem, pred.ty)
+                else {
+                    return self.void_expr(span);
                 };
+                let pred = self.coerce_value(args[1], pred, mask);
                 let a = self.check_expr(args[2], None);
-                let b = self.check_expr(args[3], Some(a.ty));
-                let vlen = match self.sema.types.get(pred.ty) {
-                    TypeKind::Vector(v) => v.len,
-                    _ => 4,
-                };
-                let rty = self.sema.types.intern_vector(vlen, elem_ty);
+                let b = self.check_expr(args[3], None);
                 return HirExpr {
                     kind: HirExprKind::Select {
                         pred: Box::new(pred),
-                        a: Box::new(self.coerce_value(args[2], a, rty)),
-                        b: Box::new(self.coerce_value(args[3], b, rty)),
+                        a: Box::new(self.coerce_value(args[2], a, result)),
+                        b: Box::new(self.coerce_value(args[3], b, result)),
                     },
-                    ty: rty,
+                    ty: result,
                     span,
                 };
             }

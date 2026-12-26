@@ -251,7 +251,6 @@ check_context! {
     macro_call_site: Option<(Span, String, usize)>,
     macro_depth: u32,
     macro_limit_exceeded: bool,
-    last_ct_ret_ty: Option<TypeId>,
     enum_layout_progress: Option<(TypeId, usize)>,
 }
 

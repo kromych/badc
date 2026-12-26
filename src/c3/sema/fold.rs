@@ -295,6 +295,16 @@ impl Analyzer {
         let value = match &e.kind {
             TypedExprKind::Const(cv) => cv.clone(),
             TypedExprKind::FnRef(id) => ConstVal::Fn(id.0),
+            TypedExprKind::Bitcast(source) => {
+                // Use the same target representation as a checked initializer.
+                // Never truncate a failed size check or fold a relocation.
+                let size = self.types.size_of(e.ty);
+                if size == 0 || size != self.types.size_of(source.ty) {
+                    return None;
+                }
+                let bytes = self.fold_const_bytes(source, temps)?;
+                self.decode_const_elem(&bytes, 0, e.ty)?
+            }
             TypedExprKind::StringLit(b) => ConstVal::String(b.clone()),
             TypedExprKind::BytesLit(b) => ConstVal::Bytes(b.clone()),
             TypedExprKind::Field {

@@ -575,7 +575,6 @@ pub(crate) struct Analyzer {
     pub(crate) generic_depth: u32,
     pub(crate) generic_limit_exceeded: bool,
     pub(crate) generic_infer_mod: Option<String>,
-    pub(crate) last_ct_ret_ty: Option<TypeId>,
     /// The path aliases installed, which bounds a chain of them.
     pub(crate) path_aliases: usize,
     /// Hygienic `#expr` macro parameter frames.
@@ -912,7 +911,6 @@ impl Analyzer {
             generic_depth: 0,
             generic_limit_exceeded: false,
             generic_infer_mod: None,
-            last_ct_ret_ty: None,
             path_aliases: 0,
             macro_expr_frames: Vec::new(),
             macro_body_frames: Vec::new(),

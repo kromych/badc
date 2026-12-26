@@ -275,35 +275,6 @@ impl Analyzer {
         Some(res)
     }
 
-    /// A query's result in a compile-time evaluation.
-    pub(crate) fn tag_query_const(
-        &mut self,
-        owner: &TagOwner,
-        method: &str,
-        key_expr: &Expr,
-    ) -> Option<ConstVal> {
-        match self.answer_tag_query(&owner.tags, method, key_expr) {
-            TagAnswer::Has(b) => Some(ConstVal::Bool(b)),
-            TagAnswer::Value(v) => self
-                .guard_tag_query(owner, key_expr.span, |this| {
-                    let module = owner.tags.module.clone();
-                    let saved = core::mem::replace(&mut this.cur_mod, module.clone());
-                    let cv = this.eval_const_expr(&v);
-                    this.cur_mod = saved;
-                    // The value's type, for the evaluator's typed reading of a call.
-                    let (ty, _) = this.with_speculative_probe(|this| {
-                        this.with_caller_context(module, 0, 0, 0, |this| {
-                            this.check_expr(&v, None).ty
-                        })
-                    });
-                    this.last_ct_ret_ty = Some(ty);
-                    cv
-                })
-                .flatten(),
-            TagAnswer::Undefined(_) | TagAnswer::Refused => None,
-        }
-    }
-
     /// A query in a checked expression: `has_tag` is a constant, and
     /// `get_tag` the tag's value expression checked in the declaring module.
     pub(crate) fn check_tag_query(

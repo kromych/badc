@@ -321,6 +321,7 @@ impl Analyzer {
             | ExprKind::Binary { .. }
             | ExprKind::Ternary { .. }
             | ExprKind::CtTernary { .. }
+            | ExprKind::Call { .. }
             | ExprKind::Cast { .. } => self.eval_const_typed(expr).map(|(_, value)| value),
             ExprKind::StringLit(b) | ExprKind::BytesLit(b) => Some(ConstVal::String(b.clone())),
             ExprKind::Null => Some(ConstVal::Null),
@@ -616,7 +617,6 @@ impl Analyzer {
                 args,
                 invoked,
             } => self.eval_builtin_const(name, args, *invoked, expr.span),
-            ExprKind::Call { callee, args, .. } => self.eval_const_call_expr(callee, args, expr),
             ExprKind::Lengthof(sub) => {
                 if let ExprKind::InitList(elems) = &sub.kind
                     && elems.iter().all(|e| e.designator.is_none() && !e.is_splat)
@@ -827,242 +827,6 @@ impl Analyzer {
             self.eval_const_expr(&synth)
         } else {
             self.ct_var_env.get(&name).cloned()
-        }
-    }
-
-    fn eval_const_call_expr(
-        &mut self,
-        callee: &Expr,
-        args: &[crate::c3::ast::CallArg],
-        expr: &Expr,
-    ) -> Option<ConstVal> {
-        let span = expr.span;
-        if let ExprKind::Field { base, name } = &callee.kind
-            && matches!(name.as_str(), "has_tag" | "get_tag")
-            && args.len() == 1
-            && let Some(owner) = self.tag_owner_of_expr(base)
-        {
-            return self.tag_query_const(&owner, name, &args[0].value);
-        }
-        if let ExprKind::TypeProp { ty, prop, .. } = &callee.kind
-            && matches!(prop.as_str(), "has_tag" | "get_tag")
-            && args.len() == 1
-        {
-            let tid = self.resolve_type(ty);
-            let owner = self.type_tag_owner(tid);
-            return self.tag_query_const(&owner, prop, &args[0].value);
-        }
-        if let ExprKind::Ident(ref name) = callee.kind
-            && name == "$reflect"
-            && args.len() == 1
-        {
-            let err_mark = self.errors.len();
-            if let Some(m @ ConstVal::Member { .. }) = self.eval_const_expr(&args[0].value)
-                && self.errors.len() == err_mark
-            {
-                return Some(m);
-            }
-            self.errors.truncate(err_mark);
-            let tid = self.resolve_typeof_preserving_fn(&args[0].value);
-            return Some(ConstVal::Typeid(self.types.stable_typeid(tid)));
-        }
-        if let ExprKind::Ident(ref name) = callee.kind
-            && name == "bitcast"
-            && args.len() == 2
-            && !self
-                .modules
-                .get(&self.cur_mod)
-                .is_some_and(|m| m.macros.contains_key("bitcast"))
-        {
-            let (src_ty, val) = self.eval_const_typed(&args[0].value)?;
-            let target = self.resolve_type_or_expr_type(&args[1].value);
-            return self.eval_const_bitcast(Some(src_ty), val, target);
-        }
-        if args.len() == 1
-            && let ExprKind::TypeProp { ty, prop, .. } = &callee.kind
-            && prop == "is_generic"
-        {
-            let tid = self.resolve_type(ty);
-            return Some(ConstVal::Bool(
-                self.validate_and_eval_is_generic(tid, &args[0].value),
-            ));
-        }
-        if args.len() == 1
-            && let Some(enum_ty) = self.resolve_enum_type_prop_callee(callee, "from_ordinal")
-            && let Some((arg_ty, arg)) = self.eval_const_typed(&args[0].value)
-            && let Some(lanes) = self.const_vector_lanes(arg_ty, &arg)
-            && let TypeKind::Enum(ref el) = self.types.get(enum_ty).kind.clone()
-        {
-            let max_ord = el.variants.len().saturating_sub(1);
-            let mut out = Vec::with_capacity(lanes.len());
-            for lane in lanes {
-                let ord = match lane {
-                    ConstVal::Int(v) => v,
-                    ConstVal::Uint(u) => i128::try_from(u).unwrap_or(i128::MAX),
-                    _ => return None,
-                };
-                let Some(v) = usize::try_from(ord).ok().and_then(|i| el.variants.get(i)) else {
-                    let msg = if ord < 0 {
-                        String::from("'from_ordinal' doesn't work on negative numbers.")
-                    } else {
-                        format!("The ordinal '{ord}' exceeds the max ordinal '{max_ord}'.")
-                    };
-                    self.err(args[0].span, msg);
-                    return None;
-                };
-                out.push(ConstVal::Int(v.value));
-            }
-            let vty = self.types.vector_with_elem(arg_ty, enum_ty);
-            self.last_ct_ret_ty = vty;
-            return Some(match vty {
-                Some(vty) => self.const_vector(vty, out),
-                None => ConstVal::List(out),
-            });
-        }
-        if args.len() == 1
-            && let Some(enum_ty) = self.resolve_enum_type_prop_callee(callee, "from_ordinal")
-            && let Some(ord) = self.eval_const_int(&args[0].value)
-            && let TypeKind::Enum(ref el) = self.types.get(enum_ty).kind.clone()
-        {
-            if ord < 0 {
-                self.err(
-                    args[0].span,
-                    "'from_ordinal' doesn't work on negative numbers.",
-                );
-                return None;
-            }
-            if let Ok(ord_idx) = usize::try_from(ord)
-                && let Some(v) = el.variants.get(ord_idx)
-            {
-                return Some(ConstVal::Int(v.value));
-            }
-            let max_ord = el.variants.len().saturating_sub(1);
-            self.err(
-                args[0].span,
-                format!("The ordinal '{ord}' exceeds the max ordinal '{max_ord}'."),
-            );
-            return None;
-        }
-        if self.macro_depth < 32
-            && (matches!(callee.kind, ExprKind::Field { .. })
-                || self.resolve_macro_callee(callee, span).is_some())
-        {
-            let (ty, value) = self.checked_const(expr, None)?;
-            self.last_ct_ret_ty = Some(ty);
-            return Some(value);
-        }
-        None
-    }
-
-    fn eval_const_bitcast(
-        &self,
-        src_ty: Option<TypeId>,
-        val: ConstVal,
-        target: TypeId,
-    ) -> Option<ConstVal> {
-        use crate::c3::float16::{
-            FloatKind, bf16_bits_to_f64, f16_bits_to_f64, f64_to_bf16_bits, f64_to_f16_bits,
-        };
-        let ut = self.types.underlying_repr(target);
-        match self.types.get(ut).kind {
-            TypeKind::Float {
-                bits: 16,
-                bfloat: false,
-            } => {
-                let bits = match val {
-                    ConstVal::Int(n) => n as u16,
-                    ConstVal::Uint(n) => n as u16,
-                    ConstVal::Float(f) => f64_to_f16_bits(f),
-                    ConstVal::Bytes(ref b) if b.len() >= 2 => u16::from_le_bytes([b[0], b[1]]),
-                    _ => return None,
-                };
-                Some(ConstVal::Float(f16_bits_to_f64(bits)))
-            }
-            TypeKind::Float {
-                bits: 16,
-                bfloat: true,
-            } => {
-                let bits = match val {
-                    ConstVal::Int(n) => n as u16,
-                    ConstVal::Uint(n) => n as u16,
-                    ConstVal::Float(f) => f64_to_bf16_bits(f),
-                    ConstVal::Bytes(ref b) if b.len() >= 2 => u16::from_le_bytes([b[0], b[1]]),
-                    _ => return None,
-                };
-                Some(ConstVal::Float(bf16_bits_to_f64(bits)))
-            }
-            TypeKind::Float { bits: 32, .. } => {
-                let bits = match val {
-                    ConstVal::Int(n) => n as u32,
-                    ConstVal::Uint(n) => n as u32,
-                    ConstVal::Float(f) => (f as f32).to_bits(),
-                    ConstVal::Bytes(ref b) if b.len() >= 4 => {
-                        u32::from_le_bytes([b[0], b[1], b[2], b[3]])
-                    }
-                    _ => return None,
-                };
-                Some(ConstVal::Float(f64::from(f32::from_bits(bits))))
-            }
-            TypeKind::Float { bits: 64, .. } => {
-                let bits = match val {
-                    ConstVal::Int(n) => n as u64,
-                    ConstVal::Uint(n) => n as u64,
-                    ConstVal::Float(f) => f.to_bits(),
-                    ConstVal::Bytes(ref b) if b.len() >= 8 => {
-                        u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
-                    }
-                    _ => return None,
-                };
-                Some(ConstVal::Float(f64::from_bits(bits)))
-            }
-            TypeKind::Int { bits, signed } => {
-                let raw: u128 = match val {
-                    ConstVal::Int(n) => n as u128,
-                    ConstVal::Uint(n) => n,
-                    ConstVal::Bool(b) => u128::from(b),
-                    ConstVal::Float(f) => match src_ty.and_then(|st| self.types.float_kind(st)) {
-                        Some(FloatKind::F16) => u128::from(f64_to_f16_bits(f)),
-                        Some(FloatKind::Bf16) => u128::from(f64_to_bf16_bits(f)),
-                        Some(FloatKind::F32) => u128::from((f as f32).to_bits()),
-                        Some(FloatKind::F64) => u128::from(f.to_bits()),
-                        None => {
-                            if bits <= 16 {
-                                u128::from(f64_to_f16_bits(f))
-                            } else if bits <= 32 {
-                                u128::from((f as f32).to_bits())
-                            } else {
-                                u128::from(f.to_bits())
-                            }
-                        }
-                    },
-                    ConstVal::Bytes(ref b) => {
-                        let mut acc = 0u128;
-                        for (i, &byte) in b.iter().take(16).enumerate() {
-                            acc |= u128::from(byte) << (i * 8);
-                        }
-                        acc
-                    }
-                    _ => return None,
-                };
-                let masked = if bits == 128 {
-                    raw
-                } else {
-                    raw & ((1u128 << bits) - 1)
-                };
-                if signed {
-                    let sign_bit = 1u128 << (bits - 1);
-                    let sv = if (masked & sign_bit) != 0 && bits < 128 {
-                        (masked | !((1u128 << bits) - 1)) as i128
-                    } else {
-                        masked as i128
-                    };
-                    Some(ConstVal::Int(sv))
-                } else {
-                    Some(ConstVal::Uint(masked))
-                }
-            }
-            TypeKind::Bool => Some(ConstVal::Bool(super::const_is_truthy(&val))),
-            _ => Some(val),
         }
     }
 
@@ -1328,7 +1092,8 @@ impl Analyzer {
             ExprKind::IntLit(..)
             | ExprKind::FloatLit(..)
             | ExprKind::BoolLit(_)
-            | ExprKind::CharLit(..) => self.checked_const(expr, None),
+            | ExprKind::CharLit(..)
+            | ExprKind::Call { .. } => self.checked_const(expr, None),
             ExprKind::AttrConst { module, name } => {
                 let id = *self.modules.get(module)?.consts.get(name)?;
                 self.resolve_const(id)
@@ -1547,29 +1312,6 @@ impl Analyzer {
                 }
                 let v = self.eval_const_expr(expr)?;
                 Some((self.const_default_type(&v), v))
-            }
-            ExprKind::Call { callee, .. } => {
-                self.last_ct_ret_ty = None;
-                let cv = self.eval_const_expr(expr)?;
-                let inferred_ret = self.last_ct_ret_ty.take();
-                if let Some((mmod, mdecl)) = self.resolve_macro_callee(callee, expr.span)
-                    && let Some(ref ret_te) = mdecl.ret
-                {
-                    let eff_mod = if mmod == "__prelude__" {
-                        self.prelude_macro_origin
-                            .get(&mdecl.name)
-                            .cloned()
-                            .unwrap_or(mmod)
-                    } else {
-                        mmod
-                    };
-                    let saved = core::mem::replace(&mut self.cur_mod, eff_mod);
-                    let rty = self.resolve_type(ret_te);
-                    self.cur_mod = saved;
-                    return Some((rty, cv));
-                }
-                let rty = inferred_ret.unwrap_or_else(|| self.const_default_type(&cv));
-                Some((rty, cv))
             }
             ExprKind::Slice { base, .. } => {
                 let (bty, _) = self.eval_const_typed(base)?;

@@ -1840,6 +1840,45 @@ fn signed_byte_array_and_c_string_elements_are_constant_operands() {
 }
 
 #[test]
+fn checked_constant_calls_preserve_their_types_across_nested_folds() {
+    analyze(
+        r#"enum Colour { RED, GREEN }
+        struct Tagged @tag("n", (uint)1) { int i; }
+        macro ordinal() => Tagged::get_tag("n");
+        macro pick() => Colour::from_ordinal(ordinal());
+        const VALUE = pick();
+        $assert $Typeof(VALUE) == Colour;
+        $assert VALUE == Colour.GREEN;
+        fn void check() {
+            var $x = pick();
+            $assert $Typeof($x) == Colour;
+            $assert $Typeof(ordinal()) == uint;
+            $assert $x.ordinal == 1;
+        }"#,
+    )
+    .expect("a nested call keeps its own checked type");
+
+    // The built-in bitcast also backs the library form. Every constant
+    // context must use the checked source and target representation.
+    analyze(
+        r#"const uint BITS = bitcast(1.0f, uint);
+        $assert BITS == 0x3f800000;
+        fn void check() {
+            var $bits = bitcast(1.0f, uint);
+            $assert $Typeof($bits) == uint;
+            $assert $bits == BITS;
+            $assert bitcast($bits, float) == 1.0f;
+        }"#,
+    )
+    .expect("equal-size bitcasts fold in declarations, locals and assertions");
+    let errors = analyze("const BAD = bitcast(1.0f, ulong);").unwrap_err();
+    assert!(
+        errors.iter().any(|e| e.message.contains("equal sizes")),
+        "{errors:?}"
+    );
+}
+
+#[test]
 fn failed_builtin_arguments_and_expansions_are_diagnosed() {
     for (body, message) in [
         (

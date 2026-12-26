@@ -95,6 +95,13 @@ pub(super) fn run_inline_asm(
     use crate::badc_codegen::ir::AsmRegSize;
     use crate::badc_codegen::x86_64::asm::{AsmOpnd, Mnemonic, parse_template};
 
+    // Rejections from the shared parser and encoder are compiler
+    // diagnostics. Valid forms the VM cannot model remain runtime errors.
+    let invalid = |reason| {
+        use crate::badc_codegen::ssa::emit_common::{Unsupported, unsupported_error};
+        unsupported_error(&Unsupported::new(reason), "x86_64", &frame.func.name, None)
+    };
+
     // `%zN` prints operand N's size suffix into its mnemonic, as the
     // native lowering resolves it before parsing.
     let text = core::str::from_utf8(&asm.template).map_err(|_| {
@@ -105,9 +112,8 @@ pub(super) fn run_inline_asm(
             .get(idx as usize)
             .and_then(|op| crate::badc_codegen::x86_64::asm::att_size_suffix(op.width))
     })
-    .map_err(C5Error::Runtime)?;
-    let insns =
-        parse_template(sized.as_deref().unwrap_or(text).as_bytes()).map_err(C5Error::Runtime)?;
+    .map_err(invalid)?;
+    let insns = parse_template(sized.as_deref().unwrap_or(text).as_bytes()).map_err(invalid)?;
     // A cache line write-back or prefetch leaves the interpreter's memory as
     // it is, whatever its operand.
     let insns: alloc::vec::Vec<_> = (insns.into_iter())
@@ -155,7 +161,7 @@ pub(super) fn run_inline_asm(
         )));
     }
     crate::badc_codegen::x86_64::asm::check_operand_refs(&insns, asm.operands.len())
-        .map_err(C5Error::Runtime)?;
+        .map_err(invalid)?;
     let constant = |i: usize| {
         args.get(i)
             .and_then(|&a| crate::badc_codegen::asm::asm_operand_const(frame.func, a))
@@ -169,7 +175,7 @@ pub(super) fn run_inline_asm(
         &|_| false,
         mem.target,
     )
-    .map_err(C5Error::Runtime)?;
+    .map_err(invalid)?;
     // The interpreter models only the 16 GPRs; an `x` (xmm) operand carries a
     // 128-bit SSE value that has no modeled slot. Such asm also uses SSE
     // instructions, refused below -- reject the operand up front with a clear
@@ -195,7 +201,7 @@ pub(super) fn run_inline_asm(
             "inline asm: `=@cc` flag outputs are not supported under --interp",
         )));
     }
-    validate_instructions(&insns, asm, &op_reg, constant).map_err(C5Error::Runtime)?;
+    validate_instructions(&insns, asm, &op_reg, constant).map_err(invalid)?;
     // Model register file; operand `%N` reads / writes its assigned slot. A
     // memory operand's slot holds the object's value, read before the
     // template runs and, for an output, stored after it, when the template

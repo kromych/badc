@@ -652,11 +652,8 @@ fn the_interpreter_checks_x86_operands_with_the_native_encoder() {
         .expect_err(&src)
         .to_string();
         let err = super::Vm::new(program).run().expect_err(&src).to_string();
-        let why = &err[err.find("inline asm:").expect(&err)..];
-        assert!(
-            native.contains(why),
-            "{src}: native {native}, interpreter {err}"
-        );
+        assert_eq!(err, native, "{src}");
+        assert!(err.contains("[B4001]"), "{err}");
     }
 }
 

@@ -55,6 +55,9 @@ pub struct SemaConfig {
     pub overflow_checks: bool,
     /// A panic runs the destructors of the frames that it leaves; else it ends the program.
     pub unwinds: bool,
+    /// Lifetimes and borrows are checked.
+    // TODO: always, when the check is complete.
+    pub checks_borrows: bool,
 }
 
 impl Default for SemaConfig {
@@ -65,6 +68,7 @@ impl Default for SemaConfig {
             freestanding: false,
             overflow_checks: true,
             unwinds: true,
+            checks_borrows: false,
         }
     }
 }
@@ -483,6 +487,9 @@ impl Sema {
     fn run(mut self, graph: CrateGraph) -> Result<HirProgram, Vec<RustError>> {
         self.declare_items(graph)?;
         self.no_errors()?;
+        if std::env::var_os("BADC_RUST_BORROWS").is_some_and(|v| v == "all") {
+            self.show_lifetime_errors();
+        }
         if std::env::var_os("BADC_RUST_TYPECK").is_some_and(|v| v == "all") {
             self.check_all_bodies();
         }

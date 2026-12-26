@@ -18,7 +18,7 @@ impl Sema {
         let Some(tr) = self.traits.get(tid.0 as usize) else {
             return;
         };
-        for bound in tr.decl.self_bounds() {
+        for (_, bound) in tr.decl.self_bounds() {
             if let Bound::Trait(b) = bound
                 && let Some(id) = self.resolve_trait_path(&b.path, tr.mod_id)
             {

@@ -59,7 +59,7 @@ pub struct HirUnwind {
     pub resume: FnId,
     /// Ends the program, for a panic that leaves a function whose ABI does not allow that.
     pub cannot_unwind: FnId,
-    /// Has the table of the frames in place of its code.
+    /// Returns the table of the frames with a number. The compiler writes its body.
     pub table: FnId,
 }
 

@@ -188,43 +188,43 @@ pub mod borrow {
     }
     __format_cow!(Debug Display);
 
-    impl<T: crate::clone::Clone> crate::convert::From<&[T]> for Cow<[T]> {
-        fn from(s: &[T]) -> Cow<[T]> { Cow::Borrowed(s) }
+    impl<'a, T: crate::clone::Clone> crate::convert::From<&'a [T]> for Cow<'a, [T]> {
+        fn from(s: &'a [T]) -> Cow<'a, [T]> { Cow::Borrowed(s) }
     }
-    impl<T: crate::clone::Clone> crate::convert::From<crate::vec::Vec<T>> for Cow<[T]> {
-        fn from(v: crate::vec::Vec<T>) -> Cow<[T]> { Cow::Owned(v) }
+    impl<'a, T: crate::clone::Clone> crate::convert::From<crate::vec::Vec<T>> for Cow<'a, [T]> {
+        fn from(v: crate::vec::Vec<T>) -> Cow<'a, [T]> { Cow::Owned(v) }
     }
-    impl<T: crate::clone::Clone, const N: usize> crate::convert::From<&[T; N]> for Cow<[T]> {
-        fn from(s: &[T; N]) -> Cow<[T]> { Cow::Borrowed(s) }
+    impl<'a, T: crate::clone::Clone, const N: usize> crate::convert::From<&'a [T; N]> for Cow<'a, [T]> {
+        fn from(s: &'a [T; N]) -> Cow<'a, [T]> { Cow::Borrowed(s) }
     }
-    impl<T: crate::clone::Clone> crate::convert::From<&crate::vec::Vec<T>> for Cow<[T]> {
-        fn from(v: &crate::vec::Vec<T>) -> Cow<[T]> { Cow::Borrowed(v.as_slice()) }
+    impl<'a, T: crate::clone::Clone> crate::convert::From<&'a crate::vec::Vec<T>> for Cow<'a, [T]> {
+        fn from(v: &'a crate::vec::Vec<T>) -> Cow<'a, [T]> { Cow::Borrowed(v.as_slice()) }
     }
-    impl crate::convert::From<&str> for Cow<str> {
-        fn from(s: &str) -> Cow<str> { Cow::Borrowed(s) }
+    impl<'a> crate::convert::From<&'a str> for Cow<'a, str> {
+        fn from(s: &'a str) -> Cow<'a, str> { Cow::Borrowed(s) }
     }
-    impl crate::convert::From<crate::string::String> for Cow<str> {
-        fn from(s: crate::string::String) -> Cow<str> { Cow::Owned(s) }
+    impl<'a> crate::convert::From<crate::string::String> for Cow<'a, str> {
+        fn from(s: crate::string::String) -> Cow<'a, str> { Cow::Owned(s) }
     }
-    impl crate::convert::From<&crate::string::String> for Cow<str> {
-        fn from(s: &crate::string::String) -> Cow<str> { Cow::Borrowed(s.as_str()) }
+    impl<'a> crate::convert::From<&'a crate::string::String> for Cow<'a, str> {
+        fn from(s: &'a crate::string::String) -> Cow<'a, str> { Cow::Borrowed(s.as_str()) }
     }
-    impl crate::ops::Add<&str> for Cow<str> {
-        type Output = Cow<str>;
-        fn add(mut self, rhs: &str) -> Cow<str> {
+    impl<'a> crate::ops::Add<&'a str> for Cow<'a, str> {
+        type Output = Cow<'a, str>;
+        fn add(mut self, rhs: &'a str) -> Cow<'a, str> {
             self += rhs;
             self
         }
     }
-    impl crate::ops::Add<Cow<str>> for Cow<str> {
-        type Output = Cow<str>;
-        fn add(mut self, rhs: Cow<str>) -> Cow<str> {
+    impl<'a> crate::ops::Add<Cow<'a, str>> for Cow<'a, str> {
+        type Output = Cow<'a, str>;
+        fn add(mut self, rhs: Cow<'a, str>) -> Cow<'a, str> {
             self += rhs;
             self
         }
     }
-    impl crate::ops::AddAssign<&str> for Cow<str> {
-        fn add_assign(&mut self, rhs: &str) {
+    impl<'a> crate::ops::AddAssign<&'a str> for Cow<'a, str> {
+        fn add_assign(&mut self, rhs: &'a str) {
             if self.is_empty() {
                 *self = Cow::Borrowed(rhs);
             } else if !rhs.is_empty() {
@@ -232,8 +232,8 @@ pub mod borrow {
             }
         }
     }
-    impl crate::ops::AddAssign<Cow<str>> for Cow<str> {
-        fn add_assign(&mut self, rhs: Cow<str>) {
+    impl<'a> crate::ops::AddAssign<Cow<'a, str>> for Cow<'a, str> {
+        fn add_assign(&mut self, rhs: Cow<'a, str>) {
             if self.is_empty() {
                 *self = rhs;
             } else if !rhs.is_empty() {
@@ -241,29 +241,29 @@ pub mod borrow {
             }
         }
     }
-    impl<T: crate::clone::Clone> crate::iter::FromIterator<T> for Cow<[T]> {
-        fn from_iter<I: crate::iter::IntoIterator<Item = T>>(iter: I) -> Cow<[T]> {
+    impl<'a, T: crate::clone::Clone> crate::iter::FromIterator<T> for Cow<'a, [T]> {
+        fn from_iter<I: crate::iter::IntoIterator<Item = T>>(iter: I) -> Cow<'a, [T]> {
             let v: crate::vec::Vec<T> =
                 <crate::vec::Vec<T> as crate::iter::FromIterator<T>>::from_iter(iter);
             Cow::Owned(v)
         }
     }
-    impl crate::iter::FromIterator<char> for Cow<str> {
-        fn from_iter<I: crate::iter::IntoIterator<Item = char>>(iter: I) -> Cow<str> {
+    impl<'a> crate::iter::FromIterator<char> for Cow<'a, str> {
+        fn from_iter<I: crate::iter::IntoIterator<Item = char>>(iter: I) -> Cow<'a, str> {
             let s: crate::string::String =
                 <crate::string::String as crate::iter::FromIterator<char>>::from_iter(iter);
             Cow::Owned(s)
         }
     }
-    impl crate::iter::FromIterator<&str> for Cow<str> {
-        fn from_iter<I: crate::iter::IntoIterator<Item = &str>>(iter: I) -> Cow<str> {
+    impl<'a, 'b> crate::iter::FromIterator<&'b str> for Cow<'a, str> {
+        fn from_iter<I: crate::iter::IntoIterator<Item = &'b str>>(iter: I) -> Cow<'a, str> {
             let s: crate::string::String =
-                <crate::string::String as crate::iter::FromIterator<&str>>::from_iter(iter);
+                <crate::string::String as crate::iter::FromIterator<&'b str>>::from_iter(iter);
             Cow::Owned(s)
         }
     }
-    impl crate::iter::FromIterator<crate::string::String> for Cow<str> {
-        fn from_iter<I: crate::iter::IntoIterator<Item = crate::string::String>>(iter: I) -> Cow<str> {
+    impl<'a> crate::iter::FromIterator<crate::string::String> for Cow<'a, str> {
+        fn from_iter<I: crate::iter::IntoIterator<Item = crate::string::String>>(iter: I) -> Cow<'a, str> {
             let s: crate::string::String =
                 <crate::string::String as crate::iter::FromIterator<crate::string::String>>::from_iter(iter);
             Cow::Owned(s)
@@ -602,7 +602,7 @@ pub mod string {
             Option::Some(ch)
         }
 
-        pub fn leak(mut self) -> &'static mut str {
+        pub fn leak<'a>(mut self) -> &'a mut str {
             let len = self.vec.len();
             let ptr = self.vec.as_mut_ptr();
             crate::mem::forget(self);
@@ -712,66 +712,47 @@ pub mod string {
         }
     }
 
-    pub struct Drain {
-        drained: String,
-        pos: usize,
+    /// The characters of a range, which leave the string when this is dropped.
+    pub struct Drain<'a> {
+        string: *mut String,
+        start: usize,
         end: usize,
+        chars: crate::str::Chars<'a>,
     }
 
-    impl Drain {
-        pub fn as_str(&self) -> &str {
-            &self.drained.as_str()[self.pos..self.end]
-        }
+    impl Drain<'_> {
+        pub fn as_str(&self) -> &str { self.chars.as_str() }
     }
 
-    impl crate::iter::Iterator for Drain {
+    impl crate::iter::Iterator for Drain<'_> {
         type Item = char;
-        fn next(&mut self) -> Option<char> {
-            let rem = &self.drained.as_str()[self.pos..self.end];
-            let mut it = rem.chars();
-            match it.next() {
-                Option::Some(c) => {
-                    self.pos += c.len_utf8();
-                    Option::Some(c)
-                }
-                Option::None => Option::None,
-            }
-        }
+        fn next(&mut self) -> Option<char> { self.chars.next() }
+        fn size_hint(&self) -> (usize, Option<usize>) { self.chars.size_hint() }
+        fn last(mut self) -> Option<char> { self.chars.next_back() }
     }
 
-    impl crate::iter::DoubleEndedIterator for Drain {
-        fn next_back(&mut self) -> Option<char> {
-            let rem = &self.drained.as_str()[self.pos..self.end];
-            let mut it = rem.chars();
-            match it.next_back() {
-                Option::Some(c) => {
-                    self.end -= c.len_utf8();
-                    Option::Some(c)
-                }
-                Option::None => Option::None,
-            }
+    impl crate::iter::DoubleEndedIterator for Drain<'_> {
+        fn next_back(&mut self) -> Option<char> { self.chars.next_back() }
+    }
+
+    impl crate::iter::FusedIterator for Drain<'_> {}
+
+    impl crate::ops::Drop for Drain<'_> {
+        fn drop(&mut self) {
+            unsafe { (*self.string).as_mut_vec().drain(self.start..self.end); }
         }
     }
 
     impl String {
         #[track_caller]
-        pub fn drain<R: crate::ops::RangeBounds<usize>>(&mut self, range: R) -> Drain {
-            let len = self.len();
-            let crate::ops::Range { start, end } = crate::slice::range(range, ..len);
+        pub fn drain<R: crate::ops::RangeBounds<usize>>(&mut self, range: R) -> Drain<'_> {
+            let crate::ops::Range { start, end } = crate::slice::range(range, ..self.len());
             assert!(self.is_char_boundary(start));
             assert!(self.is_char_boundary(end));
-            let s = self.as_str();
-            let drained = String::from(&s[start..end]);
-            let mut kept = String::with_capacity(len - (end - start));
-            kept.push_str(&s[..start]);
-            kept.push_str(&s[end..]);
-            *self = kept;
-            let dlen = drained.len();
-            Drain {
-                drained,
-                pos: 0,
-                end: dlen,
-            }
+            let string = self as *mut String;
+            // Nothing changes the string before the iterator is dropped.
+            let chars = unsafe { (&*string).get_unchecked(start..end) }.chars();
+            Drain { string, start, end, chars }
         }
     }
 

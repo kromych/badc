@@ -1,5 +1,6 @@
 //! Lowering of type expressions to the types of the checker.
 
+use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -9,6 +10,7 @@ use super::super::scope::{Space, TypeName};
 use super::super::{Sema, TraitId};
 use super::defs::*;
 use super::infer::Infer;
+use super::lifetimes::{Lt, Notes};
 use super::select::{ASYNC_FN_MUT, ASYNC_FN_ONCE, FN_ONCE};
 use super::ty::*;
 use crate::rust::ast::*;
@@ -30,6 +32,8 @@ pub(crate) struct Lower<'a> {
     /// The next path is part of an expression: if it has no arguments, all are variables, also
     /// those with defaults.
     pub in_expr: bool,
+    /// The lifetimes, if somebody wants to know them.
+    pub notes: Option<Box<Notes>>,
 }
 
 impl Sema {
@@ -132,6 +136,39 @@ pub(super) struct Generic<'a> {
     pub name: &'a str,
 }
 
+/// The arguments that a path gives. Those of a collection can leave out its allocator.
+#[derive(Clone, Copy)]
+pub(super) struct Given<'a> {
+    pub lifetimes: &'a [Lifetime],
+    pub args: &'a [GenericArg],
+    /// The place of the name before them.
+    pub at: Span,
+}
+
+impl<'a> Given<'a> {
+    pub fn new(args: &'a GenericArgs, at: Span) -> Self {
+        Self {
+            lifetimes: args.lifetimes(),
+            args,
+            at,
+        }
+    }
+}
+
+/// An associated type that the principal trait of an object has.
+struct Fixed {
+    name: Symbol,
+    ty: Ty,
+    lts: Vec<Lt>,
+}
+
+/// The declared parameters of an item.
+#[derive(Clone, Copy)]
+pub(super) struct Declared<'a> {
+    pub generics: &'a GenericParams,
+    pub clause: &'a [WherePredicate],
+}
+
 impl Generic<'_> {
     /// The error for `given` arguments where at least `least` and at most `most` are possible.
     pub fn wrong_count(self, least: usize, most: usize, given: usize) -> Option<String> {
@@ -143,17 +180,22 @@ impl Generic<'_> {
             _ => return None,
         };
         let quantifier = if least == most { "" } else { quantifier };
-        let bound = match bound {
-            1 => String::from("1 generic argument"),
-            n => alloc::format!("{n} generic arguments"),
+        Some(self.wrong_number("generic", quantifier, bound, given))
+    }
+
+    /// The error for `given` arguments of the kind `what` instead of `count`.
+    pub fn wrong_number(self, what: &str, quantifier: &str, count: usize, given: usize) -> String {
+        let kind = self.kind;
+        let arguments = |n: usize| match n {
+            1 => alloc::format!("1 {what} argument"),
+            n => alloc::format!("{n} {what} arguments"),
         };
-        let given = match given {
-            1 => String::from("1 generic argument was"),
-            n => alloc::format!("{n} generic arguments were"),
-        };
-        Some(alloc::format!(
-            "{kind} takes {quantifier}{bound} but {given} supplied"
-        ))
+        let was = if given == 1 { "was" } else { "were" };
+        alloc::format!(
+            "{kind} takes {quantifier}{} but {} {was} supplied",
+            arguments(count),
+            arguments(given)
+        )
     }
 }
 
@@ -170,6 +212,7 @@ impl<'a> Lower<'a> {
             opaques: Vec::new(),
             allocators: Vec::new(),
             in_expr: false,
+            notes: None,
         }
     }
 
@@ -226,28 +269,43 @@ impl<'a> Lower<'a> {
             TypeExprKind::Slice(t) => TyKind::Slice(self.ty(t)?),
             TypeExprKind::Array(t, len) => TyKind::Array(self.ty(t)?, self.konst(len, TY_USIZE)?),
             TypeExprKind::Ptr { mutable, inner } => TyKind::Ptr(*mutable, self.ty(inner)?),
-            TypeExprKind::Ref { mutable, inner } => TyKind::Ref(*mutable, self.ty(inner)?),
-            TypeExprKind::FnPtr(f) => TyKind::FnPtr(Rc::new(FnPtrTy {
-                params: self.list(&f.params)?,
-                ret: self.ret(f.ret.as_deref())?,
-                call: f.call,
-            })),
+            TypeExprKind::Ref {
+                lifetime,
+                mutable,
+                inner,
+            } => {
+                let outside = self.enter_reference(lifetime.as_deref(), te.span);
+                let inner = self.ty(inner)?;
+                self.restore(outside);
+                TyKind::Ref(*mutable, inner)
+            }
+            TypeExprKind::FnPtr(f) => {
+                self.enter_binder(&f.binder);
+                let (params, ret) = self.signature(&f.params, f.ret.as_deref())?;
+                self.leave_binder();
+                let call = f.call;
+                TyKind::FnPtr(Rc::new(FnPtrTy { params, ret, call }))
+            }
             TypeExprKind::Impl(bounds) => return self.opaque(te.span, bounds),
             TypeExprKind::Dyn(bounds) => self.dyn_ty(bounds, te.span)?,
             TypeExprKind::Qualified(q) => {
                 let Some(path) = &q.trait_path else {
                     return self.assoc_ty(&q.self_ty, &q.assoc, &q.args, te.span);
                 };
+                let mark = self.mark();
                 let self_ty = self.ty(&q.self_ty)?;
+                let self_lts = self.noted(mark);
                 let trait_id = self.trait_id(path, te.span)?;
-                let args = self.trait_args(trait_id, self_ty, &q.trait_args)?;
+                let at = (self.sema.sources).trait_after(q.self_ty.span, te.span, path.len());
+                let given = Given::new(&q.trait_args, at);
+                let args = self.trait_args(trait_id, (self_ty, &self_lts), given)?;
                 if !self.sema.declares_assoc_type(trait_id, &q.assoc) {
                     let (name, path) = (&q.assoc, names::path(path));
                     let msg = "cannot find associated type";
                     return self.err(te.span, alloc::format!("{msg} `{name}` in trait `{path}`"));
                 }
                 let tr = TraitRef { trait_id, args };
-                return self.projection(&tr, &q.assoc, &q.args);
+                return self.projection(&tr, &q.assoc, &q.args, te.span);
             }
             TypeExprKind::Path { segs, args } => return self.path(segs, args, te.span),
         };
@@ -262,6 +320,16 @@ impl<'a> Lower<'a> {
         te.map_or(Ok(self.sema.tys.unit), |t| self.ty(t))
     }
 
+    /// The parameters and the result of a function type or bound.
+    fn signature(&mut self, params: &[TypeExpr], ret: Option<&TypeExpr>) -> Res<(Vec<Ty>, Ty)> {
+        let outer = self.begin_params();
+        let params = self.list(params)?;
+        self.begin_output();
+        let ret = self.ret(ret)?;
+        self.end_signature(outer);
+        Ok((params, ret))
+    }
+
     /// The type of the next `impl Trait` in the item.
     fn opaque(&mut self, span: Span, bounds: &[Bound]) -> Res<Ty> {
         let Some(def) = self.opaque_of else {
@@ -272,11 +340,16 @@ impl<'a> Lower<'a> {
         let args = self.scope.generics.identity(&mut self.sema.tys);
         let kind = TyKind::Opaque(def, index as u32, args.into());
         let ty = self.sema.tys.mk(kind);
+        let (own, outer) = self.begin_opaque(bounds);
+        self.captures(bounds, span);
         let mut out = Vec::new();
         let is_sized = self.sema.is_sized_by_default(bounds, self.scope.mod_id);
-        out.extend(self.sema.sized_bound(ty).filter(|_| is_sized));
-        self.bounds(ty, bounds, &mut out)?;
+        if is_sized {
+            self.sized((ty, &own), &mut out);
+        }
+        self.bounds((ty, &own), bounds, &mut out)?;
         self.opaques[index] = out.into();
+        self.end_opaque(index, &own, outer);
         Ok(ty)
     }
 
@@ -298,12 +371,19 @@ impl<'a> Lower<'a> {
                     let msg = "`?Trait` is not permitted in trait object types";
                     return self.err(span, String::from(msg));
                 }
+                Bound::Outlives(_) => continue,
+                Bound::Captures(_) => {
+                    let msg = "`use<...>` precise capturing syntax not allowed in `dyn` trait \
+                               object bounds";
+                    return self.err(span, String::from(msg));
+                }
             };
             if principal.replace(bound).is_some() {
                 let msg = "only auto traits can be used as additional traits in a trait object";
                 return self.err(at, String::from(msg));
             }
         }
+        let inside = self.enter_object();
         let (principal, mut assocs) = match principal {
             Some(Bound::Fn(fb)) => {
                 if fb.family == Family::Async {
@@ -311,15 +391,21 @@ impl<'a> Lower<'a> {
                     let msg = alloc::format!("the trait `{name}` is not dyn compatible");
                     return self.err(fb.span, msg);
                 }
-                let params = self.list(&fb.params)?;
-                let ret = self.ret(fb.ret.as_deref())?;
+                self.bind(&fb.binder);
+                let (params, ret) = self.signature(&fb.params, fb.ret.as_deref())?;
                 (Principal::Fn(fb.kind, params, ret), Vec::new())
             }
-            Some(Bound::Trait(t)) => self.principal(t)?,
+            Some(Bound::Trait(t)) => {
+                self.bind(&t.binder);
+                self.principal(t)?
+            }
             _ => (Principal::None, Vec::new()),
         };
         let tys = &self.sema.tys;
-        assocs.sort_by(|a, b| tys.name(a.0).cmp(tys.name(b.0)));
+        assocs.sort_by(|a, b| tys.name(a.name).cmp(tys.name(b.name)));
+        assocs.iter().for_each(|a| self.note(&a.lts));
+        self.leave_object(inside, bounds, &principal, span)?;
+        let assocs = assocs.into_iter().map(|a| (a.name, a.ty)).collect();
         autos.sort_unstable_by_key(|t| t.0);
         autos.dedup();
         Ok(TyKind::Dyn(Rc::new(DynTy {
@@ -330,11 +416,12 @@ impl<'a> Lower<'a> {
     }
 
     /// The principal trait of a trait object, and the associated types that it fixes.
-    fn principal(&mut self, t: &TraitBound) -> Res<(Principal, Vec<(Symbol, Ty)>)> {
+    fn principal(&mut self, t: &TraitBound) -> Res<(Principal, Vec<Fixed>)> {
         let tid = self.trait_id(&t.path, t.span)?;
         // The arguments cannot mention `Self`, for which the object has no name.
         let error = self.sema.tys.error;
-        let args = self.trait_args(tid, error, &t.args);
+        let mark = self.mark();
+        let args = self.trait_args(tid, (error, &[]), self.given(t));
         let args = args.map_err(|e| e.or_at(t.span))?;
         let mut assocs = Vec::new();
         for a in &t.assocs {
@@ -342,18 +429,26 @@ impl<'a> Lower<'a> {
                 let msg = "associated type bounds are not allowed in `dyn` types";
                 return self.err(a.span, String::from(msg));
             };
-            assocs.push((self.sema.tys.symbol(&a.name), self.ty(te)?));
+            let first = self.mark();
+            let ty = self.ty(te)?;
+            assocs.push(Fixed {
+                name: self.sema.tys.symbol(&a.name),
+                ty,
+                lts: self.noted(first),
+            });
         }
         let supers = self.sema.trait_info(tid)?.supers.clone();
-        for p in supers.iter() {
+        for (i, p) in supers.iter().enumerate() {
             let Pred::Proj(proj, ty) = p else {
                 continue;
             };
             let TyKind::Proj(_, name, _) = *self.sema.tys.kind(*proj) else {
                 continue;
             };
-            if !assocs.iter().any(|(n, _)| *n == name) {
-                assocs.push((name, self.sema.tys.subst(*ty, &args)));
+            if !assocs.iter().any(|a| a.name == name) {
+                let lts = self.lifetimes_of_super((tid, &args), i, (*proj, *ty), mark)?;
+                let ty = self.sema.tys.subst(*ty, &args);
+                assocs.push(Fixed { name, ty, lts });
             }
         }
         Ok((Principal::Trait(tid, args[1..].to_vec()), assocs))
@@ -377,15 +472,31 @@ impl<'a> Lower<'a> {
         }
     }
 
+    /// The arguments that the bound writes.
+    pub(super) fn given<'t>(&self, b: &'t TraitBound) -> Given<'t> {
+        let last = b.path.len().saturating_sub(1);
+        Given::new(&b.args, self.sema.sources.segment(b.span, last))
+    }
+
     /// The arguments of the trait `tid` for `self_ty`, with defaults for those that `given` omits.
-    pub fn trait_args(&mut self, tid: TraitId, self_ty: Ty, given: &[GenericArg]) -> Res<Args> {
+    pub(super) fn trait_args(
+        &mut self,
+        tid: TraitId,
+        (self_ty, lts): (Ty, &[Lt]),
+        given: Given<'_>,
+    ) -> Res<Args> {
         let decl = Rc::clone(&self.sema.traits[tid.0 as usize].decl);
-        let args = alloc::vec![Arg::Ty(self_ty)];
         let of = Generic {
             kind: "trait",
             name: &decl.name,
         };
-        let args = self.args((of, &decl.generics), given, args, |s| {
+        let params = Declared {
+            generics: &decl.generics,
+            clause: &decl.where_clause,
+        };
+        self.note(lts);
+        let parents = (alloc::vec![Arg::Ty(self_ty)], alloc::vec![lts.to_vec()]);
+        let args = self.args((of, params), given, parents, |s| {
             Ok(Rc::clone(&s.trait_info(tid)?.scope))
         })?;
         Ok(args.into())
@@ -395,11 +506,13 @@ impl<'a> Lower<'a> {
     /// `params`. An omitted argument is the default, lowered in `scope`, or a variable.
     pub(super) fn args(
         &mut self,
-        (of, params): (Generic<'_>, &[GenericParam]),
-        given: &[GenericArg],
-        mut args: Vec<Arg>,
+        (of, declared): (Generic<'_>, Declared<'_>),
+        written: Given<'_>,
+        (mut args, mut lts): (Vec<Arg>, Vec<Vec<Lt>>),
         scope: impl Fn(&mut Sema) -> Res<Rc<Scope>>,
     ) -> Res<Vec<Arg>> {
+        let (params, given) = (&declared.generics.params, written.args);
+        let lifetimes = self.lifetime_args(of, &declared.generics.lifetimes, written);
         let all_open = core::mem::take(&mut self.in_expr) && given.is_empty();
         if !all_open {
             let has_default = |p: &&GenericParam| match p {
@@ -414,17 +527,23 @@ impl<'a> Lower<'a> {
             }
         }
         for (i, gp) in params.iter().enumerate() {
+            let mark = self.mark();
             let arg = match (gp, given.get(i)) {
                 (GenericParam::Type(_), None) if all_open => Arg::Ty(self.hole()?),
                 (GenericParam::Const(_), None) if all_open => Arg::Const(self.const_hole()?),
-                (GenericParam::Type(_), Some(GenericArg::Type(te))) => Arg::Ty(self.ty(te)?),
+                (GenericParam::Type(p), Some(GenericArg::Type(te))) => {
+                    let outside = self.enter_argument(p, declared, &lifetimes);
+                    let ty = self.ty(te)?;
+                    self.restore(outside);
+                    Arg::Ty(ty)
+                }
                 (GenericParam::Const(p), Some(ga)) => {
                     let ty = self.const_param_ty(p, &scope)?;
                     Arg::Const(self.const_arg(ga, ty)?)
                 }
                 (GenericParam::Type(p), _) if let Some(te) = &p.default => {
                     let scope = scope(self.sema)?;
-                    let ty = Lower::new(self.sema, &scope).ty(te)?;
+                    let ty = self.default(te, &scope, declared, (&lifetimes, &lts))?;
                     Arg::Ty(self.sema.tys.subst(ty, &args))
                 }
                 (GenericParam::Const(p), None) if let Some(e) = &p.default => {
@@ -438,6 +557,7 @@ impl<'a> Lower<'a> {
                 (GenericParam::Const(_), None) => Arg::Const(self.const_hole()?),
             };
             args.push(arg);
+            lts.push(self.noted_copy(mark));
         }
         Ok(args)
     }
@@ -546,11 +666,15 @@ impl<'a> Lower<'a> {
         }
     }
 
-    fn path(&mut self, segs: &[String], args: &[GenericArg], span: Span) -> Res<Ty> {
+    fn path(&mut self, segs: &[String], args: &GenericArgs, span: Span) -> Res<Ty> {
         let mod_id = self.scope.mod_id;
         if let [name] = segs {
             let parameter = match self.find_param(name, span)? {
-                _ if name == "Self" => Some((self.self_ty(span)?, String::from("self type"))),
+                _ if name == "Self" => {
+                    let ty = self.self_ty(span)?;
+                    self.note_self();
+                    Some((ty, String::from("self type")))
+                }
                 Some(Arg::Ty(t)) => Some((t, alloc::format!("type parameter `{name}`"))),
                 _ => None,
             };
@@ -572,7 +696,8 @@ impl<'a> Lower<'a> {
         };
         let what = match primitive.or(found) {
             Some(TypeName::Adt(AdtId::Generic(gid)) | TypeName::Alias(gid)) => {
-                return self.nominal(gid, args).map_err(|e| e.or_at(last));
+                let given = Given::new(args, last);
+                return self.nominal(gid, given).map_err(|e| e.or_at(last));
             }
             Some(TypeName::Primitive(id)) => {
                 let what = alloc::format!("builtin type `{}`", names::path(segs));
@@ -583,15 +708,19 @@ impl<'a> Lower<'a> {
                 let decl = self.sema.adt_decl(AdtId::Plain(id))?;
                 let kind = decl.kind.name();
                 let name = &decl.name;
-                return match (Generic { kind, name }).wrong_count(0, 0, args.len()) {
-                    Some(message) => self.err(last, message),
-                    None => Ok(self.sema.ty_of(id)),
-                };
+                let of = Generic { kind, name };
+                if let Some(message) = of.wrong_count(0, 0, args.len()) {
+                    return self.err(last, message);
+                }
+                let given = Given::new(args, last);
+                self.lifetime_args(of, &decl.generics.lifetimes, given);
+                return Ok(self.sema.ty_of(id));
             }
             Some(TypeName::Trait(_)) => {
                 let bound = Bound::Trait(TraitBound {
+                    binder: Binder::new(),
                     path: segs.to_vec(),
-                    args: args.to_vec(),
+                    args: args.clone(),
                     assocs: Vec::new(),
                     span,
                 });
@@ -612,7 +741,11 @@ impl<'a> Lower<'a> {
     }
 
     /// `ty`, for which a path can have no arguments.
-    fn without_args(&self, ty: Ty, args: &[GenericArg], what: &str) -> Res<Ty> {
+    fn without_args(&self, ty: Ty, args: &GenericArgs, what: &str) -> Res<Ty> {
+        if let [first, ..] = args.lifetimes() {
+            let message = alloc::format!("lifetime arguments are not allowed on {what}");
+            return self.err(first.span, message);
+        }
         let kind = match args.first() {
             None => return Ok(ty),
             Some(GenericArg::Type(_)) => "type",
@@ -623,27 +756,35 @@ impl<'a> Lower<'a> {
     }
 
     /// The generic struct, enum, union, or alias `gid` with the arguments `given`.
-    pub fn nominal(&mut self, gid: GenericTypeId, given: &[GenericArg]) -> Res<Ty> {
+    pub(super) fn nominal(&mut self, gid: GenericTypeId, mut given: Given<'_>) -> Res<Ty> {
         let tpl = Rc::clone(&self.sema.generic_types[gid.0 as usize]);
-        let given = match given {
-            [rest @ .., GenericArg::Type(allocator)]
-                if rest.len() == tpl.generics.len() && self.sema.allocating.contains(&gid) =>
-            {
-                let allocator = self.ty(allocator)?;
-                self.allocators.push(allocator);
-                rest
-            }
-            _ => given,
-        };
+        let mark = self.mark();
+        if let [rest @ .., GenericArg::Type(allocator)] = given.args
+            && rest.len() == tpl.generics.len()
+            && self.sema.allocating.contains(&gid)
+        {
+            let allocator = self.ty(allocator)?;
+            self.noted(mark);
+            self.allocators.push(allocator);
+            given.args = rest;
+        }
         let kind = tpl.kind.name();
         let name = &tpl.name;
         let of = Generic { kind, name };
-        let args = self.args((of, &tpl.generics), given, Vec::new(), |s| {
+        let params = Declared {
+            generics: &tpl.generics,
+            clause: match &tpl.kind {
+                GenericTypeKind::Adt { where_clause, .. } => where_clause,
+                _ => &[],
+            },
+        };
+        let args = self.args((of, params), given, Default::default(), |s| {
             s.type_scope(gid)
         })?;
         match &tpl.kind {
             GenericTypeKind::Alias(_) => {
                 let ty = self.sema.alias(gid)?;
+                self.expand_alias(gid, &args, mark)?;
                 Ok(self.sema.tys.subst(ty, &args))
             }
             _ => Ok(self.sema.tys.adt(AdtId::Generic(gid), args)),
@@ -655,10 +796,12 @@ impl<'a> Lower<'a> {
         &mut self,
         owner: &TypeExpr,
         name: &str,
-        args: &[GenericArg],
+        args: &GenericArgs,
         span: Span,
     ) -> Res<Ty> {
+        let mark = self.mark();
         let ty = self.ty(owner)?;
+        let self_lts = self.noted(mark);
         let Some(of) = owner.as_ident() else {
             return self.err(span, String::from("ambiguous associated type"));
         };
@@ -670,7 +813,9 @@ impl<'a> Lower<'a> {
         if of == "Self"
             && let Some(tr) = self.scope.self_trait.clone()
         {
-            found = self.declaring(&tr, name)?;
+            self.note_trait_of_self();
+            let lts = self.noted(mark);
+            found = self.declaring((&tr, &lts), name)?;
         }
         // In an impl, `Self::Name` is that of the trait which it implements.
         let is_impl = of == "Self" && !self.scope.self_is_param(&self.sema.tys);
@@ -694,21 +839,22 @@ impl<'a> Lower<'a> {
                 if !supers.any(|t| self.sema.declares_assoc_type(t, name)) {
                     continue;
                 }
-                let targs = self.trait_args(trait_id, ty, &b.args);
-                let targs = targs.map_err(|e| e.or_at(b.span))?;
-                let tr = TraitRef {
-                    trait_id,
-                    args: targs,
-                };
-                for tr in self.declaring(&tr, name)? {
-                    if !found.contains(&tr) {
+                let args = self.trait_args(trait_id, (ty, &self_lts), self.given(b));
+                let args = args.map_err(|e| e.or_at(b.span))?;
+                let lts = self.noted(mark);
+                let tr = TraitRef { trait_id, args };
+                for tr in self.declaring((&tr, &lts), name)? {
+                    if !found.iter().any(|f: &(TraitRef, _)| f.0 == tr.0) {
                         found.push(tr);
                     }
                 }
             }
         }
         match &found[..] {
-            [tr] => self.projection(tr, name, args),
+            [(tr, lts)] => {
+                self.note(lts);
+                self.projection(tr, name, args, span)
+            }
             [] => {
                 let msg = alloc::format!("associated type `{name}` not found for `{of}`");
                 self.err(at, msg)
@@ -721,19 +867,28 @@ impl<'a> Lower<'a> {
     }
 
     /// `tr` and those of its supertraits that declare the associated type `name`.
-    pub fn declaring(&mut self, tr: &TraitRef, name: &str) -> Res<Vec<TraitRef>> {
-        let mut found = Vec::new();
+    pub fn declaring(
+        &mut self,
+        (tr, lts): (&TraitRef, &[Lt]),
+        name: &str,
+    ) -> Res<Vec<(TraitRef, Vec<Lt>)>> {
+        let mut found: Vec<(TraitRef, Vec<Lt>)> = Vec::new();
         if self.sema.declares_assoc_type(tr.trait_id, name) {
-            found.push(tr.clone());
+            found.push((tr.clone(), lts.to_vec()));
         }
         let name = self.sema.tys.symbol(name);
-        for sup in self.sema.supers_with(tr.trait_id, name)?.iter() {
+        let is_noted = self.notes.is_some();
+        for (sup, own) in self.sema.supers_with(tr.trait_id, name, is_noted)?.iter() {
+            let lts = match is_noted {
+                true => self.sema.lifetimes_of((sup, own), (tr, lts))?,
+                false => Vec::new(),
+            };
             let sup = TraitRef {
                 trait_id: sup.trait_id,
                 args: self.sema.tys.subst_args(&sup.args, &tr.args),
             };
-            if !found.contains(&sup) {
-                found.push(sup);
+            if !found.iter().any(|f| f.0 == sup) {
+                found.push((sup, lts));
             }
         }
         Ok(found)
@@ -741,10 +896,15 @@ impl<'a> Lower<'a> {
 
     /// The trait whose associated type the constraint `name` of a bound with `tr` means: `tr`
     /// itself or its only supertrait that declares it.
-    fn constrained(&mut self, tr: &TraitRef, name: &str, span: Span) -> Res<TraitRef> {
-        let found = self.declaring(tr, name)?;
+    fn constrained(
+        &mut self,
+        (tr, lts): (&TraitRef, &[Lt]),
+        name: &str,
+        span: Span,
+    ) -> Res<(TraitRef, Vec<Lt>)> {
+        let found = self.declaring((tr, lts), name)?;
         match &found[..] {
-            [first, rest @ ..] if rest.is_empty() || first.trait_id == tr.trait_id => {
+            [first, rest @ ..] if rest.is_empty() || first.0.trait_id == tr.trait_id => {
                 Ok(first.clone())
             }
             found => {
@@ -762,8 +922,15 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// The associated type `name` of `tr`, with its own arguments.
-    pub fn projection(&mut self, tr: &TraitRef, name: &str, given: &[GenericArg]) -> Res<Ty> {
+    /// The associated type `name` of `tr`, whose lifetimes are noted, with its own arguments.
+    /// `span` ends with them.
+    pub fn projection(
+        &mut self,
+        tr: &TraitRef,
+        name: &str,
+        given: &GenericArgs,
+        span: Span,
+    ) -> Res<Ty> {
         let decl = Rc::clone(&self.sema.traits[tr.trait_id.0 as usize].decl);
         let generics = decl.items.iter().find_map(|it| match it {
             TraitItem::Type {
@@ -772,15 +939,28 @@ impl<'a> Lower<'a> {
             _ => None,
         });
         let args = match generics {
-            Some(g) if !g.is_empty() => {
+            Some(generics) if !generics.is_absent() => {
                 let tid = tr.trait_id;
                 let args = tr.args.to_vec();
+                let trait_name = self.sema.name_of(Name::Trait(tid));
                 let of = Generic {
                     kind: "associated type",
-                    name,
+                    name: &alloc::format!("{trait_name}::{name}"),
                 };
+                let params = Declared {
+                    generics,
+                    clause: &[],
+                };
+                let first = given.lifetimes().first().map(|l| l.span);
+                let first = first.or_else(|| given.first().map(GenericArg::span));
+                let at = match first {
+                    Some(first) => self.sema.sources.name_of_args(first),
+                    None => span.end_of(name.len()),
+                };
+                let given = Given::new(given, at);
+                let lts = alloc::vec![Vec::new(); args.len()];
                 let scope = |s: &mut Sema| Ok(Rc::clone(&s.trait_info(tid)?.scope));
-                self.args((of, g), given, args, scope)?.into()
+                self.args((of, params), given, (args, lts), scope)?.into()
             }
             _ => Rc::clone(&tr.args),
         };
@@ -788,10 +968,10 @@ impl<'a> Lower<'a> {
         Ok(self.sema.tys.mk(TyKind::Proj(tr.trait_id, name, args)))
     }
 
-    /// Adds what the bounds of `ty` demand.
+    /// Adds what the bounds of `ty` demand, inside of a binder.
     pub fn bounds<'b>(
         &mut self,
-        ty: Ty,
+        (ty, lts): (Ty, &[Lt]),
         bounds: impl IntoIterator<Item = &'b Bound>,
         out: &mut Vec<Pred>,
     ) -> Res<()> {
@@ -799,7 +979,7 @@ impl<'a> Lower<'a> {
             let b = match bound {
                 Bound::Trait(b) => b,
                 Bound::Fn(fb) => {
-                    self.fn_bound(ty, fb, out)?;
+                    self.fn_bound((ty, lts), fb, out)?;
                     continue;
                 }
                 Bound::Relaxed(b) => {
@@ -808,44 +988,83 @@ impl<'a> Lower<'a> {
                     }
                     continue;
                 }
+                Bound::Outlives(l) => {
+                    self.outlives((ty, lts), l);
+                    continue;
+                }
+                Bound::Captures(_) => continue,
             };
             let trait_id = self.trait_id(&b.path, b.span)?;
-            let args = self.trait_args(trait_id, ty, &b.args);
+            let names = self.bind(&b.binder);
+            let mark = self.mark();
+            let args = self.trait_args(trait_id, (ty, lts), self.given(b));
             let args = args.map_err(|e| e.or_at(b.span))?;
+            let own = self.noted(mark);
             let tr = TraitRef { trait_id, args };
             for a in &b.assocs {
-                let of = self.constrained(&tr, &a.name, a.span)?;
-                let proj = self.projection(&of, &a.name, &a.args)?;
-                match &a.kind {
+                let (of, of_lts) = self.constrained((&tr, &own), &a.name, a.span)?;
+                self.note(&of_lts);
+                let proj = self.projection(&of, &a.name, &a.args, a.span)?;
+                let list = match &a.kind {
+                    AssocConstraintKind::Bounds(list) => list,
                     AssocConstraintKind::Is(te) => match &te.kind {
                         // A type of the caller's choice.
-                        TypeExprKind::Impl(list) if self.opaque_of.is_none() => {
-                            self.bounds(proj, list, out)?;
+                        TypeExprKind::Impl(list) if self.opaque_of.is_none() => list,
+                        _ => {
+                            let ty = self.ty(te)?;
+                            let lts = self.noted(mark);
+                            self.demand(Pred::Proj(proj, ty), lts, out);
+                            continue;
                         }
-                        _ => out.push(Pred::Proj(proj, self.ty(te)?)),
                     },
-                    AssocConstraintKind::Bounds(list) => self.bounds(proj, list, out)?,
-                }
+                };
+                let lts = self.noted(mark);
+                self.bounds((proj, &lts), list, out)?;
             }
-            out.push(Pred::Trait(tr));
+            self.demand(Pred::Trait(tr), own, out);
+            self.unbind(names);
         }
         Ok(())
     }
 
-    fn fn_bound(&mut self, callee: Ty, fb: &FnBound, out: &mut Vec<Pred>) -> Res<()> {
-        let params = self.list(&fb.params)?;
-        let ret = self.ret(fb.ret.as_deref())?;
+    /// Adds what the trait `decl` demands of `Self`.
+    pub fn self_bounds(&mut self, ty: Ty, decl: &TraitDecl, out: &mut Vec<Pred>) -> Res<()> {
+        decl.self_bounds().try_for_each(|(binder, bound)| {
+            self.enter_binder(binder);
+            self.bounds((ty, &[]), [bound], out)?;
+            self.leave_binder();
+            Ok(())
+        })
+    }
+
+    fn fn_bound(
+        &mut self,
+        (callee, lts): (Ty, &[Lt]),
+        fb: &FnBound,
+        out: &mut Vec<Pred>,
+    ) -> Res<()> {
+        let names = self.bind(&fb.binder);
+        let mark = self.mark();
+        self.note(lts);
+        let (params, ret) = self.signature(&fb.params, fb.ret.as_deref())?;
         let (family, kind) = (fb.family, fb.kind);
-        out.push(
-            FnPred {
-                family,
-                kind,
-                callee,
-                params,
-                ret,
-            }
-            .into_pred(),
-        );
+        let pred = FnPred {
+            family,
+            kind,
+            callee,
+            params,
+            ret,
+        };
+        let lts = self.noted(mark);
+        self.demand(pred.into_pred(), lts, out);
+        self.unbind(names);
         Ok(())
+    }
+
+    /// Adds that `ty` is `Sized`.
+    pub fn sized(&mut self, (ty, lts): (Ty, &[Lt]), out: &mut Vec<Pred>) {
+        if let Some(pred) = self.sema.sized_bound(ty) {
+            self.demand(pred, lts.to_vec(), out);
+        }
     }
 }

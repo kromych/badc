@@ -94,9 +94,9 @@ pub mod default {
         i8 = 0; i16 = 0; i32 = 0; i64 = 0; i128 = 0; isize = 0;
         u8 = 0; u16 = 0; u32 = 0; u64 = 0; u128 = 0; usize = 0;
     }
-    const impl Default for &str { fn default() -> &str { "" } }
-    const impl<T> Default for &[T] { fn default() -> &[T] { &[] } }
-    const impl<T> Default for &mut [T] { fn default() -> &mut [T] { &mut [] } }
+    const impl<'a> Default for &'a str { fn default() -> &'a str { "" } }
+    const impl<'a, T> Default for &'a [T] { fn default() -> &'a [T] { &[] } }
+    const impl<'a, T> Default for &'a mut [T] { fn default() -> &'a mut [T] { &mut [] } }
     impl<T> Default for *const T { fn default() -> *const T { 0 as *const T } }
     impl<T> Default for *mut T { fn default() -> *mut T { 0 as *mut T } }
     const impl<T> Default for crate::option::Option<T> {

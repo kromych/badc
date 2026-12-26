@@ -170,7 +170,7 @@ impl Sema {
             mod_id,
             span,
             name,
-            generics: Vec::new(),
+            generics: GenericParams::default(),
             repr: Repr::default(),
             kind: GenericTypeKind::Foreign,
         };

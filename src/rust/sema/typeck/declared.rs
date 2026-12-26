@@ -1,0 +1,666 @@
+//! The lifetimes in the declarations of items.
+
+use alloc::boxed::Box;
+use alloc::rc::Rc;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use crate::hash::HashMap;
+
+use super::super::constant::Queries;
+use super::super::generics::{GenericTypeId, GenericTypeKind};
+use super::super::{Sema, TraitId};
+use super::defs::*;
+use super::lifetimes::*;
+use super::lower::{Given, Lower};
+use super::ty::*;
+use crate::rust::ast::*;
+use crate::rust::diag::{Phase, RustError};
+use crate::rust::names;
+
+/// The lifetimes of a function, a constant, a static, an alias, or the associated type of an
+/// impl.
+#[derive(Debug)]
+pub(crate) struct DefLifetimes {
+    /// First those of what encloses the item.
+    pub params: Vec<LtParam>,
+    pub parent: usize,
+    pub inputs: Vec<LtTy>,
+    /// The result of a function, or the type of anything else.
+    pub output: LtTy,
+    pub demands: Demands,
+    pub opaques: Vec<OpaqueLifetimes>,
+    pub errors: Vec<RustError>,
+}
+
+#[derive(Debug)]
+pub(crate) struct AdtLifetimes {
+    /// For each variant.
+    pub fields: Vec<Vec<LtTy>>,
+    pub demands: Demands,
+    pub errors: Vec<RustError>,
+}
+
+#[derive(Debug)]
+pub(crate) struct ImplLifetimes {
+    pub params: Vec<LtParam>,
+    pub self_ty: LtTy,
+    /// Those of the trait.
+    pub of_trait: Rc<[Lt]>,
+    pub demands: Demands,
+    pub errors: Vec<RustError>,
+}
+
+#[derive(Debug)]
+pub(crate) struct TraitLifetimes {
+    pub params: Vec<LtParam>,
+    /// Those of the supertraits, in the order of [`TraitInfo::supers`].
+    pub demands: Demands,
+    pub errors: Vec<RustError>,
+}
+
+/// An impl of a trait or an inherent impl, by its index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum ImplId {
+    Trait(usize),
+    Inherent(usize),
+}
+
+#[derive(Default)]
+pub(crate) struct LifetimeTable {
+    defs: Queries<DefId, Rc<DefLifetimes>>,
+    adts: HashMap<AdtId, Rc<AdtLifetimes>>,
+    impls: Queries<ImplId, Rc<ImplLifetimes>>,
+    traits: Queries<TraitId, Rc<TraitLifetimes>>,
+    assocs: Queries<(TraitId, Symbol), Rc<TraitLifetimes>>,
+    outlived: Queries<TraitId, Rc<[Lt]>>,
+    /// The number of lifetime parameters of the functions whose parameters are lowered.
+    counts: HashMap<DefId, usize>,
+}
+
+/// The lifetime parameters as arguments where they are declared.
+fn identity(count: usize) -> Rc<[Lt]> {
+    (0..count as u32).map(Lt::Param).collect()
+}
+
+impl Lower<'_> {
+    /// `te` with its lifetimes.
+    fn with_lifetimes(&mut self, te: &TypeExpr) -> Res<LtTy> {
+        let mark = self.mark();
+        let ty = self.ty(te)?;
+        self.noted_type(ty, mark)
+    }
+
+    fn noted_type(&mut self, ty: Ty, mark: usize) -> Res<LtTy> {
+        let lts: Rc<[Lt]> = self.noted(mark).into();
+        let count = self.sema.places(ty)?.positions.len();
+        if count != lts.len() {
+            let what = alloc::format!("{count} positions and {} lifetimes in", lts.len());
+            return Err(self.sema.type_error(&what, ty));
+        }
+        Ok(LtTy { ty, lts })
+    }
+}
+
+impl Sema {
+    pub(crate) fn def_lifetimes(&mut self, id: DefId) -> Res<Rc<DefLifetimes>> {
+        let cycle = |s: &Self| s.cycle_of(id, "the lifetimes of");
+        let make = |s: &mut Self| s.make_def_lifetimes(id).map(Rc::new);
+        self.query(|s| &mut s.defs.lifetimes.defs, id, cycle, make)
+    }
+
+    /// The number of the lifetime parameters of `id`, those that the source leaves out included.
+    pub(super) fn count_of_lifetimes(&mut self, id: DefId) -> Res<usize> {
+        match self.defs.lifetimes.counts.get(&id) {
+            Some(count) => Ok(*count),
+            None => Ok(self.def_lifetimes(id)?.params.len()),
+        }
+    }
+
+    fn make_def_lifetimes(&mut self, id: DefId) -> Res<DefLifetimes> {
+        let def = self.def(id);
+        let info = self.def_info(id)?;
+        let within = match def {
+            Def::Ctor(adt, variant) => return self.ctor_lifetimes(adt, variant),
+            Def::Inherent(i, _) => Some(self.impl_lifetimes(ImplId::Inherent(i))?),
+            Def::ImplItem(i, _) => Some(self.impl_lifetimes(ImplId::Trait(i))?),
+            _ => None,
+        };
+        let mut notes = Notes::new(Elided::Static);
+        if let Some(of) = &within {
+            notes.params.clone_from(&of.params);
+            notes.self_lts = Rc::clone(&of.self_ty.lts);
+            notes.trait_lts = Rc::clone(&of.of_trait);
+        } else if let Def::Trait(tid, _) = def {
+            notes.params.clone_from(&self.trait_lifetimes(tid)?.params);
+            notes.trait_lts = identity(notes.params.len());
+        }
+        notes.parent = notes.params.len();
+        let is_inside = matches!(def, Def::Inherent(..) | Def::ImplItem(..) | Def::Trait(..));
+        let parents = usize::from(is_inside);
+        if let Some(decl) = self.fn_decl(def).cloned() {
+            return self.fn_lifetimes(id, &decl, &info, (notes, parents));
+        }
+        let mut is_alias = matches!(def, Def::Alias(_));
+        let te = match def {
+            Def::Alias(gid) => {
+                let decl = Rc::clone(&self.generic_types[gid.0 as usize]);
+                notes.declare(&decl.generics.lifetimes, &mut self.tys);
+                notes.set_elided(Elided::Never(Never::Item));
+                match &decl.kind {
+                    GenericTypeKind::Alias(te) => te.clone(),
+                    _ => return Err(no_item()),
+                }
+            }
+            Def::ImplItem(i, k) => {
+                let block = Rc::clone(&self.trait_impls[i].block);
+                match &block.items[k as usize].kind {
+                    ItemKind::TypeAlias(a) => {
+                        is_alias = true;
+                        notes.declare(&a.generics.lifetimes, &mut self.tys);
+                        let own = notes.params.len() - notes.parent;
+                        notes.set_elided(Elided::Never(match own {
+                            0 => Never::AssocType,
+                            _ => Never::Bound,
+                        }));
+                        a.ty.clone()
+                    }
+                    ItemKind::Const(c) => c.ty.clone(),
+                    _ => return Err(no_item()),
+                }
+            }
+            _ => self.value_type(def).cloned().ok_or_else(no_item)?,
+        };
+        if is_inside && self.is_constant(id) {
+            notes.show_hidden();
+        }
+        self.defs.lifetimes.counts.insert(id, notes.params.len());
+        let mut lower = Lower::new(self, &info.scope);
+        lower.opaque_of = is_alias.then_some(id);
+        lower.notes = Some(Box::new(notes));
+        let output = lower.with_lifetimes(&te)?;
+        let mut notes = lower.notes;
+        self.declared_preds(&info.scope, &mut notes, parents)?;
+        let notes = *notes.ok_or_else(no_item)?;
+        Ok(DefLifetimes {
+            params: notes.params,
+            parent: notes.parent,
+            inputs: Vec::new(),
+            output,
+            demands: notes.demands,
+            opaques: notes.opaques,
+            errors: notes.errors,
+        })
+    }
+
+    fn ctor_lifetimes(&mut self, adt: AdtId, variant: u32) -> Res<DefLifetimes> {
+        let of = self.adt_lifetimes(adt)?;
+        let info = self.adt_info(adt)?;
+        let decl = self.adt_decl(adt)?;
+        let args = info.generics.identity(&mut self.tys);
+        let mut notes = Notes::new(Elided::Static);
+        notes.declare(&decl.generics.lifetimes, &mut self.tys);
+        Ok(DefLifetimes {
+            parent: 0,
+            inputs: of.fields[variant as usize].clone(),
+            output: LtTy {
+                ty: self.tys.adt(adt, args),
+                lts: identity(notes.params.len()),
+            },
+            params: notes.params,
+            demands: of.demands.clone(),
+            opaques: Vec::new(),
+            errors: Vec::new(),
+        })
+    }
+
+    fn fn_lifetimes(
+        &mut self,
+        id: DefId,
+        decl: &FnDecl,
+        info: &DefInfo,
+        (mut notes, parents): (Notes, usize),
+    ) -> Res<DefLifetimes> {
+        notes.declare(&decl.generics.lifetimes, &mut self.tys);
+        let mut lower = Lower::new(self, &info.scope);
+        lower.notes = Some(Box::new(notes));
+        let outer = lower.begin_params();
+        if is_async(decl) {
+            lower.notes.iter_mut().for_each(|n| n.is_async());
+        }
+        let mut inputs = Vec::with_capacity(decl.params.len());
+        let mut receiver = Receiver::None;
+        for p in decl.params.iter() {
+            let mark = lower.mark();
+            let ty = match p {
+                FnParam::SelfParam { by, span } => {
+                    let self_ty = lower.self_ty(*span)?;
+                    match by {
+                        SelfBy::Value { .. } => {
+                            lower.note_self();
+                            self_ty
+                        }
+                        SelfBy::Ref { lifetime, mutable } => {
+                            let outside = lower.enter_reference(lifetime.as_deref(), *span);
+                            lower.note_self();
+                            lower.restore(outside);
+                            lower.sema.tys.reference(*mutable, self_ty)
+                        }
+                    }
+                }
+                FnParam::Typed { ty, .. } => lower.ty(ty)?,
+                FnParam::Variadic { .. } => break,
+            };
+            let input = lower.noted_type(ty, mark)?;
+            if inputs.is_empty() && info.sig.has_self {
+                let found = lower.sema.lifetimes_of_self(&input, info.scope.self_ty)?;
+                receiver = Receiver::of(&found);
+                lower
+                    .notes
+                    .iter_mut()
+                    .for_each(|n| n.end_receiver(receiver));
+            }
+            inputs.push(input);
+        }
+        // The bounds can add parameters, which the result can depend on.
+        let mut notes = lower.notes;
+        let used = notes.as_mut().map(|n| n.end_params());
+        self.declared_preds(&info.scope, &mut notes, parents)?;
+        if let (Some(n), Some(used)) = (&mut notes, used) {
+            n.begin_output(used, receiver);
+            self.defs.lifetimes.counts.insert(id, n.params.len());
+        }
+        let mut lower = Lower::new(self, &info.scope);
+        lower.notes = notes;
+        lower.opaque_of = Some(id);
+        let output = match &decl.ret {
+            Some(te) => lower.with_lifetimes(te)?,
+            None => LtTy {
+                ty: lower.sema.tys.unit,
+                lts: Rc::new([]),
+            },
+        };
+        lower.end_signature(outer);
+        let notes = *lower.notes.ok_or_else(no_item)?;
+        Ok(DefLifetimes {
+            params: notes.params,
+            parent: notes.parent,
+            inputs,
+            output,
+            demands: notes.demands,
+            opaques: notes.opaques,
+            errors: notes.errors,
+        })
+    }
+
+    /// The lifetimes of the references in the type of `self` that lead to `Self`
+    /// (`lifetime-elision.function.receiver-lifetime`).
+    // The Reference names only `&Self` and `&mut Self`. Those in smart pointers follow rustc.
+    fn lifetimes_of_self(&mut self, input: &LtTy, self_ty: Option<Ty>) -> Res<Vec<Lt>> {
+        let mut found = Vec::new();
+        let mut todo = alloc::vec![(input.ty, 0)];
+        while let Some((ty, mut at)) = todo.pop() {
+            match self.tys.kind(ty).clone() {
+                TyKind::Ref(_, t) => {
+                    if self_ty.is_some_and(|own| self.names(t, own)) {
+                        found.push(input.lts[at]);
+                    }
+                    todo.push((t, at + 1));
+                }
+                TyKind::Adt(id, args) => {
+                    at += self.adt_decl(id)?.generics.lifetimes.len();
+                    for t in args.iter().filter_map(Arg::ty) {
+                        todo.push((t, at));
+                        at += self.places(t)?.positions.len();
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(found)
+    }
+
+    /// Whether `part` is `ty` or a type in it.
+    fn names(&self, ty: Ty, part: Ty) -> bool {
+        let mut is_named = ty == part;
+        super::infer::parts(self.tys.kind(ty), &mut |t| {
+            is_named = is_named || self.names(t, part)
+        });
+        is_named
+    }
+
+    pub(crate) fn adt_lifetimes(&mut self, id: AdtId) -> Res<Rc<AdtLifetimes>> {
+        if let Some(found) = self.defs.lifetimes.adts.get(&id) {
+            return Ok(Rc::clone(found));
+        }
+        let decl = self.adt_decl(id)?;
+        let scope = self.decl_scope(id, &decl)?;
+        let mut notes = Notes::new(Elided::Never(Never::Item));
+        notes.declare(&decl.generics.lifetimes, &mut self.tys);
+        notes.self_lts = identity(notes.params.len());
+        let mut lower = Lower::new(self, &scope);
+        lower.notes = Some(Box::new(notes));
+        let mut fields = Vec::new();
+        for v in decl.variants() {
+            let of_variant = v.fields.iter().map(|f| lower.with_lifetimes(f.ty));
+            fields.push(of_variant.collect::<Res<Vec<_>>>()?);
+        }
+        let mut notes = lower.notes;
+        self.declared_preds(&scope, &mut notes, 0)?;
+        let notes = *notes.ok_or_else(no_item)?;
+        let out = Rc::new(AdtLifetimes {
+            fields,
+            demands: notes.demands,
+            errors: notes.errors,
+        });
+        self.defs.lifetimes.adts.insert(id, Rc::clone(&out));
+        Ok(out)
+    }
+
+    pub(crate) fn impl_lifetimes(&mut self, id: ImplId) -> Res<Rc<ImplLifetimes>> {
+        let block = match id {
+            ImplId::Trait(i) => Rc::clone(&self.trait_impls[i].block),
+            ImplId::Inherent(i) => Rc::clone(&self.generic_impls[i].block),
+        };
+        let cycle = |_: &Self| impl_cycle(&block);
+        let make = |s: &mut Self| s.make_impl_lifetimes(id, &block).map(Rc::new);
+        self.query(|s| &mut s.defs.lifetimes.impls, id, cycle, make)
+    }
+
+    fn make_impl_lifetimes(&mut self, id: ImplId, block: &ImplBlock) -> Res<ImplLifetimes> {
+        let info = match id {
+            ImplId::Trait(i) => self.trait_impl(i)?,
+            ImplId::Inherent(i) => self.inherent_impl(i)?,
+        };
+        let mut notes = Notes::new(Elided::Fresh(None));
+        notes.show_hidden();
+        notes.declare(&block.generics.lifetimes, &mut self.tys);
+        let mut lower = Lower::new(self, &info.scope);
+        lower.notes = Some(Box::new(notes));
+        let self_ty = lower.with_lifetimes(&block.target)?;
+        let mut of_trait: Rc<[Lt]> = Rc::new([]);
+        if let (Some(tr), Some((path, args))) = (&info.trait_ref, &block.trait_path) {
+            let last = path.len().saturating_sub(1);
+            let at = lower.sema.sources.segment(block.trait_span, last);
+            let given = Given::new(args, at);
+            let mark = lower.mark();
+            lower.trait_args(tr.trait_id, (self_ty.ty, &self_ty.lts), given)?;
+            of_trait = lower.noted(mark).into();
+        }
+        let mut notes = lower.notes;
+        if let Some(n) = &mut notes {
+            n.self_lts = Rc::clone(&self_ty.lts);
+            n.trait_lts = Rc::clone(&of_trait);
+        }
+        self.declared_preds(&info.scope, &mut notes, 0)?;
+        let notes = *notes.ok_or_else(no_item)?;
+        Ok(ImplLifetimes {
+            params: notes.params,
+            self_ty,
+            of_trait,
+            demands: notes.demands,
+            errors: notes.errors,
+        })
+    }
+
+    /// The notes for the bounds that the trait `decl` puts on `Self`.
+    pub(super) fn trait_notes(&mut self, decl: &TraitDecl) -> Box<Notes> {
+        let mut notes = Notes::new(Elided::Never(Never::Item));
+        notes.declare(&decl.generics.lifetimes, &mut self.tys);
+        notes.trait_lts = identity(notes.params.len());
+        Box::new(notes)
+    }
+
+    pub(crate) fn trait_lifetimes(&mut self, tid: TraitId) -> Res<Rc<TraitLifetimes>> {
+        let decl = Rc::clone(&self.traits[tid.0 as usize].decl);
+        let cycle = |_: &Self| {
+            let message = alloc::format!(
+                "cycle detected when computing the lifetimes of `{}`",
+                decl.name
+            );
+            RustError::new(Phase::Sema, decl.span, message)
+        };
+        let make = |s: &mut Self| {
+            let scope = Rc::clone(&s.trait_info(tid)?.scope);
+            let notes = s.trait_notes(&decl);
+            let mut lower = Lower::new(s, &scope);
+            lower.notes = Some(notes);
+            let self_ty = lower.self_ty(decl.span)?;
+            lower.self_bounds(self_ty, &decl, &mut Vec::new())?;
+            let notes = *lower.notes.ok_or_else(no_item)?;
+            Ok(Rc::new(TraitLifetimes {
+                params: notes.params,
+                demands: notes.demands,
+                errors: notes.errors,
+            }))
+        };
+        self.query(|s| &mut s.defs.lifetimes.traits, tid, cycle, make)
+    }
+
+    /// The bounds that the trait puts on its associated type `name`.
+    pub(crate) fn assoc_lifetimes(
+        &mut self,
+        tid: TraitId,
+        name: Symbol,
+    ) -> Res<Rc<TraitLifetimes>> {
+        let decl = Rc::clone(&self.traits[tid.0 as usize].decl);
+        let cycle = |s: &Self| {
+            let (name, of) = (s.tys.name(name), &decl.name);
+            let message =
+                alloc::format!("cycle detected when computing the bounds of `{of}::{name}`");
+            RustError::new(Phase::Sema, decl.span, message)
+        };
+        let make = |s: &mut Self| {
+            let text = String::from(s.tys.name(name));
+            let item = decl.items.iter().find_map(|item| match item {
+                TraitItem::Type {
+                    name: n,
+                    generics,
+                    bounds,
+                    where_clause,
+                    ..
+                } if *n == text => Some((generics, bounds, where_clause)),
+                _ => None,
+            });
+            let (generics, bounds, where_clause) = item.ok_or_else(no_item)?;
+            let scope = Rc::clone(&s.trait_info(tid)?.scope);
+            let decls = BoundDecls {
+                mod_id: scope.mod_id,
+                generics: generics.clone(),
+                where_clause: where_clause.clone(),
+            };
+            let scope = s.extend_scope(&scope, decls, true)?;
+            let mut notes = s.trait_notes(&decl);
+            notes.parent = notes.params.len();
+            notes.errors.clear();
+            notes.declare(&generics.lifetimes, &mut s.tys);
+            let own = identity(notes.params.len());
+            let args = scope.generics.identity(&mut s.tys);
+            let ty = s.tys.mk(TyKind::Proj(tid, name, args.into()));
+            let is_sized = s.is_sized_by_default(bounds, scope.mod_id);
+            let mut lower = Lower::new(s, &scope);
+            lower.notes = Some(notes);
+            lower.begin_bounds(&Binder::new(), false);
+            let mut out = Vec::new();
+            if is_sized {
+                lower.sized((ty, &own), &mut out);
+            }
+            lower.bounds((ty, &own), bounds, &mut out)?;
+            lower.leave_binder();
+            let mut notes = lower.notes;
+            // The bounds of its parameters are errors of their own.
+            let demands = notes.as_mut().map(|n| core::mem::take(&mut n.demands));
+            s.declared_preds(&scope, &mut notes, 1)?;
+            let notes = *notes.ok_or_else(no_item)?;
+            Ok(Rc::new(TraitLifetimes {
+                params: notes.params,
+                demands: demands.unwrap_or_default(),
+                errors: notes.errors,
+            }))
+        };
+        self.query(|s| &mut s.defs.lifetimes.assocs, (tid, name), cycle, make)
+    }
+
+    /// The lifetimes that every type with an impl of the trait outlives, in the parameters of
+    /// the trait.
+    pub(super) fn trait_outlives(&mut self, tid: TraitId) -> Res<Rc<[Lt]>> {
+        let decl = Rc::clone(&self.traits[tid.0 as usize].decl);
+        let cycle = |_: &Self| {
+            let message = alloc::format!(
+                "cycle detected when computing the super clauses of `{}`",
+                decl.name
+            );
+            RustError::new(Phase::Sema, decl.span, message)
+        };
+        let make = |s: &mut Self| {
+            let is_self = |s: &Self, t: Ty| matches!(s.tys.kind(t), TyKind::Param(0, _));
+            let demands = &s.trait_lifetimes(tid)?.demands;
+            let mut out = Vec::new();
+            for o in &demands.outlives {
+                if matches!(&o.longer, Longer::Type(t) if is_self(s, t.ty)) {
+                    out.push(o.shorter);
+                }
+            }
+            for p in &demands.preds {
+                let Pred::Trait(tr) = &p.pred else {
+                    continue;
+                };
+                if !is_self(s, tr.self_ty()) {
+                    continue;
+                }
+                let inherited = s.trait_outlives(tr.trait_id)?;
+                out.extend(inherited.iter().map(|l| match l {
+                    Lt::Param(i) => p.lts[*i as usize],
+                    other => *other,
+                }));
+            }
+            out.retain(|l| !matches!(l, Lt::Bound { .. }));
+            Ok(out.into())
+        };
+        self.query(|s| &mut s.defs.lifetimes.outlived, tid, cycle, make)
+    }
+}
+
+/// The errors in the lifetimes that declarations write.
+impl Sema {
+    pub(super) fn lifetime_errors(&mut self, of: fn(&Self, usize) -> bool) -> Vec<RustError> {
+        let mut errors = Vec::new();
+        // One that is not about a lifetime is an error of the declaration as well.
+        let mut add = |found: Res<&[RustError]>| match found {
+            Ok(list) => errors.extend_from_slice(list),
+            Err(e) => errors.push(e),
+        };
+        let plain = self.plain_types.keys().map(|&id| AdtId::Plain(id));
+        let generic = (0..self.generic_types.len() as u32).map(GenericTypeId);
+        let types: Vec<AdtId> = plain.chain(generic.map(AdtId::Generic)).collect();
+        for id in types {
+            let Ok(decl) = self.adt_decl(id) else {
+                continue;
+            };
+            if !of(self, decl.mod_id) {
+                continue;
+            }
+            match (&decl.kind, id) {
+                (GenericTypeKind::Alias(_), AdtId::Generic(gid)) => {
+                    let id = self.def_id(Def::Alias(gid));
+                    add(self
+                        .def_lifetimes(id)
+                        .as_deref()
+                        .map(|l| &l.errors[..])
+                        .map_err(Clone::clone));
+                }
+                _ => add(self
+                    .adt_lifetimes(id)
+                    .as_deref()
+                    .map(|l| &l.errors[..])
+                    .map_err(Clone::clone)),
+            }
+        }
+        let mut impls = Vec::new();
+        for (i, t) in self.trait_impls.iter().enumerate() {
+            impls.push((ImplId::Trait(i), t.mod_id));
+        }
+        for (i, t) in self.generic_impls.iter().enumerate() {
+            impls.push((ImplId::Inherent(i), t.mod_id));
+        }
+        for (id, mod_id) in impls {
+            if !of(self, mod_id) {
+                continue;
+            }
+            add(self
+                .impl_lifetimes(id)
+                .as_deref()
+                .map(|l| &l.errors[..])
+                .map_err(Clone::clone));
+            let ImplId::Trait(i) = id else {
+                continue;
+            };
+            let block = Rc::clone(&self.trait_impls[i].block);
+            for (k, item) in block.items.iter().enumerate() {
+                if let ItemKind::TypeAlias(_) = item.kind {
+                    let id = self.def_id(Def::ImplItem(i, k as u32));
+                    add(self
+                        .def_lifetimes(id)
+                        .as_deref()
+                        .map(|l| &l.errors[..])
+                        .map_err(Clone::clone));
+                }
+            }
+        }
+        for i in 0..self.traits.len() {
+            if of(self, self.traits[i].mod_id) {
+                let found = self.trait_lifetime_errors(TraitId(i as u32));
+                add(found.as_deref().map_err(Clone::clone));
+            }
+        }
+        for (def, mod_id) in self.all_items() {
+            let id = self.def_id(def);
+            if of(self, mod_id) && self.def_info(id).is_ok() {
+                add(self
+                    .def_lifetimes(id)
+                    .as_deref()
+                    .map(|l| &l.errors[..])
+                    .map_err(Clone::clone));
+            }
+        }
+        errors
+    }
+
+    /// Writes the errors in the lifetimes that the declarations of all crates write.
+    // TODO: remove this with the switch of the check.
+    pub(crate) fn show_lifetime_errors(&mut self) {
+        let mut errors = self.lifetime_errors(|_, _| true);
+        errors.sort_by_key(|e| e.span.start());
+        for e in &errors {
+            let place = self.sources.place(e.span).unwrap_or_default();
+            let line = self.sources.line(e.span).unwrap_or_default();
+            std::eprintln!("borrows: ERR {} ({place}) | {}", e.message, line.trim());
+        }
+        std::eprintln!("borrows: {} errors in declarations", errors.len());
+    }
+
+    fn trait_lifetime_errors(&mut self, tid: TraitId) -> Res<Vec<RustError>> {
+        let mut errors = self.trait_lifetimes(tid)?.errors.clone();
+        let decl = Rc::clone(&self.traits[tid.0 as usize].decl);
+        let scope = Rc::clone(&self.trait_info(tid)?.scope);
+        let mut notes = Some(self.trait_notes(&decl));
+        self.declared_preds(&scope, &mut notes, 0)?;
+        errors.append(&mut notes.ok_or_else(no_item)?.errors);
+        for item in &decl.items {
+            if let TraitItem::Type { name, .. } = item {
+                let name = self.tys.symbol(name);
+                errors.extend_from_slice(&self.assoc_lifetimes(tid, name)?.errors);
+            }
+        }
+        Ok(errors)
+    }
+}
+
+/// Whether the parser has made the declaration from one of an async function.
+fn is_async(decl: &FnDecl) -> bool {
+    let Some(TypeExprKind::Impl(bounds)) = decl.ret.as_ref().map(|te| &te.kind) else {
+        return false;
+    };
+    let future = names::library(&["future", "Future"]);
+    matches!(&bounds[..], [Bound::Trait(b)] if b.path == future)
+}

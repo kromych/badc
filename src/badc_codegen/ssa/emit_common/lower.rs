@@ -678,22 +678,42 @@ fn entry_offset<B: LowerTarget>(
     )
 }
 
-/// Place a function's entry: align it, write the sanitizer prefix ahead of
-/// it, open its patchable no-op area, and record where it starts.
-/// Writes the table of the frames behind the functions, as the code of the function `table`.
-fn write_frame_table<B: LowerTarget>(b: &B, st: &mut LowerState, table: usize) {
+/// Writes the table of the frames of the functions from `first` on, which are in `section`,
+/// behind them.
+fn write_frame_table<B: LowerTarget>(
+    b: &B,
+    st: &mut LowerState,
+    tables: &[(Option<String>, usize)],
+    (section, first): (&Option<String>, usize),
+) {
+    let Some((_, table)) = tables.iter().find(|t| t.0 == *section) else {
+        return;
+    };
     let starts = st.func_ent_pcs.iter().map(|&pc| st.pc_to_native[pc]);
-    let ends: alloc::vec::Vec<_> = starts.zip(st.func_ends.iter().copied()).collect();
+    let ends = starts.zip(st.func_ends.iter().copied()).skip(first);
+    let ends: alloc::vec::Vec<_> = ends.collect();
+    place_frame_table(b, st, *table, &ends);
+}
+
+/// Writes the table for the functions between `ends` as the code of the function `table`.
+fn place_frame_table<B: LowerTarget>(
+    b: &B,
+    st: &mut LowerState,
+    table: usize,
+    ends: &[(usize, usize)],
+) {
     while !st.code.len().is_multiple_of(4) {
         st.code.push(0);
     }
     let at = st.code.len();
-    let bytes = frame_table(at, B::FRAME_AT_ENTRY, &ends, &b.described(st));
+    let bytes = frame_table(at, B::FRAME_AT_ENTRY, ends, &b.described(st));
     st.code.extend_from_slice(&bytes);
     st.text_data_ranges.push((at, bytes.len()));
     st.pc_to_native[table] = at;
 }
 
+/// Place a function's entry: align it, write the sanitizer prefix ahead of
+/// it, open its patchable no-op area, and record where it starts.
 fn place_entry<B: LowerTarget>(
     b: &mut B,
     st: &mut LowerState,
@@ -1080,8 +1100,13 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         .filter(|f| f.is_variadic)
         .map(|f| f.ent_pc)
         .collect();
-    // The table takes the place of its code.
-    ssa_funcs.retain(|f| program.unwind.is_none_or(|u| u.table != f.ent_pc));
+    // The tables of the frames take the place of their code.
+    let mut frame_tables = alloc::vec::Vec::new();
+    if let Some(unwind) = &program.unwind {
+        for f in ssa_funcs.extract_if(.., |f| unwind.tables.contains(&f.ent_pc)) {
+            frame_tables.push((f.section, f.ent_pc));
+        }
+    }
     b.note_callees(&ssa_funcs);
     {
         use crate::badc_codegen::symbol::Linkage;
@@ -1176,6 +1201,7 @@ pub(crate) fn lower_unit<B: LowerTarget>(
     // dropped with its allocation once emitted.
     let mut pending = ssa_funcs.into_iter();
     let mut run = alloc::vec::Vec::with_capacity(ALLOCATION_RUN);
+    let (mut section, mut described) = (None, 0);
     loop {
         run.extend(pending.by_ref().take(ALLOCATION_RUN));
         if run.is_empty() {
@@ -1195,6 +1221,12 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         #[cfg(feature = "std")]
         let start = timed.then(std::time::Instant::now);
         for (func_ssa, alloc_for) in run.drain(..).zip(allocs) {
+            // The functions of a section follow one another.
+            if func_ssa.section != section {
+                write_frame_table(b, &mut st, &frame_tables, (&section, described));
+                described = st.func_ent_pcs.len();
+                section.clone_from(&func_ssa.section);
+            }
             let entry = FunctionEntry::of(&func_ssa, &native);
             place_entry(b, &mut st, &func_ssa, &entry, fn_align, &code_aligns);
             let (extern_data_names, extern_tls_names) = extern_symbol_names(program, &func_ssa);
@@ -1245,10 +1277,14 @@ pub(crate) fn lower_unit<B: LowerTarget>(
     }
     #[cfg(feature = "std")]
     let start = timed.then(std::time::Instant::now);
-    b.after_functions(&mut st, &native);
-    if let Some(unwind) = program.unwind {
-        write_frame_table(b, &mut st, unwind.table);
+    write_frame_table(b, &mut st, &frame_tables, (&section, described));
+    // Those of sections whose functions are all gone are empty.
+    for (_, table) in frame_tables {
+        if st.pc_to_native[table] == usize::MAX {
+            place_frame_table(b, &mut st, table, &[]);
+        }
     }
+    b.after_functions(&mut st, &native);
     #[cfg(feature = "std")]
     if let Some(start) = start {
         let arch = pipeline.arch;

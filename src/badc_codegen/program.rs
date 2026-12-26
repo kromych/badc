@@ -242,14 +242,14 @@ pub const DW_LANG_RUST: u8 = 0x1c;
 pub const DW_LANG_ZIG: u8 = 0x27;
 
 /// The functions, by their entry PCs, with which a program takes a panic from frame to frame.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnwindFns {
     /// Leaves the frame of its caller, a function without a frame of its own.
     pub enter: usize,
     /// Goes on with the panic after a cleanup.
     pub resume: usize,
-    /// Has the table of the frames in place of its code.
-    pub table: usize,
+    /// Each has the table of the frames of the code in its section in place of its own code.
+    pub tables: Vec<usize>,
 }
 
 #[derive(Debug, Clone)]

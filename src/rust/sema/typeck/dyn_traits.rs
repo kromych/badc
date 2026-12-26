@@ -292,14 +292,15 @@ impl Sema {
                 TraitItem::Const { .. } => false,
                 TraitItem::Type {
                     name,
-                    is_generic,
+                    generics,
                     where_clause,
                     ..
                 } => {
                     let name = self.tys.symbol(name);
                     let bounds = self.assoc_bounds(trait_id, name)?;
                     self.clause_asks_for_size(where_clause, info.scope.mod_id)
-                        || !is_generic && !bounds.iter().any(|p| self.bound_names_own_type(p))
+                        || generics.is_absent()
+                            && !bounds.iter().any(|p| self.bound_names_own_type(p))
                 }
             };
             if !is_valid {

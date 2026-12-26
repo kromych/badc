@@ -1,14 +1,21 @@
 //! Where a panic goes on that leaves a call: first the cleanups that are in force there, and then
 //! the caller.
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::badc_codegen::ir::{ArgWidths, BlockId, FpMask, LoadKind, OnPanic, StoreKind, ValueId};
+use crate::badc_codegen::ir::{
+    ArgWidths, BinOp, BlockId, FpMask, FunctionSsa, LoadKind, OnPanic, StoreKind, ValueId,
+};
+use crate::badc_codegen::ssa::build::SsaBuilder;
+use crate::badc_codegen::symbol::{Linkage, Symbol, SymbolClass};
 use crate::badc_codegen::target::CallConv;
+use crate::badc_codegen::types::Ty;
 use crate::rust::hir::*;
 use crate::rust::types::*;
 
+use super::ModuleIrGen;
 use super::expr::{FnIrGen, IrVal};
 
 /// What is left to drop at a point of a function.
@@ -173,3 +180,67 @@ impl FnIrGen<'_, '_> {
         IrVal::Scalar(self.b.load_local(is_caught, LoadKind::U8))
     }
 }
+
+/// The tables of the frames, one for each section with code.
+impl ModuleIrGen<'_> {
+    /// Declares the functions that have the tables in place of their code.
+    pub(super) fn predeclare_frame_tables(&mut self) {
+        if self.hir.unwind.is_none() {
+            return;
+        }
+        let is_reachable = |f: &&HirFn| self.reachable_fns[f.id.0 as usize];
+        let fns = self.hir.fns.iter().filter(is_reachable);
+        let mut sections: BTreeSet<Option<String>> =
+            fns.map(|f| f.head.link_section.clone()).collect();
+        sections.insert(None);
+        for section in sections {
+            let pc = self.alloc_ent_pc();
+            let mut sym = Symbol::named(FRAMES.into());
+            sym.class = SymbolClass::Fun as i64;
+            sym.val = pc as i64;
+            sym.defined_here = true;
+            sym.linkage = Linkage::Internal;
+            sym.section_name.clone_from(&section);
+            self.symbols.push(sym);
+            self.frame_tables.push((section, pc));
+        }
+    }
+
+    pub(super) fn emit_frame_tables(&mut self) {
+        for (section, pc) in &self.frame_tables {
+            let mut b = SsaBuilder::new(*pc, 0, false);
+            b.set_name(FRAMES.into());
+            let none = b.imm(0);
+            b.return_(none);
+            let mut ssa = b.finish();
+            ssa.section.clone_from(section);
+            ssa.is_noinline = true;
+            self.ssa_funcs.push(ssa);
+        }
+    }
+
+    /// The function `f` of the library, which returns the table with the number that it gets.
+    pub(super) fn frame_table_fn(&self, f: &HirFn) -> FunctionSsa {
+        let mut b = SsaBuilder::new(self.fn_ent_pcs[&f.id], 1, false);
+        b.set_name(f.symbol());
+        let mut widths = ArgWidths::default();
+        widths.set(0, 8);
+        b.set_param_widths(widths);
+        b.set_ret_type_tag(Ty::LongLong as i64, self.target);
+        let number = b.param_ref(0, LoadKind::I64);
+        let none = b.imm(0);
+        let mut found = none;
+        for (i, (_, pc)) in self.frame_tables.iter().enumerate() {
+            let i = b.imm(i as i64);
+            let is_it = b.binop(BinOp::Eq, number, i);
+            let mask = b.binop(BinOp::Sub, none, is_it);
+            let table = b.imm_code(*pc);
+            let table = b.binop(BinOp::And, table, mask);
+            found = b.binop(BinOp::Or, found, table);
+        }
+        b.return_(found);
+        b.finish()
+    }
+}
+
+const FRAMES: &str = "frames";

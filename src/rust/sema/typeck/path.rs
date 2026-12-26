@@ -8,6 +8,7 @@ use super::super::constant::ConstId;
 use super::super::scope::{Space, TypeName, ValueName};
 use super::body::*;
 use super::defs::*;
+use super::lower::Given;
 use super::method::Assoc;
 use super::ty::*;
 use crate::rust::ast::*;
@@ -146,7 +147,7 @@ impl Checker<'_> {
     }
 
     /// The arguments of `adt` that a path gives, or variables.
-    pub(super) fn adt_args(&mut self, adt: AdtId, given: &[GenericArg]) -> Res<Vec<Arg>> {
+    pub(super) fn adt_args(&mut self, adt: AdtId, given: &GenericArgs) -> Res<Vec<Arg>> {
         let info = self.sema.adt_info(adt)?;
         if given.is_empty() {
             return Ok(self.fresh_args(&info.generics));
@@ -154,7 +155,8 @@ impl Checker<'_> {
         let AdtId::Generic(g) = adt else {
             return self.err("the type has no generic parameters");
         };
-        let ty = self.lower_with(|l| l.nominal(g, given))?;
+        let at = self.span;
+        let ty = self.lower_with(|l| l.nominal(g, Given::new(given, at)))?;
         self.well_formed(ty)?;
         let ty = self.normalize(ty);
         match self.kind(ty) {
@@ -188,7 +190,7 @@ impl Checker<'_> {
                 if v.ctor == CtorKind::Named || !self.is_ctor_visible(&info, v) {
                     return Ok(None);
                 }
-                let args = self.adt_args(adt, &[])?;
+                let args = self.adt_args(adt, &GenericArgs::EMPTY)?;
                 self.ctor(adt, index, args).map(Some)
             }
             Some(ValueName::Fn(_)) | None => Ok(None),
@@ -274,9 +276,9 @@ impl Checker<'_> {
     fn assoc_path(
         &mut self,
         owner: &[String],
-        owner_args: &[GenericArg],
+        owner_args: &GenericArgs,
         name: &str,
-        own: &[GenericArg],
+        own: &GenericArgs,
         span: Span,
     ) -> Res<(Value, Ty)> {
         let mod_id = self.mod_id();
@@ -300,7 +302,7 @@ impl Checker<'_> {
             let self_ty = self.fresh();
             let args = self.lower_with(|l| {
                 l.in_expr = true;
-                l.trait_args(trait_id, self_ty, owner_args)
+                l.trait_args(trait_id, (self_ty, &[]), Given::new(owner_args, span))
             })?;
             let tr = TraitRef { trait_id, args };
             let found = self.trait_assoc(&tr, name);
@@ -311,10 +313,10 @@ impl Checker<'_> {
     }
 
     /// The type that the path names in an expression or a pattern.
-    fn type_path(&mut self, segs: &[String], args: &[GenericArg], span: Span) -> Res<Ty> {
+    fn type_path(&mut self, segs: &[String], args: &GenericArgs, span: Span) -> Res<Ty> {
         let kind = TypeExprKind::Path {
             segs: segs.to_vec(),
-            args: args.to_vec().into(),
+            args: args.clone(),
         };
         let ty = self.lower_with(|l| {
             l.in_expr = true;
@@ -327,12 +329,7 @@ impl Checker<'_> {
     }
 
     /// `<ty>::name`.
-    pub(super) fn type_assoc(
-        &mut self,
-        ty: Ty,
-        name: &str,
-        own: &[GenericArg],
-    ) -> Res<(Value, Ty)> {
+    pub(super) fn type_assoc(&mut self, ty: Ty, name: &str, own: &GenericArgs) -> Res<(Value, Ty)> {
         let ty = self.structural(ty)?;
         if let Some((adt, i, mut args)) = self.variant_of(ty, name)? {
             // `Enum::Variant::<Args>` gives the arguments of the enum.
@@ -368,7 +365,7 @@ impl Checker<'_> {
         found: Option<Assoc>,
         ty: Ty,
         name: &str,
-        own: &[GenericArg],
+        own: &GenericArgs,
     ) -> Res<(Value, Ty)> {
         let Some(Assoc { def, args }) = found else {
             let what = match self.kind(ty) {
@@ -462,7 +459,8 @@ impl Checker<'_> {
         };
         let tr = self.lower_with(|l| {
             let trait_id = l.trait_id(path, span)?;
-            let args = l.trait_args(trait_id, ty, &q.trait_args)?;
+            let given = Given::new(&q.trait_args, span);
+            let args = l.trait_args(trait_id, (ty, &[]), given)?;
             Ok(TraitRef { trait_id, args })
         })?;
         if self.sema.trait_item(tr.trait_id, &q.item).is_none() {
@@ -482,7 +480,7 @@ impl Checker<'_> {
     pub(super) fn variant_path(
         &mut self,
         segs: &[String],
-        given: &[GenericArg],
+        given: &GenericArgs,
         span: Span,
     ) -> Res<(Variant, Vec<Arg>)> {
         let (variant, args) = self.find_variant(segs, given, span)?;
@@ -494,7 +492,7 @@ impl Checker<'_> {
     pub(super) fn find_variant(
         &mut self,
         segs: &[String],
-        given: &[GenericArg],
+        given: &GenericArgs,
         span: Span,
     ) -> Res<(Variant, Vec<Arg>)> {
         let (name, owner) = segs.split_last().unwrap_or((&segs[0], &[]));

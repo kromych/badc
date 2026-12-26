@@ -100,9 +100,12 @@ impl<'a> Check<'a> {
     /// The parameters and the where clause of a declaration.
     fn generics(&mut self, scope: &Rc<Scope>, params: &[GenericParam], clause: &[WherePredicate]) {
         for p in params {
-            if let GenericParam::Type(p) = p {
-                let ty = Lower::new(self.cx.sema, scope).param(&p.name, p.span);
-                self.bounds(scope, ty, &p.bounds, false);
+            match p {
+                GenericParam::Type(p) => {
+                    let ty = Lower::new(self.cx.sema, scope).param(&p.name, p.span);
+                    self.bounds(scope, ty, &p.bounds, false);
+                }
+                GenericParam::Const(p) => self.const_param(scope, &p.ty),
             }
         }
         for w in clause {
@@ -111,11 +114,29 @@ impl<'a> Check<'a> {
                 self.written(scope, ty, &w.ty);
             }
             let first = self.errors.len();
-            self.bounds(scope, ty, &w.bounds, !w.has_lifetime);
+            self.bounds(scope, ty, &w.bounds, !w.names_lifetime());
             // One that never holds is an error of the whole predicate.
             for e in &mut self.errors[first..] {
                 e.span = w.ty.span.merge(e.span);
             }
+        }
+    }
+
+    /// The type of a const parameter (Reference, `items.generics.const.allowed-types`).
+    fn const_param(&mut self, scope: &Rc<Scope>, te: &TypeExpr) {
+        let Ok(ty) = Lower::new(self.cx.sema, scope).ty(te) else {
+            return;
+        };
+        let kind = self.cx.sema.tys.kind(ty);
+        if !matches!(
+            kind,
+            TyKind::Int(_) | TyKind::Bool | TyKind::Char | TyKind::Error
+        ) {
+            let ty = self.cx.sema.show_ty(ty);
+            let what = "is forbidden as the type of a const generic parameter";
+            let message = alloc::format!("`{ty}` {what}");
+            self.errors
+                .push(RustError::new(Phase::Sema, te.span, message));
         }
     }
 
@@ -127,10 +148,10 @@ impl<'a> Check<'a> {
             let span = match b {
                 Bound::Trait(b) => b.span,
                 Bound::Fn(b) => b.span,
-                Bound::Relaxed(_) => continue,
+                Bound::Relaxed(_) | Bound::Outlives(_) | Bound::Captures(_) => continue,
             };
             let mut preds = Vec::new();
-            let lowered = Lower::new(self.cx.sema, scope).bounds(ty, [b], &mut preds);
+            let lowered = Lower::new(self.cx.sema, scope).bounds((ty, &[]), [b], &mut preds);
             if lowered.is_err() {
                 continue;
             }
@@ -259,7 +280,7 @@ impl Sema {
                     TypeExprKind::Qualified(_) => true,
                     _ => false,
                 },
-                TypePart::Const(_) => false,
+                TypePart::Const(_) | TypePart::Lifetime(_) => false,
             };
             let mut fields = decl.variants().into_iter().flat_map(|v| v.fields);
             if used.contains(&(i as u32)) || fields.any(|f| f.ty.any(&mut |part| has_assoc(part))) {
@@ -461,7 +482,7 @@ impl Sema {
     }
 
     /// The type that a constant or a static declares.
-    fn value_type(&self, def: Def) -> Option<&TypeExpr> {
+    pub(super) fn value_type(&self, def: Def) -> Option<&TypeExpr> {
         fn of_item(kind: &ItemKind) -> Option<&TypeExpr> {
             match kind {
                 ItemKind::Const(c) => Some(&c.ty),

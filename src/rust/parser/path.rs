@@ -35,12 +35,12 @@ impl Parser<'_> {
     pub(super) fn parse_segment_args(
         &mut self,
         style: PathStyle,
-    ) -> Result<Vec<GenericArg>, RustError> {
+    ) -> Result<GenericArgs, RustError> {
         let opens = |t: &Token| matches!(t.kind, TokenKind::Lt | TokenKind::Shl);
         if self.at(&TokenKind::ColonColon) && opens(self.peek(1)) {
             self.advance();
         } else if style == PathStyle::Expr || !opens(self.cur()) {
-            return Ok(Vec::new());
+            return Ok(GenericArgs::EMPTY);
         }
         self.parse_type_generic_args()
     }
@@ -52,10 +52,10 @@ impl Parser<'_> {
         segs: &mut Vec<String>,
         style: PathStyle,
     ) -> Result<PathArgs, RustError> {
-        let mut parent = Vec::new();
+        let mut parent = GenericArgs::EMPTY;
         let mut own = self.parse_segment_args(style)?;
         while self.at_item_segment() {
-            if !parent.is_empty() {
+            if !parent.is_absent() {
                 let msg = "generic arguments are not allowed on this segment of a path";
                 return Err(RustError::new(Phase::Parse, self.prev_span(), msg));
             }
@@ -75,7 +75,7 @@ impl Parser<'_> {
         style: PathStyle,
     ) -> Result<(QualifiedTypeExpr, Span), RustError> {
         let self_ty = self.parse_type()?;
-        let (mut trait_path, mut trait_args) = (None, Vec::new());
+        let (mut trait_path, mut trait_args) = (None, GenericArgs::EMPTY);
         if self.eat_kw(Kw::As) {
             let is_fragment = self.eat(&TokenKind::FragOpen(FragGroup::Ty));
             trait_path = Some(self.parse_simple_path()?.0);
@@ -107,7 +107,7 @@ impl Parser<'_> {
         Ok(QualifiedTypeExpr {
             self_ty: Box::new(self_ty),
             trait_path: None,
-            trait_args: Vec::new(),
+            trait_args: GenericArgs::EMPTY,
             assoc,
             args: self.parse_segment_args(style)?,
         })

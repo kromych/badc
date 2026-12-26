@@ -61,9 +61,12 @@ mod __unwind {
         Some(panic.payload)
     }
 
-    /// The table is in place of its code.
+    /// The table of the frames with this number, or null after the last one. Each section of
+    /// code has one. The compiler writes the body.
     #[inline(never)]
-    pub fn frames() {}
+    fn table(_number: usize) -> *const u32 {
+        ptr::null()
+    }
 
     /// What the caller of a function finds unchanged after the call: values by the numbers of
     /// their registers, and the address at which the caller goes on.
@@ -330,11 +333,17 @@ mod __unwind {
         }
     }
 
+    /// The function with the call before `address`, and the table that describes it.
+    fn find(address: usize) -> Option<(Table, Function)> {
+        let tables = (0..).map(|number| Table(self::table(number)));
+        let mut tables = tables.take_while(|table| !table.0.is_null());
+        tables.find_map(|table| Some((table, table.function(address)?)))
+    }
+
     unsafe extern "C" fn walk(registers: &mut Registers, frames: &mut Frames) -> ! {
-        let table = Table(self::frames as fn() as *const u32);
         loop {
             let address = registers.values[PC];
-            let Some(function) = table.function(address) else {
+            let Some((table, function)) = find(address) else {
                 crate::__std_panicking::report(format_args!(
                     "fatal runtime error: failed to initiate panic, error 5, aborting\n"
                 ));

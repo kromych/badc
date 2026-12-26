@@ -41,7 +41,7 @@ impl Span {
     }
 
     /// The place from `start` to `end`, with the edition of `self`.
-    fn with(self, start: u32, end: u32) -> Self {
+    pub(crate) fn with(self, start: u32, end: u32) -> Self {
         let edition = self.rest & !MAX_LEN;
         let len = end.saturating_sub(start).min(MAX_LEN);
         Self {
@@ -404,19 +404,43 @@ impl SourceMap {
 
     /// The place of the name before a list of generic arguments with the first one at `first`.
     pub fn name_of_args(&self, first: Span) -> Span {
-        let Some((_, source)) = self.find(first.start()) else {
-            return first;
-        };
+        self.name_before(first).unwrap_or(first)
+    }
+
+    /// The place of the `<` before the generic argument `first`.
+    pub fn angle_before(&self, first: Span) -> Span {
+        let angle = self.find(first.start()).and_then(|(_, source)| {
+            let text = &source.text[..(first.start() - source.start) as usize];
+            let text = text.trim_end().strip_suffix('<')?;
+            let at = source.start + text.len() as u32;
+            Some(first.with(at, at + 1))
+        });
+        angle.unwrap_or(first)
+    }
+
+    /// The place of the last of the `count` names in the path of the trait in
+    /// `<Type as path>::item`, which is at `whole`.
+    pub fn trait_after(&self, ty: Span, whole: Span, count: usize) -> Span {
+        let path = self.find(ty.end()).and_then(|(_, source)| {
+            let at = |pos: u32| (pos - source.start) as usize;
+            let text = source.text.get(at(ty.end())..at(whole.end()))?;
+            let path = text.trim_start().strip_prefix("as")?.trim_start();
+            let start = whole.end() - path.len() as u32;
+            Some(whole.with(start, whole.end()))
+        });
+        path.map_or(whole, |path| self.segment(path, count.saturating_sub(1)))
+    }
+
+    /// The place of the name before the generic argument `first`.
+    fn name_before(&self, first: Span) -> Option<Span> {
+        let (_, source) = self.find(first.start())?;
         let text = &source.text[..(first.start() - source.start) as usize];
         let text = text.trim_end().trim_end_matches('<').trim_end();
         let text = text.trim_end_matches("::").trim_end();
         let is_part = |c: char| c.is_alphanumeric() || c == '_';
         let start = text.trim_end_matches(is_part).len();
-        if start == text.len() {
-            return first;
-        }
         let place = |offset: usize| source.start + offset as u32;
-        first.with(place(start), place(text.len()))
+        (start < text.len()).then(|| first.with(place(start), place(text.len())))
     }
 
     /// The place of the segment `index` of the path at `span`, or `span` if the path is not
@@ -459,6 +483,14 @@ impl SourceMap {
         let start = span.start();
         let (line, column) = (source.line_of(start), source.display_col(start));
         Some((source, line, column))
+    }
+
+    /// The line in which `span` starts.
+    pub fn line(&self, span: Span) -> Option<String> {
+        let (_, source) = self.find(span.start())?;
+        let at = (span.start() - source.start) as usize;
+        let start = source.text[..at].rfind('\n').map_or(0, |i| i + 1);
+        source.text[start..].lines().next().map(String::from)
     }
 
     /// `name:line:column` of the start of `span`.

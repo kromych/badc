@@ -373,23 +373,20 @@ impl<'a> Parser<'a> {
         }
         let (parent, own) = args.into_parts();
         if !own.is_empty() || parent.is_empty() && segs.len() > 1 {
-            return Ok(PatKind::Path(segs, own.into()));
+            return Ok(PatKind::Path(segs, own));
         }
         let name = segs.pop().unwrap_or_default();
         if parent.is_empty() {
             return self.parse_binding(false, false, &name, context);
         }
-        let kind = TypeExprKind::Path {
-            segs,
-            args: parent.into(),
-        };
+        let kind = TypeExprKind::Path { segs, args: parent };
         let span = start.merge(self.prev_span());
         Ok(PatKind::QualifiedPath(Box::new(QualifiedPathExpr {
             self_ty: Box::new(TypeExpr { kind, span }),
             trait_path: None,
-            trait_args: Vec::new(),
+            trait_args: GenericArgs::EMPTY,
             item: name,
-            ty_args: Vec::new(),
+            ty_args: GenericArgs::EMPTY,
         })))
     }
 

@@ -31,7 +31,7 @@ pub(crate) const ASYNC_FN_MUT: TraitId = TraitId(u32::MAX - 1);
 pub(crate) const ASYNC_FN_ONCE: TraitId = TraitId(u32::MAX - 2);
 
 /// Whether projections of the trait say what a call gives.
-fn is_call(trait_id: TraitId) -> bool {
+pub(super) fn is_call(trait_id: TraitId) -> bool {
     matches!(trait_id, FN_ONCE | ASYNC_FN_MUT | ASYNC_FN_ONCE)
 }
 
@@ -54,7 +54,8 @@ pub(crate) struct Lang {
     /// Holds for the types whose values do not change behind a shared reference.
     pub freeze: Option<TraitId>,
     pub sync: Option<TraitId>,
-    phantom_data: Option<AdtId>,
+    pub phantom_data: Option<AdtId>,
+    pub unsafe_cell: Option<AdtId>,
     pub maybe_uninit: Option<AdtId>,
     /// The type of the values of a scalar in a range, with the range as arguments.
     pub ranged: Option<AdtId>,
@@ -219,6 +220,7 @@ impl Lang {
             freeze: get("marker", "Freeze"),
             sync: get("marker", "Sync"),
             phantom_data: sema.core_adt("marker", "PhantomData"),
+            unsafe_cell: sema.core_adt("cell", "UnsafeCell"),
             maybe_uninit: sema.core_adt("mem", "MaybeUninit"),
             ranged: sema.core_adt("$pattern", "Ranged"),
             discriminant_kind: get("marker", "DiscriminantKind"),

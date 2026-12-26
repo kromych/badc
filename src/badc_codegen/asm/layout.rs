@@ -2527,6 +2527,52 @@ fn record_size(
     Ok(())
 }
 
+/// Record the mapping symbols and alignment state left by one emitted item.
+fn record_item_mapping(
+    sec: &mut AsmSection,
+    item: &AsmSectionItem,
+    map_at: usize,
+    executable: bool,
+    align_is_p2: bool,
+) {
+    // Alignment padding follows the instruction boundary the last
+    // byte-emitting item left; the padding itself sets none.
+    match item {
+        AsmSectionItem::CodeBytes { .. } => {
+            sec.after_insn = true;
+            // A section holding instructions takes at least the
+            // architecture's instruction alignment (4 on AArch64,
+            // where `align_is_p2` holds; 1 on x86).
+            if align_is_p2 {
+                sec.align = sec.align.max(4);
+            }
+        }
+        AsmSectionItem::Data { .. }
+        | AsmSectionItem::Fill { .. }
+        | AsmSectionItem::Bytes(_)
+        | AsmSectionItem::Org(..)
+        | AsmSectionItem::OrgLabel { .. } => sec.after_insn = false,
+        _ => {}
+    }
+    if !matches!(item, AsmSectionItem::Rept { .. }) {
+        sec.map_state = step_map_state(item, sec.map_state, executable);
+    }
+    // Everything an item lays down other than an instruction is
+    // data. `.align` recorded its own class above and `.rept` each
+    // repetition's. A `.org` moves the location counter without
+    // recording a run, so the surrounding run covers the gap.
+    let laid = sec.bytes.len().saturating_sub(map_at);
+    match item {
+        AsmSectionItem::CodeBytes { .. } => sec.map.content(map_at, laid, MapClass::Code),
+        AsmSectionItem::Align { .. }
+        | AsmSectionItem::Rept { .. }
+        | AsmSectionItem::Org(..)
+        | AsmSectionItem::OrgLabel { .. }
+        | AsmSectionItem::OrgExpr(..) => {}
+        _ => sec.map.content(map_at, laid, MapClass::Data),
+    }
+}
+
 /// Materialize the parsed section blocks: resolve operand constants and
 /// label references, lay out the bytes, and merge into the sink by
 /// `(name, flags, sh_type, group)`. `operands` resolves an `i`-class operand to
@@ -2977,44 +3023,7 @@ pub(crate) fn materialize_asm_sections(
                         ));
                     }
                 }
-                // Alignment padding follows the instruction boundary the last
-                // byte-emitting item left; the padding itself sets none.
-                match item {
-                    AsmSectionItem::CodeBytes { .. } => {
-                        sec.after_insn = true;
-                        // A section holding instructions takes at least the
-                        // architecture's instruction alignment (4 on AArch64,
-                        // where `align_is_p2` holds; 1 on x86).
-                        if align_is_p2 {
-                            sec.align = sec.align.max(4);
-                        }
-                    }
-                    AsmSectionItem::Data { .. }
-                    | AsmSectionItem::Fill { .. }
-                    | AsmSectionItem::Bytes(_)
-                    | AsmSectionItem::Org(..)
-                    | AsmSectionItem::OrgLabel { .. } => sec.after_insn = false,
-                    _ => {}
-                }
-                if !matches!(item, AsmSectionItem::Rept { .. }) {
-                    sec.map_state = step_map_state(item, sec.map_state, b.flags.contains('x'));
-                }
-                // Everything an item lays down other than an instruction is
-                // data. `.align` recorded its own class above and `.rept` each
-                // repetition's. A `.org` moves the location counter without
-                // recording a run, so the surrounding run covers the gap.
-                let laid = sec.bytes.len().saturating_sub(map_at);
-                match item {
-                    AsmSectionItem::CodeBytes { .. } => {
-                        sec.map.content(map_at, laid, MapClass::Code)
-                    }
-                    AsmSectionItem::Align { .. }
-                    | AsmSectionItem::Rept { .. }
-                    | AsmSectionItem::Org(..)
-                    | AsmSectionItem::OrgLabel { .. }
-                    | AsmSectionItem::OrgExpr(..) => {}
-                    _ => sec.map.content(map_at, laid, MapClass::Data),
-                }
+                record_item_mapping(sec, item, map_at, b.flags.contains('x'), align_is_p2);
                 Ok(())
             };
             if let Err(text) = lay_item() {

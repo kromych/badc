@@ -1665,3 +1665,29 @@ fn a_labeled_switch_keeps_a_known_exit_after_runtime_dispatch() {
     let program = crate::zig::compile_source(source).expect("known exit");
     assert_eq!(crate::Vm::new(program).run().expect("VM"), 2);
 }
+
+#[test]
+fn negating_inline_constants_preserves_effects_and_precision() {
+    let source = r#"
+        var calls: u32 = 0;
+        inline fn bits() comptime_int {
+            calls += 1;
+            return 11;
+        }
+        inline fn maxExp() comptime_int {
+            return (1 << (bits() - 1)) - 1;
+        }
+        fn convert(x: i32) i32 {
+            const low = -maxExp() + 1;
+            const bias = -(1 << (bits() - 1)) + 1;
+            return x - low + bias;
+        }
+        pub fn main() u8 {
+            const result = convert(43);
+            if (calls != 2) return 1;
+            return @intCast(result);
+        }
+    "#;
+    let program = crate::zig::compile_source(source).expect("fold checked unary operands");
+    assert_eq!(crate::Vm::new(program).run().expect("VM"), 42);
+}

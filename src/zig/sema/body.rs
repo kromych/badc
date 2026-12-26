@@ -1835,11 +1835,17 @@ impl<'a> FnAnalyzer<'a> {
         }
         // The operand has no result type, as AstGen evaluates it.
         let inner = self.check_expr(operand, None);
-        let value = self.typed_operand(&inner);
+        // An inline call can produce a known operand after runtime effects.
+        // Fold its result and retain those effects exactly once.
+        let value = self
+            .known_operand(&inner)
+            .unwrap_or_else(|| TypedComptime::new(inner.ty, ComptimeVal::RuntimeValue));
         let diags = self.sema.reports;
         let rty = match self.sema.eval_unary_val(self.file, span, op, value) {
             super::eval::EvalFlow::Value(v) if matches!(v.val, ComptimeVal::RuntimeValue) => v.ty,
-            super::eval::EvalFlow::Value(v) => return self.folded_operand(v, span),
+            super::eval::EvalFlow::Value(v) => {
+                return Self::after_operand(inner, self.folded_operand(v, span));
+            }
             _ => {
                 if self.sema.reports == diags {
                     let name = self.sema.types.type_name(inner.ty);

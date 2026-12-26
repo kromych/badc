@@ -781,6 +781,23 @@ fn void println_double(double v) {
 }
 "#;
 
+const STD_CORE_STRING_SRC: &str = r#"
+module std::core::string;
+
+typedef String @constinit @weak = inline char[];
+typedef ZString @constinit = inline char*;
+
+extern fn int __c3_bi_strcmp(char* a, char* b) @cname("strcmp");
+
+fn bool ZString.eq(self, ZString other) @operator(==) {
+    char* a = (char*)self;
+    char* b = (char*)other;
+    if (a == b) return true;
+    if (a == null || b == null) return false;
+    return __c3_bi_strcmp(a, b) == 0;
+}
+"#;
+
 const STD_CORE_BUILTIN_SRC: &str = r#"
 module std::core::builtin;
 
@@ -795,16 +812,6 @@ extern fn void* __c3_bi_malloc(usz size) @cname("malloc");
 extern fn void* __c3_bi_calloc(usz n, usz size) @cname("calloc");
 extern fn void __c3_bi_free(void* p) @cname("free");
 extern fn double __c3_bi_strtod(char* s, char** end) @cname("strtod");
-extern fn int __c3_bi_strcmp(char* a, char* b) @cname("strcmp");
-
-typedef ZString @constinit = inline char*;
-fn bool ZString.eq(self, ZString other) @operator(==) {
-    char* a = (char*)self;
-    char* b = (char*)other;
-    if (a == b) return true;
-    if (a == null || b == null) return false;
-    return __c3_bi_strcmp(a, b) == 0;
-}
 
 macro fault @catch(#expr) @builtin {
     if (catch f = #expr) return f;
@@ -1571,8 +1578,8 @@ macro void DString.append(&self, val) {
     $endif
 }
 
-fn String DString.str_view(&self) => self.data[0:self.size];
-fn char* DString.zstr_view(&self) => self.data;
+fn String DString.str_view(&self) => (String)self.data[0:self.size];
+fn ZString DString.zstr_view(&self) => (ZString)self.data;
 fn usz DString.len(&self) @operator(len) => self.size;
 fn char DString.char_at(&self, usz idx) @operator([]) => self.data[idx];
 fn char* DString.char_ref(&self, usz idx) @operator(&[]) => &self.data[idx];
@@ -1989,6 +1996,7 @@ macro bool is_numerical($Type) @const
 const BUNDLED_MODULES: &[(&str, &str)] = &[
     ("std::core::builtin", STD_CORE_BUILTIN_SRC),
     ("std::core::types", STD_CORE_TYPES_SRC),
+    ("std::core::string", STD_CORE_STRING_SRC),
     ("std::core::test", STD_CORE_TEST_SRC),
     ("std::core::mem", STD_CORE_MEM_SRC),
     ("std::core::dstring", STD_DSTRING_SRC),
@@ -2352,6 +2360,7 @@ pub fn resolve_stdlib_units(user_units: &[SourceUnit]) -> Vec<SourceUnit> {
         for core_mod in [
             "std::core::builtin",
             "std::core::types",
+            "std::core::string",
             "std::core::test",
             "std::core::mem",
             "std::core::dstring",

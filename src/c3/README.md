@@ -60,13 +60,15 @@ It is the opt-in `c3` Cargo feature, part of neither `default` nor `full`
    libc/libm `DylibSpec` bindings, and calls between C and C3 under the C
    ABI.
 5. **Bundled on-demand stdlib (`stdlib.rs`)**: the core modules
-   `std::core::builtin`, `std::core::types`, `std::core::test`,
+   `std::core::builtin`, `std::core::types`, `std::core::string`, `std::core::test`,
    `std::core::mem`, `std::core::dstring` (`DString`), and `std::core::env`
    (the target's `OS_TYPE`, `ARCH_TYPE`, and feature constants), loaded unless
    the sources supply `std::core::builtin`; and, when imported, `std::io`,
    `std::io::file`, `std::math`, `std::sort`, `std::os`, `std::atomic`,
    `std::collections::list` (`List{T}`), `std::collections::map`
    (`HashMap{K, V}`), `libc`, `std::libc`, and `compiler_rt`.
+   The distinct types `String` and `ZString` print as text with `%s`. For
+   `char[]`, `%s` prints the elements. For `char*`, it prints the address.
 
 ## Builtin coverage
 

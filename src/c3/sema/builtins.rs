@@ -448,12 +448,8 @@ impl Analyzer {
         // 3. Compile-time `$$` constants & string utilities
         let before_eval = self.errors.len();
         if let Some(cv) = self.eval_builtin_const(name, args, span) {
-            if let ConstVal::String(bytes) = cv {
-                return TypedExpr {
-                    kind: TypedExprKind::StringLit(bytes),
-                    ty: TypeId::STRING,
-                    span,
-                };
+            if matches!(cv, ConstVal::String(_)) {
+                return self.materialize_const_val(cv, None, None, span);
             }
             let ty = self.const_default_type(&cv);
             return TypedExpr {

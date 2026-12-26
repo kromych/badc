@@ -34,8 +34,8 @@ impl TypeId {
     pub const TYPEID: TypeId = TypeId(19); // u64 type id
     pub const ANY: TypeId = TypeId(20); // { void*, typeid }
     pub const VOID_PTR: TypeId = TypeId(21); // void*
-    pub const CHAR_PTR: TypeId = TypeId(22); // char* (ZString)
-    pub const STRING: TypeId = TypeId(23); // char[] (String)
+    pub const CHAR_PTR: TypeId = TypeId(22); // char*, the storage type of ZString
+    pub const STRING: TypeId = TypeId(23); // char[], the storage type of String
     pub const FLOAT16: TypeId = TypeId(24); // IEEE-754 binary16 (2 bytes)
     pub const BFLOAT: TypeId = TypeId(25); // bfloat16 (2 bytes)
     pub const CT_UNTYPED_LIST: TypeId = TypeId(26);

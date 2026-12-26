@@ -1174,7 +1174,8 @@ impl Analyzer {
     }
 
     fn seed_builtin_aliases(&mut self) {
-        // C3's built-in prelude types: `String = char[]`, `ZString = char*`, `WString = ushort*`.
+        // Fallbacks for builds without a standard library. The core string
+        // module replaces them with its distinct types when loaded.
         let mut prelude = ModuleScope::new();
         prelude.types.insert(String::from("String"), TypeId::STRING);
         prelude

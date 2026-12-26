@@ -1764,9 +1764,9 @@ fn c3_cli_defines_embed_printfn_and_dwarf() {
 
         fn int main() {
             char[6] raw = $embed("greeting.txt");
-            String emb = raw[0:6];
+            String emb = (String)raw[0:6];
             String tag = $feature(ENABLE_TAG) ??? "ON" : "OFF";
-            char* cstr = "world";
+            ZString cstr = "world";
             Item it = { 3, 9 };
             Status st = DONE;
             io::printfn("emb=%s tag=%s c=%s n=%d hex=%04x f=%.2f b=%b %%",
@@ -1800,10 +1800,8 @@ fn c3_cli_defines_embed_printfn_and_dwarf() {
     );
 }
 
-/// The bundled `std::io` formats as the C3 library's `Formatter` does: each
-/// integer type at its limits, each float type in every float conversion, and
-/// `%s` of a small integer as its value. The C3 library, when present, prints
-/// the same bytes.
+/// Each numeric type and the difference between text, a character slice
+/// and a character pointer. The C3 library, when present, prints the same bytes.
 #[test]
 fn c3_printf_formats_every_integer_and_float_type() {
     let dir = TempDir::new("badc-cli-c3-printf-types");
@@ -1813,6 +1811,12 @@ fn c3_printf_formats_every_integer_and_float_type() {
         r#"
         import std::io;
         fn int main() {
+            String text = "text";
+            ZString zstr = "terminated";
+            char[] bytes = {65, 66};
+            char* address = (char*)(uptr)0xabc;
+            io::printfn("%s|%s", String::typeid == char[]::typeid, ZString::typeid == char*::typeid);
+            io::printfn("%s|%s|%s|%s|%s|%s", text, zstr, bytes, address, "literal", $$FUNC);
             ulong x = 9223372036854775808;
             int128 z = int128::min;
             short s = -1;
@@ -1837,6 +1841,8 @@ fn c3_printf_formats_every_integer_and_float_type() {
     )
     .unwrap();
     let expected = concat!(
+        "false|false\n",
+        "text|terminated|[65, 66]|0xabc|literal|main\n",
         "9223372036854775808|-170141183460469231731687303715884105728|-1|1.500000|2\n",
         "-128 127|-32768 32767|-2147483648 2147483647|-9223372036854775808 9223372036854775807|-170141183460469231731687303715884105728 170141183460469231731687303715884105727\n",
         "0 255|0 65535|0 4294967295|0 18446744073709551615|0 340282366920938463463374607431768211455\n",
@@ -1905,7 +1911,7 @@ fn c3_separate_compile_c_o_shared_globals_and_printfn_precision() {
             shared::counter += 5;
             int v = shared::bump(7);
             String word = "abcdef";
-            char* np = null;
+            ZString np = null;
             short ch = 65;
             int nz = 256;
             io::printfn("%.3s|%5.3s|%s|%c|%b", word, word, np, ch, nz);
@@ -2520,7 +2526,7 @@ fn c3_cli_json_paths_symlinks_and_printf() {
         module app;
         import std::io;
         fn int main() {
-            char* cstr = "hello";
+            ZString cstr = "hello";
             void* p = null;
             void* q = (void*)(uptr)0xabc;
             io::printfn("%s|%p|%p|%8p|%4p", cstr, p, q, q, p);

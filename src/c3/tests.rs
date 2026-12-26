@@ -5358,7 +5358,7 @@ fn ct_ops_variadic_macros_contracts_bitstructs_stdlib_and_dwarf() {
             smap.set("alpha", 10);
             smap.set("beta", 20);
             char[5] buf = { 'a', 'l', 'p', 'h', 'a' };
-            String dyn_key = buf[0:5];
+            String dyn_key = (String)buf[0:5];
             if ((smap.get(dyn_key) ?? -1) != 10) return 17;
             if ((smap.get("beta") ?? -1) != 20) return 18;
             if (smap.has_key("gamma")) return 19;
@@ -6896,6 +6896,8 @@ fn stdlib_prelude_try_and_slice_coercions() {
         ds.append_repeat('a', 3);
         if (ds.str_view() != "aaa") return 11;
         if (libc::strlen(ds.zstr_view()) != 3) return 12;
+        if ($Typeof(ds.str_view())::typeid != String::typeid) return 13;
+        if ($Typeof(ds.zstr_view())::typeid != ZString::typeid) return 14;
 
         return 100;
     }

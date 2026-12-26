@@ -50,6 +50,7 @@ use crate::badc_codegen::elf_reloc_types::{
     aarch64_ldst_lo12_scale, aarch64_movw_field,
 };
 use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::library_fns::LibraryFn;
 use crate::badc_codegen::program::{CodeReloc, DataReloc, ExportedFunction, Program};
 use crate::badc_codegen::target::Target;
 use crate::badc_codegen::{
@@ -650,10 +651,10 @@ fn synth_program(
         linker_directives: Vec::new(),
         auto_includes: Vec::new(),
         freestanding: false,
+        library_fns: LibraryFn::ALL.to_vec(),
         x86_features: crate::badc_codegen::X86Features::NONE,
         no_fp_regs: false,
         wasm_simd128: false,
-        strlen_folds: false,
         subsystem,
         bodies: Default::default(),
         symbols: Vec::new(),

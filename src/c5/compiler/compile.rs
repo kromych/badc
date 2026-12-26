@@ -4,6 +4,8 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+use crate::badc_codegen::library_fns::LibraryFn;
+
 use super::{
     C5Error, Code, CompileOptions, Compiler, DeclAttrs, FpContract, LaxVectors, Lexer,
     LocalLabelScopes, Pending, PpReuse, Preprocessor, Program, StructDef, Target, Token, jumps,
@@ -1237,7 +1239,9 @@ impl Compiler {
                 post_start.elapsed().as_micros()
             );
         }
-        let strlen_folds = !self.library_name_is_opaque("strlen");
+        let library_fns = LibraryFn::ALL.into_iter();
+        let library_fns = library_fns.filter(|f| !self.library_name_is_opaque(f.name()));
+        let library_fns = library_fns.collect();
         let variant_pcs = self.variant_pcs_names();
         let zero_region = self.zero_region;
         let mut program = Program {
@@ -1311,10 +1315,10 @@ impl Compiler {
             linker_directives: core::mem::take(&mut self.pp_linker_directives),
             auto_includes: Vec::new(),
             freestanding: self.freestanding,
+            library_fns,
             x86_features: self.x86_features,
             no_fp_regs: self.no_fp_regs,
             wasm_simd128: self.wasm_simd128,
-            strlen_folds,
             subsystem: self.pp_subsystem,
             bodies: crate::badc_codegen::ssa::bodies::Bodies::new(
                 crate::c5::irgen::bodies::CBodies {

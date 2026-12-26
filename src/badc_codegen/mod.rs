@@ -72,6 +72,7 @@ pub mod ir;
 #[cfg(feature = "std")]
 pub(crate) mod jobserver;
 pub mod layout;
+pub mod library_fns;
 pub mod line_marker;
 pub mod mach_o_name;
 pub mod op;

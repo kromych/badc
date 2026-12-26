@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 
 use super::Analyzer;
 use crate::c3::ast::{BinaryOp, Expr, ExprKind, UnaryOp};
-use crate::c3::hir::{FieldInit, UnionPick};
+use crate::c3::hir::UnionPick;
 use crate::c3::types::{ConstVal, TypeId, TypeKind};
 
 /// A place a designator names: its offset, type and bit-field, and the
@@ -292,23 +292,7 @@ impl Analyzer {
     /// An aggregate with addresses retains its backing object when a scalar fold is impossible.
     fn checked_init_value(&mut self, expr: &Expr) -> Option<(TypeId, ConstVal)> {
         let te = self.check_const_input(expr, None)?;
-        let v = self.fold_const(&te).or_else(|| {
-            let init = match &expr.kind {
-                ExprKind::Cast { expr: sub, .. } if matches!(sub.kind, ExprKind::InitList(_)) => {
-                    sub
-                }
-                ExprKind::TypedInit { .. } => expr,
-                ExprKind::Cast { expr: sub, .. }
-                    if self.types.is_ptr(te.ty) || self.types.is_aggregate(te.ty) =>
-                {
-                    let (source, value) = self.eval_const_typed(sub)?;
-                    return self.cast_const_val_from(Some(source), value, te.ty);
-                }
-                _ => return None,
-            };
-            self.eval_const_for_type(init, te.ty)
-        })?;
-        Some((te.ty, v))
+        Some((te.ty, self.fold_init_or_object(te)?))
     }
 
     pub(crate) fn eval_const_expr(&mut self, expr: &Expr) -> Option<ConstVal> {
@@ -1449,101 +1433,6 @@ impl Analyzer {
         }
     }
 
-    fn cast_const_val_from(
-        &self,
-        src_ty: Option<TypeId>,
-        v: ConstVal,
-        target: TypeId,
-    ) -> Option<ConstVal> {
-        let ut = self.types.underlying_repr(target);
-        if let TypeKind::Vector { elem: to_elem, len } = self.types.get(ut).kind {
-            let esz = self.types.size_of(to_elem) as usize;
-            let mut out = Vec::with_capacity((len as usize).saturating_mul(esz));
-            let to_elem_u = self.types.underlying_repr(to_elem);
-            let to_is_int = self.types.is_int(to_elem_u);
-            match &v {
-                ConstVal::List(items) => {
-                    let src_elem = src_ty.and_then(|st| {
-                        self.types
-                            .vector_info(st)
-                            .map(|(e, _)| e)
-                            .or_else(|| self.types.array_info(st).map(|(e, _)| e))
-                            .or_else(|| self.types.slice_elem(st))
-                    });
-                    let src_is_bool =
-                        src_elem.is_some_and(|e| self.types.is_bool(self.types.underlying_repr(e)));
-                    for i in 0..(len as usize) {
-                        let item = items.get(i).cloned().unwrap_or(ConstVal::Int(0));
-                        let conv =
-                            if (src_is_bool || matches!(item, ConstVal::Bool(_))) && to_is_int {
-                                let mask = if super::const_is_truthy(&item) {
-                                    -1i128
-                                } else {
-                                    0
-                                };
-                                self.cast_const_val(ConstVal::Int(mask), to_elem)?
-                            } else {
-                                self.cast_const_val(item, to_elem)?
-                            };
-                        out.extend_from_slice(&self.serialize_const_bytes(&conv, to_elem)?);
-                    }
-                    return Some(ConstVal::Bytes(out));
-                }
-                ConstVal::Bytes(b) | ConstVal::String(b) => {
-                    let src_elem = src_ty
-                        .and_then(|st| {
-                            self.types
-                                .vector_info(st)
-                                .map(|(e, _)| e)
-                                .or_else(|| self.types.array_info(st).map(|(e, _)| e))
-                                .or_else(|| self.types.slice_elem(st))
-                        })
-                        .unwrap_or(TypeId::CHAR);
-                    let src_is_bool = self.types.is_bool(self.types.underlying_repr(src_elem));
-                    for i in 0..(len as usize) {
-                        let item = self
-                            .decode_const_elem(b, i, src_elem)
-                            .unwrap_or(ConstVal::Int(0));
-                        let conv = if src_is_bool && to_is_int {
-                            let mask = if super::const_is_truthy(&item) {
-                                -1i128
-                            } else {
-                                0
-                            };
-                            self.cast_const_val(ConstVal::Int(mask), to_elem)?
-                        } else {
-                            self.cast_const_val(item, to_elem)?
-                        };
-                        out.extend_from_slice(&self.serialize_const_bytes(&conv, to_elem)?);
-                    }
-                    return Some(ConstVal::Bytes(out));
-                }
-                _ => {
-                    // Scalar broadcast / splat: `(int[<4>])9` or `(MyVec)5`.
-                    let elem_cv = self.cast_const_val(v, to_elem)?;
-                    let elem_bytes = self.serialize_const_bytes(&elem_cv, to_elem)?;
-                    for _ in 0..len {
-                        out.extend_from_slice(&elem_bytes);
-                    }
-                    return Some(ConstVal::Bytes(out));
-                }
-            }
-        }
-        if ut == TypeId::BOOL
-            && src_ty.is_some_and(|st| self.types.is_slice(self.types.unwrap_distinct(st)))
-        {
-            let non_empty = match &v {
-                ConstVal::Bytes(b) | ConstVal::String(b) => !b.is_empty(),
-                ConstVal::List(items) => !items.is_empty(),
-                ConstVal::GlobalSlice { len, .. } => *len != 0,
-                ConstVal::Null => false,
-                _ => super::const_is_truthy(&v),
-            };
-            return Some(ConstVal::Bool(non_empty));
-        }
-        self.cast_const_val(v, target)
-    }
-
     /// `v` as a value of the integer, floating or `bool` type `ty`, wrapped
     /// to its width; `None` for another type or value.
     pub(crate) fn scalar_const_of_type(&self, v: &ConstVal, ty: TypeId) -> Option<ConstVal> {
@@ -1556,82 +1445,14 @@ impl Analyzer {
             v,
             ConstVal::Int(_) | ConstVal::Uint(_) | ConstVal::Float(_) | ConstVal::Bool(_)
         );
-        if scalar && numeric {
-            self.cast_const_val(v.clone(), ty)
-        } else {
-            None
-        }
+        (scalar && numeric).then(|| self.fit_to(v.clone(), ty))
     }
 
     fn cast_const_val(&self, v: ConstVal, target: TypeId) -> Option<ConstVal> {
         let ut = self.types.underlying_repr(target);
         match self.types.get(ut).kind {
             TypeKind::Bool => Some(ConstVal::Bool(super::const_is_truthy(&v))),
-            TypeKind::Int { bits, signed } => {
-                let raw: u128 = match v {
-                    ConstVal::Int(n) => n as u128,
-                    ConstVal::Uint(n) => n,
-                    ConstVal::Float(f) => f as i128 as u128,
-                    ConstVal::Bool(b) => u128::from(b),
-                    _ => return None,
-                };
-                let masked = if bits == 128 {
-                    raw
-                } else {
-                    raw & ((1u128 << bits) - 1)
-                };
-                if signed {
-                    let sign_bit = 1u128 << (bits - 1);
-                    let signed_val = if (masked & sign_bit) != 0 && bits < 128 {
-                        (masked | !((1u128 << bits) - 1)) as i128
-                    } else {
-                        masked as i128
-                    };
-                    Some(ConstVal::Int(signed_val))
-                } else {
-                    Some(ConstVal::Uint(masked))
-                }
-            }
-            TypeKind::Float { bits, bfloat } => {
-                use crate::c3::float16::{
-                    bf16_bits_to_f64, f16_bits_to_f64, f64_to_bf16_bits, f64_to_f16_bits,
-                    u128_to_bf16_bits_exact, u128_to_f16_bits_exact, u128_to_f32_exact,
-                    u128_to_f64_exact,
-                };
-                let f = match (bits, bfloat, v) {
-                    (16, false, ConstVal::Int(n)) => {
-                        f16_bits_to_f64(u128_to_f16_bits_exact(n.unsigned_abs(), n < 0))
-                    }
-                    (16, false, ConstVal::Uint(n)) => {
-                        f16_bits_to_f64(u128_to_f16_bits_exact(n, false))
-                    }
-                    (16, false, ConstVal::Float(f)) => f16_bits_to_f64(f64_to_f16_bits(f)),
-                    (16, true, ConstVal::Int(n)) => {
-                        bf16_bits_to_f64(u128_to_bf16_bits_exact(n.unsigned_abs(), n < 0))
-                    }
-                    (16, true, ConstVal::Uint(n)) => {
-                        bf16_bits_to_f64(u128_to_bf16_bits_exact(n, false))
-                    }
-                    (16, true, ConstVal::Float(f)) => bf16_bits_to_f64(f64_to_bf16_bits(f)),
-                    (32, _, ConstVal::Int(n)) => {
-                        f64::from(u128_to_f32_exact(n.unsigned_abs(), n < 0))
-                    }
-                    (32, _, ConstVal::Uint(n)) => f64::from(u128_to_f32_exact(n, false)),
-                    (32, _, ConstVal::Float(f)) => f64::from(f as f32),
-                    (_, _, ConstVal::Int(n)) => u128_to_f64_exact(n.unsigned_abs(), n < 0),
-                    (_, _, ConstVal::Uint(n)) => u128_to_f64_exact(n, false),
-                    (_, _, ConstVal::Float(f)) => f,
-                    (_, _, ConstVal::Bool(b)) => {
-                        if b {
-                            1.0
-                        } else {
-                            0.0
-                        }
-                    }
-                    _ => return None,
-                };
-                Some(ConstVal::Float(f))
-            }
+            TypeKind::Int { .. } | TypeKind::Float { .. } => self.scalar_const_of_type(&v, target),
             TypeKind::Array { elem, len } => match v {
                 ConstVal::String(b) | ConstVal::Bytes(b)
                     if self.types.size_of(elem) == 1 && b.len() <= len as usize =>

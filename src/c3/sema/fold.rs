@@ -9,7 +9,7 @@ use core::cmp::Ordering;
 
 use super::Analyzer;
 use crate::badc_codegen::bigint::BigInt;
-use crate::c3::ast::{BinaryOp, Expr};
+use crate::c3::ast::BinaryOp;
 use crate::c3::float16::{self as fp, FloatKind};
 use crate::c3::hir::{
     C3Builtin, GlobalInit, LocalId, TypedExpr, TypedExprKind, TypedStmt, TypedStmtKind,
@@ -381,6 +381,7 @@ impl Analyzer {
             TypedExprKind::StructLit { .. } if self.elem_of(e.ty).is_some() => {
                 self.read_const(&Obj::Expr(e), 0, e.ty, &[], temps)?
             }
+            TypedExprKind::StructLit { .. } => ConstVal::Bytes(self.fold_const_bytes(e, temps)?),
             TypedExprKind::VectorSplat(x) => {
                 let (_, len) = self.types.vector_info(e.ty)?;
                 ConstVal::List(vec![self.fold_const_in(x, temps)?; len as usize])
@@ -1121,7 +1122,11 @@ impl Analyzer {
                     TypedExprKind::StructLit { .. } => {
                         return self.fold_const_bytes(x, temps).map(ConstVal::Bytes);
                     }
-                    TypedExprKind::Cast { expr, to, .. } if self.same_repr(expr.ty, *to) => {}
+                    // A cast out of a bitstruct can share the storage
+                    // layout yet still be a run-time operation. Check it
+                    // with the same rule used at the cast itself.
+                    TypedExprKind::Cast { expr, to, .. }
+                        if !self.is_bitstruct(expr.ty) && self.same_repr(expr.ty, *to) => {}
                     _ => return self.fold_const_in(x, temps),
                 },
             }
@@ -1363,7 +1368,9 @@ impl Analyzer {
     /// The bytes of the checked constant `e` of a scalar, array, vector or
     /// struct type; `None` when a member is not a constant scalar.
     pub(crate) fn fold_const_bytes(&self, e: &TypedExpr, temps: &mut FoldTemps) -> Option<Vec<u8>> {
-        if self.scalar(e.ty).is_some() {
+        // A bitstruct has an integer representation, but its literal is
+        // composed of individual fields and must be packed below.
+        if self.scalar(e.ty).is_some() && !matches!(e.kind, TypedExprKind::StructLit { .. }) {
             let cv = self.fold_const_in(e, temps)?;
             return self.serialize_const_bytes(&cv, e.ty);
         }
@@ -1424,28 +1431,33 @@ impl Analyzer {
         Some(buf)
     }
 
-    /// The compile-time value of an initializer of type `ty`, checked as
-    /// `init` from the source `src`.
-    pub(crate) fn fold_initializer(
-        &mut self,
-        init: &TypedExpr,
-        src: &Expr,
-        ty: TypeId,
-    ) -> Option<ConstVal> {
-        let mut temps = FoldTemps::new();
-        let folded =
-            if self.scalar(ty).is_some() || !self.types.is_aggregate(ty) || self.types.is_slice(ty)
-            {
-                self.fold_const_in(init, &mut temps)
-            } else {
-                self.fold_const_bytes(init, &mut temps).map(ConstVal::Bytes)
-            };
-        // TODO(#3158): strings, addresses and the aggregates holding them
-        // are still folded from the AST.
-        folded.or_else(|| {
-            let v = self.eval_const_for_type(src, ty)?;
-            self.holds_form(&v, ty).then_some(v)
-        })
+    /// Fold the checked initializer without checking its syntax again.
+    /// Try the target byte image first for aggregates, and retain a typed
+    /// constant for an expression that contains addresses or strings.
+    pub(crate) fn fold_initializer(&self, init: &TypedExpr) -> Option<ConstVal> {
+        let ty = init.ty;
+        if self.types.is_aggregate(ty)
+            && self.scalar(ty).is_none()
+            && !self.types.is_slice(ty)
+            && let Some(bytes) = self.fold_const_bytes(init, &mut FoldTemps::new())
+        {
+            return Some(ConstVal::Bytes(bytes));
+        }
+        self.fold_const(init).filter(|v| self.holds_form(v, ty))
+    }
+
+    /// Relocatable aggregates need their own object so member access can
+    /// read the checked fields even when no byte image exists.
+    pub(crate) fn fold_init_or_object(&mut self, init: TypedExpr) -> Option<ConstVal> {
+        if let Some(value) = self.fold_initializer(&init) {
+            return Some(value);
+        }
+        let ty = init.ty;
+        if !self.types.is_aggregate(ty) || !self.is_runtime_const_typed_expr(&init, None) {
+            return None;
+        }
+        let gid = self.alloc_const_object(ty, init);
+        Some(ConstVal::GlobalValue { gid, offset: 0, ty })
     }
 
     /// Whether `v`, and each element or member of it, has a form a constant

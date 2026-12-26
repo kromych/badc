@@ -992,6 +992,32 @@ fn compile_time_union_reads_take_the_initialized_member() {
 }
 
 #[test]
+fn mutable_globals_are_not_synthetic_constant_storage() {
+    for src in [
+        "int aa = bb; int bb = 3;",
+        "int aa = 3; int bb = aa;",
+        "int aa = 3; const int BB = aa;",
+        "int[*] aa = bb; int[*] bb = {1, 2};",
+        "int[*] aa = {bb[0]}; int[*] bb = {1, 2};",
+    ] {
+        let errors = analyze(src).expect_err(src);
+        assert_eq!(errors.len(), 1, "{src}: {errors:?}");
+        assert!(
+            errors[0].message.contains("constant value"),
+            "{src}: {errors:?}"
+        );
+    }
+    for src in [
+        "int* aa = &bb; int bb = 3;",
+        "int[] aa = &bb; int[*] bb = {1, 2};",
+        "int[*] aa = BB; const int[*] BB = {1,2};",
+        "int* bb = &&42;",
+    ] {
+        analyze(src).expect(src);
+    }
+}
+
+#[test]
 fn global_initializers_detect_dependency_cycles_and_allow_addresses() {
     for src in [
         "int[*] aa = bb; int[*] bb = aa;",

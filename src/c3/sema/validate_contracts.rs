@@ -1197,8 +1197,6 @@ impl Analyzer {
     pub(crate) fn validate_static_initializer(
         &mut self,
         expr: &TypedExpr,
-        raw_init: &Expr,
-        target_ty: TypeId,
         owner_gid: Option<GlobalId>,
         span: Span,
         nonconst: &str,
@@ -1211,13 +1209,10 @@ impl Analyzer {
         {
             return;
         }
-        if !self.is_runtime_const_typed_expr(expr, owner_gid) && self.fold_const(expr).is_none() {
-            let em = self.errors.len();
-            let folded = self.eval_const_for_type(raw_init, target_ty).is_some();
-            self.errors.truncate(em);
-            if !folded {
-                self.err(span, nonconst);
-            }
+        if !self.is_runtime_const_typed_expr(expr, owner_gid)
+            && self.fold_initializer(expr).is_none()
+        {
+            self.err(span, nonconst);
         }
     }
 
@@ -1246,7 +1241,7 @@ impl Analyzer {
                     return false;
                 }
                 let g = &self.globals[gid.0 as usize];
-                (g.is_const || g.link_name.starts_with("__c3_")) && !g.is_extern && !g.is_tlocal
+                (g.is_const || g.artificial) && !g.is_extern && !g.is_tlocal
             }
             TypedExprKind::Cast { expr: sub, to, .. } => {
                 let ut = self.types.underlying_repr(*to);
@@ -1304,8 +1299,14 @@ impl Analyzer {
                 .all(|fi| self.is_runtime_const_typed_expr(&fi.value, owner_gid)),
             TypedExprKind::Field { base, .. } => self.is_runtime_const_typed_expr(base, owner_gid),
             TypedExprKind::Index { base, index, .. } => {
+                // A fixed array is indexed through its address in HIR.
+                // Knowing that address does not make its contents constant.
+                let array = match &base.kind {
+                    TypedExprKind::AddrOf(array) => array,
+                    _ => base,
+                };
                 self.is_runtime_const_typed_expr(index, owner_gid)
-                    && self.is_runtime_const_typed_expr(base, owner_gid)
+                    && self.is_runtime_const_typed_expr(array, owner_gid)
             }
             TypedExprKind::AddrOf(inner) => self.is_addr_const_eval(inner, owner_gid),
             TypedExprKind::BlockExpr { stmts, value } => {
@@ -1318,7 +1319,7 @@ impl Analyzer {
                         matches!(
                             lhs.kind,
                             TypedExprKind::Global(gid)
-                                if self.globals[gid.0 as usize].link_name.starts_with("__c3_")
+                                if self.globals[gid.0 as usize].artificial
                         ) && self.is_runtime_const_typed_expr(rhs, owner_gid)
                     }
                     _ => false,

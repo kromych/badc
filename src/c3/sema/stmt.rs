@@ -182,7 +182,7 @@ impl Analyzer {
                 value: None,
             };
         }
-        let checked = self.const_slice_init(checked, init_expr, gty);
+        let checked = self.const_slice_init(checked, gty);
         let ty = self.inferred_init_type(gty, &checked, init_expr, span);
         let coerced = if rule.own == Some(checked.ty) {
             TypedExpr {
@@ -207,12 +207,12 @@ impl Analyzer {
         };
         if self.errors.len() == err_before {
             let (at, msg) = (init_expr.span, rule.nonconst);
-            self.validate_static_initializer(&coerced, init_expr, ty, owner, at, msg);
+            self.validate_static_initializer(&coerced, owner, at, msg);
         }
         let locals = core::mem::take(&mut self.cur_locals);
         let ok = self.errors.len() == err_before;
         let value = if ok {
-            self.fold_initializer(&coerced, init_expr, ty)
+            self.fold_initializer(&coerced)
         } else {
             None
         };
@@ -253,21 +253,20 @@ impl Analyzer {
 
     /// A constant global of type `ty` holding the run-time constant `init`.
     pub(crate) fn alloc_const_object(&mut self, ty: TypeId, init: TypedExpr) -> u32 {
-        let expr = init.clone();
-        let gid = self.alloc_static_const_global(
-            ty,
-            crate::c3::hir::GlobalInit::RuntimeExpr {
-                expr,
+        let storage = self
+            .fold_initializer(&init)
+            .and_then(|cv| self.global_init_of_value(&cv, ty))
+            .unwrap_or_else(|| GlobalInit::RuntimeExpr {
+                expr: init.clone(),
                 locals: Vec::new(),
-            },
-        );
+            });
+        let gid = self.alloc_static_const_global(ty, storage);
         self.globals[gid.0 as usize].const_init = Some(init);
         gid.0
     }
 
-    /// In the initializer of a constant or a compile-time variable, the slice
-    /// of the `len` elements of array literal `arr` that have no compile-time
-    /// form, kept in a constant global.
+    /// A static constant slice needs an immutable backing array. A compile-time
+    /// variable can instead bind the list directly if its elements all fold.
     pub(crate) fn const_slice_literal(
         &mut self,
         arr: &TypedExpr,
@@ -276,9 +275,10 @@ impl Analyzer {
     ) -> Option<TypedExpr> {
         if !self.initializer.constant
             || !self.is_runtime_const_typed_expr(arr, None)
-            || self
-                .fold_const(arr)
-                .is_some_and(|v| self.holds_form(&v, arr.ty))
+            || (!self.initializer.static_storage
+                && self
+                    .fold_const(arr)
+                    .is_some_and(|v| self.holds_form(&v, arr.ty)))
         {
             return None;
         }
@@ -291,12 +291,7 @@ impl Analyzer {
     }
 
     /// The slice `checked` initializing an array of type `gty`, as its constant.
-    fn const_slice_init(
-        &mut self,
-        checked: TypedExpr,
-        init_expr: &crate::c3::ast::Expr,
-        gty: Option<TypeId>,
-    ) -> TypedExpr {
+    fn const_slice_init(&mut self, checked: TypedExpr, gty: Option<TypeId>) -> TypedExpr {
         let Some(elem) = self.types.slice_elem(checked.ty) else {
             return checked;
         };
@@ -305,9 +300,7 @@ impl Analyzer {
         {
             return checked;
         }
-        let mark = self.errors.len();
-        let value = self.fold_initializer(&checked, init_expr, checked.ty);
-        self.errors.truncate(mark);
+        let value = self.fold_initializer(&checked);
         let backing = match value {
             Some(ConstVal::GlobalSlice { gid, len }) if gid != u32::MAX => Some((gid, len)),
             Some(ConstVal::List(items)) => Some((
@@ -1883,12 +1876,7 @@ impl Analyzer {
         if vd.is_const
             && self.errors.len() == before_init
             && let Some(ref init_e) = vd.init
-            && let Some(cv) = init
-                .as_ref()
-                .and_then(|ie| self.fold_const(ie))
-                .filter(|cv| self.scalar_const_of_type(cv, ty).is_some())
-                .or_else(|| self.eval_const_for_type(init_e, ty))
-                .or_else(|| self.eval_const_expr(init_e))
+            && let Some(cv) = init.as_ref().and_then(|ie| self.fold_initializer(ie))
         {
             // A scalar constant is stored as its value: it is evaluated at
             // compile time, where `long::min / -1` wraps, and not again at
@@ -1929,17 +1917,10 @@ impl Analyzer {
                         t
                     };
                     if this.errors.len() == err_before {
-                        this.validate_static_initializer(
-                            &coerced,
-                            init_e,
-                            t,
-                            None,
-                            init_e.span,
-                            NOT_CONSTANT,
-                        );
+                        this.validate_static_initializer(&coerced, None, init_e.span, NOT_CONSTANT);
                     }
                     if this.errors.len() == err_before
-                        && let Some(cv) = this.fold_initializer(&coerced, init_e, t)
+                        && let Some(cv) = this.fold_initializer(&coerced)
                     {
                         if let ConstVal::String(bytes) = &cv
                             && this.types.is_slice(t)
@@ -1963,17 +1944,10 @@ impl Analyzer {
                     let checked = this.check_expr(init_e, None);
                     let t = this.inferred_init_type(None, &checked, init_e, init_e.span);
                     if this.errors.len() == err_before {
-                        this.validate_static_initializer(
-                            &checked,
-                            init_e,
-                            t,
-                            None,
-                            init_e.span,
-                            NOT_CONSTANT,
-                        );
+                        this.validate_static_initializer(&checked, None, init_e.span, NOT_CONSTANT);
                     }
                     if this.errors.len() == err_before
-                        && let Some(cv) = this.fold_initializer(&checked, init_e, t)
+                        && let Some(cv) = this.fold_initializer(&checked)
                     {
                         if let ConstVal::String(bytes) = &cv
                             && this.types.is_slice(t)

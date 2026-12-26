@@ -343,7 +343,7 @@ impl Analyzer {
                 expr.kind,
                 ExprKind::InitList(_) | ExprKind::TypedInit { .. } | ExprKind::BytesLit(_)
             ) {
-                self.eval_const_for_type(expr, ty)
+                self.fold_init_or_object(converted)
             } else {
                 None
             }

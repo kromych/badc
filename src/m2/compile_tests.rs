@@ -5812,6 +5812,19 @@ END Main.
     opts.source_names.push((1, "Main.mod".into()));
     let unit = parse_with_options(src, opts.parse.clone().with_unit(1)).expect("parse");
     let prog = compile_parsed_modules(&[], &[], Some(&unit), opts).expect("compile");
+    let g = prog.symbols.iter().find(|s| s.name == "Main.g").expect("g");
+    assert_eq!(g.binding.decl_line, 3);
+    for (name, line) in [
+        ("a", 4),
+        ("b", 4),
+        ("sum", 5),
+        ("c", 8),
+        ("flag", 8),
+        ("n", 8),
+    ] {
+        let v = prog.variables.iter().find(|v| v.name == name).expect(name);
+        assert_eq!(v.decl_line, line, "{name}");
+    }
     let info = crate::badc_backend::elf_debug_info(&prog, crate::Target::LinuxX64);
     let unit = &info.units[0];
     let global = unit

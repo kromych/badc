@@ -74,6 +74,7 @@ pub struct GlobalVar {
     pub external: bool,
     pub address: Option<u64>,
     pub span: Span,
+    pub decl_line: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -84,6 +85,7 @@ pub struct ParamVar {
     pub allow_nil: bool,
     pub captured: bool,
     pub span: Span,
+    pub decl_line: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -92,6 +94,7 @@ pub struct LocalVar {
     pub ty: M2TypeId,
     pub captured: bool,
     pub span: Span,
+    pub decl_line: u32,
 }
 
 #[derive(Debug, Clone)]

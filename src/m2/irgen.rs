@@ -626,6 +626,7 @@ impl<'a> ModuleIrGen<'a> {
             }
             (self.dwarf.object_type(&self.typed.types, g.ty)).apply_to_symbol(&mut sym);
             sym.binding.decl_file = self.files.of_unit.get(&g.span.unit).copied().unwrap_or(0);
+            sym.binding.decl_line = g.decl_line as usize;
             self.symbols.push(sym);
         }
     }
@@ -916,17 +917,11 @@ impl<'a> ModuleIrGen<'a> {
 
         let (param_slots, local_slots) = self.frame_storage(&mut b, proc);
 
-        let proc_file = self
-            .files
-            .of_unit
-            .get(&proc.span.unit)
-            .copied()
-            .unwrap_or(0);
         self.dwarf.record_proc_variables(
             &self.typed.types,
             proc,
             ent_pc,
-            proc_file,
+            &self.files.of_unit,
             capture_frame_slot,
             &param_slots,
             &local_slots,

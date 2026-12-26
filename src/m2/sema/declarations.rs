@@ -679,6 +679,7 @@ impl Sema {
                     ty,
                     captured: false,
                     span: spec.span,
+                    decl_line: Self::line_of(&unit.line_map, spec.name.span),
                 });
                 self.define(
                     spec.name.name.clone(),
@@ -703,6 +704,7 @@ impl Sema {
                     external,
                     address,
                     span: spec.span,
+                    decl_line: Self::line_of(&unit.line_map, spec.name.span),
                 });
                 self.define(
                     spec.name.name.clone(),
@@ -736,6 +738,7 @@ impl Sema {
                     allow_nil: sec.allow_nil,
                     captured: false,
                     span: n.span,
+                    decl_line: Self::line_of(&unit.line_map, n.span),
                 });
             }
         }

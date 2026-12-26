@@ -206,6 +206,7 @@ impl Sema {
                     ty: self.types.ty_address,
                     captured: false,
                     span: target.span,
+                    decl_line: line,
                 });
                 self.push_scope();
                 if let M2TypeKind::Record { fields, .. } = &self.types.get(rec_ty).kind {

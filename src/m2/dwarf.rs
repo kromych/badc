@@ -238,7 +238,7 @@ impl M2DwarfBuilder {
         types: &TypeTable,
         proc: &TypedProc,
         ent_pc: usize,
-        decl_file: u32,
+        files: &BTreeMap<u32, u32>,
         capture_frame_slot: Option<i64>,
         param_slots: &[ParamStorage],
         local_slots: &[LocalStorage],
@@ -276,7 +276,8 @@ impl M2DwarfBuilder {
                 _ if pv.is_var => self.pointer_to(types, pv.ty),
                 _ => self.object_type(types, pv.ty),
             };
-            let mut v = variable(ty, ent_pc, &pv.name, at, true, decl_file);
+            let file = files.get(&pv.span.unit).copied().unwrap_or(0);
+            let mut v = variable(ty, ent_pc, &pv.name, at, true, file, pv.decl_line);
             // A one-dimensional open array shows its elements to its `HIGH`.
             if let ParamStorage::OpenArray {
                 ptr_slot,
@@ -303,7 +304,16 @@ impl M2DwarfBuilder {
                 },
             };
             let ty = self.object_type(types, lv.ty);
-            out.push(variable(ty, ent_pc, &lv.name, at, false, decl_file));
+            let file = files.get(&lv.span.unit).copied().unwrap_or(0);
+            out.push(variable(
+                ty,
+                ent_pc,
+                &lv.name,
+                at,
+                false,
+                file,
+                lv.decl_line,
+            ));
         }
     }
 }
@@ -315,10 +325,12 @@ fn variable(
     at: VarSlot,
     is_parameter: bool,
     decl_file: u32,
+    decl_line: u32,
 ) -> VariableInfo {
     let mut v = ty.variable(ent_pc, name, at.slot, is_parameter);
     v.slot_offset = at.offset;
     v.decl_file = decl_file;
+    v.decl_line = decl_line;
     v
 }
 

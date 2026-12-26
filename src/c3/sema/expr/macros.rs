@@ -1520,7 +1520,7 @@ impl Analyzer {
         let is_const_macro = crate::c3::sema::has_attr(&exp_m_attrs, "const");
         // A failed binding leaves holes in the parameter environment. Skip
         // the body but unwind all the frames pushed for this expansion.
-        let result = if self.errors.len() == mark {
+        let mut result = if self.errors.len() == mark {
             let body = self.eval_macro_body(mdecl, &exp_m_attrs, expected, span);
             self.fold_macro_result(body, span, mark, is_const_macro && arg_steps.is_empty())
         } else {
@@ -1560,6 +1560,11 @@ impl Analyzer {
             .any(|s| matches!(s, MacroArgStep::OptCheck { .. }))
         {
             self.lifted_opt_call_spans.insert(span);
+        }
+        // Keep definition spans during checking, then move an imported
+        // expansion into the caller's file before adding its argument steps.
+        if owner.1 != caller_unit {
+            result.set_use_span(span);
         }
         let mut wrapped = self.wrap_macro_arg_steps(arg_steps, result, span);
         if wrapped.ty == TypeId::CT_UNTYPED_LIST && untyped_list_items(&wrapped).is_none() {

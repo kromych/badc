@@ -1062,6 +1062,53 @@ fn imported_constant_spans_separate_the_read_from_its_initializer() {
     );
 }
 
+#[test]
+fn imported_macro_debug_rows_belong_to_the_call_site() {
+    let app = "module app;\nimport library;\nfn int run(int x)\n{\n\
+               int y = library::twice(x);\nreturn y;\n}\n";
+    // The definition offsets extend past the end of the calling file.
+    let library = "module library;\n\
+        macro int add(int x) { int a = x + 1; return a; }\n\
+        macro int twice(int x)\n{\nint b = x - 1;\nreturn add(x) + b;\n}\n";
+    for files in [
+        [("app.c3", app), ("library.c3", library)],
+        [("library.c3", library), ("app.c3", app)],
+    ] {
+        let units = files.map(parsed_unit);
+        let target = crate::badc_codegen::target::Target::LinuxX64;
+        let typed = analyze_units(&units, target).unwrap();
+        let run = typed.fns.iter().find(|f| f.name == "run").unwrap();
+        let caller = files.iter().position(|f| f.0 == "app.c3").unwrap();
+        let call = app.find("library::twice").unwrap() as u32;
+        assert_eq!(run.source_file, caller as u32);
+        for name in ["a", "b"] {
+            let local = run.locals.iter().find(|l| l.name == name).unwrap();
+            assert_eq!(local.decl, call);
+        }
+        let opts = LowerOptions {
+            runtime_checks: false,
+            test_mode: false,
+            object_group: None,
+            debug_sources: files
+                .map(|(name, src)| (String::from(name), LineMap::new(src)))
+                .into(),
+            primary_source_idx: caller,
+        };
+        let program = lower_to_program(&typed, target, opts);
+        let funcs = crate::badc_codegen::ssa::bodies::prebuilt(&program);
+        let body = funcs.iter().find(|f| f.name == run.link_name).unwrap();
+        let rows = &body.inst_src;
+        assert!(rows.iter().any(|src| src.offset == call), "{rows:?}");
+        assert!(rows.iter().any(|src| src.line == 6), "{rows:?}");
+        assert!(
+            rows.iter().all(
+                |src| src.line == 0 || (src.file == caller as u32 && matches!(src.line, 5 | 6))
+            ),
+            "{rows:?}"
+        );
+    }
+}
+
 /// A constant first used inside `$defined` is checked again after the
 /// probe, so its own error is reported, once.
 #[test]

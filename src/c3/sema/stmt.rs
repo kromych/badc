@@ -912,10 +912,16 @@ impl Analyzer {
                 | StmtKind::Foreach { .. }
                 | StmtKind::Switch { .. }
         );
+        // Debug information for locals uses offsets in the enclosing
+        // function's file, just like the expansion's statement rows.
+        let debug_span = match self.macro_call_site {
+            Some((call, _, caller)) if self.diagnostic_unit() != caller => call,
+            _ => stmt.span,
+        };
         if opens_scope {
-            self.scope_ends.push(stmt.span.end);
+            self.scope_ends.push(debug_span.end);
         }
-        let outer = core::mem::replace(&mut self.cur_stmt_start, stmt.span.start);
+        let outer = core::mem::replace(&mut self.cur_stmt_start, debug_span.start);
         let checked = self.check_stmt_kind(stmt);
         self.cur_stmt_start = outer;
         if opens_scope {

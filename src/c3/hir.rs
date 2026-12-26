@@ -551,3 +551,188 @@ pub enum TypedExprKind {
         value: Option<Box<TypedExpr>>,
     },
 }
+
+impl TypedExpr {
+    /// Move a substituted expression into the using function's source file.
+    /// An expansion can contain nested blocks even in an index, initializer
+    /// or call argument. All their statements become debug line rows.
+    pub(crate) fn set_use_span(&mut self, at: Span) {
+        use TypedExprKind as E;
+        self.span = at;
+        match &mut self.kind {
+            E::Const(_)
+            | E::StringLit(_)
+            | E::CStringLit(_)
+            | E::BytesLit(_)
+            | E::Local(_)
+            | E::Global(_)
+            | E::FnRef(_)
+            | E::ExternFnRef(_) => {}
+            E::Deref(e)
+            | E::AddrOf(e)
+            | E::Field { base: e, .. }
+            | E::SlicePtr(e)
+            | E::SliceLen(e)
+            | E::AnyPtr(e)
+            | E::AnyTypeid(e)
+            | E::Unary { expr: e, .. }
+            | E::Cast { expr: e, .. }
+            | E::Bitcast(e)
+            | E::IncDec { target: e, .. }
+            | E::VectorSplat(e)
+            | E::VectorSwizzle { base: e, .. }
+            | E::OptionalOk(e)
+            | E::OptionalErr(e)
+            | E::OptionalVal(e)
+            | E::OptionalFault(e)
+            | E::Rethrow(e)
+            | E::ForceUnwrap(e)
+            | E::TryBind { expr: e, .. }
+            | E::CatchBind { expr: e, .. }
+            | E::EnumAssoc { expr: e, .. } => e.set_use_span(at),
+            E::Index {
+                base: lhs,
+                index: rhs,
+                ..
+            }
+            | E::SliceMake { ptr: lhs, len: rhs }
+            | E::AnyMake {
+                ptr: lhs,
+                typeid: rhs,
+            }
+            | E::Assign { lhs, rhs }
+            | E::OptionalOr { lhs, rhs }
+            | E::VectorSwizzleAssign { base: lhs, rhs, .. }
+            | E::Binary { lhs, rhs, .. } => {
+                lhs.set_use_span(at);
+                rhs.set_use_span(at);
+            }
+            E::Ternary {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                cond.set_use_span(at);
+                then_expr.set_use_span(at);
+                else_expr.set_use_span(at);
+            }
+            E::Call { callee, args } => {
+                if let Callee::Indirect(e) = callee {
+                    e.set_use_span(at);
+                }
+                for e in args {
+                    e.set_use_span(at);
+                }
+            }
+            E::InterfaceCall {
+                receiver,
+                args,
+                on_miss,
+                ..
+            } => {
+                receiver.set_use_span(at);
+                for e in args {
+                    e.set_use_span(at);
+                }
+                if let Some(s) = on_miss {
+                    s.set_use_span(at);
+                }
+            }
+            E::StructLit { fields } => {
+                for field in fields {
+                    field.value.set_use_span(at);
+                }
+            }
+            E::ArrayLit(items) | E::Builtin { args: items, .. } => {
+                for e in items {
+                    e.set_use_span(at);
+                }
+            }
+            E::BlockExpr { stmts, value } => {
+                for s in stmts {
+                    s.set_use_span(at);
+                }
+                if let Some(e) = value {
+                    e.set_use_span(at);
+                }
+            }
+        }
+    }
+}
+
+impl TypedStmt {
+    fn set_use_span(&mut self, at: Span) {
+        use TypedStmtKind as S;
+        self.span = at;
+        match &mut self.kind {
+            S::Nop | S::Trap | S::Break(_) | S::BreakCatch(_) | S::Continue(_) => {}
+            S::Block(stmts) | S::FlatBlock(stmts) => {
+                for s in stmts {
+                    s.set_use_span(at);
+                }
+            }
+            S::VarInit { init: e, .. } | S::Return(e) | S::Nextcase { target_expr: e, .. } => {
+                if let Some(e) = e {
+                    e.set_use_span(at);
+                }
+            }
+            S::Expr(e) | S::Assert { cond: e, .. } => e.set_use_span(at),
+            S::If {
+                cond,
+                then_br,
+                else_br,
+                ..
+            } => {
+                cond.set_use_span(at);
+                then_br.set_use_span(at);
+                if let Some(s) = else_br {
+                    s.set_use_span(at);
+                }
+            }
+            S::Loop {
+                cond, step, body, ..
+            } => {
+                if let Some(e) = cond {
+                    e.set_use_span(at);
+                }
+                if let Some(e) = step {
+                    e.set_use_span(at);
+                }
+                body.set_use_span(at);
+            }
+            S::DoWhile { body, cond, .. } => {
+                body.set_use_span(at);
+                if let Some(e) = cond {
+                    e.set_use_span(at);
+                }
+            }
+            S::Switch { expr, cases, .. } => {
+                if let Some(e) = expr {
+                    e.set_use_span(at);
+                }
+                for case in cases {
+                    for pattern in &mut case.patterns {
+                        match pattern {
+                            TypedCasePattern::Value(e) => e.set_use_span(at),
+                            TypedCasePattern::Range(low, high) => {
+                                low.set_use_span(at);
+                                high.set_use_span(at);
+                            }
+                        }
+                    }
+                    for s in &mut case.stmts {
+                        s.set_use_span(at);
+                    }
+                }
+            }
+            S::Defer { body, .. } => body.set_use_span(at),
+            S::InlineAsm {
+                inputs, outputs, ..
+            } => {
+                for (_, e) in inputs.iter_mut().chain(outputs) {
+                    e.set_use_span(at);
+                }
+            }
+        }
+    }
+}

@@ -1055,6 +1055,7 @@ pub struct DeclaredField<'a> {
     pub ty: &'a TypeExpr,
     pub vis: Vis,
     pub default: Option<&'a Expr>,
+    pub span: Span,
 }
 
 impl<'a> From<&'a FieldDecl> for DeclaredField<'a> {
@@ -1064,6 +1065,7 @@ impl<'a> From<&'a FieldDecl> for DeclaredField<'a> {
             ty: &f.ty,
             vis: f.vis,
             default: f.default.as_ref(),
+            span: f.span,
         }
     }
 }
@@ -1075,6 +1077,7 @@ impl StructKind {
             ty: &f.ty,
             vis: f.vis,
             default: None,
+            span: f.span,
         };
         match self {
             StructKind::Unit => Vec::new(),

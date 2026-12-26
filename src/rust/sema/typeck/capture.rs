@@ -270,7 +270,7 @@ pub(super) fn taken(cx: &mut Cx<'_>, access: Access, ty: Ty) -> Access {
     }
 }
 
-fn is_copy(cx: &mut Cx<'_>, ty: Ty) -> bool {
+pub(super) fn is_copy(cx: &mut Cx<'_>, ty: Ty) -> bool {
     let Some(trait_id) = cx.lang.copy else {
         return false;
     };

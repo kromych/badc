@@ -74,44 +74,42 @@ impl Ord for Ty {
 pub(crate) struct Exact<T>(pub T);
 
 pub(crate) trait Forms {
-    /// Calls `f` with the forms of the types.
-    fn forms(&self, f: &mut dyn FnMut(u32));
+    /// Whether the types in both, which are equal, have the same forms.
+    fn has_forms_of(&self, other: &Self) -> bool;
 }
 
 impl Forms for Ty {
-    fn forms(&self, f: &mut dyn FnMut(u32)) {
-        f(self.form);
+    fn has_forms_of(&self, other: &Self) -> bool {
+        self.form == other.form
     }
 }
 
 impl Forms for Args {
-    fn forms(&self, f: &mut dyn FnMut(u32)) {
-        self.iter().filter_map(Arg::ty).for_each(|t| f(t.form));
+    fn has_forms_of(&self, other: &Self) -> bool {
+        let is_same = |pair: (&Arg, &Arg)| match pair {
+            (Arg::Ty(a), Arg::Ty(b)) => a.form == b.form,
+            _ => true,
+        };
+        Rc::ptr_eq(self, other) || self.iter().zip(other.iter()).all(is_same)
     }
 }
 
 impl Forms for TraitRef {
-    fn forms(&self, f: &mut dyn FnMut(u32)) {
-        self.args.forms(f);
+    fn has_forms_of(&self, other: &Self) -> bool {
+        self.args.has_forms_of(&other.args)
     }
 }
 
 /// With something that has no types.
 impl<T: Forms, U> Forms for (T, U) {
-    fn forms(&self, f: &mut dyn FnMut(u32)) {
-        self.0.forms(f);
+    fn has_forms_of(&self, other: &Self) -> bool {
+        self.0.has_forms_of(&other.0)
     }
 }
 
 impl<T: Forms + PartialEq> PartialEq for Exact<T> {
     fn eq(&self, other: &Self) -> bool {
-        if self.0 != other.0 {
-            return false;
-        }
-        let (mut own, mut others) = (Vec::new(), Vec::new());
-        self.0.forms(&mut |form| own.push(form));
-        other.0.forms(&mut |form| others.push(form));
-        own == others
+        self.0 == other.0 && self.0.has_forms_of(&other.0)
     }
 }
 
@@ -229,6 +227,48 @@ pub(crate) enum TyKind {
 }
 
 impl TyKind {
+    /// Whether the type binds lifetimes itself or has a part that does.
+    fn has_form(&self) -> bool {
+        let of_types = |ts: &[Ty]| ts.iter().any(|t| t.form != 0);
+        let of_args = |list: &[Arg]| {
+            let mut args = list.iter();
+            args.any(|a| matches!(a, Arg::Ty(t) if t.form != 0))
+        };
+        match self {
+            TyKind::Slice(t) | TyKind::Array(t, _) | TyKind::Ptr(_, t) | TyKind::Ref(_, t) => {
+                t.form != 0
+            }
+            TyKind::Tuple(ts) => of_types(ts),
+            TyKind::Adt(_, a)
+            | TyKind::Proj(_, _, a)
+            | TyKind::FnDef(_, a)
+            | TyKind::Closure(_, a)
+            | TyKind::Coroutine(_, a)
+            | TyKind::Opaque(_, _, a) => of_args(a),
+            TyKind::FnPtr(f) => {
+                f.binds.0 != BoundLifetimes::None || of_types(&f.params) || f.ret.form != 0
+            }
+            TyKind::Dyn(d) => {
+                d.binds.0 != BoundLifetimes::None
+                    || d.assocs.iter().any(|(_, t)| t.form != 0)
+                    || match &d.principal {
+                        Principal::Trait(_, a) => of_args(a),
+                        Principal::Fn(_, params, ret) => of_types(params) || ret.form != 0,
+                        Principal::None => false,
+                    }
+            }
+            TyKind::Never
+            | TyKind::Bool
+            | TyKind::Char
+            | TyKind::Int(_)
+            | TyKind::Float(_)
+            | TyKind::Str
+            | TyKind::Param(..)
+            | TyKind::Var(_)
+            | TyKind::Error => false,
+        }
+    }
+
     /// What the type itself binds.
     pub fn binds(&self) -> &BoundLifetimes {
         match self {
@@ -503,7 +543,7 @@ impl TyTable {
     }
 
     pub fn mk(&mut self, kind: TyKind) -> Ty {
-        let form = self.form_of(&kind);
+        let form = Self::form_of(&kind);
         let known = self.ids.get(&kind).copied();
         let Some(form) = form else {
             let id = known.unwrap_or_else(|| self.add(kind));
@@ -526,13 +566,11 @@ impl TyTable {
     }
 
     /// That of the type `kind`, if it has one.
-    fn form_of(&self, kind: &TyKind) -> Option<Form> {
-        let own = kind.binds().clone();
-        let mut has_form = own != BoundLifetimes::None;
-        super::infer::parts(kind, &mut |t| has_form |= t.form != 0);
-        has_form.then(|| {
+    fn form_of(kind: &TyKind) -> Option<Form> {
+        kind.has_form().then(|| {
             let mut parts = Vec::new();
             super::infer::parts(kind, &mut |t| parts.push(t.form));
+            let own = kind.binds().clone();
             Form { parts, own }
         })
     }

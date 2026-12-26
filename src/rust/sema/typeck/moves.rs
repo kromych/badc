@@ -367,12 +367,21 @@ impl Check<'_, '_> {
 
     /// What a use changes.
     fn apply(&self, place: &Place, access: Access, state: &mut State) {
-        let (Some((path, [])), Access::Move | Access::Assign | Access::Init) =
-            (self.find(place), access)
-        else {
+        let Some((path, steps)) = self.find(place) else {
             return;
         };
         let is_move = access == Access::Move;
+        let is_set = matches!(access, Access::Assign | Access::Init);
+        let is_whole = match steps {
+            [] => is_move || is_set,
+            // The fields of a union share their memory. What moves out of one takes all of them,
+            // and the value of one gives all of them a value.
+            [(Step::Overlap(_), _), rest @ ..] => is_move || is_set && rest.is_empty(),
+            _ => false,
+        };
+        if !is_whole {
+            return;
+        }
         self.with_parts(path, &mut |p| {
             state.moved.put(p, is_move);
             if !is_move {
@@ -503,7 +512,9 @@ impl Check<'_, '_> {
                 continue;
             };
             let name = self.name_of(path);
-            if state.moved.has(path) {
+            let is_whole =
+                i + 1 == place.steps.len() && matches!(place.steps[i].0, Step::Overlap(_));
+            if state.moved.has(path) && !is_whole {
                 return self.error(span, format!("assign to part of moved value: `{name}`"));
             }
             if state.unset.has(path) {
@@ -653,7 +664,9 @@ impl Check<'_, '_> {
                 }
                 (Step::Index, TyKind::Slice(_) | TyKind::Array(..)) => self.interior_of(before),
                 (Step::Element(_), TyKind::Slice(_)) => self.interior_of(before),
-                (Step::Field(_), TyKind::Adt(..)) if has_destructor(self.cx, before) => {
+                (Step::Field(_) | Step::Overlap(_), TyKind::Adt(..))
+                    if has_destructor(self.cx, before) =>
+                {
                     let ty = self.cx.sema.show_ty(before);
                     format!("cannot move out of type `{ty}`, which implements the `Drop` trait")
                 }

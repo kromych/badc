@@ -9,6 +9,7 @@ use super::super::ty::*;
 use super::values::Until;
 use super::*;
 use crate::rust::ast::*;
+use crate::rust::diag::{Phase, RustError};
 
 impl Builder<'_, '_> {
     /// `e` is used by value.
@@ -110,13 +111,60 @@ impl Builder<'_, '_> {
         Place::new(Root::Returned(by, self.at), of).step(Step::Deref, to)
     }
 
-    pub(super) fn derefs(&mut self, place: Place, n: u32, mutable: bool, span: Span) -> Place {
-        (0..n).fold(place, |p, _| self.deref(p, mutable, span))
+    /// `n` dereferences of `of`, which `place` is, that the source does not write.
+    pub(super) fn derefs(&mut self, place: Place, n: u32, mutable: bool, of: &Expr) -> Place {
+        let (mut place, span) = (place, of.span);
+        for _ in 0..n {
+            if mutable && self.is_manually_drop(place.ty()) && self.is_in_union(of) {
+                // An assignment through it would drop what the bytes may not be.
+                let message = "not automatically applying `DerefMut` on `ManuallyDrop` union field";
+                let error = RustError::new(Phase::Sema, span, message);
+                self.flow.errors.push(error);
+            }
+            place = self.deref(place, mutable, span);
+        }
+        place
+    }
+
+    /// Whether `e` is a part of a union that the source names as such. One that a reference leads
+    /// to without a `*` does not count, on which programs rely.
+    fn is_in_union(&mut self, e: &Expr) -> bool {
+        let (ExprKind::Field { base, .. } | ExprKind::Index { base, .. }) = &e.kind else {
+            return false;
+        };
+        let is_field = matches!(e.kind, ExprKind::Field { .. });
+        let is_union = |s: &mut Self, ty: Ty| match s.cx.kind(ty) {
+            TyKind::Adt(id, _) => (s.cx.sema.adt_info(id)).is_ok_and(|i| i.kind == AdtKind::Union),
+            _ => false,
+        };
+        let ty = self.ty(base);
+        is_field && is_union(self, ty) || self.is_in_union(base)
+    }
+
+    fn is_manually_drop(&self, ty: Ty) -> bool {
+        matches!(self.cx.kind(ty), TyKind::Adt(id, _) if Some(id) == self.cx.lang.manually_drop)
     }
 
     /// The place that `e` names; `mutable` if it is written or borrowed mutably. What else `e`
     /// evaluates happens before.
     pub(super) fn place(&mut self, e: &Expr, mutable: bool) -> Res<Place> {
+        let is_target = self.is_target;
+        // An index or a pointer that leads to the target is read.
+        self.is_target &= match &e.kind {
+            ExprKind::Path { .. } => true,
+            ExprKind::Field { .. } => {
+                let derefs = self.out.fields.get(&expr_key(e)).map(|f| f.1);
+                derefs == Some(0)
+            }
+            _ => false,
+        };
+        let place = self.place_within(e, mutable, is_target);
+        self.is_target = is_target;
+        place
+    }
+
+    /// The same. An assignment to the place has it as its target if `is_target`.
+    fn place_within(&mut self, e: &Expr, mutable: bool, is_target: bool) -> Res<Place> {
         let key = expr_key(e);
         match &e.kind {
             ExprKind::Path { .. } => Ok(match self.out.values.get(&key) {
@@ -134,11 +182,11 @@ impl Builder<'_, '_> {
                 let Some(&(index, derefs)) = self.out.fields.get(&key) else {
                     return Ok(Place::new(Root::Temp, self.ty(e)));
                 };
-                let place = self.derefs(place, derefs, mutable, base.span);
+                let place = self.derefs(place, derefs, mutable, base);
                 let field = self.ty(e);
                 let place = self.field(place, index, field)?;
                 let is_overlap = matches!(place.steps.last(), Some((Step::Overlap(_), _)));
-                if is_overlap && !self.is_target && !self.raw_places.contains(&key) {
+                if is_overlap && !is_target && !self.raw_places.contains(&key) {
                     self.needs_unsafe("access to union field", e.span);
                 }
                 Ok(place)
@@ -147,7 +195,7 @@ impl Builder<'_, '_> {
                 let known = self.out.fields.get(&key).copied();
                 let (is_overloaded, derefs) = known.unwrap_or_default();
                 let place = self.place_or_value(base, mutable)?;
-                let place = self.derefs(place, derefs, mutable, base.span);
+                let place = self.derefs(place, derefs, mutable, base);
                 let elem = self.ty(e);
                 if is_overloaded == 0 {
                     self.consume(index)?;
@@ -204,7 +252,9 @@ impl Builder<'_, '_> {
             return self.place(e, mutable);
         }
         let is_promoted = self.is_promoted(e, mutable);
+        let is_target = core::mem::take(&mut self.is_target);
         let mut value = self.walk(e)?;
+        self.is_target = is_target;
         if is_promoted {
             return Ok(self.new_slot(value, Until::EndOfProgram, e.span));
         }

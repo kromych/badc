@@ -370,6 +370,12 @@ impl TypeTable {
             _ => RealWidth::F64,
         };
         let mut table = Self::with_layout(target.ptr_width_bytes() as u64, long);
+        // GNU Modula-2 defines SYSTEM.WORD as WORD32 in both dialects,
+        // even with 64-bit addresses. LOCSPERWORD still counts the
+        // locations in a machine word.
+        if dialect.gm2() {
+            table.ty_word = table.ty_word32;
+        }
         table.gm2_references = dialect.gm2();
         table.gm2_arrays = dialect.gm2();
         table.pim_addresses = dialect.pim();

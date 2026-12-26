@@ -1190,6 +1190,8 @@ pim/pass testopaque2.mod
 pim/pass testopaque3.mod
 pim/pass testord.mod
 pim/pass testparam.mod
+pim/pass testparam2.mod
+pim/pass testparam3.mod
 pim/pass testpimsize.mod
 pim/pass testrecursive.mod
 pim/pass testreturnstr.mod
@@ -1650,6 +1652,8 @@ pim/pass@gm2-libs testopaque2.mod
 pim/pass@gm2-libs testopaque3.mod
 pim/pass@gm2-libs testord.mod
 pim/pass@gm2-libs testparam.mod
+pim/pass@gm2-libs testparam2.mod
+pim/pass@gm2-libs testparam3.mod
 pim/pass@gm2-libs testpimsize.mod
 pim/pass@gm2-libs testrecursive.mod
 pim/pass@gm2-libs testreturnstr.mod

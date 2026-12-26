@@ -6506,6 +6506,59 @@ fn console_flush_leaves_other_streams() {
     assert_eq!(status, Ok(0));
 }
 
+/// GNU WORD is four bytes even with eight-byte addresses. VAR arguments
+/// alias a same-size object, including a SHORTREAL's raw representation.
+#[test]
+fn gm2_word_is_word32_and_aliases_four_byte_storage() {
+    let src = r#"
+MODULE Words;
+FROM SYSTEM IMPORT WORD, WORD32, ADDRESS, TSIZE, LOCSPERWORD;
+TYPE R = RECORD i: INTEGER; x: SHORTREAL; guard: CARDINAL END;
+     F = PROCEDURE(VAR WORD32);
+VAR r: R; f: F; w: WORD;
+PROCEDURE Put(VAR v: WORD);
+BEGIN v := INTEGER(1) END Put;
+PROCEDURE Float(VAR v: WORD);
+BEGIN v := 3F800000H END Float;
+PROCEDURE Count(VAR a: ARRAY OF WORD): CARDINAL;
+BEGIN RETURN HIGH(a) + 1 END Count;
+BEGIN
+  IF (TSIZE(WORD) # 4) OR (TSIZE(ADDRESS) # 8) OR (LOCSPERWORD # 8) THEN HALT(1) END;
+  r.guard := 77; r.x := 2.0;
+  f := Put; f(r.i);
+  IF (r.i # 1) OR (r.x # 2.0) THEN HALT(2) END;
+  Float(r.x);
+  IF (r.x # 1.0) OR (r.guard # 77) THEN HALT(3) END;
+  IF Count(r) # 3 THEN HALT(4) END;
+  w := r.x; r.i := w;
+  IF r.i # 3F800000H THEN HALT(5) END
+END Words.
+"#;
+    for dialect in [Dialect::Gm2Pim, Dialect::Gm2Iso] {
+        run_all_backends_in(dialect, src, 0);
+        for ty in ["SHORTINT", "CHAR", "LONGINT", "ADDRESS"] {
+            let source = format!(
+                "MODULE W; FROM SYSTEM IMPORT ADDRESS, WORD; VAR x:{ty};
+                 PROCEDURE P(VAR y: WORD); BEGIN END P; BEGIN P(x) END W."
+            );
+            let options = CompileOptions::for_target(Target::LinuxX64).with_dialect(dialect);
+            let errors = compile_with_options(&source, options).expect_err(ty);
+            assert!(
+                errors[0].message.contains("VAR argument type"),
+                "{ty}: {errors:?}"
+            );
+        }
+    }
+    for dialect in [Dialect::Pim, Dialect::Iso] {
+        run_all_backends_in(
+            dialect,
+            "MODULE W; FROM SYSTEM IMPORT WORD, TSIZE;
+            BEGIN IF TSIZE(WORD) # 8 THEN HALT(1) END END W.",
+            0,
+        );
+    }
+}
+
 /// An `ARRAY OF WORD` formal holds `SIZE(actual) DIV SIZE(WORD)` whole words of
 /// its actual, an open-array actual smaller than a word raises, and a string
 /// constant is padded with 0C to whole words.

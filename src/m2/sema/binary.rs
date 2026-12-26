@@ -178,8 +178,8 @@ impl Sema {
         self.binary(top, lhs, rhs, self.types.ty_boolean, span, line)
     }
 
-    /// `+` of two string or character constants, one of them a string: the
-    /// concatenated constant.
+    /// `+` concatenates two string or character constants when at least
+    /// one is a string. GNU Modula-2 also joins two CHAR constants.
     fn join_string_constants(
         &mut self,
         lhs: &TypedExpr,
@@ -198,7 +198,7 @@ impl Sema {
         else {
             return None;
         };
-        if !(l_is_str || r_is_str) {
+        if !(l_is_str || r_is_str || self.dialect.gm2()) {
             return None;
         }
         combined.extend_from_slice(&rs);
@@ -497,8 +497,8 @@ impl Sema {
     fn check_whole_binary(
         &mut self,
         op: BinaryOp,
-        lhs: TypedExpr,
-        rhs: TypedExpr,
+        mut lhs: TypedExpr,
+        mut rhs: TypedExpr,
         expected: Option<M2TypeId>,
         span: Span,
         line: u32,
@@ -512,7 +512,23 @@ impl Sema {
             return self.error_expr(span, line);
         }
         let unhosted = self.keeps_unhosted(lhs.ty, rhs.ty);
-        let common_raw = if unhosted {
+        let common_raw = if self.dialect.gm2()
+            && self.types.base_type(lhs.ty) == self.types.ty_char
+            && self.types.base_type(rhs.ty) == self.types.ty_char
+            && matches!(
+                op,
+                BinaryOp::Add
+                    | BinaryOp::Sub
+                    | BinaryOp::Mul
+                    | BinaryOp::RealDiv
+                    | BinaryOp::IntDiv
+                    | BinaryOp::Mod
+                    | BinaryOp::Rem
+            ) {
+            // GNU Modula-2 computes in CHAR, including truncation to eight
+            // bits. A pair of constants joined by `+` was handled earlier.
+            Some(self.types.ty_char)
+        } else if unhosted {
             self.unhosted_host(&lhs, &rhs)
         } else {
             (self.types.common_numeric(lhs.ty, rhs.ty))
@@ -538,15 +554,33 @@ impl Sema {
         } else {
             common_raw
         };
-        // A relation between a literal outside a narrower type's range and a
-        // value of that type compares exactly, in LONGINT.
+        let relational = is_relation(op);
+        // GNU Modula-2 compares an unsigned operand with a literal at
+        // the operand's width. For example, -1 denotes MAX(CARDINAL64)
+        // in a comparison with a CARDINAL64.
+        if relational
+            && self.dialect.gm2()
+            && matches!(
+                self.types.get(common).kind,
+                M2TypeKind::Int { signed: false, .. }
+            )
+        {
+            for e in [&mut lhs, &mut rhs] {
+                if e.ty == self.types.ty_int_lit
+                    && let TypedExprKind::Int(n) = &mut e.kind
+                {
+                    *n = self.wrap(*n, common);
+                }
+            }
+        }
+        // Other literals outside a narrower type's range compare exactly,
+        // in LONGINT.
         let outside = |e: &TypedExpr| match (&e.kind, self.types.ordinal_bounds(common)) {
             (TypedExprKind::Int(v), Some((lo, hi))) => {
                 e.ty == self.types.ty_int_lit && !(lo..=hi).contains(v) && i64::try_from(*v).is_ok()
             }
             _ => false,
         };
-        let relational = is_relation(op);
         let common =
             if relational && (outside(&lhs) || outside(&rhs)) && self.types.get(common).size < 8 {
                 self.types.ty_longint

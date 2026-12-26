@@ -178,6 +178,57 @@ fn lex_numbers_chars_and_subrange() {
 }
 
 #[test]
+fn gm2_binary_literals_keep_hex_digits_and_diagnose_bad_input() {
+    for dialect in [Dialect::Gm2Pim, Dialect::Gm2Iso] {
+        assert_eq!(
+            lex_kinds("0A 101A 01AH 010B", dialect),
+            alloc::vec![
+                TokenKind::IntLit {
+                    value: 0,
+                    radix: IntRadix::Binary
+                },
+                TokenKind::IntLit {
+                    value: 5,
+                    radix: IntRadix::Binary
+                },
+                TokenKind::IntLit {
+                    value: 26,
+                    radix: IntRadix::Hex
+                },
+                TokenKind::IntLit {
+                    value: 8,
+                    radix: IntRadix::Octal
+                },
+                TokenKind::Eof,
+            ]
+        );
+        let bad = lex("102A", dialect);
+        assert_eq!(bad.errors.len(), 1);
+        assert!(bad.errors[0].message.contains("invalid digit in binary"));
+        let huge = lex(&format!("{}A", "1".repeat(129)), dialect);
+        assert_eq!(huge.errors.len(), 1);
+        assert!(
+            huge.errors[0]
+                .message
+                .contains("binary integer literal out of range")
+        );
+        let src = "MODULE M; CONST n = 0101A; END M.";
+        let unit = parse_with_options(
+            src,
+            ParseOptions {
+                dialect,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(dump_ast(&unit).contains("(const n 101A)"));
+    }
+    for dialect in [Dialect::Pim, Dialect::Iso] {
+        assert!(!lex("0101A", dialect).errors.is_empty());
+    }
+}
+
+#[test]
 fn lex_strings_no_escapes() {
     let src = r#"MODULE S; CONST A = ""; B = ''; C = 'a"b'; D = "a'b"; E = '\n\\'; END S."#;
     let unit = parse_ok(src);

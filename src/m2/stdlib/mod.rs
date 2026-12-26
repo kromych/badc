@@ -71,6 +71,7 @@ pub const STDLIB_MODULE_NAMES: &[&str] = &[
     "SComplexIO",
     "SLongComplexIO",
     "StdIO",
+    "M2RTS",
     "StrLib",
     "StrIO",
     "NumberIO",
@@ -191,6 +192,7 @@ const STD_MODULES: &[StdModule] = &[
         real_io::SCOMPLEXIO_IMP
     ),
     std_mod!("StdIO", base_libs::STDIO_DEF, base_libs::STDIO_IMP),
+    std_mod!("M2RTS", base_libs::M2RTS_DEF, base_libs::M2RTS_IMP),
     std_mod!("StrLib", base_libs::STRLIB_DEF, base_libs::STRLIB_IMP),
     std_mod!("StrIO", base_libs::STRIO_DEF, base_libs::STRIO_IMP),
     std_mod!("NumberIO", base_libs::NUMBERIO_DEF, base_libs::NUMBERIO_IMP),

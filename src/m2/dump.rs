@@ -705,6 +705,9 @@ impl<'a> Dumper<'a> {
                 IntRadix::Decimal => {
                     let _ = write!(self.out, "{value}");
                 }
+                IntRadix::Binary => {
+                    let _ = write!(self.out, "{value:b}A");
+                }
                 IntRadix::Octal => {
                     let _ = write!(self.out, "{value:o}B");
                 }

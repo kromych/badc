@@ -1,5 +1,5 @@
 //! Modules with the interfaces of GNU Modula-2's base library: character
-//! streams that can be redirected (`StdIO`), strings (`StrLib`, `StrIO`),
+//! streams that can be redirected (`StdIO`), strings (`M2RTS`, `StrLib`, `StrIO`),
 //! whole and real number conversions (`NumberIO`, `FpuIO`), files (`FIO`),
 //! and the C library (`libc`).
 
@@ -109,6 +109,25 @@ BEGIN
   inTop := 0;
   ins[0] := ConsoleRead
 END StdIO.
+";
+
+pub(super) const M2RTS_DEF: &str = "
+DEFINITION MODULE M2RTS;
+
+PROCEDURE Length(a: ARRAY OF CHAR): CARDINAL;
+
+END M2RTS.
+";
+
+pub(super) const M2RTS_IMP: &str = "
+IMPLEMENTATION MODULE M2RTS;
+
+PROCEDURE Length(a: ARRAY OF CHAR): CARDINAL;
+BEGIN
+  RETURN LENGTH(a)
+END Length;
+
+END M2RTS.
 ";
 
 pub(super) const STRLIB_DEF: &str = "

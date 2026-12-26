@@ -46,6 +46,7 @@ enum Builtin {
     Cap,
     Chr,
     Cmplx,
+    Convert,
     Dec,
     Dispose,
     Excl,
@@ -148,6 +149,7 @@ impl Builtin {
             Builtin::Cap => "CAP",
             Builtin::Chr => "CHR",
             Builtin::Cmplx => "CMPLX",
+            Builtin::Convert => "CONVERT",
             Builtin::Dec => "DEC",
             Builtin::Float => "FLOAT",
             Builtin::FloatS => "FLOATS",
@@ -160,6 +162,7 @@ impl Builtin {
             Builtin::Ord => "ORD",
             Builtin::Re => "RE",
             Builtin::Trunc => "TRUNC",
+            Builtin::Val => "VAL",
             _ => "the standard procedure",
         }
     }
@@ -606,6 +609,7 @@ impl Sema {
             universe.insert(String::from(name), Sym::Builtin(b));
         }
         if dialect.gm2() {
+            universe.insert(String::from("CONVERT"), Sym::Builtin(Builtin::Convert));
             universe.insert(String::from("FLOATS"), Sym::Builtin(Builtin::FloatS));
             universe.insert(String::from("FLOATL"), Sym::Builtin(Builtin::FloatL));
         }

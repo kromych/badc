@@ -4688,6 +4688,26 @@ fn a_large_variable_is_zero_filled_storage() {
     );
 }
 
+#[test]
+fn gm2_runtime_length_observes_nul_and_the_array_bound() {
+    let src = r#"MODULE Bounded;
+FROM M2RTS IMPORT Length;
+VAR text: ARRAY [1..4] OF CHAR;
+BEGIN
+  text := "four";
+  IF Length(text) # 4 THEN HALT(1) END;
+  text[2] := 0C;
+  IF Length(text) # 1 THEN HALT(2) END;
+  IF (Length("") # 0) OR (Length("hello") # 5) THEN HALT(3) END;
+  HALT(42)
+END Bounded."#;
+    for dialect in [Dialect::Gm2Pim, Dialect::Gm2Iso] {
+        run_all_backends_in(dialect, src, 42);
+    }
+    let opts = CompileOptions::default().with_stdlib(false);
+    compile_with_options(src, opts).expect_err("Length needs M2RTS");
+}
+
 /// The modules with GNU Modula-2's base library interfaces: number and
 /// string conversions, a redirected `StdIO` output, `FIO` files and the C
 /// library through `libc`.
@@ -4818,6 +4838,38 @@ END OptionalResult.
                      BEGIN F() END D.";
     let opts = CompileOptions::default().with_dialect(Dialect::Gm2Pim);
     assert!(compile_with_options(discarded, opts).is_err());
+}
+
+#[test]
+fn gm2_convert_transfers_procedure_values_and_converts_numbers() {
+    let src = r#"MODULE Conversion;
+FROM SYSTEM IMPORT ADDRESS;
+TYPE Handler = PROCEDURE(INTEGER);
+VAR original: PROC; handler: Handler; n: INTEGER;
+PROCEDURE Set;
+BEGIN n := CONVERT(INTEGER, 42.75) END Set;
+BEGIN
+  original := Set;
+  handler := CONVERT(Handler, original);
+  IF CONVERT(ADDRESS, handler) = NIL THEN HALT(1) END;
+  original := CONVERT(PROC, handler);
+  original();
+  HALT(n)
+END Conversion."#;
+    for dialect in [Dialect::Gm2Pim, Dialect::Gm2Iso] {
+        run_all_backends_in(dialect, src, 42);
+        let opts = CompileOptions::default().with_dialect(dialect);
+        let bad = "MODULE M; VAR i: INTEGER; BEGIN i := CONVERT(INTEGER, 'ab') END M.";
+        let errors = compile_with_options(bad, opts).unwrap_err();
+        assert!(
+            errors[0].message.contains("CONVERT takes no array"),
+            "{errors:?}"
+        );
+    }
+    for dialect in [Dialect::Pim, Dialect::Iso] {
+        let opts = CompileOptions::default().with_dialect(dialect);
+        compile_with_options(src, opts).expect_err("GNU conversion in a strict dialect");
+    }
 }
 
 /// GNU Modula-2's built-in marks, `__BUILTIN__` in a definition and
@@ -6849,6 +6901,96 @@ fn exec_an_implementation_sees_unexported_definitions() {
         ["module 'D' does not export 'Handler'"],
         "{errs:?}"
     );
+}
+
+#[test]
+fn gm2_char_arithmetic_and_concatenated_character_constants() {
+    let src = r#"MODULE Characters;
+CONST CRLF = 015C + 012C; Wrapped = 1C - 2C;
+VAR c, d: CHAR;
+PROCEDURE Check(s: ARRAY OF CHAR);
+BEGIN
+  IF (s[0] # 015C) OR (s[1] # 012C) THEN HALT(1) END
+END Check;
+BEGIN
+  Check(CRLF);
+  Check(CHR(13) + CHR(10));
+  c := 'd'; d := 'a';
+  IF (c - 'a' # 3C) OR (c - d # 3C) THEN HALT(2) END;
+  c := 377C; d := 2C;
+  IF (c + d # 1C) OR (c * d # 376C) THEN HALT(3) END;
+  IF (c DIV d # 177C) OR (c MOD d # 1C) OR (c / d # 177C) THEN HALT(4) END;
+  IF Wrapped # c THEN HALT(5) END;
+  HALT(42)
+END Characters."#;
+    for dialect in [Dialect::Gm2Pim, Dialect::Gm2Iso] {
+        run_all_backends_in(dialect, src, 42);
+        let opts = CompileOptions::default().with_dialect(dialect);
+        for expr in ["c + 1", "1 - c", "015C + 012C", "c + 'ab'"] {
+            let src = format!("MODULE M; VAR c: CHAR; BEGIN c := {expr} END M.");
+            compile_with_options(&src, opts.clone()).expect_err(expr);
+        }
+    }
+    for dialect in [Dialect::Pim, Dialect::Iso] {
+        let opts = CompileOptions::default().with_dialect(dialect);
+        for expr in ["c - 'a'", "c + c", "015C + 012C"] {
+            let src = format!("MODULE M; VAR c: CHAR; BEGIN c := {expr} END M.");
+            compile_with_options(&src, opts.clone()).expect_err(expr);
+        }
+    }
+}
+
+#[test]
+fn gm2_unsigned_constants_wrap_at_the_operand_width() {
+    let src = r#"MODULE Constants;
+CONST Wide = MAX(LONGCARD) * MAX(LONGCARD);
+VAR result: LONGINT;
+BEGIN
+  result := MAX(CARDINAL) + MAX(CARDINAL);
+  IF result # 4294967294 THEN HALT(1) END;
+  IF (Wide # 1) OR (MAX(SHORTCARD) + 1 # 0) THEN HALT(2) END;
+  IF (0 - MAX(CARDINAL) # 1) OR (0101A # 5) OR (01AH # 26) THEN HALT(3) END;
+  HALT(42)
+END Constants."#;
+    for dialect in [Dialect::Gm2Pim, Dialect::Gm2Iso] {
+        run_all_backends_in(dialect, src, 42);
+        let opts = CompileOptions::default().with_dialect(dialect);
+        for expr in ["MAX(INTEGER) + 1", "MAX(CARDINAL) DIV 0"] {
+            let src = format!("MODULE M; CONST n = {expr}; END M.");
+            compile_with_options(&src, opts.clone()).expect_err(expr);
+        }
+    }
+    for dialect in [Dialect::Pim, Dialect::Iso] {
+        let opts = CompileOptions::default().with_dialect(dialect);
+        let src = "MODULE M; CONST n = MAX(CARDINAL) + 1; END M.";
+        compile_with_options(src, opts).expect_err("strict unsigned overflow");
+    }
+}
+
+#[test]
+fn gm2_unsigned_comparisons_use_the_typed_operand_width() {
+    let src = r#"MODULE Compare;
+FROM SYSTEM IMPORT CARDINAL8, CARDINAL64;
+VAR wide: CARDINAL64; small: CARDINAL8;
+BEGIN
+  wide := MAX(CARDINAL64);
+  IF (wide # -1) OR (-1 # wide) OR (wide <= -2) THEN HALT(1) END;
+  small := 0;
+  IF (small # 256) OR (small < 256) OR (-1 <= small) THEN HALT(2) END;
+  IF MAX(CARDINAL) # -1 THEN HALT(3) END;
+  HALT(42)
+END Compare."#;
+    for dialect in [Dialect::Gm2Pim, Dialect::Gm2Iso] {
+        run_all_backends_in(dialect, src, 42);
+        let opts = CompileOptions::default().with_dialect(dialect);
+        let bad = "MODULE M; VAR c: CARDINAL; BEGIN c := -1 END M.";
+        compile_with_options(bad, opts).expect_err("negative assignment");
+    }
+    for dialect in [Dialect::Pim, Dialect::Iso] {
+        let src = "MODULE M; VAR c: CARDINAL; BEGIN c := MAX(CARDINAL);
+                   IF c > -1 THEN HALT(42) END END M.";
+        run_all_backends_in(dialect, src, 42);
+    }
 }
 
 #[test]

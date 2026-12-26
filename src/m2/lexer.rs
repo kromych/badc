@@ -604,46 +604,31 @@ impl<'a> Lexer<'a> {
                     );
                 }
             }
-        } else if self.pos > start + 1 && self.bytes[self.pos - 1] == b'B' {
+        } else if self.bytes[self.pos - 1] == b'B'
+            || (self.dialect.gm2() && self.bytes[self.pos - 1] == b'A')
+        {
+            // A and B can also be digits of a hexadecimal literal, so H takes
+            // precedence over either base suffix.
+            let (radix, base, name) = if self.bytes[self.pos - 1] == b'A' {
+                (IntRadix::Binary, 2, "binary")
+            } else {
+                (IntRadix::Octal, 8, "octal")
+            };
             let digits = self.text(start, self.pos - 1);
-            if !digits.bytes().all(|b| matches!(b, b'0'..=b'7')) {
+            let value = u128::from_str_radix(digits, base).unwrap_or_else(|err| {
+                let msg = if *err.kind() == core::num::IntErrorKind::InvalidDigit {
+                    format!("invalid digit in {name} integer literal")
+                } else {
+                    format!("{name} integer literal out of range")
+                };
                 self.push_error(
                     ErrorKind::Lex,
                     Span::new(start as u32, self.pos as u32),
-                    "invalid digit in octal integer literal",
+                    msg,
                 );
-                self.push(
-                    TokenKind::IntLit {
-                        value: 0,
-                        radix: IntRadix::Octal,
-                    },
-                    start,
-                );
-            } else {
-                match u128::from_str_radix(digits, 8) {
-                    Ok(value) => self.push(
-                        TokenKind::IntLit {
-                            value,
-                            radix: IntRadix::Octal,
-                        },
-                        start,
-                    ),
-                    Err(_) => {
-                        self.push_error(
-                            ErrorKind::Lex,
-                            Span::new(start as u32, self.pos as u32),
-                            "octal integer literal out of range",
-                        );
-                        self.push(
-                            TokenKind::IntLit {
-                                value: 0,
-                                radix: IntRadix::Octal,
-                            },
-                            start,
-                        );
-                    }
-                }
-            }
+                0
+            });
+            self.push(TokenKind::IntLit { value, radix }, start);
         } else if self.pos > start + 1 && self.bytes[self.pos - 1] == b'C' {
             let digits = self.text(start, self.pos - 1);
             if !digits.bytes().all(|b| matches!(b, b'0'..=b'7')) {

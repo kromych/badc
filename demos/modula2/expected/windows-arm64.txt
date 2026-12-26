@@ -312,8 +312,16 @@ dynamic/pass@gm2-libs testzero.mod
 dynamic/pass@gm2-libs wc.mod
 extensions/pass align.mod
 extensions/pass align2.mod
+extensions/pass card16p.mod
+extensions/pass card32p.mod
+extensions/pass card64p.mod
+extensions/pass card8p.mod
 extensions/pass co.mod
 extensions/pass hello.mod
+extensions/pass int16p.mod
+extensions/pass int32p.mod
+extensions/pass int64p.mod
+extensions/pass int8p.mod
 extensions/pass intsize8.mod
 extensions/pass optparam.mod
 extensions/pass optparam2.mod
@@ -817,6 +825,7 @@ pim/fail wordconst.mod
 pim/pass ABSBug.mod
 pim/pass TestLong4.mod
 pim/pass TestLong7.mod
+pim/pass TestLong8.mod
 pim/pass TestLong9.mod
 pim/pass another.mod
 pim/pass aochar.mod
@@ -1003,6 +1012,7 @@ pim/pass pointer.mod
 pim/pass procadr.mod
 pim/pass proccard.mod
 pim/pass procconv.mod
+pim/pass procconv2.mod
 pim/pass procedure1.mod
 pim/pass procedure2.mod
 pim/pass procindirect.mod
@@ -1158,6 +1168,7 @@ pim/pass teststdio.mod
 pim/pass testvar.mod
 pim/pass testvarin.mod
 pim/pass timeio.mod
+pim/pass timeio2.mod
 pim/pass timeio3.mod
 pim/pass timeio4.mod
 pim/pass timeio5.mod
@@ -1265,6 +1276,7 @@ pim/pass wordconst.mod
 pim/pass@gm2-libs ABSBug.mod
 pim/pass@gm2-libs TestLong4.mod
 pim/pass@gm2-libs TestLong7.mod
+pim/pass@gm2-libs TestLong8.mod
 pim/pass@gm2-libs TestLong9.mod
 pim/pass@gm2-libs another.mod
 pim/pass@gm2-libs aochar.mod
@@ -1455,6 +1467,7 @@ pim/pass@gm2-libs pointer.mod
 pim/pass@gm2-libs procadr.mod
 pim/pass@gm2-libs proccard.mod
 pim/pass@gm2-libs procconv.mod
+pim/pass@gm2-libs procconv2.mod
 pim/pass@gm2-libs procedure1.mod
 pim/pass@gm2-libs procedure2.mod
 pim/pass@gm2-libs procindirect.mod
@@ -1613,6 +1626,7 @@ pim/pass@gm2-libs teststdio.mod
 pim/pass@gm2-libs testvar.mod
 pim/pass@gm2-libs testvarin.mod
 pim/pass@gm2-libs timeio.mod
+pim/pass@gm2-libs timeio2.mod
 pim/pass@gm2-libs timeio3.mod
 pim/pass@gm2-libs timeio4.mod
 pim/pass@gm2-libs timeio5.mod

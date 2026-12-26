@@ -47,7 +47,7 @@ impl Sema {
             Builtin::Float | Builtin::LFloat | Builtin::FloatS | Builtin::FloatL => {
                 self.check_builtin_float(call)
             }
-            Builtin::Val => self.check_builtin_val(call),
+            Builtin::Val | Builtin::Convert => self.check_builtin_val(call),
             Builtin::Len => self.check_builtin_len(call),
             Builtin::Length => self.check_builtin_length(call),
             Builtin::SysAdr => self.check_builtin_adr(call),
@@ -603,6 +603,7 @@ impl Sema {
     }
 
     fn check_builtin_val(&mut self, call: BuiltinCall<'_>) -> TypedExpr {
+        let name = call.b.name();
         let BuiltinCall {
             unit,
             args,
@@ -612,7 +613,11 @@ impl Sema {
         } = call;
         let err = |ty: M2TypeId| BuiltinCall::fail(ty, span, line);
         if args.len() != 2 {
-            self.error(ErrorKind::Semantic, span, "VAL expects 2 arguments");
+            self.error(
+                ErrorKind::Semantic,
+                span,
+                format!("{name} expects 2 arguments"),
+            );
             return err(self.types.ty_error);
         }
         let to = self.resolve_type_arg(unit, args[0]);
@@ -627,7 +632,7 @@ impl Sema {
             self.error(
                 ErrorKind::Type,
                 span,
-                "VAL takes no array, record or string",
+                format!("{name} takes no array, record or string"),
             );
             return err(to);
         }

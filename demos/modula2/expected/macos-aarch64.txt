@@ -312,8 +312,16 @@ dynamic/pass@gm2-libs testzero.mod
 dynamic/pass@gm2-libs wc.mod
 extensions/pass align.mod
 extensions/pass align2.mod
+extensions/pass card16p.mod
+extensions/pass card32p.mod
+extensions/pass card64p.mod
+extensions/pass card8p.mod
 extensions/pass co.mod
 extensions/pass hello.mod
+extensions/pass int16p.mod
+extensions/pass int32p.mod
+extensions/pass int64p.mod
+extensions/pass int8p.mod
 extensions/pass intsize8.mod
 extensions/pass optparam.mod
 extensions/pass optparam2.mod
@@ -351,10 +359,18 @@ extensions/run/pass callingc6.mod
 extensions/run/pass callingc7.mod
 extensions/run/pass callingc8.mod
 extensions/run/pass callingc9.mod
+extensions/run/pass card16p.mod
+extensions/run/pass card32p.mod
+extensions/run/pass card64p.mod
+extensions/run/pass card8p.mod
 extensions/run/pass column.mod
 extensions/run/pass fixedarray.mod
 extensions/run/pass fixedarray2.mod
+extensions/run/pass int16p.mod
+extensions/run/pass int32p.mod
+extensions/run/pass int64p.mod
 extensions/run/pass int8field.mod
+extensions/run/pass int8p.mod
 extensions/run/pass packedrecord.mod
 extensions/run/pass packedrecord2.mod
 extensions/run/pass packedrecord3.mod
@@ -693,6 +709,7 @@ iso/run/pass strcons.mod
 iso/run/pass strcons2.mod
 iso/run/pass strcons3.mod
 iso/run/pass strcons4.mod
+iso/run/pass testLength.mod
 iso/run/pass testarray.mod
 iso/run/pass testclock.mod
 iso/run/pass testclock2.mod
@@ -705,6 +722,7 @@ iso/run/pass tinyconst5.mod
 iso/run/pass trivialmodulus.mod
 iso/run/pass tsize.mod
 iso/run/pass tsize2.mod
+iso/run/pass tstLength.mod
 iso/run/pass unbounded.mod
 iso/run/pass unbounded2.mod
 iso/run/pass unbounded3.mod
@@ -833,6 +851,7 @@ pim/fail wordconst.mod
 pim/pass ABSBug.mod
 pim/pass TestLong4.mod
 pim/pass TestLong7.mod
+pim/pass TestLong8.mod
 pim/pass TestLong9.mod
 pim/pass another.mod
 pim/pass aochar.mod
@@ -1019,6 +1038,7 @@ pim/pass pointer.mod
 pim/pass procadr.mod
 pim/pass proccard.mod
 pim/pass procconv.mod
+pim/pass procconv2.mod
 pim/pass procedure1.mod
 pim/pass procedure2.mod
 pim/pass procindirect.mod
@@ -1174,6 +1194,7 @@ pim/pass teststdio.mod
 pim/pass testvar.mod
 pim/pass testvarin.mod
 pim/pass timeio.mod
+pim/pass timeio2.mod
 pim/pass timeio3.mod
 pim/pass timeio4.mod
 pim/pass timeio5.mod
@@ -1281,6 +1302,7 @@ pim/pass wordconst.mod
 pim/pass@gm2-libs ABSBug.mod
 pim/pass@gm2-libs TestLong4.mod
 pim/pass@gm2-libs TestLong7.mod
+pim/pass@gm2-libs TestLong8.mod
 pim/pass@gm2-libs TestLong9.mod
 pim/pass@gm2-libs another.mod
 pim/pass@gm2-libs aochar.mod
@@ -1471,6 +1493,7 @@ pim/pass@gm2-libs pointer.mod
 pim/pass@gm2-libs procadr.mod
 pim/pass@gm2-libs proccard.mod
 pim/pass@gm2-libs procconv.mod
+pim/pass@gm2-libs procconv2.mod
 pim/pass@gm2-libs procedure1.mod
 pim/pass@gm2-libs procedure2.mod
 pim/pass@gm2-libs procindirect.mod
@@ -1629,6 +1652,7 @@ pim/pass@gm2-libs teststdio.mod
 pim/pass@gm2-libs testvar.mod
 pim/pass@gm2-libs testvarin.mod
 pim/pass@gm2-libs timeio.mod
+pim/pass@gm2-libs timeio2.mod
 pim/pass@gm2-libs timeio3.mod
 pim/pass@gm2-libs timeio4.mod
 pim/pass@gm2-libs timeio5.mod
@@ -1753,12 +1777,14 @@ pim/run/pass FpuIOBug.mod
 pim/run/pass MaxReal.mod
 pim/run/pass MaxReal2.mod
 pim/run/pass TestLong2.mod
+pim/run/pass addcharconst.mod
 pim/run/pass addrarray.mod
 pim/run/pass arraychar.mod
 pim/run/pass arraychar2.mod
 pim/run/pass arrayrecord.mod
 pim/run/pass bytearray.mod
 pim/run/pass constdef.mod
+pim/run/pass constlitbase.mod
 pim/run/pass conststr.mod
 pim/run/pass conststr2.mod
 pim/run/pass cycles.mod
@@ -1859,6 +1885,7 @@ pim/run/pass@gm2-libs TestLong.mod
 pim/run/pass@gm2-libs TestLong2.mod
 pim/run/pass@gm2-libs TestLong4.mod
 pim/run/pass@gm2-libs TestLong5.mod
+pim/run/pass@gm2-libs addcharconst.mod
 pim/run/pass@gm2-libs addrarray.mod
 pim/run/pass@gm2-libs arraychar.mod
 pim/run/pass@gm2-libs arraychar2.mod
@@ -1866,6 +1893,7 @@ pim/run/pass@gm2-libs arrayrecord.mod
 pim/run/pass@gm2-libs bytearray.mod
 pim/run/pass@gm2-libs constdef.mod
 pim/run/pass@gm2-libs constdynstr.mod
+pim/run/pass@gm2-libs constlitbase.mod
 pim/run/pass@gm2-libs conststr.mod
 pim/run/pass@gm2-libs conststr2.mod
 pim/run/pass@gm2-libs convert1.mod

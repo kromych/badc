@@ -304,7 +304,7 @@ impl Sema {
 
     /// `n` reduced to the width of `ty`, as a store and reload of a type
     /// without a range check gives it.
-    fn wrap(&self, n: i128, ty: M2TypeId) -> i128 {
+    pub(super) fn wrap(&self, n: i128, ty: M2TypeId) -> i128 {
         if self.types.base_type(ty) == self.types.ty_int_lit {
             return n;
         }
@@ -560,6 +560,24 @@ impl Sema {
             };
             self.error(ErrorKind::Semantic, span, msg);
             return Err(NoConst::Reported);
+        }
+        // GNU Modula-2 folds unsigned arithmetic at the operand width.
+        // A LONGCARD product can exceed i128 before the low bits are taken.
+        if self.dialect.gm2()
+            && matches!(
+                self.types.get(ty).kind,
+                M2TypeKind::Char | M2TypeKind::Int { signed: false, .. }
+            )
+        {
+            let n = match op {
+                Op::IntAdd => Some(x.wrapping_add(y)),
+                Op::IntSub => Some(x.wrapping_sub(y)),
+                Op::IntMul => Some(x.wrapping_mul(y)),
+                _ => None,
+            };
+            if let Some(n) = n {
+                return Ok(self.ordinal_const(self.wrap(n, ty), ty));
+            }
         }
         let r = match op {
             Op::IntAdd => x.checked_add(y),

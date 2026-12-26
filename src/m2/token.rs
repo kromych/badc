@@ -35,6 +35,7 @@ pub enum IntRadix {
     Decimal,
     Octal,
     Hex,
+    Binary,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

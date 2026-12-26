@@ -285,6 +285,7 @@ and `Vm`'s built-in shims under `--interp` and `no_std`).
 | `M2EXCEPTION` | `TYPE M2Exceptions = (indexException, rangeException, caseSelectException, invalidLocation, functionException, wholeValueException, wholeDivException, realValueException, realDivException, complexValueException, complexDivException, protException, sysException, coException, exException)`, `M2Exception`, `IsM2Exception` |
 | `COROUTINES` | `TYPE COROUTINE` (opaque), `INTERRUPTSOURCE = CARDINAL`, `PROTECTION = [0..32767]`, `NEWCOROUTINE`, `TRANSFER`, `IOTRANSFER`, `ATTACH`, `DETACH`, `IsATTACHED`, `HANDLER`, `CURRENT`, `LISTEN`, `PROT` |
 | `StdIO` | `TYPE ProcWrite`, `ProcRead`, `Read`, `Write`, `PushOutput`, `PopOutput`, `GetCurrentOutput`, `PushInput`, `PopInput`, `GetCurrentInput`: the character streams the modules below read and write, redirected by a stack of procedures |
+| `M2RTS` | Only `Length`, which counts the characters up to the first NUL or the end of the array |
 | `StrLib` | `StrConCat`, `StrLess`, `StrEqual`, `StrLen`, `StrCopy`, `IsSubString`, `StrRemoveWhitePrefix` |
 | `StrIO` | `WriteLn`, `ReadString` (one line), `WriteString`, through `StdIO` |
 | `NumberIO` | `ReadCard`, `WriteCard`, `ReadHex`, `WriteHex`, `ReadInt`, `WriteInt`, `ReadOct`, `WriteOct`, `ReadBin`, `WriteBin`, the `CardToStr`/`StrToCard` conversions for each base, `StrToBinInt`, `StrToHexInt`, `StrToOctInt` |
@@ -484,6 +485,21 @@ calls, and `VAR` parameter types must have matching widths on every target.
 `Dialect::Gm2Iso` and `Dialect::Gm2Pim` (`--m2-dialect=gm2-iso|gm2-pim`) are
 the ISO and PIM dialects with these GNU Modula-2 extensions:
 
+- Binary integer literals use the suffix `A`. For example, `0101A` is 5,
+  while `01AH` is hexadecimal 26.
+- The predefined `CONVERT(T, value)` performs the same value conversion
+  as `VAL(T, value)`, including conversions between procedure types.
+- Two `CHAR` operands support `+`, `-`, `*`, `/`, `DIV` and `MOD` with an
+  unsigned eight-bit result. Adding two character constants concatenates
+  them into a string instead. For example, `015C + 012C` has length 2.
+- Constant addition, subtraction and multiplication of unsigned whole
+  numbers wrap at the operand width. For instance, the value of
+  `MAX(CARDINAL) + MAX(CARDINAL)` is 4,294,967,294 even when assigned to
+  a `LONGINT`. Run-time overflow checks still apply to nonconstant
+  whole-number arithmetic.
+- Comparisons with an unsigned whole-number operand reduce a whole-number
+  literal to that operand's width. For example, `c = -1` compares a
+  `CARDINAL64` variable with `MAX(CARDINAL64)`.
 - `LONGREAL` has the target's C `long double` format, including in constant
   expressions, calls, and the components of `LONGCOMPLEX`.
 - `EXPORT QUALIFIED` in an ISO `DEFINITION MODULE`.
@@ -947,18 +963,11 @@ that path, where gm2 links its prebuilt library. Then the testsuite's
 `malloc`. On macOS, `wrapc.def`'s `isnanf` has no definition, as the C library
 there exports `isnan` but not `isnanf`.
 
-Typed constant arithmetic is evaluated in its operands' type, as at run
-time, so an expression gm2 folds in an unbounded type can be refused:
-`MAX(CARDINAL) + MAX(CARDINAL)` in `pim/pass/TestLong8.mod` overflows
-CARDINAL.
-
-Each type constructor introduces a distinct type (PIM4 9.1, ISO 10514-1
-type identity), so two arrays of the same shape whose types are written
-apart are not compatible, in every dialect: neither two anonymous arrays,
-as `x := y` in `pim/pass/another.mod`, nor a variable of an anonymous array
-type and a declared `ARRAY` type, in an assignment or as the argument of a
-value or `VAR` parameter of that type. gm2 compares such arrays by
-structure and accepts all three.
+The strict PIM and ISO dialects diagnose overflow in typed constant
+arithmetic and distinguish arrays whose types were declared separately.
+In the gm2 dialects, fixed arrays are also compatible for assignments,
+value parameters and `VAR` parameters when their index types and bounds,
+element types and storage layouts agree.
 
 gm2 16 computes an operation on unhosted subranges in a 128-bit type and
 converts an unhosted value to another whole-number type without a check:
@@ -1012,11 +1021,7 @@ the smoke's files whose first diagnostic is the construct:
 - A `VAR WORD` parameter given a variable smaller than a word: 2.
 - A set base range of more than 65,536 elements: 2.
 - C preprocessor lines: 2.
-- Arithmetic on `CHAR` operands, including `+` on character constants under
-  `gm2-pim`: 2.
 - A library function called in a constant expression: 1.
-- A pervasive `CONVERT`: 1.
-- The binary literal suffix `A`, as in `0101A`: 1.
 
 Under the strict `iso` and `pim` dialects, 78 library files stop at the gm2
 constructs listed under [Dialects](#dialects): an `EXPORT` list in a

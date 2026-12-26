@@ -381,7 +381,6 @@ fn synth_program_and_build(
         Vec::new()
     };
     let mut build = Build {
-        diagnostics: Vec::new(),
         seh_handler: (merged.defined.get(super::link::LANGUAGE_HANDLER))
             .filter(|s| matches!(s.section, NativeSymSection::Text))
             .map(|s| s.value as usize),
@@ -412,8 +411,6 @@ fn synth_program_and_build(
         stopped_at_data_liveness: false,
         ssa_dump: alloc::string::String::new(),
         ssa_dump_lines: alloc::vec::Vec::new(),
-        #[cfg(feature = "listing")]
-        listing: None,
         asm_sections: Vec::new(),
         asm_section_text_refs: Vec::new(),
         asm_text_abs_refs: Vec::new(),
@@ -565,6 +562,9 @@ fn synth_program_and_build(
         pe: opts.pe,
         mach_o: opts.mach_o,
         plt_trampoline_offsets,
+        // No diagnostics or listing. Codegen can have listing enabled
+        // independently of the linker crate's features.
+        ..Build::default()
     };
 
     // The streams, by copy or by move: the build held their places above.

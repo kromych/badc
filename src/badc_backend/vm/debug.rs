@@ -564,13 +564,8 @@ impl<H: Host, Runtime> VmDebugger<H, Runtime> {
     pub(crate) fn with_runtime(
         program: Program,
         host: H,
-        #[cfg(feature = "linker")]
-        sources: &dyn crate::badc_backend::linker::on_demand::RuntimeSources,
+        sources: crate::badc_backend::RunSources<'_>,
     ) -> Self {
-        #[cfg(feature = "linker")]
-        let sources = Some(sources);
-        #[cfg(not(feature = "linker"))]
-        let sources = None;
         let linked = Linked::new(program, sources, true, &|n| host.supplies_ext(n));
         Self::from_linked(linked, host)
     }

@@ -503,17 +503,10 @@ pub fn emit_native_reporting(
     target: Target,
     options: NativeOptions,
     shared_lib_name: Option<&str>,
-    #[cfg(all(feature = "linker", feature = "target-wasm"))]
-    runtime: &dyn crate::badc_codegen::wasm::Runtime,
+    runtime: crate::badc_codegen::WasmRuntime<'_>,
 ) -> Result<NativeEmit, C5Error> {
     if target.is_wasm() {
-        return emit_wasm_reporting(
-            program,
-            target,
-            options,
-            #[cfg(all(feature = "linker", feature = "target-wasm"))]
-            runtime,
-        );
+        return emit_wasm_reporting(program, target, options, runtime);
     }
     let output_kind = options.output_kind;
     let freed_by_exit = options.freed_by_exit;
@@ -635,8 +628,7 @@ fn emit_wasm_reporting(
     mut program: Program,
     target: Target,
     options: NativeOptions,
-    #[cfg(all(feature = "linker", feature = "target-wasm"))]
-    runtime: &dyn crate::badc_codegen::wasm::Runtime,
+    runtime: crate::badc_codegen::WasmRuntime<'_>,
 ) -> Result<NativeEmit, C5Error> {
     if options.listing && !cfg!(feature = "listing") {
         return Err(C5Error::hard(
@@ -652,7 +644,7 @@ fn emit_wasm_reporting(
     }
     #[cfg(not(feature = "target-wasm"))]
     {
-        let _ = (&mut program, target, options);
+        let _ = (&mut program, target, options, runtime);
         return Err(C5Error::hard(
             Code::UNSUPPORTED,
             "WebAssembly emission requires the `target-wasm` feature",
@@ -665,7 +657,6 @@ fn emit_wasm_reporting(
         }
         program.weak_refs_by_name = options.output_kind == OutputKind::Relocatable;
         let build = crate::badc_codegen::wasm::lower_unit(
-            #[cfg(feature = "linker")]
             runtime,
             crate::badc_backend::vm::run_ctfe_call,
             &program,
@@ -877,7 +868,9 @@ pub(crate) fn single_tu_image_for_test(
             target,
             options,
             #[cfg(all(feature = "linker", feature = "target-wasm"))]
-            &crate::runtime::BundledRuntime,
+            Some(&crate::runtime::BundledRuntime),
+            #[cfg(not(all(feature = "linker", feature = "target-wasm")))]
+            None,
         )?;
         let regions = SingleTuRegions {
             ro_len: program.data_ro_len,

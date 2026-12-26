@@ -55,7 +55,6 @@ pub trait FunctionBodies: DataOffsets + core::fmt::Debug + Send + core::any::Any
     /// allocated, for a process that exits before it would be reused.
     fn retain(&mut self, live: &BTreeSet<usize>, leak: bool);
     /// Moves the body at `from` to the free entry pc `to`, under `name`.
-    #[cfg(feature = "linker")]
     fn rename(&mut self, from: usize, to: usize, name: &str);
     /// Rebind references to objects whose definition another unit supplies.
     /// A frontend lowering after the join already sees the updated symbols.
@@ -275,7 +274,6 @@ impl FunctionBodies for SsaBodies {
         }
     }
 
-    #[cfg(feature = "linker")]
     fn rename(&mut self, from: usize, to: usize, name: &str) {
         for f in self.0.iter_mut().filter(|f| f.ent_pc == from) {
             f.end_pc = to + (f.end_pc - f.ent_pc);

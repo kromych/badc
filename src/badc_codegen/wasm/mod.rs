@@ -462,7 +462,7 @@ pub fn compact_active_data(segments: &mut Vec<WasmDataSeg>) {
 /// unresolved freestanding compiler-rt helpers (`__divti3`, `__addtf3`,
 /// `__extendhfsf2`, etc.) are pulled on demand from the bundled runtime sources.
 pub fn lower_unit(
-    #[cfg(feature = "linker")] runtime: &dyn Runtime,
+    runtime: super::WasmRuntime<'_>,
     evaluate: crate::badc_codegen::passes::ipsccp::CtfeEvaluator,
     program: &Program,
     target: Target,
@@ -485,15 +485,13 @@ pub fn lower_unit(
 
     let relocatable = options.output_kind == OutputKind::Relocatable && !options.listing;
 
-    #[cfg(feature = "linker")]
-    let rt_units: Vec<(Program, Vec<FunctionSsa>)> =
-        if options.output_kind != OutputKind::Relocatable {
+    let rt_units: Vec<(Program, Vec<FunctionSsa>)> = match runtime {
+        #[cfg(feature = "linker")]
+        Some(runtime) if options.output_kind != OutputKind::Relocatable => {
             pull_compiler_rt(runtime, evaluate, program, &opt.funcs, target, options)?
-        } else {
-            Vec::new()
-        };
-    #[cfg(not(feature = "linker"))]
-    let rt_units: Vec<(Program, Vec<FunctionSsa>)> = Vec::new();
+        }
+        _ => Vec::new(),
+    };
 
     // 1. Compute stack-first linear memory layout across unit 0 and pulled RT units.
     let mut rt_funcs: Vec<Vec<FunctionSsa>> = Vec::with_capacity(rt_units.len());

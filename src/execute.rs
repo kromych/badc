@@ -3,9 +3,9 @@
 
 use crate::badc_backend::jit;
 use crate::badc_codegen::diag::Diagnostic;
-use crate::{C5Error, JitModule, NativeOptions, Program};
+use crate::{C5Error, JitModule, NativeOptions, Program, Target};
 #[cfg(feature = "linker")]
-use crate::{CompileOptions, JitProcess, OnDemandSources, Target};
+use crate::{CompileOptions, JitProcess, OnDemandSources};
 use alloc::string::String;
 
 /// Compile, lower, and run `program` in-process. Returns the exit
@@ -43,7 +43,9 @@ pub fn jit_run_with_options(
         args,
         options,
         #[cfg(feature = "linker")]
-        &sources,
+        Some(&sources),
+        #[cfg(not(feature = "linker"))]
+        None,
         report,
     )
 }
@@ -57,7 +59,7 @@ pub fn jit_run_with_sources(
     sources: &OnDemandSources,
     report: &mut dyn FnMut(&Diagnostic),
 ) -> Result<i32, C5Error> {
-    jit::run(program, args, options, sources, report)
+    jit::run(program, args, options, Some(sources), report)
 }
 
 /// Map `program` into this process for the host and run its constructors,
@@ -78,7 +80,9 @@ pub fn jit_load(
         program,
         options,
         #[cfg(feature = "linker")]
-        &sources,
+        Some(&sources),
+        #[cfg(not(feature = "linker"))]
+        None,
         report,
     )
 }
@@ -100,13 +104,23 @@ pub fn jit_load_process(
 pub struct BundledRuntime;
 
 impl crate::badc_backend::vm::DefaultRuntime for BundledRuntime {
-    #[cfg(feature = "linker")]
-    fn sources(target: Target) -> OnDemandSources {
-        OnDemandSources::new(target, CompileOptions::default())
+    fn with_sources<T>(
+        target: Target,
+        run: impl FnOnce(crate::badc_backend::RunSources<'_>) -> T,
+    ) -> T {
+        #[cfg(feature = "linker")]
+        {
+            run(Some(&OnDemandSources::new(
+                target,
+                CompileOptions::default(),
+            )))
+        }
+        #[cfg(not(feature = "linker"))]
+        {
+            let _ = target;
+            run(None)
+        }
     }
-
-    #[cfg(feature = "linker")]
-    type Sources = OnDemandSources;
 }
 
 /// Interpreter using the bundled runtime by default.

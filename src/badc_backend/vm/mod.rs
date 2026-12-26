@@ -380,11 +380,10 @@ fn bind_interpreter_library(
 /// Supplies a default library for a VM constructed without explicit sources.
 /// The driver chooses the library. A VM retains only the linked program.
 pub trait DefaultRuntime {
-    #[cfg(feature = "linker")]
-    type Sources: crate::badc_backend::linker::on_demand::RuntimeSources;
-
-    #[cfg(feature = "linker")]
-    fn sources(target: Target) -> Self::Sources;
+    fn with_sources<T>(
+        target: Target,
+        run: impl FnOnce(crate::badc_backend::RunSources<'_>) -> T,
+    ) -> T;
 }
 
 macro_rules! constructors {
@@ -401,20 +400,19 @@ macro_rules! constructors {
             /// Use an explicit host and the default runtime for this target.
             /// In no_std builds the caller supplies the host.
             pub fn with_host(program: Program, host: H) -> Self {
-                #[cfg(feature = "linker")]
-                let sources = R::sources(program.target);
-                Self::with_runtime(
-                    program,
-                    host,
-                    #[cfg(feature = "linker")]
-                    &sources,
-                )
+                R::with_sources(program.target, |sources| {
+                    Self::with_runtime(program, host, sources)
+                })
             }
 
             /// Join the given sources for names the interpreter does not supply.
             #[cfg(feature = "linker")]
-            pub fn with_sources(program: Program, host: H, sources: &R::Sources) -> Self {
-                Self::with_runtime(program, host, sources)
+            pub fn with_sources(
+                program: Program,
+                host: H,
+                sources: &dyn crate::badc_backend::linker::on_demand::RuntimeSources,
+            ) -> Self {
+                Self::with_runtime(program, host, Some(sources))
             }
         }
     };
@@ -427,13 +425,8 @@ impl<H: Host, Runtime> Vm<H, Runtime> {
     pub(crate) fn with_runtime(
         program: Program,
         host: H,
-        #[cfg(feature = "linker")]
-        sources: &dyn crate::badc_backend::linker::on_demand::RuntimeSources,
+        sources: crate::badc_backend::RunSources<'_>,
     ) -> Self {
-        #[cfg(feature = "linker")]
-        let sources = Some(sources);
-        #[cfg(not(feature = "linker"))]
-        let sources = None;
         let linked = Linked::new(program, sources, false, &|n| host.supplies_ext(n));
         Self::from_linked(linked, host)
     }

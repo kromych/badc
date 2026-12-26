@@ -1,6 +1,7 @@
 //! Native process loading, symbol binding and executable mappings.
 
 use super::host_target;
+use crate::badc_backend::RunSources as Sources;
 use crate::badc_backend::object::weak_undef;
 use crate::badc_codegen::diag::{Code, Diagnostic};
 use crate::badc_codegen::error::C5Error;
@@ -493,12 +494,6 @@ fn restore_jit_atexit_chain((atexit, quick): PriorExitChains) {
     JIT_QUICK_EXIT_CHAIN.with(|chain| *chain.borrow_mut() = quick);
 }
 
-/// The on-demand sources a run may join; none without the linker.
-#[cfg(feature = "linker")]
-pub(super) type Sources<'a> = &'a dyn crate::badc_backend::linker::on_demand::RuntimeSources;
-#[cfg(not(feature = "linker"))]
-pub(super) type Sources<'a> = Option<&'a core::convert::Infallible>;
-
 pub fn jit_run(
     program: &Program,
     args: &[String],
@@ -845,7 +840,7 @@ impl JitUnit {
 #[cfg(feature = "linker")]
 fn join_on_demand(
     mut units: Vec<JitUnit>,
-    sources: Sources<'_>,
+    sources: &dyn crate::badc_backend::linker::on_demand::RuntimeSources,
     target: Target,
     options: &NativeOptions,
     owned: bool,
@@ -1313,22 +1308,22 @@ pub(super) fn load(
     } else {
         crate::badc_codegen::target::Machine::X86_64
     };
-    #[cfg(feature = "linker")]
-    let (units, spellings, supplied) = {
-        let joined = sources.joined_units(program)?;
-        let units = (joined
-            .as_deref()
-            .unwrap_or(core::slice::from_ref(program))
-            .iter())
-        .map(|p| prepare_unit(p, target, &options, report))
-        .collect::<Result<_, _>>()?;
-        join_on_demand(units, sources, target, &options, owned)?
-    };
-    #[cfg(not(feature = "linker"))]
-    let (units, spellings, supplied) = {
-        let _ = sources;
-        let user = prepare_unit(program, target, &options, report)?;
-        (alloc::vec![user], Spellings::new(), Supplied::new())
+    let (units, spellings, supplied) = match sources {
+        #[cfg(feature = "linker")]
+        Some(sources) => {
+            let joined = sources.joined_units(program)?;
+            let units = (joined
+                .as_deref()
+                .unwrap_or(core::slice::from_ref(program))
+                .iter())
+            .map(|p| prepare_unit(p, target, &options, report))
+            .collect::<Result<_, _>>()?;
+            join_on_demand(units, sources, target, &options, owned)?
+        }
+        _ => {
+            let user = prepare_unit(program, target, &options, report)?;
+            (alloc::vec![user], Spellings::new(), Supplied::new())
+        }
     };
     let links = link_table(&units);
     let bound = (units.into_iter().enumerate())
@@ -1378,7 +1373,7 @@ pub(super) fn load(
     }
 
     #[cfg(feature = "linker")]
-    let ahead = sources.ahead();
+    let ahead = sources.map_or(0, |s| s.ahead());
     #[cfg(not(feature = "linker"))]
     let ahead = 0;
     let place = |i: usize| crate::badc_backend::joined::link_position(i, ahead);
@@ -3657,7 +3652,9 @@ mod placement {
         crate::badc_backend::DATA_AT.with(|a| a.set(far));
         let options = crate::NativeOptions::default();
         #[cfg(feature = "linker")]
-        let sources = &crate::OnDemandSources::of(crate::Target::host(), &[]);
+        let supplied = crate::OnDemandSources::of(crate::Target::host(), &[]);
+        #[cfg(feature = "linker")]
+        let sources: super::Sources<'_> = Some(&supplied);
         #[cfg(not(feature = "linker"))]
         let sources = None;
         let loaded = load(&program, options, sources, &mut |_| {}, false);

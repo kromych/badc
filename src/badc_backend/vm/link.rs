@@ -279,12 +279,7 @@ impl VmUnit {
     }
 }
 
-/// The on-demand sources a run may join; there are none without the linker.
-#[cfg(feature = "linker")]
-pub(super) type Sources<'a> =
-    Option<&'a dyn crate::badc_backend::linker::on_demand::RuntimeSources>;
-#[cfg(not(feature = "linker"))]
-pub(super) type Sources<'a> = Option<&'a core::convert::Infallible>;
+pub(super) use crate::badc_backend::RunSources as Sources;
 
 /// The run's units: the program's own, then the on-demand sources a native
 /// link would join to them, offered once they leave a name undefined.

@@ -1469,7 +1469,7 @@ fn each_wasm_on_demand_sources_index_lists_the_names_it_defines() {
                 ..Default::default()
             };
             let build = crate::badc_codegen::wasm::lower_unit(
-                &crate::runtime::BundledRuntime,
+                Some(&crate::runtime::BundledRuntime),
                 crate::badc_backend::vm::run_ctfe_call,
                 &program,
                 target,

@@ -13,6 +13,13 @@ pub mod object;
 pub mod output_file;
 pub mod vm;
 
+/// The sources the caller chooses for a run. Another consumer can enable
+/// this crate's linker without enabling the calling driver's runtime.
+#[cfg(feature = "linker")]
+pub type RunSources<'a> = Option<&'a dyn linker::on_demand::RuntimeSources>;
+#[cfg(not(feature = "linker"))]
+pub type RunSources<'a> = Option<&'a core::convert::Infallible>;
+
 #[cfg(any(feature = "std", test))]
 pub use host::StdHost;
 pub use host::{FileStat, Host, HostCall, OpenHow, Overwrite, StatOf};

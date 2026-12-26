@@ -499,7 +499,7 @@ impl RuntimeObjects {
         let mut prog = m.program.clone();
         prog.weak_refs_by_name = true;
         let build = crate::badc_codegen::wasm::lower_unit(
-            runtime,
+            Some(runtime),
             crate::badc_backend::vm::run_ctfe_call,
             &prog,
             target,

@@ -129,7 +129,7 @@ pub fn run(
     program: &Program,
     args: &[String],
     options: NativeOptions,
-    #[cfg(feature = "linker")] sources: &dyn crate::badc_backend::linker::on_demand::RuntimeSources,
+    sources: super::RunSources<'_>,
     report: &mut dyn FnMut(&Diagnostic),
 ) -> Result<i32, C5Error> {
     if program.target.is_wasm() {
@@ -147,8 +147,6 @@ pub fn run(
         ),
     ))]
     {
-        #[cfg(not(feature = "linker"))]
-        let sources = None;
         jit_impl::jit_run(program, args, options, sources, report)
     }
     #[cfg(not(all(
@@ -160,9 +158,7 @@ pub fn run(
         ),
     )))]
     {
-        #[cfg(feature = "linker")]
-        let _ = sources;
-        let _ = (program, args, options, report);
+        let _ = (program, args, options, report, sources);
         Err(C5Error::internal(
             "JIT: requires the `std` feature on Linux (any arch), \
              macOS/aarch64, or Windows (x86_64 / aarch64)",
@@ -269,7 +265,7 @@ impl Drop for JitModule {
 pub fn jit_load(
     program: &Program,
     options: NativeOptions,
-    #[cfg(feature = "linker")] sources: &dyn crate::badc_backend::linker::on_demand::RuntimeSources,
+    sources: super::RunSources<'_>,
     report: &mut dyn FnMut(&Diagnostic),
 ) -> Result<JitModule, C5Error> {
     #[cfg(all(
@@ -281,8 +277,6 @@ pub fn jit_load(
         ),
     ))]
     {
-        #[cfg(not(feature = "linker"))]
-        let sources = None;
         let loaded = jit_impl::load(program, options, sources, report, false)?;
         loaded.start();
         Ok(JitModule { loaded })
@@ -296,9 +290,7 @@ pub fn jit_load(
         ),
     )))]
     {
-        #[cfg(feature = "linker")]
-        let _ = sources;
-        let _ = (program, options, report);
+        let _ = (program, options, report, sources);
         Err(C5Error::internal(
             "JIT: requires the `std` feature on Linux (any arch), \
              macOS/aarch64, or Windows (x86_64 / aarch64)",
@@ -383,7 +375,7 @@ pub fn jit_load_process(
         ),
     ))]
     {
-        let process = jit_impl::load_process(program, options, sources, report)?;
+        let process = jit_impl::load_process(program, options, Some(sources), report)?;
         Ok(JitProcess { process })
     }
     #[cfg(not(all(

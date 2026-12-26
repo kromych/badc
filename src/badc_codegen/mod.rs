@@ -129,6 +129,13 @@ pub use ssa::reg_alloc::{AllocationStats, allocation_stats};
 pub mod wasm;
 pub mod x86_64;
 
+/// An independent caller can request Wasm lowering without linking
+/// any runtime members, even when another consumer enabled the linker.
+#[cfg(all(feature = "linker", feature = "target-wasm"))]
+pub type WasmRuntime<'a> = Option<&'a dyn wasm::Runtime>;
+#[cfg(not(all(feature = "linker", feature = "target-wasm")))]
+pub type WasmRuntime<'a> = Option<&'a core::convert::Infallible>;
+
 /// The link tests check the emitter's recorded unwind steps against it.
 #[cfg(all(test, feature = "linker", badc_x86_64))]
 pub(crate) use x86_64::decode_x86_64_prologue_unwind;

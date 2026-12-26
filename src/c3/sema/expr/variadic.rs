@@ -185,6 +185,20 @@ impl Analyzer {
         out
     }
 
+    /// Fold only the length. The slice itself can still require run-time
+    /// evaluation, and both initializers and calls must evaluate it once.
+    pub(super) fn splat_slice_len(&mut self, slice: &TypedExpr, span: Span) -> Option<u64> {
+        let len = self.const_slice_len(slice)?;
+        if len > 65_536 {
+            self.err(
+                span,
+                "Compile-time splat exceeds maximum compile-time element limit.",
+            );
+            return Some(0);
+        }
+        Some(len)
+    }
+
     pub(super) fn try_expand_runtime_splat(
         &mut self,
         a: &CallArg,
@@ -268,71 +282,44 @@ impl Analyzer {
             return Some(out);
         }
         if let Some(elem_ty) = self.types.slice_elem(ut) {
-            let const_len = match &sv.kind {
-                TypedExprKind::SliceMake { len, .. } => match len.kind {
-                    TypedExprKind::Const(ConstVal::Uint(n)) => Some(n as u64),
-                    TypedExprKind::Const(ConstVal::Int(n)) if n >= 0 => Some(n as u64),
-                    _ => None,
+            let n = self.splat_slice_len(&sv, a.span)?;
+            let tmp_lid = self.alloc_local(String::from("__c3_splat_sl"), sv_ty, false);
+            setup.push(TypedStmt {
+                kind: TypedStmtKind::VarInit {
+                    local: tmp_lid,
+                    init: Some(sv),
+                    zero_init: false,
                 },
-                TypedExprKind::BlockExpr {
-                    value: Some(val), ..
-                } => match &val.kind {
-                    TypedExprKind::SliceMake { len, .. } => match len.kind {
-                        TypedExprKind::Const(ConstVal::Uint(n)) => Some(n as u64),
-                        TypedExprKind::Const(ConstVal::Int(n)) if n >= 0 => Some(n as u64),
-                        _ => None,
-                    },
-                    _ => None,
-                },
-                TypedExprKind::Const(ConstVal::GlobalSlice { len, .. }) => Some(*len),
-                _ => None,
+                span: a.span,
+            });
+            let base_ptr = TypedExpr {
+                kind: TypedExprKind::SlicePtr(Box::new(TypedExpr {
+                    kind: TypedExprKind::Local(tmp_lid),
+                    ty: sv_ty,
+                    span: a.span,
+                })),
+                ty: self.types.make_ptr(elem_ty),
+                span: a.span,
             };
-            if let Some(n) = const_len {
-                let tmp_lid = self.alloc_local(String::from("__c3_splat_sl"), sv_ty, false);
-                setup.push(TypedStmt {
-                    kind: TypedStmtKind::VarInit {
-                        local: tmp_lid,
-                        init: Some(sv),
-                        zero_init: false,
+            let esz = self.types.size_of(elem_ty);
+            let mut out = Vec::with_capacity(n as usize);
+            for lane in 0..n {
+                out.push(TypedExpr {
+                    kind: TypedExprKind::Index {
+                        base: Box::new(base_ptr.clone()),
+                        index: Box::new(TypedExpr {
+                            kind: TypedExprKind::Const(ConstVal::Int(i128::from(lane))),
+                            ty: TypeId::ISZ,
+                            span: a.span,
+                        }),
+                        elem_size: esz,
+                        bound: Some(n),
                     },
+                    ty: elem_ty,
                     span: a.span,
                 });
-                let base_ptr = TypedExpr {
-                    kind: TypedExprKind::SlicePtr(Box::new(TypedExpr {
-                        kind: TypedExprKind::Local(tmp_lid),
-                        ty: sv_ty,
-                        span: a.span,
-                    })),
-                    ty: self.types.make_ptr(elem_ty),
-                    span: a.span,
-                };
-                if n > 65_536 {
-                    self.err(
-                        a.span,
-                        "Compile-time splat exceeds maximum compile-time element limit.",
-                    );
-                    return Some(Vec::new());
-                }
-                let esz = self.types.size_of(elem_ty);
-                let mut out = Vec::with_capacity(n as usize);
-                for lane in 0..n {
-                    out.push(TypedExpr {
-                        kind: TypedExprKind::Index {
-                            base: Box::new(base_ptr.clone()),
-                            index: Box::new(TypedExpr {
-                                kind: TypedExprKind::Const(ConstVal::Int(i128::from(lane))),
-                                ty: TypeId::ISZ,
-                                span: a.span,
-                            }),
-                            elem_size: esz,
-                            bound: Some(n),
-                        },
-                        ty: elem_ty,
-                        span: a.span,
-                    });
-                }
-                return Some(out);
             }
+            return Some(out);
         }
         None
     }

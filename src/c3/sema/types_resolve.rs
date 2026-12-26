@@ -1894,6 +1894,13 @@ impl Analyzer {
         target_ty: TypeId,
         span: Span,
     ) -> TypedExpr {
+        // Like a braced slice literal, a constant byte literal needs immutable
+        // backing storage so later uses can still read its elements and length.
+        if matches!(expr.kind, TypedExprKind::BytesLit(_))
+            && let Some(slice) = self.const_slice_literal(&expr, len, target_ty)
+        {
+            return slice;
+        }
         let src_ty = expr.ty;
         let ptr_ty = self.types.make_ptr(slice_elem);
         let (init_stmt, tmp_ref) = self.alloc_temp_storage("__arr_sl", src_ty, expr, false, span);

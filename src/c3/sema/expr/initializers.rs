@@ -90,7 +90,7 @@ impl Analyzer {
                         out_vals.push(self.coerce_expr(lane, elem_ty));
                     }
                 } else if let Some(se) = self.types.slice_elem(sv.ty)
-                    && let Some(slen) = Self::const_slice_expr_len(&sv)
+                    && let Some(slen) = self.splat_slice_len(&sv, el.span)
                 {
                     let sv_ty = sv.ty;
                     let (init_s, tmp_ref) =
@@ -317,22 +317,6 @@ impl Analyzer {
                 span,
             }
         })
-    }
-
-    fn const_slice_expr_len(expr: &TypedExpr) -> Option<u64> {
-        match &expr.kind {
-            TypedExprKind::Const(ConstVal::GlobalSlice { len, .. }) => Some(*len),
-            TypedExprKind::SliceMake { len, .. } => match len.kind {
-                TypedExprKind::Const(ConstVal::Uint(n)) => u64::try_from(n).ok(),
-                TypedExprKind::Const(ConstVal::Int(n)) if n >= 0 => u64::try_from(n).ok(),
-                _ => None,
-            },
-            TypedExprKind::BlockExpr {
-                value: Some(inner), ..
-            } => Self::const_slice_expr_len(inner),
-            TypedExprKind::Cast { expr: inner, .. } => Self::const_slice_expr_len(inner),
-            _ => None,
-        }
     }
 
     fn check_bitfield_const_overflow(

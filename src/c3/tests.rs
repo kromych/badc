@@ -7,6 +7,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 mod frame_slots;
+mod sequence;
 
 #[test]
 fn addressing_a_field_still_checks_reads_in_the_subscript() {

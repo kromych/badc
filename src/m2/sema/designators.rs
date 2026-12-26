@@ -2,8 +2,7 @@
 
 use super::{
     Box, CompilationUnit, Designator, ErrorKind, M2TypeKind, OpenDimLen, ProcId, Selector, Sema,
-    Span, Sym, TypedExpr, TypedExprKind, TypedLValue, TypedLValueKind, UpvalueTarget, Vec,
-    collect_direct_callees_stmts, format,
+    Span, Sym, TypedExpr, TypedExprKind, TypedLValue, TypedLValueKind, UpvalueTarget, Vec, format,
 };
 
 impl Sema {
@@ -215,16 +214,11 @@ impl Sema {
     }
 
     pub(super) fn propagate_static_links(&mut self) {
+        let calls = self.bind_direct_calls();
         let mut changed = true;
         while changed {
             changed = false;
-            let n = self.procs.len();
-            for i in 0..n {
-                let mut callees = Vec::new();
-                collect_direct_callees_stmts(&self.procs[i].body, &mut callees);
-                if let Some(ex) = &self.procs[i].except_body {
-                    collect_direct_callees_stmts(ex, &mut callees);
-                }
+            for (i, callees) in calls.iter().enumerate() {
                 let cur_depth = self.procs[i].depth;
                 for target in callees {
                     if !self.procs[target.index()].needs_static_link {

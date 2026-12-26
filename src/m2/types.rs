@@ -1078,6 +1078,15 @@ impl TypeTable {
                 || (b == self.ty_address && a == self.ty_cardinal))
     }
 
+    /// This call needs a direct procedure specialized to the storage
+    /// of the actual argument. It cannot use the ordinary VAR ABI.
+    pub(crate) fn narrow_address_var(&self, formal: M2TypeId, actual: M2TypeId) -> bool {
+        self.pim_addresses
+            && formal == self.ty_address
+            && actual == self.ty_cardinal
+            && self.get(formal).size > self.get(actual).size
+    }
+
     /// A native PIM procedure value may designate a procedure expecting an
     /// ADDRESS where its declared signature says CARDINAL. The caller must
     /// supply a zero-extended pointer-sized value even for that signature.

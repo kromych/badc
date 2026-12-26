@@ -5106,6 +5106,7 @@ BEGIN "#;
   a := NIL; A(c); IF a # ADDRESS(21) THEN HALT(3) END;
   C(a); IF n # 21 THEN HALT(4) END;
   VC(a); c := a; IF c # 19 THEN HALT(5) END;
+  VA(c); IF c # 17 THEN HALT(9) END;
   ap := C; ap(a); IF n # 19 THEN HALT(6) END;
   cp := A; c := 0FFFFFFFFH; cp(c); IF a # ADDRESS(0FFFFFFFFH) THEN HALT(7) END;
   HALT(0)
@@ -5126,11 +5127,8 @@ END M."
         let src = format!("{decls} VA(c) END M.");
         let for_target = |t| CompileOptions::for_target(t).with_dialect(dialect);
         compile_with_options(&src, for_target(Target::Wasm32)).unwrap();
-        let errors = compile_with_options(&src, for_target(Target::LinuxX64)).unwrap_err();
-        assert!(
-            errors[0].message.contains("VAR ADDRESS would access"),
-            "{errors:?}"
-        );
+        compile_with_options(&src, for_target(Target::LinuxX64)).unwrap();
+        compile_with_options(&src, for_target(Target::Wasm64)).unwrap();
         let indirect = format!("{decls} ap := C END M.");
         compile_with_options(&indirect, for_target(Target::Wasm32)).unwrap();
         compile_with_options(&indirect, for_target(Target::Wasm64)).unwrap_err();
@@ -5143,6 +5141,100 @@ END M."
             let errors = compile_with_options(&src, opts.clone()).expect_err(transfer);
             assert_eq!(errors.len(), 1, "{dialect:?} {transfer}: {errors:?}");
             assert_eq!(errors[0].kind, ErrorKind::Type, "{transfer}: {errors:?}");
+        }
+    }
+}
+
+/// A VAR argument still designates the caller's variable during a call.
+/// Check aliases, forwarding and recursion as well as an adjacent canary.
+#[test]
+fn pim_var_address_uses_the_cardinal_arguments_storage() {
+    let source = r#"
+MODULE Narrow;
+FROM SYSTEM IMPORT ADDRESS;
+TYPE R = RECORD value, guard: CARDINAL END;
+VAR r: R; a: ADDRESS;
+PROCEDURE Put(VAR x: ADDRESS; VAR y: CARDINAL);
+BEGIN
+  IF x # ADDRESS(0FFFFFFFFH) THEN HALT(1) END;
+  x := x + 2;
+  IF (y # 1) OR (r.value # 1) OR (x # ADDRESS(1)) THEN HALT(2) END;
+  y := 7;
+  IF x # ADDRESS(7) THEN HALT(3) END;
+  x := x + 4
+END Put;
+PROCEDURE Relay(VAR z: ADDRESS; n: INTEGER);
+BEGIN
+  IF n = 0 THEN Put(z, r.value) ELSE Relay(z, n - 1) END
+END Relay;
+PROCEDURE Pair(VAR x, y: ADDRESS);
+BEGIN
+  x := ADDRESS(42);
+  IF y # ADDRESS(42) THEN HALT(4) END;
+  y := ADDRESS(43)
+END Pair;
+PROCEDURE Forward(VAR x: ADDRESS);
+BEGIN
+  Pair(r.value, x)
+END Forward;
+PROCEDURE Increment(VAR x: ADDRESS): ADDRESS;
+BEGIN
+  x := x + 1;
+  RETURN x
+END Increment;
+BEGIN
+  r.value := 0FFFFFFFFH; r.guard := 99;
+  Relay(r.value, 2);
+  IF (r.value # 11) OR (r.guard # 99) THEN HALT(5) END;
+  Forward(r.value);
+  IF (r.value # 43) OR (r.guard # 99) THEN HALT(6) END;
+  IF (Increment(r.value) # ADDRESS(44)) OR (r.value # 44) OR (r.guard # 99) THEN HALT(7) END;
+  a := ADDRESS(0FFFFFFFFH);
+  IF Increment(a) # ADDRESS(0FFFFFFFFH) + 1 THEN HALT(8) END;
+  HALT(0)
+END Narrow.
+"#;
+    for dialect in [Dialect::Pim, Dialect::Gm2Pim] {
+        run_all_backends_in(dialect, source, 0);
+        for target in [
+            Target::LinuxX64,
+            Target::LinuxAarch64,
+            Target::WindowsX64,
+            Target::Wasm32,
+            Target::Wasm64,
+        ] {
+            compile_with_options(
+                source,
+                CompileOptions::for_target(target).with_dialect(dialect),
+            )
+            .unwrap();
+        }
+    }
+}
+
+#[test]
+fn pim_var_address_rejects_unchecked_access_to_cardinal_storage() {
+    let decls = "MODULE M; FROM SYSTEM IMPORT ADDRESS, ADR; TYPE T = PROCEDURE(VAR ADDRESS);
+                 VAR c: CARDINAL; a: ADDRESS; f: T; PROCEDURE P(VAR x: ADDRESS);";
+    for dialect in [Dialect::Pim, Dialect::Gm2Pim] {
+        for (tail, message) in [
+            ("BEGIN a := ADR(x) END P; BEGIN P(c)", "cannot escape"),
+            ("BEGIN f(x) END P; BEGIN P(c)", "cannot escape"),
+            (
+                "PROCEDURE Q; BEGIN x := NIL END Q; BEGIN Q END P; BEGIN P(c)",
+                "noncaptured",
+            ),
+            (
+                "BEGIN x := NIL END P; BEGIN f := P; f(c)",
+                "VAR ADDRESS would access",
+            ),
+        ] {
+            let source = format!("{decls} {tail} END M.");
+            let opts = |target| CompileOptions::for_target(target).with_dialect(dialect);
+            let errors = compile_with_options(&source, opts(Target::LinuxX64)).expect_err(tail);
+            assert_eq!(errors.len(), 1, "{tail}: {errors:?}");
+            assert!(errors[0].message.contains(message), "{tail}: {errors:?}");
+            compile_with_options(&source, opts(Target::Wasm32)).expect(tail);
         }
     }
 }

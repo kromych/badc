@@ -434,13 +434,18 @@ impl Sema {
                 ));
             } else if ps.is_var {
                 if let Some(lv) = self.check_arg_lvalue(unit, arg_id) {
+                    // Direct calls can use the actual storage width after
+                    // checking the bodies. Foreign and indirect calls must
+                    // be safe with their declared ABI alone.
+                    let specialize = matches!(callee, Callee::Direct { .. })
+                        && self.types.narrow_address_var(ps.ty, lv.ty);
                     if lv.packed().is_some() {
                         self.error(
                             ErrorKind::Type,
                             lv.span,
                             "cannot pass a bit-packed field to a VAR parameter",
                         );
-                    } else if !self.types.var_parameter(ps.ty, lv.ty) {
+                    } else if !specialize && !self.types.var_parameter(ps.ty, lv.ty) {
                         let msg = if self.types.pim_address_cardinal(pty, lv.ty) {
                             "VAR ADDRESS would access more bytes than the CARDINAL argument holds"
                         } else {

@@ -33,6 +33,7 @@ mod builtins;
 mod calls;
 mod declarations;
 mod designators;
+mod direct_calls;
 mod expressions;
 mod fold;
 mod statements;
@@ -379,7 +380,9 @@ pub fn analyze_modules_with_options(
         None => None,
     };
 
-    sema.propagate_static_links();
+    if sema.error_count == 0 {
+        sema.propagate_static_links();
+    }
     sema.types.opaque_view = None;
 
     if sema.error_count == 0 {
@@ -1768,204 +1771,6 @@ impl Sema {
             line,
             span,
         }
-    }
-}
-
-fn collect_direct_callees_stmts(stmts: &[TypedStmt], out: &mut Vec<ProcId>) {
-    for s in stmts {
-        match &s.kind {
-            TypedStmtKind::Assign { target, value } => {
-                collect_direct_callees_lval(target, out);
-                collect_direct_callees_expr(value, out);
-            }
-            TypedStmtKind::Call { callee, args, .. } => {
-                collect_callee(callee, out);
-                collect_args(args, out);
-            }
-            TypedStmtKind::If {
-                cond,
-                then_body,
-                elsifs,
-                else_body,
-            } => {
-                collect_direct_callees_expr(cond, out);
-                collect_direct_callees_stmts(then_body, out);
-                for (c, b) in elsifs {
-                    collect_direct_callees_expr(c, out);
-                    collect_direct_callees_stmts(b, out);
-                }
-                if let Some(eb) = else_body {
-                    collect_direct_callees_stmts(eb, out);
-                }
-            }
-            TypedStmtKind::Case {
-                expr,
-                branches,
-                else_body,
-            } => {
-                collect_direct_callees_expr(expr, out);
-                for br in branches {
-                    collect_direct_callees_stmts(&br.body, out);
-                }
-                if let Some(eb) = else_body {
-                    collect_direct_callees_stmts(eb, out);
-                }
-            }
-            TypedStmtKind::While { cond, body } => {
-                collect_direct_callees_expr(cond, out);
-                collect_direct_callees_stmts(body, out);
-            }
-            TypedStmtKind::Repeat { body, until } => {
-                collect_direct_callees_stmts(body, out);
-                collect_direct_callees_expr(until, out);
-            }
-            TypedStmtKind::Loop { body } => collect_direct_callees_stmts(body, out),
-            TypedStmtKind::For {
-                var,
-                start,
-                end,
-                body,
-                ..
-            } => {
-                collect_direct_callees_lval(var, out);
-                collect_direct_callees_expr(start, out);
-                collect_direct_callees_expr(end, out);
-                collect_direct_callees_stmts(body, out);
-            }
-            TypedStmtKind::With { target, body, .. } => {
-                collect_direct_callees_lval(target, out);
-                collect_direct_callees_stmts(body, out);
-            }
-            TypedStmtKind::Return(Some(e)) | TypedStmtKind::Halt(Some(e)) => {
-                collect_direct_callees_expr(e, out);
-            }
-            TypedStmtKind::Inc { target, amount } | TypedStmtKind::Dec { target, amount } => {
-                collect_direct_callees_lval(target, out);
-                if let Some(a) = amount {
-                    collect_direct_callees_expr(a, out);
-                }
-            }
-            TypedStmtKind::Incl { target, elem, .. } | TypedStmtKind::Excl { target, elem, .. } => {
-                collect_direct_callees_lval(target, out);
-                collect_direct_callees_expr(elem, out);
-            }
-            TypedStmtKind::MemFill { addr, val, len } => {
-                collect_direct_callees_expr(addr, out);
-                collect_direct_callees_expr(val, out);
-                collect_direct_callees_expr(len, out);
-            }
-            TypedStmtKind::Seq(stmts) => {
-                collect_direct_callees_stmts(stmts, out);
-            }
-            TypedStmtKind::Asm { args, .. } => {
-                for a in args {
-                    match a {
-                        TypedAsmArg::Address(lv) => collect_direct_callees_lval(lv, out),
-                        TypedAsmArg::Value(e) => collect_direct_callees_expr(e, out),
-                    }
-                }
-            }
-            TypedStmtKind::Exit
-            | TypedStmtKind::Retry
-            | TypedStmtKind::Return(None)
-            | TypedStmtKind::Halt(None) => {}
-        }
-    }
-}
-
-fn collect_callee(callee: &Callee, out: &mut Vec<ProcId>) {
-    match callee {
-        Callee::Direct { proc, .. } => out.push(*proc),
-        Callee::Indirect(e) => collect_direct_callees_expr(e, out),
-        Callee::Extern(_) | Callee::Foreign { .. } => {}
-    }
-}
-
-fn collect_args(args: &[TypedArg], out: &mut Vec<ProcId>) {
-    for a in args {
-        match a {
-            TypedArg::Value(e) => collect_direct_callees_expr(e, out),
-            TypedArg::Var(lv) => collect_direct_callees_lval(lv, out),
-            TypedArg::OpenArray { source, .. } => match source {
-                OpenArraySource::LValue(lv) | OpenArraySource::OpenParam(lv) => {
-                    collect_direct_callees_lval(lv, out);
-                }
-                OpenArraySource::TempExpr(e) => collect_direct_callees_expr(e, out),
-                OpenArraySource::StringLit(_) => {}
-            },
-        }
-    }
-}
-
-fn collect_direct_callees_lval(lv: &TypedLValue, out: &mut Vec<ProcId>) {
-    match &lv.kind {
-        TypedLValueKind::Field { base, .. } => collect_direct_callees_lval(base, out),
-        TypedLValueKind::Index { base, index, .. }
-        | TypedLValueKind::OpenIndex { base, index, .. } => {
-            collect_direct_callees_lval(base, out);
-            collect_direct_callees_expr(index, out);
-        }
-        TypedLValueKind::Deref(e) => collect_direct_callees_expr(e, out),
-        _ => {}
-    }
-}
-
-fn collect_direct_callees_expr(e: &TypedExpr, out: &mut Vec<ProcId>) {
-    match &e.kind {
-        TypedExprKind::Load(lv) | TypedExprKind::AddrOf(lv) => collect_direct_callees_lval(lv, out),
-        TypedExprKind::Call { callee, args } => {
-            collect_callee(callee, out);
-            collect_args(args, out);
-        }
-        TypedExprKind::Unary { operand, .. }
-        | TypedExprKind::Convert { expr: operand, .. }
-        | TypedExprKind::BitCast { expr: operand, .. }
-        | TypedExprKind::ComplexRe(operand)
-        | TypedExprKind::ComplexIm(operand)
-        | TypedExprKind::Abs(operand)
-        | TypedExprKind::Cap(operand)
-        | TypedExprKind::Odd(operand) => collect_direct_callees_expr(operand, out),
-        TypedExprKind::ComplexCtor { re, im } => {
-            collect_direct_callees_expr(re, out);
-            collect_direct_callees_expr(im, out);
-        }
-        TypedExprKind::SetShift { set, shift, .. } => {
-            collect_direct_callees_expr(set, out);
-            collect_direct_callees_expr(shift, out);
-        }
-        TypedExprKind::Binary { lhs, rhs, .. } => {
-            collect_direct_callees_expr(lhs, out);
-            collect_direct_callees_expr(rhs, out);
-        }
-        TypedExprKind::SetCtor { elements, .. } => {
-            for el in elements {
-                match el {
-                    TypedSetElem::Single(x) => collect_direct_callees_expr(x, out),
-                    TypedSetElem::Range(a, b) => {
-                        collect_direct_callees_expr(a, out);
-                        collect_direct_callees_expr(b, out);
-                    }
-                }
-            }
-        }
-        TypedExprKind::RecordCtor { fields } => {
-            for (_, _, _, v) in fields {
-                collect_direct_callees_expr(v, out);
-            }
-        }
-        TypedExprKind::ArrayCtor { elements, .. } => {
-            for (v, _) in elements {
-                collect_direct_callees_expr(v, out);
-            }
-        }
-        TypedExprKind::Length { source, .. } => match source {
-            OpenArraySource::LValue(lv) | OpenArraySource::OpenParam(lv) => {
-                collect_direct_callees_lval(lv, out);
-            }
-            OpenArraySource::TempExpr(e) => collect_direct_callees_expr(e, out),
-            OpenArraySource::StringLit(_) => {}
-        },
-        _ => {}
     }
 }
 

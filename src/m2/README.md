@@ -485,12 +485,18 @@ badc -O helper.c libextra.a CBridge.def Main.mod -o app && ./app
 
 In both PIM dialects, `ADDRESS` and `CARDINAL` values can be assigned
 and passed for one another. A `VAR CARDINAL` parameter can access the
-low 32 bits of an `ADDRESS`. A `VAR ADDRESS` parameter accepts a
-`CARDINAL` variable only when they have the same size. On 64-bit targets,
-GNU Modula-2 16.2.1 accepts that call but can write eight bytes into four
-bytes of storage. Procedure types can exchange these value parameter types
-on native targets. WebAssembly requires matching scalar widths for indirect
-calls, and `VAR` parameter types must have matching widths on every target.
+low 32 bits of an `ADDRESS`. A `VAR ADDRESS` parameter can also access a
+`CARDINAL` variable. When addresses are wider, badc specializes direct
+calls to load the four bytes as an unsigned value and write back only
+the low 32 bits. Writes are visible immediately through other aliases.
+GNU Modula-2 16.2.1 can write eight bytes into four bytes in this case.
+
+A narrower argument requires a known procedure body. It can be forwarded
+to another direct call. Taking the parameter's address, capturing it in
+a nested procedure, or passing it as raw storage is rejected. Procedure
+types can exchange these value parameter types on native targets.
+WebAssembly requires matching scalar widths for indirect calls, and
+`VAR` parameter types in procedure values must match widths on every target.
 
 `Dialect::Gm2Iso` and `Dialect::Gm2Pim` (`--m2-dialect=gm2-iso|gm2-pim`) are
 the ISO and PIM dialects with these GNU Modula-2 extensions:

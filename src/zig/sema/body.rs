@@ -1142,26 +1142,11 @@ impl<'a> FnAnalyzer<'a> {
                     }
                 }
             }
-            ExprKind::Switch {
-                label,
-                cond,
-                prongs,
-            } => {
-                if self.expr_references_runtime_local(*cond) {
-                    return true;
-                }
-                let taken = match label {
-                    None => self
-                        .try_eval_comptime(*cond, None)
-                        .and_then(|cv| self.comptime_prong(&cv, prongs)),
-                    Some(_) => None,
-                };
-                match taken {
-                    Some(i) => self.expr_references_runtime_local(prongs[i].body),
-                    None => prongs
+            ExprKind::Switch { cond, prongs, .. } => {
+                self.expr_references_runtime_local(*cond)
+                    || prongs
                         .iter()
-                        .any(|p| self.expr_references_runtime_local(p.body)),
-                }
+                        .any(|p| self.expr_references_runtime_local(p.body))
             }
             ExprKind::Block { stmts, .. } => stmts
                 .iter()
@@ -1189,36 +1174,6 @@ impl<'a> FnAnalyzer<'a> {
                     | ExprKind::Asm(_)
             )
         })
-    }
-
-    /// The prong of `prongs` a switch on the comptime-known `cv` takes: the
-    /// first whose case matches, else the `else` prong.
-    fn comptime_prong(&mut self, cv: &TypedComptime, prongs: &[SwitchProng]) -> Option<usize> {
-        let env = self.current_comptime_env();
-        let case_target = match self.sema.types.get(cv.ty) {
-            TypeKind::Union(u) if !self.sema.types.is_packed(cv.ty) => u.tag_ty,
-            TypeKind::ErrorSet(_) => Some(TypeId::ANYERROR),
-            _ => Some(cv.ty),
-        };
-        let (file, cid) = (self.file, self.cid);
-        let matches = |s: &mut Self, case: &SwitchCase, span: Span| match case {
-            SwitchCase::Single(ce) => {
-                (s.sema.eval_comptime_expr(file, cid, &env, *ce, case_target))
-                    .is_some_and(|ccv| s.sema.comptime_eq(cv, &ccv))
-            }
-            SwitchCase::Range(..) => {
-                let ranges = s.switch_case_ranges(case, span, cv.ty, &env);
-                switch_value(&s.sema.types, &cv.val, cv.ty)
-                    .is_some_and(|v| ranges.iter().any(|(lo, hi)| *lo <= v && v <= *hi))
-            }
-            SwitchCase::Unnamed => s.sema.types.is_unnamed_enum_value(cv.ty, &cv.val),
-        };
-        for (i, p) in prongs.iter().enumerate() {
-            if !p.is_else && p.cases.iter().any(|c| matches(self, c, p.span)) {
-                return Some(i);
-            }
-        }
-        prongs.iter().position(|p| p.is_else)
     }
 
     fn stmt_references_runtime_local(&mut self, st: StmtId) -> bool {

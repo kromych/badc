@@ -18976,6 +18976,89 @@ pub fn main() u8 {
 }
 
 #[test]
+fn switch_reads_the_known_field_of_an_inline_pointer_capture() {
+    run_zig_both(
+        r#"
+const S = struct { kind: enum { a, b } };
+pub fn main() u8 {
+    var total: u8 = 0;
+    const params = [_]S{ .{ .kind = .a }, .{ .kind = .a } };
+    inline for (&params) |*param| {
+        switch (param.kind) {
+            .a => total += 21,
+            .b => @compileError("dead arm"),
+        }
+    }
+    return total;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn switch_coverage_and_dispatch_share_the_evaluated_case_item() {
+    run_zig_both(
+        r#"
+fn mark(comptime p: *u8) u8 {
+    p.* += 1;
+    return 7;
+}
+pub fn main() u8 {
+    comptime var count: u8 = 0;
+    var x: u8 = 7;
+    _ = &x;
+    const y = switch (x) {
+        mark(&count) => @as(u8, 41),
+        else => @as(u8, 0),
+    };
+    return y + count;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn switch_cases_are_checked_once_for_known_and_runtime_operands() {
+    for (ty, cases, msg) in [
+        (
+            "u8",
+            "1 => 42, 1 => 43, else => 0",
+            "duplicate switch value",
+        ),
+        (
+            "u8",
+            "0...4 => 42, 4...8 => 43, else => 0",
+            "duplicate switch value",
+        ),
+        ("bool", "true => 42", "switch must handle all possibilities"),
+        (
+            "bool",
+            "true => 42, false => 0, else => 1",
+            "unreachable else prong",
+        ),
+    ] {
+        let lit = if ty == "bool" { "true" } else { "1" };
+        for (prefix, operand) in [
+            ("", String::from("x")),
+            ("", format!("@as({ty},{lit})")),
+            ("comptime ", format!("@as({ty},{lit})")),
+        ] {
+            let src = format!(
+                "export fn f(x:{ty}) u8 {{ return {prefix}switch ({operand}) {{ {cases} }}; }}"
+            );
+            let errs = compile_errors(&src);
+            assert_eq!(
+                errs.iter().filter(|e| e.message.contains(msg)).count(),
+                1,
+                "{src}: {errs:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_known_slice_bound_can_come_from_a_projected_field() {
     run_zig_both(
         r#"

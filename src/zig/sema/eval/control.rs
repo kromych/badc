@@ -1,7 +1,9 @@
 //! Statement flow, branching, loops, and switch captures.
 
+use super::super::EvalSite;
 use super::super::comptime_val::*;
 use super::super::layout::LayoutReason;
+use super::super::switch_cover::CheckedProng;
 use super::super::{ComptimePlace, ComptimeSwitch, Peer, ResultLoc, Sema};
 use super::{DeferItem, EvalFlow, EvalFrame, LocalSlot};
 use crate::zig::ast::*;
@@ -806,6 +808,12 @@ impl Sema {
             EvalFlow::Value(v) => v,
             other => return other,
         };
+        let site = EvalSite {
+            file,
+            cid,
+            span: self.expr_span(file, cond_expr),
+        };
+        let checked = self.check_switch_items(site, cur_cond.ty, prongs, &frame.env());
         let mut place = self.operand_place(file, cid, frame, cond_expr);
         let Some(label) = label else {
             return self.eval_switch_prongs(
@@ -813,7 +821,7 @@ impl Sema {
                 cid,
                 frame,
                 (cond_expr, place.clone()),
-                prongs,
+                (prongs, &checked),
                 cur_cond,
                 target_ty,
             );
@@ -830,7 +838,7 @@ impl Sema {
                 cid,
                 frame,
                 (cond_expr, place.clone()),
-                prongs,
+                (prongs, &checked),
                 cur_cond,
                 target_ty,
             );
@@ -869,7 +877,7 @@ impl Sema {
         (file, cid): (FileId, ContainerId),
         frame: &mut EvalFrame,
         (expr, place): (ExprId, Option<ComptimePlace>),
-        prongs: &[SwitchProng],
+        (checked, index): (&[CheckedProng], usize),
         prong: &SwitchProng,
         cond: &TypedComptime,
     ) -> TypedComptime {
@@ -893,16 +901,12 @@ impl Sema {
                     codes.push(*code);
                 } else {
                     let listed = if prong.is_else {
-                        prongs
+                        checked
                     } else {
-                        core::slice::from_ref(prong)
+                        core::slice::from_ref(&checked[index])
                     };
-                    for case in listed.iter().flat_map(|p| &p.cases) {
-                        if let SwitchCase::Single(e) = case
-                            && let EvalFlow::Value(cv) =
-                                self.eval_expr_flow(file, cid, frame, *e, None)
-                            && let ComptimeVal::Error(c) = cv.val
-                        {
+                    for (_, value) in listed.iter().flat_map(|p| &p.values) {
+                        if let ComptimeVal::Error(c) = value.val {
                             codes.push(c);
                         }
                     }
@@ -942,20 +946,12 @@ impl Sema {
             && prong.cases.len() > 1
             && let TypeKind::Union(u) = self.types.get(cond.ty).clone()
         {
-            for case in &prong.cases {
-                let SwitchCase::Single(ce) = case else {
-                    continue;
-                };
-                let EvalFlow::Value(tag) = self.eval_expr_flow(file, cid, frame, *ce, u.tag_ty)
-                else {
-                    continue;
-                };
+            for &(at, ref tag) in &checked[index].values {
                 let Some(i) = u.field_with_tag(&self.types, &tag.val) else {
                     continue;
                 };
                 let place = self.types.field_place(attrs, cond.ty, i);
                 let fptr = self.types.place_ptr(u.fields[i].ty, place);
-                let at = self.expr_span(file, *ce);
                 result.ty =
                     self.peer_type_at(file, prong.span, (result.ty, None), (fptr, Some(at)));
             }
@@ -1056,7 +1052,7 @@ impl Sema {
         cid: ContainerId,
         frame: &mut EvalFrame,
         (cond_expr, place): (ExprId, Option<ComptimePlace>),
-        prongs: &[SwitchProng],
+        (prongs, checked): (&[SwitchProng], &[CheckedProng]),
         cur_cond: TypedComptime,
         target_ty: Option<TypeId>,
     ) -> EvalFlow {
@@ -1065,61 +1061,12 @@ impl Sema {
             self.err(file, span, "unable to resolve comptime value");
             return EvalFlow::Err;
         }
-        let case_target = match self.types.get(cur_cond.ty) {
-            TypeKind::Union(u) if !self.types.is_packed(cur_cond.ty) => u.tag_ty,
-            TypeKind::ErrorSet(_) => Some(TypeId::ANYERROR),
-            _ => Some(cur_cond.ty),
-        };
-        let mut matched: Option<&SwitchProng> = None;
-        let mut else_prong: Option<&SwitchProng> = None;
-        for p in prongs {
-            if p.is_else {
-                else_prong = Some(p);
-                continue;
-            }
-            for case in &p.cases {
-                match case {
-                    SwitchCase::Single(ce) => {
-                        if let EvalFlow::Value(cv) =
-                            self.eval_expr_flow(file, cid, frame, *ce, case_target)
-                            && self.comptime_eq(&cur_cond, &cv)
-                        {
-                            matched = Some(p);
-                            break;
-                        }
-                    }
-                    SwitchCase::Range(lo_e, hi_e) => {
-                        if let (EvalFlow::Value(lo), EvalFlow::Value(hi)) = (
-                            self.eval_expr_flow(file, cid, frame, *lo_e, None),
-                            self.eval_expr_flow(file, cid, frame, *hi_e, None),
-                        ) && let (Some(v), Some(a), Some(b)) = (
-                            switch_value(&self.types, &cur_cond.val, cur_cond.ty),
-                            switch_value(&self.types, &lo.val, lo.ty),
-                            switch_value(&self.types, &hi.val, hi.ty),
-                        ) && a <= v
-                            && v <= b
-                        {
-                            matched = Some(p);
-                            break;
-                        }
-                    }
-                    SwitchCase::Unnamed => {
-                        if self.types.is_unnamed_enum_value(cur_cond.ty, &cur_cond.val) {
-                            matched = Some(p);
-                            break;
-                        }
-                    }
-                }
-            }
-            if matched.is_some() {
-                break;
-            }
-        }
-        let Some(prong) = matched.or(else_prong) else {
+        let Some(idx) = self.chosen_prong(checked, &cur_cond) else {
             let span = self.expr_span(file, cond_expr);
             self.err(file, span, "no matching switch prong at comptime");
             return EvalFlow::Err;
         };
+        let prong = &prongs[idx];
         frame.push_scope();
         if let Some(ref cap) = prong.capture
             && cap.name != "_"
@@ -1128,7 +1075,7 @@ impl Sema {
                 (file, cid),
                 frame,
                 (cond_expr, place),
-                prongs,
+                (checked, idx),
                 prong,
                 &cur_cond,
             );
@@ -1137,14 +1084,7 @@ impl Sema {
         if let Some(tcap) = prong.tag_capture.as_ref().map(|c| &c.name)
             && tcap != "_"
         {
-            let tag_val = match (&cur_cond.val, self.types.get(cur_cond.ty).clone()) {
-                (ComptimeVal::Union { field_idx, .. }, TypeKind::Union(u)) => {
-                    let tty = u.tag_ty.unwrap_or(TypeId::COMPTIME_INT);
-                    let tag = u.fields.get(*field_idx).map(|f| f.tag().clone());
-                    TypedComptime::new(tty, tag.unwrap_or(ComptimeVal::Undef))
-                }
-                _ => cur_cond.clone(),
-            };
+            let tag_val = self.switch_tag(&cur_cond);
             frame.insert(tcap.clone(), LocalSlot::Const(tag_val));
         }
         let res = self.eval_expr_flow(file, cid, frame, prong.body, target_ty);

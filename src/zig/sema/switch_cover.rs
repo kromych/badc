@@ -7,13 +7,15 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::zig::ast::{ExprKind, StmtKind, SwitchCase, SwitchProng};
+use crate::zig::ast::{ExprId, ExprKind, StmtKind, SwitchCase, SwitchProng};
 use crate::zig::span::Span;
-use crate::zig::types::{TypeId, TypeKind};
+use crate::zig::types::{ContainerId, FileId, TypeId, TypeKind};
 
-use super::body::FnAnalyzer;
-use super::comptime_val::tag_value;
+use super::comptime_val::{
+    ComptimeVal, TypedComptime, switch_value, tag_value, unnamed_enum_ranges,
+};
 use super::eval::EvalEnv;
+use super::{EvalSite, Sema};
 use crate::badc_codegen::bigint::BigInt;
 
 /// The values a `switch` operand type takes, as the validation sees them.
@@ -28,24 +30,171 @@ enum Domain {
     Unchecked,
 }
 
-impl FnAnalyzer<'_> {
-    /// Reports a value two prongs name, a value no prong handles, and an
-    /// `else` that handles no value.
-    pub(super) fn validate_switch(
+/// The checked items of one prong, shared by coverage checking,
+/// comptime dispatch and the ranges emitted for runtime dispatch.
+#[derive(Default)]
+pub(super) struct CheckedProng {
+    pub(super) values: Vec<(Span, TypedComptime)>,
+    pub(super) ranges: Vec<(BigInt, BigInt)>,
+    unnamed: bool,
+    otherwise: bool,
+}
+
+impl Sema {
+    pub(super) fn check_switch_items(
         &mut self,
+        site: EvalSite,
         cond_ty: TypeId,
         prongs: &[SwitchProng],
         env: &EvalEnv,
+    ) -> Vec<CheckedProng> {
+        let EvalSite { file, cid, span } = site;
+        let mut check = SwitchCheck {
+            sema: self,
+            file,
+            cid,
+        };
+        let Some(ty) = check.switch_tag_type(cond_ty, span) else {
+            return Vec::new();
+        };
+        let domain = check.switch_domain(ty);
+        let mut covered = Vec::new();
+        let checked = prongs
+            .iter()
+            .map(|p| {
+                let mut arm = CheckedProng {
+                    otherwise: p.is_else,
+                    ..Default::default()
+                };
+                for item in &p.cases {
+                    let (at, range) = match *item {
+                        SwitchCase::Single(e) => {
+                            let Some(v) = check.switch_item(e, p.span, ty, env) else {
+                                continue;
+                            };
+                            let n = check.item_number(&v, ty);
+                            arm.values.push((check.sema.expr_span(file, e), v));
+                            (e, n.map(|v| (v.clone(), v)))
+                        }
+                        SwitchCase::Range(lo, hi) => {
+                            let a = check
+                                .switch_item(lo, p.span, ty, env)
+                                .and_then(|v| check.item_number(&v, ty));
+                            let b = check
+                                .switch_item(hi, p.span, ty, env)
+                                .and_then(|v| check.item_number(&v, ty));
+                            (lo, a.zip(b))
+                        }
+                        SwitchCase::Unnamed => {
+                            arm.unnamed = true;
+                            if let Some(ranges) = unnamed_enum_ranges(&check.sema.types, ty) {
+                                arm.ranges.extend(ranges);
+                            } else {
+                                let msg =
+                                    "'_' prong only allowed when switching on non-exhaustive enums";
+                                check.sema.err(file, p.span, msg);
+                            }
+                            continue;
+                        }
+                    };
+                    if let Some((lo, hi)) = range {
+                        if matches!(domain, Domain::Ints(_) | Domain::Named(..)) {
+                            if covered.iter().any(|(a, b)| lo <= *b && *a <= hi) {
+                                let at = check.sema.expr_span(file, at);
+                                check.sema.err(file, at, "duplicate switch value");
+                            }
+                            covered.push((lo.clone(), hi.clone()));
+                        }
+                        arm.ranges.push((lo, hi));
+                    }
+                }
+                arm
+            })
+            .collect();
+        check.validate_switch(cond_ty, ty, domain, prongs, &covered, span);
+        checked
+    }
+
+    pub(super) fn chosen_prong(
+        &self,
+        arms: &[CheckedProng],
+        cond: &TypedComptime,
+    ) -> Option<usize> {
+        let value = switch_value(&self.types, &cond.val, cond.ty);
+        arms.iter()
+            .position(|arm| {
+                arm.unnamed && self.types.is_unnamed_enum_value(cond.ty, &cond.val)
+                    || arm.values.iter().any(|(_, v)| self.comptime_eq(cond, v))
+                    || value
+                        .as_ref()
+                        .is_some_and(|n| arm.ranges.iter().any(|(a, b)| a <= n && n <= b))
+            })
+            .or_else(|| arms.iter().position(|arm| arm.otherwise))
+    }
+
+    pub(super) fn switch_tag(&self, cond: &TypedComptime) -> TypedComptime {
+        match (&cond.val, self.types.get(cond.ty)) {
+            (ComptimeVal::Union { field_idx, .. }, TypeKind::Union(u)) => {
+                let tag = u.fields.get(*field_idx).map(|f| f.tag().clone());
+                TypedComptime::new(
+                    u.tag_ty.unwrap_or(TypeId::COMPTIME_INT),
+                    tag.unwrap_or(ComptimeVal::Undef),
+                )
+            }
+            _ => cond.clone(),
+        }
+    }
+}
+
+struct SwitchCheck<'a> {
+    sema: &'a mut Sema,
+    file: FileId,
+    cid: ContainerId,
+}
+
+impl SwitchCheck<'_> {
+    fn switch_item(
+        &mut self,
+        e: ExprId,
+        span: Span,
+        ty: TypeId,
+        env: &EvalEnv,
+    ) -> Option<TypedComptime> {
+        let item_ty = match self.sema.types.get(ty) {
+            TypeKind::ErrorSet(_) => TypeId::ANYERROR,
+            _ => ty,
+        };
+        let cv = self
+            .sema
+            .eval_comptime_expr(self.file, self.cid, env, e, Some(item_ty))?;
+        Some(self.sema.coerce_comptime(self.file, span, cv, item_ty))
+    }
+
+    fn item_number(&mut self, cv: &TypedComptime, ty: TypeId) -> Option<BigInt> {
+        if self.sema.types.is_packed(ty) {
+            let backing = self.sema.types.backing_int_of(ty)?;
+            let bits = self.sema.comptime_bitcast(cv.clone(), backing);
+            return switch_value(&self.sema.types, &bits.val, backing);
+        }
+        switch_value(&self.sema.types, &cv.val, ty)
+    }
+
+    /// Reports a value two prongs name, a value no prong handles, and an
+    /// `else` that handles no value.
+    fn validate_switch(
+        &mut self,
+        cond_ty: TypeId,
+        ty: TypeId,
+        domain: Domain,
+        prongs: &[SwitchProng],
+        covered: &[(BigInt, BigInt)],
         span: Span,
     ) {
         let else_prong = prongs.iter().find(|p| p.is_else);
         let under_prong =
             (prongs.iter()).find(|p| p.cases.iter().any(|c| matches!(c, SwitchCase::Unnamed)));
         let has_under = under_prong.is_some();
-        let Some(ty) = self.switch_tag_type(cond_ty, span) else {
-            return;
-        };
-        let msg = match self.switch_domain(ty) {
+        let msg = match domain {
             Domain::Unchecked => return,
             Domain::Invalid => format!("invalid switch operand type '{}'", self.type_name(cond_ty)),
             Domain::ElseRequired if else_prong.is_none() => {
@@ -72,7 +221,6 @@ impl FnAnalyzer<'_> {
                     return self.sema.err_with_notes(self.file, span, msg, notes);
                 }
                 let open = open && !union;
-                let covered = self.switch_items(prongs, ty, env);
                 let missing: Vec<(Span, String)> = (names.iter())
                     .filter(|(v, _)| !covered.iter().any(|(lo, hi)| lo <= v && v <= hi))
                     .map(|(_, n)| (span, format!("unhandled {what}: '{n}'")))
@@ -101,8 +249,7 @@ impl FnAnalyzer<'_> {
                 }
             }
             Domain::Ints(bounds) => {
-                let covered = self.switch_items(prongs, ty, env);
-                let spans = bounds.is_some_and(|b| ranges_span(&covered, &b));
+                let spans = bounds.is_some_and(|b| ranges_span(covered, &b));
                 match else_prong {
                     Some(p) if spans => {
                         let msg = "unreachable else prong; all cases already handled";
@@ -166,32 +313,6 @@ impl FnAnalyzer<'_> {
             TypeKind::Float { .. } | TypeKind::ComptimeFloat => Domain::Invalid,
             _ => Domain::Unchecked,
         }
-    }
-
-    /// The values the items and ranges of `prongs` name, reporting each
-    /// value named twice; `_` takes the values the others leave.
-    fn switch_items(
-        &mut self,
-        prongs: &[SwitchProng],
-        ty: TypeId,
-        env: &EvalEnv,
-    ) -> Vec<(BigInt, BigInt)> {
-        let mut seen: Vec<(BigInt, BigInt)> = Vec::new();
-        for p in prongs.iter().filter(|p| !p.is_else) {
-            for c in &p.cases {
-                let (SwitchCase::Single(e) | SwitchCase::Range(e, _)) = c else {
-                    continue;
-                };
-                let at = self.expr_span(*e);
-                for (lo, hi) in self.switch_case_ranges(c, p.span, ty, env) {
-                    if seen.iter().any(|(a, b)| lo <= *b && *a <= hi) {
-                        self.sema.err(self.file, at, "duplicate switch value");
-                    }
-                    seen.push((lo, hi));
-                }
-            }
-        }
-        seen
     }
 
     /// Whether an `else` body is one Zig allows after every error is

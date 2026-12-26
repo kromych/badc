@@ -1,8 +1,8 @@
 //! Switch dispatch, prong coverage, and payload captures.
 
+use super::super::EvalSite;
 use super::super::Peer;
 use super::super::comptime_val::*;
-use super::super::eval::EvalEnv;
 use super::{
     FnAnalyzer, LocalEntry, MAX_INLINE_PRONG_VALUES, ResultLoc, Scope, SwitchArmOperand,
     take_sole_constant,
@@ -68,63 +68,61 @@ impl<'a> FnAnalyzer<'a> {
                 )
             })
         });
-        if !is_loop && let Some(cv) = self.try_eval_comptime(cond_expr, None) {
-            let env = self.current_comptime_env();
-            self.validate_switch(cv.ty, prongs, &env, span);
-            let taken = self.comptime_prong(&cv, prongs);
-            if let Some(p) = taken.map(|i| &prongs[i]) {
-                let lid = label.map(|_| self.sema.fresh_label());
-                let mut sc = Scope::new();
-                if let (Some(name), Some(id)) = (label, lid) {
-                    sc.label = Some((String::from(name), id));
-                    sc.break_rl = rl.clone();
-                }
-                self.scopes.push(sc);
-                if let Some(ref cap) = p.capture
-                    && cap.name != "_"
-                {
-                    let mut frame = super::super::eval::EvalFrame::new(&env);
-                    let cap_v = self.sema.switch_payload(
-                        (self.file, self.cid),
-                        &mut frame,
-                        (cond_expr, None),
-                        prongs,
-                        p,
-                        &cv,
-                    );
-                    self.bind_local(cap.name.clone(), LocalEntry::Comptime(cap_v));
-                }
-                if let Some(tname) = p.tag_capture.as_ref().map(|c| &c.name)
-                    && tname != "_"
-                {
-                    let tag_v = match (&cv.val, self.sema.types.get(cv.ty)) {
-                        (ComptimeVal::Union { field_idx, .. }, TypeKind::Union(u)) => {
-                            let tag = u.fields.get(*field_idx).map(|f| f.tag().clone());
-                            TypedComptime::new(
-                                u.tag_ty.unwrap_or(TypeId::COMPTIME_INT),
-                                tag.unwrap_or(ComptimeVal::Undef),
-                            )
-                        }
-                        _ => cv.clone(),
-                    };
-                    self.bind_local(tname.clone(), LocalEntry::Comptime(tag_v));
-                }
-                let res = self.check_expr_rl(p.body, rl);
-                let popped = self.scopes.pop().unwrap();
-                return match lid.filter(|_| !popped.breaks.is_empty()) {
-                    Some(id) => {
-                        let mut peers = popped.breaks;
-                        peers.push((res.ty, Some(res.span)));
-                        let ty = self.merge_peers(rl, span, peers).unwrap_or(TypeId::VOID);
-                        self.labeled_value(id, ty, res, span)
-                    }
-                    None => res,
-                };
-            }
-        }
-
         let cond = self.check_expr(cond_expr, None);
         let cond_ty = cond.ty;
+        let env = self.current_comptime_env();
+        let site = EvalSite {
+            file: self.file,
+            cid: self.cid,
+            span,
+        };
+        let checked = self.sema.check_switch_items(site, cond_ty, prongs, &env);
+        if !is_loop
+            && let Some(cv) = self.known_operand(&cond)
+            && let Some(index) = self.sema.chosen_prong(&checked, &cv)
+        {
+            let p = &prongs[index];
+            let lid = label.map(|_| self.sema.fresh_label());
+            let mut sc = Scope::new();
+            if let (Some(name), Some(id)) = (label, lid) {
+                sc.label = Some((String::from(name), id));
+                sc.break_rl = rl.clone();
+            }
+            self.scopes.push(sc);
+            if let Some(ref cap) = p.capture
+                && cap.name != "_"
+            {
+                let mut frame = super::super::eval::EvalFrame::new(&env);
+                let cap_v = self.sema.switch_payload(
+                    (self.file, self.cid),
+                    &mut frame,
+                    (cond_expr, None),
+                    (&checked, index),
+                    p,
+                    &cv,
+                );
+                self.bind_local(cap.name.clone(), LocalEntry::Comptime(cap_v));
+            }
+            if let Some(tname) = p.tag_capture.as_ref().map(|c| &c.name)
+                && tname != "_"
+            {
+                let tag_v = self.sema.switch_tag(&cv);
+                self.bind_local(tname.clone(), LocalEntry::Comptime(tag_v));
+            }
+            let res = self.check_expr_rl(p.body, rl);
+            let popped = self.scopes.pop().unwrap();
+            let result = match lid.filter(|_| !popped.breaks.is_empty()) {
+                Some(id) => {
+                    let mut peers = popped.breaks;
+                    peers.push((res.ty, Some(res.span)));
+                    let ty = self.merge_peers(rl, span, peers).unwrap_or(TypeId::VOID);
+                    self.labeled_value(id, ty, res, span)
+                }
+                None => res,
+            };
+            return Self::after_operand(cond, result);
+        }
+
         let tag = match self.sema.types.get(cond_ty) {
             TypeKind::Union(u) => u.tag_ty,
             _ => None,
@@ -191,8 +189,6 @@ impl<'a> FnAnalyzer<'a> {
             self.scopes.push(sc);
         }
 
-        let env = self.current_comptime_env();
-        self.validate_switch(cond_ty, prongs, &env, span);
         let mut cases = Vec::new();
         let mut else_hir = None;
         let arm = SwitchArmOperand {
@@ -203,12 +199,12 @@ impl<'a> FnAnalyzer<'a> {
             covered: &[],
         };
         let mut else_prong = None;
-        for p in prongs {
+        for (p, arm_cases) in prongs.iter().zip(checked) {
             if p.is_else {
                 else_prong = Some(p);
                 continue;
             }
-            let ranges = self.switch_prong_ranges(p, tag_ty, &env);
+            let ranges = arm_cases.ranges;
             let arms: Vec<Vec<(BigInt, BigInt)>> = if p.is_inline {
                 self.inline_prong_values(&ranges, p.span)
                     .into_iter()
@@ -380,68 +376,6 @@ impl<'a> FnAnalyzer<'a> {
             ty,
             span,
         }
-    }
-
-    /// The operand values a prong's cases name, as inclusive ranges of the
-    /// tag type's integer representation.
-    fn switch_prong_ranges(
-        &mut self,
-        p: &SwitchProng,
-        tag_ty: TypeId,
-        env: &EvalEnv,
-    ) -> Vec<(BigInt, BigInt)> {
-        (p.cases.iter())
-            .flat_map(|c| self.switch_case_ranges(c, p.span, tag_ty, env))
-            .collect()
-    }
-
-    pub(in crate::zig::sema) fn switch_case_ranges(
-        &mut self,
-        c: &SwitchCase,
-        span: Span,
-        tag_ty: TypeId,
-        env: &EvalEnv,
-    ) -> Vec<(BigInt, BigInt)> {
-        match c {
-            SwitchCase::Single(ce) => (self.switch_item(*ce, span, tag_ty, env))
-                .map(|v| vec![(v.clone(), v)])
-                .unwrap_or_default(),
-            SwitchCase::Range(lo_e, hi_e) => {
-                let lo = self.switch_item(*lo_e, span, tag_ty, env);
-                let hi = self.switch_item(*hi_e, span, tag_ty, env);
-                lo.zip(hi).into_iter().collect()
-            }
-            SwitchCase::Unnamed => match unnamed_enum_ranges(&self.sema.types, tag_ty) {
-                Some(r) => r,
-                None => {
-                    let msg = "'_' prong only allowed when switching on non-exhaustive enums";
-                    self.sema.err(self.file, span, msg);
-                    Vec::new()
-                }
-            },
-        }
-    }
-
-    /// The value of the switch item `e`, coerced to the operand type.
-    fn switch_item(
-        &mut self,
-        e: ExprId,
-        span: Span,
-        tag_ty: TypeId,
-        env: &EvalEnv,
-    ) -> Option<BigInt> {
-        let item_ty = match self.sema.types.get(tag_ty) {
-            TypeKind::ErrorSet(_) => TypeId::ANYERROR,
-            _ => tag_ty,
-        };
-        let cv = (self.sema).eval_comptime_expr(self.file, self.cid, env, e, Some(item_ty))?;
-        let cv = self.sema.coerce_comptime(self.file, span, cv, item_ty);
-        if self.sema.types.is_packed(tag_ty) {
-            let backing = self.sema.types.backing_int_of(tag_ty)?;
-            let bits = self.sema.comptime_bitcast(cv, backing);
-            return switch_value(&self.sema.types, &bits.val, backing);
-        }
-        switch_value(&self.sema.types, &cv.val, tag_ty)
     }
 
     /// The values an `inline else` prong is analyzed with, as Zig's

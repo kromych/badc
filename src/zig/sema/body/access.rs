@@ -168,13 +168,28 @@ impl<'a> FnAnalyzer<'a> {
         // First check if `base_expr` is a comptime type / namespace (e.g. `std.math.pi`, `MyEnum.foo`)
         // or a comptime value (e.g. `f.value` on `std.builtin.Type.EnumField` in `inline for`).
         if let Some(mut cv) = self.try_eval_comptime(base_expr, None) {
-            // A single-item pointer to a type reaches the type's declarations.
+            // A single-item pointer to a type reaches its declarations. A
+            // field read through an inline capture also has a known value
+            // when the pointer addresses immutable comptime data.
             if let TypeKind::Pointer(p) = self.sema.types.get(cv.ty)
                 && p.size == PtrSize::One
-                && p.child == TypeId::TYPE
-                && let Some(v) = self.sema.read_comptime_ptr(&cv.val, TypeId::TYPE)
+                && (p.child == TypeId::TYPE
+                    || access == Access::Value
+                        && !p.is_volatile
+                        && matches!(
+                            self.sema.types.get(p.child),
+                            TypeKind::Struct(_) | TypeKind::Union(_)
+                        )
+                        && match &cv.val {
+                            ComptimeVal::Ptr(ComptimePtr::Const { .. }) => true,
+                            ComptimeVal::Ptr(ComptimePtr::Slot { slot, .. }) => {
+                                self.sema.heap.is_const(*slot)
+                            }
+                            _ => false,
+                        })
+                && let Some(v) = self.sema.read_comptime_ptr(&cv.val, p.child)
             {
-                cv = TypedComptime::new(TypeId::TYPE, v);
+                cv = TypedComptime::new(p.child, v);
             }
             if cv.ty == TypeId::TYPE {
                 if let Some(target_t) = cv.val.as_type() {

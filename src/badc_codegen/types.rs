@@ -30,6 +30,7 @@ use crate::badc_codegen::ir::LoadKind;
 pub(crate) use crate::badc_codegen::layout::round_up;
 use crate::badc_codegen::simd::SveElem;
 use crate::badc_codegen::types;
+use alloc::boxed::Box;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -1992,6 +1993,25 @@ pub struct StructDef {
     /// A tagged union: field 0 is the tag, an enumeration whose constant
     /// named like a later field is the tag value that selects it.
     pub tagged: bool,
+    /// The ordinal corresponding to bit zero, the domain size, and the
+    /// spelling of a packed set's members. Only set types need these.
+    pub debug_set: Option<Box<SetInfo>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SetInfo {
+    pub low: i128,
+    pub count: usize,
+    pub element: SetElement,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum SetElement {
+    Integer,
+    Boolean,
+    Char,
+    /// Index of the base enumeration's tag in the unit's struct table.
+    Enum(usize),
 }
 
 /// An ACLE SVE type: a scalable vector, or the predicate `svbool_t`.
@@ -2094,6 +2114,7 @@ impl StructDef {
             string_view: false,
             spelled_name: false,
             tagged: false,
+            debug_set: None,
         }
     }
 

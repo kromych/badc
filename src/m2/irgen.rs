@@ -227,8 +227,9 @@ struct ModuleIrGen<'a> {
 
 impl<'a> ModuleIrGen<'a> {
     fn new(typed: &'a TypedProgram, target: Target, runtime_checks: bool) -> Self {
-        let dwarf = M2DwarfBuilder::from_program(typed);
+        let mut dwarf = M2DwarfBuilder::from_program(typed);
         let abi = AbiTypes::new(&typed.types, &dwarf, target);
+        dwarf.describe_sets(&typed.types);
         Self {
             typed,
             files: SourceFiles::new(&[]),

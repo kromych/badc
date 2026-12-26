@@ -1,6 +1,7 @@
 //! The debug description of a Modula-2 program: its record and enumeration
 //! types as `StructDef` / `EnumDef`, and its objects' types and variables.
 
+use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
@@ -12,7 +13,7 @@ use crate::badc_backend::debug_info::{
 use crate::badc_codegen::program::VariableInfo;
 use crate::badc_codegen::symbol::{Symbol, SymbolClass};
 use crate::badc_codegen::types::Ty;
-use crate::badc_codegen::types::{EnumDef, StructDef, StructField};
+use crate::badc_codegen::types::{EnumDef, SetElement, SetInfo, StructDef, StructField};
 use crate::badc_codegen::types::{UNSIGNED_BIT, enum_ty, struct_ty_for};
 
 use super::hir::{TypedProc, TypedProgram};
@@ -28,6 +29,7 @@ pub(crate) struct M2DwarfBuilder {
     type_to_struct_id: BTreeMap<M2TypeId, usize>,
     type_to_enum_id: BTreeMap<M2TypeId, usize>,
     results: BTreeMap<M2TypeId, (i64, Option<u32>)>,
+    pending_sets: Vec<M2TypeId>,
 }
 
 /// A procedure's storage of a parameter or local: its frame slot and the
@@ -55,6 +57,7 @@ fn referenced_types(program: &TypedProgram) -> BTreeSet<M2TypeId> {
         }
         match &program.types.get(ty).kind {
             M2TypeKind::Pointer { target } => pending.push(*target),
+            M2TypeKind::Set { base, .. } => pending.push(*base),
             M2TypeKind::Array { elem, .. } | M2TypeKind::OpenArray { elem, .. } => {
                 pending.push(*elem);
             }
@@ -79,6 +82,7 @@ impl M2DwarfBuilder {
             type_to_struct_id: BTreeMap::new(),
             type_to_enum_id: BTreeMap::new(),
             results: BTreeMap::new(),
+            pending_sets: Vec::new(),
         };
         for tid in types.ids() {
             let t = types.get(tid);
@@ -101,6 +105,7 @@ impl M2DwarfBuilder {
                     sd.spelled_name = true;
                     me.structs.push(sd);
                 }
+                M2TypeKind::Set { .. } if referenced.contains(&tid) => me.pending_sets.push(tid),
                 M2TypeKind::Enum { variants, width } => {
                     let underlying = int_tag(width.bytes(), false);
                     let sid = me.structs.len();
@@ -132,6 +137,54 @@ impl M2DwarfBuilder {
             me.structs[sid].fields = fields;
         }
         me
+    }
+
+    /// Add a distinct tag for each set after ABI classification has taken
+    /// the integer or word-array representation it needs. A tag follows
+    /// the set through arrays, records, and pointer dereferences.
+    pub(crate) fn describe_sets(&mut self, types: &TypeTable) {
+        if self.pending_sets.is_empty() {
+            return;
+        }
+        for tid in core::mem::take(&mut self.pending_sets) {
+            let t = types.get(tid);
+            let M2TypeKind::Set {
+                base, low, high, ..
+            } = t.kind
+            else {
+                unreachable!()
+            };
+            let elem = types.base_type(base);
+            let element = match types.get(elem).kind {
+                M2TypeKind::Enum { .. } => SetElement::Enum(self.type_to_enum_id[&elem]),
+                M2TypeKind::Boolean => SetElement::Boolean,
+                M2TypeKind::Char => SetElement::Char,
+                _ => SetElement::Integer,
+            };
+            let mut sd = StructDef::empty(
+                spell(types, tid, 0),
+                t.size as usize,
+                t.align as usize,
+                false,
+            );
+            sd.spelled_name = true;
+            sd.debug_set = Some(Box::new(SetInfo {
+                low,
+                count: (high - low + 1) as usize,
+                element,
+            }));
+            let mut bits = StructField::plain(String::from("bits"), 0, 0);
+            self.object_type(types, tid).apply_to_field(&mut bits);
+            sd.is_array = bits.array_size > 0;
+            sd.fields.push(bits);
+            self.type_to_struct_id.insert(tid, self.structs.len());
+            self.structs.push(sd);
+        }
+        for (&tid, &sid) in &self.type_to_struct_id {
+            if matches!(types.get(tid).kind, M2TypeKind::Record { .. }) {
+                self.structs[sid].fields = self.build_struct_fields(types, tid);
+            }
+        }
     }
 
     /// The record and complex types with their structures' indices.

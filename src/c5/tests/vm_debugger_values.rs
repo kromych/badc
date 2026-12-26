@@ -1017,7 +1017,7 @@ fn modula2_captured_variables_show_in_their_procedures_frame() {
 /// Modula-2 values show the type their declaration names: a record or
 /// enumeration by its identifier, an anonymous record by its structure, a
 /// procedure variable as a function pointer; a multi-word set as its
-/// words, a variant record with each variant's fields, an open array
+/// members, a variant record with each variant's fields, an open array
 /// parameter as its elements up to its `HIGH`.
 #[cfg(feature = "modula2")]
 #[test]
@@ -1037,10 +1037,7 @@ fn modula2_values_show_their_declared_types() {
     );
     assert_eq!(g("Main.gOp").type_name, "int (*)(...)");
     assert_eq!(g("Main.gOp").value, "&Add");
-    assert_eq!(
-        g("Main.gBig").value,
-        format!("[{}, {}]", 1u64 << 1, 1u64 << (70 - 64))
-    );
+    assert_eq!(g("Main.gBig").value, "{1, 70}");
     assert_eq!(g("Main.gZ").type_name, "COMPLEX");
     assert_eq!(g("Main.gZ").value, "{ re = 1.5, im = -2 }");
     assert_eq!(g("Main.gIdx").value, "4");

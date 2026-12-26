@@ -48,3 +48,52 @@ END Main.";
     assert_eq!(b.value, "[[3, 0, 0], [5, 0, 7]]");
     assert_eq!(b.children[1].children[2].value, "7");
 }
+
+#[test]
+fn sets_show_members_in_ordinal_order_within_the_declared_range() {
+    let src = "MODULE Main;
+TYPE Color = (Red, Green, Blue);
+     Palette = SET OF Color;
+     Small = PACKEDSET OF [-3..3];
+     Wide = SET OF [5..99];
+     Letters = SET OF CHAR;
+     Box = RECORD colors: Palette; flags: Small END;
+VAR boxes: ARRAY [0..1] OF Box; wide: Wide; letters: Letters; result: BOOLEAN;
+BEGIN
+  boxes[1].colors := Palette{Blue, Red};
+  boxes[1].flags := Small{-3, 0, 3};
+  wide := Wide{99, 68, 69, 5};
+  letters := Letters{'z', 'a'};
+  result := Red IN boxes[1].colors
+END Main.";
+    let vars = variables_at(src, "result :=");
+    let wide = named(&vars.globals, "Main.wide");
+    assert_eq!(wide.type_name, "Wide");
+    assert_eq!(wide.value, "{5, 68, 69, 99}");
+    assert_eq!(named(&vars.globals, "Main.letters").value, "{'a', 'z'}");
+    let boxes = &named(&vars.globals, "Main.boxes").children;
+    assert_eq!(named(&boxes[0].children, "colors").value, "{}");
+    assert_eq!(named(&boxes[1].children, "colors").value, "{Red, Blue}");
+    assert_eq!(named(&boxes[1].children, "flags").value, "{-3, 0, 3}");
+}
+
+#[test]
+fn set_parameters_and_locals_keep_previews_bounded() {
+    let src = "MODULE Main;
+TYPE Wide = SET OF [5..99]; Switches = SET OF BOOLEAN;
+VAR result: BOOLEAN;
+PROCEDURE Check(s: Wide);
+VAR flags: Switches;
+BEGIN
+  flags := Switches{TRUE};
+  result := 42 IN s
+END Check;
+BEGIN Check(Wide{5..99}) END Main.";
+    let vars = variables_at(src, "result :=");
+    let s = named(&vars.params, "s");
+    assert_eq!(s.value, "{5, 6, 7, 8, 9, 10, ... (95)}");
+    assert_eq!(s.children.len(), 65);
+    assert_eq!(s.children[63].value, "68");
+    assert_eq!(s.children[64].name, "... (31 more)");
+    assert_eq!(named(&vars.locals, "flags").value, "{TRUE}");
+}

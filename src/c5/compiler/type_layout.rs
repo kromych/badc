@@ -379,6 +379,7 @@ impl Compiler {
             string_view: false,
             spelled_name: false,
             tagged: false,
+            debug_set: None,
         });
         struct_ty_for(self.structs.len() - 1)
     }
@@ -504,6 +505,7 @@ impl Compiler {
             string_view: false,
             spelled_name: false,
             tagged: false,
+            debug_set: None,
         });
         struct_ty_for(self.structs.len() - 1)
     }
@@ -701,6 +703,7 @@ impl Compiler {
             string_view: false,
             spelled_name: false,
             tagged: false,
+            debug_set: None,
         });
         struct_ty_for(self.structs.len() - 1)
     }
@@ -796,6 +799,7 @@ impl Compiler {
             string_view: false,
             spelled_name: false,
             tagged: false,
+            debug_set: None,
         });
         struct_ty_for(self.structs.len() - 1)
     }

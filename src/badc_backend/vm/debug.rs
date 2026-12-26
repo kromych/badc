@@ -21,7 +21,7 @@ use crate::badc_codegen::softfp;
 use crate::badc_codegen::target::{LongDoubleKind, Target};
 use crate::badc_codegen::types;
 use crate::badc_codegen::types::Ty;
-use crate::badc_codegen::types::{EnumDef, StructDef, StructField, SveType};
+use crate::badc_codegen::types::{EnumDef, SetElement, SetInfo, StructDef, StructField, SveType};
 
 const MAX_DISPLAY_ELEMS: usize = 64;
 const MAX_DISPLAY_FIELDS: usize = 64;
@@ -1670,6 +1670,17 @@ impl<H: Host> VmDebugger<H> {
             let sid = types::struct_id_of(bare);
             let structs = self.unit_structs(unit_idx);
             if let Some(sd) = structs.get(sid) {
+                if let Some(set) = sd.debug_set.as_deref() {
+                    return decode_set(
+                        name,
+                        &sd.name,
+                        addr,
+                        set,
+                        self.unit_enums(unit_idx),
+                        mem,
+                        budget,
+                    );
+                }
                 if sd.name == "__int128" {
                     return self.decode_int128(name, unit_idx, addr, ty, mem);
                 }
@@ -2447,6 +2458,75 @@ fn format_lane(bytes: &[u8], kind: Option<SveElem>) -> String {
         (Some(SveElem::Float), 8) => f64::from_le_bytes(bytes.try_into().unwrap()).to_string(),
         _ => format!("{:#x}", read_unsigned_int(bytes)),
     }
+}
+
+/// A set stores the lowest ordinal in the low bit of its first byte.
+/// Ignore unused bits in its final word and bound dense previews just
+/// as for arrays.
+fn decode_set(
+    name: &str,
+    type_name: &str,
+    addr: usize,
+    set: &SetInfo,
+    enums: &[EnumDef],
+    mem: &Memory,
+    budget: &mut usize,
+) -> DebugVar {
+    let Some(bytes) = mem.peek_bytes(addr, set.count.div_ceil(8)) else {
+        return DebugVar::leaf(name, type_name, "<unreadable>", Some(addr));
+    };
+    let variants = match set.element {
+        SetElement::Enum(id) => enums.iter().find(|e| e.tag_id == Some(id)),
+        _ => None,
+    };
+    let mut members = Vec::new();
+    let mut total = 0;
+    for (i, &byte) in bytes.iter().enumerate() {
+        let mut mask = byte;
+        while mask != 0 {
+            let bit = 8 * i + mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            if bit >= set.count {
+                break;
+            }
+            total += 1;
+            if members.len() >= MAX_DISPLAY_ELEMS {
+                continue;
+            }
+            let ordinal = set.low + bit as i128;
+            let value = match set.element {
+                SetElement::Integer => None,
+                SetElement::Boolean => {
+                    Some(if ordinal == 0 { "FALSE" } else { "TRUE" }.to_string())
+                }
+                SetElement::Char => u8::try_from(ordinal).ok().and_then(format_char_literal),
+                SetElement::Enum(_) => variants
+                    .and_then(|e| e.constants.get(ordinal as usize))
+                    .map(|(s, _)| s.clone()),
+            };
+            members.push(value.unwrap_or_else(|| ordinal.to_string()));
+        }
+    }
+    let head = members.len().min(MAX_SUMMARY_ELEMS);
+    let mut value = members[..head].join(", ");
+    if total > head {
+        value.push_str(&format!(", ... ({total})"));
+    }
+    let mut var = DebugVar::leaf(name, type_name, format!("{{{value}}}"), Some(addr));
+    for (i, value) in members.into_iter().take(*budget).enumerate() {
+        var.children
+            .push(DebugVar::leaf(format!("[{i}]"), "", value, None));
+    }
+    *budget -= var.children.len();
+    if total > var.children.len() {
+        var.children.push(DebugVar::leaf(
+            format!("... ({} more)", total - var.children.len()),
+            "",
+            "",
+            None,
+        ));
+    }
+    var
 }
 
 fn valid_array_dims(dims: &[i64], array_size: i64) -> bool {

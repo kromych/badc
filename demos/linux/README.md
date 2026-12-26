@@ -187,13 +187,19 @@ python3 demos/linux/timing_report.py /tmp/cost.json
 `--mode both` times `-E` and `-c` over the same unit, so their difference
 isolates the post-preprocessor cost with no instrumentation at all.
 
-`--time-passes` adds the per-pass breakdown, read from the `pass:` lines a
-`--features codegen_test` build writes to stderr under `BADC_TIME_PASSES`.
-The timers do not cover every instruction the process executes, so the report
-states the uninstrumented remainder as its own line rather than folding it
-into a pass. A label marked `[nested]` times a region inside another timed
-pass; it is listed among the costliest passes and kept out of the phase
-totals, so the columns still add up.
+`--time-passes` adds the per-pass breakdown from a compiler built with
+`cargo build --release --features full,codegen_test`. The pass timers measure
+elapsed time. The report divides by the summed wall time of successful
+invocations with timers and shows the number of such units. The difference
+is the uninstrumented remainder. A label marked `[nested]` times part of
+another pass. It appears in the individual ranking and is excluded from the
+phase totals. CPU time is reported separately.
+
+`-j1` runs one compiler process at a time. Add `--backend-threads 1` to run
+each lowering on a single thread too. Use `--source file.c --opt O` in
+place of `--kernel-dir` to measure a standalone translation unit. The
+[compile profile](compile-profile.md) gives the commands and results for
+SQLite and a generated export table.
 
 `--reference cc` compiles each unit with a second compiler as well, on the
 command kbuild recorded. That line carries work badc's rewritten flag set

@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Per-translation-unit cost measurement for a whole-kernel badc build.
+"""Per-translation-unit cost measurement for a kernel build or one C source.
 
 Replays the same corpus and the same badc command line as ``sweep.py``, but
 records cost rather than success: per unit wall time, user and system CPU,
 peak RSS, and the input sizes the cost should scale against. The output is a
 JSON record per unit, for distribution and scaling analysis.
+Use ``--source file.c --opt O`` to profile an independent translation unit
+without a kernel tree. It uses the same target and measurements.
 
 Three modes select what is timed:
 
@@ -168,7 +170,8 @@ def run_measured(cmd: list[str], cwd: Path, out_path: Path | None,
         "wall": wall,
         "utime": ru.ru_utime,
         "stime": ru.ru_stime,
-        "maxrss_kb": ru.ru_maxrss,
+        # Darwin reports bytes. Linux and the BSDs report KiB.
+        "maxrss_kb": ru.ru_maxrss // 1024 if sys.platform == "darwin" else ru.ru_maxrss,
         "rc": rc,
         "err": err[:400],
     }
@@ -179,11 +182,16 @@ def run_measured(cmd: list[str], cwd: Path, out_path: Path | None,
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--kernel-dir", type=Path, required=True)
+    inputs = ap.add_mutually_exclusive_group(required=True)
+    inputs.add_argument("--kernel-dir", type=Path)
+    inputs.add_argument("--source", type=Path,
+                        help="profile a standalone C file (default -O0)")
     ap.add_argument("--arch", choices=sorted(sweep.TARGETS),
                     default=sweep.host_arch())
     ap.add_argument("--badc")
     ap.add_argument("-j", "--jobs", type=int, default=1)
+    ap.add_argument("--backend-threads", type=int,
+                    help="limit badc's per-function parallelism in each job")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--stride", type=int, default=1,
                     help="measure every Nth unit of the sorted corpus; the "
@@ -220,10 +228,24 @@ def main(argv: list[str] | None = None) -> int:
                          "is build cost against build cost, not pass for pass.")
     args = ap.parse_args(argv)
 
+    if args.backend_threads is not None and args.backend_threads < 1:
+        ap.error("--backend-threads must be positive")
+    if args.reps < 1:
+        ap.error("--reps must be positive")
+    if args.source:
+        if args.reference:
+            ap.error("--reference requires the recorded commands from --kernel-dir")
+        if not args.source.is_file():
+            ap.error(f"source file not found: {args.source}")
+        if args.opt == "recorded":
+            args.opt = "O0"
+        kdir = args.source.resolve().parent
+        units = [(args.source.resolve().name, [])]
+    else:
+        kdir = args.kernel_dir.resolve()
+        units = collect_units(kdir)
     badc = sweep.resolve_badc(args.badc)
-    kdir = args.kernel_dir.resolve()
     target = sweep.TARGETS[args.arch]
-    units = collect_units(kdir)
     n_all = len(units)
     if args.only:
         units = [u for u in units if args.only in u[0]]
@@ -234,7 +256,8 @@ def main(argv: list[str] | None = None) -> int:
     if not units:
         sys.exit("linux timing: no compile commands found")
 
-    scratch = (args.scratch or (sweep.LINUX_DIR / ".work" / f"timing-{args.arch}"))
+    # The compiler runs in the input directory, which may differ from ours.
+    scratch = (args.scratch or (sweep.LINUX_DIR / ".work" / f"timing-{args.arch}")).resolve()
     scratch.mkdir(parents=True, exist_ok=True)
     log(f"badc={badc} target={target} units={len(units)}/{n_all} "
         f"stride={args.stride} jobs={args.jobs} mode={args.mode} "
@@ -245,7 +268,9 @@ def main(argv: list[str] | None = None) -> int:
         pass_env = dict(os.environ, BADC_TIME_PASSES="1")
 
     def flags_for(gcc_argv: list[str]) -> list[str]:
-        f = sweep.rewrite(gcc_argv)
+        f = sweep.rewrite(gcc_argv) if gcc_argv else []
+        if args.backend_threads:
+            f.append(f"--backend-threads={args.backend_threads}")
         if args.opt == "O0":
             f = [x for x in f if x != "-O"]
         elif args.opt == "O" and "-O" not in f:
@@ -330,15 +355,23 @@ def main(argv: list[str] | None = None) -> int:
         "mode": args.mode,
         "opt": args.opt,
         "jobs": args.jobs,
+        "backend_threads": args.backend_threads,
         "time_passes": bool(args.time_passes),
         "reference": args.reference or "",
         "badc": str(badc),
-        "kernel_dir": str(kdir),
+        "kernel_dir": str(kdir) if args.kernel_dir else "",
+        **({"source": str(args.source.resolve())} if args.source else {}),
         "wall_total": wall,
         "units": results,
     }))
     log(f"done: {len(results)} units, {ok} compiled, wall {wall:.1f}s, "
         f"full CPU {cpu:.1f}s, pp CPU {ppcpu:.1f}s -> {args.out}")
+    if args.source:
+        for stage in ("pp", "full"):
+            result = results[0].get(stage)
+            if result and result["rc"] != 0:
+                log(f"{args.source}: {stage} exited {result['rc']}: {result['err']}")
+                return 1
     return 0
 
 

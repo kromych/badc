@@ -338,12 +338,20 @@ the linked module's source-line locations. It pauses once at line 22 of
 from the live frame, and resumes. It checks every frame, both output
 streams and the exit status against an uninstrumented run.
 
+To measure a larger program, run `python3 demos/doom/setup.py` once to
+prepare the [headless benchmark](../demos/doom/README.md), then run
+`node playground/debug_probe/run.mjs --large`. The probe uses the same
+translation units, resolution and input data as the native smoke test.
+It replays the first demo, checks the frame hashes and game state, and
+stops at the first pixel in `hash_frame` to read the loop index and
+64-bit accumulator. The benchmark inputs stay local.
+
 The JSON report compares module sizes and frame times with the guards
-disabled. Both builds keep the same host import and omit debug sections.
-Ten alternating runs of 64 frames per build omit the first eight frames
-from timing. The suspended run is separate. The probe reads frame-backed
-`int` and `float` values at this stop. It does not track promoted locals,
-lexical lifetimes or individual statements sharing a source line.
+disabled. Both builds keep the same host imports and omit debug sections.
+Ten alternating runs per build measure 64 frame intervals each and omit
+the first eight from timing. The suspended run is separate. The probe
+reads frame-backed values and does not track promoted locals, lexical
+lifetimes or individual statements sharing a source line.
 The page continues to use the interpreter for debugging.
 
 ## Hosts

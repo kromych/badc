@@ -276,28 +276,11 @@ impl Sema {
                     | "FieldType"
             )
         {
-            return self.eval_builtin_in_scope(site, frame, name, args, target_ty);
+            return self.eval_builtin_value(site, frame, name, args, target_ty);
         }
         self.comptime_scope(true, |s| {
-            s.eval_builtin_in_scope(site, frame, name, args, target_ty)
+            s.eval_builtin_value(site, frame, name, args, target_ty)
         })
-    }
-
-    fn eval_builtin_in_scope(
-        &mut self,
-        site: EvalSite,
-        frame: &mut EvalFrame,
-        name: &str,
-        args: &[ExprId],
-        target_ty: Option<TypeId>,
-    ) -> Option<TypedComptime> {
-        // As Zig's Sema emits a run-time instruction for a builtin whose
-        // operand is run-time; these use the operand's type or pass it on.
-        let passes = matches!(name, "TypeOf" | "as" | "field" | "compileLog");
-        let outer = core::mem::replace(&mut self.builtin_needs_values, !passes);
-        let res = self.eval_builtin_value(site, frame, name, args, target_ty);
-        self.builtin_needs_values = outer;
-        res
     }
 
     fn eval_builtin_value(
@@ -344,7 +327,7 @@ impl Sema {
             "TypeOf" => {
                 let outer = core::mem::replace(&mut self.typeof_operand, true);
                 let vals: Option<Vec<_>> = (args.iter())
-                    .map(|&a| self.arg_val(file, cid, frame, a, None))
+                    .map(|&a| self.arg_operand(file, cid, frame, a, &ResultLoc::None))
                     .collect();
                 self.typeof_operand = outer;
                 let mut peers = Vec::new();
@@ -498,7 +481,7 @@ impl Sema {
                 self.comptime_field_parent_ptr(file, spans, (&fname, args[1]), ptr, dst)
             }
             "field" => {
-                let base = self.arg_val(file, cid, frame, *args.first()?, None)?;
+                let base = self.arg_operand(file, cid, frame, *args.first()?, &ResultLoc::None)?;
                 let name_cv = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
                 let bytes = name_cv.val.as_bytes(&self.heap, &self.types)?;
                 let fname = core::str::from_utf8(&bytes).ok()?;
@@ -628,7 +611,7 @@ impl Sema {
             "compileLog" => {
                 let mut out = Vec::with_capacity(args.len());
                 for &a in args {
-                    let text = match self.arg_val(file, cid, frame, a, None) {
+                    let text = match self.arg_operand(file, cid, frame, a, &ResultLoc::None) {
                         Some(v) => {
                             format!(
                                 "@as({}, {})",
@@ -941,7 +924,7 @@ impl Sema {
         match name {
             "as" => {
                 let dst = self.arg_type(file, cid, frame, *args.first()?)?;
-                let val = self.arg_val(file, cid, frame, *args.get(1)?, Some(dst))?;
+                let val = self.arg_operand(file, cid, frame, *args.get(1)?, &ResultLoc::Ty(dst))?;
                 Some(self.coerce_comptime(file, span, val, dst))
             }
             "intCast" | "truncate" | "floatCast" | "floatFromInt" | "intToFloat"

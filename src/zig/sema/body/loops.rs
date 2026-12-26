@@ -1460,7 +1460,7 @@ impl<'a> FnAnalyzer<'a> {
                             && let Some(f) = s.fields.get(i).filter(|f| f.is_comptime)
                             && let Some(ci) = f.comptime_val_idx
                         {
-                            let v = self.read_comptime_field(ci, span);
+                            let v = self.sema.comptime_defaults[ci].clone();
                             self.bind_local(cap.name.clone(), LocalEntry::Comptime(v));
                             continue;
                         }

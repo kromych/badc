@@ -489,7 +489,6 @@ impl<'a> FnAnalyzer<'a> {
             ret_ty: core::mem::replace(&mut self.ret_ty, ret_ty),
             scopes: core::mem::replace(&mut self.scopes, vec![root]),
             decl_places: take(&mut self.decl_places),
-            comptime_field_read: take(&mut self.comptime_field_read),
         }
     }
 
@@ -499,7 +498,6 @@ impl<'a> FnAnalyzer<'a> {
         let mut scopes = c.scopes;
         core::mem::swap(&mut self.scopes, &mut scopes);
         self.decl_places = c.decl_places;
-        self.comptime_field_read = c.comptime_field_read;
         scopes.swap_remove(0)
     }
 

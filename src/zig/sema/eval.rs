@@ -1376,8 +1376,6 @@ impl Sema {
         }
     }
 
-    /// A builtin's argument: a value, or `None` with any control transfer
-    /// it performed left in `frame` for the builtin's caller.
     /// The pointer operand `expr` of `@export`, which must be comptime-known.
     pub(crate) fn export_target(
         &mut self,
@@ -1422,10 +1420,21 @@ impl Sema {
         expr: ExprId,
         rl: &ResultLoc,
     ) -> Option<TypedComptime> {
+        let v = self.arg_operand(file, cid, frame, expr, rl)?;
+        (self.typeof_operand || !matches!(v.val, ComptimeVal::RuntimeValue)).then_some(v)
+    }
+
+    /// An argument whose type may suffice even when the value is runtime.
+    /// A control transfer stays on this frame for the builtin's caller.
+    pub(super) fn arg_operand(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        expr: ExprId,
+        rl: &ResultLoc,
+    ) -> Option<TypedComptime> {
         match self.eval_flow_in(file, cid, frame, expr, rl, false) {
-            EvalFlow::Value(v) if self.builtin_needs_values && !self.typeof_operand => {
-                (!matches!(v.val, ComptimeVal::RuntimeValue)).then_some(v)
-            }
             EvalFlow::Value(v) => Some(v),
             EvalFlow::Err => None,
             flow => {

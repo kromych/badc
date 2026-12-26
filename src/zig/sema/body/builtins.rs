@@ -265,22 +265,9 @@ impl<'a> FnAnalyzer<'a> {
                     None => self.void_expr(span),
                 }
             }
-            "field" => {
-                let fname = args
-                    .get(1)
-                    .and_then(|&a| {
-                        self.sema
-                            .eval_comptime_expr(self.file, self.cid, &env, a, None)
-                    })
-                    .and_then(|cv| cv.val.as_bytes(&self.sema.heap, &self.sema.types))
-                    .and_then(|b| String::from_utf8(b).ok())
-                    .unwrap_or_default();
-                if let Some(&base_e) = args.first() {
-                    let name_at = args.get(1).map_or(span, |&a| self.expr_span(a));
-                    return self.check_field(base_e, (&fname, name_at), target_ty, span);
-                }
-                self.void_expr(span)
-            }
+            "field" => self
+                .check_builtin_field(args, target_ty, span, false)
+                .read(self, target_ty, span),
             "unionInit" => self.check_union_init(args, span),
             "intCast" | "truncate" | "floatCast" | "floatFromInt" | "intToFloat"
             | "intFromFloat" => match cast_target(self) {

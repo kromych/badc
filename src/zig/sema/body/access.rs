@@ -11,6 +11,35 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 
+/// A field or element used as the destination of an assignment. A
+/// comptime field has a default value in the type and no storage.
+pub(super) enum Place {
+    Runtime(HirExpr),
+    Fixed(TypedComptime),
+}
+use Place::{Fixed, Runtime};
+
+impl Place {
+    pub(super) fn read(
+        self,
+        ctx: &mut FnAnalyzer<'_>,
+        target: Option<TypeId>,
+        span: Span,
+    ) -> HirExpr {
+        match self {
+            Runtime(h) => h,
+            Fixed(v) => ctx.comptime_to_hir(v, target, span),
+        }
+    }
+}
+
+#[derive(PartialEq, Eq)]
+enum Access {
+    Value,
+    Address,
+    Store,
+}
+
 impl<'a> FnAnalyzer<'a> {
     pub(super) fn check_field(
         &mut self,
@@ -19,26 +48,105 @@ impl<'a> FnAnalyzer<'a> {
         target_ty: Option<TypeId>,
         span: Span,
     ) -> HirExpr {
-        self.check_field_as(base_expr, name, target_ty, span, false)
+        self.check_field_as(base_expr, name, target_ty, span, Access::Value)
+            .read(self, target_ty, span)
     }
 
-    /// A store and an address both need the field's place even when its
-    /// type has just one possible value.
+    /// The operand of `&` needs a place even for a single-valued field.
     pub(super) fn check_place_expr(&mut self, expr: ExprId, target: Option<TypeId>) -> HirExpr {
         let e = self.sema.files[self.file.0 as usize].ast.expr(expr);
+        let span = e.span;
         if let ExprKind::Field {
             base,
             name,
             name_at,
         } = e.kind.clone()
         {
-            self.check_field_as(base, (&name, name_at), target, e.span, true)
+            self.check_field_as(base, (&name, name_at), target, span, Access::Address)
+                .read(self, target, span)
         } else {
             self.check_expr(expr, target)
         }
     }
 
-    /// `base.fname`; as a `place` (the operand of `&`) a field with run-time
+    /// Only projections of the destination can select a comptime field.
+    /// An index or a field name is a separate value expression.
+    pub(super) fn check_store_place(&mut self, expr: ExprId) -> Place {
+        let e = self.sema.files[self.file.0 as usize].ast.expr(expr);
+        let span = e.diagnostic_span();
+        match e.kind.clone() {
+            ExprKind::Field {
+                base,
+                name,
+                name_at,
+            } => self.check_field_as(base, (&name, name_at), None, span, Access::Store),
+            ExprKind::BuiltinCall { name, args } if name == "field" && args.len() == 2 => {
+                self.check_builtin_field(&args, None, span, true)
+            }
+            ExprKind::Index { base, index } => self.check_index(expr, base, index, span, true),
+            _ => Runtime(self.check_expr(expr, None)),
+        }
+    }
+
+    fn projection_base(&mut self, expr: ExprId, store: bool) -> Place {
+        if store {
+            self.check_store_place(expr)
+        } else {
+            Runtime(self.check_expr(expr, None))
+        }
+    }
+
+    pub(super) fn check_builtin_field(
+        &mut self,
+        args: &[ExprId],
+        target: Option<TypeId>,
+        span: Span,
+        store: bool,
+    ) -> Place {
+        let [base, name] = *args else {
+            return Runtime(self.void_expr(span));
+        };
+        let env = self.current_comptime_env();
+        let fname = self
+            .sema
+            .eval_comptime_expr(self.file, self.cid, &env, name, None)
+            .and_then(|cv| cv.val.as_bytes(&self.sema.heap, &self.sema.types))
+            .and_then(|b| String::from_utf8(b).ok())
+            .unwrap_or_default();
+        let access = if store { Access::Store } else { Access::Value };
+        self.check_field_as(base, (&fname, self.expr_span(name)), target, span, access)
+    }
+
+    /// Field `idx` of the struct `base`; a `comptime` field is its value.
+    pub(super) fn struct_field_read(
+        &mut self,
+        base: HirExpr,
+        s: &StructInfo,
+        idx: usize,
+        span: Span,
+    ) -> HirExpr {
+        self.struct_field_place(base, s, idx, span)
+            .read(self, None, span)
+    }
+
+    fn struct_field_place(&self, base: HirExpr, s: &StructInfo, idx: usize, span: Span) -> Place {
+        let Some(f) = s.fields.get(idx) else {
+            return Runtime(self.void_expr(span));
+        };
+        if let Some(ci) = f.comptime_val_idx.filter(|_| f.is_comptime) {
+            return Fixed(self.sema.comptime_defaults[ci].clone());
+        }
+        Runtime(HirExpr {
+            kind: HirExprKind::Field {
+                base: Box::new(base),
+                field_idx: idx,
+            },
+            ty: f.ty,
+            span,
+        })
+    }
+
+    /// `base.fname`; under `&` or on a store a field with run-time
     /// values stays a place in its container even when its value is known.
     fn check_field_as(
         &mut self,
@@ -46,8 +154,8 @@ impl<'a> FnAnalyzer<'a> {
         (fname, name_at): (&str, Span),
         target_ty: Option<TypeId>,
         span: Span,
-        place: bool,
-    ) -> HirExpr {
+        access: Access,
+    ) -> Place {
         // First check if `base_expr` is a comptime type / namespace (e.g. `std.math.pi`, `MyEnum.foo`)
         // or a comptime value (e.g. `f.value` on `std.builtin.Type.EnumField` in `inline for`).
         if let Some(mut cv) = self.try_eval_comptime(base_expr, None) {
@@ -64,13 +172,13 @@ impl<'a> FnAnalyzer<'a> {
                     if let Some(tcid) = self.sema.types.container_id_of(target_t)
                         && let Some(binding) = self.sema.resolve_container_decl(tcid, fname)
                     {
-                        return self.binding_to_hir(binding, target_ty, span);
+                        return Runtime(self.binding_to_hir(binding, target_ty, span));
                     }
                     if let Some(val) = self
                         .sema
                         .eval_comptime_field_access(self.file, self.cid, cv, fname, span)
                     {
-                        return self.comptime_to_hir(val, target_ty, span);
+                        return Runtime(self.comptime_to_hir(val, target_ty, span));
                     }
                 }
             } else if !matches!(cv.val, ComptimeVal::RuntimeValue)
@@ -82,7 +190,7 @@ impl<'a> FnAnalyzer<'a> {
                     .sema
                     .eval_comptime_field_access(self.file, self.cid, cv, fname, span)
                 && (self.sema.comptime_only(val.ty)
-                    || !place
+                    || access == Access::Value
                         && matches!(
                             val.val,
                             ComptimeVal::Int(_)
@@ -92,11 +200,34 @@ impl<'a> FnAnalyzer<'a> {
                                 | ComptimeVal::EnumLiteral(_)
                         ))
             {
-                return self.comptime_to_hir(val, target_ty, span);
+                return Runtime(self.comptime_to_hir(val, target_ty, span));
             }
         }
 
-        let mut base = self.check_expr(base_expr, None);
+        // A pointer field fixes only the pointer itself. A projection
+        // through it therefore reads the pointer and resumes ordinary access.
+        let mut base = match self.projection_base(base_expr, access == Access::Store) {
+            Fixed(v)
+                if matches!(
+                    self.sema.types.get(v.ty),
+                    TypeKind::Struct(_) | TypeKind::Union(_)
+                ) =>
+            {
+                let (ty, reports) = (v.ty, self.sema.reports);
+                if let Some(field) = self
+                    .sema
+                    .eval_comptime_field_access(self.file, self.cid, v, fname, span)
+                {
+                    return Fixed(field);
+                }
+                if self.sema.reports == reports {
+                    self.sema
+                        .report_missing_field(self.file, name_at, ty, fname);
+                }
+                return Runtime(self.void_expr(span));
+            }
+            place => place.read(self, None, self.expr_span(base_expr)),
+        };
 
         // Auto-dereference a single-item pointer: `ptr.field`, `ptr.len`.
         if let TypeKind::Pointer(p) = self.sema.types.get(base.ty).clone()
@@ -105,11 +236,11 @@ impl<'a> FnAnalyzer<'a> {
             if let TypeKind::Array(a) = self.sema.types.get(p.child).clone()
                 && fname == "len"
             {
-                return HirExpr {
+                return Runtime(HirExpr {
                     kind: HirExprKind::Int(i128::from(a.len)),
                     ty: TypeId::USIZE,
                     span,
-                };
+                });
             }
             // `.ptr` of a pointer to an array: a many-item pointer to its elements.
             if let TypeKind::Array(a) = self.sema.types.get(p.child).clone()
@@ -125,7 +256,7 @@ impl<'a> FnAnalyzer<'a> {
                     kind: HirCastKind::PtrToPtr,
                     operand: Box::new(base),
                 };
-                return HirExpr { kind, ty, span };
+                return Runtime(HirExpr { kind, ty, span });
             }
             base = HirExpr {
                 kind: HirExprKind::Deref(Box::new(base)),
@@ -138,28 +269,28 @@ impl<'a> FnAnalyzer<'a> {
             && p.size == PtrSize::Slice
         {
             if fname == "len" {
-                return HirExpr {
+                return Runtime(HirExpr {
                     kind: HirExprKind::SliceLen(Box::new(base)),
                     ty: TypeId::USIZE,
                     span,
-                };
+                });
             }
             if fname == "ptr" {
                 let mptr_ty = self.sema.types.intern_ptr(PtrTypeInfo {
                     size: PtrSize::Many,
                     ..p
                 });
-                return HirExpr {
+                return Runtime(HirExpr {
                     kind: HirExprKind::SlicePtr(Box::new(base)),
                     ty: mptr_ty,
                     span,
-                };
+                });
             }
         }
 
         self.sema.ensure_fields(base.ty);
 
-        match self.sema.types.get(base.ty).clone() {
+        Runtime(match self.sema.types.get(base.ty).clone() {
             TypeKind::Array(a) if fname == "len" => HirExpr {
                 kind: HirExprKind::Int(i128::from(a.len)),
                 ty: TypeId::USIZE,
@@ -167,27 +298,14 @@ impl<'a> FnAnalyzer<'a> {
             },
             TypeKind::Struct(s) => {
                 if s.is_tuple && fname == "len" {
-                    return HirExpr {
+                    return Runtime(HirExpr {
                         kind: HirExprKind::Int(s.fields.len() as i128),
                         ty: TypeId::USIZE,
                         span,
-                    };
+                    });
                 }
-                if let Some((idx, f)) = s.fields.iter().enumerate().find(|(_, f)| f.name == fname) {
-                    if f.is_comptime
-                        && let Some(ci) = f.comptime_val_idx
-                    {
-                        let dv = self.read_comptime_field(ci, span);
-                        return self.comptime_to_hir(dv, target_ty, span);
-                    }
-                    return HirExpr {
-                        kind: HirExprKind::Field {
-                            base: Box::new(base),
-                            field_idx: idx,
-                        },
-                        ty: f.ty,
-                        span,
-                    };
+                if let Some(idx) = s.fields.iter().position(|f| f.name == fname) {
+                    return self.struct_field_place(base, &s, idx, span);
                 }
                 self.sema
                     .report_missing_field(self.file, name_at, base.ty, fname);
@@ -198,7 +316,7 @@ impl<'a> FnAnalyzer<'a> {
                     if let Some(tag_ty) = u.runtime_tag() {
                         self.sema.generic_panic(PanicFn::InactiveUnionField, tag_ty);
                     }
-                    return HirExpr {
+                    return Runtime(HirExpr {
                         kind: HirExprKind::UnionPayload {
                             base: Box::new(base),
                             field_idx: idx,
@@ -206,7 +324,7 @@ impl<'a> FnAnalyzer<'a> {
                         },
                         ty: f.ty,
                         span,
-                    };
+                    });
                 }
                 self.sema
                     .report_missing_field(self.file, name_at, base.ty, fname);
@@ -223,7 +341,7 @@ impl<'a> FnAnalyzer<'a> {
                 );
                 self.void_expr(span)
             }
-        }
+        })
     }
 
     /// For `@ptrCast` of a single-item pointer of type `src` to the slice type
@@ -655,50 +773,158 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
-    /// The part of a comptime field a store selects, stopping at a pointer.
-    pub(super) fn comptime_field_part(
+    pub(super) fn check_index(
         &mut self,
-        lhs: ExprId,
-        at: Span,
-        field: TypedComptime,
-    ) -> Option<TypedComptime> {
-        let expr = self.sema.files[self.file.0 as usize].ast.expr(lhs).clone();
-        if expr.span == at {
-            return Some(field);
-        }
-        match expr.kind {
-            ExprKind::Index { base, index } => {
-                let value = self.comptime_field_part(base, at, field)?;
-                if !matches!(
-                    self.sema.types.get(value.ty),
+        expr_id: ExprId,
+        base: ExprId,
+        index: ExprId,
+        span: Span,
+        store: bool,
+    ) -> Place {
+        let mut b = match self.projection_base(base, store) {
+            Fixed(v)
+                if matches!(
+                    self.sema.types.get(v.ty),
                     TypeKind::Array(_) | TypeKind::Vector(_)
-                ) {
-                    return None;
-                }
-                let i = self
-                    .eval_comptime_checked(index, Some(TypeId::USIZE), expr.span)?
-                    .as_usize()?;
-                match self
+                ) || matches!(self.sema.types.get(v.ty), TypeKind::Struct(s) if s.is_tuple) =>
+            {
+                let Some(idx) = self
+                    .eval_comptime_checked(index, Some(TypeId::USIZE), span)
+                    .and_then(|cv| self.sema.checked_usize(self.file, index, cv))
+                    .and_then(|cv| cv.as_usize())
+                else {
+                    return Runtime(self.void_expr(span));
+                };
+                if !self
                     .sema
-                    .eval_comptime_index(self.file, expr.span, value, i)
+                    .check_array_index(self.file, self.expr_span(index), v.ty, idx)
                 {
-                    super::super::eval::EvalFlow::Value(v) => Some(v),
-                    _ => None,
+                    return Runtime(self.void_expr(span));
                 }
-            }
-            ExprKind::Field { base, name, .. } => {
-                let value = self.comptime_field_part(base, at, field)?;
-                if !matches!(
-                    self.sema.types.get(value.ty),
-                    TypeKind::Struct(_) | TypeKind::Union(_)
-                ) {
-                    return None;
+                if let TypeKind::Struct(s) = self.sema.types.get(v.ty)
+                    && idx >= s.fields.len()
+                {
+                    let len = s.fields.len();
+                    self.sema.err(
+                        self.file,
+                        span,
+                        format!("index {idx} outside tuple of length {len}"),
+                    );
+                    return Runtime(self.void_expr(span));
                 }
-                self.sema
-                    .eval_comptime_field_access(self.file, self.cid, value, &name, expr.span)
+                return match self.sema.eval_comptime_index(self.file, span, v, idx) {
+                    super::super::eval::EvalFlow::Value(value) => Fixed(value),
+                    _ => Runtime(self.void_expr(span)),
+                };
             }
-            _ => None,
+            place => place.read(self, None, self.expr_span(base)),
+        };
+        // A single-item pointer to a tuple or a vector indexes its pointee.
+        let mut through_ptr = false;
+        if let TypeKind::Pointer(p) = self.sema.types.get(b.ty).clone()
+            && p.size == PtrSize::One
+        {
+            self.sema.ensure_type_laid_out(p.child);
+            if matches!(self.sema.types.get(p.child), TypeKind::Struct(s) if s.is_tuple)
+                || matches!(self.sema.types.get(p.child), TypeKind::Vector(_))
+            {
+                let kind = HirExprKind::Deref(Box::new(b));
+                b = HirExpr {
+                    kind,
+                    ty: p.child,
+                    span,
+                };
+                through_ptr = true;
+            }
         }
+        self.sema.ensure_fields(b.ty);
+        // A tuple's fields have their own types and comptime fields have no
+        // storage, so its index is a comptime-known field number.
+        if let TypeKind::Struct(s) = self.sema.types.get(b.ty).clone()
+            && s.is_tuple
+        {
+            let len = s.fields.len();
+            let Some(cv) = self.try_eval_comptime(index, Some(TypeId::USIZE)) else {
+                self.sema.err(
+                    self.file,
+                    span,
+                    "a tuple index must be a comptime-known integer",
+                );
+                return Runtime(self.void_expr(span));
+            };
+            let Some(i) = self
+                .sema
+                .checked_usize(self.file, index, cv)
+                .and_then(|v| v.as_usize())
+            else {
+                return Runtime(self.void_expr(span));
+            };
+            if i < len {
+                return self.struct_field_place(b, &s, i, span);
+            }
+            self.sema.err(
+                self.file,
+                span,
+                format!("index {i} outside tuple of length {len}"),
+            );
+            return Runtime(self.void_expr(span));
+        }
+        let idx_raw = self.check_expr(index, Some(TypeId::USIZE));
+        let known = self
+            .constant_operand(&idx_raw)
+            .and_then(|v| usize::try_from(v.val.as_int()?).ok());
+        let mut idx = self.coerce_value(index, idx_raw, TypeId::USIZE);
+        if let Some(i) = known
+            && !self
+                .sema
+                .check_array_index(self.file, self.expr_span(index), b.ty, i)
+        {
+            return Runtime(self.void_expr(span));
+        }
+        // A comptime-known lane index is the constant that addresses
+        // the lane as a place.
+        if matches!(self.sema.types.get(b.ty), TypeKind::Vector(_))
+            && !matches!(idx.kind, HirExprKind::Int(_))
+            && let Some(k) = self
+                .try_eval_comptime(index, Some(TypeId::USIZE))
+                .and_then(|cv| cv.val.as_int())
+        {
+            idx.kind = HirExprKind::Int(k);
+        }
+        // Zig's `elemVal` reads a lane through a pointer by its address.
+        if through_ptr {
+            self.check_lane_index(b.ty, &idx);
+        }
+        let elem_ty = match self.sema.types.get(b.ty).clone() {
+            TypeKind::Array(a) => a.child,
+            TypeKind::Vector(v) => v.child,
+            TypeKind::Pointer(p) => match self.sema.types.get(p.child) {
+                TypeKind::Array(a) if p.size == PtrSize::One => a.child,
+                _ => p.child,
+            },
+            _ => {
+                if b.ty != TypeId::VOID {
+                    let name = self.sema.types.type_name(b.ty);
+                    let msg = format!("type `{name}` does not support indexing");
+                    self.sema.err(self.file, span, msg);
+                }
+                return Runtime(self.void_expr(span));
+            }
+        };
+        // An element of a comptime-only type is comptime-known, as Zig's
+        // `elemVal`, which rejects a runtime index.
+        if self.sema.comptime_only(elem_ty) {
+            if let Some(cv) = self.try_eval_comptime(expr_id, None) {
+                return Runtime(self.comptime_to_hir(cv, None, span));
+            }
+            let tn = self.sema.types.type_name(b.ty);
+            let msg = format!(
+                "values of type `{tn}` must be comptime-known, but index value is runtime-known"
+            );
+            self.sema.err(self.file, span, msg);
+            return Runtime(self.void_expr(span));
+        }
+        Runtime(self.elem_hir(b, idx, elem_ty, span))
     }
 
     /// A store to a comptime field whose value is `field`: Zig checks it at

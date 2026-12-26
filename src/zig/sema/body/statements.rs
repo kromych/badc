@@ -696,14 +696,13 @@ impl<'a> FnAnalyzer<'a> {
                     }
                     return;
                 }
-                self.comptime_field_read = None;
-                let lhs_hir = self.check_place_expr(*lhs, None);
-                if let Some((at, field)) = self.comptime_field_read.take()
-                    && let Some(field) = self.comptime_field_part(*lhs, at, field)
-                {
-                    self.store_comptime_field(*op, *rhs, field, span);
-                    return;
-                }
+                let lhs_hir = match self.check_store_place(*lhs) {
+                    super::access::Place::Runtime(h) => h,
+                    super::access::Place::Fixed(field) => {
+                        self.store_comptime_field(*op, *rhs, field, span);
+                        return;
+                    }
+                };
                 self.check_assignable(*lhs, &lhs_hir, span);
                 // `a op= b` reads and writes one place: its operands run once.
                 let lhs_hir = match op {
@@ -827,39 +826,6 @@ impl<'a> FnAnalyzer<'a> {
                     }
                 }
             }
-        }
-    }
-
-    /// Field `idx` of the struct `base`; a `comptime` field is its value.
-    /// The value of comptime field `ci`, read at `span`, which an assignment
-    /// to the field checks.
-    pub(super) fn read_comptime_field(&mut self, ci: usize, span: Span) -> TypedComptime {
-        let dv = self.sema.comptime_defaults[ci].clone();
-        self.comptime_field_read = Some((span, dv.clone()));
-        dv
-    }
-
-    pub(super) fn struct_field_read(
-        &mut self,
-        base: HirExpr,
-        s: &StructInfo,
-        idx: usize,
-        span: Span,
-    ) -> HirExpr {
-        let Some(f) = s.fields.get(idx) else {
-            return self.void_expr(span);
-        };
-        if let Some(ci) = f.comptime_val_idx.filter(|_| f.is_comptime) {
-            let dv = self.read_comptime_field(ci, span);
-            return self.comptime_to_hir(dv, None, span);
-        }
-        HirExpr {
-            kind: HirExprKind::Field {
-                base: Box::new(base),
-                field_idx: idx,
-            },
-            ty: f.ty,
-            span,
         }
     }
 

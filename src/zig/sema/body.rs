@@ -121,9 +121,6 @@ pub struct FnAnalyzer<'a> {
     /// The constant slot of each container-level constant at the root of a
     /// place under `&`, which lowers to that slot's global.
     decl_places: BTreeMap<ExprId, u32>,
-    /// The span and value of the last comptime field read, which an
-    /// assignment to it stores to at comptime.
-    comptime_field_read: Option<(Span, TypedComptime)>,
     /// The constant slots of `const` locals that state an alignment.
     aligned_const_slots: BTreeMap<u32, u32>,
     /// The labeled blocks one `break` leaves.
@@ -150,7 +147,6 @@ struct CallerState {
     ret_ty: TypeId,
     scopes: Vec<Scope>,
     decl_places: BTreeMap<ExprId, u32>,
-    comptime_field_read: Option<(Span, TypedComptime)>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -175,7 +171,6 @@ pub fn analyze_body_expr(
         locals: Vec::new(),
         scopes: vec![Scope::new()],
         decl_places: BTreeMap::new(),
-        comptime_field_read: None,
         aligned_const_slots: BTreeMap::new(),
         sole_break_labels: BTreeSet::new(),
         inlined: Vec::new(),
@@ -1806,115 +1801,9 @@ impl<'a> FnAnalyzer<'a> {
                     span,
                 }
             }
-            ExprKind::Index { base, index } => {
-                let mut b = self.check_expr(base, None);
-                // A single-item pointer to a tuple or a vector indexes its pointee.
-                let mut through_ptr = false;
-                if let TypeKind::Pointer(p) = self.sema.types.get(b.ty).clone()
-                    && p.size == PtrSize::One
-                {
-                    self.sema.ensure_type_laid_out(p.child);
-                    if matches!(self.sema.types.get(p.child), TypeKind::Struct(s) if s.is_tuple)
-                        || matches!(self.sema.types.get(p.child), TypeKind::Vector(_))
-                    {
-                        let kind = HirExprKind::Deref(Box::new(b));
-                        b = HirExpr {
-                            kind,
-                            ty: p.child,
-                            span,
-                        };
-                        through_ptr = true;
-                    }
-                }
-                self.sema.ensure_fields(b.ty);
-                // A tuple's fields have their own types and comptime fields have no
-                // storage, so its index is a comptime-known field number.
-                if let TypeKind::Struct(s) = self.sema.types.get(b.ty).clone()
-                    && s.is_tuple
-                {
-                    let len = s.fields.len();
-                    let Some(cv) = self.try_eval_comptime(index, Some(TypeId::USIZE)) else {
-                        self.sema.err(
-                            self.file,
-                            span,
-                            "a tuple index must be a comptime-known integer",
-                        );
-                        return self.void_expr(span);
-                    };
-                    let Some(i) = self
-                        .sema
-                        .checked_usize(self.file, index, cv)
-                        .and_then(|v| v.as_usize())
-                    else {
-                        return self.void_expr(span);
-                    };
-                    if i < len {
-                        return self.struct_field_read(b, &s, i, span);
-                    }
-                    self.sema.err(
-                        self.file,
-                        span,
-                        format!("index {i} outside tuple of length {len}"),
-                    );
-                    return self.void_expr(span);
-                }
-                let idx_raw = self.check_expr(index, Some(TypeId::USIZE));
-                let known = self
-                    .constant_operand(&idx_raw)
-                    .and_then(|v| usize::try_from(v.val.as_int()?).ok());
-                let mut idx = self.coerce_value(index, idx_raw, TypeId::USIZE);
-                if let Some(i) = known
-                    && !self
-                        .sema
-                        .check_array_index(self.file, self.expr_span(index), b.ty, i)
-                {
-                    return self.void_expr(span);
-                }
-                // A comptime-known lane index is the constant that addresses
-                // the lane as a place.
-                if matches!(self.sema.types.get(b.ty), TypeKind::Vector(_))
-                    && !matches!(idx.kind, HirExprKind::Int(_))
-                    && let Some(k) = self
-                        .try_eval_comptime(index, Some(TypeId::USIZE))
-                        .and_then(|cv| cv.val.as_int())
-                {
-                    idx.kind = HirExprKind::Int(k);
-                }
-                // Zig's `elemVal` reads a lane through a pointer by its address.
-                if through_ptr {
-                    self.check_lane_index(b.ty, &idx);
-                }
-                let elem_ty = match self.sema.types.get(b.ty).clone() {
-                    TypeKind::Array(a) => a.child,
-                    TypeKind::Vector(v) => v.child,
-                    TypeKind::Pointer(p) => match self.sema.types.get(p.child) {
-                        TypeKind::Array(a) if p.size == PtrSize::One => a.child,
-                        _ => p.child,
-                    },
-                    _ => {
-                        if b.ty != TypeId::VOID {
-                            let name = self.sema.types.type_name(b.ty);
-                            let msg = format!("type `{name}` does not support indexing");
-                            self.sema.err(self.file, span, msg);
-                        }
-                        return self.void_expr(span);
-                    }
-                };
-                // An element of a comptime-only type is comptime-known, as Zig's
-                // `elemVal`, which rejects a runtime index.
-                if self.sema.comptime_only(elem_ty) {
-                    if let Some(cv) = self.try_eval_comptime(expr_id, None) {
-                        return self.comptime_to_hir(cv, None, span);
-                    }
-                    let tn = self.sema.types.type_name(b.ty);
-                    let msg = format!(
-                        "values of type `{tn}` must be comptime-known, but index value is runtime-known"
-                    );
-                    self.sema.err(self.file, span, msg);
-                    return self.void_expr(span);
-                }
-                self.elem_hir(b, idx, elem_ty, span)
-            }
+            ExprKind::Index { base, index } => self
+                .check_index(expr_id, base, index, span, false)
+                .read(self, None, span),
             ExprKind::Slice {
                 base,
                 start,

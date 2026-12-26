@@ -15968,22 +15968,42 @@ fn a_store_to_a_part_of_a_comptime_field_checks_its_value() {
 const Item = struct { n: u8 };
 const Fixed = struct {
     comptime a: [2]u8 = .{1, 2},
+    comptime i: usize = 0,
     comptime item: Item = .{ .n = 42 },
 };
 pub fn main() u8 {
     var v: Fixed = .{};
     v.a[0] = 1;
     v.item.n = 42;
+    v.a[v.i] = 1;
+    @field(v.item, "n") = 42;
     return v.item.n;
 }
 "#;
     run_zig_both(src, 42);
-    for part in ["v.a[0] = 1", "v.item.n = 42"] {
+    for part in [
+        "v.a[0] = 1",
+        "v.item.n = 42",
+        "v.a[v.i] = 1",
+        r#"@field(v.item, "n") = 42"#,
+    ] {
         let bad = src.replace(part, &part.replace('=', "= 1 +"));
         let errs = compile_errors(&bad);
         assert!(
             errs.iter()
                 .any(|e| e.message.contains("does not match the default value")),
+            "{}",
+            format_errors(&bad, &errs)
+        );
+    }
+    for (bad_part, want) in [
+        ("v.a[2]", "index 2 outside array of length 2"),
+        (r#"@field(v.item, "bad")"#, "no field named `bad`"),
+    ] {
+        let bad = src.replace("v.a[0]", bad_part);
+        let errs = compile_errors(&bad);
+        assert!(
+            errs.iter().any(|e| e.message.contains(want)),
             "{}",
             format_errors(&bad, &errs)
         );

@@ -1903,7 +1903,6 @@ impl Analyzer {
         for id in 0..self.type_aliases.len() {
             self.require_type_alias(id);
         }
-        self.pending_pass2_methods.clear();
 
         // Pass 4: register globals and function signatures (including methods and operators).
         for (unit_idx, mname, sec) in &concrete_sections {
@@ -1911,6 +1910,7 @@ impl Analyzer {
             self.register_section_pass2(mname, sec);
         }
         self.pass4_complete = true;
+        self.pending_pass2_methods.clear();
         self.clear_pending_signatures();
         self.signature_states.clear();
         self.resolve_pending_types_and_consts();
@@ -2087,6 +2087,7 @@ impl Analyzer {
         let gen_orig_saved = self.generic_inst_origin.clone();
         let gen_args_saved = self.generic_inst_args.clone();
         let methods_saved = self.methods.clone();
+        let signatures_saved = self.signature_states.clone();
         let morder_saved = self.method_order.clone();
         let fntags_saved = self.fn_tags.clone();
         let mvis_saved = self.method_vis.clone();
@@ -2144,6 +2145,7 @@ impl Analyzer {
         self.generic_inst_origin = gen_orig_saved;
         self.generic_inst_args = gen_args_saved;
         self.methods = methods_saved;
+        self.signature_states = signatures_saved;
         self.method_order = morder_saved;
         self.fn_tags = fntags_saved;
         self.method_vis = mvis_saved;

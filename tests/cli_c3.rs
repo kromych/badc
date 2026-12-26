@@ -23,6 +23,48 @@ fn exe_path(dir: &std::path::Path, stem: &str) -> PathBuf {
 }
 
 #[test]
+fn c3_reflected_method_signatures_resolve_before_struct_layout() {
+    let dir = TempDir::new("badc-c3-reflect-methods");
+    let check = |method: &str| {
+        let src = format!(
+            r#"module data;
+struct Data {{ int v; }}
+alias Params = $Typefrom($Typeof(Data.apply)::param_struct);
+struct Packet {{ Params args; }}
+{method}
+$assert Params::members.len == 2;
+$assert Params::members[0].name == "self";
+$assert Params::members[0].type == Data*;
+$assert Params::members[1].name == "value";
+$assert Params == $Typeof(Data.apply)::param_struct;
+"#
+        );
+        std::fs::write(dir.join("data.c3"), src).unwrap();
+        badc()
+            .current_dir(&dir)
+            .args(["-fsyntax-only", "--c3-no-stdlib", "data.c3"])
+            .output()
+            .unwrap()
+    };
+    let ok = check("fn void Data.apply(&self, int value) {}");
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let bad = check("fn void Data.apply(&self, Missing value) {}");
+    let err = String::from_utf8_lossy(&bad.stderr);
+    assert!(
+        !bad.status.success() && err.contains("unknown type `Missing`"),
+        "{err}"
+    );
+    assert_eq!(err.matches("unknown type `Missing`").count(), 1, "{err}");
+    let off = check("fn void Data.apply(&self, int value) @if(false) {}");
+    assert!(!off.status.success());
+    assert!(String::from_utf8_lossy(&off.stderr).contains("Data.apply"));
+}
+
+#[test]
 fn c3_duplicate_globals_report_both_declarations_in_each_object_mode() {
     let dir = TempDir::new("badc-c3-duplicate-global");
     std::fs::write(dir.join("a.c3"), "module t::one;\nfn int f() => 1;\n").unwrap();

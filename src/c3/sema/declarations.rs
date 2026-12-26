@@ -19,6 +19,7 @@ pub(super) struct PendingSignature {
     decl: TopDecl,
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum SignatureState {
     Resolving,
     Done,
@@ -26,7 +27,7 @@ pub(super) enum SignatureState {
 
 fn signature_name(decl: &TopDecl) -> Option<(&str, Span)> {
     match decl {
-        TopDecl::Fn(f) if f.receiver_type.is_none() => Some((&f.name, f.name_span)),
+        TopDecl::Fn(f) => Some((&f.name, f.name_span)),
         TopDecl::GlobalVar(g) => Some((&g.name, g.name_span)),
         _ => None,
     }
@@ -168,30 +169,42 @@ impl Analyzer {
                 None => {}
             }
             let attrs = candidate.attrs.clone();
-            let decl = candidate.decl.clone();
-            self.signature_states
-                .insert((unit, span), SignatureState::Resolving);
-            self.in_decl_context(owner, unit, None, |this| {
-                let enabled = match &decl {
-                    TopDecl::GlobalVar(g) => this.attrs_enabled(&g.attrs),
-                    TopDecl::Fn(f) => this.attrs_enabled(&f.attrs),
-                    _ => unreachable!("only globals and free functions have pending signatures"),
-                };
-                if enabled {
-                    this.register_pass2_decl(owner, decl, &attrs);
-                }
-            });
-            self.signature_states
-                .insert((unit, span), SignatureState::Done);
+            self.register_signature_early(owner, unit, candidate.decl.clone(), &attrs);
         }
         true
     }
 
-    /// On-demand registration of Pass-4 methods during Pass-3 `$defined(T.method)` probes so
+    fn register_signature_early(
+        &mut self,
+        owner: &str,
+        unit: usize,
+        decl: TopDecl,
+        attrs: &[Attribute],
+    ) {
+        let (_, span) = signature_name(&decl).expect("a function or global");
+        self.signature_states
+            .insert((unit, span), SignatureState::Resolving);
+        self.in_decl_context(owner, unit, None, |this| {
+            let enabled = match &decl {
+                TopDecl::GlobalVar(g) => this.attrs_enabled(&g.attrs),
+                TopDecl::Fn(f) => this.attrs_enabled(&f.attrs),
+                _ => unreachable!("only globals and functions have pending signatures"),
+            };
+            if enabled {
+                this.register_pass2_decl(owner, decl, attrs);
+            }
+        });
+        self.signature_states
+            .insert((unit, span), SignatureState::Done);
+    }
+
+    /// On-demand registration of Pass-4 methods during `$Typeof` and `$defined(T.method)` so
     /// generic module constants (e.g. `HashMap::COPY_KEYS = types::implements_copy(String)`) see
     /// methods declared on concrete types before Pass 4 runs.
     pub(crate) fn ensure_pending_method_registered(&mut self, tid: TypeId, method_name: &str) {
-        if self.pending_pass2_methods.is_empty() || !self.in_defined_probe {
+        if self.pending_pass2_methods.is_empty()
+            || !(self.in_defined_probe || self.in_unevaluated_context)
+        {
             return;
         }
         if self.find_method_for_type(tid, method_name).is_some()
@@ -226,6 +239,24 @@ impl Analyzer {
         let saved_mod = self.cur_mod.clone();
         let saved_unit = self.cur_unit_idx;
         for (mname, uidx, sec_attrs, decl) in candidates {
+            if !self.in_defined_probe {
+                // A real type query must retain the method's identity and
+                // diagnostics for the subsequent pass over declarations.
+                let TopDecl::Fn(f) = &decl else { continue };
+                let Some(recv) = &f.receiver_type else {
+                    continue;
+                };
+                if self.signature_states.contains_key(&(uidx, f.name_span)) {
+                    continue;
+                }
+                if self.in_decl_context(&mname, uidx, None, |this| {
+                    this.can_resolve_type_silently(recv)
+                        && target_tys.contains(&this.resolve_type(recv))
+                }) {
+                    self.register_signature_early(&mname, uidx, decl, &sec_attrs);
+                }
+                continue;
+            }
             self.cur_mod = mname.clone();
             self.cur_unit_idx = uidx;
             let recv_ty = match &decl {
@@ -1100,7 +1131,7 @@ impl Analyzer {
                 continue;
             }
             if self.generic_depth == 0
-                && !self.pending_signatures.is_empty()
+                && (!self.pending_signatures.is_empty() || !self.pending_pass2_methods.is_empty())
                 && let Some((_, span)) = signature_name(&decl)
             {
                 let key = (self.cur_unit_idx, span);

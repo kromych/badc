@@ -513,8 +513,32 @@ parser caches and trims spare capacity when each function ends.
 The input sizes were 2,020,354 and 9,582,521 bytes. In separate native
 object builds the median peak RSS over three runs fell from 132.97 to
 129.58 MiB for QuickJS and from 195.73 to 190.42 MiB for SQLite. Both
-objects stayed byte-identical. These figures do not estimate the peak
-for the 217 MiB Zig bootstrap unit in the report, which was unavailable.
+objects stayed byte-identical.
+
+For a larger input, Zig 0.17.1's bootstrap generated a 228,108,481-byte
+`zig2.c` for AArch64 Linux. The same allocation profiler, built at
+optimization level 1 on macOS ARM64, measured a single-threaded
+`-fsyntax-only` run with and without trimming. Repeating the runs in
+reverse order gave identical allocation counts for each configuration.
+
+| Retained bytes in `zig2.c` | Before | After |
+|---|---:|---:|
+| Expressions and positions | 2,094,573,336 | 1,443,821,928 |
+| Statements, declarations and positions | 672,539,688 | 478,186,604 |
+| Parser depth, nesting and fold caches | 196,835,984 | 0 |
+| Variables | 402,707,656 | 402,707,656 |
+| Symbols | 343,935,452 | 343,935,452 |
+| Other syntax tree maps | 130,239,480 | 130,239,480 |
+| Remaining fields | 146,255,339 | 146,255,339 |
+| Whole program | 3,987,086,935 | 2,945,146,459 |
+
+Trimming saved 1,041,940,476 bytes (26.13%), taking the retained heap
+from 17.48 to 12.91 times the input size. This includes reserved capacity
+whose pages may never become resident. Parse-only peak RSS ranged from
+3,045 to 3,993 MiB before trimming and from 3,765 to 3,767 MiB after it.
+Those runs do not establish a reduction in peak RSS. A separate release
+build with `-j1 --target=linux-aarch64 -O -Istage1 -c` peaked at
+8,596 MiB including code generation.
 
 The gating demos are `GATING_DEMOS` in the script, with the reason for each.
 At this commit they are OpenSSL on Linux, one configuration per

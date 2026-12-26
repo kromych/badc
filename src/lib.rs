@@ -140,7 +140,13 @@ pub const BUILD_INFO: &str = VERSION_LINE;
 /// the git fields vary with exactly that.
 pub const OUTPUT_MARKER: &str = version_line!();
 
-pub mod badc_backend;
+#[path = "badc_backend/mod.rs"]
+mod backend;
+
+pub mod badc_backend {
+    pub use crate::backend::*;
+    pub use crate::execute::{Vm, VmDebugger};
+}
 pub mod badc_codegen;
 #[cfg(feature = "c3")]
 pub mod c3;

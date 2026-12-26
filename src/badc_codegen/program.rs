@@ -1340,7 +1340,7 @@ pub struct Binding {
 
 #[cfg(feature = "linker")]
 /// One source, compiled, with the external names it defines.
-pub(crate) struct Member {
+pub struct Member {
     pub(crate) program: Program,
     pub(crate) strong: BTreeSet<String>,
     pub(crate) weak: BTreeSet<String>,

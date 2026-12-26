@@ -115,7 +115,8 @@ pub enum Trace {
 /// `produce_ssa_funcs`; `launch` carries the program's static
 /// segment + the concatenated TLS block; `host` plumbs IO and
 /// libdl through the [`Host`] trait.
-pub struct Vm<H: Host> {
+pub struct Vm<H: Host, Runtime> {
+    runtime: core::marker::PhantomData<fn() -> Runtime>,
     launch: Launch,
     options: RunOptions,
     host: H,
@@ -376,7 +377,53 @@ fn bind_interpreter_library(
     supplied_bindings
 }
 
-impl<H: Host> Vm<H> {
+/// Supplies a default library for a VM constructed without explicit sources.
+/// The driver chooses the library. A VM retains only the linked program.
+pub trait DefaultRuntime {
+    #[cfg(feature = "linker")]
+    type Sources: crate::badc_backend::linker::on_demand::RuntimeSources;
+
+    #[cfg(feature = "linker")]
+    fn sources(target: Target) -> Self::Sources;
+}
+
+macro_rules! constructors {
+    ($vm:ident) => {
+        #[cfg(any(feature = "std", test))]
+        impl<R: DefaultRuntime> $vm<super::StdHost, R> {
+            /// Construct an interpreter with the standard host and tracing off.
+            pub fn new(program: Program) -> Self {
+                Self::with_host(program, super::StdHost::default())
+            }
+        }
+
+        impl<H: Host, R: DefaultRuntime> $vm<H, R> {
+            /// Use an explicit host and the default runtime for this target.
+            /// In no_std builds the caller supplies the host.
+            pub fn with_host(program: Program, host: H) -> Self {
+                #[cfg(feature = "linker")]
+                let sources = R::sources(program.target);
+                Self::with_runtime(
+                    program,
+                    host,
+                    #[cfg(feature = "linker")]
+                    &sources,
+                )
+            }
+
+            /// Join the given sources for names the interpreter does not supply.
+            #[cfg(feature = "linker")]
+            pub fn with_sources(program: Program, host: H, sources: &R::Sources) -> Self {
+                Self::with_runtime(program, host, sources)
+            }
+        }
+    };
+}
+
+constructors!(Vm);
+constructors!(VmDebugger);
+
+impl<H: Host, Runtime> Vm<H, Runtime> {
     pub(crate) fn with_runtime(
         program: Program,
         host: H,
@@ -393,6 +440,7 @@ impl<H: Host> Vm<H> {
 
     fn from_linked(linked: Linked, host: H) -> Self {
         Self {
+            runtime: core::marker::PhantomData,
             launch: linked.launch,
             options: RunOptions::default(),
             host,

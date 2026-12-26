@@ -49,8 +49,8 @@ pub use object::{NativeEmit, NativeImage};
 pub use output_file::write_output_file;
 pub use vm::{
     DebugStop, DebugVar, ExpandRef, FrameVariables, ResolvedBreakpoint, SourceLoc, StackFrameInfo,
-    StepMode, StopReason, Trace, Vm, VmDebugger, VmMemory, VmSession, VmStep, vm_arg_f32,
-    vm_arg_f64, vm_ret_f32, vm_ret_f64,
+    StepMode, StopReason, Trace, VmMemory, VmSession, VmStep, vm_arg_f32, vm_arg_f64, vm_ret_f32,
+    vm_ret_f64,
 };
 
 #[cfg(all(feature = "linker", feature = "std"))]

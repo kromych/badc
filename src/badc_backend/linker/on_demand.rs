@@ -11,14 +11,17 @@ pub(crate) use crate::badc_codegen::program::Member;
 
 /// An ordered archive whose index can answer a request without
 /// constructing a program when no definition is wanted.
-pub(crate) trait RuntimeMembers {
+pub trait RuntimeMembers {
     fn len(&self) -> usize;
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
     fn member(&self, i: usize, wanted: &BTreeSet<String>) -> Result<Option<&Member>, C5Error>;
 }
 
 /// Inputs supplied by the caller of an in-process run. The interpreter
 /// and the JIT may need different implementations of a runtime function.
-pub(crate) trait RuntimeSources {
+pub trait RuntimeSources {
     fn ahead(&self) -> usize;
     fn joined_units(&self, program: &Program) -> Result<Option<Vec<Program>>, C5Error>;
     fn required(&self) -> &[String];

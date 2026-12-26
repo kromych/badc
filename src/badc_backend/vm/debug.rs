@@ -532,7 +532,8 @@ impl Monitor for Watch<'_> {
 const LANDING_STEPS: usize = 100_000;
 
 /// Interactive steppable debugger over the SSA VM.
-pub struct VmDebugger<H: Host> {
+pub struct VmDebugger<H: Host, Runtime> {
+    runtime: core::marker::PhantomData<fn() -> Runtime>,
     launch: Launch,
     options: RunOptions,
     host: H,
@@ -559,7 +560,7 @@ pub struct VmDebugger<H: Host> {
     host_suspended: Option<u64>,
 }
 
-impl<H: Host> VmDebugger<H> {
+impl<H: Host, Runtime> VmDebugger<H, Runtime> {
     pub(crate) fn with_runtime(
         program: Program,
         host: H,
@@ -580,6 +581,7 @@ impl<H: Host> VmDebugger<H> {
             Err(_) => BTreeMap::new(),
         };
         let mut dbg = Self {
+            runtime: core::marker::PhantomData,
             launch: linked.launch,
             options: RunOptions::default(),
             host,

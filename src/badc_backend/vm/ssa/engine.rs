@@ -26,16 +26,16 @@ use crate::badc_codegen::op::Intrinsic;
 
 /// A frame of a run: the function's [`Frame`], where it resumes, the call
 /// it waits on, and the monitor's data.
-pub(in crate::badc_backend::vm) struct Live<'a, D> {
+pub(in super::super) struct Live<'a, D> {
     frame: Frame<'a>,
     cursor: Cursor,
     wait: Wait,
-    pub(in crate::badc_backend::vm) data: D,
+    pub(in super::super) data: D,
 }
 
 /// The frames of the root or of a coroutine during a run, and its stack
 /// region while another stack is active.
-pub(in crate::badc_backend::vm) struct Stack<'a, D> {
+pub(in super::super) struct Stack<'a, D> {
     frames: Vec<Live<'a, D>>,
     region: (usize, usize, usize),
     is_root: bool,
@@ -43,7 +43,7 @@ pub(in crate::badc_backend::vm) struct Stack<'a, D> {
 
 impl<'a, D> Stack<'a, D> {
     /// The root stack, over the memory's stack region while it is active.
-    pub(in crate::badc_backend::vm) fn root() -> Self {
+    pub(in super::super) fn root() -> Self {
         Self {
             frames: Vec::new(),
             region: (0, 0, 0),
@@ -51,17 +51,17 @@ impl<'a, D> Stack<'a, D> {
         }
     }
 
-    pub(in crate::badc_backend::vm) fn depth(&self) -> usize {
+    pub(in super::super) fn depth(&self) -> usize {
         self.frames.len()
     }
 
     /// The data of the stack's bottom frame.
-    pub(in crate::badc_backend::vm) fn bottom(&self) -> Option<&D> {
+    pub(in super::super) fn bottom(&self) -> Option<&D> {
         self.frames.first().map(|f| &f.data)
     }
 
     /// The stack between runs.
-    pub(in crate::badc_backend::vm) fn park(self) -> ParkedStack<D> {
+    pub(in super::super) fn park(self) -> ParkedStack<D> {
         ParkedStack {
             frames: self.frames.into_iter().map(StackFrame::park).collect(),
             region: self.region,
@@ -71,19 +71,19 @@ impl<'a, D> Stack<'a, D> {
 }
 
 /// A stack between runs, its frames detached from the program's functions.
-pub(in crate::badc_backend::vm) struct ParkedStack<D> {
-    pub(in crate::badc_backend::vm) frames: Vec<StackFrame<D>>,
+pub(in super::super) struct ParkedStack<D> {
+    pub(in super::super) frames: Vec<StackFrame<D>>,
     region: (usize, usize, usize),
     is_root: bool,
 }
 
 impl<D> ParkedStack<D> {
-    pub(in crate::badc_backend::vm) fn root() -> Self {
+    pub(in super::super) fn root() -> Self {
         Stack::root().park()
     }
 
     /// The stack for a run of `funcs`.
-    pub(in crate::badc_backend::vm) fn attach(self, funcs: &[FunctionSsa]) -> Stack<'_, D> {
+    pub(in super::super) fn attach(self, funcs: &[FunctionSsa]) -> Stack<'_, D> {
         Stack {
             frames: self.frames.into_iter().map(|f| f.attach(funcs)).collect(),
             region: self.region,
@@ -94,8 +94,8 @@ impl<D> ParkedStack<D> {
 
 /// A frame between runs: where its slots lie, its registers, where it
 /// resumes and the call it waits on.
-pub(in crate::badc_backend::vm) struct StackFrame<D> {
-    pub(in crate::badc_backend::vm) func_idx: usize,
+pub(in super::super) struct StackFrame<D> {
+    pub(in super::super) func_idx: usize,
     regs: Vec<i64>,
     is_addr: Vec<bool>,
     arg_is_addr: Vec<bool>,
@@ -104,14 +104,14 @@ pub(in crate::badc_backend::vm) struct StackFrame<D> {
     frame_bytes: usize,
     locals: usize,
     realign_base: usize,
-    pub(in crate::badc_backend::vm) block_idx: usize,
+    pub(in super::super) block_idx: usize,
     vregs: BTreeMap<ValueId, [u8; 64]>,
     sregs: BTreeMap<ValueId, Vec<u8>>,
     sve_args: Vec<Option<Vec<u8>>>,
     pack_len: usize,
-    pub(in crate::badc_backend::vm) cursor: Cursor,
+    pub(in super::super) cursor: Cursor,
     wait: Wait,
-    pub(in crate::badc_backend::vm) data: D,
+    pub(in super::super) data: D,
 }
 
 impl<D> StackFrame<D> {
@@ -170,11 +170,7 @@ impl<D> StackFrame<D> {
     }
 
     /// The byte address of slot `off` of this frame of `func`.
-    pub(in crate::badc_backend::vm) fn slot_addr(
-        &self,
-        func: &FunctionSsa,
-        off: i64,
-    ) -> Option<usize> {
+    pub(in super::super) fn slot_addr(&self, func: &FunctionSsa, off: i64) -> Option<usize> {
         slot_addr(
             func,
             self.stack_base,
@@ -186,7 +182,7 @@ impl<D> StackFrame<D> {
     }
 
     /// The instruction of `func` whose call this frame waits on.
-    pub(in crate::badc_backend::vm) fn call_site(&self, func: &FunctionSsa) -> Option<ValueId> {
+    pub(in super::super) fn call_site(&self, func: &FunctionSsa) -> Option<ValueId> {
         if matches!(self.wait, Wait::Nothing) || self.cursor.pos == 0 {
             return None;
         }
@@ -194,17 +190,17 @@ impl<D> StackFrame<D> {
         Some(block.inst_range.start + self.cursor.pos as u32 - 1)
     }
 
-    pub(in crate::badc_backend::vm) fn is_host_suspended(&self) -> bool {
+    pub(in super::super) fn is_host_suspended(&self) -> bool {
         matches!(self.wait, Wait::HostSuspend { .. })
     }
 }
 
 /// Where a frame resumes in its block.
 #[derive(Clone, Copy, Default)]
-pub(in crate::badc_backend::vm) struct Cursor {
+pub(in super::super) struct Cursor {
     /// The next instruction's index in the block; the block's length at its
     /// terminator.
-    pub(in crate::badc_backend::vm) pos: usize,
+    pub(in super::super) pos: usize,
     /// The block control came from, whose phis the block's entry assigns.
     prev_block: Option<u32>,
     phis_done: bool,
@@ -244,21 +240,21 @@ struct Library {
 }
 
 /// A call about to be entered.
-pub(in crate::badc_backend::vm) struct Entering<'e, D> {
-    pub(in crate::badc_backend::vm) callee: usize,
+pub(in super::super) struct Entering<'e, D> {
+    pub(in super::super) callee: usize,
     /// The calling frame's data and function; `None` for a bottom frame.
-    pub(in crate::badc_backend::vm) caller: Option<(&'e D, usize)>,
+    pub(in super::super) caller: Option<(&'e D, usize)>,
     /// A library function calls the program back.
-    pub(in crate::badc_backend::vm) callback: bool,
-    pub(in crate::badc_backend::vm) args: &'e [i64],
-    pub(in crate::badc_backend::vm) arg_aggs: &'e [Option<u32>],
-    pub(in crate::badc_backend::vm) arg_is_addr: &'e [bool],
+    pub(in super::super) callback: bool,
+    pub(in super::super) args: &'e [i64],
+    pub(in super::super) arg_aggs: &'e [Option<u32>],
+    pub(in super::super) arg_is_addr: &'e [bool],
     /// The frames below the callee on its stack.
-    pub(in crate::badc_backend::vm) depth: usize,
+    pub(in super::super) depth: usize,
 }
 
 /// A monitor's answer to a call.
-pub(in crate::badc_backend::vm) enum Entered<D> {
+pub(in super::super) enum Entered<D> {
     /// Enter the callee with this frame data.
     Frame(D),
     /// The call's result, without entering it.
@@ -267,7 +263,7 @@ pub(in crate::badc_backend::vm) enum Entered<D> {
 
 /// An observer of a run. The hooks of the loop over instructions are called
 /// only when [`Monitor::OBSERVES`] holds.
-pub(in crate::badc_backend::vm) trait Monitor {
+pub(in super::super) trait Monitor {
     type Data;
     const OBSERVES: bool;
 
@@ -318,7 +314,7 @@ pub(in crate::badc_backend::vm) trait Monitor {
 }
 
 /// A run with no observer.
-pub(in crate::badc_backend::vm) struct Plain;
+pub(in super::super) struct Plain;
 
 impl Monitor for Plain {
     type Data = ();
@@ -336,7 +332,7 @@ impl Monitor for Plain {
 }
 
 /// `--trace`: each instruction is printed to stderr before it runs.
-pub(in crate::badc_backend::vm) struct Trace;
+pub(in super::super) struct Trace;
 
 impl Monitor for Trace {
     type Data = ();
@@ -358,7 +354,7 @@ impl Monitor for Trace {
 }
 
 /// Print instruction `v` of `frame` to stderr.
-pub(in crate::badc_backend::vm) fn trace(frame: &Frame<'_>, v: ValueId) {
+pub(in super::super) fn trace(frame: &Frame<'_>, v: ValueId) {
     #[cfg(feature = "std")]
     {
         let inst = &frame.func.insts[v as usize];
@@ -461,7 +457,7 @@ impl Monitor for Ctfe<'_> {
 }
 
 /// How a run stopped.
-pub(in crate::badc_backend::vm) enum Outcome {
+pub(in super::super) enum Outcome {
     /// The bottom frame of the root stack returned this value.
     Returned(i64),
     /// The monitor stopped the run.
@@ -481,12 +477,12 @@ enum Exit {
 }
 
 /// The state a run works on.
-pub(in crate::badc_backend::vm) struct Machine<'m, 'a, H, D> {
-    pub(in crate::badc_backend::vm) prog: &'m Program<'a>,
-    pub(in crate::badc_backend::vm) mem: &'m mut Memory,
-    pub(in crate::badc_backend::vm) host: &'m mut H,
-    pub(in crate::badc_backend::vm) active: &'m mut Stack<'a, D>,
-    pub(in crate::badc_backend::vm) coros: &'m mut BTreeMap<usize, Stack<'a, D>>,
+pub(in super::super) struct Machine<'m, 'a, H, D> {
+    pub(in super::super) prog: &'m Program<'a>,
+    pub(in super::super) mem: &'m mut Memory,
+    pub(in super::super) host: &'m mut H,
+    pub(in super::super) active: &'m mut Stack<'a, D>,
+    pub(in super::super) coros: &'m mut BTreeMap<usize, Stack<'a, D>>,
 }
 
 /// The machine with the monitor, as the engine's functions use them.
@@ -506,7 +502,7 @@ const POOL: usize = 64;
 impl<'a, H: Host, D> Machine<'_, 'a, H, D> {
     /// Drop the frames of every stack, as `exit` leaves them, and run on
     /// the root stack, empty, over the memory's stack region.
-    pub(in crate::badc_backend::vm) fn abandon_frames(&mut self) {
+    pub(in super::super) fn abandon_frames(&mut self) {
         if !self.active.is_root {
             let root = (self.coros.iter()).find_map(|(&ctx, s)| s.is_root.then_some(ctx));
             if let Some(root) = root.and_then(|ctx| self.coros.remove(&ctx)) {
@@ -521,7 +517,7 @@ impl<'a, H: Host, D> Machine<'_, 'a, H, D> {
 
     /// Enter function `func_idx` with `args` as the bottom frame of the
     /// active stack.
-    pub(in crate::badc_backend::vm) fn push_root<M: Monitor<Data = D>>(
+    pub(in super::super) fn push_root<M: Monitor<Data = D>>(
         &mut self,
         monitor: &mut M,
         func_idx: usize,
@@ -558,7 +554,7 @@ impl<'a, H: Host, D> Machine<'_, 'a, H, D> {
 
     /// Complete a suspended [`Wait::HostSuspend`] on the top frame by supplying
     /// the call's return value `ret`.
-    pub(in crate::badc_backend::vm) fn complete_host_suspend<M: Monitor<Data = D>>(
+    pub(in super::super) fn complete_host_suspend<M: Monitor<Data = D>>(
         &mut self,
         monitor: &mut M,
         ret: i64,
@@ -599,7 +595,7 @@ impl<'a, H: Host, D> Machine<'_, 'a, H, D> {
 
     /// Run until the bottom frame of the root stack returns or the monitor
     /// stops the run. An error leaves the frames as they were at the fault.
-    pub(in crate::badc_backend::vm) fn run<M: Monitor<Data = D>>(
+    pub(in super::super) fn run<M: Monitor<Data = D>>(
         &mut self,
         monitor: &mut M,
     ) -> Result<Outcome, C5Error> {
@@ -1252,7 +1248,7 @@ fn coro_init<'a, H: Host, M: Monitor>(
 /// `exit()` leaves the constructors or the entry for the at-exit functions,
 /// and a destructor for the next one.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::badc_backend::vm) enum Phase {
+pub(in super::super) enum Phase {
     NotStarted,
     Init(usize),
     Entry,
@@ -1264,7 +1260,7 @@ pub(in crate::badc_backend::vm) enum Phase {
 
 impl Phase {
     /// The phase after this one ends; `status` is the entry's result.
-    pub(in crate::badc_backend::vm) fn next(&self, launch: &Launch, status: i64) -> Phase {
+    pub(in super::super) fn next(&self, launch: &Launch, status: i64) -> Phase {
         match self {
             Phase::NotStarted if !launch.init_pcs.is_empty() => Phase::Init(0),
             Phase::Init(i) if i + 1 < launch.init_pcs.len() => Phase::Init(i + 1),
@@ -1277,7 +1273,7 @@ impl Phase {
     }
 
     /// The phase an `exit(status)` made in this phase goes on with.
-    pub(in crate::badc_backend::vm) fn on_exit(&self, launch: &Launch, status: i64) -> Phase {
+    pub(in super::super) fn on_exit(&self, launch: &Launch, status: i64) -> Phase {
         match self {
             Phase::Fini(_) => self.next(launch, status),
             _ => Phase::AtExit,
@@ -1287,7 +1283,7 @@ impl Phase {
     /// The function this phase runs and its arguments; `None` once the run
     /// is over. The at-exit phase takes the latest of `at_exit` and passes
     /// on to the destructors once none is left.
-    pub(in crate::badc_backend::vm) fn root<'r>(
+    pub(in super::super) fn root<'r>(
         &mut self,
         prog: &Program<'_>,
         launch: &Launch,
@@ -1328,7 +1324,7 @@ impl Phase {
 /// The memory a run of `prog` starts with and `main`'s `argc`, `argv` and
 /// `envp`: the data image with the arguments staged past it, the stack and
 /// the heap.
-pub(in crate::badc_backend::vm) fn load(
+pub(in super::super) fn load(
     prog: &Program<'_>,
     launch: &Launch,
     options: &RunOptions,
@@ -1377,7 +1373,7 @@ pub(in crate::badc_backend::vm) fn load(
 }
 
 /// Run every phase of the program to its exit status.
-pub(in crate::badc_backend::vm) fn run_to_exit<H: Host>(
+pub(in super::super) fn run_to_exit<H: Host>(
     prog: &Program<'_>,
     mem: &mut Memory,
     host: &mut H,
@@ -1419,19 +1415,19 @@ fn run_phases<H: Host, M: Monitor>(
 
 /// The phase a run is in and the entry function's result, carried across
 /// the host suspensions of a [`super::super::VmSession`].
-pub(in crate::badc_backend::vm) struct Phases {
+pub(in super::super) struct Phases {
     phase: Phase,
     status: i64,
 }
 
 /// How [`Phases::drive`] ended.
-pub(in crate::badc_backend::vm) enum Driven {
+pub(in super::super) enum Driven {
     Exited(i64),
     Suspended(u64),
 }
 
 impl Phases {
-    pub(in crate::badc_backend::vm) fn new(launch: &Launch) -> Self {
+    pub(in super::super) fn new(launch: &Launch) -> Self {
         Self {
             phase: Phase::NotStarted.next(launch, 0),
             status: 0,
@@ -1441,7 +1437,7 @@ impl Phases {
     /// Run each phase's root in turn until the program exits or a host call
     /// suspends it. `resume` is the suspended call's result, which the top
     /// frame takes before it runs on.
-    pub(in crate::badc_backend::vm) fn drive<H: Host, D, M: Monitor<Data = D>>(
+    pub(in super::super) fn drive<H: Host, D, M: Monitor<Data = D>>(
         &mut self,
         machine: &mut Machine<'_, '_, H, D>,
         monitor: &mut M,

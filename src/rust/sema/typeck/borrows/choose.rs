@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 use super::super::ty::Ty;
 use super::Borrows;
 use super::closures::{Deferred, End};
+use super::graph::Marks;
 use super::lives::{Cause, Flow, Life, Lives, Origin};
 use super::solve::Solver;
 
@@ -60,6 +61,16 @@ impl Lives {
 struct Ways {
     from: Vec<Vec<u32>>,
     to: Vec<Vec<u32>>,
+    marks: Marks,
+    /// Whether the lifetime is the one of a loan.
+    is_lent: Vec<bool>,
+}
+
+/// The direction in which to follow the flows.
+#[derive(Clone, Copy)]
+enum Side {
+    Shorter,
+    Longer,
 }
 
 impl Ways {
@@ -67,27 +78,28 @@ impl Ways {
         self.from[longer as usize].push(shorter);
         self.to[shorter as usize].push(longer);
     }
-}
 
-/// All that can be reached from `first`. What is behind a lifetime for which `is_end` holds is not
-/// looked at.
-fn reached(links: &[Vec<u32>], first: u32, is_end: &dyn Fn(u32) -> bool) -> Vec<u32> {
-    let mut seen = alloc::vec![false; links.len()];
-    seen[first as usize] = true;
-    let mut out = alloc::vec![first];
-    let mut next = 0;
-    while let Some(&at) = out.get(next) {
-        next += 1;
-        if is_end(at) {
-            continue;
-        }
-        for &to in &links[at as usize] {
-            if !core::mem::replace(&mut seen[to as usize], true) {
-                out.push(to);
+    /// All that can be reached from `first`, which is what has a mark then. What is behind a
+    /// lifetime for which `is_end` holds is not looked at.
+    fn reached(&mut self, side: Side, first: u32, is_end: &dyn Fn(u32) -> bool) -> Vec<u32> {
+        let links = match side {
+            Side::Shorter => &self.from,
+            Side::Longer => &self.to,
+        };
+        self.marks.clear();
+        self.marks.mark(first);
+        let mut out = alloc::vec![first];
+        let mut next = 0;
+        while let Some(&at) = out.get(next) {
+            next += 1;
+            if is_end(at) {
+                continue;
             }
+            let new = links[at as usize].iter().copied();
+            out.extend(new.filter(|&to| self.marks.mark(to)));
         }
+        out
     }
-    out
 }
 
 /// What a reason demands, and the pairs of lifetimes for which that is a matter of the
@@ -106,18 +118,24 @@ impl Borrows<'_, '_> {
         if choices.is_empty() {
             return deferred;
         }
-        let none = alloc::vec![Vec::new(); solver.count()];
+        let count = solver.count();
+        let none = alloc::vec![Vec::new(); count];
         let mut ways = Ways {
             from: none.clone(),
             to: none,
+            marks: Marks::new(count),
+            is_lent: alloc::vec![false; count],
         };
+        for loan in &self.loans {
+            ways.is_lent[solver.number(loan.life) as usize] = true;
+        }
         for f in &self.lives.flows {
             ways.add(solver.number(f.longer), solver.number(f.shorter));
         }
         for Choice { of, reasons, cause } in choices {
             let reasons = reasons.into_iter().map(|r| self.settled(r));
             let reasons: Vec<Reason> = reasons.collect();
-            let prices = reasons.iter().map(|r| self.price(solver, &ways, r));
+            let prices = reasons.iter().map(|r| self.price(solver, &mut ways, r));
             let prices: Vec<Price> = prices.collect();
             let least = (0..reasons.len()).min_by_key(|&i| prices[i].cost);
             if least.is_some_and(|i| prices[i].cost == Cost::Demand) {
@@ -153,7 +171,7 @@ impl Borrows<'_, '_> {
             .collect()
     }
 
-    fn price(&self, solver: &Solver<'_>, ways: &Ways, reason: &Reason) -> Price {
+    fn price(&self, solver: &Solver<'_>, ways: &mut Ways, reason: &Reason) -> Price {
         let mut price = Price {
             cost: Cost::Nothing,
             of_signature: Vec::new(),
@@ -167,29 +185,28 @@ impl Borrows<'_, '_> {
     fn add_price(
         &self,
         solver: &Solver<'_>,
-        ways: &Ways,
+        ways: &mut Ways,
         (longer, shorter): (Life, Life),
         price: &mut Price,
     ) {
         let origin = |l: Life| self.lives.origins[l.index()];
         // What a lifetime of a binder demands is a matter of its own.
         let is_end = |n: u32| matches!(origin(solver.life(n)), Origin::Any(_));
-        let of = |links: &[Vec<u32>], life: Life| -> Vec<Life> {
-            let numbers = reached(links, solver.number(life), &is_end).into_iter();
-            numbers.map(|n| solver.life(n)).collect()
-        };
-        let longer = of(&ways.to, longer);
-        let shorter = of(&ways.from, shorter);
-        if self.loans.iter().any(|l| longer.contains(&l.life)) {
+        let longer = ways.reached(Side::Longer, solver.number(longer), &is_end);
+        let shorter = ways.reached(Side::Shorter, solver.number(shorter), &is_end);
+        if longer.iter().any(|&l| ways.is_lent[l as usize]) {
             price.cost = price.cost.max(Cost::Loans);
         }
-        for &a in &longer {
+        for a in longer {
+            let number = a;
+            let a = solver.life(a);
+            if !matches!(origin(a), Origin::Any(_)) && !self.is_universal(a) {
+                continue;
+            }
             // What follows already costs nothing.
-            let known = match matches!(origin(a), Origin::Any(_)) || self.is_universal(a) {
-                true => of(&ways.from, a),
-                false => continue,
-            };
-            for &b in shorter.iter().filter(|b| !known.contains(b)) {
+            let known = ways.reached(Side::Shorter, number, &is_end);
+            for &b in shorter.iter().filter(|b| !ways.marks.has(**b)) {
+                let b = solver.life(b);
                 let is_demand = match (origin(a), origin(b)) {
                     (Origin::Any(level), Origin::Open(of)) => of < level,
                     // It would have to outlive all.
@@ -197,7 +214,7 @@ impl Borrows<'_, '_> {
                     _ => self.is_universal(b),
                 };
                 // It can outlive what is known to outlive the other one.
-                if is_demand && !known.iter().any(|&l| self.is_known(l, b)) {
+                if is_demand && !known.iter().any(|&l| self.is_known(solver.life(l), b)) {
                     let is_slot = |l: Life| matches!(origin(l), Origin::Slot(_) | Origin::Outer(_));
                     let is_of_signature = is_slot(a) || is_slot(b);
                     price.cost = price.cost.max(match is_of_signature {

@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use super::call_kind::CallKind;
+use super::limit::RecursionLimit;
 use super::span::{Edition, Span};
 use super::token::{FloatSuffix, IntSuffix};
 
@@ -321,6 +322,7 @@ impl PathArgs {
 #[derive(Debug, Clone)]
 pub struct Crate {
     pub edition: Edition,
+    pub limit: RecursionLimit,
     pub attrs: Vec<Attr>,
     pub items: Vec<Item>,
     /// The names with which its paths begin, also those that macros make. Those of other crates
@@ -332,7 +334,19 @@ pub struct Crate {
 pub struct Attr {
     pub path: Vec<String>,
     pub args: AttrArgs,
+    /// Whether the source has it in `unsafe(..)`.
+    pub is_unsafe: bool,
     pub span: Span,
+    /// The place of what is in the brackets.
+    pub at: Span,
+}
+
+impl Attr {
+    /// Whether applying it can lead to undefined behavior (Reference, `attributes.safety`).
+    pub fn needs_unsafe(&self) -> bool {
+        const NAMES: [&str; 4] = ["export_name", "link_section", "naked", "no_mangle"];
+        matches!(&self.path[..], [name] if NAMES.contains(&&**name))
+    }
 }
 
 /// The positions in a call, by `rustc_legacy_const_generics`, of the arguments that stand for the

@@ -119,6 +119,8 @@ struct Entry {
     kind: TyKind,
     flags: u8,
     nesting: u32,
+    /// The number of types that a name of it contains.
+    size: u32,
 }
 
 pub(crate) struct TyTable {
@@ -292,15 +294,17 @@ impl TyTable {
             return t;
         }
         let flags = self.flags_of(&kind);
-        let mut nesting = 0;
+        let (mut nesting, mut size) = (0, 1u32);
         super::infer::parts(&kind, &mut |t| {
             nesting = nesting.max(self.nesting(t) + 1);
+            size = size.saturating_add(self.entries[t.0 as usize].size);
         });
         let ty = Ty(self.entries.len() as u32);
         self.entries.push(Entry {
             kind: kind.clone(),
             flags,
             nesting,
+            size,
         });
         self.ids.insert(kind, ty);
         ty
@@ -554,8 +558,21 @@ impl Pred {
 /// The types by which error messages and traces name `Ty`.
 impl TyTable {
     pub fn show(&self, ty: Ty, names: &dyn Fn(Name) -> String) -> String {
+        // Nobody reads the whole text of a type that is as large as that.
+        let levels = match self.entries[ty.0 as usize].size > 500 {
+            true => 8,
+            false => u32::MAX,
+        };
+        self.show_to(ty, names, levels)
+    }
+
+    /// `ty` with `_` for what is inside of more than `levels` other types.
+    fn show_to(&self, ty: Ty, names: &dyn Fn(Name) -> String, levels: u32) -> String {
+        let Some(levels) = levels.checked_sub(1) else {
+            return String::from("_");
+        };
         let list = |ts: &[Ty]| {
-            let ts: Vec<String> = ts.iter().map(|t| self.show(*t, names)).collect();
+            let ts: Vec<String> = ts.iter().map(|t| self.show_to(*t, names, levels)).collect();
             ts.join(", ")
         };
         let mutable = |m: bool, other: &'static str| if m { "mut " } else { other };
@@ -567,41 +584,57 @@ impl TyTable {
             TyKind::Float(FloatKind::F32) => String::from("f32"),
             TyKind::Float(FloatKind::F64) => String::from("f64"),
             TyKind::Str => String::from("str"),
-            TyKind::Slice(t) => alloc::format!("[{}]", self.show(*t, names)),
+            TyKind::Slice(t) => alloc::format!("[{}]", self.show_to(*t, names, levels)),
             TyKind::Array(t, c) => {
-                alloc::format!("[{}; {}]", self.show(*t, names), self.show_const(*c))
+                alloc::format!(
+                    "[{}; {}]",
+                    self.show_to(*t, names, levels),
+                    self.show_const(*c)
+                )
             }
             TyKind::Ptr(m, t) => {
-                alloc::format!("*{}{}", mutable(*m, "const "), self.show(*t, names))
+                alloc::format!(
+                    "*{}{}",
+                    mutable(*m, "const "),
+                    self.show_to(*t, names, levels)
+                )
             }
-            TyKind::Ref(m, t) => alloc::format!("&{}{}", mutable(*m, ""), self.show(*t, names)),
+            TyKind::Ref(m, t) => {
+                alloc::format!("&{}{}", mutable(*m, ""), self.show_to(*t, names, levels))
+            }
             TyKind::Tuple(ts) if ts.len() == 1 => {
-                alloc::format!("({},)", self.show(ts[0], names))
+                alloc::format!("({},)", self.show_to(ts[0], names, levels))
             }
             TyKind::Tuple(ts) => alloc::format!("({})", list(ts)),
             TyKind::FnPtr(f) => {
-                let ret = (f.ret != self.unit).then(|| self.show(f.ret, names));
+                let ret = (f.ret != self.unit).then(|| self.show_to(f.ret, names, levels));
                 f.call.show(list(&f.params), ret)
             }
-            TyKind::Adt(id, a) => names(Name::Adt(*id)) + &self.show_args(a, names),
+            TyKind::Adt(id, a) => names(Name::Adt(*id)) + &self.show_args(a, names, levels),
             TyKind::Param(_, n) => String::from(self.name(*n)),
             TyKind::Proj(t, n, a) => {
-                let of = a[0].ty().map_or(String::new(), |t| self.show(t, names));
-                let tr = names(Name::Trait(*t)) + &self.show_args(&a[1..], names);
+                let of = a[0]
+                    .ty()
+                    .map_or(String::new(), |t| self.show_to(t, names, levels));
+                let tr = names(Name::Trait(*t)) + &self.show_args(&a[1..], names, levels);
                 alloc::format!("<{of} as {tr}>::{}", self.name(*n))
             }
             TyKind::FnDef(d, a) => {
-                alloc::format!("{}{}}}", names(Name::Fn(*d)), self.show_args(a, names))
+                alloc::format!(
+                    "{}{}}}",
+                    names(Name::Fn(*d)),
+                    self.show_args(a, names, levels)
+                )
             }
             TyKind::Closure(i, _) | TyKind::Coroutine(i, _) => names(Name::Unnamed(*i)),
             TyKind::Opaque(d, i, _) => names(Name::Opaque(*d, *i)),
             TyKind::Dyn(d) => {
                 let principal = match &d.principal {
                     Principal::Trait(t, a) => {
-                        Some(names(Name::Trait(*t)) + &self.show_args(a, names))
+                        Some(names(Name::Trait(*t)) + &self.show_args(a, names, levels))
                     }
                     Principal::Fn(k, params, ret) => {
-                        let ret = self.show(*ret, names);
+                        let ret = self.show_to(*ret, names, levels);
                         Some(alloc::format!(
                             "{}({}) -> {ret}",
                             k.trait_name(),
@@ -628,14 +661,14 @@ impl TyTable {
         }
     }
 
-    pub fn show_args(&self, args: &[Arg], names: &dyn Fn(Name) -> String) -> String {
+    fn show_args(&self, args: &[Arg], names: &dyn Fn(Name) -> String, levels: u32) -> String {
         if args.is_empty() {
             return String::new();
         }
         let args: Vec<String> = args
             .iter()
             .map(|a| match a {
-                Arg::Ty(t) => self.show(*t, names),
+                Arg::Ty(t) => self.show_to(*t, names, levels),
                 Arg::Const(c) => self.show_const(*c),
             })
             .collect();

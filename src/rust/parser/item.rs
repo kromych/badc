@@ -48,7 +48,7 @@ impl<'a> Parser<'a> {
     pub(super) fn parse_file(&mut self) -> Result<Contents, RustError> {
         let attrs = self.parse_inner_attrs()?;
         let mut items = Vec::new();
-        while self.env.cfg.attrs_enabled(&attrs) && !self.at_eof() {
+        while self.is_enabled(&attrs)? && !self.at_eof() {
             items.append(&mut self.parse_items_or_macro()?);
         }
         Ok(Contents { attrs, items })
@@ -67,7 +67,7 @@ impl<'a> Parser<'a> {
         attrs: Vec<Attr>,
         first: Mark,
     ) -> Result<Vec<Item>, RustError> {
-        if self.skip_macros || !self.env.cfg.attrs_enabled(&attrs) {
+        if self.skip_macros || !self.is_enabled(&attrs)? {
             self.skip_item()?;
             return Ok(Vec::new());
         }
@@ -188,7 +188,7 @@ impl<'a> Parser<'a> {
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
             let first = self.cursor.mark();
             let attrs = self.parse_outer_attrs()?;
-            if self.skip_macros || !self.env.cfg.attrs_enabled(&attrs) {
+            if self.skip_macros || !self.is_enabled(&attrs)? {
                 self.skip_item()?;
             } else if let Some((mut made, derived)) = self.expand_attribute_macro(&attrs, first)? {
                 made.parse_body(elements, element)?;
@@ -655,7 +655,7 @@ impl<'a> Parser<'a> {
         let mut counter = 0;
         while !self.at(&TokenKind::RParen) && !self.at_eof() {
             let attrs = self.parse_outer_attrs()?;
-            let is_enabled = self.env.cfg.attrs_enabled(&attrs);
+            let is_enabled = self.is_enabled(&attrs)?;
             let skips = self.skip_macros;
             self.skip_macros |= !is_enabled;
             let start = self.cur().span;
@@ -951,7 +951,7 @@ impl<'a> Parser<'a> {
             } else {
                 None
             };
-            if self.env.cfg.attrs_enabled(&attrs) {
+            if self.is_enabled(&attrs)? {
                 fields.push(FieldDecl {
                     attrs,
                     vis,
@@ -978,7 +978,7 @@ impl<'a> Parser<'a> {
             let vis = self.parse_vis()?;
             let ty = self.parse_type()?;
             let fend = ty.span;
-            if self.env.cfg.attrs_enabled(&attrs) {
+            if self.is_enabled(&attrs)? {
                 fields.push(TupleFieldDecl {
                     attrs,
                     vis,
@@ -1024,7 +1024,7 @@ impl<'a> Parser<'a> {
             } else {
                 None
             };
-            if self.env.cfg.attrs_enabled(&attrs) {
+            if self.is_enabled(&attrs)? {
                 let is_default = attrs
                     .iter()
                     .any(|a| a.path.last().map(String::as_str) == Some("default"));
@@ -1427,7 +1427,7 @@ impl<'a> Parser<'a> {
             self.expect(&TokenKind::LBrace)?;
             let outer = self.enter_module(&name, path);
             let (attrs, mut items) = (self.parse_inner_attrs()?, Vec::new());
-            if !self.env.cfg.attrs_enabled(&attrs) {
+            if !self.is_enabled(&attrs)? {
                 self.place = outer;
                 self.cursor.reset(open);
                 self.cursor.skip_group();
@@ -1440,7 +1440,7 @@ impl<'a> Parser<'a> {
             contents = Contents { attrs, items };
             after = core::mem::replace(&mut self.place, outer).text;
         }
-        if !self.env.cfg.attrs_enabled(&contents.attrs) {
+        if !self.is_enabled(&contents.attrs)? {
             return Ok(Vec::new());
         }
         if has_attr(&attrs, "macro_use") || has_attr(&contents.attrs, "macro_use") {

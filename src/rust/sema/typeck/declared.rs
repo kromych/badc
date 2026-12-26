@@ -828,19 +828,6 @@ impl Sema {
         errors
     }
 
-    /// Writes the errors in the lifetimes that the declarations of all crates write.
-    // TODO: remove this with the switch of the check.
-    pub(crate) fn show_lifetime_errors(&mut self) {
-        let mut errors = self.lifetime_errors(|_, _| true);
-        errors.sort_by_key(|e| e.span.start());
-        for e in &errors {
-            let place = self.sources.place(e.span).unwrap_or_default();
-            let line = self.sources.line(e.span).unwrap_or_default();
-            std::eprintln!("borrows: ERR {} ({place}) | {}", e.message, line.trim());
-        }
-        std::eprintln!("borrows: {} errors in declarations", errors.len());
-    }
-
     fn trait_lifetime_errors(&mut self, tid: TraitId) -> Res<Vec<RustError>> {
         let mut errors = self.trait_lifetimes(tid)?.errors.clone();
         let decl = Rc::clone(&self.traits[tid.0 as usize].decl);

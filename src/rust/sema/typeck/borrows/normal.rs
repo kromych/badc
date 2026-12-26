@@ -6,7 +6,6 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::super::super::TraitId;
-use super::super::declared::ImplId;
 use super::super::defs::{Def, DefId};
 use super::super::lifetimes::{Demands, Lt, LtPred};
 use super::super::positions::{Part, Variance, nested};
@@ -102,13 +101,6 @@ impl Borrows<'_, '_> {
     /// The lifetimes of the type `to` for which nothing tells how they follow from `lives`. Each
     /// can be any of them, and has to do for all.
     pub(super) fn mixed(&mut self, lives: &[Life], to: Ty) -> Vec<Life> {
-        // TODO: remove this.
-        if std::env::var_os("BADC_BORROWS_GUESSES").is_some() && self.count(to) > 0 {
-            let span = self.lives.cause.span;
-            let place = self.cx.sema.sources.place(span).unwrap_or_default();
-            let of = self.cx.sema.show_ty(to);
-            std::eprintln!("borrows: GUESS {of} ({place})");
-        }
         let shape = self.shape(to);
         let out = self.open_live(to).lives;
         for (&own, place) in out.iter().zip(&shape.positions) {
@@ -145,10 +137,6 @@ impl Borrows<'_, '_> {
             if self.cx.sema.tys.mk(TyKind::Proj(tid, name, args.into())) == to {
                 return lives;
             }
-        }
-        // TODO: remove this.
-        if std::env::var_os("BADC_BORROWS_GUESSES").is_some() && self.count(to) > 0 {
-            std::eprintln!("borrows: GUESS of {}", self.cx.sema.show_ty(from));
         }
         self.mixed(lives, to)
     }
@@ -399,13 +387,6 @@ impl Borrows<'_, '_> {
             let given = self.given_to_projection(tid, &normal, &own_lives);
             return Some(self.instance(&default, &normal, &given));
         };
-        let of = self.cx.sema.impl_lifetimes(ImplId::Trait(idx));
-        let of = self.ok(of)?;
-        // The bounds of the impl can determine arguments that its header does not.
-        let projections = of.demands.preds.iter();
-        let projections = projections.filter(|p| matches!(p.pred, Pred::Proj(..) | Pred::Fn(_)));
-        let projections: Vec<LtPred> = projections.cloned().collect();
-        self.demand_all((&projections, &[]), &impl_args, &given);
         let def = self.cx.sema.def_id(Def::ImplItem(idx, item as u32));
         let output = self.cx.sema.def_lifetimes(def);
         let output = self.ok(output)?;

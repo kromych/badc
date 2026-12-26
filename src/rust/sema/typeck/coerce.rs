@@ -15,8 +15,6 @@ use crate::rust::ast::Expr;
 use crate::rust::call_kind::{Abi, CallKind};
 use crate::rust::types::{FloatKind, IntKind, Metadata};
 
-const MAX_DEREFS: usize = 64;
-
 /// What a type ends in. That decides whether the type is `Sized`, and the metadata of pointers
 /// to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,28 +61,52 @@ impl Join {
 /// requires becomes an obligation when it is taken.
 pub(crate) struct Derefs {
     first: Ty,
-    seen: Vec<Ty>,
+    last: Option<Ty>,
+    /// The number of dereferences that lead to the last type, and that of those before the first.
+    taken: u32,
+    before: u32,
 }
 
 impl Derefs {
     pub fn new(first: Ty) -> Self {
-        let seen = Vec::new();
-        Self { first, seen }
+        Self {
+            first,
+            last: None,
+            taken: 0,
+            before: 0,
+        }
+    }
+
+    /// The same for what a reference points to.
+    pub fn behind(target: Ty) -> Self {
+        Self {
+            before: 1,
+            ..Self::new(target)
+        }
+    }
+
+    fn steps(&self) -> usize {
+        (self.before + self.taken) as usize
+    }
+
+    fn too_many(&self, cx: &mut Cx<'_>) -> String {
+        let ty = cx.show(self.last.unwrap_or(self.first));
+        alloc::format!("reached the recursion limit while auto-dereferencing `{ty}`")
     }
 
     /// The next type and the number of dereferences that lead to it.
     pub fn next(&mut self, cx: &mut Cx<'_>) -> Option<(u32, Ty)> {
-        let ty = match self.seen.last() {
+        let ty = match self.last {
             None => self.first,
-            Some(&last) if self.seen.len() < MAX_DEREFS => cx.deref(last)?,
-            Some(_) => return None,
+            Some(_) if cx.exceeds(self.steps(), |cx| self.too_many(cx)) => return None,
+            Some(last) => {
+                self.taken += 1;
+                cx.deref(last)?
+            }
         };
         let ty = cx.shallow(ty);
-        if self.seen.contains(&ty) {
-            return None;
-        }
-        self.seen.push(ty);
-        Some((self.seen.len() as u32 - 1, ty))
+        self.last = Some(ty);
+        Some((self.taken, ty))
     }
 }
 
@@ -396,7 +418,7 @@ impl Cx<'_> {
                     return true;
                 }
                 self.attempt(|s| {
-                    let mut steps = Derefs::new(a);
+                    let mut steps = Derefs::behind(a);
                     while let Some((n, t)) = steps.next(s) {
                         if n > 0 && s.unify(t, b) {
                             return Some(());

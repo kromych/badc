@@ -73,7 +73,6 @@ pub(crate) struct AdtDropped {
 /// With more associated types than that, or with one that is nested deeper, the type is taken for
 /// an endless one.
 const MAX_ASSOCS: usize = 4096;
-const MAX_DEPTH: usize = 64;
 
 #[derive(Default)]
 pub(crate) struct DropTable {
@@ -250,17 +249,6 @@ impl Sema {
         }
     }
 
-    /// Whether no type is inside of more than `depth` others in `ty`.
-    pub(super) fn is_nested_below(&self, ty: Ty, depth: usize) -> bool {
-        let mut is_below = depth > 0;
-        if is_below {
-            super::infer::parts(self.tys.kind(ty), &mut |t| {
-                is_below = is_below && self.is_nested_below(t, depth - 1);
-            });
-        }
-        is_below
-    }
-
     fn drop_of_list(&mut self, types: &[Ty]) -> Res<Dropped> {
         let mut out = Dropped::default();
         for &t in types {
@@ -370,7 +358,7 @@ impl Sema {
                 for a in of.assocs {
                     let a = a.with(|i| field.lts[i as usize]);
                     if !out.assocs.contains(&a) {
-                        out.is_endless |= !self.is_nested_below(a.ty, MAX_DEPTH);
+                        out.is_endless |= !self.limit().allows(self.tys.nesting(a.ty) as usize);
                         out.assocs.push(a);
                     }
                 }

@@ -38,6 +38,7 @@ use crate::badc_codegen::target::Target;
 use super::ast::*;
 use super::diag::{Phase, RustError};
 use super::hir::*;
+use super::limit::RecursionLimit;
 use super::span::{Edition, Origin, SourceMap, Span};
 use super::types::*;
 use super::{CfgContext, CrateGraph, MacroImports, MacroNames, ParseEnv};
@@ -55,8 +56,6 @@ pub struct SemaConfig {
     pub overflow_checks: bool,
     /// A panic runs the destructors of the frames that it leaves; else it ends the program.
     pub unwinds: bool,
-    /// The lifetimes and borrows in the crate that is compiled are checked.
-    pub checks_borrows: bool,
 }
 
 impl Default for SemaConfig {
@@ -67,7 +66,6 @@ impl Default for SemaConfig {
             freestanding: false,
             overflow_checks: true,
             unwinds: true,
-            checks_borrows: true,
         }
     }
 }
@@ -130,6 +128,7 @@ pub(crate) struct CrateInfo {
     /// The unstable features that it turns on.
     pub features: BTreeSet<String>,
     pub edition: Edition,
+    pub limit: RecursionLimit,
 }
 
 impl CrateInfo {
@@ -229,6 +228,10 @@ pub(crate) struct Sema {
     pub(crate) errors: Vec<RustError>,
     /// The errors of the bodies of the crate after the first one of each.
     pub(crate) more_errors: Vec<RustError>,
+    /// Whether the bodies of all crates are checked to show their errors, and those of the body
+    /// at hand.
+    pub(crate) is_surveyed: bool,
+    pub(crate) surveyed: Vec<RustError>,
     #[cfg(feature = "std")]
     stats_start: Option<std::time::Instant>,
 
@@ -335,6 +338,9 @@ impl Sema {
             native_links: Vec::new(),
             errors: Vec::new(),
             more_errors: Vec::new(),
+            is_surveyed: cfg!(feature = "codegen_test")
+                && std::env::var_os("BADC_RUST_SURVEY").is_some(),
+            surveyed: Vec::new(),
             #[cfg(feature = "std")]
             stats_start: std::env::var_os("BADC_RUST_STATS")
                 .is_some()
@@ -487,21 +493,23 @@ impl Sema {
 
     /// The errors so far, if there are any.
     fn no_errors(&mut self) -> Result<(), Vec<RustError>> {
+        self.errors.append(&mut self.more_errors);
         match self.errors.is_empty() {
             true => Ok(()),
             false => Err(core::mem::take(&mut self.errors)),
         }
     }
 
+    /// The limit for what the code of all crates makes together. Each can rely on the default.
+    pub(crate) fn limit(&self) -> RecursionLimit {
+        self.crate_of(0).limit.max(RecursionLimit::default())
+    }
+
     fn run(mut self, graph: CrateGraph) -> Result<HirProgram, Vec<RustError>> {
         self.declare_items(graph)?;
         self.no_errors()?;
-        if std::env::var_os("BADC_RUST_BORROWS").is_some_and(|v| v == "all") {
-            self.show_lifetime_errors();
-        }
-        if std::env::var_os("BADC_RUST_TYPECK").is_some_and(|v| v == "all") {
-            self.check_all_bodies();
-        }
+        #[cfg(feature = "codegen_test")]
+        self.survey();
         let errors = self.check_own_bodies();
         if !errors.is_empty() {
             return Err(errors);
@@ -617,6 +625,7 @@ impl Sema {
                 dependencies: reached,
                 features: resolve::features_of(&krate.attrs),
                 edition: krate.edition,
+                limit: krate.limit,
             };
             self.crates.insert(*root, Rc::new(info));
         }
@@ -626,6 +635,7 @@ impl Sema {
                 dependencies: BTreeSet::from([root]),
                 features: BTreeSet::new(),
                 edition: Edition::default(),
+                limit: RecursionLimit::default(),
             };
             self.crates.insert(root, Rc::new(info));
         }

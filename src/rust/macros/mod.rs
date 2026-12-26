@@ -21,8 +21,6 @@ use super::token::{Delim, FragGroup, Kw, Token, TokenKind};
 use matcher::{Outcome, Pattern};
 use transcribe::transcribe;
 
-pub const MAX_MACRO_DEPTH: usize = 256;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FragSpec {
     Ident,

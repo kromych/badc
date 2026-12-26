@@ -712,3 +712,32 @@ fn main() { let x = &raw const 5; let y = &raw mut (1, 2).0; }
 fn f() -> Box<u8> { Box::new(1) } fn main() { let x = &raw const *f(); let y = &raw const [1, 2][0]; }
 -- error
 1:91 cannot take address of a temporary
+== comparisons do not chain
+fn main() { let (a, b, c) = (true, true, false); println!("{}", a == b == c); }
+-- error
+1:67 comparison operators cannot be chained
+== comparisons of different kinds do not chain
+fn main() { let (a, b) = (1, 2); println!("{}", a < b != true); }
+-- error
+1:51 comparison operators cannot be chained
+== comparisons in parentheses
+fn main() { let (a, b, c) = (true, true, false); println!("{} {} {}", (a == b) == c, a == (b == c), a == b && b != c); }
+-- prints
+false false true
+== ranges do not chain
+fn main() { let r = 1..2..3; }
+-- error
+1:25 expected
+== a comparison of ranges needs parentheses
+fn main() { println!("{}", 1..2 == 1..2); }
+-- error
+1:37 expected
+== operators around comparisons and ranges
+fn main() {
+    let (a, b) = (1, 2);
+    println!("{} {:?} {:?} {}", a + 1 == b, a..b + 1, ..=b * 2, a as u8 == b as u8);
+    println!("{} {}", (1..2) == (1..2), a | 2 == 3 && b & 2 == 2);
+}
+-- prints
+true 1..3 ..=4 false
+true true

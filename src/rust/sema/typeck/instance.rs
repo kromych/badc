@@ -18,9 +18,6 @@ use crate::rust::diag::{Phase, RustError};
 use crate::rust::span::Span;
 use crate::rust::types::TypeId;
 
-/// The nesting of types that need each other beyond which an instance is an error.
-const MAX_DEPTH: u32 = 256;
-
 /// What provides the items of a trait for a type.
 #[derive(Debug, Clone)]
 pub(crate) enum Provider {
@@ -78,7 +75,7 @@ pub(crate) struct Instances {
     types: HashMap<Ty, Ty>,
     providers: HashMap<TraitRef, Provider>,
     holds: HashMap<TraitRef, Holds>,
-    depth: u32,
+    depth: usize,
     pub(crate) fns: HashMap<(DefId, Args), FnId>,
     /// What the functions in `fns` are.
     pub(crate) keys: HashMap<FnId, (DefId, Args)>,
@@ -101,6 +98,7 @@ impl Sema {
         cx.reveals = true;
         cx.holds_cache = holds;
         let r = f(&mut cx);
+        let r = cx.no_overflow().and(r);
         let mut holds = core::mem::take(&mut cx.holds_cache);
         let inner = core::mem::take(&mut self.defs.instances.holds);
         holds.extend(inner);
@@ -137,13 +135,7 @@ impl Sema {
         if let Some(&t) = self.defs.instances.types.get(&ty) {
             return Ok(t);
         }
-        if self.defs.instances.depth > MAX_DEPTH {
-            return Err(self.type_error("overflow evaluating the type", ty));
-        }
-        self.defs.instances.depth += 1;
-        let t = self.make_concrete(ty);
-        self.defs.instances.depth -= 1;
-        let t = t?;
+        let t = self.make_concrete(ty)?;
         self.defs.instances.types.insert(ty, t);
         Ok(t)
     }
@@ -169,10 +161,17 @@ impl Sema {
             TyKind::Opaque(def, i, args) => self.opaque_ty(def, i, &args)?,
             _ => return Ok(ty),
         };
-        match self.tys.has(t, HAS_VAR) || t == ty {
-            true => Err(self.type_error("cannot resolve the type", ty)),
-            false => self.concrete(t),
+        if self.tys.has(t, HAS_VAR) || t == ty {
+            return Err(self.type_error("cannot resolve the type", ty));
         }
+        let depth = self.defs.instances.depth + 1;
+        if !self.limit().allows(depth) {
+            return Err(self.type_error("overflow normalizing the type", ty));
+        }
+        self.defs.instances.depth = depth;
+        let t = self.concrete(t);
+        self.defs.instances.depth -= 1;
+        t
     }
 
     /// The type that the `impl Trait` type `i` in the signature of `def` stands for.

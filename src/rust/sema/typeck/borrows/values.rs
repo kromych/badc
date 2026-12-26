@@ -86,13 +86,7 @@ impl Borrows<'_, '_> {
     }
 
     pub(super) fn typed(&mut self, live: &Live) -> Typed {
-        // TODO: remove this.
-        if self.count(live.ty) != live.lives.len() {
-            let ty = self.cx.sema.show_ty(live.ty);
-            let (want, got) = (self.count(live.ty), live.lives.len());
-            std::eprintln!("borrows: COUNT of `{ty}`: {want} positions, {got} lifetimes");
-            std::eprintln!("{}", std::backtrace::Backtrace::force_capture());
-        }
+        debug_assert_eq!(self.count(live.ty), live.lives.len());
         Typed {
             ty: live.ty,
             lives: self.keep(&live.lives),
@@ -303,7 +297,6 @@ impl Borrows<'_, '_> {
         if self.count(ty) == 0 {
             return ty.into();
         }
-        self.guesses += 1;
         let lives: Vec<Life> = given
             .iter()
             .flat_map(|g| self.lives_of(g.lives).to_vec())

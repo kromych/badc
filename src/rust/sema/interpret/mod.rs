@@ -25,10 +25,6 @@ use crate::rust::types::*;
 use memory::{Address, Base, Image, Memory, WORD};
 use scalar::Scalar;
 
-/// The number of calls inside one another. The functions of the library need more of them than
-/// a program is allowed to have.
-const MAX_DEPTH: usize = 256;
-
 /// The number of expressions that one constant evaluates.
 const MAX_STEPS: u64 = 400_000_000;
 
@@ -244,7 +240,7 @@ impl Machine<'_> {
         call: Span,
     ) -> Eval<()> {
         let inherits = id.is_some_and(|id| self.sema.inherit_overflow_fns.contains(&id));
-        if self.frames.len() > MAX_DEPTH {
+        if !self.sema.limit().allows(self.frames.len() + 1) {
             return self.fail(
                 call,
                 "reached the configured maximum number of stack frames",

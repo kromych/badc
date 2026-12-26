@@ -1,11 +1,20 @@
-//! TODO: remove this. Shows what the check of a body works with.
+//! Shows what the check of a body works with. `BADC_BORROWS_DUMP=<name>` is for the functions whose
+//! paths end with the name, and `BADC_BORROWS_PAIRS=1` for errors about lifetimes.
 
 use super::super::flow::Event;
 use super::Borrows;
+use super::closures::Scheme;
 use super::lives::Life;
 use super::solve::Solver;
 
 impl Borrows<'_, '_> {
+    /// What the body of the closure `id` demands.
+    pub(super) fn dump_scheme(&self, id: u32, scheme: &Scheme) {
+        if std::env::var_os("BADC_BORROWS_PAIRS").is_some() {
+            std::eprintln!("borrows: SCHEME {id} {scheme:?}");
+        }
+    }
+
     /// The flows that make `longer` have to outlive `shorter`.
     pub(super) fn dump_pair(&self, solver: &mut Solver<'_>, longer: Life, shorter: Life) {
         if std::env::var_os("BADC_BORROWS_PAIRS").is_none() {

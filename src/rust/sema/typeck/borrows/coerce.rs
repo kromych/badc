@@ -16,9 +16,6 @@ use super::lives::{Life, Live, Lives};
 use super::normal::Rest;
 use crate::rust::ast::{Family, FnKind};
 
-/// A deref coercion takes no more steps than the type check does.
-const MAX_DEREFS: usize = 64;
-
 /// The references that lead to a value, the outermost first, and whether they are mutable. A
 /// new reference to it has the lifetime `to`.
 #[derive(Default)]
@@ -88,7 +85,6 @@ impl Borrows<'_, '_> {
         if from.ty == never || from.lives.is_empty() || to.lives.is_empty() {
             return;
         }
-        self.guesses += 1;
         let lives = self.mixed(&from.lives, to.ty);
         self.flow(to.ty, &lives, &to.lives);
     }
@@ -166,7 +162,8 @@ impl Borrows<'_, '_> {
         mutable: bool,
         crossed: &mut Crossed,
     ) -> bool {
-        for _ in 0..MAX_DEREFS {
+        let limit = self.cx.limit();
+        for taken in 0.. {
             if let (TyKind::Dyn(_), TyKind::Dyn(d)) = (self.cx.kind(from.ty), self.cx.kind(to.ty)) {
                 self.upcast(&from, to, &d);
                 return true;
@@ -178,6 +175,9 @@ impl Borrows<'_, '_> {
             }
             if self.unsizes(&from, to, mutable) {
                 return true;
+            }
+            if !limit.allows(taken) {
+                break;
             }
             // `&T` becomes `&U` if `T: Deref<Target = U>`, and `&mut T` becomes `&mut U` if
             // `T: DerefMut<Target = U>`.

@@ -15,6 +15,7 @@ use super::super::positions::{Shape, Variance};
 use super::super::select::{Answer, Selection, is_async_call};
 use super::super::ty::*;
 use super::Borrows;
+use super::choose::Reason;
 use super::closures::{Asks, CalledBy};
 use super::items::Header;
 use super::lives::{Binder, Life, Live, Lives, Opened, Origin, Why};
@@ -71,8 +72,6 @@ pub(in super::super) enum Gives {
         given: Given,
     },
 }
-
-const MAX_DEPTH: usize = 64;
 
 impl Borrows<'_, '_> {
     pub(super) fn shape(&mut self, ty: Ty) -> Rc<Shape> {
@@ -247,11 +246,9 @@ impl Borrows<'_, '_> {
         if longer.is_bound() || shorter.is_bound() {
             return;
         }
-        // The direct one comes first: of several that are as good, it is the one to look at.
-        let mut reasons = alloc::vec![alloc::vec![(longer, shorter)]];
-        for &(a, b) in &self.premises {
-            reasons.push(alloc::vec![(longer, a), (b, shorter)]);
-        }
+        let premises = self.premises.iter();
+        let premises = premises.map(|&(a, b)| alloc::vec![(longer, a), (b, shorter)]);
+        let mut others: Vec<Reason> = premises.collect();
         // The types of the parameters of a closure are well-formed in its body.
         let first = self.first_life() as usize;
         let is_slot = |l: Life| {
@@ -260,12 +257,14 @@ impl Borrows<'_, '_> {
         if !is_slot(longer) {
             let known = self.outlived.get(&longer).into_iter().flatten();
             let known = known.filter(|l| !l.is_bound() && is_slot(**l));
-            reasons.extend(known.map(|&b| alloc::vec![(b, shorter)]));
+            others.extend(known.map(|&b| alloc::vec![(b, shorter)]));
         }
-        match reasons.len() {
-            1 => self.lives.outlives(longer, shorter),
-            _ => self.lives.one_of(None, reasons),
+        if others.is_empty() {
+            return self.lives.outlives(longer, shorter);
         }
+        // The direct one comes first: of several that are as good, it is the one to look at.
+        others.insert(0, alloc::vec![(longer, shorter)]);
+        self.lives.one_of(None, others);
     }
 
     /// Within the proof at hand the type is well-formed: whoever uses what is proven sees to
@@ -315,12 +314,15 @@ impl Borrows<'_, '_> {
 
     /// Demands what makes the bound hold.
     pub(super) fn prove(&mut self, goal: &Known) {
-        if self.open_goals.len() >= MAX_DEPTH || self.open_goals.contains(goal) {
+        let depth = self.open_goals.len() as u32;
+        if self.open_goals.contains(goal) || self.cx.is_too_deep(&goal.pred, depth) {
             return;
         }
-        // Without lifetimes, the bound holds as the type check has found, unless an impl demands
-        // something of its own ones.
-        let is_closed = goal.lives.is_empty() && !goal.pred.has(&self.cx.sema.tys, HAS_PARAM);
+        // Most bounds hold for all lifetimes, which has to be found only once. That is different
+        // for what a body tells, and for bounds that are themselves for all lifetimes.
+        let of_body = HAS_PARAM | HAS_LOCAL | HAS_OPAQUE;
+        let is_closed =
+            !goal.pred.has(&self.cx.sema.tys, of_body) && !goal.lives.iter().any(|l| l.is_bound());
         if is_closed && self.is_free(&goal.pred) {
             return;
         }
@@ -334,9 +336,12 @@ impl Borrows<'_, '_> {
         self.open_goals.push(goal.clone());
         let shape = self.shape_of(&goal.pred);
         let outer = (self.aliases.len(), self.premises.len());
-        self.lives.enter();
-        let lives = self.lives.release(&shape, &goal.lives, 0, Lives::any);
-        if goal.lives.iter().any(|l| l.is_bound()) {
+        // Without a binder, the proof is one for the lifetimes around it.
+        let has_binder = goal.lives.iter().any(|l| l.is_bound());
+        let mut lives = goal.lives.clone();
+        if has_binder {
+            self.lives.enter();
+            lives = self.lives.release(&shape, &lives, 0, Lives::any);
             self.give_goal(&goal.pred, &lives);
         }
         // What the types turn out to be says nothing about how they are written.
@@ -356,7 +361,9 @@ impl Borrows<'_, '_> {
             // The types of a trait are invariant.
             Pred::Fn(f) => self.prove_call(f, &lives, Variance::Invariant),
         }
-        self.lives.leave();
+        if has_binder {
+            self.lives.leave();
+        }
         self.aliases.truncate(outer.0);
         self.premises.truncate(outer.1);
         self.open_goals.pop();
@@ -691,15 +698,6 @@ impl Borrows<'_, '_> {
             Some(cx.infer.resolve_args(&mut cx.sema.tys, &args))
         })?;
         if self.cx.sema.tys.args_have(&args, HAS_VAR) {
-            // TODO: remove this.
-            if std::env::var_os("BADC_BORROWS_GUESSES").is_some() {
-                let place = self.cx.sema.trait_impls[idx].block.span;
-                let place = self.cx.sema.sources.place(place).unwrap_or_default();
-                let at = self.cx.sema.sources.place(self.lives.cause.span);
-                let at = at.unwrap_or_default();
-                let of = self.cx.sema.show_ty(tr.self_ty());
-                std::eprintln!("borrows: GUESS impl {place} for {of} at {at}");
-            }
             // The bounds do not tell all arguments here.
             return None;
         }
@@ -707,7 +705,15 @@ impl Borrows<'_, '_> {
         let of = self.ok(of)?;
         let info = self.cx.sema.trait_impl(idx).ok()?;
         let header = info.trait_ref.clone()?;
-        let given = self.bind((&header, &of.of_trait), &args, (tr, lives), of.params.len());
+        let (given, is_told) =
+            self.bind((&header, &of.of_trait), &args, (tr, lives), of.params.len());
+        if !is_told {
+            // Bounds determine the arguments that the header does not.
+            let preds = of.demands.preds.iter();
+            let preds = preds.filter(|p| matches!(p.pred, Pred::Proj(..) | Pred::Fn(_)));
+            let preds: Vec<LtPred> = preds.cloned().collect();
+            self.demand_all((&preds, &[]), &args, &given);
+        }
         self.demand_arguments(&args, &given);
         // The impl relies on well-formed types in its header. To tell whether they are can take
         // the same impl.
@@ -720,7 +726,6 @@ impl Borrows<'_, '_> {
                 self.demand_well_formed(&ty);
             }
         }
-        // Bounds can determine the arguments that the header does not.
         Some((args, given))
     }
 
@@ -736,14 +741,15 @@ impl Borrows<'_, '_> {
         }
     }
 
-    /// The lifetimes for which a header of an impl is `tr` with the lifetimes `lives`.
+    /// The lifetimes for which a header of an impl is `tr` with the lifetimes `lives`, and whether
+    /// that tells all of them.
     fn bind(
         &mut self,
         (header, lts): (&TraitRef, &[Lt]),
         args: &[Arg],
         (tr, lives): (&TraitRef, &[Life]),
         params: usize,
-    ) -> Given {
+    ) -> (Given, bool) {
         let shape = self.shape_of(&Pred::Trait(header.clone()));
         if self.cx.sema.tys.args_have(&header.args, HAS_PROJ) {
             // The projections have other positions than the types that they are.
@@ -758,7 +764,7 @@ impl Borrows<'_, '_> {
             if own.lives.len() == lives.len() {
                 self.equate_all(&of_goal, &own.lives, lives);
             }
-            return given;
+            return (given, false);
         }
         let mut lifetimes: Vec<Option<Life>> = alloc::vec![None; params];
         let mut found: Vec<Option<Vec<Life>>> = alloc::vec![None; args.len()];
@@ -794,17 +800,20 @@ impl Borrows<'_, '_> {
                 Lt::Bound { .. } | Lt::Open | Lt::Error => {}
             }
         }
+        let mut is_told = lifetimes.iter().all(Option::is_some);
         let lifetimes = lifetimes.into_iter();
         let lifetimes = lifetimes
             .map(|l| l.unwrap_or_else(|| self.lives.open()))
             .collect();
         let args = found.into_iter().zip(args).map(|(known, arg)| {
-            known.unwrap_or_else(|| arg.ty().map_or_else(Vec::new, |t| self.open_live(t).lives))
+            known.unwrap_or_else(|| {
+                let lives = arg.ty().map_or_else(Vec::new, |t| self.open_live(t).lives);
+                is_told &= lives.is_empty();
+                lives
+            })
         });
-        Given {
-            args: args.collect(),
-            lifetimes,
-        }
+        let args = args.collect();
+        (Given { args, lifetimes }, is_told)
     }
 
     /// The bounds in scope and those that the type itself has, as they are written.

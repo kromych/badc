@@ -1,5 +1,6 @@
 //! The points of one body as a graph, and the parts of it in which a value can still be used.
 
+use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::ops::Range;
 
@@ -55,6 +56,8 @@ pub(super) struct Graph {
     pub len: u32,
     pub next: Links,
     pub prev: Links,
+    /// The points to which a way can lead back.
+    pub loops: Points,
 }
 
 impl Graph {
@@ -62,6 +65,9 @@ impl Graph {
         let (start, len) = (points.start, points.end - points.start);
         let own = edges.filter(move |(a, b)| a.min(b) >= &start && a.max(b) < &points.end);
         let own = own.map(move |(a, b)| (a - start, b - start));
+        // Points have the order of the program: a way back passes an edge to an earlier one.
+        let back = own.clone().filter(|(from, to)| to <= from);
+        let loops = Points::merged(back.map(|(from, to)| (to, from + 1)).collect());
         let next = Links::new(len as usize, own.clone());
         let prev = Links::new(len as usize, own.map(|(a, b)| (b, a)));
         Self {
@@ -69,6 +75,7 @@ impl Graph {
             len,
             next,
             prev,
+            loops,
         }
     }
 }
@@ -78,21 +85,43 @@ impl Graph {
 pub(super) struct Points(Vec<(u32, u32)>);
 
 impl Points {
-    pub fn new(mut points: Vec<u32>) -> Self {
-        points.sort_unstable();
-        let mut out: Vec<(u32, u32)> = Vec::new();
-        for p in points {
-            match out.last_mut() {
-                Some((_, end)) if *end >= p => *end = (*end).max(p + 1),
-                _ => out.push((p, p + 1)),
+    pub fn new(points: Vec<u32>) -> Self {
+        Self::merged(points.into_iter().map(|p| (p, p + 1)).collect())
+    }
+
+    /// The points in one of `sets`.
+    pub fn in_any<'s>(sets: impl IntoIterator<Item = &'s Rc<Points>>) -> Self {
+        let ranges = sets.into_iter().flat_map(|s| s.0.iter().copied());
+        Self::merged(ranges.collect())
+    }
+
+    /// `ranges` can touch and have parts in common.
+    fn merged(mut ranges: Vec<(u32, u32)>) -> Self {
+        ranges.sort_unstable();
+        ranges.dedup_by(|next, last| {
+            let touches = next.0 <= last.1;
+            if touches {
+                last.1 = last.1.max(next.1);
             }
-        }
-        Self(out)
+            touches
+        });
+        Self(ranges)
+    }
+
+    /// The first of the points around `p` that are all in the set. None if `p` is not.
+    pub fn start_of(&self, p: u32) -> Option<u32> {
+        let i = self.0.partition_point(|r| r.1 <= p);
+        self.0.get(i).filter(|r| r.0 <= p).map(|r| r.0)
+    }
+
+    /// The first point of the set that is not before `p`.
+    pub fn next_from(&self, p: u32) -> Option<u32> {
+        let i = self.0.partition_point(|r| r.1 <= p);
+        self.0.get(i).map(|r| r.0.max(p))
     }
 
     pub fn contains(&self, p: u32) -> bool {
-        let i = self.0.partition_point(|r| r.1 <= p);
-        self.0.get(i).is_some_and(|r| r.0 <= p)
+        self.start_of(p).is_some()
     }
 
     /// The points that are in both sets.

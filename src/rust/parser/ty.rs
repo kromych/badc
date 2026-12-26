@@ -33,11 +33,7 @@ impl<'a> Parser<'a> {
     }
 
     pub(crate) fn parse_type(&mut self) -> Result<TypeExpr, RustError> {
-        let start = self.cur().span;
-        self.enter_nesting(start)?;
-        let res = self.parse_type_inner();
-        self.leave_nesting();
-        res
+        self.nested(Self::parse_type_inner)
     }
 
     fn parse_type_inner(&mut self) -> Result<TypeExpr, RustError> {
@@ -213,7 +209,7 @@ impl<'a> Parser<'a> {
             let mut params = Vec::new();
             while !self.at(&TokenKind::RParen) && !self.at_eof() {
                 let pattrs = self.parse_outer_attrs()?;
-                let param_enabled = self.env.cfg.attrs_enabled(&pattrs);
+                let param_enabled = self.is_enabled(&pattrs)?;
                 let prev_skip = self.skip_macros;
                 if !param_enabled {
                     self.skip_macros = true;

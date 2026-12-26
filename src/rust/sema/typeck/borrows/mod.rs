@@ -9,6 +9,7 @@ mod choose;
 mod closures;
 mod coerce;
 mod drops;
+#[cfg(feature = "codegen_test")]
 mod dump;
 mod exact;
 mod graph;
@@ -134,8 +135,6 @@ pub(super) struct Borrows<'u, 'a> {
     inside: Option<Inside>,
     /// The points of the closures whose bodies have been checked.
     checked: Vec<Range<u32>>,
-    /// How often nothing told what the lifetimes of a value are.
-    pub guesses: u32,
     /// The message for the demands of a declaration.
     blame: Option<Blame>,
     pub errors: Vec<RustError>,
@@ -155,10 +154,6 @@ pub(super) fn check(cx: &mut Cx<'_>, out: &BodyTypes, decl: &BodyDecl<'_>) -> Re
             break (flow, borrows);
         }
         turns += 1;
-        // TODO: remove this.
-        if std::env::var_os("BADC_BORROWS_GUESSES").is_some() {
-            std::eprintln!("borrows: AGAIN for {:?}", borrows.early);
-        }
         // The types of closures can be used before the closures are made. What their bodies
         // demand is known now.
         before = core::mem::take(&mut borrows.schemes);
@@ -216,7 +211,6 @@ impl<'u, 'a> Borrows<'u, 'a> {
             around: Vec::new(),
             inside: None,
             checked: Vec::new(),
-            guesses: 0,
             blame: None,
             errors: Vec::new(),
         }

@@ -35,8 +35,9 @@ use super::ast::*;
 use super::cursor::{Cursor, Mark};
 use super::diag::{Phase, RustError};
 use super::hygiene::{Contexts, Hygiene, MacroId};
+use super::limit::RecursionLimit;
 use super::macro_names::{Local, MacroNames, ModId, ProcMacro, TextScope};
-use super::macros::{self, FragSpec, MAX_MACRO_DEPTH, MacroDef};
+use super::macros::{self, FragSpec, MacroDef};
 use super::names;
 use super::span::{CrateText, Edition, Origin, Source, SourceMap, Span};
 use super::token::{Delim, FragGroup, Kw, Token, TokenKind};
@@ -47,10 +48,9 @@ use files::{Dirs, ModuleFile};
 
 pub(crate) type GenericArgList = (GenericArgs, Vec<AssocConstraint>);
 
-const MAX_NESTING: usize = 256;
-
-/// The highest limit that `#![recursion_limit]` can set.
-const MAX_RECURSION_LIMIT: usize = 4096;
+/// The levels of the shared limit for expressions, 16 KiB of stack each, that one level of the
+/// syntax takes: a debug build used up to 33 KB for one on aarch64.
+const NESTING_COST: u32 = 4;
 
 /// What follows a message of the program that runs a procedural macro.
 pub enum Next {
@@ -99,7 +99,7 @@ pub struct ParseEnv<'a> {
     expansions: RefCell<BTreeMap<(u32, Mark), Expansion>>,
     /// The number of token streams so far.
     streams: Cell<u32>,
-    recursion_limit: Cell<usize>,
+    limit: Cell<RecursionLimit>,
     contexts: Rc<RefCell<Contexts>>,
     /// What is in scope at the `macro` items that the parse has come to.
     macro_sites: RefCell<BTreeMap<MacroId, TextScope>>,
@@ -128,7 +128,7 @@ impl<'a> ParseEnv<'a> {
             files: RefCell::default(),
             expansions: RefCell::default(),
             streams: Cell::new(0),
-            recursion_limit: Cell::new(MAX_MACRO_DEPTH),
+            limit: Cell::default(),
             contexts: Rc::clone(&names.borrow().contexts),
             macro_sites: RefCell::default(),
             aliases: Cell::new(0),
@@ -185,6 +185,11 @@ impl<'a> ParseEnv<'a> {
             helpers: Rc::default(),
         };
         let stream = self.new_stream();
+        let mut first = Parser::new(self, Cow::Borrowed(&tokens), place.clone());
+        if let Ok(attrs) = first.parse_inner_attrs() {
+            let limit = RecursionLimit::of(&attrs);
+            self.limit.set(limit.map_err(|e| alloc::vec![e])?);
+        }
         scan::scan(self, stream, &tokens, place.clone());
         let mut parser = Parser::new(self, Cow::Owned(tokens), place);
         parser.stream = stream;
@@ -194,6 +199,7 @@ impl<'a> ParseEnv<'a> {
             Ok(item::Contents { attrs, items }) if errors.is_empty() => {
                 return Ok(Crate {
                     edition: self.part.edition,
+                    limit: self.limit.get(),
                     attrs,
                     items,
                     path_roots: self.path_roots(),
@@ -250,7 +256,10 @@ pub(crate) struct Parser<'a> {
     pub(crate) skip_macros: bool,
     pub(crate) no_bare_plus_type: bool,
     pub(crate) gen_buf_name: Option<String>,
-    pub(crate) nesting: usize,
+    /// How deep the current construct is inside of others, and how deep what has been read of it
+    /// nests. All later phases walk down the whole tree.
+    nesting: u32,
+    height: u32,
     /// The blocks with items that were parsed since the start of the current item.
     pub(crate) blocks: Rc<RefCell<Vec<BlockItems>>>,
     /// The variables of the patterns parsed so far that are not in scope yet.
@@ -270,6 +279,7 @@ impl<'a> Parser<'a> {
             no_bare_plus_type: false,
             gen_buf_name: None,
             nesting: 0,
+            height: 0,
             blocks: Rc::default(),
             bound: Vec::new(),
             rules: Vec::new(),
@@ -284,6 +294,7 @@ impl<'a> Parser<'a> {
             skip_macros: self.skip_macros,
             gen_buf_name: self.gen_buf_name.clone(),
             nesting: self.nesting,
+            height: 0,
             blocks: Rc::clone(&self.blocks),
             ..Parser::new(self.env, tokens, self.place.clone())
         }
@@ -514,20 +525,33 @@ impl<'a> Parser<'a> {
         Ok((segs, start.merge(end)))
     }
 
-    pub(crate) fn enter_nesting(&mut self, span: Span) -> Result<(), RustError> {
+    /// Reads a construct inside of the current one with `f`.
+    pub(crate) fn nested<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T, RustError>,
+    ) -> Result<T, RustError> {
+        let span = self.cur().span;
+        let siblings = core::mem::take(&mut self.height);
         self.nesting += 1;
-        if self.nesting > MAX_NESTING {
-            return Err(RustError::new(
-                Phase::Parse,
-                span,
-                "maximum syntax nesting depth exceeded",
-            ));
-        }
-        Ok(())
+        let result = self.check_nesting(span).and_then(|()| f(self));
+        self.nesting -= 1;
+        self.height = siblings.max(self.height + 1);
+        result
     }
 
-    pub(crate) fn leave_nesting(&mut self) {
-        self.nesting = self.nesting.saturating_sub(1);
+    /// Notes that what has been read of the current construct is now a part of another one.
+    pub(crate) fn wrap(&mut self, span: Span) -> Result<(), RustError> {
+        self.height += 1;
+        self.check_nesting(span)
+    }
+
+    fn check_nesting(&self, span: Span) -> Result<(), RustError> {
+        let limit = crate::depth::expr_depth_limit() / NESTING_COST;
+        if self.nesting + self.height <= limit {
+            return Ok(());
+        }
+        let message = "maximum syntax nesting depth exceeded";
+        Err(RustError::new(Phase::Parse, span, message))
     }
 
     /// Consume a balanced delimited token group `(...)`, `[...]`, or `{...}`,
@@ -619,10 +643,10 @@ impl<'a> Parser<'a> {
 
     /// Checks that the macro `name` can be expanded inside those around it.
     pub(crate) fn check_depth(&self, name: &str, span: Span) -> Result<(), RustError> {
-        if self.place.depth < self.env.recursion_limit.get() {
+        if self.env.limit.get().allows(self.place.depth + 1) {
             return Ok(());
         }
-        let message = format!("macro recursion limit reached expanding `{name}!`");
+        let message = format!("recursion limit reached while expanding `{name}!`");
         Err(RustError::new(Phase::Macro, span, message))
     }
 

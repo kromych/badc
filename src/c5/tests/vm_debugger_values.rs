@@ -1075,7 +1075,7 @@ IntOp g_op = &add;\n\
 fn int? half(int x) { if (x % 2 != 0) return NOT_EVEN?; return x / 2; }\n\
 faultdef NOT_EVEN;\n\
 fn int main() {\n\
-    Meters m = 5;\n\
+    Meters m = (Meters)5;\n\
     uint u = 6;\n\
     int[3] arr = { 1, 2, 3 };\n\
     int[] sl = &arr;\n\

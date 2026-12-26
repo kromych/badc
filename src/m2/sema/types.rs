@@ -189,13 +189,20 @@ impl Sema {
             }
             TypeKind::Set { packed, base } => {
                 let base_ty = self.resolve_type(unit, *base, pointees);
+                // GNU permits the entire CARDINAL domain. Its number of
+                // elements needs 33 bits, but its 64-bit word count fits u32.
+                let limit = if self.dialect.gm2() {
+                    1u128 << 32
+                } else {
+                    65_536
+                };
                 let (low, high) = match self.types.ordinal_bounds(base_ty) {
-                    Some((lo, hi)) if hi >= lo && hi.abs_diff(lo) < 65_536 => (lo, hi),
+                    Some((lo, hi)) if hi >= lo && hi.abs_diff(lo) < limit => (lo, hi),
                     Some((lo, hi)) => {
                         self.error(
                             ErrorKind::Semantic,
                             ty.span,
-                            format!("set base range {lo}..{hi} exceeds 65536-element limit"),
+                            format!("set base range {lo}..{hi} exceeds {limit}-element limit"),
                         );
                         (0, 63)
                     }

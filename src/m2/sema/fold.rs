@@ -4,6 +4,7 @@
 //! rounded to the result type after each operation. A result the run time
 //! traps on is a compile-time error.
 
+use alloc::collections::BTreeSet;
 use alloc::format;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -24,6 +25,8 @@ pub(super) enum NoConst {
     Operand,
     /// An address must be resolved when the program is linked or run.
     Address(Span),
+    /// Materializing this set in the compiler would require a large buffer.
+    LargeSet(Span),
     /// The value is an error, already reported.
     Reported,
 }
@@ -77,7 +80,7 @@ impl Sema {
         }
         match self.fold(&e) {
             Ok(v) => self.const_to_expr(v, e.ty, e.span, e.line),
-            Err(NoConst::Operand | NoConst::Address(_)) => e,
+            Err(NoConst::Operand | NoConst::Address(_) | NoConst::LargeSet(_)) => e,
             Err(NoConst::Reported) => self.error_expr(e.span, e.line),
         }
     }
@@ -89,6 +92,7 @@ impl Sema {
             Ok(v) => return Ok(v),
             Err(NoConst::Reported) => return Err(()),
             Err(NoConst::Operand) => (e.span, "expression is not a compile-time constant"),
+            Err(NoConst::LargeSet(at)) => (at, "a constant set exceeds 8388608 elements"),
             Err(NoConst::Address(at)) => (
                 at,
                 "a variable or procedure address is not a compile-time constant",
@@ -98,12 +102,51 @@ impl Sema {
         Err(())
     }
 
+    /// A SET OF CARDINAL is 512 MiB. Keep such operations in the run-time
+    /// tree instead of allocating a buffer for each folded operand. Check
+    /// enclosing constructors before they allocate their own result.
+    fn contains_large_set(&self, ty: M2TypeId) -> bool {
+        const MAX_FOLDED_SET_BYTES: u64 = 1024 * 1024;
+        let large = |id| self.types.get(self.types.resolve_opaque(id)).size > MAX_FOLDED_SET_BYTES;
+        if !large(ty) {
+            return false;
+        }
+        let mut pending = vec![ty];
+        let mut seen = BTreeSet::new();
+        while let Some(id) = pending.pop() {
+            let id = self.types.resolve_opaque(id);
+            if !seen.insert(id) {
+                continue;
+            }
+            match &self.types.get(id).kind {
+                M2TypeKind::Set { .. } => return true,
+                M2TypeKind::Array { elem, .. } if large(*elem) => pending.push(*elem),
+                M2TypeKind::Record { fields, .. } => {
+                    pending.extend(fields.iter().filter(|f| large(f.ty)).map(|f| f.ty));
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
     /// The value of `e` when every operand is a constant.
     pub(super) fn fold(&mut self, e: &TypedExpr) -> Folded {
         if e.ty == self.types.ty_error {
             return Err(NoConst::Reported);
         }
         let span = e.span;
+        if matches!(
+            e.kind,
+            TypedExprKind::SetCtor { .. }
+                | TypedExprKind::ArrayCtor { .. }
+                | TypedExprKind::RecordCtor { .. }
+                | TypedExprKind::Convert { .. }
+                | TypedExprKind::BitCast { .. }
+        ) && self.contains_large_set(e.ty)
+        {
+            return Err(NoConst::LargeSet(span));
+        }
         match &e.kind {
             TypedExprKind::Int(n) if self.types.is_set(e.ty) => Ok(ConstVal::Set(*n as u64)),
             TypedExprKind::Int(n) if self.outside_subrange(*n, e.ty).is_some() => {
@@ -233,7 +276,7 @@ fn round(r: F128, w: Option<RealWidth>) -> F128 {
 
 /// SHIFT or ROTATE of the `bits` low elements of a set, as the run time
 /// computes them.
-fn shift_set(words: &[u64], n: i128, bits: u32, rotate: bool) -> Vec<u64> {
+fn shift_set(words: &[u64], n: i128, bits: u64, rotate: bool) -> Vec<u64> {
     let bits = i128::from(bits.max(1));
     let test = |i: i128| {
         words

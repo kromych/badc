@@ -1110,7 +1110,9 @@ pim/pass sets4.mod
 pim/pass sets5.mod
 pim/pass sets6.mod
 pim/pass setsnul.mod
+pim/pass settest1.mod
 pim/pass settest2.mod
+pim/pass settest3.mod
 pim/pass simpleproc.mod
 pim/pass sizes.mod
 pim/pass sizetype.mod
@@ -1566,7 +1568,9 @@ pim/pass@gm2-libs sets4.mod
 pim/pass@gm2-libs sets5.mod
 pim/pass@gm2-libs sets6.mod
 pim/pass@gm2-libs setsnul.mod
+pim/pass@gm2-libs settest1.mod
 pim/pass@gm2-libs settest2.mod
+pim/pass@gm2-libs settest3.mod
 pim/pass@gm2-libs simpleproc.mod
 pim/pass@gm2-libs sizes.mod
 pim/pass@gm2-libs sizetype.mod

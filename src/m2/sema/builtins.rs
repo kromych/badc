@@ -452,7 +452,11 @@ impl Sema {
         };
         TypedExpr {
             kind: TypedExprKind::Int(val as i128),
-            ty: self.types.ty_cardinal,
+            ty: if self.dialect.gm2() && val > u64::from(u32::MAX) {
+                self.types.ty_longcard
+            } else {
+                self.types.ty_cardinal
+            },
             line,
             span,
         }
@@ -1082,7 +1086,7 @@ impl Sema {
         let shift = self.coerce(shift, self.types.ty_integer);
         let sty = s.ty;
         let bits = match self.types.set_info(sty) {
-            Some((lo, hi, _)) => (hi - lo + 1).max(1) as u32,
+            Some((lo, hi, _)) => (hi - lo + 1).max(1) as u64,
             _ => {
                 self.error(
                     ErrorKind::Type,

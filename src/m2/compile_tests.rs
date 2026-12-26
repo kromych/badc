@@ -1341,6 +1341,63 @@ END Positions.",
     run_all_backends_in(Dialect::Gm2Pim, &source, 0);
 }
 
+/// The full CARDINAL domain needs a 33-bit count. The type itself is
+/// cheap to declare and query. Use a smaller set to exercise actual bits.
+#[test]
+fn gm2_sets_cover_the_cardinal_domain() {
+    let src = r#"
+MODULE Wider;
+FROM SYSTEM IMPORT TSIZE, TBITSIZE, ROTATE, SHIFT;
+TYPE Every = SET OF CARDINAL;
+     Wide = SET OF [0..100000];
+CONST Last = Wide{100000};
+      First = ROTATE(Last, 1);
+VAR x: Wide;
+BEGIN
+  IF TSIZE(Every) # 536870912 THEN HALT(1) END;
+  IF TBITSIZE(Every) # 4294967296 THEN HALT(2) END;
+  IF TSIZE(Wide) # 12504 THEN HALT(3) END;
+  x := First;
+  IF NOT (0 IN x) THEN HALT(4) END;
+  x := SHIFT(x, 100000);
+  IF x # Last THEN HALT(5) END;
+  x := ROTATE(x, 1);
+  IF x # First THEN HALT(6) END
+END Wider.
+"#;
+    for dialect in [Dialect::Gm2Pim, Dialect::Gm2Iso] {
+        run_all_backends_in(dialect, src, 0);
+        for (invalid, message) in [
+            ("TYPE S = SET OF LONGCARD;", "4294967296-element limit"),
+            (
+                "TYPE S = SET OF CARDINAL; CONST X = S{};",
+                "constant set exceeds",
+            ),
+            (
+                "TYPE S = SET OF CARDINAL; R = RECORD x: S END; CONST X = R{S{}};",
+                "constant set exceeds",
+            ),
+        ] {
+            let src = format!("MODULE Bad; {invalid} END Bad.");
+            let errors =
+                compile_with_options(&src, CompileOptions::default().with_dialect(dialect))
+                    .expect_err(invalid);
+            assert!(errors[0].message.contains(message), "{errors:?}");
+        }
+    }
+    for dialect in [Dialect::Pim, Dialect::Iso] {
+        let errors = compile_with_options(
+            "MODULE Bad; TYPE S = SET OF [0..65536]; END Bad.",
+            CompileOptions::default().with_dialect(dialect),
+        )
+        .unwrap_err();
+        assert!(
+            errors[0].message.contains("65536-element limit"),
+            "{errors:?}"
+        );
+    }
+}
+
 /// Like GNU's iso/run/pass/testsystem, but stop at the end of the set
 /// when searching for a member after the last one.
 #[test]

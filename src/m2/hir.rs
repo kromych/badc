@@ -483,7 +483,7 @@ pub enum TypedExprKind {
     SetShift {
         set: Box<TypedExpr>,
         shift: Box<TypedExpr>,
-        bits: u32,
+        bits: u64,
         rotate: bool,
     },
     Abs(Box<TypedExpr>),

@@ -198,7 +198,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
         &mut self,
         set: &TypedExpr,
         shift: &TypedExpr,
-        bits: u32,
+        bits: u64,
         rotate: bool,
         ty: M2TypeId,
         dst_addr: ValueId,

@@ -462,13 +462,11 @@ impl<'a> FnAnalyzer<'a> {
         let mut root = Scope::new();
         root.label = Some((String::from("return"), label));
         root.break_rl = ResultLoc::Ty(ret_ty);
-        use core::mem::take;
         CallerState {
             file: core::mem::replace(&mut self.file, key.file),
             cid: core::mem::replace(&mut self.cid, key.container),
             ret_ty: core::mem::replace(&mut self.ret_ty, ret_ty),
             scopes: core::mem::replace(&mut self.scopes, vec![root]),
-            decl_places: take(&mut self.decl_places),
         }
     }
 
@@ -477,7 +475,6 @@ impl<'a> FnAnalyzer<'a> {
         (self.file, self.cid, self.ret_ty) = (c.file, c.cid, c.ret_ty);
         let mut scopes = c.scopes;
         core::mem::swap(&mut self.scopes, &mut scopes);
-        self.decl_places = c.decl_places;
         scopes.swap_remove(0)
     }
 

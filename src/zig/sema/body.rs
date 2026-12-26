@@ -118,9 +118,6 @@ pub struct FnAnalyzer<'a> {
     pub ret_ty: TypeId,
     pub locals: Vec<HirLocal>,
     scopes: Vec<Scope>,
-    /// The constant slot of each container-level constant at the root of a
-    /// place under `&`, which lowers to that slot's global.
-    decl_places: BTreeMap<ExprId, u32>,
     /// The constant slots of `const` locals that state an alignment.
     aligned_const_slots: BTreeMap<u32, u32>,
     /// The labeled blocks one `break` leaves.
@@ -140,13 +137,12 @@ struct InlineFrame {
 }
 
 /// The state of the function being analyzed that an inlined body does not
-/// see: its file, container, return type, scopes and expression marks.
+/// see: its file, container, return type, and scopes.
 struct CallerState {
     file: FileId,
     cid: ContainerId,
     ret_ty: TypeId,
     scopes: Vec<Scope>,
-    decl_places: BTreeMap<ExprId, u32>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -170,7 +166,6 @@ pub fn analyze_body_expr(
         ret_ty,
         locals: Vec::new(),
         scopes: vec![Scope::new()],
-        decl_places: BTreeMap::new(),
         aligned_const_slots: BTreeMap::new(),
         sole_break_labels: BTreeSet::new(),
         inlined: Vec::new(),
@@ -813,50 +808,6 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
-    /// The constant at the root of the place `e`, through fields, elements
-    /// and payloads: a container-level constant of a runtime type, or a
-    /// comptime-known value interned as one constant, as Zig interns an
-    /// anonymous value. Its expression and its constant slot.
-    fn const_decl_place_root(&mut self, mut e: ExprId) -> Option<(ExprId, u32)> {
-        let start = e;
-        loop {
-            match self.sema.files[self.file.0 as usize]
-                .ast
-                .expr(e)
-                .kind
-                .clone()
-            {
-                ExprKind::Ident(n) => {
-                    if self.lookup_local(&n).is_some() {
-                        return None;
-                    }
-                    let owner = self.sema.declaring_container(self.cid, &n)?;
-                    return self.decl_slot(owner, &n).map(|s| (e, s));
-                }
-                ExprKind::Field { base, name, .. } => {
-                    let ns = (self.try_eval_comptime(base, None))
-                        .filter(|cv| cv.ty == TypeId::TYPE)
-                        .and_then(|cv| cv.val.as_type())
-                        .and_then(|t| self.sema.types.container_id_of(t));
-                    if let Some(owner) = ns {
-                        self.sema.ensure_container_fields(owner);
-                        return self.decl_slot(owner, &name).map(|s| (e, s));
-                    }
-                    e = base;
-                }
-                ExprKind::Index { base, .. } | ExprKind::UnwrapOptional(base) => e = base,
-                _ if e != start && !self.is_place_syntax(e) => {
-                    let cv = self.try_eval_comptime(e, None)?;
-                    if !self.sema.types.is_aggregate(cv.ty) {
-                        return None;
-                    }
-                    return self.sema.const_slot(&cv).map(|s| (e, s));
-                }
-                _ => return None,
-            }
-        }
-    }
-
     /// Whether `e` is place syntax, whose address `&` takes in place rather
     /// than the address of its value.
     fn is_place_syntax(&self, e: ExprId) -> bool {
@@ -1359,10 +1310,6 @@ impl<'a> FnAnalyzer<'a> {
             let span = self.sema.files[self.file.0 as usize].ast.expr(expr_id).span;
             return self.check_unary(UnaryOp::AddrOf, expr_id, *t, span);
         }
-        if let Some(slot) = self.decl_places.remove(&expr_id) {
-            let span = self.sema.files[self.file.0 as usize].ast.expr(expr_id).span;
-            return self.decl_place_hir(slot, span);
-        }
         match rl {
             ResultLoc::Destructure(tys) if !passes => self.check_destructured(expr_id, tys),
             ResultLoc::Discard if passes => {
@@ -1677,41 +1624,8 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
             ExprKind::UnwrapOptional(base) => {
-                // A payload of a comptime-only type has no run-time value: a
-                // comptime-known optional decides the unwrap, as Zig's
-                // `zirOptionalPayload`.
                 let b = self.check_expr(base, None);
-                if let TypeKind::Optional(payload) = *self.sema.types.get(b.ty)
-                    && self.sema.comptime_only(payload)
-                    && let Some(cv) = self.constant_operand(&b)
-                {
-                    match cv.val {
-                        ComptimeVal::Optional(Some(v)) => {
-                            let v = TypedComptime::new(payload, *v);
-                            return self.comptime_to_hir(v, target_ty, span);
-                        }
-                        ComptimeVal::Optional(None) => {
-                            return HirExpr {
-                                kind: HirExprKind::FailedCheck(PanicFn::UnwrapNull),
-                                ty: TypeId::NORETURN,
-                                span,
-                            };
-                        }
-                        _ => {}
-                    }
-                }
-                let inner_ty = match self.sema.types.get(b.ty) {
-                    TypeKind::Optional(c) => *c,
-                    _ => return b,
-                };
-                HirExpr {
-                    kind: HirExprKind::OptionalUnwrap {
-                        base: Box::new(b),
-                        checked: true,
-                    },
-                    ty: inner_ty,
-                    span,
-                }
+                self.optional_payload(b, target_ty, span)
             }
             ExprKind::Index { base, index } => self
                 .check_index(base, index, span, access::Access::Value)
@@ -1833,6 +1747,43 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
+    fn optional_payload(&mut self, b: HirExpr, target_ty: Option<TypeId>, span: Span) -> HirExpr {
+        // A payload of a comptime-only type has no run-time value: a
+        // comptime-known optional decides the unwrap, as Zig's
+        // `zirOptionalPayload`.
+        if let TypeKind::Optional(payload) = *self.sema.types.get(b.ty)
+            && self.sema.comptime_only(payload)
+            && let Some(cv) = self.constant_operand(&b)
+        {
+            match cv.val {
+                ComptimeVal::Optional(Some(v)) => {
+                    let v = TypedComptime::new(payload, *v);
+                    return self.comptime_to_hir(v, target_ty, span);
+                }
+                ComptimeVal::Optional(None) => {
+                    return HirExpr {
+                        kind: HirExprKind::FailedCheck(PanicFn::UnwrapNull),
+                        ty: TypeId::NORETURN,
+                        span,
+                    };
+                }
+                _ => {}
+            }
+        }
+        let inner_ty = match self.sema.types.get(b.ty) {
+            TypeKind::Optional(c) => *c,
+            _ => return b,
+        };
+        HirExpr {
+            kind: HirExprKind::OptionalUnwrap {
+                base: Box::new(b),
+                checked: true,
+            },
+            ty: inner_ty,
+            span,
+        }
+    }
+
     fn check_unary(
         &mut self,
         op: UnaryOp,
@@ -1841,46 +1792,8 @@ impl<'a> FnAnalyzer<'a> {
         span: Span,
     ) -> HirExpr {
         if op == UnaryOp::AddrOf {
-            // `&func` is the function's address.
-            let inner_target = self.sema.ref_operand_ty(self.file, operand, target_ty);
-            let mut known = self.try_eval_comptime(operand, inner_target);
-            match &known {
-                Some(TypedComptime {
-                    val: ComptimeVal::FnTemplate(key),
-                    ..
-                }) => {
-                    if let Some(fid) = self.sema.instantiate_concrete(key, self.site(span)) {
-                        let ptr_ty = self.sema.fn_ptr_type(fid);
-                        return HirExpr {
-                            kind: HirExprKind::FnAddr(fid),
-                            ty: ptr_ty,
-                            span,
-                        };
-                    }
-                }
-                Some(TypedComptime {
-                    val: ComptimeVal::ExternFn(eid),
-                    ty,
-                }) => {
-                    return HirExpr {
-                        kind: HirExprKind::ExternFnAddr(*eid),
-                        ty: self.sema.extern_fn_ptr_type(*eid, *ty),
-                        span,
-                    };
-                }
-                _ => {}
-            }
             if self.passes_result(operand, &ResultLoc::Ref(None)) {
                 return self.check_expr_rl(operand, &ResultLoc::Ref(target_ty));
-            }
-            // In Zig, `&rvalue` of a comptime-known non-lvalue (e.g. `&.{ .drain = ... }`,
-            // `&[_]u8{1, 2}`) has static lifetime and lives in static constant data.
-            if !self.is_place_syntax(operand)
-                && let Some(cv) = known.take()
-                && !matches!(cv.val, ComptimeVal::RuntimeValue)
-            {
-                let to = self.sema.ref_value_ty(target_ty, cv.ty).or(inner_target);
-                return self.const_data_addr(cv, to, span);
             }
             if let Some(h) = self.check_addr_of_unwrap(operand, span) {
                 return h;
@@ -1896,29 +1809,33 @@ impl<'a> FnAnalyzer<'a> {
                     return self.comptime_to_hir(cv, None, span);
                 }
             }
-            // A comptime-only value has no run-time place.
-            if let Some(cv) = known
-                && !matches!(cv.val, ComptimeVal::RuntimeValue)
-                && self.sema.comptime_only(cv.ty)
-            {
-                return self.const_data_addr(cv, inner_target, span);
-            }
-            // A container-level constant is one object, as Zig's `decl_ref`:
-            // its places are in the global its comptime address lowers to.
-            let decl_root = self.const_decl_place_root(operand);
-            let inner = match decl_root {
-                Some((root, slot)) if root == operand => self.decl_place_hir(slot, span),
-                root => {
-                    if let Some((root, slot)) = root {
-                        self.decl_places.insert(root, slot);
+            let inner_target = self.sema.ref_operand_ty(self.file, operand, target_ty);
+            let inner = self.check_place_expr(operand, inner_target);
+            // A function body, unlike a function pointer variable, takes
+            // the address of its code.
+            if matches!(self.sema.types.get(inner.ty), TypeKind::Fn(_)) {
+                let ty = match inner.kind {
+                    HirExprKind::FnAddr(fid) => Some(self.sema.fn_ptr_type(fid)),
+                    HirExprKind::ExternFnAddr(id) => {
+                        Some(self.sema.extern_fn_ptr_type(id, inner.ty))
                     }
-                    let inner = self.check_place_expr(operand, inner_target);
-                    if let Some((root, _)) = root {
-                        self.decl_places.remove(&root);
-                    }
-                    inner
+                    _ => None,
+                };
+                if let Some(ty) = ty {
+                    return HirExpr { ty, ..inner };
                 }
-            };
+            }
+            // A comptime-known temporary has static lifetime. Preserve
+            // any effects of computing it before taking its address.
+            if (!self.is_place_syntax(operand) || self.sema.comptime_only(inner.ty))
+                && let Some(cv) = self
+                    .bound_constant(operand)
+                    .or_else(|| self.known_operand(&inner))
+            {
+                let to = self.sema.ref_value_ty(target_ty, cv.ty).or(inner_target);
+                let value = self.const_data_addr(cv, to, span);
+                return Self::after_operand(inner, value);
+            }
             // A branch that does not complete yields no place.
             if inner.ty == TypeId::NORETURN {
                 return inner;

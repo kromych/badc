@@ -220,6 +220,10 @@ impl<'a> FnAnalyzer<'a> {
             HirExprKind::FnAddr(id) if matches!(self.sema.types.get(e.ty), TypeKind::Fn(_)) => {
                 ComptimeVal::FnConcrete(*id)
             }
+            // In particular the function pointers in a constant vtable
+            // have static addresses and can be serialized as relocations.
+            HirExprKind::FnAddr(id) => ComptimeVal::Ptr(ComptimePtr::Fn(*id)),
+            HirExprKind::ExternFnAddr(id) => ComptimeVal::Ptr(ComptimePtr::ExternFn(*id)),
             HirExprKind::Deref(ptr) => self.constant_pointee(ptr, e.ty)?,
             HirExprKind::Global(id) => self.sema.heap.global_const_value(*id)?.clone(),
             // A string or a folded byte sequence still denotes its own

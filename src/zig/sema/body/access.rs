@@ -57,6 +57,17 @@ impl<'a> FnAnalyzer<'a> {
         let e = self.sema.files[self.file.0 as usize].ast.expr(expr);
         let span = e.span;
         match e.kind.clone() {
+            ExprKind::Ident(n)
+                if self.lookup_local(&n).is_none()
+                    && let Some(owner) = self.sema.declaring_container(self.cid, &n)
+                    && let Some(slot) = self.decl_slot(owner, &n) =>
+            {
+                self.decl_place_hir(slot, span)
+            }
+            ExprKind::UnwrapOptional(base) => {
+                let b = self.check_place_expr(base, None);
+                self.optional_payload(b, target, span)
+            }
             ExprKind::Field {
                 base,
                 name,
@@ -93,10 +104,17 @@ impl<'a> FnAnalyzer<'a> {
     fn projection_base(&mut self, expr: ExprId, access: Access) -> Place {
         let base = match access {
             Access::Store => return self.check_store_place(expr),
-            Access::Address if !self.decl_places.contains_key(&expr) => {
-                self.check_place_expr(expr, None)
+            Access::Address => {
+                let h = self.check_place_expr(expr, None);
+                if !self.is_place_syntax(expr)
+                    && let Some(cv) = self.constant_operand(&h)
+                    && let Some(place) = self.const_global_expr(&cv, None, None, h.span)
+                {
+                    return Runtime(place);
+                }
+                h
             }
-            _ => self.check_expr(expr, None),
+            Access::Value => self.check_expr(expr, None),
         };
         match base {
             // A field projected from a comptime-only aggregate is a value,
@@ -231,6 +249,12 @@ impl<'a> FnAnalyzer<'a> {
                     if let Some(tcid) = self.sema.types.container_id_of(target_t)
                         && let Some(binding) = self.sema.resolve_container_decl(tcid, fname)
                     {
+                        if access == Access::Address
+                            && let super::DeclBinding::Comptime(v) = &binding
+                            && let Some(slot) = self.sema.decl_const_slot(tcid, fname, v)
+                        {
+                            return Runtime(self.decl_place_hir(slot, span));
+                        }
                         return Runtime(self.binding_to_hir(binding, target_ty, span));
                     }
                     if let Some(val) = self

@@ -15288,6 +15288,43 @@ pub fn main() u8 {
 }
 
 #[test]
+fn a_returned_vtable_keeps_constant_function_addresses() {
+    let src = r#"
+const Ops = struct { apply: *const fn (u8) u8 };
+fn first(x: u8) u8 { return x + 1; }
+fn second(x: u8) u8 { return x + 2; }
+noinline fn table(comptime f: fn (u8) u8) *const Ops {
+    return &.{ .apply = f };
+}
+pub fn main() u8 {
+    const a = table(first);
+    const b = table(second);
+    return a.apply(19) + b.apply(20);
+}
+"#;
+    run_zig_both(src, 42);
+}
+
+#[test]
+fn addresses_through_a_namespace_keep_their_optional_storage_and_code_pointer() {
+    let src = r#"
+fn increase(x: u8) u8 { return x + 1; }
+const Ops = struct {
+    pub const f = increase;
+    pub const pair = @as(?[2]u8, .{ 39, 41 });
+};
+fn ops() type { return Ops; }
+noinline fn indirect() *const fn (u8) u8 { return &ops().f; }
+pub fn main() u8 {
+    const p = &ops().pair.?[1];
+    if (p != &Ops.pair.?[1]) return 1;
+    return indirect()(p.*);
+}
+"#;
+    run_zig_both(src, 42);
+}
+
+#[test]
 fn an_inline_argument_points_into_the_same_known_payload() {
     let src = r#"
 inline fn eq(a: anytype, b: anytype) bool {

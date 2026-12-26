@@ -261,6 +261,24 @@ pub(crate) fn encode_into(
     m: SMnem,
     ops: &[Concrete],
 ) {
+    // A conversion can stage through a general register, and a vector
+    // memory operand has a GPR address even though the result is SIMD.
+    if let Some(used) = &mut code.emitted_gprs {
+        for &op in ops {
+            match op {
+                Concrete::Reg { reg, .. } if reg < 16 => *used |= 1 << reg,
+                Concrete::Mem { base, index, .. } => {
+                    *used |= 1 << base;
+                    if let Some(i) = index {
+                        *used |= 1 << i;
+                    }
+                }
+                Concrete::Vsib { base, .. } => *used |= 1 << base,
+                Concrete::IndexMem { index, .. } => *used |= 1 << index,
+                _ => {}
+            }
+        }
+    }
     match encode_best(Mode::Bits64, 8, m, ops, None) {
         Ok(b) => code.extend_from_slice(b.as_slice()),
         Err(e) => panic!("native emit: {e}"),

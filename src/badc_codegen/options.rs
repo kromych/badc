@@ -54,6 +54,10 @@ pub struct Hardening {
     /// copy of a spilled return address on a per-thread stack. The runtime
     /// must initialize x18 to its next free slot and reserve x18 throughout.
     pub shadow_call_stack: bool,
+    /// `-fzero-call-used-regs=used-gpr`: clear used volatile integer
+    /// registers before a normal return. ABI result registers and
+    /// registers reserved by `-ffixed-` are excluded.
+    pub zero_call_used_gprs: bool,
     /// `-fcf-protection=branch`: x86_64 indirect-branch tracking. An
     /// `endbr64` opens every function and every indirect-branch target,
     /// which is the only instruction CET permits an indirect transfer to
@@ -79,6 +83,7 @@ impl Hardening {
         pac_ret_leaf: false,
         pac_b_key: false,
         shadow_call_stack: false,
+        zero_call_used_gprs: false,
         cf_protection_branch: false,
         guard_cf: false,
     };

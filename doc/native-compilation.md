@@ -934,6 +934,8 @@ implement is refused, so a configure-time probe gets a true answer.
 | `-mfunction-return=keep\|thunk-extern` | return thunk (x86-64) |
 | `-mharden-sls=none\|return\|indirect-jmp\|all` | straight-line-speculation barriers (x86-64) |
 | `-fcf-protection=none\|branch` | `endbr64` landing pads (x86-64); `return` and `full` are refused |
+| `-fzero-call-used-regs=used-gpr\|skip` | Linux x86-64 and AArch64, [clear volatile GPRs on return](#register-clearing-and-shadow-call-stacks) |
+| `-fsanitize=shadow-call-stack` | Linux AArch64, [protect saved return addresses](#register-clearing-and-shadow-call-stacks) using x18 |
 | `-mbranch-protection=none\|bti\|pac-ret[+leaf]\|standard` | AArch64 only; see [below](#aarch64-branch-protection) |
 | `-m[no-]branches-within-32B-boundaries` | x86-64: every function starts at a multiple of 32 bytes, and NOPs keep every jump and fused compare-and-jump from crossing or ending on a 32-byte boundary; or neither. Under `-O`, unless given, functions start on 32 bytes and only the jumps of blocks inside a loop, or of a function that calls itself, are kept off the boundaries. The calls and returns of those blocks are kept off them with the option or without it: the decoding cost falls where a transfer repeats, and padding every call and return grows the code for transfers that mostly run once |
 | `-fno-zero-initialized-in-bss` | an object initialized to zero stays in `.data`; only one with no initializer goes to `.bss` |
@@ -958,6 +960,30 @@ architectural spelling names the register (`x9` / `w9`, `q16` / `v16` / `d16`
   scratch registers the code generator needs (x16, x17, x19; r10, r11).
 - A function is refused when the reservations leave its floating-point work
   no scratch register.
+
+### Register clearing and shadow call stacks
+
+On Linux x86-64 and AArch64, `-fzero-call-used-regs=used-gpr` clears
+volatile general-purpose registers used by a function before each return.
+It preserves the result registers, including both parts of a register
+pair, and leaves fixed registers alone. A sibling call keeps its arguments.
+The set is conservative. Calls and inline assembly count as potential
+clobbers of the whole volatile bank. The default is
+`-fzero-call-used-regs=skip`.
+
+On Linux AArch64, `-fsanitize=shadow-call-stack` saves a second copy of the
+return address whenever the function spills the link register. A return
+or sibling call reloads that copy. With `-mbranch-protection=pac-ret`,
+the copy is signed on entry and authenticated after the reload.
+
+The runtime must set x18 to the next free slot of a per-thread shadow
+stack before entering instrumented code and preserve that state across
+context switches. Reserve x18 in every object, including uninstrumented
+code. badc already reserves it on AArch64. Compile a kernel unit with
+`badc --target=linux-aarch64 -c -ffixed-x18 -fsanitize=shadow-call-stack unit.c`.
+The ordinary hosted startup, JIT and interpreter provide no shadow stack.
+Use `-fno-sanitize=shadow-call-stack` for an entire unit or
+`__attribute__((no_sanitize("shadow-call-stack")))` for one function.
 
 ### Stack protector
 

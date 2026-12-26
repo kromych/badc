@@ -451,7 +451,7 @@ fn gcc_options_badc_does_not_follow_are_reported_by_kind() {
         "-fprofile-arcs",
         "-fsanitize-coverage=trace-pc",
         "-fsanitize=kernel-address",
-        "-fzero-call-used-regs=used-gpr",
+        "-fzero-call-used-regs=all",
     ] {
         let (message, status) = reject(&[flag, "-c", "a.c"]);
         assert!(
@@ -2652,6 +2652,24 @@ fn help_lists_the_code_generation_link_and_debug_options() {
         "\n  -P ",
     ] {
         assert!(USAGE.contains(opt), "--help omits `{}`", opt.trim());
+    }
+}
+
+#[test]
+fn used_gprs_are_cleared_only_for_native_linux() {
+    let flag = "-fzero-call-used-regs=used-gpr";
+    let off = "-fzero-call-used-regs=skip";
+    for target in ["--target=linux-x64", "--target=linux-aarch64"] {
+        let on = parse(&[target, off, flag, "-c", "a.c"]);
+        assert!(on.codegen.hardening.zero_call_used_gprs);
+        let off = parse(&[target, flag, off, "-c", "a.c"]);
+        assert!(!off.codegen.hardening.zero_call_used_gprs);
+    }
+    for args in [
+        ["--target=windows-x64", "-c", flag, "a.c"],
+        ["--target=linux-x64", "--interp", flag, "a.c"],
+    ] {
+        assert!(reject(&args).0.contains("compiled Linux"));
     }
 }
 

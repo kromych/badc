@@ -687,6 +687,11 @@ Compile knobs:
                            pac-ret return-address signing, in leaf
                            functions too with +leaf; standard is
                            bti+pac-ret.
+  -fzero-call-used-regs=used-gpr|skip
+                           On Linux x86-64 and AArch64, clear used volatile
+                           integer registers on return, except for results
+                           and fixed registers. Includes possible clobbers
+                           of calls and assembly. Default skip.
   -fsanitize=shadow-call-stack
                            Linux AArch64 objects for a runtime that sets
                            x18 to the next free shadow stack slot and

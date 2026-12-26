@@ -1124,6 +1124,14 @@ pub fn lower_for_with_prebuilt(
         Some(p) => ResolvedImports::resolve_with(program, &p.funcs)?,
         None => ResolvedImports::resolve(program)?,
     };
+    if options.hardening.zero_call_used_gprs
+        && !matches!(target, Target::LinuxAarch64 | Target::LinuxX64)
+    {
+        return Err(C5Error::hard(
+            Code::UNSUPPORTED,
+            "clearing call-used registers requires Linux x86-64 or AArch64",
+        ));
+    }
     if options.hardening.shadow_call_stack
         && (target != Target::LinuxAarch64 || options.output_kind != OutputKind::Relocatable)
     {

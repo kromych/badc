@@ -387,6 +387,11 @@ impl Parser {
             )));
         }
         let h = &self.codegen.hardening;
+        if h.zero_call_used_gprs && (!is_elf_target || matches!(mode, Mode::Jit | Mode::Interp)) {
+            return Err(ParseError::diag(
+                "badc: error: `-fzero-call-used-regs=used-gpr` needs compiled Linux x86-64 or AArch64 output",
+            ));
+        }
         if h.shadow_call_stack {
             if target != Target::LinuxAarch64 {
                 return Err(ParseError::diag(format!(

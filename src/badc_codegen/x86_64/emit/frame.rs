@@ -71,6 +71,10 @@ pub(crate) struct Frame {
     pub keeps_record: bool,
     /// Registers `-ffixed-` keeps out of every scratch pick.
     pub fixed_regs: super::FixedRegs,
+    /// Volatile GPRs used by this body, before protecting the result.
+    pub zero_gprs: u32,
+    /// Includes any scratch register the instruction encoder may take.
+    pub volatile_gprs: u32,
     /// The FP scratch xmm registers, outside the allocator's banks; see
     /// `RegBanks::fp_scratch`.
     pub fp_scratch: [u8; super::ssa::reg_alloc::FP_SCRATCH_COUNT],
@@ -389,7 +393,20 @@ pub(crate) fn compute_frame_with_tail_calls(
     } else {
         0
     };
+    let (volatile_gprs, zero_gprs) = if abi.hardening.zero_call_used_gprs && !func.is_naked {
+        super::ssa::reg_alloc::used_volatile_gprs(
+            func,
+            alloc,
+            target,
+            fixed_regs,
+            &param_home_store_dead(func, alloc, abi),
+        )
+    } else {
+        (0, 0)
+    };
     let mut frame = Frame {
+        zero_gprs,
+        volatile_gprs,
         frame_bytes,
         alloc_spill_base: upper_bytes,
         canary_bytes,

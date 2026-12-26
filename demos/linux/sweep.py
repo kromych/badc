@@ -11,11 +11,9 @@ Prerequisite: a completed reference build in the kernel tree (``setup.py
 --build``). The sweep is read-only with respect to the tree; badc objects go
 to a scratch directory.
 
-Flag rewriting keeps the preprocessor surface (-D/-U/-I/-iquote/-include,
--isystem folded into -I), the language dialect (-std=), which decides which
-declarations the headers reach, and the code model (-mcmodel=); it drops everything
-else: warnings, optimization, debug, and the gcc hardening set (-mno-red-zone,
--fno-strict-aliasing, -fpatchable-function-entry=, -pg, ...) have no badc spelling.
+The sweep keeps the preprocessor flags, C dialect, code model, SSE
+selection and optimization choice to check source compatibility.
+For the full kbuild command line including hardening, use buildcc.py.
 badc runs with --gnu -q -c --target=<triple>. Kbuild issues relative paths,
 so badc runs with the kernel tree as its working directory.
 
@@ -200,7 +198,7 @@ def rewrite(argv: list[str], autoconf: str | None = None) -> list[str]:
             opt = a  # last one wins, as with gcc
             i += 1
         elif a.startswith("-"):
-            i += 1  # warnings, -g, -f*, -m*, -Wp,* -- no badc spelling
+            i += 1  # outside the compatibility sweep
         else:
             i += 1  # positional: the source (added by the caller) or an object
     # Replay at the recorded optimization level: units the reference build

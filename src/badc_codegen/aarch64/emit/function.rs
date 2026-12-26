@@ -297,14 +297,16 @@ pub(crate) fn emit_function(
     let param_plan = param_placements(func, abi);
     // A full leaf builds no frame to leave ahead of; the evaluation may need
     // more temporaries than it has.
-    let early_exit = if repeat_tests && !is_full_leaf(frame, alloc) {
-        super::ssa::early_exit::early_exit(func, &param_plan).filter(|exit| {
-            emit_early_test(&mut CodeBuf::default(), exit, false, frame.fixed_regs, None).is_some()
-                && emit_early_return(&mut CodeBuf::default(), exit, frame.fixed_regs, None)
-        })
-    } else {
-        None
-    };
+    let early_exit =
+        if repeat_tests && !abi.hardening.zero_call_used_gprs && !is_full_leaf(frame, alloc) {
+            super::ssa::early_exit::early_exit(func, &param_plan).filter(|exit| {
+                emit_early_test(&mut CodeBuf::default(), exit, false, frame.fixed_regs, None)
+                    .is_some()
+                    && emit_early_return(&mut CodeBuf::default(), exit, frame.fixed_regs, None)
+            })
+        } else {
+            None
+        };
     let plan =
         super::ssa::block_plan::BlockPlan::build(func, alloc, repeat_tests, early_exit.as_ref());
     let snapshot = EmitSnapshot {
@@ -450,7 +452,8 @@ impl FunctionEmitter<'_, '_> {
             self.emit_blocks()?;
             let early_far = !self.emit_early_return();
             let grew = self.mark_far_branches();
-            if !grew && !early_far {
+            let more_scratch = self.add_scratch_clears();
+            if !grew && !early_far && !more_scratch {
                 return Ok(());
             }
             self.early_far |= early_far;
@@ -463,6 +466,34 @@ impl FunctionEmitter<'_, '_> {
             self.fp_literals.clear();
             self.deferred_regions.clear();
         }
+    }
+
+    /// x16 and x17 are reserved for the emitter, not assigned to SSA
+    /// values. Check every possible general-register field of the actual
+    /// instructions (Rd/Rt, Rn, Ra/Rt2, Rm/Rs). An immediate occupying one
+    /// of these fields can conservatively add a clear. Calls and assembly
+    /// already account for the full volatile bank, including implicit uses.
+    /// If the mask grows, repeat with the larger mask at every return,
+    /// including those laid out before the scratch use.
+    fn add_scratch_clears(&mut self) -> bool {
+        if !self.fcx.abi.hardening.zero_call_used_gprs || self.fcx.func.is_naked {
+            return false;
+        }
+        let frame = &mut self.fcx.frame;
+        let missing = ((1 << 16) | (1 << 17)) & !frame.fixed_regs.gpr & !frame.zero_gprs;
+        if missing == 0 {
+            return false;
+        }
+        let code = &self.cx.code[self.snapshot.code..];
+        let mut seen = 0u32;
+        for &bytes in code.as_chunks::<4>().0 {
+            let word = u32::from_le_bytes(bytes);
+            for shift in [0, 5, 10, 16] {
+                seen |= 1 << ((word >> shift) & 31);
+            }
+        }
+        frame.zero_gprs |= seen & missing;
+        seen & missing != 0
     }
 
     /// The early return after the body, the test pointed at it, unless it
@@ -2530,17 +2561,18 @@ pub(super) fn emit_return(
     abi: super::Abi,
     extern_sites: &mut Vec<super::UserExternCallSite>,
     extern_data_refs: &mut Vec<super::UserExternDataRef>,
-    uw: Option<&mut Vec<super::A64Step>>,
+    mut uw: Option<&mut Vec<super::A64Step>>,
 ) -> Emit<usize> {
     // A function that reaches its closing brace returns no value, whatever
     // its type (C17 6.9.1p12): there is no object to load.
+    let mut keep = 0;
     if let Some(value) = value {
         if let Some(ai) = func.ret_agg {
-            emit_aggregate_return(code, value, ai, alloc, frame, scratch, func, abi)?;
+            keep = emit_aggregate_return(code, value, ai, alloc, frame, scratch, func, abi)?;
         } else if func.value_sve_kind(value).is_some() {
             super::sve::emit_return(code, func, value, alloc, frame)?;
         } else {
-            emit_scalar_return(code, value, alloc, frame, scratch, func);
+            keep = emit_scalar_return(code, value, alloc, frame, scratch, func);
         }
     }
     let start = emit_frame_exit(
@@ -2551,8 +2583,16 @@ pub(super) fn emit_return(
         abi,
         extern_sites,
         extern_data_refs,
-        uw,
+        uw.as_deref_mut(),
     );
+    // The teardown and canary check may use x16 and x17. Only a
+    // return clears registers, never a sibling branch with live arguments.
+    let mut clear = frame.zero_gprs & !keep;
+    while clear != 0 {
+        emit(code, enc_movz(Reg(clear.trailing_zeros() as u8), 0, 0));
+        push_steps(&mut uw, &[super::A64Step::Nop]);
+        clear &= clear - 1;
+    }
     emit(code, enc_ret(Reg(30)));
     Ok(start)
 }
@@ -2721,7 +2761,7 @@ fn emit_parts_return(
 /// member k in `v[k]`; an aggregate of at most 16 bytes returns its
 /// eightbytes in x0/x1; a larger one is copied through the caller-supplied
 /// x8 pointer (saved to `indirect_result_slot` by the prologue) and that
-/// pointer is returned in x0.
+/// pointer is returned in x0. The result mask names the live GPRs.
 #[allow(clippy::too_many_arguments)]
 fn emit_aggregate_return(
     code: &mut CodeBuf,
@@ -2732,9 +2772,14 @@ fn emit_aggregate_return(
     scratch: &ScratchPool,
     func: &FunctionSsa,
     abi: super::Abi,
-) -> Emit {
+) -> Emit<u32> {
     if let Some(Inst::AggParts { parts, fp_mask, .. }) = func.insts.get(value as usize) {
-        return emit_parts_return(code, parts, *fp_mask, alloc, frame, scratch);
+        emit_parts_return(code, parts, *fp_mask, alloc, frame, scratch)?;
+        return Ok(super::ssa::reg_alloc::part_result_gprs(
+            *fp_mask,
+            parts.len(),
+            Target::LinuxAarch64,
+        ));
     }
     let desc = &func.agg_descs[ai as usize];
     let size = desc.size;
@@ -2764,7 +2809,7 @@ fn emit_aggregate_return(
                 w *= 2;
             }
         }
-        return Ok(());
+        return Ok(0);
     }
     if size <= 16 {
         if size > 8 {
@@ -2789,7 +2834,7 @@ fn emit_aggregate_return(
             abi.strict_align,
             scratch.secondary,
         );
-        return Ok(());
+        return Ok(if size > 8 { 3 } else { 1 });
     }
     let dst = scratch.secondary;
     let slot = local_slot(func.indirect_result_slot, func, frame);
@@ -2803,13 +2848,14 @@ fn emit_aggregate_return(
         emit_frame_mem(code, super::encode::LDR_X, dst.0, slot, dst);
     }
     emit_mov_reg(code, Reg(0), dst);
-    Ok(())
+    Ok(1)
 }
 
 /// Move a scalar return value into its register: d0 for a floating-point
 /// scalar (C99 6.2.5p10 / AAPCS64 6.4.2; a `float` is the s0 half, which
 /// the 8-byte forms preserve), decided by the producing instruction even
 /// when the value is spilled or integer-materialized; x0 otherwise.
+/// Return bit 0 for a result in x0, zero for one in v0.
 fn emit_scalar_return(
     code: &mut CodeBuf,
     value: u32,
@@ -2817,7 +2863,7 @@ fn emit_scalar_return(
     frame: Frame,
     scratch: &ScratchPool,
     func: &FunctionSsa,
-) {
+) -> u32 {
     let place = place_of(alloc, value);
     let returns_fp = func.ret_is_fp
         || ((value as usize) < func.insts.len()
@@ -2843,6 +2889,7 @@ fn emit_scalar_return(
     {
         emit_mov_reg(code, Reg(0), src);
     }
+    u32::from(!returns_fp && !matches!(place, Place::FpReg(_)))
 }
 
 /// Store a register a call clobbers to its slot ahead of the call, or load

@@ -513,6 +513,26 @@ fn source_extensions(_cli: &Cli) -> String {
         .join(" / ")
 }
 
+/// Recognize optional languages independently of the filename the driver
+/// was installed under. An explicit -x takes precedence over a suffix.
+fn missing_driver(path: &str, ext: &str) -> Option<(&'static str, &'static str)> {
+    match ext {
+        "ha" if !cfg!(feature = "hare") => Some(("Hare", "badh")),
+        "c3" | "c3i" if !cfg!(feature = "c3") => Some(("C3", "badc3")),
+        "zig" if !cfg!(feature = "zig") => Some(("Zig", "badz")),
+        "f" | "F" | "for" | "FOR" | "f77" | "F77" | "ftn" | "FTN" | "f90" | "F90" | "f95"
+        | "F95" | "f03" | "F03" | "f08" | "F08"
+            if !cfg!(feature = "fortran") =>
+        {
+            Some(("Fortran", "badf"))
+        }
+        _ if !cfg!(feature = "modula2") && super::m2_paths::is_modula2_path(path) => {
+            Some(("Modula-2", "badm2"))
+        }
+        _ => None,
+    }
+}
+
 enum InputKind {
     Source,
     Object,
@@ -614,6 +634,15 @@ impl Inputs {
                 .extension()
                 .and_then(|s| s.to_str())
                 .unwrap_or("");
+            if (!takes_prog_args || named.is_empty())
+                && !cli.front.languages.contains_key(a)
+                && let Some((language, bin)) = missing_driver(a, ext)
+            {
+                eprint_diagnostic(format!(
+                    "badc: error: this build lacks the {language} frontend for `{a}`. Use `{bin}` or `badx`."
+                ));
+                std::process::exit(1);
+            }
             let kind = match ext {
                 _ if a == "-" || cli.front.languages.contains_key(a) => InputKind::Source,
                 "c" | "i" | "" | "s" | "S" | "sx" => InputKind::Source,

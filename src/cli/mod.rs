@@ -39,6 +39,7 @@ mod inputs;
 mod jit_link;
 #[cfg(feature = "modula2")]
 mod m2;
+mod m2_paths;
 mod native_link;
 mod objects;
 mod options;

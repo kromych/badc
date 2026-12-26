@@ -7061,3 +7061,30 @@ fn reports_at(stderr: &str, name: &str, line: usize, message: &str) -> bool {
             })
     })
 }
+
+#[test]
+fn a_missing_frontend_names_its_driver() {
+    for (name, enabled, driver) in [
+        ("a.zig", cfg!(feature = "zig"), "badz"),
+        ("a.ha", cfg!(feature = "hare"), "badh"),
+        ("a.c3i", cfg!(feature = "c3"), "badc3"),
+        ("a.F90", cfg!(feature = "fortran"), "badf"),
+        ("a.MOD", cfg!(feature = "modula2"), "badm2"),
+    ] {
+        if enabled {
+            continue;
+        }
+        for mode in ["-c", "--interp"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_badc"))
+                .args([mode, name])
+                .output()
+                .unwrap();
+            let message = String::from_utf8_lossy(&output.stderr);
+            assert!(!output.status.success());
+            assert!(
+                message.contains(driver) && message.contains("badx"),
+                "{message}"
+            );
+        }
+    }
+}

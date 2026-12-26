@@ -115,10 +115,10 @@ impl<'a> FnAnalyzer<'a> {
                 span,
             };
             let unwrapped = self.payload_hir(held.clone(), inner_ty, c_ptr, span);
-            let unwrapped = self.coerce_payload_result(unwrapped, rl);
+            let unwrapped = self.check_branch(unwrapped, rl.ty());
             let inner_ty = unwrapped.ty;
             let r = self.check_expr_rl(rhs_expr, rl);
-            let r = self.check_branch(rhs_expr, r, rl.ty());
+            let r = self.check_branch(r, rl.ty());
             let discard = *rl == ResultLoc::Discard;
             let res_ty = if discard {
                 TypeId::VOID
@@ -205,7 +205,7 @@ impl<'a> FnAnalyzer<'a> {
             let amount_ty = (op != BinaryOp::ShlSat).then(|| self.sema.types.log2_int_type(lv.ty));
             let rv = self.check_expr(rhs_expr, amount_ty.flatten());
             let rv = match amount_ty.flatten() {
-                Some(t) => self.coerce_value(rhs_expr, rv, t),
+                Some(t) => self.coerce_hir(rv, t),
                 None => rv,
             };
             (lv, rv)
@@ -224,7 +224,7 @@ impl<'a> FnAnalyzer<'a> {
                     }
                 } else {
                     let rv = self.check_expr(rhs_expr, Some(TypeId::BOOL));
-                    self.coerce_value(rhs_expr, rv, TypeId::BOOL)
+                    self.coerce_hir(rv, TypeId::BOOL)
                 };
                 return after_effects(lv, rest);
             }
@@ -413,8 +413,8 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
         }
-        let l = self.known_int_operand(l, lhs_expr, r.ty);
-        let r = self.known_int_operand(r, rhs_expr, l.ty);
+        let l = self.known_int_operand(l, r.ty);
+        let r = self.known_int_operand(r, l.ty);
         // Optional == null or null == Optional
         if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
             let l_null = l.ty == TypeId::NULL || self.is_null_literal(lhs_expr);
@@ -461,7 +461,7 @@ impl<'a> FnAnalyzer<'a> {
             // operand before resolving a common type.
             let number = |ty| self.sema.types.is_int(ty) || self.sema.types.is_float(ty);
             if number(l.ty) && number(r.ty) {
-                return self.binary_hir(op, l, r, Some((lhs_expr, rhs_expr)), span);
+                return self.binary_hir(op, l, r, span);
             }
             let (l_at, r_at) = (self.expr_span(lhs_expr), self.expr_span(rhs_expr));
             let pty = self.peer(span, (l.ty, Some(l_at)), (r.ty, Some(r_at)));
@@ -482,10 +482,10 @@ impl<'a> FnAnalyzer<'a> {
             && self.sema.is_non_slice_ptr(l.ty)
             && !self.sema.is_non_slice_ptr(r.ty)
         {
-            let r = self.coerce_value(rhs_expr, r, TypeId::USIZE);
-            return self.binary_hir(op, l, r, Some((lhs_expr, rhs_expr)), span);
+            let r = self.coerce_hir(r, TypeId::USIZE);
+            return self.binary_hir(op, l, r, span);
         }
-        self.binary_hir(op, l, r, Some((lhs_expr, rhs_expr)), span)
+        self.binary_hir(op, l, r, span)
     }
 
     /// `e` is the literal `null`, which no declaration may shadow.
@@ -541,7 +541,6 @@ impl<'a> FnAnalyzer<'a> {
         op: BinaryOp,
         l: HirExpr,
         r: HirExpr,
-        src: Option<(ExprId, ExprId)>,
         span: Span,
     ) -> HirExpr {
         let hop = match op {
@@ -656,8 +655,8 @@ impl<'a> FnAnalyzer<'a> {
             None => self.peer(span, (l.ty, Some(l.span)), (r.ty, Some(r.span))),
         };
         let operands = (l.ty, r.ty);
-        let l = self.coerce(src.map(|(a, _)| a), l, pty);
-        let r = self.coerce(src.map(|(_, b)| b), r, pty);
+        let l = self.coerce_hir(l, pty);
+        let r = self.coerce_hir(r, pty);
         if !cmp && let Some(h) = self.fold_numeric(op, &l, &r, span) {
             return h;
         }

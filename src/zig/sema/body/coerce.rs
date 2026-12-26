@@ -2,7 +2,7 @@
 
 use super::super::comptime_val::*;
 use super::super::enum_union::EnumToUnion;
-use super::{FnAnalyzer, LocalEntry, ResultLoc, followed_by};
+use super::{FnAnalyzer, LocalEntry, followed_by};
 use crate::zig::ast::*;
 use crate::zig::hir::*;
 use crate::zig::types::*;
@@ -221,47 +221,18 @@ impl<'a> FnAnalyzer<'a> {
     }
 
     /// Coerce a branch, handler or break result while its captures are still in scope.
-    pub(super) fn check_branch(
-        &mut self,
-        src: ExprId,
-        value: HirExpr,
-        result: Option<TypeId>,
-    ) -> HirExpr {
+    pub(super) fn check_branch(&mut self, value: HirExpr, result: Option<TypeId>) -> HirExpr {
         match self.result_type(result) {
-            Some(t) => self.coerce_value(src, value, t),
-            None => value,
-        }
-    }
-
-    /// Coerce the payload of `catch` or `orelse` ahead of the handler.
-    pub(super) fn coerce_payload_result(&mut self, value: HirExpr, rl: &ResultLoc) -> HirExpr {
-        match self.result_type(rl.ty()) {
             Some(t) => self.coerce_hir(value, t),
             None => value,
         }
     }
 
-    pub(super) fn coerce_value(&mut self, src: ExprId, value: HirExpr, dst: TypeId) -> HirExpr {
-        self.coerce(Some(src), value, dst)
-    }
-
-    pub(super) fn coerce_hir(&mut self, value: HirExpr, dst: TypeId) -> HirExpr {
-        self.coerce(None, value, dst)
-    }
-
-    /// As Zig's `coerceExtra`, decide and lower each coercion at its use.
-    /// The source expression, when present, can supply a comptime value
-    /// which its lowered form no longer carries.
-    pub(super) fn coerce(
-        &mut self,
-        src: Option<ExprId>,
-        mut value: HirExpr,
-        dst: TypeId,
-    ) -> HirExpr {
-        if let Some(src) = src
-            && self.sema.types.is_array_ptr(dst)
-        {
-            value = self.slice_array_pointer(src, value);
+    /// Resolve a coercion from the checked operand alone, including values
+    /// known only after the operand's effects.
+    pub(super) fn coerce_hir(&mut self, mut value: HirExpr, dst: TypeId) -> HirExpr {
+        if self.sema.types.is_array_ptr(dst) {
+            value = self.slice_array_pointer(value);
         }
         if value.ty == dst || value.ty == TypeId::NORETURN {
             return value;
@@ -344,26 +315,21 @@ impl<'a> FnAnalyzer<'a> {
             }
             return self.lower_coercion(value, dst);
         }
-        if self.sema.coercion_ok(value.ty, dst, true) {
-            let known = self
-                .const_value(&value)
-                .map(|v| TypedComptime::new(value.ty, v))
-                .or_else(|| self.known_value(&value))
-                .or_else(|| self.try_eval_comptime(src?, None));
-            if let Some(cv) = known {
-                let c = match target == dst {
-                    true => self.sema.coerce_comptime(self.file, span, cv, target),
-                    false => self
-                        .sema
-                        .coerce_comptime_payload(self.file, span, cv, (target, dst)),
-                };
-                let v = self.fold_coercion(value, c);
-                return if target == dst {
-                    v
-                } else {
-                    self.coerce_hir(v, dst)
-                };
-            }
+        if self.sema.coercion_ok(value.ty, dst, true)
+            && let Some(cv) = self.known_operand(&value)
+        {
+            let c = match target == dst {
+                true => self.sema.coerce_comptime(self.file, span, cv, target),
+                false => self
+                    .sema
+                    .coerce_comptime_payload(self.file, span, cv, (target, dst)),
+            };
+            let result = Self::after_operand(value, self.folded_operand(c, span));
+            return if target == dst {
+                result
+            } else {
+                self.coerce_hir(result, dst)
+            };
         }
         if accepted || enum_union {
             // enum_to_union reports the fields which require an operand.
@@ -382,12 +348,11 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
-    pub(super) fn slice_array_pointer(&mut self, src: ExprId, value: HirExpr) -> HirExpr {
+    /// A slice with a known length can be dereferenced as a pointer to
+    /// an array. Retain the slice expression to evaluate its pointer once.
+    pub(super) fn slice_array_pointer(&mut self, value: HirExpr) -> HirExpr {
         if self.sema.types.is_slice(value.ty)
-            && let Some(v) = self
-                .known_value(&value)
-                .or_else(|| self.try_eval_comptime(src, None))
-            && let ComptimeVal::Slice { len, .. } = v.val
+            && let Some(len) = self.known_slice_len(&value)
             && let Some(ty) = self.sema.types.slice_array_ptr(value.ty, len)
         {
             return HirExpr {
@@ -399,25 +364,17 @@ impl<'a> FnAnalyzer<'a> {
         value
     }
 
-    /// Keep a known result that made the coercion possible, evaluating
-    /// the original expression once for its effects.
-    fn fold_coercion(&mut self, value: HirExpr, c: TypedComptime) -> HirExpr {
-        let (span, ty) = (value.span, c.ty);
-        let v = self.comptime_to_hir(c, None, span);
-        if matches!(value.kind, HirExprKind::Local(_) | HirExprKind::Global(_)) {
-            return v;
-        }
-        let block = HirBlock {
-            label: None,
-            stmts: vec![HirStmt::Expr(value)],
-            result: Some(Box::new(v)),
-            ty,
-            span,
-        };
-        HirExpr {
-            kind: HirExprKind::Block(block),
-            ty,
-            span,
+    pub(super) fn known_slice_len(&self, value: &HirExpr) -> Option<usize> {
+        match &value.kind {
+            HirExprKind::SliceInit { len, .. } => self.known_operand(len)?.as_usize(),
+            HirExprKind::Block(b) if b.label.is_none() => {
+                self.known_slice_len(b.result.as_deref()?)
+            }
+            _ => match self.constant_operand(value)?.val {
+                ComptimeVal::Slice { len, .. } => Some(len),
+                ComptimeVal::Bytes(data) => Some(data.len()),
+                _ => None,
+            },
         }
     }
 

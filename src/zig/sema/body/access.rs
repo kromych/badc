@@ -83,7 +83,7 @@ impl<'a> FnAnalyzer<'a> {
             ExprKind::BuiltinCall { name, args } if name == "field" && args.len() == 2 => {
                 self.check_builtin_field(&args, None, span, true)
             }
-            ExprKind::Index { base, index } => self.check_index(expr, base, index, span, true),
+            ExprKind::Index { base, index } => self.check_index(base, index, span, true),
             _ => Runtime(self.check_expr(expr, None)),
         }
     }
@@ -93,10 +93,11 @@ impl<'a> FnAnalyzer<'a> {
             return self.check_store_place(expr);
         }
         match self.check_expr(expr, None) {
-            // A payload projected from a comptime-only union is a value,
-            // even when the payload itself has a runtime representation.
+            // A field projected from a comptime-only aggregate is a value,
+            // even when the field itself has a runtime representation.
             HirExpr {
-                kind: HirExprKind::Comptime(v @ ComptimeVal::Union { .. }),
+                kind:
+                    HirExprKind::Comptime(v @ (ComptimeVal::Union { .. } | ComptimeVal::Struct(_))),
                 ty,
                 ..
             } => Fixed(TypedComptime::new(ty, v)),
@@ -277,6 +278,20 @@ impl<'a> FnAnalyzer<'a> {
             && p.size == PtrSize::Slice
         {
             if fname == "len" {
+                if access == Access::Value
+                    && let Some(n) = self.known_slice_len(&base)
+                {
+                    let len = HirExpr {
+                        kind: HirExprKind::Int(n as i128),
+                        ty: TypeId::USIZE,
+                        span,
+                    };
+                    return Runtime(if self.constant_operand(&base).is_some() {
+                        len
+                    } else {
+                        super::after_effects(base, len)
+                    });
+                }
                 return Runtime(HirExpr {
                     kind: HirExprKind::SliceLen(Box::new(base)),
                     ty: TypeId::USIZE,
@@ -468,17 +483,11 @@ impl<'a> FnAnalyzer<'a> {
     ) -> HirExpr {
         let base = self.check_expr(base_expr, None);
         let base_ty = base.ty;
-        let ct_start = self
-            .try_eval_comptime(start_expr, None)
-            .and_then(|cv| cv.val.as_int())
-            .and_then(|v| u64::try_from(v).ok());
-        let ct_end_explicit = end_expr.and_then(|e| {
-            self.try_eval_comptime(e, None)
-                .and_then(|cv| cv.val.as_int())
-                .and_then(|v| u64::try_from(v).ok())
-        });
         let lo_raw = self.check_expr(start_expr, Some(TypeId::USIZE));
-        let lo = self.coerce_value(start_expr, lo_raw, TypeId::USIZE);
+        let ct_start = self
+            .known_operand(&lo_raw)
+            .and_then(|v| u64::try_from(v.val.as_int()?).ok());
+        let lo = self.coerce_hir(lo_raw, TypeId::USIZE);
         let env = self.current_comptime_env();
         let elem = match self.sema.types.get(base.ty) {
             TypeKind::Array(a) => a.child,
@@ -613,10 +622,12 @@ impl<'a> FnAnalyzer<'a> {
             return self.advance_ptr(base_ptr, lo, elem_ty, ty, span);
         }
 
-        let ct_end = if end_expr.is_some() {
-            ct_end_explicit
-        } else {
-            base_ct_len
+        let hi_raw = end_expr.map(|e| self.check_expr(e, Some(TypeId::USIZE)));
+        let ct_end = match &hi_raw {
+            Some(h) => self
+                .known_operand(h)
+                .and_then(|v| u64::try_from(v.val.as_int()?).ok()),
+            None => base_ct_len,
         };
         let ends_at_len = end_expr.is_none() || (ct_end.is_some() && ct_end == base_ct_len);
         let seq_sentinel = self.sema.types.seq_sentinel(base_ty);
@@ -631,11 +642,8 @@ impl<'a> FnAnalyzer<'a> {
         );
 
         let check_len = base_len.clone();
-        let hi = match end_expr {
-            Some(e) => {
-                let raw = self.check_expr(e, Some(TypeId::USIZE));
-                self.coerce_value(e, raw, TypeId::USIZE)
-            }
+        let hi = match hi_raw {
+            Some(raw) => self.coerce_hir(raw, TypeId::USIZE),
             None => base_len.unwrap_or(HirExpr {
                 kind: HirExprKind::Int(0),
                 ty: TypeId::USIZE,
@@ -728,7 +736,7 @@ impl<'a> FnAnalyzer<'a> {
                     ty: TypeId::BOOL,
                     span,
                 },
-                _ => self.binary_hir(BinaryOp::Ne, at_end.clone(), expected.clone(), None, span),
+                _ => self.binary_hir(BinaryOp::Ne, at_end.clone(), expected.clone(), span),
             };
             self.sema.generic_panic(PanicFn::SentinelMismatch, elem_ty);
             stmts.push(HirStmt::Expr(HirExpr {
@@ -783,7 +791,6 @@ impl<'a> FnAnalyzer<'a> {
 
     pub(super) fn check_index(
         &mut self,
-        expr_id: ExprId,
         base: ExprId,
         index: ExprId,
         span: Span,
@@ -852,13 +859,14 @@ impl<'a> FnAnalyzer<'a> {
             }
         }
         self.sema.ensure_fields(b.ty);
+        let idx_raw = self.check_expr(index, Some(TypeId::USIZE));
         // A tuple's fields have their own types and comptime fields have no
         // storage, so its index is a comptime-known field number.
         if let TypeKind::Struct(s) = self.sema.types.get(b.ty).clone()
             && s.is_tuple
         {
             let len = s.fields.len();
-            let Some(cv) = self.try_eval_comptime(index, Some(TypeId::USIZE)) else {
+            let Some(cv) = self.constant_operand(&idx_raw) else {
                 self.sema.err(
                     self.file,
                     span,
@@ -883,11 +891,10 @@ impl<'a> FnAnalyzer<'a> {
             );
             return Runtime(self.void_expr(span));
         }
-        let idx_raw = self.check_expr(index, Some(TypeId::USIZE));
         let known = self
             .constant_operand(&idx_raw)
             .and_then(|v| usize::try_from(v.val.as_int()?).ok());
-        let mut idx = self.coerce_value(index, idx_raw, TypeId::USIZE);
+        let mut idx = self.coerce_hir(idx_raw, TypeId::USIZE);
         if let Some(i) = known
             && !self
                 .sema
@@ -899,11 +906,9 @@ impl<'a> FnAnalyzer<'a> {
         // the lane as a place.
         if matches!(self.sema.types.get(b.ty), TypeKind::Vector(_))
             && !matches!(idx.kind, HirExprKind::Int(_))
-            && let Some(k) = self
-                .try_eval_comptime(index, Some(TypeId::USIZE))
-                .and_then(|cv| cv.val.as_int())
+            && let Some(k) = known
         {
-            idx.kind = HirExprKind::Int(k);
+            idx.kind = HirExprKind::Int(k as i128);
         }
         // Zig's `elemVal` reads a lane through a pointer by its address.
         if through_ptr {
@@ -928,8 +933,14 @@ impl<'a> FnAnalyzer<'a> {
         // An element of a comptime-only type is comptime-known, as Zig's
         // `elemVal`, which rejects a runtime index.
         if self.sema.comptime_only(elem_ty) {
-            if let Some(cv) = self.try_eval_comptime(expr_id, None) {
-                return Runtime(self.comptime_to_hir(cv, None, span));
+            if let Some(i) = known
+                && let Some(base) = self.constant_operand(&b)
+                && let super::super::eval::EvalFlow::Value(cv) =
+                    self.sema
+                        .eval_comptime_index(self.file, span, base, i, super::EvalMode::FOLD)
+                && !cv.val.holds_runtime()
+            {
+                return Fixed(cv);
             }
             let tn = self.sema.types.type_name(b.ty);
             let msg = format!(

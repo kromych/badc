@@ -18975,6 +18975,37 @@ pub fn main() u8 {
     );
 }
 
+#[test]
+fn a_known_slice_bound_can_come_from_a_projected_field() {
+    run_zig_both(
+        r#"
+const S = struct { name: []const u8 };
+pub fn main() u8 {
+    const item = comptime S{ .name = "*abc" };
+    const text = item.name[0..item.name.len].*;
+    return text[0];
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn a_method_with_a_comptime_receiver_reads_its_aggregate_fields_in_declaration_order() {
+    run_zig_both(
+        r#"
+const S = struct {
+    x: [2]u8,
+    y: u8,
+    z: u8 = 2,
+    fn sum(comptime s: S) u8 { return s.x[0] + s.x[1] + s.y + s.z; }
+};
+pub fn main() u8 { return (S{ .y = 3, .x = .{ 16, 21 } }).sum(); }
+"#,
+        42,
+    );
+}
+
 /// A call whose return type is comptime-only is evaluated at comptime when
 /// its arguments are comptime-known, those of run-time parameters included,
 /// also as the receiver of a method call.

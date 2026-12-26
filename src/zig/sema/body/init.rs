@@ -47,7 +47,7 @@ impl<'a> FnAnalyzer<'a> {
             for f in fields {
                 if let InitField::Positional(ve) = f {
                     let e = self.check_expr(*ve, Some(child_ty));
-                    elems.push(self.coerce_value(*ve, e, child_ty));
+                    elems.push(self.coerce_hir(e, child_ty));
                 }
             }
             return self.array_init(elems, arr_ty, span);
@@ -95,7 +95,7 @@ impl<'a> FnAnalyzer<'a> {
                         };
                         let val_hir = if let Some(ve) = expr_opt {
                             let h = self.check_expr(ve, Some(f.ty));
-                            self.coerce_value(ve, h, f.ty)
+                            self.coerce_hir(h, f.ty)
                         } else if let Some(ci) = f.comptime_val_idx {
                             let dv = self.sema.comptime_defaults[ci].clone();
                             self.comptime_to_hir(dv, Some(f.ty), span)
@@ -107,7 +107,7 @@ impl<'a> FnAnalyzer<'a> {
                                 self.cid = scid;
                             }
                             let h = self.check_expr(dexpr, Some(f.ty));
-                            let h = self.coerce_value(dexpr, h, f.ty);
+                            let h = self.coerce_hir(h, f.ty);
                             self.file = saved_file;
                             self.cid = saved_cid;
                             h
@@ -155,7 +155,7 @@ impl<'a> FnAnalyzer<'a> {
                         None
                     } else {
                         let h = self.check_expr(value, Some(fty));
-                        Some(Box::new(self.coerce_value(value, h, fty)))
+                        Some(Box::new(self.coerce_hir(h, fty)))
                     };
                     let res = HirExpr {
                         kind: HirExprKind::UnionInit {
@@ -176,7 +176,7 @@ impl<'a> FnAnalyzer<'a> {
                     for f in fields {
                         if let InitField::Positional(ve) = f {
                             let h = self.check_expr(*ve, Some(a.child));
-                            elems.push(self.coerce_value(*ve, h, a.child));
+                            elems.push(self.coerce_hir(h, a.child));
                         }
                     }
                     return self.array_init(elems, ty, span);
@@ -186,7 +186,7 @@ impl<'a> FnAnalyzer<'a> {
                     for f in fields {
                         if let InitField::Positional(ve) = f {
                             let h = self.check_expr(*ve, Some(v.child));
-                            elems.push(self.coerce_value(*ve, h, v.child));
+                            elems.push(self.coerce_hir(h, v.child));
                         }
                     }
                     return HirExpr {
@@ -248,7 +248,7 @@ impl<'a> FnAnalyzer<'a> {
             }
             let h = self.check_expr(ve, et);
             let fty = et.unwrap_or(h.ty);
-            let h = self.coerce_value(ve, h, fty);
+            let h = self.coerce_hir(h, fty);
             sfields.push(StructFieldInfo {
                 name: fname,
                 ty: fty,
@@ -305,7 +305,7 @@ impl<'a> FnAnalyzer<'a> {
             } else {
                 args.get(2).map(|&a| {
                     let h = self.check_expr(a, Some(f.ty));
-                    Box::new(self.coerce_value(a, h, f.ty))
+                    Box::new(self.coerce_hir(h, f.ty))
                 })
             };
             return HirExpr {

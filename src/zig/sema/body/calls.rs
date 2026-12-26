@@ -79,8 +79,10 @@ impl<'a> FnAnalyzer<'a> {
             name_at,
         } = ce.kind.clone()
         {
-            // Check namespace call first (comptime `Type` base).
-            if let Some(cv) = self.try_eval_comptime(base, None)
+            // The same checked base supplies the namespace or method receiver.
+            let recv_hir = self.check_expr(base, None);
+            let recv_ct = self.constant_operand(&recv_hir);
+            if let Some(cv) = &recv_ct
                 && cv.ty == TypeId::TYPE
                 && let Some(target_t) = cv.val.as_type()
                 && let Some(tcid) = self.sema.types.container_id_of(target_t)
@@ -90,8 +92,6 @@ impl<'a> FnAnalyzer<'a> {
             }
 
             // Runtime receiver method call: `recv.method(args...)`
-            let recv_ct = self.try_eval_comptime(base, None);
-            let recv_hir = self.check_expr(base, None);
             let recv_struct_ty = match self.sema.types.get(recv_hir.ty) {
                 TypeKind::Pointer(p) if p.size == PtrSize::One => p.child,
                 _ => recv_hir.ty,
@@ -312,7 +312,7 @@ impl<'a> FnAnalyzer<'a> {
                 }
                 let mut h = self.check_expr(ae, p_expected);
                 let final_ty = p_expected.unwrap_or(h.ty);
-                h = self.coerce_value(ae, h, final_ty);
+                h = self.coerce_hir(h, final_ty);
                 ct_env.insert(
                     pname,
                     TypedComptime::new(final_ty, ComptimeVal::RuntimeValue),
@@ -542,7 +542,7 @@ impl<'a> FnAnalyzer<'a> {
                 None if is_varargs => self.vararg_type(&h),
                 None => h.ty,
             };
-            args.push(self.coerce_value(ae, h, dst));
+            args.push(self.coerce_hir(h, dst));
         }
         args
     }

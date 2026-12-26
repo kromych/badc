@@ -75,7 +75,7 @@ impl<'a> FnAnalyzer<'a> {
                     self.sema.types.get(raw.ty),
                     TypeKind::ErrorUnion { .. } | TypeKind::ErrorSet(_) | TypeKind::AnyError
                 );
-            (self.coerce_value(ve, raw, self.ret_ty), may_err)
+            (self.coerce_hir(raw, self.ret_ty), may_err)
         });
         self.return_value(val, span)
     }
@@ -347,7 +347,7 @@ impl<'a> FnAnalyzer<'a> {
             // Without a result type, the operand is coerced once, to the peer
             // type of all the `break`s, where its block or loop ends.
             Box::new(match self.result_type(target_ty) {
-                Some(t) => self.coerce_value(ve, h, t),
+                Some(t) => self.coerce_hir(h, t),
                 None => h,
             })
         });
@@ -474,7 +474,7 @@ impl<'a> FnAnalyzer<'a> {
         if let Some(ve) = value {
             let h = self.check_operand(ve, &ResultLoc::of(cont_ty), comptime);
             let h = match cont_ty {
-                Some(ct) => self.coerce_value(ve, h, ct),
+                Some(ct) => self.coerce_hir(h, ct),
                 None => h,
             };
             match operand {

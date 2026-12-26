@@ -750,7 +750,7 @@ impl<'a> FnAnalyzer<'a> {
             }
         }
         let b = self.check_expr_rl(p.body, rl);
-        let b = self.check_branch(p.body, b, rl.ty());
+        let b = self.check_branch(b, rl.ty());
         self.scopes.pop();
         if stmts.is_empty() {
             return b;

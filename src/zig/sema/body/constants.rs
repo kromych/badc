@@ -169,6 +169,40 @@ impl<'a> FnAnalyzer<'a> {
             HirExprKind::EnumLiteral(name) => ComptimeVal::EnumLiteral(name.clone()),
             HirExprKind::Null => ComptimeVal::Null,
             HirExprKind::ErrorCode(e) => ComptimeVal::Error(*e),
+            HirExprKind::Field { base, field_idx } => {
+                let ComptimeVal::Struct(fields) = self.constant_operand(base)?.val else {
+                    return None;
+                };
+                fields.get(*field_idx)?.clone()
+            }
+            HirExprKind::StructInit(fields) => {
+                let TypeKind::Struct(s) = self.sema.types.get(e.ty) else {
+                    return None;
+                };
+                // Initializers run in source order. Field lookup, including
+                // through a comptime receiver, uses declaration order.
+                let mut values = vec![None; s.fields.len()];
+                for (i, f) in s.fields.iter().enumerate() {
+                    if let Some(ci) = f.comptime_val_idx.filter(|_| f.is_comptime) {
+                        values[i] = Some(self.sema.comptime_defaults[ci].val.clone());
+                    }
+                }
+                for (i, value) in fields {
+                    values[*i] = Some(self.constant_operand(value)?.val);
+                }
+                ComptimeVal::Struct(values.into_iter().collect::<Option<_>>()?)
+            }
+            HirExprKind::ArrayInit { elems, .. } => {
+                let values = elems.iter().map(|h| Some(self.constant_operand(h)?.val));
+                ComptimeVal::Array(values.collect::<Option<_>>()?)
+            }
+            HirExprKind::UnionInit { field_idx, payload } => ComptimeVal::Union {
+                field_idx: *field_idx,
+                payload: Box::new(match payload {
+                    Some(h) => self.constant_operand(h)?.val,
+                    None => ComptimeVal::Void,
+                }),
+            },
             HirExprKind::SliceLen(base) => {
                 let len = match self.constant_operand(base)?.val {
                     ComptimeVal::Slice { len, .. } => len,
@@ -394,6 +428,15 @@ impl<'a> FnAnalyzer<'a> {
                     "comptime var pointers are not available at runtime".into(),
                 )],
             );
+        }
+        // A slice of comptime-only elements (for example the parameter
+        // types in @typeInfo) cannot be read from a serialized byte image.
+        if matches!(coerced.val, ComptimeVal::Slice { .. }) && self.points_to_comptime_data(ty) {
+            return HirExpr {
+                kind: HirExprKind::Comptime(coerced.val),
+                ty,
+                span,
+            };
         }
         let coerced = self.const_ptr_as_global(coerced, span);
         match coerced.val {
@@ -639,13 +682,17 @@ impl<'a> FnAnalyzer<'a> {
                     span,
                 }
             }
-            // A comptime-only union (including @typeInfo) must keep its
-            // active field. Its runtime layout cannot represent the payload.
-            v @ ComptimeVal::Union { .. } if self.sema.comptime_only(ty) => HirExpr {
-                kind: HirExprKind::Comptime(v),
-                ty,
-                span,
-            },
+            // A comptime-only aggregate keeps its fields for subsequent
+            // projections and method calls. Its layout cannot represent them.
+            v @ (ComptimeVal::Union { .. } | ComptimeVal::Struct(_) | ComptimeVal::Array(_))
+                if self.sema.comptime_only(ty) =>
+            {
+                HirExpr {
+                    kind: HirExprKind::Comptime(v),
+                    ty,
+                    span,
+                }
+            }
             other => {
                 // Serialize any aggregate / slice / optional / error union / array / vector / struct constant into static data
                 let rty = ty;

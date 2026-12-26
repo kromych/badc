@@ -617,10 +617,7 @@ impl<'a> FnAnalyzer<'a> {
                     .unwrap_or(TypeId::VOID);
                 let ty = raw_ty;
 
-                let init_coerced = init_hir.map(|h| match (explicit_ty, vd.init) {
-                    (Some(_), Some(ie)) => self.coerce_value(ie, h, ty),
-                    _ => self.coerce_hir(h, ty),
-                });
+                let init_coerced = init_hir.map(|h| self.coerce_hir(h, ty));
                 if vd.name == "_" {
                     if let Some(h) = init_coerced {
                         out.push(HirStmt::Expr(h));
@@ -725,13 +722,13 @@ impl<'a> FnAnalyzer<'a> {
                 let final_rhs = match op.binary() {
                     None => {
                         let rhs_hir = self.check_expr(*rhs, Some(dst_ty));
-                        self.coerce_value(*rhs, rhs_hir, dst_ty)
+                        self.coerce_hir(rhs_hir, dst_ty)
                     }
                     Some(bop) => {
                         let rty = self.sema.compound_operand_type(*op, dst_ty);
                         let rv = self.check_expr(*rhs, rty);
                         let rv = match rty {
-                            Some(t) => self.coerce_value(*rhs, rv, t),
+                            Some(t) => self.coerce_hir(rv, t),
                             None => rv,
                         };
                         let l = (lhs_hir.clone(), *lhs);
@@ -976,7 +973,7 @@ impl<'a> FnAnalyzer<'a> {
                         .map(|(t, f)| t.unwrap_or(f.ty))
                         .collect();
                     let tuple = self.sema.tuple_of(&fields);
-                    return self.coerce_value(value, h, tuple);
+                    return self.coerce_hir(h, tuple);
                 }
                 return h;
             }

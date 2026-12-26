@@ -5,7 +5,7 @@ use super::super::comptime_val::*;
 use super::super::eval::EvalEnv;
 use super::super::options;
 use super::super::{EvalSite, Peer};
-use super::{FnAnalyzer, ResultLoc, literal_val};
+use super::{FnAnalyzer, ResultLoc};
 use crate::zig::ast::*;
 use crate::zig::hir::*;
 use crate::zig::span::Span;
@@ -239,7 +239,7 @@ impl<'a> FnAnalyzer<'a> {
                     (HirBuiltinOp::WasmMemorySize, TypeId::USIZE, vec![index])
                 } else {
                     let d = self.check_expr(args[1], Some(TypeId::USIZE));
-                    let delta = self.coerce_value(args[1], d, TypeId::USIZE);
+                    let delta = self.coerce_hir(d, TypeId::USIZE);
                     (
                         HirBuiltinOp::WasmMemoryGrow,
                         TypeId::ISIZE,
@@ -260,7 +260,7 @@ impl<'a> FnAnalyzer<'a> {
                 match args.get(1) {
                     Some(&a) => {
                         let val = self.check_expr(a, Some(dst));
-                        self.coerce_value(a, val, dst)
+                        self.coerce_hir(val, dst)
                     }
                     None => self.void_expr(span),
                 }
@@ -360,7 +360,7 @@ impl<'a> FnAnalyzer<'a> {
                     return self.void_expr(span);
                 }
                 let v = match backing {
-                    Some(b) => self.coerce_value(args[0], v, b),
+                    Some(b) => self.coerce_hir(v, b),
                     None => v,
                 };
                 let kind = match self.sema.types.get(dst) {
@@ -405,7 +405,7 @@ impl<'a> FnAnalyzer<'a> {
             }
             "errorFromInt" => {
                 let v = self.check_expr(args[0], Some(TypeId::U16));
-                let v = self.coerce_value(args[0], v, TypeId::U16);
+                let v = self.coerce_hir(v, TypeId::U16);
                 let (code, local) = self.error_code_local(v, span);
                 let cast = HirExpr {
                     kind: HirExprKind::Cast {
@@ -594,7 +594,7 @@ impl<'a> FnAnalyzer<'a> {
         let rounds = matches!(name, "floor" | "ceil" | "trunc" | "round");
         let a = self.check_expr_rl(arg, &operand);
         let a = match operand {
-            ResultLoc::Ty(t) => self.coerce_value(arg, a, t),
+            ResultLoc::Ty(t) => self.coerce_hir(a, t),
             _ => a,
         };
         let to_result = rounds && target_ty.is_some();
@@ -608,8 +608,8 @@ impl<'a> FnAnalyzer<'a> {
             return self.void_expr(span);
         }
         // A comptime-known operand gives a comptime-known result.
-        if let Some(val) = literal_val(&a.kind) {
-            let (v, reports) = (TypedComptime::new(a.ty, val), self.sema.reports);
+        if let Some(v) = self.known_operand(&a) {
+            let reports = self.sema.reports;
             let folded = if name == "abs" {
                 self.sema.comptime_abs(v)
             } else {
@@ -617,7 +617,7 @@ impl<'a> FnAnalyzer<'a> {
                     .unary_math_value(self.file, span, name, v, int_dst)
             };
             match folded {
-                Some(cv) => return self.comptime_to_hir(cv, None, span),
+                Some(cv) => return Self::after_operand(a, self.folded_operand(cv, span)),
                 None if self.sema.reports != reports => return self.void_expr(span),
                 None => {}
             }
@@ -700,7 +700,7 @@ impl<'a> FnAnalyzer<'a> {
         }
         let ptr = self.sema.types.intern_one_ptr(list, false);
         let ap = self.check_expr(args[0], Some(ptr));
-        let ap = Box::new(self.coerce_value(args[0], ap, ptr));
+        let ap = Box::new(self.coerce_hir(ap, ptr));
         let (kind, ty) = match name {
             "cVaCopy" => (HirExprKind::VaCopy(ap), list),
             "cVaEnd" => (HirExprKind::VaEnd(ap), TypeId::VOID),
@@ -774,7 +774,7 @@ impl<'a> FnAnalyzer<'a> {
         };
         let mut operand = |i: usize| {
             let v = self.check_expr(args[i], Some(ty));
-            Box::new(self.coerce_value(args[i], v, ty))
+            Box::new(self.coerce_hir(v, ty))
         };
         let (kind, ty) = match op {
             Atomic::Load => (HirExprKind::AtomicLoad { ptr }, ty),
@@ -825,7 +825,7 @@ impl<'a> FnAnalyzer<'a> {
             self.sema.err(self.file, span, msg);
             return None;
         }
-        let b = self.coerce_value(args[1], b, count);
+        let b = self.coerce_hir(b, count);
         if self.sema.reported_since(cp) {
             return None;
         }
@@ -867,7 +867,7 @@ impl<'a> FnAnalyzer<'a> {
                     }
                 };
                 let val = self.check_expr(args[0], Some(elem_ty));
-                let val = self.coerce_value(args[0], val, elem_ty);
+                let val = self.coerce_hir(val, elem_ty);
                 return HirExpr {
                     kind: HirExprKind::Splat {
                         elem: Box::new(val),
@@ -901,8 +901,8 @@ impl<'a> FnAnalyzer<'a> {
                 let mask = plan.mask.into_iter().map(|m| m.unwrap_or(0)).collect();
                 return HirExpr {
                     kind: HirExprKind::Shuffle {
-                        a: Box::new(self.coerce_value(args[1], a, plan.a)),
-                        b: Box::new(self.coerce_value(args[2], b, plan.b)),
+                        a: Box::new(self.coerce_hir(a, plan.a)),
+                        b: Box::new(self.coerce_hir(b, plan.b)),
                         mask,
                     },
                     ty: plan.result,
@@ -918,14 +918,14 @@ impl<'a> FnAnalyzer<'a> {
                 else {
                     return self.void_expr(span);
                 };
-                let pred = self.coerce_value(args[1], pred, mask);
+                let pred = self.coerce_hir(pred, mask);
                 let a = self.check_expr(args[2], None);
                 let b = self.check_expr(args[3], None);
                 return HirExpr {
                     kind: HirExprKind::Select {
                         pred: Box::new(pred),
-                        a: Box::new(self.coerce_value(args[2], a, result)),
-                        b: Box::new(self.coerce_value(args[3], b, result)),
+                        a: Box::new(self.coerce_hir(a, result)),
+                        b: Box::new(self.coerce_hir(b, result)),
                     },
                     ty: result,
                     span,
@@ -970,10 +970,7 @@ impl<'a> FnAnalyzer<'a> {
                     if !self.sema.check_overflow_type(self.file, span, ty) {
                         return self.void_expr(span);
                     }
-                    (
-                        self.coerce_value(args[0], a, ty),
-                        self.coerce_value(args[1], b, ty),
-                    )
+                    (self.coerce_hir(a, ty), self.coerce_hir(b, ty))
                 };
                 let lty = a.ty;
                 let op = match name {
@@ -1048,10 +1045,7 @@ impl<'a> FnAnalyzer<'a> {
                     {
                         return self.void_expr(span);
                     }
-                    let known = match h.kind {
-                        HirExprKind::Int(_) | HirExprKind::WideInt(_) => literal_val(&h.kind),
-                        _ => self.try_eval_comptime(ae, None).map(|c| c.val),
-                    };
+                    let known = self.known_operand(h).map(|v| v.val);
                     ops.push((h.ty, known));
                 }
                 let known: Option<Vec<_>> = (ops.iter().zip(args))
@@ -1065,7 +1059,13 @@ impl<'a> FnAnalyzer<'a> {
                         .sema
                         .comptime_min_max(self.file, span, &vals, name == "max")
                     {
-                        Some(cv) => return self.comptime_to_hir(cv, None, span),
+                        Some(cv) => {
+                            let value = self.folded_operand(cv, span);
+                            return hargs
+                                .into_iter()
+                                .rev()
+                                .fold(value, |v, h| Self::after_operand(h, v));
+                        }
                         None if self.sema.reports != reports => return self.void_expr(span),
                         None => {}
                     }
@@ -1079,11 +1079,7 @@ impl<'a> FnAnalyzer<'a> {
                 if let Some((rty, oty)) = self.sema.min_max_types(&refs, name == "max")
                     && rty != TypeId::COMPTIME_INT
                 {
-                    let hargs = hargs
-                        .into_iter()
-                        .zip(args)
-                        .map(|(h, &a)| self.coerce_value(a, h, oty))
-                        .collect();
+                    let hargs = hargs.into_iter().map(|h| self.coerce_hir(h, oty)).collect();
                     let res = HirExpr {
                         kind: HirExprKind::Builtin { op, args: hargs },
                         ty: oty,
@@ -1105,11 +1101,8 @@ impl<'a> FnAnalyzer<'a> {
                     .map(|(h, &a)| (h.ty, Some(self.expr_span(a))))
                     .collect();
                 let pty = self.sema.peer_types_at(self.file, span, &peers);
-                let hargs: Vec<HirExpr> = hargs
-                    .into_iter()
-                    .zip(args)
-                    .map(|(h, &a)| self.coerce_value(a, h, pty))
-                    .collect();
+                let hargs: Vec<HirExpr> =
+                    hargs.into_iter().map(|h| self.coerce_hir(h, pty)).collect();
                 (op, pty, hargs)
             }
             "mulAdd" => {
@@ -1118,7 +1111,7 @@ impl<'a> FnAnalyzer<'a> {
                 };
                 let operands = [args[1], args[2], args[3]].map(|arg| {
                     let h = self.check_expr(arg, Some(ty));
-                    self.coerce_value(arg, h, ty)
+                    self.coerce_hir(h, ty)
                 });
                 let values = operands.each_ref().map(|h| {
                     self.constant_operand(h)
@@ -1158,8 +1151,8 @@ impl<'a> FnAnalyzer<'a> {
                 if let Some(h) = self.fold_binary_builtin(name, &a, &b, span) {
                     return h;
                 }
-                let a = self.known_int_operand(a, args[0], b.ty);
-                let b = self.known_int_operand(b, args[1], a.ty);
+                let a = self.known_int_operand(a, b.ty);
+                let b = self.known_int_operand(b, a.ty);
                 let (a_at, b_at) = (self.expr_span(args[0]), self.expr_span(args[1]));
                 let Some(pty) = self.sema.division_builtin_type(
                     self.file,
@@ -1169,8 +1162,8 @@ impl<'a> FnAnalyzer<'a> {
                 ) else {
                     return self.void_expr(span);
                 };
-                let a = self.coerce_value(args[0], a, pty);
-                let b = self.coerce_value(args[1], b, pty);
+                let a = self.coerce_hir(a, pty);
+                let b = self.coerce_hir(b, pty);
                 let op = match name {
                     "divExact" => HirBuiltinOp::DivExact,
                     "divFloor" => HirBuiltinOp::DivFloor,
@@ -1237,7 +1230,7 @@ impl<'a> FnAnalyzer<'a> {
                     return self.void_expr(span);
                 };
                 let v0 = self.check_expr(args[1], Some(elem_ty));
-                let val = self.coerce_value(args[1], v0, elem_ty);
+                let val = self.coerce_hir(v0, elem_ty);
                 (HirBuiltinOp::Memset, TypeId::VOID, vec![dst, val])
             }
             "panic" => {

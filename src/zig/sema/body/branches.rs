@@ -52,7 +52,7 @@ impl<'a> FnAnalyzer<'a> {
             let span = self.expr_span(e);
             self.sema.ensure_result_used(self.file, span, h.ty);
         }
-        self.check_branch(e, h, rl.ty())
+        self.check_branch(h, rl.ty())
     }
 
     /// Wrap the loop in the label targeted by breaks in its `else` branch.
@@ -638,13 +638,13 @@ impl<'a> FnAnalyzer<'a> {
                     true => self.unreachable_expr(span),
                     false => self.check_expr_rl(then_expr, rl),
                 };
-                let then_body = self.check_branch(then_expr, then_body, target_ty);
+                let then_body = self.check_branch(then_body, target_ty);
                 self.scopes.pop();
 
                 let eb = match else_expr {
                     Some(ee) => {
                         let eb = self.check_expr_rl(ee, rl);
-                        self.check_branch(ee, eb, target_ty)
+                        self.check_branch(eb, target_ty)
                     }
                     None => self.void_expr(span),
                 };
@@ -789,7 +789,7 @@ impl<'a> FnAnalyzer<'a> {
                     true => self.unreachable_expr(span),
                     false => self.check_expr_rl(then_expr, rl),
                 };
-                let then_body = self.check_branch(then_expr, then_body, target_ty);
+                let then_body = self.check_branch(then_body, target_ty);
                 self.scopes.pop();
 
                 let else_body = else_expr.map(|ee| {
@@ -819,7 +819,7 @@ impl<'a> FnAnalyzer<'a> {
                     let then_at = Some(self.expr_span(then_expr));
                     let name = else_capture.map(|c| c.name.as_str());
                     let eb = self.check_err_handler(ee, name, (then_body.ty, then_at), rl);
-                    let eb = self.check_branch(ee, eb, target_ty);
+                    let eb = self.check_branch(eb, target_ty);
                     self.scopes.pop();
                     (estmts, eb)
                 });
@@ -888,11 +888,11 @@ impl<'a> FnAnalyzer<'a> {
             }
             _ => {
                 let then_b = self.check_expr_rl(then_expr, rl);
-                let then_b = self.check_branch(then_expr, then_b, target_ty);
+                let then_b = self.check_branch(then_b, target_ty);
                 let eb = match else_expr {
                     Some(ee) => {
                         let eb = self.check_expr_rl(ee, rl);
-                        self.check_branch(ee, eb, target_ty)
+                        self.check_branch(eb, target_ty)
                     }
                     None => self.void_expr(span),
                 };

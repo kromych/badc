@@ -1436,15 +1436,15 @@ impl<'a> FnAnalyzer<'a> {
         self.sema.peer_type_at(self.file, at, a, b)
     }
 
-    /// The operand `h` of `e` beside an operand of type `other`: a
+    /// The operand `h` beside an operand of type `other`: a
     /// comptime-known integer takes a float's type whatever its width, as
     /// Zig's `fixed_float` peer strategy admits it.
-    fn known_int_operand(&mut self, h: HirExpr, e: ExprId, other: TypeId) -> HirExpr {
+    fn known_int_operand(&mut self, h: HirExpr, other: TypeId) -> HirExpr {
         let t = &self.sema.types;
         if !t.is_int(h.ty) || !t.is_float(other) || self.constant_operand(&h).is_none() {
             return h;
         }
-        self.coerce_value(e, h, other)
+        self.coerce_hir(h, other)
     }
 
     /// The literal `v` of the float type `ty`, rounded to its precision.
@@ -1655,7 +1655,7 @@ impl<'a> FnAnalyzer<'a> {
                     span,
                 };
                 match target_ty {
-                    Some(tt) => self.coerce_value(expr_id, raw, tt),
+                    Some(tt) => self.coerce_hir(raw, tt),
                     None => raw,
                 }
             }
@@ -1679,6 +1679,20 @@ impl<'a> FnAnalyzer<'a> {
                             ty,
                             span,
                         },
+                        // Keep a representable aggregate in its constant slot like
+                        // a const local. Serializing an inline capture here loses
+                        // its field values before a method can inspect them.
+                        LocalEntry::Comptime(cv)
+                            if matches!(
+                                cv.val,
+                                ComptimeVal::Struct(_)
+                                    | ComptimeVal::Union { .. }
+                                    | ComptimeVal::Array(_)
+                            ) && let Some(h) =
+                                self.const_global_expr(&cv, None, target_ty, span) =>
+                        {
+                            h
+                        }
                         LocalEntry::Comptime(cv) => self.comptime_to_hir(cv, target_ty, span),
                         LocalEntry::ComptimeVar { slot, ty } => {
                             let val = self
@@ -1733,7 +1747,7 @@ impl<'a> FnAnalyzer<'a> {
             } => self.check_field(base, (&name, name_at), target_ty, span),
             ExprKind::Deref(base) => {
                 let b = self.check_expr(base, None);
-                let b = self.slice_array_pointer(base, b);
+                let b = self.slice_array_pointer(b);
                 let child = match self.sema.types.get(b.ty).clone() {
                     TypeKind::Pointer(p) if matches!(p.size, PtrSize::One | PtrSize::C) => p.child,
                     TypeKind::Void | TypeKind::NoReturn | TypeKind::Generic => b.ty,
@@ -1812,7 +1826,7 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
             ExprKind::Index { base, index } => self
-                .check_index(expr_id, base, index, span, false)
+                .check_index(base, index, span, false)
                 .read(self, None, span),
             ExprKind::Slice {
                 base,
@@ -2022,7 +2036,7 @@ impl<'a> FnAnalyzer<'a> {
             }
             // A value that is not a place takes the pointer's child type.
             let inner = match self.sema.ref_value_ty(target_ty, inner.ty) {
-                Some(t) if !self.is_place_syntax(operand) => self.coerce_value(operand, inner, t),
+                Some(t) if !self.is_place_syntax(operand) => self.coerce_hir(inner, t),
                 _ => inner,
             };
             let child_ty = inner.ty;

@@ -706,7 +706,7 @@ impl<'a> FnAnalyzer<'a> {
                         known.push((self.expr_span(*start), n));
                     }
                     let s = self.check_expr(*start, Some(TypeId::USIZE));
-                    let s = self.coerce_value(*start, s, TypeId::USIZE);
+                    let s = self.coerce_hir(s, TypeId::USIZE);
                     let sloc =
                         self.alloc_local(format!("__fstart{i}"), TypeId::USIZE, false, None, span);
                     init_stmts.push(HirStmt::InitLocal {
@@ -716,7 +716,7 @@ impl<'a> FnAnalyzer<'a> {
                     });
                     if let Some(ee) = end {
                         let e = self.check_expr(*ee, Some(TypeId::USIZE));
-                        let e = self.coerce_value(*ee, e, TypeId::USIZE);
+                        let e = self.coerce_hir(e, TypeId::USIZE);
                         let el = self.alloc_local(
                             format!("__fend{i}"),
                             TypeId::USIZE,
@@ -1198,7 +1198,7 @@ impl<'a> FnAnalyzer<'a> {
                         .eval_comptime_usize(self.file, self.cid, &env, *start)
                     else {
                         let h = self.check_expr(*start, Some(TypeId::USIZE));
-                        let h = self.coerce_value(*start, h, TypeId::USIZE);
+                        let h = self.coerce_hir(h, TypeId::USIZE);
                         let loc = self.alloc_local(
                             format!("__ifstart{idx}"),
                             TypeId::USIZE,

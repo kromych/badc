@@ -813,7 +813,7 @@ impl<'a> FnAnalyzer<'a> {
             ty: payload_ty,
             span,
         };
-        let payload = self.coerce_payload_result(payload, rl);
+        let payload = self.check_branch(payload, rl.ty());
         let payload_ty = payload.ty;
         let err_local = self.alloc_local(
             capture.unwrap_or("__catch_err").into(),
@@ -855,7 +855,7 @@ impl<'a> FnAnalyzer<'a> {
             _ => {
                 let at = Some(self.expr_span(lhs_expr));
                 let r = self.check_err_handler(rhs_expr, capture, (payload_ty, at), rl);
-                self.check_branch(rhs_expr, r, rl.ty())
+                self.check_branch(r, rl.ty())
             }
         };
         self.scopes.pop();

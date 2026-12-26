@@ -673,15 +673,24 @@ pub(crate) fn lower_unit(
         (Vec::new(), 0)
     };
 
-    let vars_by_fn_pc: BTreeMap<u64, Vec<usize>> = if options.debug_info {
-        let mut map: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
+    let mut vars_by_fn_pc: BTreeMap<u64, Vec<(usize, i64)>> = BTreeMap::new();
+    if options.debug_info {
         for (vi, v) in program.variables.iter().enumerate() {
-            map.entry(v.function_bc_pc).or_default().push(vi);
+            // DWARF names the frontend's variables, but the Wasm frame
+            // layout uses the slots left after SSA promotion and packing.
+            if let Some(slot) = crate::badc_codegen::ssa::slot_coalesce::debug_slot(
+                &opt.coalesced_slot_remap,
+                &opt.promoted_local_slots,
+                v.function_bc_pc as usize,
+                v.fp_slot,
+            ) {
+                vars_by_fn_pc
+                    .entry(v.function_bc_pc)
+                    .or_default()
+                    .push((vi, slot));
+            }
         }
-        map
-    } else {
-        BTreeMap::new()
-    };
+    }
 
     #[cfg(feature = "std")]
     let ssa_dump = if options.dump_ssa {
@@ -1784,7 +1793,7 @@ fn synthesize_ctors(
 fn collect_func_debug(
     program: &Program,
     sidx: &UnitSymIndex<'_>,
-    var_indices: &[usize],
+    vars_and_slots: &[(usize, i64)],
     func: &FunctionSsa,
     layout: &locals::LocalLayout,
     prologue_end: u32,
@@ -1795,13 +1804,13 @@ fn collect_func_debug(
     let ret_ty_tag = sym.map_or(crate::badc_codegen::types::void_ty(), |s| s.type_);
     let (decl_file, decl_line) = lines.first().map_or((0, 0), |r| (r.file, r.line));
 
-    let mut vars = Vec::with_capacity(var_indices.len());
-    for &vi in var_indices {
+    let mut vars = Vec::with_capacity(vars_and_slots.len());
+    for &(vi, slot) in vars_and_slots {
         let v = &program.variables[vi];
-        let loc = if let Some((idx, _)) = layout.promoted_param(v.fp_slot) {
+        let loc = if let Some((idx, _)) = layout.promoted_param(slot) {
             WasmVarLoc::Local(idx)
         } else if let (Some(fp_local), Some(offset)) =
-            (layout.fp_local, layout.slot_fp_offset(func, v.fp_slot))
+            (layout.fp_local, layout.slot_fp_offset(func, slot))
         {
             WasmVarLoc::FrameOffset { fp_local, offset }
         } else {

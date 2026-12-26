@@ -63,6 +63,26 @@ use alloc::vec::Vec;
 /// (exclusive) or `None` (shared).
 pub(crate) type CoalesceDwarf = BTreeMap<usize, Moves<Option<i64>>>;
 
+/// The slot that still holds this variable for its entire lifetime.
+/// Promotion and slot sharing leave no single address for a debugger.
+pub(crate) fn debug_slot(
+    moves: &CoalesceDwarf,
+    promoted: &BTreeMap<usize, Vec<i64>>,
+    ent_pc: usize,
+    slot: i64,
+) -> Option<i64> {
+    if promoted
+        .get(&ent_pc)
+        .is_some_and(|slots| slots.contains(&slot))
+    {
+        return None;
+    }
+    moves
+        .get(&ent_pc)
+        .and_then(|m| m.get(slot))
+        .unwrap_or(Some(slot))
+}
+
 /// `compact` (the -O post-inline mode) repacks the frame even when fewer
 /// than two slots can share: slots whose every access mem2reg promoted or
 /// the branch folds pruned are dropped and the survivors are renumbered

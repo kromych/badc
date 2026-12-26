@@ -148,6 +148,60 @@ fn read_uleb(bytes: &[u8], pos: &mut usize) -> u32 {
 }
 
 #[test]
+fn wasm_dwarf_tracks_locals_after_stack_slot_coalescing() {
+    use crate::badc_codegen::wasm::{debug::WasmVarLoc, lower_unit};
+
+    // The two short circuits create disjoint temporaries. Reusing a slot
+    // for them moves y even in an unoptimized build.
+    let src = "int f(int n, int m) {
+        int y = n - 6;
+        int x = m - 6;
+        if (x <= 1 || x >= 126) return -1;
+        if (y <= 1 || y >= 94) return -2;
+        return x + y;
+    }";
+    for target in [Target::Wasm32Wasi, Target::Wasm64Wasi] {
+        let program = Compiler::with_options(
+            src.to_string(),
+            target,
+            CompileOptions::default().with_no_entry_point(true),
+        )
+        .compile()
+        .unwrap();
+        let opts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            optimize: false,
+            debug_info: true,
+            ..Default::default()
+        };
+        let build = lower_unit(
+            &crate::runtime::BundledRuntime,
+            crate::badc_backend::vm::run_ctfe_call,
+            &program,
+            target,
+            &opts,
+        )
+        .unwrap();
+        let f = build.funcs.iter().find(|f| f.name == "f").unwrap();
+        let vars = &f.debug.as_ref().unwrap().vars;
+        // The initializers are the two i64.store32 instructions. Each
+        // memory offset in this small frame fits in a single LEB byte.
+        let mut stores = f.body.windows(3).filter(|w| w[..2] == [0x3e, 2]);
+        for name in ["y", "x"] {
+            let var = vars.iter().find(|v| v.name == name).unwrap();
+            let WasmVarLoc::FrameOffset { offset, .. } = var.loc else {
+                panic!("expected a frame slot for {name} on {target:?}");
+            };
+            assert_eq!(
+                offset,
+                u32::from(stores.next().unwrap()[2]),
+                "{target:?} {name}"
+            );
+        }
+    }
+}
+
+#[test]
 fn wasm_dwarf_reloc_linked_and_trap_line_mapping() {
     let tu_a = r#"
 int boom(int x) {

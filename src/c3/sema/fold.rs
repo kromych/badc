@@ -12,8 +12,8 @@ use crate::badc_codegen::bigint::BigInt;
 use crate::c3::ast::{BinaryOp, Expr};
 use crate::c3::float16::{self as fp, FloatKind};
 use crate::c3::hir::{
-    GlobalInit, LocalId, TypedExpr, TypedExprKind, TypedStmt, TypedStmtKind, TypedUnaryOp,
-    UnionPick,
+    C3Builtin, GlobalInit, LocalId, TypedExpr, TypedExprKind, TypedStmt, TypedStmtKind,
+    TypedUnaryOp, UnionPick,
 };
 use crate::c3::types::{ConstVal, TypeId, TypeKind};
 
@@ -414,6 +414,9 @@ impl Analyzer {
                 let cv = self.fold_const_in(expr, temps)?;
                 self.cast_const(cv, expr.ty, *to)?
             }
+            TypedExprKind::Builtin { kind, args } => {
+                self.fold_scalar_builtin(*kind, args, e.ty, temps)?
+            }
             TypedExprKind::Unary { op, expr } => {
                 let n = num_of(&self.fold_const_in(expr, temps)?)?;
                 match (op, n) {
@@ -453,6 +456,69 @@ impl Analyzer {
             _ => return None,
         };
         Some(self.lanes_of(self.fit_to(value, e.ty), e.ty))
+    }
+
+    /// Fold only the pure numeric builtins. The result is fitted to
+    /// its declared type by the same path as other arithmetic nodes.
+    fn fold_scalar_builtin(
+        &self,
+        kind: C3Builtin,
+        args: &[TypedExpr],
+        ty: TypeId,
+        temps: &mut FoldTemps,
+    ) -> Option<ConstVal> {
+        use crate::badc_codegen::softfloat::{F128, Format};
+        use crate::math;
+        use C3Builtin as B;
+        use ConstVal::{Float, Int, Uint};
+        let mut arg = |e: &TypedExpr| self.fold_const_in(e, temps);
+        match (kind, args) {
+            (B::Abs, [x]) => Some(match arg(x)? {
+                Int(n) => Int(n.wrapping_abs()),
+                Uint(n) => Uint(n),
+                Float(f) => Float(math::fabs(f)),
+                _ => return None,
+            }),
+            (B::Min | B::Max, [x, y]) => {
+                let min = kind == B::Min;
+                Some(match (arg(x)?, arg(y)?) {
+                    (Int(x), Int(y)) => Int(if min { x.min(y) } else { x.max(y) }),
+                    (Uint(x), Uint(y)) => Uint(if min { x.min(y) } else { x.max(y) }),
+                    (Float(x), Float(y)) => Float(if min { x.min(y) } else { x.max(y) }),
+                    _ => return None,
+                })
+            }
+            (B::Ceil | B::Floor | B::Round | B::Trunc, [x]) => {
+                let Float(f) = arg(x)? else {
+                    return None;
+                };
+                Some(Float(match kind {
+                    B::Ceil => math::ceil(f),
+                    B::Floor => math::floor(f),
+                    B::Round => math::round(f),
+                    _ => math::trunc(f),
+                }))
+            }
+            (B::Copysign, [x, y]) => {
+                let (Float(x), Float(y)) = (arg(x)?, arg(y)?) else {
+                    return None;
+                };
+                Some(Float(math::copysign(x, y)))
+            }
+            (B::Fma, [x, y, z]) => {
+                let (Float(x), Float(y), Float(z)) = (arg(x)?, arg(y)?, arg(z)?) else {
+                    return None;
+                };
+                // Half formats use the same widened F32 operation as IRgen.
+                let fmt = match self.types.float_kind(ty)? {
+                    FloatKind::F64 => Format::F64,
+                    _ => Format::F32,
+                };
+                let fused = F128::from_f64(x).mul_add(F128::from_f64(y), F128::from_f64(z), fmt);
+                Some(Float(fused.to_f64()))
+            }
+            _ => None,
+        }
     }
 
     pub(super) fn folded_void_block(&self, e: &TypedExpr) -> bool {

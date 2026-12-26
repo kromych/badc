@@ -589,6 +589,28 @@ fn constant_initializers_wrap_to_their_type() {
 }
 
 #[test]
+fn builtin_constants_preserve_the_checked_operand_types() {
+    let src = r#"
+        $assert $Typeof($$abs((short)-1)) == short;
+        $assert $Typeof($$abs(-1.25f)) == float;
+        $assert $Typeof($$ceil(3.2f)) == float;
+        $assert $Typeof($$floor(3.2f)) == float;
+        $assert $Typeof($$trunc(3.2f)) == float;
+        $assert $Typeof($$round(3.2f)) == float;
+        $assert $Typeof($$min((short)5, (short)3)) == short;
+        $assert $Typeof($$max(5.2f, 3.2f)) == float;
+        $assert $Typeof($$copysign(2.5f, -2.5f)) == float;
+        $assert $Typeof($$fma(2.5f, 3.5f, 4.5f)) == float;
+        const CEILING = $$ceil(3.2f);
+        $assert $Typeof(CEILING) == float;
+        $assert CEILING == 4.0f;
+        // Rounding the product before the addition would produce zero.
+        $assert $$fma(1.0000000000000002, 0.9999999999999998, -1.0) < 0.0;
+    "#;
+    analyze(src).unwrap();
+}
+
+#[test]
 fn compile_time_conditions_fold_with_their_operand_types() {
     // `$assert` and `$if` fold the checked condition, so arithmetic wraps to
     // the operands' type as in a constant; c3c 0.8.7 accepts each.

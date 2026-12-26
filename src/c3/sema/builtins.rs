@@ -68,44 +68,7 @@ pub(super) fn builtin_min_arity(name: &str) -> Option<usize> {
 
 impl Analyzer {
     /// Evaluate a `$$` constant or compile-time `$$` builtin to a `ConstVal`.
-    pub(crate) fn eval_builtin_const(
-        &mut self,
-        name: &str,
-        args: &[Expr],
-        invoked: bool,
-        span: Span,
-    ) -> Option<ConstVal> {
-        // Never fold an invalid invocation, even on the speculative
-        // constant path. The expression checker owns its diagnostic.
-        if invoked == is_const_name(name) {
-            return None;
-        }
-        let expanded_buf: Vec<Expr>;
-        let args: &[Expr] = if args
-            .iter()
-            .any(|a| matches!(a.kind, ExprKind::CtVasplat(_)))
-        {
-            let mut out = Vec::new();
-            for a in args {
-                if let ExprKind::CtVasplat(ref range) = a.kind {
-                    for idx in self.vasplat_range_indices(range.as_ref(), a.span) {
-                        out.push(Expr {
-                            kind: ExprKind::CtVaarg(Box::new(Expr {
-                                kind: ExprKind::IntLit(idx as u128, IntSuffix::None),
-                                span: a.span,
-                            })),
-                            span: a.span,
-                        });
-                    }
-                } else {
-                    out.push(a.clone());
-                }
-            }
-            expanded_buf = out;
-            &expanded_buf
-        } else {
-            args
-        };
+    fn eval_builtin_const(&mut self, name: &str, args: &[Expr], span: Span) -> Option<ConstVal> {
         // 1. The `$$` compile-time constants of C3 0.8.7
         match name {
             "OS_TYPE" => {
@@ -308,59 +271,6 @@ impl Analyzer {
                 let formatted = ct_sprintf(&fmt, &vals);
                 return Some(ConstVal::String(formatted.into_bytes()));
             }
-            "min" | "max" if args.len() == 2 => {
-                let a = self.eval_const_expr(&args[0])?;
-                let b = self.eval_const_expr(&args[1])?;
-                return eval_const_minmax(name == "min", a, b);
-            }
-            "abs" if args.len() == 1 => match self.eval_const_expr(&args[0])? {
-                ConstVal::Int(n) => return Some(ConstVal::Int(n.wrapping_abs())),
-                ConstVal::Uint(n) => return Some(ConstVal::Uint(n)),
-                ConstVal::Float(f) => {
-                    return Some(ConstVal::Float(f64::from_bits(f.to_bits() & !(1u64 << 63))));
-                }
-                _ => return None,
-            },
-            "ceil" | "floor" | "trunc" | "round" if args.len() == 1 => {
-                return match self.eval_const_expr(&args[0])? {
-                    ConstVal::Float(f) => Some(ConstVal::Float(ct_f64_round_op(name, f))),
-                    ConstVal::List(items) => {
-                        let out: Option<Vec<ConstVal>> = items
-                            .into_iter()
-                            .map(|it| match it {
-                                ConstVal::Float(f) => {
-                                    Some(ConstVal::Float(ct_f64_round_op(name, f)))
-                                }
-                                _ => None,
-                            })
-                            .collect();
-                        out.map(ConstVal::List)
-                    }
-                    _ => None,
-                };
-            }
-            "copysign" if args.len() == 2 => {
-                let ConstVal::Float(mag) = self.eval_const_expr(&args[0])? else {
-                    return None;
-                };
-                let ConstVal::Float(sgn) = self.eval_const_expr(&args[1])? else {
-                    return None;
-                };
-                let bits = (mag.to_bits() & !(1u64 << 63)) | (sgn.to_bits() & (1u64 << 63));
-                return Some(ConstVal::Float(f64::from_bits(bits)));
-            }
-            "fma" if args.len() == 3 => {
-                let ConstVal::Float(a) = self.eval_const_expr(&args[0])? else {
-                    return None;
-                };
-                let ConstVal::Float(b) = self.eval_const_expr(&args[1])? else {
-                    return None;
-                };
-                let ConstVal::Float(c) = self.eval_const_expr(&args[2])? else {
-                    return None;
-                };
-                return Some(ConstVal::Float(a * b + c));
-            }
             _ => {}
         }
         None
@@ -524,7 +434,7 @@ impl Analyzer {
                 TypeId::UINT
             };
             let before = self.errors.len();
-            let units = match self.eval_builtin_const(name, args, invoked, span) {
+            let units = match self.eval_builtin_const(name, args, span) {
                 Some(ConstVal::List(units)) => units,
                 _ => {
                     if self.errors.len() == before {
@@ -554,7 +464,7 @@ impl Analyzer {
 
         // 3. Compile-time `$$` constants & string utilities
         let before_eval = self.errors.len();
-        if let Some(cv) = self.eval_builtin_const(name, args, invoked, span) {
+        if let Some(cv) = self.eval_builtin_const(name, args, span) {
             if matches!(cv, ConstVal::String(_)) {
                 return self.materialize_const_val(cv, None, None, span);
             }
@@ -2354,11 +2264,17 @@ impl Analyzer {
                 };
             }
         };
-        TypedExpr {
+        let mut result = TypedExpr {
             kind: TypedExprKind::Builtin { kind, args: targs },
             ty: ret_ty,
             span,
+        };
+        // Keep the runtime expression and the constant checker on the
+        // same checked argument types, including any implicit conversions.
+        if let Some(value) = self.fold_const(&result) {
+            result.kind = TypedExprKind::Const(value);
         }
+        result
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2613,21 +2529,6 @@ fn elementwise_builtin_kind(name: &str) -> Option<C3Builtin> {
     })
 }
 
-fn eval_const_minmax(is_min: bool, a: ConstVal, b: ConstVal) -> Option<ConstVal> {
-    match (a, b) {
-        (ConstVal::Int(x), ConstVal::Int(y)) => {
-            Some(ConstVal::Int(if is_min { x.min(y) } else { x.max(y) }))
-        }
-        (ConstVal::Uint(x), ConstVal::Uint(y)) => {
-            Some(ConstVal::Uint(if is_min { x.min(y) } else { x.max(y) }))
-        }
-        (ConstVal::Float(x), ConstVal::Float(y)) => {
-            Some(ConstVal::Float(if is_min { x.min(y) } else { x.max(y) }))
-        }
-        _ => None,
-    }
-}
-
 fn to_pascal_case(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut cap = true;
@@ -2727,56 +2628,4 @@ fn ct_sprintf(fmt: &str, vals: &[ConstVal]) -> String {
         }
     }
     out
-}
-
-fn ct_f64_trunc(f: f64) -> f64 {
-    let bits = f.to_bits();
-    let sign = (bits >> 63) != 0;
-    let exp = ((bits >> 52) & 0x7FF) as i32 - 1023;
-    if exp >= 52 {
-        f
-    } else if exp < 0 {
-        if sign { -0.0 } else { 0.0 }
-    } else {
-        let mask = (1u64 << (52 - exp)) - 1;
-        f64::from_bits(bits & !mask)
-    }
-}
-
-fn ct_f64_round_op(op: &str, f: f64) -> f64 {
-    if f.is_nan() || !f.is_finite() {
-        return f;
-    }
-    let t = ct_f64_trunc(f);
-    match op {
-        "trunc" => t,
-        "ceil" => {
-            if f == t {
-                f
-            } else if f > 0.0 {
-                t + 1.0
-            } else if t == 0.0 {
-                -0.0
-            } else {
-                t
-            }
-        }
-        "floor" => {
-            if f == t {
-                f
-            } else if f < 0.0 {
-                t - 1.0
-            } else {
-                t
-            }
-        }
-        "round" => {
-            let sign = (f.to_bits() >> 63) != 0;
-            let a = f64::from_bits(f.to_bits() & !(1u64 << 63));
-            let ta = ct_f64_trunc(a);
-            let r = if a - ta >= 0.5 { ta + 1.0 } else { ta };
-            if sign { -r } else { r }
-        }
-        _ => f,
-    }
 }

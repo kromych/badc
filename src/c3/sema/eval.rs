@@ -320,6 +320,7 @@ impl Analyzer {
             | ExprKind::Binary { .. }
             | ExprKind::Ternary { .. }
             | ExprKind::CtTernary { .. }
+            | ExprKind::BuiltinCall { .. }
             | ExprKind::Call { .. }
             | ExprKind::Cast { .. } => self.eval_const_typed(expr).map(|(_, value)| value),
             ExprKind::StringLit(b) | ExprKind::BytesLit(b) => Some(ConstVal::String(b.clone())),
@@ -611,11 +612,6 @@ impl Analyzer {
                     _ => None,
                 }
             }
-            ExprKind::BuiltinCall {
-                name,
-                args,
-                invoked,
-            } => self.eval_builtin_const(name, args, *invoked, expr.span),
             ExprKind::Lengthof(sub) => {
                 if let ExprKind::InitList(elems) = &sub.kind
                     && elems.iter().all(|e| e.designator.is_none() && !e.is_splat)
@@ -1092,6 +1088,7 @@ impl Analyzer {
             | ExprKind::FloatLit(..)
             | ExprKind::BoolLit(_)
             | ExprKind::CharLit(..)
+            | ExprKind::BuiltinCall { .. }
             | ExprKind::Call { .. } => self.checked_const(expr, None),
             ExprKind::AttrConst { module, name } => {
                 let id = *self.modules.get(module)?.consts.get(name)?;
@@ -1331,40 +1328,6 @@ impl Analyzer {
                     .or_else(|| self.types.slice_elem(bu));
                 let rty = elem.unwrap_or_else(|| self.const_default_type(&cv));
                 Some((rty, cv))
-            }
-            ExprKind::BuiltinCall {
-                name,
-                args,
-                invoked,
-            } => {
-                let cv = self.eval_builtin_const(name, args, *invoked, expr.span)?;
-                if matches!(name.as_str(), "wstr16" | "wstr32")
-                    && let ConstVal::List(ref items) = cv
-                {
-                    let ety = if name == "wstr16" {
-                        TypeId::USHORT
-                    } else {
-                        TypeId::UINT
-                    };
-                    return Some((self.types.make_array(ety, items.len() as u64), cv));
-                }
-                if matches!(
-                    name.as_str(),
-                    "ceil"
-                        | "floor"
-                        | "trunc"
-                        | "round"
-                        | "abs"
-                        | "copysign"
-                        | "fma"
-                        | "min"
-                        | "max"
-                ) && let Some(first) = args.first()
-                    && let Some((aty, _)) = self.eval_const_typed(first)
-                {
-                    return Some((aty, cv));
-                }
-                Some((self.const_default_type(&cv), cv))
             }
             ExprKind::Unary {
                 op: UnaryOp::TempAddrOf,

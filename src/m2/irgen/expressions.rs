@@ -628,6 +628,26 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
         }
     }
 
+    /// A truncating quotient exceeds the floor by one exactly when
+    /// its remainder is nonzero and has the opposite sign to the divisor.
+    fn floor_adjustment(&mut self, remainder: ValueId, divisor: ValueId) -> ValueId {
+        let nonzero = self.b.binop_imm(BinOp::Ne, remainder, 0);
+        let signs = self.b.binop(BinOp::Xor, remainder, divisor);
+        let opposite = self.b.binop_imm(BinOp::Lt, signs, 0);
+        self.b.binop(BinOp::And, nonzero, opposite)
+    }
+
+    fn signed_remainder(&mut self, dividend: ValueId, divisor: ValueId, floor: bool) -> ValueId {
+        let remainder = self.b.binop(BinOp::Mod, dividend, divisor);
+        if !floor {
+            return remainder;
+        }
+        let adjust = self.floor_adjustment(remainder, divisor);
+        let mask = self.b.neg(adjust);
+        let addend = self.b.binop(BinOp::And, divisor, mask);
+        self.b.binop(BinOp::Add, remainder, addend)
+    }
+
     fn emit_binary(
         &mut self,
         op: TypedBinaryOp,
@@ -677,7 +697,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 let r = self.b.binop(BinOp::Xor, lv, rv);
                 self.renormalize(r, res_ty)
             }
-            TypedBinaryOp::IntDivFloor => {
+            TypedBinaryOp::IntDivFloor | TypedBinaryOp::IntDivTrunc => {
                 if self.module.runtime_checks {
                     let nz = self.b.binop_imm(BinOp::Ne, rv, 0);
                     self.emit_guard(nz, 6, "integer division by zero");
@@ -691,35 +711,28 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                     }
                 }
                 let q = self.b.binop(BinOp::Div, lv, rv);
-                let r = self.b.binop(BinOp::Mod, lv, rv);
-                let r_nz = self.b.binop_imm(BinOp::Ne, r, 0);
-                let xr = self.b.binop(BinOp::Xor, r, rv);
-                let diff_sign = self.b.binop_imm(BinOp::Lt, xr, 0);
-                let adj = self.b.binop(BinOp::And, r_nz, diff_sign);
-                let res = self.b.binop(BinOp::Sub, q, adj);
-                self.renormalize(res, res_ty)
+                if matches!(op, TypedBinaryOp::IntDivFloor) {
+                    let r = self.b.binop(BinOp::Mod, lv, rv);
+                    let adjust = self.floor_adjustment(r, rv);
+                    let q = self.b.binop(BinOp::Sub, q, adjust);
+                    self.renormalize(q, res_ty)
+                } else {
+                    self.renormalize(q, res_ty)
+                }
             }
-            TypedBinaryOp::IntDivTrunc => {
+            TypedBinaryOp::IntModFloor | TypedBinaryOp::IntRem => {
+                let floor = matches!(op, TypedBinaryOp::IntModFloor);
                 if self.module.runtime_checks {
                     let nz = self.b.binop_imm(BinOp::Ne, rv, 0);
-                    self.emit_guard(nz, 6, "integer division by zero");
-                    if let Some((width, true)) = self.int_kind(res_ty) {
-                        let (min, _, _) = Self::int_min_max(width, true);
-                        let is_min = self.b.binop_imm(BinOp::Eq, lv, min);
-                        let is_neg1 = self.b.binop_imm(BinOp::Eq, rv, -1);
-                        let ovf = self.b.binop(BinOp::And, is_min, is_neg1);
-                        let ok = self.b.binop_imm(BinOp::Eq, ovf, 0);
-                        self.emit_guard(ok, 5, "integer division overflow");
-                    }
+                    let msg = if floor {
+                        "integer modulo by zero"
+                    } else {
+                        "integer remainder by zero"
+                    };
+                    self.emit_guard(nz, 6, msg);
                 }
-                let q = self.b.binop(BinOp::Div, lv, rv);
-                self.renormalize(q, res_ty)
-            }
-            TypedBinaryOp::IntModFloor => {
-                if self.module.runtime_checks {
-                    let nz = self.b.binop_imm(BinOp::Ne, rv, 0);
-                    self.emit_guard(nz, 6, "integer modulo by zero");
-                }
+                // A native signed divide may trap on MIN(LONGINT) / -1.
+                // Both remainders are zero for every dividend in this case.
                 if self.int_kind(res_ty) == Some((IntWidth::I64, true)) {
                     let res_slot = self.b.alloc_synthetic_local();
                     let zero = self.b.imm(0);
@@ -729,52 +742,14 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                     let merge = self.b.new_block();
                     self.b.branch_nonzero(is_neg1, merge, do_blk);
                     self.b.switch_to(do_blk);
-                    let r = self.b.binop(BinOp::Mod, lv, rv);
-                    let r_nz = self.b.binop_imm(BinOp::Ne, r, 0);
-                    let xr = self.b.binop(BinOp::Xor, r, rv);
-                    let diff_sign = self.b.binop_imm(BinOp::Lt, xr, 0);
-                    let adj = self.b.binop(BinOp::And, r_nz, diff_sign);
-                    let mask = self.b.neg(adj);
-                    let add_b = self.b.binop(BinOp::And, rv, mask);
-                    let res = self.b.binop(BinOp::Add, r, add_b);
+                    let res = self.signed_remainder(lv, rv, floor);
                     self.b.store_local(res_slot, res, StoreKind::I64);
                     self.b.jmp(merge);
                     self.b.switch_to(merge);
                     self.b.load_local(res_slot, LoadKind::I64)
                 } else {
-                    let r = self.b.binop(BinOp::Mod, lv, rv);
-                    let r_nz = self.b.binop_imm(BinOp::Ne, r, 0);
-                    let xr = self.b.binop(BinOp::Xor, r, rv);
-                    let diff_sign = self.b.binop_imm(BinOp::Lt, xr, 0);
-                    let adj = self.b.binop(BinOp::And, r_nz, diff_sign);
-                    let mask = self.b.neg(adj);
-                    let add_b = self.b.binop(BinOp::And, rv, mask);
-                    let res = self.b.binop(BinOp::Add, r, add_b);
+                    let res = self.signed_remainder(lv, rv, floor);
                     self.renormalize(res, res_ty)
-                }
-            }
-            TypedBinaryOp::IntRem => {
-                if self.module.runtime_checks {
-                    let nz = self.b.binop_imm(BinOp::Ne, rv, 0);
-                    self.emit_guard(nz, 6, "integer remainder by zero");
-                }
-                if self.int_kind(res_ty) == Some((IntWidth::I64, true)) {
-                    let res_slot = self.b.alloc_synthetic_local();
-                    let zero = self.b.imm(0);
-                    self.b.store_local(res_slot, zero, StoreKind::I64);
-                    let is_neg1 = self.b.binop_imm(BinOp::Eq, rv, -1);
-                    let do_blk = self.b.new_block();
-                    let merge = self.b.new_block();
-                    self.b.branch_nonzero(is_neg1, merge, do_blk);
-                    self.b.switch_to(do_blk);
-                    let r = self.b.binop(BinOp::Mod, lv, rv);
-                    self.b.store_local(res_slot, r, StoreKind::I64);
-                    self.b.jmp(merge);
-                    self.b.switch_to(merge);
-                    self.b.load_local(res_slot, LoadKind::I64)
-                } else {
-                    let r = self.b.binop(BinOp::Mod, lv, rv);
-                    self.renormalize(r, res_ty)
                 }
             }
             TypedBinaryOp::UIntDiv => {

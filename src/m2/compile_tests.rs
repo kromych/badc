@@ -65,6 +65,7 @@ fn exec_arithmetic_floor_div_mod_and_rem() {
 MODULE Arith;
 VAR
   a, b, q, m, r, sum: INTEGER;
+  x, y: LONGINT;
   u1, u2: CARDINAL;
 BEGIN
   a := -7;
@@ -75,6 +76,11 @@ BEGIN
   (* q = -3, m = 2, r = -1 *)
   sum := 0;
   IF (q = -3) & (m = 2) & (r = -1) THEN sum := sum + 10 END;
+  x := 7;
+  y := -3;
+  IF (x DIV y # -3) OR (x MOD y # -2) OR (x REM y # 1) THEN HALT(1) END;
+  x := -6;
+  IF (x DIV y # 2) OR (x MOD y # 0) OR (x REM y # 0) THEN HALT(2) END;
   IF (7 DIV 3 = 2) & (7 MOD 3 = 1) THEN sum := sum + 10 END;
   IF (-6 DIV 3 = -2) & (-6 MOD 3 = 0) THEN sum := sum + 10 END;
   IF (ABS(-12) = 12) & ODD(7) & ~ODD(8) THEN sum := sum + 10 END;

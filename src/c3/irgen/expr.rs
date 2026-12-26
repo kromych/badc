@@ -3590,6 +3590,44 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         self.b.binop_imm(BinOp::Ne, fv, 0)
     }
 
+    /// The checker supplies a complete column of associated values.
+    /// A missing column or owner here means the checked tree is invalid.
+    fn enum_assoc_values(
+        &self,
+        enum_ty: TypeId,
+        assoc_idx: usize,
+        ev: &TypedExpr,
+    ) -> Vec<(i64, ConstVal)> {
+        let types = &self.m.typed.types;
+        let TypeKind::Enum(layout) = &types.get(types.unwrap_distinct(enum_ty)).kind else {
+            panic!(
+                "internal compiler error: associated value on non-enum `{}` at {}",
+                types.type_name(enum_ty),
+                self.source_position(ev.span)
+            );
+        };
+        let missing = || -> ! {
+            panic!(
+                "internal compiler error: missing associated value {assoc_idx} of `{}` at {}",
+                types.type_name(enum_ty),
+                self.source_position(ev.span)
+            )
+        };
+        if assoc_idx >= layout.assoc_fields.len() {
+            missing();
+        }
+        layout
+            .variants
+            .iter()
+            .map(|v| {
+                let Some(value) = v.assoc_values.get(assoc_idx) else {
+                    missing()
+                };
+                (v.value as i64, value.clone())
+            })
+            .collect()
+    }
+
     fn emit_enum_assoc(
         &mut self,
         enum_ty: TypeId,
@@ -3601,28 +3639,23 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         if self.terminated {
             return 0;
         }
-        let variants = match &self.m.typed.types.get(enum_ty).kind {
-            TypeKind::Enum(e) => e.variants.clone(),
-            _ => return self.emit_zero_scalar(res_ty),
-        };
+        let variants = self.enum_assoc_values(enum_ty, assoc_idx, ev);
         let slot = self.b.alloc_synthetic_local();
         let sk = store_kind_for(&self.m.typed.types, res_ty);
         let lk = load_kind_for(&self.m.typed.types, res_ty);
         let zero = self.emit_zero_scalar(res_ty);
         self.b.store_local(slot, zero, sk);
         let done_bb = self.b.new_block();
-        for v in &variants {
-            if let Some(av) = v.assoc_values.get(assoc_idx) {
-                let cmp = self.b.binop_imm(BinOp::Eq, val, v.value as i64);
-                let hit = self.b.new_block();
-                let next = self.b.new_block();
-                self.b.branch_nonzero(cmp, hit, next);
-                self.b.switch_to(hit);
-                let c = self.emit_const(av, res_ty, ev.span);
-                self.b.store_local(slot, c, sk);
-                self.b.jmp(done_bb);
-                self.b.switch_to(next);
-            }
+        for (ordinal, av) in variants {
+            let cmp = self.b.binop_imm(BinOp::Eq, val, ordinal);
+            let hit = self.b.new_block();
+            let next = self.b.new_block();
+            self.b.branch_nonzero(cmp, hit, next);
+            self.b.switch_to(hit);
+            let c = self.emit_const(&av, res_ty, ev.span);
+            self.b.store_local(slot, c, sk);
+            self.b.jmp(done_bb);
+            self.b.switch_to(next);
         }
         self.b.jmp(done_bb);
         self.b.switch_to(done_bb);
@@ -3646,26 +3679,20 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         if self.terminated {
             return;
         }
-        let variants = match &self.m.typed.types.get(enum_ty).kind {
-            TypeKind::Enum(e) => e.variants.clone(),
-            _ => return,
-        };
+        let variants = self.enum_assoc_values(enum_ty, assoc_idx, ev);
         let sz = self.m.typed.types.size_of(res_ty) as i64;
         let al = self.m.typed.types.align_of(res_ty).max(1) as u32;
         if sz > 0 {
             self.b.mzero(dst, sz, al);
         }
         let done_bb = self.b.new_block();
-        for v in &variants {
-            let Some(cv) = v.assoc_values.get(assoc_idx) else {
-                continue;
-            };
-            let cmp = self.b.binop_imm(BinOp::Eq, val, v.value as i64);
+        for (ordinal, cv) in variants {
+            let cmp = self.b.binop_imm(BinOp::Eq, val, ordinal);
             let hit = self.b.new_block();
             let next = self.b.new_block();
             self.b.branch_nonzero(cmp, hit, next);
             self.b.switch_to(hit);
-            self.emit_store_const_to_addr(cv, dst, res_ty, (sz, al), ev.span);
+            self.emit_store_const_to_addr(&cv, dst, res_ty, (sz, al), ev.span);
             self.b.jmp(done_bb);
             self.b.switch_to(next);
         }

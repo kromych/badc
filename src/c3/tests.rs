@@ -1378,6 +1378,46 @@ fn aggregate_lowering_refuses_an_unhandled_form() {
 }
 
 #[test]
+#[should_panic(expected = "internal compiler error: associated value on non-enum")]
+fn scalar_association_cannot_silently_read_a_non_enum() {
+    let int = types::TypeId::INT;
+    lower_invalid_initializer(
+        "fn int main() { int x = 1; return x; }",
+        hir::TypedExprKind::EnumAssoc {
+            enum_ty: int,
+            expr: alloc::boxed::Box::new(hir::TypedExpr {
+                kind: hir::TypedExprKind::Const(types::ConstVal::Int(0)),
+                ty: int,
+                span: span::Span::DUMMY,
+            }),
+            assoc_idx: 0,
+        },
+    );
+}
+
+#[test]
+#[should_panic(expected = "internal compiler error: missing associated value 0")]
+fn aggregate_association_requires_all_variant_values() {
+    let mut typed = analyze(
+        "enum Mode : (int[2] pair) { A { {1,2} }, B { {3,4} } } \
+         fn int get(Mode m) { int[2] x = m.pair; return x[0]; } \
+         fn int main() => get(Mode.B);",
+    )
+    .unwrap();
+    let layout = typed
+        .types
+        .entries
+        .iter_mut()
+        .find_map(|entry| match &mut entry.kind {
+            types::TypeKind::Enum(layout) => Some(layout),
+            _ => None,
+        })
+        .unwrap();
+    layout.variants[1].assoc_values.clear();
+    lower_to_program(&typed, crate::Target::LinuxX64, LowerOptions::default());
+}
+
+#[test]
 fn imported_constant_spans_separate_the_read_from_its_initializer() {
     let app = "module app;\nimport library;\nfn int get() => library::NUMBER;\n\
                fn String pick(int index) => library::WORDS[index];\n";

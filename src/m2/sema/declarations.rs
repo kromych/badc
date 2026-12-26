@@ -8,6 +8,14 @@ use super::{
     String, Sym, TypeId, TypeKind, TypedProc, TypedStmt, TypedStmtKind, Vec, format, import_names,
 };
 
+/// An anonymous pointee can mention a type declared later in this block.
+/// Complete those pointees before taking the final layout of each type.
+#[derive(Default)]
+struct DeclaredTypes {
+    layouts: Vec<(M2TypeId, Span)>,
+    pointees: Vec<(M2TypeId, TypeId, Span)>,
+}
+
 /// Visit ready declarations in source order, leaving a nonzero count on
 /// declarations that depend on a cycle or an unavailable name.
 fn dependency_order<'a>(
@@ -255,13 +263,14 @@ impl Sema {
         unit: &CompilationUnit,
         td: &super::super::ast::TypeDecl,
         is_def: bool,
+        types: &mut DeclaredTypes,
     ) -> Option<(M2TypeId, Span)> {
         let ast_ty = td.ty?;
         let tid = match self.scopes.last().and_then(|s| s.get(&td.name.name)) {
             Some(Sym::Type(tid)) => *tid,
             _ => return None,
         };
-        let resolved = self.resolve_type(unit, ast_ty);
+        let resolved = self.resolve_type(unit, ast_ty, Some(&mut types.pointees));
         let is_opaque = matches!(self.types.get(tid).kind, M2TypeKind::Opaque { .. });
         if is_opaque {
             let implemented = self
@@ -347,7 +356,7 @@ impl Sema {
         scope: DeclarationScope<'_>,
     ) {
         let is_def = scope.is_definition();
-        let mut defined_tids = Vec::new();
+        let mut types = DeclaredTypes::default();
         let mut type_decls: Vec<(DeclId, bool)> = Vec::new();
         let mut const_decls: Vec<(DeclId, bool)> = Vec::new();
         let mut proc_consts: Vec<DeclId> = Vec::new();
@@ -429,10 +438,6 @@ impl Sema {
             }
         }
 
-        let prev_defer_ptrs = self.defer_inline_pointers;
-        let saved_ptr_targets = core::mem::take(&mut self.deferred_ptr_targets);
-        self.defer_inline_pointers = true;
-
         // Pass 0: resolve enumeration TYPE declarations first so their variant
         // constants are visible to all other CONST and TYPE declarations.
         for (did, done) in &mut type_decls {
@@ -440,8 +445,8 @@ impl Sema {
                 && let Some(ast_ty) = td.ty
                 && matches!(unit.ty(ast_ty).kind, TypeKind::Enum(_))
             {
-                if let Some(pair) = self.resolve_one_type_decl(unit, td, is_def) {
-                    defined_tids.push(pair);
+                if let Some(pair) = self.resolve_one_type_decl(unit, td, is_def, &mut types) {
+                    types.layouts.push(pair);
                 }
                 pending_types.remove(&td.name.name);
                 *done = true;
@@ -456,7 +461,7 @@ impl Sema {
             &mut const_decls,
             &mut pending_types,
             &mut pending_values,
-            &mut defined_tids,
+            &mut types,
             is_def,
         );
 
@@ -472,7 +477,7 @@ impl Sema {
                 if let DeclKind::Var(vd) = &unit.decl(did).kind
                     && !Self::type_uses_pending(unit, vd.ty, &pending_types, &pending_values)
                 {
-                    self.register_var_decl(unit, vd, in_proc, scope);
+                    self.register_var_decl(unit, vd, in_proc, scope, Some(&mut types.pointees));
                     for v in &vd.vars {
                         pending_values.remove(&v.name.name);
                     }
@@ -508,7 +513,7 @@ impl Sema {
                 &mut const_decls,
                 &mut pending_types,
                 &mut pending_values,
-                &mut defined_tids,
+                &mut types,
                 is_def,
             );
         }
@@ -517,31 +522,23 @@ impl Sema {
         // their layout and diagnostics have a type to name.
         for (did, done) in &mut type_decls {
             if !*done && let DeclKind::Type(td) = &unit.decl(*did).kind {
-                if let Some(pair) = self.resolve_one_type_decl(unit, td, is_def) {
-                    defined_tids.push(pair);
+                if let Some(pair) = self.resolve_one_type_decl(unit, td, is_def, &mut types) {
+                    types.layouts.push(pair);
                 }
                 pending_types.remove(&td.name.name);
                 *done = true;
             }
         }
 
-        // Now resolve deferred inline POINTER TO <anonymous type> pointees
-        // (allowing e.g. `List = POINTER TO RECORD ... sub ... END; sub = [3..9];`).
-        self.defer_inline_pointers = false;
-        while !self.deferred_ptr_targets.is_empty() {
-            let batch = core::mem::take(&mut self.deferred_ptr_targets);
-            for (placeholder, ast_ty, pspan) in batch {
-                let resolved = self.resolve_type(unit, ast_ty);
-                let target = self.types.get(resolved).clone();
-                *self.types.get_mut(placeholder) = target;
-                self.layout_done.clear();
-                defined_tids.push((placeholder, pspan));
-            }
+        for (placeholder, ast_ty, pspan) in types.pointees {
+            let resolved = self.resolve_type(unit, ast_ty, None);
+            let target = self.types.get(resolved).clone();
+            *self.types.get_mut(placeholder) = target;
+            self.layout_done.clear();
+            types.layouts.push((placeholder, pspan));
         }
-        self.defer_inline_pointers = prev_defer_ptrs;
-        self.deferred_ptr_targets = saved_ptr_targets;
 
-        for (tid, span) in defined_tids {
+        for (tid, span) in types.layouts {
             let mut visiting = BTreeSet::new();
             self.compute_layout(tid, &mut visiting, span);
         }
@@ -550,7 +547,7 @@ impl Sema {
             if !done_vars.contains(&did.0)
                 && let DeclKind::Var(vd) = &unit.decl(did).kind
             {
-                self.register_var_decl(unit, vd, in_proc, scope);
+                self.register_var_decl(unit, vd, in_proc, scope, None);
             }
         }
 
@@ -633,7 +630,7 @@ impl Sema {
         const_decls: &mut [(DeclId, bool)],
         pending_types: &mut BTreeSet<String>,
         pending_values: &mut BTreeSet<String>,
-        defined_tids: &mut Vec<(M2TypeId, Span)>,
+        types: &mut DeclaredTypes,
         is_def: bool,
     ) {
         // Each declaration waits for the pending declarations whose names it
@@ -699,10 +696,10 @@ impl Sema {
             let (did, _, slot) = order[i];
             match &unit.decl(did).kind {
                 DeclKind::Type(td) => {
-                    if let Some(pair) = self.resolve_one_type_decl(unit, td, is_def) {
+                    if let Some(pair) = self.resolve_one_type_decl(unit, td, is_def, types) {
                         let mut visiting = BTreeSet::new();
                         self.compute_layout(pair.0, &mut visiting, pair.1);
-                        defined_tids.push(pair);
+                        types.layouts.push(pair);
                     }
                     pending_types.remove(&td.name.name);
                     type_decls[slot].1 = true;
@@ -724,8 +721,9 @@ impl Sema {
         vd: &super::super::ast::VarDecl,
         in_proc: Option<ProcId>,
         scope: DeclarationScope<'_>,
+        pointees: super::types::PendingPointers<'_>,
     ) {
-        let ty = self.resolve_storage_type(unit, vd.ty);
+        let ty = self.resolve_storage_type(unit, vd.ty, pointees);
         let mut visiting = BTreeSet::new();
         self.compute_layout(ty, &mut visiting, vd.vars[0].span);
         for spec in &vd.vars {

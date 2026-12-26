@@ -536,8 +536,6 @@ struct Sema {
     uses_protection: bool,
     uses_termination: bool,
     current_module_priority: Option<i64>,
-    defer_inline_pointers: bool,
-    deferred_ptr_targets: Vec<(M2TypeId, TypeId, Span)>,
     layout_done: BTreeSet<M2TypeId>,
     /// gm2's subranges without a host type, and the results of their arithmetic.
     unhosted: BTreeSet<M2TypeId>,
@@ -653,8 +651,6 @@ impl Sema {
             uses_protection: false,
             uses_termination: false,
             current_module_priority: None,
-            defer_inline_pointers: false,
-            deferred_ptr_targets: Vec::new(),
             layout_done: BTreeSet::new(),
             unhosted: BTreeSet::new(),
             unhosted_full: BTreeMap::new(),

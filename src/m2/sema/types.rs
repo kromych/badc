@@ -8,6 +8,10 @@ use super::{
     format, short_string_char,
 };
 
+/// During declaration binding, reserve placeholders in this list for
+/// anonymous pointees. With no list all targets resolve immediately.
+pub(super) type PendingPointers<'a> = Option<&'a mut Vec<(M2TypeId, TypeId, Span)>>;
+
 /// The field stores the ordinal directly. Negative values need a sign bit.
 fn ordinal_width(low: i128, high: i128) -> u8 {
     let signed = low < 0;
@@ -31,7 +35,12 @@ impl Sema {
         }
     }
 
-    pub(super) fn resolve_type(&mut self, unit: &CompilationUnit, id: TypeId) -> M2TypeId {
+    pub(super) fn resolve_type(
+        &mut self,
+        unit: &CompilationUnit,
+        id: TypeId,
+        mut pointees: PendingPointers<'_>,
+    ) -> M2TypeId {
         let ty = unit.ty(id);
         match &ty.kind {
             TypeKind::Named(q) => self.resolve_named_type(q),
@@ -77,7 +86,7 @@ impl Sema {
                 self.subrange_type(unit, base.as_ref(), (*low, *high), ty.span)
             }
             TypeKind::Array { indices, elem } => {
-                let mut cur_elem = self.resolve_type(unit, *elem);
+                let mut cur_elem = self.resolve_type(unit, *elem, pointees.as_deref_mut());
                 if indices.is_empty() {
                     let (dims, inner) = match self.types.get(cur_elem).kind {
                         M2TypeKind::OpenArray { dims, elem } => (dims + 1, elem),
@@ -89,7 +98,7 @@ impl Sema {
                         .add(M2TypeKind::OpenArray { dims, elem: inner }, pw, pw);
                 }
                 for &idx_id in indices.iter().rev() {
-                    let idx_ty = self.resolve_type(unit, idx_id);
+                    let idx_ty = self.resolve_type(unit, idx_id, pointees.as_deref_mut());
                     let (low, len) = match self.types.ordinal_bounds(idx_ty) {
                         Some((lo, hi)) if hi >= lo => {
                             let count = hi.abs_diff(lo).checked_add(1);
@@ -159,7 +168,7 @@ impl Sema {
                 let mut seen = BTreeSet::new();
                 let default = default_align.map_or(1, |a| self.byte_alignment(unit, a));
                 let (flat_fields, size, align, variants) =
-                    self.layout_field_lists(unit, fields, 0, default, &mut seen);
+                    self.layout_field_lists(unit, fields, default, &mut seen, pointees);
                 let align = align.max(1);
                 let aligned_size = size.checked_next_multiple_of(align).unwrap_or_else(|| {
                     self.error(
@@ -179,7 +188,7 @@ impl Sema {
                 )
             }
             TypeKind::Set { packed, base } => {
-                let base_ty = self.resolve_type(unit, *base);
+                let base_ty = self.resolve_type(unit, *base, pointees);
                 let (low, high) = match self.types.ordinal_bounds(base_ty) {
                     Some((lo, hi)) if hi >= lo && hi.abs_diff(lo) < 65_536 => (lo, hi),
                     Some((lo, hi)) => {
@@ -233,7 +242,7 @@ impl Sema {
                 )
             }
             TypeKind::Aligned { inner, align } => {
-                let base = self.resolve_type(unit, *inner);
+                let base = self.resolve_type(unit, *inner, pointees);
                 let n = self.byte_alignment(unit, *align);
                 if n == 0
                     && let M2TypeKind::Subrange {
@@ -266,12 +275,11 @@ impl Sema {
             }
             TypeKind::Pointer { target } => {
                 let pw = self.types.ptr_width;
-                if self.defer_inline_pointers
-                    && !matches!(unit.ty(*target).kind, TypeKind::Named(_))
+                if !matches!(unit.ty(*target).kind, TypeKind::Named(_))
+                    && let Some(pending) = pointees
                 {
                     let placeholder = self.types.add(M2TypeKind::ForwardPlaceholder, 0, 1);
-                    self.deferred_ptr_targets
-                        .push((placeholder, *target, unit.ty(*target).span));
+                    pending.push((placeholder, *target, unit.ty(*target).span));
                     return self.types.add(
                         M2TypeKind::Pointer {
                             target: placeholder,
@@ -280,7 +288,7 @@ impl Sema {
                         pw,
                     );
                 }
-                let target_ty = self.resolve_type(unit, *target);
+                let target_ty = self.resolve_type(unit, *target, pointees);
                 self.types
                     .add(M2TypeKind::Pointer { target: target_ty }, pw, pw)
             }
@@ -315,16 +323,21 @@ impl Sema {
 
     /// On an individual field or variable, zero requests no extra alignment.
     /// Only zero on the record itself packs the fields together.
-    pub(super) fn resolve_storage_type(&mut self, unit: &CompilationUnit, id: TypeId) -> M2TypeId {
+    pub(super) fn resolve_storage_type(
+        &mut self,
+        unit: &CompilationUnit,
+        id: TypeId,
+        pointees: PendingPointers<'_>,
+    ) -> M2TypeId {
         if let TypeKind::Aligned { inner, align } = unit.ty(id).kind {
-            let base = self.resolve_type(unit, inner);
+            let base = self.resolve_type(unit, inner, pointees);
             let n = self.byte_alignment(unit, align);
             if n > 1 && base != self.types.ty_error {
                 return self.types.add_aligned(base, n);
             }
             return base;
         }
-        self.resolve_type(unit, id)
+        self.resolve_type(unit, id, pointees)
     }
 
     /// In GNU ISO mode a variant part without ELSE must cover its entire
@@ -350,19 +363,19 @@ impl Sema {
         );
     }
 
-    /// Lay out `fields` from `start_offset`, aligning to at least `default`
+    /// Lay out `fields` from offset zero, aligning to at least `default`
     /// bytes or, for a zero default, packing ordinal fields bit by bit.
     fn layout_field_lists(
         &mut self,
         unit: &CompilationUnit,
         fields: &[FieldList],
-        start_offset: u64,
         default: u64,
         seen: &mut BTreeSet<String>,
+        mut pointees: PendingPointers<'_>,
     ) -> (Vec<RecordField>, u64, u64, Vec<VariantPart>) {
         let mut out = Vec::new();
         let mut parts = Vec::new();
-        let mut cur = start_offset;
+        let mut cur = 0u64;
         let mut bit = 0u8;
         let mut max_align = 1u64;
         for fl in fields {
@@ -370,7 +383,7 @@ impl Sema {
                 FieldList::Fixed {
                     names, ty, unused, ..
                 } => {
-                    let fty = self.resolve_storage_type(unit, *ty);
+                    let fty = self.resolve_storage_type(unit, *ty, pointees.as_deref_mut());
                     let mut visiting = BTreeSet::new();
                     self.compute_layout(fty, &mut visiting, unit.ty(*ty).span);
                     let fsz = self.types.get(fty).size;
@@ -478,13 +491,25 @@ impl Sema {
                     let before_labels = self.error_count;
                     for v in variants {
                         self.check_case_labels(unit, &v.labels, tag_ty, false, &mut seen_labels);
-                        let arm = self.layout_field_lists(unit, &v.fields, 0, default, seen);
+                        let arm = self.layout_field_lists(
+                            unit,
+                            &v.fields,
+                            default,
+                            seen,
+                            pointees.as_deref_mut(),
+                        );
                         union_align = union_align.max(arm.2);
                         union_size = union_size.max(arm.1);
                         arm_layouts.push(arm);
                     }
                     if let Some(ef) = else_fields {
-                        let arm = self.layout_field_lists(unit, ef, 0, default, seen);
+                        let arm = self.layout_field_lists(
+                            unit,
+                            ef,
+                            default,
+                            seen,
+                            pointees.as_deref_mut(),
+                        );
                         union_align = union_align.max(arm.2);
                         union_size = union_size.max(arm.1);
                         arm_layouts.push(arm);

@@ -769,7 +769,7 @@ Composite and user-defined types:
   cover every value of its tag type or include an `ELSE` arm, which can
   be empty.
 - **Sets**: The strict dialects support ordinal base ranges of up to
-  65,536 elements. The GNU dialects support up to 2³² elements, including
+  65,536 elements. The GNU dialects support up to 2^32 elements, including
   `SET OF CARDINAL`, which takes 512 MiB when stored. `SET OF CHAR` is a
   32-byte bitset. Ranges of up to 64 elements use a scalar bitmask
   (8 bytes for `SET`, or the narrowest

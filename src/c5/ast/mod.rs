@@ -1048,7 +1048,7 @@ use crate::depth::expr_depth_limit;
 pub(crate) struct Ast {
     pub exprs: Vec<Expr>,
     /// The height of each expression's tree: one more than its tallest
-    /// operand's. Same length as `exprs`.
+    /// operand's. Same length as `exprs` during parsing.
     pub(crate) expr_depth: Vec<u32>,
     /// `exprs.len()` at the entry of each open level of parser nesting. An
     /// expression that holds others out of its own fields is built inside
@@ -1414,6 +1414,22 @@ impl Expr {
 }
 
 impl Ast {
+    /// The walker borrows each completed tree while building SSA. Drop
+    /// the parser's scratch space and trim the node and source arenas
+    /// now that the parser will no longer append to them.
+    pub(crate) fn finish_parsing(&mut self) {
+        self.expr_depth = Vec::new();
+        self.nest_marks = Vec::new();
+        self.folds = Default::default();
+
+        self.exprs.shrink_to_fit();
+        self.stmts.shrink_to_fit();
+        self.decls.shrink_to_fit();
+        self.expr_src.shrink_to_fit();
+        self.stmt_src.shrink_to_fit();
+        self.decl_src.shrink_to_fit();
+    }
+
     pub(crate) fn new() -> Self {
         Self::default()
     }
@@ -1888,6 +1904,12 @@ mod tests {
         let ret = ast.push_stmt(Stmt::Return(Some(sum)), src);
         ast.body = Some(ret);
 
+        ast.folds.get_mut().insert((one, 0), Some(1));
+        ast.nest_marks.reserve(4);
+        ast.finish_parsing();
+        assert_eq!(ast.expr_depth.capacity(), 0);
+        assert_eq!(ast.nest_marks.capacity(), 0);
+        assert!(ast.folds.borrow().is_empty());
         assert_eq!(ast.exprs.len(), 3);
         assert_eq!(ast.expr_src.len(), 3);
         assert_eq!(ast.stmts.len(), 1);

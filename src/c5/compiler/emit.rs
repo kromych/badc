@@ -1125,6 +1125,7 @@ impl Compiler {
         self.settle_access_checks();
         self.rewrite_loop_idioms();
         self.zig_keep_fn_types();
+        self.ast.finish_parsing();
         self.expr_fns.clear();
         self.expr_enums.clear();
         let finished = super::super::ast::FinishedFunction {

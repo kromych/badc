@@ -426,6 +426,14 @@ the committed `HEAD` and refuses a tree with uncommitted changes;
 | `scripts/snapshot_drift.py`, as CI's `snapshots clean`; needs `llvm-objdump` | yes | | |
 | `demos/linux/verify.py --linker badc` over the pinned `defconfig` kernel: compile, link and boot | yes | | |
 
+For each generated input pair, `scripts/compile_throughput.py` reports
+`peak RSS/input byte` alongside the timing ratio. Each number comes from
+the compiler process for the fastest repetition at that input size.
+It excludes the separate linker. Compare the same size on the same host
+to spot memory regressions. The compiler's startup cost matters most on
+small inputs, and allocators differ in how quickly they release pages.
+Only the timing ratios have pass/fail thresholds.
+
 The gating demos are `GATING_DEMOS` in the script, with the reason for each.
 At this commit they are OpenSSL on Linux, one configuration per
 architecture alternating between runs (`OPENSSL_ASSIGNMENTS`), the

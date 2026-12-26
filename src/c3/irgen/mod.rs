@@ -31,6 +31,7 @@ use crate::badc_codegen::{ArgAgg, ArgPlacement, CExport, plan_param_regs_aggs};
 
 use self::abi::{C3ReturnAbi, c3_param_agg_desc, c3_return_abi};
 use super::hir::{EntryKind, ExternFnInfo, FnId, GlobalId, GlobalInit, TypedFn, TypedProgram};
+use super::sema::FrameRestrictions;
 use super::span::LineMap;
 use super::types::{TypeId, TypeKind, TypeTable, fnv1a_nonzero_for_target, iface_dispatch_key};
 
@@ -119,16 +120,36 @@ const WINDOWS_DEFAULT_LIBS: &[&str] = &[
 
 /// Lower a semantically analyzed C3 program into a `badc::Program`.
 pub fn lower_to_program(typed: &TypedProgram, target: Target, opts: LowerOptions) -> Program {
+    // Standalone HIR cannot distinguish volatile accesses from ordinary ones.
+    lower_with_frames(typed, target, opts, None)
+}
+
+pub(super) fn lower_with_frames(
+    typed: &TypedProgram,
+    target: Target,
+    opts: LowerOptions,
+    frames: Option<&FrameRestrictions>,
+) -> Program {
     let mut ctx = ModuleIrGen::new(typed, target, opts);
     ctx.layout_faults();
     ctx.register_typedefs();
     ctx.layout_globals();
     ctx.predeclare_symbols();
-    ctx.lower_all_fns();
-    ctx.emit_global_init_fn();
+    ctx.lower_all_fns(frames);
+    ctx.emit_global_init_fn(frames.is_some_and(|f| !f.fixed_initializer));
     ctx.emit_iface_init_fn();
     ctx.emit_entry_wrapper();
     ctx.finish()
+}
+
+/// The builder allocates all local and parameter homes, including
+/// over-aligned groups. Escaping addresses keep their own storage.
+fn frame_builder(ent_pc: usize, nparams: usize, movable: bool) -> SsaBuilder {
+    if movable {
+        SsaBuilder::with_movable_slots(ent_pc, nparams, false, 0)
+    } else {
+        SsaBuilder::hand_built(ent_pc, nparams, false)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1012,16 +1033,16 @@ impl<'a> ModuleIrGen<'a> {
         idx
     }
 
-    fn lower_all_fns(&mut self) {
+    fn lower_all_fns(&mut self, frames: Option<&FrameRestrictions>) {
         for f in self.typed.fns.clone() {
             if !self.reachable.fns.contains(&f.id) {
                 continue;
             }
-            self.lower_fn(&f);
+            self.lower_fn(&f, frames.is_some_and(|r| !r.fixed_fns.contains(&f.id)));
         }
     }
 
-    fn lower_fn(&mut self, f: &TypedFn) {
+    fn lower_fn(&mut self, f: &TypedFn, movable: bool) {
         let ent_pc = self.fn_ent_pcs[&f.id];
         let abi = self.fn_abis[&f.id].clone();
         let param_tys: Vec<TypeId> = f
@@ -1030,7 +1051,7 @@ impl<'a> ModuleIrGen<'a> {
             .map(|&pid| f.locals[pid.0 as usize].ty)
             .collect();
         let (mut b, param_slots, ret_out_slot) =
-            self.begin_fn_with_params(ent_pc, &f.link_name, &param_tys, f.ret, &abi);
+            self.begin_fn_with_params(ent_pc, &f.link_name, &param_tys, &abi, movable);
 
         let mut local_slots: Vec<i64> = alloc::vec![0; f.locals.len()];
         for (&pid, &pslot) in f.params.iter().zip(param_slots.iter()) {
@@ -1070,6 +1091,8 @@ impl<'a> ModuleIrGen<'a> {
         let mut func = fg.b.finish();
         func.end_pc = ent_pc + 1;
         func.is_noreturn = f.is_noreturn;
+        // Inlining a fixed frame would subject it to the caller's slot model.
+        func.is_noinline = !movable;
         // A parameter is in scope throughout the body.
         let lines = |loc: &crate::c3::hir::LocalInfo| dwarf::LocalLines {
             decl_line: match loc.is_param {
@@ -1091,7 +1114,7 @@ impl<'a> ModuleIrGen<'a> {
         self.ssa_funcs.push(func);
     }
 
-    fn emit_global_init_fn(&mut self) {
+    fn emit_global_init_fn(&mut self, movable: bool) {
         let runtime_inits: Vec<(
             GlobalId,
             TypeId,
@@ -1121,7 +1144,7 @@ impl<'a> ModuleIrGen<'a> {
         let runtime_inits: Vec<_> = order.into_iter().filter_map(|i| slots[i].take()).collect();
         let ent_pc = self.alloc_ent_pc();
         let name = String::from("__c3_global_init");
-        let mut b = SsaBuilder::hand_built(ent_pc, 0, false);
+        let mut b = frame_builder(ent_pc, 0, movable);
         b.set_name(name.clone());
         b.set_ret_type_tag(void_ty(), self.target);
         let _alloca = b.alloca_init(0);
@@ -1195,6 +1218,7 @@ impl<'a> ModuleIrGen<'a> {
         b.place_region_members();
         let mut func = b.finish();
         func.end_pc = ent_pc + 1;
+        func.is_noinline = !movable;
         self.ssa_funcs.push(func);
 
         let mut sym = Symbol::named(name.clone());
@@ -1236,7 +1260,7 @@ impl<'a> ModuleIrGen<'a> {
         }
         let ent_pc = self.alloc_ent_pc();
         let name = String::from("__c3_iface_init");
-        let mut b = SsaBuilder::hand_built(ent_pc, 0, false);
+        let mut b = SsaBuilder::with_movable_slots(ent_pc, 0, false, 0);
         b.set_name(name.clone());
         b.set_ret_type_tag(void_ty(), self.target);
         let _alloca = b.alloca_init(0);
@@ -1307,7 +1331,7 @@ impl<'a> ModuleIrGen<'a> {
         let ent_pc = self.alloc_ent_pc();
         let tramp_name = format!("__c3_iface_tramp_{}", f.link_name);
         let (mut b, param_slots_raw, ret_out_slot) =
-            self.begin_fn_with_params(ent_pc, &tramp_name, &tramp_param_tys, f.ret, &abi);
+            self.begin_fn_with_params(ent_pc, &tramp_name, &tramp_param_tys, &abi, true);
         let self_ptr_slot = param_slots_raw[0];
         let param_slots: Vec<(i64, TypeId, bool)> = tramp_param_tys
             .iter()
@@ -1395,10 +1419,10 @@ impl<'a> ModuleIrGen<'a> {
         ent_pc: usize,
         name: &str,
         param_tys: &[TypeId],
-        _ret_ty: TypeId,
         abi: &AbiSig,
+        movable: bool,
     ) -> (SsaBuilder, Vec<i64>, Option<i64>) {
-        let mut b = SsaBuilder::hand_built(ent_pc, abi.params.len(), false);
+        let mut b = frame_builder(ent_pc, abi.params.len(), movable);
         b.set_name(String::from(name));
         b.set_param_widths(abi.widths);
         if !abi.extra_widths.is_empty() {
@@ -1536,7 +1560,7 @@ impl<'a> ModuleIrGen<'a> {
         let ptr_lk = self.ptr_load_kind();
         let ptr_sk = self.ptr_store_kind();
         let nparams = if takes_c_args { 2 } else { 0 };
-        let mut b = SsaBuilder::hand_built(ent_pc, nparams, false);
+        let mut b = SsaBuilder::with_movable_slots(ent_pc, nparams, false, 0);
         b.set_name(String::from("main"));
         let mut widths = ArgWidths::default();
         if takes_c_args {
@@ -1734,7 +1758,7 @@ impl<'a> ModuleIrGen<'a> {
         } else {
             (part_name(group.index), count_tag)
         };
-        let mut b = SsaBuilder::hand_built(ent_pc, 0, false);
+        let mut b = SsaBuilder::with_movable_slots(ent_pc, 0, false, 0);
         b.set_name(name.clone());
         b.set_ret_type_tag(ret_tag, self.target);
         let _alloca = b.alloca_init(0);

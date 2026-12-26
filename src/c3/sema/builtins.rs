@@ -551,6 +551,9 @@ impl Analyzer {
                 })
             }
             "volatile_load" | "unaligned_load" if !args.is_empty() => {
+                if name == "volatile_load" {
+                    self.keep_current_frame();
+                }
                 let p = self.check_expr(&args[0], None);
                 let elem = self.types.ptr_elem(p.ty).unwrap_or(TypeId::INT);
                 Some(TypedExpr {
@@ -560,6 +563,9 @@ impl Analyzer {
                 })
             }
             "volatile_store" | "unaligned_store" if args.len() >= 2 => {
+                if name == "volatile_store" {
+                    self.keep_current_frame();
+                }
                 let p = self.check_expr(&args[0], None);
                 let elem = self.types.ptr_elem(p.ty).unwrap_or(TypeId::INT);
                 let v = self.check_expr(&args[1], Some(elem));

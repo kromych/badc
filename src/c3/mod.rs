@@ -243,9 +243,11 @@ pub fn compile_units_with_warnings(
         compiler_rt_module: opts.compiler_rt_module.clone(),
         diag: opts.diag.clone(),
     };
-    let (typed, warnings) = analyze_units_with_warnings(&all_units, opts.target, &sema_cfg);
+    let mut frames = sema::FrameRestrictions::default();
+    let (typed, warnings) =
+        sema::analyze_for_lowering(&all_units, opts.target, &sema_cfg, &mut frames);
     let program = typed.map(|typed| {
-        lower_to_program(
+        irgen::lower_with_frames(
             &typed,
             opts.target,
             LowerOptions {
@@ -255,6 +257,7 @@ pub fn compile_units_with_warnings(
                 debug_sources,
                 primary_source_idx: primary_idx,
             },
+            Some(&frames),
         )
     });
     (program, warnings)

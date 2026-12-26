@@ -355,11 +355,32 @@ pub fn analyze_units_with_warnings(
     Result<TypedProgram, Vec<C3Error>>,
     Vec<crate::diag::Diagnostic>,
 ) {
+    analyze_for_lowering(units, target, cfg, &mut FrameRestrictions::default())
+}
+
+/// Information lost when volatile operations become ordinary HIR
+/// dereferences. Keep it alongside the HIR until the SSA builders start.
+#[derive(Default)]
+pub(super) struct FrameRestrictions {
+    pub fixed_fns: BTreeSet<FnId>,
+    pub fixed_initializer: bool,
+}
+
+pub(super) fn analyze_for_lowering(
+    units: &[SourceUnit],
+    target: Target,
+    cfg: &SemaConfig,
+    frames: &mut FrameRestrictions,
+) -> (
+    Result<TypedProgram, Vec<C3Error>>,
+    Vec<crate::diag::Diagnostic>,
+) {
     let mut a = Analyzer::new(target, cfg);
     a.run(units);
     a.restore_const_check_errors();
     let warnings = a.diag.take();
     if a.errors.is_empty() {
+        *frames = core::mem::take(&mut a.frames);
         (Ok(a.finish()), warnings)
     } else {
         (Err(a.errors), warnings)
@@ -382,6 +403,7 @@ pub(crate) type PendingCtExpand = (
 pub(crate) type FnCallMeta = (String, Vec<Option<String>>, Vec<Option<super::ast::Expr>>);
 
 pub(crate) struct Analyzer {
+    frames: FrameRestrictions,
     pub(crate) target: Target,
     pub(crate) types: TypeTable,
     pub(crate) modules: CowBox<BTreeMap<String, ModuleScope>>,
@@ -757,6 +779,7 @@ pub(crate) struct LoopTarget {
 impl Analyzer {
     fn new(target: Target, cfg: &SemaConfig) -> Self {
         let mut a = Self {
+            frames: FrameRestrictions::default(),
             target,
             types: TypeTable::new(target),
             modules: CowBox::default(),
@@ -1183,6 +1206,16 @@ impl Analyzer {
                 format!("{file}:{}:{}", lc.line, lc.col)
             }
             None => format!("{file}: offset {}", span.start),
+        }
+    }
+
+    fn keep_current_frame(&mut self) {
+        if let Some(id) = self.cur_fn_id {
+            self.frames.fixed_fns.insert(id);
+        }
+        // Static local initializers are emitted by the global constructor.
+        if self.in_global_init || self.cur_fn_id.is_none() {
+            self.frames.fixed_initializer = true;
         }
     }
 

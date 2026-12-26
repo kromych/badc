@@ -6,6 +6,9 @@ use crate::c3::token::TokenKind;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+#[cfg(feature = "std")]
+mod frame_slots;
+
 #[test]
 fn lexer_comments_literals_and_ident_classes() {
     let src = r#"

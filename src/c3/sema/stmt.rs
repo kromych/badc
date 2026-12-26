@@ -522,6 +522,9 @@ impl Analyzer {
             };
         let exp_fn_attrs = self.expand_attrs(&decl.attrs);
         self.cur_fn_is_naked = super::has_attr(&exp_fn_attrs, "naked");
+        if self.cur_fn_is_naked {
+            self.keep_current_frame();
+        }
         self.cur_fn_param_locals.clear();
         self.defer_stack.clear();
         self.local_inout.clear();
@@ -1270,6 +1273,8 @@ impl Analyzer {
                 clobbers,
                 block,
             } => {
+                // The template can use frame addresses outside the operands.
+                self.keep_current_frame();
                 if !cfg!(feature = "inline-asm") {
                     self.err(span, "inline assembly requires the `inline-asm` feature");
                 }

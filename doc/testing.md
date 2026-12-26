@@ -16,6 +16,7 @@ fuzzing, the benchmarks, CI, and the checks to run before a push.
   * [Reducing a case](#reducing-a-case)
   * [Assembler encodings](#assembler-encodings)
 * [Benchmarks](#benchmarks)
+  * [Building the compiler crates](#building-the-compiler-crates)
 * [CI](#ci)
 * [Before a push](#before-a-push)
   * [Git hooks](#git-hooks)
@@ -350,6 +351,51 @@ and publishes each run to
 [badc.dev/performance](https://badc.dev/performance/) charts the latest runs
 and compares any two. The CI job summary also carries the CPython and QuickJS
 build comparisons from the Linux runners.
+
+### Building the compiler crates
+
+The table gives elapsed seconds for one run on a shared macOS ARM64 host
+with Rust 1.101.0. Each row started with a fresh source and target directory.
+The next two builds changed only a file timestamp, first `src/c5/ident.rs`
+and then `src/badc_codegen/mod.rs`. The commands used the dev profile with
+incremental compilation enabled.
+
+| Layout | Clean | C frontend touched | Code generation touched |
+|---|---:|---:|---:|
+| One compiler crate | 84.19 | 10.34 | 9.15 |
+| One compiler crate and one shared lower crate | 69.46 | 3.69 | 6.59 |
+| Separate `badc_codegen` and `badc_backend` | 90.03 | 7.07 | 10.60 |
+
+The last two layouts reuse the lower crates when a Rust module in the C
+frontend changes. Other validation ran concurrently, so these times cannot
+establish a speedup. To reproduce the layouts, start at `62ce20382d`, apply
+`b4e093a9ec` and `6602bafe36` for the second row and add `bf81f89ed9` for
+the third. Run this sequence in each fresh tree with dependencies cached.
+
+```sh
+export CARGO_PROFILE_DEV_DEBUG=0 CARGO_BUILD_JOBS=2 CARGO_NET_OFFLINE=true
+time -p cargo build --locked --features full
+touch src/c5/ident.rs
+time -p cargo build --locked --features full
+touch src/badc_codegen/mod.rs
+time -p cargo build --locked --features full
+```
+
+The three release compilers produced identical output for all 1,894
+snapshots generated on this host, with 31 fixtures skipped on each run.
+The comparison used the same source locations and diagnostic carets in
+all three sets. All 144 QuickJS objects were byte-identical across the
+three builds. This covers the eight files and defines in
+[`compile_throughput.py`](../scripts/compile_throughput.py), each compiled
+with `--gnu -c` at the default optimization level and with `-O` for all
+nine targets.
+
+The four WebAssembly targets used `-Ilibc/include -D__EMSCRIPTEN__ -DNDEBUG`
+for this object comparison. The freestanding targets also used `-D__wasi__`
+to select the header declarations, and `quickjs.c` and `quickjs-libc.c`
+used `-D__linux__` for their POSIX declarations. This checks object emission
+only. It makes no claim about linking or running a POSIX application on
+freestanding WebAssembly.
 
 ## CI
 

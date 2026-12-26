@@ -2145,6 +2145,7 @@ suite-lines constants/byte_literal_fail_base64.c3
 suite-lines constants/byte_literal_fail_base64_2.c3
 suite-lines constants/byte_literal_fail_base64_4.c3
 suite-lines constants/byte_literal_fail_hex.c3
+suite-lines constants/const_array_element_assign.c3
 suite-lines constants/const_member_fold_ct.c3
 suite-lines constants/const_unfinished_parse.c3
 suite-lines constants/constant_with_optional_in_initializer_list.c3

@@ -1322,6 +1322,11 @@ impl Analyzer {
             TypedExprKind::StructLit { fields } => fields
                 .iter()
                 .all(|fi| self.is_runtime_const_typed_expr(&fi.value, owner_gid)),
+            // A bit-field has no addressable storage of its own. Its value
+            // must be present in the checked initializer.
+            TypedExprKind::Field {
+                bitfield: Some(_), ..
+            } => self.fold_const(expr).is_some(),
             TypedExprKind::Field { base, .. } => self.is_runtime_const_typed_expr(base, owner_gid),
             TypedExprKind::Index { base, index, .. } => {
                 // A fixed array is indexed through its address in HIR.

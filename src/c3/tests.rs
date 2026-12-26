@@ -3120,6 +3120,19 @@ fn a_reflected_member_list_is_compile_time_only() {
     assert!(errs.iter().any(|e| e.message == msg), "{errs:?}");
 }
 
+#[test]
+fn bitstruct_field_folding_distinguishes_initializers_from_integer_recasts() {
+    let decl = "bitstruct Bits : char { char part : 0..2; } const Bits VALUE = (Bits)1;";
+    for expr in ["((Bits)char::max).part", "VALUE.part"] {
+        analyze(&format!("{decl} const FIELD = {expr};")).expect_err(expr);
+        analyze(&format!("{decl} fn int f() => (int){expr};")).expect(expr);
+    }
+    analyze(&format!(
+        "{decl} const FIELD = ((Bits){{3}}).part; $assert FIELD == 3;"
+    ))
+    .expect("an initialized field has a compile-time value");
+}
+
 /// A bitstruct built from an initializer, cast to an integer, is a constant
 /// initializer and not a compile-time integer: c3c 0.8.7 refuses it in
 /// `$if`, a constant, and a global's initializer, and runs it at run time.

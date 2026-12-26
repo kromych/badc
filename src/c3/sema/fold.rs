@@ -312,6 +312,11 @@ impl Analyzer {
                 bitfield: Some(bf),
                 ..
             } if !matches!(base.kind, TypedExprKind::Cast { .. }) => {
+                // An integer recast has a backing value but no constant
+                // field initializer. Its fields are read at run time.
+                if self.int_recast(base) {
+                    return None;
+                }
                 let value = self.fold_const_in(base, temps)?;
                 self.read_bitfield(&value, e.ty, bf.bit_lo, bf.bit_width)?
             }

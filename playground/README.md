@@ -325,6 +325,27 @@ WebAssembly and need Node 26.
   the `Host` and `Origin` checks, and the sync with a page in the headless
   browser.
 
+### WebAssembly breakpoint experiment
+
+After building the playground and a CLI with `--features full`, run
+`node playground/debug_probe/run.mjs` with Node 26. Set `BADC` to choose
+a compiler other than `target/release/badc` and `LLVM_DWARFDUMP` to choose
+the path to `llvm-dwarfdump` (tested with LLVM 21).
+
+The probe compiles the C wave simulation at `-O0 -g` and adds guards at
+the linked module's source-line locations. It pauses once at line 22 of
+`drop_ripple` through `WebAssembly.Suspending`, reads `x = 36` and `y = 42`
+from the live frame, and resumes. It checks every frame, both output
+streams and the exit status against an uninstrumented run.
+
+The JSON report compares module sizes and frame times with the guards
+disabled. Both builds keep the same host import and omit debug sections.
+Ten alternating runs of 64 frames per build omit the first eight frames
+from timing. The suspended run is separate. The probe reads frame-backed
+`int` and `float` values at this stop. It does not track promoted locals,
+lexical lifetimes or individual statements sharing a source line.
+The page continues to use the interpreter for debugging.
+
 ## Hosts
 
 A program other than the page -- an editor extension, for one -- loads

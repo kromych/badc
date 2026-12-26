@@ -11,6 +11,7 @@ use super::super::defs::Res;
 use super::super::promote::Promoter;
 use super::super::ty::*;
 use super::calls::Called;
+use super::control::Dest;
 use super::scopes::Kind;
 use super::*;
 use crate::rust::ast::*;
@@ -24,10 +25,42 @@ impl Builder<'_, '_> {
 
     /// `value` is used at each of the two points, which are on different ways.
     pub(super) fn arrives_at(&mut self, value: Operand, to: [Point; 2]) {
-        if !to.contains(&value.made) && !value.of.lives.is_empty() {
+        if !value.of.lives.is_empty() {
             let lives = self.lives_needed(value.of);
-            let from = value.made;
-            self.borrows.held.push(Held { lives, from, to });
+            self.waits(value, lives, to);
+        }
+    }
+
+    /// What has the lifetimes `lives` in `value` waits up to the points `to`.
+    fn waits(&mut self, value: Operand, lives: List, to: [Point; 2]) {
+        let ways = self.meets.get(&value.made).into_iter().flatten();
+        for from in ways.copied().chain([value.made]) {
+            if !to.contains(&from) {
+                self.borrows.held.push(Held { lives, from, to });
+            }
+        }
+    }
+
+    /// The value of the type of `to` that the values `of` are here, each on its own way.
+    pub(super) fn meet(&mut self, of: impl IntoIterator<Item = Operand>, to: Dest) -> Operand {
+        let value = self.made(self.type_of(to));
+        if self.is_on() {
+            let mut from = Vec::new();
+            for v in of {
+                from.push(v.made);
+                from.extend(self.meets.get(&v.made).into_iter().flatten().copied());
+            }
+            self.meets.insert(value.made, from);
+        }
+        value
+    }
+
+    /// A statement drops `value` here.
+    pub(super) fn discard(&mut self, value: Operand) {
+        if self.is_on()
+            && let Some(lives) = self.lives_of_drop(value.of)
+        {
+            self.waits(value, lives, [self.at; 2]);
         }
     }
 
@@ -58,6 +91,21 @@ impl Builder<'_, '_> {
             }
             _ => value,
         }
+    }
+
+    /// The same for what a call takes for a parameter of the type `to`.
+    pub(super) fn called_with(&mut self, value: Operand, to: Option<Typed>, span: Span) -> Operand {
+        if let Some(to) = to.filter(|_| self.is_on()) {
+            self.arrives(value);
+            self.borrows.arise(self.at, span, Why::Called);
+            self.convert(value.of, to);
+            let reserved = value.reserved;
+            return Operand {
+                reserved,
+                ..self.made(to)
+            };
+        }
+        value
     }
 
     /// The parameter `value` is a variable of the type `to`.
@@ -95,11 +143,7 @@ impl Builder<'_, '_> {
             return;
         }
         for i in count..self.in_flight.len() {
-            let value = self.in_flight[i];
-            if let Some(lives) = self.lives_of_drop(value.of) {
-                let (from, to) = (value.made, [self.at; 2]);
-                self.borrows.held.push(Held { lives, from, to });
-            }
+            self.discard(self.in_flight[i]);
         }
     }
 
@@ -137,7 +181,8 @@ impl Builder<'_, '_> {
         let until = match (l.is_super, self.extended.get(&pat_key(&l.pat))) {
             (false, _) => block,
             (true, Some(until)) => *until,
-            (true, None) => Until::EndOf(self.scopes.innermost(Kind::Temporaries)),
+            // Its initializer extends nothing.
+            (true, None) => return Until::EndOf(self.scopes.innermost(Kind::Temporaries)),
         };
         let (out, sema) = (self.out, &*self.borrows.cx.sema);
         let extended = &mut self.extended;
@@ -149,11 +194,21 @@ impl Builder<'_, '_> {
 
     /// The value of a constant extends its temporaries to the end of the program.
     pub(super) fn extend_forever(&mut self, e: &Expr) {
+        self.extend_to(e, Until::EndOfProgram);
+    }
+
+    /// The value of `e` extends its temporaries like the initializer of a `let` in the innermost
+    /// block.
+    pub(super) fn extend_to_block(&mut self, e: &Expr) {
+        self.extend_to(e, Until::EndOf(self.scopes.innermost(Kind::Block)));
+    }
+
+    fn extend_to(&mut self, e: &Expr, until: Until) {
         if self.is_on() {
             let (out, sema) = (self.out, &*self.borrows.cx.sema);
             let extended = &mut self.extended;
             out.extended_by(sema, e, &mut |key| {
-                extended.insert(key, Until::EndOfProgram);
+                extended.insert(key, until);
             });
         }
     }
@@ -290,18 +345,18 @@ impl Builder<'_, '_> {
 
     /// `e` will be used as a value of the type `to`, or as an argument of `call`. If a closure in
     /// it has a parameter whose type has a binder, that tells what the binder has.
-    pub(super) fn hint(&mut self, e: &Expr, to: Option<Typed>, call: Option<&Call>) {
+    pub(super) fn hint(&mut self, e: &Expr, to: Option<Dest>, call: Option<&Call>) {
         if !self.is_on() {
             return;
         }
-        let to = to.filter(|to| self.borrows.has_binder(to.ty));
         self.expected = to.map(|to| (expr_key(e), to));
         let ty = self.ty(e);
         if self.hinted.is_empty() || !self.has_hinted(ty) {
             return;
         }
         let trial = self.borrows.begin_trial();
-        if let Some(to) = to {
+        let to = to.map(|to| self.type_of(to));
+        if let Some(to) = to.filter(|to| self.borrows.has_binder(to.ty)) {
             let value = self.fresh(ty);
             self.convert(value, to);
         }
@@ -349,7 +404,7 @@ impl Builder<'_, '_> {
         let ty = self.ty(e);
         self.can_panic();
         values.iter().for_each(|v| self.arrives(*v));
-        self.arise(e.span);
+        self.borrows.arise(self.at, e.span, Why::Called);
         let of = match call {
             Some(call) => self.result_of_call(call.gives, ty),
             None => {
@@ -364,7 +419,9 @@ impl Builder<'_, '_> {
     /// signature have.
     pub(super) fn expect(&mut self, e: &Expr, call: Option<&Call>) {
         let expected = self.expected.take().filter(|x| x.0 == expr_key(e));
-        if let (Some((_, to)), Some(call)) = (expected, call) {
+        let expected = expected.map(|x| self.type_of(x.1));
+        let expected = expected.filter(|to| self.borrows.has_binder(to.ty));
+        if let (Some(to), Some(call)) = (expected, call) {
             let trial = self.borrows.begin_trial();
             self.expect_result(call.gives.clone(), to);
             self.borrows.end_trial(trial);
@@ -428,6 +485,11 @@ impl Builder<'_, '_> {
     /// `future.await`
     pub(super) fn awaited(&mut self, e: &Expr, future: Operand) -> Operand {
         let ty = self.ty(e);
+        let types = self.in_flight.iter().map(|v| v.of.ty);
+        let types = types.chain([future.of.ty]).collect();
+        let at = self.after(self.at);
+        self.at = at;
+        self.flow.waits.push(Wait { at, types });
         if !self.is_on() {
             return self.made(ty);
         }
@@ -453,26 +515,26 @@ impl Builder<'_, '_> {
         (self.made(output), self.made(residual))
     }
 
-    /// The innermost `try` block or the function fails with `residual`.
-    pub(super) fn fails_with(&mut self, residual: Operand, span: Span) {
+    /// What the innermost `try` block or the function gives if it fails with `residual`.
+    pub(super) fn fails_with(&mut self, residual: Operand, span: Span) -> Operand {
+        let to = self.failure();
+        let mut failed = self.type_of(to);
         if self.is_on() {
-            let to = self.failure();
             self.arrives(residual);
             self.arise(span);
             let residual = self.weakened(residual.of);
-            let failed = self.fresh(to.ty);
+            failed = self.fresh(failed.ty);
             self.require(("ops", "FromResidual"), &[failed, residual]);
-            self.convert(failed, to);
         }
+        let failed = self.made(failed);
+        self.goes(failed, to, span)
     }
 
     /// The same for `do yeet value`.
-    pub(super) fn yields_failure(&mut self, value: Operand, span: Span) {
-        if self.is_on()
-            && let Some(of) = self.wrapped(("ops", "Yeet"), value.of)
-        {
-            let residual = Operand { of, ..value };
-            self.fails_with(residual, span);
+    pub(super) fn yields_failure(&mut self, value: Operand, span: Span) -> Operand {
+        match self.wrapped(("ops", "Yeet"), value.of) {
+            Some(of) => self.fails_with(Operand { of, ..value }, span),
+            None => value,
         }
     }
 
@@ -639,7 +701,7 @@ impl Builder<'_, '_> {
     /// The source writes the type of what has the type `of`.
     pub(super) fn annotated(&mut self, te: Option<&TypeExpr>, of: Typed) {
         if let (true, Some(te)) = (self.is_on(), te) {
-            let written = self.written(te, of.ty);
+            let written = self.written_as(te, of.ty, false);
             self.arise(te.span);
             self.convert(written, of);
             self.convert(of, written);

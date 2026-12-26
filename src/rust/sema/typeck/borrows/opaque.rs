@@ -6,43 +6,69 @@ use alloc::vec::Vec;
 
 use super::super::body::RevealOpaque;
 use super::super::lifetimes::{Longer, Lt};
+use super::super::positions::Part;
 use super::super::ty::*;
 use super::Borrows;
 use super::bounds::Known;
 use super::lives::{Life, Live, Origin};
+use super::normal::Rest;
 use crate::rust::span::Span;
 
 impl Borrows<'_, '_> {
-    /// `ty` with the `impl Trait` types of the function replaced by what they stand for.
-    fn revealed_ty(&mut self, ty: Ty) -> Ty {
-        match self.def {
-            Some(def) if !self.hidden.is_empty() && self.cx.sema.tys.has(ty, HAS_OPAQUE) => {
-                let mut f = RevealOpaque::new(def, self.out.opaques.clone());
-                let ty = self.cx.sema.tys.fold(ty, &mut f);
-                self.cx.normalize(ty)
-            }
-            _ => ty,
-        }
+    /// `live` with the `impl Trait` types of the function replaced by what they stand for.
+    pub(super) fn revealed(&mut self, live: Live) -> Live {
+        let tys = &mut self.cx.sema.tys;
+        let Some(def) = self.def.filter(|_| tys.has(live.ty, HAS_OPAQUE)) else {
+            return live;
+        };
+        let mut f = RevealOpaque::new(def, self.out.opaques.clone());
+        let ty = tys.fold(live.ty, &mut f);
+        let lives = self.revealed_lives(live.ty, &live.lives, ty);
+        self.normalized(Live { ty, lives })
     }
 
-    pub(super) fn revealed(&mut self, live: Live) -> Live {
-        let to = self.revealed_ty(live.ty);
-        if to == live.ty {
-            return live;
+    /// The lifetimes of `to`, which is `from` with what these types stand for.
+    fn revealed_lives(&mut self, from: Ty, lives: &[Life], to: Ty) -> Vec<Life> {
+        if from == to {
+            return lives.to_vec();
         }
-        let lives = self.lives_after(live.ty, &live.lives, to);
-        Live { ty: to, lives }
+        if let TyKind::Opaque(def, i, _) = self.cx.kind(from)
+            && Some(def) == self.def
+        {
+            let (ty, lives) = (self.out.opaques[i as usize], self.hidden_lives(i));
+            return match ty == from {
+                true => lives,
+                false => self.revealed_lives(ty, &lives, to),
+            };
+        }
+        let parts = (self.cx.sema.parts(from), self.cx.sema.parts(to));
+        let (Some(from), Some(to)) = (self.ok(parts.0), self.ok(parts.1)) else {
+            return Vec::new();
+        };
+        let mut rest = Rest(lives);
+        let mut out = Vec::new();
+        for (from, to) in from.iter().zip(&to) {
+            match (from, to) {
+                (Part::Lifetimes(n, _), _) => out.extend_from_slice(rest.take(*n)),
+                (Part::Type(from, _), Part::Type(to, _)) => {
+                    let own = rest.take(self.count(*from));
+                    out.extend(self.revealed_lives(*from, own, *to));
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// New lifetimes for what these types stand for.
+    pub(super) fn lives_of_hidden(&mut self) -> Vec<Vec<Life>> {
+        let types = self.out.opaques.iter();
+        types.map(|&ty| self.open_live(ty).lives).collect()
     }
 
     /// The lifetimes in what the type `index` of the function stands for.
-    pub(super) fn hidden_lives(&mut self, index: u32) -> Vec<Life> {
-        if let Some(known) = &self.hidden[index as usize] {
-            return known.clone();
-        }
-        let shape = self.shape(self.out.opaques[index as usize]);
-        let lives = self.lives.open_list(&shape);
-        self.hidden[index as usize] = Some(lives.clone());
-        lives
+    pub(super) fn hidden_lives(&self, index: u32) -> Vec<Life> {
+        self.hidden[index as usize].clone()
     }
 
     /// Demands what the declaration says about these types.
@@ -53,9 +79,10 @@ impl Borrows<'_, '_> {
         let (args, given) = (Rc::clone(&self.own_args), self.own.clone());
         self.lives.cause = super::lives::Cause::always(self.span_of_result());
         for i in 0..self.hidden.len() {
-            let (Some(lives), Some(opaque)) = (self.hidden[i].clone(), of.opaques.get(i)) else {
+            let Some(opaque) = of.opaques.get(i) else {
                 continue;
             };
+            let lives = self.hidden[i].clone();
             let all = self.lives.add(Origin::Hidden(i as u32));
             for (k, &life) in given.lifetimes.iter().enumerate() {
                 let is_it = |l: &Lt| *l == Lt::Param(k as u32);
@@ -101,7 +128,7 @@ impl Borrows<'_, '_> {
 
     fn revealed_goal(&mut self, goal: Known) -> Known {
         let Known { pred, lives } = goal;
-        let mut rest = super::normal::Rest(&lives);
+        let mut rest = Rest(&lives);
         let mut out = Vec::with_capacity(lives.len());
         let mut part = |s: &mut Self, ty: Ty| {
             let own = rest.take(s.count(ty)).to_vec();

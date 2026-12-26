@@ -3,7 +3,7 @@
 use alloc::vec::Vec;
 
 use super::super::body::*;
-use super::super::borrows::Owner;
+use super::super::borrows::{self, Owner};
 use super::super::capture::{binds_mut, positions, taken};
 use super::super::defs::{AdtKind, Res};
 use super::super::ty::*;
@@ -222,9 +222,10 @@ impl Builder<'_, '_> {
             PatKind::Wildcard | PatKind::Or(_) | PatKind::Tuple { .. } | PatKind::Ref { .. } => {
                 false
             }
-            PatKind::Ident { .. } => !self.out.bindings.contains_key(&key),
+            PatKind::Ident { .. } if self.out.bindings.contains_key(&key) => false,
             PatKind::Lit(_) | PatKind::Range { .. } => true,
-            PatKind::Path(..)
+            PatKind::Ident { .. }
+            | PatKind::Path(..)
             | PatKind::QualifiedPath(_)
             | PatKind::TupleStruct(_)
             | PatKind::Struct(_) => match self.out.variants.get(&key).copied() {
@@ -269,10 +270,10 @@ impl Builder<'_, '_> {
         mode: Option<bool>,
         span: Span,
     ) -> Res<()> {
-        let (place, mode) = self.look_through(pat, place, mode, span);
+        let (mut place, mode) = self.look_through(pat, place, mode, span);
+        self.ascribe(pat, &mut place, mode);
         let variable = self.out.bindings.get(&pat_key(pat)).copied();
         let mut inner = mode;
-        self.ascribe(pat, &place);
         // What the inner pattern of `x @ pattern` copies is read before `x` borrows the whole.
         let is_last = self.is_on() && matches!(pat.kind, PatKind::Ident { .. });
         if is_last {
@@ -340,18 +341,22 @@ impl Builder<'_, '_> {
         }
     }
 
-    /// The path of a pattern can write lifetimes of the type of what it matches.
-    fn ascribe(&mut self, pat: &Pat, place: &Place) {
-        let (path, args) = match &pat.kind {
-            PatKind::TupleStruct(t) => (&t.path, t.args.adt_args()),
-            PatKind::Struct(s) => (&s.path, &s.ty_args),
-            PatKind::Path(path, args) => (path, args),
+    /// The path of a pattern can write lifetimes of the type of what it matches. The parts then
+    /// have the types that they have there.
+    fn ascribe(&mut self, pat: &Pat, place: &mut Place, mode: Option<bool>) {
+        let (named, path, args) = match &pat.kind {
+            PatKind::TupleStruct(t) => (borrows::Named::Ctor, &t.path, t.args.adt_args()),
+            PatKind::Struct(s) => (borrows::Named::Type, &s.path, &s.ty_args),
+            PatKind::Path(path, args) => (borrows::Named::Ctor, path, args),
             _ => return,
         };
         let span = pat.span;
         if self.is_on() && self.out.variants.contains_key(&pat_key(pat)) {
             self.arise(span);
-            self.relate_adt(Owner { path, args, span }, place.typed(), true);
+            let owner = Owner { path, args, span };
+            let of = (place.typed(), binds_mut(pat, mode == Some(true)));
+            let to = self.matched_as(owner, named, of);
+            place.see_as(to);
         }
     }
 

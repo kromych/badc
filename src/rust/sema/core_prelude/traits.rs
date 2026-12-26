@@ -74,7 +74,7 @@ pub mod clone {
             crate::array::from_fn(|i| self[i].clone())
         }
     }
-    const impl<T: ?Sized> Clone for &T { #[inline] fn clone(&self) -> &T { *self } }
+    const impl<T: ?Sized> Clone for &T { #[inline] fn clone(&self) -> Self { *self } }
     const impl<T: ?Sized> Clone for *const T { #[inline] fn clone(&self) -> *const T { *self } }
     const impl<T: ?Sized> Clone for *mut T { #[inline] fn clone(&self) -> *mut T { *self } }
 }

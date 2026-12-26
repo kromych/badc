@@ -422,7 +422,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `for<'a, 'b>`, if it comes next.
-    fn parse_binder(&mut self) -> Result<Binder, RustError> {
+    pub(super) fn parse_binder(&mut self) -> Result<Binder, RustError> {
         if !self.at_kw(Kw::For) || self.peek(1).kind != TokenKind::Lt {
             return Ok(Binder::new());
         }

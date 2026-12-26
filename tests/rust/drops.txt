@@ -634,3 +634,258 @@ fn main() {
 [1, 2] [1, 1]
 [1, 2] [1, 5]
 [1, 2] [0.5, 1.75]
+== temporaries of formatted text
+use std::fmt; use std::sync::Mutex;
+struct Named(&'static str);
+impl Drop for Named { fn drop(&mut self) { println!("drop {}", self.0); } }
+impl fmt::Display for Named { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { f.write_str(self.0) } }
+fn show(text: String, more: &str) { println!("{text}{more}"); }
+fn main() {
+    show(format!("{}", Named("a")), " and b");
+    let lock = Mutex::new(1);
+    let text = format!("{}", lock.lock().unwrap()) + if lock.try_lock().is_ok() { " free" } else { " locked" };
+    println!("{text}");
+}
+-- prints
+drop a
+a and b
+1 free
+== destructuring assignments and temporaries
+struct D(&'static str);
+impl Drop for D { fn drop(&mut self) { println!("  drop {}", self.0) } }
+impl D { fn v(&self) -> u8 { 1 } fn me(&self) -> &Self { self } }
+fn say(s: &str) -> usize { println!("  {s}"); 0 }
+struct S<A, B> { a: A, b: B }
+fn main() {
+    println!("1"); let mut a = [0u8; 1]; let mut b = 0; (a[say("index")], b) = (D("t1").v(), 2); println!("  {a:?} {b}");
+    println!("2"); { let x; ([x] = [&D("t2")], println!("  after")); }
+    println!("3"); { let x; [x] = [&D("t3")]; println!("  next"); }
+    println!("4"); { let (mut p, mut q) = (D("old p"), D("old q")); (p, q) = (D("new p"), D("new q")); println!("  assigned"); let _ = (&p, &q); }
+    println!("5"); { let mut p = D("old p"); (p, _) = (D("new p"), D("ignored")); println!("  assigned"); let _ = &p; }
+    println!("6"); { let mut p = D("old p"); let n; S { a: p, b: n } = S { a: D("new p"), b: D("t6").v() }; println!("  assigned {n}"); let _ = &p; }
+    println!("7"); { let mut p = D("old p"); [p, .., _] = [D("a"), D("b"), D("c"), D("d")]; println!("  assigned"); let _ = &p; }
+    println!("8"); { let (mut p, mut n) = (D("old p"), 0); ((p, n), _) = ((D("new p"), D("t8").v()), D("last")); println!("  assigned {n}"); let _ = &p; }
+    println!("9"); { let mut n; _ = D("under"); _ = (D("u1"), D("u2").v()); (_, _) = (D("w1"), D("w2")); n = 1; n += 1; println!("  {n}"); }
+    println!("10"); { let mut n = 0; (n, _) = (D("x1").me().v(), D("x2").me().v()); println!("  {n}"); }
+    println!("11"); { let mut n = 0; (n) = D("y1").v(); println!("  {n}"); let k; (k = D("y2").v(), println!("  in tuple")); let _ = k; }
+    println!("12"); { let pair = (D("m1"), D("m2")); let (mut p, mut q); (p, q) = pair; println!("  moved"); p = D("m3"); let _ = (&p, &q); q = D("m4"); let _ = &q; }
+    println!("13"); { let pair = (D("k1"), D("k2")); let p; (p, _) = pair; println!("  moved"); let _ = &p; }
+    println!("14"); { let mut v = vec![D("v0")]; (v[say("i0")], _) = (D("v1"), say("rhs")); println!("  assigned"); }
+}
+-- prints
+1
+  drop t1
+  index
+  [1] 2
+2
+  drop t2
+  after
+3
+  drop t3
+  next
+4
+  drop old p
+  drop old q
+  assigned
+  drop new q
+  drop new p
+5
+  drop ignored
+  drop old p
+  assigned
+  drop new p
+6
+  drop t6
+  drop old p
+  assigned 1
+  drop new p
+7
+  drop b
+  drop c
+  drop d
+  drop old p
+  assigned
+  drop a
+8
+  drop last
+  drop t8
+  drop old p
+  assigned 1
+  drop new p
+9
+  drop under
+  drop u1
+  drop u2
+  drop w1
+  drop w2
+  2
+10
+  drop x2
+  drop x1
+  1
+11
+  drop y1
+  1
+  in tuple
+  drop y2
+12
+  moved
+  drop m1
+  drop m2
+  drop m4
+  drop m3
+13
+  moved
+  drop k1
+  drop k2
+14
+  rhs
+  i0
+  drop v0
+  assigned
+  drop v1
+== destructuring assignments and extended temporaries
+use std::pin::pin;
+struct D(&'static str);
+impl Drop for D { fn drop(&mut self) { println!("  drop {}", self.0) } }
+impl D { fn v(&self) -> u8 { 1 } }
+fn say(s: &str) -> usize { println!("  {s}"); 0 }
+fn show<T>(_: T) { println!("  show") }
+fn main() {
+    println!("1"); (pin!({ &D("t1") as *const D }), say("after"));
+    println!("2"); { let _p = pin!({ &D("t2") as *const D }); say("next"); }
+    println!("3"); { let _p = (pin!({ &D("t3") as *const D }), say("after")); say("next"); }
+    println!("4"); show(pin!({ &D("t4") as *const D }));
+    println!("5"); (pin!(&D("t5") as *const D), say("after"));
+    println!("6"); show((pin!(D("t6").v()), say("after")));
+    println!("7"); { let _p = pin!(&D("t7") as *const D); say("next"); }
+    println!("8"); { let _p = &{ &D("t8") as *const D }; say("next"); }
+    println!("9"); { (&{ &D("t9") as *const D }, say("after")); say("next"); }
+    println!("10"); { let _p = { &D("t10") as *const D }; say("next"); }
+    println!("11"); { (format_args!("{:?}", { let _ = &D("t11") as *const D; 1 }), say("after")); say("next"); }
+    println!("12"); { println!("  {:?}", ({ D("t12").v() }, { say("in"); D("t13").v() })); say("next"); }
+    println!("13"); { let _p = if true { &D("t14") as *const D } else { &D("t15") as *const D }; say("next"); }
+    println!("14"); { let _p = match 1 { 1 => &D("t16") as *const D, _ => &D("t17") as *const D }; say("next"); }
+    println!("15"); { (pin!(if true { &D("t18") as *const D } else { &D("t19") as *const D }), say("after")); say("next"); }
+    println!("16"); { let _p = pin!(if true { &D("t20") as *const D } else { &D("t21") as *const D }); say("next"); }
+    println!("17"); { let _p = Some({ &D("t22") as *const D }); say("next"); }
+    println!("18"); { let _p; _p = { &D("t23") as *const D }; say("next"); }
+    println!("19"); { let (_p, _q); (_p, _q) = ({ &D("t24") as *const D }, &D("t25") as *const D); say("next"); }
+    more::run(); println!("20"); { let _p; [_p] = [pin!({ &D("t26") as *const D }).v2()]; say("next"); }
+}
+trait V { fn v2(&self) -> u8; }
+impl<T> V for T { fn v2(&self) -> u8 { 1 } }
+#[allow(dead_code)]
+mod more {
+    use super::*;
+    pub fn run() {
+        println!("21"); { let (mut a, mut b); (a, b) = (&D("a1") as *const D, { say("in"); &D("a2") as *const D }); say("next"); a = b; b = a; let _ = b; }
+        println!("22"); { let mut a = 0; [a, _] = [{ let _p = &D("b1"); 1 }, match say("m") { 0 => { let q = &D("b2"); q.v() } _ => 0 }]; say("next"); a += 1; let _ = a; }
+        println!("23"); { let mut v = vec![0u8; 2]; (v[say("ix")], _) = (1, &D("c1") as *const D); say("next"); }
+        println!("24"); { let a; ((a, _), _) = (({ &D("d1") as *const D }, 1), D("d2")); say("next"); let _ = a; }
+        println!("25"); { let r; (r, _) = if say("c") == 0 { (&D("e1") as *const D, 1) } else { (&D("e2") as *const D, 2) }; say("next"); let _ = r; }
+        println!("26"); { let r; { (r, _) = (&D("f1") as *const D, 1); say("inner"); } say("next"); let _ = r; }
+        println!("27"); { let mut n = 0; while n < 2 { (n, _) = (n + 1, &D("g") as *const D); say("body"); } }
+    }
+}
+-- prints
+1
+  drop t1
+  after
+2
+  next
+  drop t2
+3
+  after
+  next
+  drop t3
+4
+  drop t4
+  show
+5
+  after
+  drop t5
+6
+  after
+  show
+  drop t6
+7
+  next
+  drop t7
+8
+  next
+  drop t8
+9
+  drop t9
+  after
+  next
+10
+  next
+  drop t10
+11
+  drop t11
+  after
+  next
+12
+  drop t12
+  in
+  drop t13
+  (1, 1)
+  next
+13
+  next
+  drop t14
+14
+  next
+  drop t16
+15
+  drop t18
+  after
+  next
+16
+  next
+  drop t20
+17
+  next
+  drop t22
+18
+  drop t23
+  next
+19
+  drop t25
+  drop t24
+  next
+21
+  in
+  drop a2
+  drop a1
+  next
+22
+  drop b1
+  m
+  drop b2
+  next
+23
+  ix
+  drop c1
+  next
+24
+  drop d2
+  drop d1
+  next
+25
+  c
+  drop e1
+  next
+26
+  drop f1
+  inner
+  next
+27
+  drop g
+  body
+  drop g
+  body
+20
+  drop t26
+  next

@@ -12,8 +12,9 @@ use super::scope::{TypeName, ValueName};
 use super::typeck::defs::Def;
 use super::{ExternFnSig, ImplOf, ModuleScope, PendingGlobalAsm, PendingImpl, Sema};
 use crate::rust::ast::*;
+use crate::rust::diag::{Phase, RustError};
 use crate::rust::hir::*;
-use crate::rust::span::Origin;
+use crate::rust::span::{Edition, Origin, Span};
 use crate::rust::types::*;
 
 impl Sema {
@@ -130,6 +131,7 @@ impl Sema {
                     });
                 }
                 ItemKind::ExternBlock(eb) => {
+                    self.check_extern_block(&eb);
                     for pair in extract_link_attrs(&item.attrs) {
                         if !self.native_links.contains(&pair) {
                             self.native_links.push(pair);
@@ -264,6 +266,25 @@ impl Sema {
                     });
                 }
             }
+        }
+    }
+
+    /// Whoever writes an `extern` block vouches for it with `unsafe` (Reference,
+    /// `items.extern.edition2024`).
+    fn check_extern_block(&mut self, block: &ExternBlock) {
+        if block.is_unsafe {
+            return;
+        }
+        let mut error = |span: Span, message: &str| {
+            self.errors.push(RustError::new(Phase::Sema, span, message));
+        };
+        if block.span.edition() >= Edition::E2024 {
+            error(block.span, "extern blocks must be unsafe");
+        }
+        for &span in &block.qualified {
+            let message = "items in `extern` blocks without an `unsafe` qualifier cannot have \
+                           safety qualifiers";
+            error(span, message);
         }
     }
 

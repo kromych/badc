@@ -10,7 +10,7 @@ use super::super::borrows::{Borrows, LoanId};
 use super::super::defs::{Def, DefId, Res};
 use super::super::extend::FinalBorrows;
 use super::super::ty::*;
-use super::control::{Exit, Return, To, Try};
+use super::control::{Dest, Exit, Return, To, Try};
 use super::scopes::{Kind, Scopes};
 use super::values::{Guard, Until};
 use super::*;
@@ -54,8 +54,11 @@ pub(in super::super) struct Builder<'u, 'a> {
     pub(super) guard: Guard,
     /// The variables of the arms whose guards are evaluated. These only read them.
     pub(super) guarded: Vec<LocalId>,
-    /// The type that the value of an expression will have, if it has a binder.
-    pub(super) expected: Option<(Key, Typed)>,
+    /// Where the value of an expression goes.
+    pub(super) expected: Option<(Key, Dest)>,
+    /// For a value that several ways give, by the point where they meet, where each of them has
+    /// made its own.
+    pub(super) meets: HashMap<Point, Vec<Point>>,
     /// The closures that have a parameter whose type has a binder.
     pub(super) hinted: Vec<u32>,
     /// Whether the variables that begin are parameters.
@@ -110,6 +113,7 @@ pub(in super::super) fn build<'u, 'a>(
         guarded: Vec::new(),
         hinted: Vec::new(),
         expected: None,
+        meets: HashMap::default(),
         is_given: false,
         taken: HashMap::default(),
     };
@@ -128,7 +132,7 @@ pub(in super::super) fn build<'u, 'a>(
     match decl.body {
         Body::Block(block) => {
             b.enter(Kind::Temporaries);
-            b.block(block, To::Caller)?;
+            b.block(block, To::Dest(Dest::Caller))?;
             b.leave();
         }
         Body::Value(e) => {

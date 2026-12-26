@@ -4,7 +4,7 @@
 use alloc::vec::Vec;
 
 use super::super::defs::Head;
-use super::super::flow::Typed;
+use super::super::flow::{Overloaded, Typed};
 use super::super::positions::Variance;
 use super::super::ty::*;
 use super::Borrows;
@@ -177,9 +177,13 @@ impl Borrows<'_, '_> {
             if self.unsizes(&from, to, mutable) {
                 return true;
             }
-            // `&T` becomes `&U` if `T: Deref<Target = U>`.
+            // `&T` becomes `&U` if `T: Deref<Target = U>`, and `&mut T` becomes `&mut U` if
+            // `T: DerefMut<Target = U>`.
             from = match self.cx.kind(from.ty) {
                 TyKind::Ref(is_mut, t) => {
+                    if mutable && !is_mut {
+                        self.not_mutable("a `&` reference");
+                    }
                     crossed.of.push((from.lives[0], is_mut));
                     self.behind(t, &from.lives[1..])
                 }
@@ -196,11 +200,22 @@ impl Borrows<'_, '_> {
                     if target.ty == from.ty || !self.is_normal(target.ty) {
                         return false;
                     }
+                    let by = Overloaded::Deref(from.ty);
+                    if mutable && !by.has_mutable(self.cx) {
+                        let what = by.describe(self.cx, true);
+                        self.not_mutable(&what);
+                    }
                     self.live(target)
                 }
             };
         }
         false
+    }
+
+    /// The target of a mutable reference is in what `what` names.
+    fn not_mutable(&mut self, what: &str) {
+        let message = alloc::format!("cannot borrow data in {what} as mutable");
+        self.error(self.lives.cause.span, message);
     }
 
     fn is_normal(&self, ty: Ty) -> bool {
@@ -235,34 +250,31 @@ impl Borrows<'_, '_> {
                 }
                 true
             }
-            (TyKind::Adt(i, x), TyKind::Adt(j, y)) if i == j && self.is_unsized_as(&x, &y) => {
-                let part = |s: &mut Self, a: &Live, b: &Live| {
-                    if !s.unsizes(a, b, mutable) {
-                        s.equate(a.ty, &a.lives, &b.lives);
-                    }
-                };
-                self.adt_becomes(i, (&x, from), (&y, to), part)
+            // The last field of a struct loses its size (Reference, `coerce.unsize.composite`).
+            (TyKind::Adt(i, x), TyKind::Adt(j, y))
+                if i == j && x != y && self.cx.probe(|cx| cx.unsize(from.ty, to.ty)) =>
+            {
+                let tails = (self.last_field(i, &x, from), self.last_field(i, &y, to));
+                self.adt_becomes(i, (&x, from), (&y, to), |_, _, _| {});
+                if let (Some(a), Some(b)) = tails {
+                    self.unsizes(&a, &b, mutable);
+                }
+                true
             }
             _ => false,
         }
     }
 
-    /// Whether a struct with the arguments `from` can become one with the arguments `to` by
-    /// losing the size of its last field.
-    fn is_unsized_as(&self, from: &[Arg], to: &[Arg]) -> bool {
-        let mut others = from.iter().zip(to).filter(|(a, b)| a != b);
-        others.all(|(a, b)| {
-            let (Some(a), Some(b)) = (a.ty(), b.ty()) else {
-                return false;
-            };
-            match (self.cx.kind(a), self.cx.kind(b)) {
-                (TyKind::Array(a, _), TyKind::Slice(b)) => a == b,
-                (TyKind::Slice(_) | TyKind::Str, TyKind::Dyn(_)) => false,
-                (_, TyKind::Dyn(_)) => true,
-                (TyKind::Adt(i, x), TyKind::Adt(j, y)) => i == j && self.is_unsized_as(&x, &y),
-                _ => false,
-            }
-        })
+    fn last_field(&mut self, id: AdtId, args: &Args, of: &Live) -> Option<Live> {
+        let info = self.cx.sema.adt_info(id);
+        let info = self.ok(info)?;
+        let fields = &info.variants.first()?.fields;
+        let index = fields.len().checked_sub(1)?;
+        let ty = self.cx.sema.tys.subst(fields[index].ty, args);
+        let ty = self.normal_ty(ty);
+        let of = self.typed(of);
+        let field = self.field_type(of, 0, index as u32, ty);
+        Some(self.live(field))
     }
 
     /// A trait object becomes one of a supertrait, or one with fewer auto traits.
@@ -394,6 +406,12 @@ impl Borrows<'_, '_> {
             }
         } else if from.ty == to.ty {
             self.flow(from.ty, &from.lives, &to.lives);
+        } else if let (TyKind::Ref(_, a), TyKind::Ptr(m, b)) = kinds
+            && matches!(self.cx.kind(a), TyKind::Array(t, _) if t == b)
+        {
+            // A reference to an array becomes a pointer to its first element.
+            let shape = self.shape(b).in_place(behind(m));
+            self.lives.flow(&shape, &from.lives[1..], &to.lives);
         } else {
             self.coerces(&from, &to);
         }

@@ -91,33 +91,12 @@ impl Builder<'_, '_> {
         index: Option<Operand>,
         span: Span,
     ) -> Place {
-        let mutable = mutable && self.has_mutable(by);
+        let mutable = mutable && by.has_mutable(self.cx);
         let receiver = self.borrowed(place, mutable, span);
         self.can_panic();
         let of = self.result_of_overloaded(by, receiver, index, (mutable, target), span);
         let to = self.target_of(of, target);
         Place::new(Root::Returned(by, self.at), of).step(Step::Deref, to)
-    }
-
-    /// Whether the type implements `DerefMut` or `IndexMut`.
-    fn has_mutable(&mut self, by: Overloaded) -> bool {
-        let (ty, name) = match by {
-            Overloaded::Deref(ty) => (ty, "DerefMut"),
-            Overloaded::Index(ty) => (ty, "IndexMut"),
-        };
-        let Some(trait_id) = self.cx.sema.core_trait_id("ops", name) else {
-            return false;
-        };
-        let impls = self.cx.sema.head_of(ty);
-        match impls {
-            Some(head) => !self
-                .cx
-                .sema
-                .impls_for(trait_id, Some(head), false)
-                .is_empty(),
-            // A bound tells it, which the type check has seen.
-            None => true,
-        }
     }
 
     pub(super) fn derefs(&mut self, place: Place, n: u32, mutable: bool, span: Span) -> Place {
@@ -207,9 +186,14 @@ impl Builder<'_, '_> {
             return self.place(e, mutable);
         }
         let is_promoted = self.is_promoted(e, mutable);
-        let value = self.walk(e)?;
+        let mut value = self.walk(e)?;
         if is_promoted {
             return Ok(self.new_slot(value, Until::EndOfProgram, e.span));
+        }
+        if mutable && self.is_on() {
+            // The place can have a supertype. A mutable borrow of it does not become another.
+            let ty = self.fresh(value.of.ty);
+            value = self.passed(value, Some(ty), e.span);
         }
         Ok(self.kept(value, e))
     }
@@ -247,7 +231,16 @@ impl Builder<'_, '_> {
             let value = self.made(to);
             return Ok(self.kept(value, e));
         }
-        self.place_or_value(e, mutable)
+        self.named_place(e, mutable)
+    }
+
+    /// The place that `e` names, or a place for its value, which a pattern is for.
+    pub(super) fn named_place(&mut self, e: &Expr, mutable: bool) -> Res<Place> {
+        let place = self.place_or_value(e, mutable)?;
+        if !self.is_on() && self.out.is_place(e) {
+            self.event(Event::Name(place.clone()), e.span);
+        }
+        Ok(place)
     }
 
     /// Uses the parts of `place` that a destructuring assignment to `lhs` stores.

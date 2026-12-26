@@ -9,13 +9,13 @@ use alloc::vec::Vec;
 use super::super::super::TraitId;
 use super::super::declared::ImplId;
 use super::super::defs::{DefId, Res};
-use super::super::lifetimes::{Demands, Longer, Lt, LtPred, LtTy};
+use super::super::lifetimes::{Demands, Longer, Lt, LtPred, LtTy, Outlives};
 use super::super::positions::{Shape, Variance};
 use super::super::select::{Answer, Selection, is_call};
 use super::super::ty::*;
 use super::Borrows;
 use super::closures::CalledBy;
-use super::lives::{Life, Live, Origin};
+use super::lives::{Life, Live, Origin, Why};
 use super::normal::Rest;
 use crate::rust::ast::{Family, FnKind};
 
@@ -122,14 +122,23 @@ impl Borrows<'_, '_> {
 
     /// Demands the bounds of a declaration for the arguments `args`.
     pub(super) fn demand(&mut self, demands: &Demands, args: &[Arg], given: &Given) {
-        for p in &demands.preds {
+        self.demand_all((&demands.preds, &demands.outlives), args, given);
+    }
+
+    pub(super) fn demand_all(
+        &mut self,
+        (preds, outlives): (&[LtPred], &[Outlives]),
+        args: &[Arg],
+        given: &Given,
+    ) {
+        for p in preds {
             if self.is_trivial(&p.pred) {
                 continue;
             }
             let goal = self.goal(p, args, given);
             self.prove(&goal);
         }
-        for o in &demands.outlives {
+        for o in outlives {
             // It is in the binder of a bound as well.
             let of = |s: &mut Self, lt: Lt| match lt {
                 Lt::Param(i) => given.lifetimes[i as usize],
@@ -317,6 +326,19 @@ impl Borrows<'_, '_> {
             let _ = cx.solve();
             Some(cx.infer.resolve_args(&mut cx.sema.tys, &args))
         })?;
+        if self.cx.sema.tys.args_have(&args, HAS_VAR) {
+            // TODO: remove this.
+            if std::env::var_os("BADC_BORROWS_GUESSES").is_some() {
+                let place = self.cx.sema.trait_impls[idx].block.span;
+                let place = self.cx.sema.sources.place(place).unwrap_or_default();
+                let at = self.cx.sema.sources.place(self.lives.cause.span);
+                let at = at.unwrap_or_default();
+                let of = self.cx.sema.show_ty(tr.self_ty());
+                std::eprintln!("borrows: GUESS impl {place} for {of} at {at}");
+            }
+            // The bounds do not tell all arguments here.
+            return None;
+        }
         let of = self.cx.sema.impl_lifetimes(ImplId::Trait(idx));
         let of = self.ok(of)?;
         let info = self.cx.sema.trait_impl(idx).ok()?;
@@ -449,9 +471,10 @@ impl Borrows<'_, '_> {
             lives: lives[..count].to_vec(),
         };
         self.hint(&callee, f, &lives[count..]);
-        let known = self.aliases.len();
+        let (known, cause) = (self.aliases.len(), self.lives.cause);
         self.assume_parameters(f, &lives[count..]);
         self.prove_signature(f, &callee, lives, variance);
+        self.lives.cause = cause;
         // The parameters are those of the bound.
         self.aliases.truncate(known);
     }
@@ -464,6 +487,9 @@ impl Borrows<'_, '_> {
         let Some(sig) = self.signature(callee, f.family, Some(&f.params), by) else {
             return;
         };
+        if let TyKind::FnDef(..) | TyKind::FnPtr(_) = self.cx.kind(callee.ty) {
+            self.lives.cause.why = Why::Callable;
+        }
         let mut at = callee.lives.len();
         for (&ty, param) in f.params.iter().zip(&sig.params) {
             let shape = self.shape(ty);
@@ -475,7 +501,10 @@ impl Borrows<'_, '_> {
             }
             at += count;
         }
-        let ret = self.finish(sig.gives);
+        let mut ret = self.finish(sig.gives);
+        if f.family == Family::Async {
+            ret = self.output_of_future(ret);
+        }
         if ret.ty == f.ret {
             let shape = self.shape(f.ret).in_place(variance);
             self.lives.flow(&shape, &ret.lives, &lives[at..]);
@@ -514,7 +543,9 @@ impl Borrows<'_, '_> {
                 let lives = self.decided_signature(&shape, &callee.lives, 0, &f.params);
                 Some(self.released(&shape, &lives, 1, 0, &f.params, f.ret))
             }
-            TyKind::Closure(id, _) => self.closure_signature(id, callee, family, by),
+            TyKind::Closure(id, _) => {
+                self.closure_signature(id, callee, (family, params.is_some()), by)
+            }
             TyKind::Ref(_, t) => {
                 let lives = callee.lives[1..].to_vec();
                 let by = CalledBy::Borrow(Some(callee.lives[0]));
@@ -526,32 +557,47 @@ impl Borrows<'_, '_> {
                 self.signature(&Live { ty, lives }, family, params, by)
             }
             _ => {
-                if let TyKind::Dyn(d) = self.cx.kind(callee.ty)
-                    && let Principal::Fn(_, types, _) = &d.principal
-                {
-                    let shape = self.shape(callee.ty);
-                    self.decided_signature(&shape, &callee.lives, 0, types);
+                let mut stated = self.stated_signature(callee, family, params)?;
+                if family == Family::Async {
+                    stated.gives = Gives::Is(self.future_of_call(callee, &stated.params, by));
                 }
-                let known = self.known_of(callee).into_iter();
-                let known = known.filter(|k| {
+                Some(stated)
+            }
+        }
+    }
+
+    /// What a bound on the type of the callee says about its parameters and its result, or the
+    /// output of its future.
+    pub(super) fn stated_signature(
+        &mut self,
+        callee: &Live,
+        family: Family,
+        params: Option<&[Ty]>,
+    ) -> Option<Signature> {
+        if let TyKind::Dyn(d) = self.cx.kind(callee.ty)
+            && let Principal::Fn(_, types, _) = &d.principal
+        {
+            let shape = self.shape(callee.ty);
+            self.decided_signature(&shape, &callee.lives, 0, types);
+        }
+        let known = self.known_of(callee).into_iter();
+        let known = known.filter(|k| {
                     matches!(&k.pred, Pred::Fn(f)
                         if f.family == family && f.params.len() == params.map_or(f.params.len(), <[Ty]>::len))
                 });
-                let known: Vec<Known> = known.collect();
-                let known = known.into_iter().find_map(|k| {
-                    let k = self.normalized_known(k)?;
-                    let fits = matches!(&k.pred, Pred::Fn(f)
+        let known: Vec<Known> = known.collect();
+        let known = known.into_iter().find_map(|k| {
+            let k = self.normalized_known(k)?;
+            let fits = matches!(&k.pred, Pred::Fn(f)
                         if f.callee == callee.ty && params.is_none_or(|p| f.params == p));
-                    fits.then_some(k)
-                })?;
-                let Pred::Fn(f) = &known.pred else {
-                    return None;
-                };
-                let shape = self.shape_of(&known.pred);
-                let first = self.count(f.callee);
-                Some(self.released(&shape, &known.lives, 0, first, &f.params, f.ret))
-            }
-        }
+            fits.then_some(k)
+        })?;
+        let Pred::Fn(f) = &known.pred else {
+            return None;
+        };
+        let shape = self.shape_of(&known.pred);
+        let first = self.count(f.callee);
+        Some(self.released(&shape, &known.lives, 0, first, &f.params, f.ret))
     }
 
     /// The signature whose lifetimes begin at `first`, with open ones for those that it binds.

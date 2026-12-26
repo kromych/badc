@@ -10,7 +10,8 @@ use super::super::resolve::has_attr;
 use super::super::{Sema, TraitId};
 use super::body::{Body, BodyDecl, BodyTypes};
 use super::defs::*;
-use super::ty::{AdtId, Args};
+use super::select::Cx;
+use super::ty::{AdtId, Args, Ty};
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hir::ExternFnId;
@@ -145,6 +146,17 @@ impl Sema {
         }
     }
 
+    /// What messages call the function `def`.
+    pub(super) fn kind_of_fn(&self, def: DefId) -> &'static str {
+        let def = self.def(def);
+        let first = self.fn_decl(def).and_then(|f| f.params.first());
+        match (def, first) {
+            (Def::Free(_) | Def::Extern(_), _) => "function",
+            (_, Some(FnParam::SelfParam { .. })) => "method",
+            _ => "associated function",
+        }
+    }
+
     /// The parameters and the body of `def`, if its declaration has a body.
     pub(crate) fn body_of(&self, def: Def) -> Option<(Rc<[FnParam]>, Body)> {
         if let Some(f) = self.fn_decl(def) {
@@ -182,6 +194,50 @@ impl Sema {
     }
 
     fn make_body_types(&mut self, def: DefId) -> Res<BodyTypes> {
+        self.with_body(def, |s, decl| s.check_body_types(decl))
+    }
+
+    /// The types of the values that the coroutine `id` can hold while it waits. None if the body
+    /// that makes it is being checked, and they are not known yet.
+    pub(super) fn held_by(&mut self, id: u32) -> Option<Rc<[Ty]>> {
+        let def = self.defs.closures.get(&id)?;
+        if let Some(held) = &def.held {
+            return Some(Rc::clone(held));
+        }
+        let owner = def.owner?;
+        let types = self.body_types(owner).ok()?;
+        let found = self.with_body(owner, |s, decl| {
+            let krate = Rc::clone(s.crate_of(decl.scope.mod_id));
+            let mut cx = Cx::new(s, &decl.preds);
+            cx.krate = Some(krate);
+            super::borrows::check(&mut cx, &types, decl).map(|_| ())
+        });
+        found.ok()?;
+        self.defs.closures.get(&id)?.held.clone()
+    }
+
+    /// Notes what the closure or coroutine `id` can hold while it waits. The body of an async
+    /// closure is that of two futures.
+    pub(super) fn set_held(&mut self, id: u32, held: Rc<[Ty]>) {
+        let of_closure = match self.defs.unnamed[id as usize].kind {
+            UnnamedKind::AsyncBody(closure) => self.defs.closures.get(&closure),
+            _ => None,
+        };
+        let futures = of_closure.and_then(|c| c.futures);
+        let ids = futures.map_or([id; 2], |f| [f.lent, f.owned]);
+        for id in ids {
+            if let Some(def) = self.defs.closures.get_mut(&id) {
+                Rc::make_mut(def).held = Some(Rc::clone(&held));
+            }
+        }
+    }
+
+    /// Calls `f` with the declaration of `def` and its body.
+    fn with_body<R>(
+        &mut self,
+        def: DefId,
+        f: impl FnOnce(&mut Self, &BodyDecl<'_>) -> Res<R>,
+    ) -> Res<R> {
         let Some((params, body)) = self.body_of(self.def(def)) else {
             let (name, span) = self.item_name(self.def(def));
             let message = alloc::format!("`{name}` has no body");
@@ -192,7 +248,7 @@ impl Sema {
             ));
         };
         let info = self.def_info(def)?;
-        self.check_body_types(&BodyDecl {
+        let decl = BodyDecl {
             scope: Rc::clone(&info.scope),
             preds: Rc::clone(&info.preds),
             def: Some(def),
@@ -200,7 +256,8 @@ impl Sema {
             sig: info.sig.clone(),
             opaques: info.opaques.clone(),
             body: &body,
-        })
+        };
+        f(self, &decl)
     }
 
     /// Checks every body that the crate being compiled declares, used or not, and evaluates its
@@ -222,6 +279,7 @@ impl Sema {
             if let Err(e) = checked {
                 errors.push(e.or_at(self.item_name(def).1));
             }
+            errors.append(&mut self.more_errors);
         }
         for e in self.check_type_constants() {
             let is_same = |f: &RustError| (f.span, &f.message) == (e.span, &e.message);
@@ -327,6 +385,7 @@ impl Sema {
         &mut self,
         of: fn(&Self, usize) -> bool,
     ) -> Vec<RustError> {
+        let checks_lifetimes = self.config.checks_borrows;
         let mut errors = Vec::new();
         let plain = self.plain_types.keys().map(|&id| AdtId::Plain(id));
         let generic =
@@ -335,30 +394,45 @@ impl Sema {
         for id in types {
             if self.adt_decl(id).is_ok_and(|d| of(self, d.mod_id)) {
                 errors.extend(self.check_type_declaration(id));
+                if checks_lifetimes {
+                    errors.extend(self.field_lifetime_errors(id));
+                }
             }
         }
         for i in 0..self.trait_impls.len() {
             if of(self, self.trait_impls[i].mod_id) {
                 errors.extend(self.check_trait_header(i));
+                if checks_lifetimes {
+                    errors.extend(self.impl_lifetime_errors(i));
+                }
             }
         }
         for i in 0..self.generic_impls.len() {
             if of(self, self.generic_impls[i].mod_id) {
                 errors.extend(self.check_inherent_header(i));
+                if checks_lifetimes {
+                    errors.extend(self.inherent_bound_errors(i));
+                }
             }
         }
         for i in 0..self.traits.len() {
             if of(self, self.traits[i].mod_id) {
                 errors.extend(self.check_trait_declaration(TraitId(i as u32)));
+                if checks_lifetimes {
+                    errors.extend(self.trait_bound_errors(TraitId(i as u32)));
+                }
             }
         }
         for (def, mod_id) in self.all_items() {
             if of(self, mod_id) {
                 let id = self.def_id(def);
                 errors.extend(self.check_signature(id));
+                if checks_lifetimes {
+                    errors.extend(self.item_bound_errors(id));
+                }
             }
         }
-        if self.config.checks_borrows {
+        if checks_lifetimes {
             errors.extend(self.lifetime_errors(of));
         }
         errors.sort_by_key(|e| e.span.start());

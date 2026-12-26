@@ -2,6 +2,8 @@
 //!
 //! A case is `== name`, the program, and `-- prints` with the output, or `-- error` with the
 //! line, the column, and the start of the message of the first error, or `*` for any place.
+//! `-- errors` lists all lines with errors, each with one of its errors; the column and the
+//! message can be `*`.
 //! `-- tests` and arguments stand before the output of the program that runs the tests of the
 //! source, one at a time, without the times and the numbers of threads.
 //! Other crates can come before the program: `-- crate name`, or `-- macros name` for one of
@@ -25,6 +27,7 @@ const TIME_LIMIT: Duration = Duration::from_secs(60);
 enum Expected {
     Prints(String),
     Error(String),
+    Errors(Vec<String>),
     /// The arguments, and the output.
     Tests(String, String),
 }
@@ -79,6 +82,10 @@ fn case(text: &str) -> Case {
             ("program", _) => program = Some(format!("{text}\n")),
             ("prints", _) => expected = Some(Expected::Prints(text.trim_end().to_string())),
             ("error", _) => expected = Some(Expected::Error(text.trim_end().to_string())),
+            ("errors", _) => {
+                let lines = text.trim_end().lines().map(String::from);
+                expected = Some(Expected::Errors(lines.collect()));
+            }
             ("tests", args) => {
                 expected = Some(Expected::Tests(
                     args.to_string(),
@@ -163,6 +170,55 @@ fn first_error(messages: &str, source: &Path) -> Option<String> {
     let message = first.split_once(": ")?.1;
     let place = lines.find_map(|l| l.trim_start().strip_prefix("--> "))?;
     Some(format!("{} {message}", place.strip_prefix(&source)?))
+}
+
+/// All errors with a place in the source, in the same form.
+fn all_errors(messages: &str, source: &Path) -> Vec<String> {
+    let source = format!("{}:", source.display());
+    let mut found = Vec::new();
+    let mut message = None;
+    for line in messages.lines() {
+        if let Some((place, text)) = line
+            .strip_prefix(&source)
+            .and_then(|l| l.split_once(": error: "))
+        {
+            found.push(format!("{place} {text}"));
+        } else if line.starts_with("error") {
+            message = line.split_once(": ").map(|(_, text)| text);
+        } else if let Some(place) = line.trim_start().strip_prefix("--> ")
+            && let (Some(place), Some(text)) = (place.strip_prefix(&source), message.take())
+        {
+            found.push(format!("{place} {text}"));
+        }
+    }
+    found
+}
+
+/// The line, the column, and the message.
+fn parts(error: &str) -> (&str, &str, &str) {
+    let (place, message) = error.split_once(' ').unwrap_or((error, "*"));
+    let (line, column) = place.split_once(':').unwrap_or((place, "*"));
+    (line, column, message)
+}
+
+/// What differs between the errors that a program has to have and those that are found.
+fn compare_errors(want: &[String], found: &[String]) -> Result<(), String> {
+    let is_one = |want: &str, found: &str| {
+        let (want, found) = (parts(want), parts(found));
+        want.0 == found.0
+            && (want.1 == "*" || want.1 == found.1)
+            && (want.2 == "*" || found.2.starts_with(want.2))
+    };
+    let missing = want.iter().filter(|w| !found.iter().any(|f| is_one(w, f)));
+    let missing = missing.map(|w| format!("  missing: {w}"));
+    let is_wanted = |f: &&String| want.iter().any(|w| parts(w).0 == parts(f).0);
+    let others = found.iter().filter(|f| !is_wanted(f));
+    let others = others.map(|f| format!("  not expected: {f}"));
+    let wrong: Vec<String> = missing.chain(others).collect();
+    match wrong.is_empty() {
+        true => Ok(()),
+        false => Err(wrong.join("\n")),
+    }
 }
 
 /// What a program of tests prints, without what differs from run to run.
@@ -277,6 +333,10 @@ fn check(case: &Case, dir: &Path, number: usize) -> Result<(), String> {
                     return Err(format!("expected the error\n  {want}\nfound\n  {found}"));
                 }
             }
+            Expected::Errors(want) => {
+                let errors = compare_errors(want, &all_errors(&messages, &source));
+                errors.map_err(|e| format!("the errors differ\n{e}"))?;
+            }
             Expected::Prints(_) | Expected::Tests(..) if !ok => return Err(messages),
             Expected::Tests(args, want) => {
                 let mut tests = Command::new(&program);
@@ -357,5 +417,5 @@ fn every_file_is_a_topic() {
     assert_eq!(names, TOPICS);
 }
 
-topics!(assembly auto_traits bounds closures constants crates declarations drops expressions function_types generics impls imports inference layouts library
+topics!(assembly auto_traits borrows bounds closures constants crates declarations drops expressions function_types generics impls imports inference layouts library lifetimes
     macros moves names opaque_types panics patterns testing threads tokens trait_objects unsafety unwinding variadic well_formed);

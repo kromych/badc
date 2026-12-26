@@ -191,7 +191,8 @@ pub fn analyze_graph(graph: CrateGraph, opts: &CompileOptions) -> Result<HirProg
         freestanding: opts.freestanding,
         overflow_checks: opts.debug_assertions,
         unwinds: opts.unwinds && !opts.freestanding,
-        checks_borrows: std::env::var_os("BADC_RUST_BORROWS").is_some(),
+        // TODO: remove the switch.
+        checks_borrows: std::env::var_os("BADC_RUST_BORROWS").is_none_or(|v| v != "off"),
     };
     let sources = Rc::clone(&graph.sources);
     if opts.target.is_wasm() {

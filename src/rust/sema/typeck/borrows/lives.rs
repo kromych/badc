@@ -111,6 +111,8 @@ pub(super) enum Origin {
     OfType(u32),
     /// One of the closure whose body it is.
     Slot(Slot),
+    /// This one of the body around the closure. Only that body knows what it is.
+    Outer(Life),
     /// One that all outlive in what the `impl Trait` type with this index stands for.
     Hidden(u32),
     /// Every lifetime: what holds for this one holds for all. It is made for the binders of this
@@ -129,8 +131,16 @@ pub(super) enum Origin {
 pub(in super::super) enum Why {
     /// The function or closure returns it.
     Returned,
+    /// A closure returns it that has to be callable as a bound says.
+    ReturnedInside,
     /// It is a parameter.
     Given,
+    /// A call takes it, or demands something of what it takes.
+    Called,
+    /// A function has to be callable as a bound or a pointer says.
+    Callable,
+    /// The source writes the type.
+    Written,
     Other,
 }
 
@@ -160,6 +170,8 @@ pub(super) struct Flow {
     pub longer: Life,
     pub shorter: Life,
     pub cause: Cause,
+    /// The associated or `impl Trait` type that outlives something if this holds.
+    pub alias: Option<Ty>,
 }
 
 pub(super) struct Lives {
@@ -311,6 +323,7 @@ impl Lives {
                 longer,
                 shorter,
                 cause,
+                alias: None,
             });
         }
     }

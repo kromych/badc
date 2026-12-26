@@ -83,7 +83,7 @@ impl Sema {
             UnnamedKind::Closure => "closure",
             UnnamedKind::AsyncClosure => "async closure",
             UnnamedKind::AsyncBlock => "async block",
-            UnnamedKind::AsyncBody => "async closure body",
+            UnnamedKind::AsyncBody(_) => "async closure body",
         }
     }
 
@@ -100,13 +100,27 @@ impl Sema {
     }
 
     /// The `impl Trait` type with these bounds.
-    fn show_opaque(&self, bounds: &[Pred]) -> String {
+    pub(super) fn show_opaque(&self, bounds: &[Pred]) -> String {
         let sized = self.defs.lang.as_ref().and_then(|l| l.sized);
         let of_itself = |ty: Ty| matches!(self.tys.kind(ty), TyKind::Opaque(..));
-        let mut shown = Vec::new();
+        let mut shown: Vec<String> = Vec::new();
         let mut is_sized = false;
         for p in bounds {
             match p {
+                // It is one of the trait before it.
+                Pred::Proj(of, ty)
+                    if let TyKind::Proj(_, name, args) = self.tys.kind(*of)
+                        && args[0].ty().is_some_and(of_itself)
+                        && let Some(last) = shown.last_mut() =>
+                {
+                    let end = if last.ends_with('>') {
+                        last.pop().map(|_| ", ")
+                    } else {
+                        Some("<")
+                    };
+                    *last += end.unwrap_or_default();
+                    *last += &alloc::format!("{} = {}>", self.tys.name(*name), self.show_ty(*ty));
+                }
                 Pred::Trait(t) if Some(t.trait_id) == sized => is_sized = true,
                 Pred::Trait(t) if of_itself(t.self_ty()) => shown.push(self.show_trait(t)),
                 Pred::Fn(f) if of_itself(f.callee) => {
@@ -126,6 +140,8 @@ impl Sema {
         }
         if !is_sized {
             shown.push(String::from("?Sized"));
+        } else if shown.is_empty() {
+            shown.push(String::from("Sized"));
         }
         alloc::format!("impl {}", shown.join(" + "))
     }
@@ -295,6 +311,7 @@ impl<'a> Lower<'a> {
                     return self.assoc_ty(&q.self_ty, &q.assoc, &q.args, te.span);
                 };
                 let mark = self.mark();
+                let in_expr = core::mem::take(&mut self.in_expr);
                 let self_ty = self.ty(&q.self_ty)?;
                 let self_lts = self.noted(mark);
                 let trait_id = self.trait_id(path, te.span)?;
@@ -307,6 +324,7 @@ impl<'a> Lower<'a> {
                     return self.err(te.span, alloc::format!("{msg} `{name}` in trait `{path}`"));
                 }
                 let tr = TraitRef { trait_id, args };
+                self.in_expr = in_expr;
                 return self.projection(&tr, &q.assoc, &q.args, te.span);
             }
             TypeExprKind::Path { segs, args } => return self.path(segs, args, te.span),
@@ -802,6 +820,7 @@ impl<'a> Lower<'a> {
         span: Span,
     ) -> Res<Ty> {
         let mark = self.mark();
+        let in_expr = core::mem::take(&mut self.in_expr);
         let ty = self.ty(owner)?;
         let self_lts = self.noted(mark);
         let Some(of) = owner.as_ident() else {
@@ -855,6 +874,7 @@ impl<'a> Lower<'a> {
         match &found[..] {
             [(tr, lts)] => {
                 self.note(lts);
+                self.in_expr = in_expr;
                 self.projection(tr, name, args, span)
             }
             [] => {
@@ -1015,7 +1035,7 @@ impl<'a> Lower<'a> {
                         _ => {
                             let ty = self.ty(te)?;
                             let lts = self.noted(mark);
-                            self.demand(Pred::Proj(proj, ty), lts, out);
+                            self.demand(Pred::Proj(proj, ty), lts, a.span, out);
                             continue;
                         }
                     },
@@ -1023,7 +1043,7 @@ impl<'a> Lower<'a> {
                 let lts = self.noted(mark);
                 self.bounds((proj, &lts), list, out)?;
             }
-            self.demand(Pred::Trait(tr), own, out);
+            self.demand(Pred::Trait(tr), own, b.span, out);
             self.unbind(names);
         }
         Ok(())
@@ -1058,7 +1078,7 @@ impl<'a> Lower<'a> {
             ret,
         };
         let lts = self.noted(mark);
-        self.demand(pred.into_pred(), lts, out);
+        self.demand(pred.into_pred(), lts, fb.span, out);
         self.unbind(names);
         Ok(())
     }
@@ -1066,7 +1086,7 @@ impl<'a> Lower<'a> {
     /// Adds that `ty` is `Sized`.
     pub fn sized(&mut self, (ty, lts): (Ty, &[Lt]), out: &mut Vec<Pred>) {
         if let Some(pred) = self.sema.sized_bound(ty) {
-            self.demand(pred, lts.to_vec(), out);
+            self.demand(pred, lts.to_vec(), Span::DUMMY, out);
         }
     }
 }

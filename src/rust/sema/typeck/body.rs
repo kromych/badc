@@ -591,24 +591,23 @@ impl Checker<'_> {
                 return Err(RustError::new(Phase::Sema, span, msg));
             }
         }
-        let mut errors = super::moves::check(&mut self.cx, &out, &flow).into_iter();
-        // TODO: report all errors of a body.
-        if let Some(first) = errors.next() {
-            return Err(first);
-        }
+        let mut errors = super::moves::check(&mut self.cx, &out, &flow);
+        let has_moves = !errors.is_empty();
         for (callee, kind) in calls {
             if let Some(c) = out.calls.get_mut(&callee) {
                 c.kind = kind;
             }
         }
-        self.cx.pending = core::mem::take(&mut self.cx.waiting);
-        self.solve()?;
-        if self.cx.sema.config.checks_borrows {
-            // TODO: remove the mode that only shows the errors.
-            let is_shown = std::env::var_os("BADC_RUST_BORROWS").is_some_and(|v| v == "show");
+        // TODO: remove the mode that only shows the errors.
+        let is_shown = std::env::var_os("BADC_RUST_BORROWS").is_some_and(|v| v == "show");
+        let is_own = self.cx.sema.modules[decl.scope.mod_id].crate_root == 0;
+        let is_checked = self.cx.sema.config.checks_borrows && (is_own || is_shown);
+        // Whether another thread can take a future depends on what it holds while it waits.
+        let is_asked = !flow.waits.is_empty() && !self.cx.waiting.is_empty();
+        if is_checked || is_asked {
             let cx = &mut self.cx;
             let mut check = std::panic::AssertUnwindSafe(|| super::borrows::check(cx, &out, decl));
-            let errors = match is_shown {
+            let found = match is_shown {
                 true => std::panic::catch_unwind(check).unwrap_or_else(|_| {
                     std::eprintln!(
                         "borrows: PANIC in {:?}",
@@ -618,15 +617,28 @@ impl Checker<'_> {
                 })?,
                 false => check.0()?,
             };
-            for e in errors {
-                if !is_shown {
-                    return Err(e);
-                }
+            if is_checked && !is_shown {
+                errors.extend(found.iter().cloned());
+            }
+            for e in found.iter().filter(|_| is_checked && is_shown) {
                 let sources = &self.cx.sema.sources;
                 let place = sources.place(e.span).unwrap_or_default();
                 let line = sources.line(e.span).unwrap_or_default();
                 std::eprintln!("borrows: BODY {} ({place}) | {}", e.message, line.trim());
             }
+        }
+        self.cx.pending = core::mem::take(&mut self.cx.waiting);
+        // What a closure does with its captures tells more than the trait that it does not have.
+        if !has_moves {
+            errors.extend(self.solve().err());
+        }
+        errors.sort_by_key(|e| e.span.start());
+        let mut errors = errors.into_iter();
+        if let Some(first) = errors.next() {
+            if is_own {
+                self.cx.sema.more_errors.extend(errors);
+            }
+            return Err(first);
         }
         Ok(out)
     }

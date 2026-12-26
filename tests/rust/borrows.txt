@@ -1,0 +1,1389 @@
+== loans of variables and temporaries
+#![allow(warnings)]
+mod p1 { fn a() -> &'static u8 { let x = 1u8; &x } }
+mod p2 { fn a() -> &'static u8 { let x = 1u8; let r = &x; r } }
+mod p3 { fn a() -> Vec<&'static u8> { let x = 1u8; vec![&x] } }
+mod p4 { fn a() -> &'static str { let s = String::new(); s.as_str() } }
+mod p5 { fn a() -> &'static str { String::new().as_str() } }
+mod p6 { fn a(x: u8) -> &'static u8 { &x } }
+mod p7 { fn a<'a>(x: &'a u8) -> &'static u8 { x } }
+mod p8 { fn a<'a, 'b>(x: &'a u8, y: &'b u8) -> &'a u8 { y } }
+mod p9 { fn a() { let r; { let x = 1u8; r = &x; } println!("{r}"); } }
+mod p10 { fn a() { let r: &String; r = &String::new(); println!("{r}"); } }
+mod p11 { fn a() { let r = String::new().as_str(); println!("{r}"); } }
+mod p12 { fn a() { let mut x = 1; let r = &mut x; x = 2; println!("{r}"); } }
+mod p13 { fn a() { let mut x = 1; let r = &mut x; let s = &x; println!("{r}{s}"); } }
+mod p14 { fn a() { let mut x = 1; let r = &mut x; let s = &mut x; println!("{r}{s}"); } }
+mod p15 { fn a() { let mut x = 1; let r = &x; let s = &mut x; println!("{r}{s}"); } }
+mod p16 { fn a() { let mut x = 1; let r = &mut x; let s = x; println!("{r}{s}"); } }
+mod p17 { fn a() { let x = String::new(); let r = &x; let s = x; println!("{r}{s}"); } }
+mod p18 { fn a() { let x = String::new(); let r = &x; drop(x); println!("{r}"); } }
+mod p19 { fn a() { let mut v = vec![1]; let r = &v[0]; v.push(2); println!("{r}"); } }
+mod p20 { fn a() { let mut v = vec![1]; for x in &v { v.push(*x); } } }
+mod p21 { fn a() { let mut x = 1; let c = || x += 1; x = 2; let mut c = c; c(); } }
+mod p22 { fn a() { let mut x = 1; let mut c = || x += 1; println!("{x}"); c(); } }
+mod p23 { fn a() { let mut x = 1; let mut c = || x += 1; let mut d = || x += 2; c(); d(); } }
+mod p24 { fn a() -> impl Fn() -> u8 { let x = 1u8; || x } }
+mod p25 { fn a() -> Box<dyn Fn() -> u8> { let x = 1u8; Box::new(|| x) } }
+mod p26 { fn a() { let x = 1u8; std::thread::spawn(|| println!("{x}")); } }
+mod p27 { fn a() { let mut s = String::new(); let mut c = || &mut s; c(); } }
+mod p28 { fn a(v: &mut Vec<&'static u8>) { let x = 1u8; v.push(&x); } }
+mod p29 { fn a<'a>(v: &mut Vec<&'a u8>, x: &u8) { v.push(x); } }
+mod p30 { fn a(x: &u8) { std::thread::spawn(move || println!("{x}")); } }
+mod p31 { fn a() { let mut x = Some(1); match x { Some(ref a) if { x = None; true } => println!("{a}"), _ => {} } } }
+mod p32 { fn a() { let mut x = (1, 2); let r = &mut x.0; let s = &x.1; *r = *s; x.0 = 3; } }
+mod p33 { fn a(x: &mut Vec<u8>) { let r = &x[..]; x.clear(); println!("{r:?}"); } }
+mod p34 { fn a() { let mut x = 1; let r = &x; x += 1; println!("{r}"); } }
+mod p35 { fn a() { let b = Box::new(1); let r = &*b; drop(b); println!("{r}"); } }
+mod p36 { struct S<'a>(&'a mut u8); impl Drop for S<'_> { fn drop(&mut self) {} } fn a() { let mut x = 1; let s = S(&mut x); x = 2; } }
+mod p37 { struct S<'a>(&'a mut u8); fn a() { let mut x = 1; let s = S(&mut x); x = 2; } }
+mod p38 { fn a<'a>(x: &'a mut &'static u8, y: &'a u8) { *x = y; } }
+mod p39 { fn f<F: for<'a> Fn(&'a u8) -> &'a u8>(f: F) {} fn a<'b>(y: &'b u8) { f(move |x| y); } }
+mod p40 { fn a() { let mut v = vec![String::new()]; let r = &mut v; let first = &r[0]; v.clear(); println!("{first}"); } }
+fn main() {}
+-- errors
+2:47 cannot return reference to local variable `x`
+3:59 cannot return value referencing local variable `x`
+4:52 cannot return value referencing local variable `x`
+5:58 cannot return value referencing local variable `s`
+6:35 cannot return value referencing temporary value
+7:39 cannot return reference to function parameter `x`
+8:47 lifetime may not live long enough
+9:57 lifetime may not live long enough
+10:45 `x` does not live long enough
+11:41 temporary value dropped while borrowed
+12:28 temporary value dropped while borrowed
+13:51 cannot assign to `x` because it is borrowed
+14:59 cannot borrow `x` as immutable because it is also borrowed as mutable
+15:59 cannot borrow `x` as mutable more than once at a time
+16:55 cannot borrow `x` as mutable because it is also borrowed as immutable
+17:59 cannot use `x` because it was mutably borrowed
+18:63 cannot move out of `x` because it is borrowed
+19:60 cannot move out of `x` because it is borrowed
+20:56 cannot borrow `v` as mutable because it is also borrowed as immutable
+21:55 cannot borrow `v` as mutable because it is also borrowed as immutable
+22:54 cannot assign to `x` because it is borrowed
+23:69 cannot borrow `x` as immutable because it is also borrowed as mutable
+24:70 cannot borrow `x` as mutable more than once at a time
+25:52 closure may outlive the current function, but it borrows `x`, which is owned by the current function
+26:65 closure may outlive the current function, but it borrows `x`, which is owned by the current function
+27:52 closure may outlive the current function, but it borrows `x`, which is owned by the current function
+28:62 captured variable cannot escape `FnMut` closure body
+29:64 `x` does not live long enough
+30:51 explicit lifetime required in the type of `x`
+31:26 borrowed data escapes outside of function
+32:68 cannot assign to `x` because it is borrowed
+34:51 cannot borrow `*x` as mutable because it is also borrowed as immutable
+35:47 cannot assign to `x` because it is borrowed
+36:59 cannot move out of `b` because it is borrowed
+37:126 cannot assign to `x` because it is borrowed
+39:57 lifetime may not live long enough
+40:91 lifetime may not live long enough
+41:88 cannot borrow `v` as mutable more than once at a time
+== loans in statements, loops, and parts of values
+#![allow(warnings)]
+mod p1 { fn a(m: &mut std::collections::HashMap<u8, u8>) -> &mut u8 { if m.contains_key(&1) { return m.get_mut(&1).unwrap(); } m.insert(1, 2); m.get_mut(&1).unwrap() } }
+mod p2 { fn a(v: &mut Vec<u8>) -> &u8 { v.push(1); &v[0] } }
+mod p3 { struct L { n: Option<Box<L>>, v: u8 } fn last(mut l: &mut L) -> &mut u8 { while l.n.is_some() { l = l.n.as_mut().unwrap(); } &mut l.v } }
+mod p4 { struct L { n: Option<Box<L>>, v: u8 } fn last(l: &mut L) -> &mut L { let mut c = l; while let Some(ref mut n) = c.n { c = n; } c } }
+mod p5 { fn a() { let mut v = vec![1, 2]; let (x, y) = v.split_at_mut(1); x[0] = y[0]; v.push(3); } }
+mod p6 { fn a() { let mut x = 1; { let r = &mut x; *r = 2; } x = 3; let s = &x; println!("{s}"); } }
+mod p7 { fn a(x: &mut (u8, u8)) { let a = &mut x.0; let b = &mut x.1; std::mem::swap(a, b); } }
+mod p8 { fn a(x: &mut [u8; 2]) { let [a, b] = x; std::mem::swap(a, b); } }
+mod p9 { fn a(x: &mut [u8]) { if let [a, .., b] = x { std::mem::swap(a, b); } } }
+mod p10 { fn a(x: &mut [u8]) { if let [a, rest @ ..] = x { rest[0] = *a; *a = 1; } } }
+mod p11 { fn a(x: &mut [u8]) { let a = &mut x[0]; let b = &mut x[1]; std::mem::swap(a, b); } }
+mod p12 { fn a() { let mut s = String::from("a"); let t = s.as_str().to_string(); s.push_str(&t); } }
+mod p13 { fn a() { let mut v = vec![1]; v.push(v.len()); let n = v.len(); v[n - 1] = 2; } }
+mod p14 { fn a() { let mut v = vec![1]; let c = |x: &i32| *x > 0; v.retain(c); v.sort_by(|a, b| b.cmp(a)); } }
+mod p15 { fn a() { let x = 5; let c = move || x + 1; let d = c; println!("{} {}", c(), d()); } }
+mod p16 { fn a() { let mut n = 0; let mut c = || { n += 1; n }; c(); c(); println!("{n}"); } }
+mod p17 { fn a() { let mut n = 0; (0..3).for_each(|i| n += i); println!("{n}"); } }
+mod p18 { fn a(s: &str) -> Vec<&str> { s.split(' ').filter(|w| !w.is_empty()).collect() } }
+mod p19 { fn a<'a>(s: &'a str, t: &str) -> &'a str { if s.starts_with(t) { &s[t.len()..] } else { s } } }
+mod p20 { fn a() -> Box<dyn Fn(u8) -> u8> { let k = 3; Box::new(move |x| x + k) } }
+mod p21 { fn a() -> impl Iterator<Item = u8> { let v = vec![1u8, 2]; v.into_iter().map(|x| x + 1) } }
+mod p22 { fn a(v: &[u8]) -> impl Iterator<Item = u8> + '_ { v.iter().map(|x| x + 1) } }
+mod p23 { fn a<'a>(v: &'a [String]) -> impl Iterator<Item = &'a str> + 'a { v.iter().map(|x| x.as_str()) } }
+mod p24 { fn a() { let s = String::from("x"); let r: &str = &s; let t = std::thread::scope(|sc| sc.spawn(|| r.len()).join().unwrap()); println!("{t}"); } }
+mod p25 { struct P<'a> { s: &'a str, i: usize } impl<'a> P<'a> { fn next(&mut self) -> &'a str { let r = &self.s[self.i..]; self.i += 1; r } } fn a(p: &mut P<'_>) { let x = p.next(); let y = p.next(); println!("{x}{y}"); } }
+mod p26 { struct P<'a> { s: &'a str, i: usize } impl<'a> P<'a> { fn next(&mut self) -> &str { let r = &self.s[self.i..]; self.i += 1; r } } fn a(p: &mut P<'_>) { let x = p.next(); let y = p.next(); println!("{x}{y}"); } }
+mod p27 { fn a() { let mut o = Some(3); if let Some(x) = &mut o { *x += 1; } match o { Some(ref mut x) if *x > 1 => *x = 0, _ => o = None } println!("{o:?}"); } }
+mod p28 { fn a() { let mut a = [1, 2, 3]; for i in 0..3 { a[i] = a[(i + 1) % 3]; } let [x, y, _] = &mut a; std::mem::swap(x, y); } }
+mod p29 { fn a() { let r: &'static [i32] = &[1, 2]; let o: &'static Option<String> = &None; println!("{r:?}{o:?}"); } }
+mod p30 { const X: i32 = 4; fn a() -> &'static i32 { &X } fn b() -> &'static str { "x" } fn c() -> &'static (i32, &'static str) { &(1, "x") } }
+mod p31 { fn a() -> &'static mut [u8] { &mut [] } }
+mod p32 { fn a() -> &'static mut u8 { &mut 1 } }
+mod p33 { fn a() -> &'static String { &String::new() } }
+mod p34 { fn a() -> &'static std::cell::Cell<u8> { &std::cell::Cell::new(1) } }
+mod p35 { fn a() -> &'static i32 { &(1 + 2) } }
+mod p36 { fn a(x: i32) -> &'static i32 { &(x + 2) } }
+mod p37 { fn a() -> &'static fn() { &(b as fn()) } fn b() {} }
+mod p38 { fn a() { let x: &dyn Fn(&u8) -> u8 = &|b| *b; let y = 1; println!("{}", x(&y)); } }
+mod p39 { fn a(f: fn(&u8) -> &u8) { let x = 1; let y; { let z = 2; y = *f(&z); } println!("{}{}", f(&x), y); } }
+mod p40 { fn a(f: fn(&u8) -> &u8) { let y; { let z = 2; y = f(&z); } println!("{y}"); } }
+mod p41 { fn a() { let mut v: Vec<&str> = Vec::new(); { let s = String::from("a"); v.push(&s); } println!("{v:?}"); } }
+mod p42 { fn a() { let mut v: Vec<&str> = Vec::new(); { let s = String::from("a"); v.push(&s); } } }
+mod p43 { fn a() { let v: Vec<&str>; { let s = String::from("a"); v = vec![&s]; println!("{v:?}"); } } }
+mod p44 { fn a() { let c = std::cell::RefCell::new(1); let r = c.borrow(); drop(r); let mut w = c.borrow_mut(); *w = 2; } }
+mod p45 { fn a() -> usize { let c = std::cell::RefCell::new(vec![1]); c.borrow().len() } }
+mod p46 { fn a() -> u8 { let m = std::sync::Mutex::new(1u8); *m.lock().unwrap() } }
+fn main() {}
+-- errors
+12:59 cannot borrow `x[_]` as mutable more than once at a time
+27:189 cannot borrow `*p` as mutable more than once at a time
+33:39 cannot return reference to temporary value
+34:39 cannot return reference to temporary value
+35:52 cannot return reference to temporary value
+37:42 cannot return reference to temporary value
+41:63 `z` does not live long enough
+42:91 `s` does not live long enough
+== borrows in opaque types and futures
+#![allow(warnings)]
+mod p1 { fn a<'a>(x: &'a u8) -> impl Fn() -> u8 + 'a { move || *x } }
+mod p2 { fn a<'a>(x: &'a u8) -> impl Fn() -> u8 + 'static { move || *x } }
+mod p3 { fn a<'a, 'b>(x: &'a u8, y: &'b u8) -> impl Sized + use<'a> { (x, y) } }
+mod p4 { fn a(x: &u8) -> impl Sized { x } }
+mod p5 { fn a(x: &u8) -> impl Sized { let y = 1; (x, &y) } }
+mod p6 { async fn a(x: &u8) -> &u8 { x } }
+mod p7 { async fn a(x: &u8) -> &u8 { let y = 1; &y } }
+mod p8 { async fn b(x: &u8) {} async fn a() { let y = 1; b(&y).await; let mut z = 2; let f = b(&z); z = 3; f.await; } }
+mod p9 { async fn b(x: &u8) {} async fn a() { let y = 1; b(&y).await; let mut z = 2; let f = b(&z); f.await; z = 3; } }
+mod p10 { fn a() -> impl Future<Output = u8> { let x = 1; async { x } } }
+mod p11 { fn a() -> impl Future<Output = u8> { let x = 1; async move { x } } }
+mod p12 { fn a() { let mut v = vec![1]; let c = |x| v.push(x); v.push(1); c(2); } }
+mod p13 { fn a() { let mut v = vec![1]; let mut c = |x| v.push(x); c(2); v.push(1); } }
+mod p14 { fn a() { let v = vec![1]; let c = || v.len(); let d = || v.len(); c(); d(); drop(v); } }
+mod p15 { fn a() { let v = vec![1]; let c = || v.len(); drop(v); c(); } }
+mod p16 { fn a() { let mut x = 1; let p = &raw mut x; let r = &p; unsafe { *p = 2; } println!("{r:?}"); } }
+mod p17 { fn a() { let mut x = 1; let p = &raw mut x; x = 3; unsafe { *p = 2; } } }
+mod p18 { union U { a: u8, b: u8 } fn a() { let mut u = U { a: 1 }; unsafe { let r = &mut u.a; u.b = 2; *r = 1; } } }
+mod p19 { struct S { a: String, b: String } fn a(mut s: S) { let r = &s.a; s.b = String::new(); println!("{r}"); } }
+mod p20 { struct S { a: String, b: String } fn a(s: S) { let r = &s.a; drop(s.b); println!("{r}"); } }
+mod p21 { struct S { a: String, b: String } fn a(s: S) { let r = &s.a; drop(s); println!("{r}"); } }
+mod p22 { fn a(b: Box<(String, String)>) { let r = &b.0; let s = b.1; println!("{r}{s}"); } }
+mod p23 { fn a(mut b: Box<u8>) { let r = &mut *b; b = Box::new(1); *r = 2; } }
+mod p24 { fn a(mut b: Box<u8>) { let r = &*b; let c = b; println!("{r}{c}"); } }
+mod p25 { fn a<'a>(mut b: &'a mut u8, c: &'a mut u8) -> &'a mut u8 { let r = &mut *b; b = c; *b = 1; r } }
+mod p26 { fn a<'a>(b: &mut &'a mut u8) -> &'a mut u8 { &mut **b } }
+mod p27 { fn a<'a>(b: &mut &'a u8) -> &'a u8 { &**b } }
+mod p28 { fn a<'a>(b: &&'a mut u8) -> &'a u8 { &**b } }
+mod p29 { fn a(v: &mut Vec<String>) { for s in v.iter_mut() { s.push('a'); } for s in v.iter() { if s.is_empty() { v.clear(); } } } }
+mod p30 { fn a(v: &mut Vec<String>) { for s in v.iter() { if s.is_empty() { v.clear(); break; } } } }
+mod p31 { fn a(v: &mut Vec<String>) { let mut i = 0; while let Some(s) = v.get(i) { if s.is_empty() { v.remove(i); } else { i += 1; } } } }
+mod p32 { fn a() { let mut s = String::from("a b"); let w = s.split(' ').next(); s.clear(); println!("{w:?}"); } }
+mod p33 { fn a() { let mut s = String::from("a b"); let w = s.split(' ').next().map(|x| x.len()); s.clear(); println!("{w:?}"); } }
+mod p34 { fn a(x: Option<&mut u8>) { if let Some(y) = x { *y = 1; } } }
+mod p35 { fn a(x: &mut Option<u8>) { if let Some(y) = x.as_mut() { *y = 1; } if let Some(y) = x { *y = 1; x.take(); } } }
+mod p36 { fn a(x: &mut Option<u8>) { if let Some(y) = x { x.take(); *y = 1; } } }
+mod p37 { struct N { next: Option<Box<N>> } fn a(mut n: &mut N) { loop { match n.next { Some(ref mut m) => n = m, None => break } } n.next = None; } }
+mod p38 { struct N { next: Option<Box<N>> } fn a(n: &mut Option<Box<N>>) { let mut c = n; while let Some(m) = c { c = &mut m.next; } *c = None; } }
+mod p39 { use std::collections::HashMap; fn a(m: &mut HashMap<u8, String>) { let e = m.entry(1).or_default(); e.push('a'); m.insert(2, String::new()); } }
+mod p40 { use std::collections::HashMap; fn a(m: &mut HashMap<u8, String>) { let e = m.entry(1).or_default(); m.insert(2, String::new()); e.push('a'); } }
+mod p41 { trait T { fn f<'a>(&'a self, x: &'a u8) -> &'a u8; } impl T for u8 { fn f<'a>(&'a self, x: &'a u8) -> &'a u8 { if *self > *x { self } else { x } } } }
+mod p42 { fn a<T>(x: T) -> Box<dyn std::any::Any> { Box::new(x) } }
+mod p43 { fn a<T: 'static>(x: T) -> Box<dyn std::any::Any> { Box::new(x) } }
+mod p44 { fn a<'a, T: std::fmt::Debug>(x: &'a T) -> Box<dyn std::fmt::Debug + 'a> { Box::new(x) } }
+mod p45 { fn a<'a, T: std::fmt::Debug>(x: T) -> Box<dyn std::fmt::Debug + 'a> { Box::new(x) } }
+mod p46 { struct R<'a, T>(&'a T); fn a<'a, T>(x: &'a T) -> R<'a, T> { R(x) } }
+mod p47 { fn a<'a, 'b>(x: &'a &'b u8) -> &'a u8 { *x } }
+mod p48 { fn a<'a, 'b>(x: &'a &'b u8) -> &'b u8 { *x } }
+mod p49 { fn a<'a, 'b>(x: &'a &'b u8) -> &'b u8 where 'a: 'b { *x } }
+mod p50 { fn a<'a, 'b>(x: &'a mut &'b u8, y: &'a u8) { *x = y; } }
+mod p51 { fn a<'a, 'b: 'a>(x: &mut &'a u8, y: &'b u8) { *x = y; } }
+fn main() {}
+-- errors
+3:61 lifetime may not live long enough
+4:71 hidden type for `impl Sized` captures lifetime that does not appear in bounds
+6:* *
+8:49 cannot return reference to local variable `y`
+9:101 cannot assign to `z` because it is borrowed
+11:59 async block may outlive the current function, but it borrows `x`, which is owned by the current function
+13:64 cannot borrow `v` as mutable more than once at a time
+16:62 cannot move out of `v` because it is borrowed
+17:76 cannot assign to `*p` because it is borrowed
+19:96 cannot assign to `u.b` because it is borrowed
+22:77 cannot move out of `s` because it is borrowed
+24:51 cannot assign to `b` because it is borrowed
+25:55 cannot move out of `b` because it is borrowed
+27:56 explicit lifetime required in the type of `b`
+29:48 explicit lifetime required in the type of `b`
+30:116 cannot borrow `*v` as mutable because it is also borrowed as immutable
+33:82 cannot borrow `s` as mutable because it is also borrowed as immutable
+37:59 cannot borrow `*x` as mutable more than once at a time
+41:111 cannot borrow `*m` as mutable more than once at a time
+43:53 the parameter type `T` may not live long enough
+46:81 the parameter type `T` may not live long enough
+51:56 lifetime may not live long enough
+== borrows in callbacks and cells
+#![allow(warnings)]
+mod p1 { fn a(b: &[u8], f: &mut dyn FnMut(&[u8]) -> Result<bool, ()>) -> Result<bool, ()> { let n = &b[1..]; f(n)?; let m = vec![1u8]; f(&m)?; f(n) } }
+mod p2 { fn a<K, V>(m: &std::collections::HashMap<K, (V, u8)>, f: &mut dyn FnMut(&K, &V, u8)) { for (k, v) in m.iter() { f(k, &v.0, v.1); } } }
+mod p3 { trait Mc<'t>: Sized { type P: Copy + 't; fn st<'a>(e: &'a mut E<'t, Self>) -> &'a mut Vec<Self::P>; } struct E<'t, M: Mc<'t>> { m: M, t: &'t u8 } impl<'t, M: Mc<'t>> E<'t, M> { fn s(&mut self) -> &mut Vec<M::P> { M::st(self) } fn l(&mut self) -> &mut M::P { self.s().last_mut().expect("x") } } }
+mod p4 { trait At: Copy + 'static {} trait F { type O: At; } struct I; impl I { fn v<T: 'static>(&self) {} } fn a<T: F>(i: &I) { i.v::<(T::O, T::O)>(); } }
+mod p5 { trait R<'d>: 'd + Copy { fn r(self) -> &'d [u8]; } struct W<'d, 'f, R1: R<'d>> { f: &'f u8, r: R1, m: std::marker::PhantomData<&'d ()> } struct X<'d, R1: R<'d>> { r: R1, m: std::marker::PhantomData<&'d ()> } impl<'d, R1: R<'d>> X<'d, R1> { fn a<'f>(&self, f: &'f u8) -> W<'d, 'f, R1> { W { f, r: self.r, m: std::marker::PhantomData } } } }
+mod p6 { struct V<F>(F); trait Vis<'t> { fn vp(&mut self, p: &'t u8); } impl<'t, F: FnMut(&'t u8, u8)> Vis<'t> for V<F> { fn vp(&mut self, p: &'t u8) { (self.0)(p, 1) } } struct B<'t>(Vec<&'t u8>); fn a<'t>(b: &B<'t>, s: &mut Vec<u8>) { let mut v = V(|p: &'t u8, c| s.push(*p + c)); for x in &b.0 { v.vp(x); } } }
+mod p7 { struct Sh<T>(Vec<T>); struct It<'a, T> { s: Option<std::slice::Iter<'a, T>>, p: std::slice::Iter<'a, Sh<T>> } impl<'a, T: 'a> Iterator for It<'a, T> { type Item = &'a T; fn next(&mut self) -> Option<&'a T> { loop { if let Some(i) = self.s.as_mut().and_then(|s| s.next()) { return Some(i); } if let Some(p) = self.p.next() { self.s = Some(p.0.iter()); continue; } return None; } } } }
+mod p8 { struct Q<'t> { d: std::collections::HashMap<u8, &'t u8> } fn a<'t>(q: &mut Q<'t>, k: u8, v: &'t u8) -> &'t u8 { match q.d.entry(k) { std::collections::hash_map::Entry::Vacant(e) => { e.insert(v); v } std::collections::hash_map::Entry::Occupied(e) => *e.get() } } }
+mod p9 { struct M<'a>(&'a mut u8); impl<'a> M<'a> { fn b(&mut self) -> M<'_> { M(self.0) } } fn g(m: M<'_>) {} fn a(mut m: M<'_>) { g(m.b()); g(m.b()); g(m); } }
+mod p10 { struct M<'a, 'b>(&'a mut u8, &'b u8); impl<'a, 'b> M<'a, 'b> { fn p<R>(&mut self, f: impl FnOnce(&mut M<'_, 'b>) -> R) -> R { let mut m = M(self.0, self.1); f(&mut m) } } fn a<'b>(m: &mut M<'_, 'b>) -> &'b u8 { m.p(|m| { *m.0 += 1; m.1 }) } }
+mod p11 { fn a<'a>(c: &std::cell::Cell<Option<&'a str>>, s: &'a str) { c.set(Some(s)); let t = c.get(); c.set(t); } }
+mod p12 { fn a(x: &mut dyn Iterator<Item = u8>) -> u8 { let mut s = 0; for i in &mut *x { s += i; } b(x); b(x); s } fn b(x: &mut dyn Iterator<Item = u8>) {} }
+mod p13 { fn a(w: &mut dyn std::fmt::Write) -> std::fmt::Result { b(w)?; b(&mut *w)?; w.write_str("x") } fn b(w: &mut dyn std::fmt::Write) -> std::fmt::Result { w.write_char('a') } }
+mod p14 { fn a(v: Vec<Box<dyn Fn(&str) -> usize>>) -> usize { let s = String::from("a"); v.iter().map(|f| f(&s)).sum() } }
+mod p15 { fn a<'a>(v: &'a [u8], f: impl Fn(&'a u8) -> bool) -> Option<&'a u8> { v.iter().find(|x| f(x)) } }
+mod p16 { fn a<T, F>(v: &mut Vec<T>, mut f: F) where F: FnMut(&mut T) -> bool { let mut i = 0; while i < v.len() { if f(&mut v[i]) { v.remove(i); } else { i += 1; } } } }
+mod p17 { fn a() { let s = String::from("abc"); let mut it = s.chars().peekable(); while let Some(c) = it.next() { if let Some(&d) = it.peek() { if c == d { it.next(); } } } } }
+mod p18 { fn a(s: &str) -> String { let mut o = String::new(); let mut cs = s.char_indices(); while let Some((i, c)) = cs.next() { if c == 'a' { o.push_str(&s[i..]); break; } } o } }
+mod p19 { struct T { l: Option<Box<T>>, r: Option<Box<T>>, k: u8 } impl T { fn ins(&mut self, k: u8) { let mut t = self; loop { let n = if k < t.k { &mut t.l } else { &mut t.r }; match n { Some(b) => t = b, None => { *n = Some(Box::new(T { l: None, r: None, k })); return; } } } } } }
+mod p20 { struct P<'a> { b: &'a [u8] } impl<'a> P<'a> { fn n(&mut self) { self.b = &[][..]; } fn m(&mut self, x: Option<&'a [u8]>) { self.b = x.unwrap_or(&[][..]); } } }
+mod p21 { enum V { N, S(String) } impl Default for &V { fn default() -> Self { const D: V = V::N; &D } } }
+mod p22 { enum V { N, S(String) } impl Default for &V { fn default() -> Self { const D: V = V::S(String::new()); &D } } }
+mod p23 { struct C(std::cell::Cell<u8>); fn a() -> &'static C { const D: C = C(std::cell::Cell::new(1)); &D } }
+mod p24 { fn a() -> &'static Option<std::cell::Cell<u8>> { const D: Option<std::cell::Cell<u8>> = None; &D } }
+mod p25 { fn a(l: &mut Vec<u8>, i: Option<usize>) -> Option<&mut u8> { i.and_then(move |x| l.get_mut(x)) } }
+mod p26 { fn a(l: &mut Vec<u8>) { let mut c = move |x: usize| l.get_mut(x); c(1); } }
+mod p27 { fn a(l: Vec<u8>, i: Option<usize>) -> Option<&'static u8> { i.and_then(move |x| l.get(x)) } }
+mod p28 { fn e<R>(f: impl FnOnce(&[&[u8]]) -> R) -> R { f(&[]) } fn a(mut d: &mut [u8]) { e(move |s| { for s in s { d[..s.len()].copy_from_slice(s); d = &mut d[s.len()..]; } }); } }
+mod p29 { fn e<R>(mut f: impl FnMut(&[&[u8]]) -> R) -> R { f(&[]) } fn a(mut d: &mut [u8]) { e(move |s| { for s in s { d[..s.len()].copy_from_slice(s); d = &mut d[s.len()..]; } }); } }
+mod p30 { fn e<R>(mut f: impl FnMut(&[&[u8]]) -> R) -> R { f(&[]) } fn a(mut d: &mut [u8]) { e(move |s| { for s in s { let t = std::mem::take(&mut d); d = &mut t[s.len()..]; } }); } }
+mod p31 { struct Ct<'d>(&'d str); struct Rd<'a, 'd: 'a>(&'a Ct<'d>); struct Sq<'a, 'd> { i: std::slice::Iter<'a, Ct<'d>>, c: usize } trait Se<'d> { fn de(self, r: impl Dz<'d>); } trait Dz<'d> {} impl<'a, 'd> Dz<'d> for Rd<'a, 'd> {} impl<'a, 'd> Sq<'a, 'd> { fn n<V: Se<'d>>(&mut self, s: V) { match self.i.next() { Some(v) => { self.c += 1; s.de(Rd(v)) } None => {} } } } }
+mod p32 { struct Pn<I: Iterator> { b: Vec<I::Item>, i: I } impl<I: Iterator> Pn<I> { fn peek(&mut self) -> Option<&I::Item> { self.b.first() } fn pn<F: FnOnce(&I::Item) -> bool>(&mut self, accept: F) -> Option<u8> { self.peek().filter(|item| accept(item))?; self.i.next(); None } } }
+mod p33 { struct Sg<T, F: FnMut(&mut T)> { d: F, v: T } impl<T, F: FnMut(&mut T)> Drop for Sg<T, F> { fn drop(&mut self) { (self.d)(&mut self.v) } } struct R { n: u8 } impl R { fn pr<'a, A>(&self, a: &'a A) -> Result<Sg<Self, impl FnMut(&mut Self) + 'a>, ()> { Ok(Sg { v: R { n: self.n }, d: move |_| { let _ = a; } }) } fn rs<A>(&mut self, a: &A, h: &dyn Fn(&mut Self, usize) -> u64) -> Result<(), ()> { let mut t = self.pr(a)?; let x = h(self, 1); std::mem::swap(self, &mut t.v); Ok(()) } } }
+mod p34 { struct Cm { a: Option<u8> } impl Cm { fn st(&mut self) -> impl Future<Output = u8> + Send + 'static { async { 1 } } async fn o(mut self) -> u8 { let s = self.st(); let a = self.a.take(); s.await } } }
+mod p35 { struct Bf([u8; 4]); impl Bf { fn new() -> Bf { Bf([0; 4]) } fn f(&mut self, x: u8) -> &str { "" } } fn a(f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { match 1 { 1 => write!(f, "{}", Bf::new().f(1)), _ => Ok(()) } } fn b() -> String { format!("{}", std::env::current_dir().unwrap().to_str().unwrap()) } }
+fn main() {}
+-- errors
+23:114 cannot return reference to temporary value
+24:106 cannot return reference to temporary value
+27:63 captured variable cannot escape `FnMut` closure body
+28:91 *
+30:153 *
+== pointers to functions
+#![allow(warnings)]
+mod p1 { type R = Result<(), Box<dyn std::error::Error>>; fn a(f: &mut dyn FnMut(&[u8]) -> R) -> R { f(&[1u8].iter().copied().collect::<Vec<_>>())?; f(&[2u8].iter().copied().collect::<Vec<_>>())?; Ok(()) } }
+mod p2 { type R = std::io::Result<()>; fn a(f: &mut dyn FnMut(&[u8]) -> R) -> std::io::Result<bool> { const P: &[u8] = b"a"; f(&P.iter().copied().collect::<Vec<_>>())?; Ok(true) } }
+mod p3 { type R = std::io::Result<()>; fn h(b: &[u8], f: &mut dyn FnMut(&[u8]) -> R) -> std::io::Result<bool> { Ok(true) } fn a(b: &[u8], f: &mut dyn FnMut(&[u8]) -> R) -> std::io::Result<bool> { if b.len() > 1 { h(b, f).or(Ok(false)) } else { Ok(false) } } }
+mod p4 { fn a<K, V, I: Copy>(v: &Vec<(K, V, I)>, n: fn() -> K, g: fn(&K) -> Option<(V, I)>, f: &mut dyn FnMut(&K, &V, I)) { for _ in v { let key = n(); let value = g(&key).unwrap(); f(&key, &value.0, value.1); } } }
+mod p5 { use std::sync::Arc; struct O { b: *const [u8], o: Arc<dyn Send + Sync> } fn a<T: Send + Sync + 'static, F: FnOnce(&T) -> Result<&[u8], E>, E>(o: T, s: F) -> Result<O, E> { let o = Arc::new(o); let b = s(&*o)?; Ok(O { b, o }) } }
+mod p6 { fn t(p: *const u8, v: Vec<u8>) {} fn a() { let v = vec![1u8]; let r = &v[0]; t(r, v); } }
+mod p7 { fn t(p: &u8, v: Vec<u8>) {} fn a() { let v = vec![1u8]; let r = &v[0]; t(r, v); } }
+mod p8 { fn m<'x>(o: Option<&'x Vec<u8>>) -> &'x [u8] { &o.map_or(&[][..], |x| &x[..]) } }
+mod p9 { fn m<'x>(o: Option<&'x [u8]>) -> &'x [u8] { &o.unwrap_or_default() } }
+mod p10 { fn m<'x>(o: Option<&'x [u8]>) -> &'x [u8] { let r: &[u8] = { &o.unwrap_or_default() }; r } }
+mod p11 { struct P { f: for<'t> fn(&'t u8, Option<&'t Vec<u8>>) -> &'t [u8] } fn a() -> P { P { f: |_, o| { &o.map_or(&[][..], |x| &x[..]) } } } }
+mod p12 { struct B { d: Vec<u8>, r: extern "C" fn(B, usize) -> B } fn a(s: &mut B, b: B) { *s = (b.r)(b, 1); } }
+mod p13 { struct B { d: Vec<u8>, r: Box<dyn Fn(B, usize) -> B> } fn a(s: &mut B, b: B) { *s = (b.r)(b, 1); } }
+mod p14 { use std::marker::PhantomData; use std::cell::RefCell; trait Cx: Sized { type Ty: Copy; type S: Clone; } struct Pat<C: Cx> { t: C::Ty, s: Option<C::S>, v: Vec<Pat<C>> } struct Ar<T> { c: RefCell<Vec<T>> } impl<T> Ar<T> { fn new() -> Self { Ar { c: RefCell::new(Vec::new()) } } fn al(&self, t: T) -> &T { todo!() } } struct Rc1<'p, 't> { a: &'p Ar<Pat<Rc1<'p, 't>>>, t: &'t str } impl<'p, 't> Cx for Rc1<'p, 't> { type Ty = &'t str; type S = u8; } fn a<'t>(t: &'t str) { let ar = Ar::new(); let c = Rc1 { a: &ar, t }; c.a.al(Pat { t, s: None, v: vec![] }); } }
+mod p15 { use std::marker::PhantomData; use std::cell::RefCell; trait Cx: Sized { type Ty; } struct D<'t>(&'t str); impl Drop for D<'_> { fn drop(&mut self) {} } struct Pat<C: Cx> { t: C::Ty, v: Vec<Pat<C>> } struct Ar<T> { c: RefCell<Vec<T>> } impl<T> Ar<T> { fn new() -> Self { Ar { c: RefCell::new(Vec::new()) } } fn al(&self, t: T) -> &T { todo!() } } struct Rc1<'p, 't> { a: &'p Ar<Pat<Rc1<'p, 't>>>, t: &'t str } impl<'p, 't> Cx for Rc1<'p, 't> { type Ty = D<'p>; } fn a<'t>(t: &'t str) { let ar = Ar::new(); let c = Rc1 { a: &ar, t }; c.a.al(Pat { t: D(""), v: vec![] }); } }
+mod p16 { use std::borrow::Borrow; use std::marker::PhantomData; struct SCx<'l> { c: &'l str } struct FCx<'l, 't> { s: SCx<'l>, t: &'t str } impl<'l, 't> Borrow<SCx<'l>> for FCx<'l, 't> { fn borrow(&self) -> &SCx<'l> { &self.s } } struct G<'l, T: Borrow<SCx<'l>>>(T, PhantomData<SCx<'l>>); type C<'l, 't> = G<'l, FCx<'l, 't>>; impl<'l, T: Borrow<SCx<'l>>> std::ops::Deref for G<'l, T> { type Target = T; fn deref(&self) -> &T { &self.0 } } impl<'l, 't> C<'l, 't> { fn df(&self, n: &str) -> &'l str { self.s.c } } fn a<'l, 't>(cx: &C<'l, 't>, n: &str) -> &'l str { let f = cx.df(n); f } fn b<'l>(cx: &C<'l, '_>, n: &str) -> &'l str { cx.df(n) } }
+mod p17 { fn k(a: u8) -> u8 { let new = match (a, Some(a)) { (x @ 1, Some(y @ 1..=3)) | (y @ 2, Some(x)) => x + y, (x @ (3 | 4), _) => x, (x, y) => y.unwrap() }; new } }
+mod p18 { fn k(a: String, b: String) -> String { let new = match (a, b) { (x, y) if x.len() > 1 => x, (ref x, ref y) if y.len() > 2 => x.clone(), (_, y) => y }; new } }
+mod p19 { trait Tr<'a> { type A; type B; fn m(&self) -> Self::B; } struct S<'x>(&'x str); impl<'x, 'a> Tr<'a> for S<'x> { type A = u8; type B = &'x str; fn m(&self) -> Self::B { self.0 } } }
+mod p20 { use std::mem; struct Bl<'f, A, R, C>(std::marker::PhantomData<(A, R, C, &'f u8)>, C); fn g<'f, R, C: Fn() -> R + 'f>() -> unsafe extern "C" fn() { unsafe extern "C" fn inv<'f, R, C>(b: *mut Bl<'f, (), R, C>) -> R where C: Fn() -> R + 'f { unsafe { ((*b).1)() } } unsafe { mem::transmute::<unsafe extern "C" fn(*mut Bl<'f, (), R, C>) -> R, unsafe extern "C" fn()>(inv) } } }
+mod p21 { fn h<'a, T: 'a>(x: &'a T) -> &'a T { x } fn f<T>(t: &T) { let g = h; g(t); let p: fn(&T) -> &T = |x| x; p(t); } }
+mod p22 { fn h<'a, T: 'a>(x: &'a T) -> &'a T { x } fn f<T>(t: &T) { let p: fn(&T) -> &T = h; p(t); } }
+mod p23 { struct S<'a>(&'a u8); impl<'a> S<'a> { fn m(x: &'a u8) -> S<'a> { S(x) } fn n(x: S<'a>) {} } fn f() { let g: for<'x> fn(&'x u8) -> S<'x> = S::m; let y = 1; g(&y); S::n(S(&y)); let k = S::n; k(S(&y)); } }
+mod p24 { use std::collections::HashMap; trait En<'t> { fn sh(&mut self) -> &mut HashMap<&'t str, usize>; } fn e<'t, E: En<'t>, T, M: for<'b> Fn(&'b mut E) -> &'b mut HashMap<T, usize>>(e: &mut E, v: &T, c: M) { c(e); } fn a<'t, E: En<'t>>(x: &mut E, v: &&'t str) { e(x, v, En::sh); } }
+mod p25 { struct Sl<T, C>(Vec<Option<T>>, C); struct It<'a, T, C>(std::slice::Iter<'a, Sl<Option<T>, C>>); impl<'a, T, C: Clone + 'a> Iterator for It<'a, T, C> where T: 'a { type Item = &'a T; fn next(&mut self) -> Option<&'a T> { None } } struct U<'a, T, C: Clone> { s: Option<It<'a, T, C>>, p: std::slice::Iter<'a, Vec<Sl<Option<T>, C>>> } impl<'a, T, C: Clone> Iterator for U<'a, T, C> { type Item = &'a T; fn next(&mut self) -> Option<Self::Item> { loop { if let Some(i) = self.s.as_mut().and_then(|s| s.next()) { return Some(i); } if let Some(p) = self.p.next() { self.s = Some(It(p.iter())); } else { return None; } } } } }
+mod p26 { struct W<'a>(&'a u8); fn f() { let g: for<'x> fn(&'x u8) -> W<'x> = W; }  }
+mod p27 { struct W<'a>(&'a u8); fn f(v: &[u8]) -> Vec<W<'_>> { v.iter().map(W).collect() } }
+mod p28 { fn k<'a>(x: &'a u8, y: &'a u8) -> &'a u8 { x } fn f() { let g = k; let a = 1; { let b = 2; g(&a, &b); } let p: for<'x> fn(&'x u8, &'x u8) -> &'x u8 = k; } }
+mod p29 { fn h<'a, T: 'a + ?Sized>(x: &'a T) {} fn f() { let g = h; let a = 1; { let b = 2; g(&b); } g(&a); } }
+mod p30 { fn h<'a: 'a>(x: &'a u8) {} fn f() { let g = h; let a = 1; let r = &a; g(r); { let b = 2; g(&b); } } }
+mod p31 { fn h<'a>() -> &'a str { "" } fn f() -> &'static str { let g = h; let p: fn() -> &'static str = h; g() } }
+mod p32 { fn h<'a>() {} fn f() { let p: fn() = h; let q: for<'x> fn() = h; } }
+fn main() {}
+-- errors
+8:86 cannot move out of `v` because it is borrowed
+14:101 cannot move out of `b` because it is borrowed
+16:533 `ar` does not live long enough
+23:91 mismatched types
+24:150 mismatched types
+27:79 mismatched types
+30:95 `b` does not live long enough
+== objects, unsized structs, and dereferences
+#![allow(warnings)]
+mod p1 { use std::borrow::Borrow; use std::ops::Deref; use std::marker::PhantomData; struct SCx<'l> { c: &'l str } struct FCx<'l, 't> { s: SCx<'l>, t: &'t str } impl<'l> Borrow<SCx<'l>> for FCx<'l, '_> { fn borrow(&self) -> &SCx<'l> { &self.s } } impl<'l, 't> Deref for FCx<'l, 't> { type Target = SCx<'l>; fn deref(&self) -> &SCx<'l> { &self.s } } struct G<'l, T: Borrow<SCx<'l>>>(T, PhantomData<SCx<'l>>); impl<'l, T: Borrow<SCx<'l>>> Deref for G<'l, T> { type Target = T; fn deref(&self) -> &T { &self.0 } } type C<'l, 't> = G<'l, FCx<'l, 't>>; fn ds<'l>(cx: &SCx<'l>, n: &str, t: &'l str) -> &'l str { t } fn a<'l, 't>(cx: &C<'l, 't>, n: &str, t: &'l str) -> &'l str { let f = ds(cx, n, t); f } }
+mod p2 { use std::ops::Deref; struct SCx<'l> { c: &'l str } struct FCx<'l, 't> { s: SCx<'l>, t: &'t str } impl<'l, 't> Deref for FCx<'l, 't> { type Target = SCx<'l>; fn deref(&self) -> &SCx<'l> { &self.s } } fn ds<'l>(cx: &SCx<'l>, n: &str, t: &'l str) -> &'l str { t } fn a<'l, 't>(cx: &FCx<'l, 't>, n: &str, t: &'l str) -> &'l str { let f = ds(cx, n, t); f } }
+mod p3 { use std::ops::Deref; struct G<T>(T); impl<T> Deref for G<T> { type Target = T; fn deref(&self) -> &T { &self.0 } } fn ds<'l>(cx: &std::cell::Cell<&'l str>, t: &'l str) -> &'l str { t } fn a<'l, 't>(cx: &G<G<std::cell::Cell<&'l str>>>, t: &'l str) -> &'l str { let f = ds(cx, t); f } }
+mod p4 { trait P<'d> { fn n(&self) -> &'d str; } struct F<'d>(&'d str); impl<'d> P<'d> for F<'d> { fn n(&self) -> &'d str { self.0 } } fn a<'d>(f: &F<'d>) -> &'d str { f.n() } fn b<'d, T: P<'d>>(f: &T) -> &'d str { f.n() } }
+mod p5 { use std::borrow::Borrow; use std::ops::Deref; use std::marker::PhantomData; struct SCx<'l> { c: &'l str } struct FCx<'l, 't> { s: G<'l, SCx<'l>>, t: &'t str } impl<'l> Borrow<SCx<'l>> for FCx<'l, '_> { fn borrow(&self) -> &SCx<'l> { &self.s.0 } } impl<'l, 't> Deref for FCx<'l, 't> { type Target = G<'l, SCx<'l>>; fn deref(&self) -> &Self::Target { &self.s } } struct G<'l, T: Borrow<SCx<'l>>>(T, PhantomData<SCx<'l>>); impl<'l, T: Borrow<SCx<'l>>> Deref for G<'l, T> { type Target = T; fn deref(&self) -> &T { &self.0 } } type C<'l, 't> = G<'l, FCx<'l, 't>>; fn ds<'l>(cx: &G<'l, SCx<'l>>, n: &str, t: &'l str) -> &'l str { t } fn a<'l, 't>(cx: &C<'l, 't>, n: &str, t: &'l str) -> &'l str { let f = ds(cx, n, t); f } }
+mod p6 { struct W<T: ?Sized>(u8, T); fn a<'x>(w: &'x W<[u8; 3]>) -> &'x W<[u8]> { w } fn b<'x, 'y: 'x>(w: &'x W<[&'y str; 3]>) -> &'x W<[&'x str]> { w } fn c<'x, 'y>(w: &'x W<&'y str>) -> &'x W<dyn std::fmt::Debug + 'y> { w } }
+mod p7 { struct W<T: ?Sized>(u8, T); fn c<'x, 'y>(w: &'x W<&'y str>) -> &'x W<dyn std::fmt::Debug + 'static> { w } }
+mod p8 { struct W<T: ?Sized>(u8, T); fn c<'x, 'y>(w: &'x mut W<[&'y str; 2]>) -> &'x mut W<[&'static str]> { w } }
+mod p9 { use std::sync::Arc; trait Mr {} type R<'c> = Result<Box<dyn Mr + 'c>, ()>; struct Ex<'a>(&'a mut u8); type F = for<'c> fn(&'c mut Ex<'_>, u8) -> R<'c>; trait Tt {} impl<F: 'static> Tt for F where F: for<'c> Fn(&'c mut Ex<'_>, u8) -> R<'c> {} fn e1<'c>(e: &'c mut Ex<'_>, s: u8) -> R<'c> { Err(()) } fn reg(k: Arc<dyn Tt + Sync + Send>) {} fn f() { reg(Arc::new(e1 as F)) } }
+mod p10 { use std::sync::Arc; trait Lse { } struct Ex<'a> { r: &'a mut dyn Lse, o: Option<&'a (dyn Lse + 'a)> } trait Tt {} impl<F: 'static> Tt for F where F: for<'c> Fn(&'c mut Ex<'_>, u8) -> &'c u8 {} fn e1<'c>(e: &'c mut Ex<'_>, s: u8) -> &'c u8 { todo!() } fn reg(k: Arc<dyn Tt + Sync + Send>) {} fn f() { reg(Arc::new(e1 as for<'c> fn(&'c mut Ex<'_>, u8) -> &'c u8)); reg(Arc::new(e1)) } }
+mod p11 { trait Mr: std::any::Any {} type R<'c> = Box<dyn Mr + 'c>; fn e1<'c>(e: &'c mut u8) -> R<'c> { todo!() } fn k<F: for<'c> Fn(&'c mut u8) -> R<'c>>(f: F) {} fn f() { k(e1); k(e1 as for<'c> fn(&'c mut u8) -> R<'c>) } }
+mod p12 { use std::sync::Arc; use std::any::Any; trait Lse {} trait Mr { fn m(self: Box<Self>) -> u8 { 1 } } enum Er<T, U> { R(T), S(U) } type R<'c> = Er<Box<dyn Mr + 'c>, ()>; struct Ex<'a> { r: &'a mut dyn Lse, o: Option<&'a (dyn Lse + 'a)> } type F = for<'c> fn(&'c mut Ex<'_>, u8) -> R<'c>; trait Tt: Any { fn e<'c, 'a: 'c>(&'a self, e: &'c mut Ex<'_>, s: u8) -> R<'c>; } impl<F: 'static> Tt for F where F: for<'c> Fn(&'c mut Ex<'_>, u8) -> R<'c> { fn e<'c, 'a: 'c>(&'a self, e: &'c mut Ex<'_>, s: u8) -> R<'c> { self(e, s) } } fn e1<'c>(e: &'c mut Ex<'_>, s: u8) -> R<'c> { todo!() } enum K { L(Arc<dyn Tt + Sync + Send>) } fn f() { let k = K::L(Arc::new(e1 as F)); let mut g = |n: u8, k| {}; g(1, K::L(Arc::new(e1 as F))); } }
+mod p13 { fn e(x: &u8) -> &'static u8 { &1 } fn k<F: for<'a> Fn(&'a u8) -> &'a u8>(f: F) {} fn f() { let p: for<'a> fn(&'a u8) -> &'a u8 = e; k(p); k(|x| e(x)); } }
+mod p14 { fn e(x: &u8) -> &'static u8 { &1 } fn k<F: for<'a> Fn(&'a u8) -> &'a u8>(f: F) {} fn f() { k(e); } }
+mod p15 { fn e(x: &'static u8) {} fn k<F: for<'a> Fn(&'a u8)>(f: F) {} fn f() { let p: for<'a> fn(&'a u8) = e; } }
+mod p16 { fn e(x: &'static u8) {} fn k<'x, F: Fn(&'x u8)>(f: F, x: &'x u8) {} fn f(y: &u8) { k(e, &1); } }
+mod p17 { fn e(x: &u8) {} fn k<'x, F: Fn(&'x u8)>(f: F, x: &'x u8) {} fn f(y: &u8) { k(e, y); let p: fn(&'static u8) = e; k(p, &1); let q: fn(&'static u8) = p; } }
+mod p18 { use std::sync::LazyLock; use std::collections::HashMap; type C = fn(&str) -> bool; type D = fn(&str) -> Result<Option<&str>, u8>; static M: LazyLock<HashMap<&'static str, (C, D)>> = LazyLock::new(|| { let mut m: HashMap<&'static str, (C, D)> = HashMap::new(); m.insert("a", (|x| true, |x| Ok(Some(x)))); m }); fn f(s: &str) -> bool { (M["a"].0)(s) } }
+mod p19 { struct Sc<'a>(&'a [&'a Sc<'a>], u8); impl<'a> Sc<'a> { const fn n(m: &'a [&'a Sc<'a>]) -> Self { Sc(m, 1) } const fn w(self, x: &'a Sc<'a>) -> Self { self } } static A: Sc<'static> = Sc::n(&[]); static B: Sc<'static> = Sc::n(&[]).w(&A); static E: Sc<'static> = Sc::n(&[&A, &B]); }
+mod p20 { struct Sc<'a>(&'a [&'a Sc<'a>], u8); static A: Sc<'static> = Sc(&[], 1); fn f() -> &'static [&'static Sc<'static>] { &[&A] } }
+mod p21 { fn a(f: fn() -> fn(&u8) -> &u8) {} fn f() { a(|| |x| x); let g: fn(fn(&u8) -> &u8) -> u8 = |h| *h(&1); g(|x| x); } }
+mod p22 { struct Er<'a>(&'a str); impl<'a> Er<'a> { fn ow(self) -> Er<'static> { Er("") } } fn c<'a>(x: &'a str) -> Result<u8, Er<'a>> { Ok(1) } fn f(x: &str) -> Result<u8, Er<'static>> { let s = String::from(x); let y = c(&s).map_err(Er::ow)?; c(&s).map_err(|e| e.ow())?; Ok(y) } }
+mod p23 { struct Er<'a>(&'a str); fn c<'a>(x: &'a str) -> Result<u8, Er<'static>> { Ok(1) } fn f<'a>(x: &'a str) -> Result<u8, Er<'a>> { let y = c(x)?; Ok(y) } fn g<'a>(x: Option<&'static str>) -> Option<&'a str> { x?; None } }
+mod p24 { struct Cr<'a>(&'a [u8]); struct Ci<'a>(&'a u8); impl<'a> Iterator for Ci<'a> { type Item = Result<&'a u8, u8>; fn next(&mut self) -> Option<Self::Item> { None } } impl<'a> IntoIterator for &'a Cr<'a> { type Item = Result<&'a u8, u8>; type IntoIter = Ci<'a>; fn into_iter(self) -> Ci<'a> { Ci(&self.0[0]) } } impl<'a> Cr<'a> { fn f(&self) -> u8 { for r in self { return *r.unwrap(); } 1 } } }
+mod p25 { use std::future::Future; struct Fu<'a>(&'a u8); impl<'a> std::future::IntoFuture for &'a Fu<'a> { type Output = &'a u8; type IntoFuture = std::future::Ready<&'a u8>; fn into_future(self) -> Self::IntoFuture { std::future::ready(self.0) } } async fn f(x: &u8) -> u8 { let y = Fu(x); let z = (&y).await; *z } }
+mod p26 { struct Ap<'a, S: 'a>(&'a mut [S]); trait Sg<S> { fn r<'a, F>(&'a mut self, n: Option<usize>, f: F) -> Result<(), u8> where F: FnMut(&mut Ap<'a, S>, usize) -> Result<(), u8>; fn fi<'a, F>(&'a mut self, f: F) -> Result<(), u8> where F: FnMut(&mut Ap<'a, S>, usize) -> Result<(), u8> { self.r(None, f) } } }
+mod p27 { fn wf<'a, T>(x: &'a T) -> &'a T { x } fn f<'a, T>(x: &'a T, y: &'a &'a u8) { let g = wf; g(x); g(x); } fn h<'a, 'b, T>(x: &'b &'a T, k: fn(&'a T) -> &'a T) { k(x); } }
+mod p28 { fn st<T: 'static>(t: T) {} fn f<'a, T>(k: fn(&'a T) -> &'static T, x: &'a T) { k(x); } }
+mod p29 { struct Cx<'a, F>(&'a F); struct Er<'a>(&'a str); type Cr<'a> = Result<u8, Er<'a>>; type Cf<'a, F> = fn(&'a Cx<F>, &'a u8) -> Option<Cr<'a>>; fn co<'a, F>(c: &'a Cx<F>, p: &'a u8) -> Option<Cr<'a>> { None } fn cp<'a, F>(c: &Cx<F>, p: &'a u8) -> Option<Cr<'a>> { None } fn g<'a, F>(c: &Cx<'a, F>, k: &'a str) -> Option<(u8, Cf<'a, F>)> { match k { "a" => Some((1, co)), "b" if c.0 as *const F == std::ptr::null() => { Some((1.into(), cp)) } "c" if true => { Some((2.into(), co)) } _ => None } } }
+fn main() {}
+-- errors
+8:112 lifetime may not live long enough
+9:110 lifetime may not live long enough
+15:102 mismatched types
+16:109 mismatched types
+21:128 cannot return reference to temporary value
+== borrows in patterns and guards
+#![allow(warnings)]
+mod p1 { struct Ct<'d>(&'d str); struct Rd<'a, 'd: 'a>(&'a Ct<'d>); trait Se<'d> { fn de(self, r: impl Dz<'d>); } trait Dz<'d> {} impl<'a, 'd> Dz<'d> for Rd<'a, 'd> {} struct Sq<'a, 'd> { i: <&'a [Ct<'d>] as IntoIterator>::IntoIter, c: usize } impl<'a, 'd> Sq<'a, 'd> { fn n<V: Se<'d>>(&mut self, s: V) { match self.i.next() { Some(v) => { self.c += 1; s.de(Rd(v)) } None => {} } } } }
+mod p2 { struct Ct<'d>(&'d str); struct Rd<'a, 'd: 'a>(&'a Ct<'d>); struct Sq<'a, 'd> { i: <&'a [Ct<'d>] as IntoIterator>::IntoIter, c: usize } fn f<'a, 'd>(mut s: Sq<'a, 'd>) -> Rd<'a, 'd> { Rd(s.i.next().unwrap()) } }
+mod p3 { trait Tr<'a> { type T; } struct A<'x>(&'x u8); impl<'a, 'x> Tr<'a> for A<'x> { type T = &'a &'x u8; } struct S<'a, 'x> { t: <A<'x> as Tr<'a>>::T } fn f<'a, 'x>(s: S<'a, 'x>, y: &'x u8) -> &'a u8 { y } }
+mod p4 { struct S<'a, 'x> { t: Option<<&'a [&'x u8] as IntoIterator>::Item> } fn f<'a, 'x>(s: S<'a, 'x>, y: &'x u8) -> &'a u8 { y } }
+mod p5 { fn k(v: &[(Option<u8>, u8)]) -> u8 { let mut c = 0; for (a, b) in v { let n = match (*a, *b) { (x, y) if x == Some(y) => y, (Some(p @ 1..=9), i @ 3) | (Some(i @ 11..), p @ 7) if p.count_ones() == i.count_ones() => p, _ => break }; c += n; } c } }
+mod p6 { fn k(v: Vec<(Option<String>, Option<String>)>) -> String { let mut c = String::new(); for t in v { let n = match t { (Some(p), None) | (None, Some(p)) if p.len() > 1 => p, _ => break }; c += &n; } c } }
+mod p7 { fn k(v: &mut Vec<(Option<String>, Option<String>)>) { for t in v { match t { (Some(p), None) | (None, Some(p)) if p.len() > 1 => p.push('a'), (Some(p), Some(q)) | (Some(p), q @ None) if q.is_empty() => {} _ => break } } } trait E { fn is_empty(&self) -> bool; } impl E for String { fn is_empty(&self) -> bool { true } } }
+mod p8 { trait P { type Prev: P; const S: Option<std::cell::Cell<u8>> = Self::Prev::S; } fn a<T: P>() { let x = &T::S; let y = &<T::Prev as P>::S; } }
+mod p9 { trait P { type Prev: P; const S: Option<String> = Self::Prev::S; } fn a<T: P>() -> &'static Option<String> { &T::S } }
+mod p10 { trait P { const S: Option<u8>; } fn a<T: P>() -> &'static Option<u8> { &T::S } }
+mod p11 { struct Q<T>(T); impl<T> Q<T> { const N: Option<T> = None; const M: Option<T> = Self::N; } fn a<T: 'static>() -> &'static Option<T> { &Q::<T>::M } }
+mod p12 { fn f(o: &mut Option<u8>) -> u8 { if let ref mut t @ Some(x) = *o { *t = None; x } else { 0 } } }
+mod p13 { fn f(o: &mut Option<Vec<u8>>, g: impl FnOnce(&mut Option<Vec<u8>>, u8)) { match o { t @ Some(_) if t.is_some() => g(t, 1), _ => {} } } }
+mod p14 { enum E { P(u8, Vec<u8>), Q } struct M; impl M { fn m(&mut self, e: &mut E, x: u8) {} fn f(&mut self, e: &mut E) { match e { E::P(_, segments) if let [s] = &segments[..] => { let id = *s; self.m(e, id); } _ => {} } } } }
+mod p15 { fn f(v: &mut Vec<u8>) { match v { x if x.len() > 1 => x.push(1), y => y.clear() } } }
+mod p16 { fn f(v: &mut Option<String>) -> usize { match v { Some(s) if { s.push('a'); true } => s.len(), _ => 0 } } }
+mod p17 { fn f(v: Option<String>) -> String { match v { Some(s) if s.len() > 1 => s, Some(s) if s.is_empty() => s + "a", _ => String::new() } } }
+mod p18 { fn f(v: Option<String>) -> String { match v { Some(s) if { drop(s); true } => String::new(), _ => String::new() } } }
+mod p19 { fn f(mut v: Option<String>) -> usize { match v { Some(ref s) if { v = None; true } => 1, _ => 0 } } }
+mod p20 { fn f(mut v: Option<u8>, w: &mut u8) -> u8 { match v { Some(ref mut s) if *s > 1 => { *s += 1; *s } None if { v = Some(1); false } => 1, _ => 0 } } }
+mod p21 { fn f(p: &(u8, Option<String>)) -> &str { match p { (1, Some(s)) if let [b'a', ..] = s.as_bytes() => s, (n, x @ Some(_)) if *n > 2 => x.as_deref().unwrap(), _ => "" } } }
+mod p22 { fn f<'a>(v: &'a mut Vec<u8>) -> &'a mut u8 { match v.first_mut() { Some(x) if *x > 1 => x, _ => panic!() } } }
+mod p23 { fn f(v: &mut (Option<u8>, u8)) -> &mut u8 { match v { (Some(x), y) if *x > *y => x, (_, y) => y } } }
+mod p24 { fn f(mut v: (Vec<u8>, u8)) { match v { (ref mut a, b) if a.len() > b as usize => { a.push(b); v.1 = 1; } _ => {} } } }
+mod p25 { fn f(t: &mut (Option<u8>, u8)) -> u8 { let (ref mut a @ Some(x), y) = *t else { return 0 }; let r = y; if r > 2 { *a = None; } x } }
+mod p26 { enum T { C { f: u8, t: Option<u8> }, N } struct X { k: T } fn f(x: &mut X) { let T::C { ref f, t: ref mut target @ Some(b) } = x.k else { return }; if *f > 1 { x.k = T::N; } } }
+mod p27 { enum T { C { f: u8, t: Option<u8> }, N } struct X { k: T } fn f(x: &mut X) { let T::C { ref f, t: ref mut target @ Some(b) } = x.k else { return }; if *f > 1 { *target = None; } else { x.k = T::N; } } }
+mod p28 { enum E { L(u8), R(u8) } enum O { I(E), P(E, E) } fn f(o: &mut O, c: bool) { match *o { O::I(ref mut v @ E::R(_)) if c => *v = E::L(1), O::P(ref mut v @ E::R(_), _) if !c => *v = E::L(1), _ => {} } } }
+mod p29 { enum E { L(u8), R(u8) } enum O { I(E), P(E, E) } fn f(o: &mut O, c: bool) { match o { O::I(v @ E::R(_)) if c => *v = E::L(1), O::P(_, v @ E::R(_)) if !c => *v = E::L(1), _ => {} } } }
+mod p30 { fn f(mut o: (Option<u8>, u8)) -> u8 { match o { (Some(ref mut a), _) if { o.1 = 3; *a > 1 } => 1, _ => 0 } } }
+mod p31 { fn f(mut o: (Option<u8>, u8)) -> u8 { match o { (Some(_), 1) if { o.1 = 3; true } => 1, _ => 0 } } }
+mod p32 { fn f(mut o: &mut Option<u8>, n: &mut Option<u8>) -> u8 { match *o { Some(_) if { o = n; true } => 1, _ => 0 } } }
+fn main() {}
+-- errors
+4:207 lifetime may not live long enough
+8:* mismatched types
+10:119 cannot return reference to temporary value
+17:74 cannot borrow `*s` as mutable, as it is immutable for the pattern guard
+19:75 cannot move out of `s` in pattern guard
+20:77 cannot assign `v` in match guard
+21:120 cannot assign `v` in match guard
+32:77 cannot assign `o.1` in match guard
+33:92 lifetime may not live long enough
+== operators and iterators
+#![allow(warnings)]
+mod p1 { struct U<'a, T> { s: Option<std::iter::FilterMap<std::slice::Iter<'a, Option<T>>, fn(&'a Option<T>) -> Option<&'a T>>> } impl<'a, T> U<'a, T> { fn n(&mut self) -> Option<&'a T> { self.s.as_mut().and_then(|s| s.next()) } } }
+mod p2 { struct U<'a, T> { s: std::iter::FilterMap<std::slice::Iter<'a, Option<T>>, fn(&'a Option<T>) -> Option<&'a T>> } impl<'a, T> U<'a, T> { fn n(&mut self) -> Option<&'a T> { self.s.next() } } }
+mod p3 { struct U<'a, T> { s: std::iter::Map<std::slice::Iter<'a, T>, fn(&'a T) -> &'a T> } impl<'a, T> U<'a, T> { fn n(&mut self) -> Option<&'a T> { let s = &mut self.s; s.next() } } }
+mod p4 { struct U<'a, T> { s: std::iter::Map<std::slice::Iter<'a, T>, fn(&T) -> &T> } impl<'a, T> U<'a, T> { fn n(&mut self) -> Option<&'a T> { let s = &mut self.s; s.next() } } }
+mod p5 { struct U<'a, T> { f: fn(&'a T) -> &'a T } impl<'a, T> U<'a, T> { fn n(&self, t: &'a T) -> &'a T { let f = &self.f; let g = *f; Some(g).map(|h| h(t)).unwrap() } } }
+mod p6 { struct B<'a>(&'a [u8], u8); impl PartialEq<Self> for B<'_> { fn eq(&self, o: &Self) -> bool { self.1 == o.1 && self.0 == o.0 } } impl Eq for B<'_> {} fn f<'a, 'b>(x: &B<'a>, y: &B<'b>) -> bool { x == y } }
+mod p7 { struct It<'t>(&'t str); trait X<'t> { fn b<T: IntoIterator<Item = &'t str>>(&self, n: u8, t: T) -> impl Iterator<Item = It<'t>>; } struct C<'t>(&'t str); impl<'t> X<'t> for C<'t> { fn b<T: IntoIterator<Item = &'t str>>(&self, n: u8, t: T) -> impl Iterator<Item = It<'t>> { let a = It(self.0); t.into_iter().map(It).chain(Some(a)) } } struct E<'t>(Vec<It<'t>>); fn mk<'t>(e: impl IntoIterator<Item = It<'t>>) -> E<'t> { E(e.into_iter().collect()) } fn f<'t>(c: &C<'t>, t: impl IntoIterator<Item = &'t str>) -> E<'t> { mk(c.b(1, t)) } }
+mod p8 { trait X { fn b<'a>(&'a self) -> impl Iterator<Item = &'a u8>; fn o(&self) -> Option<impl Fn() -> u8 + '_> { None::<fn() -> u8> } } impl X for Vec<u8> { fn b<'a>(&'a self) -> std::slice::Iter<'a, u8> { self.iter() } fn o(&self) -> Option<impl Fn() -> u8 + '_> { Some(|| self[0]) } } fn f(v: &Vec<u8>) -> Option<&u8> { v.b().next() } fn g(v: &mut Vec<u8>) { let i = v.b(); v.push(1); i.count(); }  }
+mod p9 { trait X { fn b(&self) -> impl Iterator<Item = u8>; } impl X for Vec<u8> { fn b(&self) -> impl Iterator<Item = u8> { self.iter().copied() } } fn g(v: &mut Vec<u8>) { let i = v.b(); v.push(1); i.count(); } }
+mod p10 { fn u<T>(t: T) {} fn f(v: &mut Vec<u8>) { let r = v.iter().map(|x| x).next(); v.push(1); u(r); } }
+mod p11 { fn u<T>(t: T) {} fn f(v: &mut Vec<u8>) { let r = v.iter().map(|x| (1, x)).filter(|x| true).next(); v.push(1); u(r); } }
+mod p12 { fn u<T>(t: T) {} fn f(v: &mut Vec<u8>) { let r: Vec<_> = v.iter().map(|x| x).collect(); v.push(1); u(r); } }
+mod p13 { fn u<T>(t: T) {} fn f(v: &mut Vec<u8>) { let r: Vec<u8> = v.iter().map(|x| *x).collect(); v.push(1); u(r); } }
+mod p14 { fn u<T>(t: T) {} fn f(v: &mut Vec<u8>) { for r in v.iter().map(|x| x) { v.push(1); u(r); } } }
+mod p15 { fn u<T>(t: T) {} fn f(v: &mut Vec<u8>) { let mut o = None; for r in v.iter().map(|x| x) { o = Some(r); } v.push(1); u(o); } }
+mod p16 { fn u<T>(t: T) {} fn f(v: &mut Vec<u8>) { let mut o = 1; for r in v.iter().map(|x| x) { o = *r; } v.push(1); u(o); } }
+mod p17 { fn u<T>(t: T) {} fn f<'a>(v: &'a [u8], w: &[u8]) -> Option<&'a u8> { w.iter().map(|x| x).next() } }
+mod p18 { fn u<T>(t: T) {} fn f<'a>(v: &'a [u8], w: &[u8]) -> Option<&'a u8> { v.iter().zip(w).map(|(x, y)| x).next() } }
+mod p19 { fn u<T>(t: T) {} fn f<'a>(v: &'a [u8], w: &[u8]) -> Option<&'a u8> { v.iter().zip(w).map(|(x, y)| y).next() } }
+mod p20 { fn u<T>(t: T) {} fn f<'a>(v: &'a [u8], w: &[u8]) -> impl Iterator<Item = &'a u8> { v.iter().scan(0, |s, x| Some(x)).take_while(|x| **x > 1).flat_map(|x| Some(x)).inspect(|x| {}) } }
+mod p21 { fn u<T>(t: T) {} fn f(v: &mut Vec<(u8, u8)>) { let mut o = None; for (a, b) in v.iter() { o = Some(a); } v.clear(); u(o); } }
+mod p22 { fn u<T>(t: T) {} fn f(v: &mut Vec<(u8, u8)>) { let mut o = None; for (a, b) in v.iter_mut() { if *b > 1 { o = Some(a); } } v.clear(); u(o); } }
+mod p23 { fn u<T>(t: T) {} fn f(v: &mut Vec<(u8, u8)>) { let mut o = None; for (a, b) in v.iter_mut() { if *b > 1 { o = Some(a); } } u(o); v.clear(); } }
+mod p24 { fn u<T>(t: T) {} fn f(v: &mut Vec<u8>) { let mut i = v.iter(); while let Some(x) = i.next() { v.clear(); } } }
+mod p25 { fn u<T>(t: T) {} fn f(v: &mut Vec<u8>) { let mut i = v.iter(); while let Some(x) = i.next() { v.clear(); break; } } }
+fn main() {}
+-- errors
+9:381 cannot borrow `*v` as mutable because it is also borrowed as immutable
+10:190 cannot borrow `*v` as mutable because it is also borrowed as immutable
+11:88 cannot borrow `*v` as mutable because it is also borrowed as immutable
+12:110 cannot borrow `*v` as mutable because it is also borrowed as immutable
+13:99 cannot borrow `*v` as mutable because it is also borrowed as immutable
+15:83 cannot borrow `*v` as mutable because it is also borrowed as immutable
+16:116 cannot borrow `*v` as mutable because it is also borrowed as immutable
+18:80 explicit lifetime required in the type of `w`
+20:80 explicit lifetime required in the type of `w`
+22:116 cannot borrow `*v` as mutable because it is also borrowed as immutable
+23:134 cannot borrow `*v` as mutable more than once at a time
+25:105 cannot borrow `*v` as mutable because it is also borrowed as immutable
+== ways out of loops and functions
+#![allow(warnings)]
+mod p1 { fn call() {} fn f<'a>(mut q: &'a u8) -> ! { let x = 1; q = &x; call(); loop {} } }
+mod p2 { fn call() {} fn f<'a>(mut q: &'a u8) -> ! { let x = 1; q = &x; loop {} } }
+mod p3 { fn call() {} fn f<'a>(mut q: &'a String) -> ! { let x = String::new(); q = &x; call(); loop {} } }
+mod p4 { fn call() {} fn f<'a>(mut q: &'a String) -> ! { let x = String::new(); q = &x; loop {} } }
+mod p5 { fn call() {} fn f<'a>(mut q: &'a String, mut i: u8) -> ! { let x = String::new(); q = &x; loop { i += 1; } } }
+mod p6 { fn call() {} fn f<'a>(mut q: &'a String, i: &[u8], n: usize) -> ! { let x = String::new(); q = &x; i[n]; loop {} } }
+mod p7 { struct D<'a>(&'a String); impl Drop for D<'_> { fn drop(&mut self) {} } fn call() {} fn f() { let mut d = None; { let x = String::new(); d = Some(D(&x)); call(); d = None; } } }
+mod p8 { struct D<'a>(&'a String); impl Drop for D<'_> { fn drop(&mut self) {} } fn call() {} fn f() { let mut d = None; { let x = String::new(); d = Some(D(&x)); d = None; } } }
+mod p9 { struct D<'a>(&'a String); impl Drop for D<'_> { fn drop(&mut self) {} } fn f() { let mut d = None; { let x = String::new(); d = Some(D(&x)); std::mem::forget(d); } } }
+mod p10 { struct D<'a>(&'a u8); impl Drop for D<'_> { fn drop(&mut self) {} } fn call() {} fn f() { let mut d = None; { let x = 1; d = Some(D(&x)); call(); d = None; } } }
+mod p11 { struct D<'a>(&'a String); impl Drop for D<'_> { fn drop(&mut self) {} } fn call() {} fn f() -> ! { let d; let x = String::new(); d = D(&x); call(); loop {} } }
+mod p12 { struct D<'a>(&'a String); impl Drop for D<'_> { fn drop(&mut self) {} } fn call() {} fn f() -> ! { let x = String::new(); let d = D(&x); call(); loop {} } }
+mod p13 { struct D<'a>(&'a String); impl Drop for D<'_> { fn drop(&mut self) {} } fn call() {} fn take(d: D, n: ()) {} fn f() { let x = String::new(); take(D(&x), call()); } }
+mod p14 { struct D<'a>(&'a String); impl Drop for D<'_> { fn drop(&mut self) {} } fn call() {} fn mk() -> String { String::new() } fn f() -> ! { let d = D(&mk()); call(); loop {} } }
+mod p15 { fn call() {} fn f<'a>(mut q: &'a String) -> ! { let x = String::new(); q = &x; std::process::exit(1) } }
+mod p16 { fn call() {} fn f<'a>(mut q: &'a String) -> ! { let x = Box::new(String::new()); q = &x; std::mem::forget(x); loop {} } }
+mod p17 { fn call() {} fn f<'a>(mut v: Vec<&'a String>) -> ! { let x = String::new(); v.push(&x); loop {} } }
+mod p18 { struct W(u8); fn mk() -> W { W(1) } fn once<F: FnOnce()>(f: F) { f() } fn f<'a>(q: &'a W) { let mut r = q; once(|| { r = &mk(); }); } }
+mod p19 { struct W(u8); fn mk() -> W { W(1) } fn once<F: FnOnce()>(f: F) { f() } fn f<'a>(q: &'a W) { let mut r = q; once(|| { r = &mk(); }); let s = r; } }
+mod p20 { struct W(u8); fn mk() -> W { W(1) } fn f<'a>(q: &'a W) { let mut r = q; let mut c = || { r = &mk(); }; c(); } }
+mod p21 { struct W(u8); fn mk() -> W { W(1) } fn f<'a>(q: &'a W) { let mut r = q; let mut c = || { let w = W(1); r = &w; }; c(); } }
+mod p22 { struct W(u8); fn mk() -> W { W(1) } fn f<'a>(q: &'a W) { let mut r = q; let w = W(1); let mut c = || { r = &w; }; c(); let s = r; } }
+mod p23 { struct W(u8); fn mk() -> W { W(1) } fn f<'a>(q: &'a W) { let mut r = Vec::new(); let mut c = || { let w = W(1); r.push(&w); }; c(); } }
+mod p24 { struct D<'a>(&'a String); impl Drop for D<'_> { fn drop(&mut self) {} } fn call() {} fn f(c: bool) { let mut d = None; let x = String::new(); if c { d = Some(D(&x)); } } }
+mod p25 { struct D<'a>(&'a String); impl Drop for D<'_> { fn drop(&mut self) {} } fn call() {} fn f(c: bool) { let x = String::new(); let mut d = None; loop { d = Some(D(&x)); if c { continue; } call(); } } }
+mod p26 { struct D<'a>(&'a mut u8); impl Drop for D<'_> { fn drop(&mut self) {} } fn call() {} fn f(c: bool) { let mut x = 1; let mut d = D(&mut x); call(); std::mem::forget(d); call(); x = 2; let e = D(&mut x); loop { call(); } } }
+mod p27 { struct D<'a>(&'a mut u8); impl Drop for D<'_> { fn drop(&mut self) {} } fn call() {} fn f(c: bool) -> ! { let mut x = 1; let mut d = D(&mut x); loop { x = 2; } } }
+mod p28 { struct D<'a>(&'a mut u8); impl Drop for D<'_> { fn drop(&mut self) {} } fn call() {} fn f(c: bool) -> ! { let mut x = 1; let mut d = D(&mut x); x = 2; loop {} } }
+mod p29 { struct D<'a>(&'a mut u8); impl Drop for D<'_> { fn drop(&mut self) {} } fn call() {} fn f(c: bool) -> ! { let mut x = 1; let mut d = D(&mut x); x = 2; std::process::exit(1) } }
+mod p30 { fn call() {} async fn w() {} async fn f() { let x = String::new(); let r: &'static String = &x; w().await; loop {} } }
+mod p31 { struct D<'a>(&'a String); impl Drop for D<'_> { fn drop(&mut self) {} } async fn w() {} async fn f() { let d; let x = String::new(); d = D(&x); loop { w().await; } } }
+mod p32 { fn c() -> bool { true } fn f<'a>(mut p: &'a mut u8, mut q: &'a mut u8) { while c() { q = p; } } }
+mod p33 { fn c() -> bool { true } fn f<'a>(mut p: &'a mut u8, mut q: &'a mut u8) { while c() { q = &mut *p; if c() { break; } } } }
+mod p34 { fn c() -> bool { true } fn f<'a>(mut p: &'a mut u8, mut q: &'a mut u8) { while c() { q = &mut *p; break; } } }
+mod p35 { fn c() -> bool { true } fn sm(a: &mut u8) -> &mut u8 { a } fn f<'a>(mut p: &'a mut u8, mut q: &'a mut u8) { while c() { q = sm(p); } } }
+mod p36 { fn c() -> bool { true } fn f(v: &mut Vec<u8>) { let mut l = vec![]; while c() { l.push(v.iter_mut()); } } }
+mod p37 { fn c() -> bool { true } fn f(v: &mut Vec<u8>) { let mut l = vec![]; while c() { l.push(v.iter()); } } }
+mod p38 { fn c() -> bool { true } fn f(v: &mut Vec<u8>) { while c() { v.push(v.len() as u8); let x = v.last_mut(); } } }
+mod p39 { fn c() -> bool { true } struct S { a: Vec<u8> } impl S { fn m(&mut self) -> &mut u8 { &mut self.a[0] } } fn f(s: &mut S) { let mut x = None; while c() { x = Some(s.m()); } } }
+mod p40 { fn c() -> bool { true } struct S { a: Vec<u8> } impl S { fn m(&mut self) -> &mut u8 { &mut self.a[0] } } fn f(s: &mut S) { let mut x = None; while c() { x = Some(s.m()); x = None; } } }
+mod p41 { fn c() -> bool { true } fn f(mut v: Vec<u8>) { let mut k = || v.push(1); loop { k(); if c() { break; } } let mut t = vec![]; for i in 0..3 { t.push(|| v.push(i)); } } }
+mod p42 { fn c() -> bool { true } struct L { n: Option<Box<L>>, v: u8 } fn f(mut l: &mut L) -> &mut L { while l.n.is_some() { l = l.n.as_mut().unwrap(); } l } }
+mod p43 { fn c() -> bool { true } struct L { n: Option<Box<L>>, v: u8 } fn f(mut l: &mut L) -> &mut L { while let Some(ref mut n) = l.n { l = n; } l } }
+mod p44 { fn c() -> bool { true } struct L { n: Option<Box<L>>, v: u8 } fn f(mut l: &mut Option<Box<L>>) { while let Some(n) = l { l = &mut n.n; } *l = None; } }
+mod p45 { fn par<R>(a: impl FnOnce() -> R + Send, b: impl FnOnce() + Send) {} fn f<I: Send, F: Fn(&mut I) + Sync + Send>(items: &mut [I], g: &F) { let mut groups = items.chunks_mut(2); let Some(first) = groups.next() else { return }; std::thread::scope(|s| { for gr in groups { s.spawn(move || { for i in gr.iter_mut() { g(i); } }); } for i in first.iter_mut() { g(i); } }); } }
+mod p46 { struct G<'s, 'e>(std::marker::PhantomData<(&'s mut &'s (), &'e mut &'e ())>); fn scope<'e, F, T>(f: F) -> T where F: for<'s> FnOnce(&'s G<'s, 'e>) -> T { todo!() } impl<'s, 'e> G<'s, 'e> { fn spawn<F: FnOnce() + Send + 's>(&'s self, f: F) {} } fn f<I: Send>(items: &mut [I]) { let mut groups = items.chunks_mut(2); scope(|s| { for gr in groups { s.spawn(move || { gr.len(); }); } }); } }
+mod p47 { struct Fd<T>(T); impl<T> std::ops::Deref for Fd<T> { type Target = T; fn deref(&self) -> &T { &self.0 } } impl<T> std::ops::DerefMut for Fd<T> { fn deref_mut(&mut self) -> &mut T { &mut self.0 } } struct G<'s>(std::marker::PhantomData<&'s mut &'s ()>); fn scope<'s, F, T>(f: F) -> T where F: FnOnce(&G<'s>) -> T { todo!() } impl<'s> G<'s> { fn spawn<F: FnOnce() + 's>(&self, f: F) {} } fn f<I: Send>(items: &mut [I], fe: impl Fn(&mut I)) { let fe = Fd(fe); let mut items = Fd(items); scope(|s| { let mut groups = items.chunks_mut(2); for gr in groups { s.spawn(|| { let mut gr = gr; gr.len(); }); } }); } }
+fn main() {}
+-- errors
+2:69 `x` does not live long enough
+3:69 `x` does not live long enough
+4:85 `x` does not live long enough
+5:85 `x` does not live long enough
+6:96 `x` does not live long enough
+7:105 `x` does not live long enough
+8:158 `x` does not live long enough
+9:158 `x` does not live long enough
+10:145 `x` does not live long enough
+12:146 `x` does not live long enough
+16:86 `x` does not live long enough
+17:117 cannot move out of `x` because it is borrowed
+18:94 `x` does not live long enough
+19:* *
+20:* *
+21:* *
+22:* *
+24:130 `w` does not live long enough
+25:171 `x` does not live long enough
+28:162 cannot assign to `x` because it is borrowed
+29:155 cannot assign to `x` because it is borrowed
+30:155 cannot assign to `x` because it is borrowed
+31:103 `x` does not live long enough
+32:150 `x` does not live long enough
+33:100 cannot borrow `*p` as mutable more than once at a time
+34:100 cannot borrow `*p` as mutable more than once at a time
+36:138 cannot borrow `*p` as mutable more than once at a time
+37:98 cannot borrow `*v` as mutable more than once at a time
+42:159 cannot borrow `v` as mutable more than once at a time
+== borrows in collections
+#![allow(warnings)]
+mod p1 { struct W(u8); struct P<'x> { w: &'x W } impl<'x> P<'x> { fn short(&self) -> &W { self.w } } fn f<'a>(p: P<'a>) -> Vec<&'a W> { let x1 = p; vec![x1.short()] } }
+mod p2 { struct W(u8); struct P<'x> { w: &'x W } impl<'x> P<'x> { fn short(&self) -> &W { self.w } } fn f<'a>(p: P<'a>) -> &'a W { let x1 = p; x1.short() } }
+mod p3 { struct W(u8); struct P<'x> { w: &'x W } impl<'x> P<'x> { fn short(&self) -> &W { self.w } } fn f<'a>(p: P<'a>) -> Vec<&'a W> { let x1 = p; Vec::from([x1.short()]) } }
+mod p4 { struct W(u8); fn s(w: &W) -> &W { w } fn f<'a>() -> Vec<&'a W> { let x1 = W(1); vec![s(&x1)] } }
+mod p5 { struct W(u8); fn s(w: &W) -> &W { w } fn f<'a>() -> Vec<&'a W> { let x1 = W(1); vec![&x1] } }
+mod p6 { struct W(u8); fn s(w: &W) -> &W { w } fn f<'a>() -> Vec<&'a W> { let x1 = W(1); let v = vec![&x1]; v } }
+mod p7 { struct W(u8); fn s(w: &W) -> &W { w } fn f<'a>() -> Vec<&'a W> { let x1 = W(1); vec![&x1, &x1] } }
+mod p8 { struct W(u8); fn s(w: &W) -> &W { w } fn f<'a>() -> Vec<&'a W> { let x1 = W(1); vec![&x1; 2] } }
+mod p9 { struct W(u8); fn bx<T>(t: T) -> Box<T> { Box::new(t) } fn f<'a>() -> Box<&'a W> { let x1 = W(1); bx(&x1) } }
+mod p10 { struct W(u8); fn f<'a>() -> Box<[&'a W; 1]> { let x1 = W(1); Box::new([&x1]) } }
+mod p11 { struct W(u8); fn f<'a>() -> Vec<&'a W> { let x1 = W(1); std::vec::Vec::from(Box::new([&x1]) as Box<[&W]>) } }
+mod p12 { fn f(q: &mut Vec<u8>) { let c = move || &q[0]; } }
+mod p13 { fn f(q: &mut Vec<u8>) { let c = move || &q[0]; c(); } }
+mod p14 { fn f(q: &mut Vec<u8>) { let mut c = move || &mut q[0]; } }
+mod p15 { fn f(q: &mut Vec<u8>) { let mut c = || &mut q[0]; let r = c(); } }
+mod p16 { fn f(q: &mut Vec<u8>) { let mut c = || &q[0]; let r = c(); let s = c(); let t = (r, s); } }
+mod p17 { fn o<R>(f: impl FnOnce() -> R) -> R { f() } fn f(q: &mut Vec<u8>) -> &mut u8 { o(move || &mut q[0]) } }
+mod p18 { fn o<R>(f: impl FnMut() -> R) -> R { todo!() } fn f(q: &mut Vec<u8>) -> &mut u8 { o(move || &mut q[0]) } }
+mod p19 { fn o<R>(f: impl Fn() -> R) -> R { todo!() } fn f(q: &mut Vec<u8>) -> &u8 { o(move || &q[0]) } }
+mod p20 { fn o<R>(f: impl Fn() -> R) -> R { todo!() } fn f(q: &Vec<u8>) -> &u8 { o(move || &q[0]) } }
+mod p21 { fn f(q: Vec<u8>) { let c = move || &q[0]; } }
+mod p22 { fn f(q: Vec<u8>) { let c = || &q[0]; let r = c(); let s = c(); } }
+mod p23 { fn f(q: Vec<u8>) { let c = move || q; let r = c(); } }
+fn main() {}
+-- errors
+2:149 cannot return value referencing local variable `x1`
+3:144 cannot return value referencing local variable `x1`
+4:149 cannot return value referencing local variable `x1`
+5:90 cannot return value referencing local variable `x1`
+6:90 cannot return value referencing local variable `x1`
+7:109 cannot return value referencing local variable `x1`
+8:90 cannot return value referencing local variable `x1`
+9:90 cannot return value referencing local variable `x1`
+10:107 cannot return value referencing local variable `x1`
+11:72 cannot return value referencing local variable `x1`
+12:67 cannot return value referencing local variable `x1`
+13:51 lifetime may not live long enough
+14:51 lifetime may not live long enough
+15:55 captured variable cannot escape `FnMut` closure body
+16:50 captured variable cannot escape `FnMut` closure body
+19:103 captured variable cannot escape `FnMut` closure body
+20:96 lifetime may not live long enough
+22:46 lifetime may not live long enough
+== bounds that types imply
+#![allow(warnings)]
+mod p1 { struct Ts<T: 'static>(std::marker::PhantomData<T>, *const T); impl<T> Ts<T> { fn s(&self) -> &[T] { &[] } } impl<T> std::ops::Deref for Ts<T> { type Target = [T]; fn deref(&self) -> &[T] { self.s() } } impl<'a, T> IntoIterator for &'a Ts<T> { type Item = &'a T; type IntoIter = std::slice::Iter<'a, T>; fn into_iter(self) -> Self::IntoIter { self.s().iter() } } }
+mod p2 { struct Ts<T: 'static>(std::marker::PhantomData<T>); fn st<T: 'static>() {} fn f<T>(t: &Ts<T>) { st::<T>() } }
+mod p3 { struct Ts<T: 'static>(std::marker::PhantomData<T>); fn st<T: 'static>() {} fn f<T>(t: Option<&T>) { st::<T>() } }
+mod p4 { struct A(u8); struct Vr<'a, T> { i: std::iter::Map<std::iter::Flatten<std::slice::Iter<'a, Vec<A>>>, fn(&'a A) -> &'a T>, l: usize } impl<'a, T: 'a> Default for Vr<'a, T> { fn default() -> Self { static E: [Vec<A>; 0] = []; Vr { i: E[..].iter().flatten().map(|_| unreachable!()), l: 0 } } } }
+mod p5 { use std::pin::Pin; use std::slice::SliceIndex; fn g<T, I>(s: Pin<&mut [T]>, i: I) -> Option<Pin<&mut I::Output>> where I: SliceIndex<[T]> { unsafe { s.get_unchecked_mut().get_mut(i).map(|x| Pin::new_unchecked(x)) } } }
+mod p6 { struct G([u8; 2]); impl std::ops::Deref for G { type Target = [u8]; fn deref(&self) -> &[u8] { &self.0 } } const C: G = G([1, 2]); fn f() -> &'static u8 { C.first().unwrap() } fn g() -> &'static [u8] { &*C } fn h() -> &'static u8 { &C[0] } }
+mod p7 { struct G(std::cell::Cell<u8>); impl std::ops::Deref for G { type Target = std::cell::Cell<u8>; fn deref(&self) -> &Self::Target { &self.0 } } const C: G = G(std::cell::Cell::new(1)); fn g() -> &'static std::cell::Cell<u8> { &*C } }
+mod p8 { trait Rp { type Ln<'a>: Iterator<Item = std::slice::Iter<'a, String>> where Self: 'a; fn l(&self) -> Self::Ln<'_>; } struct Gr<S>(Vec<Vec<S>>); impl Rp for &'_ Gr<String> { type Ln<'a> = std::iter::Map<std::slice::Iter<'a, Vec<String>>, fn(&Vec<String>) -> std::slice::Iter<'_, String>> where Self: 'a; fn l(&self) -> Self::Ln<'_> { self.0.iter().map(|n| n.iter()) } } }
+mod p9 { struct Gr<S>(Vec<Vec<S>>); impl<S> Gr<S> { fn l<'a>(&'a self) -> std::iter::Map<std::slice::Iter<'a, Vec<S>>, fn(&Vec<S>) -> std::slice::Iter<'_, S>> { self.0.iter().map(|n| n.iter()) } } }
+mod p10 { trait Rw<P> { fn w<F>(&self, p: &[F], g: impl Fn(&F) -> &P); } trait Ir { type R; } fn f<S: Iterator, W: Rw<<S::Item as Ir>::R>>(w: &W, p: &[<S::Item as Ir>::R]) where S::Item: Ir { w.w(p, |x| x) } }
+mod p11 { fn f<T>(v: &[T]) -> impl Iterator<Item = &T> { v.iter().map(|x| x) } fn g<'a, T, F: Fn(&T) -> &T>(v: &'a [T], f: F) -> Vec<&'a T> { v.iter().map(|x| f(x)).collect() } }
+mod p12 { fn f<T, U, F: Fn(&T) -> &U>(t: &T, f: F) -> &U { f(t) } fn g<T>(t: &T) -> &T { f(t, |x| x) } fn h<'a, T>(t: &'a T, u: &'a T) -> &'a T { f(t, move |x| u) } }
+mod p13 { struct W2; struct Ap; struct El(u8); trait Fb: Sized { fn ws<T>(self, o: Option<T>, t: impl FnOnce(Self, T) -> Self) -> Self { match o { Some(x) => t(self, x), None => self } } fn map1<T>(self, t: impl FnOnce(Self, T) -> Self, o: T) -> Self { t(self, o) } } impl Fb for El {} impl El { fn tt(self, f: impl Fn(&mut W2, &mut Ap) -> u8 + 'static) -> Self { self } } struct S { t: Option<Box<dyn Fn(&mut W2, &mut Ap) -> u8 + 'static>>, u: Box<dyn Fn(&mut W2, &mut Ap) -> u8> } fn f(s: S, e: El) -> El { e.ws(s.t, |t, x| t.tt(x)).map1(|t, x| t.tt(x), s.u) } }
+mod p14 { use std::pin::Pin; use std::future::Future; struct Rb<'a, T> { b: Pin<Box<dyn Future<Output = T> + Send + 'a>> } impl<'a, T> Rb<'a, T> { fn g(&mut self) -> Pin<&mut (dyn Future<Output = T> + Send)> { self.b.as_mut() } } }
+mod p15 { trait Tr { type A<'g> where Self: 'g; fn a<'g>(&'g self) -> Self::A<'g>; } impl<'t> Tr for Vec<&'t u8> { type A<'g> = &'g u8 where 't: 'g; fn a<'g>(&'g self) -> &'g u8 { self[0] } } fn ga<T: Tr>(t: &T) -> T::A<'_> { t.a() } fn ur<T>(t: T) {} fn f(p: &mut Vec<u8>) { let x1 = p.iter().collect::<Vec<_>>(); let x2 = ga(&x1); p.push(1); ur(x2); } }
+mod p16 { fn pick<'x>(a: &'x u8, b: &'x Vec<&'x u8>) -> &'x u8 { a } fn ur<T>(t: T) {} fn f(p: &mut Vec<u8>, q: &u8) { let x1 = p.iter().collect::<Vec<_>>(); let x2 = pick(q, &x1); p.push(1); ur(x2); } }
+mod p17 { struct A(u8); struct Vr<'a, T> { i: std::iter::Map<std::iter::Flatten<std::slice::Iter<'a, Vec<A>>>, fn(&A) -> &T>, l: usize } impl<'a, T: 'a> Default for Vr<'a, T> { fn default() -> Self { static E: [Vec<A>; 0] = []; Vr { i: E[..].iter().flatten().map(|_| unreachable!()), l: 0 } } } }
+mod p18 { trait Oc<'a> { fn u(&self) -> &'a str; } struct Cx<'a>(&'a str); impl<'a> Oc<'a> for Cx<'a> { fn u(&self) -> &'a str { self.0 } } struct Pl<'a>(&'a str); struct Ol<'a> { p: Pl<'a>, c: Cx<'a> } fn dp<'a>(p: &Pl<'a>, c: &'a dyn Oc<'a>) {} impl<'a> Ol<'a> { fn d(&self) { dp(&self.p, &self.c) } } }
+mod p19 { trait Oc<'a> { fn u(&self) -> &'a str; } struct Cx<'a>(&'a str); impl<'a> Oc<'a> for Cx<'a> { fn u(&self) -> &'a str { self.0 } } fn dp<'a>(p: &'a u8, c: &mut dyn Oc<'a>) {} fn g<'x, 'y>(p: &'x u8, c: &mut Cx<'y>) { dp(p, c) } }
+mod p20 { trait Oc<'a> { fn u(&self) -> &'a str; } struct Cx<'a>(&'a str); impl<'a> Oc<'a> for Cx<'a> { fn u(&self) -> &'a str { self.0 } } fn g<'x: 'y, 'y>(c: Cx<'x>) -> Box<dyn Oc<'y> + 'y> { Box::new(c) } fn h<'x, 'y>(c: Cx<'x>) -> Box<dyn Oc<'y> + 'x> { Box::new(c) } }
+fn main() {}
+-- errors
+4:110 the parameter type `T` may not live long enough
+8:234 cannot return value referencing temporary value
+13:161 lifetime may not live long enough
+16:334 cannot borrow `*p` as mutable because it is also borrowed as immutable
+17:182 cannot borrow `*p` as mutable because it is also borrowed as immutable
+20:233 lifetime may not live long enough
+21:259 lifetime may not live long enough
+== pinned futures and callbacks with errors
+#![allow(warnings)]
+mod p1 { use std::pin::Pin; use std::future::Future; type Be = Box<dyn std::error::Error + Send + Sync>; type Bf<'a, T, E> = Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>; struct If<'a>(Bf<'a, u8, Be>); impl<'a> If<'a> { fn new<F>(f: F) -> Self where F: Future<Output = Result<u8, Be>> + Send + 'a { If(Box::pin(f)) } } impl<'a> Future for If<'a> { type Output = Result<u8, Be>; fn poll(self: Pin<&mut Self>, c: &mut std::task::Context<'_>) -> std::task::Poll<Self::Output> { todo!() } } struct Tk; impl Tk { fn ri<'a>(&'a self, r: &'a u8, c: &'a u16) -> If<'a> { todo!() } } struct Pr(u8); impl Pr { fn pt(&self) -> impl Future<Output = Result<Tk, Be>> + Send + '_ { async { Ok(Tk) } } fn ri<'a>(&'a self, r: &'a u8, c: &'a u16) -> If<'a> { If::new(Box::pin(async move { self.pt().await?.ri(r, c).await })) } } }
+mod p2 { use std::pin::Pin; use std::future::Future; fn n<'a, F: Future<Output = u8> + Send + 'a>(f: F) -> Pin<Box<dyn Future<Output = u8> + Send + 'a>> { Box::pin(f) } fn f<'a>(x: &'a u8) -> Pin<Box<dyn Future<Output = u8> + Send + 'a>> { n(Box::pin(async move { *x })) } fn g<'a>(x: &'a u8) -> Pin<Box<dyn Future<Output = u8> + Send + 'a>> { n(async move { *x }) } }
+mod p3 { type Rr<T> = Option<(usize, T)>; fn ip<T, S>(s: &mut S, e: &mut u8, m: i32, l: usize, p: &dyn Fn(usize, &mut S, &mut u8, &dyn Fn(usize, i32, &mut S, &mut u8) -> Rr<T>) -> Rr<T>, c: &dyn Fn(usize, usize, i32, T, &mut S, &mut u8, &dyn Fn(usize, i32, &mut S, &mut u8) -> Rr<T>) -> (T, Rr<()>)) -> Rr<T> { let i = { p(l, s, e, &|q, m, s, e| { ip(s, e, m, q, p, c) }) }; if let Some((q, mut r)) = i { let (v, w) = c(q, l, m, r, s, e, &|q, m, s, e| { ip(s, e, m, q, p, c) }); r = v; Some((q, r)) } else { None } } struct St<'i>(&'i str); fn f<'i>(inp: &'i str, st: &mut St<'i>, er: &mut u8) -> Rr<&'i str> { ip(st, er, 0, 1, &|q, s, e, r| { if let Some((q, v)) = Some((q, inp)) { return Some((q, v)); } None }, &|q, l, m, mut a, s, e, r| { if m > 0 { if let Some((q, y)) = r(q, 1, s, e) { a = y; return (a, Some((q, ()))); } } (a, None) }) } }
+mod p4 { use std::pin::Pin; use std::future::Future; type Bf<'a> = Pin<Box<dyn Future<Output = u8> + Send + 'a>>; fn n<'a, F: Future<Output = u8> + Send + 'a>(f: F) -> Bf<'a> { Box::pin(f) } fn p(x: &u8) -> impl Future<Output = u8> + Send + '_ { async { *x } } fn f<'a>(x: &'a u8) -> Bf<'a> { n(Box::pin(async move { p(x).await })) } }
+mod p5 { use std::pin::Pin; use std::future::Future; type Bf<'a> = Pin<Box<dyn Future<Output = u8> + Send + 'a>>; fn n<'a, F: Future<Output = u8> + Send + 'a>(f: F) -> Bf<'a> { Box::pin(f) } struct T; impl T { fn r<'a>(&'a self, x: &'a u8) -> Bf<'a> { todo!() } } fn f<'a>(x: &'a u8) -> Bf<'a> { n(Box::pin(async move { T.r(x).await })) } }
+mod p6 { use std::pin::Pin; use std::future::Future; type Bf<'a> = Pin<Box<dyn Future<Output = u8> + Send + 'a>>; fn n<'a, F: Future<Output = u8> + Send + 'a>(f: F) -> Bf<'a> { Box::pin(f) } struct T; impl T { fn r<'a>(&'a self, x: &'a u8) -> Bf<'a> { todo!() } } async fn t() -> T { T } fn f<'a>(x: &'a u8) -> Bf<'a> { n(Box::pin(async move { t().await.r(x).await })) } }
+mod p7 { use std::pin::Pin; use std::future::Future; type Bf<'a> = Pin<Box<dyn Future<Output = u8> + Send + 'a>>; struct T; impl T { fn r<'a>(&'a self, x: &'a u8) -> Bf<'a> { todo!() } } async fn t() -> T { T } fn f<'a>(x: &'a u8) -> Bf<'a> { Box::pin(async move { t().await.r(x).await }) } }
+mod p8 { struct T(u8); impl T { fn r<'a>(&'a self, x: &'a u8) -> &'a u8 { x } } fn t() -> T { T(1) } fn f<'a>(x: &'a u8) -> impl FnOnce() -> u8 { move || { *t().r(x) } } }
+mod p9 { struct T(u8); impl T { fn r<'a>(&'a self, x: &'a u8) -> &'a u8 { x } } fn t() -> T { T(1) } async fn f<'a>(x: &'a u8) -> u8 { *t().r(x) } }
+mod p10 { type R<T> = Option<T>; fn ip<T, S>(s: &mut S, p: &dyn Fn(&mut S, &dyn Fn(&mut S) -> R<T>) -> R<T>) -> R<T> { p(s, &|s| { ip(s, p) }) } }
+mod p11 { type R<T> = Option<T>; fn ip<T, S>(s: &mut S, p: &dyn Fn(&mut S, &dyn Fn(&mut S) -> R<T>) -> R<T>) -> R<T> { None } struct St<'i>(&'i str); fn f<'i>(inp: &'i str, st: &mut St<'i>) -> R<&'i str> { ip(st, &|s, r| { if let Some(v) = Some(inp) { return Some(v); } None }) } }
+mod p12 { type R<T> = Option<T>; fn ip<T, S>(s: &mut S, p: &dyn Fn(&mut S, &dyn Fn(&mut S) -> R<T>) -> R<T>) -> R<T> { None } fn f(st: &mut u8) -> R<u8> { ip(st, &|s, r| { if let Some(y) = r(s) { return Some(y); } None }) } }
+mod p13 { type R<T> = Option<T>; fn ip<T, S>(s: &mut S, p: &dyn Fn(&mut S, &dyn Fn(&mut S) -> R<T>) -> R<T>, c: &dyn Fn(T, &mut S, &dyn Fn(&mut S) -> R<T>) -> (T, R<()>)) -> R<T> { None } struct St<'i>(&'i str); fn f<'i>(inp: &'i str, st: &mut St<'i>) -> R<&'i str> { ip(st, &|s, r| { Some(inp) }, &|mut a, s, r| { (a, None) }) } }
+mod p14 { type R<T> = Option<T>; fn ip<T, S>(s: &mut S, p: &dyn Fn(&mut S) -> R<T>, c: &dyn Fn(T, &mut S, &dyn Fn(&mut S) -> R<T>) -> T) -> R<T> { None } struct St<'i>(&'i str); fn f<'i>(inp: &'i str, st: &mut St<'i>) -> R<&'i str> { ip(st, &|s| { Some(inp) }, &|mut a, s, r| { if let Some(y) = r(s) { a = y; } a }) } }
+mod p15 { type R<T> = Option<T>; fn ip<T, S>(s: &mut S, c: &dyn Fn(T, &mut S, &dyn Fn(&mut S) -> R<T>) -> T, t: T) -> R<T> { None } fn f<'i>(inp: &'i str, st: &mut u8) -> R<&'i str> { ip(st, &|mut a, s, r| { if let Some(y) = r(s) { return y; } a }, inp) } }
+mod p16 { use std::any::Any; struct Pl(u8); struct X(u8); struct Sh { c: Option<fn(&Pl) -> Box<dyn Any + Send + Sync>>, d: Option<Option<fn(&Pl) -> &u8>> } const A: Sh = Sh { c: Some(|p| Box::new(X(p.0))), d: Some(Some(|p| &p.0)) }; fn f() -> Sh { let c: Option<fn(&Pl) -> Box<dyn Any + Send + Sync>> = Some(|p| Box::new(X(1))); Sh { c, d: Some(Some(|p| panic!())) } } }
+mod p17 { fn w<T>(t: T) -> T { t } fn f() -> fn(&u8) -> &u8 { w(|x| x) } fn g() -> Vec<Box<dyn Fn(&u8) -> &u8>> { vec![Box::new(|x| x), Box::new(|x| w(x))] } fn h() -> (fn(&u8) -> &u8, u8) { (|x| x, 1) } }
+mod p18 { use std::pin::Pin; use std::future::Future; type Be = Box<dyn std::error::Error + Send + Sync>; type Bf<'a> = Pin<Box<dyn Future<Output = Result<u8, Be>> + Send + 'a>>; fn n<'a, F: Future<Output = Result<u8, Be>> + Send + 'a>(f: F) -> Bf<'a> { Box::pin(f) } fn p(x: &u8) -> impl Future<Output = Result<u8, Be>> + Send + '_ { async { Ok(*x) } } fn f<'a>(x: &'a u8) -> Bf<'a> { n(Box::pin(async move { p(x).await })) } }
+mod p19 { use std::pin::Pin; use std::future::Future; type Be = Box<dyn std::error::Error + Send + Sync>; type Bf<'a> = Pin<Box<dyn Future<Output = Result<u8, Be>> + Send + 'a>>; fn n<'a, F: Future<Output = Result<u8, Be>> + Send + 'a>(f: F) -> Bf<'a> { Box::pin(f) } fn p(x: &u8) -> impl Future<Output = Result<u8, Be>> + Send + '_ { async { Ok(*x) } } fn f<'a>(x: &'a u8) -> Bf<'a> { n(async move { p(x).await }) } }
+mod p20 { use std::pin::Pin; use std::future::Future; type Be = Box<dyn std::error::Error + Send + Sync>; type Bf<'a> = Pin<Box<dyn Future<Output = Result<u8, Be>> + Send + 'a>>; fn n<'a, F: Future<Output = Result<u8, Be>> + Send + 'a>(f: F) -> Bf<'a> { Box::pin(f) } fn f<'a>(x: &'a u8) -> Bf<'a> { n(Box::pin(async move { Ok(*x) })) } }
+mod p21 { use std::pin::Pin; use std::future::Future; type Be = Box<dyn std::error::Error + Send + Sync>; type Bf<'a> = Pin<Box<dyn Future<Output = Result<u8, Be>> + Send + 'a>>; fn n<'a, F: Future<Output = Result<u8, Be>> + Send + 'a>(f: F) -> Bf<'a> { Box::pin(f) } fn f<'a>(x: &'a u8) -> Bf<'a> { n(async move { Ok(*x) }) } }
+mod p22 { use std::pin::Pin; use std::future::Future; type Be = Box<dyn std::error::Error>; fn n<'a, F: Future<Output = Be> + 'a>(f: F) -> u8 { 1 } fn f<'a>(x: &'a u8) -> u8 { n(Box::pin(async move { let y = *x; loop {} })) } }
+mod p23 { type Be = Box<dyn std::error::Error>; fn n<'a, F: FnOnce() -> Be + 'a>(f: F) -> u8 { 1 } fn f<'a>(x: &'a u8) -> u8 { n(Box::new(move || { let y = *x; loop {} })) } }
+mod p24 { trait Fu { type Output; } impl<T: Fu + ?Sized> Fu for Box<T> { type Output = T::Output; } struct C<'a>(&'a u8); impl<'a> Fu for C<'a> { type Output = &'static u8; } fn n<'a, F: Fu<Output = &'static u8> + 'a>(f: F) -> u8 { 1 } fn f<'a>(x: &'a u8) -> u8 { n(Box::new(C(x))) } }
+fn main() {}
+-- prints
+== lifetimes written in paths
+#![allow(warnings)]
+mod p1 { fn f(s: &str) { let mut v = Vec::<&'static str>::new(); v.push(s); } }
+mod p2 { fn f(s: &str) { let v: Vec<&str> = Vec::<&'static str>::new(); let o = None::<&'static str>; let mut p = o; p = Some(s); } }
+mod p3 { fn g<'a>(x: &'a u8) -> &'a u8 { x } fn f(s: &u8) { g::<'static>(s); } }
+mod p4 { fn g<'a: 'a>(x: &'a u8) -> &'a u8 { x } fn f(s: &u8) { g::<'static>(s); } }
+mod p5 { fn g<'a: 'a, T>(x: &'a T) -> &'a T { x } fn f(s: &u8) { g::<'static, u8>(s); } }
+mod p6 { fn g<T>(x: T) -> T { x } fn f(s: &u8) { g::<&'static u8>(s); } }
+mod p7 { struct S<'a, T>(&'a T); fn f(s: &u8) { S::<'static, u8>(s); } }
+mod p8 { struct S<'a, T> { x: &'a T } fn f(s: &u8) { S::<'static, u8> { x: s }; } }
+mod p9 { struct S<'a, T> { x: &'a T } fn f(s: &u8) { S::<'_, u8> { x: s }; let S::<'static, u8> { x } = S { x: s }; } }
+mod p10 { struct S<T>(T); impl<T> S<T> { fn n(t: T) -> S<T> { S(t) } fn m<U>(self, u: U) {} } fn f(s: &u8) { S::<&'static u8>::n(s); } }
+mod p11 { struct S<T>(T); impl<T> S<T> { fn n(t: T) -> S<T> { S(t) } fn m<U>(self, u: U) {} } fn f(s: &u8) { S(1).m::<&'static u8>(s); } }
+mod p12 { struct S<T>(T); impl<T> S<T> { fn n(t: T) -> S<T> { S(t) } } fn f(s: &u8) { <S<&'static u8>>::n(s); } }
+mod p13 { struct S<T>(T); impl<T> S<T> { fn n(t: T) -> S<T> { S(t) } } type A = S<&'static u8>; fn f(s: &u8) { A::n(s); } }
+mod p14 { trait T { fn t(self) -> Self; } impl<'a> T for &'a u8 { fn t(self) -> Self { self } } fn f(s: &u8) { <&'static u8 as T>::t(s); } }
+mod p15 { trait T<'a> { fn t(&self, x: &'a u8) {} } impl<'a> T<'a> for u8 {} fn f(s: &u8) { <u8 as T<'static>>::t(&1, s); } }
+mod p16 { struct S<'a>(&'a u8); impl<'a> S<'a> { fn n(t: &'a u8) -> S<'a> { S(t) } fn k(self, s: &u8) { Self::n(s); } } }
+mod p17 { struct S<'a>(&'a u8); impl<'a> S<'a> { fn n(t: &'a u8) -> Self { Self(t) } fn k(self, s: &u8) { Self(s); } } }
+mod p18 { struct S<'a> { x: &'a u8 } impl<'a> S<'a> { fn k(self, s: &u8) { Self { x: s }; } } }
+mod p19 { enum E<'a> { A(&'a u8), B { x: &'a u8 } } impl<'a> E<'a> { fn k(self, s: &u8) { Self::A(s); } fn l(self, s: &u8) { Self::B { x: s }; } } }
+mod p20 { enum E<T> { A(T) } fn f(s: &u8) { E::<&'static u8>::A(s); E::A::<&'static u8>(s); } }
+mod p21 { fn f(s: &u8) { let c = |x: &'static u8| {}; c(s); } }
+mod p22 { fn f<'a>(s: &'a u8, t: &u8) { let c = |x: &'a u8| {}; c(t); } }
+mod p23 { fn f<'a>(v: &[u8]) { v.iter().collect::<Vec<&'static u8>>(); } }
+mod p24 { fn f<'a>(v: &[u8]) { let x = v.iter().map::<&'static u8, _>(|x| x); } }
+mod p25 { fn f(s: &u8) { let p = &raw const s as *const &'static u8; let q: *const &'static u8 = &raw const s; } }
+mod p26 { use std::marker::PhantomData; fn f<'a>(s: &'a u8) { let p: PhantomData<&'static u8> = PhantomData::<&'a u8>; } }
+mod p27 { const C: Option<&'static u8> = None; fn f(s: &u8) { let mut c = C; c = Some(s); } }
+mod p28 { struct S<'a, 'b>(&'a u8, &'b u8); impl<'a, 'b> S<'a, 'b> { const X: Option<&'a u8> = None; } fn f(s: &u8) { let mut x = S::<'static, '_>::X; x = Some(s); } }
+mod p29 { struct C1<'a, T>(&'a T); fn f<'a>() { let x = 1; let r = C1::<'a, u8>(&x); } }
+mod p30 { struct C1<'a, T>(&'a T); fn f<'a>() { let x = 1; let r = C1::<'static, u8>(&x); } }
+mod p31 { struct C1<'a, T>(&'a T); impl<'a, T> C1<'a, T> { fn new(t: &'a T) -> Self { C1(t) } } fn f<'a>() { let x = 1; let r = C1::<'a, u8>::new(&x); } }
+mod p32 { struct C1<'a, T>(&'a T); fn f<'a>(o: C1<'a, u8>) { let x = 1; let r = C1::<'a, u8> { 0: &x }; } }
+mod p33 { fn id<T>(t: T) -> T { t } fn f<'a>() { let x = 1; id::<&'a u8>(&x); } }
+mod p34 { fn id<T>(t: T) -> T { t } fn f<'a>() { let x = 1; let g = id::<&'a u8>; g(&x); } }
+mod p35 { fn e1<'x: 'x>(t: &'x u8) -> &'x u8 { t } fn f<'a>() { let x = 1; e1::<'a>(&x); } }
+mod p36 { fn f<'a>() { let x = 1; let y: &'a u8 = &x; } }
+mod p37 { fn f<'a>() { let x = 1; let y = &x as &'a u8; } }
+mod p38 { trait H { fn o(self); } impl<'a> H for &'a u8 { fn o(self) {} } fn f() { let x = 1; <&'static u8 as H>::o(&x); } }
+mod p39 { struct M1<'a, T>(&'a mut T); impl<'a, T> M1<'a, T> { fn into(self) -> &'a mut T { self.0 } } fn f<'a>() { let r = M1::<'a, u8>(M1(&mut 5).into()).into(); } }
+mod p40 { struct T2<'a, 'b>(&'a u8, &'b u8); impl<'a, 'b> T2<'a, 'b> { fn mix<'c>(self) -> T2<'c, 'c> where 'a: 'c, 'b: 'c { T2(self.0, self.1) } } fn f<'a, 'b>() { let T2::<'b, 'a>(x, y) = T2(&1, &1).mix(); } }
+mod p41 { struct T2<'a, 'b>(&'a u8, &'b u8); impl<'a, 'b> T2<'a, 'b> { fn mix<'c>(self) -> T2<'c, 'c> where 'a: 'c, 'b: 'c { T2(self.0, self.1) } } fn f<'a, 'b>() { let r: T2<'b, 'a> = T2(&1, &1).mix(); } }
+mod p42 { struct T2<'a, 'b>(&'a u8, &'b u8); fn f<'a, 'b>(x: &'a u8, y: &'b u8) { let T2::<'b, 'a>(x, y) = T2(x, y); } }
+mod p43 { struct T2<'a, 'b>(&'a u8, &'b u8); fn f<'a, 'b>(x: &'a u8, y: &'b u8) { let T2::<'a, 'b>(x, y) = T2(x, y); } }
+mod p44 { fn mc<'x>(x: &mut &'x u8, y: &'x u8) {} fn f<'a, 'b>(p: &u8) { mc(&mut Vec::<&'b u8>::new()[0], p); } }
+mod p45 { fn mc<'x>(x: &mut &'x u8, y: &'x u8) {} fn id<T>(t: T) -> T { t } fn f<'a, 'b>(p: &u8, q: &'a u8) { mc(&mut id::<&'a u8>(q), p); *&mut id::<&'a u8>(q) = p; } }
+mod p46 { fn mc<'x>(x: &mut &'x u8, y: &'x u8) {} fn id<T>(t: T) -> T { t } fn f<'a, 'b>(p: &u8, q: &'a u8) { let r = &mut id::<&'a u8>(q); *r = p; } }
+mod p47 { fn mc<'x>(x: &mut &'x u8, y: &'x u8) {} fn id<T>(t: T) -> T { t } fn f<'a, 'b>(p: &u8, q: &'a u8) { let r = &mut (q as &'a u8); *r = p; let s: &mut &'a u8 = &mut { q }; *s = p; } }
+mod p48 { fn f<'a, 'b>(p: &u8, q: &'a u8) { match id::<&'a u8>(q) { ref mut x => { *x = p; } } } fn id<T>(t: T) -> T { t } }
+mod p49 { fn f<'a, 'b>(p: &u8, q: &'a mut &'a u8) { let r: &mut &'a u8 = q; *r = p; } }
+mod p50 { struct S<'a>(&'a u8); impl<'a> S<'a> { fn n(x: &'a u8) -> Self { S(x) } fn put(&mut self, x: &'a u8) { self.0 = x; } } fn f<'a>(p: &u8, q: &'a u8) { S::<'a>::n(q).put(p); S::<'a>(q).put(p); S::<'a> { 0: q }.put(p); } }
+mod p51 { struct S<'a>(&'a u8); impl<'a> S<'a> { fn n(x: &'a u8) -> Self { S(x) } fn put(&mut self, x: &'a u8) { self.0 = x; } } fn f<'a>(p: &u8, q: &'a u8) { let mut s = S::<'a>::n(q); s.put(p); } }
+mod p52 { struct S<'a>(&'a u8); impl<'a> S<'a> { fn put(&mut self, x: &'a u8) { self.0 = x; } } fn g<'a>(x: &'a u8) -> S<'a> { S(x) } fn f<'a>(p: &u8, q: &'a u8) { g::<>(q).put(p); } }
+mod p53 { struct S<'a>(std::cell::Cell<&'a u8>); impl<'a> S<'a> { fn put(&self, x: &'a u8) { self.0.set(x); } } fn f<'a>(p: &u8, q: &'a u8) { S::<'a>(std::cell::Cell::new(q)).put(p); } }
+mod p54 { struct S<'a>(std::cell::Cell<&'a u8>); impl<'a> S<'a> { fn put(&self, x: &'a u8) { self.0.set(x); } } fn f<'a>(p: &u8, q: &'a u8) { S(std::cell::Cell::new(q)).put(p); } }
+mod p55 { fn hc<'x>(f: impl Fn(&'x u8) -> &'x u8, x: &'x u8) -> &'x u8 { f(x) } fn f<'a>() -> &'a u8 { hc(|x| x, &String::new().as_bytes()[0]) } }
+mod p56 { fn hc<'x>(f: impl Fn(&'x u8) -> &'x u8, x: &'x u8) -> &'x u8 { f(x) } fn f<'a>() -> &'a u8 { hc(|x| x, if true { &String::new().as_bytes()[0] } else { &1 }) } }
+mod p57 { trait M { type G<'a> where Self: 'a; } trait Fr { fn from() -> Self; } fn f<T: M>(t: T) where for<'a> T::G<'a>: Fr { let x = <T as M>::G::from(); } }
+mod p58 { trait M { type G<'a> where Self: 'a; } trait Fr { fn from() -> Self; } fn f<T: M>(t: T) where for<'a> T::G<'a>: Fr { let x = <T::G as Fr>::from(); } }
+mod p59 { trait M { type G<'a> where Self: 'a; } trait Fr { fn from() -> Self; } fn f<T: M>(t: T) where for<'a> T::G<'a>: Fr { let x = T::G::from(); } }
+mod p60 { trait M { type G<'a> where Self: 'a; } fn f<T: M>(t: T) { let x: T::G = loop {}; } }
+mod p61 { trait M { type G<'a> where Self: 'a; } fn f<T: M>(t: T) { let x: Option<<T as M>::G> = None; } }
+mod p62 { trait M { type G<'a> where Self: 'a; } fn f<T: M>(t: T) { let x = None::<<T as M>::G>; } }
+mod p63 { trait M { type G<'a> where Self: 'a; } fn f<T: M>(t: T) { let x = |x: T::G| {}; } }
+mod p64 { trait M { type G<'a> where Self: 'a; } fn f<T: M>(t: T) { let x: T::G<'_> = loop {}; let y = loop {} as T::G<'_>; } }
+mod p65 { trait M { type G<'a> where Self: 'a; } struct S<T>(T); impl<T> S<T> { fn n() {} } fn f<T: M>(t: T) { S::<T::G>::n(); } }
+mod p66 { trait M { type G<'a, 'b> where Self: 'a; } struct S<T>(T); impl<T> S<T> { fn n() {} } fn f<T: M>(t: T) { S::<T::G<'_>>::n(); } }
+mod p67 { struct M1<'a, T>(&'a mut T); fn id<T>(t: T) -> T { t } fn f<'a>() { let r = M1::<'static, u8>(&mut *id(&mut 5)); } }
+mod p68 { struct M1<'a, T>(&'a mut T); fn id<T>(t: T) -> T { t } fn f<'a>() { let r = M1::<'static, u8>(id(&mut 5)); } }
+mod p69 { struct M1<'a, T>(&'a mut T); fn id<T>(t: T) -> T { t } fn f<'a>() { let _ = M1::<'static, u8>(id(&mut 5)); } }
+mod p70 { struct M1<'a, T>(&'a mut T); fn id<T>(t: T) -> T { t } fn f<'a>() { M1::<'static, u8>(id(&mut 5)); } }
+mod p71 { struct M1<'a, T>(&'a mut T); fn f<'a>() { M1::<'static, u8>(&mut 5); } }
+mod p72 { struct M1<'a, T>(&'a mut T); impl<'a, T> M1<'a, T> { fn into(self) -> &'a mut T { self.0 } } fn f<'a>() { let r = M1::<'static, u8>(M1(&mut 5).into()); } }
+mod p73 { struct M1<'a, T>(&'a mut T); impl<'a, T> M1<'a, T> { fn into(self) -> &'a mut T { self.0 } } fn f<'a>() { let r = M1::<'a, u8>(M1(&mut 5).into()); } }
+mod p74 { struct M1<'a, T>(&'a mut T); impl<'a, T> M1<'a, T> { fn into(self) -> &'a mut T { self.0 } } fn f<'a>() { let r: M1<'a, u8> = M1(M1(&mut 5).into()); } }
+mod p75 { struct M1<'a, T>(&'a mut T); impl<'a, T> M1<'a, T> { fn into(self) -> &'a mut T { self.0 } } fn f<'a>() { let r: &'a mut u8 = M1(&mut 5).into(); } }
+mod p76 { struct M1<'a, T>(&'a mut T); impl<'a, T> M1<'a, T> { fn into(self) -> &'a mut T { self.0 } } fn f<'a>() { let r: &'a mut u8 = &mut *M1(&mut 5).into(); } }
+mod p77 { trait H { fn o(self); } impl<'a> H for &'a u8 { fn o(self) {} } fn id<T>(t: T) -> T { t } fn f<'b>() { <&'b u8 as H>::o(&*id(&mut 5)); } }
+mod p78 { trait H { fn o(self); } impl<'a> H for &'a u8 { fn o(self) {} } fn id<T>(t: T) -> T { t } fn f<'b>() { <&'b u8 as H>::o(&*(&mut 5)); } }
+mod p79 { struct I1<'a>(std::cell::Cell<&'a u8>); impl<'a> I1<'a> { fn new(x: &'a u8) -> Self { I1(std::cell::Cell::new(x)) } fn put(&self, x: &'a u8) {} } fn u<T>(t: T) {} fn f<'a>(p: &'static mut u8) { let mut v: &mut u8 = p; I1::<'a>::new(&1).put(&*v); u(v); } }
+mod p80 { struct I1<'a>(std::cell::Cell<&'a u8>); impl<'a> I1<'a> { fn new(x: &'a u8) -> Self { I1(std::cell::Cell::new(x)) } fn put(&self, x: &'a u8) {} } fn u<T>(t: T) {} fn f<'a>(p: &'static mut u8, i: I1<'a>) { let mut v: &mut u8 = p; i.put(&*v); u(v); } }
+mod p81 { struct T2<'a, 'b>(&'a u8, &'b u8); fn f<'a, 'b>(x: T2<'static, 'static>) { let T2::<'b, 'a>(a, b) = x; let c: &'static u8 = a; } }
+mod p82 { struct T2<'a, 'b>(&'a u8, &'b u8); fn f<'a, 'b>(x: &'static u8) { let T2::<'b, 'a>(a, b) = T2(x, x); let c: &'static u8 = a; } }
+mod p83 { struct T2<'a, 'b>(&'a u8, &'b u8); fn f<'a, 'b>(x: &'static u8) { let T2::<'b, 'a>(a, b) = T2(x, x); let c: &'b u8 = a; let d: &'a u8 = b; } }
+mod p84 { struct T2<'a, 'b>(&'a u8, &'b u8); fn f<'a, 'b>(x: &'static u8) { let y = T2(x, x); let T2::<'b, 'a>(a, b) = y; let c: &'static u8 = a; } }
+mod p85 { struct T2<'a, 'b>(&'a u8, &'b u8); fn f<'a, 'b>(x: &'static u8) { let y = T2(x, x); match y { T2::<'b, 'a>(a, b) => { let c: &'static u8 = a; } } } }
+mod p86 { struct T2<'a, 'b>(&'a u8, &'b u8); fn f<'a, 'b>(x: &'static u8) { let y = T2(x, x); match y { T2::<'b, 'a>(..) => { } } let c: &'static u8 = y.0; } }
+mod p87 { struct T2<'a, 'b>(&'a u8, &'b u8); fn f<'a, 'b>(x: T2<'a, 'b>) { match x { T2::<'static, 'static>(..) => { } } } }
+mod p88 { struct T2<'a, 'b>(&'a u8, &'b u8); fn f<'a, 'b>(x: T2<'static, 'static>) { match x { T2::<'a, 'b>(..) => { } } } }
+mod p89 { struct C<'a>(fn(&'a u8)); fn f<'a, 'b>(x: C<'static>) { match x { C::<'a>(..) => { } } } }
+mod p90 { struct C<'a>(fn(&'a u8)); fn f<'a, 'b>(x: C<'a>) { match x { C::<'static>(..) => { } } } }
+mod p91 { struct C<'a>(std::cell::Cell<&'a u8>); fn f<'a, 'b>(x: C<'a>) { match x { C::<'static>(..) => { } } } }
+mod p92 { struct C<'a>(std::cell::Cell<&'a u8>); fn f<'a, 'b>(x: C<'static>) { match x { C::<'a>(..) => { } } } }
+fn main() {}
+-- errors
+4:65 cannot specify lifetime arguments explicitly if late bound lifetime parameters are present
+5:* borrowed data escapes outside of function
+6:* borrowed data escapes outside of function
+7:* borrowed data escapes outside of function
+8:66 *
+9:76 lifetime may not live long enough
+10:80 lifetime may not live long enough
+11:* borrowed data escapes outside of function
+12:110 *
+13:* borrowed data escapes outside of function
+14:* borrowed data escapes outside of function
+15:* borrowed data escapes outside of function
+16:* borrowed data escapes outside of function
+17:* explicit lifetime required in the type of `s`
+18:112 explicit lifetime required in the type of `s`
+19:86 explicit lifetime required in the type of `s`
+20:99 explicit lifetime required in the type of `s`
+21:65 *
+22:* lifetime may not live long enough
+23:* explicit lifetime required in the type of `t`
+24:32 *
+25:75 lifetime may not live long enough
+26:* lifetime may not live long enough
+27:* lifetime may not live long enough
+30:81 `x` does not live long enough
+31:86 `x` does not live long enough
+32:147 `x` does not live long enough
+33:99 `x` does not live long enough
+34:74 `x` does not live long enough
+35:85 `x` does not live long enough
+36:85 `x` does not live long enough
+37:51 `x` does not live long enough
+38:43 *
+39:117 `x` does not live long enough
+40:146 temporary value dropped while borrowed
+43:87 lifetime may not live long enough
+48:* explicit lifetime required in the type of `p`
+50:* explicit lifetime required in the type of `p`
+54:143 explicit lifetime required in the type of `p`
+56:104 cannot return value referencing temporary value
+57:104 cannot return value referencing temporary value
+58:149 multiple applicable items in scope
+59:140 *
+60:142 multiple applicable items in scope
+61:79 *
+62:93 *
+63:94 *
+64:84 *
+66:119 *
+67:123 associated type takes 2 lifetime arguments but 1 lifetime argument was supplied
+68:119 temporary value dropped while borrowed
+69:113 temporary value dropped while borrowed
+70:113 temporary value dropped while borrowed
+71:105 temporary value dropped while borrowed
+72:76 temporary value dropped while borrowed
+73:151 temporary value dropped while borrowed
+74:146 temporary value dropped while borrowed
+75:148 temporary value dropped while borrowed
+76:145 temporary value dropped while borrowed
+77:151 temporary value dropped while borrowed
+78:141 temporary value dropped while borrowed
+79:139 temporary value dropped while borrowed
+80:259 cannot move out of `v` because it is borrowed
+81:254 cannot move out of `v` because it is borrowed
+82:* lifetime may not live long enough
+83:* lifetime may not live long enough
+85:* lifetime may not live long enough
+86:* lifetime may not live long enough
+88:86 lifetime may not live long enough
+90:77 lifetime may not live long enough
+92:85 lifetime may not live long enough
+93:90 lifetime may not live long enough
+== types written in bodies
+#![allow(warnings)]
+mod p1 { fn f<'a, T>(x: &'a u8, t: T) { let y: Option<&'a T> = None; } }
+mod p2 { type A<'a, T> = &'a T; fn f<'a, T>(x: &'a u8, t: T) { let y: Option<A<'a, T>> = None; } }
+mod p3 { type A<'a, T> = &'a T; fn f<'a, T>(x: &'a u8, t: T) { let y: A<'a, T>; } }
+mod p4 { fn f<'a, T>(x: &'a u8, t: T) { let y: &'a T; } }
+mod p5 { fn f<'a, T>(x: &'a u8, t: T) { let y: &'a T = loop {}; } }
+mod p6 { fn f<'a, T>(x: &'a u8, t: T) { let y = None::<&'a T>; } }
+mod p7 { fn f<'a, T>(x: &'a u8, t: T) { let y = Vec::<&'a T>::new(); } }
+mod p8 { fn f<'a, T>(x: &'a u8, t: T) { let y = std::mem::size_of::<&'a T>(); } }
+mod p9 { fn f<'a, T>(x: &'a u8, t: T) { let c = |y: &'a T| {}; } }
+mod p10 { fn f<'a, T>(x: &'a u8, t: T) { let c = || -> Option<&'a T> { None }; } }
+mod p11 { fn f<'a, T>(x: &'a u8, t: T) { let y = 0 as *const &'a T; } }
+mod p12 { fn f<'a, T>(x: &'a u8, t: T) { const N: usize = 1; let y: [Option<&'a T>; N]; } }
+mod p13 { struct W<T: 'static>(T); fn f<T>(t: T) { let y: Option<W<T>> = None; } }
+mod p14 { struct W<T: 'static>(T); fn f<T>() { let y: W<T>; } }
+mod p15 { struct W<T: 'static>(T); fn f<'a>(x: &'a u8) { let y: Option<W<&'a u8>> = None; } }
+mod p16 { struct W<T: 'static>(T); fn f<'a>(x: &'a u8) { let y: Option<W<&u8>> = None; } }
+mod p17 { struct W<T: 'static>(T); fn f(x: &u8) { let y = W(x); } }
+mod p18 { struct W<T: 'static>(T); fn f<T>(x: T) { let y = W(x); } }
+mod p19 { struct W<T: 'static>(T); fn f<T>(x: T) { let y = W; y(x); } }
+mod p20 { struct W<T: 'static>(T); fn f<T>(x: Option<W<T>>, z: T) { let y: W<T>; } }
+mod p21 { struct W<T: 'static>(Option<T>); fn f<'a>(x: &'a u8) { match W(None) { W::<&'a u8>(_) => {} } } }
+mod p22 { struct S<T>(T); impl<T> S<T> { const C: Option<&'static T> = None; } }
+mod p23 { struct S<T>(T); impl<T: 'static> S<T> { const C: Option<&'static T> = None; } }
+mod p24 { struct S<'a, T>(&'a T); impl<'a, T> S<'a, T> { const C: Option<&'a T> = None; } }
+mod p25 { struct S<'a, T>(&'a u8, T); impl<'a, T> S<'a, T> { const C: Option<&'a T> = None; } }
+mod p26 { trait Q { const C: Option<&'static Self>; } }
+mod p27 { trait Q: 'static { const C: Option<&'static Self>; } }
+mod p28 { trait Q<'a>: 'a { const C: Option<&'a Self>; } }
+mod p29 { trait Q<'a> { const C: Option<&'a Self>; } struct S<'b>(&'b u8); impl<'a, 'b> Q<'a> for S<'b> { const C: Option<&'a Self> = None; } }
+mod p30 { trait Q { type T: 'static; const C: Option<&'static Self::T>; } }
+mod p31 { trait Q { type T; const C: Option<&'static Self::T>; } }
+fn main() {}
+-- errors
+2:48 the parameter type `T` may not live long enough
+3:71 the parameter type `T` may not live long enough
+4:71 the parameter type `T` may not live long enough
+5:48 the parameter type `T` may not live long enough
+6:48 the parameter type `T` may not live long enough
+7:49 the parameter type `T` may not live long enough
+8:49 the parameter type `T` may not live long enough
+9:49 the parameter type `T` may not live long enough
+12:55 the parameter type `T` may not live long enough
+13:69 the parameter type `T` may not live long enough
+14:59 the parameter type `T` may not live long enough
+15:55 the parameter type `T` may not live long enough
+16:65 lifetime may not live long enough
+18:* *
+19:60 the parameter type `T` may not live long enough
+20:63 the parameter type `T` may not live long enough
+22:82 lifetime may not live long enough
+23:42 the parameter type `T` may not live long enough
+26:62 the parameter type `T` may not live long enough
+27:21 the parameter type `Self` may not live long enough
+30:25 the parameter type `Self` may not live long enough
+32:29 *
+== places that patterns name
+#![allow(warnings)]
+mod p1 { use core::pin::pin; fn temp() {} fn f() { pin!({ &temp() }); } }
+mod p2 { use core::pin::pin; fn temp() -> u8 { 1 } fn f() { pin!({ &temp() }); } }
+mod p3 { fn temp() {} fn f() { format_args!("{:?}", { &temp() }); } }
+mod p4 { fn temp() -> u8 { 1 } fn f() { format_args!("{:?}", { &temp() }); } }
+mod p5 { fn temp() {} fn g<T>(x: T) -> T { x } fn f() { let x; [x] = [g(&temp())]; } }
+mod p6 { fn temp() -> u8 { 1 } fn g<T>(x: T) -> T { x } fn f() { let x; [x] = [g(&temp())]; } }
+mod p7 { fn temp() {} fn f() { let x; ([x] = [&temp()], x); } }
+mod p8 { fn temp() -> u8 { 1 } fn f() { let x; ([x] = [&temp()], x); } }
+mod p9 { fn temp() {} fn g<T>(x: T) -> T { x } fn f() { let x = g(&temp()); x; } }
+mod p10 { fn temp() -> u8 { 1 } fn g<T>(x: T) -> T { x } fn f() { let x = g(&temp()); x; } }
+mod p11 { fn f() { let r: &(); { let x = (); r = &x; } r; } }
+mod p12 { fn f() { let r: &(); { let x = ((), ()); r = &x.0; } r; } }
+mod p13 { fn f() -> &'static () { let x = (); &x } }
+mod p14 { fn f() -> &'static () { &() } }
+mod p15 { struct Z; fn f() -> &'static Z { let x = Z; &x } }
+mod p16 { struct Z; fn mk() -> Z { Z } fn f() -> &'static Z { &mk() } }
+mod p17 { struct S; fn f() { let x = (S,); let c = || { let (..) = x; }; x; c(); } }
+mod p18 { struct S; fn f() { let x = S; let c = || { let S = x; }; x; c(); } }
+mod p19 { struct S; struct W<T>(T); fn f() { let x = W(S); let c = || { let W(..) = x; }; x; c(); } }
+mod p20 { struct S; enum E<T> { V(T) } fn f() { let x = E::V(S); let c = || { let E::V(..) = x; }; x; c(); } }
+mod p21 { struct S; enum E<T> { V(T) } fn f() { let x = E::V(S); let c = || { match x { E::V(..) => {} } }; x; c(); } }
+mod p22 { struct S; fn f() { let x = (S, S); let c = || { let (_, _) = x; }; x; c(); } }
+mod p23 { struct S; fn f() { let x = [S, S]; let c = || { let [..] = x; }; x; c(); } }
+mod p24 { struct S; fn f() { let x = [S, S]; let c = || { let [_, _] = x; }; x; c(); } }
+mod p25 { struct S; fn f() { let x = Some(S); let c = || { let _ = x; }; x; c(); } }
+mod p26 { struct S; fn f() { let x = Some(S); let c = || { let _y @ _ = &x; }; x; c(); } }
+mod p27 { fn f() { let x: u8; let c = || { let _ = x; }; } }
+mod p28 { fn f() { let x: (u8, u8); let c = || { let (_, _) = x; }; } }
+mod p29 { fn f() { let x: (u8, u8); let (_, _) = x; } }
+mod p30 { fn f() { let x: u8; let _ = x; } }
+mod p31 { fn f() { let x: String = String::new(); drop(x); let c = || { let _ = x; }; } }
+mod p32 { fn f() { let x: String = String::new(); drop(x); let _ = x; } }
+mod p33 { fn f() { let x: String = String::new(); let c = || { let _ = x; }; drop(x); c(); } }
+mod p34 { use core::ffi::VaList; fn b<'a, 'b: 'a>(_: &mut VaList<'a>, _: &mut &'b mut u8) {} unsafe extern "C" fn f(mut r: &mut u8, mut ap: ...) { b(&mut ap, &mut r); } }
+mod p35 { use core::ffi::VaList; fn b<'a: 'b, 'b>(_: &mut VaList<'a>, _: &mut &'b mut u8) {} unsafe extern "C" fn f(mut r: &mut u8, mut ap: ...) { b(&mut ap, &mut r); } }
+mod p36 { use core::ffi::VaList; unsafe extern "C" fn f<'a>(r: &'a u8, ap: ...) -> VaList<'a> { ap } }
+mod p37 { use core::ffi::VaList; unsafe extern "C" fn f(ap: ...) { fn g(x: VaList) {} g(ap); } }
+mod p38 { use core::ffi::VaList; unsafe extern "C" fn f(ap: ...) { fn g(x: VaList<'static>) {} g(ap); } }
+mod p39 { use core::ffi::VaList; unsafe extern "C" fn f(mut ap: ...) { let r; { let c = ap.clone(); r = c; } r; } }
+mod p40 { fn f() { let x: u8; let c = || { _ = x; }; } }
+mod p41 { fn f() { let x: u8; let c = || { match x { _ => {} } }; } }
+mod p42 { fn f() { let x: (String, u8) = (String::new(), 1); drop(x.0); let c = || { let _ = x.1; }; } }
+mod p43 { fn f() { let x: (String, u8) = (String::new(), 1); drop(x.0); let c = || { let _ = x.0; }; } }
+mod p44 { fn f() { let x: (String, u8) = (String::new(), 1); drop(x.0); let c = || { let _ = x; }; } }
+mod p45 { fn f() { let x: (String, u8) = (String::new(), 1); drop(x.0); let c = || { let (_, a) = x; }; } }
+mod p46 { fn f() { let x: u8; let c = || { let c = || { let _ = x; }; }; } }
+mod p47 { fn f() { let x: u8; let c = || { let y: u8; let _ = y; }; } }
+mod p48 { fn f() { let x = String::new(); let c = || { drop(x); let _ = x; }; } }
+mod p49 { fn f() { let x = String::new(); let c = || { let _ = x; }; let d = || { let _ = x; drop(x) }; } }
+mod p50 { fn f() { let x: u8; let c = async { let _ = x; }; } }
+mod p51 { fn f() { let x: u8; let c = move || { let _ = x; }; } }
+mod p52 { fn f() { let x: u8; x = 1; let c = || { let _ = x; }; } }
+mod p53 { fn f(b: bool) { let x: u8; if b { x = 1; } let c = || { let _ = x; }; } }
+mod p54 { fn f(b: bool) { let x: u8; let y = &1; let c = || { let _ = *y; }; } }
+mod p55 { fn f() { let x: &(u8, u8); let c = || { let _ = x.0; }; } }
+mod p56 { fn f() { let x: Box<(u8, u8)>; let c = || { let _ = x.0; }; } }
+mod p57 { fn f() { let x: Box<(u8, u8)>; let c = || { let (_, _) = *x; }; } }
+mod p58 { fn f() { let x: u8; let c = || { let ref _y = x; }; } }
+mod p59 { fn f() { let x: u8; let c = || { if let _ = x {} }; } }
+mod p60 { fn f() { let x: [u8; 2]; let c = || { let [_, _] = x; }; } }
+mod p61 { struct S; fn f() { let x: S; let c = || { let S = x; }; } }
+mod p62 { struct S; fn f() { let x = S; drop(x); let S = x; } }
+mod p63 { struct S; fn f() { let x: S; let S = x; } }
+mod p64 { enum E { A } fn f() { let x = E::A; drop(x); let E::A = x; } }
+mod p65 { enum E { A } fn f() { use E::A; let x = E::A; drop(x); let A = x; } }
+mod p66 { enum E { A, B } fn f() { use E::A; let x = E::A; drop(x); if let A = x {} } }
+mod p67 { const C: u8 = 1; fn f() { let x: u8; if let C = x {} } }
+mod p68 { fn t() -> u8 { 1 } fn g<T>(x: T) -> T { x } fn f() { let x; (x = g(&t()), x); } }
+mod p69 { fn t() -> u8 { 1 } fn f() { let x; [x] = [&t()]; } }
+mod p70 { fn t() -> u8 { 1 } fn f() { let x; [x] = [&t()]; x; } }
+mod p71 { fn t() -> u8 { 1 } fn f() { let x; (x, _) = (&t(), &t()); } }
+mod p72 { fn t() -> u8 { 1 } fn f() { let x; (x, _) = { (&t(), &t()) }; } }
+mod p73 { fn t() -> u8 { 1 } fn f(mut v: Vec<&'static u8>) { (v[0], _) = (&t(), 1); } }
+mod p74 { fn f(mut a: Vec<u8>) { (a[0], _) = (a[1], 1); let b; (a, b) = (vec![], &a); } }
+mod p75 { fn f(mut a: Vec<u8>) { let b; (a, b) = (vec![], a.len()); let c; (c, a) = (&a, vec![]); } }
+mod p76 { fn f(mut a: u8, mut b: u8) { let (x, y) = (&mut a, &mut b); (*x, *y) = (*y, *x); (a, b) = (b, a); } }
+mod p77 { fn f(mut a: String, mut b: String) { (a, b) = (b, a); (a, _) = (a, b); drop(b); } }
+fn main() {}
+-- errors
+2:60 temporary value dropped while borrowed
+3:69 temporary value dropped while borrowed
+4:56 temporary value dropped while borrowed
+5:65 temporary value dropped while borrowed
+6:74 temporary value dropped while borrowed
+7:83 temporary value dropped while borrowed
+8:48 temporary value dropped while borrowed
+9:57 temporary value dropped while borrowed
+10:68 temporary value dropped while borrowed
+11:78 temporary value dropped while borrowed
+12:50 `x` does not live long enough
+13:56 `x.0` does not live long enough
+14:47 cannot return reference to local variable `x`
+16:55 cannot return reference to local variable `x`
+17:63 cannot return reference to temporary value
+27:80 cannot move out of `x` because it is borrowed
+28:52 used binding `x` isn't initialized
+29:63 used binding `x` isn't initialized
+32:81 use of moved value: `x`
+35:* lifetime may not live long enough
+36:* lifetime may not live long enough
+37:97 lifetime may not live long enough
+39:* *
+41:48 used binding `x` isn't initialized
+42:50 used binding `x` isn't initialized
+44:94 use of moved value: `x.0`
+45:94 use of partially moved value: `x`
+46:* use of partially moved value: `x`
+47:65 used binding `x` isn't initialized
+51:55 used binding `x` isn't initialized
+52:57 used binding `x` isn't initialized
+54:75 used binding `x` is possibly-uninitialized
+56:59 used binding `x` isn't initialized
+57:63 *
+58:68 *
+59:39 used binding `x` isn't initialized
+60:55 used binding `x` isn't initialized
+61:62 used binding `x` isn't initialized
+62:61 used binding `x` isn't initialized
+67:80 use of moved value: `x`
+68:* used binding `x` isn't initialized
+71:54 temporary value dropped while borrowed
+74:76 temporary value dropped while borrowed
+75:65 cannot assign to `a` because it is borrowed
+78:87 use of moved value: `b`
+== values of blocks
+#![allow(warnings)]
+mod p1 { fn t() -> u8 { 1 } fn f() { let r = &{ &t() }; } }
+mod p2 { fn t() -> u8 { 1 } fn f() { let r = &mut { &t() }; } }
+mod p3 { fn t() -> u8 { 1 } fn f() { &{ &t() }; } }
+mod p4 { fn t() -> u8 { 1 } fn f() { (&{ &t() }); } }
+mod p5 { fn t() -> u8 { 1 } fn g<T>(x: T) {} fn f() { g(&{ &t() }); } }
+mod p6 { fn t() -> u8 { 1 } fn g<T>(x: T) {} fn f() { g({ &t() }); } }
+mod p7 { fn t() -> u8 { 1 } struct P<'a>(&'a u8); fn f() { P({ &t() }); } }
+mod p8 { fn t() -> u8 { 1 } fn f() { ({ &t() }, 1); } }
+mod p9 { fn t() -> u8 { 1 } fn f() { [{ &t() }]; } }
+mod p10 { fn t() -> u8 { 1 } fn f() { { &t() }; } }
+mod p11 { fn t() -> u8 { 1 } fn f() { let _ = { &t() }; } }
+mod p12 { fn t() -> u8 { 1 } fn f() { let x = { &t() }; } }
+mod p13 { fn t() -> u8 { 1 } fn f() { { { &t() } }; } }
+mod p14 { fn t() -> u8 { 1 } fn f() { match { &t() } { _ => {} } } }
+mod p15 { fn t() -> u8 { 1 } fn f() { match { &t() } { x => {} } } }
+mod p16 { fn t() -> u8 { 1 } fn f() { *{ &t() }; } }
+mod p17 { fn t() -> u8 { 1 } fn f() { { &t() } as *const u8; } }
+mod p18 { fn t() -> u8 { 1 } fn f() { if true { &t() } else { &2 }; } }
+mod p19 { fn t() -> u8 { 1 } fn f() { loop { break { &t() } }; } }
+mod p20 { fn t() -> u8 { 1 } fn f() { let x; x = { &t() }; } }
+mod p21 { fn t() -> u8 { 1 } fn g() { let x; { let y = 1; x = (&y, 1); } let (_, a) = x; } }
+mod p22 { fn t() -> u8 { 1 } fn g() { let x; { let y = 1; x = (&y, 1); } x.1; } }
+mod p23 { fn t() -> u8 { 1 } fn g() { let x; { let y = 1; x = (&y, 1); } let c = || x.1; } }
+mod p24 { fn t() -> u8 { 1 } fn g() { let x; { let y = 1; x = &y; } x; } }
+fn main() {}
+-- errors
+4:42 temporary value dropped while borrowed
+5:43 temporary value dropped while borrowed
+6:61 temporary value dropped while borrowed
+7:60 temporary value dropped while borrowed
+8:65 temporary value dropped while borrowed
+9:42 temporary value dropped while borrowed
+10:42 temporary value dropped while borrowed
+15:48 temporary value dropped while borrowed
+16:48 temporary value dropped while borrowed
+17:43 temporary value dropped while borrowed
+18:42 temporary value dropped while borrowed
+21:53 temporary value dropped while borrowed
+22:64 `y` does not live long enough
+23:64 `y` does not live long enough
+24:64 `y` does not live long enough
+25:63 `y` does not live long enough
+== async closures
+#![allow(warnings)]
+mod p1 { async fn f() { let mut s = String::new(); let c = async || { s.push('a'); }; drop(s); } }
+mod p2 { async fn f() { let mut s = String::new(); let mut c = async || { s.push('a'); }; let a = c(); let b = c(); a.await; b.await; } }
+mod p3 { async fn f() { let mut s = String::new(); let mut c = async || { s.push('a'); }; c().await; c().await; s.push('b'); } }
+mod p4 { async fn f() { let mut s = String::new(); let mut c = async || { s.push('a'); }; let a = c(); s.push('b'); a.await; } }
+mod p5 { async fn f() { let s = String::new(); let c = async || { s.len() }; let a = c(); let b = c(); a.await; b.await; drop(s); } }
+mod p6 { async fn f() { let s = String::new(); let c = async || { s.len() }; let a = c(); drop(s); a.await; } }
+mod p7 { async fn f() { let s = String::new(); let c = async move || { s.len() }; let a = c(); drop(c); a.await; } }
+mod p8 { async fn f() { let s = String::new(); let c = async move || { s.len() }; let a = c().await; drop(c); } }
+mod p9 { async fn g<F: AsyncFn(&u8) -> u8>(f: F) -> u8 { let x = 1; f(&x).await } async fn f() { let y = 2; g(async |x| *x + y).await; } }
+mod p10 { async fn g<F: AsyncFn(&u8) -> u8>(f: F) -> u8 { let a; { let x = 1; a = f(&x); } a.await } }
+mod p11 { async fn g<F: AsyncFnMut(u8)>(mut f: F) { let a = f(1); let b = f(2); a.await; b.await; } }
+mod p12 { async fn g<F: AsyncFnMut(u8)>(mut f: F) { let a = f(1); a.await; let b = f(2); b.await; } }
+mod p13 { async fn g<F: AsyncFn(u8)>(f: F) { let a = f(1); let b = f(2); a.await; b.await; } }
+mod p14 { async fn g<F: AsyncFn(u8)>(f: F) { let a = f(1); drop(f); a.await; } }
+mod p15 { fn g<F: AsyncFn(u8)>(f: F) -> impl Future<Output = ()> { f(1) } }
+mod p16 { fn g<'a, F: AsyncFn(u8)>(f: &'a F) -> impl Future<Output = ()> + use<'a, F> { f(1) } }
+mod p17 { fn g<F: AsyncFn(u8)>(f: &F) -> impl Future<Output = ()> + 'static { f(1) } }
+mod p18 { async fn f(v: Vec<u8>) { let c = async |x: &u8| { v.contains(x) }; let r; { let y = 1; r = c(&y).await; } drop(v); r; } }
+mod p19 { async fn f(v: Vec<u8>) { let c = async |x: &u8| { v.contains(x) }; let r; { let y = 1; r = c(&y); } r.await; } }
+mod p20 { async fn f() { let mut v = vec![1]; let r = &v; let c = async || r.len(); v.push(2); c().await; } }
+mod p21 { async fn f() { let mut v = vec![1]; let r = &v; let c = async || r.len(); c().await; v.push(2); } }
+mod p22 { thread_local! { static A: std::cell::RefCell<u8> = std::cell::RefCell::new(1); } fn f() -> u8 { let r: &'static std::cell::RefCell<u8>; A.with(|a| { r = a; }); *r.borrow() } }
+mod p23 { thread_local! { static A: std::cell::RefCell<u8> = std::cell::RefCell::new(1); } fn f() -> u8 { A.with(|a| *a.borrow()) } }
+mod p24 { thread_local! { static A: std::cell::RefCell<u8> = std::cell::RefCell::new(1); } fn f() { let r = A.with(|a| a.borrow()); } }
+mod p25 { thread_local! { static A: std::cell::Cell<Option<&'static u8>> = const { std::cell::Cell::new(None) }; } fn f(x: &u8) { A.with(|a| a.set(Some(x))); } }
+mod p26 { thread_local! { static A: std::cell::Cell<Option<&'static u8>> = const { std::cell::Cell::new(None) }; } fn f(x: &'static u8) { A.with(|a| a.set(Some(x))); } }
+mod p27 { fn f() { let t = (String::new(), String::new()); let r = &t.1; drop(t.0); r.len(); } }
+mod p28 { fn f() { let t = (String::new(), String::new()); let r = &t.1; drop(t.0); drop(t.1); r.len(); } }
+mod p29 { struct D<'a>(&'a String); impl Drop for D<'_> { fn drop(&mut self) {} } fn f() { let t; let s = String::new(); t = (D(&s), 1); drop(t.0); } }
+mod p30 { struct D<'a>(&'a String); impl Drop for D<'_> { fn drop(&mut self) {} } fn f() { let t; let s = String::new(); t = (D(&s), D(&s)); drop(t.0); } }
+mod p31 { struct D<'a>(&'a String); impl Drop for D<'_> { fn drop(&mut self) {} } fn f() { let t; let s = String::new(); t = (D(&s), D(&s)); drop(t.0); drop(t.1); } }
+mod p32 { struct D<'a>(&'a String); impl Drop for D<'_> { fn drop(&mut self) {} } struct P<'a> { a: D<'a>, b: D<'a> } fn f() { let t; let s = String::new(); t = P { a: D(&s), b: D(&s) }; let P { a, .. } = t; } }
+mod p33 { struct D<'a>(&'a String); impl Drop for D<'_> { fn drop(&mut self) {} } struct P<'a> { a: D<'a>, b: D<'a> } fn f() { let t; let s = String::new(); t = P { a: D(&s), b: D(&s) }; let P { a, b } = t; } }
+mod p34 { struct D<'a>(&'a String); impl Drop for D<'_> { fn drop(&mut self) {} } fn f(c: bool) { let mut t; let s = String::new(); t = Some(D(&s)); if c { drop(t); return; } t = None; } }
+mod p35 { struct D<'a>(&'a mut String); impl Drop for D<'_> { fn drop(&mut self) {} } fn f() { let mut s = String::new(); let d = D(&mut s); let t = Some(d); if let Some(d) = t { drop(d); } s.push('a'); } }
+mod p36 { struct D<'a>(&'a mut String); impl Drop for D<'_> { fn drop(&mut self) {} } fn f() { let mut s = String::new(); let d = D(&mut s); let t = Some(d); if let Some(d) = &t { d.0.len(); } s.push('a'); } }
+mod p37 { struct D<'a>(&'a mut String); impl Drop for D<'_> { fn drop(&mut self) {} } fn f() { let mut s = String::new(); let b = Box::new(D(&mut s)); let d = *b; drop(d); s.push('a'); } }
+mod p38 { struct D<'a>(&'a mut String); impl Drop for D<'_> { fn drop(&mut self) {} } fn f() { let mut s = String::new(); let b = Box::new((D(&mut s), 1)); drop(b.0); s.push('a'); b.1; } }
+mod p39 { fn f() { let mut v = vec![String::new()]; let b = Box::new((&mut v, String::new())); drop(b.1); b.0.push(String::new()); v.len(); } }
+mod p40 { async fn f(x: &mut u8) { let y = &mut *x; tick().await; *y = 1; *x = 2; } async fn tick() {} }
+mod p41 { async fn f(x: &mut u8) { let y = &mut *x; tick().await; *x = 2; *y = 1; } async fn tick() {} }
+mod p42 { fn f() -> impl Future<Output = u8> { let x = 1; async { x } } }
+mod p43 { fn f() -> impl Future<Output = u8> { let x = 1; async move { x } } }
+mod p44 { fn f<'a>(x: &'a u8) -> impl Future<Output = u8> + use<> { async move { *x } } }
+mod p45 { fn f<'a>(x: &'a u8) -> std::pin::Pin<Box<dyn Future<Output = u8>>> { Box::pin(async move { *x }) } }
+mod p46 { fn f<'a>(x: &'a u8) -> std::pin::Pin<Box<dyn Future<Output = u8> + 'a>> { Box::pin(async move { *x }) } }
+fn main() {}
+-- errors
+3:112 cannot borrow `c` as mutable more than once at a time
+5:104 cannot borrow `s` as mutable more than once at a time
+7:96 cannot move out of `s` because it is borrowed
+8:101 cannot move out of `c` because it is borrowed
+11:85 `x` does not live long enough
+12:75 cannot borrow `f` as mutable more than once at a time
+15:65 cannot move out of `f` because it is borrowed
+16:68 *
+18:79 lifetime may not live long enough
+20:104 `y` does not live long enough
+21:85 cannot borrow `v` as mutable because it is also borrowed as immutable
+23:154 used binding `r` isn't initialized
+25:120 lifetime may not live long enough
+26:131 *
+29:90 cannot move out of `t.1` because it is borrowed
+30:129 `s` does not live long enough
+31:129 `s` does not live long enough
+32:129 `s` does not live long enough
+33:171 `s` does not live long enough
+34:171 `s` does not live long enough
+35:144 `s` does not live long enough
+36:191 cannot borrow `s` as mutable more than once at a time
+37:194 cannot borrow `s` as mutable more than once at a time
+38:173 cannot borrow `s` as mutable more than once at a time
+39:168 cannot borrow `s` as mutable more than once at a time
+42:67 cannot assign to `*x` because it is borrowed
+43:59 async block may outlive the current function, but it borrows `x`, which is owned by the current function
+45:69 *
+46:80 lifetime may not live long enough
+== futures and threads
+#![allow(warnings)]
+mod p1 { use std::rc::Rc; fn s<T: Send>(t: T) {} async fn tick() {} fn f() { s(async { let r = Rc::new(1); tick().await; }); } }
+mod p2 { use std::rc::Rc; fn s<T: Send>(t: T) {} async fn tick() {} fn f() { s(async { let r = Rc::new(1); drop(r); tick().await; }); } }
+mod p3 { use std::rc::Rc; fn s<T: Send>(t: T) {} async fn tick() {} fn f() { s(async { { let r = Rc::new(1); } tick().await; }); } }
+mod p4 { use std::rc::Rc; fn s<T: Send>(t: T) {} async fn tick() {} fn f() { s(async { tick().await; let r = Rc::new(1); }); } }
+mod p5 { use std::rc::Rc; fn s<T: Send>(t: T) {} async fn tick() {} fn u(r: &Rc<u8>, t: ()) {} fn f() { s(async { u(&Rc::new(1), tick().await); }); } }
+mod p6 { use std::rc::Rc; fn s<T: Send>(t: T) {} async fn tick() {} async fn u(r: &Rc<u8>) {} fn f() { s(async { u(&Rc::new(1)).await; }); } }
+mod p7 { use std::rc::Rc; fn s<T: Send>(t: T) {} async fn tick() {} fn f() { s(async { let r = Rc::new(1); if *r == 1 { tick().await; } }); } }
+mod p8 { use std::rc::Rc; fn s<T: Send>(t: T) {} async fn tick() {} fn f() { s(async { match *Rc::new(1) { 1 => tick().await, _ => {} } }); } }
+mod p9 { use std::rc::Rc; fn s<T: Send>(t: T) {} async fn tick() {} fn f() { s(async { let n = *Rc::new(1); tick().await; n; }); } }
+mod p10 { use std::rc::Rc; fn s<T: Send>(t: T) {} async fn tick() {} async fn g() { let r = Rc::new(1); tick().await; } fn f() { s(g()); } }
+mod p11 { use std::rc::Rc; fn s<T: Send>(t: T) {} async fn tick() {} async fn g(r: Rc<u8>) { tick().await; } fn f() { s(async { g(Rc::new(1)).await }); } }
+mod p12 { use std::cell::Cell; fn s<T: Send>(t: T) {} async fn tick() {} fn f() { s(async { let c = Cell::new(1); tick().await; c.set(2); }); } }
+mod p13 { use std::cell::Cell; fn s<T: Send>(t: T) {} async fn tick() {} fn f() { s(async { let c = Cell::new(1); let r = &c; tick().await; r.set(2); }); } }
+mod p14 { use std::cell::Cell; fn s<T: Send>(t: T) {} async fn tick() {} fn f() { s(async { let c = Cell::new(1); let r = &c; r.set(2); tick().await; }); } }
+mod p15 { use std::sync::Mutex; fn s<T: Send>(t: T) {} async fn tick() {} fn f(m: &'static Mutex<u8>) { s(async { let g = m.lock().unwrap(); tick().await; }); } }
+mod p16 { use std::sync::Mutex; fn s<T: Send>(t: T) {} async fn tick() {} fn f(m: &'static Mutex<u8>) { s(async { *m.lock().unwrap() = 1; tick().await; }); } }
+mod p17 { use std::sync::Mutex; fn s<T: Send>(t: T) {} async fn tick() {} fn f(m: &'static Mutex<u8>) { s(async { if *m.lock().unwrap() == 1 { tick().await; } }); } }
+mod p18 { use std::sync::Mutex; fn s<T: Send>(t: T) {} async fn tick() {} fn f(m: &'static Mutex<Option<u8>>) { s(async { if let Some(x) = *m.lock().unwrap() { tick().await; } }); } }
+mod p19 { use std::rc::Rc; fn s<T: Send>(t: T) {} async fn tick() {} fn f() { s(async { let r: *const u8 = &1; tick().await; }); } }
+mod p20 { use std::rc::Rc; fn s<T: Send>(t: T) {} async fn tick() {} fn f() { s(async { let mut o = Some(Rc::new(1)); o = None; tick().await; }); } }
+mod p21 { use std::rc::Rc; fn s<T: Send>(t: T) {} async fn tick() {} fn f() { s(async { let (a, b) = (Rc::new(1), 2); drop(a); tick().await; b; }); } }
+mod p22 { use std::rc::Rc; fn s<T: Send>(t: T) {} async fn tick() {} fn f() { s(async { let p = (Rc::new(1), 2); drop(p.0); tick().await; p.1; }); } }
+mod p23 { use std::rc::Rc; fn s<T: Send>(t: T) {} async fn tick() {} fn f<T: Send>(x: T) { s(async move { let y = x; tick().await; drop(y); }); } fn g<T>(x: T) { s(async move { let y = x; tick().await; drop(y); }); } }
+mod p24 { use std::rc::Rc; fn s<T: Sync>(t: T) {} async fn tick() {} fn f() { s(async { let c = std::cell::Cell::new(1); tick().await; c.get(); }); } }
+mod p25 { use std::rc::Rc; fn s<T: Send>(t: T) {} async fn tick() {} fn f() { s(async { for i in Rc::new([1, 2]).iter() { tick().await; } }); } }
+mod p26 { use std::rc::Rc; fn s<T: Send>(t: T) {} async fn tick() {} fn f() { s(async { loop { let r = Rc::new(1); if *r == 1 { break; } } tick().await; }); } }
+mod p27 { use std::rc::Rc; use std::pin::Pin; use std::future::Future; async fn tick() {} fn f() -> Pin<Box<dyn Future<Output = ()> + Send>> { Box::pin(async { let r = Rc::new(1); tick().await; }) } }
+mod p28 { async fn tick() {} fn um(x: &mut u8) {} async fn f(p: &mut u8) { let v = async { um(p); }; let q = &*p; } }
+mod p29 { struct G<'a>(&'a mut u8); impl Drop for G<'_> { fn drop(&mut self) {} } async fn tick() {} async fn f(p: &mut u8) { let v = async { let g = G(p); tick().await; }; let q = &*p; } }
+mod p30 { struct G<'a>(&'a mut u8); impl Drop for G<'_> { fn drop(&mut self) {} } async fn tick() {} async fn f(p: &mut u8) { let v = async { let g = G(p); }; let q = &*p; } }
+mod p31 { struct G<'a>(&'a mut u8); impl Drop for G<'_> { fn drop(&mut self) {} } async fn tick() {} fn u(g: &G, t: ()) {} async fn f(p: &mut u8) { let v = async { u(&G(p), tick().await); }; let q = &*p; } }
+mod p32 { async fn tick() {} async fn am(p: &mut u8) {} async fn f(p: &mut u8) { let v = am(p); let q = &*p; } }
+mod p33 { async fn tick() {} async fn am(p: &mut u8) {} async fn f(p: &mut u8) { let v = async { am(p).await; }; let q = &*p; } }
+mod p34 { struct Q<T>(Vec<T>); impl<T> Q<T> { async fn n(&mut self) {} } async fn tick() {} async fn f(p: &mut u8) { let v = async { let mut q = Q(vec![1]); q.n().await; tick().await; let w = Q(vec![String::new()]); tick().await; drop(w); }; let r = &*p; }  }
+mod p35 { trait V {} impl V for u8 {} fn s<T: Send>(t: T) {} async fn tick() {} fn n(v: &[Option<&dyn V>]) -> u8 { 1 } fn f() { s(async { (n(&[Some(&1u8 as &dyn V)]), tick().await); }); } }
+mod p36 { trait V {} impl V for u8 {} fn s<T: Send>(t: T) {} async fn tick() {} fn n<'a>(v: &'a [Option<&'a dyn V>]) -> &'a u8 { &1 } fn f(k: u8) { s(async move { (n(&[Some(&k as &dyn V)]), tick().await); }); } }
+mod p37 { trait V {} impl V for u8 {} fn s<T: Send>(t: T) {} async fn tick() {} fn n<'a>(v: &'a [Option<&'a dyn V>]) -> u8 { 1 } fn f(k: u8) { s(async move { (n(&[Some(&k as &dyn V)]), tick().await); }); } fn g(k: u8) { s(async move { ({ n(&[Some(&k as &dyn V)]) }, tick().await); }); } }
+fn main() {}
+-- errors
+2:* future cannot be sent between threads safely
+6:* future cannot be sent between threads safely
+7:* future cannot be sent between threads safely
+8:* future cannot be sent between threads safely
+9:* future cannot be sent between threads safely
+11:132 future cannot be sent between threads safely
+12:* future cannot be sent between threads safely
+14:* future cannot be sent between threads safely
+16:* future cannot be sent between threads safely
+19:* future cannot be sent between threads safely
+21:* future cannot be sent between threads safely
+23:* *
+24:* future cannot be sent between threads safely
+25:* future cannot be shared between threads safely
+26:* future cannot be sent between threads safely
+28:144 future cannot be sent between threads safely
+30:182 *
+32:200 *
+33:105 cannot borrow `*p` as immutable because it is also borrowed as mutable
+34:122 *
+37:* future cannot be sent between threads safely
+38:* future cannot be sent between threads safely
+== values that meet after branches
+#![allow(warnings)]
+mod p1 { fn s() -> String { String::new() } fn f<'a>() -> &'a str { if true { s().as_str() } else { "" } } }
+mod p2 { fn s() -> String { String::new() } fn f<'a>() -> &'a str { if true { "" } else { s().as_str() } } }
+mod p3 { fn s() -> String { String::new() } fn f<'a>() -> &'a str { if true { "" } else if true { s().as_str() } else { "" } } }
+mod p4 { fn s() -> String { String::new() } fn f<'a>() -> &'a str { match 1 { 1 => s().as_str(), _ => "" } } }
+mod p5 { fn s() -> String { String::new() } fn f<'a>() -> &'a str { match 1 { 1 => { let x = s(); x.as_str() } _ => "" } } }
+mod p6 { fn s() -> String { String::new() } fn f() { let x = match 1 { 1 => s().as_str(), _ => "" }; x.len(); } }
+mod p7 { fn s() -> String { String::new() } fn f() { let x = match 1 { 1 => s().as_str(), _ => "" }; } }
+mod p8 { fn s() -> String { String::new() } fn f() { match 1 { 1 => s().as_str(), _ => "" }.len(); } }
+mod p9 { fn s() -> String { String::new() } fn f() { let x = if true { s().as_str() } else { "" }; x.len(); } }
+mod p10 { fn s() -> String { String::new() } fn f() { let x = if true { s().as_str() } else { "" }; } }
+mod p11 { fn s() -> String { String::new() } fn f() { let x = loop { break s().as_str(); }; x.len(); } }
+mod p12 { fn s() -> String { String::new() } fn f() { let x = loop { break s().as_str(); }; } }
+mod p13 { fn s() -> String { String::new() } fn f() { let x = loop { let y = s(); break y.as_str(); }; x.len(); } }
+mod p14 { fn s() -> String { String::new() } fn f() { let x = 'b: { let y = s(); if true { break 'b y.as_str(); } "" }; x.len(); } }
+mod p15 { fn s() -> String { String::new() } fn f() { let x = 'b: { let y = s(); if true { break 'b y.as_str(); } "" }; } }
+mod p16 { fn s() -> String { String::new() } fn f() { let x = 'b: { let y = s(); y.as_str() }; } }
+mod p17 { fn s() -> String { String::new() } fn f() -> usize { let x = if let Some(y) = Some(s()) { y.as_str() } else { "" }; 1 } }
+mod p18 { fn s() -> String { String::new() } fn f() -> usize { let x = if let Some(y) = Some(s()).as_ref() { y.as_str() } else { "" }; 1 } }
+mod p19 { fn s() -> String { String::new() } fn f() -> usize { let x = match Some(s()).as_ref() { Some(y) => y.as_str(), None => "" }; x.len() } }
+mod p20 { fn s() -> String { String::new() } fn f() -> usize { match Some(s()).as_ref() { Some(y) => y.as_str(), None => "" }.len() } }
+mod p21 { fn s() -> String { String::new() } fn f<'a>(q: &'a str) -> Result<&'a str, u8> { let x = { let y = s(); let z = Ok::<_, u8>(y.as_str()); z? }; Ok(q) } }
+mod p22 { fn s() -> String { String::new() } fn g<'a>(q: &'a str) -> Result<&'a str, &'a str> { Err(q) } fn f<'a>(q: &'a str) -> Result<&'a str, &'a str> { let x = { let y = s(); g(&y)?; 1 }; Ok(q) } }
+mod p23 { struct T2<'a, 'b>(&'a u8, &'b u8); fn f<'a, 'b>(x: T2<'static, 'static>) { let T2::<'b, 'a>(a, b) = x; } }
+mod p24 { struct T2<'a, 'b>(&'a u8, &'b u8); fn f<'a, 'b>(x: T2<'a, 'b>) { let T2::<'static, 'static>(a, b) = x; } }
+mod p25 { struct T2<'a, 'b>(&'a u8, &'b u8); fn f<'a, 'b>(x: T2<'a, 'b>) { let T2::<'_, '_>(a, b) = x; let T2::<'a, 'b> { 0: a, 1: b } = x; } }
+mod p26 { struct S<'a>(&'a u8); fn f<'a>(x: &mut S<'a>, l: &'a u8) { let S::<'a>(a) = x; *a = l; } fn g<'a>(x: &mut S<'a>, l: &u8) { let S::<'_>(a) = x; *a = l; } }
+mod p27 { struct S<'a>(&'a u8); fn f<'a>(mut x: S<'static>, l: &'a u8) { let S::<'a>(a) = &mut x; *a = l; } }
+mod p28 { enum E<'a> { A(&'a u8), B } fn f<'a>(x: E<'static>, y: E<'_>, z: &E<'a>) { if let E::<'a>::A(p) = x {} if let E::A::<'a>(p) = z {} if let E::<'static>::B = E::B {} if let E::<'static>::A(p) = y {} } }
+mod p29 { use std::option::Option::{Some as Y, None as N}; fn f<'a>(x: Option<&'a u8>) { let Y::<&'a u8>(p) = x else { return }; if let N::<&'static u8> = x {} } }
+mod p30 { use std::option::Option::{Some as Y, None as N}; fn f<'a>(x: Option<&'a u8>) { let Y::<&'static u8>(p) = x else { return }; } }
+mod p31 { struct Cx<'a, F>(&'a F); struct Er<'a>(&'a str); type Cr<'a> = Result<u8, Er<'a>>; type Cf<'a, F> = fn(&'a Cx<F>, &'a u8) -> Option<Cr<'a>>; fn co<'a, F>(c: &'a Cx<F>, p: &'a u8) -> Option<Cr<'a>> { None } fn cp<'a, F>(c: &Cx<F>, p: &'a u8) -> Option<Cr<'a>> { None } fn g<'a, F>(c: &Cx<'a, F>, k: &'a str) -> Option<(u8, Cf<'a, F>)> { match k { "a" => Some((2.into(), cp)), "c" => Some((2.into(), co)), _ => None } } }
+mod p32 { fn co<'a>(c: &'a u8, p: &'a u8) -> &'a u8 { c } fn cp<'a, 'b>(c: &'a u8, p: &'b u8) -> &'a u8 { c } fn h<'a>(b: u8) -> for<'x, 'y> fn(&'x u8, &'y u8) -> &'x u8 { match b { 1 => cp, 2 => { co } _ => loop { break cp } } } }
+mod p33 { fn co<'a>(c: &'a u8, p: &'a u8) -> &'a u8 { c } fn cp<'a, 'b>(c: &'a u8, p: &'b u8) -> &'a u8 { c } fn h(b: u8) { let x: fn(&u8, &u8) -> u8 = match b { 1 => |x, y| *x, 2 => { |x, y| *y } _ => loop { break |x, y| *x + *y } }; let y: &dyn Fn(&u8) -> &u8 = if b == 1 { &|x| x } else { &|x| { x } }; } }
+mod p34 { fn f<'a>(b: bool, x: &'a mut u8, y: &'a mut u8) -> &'a mut u8 { if b { x } else { y } } fn g<'a>(b: bool, x: &'a mut u8, y: &'a mut u8) -> &'a mut u8 { match b { true => x, false => y } } fn h(b: bool, x: &mut u8, y: &mut u8) { let z: &mut u8 = if b { &mut *x } else { &mut *y }; *z = 1; *x = 1; } }
+mod p35 { fn f<'a>(b: Option<&'a mut u8>, x: &'a mut u8) -> &'a mut u8 { match b { Some(y) => y, None => x } } fn g(v: &mut Vec<u8>) -> &mut u8 { let l = v.len(); if l > 1 { &mut v[0] } else { v.push(1); &mut v[0] } } }
+mod p36 { fn f(v: &mut Vec<u8>) -> usize { let r = match v.first_mut() { Some(x) => x, None => { v.push(1); &mut v[0] } }; *r = 1; v.len() } }
+mod p37 { fn f<'a>(x: &'a str) -> Box<dyn Fn() -> &'a str + 'a> { if x.len() > 1 { Box::new(move || x) } else { Box::new(|| "") } } fn g<'a>(x: &'a str) -> Box<dyn Fn() -> &'a str> { if x.len() > 1 { Box::new(move || x) } else { Box::new(|| "") } } }
+fn main() {}
+-- errors
+2:79 cannot return value referencing temporary value
+3:91 cannot return value referencing temporary value
+4:99 cannot return value referencing temporary value
+5:84 cannot return value referencing temporary value
+6:99 cannot return value referencing local variable `x`
+7:77 temporary value dropped while borrowed
+8:77 temporary value dropped while borrowed
+9:69 temporary value dropped while borrowed
+10:72 temporary value dropped while borrowed
+11:73 temporary value dropped while borrowed
+12:76 temporary value dropped while borrowed
+13:76 temporary value dropped while borrowed
+14:89 `y` does not live long enough
+15:101 `y` does not live long enough
+16:101 `y` does not live long enough
+17:82 `y` does not live long enough
+18:101 `y` does not live long enough
+19:89 temporary value dropped while borrowed
+20:78 temporary value dropped while borrowed
+22:135 `y` does not live long enough
+23:180 cannot return value referencing local variable `y`
+25:80 lifetime may not live long enough
+27:* explicit lifetime required in the type of `l`
+28:* lifetime may not live long enough
+29:182 lifetime may not live long enough
+30:137 lifetime may not live long enough
+31:94 lifetime may not live long enough
+33:199 mismatched types
+38:* lifetime may not live long enough
+== mutable coercions
+#![allow(warnings)]
+mod p1 { fn f(x: &u8) { let r: &mut &u8 = &mut &x; } }
+mod p2 { fn f(x: &u8) { let r: &mut &u8 = &mut &x; *r = &1; } }
+mod p3 { fn f(x: u8) { let r: &mut u8 = &mut &x; } }
+mod p4 { fn f(x: &u8) { let r: &mut u8 = &mut *x; } }
+mod p5 { fn g(x: &mut u8) {} fn f(x: u8) { g(&mut &x); } }
+mod p6 { fn g(x: &mut u8) {} fn f(x: u8) { g(&mut &mut 1); } }
+mod p7 { fn g(x: &mut u8) {} fn f(mut x: u8) { let y = &mut x; g(&mut y); } }
+mod p8 { fn g(x: &mut u8) {} fn f(mut x: u8) { let mut y = &mut x; g(&mut y); } }
+mod p9 { fn g(x: &mut u8) {} fn f(mut x: u8) { let y = &&mut x; g(&mut y); } }
+mod p10 { fn g(x: &mut [u8]) {} fn f(x: &Vec<u8>) { g(&mut x); } }
+mod p11 { fn g(x: &mut [u8]) {} fn f(x: &Vec<u8>) { let mut y = x; g(&mut y); } }
+mod p12 { fn g(x: &mut [u8]) {} fn f(x: &mut Vec<u8>) { g(&mut &*x); } }
+mod p13 { fn g(x: &mut str) {} fn f(x: std::rc::Rc<String>) { let mut x = x; g(&mut x); } }
+mod p14 { fn g(x: &mut str) {} fn f(x: Box<String>) { let mut x = x; g(&mut x); } }
+mod p15 { fn g(x: &mut str) {} fn f(x: Box<String>) { g(&mut x); } }
+mod p16 { fn g(x: &mut u8) {} fn f(x: std::cell::RefCell<u8>) { g(&mut x.borrow_mut()); } }
+mod p17 { fn g(x: &mut u8) {} fn f(x: std::cell::RefCell<u8>) { g(&mut x.borrow()); } }
+mod p18 { fn f(x: &Vec<u8>) { x.push(1); } fn g(x: &&mut Vec<u8>) { x.push(1); } }
+mod p19 { fn f(x: &Vec<u8>) { (&mut &*x).push(1); } }
+mod p20 { fn f(x: &Vec<u8>) { let y = &mut &x; y.push(1); } }
+mod p21 { fn f(x: &Vec<u8>) { let y: [&mut [u8]; 1] = [&mut &x]; let z: (&mut [u8],) = (&mut &x,); } }
+mod p22 { struct S<'a> { a: &'a mut [u8] } fn f(x: &Vec<u8>) { S { a: &mut &x }; } }
+mod p23 { fn f(x: &Vec<u8>) -> &mut [u8] { &mut &x } }
+mod p24 { fn f(x: &Vec<u8>) { let c = |y: &mut [u8]| {}; c(&mut &x); } }
+mod p25 { fn f(x: &Vec<u8>) { match &mut &x { y => { let z: &mut [u8] = y; } } } }
+fn main() {}
+-- errors
+2:43 cannot borrow data in a `&` reference as mutable
+3:43 cannot borrow data in a `&` reference as mutable
+4:41 cannot borrow data in a `&` reference as mutable
+5:42 cannot borrow `*x` as mutable, as it is behind a `&` reference
+6:46 cannot borrow data in a `&` reference as mutable
+8:66 cannot borrow `y` as mutable, as it is not declared as mutable
+10:67 cannot borrow data in a `&` reference as mutable
+11:55 cannot borrow data in a `&` reference as mutable
+12:70 cannot borrow data in a `&` reference as mutable
+13:59 cannot borrow data in a `&` reference as mutable
+14:80 cannot borrow data in an `Rc` as mutable
+16:57 cannot borrow `x` as mutable, as it is not declared as mutable
+18:67 *
+19:31 cannot borrow `*x` as mutable, as it is behind a `&` reference
+20:31 cannot borrow data in a `&` reference as mutable
+21:48 cannot borrow `***y` as mutable, as it is behind a `&` reference
+22:56 cannot borrow data in a `&` reference as mutable
+23:71 cannot borrow data in a `&` reference as mutable
+24:44 cannot borrow data in a `&` reference as mutable
+25:60 cannot borrow data in a `&` reference as mutable
+26:73 *
+== values that statements drop
+#![allow(warnings)]
+mod p1 { struct D<'a>(&'a String); impl Drop for D<'_> { fn drop(&mut self) {} } fn f() { { let s = String::new(); D(&s) }; } }
+mod p2 { struct D<'a>(&'a String); impl Drop for D<'_> { fn drop(&mut self) {} } fn f() { { let s = String::new(); &s }; } }
+mod p3 { struct D<'a>(&'a String); impl Drop for D<'_> { fn drop(&mut self) {} } fn f() { match 1 { _ => { let s = String::new(); D(&s) } }; } }
+mod p4 { struct D<'a>(&'a String); impl Drop for D<'_> { fn drop(&mut self) {} } fn f() { if true { let s = String::new(); D(&s) } else { loop {} }; } }
+mod p5 { struct D<'a>(&'a String); impl Drop for D<'_> { fn drop(&mut self) {} } fn f() { if true { let s = String::new(); &s } else { loop {} }; } }
+mod p6 { fn g(v: &mut Vec<u8>) -> &mut u8 { &mut v[0] } fn f(v: &mut Vec<u8>) { match 1 { 1 => { let mut o = vec![1]; let r = g(&mut o); *r = 2; r } _ => g(v) }; } }
+mod p7 { fn g(v: &mut Vec<u8>) -> &mut u8 { &mut v[0] } fn f(v: &mut Vec<u8>) { let x = match 1 { 1 => { let mut o = vec![1]; let r = g(&mut o); *r = 2; r } _ => g(v) }; } }
+mod p8 { fn g(v: &mut Vec<u8>) -> &mut u8 { &mut v[0] } fn f(v: &mut Vec<u8>) { let _ = match 1 { 1 => { let mut o = vec![1]; let r = g(&mut o); *r = 2; r } _ => g(v) }; } }
+mod p9 { fn f() { loop { let s = String::new(); break &s; }; } }
+mod p10 { fn f() { let _x = loop { let s = String::new(); break &s; }; } }
+mod p11 { fn f() { let _ = loop { let s = String::new(); break &s; }; } }
+mod p12 { struct D<'a>(&'a String); impl Drop for D<'_> { fn drop(&mut self) {} } fn f() { loop { let s = String::new(); break D(&s); }; } }
+mod p13 { fn f() { (match 1 { 1 => { let s = String::new(); &s } _ => loop {} }).len(); } }
+mod p14 { fn f() { 'a: { let s = String::new(); if true { break 'a &s; } &s }; } }
+mod p15 { struct D<'a>(&'a String); impl Drop for D<'_> { fn drop(&mut self) {} } fn f() { 'a: { let s = String::new(); if true { break 'a D(&s); } loop {} }; } }
+mod p16 { struct D<'a>(&'a String); impl Drop for D<'_> { fn drop(&mut self) {} } fn f() { let s = String::new(); D(&s); let t = s; } }
+mod p17 { struct D<'a>(&'a String); impl Drop for D<'_> { fn drop(&mut self) {} } fn g<'a>(s: &'a String, t: String) -> D<'a> { D(s) } fn f() { let s = String::new(); g(&s, String::new()); let t = s; } }
+mod p18 { struct D<'a>(&'a mut String); impl Drop for D<'_> { fn drop(&mut self) {} } fn f() { let mut s = String::new(); if true { D(&mut s) } else { D(&mut s) }; let t = s; } }
+mod p19 { struct D<'a>(&'a mut String); impl Drop for D<'_> { fn drop(&mut self) {} } fn f() { let mut s = String::new(); let mut n = 0; loop { D(&mut s); n += 1; if n > 3 { break; } } } }
+mod p20 { fn h<'a>(x: &'a mut Option<String>) -> &'a mut String { if let Some(s) = x { s } else { panic!() } } fn i<'a>(x: &'a mut Option<String>) -> &'a mut String { match x { Some(s) => s, None => { return h(x); } } } }
+mod p21 { use std::fmt::Debug; fn f<'a>(x: &'a str) -> impl Iterator<Item = (u8, impl Fn() -> usize + 'a)> { [1u8].into_iter().filter_map(move |n| match n { 1 => None, _ => Some((n, move || { let g = |y: &'a str| y.len(); g(x) })) }) } }
+mod p22 { struct U<R>(R); impl<R: Clone> U<R> { fn p(&'_ self, n: u64) -> impl Iterator<Item = (u8, impl FnOnce(Option<R>) -> Result<(), u8> + '_)> { [n].into_iter().filter_map(move |u| match u { 1 => None, _ => { let c = self.k(); Some((1, |r| { c.r(r).unwrap().map(|_| ()) })) } }) } fn k(&self) -> K<'_, R> { K(self) } } struct K<'a, R>(&'a U<R>); impl<'a, R> K<'a, R> { fn r(self, r: Option<R>) -> Option<Result<&'a U<R>, u8>> { None } } }
+fn main() {}
+-- errors
+2:118 `s` does not live long enough
+4:133 `s` does not live long enough
+5:126 `s` does not live long enough
+8:137 `o` does not live long enough
+9:137 `o` does not live long enough
+11:65 `s` does not live long enough
+12:64 `s` does not live long enough
+13:130 `s` does not live long enough
+14:61 `s` does not live long enough
+16:142 `s` does not live long enough
+== associated and opaque types
+#![allow(warnings)]
+mod p1 { struct M(Vec<Vec<u8>>); impl M { fn all<'a>(&'a self) -> impl Iterator<Item = impl AsRef<[u8]> + 'a> + 'a { self.int() } fn int<'a>(&'a self) -> impl Iterator<Item = &'a Vec<u8>> + 'a { self.0.iter() } } }
+mod p2 { struct M(Vec<Vec<u8>>); impl M { fn all<'a>(&'a self) -> impl Iterator<Item = impl AsRef<[u8]> + 'static> + 'a { self.int() } fn int<'a>(&'a self) -> impl Iterator<Item = &'a Vec<u8>> + 'a { self.0.iter() } } }
+mod p3 { struct B<const N: usize, T>([T; N]); trait St { type Bf<T>: ?Sized; } struct Ow<const N: usize>; struct Vw; impl<const N: usize> St for Ow<N> { type Bf<T> = [T; N]; } impl St for Vw { type Bf<T> = [T]; } struct Q<T, S: St>(u8, S::Bf<T>); fn f<T, const N: usize>(q: &mut Q<T, Ow<N>>) -> &mut Q<T, Vw> { q } fn g<T, const N: usize>(q: &Q<T, Ow<N>>) -> &Q<T, Vw> { q } }
+mod p4 { trait St { type Bf<T>: ?Sized; } struct Ow<const N: usize>; struct Vw; impl<const N: usize> St for Ow<N> { type Bf<T> = [T; N]; } impl St for Vw { type Bf<T> = [T]; } struct Q<T, S: St>(u8, S::Bf<T>); fn f<'a, const N: usize>(q: &'a mut Q<&'static u8, Ow<N>>) -> &'a mut Q<&'a u8, Vw> { q } }
+mod p5 { trait St { type Bf<T>: ?Sized; } struct Ow<const N: usize>; struct Vw; impl<const N: usize> St for Ow<N> { type Bf<T> = [T; N]; } impl St for Vw { type Bf<T> = [T]; } struct Q<T, S: St>(u8, S::Bf<T>); fn f<'a, const N: usize>(q: &'a Q<&'static u8, Ow<N>>) -> &'a Q<&'a u8, Vw> { q } fn g<'a, const N: usize>(q: &'a Q<&'a u8, Ow<N>>) -> &'a Q<&'static u8, Vw> { q } }
+mod p6 { struct S<T: ?Sized>(u8, T); fn f<'a>(x: &'a S<[&'static u8; 2]>) -> &'a S<[&'a u8]> { x } fn g<'a>(x: &'a S<[&'a u8; 2]>) -> &'a S<[&'static u8]> { x } fn h<'a>(x: &'a mut S<[&'static u8; 2]>) -> &'a mut S<[&'a u8]> { x } }
+mod p7 { struct S<T: ?Sized>(u8, T); fn f<'a>(x: &'a S<&'a u8>) -> &'a S<dyn std::fmt::Debug + 'a> { x } fn g<'a>(x: &'a S<&'a u8>) -> &'a S<dyn std::fmt::Debug + 'static> { x } fn h<'a>(x: Box<S<&'a u8>>) -> Box<S<dyn std::fmt::Debug + 'a>> { x } }
+mod p8 { use std::cell::RefCell; use std::rc::Rc; fn f<'a>(x: Rc<RefCell<Vec<&'a u8>>>) -> Rc<RefCell<dyn std::any::Any>> { x } }
+mod p9 { use std::cell::RefCell; use std::rc::Rc; use std::fmt::Debug; fn f<'a>(x: Rc<RefCell<&'a u8>>) -> Rc<RefCell<dyn Debug + 'a>> { x } fn g<'a, 'b>(x: Rc<RefCell<&'a u8>>) -> Rc<RefCell<dyn Debug + 'b>> { x } }
+mod p10 { struct S<'a, T>(&'a T); fn f(s: &u8) { S::<'static, u8>(s); } fn g(s: &u8) -> S<'_, u8> { S::<'_, u8>(s) } }
+mod p11 { fn e(x: &u8) -> &'static u8 { &1 } fn k<F: for<'a> Fn(&'a u8) -> &'a u8>(f: F) {} fn f() { k(e); } }
+mod p12 { fn h<'a, T: 'a>(x: &'a T) -> &'a T { x } fn f<T>(t: &T) { let p: fn(&T) -> &T = h; } }
+mod p13 { fn f<'a>(x: &'a str) -> impl Iterator<Item = char> + use<> { x.chars() } }
+mod p14 { fn f<'a>(x: &'a str) -> impl Fn(u8) -> bool + use<> { move |y| x.len() == y as usize } }
+mod p15 { use std::future::Future; fn a<'a>(x: &'a u8, y: &u8) -> impl Future<Output = &'a u8> + use<'a> { async move { let z = y; x } } }
+mod p16 { trait Cx { type R; type Tr<T>; } #[derive(Clone, Copy)] struct Tc<'t>(&'t u8); struct W<T>(u8, T); impl<'t> Cx for Tc<'t> { type R = Result<&'t u8, u8>; type Tr<T> = W<T>; } struct T1<X: Cx>(Vec<(X::R, X::Tr<X::R>)>); fn mk<T>() -> T { loop {} } fn f() { fn own<'t>(_: &'t T1<Tc<'t>>) {} let a: T1<Tc<'_>> = mk(); own(&a); } }
+mod p17 { trait Cx { type R; type Tr<T>; } #[derive(Clone, Copy)] struct Tc<'t>(&'t u8); struct W<T>(u8, T); impl<T> Drop for W<T> { fn drop(&mut self) {} } impl<'t> Cx for Tc<'t> { type R = Result<&'t u8, u8>; type Tr<T> = W<T>; } struct T1<X: Cx>(Vec<(X::R, X::Tr<X::R>)>); fn mk<T>() -> T { loop {} } fn f() { fn own<'t>(_: &'t T1<Tc<'t>>) {} let a: T1<Tc<'_>> = mk(); own(&a); } }
+mod p18 { trait Kv<'a> { type G: ?Sized; type S: Get<'a, Self::G>; } trait Get<'a, T: ?Sized> { fn n(&self) -> usize; fn g(&self, i: usize) -> Option<&'a T>; } struct B<'a, K: Kv<'a> + ?Sized>(&'a K::S); impl<'a, K: Kv<'a> + ?Sized> B<'a, K> { fn i(self) -> impl Iterator<Item = &'a K::G> { (0..self.0.n()).map(move |i| self.0.g(i).unwrap()) } } }
+mod p19 { trait Kv<'a> { type G: ?Sized; type S: Get<'a, Self::G>; } trait Get<'a, T: ?Sized> { fn n(&self) -> usize; fn g(&self, i: usize) -> Option<&'a T>; } struct B<'a, K: Kv<'a> + ?Sized>(&'a K::S); impl<'l, 'a, K: Kv<'a> + ?Sized> B<'a, K> { fn i(&self) -> impl Iterator<Item = (u8, &'a K::G)> + '_ { (0..self.0.n()).map(move |i| (1, self.0.g(i).unwrap())) } } }
+mod p20 { trait Kv<'a> { type G: ?Sized + 'static; type S: Get<'a, Self::G>; } trait Get<'a, T: ?Sized> { fn n(&self) -> usize; fn g(&self, i: usize) -> Option<&'a T>; } struct B<'a, K: Kv<'a> + ?Sized>(&'a K::S); impl<'a, K: Kv<'a> + ?Sized> B<'a, K> { fn i(self) -> impl Iterator<Item = &'a K::G> { (0..self.0.n()).map(move |i| self.0.g(i).unwrap()) } } }
+mod p21 { trait Vl<T: ?Sized> { type G: ?Sized + 'static; fn n(&self) -> usize; fn g(&self, i: usize) -> Option<&Self::G>; } trait Kv<'a> { type C: Vl<Self>; type S: Vl<Self, G = Self::G> + ?Sized; type G: ?Sized + 'static; } struct B<'a, K: Kv<'a> + ?Sized>(&'a K::S); impl<'a, K: Kv<'a> + ?Sized> B<'a, K> { fn i(self) -> impl Iterator<Item = &'a <K as Kv<'a>>::G> { (0..self.0.n()).map(move |i| self.0.g(i).unwrap()) } } }
+mod p22 { trait Vl<T: ?Sized> { type G: ?Sized + 'static; fn n(&self) -> usize; fn g(&self, i: usize) -> Option<&Self::G>; } trait Kv<'a> { type C: Vl<Self>; type S: Vl<Self, G = Self::G> + ?Sized; type G: ?Sized + 'static; } struct B<'l, 'a, K: Kv<'a> + ?Sized>(&'l K::S, &'a u8); impl<'l, 'a, K: Kv<'a> + ?Sized> B<'l, 'a, K> { fn i(&self) -> impl Iterator<Item = (u8, &'l <K as Kv<'a>>::G)> + '_ { (0..self.0.n()).map(move |i| (1, self.0.g(i).unwrap())) } } }
+mod p23 { trait Kv<'a> { type G: ?Sized + 'static; } fn f<'a, 'r, K: Kv<'a> + ?Sized>(x: &'a u8, y: &'static K::G) -> &'r K::G { y } fn w<'r, T: ?Sized>(x: &'r u8, y: &'static T) -> &'r T { y } fn g<'a, 'r, K: Kv<'a> + ?Sized>(x: &'r u8, y: &'static K::G) { w::<K::G>(x, y); } }
+mod p24 { trait Vl<T: ?Sized> { type G: ?Sized + 'static; fn g(&self) -> &Self::G; } fn f<'r, T: ?Sized, V: Vl<T>>(v: &'r V) { v.g(); let c = |i: u8| v.g(); c(1); } fn h<'r, T: ?Sized, V: Vl<T>>(v: &'r V) -> impl Fn() -> &'r V::G { move || v.g() } }
+mod p25 { trait Vl<T: ?Sized> { type G: ?Sized; fn g(&self) -> &Self::G; } fn f<'r, T: ?Sized, V: Vl<T>>(v: &'r V) { v.g(); let c = |i: u8| v.g(); c(1); } fn h<'r, T: ?Sized, V: Vl<T>>(v: &'r V) -> impl Fn() -> &'r V::G { move || v.g() } }
+mod p26 { fn st<T: 'static + ?Sized>(t: &T) {} trait Vl<T: ?Sized> { type G: ?Sized + 'static; type H: 'static; type I; fn g(&self) -> &Self::G; fn h(&self) -> Self::H; fn i(&self) -> Self::I; } fn f<T: ?Sized, V: Vl<T>>(v: &V) { st(v.g()); st(&v.h()); } fn g<T: ?Sized, V: Vl<T>>(v: &V) { st(&v.i()); } }
+mod p27 { fn st<T: 'static + ?Sized>(t: &T) {} trait Vl<'a, T: ?Sized> { type G: ?Sized + 'a; type H: 'a; fn g(&self) -> &Self::G; fn h(&self) -> Self::H; } fn f<T: ?Sized, V: Vl<'static, T>>(v: &V) { st(v.g()); st(&v.h()); } fn g<'a, T: ?Sized, V: Vl<'a, T>>(v: &V) { st(&v.h()); } }
+mod p28 { trait Kv<'a> { type S: ?Sized; fn g(s: &Self::S) -> &u8; } struct B<'a, K: Kv<'a> + ?Sized>(&'a K::S); impl<'a, K: Kv<'a> + ?Sized> B<'a, K> { fn i(self) -> impl Fn() -> &'a u8 { move || K::g(self.0) } fn j(self) -> &'a u8 { let c = || K::g(self.0); c() } fn k(self) -> impl Fn() -> &'static u8 { move || K::g(self.0) } } }
+mod p29 { fn own<'r, T>(t: &'r T) -> &'r T { t } trait Tr { type A; fn a(&self) -> &Self::A; } fn f<'a, T: Tr>(t: &'a T) -> impl Fn() -> &'a T::A + use<'a, T> { let c = move || own(t.a()); move || c() } fn g<'a, T: Tr>(t: &'a T) -> Box<dyn Fn() -> &'a T::A + 'a> { let c = move || own(t.a()); Box::new(move || c()) } }
+mod p30 { fn own<'r, T>(t: &'r T) -> &'r T { t } trait Tr { type A; fn a(&self) -> &Self::A; } fn g<'a, T: Tr>(t: &'a T) -> Box<dyn Fn() -> &'a T::A> { let c = move || own(t.a()); Box::new(move || c()) } }
+fn main() {}
+-- errors
+3:123 lifetime may not live long enough
+5:297 lifetime may not live long enough
+6:289 lifetime may not live long enough
+7:158 lifetime may not live long enough
+8:175 lifetime may not live long enough
+9:125 lifetime may not live long enough
+10:212 lifetime may not live long enough
+11:67 *
+12:102 mismatched types
+13:91 mismatched types
+14:72 *
+15:65 hidden type for `impl Fn(u8) -> bool` captures lifetime that does not appear in bounds
+16:108 *
+18:377 `a` does not live long enough
+19:* the parameter type `K` may not live long enough
+20:* the parameter type `K` may not live long enough
+27:291 *
+28:270 lifetime may not live long enough
+29:* lifetime may not live long enough
+31:181 lifetime may not live long enough
+== captures and reborrows
+#![allow(warnings)]
+mod p1 { fn hc<'x>(f: impl Fn(&'x u8) -> &'x u8, x: &'x u8) -> &'x u8 { f(x) } fn f(mut p: &'static u8) { hc(|x| p, *&mut p); } }
+mod p2 { fn hc<'x>(f: impl Fn(&'x u8) -> &'x u8, x: &'x u8) -> &'x u8 { f(x) } fn f<'b>(mut p: &'b u8) { hc(|x| p, *&mut p); } }
+mod p3 { fn hc<F>(f: F, x: &u8) {} fn f(mut p: &'static u8) { hc(|| p, *&mut p); } }
+mod p4 { fn hc<F>(f: F, x: &u8) {} fn f(mut p: u8) { hc(|| p, &*&mut p); } }
+mod p5 { fn hc<F>(f: F, x: u8) {} fn f(mut p: u8) { hc(|| p, *&mut p); } }
+mod p6 { fn f(mut p: u8) { let c = || p; let y = *&mut p; c(); } }
+mod p7 { fn f(mut p: &u8) { let c = || p; let y = *&mut p; c(); } }
+mod p8 { fn f(mut p: &u8) { let c = || { let q: &u8 = p; }; let y = *&mut p; c(); } }
+mod p9 { fn f(mut p: &u8) { let c = || { let q = p; }; let y = &mut p; c(); } }
+mod p10 { fn f(mut p: &u8) { let c = || { let q = *p; }; let y = &mut p; c(); } }
+mod p11 { fn f(mut p: &u8) { let c = || -> &u8 { p }; let y = &mut p; c(); } }
+mod p12 { fn f<'a>(mut p: &'a u8) { let c = || p; p = &1; c(); } }
+mod p13 { fn hc(f: impl Fn() -> &'static u8) {} fn f(mut p: &'static u8) { let c = || { if true { return p; } p }; let y = &mut p; hc(c); } }
+mod p14 { fn hc<'x>(f: impl Fn(&'x u8) -> &'x u8 + 'x) -> impl Fn(&'x u8) -> &'x u8 + 'x { f } fn f<'b>(mut p: &'b u8) { let c = hc(|x| { if *x == 1 { return p; } p }); p = &1; c(&1); } }
+mod p15 { fn hm<'x>(f: impl FnMut() -> &'x mut u8) {} fn f<'b>(p: &'b mut u8) { hm(|| p); *p = 1; } }
+mod p16 { fn ho<'x>(f: impl FnOnce() -> &'x mut u8) {} fn f<'b>(p: &'b mut u8) { ho(|| p); *p = 1; } }
+mod p17 { fn hm(f: impl FnOnce() -> *mut u8) {} fn f<'b>(p: &'b mut u8) { hm(|| p); *p = 1; } }
+fn main() {}
+-- errors
+4:73 cannot borrow `p` as mutable because it is also borrowed as immutable
+5:65 cannot borrow `p` as mutable because it is also borrowed as immutable
+6:63 cannot borrow `p` as mutable because it is also borrowed as immutable
+7:51 cannot borrow `p` as mutable because it is also borrowed as immutable
+8:52 cannot borrow `p` as mutable because it is also borrowed as immutable
+10:64 cannot borrow `p` as mutable because it is also borrowed as immutable
+13:51 cannot assign to `p` because it is borrowed
+14:124 cannot borrow `p` as mutable because it is also borrowed as immutable
+16:87 captured variable cannot escape `FnMut` closure body

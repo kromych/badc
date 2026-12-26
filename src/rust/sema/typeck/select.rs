@@ -758,12 +758,21 @@ impl<'a> Cx<'a> {
                 }
                 Err(_) => Vec::new(),
             },
-            // TODO: a coroutine also has the values that live across a point where it waits.
             TyKind::Closure(id, args) | TyKind::Coroutine(id, args) => {
                 if self.closures.contains_key(&id) {
                     return Answer::Maybe;
                 }
-                self.captured(id, &args)
+                let mut parts = self.captured(id, &args);
+                if let TyKind::Coroutine(..) = self.kind(ty) {
+                    let Some(held) = self.sema.held_by(id) else {
+                        return Answer::Maybe;
+                    };
+                    for &t in held.iter() {
+                        let t = self.sema.tys.subst(t, &args);
+                        parts.push(self.normalize(t));
+                    }
+                }
+                parts
             }
             TyKind::Opaque(def, i, args) => match self.sema.opaque_ty(def, i, &args) {
                 Ok(t) => alloc::vec![self.normalize(t)],
@@ -824,7 +833,7 @@ impl<'a> Cx<'a> {
     /// The message for a bound that does not hold.
     fn unmet(&mut self, p: &Pred) -> String {
         let p = self.infer.resolve_pred(&mut self.sema.tys, p);
-        let tr = match &p {
+        let (tr, is_held) = match &p {
             Pred::Trait(tr) => self.unmet_part(tr.clone()),
             Pred::Proj(..) => {
                 return alloc::format!("type mismatch resolving `{}`", self.show_pred(&p));
@@ -841,7 +850,14 @@ impl<'a> Cx<'a> {
             let goal = self.show_pred(&Pred::Trait(tr));
             return alloc::format!("the trait bound `{goal}` is not satisfied");
         };
-        let mut text = message
+        let mut text = match is_held {
+            false => message.clone(),
+            true => alloc::format!(
+                "{}: it holds `{{Self}}`",
+                message.replace("`{Self}`", "future")
+            ),
+        };
+        text = text
             .replace("{this}", &decl.name)
             .replace("{this:resolved}", &self.sema.show_trait(&tr))
             .replace("{Self}", &self.sema.show_ty(tr.self_ty()));
@@ -854,8 +870,10 @@ impl<'a> Cx<'a> {
         text
     }
 
-    /// The innermost part of the type of `tr` for which the auto trait does not hold.
-    fn unmet_part(&mut self, mut tr: TraitRef) -> TraitRef {
+    /// The innermost part of the type of `tr` for which the auto trait does not hold. For a
+    /// future it is what the innermost one holds, and the second result is true.
+    fn unmet_part(&mut self, mut tr: TraitRef) -> (TraitRef, bool) {
+        let mut held = None;
         for _ in 0..MAX_DEPTH {
             if !self.is_auto(&tr) {
                 break;
@@ -875,6 +893,7 @@ impl<'a> Cx<'a> {
             let Some(part) = unmet else {
                 break;
             };
+            let of_future = matches!(self.kind(tr.self_ty()), TyKind::Coroutine(..));
             tr = TraitRef {
                 args: self
                     .infer
@@ -882,8 +901,14 @@ impl<'a> Cx<'a> {
                     .into(),
                 ..part
             };
+            if of_future {
+                held = Some(tr.clone());
+            }
         }
-        tr
+        match held {
+            Some(tr) => (tr, true),
+            None => (tr, false),
+        }
     }
 
     pub fn is_error(&self, ty: Ty) -> bool {

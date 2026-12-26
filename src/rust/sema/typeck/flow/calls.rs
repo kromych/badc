@@ -5,7 +5,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::super::body::*;
-use super::super::borrows::Owner;
+use super::super::borrows::{Named, Owner};
 use super::super::defs::Res;
 use super::super::ty::*;
 use super::control::To;
@@ -120,7 +120,7 @@ impl Builder<'_, '_> {
         self.expected = expected;
         self.expect(e, call.as_ref());
         let first = call.as_ref().and_then(|c| c.params.first().copied());
-        let receiver = self.passed(receiver, first, m.receiver.span);
+        let receiver = self.called_with(receiver, first, m.receiver.span);
         self.in_flight.push(receiver);
         let mut values = alloc::vec![receiver];
         values.extend(self.arguments(&m.args, call.as_ref(), 1)?);
@@ -170,13 +170,12 @@ impl Builder<'_, '_> {
 
     pub(super) fn struct_literal(&mut self, e: &Expr, s: &StructLitExpr) -> Res<Operand> {
         let result = self.result(e);
-        self.arise(e.span);
         let owner = Owner {
             path: &s.path,
             args: &s.ty_args,
             span: e.span,
         };
-        self.relate_adt(owner, result, false);
+        self.relate_adt(owner, Named::Type, result);
         let given = s.fields.iter().map(|(_, v)| v);
         let Some(variant) = self.out.variants.get(&expr_key(e)).copied() else {
             self.operands(given, |_, _| None)?;
@@ -314,6 +313,7 @@ impl Builder<'_, '_> {
                 Event::Capture(id) if self.out.closures[id].names.contains(&local) => return true,
                 Event::Capture(_)
                 | Event::Declare(_)
+                | Event::Name(_)
                 | Event::None
                 | Event::Drop(_)
                 | Event::End(_)

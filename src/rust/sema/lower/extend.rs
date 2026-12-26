@@ -1,4 +1,6 @@
 //! The temporaries and the variables that a `let` extends: they live as long as its variables.
+//! A destructuring assignment is a block with a `let` in it (Reference,
+//! `expr.assign.destructure.tmp-ext`).
 
 use super::*;
 
@@ -17,5 +19,14 @@ impl Lowerer<'_> {
             extended.insert(key);
         });
         lives
+    }
+
+    /// Notes what the assigned value `e` of a destructuring assignment extends.
+    pub(super) fn extends_like_let(&mut self, e: &Expr) {
+        let types = Rc::clone(&self.types);
+        let extended = &mut self.extended;
+        types.extended_by(self.sema, e, &mut |key| {
+            extended.insert(key);
+        });
     }
 }

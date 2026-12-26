@@ -61,6 +61,8 @@ pub(crate) struct LtTy {
 pub(crate) struct LtPred {
     pub pred: Pred,
     pub lts: Rc<[Lt]>,
+    /// The place of the bound in the source.
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]
@@ -82,9 +84,21 @@ pub(crate) struct Outlives {
 pub(crate) struct Demands {
     pub preds: Vec<LtPred>,
     pub outlives: Vec<Outlives>,
+    /// How many of `preds` and of `outlives` are of what is around the declaration.
+    outer: (usize, usize),
 }
 
 impl Demands {
+    /// All until now are of what is around the declaration.
+    pub fn end_outer(&mut self) {
+        self.outer = (self.preds.len(), self.outlives.len());
+    }
+
+    /// Those that the declaration itself states.
+    pub fn own(&self) -> (&[LtPred], &[Outlives]) {
+        (&self.preds[self.outer.0..], &self.outlives[self.outer.1..])
+    }
+
     /// Whether one of the bounds names the lifetime.
     pub fn names(&self, lt: Lt) -> bool {
         let is_in = |o: &Outlives| {
@@ -370,6 +384,12 @@ impl Notes {
         }
     }
 
+    /// Another parameter of the item that nothing can name.
+    pub(super) fn unnamed(&mut self) -> u32 {
+        self.fresh(None);
+        self.params.len() as u32 - 1
+    }
+
     /// The lifetime that the source writes outside of a type.
     pub(super) fn read(&mut self, l: &Lifetime, tys: &mut TyTable) -> Lt {
         let found = self.written(l, tys);
@@ -473,8 +493,9 @@ impl Notes {
         }
     }
 
-    pub(super) fn set_elided(&mut self, elided: Elided) {
-        self.rules.elided = elided;
+    /// The result is what has applied until now.
+    pub(super) fn set_elided(&mut self, elided: Elided) -> Elided {
+        core::mem::replace(&mut self.rules.elided, elided)
     }
 
     /// From now on, paths have to show that they have lifetimes.
@@ -738,7 +759,7 @@ impl Lower<'_> {
         let count = params.len();
         let found = match given.lifetimes {
             [] if count == 0 => return Vec::new(),
-            [] if of.kind == "associated type" => {
+            [] if of.kind == "associated type" && !self.in_expr => {
                 let message = format!("missing generics for {} `{}`", of.kind, of.name);
                 alloc::vec![n.error(given.at, message); count]
             }
@@ -1002,12 +1023,13 @@ impl Lower<'_> {
         n.list.extend_from_slice(&own);
     }
 
-    /// Adds a bound.
-    pub(super) fn demand(&mut self, pred: Pred, lts: Vec<Lt>, out: &mut Vec<Pred>) {
+    /// Adds the bound at `span`.
+    pub(super) fn demand(&mut self, pred: Pred, lts: Vec<Lt>, span: Span, out: &mut Vec<Pred>) {
         if let Some(n) = &mut self.notes {
             n.demands.preds.push(LtPred {
                 pred: pred.clone(),
                 lts: lts.into(),
+                span,
             });
         }
         out.push(pred);

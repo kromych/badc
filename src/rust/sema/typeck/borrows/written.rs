@@ -11,10 +11,11 @@ use super::super::body::*;
 use super::super::declared::ImplId;
 use super::super::defs::{AdtKind, Def, DefId};
 use super::super::flow::Typed;
+use super::super::lower::Generic;
 use super::super::ty::*;
 use super::Borrows;
 use super::bounds::Given;
-use super::lives::Life;
+use super::lives::{Cause, Life, Why};
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::span::Span;
@@ -27,16 +28,41 @@ pub(in super::super) struct Owner<'p> {
     pub span: Span,
 }
 
+/// What the path of a struct names. Its type and its constructor are two names, which can mean
+/// different things.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in super::super) enum Named {
+    Type,
+    Ctor,
+}
+
 impl Borrows<'_, '_> {
     /// The type that the source writes as `te`, which is `ty` without lifetimes. The check finds
     /// the lifetimes that it leaves out.
     pub(in super::super) fn written(&mut self, te: &TypeExpr, ty: Ty) -> Typed {
+        let of = self.written_as(te, ty, false);
+        self.everywhere(te.span, |s| s.is_well_formed(of));
+        of
+    }
+
+    /// The source writes the type.
+    fn is_well_formed(&mut self, of: Typed) {
+        if self.is_on {
+            let (ty, lives) = (of.ty, self.lives_of(of.lives).to_vec());
+            self.demand_well_formed(&super::lives::Live { ty, lives });
+        }
+    }
+
+    /// The same without that demand. With `in_expr`, the type begins a path in an expression.
+    pub(in super::super) fn written_as(&mut self, te: &TypeExpr, ty: Ty, in_expr: bool) -> Typed {
         if self.count_if_on(ty) == 0 {
             return ty.into();
         }
         let scope = Rc::clone(&self.scope);
         let of = self.declared.clone();
-        let found = self.cx.written_lifetimes(&scope, of.as_deref(), te);
+        let found = self
+            .cx
+            .written_lifetimes(&scope, of.as_deref(), te, in_expr);
         let Some((written, errors)) = self.ok(found) else {
             return self.fresh(ty);
         };
@@ -98,7 +124,7 @@ impl Borrows<'_, '_> {
                         args,
                         span: e.span,
                     };
-                    self.relate_adt(owner, of, false);
+                    self.relate_adt(owner, Named::Ctor, of);
                 }
                 of
             }
@@ -116,9 +142,24 @@ impl Borrows<'_, '_> {
         }
     }
 
+    /// Runs `f`, whose demands are about types and not about the values that arrive somewhere.
+    fn everywhere(&mut self, span: Span, f: impl FnOnce(&mut Self)) {
+        let cause = Cause {
+            why: Why::Written,
+            ..Cause::always(span)
+        };
+        let outer = core::mem::replace(&mut self.lives.cause, cause);
+        f(self);
+        self.lives.cause = outer;
+    }
+
     /// Relates the arguments `given` of the function or constant `def` with those that the path
     /// `e` writes for it.
     fn relate_path(&mut self, e: &Expr, def: DefId, args: &Args, given: &Given) {
+        self.everywhere(e.span, |s| s.relate_named(e, def, args, given));
+    }
+
+    fn relate_named(&mut self, e: &Expr, def: DefId, args: &Args, given: &Given) {
         let kind = self.cx.sema.def(def);
         match &e.kind {
             ExprKind::Path {
@@ -129,7 +170,8 @@ impl Borrows<'_, '_> {
                 if let Def::Ctor(adt, _) = kind {
                     let of = self.adt_of(adt, args, given);
                     let (path, args) = (&segs[..], written.adt_args());
-                    return self.relate_adt(Owner { path, args, span }, of, false);
+                    let owner = Owner { path, args, span };
+                    return self.relate_adt(owner, Named::Ctor, of);
                 }
                 let owner = Owner {
                     path: &segs[..segs.len() - 1],
@@ -143,14 +185,16 @@ impl Borrows<'_, '_> {
                     (Def::Inherent(..) | Def::ImplItem(..) | Def::Trait(..), _)
                         if self.has_lifetimes(owner) =>
                     {
-                        self.relate_self(kind, args, given, &owner.as_type());
+                        self.relate_self(kind, args, given, (&owner.as_type(), true));
                     }
                     _ => {}
                 }
                 self.relate_own((def, args), given, own, true);
             }
             ExprKind::QualifiedPath(q) => {
-                self.relate_self(kind, args, given, &q.self_ty);
+                // The type itself can be a path in the expression, `<T as Trait>::Name::f`.
+                let in_expr = q.trait_path.is_none();
+                self.relate_self(kind, args, given, (&q.self_ty, in_expr));
                 if let (Def::Trait(id, _), Some(_)) = (kind, &q.trait_path) {
                     self.relate_trait(id, args, given, &q.trait_args);
                 }
@@ -184,59 +228,113 @@ impl Borrows<'_, '_> {
         found.ok().flatten()
     }
 
+    /// Whether the path names a type, and not the module of an item.
+    fn is_type(&mut self, owner: Owner<'_>) -> bool {
+        match owner.path.first() {
+            Some(first) if first == "Self" => true,
+            _ => matches!(
+                self.names(owner),
+                Some(TypeName::Adt(_) | TypeName::Alias(_))
+            ),
+        }
+    }
+
     /// Whether the path of the type tells something about lifetimes.
     fn has_lifetimes(&mut self, owner: Owner<'_>) -> bool {
-        if !owner.args.is_absent() || owner.path.first().is_some_and(|s| s == "Self") {
-            return !owner.path.is_empty();
+        match owner.path.first() {
+            None => false,
+            Some(first) if first == "Self" => true,
+            _ => !owner.args.is_absent() || matches!(self.names(owner), Some(TypeName::Alias(_))),
         }
-        matches!(self.names(owner), Some(TypeName::Alias(_)))
     }
 
     /// The path of `owner` is that of the struct type `of`, or of a variant of the enum type.
-    /// With `is_pattern`, a value of the type `of` is matched with one of the written type.
-    pub(in super::super) fn relate_adt(&mut self, owner: Owner<'_>, of: Typed, is_pattern: bool) {
-        let TyKind::Adt(id, args) = self.cx.kind(of.ty) else {
-            return;
+    pub(in super::super) fn relate_adt(&mut self, owner: Owner<'_>, named: Named, of: Typed) {
+        self.everywhere(owner.span, |s| {
+            if let Some(written) = s.written_adt(owner, named, of.ty) {
+                s.is_well_formed(written);
+                s.equal_types(of, written);
+            }
+        });
+    }
+
+    /// The type that a pattern with the path of `owner` gives to what it matches, which has the
+    /// type `of`. A pattern that `binds_mut` does not match another type.
+    pub(in super::super) fn matched_as(
+        &mut self,
+        owner: Owner<'_>,
+        named: Named,
+        (of, binds_mut): (Typed, bool),
+    ) -> Typed {
+        let mut written = None;
+        self.everywhere(owner.span, |s| {
+            written = s.written_adt(owner, named, of.ty);
+            written.into_iter().for_each(|w| s.is_well_formed(w));
+        });
+        let Some(written) = written.filter(|w| w.ty == of.ty) else {
+            return of;
         };
-        if !self.is_on || of.lives.is_empty() {
-            return;
+        let from = self.lives_of(of.lives).to_vec();
+        let to = self.lives_of(written.lives).to_vec();
+        match binds_mut {
+            true => self.equate(of.ty, &from, &to),
+            false => self.flow(of.ty, &from, &to),
+        }
+        written
+    }
+
+    /// The type that the path of `owner` writes for a value of the type `ty`, if it says anything
+    /// about lifetimes.
+    fn written_adt(&mut self, owner: Owner<'_>, named: Named, ty: Ty) -> Option<Typed> {
+        let TyKind::Adt(id, args) = self.cx.kind(ty) else {
+            return None;
+        };
+        if self.count_if_on(ty) == 0 {
+            return None;
         }
         let info = self.cx.sema.adt_info(id);
-        let Some(info) = self.ok(info) else {
-            return;
-        };
-        let count = owner.path.len() - usize::from(info.kind == AdtKind::Enum);
+        let info = self.ok(info)?;
+        let is_enum = info.kind == AdtKind::Enum;
+        let count = owner.path.len() - usize::from(is_enum);
         let owner = Owner {
             path: &owner.path[..count],
             ..owner
         };
-        if owner.path.is_empty() {
-            // The variant is imported. Its arguments are those of the enum.
-            let lives = self.lives_of(of.lives).to_vec();
-            let given = self.given_to_adt(id, &args, &lives);
-            let lifetimes = given.lifetimes.iter().copied();
-            self.relate_lifetimes(lifetimes, owner.args);
-            return self.relate_types(&args, &given.args, owner.args);
+        let has_type = match named {
+            // A variant can be imported from its enum.
+            _ if is_enum => self.is_type(owner),
+            Named::Ctor => owner.path[0] == "Self",
+            Named::Type => true,
+        };
+        if has_type {
+            let has_lifetimes = self.has_lifetimes(owner);
+            return has_lifetimes.then(|| self.written_as(&owner.as_type(), ty, true));
         }
-        if self.has_lifetimes(owner) {
-            let written = self.written(&owner.as_type(), of.ty);
-            let from = self.lives_of(of.lives).to_vec();
-            let to = self.lives_of(written.lives).to_vec();
-            match is_pattern {
-                true => self.flow(of.ty, &from, &to),
-                false => self.equate(of.ty, &from, &to),
-            }
+        if owner.args.is_absent() {
+            return None;
         }
+        let written = self.fresh(ty);
+        let lives = self.lives_of(written.lives).to_vec();
+        let given = self.given_to_adt(id, &args, &lives);
+        self.relate_lifetimes(given.lifetimes.iter().copied(), owner.args);
+        self.relate_types(&args, &given.args, owner.args);
+        Some(written)
     }
 
     /// The item belongs to the type `te`: to an impl for it, or to a trait that it has.
-    fn relate_self(&mut self, kind: Def, args: &Args, given: &Given, te: &TypeExpr) {
+    fn relate_self(
+        &mut self,
+        kind: Def,
+        args: &Args,
+        given: &Given,
+        (te, in_expr): (&TypeExpr, bool),
+    ) {
         let own = match kind {
             Def::Inherent(i, _) => Some(ImplId::Inherent(i)),
             Def::ImplItem(i, _) => Some(ImplId::Trait(i)),
             Def::Ctor(adt, _) => {
                 let of = self.adt_of(adt, args, given);
-                let written = self.written(te, of.ty);
+                let written = self.written_as(te, of.ty, in_expr);
                 return self.equal_types(of, written);
             }
             _ => None,
@@ -258,7 +356,8 @@ impl Borrows<'_, '_> {
                 Typed { ty, lives }
             }
         };
-        let written = self.written(te, of.ty);
+        let written = self.written_as(te, of.ty, in_expr);
+        self.is_well_formed(written);
         self.equal_types(of, written);
     }
 
@@ -280,7 +379,8 @@ impl Borrows<'_, '_> {
         self.relate_types(&args[1..], &given.args[1..], written);
     }
 
-    /// `written` are the arguments of the function itself.
+    /// `written` are the arguments of the function itself, which is a value or which a method
+    /// call names.
     pub(super) fn relate_own(
         &mut self,
         (def, args): (DefId, &Args),
@@ -306,6 +406,15 @@ impl Borrows<'_, '_> {
                     self.errors.push(error);
                 }
             }
+            // The type check has counted the other arguments.
+            [first, ..] if written.lifetimes().len() != early.len() => {
+                let kind = self.cx.sema.kind_of_fn(def);
+                let of = Generic { kind, name: "" };
+                let given = written.lifetimes().len();
+                let message = of.wrong_number("lifetime", "", early.len(), given);
+                let at = self.cx.sema.sources.name_of_args(first.span);
+                self.errors.push(RustError::new(Phase::Sema, at, message));
+            }
             _ => {
                 let early = early.iter().map(|&i| given.lifetimes[i]);
                 let early: Vec<Life> = early.collect();
@@ -326,7 +435,8 @@ impl Borrows<'_, '_> {
     fn relate_types(&mut self, args: &[Arg], lives: &[Vec<Life>], written: &GenericArgs) {
         for ((arg, own), written) in args.iter().zip(lives).zip(written.iter()) {
             if let (Arg::Ty(ty), GenericArg::Type(te)) = (*arg, written) {
-                let written = self.written(te, ty);
+                let written = self.written_as(te, ty, false);
+                self.is_well_formed(written);
                 let written = self.lives_of(written.lives).to_vec();
                 self.equate(ty, own, &written);
             }

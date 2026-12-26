@@ -23805,6 +23805,27 @@ pub fn main() u8 {
     );
 }
 
+#[test]
+fn an_inline_call_as_a_known_binary_operand_keeps_its_effects() {
+    run_zig_both(
+        r#"
+const E = enum(u128) { hi = 1 << 127, _ };
+var hits: u8 = 0;
+inline fn bits() comptime_int {
+    hits += 1;
+    return 127;
+}
+pub fn main() u8 {
+    var tag: E = @enumFromInt((1 << bits()) + 5);
+    _ = &tag;
+    if (@intFromEnum(tag) != (1 << 127) + 5) return 0;
+    return 41 + hits;
+}
+"#,
+        42,
+    );
+}
+
 /// An inline call's result is comptime-known when its body returns a value
 /// known at comptime, whatever its arguments: a length and a condition take
 /// it, while a result that reads an argument or a run-time variable, or

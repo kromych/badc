@@ -369,12 +369,12 @@ impl<'a> FnAnalyzer<'a> {
                     _ => HirCastKind::IntToInt,
                 };
                 if name == "enumFromInt"
-                    && let Some(val) = self
-                        .const_value(&v)
-                        .map(|n| TypedComptime::new(v.ty, n))
-                        .or_else(|| self.try_eval_comptime(args[0], None))
+                    && let Some(val) = self.known_operand(&v)
                 {
-                    self.sema.enum_from_int(self.file, span, dst, val);
+                    let Some(tag) = self.sema.enum_from_int(self.file, span, dst, val) else {
+                        return self.void_expr(span);
+                    };
+                    return Self::after_operand(v, self.comptime_to_hir(tag, None, span));
                 }
                 HirExpr {
                     kind: HirExprKind::Cast {

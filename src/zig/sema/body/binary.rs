@@ -283,11 +283,12 @@ impl<'a> FnAnalyzer<'a> {
         let tag_cmp =
             matches!(op, BinaryOp::Eq | BinaryOp::Ne) && (tagged(l.ty, r.ty) || tagged(r.ty, l.ty));
         if (tag_cmp || self.sema.comptime_only(l.ty) && (shift || self.sema.comptime_only(r.ty)))
-            && let (Some(lv), Some(rv)) = (self.constant_operand(&l), self.constant_operand(&r))
+            && let (Some(lv), Some(rv)) = (self.known_operand(&l), self.known_operand(&r))
         {
             return match self.sema.eval_binary_values(self.file, span, op, lv, rv) {
                 super::super::eval::EvalFlow::Value(cv) => {
-                    self.comptime_to_hir(cv, target_ty, span)
+                    let result = self.comptime_to_hir(cv, target_ty, span);
+                    Self::after_operand(l, Self::after_operand(r, result))
                 }
                 _ => self.void_expr(span),
             };

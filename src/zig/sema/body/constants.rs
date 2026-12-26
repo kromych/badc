@@ -188,6 +188,30 @@ impl<'a> FnAnalyzer<'a> {
         (!val.holds_runtime()).then_some(TypedComptime::new(e.ty, val))
     }
 
+    /// A constant, including a value produced after runtime effects. The
+    /// folded result must retain those effects through `after_operand`.
+    pub(super) fn known_operand(&self, e: &HirExpr) -> Option<TypedComptime> {
+        self.constant_operand(e).or_else(|| self.known_value(e))
+    }
+
+    /// Yield `result` after the effects of a known operand. A single-result
+    /// block keeps its statements, replacing only the result at its tail.
+    pub(super) fn after_operand(operand: HirExpr, result: HirExpr) -> HirExpr {
+        let HirExprKind::Block(mut b) = operand.kind else {
+            return result;
+        };
+        debug_assert!(b.label.is_none());
+        let (span, ty) = (result.span, result.ty);
+        let tail = b.result.take().expect("a known block yields one value");
+        b.result = Some(Box::new(Self::after_operand(*tail, result)));
+        b.ty = ty;
+        HirExpr {
+            kind: HirExprKind::Block(b),
+            ty,
+            span,
+        }
+    }
+
     /// A checked operand for a shared evaluator. The runtime marker preserves
     /// the type while leaving evaluation of side effects in the HIR.
     pub(super) fn typed_operand(&self, h: &HirExpr) -> TypedComptime {

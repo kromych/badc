@@ -279,27 +279,16 @@ impl<'a> FnAnalyzer<'a> {
                 ct_env.insert(pname, coerced.clone());
                 arg_specs.push((coerced.ty, Some(coerced)));
             } else {
-                if inline && let Some(cv) = self.try_eval_comptime(ae, p_expected) {
-                    let coerced = match p_expected {
-                        Some(et) => self.sema.coerce_comptime(self.file, span, cv, et),
-                        None => cv,
-                    };
-                    ct_env.insert(pname, coerced.clone());
-                    arg_specs.push((coerced.ty, Some(coerced)));
-                    continue;
-                }
-                // Check if `anytype` parameter receives a comptime-only value (e.g. a `type` or tuple with comptime fields).
-                if p_expected.is_none()
-                    && let Some(cv) = self.try_eval_comptime(ae, None)
-                    && self.sema.comptime_only(cv.ty)
+                let h = self.check_expr(ae, p_expected);
+                let final_ty = p_expected.unwrap_or(h.ty);
+                let h = self.coerce_hir(h, final_ty);
+                if (inline || p_expected.is_none() && self.sema.comptime_only(final_ty))
+                    && let Some(cv) = self.constant_operand(&h)
                 {
                     ct_env.insert(pname, cv.clone());
                     arg_specs.push((cv.ty, Some(cv)));
                     continue;
                 }
-                let mut h = self.check_expr(ae, p_expected);
-                let final_ty = p_expected.unwrap_or(h.ty);
-                h = self.coerce_hir(h, final_ty);
                 ct_env.insert(
                     pname,
                     TypedComptime::new(final_ty, ComptimeVal::RuntimeValue),
@@ -317,10 +306,14 @@ impl<'a> FnAnalyzer<'a> {
             self.sema
                 .instance_return_type(key, &const_env(&ct_env), proto.ret_ty, None);
         if eval_ret_ty.is_some_and(|rt| self.sema.comptime_only(rt))
-            && let Some(ct_args) = self.comptime_call_args(&arg_specs, has_recv, arg_exprs)
+            && let Some(ct_args) = self.comptime_call_args(&arg_specs, &runtime_args)
             && let Some(res) = self.sema.call_comptime_fn(key, &ct_args, self.site(span))
         {
-            return self.comptime_to_hir(res, target_ty, span);
+            let result = self.comptime_to_hir(res, target_ty, span);
+            return runtime_args
+                .into_iter()
+                .rev()
+                .fold(result, |tail, arg| Self::after_operand(arg, tail));
         }
 
         let Some(fid) = self.sema.instantiate_fn(key, &arg_specs, self.site(span)) else {
@@ -597,29 +590,18 @@ impl<'a> FnAnalyzer<'a> {
         self.coerce_hir(recv, et)
     }
 
-    /// The comptime values of a call's arguments: those analyzed as
-    /// comptime-known and the others evaluated now; none when one is known
-    /// only at run time.
+    /// A function with a comptime-only result can also use known values of
+    /// ordinary parameters. Their checked operands include any receiver.
     fn comptime_call_args(
-        &mut self,
+        &self,
         specs: &[(TypeId, Option<TypedComptime>)],
-        has_recv: bool,
-        arg_exprs: &[ExprId],
+        args: &[HirExpr],
     ) -> Option<Vec<TypedComptime>> {
-        let mut out = Vec::with_capacity(specs.len());
-        for (i, (ty, ct)) in specs.iter().enumerate() {
-            let v = match ct {
-                Some(v) => v.clone(),
-                None => {
-                    let ae = *arg_exprs.get(i.checked_sub(usize::from(has_recv))?)?;
-                    let v = self.try_eval_comptime(ae, Some(*ty))?;
-                    self.sema
-                        .coerce_comptime(self.file, self.expr_span(ae), v, *ty)
-                }
-            };
-            out.push(v);
-        }
-        Some(out)
+        let mut runtime = args.iter();
+        specs
+            .iter()
+            .map(|(_, ct)| ct.clone().or_else(|| self.known_operand(runtime.next()?)))
+            .collect()
     }
 
     /// The receiver of a method call as an `anytype` first parameter: Zig's

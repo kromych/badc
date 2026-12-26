@@ -2015,10 +2015,10 @@ impl<'a> FnAnalyzer<'a> {
                 }
                 // Otherwise instantiate directly if non-generic.
                 if let Some(fid) = self.sema.instantiate_concrete(&key, self.site(span)) {
-                    let pty = self.sema.fn_ptr_type(fid);
+                    let ty = self.sema.instance_fn_type(fid);
                     return HirExpr {
                         kind: HirExprKind::FnAddr(fid),
-                        ty: pty,
+                        ty,
                         span,
                     };
                 }

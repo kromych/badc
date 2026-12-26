@@ -15288,6 +15288,64 @@ pub fn main() u8 {
 }
 
 #[test]
+fn an_inline_argument_points_into_the_same_known_payload() {
+    let src = r#"
+inline fn eq(a: anytype, b: anytype) bool {
+    return compare(a, b);
+}
+noinline fn compare(a: *const u8, b: *const u8) bool { return a == b; }
+pub fn main() u8 {
+    const x: error{Bad}!u8 = 3;
+    const p = &(x catch |err| switch (err) { else => 5 });
+    if (!eq(p, &(x catch unreachable))) return 1;
+    const y: ?u8 = 4;
+    const q = &(y orelse 5);
+    if (!eq(q, &(y orelse unreachable))) return 2;
+    return 42;
+}
+"#;
+    run_zig_both(src, 42);
+}
+
+#[test]
+fn a_function_body_and_an_inline_index_keep_their_types_as_arguments() {
+    let src = r#"
+fn check(f: anytype) u8 {
+    switch (@typeInfo(@TypeOf(f))) {
+        .@"fn" => return f(),
+        else => @compileError("lost function body"),
+    }
+}
+fn value() u8 { return 42; }
+pub fn main() u8 {
+    inline for (.{0, 1}) |i| {
+        if ((&i).* != i) return 1;
+    }
+    return check(value);
+}
+"#;
+    run_zig_both(src, 42);
+}
+
+#[test]
+fn a_comptime_return_uses_the_checked_argument_and_preserves_its_effects() {
+    let src = r#"
+inline fn add(comptime n: *u8) u8 {
+    comptime n.* += 1;
+    return 41;
+}
+fn identity(x: u8) comptime_int { return x; }
+pub fn main() u8 {
+    comptime var n: u8 = 0;
+    var a: u8 = identity(add(&n));
+    _ = &a;
+    return a + n;
+}
+"#;
+    run_zig_both(src, 42);
+}
+
+#[test]
 fn empty_array_storage_resolves_its_element_layout() {
     let src = r#"
 pub fn main() u8 {

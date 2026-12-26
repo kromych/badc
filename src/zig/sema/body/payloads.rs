@@ -258,6 +258,19 @@ impl<'a> FnAnalyzer<'a> {
     ) -> HirExpr {
         let child_ty = inner_target.unwrap_or(cv.ty);
         let cv = self.sema.coerce_comptime(self.file, span, cv, child_ty);
+        // A zero-sized comptime value cannot be recovered from its bytes.
+        // Mixed aggregates still need storage for their runtime fields.
+        if self.sema.comptime_only(child_ty) && self.sema.size_of(child_ty) == 0 {
+            let ptr = ComptimePtr::Const {
+                val: Box::new(cv.val),
+                ty: child_ty,
+            };
+            return HirExpr {
+                kind: HirExprKind::Comptime(ComptimeVal::Ptr(ptr)),
+                ty: self.sema.types.intern_one_ptr(child_ty, true),
+                span,
+            };
+        }
         // Keep addressed array elements typed through a subsequent slice
         // coercion. Strings in an array cannot be recovered from bytes alone.
         if matches!(cv.val, ComptimeVal::Array(_))
@@ -318,17 +331,24 @@ impl<'a> FnAnalyzer<'a> {
         rhs_expr: ExprId,
         span: Span,
     ) -> Option<HirExpr> {
-        // A comptime-known operand takes one branch, which `check_catch` and
-        // the `orelse` check analyze alone.
-        if self.try_eval_comptime(place_expr, None).is_some() {
-            return None;
-        }
         let place = self.check_unwrap_place(place_expr, span);
         let (payload_ty, is_eu, err_ty) = match self.sema.types.get(place.ty) {
             TypeKind::ErrorUnion { err, payload } => (*payload, true, *err),
             TypeKind::Optional(c) => (*c, false, TypeId::ANYERROR),
             _ => return None,
         };
+        // Select a known payload or handler before lowering a runtime
+        // branch. A reference to the payload must outlive this expression.
+        if let Some(taken) = self.unwrap_taken_branch(
+            &place,
+            capture,
+            rhs_expr,
+            &ResultLoc::Ref(None),
+            span,
+            !is_eu,
+        ) {
+            return Some(Self::after_operand(place, taken));
+        }
         let holder_ty = place.ty;
         let ptr_ty = self.place_ptr_ty(&place, holder_ty, false);
         let tmp = self.alloc_local(String::from("__unwrap"), ptr_ty, false, None, span);
@@ -747,7 +767,11 @@ impl<'a> FnAnalyzer<'a> {
         match (self.sema.types.get(cv.ty).clone(), cv.val) {
             (TypeKind::ErrorUnion { payload, .. }, ComptimeVal::ErrorUnion(Ok(v)))
             | (TypeKind::Optional(payload), ComptimeVal::Optional(Some(v))) => {
-                Some(self.comptime_to_hir(TypedComptime::new(payload, *v), target_ty, span))
+                let value = TypedComptime::new(payload, *v);
+                Some(match rl {
+                    ResultLoc::Ref(_) => self.const_data_addr(value, None, span),
+                    _ => self.comptime_to_hir(value, target_ty, span),
+                })
             }
             (TypeKind::ErrorUnion { err, .. }, ComptimeVal::ErrorUnion(Err(code))) => {
                 self.scopes.push(Scope::new());

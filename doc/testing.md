@@ -434,6 +434,30 @@ to spot memory regressions. The compiler's startup cost matters most on
 small inputs, and allocators differ in how quickly they release pages.
 Only the timing ratios have pass/fail thresholds.
 
+The [C frontend memory study](https://github.com/kromych/badc/issues/3097)
+measured a different quantity, the heap bytes still owned by a completed
+C program when lowering starts. On macOS ARM64, a development build of
+`b28614baf0` with `full,zig` and one compiler thread counted live bytes
+requested from the system allocator. Dropping each field in a separate
+parse-only run gave the following breakdown. Each pair of columns
+compares the original with the change in `d72e179c01`, which releases
+parser caches and trims spare capacity when each function ends.
+
+| Selected allocations in bytes | QuickJS before | QuickJS after | SQLite before | SQLite after |
+|---|---:|---:|---:|---:|
+| Expressions and positions | 28,088,504 | 20,422,448 | 53,998,920 | 36,971,208 |
+| Statements, declarations and positions | 6,186,372 | 4,322,512 | 9,145,744 | 6,494,624 |
+| Parser depth, nesting and fold caches | 3,282,224 | 0 | 5,121,840 | 0 |
+| Symbols | 10,747,944 | 10,747,944 | 21,496,040 | 21,496,040 |
+| Other syntax tree maps | 3,480,936 | 3,480,936 | 4,099,832 | 4,099,832 |
+| Whole program | 58,622,934 | 45,810,794 | 103,355,845 | 78,555,173 |
+
+The input sizes were 2,020,354 and 9,582,521 bytes. In separate native
+object builds the median peak RSS over three runs fell from 132.97 to
+129.58 MiB for QuickJS and from 195.73 to 190.42 MiB for SQLite. Both
+objects stayed byte-identical. These figures do not estimate the peak
+for the 217 MiB Zig bootstrap unit in the report, which was unavailable.
+
 The gating demos are `GATING_DEMOS` in the script, with the reason for each.
 At this commit they are OpenSSL on Linux, one configuration per
 architecture alternating between runs (`OPENSSL_ASSIGNMENTS`), the

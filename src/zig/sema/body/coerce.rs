@@ -653,10 +653,17 @@ impl<'a> FnAnalyzer<'a> {
             };
         }
 
-        // Tagged union -> tag enum
-        if let TypeKind::Union(u) = self.sema.types.get(expr.ty).clone()
+        // A known union contributes its declared tag, including a
+        // non-sequential discriminant, without materializing its payload.
+        if let TypeKind::Union(u) = self.sema.types.get(expr.ty)
             && u.tag_ty == Some(dst_ty)
         {
+            if let Some(known) = self.known_operand(&expr)
+                && matches!(known.val, ComptimeVal::Union { .. })
+            {
+                let tag = self.sema.switch_tag(&known);
+                return Self::after_operand(expr, self.folded_operand(tag, span));
+            }
             return HirExpr {
                 kind: HirExprKind::UnionTag(Box::new(expr)),
                 ty: dst_ty,

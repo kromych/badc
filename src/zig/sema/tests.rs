@@ -675,6 +675,43 @@ fn enum_from_int_checks_known_operands_in_a_function() {
     analyze_source(src).expect(src);
 }
 
+#[test]
+fn runtime_enum_compares_with_the_tag_of_a_comptime_union() {
+    let src = r#"
+        const Tag = @import("std").lang.TypeId;
+        fn interpret(comptime T: type, tag: Tag) bool {
+            return tag != @typeInfo(T);
+        }
+        fn uninterpret(value: anytype, tag: Tag) bool {
+            const T = @TypeOf(value);
+            return tag != @typeInfo(T);
+        }
+        const Kind = enum(u8) { data = 17, other = 4 };
+        const U = union(Kind) { data: type, other: void };
+        fn compare(tag: Kind) bool {
+            const value = U{ .data = i32 };
+            return value == tag;
+        }
+        fn bump(count: *u8) u8 {
+            count.* += 1;
+            return count.*;
+        }
+        pub fn main() u8 {
+            if (interpret(u32, .int)) return 1;
+            if (!uninterpret(true, .int)) return 2;
+            if (!compare(.data)) return 3;
+            if (compare(.other)) return 4;
+            const Live = union(Kind) { data: u8, other: void };
+            var count: u8 = 0;
+            if ((Live{ .data = bump(&count) }) != Kind.data) return 5;
+            if (count != 1) return 6;
+            return 0;
+        }
+    "#;
+    let program = crate::zig::compile_source(src).expect("lower enum comparisons");
+    assert_eq!(crate::Vm::new(program).run().expect("VM"), 0);
+}
+
 /// Enum and tagged union tag values are values of the tag type: an explicit
 /// one is coerced to it, an implicit one is the previous plus one, and no
 /// value is taken twice. `@intFromEnum` and `@enumFromInt` read them exactly.

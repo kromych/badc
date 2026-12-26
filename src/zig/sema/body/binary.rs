@@ -361,25 +361,18 @@ impl<'a> FnAnalyzer<'a> {
             self.sema.err_with_notes(self.file, span, &msg, notes);
         }
 
-        // Comparison between tagged union and its tag enum: extract union tag
+        // Convert each tagged union to its enum before resolving peers. A
+        // known union such as @typeInfo(T) may have no runtime representation.
         if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
-            if let TypeKind::Union(u) = self.sema.types.get(l.ty).clone()
-                && let Some(tty) = u.tag_ty
+            if let TypeKind::Union(u) = self.sema.types.get(l.ty)
+                && let Some(tag) = u.tag_ty
             {
-                l = HirExpr {
-                    kind: HirExprKind::UnionTag(Box::new(l)),
-                    ty: tty,
-                    span,
-                };
+                l = self.coerce_hir(l, tag);
             }
-            if let TypeKind::Union(u) = self.sema.types.get(r.ty).clone()
-                && let Some(tty) = u.tag_ty
+            if let TypeKind::Union(u) = self.sema.types.get(r.ty)
+                && let Some(tag) = u.tag_ty
             {
-                r = HirExpr {
-                    kind: HirExprKind::UnionTag(Box::new(r)),
-                    ty: tty,
-                    span,
-                };
+                r = self.coerce_hir(r, tag);
             }
         }
 

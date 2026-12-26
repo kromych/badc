@@ -441,6 +441,39 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
+    /// An address into comptime storage has no runtime representation.
+    /// Bind it, or discard it, before converting the value to runtime HIR.
+    pub(super) fn comptime_reference(&self, e: ExprId) -> bool {
+        match &self.sema.files[self.file.0 as usize].ast.expr(e).kind {
+            ExprKind::Unary {
+                op: UnaryOp::AddrOf,
+                operand,
+            } => self.stores_into_comptime_var(*operand),
+            ExprKind::Ident(name) => match self.lookup_local(name) {
+                Some(LocalEntry::Comptime(v)) => v.val.refs_comptime_var(&self.sema.heap),
+                Some(LocalEntry::ComptimeVar { slot, .. }) => self
+                    .sema
+                    .heap
+                    .read_slot(slot)
+                    .is_some_and(|v| v.refs_comptime_var(&self.sema.heap)),
+                _ => false,
+            },
+            ExprKind::BuiltinCall { name, args } => match name.as_str() {
+                "ptrCast" | "alignCast" | "constCast" | "volatileCast" | "addrSpaceCast" => {
+                    args.first().is_some_and(|&e| self.comptime_reference(e))
+                }
+                "as" => args.get(1).is_some_and(|&e| self.comptime_reference(e)),
+                _ => false,
+            },
+            ExprKind::Init { fields, .. } => fields.iter().any(|f| match f {
+                InitField::Named { value, .. } | InitField::Positional(value) => {
+                    self.comptime_reference(*value)
+                }
+            }),
+            _ => false,
+        }
+    }
+
     fn check_stmt(&mut self, stmt: &Stmt, out: &mut Vec<HirStmt>) {
         let span = stmt.span;
         match &stmt.kind {
@@ -474,6 +507,9 @@ impl<'a> FnAnalyzer<'a> {
                     });
                 let comptime_decl = vd.is_comptime
                     || comptime_init
+                    || (vd.is_const && vd.init.is_some_and(|e| self.comptime_reference(e)))
+                    || (vd.is_const
+                        && explicit_ty.is_some_and(|t| self.points_to_comptime_data(t)))
                     || (!runtime_branch && explicit_ty.is_some_and(|t| self.sema.comptime_only(t)));
                 let diags = self.sema.reports;
                 let mut stop = None;
@@ -537,28 +573,6 @@ impl<'a> FnAnalyzer<'a> {
                     self.sema.err_comptime_failed(self.file, at, msg, stop);
                 }
 
-                // Try comptime eval for `const` bindings (to keep comptime_val if constant!).
-                let ct_val = if vd.is_const && !failed {
-                    vd.init
-                        .and_then(|ie| self.try_eval_comptime(ie, explicit_ty))
-                } else {
-                    None
-                };
-
-                // Comptime-only, or referring to a comptime variable: no run-time value.
-                if let Some(ref cv) = ct_val
-                    && ((explicit_ty.is_none() && self.sema.comptime_only(cv.ty))
-                        || self.points_to_comptime_data(cv.ty)
-                        || cv.val.refs_comptime_var(&self.sema.heap))
-                {
-                    let c = match explicit_ty {
-                        Some(t) => self.sema.coerce_comptime(self.file, span, cv.clone(), t),
-                        None => cv.clone(),
-                    };
-                    self.bind_local(vd.name.clone(), LocalEntry::Comptime(c));
-                    return;
-                }
-
                 let mut init_hir = (vd.init)
                     .filter(|_| !failed)
                     .map(|ie| self.check_expr(ie, explicit_ty));
@@ -595,12 +609,29 @@ impl<'a> FnAnalyzer<'a> {
                 {
                     self.sema.report_comptime_only_var(self.file, h.ty, span);
                 }
-                let known = init_hir.as_ref().filter(|_| vd.is_const);
-                let ct_val = ct_val.or_else(|| known.and_then(|h| self.known_value(h)));
-                let raw_ty = explicit_ty
+                let ct_val = init_hir
+                    .as_ref()
+                    .filter(|_| vd.is_const)
+                    .and_then(|h| self.initializer_value(h));
+                if let Some(cv) = ct_val.as_ref()
+                    && ((explicit_ty.is_none() && self.sema.comptime_only(cv.ty))
+                        || self.points_to_comptime_data(cv.ty)
+                        || cv.val.refs_comptime_var(&self.sema.heap))
+                {
+                    if let Some(h) = init_hir.filter(|h| matches!(h.kind, HirExprKind::Block(_))) {
+                        out.push(HirStmt::Expr(Self::after_operand(h, self.void_expr(span))));
+                    }
+                    let c = match explicit_ty {
+                        Some(t) => self.sema.coerce_comptime(self.file, span, cv.clone(), t),
+                        None => cv.clone(),
+                    };
+                    self.bind_local(vd.name.clone(), LocalEntry::Comptime(c));
+                    return;
+                }
+                let ty = explicit_ty
                     .or_else(|| init_hir.as_ref().map(|h| h.ty))
                     .unwrap_or(TypeId::VOID);
-                let ty = raw_ty;
+                let changes_type = init_hir.as_ref().is_some_and(|h| h.ty != ty);
 
                 let init_coerced = init_hir.map(|h| self.coerce_hir(h, ty));
                 if vd.name == "_" {
@@ -633,10 +664,10 @@ impl<'a> FnAnalyzer<'a> {
                     if !vd.is_const {
                         return None;
                     }
-                    // A dead branch can mention a runtime value even when
-                    // the selected initializer is known. Keep its checked
-                    // value and still emit the initialization for its effects.
-                    if let Some(h) = init_coerced.as_ref()
+                    // A coercion can create a known value, as when an empty
+                    // tuple becomes an empty slice.
+                    if changes_type
+                        && let Some(h) = init_coerced.as_ref()
                         && h.ty == ty
                         && let Some(cv) = self.known_operand(h)
                     {
@@ -673,10 +704,8 @@ impl<'a> FnAnalyzer<'a> {
                     &self.sema.files[self.file.0 as usize].ast.expr(*lhs).kind,
                     ExprKind::Ident(n) if n == "_"
                 ) {
-                    if self
-                        .try_eval_comptime(*rhs, None)
-                        .is_some_and(|cv| cv.val.refs_comptime_var(&self.sema.heap))
-                    {
+                    if self.comptime_reference(*rhs) {
+                        self.eval_comptime_live(*rhs, None);
                         return;
                     }
                     let r = self.check_expr_rl(*rhs, &ResultLoc::Discard);

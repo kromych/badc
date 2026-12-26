@@ -549,23 +549,6 @@ impl<'a> FnAnalyzer<'a> {
         )
     }
 
-    /// The value of a speculation begun at `cp`, kept when it is fully known,
-    /// reported nothing and wrote no comptime variable, which the analysis
-    /// that follows does; otherwise none, with the speculation undone.
-    fn keep_speculation(
-        &mut self,
-        cp: super::Checkpoint,
-        res: Option<TypedComptime>,
-    ) -> Option<TypedComptime> {
-        let res = res.filter(|cv| {
-            !cv.val.holds_runtime()
-                && !self.sema.reported_since(cp)
-                && !self.sema.heap.speculation_wrote()
-        });
-        self.sema.end_speculation(cp, res.is_some());
-        res
-    }
-
     /// `a ++ b`, or `a ** repeat`, with an operand known only at run time.
     /// Each run-time operand is evaluated once into a temporary, and the
     /// result is assembled from the elements: a tuple when every operand is
@@ -916,32 +899,6 @@ impl<'a> FnAnalyzer<'a> {
             ComptimeVal::Ptr(p) | ComptimeVal::Slice { ptr: p, .. } if slot_ptr(p) => Some(v),
             _ => None,
         }
-    }
-
-    /// Try to evaluate `expr` purely at comptime without recording errors if it uses runtime locals.
-    fn try_eval_comptime(
-        &mut self,
-        expr: ExprId,
-        target_ty: Option<TypeId>,
-    ) -> Option<TypedComptime> {
-        if self.expr_references_runtime_local(expr) {
-            return None;
-        }
-        let env = self.current_comptime_env();
-        let cp = self.sema.begin_speculation();
-        let (file, cid) = (self.file, self.cid);
-        let res = self.sema.eval_comptime_with_slots(
-            file,
-            cid,
-            env,
-            expr,
-            (target_ty, None),
-            EvalMode::FOLD,
-        );
-        let res = res.ok().and_then(|(v, ret)| (!ret).then_some(v));
-        // A speculative evaluation that reports anything, or whose value has a
-        // run-time part, leaves the expression to runtime analysis.
-        self.keep_speculation(cp, res)
     }
 
     fn expr_references_runtime_local(&mut self, expr_id: ExprId) -> bool {
@@ -1794,6 +1751,17 @@ impl<'a> FnAnalyzer<'a> {
                 if let Some(ty) = ty {
                     return HirExpr { ty, ..inner };
                 }
+            }
+            if matches!(
+                inner.kind,
+                HirExprKind::Cast {
+                    kind: HirCastKind::PtrFromInt,
+                    ..
+                }
+            ) && let Some(cv) = self.initializer_value(&inner)
+            {
+                let value = self.const_data_addr(cv, inner_target, span);
+                return after_effects(inner, value);
             }
             // A comptime-known temporary has static lifetime. Preserve
             // any effects of computing it before taking its address.

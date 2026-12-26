@@ -243,6 +243,51 @@ pub fn main() u8 {
 }
 
 #[test]
+fn a_checked_function_alias_compares_by_declaration() {
+    run_zig_both(
+        r#"
+fn empty() void {}
+fn other() void {}
+fn one(x: u8) u8 { return x; }
+fn two(x: u8) u8 { return x; }
+pub fn main() u8 {
+    const alias = empty;
+    const copied = one;
+    if (comptime empty != alias or alias != empty or alias == other) return 1;
+    if (comptime one != copied or copied != one or copied == two) return 2;
+    return copied(42);
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn a_known_initializer_preserves_the_effects_of_each_lane_once() {
+    run_zig_both(
+        r#"
+var count: u8 = 0;
+fn tick() void { count += 1; }
+inline fn mark(comptime n: u8) u8 {
+    tick();
+    const value: u8 = n;
+    return value;
+}
+pub fn main() u8 {
+    const lanes: @Vector(2, u8) = .{ mark(250), mark(9) };
+    const sum = @addWithOverflow(lanes[0], lanes[1]);
+    comptime if (sum[0] != 3 or sum[1] != 1) @compileError("incorrect sum");
+    const src: *const [4:0]u8 = &.{ 40, 1, 2, 3 };
+    const view: []const i8 = @ptrCast(src);
+    comptime if (view.len != 4) @compileError("sentinel counted as data");
+    return @as(u8, @intCast(view[0])) + count;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
 fn an_inferred_switch_result_keeps_the_known_integer_sign() {
     run_zig_both(
         r#"

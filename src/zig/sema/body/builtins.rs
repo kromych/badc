@@ -377,11 +377,14 @@ impl<'a> FnAnalyzer<'a> {
                     TypeKind::Enum(_) => HirCastKind::EnumFromInt,
                     _ => HirCastKind::IntToInt,
                 };
-                if name == "enumFromInt"
-                    && let Some(val) = self.known_operand(&v)
-                {
-                    let Some(tag) = self.sema.enum_from_int(self.file, span, dst, val) else {
-                        return self.void_expr(span);
+                if let Some(val) = self.known_operand(&v) {
+                    let tag = if name == "enumFromInt" {
+                        let Some(tag) = self.sema.enum_from_int(self.file, span, dst, val) else {
+                            return self.void_expr(span);
+                        };
+                        tag
+                    } else {
+                        self.sema.backing_value_as(val, dst)
                     };
                     return Self::after_operand(v, self.comptime_to_hir(tag, None, span));
                 }
@@ -470,9 +473,13 @@ impl<'a> FnAnalyzer<'a> {
                 }
                 // A later integer coercion depends on the value *after*
                 // the sign bit has been reinterpreted at the given width.
-                if matches!(self.sema.types.get(v.ty), TypeKind::Int { .. })
-                    && matches!(self.sema.types.get(dst), TypeKind::Int { .. })
-                    && let Some(value) = self.known_operand(&v)
+                if matches!(
+                    self.sema.types.get(v.ty),
+                    TypeKind::Int { .. } | TypeKind::Float { .. }
+                ) && matches!(
+                    self.sema.types.get(dst),
+                    TypeKind::Int { .. } | TypeKind::Float { .. }
+                ) && let Some(value) = self.known_operand(&v)
                     && !matches!(value.val, ComptimeVal::Undef)
                 {
                     let result = self.sema.comptime_bitcast(value, dst);
@@ -1007,6 +1014,14 @@ impl<'a> FnAnalyzer<'a> {
                     (self.coerce_hir(a, ty), self.coerce_hir(b, ty))
                 };
                 let lty = a.ty;
+                if let Some(av) = self.known_operand(&a)
+                    && let Some(bv) = self.known_operand(&b)
+                    && let Some(cv) = self.sema.comptime_overflow_op(name, lty, &av.val, &bv)
+                    && !cv.val.holds_runtime()
+                {
+                    let result = self.folded_operand(cv, span);
+                    return Self::after_operand(a, Self::after_operand(b, result));
+                }
                 let op = match name {
                     "addWithOverflow" => HirOverflowOp::Add,
                     "subWithOverflow" => HirOverflowOp::Sub,

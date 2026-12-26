@@ -978,6 +978,15 @@ impl Sema {
                 int_value(&self.types, iv, ity)
                     .is_some_and(|v| F128::from_big(&v, Format::F128).eq_value(*x))
             }
+            // A checked function body keeps the identity of its declaration.
+            // A specialization with bound arguments is a distinct value.
+            (ComptimeVal::FnTemplate(key), ComptimeVal::FnConcrete(id))
+            | (ComptimeVal::FnConcrete(id), ComptimeVal::FnTemplate(key)) => {
+                a.ty == b.ty
+                    && self.fn_origins.get(id).is_some_and(|(origin, bound)| {
+                        origin == key && bound.iter().all(Option::is_none)
+                    })
+            }
             (ComptimeVal::Ptr(a), ComptimeVal::Ptr(b)) => {
                 match (
                     self.heap.pointer_place(&self.types, a),

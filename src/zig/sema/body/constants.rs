@@ -210,7 +210,27 @@ impl<'a> FnAnalyzer<'a> {
         let val = match &e.kind {
             HirExprKind::AddrOf(base) => ComptimeVal::Ptr(self.constant_place(base)?),
             HirExprKind::Void if e.ty == TypeId::VOID => ComptimeVal::Void,
-            HirExprKind::Undef if e.ty == TypeId::UNDEFINED => ComptimeVal::Undef,
+            // An aggregate with an undefined field can still be projected
+            // through another field, or sliced to its defined elements.
+            HirExprKind::Undef => ComptimeVal::Undef,
+            HirExprKind::Local(id) if self.locals[id.0 as usize].is_var => {
+                one_possible_value(&self.sema.types, e.ty)?
+            }
+            HirExprKind::Cast {
+                kind: HirCastKind::PtrToPtr,
+                operand,
+            } if matches!(self.sema.types.get(operand.ty), TypeKind::Pointer(_)) => {
+                self.constant_operand(operand)?.val
+            }
+            HirExprKind::Splat { elem, .. } => match self.sema.types.get(e.ty) {
+                TypeKind::Vector(v) => {
+                    ComptimeVal::Vector(vec![self.constant_operand(elem)?.val; v.len as usize])
+                }
+                TypeKind::Array(a) => {
+                    ComptimeVal::Array(vec![self.constant_operand(elem)?.val; a.len as usize])
+                }
+                _ => return None,
+            },
             // A concrete function body remains a known value through an
             // optional wrap and unwrap. A function pointer is a distinct type.
             HirExprKind::FnAddr(id) if matches!(self.sema.types.get(e.ty), TypeKind::Fn(_)) => {
@@ -360,6 +380,73 @@ impl<'a> FnAnalyzer<'a> {
             _ => literal_val(&e.kind).or_else(|| self.const_value(e))?,
         };
         (!val.holds_runtime()).then_some(TypedComptime::new(e.ty, val))
+    }
+
+    /// Preserve the value of a checked pointer cast for later comptime use.
+    /// Its runtime cast still performs any required alignment and null checks.
+    pub(super) fn initializer_value(&mut self, h: &HirExpr) -> Option<TypedComptime> {
+        match &h.kind {
+            // Evaluating the splat operand can have effects even for an empty array.
+            HirExprKind::Splat { .. } if matches!(self.sema.types.get(h.ty), TypeKind::Array(a) if a.len == 0) => {
+                Some(TypedComptime::new(h.ty, ComptimeVal::Array(vec![])))
+            }
+            HirExprKind::Block(b) if b.label.is_none() => {
+                self.initializer_value(b.result.as_deref()?)
+            }
+            HirExprKind::Cast {
+                kind: HirCastKind::PtrFromInt,
+                operand,
+            } => {
+                let val = self.initializer_value(operand)?;
+                Some(self.sema.pointer_from_integer(val, h.ty))
+            }
+            HirExprKind::Cast {
+                kind: HirCastKind::PtrCast,
+                operand,
+            } => {
+                let val = self.initializer_value(operand)?;
+                self.sema
+                    .cast_known_pointer(self.file, h.span, "ptrCast", val, h.ty)
+            }
+            HirExprKind::Cast {
+                kind: HirCastKind::IntToInt,
+                operand,
+            } if self.sema.types.is_int(h.ty) && self.sema.types.is_int(operand.ty) => {
+                let val = self.initializer_value(operand)?;
+                Some(self.sema.coerce_comptime(self.file, h.span, val, h.ty))
+            }
+            HirExprKind::OptionalUnwrap { base, .. } => {
+                let ComptimeVal::Optional(Some(value)) = self.initializer_value(base)?.val else {
+                    return None;
+                };
+                Some(TypedComptime::new(h.ty, *value))
+            }
+            HirExprKind::SliceInit { ptr, len }
+                if let HirExprKind::Cast {
+                    kind: HirCastKind::PtrCast,
+                    operand,
+                } = &ptr.kind =>
+            {
+                let val = self.initializer_value(operand)?;
+                let cast = self
+                    .sema
+                    .cast_known_pointer(self.file, h.span, "ptrCast", val, h.ty)?;
+                let ComptimeVal::Slice { len: n, .. } = &cast.val else {
+                    return None;
+                };
+                (*n == self.constant_operand(len)?.as_usize()?).then_some(cast)
+            }
+            // The initializer itself remains in HIR. Its lanes can each have
+            // effects and still end with a single known value.
+            HirExprKind::VectorInit(lanes) => {
+                let values = lanes.iter().map(|h| Some(self.initializer_value(h)?.val));
+                Some(TypedComptime::new(
+                    h.ty,
+                    ComptimeVal::Vector(values.collect::<Option<_>>()?),
+                ))
+            }
+            _ => self.constant_operand(h),
+        }
     }
 
     /// A constant, including a value produced after runtime effects. The

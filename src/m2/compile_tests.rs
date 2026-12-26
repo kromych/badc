@@ -6722,8 +6722,53 @@ fn exec_an_implementation_sees_unexported_definitions() {
     );
 }
 
+#[test]
+fn gm2_fixed_arrays_with_matching_bounds_and_elements() {
+    let source = |other: &str, statement: &str| {
+        format!(
+            "MODULE Arrays;
+             TYPE Alias = REAL; A = ARRAY [0..1] OF REAL; B = {other};
+             VAR x: A; y: B;
+             PROCEDURE Update(copy: A; VAR out: A);
+             BEGIN
+               copy[0] := 5.0;
+               out[1] := copy[0] + copy[1]
+             END Update;
+             BEGIN {statement} END Arrays."
+        )
+    };
+    let matching = "ARRAY [0..1] OF Alias";
+    let program = source(
+        matching,
+        "y[0] := 1.0; y[1] := 2.0; x := y; Update(y, y);
+         IF (x[0] = 1.0) AND (x[1] = 2.0) AND (y[0] = 1.0) AND (y[1] = 7.0)
+         THEN HALT(42) END",
+    );
+    for dialect in [Dialect::Gm2Pim, Dialect::Gm2Iso] {
+        run_all_backends_in(dialect, &program, 42);
+        let opts = CompileOptions::default().with_dialect(dialect);
+        for other in [
+            "ARRAY [1..2] OF REAL",
+            "ARRAY [0..2] OF REAL",
+            "ARRAY [0..1] OF SHORTREAL",
+            "ARRAY [0..1] OF LONGCARD",
+            "ARRAY BOOLEAN OF REAL",
+        ] {
+            for stmt in ["x := y", "Update(y, x)", "Update(x, y)"] {
+                compile_with_options(&source(other, stmt), opts.clone()).expect_err(other);
+            }
+        }
+    }
+    for dialect in [Dialect::Pim, Dialect::Iso] {
+        let opts = CompileOptions::default().with_dialect(dialect);
+        for stmt in ["x := y", "Update(y, x)", "Update(x, y)"] {
+            compile_with_options(&source(matching, stmt), opts.clone()).expect_err(stmt);
+        }
+    }
+}
+
 /// Isolate the procedure signature in gm2's badproctype.mod. An unrelated
-/// assignment between distinct named arrays also fails in the full sample.
+/// assignment of an array of SHORTREAL to one of REAL also fails there.
 #[test]
 fn open_array_formals_distinguish_shortreal_from_real() {
     let src = "MODULE P;\nTYPE Op = PROCEDURE (VAR ARRAY OF REAL);\nVAR f: Op;\n\

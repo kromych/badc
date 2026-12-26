@@ -524,6 +524,9 @@ the ISO and PIM dialects with these GNU Modula-2 extensions:
   `ADDRESS` arithmetic stays rejected, as in GNU Modula-2's ISO mode.
 - Both GNU dialects allow an unnamed variant tag with or without a colon
   (`CASE : T OF` or `CASE T OF`). Neither spelling reserves tag storage.
+- Fixed arrays declared separately can be assigned or passed as value or
+  `VAR` parameters when their index base type, bounds, element type and
+  layout match. A `VAR` parameter aliases the original array.
 - A subrange that names no host type and whose bounds are whole-number
   literals, such as `[0..59]`, is unhosted. An operation on unhosted operands
   and whole-number constants computes in `LONGINT`, or `LONGCARD` when only

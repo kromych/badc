@@ -333,6 +333,8 @@ pub struct TypeTable {
     pub ty_byte: M2TypeId,
     /// Whether [`TypeTable::gm2_reference`] applies.
     pub gm2_references: bool,
+    /// GNU compatibility of fixed arrays declared separately.
+    gm2_arrays: bool,
     /// The PIM compatibility of ADDRESS and CARDINAL.
     pim_addresses: bool,
     /// WebAssembly indirect calls require an exact match of scalar widths.
@@ -369,6 +371,7 @@ impl TypeTable {
         };
         let mut table = Self::with_layout(target.ptr_width_bytes() as u64, long);
         table.gm2_references = dialect.gm2();
+        table.gm2_arrays = dialect.gm2();
         table.pim_addresses = dialect.pim();
         table.typed_calls = target.is_wasm();
         table
@@ -581,6 +584,7 @@ impl TypeTable {
             ty_word64,
             ty_byte,
             gm2_references: false,
+            gm2_arrays: false,
             pim_addresses: false,
             typed_calls: false,
             opaque_view: None,
@@ -1013,9 +1017,42 @@ impl TypeTable {
             (K::Procedure(pd), K::Procedure(ps)) if self.compatible_procedures(pd, ps) => {
                 Taken::AsIs
             }
+            _ if self.gm2_fixed_array(db, sb) => Taken::AsIs,
             _ if self.gm2_reference(db, sb, at) => Taken::AsIs,
             _ => return None,
         })
+    }
+
+    /// GNU Modula-2 permits a direct copy or VAR alias of distinct fixed
+    /// array types with matching indices and the same element type. Keep
+    /// type identity and procedure signature matching nominal.
+    fn gm2_fixed_array(&self, a: M2TypeId, b: M2TypeId) -> bool {
+        if !self.gm2_arrays {
+            return false;
+        }
+        let shape = |id| {
+            let t = self.get(id);
+            let M2TypeKind::Array {
+                index,
+                low,
+                len,
+                elem,
+                elem_stride,
+            } = t.kind
+            else {
+                return None;
+            };
+            Some((
+                self.base_type(index),
+                low,
+                len,
+                elem,
+                elem_stride,
+                t.size,
+                t.align,
+            ))
+        };
+        shape(a).is_some_and(|left| shape(b) == Some(left))
     }
 
     /// gm2: ADDRESS with a pointer or opaque type, a pointer with an opaque type by assignment.
@@ -1081,6 +1118,7 @@ impl TypeTable {
         formal == self.ty_error
             || actual == self.ty_error
             || self.same_type(formal, actual)
+            || self.gm2_fixed_array(formal, actual)
             || (storage(formal) || storage(actual))
                 && self.get(formal).size == self.get(actual).size
             || (self.is_c_size(formal) || self.is_c_size(actual))

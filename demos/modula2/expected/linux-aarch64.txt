@@ -828,6 +828,7 @@ pim/pass ABSBug.mod
 pim/pass TestLong4.mod
 pim/pass TestLong7.mod
 pim/pass TestLong9.mod
+pim/pass another.mod
 pim/pass aochar.mod
 pim/pass array.mod
 pim/pass array2.mod
@@ -1275,6 +1276,7 @@ pim/pass@gm2-libs ABSBug.mod
 pim/pass@gm2-libs TestLong4.mod
 pim/pass@gm2-libs TestLong7.mod
 pim/pass@gm2-libs TestLong9.mod
+pim/pass@gm2-libs another.mod
 pim/pass@gm2-libs aochar.mod
 pim/pass@gm2-libs array.mod
 pim/pass@gm2-libs array2.mod

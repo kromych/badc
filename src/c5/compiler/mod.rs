@@ -7,7 +7,7 @@ use super::preprocessor::{IncludeRecord, PpReuse, Preprocessor};
 use super::token::Token;
 use crate::badc_codegen::CODE_BASE;
 use crate::badc_codegen::diag::Site;
-use crate::badc_codegen::diag::{Code, Diagnostic, Level};
+use crate::badc_codegen::diag::{Code, Diagnostic};
 use crate::badc_codegen::error::C5Error;
 use crate::badc_codegen::program::DylibSpec;
 use crate::badc_codegen::program::Program;
@@ -853,6 +853,16 @@ impl CompileOptions {
     pub fn with_std(mut self, std: CStd) -> Self {
         self.std = std;
         self
+    }
+
+    /// Keep only the options a standalone assembler source needs.
+    pub fn into_assembler_options(self, target: Target) -> crate::AssemblerOptions {
+        crate::AssemblerOptions {
+            target,
+            elf_class: self.elf_class,
+            diag: self.diag_config(),
+            source_label: self.source_label,
+        }
     }
 
     /// The `-W` configuration under the edition's rules.
@@ -2342,51 +2352,12 @@ pub struct Compiler {
     @[keep Unit]
     notes: Vec<String>,
 
-    /// File-scope `asm("...")` templates, validated at parse time
-    /// (section data directives only). The codegen materializes them
-    /// into the object's named sections under the emit target's
-    /// directive conventions.
+    /// Section layout and bindings shared by the file-scope asm statements.
     @[keep Completion]
-    pub(super) file_asm: Vec<String>,
-
-    /// `.weak` symbol names from file-scope asm, bound STB_WEAK by the
-    /// object writer wherever the name surfaces.
-    @[keep Completion]
-    pub(super) asm_weak_names: Vec<String>,
-    /// `.globl` symbol names from file-scope asm, given an undefined global
-    /// entry when the unit neither defines nor references the name.
-    @[keep Completion]
-    pub(super) asm_global_names: Vec<String>,
-    /// The names the two lists above hold.
-    @[keep Completion]
-    pub(super) asm_bound_names: [crate::hash::HashSet<String>; 2],
-    /// Symbol visibility named by `.hidden` / `.internal` / `.protected` in
-    /// file-scope asm.
-    @[keep Completion]
-    pub(super) asm_visibility: Vec<(String, crate::badc_codegen::program::SymVisibility)>,
-    /// Names `.variant_pcs` marks in file-scope asm.
-    @[keep Completion]
-    pub(super) asm_variant_pcs: Vec<String>,
-    /// `.set name, target` symbol aliases from file-scope asm, merged
-    /// onto `Program::function_aliases`.
-    @[keep Completion]
-    pub(super) asm_sym_sets: Vec<(String, String, i64)>,
+    assembly: crate::badc_codegen::asm::AsmUnit,
     /// `#pragma weak` names and their alias targets, in source order.
     @[keep Completion]
     pragma_weak: Vec<(String, Option<String>)>,
-    /// `.file "name"` operands from file-scope asm, in directive order.
-    @[keep Completion]
-    pub(super) asm_file_names: Vec<String>,
-    /// `.ident` strings from file-scope asm, in directive order.
-    @[keep Completion]
-    pub(super) asm_idents: Vec<String>,
-    /// Sink the parse-time validation materializes every file-scope asm
-    /// template into, in source order. Per unit, as the codegen sink is:
-    /// a location expression may reach a label an earlier template
-    /// defined (`.size name, .-name` split across two `asm()`).
-    @[keep Completion]
-    pub(super) asm_validate_sink: crate::badc_codegen::asm::AsmSectionSink,
-
     /// Include resolutions recorded by the preprocessor when
     /// [`CompileOptions::track_includes`] was set. Empty otherwise.
     /// Renders the `-H` trace and the `-M` family's prerequisites.
@@ -2534,11 +2505,6 @@ pub struct Compiler {
     /// unit is complete.
     @[keep Completion]
     object_aliases: Vec<(usize, usize)>,
-    /// Names given external linkage by a file-scope `asm(".globl name");`.
-    /// The directive may precede the definition, so the names are applied
-    /// once the unit is complete.
-    @[keep Completion]
-    pending_asm_globl: Vec<String>,
     /// File-scope object definitions whose type was incomplete at the
     /// declarator: an aggregate or enum tag not yet defined. C99 6.9.2p2
     /// completes a tentative definition with the type the unit ends with,

@@ -161,6 +161,7 @@ mod runtime;
 pub mod zig;
 
 pub use badc_backend::*;
+pub use badc_codegen::asm::{AssemblerOptions, assemble};
 #[cfg(feature = "std")]
 pub use badc_codegen::use_jobserver;
 pub use badc_codegen::{

@@ -20,6 +20,10 @@ mod sink;
 mod source;
 mod template;
 mod text;
+mod unit;
+
+pub(crate) use unit::AsmUnit;
+pub use unit::{AssemblerOptions, assemble};
 
 #[cfg(test)]
 mod tests;

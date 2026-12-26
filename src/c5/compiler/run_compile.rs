@@ -9,7 +9,6 @@
 mod functions;
 mod objects;
 
-use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -235,7 +234,10 @@ impl Compiler {
                 "file-scope asm template is not valid UTF-8",
             )
         })?;
-        let (warnings, error) = match self.ingest_file_scope_asm(text, true) {
+        let (warnings, error) = match self
+            .assembly
+            .ingest(text, self.target, self.elf_class, true)
+        {
             Ok(warnings) => (warnings, None),
             Err(rows) => {
                 let error = self.compile_err_at(Code::ASSEMBLER, line, String::from(rows.clone()));
@@ -248,222 +250,6 @@ impl Compiler {
             self.warn_at(w.code, Site::line(line), w.text);
         }
         error.map_or(Ok(()), Err)
-    }
-
-    /// Record a `.set` alias of the unit, a later assignment to the same name
-    /// winning.
-    fn set_alias(sets: &mut Vec<(String, String, i64)>, name: &str, target: &str, addend: i64) {
-        let e = (String::from(name), String::from(target), addend);
-        match sets.iter_mut().find(|(n, _, _)| n == name) {
-            Some(slot) => *slot = e,
-            None => sets.push(e),
-        }
-    }
-
-    /// Run one assembly source unit through the section-directive engine and
-    /// record it for the object writers. `globl_shortcut` routes a stream of
-    /// nothing but `.globl` at C symbols, which only a translation unit has.
-    ///
-    /// Shared by the file-scope `asm("...")` parse and the assembler driver so
-    /// both accept the same constructs and reject the rest identically,
-    /// every bad statement at its line of `text`.
-    pub(super) fn ingest_file_scope_asm(
-        &mut self,
-        text: &str,
-        globl_shortcut: bool,
-    ) -> Result<Vec<crate::badc_codegen::asm::AsmError>, crate::badc_codegen::asm::AsmErrors> {
-        if !cfg!(feature = "assembler") {
-            return Err(crate::badc_codegen::asm::NO_ASSEMBLER.into());
-        }
-        if self.target.is_wasm() {
-            if text.trim().is_empty() {
-                return Ok(Vec::new());
-            }
-            return Err(crate::badc_codegen::asm::AsmErrors::at(
-                0,
-                alloc::string::String::from(
-                    "file-scope inline assembly is not supported for WebAssembly",
-                ),
-            ));
-        }
-        use crate::badc_codegen::asm::{AsmError, AsmErrors, AsmSectionItem};
-        // Comment stripping, assembler macro expansion, and the per-definition
-        // rename of redefined numeric labels, once; the stored text is the
-        // prepared form so the codegen materialization sees the same
-        // statements the validation below does.
-        let aarch64 = self.target.is_aarch64();
-        let comments = if aarch64 {
-            crate::badc_codegen::asm::AsmComments::A64
-        } else {
-            crate::badc_codegen::asm::AsmComments::X86
-        };
-        let crate::badc_codegen::asm::AsmPrepared {
-            text: prepared,
-            origin,
-            mut errors,
-        } = crate::badc_codegen::asm::prepare_file_asm_text(text, comments);
-        let text = prepared.as_str();
-        // The unit-level names below leave the assembler for the C symbols.
-        let format = self.target.binary_format();
-        let sym = |n: &str| crate::badc_codegen::asm::asm_symbol_name(format, n).into_owned();
-        // Errors at lines of the prepared text.
-        let mut later = Vec::new();
-        // The stream outside pushed sections is either linkage directives only
-        // (`.globl name`, applied to a C symbol) or a trampoline body (labels +
-        // instructions in the default `.text` section). The first routes through
-        // `.globl` collection; the second is assembled as a `.text` section.
-        // The probe runs the function-scope extractor, which rejects forms
-        // only the file-scope one accepts (`.text` switches, `.subsection`),
-        // so its error falls through to the file-scope parse.
-        let dialect = crate::badc_codegen::asm::AsmDialect::of(aarch64, format);
-        let mut blocks = match crate::badc_codegen::asm::extract_asm_sections(text, dialect) {
-            Ok(Some(ex)) if globl_shortcut && ex.is_linkage_only() => {
-                for name in ex.globl_names() {
-                    self.pending_asm_globl.push(sym(name));
-                }
-                ex.blocks
-            }
-            _ => crate::badc_codegen::asm::extract_file_scope_asm_sections_noting(
-                text, dialect, &mut later,
-            ),
-        };
-        for b in &blocks {
-            for li in &b.items {
-                match &li.item {
-                    AsmSectionItem::Data { values, .. }
-                        if values.iter().any(|v| {
-                            matches!(
-                                v,
-                                crate::badc_codegen::asm::AsmSectionValue::OperandConst(_)
-                            )
-                        }) =>
-                    {
-                        later.push(AsmError::at(
-                            li.line,
-                            String::from(
-                                "operand reference in file-scope asm (no operands at file scope)",
-                            ),
-                        ));
-                    }
-                    // Unit-level symbol directives: `.weak name` binds the
-                    // symbol weak wherever it is defined; `.set name, target`
-                    // is an object-level alias emitted at the target's
-                    // definition.
-                    AsmSectionItem::Weak(name) => {
-                        let name = sym(name);
-                        if self.asm_bound_names[0].insert(name.clone()) {
-                            self.asm_weak_names.push(name);
-                        }
-                    }
-                    AsmSectionItem::Global(name) => {
-                        let name = sym(name);
-                        if self.asm_bound_names[1].insert(name.clone()) {
-                            self.asm_global_names.push(name);
-                        }
-                    }
-                    AsmSectionItem::Visibility { name, vis } => {
-                        let name = sym(name);
-                        match self.asm_visibility.iter_mut().find(|(n, _)| *n == name) {
-                            Some(e) => e.1 = *vis,
-                            None => self.asm_visibility.push((name, *vis)),
-                        }
-                    }
-                    AsmSectionItem::VariantPcs(name) => {
-                        if format != crate::badc_codegen::target::BinaryFormat::Elf {
-                            later.push(AsmError::at(
-                                li.line,
-                                String::from("`.variant_pcs` marks an ELF symbol"),
-                            ));
-                        }
-                        let name = sym(name);
-                        if !self.asm_variant_pcs.contains(&name) {
-                            self.asm_variant_pcs.push(name);
-                        }
-                    }
-                    AsmSectionItem::File(name) => {
-                        self.asm_file_names.push(name.clone());
-                    }
-                    AsmSectionItem::Ident(s) => {
-                        self.asm_idents.push(s.clone());
-                    }
-                    AsmSectionItem::SymSet { name, target } => {
-                        Self::set_alias(&mut self.asm_sym_sets, &sym(name), &sym(target), 0);
-                    }
-                    // `.set name, sym + k` names the same alias at an offset.
-                    // A target this unit's layout places defines the name as
-                    // a label of the owning section instead; the object
-                    // writer drops the alias record there.
-                    AsmSectionItem::SetExpr { name, expr } => {
-                        if let Some((target, addend)) =
-                            crate::badc_codegen::asm::asm_sym_offset_expr(expr)
-                        {
-                            let (name, target) = (sym(name), sym(target));
-                            Self::set_alias(&mut self.asm_sym_sets, &name, &target, addend);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        // Assemble the section's instructions and materialize into the unit's
-        // validation sink now so directive and encoding errors are diagnosed at
-        // the source line; the codegen re-materializes into the object's
-        // sections under the emit target's conventions. The sink spans the unit
-        // so a template resolves the labels its predecessors defined, matching
-        // the codegen materialization, which shares one sink per unit.
-        match crate::badc_codegen::encode_file_asm_section_code(
-            &mut blocks,
-            self.target,
-            self.elf_class,
-        ) {
-            Ok(warnings) => later.extend(warnings),
-            Err(e) => later.extend(e.0),
-        }
-        // The layout reads every statement's size: it needs all of them.
-        if !errors.iter().any(|(_, e)| e.is_error())
-            && !later.iter().any(AsmError::is_error)
-            && let Err(e) = crate::badc_codegen::asm::materialize_asm_sections(
-                &blocks,
-                &crate::badc_codegen::asm::AsmOperandResolver::NONE,
-                &|_| None,
-                &|_| None,
-                aarch64,
-                &mut self.asm_validate_sink,
-            )
-        {
-            later.extend(e.0);
-        }
-        later.append(&mut self.asm_validate_sink.warnings);
-        // In source statement order; an expansion error first on a tie.
-        for mut e in later {
-            let read = e.line.checked_sub(1).unwrap_or(u32::MAX);
-            origin.place(&mut e);
-            errors.push((read, e));
-        }
-        errors.sort_by_key(|&(read, _)| read);
-        let warnings = AsmErrors::split(errors.into_iter().map(|(_, e)| e).collect())?;
-        self.file_asm.push(prepared);
-        Ok(warnings)
-    }
-
-    /// [`Program::asm_definitions`](crate::badc_codegen::program::Program::asm_definitions)
-    /// from what the file-scope asm laid out. A symbol-valued `.set` is an
-    /// alias of [`Program::function_aliases`](crate::badc_codegen::program::Program::function_aliases).
-    pub(super) fn file_scope_asm_definitions(&self) -> BTreeMap<String, bool> {
-        use crate::badc_codegen::asm::AsmSymValue;
-        let format = self.target.binary_format();
-        let sym = |n: &str| crate::badc_codegen::asm::asm_symbol_name(format, n).into_owned();
-        let sink = &self.asm_validate_sink;
-        let labels = (sink.sections.all().iter()).flat_map(|s| &s.labels);
-        let mut defined: BTreeMap<String, bool> = labels.map(|l| (sym(&l.name), false)).collect();
-        for d in &sink.sym_decls {
-            if d.common.is_some() {
-                defined.entry(sym(&d.name)).or_insert(true);
-            } else if let Some(AsmSymValue::Abs(_)) = d.value {
-                defined.entry(sym(&d.name)).or_insert(false);
-            }
-        }
-        defined
     }
 
     /// Whether the declared object is itself `const` (C99 6.7.3): as spelled,
@@ -1188,7 +974,7 @@ impl Compiler {
     /// declared. Applied once the unit is complete: the directive may precede
     /// the definition it names.
     fn resolve_file_scope_asm_globl(&mut self) {
-        for name in core::mem::take(&mut self.pending_asm_globl) {
+        for name in core::mem::take(&mut self.assembly.pending_asm_globl) {
             for s in self.symbols.iter_mut() {
                 if s.name == name && s.defined_here {
                     s.linkage = crate::badc_codegen::symbol::Linkage::External;
@@ -1201,9 +987,7 @@ impl Compiler {
     fn apply_pragma_weak(&mut self) -> Result<(), C5Error> {
         use crate::badc_codegen::symbol::Linkage;
         for (name, target) in core::mem::take(&mut self.pragma_weak) {
-            if self.asm_bound_names[0].insert(name.clone()) {
-                self.asm_weak_names.push(name.clone());
-            }
+            self.assembly.add_weak(name.clone());
             let Some(target) = target else {
                 continue;
             };
@@ -1213,7 +997,7 @@ impl Compiler {
                     && (s.class == Token::Fun as i64 || s.class == Token::Glo as i64)
             });
             let Some(idx) = decl else {
-                Self::set_alias(&mut self.asm_sym_sets, &name, &target, 0);
+                self.assembly.set_alias(&name, &target, 0);
                 continue;
             };
             if self.symbols[idx].defined_here && !self.symbols[idx].is_extern_decl {
@@ -1230,7 +1014,7 @@ impl Compiler {
 
     /// A file-scope `asm(".weak name");` binds the name weak, as the attribute does.
     fn resolve_file_scope_asm_weak(&mut self) {
-        for name in &self.asm_weak_names {
+        for name in &self.assembly.asm_weak_names {
             for s in self.symbols.iter_mut() {
                 if s.linkage == crate::badc_codegen::symbol::Linkage::External
                     && s.link_name() == name

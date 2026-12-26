@@ -5,9 +5,9 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use super::{
-    C5Error, Code, CompileOptions, Compiler, DeclAttrs, Diagnostic, FpContract, LaxVectors, Level,
-    Lexer, LocalLabelScopes, Pending, PpReuse, Preprocessor, Program, StructDef, Target, Token,
-    jumps, lexer, replace_word, staged, type_layout, types, zig_record,
+    C5Error, Code, CompileOptions, Compiler, DeclAttrs, FpContract, LaxVectors, Lexer,
+    LocalLabelScopes, Pending, PpReuse, Preprocessor, Program, StructDef, Target, Token, jumps,
+    lexer, replace_word, staged, type_layout, types, zig_record,
 };
 
 /// Objects moved off their tentative reservation, as `(old offset, reserved
@@ -51,50 +51,7 @@ impl Compiler {
     /// accept the same constructs and diagnose the rest identically, each
     /// error at its source line.
     pub fn assemble(text: &str, target: Target, opts: CompileOptions) -> Result<Program, C5Error> {
-        let label = opts.source_label.clone();
-        let (text, lines) = crate::badc_codegen::asm::AsmSourceMap::read(text, &label);
-        // No C source and no retry state: the auto-include retry rebuilds
-        // from the source string, which would drop the ingested unit.
-        let mut this = Self::build("", target, opts);
-        // A row at the level its code resolves to; an ignored warning is none.
-        let diagnostic = |sink: &crate::badc_codegen::diag::Sink,
-                          e: crate::badc_codegen::asm::AsmError| {
-            let loc = lines.loc(e.line);
-            let level = match e.is_error() {
-                true => Level::Error,
-                false => sink.level(e.code, loc.as_ref()),
-            };
-            let text = crate::badc_codegen::asm::source_message(&e.text);
-            let d = match loc {
-                Some(loc) => Diagnostic::new(e.code, level, Some(loc), text),
-                None => Diagnostic::new(e.code, level, None, alloc::format!("{label}: {text}")),
-            };
-            let d = e.invoked_at.iter().fold(d, |d, &line| {
-                d.with_note(lines.loc(line), "macro invoked from here")
-            });
-            (level != Level::Ignore).then_some(d)
-        };
-        match this.ingest_file_scope_asm(&text, false) {
-            Ok(warnings) => {
-                for e in warnings {
-                    if let Some(d) = diagnostic(&this.sink, e) {
-                        this.sink.record(d);
-                    }
-                }
-            }
-            Err(rows) => {
-                let rows = rows.0.into_iter();
-                let rows = rows.filter_map(|e| diagnostic(&this.sink, e));
-                return Err(C5Error::Compile(rows.collect()));
-            }
-        }
-        let mut program = this.compile_one_pass()?;
-        // The reserved `.data` prefix keeps a c5 global's address away from
-        // the null pointer. An assembled unit has no C source and so no c5
-        // global; every byte it defines lives in an asm section, leaving the
-        // prefix as eight bytes of `.data` the source does not define.
-        program.data.clear();
-        Ok(program)
+        crate::assemble(text, opts.into_assembler_options(target))
     }
 
     /// Construct a compiler with the full set of preprocessor /
@@ -376,17 +333,8 @@ impl Compiler {
             deprecated_tags: Vec::new(),
             sink,
             notes: Vec::new(),
-            file_asm: Vec::new(),
-            asm_weak_names: Vec::new(),
-            asm_global_names: Vec::new(),
-            asm_bound_names: Default::default(),
-            asm_visibility: Vec::new(),
-            asm_variant_pcs: Vec::new(),
-            asm_sym_sets: Vec::new(),
+            assembly: Default::default(),
             pragma_weak,
-            asm_file_names: Vec::new(),
-            asm_idents: Vec::new(),
-            asm_validate_sink: Default::default(),
             include_records: pp_include_records,
             system_headers: pp_system_headers,
             pp_entrypoint,
@@ -415,7 +363,6 @@ impl Compiler {
             object_aliases: Vec::new(),
             pending_incomplete_objects: Vec::new(),
             provisional_bounds: alloc::collections::BTreeSet::new(),
-            pending_asm_globl: Vec::new(),
             current_func_return_ty: 0,
             object_size_scope: None,
             current_func_returns_void: false,
@@ -1289,34 +1236,14 @@ impl Compiler {
                 post_start.elapsed().as_micros()
             );
         }
-        // `.set name, target` aliases from file-scope asm. The binding follows
-        // the unit's `.globl` / `.weak` directives, in either order and from
-        // either statement, so the object writer settles it.
         let strlen_folds = !self.library_name_is_opaque("strlen");
         let variant_pcs = self.variant_pcs_names();
-        let asm_definitions = self.file_scope_asm_definitions();
-        let mut function_aliases = self.function_aliases;
-        for (name, target, addend) in self.asm_sym_sets {
-            function_aliases.push(crate::badc_codegen::program::FunctionAlias {
-                name,
-                target,
-                bind: crate::badc_codegen::program::AliasBind::Assigned,
-                addend,
-            });
-        }
         let zero_region = self.zero_region;
         let mut program = Program {
             target: self.target,
             data: self.data,
-            file_asm: self.file_asm,
-            asm_weak_names: self.asm_weak_names,
-            asm_global_names: self.asm_global_names,
-            asm_definitions,
-            asm_visibility: self.asm_visibility,
             variant_pcs,
             asm_unit: self.asm_unit,
-            asm_file_names: self.asm_file_names,
-            asm_idents: self.asm_idents,
             data_align: self.data_align,
             image_align_error: self.image_align_error,
             data_ro_len: 0,
@@ -1400,7 +1327,9 @@ impl Compiler {
             symbols: self.symbols,
             extern_function_imports: extern_imports,
             init_funcs: self.init_funcs,
-            function_aliases,
+            ..self
+                .assembly
+                .into_program(self.target, self.function_aliases)
         };
         program.place_zero_region(zero_region);
         Ok(program)

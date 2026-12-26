@@ -253,7 +253,7 @@ impl Compiler {
     /// unit defines or references that follows the SVE PCS: its type takes
     /// or returns an SVE value, or names `aarch64_sve_pcs`.
     pub(super) fn variant_pcs_names(&mut self) -> Vec<alloc::string::String> {
-        let mut names = core::mem::take(&mut self.asm_variant_pcs);
+        let mut names = core::mem::take(&mut self.assembly.asm_variant_pcs);
         if self.target != Target::LinuxAarch64 {
             return names;
         }

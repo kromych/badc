@@ -208,6 +208,160 @@ sin_pil(long double x)
 	return -y;
 }
 
+/*
+ * Near a negative root of log|Gamma| the two logarithms in the
+ * reflection formula almost agree.  Instead form the reciprocal by
+ * recurrence, keeping the low part until after the subtraction of 1.
+ *
+ * Taylor coefficients of 1/Gamma(1+d), computed at 768 bits from
+ * c[0] = 1 and, with gamma denoting Euler's constant,
+ *   j c[j] = gamma c[j-1] - sum_{k=2..j} (-1)^k zeta(k) c[j-k].
+ * Each hi is c[j] rounded to binary128 and lo is the rounded residual.
+ * On |d| <= 1/2 the terms past degree 60 sum to less than 2^-240
+ * in magnitude.  From degree 35 on the terms are below 2^-120,
+ * so one binary128 word suffices for that tail.
+ */
+static const long double rgamma_hi[] = {
+	0x1.0000000000000000000000000000p+0L,
+	0x1.2788cfc6fb618f49a37c7f0202a6p-1L,
+	-0x1.4fcf4026afa2dceb8490ade77ac2p-1L,
+	-0x1.5815e8fa27047c8f42b4c8793909p-5L,
+	0x1.5512320b43fbe5dfa6ff61343df1p-3L,
+	-0x1.59af103c340927be368090711959p-5L,
+	-0x1.3b4af28483e214e36f3d0304e6a7p-7L,
+	0x1.d919c527f60b195ba3ad3ba7b83cp-8L,
+	-0x1.317112ce3a2a7bd2ddb7506b11d3p-10L,
+	-0x1.c364fe6f1563ce98f808e0790d23p-13L,
+	0x1.0c8a78cd9f9d1a79b06865f59b72p-13L,
+	-0x1.51ce8af47eabdfdb242e75fc6970p-16L,
+	-0x1.4fad41fc34fbb202eed562c1b8fap-20L,
+	0x1.302509dbc0de2c81edff96fc9ccap-20L,
+	-0x1.b9986666c225d1d12e45de59d013p-23L,
+	0x1.a44b7ba22d628aca4398dfb26834p-28L,
+	0x1.57bc3fc384333fb3d5f77e82dceep-28L,
+	-0x1.44b4cedca388f7c7130338727130p-30L,
+	0x1.cae7675c18606c5f7efa70732ac7p-34L,
+	0x1.11d065bfaf06745ad633e16efce4p-37L,
+	-0x1.0423bac8ca3faaa46678bcdf13f4p-38L,
+	0x1.1f20151323cd0391ed0c5517bb75p-41L,
+	-0x1.72cb88ea5ae6e77a5521b482ff3fp-46L,
+	-0x1.815f72a05f16f34996630ce608fap-48L,
+	0x1.6198491a83bccbe2659113ae32e9p-50L,
+	-0x1.10613dde57a88bd4eb5cdc050d04p-53L,
+	0x1.5e3fee81de0e9c81f75b55ecacfap-60L,
+	0x1.a0dc770fb8a499b48fc865b07877p-60L,
+	-0x1.0f635344a29e9f8e8de464462b82p-62L,
+	0x1.43d79a4b90ce80473261d4be6bc7p-66L,
+	0x1.435a100c67b421cc8bd883afb87bp-73L,
+	-0x1.f0aee5efb2fcbd7ddcc442e9a70cp-73L,
+	0x1.089cd2aab3896836eb29c9e9d2eap-75L,
+	-0x1.0c11b581fb5ba7a3dfb5d659c233p-79L,
+	-0x1.d3919adcde092706a73b3f66b7a0p-86L,
+	0x1.7165deac7ad6c4e460b929feda3ep-86L,
+	-0x1.5f78a5e20c672cf679fd97ded8afp-89L,
+	0x1.4906ddab486d3da06fd728a9b3cfp-93L,
+	0x1.7f28823663109f9e2397e555349ep-100L,
+	-0x1.6cf2d002c9bb51d7fd6178119d94p-100L,
+	0x1.4b8cde4ecddd97b2ec8cfde76633p-103L,
+	-0x1.330763fde7bf4de1cff02de9931bp-107L,
+	0x1.e2ab5c7275700a09e892dbcfd419p-117L,
+	0x1.ed5141ddc112a0c78929244087a3p-115L,
+	-0x1.c6e6aef83d2d7588d1f4722685cfp-118L,
+	0x1.b4a657e04cb5f7ac2597e02a73a3p-122L,
+	-0x1.834950ef436ac5729dcc272506a0p-128L,
+	-0x1.c8e0ace8b0ba3959f099f211b9b5p-130L,
+	0x1.cb203a44bd8e0d9752dd2a765c31p-133L,
+	-0x1.d71882654e2da47701ac8cab4804p-137L,
+	0x1.7e47b859819a14204357cb247fffp-142L,
+	0x1.14da8368a935fd966b57a4650303p-145L,
+	-0x1.555077c27ac40cc7c8914af9e395p-148L,
+	0x1.80219c951f5ff6c16831ba2df49bp-152L,
+	-0x1.b2db8a80905a5d31902b99512defp-157L,
+	-0x1.5c6508ce84fd0162fb6426ec7269p-162L,
+	0x1.71552a084124353cbde14b266838p-164L,
+	-0x1.d80974c7bc69acb4566d796bb75cp-168L,
+	0x1.4e9f57074fce0220d082f28b64d6p-172L,
+	-0x1.de20b0d16721edeaefc1b254b175p-180L,
+	-0x1.1737b4bd901bc9b8de27ea75e574p-180L,
+};
+static const long double rgamma_lo[] = {
+	0.0L,
+	-0x1.a54af1899e284d19ff379fe1065cp-115L,
+	-0x1.d648ed05db9d08fb45c2d816c1dcp-116L,
+	-0x1.8210a01d5b8d4daad106fe498ee6p-119L,
+	-0x1.92f1fa511617bc5fd4fa99748432p-117L,
+	-0x1.21758fec48d883236c3f02641d93p-119L,
+	-0x1.adc1f3ac55fafb99a0590e7687fbp-122L,
+	0x1.3186807e2e301f16923743ebcefep-123L,
+	0x1.31c8a9d34043200c473cf62debd8p-124L,
+	-0x1.b76b5a364bb43ce83445f79df3fep-127L,
+	0x1.3fc5258c59593d8d5d9040a56cabp-127L,
+	-0x1.3ed53c76fa742340b856edded3bdp-130L,
+	0x1.a49bc18358339e37e1ae1aaf5e88p-134L,
+	-0x1.e8f1a4d0783eec611b5602e8c1f9p-136L,
+	0x1.f06d91493616c8658c98bdeb53f2p-139L,
+	-0x1.1fbef1d450a4d248b0b2889e214cp-142L,
+	-0x1.70fdddc0e585be5300549497d1e0p-142L,
+	0x1.0ca8a6c46e4e8d2d53f27035b22dp-152L,
+	0x1.b01af98b7dab6522c5a40cdb1d0cp-148L,
+	-0x1.ccd1fa7f5c890856718a4a426173p-151L,
+	-0x1.05183e715a3c69e572ffbe07c0e1p-155L,
+	0x1.23338b667c6aa26d3ccce3bdcd24p-156L,
+	0x1.59b77d8d281ef782fdc25f55496bp-161L,
+	-0x1.bebbe70f2bfc1e31a7e81fd632efp-162L,
+	0x1.989157f16eb654f650457b676ee5p-167L,
+	-0x1.d86401cdb6455fc850d643272503p-170L,
+	-0x1.67a90e5b5fedc45404ac043cfe2cp-176L,
+	-0x1.08ae99dc89b2488318ca7cc23ccbp-175L,
+	0x1.89944136f9aea93c05cfc47473b3p-176L,
+	0x1.80309a4ef35f2015b5e7df0a6482p-181L,
+	-0x1.b82f1cf745ec7a3e00c41bd4a9e3p-187L,
+	0x1.9db4e25eeb9fa9f8db1a8dd3e86cp-194L,
+	-0x1.084da4d4ac61b42eca747a86e988p-189L,
+	-0x1.c4a2923276f12eb7628c0d36853bp-194L,
+	-0x1.1c4b973cc19d4cb13ebe1611a39cp-202L,
+};
+
+static long double
+negative_lgamma(long double x, int *signgamp)
+{
+	int n = (int)-x;
+	long double d = x + n;
+	if (d == 0)
+		return one/vzero;
+	if (d <= -0.5L) {
+		d += 1;
+		n++;
+	}
+	if ((d < 0) != (n & 1))
+		*signgamp = -1;
+
+	/* Compensated Horner.  TwoSum recovers the rounding error of
+	 * z + c and the fused operation that of p*d. */
+	int i = sizeof rgamma_hi / sizeof rgamma_hi[0] - 1;
+	long double p = rgamma_hi[i], e = 0;
+	for (--i; i >= (int)(sizeof rgamma_lo / sizeof rgamma_lo[0]); i--)
+		p = p*d + rgamma_hi[i];
+	for (; i >= 0; i--) {
+		long double c = rgamma_hi[i], z = p*d, y = z+c;
+		long double v = y-z, r = (z-(y-v)) + (c-v);
+		e = e*d + (rgamma_lo[i] + (r + fmal(p, d, -z)));
+		p = y;
+	}
+
+	/* x = d-n.  The factors |d|, 1-d, ..., n-d are all exact
+	 * because they are translates of x towards zero. */
+	for (int k = 0; k <= n; k++) {
+		long double a = k ? k-d : fabsl(d);
+		long double h = p*a, l = fmal(p, a, -h) + e*a;
+		p = h+l;
+		e = (h-p)+l;
+	}
+	if (p >= 0.5L && p <= 2)
+		return -log1pl((p-1)+e);
+	return -logl(p);
+}
+
 static long double
 lgammal_r(long double x, int *signgamp)
 {
@@ -233,6 +387,10 @@ lgammal_r(long double x, int *signgamp)
 	    *signgamp = 1;
 	    if(ix>=0x3fff+112)
 		return one/vzero;
+	    /* Beyond -64 the nonintegers are at least 2^-106 from a pole,
+	     * much farther than 1/64!, so reflection no longer cancels. */
+	    if (x >= -64 && x <= -1.5L)
+		return negative_lgamma(x, signgamp);
 	    t = sin_pil(x);
 	    if(t==zero) return one/vzero;
 	    nadj = logl(pi/fabsl(t*x));

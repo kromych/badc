@@ -37,21 +37,6 @@ static const struct row { int f; uint64_t xh, xl, yh, yl, rh, rl; } rows[] = {
 #include "table.h"
 };
 
-/* TODO(#3349): lgammal next to its roots between -3 and -2, where these
- * rows give the results listed rather than the table's. */
-static const struct { int f; uint64_t xh, xl, gh, gl; } known[] = {
-    {F_lgammal, 0xc0006013cc9a4418ULL, 0x5de085ded1332797ULL, 0x3ff773ed5dae11b5ULL, 0xc95f82047aca1740ULL},
-    {F_lgammal, 0xc0005d8cb9a4bc27ULL, 0x6f213d37666a9f59ULL, 0xbff9e4ce6542d089ULL, 0xc8240e8af1c34940ULL},
-    {F_lgammal, 0xc00041bb37a5310cULL, 0xa09be563054e2b9bULL, 0xbffb1fea822d3925ULL, 0xe2da2ee497e8db7cULL},
-};
-
-static int is_known(const struct row *r, bits got) {
-    for (unsigned i = 0; i < sizeof known / sizeof known[0]; i++)
-        if (known[i].f == r->f && known[i].xh == r->xh && known[i].xl == r->xl)
-            return known[i].gh == got.i.hi && known[i].gl == got.i.lo;
-    return 0;
-}
-
 /* The distance in units in the last place, or UINT64_MAX where a zero, an
  * infinity or a NaN on either side is not on both. */
 static uint64_t ulps(bits got, bits want) {
@@ -79,7 +64,7 @@ int main(int argc, char **argv) {
         bits got = {call(r->f, x.f, y.f)};
         uint64_t d = ulps(got, want);
         if (d > worst[r->f]) worst[r->f] = d;
-        if (argc == 1 && d > fns[r->f].bound && !is_known(r, got))
+        if (argc == 1 && d > fns[r->f].bound)
             printf("%s(%016llx%016llx, %016llx%016llx) = %016llx%016llx, not %016llx%016llx\n",
                    fns[r->f].name, (unsigned long long)r->xh, (unsigned long long)r->xl,
                    (unsigned long long)r->yh, (unsigned long long)r->yl,

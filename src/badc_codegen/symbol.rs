@@ -218,6 +218,9 @@ pub(crate) struct Symbol {
     /// the name: `-fstack-protector*` gives the body no canary.
     pub no_stack_protector: bool,
 
+    /// A declaration opts the function out of shadow-call-stack.
+    pub no_shadow_call_stack: bool,
+
     /// `__attribute__((noinline))` seen on any declaration of the name.
     /// Sticky like `is_constructor`: the attribute binds to the
     /// function, so a prototype carrying it holds the later definition
@@ -1124,6 +1127,7 @@ impl crate::badc_codegen::layout::DataOffsets for Symbol {
             code_align: _,
             no_instrument_function: _,
             no_stack_protector: _,
+            no_shadow_call_stack: _,
             is_noinline: _,
             is_constructor: _,
             is_destructor: _,

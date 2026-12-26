@@ -2655,6 +2655,34 @@ fn help_lists_the_code_generation_link_and_debug_options() {
     }
 }
 
+#[test]
+fn shadow_call_stack_is_separate_from_ubsan_and_requires_an_aarch64_runtime() {
+    let target = "--target=linux-aarch64";
+    let scs = "-fsanitize=shadow-call-stack";
+    let both = "-fsanitize=shift,shadow-call-stack";
+    let on = parse(&[target, "-c", both, "-fno-sanitize=undefined", "a.c"]);
+    assert!(on.codegen.hardening.shadow_call_stack);
+    assert_eq!(on.front.sanitize.enabled, 0);
+    let ubsan = parse(&[target, "-c", both, "-fno-sanitize=shadow-call-stack", "a.c"]);
+    assert!(!ubsan.codegen.hardening.shadow_call_stack);
+    assert_eq!(
+        ubsan.front.sanitize.enabled,
+        badc::SanitizerCheck::named("shift").unwrap()
+    );
+    for off in ["-fno-sanitize=all", "-fno-sanitize"] {
+        let cli = parse(&[target, "-c", both, off, "a.c"]);
+        assert!(!cli.codegen.hardening.shadow_call_stack);
+        assert_eq!(cli.front.sanitize.enabled, 0);
+    }
+    assert!(
+        reject(&["--target=linux-x64", "-c", scs, "a.c"])
+            .0
+            .contains("linux-aarch64")
+    );
+    assert!(reject(&[target, scs, "a.c"]).0.contains("x18"));
+    assert!(reject(&[target, "--interp", scs, "a.c"]).0.contains("x18"));
+}
+
 /// `all` names every check where checks are turned off, trapped or
 /// recovered, `bounds-strict` included. It turns no check on, so
 /// `-fsanitize=all` is an error that lists the checks and groups. A bare

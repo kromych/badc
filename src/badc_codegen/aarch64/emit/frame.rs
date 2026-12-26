@@ -1245,6 +1245,24 @@ fn shares_binary128_helper(func: &FunctionSsa, alloc: &Allocation) -> bool {
     false
 }
 
+/// Only a function spilling LR needs a shadow slot. A naked function
+/// owns its prologue and a TailExt forwarder has no matching teardown.
+pub(super) fn shadows_lr(
+    func: &FunctionSsa,
+    frame: Frame,
+    alloc: &Allocation,
+    abi: super::Abi,
+) -> bool {
+    abi.hardening.shadow_call_stack
+        && !func.is_naked
+        && !func.ssp.no_shadow_call_stack
+        && saves_lr(frame, alloc)
+        && !func
+            .blocks
+            .iter()
+            .any(|b| matches!(b.terminator, Terminator::TailExt(_)))
+}
+
 /// Whether the function signs its return address under
 /// `-mbranch-protection=pac-ret`: `paciasp` before the first sp move and
 /// `autiasp` after the last sp restore, the window in which sp -- the

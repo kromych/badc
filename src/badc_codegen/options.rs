@@ -13,8 +13,7 @@ pub(crate) enum BranchPadding {
     All,
 }
 
-/// Compiler-side speculative-execution mitigations, selected by the
-/// gcc `-m` hardening flags and off in every field by default: with no
+/// Native code hardening, off in every field by default: with no
 /// flag present the emitted code is byte-identical to an unhardened
 /// build. Fields name the construct the backend changes rather than the
 /// flag, so one field serves several spellings.
@@ -51,6 +50,10 @@ pub struct Hardening {
     /// on Windows, where unwind code `pac_sign_lr` names that key and MSVC
     /// signs with it; key A elsewhere.
     pub pac_b_key: bool,
+    /// `-fsanitize=shadow-call-stack`: on Linux AArch64 keep a second
+    /// copy of a spilled return address on a per-thread stack. The runtime
+    /// must initialize x18 to its next free slot and reserve x18 throughout.
+    pub shadow_call_stack: bool,
     /// `-fcf-protection=branch`: x86_64 indirect-branch tracking. An
     /// `endbr64` opens every function and every indirect-branch target,
     /// which is the only instruction CET permits an indirect transfer to
@@ -75,6 +78,7 @@ impl Hardening {
         pac_ret: false,
         pac_ret_leaf: false,
         pac_b_key: false,
+        shadow_call_stack: false,
         cf_protection_branch: false,
         guard_cf: false,
     };
@@ -650,7 +654,7 @@ pub struct NativeOptions {
     /// it chooses the `-c` object's relocation shapes; final images are
     /// unaffected.
     pub code_model: CodeModel,
-    /// Speculative-execution mitigations (the `-m` hardening flags).
+    /// Native code hardening, including return-address protection.
     /// Default is every field off; see [`Hardening`].
     pub hardening: Hardening,
     /// Stack-canary configuration (`-fstack-protector*` /

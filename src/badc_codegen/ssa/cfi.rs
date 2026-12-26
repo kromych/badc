@@ -1196,6 +1196,9 @@ impl A64Frame {
         use crate::badc_codegen::A64Step as S;
         match step {
             S::Nop => {}
+            // DW_CFA_val_expression x18, DW_OP_breg18 -8. The
+            // caller's x18 is a value, not a slot containing that value.
+            S::ShadowLr => ops.push(CfiOp::Escape(alloc::vec![0x16, 18, 2, 0x82, 0x78])),
             S::PacSignLr => {
                 self.signed = !self.signed;
                 ops.push(CfiOp::NegateRaState);
@@ -1243,6 +1246,7 @@ impl A64Frame {
         use crate::badc_codegen::A64Step as S;
         match step {
             S::Nop => {}
+            S::ShadowLr => ops.push(CfiOp::Restore(CfiReg::Num(18))),
             S::PacSignLr => {
                 self.signed = !self.signed;
                 ops.push(CfiOp::NegateRaState);
@@ -1348,6 +1352,9 @@ pub(crate) fn a64_frame_ops(
         ));
         for &(reg, _) in &f.saved {
             out.push((early, CfiOp::Restore(CfiReg::Num(reg))));
+        }
+        if u.steps.contains(&S::ShadowLr) {
+            out.push((early, CfiOp::Restore(CfiReg::Num(18))));
         }
         if f.signed {
             out.push((early, CfiOp::NegateRaState));

@@ -1358,6 +1358,7 @@ impl Compiler {
         if self.pending.attrs.no_stack_protector {
             self.symbols[id_idx].no_stack_protector = true;
         }
+        self.symbols[id_idx].no_shadow_call_stack |= self.pending.attrs.no_shadow_call_stack;
         if self.pending.attrs.is_noinline {
             self.symbols[id_idx].is_noinline = true;
         }

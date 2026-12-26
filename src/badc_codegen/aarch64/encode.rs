@@ -68,8 +68,8 @@ impl Reg {
     /// AAPCS64 reserves x18 as the "platform register". On
     /// Windows/aarch64 it always holds the TEB pointer; the
     /// PE TLS lowering pulls `TEB->ThreadLocalStoragePointer`
-    /// out of `[x18 + 0x58]`. Linux and macOS leave x18 free
-    /// and we don't otherwise touch it.
+    /// out of `[x18 + 0x58]`. Linux shadow-call-stack uses x18 as
+    /// its stack pointer. The allocator always leaves x18 alone.
     pub const X18: Reg = Reg(18);
     pub const X19: Reg = Reg(19); // VM accumulator (callee-saved)
     /// Base of the SSA allocator's callee-saved register bank

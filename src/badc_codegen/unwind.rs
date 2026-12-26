@@ -128,6 +128,7 @@ impl A64Unwind {
                 A64Step::SetFp | A64Step::AddFp(_) | A64Step::SaveFpLrX(_) => return None,
                 A64Step::Nop
                 | A64Step::PacSignLr
+                | A64Step::ShadowLr
                 | A64Step::SaveReg { pre: false, .. }
                 | A64Step::SaveFpLr(_) => {}
             }
@@ -168,6 +169,8 @@ pub(crate) enum A64Step {
     Nop,
     /// `paciasp`; `autiasp`.
     PacSignLr,
+    /// Push lr via x18 on entry, pop on exit (Linux AArch64).
+    ShadowLr,
     /// `sub sp, sp, #n`; `add sp, sp, #n`.
     Alloc(u32),
     /// `stp x29, x30, [sp, #-n]!`; `ldp x29, x30, [sp], #n`.
@@ -276,6 +279,7 @@ impl UnwindSteps {
                         let (tag, reg, reg2, flags, value) = match s {
                             A64Step::Nop => (0, 0, 0, 0, 0),
                             A64Step::PacSignLr => (1, 0, 0, 0, 0),
+                            A64Step::ShadowLr => (10, 0, 0, 0, 0),
                             A64Step::Alloc(n) => (2, 0, 0, 0, n),
                             A64Step::SaveFpLrX(n) => (3, 0, 0, 0, n),
                             A64Step::SetFp => (4, 0, 0, 0, 0),
@@ -323,6 +327,7 @@ impl UnwindSteps {
                     Some(match tag {
                         0 => A64Step::Nop,
                         1 => A64Step::PacSignLr,
+                        10 => A64Step::ShadowLr,
                         2 => A64Step::Alloc(value),
                         3 => A64Step::SaveFpLrX(value),
                         4 => A64Step::SetFp,

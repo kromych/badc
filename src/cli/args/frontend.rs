@@ -276,7 +276,11 @@ impl Parser {
                 || s.starts_with("-fno-sanitize")
                 || s == "-fsanitize-undefined-trap-on-error" =>
             {
-                let absent = sanitize_option(&mut front.sanitize, s)?;
+                let absent = sanitize_option(
+                    &mut front.sanitize,
+                    &mut self.codegen.hardening.shadow_call_stack,
+                    s,
+                )?;
                 self.unapplied.extend(absent.into_iter().map(|name| {
                     let text = format!("`{s}`: badc does not emit `{name}` instrumentation");
                     (badc::diag::Code::UNSUPPORTED_OPTION, text)

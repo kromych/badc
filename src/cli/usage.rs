@@ -687,6 +687,12 @@ Compile knobs:
                            pac-ret return-address signing, in leaf
                            functions too with +leaf; standard is
                            bti+pac-ret.
+  -fsanitize=shadow-call-stack
+                           Linux AArch64 objects for a runtime that sets
+                           x18 to the next free shadow stack slot and
+                           reserves it throughout. A function saving its
+                           return address reloads it from that stack.
+                           no_sanitize(\"shadow-call-stack\") opts out.
   -fstack-protector        Give a stack canary to every function holding
                            a character array of at least --param
                            ssp-buffer-size= bytes (default 8), or calling

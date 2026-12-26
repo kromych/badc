@@ -48,6 +48,99 @@ fn run(cmd: &mut Command, what: &str) -> std::process::Output {
     out
 }
 
+/// Return the executable bytes of one ELF object without depending on
+/// a cross disassembler. These probes each define one function.
+fn linux_code(dir: &Path, target: &str, flags: &[&str], source: &str) -> (Vec<u8>, Vec<u8>) {
+    let src = dir.join("probe.c");
+    let obj = dir.join("probe.o");
+    std::fs::write(&src, source).unwrap();
+    run(
+        badc()
+            .arg(format!("--target=linux-{target}"))
+            .args(["-q", "-c"])
+            .args(flags)
+            .arg("-o")
+            .arg(&obj)
+            .arg(&src),
+        "compile a hardened function",
+    );
+    let bytes = std::fs::read(obj).unwrap();
+    assert_eq!(&bytes[..6], b"\x7fELF\x02\x01");
+    let u16_at = |i| u16::from_le_bytes(bytes[i..i + 2].try_into().unwrap()) as usize;
+    let u64_at = |i| u64::from_le_bytes(bytes[i..i + 8].try_into().unwrap()) as usize;
+    let section = (0..u16_at(60))
+        .map(|i| u64_at(40) + i * u16_at(58))
+        .find(|&at| u64_at(at + 8) & 4 != 0 && u64_at(at + 32) != 0)
+        .expect("an executable section");
+    let start = u64_at(section + 24);
+    (bytes[start..start + u64_at(section + 32)].to_vec(), bytes)
+}
+
+#[test]
+fn aarch64_shadow_stack_tracks_lr_saves_and_precedes_authentication() {
+    const PUSH: u32 = 0xf800_865e; // str x30, [x18], #8
+    const POP: u32 = 0xf85f_8e5e; // ldr x30, [x18, #-8]!
+    const RET: u32 = 0xd65f_03c0;
+    const SCS: &str = "-fsanitize=shadow-call-stack";
+    let dir = tempdir("shadow-call-stack");
+    let probe = |flags: &[&str], body: &str| {
+        let src = format!("extern long sink(long);\n{body}");
+        let (code, obj) = linux_code(&dir, "aarch64", flags, &src);
+        let words: Vec<u32> = code
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&w| u32::from_le_bytes(w))
+            .collect();
+        let cfi = obj.windows(5).any(|w| w == [0x16, 18, 2, 0x82, 0x78]);
+        (words, cfi)
+    };
+    let body = "long f(long n) { return sink(n) + 3; }";
+    for opt in ["-O0", "-O2"] {
+        let (words, cfi) = probe(
+            &[opt, SCS, "-ffixed-x18", "-fasynchronous-unwind-tables"],
+            body,
+        );
+        assert_eq!(words[0], PUSH, "{words:x?}");
+        assert!(words.ends_with(&[POP, RET]), "{words:x?}");
+        assert!(cfi, "the unwinder must recover the caller's x18");
+    }
+    let (signed, _) = probe(
+        &[
+            "-O2",
+            SCS,
+            "-mbranch-protection=pac-ret",
+            "-fomit-frame-pointer",
+        ],
+        body,
+    );
+    assert!(signed.starts_with(&[0xd503_233f, PUSH]), "{signed:x?}");
+    assert!(signed.ends_with(&[POP, 0xd503_23bf, RET]), "{signed:x?}");
+
+    let off = probe(&["-O2", SCS, "-fno-sanitize=shadow-call-stack"], body);
+    assert_eq!(off, probe(&["-O2"], body));
+    for exempt in [
+        "long f(long n) { return n + 3; }",
+        r#"__attribute__((no_sanitize("shadow-call-stack"))) long f(long n) { return sink(n) + 3; }"#,
+        r#"__attribute__((__no_sanitize__("address", "shadow-call-stack"))) long f(long);
+           long f(long n) { return sink(n) + 3; }"#,
+    ] {
+        let (words, cfi) = probe(&["-O2", SCS], exempt);
+        assert!(
+            !words.contains(&PUSH) && !words.contains(&POP) && !cfi,
+            "{exempt} {words:x?}"
+        );
+    }
+    // A call followed by a sibling transfer must pop first, without
+    // disturbing the argument registers. A plain leaf tail needs no slot.
+    let (tail, _) = probe(&["-O2", SCS], "long f(long n) { return sink(sink(n)); }");
+    assert!(tail.contains(&PUSH), "{tail:x?}");
+    assert!(
+        tail.windows(2).any(|w| w[0] == POP && w[1] >> 26 == 5),
+        "{tail:x?}"
+    );
+}
+
 /// Every parameter shape the x86_64 prologue homes: register scalars in
 /// both banks, stack-passed scalars, a register-passed and a memory-passed
 /// aggregate, an out-pointer return, a variadic callee, an alloca frame,

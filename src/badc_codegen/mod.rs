@@ -1107,6 +1107,14 @@ pub(crate) fn lower_for_with_prebuilt(
         Some(p) => ResolvedImports::resolve_with(program, &p.funcs)?,
         None => ResolvedImports::resolve(program)?,
     };
+    if options.hardening.shadow_call_stack
+        && (target != Target::LinuxAarch64 || options.output_kind != OutputKind::Relocatable)
+    {
+        return Err(C5Error::hard(
+            Code::UNSUPPORTED,
+            "shadow call stack requires a Linux AArch64 object and a runtime reserving x18",
+        ));
+    }
     // A canary's failure branch names `__stack_chk_fail`, which only the
     // relocatable writer records a relocation for. Every path the driver
     // takes compiles to relocatable objects and links them; the single-TU

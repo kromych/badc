@@ -59,6 +59,7 @@ struct AttrFlags {
     used: bool,
     no_instrument_function: bool,
     no_stack_protector: bool,
+    no_shadow_call_stack: bool,
     uninitialized: bool,
     transparent_union: bool,
     designated_init: bool,
@@ -88,6 +89,7 @@ impl AttrFlags {
         self.used |= other.used;
         self.no_instrument_function |= other.no_instrument_function;
         self.no_stack_protector |= other.no_stack_protector;
+        self.no_shadow_call_stack |= other.no_shadow_call_stack;
         self.uninitialized |= other.uninitialized;
         self.transparent_union |= other.transparent_union;
         self.designated_init |= other.designated_init;
@@ -1200,6 +1202,7 @@ impl Compiler {
             | Attr::Alias
             | Attr::Visibility
             | Attr::PatchableFunctionEntry
+            | Attr::NoSanitize
             | Attr::CallDiagnostic
             | Attr::Nonnull
             | Attr::ReturnsNonnull
@@ -1362,6 +1365,20 @@ impl Compiler {
             attrs.constructor |= seen.constructor;
             attrs.destructor |= seen.destructor;
             *init_priority = self.parse_init_priority(*init_priority)?;
+        } else if named == Some(Attr::NoSanitize) && self.lex.tk == '(' {
+            self.next()?;
+            loop {
+                let list = self.parse_attribute_string_operand("no_sanitize")?;
+                attrs.no_shadow_call_stack |= list.split(',').any(|s| s == "shadow-call-stack");
+                if self.lex.tk != ',' {
+                    break;
+                }
+                self.next()?;
+            }
+            if self.lex.tk != ')' {
+                return Err(self.compile_err(Code::SYNTAX, "`)` expected after `no_sanitize`"));
+            }
+            self.next()?;
         } else if is_vector_size && self.lex.tk == '(' {
             // `vector_size(N)`: the declared type becomes a
             // vector N bytes wide. Captured here; the base-type
@@ -1801,6 +1818,7 @@ impl Compiler {
         if attrs.no_stack_protector {
             self.pending.attrs.no_stack_protector = true;
         }
+        self.pending.attrs.no_shadow_call_stack |= attrs.no_shadow_call_stack;
         if let Some(p) = init_priority {
             self.pending.attrs.init_priority = Some(p);
         }

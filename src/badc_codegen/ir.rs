@@ -2790,6 +2790,9 @@ pub struct SspFacts {
     /// The body calls `alloca` or declares a variable-length array, so its
     /// frame holds storage no declaration bounds.
     pub dynamic_alloca: bool,
+    /// An explicit `no_sanitize("shadow-call-stack")` on this function.
+    /// Inlining merges facts about locals, never a callee's opt-out.
+    pub no_shadow_call_stack: bool,
 }
 
 impl SspFacts {

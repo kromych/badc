@@ -1589,6 +1589,7 @@ pub(super) struct DeclAttrs {
     pub returns_nonnull: Option<(u32, u32, u32)>,
     pub no_instrument: bool,
     pub no_stack_protector: bool,
+    pub no_shadow_call_stack: bool,
     /// The target `alias("target")` names.
     pub alias: Option<alloc::string::String>,
     /// An `inline` function specifier or the request `always_inline` makes.

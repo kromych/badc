@@ -773,6 +773,17 @@ impl FunctionEmitter<'_, '_> {
                 self.unwind.push(S::PacSignLr);
                 described = Some(self.cx.code.len());
             }
+            // str x30, [x18], #8. Save the signed value when PAC is
+            // enabled so the shadow copy is authenticated on the way out.
+            if shadows_lr(func, frame, alloc, abi) {
+                use super::encode::{STR_X, enc_mem};
+                emit(
+                    self.cx.code,
+                    enc_mem(STR_X, 30, Reg::X18, STR_X.post_indexed(8).unwrap()),
+                );
+                self.unwind.push(S::ShadowLr);
+                described = Some(self.cx.code.len());
+            }
             let framed = emit_prologue(
                 self.cx.code,
                 func,
@@ -2563,13 +2574,28 @@ pub(super) fn emit_frame_exit(
     use super::A64Step as S;
     code.clear_reg_copies();
     let signs = signs_return_address(func, frame, alloc, abi);
+    // All returns and sibling transfers must consume exactly the slot
+    // allocated by emit_entry. Restore LR *after* the ordinary frame,
+    // before authentication. A tail transfer still needs its arguments.
+    let restore_lr = |code: &mut CodeBuf, uw: &mut Option<&mut Vec<S>>| {
+        if shadows_lr(func, frame, alloc, abi) {
+            use super::encode::{LDR_X, enc_mem};
+            // ldr x30, [x18, #-8]!
+            emit(
+                code,
+                enc_mem(LDR_X, 30, Reg::X18, LDR_X.pre_indexed(-8).unwrap()),
+            );
+            push_steps(uw, &[S::ShadowLr]);
+        }
+        if signs {
+            emit(code, super::encode::pac_pair(abi.hardening).1);
+            push_steps(uw, &[S::PacSignLr]);
+        }
+    };
     // A full leaf saved nothing, and moved no sp its signing read.
     if is_full_leaf(frame, alloc) {
         let start = code.len();
-        if signs {
-            emit(code, super::encode::pac_pair(abi.hardening).1);
-            push_steps(&mut uw, &[S::PacSignLr]);
-        }
+        restore_lr(code, &mut uw);
         return start;
     }
     emit_canary_check(code, frame, abi, extern_sites, extern_data_refs);
@@ -2607,10 +2633,7 @@ pub(super) fn emit_frame_exit(
                 }
             }
         }
-        if signs {
-            emit(code, super::encode::pac_pair(abi.hardening).1);
-            push_steps(&mut uw, &[S::PacSignLr]);
-        }
+        restore_lr(code, &mut uw);
         return start;
     }
     if frame.saves_top != 0 {
@@ -2662,10 +2685,7 @@ pub(super) fn emit_frame_exit(
         push_steps(&mut uw, &[S::Alloc(frame.va_save_bytes)]);
     }
     // sp holds the value `paciasp` signed against.
-    if signs {
-        emit(code, super::encode::pac_pair(abi.hardening).1);
-        push_steps(&mut uw, &[S::PacSignLr]);
-    }
+    restore_lr(code, &mut uw);
     start
 }
 

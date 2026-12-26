@@ -387,6 +387,22 @@ impl Parser {
             )));
         }
         let h = &self.codegen.hardening;
+        if h.shadow_call_stack {
+            if target != Target::LinuxAarch64 {
+                return Err(ParseError::diag(format!(
+                    "badc: error: `-fsanitize=shadow-call-stack` needs linux-aarch64, got {}",
+                    target.id_str()
+                )));
+            }
+            if matches!(mode, Mode::Jit | Mode::Interp)
+                || (mode == Mode::NativeExecutable && !self.compile_only && !self.freestanding)
+            {
+                return Err(ParseError::diag(
+                    "badc: error: `-fsanitize=shadow-call-stack` needs a runtime that initializes \
+                     and reserves x18, e.g. compile with `-c` and link with that runtime",
+                ));
+            }
+        }
         let x86_on = h.indirect_branch != badc::IndirectBranch::Keep
             || h.function_return_thunk
             || h.sls_return

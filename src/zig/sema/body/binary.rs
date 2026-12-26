@@ -82,7 +82,7 @@ impl<'a> FnAnalyzer<'a> {
                 _ => {
                     if self.sema.reports == diags {
                         let msg = "unable to evaluate comptime expression";
-                        self.sema.err_comptime_failed(self.file, span, msg);
+                        self.sema.err(self.file, span, msg);
                     }
                     self.void_expr(span)
                 }

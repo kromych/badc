@@ -1830,31 +1830,50 @@ pub fn main() void {
 
 #[test]
 fn comptime_evaluation_failures_note_where_evaluation_stopped() {
-    let src = r#"
-fn inner() u32 {
+    for (global, local, msg) in [
+        (
+            "",
+            "const v = comptime outer();",
+            "unable to evaluate comptime expression",
+        ),
+        (
+            "const v = outer();",
+            "",
+            "unable to evaluate the value of `v`",
+        ),
+        (
+            "var v: u32 = outer();",
+            "",
+            "unable to evaluate comptime expression",
+        ),
+    ] {
+        let src = format!(
+            r#"
+fn inner() u32 {{
     const p: *u8 = @ptrFromInt(0x1000);
     return p.*;
-}
-fn outer() u32 {
+}}
+fn outer() u32 {{
     return inner() + 1;
-}
-pub fn main() u8 {
-    const v = comptime outer();
+}}
+{global}
+pub fn main() u8 {{
+    {local}
     return @intCast(v);
-}
-"#;
-    let errs = compile_errors(src);
-    let e = (errs.iter())
-        .find(|e| e.message == "unable to evaluate comptime expression")
-        .expect("error");
-    let stop = (e.notes.iter())
-        .find(|n| n.message == "evaluation stopped here")
-        .expect("note");
-    assert_eq!(
-        stop.span.start as usize,
-        src.find("p.*").unwrap(),
-        "{errs:?}"
-    );
+}}
+"#
+        );
+        let errs = compile_errors(&src);
+        let e = (errs.iter()).find(|e| e.message == msg).expect("error");
+        let stop = (e.notes.iter())
+            .find(|n| n.message == "evaluation stopped here")
+            .expect("note");
+        assert_eq!(
+            stop.span.start as usize,
+            src.find("p.*").unwrap(),
+            "{errs:?}"
+        );
+    }
 }
 
 #[test]

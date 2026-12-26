@@ -195,7 +195,6 @@ impl<'a> FnAnalyzer<'a> {
             {
                 let mut frame = super::super::eval::EvalFrame::new(&env);
                 let diags = self.sema.reports;
-                self.sema.comptime_stop = None;
                 if let Some(cv) = self.sema.eval_comptime_builtin(
                     EvalSite {
                         file: self.file,
@@ -211,7 +210,8 @@ impl<'a> FnAnalyzer<'a> {
                 }
                 if self.sema.reports == diags {
                     let msg = "unable to resolve comptime value";
-                    self.sema.err_comptime_failed(self.file, span, msg);
+                    self.sema
+                        .err_comptime_failed(self.file, span, msg, frame.stop);
                 }
                 self.void_expr(span)
             }

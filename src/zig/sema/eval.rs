@@ -135,7 +135,12 @@ impl EvalMode {
     };
 }
 
+/// The innermost expression at which evaluation stopped, when one is known.
+/// Each failed evaluation returns its own location to the diagnostic site.
+pub(super) type EvalStop = Option<(FileId, Span)>;
+
 pub(crate) struct EvalFrame {
+    pub(super) stop: EvalStop,
     pub(super) mode: EvalMode,
     locals: Vec<BTreeMap<String, LocalSlot>>,
     cleanups: Vec<Vec<DeferItem>>,
@@ -154,6 +159,7 @@ impl EvalFrame {
     fn from_slots(root: BTreeMap<String, LocalSlot>) -> Self {
         Self {
             mode: EvalMode::COMPTIME,
+            stop: None,
             locals: vec![root],
             cleanups: vec![Vec::new()],
             ret_ty: None,
@@ -467,15 +473,15 @@ impl Sema {
         expr: ExprId,
         tys: (Option<TypeId>, Option<TypeId>),
         mode: EvalMode,
-    ) -> Option<(TypedComptime, bool)> {
+    ) -> Result<(TypedComptime, bool), EvalStop> {
         let (target_ty, ret_ty) = tys;
         let mut frame = EvalFrame::from_slots(slots);
         frame.mode = mode;
         frame.ret_ty = ret_ty;
         match self.eval_expr_flow(file, cid, &mut frame, expr, target_ty) {
-            EvalFlow::Value(v) => Some((v, false)),
-            EvalFlow::Return(v) => Some((v, true)),
-            _ => None,
+            EvalFlow::Value(v) => Ok((v, false)),
+            EvalFlow::Return(v) => Ok((v, true)),
+            _ => Err(frame.stop),
         }
     }
 
@@ -535,19 +541,19 @@ impl Sema {
         }
     }
 
-    /// Execute `stmt` at comptime over the variables `slots`; false when it fails.
+    /// Execute `stmt` at comptime over the variables `slots`.
     pub(crate) fn exec_comptime_stmt(
         &mut self,
         file: FileId,
         cid: ContainerId,
         slots: BTreeMap<String, LocalSlot>,
         stmt: &Stmt,
-    ) -> bool {
+    ) -> Result<(), EvalStop> {
         let mut frame = EvalFrame::from_slots(slots);
-        matches!(
-            self.eval_comptime_stmt(file, cid, &mut frame, stmt),
-            EvalFlow::Value(_)
-        )
+        match self.eval_comptime_stmt(file, cid, &mut frame, stmt) {
+            EvalFlow::Value(_) => Ok(()),
+            _ => Err(frame.stop),
+        }
     }
 
     /// Store `val` through the comptime lvalue `lhs`, whose variables are `slots`.
@@ -696,15 +702,15 @@ impl Sema {
         rl: &ResultLoc,
         is_statement: bool,
     ) -> EvalFlow {
-        let outer = self.comptime_stop.take();
+        let outer = frame.stop.take();
         let flow = self.eval_expr_kind(file, cid, frame, expr_id, rl, is_statement);
         match flow {
-            EvalFlow::Err if self.comptime_stop.is_none() => {
+            EvalFlow::Err if frame.stop.is_none() => {
                 let span = self.expr_span(file, expr_id);
-                self.comptime_stop = Some((file, span));
+                frame.stop = Some((file, span));
             }
             EvalFlow::Err => {}
-            _ => self.comptime_stop = outer,
+            _ => frame.stop = outer,
         }
         flow
     }

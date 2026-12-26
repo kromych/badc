@@ -3,7 +3,7 @@
 use super::super::comptime_val::*;
 use super::super::options::Operand;
 use super::super::{CallModifier, CallSite, EvalSite, Sema};
-use super::{EvalFlow, EvalFrame, EvalMode, LocalSlot, const_env};
+use super::{EvalFlow, EvalFrame, EvalMode, EvalStop, LocalSlot, const_env};
 use crate::zig::ast::*;
 use crate::zig::span::Span;
 use crate::zig::types::*;
@@ -22,22 +22,24 @@ impl Sema {
         args: &[TypedComptime],
         site: CallSite,
     ) -> Option<TypedComptime> {
-        self.call_fn_in(EvalMode::COMPTIME, key, args, site)
+        self.call_fn_in(EvalMode::COMPTIME, &mut None, key, args, site)
     }
 
     fn call_fn_in(
         &mut self,
         mode: EvalMode,
+        stop: &mut EvalStop,
         key: &FnTemplateKey,
         args: &[TypedComptime],
         site: CallSite,
     ) -> Option<TypedComptime> {
-        self.nested(site, |s| s.call_comptime_fn_at(mode, key, args, site))
+        self.nested(site, |s| s.call_comptime_fn_at(mode, stop, key, args, site))
     }
 
     fn call_comptime_fn_at(
         &mut self,
         mode: EvalMode,
+        stop: &mut EvalStop,
         key: &FnTemplateKey,
         args: &[TypedComptime],
         site: CallSite,
@@ -147,7 +149,10 @@ impl Sema {
                 };
                 Some(v)
             }
-            _ => None,
+            _ => {
+                *stop = frame.stop;
+                None
+            }
         };
         // Cache pure type-returning or non-mutating results (especially `fn(...) type`).
         if !has_slot_arg
@@ -280,7 +285,7 @@ impl Sema {
                 Ok(vals) => vals,
                 Err(flow) => return flow,
             };
-            return match self.call_fn_in(frame.mode, &key, &vals, call) {
+            return match self.call_fn_in(frame.mode, &mut frame.stop, &key, &vals, call) {
                 Some(v) => EvalFlow::Value(v),
                 None => EvalFlow::Err,
             };
@@ -312,7 +317,7 @@ impl Sema {
                         Ok(vals) => vals,
                         Err(flow) => return flow,
                     };
-                    return match self.call_fn_in(frame.mode, &key, &vals, call) {
+                    return match self.call_fn_in(frame.mode, &mut frame.stop, &key, &vals, call) {
                         Some(v) => EvalFlow::Value(v),
                         None => EvalFlow::Err,
                     };
@@ -408,7 +413,7 @@ impl Sema {
                         Ok(vals) => vals,
                         Err(flow) => return flow,
                     };
-                    return match self.call_fn_in(frame.mode, key, &vals, call) {
+                    return match self.call_fn_in(frame.mode, &mut frame.stop, key, &vals, call) {
                         Some(v) => EvalFlow::Value(v),
                         None => EvalFlow::Err,
                     };
@@ -437,7 +442,7 @@ impl Sema {
             Err(flow) => return flow,
         };
         if let Some(key) = key {
-            return match self.call_fn_in(frame.mode, key, &vals, call) {
+            return match self.call_fn_in(frame.mode, &mut frame.stop, key, &vals, call) {
                 Some(v) => EvalFlow::Value(v),
                 None => EvalFlow::Err,
             };
@@ -450,7 +455,7 @@ impl Sema {
                 let args: Vec<_> = (bound.into_iter())
                     .map_while(|b| b.or_else(|| runtime.next()))
                     .collect();
-                match self.call_fn_in(frame.mode, &key, &args, call) {
+                match self.call_fn_in(frame.mode, &mut frame.stop, &key, &args, call) {
                     Some(v) => EvalFlow::Value(v),
                     None => EvalFlow::Err,
                 }
@@ -542,11 +547,10 @@ impl Sema {
         let env: BTreeMap<_, _> = (names.into_iter().zip(prior))
             .filter_map(|(n, v)| Some((n?, v.clone())))
             .collect();
-        let (cp, stop) = (self.checkpoint(), self.comptime_stop);
+        let cp = self.checkpoint();
         let ty = self.eval_type_expr(key.file, key.container, &const_env(&env), te);
         if self.reported_since(cp) {
             self.rollback(cp);
-            self.comptime_stop = stop;
             return None;
         }
         ty.filter(|&t| t != TypeId::GENERIC)

@@ -626,7 +626,12 @@ impl Sema {
                 if frame.mode.type_only {
                     Some(TypedComptime::new(ty, ComptimeVal::RuntimeValue))
                 } else {
-                    self.err_comptime_failed(file, span, "unable to evaluate comptime expression");
+                    self.err_comptime_failed(
+                        file,
+                        span,
+                        "unable to evaluate comptime expression",
+                        frame.stop,
+                    );
                     None
                 }
             }

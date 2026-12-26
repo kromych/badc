@@ -414,9 +414,6 @@ pub struct Sema {
     pub eval_quota: usize,
     /// The comptime calls and instantiations under way, outermost first.
     call_stack: Vec<CallSite>,
-    /// The innermost expression whose comptime evaluation failed, kept
-    /// while the evaluations enclosing it fail too.
-    pub comptime_stop: Option<(FileId, Span)>,
     /// What each `@compileLog` analyzed printed, at its call.
     pub compile_logs: Vec<(FileId, Span, String)>,
     /// The root's panic namespace once looked up.
@@ -541,7 +538,6 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         eval_steps: 0,
         eval_quota: DEFAULT_EVAL_QUOTA,
         call_stack: Vec::new(),
-        comptime_stop: None,
         compile_logs: Vec::new(),
         panic_ns: None,
         panic_handlers: PanicHandlers::default(),
@@ -1170,8 +1166,7 @@ impl Sema {
 
     /// Reports `msg` for a comptime evaluation that failed with no
     /// diagnostic of its own, with a note at the expression it stopped at.
-    pub fn err_comptime_failed(&mut self, file: FileId, span: Span, msg: &str) {
-        let stop = self.comptime_stop.take();
+    fn err_comptime_failed(&mut self, file: FileId, span: Span, msg: &str, stop: eval::EvalStop) {
         let n = self.diagnostics.len();
         self.err(file, span, msg);
         let (Some((sf, ss)), Some(e)) = (stop, self.diagnostics.get_mut(n)) else {

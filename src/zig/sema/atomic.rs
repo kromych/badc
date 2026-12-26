@@ -232,7 +232,12 @@ impl Sema {
             return Some(TypedComptime::new(result_ty, result));
         }
         if ptr.val.holds_runtime() || ptr.val.targets_global() {
-            self.err_comptime_failed(file, span, "unable to evaluate comptime expression");
+            self.err_comptime_failed(
+                file,
+                span,
+                "unable to evaluate comptime expression",
+                frame.stop,
+            );
             return None;
         }
         let (result, new) = if matches!(op, Atomic::Store) {

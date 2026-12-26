@@ -491,7 +491,7 @@ impl<'a> FnAnalyzer<'a> {
                     || comptime_init
                     || (!runtime_branch && explicit_ty.is_some_and(|t| self.sema.comptime_only(t)));
                 let diags = self.sema.reports;
-                self.sema.comptime_stop = None;
+                let mut stop = None;
                 let live = match vd.init {
                     Some(ie)
                         if (vd.is_const || comptime_decl)
@@ -503,7 +503,15 @@ impl<'a> FnAnalyzer<'a> {
                                 .local_container(self.file, self.cid, &env, ie, &vd.name),
                         )
                     }
-                    Some(ie) if comptime_decl => self.eval_comptime_live(ie, explicit_ty),
+                    Some(ie) if comptime_decl => {
+                        match self.eval_comptime_live_flow(ie, explicit_ty) {
+                            Ok((value, _)) => Some(value),
+                            Err(at) => {
+                                stop = at;
+                                None
+                            }
+                        }
+                    }
                     _ => None,
                 };
                 if let Some(ie) = vd.init
@@ -541,7 +549,7 @@ impl<'a> FnAnalyzer<'a> {
                 {
                     let at = self.sema.files[self.file.0 as usize].ast.expr(ie).span;
                     let msg = "unable to evaluate comptime expression";
-                    self.sema.err_comptime_failed(self.file, at, msg);
+                    self.sema.err_comptime_failed(self.file, at, msg, stop);
                 }
 
                 // Try comptime eval for `const` bindings (to keep comptime_val if constant!).
@@ -690,14 +698,13 @@ impl<'a> FnAnalyzer<'a> {
                 if self.stores_into_comptime_var(*lhs) || self.in_comptime_var(*lhs) {
                     let diags = self.sema.reports;
                     let slots = self.current_comptime_slots();
-                    self.sema.comptime_stop = None;
-                    if !self
+                    if let Err(stop) = self
                         .sema
                         .exec_comptime_stmt(self.file, self.cid, slots, stmt)
                         && self.sema.reports == diags
                     {
                         let msg = "unable to evaluate comptime expression";
-                        self.sema.err_comptime_failed(self.file, span, msg);
+                        self.sema.err_comptime_failed(self.file, span, msg, stop);
                     }
                     return;
                 }

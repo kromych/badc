@@ -14,7 +14,7 @@ use crate::zig::span::Span;
 use crate::zig::types::*;
 
 use super::comptime_val::*;
-use super::eval::{DeferItem, EvalEnv, EvalMode, LocalSlot};
+use super::eval::{DeferItem, EvalEnv, EvalMode, EvalStop, LocalSlot};
 use super::{CallPos, DeclBinding, EvalSite, Peer, ResultLoc, Sema};
 use crate::badc_codegen::bigint::BigInt;
 use crate::badc_codegen::softfloat::F128;
@@ -543,14 +543,14 @@ impl<'a> FnAnalyzer<'a> {
         expr: ExprId,
         target_ty: Option<TypeId>,
     ) -> Option<TypedComptime> {
-        Some(self.eval_comptime_live_flow(expr, target_ty)?.0)
+        Some(self.eval_comptime_live_flow(expr, target_ty).ok()?.0)
     }
 
     fn eval_comptime_live_flow(
         &mut self,
         expr: ExprId,
         target_ty: Option<TypeId>,
-    ) -> Option<(TypedComptime, bool)> {
+    ) -> Result<(TypedComptime, bool), EvalStop> {
         let slots = self.current_comptime_slots();
         let tys = (target_ty, Some(self.ret_ty));
         (self.sema).eval_comptime_with_slots(
@@ -566,13 +566,12 @@ impl<'a> FnAnalyzer<'a> {
     /// The value of `expr` if comptime-known in this run-time context, silently.
     fn speculate_comptime(&mut self, expr: ExprId) -> Option<TypedComptime> {
         let cp = self.sema.begin_speculation();
-        self.sema.comptime_stop = None;
         let slots = self.current_comptime_slots();
         let (file, cid, tys) = (self.file, self.cid, (None, Some(self.ret_ty)));
         let res = self
             .sema
             .eval_comptime_with_slots(file, cid, slots, expr, tys, EvalMode::FOLD);
-        self.keep_speculation(cp, res.and_then(|(v, ret)| (!ret).then_some(v)))
+        self.keep_speculation(cp, res.ok().and_then(|(v, ret)| (!ret).then_some(v)))
     }
 
     /// The value of a speculation begun at `cp`, kept when it is fully known,
@@ -818,18 +817,17 @@ impl<'a> FnAnalyzer<'a> {
         span: Span,
     ) -> Option<(TypedComptime, bool)> {
         let diags = self.sema.reports;
-        self.sema.comptime_stop = None;
         match self.eval_comptime_live_flow(expr, target_ty) {
-            Some((cv, ret)) if matches!(cv.val, ComptimeVal::RuntimeValue) => {
+            Ok((cv, ret)) if matches!(cv.val, ComptimeVal::RuntimeValue) => {
                 self.sema
                     .err(self.file, span, "unable to resolve comptime value");
                 Some((cv, ret))
             }
-            Some(cv) => Some(cv),
-            None => {
+            Ok(cv) => Some(cv),
+            Err(stop) => {
                 if self.sema.reports == diags {
                     let msg = "unable to evaluate comptime expression";
-                    self.sema.err_comptime_failed(self.file, span, msg);
+                    self.sema.err_comptime_failed(self.file, span, msg, stop);
                 }
                 None
             }
@@ -1010,7 +1008,7 @@ impl<'a> FnAnalyzer<'a> {
             (target_ty, None),
             EvalMode::FOLD,
         );
-        let res = res.and_then(|(v, ret)| (!ret).then_some(v));
+        let res = res.ok().and_then(|(v, ret)| (!ret).then_some(v));
         // A speculative evaluation that reports anything, or whose value has a
         // run-time part, leaves the expression to runtime analysis.
         self.keep_speculation(cp, res)

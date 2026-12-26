@@ -922,16 +922,22 @@ impl<'a> FnAnalyzer<'a> {
                     return self.void_expr(span);
                 };
                 let v = self.check_expr(args[1], None);
-                let elem_ty = match self.sema.types.get(v.ty) {
-                    TypeKind::Vector(vi) => vi.child,
-                    _ => v.ty,
+                let operand = self
+                    .constant_operand(&v)
+                    .unwrap_or_else(|| TypedComptime::new(v.ty, ComptimeVal::RuntimeValue));
+                let at = self.expr_span(args[1]);
+                let Some(result) = self.sema.reduce_value(self.file, at, Some(op), operand) else {
+                    return self.void_expr(span);
                 };
+                if !matches!(result.val, ComptimeVal::RuntimeValue) {
+                    return self.comptime_to_hir(result, None, span);
+                }
                 return HirExpr {
                     kind: HirExprKind::Reduce {
                         op,
                         val: Box::new(v),
                     },
-                    ty: elem_ty,
+                    ty: result.ty,
                     span,
                 };
             }

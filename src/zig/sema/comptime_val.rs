@@ -486,6 +486,9 @@ pub struct ComptimeHeap {
     /// The slots that hold constants, which are never written, each with the
     /// constant global it lowers to once a run-time value refers to it.
     consts: BTreeMap<u32, Option<GlobalId>>,
+    /// The reverse lookup lets checked HIR recover a constant's value
+    /// without evaluating the expression that produced it again.
+    global_consts: BTreeMap<GlobalId, u32>,
     /// The constant slot of a type and value, as Zig interns an anonymous
     /// declaration.
     const_slots: BTreeMap<(TypeId, ComptimeKey), u32>,
@@ -559,6 +562,11 @@ impl ComptimeHeap {
 
     pub fn set_const_global(&mut self, slot: u32, gid: GlobalId) {
         self.consts.insert(slot, Some(gid));
+        self.global_consts.insert(gid, slot);
+    }
+
+    pub(super) fn global_const_value(&self, gid: GlobalId) -> Option<&ComptimeVal> {
+        self.read_slot(*self.global_consts.get(&gid)?)
     }
 
     /// A pointer's position in a slot, including an anonymous constant that

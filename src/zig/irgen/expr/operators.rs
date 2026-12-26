@@ -76,12 +76,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     }
 
     pub(super) fn lower_reduce(&mut self, op: HirReduceOp, val: &HirExpr) -> IrVal {
+        let (vlen, elem_ty) = match self.types().get(val.ty) {
+            TypeKind::Vector(v) if v.len > 0 => (v.len, v.child),
+            _ => unreachable!("Sema requires a nonempty vector for @reduce"),
+        };
         let vv = self.lower_expr(val);
         let vaddr = self.as_addr(vv, val.ty);
-        let (vlen, elem_ty) = match self.types().get(val.ty) {
-            TypeKind::Vector(v) => (v.len, v.child),
-            _ => return IrVal::Scalar(self.b.imm(0)),
-        };
         if self.is_soft_float(elem_ty) {
             return self.soft_reduce(op, vaddr, val.ty, vlen);
         }
@@ -156,7 +156,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     let cmp = self.float_min_max_takes(op == HirReduceOp::Min, c, a);
                     self.emit_select_scalar(cmp, c, a, op_ty)
                 }
-                _ => a,
+                _ => unreachable!("Sema rejects bitwise reductions on floats"),
             };
             let r = if is_f32 { self.b.mark_f32(res) } else { res };
             if is_f16 { self.emit_f32_to_f16(r) } else { r }

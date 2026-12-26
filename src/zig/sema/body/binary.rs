@@ -609,7 +609,9 @@ impl<'a> FnAnalyzer<'a> {
             BinaryOp::Ge => HirBinOp::Ge,
             BinaryOp::And => HirBinOp::LogAnd,
             BinaryOp::Or => HirBinOp::LogOr,
-            _ => HirBinOp::Add,
+            BinaryOp::ArrayCat | BinaryOp::ArrayMul | BinaryOp::ErrorMerge | BinaryOp::Orelse => {
+                unreachable!("check_binary handles {op:?} before ordinary binary operations")
+            }
         };
 
         if hop == HirBinOp::Sub

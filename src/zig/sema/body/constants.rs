@@ -164,7 +164,16 @@ impl<'a> FnAnalyzer<'a> {
 
     /// An operand that can be folded without discarding side effects.
     pub(super) fn constant_operand(&self, e: &HirExpr) -> Option<TypedComptime> {
-        let val = literal_val(&e.kind).or_else(|| self.const_value(e))?;
+        let val = match &e.kind {
+            HirExprKind::Global(id) => self.sema.heap.global_const_value(*id)?.clone(),
+            HirExprKind::VectorInit(lanes) => {
+                let values = lanes
+                    .iter()
+                    .map(|lane| Some(self.constant_operand(lane)?.val));
+                ComptimeVal::Vector(values.collect::<Option<_>>()?)
+            }
+            _ => literal_val(&e.kind).or_else(|| self.const_value(e))?,
+        };
         (!val.holds_runtime()).then_some(TypedComptime::new(e.ty, val))
     }
 

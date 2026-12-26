@@ -1414,66 +1414,15 @@ impl Sema {
             }
             "reduce" => {
                 let opt = options::REDUCE_OP;
-                let op_cv = match self.builtin_option((file, cid), frame, args[0], opt, false) {
-                    Operand::Known(cv) => Some(cv),
+                let at = self.files[file.0 as usize].ast.expr(args[0]).span;
+                let op = match self.builtin_option((file, cid), frame, args[0], opt, false) {
+                    Operand::Known(cv) => Some(self.reduce_op(file, at, &cv)?),
                     Operand::Runtime => None,
                     Operand::Failed => return None,
                 };
-                let vec_cv = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
-                let elem_ty = match self.types.get(vec_cv.ty) {
-                    TypeKind::Vector(v) => v.child,
-                    _ => TypeId::F32,
-                };
-                let Some(op_cv) = op_cv.filter(|_| !vec_cv.val.holds_runtime()) else {
-                    return Some(TypedComptime::new(elem_ty, ComptimeVal::RuntimeValue));
-                };
-                let elems = self.extract_val_list(&vec_cv.val)?;
-                let at = self.files[file.0 as usize].ast.expr(args[0]).span;
-                let op = match self.reduce_op(file, at, &op_cv)? {
-                    HirReduceOp::And => "And",
-                    HirReduceOp::Or => "Or",
-                    HirReduceOp::Xor => "Xor",
-                    HirReduceOp::Min => "Min",
-                    HirReduceOp::Max => "Max",
-                    HirReduceOp::Add => "Add",
-                    HirReduceOp::Mul => "Mul",
-                };
-                if self.types.int_info(elem_ty).is_some() {
-                    let mut acc = TypedComptime::new(elem_ty, elems.first()?.clone());
-                    for e in &elems[1..] {
-                        let cur = TypedComptime::new(elem_ty, e.clone());
-                        acc = self.reduce_int(file, span, op, acc, cur)?;
-                    }
-                    return Some(acc);
-                }
-                let mut acc = elems.first()?.clone();
-                for e in &elems[1..] {
-                    acc = match (op, &acc, e) {
-                        ("Add", ComptimeVal::Float(x), ComptimeVal::Float(y)) => {
-                            ComptimeVal::Float(x.add(*y, float_format(&self.types, elem_ty)))
-                        }
-                        ("Mul", ComptimeVal::Float(x), ComptimeVal::Float(y)) => {
-                            ComptimeVal::Float(x.mul(*y, float_format(&self.types, elem_ty)))
-                        }
-                        ("Min", ComptimeVal::Float(x), ComptimeVal::Float(y)) => {
-                            ComptimeVal::Float(x.min(*y))
-                        }
-                        ("Max", ComptimeVal::Float(x), ComptimeVal::Float(y)) => {
-                            ComptimeVal::Float(x.max(*y))
-                        }
-                        ("And", ComptimeVal::Bool(x), ComptimeVal::Bool(y)) => {
-                            ComptimeVal::Bool(*x && *y)
-                        }
-                        ("Or", ComptimeVal::Bool(x), ComptimeVal::Bool(y)) => {
-                            ComptimeVal::Bool(*x || *y)
-                        }
-                        ("Xor", ComptimeVal::Bool(x), ComptimeVal::Bool(y)) => {
-                            ComptimeVal::Bool(*x ^ *y)
-                        }
-                        _ => acc,
-                    };
-                }
-                Some(TypedComptime::new(elem_ty, acc))
+                let v = self.arg_val(file, cid, frame, args[1], None)?;
+                let at = self.files[file.0 as usize].ast.expr(args[1]).span;
+                self.reduce_value(file, at, op, v)
             }
             _ => {
                 self.err(
@@ -1530,23 +1479,96 @@ impl Sema {
         self.option_tag(file, span, op, ("ReduceOp", &tags))
     }
 
+    /// Check the operand of `@reduce` before folding a known vector or
+    /// emitting a reduction. Only speculative evaluation can lack the op.
+    pub(super) fn reduce_value(
+        &mut self,
+        file: FileId,
+        at: Span,
+        op: Option<HirReduceOp>,
+        v: TypedComptime,
+    ) -> Option<TypedComptime> {
+        use HirReduceOp::*;
+        let TypeKind::Vector(vec) = self.types.get(v.ty) else {
+            let name = self.types.type_name(v.ty);
+            self.err(file, at, format!("expected vector, found `{name}`"));
+            return None;
+        };
+        let elem = vec.child;
+        let Some(op) = op else {
+            return Some(TypedComptime::new(elem, ComptimeVal::RuntimeValue));
+        };
+        let integer = self.types.int_info(elem).is_some();
+        let expected = match op {
+            And | Or | Xor if !integer && elem != TypeId::BOOL => Some("integer or boolean"),
+            Add | Mul | Min | Max if !integer && self.types.float_bits(elem).is_none() => {
+                Some("integer or float")
+            }
+            _ => None,
+        };
+        if let Some(expected) = expected {
+            let name = self.types.type_name(v.ty);
+            let msg =
+                format!("@reduce operation '{op:?}' requires {expected} operand; found `{name}`");
+            self.err(file, at, msg);
+            return None;
+        }
+        if vec.len == 0 {
+            self.err(
+                file,
+                at,
+                "@reduce operation requires a vector with nonzero length",
+            );
+            return None;
+        }
+        if v.val.holds_runtime() {
+            return Some(TypedComptime::new(elem, ComptimeVal::RuntimeValue));
+        }
+        if matches!(v.val, ComptimeVal::Undef) {
+            return Some(TypedComptime::new(elem, ComptimeVal::Undef));
+        }
+        let mut lanes = self.extract_val_list(&v.val)?.into_iter();
+        let mut acc = lanes.next()?;
+        for cur in lanes {
+            if integer {
+                let a = TypedComptime::new(elem, acc);
+                let b = TypedComptime::new(elem, cur);
+                acc = self.reduce_int(file, at, op, a, b)?.val;
+                continue;
+            }
+            use ComptimeVal::{Bool, Float, Undef};
+            acc = match (op, acc, cur) {
+                (Add, Float(x), Float(y)) => Float(x.add(y, float_format(&self.types, elem))),
+                (Mul, Float(x), Float(y)) => Float(x.mul(y, float_format(&self.types, elem))),
+                (Min, Float(x), Float(y)) => Float(x.min(y)),
+                (Max, Float(x), Float(y)) => Float(x.max(y)),
+                (And, Bool(x), Bool(y)) => Bool(x && y),
+                (Or, Bool(x), Bool(y)) => Bool(x || y),
+                (Xor, Bool(x), Bool(y)) => Bool(x ^ y),
+                (_, Undef, _) | (_, _, Undef) => Undef,
+                _ => return None,
+            };
+        }
+        Some(TypedComptime::new(elem, acc))
+    }
+
     /// One step of an integer `@reduce` at the lane type of `a`. `.Add` and
     /// `.Mul` wrap.
     fn reduce_int(
         &mut self,
         file: FileId,
         span: Span,
-        op: &str,
+        op: HirReduceOp,
         a: TypedComptime,
         b: TypedComptime,
     ) -> Option<TypedComptime> {
         let bop = match op {
-            "Add" => BinaryOp::AddWrap,
-            "Mul" => BinaryOp::MulWrap,
-            "And" => BinaryOp::BitAnd,
-            "Or" => BinaryOp::BitOr,
-            "Xor" => BinaryOp::BitXor,
-            "Min" | "Max" => {
+            HirReduceOp::Add => BinaryOp::AddWrap,
+            HirReduceOp::Mul => BinaryOp::MulWrap,
+            HirReduceOp::And => BinaryOp::BitAnd,
+            HirReduceOp::Or => BinaryOp::BitOr,
+            HirReduceOp::Xor => BinaryOp::BitXor,
+            HirReduceOp::Min | HirReduceOp::Max => {
                 let lt = self.eval_binary_values(file, span, BinaryOp::Lt, a.clone(), b.clone());
                 let super::eval::EvalFlow::Value(TypedComptime {
                     val: ComptimeVal::Bool(lt),
@@ -1555,9 +1577,8 @@ impl Sema {
                 else {
                     return None;
                 };
-                return Some(if lt == (op == "Min") { a } else { b });
+                return Some(if lt == (op == HirReduceOp::Min) { a } else { b });
             }
-            _ => return None,
         };
         match self.eval_binary_values(file, span, bop, a, b) {
             super::eval::EvalFlow::Value(v) => Some(v),

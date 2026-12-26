@@ -830,6 +830,45 @@ fn numeric_builtins_check_both_known_and_runtime_operands() {
 }
 
 #[test]
+fn reduce_checks_the_vector_and_operation_before_folding_or_lowering() {
+    for (ty, value, op, want) in [
+        ("u8", "3", "Add", "expected vector, found `u8`"),
+        ("[2]u8", ".{ 1, 2 }", "Max", "expected vector"),
+        (
+            "@Vector(0, u8)",
+            ".{}",
+            "Add",
+            "requires a vector with nonzero length",
+        ),
+        (
+            "@Vector(2, bool)",
+            ".{ true, false }",
+            "Min",
+            "requires integer or float operand",
+        ),
+        (
+            "@Vector(2, f32)",
+            ".{ 1.0, 2.0 }",
+            "And",
+            "requires integer or boolean operand",
+        ),
+    ] {
+        for src in [
+            format!("comptime {{ const x: {ty} = {value}; _ = @reduce(.{op}, x); }}"),
+            format!(
+                "fn f(x: {ty}) void {{ _ = @reduce(.{op}, x); }} export fn g() void {{ f({value}); }}"
+            ),
+        ] {
+            let errs = analyze_source(&src).expect_err(&src);
+            assert!(
+                errs.iter().any(|e| e.message.contains(want)),
+                "{src}: {errs:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn cast_builtins_check_both_known_and_runtime_types() {
     for (ty, val, dst, call, want) in [
         (
@@ -912,6 +951,14 @@ fn known_sized_arithmetic_rejects_illegal_results() {
     for (body, want) in [
         (
             "const a: u8 = 200; const b: u8 = 100; _ = a + b;",
+            "overflow of integer type `u8` with value `300`",
+        ),
+        (
+            "const v: @Vector(2, u8) = .{ 100, 100 }; _ = @reduce(.Add, v) + 100;",
+            "overflow of integer type `u8` with value `300`",
+        ),
+        (
+            "_ = @reduce(.Add, @Vector(2, u8){ 100, 100 }) + 100;",
             "overflow of integer type `u8` with value `300`",
         ),
         (

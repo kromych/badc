@@ -3317,6 +3317,73 @@ fn a_guarded_shift_by_a_constant_amount_is_a_constant() {
     assert_eq!(run_all(src), 517);
 }
 
+#[test]
+fn a_static_slice_of_a_constant_array_has_writable_backing() {
+    let src = r#"
+        const int[4] FOUR = { 1, 2, 3, 4 };
+        int[] tail = FOUR[1..2];
+        int[] head = FOUR[0..1];
+        fn int main() {
+            tail[0] = 10;
+            head[0] = 20;
+            return tail[0] + head[0] + FOUR[1] + FOUR[0] + tail[1] + head[1];
+        }
+    "#;
+    assert_eq!(run_all(src), 38);
+}
+
+#[test]
+fn a_static_slice_keeps_its_length_even_when_the_pointer_is_null() {
+    let src = r#"
+        module other;
+        const String VIEW = (String)null[0..0];
+        const String COPY = VIEW;
+        enum Token : (String symbol) { INVALID { VIEW } }
+        module app;
+        import other;
+        String data = other::COPY;
+        fn int main() {
+            Token t = Token.INVALID;
+            return (int)data.len + (int)(data.ptr == null) + (int)(t.symbol.ptr == null);
+        }
+    "#;
+    assert_eq!(run_all(src), 3);
+}
+
+#[test]
+fn a_constant_c_string_has_an_address_even_when_empty() {
+    let src = r#"
+        const bool HAS_ADDRESS = (bool)(char*)"";
+        const bool HAS_BYTES = (bool)"";
+        fn int main() {
+            ZString text = (ZString)"A" +++ "B" +++ '\0' +++ "C";
+            if (!HAS_ADDRESS || HAS_BYTES) return 0;
+            return text[0] + text[1] + text[2] + text[3];
+        }
+    "#;
+    assert_eq!(run_all(src), 198);
+}
+
+#[test]
+fn static_pointers_keep_their_strings_and_temporary_objects() {
+    let src = r#"
+        struct Point { int x; }
+        enum Data : (Point pt, int* p, char* text) { A { { 5 }, &&3, "abc" } }
+        Point* copy = &&Data.A.pt;
+        constset Values : int* { TA = &&3, TB = &&4 }
+        const ichar* SIGNED = (ichar*)"\xfe";
+        char* label = "xyz";
+        fn int main() {
+            Data tag = Data.A;
+            copy.x = 20;
+            return copy.x + Data.A.pt.x + *tag.p + *(int*)Values.TB
+                + (int)(tag.text[1] == 'b') + (int)(label[2] == 'z') + *SIGNED;
+        }
+    "#;
+    assert_eq!(run_all(src), 32);
+    analyze("int value = 1; int* copy = &&value;").expect_err("a mutable read is not constant");
+}
+
 /// A pointer constant is its address: a global initialized from it, from
 /// an element address through it, or from its dereference holds an address
 /// in the array it points into.

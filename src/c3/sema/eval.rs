@@ -596,28 +596,8 @@ impl Analyzer {
             )),
             ExprKind::Unary {
                 op: UnaryOp::TempAddrOf,
-                expr: sub,
-            } => {
-                if !self.initializer.static_storage {
-                    return None;
-                }
-                let (sub_ty, sub_cv) = self.eval_const_typed(sub)?;
-                if matches!(
-                    self.types.get(self.types.unwrap_distinct(sub_ty)).kind,
-                    TypeKind::Any | TypeKind::Interface(_)
-                ) {
-                    return None;
-                }
-                let gid = self.alloc_const_val_global(sub_cv, sub_ty, expr.span)?;
-                self.globals[gid.0 as usize].is_const = false;
-                Some((
-                    self.types.make_ptr(sub_ty),
-                    ConstVal::GlobalAddr {
-                        gid: gid.0,
-                        offset: 0,
-                    },
-                ))
-            }
+                ..
+            } if !self.initializer.static_storage => None,
             _ => self.checked_const(expr, None),
         }
     }

@@ -180,7 +180,7 @@ impl Analyzer {
             self.coerce_vector_operand(checked, ty)
         };
         // A constant of an optional type that is not a fault has the type of its value.
-        let (coerced, ty) = match coerced {
+        let (mut coerced, ty) = match coerced {
             TypedExpr {
                 kind: TypedExprKind::OptionalOk(inner),
                 ..
@@ -193,11 +193,24 @@ impl Analyzer {
         }
         let locals = core::mem::take(&mut self.cur_locals);
         let ok = self.errors.len() == err_before;
-        let value = if ok {
+        let mut value = if ok {
             self.fold_initializer(&coerced)
         } else {
             None
         };
+        if let Some(ConstVal::List(items)) = &value
+            && !items.is_empty()
+            && let Some(elem) = self.types.slice_elem(ty)
+        {
+            let gid = self.alloc_const_slice_backing(items, elem, coerced.span);
+            self.globals[gid.0 as usize].is_const = self.initializer.constant;
+            let slice = ConstVal::GlobalSlice {
+                gid: gid.0,
+                len: items.len() as u64,
+            };
+            coerced.kind = TypedExprKind::Const(slice.clone());
+            value = Some(slice);
+        }
         StaticInit {
             ty,
             expr: coerced,

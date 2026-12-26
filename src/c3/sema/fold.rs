@@ -305,7 +305,9 @@ impl Analyzer {
                 let bytes = self.fold_const_bytes(source, temps)?;
                 self.decode_const_elem(&bytes, 0, e.ty)?
             }
-            TypedExprKind::StringLit(b) => ConstVal::String(b.clone()),
+            TypedExprKind::StringLit(b) | TypedExprKind::CStringLit(b) => {
+                ConstVal::String(b.clone())
+            }
             TypedExprKind::BytesLit(b) => ConstVal::Bytes(b.clone()),
             TypedExprKind::Field {
                 base,
@@ -339,6 +341,30 @@ impl Analyzer {
                 let len = u64::try_from(n.to_i128()?).ok()?;
                 match self.fold_const_in(ptr, temps) {
                     Some(ConstVal::Null) if len == 0 => ConstVal::List(Vec::new()),
+                    Some(ConstVal::Null) => ConstVal::GlobalSlice { gid: u32::MAX, len },
+                    Some(ConstVal::GlobalAddr { gid, offset })
+                        if matches!(ptr.kind, TypedExprKind::Binary { .. })
+                            && self.globals.get(gid as usize).is_some_and(|g| {
+                                g.is_const && self.types.array_info(g.ty).is_some()
+                            }) =>
+                    {
+                        // A slice of a constant array has its own backing storage.
+                        let elem = self.types.slice_elem(e.ty)?;
+                        let stride = self.types.size_of(elem).max(1);
+                        let start = u64::try_from(offset).ok()?;
+                        let end = start.checked_add(len.checked_mul(stride)?)?;
+                        if end > self.types.size_of(self.globals[gid as usize].ty) {
+                            return None;
+                        }
+                        let object = self.const_global(gid)?;
+                        ConstVal::List(
+                            (0..len)
+                                .map(|i| {
+                                    self.read_const(&object, start + i * stride, elem, &[], temps)
+                                })
+                                .collect::<Option<_>>()?,
+                        )
+                    }
                     Some(ConstVal::GlobalAddr { gid, offset: 0 }) => {
                         ConstVal::GlobalSlice { gid, len }
                     }
@@ -853,10 +879,13 @@ impl Analyzer {
             ConstVal::Typeid(id) if self.types.is_ptr(to) => ConstVal::Uint(u128::from(id)),
             ConstVal::Null if to_bool => ConstVal::Bool(false),
             ConstVal::GlobalAddr { .. } if to_bool => ConstVal::Bool(true),
-            ConstVal::String(b) if to_bool => ConstVal::Bool(!b.is_empty()),
+            ConstVal::String(b) if to_bool => {
+                ConstVal::Bool(self.types.is_ptr(from) || !b.is_empty())
+            }
             ConstVal::Bytes(b) if to_bool => ConstVal::Bool(b.iter().any(|&x| x != 0)),
             ConstVal::List(items) if to_bool => ConstVal::Bool(!items.is_empty()),
             ConstVal::GlobalSlice { len, .. } if to_bool => ConstVal::Bool(len != 0),
+            ConstVal::GlobalSlice { gid: u32::MAX, .. } if self.types.is_slice(to) => cv,
             ConstVal::Bytes(_) | ConstVal::String(_) | ConstVal::GlobalSlice { .. }
                 if self.types.vector_info(to).is_some() =>
             {
@@ -1311,6 +1340,13 @@ impl Analyzer {
             return Some(ConstVal::Bool(equal == (op == BinaryOp::Eq)));
         }
         // A pointer plus or minus a byte offset, as pointer arithmetic is checked.
+        if matches!(l, ConstVal::Null)
+            && matches!(r, ConstVal::Uint(0) | ConstVal::Int(0))
+            && matches!(op, BinaryOp::Add | BinaryOp::Sub)
+            && self.types.is_ptr(ty)
+        {
+            return Some(ConstVal::Null);
+        }
         if let (ConstVal::GlobalAddr { gid, offset }, Some(Num::Int(n))) = (&l, num_of(&r))
             && matches!(op, BinaryOp::Add | BinaryOp::Sub)
             && self.types.is_ptr(ty)

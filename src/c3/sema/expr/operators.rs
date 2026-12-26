@@ -12,6 +12,49 @@ use super::{
 };
 
 impl Analyzer {
+    fn temporary_address(&mut self, value: TypedExpr, span: Span) -> TypedExpr {
+        let ty = value.ty;
+        let ptr = self.types.make_ptr(ty);
+        // A static temporary is a writable object with its own initializer.
+        // Its address can then appear in a constant or associated value.
+        if self.initializer.static_storage {
+            let folded = self.fold_initializer(&value);
+            if folded.is_some() || self.is_runtime_const_typed_expr(&value, self.initializer.global)
+            {
+                let init = self.static_global_init(super::super::initializers::StaticInit {
+                    ty,
+                    expr: value,
+                    locals: self.cur_locals.clone(),
+                    value: folded,
+                    ok: true,
+                });
+                let gid = self.alloc_static_const_global(ty, init);
+                self.globals[gid.0 as usize].is_const = false;
+                return TypedExpr {
+                    kind: TypedExprKind::Const(ConstVal::GlobalAddr {
+                        gid: gid.0,
+                        offset: 0,
+                    }),
+                    ty: ptr,
+                    span,
+                };
+            }
+        }
+        let (init_stmt, storage_ref) = self.alloc_temp_storage("__c3_tmp", ty, value, false, span);
+        TypedExpr {
+            kind: TypedExprKind::BlockExpr {
+                stmts: alloc::vec![init_stmt],
+                value: Some(Box::new(TypedExpr {
+                    kind: TypedExprKind::AddrOf(Box::new(storage_ref)),
+                    ty: ptr,
+                    span,
+                })),
+            },
+            ty: ptr,
+            span,
+        }
+    }
+
     pub(super) fn check_unary(
         &mut self,
         op: UnaryOp,
@@ -24,41 +67,10 @@ impl Analyzer {
             UnaryOp::TempAddrOf => {
                 let e = self.check_expr(sub, None);
                 if self.types.is_optional(e.ty) {
-                    return self.lift_one_opt(e, span, |this, inner| {
-                        let it = inner.ty;
-                        let pty = this.types.make_ptr(it);
-                        let (init_stmt, storage_ref) =
-                            this.alloc_temp_storage("__c3_tmp", it, inner, false, span);
-                        TypedExpr {
-                            kind: TypedExprKind::BlockExpr {
-                                stmts: alloc::vec![init_stmt],
-                                value: Some(Box::new(TypedExpr {
-                                    kind: TypedExprKind::AddrOf(Box::new(storage_ref)),
-                                    ty: pty,
-                                    span,
-                                })),
-                            },
-                            ty: pty,
-                            span,
-                        }
-                    });
+                    return self
+                        .lift_one_opt(e, span, |this, inner| this.temporary_address(inner, span));
                 }
-                let ety = e.ty;
-                let pty = self.types.make_ptr(ety);
-                let (init_stmt, storage_ref) =
-                    self.alloc_temp_storage("__c3_tmp", ety, e, false, span);
-                TypedExpr {
-                    kind: TypedExprKind::BlockExpr {
-                        stmts: alloc::vec![init_stmt],
-                        value: Some(Box::new(TypedExpr {
-                            kind: TypedExprKind::AddrOf(Box::new(storage_ref)),
-                            ty: pty,
-                            span,
-                        })),
-                    },
-                    ty: pty,
-                    span,
-                }
+                self.temporary_address(e, span)
             }
             UnaryOp::Deref => {
                 let ptr_name = Self::expr_display_name(sub);

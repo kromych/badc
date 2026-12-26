@@ -135,6 +135,7 @@ impl Analyzer {
                 Some(out)
             }
             (TypeKind::Slice(_), ConstVal::Bytes(_) | ConstVal::String(_)) => None,
+            (TypeKind::Ptr(_), ConstVal::String(_)) => None,
             (_, ConstVal::Bytes(b) | ConstVal::String(b)) => {
                 let mut out = alloc::vec![0u8; sz];
                 let n = b.len().min(sz);

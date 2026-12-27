@@ -2573,6 +2573,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("va_copy.c", 0),
     row("vectorize_loop_arrays.c", 0),
     row("vectorize_loop_reduce_select.c", 0),
+    row("vectorize_loop_reuse.c", 0),
     row("vectorize_slp_lanes.c", 0),
     no_status("vla_file_scope_rejected.c", NO_REFERENCE).skip(CLI, REJECTED),
     no_status("vla_initializer_rejected.c", NO_REFERENCE).skip(CLI, REJECTED),

@@ -31,6 +31,8 @@ use crate::badc_codegen::simd::{Addend, FOp, Form, Sem};
 
 mod countdown;
 mod emit;
+#[cfg(test)]
+mod tests;
 
 use emit::apply_plan;
 
@@ -909,7 +911,7 @@ fn match_header_bound(
             } else {
                 i64::MAX
             };
-            (c < max_excl).then_some((BoundVal::Const(c + 1), false))
+            (c < max_excl).then(|| (BoundVal::Const(c + 1), false))
         }
         (BinOp::Ule, BoundVal::Const(c)) => {
             let max_excl = if step_width == StepWidth::U32 || cmp_is_32 {

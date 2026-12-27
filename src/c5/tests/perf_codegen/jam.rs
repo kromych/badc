@@ -1,22 +1,10 @@
-// The destination is shared across columns. Each column has its own
-// coefficient and source, and both loops count down independently.
-const UPDATE: &str = "
-    __attribute__((noinline)) void update(double *d, const double *src,
-                                         const double *scale, int m, int k) {
-        for (int j = 0, left = k; left > 0; ++j, --left) {
-            double x = scale[j];
-            for (int i = 0, n = m; n > 0; ++i, --n)
-                d[i] += src[j*64+i] * x;
-        }
-    }";
-
 #[test]
 fn two_column_updates_share_the_destination_load_and_store() {
     for &target in super::super::ELF_TARGETS {
         let dump = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(
             usize::MAX,
             usize::MAX,
-            || super::ssa_dump_for(UPDATE, "update", target, true),
+            || super::ssa_dump_for(super::LOOP_REUSE, "columns", target, true),
         );
         // A jammed group reads the destination and two sources per store.
         // Ordinary unrolling still reads two vectors per store.
@@ -48,6 +36,17 @@ fn two_column_updates_share_the_destination_load_and_store() {
 ))]
 #[test]
 fn paired_updates_preserve_scalar_order_across_tails_and_aliases() {
+    // The destination is shared across columns. Each column has its own
+    // coefficient and source, and both loops count down independently.
+    const UPDATE: &str = "
+    __attribute__((noinline)) void update(double *d, const double *src,
+                                         const double *scale, int m, int k) {
+        for (int j = 0, left = k; left > 0; ++j, --left) {
+            double x = scale[j];
+            for (int i = 0, n = m; n > 0; ++i, --n)
+                d[i] += src[j*64+i] * x;
+        }
+    }";
     const MAIN: &str = "
     __attribute__((noinline)) int check(int dst, int coeff, int m, int k) {
         double a[456];

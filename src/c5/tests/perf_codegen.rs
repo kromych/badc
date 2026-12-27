@@ -28,6 +28,9 @@ mod jam;
 #[cfg(all(badc_x86_64, feature = "optimizer"))]
 mod x64_vec_addr;
 
+#[cfg(feature = "optimizer")]
+const LOOP_REUSE: &str = include_str!("../../../tests/fixtures/c/vectorize_loop_reuse.c");
+
 /// The relocatable object of `src` at `-O` or `-O0`, over the full register
 /// pool so the pressure caps do not move registers.
 pub(super) fn object_at(src: &str, target: Target, optimize: bool) -> Vec<u8> {
@@ -13564,6 +13567,12 @@ fn vectorize_fixtures_stay_scalar_without_vectorizer_and_vectorize_at_o() {
                 "global_overlap_i32",
                 "scratch_flip_i32",
             ],
+        ),
+        (
+            "vectorize_loop_reuse.c",
+            LOOP_REUSE,
+            &["columns", "neighbors", "pair"],
+            &[],
         ),
         (
             "vectorize_loop_reduce_select.c",

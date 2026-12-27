@@ -11,6 +11,7 @@ pub(super) mod engine;
 mod fd;
 mod formatting;
 mod fortify;
+mod heap;
 mod intrinsics;
 mod locale;
 mod math;
@@ -34,6 +35,7 @@ pub use ctfe::{run_ctfe_agg_call, run_ctfe_call};
 use dispatch::dispatch_callext;
 pub(super) use dispatch::{dispatch_host_or_lib, interp_supplies};
 use formatting::format_printf;
+use heap::guest_alloc;
 use intrinsics::{
     atomic_addr_check, atomic_kinds, atomic_load_kind, binop, ctfe_runs_intrinsic,
     load_from_memory, load_width, narrow_store, run_intrinsic, store_to_memory, vec_binop,
@@ -2350,25 +2352,6 @@ fn libc_three_arg(name: &str, args: &[i64]) -> Result<(usize, usize, usize), C5E
     Ok((host_index(a), host_index(b), n))
 }
 
-/// Argument `idx` of an allocation function, a `size_t`: every bit
-/// pattern is a size, the largest ones sizes no memory can hold.
-fn alloc_size(name: &str, args: &[i64], idx: usize) -> Result<u64, C5Error> {
-    let raw = (args.get(idx).copied())
-        .ok_or_else(|| C5Error::Runtime(format!("vm_ssa: {name}: missing size arg")))?;
-    Ok(raw as u64)
-}
-
-/// A heap block of `n` bytes for the guest, or a null pointer with
-/// `errno` set to ENOMEM when `n` is `None` (a size past `size_t`) or
-/// cannot be allocated.
-fn guest_alloc(mem: &mut Memory, n: Option<u64>) -> i64 {
-    let base = n.map_or(0, |n| mem.heap_alloc(n));
-    if base == 0 {
-        mem.set_enomem();
-    }
-    base as i64
-}
-
 /// Validate a libc size argument. Negative sizes turn into
 /// `~2^63` after an `as usize` cast and silently allocate /
 /// loop on the host; reject them up front with a diagnostic
@@ -2937,9 +2920,6 @@ mod tests {
             "_lseeki64",
             "copy_file_range",
             "close",
-            "malloc",
-            "posix_memalign",
-            "free",
             "printf",
             "__iob_func",
             "__acrt_iob_func",
@@ -2960,6 +2940,7 @@ mod tests {
             .chain(printf::NAMES)
             .chain(scan::NAMES)
             .chain(locale::NAMES)
+            .chain(heap::NAMES)
             .chain(stream::NAMES)
             .chain(fd::NAMES)
             .chain(stat::NAMES)

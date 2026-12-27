@@ -260,6 +260,9 @@ impl Parser<'_> {
                 "the `#[test]` attribute may only be used on a free function"
             }
             "global_allocator" if form != Form::Static => "allocators must be statics",
+            "global_allocator" if !matches!(attr.args, AttrArgs::Empty) => {
+                "malformed `global_allocator` attribute input"
+            }
             _ => return Ok(()),
         };
         Err(RustError::new(Phase::Parse, attr.span, message))

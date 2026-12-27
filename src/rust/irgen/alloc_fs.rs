@@ -39,7 +39,7 @@ impl<'a> ModuleIrGen<'a> {
             || self.hir.extern_fns.iter().any(|ef| {
                 self.reachable_externs[ef.id.0 as usize]
                     && matches!(
-                        ef.link_name.as_str(),
+                        ef.import.symbol.as_str(),
                         "malloc" | "calloc" | "realloc" | "free" | "posix_memalign"
                     )
             });

@@ -11,6 +11,7 @@ pub use super::attr::*;
 use super::call_kind::CallKind;
 use super::expansions::ExpansionId;
 use super::limit::RecursionLimit;
+use super::links::NativeLink;
 use super::names;
 use super::span::{Edition, Span};
 use super::target_features::TargetFeatures;
@@ -479,16 +480,9 @@ pub enum ItemKind {
     Mod(Box<ModDecl>),
     Use(Box<UseTree>),
     GlobalAsm(Box<NakedAsmExpr>),
-    /// `type Name;` in an extern block
-    ForeignType(Box<ForeignTypeDecl>),
     /// The impls that the attribute `derive` of this item stands for. The type itself is what an
     /// attribute macro after it has made of the same declaration.
     Derives(Box<AdtDecl>),
-}
-
-#[derive(Debug, Clone)]
-pub struct ForeignTypeDecl {
-    pub name: String,
 }
 
 /// A name and its place.
@@ -1136,10 +1130,31 @@ pub struct StaticDecl {
 #[derive(Debug, Clone)]
 pub struct ExternBlock {
     pub is_unsafe: bool,
-    pub items: Vec<Item>,
-    /// The items that say `safe` or `unsafe`.
-    pub qualified: Vec<Span>,
+    /// The libraries that its attributes name.
+    pub links: Vec<NativeLink>,
+    pub items: Vec<ForeignItem>,
     pub span: Span,
+}
+
+/// An item of an `extern` block.
+#[derive(Debug, Clone)]
+pub struct ForeignItem {
+    pub attrs: ThinVec<Attr>,
+    pub decl: Decl,
+    pub kind: ForeignKind,
+    /// Whether it says `safe` or `unsafe`.
+    pub is_qualified: bool,
+    /// The number by which a DLL exports it, if that is not its name.
+    pub ordinal: Option<u16>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum ForeignKind {
+    Fn(Box<FnDecl>),
+    Static(Box<StaticDecl>),
+    /// `type Name;`
+    Type(String),
 }
 
 #[derive(Debug, Clone)]

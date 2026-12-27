@@ -1,0 +1,206 @@
+//! The native libraries that `extern` blocks name, and what their items are imported by
+//! (Reference, `items.extern.attributes`).
+
+use alloc::format;
+use alloc::rc::Rc;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use super::CfgContext;
+use super::attr::{Attr, AttrArgs, MetaItem, MetaValue};
+use super::diag::{Phase, RustError};
+use super::span::Span;
+use super::token::Delim;
+use crate::badc_codegen::target::{BinaryFormat, Target};
+
+/// A library to link the program with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeLink {
+    pub name: String,
+    pub kind: LinkKind,
+    /// The name is that of a file, without a prefix or suffix to add.
+    pub is_verbatim: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkKind {
+    /// A dynamic library, or what else the linker finds under the name.
+    Dylib,
+    Static {
+        /// All members of the archive are linked, also those that nothing refers to.
+        is_whole: bool,
+    },
+    Framework,
+    /// A DLL of which only the block itself says what it exports.
+    RawDylib,
+}
+
+/// What a foreign item is imported by.
+#[derive(Debug, Clone)]
+pub struct Import {
+    pub symbol: String,
+    /// The library that its block names first.
+    pub library: Option<Rc<NativeLink>>,
+    /// The number by which a DLL exports it, if that is not its name.
+    pub ordinal: Option<u16>,
+}
+
+fn error(span: Span, message: impl Into<String>) -> RustError {
+    RustError::new(Phase::Parse, span, message)
+}
+
+fn malformed(span: Span) -> RustError {
+    error(span, "malformed `link` attribute input")
+}
+
+impl NativeLink {
+    /// The library of an attribute `link`, or nothing if it is for other targets.
+    pub fn parse(attr: &Attr, cfg: &CfgContext) -> Result<Option<Self>, RustError> {
+        if !matches!(attr.args, AttrArgs::Group(Delim::Paren, _)) {
+            return Err(malformed(attr.span));
+        }
+        let (mut name, mut kind, mut modifiers) = (None, None, None);
+        let (mut name_type, mut wasm_module, mut is_active) = (None, None, true);
+        for item in attr.args.items().map_err(malformed)? {
+            let MetaItem::Path(meta) = item else {
+                return Err(malformed(item.span()));
+            };
+            let slot = match meta.path.join("::").as_str() {
+                "name" => &mut name,
+                "kind" => &mut kind,
+                "modifiers" => &mut modifiers,
+                "import_name_type" => &mut name_type,
+                "wasm_import_module" => &mut wasm_module,
+                "cfg" => {
+                    is_active = match meta.args.items().as_deref() {
+                        Ok([predicate]) => cfg.holds(predicate).map_err(|e| error(meta.span, e))?,
+                        _ => return Err(malformed(meta.span)),
+                    };
+                    continue;
+                }
+                _ => return Err(malformed(meta.span)),
+            };
+            let Some(text) = meta.args.text() else {
+                return Err(malformed(meta.span));
+            };
+            if slot.replace((String::from(text), meta.span)).is_some() {
+                return Err(malformed(meta.span));
+            }
+        }
+        if let Some((_, span)) = wasm_module {
+            if name.is_some() || kind.is_some() || modifiers.is_some() {
+                let message = "`wasm_import_module` is incompatible with other arguments in \
+                               `#[link]` attributes";
+                return Err(error(span, message));
+            }
+            return Ok(None);
+        }
+        let Some((name, at)) = name else {
+            let message = "`#[link]` attribute requires a `name = \"string\"` argument";
+            return Err(error(attr.span, message));
+        };
+        if name.is_empty() {
+            return Err(error(at, "link name must not be empty"));
+        }
+        if name.contains('\0') {
+            return Err(error(at, "link name must not contain NUL characters"));
+        }
+        let mut link = Self {
+            name,
+            kind: LinkKind::Dylib,
+            is_verbatim: false,
+        };
+        if let Some((kind, span)) = kind {
+            link.kind =
+                LinkKind::parse(&kind, cfg.target).map_err(|message| error(span, message))?;
+        }
+        if let Some((modifiers, span)) = modifiers {
+            let modified = link.modify(&modifiers);
+            modified.map_err(|message| error(span, message))?;
+        }
+        match name_type {
+            Some((_, span)) if link.kind != LinkKind::RawDylib => {
+                let message = "import name type can only be used with link kind `raw-dylib`";
+                Err(error(span, message))
+            }
+            // The names of functions have decorations on 32-bit x86 only.
+            Some((_, span)) => Err(error(span, "import name type is only supported on x86")),
+            None => Ok(is_active.then_some(link)),
+        }
+    }
+
+    /// Applies modifiers like `+whole-archive,-bundle`.
+    fn modify(&mut self, modifiers: &str) -> Result<(), String> {
+        let mut seen = Vec::new();
+        for modifier in modifiers.split(',') {
+            let Some(name) = modifier.strip_prefix(['+', '-']) else {
+                return Err(
+                    "invalid linking modifier syntax, expected '+' or '-' prefix before \
+                            one of: bundle, verbatim, whole-archive"
+                        .into(),
+                );
+            };
+            if seen.contains(&name) {
+                let message = "modifiers in a single `modifiers` argument";
+                return Err(format!("multiple `{name}` {message}"));
+            }
+            seen.push(name);
+            let is_on = modifier.starts_with('+');
+            match (name, &mut self.kind) {
+                ("verbatim", _) => self.is_verbatim = is_on,
+                ("whole-archive", LinkKind::Static { is_whole }) => *is_whole = is_on,
+                // They tell what becomes part of a library.
+                ("bundle" | "export-symbols", LinkKind::Static { .. }) => {}
+                ("bundle" | "export-symbols" | "whole-archive", _) => {
+                    let message = "is only compatible with `static` linking kind";
+                    return Err(format!("linking modifier `{name}` {message}"));
+                }
+                ("as-needed", _) => return Err("linking modifier `as-needed` is unstable".into()),
+                _ => return Err("malformed `link` attribute input".into()),
+            }
+        }
+        Ok(())
+    }
+}
+
+impl LinkKind {
+    fn parse(name: &str, target: Target) -> Result<Self, String> {
+        let wanted = match name {
+            "dylib" => return Ok(Self::Dylib),
+            "static" => return Ok(Self::Static { is_whole: false }),
+            "framework" if target.binary_format() == BinaryFormat::MachO => {
+                return Ok(Self::Framework);
+            }
+            "raw-dylib" if target.is_windows() => return Ok(Self::RawDylib),
+            "framework" => "Apple",
+            "raw-dylib" => "Windows",
+            "link-arg" => return Err("link kind `link-arg` is unstable".into()),
+            _ => return Err("malformed `link` attribute input".into()),
+        };
+        Err(format!(
+            "link kind `{name}` is only supported on {wanted} targets"
+        ))
+    }
+}
+
+/// The ordinal by which the DLL that `links` names exports the foreign item with `attrs`.
+pub fn ordinal_of(attrs: &[Attr], links: &[NativeLink]) -> Result<Option<u16>, RustError> {
+    let Some(attr) = attrs.iter().find(|a| a.path == ["link_ordinal"]) else {
+        return Ok(None);
+    };
+    let ordinal = match attr.args.items().as_deref() {
+        Ok(&[MetaItem::Literal(MetaValue::Int(ordinal), _)]) => ordinal,
+        _ => return Err(error(attr.span, "malformed `link_ordinal` attribute input")),
+    };
+    let message = match u16::try_from(ordinal) {
+        Err(_) => format!("ordinal value in `link_ordinal` is too large: `{ordinal}`"),
+        Ok(_) if attrs.iter().any(|a| a.path == ["link_name"]) => {
+            "cannot use `#[link_name]` with `#[link_ordinal]`".into()
+        }
+        Ok(_) if links.iter().any(|link| link.kind != LinkKind::RawDylib) => {
+            "`#[link_ordinal]` is only supported if link kind is `raw-dylib`".into()
+        }
+        Ok(ordinal) => return Ok(Some(ordinal)),
+    };
+    Err(error(attr.span, message))
+}

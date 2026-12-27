@@ -1,6 +1,8 @@
 use std::io::{IsTerminal, Read};
 
 use badc::Target;
+#[cfg(feature = "rust")]
+use badc::rust::links::{LinkKind, NativeLink};
 
 use super::args::{Cli, LinkMarker};
 use super::options::Mode;
@@ -320,14 +322,42 @@ pub(crate) fn find_windows_system_dll(name: &str, target: Target) -> Option<badc
     }
 }
 
-/// Resolve Rust `#[link(name = "...", kind = "...")]` directives and Windows
-/// `raw-dylib` imports into `inputs`.
+/// The archive of the static library `name`, or what else has the name.
+#[cfg(feature = "rust")]
+fn find_archive(name: &str, search_paths: &[String], target: Target) -> Option<String> {
+    let [_, archive] = library_spellings(name, target);
+    let is_pe = target.binary_format() == badc::BinaryFormat::Pe;
+    let files = [Some(archive), is_pe.then(|| format!("{name}.lib"))];
+    let mut files = files.iter().flatten();
+    files
+        .find_map(|file| find_library(&format!(":{file}"), search_paths, target))
+        .or_else(|| find_library(name, search_paths, target))
+}
+
+/// Adds a shared library, or what it exports to one of the same name.
+#[cfg(feature = "rust")]
+fn merge_shared(inputs: &mut Inputs, lib: badc::SharedLibrary) {
+    let is_same = |l: &&mut badc::SharedLibrary| l.soname.eq_ignore_ascii_case(&lib.soname);
+    if let Some(existing) = inputs.shared_libs.iter_mut().find(is_same) {
+        existing.exports.extend(lib.exports);
+        existing.data_exports.extend(lib.data_exports);
+        existing.export_ordinals.extend(lib.export_ordinals);
+        return;
+    }
+    inputs.shared_lib_paths.push(lib.soname.clone());
+    inputs.shared_libs.push(lib);
+    let index = inputs.shared_libs.len() - 1;
+    inputs.ordered.push(LinkInput::Shared(index));
+}
+
+/// Adds the libraries that the attributes `link` name, and the DLLs that only the program describes,
+/// to `inputs`.
 #[cfg(feature = "rust")]
 pub(crate) fn ingest_rust_native_links(
     inputs: &mut Inputs,
     cli: &Cli,
-    native_links: &[(String, Option<String>)],
-    raw_dylib_imports: &std::collections::BTreeMap<String, Vec<String>>,
+    native_links: &[std::rc::Rc<NativeLink>],
+    raw_dylibs: Vec<badc::SharedLibrary>,
 ) {
     let mut lib_paths: Vec<String> = cli.link.library_paths.clone();
     if let Some(root) = &cli.sysroot {
@@ -344,93 +374,55 @@ pub(crate) fn ingest_rust_native_links(
                 && let Ok(Some(lib)) =
                     read_shared_library(&sys_tbd.to_string_lossy(), &bytes, cli.target)
             {
-                if let Some(existing) = inputs
-                    .shared_libs
-                    .iter_mut()
-                    .find(|l| l.soname.eq_ignore_ascii_case(&lib.soname))
-                {
-                    existing.exports.extend(lib.exports);
-                    existing.data_exports.extend(lib.data_exports);
-                } else {
-                    inputs.shared_lib_paths.push(lib.soname.clone());
-                    inputs.shared_libs.push(lib);
-                    inputs
-                        .ordered
-                        .push(LinkInput::Shared(inputs.shared_libs.len() - 1));
-                }
+                merge_shared(inputs, lib);
             }
         }
     }
     lib_paths.extend(super::paths::pe_lib_env_paths(cli.target));
     let is_pe = cli.target.binary_format() == badc::BinaryFormat::Pe;
-    let merge_shared = |inputs: &mut Inputs, lib: badc::SharedLibrary| {
-        if let Some(existing) = inputs
-            .shared_libs
-            .iter_mut()
-            .find(|l| l.soname.eq_ignore_ascii_case(&lib.soname))
-        {
-            existing.exports.extend(lib.exports);
-            existing.data_exports.extend(lib.data_exports);
-            return;
-        }
-        inputs.shared_lib_paths.push(lib.soname.clone());
-        inputs.shared_libs.push(lib);
-        inputs
-            .ordered
-            .push(LinkInput::Shared(inputs.shared_libs.len() - 1));
-    };
-    if is_pe {
-        let machine = target_machine(cli.target);
-        for (dll_name, syms) in raw_dylib_imports {
-            if syms.is_empty() {
-                continue;
-            }
-            let lower = dll_name.to_ascii_lowercase();
-            let soname = if lower.ends_with(".dll") {
-                lower
-            } else {
-                format!("{lower}.dll")
-            };
-            let mut lib = badc::SharedLibrary::described(soname, machine);
-            lib.exports.extend(syms.iter().cloned());
-            merge_shared(inputs, lib);
-        }
+    for library in raw_dylibs {
+        merge_shared(inputs, library);
     }
-    for (name, kind) in native_links {
-        if kind.as_deref() == Some("framework") {
-            if cli.target.binary_format() != badc::BinaryFormat::MachO {
+    let fail = |message: String| -> ! {
+        eprint_diagnostic(format!("badc: error: {message}"));
+        std::process::exit(1);
+    };
+    for NativeLink {
+        name,
+        kind,
+        is_verbatim,
+    } in native_links.iter().map(|link| &**link)
+    {
+        let mut is_whole = false;
+        let found = match kind {
+            LinkKind::Framework => match find_framework(name, &framework_dirs) {
+                None => fail(format!("cannot find framework `{name}`")),
+                found => found,
+            },
+            LinkKind::RawDylib => None,
+            LinkKind::Dylib | LinkKind::Static { .. }
+                if !cli.freestanding && badc::c_library_part(name, cli.target) =>
+            {
                 continue;
             }
-            let Some(p) = find_framework(name, &framework_dirs) else {
-                eprint_diagnostic(format!("badc: error: cannot find framework `{name}`"));
-                std::process::exit(1);
-            };
-            if inputs.shared_lib_paths.iter().any(|s| s == &p) {
-                continue;
+            _ if *is_verbatim => find_library(&format!(":{name}"), &lib_paths, cli.target),
+            LinkKind::Dylib => find_library(name, &lib_paths, cli.target),
+            LinkKind::Static { is_whole: all } => {
+                is_whole = *all;
+                find_archive(name, &lib_paths, cli.target)
             }
-            if let Err(e) = ingest_linker_input(inputs, &p, &lib_paths, cli.target, false, 0) {
-                eprint_diagnostic(format!("badc: error: {e}"));
-                std::process::exit(1);
-            }
-        } else if is_pe && kind.as_deref() == Some("raw-dylib") {
-            if let Some(lib) = find_windows_system_dll(name, cli.target) {
+        };
+        let Some(path) = found else {
+            if is_pe && let Some(lib) = find_windows_system_dll(name, cli.target) {
                 merge_shared(inputs, lib);
             }
-        } else {
-            if !cli.freestanding && badc::c_library_part(name, cli.target) {
-                continue;
-            }
-            if let Some(p) = find_library(name, &lib_paths, cli.target) {
-                if inputs.shared_lib_paths.iter().any(|s| s == &p) {
-                    continue;
-                }
-                if let Err(e) = ingest_linker_input(inputs, &p, &lib_paths, cli.target, false, 0) {
-                    eprint_diagnostic(format!("badc: error: {e}"));
-                    std::process::exit(1);
-                }
-            } else if is_pe && let Some(lib) = find_windows_system_dll(name, cli.target) {
-                merge_shared(inputs, lib);
-            }
+            continue;
+        };
+        if inputs.shared_lib_paths.contains(&path) {
+            continue;
+        }
+        if let Err(e) = ingest_linker_input(inputs, &path, &lib_paths, cli.target, is_whole, 0) {
+            fail(e);
         }
     }
 }

@@ -25,7 +25,6 @@ mod typeck;
 mod value;
 
 use crate::hash::{HashMap, HashSet};
-use crate::rust::call_kind::CallKind;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -39,6 +38,7 @@ use super::ast::*;
 use super::diag::{Phase, RustError};
 use super::hir::*;
 use super::limit::RecursionLimit;
+use super::links::NativeLink;
 use super::span::{Edition, Origin, SourceMap, Span};
 use super::types::*;
 use super::{CfgContext, CrateGraph, MacroImports, MacroNames, ParseEnv};
@@ -95,20 +95,6 @@ impl FnSig {
         Rc::make_mut(&mut self.head).inline = inline;
         self
     }
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct ExternFnSig {
-    pub id: ExternFnId,
-    pub name: String,
-    pub link_name: String,
-    pub params: Vec<TypeId>,
-    pub ret: TypeId,
-    pub call: CallKind,
-    pub link_lib: Option<String>,
-    pub link_kind: Option<String>,
-    /// See `HirExternFn::is_system`.
-    pub is_system: bool,
 }
 
 /// The names of other crates in one crate, with their root modules.
@@ -240,10 +226,10 @@ pub(crate) struct Sema {
     inherit_overflow_fns: BTreeSet<FnId>,
     /// The functions that the compiler expands at the call.
     intrinsic_fns: BTreeMap<FnId, String>,
-    pub(crate) extern_fns: Vec<ExternFnSig>,
+    pub(crate) extern_fns: Vec<HirExternFn>,
     pub(crate) globals: Vec<HirGlobal>,
     pub(crate) entry_fn: Option<FnId>,
-    pub(crate) native_links: Vec<(String, Option<String>)>,
+    pub(crate) native_links: Vec<Rc<NativeLink>>,
     pub(crate) errors: Vec<RustError>,
     /// The errors of the bodies of the crate after the first one of each.
     pub(crate) more_errors: Vec<RustError>,
@@ -329,6 +315,8 @@ pub(crate) struct Sema {
     macro_imports: MacroImports,
     pending_global_asms: Vec<PendingGlobalAsm>,
     pub(crate) panic_handler: Option<FnId>,
+    /// Whether a crate uses `std`, which has a panic handler.
+    pub(crate) has_std: bool,
     /// The functions of the library that report the failures of operators.
     pub(crate) checks: BTreeMap<Check, FnId>,
     args: Option<[GlobalId; 2]>,
@@ -423,6 +411,7 @@ impl Sema {
             macro_imports: MacroImports::default(),
             pending_global_asms: Vec::new(),
             panic_handler: None,
+            has_std: false,
             checks: BTreeMap::new(),
             args: None,
             unwind: None,
@@ -533,21 +522,6 @@ impl Sema {
             let msg = format!("internal error: the size of `{name}` was used before it was known");
             return Err(vec![RustError::new(Phase::Sema, Span::DUMMY, msg)]);
         }
-        let extern_fns: Vec<HirExternFn> = (self.extern_fns)
-            .into_iter()
-            .map(|e| HirExternFn {
-                id: e.id,
-                name: e.name,
-                link_name: e.link_name,
-                params: e.params,
-                ret: e.ret,
-                call: e.call,
-                link_lib: e.link_lib,
-                link_kind: e.link_kind,
-                is_system: e.is_system,
-            })
-            .collect();
-
         let overflow_checked = hir_fns
             .iter()
             .filter(|f| {
@@ -560,7 +534,7 @@ impl Sema {
         Ok(HirProgram {
             types: self.types,
             fns: hir_fns,
-            extern_fns,
+            extern_fns: self.extern_fns,
             globals: self.globals,
             vtables: self.vtables,
             entry_fn: self.entry_fn,
@@ -610,6 +584,7 @@ impl Sema {
                 limit: krate.limit,
                 allows_long_constants: krate.allows_long_constants,
             };
+            self.has_std |= !info.is_no_std;
             self.crates.insert(*root, Rc::new(info));
             self.modules[*root].has_no_prelude = has_attr(&krate.attrs, "no_implicit_prelude");
         }
@@ -871,7 +846,13 @@ fn strip_informational_attrs(items: &mut [Item]) {
         match &mut item.kind {
             ItemKind::Mod(md) => strip_informational_attrs(&mut md.items),
             ItemKind::Impl(imp) => strip_informational_attrs(&mut imp.items),
-            ItemKind::ExternBlock(eb) => strip_informational_attrs(&mut eb.items),
+            ItemKind::ExternBlock(block) => {
+                for item in &mut block.items {
+                    let mut attrs = core::mem::take(&mut item.attrs).into_vec();
+                    strip(&mut attrs);
+                    item.attrs = attrs.into();
+                }
+            }
             ItemKind::Adt(d) => match &mut d.body {
                 AdtBody::Struct(kind) => strip_fields(kind),
                 AdtBody::Enum(variants) => {

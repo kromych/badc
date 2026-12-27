@@ -1895,7 +1895,7 @@ impl Machine<'_> {
         size: usize,
         span: Span,
     ) -> Eval<Image> {
-        let name = self.sema.extern_fns[id.0 as usize].link_name.clone();
+        let name = self.sema.extern_fns[id.0 as usize].import.symbol.clone();
         match (name.as_str(), args.len()) {
             ("memcmp" | "bcmp", 3) => {
                 let len = self.number(&args[2], span)? as usize;

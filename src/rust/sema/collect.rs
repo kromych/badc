@@ -7,14 +7,14 @@ use alloc::vec::Vec;
 
 use super::declare::Role;
 use super::generics::*;
-use super::resolve::{extract_link_attrs, extract_link_lib_and_kind};
 use super::scope::{TypeName, ValueName};
 use super::typeck::defs::Def;
-use super::{ExternFnSig, ImplOf, ModuleScope, PendingGlobalAsm, PendingImpl, Sema};
+use super::{ImplOf, ModuleScope, PendingGlobalAsm, PendingImpl, Sema};
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::expansions::ExpansionId;
 use crate::rust::hir::*;
+use crate::rust::links::Import;
 use crate::rust::span::{Edition, Origin, Span};
 use crate::rust::types::*;
 
@@ -61,14 +61,6 @@ impl Sema {
             let by = item.decl();
             self.collect_blocks(mod_id, &ImplOf::Nothing, item.blocks);
             match item.kind {
-                ItemKind::ForeignType(decl) => {
-                    self.declare_foreign_type(
-                        (mod_id, item.span),
-                        *decl,
-                        item.attrs.into_vec(),
-                        by,
-                    );
-                }
                 ItemKind::Derives(decl) => {
                     self.derive_from((mod_id, item.span), *decl, item.attrs.into_vec());
                 }
@@ -123,8 +115,12 @@ impl Sema {
                     });
                     self.declare_name(mod_id, &s.name, ValueName::Static(gid), by);
                     self.constants.declare_static(gid, mod_id, *s);
-                    if has_attr(&item.attrs, "global_allocator") {
-                        self.global_allocator_static = Some(gid);
+                    for _ in item.attrs.iter().filter(|a| a.path == ["global_allocator"]) {
+                        if self.global_allocator_static.replace(gid).is_some() {
+                            let message = "cannot define multiple global allocators";
+                            self.errors
+                                .push(RustError::new(Phase::Sema, item.span, message));
+                        }
                     }
                 }
                 ItemKind::Fn(f) => {
@@ -142,68 +138,7 @@ impl Sema {
                 }
                 ItemKind::ExternBlock(eb) => {
                     self.check_extern_block(&eb);
-                    for pair in extract_link_attrs(&item.attrs) {
-                        if !self.native_links.contains(&pair) {
-                            self.native_links.push(pair);
-                        }
-                    }
-                    for eitem in eb.items {
-                        let by = eitem.decl();
-                        for pair in extract_link_attrs(&eitem.attrs) {
-                            if !self.native_links.contains(&pair) {
-                                self.native_links.push(pair);
-                            }
-                        }
-                        match eitem.kind {
-                            ItemKind::Fn(ef) => {
-                                let eid = ExternFnId(self.extern_fns.len() as u32);
-                                let link_name = self.foreign_symbol(&ef.name, &eitem.attrs);
-                                let (link_lib, link_kind) =
-                                    match extract_link_lib_and_kind(&item.attrs)
-                                        .or_else(|| extract_link_lib_and_kind(&eitem.attrs))
-                                    {
-                                        Some((n, k)) => (Some(n), k),
-                                        None => (None, None),
-                                    };
-                                self.extern_fns.push(ExternFnSig {
-                                    id: eid,
-                                    name: ef.name.clone(),
-                                    link_name,
-                                    params: Vec::new(),
-                                    ret: TY_UNIT,
-                                    call: ef.call,
-                                    link_lib,
-                                    link_kind,
-                                    is_system: self.sources.origin(ef.span) == Origin::Library,
-                                });
-                                let to = ValueName::Fn(Def::Extern(eid));
-                                self.declare_name(mod_id, &ef.name, to, by);
-                                self.extern_decls.push((mod_id, Rc::new(*ef)));
-                            }
-                            ItemKind::Static(es) => {
-                                let gid = GlobalId(self.globals.len() as u32);
-                                let link_name = self.foreign_symbol(&es.name, &eitem.attrs);
-                                self.globals.push(HirGlobal {
-                                    id: gid,
-                                    name: es.name.clone(),
-                                    ty: TY_UNIT,
-                                    is_mut: es.is_mut,
-                                    is_thread_local: has_attr(&eitem.attrs, "thread_local"),
-                                    is_made: false,
-                                    def: HirGlobalDef::Extern(link_name),
-                                    span: es.span,
-                                });
-                                let to = ValueName::Static(gid);
-                                self.declare_name(mod_id, &es.name, to, by);
-                                self.constants.declare_static(gid, mod_id, *es);
-                            }
-                            ItemKind::ForeignType(decl) => {
-                                let at = (mod_id, eitem.span);
-                                self.declare_foreign_type(at, *decl, eitem.attrs.into_vec(), by);
-                            }
-                            _ => {}
-                        }
-                    }
+                    self.collect_extern_block(mod_id, *eb);
                 }
                 ItemKind::Trait(tr) => {
                     let id = TraitId(self.traits.len() as u32);
@@ -222,6 +157,7 @@ impl Sema {
                         self.errors
                             .push(RustError::new(Phase::Sema, item.span, message));
                     }
+                    self.has_std |= name == "std";
                     let std = ["core", "alloc", "std"].contains(&name.as_str());
                     let found = match name.as_str() {
                         "self" => Some(self.modules[mod_id].crate_root),
@@ -283,6 +219,61 @@ impl Sema {
         }
     }
 
+    /// Declares the items of an `extern` block. The first library is the one they are looked for in.
+    fn collect_extern_block(&mut self, mod_id: usize, block: ExternBlock) {
+        let links: Vec<_> = block.links.into_iter().map(Rc::new).collect();
+        for item in block.items {
+            let by = item.decl;
+            let import = |name: &str| Import {
+                symbol: self.foreign_symbol(name, &item.attrs),
+                library: links.first().cloned(),
+                ordinal: item.ordinal,
+            };
+            match item.kind {
+                ForeignKind::Fn(f) => {
+                    let id = ExternFnId(self.extern_fns.len() as u32);
+                    self.extern_fns.push(HirExternFn {
+                        id,
+                        name: f.name.clone(),
+                        import: import(&f.name),
+                        params: Vec::new(),
+                        ret: TY_UNIT,
+                        call: f.call,
+                        is_system: self.sources.origin(f.span) == Origin::Library,
+                    });
+                    let to = ValueName::Fn(Def::Extern(id));
+                    self.declare_name(mod_id, &f.name, to, by);
+                    self.extern_decls.push((mod_id, Rc::new(*f)));
+                }
+                ForeignKind::Static(s) => {
+                    let id = GlobalId(self.globals.len() as u32);
+                    let import = import(&s.name);
+                    self.globals.push(HirGlobal {
+                        id,
+                        name: s.name.clone(),
+                        ty: TY_UNIT,
+                        is_mut: s.is_mut,
+                        is_thread_local: has_attr(&item.attrs, "thread_local"),
+                        is_made: false,
+                        def: HirGlobalDef::Extern(import),
+                        span: s.span,
+                    });
+                    self.declare_name(mod_id, &s.name, ValueName::Static(id), by);
+                    self.constants.declare_static(id, mod_id, *s);
+                }
+                ForeignKind::Type(name) => {
+                    let at = (mod_id, item.span);
+                    self.declare_foreign_type(at, name, item.attrs.into_vec(), by);
+                }
+            }
+        }
+        for link in links {
+            if !self.native_links.contains(&link) {
+                self.native_links.push(link);
+            }
+        }
+    }
+
     /// Whoever writes an `extern` block vouches for it with `unsafe` (Reference,
     /// `items.extern.edition2024`).
     fn check_extern_block(&mut self, block: &ExternBlock) {
@@ -295,7 +286,12 @@ impl Sema {
         if block.span.edition() >= Edition::E2024 {
             error(block.span, "extern blocks must be unsafe");
         }
-        for &span in &block.qualified {
+        for span in block
+            .items
+            .iter()
+            .filter(|i| i.is_qualified)
+            .map(|i| i.span)
+        {
             let message = "items in `extern` blocks without an `unsafe` qualifier cannot have \
                            safety qualifiers";
             error(span, message);

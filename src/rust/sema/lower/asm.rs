@@ -188,7 +188,7 @@ impl Lowerer<'_> {
                 let link_name = match &item {
                     HirExprKind::FnRef(id) => self.sema.fn_sigs[id.0 as usize].head.symbol(*id),
                     HirExprKind::ExternFnRef(id) => {
-                        self.sema.extern_fns[id.0 as usize].link_name.clone()
+                        self.sema.extern_fns[id.0 as usize].import.symbol.clone()
                     }
                     _ => return self.err(e.span, "the function has no symbol"),
                 };

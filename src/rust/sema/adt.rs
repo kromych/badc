@@ -182,7 +182,7 @@ impl Sema {
     pub(super) fn declare_foreign_type(
         &mut self,
         (mod_id, span): (usize, Span),
-        ForeignTypeDecl { name }: ForeignTypeDecl,
+        name: String,
         attrs: Vec<Attr>,
         by: Decl,
     ) {

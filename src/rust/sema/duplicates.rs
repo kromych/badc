@@ -10,9 +10,18 @@ enum Namespace {
     Value,
 }
 
-fn defined_names(item: &Item) -> Vec<(Namespace, &str)> {
+/// The names that an item defines, each with the place of its definition.
+fn defined_names(item: &Item) -> Vec<(Namespace, &str, Span)> {
     use Namespace::{Type, Value};
-    match &item.kind {
+    if let ItemKind::ExternBlock(block) = &item.kind {
+        let names = block.items.iter().map(|item| match &item.kind {
+            ForeignKind::Fn(f) => (Value, &*f.name, item.span),
+            ForeignKind::Static(s) => (Value, &*s.name, item.span),
+            ForeignKind::Type(name) => (Type, &**name, item.span),
+        });
+        return names.collect();
+    }
+    let names: Vec<(Namespace, &str)> = match &item.kind {
         ItemKind::Fn(f) => vec![(Value, &f.name)],
         ItemKind::Const(c) if c.name != "_" => vec![(Value, &c.name)],
         ItemKind::Static(s) => vec![(Value, &s.name)],
@@ -30,9 +39,12 @@ fn defined_names(item: &Item) -> Vec<(Namespace, &str)> {
         ItemKind::Trait(t) => vec![(Type, &t.name)],
         ItemKind::Mod(m) => vec![(Type, &m.name)],
         ItemKind::ExternCrate(c) if c.binds() != "_" => vec![(Type, c.binds())],
-        ItemKind::ExternBlock(b) => b.items.iter().flat_map(defined_names).collect(),
         _ => Vec::new(),
-    }
+    };
+    let names = names.into_iter();
+    names
+        .map(|(space, name)| (space, name, item.span))
+        .collect()
 }
 
 /// Append one error for each repeated definition in `items` and the modules, impls, enums, and
@@ -40,12 +52,10 @@ fn defined_names(item: &Item) -> Vec<(Namespace, &str)> {
 pub(super) fn check(items: &[Item], errors: &mut Vec<RustError>) {
     let mut seen = BTreeSet::new();
     for item in items {
-        if let Some((_, name)) = defined_names(item)
-            .into_iter()
-            .filter(|name| !seen.insert(*name))
-            .last()
-        {
-            errors.push(repeated(name, item.span));
+        let names = defined_names(item).into_iter();
+        let again = names.filter(|(space, name, _)| !seen.insert((*space, *name)));
+        if let Some((_, name, span)) = again.last() {
+            errors.push(repeated(name, span));
         }
         match &item.kind {
             ItemKind::Mod(m) => check(&m.items, errors),

@@ -13,6 +13,7 @@ use core::fmt;
 use core::hash::{Hash, Hasher};
 
 use super::ast::{BinOpKind, UnaryOp};
+use super::links::{Import, NativeLink};
 use super::names;
 use super::span::{SourceMap, Span};
 use super::types::{TY_UNIT, TypeId, TypeKind, TypeTable};
@@ -88,7 +89,7 @@ pub struct HirProgram {
     pub location_ty: Option<TypeId>,
     /// The functions whose last parameter is the `Location` of their caller.
     pub tracked: BTreeSet<FnId>,
-    pub native_links: Vec<(String, Option<String>)>,
+    pub native_links: Vec<Rc<NativeLink>>,
 }
 
 /// A failure of an operator for which the program tests at run time.
@@ -452,12 +453,10 @@ impl HirFn {
 pub struct HirExternFn {
     pub id: ExternFnId,
     pub name: String,
-    pub link_name: String,
+    pub import: Import,
     pub params: Vec<TypeId>,
     pub ret: TypeId,
     pub call: CallKind,
-    pub link_lib: Option<String>,
-    pub link_kind: Option<String>,
     /// Declared by the bundled library, whose functions the system provides.
     pub is_system: bool,
 }
@@ -683,8 +682,8 @@ pub enum Placement {
 /// Where the memory of a static is.
 #[derive(Debug, Clone)]
 pub enum HirGlobalDef {
-    /// In another object, under this symbol.
-    Extern(String),
+    /// In another object.
+    Extern(Import),
     Here {
         link_name: LinkName,
         /// Kept although nothing refers to it.
@@ -729,7 +728,7 @@ impl HirGlobal {
 
     pub fn symbol(&self) -> String {
         match &self.def {
-            HirGlobalDef::Extern(name) => name.clone(),
+            HirGlobalDef::Extern(import) => import.symbol.clone(),
             HirGlobalDef::Here { link_name, .. } => {
                 link_name.symbol(format_args!("s{}", self.id.0))
             }

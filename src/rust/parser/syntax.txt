@@ -113,12 +113,7 @@ ok
   struct S<'a>(&'a u8); impl<'a> S<'a> { #[unsafe(no_mangle)] pub fn f() {} }
   trait T { fn f(); } impl T for u8 { #[unsafe(export_name = "u8f")] fn f() {} }
   fn f<T>() { #[unsafe(no_mangle)] fn g() {} }
-  /* a b */
   fn main() { let _ = "a b"; }
-  fn main() { let _ = r"a b"; }
-  fn main() { let _ = b"a b"; }
-  fn main() { let _ = ' '; }
-  fn main() { let _ = c"a b"; }
   #![crate_name = "1"]
   #[doc = concat!("a", "b")] fn f() {}
   #[doc = 1] fn f() {}
@@ -173,6 +168,102 @@ ok
   fn main() { vec![#[cfg(any())] nope, 1]; }
   #[cfg_attr(all(), cfg(any()))] fn f() { nope }
   struct S { #[cfg_attr(all(), cfg(any()))] a: Nope } fn main() { S {}; }
+  type F = fn(_: u8, u8, x: u8);
+  #[cfg(false)] type F = fn(self);
+  #[cfg(false)] type F = fn(mut self);
+  #[cfg(false)] type F = fn(&self);
+  #[cfg(false)] type F = fn(&'a mut self);
+  #[cfg(false)] type F = fn(mut self: u8);
+  #[cfg(false)] type F = fn(mut x: u8);
+  #[cfg(false)] type F = fn(&x: &u8);
+  #[cfg(false)] type F = fn(..., u8);
+  #[cfg(false)] type F = fn(x: ..., u8);
+  #[cfg(false)] type F = fn(#[a] x: u8, #[b] u8);
+  #[cfg(false)] type F = fn(&&x: u8);
+  #[cfg(false)] fn f(mut self, x: u8);
+  #[cfg(false)] fn f(x: ..., y: ...) {}
+  trait T { fn f((a, b): (u8, u8)) {} }
+  #[cfg(false)] trait T { fn f((a, b): (u8, u8)); fn g(mut x: u8); fn h(&x: u8); }
+  fn f() { async move {}; }
+  fn f() { async {}; }
+  fn f() { let _ = async || 1; }
+  fn f() { let _ = async move || 1; }
+  fn f() { let _ = async |x: u8| x; }
+  async fn f() {}
+  trait T<A> { type I; } fn f<W, I: T<W, I = ()>>() {}
+  #[cfg(false)] fn f<W, I: T<I = (), W>>() {}
+  #[cfg(false)] fn f<W, I: T<W, 'a>>() {}
+  fn f<T: Iterator>() where <T as Iterator>::Item: Copy {}
+  fn f() -> &'static [u8] { b"\xff\n\"" }
+  fn f() -> &'static str { "\x7f" }
+  fn f() -> &'static str { "a	b" }
+  fn f() -> &'static str { "a b" }
+  fn f() -> &'static str { r"a b" }
+  fn f() -> &'static [u8] { b"a b" }
+  /** a b */ fn f() {}
+  fn f() -> char { ' ' }
+  fn f() { }
+  union U { a: u8 }
+  fn f(x: u8) { let _ = &raw const x; }
+  unsafe extern "C" { safe fn f(); }
+  fn f(union: u8, auto: u8, default: u8, safe: u8, raw: u8) -> u8 { union + auto + default + safe + raw }
+  fn f(raw: u8) { let _ = &raw; let _ = &raw - 1; let _ = &raw + 1; }
+  fn f(raw: [u8; 2]) { let _ = &raw[1]; }
+  struct union { x: u8 } fn f() { let union = union { x: 1 }; let _ = union.x; }
+  mod union { pub struct S; } fn f() { let _ = union::S; }
+  fn union() {} fn f() { union(); }
+  macro_rules! union { ($n:ident) => {} } union!(x);
+  struct auto; impl auto { fn f() {} } fn g() { auto::f(); }
+  fn f() { let macro_rules = 1; let _ = macro_rules; }
+  fn f(r#dyn: u8) -> u8 { r#dyn }
+  fn f(r#gen: u8) -> u8 { r#gen }
+  struct S { r#await: u8 } fn f(s: S) -> u8 { s.r#await }
+  fn f() { let r#try = 1; let _ = r#try; }
+  fn r#yield() {} fn f() { r#yield() }
+  macro_rules! m { ($i:ident) => { fn $i() {} } } m!(r#union); fn f() { union(); r#union(); }
+  trait safe {} impl safe for u8 {} fn f(x: impl safe) {}
+  struct S; impl S { fn f(self: Self) {} fn g(self: &Self) {} fn h(&mut self) {} }
+  #[cfg(false)] fn f(self) {}
+  struct S; impl S { fn f(#[cfg(false)] self, x: u8) {} } fn g() { S::f(1) }
+  macro_rules! m { ($s:ident) => { struct S; impl S { fn f($s) {} } } } m!(self);
+  macro_rules! m { () => { struct S(u8); impl S { fn f(self) -> u8 { self.0 } } } } m!();
+  #[cfg(false)] default fn f() {}
+  #[cfg(false)] impl S { default fn f() {} }
+  #[cfg(false)] trait T { default fn f() {} }
+  #[cfg(false)] unsafe extern "C" { default fn f(); }
+  struct default; impl default { fn f() {} }
+  #[cfg(false)] impl S { fn f(); const A: u8; type T; }
+  fn f() { struct S;; fn g() {}; }
+  mod n { pub mod m { pub struct S(pub(super) u8, pub(in crate::n) u8, pub(self) u8); } }
+  struct S(pub (u8, u8));
+  struct S(pub (crate) u8);
+  #[link(name = "c")] unsafe extern "C" {}
+  #[link(name = "c", modifiers = "+verbatim")] unsafe extern "C" {}
+  #[link(name = "c", kind = "static", modifiers = "+whole-archive,-bundle,+verbatim")] unsafe extern "C" {}
+  #[link(name = "c", kind = "static", modifiers = "+export-symbols")] unsafe extern "C" {}
+  #[link(wasm_import_module = "foo")] unsafe extern "C" {}
+  #[link(name = "c")] #[link(name = "m")] unsafe extern "C" { fn f(); }
+  unsafe extern "C" { #[link_ordinal(1)] fn f(); }
+  #[link(name = "c")] fn f() {}
+  #[link(name = "c")] struct S;
+  unsafe extern "C" { #[link(name = "c")] fn f(); }
+  macro_rules! m { () => { fn f(); safe fn g(); static X: u8; } } unsafe extern "C" { m!{} } fn h() { g(); unsafe { f(); let _ = X; } }
+  mod m { unsafe extern "C" { fn f(); pub fn g(); pub(crate) safe fn h(); } } fn k() { unsafe { m::g(); } m::h(); }
+  #![no_std] use core::panic::PanicInfo; #[panic_handler] fn p(_: &PanicInfo) -> ! { loop {} }
+  #![no_std] use core::panic::PanicInfo; #[panic_handler] fn p(_: &PanicInfo<'_>) -> ! { loop {} }
+  #![no_std] use core::panic::PanicInfo; #[panic_handler] fn p<'a, 'b>(_: &'a PanicInfo<'b>) -> ! { loop {} }
+  #![no_std] use core::panic::PanicInfo; #[panic_handler] unsafe fn p(_: &PanicInfo) -> ! { loop {} }
+  use std::alloc::System; #[global_allocator] static A: System = System;
+  use std::alloc::System; #[global_allocator] static mut A: System = System;
+  use std::alloc::System; fn f() { #[global_allocator] static A: System = System; }
+  #[repr(C)] enum E { A, B }
+  #[repr(align(16))] enum E { A, B }
+  #[repr(u8)] enum E { A, B }
+  #[repr(Rust)] enum E { A, B }
+  #[repr(C)] union U { a: u8 }
+  #[repr(align(16))] union U { a: u8 }
+  #[repr(packed)] union U { a: u8 }
+  #[repr(Rust)] union U { a: u8 }
   #[cfg(any())] mod m { mod a { pub mod b { pub(in crate::a) struct S; pub(self) struct P; pub(in self) struct Q; pub(in super) struct R; } fn f(_: b::S, _: b::R) {} } }
   #[cfg(any())] mod m { mod a { pub mod b { pub(in crate::a) struct P; } } fn f(_: a::b::P) {} }
   #[cfg(any())] mod m { mod a { pub mod b { pub(in super) struct P; } } fn f(_: a::b::P) {} }
@@ -229,8 +320,17 @@ error: "sysv64" is not a supported ABI for the current target
   62 extern "C-unwind" fn f() {} extern "system" fn g() {} extern "sysv64" fn h() {}
 error: SIMD types are experimental and possibly buggy
    8 #[repr(simd)] struct S([u8; 16]);
+error: `#[link]` attribute requires a `name = "string"` argument
+   1 #[link(kind = "dylib")] unsafe extern "C" {}
+   1 #[link()] unsafe extern "C" {}
+error: `#[link_ordinal]` is only supported if link kind is `raw-dylib`
+  41 #[link(name = "c")] unsafe extern "C" { #[link_ordinal(1)] fn f(); }
 error: `#[used(linker)]` is currently unstable
    * #[used(linker)] static A: u8 = 1;
+error: `...` must be the last argument of a C-variadic function
+  13 type F = fn(..., u8);
+  28 type F = extern "C" fn(u8, ..., u8);
+  33 unsafe extern "C" { fn f(_: u8, ..., _: u8); }
 error: `cfg(overflow_checks)` is experimental and subject to change
    7 #[cfg(overflow_checks)] fn f() {}
 error: `cfg(target_has_atomic_load_store)` is experimental and subject to change
@@ -239,6 +339,12 @@ error: `cfg(target_thread_local)` is experimental and subject to change
    7 #[cfg(target_thread_local)] fn f() {}
 error: `cfg(ub_checks)` is experimental and subject to change
    7 #[cfg(ub_checks)] fn f() {}
+error: `default` is only allowed on items in trait impls
+   1 default fn f() {}
+   1 default const A: u8 = 1;
+   1 default type A = u8;
+  11 trait T { default fn f() {} }
+  11 trait T { default type A; }
 error: `derive` may only be applied to `struct`s, `enum`s and `union`s
    1 #[derive(Clone)] fn f() {}
    1 #[derive(Clone)] trait T {}
@@ -269,6 +375,10 @@ error: `for<...>` expected after `impl`, not before
    * #[cfg(any())] mod m { fn f(x: for<'a> impl Fn(&'a u8)) {} }
 error: `impl Trait` in associated types is unstable
   65 trait T { type A; fn f() -> Self::A; } impl T for u8 { type A = impl Sized; fn f() -> Self::A { 1 } }
+error: `link_name` may not be empty
+   * #[link(name = "c")] unsafe extern "C" { #[link_name = ""] fn f(); }
+error: `link_name` may not contain null characters
+   * #[link(name = "c")] unsafe extern "C" { #[link_name = "a\0b"] fn f(); }
 error: `loop...else` loops are not supported
   38 fn main() { let 1 = loop { break 1 } else { return }; }
   21 fn main() { loop {} else {} }
@@ -281,6 +391,27 @@ error: `macro_rules!` derives are unstable
    * macro_rules! m { derive() { } => { } }
 error: `macro` is experimental
    1 macro m() {}
+error: `self` parameter is only allowed in associated functions
+   6 fn f(self: #[cfg(any())] u8) {}
+  13 type F = fn(self);
+  13 type F = fn(mut self);
+  13 type F = fn(&self);
+  13 type F = fn(&'static mut self);
+  13 type F = fn(self: u8);
+  26 unsafe extern "C" { fn f(self); }
+   6 fn f(self) {}
+   6 fn f(self: u8) {}
+   6 fn f(&self) {}
+  34 struct S; impl S { fn f() { fn g(self) {} } }
+  34 struct S; impl S { fn f() { fn g(self: S) {} } }
+  26 unsafe extern "C" { fn g(self: u8); }
+  26 unsafe extern "C" { fn g(&self); }
+  48 trait T { fn f(self: Self); fn g(&self) { fn h(&self) {} } }
+  18 mod m { pub fn f(self) {} }
+  15 fn f() { fn g(self) {} }
+  12 fn f(x: fn(self)) {}
+  32 struct S; impl S { const F: fn(&self) = 1; }
+   * macro_rules! m { ($s:ident) => { fn f($s: u8) {} } } m!(self);
 error: `super let` is experimental
   13 fn main() { super let x = 1; }
   35 #[cfg(any())] mod m { fn main() { super let x = 1; } }
@@ -290,6 +421,12 @@ error: `try bikeshed` expression is experimental
 error: `try` expression is experimental
   33 fn main() { let _: Option<u8> = try { 1 }; }
    * macro_rules! u { ($b:block) => { try $b } } fn main() { u!({}); }
+error: `use` import is not supported in `trait`s or `impl`s
+  20 struct S; impl S { use core::mem; }
+  11 trait T { use core::mem; }
+  24 #[cfg(false)] impl S { use a::b; }
+error: `wasm_import_module` is incompatible with other arguments in `#[link]` attributes
+   8 #[link(wasm_import_module = "foo", name = "c")] unsafe extern "C" {}
 error: `while...else` loops are not supported
   28 fn main() { while false {} else {} }
   50 #[cfg(any())] mod m { fn main() { while false {} else {} } }
@@ -298,10 +435,13 @@ error: `||` operators are not supported in let chain conditions
 error: a `&&` expression cannot be directly assigned in `let...else`
   24 fn main() { let true = true && false else { return }; }
   46 #[cfg(any())] mod m { fn main() { let true = true && false else { return }; } }
+error: allocators must be statics
+   * use std::alloc::System; #[global_allocator] fn a() {}
 error: allow, cfg, cfg_attr, deny, expect, forbid, and warn are the only allowed built-in attributes in function parameters
    6 fn f(#[inline] x: u8) {}
    6 fn f(/** doc */ x: u8) {}
   22 fn main() { let f = |#[inline] x: u8| x; f(1); }
+   6 fn f(#[repr(align(16))] x: u8) {}
 error: ambiguous `+` in a type
   24 #[cfg(any())] fn f(x: &dyn A + B) {}
 error: arguments to `macro_use` are not allowed here
@@ -310,8 +450,11 @@ error: associated `static` items are not allowed
   11 trait T { static A: u8; }
   20 struct S; impl S { static A: u8 = 1; }
   25 #[cfg(any())] trait T { static A: u8; }
+  20 struct S; impl S { static X: u8 = 1; }
   33 #[cfg(any())] mod m { trait T { static A: u8; } }
   42 #[cfg(any())] mod m { struct S; impl S { static A: u8 = 1; } }
+error: associated function in `impl` without body
+  20 struct S; impl S { fn f(); }
 error: associated type defaults are unstable
   11 trait T { type A = u8; }
 error: at least one trait is required for an object type
@@ -329,7 +472,6 @@ error: attributes on expressions are experimental
   16 fn main() { if #[allow(unused)] true {} }
   24 fn main() { let x = || #[allow(unused)] 1; }
   20 fn main() { return #[allow(unused)] (); }
-  69 macro_rules! m { ({ $e:expr }) => { $e } } fn main() { let _ = m!({ #[allow(unused)] 1 }); }
   73 macro_rules! m { ({ $e:expr }) => { 1 + $e } } fn main() { let _ = m!({ #[allow(unused)] 1 }); }
   21 fn main() { let x = #[allow(unused)] |a: u8| a; }
   21 fn main() { let x = #[cfg(false)] 1; }
@@ -343,6 +485,7 @@ error: attributes on expressions are experimental
   25 fn main() { let x = 1 + #[cfg(any())] 2; }
   16 fn main() { if #[cfg(any())] true {} }
   25 fn main() { let x: u8 = #[cfg(any())] 1; }
+  18 fn f() { let x = #[repr(packed)] || 1; }
 error: auto traits are experimental and possibly buggy
    1 auto trait A {}
 error: can't qualify macro_rules invocation with `pub`
@@ -367,20 +510,33 @@ error: cannot find attribute `unknown_attr` in this scope
   13 fn main() { #[unknown_attr] { } }
    * fn main() { match 1 { #[unknown_attr] _ => {} } }
    * fn f<#[unknown_attr] T>() {}
+error: cannot find macro `default` in this scope
+  10 fn f() { default!(); } macro_rules! default { () => {} }
+error: cannot use `#[link_name]` with `#[link_ordinal]`
+  21 unsafe extern "C" { #[link_ordinal(1)] #[link_name = "g"] fn f(); }
 error: cannot use a built-in attribute through an import
    * use inline as fast; #[fast] fn f() {} #[fast(always)] fn g() {}
    * use inline as fast; #[fast] struct S;
 error: character literal may only contain one codepoint
-  24 #[cfg(any())] fn f() { 'ab' }
+   * #[cfg(any())] fn f() { 'ab' }
+   * fn f() -> char { 'ab' }
 error: const trait impls are experimental
    1 const trait T {}
   27 trait T {} struct S; impl const T for S {}
   23 #[cfg(any())] mod m { const trait T {} }
   49 #[cfg(any())] mod m { trait T {} struct S; impl const T for S {} }
+error: constant item without body
+  20 struct S; impl S { const A: u8; }
 error: default values on fields are experimental
    * struct S { a: u8 = 1 }
    * #[cfg(any())] struct S { x: u8 = 1 }
    * #[cfg(any())] mod m { struct S { a: u8 = 1 } }
+error: empty character literal
+  19 fn f() -> char { '' }
+error: empty unicode escape
+  27 fn f() -> &'static str { "\u{}" }
+error: enum is not supported in `trait`s or `impl`s
+  20 struct S; impl S { enum E {} }
 error: expected `)`, found `!`
   54 macro_rules! t { () => { fn(u8) } } fn f(x: for<'a> t!()) {}
   76 #[cfg(any())] mod m { macro_rules! t { () => { fn(u8) } } fn f(x: for<'a> t!()) {} }
@@ -390,19 +546,35 @@ error: expected `)`, found `(`
 error: expected `)`, found `+`
    * fn f(x: &(dyn Send) + Sync) {}
    * #[cfg(any())] mod m { fn f(x: &(dyn Send) + Sync) {} }
+error: expected `)`, found `:`
+  15 struct S(pub a: u8);
 error: expected `)`, found `=`
   26 #[cfg(any())] fn f(x: u8 = 1) {}
+  26 #[cfg(false)] fn f(x: u8 = 5) {}
+  33 #[cfg(false)] type F = fn(x: u8 = 5);
+error: expected `)`, found `u8`
+  30 #[cfg(false)] type F = fn(u8 u8);
+  16 struct S(crate u8);
 error: expected `,` following `match` arm
    * macro_rules! b { () => { { } } } fn main() { match 1 { 0 => b!() 1 => {} _ => {} } }
    * macro_rules! b { () => { { } } } fn main() { match 1 { 0 => b!{} 1 => {} _ => {} } }
    * #[cfg(any())] mod m { macro_rules! b { () => { { } } } fn main() { match 1 { 0 => b!() 1 => {} _ => {} } } }
    * #[cfg(any())] mod m { macro_rules! b { () => { { } } } fn main() { match 1 { 0 => b!{} 1 => {} _ => {} } } }
+error: expected `:`, found `)`
+  22 #[cfg(false)] fn f(u8);
+ 113 #[cfg(false)] unsafe extern "C" { fn f(self); fn g(mut self: u8); fn h(&'a self); fn i((a, b): u8); fn j(..., u8); }
+  28 unsafe extern "C" { fn f(u8); }
+  18 trait T { fn f(u8); }
+  32 #[cfg(false)] trait T { fn f(u8); }
+  21 #[cfg(false)] fn f(x) {}
 error: expected `:`, found `==`
    * fn f<T>() where T == u8 {}
    * #[cfg(any())] mod m { fn f<T>() where T == u8 {} }
 error: expected `:`, found `=`
    * fn f<T>() where T = u8 {}
    * #[cfg(any())] mod m { fn f<T>() where T = u8 {} }
+error: expected `:`, found `u8`
+  14 struct S { a u8 }
 error: expected `:`, found `}`
    * fn main() { let S { 0 } = S(1); } struct S(u8);
    * struct S(u8); fn main() { let S { 0 } = S(1); }
@@ -423,6 +595,8 @@ error: expected `;` or `}` after expression, found `b`
   66 macro_rules! b { () => { if true {} else {} } } fn main() { b!() b!(); }
   73 #[cfg(any())] mod m { macro_rules! b { () => { { } } } fn main() { b!() b!() } }
   88 #[cfg(any())] mod m { macro_rules! b { () => { if true {} else {} } } fn main() { b!() b!(); } }
+error: expected `;` or `}` after expression, found `fn`
+  18 fn f() { default fn g() {} }
 error: expected `;` or `}` after expression, found `let`
   30 fn main() { assert_eq!(1, 1) let x = 1; }
   51 macro_rules! b { () => { { } } } fn main() { b![] let x = 1; }
@@ -447,21 +621,34 @@ error: expected `;`, found `@`
    * #[cfg(any())] fn f() { let _ @ x = 1; }
    * #[cfg(any())] mod m { fn main() { let _ @ x = 1; } }
    * #[cfg(any())] mod m { fn main() { let Some(_) @ x = Some(1) else { return }; } }
+error: expected `;`, found `const`
+  30 fn f(x: u8) { let _ = &r#raw const x; }
 error: expected `;`, found `let`
   36 fn main() { let x = loop { break } let y = 1; }
   58 #[cfg(any())] mod m { fn main() { let x = loop { break } let y = 1; } }
 error: expected `;`, found `{`
    * struct S(u8); fn main() { let _ = S { 0 }; }
+   * fn f() { let _ = r#async { 1 }; }
 error: expected `;`, found `}`
   39 #[cfg(any())] mod m { const A: u8 = 1 }
+error: expected `>`, found `Copy`
+  20 type A = Box<r#dyn Copy>;
+error: expected `fn`, found `;`
+  20 trait T { fn f() {}; }
+  28 unsafe extern "C" { fn f();; }
 error: expected `fn`, found `A`
   41 #[cfg(any())] unsafe extern "C" { const A: u8; }
   49 #[cfg(any())] mod m { unsafe extern "C" { const A: u8; } }
+error: expected `fn`, found `safe`
+   * unsafe extern "C" { r#safe fn f(); }
 error: expected `{`, found `#`
   29 fn main() { if true {} else #[allow(unused)] {} }
   29 fn main() { if true {} else #[allow(unused)] if false {} }
   51 #[cfg(any())] mod m { fn main() { if true {} else #[allow(unused)] {} } }
   51 #[cfg(any())] mod m { fn main() { if true {} else #[allow(unused)] if false {} } }
+error: expected `}`, found `;`
+  11 enum E { A;B }
+  17 struct S { a: u8; b: u8 }
 error: expected expression, found `+`
   36 fn main() { #[allow(unused)] { 1 } + 1; }
    * fn main() { let mut a = 1; a++; }
@@ -485,9 +672,13 @@ error: expected identifier, found `&`
 error: expected identifier, found `(`
    * fn f(x: for<'a> (u8, u8)) {}
    * #[cfg(any())] mod m { fn f(x: for<'a> (u8, u8)) {} }
+error: expected identifier, found `)`
+   7 pub(in) struct S;
 error: expected identifier, found `*`
    * fn f(x: for<'a> *const u8) {}
    * #[cfg(any())] mod m { fn f(x: for<'a> *const u8) {} }
+error: expected identifier, found `,`
+  18 struct S { a: u8,, b: u8 }
 error: expected identifier, found `..`
   67 struct S { a: u8, b: u8 } fn main() { let S { a, #[allow(unused)] .. } = S { a: 1, b: 2 }; }
   89 #[cfg(any())] mod m { struct S { a: u8, b: u8 } fn main() { let S { a, #[allow(unused)] .. } = S { a: 1, b: 2 }; } }
@@ -502,8 +693,20 @@ error: expected identifier, found `[`
 error: expected identifier, found keyword `async`
   21 fn main() { let _ = async gen { 1 }; }
    8 static async fn f() {}
+   6 fn f(async: u8) -> u8 { match async { 1 => 2, _ => 3 } }
+   6 fn f(async: bool) -> bool { async || true }
+   6 fn f(async: bool) -> bool { async | true }
+   8 struct async {} fn f() { let _ = async {}; }
+   6 fn f(async: u8) { if async == 1 {} while async == 1 {} }
+   6 fn f(async: bool) { if async {} }
+   6 fn f(async: u8) -> u8 { async.count_ones() as u8 }
+   4 fn async() {} fn f() { async() }
+  14 macro_rules! async { () => { 1 } } fn f() -> u8 { async!() }
+   5 mod async { pub fn f() {} } fn f() { async::f() }
   43 #[cfg(any())] mod m { fn main() { let _ = async gen { 1 }; } }
   30 #[cfg(any())] mod m { static async fn f() {} }
+error: expected identifier, found keyword `fn`
+  12 struct S { fn f() {} }
 error: expected identifier, found keyword `ref`
    * fn f(x: &mut u8) { match x { mut ref y => {} } }
    * #[cfg(any())] mod m { fn f(x: &mut u8) { match x { mut ref y => {} } } }
@@ -513,6 +716,16 @@ error: expected identifier, found reserved keyword `box`
 error: expected identifier, found reserved keyword `yield`
   26 fn main() { let _ = || { yield 1; }; }
   48 #[cfg(any())] mod m { fn main() { let _ = || { yield 1; }; } }
+error: expected item, found `(`
+   * pub(crate::m) struct S;
+   * pub() struct S;
+   * pub (u8) fn f() {}
+error: expected item, found `;`
+  20 struct S; impl S { ; }
+  29 struct S; impl S { fn f() {}; }
+  10 struct S;;
+  10 fn f() {};
+  20 mod m { struct S; };
 error: expected item, found `<eof>`
    * #[track_caller]
    * #[inline]
@@ -520,17 +733,27 @@ error: expected item, found `<eof>`
    * #[cold]
    * #[must_use]
    * #[unsafe(no_mangle)]
-   * /** a b */
 error: expected item, found `async`
    1 async
+   * r#async fn f() {}
+error: expected item, found `auto`
+   * r#auto trait T {}
+error: expected item, found `crate`
+   * crate struct S;
+error: expected item, found `default`
+   * struct S; trait T { fn f(); } impl T for S { r#default fn f() {} }
+   1 default struct S;
 error: expected item, found `extern`
    * extern "C" unsafe fn f() {}
    * extern "C"
    * extern "Rust"
    * #[cfg(any())] mod m { extern "C" unsafe fn f() {} }
-error: expected item, found `gen`
-   1 gen fn f() {}
-  23 #[cfg(any())] mod m { gen fn f() {} }
+error: expected item, found `macro_rules`
+   * r#macro_rules! m { () => {} }
+error: expected item, found `pub`
+   5 pub pub fn f() {}
+error: expected item, found `union`
+   * r#union U { a: u8 }
 error: expected item, found `unsafe`
    * unsafe async fn f() {}
    * unsafe const fn f() {}
@@ -545,13 +768,15 @@ error: expected pattern, found `)`
 error: expected type, found `#`
   11 type A = (#[cfg(any())] u8, u8);
   14 fn f() where #[cfg(any())] u8: Copy {}
-  12 fn f(self: #[cfg(any())] u8) {}
 error: expected type, found `'a`
   34 fn f<'a>(x: impl Iterator<Item = 'a>) {}
-   * fn f() where<'a> for<'b> &'b u8: Copy {}
   35 #[cfg(any())] fn f() { x::<Item = 'a>(); }
   56 #[cfg(any())] mod m { fn f<'a>(x: impl Iterator<Item = 'a>) {} }
-   * #[cfg(any())] mod m { fn f() where<'a> for<'b> &'b u8: Copy {} }
+error: expected type, found `,`
+  27 #[cfg(false)] type F = fn(,);
+  30 #[cfg(false)] type F = fn(u8,,);
+error: expected type, found `1`
+  27 #[cfg(false)] type F = fn(1: u8);
 error: expected type, found `;`
   31 fn main() { let x = 5 as u8 as; }
   53 #[cfg(any())] mod m { fn main() { let x = 5 as u8 as; } }
@@ -559,9 +784,15 @@ error: expected type, found `>`
    * fn f(x: impl Iterator<Item = >) {}
    * #[cfg(any())] fn f() { x::<Item = >(); }
    * #[cfg(any())] mod m { fn f(x: impl Iterator<Item = >) {} }
+error: expected type, found `mut`
+  27 #[cfg(false)] type F = fn(mut (a, b): u8);
 error: expected type, found `unsafe`
    9 fn f(x: unsafe<'a> &'a u8) {}
   31 #[cfg(any())] mod m { fn f(x: unsafe<'a> &'a u8) {} }
+error: extern block is not supported in `trait`s or `impl`s
+  20 struct S; impl S { extern "C" {} }
+error: extern crate is not supported in `trait`s or `impl`s
+  20 struct S; impl S { extern crate core; }
 error: extern types are experimental
   21 unsafe extern "C" { type A; }
 error: function parameters require top-level or-patterns in parentheses
@@ -582,17 +813,50 @@ error: functions generic over types or consts must be mangled
 error: functions in `extern` blocks cannot have `const` qualifier
    * unsafe extern "C" { const A: u8; }
   21 unsafe extern "C" { const fn f(); }
+   * unsafe extern "C" { const X: u8; }
 error: gen blocks are experimental
   21 fn main() { let _ = gen { 1 }; }
+   1 gen fn f() {}
   43 #[cfg(any())] mod m { fn main() { let _ = gen { 1 }; } }
+  23 #[cfg(any())] mod m { gen fn f() {} }
+error: generic arguments must come before the first constraint
+  45 trait T<A> { type I; } fn f<W, I: T<I = (), W>>() {}
+  53 trait T<'a, A> { type I; } fn f<'a, W, I: T<I = (), 'a, W>>() {}
+error: generic parameters on `where` clauses are reserved for future use
+  13 fn f() where<'a> for<'b> &'b u8: Copy {}
+  17 fn f<T>() where <T>::Item: Copy, T: Iterator {}
+  16 fn f<T>() where<T> T: Copy {}
+  17 fn f<T>() where <'a> T: Copy {}
+  17 fn f<T>() where <> T: Copy {}
+  31 #[cfg(false)] fn f<T>() where <'a> T: Copy {}
+  17 fn f<T>() where <T,> T: Copy {}
+  17 fn f<T>() where <T: Copy> T: Copy {}
+  35 #[cfg(any())] mod m { fn f() where<'a> for<'b> &'b u8: Copy {} }
+error: implementation is not supported in `trait`s or `impl`s
+  20 struct S; impl S { impl S {} }
+  11 trait T { impl u8 {} }
+error: import name type can only be used with link kind `raw-dylib`
+  20 #[link(name = "c", import_name_type = "decorated")] unsafe extern "C" {}
+error: incorrect unicode escape sequence
+  27 fn f() -> &'static str { "\u1234" }
+error: inherent associated types are unstable
+  20 struct S; impl S { type A = u8; }
+error: inherent impls cannot be default
+   * #[cfg(false)] default impl S {}
 error: inherent impls cannot be unsafe
    * #[cfg(any())] mod m { struct S; unsafe impl S {} }
 error: invalid ABI: found `nonsense`
    8 extern "nonsense" fn f() {}
 error: invalid integer literal `0b2`
    * #[cfg(any())] fn f() { 0b2 }
+error: invalid linking modifier syntax, expected '+' or '-' prefix before one of: bundle, verbatim, whole-archive
+   * #[link(name = "c", modifiers = "verbatim")] unsafe extern "C" {}
+   * #[link(name = "c", kind = "static", modifiers = "")] unsafe extern "C" {}
 error: invalid start of unicode escape: `_`
-   * fn main() { let _ = "\u{_1}"; }
+  25 fn main() { let _ = "\u{_1}"; }
+error: invalid unicode character escape
+  27 fn f() -> &'static str { "\u{110000}" }
+  27 fn f() -> &'static str { "\u{d800}" }
 error: labels cannot use keyword names
   13 fn main() { 'if: loop { break 'if; } }
   24 #[cfg(any())] fn f() { 'if: loop {} }
@@ -605,11 +869,31 @@ error: lifetimes cannot use keyword names
   36 #[cfg(any())] mod m { fn f<'a>(x: &'fn u8) {} }
 error: link cfg is unstable
   20 #[link(name = "a", cfg(false))] unsafe extern "C" {}
+  20 #[link(name = "c", cfg(foo))] unsafe extern "C" {}
+error: link kind `link-arg` is unstable
+   * #[link(name = "c", kind = "link-arg")] unsafe extern "C" {}
+error: link kind `raw-dylib` is only supported on Windows targets
+   * #[link(name = "c", kind = "raw-dylib")] unsafe extern "C" {}
+error: link name must not be empty
+   * #[link(name = "")] unsafe extern "C" {}
+error: link name must not contain NUL characters
+   * #[link(name = "c\0d")] unsafe extern "C" {}
+error: linking modifier `as-needed` is unstable
+   * #[link(name = "c", modifiers = "+as-needed")] unsafe extern "C" {}
+error: linking modifier `bundle` is only compatible with `static` linking kind
+   * #[link(name = "c", modifiers = "+bundle")] unsafe extern "C" {}
+error: linking modifier `whole-archive` is only compatible with `static` linking kind
+   * #[link(name = "c", kind = "dylib", modifiers = "+whole-archive")] unsafe extern "C" {}
 error: linking to LLVM intrinsics is experimental
    * unsafe extern "C" { #[link_name = "llvm.sqrt.f32"] fn f(x: f32) -> f32; }
 error: local ambiguity when calling macro `m`: multiple parsing options: built-in NTs expr ('e') or 1 other option.
  103 macro_rules! m { ($(#[$a:meta])* $e:expr) => { $(#[$a])* $e } } fn main() { let _ = m!(1); let _ = m!(#[allow(unused)] 1); }
   96 macro_rules! m { ($(#[$a:meta])* $e:expr) => { { $(#[$a])* { $e } } } } fn main() { let _ = m!(#[allow(unused)] 1); }
+error: macro definition is not supported in `extern` blocks
+  21 unsafe extern "C" { macro_rules! m { () => {} } }
+error: macro definition is not supported in `trait`s or `impl`s
+  20 struct S; impl S { macro_rules! m { () => {} } }
+  11 trait T { macro_rules! m { () => {} } }
 error: macro expansion ignores `;` and any tokens following
    * macro_rules! t { () => { u8; } } fn main() { let _: t!() = 1; }
    * macro_rules! t { () => { Some(_); } } fn main() { let t!() = Some(1) else { return }; }
@@ -632,6 +916,8 @@ error: malformed `deprecated` attribute input
    * #[deprecated(note = 1 + 1)] fn f() {}
 error: malformed `export_name` attribute input
    * #[unsafe(export_name)] fn f() {}
+error: malformed `global_allocator` attribute input
+  25 use std::alloc::System; #[global_allocator(x)] static A: System = System;
 error: malformed `inline` attribute input
    * #[inline(foo)] fn f() {}
    * #[inline = "always"] fn f() {}
@@ -639,6 +925,24 @@ error: malformed `inline` attribute input
 error: malformed `link_name` attribute input
    * #[link_name] extern "C" { }
    * unsafe extern "C" { #[link_name = "a"] fn f(); #[link_name(b)] fn g(); }
+error: malformed `link_ordinal` attribute input
+   * unsafe extern "C" { #[link_ordinal()] fn f(); }
+   * unsafe extern "C" { #[link_ordinal(1, 2)] fn f(); }
+   * unsafe extern "C" { #[link_ordinal("a")] fn f(); }
+   * unsafe extern "C" { #[link_ordinal] fn f(); }
+   * unsafe extern "C" { #[link_ordinal = 1] fn f(); }
+error: malformed `link` attribute input
+   * #[link(name = "c", kind = "wonderful")] unsafe extern "C" {}
+   * #[link] unsafe extern "C" {}
+   * #[link = "foo"] unsafe extern "C" {}
+   * #[link("c")] unsafe extern "C" {}
+   * #[link(name)] unsafe extern "C" {}
+   * #[link(name = "c", name = "d")] unsafe extern "C" {}
+   * #[link(name = "c", kind = "static", kind = "dylib")] unsafe extern "C" {}
+   * #[link(name = "c", other = "x")] unsafe extern "C" {}
+   * #[link(name = "c", kind = "static", modifiers = "+bundle", modifiers = "+verbatim")] unsafe extern "C" {}
+   * #[link(name = "c", kind = "static", modifiers = "+foo")] unsafe extern "C" {}
+   * #[link(name = b"c")] unsafe extern "C" {}
 error: malformed `macro_export` attribute input
    * #[macro_export(foo)] macro_rules! m { () => {} }
    * #[macro_export = "a"] macro_rules! m { () => {} }
@@ -647,6 +951,8 @@ error: malformed `must_use` attribute input
    * #[must_use = 1] fn f() -> u8 { 1 }
 error: malformed `non_exhaustive` attribute input
    * #[non_exhaustive(x)] struct S;
+error: malformed `panic_handler` attribute input
+   * #![no_std] use core::panic::PanicInfo; #[panic_handler(x)] fn p(_: &PanicInfo) -> ! { loop {} }
 error: malformed `path` attribute input
    1 #[path = 1] mod m {}
 error: malformed `target_feature` attribute input
@@ -654,12 +960,44 @@ error: malformed `target_feature` attribute input
 error: meta-variable expressions are unstable
    * macro_rules! m { ($($x:tt)*) => { ${count($x)} } } fn main() { m!(a); }
    * macro_rules! m { () => { $$ } }
+error: module is not supported in `extern` blocks
+  21 unsafe extern "C" { mod m {} }
+error: module is not supported in `trait`s or `impl`s
+  20 struct S; impl S { mod m {} }
+  11 trait T { mod m {} }
+  25 #[cfg(false)] trait T { mod m {} }
 error: multiple `deprecated` attributes
   15 #[deprecated] #[deprecated] fn f() {}
+error: multiple `whole-archive` modifiers in a single `modifiers` argument
+   * #[link(name = "c", kind = "static", modifiers = "+whole-archive,-whole-archive")] unsafe extern "C" {}
 error: negative impls are experimental
   16 struct S; impl !Send for S {}
+error: no rules expected `r#union`
+  49 macro_rules! m { (union) => {}; } m!(union); m!(r#union);
+error: null characters in C string literals are not supported
+  40 fn f() -> &'static core::ffi::CStr { c"\0" }
+  40 fn f() -> &'static core::ffi::CStr { c"\x00" }
+error: numeric character escape is too short
+  27 fn f() -> &'static str { "\x1" }
 error: option_env! takes 1 argument
   21 fn main() { let _ = option_env!("a", "b"); }
+error: ordinal value in `link_ordinal` is too large: `65536`
+  21 unsafe extern "C" { #[link_ordinal(65536)] fn f(); }
+error: out of range hex escape
+  27 fn f() -> &'static str { "\xff" }
+error: overlong unicode escape
+  27 fn f() -> &'static str { "\u{1234567}" }
+error: patterns aren't allowed in foreign function declarations
+  26 unsafe extern "C" { fn f((a, b): u8); }
+  26 unsafe extern "C" { fn f(mut a: u8); }
+error: patterns aren't allowed in function pointer types
+  13 type F = fn(mut x: u8);
+  13 type F = fn(&x: &u8);
+  13 type F = fn((a, b): (u8, u8));
+  27 #[cfg(false)] type F = fn((a, b): (u8, u8));
+  27 #[cfg(false)] type F = fn(Some(x): u8);
+error: patterns aren't allowed in functions without bodies
+  16 trait T { fn f((a, b): (u8, u8)); }
 error: right curly brace `}` before `else` in a `let...else` statement not allowed
   58 struct S { a: u8 } fn main() { let S { a: 1 } = S { a: 1 } else { return }; }
   29 fn main() { let 1 = 1 + { 1 } else { return }; }
@@ -668,6 +1006,16 @@ error: right curly brace `}` before `else` in a `let...else` statement not allow
 error: specialization is experimental
   41 trait T { fn f() {} } impl<X> T for X { default fn f() {} }
   23 trait T { fn f() {} } default impl<X> T for X { }
+  20 struct S; impl S { default fn f() {} }
+  20 struct S; impl S { default const A: u8 = 1; }
+   * struct S; impl S { pub default fn f() {} }
+error: struct is not supported in `extern` blocks
+  21 unsafe extern "C" { struct X; }
+  28 #[cfg(false)] extern "C" { struct X; }
+error: struct is not supported in `trait`s or `impl`s
+  20 struct S; impl S { struct X; }
+  11 trait T { struct X; }
+  24 #[cfg(false)] impl S { struct X; }
 error: target feature `fp-armv8` cannot be enabled with `#[target_feature]`: Rust ties `fp-armv8` to `neon`
   18 #[target_feature(enable = "fp-armv8")] fn f() {}
 error: the `concat` meta-variable expression is unstable
@@ -686,6 +1034,8 @@ error: the `inline` attribute cannot be used on structs
    * #[inline] struct S;
 error: the `lang` attribute is an experimental feature
    * #[lang = "sized"] trait T {}
+error: the `link_ordinal` attribute cannot be used on functions
+   * #[link_ordinal(1)] fn f() {}
 error: the `marker` attribute is an experimental feature
    * #[marker] trait T {}
 error: the `no_mangle` attribute cannot be used on constants
@@ -696,6 +1046,50 @@ error: the `non_exhaustive` attribute cannot be used on unions
    * #[non_exhaustive] union U { a: u8 }
 error: the `optimize` attribute is an experimental feature
    * #[optimize(size)] fn f() {}
+error: the `panic_handler` attribute cannot be used on statics
+   * #![no_std] #[panic_handler] static P: u8 = 1;
+error: the `repr` attribute cannot be used on associated consts
+   * trait T { #[repr(C)] const A: u8; }
+error: the `repr` attribute cannot be used on constants
+   * #[repr(packed)] const A: u8 = 1;
+error: the `repr` attribute cannot be used on crates
+   * #![repr(C)]
+error: the `repr` attribute cannot be used on enum variants
+   * enum E { #[repr(u8)] A }
+error: the `repr` attribute cannot be used on extern crates
+   * #[repr(packed)] extern crate core;
+error: the `repr` attribute cannot be used on foreign functions
+   * unsafe extern "C" { #[repr(align(16))] fn f(); }
+error: the `repr` attribute cannot be used on foreign modules
+   * #[repr(C)] unsafe extern "C" {}
+error: the `repr` attribute cannot be used on functions
+   * #[repr(C)] fn f() {}
+error: the `repr` attribute cannot be used on inherent impl blocks
+   * struct S; #[repr(transparent)] impl S {}
+error: the `repr` attribute cannot be used on inherent methods
+   * struct S; impl S { #[repr(align(16))] fn f() {} }
+error: the `repr` attribute cannot be used on macro defs
+   * #[repr(Rust)] macro_rules! m { () => {} }
+error: the `repr` attribute cannot be used on match arms
+   * fn f() { match 1 { #[repr(transparent)] _ => {} } }
+error: the `repr` attribute cannot be used on modules
+   * #[repr(u8)] mod m {}
+error: the `repr` attribute cannot be used on required trait methods
+   * trait T { #[repr(packed)] fn f(); }
+error: the `repr` attribute cannot be used on statements
+   * fn f() { #[repr(Rust)] let x = 1; }
+error: the `repr` attribute cannot be used on statics
+   * #[repr(transparent)] static A: u8 = 1;
+error: the `repr` attribute cannot be used on struct fields
+   * struct S { #[repr(transparent)] a: u8 }
+error: the `repr` attribute cannot be used on traits
+   * #[repr(packed)] trait T {}
+error: the `repr` attribute cannot be used on type aliases
+   * #[repr(align(16))] type A = u8;
+error: the `repr` attribute cannot be used on type parameters
+   * struct S<#[repr(u8)] T>(T);
+error: the `repr` attribute cannot be used on use statements
+   * #[repr(Rust)] use core::mem;
 error: the `thread_local` attribute is an experimental feature
    * #[thread_local] static A: u8 = 1;
 error: the `track_caller` attribute cannot be used on structs
@@ -730,19 +1124,47 @@ error: the target feature `outline-atomics` is currently unstable
   18 #[target_feature(enable = "outline-atomics")] fn f() {}
 error: the target feature `v8.1a` is currently unstable
   18 #[target_feature(enable = "v8.1a")] fn f() {}
+error: there are too many leading `super` keywords
+  47 struct S(pub(crate) u8, pub(in crate) u8, pub(super) u8);
 error: trait aliases are experimental
    1 trait T = Clone;
+error: trait is not supported in `trait`s or `impl`s
+  20 struct S; impl S { trait T {} }
 error: transparent unions are unstable
    * #[repr(transparent)] union U { a: u8 }
-error: unknown escape sequence `\ `
-   * fn main() { let _ = "a\ b"; }
-error: unknown escape sequence `\q`
-   * #[cfg(any())] fn f() { "\q" }
+error: unexpected `self` parameter in function
+  17 type F = fn(u8, self);
+  31 #[cfg(false)] type F = fn(u8, self);
+  31 #[cfg(false)] type F = fn(u8, mut self);
+  27 #[cfg(false)] fn f(x: u8, self);
+  27 #[cfg(false)] fn f(x: u8, &mut self) {}
+  13 fn f(x: u8, self) {}
+  32 struct S; impl S { fn f(x: u8, self) {} }
+  32 struct S; impl S { fn f(x: u8, self: Self) {} }
+  46 struct S; impl S { fn f(#[cfg(false)] x: u8, self) {} }
+  31 struct S; impl S { fn f(self, self) {} }
+error: unicode escape in byte string
+  29 fn f() -> &'static [u8] { b"\u{e9}" }
+  18 fn f() -> u8 { b'\u{41}' }
+error: union is not supported in `trait`s or `impl`s
+  20 struct S; impl S { union U { a: u8 } }
+error: unknown character escape: ` `
+  24 fn main() { let _ = "a\ b"; }
+  29 fn f() -> &'static str { "a\ b" }
+  28 fn f() -> &'static str { "\  x" }
+error: unknown character escape: `q`
+  26 #[cfg(any())] fn f() { "\q" }
+  28 fn f() -> &'static str { "\q" }
+  45 macro_rules! m { ($($t:tt)*) => {} } m! { "\q" }
 error: unknown tool name `foo` found in scoped lint: `foo::bar`
    * #[allow(foo::bar)] fn f() {}
 error: unsafe attribute used without unsafe
    3 #[no_mangle] fn f() {} #[export_name = "x"] fn g() {}
    * #[no_mangle]
+error: unterminated character literal
+  18 fn f() -> char { '\' }
+error: unterminated unicode escape
+  27 fn f() -> &'static str { "\u{12" }
 error: use of unstable library feature `concat_bytes`
   21 fn main() { let _ = concat_bytes!(1); }
 error: use of unstable library feature `test`

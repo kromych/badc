@@ -3,6 +3,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use badc::rust::hir::HirGlobalDef;
+use badc::rust::links::{LinkKind, NativeLink};
 use badc::rust::{CompileOptions, HirProgram, LibrarySources, analyze_graph};
 use badc::{NativeOptions, OnDemandSources, OutputKind, Vm};
 
@@ -10,7 +12,7 @@ use super::args::Cli;
 use super::diag::{eprint_diagnostic, rendered};
 use super::inputs::{
     Inputs, LinkInput, StdinSource, ingest_rust_native_links, native_defined_globals,
-    unreadable_object_reason,
+    target_machine, unreadable_object_reason,
 };
 use super::options::Mode;
 use super::output::write_output;
@@ -173,8 +175,9 @@ fn build_compile_options(cli: &Cli) -> CompileOptions {
 
 struct RustCompileResult {
     program: badc::Program,
-    native_links: Vec<(String, Option<String>)>,
-    raw_dylib_imports: BTreeMap<String, Vec<String>>,
+    native_links: Vec<std::rc::Rc<NativeLink>>,
+    /// The DLLs that only the program describes.
+    raw_dylibs: Vec<badc::SharedLibrary>,
 }
 
 fn compile_rust_sources(cli: &Cli, rust_sources: &[String], stdin: &StdinSource) -> badc::Program {
@@ -199,21 +202,10 @@ fn compile_rust_sources_with_links(
     let prune_ms = t_prune.map(|t| t.elapsed().as_secs_f64() * 1000.0);
     let prune_rss = stats.then(badc::rust::process::memory_mib);
     let native_links = hir.native_links.clone();
-    let mut raw_dylib_imports: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    if opts.target.binary_format() == badc::BinaryFormat::Pe {
-        for ef in &hir.extern_fns {
-            if let Some(lib) = ef.link_lib.as_deref()
-                && !lib.is_empty()
-                && (ef.link_kind.as_deref() == Some("raw-dylib")
-                    || lib.to_ascii_lowercase().ends_with(".dll"))
-            {
-                let entry = raw_dylib_imports.entry(String::from(lib)).or_default();
-                if !entry.iter().any(|s| s == &ef.link_name) {
-                    entry.push(ef.link_name.clone());
-                }
-            }
-        }
-    }
+    let raw_dylibs = match opts.target.binary_format() {
+        badc::BinaryFormat::Pe => raw_dylibs(&hir, opts.target),
+        _ => Vec::new(),
+    };
     let t_lower = stats.then(std::time::Instant::now);
     let lower = (&opts).into();
     let program = badc::rust::irgen::lower_to_program_consuming(&mut hir, opts.target, lower);
@@ -230,8 +222,42 @@ fn compile_rust_sources_with_links(
     RustCompileResult {
         program,
         native_links,
-        raw_dylib_imports,
+        raw_dylibs,
     }
+}
+
+/// The DLLs of which the program imports something without an import library.
+fn raw_dylibs(hir: &HirProgram, target: badc::Target) -> Vec<badc::SharedLibrary> {
+    let mut found: BTreeMap<String, badc::SharedLibrary> = BTreeMap::new();
+    let functions = hir.extern_fns.iter().map(|f| (&f.import, false));
+    let variables = hir.globals.iter().filter_map(|g| match &g.def {
+        HirGlobalDef::Extern(import) => Some((import, true)),
+        HirGlobalDef::Here { .. } => None,
+    });
+    for (import, is_variable) in functions.chain(variables) {
+        let Some(library) = import.library.as_deref() else {
+            continue;
+        };
+        let mut file = library.name.to_ascii_lowercase();
+        let has_suffix = file.ends_with(".dll");
+        if library.kind != LinkKind::RawDylib && !has_suffix {
+            continue;
+        }
+        if !library.is_verbatim && !has_suffix {
+            file += ".dll";
+        }
+        let described = || badc::SharedLibrary::described(file.clone(), target_machine(target));
+        let library = found.entry(file.clone()).or_insert_with(described);
+        library.exports.insert(import.symbol.clone());
+        if is_variable {
+            library.data_exports.insert(import.symbol.clone());
+        }
+        if let Some(ordinal) = import.ordinal {
+            let ordinals = &mut library.export_ordinals;
+            ordinals.insert(import.symbol.clone(), ordinal);
+        }
+    }
+    found.into_values().collect()
 }
 
 fn analyze_rust_sources(
@@ -491,7 +517,7 @@ fn link_rust_image(cli: &Cli, rust_sources: &[String], mut inputs: Inputs, stdin
         &mut inputs,
         cli,
         &compiled.native_links,
-        &compiled.raw_dylib_imports,
+        compiled.raw_dylibs,
     );
     let program = compiled.program;
     let placed = cli.mode == Mode::NativeExecutable

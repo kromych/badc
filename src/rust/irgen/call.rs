@@ -100,7 +100,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
 
     fn foreign_callee(&mut self, id: ExternFnId) -> Callee {
         let f = &self.m.hir.extern_fns[id.0 as usize];
-        if crate::badc_codegen::ir::returns_twice_fn_name(&f.link_name) {
+        if crate::badc_codegen::ir::returns_twice_fn_name(&f.import.symbol) {
             self.b.mark_returns_twice();
         }
         let target = match self.m.extern_fn_bindings.get(&id) {

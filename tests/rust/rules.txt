@@ -1966,3 +1966,368 @@ mod p1 { fn m() { #[cfg(any())] use nope; #[cfg(any())] fn f() {} f() } }
 fn main() {}
 -- errors
 2:67 cannot find function `f` in this scope
+== parameters, literals, and items in wrong places
+#![allow(warnings)]
+mod p1 { type F = fn(self); }
+mod p2 { type F = fn(mut self); }
+mod p3 { type F = fn(&self); }
+mod p4 { type F = fn(&'static mut self); }
+mod p5 { type F = fn(self: u8); }
+mod p6 { type F = fn(mut x: u8); }
+mod p7 { type F = fn(&x: &u8); }
+mod p8 { type F = fn((a, b): (u8, u8)); }
+mod p9 { type F = fn(_: u8, u8, x: u8); }
+mod p10 { type F = fn(u8, self); }
+mod p11 { type F = fn(..., u8); }
+mod p12 { type F = extern "C" fn(u8, ..., u8); }
+mod p13 {  #[cfg(false)] type F = fn(self); }
+mod p14 {  #[cfg(false)] type F = fn(mut self); }
+mod p15 {  #[cfg(false)] type F = fn(&self); }
+mod p16 {  #[cfg(false)] type F = fn(&'a mut self); }
+mod p17 {  #[cfg(false)] type F = fn(mut self: u8); }
+mod p18 {  #[cfg(false)] type F = fn(mut x: u8); }
+mod p19 {  #[cfg(false)] type F = fn(&x: &u8); }
+mod p20 {  #[cfg(false)] type F = fn((a, b): (u8, u8)); }
+mod p21 {  #[cfg(false)] type F = fn(u8, self); }
+mod p22 {  #[cfg(false)] type F = fn(u8, mut self); }
+mod p23 {  #[cfg(false)] type F = fn(..., u8); }
+mod p24 {  #[cfg(false)] type F = fn(x: ..., u8); }
+mod p25 {  #[cfg(false)] type F = fn(#[a] x: u8, #[b] u8); }
+mod p26 {  #[cfg(false)] type F = fn(Some(x): u8); }
+mod p27 {  #[cfg(false)] type F = fn(1: u8); }
+mod p28 {  #[cfg(false)] type F = fn(&&x: u8); }
+mod p29 {  #[cfg(false)] type F = fn(mut (a, b): u8); }
+mod p30 {  #[cfg(false)] fn f(u8); }
+mod p31 {  #[cfg(false)] fn f(mut self, x: u8); }
+mod p32 {  #[cfg(false)] fn f(x: u8, self); }
+mod p33 {  #[cfg(false)] fn f(x: u8, &mut self) {} }
+mod p34 {  #[cfg(false)] fn f(..., x: u8) {} }
+mod p35 {  #[cfg(false)] fn f(x: ..., y: ...) {} }
+mod p36 {  #[cfg(false)] unsafe extern "C" { fn f(self); fn g(mut self: u8); fn h(&'a self); fn i((a, b): u8); fn j(..., u8); } }
+mod p37 { unsafe extern "C" { fn f(self); } }
+mod p38 { unsafe extern "C" { fn f((a, b): u8); } }
+mod p39 { unsafe extern "C" { fn f(mut a: u8); } }
+mod p40 { unsafe extern "C" { fn f(u8); } }
+mod p41 { unsafe extern "C" { fn f(_: u8, ..., _: u8); } }
+mod p42 { fn f(x: u8, self) {} }
+mod p43 { fn f(self) {} }
+mod p44 { trait T { fn f(u8); } }
+mod p45 { trait T { fn f(mut x: u8); } }
+mod p46 { trait T { fn f((a, b): (u8, u8)); } }
+mod p47 { trait T { fn f((a, b): (u8, u8)) {} } }
+mod p48 {  #[cfg(false)] trait T { fn f((a, b): (u8, u8)); fn g(mut x: u8); fn h(&x: u8); } }
+mod p49 {  #[cfg(false)] trait T { fn f(u8); } }
+mod p50 {  #[cfg(false)] fn f(x: u8 = 5) {} }
+mod p51 {  #[cfg(false)] fn f(x) {} }
+mod p52 {  #[cfg(false)] type F = fn(x: u8 = 5); }
+mod p53 {  #[cfg(false)] type F = fn(u8 u8); }
+mod p54 {  #[cfg(false)] type F = fn(,); }
+mod p55 {  #[cfg(false)] type F = fn(u8,,); }
+mod p56 { fn f(async: u8) -> u8 { match async { 1 => 2, _ => 3 } } }
+mod p57 { fn f(async: bool) -> bool { async || true } }
+mod p58 { fn f(async: bool) -> bool { async | true } }
+mod p59 { fn f() { async move {}; } }
+mod p60 { fn f() { async {}; } }
+mod p61 { struct async {} fn f() { let _ = async {}; } }
+mod p62 { fn f() { let _ = async || 1; } }
+mod p63 { fn f() { let _ = async move || 1; } }
+mod p64 { fn f() { let _ = async |x: u8| x; } }
+mod p65 { fn f(async: u8) { if async == 1 {} while async == 1 {} } }
+mod p66 { fn f(async: bool) { if async {} } }
+mod p67 { async fn f() {} }
+mod p68 { fn f(async: u8) -> u8 { async.count_ones() as u8 } }
+mod p69 { fn async() {} fn f() { async() } }
+mod p70 { macro_rules! async { () => { 1 } } fn f() -> u8 { async!() } }
+mod p71 { mod async { pub fn f() {} } fn f() { async::f() } }
+mod p72 { trait T<A> { type I; } fn f<W, I: T<I = (), W>>() {} }
+mod p73 { trait T<A> { type I; } fn f<W, I: T<W, I = ()>>() {} }
+mod p74 { trait T<'a, A> { type I; } fn f<'a, W, I: T<I = (), 'a, W>>() {} }
+mod p75 {  #[cfg(false)] fn f<W, I: T<I = (), W>>() {} }
+mod p76 {  #[cfg(false)] fn f<W, I: T<W, 'a>>() {} }
+mod p77 { fn f<T>() where <T>::Item: Copy, T: Iterator {} }
+mod p78 { fn f<T: Iterator>() where <T as Iterator>::Item: Copy {} }
+mod p79 { fn f<T>() where<T> T: Copy {} }
+mod p80 { fn f<T>() where <'a> T: Copy {} }
+mod p81 { fn f<T>() where <> T: Copy {} }
+mod p82 {  #[cfg(false)] fn f<T>() where <'a> T: Copy {} }
+mod p83 { fn f<T>() where <T,> T: Copy {} }
+mod p84 { fn f<T>() where <T: Copy> T: Copy {} }
+mod p85 { fn f() -> &'static [u8] { b"\u{e9}" } }
+mod p86 { fn f() -> &'static [u8] { b"\xff\n\"" } }
+mod p87 { fn f() -> &'static core::ffi::CStr { c"\0" } }
+mod p88 { fn f() -> &'static core::ffi::CStr { c"\x00" } }
+mod p89 { fn f() -> &'static str { "\q" } }
+mod p90 { fn f() -> &'static str { "a\ b" } }
+mod p91 { fn f() -> &'static str { "\xff" } }
+mod p92 { fn f() -> &'static str { "\x7f" } }
+mod p93 { fn f() -> &'static str { "\u{110000}" } }
+mod p94 { fn f() -> &'static str { "\u{}" } }
+mod p95 { fn f() -> &'static str { "\u{1234567}" } }
+mod p96 { fn f() -> &'static str { "\u{d800}" } }
+mod p97 { fn f() -> &'static str { "\u1234" } }
+mod p98 { fn f() -> &'static str { "\u{12" } }
+mod p99 { fn f() -> &'static str { "\x1" } }
+mod p100 { fn f() -> u8 { b'\u{41}' } }
+mod p101 { fn f() -> char { 'ab' } }
+mod p102 { fn f() -> char { '' } }
+mod p103 { fn f() -> char { '\' } }
+mod p104 { fn f() -> &'static str { "a	b" } }
+mod p105 { fn f() -> &'static str { "a b" } }
+mod p106 { fn f() -> &'static str { r"a b" } }
+mod p107 { fn f() -> &'static [u8] { b"a b" } }
+mod p108 { /// a fn f() {} }
+mod p109 { /** a b */ fn f() {} }
+mod p110 { fn f() -> char { ' ' } }
+mod p111 { fn f() { } }
+mod p112 { r#union U { a: u8 } }
+mod p113 { union U { a: u8 } }
+mod p114 { r#macro_rules! m { () => {} } }
+mod p115 { r#async fn f() {} }
+mod p116 { fn f() { let _ = r#async { 1 }; } }
+mod p117 { r#auto trait T {} }
+mod p118 { fn f(x: u8) { let _ = &r#raw const x; } }
+mod p119 { fn f(x: u8) { let _ = &raw const x; } }
+mod p120 { unsafe extern "C" { r#safe fn f(); } }
+mod p121 { unsafe extern "C" { safe fn f(); } }
+mod p122 { struct S; trait T { fn f(); } impl T for S { r#default fn f() {} } }
+mod p123 { fn f(union: u8, auto: u8, default: u8, safe: u8, raw: u8) -> u8 { union + auto + default + safe + raw } }
+mod p124 { fn f(raw: u8) { let _ = &raw; let _ = &raw - 1; let _ = &raw + 1; } }
+mod p125 { fn f(raw: [u8; 2]) { let _ = &raw[1]; } }
+mod p126 { struct union { x: u8 } fn f() { let union = union { x: 1 }; let _ = union.x; } }
+mod p127 { mod union { pub struct S; } fn f() { let _ = union::S; } }
+mod p128 { fn union() {} fn f() { union(); } }
+mod p129 { macro_rules! union { ($n:ident) => {} } union!(x); }
+mod p130 { struct auto; impl auto { fn f() {} } fn g() { auto::f(); } }
+mod p131 { fn f() { let macro_rules = 1; let _ = macro_rules; } }
+mod p132 { fn f(r#dyn: u8) -> u8 { r#dyn } }
+mod p133 { type A = Box<r#dyn Copy>; }
+mod p134 { fn f(r#gen: u8) -> u8 { r#gen } }
+mod p135 { struct S { r#await: u8 } fn f(s: S) -> u8 { s.r#await } }
+mod p136 { fn f() { let r#try = 1; let _ = r#try; } }
+mod p137 { fn r#yield() {} fn f() { r#yield() } }
+mod p138 { macro_rules! m { (union) => {}; } m!(union); m!(r#union); }
+mod p139 { macro_rules! m { ($i:ident) => { fn $i() {} } } m!(r#union); fn f() { union(); r#union(); } }
+mod p140 { trait safe {} impl safe for u8 {} fn f(x: impl safe) {} }
+mod p141 { fn f(self: u8) {} }
+mod p142 { fn f(&self) {} }
+mod p143 { struct S; impl S { fn f(self: Self) {} fn g(self: &Self) {} fn h(&mut self) {} } }
+mod p144 { struct S; impl S { fn f() { fn g(self) {} } } }
+mod p145 { struct S; impl S { fn f() { fn g(self: S) {} } } }
+mod p146 { unsafe extern "C" { fn g(self: u8); } }
+mod p147 { unsafe extern "C" { fn g(&self); } }
+mod p148 { trait T { fn f(self: Self); fn g(&self) { fn h(&self) {} } } }
+mod p149 {  #[cfg(false)] fn f(self) {} }
+mod p150 { mod m { pub fn f(self) {} } }
+mod p151 { fn f() { fn g(self) {} } }
+mod p152 { struct S; impl S { fn f(x: u8, self) {} } }
+mod p153 { struct S; impl S { fn f(x: u8, self: Self) {} } }
+mod p154 { struct S; impl S { fn f(#[cfg(false)] x: u8, self) {} } }
+mod p155 { struct S; impl S { fn f(#[cfg(false)] self, x: u8) {} } fn g() { S::f(1) } }
+mod p156 { struct S; impl S { fn f(self, self) {} } }
+mod p157 { fn f() { let _ = |self| 1; } }
+mod p158 { fn f() { let _ = |self: u8| 1; } }
+mod p159 { fn f(x: fn(self)) {} }
+mod p160 { struct S; impl S { const F: fn(&self) = 1; } }
+mod p161 { macro_rules! m { ($s:ident) => { struct S; impl S { fn f($s) {} } } } m!(self); }
+mod p162 { macro_rules! m { ($s:ident) => { fn f($s: u8) {} } } m!(self); }
+mod p163 { macro_rules! m { () => { struct S(u8); impl S { fn f(self) -> u8 { self.0 } } } } m!(); }
+mod p164 { struct S; impl S { struct X; } }
+mod p165 { struct S; impl S { use core::mem; } }
+mod p166 { struct S; impl S { mod m {} } }
+mod p167 { struct S; impl S { macro_rules! m { () => {} } } }
+mod p168 { struct S; impl S { impl S {} } }
+mod p169 { struct S; impl S { extern "C" {} } }
+mod p170 { struct S; impl S { static X: u8 = 1; } }
+mod p171 { struct S; impl S { enum E {} } }
+mod p172 { struct S; impl S { trait T {} } }
+mod p173 { struct S; impl S { union U { a: u8 } } }
+mod p174 { struct S; impl S { extern crate core; } }
+mod p175 { trait T { struct X; } }
+mod p176 { trait T { use core::mem; } }
+mod p177 { trait T { mod m {} } }
+mod p178 { trait T { impl u8 {} } }
+mod p179 { trait T { macro_rules! m { () => {} } } }
+mod p180 { unsafe extern "C" { struct X; } }
+mod p181 { unsafe extern "C" { const X: u8; } }
+mod p182 { unsafe extern "C" { mod m {} } }
+mod p183 { unsafe extern "C" { macro_rules! m { () => {} } } }
+mod p184 {  #[cfg(false)] impl S { struct X; } }
+mod p185 {  #[cfg(false)] impl S { use a::b; } }
+mod p186 {  #[cfg(false)] trait T { mod m {} } }
+mod p187 {  #[cfg(false)] extern "C" { struct X; } }
+mod p188 { default fn f() {} }
+mod p189 { default struct S; }
+mod p190 { default const A: u8 = 1; }
+mod p191 { default type A = u8; }
+mod p192 { struct S; impl S { default fn f() {} } }
+mod p193 { struct S; impl S { default const A: u8 = 1; } }
+mod p194 { trait T { default fn f() {} } }
+mod p195 { trait T { default type A; } }
+mod p196 {  #[cfg(false)] default fn f() {} }
+mod p197 {  #[cfg(false)] default impl S {} }
+mod p198 {  #[cfg(false)] impl S { default fn f() {} } }
+mod p199 {  #[cfg(false)] trait T { default fn f() {} } }
+mod p200 {  #[cfg(false)] unsafe extern "C" { default fn f(); } }
+mod p201 { fn f() { default fn g() {} } }
+mod p202 { fn f() { default!(); } macro_rules! default { () => {} } }
+mod p203 { struct default; impl default { fn f() {} } }
+mod p204 { struct S; impl S { type A = u8; } }
+mod p205 { struct S; impl S { fn f(); } }
+mod p206 { struct S; impl S { const A: u8; } }
+mod p207 {  #[cfg(false)] impl S { fn f(); const A: u8; type T; } }
+mod p208 { struct S; impl S { pub default fn f() {} } }
+mod p209 { struct S; impl S { ; } }
+mod p210 { struct S; impl S { fn f() {}; } }
+mod p211 { trait T { fn f() {}; } }
+mod p212 { unsafe extern "C" { fn f();; } }
+mod p213 { struct S;; }
+mod p214 { fn f() {}; }
+mod p215 { fn f() { struct S;; fn g() {}; } }
+mod p216 { mod m { struct S; }; }
+mod p217 { enum E { A;B } }
+mod p218 { struct S { a: u8; b: u8 } }
+mod p219 { struct S { a: u8,, b: u8 } }
+mod p220 { struct S { a u8 } }
+mod p221 { struct S { fn f() {} } }
+mod p222 { struct S(pub a: u8); }
+mod p223 { struct S(pub(crate) u8, pub(in crate) u8, pub(super) u8); }
+mod p224 { mod n { pub mod m { pub struct S(pub(super) u8, pub(in crate::n) u8, pub(self) u8); } } }
+mod p225 { struct S(pub (u8, u8)); }
+mod p226 { struct S(pub (crate) u8); }
+mod p227 { struct S(crate u8); }
+mod p228 { crate struct S; }
+mod p229 { pub(crate::m) struct S; }
+mod p230 { pub(in) struct S; }
+mod p231 { pub() struct S; }
+mod p232 { pub (u8) fn f() {} }
+mod p233 { pub pub fn f() {} }
+fn main() {}
+-- errors
+86:39 unicode escape in byte string
+88:50 null characters in C string literals are not supported
+89:50 null characters in C string literals are not supported
+90:38 unknown character escape: `q`
+91:39 unknown character escape: ` `
+92:37 out of range hex escape
+94:37 invalid unicode character escape
+95:37 empty unicode escape
+96:37 overlong unicode escape
+97:37 invalid unicode character escape
+98:37 incorrect unicode escape sequence
+99:37 unterminated unicode escape
+100:37 numeric character escape is too short
+101:29 unicode escape in byte string
+102:* character literal may only contain one codepoint
+103:30 empty character literal
+104:29 unterminated character literal
+== parameters, literals, and items in wrong places, part 2
+#![allow(warnings)]
+mod p1 { macro_rules! m { ($($t:tt)*) => {} } m! { "\q" } }
+mod p2 { fn f() -> &'static str { "\  x" } }
+fn main() {}
+-- errors
+2:54 unknown character escape: `q`
+3:37 unknown character escape: ` `
+== native libraries, handlers of panics, and layouts
+#![allow(warnings)]
+mod p1 {  #[link(name = "c")] unsafe extern "C" {} }
+mod p2 {  #[link(kind = "dylib")] unsafe extern "C" {} }
+mod p3 {  #[link(name = "c", kind = "framework")] unsafe extern "C" {} }
+mod p4 {  #[link(name = "c", modifiers = "+verbatim")] unsafe extern "C" {} }
+mod p5 {  #[link(name = "c", kind = "static", modifiers = "+whole-archive,-bundle,+verbatim")] unsafe extern "C" {} }
+mod p6 {  #[link(name = "c", kind = "static", modifiers = "+export-symbols")] unsafe extern "C" {} }
+mod p7 {  #[link(wasm_import_module = "foo")] unsafe extern "C" {} }
+mod p8 {  #[link(name = "c")] #[link(name = "m")] unsafe extern "C" { fn f(); } }
+mod p9 {  #[link(name = "c")] unsafe extern "C" { #[link_ordinal(1)] fn f(); } }
+mod p10 { unsafe extern "C" { #[link_ordinal(1)] fn f(); } }
+mod p11 {  #[link(name = "c")] fn f() {} }
+mod p12 {  #[link(name = "c")] struct S; }
+mod p13 { unsafe extern "C" { #[link(name = "c")] fn f(); } }
+mod p14 { macro_rules! m { () => { fn f(); safe fn g(); static X: u8; } } unsafe extern "C" { m!{} } fn h() { g(); unsafe { f(); let _ = X; } } }
+mod p15 { mod m { unsafe extern "C" { fn f(); pub fn g(); pub(crate) safe fn h(); } } fn k() { unsafe { m::g(); } m::h(); } }
+mod p16 { use std::alloc::System; #[global_allocator] static A: System = System; }
+mod p17 {  #[repr(C)] enum E { A, B } }
+mod p18 {  #[repr(align(16))] enum E { A, B } }
+mod p19 {  #[repr(u8)] enum E { A, B } }
+mod p20 {  #[repr(Rust)] enum E { A, B } }
+mod p21 {  #[repr(C)] union U { a: u8 } }
+mod p22 {  #[repr(align(16))] union U { a: u8 } }
+mod p23 {  #[repr(packed)] union U { a: u8 } }
+mod p24 {  #[repr(Rust)] union U { a: u8 } }
+fn main() {}
+-- errors
+3:11 `#[link]` attribute requires a `name = "string"` argument
+== native libraries, handlers of panics, and layouts, part 2
+#![allow(warnings)]
+mod p1 {  #[link(name = "c", kind = "wonderful")] unsafe extern "C" {} }
+mod p2 { use std::alloc::System; #[global_allocator] static mut A: System = System; }
+fn main() {}
+-- errors
+2:* malformed `link` attribute input
+== native libraries, handlers of panics, and layouts, part 3
+#![allow(warnings)]
+mod p1 {  #[link] unsafe extern "C" {} }
+mod p2 { use std::alloc::System; fn f() { #[global_allocator] static A: System = System; } }
+fn main() {}
+-- errors
+2:* malformed `link` attribute input
+== native libraries, handlers of panics, and layouts, part 4
+#![allow(warnings)]
+mod p1 {  #[link = "foo"] unsafe extern "C" {} }
+fn main() {}
+-- errors
+2:* malformed `link` attribute input
+== native libraries, handlers of panics, and layouts, part 5
+#![allow(warnings)]
+mod p1 {  #[link()] unsafe extern "C" {} }
+fn main() {}
+-- errors
+2:11 `#[link]` attribute requires a `name = "string"` argument
+== native libraries, handlers of panics, and layouts, part 6
+#![allow(warnings)]
+mod p1 {  #[link("c")] unsafe extern "C" {} }
+fn main() {}
+-- errors
+2:* malformed `link` attribute input
+== native libraries, handlers of panics, and layouts, part 7
+#![allow(warnings)]
+mod p1 {  #[link(name)] unsafe extern "C" {} }
+fn main() {}
+-- errors
+2:* malformed `link` attribute input
+== native libraries, handlers of panics, and layouts, part 8
+#![allow(warnings)]
+mod p1 {  #[link(name = "c", name = "d")] unsafe extern "C" {} }
+fn main() {}
+-- errors
+2:* malformed `link` attribute input
+== native libraries, handlers of panics, and layouts, part 9
+#![allow(warnings)]
+mod p1 {  #[link(name = "c", kind = "static", kind = "dylib")] unsafe extern "C" {} }
+fn main() {}
+-- errors
+2:* malformed `link` attribute input
+== native libraries, handlers of panics, and layouts, part 10
+#![allow(warnings)]
+mod p1 {  #[link(name = "c", other = "x")] unsafe extern "C" {} }
+fn main() {}
+-- errors
+2:* malformed `link` attribute input
+== native libraries, handlers of panics, and layouts, part 11
+#![allow(warnings)]
+mod p1 {  #[link(name = "c", kind = "raw-dylib")] unsafe extern "C" {} }
+fn main() {}
+-- errors
+2:* link kind `raw-dylib` is only supported on Windows targets
+== native libraries, handlers of panics, and layouts, part 12
+#![allow(warnings)]
+mod p1 {  #[link(name = "c", kind = "link-arg")] unsafe extern "C" {} }
+fn main() {}
+-- errors
+2:* link kind `link-arg` is unstable
+== native libraries, handlers of panics, and layouts, part 13
+#![allow(warnings)]
+mod p1 {  #[link(name = "c", modifiers = "verbatim")] unsafe extern "C" {} }
+fn main() {}
+-- errors
+2:* *

@@ -518,22 +518,23 @@ mod tests {
         let a = map.add("a", "x\n\r\nlast", Origin::Extern).unwrap();
         let empty = map.add("empty", "", Origin::Extern).unwrap();
         let b = map.add("b", "one\r\ntwo\n", Origin::Own).unwrap();
-        assert_eq!((a.start, empty.start, b.start), (1, 10, 11));
+        assert_eq!((&*a.text, &*b.text), ("x\n\nlast", "one\ntwo\n"));
+        assert_eq!((a.start, empty.start, b.start), (1, 9, 10));
         let name = |pos| map.find(pos).map(|(_, s)| s.name.clone());
         assert_eq!(name(0), None);
-        assert_eq!(name(9).as_deref(), Some("a"));
-        assert_eq!(name(10).as_deref(), Some("empty"));
-        assert_eq!(name(11).as_deref(), Some("b"));
-        assert_eq!(a.line_col(5), LineCol { line: 3, col: 1 });
+        assert_eq!(name(8).as_deref(), Some("a"));
+        assert_eq!(name(9).as_deref(), Some("empty"));
+        assert_eq!(name(10).as_deref(), Some("b"));
+        assert_eq!(a.line_col(4), LineCol { line: 3, col: 1 });
         assert_eq!((a.line(1), a.line(2), a.line(3)), ("x", "", "last"));
         assert_eq!((b.line(1), b.line(2), b.line(3)), ("one", "two", ""));
-        assert_eq!(empty.line_col(10), LineCol { line: 1, col: 1 });
+        assert_eq!(empty.line_col(9), LineCol { line: 1, col: 1 });
         let wide = map
             .add("wide", "\t\u{e9}\u{65e5}\u{200b}x", Origin::Own)
             .unwrap();
         let x = wide.start + 9;
         assert_eq!((wide.line_col(x).col, wide.display_col(x)), (5, 8));
-        assert_eq!(map.place(Span::new(16, 17)).as_deref(), Some("b:2:1"));
+        assert_eq!(map.place(Span::new(14, 15)).as_deref(), Some("b:2:1"));
         assert_eq!(map.origin(Span::DUMMY), Origin::Own);
         assert_eq!(map.origin(a_span(a.start)), Origin::Extern);
     }

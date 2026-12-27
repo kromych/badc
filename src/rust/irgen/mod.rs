@@ -777,27 +777,32 @@ impl<'a> ModuleIrGen<'a> {
                 ef.ret,
             );
             self.extern_fn_abis.insert(ef.id, abi);
-            if let Some(&local_pc) = exported_fn_pcs.get(ef.link_name.as_str()) {
+            if let Some(&local_pc) = exported_fn_pcs.get(ef.import.symbol.as_str()) {
                 self.extern_fn_pcs.insert(ef.id, local_pc);
                 continue;
             }
-            if let Some(fs_pc) = self.freestanding_alloc_pc_for(&ef.link_name) {
+            if let Some(fs_pc) = self.freestanding_alloc_pc_for(&ef.import.symbol) {
                 self.extern_fn_pcs.insert(ef.id, fs_pc);
                 continue;
             }
             let is_system = ef.is_system && !self.freestanding;
-            let dll = ef.link_lib.as_ref().filter(|_| self.target.is_windows());
+            let dll = ef
+                .import
+                .library
+                .as_ref()
+                .filter(|_| self.target.is_windows());
+            let dll = dll.map(|library| &library.name);
             let export = match dll {
                 Some(dll) if is_system => Some(Export {
                     dylib: dll.clone(),
                     path: format!("{dll}.dll"),
-                    symbol: ef.link_name.clone(),
+                    symbol: ef.import.symbol.clone(),
                 }),
                 _ if is_system && !self.target.is_windows() => {
-                    Some(self.c_library_export(&ef.link_name))
+                    Some(self.c_library_export(&ef.import.symbol))
                 }
                 _ => {
-                    let known = self.target.c_library_binding(&ef.link_name);
+                    let known = self.target.c_library_binding(&ef.import.symbol);
                     known.filter(|e| !e.data).map(Export::from)
                 }
             };
@@ -807,12 +812,12 @@ impl<'a> ModuleIrGen<'a> {
                     ret: ef.ret,
                     is_variadic: ef.call.is_variadic,
                 };
-                let binding = self.ensure_binding(export, &ef.link_name, Some(sig));
+                let binding = self.ensure_binding(export, &ef.import.symbol, Some(sig));
                 self.extern_fn_bindings.insert(ef.id, binding);
             } else {
                 let ret_tag = c5_type_tag(&self.hir.types, ef.ret).unwrap_or(Ty::Int as i64);
                 let placeholder_pc =
-                    self.ensure_extern_c_fn_pc(&ef.link_name, ret_tag, ef.call.is_variadic);
+                    self.ensure_extern_c_fn_pc(&ef.import.symbol, ret_tag, ef.call.is_variadic);
                 self.extern_fn_pcs.insert(ef.id, placeholder_pc);
             }
         }
@@ -1145,7 +1150,11 @@ impl<'a> ModuleIrGen<'a> {
             if !self.reachable_externs[ef.id.0 as usize] {
                 continue;
             }
-            if let Some(lib) = ef.link_lib.as_deref()
+            if let Some(lib) = ef
+                .import
+                .library
+                .as_ref()
+                .map(|library| library.name.as_str())
                 && !lib.is_empty()
                 && !lib.eq_ignore_ascii_case("c")
                 && !default_libs.iter().any(|l| l == lib)

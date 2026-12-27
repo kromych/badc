@@ -9,7 +9,7 @@ use super::scope::ValueName;
 use super::testing::TestCase;
 use super::typeck::defs::{Def, DefId, Res};
 use super::typeck::instance::FnSource;
-use super::typeck::ty::{AdtId, Arg, Args, TraitRef};
+use super::typeck::ty::{AdtId, Arg, Args, TraitRef, TyKind};
 use super::*;
 use crate::rust::call_kind::CallKind;
 use crate::rust::target_features::TargetFeatures;
@@ -197,9 +197,7 @@ impl Sema {
         let mut tests = Vec::new();
         for (f, role) in core::mem::take(&mut self.roles) {
             match role {
-                Role::PanicHandler => {
-                    self.panic_handler = Some(self.plain_instance(Def::Free(f))?);
-                }
+                Role::PanicHandler => self.declare_panic_handler(f)?,
                 Role::Test(test) => tests.push((f, test)),
             }
         }
@@ -233,6 +231,43 @@ impl Sema {
         let roots = self.globals.iter().filter(|g| g.is_root()).map(|g| g.id);
         let roots: Vec<GlobalId> = roots.chain(self.args.into_iter().flatten()).collect();
         roots.into_iter().try_for_each(|id| self.use_static(id))
+    }
+
+    /// Makes `f` the function that panics call (Reference, `panic.panic_handler`).
+    fn declare_panic_handler(&mut self, f: GenericFnId) -> Res<()> {
+        let id = self.def_id(Def::Free(f));
+        let decl = &self.generic_fns[f.0 as usize].decl;
+        let (span, is_generic) = (decl.span, !decl.generics.is_empty());
+        let error = |message: &str| Err(RustError::new(Phase::Sema, span, message));
+        if self.panic_handler.is_some() || self.has_std {
+            return error("found duplicate lang item `panic_impl`");
+        }
+        if is_generic {
+            return error("`#[panic_handler]` function should have no type parameters");
+        }
+        let Some(ValueName::Fn(of_std)) = self.library_name("$std_panicking", "panic_handler")
+        else {
+            return error("the library has no panic handler");
+        };
+        let of_std = self.def_id(of_std);
+        // The runtime vouches for the calls of an `unsafe` one.
+        let [own, wanted] = [id, of_std].map(|def| {
+            let item = self.tys.mk(TyKind::FnDef(def, Args::default()));
+            let pointer = self.in_instance(|cx| Ok(cx.fn_ptr_of(item))).ok()??;
+            let TyKind::FnPtr(pointer) = self.tys.kind(pointer) else {
+                return None;
+            };
+            let mut pointer = Rc::clone(pointer);
+            Rc::make_mut(&mut pointer).call.is_unsafe = false;
+            Some(self.tys.mk(TyKind::FnPtr(pointer)))
+        });
+        match (own, wanted) {
+            (Some(own), Some(wanted)) if own.is(wanted) => {
+                self.panic_handler = Some(self.plain_instance(Def::Free(f))?);
+                Ok(())
+            }
+            _ => error("`#[panic_handler]` function has wrong type"),
+        }
     }
 
     /// The functions of the library for panics that run cleanups, if the program has them.

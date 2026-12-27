@@ -402,8 +402,12 @@ const BUILTIN: &[Builtin] = &[
     unstable("register_attribute_tool", "register_tool"),
     unstable("register_lint_tool", "register_tool"),
     unstable("register_tool", "register_tool"),
-    // What it applies to depends on what it lists.
-    attr("repr", &[Any], Forms::ALL, REST),
+    attr(
+        "repr",
+        &[Any],
+        Forms::of(&[Struct, Enum, Union]),
+        Forms::NONE,
+    ),
     unstable("sanitize", "sanitize"),
     attr(
         "should_panic",
@@ -531,8 +535,10 @@ impl Builtin {
         {
             return error(format!("`{name}` may not contain null characters"));
         }
-        if name == "export_name" && attr.args.text().is_some_and(str::is_empty) {
-            return error("`export_name` may not be empty".into());
+        if matches!(name, "export_name" | "link_name")
+            && attr.args.text().is_some_and(str::is_empty)
+        {
+            return error(format!("`{name}` may not be empty"));
         }
         if self.is_for_lints()
             && let Some(tool) = attr.args.metas().find_map(|m| unknown_tool(&m.path))

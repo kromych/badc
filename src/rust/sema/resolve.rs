@@ -184,16 +184,6 @@ pub(super) fn inline_of(attrs: &[Attr]) -> Inline {
     }
 }
 
-pub(super) fn extract_link_lib_and_kind(attrs: &[Attr]) -> Option<(String, Option<String>)> {
-    extract_link_attrs(attrs).into_iter().next()
-}
-
-pub(super) fn extract_link_attrs(attrs: &[Attr]) -> Vec<(String, Option<String>)> {
-    let links = attrs.iter().filter(|a| a.path == ["link"]);
-    let links = links.filter_map(|a| Some((a.args.value_of("name")?, a.args.value_of("kind"))));
-    links.collect()
-}
-
 pub(crate) fn type_expr_has_impl_trait(te: &TypeExpr) -> bool {
     te.any(&mut |part| matches!(part, TypePart::Type(t) if t.is_impl_trait()))
 }

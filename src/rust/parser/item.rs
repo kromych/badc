@@ -20,6 +20,7 @@ use crate::rust::call_kind::{Abi, CallKind};
 use crate::rust::cursor::{Cursor, Mark};
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hygiene::{Context, Hygiene};
+use crate::rust::links::{NativeLink, ordinal_of};
 use crate::rust::macro_names::{MacroKind, MacroRef, TextScope};
 use crate::rust::macros;
 use crate::rust::names;
@@ -1745,42 +1746,43 @@ impl<'a> Parser<'a> {
         let abi = self.parse_abi()?;
         self.expect(&TokenKind::LBrace)?;
         attrs.append(&mut self.parse_inner_attrs()?);
-        let mut parsed = Vec::new();
-        self.parse_body(&mut parsed, Self::parse_extern_item)?;
+        let mut items = Vec::new();
+        self.parse_body(&mut items, Self::parse_extern_item)?;
         let end = self.expect(&TokenKind::RBrace)?;
-        let mut block = ExternBlock {
-            is_unsafe,
-            items: Vec::with_capacity(parsed.len()),
-            qualified: Vec::new(),
-            span: start.merge(end),
-        };
-        for (is_qualified, mut item) in parsed {
-            if matches!(&item.kind, ItemKind::Fn(f) if f.name == "main") {
-                let message = "the `main` function cannot be declared in an `extern` block";
-                return Err(RustError::new(Phase::Parse, item.span, message));
+        let mut links = Vec::new();
+        for attr in attrs.iter().filter(|a| a.path == ["link"]) {
+            if !self.is_dry() {
+                links.extend(NativeLink::parse(attr, self.env.cfg)?);
             }
-            let form = match item.kind {
-                ItemKind::Fn(_) => Form::ForeignFn,
-                ItemKind::Static(_) => Form::ForeignStatic,
-                _ => Form::ForeignType,
+        }
+        for item in &mut items {
+            let form = match &mut item.kind {
+                ForeignKind::Fn(f) if f.name == "main" => {
+                    let message = "the `main` function cannot be declared in an `extern` block";
+                    return Err(RustError::new(Phase::Parse, item.span, message));
+                }
+                ForeignKind::Fn(f) => {
+                    f.call.abi = abi;
+                    Form::ForeignFn
+                }
+                ForeignKind::Static(_) => Form::ForeignStatic,
+                ForeignKind::Type(_) => Form::ForeignType,
             };
             self.check_attrs(&item.attrs, form)?;
-            if let ItemKind::Fn(f) = &mut item.kind {
-                f.call.abi = abi;
-            }
-            if is_qualified {
-                block.qualified.push(item.span);
-            }
-            block.items.push(item);
+            item.ordinal = ordinal_of(&item.attrs, &links)?;
         }
-        Ok(block)
+        Ok(ExternBlock {
+            is_unsafe,
+            links,
+            items,
+            span: start.merge(end),
+        })
     }
 
-    /// Adds an item, and whether it says `safe` or `unsafe`.
     fn parse_extern_item(
         &mut self,
         attrs: Vec<Attr>,
-        items: &mut Vec<(bool, Item)>,
+        items: &mut Vec<ForeignItem>,
     ) -> Result<(), RustError> {
         let start = self.cur().span;
         let vis = self.parse_vis()?;
@@ -1795,8 +1797,8 @@ impl<'a> Parser<'a> {
             let mut decl = self.parse_static_decl(true, start)?;
             decl.is_unsafe = !is_safe;
             let span = decl.span;
-            (ItemKind::Static(Box::new(decl)), span)
-        } else if self.at_kw(Kw::Type) {
+            (ForeignKind::Static(Box::new(decl)), span)
+        } else if self.at_kw(Kw::Type) && !is_qualified {
             self.gate(Unstable::ExternType)?;
             let item = self.parse_type_item(start)?;
             let excess = [
@@ -1811,24 +1813,22 @@ impl<'a> Parser<'a> {
                 let message = format!("`type`s inside `extern` blocks cannot have {what}");
                 return Err(RustError::new(Phase::Parse, item.span, message));
             }
-            let decl = ForeignTypeDecl { name: item.name };
-            (ItemKind::ForeignType(Box::new(decl)), item.span)
+            (ForeignKind::Type(item.name), item.span)
         } else {
             let mut decl = self.parse_fn_decl(FnPlace::Extern, &mut Vec::new(), start)?;
             decl.call.is_unsafe = !is_safe;
             let span = decl.span;
-            (ItemKind::Fn(Box::new(decl)), span)
+            (ForeignKind::Fn(Box::new(decl)), span)
         };
-        let item = Item {
+        let within = self.place.within;
+        items.push(ForeignItem {
             attrs: attrs.into(),
-            vis,
-            is_default: false,
+            decl: Decl { vis, within },
             kind,
+            is_qualified,
+            ordinal: None,
             span,
-            within: self.place.within,
-            blocks: ThinVec::new(),
-        };
-        items.push((is_qualified, item));
+        });
         Ok(())
     }
 
@@ -2450,7 +2450,6 @@ fn form_of(kind: &ItemKind) -> Form {
             AdtBody::Enum(_) => Form::Enum,
             AdtBody::Union(_) => Form::Union,
         },
-        ItemKind::ForeignType(_) => Form::ForeignType,
         ItemKind::TypeAlias(_) => Form::TypeAlias,
         ItemKind::Const(_) => Form::Const,
         ItemKind::Static(_) => Form::Static,

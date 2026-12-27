@@ -543,3 +543,35 @@ trait U {
 fn main() {}
 -- errors
 9:* *
+== handlers of panics
+#![no_std]
+use core::panic::PanicInfo;
+#[panic_handler]
+fn handler(_: PanicInfo) -> ! { loop {} }
+fn main() {}
+-- errors
+4:* *
+== a handler of panics with type parameters
+#![no_std]
+use core::panic::PanicInfo;
+#[panic_handler]
+fn handler<T>(_: &PanicInfo) -> ! { loop {} }
+fn main() {}
+-- errors
+4:1 *
+== a handler of panics beside that of std
+use std::panic::PanicHookInfo;
+#[panic_handler]
+fn handler(_: &core::panic::PanicInfo) -> ! { loop {} }
+fn main() { let _: Option<&PanicHookInfo> = None; }
+-- errors
+3:1 found duplicate lang item `panic_impl`
+== two allocators
+use std::alloc::System;
+#[global_allocator]
+static A: System = System;
+#[global_allocator]
+static B: System = System;
+fn main() {}
+-- errors
+5:1 cannot define multiple global allocators

@@ -125,7 +125,9 @@ class Tally:
 
     def __init__(self) -> None:
         self.binary = "a test binary"
-        self.open: tuple[str, int] | None = None
+        # The runs without a result line yet. A test can run a test program,
+        # whose transcript is inside that of its own.
+        self.open: list[tuple[str, int]] = []
         self.problems: list[str] = []
         # Tests libtest named as slow, with when it did, until they finish.
         self.slow: dict[str, float] = {}
@@ -137,28 +139,27 @@ class Tally:
         elif self.slow and (m := DONE.search(text)):
             self.slow.pop(m.group(1), None)
         if m := BINARY.match(text):
+            self.finish()
             self.binary = f"{m.group(1)} {m.group(2)}"
         elif m := RUNNING.match(text):
-            self.close()
-            self.open = (self.binary, int(m.group(1)))
-        elif m := RESULT.match(text):
-            self.close(sum(int(m.group(k)) for k in range(1, 5)))
-
-    def close(self, reported: int | None = None) -> None:
-        # A lost completion line must never time out a later test binary.
-        self.slow.clear()
-        if self.open:
-            name, announced = self.open
-            if reported is None:
-                self.problems.append(
-                    f"{name}: announced {tests(announced)} and ended without a result line"
-                )
-            elif reported != announced:
+            self.open.append((self.binary, int(m.group(1))))
+        elif (m := RESULT.match(text)) and self.open:
+            name, announced = self.open.pop()
+            reported = sum(int(m.group(k)) for k in range(1, 5))
+            if reported != announced:
                 self.problems.append(f"{name}: announced {tests(announced)} and reported {reported}")
-            self.open = None
+            if not self.open:
+                self.slow.clear()
 
     def finish(self) -> list[str]:
-        self.close()
+        """The binary has ended, and with it every run."""
+        # A lost completion line must never time out a later test binary.
+        self.slow.clear()
+        for name, announced in self.open:
+            self.problems.append(
+                f"{name}: announced {tests(announced)} and ended without a result line"
+            )
+        self.open.clear()
         return self.problems
 
     def hung(self, now: float, limit: float) -> list[str]:
@@ -255,6 +256,13 @@ def self_test() -> int:
         "Running unittests src/lib.rs (target/release/deps/badc-0): announced 5 tests "
         "and reported 3"
     ]
+    # A test runs a test program of its own, which ends with a result line or
+    # without one.
+    inner = "\nrunning 1 test\ntest x ... ok\n\n" + done.replace("2 passed", "0 passed")
+    outer = lib + "\nrunning 3 tests\n"
+    assert problems(outer + inner + "test a ... ok\n" + done) == []
+    assert len(problems(outer + inner)) == 1
+    assert len(problems(outer + "\nrunning 1 test\ntest a ... ok\n" + done)) == 2
     # End to end: cargo's status wins, and a clean status with a cut binary
     # fails and says which.
     py = [sys.executable, "-c"]
@@ -284,10 +292,18 @@ def self_test() -> int:
         if summary:
             tally.line(summary)
             assert not tally.slow
+        tally.line("     Running tests/x.rs (t)")
         tally.line("running 3 tests")
         assert not tally.hung(50.0, 30.0)
         tally.line(done)
         assert len(tally.finish()) == (0 if summary else 1)
+    # The result line of an inner run leaves the timers of the outer one.
+    tally = Tally()
+    tally.line("running 3 tests")
+    tally.line("test a::slow has been running for over 60 seconds", 10.0)
+    for text in inner.splitlines():
+        tally.line(text)
+    assert tally.hung(50.0, 30.0) == ["a::slow"]
     sink = io.BytesIO()
     spin = "import time; print('running 1 test'); print('test x::spin has been running for over 60 seconds', flush=True); time.sleep(600)"
     t0 = time.monotonic()

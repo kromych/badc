@@ -15910,6 +15910,20 @@ fn adjacent_gpr_round_trip_copies_elided() {
     m.finish();
 }
 
+/// The code of a function does not depend on the function ahead of it: one
+/// that ends in a branch leaves the copies of the next one's parameters known.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
+#[test]
+fn a_function_is_the_same_behind_one_that_ends_in_a_branch() {
+    let ahead = "void spin(volatile long *p) { for (;;) *p = 1; }\n";
+    let own = "long h(long, long);\nlong g(long a, long b) { return h(a, b) + a * b; }\n";
+    let both = format!("{ahead}{own}");
+    let x64 = |src: &str| format!("{:x?}", x64(src, "g"));
+    assert_eq!(x64(own), x64(&both), "x86-64");
+    let (alone, behind) = (a64(own, "g"), a64(&both, "g"));
+    assert_eq!(alone, behind, "aarch64: {alone:08x?} {behind:08x?}");
+}
+
 /// `n` functions of the shapes the per-function passes rewrite: loops over
 /// arrays, switches, structs in frame slots, floating point, and calls
 /// between them.

@@ -842,7 +842,7 @@ impl FunctionEmitter<'_, '_> {
             self.cx.prologue_native,
             self.cx.code.len(),
         );
-        self.cx.code.clear_reg_copies();
+        self.cx.code.begin_body();
         // A frameless function's record states no prologue; otherwise one
         // step describes each instruction up to where the frame is set.
         match described {

@@ -33,8 +33,6 @@ Disassembly of section .text:
                	add	x29, sp, #0x20
                	mov	x20, x0
                	mov	x21, x1
-               	mov	x0, x20
-               	mov	x1, x21
                	bl	<addr>
                	cmp	x0, #0x17
                	b.eq	<addr>
@@ -110,8 +108,6 @@ Disassembly of section .text:
                	add	x29, sp, #0x20
                	mov	x20, x0
                	mov	x21, x1
-               	mov	x0, x20
-               	mov	x1, x21
                	bl	<addr>
                	mov	x22, x0
                	mov	x0, x20
@@ -180,8 +176,6 @@ Disassembly of section .text:
                	add	x29, sp, #0x20
                	mov	x20, x0
                	mov	x21, x1
-               	mov	x0, x20
-               	mov	x1, x21
                	bl	<addr>
                	mov	x22, x0
                	adrp	x0, <page>
@@ -232,8 +226,6 @@ Disassembly of section .text:
                	add	x29, sp, #0x20
                	mov	x20, x0
                	mov	x21, x1
-               	mov	x0, x20
-               	mov	x1, x21
                	bl	<addr>
                	mov	x22, x0
                	mov	x0, x20
@@ -257,8 +249,6 @@ Disassembly of section .text:
                	add	x29, sp, #0x20
                	mov	x20, x0
                	mov	x21, x1
-               	mov	x0, x20
-               	mov	x1, x21
                	bl	<addr>
                	mov	x22, x0
                	mov	x0, x20

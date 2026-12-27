@@ -408,13 +408,21 @@ impl CodeBuf {
     /// A block begins here, which a branch may enter.
     pub(crate) fn begin_block(&mut self) {
         self.stored_len = 0;
+        self.begin_body();
+    }
+
+    /// The code behind a prologue begins: branches before it, also those of
+    /// the function ahead in the buffer, land nowhere in what follows.
+    pub(crate) fn begin_body(&mut self) {
         self.copies_len = 0;
+        self.branched = false;
     }
 
     /// The offset a later branch of the current lowering jumps back to: like
     /// a block start, it ends the tracked spill stores and register copies.
     pub(crate) fn loop_head(&mut self) -> usize {
-        self.begin_block();
+        self.stored_len = 0;
+        self.copies_len = 0;
         self.bytes.len()
     }
 
@@ -911,6 +919,22 @@ mod tests {
                 code.holding(4, 0x40, SpillWidth::Int),
                 (dst == 1).then_some(10)
             );
+        }
+    }
+
+    #[test]
+    fn a_body_and_a_block_begin_behind_every_branch() {
+        for (begin, is_known) in [
+            (CodeBuf::begin_body as fn(&mut CodeBuf), true),
+            (CodeBuf::begin_block, true),
+            (|code| _ = code.loop_head(), false),
+        ] {
+            let mut code = CodeBuf::default();
+            code.note_branch();
+            begin(&mut code);
+            code.extend_from_slice(&[0x48, 0x89, 0xC1]);
+            code.record_reg_copy(0, 1, 0);
+            assert_eq!(code.has_reg_copy(0, 1), is_known);
         }
     }
 

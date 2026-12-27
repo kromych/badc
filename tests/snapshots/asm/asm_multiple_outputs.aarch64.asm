@@ -114,7 +114,6 @@ Disassembly of section .text:
                	mov	x23, x3
                	mov	x22, x2
                	mov	x21, x1
-               	mov	x0, x20
                	bl	<addr>
                	mov	x25, x0
                	mov	x0, x21

@@ -721,7 +721,7 @@ impl FnEmit<'_, '_> {
             self.out.cx.prologue_native,
             self.out.cx.code.len(),
         );
-        self.out.cx.code.clear_reg_copies();
+        self.out.cx.code.begin_body();
         self.place_entry_params()?;
         self.entry_stored = self.out.cx.code.snapshot_stored();
         let body = self.emit_body()?;

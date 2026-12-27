@@ -23,8 +23,7 @@ Disassembly of section .text:
                	mov	x16, #0xbeef            // =48879
                	movk	x16, #0xdead, lsl #16
                	dup	v0.4s, w16
-               	add	x3, x2, x0
-               	str	q0, [x3]
+               	str	q0, [x2, x0]
                	add	x0, x0, #0x10
                	cmp	x0, x1
                	b.ne	<addr>
@@ -54,8 +53,7 @@ Disassembly of section .text:
                	mov	x16, #0x5678            // =22136
                	movk	x16, #0x1234, lsl #16
                	dup	v0.4s, w16
-               	add	x4, x3, x0
-               	str	q0, [x4]
+               	str	q0, [x3, x0]
                	add	x0, x0, #0x10
                	cmp	x0, x2
                	b.ne	<addr>

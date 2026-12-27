@@ -69,9 +69,11 @@ Disassembly of section .text:
                	mov	x0, #0x0                // =0
                	add	x1, x21, x0
                	ldr	q0, [x1]
-               	add	x1, x20, x0
-               	str	q0, [x1]
-               	add	x0, x0, #0x10
+               	add	x2, x20, x0
+               	str	q0, [x2]
+               	ldr	q0, [x1, #0x10]
+               	str	q0, [x2, #0x10]
+               	add	x0, x0, #0x20
                	cmp	x0, x22
                	b.ne	<addr>
                	mov	x1, x22
@@ -137,8 +139,7 @@ Disassembly of section .text:
                	mov	x3, #0xf                // =15
                	mov	v0.b[15], w3
                	movi	v1.16b, #0x10
-               	add	x3, x2, x0
-               	str	q0, [x3]
+               	str	q0, [x2, x0]
                	add	v0.16b, v0.16b, v1.16b
                	add	x0, x0, #0x10
                	cmp	x0, x1

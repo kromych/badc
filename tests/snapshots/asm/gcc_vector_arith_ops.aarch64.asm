@@ -1758,13 +1758,10 @@ Disassembly of section .text:
                	mov	x3, #0x20               // =32
                	add	x4, sp, #0x190
                	mov	x0, #0x0                // =0
-               	add	x5, x1, x0
-               	ldr	q0, [x5]
-               	add	x5, x2, x0
-               	ldr	q1, [x5]
+               	ldr	q0, [x1, x0]
+               	ldr	q1, [x2, x0]
                	add	v0.4s, v0.4s, v1.4s
-               	add	x5, x4, x0
-               	str	q0, [x5]
+               	str	q0, [x4, x0]
                	add	x0, x0, #0x10
                	cmp	x0, x3
                	b.ne	<addr>
@@ -1790,13 +1787,10 @@ Disassembly of section .text:
                	str	q1, [sp, #0x150]
                	mov	x4, #0x20               // =32
                	mov	x0, #0x0                // =0
-               	add	x5, x2, x0
-               	ldr	q0, [x5]
-               	add	x5, x3, x0
-               	ldr	q1, [x5]
+               	ldr	q0, [x2, x0]
+               	ldr	q1, [x3, x0]
                	sub	v0.4s, v0.4s, v1.4s
-               	add	x5, x1, x0
-               	str	q0, [x5]
+               	str	q0, [x1, x0]
                	add	x0, x0, #0x10
                	cmp	x0, x4
                	b.ne	<addr>

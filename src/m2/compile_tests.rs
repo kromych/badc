@@ -156,6 +156,85 @@ END Flow.
 }
 
 #[test]
+fn for_limit_is_evaluated_once_and_last_index_is_representable() {
+    let src = "
+MODULE Bounds;
+VAR i, limit, calls, n: INTEGER; m: LONGINT; u: LONGCARD;
+PROCEDURE Last(): INTEGER;
+BEGIN INC(calls); RETURN limit END Last;
+BEGIN
+  limit := MAX(INTEGER);
+  FOR i := MAX(INTEGER)-1 TO Last() DO
+    limit := 0; INC(n);
+    IF n > 2 THEN HALT(1) END
+  END;
+  IF (calls # 1) OR (i # MAX(INTEGER)) OR (n # 2) THEN HALT(2) END;
+  FOR i := 7 TO 3 DO HALT(3) END;
+  IF i # MAX(INTEGER) THEN HALT(4) END;
+  FOR m := MAX(LONGINT)-1 TO MAX(LONGINT) DO
+    INC(n); IF n > 4 THEN HALT(5) END
+  END;
+  FOR u := MAX(LONGCARD)-1 TO MAX(LONGCARD) DO
+    INC(n); IF n > 6 THEN HALT(6) END
+  END;
+  IF (m # MAX(LONGINT)) OR (u # MAX(LONGCARD)) OR (n # 6) THEN HALT(7) END;
+  HALT(0)
+END Bounds.
+";
+    for checked in [false, true] {
+        let opts = CompileOptions::default().with_runtime_checks(checked);
+        run_program(compile_with_options(src, opts).unwrap(), 0);
+    }
+}
+
+#[cfg(feature = "optimizer")]
+#[test]
+fn unchecked_for_with_unit_step_vectorizes_a_column_update() {
+    let src = "
+MODULE Columns;
+VAR x, y: ARRAY [0..639] OF LONGREAL;
+PROCEDURE Add(k: LONGREAL);
+VAR i: INTEGER;
+BEGIN
+  FOR i := 1 TO 638 DO y[i] := y[i] + k*x[i] END
+END Add;
+BEGIN
+  x[1] := 3.0; x[638] := 4.0; x[639] := 5.0;
+  Add(2.0);
+  IF (y[1] # 6.0) OR (y[638] # 8.0) OR (y[639] # 0.0) THEN HALT(1) END
+END Columns.
+";
+    let opts = CompileOptions::default().with_runtime_checks(false);
+    run_program(compile_with_options(src, opts).unwrap(), 0);
+    for target in [
+        #[cfg(badc_x86_64)]
+        crate::badc_codegen::Target::LinuxX64,
+        #[cfg(badc_aarch64)]
+        crate::badc_codegen::Target::LinuxAarch64,
+    ] {
+        let opts = CompileOptions::for_target(target).with_runtime_checks(false);
+        let prog = compile_with_options(src, opts).unwrap();
+        let native = NativeOptions::new()
+            .with_optimize()
+            .with_dump_ssa()
+            .with_inline_cap(0);
+        let dump = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(
+            usize::MAX,
+            usize::MAX,
+            || {
+                crate::badc_codegen::lower_for(&prog, target, native)
+                    .unwrap()
+                    .ssa_dump
+            },
+        );
+        assert!(
+            dump.contains("VecBinop { op=Fadd, lane=F64"),
+            "{target:?}: {dump}"
+        );
+    }
+}
+
+#[test]
 fn exec_short_circuit_and_or() {
     let src = "
 MODULE ShortCircuit;

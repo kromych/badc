@@ -2,7 +2,77 @@
 
 use super::*;
 use crate::badc_codegen::ir::Inst;
+use crate::badc_codegen::op::Intrinsic;
 use crate::badc_codegen::ssa;
+
+#[test]
+fn temporary_stack_scopes_follow_dynamic_storage() {
+    let src = r#"
+module loops
+contains
+  subroutine scale(a, n)
+    integer :: i, n
+    real(8) :: a(n)
+    do i = 1, n
+      a(i) = a(i) * 2.0d0
+    end do
+    do while (i > 1)
+      i = i - 1
+      a(i) = a(i) + 1.0d0
+    end do
+  end subroutine
+  subroutine append(s, t, n)
+    character(*) :: s, t
+    integer :: i, n
+    do i = 1, n
+      select case (trim(s) // t)
+      case ('x')
+        n = n + 1
+      case default
+        n = n * 2
+      end select
+      s = trim(s) // t
+    end do
+  end subroutine
+end module
+program p
+  use loops
+  real(8) :: a(2)
+  character(2) :: s
+  integer :: n
+  a = 8.5d0
+  n = 2
+  s = ''
+  call scale(a, n)
+  call append(s, 'x', n)
+  if (s /= 'xx') stop 1
+  stop int(sum(a)) + n
+end program
+"#;
+    #[cfg(feature = "linker")]
+    assert_eq!(run_all(src), 42);
+    let prog = compile_source(src).unwrap();
+    let funcs = ssa::bodies::prebuilt(&prog);
+    // The selector needs a restore on each exit, the assignment only one.
+    for (name, saves, restores) in [("__loops_MOD_scale", 0, 0), ("__loops_MOD_append", 2, 3)] {
+        let f = funcs.iter().find(|f| f.name == name).unwrap();
+        for (op, expected) in [
+            (Intrinsic::AllocaSave, saves),
+            (Intrinsic::AllocaRestore, restores),
+        ] {
+            let count = f
+                .insts
+                .iter()
+                .filter(|i| matches!(i, Inst::Intrinsic { kind, .. } if *kind == op as i64))
+                .count();
+            assert_eq!(count, expected, "{name} {op:?}");
+        }
+        assert_eq!(
+            f.insts.iter().any(|i| matches!(i, Inst::AllocaInit(_))),
+            saves != 0
+        );
+    }
+}
 
 #[test]
 fn ordinary_modules_reuse_cells_at_o0_and_keep_the_parameter_home() {

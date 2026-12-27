@@ -43,8 +43,7 @@ Disassembly of section .text:
                	mov	x0, #0x0                // =0
                	mov	v0.16b, v2.16b
                	mov	v0.d[1], x7
-               	add	x3, x1, x0
-               	str	q0, [x3]
+               	str	q0, [x1, x0]
                	add	v0.4s, v0.4s, v1.4s
                	add	x0, x0, #0x10
                	cmp	x0, x2

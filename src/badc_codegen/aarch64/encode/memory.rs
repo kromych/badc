@@ -259,6 +259,20 @@ pub(crate) fn enc_ldr_fp_reg(single: bool, rt: u8, rn: Reg, rm: Reg, ext: IndexE
     )
 }
 
+/// `LDR Qt, [Xn, Xm]` or `STR Qt, [Xn, Xm]`, with a byte index.
+pub(crate) fn enc_q_reg(load: bool, rt: u8, rn: Reg, rm: Reg) -> Insn {
+    let f = if load {
+        const { tb::form("ldr", &[Fpr(4), MemReg]) }
+    } else {
+        const { tb::form("str", &[Fpr(4), MemReg]) }
+    };
+    insn!(
+        enc_reg_offset(f, Reg(rt), rn, rm, IndexExt::None, None),
+        if load { "ldr" } else { "str" },
+        [t::fp(rt, 4), index(rn, rm, IndexExt::None, None)]
+    )
+}
+
 /// The store counterpart of [`enc_ldr_fp_reg`].
 pub(crate) fn enc_str_fp_reg(single: bool, rt: u8, rn: Reg, rm: Reg, ext: IndexExt) -> Insn {
     let f = match single {

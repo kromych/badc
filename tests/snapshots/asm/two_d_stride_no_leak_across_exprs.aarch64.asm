@@ -29,8 +29,7 @@ Disassembly of section .text:
                	fmov	s2, #0.25000000
                	scvtf	v3.4s, v0.4s
                	fmul	v3.4s, v3.4s, v2.s[0]
-               	add	x3, x2, x0
-               	str	q3, [x3]
+               	str	q3, [x2, x0]
                	add	v0.4s, v0.4s, v1.4s
                	add	x0, x0, #0x10
                	cmp	x0, x1

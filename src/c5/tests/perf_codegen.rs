@@ -15,6 +15,13 @@ use crate::Target;
 use crate::badc_codegen::ssa::thread_state;
 use std::collections::BTreeSet;
 
+#[cfg(feature = "optimizer")]
+mod aarch64_indexed;
+#[cfg(feature = "optimizer")]
+mod bulk_copy;
+#[cfg(feature = "optimizer")]
+mod countdown;
+
 /// The relocatable object of `src` at `-O` or `-O0`, over the full register
 /// pool so the pressure caps do not move registers.
 pub(super) fn object_at(src: &str, target: Target, optimize: bool) -> Vec<u8> {

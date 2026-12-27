@@ -35,8 +35,7 @@ Disassembly of section .text:
                	mov	x1, #0x1f40             // =8000
                	mov	x0, #0x0                // =0
                	movi	v0.2d, #0000000000000000
-               	add	x2, x20, x0
-               	ldr	q1, [x2]
+               	ldr	q1, [x20, x0]
                	uaddlp	v1.8h, v1.16b
                	uaddlp	v1.4s, v1.8h
                	uadalp	v0.2d, v1.4s

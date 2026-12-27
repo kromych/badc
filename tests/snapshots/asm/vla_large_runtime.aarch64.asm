@@ -40,8 +40,7 @@ Disassembly of section .text:
                	lsl	x5, x0, #2
                	mov	x1, #0x0                // =0
                	movi	v0.4s, #0x1
-               	add	x6, x2, x1
-               	str	q0, [x6]
+               	str	q0, [x2, x1]
                	add	x1, x1, #0x10
                	cmp	x1, x5
                	b.ne	<addr>

@@ -56,40 +56,35 @@ Disassembly of section .text:
                	and	v19.16b, v19.16b, v0.16b
                	eor	v28.16b, v28.16b, v19.16b
                	ldr	x1, [x2, x0, lsl #3]
-               	add	x11, x1, x3
-               	ldr	q19, [x11]
+               	ldr	q19, [x1, x3]
                	eor	v27.16b, v27.16b, v19.16b
                	eor	v19.16b, v28.16b, v19.16b
                	shl	v28.16b, v7.16b, #0x1
                	sshr	v7.16b, v7.16b, #0x7
                	and	v7.16b, v7.16b, v0.16b
                	eor	v28.16b, v28.16b, v7.16b
-               	add	x11, x1, x4
-               	ldr	q7, [x11]
+               	ldr	q7, [x1, x4]
                	eor	v26.16b, v26.16b, v7.16b
                	eor	v7.16b, v28.16b, v7.16b
                	shl	v28.16b, v6.16b, #0x1
                	sshr	v6.16b, v6.16b, #0x7
                	and	v6.16b, v6.16b, v0.16b
                	eor	v28.16b, v28.16b, v6.16b
-               	add	x11, x1, x5
-               	ldr	q6, [x11]
+               	ldr	q6, [x1, x5]
                	eor	v25.16b, v25.16b, v6.16b
                	eor	v6.16b, v28.16b, v6.16b
                	shl	v28.16b, v5.16b, #0x1
                	sshr	v5.16b, v5.16b, #0x7
                	and	v5.16b, v5.16b, v0.16b
                	eor	v28.16b, v28.16b, v5.16b
-               	add	x11, x1, x6
-               	ldr	q5, [x11]
+               	ldr	q5, [x1, x6]
                	eor	v24.16b, v24.16b, v5.16b
                	eor	v5.16b, v28.16b, v5.16b
                	shl	v28.16b, v4.16b, #0x1
                	sshr	v4.16b, v4.16b, #0x7
                	and	v4.16b, v4.16b, v0.16b
                	eor	v28.16b, v28.16b, v4.16b
-               	add	x1, x1, x7
-               	ldr	q4, [x1]
+               	ldr	q4, [x1, x7]
                	eor	v23.16b, v23.16b, v4.16b
                	eor	v4.16b, v28.16b, v4.16b
                	shl	v28.16b, v3.16b, #0x1
@@ -97,24 +92,21 @@ Disassembly of section .text:
                	and	v3.16b, v3.16b, v0.16b
                	eor	v28.16b, v28.16b, v3.16b
                	ldr	x1, [x2, x0, lsl #3]
-               	add	x11, x1, x8
-               	ldr	q3, [x11]
+               	ldr	q3, [x1, x8]
                	eor	v22.16b, v22.16b, v3.16b
                	eor	v3.16b, v28.16b, v3.16b
                	shl	v28.16b, v2.16b, #0x1
                	sshr	v2.16b, v2.16b, #0x7
                	and	v2.16b, v2.16b, v0.16b
                	eor	v28.16b, v28.16b, v2.16b
-               	add	x11, x1, x9
-               	ldr	q2, [x11]
+               	ldr	q2, [x1, x9]
                	eor	v21.16b, v21.16b, v2.16b
                	eor	v2.16b, v28.16b, v2.16b
                	shl	v28.16b, v1.16b, #0x1
                	sshr	v1.16b, v1.16b, #0x7
                	and	v1.16b, v1.16b, v0.16b
                	eor	v28.16b, v28.16b, v1.16b
-               	add	x1, x1, x10
-               	ldr	q1, [x1]
+               	ldr	q1, [x1, x10]
                	eor	v20.16b, v20.16b, v1.16b
                	eor	v1.16b, v28.16b, v1.16b
                	sub	x0, x0, #0x1

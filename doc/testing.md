@@ -385,6 +385,16 @@ separate the effect of SIMD from other loop optimizations. The Linux
 x86-64 frontend job reports these times and fails on a build, execution
 or checksum error. Times have no pass threshold.
 
+To inspect the stencil without running it, use `-S` with either target.
+The inner loop should have packed double operations such as `fmul` and
+`fadd` on `.2d` lanes on AArch64, or `vmulpd` and `vaddpd` on x86-64.
+Scalar instructions can still appear in the remainder and checksum loops.
+
+```sh
+target/release/badc -O -ffp-contract=off --target=linux-aarch64 -S tests/perf/fortran/stencil.f90 -o target/stencil-arm64.s
+target/release/badc -O -ffp-contract=off --target=linux-x64 -S tests/perf/fortran/stencil.f90 -o target/stencil-x64.s
+```
+
 ### Building the compiler crates
 
 The table gives elapsed seconds for one run on a shared macOS ARM64 host

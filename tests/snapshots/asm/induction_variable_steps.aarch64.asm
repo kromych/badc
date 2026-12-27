@@ -242,8 +242,7 @@ Disassembly of section .text:
                	movi	v3.4s, #0x32
                	mul	v4.4s, v0.4s, v2.4s
                	sub	v4.4s, v4.4s, v3.4s
-               	add	x3, x2, x0
-               	str	q4, [x3]
+               	str	q4, [x2, x0]
                	add	v0.4s, v0.4s, v1.4s
                	add	x0, x0, #0x10
                	cmp	x0, x1
@@ -297,8 +296,7 @@ Disassembly of section .text:
                	mul	v5.16b, v0.16b, v2.16b
                	add	v5.16b, v5.16b, v3.16b
                	and	v5.16b, v5.16b, v4.16b
-               	add	x5, x4, x1
-               	str	q5, [x5]
+               	str	q5, [x4, x1]
                	add	v0.16b, v0.16b, v1.16b
                	add	x1, x1, #0x10
                	cmp	x1, x0
@@ -463,8 +461,7 @@ Disassembly of section .text:
                	mul	v5.4s, v0.4s, v2.4s
                	and	v5.16b, v5.16b, v3.16b
                	sub	v5.4s, v5.4s, v4.4s
-               	add	x3, x2, x0
-               	str	q5, [x3]
+               	str	q5, [x2, x0]
                	add	v0.4s, v0.4s, v1.4s
                	add	x0, x0, #0x10
                	cmp	x0, x1

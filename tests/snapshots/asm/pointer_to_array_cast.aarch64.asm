@@ -38,8 +38,7 @@ Disassembly of section .text:
                	movi	v1.8h, #0x8
                	movi	v2.8h, #0x3
                	mul	v3.8h, v0.8h, v2.8h
-               	add	x3, x2, x0
-               	str	q3, [x3]
+               	str	q3, [x2, x0]
                	add	v0.8h, v0.8h, v1.8h
                	add	x0, x0, #0x10
                	cmp	x0, x1

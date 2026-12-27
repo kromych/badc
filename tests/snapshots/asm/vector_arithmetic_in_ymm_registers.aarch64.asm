@@ -366,12 +366,10 @@ Disassembly of section .text:
                	movi	v5.16b, #0x7f
                	mul	v6.16b, v0.16b, v2.16b
                	sub	v6.16b, v6.16b, v3.16b
-               	add	x4, x2, x0
-               	str	q6, [x4]
+               	str	q6, [x2, x0]
                	mul	v6.16b, v0.16b, v4.16b
                	sub	v6.16b, v5.16b, v6.16b
-               	add	x4, x3, x0
-               	str	q6, [x4]
+               	str	q6, [x3, x0]
                	add	v0.16b, v0.16b, v1.16b
                	add	x0, x0, #0x10
                	cmp	x0, x1

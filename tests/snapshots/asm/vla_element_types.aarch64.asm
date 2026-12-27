@@ -65,8 +65,7 @@ Disassembly of section .text:
                	mul	x9, x7, x10
                	dup	v2.4s, w9
                	add	v3.4s, v2.4s, v0.4s
-               	add	x9, x3, x0
-               	str	q3, [x9]
+               	str	q3, [x3, x0]
                	add	v0.4s, v0.4s, v1.4s
                	add	x0, x0, #0x10
                	cmp	x0, x8
@@ -115,11 +114,9 @@ Disassembly of section .text:
                	orr	x10, x10, x13
                	cbz	x10, <addr>
                	mov	x0, #0x0                // =0
-               	add	x10, x3, x0
-               	ldr	q0, [x10]
+               	ldr	q0, [x3, x0]
                	shl	v0.4s, v0.4s, #0x1
-               	add	x10, x9, x0
-               	str	q0, [x10]
+               	str	q0, [x9, x0]
                	add	x0, x0, #0x10
                	cmp	x0, x8
                	b.ne	<addr>
@@ -239,11 +236,9 @@ Disassembly of section .text:
                	orr	x15, x15, x26
                	cbz	x15, <addr>
                	mov	x0, #0x0                // =0
-               	add	x15, x3, x0
-               	ldr	q0, [x15]
+               	ldr	q0, [x3, x0]
                	neg	v0.4s, v0.4s
-               	add	x15, x13, x0
-               	str	q0, [x15]
+               	str	q0, [x13, x0]
                	add	x0, x0, #0x10
                	cmp	x0, x10
                	b.ne	<addr>
@@ -279,11 +274,9 @@ Disassembly of section .text:
                	orr	x15, x15, x26
                	cbz	x15, <addr>
                	mov	x0, #0x0                // =0
-               	add	x15, x3, x0
-               	ldr	q1, [x15]
+               	ldr	q1, [x3, x0]
                	add	v1.4s, v1.4s, v0.4s
-               	add	x15, x13, x0
-               	str	q1, [x15]
+               	str	q1, [x13, x0]
                	add	x0, x0, #0x10
                	cmp	x0, x10
                	b.ne	<addr>

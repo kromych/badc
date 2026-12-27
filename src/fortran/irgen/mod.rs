@@ -861,6 +861,18 @@ impl<'a> ModuleIrGen<'a> {
                 .types
                 .storage_align_of(&g.ty, g.is_allocatable || g.is_pointer)
                 .max(1) as usize;
+            // Align independent static arrays for full-width vector transfers.
+            // COMMON and EQUIVALENCE keep their specified offsets.
+            let al = if sz >= 64
+                && g.ty.array.is_some()
+                && !g.is_allocatable
+                && !g.is_pointer
+                && g.common_alias.is_none()
+            {
+                al.max(if self.target.is_x86_64() { 32 } else { 16 })
+            } else {
+                al
+            };
             let off = if let Some((cid, off_in_cb)) = g.common_alias {
                 let off = self.common_offsets[cid.0 as usize] + off_in_cb as i64;
                 if let Some(init) = &g.init_bytes {

@@ -2,6 +2,75 @@
 
 use super::*;
 
+#[cfg(all(feature = "optimizer", feature = "std"))]
+#[test]
+fn countdown_column_vectorizes_with_signed_neighbor_indices() {
+    let src = r#"
+module vectors
+contains
+  subroutine column(a, b, n)
+    integer :: n, i
+    real(8) :: a(0:n+1), b(0:n+1)
+    do i = 1, n
+      b(i) = b(i) + (a(i-1) + a(i+1)) * 0.5d0
+    end do
+    if (i /= n+1) stop 1
+  end subroutine
+end module
+program p
+  use vectors
+  integer :: j
+  real(8), save :: a(0:64), b(0:64)
+  do j = 0, 64
+    a(j) = j
+    b(j) = 1.0d0
+  end do
+  call column(a, b, 63)
+  if (b(0) /= 1.0d0 .or. b(64) /= 1.0d0) stop 2
+  do j = 1, 63
+    if (b(j) /= j+1) stop 3
+  end do
+end program
+"#;
+    assert_eq!(run_all(src), 0);
+    for target in [
+        #[cfg(badc_x86_64)]
+        Target::LinuxX64,
+        #[cfg(badc_aarch64)]
+        Target::LinuxAarch64,
+    ] {
+        let opts = CompileOptions::default().with_target(target);
+        let prog = compile_source_with_options(src, &opts).unwrap();
+        let width = if target.is_x86_64() { 32 } else { 16 };
+        assert!(prog.data_align >= width);
+        assert!(
+            prog.data_align_marks
+                .iter()
+                .filter(|&&(offset, align)| { align >= width as i64 && offset % width as i64 == 0 })
+                .count()
+                >= 2
+        );
+        let native = crate::NativeOptions::new()
+            .with_optimize()
+            .with_verify_ssa()
+            .with_inline_cap(0)
+            .with_dump_ssa();
+        let dump = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(
+            usize::MAX,
+            usize::MAX,
+            || {
+                crate::badc_codegen::lower_for(&prog, target, native)
+                    .unwrap()
+                    .ssa_dump
+            },
+        );
+        assert!(
+            dump.contains("VecBinop { op=Fadd, lane=F64"),
+            "{target:?}: {dump}"
+        );
+    }
+}
+
 #[test]
 #[cfg(feature = "std")]
 fn arrays_sections_where_forall_and_allocatable() {

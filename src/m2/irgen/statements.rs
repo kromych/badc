@@ -173,22 +173,40 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
             } => {
                 let start_v = self.emit_expr(start);
                 let end_v = self.emit_expr(end);
-                let limit_slot = self.b.alloc_synthetic_local();
                 let cur_slot = self.b.alloc_synthetic_local();
-                self.b.store_local(limit_slot, end_v, StoreKind::I64);
                 self.b.store_local(cur_slot, start_v, StoreKind::I64);
 
                 let signed = self.types().is_signed_int(*var_ty);
-                let enter_op = match (*step > 0, signed) {
-                    (true, true) => BinOp::Le,
-                    (true, false) => BinOp::Ule,
-                    (false, true) => BinOp::Ge,
-                    (false, false) => BinOp::Uge,
-                };
                 let body_blk = self.b.new_block();
                 let exit = self.b.new_block();
-                let can_enter = self.b.binop(enter_op, start_v, end_v);
-                self.b.branch_zero(can_enter, exit, body_blk);
+                // Only the hidden 64-bit index steps past the last iteration.
+                let max = if signed { i64::MAX } else { u64::MAX as i64 };
+                let count_up = *step == 1
+                    && match self.b.peek_const(end_v, 8) {
+                        Some(v) => v != max,
+                        None => load_kind_for(self.types(), *var_ty) != LoadKind::I64,
+                    };
+                let head = if count_up {
+                    let stop = self.b.binop_imm(BinOp::Add, end_v, 1);
+                    let head = self.b.new_block();
+                    self.b.jmp(head);
+                    self.b.switch_to(head);
+                    let cur = self.b.load_local(cur_slot, LoadKind::I64);
+                    let op = if signed { BinOp::Lt } else { BinOp::Ult };
+                    let more = self.b.binop(op, cur, stop);
+                    self.b.branch_zero(more, exit, body_blk);
+                    Some(head)
+                } else {
+                    let op = match (*step > 0, signed) {
+                        (true, true) => BinOp::Le,
+                        (true, false) => BinOp::Ule,
+                        (false, true) => BinOp::Ge,
+                        (false, false) => BinOp::Uge,
+                    };
+                    let enter = self.b.binop(op, start_v, end_v);
+                    self.b.branch_zero(enter, exit, body_blk);
+                    None
+                };
 
                 self.b.switch_to(body_blk);
                 let cur = self.b.load_local(cur_slot, LoadKind::I64);
@@ -199,20 +217,21 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                         self.b.jmp(exit);
                     } else {
                         let cur = self.b.load_local(cur_slot, LoadKind::I64);
-                        let lim = self.b.load_local(limit_slot, LoadKind::I64);
-                        // Unsigned remaining distance prevents wrap at MAX(T) / MIN(T).
-                        let (rem, abs_step) = if *step > 0 {
-                            (self.b.binop(BinOp::Sub, lim, cur), *step as i64)
-                        } else {
-                            (self.b.binop(BinOp::Sub, cur, lim), (-*step) as i64)
-                        };
-                        let more = self.b.binop_imm(BinOp::Uge, rem, abs_step);
-                        let step_blk = self.b.new_block();
-                        self.b.branch_zero(more, exit, step_blk);
-                        self.b.switch_to(step_blk);
+                        if head.is_none() {
+                            // Unsigned remaining distance prevents wrap at MAX(T) / MIN(T).
+                            let (rem, abs_step) = if *step > 0 {
+                                (self.b.binop(BinOp::Sub, end_v, cur), *step as i64)
+                            } else {
+                                (self.b.binop(BinOp::Sub, cur, end_v), (-*step) as i64)
+                            };
+                            let more = self.b.binop_imm(BinOp::Uge, rem, abs_step);
+                            let step_blk = self.b.new_block();
+                            self.b.branch_zero(more, exit, step_blk);
+                            self.b.switch_to(step_blk);
+                        }
                         let next = self.b.binop_imm(BinOp::Add, cur, *step as i64);
                         self.b.store_local(cur_slot, next, StoreKind::I64);
-                        self.b.jmp(body_blk);
+                        self.b.jmp(head.unwrap_or(body_blk));
                     }
                 }
                 self.b.switch_to(exit);

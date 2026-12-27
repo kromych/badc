@@ -1083,8 +1083,7 @@ Disassembly of section .text:
                	mul	v5.16b, v0.16b, v2.16b
                	add	v5.16b, v5.16b, v3.16b
                	and	v5.16b, v5.16b, v4.16b
-               	add	x3, x2, x0
-               	str	q5, [x3]
+               	str	q5, [x2, x0]
                	add	v0.16b, v0.16b, v1.16b
                	add	x0, x0, #0x10
                	cmp	x0, x1
@@ -1130,8 +1129,7 @@ Disassembly of section .text:
                	mul	v5.16b, v0.16b, v2.16b
                	add	v5.16b, v5.16b, v3.16b
                	and	v5.16b, v5.16b, v4.16b
-               	add	x3, x2, x0
-               	str	q5, [x3]
+               	str	q5, [x2, x0]
                	add	v0.16b, v0.16b, v1.16b
                	add	x0, x0, #0x10
                	cmp	x0, x1
@@ -1229,16 +1227,20 @@ Disassembly of section .text:
                	add	x1, x0, #0x70
                	mov	x0, x21
                	bl	<addr>
-               	mov	x1, #0x50               // =80
-               	add	x2, sp, #0x128
-               	add	x3, sp, #0x1c8
-               	mov	x0, #0x0                // =0
-               	add	x4, x2, x0
-               	ldr	q0, [x4]
-               	add	x4, x3, x0
+               	mov	x5, #0x50               // =80
+               	add	x3, sp, #0x128
+               	add	x4, sp, #0x1c8
+               	mov	x0, #0x10               // =16
+               	ldr	q0, [x3]
                	str	q0, [x4]
-               	add	x0, x0, #0x10
-               	cmp	x0, x1
+               	add	x1, x3, x0
+               	ldr	q0, [x1]
+               	add	x2, x4, x0
+               	str	q0, [x2]
+               	ldr	q0, [x1, #0x10]
+               	str	q0, [x2, #0x10]
+               	add	x0, x0, #0x20
+               	cmp	x0, x5
                	b.ne	<addr>
                	add	x20, sp, #0x1c8
                	mov	x0, x20
@@ -1262,15 +1264,19 @@ Disassembly of section .text:
                	b.lt	<addr>
                	mov	x22, #0x0               // =0
                	add	x21, sp, #0x218
-               	mov	x1, #0x50               // =80
-               	add	x2, sp, #0x128
-               	mov	x0, #0x0                // =0
-               	add	x3, x2, x0
+               	mov	x4, #0x50               // =80
+               	add	x3, sp, #0x128
+               	mov	x0, #0x10               // =16
                	ldr	q0, [x3]
-               	add	x3, x21, x0
-               	str	q0, [x3]
-               	add	x0, x0, #0x10
-               	cmp	x0, x1
+               	str	q0, [x21]
+               	add	x1, x3, x0
+               	ldr	q0, [x1]
+               	add	x2, x21, x0
+               	str	q0, [x2]
+               	ldr	q0, [x1, #0x10]
+               	str	q0, [x2, #0x10]
+               	add	x0, x0, #0x20
+               	cmp	x0, x4
                	b.ne	<addr>
                	add	x23, sp, #0x268
                	mov	x0, x21

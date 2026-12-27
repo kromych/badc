@@ -304,6 +304,8 @@ fn byte_register_offset_forms() {
     assert_eq!(enc_ldrb_reg(r(30), r(29), r(17), lsl).word, 0x3871_6BBE);
     assert_eq!(enc_ldrsb_reg(r(9), r(16), r(28), lsl).word, 0x38BC_6A09);
     assert_eq!(enc_strb_reg(r(21), r(3), r(15), lsl).word, 0x382F_6875);
+    assert_eq!(enc_q_reg(true, 2, r(10), r(1)).word, 0x3CE1_6942);
+    assert_eq!(enc_q_reg(false, 2, r(6), r(1)).word, 0x3CA1_68C2);
 }
 
 /// The register-offset forms over a word index, every access size with

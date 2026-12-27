@@ -2868,6 +2868,29 @@ mod tests {
         assert_eq!(crate::Vm::new(program).run().expect("run"), 121);
     }
 
+    /// kernel32's comparison of UTF-16 text, and the path of the program with
+    /// more and with less room than it needs.
+    #[test]
+    fn a_windows_program_compares_text_and_knows_its_path() {
+        let src = "int CompareStringOrdinal(const unsigned short *, int, const unsigned short *, int, int);\n\
+                   unsigned GetModuleFileNameW(void *, unsigned short *, unsigned);\n\
+                   unsigned GetLastError(void);\n\
+                   int main(void) {\n\
+                       unsigned short a[] = {'P', 'a', 0xe9, 0}, b[] = {'p', 'A', 0xc9, 'x'}, to[8];\n\
+                       if (CompareStringOrdinal(a, -1, b, 3, 1) != 2) return 1;\n\
+                       if (CompareStringOrdinal(a, 3, b, 3, 0) != 1) return 2;\n\
+                       if (CompareStringOrdinal(b, 4, a, -1, 1) != 3) return 3;\n\
+                       if (GetModuleFileNameW(0, to, 8) != 6 || to[5] != 'c' || to[6]) return 4;\n\
+                       if (GetLastError() != 0) return 5;\n\
+                       if (GetModuleFileNameW(0, to, 3) != 3 || to[1] != 'r' || to[2]) return 6;\n\
+                       if (GetLastError() != 122) return 7;\n\
+                       return GetModuleFileNameW(a, to, 8) != 0;\n\
+                   }\n";
+        let program = Compiler::new(src.to_string()).compile().expect("compile");
+        let vm = crate::Vm::new(program).with_args(["prog.c"].map(String::from));
+        assert_eq!(vm.run().expect("run"), 0);
+    }
+
     #[cfg(feature = "headers")]
     #[test]
     fn a_read_only_host_reports_filesystem_errors_without_stopping_the_vm() {

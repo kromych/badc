@@ -660,7 +660,7 @@ fn status() -> i32 {
     assert_eq!(pb.file_name().and_then(|s| s.to_str()), Some("badc.rs"));
     assert_eq!(pb.extension().and_then(|s| s.to_str()), Some("rs"));
     assert_eq!(pb.file_stem().and_then(|s| s.to_str()), Some("badc"));
-    assert_eq!(pb.parent().and_then(|p| p.to_str()), Some("/usr/local/bin"));
+    assert_eq!(pb.parent(), Some(std::path::Path::new("/usr/local/bin")));
     let mut pmap: HashMap<PathBuf, i32> = HashMap::new();
     pmap.insert(PathBuf::from("foo/bar"), 55);
     assert_eq!(pmap.get(Path::new(&"foo/bar")), Some(&55));

@@ -2480,7 +2480,6 @@ use std::cell::{Cell, UnsafeCell};
 use std::io::{IoSlice, IoSliceMut};
 use std::mem::{align_of, size_of, transmute, MaybeUninit};
 use std::num::{NonZeroI64, NonZeroU32, NonZeroU8};
-use std::os::fd::{BorrowedFd, OwnedFd};
 use std::ptr::NonNull;
 
 trait Foo {
@@ -2522,6 +2521,16 @@ extern "C" fn add_wrap(a: WrapF64, b: SingleVarTransparent) -> WrapF64 {
     WrapF64((), a.1 + (iv as f64), [])
 }
 
+#[cfg(unix)]
+fn descriptors() {
+    use std::os::fd::{BorrowedFd, OwnedFd};
+    assert_eq!(size_of::<Option<OwnedFd>>(), 4);
+    let none: Option<BorrowedFd> = None;
+    let some = Some(unsafe { BorrowedFd::borrow_raw(0) });
+    let bits = unsafe { transmute::<[Option<BorrowedFd>; 2], [i32; 2]>([none, some]) };
+    assert_eq!(bits, [-1, 0]);
+}
+
 fn main() -> std::process::ExitCode { (status() as u8).into() }
 fn status() -> i32 {
     // Niche optimization sizes for guaranteed NPO types.
@@ -2533,23 +2542,17 @@ fn status() -> i32 {
     assert_eq!(size_of::<Option<NonZeroU8>>(), 1);
     assert_eq!(size_of::<Option<NonZeroU32>>(), 4);
     assert_eq!(size_of::<Option<NonZeroI64>>(), 8);
-    assert_eq!(size_of::<Option<OwnedFd>>(), 4);
-    assert_eq!(size_of::<Option<BorrowedFd>>(), 4);
+    #[cfg(unix)]
+    descriptors();
     assert_eq!(size_of::<Option<Box<dyn Foo>>>(), 16);
     assert_eq!(size_of::<Option<&[u8]>>(), 16);
     assert_eq!(size_of::<Option<&str>>(), 16);
     assert_eq!(size_of::<Option<Option<NonZeroU8>>>(), 2);
 
-    // Exact niche bit-patterns: 0 for NonNull/NonZero, -1 for OwnedFd/BorrowedFd.
+    // The bits of `None` are those that the type itself does not have.
     let none_nz: Option<NonZeroU32> = None;
     let raw_nz: u32 = unsafe { transmute(none_nz) };
     assert_eq!(raw_nz, 0);
-    let none_bfd: Option<BorrowedFd> = None;
-    let raw_bfd: i32 = unsafe { transmute(none_bfd) };
-    assert_eq!(raw_bfd, -1);
-    let some_bfd: Option<BorrowedFd> = Some(unsafe { BorrowedFd::borrow_raw(0) });
-    let raw_some_bfd: i32 = unsafe { transmute(some_bfd) };
-    assert_eq!(raw_some_bfd, 0);
 
     // Niche suppression inside interior-mutability / uninit wrappers.
     assert!(size_of::<Option<UnsafeCell<NonZeroU8>>>() > 1);

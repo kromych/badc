@@ -75,7 +75,7 @@ pub(crate) struct Lowerer<'a> {
     extended: HashSet<Key>,
     /// Whether the code is the value of a constant or a static, which is evaluated once.
     in_constant: bool,
-    /// The function, if this is an instance with [`Demands::Checked`].
+    /// The function, if this is an instance with `Demands::Checked`.
     checked: Option<DefId>,
 }
 

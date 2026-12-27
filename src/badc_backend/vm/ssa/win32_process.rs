@@ -12,6 +12,7 @@ use super::win32::fd_of;
 use super::{Memory, host_index};
 
 pub(super) const NAMES: &[&str] = &[
+    "CompareStringOrdinal",
     "CreateThread",
     "FlsAlloc",
     "FlsGetValue",
@@ -25,6 +26,7 @@ pub(super) const NAMES: &[&str] = &[
     "GetCurrentThread",
     "GetEnvironmentVariableW",
     "GetLastError",
+    "GetModuleFileNameW",
     "GetSystemInfo",
     "GetSystemTimeAsFileTime",
     "GetSystemTimePreciseAsFileTime",
@@ -44,6 +46,8 @@ const ERROR_ACCESS_DENIED: u32 = 5;
 const ERROR_INVALID_HANDLE: u32 = 6;
 const ERROR_NOT_ENOUGH_MEMORY: u32 = 8;
 const ERROR_INVALID_PARAMETER: u32 = 87;
+const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+const ERROR_MOD_NOT_FOUND: u32 = 126;
 const ERROR_ENVVAR_NOT_FOUND: u32 = 203;
 const ERROR_MR_MID_NOT_FOUND: u32 = 317;
 const ERROR_TIMEOUT: u32 = 1460;
@@ -91,6 +95,28 @@ fn wide(mem: &Memory, addr: usize) -> Result<String, C5Error> {
     }
 }
 
+/// The UTF-16 text at `addr` with `len` units, or up to a zero if that is
+/// negative.
+fn units(mem: &Memory, addr: usize, len: i32) -> Result<Vec<u16>, C5Error> {
+    let Ok(len) = usize::try_from(len) else {
+        return Ok(wide(mem, addr)?.encode_utf16().collect());
+    };
+    let bytes = mem.read_bytes(addr, 2 * len)?;
+    let (units, _) = bytes.as_chunks::<2>();
+    Ok(units.iter().map(|&u| u16::from_le_bytes(u)).collect())
+}
+
+/// The capital letter for `unit`, if that is one unit as well.
+fn capital(unit: u16) -> u16 {
+    let mut upper = char::from_u32(unit.into())
+        .into_iter()
+        .flat_map(char::to_uppercase);
+    match (upper.next(), upper.next()) {
+        (Some(c), None) => u16::try_from(u32::from(c)).unwrap_or(unit),
+        _ => unit,
+    }
+}
+
 pub(super) fn call<H: Host>(
     name: &str,
     args: &[i64],
@@ -126,6 +152,33 @@ fn run<H: Host>(name: &str, args: &[i64], mem: &mut Memory, host: &mut H) -> Res
             let at = mem.install_cstring(&[&bytes[..], &[0]].concat()) as i64;
             mem.process.command_line = Some(at);
             Ok(at)
+        }
+        "CompareStringOrdinal" => {
+            let mut a = units(mem, address(0)?, arg(1)? as i32)?;
+            let mut b = units(mem, address(2)?, arg(3)? as i32)?;
+            if number(4)? != 0 {
+                a.iter_mut().chain(&mut b).for_each(|u| *u = capital(*u));
+            }
+            // CSTR_LESS_THAN, CSTR_EQUAL, or CSTR_GREATER_THAN.
+            Ok(a.cmp(&b) as i64 + 2)
+        }
+        "GetModuleFileNameW" => {
+            if arg(0)? != 0 {
+                return fail(mem, ERROR_MOD_NOT_FOUND);
+            }
+            let program = mem.process.args.first().cloned().unwrap_or_default();
+            let mut path: Vec<u16> = program.encode_utf16().chain([0]).collect();
+            let room = number(2)? as usize;
+            let is_cut = path.len() > room;
+            if is_cut {
+                path.truncate(room);
+                path.pop();
+                path.push(0);
+            }
+            mem.process.last_error = if is_cut { ERROR_INSUFFICIENT_BUFFER } else { 0 };
+            let bytes: Vec<u8> = path.iter().flat_map(|u| u.to_le_bytes()).collect();
+            mem.write_checked(address(1)?, &bytes)?;
+            Ok(if is_cut { room } else { path.len() - 1 } as i64)
         }
         "GetConsoleMode" => fail(mem, ERROR_INVALID_HANDLE),
         "GetConsoleOutputCP" => Ok(65001),

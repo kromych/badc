@@ -160,7 +160,8 @@ fn main() {
 
     let start = Instant::now();
     assert_eq!((start + Duration::from_secs(5)).duration_since(start), Duration::from_secs(5));
-    assert_eq!(start.checked_duration_since(start + ns), None);
+    // Windows takes times that are closer than its clock tells for the same one.
+    assert_eq!(start.checked_duration_since(start + Duration::from_secs(1)), None);
     let before = UNIX_EPOCH - Duration::from_millis(1500);
     assert_eq!(UNIX_EPOCH.duration_since(before).unwrap(), Duration::from_millis(1500));
     assert_eq!(before.duration_since(UNIX_EPOCH).unwrap_err().duration(), Duration::from_millis(1500));

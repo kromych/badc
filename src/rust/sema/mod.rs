@@ -232,7 +232,7 @@ pub(crate) struct Sema {
     pub(crate) modules: Vec<ModuleScope>,
     pub(crate) fn_sigs: Vec<FnSig>,
     pub(crate) track_caller_fns: BTreeSet<FnId>,
-    /// The instances with [`Demands::Checked`].
+    /// The instances with `Demands::Checked`.
     pub(crate) checked_fns: BTreeSet<FnId>,
     /// Library functions with `#[rustc_inherit_overflow_checks]`.
     inherit_overflow_fns: BTreeSet<FnId>,

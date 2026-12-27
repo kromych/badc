@@ -1267,7 +1267,7 @@ fn status() -> i32 {
     assert_eq!(fp(41), 42);
 
     let p = resolve_into_path(Path::new("rel"));
-    assert_eq!(p.to_str(), Some("/tmp/rel"));
+    assert_eq!(p, Path::new("/tmp/rel"));
     assert_eq!(pick_dir(&None), 1);
     assert_eq!(pick_dir(&Some(PathBuf::from("abcd"))), 4);
 

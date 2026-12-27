@@ -30,9 +30,10 @@ pub fn memory_mib() -> u64 {
     }
     #[cfg(target_os = "linux")]
     {
-        let pages = std::fs::read_to_string("/proc/self/statm").ok();
-        let pages = pages.and_then(|s| s.split_whitespace().nth(1)?.parse::<u64>().ok());
-        pages.unwrap_or(0) * 4096 >> 20
+        let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+        let line = status.lines().find_map(|l| l.strip_prefix("VmRSS:"));
+        let kib = line.and_then(|l| l.split_whitespace().next()?.parse::<u64>().ok());
+        kib.unwrap_or(0) / 1024
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     0

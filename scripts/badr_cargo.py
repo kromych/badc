@@ -1,0 +1,486 @@
+#!/usr/bin/env python3
+"""Build a target of a Cargo package with badc's Rust frontend.
+
+    python3 scripts/badr_cargo.py build --badc badr -p hello --bin hello -o hello
+    python3 scripts/badr_cargo.py test --badc badr -p hello --lib -o hello-tests
+    python3 scripts/badr_cargo.py test --badc badr -p hello --test cli --exe hello=./hello -o cli
+    python3 scripts/badr_cargo.py check --badc badr -p hello --lib
+
+badc compiles a crate and all crates that it depends on from their sources in
+one run. Cargo knows what that takes: `cargo --unit-graph` lists the crates with
+their features, editions, and names for each other, and `cargo check` runs the
+build scripts, whose results it reports as JSON. This script turns both into
+options of badc.
+
+`cargo check` needs rustc, for the build scripts and the checks. It works in a
+target directory of its own (`--target-dir`). With `--record DIR` the script
+writes what Cargo said to DIR and builds nothing; with `--from-record DIR` it
+builds from there without Cargo.
+
+Options after `--` go to badc, before those that the script makes. badc runs in the
+root of the workspace, as rustc does under Cargo.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+LIB_KINDS = {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"}
+
+
+def crate_name(name: str) -> str:
+    return name.replace("-", "_")
+
+
+def package_env(package: dict, target: dict) -> dict[str, str]:
+    """The variables that Cargo sets for the compilation of a crate."""
+    version, _, pre = package["version"].partition("+")[0].partition("-")
+    numbers = (version.split(".") + ["0", "0", "0"])[:3]
+    env = {
+        "CARGO_PKG_VERSION": package["version"],
+        "CARGO_PKG_VERSION_MAJOR": numbers[0],
+        "CARGO_PKG_VERSION_MINOR": numbers[1],
+        "CARGO_PKG_VERSION_PATCH": numbers[2],
+        "CARGO_PKG_VERSION_PRE": pre,
+        "CARGO_PKG_NAME": package["name"],
+        "CARGO_PKG_DESCRIPTION": package.get("description") or "",
+        "CARGO_PKG_AUTHORS": ":".join(package.get("authors") or []),
+        "CARGO_PKG_HOMEPAGE": package.get("homepage") or "",
+        "CARGO_PKG_REPOSITORY": package.get("repository") or "",
+        "CARGO_PKG_LICENSE": package.get("license") or "",
+        "CARGO_PKG_LICENSE_FILE": package.get("license_file") or "",
+        "CARGO_PKG_RUST_VERSION": package.get("rust_version") or "",
+        "CARGO_PKG_README": package.get("readme") or "",
+        "CARGO_CRATE_NAME": crate_name(target["name"]),
+        "CARGO_MANIFEST_DIR": str(Path(package["manifest_path"]).parent),
+        "CARGO_MANIFEST_PATH": package["manifest_path"],
+    }
+    if set(target["kind"]) & {"bin", "example"}:
+        env["CARGO_BIN_NAME"] = target["name"]
+    return env
+
+
+class Scripts:
+    """What the build scripts have reported, by package."""
+
+    def __init__(self, messages: list[dict]) -> None:
+        self.found: dict[str, list[dict]] = {}
+        for message in messages:
+            if message.get("reason") == "build-script-executed":
+                runs = self.found.setdefault(message["package_id"], [])
+                if message not in runs:
+                    runs.append(message)
+
+    def of(self, package_id: str) -> dict:
+        """The last run counts where Cargo ran a script for the host and for the target."""
+        runs = self.found.get(package_id)
+        return runs[-1] if runs else {}
+
+    @staticmethod
+    def link_args(run: dict, is_bin: bool, name: str) -> list[str]:
+        """The arguments for the linker, which the messages do not have."""
+        if not run.get("out_dir"):
+            return []
+        # The name of the file has changed between versions of Cargo.
+        base = Path(run["out_dir"]).parent
+        outputs = [p for p in (base / "output", base / "run" / "stdout") if p.is_file()]
+        if not outputs:
+            return []
+        found = []
+        for line in outputs[0].read_text(errors="replace").splitlines():
+            m = re.match(r"cargo::?rustc-(?:cdylib-)?link-arg(-bins|-bin|-tests|-examples)?=(.*)", line)
+            if not m:
+                continue
+            kind, value = m[1], m[2]
+            if kind == "-bin":
+                wanted, _, value = value.partition("=")
+                if not is_bin or wanted != name:
+                    continue
+            elif kind == "-bins" and not is_bin or kind in ("-tests", "-examples"):
+                continue
+            found.append(value)
+        return found
+
+
+class Plan:
+    """The crates of one build and the options that they need."""
+
+    def __init__(
+        self,
+        graph: dict,
+        packages: dict[str, dict],
+        scripts: Scripts,
+        root: int,
+        workspace: str | None = None,
+    ) -> None:
+        self.units, self.packages, self.scripts, self.root = graph["units"], packages, scripts, root
+        self.workspace = workspace
+        self.crates: list[int] = []
+        seen = {root}
+
+        def visit(index: int) -> None:
+            for dep in self.units[index]["dependencies"]:
+                unit = self.units[dep["index"]]
+                if dep["index"] in seen or unit["mode"] == "run-custom-build":
+                    continue
+                if not set(unit["target"]["kind"]) & LIB_KINDS:
+                    continue
+                seen.add(dep["index"])
+                visit(dep["index"])
+                self.crates.append(dep["index"])
+
+        visit(root)
+        self.keys = self.name_crates()
+
+    def name_crates(self) -> dict[int, str]:
+        """A name for each crate, with the version and a number where several share one."""
+        by_name: dict[str, list[int]] = {}
+        for index in self.crates:
+            name = crate_name(self.units[index]["target"]["name"])
+            by_name.setdefault(name, []).append(index)
+        keys = {}
+        for name, indexes in by_name.items():
+            if len(indexes) == 1:
+                keys[indexes[0]] = name
+                continue
+            taken: dict[str, int] = {}
+            for index in indexes:
+                version = self.package(index)["version"]
+                key = f"{name}__v{re.sub(r'[^0-9A-Za-z]', '_', version)}"
+                taken[key] = taken.get(key, 0) + 1
+                keys[index] = key if taken[key] == 1 else f"{key}_{taken[key]}"
+        return keys
+
+    def package(self, index: int) -> dict:
+        return self.packages[self.units[index]["pkg_id"]]
+
+    def source(self, index: int) -> str:
+        """The root file of a crate. Cargo names those in the workspace relative to its
+        directory, in which it runs the compiler, so that `file!()` and panics do as well."""
+        path = Path(self.units[index]["target"]["src_path"])
+        if self.workspace and path.is_relative_to(self.workspace):
+            return str(path.relative_to(self.workspace))
+        return str(path)
+
+    def cfgs(self, index: int) -> list[str]:
+        unit = self.units[index]
+        features = [f'feature="{name}"' for name in unit["features"]]
+        return features + list(self.scripts.of(unit["pkg_id"]).get("cfgs", []))
+
+    def env(self, index: int) -> dict[str, str]:
+        unit = self.units[index]
+        env = package_env(self.package(index), unit["target"])
+        run = self.scripts.of(unit["pkg_id"])
+        if run.get("out_dir"):
+            env["OUT_DIR"] = run["out_dir"]
+        env.update(dict(run.get("env", [])))
+        return env
+
+    def dependencies(self, index: int) -> list[tuple[str, str]]:
+        """The names that a crate has for others, with their keys."""
+        found = []
+        for dep in self.units[index]["dependencies"]:
+            if dep["index"] in self.keys:
+                found.append((dep["extern_crate_name"], self.keys[dep["index"]]))
+        return found
+
+    def options(self) -> list[str]:
+        args: list[str] = []
+        for index in self.crates:
+            unit, key = self.units[index], self.keys[index]
+            args += ["--extern", f"{key}={self.source(index)}"]
+            args += ["--extern-edition", f"{key}:{unit['target']['edition']}"]
+            for cfg in self.cfgs(index):
+                args += ["--extern-cfg", f"{key}:{cfg}"]
+            for name, value in self.env(index).items():
+                args += ["--extern-env", f"{key}:{name}={value}"]
+            args += self.names(key, index)
+        unit = self.units[self.root]
+        args += self.names("", self.root)
+        args += ["--edition", unit["target"]["edition"]]
+        args += ["--crate-name", crate_name(unit["target"]["name"])]
+        for cfg in self.cfgs(self.root):
+            args += ["--cfg", cfg]
+        return args
+
+    def names(self, key: str, index: int) -> list[str]:
+        dependencies = self.dependencies(index)
+        args = ["--extern-deps", f"{key}:{','.join(name for name, _ in dependencies)}"]
+        for name, other in dependencies:
+            if name != other:
+                args += ["--extern-dep", f"{key}:{name}={other}"]
+        return args
+
+    def link_options(self) -> list[str]:
+        paths: list[str] = []
+        libs: list[str] = []
+        extra: list[str] = []
+        root = self.units[self.root]
+        packages = [self.units[i]["pkg_id"] for i in [*self.crates, self.root]]
+        for package_id in dict.fromkeys(packages):
+            run = self.scripts.of(package_id)
+            for path in run.get("linked_paths", []):
+                kind, separator, rest = path.partition("=")
+                option = "-F" if separator and kind == "framework" else "-L"
+                paths.append(option + (rest if separator else path))
+            for lib in run.get("linked_libs", []):
+                kind, separator, name = lib.partition("=")
+                kind, name = (kind, name) if separator else ("dylib", lib)
+                name = name.partition(":")[2] or name
+                if kind == "framework":
+                    libs += ["-framework", name]
+                else:
+                    libs.append(f"-l{name}")
+        is_bin = "bin" in root["target"]["kind"]
+        for argument in Scripts.link_args(self.scripts.of(root["pkg_id"]), is_bin, root["target"]["name"]):
+            extra += ["-Wl," + argument] if not argument.startswith("-Wl,") else [argument]
+        return [*dict.fromkeys(paths), *unique_libs(libs), *extra]
+
+    def profile_options(self) -> list[str]:
+        profile = self.units[self.root]["profile"]
+        args = [] if str(profile["opt_level"]) == "0" else ["-O"]
+        is_checked = profile["debug_assertions"] or profile["overflow_checks"]
+        args.append("--rust-debug-assertions" if is_checked else "--rust-no-debug-assertions")
+        if profile["panic"] == "abort":
+            args.append("--rust-panic=abort")
+        return args
+
+
+def unique_libs(libs: list[str]) -> list[str]:
+    """Each library once, a framework with its option."""
+    found: list[str] = []
+    seen = set()
+    words = iter(libs)
+    for word in words:
+        entry = [word, next(words)] if word == "-framework" else [word]
+        if tuple(entry) not in seen:
+            seen.add(tuple(entry))
+            found += entry
+    return found
+
+
+def quoted(argument: str) -> str:
+    """An argument as response files quote it."""
+    return '"' + argument.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def feature_flags(args: argparse.Namespace) -> list[str]:
+    flags = ["--features", args.features] if args.features else []
+    flags += ["--no-default-features"] * args.no_default_features
+    return flags + ["--all-features"] * args.all_features
+
+
+def selection(args: argparse.Namespace) -> list[str]:
+    flags = ["--manifest-path", args.manifest_path] if args.manifest_path else []
+    if args.package:
+        flags += ["-p", args.package]
+    for kind in ("bin", "test", "example"):
+        if getattr(args, kind):
+            flags += [f"--{kind}", getattr(args, kind)]
+    if args.lib:
+        flags.append("--lib")
+    flags += feature_flags(args)
+    if args.profile:
+        flags += ["--profile", args.profile]
+    if args.cargo_target:
+        flags += ["--target", args.cargo_target]
+    return flags + ["--locked"] * (not args.unlocked) + ["--offline"] * args.offline
+
+
+def ask_cargo(args: argparse.Namespace) -> dict:
+    """The unit graph, the packages, and the results of the build scripts."""
+    flags = selection(args)
+    env = dict(os.environ)
+    if args.target_dir:
+        env["CARGO_TARGET_DIR"] = str(Path(args.target_dir).resolve())
+    command = "test" if args.action == "test" else "build"
+
+    def run(cmd: list[str], extra: dict[str, str]) -> str:
+        done = subprocess.run(cmd, env={**env, **extra}, stdout=subprocess.PIPE, text=True)
+        if done.returncode:
+            sys.exit(f"badr_cargo: `{' '.join(cmd)}` failed")
+        return done.stdout
+
+    # The graph is an unstable option, which changes nothing that is built.
+    graph = run(["cargo", command, "--unit-graph", "-Zunstable-options", *flags], {"RUSTC_BOOTSTRAP": "1"})
+    metadata = ["cargo", "metadata", "--format-version", "1", *feature_flags(args)]
+    if args.manifest_path:
+        metadata += ["--manifest-path", args.manifest_path]
+    metadata += ["--locked"] * (not args.unlocked) + ["--offline"] * args.offline
+    described = json.loads(run(metadata, {}))
+    tests = ["--profile", "test"] if command == "test" and not args.profile else []
+    checked = run(["cargo", "check", "--message-format=json", *flags, *tests], {})
+    messages = [json.loads(line) for line in checked.splitlines() if line.startswith("{")]
+    kept = [m for m in messages if m.get("reason") == "build-script-executed"]
+    return {
+        "graph": json.loads(graph),
+        "packages": described["packages"],
+        "workspace": described["workspace_root"],
+        "messages": kept,
+    }
+
+
+def find_root(graph: dict, args: argparse.Namespace, packages: dict[str, dict]) -> int:
+    """The unit to build: the only root that is asked for."""
+    found = []
+    for index in graph["roots"]:
+        unit = graph["units"][index]
+        kinds, name = set(unit["target"]["kind"]), unit["target"]["name"]
+        wanted = [
+            args.bin and "bin" in kinds and name == args.bin,
+            args.test and "test" in kinds and name == args.test,
+            args.example and "example" in kinds and name == args.example,
+            args.lib and bool(kinds & LIB_KINDS),
+            not (args.bin or args.test or args.example or args.lib),
+        ]
+        is_mode = unit["mode"] == ("test" if args.action == "test" else "build")
+        if any(wanted) and is_mode and (not args.package or packages[unit["pkg_id"]]["name"] == args.package):
+            found.append(index)
+    if len(found) != 1:
+        names = [graph["units"][i]["target"]["name"] for i in found or graph["roots"]]
+        sys.exit(f"badr_cargo: name one target, of: {', '.join(names)}")
+    return found[0]
+
+
+def build(args: argparse.Namespace, record: dict) -> int:
+    packages = {p["id"]: p for p in record["packages"]}
+    root = find_root(record["graph"], args, packages)
+    workspace = record.get("workspace")
+    plan = Plan(record["graph"], packages, Scripts(record["messages"]), root, workspace)
+    unit = plan.units[root]
+    options = [*args.badc_options, *plan.profile_options()]
+    if args.target:
+        options.append(f"--target={args.target}")
+    if args.action == "test":
+        options.append("--rust-test")
+    if args.action == "check":
+        options.append("-fsyntax-only")
+    if args.out:
+        options += ["-o", str(Path(args.out).resolve())]
+    options += [*plan.options(), plan.source(root)]
+    if args.action != "check" and "-c" not in args.badc_options:
+        options += plan.link_options()
+    env = {**os.environ, **plan.env(root)}
+    if "test" in unit["target"]["kind"]:
+        env["CARGO_TARGET_TMPDIR"] = tempfile.gettempdir()
+    for exe in args.exe:
+        name, _, path = exe.partition("=")
+        env[f"CARGO_BIN_EXE_{name}"] = str(Path(path).resolve())
+    badc = str(Path(args.badc).resolve()) if os.path.dirname(args.badc) else args.badc
+    with tempfile.NamedTemporaryFile("w", suffix=".rsp", delete=False) as file:
+        file.write("\n".join(map(quoted, options)) + "\n")
+    if args.keep:
+        Path(args.keep).write_text(Path(file.name).read_text())
+    if args.verbose:
+        print(f"badr_cargo: {len(plan.crates)} crates, options in {args.keep or file.name}", file=sys.stderr)
+    try:
+        return subprocess.run([badc, f"@{file.name}"], env=env, cwd=workspace).returncode
+    finally:
+        os.unlink(file.name)
+
+
+def self_test() -> None:
+    def unit(name: str, kind: str, deps: list[tuple[int, str]], mode: str = "build", version: str = "1.0.0") -> dict:
+        target = {"kind": [kind], "name": name, "src_path": f"/{name}-{version}.rs", "edition": "2021"}
+        dependencies = [{"index": i, "extern_crate_name": n} for i, n in deps]
+        profile = {"opt_level": "3", "debug_assertions": False, "overflow_checks": False, "panic": "abort"}
+        return {"pkg_id": f"{name} {version}", "target": target, "features": ["std"], "mode": mode,
+                "dependencies": dependencies, "profile": profile}
+
+    units = [
+        unit("app", "bin", [(1, "a_b"), (2, "old"), (4, "build_script_build")]),
+        unit("a-b", "lib", [(3, "c")]),
+        unit("c", "lib", [], version="0.1.0"),
+        unit("c", "lib", [], version="0.2.0"),
+        unit("app", "custom-build", [], mode="run-custom-build"),
+    ]
+    packages = {
+        u["pkg_id"]: {"name": u["target"]["name"], "version": u["pkg_id"].split()[1], "manifest_path": "/m/Cargo.toml"}
+        for u in units
+    }
+    message = {
+        "reason": "build-script-executed", "package_id": "app 1.0.0", "cfgs": ["fast"], "env": [["K", "a\nb"]],
+        "linked_libs": ["static=z", "framework=Metal", "static=z"], "linked_paths": ["native=/lib", "/other"], "out_dir": "",
+    }
+    plan = Plan({"units": units, "roots": [0]}, packages, Scripts([message]), 0)
+    assert plan.source(1) == str(Path("/a-b-1.0.0.rs"))
+    within = Plan({"units": units, "roots": [0]}, packages, Scripts([]), 0, str(Path("/")))
+    assert within.source(1) == "a-b-1.0.0.rs"
+    options = plan.options()
+    text = " ".join(options)
+    assert "--extern c__v0_1_0=/c-0.1.0.rs" in text and "--extern a_b=/a-b-1.0.0.rs" in text, text
+    assert "--extern-deps a_b:c --extern-dep a_b:c=c__v0_2_0" in text, text
+    assert "--extern-deps :a_b,old --extern-dep :old=c__v0_1_0" in text, text
+    assert '--cfg feature="std" --cfg fast' in text, text
+    assert plan.env(0)["K"] == "a\nb" and "OUT_DIR" not in plan.env(0)
+    assert plan.link_options() == ["-L/lib", "-L/other", "-lz", "-framework", "Metal"]
+    assert plan.profile_options() == ["-O", "--rust-no-debug-assertions", "--rust-panic=abort"]
+    assert quoted('a "b" \\') == '"a \\"b\\" \\\\"'
+    for name in ("output", "run/stdout"):
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / name
+            output.parent.mkdir(exist_ok=True)
+            output.write_text("cargo::rustc-link-arg=-x\ncargo:rustc-link-arg-bin=app=-y\nother\n")
+            run = {"out_dir": f"{folder}/out"}
+            assert Scripts.link_args(run, True, "app") == ["-x", "-y"]
+            assert Scripts.link_args(run, False, "app") == ["-x"]
+
+
+def main() -> int:
+    if sys.argv[1:] == ["--self-test"]:
+        self_test()
+        return 0
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("action", choices=["build", "test", "check"])
+    parser.add_argument("--badc", default="badr", help="the compiler, with the Rust frontend")
+    parser.add_argument("--manifest-path")
+    parser.add_argument("-p", "--package")
+    parser.add_argument("--lib", action="store_true")
+    parser.add_argument("--bin")
+    parser.add_argument("--test")
+    parser.add_argument("--example")
+    parser.add_argument("--features")
+    parser.add_argument("--no-default-features", action="store_true")
+    parser.add_argument("--all-features", action="store_true")
+    parser.add_argument("--profile")
+    parser.add_argument("--target", help="badc's name of the target, such as linux-x64")
+    parser.add_argument("--cargo-target", help="Cargo's name of the target")
+    parser.add_argument("--target-dir", help="Cargo's directory for the build scripts and the checks")
+    parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--unlocked", action="store_true", help="let Cargo change Cargo.lock")
+    parser.add_argument("--record", help="write what Cargo says to this directory")
+    parser.add_argument("--from-record", help="read it from there instead of asking Cargo")
+    parser.add_argument("--keep", help="write the options for badc to this file")
+    parser.add_argument(
+        "--exe",
+        action="append",
+        default=[],
+        metavar="NAME=PATH",
+        help="a program of the package, for its integration tests",
+    )
+    parser.add_argument("-o", dest="out")
+    parser.add_argument("-v", "--verbose", action="store_true")
+    argv = sys.argv[1:]
+    split = argv.index("--") if "--" in argv else len(argv)
+    args = parser.parse_args(argv[:split])
+    args.badc_options = argv[split + 1 :]
+    if args.from_record:
+        record = json.loads((Path(args.from_record) / "cargo.json").read_text())
+    else:
+        record = ask_cargo(args)
+    if args.record:
+        Path(args.record).mkdir(parents=True, exist_ok=True)
+        (Path(args.record) / "cargo.json").write_text(json.dumps(record))
+        return 0
+    return build(args, record)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -20,6 +20,14 @@ badc --rust-test util/src/lib.rs -o util-tests && ./util-tests
 `--extern-cfg`, and `--extern-env`. `--extern-deps` says which crates a
 dependency can name; without it, a crate can name all of them.
 
+`scripts/badr_cargo.py` does that for the packages of Cargo: it asks Cargo for the
+crates of a target and for the results of their build scripts, and runs badc once.
+
+```sh
+python3 scripts/badr_cargo.py build --badc badr -p hello --bin hello -o hello
+python3 scripts/badr_cargo.py test --badc badr -p hello --lib -o hello-tests
+```
+
 Procedural macros are built without optimization, as Cargo builds them. In a
 program with thousands of macro calls `--rust-optimize-macros` saves about 40% of
 the time to parse; each crate of macros takes about twice as long to build, once.
@@ -134,16 +142,12 @@ With the feature `codegen_test` there are aids for work on the checks:
 
 ## What is missing
 
-- **Errors that rustc reports and badc does not.** Among them: generic parameters
-  with the name of an outer one (E0403), ambiguous names (E0659), calls of functions
-  that are not `const` in constants, bounds that a generic associated type has to
-  repeat, language features without their feature gate (E0658), and all lints. The
-  value of a constant for which `unsafe` code has made bytes that its type does not
-  allow is not an error, and the borrows of a `#[thread_local]` static do not end with
-  the thread. Errors in the declarations of a dependency are not reported either.
-- **Library.** Allocator parameters of collections, backtraces, and the vector
+- **Errors that rustc reports and badc does not.** Among them: all lints, unstable
+  functions of the library without their feature (E0658), and generic parameters in
+  the constants of types. The borrows of a `#[thread_local]` static do not end with the
+  thread. Errors in the declarations of a dependency are not reported either.
+- **Library.** Allocator parameters of collections, backtraces, and most of the vector
   functions of x86-64.
-- **`gen` blocks** run to their end when they are created.
-
-[The log of the bring-up](../../doc/rust-frontend-progress.md) describes earlier designs,
-among them a type checker that no longer exists.
+- **Identifiers** are not normalized: two spellings of a letter with an accent are two
+  names.
+- **Targets.** There is no code for WebAssembly.

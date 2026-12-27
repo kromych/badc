@@ -219,22 +219,27 @@ def main() -> int:
     if cpu not in allowed:
         parser.error(f"CPU {cpu} not available")
     print(f"{platform.machine()} CPU {cpu}, median of {args.trials} runs after one warm-up")
-    print("language  kernel           compiler   badc ms    ref ms  badc/ref")
     names = args.only or (list(LIBRARIES) if args.libraries else list(CASES))
     if any((name in LIBRARIES) != args.libraries for name in names):
         parser.error("run C library drivers separately with --libraries")
     with tempfile.TemporaryDirectory() as tmp:
         vendor = build_libraries(Path(tmp)) if args.libraries else None
-        return run(args, names, cpu, vendor)
+        clock, spinner, restore = perf.hold_clock(cpu)
+        try:
+            print(clock, flush=True)
+            print("language  kernel           compiler   badc ms    ref ms  badc/ref")
+            return run(args, names, cpu, vendor, clock)
+        finally:
+            perf.release_clock(cpu, spinner, restore)
 
 
-def run(args, names: list[str], cpu: int, vendor: Path | None) -> int:
+def run(args, names: list[str], cpu: int, vendor: Path | None, clock: str) -> int:
     rows, failures = [], []
     for lang in args.languages:
         with tempfile.TemporaryDirectory() as tmp:
             run_language(lang, Path(tmp), args.trials, names, cpu, vendor, rows, failures)
     if args.json:
-        args.json.write_text(json.dumps(dict(arch=platform.machine(), cpu=cpu, results=rows,
+        args.json.write_text(json.dumps(dict(arch=platform.machine(), cpu=cpu, clock=clock, results=rows,
                                             failures=failures), indent=2) + "\n")
     return int(bool(failures))
 

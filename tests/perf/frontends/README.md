@@ -59,7 +59,10 @@ Use the original C suite to compare compiler output for the libraries.
 ## Timing
 
 The runner pins both executables to one CPU, preferring a high-capacity
-core. Override it with `--cpu`. After one warm-up it shuffles execution
+core. Override it with `--cpu`. Like the C suite, the runner holds the clock
+on a CPU with a ramping governor and releases it on exit. It reports how it
+held the clock or why it left the setting alone.
+After one warm-up it shuffles execution
 order for five rounds (`--trials`) and reports the median process time
 in milliseconds. For a port of Fibonacci that finishes in less than
 10 ms during warm-up, it checks 256 calls per process and divides by 256.

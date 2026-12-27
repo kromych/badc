@@ -1,7 +1,10 @@
 //! The functions that the program needs, and the order in which their bodies are lowered.
 
+use super::constant::Queries;
 use super::reach::{Reached, Roots};
 use super::typeck::defs::Res;
+use super::typeck::instance::FnSource;
+use super::typeck::ty::TyKind;
 use super::*;
 
 /// The functions whose bodies are not lowered.
@@ -12,8 +15,13 @@ pub(crate) struct Requests {
     queue: Vec<FnId>,
     /// Constants that were evaluated refer to them. That can be all.
     unused: BTreeSet<FnId>,
+    /// Those among them that have no source.
+    made: HashMap<FnId, HirFn>,
     /// What the lowered functions refer to, as far as it was known then.
     followed: Reached,
+    /// The functions that are lowered or are being lowered, and the number of the latter.
+    lowered: Queries<FnId, ()>,
+    running: usize,
 }
 
 impl Requests {
@@ -38,6 +46,11 @@ impl Requests {
         self.unused.contains(&id)
     }
 
+    /// Whether no function is being lowered.
+    pub fn is_idle(&self) -> bool {
+        self.running == 0
+    }
+
     pub fn is_empty(&self) -> bool {
         self.queue.is_empty()
     }
@@ -49,25 +62,109 @@ impl Sema {
     pub(crate) fn lower_requested(&mut self) {
         loop {
             while let Some(id) = self.requests.queue.pop() {
-                let key = self.defs.instances.keys[&id].clone();
-                match self.lower_fn(id, &key) {
-                    Ok(f) => {
-                        self.follow(&f);
-                        self.completed_hir_fns.push(f);
-                    }
-                    Err(e) => {
-                        let span = self.item_name(self.def(key.0)).1;
-                        self.errors.push(e.or_at(span));
-                        if self.nests_too_deep {
-                            return self.requests.queue.clear();
-                        }
-                    }
+                let Err(e) = self.lower_function(id) else {
+                    continue;
+                };
+                // The size of a future can have needed the function before.
+                let is_same =
+                    |other: &RustError| (other.span, &other.message) == (e.span, &e.message);
+                if !self.errors.iter().any(is_same) {
+                    self.errors.push(e);
+                }
+                if self.nests_too_deep {
+                    return self.requests.queue.clear();
                 }
             }
             self.initialize_statics();
             if self.requests.is_empty() {
                 return;
             }
+        }
+    }
+
+    /// Has the function `id` lowered when the worklist reaches it.
+    pub(super) fn request(&mut self, id: FnId) {
+        // The program has a function that a constant calls only if its value refers to it.
+        let is_used = !self.constants.are_evaluated();
+        self.requests.add(id, is_used);
+    }
+
+    /// Adds the function `f`, which the compiler has made.
+    pub(super) fn add_made(&mut self, f: HirFn) {
+        match self.constants.are_evaluated() {
+            true => {
+                self.requests.add(f.id, false);
+                self.requests.made.insert(f.id, f);
+            }
+            false => self.completed_hir_fns.push(f),
+        }
+    }
+
+    /// The body of a function that the compiler has made.
+    pub(super) fn made(&self, id: FnId) -> Option<&HirFn> {
+        let waiting = self.requests.made.get(&id);
+        waiting.or_else(|| self.completed_hir_fns.find(id))
+    }
+
+    /// Lowers the function `id` for the program, unless that is done.
+    pub(super) fn lower_function(&mut self, id: FnId) -> Res<()> {
+        let cycle = |s: &Self| s.needs_own_layout(id);
+        let lower = |s: &mut Self| {
+            if let Some(f) = s.requests.made.remove(&id) {
+                s.follow(&f);
+                s.completed_hir_fns.push(f);
+                return Ok(());
+            }
+            let source = s.defs.instances.sources[&id].clone();
+            s.requests.running += 1;
+            let f = s.for_program(|s| s.lower(id, &source));
+            s.requests.running -= 1;
+            let f = f.map_err(|e| e.or_at(s.span_of(&source)))?;
+            s.follow(&f);
+            s.completed_hir_fns.push(f);
+            Ok(())
+        };
+        let done = self.query(|s| &mut s.requests.lowered, id, cycle, lower);
+        if done.is_err() && !self.is_final() {
+            self.requests.lowered.remove(&id);
+        }
+        done
+    }
+
+    /// The error for a coroutine whose function `id` depends on the size of its state.
+    pub(super) fn needs_own_layout(&self, id: FnId) -> RustError {
+        self.is_premature.set(true);
+        let source = self.defs.instances.sources.get(&id);
+        let span = source.map_or(Span::DUMMY, |s| self.span_of(s));
+        let message = "cycle detected when computing the layout of a future";
+        RustError::new(Phase::Sema, span, message)
+    }
+
+    /// Runs `f`, whose functions the program needs, even if a constant is being evaluated.
+    pub(super) fn for_program<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let outer = self.constants.evaluate(false);
+        let r = f(self);
+        self.constants.evaluate(outer);
+        r
+    }
+
+    /// The body of the function `id`, which comes from `source`.
+    pub(super) fn lower(&mut self, id: FnId, source: &FnSource) -> Res<HirFn> {
+        match source {
+            FnSource::Item(def, args) => self.lower_fn(id, *def, args),
+            FnSource::Nested(ty) => self.lower_nested(id, *ty),
+        }
+    }
+
+    fn span_of(&self, source: &FnSource) -> Span {
+        match source {
+            FnSource::Item(def, _) => self.item_name(self.def(*def)).1,
+            FnSource::Nested(ty) => match self.tys.kind(*ty) {
+                TyKind::Closure(id, _) | TyKind::Coroutine(id, _) => {
+                    self.defs.unnamed[*id as usize].span
+                }
+                _ => Span::DUMMY,
+            },
         }
     }
 
@@ -95,20 +192,16 @@ impl Sema {
     /// Requests the functions to which only constants referred before the last functions were
     /// lowered. False if there are none.
     pub(crate) fn request_reached(&mut self) -> bool {
-        if self.requests.unused.is_empty() && self.constants.closures.is_empty() {
+        if self.requests.unused.is_empty() {
             return false;
         }
         let waiting = self.reached(Roots::Lowered, &[]).waiting;
-        self.request(&waiting)
+        self.request_all(&waiting)
     }
 
-    fn request(&mut self, waiting: &[FnId]) -> bool {
+    fn request_all(&mut self, waiting: &[FnId]) -> bool {
         for &id in waiting {
-            if !self.requests.use_function(id)
-                && let Err(e) = self.lower_waiting_closures(id)
-            {
-                self.errors.push(e);
-            }
+            self.requests.use_function(id);
         }
         !waiting.is_empty()
     }
@@ -128,16 +221,12 @@ impl Sema {
             return Ok(());
         }
         let total = (self.completed_hir_fns.len(), self.vtables.len());
-        // A constant that is evaluated again can call one of them, which is lowered again.
         self.completed_hir_fns.retain(|f| reached.fns.has(f.id.0));
-        // And it can read data that only constants use.
-        if !self.has_late_constants() {
-            for (id, global) in self.globals.iter_mut().enumerate() {
-                if !reached.globals.has(id as u32)
-                    && let Some(init) = global.init_mut()
-                {
-                    *init = HirGlobalInit::Missing;
-                }
+        for (id, global) in self.globals.iter_mut().enumerate() {
+            if !reached.globals.has(id as u32)
+                && let Some(init) = global.init_mut()
+            {
+                *init = HirGlobalInit::Missing;
             }
         }
         let fns = (self.completed_hir_fns.len(), total.0);
@@ -157,7 +246,7 @@ impl Sema {
         let mut seen = reach::Bits::default();
         loop {
             let reached = self.reached(Roots::Program, &roots);
-            let mut is_done = !self.request(&reached.waiting);
+            let mut is_done = !self.request_all(&reached.waiting);
             is_done &= self.requests.is_empty();
             self.lower_requested();
             for ty in reached.types.iter().filter(|&ty| seen.insert(ty)) {
@@ -194,15 +283,8 @@ impl Sema {
     fn unused_function(&self, id: FnId) -> HirFn {
         let span = Span::DUMMY;
         let sig = &self.fn_sigs[id.0 as usize];
-        let locals = sig.params.iter().enumerate().map(|(i, &ty)| HirLocal {
-            id: LocalId(i as u32),
-            name: LocalName::temp("p"),
-            ty,
-            is_mut: false,
-            is_param: true,
-            lives: Lives::Block,
-            span,
-        });
+        let params = sig.params.iter().zip(0..);
+        let locals = params.map(|(&ty, i)| HirLocal::param(LocalId(i), "p", ty));
         let locals: Vec<HirLocal> = locals.collect();
         let message = format!(
             "the function `{}` is not a part of the program",

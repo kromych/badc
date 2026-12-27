@@ -8,6 +8,7 @@ use super::resolve::{attr_str, has_attr};
 use super::scope::ValueName;
 use super::testing::TestCase;
 use super::typeck::defs::{Def, Res};
+use super::typeck::instance::FnSource;
 use super::typeck::ty::{AdtId, Arg, Args, TraitRef};
 use super::*;
 use crate::rust::call_kind::CallKind;
@@ -46,7 +47,22 @@ impl Sema {
 
     /// Makes sure that the layout of `ty` is known. The parts of types get computed for it as
     /// far as it depends on them. It has none if it depends on the constant that asks for it.
+    /// A future that the type contains has its function lowered, which tells what the future
+    /// keeps while it waits.
     pub(crate) fn demand_layout(&mut self, ty: TypeId, span: Span) -> Res<()> {
+        self.find_missing(ty, span, true)
+    }
+
+    /// Makes sure that the parts of `ty` are known, and those of the types that it contains by
+    /// value. Its size is not known if it contains a future.
+    pub(crate) fn demand_parts(&mut self, ty: TypeId, span: Span) -> Res<()> {
+        match self.types.has_parts(ty) {
+            true => Ok(()),
+            false => self.find_missing(ty, span, false),
+        }
+    }
+
+    fn find_missing(&mut self, ty: TypeId, span: Span, needs_size: bool) -> Res<()> {
         while let Err(missing) = self.types.lay_out(ty) {
             match missing {
                 Missing::Metadata(of) => {
@@ -54,6 +70,10 @@ impl Sema {
                     let metadata = self.in_instance(|cx| cx.metadata(of_ty))?;
                     self.types.set_metadata(of, metadata);
                 }
+                Missing::Frame(of) if needs_size => {
+                    self.find_frame(of).map_err(|e| e.or_at(span))?;
+                }
+                Missing::Frame(_) => break,
                 Missing::Parts(of) => {
                     let cycle = |s: &Self| {
                         let name = s.types.type_name(ty);
@@ -107,7 +127,7 @@ impl Sema {
                 named_by.get(later).copied()
             });
             if !self.is_endless(&above.collect::<Vec<_>>()) {
-                let _ = self.demand_layout(id, Span::DUMMY);
+                let _ = self.find_missing(id, Span::DUMMY, false);
             }
             named_by.resize(self.types.len() - first, id);
         }
@@ -161,7 +181,7 @@ impl Sema {
 
     /// Whether `id` is the function `name` of the module `module` of the library.
     pub(crate) fn is_library_fn(&self, id: FnId, module: &str, name: &str) -> bool {
-        let Some((def, _)) = self.defs.instances.keys.get(&id) else {
+        let Some(FnSource::Item(def, _)) = self.defs.instances.sources.get(&id) else {
             return false;
         };
         self.library_name(module, name) == Some(ValueName::Fn(self.def(*def)))

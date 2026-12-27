@@ -258,7 +258,9 @@ impl Check<'_, '_> {
 
     fn expr(&mut self, e: &Expr) {
         match &e.kind {
-            ExprKind::Match { scrutinee, arms } => self.arms(scrutinee, arms),
+            ExprKind::Match {
+                scrutinee, arms, ..
+            } => self.arms(scrutinee, arms),
             ExprKind::IfLet(i) => self.condition(&i.pat),
             ExprKind::WhileLet(w) => self.condition(&w.pat),
             ExprKind::Let { pat, .. } => self.condition(pat),
@@ -272,8 +274,8 @@ impl Check<'_, '_> {
                 }
             }
             ExprKind::For(f) => self.binding(&f.pat, None, "`for` loop binding"),
-            ExprKind::Closure { params, .. } => {
-                for p in params {
+            ExprKind::Closure(c) => {
+                for p in &c.params {
                     self.binding(&p.pat, None, "closure argument");
                 }
             }

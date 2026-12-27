@@ -38,7 +38,7 @@ pub(crate) enum Resolved {
     Builtin(TraitRef, u32),
 }
 
-/// A function of a closure or a coroutine.
+/// A function of a closure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Entry {
     /// Calls the closure, which it takes by the trait that the use of the captures allows. The
@@ -51,10 +51,14 @@ pub(crate) enum Entry {
     Shared,
     /// Calls a closure that captures nothing without taking it.
     Pointer,
-    /// Polls the future.
-    Poll,
-    /// Drops the state of the future.
-    Drop,
+}
+
+/// What has the body of a function.
+#[derive(Debug, Clone)]
+pub(crate) enum FnSource {
+    Item(DefId, Args),
+    /// The closure or the `async` block of this type.
+    Nested(Ty),
 }
 
 impl Entry {
@@ -77,9 +81,8 @@ pub(crate) struct Instances {
     holds: HashMap<TraitRef, Holds>,
     depth: usize,
     pub(crate) fns: HashMap<Exact<(Args, DefId)>, FnId>,
-    /// What the functions in `fns` are.
-    pub(crate) keys: HashMap<FnId, (DefId, Args)>,
-    /// The functions of closures and coroutines.
+    /// The functions that are not made by the compiler.
+    pub(crate) sources: HashMap<FnId, FnSource>,
     pub(crate) closures: HashMap<Exact<(Ty, Entry)>, FnId>,
     /// The functions that coerce a struct to another.
     pub(crate) coercions: HashMap<(TypeId, TypeId), FnId>,

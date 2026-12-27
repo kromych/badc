@@ -63,13 +63,13 @@ fn text_expr(text: &str) -> Expr {
 /// `|| body`
 fn closure(body: Expr) -> Expr {
     let span = body.span;
-    let kind = ExprKind::Closure {
+    let kind = ExprKind::Closure(Rc::new(ClosureExpr {
         attrs: Default::default(),
         is_move: false,
         params: Default::default(),
         ret: None,
-        body: Box::new(body),
-    };
+        body,
+    }));
     Expr { kind, span }
 }
 

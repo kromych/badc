@@ -6,6 +6,7 @@ mod parts;
 mod scopes;
 
 use super::Sema;
+use super::constant::Query;
 use super::generics::TraitId;
 use super::typeck::defs::Res;
 use super::typeck::ty::AdtId;
@@ -35,7 +36,7 @@ impl Sema {
         let Some(drop) = self.drop_trait_id() else {
             return false;
         };
-        self.is_state(ty) || !self.declared_impls(drop, ty).is_empty()
+        self.types.is_state(ty) || !self.declared_impls(drop, ty).is_empty()
     }
 
     /// Whether a value of the type has a destructor to run.
@@ -43,7 +44,7 @@ impl Sema {
         if let Some(&cached) = self.needs_drop_cache.get(&ty) {
             return cached;
         }
-        let known = self.demand_layout(ty, Span::DUMMY);
+        let known = self.demand_parts(ty, Span::DUMMY);
         self.errors.extend(known.err());
         let result = self.needs_drop(ty);
         self.needs_drop_cache.insert(ty, result);
@@ -59,7 +60,7 @@ impl Sema {
             TypeKind::Array { len: 0, .. } | TypeKind::Union(_) => Vec::new(),
             _ => self.types.parts(ty),
         };
-        self.is_state(ty)
+        self.types.is_state(ty)
             || self.declaration(ty).is_some()
                 && (self.box_inner_ty(ty).is_some() || self.has_explicit_drop_impl(ty))
             || of_parts.into_iter().any(|ty| self.type_needs_drop(ty))
@@ -67,10 +68,8 @@ impl Sema {
 
     /// The destructor that the type itself has.
     pub(super) fn resolve_drop_impl_fn(&mut self, ty: TypeId) -> Res<Option<FnId>> {
-        if self.is_state(ty) {
-            let state = self.ty_of(ty);
-            self.poll_fn(state)?;
-            return Ok(self.async_futures.get(&ty).map(|future| future.drop));
+        if self.types.is_state(ty) {
+            return self.future_fns(ty).map(|fns| Some(fns.drop));
         }
         match self.has_explicit_drop_impl(ty) {
             true => self.core_method_of(("ops", "Drop", "drop"), ty).map(Some),
@@ -127,19 +126,32 @@ impl Sema {
     pub(crate) fn elaborate_pending_drops_from(&mut self, start: usize) -> Result<(), RustError> {
         self.lower_requested();
         let mut at = start;
-        while at < self.completed_hir_fns.len() {
-            if !self
-                .drop_glue_fn_ids
-                .contains(&self.completed_hir_fns[at].id)
-            {
-                let mut f = self.completed_hir_fns[at].take();
-                let added = self.add_drops(&mut f);
-                self.completed_hir_fns[at] = f;
-                added?;
-                self.lower_requested();
-            }
+        while let Some(f) = self.completed_hir_fns.get(at) {
+            self.finish(f.id)?;
+            self.lower_requested();
             at += 1;
         }
         Ok(())
+    }
+
+    /// Makes the drops of the lowered function `id` explicit, unless that is done. If it is that
+    /// of a coroutine, the one that drops the state gets its body.
+    pub(crate) fn finish(&mut self, id: FnId) -> Res<()> {
+        let finish = |s: &mut Self| {
+            let mut f = s.completed_hir_fns.take_out(id);
+            let added = s.add_drops(&mut f);
+            let of_state = s.finish_coroutine(&mut f);
+            s.completed_hir_fns.bring_back(f);
+            of_state.into_iter().for_each(|f| s.add_finished(f));
+            added
+        };
+        let cycle = |s: &Self| s.needs_own_layout(id);
+        self.query(|s| &mut s.finished, id, cycle, finish)
+    }
+
+    /// Adds a function whose drops are explicit.
+    pub(super) fn add_finished(&mut self, f: HirFn) {
+        self.finished.insert(f.id, Query::Done(Ok(())));
+        self.completed_hir_fns.push(f);
     }
 }

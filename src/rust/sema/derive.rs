@@ -173,8 +173,26 @@ fn ident_pat(name: &str) -> Pat {
     }
 }
 
+fn match_on(scrutinee: Expr, arms: Vec<MatchArm>) -> ExprKind {
+    ExprKind::Match {
+        attrs: ThinVec::new(),
+        scrutinee: Box::new(scrutinee),
+        arms,
+    }
+}
+
+/// `(self, other)`
+fn self_and_other() -> Expr {
+    let both = vec![path_expr(&["self"]), path_expr(&["other"])];
+    Expr {
+        kind: ExprKind::Tuple(both),
+        span: D,
+    }
+}
+
 pub(super) fn block_of(stmts: Vec<Stmt>, tail: Option<Expr>) -> Block {
     Block {
+        attrs: ThinVec::new(),
         items: None,
         stmts,
         tail: tail.map(Box::new),
@@ -519,10 +537,7 @@ fn build_debug_body(name: &str, body: &AdtBody, is_packed: bool) -> Block {
             block_of(
                 Vec::new(),
                 Some(Expr {
-                    kind: ExprKind::Match {
-                        scrutinee: Box::new(path_expr(&["self"])),
-                        arms,
-                    },
+                    kind: match_on(path_expr(&["self"]), arms),
                     span: D,
                 }),
             )
@@ -624,10 +639,7 @@ fn build_clone_body(body: &AdtBody, is_packed: bool) -> Block {
             block_of(
                 Vec::new(),
                 Some(Expr {
-                    kind: ExprKind::Match {
-                        scrutinee: Box::new(path_expr(&["self"])),
-                        arms,
-                    },
+                    kind: match_on(path_expr(&["self"]), arms),
                     span: D,
                 }),
             )
@@ -796,16 +808,7 @@ fn build_partial_eq_body(body: &AdtBody, is_packed: bool) -> Block {
             block_of(
                 Vec::new(),
                 Some(Expr {
-                    kind: ExprKind::Match {
-                        scrutinee: Box::new(Expr {
-                            kind: ExprKind::Tuple(vec![
-                                path_expr(&["self"]),
-                                path_expr(&["other"]),
-                            ]),
-                            span: D,
-                        }),
-                        arms,
-                    },
+                    kind: match_on(self_and_other(), arms),
                     span: D,
                 }),
             )
@@ -854,6 +857,7 @@ fn chain_cmp_pairs(pairs: Vec<(Expr, Expr)>, is_partial: bool) -> Expr {
         };
         acc = Expr {
             kind: ExprKind::Match {
+                attrs: ThinVec::new(),
                 scrutinee: Box::new(cmp_call),
                 arms: vec![
                     MatchArm {
@@ -940,16 +944,7 @@ fn build_ord_body(body: &AdtBody, is_partial: bool, is_packed: bool) -> Block {
             block_of(
                 Vec::new(),
                 Some(Expr {
-                    kind: ExprKind::Match {
-                        scrutinee: Box::new(Expr {
-                            kind: ExprKind::Tuple(vec![
-                                path_expr(&["self"]),
-                                path_expr(&["other"]),
-                            ]),
-                            span: D,
-                        }),
-                        arms,
-                    },
+                    kind: match_on(self_and_other(), arms),
                     span: D,
                 }),
             )
@@ -1006,10 +1001,7 @@ fn build_hash_body(body: &AdtBody, is_packed: bool) -> Block {
             block_of(
                 first,
                 Some(Expr {
-                    kind: ExprKind::Match {
-                        scrutinee: Box::new(path_expr(&["self"])),
-                        arms,
-                    },
+                    kind: match_on(path_expr(&["self"]), arms),
                     span: D,
                 }),
             )
@@ -1139,9 +1131,7 @@ impl Sema {
                 None => return reject(String::from("no variant is the `#[default]`")),
             },
             _ if body.is_empty() => {
-                let scrutinee = Box::new(this());
-                let arms = Vec::new();
-                let kind = ExprKind::Match { scrutinee, arms };
+                let kind = match_on(this(), Vec::new());
                 Some(value(Expr { kind, span: D }))
             }
             "Clone" => Some(build_clone_body(body, is_packed)),

@@ -79,7 +79,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_block_body(&mut self, start: Span) -> Result<Block, RustError> {
-        let _ = self.parse_inner_attrs()?;
+        let attrs = self.parse_inner_attrs()?.into();
         let outer = self.blocks.borrow().len();
         let mut body = BlockBody::default();
         self.parse_stmts(&mut body)?;
@@ -97,6 +97,7 @@ impl<'a> Parser<'a> {
             });
         }
         Ok(Block {
+            attrs,
             stmts: body.stmts,
             tail,
             items,
@@ -158,6 +159,8 @@ impl<'a> Parser<'a> {
                 continue;
             }
             let first = self.cursor.mark();
+            // A substituted statement has no `;`.
+            let needs_semi = !self.cursor.starts(FragGroup::Stmt);
             let attrs = self.parse_outer_attrs()?;
             if self.at_macro_rules() || self.is_stmt_item_start() {
                 let items = self.parse_items_with_attrs(attrs, first)?;
@@ -167,7 +170,7 @@ impl<'a> Parser<'a> {
             let is_enabled = !self.skip_macros && self.is_enabled(&attrs)?;
             let before = (body.stmts.len(), body.is_after_last);
             let outer = core::mem::replace(&mut self.skip_macros, !is_enabled);
-            let parsed = self.parse_stmt(body);
+            let parsed = self.parse_stmt(body, needs_semi);
             self.skip_macros = outer;
             parsed?;
             if !is_enabled {
@@ -178,17 +181,16 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    fn parse_stmt(&mut self, body: &mut BlockBody) -> Result<(), RustError> {
+    fn parse_stmt(&mut self, body: &mut BlockBody, needs_semi: bool) -> Result<(), RustError> {
         if self.at_kw(Kw::Let) || self.at_super_let() {
-            // A substituted statement has no `;`.
-            let has_semi = !self.cursor.starts(FragGroup::Stmt);
-            let stmt = self.parse_let_stmt(has_semi)?;
+            let stmt = self.parse_let_stmt(needs_semi)?;
             body.push(stmt.kind, stmt.span);
             return Ok(());
         }
         if self.at_macro_call() && self.parse_macro_stmt(body)? {
             return Ok(());
         }
+        let outer = self.blocks.borrow().len();
         let expr = self.parse_stmt_expr()?;
         let has_semi = self.eat(&TokenKind::Semi);
         let is_last = self.at(&TokenKind::RBrace) || self.at_eof();
@@ -201,6 +203,10 @@ impl<'a> Parser<'a> {
                     self.cur().kind.to_source_string()
                 ),
             ));
+        }
+        if !self.is_enabled(expr.inner_attrs())? {
+            self.blocks.borrow_mut().truncate(outer);
+            return Ok(());
         }
         let span = expr.span;
         body.push(StmtKind::Expr { expr, has_semi }, span);
@@ -440,6 +446,7 @@ impl<'a> Parser<'a> {
             span = span.merge(end.span);
         }
         let kind = ExprKind::Range {
+            in_parens: false,
             start: None,
             end,
             inclusive,
@@ -525,6 +532,7 @@ impl<'a> Parser<'a> {
                         start: Some(Box::new(lhs)),
                         end: end_expr,
                         inclusive,
+                        in_parens: false,
                     },
                     span,
                 };
@@ -1022,7 +1030,7 @@ impl<'a> Parser<'a> {
             let blk = self.parse_block()?;
             let sp = start.merge(blk.span);
             return Ok(Expr {
-                kind: ExprKind::Async(Box::new(AsyncExpr {
+                kind: ExprKind::Async(Rc::new(AsyncExpr {
                     of: AsyncOf::Block { is_move },
                     ret: None,
                     body: blk,
@@ -1037,53 +1045,37 @@ impl<'a> Parser<'a> {
         {
             self.advance();
             let is_move = self.eat_kw(Kw::Move);
-            let mut cl = self.parse_closure_expr(start, is_move, allow_struct)?;
-            if let ExprKind::Closure {
-                attrs,
-                is_move: cl_move,
-                mut params,
-                ret,
-                body,
-            } = cl.kind
-            {
-                let bspan = body.span;
-                let mut moved = Vec::new();
-                for (i, p) in params.iter_mut().enumerate() {
-                    move_param(i, &mut p.pat, p.span, &mut moved);
-                }
-                let async_body = match body.kind {
-                    ExprKind::Block {
-                        label: None,
-                        is_unsafe: false,
-                        block,
-                    } => *block,
-                    _ => Block {
-                        items: None,
-                        stmts: Vec::new(),
-                        tail: Some(body),
-                        span: bspan,
-                    },
-                };
-                let async_expr = Expr {
-                    kind: ExprKind::Async(Box::new(AsyncExpr {
-                        of: AsyncOf::Closure,
-                        ret,
-                        body: item::async_body(moved, async_body),
-                    })),
-                    span: bspan,
-                };
-                cl = Expr {
-                    kind: ExprKind::Closure {
-                        attrs,
-                        is_move: cl_move,
-                        params,
-                        ret: None,
-                        body: Box::new(async_expr),
-                    },
-                    span: start.merge(bspan),
-                };
+            let mut closure = self.parse_closure(is_move, allow_struct)?;
+            let span = closure.body.span;
+            let body = closure.body;
+            let mut moved = Vec::new();
+            for (i, p) in closure.params.iter_mut().enumerate() {
+                move_param(i, &mut p.pat, p.span, &mut moved);
             }
-            return Ok(cl);
+            let body = match body.kind {
+                ExprKind::Block {
+                    label: None,
+                    is_unsafe: false,
+                    block,
+                } => *block,
+                _ => Block {
+                    attrs: ThinVec::new(),
+                    items: None,
+                    stmts: Vec::new(),
+                    tail: Some(Box::new(body)),
+                    span,
+                },
+            };
+            let kind = ExprKind::Async(Rc::new(AsyncExpr {
+                of: AsyncOf::Closure,
+                ret: closure.ret.take(),
+                body: item::async_body(moved, body),
+            }));
+            closure.body = Expr { kind, span };
+            return Ok(Expr {
+                kind: ExprKind::Closure(Rc::new(closure)),
+                span: start.merge(span),
+            });
         }
 
         // Labeled block / loop / while / for: `'label: loop { ... }`.
@@ -1186,10 +1178,18 @@ impl<'a> Parser<'a> {
                 }
                 let span = start.merge(self.expect(&TokenKind::RParen)?);
                 match first {
-                    Some(first) => Ok(Expr {
-                        kind: first.kind,
-                        span,
-                    }),
+                    Some(mut first) => {
+                        if let ExprKind::Range {
+                            start: None,
+                            end: None,
+                            in_parens,
+                            ..
+                        } = &mut first.kind
+                        {
+                            *in_parens = true;
+                        }
+                        Ok(Expr { span, ..first })
+                    }
                     None => Err(RustError::new(
                         Phase::Parse,
                         span,
@@ -1407,12 +1407,12 @@ impl<'a> Parser<'a> {
         let start = self.expect_kw(Kw::If)?;
         let outer = self.place.text.clone();
         let cond = self.parse_expr_no_struct()?;
-        let then_blk = self.parse_block()?;
+        let then_blk = self.parse_branch()?;
         self.place.text = outer;
         let else_expr = match self.eat_kw(Kw::Else) {
             true if self.at_kw(Kw::If) => Some(self.nested(Self::parse_if_expr)?),
             true => {
-                let block = Box::new(self.parse_block()?);
+                let block = Box::new(self.parse_branch()?);
                 let span = block.span;
                 let (label, is_unsafe) = (None, false);
                 let kind = ExprKind::Block {
@@ -1440,6 +1440,17 @@ impl<'a> Parser<'a> {
         };
         let span = start.merge(self.prev_span());
         Ok(Expr { kind, span })
+    }
+
+    /// The block of an `if` or an `else`, which has no attributes inside (Reference,
+    /// `expr.block.attributes.inner-attributes`).
+    fn parse_branch(&mut self) -> Result<Block, RustError> {
+        let block = self.parse_block()?;
+        if let Some(a) = block.attrs.first() {
+            let message = "an inner attribute is not permitted in this context";
+            return Err(RustError::new(Phase::Parse, a.span, message));
+        }
+        Ok(block)
     }
 
     fn parse_while_expr(&mut self, label: Option<String>, start: Span) -> Result<Expr, RustError> {
@@ -1488,7 +1499,7 @@ impl<'a> Parser<'a> {
         let start = self.expect_kw(Kw::Match)?;
         let scrutinee = self.parse_expr_no_struct()?;
         self.expect(&TokenKind::LBrace)?;
-        let _ = self.parse_inner_attrs()?;
+        let attrs = self.parse_inner_attrs()?.into();
         let mut arms = Vec::new();
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
             let arm_attrs = self.parse_outer_attrs()?;
@@ -1535,6 +1546,7 @@ impl<'a> Parser<'a> {
         let end = self.expect(&TokenKind::RBrace)?;
         Ok(Expr {
             kind: ExprKind::Match {
+                attrs,
                 scrutinee: Box::new(scrutinee),
                 arms,
             },
@@ -1549,6 +1561,17 @@ impl<'a> Parser<'a> {
         is_move: bool,
         allow_struct: bool,
     ) -> Result<Expr, RustError> {
+        let closure = self.parse_closure(is_move, allow_struct)?;
+        let span = start.merge(closure.body.span);
+        let kind = ExprKind::Closure(Rc::new(closure));
+        Ok(Expr { kind, span })
+    }
+
+    fn parse_closure(
+        &mut self,
+        is_move: bool,
+        allow_struct: bool,
+    ) -> Result<ClosureExpr, RustError> {
         let outer = (self.place.text.clone(), core::mem::take(&mut self.bound));
         let mut params = Vec::new();
         self.expect_first(&TokenKind::Or)?;
@@ -1593,16 +1616,12 @@ impl<'a> Parser<'a> {
             (None, self.parse_pratt(1, allow_struct)?)
         };
         (self.place.text, self.bound) = outer;
-        let end = body.span;
-        Ok(Expr {
-            kind: ExprKind::Closure {
-                attrs: ThinVec::default(),
-                is_move,
-                params: params.into(),
-                ret,
-                body: Box::new(body),
-            },
-            span: start.merge(end),
+        Ok(ClosureExpr {
+            attrs: ThinVec::default(),
+            is_move,
+            params: params.into(),
+            ret,
+            body,
         })
     }
 
@@ -1864,6 +1883,7 @@ impl<'a> Parser<'a> {
                 label: None,
                 is_unsafe: false,
                 block: Box::new(Block {
+                    attrs: ThinVec::new(),
                     items: None,
                     stmts: vec![let_stmt, run_stmt],
                     tail: Some(Box::new(tail)),

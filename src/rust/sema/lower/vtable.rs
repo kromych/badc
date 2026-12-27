@@ -32,7 +32,9 @@ impl Sema {
         let preds = self.in_instance(|cx| Ok(cx.object_bounds(ty, &d)))?;
         let (mut slots, mut supers) = (Vec::new(), Vec::new());
         let mut seen: Vec<TraitRef> = Vec::new();
-        for p in preds {
+        // The others are about the associated types.
+        let own = preds.into_iter().filter(|p| p.self_ty(&self.tys) == ty);
+        for p in own.collect::<Vec<Pred>>() {
             let t = match p {
                 Pred::Trait(t) => t,
                 Pred::Fn(f) => {
@@ -101,7 +103,7 @@ impl Sema {
         for &s in &layout.supers {
             super_vtables.push(Some(self.vtable_instance(concrete, s)?));
         }
-        self.demand_layout(concrete, Span::DUMMY)?;
+        self.demand_parts(concrete, Span::DUMMY)?;
         let id = VtableId(self.vtables.len() as u32);
         self.vtables.push(HirVtable {
             id,

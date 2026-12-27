@@ -303,9 +303,6 @@ impl Machine<'_> {
         if self.size(ty) > MAX_MEMORY {
             return self.fail(span, "constant evaluation needs too much memory");
         }
-        if !self.sema.async_layouts_finalized && self.sema.holds_state(ty) {
-            self.sema.const_eval_touched_async = true;
-        }
         Ok(())
     }
 
@@ -425,7 +422,6 @@ impl Machine<'_> {
             return self.fail(span, message);
         }
         self.sema.initialize(id)?;
-        self.sema.const_eval_touched_async |= self.sema.constants.is_late(id);
         let global = &self.sema.globals[id.0 as usize];
         let size = self.size(global.ty);
         let align = self.sema.types.align_of(global.ty);

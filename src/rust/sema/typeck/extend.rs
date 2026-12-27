@@ -297,7 +297,7 @@ impl FinalBorrows<'_, '_> {
     /// Whether the value of `e` can change behind a shared reference. `None` cannot, whatever
     /// the type of its field is. A closure is not looked at, as its captures are not known yet.
     pub fn makes_cell(&mut self, e: &Expr) -> bool {
-        if matches!(e.kind, ExprKind::Closure { .. }) || !self.has_cell(e) {
+        if matches!(e.kind, ExprKind::Closure(_)) || !self.has_cell(e) {
             return false;
         }
         match &e.kind {

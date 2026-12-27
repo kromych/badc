@@ -754,3 +754,19 @@ g46 (1, 83)
 g47 147
 g48 [148, 149]
 g49 149
+== a closure in a branch of a constant that is not taken
+struct Foo<T, const N: usize>(T);
+impl<T, const N: usize> Foo<T, N> {
+    const BAR: () = if N == 0 { panic!() };
+}
+struct Invoke<T, const N: usize>(T);
+impl<T, const N: usize> Invoke<T, N> {
+    const FUN: fn() = if N != 0 { || Foo::<T, N>::BAR } else { || {} };
+}
+fn main() {
+    Invoke::<(), 0>::FUN();
+    Invoke::<(), 1>::FUN();
+    println!("done");
+}
+-- prints
+done

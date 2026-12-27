@@ -21,7 +21,7 @@ impl Sema {
     /// The generic struct, enum, or union `gid` for the arguments `args`.
     pub(crate) fn adt_instance(&mut self, gid: GenericTypeId, args: Vec<MonoArg>) -> Res<TypeId> {
         let id = self.name_instance(gid, args)?;
-        self.demand_layout(id, Span::DUMMY)?;
+        self.demand_parts(id, Span::DUMMY)?;
         Ok(id)
     }
 
@@ -74,12 +74,13 @@ impl Sema {
             TyKind::Closure(id, _) | TyKind::Coroutine(id, _) => self.unnamed_name(*id),
             _ => return Err(self.type_error("the type is not concrete", ty)),
         };
-        // The poll function finds the captures at the places that they have in this order.
-        let repr = Repr {
-            is_c: matches!(self.tys.kind(ty), TyKind::Coroutine(..)),
-            ..Repr::default()
+        let id = match self.tys.kind(ty) {
+            TyKind::Coroutine(..) => self.types.declare_state(name),
+            _ => {
+                let repr = Repr::default();
+                self.types.declare(TypeKind::named_struct(name, true, repr))
+            }
         };
-        let id = self.types.declare(TypeKind::named_struct(name, true, repr));
         self.defs.from_ids.insert(id, ty);
         Ok(id)
     }

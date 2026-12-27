@@ -504,7 +504,8 @@ pub struct TypeTable {
     active: Vec<TypeId>,
     /// Circles of types that contain one another by value.
     endless: Vec<Vec<TypeId>>,
-    frames: HashMap<TypeId, Frame>,
+    /// The states of coroutines, and what they hold besides their fields once that is known.
+    frames: HashMap<TypeId, Option<Frame>>,
     /// The last type whose size was asked for before it was known.
     asked_early: Cell<Option<TypeId>>,
 }

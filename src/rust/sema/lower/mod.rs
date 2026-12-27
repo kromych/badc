@@ -45,7 +45,7 @@ pub(super) struct Exit {
     ty: TypeId,
 }
 
-/// The function, closure, or `async` block whose body is being lowered.
+/// The variables and the ways out of a body, or of a constant in it.
 pub(super) struct Frame {
     locals: Locals,
     vars: HashMap<Var, LocalId>,
@@ -70,18 +70,9 @@ pub(crate) struct Lowerer<'a> {
     /// The modules of the function and of the enclosing blocks with items.
     mods: Vec<usize>,
     frames: Vec<Frame>,
-    /// The value that is being lowered without the bodies of its closures.
-    waiting: Option<Rc<ValueBody>>,
     /// The expressions whose temporaries, and the patterns of `super let` whose variables, live
     /// like the variables of the `let` around them.
     extended: HashSet<Key>,
-}
-
-/// When the bodies of the closures in a value are lowered.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Closures {
-    Now,
-    Later,
 }
 
 impl Locals {
@@ -184,15 +175,14 @@ pub(crate) fn binding(local: LocalId, by_ref: bool, ty: TypeId, span: Span) -> H
 
 impl Sema {
     /// Lowers the function `pf` for the arguments of its instance.
-    pub(crate) fn lower_fn(&mut self, id: FnId, key: &(DefId, Args)) -> Res<HirFn> {
-        let (def, args) = key;
-        let types = self.body_types(*def)?;
-        let declared = self.def(*def);
+    pub(crate) fn lower_fn(&mut self, id: FnId, def: DefId, args: &Args) -> Res<HirFn> {
+        let types = self.body_types(def)?;
+        let declared = self.def(def);
         let Some((decl_params, Body::Block(body))) = self.body_of(declared) else {
             return Err(self.type_error("the function has no body", self.tys.error));
         };
         let span = self.item_name(declared).1;
-        let mod_id = self.def_info(*def)?.scope.mod_id;
+        let mod_id = self.def_info(def)?.scope.mod_id;
         let sig = &self.fn_sigs[id.0 as usize];
         let (params, ret) = (sig.params.clone(), sig.ret);
         let mut l = Lowerer::new(self, mod_id, ret);
@@ -224,15 +214,10 @@ impl Sema {
     }
 
     /// The variables and the value of a constant.
-    pub(crate) fn lower_value(
-        &mut self,
-        body: &Rc<ValueBody>,
-        closures: Closures,
-    ) -> Res<(Vec<HirLocal>, HirExpr)> {
+    pub(crate) fn lower_value(&mut self, body: &ValueBody) -> Res<(Vec<HirLocal>, HirExpr)> {
         let mut l = Lowerer::new(self, body.mod_id, body.ty);
         l.types = Rc::clone(&body.types);
         l.args = Rc::clone(&body.args);
-        l.waiting = (closures == Closures::Later).then(|| Rc::clone(body));
         let value = l.expr_to(&body.value, body.ty)?;
         let locals = l.frames.pop().map(|f| f.locals).unwrap_or_default();
         Ok((locals.0, value))
@@ -248,7 +233,6 @@ impl<'a> Lowerer<'a> {
             ids: HashMap::default(),
             mods: alloc::vec![mod_id],
             frames: alloc::vec![Frame::new(ret)],
-            waiting: None,
             extended: HashSet::default(),
         }
     }
@@ -266,7 +250,7 @@ impl Lowerer<'_> {
         };
         let ty = self.sema.tys.adt(id, Vec::new());
         let ty = self.sema.type_id_of(ty)?;
-        self.sema.demand_layout(ty, span)?;
+        self.sema.demand_parts(ty, span)?;
         Ok(ty)
     }
 
@@ -309,9 +293,9 @@ impl Lowerer<'_> {
         self.sema.types.get(ty).clone()
     }
 
-    /// The kind of a type with its layout, on which constants may depend.
-    fn laid_out(&mut self, ty: TypeId, span: Span) -> Res<TypeKind> {
-        self.sema.demand_layout(ty, span)?;
+    /// The kind of a type with its parts.
+    fn with_parts(&mut self, ty: TypeId, span: Span) -> Res<TypeKind> {
+        self.sema.demand_parts(ty, span)?;
         Ok(self.kind(ty))
     }
 

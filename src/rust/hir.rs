@@ -251,6 +251,21 @@ pub struct HirLocal {
     pub span: Span,
 }
 
+impl HirLocal {
+    /// A parameter that the compiler adds.
+    pub fn param(id: LocalId, name: &'static str, ty: TypeId) -> Self {
+        Self {
+            id,
+            name: LocalName::temp(name),
+            ty,
+            is_mut: false,
+            is_param: true,
+            lives: Lives::Block,
+            span: Span::DUMMY,
+        }
+    }
+}
+
 /// How long a variable lives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Lives {
@@ -277,8 +292,8 @@ pub struct HirAsyncMeta {
     pub cx_local: LocalId,
     pub drop_fn: FnId,
     pub capture_locals: Vec<(LocalId, TypeId)>,
-    pub local_offsets: Vec<Option<u64>>,
-    pub await_storage_offset: u64,
+    /// The variables that it needs again after waiting.
+    pub kept: Vec<LocalId>,
     pub await_points: Vec<HirAwaitPoint>,
     pub poll_enum_ty: TypeId,
     pub ready_variant_idx: u32,

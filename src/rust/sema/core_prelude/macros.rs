@@ -20,6 +20,17 @@ macro_rules! __panic_2015 {
     }};
 }
 
+// The same for the macro of `core`, whose single argument is a `&str`.
+macro_rules! __core_panic_2015 {
+    () => { $crate::panicking::panic("explicit panic") };
+    ($message:literal $(,)?) => { $crate::panicking::panic($message) };
+    ($message:expr $(,)?) => {{ $crate::panicking::panic_str_2015($message); }};
+    ("{}", $arg:expr $(,)?) => {{ $crate::panicking::panic_display(&$arg); }};
+    ($($arg:tt)+) => {{
+        $crate::panicking::panic_fmt($crate::const_format_args!($($arg)+));
+    }};
+}
+
 macro_rules! __unreachable_2015 {
     () => { $crate::unreachable!() };
     ($message:expr $(,)?) => { $crate::panicking::unreachable_display(&$message) };

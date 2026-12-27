@@ -4,7 +4,7 @@ use super::super::FnSig;
 use super::super::generics::GenericTypeId;
 use super::super::resolve::{has_attr, intrinsic_of};
 use super::super::typeck::defs::*;
-use super::super::typeck::instance::Resolved;
+use super::super::typeck::instance::{FnSource, Resolved};
 use super::super::typeck::ty::*;
 use super::*;
 
@@ -29,7 +29,7 @@ impl Sema {
         let AdtId::Plain(id) = self.core_adt(module, name)? else {
             return None;
         };
-        self.demand_layout(id, Span::DUMMY).ok().map(|()| id)
+        self.demand_parts(id, Span::DUMMY).ok().map(|()| id)
     }
 
     /// Whether the function has the location of its caller as an additional last parameter.
@@ -101,17 +101,15 @@ impl Sema {
         self.fn_sigs.push(FnSig::new(head, Vec::new(), TY_UNIT));
         // Entered before its types, which can need the function itself.
         self.defs.instances.fns.insert(key, id);
-        let keys = &mut self.defs.instances.keys;
-        keys.insert(id, (def, Rc::clone(args)));
+        let sources = &mut self.defs.instances.sources;
+        sources.insert(id, FnSource::Item(def, Rc::clone(args)));
         let (mut params, ret) = self.fn_types(def, args)?;
         if self.is_tracked(id) {
             params.push(self.location_ref());
         }
         let sig = &mut self.fn_sigs[id.0 as usize];
         (sig.params, sig.ret) = (params, ret);
-        // The program has a function that a constant calls only if its value refers to it.
-        let is_used = !self.constants.are_evaluated();
-        self.requests.add(id, is_used);
+        self.request(id);
         Ok(id)
     }
 
@@ -213,7 +211,7 @@ impl Sema {
             span,
         };
         let f = self.hir_fn(id, ids, locals.0, body, span);
-        self.completed_hir_fns.push(f);
+        self.add_made(f);
         Ok(id)
     }
 
@@ -227,7 +225,8 @@ impl Sema {
         let def = self.def_id(Def::Trait(tr.trait_id, item));
         let (params, ret) = self.fn_types(def, &tr.args)?;
         let id = if this == lang.future {
-            self.poll_fn(ty)?
+            let state = self.type_id_of(ty)?;
+            self.future_fns(state)?.poll
         } else if this == lang.fn_ptr {
             self.shim("fn_addr", params, ret, |_, mut values| {
                 Ok(cast(values.remove(0), ret))

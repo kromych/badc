@@ -79,7 +79,7 @@ impl Walk<'_> {
             return;
         }
         let sema = self.sema;
-        if let Some(future) = sema.async_futures.get(&ty) {
+        if let Some(future) = sema.future_fns.get(&ty) {
             self.function(future.poll);
             self.function(future.drop);
         }
@@ -256,7 +256,7 @@ impl Sema {
         while let Some(id) = walk.queue.pop() {
             if let Some(f) = lowered.get(&id) {
                 walk.visit_fn(f);
-            } else if sema.requests.is_unused(id) || sema.constants.closures.contains_key(&id) {
+            } else if sema.requests.is_unused(id) {
                 walk.found.waiting.push(id);
             }
         }

@@ -150,7 +150,7 @@ impl Promoter<'_, '_, '_> {
                     && self.is_fixed(base)
                     && self.is_fixed(index)
             }
-            ExprKind::Closure { .. } => {
+            ExprKind::Closure(_) => {
                 let id = self.out.nested.get(&expr_key(e));
                 id.is_some_and(|&id| super::capture::captures_of(self.borrows.cx, id).is_empty())
             }

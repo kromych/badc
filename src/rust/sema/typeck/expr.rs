@@ -20,13 +20,14 @@ use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::types::{FloatKind, IntKind};
 
-/// Whether `e` is `..`.
+/// Whether `e` is `..` without parentheses.
 pub(crate) fn is_rest(e: &Expr) -> bool {
     matches!(
         e.kind,
         ExprKind::Range {
             start: None,
             end: None,
+            in_parens: false,
             ..
         }
     )
@@ -40,7 +41,8 @@ pub(crate) fn takes_apart(lhs: &Expr) -> bool {
         | ExprKind::StructLit(_)
         | ExprKind::Call { .. } => true,
         ExprKind::Path { segs, .. } => segs.len() == 1 && segs[0] == "_",
-        _ => is_rest(lhs),
+        ExprKind::Range { in_parens, .. } => *in_parens,
+        _ => false,
     }
 }
 
@@ -177,7 +179,9 @@ impl Checker<'_> {
                 self.let_condition(pat, scrutinee)?;
                 Ok(self.sema.tys.bool)
             }
-            ExprKind::Match { scrutinee, arms } => self.match_expr(scrutinee, arms, exp),
+            ExprKind::Match {
+                scrutinee, arms, ..
+            } => self.match_expr(scrutinee, arms, exp),
             ExprKind::Loop { label, body } => {
                 let join = Join::new(self.target_of(exp));
                 self.enter_loop(label.as_ref(), Some(join));
@@ -341,14 +345,13 @@ impl Checker<'_> {
                 Ok(self.sema.tys.mk(TyKind::Array(elem, len)))
             }
             ExprKind::StructLit(s) => self.struct_literal(e, s, exp),
-            ExprKind::Closure {
-                params, ret, body, ..
-            } => self.closure(e, params, ret.as_deref(), body, exp),
+            ExprKind::Closure(c) => self.closure(e, c, exp),
             ExprKind::Async(a) => self.coroutine(e, a, exp),
             ExprKind::Range {
                 start,
                 end,
                 inclusive,
+                ..
             } => self.range(start.as_deref(), end.as_deref(), *inclusive, exp),
             ExprKind::Try(x) => self.try_expr(x, exp),
             ExprKind::Yeet(value) => {
@@ -971,7 +974,7 @@ impl Checker<'_> {
                 });
             }
         }
-        let is_closure = |e: &Expr| matches!(e.kind, ExprKind::Closure { .. });
+        let is_closure = |e: &Expr| matches!(e.kind, ExprKind::Closure(_));
         for closures in [false, true] {
             if closures {
                 if !args.iter().any(|a| is_closure(a.borrow())) {
@@ -1222,14 +1225,8 @@ impl Checker<'_> {
         Ok(())
     }
 
-    fn closure(
-        &mut self,
-        e: &Expr,
-        params: &[ClosureParam],
-        ret: Option<&TypeExpr>,
-        body: &Expr,
-        exp: Expect,
-    ) -> Res<Ty> {
+    fn closure(&mut self, e: &Expr, c: &Rc<ClosureExpr>, exp: Expect) -> Res<Ty> {
+        let (params, body) = (&c.params[..], &c.body);
         let mut demand = None;
         if let Some(t) = exp.any() {
             let t = self.structural(t)?;
@@ -1237,7 +1234,7 @@ impl Checker<'_> {
         }
         let demand = demand.filter(|d| d.params.len() == params.len());
         let future = match &body.kind {
-            ExprKind::Async(a) if a.of == AsyncOf::Closure => Some(&**a),
+            ExprKind::Async(a) if a.of == AsyncOf::Closure => Some(a),
             _ => None,
         };
         let kind = match future {
@@ -1261,7 +1258,7 @@ impl Checker<'_> {
             });
         }
         // The result, or the output of the future.
-        let declared = future.map_or(ret, |a| a.ret.as_deref());
+        let declared = future.map_or(&c.ret, |a| &a.ret).as_deref();
         let want = match (&demand, future) {
             (Some(d), None) if d.family == Family::Plain => Some(d.ret),
             (Some(d), Some(_)) if d.family == Family::Async => Some(d.ret),
@@ -1310,6 +1307,7 @@ impl Checker<'_> {
                 demanded: demand.map(|d| d.kind),
                 names: Vec::new(),
                 locals: 0..0,
+                source: (self.scope.mod_id, Nested::Closure(Rc::clone(c))),
             },
         );
         let names = self.names.len();
@@ -1416,7 +1414,7 @@ impl Checker<'_> {
         generics.identity(&mut self.cx.sema.tys).into()
     }
 
-    fn coroutine(&mut self, e: &Expr, a: &AsyncExpr, exp: Expect) -> Res<Ty> {
+    fn coroutine(&mut self, e: &Expr, a: &Rc<AsyncExpr>, exp: Expect) -> Res<Ty> {
         let output = match (&a.ret, exp.any()) {
             (Some(te), _) => self.lower_ty(te)?,
             (None, Some(t)) => {
@@ -1438,7 +1436,7 @@ impl Checker<'_> {
     }
 
     /// Checks the body of the future `e`, whose type is the coroutine `id`.
-    fn future(&mut self, e: &Expr, a: &AsyncExpr, id: u32, output: Ty) -> Res<Ty> {
+    fn future(&mut self, e: &Expr, a: &Rc<AsyncExpr>, id: u32, output: Ty) -> Res<Ty> {
         let sig = ClosureSig {
             params: Vec::new(),
             ret: output,
@@ -1456,6 +1454,7 @@ impl Checker<'_> {
                 demanded: None,
                 names: Vec::new(),
                 locals: 0..0,
+                source: (self.scope.mod_id, Nested::Async(Rc::clone(a))),
             },
         );
         let of = BodyOf::Coroutine(id);
@@ -1568,7 +1567,6 @@ impl Checker<'_> {
                 let rest = self.rest_among(args, "tuple struct")?;
                 self.assign_elems(args, rest, &types)
             }
-            // The parser drops the parentheses of `(..) = value`.
             ExprKind::Range { .. } => match self.known(ty).map(|t| self.kind(t))? {
                 TyKind::Tuple(_) => Ok(()),
                 _ => self.err("mismatched types: expected a tuple"),

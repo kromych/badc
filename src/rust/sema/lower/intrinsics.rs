@@ -41,8 +41,11 @@ impl Lowerer<'_> {
             return Ok(hir(HirExprKind::Binary { op, lhs, rhs }, ret, span));
         }
         let ty = tys.first().copied().unwrap_or(TY_UNIT);
-        if matches!(name, "zeroed" | "conjure_zst") {
+        if matches!(name, "zeroed" | "conjure_zst" | "transmute") {
             self.sema.demand_layout(ret, span)?;
+            for v in &values {
+                self.sema.demand_layout(v.ty, span)?;
+            }
         }
         let types = &self.sema.types;
         let kind = match name {
@@ -271,9 +274,19 @@ impl Lowerer<'_> {
         (self.bound(whole, out), own)
     }
 
+    /// Makes sure that the layout of what comes before the end of the type `ty` is known if
+    /// the end has no size.
+    fn demand_prefix(&mut self, ty: TypeId, span: Span) -> Res<()> {
+        self.sema.demand_parts(ty, span)?;
+        match self.sema.types.is_unsized(ty) {
+            true => self.sema.demand_layout(ty, span),
+            false => Ok(()),
+        }
+    }
+
     fn align_of_val(&mut self, ptr: HirExpr, span: Span) -> Res<HirExpr> {
         let ty = self.sema.types.deref_inner(ptr.ty).unwrap_or(ptr.ty);
-        self.sema.demand_layout(ty, span)?;
+        self.demand_prefix(ty, span)?;
         let types = &self.sema.types;
         let Some((_, prefix, cap)) = types.dst_dyn_tail_layout(ty) else {
             let ty = types.fat_ptr_elem(ptr.ty).unwrap_or(ty);
@@ -289,7 +302,7 @@ impl Lowerer<'_> {
 
     fn size_of_val(&mut self, ptr: HirExpr, span: Span) -> Res<HirExpr> {
         let ty = self.sema.types.deref_inner(ptr.ty).unwrap_or(ptr.ty);
-        self.sema.demand_layout(ty, span)?;
+        self.demand_prefix(ty, span)?;
         let types = &self.sema.types;
         let int = |v: u64| HirExpr::int(i128::from(v), TY_USIZE, span);
         let add = |a, b| HirExpr::wrapping(BuiltinIntOp::WrappingAdd, a, b);
@@ -334,7 +347,7 @@ impl Lowerer<'_> {
     /// to.
     fn discriminant(&mut self, ptr: HirExpr, ty: TypeId, of: TypeId) -> Res<HirExpr> {
         let span = ptr.span;
-        if let TypeKind::Enum(_) = self.laid_out(ty, span)? {
+        if let TypeKind::Enum(_) = self.with_parts(ty, span)? {
             return Ok(hir(HirExprKind::Discriminant(Box::new(ptr)), of, span));
         }
         let zero = hir(HirExprKind::IntLit(0), of, span);

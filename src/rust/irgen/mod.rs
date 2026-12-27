@@ -1143,6 +1143,11 @@ impl<'a> ModuleIrGen<'a> {
     }
 
     fn finish(mut self) -> Program {
+        // The code would treat a value of the type as one without a size.
+        if let Some(ty) = self.hir.types.take_asked_early() {
+            let name = self.hir.types.type_name(ty);
+            panic!("the size of `{name}` was used before it was known");
+        }
         let unwind = self.hir.unwind.map(|u| UnwindFns {
             enter: self.entry_of(u.enter),
             resume: self.entry_of(u.resume),

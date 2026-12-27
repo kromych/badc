@@ -4,6 +4,7 @@
 
 use alloc::boxed::Box;
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -209,19 +210,21 @@ impl Parser<'_> {
         let mut sub = self.sub_parser(args);
         sub.gen_buf_name = Some(buffer.clone());
         let mut closure = sub.parse_expr()?.kind;
-        if let ExprKind::Closure { body, .. } = &mut closure {
+        if let ExprKind::Closure(closure) = &mut closure {
+            let body = &mut Rc::make_mut(closure).body;
             let span = body.span;
-            let value = core::mem::replace(&mut **body, unit(span));
+            let value = core::mem::replace(body, unit(span));
             let block = match value.kind {
                 ExprKind::Block { block, .. } => *block,
                 _ => Block {
+                    attrs: ThinVec::new(),
                     stmts: Vec::new(),
                     tail: Some(Box::new(value)),
                     items: None,
                     span,
                 },
             };
-            **body = self.wrap_gen_body(block, span, buffer);
+            *body = self.wrap_gen_body(block, span, buffer);
         }
         Ok(closure)
     }

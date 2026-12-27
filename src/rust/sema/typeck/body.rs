@@ -128,6 +128,15 @@ pub(crate) struct ClosureInfo {
     pub names: Vec<LocalId>,
     /// The variables that the closure declares.
     pub locals: core::ops::Range<u32>,
+    /// The syntax, and the module or the block with items that it is in.
+    pub source: (usize, Nested),
+}
+
+/// The syntax of a closure or an `async` block.
+#[derive(Debug, Clone)]
+pub(crate) enum Nested {
+    Closure(Rc<ClosureExpr>),
+    Async(Rc<AsyncExpr>),
 }
 
 /// The types of a body, in the type parameters of its function.

@@ -943,3 +943,72 @@ fn main() {
 0.0
 8 6 9
 true
+== statements that an attribute inside of them disables
+fn f() -> u8 { { #![cfg(false)] return 1; } 2 }
+fn main() {
+    { #![cfg(false)] println!("block"); }
+    let mut n = 0;
+    loop { #![cfg(false)] n += 1; break; }
+    while n < 2 { #![cfg_attr(all(), cfg(false))] n += 1; }
+    for _ in 0..3 { #![cfg_attr(all(), cfg(false))] n += 10; }
+    unsafe { #![cfg_attr(all(), cfg(false))] n += 100; }
+    'a: { #![cfg_attr(all(), cfg(false))] n += 1000; break 'a; }
+    println!("{n} {}", f());
+    match 1 { #![cfg_attr(all(), cfg(false))] _ => println!("match") }
+}
+-- prints
+0 2
+== functions, impls, and traits that an attribute inside of them disables
+struct S;
+impl S {
+    #![cfg(false)]
+    fn name(&self) -> u8 {
+        1
+    }
+}
+impl S {
+    fn name(&self) -> u8 {
+        #![cfg(true)]
+        2
+    }
+    fn name(&self) -> u8 {
+        #![cfg_attr(all(), cfg(false))]
+        3
+    }
+}
+trait Named {
+    #![cfg(false)]
+}
+trait Named {
+    fn of() -> u8 {
+        #![cfg(false)]
+        4
+    }
+    fn of() -> u8 {
+        5
+    }
+}
+impl Named for S {}
+async fn wait() -> u8 {
+    #![cfg(false)]
+    6
+}
+async fn wait() -> u8 {
+    7
+}
+fn main() {
+    let _ = wait();
+    println!("{} {}", S.name(), S::of());
+}
+-- prints
+2 5
+== a tuple with any elements in the target of an assignment
+fn main() {
+    let (a, b, c);
+    ((a, .., b), .., (..)) = ((4, 5), ());
+    (c, (..)) = (1, (2, 3));
+    (..) = (a, b);
+    println!("{a} {b} {c} {:?}", (..));
+}
+-- prints
+4 5 1 ..

@@ -168,7 +168,9 @@ impl Builder<'_, '_> {
                 self.join(&[yes, no]);
                 Ok(self.boolean())
             }
-            ExprKind::Match { scrutinee, arms } => {
+            ExprKind::Match {
+                scrutinee, arms, ..
+            } => {
                 let to = self.dest(e);
                 self.match_expr(scrutinee, arms, to)
             }
@@ -327,17 +329,12 @@ impl Builder<'_, '_> {
                 Ok(self.made(result))
             }
             ExprKind::StructLit(s) => self.struct_literal(e, s),
-            ExprKind::Closure {
-                is_move,
-                params,
-                ret,
-                body,
-                ..
-            } => self.region(e, *is_move, false, |s, types| {
+            ExprKind::Closure(c) => self.region(e, c.is_move, false, |s, types| {
+                let body = &c.body;
                 let is_async = matches!(&body.kind, ExprKind::Async(_));
-                let ret = ret.as_deref().filter(|_| !is_async);
+                let ret = c.ret.as_deref().filter(|_| !is_async);
                 s.annotated(ret, s.returns.to);
-                for (p, of) in params.iter().zip(types) {
+                for (p, of) in c.params.iter().zip(types) {
                     s.annotated(p.ty.as_ref(), *of);
                     s.bind_param(&p.pat, *of)?;
                 }

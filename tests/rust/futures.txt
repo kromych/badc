@@ -101,3 +101,164 @@ true
 true
 in drop true
 Ready(5)
+== futures that are values before they are types of functions in use, edition 2024
+use std::future::Future;
+use std::mem::ManuallyDrop;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
+struct D(&'static str);
+impl Drop for D { fn drop(&mut self) { println!("drop {}", self.0); } }
+async fn waits<const N: usize>(d: D) -> usize {
+    let x = std::hint::black_box([3u8; N]);
+    std::future::pending::<()>().await;
+    drop(d);
+    x.len()
+}
+// Its own future is a value in it, but not while it waits.
+async fn makes_itself(n: u32) -> u32 {
+    if n > 0 {
+        let f = makes_itself(n - 1);
+        drop(f);
+        let g = Some(makes_itself(n - 1));
+        println!("{}", g.is_some());
+    }
+    n
+}
+fn boxed(n: u32) -> std::pin::Pin<Box<dyn Future<Output = u32>>> {
+    Box::pin(async move { if n == 0 { 0 } else { boxed(n - 1).await + makes_itself(1).await } })
+}
+fn none<F: FnOnce(D) -> R, R>(_: F) -> Option<R> { None }
+fn kept<F: FnOnce(D) -> R, R>(_: F) -> Option<ManuallyDrop<R>> { None }
+fn poll<F: Future>(f: F) -> Poll<F::Output> {
+    let mut f = pin!(f);
+    for _ in 0..3 {
+        if let Poll::Ready(v) = f.as_mut().poll(&mut Context::from_waker(Waker::noop())) { return Poll::Ready(v); }
+    }
+    Poll::Pending
+}
+fn main() {
+    println!("{}", poll(makes_itself(1)).is_ready());
+    println!("{:?}", poll(boxed(3)));
+    let a = none(waits::<40>);
+    println!("{} {}", a.is_none(), size_of_val(&a) >= 40);
+    let b = kept(waits::<41>);
+    println!("{} {}", b.is_none(), size_of_val(&b) >= 41);
+    println!("{}", poll(waits::<5>(D("five"))).is_pending());
+    let c = async { let d = D("c"); let l = |x: u32| async move { x + 1 }; let r = l(3).await; drop(d); r };
+    println!("{:?}", poll(c));
+    let s = async |x: &str| { x.len() };
+    println!("{:?}", poll(s("abc")));
+}
+-- prints
+true
+true
+true
+true
+true
+Ready(3)
+true true
+true true
+drop five
+true
+drop c
+Ready(4)
+Ready(3)
+== constants that depend on the size of the coroutine that uses them, edition 2024
+use std::future::Future;
+const fn size_of_output<F: FnOnce() -> R + Copy, R>(_: F) -> usize { size_of::<R>() }
+async fn own() -> usize { const N: usize = size_of_output(own); N }
+struct Of<T>(T);
+impl<T> Of<T> { const SIZE: usize = size_of::<T>(); }
+fn of<T>(_: &T) -> usize { Of::<T>::SIZE }
+async fn asks(depth: u32) -> usize { if depth == 0 { 0 } else { let f = asks(depth - 1); of(&f) } }
+fn main() {
+    let f = own(); let n = size_of_val(&f);
+    let mut f = std::pin::pin!(f); let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    println!("{}", matches!(f.as_mut().poll(&mut cx), std::task::Poll::Ready(m) if m == n));
+    let f = asks(1); let n = size_of_val(&f);
+    let mut f = std::pin::pin!(f);
+    println!("{}", matches!(f.as_mut().poll(&mut cx), std::task::Poll::Ready(m) if m == n));
+}
+-- prints
+true
+true
+== constants and closures in futures, edition 2024
+use std::future::Future;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
+fn poll<F: Future>(f: F) -> F::Output {
+    let mut f = pin!(f);
+    loop { if let Poll::Ready(v) = f.as_mut().poll(&mut Context::from_waker(Waker::noop())) { return v; } }
+}
+struct Yield(bool);
+impl Future for Yield {
+    type Output = ();
+    fn poll(mut self: std::pin::Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> { if self.0 { Poll::Ready(()) } else { self.0 = true; Poll::Pending } }
+}
+struct Layout<T>(T);
+impl<T> Layout<T> {
+    const WORDS: usize = size_of::<T>().div_ceil(8);
+    const ADD: fn(usize) -> usize = |n| n + Self::WORDS;
+    const NEEDS_DROP: bool = std::mem::needs_drop::<T>();
+}
+const TABLE: [fn(u32) -> u32; 3] = [|x| x + 1, |x| x * 2, |x| { let f = |y: u32| y + x; f(3) }];
+static NAMES: [(&str, fn() -> String); 2] = [("a", || "one".to_string()), ("b", || format!("{}", TABLE[1](21)))];
+fn words<F: Future>(f: &F) -> (bool, bool, bool) {
+    (Layout::<F>::WORDS == size_of_val(f).div_ceil(8), (Layout::<F>::ADD)(1) == 1 + Layout::<F>::WORDS, Layout::<F>::NEEDS_DROP)
+}
+async fn leaf(n: u64) -> u64 { let a = [n; 4]; Yield(false).await; a.iter().sum() }
+async fn middle(n: u64) -> u64 {
+    let f = leaf(n);
+    println!("{:?}", words(&f));
+    let g = async move { let x = leaf(n + 1).await; Yield(false).await; x * 2 };
+    println!("{:?}", words(&g));
+    f.await + g.await
+}
+fn twice<F: Future<Output = u64>>(make: impl Fn() -> F) -> impl Future<Output = u64> { let (a, b) = (make(), make()); async move { a.await + b.await } }
+async fn generic<T: Copy + Into<u64>, const N: usize>(t: [T; N]) -> u64 { let mut s = 0; for x in t { Yield(false).await; s += x.into(); } s }
+fn main() {
+    let f = middle(5);
+    println!("{:?}", words(&f));
+    println!("{}", poll(f));
+    let t = twice(|| leaf(2));
+    println!("{:?}", words(&t));
+    println!("{}", poll(t));
+    println!("{}", TABLE.iter().map(|f| f(10)).sum::<u32>());
+    for (n, f) in &NAMES { println!("{n} {}", f()); }
+    println!("{}", poll(generic([1u8, 2, 3])) + poll(generic([7u32; 5])));
+    let list: Vec<std::pin::Pin<Box<dyn Future<Output = u64>>>> = vec![Box::pin(leaf(1)), Box::pin(middle(1)), Box::pin(twice(|| generic([1u8])))];
+    println!("{}", list.into_iter().map(poll).sum::<u64>());
+    let c = async |n: u64| { let l = leaf(n).await; l + 1 };
+    println!("{}", poll(async { c(1).await + c(2).await }));
+}
+-- prints
+(true, true, true)
+(true, true, true)
+(true, true, true)
+68
+(true, true, true)
+16
+44
+a one
+b 42
+41
+(true, true, true)
+(true, true, true)
+26
+14
+== futures that contain one another, edition 2024
+async fn a(n: u32) {
+    if n > 0 {
+        b(n - 1).await
+    }
+}
+async fn b(n: u32) {
+    if n > 0 {
+        a(n - 1).await
+    }
+}
+fn main() {
+    let _ = a(3);
+}
+-- errors
+1:1 recursion in an async fn requires boxing

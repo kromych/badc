@@ -170,6 +170,7 @@ pub(super) fn analyze(
             futures: info.futures,
             is_lending: false,
             owner,
+            source: info.source.clone(),
             held: (!waiting.contains(&region.id)).then(|| Rc::new([]) as Rc<[Ty]>),
         };
         if let Some(f) = info.futures {

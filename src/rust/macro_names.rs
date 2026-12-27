@@ -440,6 +440,8 @@ struct Module {
     self_names: BTreeSet<String>,
     /// For a crate root: whether the crate is the standard library.
     is_std: bool,
+    /// For a crate root: whether the crate has `core` in place of `std`.
+    is_no_std: bool,
 }
 
 /// What precedes the last segment of a path.
@@ -652,6 +654,11 @@ impl MacroNames {
         }
     }
 
+    /// Records that the crate `root` has `core` in place of `std`.
+    pub fn set_no_std(&mut self, root: ModId) {
+        self.module_mut(root).is_no_std = true;
+    }
+
     /// Records `extern crate name as alias;`.
     pub fn extern_crate(&mut self, m: ModId, name: &str, alias: Option<&str>, vis: Vis) {
         let path: &[&str] = match name {
@@ -746,7 +753,8 @@ impl MacroNames {
         };
         let older = || self.std_rules.get(&format!("{}{name}_2015", names::MARK));
         let older = (edition < Edition::E2021).then(older).flatten();
-        let rules = older.or_else(|| self.std_rules.get(name));
+        let latest = if name == CORE_PANIC { "panic" } else { name };
+        let rules = older.or_else(|| self.std_rules.get(latest));
         rules.map_or(found, |def| MacroRef::Rules(Rc::clone(def)))
     }
 
@@ -909,7 +917,7 @@ impl MacroNames {
                 return Some(mac);
             }
         }
-        prelude_macro(name, search.kind)
+        prelude_macro(name, search.kind, self.module(root).is_no_std)
     }
 
     /// The module or crate that `path` names in `at`.
@@ -1044,8 +1052,12 @@ impl MacroNames {
     }
 }
 
-fn prelude_macro(name: &str, kind: MacroKind) -> Option<MacroRef> {
+/// `panic` of `core`, which differs from that of `std` before 2021.
+const CORE_PANIC: &str = "core_panic";
+
+fn prelude_macro(name: &str, kind: MacroKind, of_core: bool) -> Option<MacroRef> {
     let found = match kind {
+        MacroKind::Bang if name == "panic" && of_core => Some(CORE_PANIC),
         MacroKind::Bang => PRELUDE.iter().copied().find(|n| *n == name),
         _ => PRELUDE_ITEM_MACROS
             .iter()
@@ -1068,9 +1080,10 @@ fn is_std_module(path: &[String]) -> bool {
 
 /// The macro `name` of the standard library module `path`, whose first segment is the crate.
 fn std_macro(path: &[String], name: &str, kind: MacroKind) -> Option<MacroRef> {
+    let of_core = path[0] == "core";
     let module = match path.get(1..)? {
         [] => "",
-        [first, ..] if first == "prelude" => return prelude_macro(name, kind),
+        [first, ..] if first == "prelude" => return prelude_macro(name, kind, of_core),
         [module] => module.as_str(),
         _ => return None,
     };
@@ -1085,7 +1098,7 @@ fn std_macro(path: &[String], name: &str, kind: MacroKind) -> Option<MacroRef> {
         .find(|(m, _)| *m == module)
         .and_then(|(_, names)| names.iter().copied().find(|n| *n == name))
         .map(|n| MacroRef::Std(n, kind));
-    declared.or_else(|| prelude_macro(name, kind).filter(|_| module.is_empty()))
+    declared.or_else(|| prelude_macro(name, kind, of_core).filter(|_| module.is_empty()))
 }
 
 #[cfg(test)]

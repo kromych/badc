@@ -57,8 +57,6 @@ impl Sema {
             | K::ConstBytes(_)
             | K::SizeOf(_)
             | K::AlignOf(_) => true,
-            // A constant whose value is not final.
-            K::Global(id) => self.constants.is_late(*id) && !self.is_static(*id),
             K::Unary {
                 op: UnaryOp::AddrOf,
                 expr,

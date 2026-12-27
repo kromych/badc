@@ -225,7 +225,10 @@ impl<'a> Check<'a> {
                 params.dedup();
                 (params.len() == 1).then(|| self.cx.sema.tys.subst(ty, &args))
             });
+            // One with a binder is not looked at, whether or not it uses the lifetimes.
+            let is_plain = w.binder.is_empty();
             if let Ok(Some(ty)) = of_default
+                && is_plain
                 && !w.names_lifetime(false)
             {
                 self.bounds(scope, Ok(ty), &w.bounds, true);
@@ -236,7 +239,8 @@ impl<'a> Check<'a> {
             }
             let first = self.errors.len();
             let in_self = self.cx.sema.has_lifetimes(scope.self_ty).unwrap_or(true);
-            self.bounds(scope, ty, &w.bounds, !w.names_lifetime(in_self));
+            let can_be_global = is_plain && !w.names_lifetime(in_self);
+            self.bounds(scope, ty, &w.bounds, can_be_global);
             // One that never holds is an error of the whole predicate.
             for e in &mut self.errors[first..] {
                 e.span = w.ty.span.merge(e.span);

@@ -171,7 +171,9 @@ impl<'a> Parser<'a> {
         if self.at_kw(Kw::Mod) {
             return self.parse_module(attrs, vis, start);
         }
-        let mut item = self.parse_item_after_vis(attrs, vis, start)?;
+        let Some(mut item) = self.parse_item_after_vis(attrs, vis, start)? else {
+            return Ok(Vec::new());
+        };
         lacks_body(&item, "free function without a body")?;
         let mut derived = self.expand_derives(&mut item, (first, after))?;
         derived.insert(0, item);
@@ -465,16 +467,19 @@ impl<'a> Parser<'a> {
 
     fn parse_item_after_vis(
         &mut self,
-        attrs: Vec<Attr>,
+        mut attrs: Vec<Attr>,
         vis: Vis,
         start: Span,
-    ) -> Result<Item, RustError> {
+    ) -> Result<Option<Item>, RustError> {
         let has_vis = self.cur().span != start;
         let is_default = self.eat_default();
-        let outer = self.blocks.borrow().len();
-        let item = self.in_item(|p| p.parse_item_kind(start));
+        let (outer, before) = (self.blocks.borrow().len(), attrs.len());
+        let item = self.in_item(|p| p.parse_item_kind(&mut attrs, start));
         let blocks = self.blocks.borrow_mut().split_off(outer);
         let (mut kind, span) = item?;
+        if !self.is_enabled(&attrs[before..])? {
+            return Ok(None);
+        }
         if has_vis && matches!(kind, ItemKind::Impl(_) | ItemKind::ExternBlock(_)) {
             let message = "visibility qualifiers are not permitted here";
             return Err(RustError::new(Phase::Parse, start, message));
@@ -490,14 +495,14 @@ impl<'a> Parser<'a> {
         if let ItemKind::Impl(decl) = &mut kind {
             decl.is_default |= is_default;
         }
-        Ok(Item {
+        Ok(Some(Item {
             attrs,
             vis,
             is_default,
             kind,
             span,
             blocks: blocks.into(),
-        })
+        }))
     }
 
     /// Runs `parse` on an item, which does not see the locals around it.
@@ -509,7 +514,12 @@ impl<'a> Parser<'a> {
         parsed
     }
 
-    fn parse_item_kind(&mut self, start: Span) -> Result<(ItemKind, Span), RustError> {
+    /// The attributes inside of the body of the item are added to `attrs`.
+    fn parse_item_kind(
+        &mut self,
+        attrs: &mut Vec<Attr>,
+        start: Span,
+    ) -> Result<(ItemKind, Span), RustError> {
         if self.at_kw(Kw::Struct) {
             let (decl, end) = self.parse_struct_decl()?;
             return Ok((ItemKind::Adt(Box::new(decl)), start.merge(end)));
@@ -579,7 +589,7 @@ impl<'a> Parser<'a> {
             } else {
                 false
             };
-            let mut decl = self.parse_trait_decl(start)?;
+            let mut decl = self.parse_trait_decl(attrs, start)?;
             decl.is_auto = is_auto;
             decl.is_unsafe = is_unsafe;
             let span = decl.span;
@@ -595,7 +605,7 @@ impl<'a> Parser<'a> {
             let c1 = self.eat_kw(Kw::Const);
             let is_unsafe = self.eat_kw(Kw::Unsafe);
             let c2 = self.eat_kw(Kw::Const);
-            let mut decl = self.parse_impl_block(c1 || c2, start)?;
+            let mut decl = self.parse_impl_block(attrs, c1 || c2, start)?;
             decl.is_unsafe = is_unsafe;
             let span = decl.span;
             return Ok((ItemKind::Impl(Box::new(decl)), span));
@@ -613,13 +623,13 @@ impl<'a> Parser<'a> {
         }
         // `extern ["C"] { ... }` block (including Edition 2024 `unsafe extern "C" { ... }`).
         if self.is_extern_block_start() {
-            let block = self.parse_extern_block()?;
+            let block = self.parse_extern_block(attrs)?;
             let span = block.span;
             return Ok((ItemKind::ExternBlock(Box::new(block)), span));
         }
         // Function declaration: `[const] [unsafe] [extern ["C"]] fn ...`
         if self.is_fn_start() {
-            let decl = self.parse_fn_decl(FnPlace::Item, start)?;
+            let decl = self.parse_fn_decl(FnPlace::Item, attrs, start)?;
             let span = decl.span;
             return Ok((ItemKind::Fn(Box::new(decl)), span));
         }
@@ -889,7 +899,12 @@ impl<'a> Parser<'a> {
     }
 
     /// Parses a function whose item begins at `start`.
-    fn parse_fn_decl(&mut self, place: FnPlace, start: Span) -> Result<FnDecl, RustError> {
+    fn parse_fn_decl(
+        &mut self,
+        place: FnPlace,
+        attrs: &mut Vec<Attr>,
+        start: Span,
+    ) -> Result<FnDecl, RustError> {
         if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "final") {
             self.advance();
         }
@@ -939,7 +954,8 @@ impl<'a> Parser<'a> {
             (None, end)
         } else {
             self.declare_bound();
-            let blk = self.parse_block()?;
+            let mut blk = self.parse_block()?;
+            attrs.extend(core::mem::take(&mut blk.attrs));
             let end = blk.span;
             (Some(blk), end)
         };
@@ -967,7 +983,7 @@ impl<'a> Parser<'a> {
             let wrapped_body = body.map(|blk| {
                 let bsp = blk.span;
                 let async_expr = Expr {
-                    kind: ExprKind::Async(Box::new(AsyncExpr {
+                    kind: ExprKind::Async(Rc::new(AsyncExpr {
                         of: AsyncOf::Fn,
                         ret: None,
                         body: async_body(moved, blk),
@@ -975,6 +991,7 @@ impl<'a> Parser<'a> {
                     span: start.merge(bsp),
                 };
                 Block {
+                    attrs: ThinVec::new(),
                     items: None,
                     stmts: Vec::new(),
                     tail: Some(Box::new(async_expr)),
@@ -1258,13 +1275,13 @@ impl<'a> Parser<'a> {
         abi.map_err(|message| RustError::new(Phase::Parse, span, message))
     }
 
-    fn parse_extern_block(&mut self) -> Result<ExternBlock, RustError> {
+    fn parse_extern_block(&mut self, attrs: &mut Vec<Attr>) -> Result<ExternBlock, RustError> {
         let start = self.cur().span;
         let is_unsafe = self.eat_kw(Kw::Unsafe);
         self.expect_kw(Kw::Extern)?;
         let abi = self.parse_abi()?;
         self.expect(&TokenKind::LBrace)?;
-        let _ = self.parse_inner_attrs()?;
+        attrs.append(&mut self.parse_inner_attrs()?);
         let mut parsed = Vec::new();
         self.parse_body(&mut parsed, Self::parse_extern_item)?;
         let end = self.expect(&TokenKind::RBrace)?;
@@ -1312,7 +1329,7 @@ impl<'a> Parser<'a> {
                 span,
             )
         } else {
-            let mut decl = self.parse_fn_decl(FnPlace::Extern, start)?;
+            let mut decl = self.parse_fn_decl(FnPlace::Extern, &mut Vec::new(), start)?;
             decl.call.is_unsafe = !is_safe;
             let span = decl.span;
             (ItemKind::Fn(Box::new(decl)), span)
@@ -1329,7 +1346,11 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    fn parse_trait_decl(&mut self, start: Span) -> Result<TraitDecl, RustError> {
+    fn parse_trait_decl(
+        &mut self,
+        attrs: &mut Vec<Attr>,
+        start: Span,
+    ) -> Result<TraitDecl, RustError> {
         self.expect_kw(Kw::Trait)?;
         let (name, _) = self.expect_ident()?;
         let generics = self.parse_generic_params()?;
@@ -1344,7 +1365,7 @@ impl<'a> Parser<'a> {
             self.expect(&TokenKind::Semi)?
         } else {
             self.expect(&TokenKind::LBrace)?;
-            let _ = self.parse_inner_attrs()?;
+            attrs.append(&mut self.parse_inner_attrs()?);
             self.parse_body(&mut items, |p, attrs, items| {
                 p.in_item(|p| p.parse_trait_item(attrs, items))
             })?;
@@ -1368,10 +1389,10 @@ impl<'a> Parser<'a> {
 
     fn parse_trait_item(
         &mut self,
-        attrs: Vec<Attr>,
+        mut attrs: Vec<Attr>,
         items: &mut Vec<(Vec<Attr>, TraitItem)>,
     ) -> Result<(), RustError> {
-        let start = self.cur().span;
+        let (start, before) = (self.cur().span, attrs.len());
         self.expect_no_vis()?;
         let item = if self.eat_kw(Kw::Type) {
             let (name, _) = self.expect_ident()?;
@@ -1409,7 +1430,10 @@ impl<'a> Parser<'a> {
                 span: start.merge(self.expect(&TokenKind::Semi)?),
             }
         } else {
-            let mut decl = self.parse_fn_decl(FnPlace::Trait, start)?;
+            let mut decl = self.parse_fn_decl(FnPlace::Trait, &mut attrs, start)?;
+            if !self.is_enabled(&attrs[before..])? {
+                return Ok(());
+            }
             Self::check_variadic(&decl, &attrs)?;
             decl.unstable = unstable_feature(&attrs);
             TraitItem::Fn(decl)
@@ -1450,6 +1474,7 @@ impl<'a> Parser<'a> {
 
     fn parse_impl_block(
         &mut self,
+        attrs: &mut Vec<Attr>,
         mut is_const_impl: bool,
         start: Span,
     ) -> Result<ImplBlock, RustError> {
@@ -1493,19 +1518,19 @@ impl<'a> Parser<'a> {
         };
         let where_clause = self.parse_where_clause()?;
         self.expect(&TokenKind::LBrace)?;
-        let _ = self.parse_inner_attrs()?;
+        attrs.append(&mut self.parse_inner_attrs()?);
         let mut items: Vec<Item> = Vec::new();
         let item: Element<'a, Item> = match trait_path {
             Some(_) => |p, attrs, items| {
                 let start = p.cur().span;
                 let vis = p.expect_no_vis()?;
-                items.push(p.parse_item_after_vis(attrs, vis, start)?);
+                items.extend(p.parse_item_after_vis(attrs, vis, start)?);
                 Ok(())
             },
             None => |p, attrs, items| {
                 let start = p.cur().span;
                 let vis = p.parse_vis()?;
-                items.push(p.parse_item_after_vis(attrs, vis, start)?);
+                items.extend(p.parse_item_after_vis(attrs, vis, start)?);
                 Ok(())
             },
         };
@@ -1807,6 +1832,7 @@ pub(super) fn async_body(params: Vec<Stmt>, body: Block) -> Block {
     match params.is_empty() {
         true => body,
         false => Block {
+            attrs: ThinVec::new(),
             items: None,
             stmts: params,
             tail: Some(Box::new(block_expr(body))),

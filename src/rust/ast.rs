@@ -2,6 +2,7 @@
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeSet;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
@@ -1646,6 +1647,8 @@ pub enum LitPat {
 
 #[derive(Debug, Clone)]
 pub struct Block {
+    /// Those at its beginning. They belong to the item or the statement that has the block.
+    pub attrs: ThinVec<Attr>,
     pub stmts: Vec<Stmt>,
     pub tail: Option<Box<Expr>>,
     /// Set if the block declares items.
@@ -1755,6 +1758,15 @@ impl core::fmt::Display for FieldName {
             Self::Index(i) => write!(f, "{i}"),
         }
     }
+}
+
+#[derive(Debug, Clone)]
+pub struct ClosureExpr {
+    pub attrs: ThinVec<Attr>,
+    pub is_move: bool,
+    pub params: ThinVec<ClosureParam>,
+    pub ret: Option<Box<TypeExpr>>,
+    pub body: Expr,
 }
 
 #[derive(Debug, Clone)]
@@ -1962,7 +1974,9 @@ impl Expr {
                 i.else_expr.iter().for_each(|e| f(E(e)));
             }
             ExprKind::Let { scrutinee, .. } => f(E(scrutinee)),
-            ExprKind::Match { scrutinee, arms } => {
+            ExprKind::Match {
+                scrutinee, arms, ..
+            } => {
                 f(E(scrutinee));
                 for a in arms {
                     a.guard.iter().for_each(|e| f(E(e)));
@@ -2016,7 +2030,7 @@ impl Expr {
                 s.fields.iter().for_each(|(_, e)| f(E(e)));
                 s.base.iter().for_each(|e| f(E(e)));
             }
-            ExprKind::Closure { body, .. } => f(E(body)),
+            ExprKind::Closure(c) => f(E(&c.body)),
             ExprKind::Async(a) => f(B(&a.body)),
             ExprKind::Range { start, end, .. } => {
                 start.iter().chain(end).for_each(|e| f(E(e)));
@@ -2029,10 +2043,24 @@ impl Expr {
 
     /// Adds the attributes written before the expression. Only closures keep them.
     pub fn with_attrs(mut self, list: Vec<Attr>) -> Self {
-        if let ExprKind::Closure { attrs, .. } = &mut self.kind {
-            *attrs = list.into();
+        if let ExprKind::Closure(c) = &mut self.kind {
+            Rc::make_mut(c).attrs = list.into();
         }
         self
+    }
+
+    /// The attributes inside of the outermost block or `match`. If the expression is a statement,
+    /// they are its own.
+    pub fn inner_attrs(&self) -> &[Attr] {
+        match &self.kind {
+            ExprKind::Block { block, .. } => &block.attrs,
+            ExprKind::Loop { body, .. } => &body.attrs,
+            ExprKind::While(w) => &w.body.attrs,
+            ExprKind::WhileLet(w) => &w.body.attrs,
+            ExprKind::For(f) => &f.body.attrs,
+            ExprKind::Match { attrs, .. } => attrs,
+            _ => &[],
+        }
     }
 
     /// Whether the syntax denotes a place: a path, a dereference, a field, or an element.
@@ -2087,6 +2115,8 @@ pub enum ExprKind {
         scrutinee: Box<Expr>,
     },
     Match {
+        /// As in a block.
+        attrs: ThinVec<Attr>,
         scrutinee: Box<Expr>,
         arms: Vec<MatchArm>,
     },
@@ -2150,18 +2180,16 @@ pub enum ExprKind {
         count: Box<Expr>,
     },
     StructLit(Box<StructLitExpr>),
-    Closure {
-        attrs: ThinVec<Attr>,
-        is_move: bool,
-        params: ThinVec<ClosureParam>,
-        ret: Option<Box<TypeExpr>>,
-        body: Box<Expr>,
-    },
-    Async(Box<AsyncExpr>),
+    /// Its type shares it, as the functions of the closure are lowered by themselves.
+    Closure(Rc<ClosureExpr>),
+    /// The same for an `async` block.
+    Async(Rc<AsyncExpr>),
     Range {
         start: Option<Box<Expr>>,
         end: Option<Box<Expr>>,
         inclusive: bool,
+        /// Whether it is `(..)`, which as the target of an assignment is a tuple.
+        in_parens: bool,
     },
     Try(Box<Expr>),
     /// `do yeet value`: leaves the function or the `try` block with a failure made of the value.

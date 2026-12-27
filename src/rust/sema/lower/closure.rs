@@ -1,12 +1,13 @@
 //! Closures and `async` blocks: the values that hold what they capture, and their functions.
+//! The functions are lowered like all others, when something asks for them.
 
 use super::super::FnSig;
-use super::super::async_lower::AsyncFutureInfo;
+use super::super::async_lower::FutureFns;
 use super::super::resolve::{has_attr, inline_of};
-use super::super::typeck::body::Body;
+use super::super::typeck::body::Nested;
 use super::super::typeck::capture::Mode;
 use super::super::typeck::defs::ClosureDef;
-use super::super::typeck::instance::Entry;
+use super::super::typeck::instance::{Entry, FnSource};
 use super::super::typeck::ty::{Arg, TyKind};
 use super::*;
 use crate::rust::types::MonoArg;
@@ -50,23 +51,6 @@ impl Sema {
         Ok((params, self.type_id_of(future)?))
     }
 
-    /// Has the function lowered whose body contains the closure `id`.
-    fn request_owner(&mut self, id: u32, args: &Args) -> Res<()> {
-        let Some(owner) = self.closure_def(id)?.owner else {
-            return Ok(());
-        };
-        if self
-            .body_of(self.def(owner))
-            .is_some_and(|(_, b)| matches!(b, Body::Value(_)))
-        {
-            // The closure exists only because its constant was lowered.
-            return Ok(());
-        }
-        let f = self.fn_instance(owner, args)?;
-        self.requests.use_function(f);
-        Ok(())
-    }
-
     fn closure_parts(&self, ty: Ty) -> Res<(u32, Args)> {
         match self.tys.kind(ty) {
             TyKind::Closure(id, args) | TyKind::Coroutine(id, args) => Ok((*id, Rc::clone(args))),
@@ -96,11 +80,27 @@ impl Sema {
             FnKind::FnOnce => env,
         }];
         params.extend(own);
-        let f = FnId(self.fn_sigs.len() as u32);
-        self.fn_sigs.push(FnSig::internal("closure", params, ret));
+        let attrs = match &def.source.1 {
+            Nested::Closure(c) => &c.attrs[..],
+            Nested::Async(_) => &[],
+        };
+        let sig = FnSig::internal("closure", params, ret).inline(inline_of(attrs));
+        let f = self.nested_fn(sig, ty);
+        if has_attr(attrs, "rustc_inherit_overflow_checks") {
+            self.inherit_overflow_fns.insert(f);
+        }
         self.defs.instances.closures.insert(Exact((ty, entry)), f);
-        self.request_owner(id, &args)?;
         Ok(f)
+    }
+
+    /// A function with the body of the closure or the coroutine `ty`.
+    fn nested_fn(&mut self, sig: FnSig, ty: Ty) -> FnId {
+        let f = FnId(self.fn_sigs.len() as u32);
+        self.fn_sigs.push(sig);
+        let sources = &mut self.defs.instances.sources;
+        sources.insert(f, FnSource::Nested(ty));
+        self.request(f);
+        f
     }
 
     /// The function that calls the closure and drops it.
@@ -160,13 +160,13 @@ impl Sema {
         Ok(ptr)
     }
 
-    /// The function that polls the state of an `async` block. The type gets it, and the
-    /// function that drops the state, together with its layout.
-    pub(crate) fn poll_fn(&mut self, ty: Ty) -> Res<FnId> {
-        if let Some(&f) = self.defs.instances.closures.get(&Exact((ty, Entry::Poll))) {
-            return Ok(f);
+    /// The functions of the coroutine with the state `state`. That which drops the state gets
+    /// its body with that of the other one.
+    pub(crate) fn future_fns(&mut self, state: TypeId) -> Res<FutureFns> {
+        if let Some(&fns) = self.future_fns.get(&state) {
+            return Ok(fns);
         }
-        let state = self.type_id_of(ty)?;
+        let ty = self.ty_of(state);
         let (id, args) = self.closure_parts(ty)?;
         let output = self.closure_types(id, &args)?.1;
         let (Some(pin), Some(poll), Some(context)) = (
@@ -181,65 +181,78 @@ impl Sema {
         let context = self.types.intern_ref(true, context);
         let ret = self.adt_instance(poll, alloc::vec![MonoArg::Type(output)])?;
         let name = self.types.type_name(state);
-        let f = FnId(self.fn_sigs.len() as u32);
-        let poll_name = alloc::format!("{name}::poll");
         let params = alloc::vec![pinned, context];
-        self.fn_sigs.push(FnSig::internal(&poll_name, params, ret));
-        let drop_fn = FnId(self.fn_sigs.len() as u32);
-        let drop_name = alloc::format!("{name}::drop");
-        self.fn_sigs.push(FnSig {
-            ..FnSig::internal(&drop_name, alloc::vec![this], TY_UNIT)
-        });
-        let closures = &mut self.defs.instances.closures;
-        closures.insert(Exact((ty, Entry::Poll)), f);
-        closures.insert(Exact((ty, Entry::Drop)), drop_fn);
-        let mut locals = Locals::default();
-        let p = locals.param(LocalName::of("self"), this, false, Span::DUMMY);
-        let body = HirBlock {
-            stmts: Vec::new(),
-            tail: None,
-            ty: TY_UNIT,
-            span: Span::DUMMY,
+        let sig = FnSig::internal(&alloc::format!("{name}::poll"), params, ret);
+        let poll = self.nested_fn(sig, ty);
+        let drop = FnId(self.fn_sigs.len() as u32);
+        let sig = FnSig::internal(&alloc::format!("{name}::drop"), alloc::vec![this], TY_UNIT);
+        self.fn_sigs.push(sig);
+        let fns = FutureFns { poll, drop };
+        self.future_fns.insert(state, fns);
+        Ok(fns)
+    }
+
+    /// Lowers the body of the closure or the coroutine `ty` for the function `f`.
+    pub(crate) fn lower_nested(&mut self, f: FnId, ty: Ty) -> Res<HirFn> {
+        let (id, args) = self.closure_parts(ty)?;
+        let def = self.closure_def(id)?;
+        let types = match def.owner {
+            Some(owner) => self.body_types(owner)?,
+            None => match self.constants.bodies.get(&id) {
+                Some(types) => Rc::clone(types),
+                None => return Err(self.type_error("the closure was not checked", ty)),
+            },
         };
-        let dropped = self.hir_fn(drop_fn, alloc::vec![p], locals.0, body, Span::DUMMY);
-        self.completed_hir_fns.push(dropped);
-        let info = AsyncFutureInfo {
-            poll: f,
-            drop: drop_fn,
+        let span = self.defs.unnamed[id as usize].span;
+        let (mod_id, source) = &def.source;
+        let ret = match source {
+            Nested::Closure(_) => self.fn_sigs[f.0 as usize].ret,
+            Nested::Async(_) => self.closure_types(id, &args)?.1,
         };
-        self.async_futures.insert(state, info);
-        self.request_owner(id, &args)?;
-        Ok(f)
+        let mut l = Lowerer::new(self, *mod_id, ret);
+        (l.types, l.args) = (types, args);
+        let of = (ty, &*def);
+        match source {
+            Nested::Closure(c) => l.closure_body(f, of, c, span),
+            Nested::Async(a) => l.poll_body(f, of, a, span),
+        }
     }
 }
 
 impl Lowerer<'_> {
-    /// The type of the closure or `async` block `e`, its id, and its declaration.
-    fn nested(&mut self, e: &Expr) -> Res<(Ty, u32, Rc<ClosureDef>)> {
+    /// The value of the closure or `async` block `e`, which holds its captures.
+    pub(super) fn nested(&mut self, e: &Expr) -> Res<HirExpr> {
         let types = Rc::clone(&self.types);
-        let key = expr_key(e);
-        let (Some(&id), Some(&ty)) = (types.nested.get(&key), types.exprs.get(&key)) else {
+        let Some(&ty) = types.exprs.get(&expr_key(e)) else {
             return self.err(e.span, "the closure was not checked");
         };
         let ty = self.sema.instance_ty(ty, &self.args)?;
-        Ok((ty, id, self.sema.closure_def(id)?))
+        self.unnamed_value(ty, e.span)
     }
 
-    /// The captured places or references to them, as the enclosing function reaches them.
-    fn captures(&mut self, def: &ClosureDef, span: Span) -> Res<Vec<HirExpr>> {
-        let mut out = Vec::with_capacity(def.captures.len());
+    /// The value of the closure or coroutine type `ty`, which holds its captures. A coroutine
+    /// begins with the number of its state.
+    fn unnamed_value(&mut self, ty: Ty, span: Span) -> Res<HirExpr> {
+        let (id, _) = self.sema.closure_parts(ty)?;
+        let def = self.sema.closure_def(id)?;
+        let to = self.sema.type_id_of(ty)?;
+        let mut fields = Vec::with_capacity(def.captures.len() + 1);
+        if let Nested::Async(_) = def.source.1 {
+            fields.push(hir(HirExprKind::IntLit(0), TY_U32, span));
+        }
         for c in def.captures.iter() {
             let mut p = self.variable(c.place.local, span)?;
             for &s in &c.place.steps {
                 p = self.step(p, s)?;
             }
             let p = self.reached(p)?;
-            out.push(match c.mode {
+            fields.push(match c.mode {
                 Mode::Value => p,
                 mode => self.addr_of(p, mode == Mode::Mut),
             });
         }
-        Ok(out)
+        let fields = fields.into_iter().enumerate().collect();
+        Ok(hir(HirExprKind::StructInit { fields }, to, span))
     }
 
     /// Lets the body of `def` reach what it captures through `fields`.
@@ -254,81 +267,37 @@ impl Lowerer<'_> {
         Ok(())
     }
 
-    pub(super) fn closure(
-        &mut self,
-        e: &Expr,
-        attrs: &[Attr],
-        params: &[ClosureParam],
-        body: &Expr,
-        env_ty: TypeId,
-    ) -> Res<HirExpr> {
-        let span = e.span;
-        let (ty, id, def) = self.nested(e)?;
-        let captures = self.captures(&def, span)?;
-        let entries: &[Entry] = match def.futures {
-            None => &[Entry::Call],
-            Some(_) if def.is_lending || def.kind == FnKind::FnOnce => &[Entry::Call, Entry::Once],
-            Some(_) => &[Entry::Call, Entry::Once, Entry::Shared],
-        };
-        for &entry in entries {
-            let f = self.sema.closure_fn(ty, entry)?;
-            let sig = &mut self.sema.fn_sigs[f.0 as usize];
-            Rc::make_mut(&mut sig.head).inline = inline_of(attrs);
-            let first = sig.params[0];
-            if has_attr(attrs, "rustc_inherit_overflow_checks") {
-                self.sema.inherit_overflow_fns.insert(f);
-            }
-            if self.sema.completed_hir_fns.has(f) {
-                // The value of a constant is lowered each time that it is evaluated.
-            } else if let Some(value) = &self.waiting {
-                let closures = &mut self.sema.constants.closures;
-                closures.insert(f, Rc::clone(value));
-            } else {
-                let env = (first, env_ty, captures.len());
-                let hf = self.closure_body(f, (id, &def), env, params, body, span)?;
-                self.sema.completed_hir_fns.push(hf);
-            }
-        }
-        let fields = captures.into_iter().enumerate().collect();
-        Ok(hir(HirExprKind::StructInit { fields }, env_ty, span))
-    }
-
-    /// The function `f` of a closure that takes its captures as `first`, which is the type
-    /// `env_ty` or a reference to it, and their number.
+    /// The function `f` of the closure `c`. Its first parameter is the closure or a reference to
+    /// it.
     fn closure_body(
         &mut self,
         f: FnId,
-        (id, def): (u32, &ClosureDef),
-        (first, env_ty, captures): (TypeId, TypeId, usize),
-        params: &[ClosureParam],
-        body: &Expr,
+        (ty, def): (Ty, &ClosureDef),
+        c: &ClosureExpr,
         span: Span,
     ) -> Res<HirFn> {
-        let args = Rc::clone(&self.args);
-        let tys = self.sema.closure_types(id, &args)?.0;
-        let ret = self.sema.fn_sigs[f.0 as usize].ret;
-        self.frames.push(Frame::new(ret));
-        let env = self
-            .frame()
-            .locals
-            .param(LocalName::temp("env"), first, true, span);
+        let sig = &self.sema.fn_sigs[f.0 as usize];
+        let (first, tys, ret) = (sig.params[0], sig.params[1..].to_vec(), sig.ret);
+        let locals = &mut self.frame().locals;
+        let env = locals.param(LocalName::temp("env"), first, true, span);
         let mut place = local(env, first, span);
-        if first != env_ty {
+        if first != self.sema.type_id_of(ty)? {
             place = self.hir_step(place, Step::Deref)?;
         }
-        let mut fields = Vec::with_capacity(captures);
-        for i in 0..captures {
+        let mut fields = Vec::with_capacity(def.captures.len());
+        for i in 0..def.captures.len() {
             fields.push(self.hir_step(place.clone(), Step::Field(i as u32))?);
         }
         self.capture_into(def, fields)?;
-        let pats: Vec<Option<&Pat>> = params.iter().map(|p| Some(&p.pat)).collect();
+        let pats: Vec<Option<&Pat>> = c.params.iter().map(|p| Some(&p.pat)).collect();
         let (own, stmts) = self.params(&pats, &tys, span)?;
-        let tail = match &body.kind {
-            ExprKind::Async(a) if def.futures.is_some() => {
-                let ty = self.sema.ty_of(ret);
-                self.future(a, ty, span)?
+        let tail = match def.futures {
+            // The body of an async closure is that of the future.
+            Some(_) => {
+                let future = self.sema.ty_of(ret);
+                self.unnamed_value(future, c.body.span)?
             }
-            _ => self.expr_to(body, ret)?,
+            None => self.expr_to(&c.body, ret)?,
         };
         let body = HirBlock {
             stmts,
@@ -336,48 +305,41 @@ impl Lowerer<'_> {
             ty: ret,
             span,
         };
-        let locals = self.frames.pop().map(|f| f.locals).unwrap_or_default();
         let ids = core::iter::once(env).chain(own).collect();
+        let locals = self.frames.pop().map(|f| f.locals).unwrap_or_default();
         Ok(self.sema.hir_fn(f, ids, locals.0, body, span))
     }
 
-    /// The future of an `async` block or function.
-    pub(super) fn coroutine(&mut self, e: &Expr, a: &AsyncExpr) -> Res<HirExpr> {
-        let ty = self.nested(e)?.0;
-        self.future(a, ty, e.span)
-    }
-
-    /// The future with the body `a`, whose type is the coroutine `ty`.
-    fn future(&mut self, a: &AsyncExpr, ty: Ty, span: Span) -> Res<HirExpr> {
-        let (id, args) = self.sema.closure_parts(ty)?;
-        let def = self.sema.closure_def(id)?;
+    /// The function `f` that polls the coroutine `ty` with the body `a`. The captures are
+    /// variables of it that live in the state.
+    fn poll_body(
+        &mut self,
+        f: FnId,
+        (ty, def): (Ty, &ClosureDef),
+        a: &AsyncExpr,
+        span: Span,
+    ) -> Res<HirFn> {
         let state = self.sema.type_id_of(ty)?;
-        let captures = self.captures(&def, span)?;
-        let f = self.sema.poll_fn(ty)?;
-        let output = self.sema.closure_types(id, &args)?.1;
+        let drop_fn = self.sema.future_fns(state)?.drop;
         let sig = &self.sema.fn_sigs[f.0 as usize];
         let (params, poll) = (sig.params.clone(), sig.ret);
         let Some((ready, pending, _)) = self.sema.poll_enum_info(poll) else {
             return self.err(span, "malformed `core::task::Poll`");
         };
-        let drop_fn = self.sema.defs.instances.closures[&Exact((ty, Entry::Drop))];
-        if self.sema.completed_hir_fns.has(f) {
-            return Ok(unresumed(captures, state, span));
-        }
-
-        self.frames.push(Frame::new(output));
+        let captured = self.sema.struct_fields(state, 0)[1..].iter().map(|f| f.ty);
+        let captured: Vec<TypeId> = captured.collect();
+        let output = self.frame().ret;
         let locals = &mut self.frame().locals;
         let this = locals.param(LocalName::temp("self"), params[0], false, span);
         let cx = locals.param(LocalName::temp("context"), params[1], false, span);
-        // In the transformed body the captures are variables that live in the state.
-        let mut fields = Vec::with_capacity(captures.len());
-        for c in &captures {
-            let id = self.temp("capture", c.ty, span);
-            fields.push(local(id, c.ty, span));
+        let mut capture_locals = Vec::with_capacity(captured.len());
+        let mut fields = Vec::with_capacity(captured.len());
+        for ty in captured {
+            let id = self.temp("capture", ty, span);
+            capture_locals.push((id, ty));
+            fields.push(local(id, ty, span));
         }
-        let capture_locals = (2..).map(LocalId).zip(&captures).map(|(l, c)| (l, c.ty));
-        let capture_locals = capture_locals.collect();
-        self.capture_into(&def, fields)?;
+        self.capture_into(def, fields)?;
         let mut body = self.block(&a.body, output)?;
         body.ty = output;
         let locals = self.frames.pop().map(|f| f.locals).unwrap_or_default();
@@ -389,8 +351,7 @@ impl Lowerer<'_> {
             cx_local: cx,
             drop_fn,
             capture_locals,
-            local_offsets: Vec::new(),
-            await_storage_offset: 0,
+            kept: Vec::new(),
             await_points: Vec::new(),
             poll_enum_ty: poll,
             ready_variant_idx: ready,
@@ -398,8 +359,7 @@ impl Lowerer<'_> {
             output_ty: output,
             unresumed: HirBlock::empty(span),
         });
-        self.sema.completed_hir_fns.push(hf);
-        Ok(unresumed(captures, state, span))
+        Ok(hf)
     }
 
     /// The method of a `core` trait for the type `ty`, and its result type.
@@ -409,12 +369,4 @@ impl Lowerer<'_> {
         let ret = self.sema.fn_types(def, &args)?.1;
         Ok((self.sema.fn_value(def, &args)?, ret))
     }
-}
-
-/// A coroutine that has not started: the number of its state, and its captures.
-fn unresumed(captures: Vec<HirExpr>, state: TypeId, span: Span) -> HirExpr {
-    let number = hir(HirExprKind::IntLit(0), TY_U32, span);
-    let fields = core::iter::once(number).chain(captures).enumerate();
-    let fields = fields.collect();
-    hir(HirExprKind::StructInit { fields }, state, span)
 }

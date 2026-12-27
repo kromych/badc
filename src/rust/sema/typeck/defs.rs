@@ -11,6 +11,7 @@ use crate::hash::{HashMap, HashSet};
 use super::super::constant::{ConstId, Queries, Query};
 use super::super::generics::{GenericFnId, GenericTypeId, GenericTypeKind, GenericTypeTemplate};
 use super::super::{ExternFnId, GlobalId, Sema, TraitId};
+use super::body::Nested;
 use super::capture::Capture;
 use super::declared::LifetimeTable;
 use super::dropped::DropTable;
@@ -287,8 +288,9 @@ pub(crate) struct ClosureDef {
     /// Whether an async closure is lending: a future can borrow from it. Then it implements
     /// neither `Fn` nor `FnMut`.
     pub is_lending: bool,
-    /// The function whose body contains the closure.
+    /// The item whose body contains the closure.
     pub owner: Option<DefId>,
+    pub source: (usize, Nested),
     /// The types of the values that a coroutine can hold while it waits, once something has
     /// asked for them.
     pub held: Option<Rc<[Ty]>>,
@@ -377,7 +379,7 @@ pub(crate) struct DefTable {
     /// The closures and coroutines, by their ids.
     pub(crate) closures: HashMap<u32, Rc<ClosureDef>>,
     /// What the closures and coroutines are in the source, by their ids.
-    pub(super) unnamed: Vec<Unnamed>,
+    pub(crate) unnamed: Vec<Unnamed>,
     /// The types that the `impl Trait` types of signatures stand for.
     pub(super) hidden: HashMap<DefId, Rc<[Ty]>>,
     /// The generic parameters whose types or defaults are being read.
@@ -502,7 +504,7 @@ impl Sema {
     /// The type of the type table for one without parameters. Its layout is known.
     pub(crate) fn type_id_of(&mut self, ty: Ty) -> Res<TypeId> {
         let id = self.name_type(ty)?;
-        self.demand_layout(id, Span::DUMMY)?;
+        self.demand_parts(id, Span::DUMMY)?;
         Ok(id)
     }
 

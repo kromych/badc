@@ -2203,3 +2203,59 @@ fn main() {}
 23:* cannot move out of `x.0` because it is borrowed
 24:* cannot move out of `x.0` because it is borrowed
 25:* cannot move out of `x.0` because it is borrowed
+== closures in guards
+#![allow(warnings)]
+mod p1 { fn f(v: &[(i64, i64)], g: impl Fn(i64) -> Option<i64>) -> i64 { let mut n = 0; for x in v { match x { &(off, disp) if g(off).is_some_and(|b| b != off || disp != 0) => n += 1, _ => {} } } n } fn m() { println!("{}", f(&[(1, 2)], |x| Some(x))); } }
+mod p2 { fn m() { let x = (1, 2); match x { (a, b) if Some(3).is_some_and(|c| c == a + b) => println!("yes"), _ => {} } } }
+mod p3 { fn m() { let x = (1, 2); match &x { &(a, b) if Some(3).is_some_and(|c| c == a + b) => println!("yes"), _ => {} } } }
+mod p4 { fn m() { let x = (1, 2); match x { (a, _) if (|| a == 1)() => println!("yes"), _ => {} } } }
+mod p5 { fn m() { let x = (1, 2); for _ in 0..2 { match x { (a, _) if (|| a == 1)() => println!("yes"), _ => {} } } } }
+mod p6 { fn m() { let x = (1, 2); for _ in 0..2 { match &x { &(a, _) if (|| a == 1)() => println!("yes"), _ => {} } } } }
+mod p7 { fn m() { let x = (1, 2); for _ in 0..2 { match &x { &(a, b) if (|| a == 1)() && b == 2 => println!("yes"), _ => {} } } } }
+mod p8 { fn m() { let x = [1, 2]; for y in &x { match y { &a if [1].iter().any(|b| *b == a) => println!("yes"), _ => {} } } } }
+mod p9 { fn m() { let x = [Some(1), None]; for y in &x { match y { Some(1) => {} &Some(a) if [1].iter().any(|b| *b == a) => println!("yes"), _ => {} } } } }
+mod p10 { fn m() { let x = [Some(1), None]; for y in &x { match *y { Some(1) => {} Some(a) if [1].iter().any(|b| *b == a) => println!("yes"), _ => {} } } } }
+mod p11 { fn m() { let x = [Some((1, 2)), None]; for y in &x { match *y { Some((1, 1)) => {} Some((a, d)) if [1].iter().any(|b| *b == a || d == 4) => { let r = a; println!("yes {r}") } _ => {} } } } }
+mod p12 { fn m() { let x = (1, 2); match x { (a, 5) | (5, a) if Some(3).is_some_and(|c| c == a) => println!("yes"), _ => {} } } }
+mod p13 { fn m() { let x = (1, 2); match x { (1, a) | (a, 5) if (|| a == 2)() => println!("yes {a}"), _ => {} } } }
+mod p14 { fn m() { let x = (1, 2); for i in 0..2 { match x { (1, a) | (a, 5) if (|| a == i)() => println!("yes {a}"), _ => {} } } } }
+mod p15 { fn m() { let x = Some(String::from("a")); match x { Some(a) | Some(a) if (|| a == "a")() => println!("yes {a}"), _ => {} } } }
+mod p16 { fn m() { let s = String::from("k"); let x = (1, 2); match x { (1, a) | (a, 5) if { let t = &s; (|| t.len() == a)() } => println!("yes {a}"), _ => {} } } }
+mod p17 { struct F { x: bool, ops: Vec<u8> } fn f(ops: &[u8], forms: &[F]) -> u8 { let rest = &ops[..]; match ops { [first, tail @ ..] if *first == 1 && forms.iter().any(|f| f.x && f.ops.len() == rest.len()) => tail.len() as u8, _ => 0 } } fn m() { println!("{}", f(&[1, 2], &[])); } }
+mod p18 { struct F { x: bool, ops: Vec<u8> } fn f(ops: &[u8], forms: &[F]) -> u8 { match ops { [1, rest @ ..] if forms.iter().any(|f| f.x && f.ops.len() == rest.len()) => rest.len() as u8, _ => 0 } } fn m() { println!("{}", f(&[1, 2], &[])); } }
+mod p19 { fn f(ops: &[u8]) -> u8 { match ops { [1, rest @ ..] if (|| rest.len() == 1)() => 1, _ => 0 } } fn m() { println!("{}", f(&[1, 2])); } }
+mod p20 { fn f(ops: &[u8]) -> u8 { match ops { [a, rest @ ..] if (|| rest.len() == 1)() => *a, _ => 0 } } fn m() { println!("{}", f(&[1, 2])); } }
+mod p21 { fn f(ops: &[u8]) -> u8 { match ops { [a, _rest @ ..] if (|| *a == 1)() => *a, _ => 0 } } fn m() { println!("{}", f(&[1, 2])); } }
+mod p22 { fn f(ops: &[u8]) -> u8 { match ops { rest if (|| rest.len() == 1)() => 1, _ => 0 } } fn m() { println!("{}", f(&[1, 2])); } }
+mod p23 { fn f(ops: &[u8]) -> &[u8] { let ops = match ops.split_last() { Some((last, rest)) if *last == 0 && [1].iter().any(|f| *f == rest.len()) => rest, _ => ops }; ops } fn m() { println!("{:?}", f(&[1, 0])); } }
+mod p24 { fn f(ops: &[u8]) -> &[u8] { let ops = match ops.split_last() { Some((_, rest)) if [1].iter().any(|f| *f == rest.len()) => rest, _ => ops }; ops } fn m() { println!("{:?}", f(&[1, 0])); } }
+mod p25 { fn f(ops: &[u8]) -> &[u8] { match ops.split_last() { Some((_, rest)) if (|| rest.len() == 1)() => rest, _ => ops } } fn m() { println!("{:?}", f(&[1, 0])); } }
+mod p26 { fn g(x: &u8) -> Option<u8> { Some(*x) } fn f(ops: &[u8]) -> &[u8] { match ops.split_last() { Some((last, rest)) if g(last) == Some(0) && (|| rest.len() == 1)() => rest, _ => ops } } fn m() { println!("{:?}", f(&[1, 0])); } }
+mod p27 { fn f(ops: &[u8]) -> &[u8] { match ops.split_last() { Some((last, rest)) if *last == 0 && (|| rest.len() == 1)() => rest, _ => ops } } fn m() { println!("{:?}", f(&[1, 0])); } }
+mod p28 { fn f(x: Option<(u8, u8)>) -> u8 { match x { Some((a, b)) if a == 0 && (|| b == 1)() => 1, _ => 2 } } fn m() { println!("{:?}", f(None)); } }
+mod p29 { fn f(x: Option<(u8, u8)>, y: &[u8]) -> u8 { match x { Some((a, b)) if a == 0 && y.iter().any(|z| *z == b) => 1, _ => 2 } } fn m() { println!("{:?}", f(None, &[])); } }
+mod p30 { struct M(Vec<u8>); impl M { fn forms(&self) -> &[u8] { &self.0 } } fn f(x: Option<(u8, u8)>, y: M) -> u8 { match x { Some((a, b)) if a == 0 && y.forms().iter().any(|z| *z == b) => 1, _ => 2 } } fn m() { println!("{:?}", f(None, M(vec![]))); } }
+mod p31 { fn f(x: Option<String>) -> usize { match x { Some(s) if (|| s.len() == 1)() => s.len(), _ => 0 } } fn m() { println!("{}", f(Some("a".into()))); } }
+mod p32 { fn f(x: Option<String>) -> usize { match x { Some(s) if (|| { drop(s); true })() => 1, _ => 0 } } fn m() { println!("{}", f(None)); } }
+mod p33 { fn f(x: Option<String>) -> usize { match x { Some(mut s) if (|| { s.push('a'); true })() => s.len(), _ => 0 } } fn m() { println!("{}", f(None)); } }
+mod p34 { fn f(x: Option<String>) -> usize { match x { Some(mut s) if (|| { s = String::new(); true })() => s.len(), _ => 0 } } fn m() { println!("{}", f(None)); } }
+mod p35 { fn f(x: Option<&mut String>) -> usize { match x { Some(s) if (|| s.len() == 1)() => { s.push('b'); s.len() } _ => 0 } } fn m() { println!("{}", f(Some(&mut "a".into()))); } }
+mod p36 { fn f(x: Option<&mut String>) -> usize { match x { Some(s) if (|| { s.push('c'); s.len() == 1 })() => { s.push('b'); s.len() } _ => 0 } } fn m() { println!("{}", f(Some(&mut "a".into()))); } }
+mod p37 { fn f<'a>(x: Option<&'a str>, out: &mut Vec<&'a str>) { match x { Some(s) if { let mut g = || out.push(s); g(); true } => out.push(s), _ => {} } } fn m() { let mut v = vec![]; f(Some("a"), &mut v); println!("{v:?}"); } }
+mod p38 { fn m() { let mut v: Vec<&str> = vec![]; { let s = Some(String::from("a")); match s { Some(ref t) if { v.push(t); true } => {} _ => {} } } println!("{v:?}"); } }
+mod p39 { fn m() { let mut v: Vec<&String> = vec![]; { let s = Some(String::from("a")); match s { Some(t) if (|| { v.push(&t); true })() => {} _ => {} } } println!("{v:?}"); } }
+mod p40 { fn m() { let mut v: Vec<&String> = vec![]; let s = Some(String::from("a")); match &s { Some(t) if (|| { v.push(t); true })() => {} _ => {} } println!("{v:?}"); } }
+mod p41 { fn m() { let s = Some((1, String::from("a"))); match s { Some((n, t)) if (move || n == 1 && t.len() == 1)() => println!("{n}"), _ => {} } } }
+mod p42 { fn m() { let s = Some((1, String::from("a"))); match s { Some((n, t)) if (|| { let c = || t.len() + n; c() == 2 })() => println!("{n} {t}"), _ => {} } } }
+mod p43 { fn m() { let s = Some((1, String::from("a"))); match s { Some((n, t)) if (|| match (n, &t) { (1, u) if (|| u.len() == 1)() => true, _ => false })() => println!("{n} {t}"), _ => {} } } }
+mod p44 { fn f(x: Result<&[u8], &[u8]>) -> &[u8] { match x { Ok(a) | Err(a) if (|| a.len() == 1)() => a, Ok(b) if b.iter().all(|c| b.contains(c)) => b, _ => &[] } } fn m() { println!("{:?} {:?}", f(Ok(&[1])), f(Ok(&[1, 2]))); } }
+fn main() {}
+-- errors
+33:* cannot move out of `s` in pattern guard
+34:* cannot borrow `s` as mutable, as it is immutable for the pattern guard
+35:* cannot borrow `s` as mutable, as it is immutable for the pattern guard
+37:* cannot borrow `*s` as mutable, as it is immutable for the pattern guard
+39:101 `s.0` does not live long enough
+40:* cannot move out of `s.0` because it is borrowed
+42:* cannot move out of `t` in pattern guard
+45:44 missing lifetime specifier

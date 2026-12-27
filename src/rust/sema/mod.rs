@@ -179,21 +179,33 @@ pub(super) struct PendingImpl {
 #[derive(Default)]
 pub(crate) struct Completed {
     fns: Vec<HirFn>,
-    ids: HashSet<FnId>,
+    places: HashMap<FnId, usize>,
 }
 
 impl Completed {
     pub fn push(&mut self, f: HirFn) {
-        let is_new = self.ids.insert(f.id);
-        assert!(is_new, "`{}` is lowered twice", f.symbol());
+        let before = self.places.insert(f.id, self.fns.len());
+        assert!(before.is_none(), "`{}` is lowered twice", f.symbol());
         self.fns.push(f);
     }
-    pub fn has(&self, id: FnId) -> bool {
-        self.ids.contains(&id)
+    /// The function `id`, which is lowered.
+    fn function(&self, id: FnId) -> &HirFn {
+        &self.fns[self.places[&id]]
+    }
+    fn find(&self, id: FnId) -> Option<&HirFn> {
+        self.places.get(&id).map(|&i| &self.fns[i])
+    }
+    /// The same, which stays without a body until `bring_back`.
+    fn take_out(&mut self, id: FnId) -> HirFn {
+        self.fns[self.places[&id]].take()
+    }
+    fn bring_back(&mut self, f: HirFn) {
+        let place = self.places[&f.id];
+        self.fns[place] = f;
     }
     fn retain(&mut self, keep: impl Fn(&HirFn) -> bool) {
         self.fns.retain(keep);
-        self.ids = self.fns.iter().map(|f| f.id).collect();
+        self.places = self.fns.iter().map(|f| f.id).zip(0..).collect();
     }
     fn take(&mut self) -> Vec<HirFn> {
         core::mem::take(self).fns
@@ -249,8 +261,6 @@ pub(crate) struct Sema {
     pub(crate) has_extern_alloc: bool,
     pub(crate) traits: Vec<TraitTemplate>,
     pub(crate) trait_impls: Vec<TraitImplTemplate>,
-    pub(crate) const_eval_touched_async: bool,
-    pub(crate) async_layouts_finalized: bool,
     /// The scope of the items of a block, by the scope around the block.
     pub(crate) block_mods: HashMap<(usize, BlockId), usize>,
     pub(crate) pending_derives: Vec<PendingDerive>,
@@ -264,6 +274,11 @@ pub(crate) struct Sema {
     /// An instance has a type beyond the limit of nested types.
     pub(crate) nests_too_deep: bool,
     pub(crate) completed_hir_fns: Completed,
+    /// The functions whose drops are explicit.
+    finished: constant::Queries<FnId, ()>,
+    /// Whether something needed a constant that is being evaluated, or the size of a coroutine
+    /// whose function is being lowered. The errors that follow from that need not be final.
+    is_premature: core::cell::Cell<bool>,
     /// The types and items of the body checker.
     pub(crate) tys: typeck::ty::TyTable,
     pub(crate) defs: typeck::defs::DefTable,
@@ -275,7 +290,8 @@ pub(crate) struct Sema {
     pub(crate) allocating: HashSet<GenericTypeId>,
     /// The types with the attribute `non_exhaustive`.
     pub(crate) non_exhaustive: HashSet<typeck::ty::AdtId>,
-    pub(crate) async_futures: BTreeMap<TypeId, async_lower::AsyncFutureInfo>,
+    /// The functions of coroutines, by their states.
+    future_fns: BTreeMap<TypeId, async_lower::FutureFns>,
     pub(crate) vtables: Vec<HirVtable>,
     /// How many there were when it became known which of them the program refers to, and those.
     pub(crate) used_vtables: Option<(usize, reach::Bits)>,
@@ -358,8 +374,6 @@ impl Sema {
             has_extern_alloc: false,
             traits: Vec::new(),
             trait_impls: Vec::new(),
-            const_eval_touched_async: false,
-            async_layouts_finalized: false,
             block_mods: HashMap::default(),
             pending_derives: Vec::new(),
             generic_types: Vec::new(),
@@ -370,13 +384,15 @@ impl Sema {
             requests: requests::Requests::default(),
             nests_too_deep: false,
             completed_hir_fns: Completed::default(),
+            finished: HashMap::default(),
+            is_premature: core::cell::Cell::new(false),
             tys: typeck::ty::TyTable::new(),
             defs: typeck::defs::DefTable::default(),
             bodies: typeck::owner::Bodies::default(),
             plain_types: HashMap::default(),
             allocating: HashSet::default(),
             non_exhaustive: HashSet::default(),
-            async_futures: BTreeMap::new(),
+            future_fns: BTreeMap::new(),
             vtables: Vec::new(),
             used_vtables: None,
             vtable_cache: HashMap::default(),
@@ -494,26 +510,10 @@ impl Sema {
         self.no_errors()?;
         self.elaborate_all_drops().map_err(|e| vec![e])?;
         self.no_errors()?;
-        loop {
-            let done = self.completed_hir_fns.len();
-            self.finalize_all_async_fns().map_err(|e| vec![e])?;
-            self.no_errors()?;
-            // The futures and their destructors can need more functions.
-            let needs_more = !self.requests.is_empty()
-                || self.request_reached()
-                || self.completed_hir_fns.len() > done;
-            if !needs_more {
-                break;
-            }
-            self.elaborate_pending_drops_from(done)
-                .map_err(|e| vec![e])?;
-            self.no_errors()?;
-            let new = &self.completed_hir_fns[done..];
-            if new.iter().all(|f| f.async_meta.is_none()) {
-                break;
-            }
-        }
-        self.log_phase("destructors and futures");
+        self.log_phase("destructors");
+        self.lay_out_futures().map_err(|e| vec![e])?;
+        self.no_errors()?;
+        self.log_phase("futures");
         self.lay_out_named_types();
         self.log_phase("named types");
         let hir_fns = self.all_functions();
@@ -720,17 +720,6 @@ impl Sema {
         self.log_phase("collect");
         self.declare_program();
         self.no_errors()
-    }
-
-    /// Whether `ty` is the state of a coroutine. What it holds is known only when its function
-    /// is lowered.
-    pub(crate) fn is_state(&self, ty: TypeId) -> bool {
-        let ty = self.defs.from_ids.get(&ty);
-        ty.is_some_and(|&ty| matches!(self.tys.kind(ty), typeck::ty::TyKind::Coroutine(..)))
-    }
-
-    pub(crate) fn holds_state(&self, ty: TypeId) -> bool {
-        self.types.holds(ty, |ty| self.is_state(ty))
     }
 
     /// The function `id` with this body. The rest is in its signature.

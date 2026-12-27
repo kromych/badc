@@ -395,7 +395,7 @@ impl Lowerer<'_> {
         mut fields: Vec<(usize, HirExpr)>,
         span: Span,
     ) -> Res<HirExpr> {
-        let kind = match self.laid_out(ty, span)? {
+        let kind = match self.with_parts(ty, span)? {
             TypeKind::Struct(_) => HirExprKind::StructInit { fields },
             TypeKind::Enum(_) => HirExprKind::EnumInit(Box::new(HirEnumInit {
                 variant_idx: variant as usize,

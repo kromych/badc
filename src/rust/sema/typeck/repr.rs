@@ -107,8 +107,8 @@ impl Cx<'_> {
         let any = alloc::vec![unit; count as usize];
         let ty = self.sema.tys.subst(ty, &any);
         match self.sema.type_id_of(ty) {
-            Ok(id) => Size::Is(self.sema.types.size_of(id)),
-            Err(_) => Size::Later,
+            Ok(id) if !self.sema.types.holds_state(id) => Size::Is(self.sema.types.size_of(id)),
+            _ => Size::Later,
         }
     }
 

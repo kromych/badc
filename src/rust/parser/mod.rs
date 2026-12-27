@@ -176,6 +176,36 @@ impl<'a> ParseEnv<'a> {
         self.path_roots.borrow().clone()
     }
 
+    /// Notes which part of the library the crate with the attributes `attrs` has. In the edition
+    /// of 2015, that is an item of the crate root, which paths can name.
+    fn library_item(&self, attrs: &[Attr]) -> Option<Item> {
+        let name = match item::has_attr(attrs, "no_std") {
+            true => "core",
+            false => "std",
+        };
+        let mut names = self.names.borrow_mut();
+        if name == "core" {
+            names.set_no_std(self.root);
+        }
+        if self.part.edition != Edition::E2015 || item::has_attr(attrs, "no_core") {
+            return None;
+        }
+        let vis = Vis::default();
+        names.extern_crate(self.root, name, None, vis);
+        let decl = ExternCrateDecl {
+            name: name.into(),
+            alias: None,
+        };
+        Some(Item {
+            attrs: Vec::new(),
+            vis,
+            is_default: false,
+            kind: ItemKind::ExternCrate(Box::new(decl)),
+            span: Span::DUMMY,
+            blocks: ThinVec::new(),
+        })
+    }
+
     /// Parses the crate whose root file is `source`.
     pub fn parse(&self, source: &Source) -> Result<Crate, Vec<RustError>> {
         let tokens = self.lex(source)?;
@@ -188,9 +218,11 @@ impl<'a> ParseEnv<'a> {
         };
         let stream = self.new_stream();
         let mut first = Parser::new(self, Cow::Borrowed(&tokens), place.clone());
+        let mut library = None;
         if let Ok(attrs) = first.parse_inner_attrs() {
             let limit = RecursionLimit::of(&attrs);
             self.limit.set(limit.map_err(|e| alloc::vec![e])?);
+            library = self.library_item(&attrs);
         }
         scan::scan(self, stream, &tokens, place.clone());
         let mut parser = Parser::new(self, Cow::Owned(tokens), place);
@@ -199,6 +231,7 @@ impl<'a> ParseEnv<'a> {
         let mut errors = self.errors.take();
         match parsed {
             Ok(item::Contents { attrs, items }) if errors.is_empty() => {
+                let items = library.into_iter().chain(items).collect();
                 return Ok(Crate {
                     edition: self.part.edition,
                     limit: self.limit.get(),

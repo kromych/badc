@@ -21,8 +21,9 @@ struct Uses<'a> {
     seen: Vec<Seen>,
 }
 
-/// Whether the coroutine keeps each of its variables while it waits.
-pub(super) fn kept_locals(sema: &Sema, f: &HirFn, meta: &HirAsyncMeta) -> Vec<bool> {
+/// The variables that the coroutine keeps while it waits. The state has the captures and the
+/// parameters anyway.
+pub(super) fn kept_locals(sema: &Sema, f: &HirFn, meta: &HirAsyncMeta) -> Vec<LocalId> {
     let mut uses = Uses {
         sema,
         waits: 0,
@@ -31,10 +32,13 @@ pub(super) fn kept_locals(sema: &Sema, f: &HirFn, meta: &HirAsyncMeta) -> Vec<bo
     if !meta.await_points.is_empty() {
         uses.block(&f.body);
     }
-    for (id, _) in &meta.capture_locals {
-        uses.seen[id.0 as usize] = Seen::Across;
+    let of_state = [meta.self_local, meta.cx_local].into_iter();
+    for id in of_state.chain(meta.capture_locals.iter().map(|c| c.0)) {
+        uses.seen[id.0 as usize] = Seen::Nowhere;
     }
-    uses.seen.iter().map(|&s| s == Seen::Across).collect()
+    let kept = uses.seen.iter().zip(&f.locals);
+    let kept = kept.filter(|(seen, _)| **seen == Seen::Across);
+    kept.map(|(_, l)| l.id).collect()
 }
 
 fn waits(b: &HirBlock) -> bool {

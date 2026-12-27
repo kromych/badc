@@ -365,7 +365,7 @@ impl Builder<'_, '_> {
         let start = self.at.0;
         let first_edge = self.flow.edges.len();
         let written = match &e.kind {
-            ExprKind::Closure { params, .. } => params.iter().map(|p| p.ty.is_some()).collect(),
+            ExprKind::Closure(c) => c.params.iter().map(|p| p.ty.is_some()).collect(),
             _ => Vec::new(),
         };
         let signature = (self.borrows).enter_body(id, &written, first_edge);
@@ -376,6 +376,7 @@ impl Builder<'_, '_> {
             in_flight: core::mem::take(&mut self.in_flight),
             returns: self.returns,
             in_constant: core::mem::take(&mut self.in_constant),
+            guarded: core::mem::take(&mut self.guarded),
         };
         self.returns = self.new_return(signature.ret);
         self.enter(Kind::Block);
@@ -392,8 +393,9 @@ impl Builder<'_, '_> {
             in_flight,
             returns,
             in_constant,
+            guarded,
         } = outside;
-        self.in_constant = in_constant;
+        (self.in_constant, self.guarded) = (in_constant, guarded);
         (self.exits, self.tries, self.scopes) = (exits, tries, scopes);
         (self.in_flight, self.returns) = (in_flight, returns);
         (self.at, self.first_local) = (outer, first);
@@ -423,4 +425,6 @@ struct Outside {
     in_flight: Vec<Operand>,
     returns: super::control::Return,
     in_constant: bool,
+    /// The closure sees what it captures of them.
+    guarded: Vec<super::values::Guarded>,
 }

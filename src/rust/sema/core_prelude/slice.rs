@@ -1057,6 +1057,13 @@ pub mod slice {
             all
         }
 
+        /// The vector takes the allocation.
+        pub fn into_vec(self: Box<Self>) -> Vec<T> {
+            let raw = Box::into_raw(self);
+            let len = raw.len();
+            unsafe { Vec::from_raw_parts(raw.cast(), len, len) }
+        }
+
         pub fn repeat(&self, n: usize) -> Vec<T>
         where
             T: Copy,

@@ -15,7 +15,7 @@ use crate::rust::types::*;
 impl Sema {
     /// The function that drops a value of the type `ty`, if that does something.
     pub(crate) fn get_or_create_drop_glue(&mut self, ty: TypeId, span: Span) -> Res<Option<FnId>> {
-        self.demand_layout(ty, span)?;
+        self.demand_parts(ty, span)?;
         if !self.type_needs_drop(ty) {
             return Ok(None);
         }
@@ -30,15 +30,7 @@ impl Sema {
         self.drop_glue_fn_ids.insert(id);
 
         let ptr = LocalId(0);
-        let param = HirLocal {
-            id: ptr,
-            name: LocalName::temp("ptr"),
-            ty: ptr_ty,
-            is_mut: false,
-            is_param: true,
-            lives: Lives::Block,
-            span,
-        };
+        let param = HirLocal::param(ptr, "ptr", ptr_ty);
         let mut drops = Drops::new(self, alloc::vec![param]);
         let place = unary(UnaryOp::Deref, local(ptr, ptr_ty, span), ty);
         let mut stmts = Vec::new();
@@ -49,7 +41,7 @@ impl Sema {
             ..HirBlock::empty(span)
         };
         let f = self.hir_fn(id, alloc::vec![ptr], locals, body, span);
-        self.completed_hir_fns.push(HirFn { cleanups, ..f });
+        self.add_finished(HirFn { cleanups, ..f });
         Ok(Some(id))
     }
 }

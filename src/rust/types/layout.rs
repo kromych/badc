@@ -6,6 +6,7 @@
 
 use alloc::collections::BTreeSet;
 use alloc::rc::Rc;
+use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -30,6 +31,8 @@ pub(super) struct Layout {
     metadata: Option<Metadata>,
     is_uninhabited: bool,
     niche: Option<Niche>,
+    /// A coroutine whose frame the layout needs, if only frames were missing for it.
+    lacks: Option<TypeId>,
 }
 
 impl Layout {
@@ -39,6 +42,7 @@ impl Layout {
             metadata: None,
             is_uninhabited: false,
             niche: None,
+            lacks: None,
         }
     }
 
@@ -53,6 +57,8 @@ pub enum Missing {
     Parts(TypeId),
     /// The metadata of pointers to this struct.
     Metadata(TypeId),
+    /// What the coroutine with this state keeps while it waits.
+    Frame(TypeId),
 }
 
 /// The fields of a type before they have places.
@@ -140,6 +146,33 @@ impl TypeTable {
         self.push(kind, Layout::new(Progress::Declared))
     }
 
+    /// Adds the state of a coroutine. Its function finds the captures at the places that they
+    /// have in this order.
+    pub fn declare_state(&mut self, name: String) -> TypeId {
+        let repr = Repr {
+            is_c: true,
+            ..Repr::default()
+        };
+        let id = self.declare(TypeKind::named_struct(name, true, repr));
+        self.frames.insert(id, None);
+        id
+    }
+
+    /// Whether the type is the state of a coroutine.
+    pub fn is_state(&self, id: TypeId) -> bool {
+        self.frames.contains_key(&id)
+    }
+
+    /// Whether values of the type hold the state of a coroutine.
+    pub fn holds_state(&self, id: TypeId) -> bool {
+        !self.frames.is_empty() && self.holds(id, |ty| self.is_state(ty))
+    }
+
+    /// Whether it is not known of a coroutine what it keeps.
+    pub fn lacks_frames(&self) -> bool {
+        self.frames.values().any(Option::is_none)
+    }
+
     /// Gives the named type `id` its parts.
     pub fn complete(&mut self, id: TypeId, parts: Parts) {
         match (&mut self.kinds[id.0 as usize], parts) {
@@ -164,18 +197,18 @@ impl TypeTable {
         self.layouts[id.0 as usize].metadata = Some(metadata);
     }
 
-    /// Adds what the coroutine state `id` keeps between its suspension points.
+    /// Tells what the coroutine with the state `id` keeps while it waits.
     pub fn set_frame(&mut self, id: TypeId, locals: Vec<TypeId>, awaited: Vec<TypeId>) {
         let frame = Frame {
             locals,
             awaited,
             ..Frame::default()
         };
-        self.frames.insert(id, frame);
+        self.frames.insert(id, Some(frame));
     }
 
     pub fn frame(&self, id: TypeId) -> Option<&Frame> {
-        self.frames.get(&id)
+        self.frames.get(&id)?.as_ref()
     }
 
     /// The circles of types that contain one another by value which were found since the last
@@ -205,22 +238,13 @@ impl TypeTable {
         &self.layouts[id.0 as usize]
     }
 
-    /// Lays out all types with fields again, because of new frames.
-    pub fn lay_out_again(&mut self) {
-        let mut open = Vec::new();
-        for (i, kind) in self.kinds.iter().enumerate() {
-            let has_places = matches!(
-                kind,
-                TypeKind::Tuple(_) | TypeKind::Struct(_) | TypeKind::Union(_) | TypeKind::Enum(_)
-            );
-            if has_places && self.layouts[i].progress == Progress::Done {
-                self.layouts[i].progress = Progress::Open;
-                open.push(TypeId(i as u32));
-            }
-        }
-        for id in open {
-            let known = self.lay_out(id);
-            debug_assert!(known.is_ok(), "the locals of a function have layouts");
+    /// Whether the parts of the type are known, and those of the types that it contains by value.
+    pub fn has_parts(&self, id: TypeId) -> bool {
+        match *self.get(id) {
+            TypeKind::Array { elem, .. } | TypeKind::Slice(elem) => self.has_parts(elem),
+            // The metadata can be missing.
+            TypeKind::Ptr { .. } | TypeKind::Ref { .. } => false,
+            _ => self.layout(id).lacks.is_some() || self.is_laid_out(id),
         }
     }
 
@@ -253,21 +277,59 @@ impl TypeTable {
             }
             Progress::Open => {}
         }
+        if let Some(of) = self.layout(id).lacks
+            && self.frame(of).is_none()
+        {
+            return Err(Missing::Frame(of));
+        }
         self.layouts[id.0 as usize].progress = Progress::Active;
         self.active.push(id);
-        let mut parts = self.parts(id).into_iter();
-        let result = parts.try_for_each(|ty| self.lay_out(ty));
+        let mut result = Ok(());
+        for ty in self.parts(id) {
+            match self.lay_out(ty) {
+                Ok(()) => {}
+                // The other parts can be known without it.
+                Err(Missing::Frame(of)) => result = result.and(Err(Missing::Frame(of))),
+                Err(missing) => {
+                    result = Err(missing);
+                    break;
+                }
+            }
+        }
+        if let Some(None) = self.frames.get(&id) {
+            result = result.and(Err(Missing::Frame(id)));
+        }
         self.active.pop();
         match result {
             Ok(()) => self.place_fields(id),
-            Err(_) => self.layouts[id.0 as usize].progress = Progress::Open,
+            Err(missing) => {
+                let lacks = match missing {
+                    Missing::Frame(of) => Some(of),
+                    _ => None,
+                };
+                let metadata = lacks.and_then(|_| self.metadata_by_end(id));
+                let layout = &mut self.layouts[id.0 as usize];
+                (layout.progress, layout.lacks) = (Progress::Open, lacks);
+                layout.metadata = metadata.or(layout.metadata);
+            }
         }
         result
     }
 
+    /// The metadata of pointers to a struct, which follows from its last field.
+    fn metadata_by_end(&self, id: TypeId) -> Option<Metadata> {
+        let TypeKind::Struct(s) = self.get(id) else {
+            return None;
+        };
+        let last = s.fields.last();
+        Some(last.map_or(Metadata::None, |f| self.metadata(f.ty)))
+    }
+
     /// Takes the fields of a type that contains itself, so that all types have an end.
     fn clear_fields(&mut self, id: TypeId) {
-        self.frames.remove(&id);
+        if let Some(frame) = self.frames.get_mut(&id) {
+            *frame = Some(Frame::default());
+        }
         match &mut self.kinds[id.0 as usize] {
             TypeKind::Tuple(t) => t.elems.clear(),
             TypeKind::Struct(s) => Rc::make_mut(s).fields.clear(),
@@ -293,7 +355,7 @@ impl TypeTable {
             }
             _ => Vec::new(),
         };
-        if let Some(frame) = self.frames.get(&id) {
+        if let Some(frame) = self.frame(id) {
             parts.extend(frame.locals.iter().chain(&frame.awaited));
         }
         parts
@@ -456,12 +518,8 @@ impl TypeTable {
                 }
             }
             TypeKind::Struct(s) => {
-                let of_last = s
-                    .fields
-                    .last()
-                    .map_or(Metadata::None, |f| self.metadata(f.ty));
-                metadata = Some(of_last);
-                let around = match of_last != Metadata::None || s.has_open_end {
+                metadata = self.metadata_by_end(id);
+                let around = match metadata != Some(Metadata::None) || s.has_open_end {
                     true => Around::FixedEnd,
                     false => Around::Nothing,
                 };
@@ -474,9 +532,9 @@ impl TypeTable {
                         scalar.and_then(|(kind, first, last)| Niche::new(kind, first, last))
                     }
                 };
-                if let Some(mut frame) = self.frames.remove(&id) {
+                if let Some(mut frame) = self.frames.get_mut(&id).and_then(Option::take) {
                     self.place_frame(&mut p, &mut frame);
-                    self.frames.insert(id, frame);
+                    self.frames.insert(id, Some(frame));
                     niche = None;
                 }
                 if let TypeKind::Struct(s) = &mut self.kinds[i] {
@@ -514,6 +572,7 @@ impl TypeTable {
             metadata,
             is_uninhabited: self.has_no_value(id),
             niche,
+            lacks: None,
         };
     }
 

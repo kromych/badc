@@ -29,7 +29,7 @@ impl Lowerer<'_> {
             ExprKind::IntLit { value, .. } => {
                 let number = HirExprKind::IntLit(value.get() as i128);
                 if matches!(self.sema.types.get(ty), TypeKind::Struct(_))
-                    && let TypeKind::Struct(s) = self.laid_out(ty, span)?
+                    && let TypeKind::Struct(s) = self.with_parts(ty, span)?
                 {
                     // The library's type of the numbers in a range.
                     let field = hir(number, s.fields[0].ty, span);
@@ -105,7 +105,9 @@ impl Lowerer<'_> {
                 let (pat, lets) = self.arm(&s, pat, false)?;
                 return Ok(matches(s.place, pat, lets, span));
             }
-            ExprKind::Match { scrutinee, arms } => self.match_expr(scrutinee, arms, ty)?,
+            ExprKind::Match {
+                scrutinee, arms, ..
+            } => self.match_expr(scrutinee, arms, ty)?,
             ExprKind::Loop { label, body } => {
                 let label_id = self.enter(label.as_ref(), true, ty);
                 let body = Box::new(self.branch(body, TY_UNIT)?);
@@ -218,13 +220,7 @@ impl Lowerer<'_> {
                 HirExprKind::ArrayRepeat { value, len }
             }
             ExprKind::StructLit(s) => return self.struct_literal(e, s, ty),
-            ExprKind::Closure {
-                attrs,
-                params,
-                body,
-                ..
-            } => return self.closure(e, attrs, params, body, ty),
-            ExprKind::Async(a) => return self.coroutine(e, a),
+            ExprKind::Closure(_) | ExprKind::Async(_) => return self.nested(e),
             ExprKind::Range { start, end, .. } => {
                 let tys = self.field_tys(ty, 0);
                 let mut fields = Vec::new();
@@ -306,8 +302,8 @@ impl Lowerer<'_> {
         let types = Rc::clone(&self.types);
         let (span, key) = (e.span, expr_key(e));
         let ty = self.ty_of(e)?;
-        if let Some((cv, _)) = self.constant(key, span)? {
-            return Ok(self.sema.const_expr(&cv, ty, span));
+        if let Some(value) = self.constant_expr(key, ty, span)? {
+            return Ok(value);
         }
         let kind = match types.values.get(&key) {
             Some(Value::ConstParam(i)) => {
@@ -357,20 +353,18 @@ impl Lowerer<'_> {
 
     /// The block, whose tail is coerced to the type `to`.
     fn const_block(&mut self, b: &Block, ty: TypeId, span: Span) -> Res<HirExpr> {
-        let outer = core::mem::take(&mut self.sema.const_eval_touched_async);
-        self.sema.constants.enter(span)?;
+        let outer = self.sema.constants.enter(span)?;
         self.frames.push(Frame::new(ty));
         let value = self.block_expr(b, ty);
         let locals = self.frames.pop().map(|f| f.locals).unwrap_or_default();
         let value = value.and_then(|value| self.sema.interpret(&locals.0, &value));
-        self.sema.constants.leave();
-        let is_late = core::mem::replace(&mut self.sema.const_eval_touched_async, outer);
-        let value = value.map_err(|e| e.or_at(span))?;
-        if is_late && !self.sema.async_layouts_finalized {
-            // The layouts of `async` blocks are known at run time.
-            return self.block_expr(b, ty);
+        self.sema.constants.leave(outer);
+        match value {
+            Ok(value) => Ok(self.sema.const_expr(&value, ty, span)),
+            // Its operands are known when the program runs.
+            Err(_) if self.is_premature() => self.block_expr(b, ty),
+            Err(e) => Err(e.or_at(span)),
         }
-        Ok(self.sema.const_expr(&value, ty, span))
     }
 
     /// The discriminant of the variant that the path `e` names, for a cast to `to`. It does not

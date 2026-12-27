@@ -62,6 +62,7 @@ pub(super) struct FnIrGen<'a, 'b> {
     pub(super) b: SsaBuilder,
     pub(super) local_slots: Vec<i64>,
     pub(super) async_self_ptr: Option<ValueId>,
+    pub(super) places: StatePlaces,
     pub(super) async_poll_bbs: Vec<BlockId>,
     pub(super) ret_out_slot: Option<i64>,
     /// That of `result_memory`.
@@ -156,13 +157,10 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
     }
     let _ = b.alloca_init(0);
 
+    let places = StatePlaces::of(&m.hir.types, f);
     let mut local_slots = Vec::with_capacity(f.locals.len());
-    for (idx, loc) in f.locals.iter().enumerate() {
-        let in_async_state = f
-            .async_meta
-            .as_ref()
-            .is_some_and(|meta| meta.local_offsets.get(idx).copied().flatten().is_some());
-        if in_async_state || m.hir.types.is_zero_sized(loc.ty) {
+    for loc in &f.locals {
+        if places.local(loc.id).is_some() || m.hir.types.is_zero_sized(loc.ty) {
             local_slots.push(0);
         } else if m.hir.types.is_aggregate(loc.ty) {
             let sz = m.hir.types.size_of(loc.ty).max(1) as i64;
@@ -345,6 +343,7 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
         b,
         local_slots,
         async_self_ptr,
+        places,
         async_poll_bbs,
         ret_out_slot,
         result_slot: None,
@@ -378,6 +377,45 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
     ir.b.place_region_members();
     ir.b.set_end_pc(ent_pc + 1);
     ir.b.finish()
+}
+
+/// Where the state of a coroutine has what it keeps, if the function is one.
+#[derive(Default)]
+pub(super) struct StatePlaces {
+    /// By the variables, `None` for those outside of the state.
+    locals: Vec<Option<u64>>,
+    /// The place of the future for which it waits.
+    awaited: i64,
+}
+
+impl StatePlaces {
+    fn of(types: &TypeTable, f: &HirFn) -> Self {
+        let Some(meta) = &f.async_meta else {
+            return Self::default();
+        };
+        let (TypeKind::Struct(state), Some(frame)) =
+            (types.get(meta.state_ty), types.frame(meta.state_ty))
+        else {
+            unreachable!("the state of a coroutine has a layout");
+        };
+        let mut locals = vec![None; f.locals.len()];
+        let captures = meta.capture_locals.iter().map(|c| c.0);
+        let captures = captures.zip(state.fields[1..].iter().map(|f| f.offset));
+        let kept = meta.kept.iter().copied().zip(frame.offsets.iter().copied());
+        for (id, offset) in captures.chain(kept) {
+            let i = id.0 as usize;
+            let has_size = !types.is_zero_sized(f.locals[i].ty);
+            locals[i] = has_size.then_some(offset);
+        }
+        Self {
+            locals,
+            awaited: frame.awaited_offset as i64,
+        }
+    }
+
+    fn local(&self, id: LocalId) -> Option<u64> {
+        self.locals.get(id.0 as usize).copied().flatten()
+    }
 }
 
 impl<'a, 'b> FnIrGen<'a, 'b> {
@@ -478,10 +516,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     }
 
     pub(super) fn async_local_offset(&self, lid: LocalId) -> Option<u64> {
-        self.f
-            .async_meta
-            .as_ref()
-            .and_then(|meta| meta.local_offsets.get(lid.0 as usize).copied().flatten())
+        self.places.local(lid)
     }
 
     pub(super) fn local_has_storage(&self, lid: LocalId) -> bool {
@@ -602,7 +637,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             return;
         };
         if let Some(drop_fn) = meta.await_points[at as usize].drop_fn {
-            let place = AggDst::AsyncStateOffset(meta.await_storage_offset as i64);
+            let place = AggDst::AsyncStateOffset(self.places.awaited);
             let address = self.agg_dst_addr(place);
             self.emit_drop_at(address, drop_fn);
         }
@@ -1995,7 +2030,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     return IrVal::Void;
                 };
                 let sp = self.async_self_ptr.expect("async self ptr");
-                let await_off = meta.await_storage_offset as i64;
+                let await_off = self.places.awaited;
                 let cx_local = meta.cx_local;
                 let cx_ty = self.f.locals[cx_local.0 as usize].ty;
                 let ap_drop_fn = meta.await_points[*await_idx as usize].drop_fn;

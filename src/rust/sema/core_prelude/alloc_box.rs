@@ -811,14 +811,6 @@ pub mod boxed {
 
 
 
-    impl<T> Box<[T]> {
-        pub fn into_vec(self) -> crate::vec::Vec<T> {
-            let raw = Box::into_raw(self);
-            let len = raw.len();
-            unsafe { crate::vec::Vec::from_raw_parts(raw.cast(), len, len) }
-        }
-    }
-
     impl<T> crate::iter::IntoIterator for Box<[T]> {
         type Item = T;
         type IntoIter = crate::vec::IntoIter<T>;

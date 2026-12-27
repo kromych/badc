@@ -544,3 +544,54 @@ fn main() {
 }
 -- prints
 5
+== the crate of the library in the edition of 2015, edition 2015
+macro_rules! check {
+    ($e:expr) => {
+        $crate::std::assert!($e);
+        $crate::std::println!("{}", $e);
+    };
+}
+mod inner {
+    pub fn swap() -> (u8, u8) {
+        let (mut a, mut b) = (1, 2);
+        ::std::mem::swap(&mut a, &mut b);
+        (a, b)
+    }
+}
+fn main() {
+    let (mut a, mut b) = inner::swap();
+    crate::std::mem::swap(&mut a, &mut b);
+    check!((a, b) == (1, 2));
+}
+-- prints
+true
+== panics of the crate core before 2021, edition 2018
+use std::panic::catch_unwind;
+fn text(s: &str) {
+    core::panic!(s)
+}
+fn main() {
+    std::panic::set_hook(Box::new(|_| ()));
+    let all = [
+        catch_unwind(|| text("a {")).unwrap_err(),
+        catch_unwind(|| core::panic!("b {")).unwrap_err(),
+        catch_unwind(|| core::panic!("{} {}", "c", 1)).unwrap_err(),
+        catch_unwind(|| {
+            let s = String::from("d");
+            core::panic!(&s)
+        })
+        .unwrap_err(),
+        catch_unwind(|| std::panic!("e {")).unwrap_err(),
+        catch_unwind(|| std::panic!(String::from("f"))).unwrap_err(),
+    ];
+    for e in all {
+        println!("{:?} {:?}", e.downcast_ref::<&str>(), e.downcast_ref::<String>());
+    }
+}
+-- prints
+None Some("a {")
+Some("b {") None
+Some("c 1") None
+None Some("d")
+Some("e {") None
+None Some("f")

@@ -1128,7 +1128,7 @@ impl<'a> Drops<'a> {
     fn used_up(&mut self, place: HirExpr) -> HirExpr {
         let (ty, span) = (place.ty, place.span);
         let types = &self.sema.types;
-        let is_large = types.is_aggregate(ty) && types.size_of(ty) > 8;
+        let is_large = types.holds_state(ty) || types.is_aggregate(ty) && types.size_of(ty) > 8;
         match is_large && !is_packed(types, &place) && !self.sema.is_copy(ty) {
             true => hir(HirExprKind::Move(Box::new(place)), ty, span),
             false => place,

@@ -217,6 +217,11 @@ impl Sema {
     pub(super) fn check_circles(&mut self) -> Res<()> {
         let circles = self.types.take_endless();
         let mut types = circles.iter().flatten();
+        let futures = types.clone().filter_map(|&ty| self.span_of_state(ty));
+        if let Some(span) = futures.min_by_key(|span| span.start()) {
+            let message = "recursion in an async fn requires boxing";
+            return Err(RustError::new(Phase::Sema, span, message));
+        }
         let Some((ty, decl)) = types.find_map(|&ty| Some((ty, self.declaration(ty)?))) else {
             return Ok(());
         };

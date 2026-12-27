@@ -406,3 +406,18 @@ fn main() {
 5
 5
 true
+== an object of a trait with bounds on an associated type of its supertrait
+use std::fmt::Debug;
+trait TError: Debug {}
+impl TError for () {}
+trait SuperTrait { type Error; fn name(&self) -> String { "super".into() } }
+trait Trait: SuperTrait<Error: TError> { fn own(&self) -> u32 { 7 } }
+impl<T> Trait for T where T: SuperTrait, T::Error: TError {}
+struct A;
+impl SuperTrait for A { type Error = (); }
+fn main() {
+    let b: Box<dyn Trait<Error = ()>> = Box::new(A);
+    println!("{} {}", b.own(), b.name());
+}
+-- prints
+7 super

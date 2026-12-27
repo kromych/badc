@@ -85,8 +85,8 @@ impl Lowerer<'_> {
         if self.sema.is_subtype(a, b) {
             return Ok(None);
         }
-        self.sema.demand_layout(a, Span::DUMMY)?;
-        self.sema.demand_layout(b, Span::DUMMY)?;
+        self.sema.demand_parts(a, Span::DUMMY)?;
+        self.sema.demand_parts(b, Span::DUMMY)?;
         if let (&TypeKind::Array { elem, len }, &TypeKind::Slice(e)) =
             (self.sema.types.get(a), self.sema.types.get(b))
             && self.sema.is_subtype(elem, e)

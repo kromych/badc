@@ -4,10 +4,9 @@ use core::hash::Hash;
 
 use crate::hash::{HashMap, HashSet};
 
-use super::lower::Closures;
 use super::typeck::body::{Body, BodyDecl, BodyTypes};
 use super::typeck::defs::{Def, DefId, Res, Scope, Sig};
-use super::typeck::instance::Resolved;
+use super::typeck::instance::{FnSource, Resolved};
 use super::typeck::ty::{Args, Const, Exact, Pred, TraitRef, Ty, TyKind};
 use super::value::ConstVal;
 use super::*;
@@ -64,24 +63,18 @@ pub(crate) struct Constants {
     /// The statics that are a part of the program, and those of them that need their value.
     used: HashSet<GlobalId>,
     waiting: Vec<GlobalId>,
+    /// Statics for the values of constants that depend on a function which was being lowered.
+    deferred: Vec<(GlobalId, DefId, Args)>,
     /// The functions that constants call.
     functions: HashMap<FnId, Rc<HirFn>>,
-    /// The closures in values whose bodies are not lowered. A body can need the constant itself,
-    /// so it waits until something calls the closure.
-    pub closures: HashMap<FnId, Rc<ValueBody>>,
-    /// What has values that need the layouts of `async` blocks.
-    late: BTreeMap<GlobalId, Late>,
+    /// The types in the expressions without a declaration that have closures, by the closures.
+    pub bodies: HashMap<u32, Rc<BodyTypes>>,
     /// The statics of values to which references are constants, by size, alignment, and value.
     pub promoted: HashMap<(u64, u64, HirGlobalInit), GlobalId>,
     /// The number of constants that are being evaluated.
     depth: usize,
-}
-
-/// What has a value that is computed again when the layouts of the `async` blocks are known.
-enum Late {
-    Constant(DefId, Args),
-    /// A promoted value.
-    Value(HirExpr),
+    /// Whether the functions that are asked for are for a constant and not for the program.
+    is_evaluated: bool,
 }
 
 /// A value as an argument or a length in a type.
@@ -121,28 +114,29 @@ impl Constants {
         items.chain(statics.map(|(&id, item)| (Def::Static(id), item.0)))
     }
 
-    /// Whether the value of the static `id` is not final.
-    pub fn is_late(&self, id: GlobalId) -> bool {
-        self.late.contains_key(&id)
-    }
-
     /// Whether the functions that are asked for are for a constant and not for the program.
     pub fn are_evaluated(&self) -> bool {
-        self.depth > 0
+        self.is_evaluated
     }
 
-    /// Starts the evaluation of a constant, which `leave` ends.
-    pub fn enter(&mut self, span: Span) -> Res<()> {
+    /// Sets the answer of `are_evaluated`, and gives the one before.
+    pub fn evaluate(&mut self, is_evaluated: bool) -> bool {
+        core::mem::replace(&mut self.is_evaluated, is_evaluated)
+    }
+
+    /// Starts the evaluation of a constant, which `leave` ends with the result.
+    pub fn enter(&mut self, span: Span) -> Res<bool> {
         if self.depth >= MAX_DEPTH {
             let message = "reached the limit of constants that need one another";
             return Err(RustError::new(Phase::Sema, span, message));
         }
         self.depth += 1;
-        Ok(())
+        Ok(self.evaluate(true))
     }
 
-    pub fn leave(&mut self) {
+    pub fn leave(&mut self, outer: bool) {
         self.depth -= 1;
+        self.evaluate(outer);
     }
 }
 
@@ -176,22 +170,29 @@ impl Sema {
             }
         };
         let cycle = |s: &Self| {
+            // The size of a coroutine that uses the constant can have led here.
+            s.is_premature.set(true);
             let (what, name, span) = s.constant_name(def);
             let message = format!("cycle detected when evaluating the {what} `{name}`");
             RustError::new(Phase::Sema, span, message)
         };
         let key = Exact((args.clone(), def));
-        let value = self.query(
-            |s| &mut s.constants.values,
-            key.clone(),
-            cycle,
-            |s| s.evaluate(def, &args),
-        );
-        if self.const_eval_touched_async && !self.async_layouts_finalized {
-            // The value is another one when the layouts of the `async` blocks are known.
+        let evaluate = |s: &mut Self| s.evaluate(def, &args);
+        let value = self.query(|s| &mut s.constants.values, key.clone(), cycle, evaluate);
+        if value.is_err() && !self.is_final() {
             self.constants.values.remove(&key);
         }
         value
+    }
+
+    /// Whether an error stays when it is asked for again. It can depend on what is evaluated or
+    /// lowered around it.
+    pub(super) fn is_final(&self) -> bool {
+        let is_outermost = self.constants.depth == 0 && self.requests.is_idle();
+        if is_outermost {
+            self.is_premature.set(false);
+        }
+        !self.is_premature.get()
     }
 
     fn constant_name(&self, def: DefId) -> (&'static str, String, Span) {
@@ -227,28 +228,17 @@ impl Sema {
     fn compute(&mut self, body: ValueBody) -> Res<Constant> {
         let (span, ty) = (body.value.span, body.ty);
         let value = self.in_constant(span, |s| {
-            let (locals, value) = s.lower_value(&Rc::new(body), Closures::Later)?;
+            let (locals, value) = s.lower_value(&body)?;
             s.interpret(&locals, &value)
         });
         value.map(|v| (v, ty)).map_err(|e| e.or_at(span))
     }
 
-    /// Lowers the bodies of the closures in the value that contains the closure `f`, if they
-    /// wait for that.
-    pub(super) fn lower_waiting_closures(&mut self, f: FnId) -> Res<()> {
-        let Some(body) = self.constants.closures.get(&f).cloned() else {
-            return Ok(());
-        };
-        let closures = &mut self.constants.closures;
-        closures.retain(|_, b| !Rc::ptr_eq(b, &body));
-        self.lower_value(&body, Closures::Now).map(|_| ())
-    }
-
     /// Runs `f`, which evaluates a constant.
     fn in_constant<R>(&mut self, span: Span, f: impl FnOnce(&mut Self) -> Res<R>) -> Res<R> {
-        self.constants.enter(span)?;
+        let outer = self.constants.enter(span)?;
         let r = f(self);
-        self.constants.leave();
+        self.constants.leave(outer);
         r
     }
 
@@ -345,7 +335,7 @@ impl Sema {
     ) -> Res<Constant> {
         let mod_id = scope.mod_id;
         let value = Rc::new(e.clone());
-        let types = self.check_body_types(&BodyDecl {
+        let types = Rc::new(self.check_body_types(&BodyDecl {
             preds,
             scope,
             def: None,
@@ -353,13 +343,18 @@ impl Sema {
             sig: Sig::of_value(ty),
             opaques: Vec::new(),
             body: &Body::Value(Rc::clone(&value)),
-        })?;
+        })?);
+        for (&id, info) in &types.closures {
+            let futures = info.futures.iter().flat_map(|f| [f.lent, f.owned]);
+            let ids = futures.chain([id]).map(|id| (id, Rc::clone(&types)));
+            self.constants.bodies.extend(ids);
+        }
         let ty = self.instance_ty(ty, &args)?;
         let id = self.type_id_of(ty)?;
         self.compute(ValueBody {
             mod_id,
             value,
-            types: Rc::new(types),
+            types,
             args,
             ty: id,
         })
@@ -400,10 +395,40 @@ impl Sema {
 
     /// Computes the first values of the statics that became a part of the program.
     pub(crate) fn initialize_statics(&mut self) {
-        while let Some(id) = self.constants.waiting.pop() {
-            if let Err(e) = self.initialize(id) {
-                self.errors.push(e);
-            }
+        loop {
+            let done = if let Some(id) = self.constants.waiting.pop() {
+                self.initialize(id)
+            } else if let Some((id, def, args)) = self.constants.deferred.pop() {
+                let span = self.globals[id.0 as usize].span;
+                let value = self.const_value(def, &args).map_err(|e| e.or_at(span));
+                value.map(|(value, ty)| self.set_initial(id, &value, ty))
+            } else {
+                return;
+            };
+            self.errors.extend(done.err());
+        }
+    }
+
+    /// The static with the value of the constant `def`, which is computed after the functions
+    /// that are being lowered.
+    pub(super) fn deferred(
+        &mut self,
+        (def, args): (DefId, Args),
+        ty: TypeId,
+        span: Span,
+    ) -> GlobalId {
+        let id = GlobalId(self.globals.len() as u32);
+        let init = HirGlobalInit::Missing;
+        let global = HirGlobal::constant(id, "constant", ty, init, span);
+        self.globals.push(global);
+        self.constants.deferred.push((id, def, args));
+        id
+    }
+
+    fn set_initial(&mut self, id: GlobalId, value: &ConstVal, ty: TypeId) {
+        let init = value.data(&self.types, ty).into();
+        if let Some(own) = self.globals[id.0 as usize].init_mut() {
+            *own = init;
         }
     }
 
@@ -417,28 +442,9 @@ impl Sema {
         if has_value {
             return Ok(());
         }
-        let late = Late::Constant(self.def_id(Def::Static(id)), Args::default());
-        self.initialize_with(id, &late)?;
-        if self.const_eval_touched_async && !self.async_layouts_finalized {
-            self.constants.late.insert(id, late);
-        }
-        Ok(())
-    }
-
-    fn initialize_with(&mut self, id: GlobalId, late: &Late) -> Res<()> {
-        let init = match late {
-            Late::Constant(def, args) => {
-                let (value, ty) = self.const_value(*def, args)?;
-                self.initializer(&value, ty)
-            }
-            Late::Value(e) => match self.interpret_shareable(e)? {
-                Some(data) => data.into(),
-                None => return Ok(()),
-            },
-        };
-        if let Some(own) = self.globals[id.0 as usize].init_mut() {
-            *own = init;
-        }
+        let def = self.def_id(Def::Static(id));
+        let (value, ty) = self.const_value(def, &Args::default())?;
+        self.set_initial(id, &value, ty);
         Ok(())
     }
 
@@ -446,63 +452,25 @@ impl Sema {
     /// constants, unless the value can be changed or dropped. An expression that fails has none:
     /// it does so when the program evaluates it.
     pub(super) fn promoted_static(&mut self, e: &HirExpr) -> Option<GlobalId> {
-        let outer = core::mem::take(&mut self.const_eval_touched_async);
-        let value = self.interpret_shareable(e);
-        let is_late = self.const_eval_touched_async && !self.async_layouts_finalized;
-        self.const_eval_touched_async |= outer;
-        let init: HirGlobalInit = value.ok()??.into();
+        let init: HirGlobalInit = self.interpret_shareable(e).ok()??.into();
         let (size, align) = (self.types.size_of(e.ty), self.types.align_of(e.ty));
-        let key = (size, align, init.clone());
-        if !is_late && let Some(&id) = self.constants.promoted.get(&key) {
+        let key = (size, align, init);
+        if let Some(&id) = self.constants.promoted.get(&key) {
             return Some(id);
         }
         let id = GlobalId(self.globals.len() as u32);
-        let global = HirGlobal::constant(id, "promoted", e.ty, init, e.span);
+        let global = HirGlobal::constant(id, "promoted", e.ty, key.2.clone(), e.span);
         self.globals.push(global);
-        if is_late {
-            self.constants.late.insert(id, Late::Value(e.clone()));
-        } else {
-            self.constants.promoted.insert(key, id);
-        }
+        self.constants.promoted.insert(key, id);
         Some(id)
-    }
-
-    /// A static for the value of a constant that is not final. `value` is the one so far.
-    pub(crate) fn defer_constant(
-        &mut self,
-        key: (DefId, Args),
-        value: &ConstVal,
-        ty: TypeId,
-        span: Span,
-    ) -> GlobalId {
-        let init = self.initializer(value, ty);
-        let id = GlobalId(self.globals.len() as u32);
-        let global = HirGlobal::constant(id, "async_const", ty, init, span);
-        self.globals.push(global);
-        self.constants.late.insert(id, Late::Constant(key.0, key.1));
-        id
-    }
-
-    pub(crate) fn has_late_constants(&self) -> bool {
-        !self.constants.late.is_empty()
-    }
-
-    /// Computes the values again that needed the layouts of `async` blocks. One that uses
-    /// another was made after it.
-    pub(crate) fn evaluate_late_constants(&mut self) -> Res<()> {
-        let late = core::mem::take(&mut self.constants.late);
-        late.iter()
-            .try_for_each(|(id, late)| self.initialize_with(*id, late))
-    }
-
-    pub(super) fn initializer(&self, value: &ConstVal, ty: TypeId) -> HirGlobalInit {
-        value.data(&self.types, ty).into()
     }
 
     /// What an error calls the function `id` if a constant may not call it. The compiler makes
     /// the functions without a declaration.
     pub(super) fn not_const(&mut self, id: FnId) -> Option<String> {
-        let (def, args) = self.defs.instances.keys.get(&id).cloned()?;
+        let Some(FnSource::Item(def, args)) = self.defs.instances.sources.get(&id).cloned() else {
+            return None;
+        };
         let declared = self.def(def);
         let decl = self.fn_decl(declared).filter(|f| !f.is_const)?;
         let name = decl.name.clone();
@@ -537,14 +505,9 @@ impl Sema {
         if let Some(f) = self.constants.functions.get(&id) {
             return Ok(Some(Rc::clone(f)));
         }
-        let found = match self.defs.instances.keys.get(&id).cloned() {
-            Some(key) => Some(self.lower_fn(id, &key)?),
-            // A closure, or a function that the compiler makes.
-            None => {
-                self.lower_waiting_closures(id)?;
-                let mut made = self.completed_hir_fns.iter().rev();
-                made.find(|f| f.id == id).cloned()
-            }
+        let found = match self.defs.instances.sources.get(&id).cloned() {
+            Some(source) => Some(self.lower(id, &source)?),
+            None => self.made(id).cloned(),
         };
         let found = found.map(Rc::new);
         if let Some(f) = &found {

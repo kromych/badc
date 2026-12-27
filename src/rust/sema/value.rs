@@ -20,8 +20,6 @@ pub(crate) enum ConstVal {
     Str(String),
     /// Any other value.
     Data(Data),
-    /// The static has the value once it is final.
-    Late(GlobalId),
 }
 
 /// The bytes of a value, and the addresses in them.
@@ -120,7 +118,6 @@ impl ConstVal {
         let mut relocs = Vec::new();
         let (low, high) = match self {
             ConstVal::Data(data) => return data.clone(),
-            ConstVal::Late(_) => (0, 0),
             ConstVal::Str(text) => {
                 relocs.push(HirReloc::Bytes {
                     offset: 0,
@@ -151,7 +148,6 @@ impl Sema {
             ConstVal::Int(v) => HirExprKind::IntLit(*v),
             ConstVal::Float(v) => HirExprKind::FloatLit(*v),
             ConstVal::Str(text) => HirExprKind::StrLit(text.clone()),
-            ConstVal::Late(id) => HirExprKind::Global(*id),
             ConstVal::Data(data) if data.bytes.is_empty() => HirExprKind::Unit,
             ConstVal::Data(Data { bytes, relocs }) => {
                 HirExprKind::ConstBytes(Box::new(HirConstBytes {

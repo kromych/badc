@@ -588,6 +588,7 @@ fn arguments(template: Template, args: Vec<Arg>, span: Span) -> Expr {
     let args = borrow(path(vec!["args".into()], span));
     let block = |is_unsafe, stmts, value| {
         let block = Box::new(Block {
+            attrs: ThinVec::new(),
             stmts,
             tail: Some(Box::new(value)),
             items: None,

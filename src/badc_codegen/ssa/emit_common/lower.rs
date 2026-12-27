@@ -683,8 +683,8 @@ fn entry_offset<B: LowerTarget>(
 fn write_frame_table<B: LowerTarget>(
     b: &B,
     st: &mut LowerState,
-    tables: &[(Option<String>, usize)],
-    (section, first): (&Option<String>, usize),
+    tables: &[(Option<alloc::string::String>, usize)],
+    (section, first): (&Option<alloc::string::String>, usize),
 ) {
     let Some((_, table)) = tables.iter().find(|t| t.0 == *section) else {
         return;

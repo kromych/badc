@@ -410,7 +410,6 @@ impl FunctionBodies for TakenBodies {
         self.0.retain(|f| live.contains(&f.ent_pc));
     }
 
-    #[cfg(feature = "linker")]
     fn rename(&mut self, _: usize, _: usize, _: &str) {
         unreachable!("the bodies are taken")
     }

@@ -2,11 +2,11 @@
 //! of procedural macros come from.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use badc::rust::span::CrateText;
+use badc::rust::span::{CrateText, Edition};
 use badc::rust::{
     CfgContext, CompileOptions, CrateGraph, CrateNames, Errors, MacroNames, Next, Origin, ParseEnv,
     ParseHost, ProcMacro, RustError, Source, SourceMap,
@@ -125,26 +125,23 @@ impl<'a> Loader<'a> {
         let _pipes = PipeErrors::new();
         let front = &self.cli.front;
         let mut extern_crates = BTreeMap::new();
-        // Two names of one file, such as a renamed dependency has, are one crate.
-        let mut loaded: BTreeMap<PathBuf, (usize, &str)> = BTreeMap::new();
+        let mut loaded: BTreeMap<Ingredients, (usize, &str)> = BTreeMap::new();
         let mut externs = Vec::new();
         for (name, path) in &front.rust.externs {
-            let file = canonical(Path::new(path));
-            if let Some(&(index, key)) = loaded.get(&file) {
+            let made_of = Ingredients::new(self.cli, name, path, &extern_crates);
+            if let Some(&(index, key)) = loaded.get(&made_of) {
                 self.names.borrow_mut().name_crate(name, key);
                 self.macros.name_crate(name, key);
                 extern_crates.insert(name.clone(), index);
                 continue;
             }
-            let editions = front.rust.extern_editions.iter().rev();
-            let mut editions = editions.filter(|(of, _)| of == name);
             let text = CrateText {
                 origin: Origin::Extern,
-                edition: editions.next().map(|e| e.1).unwrap_or_default(),
+                edition: made_of.edition,
             };
             let source = self.root_source(path, text, stdin).map_err(fail)?;
             externs.push(self.parse(&source, Some(name)).map_err(fail)?);
-            loaded.insert(file, (externs.len(), name));
+            loaded.insert(made_of, (externs.len(), name));
             extern_crates.insert(name.clone(), externs.len());
         }
         let text = CrateText {
@@ -281,6 +278,38 @@ impl<'a> Loader<'a> {
             }
         }
         cfg
+    }
+}
+
+/// What a crate is made of. Two names with the same ingredients, such as a renamed dependency
+/// has, are one crate. A package that Cargo builds for this machine and for the target, with
+/// other features, is two.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Ingredients<'a> {
+    file: PathBuf,
+    edition: Edition,
+    cfgs: BTreeSet<&'a (String, Option<String>)>,
+    env: Vec<(&'a str, &'a str)>,
+    /// The names that it has for others, with the numbers of those, and whether these are all.
+    names: (BTreeMap<String, Option<usize>>, bool),
+}
+
+impl<'a> Ingredients<'a> {
+    /// Those of the crate `name`. `known` has the numbers of the crates before it.
+    fn new(cli: &'a Cli, name: &str, path: &str, known: &BTreeMap<String, usize>) -> Self {
+        let rust = &cli.front.rust;
+        let edition = rust.extern_editions.iter().rfind(|(of, _)| of == name);
+        let cfgs = rust.extern_cfgs.iter().filter(|(of, _)| of == name);
+        let env = rust.extern_envs.iter().filter(|(of, ..)| of == name);
+        let names = crate_names(cli, name);
+        let numbers = (names.known.into_iter()).map(|(name, of)| (name, known.get(&of).copied()));
+        Self {
+            file: canonical(Path::new(path)),
+            edition: edition.map(|e| e.1).unwrap_or_default(),
+            cfgs: cfgs.map(|(_, cfg)| cfg).collect(),
+            env: env.map(|(_, k, v)| (k.as_str(), v.as_str())).collect(),
+            names: (numbers.collect(), names.is_complete),
+        }
     }
 }
 

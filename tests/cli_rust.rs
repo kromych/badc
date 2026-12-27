@@ -646,6 +646,45 @@ fn status() -> i32 {
     }
 }
 
+/// Cargo builds a package twice if this machine and the target need different features. A crate is
+/// its file with its options and dependencies; a renamed dependency is the same crate.
+#[test]
+fn one_file_with_other_features_is_another_crate() {
+    let dir = TempDir::new("badc-cli-rust-features");
+    let (dep, user, main) = (dir.join("dep.rs"), dir.join("user.rs"), dir.join("main.rs"));
+    let of_dep =
+        "pub struct Tag; #[cfg(feature = \"long\")] pub fn name() -> &'static str { \"long\" }
+        #[cfg(not(feature = \"long\"))] pub fn name() -> &'static str { \"short\" }";
+    std::fs::write(&dep, of_dep).unwrap();
+    std::fs::write(&user, "pub use dep::{Tag, name};").unwrap();
+    let source = "fn main() { let _: a::Tag = b::Tag; let _: a::Tag = with_a::Tag;
+        println!(\"{} {} {} {} {}\", a::name(), b::name(), c::name(), with_a::name(), with_c::name()); }";
+    std::fs::write(&main, source).unwrap();
+    let mut command = badc();
+    command.args(["--edition", "2024"]).arg(&main);
+    for name in ["a", "b", "c"] {
+        command.args(["--extern", &format!("{name}={}", dep.display())]);
+    }
+    command.args(["--extern-cfg", "c:feature=\"long\""]);
+    for (name, uses) in [("with_a", "a"), ("with_c", "c")] {
+        command.args(["--extern", &format!("{name}={}", user.display())]);
+        command.args(["--extern-edition", &format!("{name}:2024")]);
+        command.args(["--extern-dep", &format!("{name}:dep={uses}")]);
+    }
+    let exe = exe_path(&dir, "main");
+    let built = command.arg("-o").arg(&exe).output().unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let ran = Command::new(&exe).output().unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&ran.stdout).trim(),
+        "short short long short long"
+    );
+}
+
 #[test]
 fn rust_cross_crate_macro_export_dollar_crate_and_include() {
     let dir = TempDir::new("badc-cli-rust-xmacro");

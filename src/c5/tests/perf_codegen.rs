@@ -17,10 +17,16 @@ use std::collections::BTreeSet;
 
 #[cfg(feature = "optimizer")]
 mod aarch64_indexed;
+#[cfg(all(badc_aarch64, feature = "optimizer"))]
+mod aarch64_reuse;
 #[cfg(feature = "optimizer")]
 mod bulk_copy;
 #[cfg(feature = "optimizer")]
 mod countdown;
+#[cfg(feature = "optimizer")]
+mod jam;
+#[cfg(all(badc_x86_64, feature = "optimizer"))]
+mod x64_vec_addr;
 
 /// The relocatable object of `src` at `-O` or `-O0`, over the full register
 /// pool so the pressure caps do not move registers.

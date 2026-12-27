@@ -422,10 +422,56 @@ fn analyze_loop_shape(
     dom: &DomOrder,
     holder: &[BlockId],
 ) -> Option<LoopCandidate> {
-    if header == 0
-        || body.len() < 2
-        || body.len() > MAX_BODY_BLOCKS + 1
-        || body.iter().any(|b| func.computed_goto_targets.contains(b))
+    if body.len() > MAX_BODY_BLOCKS + 1 {
+        return None;
+    }
+    let (mut cand, enter, latch) =
+        analyze_loop_header(func, header, body, preds, idom, dom, holder)?;
+    let in_loop = |b: BlockId| body.binary_search(&b).is_ok();
+    let body_blocks = &mut cand.body_blocks;
+    let mut cur = enter;
+    let mut prev = header;
+    while cur != header {
+        if !in_loop(cur)
+            || cur == 0
+            || body_blocks.contains(&cur)
+            || body_blocks.len() >= MAX_BODY_BLOCKS
+        {
+            return None;
+        }
+        if preds[cur as usize] != [prev] {
+            return None;
+        }
+        body_blocks.push(cur);
+        let next = match func.blocks[cur as usize].terminator {
+            Terminator::Jmp(t) => t,
+            ref term if matches!(cand.bound, BoundVal::Countdown(_)) => {
+                countdown::checked_successor(func, term, cand.iv_phi, cand.init, cand.const_trip?)?
+            }
+            _ => return None,
+        };
+        prev = cur;
+        cur = next;
+    }
+    if prev != latch || body_blocks.len() + 1 != body.len() {
+        return None;
+    }
+
+    Some(cand)
+}
+
+// Match the loop controls independently of the path from entry to latch.
+// The caller checks that path and, for an inner loop, records its blocks.
+fn analyze_loop_header(
+    func: &FunctionSsa,
+    header: BlockId,
+    body: &[BlockId],
+    preds: &Preds,
+    idom: &[BlockId],
+    dom: &DomOrder,
+    holder: &[BlockId],
+) -> Option<(LoopCandidate, BlockId, BlockId)> {
+    if header == 0 || body.len() < 2 || body.iter().any(|b| func.computed_goto_targets.contains(b))
     {
         return None;
     }
@@ -549,47 +595,22 @@ fn analyze_loop_shape(
     }
 
     let const_trip = const_trip_count(func, init, bound, is_unsigned);
-    let mut body_blocks = Vec::with_capacity(body.len() - 1);
-    let mut cur = enter;
-    let mut prev = header;
-    while cur != header {
-        if !in_loop(cur)
-            || cur == 0
-            || body_blocks.contains(&cur)
-            || body_blocks.len() >= MAX_BODY_BLOCKS
-        {
-            return None;
-        }
-        if preds[cur as usize] != [prev] {
-            return None;
-        }
-        body_blocks.push(cur);
-        let next = match func.blocks[cur as usize].terminator {
-            Terminator::Jmp(t) => t,
-            ref term if matches!(bound, BoundVal::Countdown(_)) => {
-                countdown::checked_successor(func, term, iv_phi, init, const_trip?)?
-            }
-            _ => return None,
-        };
-        prev = cur;
-        cur = next;
-    }
-    if prev != latch || body_blocks.len() + 1 != body.len() {
-        return None;
-    }
-
-    Some(LoopCandidate {
-        pre,
-        header,
-        exit_block,
-        body_blocks,
-        iv_phi,
-        init,
-        bound,
-        is_unsigned,
-        const_trip,
-        header_reds,
-    })
+    Some((
+        LoopCandidate {
+            pre,
+            header,
+            exit_block,
+            body_blocks: Vec::new(),
+            iv_phi,
+            init,
+            bound,
+            is_unsigned,
+            const_trip,
+            header_reds,
+        },
+        enter,
+        latch,
+    ))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

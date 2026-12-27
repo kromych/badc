@@ -4,6 +4,46 @@ use super::*;
 
 #[cfg(all(feature = "optimizer", feature = "std"))]
 #[test]
+fn paired_column_updates_preserve_order_and_odd_tail() {
+    let src = r#"
+module columns
+contains
+  subroutine update(a, b, c, lda, n, k)
+    integer :: lda, n, k, i, j
+    real(8) :: a(lda,k), b(k), c(n), t
+    do j = 1, k
+      t = b(j)
+      do i = 1, n
+        c(i) = c(i) + t*a(i,j)
+      end do
+    end do
+  end subroutine
+end module
+program p
+  use columns
+  integer :: i
+  real(8) :: a(35,3), b(3), c(33)
+  real(8), parameter :: big = 2.0d0**60
+  c = big
+  b = (/ -1.0d0, 1.0d0, 0.5d0 /)
+  do i = 1, 35
+    a(i,1) = big
+    a(i,2) = i
+    a(i,3) = 4*i
+  end do
+  call update(a, b, c, 35, 32, 3)
+  ! The first update cancels big. Adding i before cancellation loses it.
+  do i = 1, 32
+    if (c(i) /= 3*i) stop 1
+  end do
+  if (c(33) /= big) stop 2
+end program
+"#;
+    assert_eq!(run_all(src), 0);
+}
+
+#[cfg(all(feature = "optimizer", feature = "std"))]
+#[test]
 fn countdown_column_vectorizes_with_signed_neighbor_indices() {
     let src = r#"
 module vectors

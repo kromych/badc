@@ -2,6 +2,9 @@
 
 use super::*;
 
+mod jam;
+mod reuse;
+
 struct Builder<'a> {
     func: &'a mut FunctionSsa,
     scope_block: BlockId,
@@ -538,6 +541,7 @@ pub(super) fn apply_plan(
         },
     };
 
+    let nest = jam::Nest::find(&ec, plan, opts);
     let guard_scalar = exact_const_trip
         .is_none()
         .then(|| (ec.b.new_block(), ec.b.new_block()));
@@ -577,8 +581,12 @@ pub(super) fn apply_plan(
         has_mem,
     };
     let pre = emit_vec_preheader(&mut ec, opts, plan, &shape);
+    let pair = nest.map(|n| (n, pre.acc_start_base.clone()));
     let body = emit_vec_body_ops(&mut ec, opts, plan, &shape, pre);
     let tail = emit_vec_body_tail(&mut ec, opts, plan, &shape, body);
+    if let Some((nest, bases)) = pair {
+        nest.emit(&mut ec, plan, &shape, &bases, tail.byte_end);
+    }
     finish_vec_loop(ec, opts, plan, &shape, tail)
 }
 
@@ -609,6 +617,7 @@ struct PreheaderOut {
     red_vec_inits: Vec<ValueId>,
     vec_end: ValueId,
     initial_byte_iv: Option<ValueId>,
+    carry: Option<reuse::Carry>,
 }
 
 /// What the vector body's phis and operations leave for its tail.
@@ -640,7 +649,7 @@ struct TailOut {
 
 fn emit_vec_preheader(
     ec: &mut EmitCtx<'_>,
-    _opts: &Options,
+    opts: &Options,
     plan: &LoopPlan,
     shape: &VecLoopShape,
 ) -> PreheaderOut {
@@ -1114,8 +1123,17 @@ fn emit_vec_preheader(
     }
 
     if prefix != 0 {
-        emit_groups(ec, plan, &acc_start_base, None, &BTreeMap::new(), prefix);
+        emit_groups(
+            ec,
+            plan,
+            &acc_start_base,
+            None,
+            &BTreeMap::new(),
+            prefix,
+            None,
+        );
     }
+    let carry = reuse::seed(&mut ec.b, opts, plan, shape, &acc_start_base);
     ec.b.seal_block(vec_pre, vec_pre_start, Terminator::Jmp(vec_body));
 
     if let Some((_, scalar_pre_tramp)) = guard_scalar {
@@ -1130,6 +1148,7 @@ fn emit_vec_preheader(
         red_vec_inits,
         vec_end,
         initial_byte_iv,
+        carry,
     }
 }
 
@@ -1150,6 +1169,7 @@ fn emit_vec_body_ops(
         red_vec_inits,
         vec_end,
         initial_byte_iv,
+        carry,
     } = input;
     // Emit `vec_body`: phis come first.
     let vb_start = ec.b.func.insts.len() as u32;
@@ -1203,6 +1223,7 @@ fn emit_vec_body_ops(
         red_body_phis.push(rphi);
     }
 
+    let forwarded = carry.map(|c| c.phi(&mut ec.b, vec_pre));
     let vec_val = emit_groups(
         ec,
         plan,
@@ -1210,7 +1231,11 @@ fn emit_vec_body_ops(
         byte_iv_phi,
         &iv_vec_phis,
         shape.unroll,
+        forwarded,
     );
+    if let Some(c) = forwarded {
+        c.finish(&mut ec.b, shape.vec_latch, &vec_val);
+    }
     BodyOut {
         byte_end,
         byte_iv_phi,
@@ -1232,6 +1257,7 @@ fn emit_groups(
     byte_iv_phi: Option<ValueId>,
     iv_vec_phis: &BTreeMap<(VecLane, u8), ValueId>,
     groups: u8,
+    forwarded: Option<reuse::Carry>,
 ) -> BTreeMap<ValueId, ValueId> {
     let mut vec_val = BTreeMap::new();
     let mut body_addr_cache = BTreeMap::new();
@@ -1261,6 +1287,12 @@ fn emit_groups(
                 vec_val.insert(pc, iv_vec_phis[&(lane, bytes)]);
             }
             VecOp::Load { mem_idx } => {
+                if let Some(c) = forwarded
+                    && c.earlier == pc
+                {
+                    vec_val.insert(pc, c.value);
+                    continue;
+                }
                 let addr = address(ec, mem_idx);
                 let lv = ec.b.push_inst(
                     Inst::Load {

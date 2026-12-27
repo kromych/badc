@@ -9,6 +9,7 @@ dependencies = [
  "badc_backend",
  "badc_codegen",
  "ra-ap-rustc_lexer",
+ "unicode-normalization",
 ]
 
 [[package]]

@@ -202,3 +202,24 @@ fn main() {
 }
 -- prints
 true 2 0
+== identifiers in two spellings
+// The letters are U+00E9, U+0065 U+0301, U+212A, and U+004B.
+macro_rules! name {
+    ($name:ident) => {
+        stringify!($name)
+    };
+}
+fn same<'K, T>(a: &'K T, _: &'r#K T) -> &'K T {
+    a
+}
+struct Résumé {
+    pagé: u8,
+}
+fn main() {
+    let résumé = Résumé { pagé: 1 };
+    println!("{} {}", résumé.pagé, name!(é).chars().count());
+    println!("{} {}", name!(é).len(), same(&1, &2));
+}
+-- prints
+1 1
+2 1

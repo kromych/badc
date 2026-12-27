@@ -59,6 +59,16 @@ fn word(text: &str) -> TokenKind {
     }
 }
 
+/// The name in the normalization form C, in which names are compared (Reference,
+/// `ident.normalization`).
+pub(super) fn in_nfc(name: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    match name.is_ascii() {
+        true => String::from(name),
+        false => name.nfc().collect(),
+    }
+}
+
 /// Whether the raw identifier or lifetime has a name that none can have (Reference,
 /// `ident.raw.allowed`, `lex.token.life.raw.reserved`).
 fn cannot_be_raw(text: &str) -> bool {
@@ -150,7 +160,7 @@ fn lex_with(
                     let hidden = || names::hidden(text).filter(|_| hides_names);
                     let kind = match Kw::parse(text) {
                         Some(kw) => TokenKind::Kw(kw),
-                        None => TokenKind::Ident(hidden().unwrap_or_else(|| String::from(text))),
+                        None => TokenKind::Ident(hidden().unwrap_or_else(|| in_nfc(text))),
                     };
                     raw_tokens.push(Token::new(kind, span));
                 }
@@ -164,7 +174,7 @@ fn lex_with(
                 }
                 RTok::RawIdent => {
                     let name = text.strip_prefix("r#").unwrap_or(text);
-                    let kind = TokenKind::Ident(String::from(name));
+                    let kind = TokenKind::Ident(in_nfc(name));
                     raw_tokens.push(Token {
                         is_raw: true,
                         ..Token::new(kind, span)
@@ -179,12 +189,12 @@ fn lex_with(
                         ));
                     } else {
                         let name = text.strip_prefix('\'').unwrap_or(text);
-                        raw_tokens.push(Token::new(TokenKind::Lifetime(String::from(name)), span));
+                        raw_tokens.push(Token::new(TokenKind::Lifetime(in_nfc(name)), span));
                     }
                 }
                 RTok::RawLifetime => {
                     let name = text.strip_prefix("'r#").unwrap_or(text);
-                    let kind = TokenKind::Lifetime(String::from(name));
+                    let kind = TokenKind::Lifetime(in_nfc(name));
                     raw_tokens.push(Token {
                         is_raw: true,
                         ..Token::new(kind, span)
@@ -259,7 +269,7 @@ fn lex_with(
                 }
                 RTok::UnknownPrefixLifetime if edition < Edition::E2021 => {
                     let name = text.strip_prefix('\'').unwrap_or(text);
-                    raw_tokens.push(Token::new(TokenKind::Lifetime(String::from(name)), span));
+                    raw_tokens.push(Token::new(TokenKind::Lifetime(in_nfc(name)), span));
                 }
                 RTok::ForcedKeywordIdent => {
                     let message = String::from("prefix `k` is unknown");

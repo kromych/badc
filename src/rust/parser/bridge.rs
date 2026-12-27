@@ -13,6 +13,7 @@ use crate::rust::ast::{Expr, ExprKind, UnaryOp};
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hygiene::{Context, Expansion, MacroId};
 use crate::rust::lexer;
+use crate::rust::lexer::in_nfc;
 use crate::rust::span::{Edition, Span};
 use crate::rust::token::{Delim, FragGroup, Kw, Token, TokenKind};
 
@@ -194,11 +195,11 @@ impl<'p, 'a> Exchange<'p, 'a> {
                     None => out.0.push(0),
                 }
             }
-            // TODO: the normalization form C of the name.
             Message::Normalize => {
                 let name = message.text()?;
                 let is_name = ra_ap_rustc_lexer::is_ident(name);
-                result(is_name.then_some(name).ok_or_else(String::new), out);
+                let name = is_name.then(|| in_nfc(name));
+                result(name.as_deref().ok_or_else(String::new), out);
             }
             Message::Report => self.report(message)?,
             Message::Join => {

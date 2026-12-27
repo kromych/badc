@@ -40,6 +40,7 @@ badc_backend = { path = "src/badc_backend", version = "=0.6.1", default-features
 badc_codegen = { path = "src/badc_codegen", version = "=0.6.1", default-features = false }
 # The lexer of rustc, published by the rust-analyzer project, for the feature `rust`.
 ra-ap-rustc_lexer = { version = "0.189", optional = true }
+unicode-normalization = { version = "0.1", default-features = false, optional = true }
 
 [lib]
 name = "badc"
@@ -269,7 +270,7 @@ fortran = []
 # The Rust frontend (`badc::rust`: a lexer over `rustc_lexer`, macro expansion,
 # type checking, and SSA lowering onto `Program`, with a bundled `core` and
 # `std`) and the driver's `.rs` inputs. Excluded from `default` and `full`.
-rust = ["std", "dep:ra-ap-rustc_lexer"]
+rust = ["std", "dep:ra-ap-rustc_lexer", "dep:unicode-normalization"]
 
 # The shipped binary: fat LTO over one codegen unit, no symbol table, and a
 # panic that aborts, since nothing outside the tests catches one. `release`

@@ -459,6 +459,7 @@ fn has_meta_list(name: &str) -> bool {
                 | "should_panic"
                 | "feature"
                 | "unstable"
+                | "rustc_const_unstable"
                 | "define_opaque"
         )
 }

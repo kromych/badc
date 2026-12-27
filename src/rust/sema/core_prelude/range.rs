@@ -79,6 +79,7 @@ mod __range {
 
     impl<T> Bound<T> {
         #[inline]
+        #[rustc_const_unstable(feature = "const_range")]
         pub const fn as_ref(&self) -> Bound<&T> {
             match self {
                 Included(x) => Included(x),
@@ -119,6 +120,7 @@ mod __range {
     }
 
     impl<T: Clone> Bound<&T> {
+        #[rustc_const_unstable(feature = "const_range")]
         pub const fn cloned(self) -> Bound<T> {
             self.map(T::clone)
         }
@@ -266,6 +268,7 @@ mod __range {
 
     impl<Idx: PartialOrd<Idx>> Range<Idx> {
         #[inline]
+        #[rustc_const_unstable(feature = "const_range")]
         pub const fn is_empty(&self) -> bool {
             !(self.start < self.end)
         }
@@ -293,6 +296,7 @@ mod __range {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_range_bounds")]
         pub const fn into_inner(self) -> (Idx, Idx) {
             (self.start, self.end)
         }
@@ -300,6 +304,7 @@ mod __range {
 
     impl<Idx: PartialOrd<Idx>> RangeInclusive<Idx> {
         #[inline]
+        #[rustc_const_unstable(feature = "const_range")]
         pub const fn contains<U>(&self, item: &U) -> bool
         where
             Idx: PartialOrd<U>,
@@ -309,6 +314,7 @@ mod __range {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_range")]
         pub const fn is_empty(&self) -> bool {
             self.exhausted || !(self.start <= self.end)
         }
@@ -802,6 +808,7 @@ pub mod range {
 
     impl<Idx: PartialOrd<Idx>> Range<Idx> {
         #[inline]
+        #[rustc_const_unstable(feature = "const_range")]
         pub const fn is_empty(&self) -> bool {
             !(self.start < self.end)
         }
@@ -809,6 +816,7 @@ pub mod range {
 
     impl<Idx: PartialOrd<Idx>> RangeInclusive<Idx> {
         #[inline]
+        #[rustc_const_unstable(feature = "const_range")]
         pub const fn is_empty(&self) -> bool {
             !(self.start <= self.last)
         }

@@ -73,6 +73,8 @@ pub(crate) struct Lowerer<'a> {
     /// The expressions whose temporaries, and the patterns of `super let` whose variables, live
     /// like the variables of the `let` around them.
     extended: HashSet<Key>,
+    /// Whether the code is the value of a constant or a static, which is evaluated once.
+    in_constant: bool,
 }
 
 impl Locals {
@@ -218,6 +220,9 @@ impl Sema {
         let mut l = Lowerer::new(self, body.mod_id, body.ty);
         l.types = Rc::clone(&body.types);
         l.args = Rc::clone(&body.args);
+        l.in_constant = true;
+        // Its temporaries can be a part of the constant.
+        l.extends_like_let(&body.value);
         let value = l.expr_to(&body.value, body.ty)?;
         let locals = l.frames.pop().map(|f| f.locals).unwrap_or_default();
         Ok((locals.0, value))
@@ -234,6 +239,7 @@ impl<'a> Lowerer<'a> {
             mods: alloc::vec![mod_id],
             frames: alloc::vec![Frame::new(ret)],
             extended: HashSet::default(),
+            in_constant: false,
         }
     }
 }

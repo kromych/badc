@@ -240,7 +240,7 @@ fn is_quiet(e: &HirExpr) -> bool {
         | K::Move(_)
         | K::Field { .. }
         | K::UnionField { .. }
-        | K::ConstBytes(_)
+        | K::Value(_)
         | K::CallerLocation
         | K::Cast { .. }
         | K::Transmute(_)

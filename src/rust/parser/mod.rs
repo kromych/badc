@@ -34,7 +34,7 @@ use core::cell::{Cell, RefCell};
 use super::ast::*;
 use super::cursor::{Cursor, Mark};
 use super::diag::{Phase, RustError};
-use super::hygiene::{Contexts, Hygiene, MacroId};
+use super::hygiene::{Contexts, CrateId, Hygiene, MacroId};
 use super::limit::RecursionLimit;
 use super::macro_names::{Local, MacroNames, ModId, ProcMacro, TextScope};
 use super::macros::{self, FragSpec, MacroDef};
@@ -85,7 +85,7 @@ pub struct ParseEnv<'a> {
     pub sources: &'a SourceMap,
     pub names: &'a RefCell<MacroNames>,
     pub cfg: &'a CfgContext,
-    /// The name that `$crate` in other crates refers to.
+    /// The name of the crate, by which the options call it if it is not the one to compile.
     pub crate_name: Option<&'a str>,
     /// The part of the compilation that the crate is.
     pub part: CrateText,
@@ -136,6 +136,13 @@ impl<'a> ParseEnv<'a> {
             aliases: Cell::new(0),
             path_roots: RefCell::default(),
             errors: RefCell::default(),
+        }
+    }
+
+    fn crate_id(&self) -> CrateId {
+        match self.crate_name {
+            Some(name) if self.part.origin != Origin::Own => CrateId::Other(name.into()),
+            _ => CrateId::Own,
         }
     }
 
@@ -536,9 +543,10 @@ impl<'a> Parser<'a> {
         let context = self.cur().context;
         self.advance();
         let contexts = self.env.contexts.borrow();
-        Some(match contexts.crate_of(context) {
-            Some(name) if self.env.crate_name != Some(name) => names::crate_root(name),
-            _ => String::from("crate"),
+        let own = self.env.crate_id();
+        Some(match contexts.crate_of(context).filter(|id| **id != own) {
+            Some(CrateId::Other(name)) => names::crate_root(name),
+            Some(CrateId::Own) | None => String::from("crate"),
         })
     }
 

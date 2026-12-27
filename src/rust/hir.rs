@@ -10,6 +10,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
+use core::hash::{Hash, Hasher};
 
 use super::ast::{BinOpKind, UnaryOp};
 use super::names;
@@ -461,65 +462,169 @@ pub struct HirExternFn {
     pub is_system: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum HirReloc {
-    Global {
-        offset: usize,
-        target: GlobalId,
-        addend: i64,
-    },
-    Bytes {
-        offset: usize,
-        bytes: Rc<Vec<u8>>,
-        align: usize,
-        addend: i64,
-        mutable: bool,
-        sub_relocs: Rc<Vec<HirReloc>>,
-    },
-    Fn {
-        offset: usize,
-        target: FnId,
-    },
-    ExternFn {
-        offset: usize,
-        target: ExternFnId,
-    },
-    Vtable {
-        offset: usize,
-        target: VtableId,
-    },
+/// The bytes of a value, and which of them are more than numbers.
+#[derive(Debug, Clone, Default)]
+pub struct HirData {
+    /// 0 where there is no value or an address.
+    pub bytes: Vec<u8>,
+    /// The addresses, in the order of their places.
+    pub addresses: Vec<(usize, HirAddress)>,
+    /// The bytes that have no value, as ranges in increasing order.
+    pub unset: Vec<(usize, usize)>,
 }
 
-impl HirReloc {
-    /// Where the address is.
-    pub fn offset(&self) -> usize {
-        match self {
-            HirReloc::Global { offset, .. }
-            | HirReloc::Bytes { offset, .. }
-            | HirReloc::Fn { offset, .. }
-            | HirReloc::ExternFn { offset, .. }
-            | HirReloc::Vtable { offset, .. } => *offset,
+impl HirData {
+    pub fn zero(len: usize) -> Self {
+        Self {
+            bytes: vec![0; len],
+            ..Self::default()
+        }
+    }
+
+    /// Whether all bytes have the value 0.
+    fn is_zero(&self) -> bool {
+        let is_plain = self.addresses.is_empty() && self.unset.is_empty();
+        is_plain && self.bytes.iter().all(|&b| b == 0)
+    }
+
+    /// Calls `f` for each address in the value and in the objects that it refers to.
+    pub fn each_address(&self, f: &mut dyn FnMut(&HirAddress)) {
+        for (_, address) in &self.addresses {
+            f(address);
+            if let HirAddress::Object { object, .. } = address {
+                object.data.each_address(f);
+            }
         }
     }
 }
 
+/// Data is equal if it is so in the program, which has zeros where there is no value.
+impl PartialEq for HirData {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.bytes, &self.addresses) == (&other.bytes, &other.addresses)
+    }
+}
+impl Eq for HirData {}
+impl Hash for HirData {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        (&self.bytes, &self.addresses).hash(state);
+    }
+}
+
+/// An address in data.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum HirAddress {
+    Global {
+        id: GlobalId,
+        addend: i64,
+    },
+    /// In a value without a name.
+    Object {
+        object: Rc<HirObject>,
+        addend: i64,
+    },
+    Fn(FnId),
+    ExternFn(ExternFnId),
+    Vtable(VtableId),
+}
+
+/// A value in the data of the program.
+#[derive(Debug, Clone)]
+pub struct HirObject {
+    pub data: HirData,
+    pub align: usize,
+    /// The program can change it, so that it is equal to no other one.
+    pub is_mutable: bool,
+}
+
+impl PartialEq for HirObject {
+    fn eq(&self, other: &Self) -> bool {
+        let is_fixed = !self.is_mutable && !other.is_mutable;
+        let is_equal = || (self.align, &self.data) == (other.align, &other.data);
+        core::ptr::eq(self, other) || is_fixed && is_equal()
+    }
+}
+impl Eq for HirObject {}
+impl Hash for HirObject {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        (self.align, &self.data).hash(state);
+    }
+}
+
+impl HirObject {
+    /// A value of the type `ty` that nothing changes.
+    pub fn fixed(types: &TypeTable, ty: TypeId, data: HirData) -> Rc<Self> {
+        Rc::new(Self {
+            data,
+            align: types.align_of(ty).max(1) as usize,
+            is_mutable: false,
+        })
+    }
+
+    /// The value of `core::panic::Location`, which is the type `ty`, for a place in a file.
+    pub fn location(types: &TypeTable, ty: TypeId, file: &str, line: u32, column: u32) -> Rc<Self> {
+        let mut data = HirData::zero(types.size_of(ty) as usize);
+        if let TypeKind::Struct(s) = types.get(ty) {
+            for f in &s.fields {
+                let at = f.offset as usize;
+                let mut put = |at: usize, value: &[u8]| {
+                    data.bytes[at..at + value.len()].copy_from_slice(value);
+                };
+                match f.name.as_str() {
+                    "file_" => {
+                        put(at + 8, &(file.len() as u64).to_le_bytes());
+                        data.addresses.push((at, HirAddress::c_text(file)));
+                    }
+                    "line_" => put(at, &line.to_le_bytes()),
+                    "col_" => put(at, &column.to_le_bytes()),
+                    _ => {}
+                }
+            }
+        }
+        Self::fixed(types, ty, data)
+    }
+}
+
+impl HirAddress {
+    /// The address of bytes that nothing changes.
+    pub fn bytes(bytes: Vec<u8>) -> Self {
+        let data = HirData {
+            bytes,
+            ..HirData::default()
+        };
+        let object = HirObject {
+            data,
+            align: 1,
+            is_mutable: false,
+        };
+        Self::Object {
+            object: Rc::new(object),
+            addend: 0,
+        }
+    }
+
+    /// The address of a text with a zero at its end.
+    fn c_text(text: &str) -> Self {
+        let mut bytes = text.as_bytes().to_vec();
+        bytes.push(0);
+        Self::bytes(bytes)
+    }
+}
+
+/// The first value of a static.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum HirGlobalInit {
     /// Not evaluated yet, or dropped because nothing refers to the static.
     Missing,
     Zero,
-    Bytes {
-        bytes: Vec<u8>,
-        relocs: Vec<HirReloc>,
-    },
+    Value(Rc<HirObject>),
 }
 
 impl HirGlobalInit {
-    pub fn of(bytes: Vec<u8>, relocs: Vec<HirReloc>) -> Self {
-        if relocs.is_empty() && bytes.iter().all(|&b| b == 0) {
-            Self::Zero
-        } else {
-            Self::Bytes { bytes, relocs }
+    pub fn of(object: Rc<HirObject>) -> Self {
+        match object.data.is_zero() {
+            true => Self::Zero,
+            false => Self::Value(object),
         }
     }
 }
@@ -944,6 +1049,9 @@ impl HirPat {
 pub enum BuiltinIntOp {
     WrappingAdd,
     WrappingSub,
+    /// These two move an address inside of what it belongs to, or to the end of that.
+    OffsetAdd,
+    OffsetSub,
     WrappingMul,
     SaturatingAdd,
     SaturatingSub,
@@ -1058,7 +1166,7 @@ impl HirExpr {
             | K::Global(_)
             | K::FnRef(_)
             | K::ExternFnRef(_)
-            | K::ConstBytes(_)
+            | K::Value(_)
             | K::VaStart
             | K::CompilerFence
             | K::SpinLoop
@@ -1123,7 +1231,7 @@ impl HirExpr {
                 op: UnaryOp::Deref, ..
             } => Source::Place,
             HirExprKind::Move(_) => Source::Moved,
-            HirExprKind::ConstBytes(_) => Source::Constant,
+            HirExprKind::Value(_) => Source::Constant,
             HirExprKind::Field { base: expr, .. }
             | HirExprKind::UnionField { base: expr, .. }
             | HirExprKind::Index { base: expr, .. }
@@ -1162,49 +1270,6 @@ pub enum Source {
     Place,
     /// Data that nobody may write.
     Constant,
-}
-
-#[derive(Debug, Clone)]
-pub struct HirConstBytes {
-    pub bytes: Vec<u8>,
-    pub align: usize,
-    pub relocs: Vec<HirReloc>,
-}
-
-impl HirConstBytes {
-    /// The value of `core::panic::Location`, which is the type `ty`, for a place in a file.
-    pub fn location(types: &TypeTable, ty: TypeId, file: &str, line: u32, column: u32) -> Self {
-        let mut bytes = vec![0; types.size_of(ty) as usize];
-        let mut relocs = Vec::new();
-        if let TypeKind::Struct(s) = types.get(ty) {
-            for f in &s.fields {
-                let at = f.offset as usize;
-                match f.name.as_str() {
-                    "file_" => {
-                        bytes[at + 8..at + 16].copy_from_slice(&(file.len() as u64).to_le_bytes());
-                        let mut text = file.as_bytes().to_vec();
-                        text.push(0);
-                        relocs.push(HirReloc::Bytes {
-                            offset: at,
-                            bytes: Rc::new(text),
-                            align: 1,
-                            addend: 0,
-                            mutable: false,
-                            sub_relocs: Rc::default(),
-                        });
-                    }
-                    "line_" => bytes[at..at + 4].copy_from_slice(&line.to_le_bytes()),
-                    "col_" => bytes[at..at + 4].copy_from_slice(&column.to_le_bytes()),
-                    _ => {}
-                }
-            }
-        }
-        Self {
-            bytes,
-            align: types.align_of(ty) as usize,
-            relocs,
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -1314,7 +1379,8 @@ pub enum HirExprKind {
     Move(Box<HirExpr>),
     FnRef(FnId),
     ExternFnRef(ExternFnId),
-    ConstBytes(Box<HirConstBytes>),
+    /// A value that is known. Its bytes are as many as the type has.
+    Value(Rc<HirObject>),
     /// The `Location` of the caller in a function that is `tracked`, else of the expression.
     CallerLocation,
     /// The variable arguments of a C-variadic function, as a `VaList`.
@@ -1535,7 +1601,7 @@ macro_rules! each_part {
                     | K::Global(_)
                     | K::FnRef(_)
                     | K::ExternFnRef(_)
-                    | K::ConstBytes(_)
+                    | K::Value(_)
                     | K::Panic(_)
                     | K::CompilerFence
                     | K::SpinLoop

@@ -476,10 +476,11 @@ pub mod ffi {
     }
 
     impl OsStr {
+        #[rustc_const_unstable(feature = "const_convert")]
         pub const fn new<S: AsRef<OsStr> + ?Sized>(s: &S) -> &OsStr { s.as_ref() }
-        pub const fn as_encoded_bytes(&self) -> &[u8] { &self.inner }
+        pub fn as_encoded_bytes(&self) -> &[u8] { &self.inner }
         #[inline]
-        pub const unsafe fn from_encoded_bytes_unchecked(bytes: &[u8]) -> &OsStr {
+        pub unsafe fn from_encoded_bytes_unchecked(bytes: &[u8]) -> &OsStr {
             unsafe { &*(bytes as *const [u8] as *const OsStr) }
         }
         #[unstable(feature = "os_str_slice")]

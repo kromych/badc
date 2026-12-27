@@ -44,8 +44,8 @@ pub mod __deque {
             VecDeque { buf: RawVec::with_capacity(capacity), head: 0, len: 0 }
         }
 
-        pub const fn len(&self) -> usize { self.len }
-        pub const fn is_empty(&self) -> bool { self.len == 0 }
+        pub fn len(&self) -> usize { self.len }
+        pub fn is_empty(&self) -> bool { self.len == 0 }
         pub fn capacity(&self) -> usize { self.buf.capacity() }
 
         fn ptr(&self) -> *mut T {

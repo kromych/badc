@@ -274,6 +274,8 @@ fn other_crates(case: &Case, dir: &Path) -> Result<Vec<String>, String> {
             };
             file = dir.join(format!("{prefix}{name}{suffix}"));
             rustc.args(["--edition", &krate.edition]);
+            // It can have the name of the program.
+            rustc.args(["-C", "metadata=dependency"]);
             rustc.args(["--crate-type", kind, "--crate-name", name, "-o"]);
             let (ok, _, messages) = run(rustc.arg(&file).arg(&source).args(&args));
             if !ok {

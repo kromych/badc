@@ -331,6 +331,7 @@ pub mod ptr {
                 NonNull { pointer: ptr::dangling() }
             }
             #[inline]
+            #[rustc_const_unstable(feature = "const_nonnull_with_exposed_provenance")]
             pub const fn with_exposed_provenance(addr: NonZero<usize>) -> Self {
                 NonNull { pointer: ptr::with_exposed_provenance(addr.get()) }
             }
@@ -544,6 +545,7 @@ pub mod ptr {
                 unsafe { ptr::copy_nonoverlapping(src.pointer, self.as_ptr(), count) }
             }
             #[inline]
+            #[rustc_const_unstable(feature = "const_drop_in_place")]
             pub const unsafe fn drop_in_place(self) {
                 unsafe { ptr::drop_in_place(self.as_ptr()) }
             }

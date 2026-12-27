@@ -264,6 +264,7 @@ pub mod hash {
     pub struct DefaultHasher(Sip<1, 3>);
 
     impl DefaultHasher {
+        #[rustc_const_unstable(feature = "const_default")]
         pub const fn new() -> DefaultHasher {
             DefaultHasher(Sip::new(0, 0))
         }

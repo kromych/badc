@@ -357,6 +357,7 @@ impl Sema {
             body: Some(Rc::new(block_of(Vec::new(), Some(call)))),
             span,
             unstable: None,
+            unstable_in_constants: None,
         };
         let id = GenericFnId(self.generic_fns.len() as u32);
         self.generic_fns.push(GenericFnTemplate {

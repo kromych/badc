@@ -1238,24 +1238,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
 
     fn place_addr(&mut self, expr: &HirExpr, mutable: bool) -> (ValueId, bool /*packed*/) {
         match &expr.kind {
-            HirExprKind::ConstBytes(cb)
+            HirExprKind::Value(object)
                 if !mutable && !self.types().has_interior_mutability(expr.ty) =>
             {
-                let HirConstBytes {
-                    bytes,
-                    align,
-                    relocs,
-                } = cb.as_ref();
-                let ty_sz = self.types().size_of(expr.ty) as usize;
-                let ty_al = self.types().align_of(expr.ty).max(1) as usize;
-                let off =
-                    if relocs.is_empty() && bytes.len() < ty_sz && bytes.iter().all(|&b| b == 0) {
-                        let padded = vec![0u8; ty_sz];
-                        self.m
-                            .alloc_const_blob(&padded, (*align).max(ty_al), relocs)
-                    } else {
-                        self.m.alloc_const_blob(bytes, *align, relocs)
-                    };
+                let off = self.m.place_of_object(object);
                 (self.b.imm_data(off), false)
             }
             HirExprKind::Local(lid) => (self.local_addr_of(*lid), false),
@@ -1504,20 +1490,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     IrVal::Scalar(self.b.imm_code(pc))
                 }
             }
-            HirExprKind::ConstBytes(cb) => {
-                let HirConstBytes {
-                    bytes,
-                    align,
-                    relocs,
-                } = cb.as_ref();
-                let ty_sz = self.types().size_of(ty) as usize;
-                if relocs.is_empty() && bytes.len() < ty_sz && bytes.iter().all(|&b| b == 0) {
-                    let addr = self.alloc_temp_addr(ty);
-                    let ty_al = self.types().align_of(ty).max(1) as u32;
-                    self.b.mzero(addr, ty_sz as i64, ty_al);
-                    return IrVal::Addr(addr);
-                }
-                let off = self.m.alloc_const_blob(bytes, *align, relocs);
+            HirExprKind::Value(object) => {
+                let off = self.m.place_of_object(object);
                 let addr = self.b.imm_data(off);
                 self.load_irval_from_addr(addr, ty, false)
             }

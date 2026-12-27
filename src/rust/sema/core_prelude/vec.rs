@@ -125,6 +125,7 @@ pub mod vec {
         #[inline]
         pub const fn new() -> Vec<T> { Vec { buf: RawVec::new(), len: 0 } }
 
+        #[rustc_const_unstable(feature = "const_heap")]
         pub const fn with_capacity(capacity: usize) -> Vec<T> {
             let mut all = Vec::new();
             all.reserve_exact(capacity);
@@ -137,11 +138,13 @@ pub mod vec {
             Ok(all)
         }
 
+        #[rustc_const_unstable(feature = "const_heap")]
         pub const unsafe fn from_raw_parts(ptr: *mut T, length: usize, capacity: usize) -> Vec<T> {
             let ptr = unsafe { NonNull::new_unchecked(ptr) };
             unsafe { Vec::from_parts(ptr, length, capacity) }
         }
         #[unstable(feature = "box_vec_non_null")]
+        #[rustc_const_unstable(feature = "const_heap")]
         pub const unsafe fn from_parts(ptr: NonNull<T>, length: usize, capacity: usize) -> Vec<T> {
             Vec { buf: unsafe { RawVec::from_parts(ptr, capacity) }, len: length }
         }
@@ -150,6 +153,7 @@ pub mod vec {
             (this.buf.as_ptr(), this.len, this.capacity())
         }
         #[unstable(feature = "box_vec_non_null")]
+        #[rustc_const_unstable(feature = "const_heap")]
         pub const fn into_parts(self) -> (NonNull<T>, usize, usize) {
             let this = ManuallyDrop::new(self);
             (this.buf.ptr(), this.len, this.capacity())
@@ -166,6 +170,7 @@ pub mod vec {
         #[inline]
         pub const fn capacity(&self) -> usize { self.buf.capacity() }
         #[inline]
+        #[rustc_const_unstable(feature = "const_heap")]
         pub const unsafe fn set_len(&mut self, new_len: usize) { self.len = new_len; }
 
         #[inline]
@@ -184,6 +189,7 @@ pub mod vec {
             unsafe { slice::from_raw_parts_mut(self.buf.as_ptr(), self.len) }
         }
 
+        #[rustc_const_unstable(feature = "const_heap")]
         pub const fn spare_capacity_mut(&mut self) -> &mut [MaybeUninit<T>] {
             let room = self.capacity() - self.len;
             unsafe { slice::from_raw_parts_mut(self.buf.as_ptr().add(self.len).cast(), room) }

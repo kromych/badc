@@ -14,7 +14,7 @@ use core::cell::RefCell;
 
 use super::cursor::Mark;
 use super::diag::{Phase, RustError};
-use super::hygiene::{Context, Contexts, Hygiene, MacroId};
+use super::hygiene::{Context, Contexts, CrateId, Hygiene, MacroId};
 use super::lexer;
 use super::span::{Edition, Source, Span};
 use super::token::{Delim, FragGroup, Kw, Token, TokenKind};
@@ -220,7 +220,7 @@ pub struct MacroRule {
 pub struct MacroDef {
     pub id: MacroId,
     pub name: String,
-    pub origin_crate: Option<String>,
+    pub krate: CrateId,
     pub hygiene: Hygiene,
     pub rules: Rc<Vec<MacroRule>>,
     pub span: Span,
@@ -423,7 +423,7 @@ pub fn parse_macro_rules_body(
     Ok(MacroDef {
         id: MacroId::fresh(),
         name,
-        origin_crate: None,
+        krate: CrateId::Own,
         hygiene: Hygiene::Mixed,
         rules: Rc::new(rules),
         span,
@@ -444,7 +444,7 @@ pub fn parse_macro_items(source: &Source) -> Result<BTreeMap<String, Rc<MacroDef
         };
         let (rules, next) = slice_balanced(&tokens, at + 3, delim)?;
         let mut def = parse_macro_rules_body(name, rules, open.span, source.edition)?;
-        def.origin_crate = Some(String::from("core"));
+        def.krate = CrateId::Other("core".into());
         defs.insert(def.name.clone(), Rc::new(def));
         at = next;
     }
@@ -464,7 +464,7 @@ pub fn parse_decl_macro_single_arm(
     Ok(MacroDef {
         id: MacroId::fresh(),
         name,
-        origin_crate: None,
+        krate: CrateId::Own,
         hygiene: Hygiene::Mixed,
         rules: Rc::new(alloc::vec![MacroRule {
             kind: RuleKind::Bang,

@@ -345,6 +345,7 @@ pub mod alloc {
         }
     }
 
+    #[rustc_const_unstable(feature = "const_alloc_error")]
     pub const fn handle_alloc_error(layout: Layout) -> ! {
         crate::panicking::panic_out_of_memory(layout.size())
     }
@@ -588,6 +589,7 @@ pub mod boxed {
             unsafe { crate::pin::Pin::new_unchecked(Box::new(x)) }
         }
 
+        #[rustc_const_unstable(feature = "const_heap")]
         pub const fn new_uninit() -> Box<crate::mem::MaybeUninit<T>> {
             let layout = crate::alloc::Layout::new::<T>();
             Box { __ptr: crate::alloc::__allocate(layout) as *mut crate::mem::MaybeUninit<T> }

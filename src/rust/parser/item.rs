@@ -386,7 +386,7 @@ impl<'a> Parser<'a> {
         let edition = start.edition();
         let span = start.merge(end);
         let mut def = macros::parse_macro_rules_body(name, &body, span, edition)?;
-        def.origin_crate = self.env.crate_name.map(String::from);
+        def.krate = self.env.crate_id();
         let is_local_inner = |a: &Attr| {
             let AttrArgs::List(metas) = &a.args else {
                 return false;
@@ -422,7 +422,7 @@ impl<'a> Parser<'a> {
         } else {
             macros::parse_macro_rules_body(name, &pattern, start.merge(end), edition)?
         };
-        def.origin_crate = self.env.crate_name.map(String::from);
+        def.krate = self.env.crate_id();
         let is_transparency = |a: &&Attr| a.path == ["rustc_macro_transparency"];
         let transparency = attrs.iter().find(is_transparency).map(|a| &a.args);
         def.hygiene = match transparency {
@@ -487,7 +487,8 @@ impl<'a> Parser<'a> {
         match &mut kind {
             ItemKind::Fn(decl) => {
                 Self::check_variadic(decl, &attrs)?;
-                decl.unstable = unstable_feature(&attrs);
+                decl.unstable = feature_of(&attrs, "unstable");
+                decl.unstable_in_constants = feature_of(&attrs, "rustc_const_unstable");
             }
             ItemKind::Trait(decl) => decl.message = unimplemented_message(&attrs),
             _ => {}
@@ -1014,6 +1015,7 @@ impl<'a> Parser<'a> {
             body: body.map(alloc::rc::Rc::new),
             span: start.merge(end),
             unstable: None,
+            unstable_in_constants: None,
         })
     }
 
@@ -1435,7 +1437,7 @@ impl<'a> Parser<'a> {
                 return Ok(());
             }
             Self::check_variadic(&decl, &attrs)?;
-            decl.unstable = unstable_feature(&attrs);
+            decl.unstable = feature_of(&attrs, "unstable");
             TraitItem::Fn(decl)
         };
         items.push((attrs, item));

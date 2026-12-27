@@ -101,7 +101,7 @@ impl Lowerer<'_> {
                 }
                 (AsmOperandKind::Const(e), _) => {
                     let value = self.expr(e)?;
-                    let ConstVal::Int(v) = self.sema.interpret(&[], &value)? else {
+                    let ConstVal::Int(v) = self.sema.interpret(&[], &value, value.span)? else {
                         return self.err(o.span, "a `const` operand must be an integer constant");
                     };
                     asm.constant(&o.name, v);

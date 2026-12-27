@@ -356,12 +356,17 @@ impl Lowerer<'_> {
     fn const_block(&mut self, b: &Block, ty: TypeId, span: Span) -> Res<HirExpr> {
         let outer = self.sema.constants.enter(Now::Constant, span)?;
         self.frames.push(Frame::new(ty));
+        if let Some(tail) = &b.tail {
+            self.extends_like_let(tail);
+        }
+        let around = core::mem::replace(&mut self.in_constant, true);
         let value = self.block_expr(b, ty);
+        self.in_constant = around;
         let locals = self.frames.pop().map(|f| f.locals).unwrap_or_default();
-        let value = value.and_then(|value| self.sema.interpret(&locals.0, &value));
+        let value = value.and_then(|value| self.sema.interpret(&locals.0, &value, span));
         self.sema.constants.leave(outer);
         match value {
-            Ok(value) => Ok(self.sema.const_expr(&value, ty, span)),
+            Ok(value) => Ok(Sema::const_expr(&value, ty, span)),
             // Its operands are known when the program runs.
             Err(_) if self.is_premature() => self.block_expr(b, ty),
             Err(e) => Err(e.or_at(span)),
@@ -814,7 +819,7 @@ impl Lowerer<'_> {
             let name = &self.sema.struct_fields(ty, variant)[i].name;
             return self.err(span, alloc::format!("missing the field `{name}`"));
         };
-        Ok(self.sema.const_expr(&value, field_ty, span))
+        Ok(Sema::const_expr(&value, field_ty, span))
     }
 
     /// The pattern of the variant `name` of the enum `ty`.

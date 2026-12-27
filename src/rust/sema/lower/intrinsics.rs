@@ -111,25 +111,26 @@ impl Lowerer<'_> {
             }
             "zeroed" | "conjure_zst" => match types.size_of(ret) {
                 0 => HirExprKind::Unit,
-                size => HirExprKind::ConstBytes(Box::new(HirConstBytes {
-                    bytes: alloc::vec![0; size as usize],
-                    align: types.align_of(ret).max(1) as usize,
-                    relocs: Vec::new(),
-                })),
+                size => {
+                    let data = HirData::zero(size as usize);
+                    HirExprKind::Value(HirObject::fixed(types, ret, data))
+                }
             },
             "float_to_int_unchecked" => return Ok(cast(values.remove(0), ret)),
-            "ptr_add" | "ptr_sub" => {
+            "ptr_add" | "ptr_sub" | "wrapping_ptr_add" | "wrapping_ptr_sub" => {
                 let count = cast(values.remove(1), TY_USIZE);
                 let ptr = values.remove(0);
                 let elem = types.deref_inner(ptr.ty).unwrap_or(TY_UNIT);
                 let size = hir(HirExprKind::SizeOf(elem), TY_USIZE, span);
                 let bytes = HirExpr::wrapping(BuiltinIntOp::WrappingMul, count, size);
                 let op = match name {
-                    "ptr_add" => BuiltinIntOp::WrappingAdd,
+                    "ptr_add" => BuiltinIntOp::OffsetAdd,
+                    "ptr_sub" => BuiltinIntOp::OffsetSub,
+                    "wrapping_ptr_add" => BuiltinIntOp::WrappingAdd,
                     _ => BuiltinIntOp::WrappingSub,
                 };
                 let addr = HirExpr::wrapping(op, cast(ptr, TY_USIZE), bytes);
-                return Ok(cast(addr, ret));
+                return Ok(cast(HirExpr { span, ..addr }, ret));
             }
             "read_via_copy" => return self.hir_step(values.remove(0), Step::Deref),
             "write_via_move" | "write_unaligned" => {

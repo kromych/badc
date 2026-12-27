@@ -286,6 +286,15 @@ impl Builder<'_, '_> {
         };
         if self.is_on() && look == Some(Look::All) {
             self.constants(pat, place.ty());
+            // The literal is a reference.
+            let of = match self.cx.kind(place.ty()) {
+                TyKind::Ref(_, inner) => self.cx.kind(inner),
+                kind => kind,
+            };
+            // It calls a method of `PartialEq`.
+            if of == TyKind::Str {
+                self.not_constant(pat.span, |_| "cannot match on `str`".into());
+            }
         }
         if let Some(look) = look {
             self.used(place.clone(), Access::Inspect, span);

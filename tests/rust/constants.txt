@@ -770,3 +770,677 @@ fn main() {
 }
 -- prints
 done
+== temporaries in loops
+const fn make(n: u8) -> [u8; 3] {
+    [n, n + 1, n + 2]
+}
+const fn sum(a: &[u8]) -> u32 {
+    let mut i = 0;
+    let mut s = 0;
+    while i < a.len() {
+        s += a[i] as u32;
+        i += 1;
+    }
+    s
+}
+const A: u32 = {
+    let mut t = 0;
+    let mut i = 0;
+    while i < 50 {
+        t += sum(&make(i));
+        t += sum(&[i, i + 1]);
+        i += 1;
+    }
+    t
+};
+fn main() {
+    println!("{A}");
+}
+-- prints
+6325
+== a reference to a part of a constant in a pattern
+const T: [(u8, &str); 3] = [(1, "a"), (2, "bc"), (3, "")];
+const fn find(n: u8) -> &'static str {
+    let mut i = 0;
+    while i < T.len() {
+        let (k, ref v) = T[i];
+        if k == n {
+            return *v;
+        }
+        i += 1;
+    }
+    "none"
+}
+const A: &str = find(2);
+const B: &str = find(9);
+fn main() {
+    println!("{A} {B}");
+}
+-- prints
+bc none
+== a pattern changes a copy of a constant
+const C: [u8; 3] = [1, 2, 3];
+const fn f() -> u8 {
+    match C {
+        ref mut x => {
+            x[0] = 9;
+            x[0] + C[0]
+        }
+    }
+}
+const fn g() -> u8 {
+    let mut c = C;
+    c[1] = 7;
+    let [a, ref mut b, _] = C;
+    *b += a;
+    c[1] + *b + C[1]
+}
+const A: (u8, u8) = (f(), g());
+fn main() {
+    println!("{A:?}");
+}
+-- prints
+(10, 12)
+== references to arrays and slices in constants
+const X: &[&[u8]] = {
+    let a = &[1, 2];
+    let b: &'static [u8] = &[3];
+    &[a, b, &[]]
+};
+const Y: &&u8 = &&X[0][1];
+fn main() {
+    println!("{X:?} {Y}");
+}
+-- prints
+[[1, 2], [3], []] 2
+== calls of constant functions are promoted in constants
+const fn id<T>(x: &T) -> &T {
+    x
+}
+const X: &u8 = {
+    let y = id(&5);
+    y
+};
+const fn mk(n: u8) -> (u8, u8) {
+    (n, n)
+}
+const P: &(u8, u8) = {
+    let x = &mk(3);
+    x
+};
+const Q: &u8 = &mk(4).1;
+static S: &(u8, u8) = {
+    let x = &mk(6);
+    x
+};
+fn main() {
+    println!("{X} {P:?} {Q} {S:?}");
+}
+-- prints
+5 (3, 3) 4 (6, 6)
+== references to statics are promoted in statics
+static NONE: Option<u8> = None;
+static R: &&Option<u8> = {
+    let x = &&NONE;
+    x
+};
+static T: (u8, [u8; 2]) = (1, [2, 3]);
+static F: &&[u8; 2] = {
+    let y = &&T.1;
+    y
+};
+fn main() {
+    println!("{R:?} {F:?}");
+}
+-- prints
+None [2, 3]
+== halves of an array change places
+const fn rev<const N: usize>(mut a: [u8; N]) -> [u8; N] {
+    let mut i = 0;
+    while i < N / 2 {
+        let (l, r) = a.split_at_mut(N / 2);
+        let t = l[i];
+        let k = r.len() - 1 - i;
+        l[i] = r[k];
+        r[k] = t;
+        i += 1;
+    }
+    a
+}
+const A: [u8; 5] = rev(*b"abcde");
+fn main() {
+    println!("{}", std::str::from_utf8(&A).unwrap());
+}
+-- prints
+edcba
+== text made of two texts
+const fn concat<const N: usize>(a: &str, b: &str) -> [u8; N] {
+    let mut out = [0; N];
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let mut i = 0;
+    while i < a.len() {
+        out[i] = a[i];
+        i += 1;
+    }
+    while i < N {
+        out[i] = b[i - a.len()];
+        i += 1;
+    }
+    out
+}
+const A: &str = {
+    const B: [u8; 5] = concat("ab", "cde");
+    match std::str::from_utf8(&B) {
+        Ok(s) => s,
+        Err(_) => panic!(),
+    }
+};
+fn main() {
+    println!("{A}");
+}
+-- prints
+abcde
+== an array filled element by element
+use std::mem::MaybeUninit;
+const fn build() -> [u32; 4] {
+    let mut a: [MaybeUninit<u32>; 4] = [const { MaybeUninit::uninit() }; 4];
+    let mut i = 0;
+    while i < 4 {
+        a[i].write(i as u32 * 3);
+        i += 1;
+    }
+    unsafe { std::mem::transmute(a) }
+}
+const A: [u32; 4] = build();
+const S: u32 = {
+    let p = A.as_ptr();
+    let mut s = 0;
+    let mut i = 0;
+    while i < 4 {
+        s += unsafe { *p.add(i) };
+        i += 1;
+    }
+    s
+};
+fn main() {
+    println!("{A:?} {S}");
+}
+-- prints
+[0, 3, 6, 9] 18
+== function objects and enums in arrays
+use std::fmt::Write;
+const E: fmt::Arguments = format_args!("a");
+use std::fmt;
+const F: &dyn Fn(u8) -> u8 = &|x| x + 1;
+const G: [Option<Box<u8>>; 3] = [const { None }; 3];
+const H: Result<&str, u8> = Ok("x");
+enum V {
+    A(u8, &'static str),
+    B { x: [bool; 2] },
+    C,
+}
+const I: [V; 3] = [V::A(1, "q"), V::B { x: [true, false] }, V::C];
+fn main() {
+    let mut s = String::new();
+    write!(s, "{}{}", E, F(2)).unwrap();
+    for v in &I {
+        match v {
+            V::A(n, t) => s += &format!("{n}{t}"),
+            V::B { x } => s += &format!("{x:?}"),
+            V::C => s.push('c'),
+        }
+    }
+    println!("{s} {} {H:?}", G.len());
+}
+-- prints
+a31q[true, false]c 3 Ok("x")
+== a list of nodes behind references
+struct List {
+    v: u8,
+    next: Option<&'static List>,
+}
+const L: List = List {
+    v: 1,
+    next: Some(&List {
+        v: 2,
+        next: Some(&List { v: 3, next: None }),
+    }),
+};
+const fn len(mut l: &List) -> u32 {
+    let mut n = 1;
+    while let Some(x) = l.next {
+        l = x;
+        n += l.v as u32;
+    }
+    n
+}
+const N: u32 = len(&L);
+fn main() {
+    println!("{N}");
+}
+-- prints
+6
+== mutable references to parts
+const fn f(a: &mut [u8; 3], i: usize) -> &mut u8 {
+    &mut a[i]
+}
+const A: [u8; 3] = {
+    let mut a = [1; 3];
+    *f(&mut a, 1) = 5;
+    *f(&mut a, 2) += 1;
+    let b = &mut a;
+    b[0] = 9;
+    let c = &mut *b;
+    c[2] *= 2;
+    a
+};
+const fn g(x: &mut Option<u8>) -> Option<u8> {
+    let y = x.take();
+    *x = Some(3);
+    y
+}
+const B: (Option<u8>, Option<u8>) = {
+    let mut o = Some(1);
+    let t = g(&mut o);
+    (t, o)
+};
+fn main() {
+    println!("{A:?} {B:?}");
+}
+-- prints
+[9, 5, 4] (Some(1), Some(3))
+== slices of a constant and distances of their addresses
+const T: &[u8] = &[1, 2, 3, 4, 5];
+const HALF: (&[u8], &[u8]) = T.split_at(2);
+const SUB: &[u8] = {
+    let (_, b) = T.split_at(1);
+    let (a, _) = b.split_at(3);
+    a
+};
+const CH: Option<&[u8; 2]> = T.first_chunk();
+const EQ: bool = {
+    let (a, b) = (T.as_ptr(), unsafe { T.as_ptr().add(2) });
+    unsafe { b.offset_from(a) == 2 }
+};
+fn main() {
+    println!("{HALF:?} {SUB:?} {CH:?} {EQ}");
+}
+-- prints
+([1, 2], [3, 4, 5]) [2, 3, 4] Some([1, 2]) true
+== values that need a destructor move out of a function
+const fn swap(mut a: (String, Vec<u8>)) -> (Vec<u8>, String) {
+    let s = std::mem::replace(&mut a.0, String::new());
+    let v = std::mem::replace(&mut a.1, Vec::new());
+    std::mem::forget(a);
+    (v, s)
+}
+const A: (Vec<u8>, String) = swap((String::new(), Vec::new()));
+const V: [Vec<u8>; 2] = [const { Vec::new() }; 2];
+fn main() {
+    println!("{A:?} {V:?}");
+}
+-- prints
+([], "") [[], []]
+== addresses copied byte by byte
+use std::mem::MaybeUninit;
+const fn cp<T: Copy>(x: T) -> T {
+    let mut o = MaybeUninit::<T>::uninit();
+    let f = &raw const x as *const MaybeUninit<u8>;
+    let t = o.as_mut_ptr() as *mut MaybeUninit<u8>;
+    let mut i = 0;
+    while i < size_of::<T>() {
+        unsafe { *t.add(i) = *f.add(i) };
+        i += 1;
+    }
+    unsafe { o.assume_init() }
+}
+static X: u8 = 7;
+const R: &u8 = cp(&X);
+const T: &str = cp("text");
+const P: (u8, u32) = cp((1, 2));
+const F: fn(u8) -> u8 = cp(g as fn(u8) -> u8);
+const O: Option<&u8> = cp(Some(&X));
+const N: Option<&u8> = cp(None);
+fn g(x: u8) -> u8 {
+    x + 1
+}
+fn main() {
+    println!("{R} {T} {P:?} {} {O:?} {N:?}", F(1));
+}
+-- prints
+7 text (1, 2) 2 Some(7) None
+== a large table read in a loop
+const T: [u32; 4096] = {
+    let mut t = [0; 4096];
+    let mut i = 0;
+    while i < 4096 {
+        t[i] = i as u32 * 7;
+        i += 1;
+    }
+    t
+};
+const fn sum() -> u32 {
+    let mut s = 0u32;
+    let mut i = 0;
+    while i < T.len() {
+        s = s.wrapping_add(T[i]);
+        i += 1;
+    }
+    s
+}
+const S: u32 = sum();
+struct B {
+    t: [u32; 4096],
+    n: u8,
+}
+const C: B = B { t: T, n: 1 };
+const fn all() -> u32 {
+    let mut s = 0u32;
+    let mut i = 0;
+    while i < 4096 {
+        s = s.wrapping_add(C.t[i] ^ C.n as u32);
+        i += 1;
+    }
+    s
+}
+const A: u32 = all();
+fn main() {
+    println!("{S} {A}");
+}
+-- prints
+58705920 58705920
+== large values in a loop
+const fn f(n: usize) -> [u8; 64] {
+    [n as u8; 64]
+}
+const X: u32 = {
+    let mut s = 0;
+    let mut i = 0;
+    while i < 1000 {
+        s += f(i)[i % 64] as u32;
+        let r = &f(i + 1);
+        s += r[0] as u32;
+        i += 1;
+    }
+    s
+};
+fn main() {
+    println!("{X}");
+}
+-- prints
+249664
+== bytes without a value in a struct
+use std::mem;
+const A: [u8; 8] = unsafe { mem::transmute(1u64.to_be()) };
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct P {
+    a: u8,
+    b: u32,
+}
+const B: P = P { a: 1, b: 2 };
+const D: [mem::MaybeUninit<u8>; 8] = unsafe { mem::transmute(B) };
+const E: u8 = unsafe { D[0].assume_init() };
+const F: P = unsafe { mem::transmute(D) };
+fn main() {
+    println!("{A:?} {E} {}", F.b);
+}
+-- prints
+[0, 0, 0, 0, 0, 0, 0, 1] 1 2
+== a union read as another type
+union U {
+    a: [u8; 4],
+    b: u32,
+}
+const A: U = U { a: [1, 2, 3, 4] };
+const B: u32 = unsafe { A.b };
+const C: &str = unsafe {
+    union V {
+        s: &'static str,
+        p: (usize, usize),
+    }
+    let v = V { s: "abc" };
+    let w = v;
+    w.s
+};
+fn main() {
+    println!("{B:x} {C}");
+}
+-- prints
+4030201 abc
+== hints that hold
+const A: u8 = unsafe {
+    std::hint::assert_unchecked(1 < 2);
+    3
+};
+const fn f(x: Option<u8>) -> u8 {
+    match x {
+        Some(n) => n,
+        None => unsafe { std::hint::unreachable_unchecked() },
+    }
+}
+const B: u8 = f(Some(4));
+fn main() {
+    println!("{A} {B}");
+}
+-- prints
+3 4
+== statics that refer to each other in a circle
+struct Node {
+    v: u8,
+    l: Option<&'static Node>,
+    r: Option<&'static Node>,
+}
+static A: Node = Node {
+    v: 1,
+    l: Some(&B),
+    r: Some(&C),
+};
+static B: Node = Node {
+    v: 2,
+    l: None,
+    r: Some(&A),
+};
+static C: Node = Node {
+    v: 3,
+    l: Some(&A),
+    r: Some(&C),
+};
+static D: [&Node; 3] = [&A, &B, &C];
+fn main() {
+    println!(
+        "{} {}",
+        D[2].r.unwrap().l.unwrap().v,
+        D[1].r.unwrap().r.unwrap().v
+    );
+}
+-- prints
+1 3
+== references to a struct with one field
+#[repr(transparent)]
+struct Id([u8; 4]);
+const fn id(s: &[u8; 4]) -> &Id {
+    unsafe { &*(s as *const [u8; 4] as *const Id) }
+}
+const A: &Id = id(b"abcd");
+#[repr(transparent)]
+struct S(str);
+impl S {
+    const fn new(s: &str) -> &S {
+        unsafe { &*(s as *const str as *const S) }
+    }
+}
+const B: &S = S::new("xy");
+fn main() {
+    println!("{:?} {}", A.0, &B.0);
+}
+-- prints
+[97, 98, 99, 100] xy
+== a value that no boolean has
+use std::mem;
+const X: bool = unsafe { mem::transmute(3u8) };
+fn main() {
+    println!("{X}");
+}
+-- error
+2:1 constructing invalid value of type bool: encountered 0x03, but expected a boolean
+== a value that no variant has
+use std::mem;
+#[repr(u8)]
+#[derive(Clone, Copy)]
+enum E {
+    A = 1,
+    B = 4,
+}
+const X: E = unsafe { mem::transmute(2u8) };
+fn main() {
+    println!("{}", X as u8);
+}
+-- error
+8:1 constructing invalid value of type E: at .<enum-tag>, encountered 0x02, but expected a valid enum tag
+== a null reference
+use std::mem;
+const X: &u8 = unsafe { mem::transmute(0usize) };
+fn main() {
+    println!("{X}");
+}
+-- error
+2:1 constructing invalid value of type &u8: encountered a null reference
+== a slice that is longer than its array
+use std::mem;
+const X: &[u8] = unsafe { mem::transmute((&1u8, 5usize)) };
+fn main() {
+    println!("{X:?}");
+}
+-- error
+2:1 constructing invalid value of type &[u8]: encountered a dangling reference (going beyond the bounds of its allocation)
+== a reference with a wrong alignment
+use std::mem;
+const X: &u32 = unsafe { mem::transmute(&[1u8, 2, 3, 4, 5]) };
+fn main() {
+    println!("{X}");
+}
+-- error
+2:1 constructing invalid value of type &u32: encountered an unaligned reference (required 4 byte alignment but found 1)
+== an object without a vtable
+use std::mem;
+trait T {
+    fn f(&self) {}
+}
+const X: &dyn T = unsafe { mem::transmute((&1u8, &2usize)) };
+fn main() {
+    X.f();
+}
+-- error
+5:1 constructing invalid value of type &dyn T: encountered
+== the address of a variable that has ended
+const X: *const u8 = {
+    let a = 1;
+    &raw const a
+};
+fn main() {
+    println!("{X:?}");
+}
+-- error
+1:1 encountered dangling pointer in final value of constant
+== numbers made of the bytes between fields
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct P {
+    a: u8,
+    b: u32,
+}
+const B: P = P { a: 1, b: 2 };
+const D: [u8; 8] = unsafe { std::mem::transmute(B) };
+fn main() {
+    println!("{D:?}");
+}
+-- error
+8:1 constructing invalid value of type [u8; 8]: at [1], encountered uninitialized memory, but expected an integer
+== a hint that does not hold
+const A: u8 = unsafe {
+    std::hint::assert_unchecked(1 > 2);
+    3
+};
+fn main() {
+    println!("{A}");
+}
+-- error
+2:5 `assume` called with `false`
+== objects and values without a size behind references
+trait Shape {
+    fn area(&self) -> u32;
+}
+struct Square(u32);
+impl Shape for Square {
+    fn area(&self) -> u32 {
+        self.0 * self.0
+    }
+}
+struct Named<T: ?Sized> {
+    name: u8,
+    value: T,
+}
+static A: &(dyn Shape + Sync) = &Square(3);
+const B: &[&dyn Shape] = &[&Square(1), &Square(2)];
+static C: &Named<dyn Shape + Sync> = &Named { name: 1, value: Square(5) };
+const D: &Named<[u16]> = &Named { name: 2, value: [1, 2, 3] };
+fn main() {
+    println!("{} {} {} {}", A.area(), B[1].area(), C.value.area(), C.name);
+    println!("{} {:?}", D.name, &D.value);
+}
+-- prints
+9 4 25 1
+2 [1, 2, 3]
+== shared cells in statics
+use std::cell::{Cell, UnsafeCell};
+struct Shared(UnsafeCell<u8>);
+unsafe impl Sync for Shared {}
+static A: Shared = Shared(UnsafeCell::new(4));
+static B: &Shared = &A;
+static P: &[&Shared; 2] = &[&A, &A];
+const C: Cell<[u8; 2]> = Cell::new([1, 2]);
+const D: Option<Cell<u8>> = None;
+const E: &Option<Cell<u8>> = &D;
+fn main() {
+    unsafe { *B.0.get() = 7 };
+    println!("{} {:?} {}", unsafe { *P[1].0.get() }, C.get(), E.is_none());
+}
+-- prints
+7 [1, 2] true
+== an array of which only one element has a value
+use std::mem::MaybeUninit;
+const X: [u8; 4] = {
+    let mut a = [MaybeUninit::uninit(); 4];
+    a[0] = MaybeUninit::new(1u8);
+    unsafe { std::mem::transmute(a) }
+};
+fn main() {
+    println!("{X:?}");
+}
+-- error
+2:1 constructing invalid value of type [u8; 4]: at [1], encountered uninitialized memory, but expected an integer
+== matching on a text
+const fn number(x: &str) -> u8 {
+    match x {
+        "one" => 1,
+        _ => 0,
+    }
+}
+fn main() {}
+-- error
+3:9 cannot match on `str` in constant functions
+== a static behind its visibility
+use std::mem::transmute;
+#[allow(unused)]
+pub(crate) static Y: [bool; 2] = unsafe { transmute([1u8, 2]) };
+fn main() {}
+-- error
+3:1 constructing invalid value of type [bool; 2]: at [1], encountered 0x02, but expected a boolean
+== an address behind the end
+const A: *const u8 = unsafe { <*const u8>::add(&1, 2) };
+fn main() {
+    println!("{A:?}");
+}
+-- error
+1:31 in-bounds pointer arithmetic failed: attempting to offset pointer by 2 bytes, but got

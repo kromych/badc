@@ -19,20 +19,7 @@ pub(crate) enum ConstVal {
     Float(f64),
     Str(String),
     /// Any other value.
-    Data(Data),
-}
-
-/// The bytes of a value, and the addresses in them.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-pub(crate) struct Data {
-    pub bytes: Vec<u8>,
-    pub relocs: Vec<HirReloc>,
-}
-
-impl From<Data> for HirGlobalInit {
-    fn from(data: Data) -> Self {
-        HirGlobalInit::of(data.bytes, data.relocs)
-    }
+    Object(Rc<HirObject>),
 }
 
 /// The integer of the kind `kind` in the little-endian `bytes`.
@@ -54,19 +41,15 @@ fn float_of(kind: FloatKind, bytes: &[u8]) -> f64 {
     }
 }
 
-impl Data {
-    /// The bytes that the address at `at` points to, and the addresses in them.
-    fn behind(&self, at: usize) -> Option<(&[u8], &[HirReloc])> {
-        self.relocs.iter().find_map(|r| match r {
-            HirReloc::Bytes {
-                offset,
-                bytes,
-                sub_relocs,
-                addend: 0,
-                ..
-            } if *offset == at => Some((&bytes[..], &sub_relocs[..])),
-            _ => None,
-        })
+impl HirData {
+    /// The value to whose start the address at `at` points.
+    fn behind(&self, at: usize) -> Option<&HirData> {
+        self.addresses
+            .iter()
+            .find_map(|(place, address)| match address {
+                HirAddress::Object { object, addend: 0 } if *place == at => Some(&object.data),
+                _ => None,
+            })
     }
 
     fn length_at(&self, at: usize) -> usize {
@@ -74,8 +57,8 @@ impl Data {
     }
 
     fn has_address(&self, at: usize, size: usize) -> bool {
-        let mut offsets = self.relocs.iter().map(HirReloc::offset);
-        offsets.any(|offset| (at..at + size).contains(&offset))
+        let mut places = self.addresses.iter().map(|(place, _)| place);
+        places.any(|place| (at..at + size).contains(place))
     }
 }
 
@@ -89,44 +72,37 @@ impl ConstVal {
         }
     }
 
-    pub fn of(types: &TypeTable, ty: TypeId, data: Data) -> Self {
+    pub fn of(types: &TypeTable, ty: TypeId, data: HirData) -> Self {
         let bytes = &data.bytes[..];
         if ty == TY_STR_REF
-            && let Some((text, _)) = data.behind(0)
-            && let Some(text) = text.get(..data.length_at(8))
+            && let Some(text) = data.behind(0)
+            && let Some(text) = text.bytes.get(..data.length_at(8))
             && let Ok(text) = core::str::from_utf8(text)
         {
             return ConstVal::Str(text.into());
         }
-        if !data.relocs.is_empty() {
-            return ConstVal::Data(data);
-        }
-        match *types.get(ty) {
-            TypeKind::Bool => ConstVal::Bool(bytes[0] != 0),
-            TypeKind::Char => ConstVal::Char(int_of(IntKind::U32, bytes) as u32),
-            TypeKind::Int(kind) => ConstVal::Int(int_of(kind, bytes)),
-            TypeKind::Float(kind) if !float_of(kind, bytes).is_nan() => {
-                ConstVal::Float(float_of(kind, bytes))
+        if data.addresses.is_empty() {
+            match *types.get(ty) {
+                TypeKind::Bool => return ConstVal::Bool(bytes[0] != 0),
+                TypeKind::Char => return ConstVal::Char(int_of(IntKind::U32, bytes) as u32),
+                TypeKind::Int(kind) => return ConstVal::Int(int_of(kind, bytes)),
+                TypeKind::Float(kind) if !float_of(kind, bytes).is_nan() => {
+                    return ConstVal::Float(float_of(kind, bytes));
+                }
+                _ => {}
             }
-            _ => ConstVal::Data(data),
         }
+        ConstVal::Object(HirObject::fixed(types, ty, data))
     }
 
-    /// The bytes of the value, which has the type `ty`. One that is not final has none.
-    pub fn data(&self, types: &TypeTable, ty: TypeId) -> Data {
+    /// The value, which has the type `ty`, as an object.
+    pub fn object(&self, types: &TypeTable, ty: TypeId) -> Rc<HirObject> {
         let size = types.size_of(ty) as usize;
-        let mut relocs = Vec::new();
+        let mut addresses = Vec::new();
         let (low, high) = match self {
-            ConstVal::Data(data) => return data.clone(),
+            ConstVal::Object(object) => return Rc::clone(object),
             ConstVal::Str(text) => {
-                relocs.push(HirReloc::Bytes {
-                    offset: 0,
-                    bytes: Rc::new(text.as_bytes().to_vec()),
-                    align: 1,
-                    addend: 0,
-                    mutable: false,
-                    sub_relocs: Rc::default(),
-                });
+                addresses.push((0, HirAddress::bytes(text.as_bytes().to_vec())));
                 (0, text.len() as i128)
             }
             ConstVal::Float(v) if size == 4 => (i128::from((*v as f32).to_bits()), 0),
@@ -135,27 +111,26 @@ impl ConstVal {
         };
         let mut bytes = (low | high << 64).to_le_bytes().to_vec();
         bytes.resize(size, 0);
-        Data { bytes, relocs }
+        let data = HirData {
+            bytes,
+            addresses,
+            ..HirData::default()
+        };
+        HirObject::fixed(types, ty, data)
     }
 }
 
 impl Sema {
     /// The value as an expression.
-    pub(crate) fn const_expr(&self, value: &ConstVal, ty: TypeId, span: Span) -> HirExpr {
+    pub(crate) fn const_expr(value: &ConstVal, ty: TypeId, span: Span) -> HirExpr {
         let kind = match value {
             ConstVal::Bool(b) => HirExprKind::BoolLit(*b),
             ConstVal::Char(c) => HirExprKind::CharLit(*c),
             ConstVal::Int(v) => HirExprKind::IntLit(*v),
             ConstVal::Float(v) => HirExprKind::FloatLit(*v),
             ConstVal::Str(text) => HirExprKind::StrLit(text.clone()),
-            ConstVal::Data(data) if data.bytes.is_empty() => HirExprKind::Unit,
-            ConstVal::Data(Data { bytes, relocs }) => {
-                HirExprKind::ConstBytes(Box::new(HirConstBytes {
-                    bytes: bytes.clone(),
-                    align: self.types.align_of(ty).max(1) as usize,
-                    relocs: relocs.clone(),
-                }))
-            }
+            ConstVal::Object(object) if object.data.bytes.is_empty() => HirExprKind::Unit,
+            ConstVal::Object(object) => HirExprKind::Value(Rc::clone(object)),
         };
         HirExpr { kind, ty, span }
     }
@@ -164,8 +139,8 @@ impl Sema {
     /// its parts (Reference, `patterns.const.structural-equality`).
     pub(crate) fn const_pat(&mut self, value: &ConstVal, ty: TypeId, span: Span) -> Res<HirPat> {
         let adts = RefCell::default();
-        let data = value.data(&self.types, ty);
-        let data = self.with_statics(data, 0);
+        let object = value.object(&self.types, ty);
+        let data = self.with_statics(object.data.clone(), 0);
         let found = self.pat_at((&data, 0), ty, span, &adts)?;
         for ty in adts.into_inner() {
             if !self.is_structural(ty) {
@@ -179,80 +154,49 @@ impl Sema {
 
     /// The data with the values of the statics that it refers to and that cannot change (Reference,
     /// `patterns.const.immutable`) in the place of their addresses.
-    fn with_statics(&mut self, data: Data, depth: usize) -> Data {
-        let Data { bytes, relocs } = data;
+    fn with_statics(&mut self, mut data: HirData, depth: usize) -> HirData {
         // A static can refer to itself. No pattern has an end then.
         if depth > MAX_STATICS {
-            return Data { bytes, relocs };
+            return data;
         }
-        let relocs = relocs.into_iter().map(|r| match r {
-            HirReloc::Global {
-                offset,
-                target,
-                addend: 0,
-            } => match self.fixed_value(target) {
-                Some((value, align)) => {
-                    let Data { bytes, relocs } = self.with_statics(value, depth + 1);
-                    HirReloc::Bytes {
-                        offset,
-                        bytes: Rc::new(bytes),
-                        align,
-                        addend: 0,
-                        mutable: false,
-                        sub_relocs: Rc::new(relocs),
-                    }
+        for (_, address) in &mut data.addresses {
+            let found = match address {
+                HirAddress::Global { id, addend: 0 } => self.fixed_value(*id),
+                HirAddress::Object { object, .. } if !object.data.addresses.is_empty() => {
+                    Some(Rc::clone(object))
                 }
-                None => r,
-            },
-            HirReloc::Bytes {
-                offset,
-                bytes,
-                align,
-                addend,
-                mutable,
-                sub_relocs,
-            } if !sub_relocs.is_empty() => {
-                let behind = Data {
-                    bytes: bytes.to_vec(),
-                    relocs: sub_relocs.to_vec(),
-                };
-                let sub_relocs = Rc::new(self.with_statics(behind, depth + 1).relocs);
-                HirReloc::Bytes {
-                    offset,
-                    bytes,
-                    align,
-                    addend,
-                    mutable,
-                    sub_relocs,
-                }
-            }
-            other => other,
-        });
-        let relocs = relocs.collect();
-        Data { bytes, relocs }
+                _ => None,
+            };
+            let Some(found) = found else { continue };
+            let addend = match address {
+                HirAddress::Object { addend, .. } => *addend,
+                _ => 0,
+            };
+            let object = Rc::new(HirObject {
+                data: self.with_statics(found.data.clone(), depth + 1),
+                ..*found
+            });
+            *address = HirAddress::Object { object, addend };
+        }
+        data
     }
 
-    /// The value of a static and its alignment, if nothing can change it.
-    fn fixed_value(&mut self, id: GlobalId) -> Option<(Data, usize)> {
+    /// The value of a static, if nothing can change it.
+    fn fixed_value(&mut self, id: GlobalId) -> Option<Rc<HirObject>> {
         self.initialize(id).ok()?;
         let global = &self.globals[id.0 as usize];
         let ty = global.ty;
         if global.is_mut || self.types.has_interior_mutability(ty) {
             return None;
         }
-        let align = self.types.align_of(ty).max(1) as usize;
-        let data = match global.init()? {
-            HirGlobalInit::Missing => return None,
-            HirGlobalInit::Zero => Data {
-                bytes: alloc::vec![0; self.types.size_of(ty) as usize],
-                relocs: Vec::new(),
-            },
-            HirGlobalInit::Bytes { bytes, relocs } => Data {
-                bytes: bytes.clone(),
-                relocs: relocs.clone(),
-            },
-        };
-        Some((data, align))
+        match global.init()? {
+            HirGlobalInit::Missing => None,
+            HirGlobalInit::Zero => {
+                let data = HirData::zero(self.types.size_of(ty) as usize);
+                Some(HirObject::fixed(&self.types, ty, data))
+            }
+            HirGlobalInit::Value(object) => Some(Rc::clone(object)),
+        }
     }
 
     /// Whether the struct or enum compares its values part by part: `PartialEq` is derived for it,
@@ -281,7 +225,7 @@ impl Sema {
     /// are added to `adts`.
     fn pat_at(
         &self,
-        (data, at): (&Data, usize),
+        (data, at): (&HirData, usize),
         ty: TypeId,
         span: Span,
         adts: &RefCell<Vec<TypeId>>,
@@ -348,41 +292,35 @@ impl Sema {
             }
             TypeKind::Ref { inner, .. } => {
                 let unsized_len = types.is_unsized(*inner).then(|| data.length_at(at + 8));
-                let (bytes, relocs) = match (data.behind(at), unsized_len) {
+                let nothing = HirData::default();
+                let behind = match (data.behind(at), unsized_len) {
                     (Some(found), _) => found,
-                    (None, Some(0)) => (&[][..], &[][..]),
+                    (None, Some(0)) => &nothing,
                     // An address without a value behind it, such as that of `&()`.
-                    (None, _) if types.size_of(*inner) == 0 => (&[][..], &[][..]),
+                    (None, _) if types.size_of(*inner) == 0 => &nothing,
                     (None, _) => return Err(unfit()),
                 };
+                let text = |len: usize| behind.bytes.get(..len).ok_or_else(unfit);
+                let part = |at, ty| self.pat_at((behind, at), ty, span, adts);
                 match (types.get(*inner), unsized_len) {
                     (TypeKind::Str, Some(len)) => {
-                        let text = bytes.get(..len).and_then(|b| core::str::from_utf8(b).ok());
-                        HirPatKind::StrLit(text.ok_or_else(unfit)?.into())
+                        let text = core::str::from_utf8(text(len)?);
+                        HirPatKind::StrLit(text.map_err(|_| unfit())?.into())
                     }
                     (TypeKind::Slice(elem), Some(len)) if *elem == TY_U8 => {
-                        HirPatKind::ByteStrLit(bytes.get(..len).ok_or_else(unfit)?.to_vec())
+                        HirPatKind::ByteStrLit(text(len)?.to_vec())
                     }
-                    (kind, len) => {
-                        let behind = Data {
-                            bytes: bytes.to_vec(),
-                            relocs: relocs.to_vec(),
-                        };
-                        let part = |at, ty| self.pat_at((&behind, at), ty, span, adts);
-                        match (kind, len) {
-                            (TypeKind::Slice(elem), Some(len)) => {
-                                let stride = types.size_of(*elem) as usize;
-                                let elems = (0..len).map(|i| part(i * stride, *elem));
-                                HirPatKind::Slice(Box::new(HirSlicePat {
-                                    prefix: elems.collect::<Res<_>>()?,
-                                    rest: HirRest::Absent,
-                                    suffix: Vec::new(),
-                                }))
-                            }
-                            (_, None) => HirPatKind::Deref(Box::new(part(0, *inner)?)),
-                            _ => return Err(unfit()),
-                        }
+                    (TypeKind::Slice(elem), Some(len)) => {
+                        let stride = types.size_of(*elem) as usize;
+                        let elems = (0..len).map(|i| part(i * stride, *elem));
+                        HirPatKind::Slice(Box::new(HirSlicePat {
+                            prefix: elems.collect::<Res<_>>()?,
+                            rest: HirRest::Absent,
+                            suffix: Vec::new(),
+                        }))
                     }
+                    (_, None) => HirPatKind::Deref(Box::new(part(0, *inner)?)),
+                    _ => return Err(unfit()),
                 }
             }
             TypeKind::Ptr { .. } if own.len() == 8 && !data.has_address(at, 8) => {
@@ -399,7 +337,7 @@ impl Sema {
     }
 
     /// The index of the variant that the value of the enum `e` at `at` is.
-    fn variant_at(&self, e: &EnumType, data: &Data, at: usize) -> Option<usize> {
+    fn variant_at(&self, e: &EnumType, data: &HirData, at: usize) -> Option<usize> {
         let bits = match e.tag_place() {
             None => Some(0),
             Some((offset, kind)) => {

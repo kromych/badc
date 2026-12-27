@@ -22,7 +22,6 @@ pub(super) fn transcribe(
     site: &Site<'_>,
 ) -> Result<Vec<Token>, RustError> {
     let mut contexts: RefMut<'_, Contexts> = site.contexts.borrow_mut();
-    let krate = def.origin_crate.as_deref();
     let module = match def.hygiene {
         Hygiene::Definition(module) => Some(module),
         Hygiene::Mixed | Hygiene::Transparent => None,
@@ -31,7 +30,7 @@ pub(super) fn transcribe(
         bindings,
         site,
         span: site.span.in_edition(def.span.edition()),
-        expansion: Expansion::new(&mut contexts, def.id, krate, module),
+        expansion: Expansion::new(&mut contexts, def.id, &def.krate, module),
         is_transparent: def.hygiene == Hygiene::Transparent,
         is_definition: module.is_some(),
         repetitions: Vec::new(),

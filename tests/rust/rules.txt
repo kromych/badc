@@ -1053,8 +1053,8 @@ fn main() {}
 121:23 *
 122:42 destructor of `Vec<u8>` cannot be evaluated at compile-time
 124:57 constant accesses mutable global memory
-128:59 *
-129:60 *
+128:59 modifying a static's initial value from another static's initializer
+129:60 modifying a static's initial value from another static's initializer
 134:151 constant accesses mutable global memory
 137:84 constant accesses mutable global memory
 140:71 *
@@ -1062,3 +1062,183 @@ fn main() {}
 144:98 constant accesses mutable global memory
 147:27 encountered static that tried to access itself during initialization
 148:47 encountered static that tried to access itself during initialization
+== values and functions of constants
+#![allow(warnings)]
+mod p1 { use std::mem; const X: bool = unsafe { mem::transmute(3u8) }; fn m() { println!("{X}"); } }
+mod p2 { use std::mem; const X: char = unsafe { mem::transmute(0xD800u32) }; fn m() { println!("{X}"); } }
+mod p3 { use std::mem; #[repr(u8)] #[derive(Clone, Copy)] enum E { A = 1, B = 4 } const X: E = unsafe { mem::transmute(2u8) }; fn m() { println!("{}", X as u8); } }
+mod p4 { use std::mem; const X: Option<bool> = unsafe { mem::transmute(7u8) }; fn m() { println!("{X:?}"); } }
+mod p5 { use std::mem; const X: (u8, [bool; 2]) = (1, unsafe { mem::transmute([1u8, 9]) }); fn m() { println!("{X:?}"); } }
+mod p6 { use std::mem; const X: &u8 = unsafe { mem::transmute(0usize) }; fn m() { println!("{X}"); } }
+mod p7 { use std::mem; const X: &u8 = unsafe { mem::transmute(16usize) }; fn m() { println!("{X}"); } }
+mod p8 { use std::mem; const X: &[u8] = unsafe { mem::transmute((&1u8, 5usize)) }; fn m() { println!("{X:?}"); } }
+mod p9 { use std::mem; const X: &u32 = unsafe { mem::transmute(&[1u8, 2, 3, 4, 5]) }; fn m() { println!("{X}"); } }
+mod p10 { use std::mem; const X: fn() = unsafe { mem::transmute(0usize) }; fn m() { X(); } }
+mod p11 { use std::mem; const X: fn() = unsafe { mem::transmute(&5u8) }; fn m() { X(); } }
+mod p12 { use std::num::NonZero; const X: NonZero<u8> = unsafe { NonZero::new_unchecked(0) }; fn m() { println!("{X}"); } }
+mod p13 { use std::ptr::NonNull; const X: NonNull<u8> = unsafe { NonNull::new_unchecked(0 as *mut u8) }; fn m() { println!("{X:?}"); } }
+mod p14 { use std::mem::MaybeUninit; const X: u32 = unsafe { MaybeUninit::uninit().assume_init() }; fn m() { println!("{X}"); } }
+mod p15 { use std::mem::MaybeUninit; const X: [u8; 4] = { let mut a = [MaybeUninit::uninit(); 4]; a[0] = MaybeUninit::new(1u8); unsafe { std::mem::transmute(a) } }; fn m() { println!("{X:?}"); } }
+mod p16 { use std::mem::MaybeUninit; const X: MaybeUninit<u32> = MaybeUninit::uninit(); const Y: u32 = unsafe { X.assume_init() }; fn m() { println!("{Y}"); } }
+mod p17 { use std::mem; trait T { fn f(&self) {} } const X: &dyn T = unsafe { mem::transmute((&1u8, &2usize)) }; fn m() { X.f(); } }
+mod p18 { use std::mem; trait T { fn f(&self) {} } impl T for bool {} const X: &dyn T = unsafe { mem::transmute::<&bool, &bool>(mem::transmute(&3u8)) }; fn m() { X.f(); } }
+mod p19 { const X: *const u8 = { let a = 1; &raw const a }; fn m() { println!("{X:?}"); } }
+mod p20 { use std::mem; const X: usize = unsafe { mem::transmute(&1u8) }; fn m() { println!("{X}"); } }
+mod p21 { static mut A: [u8; 3] = [1, 2, 3]; static B: &[u8] = unsafe { &*&raw const A }; static mut C: &mut [u8] = &mut [1, 2]; const D: &[u8] = &[]; const E: &mut [u8] = &mut []; fn m() { unsafe { (*&raw mut C)[0] = 4; println!("{B:?} {:?} {D:?} {:?}", *&raw const C, E) } } }
+mod p22 { struct N { v: u8, next: Option<&'static N> } static A: N = N { v: 1, next: Some(&B) }; static B: N = N { v: 2, next: Some(&A) }; const C: &N = &N { v: 3, next: Some(&N { v: 4, next: None }) }; fn m() { println!("{} {}", A.next.unwrap().next.unwrap().v, C.next.unwrap().v); } }
+mod p23 { use std::{sync::*, cell::*, collections::*}; static A: Mutex<Vec<Box<u8>>> = Mutex::new(Vec::new()); static B: OnceLock<HashMap<u8, String>> = OnceLock::new(); thread_local! { static C: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) }; } const D: Cow = Cow::Borrowed("a"); type Cow = std::borrow::Cow<'static, str>; const E: VecDeque<u8> = VecDeque::new(); const F: String = String::new(); fn m() { A.lock().unwrap().push(Box::new(1)); B.get_or_init(HashMap::new); C.with(|c| c.borrow().is_none()); println!("{D} {:?} {F:?}", E); } }
+mod p24 { fn a(x: u8) -> u8 { x } static T: [(&str, fn(u8) -> u8, Option<fn(u8) -> u8>); 2] = [("a", a, None), ("b", a, Some(a))]; const D: &[&dyn Fn(u8) -> u8] = &[&a, &|x| x + 1]; fn m() { println!("{} {} {}", T[1].2.unwrap()(3), D[1](4), T[0].0); } }
+mod p25 { const fn make(n: u8) -> [u8; 3] { [n, n + 1, n + 2] } const fn sum(a: &[u8]) -> u32 { let mut i = 0; let mut s = 0; while i < a.len() { s += a[i] as u32; i += 1; } s } const A: u32 = { let mut t = 0; let mut i = 0; while i < 50 { t += sum(&make(i)); t += sum(&[i, i + 1]); i += 1; } t }; fn m() { println!("{A}"); } }
+mod p26 { const T: [(u8, &str); 3] = [(1, "a"), (2, "bc"), (3, "")]; const fn find(n: u8) -> &'static str { let mut i = 0; while i < T.len() { let (k, ref v) = T[i]; if k == n { return *v; } i += 1; } "none" } const A: &str = find(2); const B: &str = find(9); fn m() { println!("{A} {B}"); } }
+mod p27 { const C: [u8; 3] = [1, 2, 3]; const fn f() -> u8 { match C { ref mut x => { x[0] = 9; x[0] + C[0] } } } const fn g() -> u8 { let mut c = C; c[1] = 7; let [a, ref mut b, _] = C; *b += a; c[1] + *b + C[1] } const A: (u8, u8) = (f(), g()); fn m() { println!("{A:?}"); } }
+mod p28 { struct S { a: u8, b: [u16; 2] } const D: S = S { a: 1, b: [2, 3] }; const fn f() -> S { S { a: 5, ..D } } const A: u16 = f().b[1] + D.b[0] + D.a as u16; const R: &u16 = &D.b[1]; fn m() { println!("{A} {R}"); } }
+mod p29 { const X: &[&[u8]] = { let a = &[1, 2]; let b: &'static [u8] = &[3]; &[a, b, &[]] }; const Y: &&u8 = &&X[0][1]; fn m() { println!("{X:?} {Y}"); } }
+mod p30 { const fn id<T>(x: &T) -> &T { x } const X: &u8 = { let y = id(&5); y }; const fn mk(n: u8) -> (u8, u8) { (n, n) } const P: &(u8, u8) = { let x = &mk(3); x }; const Q: &u8 = &mk(4).1; static S: &(u8, u8) = { let x = &mk(6); x }; fn m() { println!("{X} {P:?} {Q} {S:?}"); } }
+mod p31 { static NONE: Option<u8> = None; static R: &&Option<u8> = { let x = &&NONE; x }; static T: (u8, [u8; 2]) = (1, [2, 3]); static F: &&[u8; 2] = { let y = &&T.1; y }; fn m() { println!("{R:?} {F:?}"); } }
+mod p32 { const fn rev<const N: usize>(mut a: [u8; N]) -> [u8; N] { let mut i = 0; while i < N / 2 { let (l, r) = a.split_at_mut(N / 2); let t = l[i]; let k = r.len() - 1 - i; l[i] = r[k]; r[k] = t; i += 1; } a } const A: [u8; 5] = rev(*b"abcde"); fn m() { println!("{}", std::str::from_utf8(&A).unwrap()); } }
+mod p33 { const fn concat<const N: usize>(a: &str, b: &str) -> [u8; N] { let mut out = [0; N]; let (a, b) = (a.as_bytes(), b.as_bytes()); let mut i = 0; while i < a.len() { out[i] = a[i]; i += 1; } while i < N { out[i] = b[i - a.len()]; i += 1; } out } const A: &str = { const B: [u8; 5] = concat("ab", "cde"); match std::str::from_utf8(&B) { Ok(s) => s, Err(_) => panic!() } }; fn m() { println!("{A}"); } }
+mod p34 { use std::mem::MaybeUninit; const fn build() -> [u32; 4] { let mut a: [MaybeUninit<u32>; 4] = [const { MaybeUninit::uninit() }; 4]; let mut i = 0; while i < 4 { a[i].write(i as u32 * 3); i += 1; } unsafe { std::mem::transmute(a) } } const A: [u32; 4] = build(); const S: u32 = { let p = A.as_ptr(); let mut s = 0; let mut i = 0; while i < 4 { s += unsafe { *p.add(i) }; i += 1; } s }; fn m() { println!("{A:?} {S}"); } }
+mod p35 { const fn f(x: Option<&u8>) -> u8 { let Some(v) = x else { return 0 }; *v } const A: u8 = f(Some(&3)) + f(None); const B: u8 = if let Some(&[a, .., b]) = Some(&[1, 2, 3]) { a + b } else { 0 }; const C: &[u8] = match b"hello" { [_, rest @ ..] => rest }; fn m() { println!("{A} {B} {C:?}"); } }
+mod p36 { const fn end(a: &[u16]) -> usize { let p = a.as_ptr(); let e = unsafe { p.add(a.len()) }; (unsafe { e.offset_from(p) }) as usize } const A: usize = end(&[1, 2, 3]) + end(&[]); const B: Option<&u16> = [1u16, 2].last(); const Z: *const () = std::ptr::null(); const W: *const u8 = std::ptr::without_provenance(8); const N: std::ptr::NonNull<u64> = std::ptr::NonNull::dangling(); fn m() { println!("{A} {B:?} {} {W:?} {N:?}", Z.is_null()); } }
+mod p37 { trait Shape { fn area(&self) -> u32; } struct Sq(u32); impl Shape for Sq { fn area(&self) -> u32 { self.0 * self.0 } } struct W<T: ?Sized> { n: u8, t: T } static A: &dyn Shape = &Sq(3); const B: &[&dyn Shape] = &[&Sq(1), &Sq(2)]; static C: &W<dyn Shape> = &W { n: 1, t: Sq(5) }; const D: &W<[u16]> = &W { n: 2, t: [1, 2, 3] }; fn m() { println!("{} {} {} {} {} {:?}", A.area(), B[1].area(), C.t.area(), C.n, D.n, &D.t); } }
+mod p38 { use std::fmt::Write; const E: fmt::Arguments = format_args!("a"); use std::fmt; const F: &dyn Fn(u8) -> u8 = &|x| x + 1; const G: [Option<Box<u8>>; 3] = [const { None }; 3]; const H: Result<&str, u8> = Ok("x"); enum V { A(u8, &'static str), B { x: [bool; 2] }, C } const I: [V; 3] = [V::A(1, "q"), V::B { x: [true, false] }, V::C]; fn m() { let mut s = String::new(); write!(s, "{}{}", E, F(2)).unwrap(); for v in &I { match v { V::A(n, t) => s += &format!("{n}{t}"), V::B { x } => s += &format!("{x:?}"), V::C => s.push('c') } } println!("{s} {} {H:?}", G.len()); } }
+mod p39 { const fn fib(n: u32) -> u64 { if n < 2 { n as u64 } else { fib(n - 1) + fib(n - 2) } } const F: [u64; 20] = { let mut a = [0; 20]; let mut i = 0; while i < 20 { a[i] = fib(i as u32); i += 1; } a }; static mut CELLS: [&mut [u8]; 2] = [&mut [1, 2], &mut [3]]; fn m() { unsafe { let c = &mut *&raw mut CELLS; c[0][1] = 8; println!("{:?} {c:?}", &F[15..]); } } }
+mod p40 { struct List { v: u8, next: Option<&'static List> } const L: List = List { v: 1, next: Some(&List { v: 2, next: Some(&List { v: 3, next: None }) }) }; const fn len(mut l: &List) -> u32 { let mut n = 1; while let Some(x) = l.next { l = x; n += l.v as u32; } n } const N: u32 = len(&L); fn m() { println!("{N}"); } }
+mod p41 { use std::cell::{Cell, UnsafeCell}; struct S(UnsafeCell<u8>); unsafe impl Sync for S {} static A: S = S(UnsafeCell::new(4)); static B: &S = &A; static P: &UnsafeCell<u8> = &A.0; const C: Cell<[u8; 2]> = Cell::new([1, 2]); const D: Option<Cell<u8>> = None; const E: &Option<Cell<u8>> = &D; fn m() { unsafe { *B.0.get() = 7; println!("{} {:?} {}", *P.get(), C.get(), E.is_none()); } } }
+mod p42 { const fn f(a: &mut [u8; 3], i: usize) -> &mut u8 { &mut a[i] } const A: [u8; 3] = { let mut a = [1; 3]; *f(&mut a, 1) = 5; *f(&mut a, 2) += 1; let b = &mut a; b[0] = 9; let c = &mut *b; c[2] *= 2; a }; const fn g(x: &mut Option<u8>) -> Option<u8> { let y = x.take(); *x = Some(3); y } const B: (Option<u8>, Option<u8>) = { let mut o = Some(1); let t = g(&mut o); (t, o) }; fn m() { println!("{A:?} {B:?}"); } }
+mod p43 { macro_rules! t { ($($n:ident)*) => { const NAMES: &[&str] = &[$(stringify!($n)),*]; $(static $n: &str = concat!("<", stringify!($n), ">");)* const ALL: &[&&str] = &[$(&$n),*]; } } t!(A B C); fn m() { println!("{NAMES:?} {ALL:?}"); } }
+mod p44 { const fn hash(s: &str) -> u64 { let b = s.as_bytes(); let mut h = 0xcbf29ce484222325; let mut i = 0; while i < b.len() { h ^= b[i] as u64; h = h.wrapping_mul(0x100000001b3); i += 1; } h } const H: [u64; 3] = [hash(""), hash("a"), hash("foobar")]; const IDX: u8 = match "b" { "a" => 1, "b" => 2, _ => 3 }; fn m() { println!("{H:x?} {IDX}"); } }
+mod p45 { const T: &[u8] = &[1, 2, 3, 4, 5]; const HALF: (&[u8], &[u8]) = T.split_at(2); const SUB: &[u8] = { let (_, b) = T.split_at(1); let (a, _) = b.split_at(3); a }; const CH: Option<&[u8; 2]> = T.first_chunk(); const EQ: bool = { let (a, b) = (T.as_ptr(), unsafe { T.as_ptr().add(2) }); unsafe { b.offset_from(a) == 2 } }; fn m() { println!("{HALF:?} {SUB:?} {CH:?} {EQ}"); } }
+mod p46 { use std::ops::Range; const R: Range<usize> = 1..3; const fn len(r: &Range<usize>) -> usize { r.end - r.start } const L: usize = len(&R) + len(&(2..7)); const I: std::ops::RangeInclusive<u8> = 1..=4; const E: u8 = *I.end(); fn m() { println!("{L} {E} {:?}", R); } }
+mod p47 { const fn swap(mut a: (String, Vec<u8>)) -> (Vec<u8>, String) { let s = std::mem::replace(&mut a.0, String::new()); let v = std::mem::replace(&mut a.1, Vec::new()); std::mem::forget(a); (v, s) } const A: (Vec<u8>, String) = swap((String::new(), Vec::new())); const V: [Vec<u8>; 2] = [const { Vec::new() }; 2]; fn m() { println!("{A:?} {V:?}"); } }
+mod p48 { const fn f(x: &str) -> u8 { match x { "a" => 1, _ => 0 } } fn m() { f("a"); } }
+mod p49 { const fn f(x: &[u8]) -> u8 { match x { b"ab" => 1, _ => 0 } } fn m() { f(b"a"); } }
+mod p50 { const A: &str = "a"; const fn f(x: &str) -> u8 { match x { A => 1, _ => 0 } } fn m() { f("a"); } }
+mod p51 { const X: bool = matches!("a", "a"); }
+mod p52 { static X: u8 = if let "a" = "b" { 1 } else { 2 }; }
+mod p53 { const fn f(x: (&str, u8)) -> u8 { match x { ("a", 1) => 1, (_, n) => n } } fn m() { f(("a", 1)); } }
+mod p54 { const fn f(x: &str) -> u8 { match x { y => y.len() as u8 } } fn m() { f("a"); } }
+mod p55 {  #[derive(PartialEq, Eq)] struct S(u8, char); const A: S = S(1, 'a'); const fn f(x: &S) -> u8 { match *x { A => 1, S(2..=4, 'x') => 2, _ => 0 } } fn m() { f(&A); } }
+mod p56 { const fn f(x: f32) -> u8 { match x { 1.0 => 1, 2.0..=3.0 => 2, _ => 0 } } fn m() { f(1.0); } }
+mod p57 { const A: &[&str] = &["a"]; const fn f(x: &[&'static str]) -> u8 { match x { ["a"] => 1, _ => 0 } } fn m() { f(A); } }
+mod p58 { const fn f(x: Option<&'static str>) -> u8 { if let Some("b") = x { 1 } else { 0 } } fn m() { f(None); } }
+mod p59 { fn g(x: &str) -> u8 { match x { "a" => 1, _ => 0 } } const X: [fn(&str) -> u8; 2] = [g, |x| match x { "a" => 1, _ => 0 }]; fn m() { X[1]("a"); } }
+mod p60 { use std::mem::MaybeUninit; const fn cp<T: Copy>(x: T) -> T { let mut o = MaybeUninit::<T>::uninit(); let f = &raw const x as *const MaybeUninit<u8>; let t = o.as_mut_ptr() as *mut MaybeUninit<u8>; let mut i = 0; while i < size_of::<T>() { unsafe { *t.add(i) = *f.add(i) }; i += 1; } unsafe { o.assume_init() } } static X: u8 = 7; const R: &u8 = cp(&X); const T: &str = cp("text"); const P: (u8, u32) = cp((1, 2)); const F: fn(u8) -> u8 = cp(g as fn(u8) -> u8); const O: Option<&u8> = cp(Some(&X)); const N: Option<&u8> = cp(None); fn g(x: u8) -> u8 { x + 1 } fn m() { println!("{R} {T} {P:?} {} {O:?} {N:?}", F(1)); } }
+mod p61 { const T: [u32; 4096] = { let mut t = [0; 4096]; let mut i = 0; while i < 4096 { t[i] = i as u32 * 7; i += 1; } t }; const fn sum() -> u32 { let mut s = 0u32; let mut i = 0; while i < T.len() { s = s.wrapping_add(T[i]); i += 1; } s } const S: u32 = sum(); struct B { t: [u32; 4096], n: u8 } const C: B = B { t: T, n: 1 }; const fn all() -> u32 { let mut s = 0u32; let mut i = 0; while i < 4096 { s = s.wrapping_add(C.t[i] ^ C.n as u32); i += 1; } s } const A: u32 = all(); fn m() { println!("{S} {A}"); } }
+mod p62 { const fn f(n: usize) -> [u8; 64] { [n as u8; 64] } const X: u32 = { let mut s = 0; let mut i = 0; while i < 1000 { s += f(i)[i % 64] as u32; let r = &f(i + 1); s += r[0] as u32; i += 1; } s }; fn m() { println!("{X}"); } }
+mod p63 { use std::mem; const A: [u8; 8] = unsafe { mem::transmute(1u64.to_be()) }; #[repr(C)] #[derive(Clone, Copy)] struct P { a: u8, b: u32 } const B: P = P { a: 1, b: 2 }; const D: [mem::MaybeUninit<u8>; 8] = unsafe { mem::transmute(B) }; const E: u8 = unsafe { D[0].assume_init() }; const F: P = unsafe { mem::transmute(D) }; fn m() { println!("{A:?} {E} {}", F.b); } }
+mod p64 {  #[repr(C)] #[derive(Clone, Copy)] struct P { a: u8, b: u32 } const B: P = P { a: 1, b: 2 }; const D: [u8; 8] = unsafe { std::mem::transmute(B) }; fn m() { println!("{D:?}"); } }
+mod p65 { union U { a: u8, b: u32 } const A: U = U { a: 1 }; const B: u32 = unsafe { A.b }; fn m() { println!("{B}"); } }
+mod p66 { union U { a: [u8; 4], b: u32 } const A: U = U { a: [1, 2, 3, 4] }; const B: u32 = unsafe { A.b }; const C: &str = unsafe { union V { s: &'static str, p: (usize, usize) } let v = V { s: "abc" }; let w = v; w.s }; fn m() { println!("{B:x} {C}"); } }
+mod p67 { const A: &u8 = { let p = &5u8 as *const u8; let q = p.wrapping_add(10).wrapping_sub(10); unsafe { &*q } }; const B: u8 = unsafe { *(&raw const (*(&[1u8, 2, 3] as *const [u8; 3])) as *const u8).add(2) }; fn m() { println!("{A} {B}"); } }
+mod p68 { const A: *const u8 = unsafe { (&1u8 as *const u8).add(2) }; fn m() { println!("{A:?}"); } }
+mod p69 { const A: isize = { let a = [1u8, 2]; let b = [3u8, 4]; unsafe { b.as_ptr().offset_from(a.as_ptr()) } }; fn m() { println!("{A}"); } }
+mod p70 { const A: bool = (&1u8 as *const u8).is_null(); const B: bool = { let x = [1u16; 4]; let p = x.as_ptr().wrapping_add(4); p.is_null() }; fn m() { println!("{A} {B}"); } }
+mod p71 { const A: u8 = unsafe { std::hint::assert_unchecked(1 > 2); 3 }; fn m() { println!("{A}"); } }
+mod p72 { const A: u8 = unsafe { std::hint::assert_unchecked(1 < 2); 3 }; const fn f(x: Option<u8>) -> u8 { match x { Some(n) => n, None => unsafe { std::hint::unreachable_unchecked() } } } const B: u8 = f(Some(4)); fn m() { println!("{A} {B}"); } }
+mod p73 { const fn f(x: Option<u8>) -> u8 { match x { Some(n) => n, None => unsafe { std::hint::unreachable_unchecked() } } } const B: u8 = f(None); fn m() { println!("{B}"); } }
+mod p74 { struct Node { v: u8, l: Option<&'static Node>, r: Option<&'static Node> } static A: Node = Node { v: 1, l: Some(&B), r: Some(&C) }; static B: Node = Node { v: 2, l: None, r: Some(&A) }; static C: Node = Node { v: 3, l: Some(&A), r: Some(&C) }; static D: [&Node; 3] = [&A, &B, &C]; fn m() { println!("{} {}", D[2].r.unwrap().l.unwrap().v, D[1].r.unwrap().r.unwrap().v); } }
+mod p75 {  #[repr(transparent)] struct Id([u8; 4]); const fn id(s: &[u8; 4]) -> &Id { unsafe { &*(s as *const [u8; 4] as *const Id) } } const A: &Id = id(b"abcd"); #[repr(transparent)] struct S(str); impl S { const fn new(s: &str) -> &S { unsafe { &*(s as *const str as *const S) } } } const B: &S = S::new("xy"); fn m() { println!("{:?} {}", A.0, &B.0); } }
+mod p76 { const A: Option<u8> = Some(1).or(None); }
+mod p77 { const fn f(x: Result<u8, u8>) -> u8 { x.unwrap_or(3) } fn m() { f(Ok(1)); } }
+mod p78 { static D: u32 = 1u32.carrying_add(2, true).0; }
+mod p79 { const E: usize = std::collections::VecDeque::<u8>::new().len(); }
+mod p80 { const E: std::collections::VecDeque<u8> = std::collections::VecDeque::new(); const V: usize = Vec::<u8>::new().len(); }
+mod p81 { const fn g(v: &Vec<u8>) -> usize { v.len() } const fn h(s: &String) -> &str { s.as_str() } const fn i(s: &[u8]) -> Option<&u8> { s.first() } fn m() { g(&vec![]); h(&String::new()); i(&[]); } }
+mod p82 { const T: std::time::Duration = std::time::Duration::from_secs_f64(1.5); }
+mod p83 { const T: u64 = std::time::Duration::from_secs(3).as_secs(); }
+mod p84 { const fn f(x: Option<&u8>) -> Option<u8> { x.copied() } const fn g(x: Option<Option<u8>>) -> Option<u8> { x.flatten() } fn m() { f(None); g(None); } }
+mod p85 { const A: u8 = Some(3).unwrap(); const B: u8 = Some(3).expect("x"); const C: bool = Some(1).is_some(); const D: Result<u8, u8> = Ok(1); const E: bool = D.is_ok(); }
+mod p86 { const A: std::cmp::Ordering = 1.0f64.total_cmp(&2.0); }
+mod p87 { const A: std::cmp::Ordering = std::cmp::Ordering::Less.reverse(); }
+mod p88 { use std::sync::atomic::*; static X: AtomicU8 = AtomicU8::new(1); const fn f() -> u8 { X.load(Ordering::Relaxed) } fn m() { f(); } }
+mod p89 { use std::cell::*; const fn f(c: &Cell<u8>) { c.set(1) } fn m() { f(&Cell::new(1)); } }
+mod p90 { use std::cell::*; const fn f(c: Cell<u8>) -> u8 { c.into_inner() } const fn g(c: &Cell<u8>) -> *mut u8 { c.as_ptr() } fn m() { f(Cell::new(1)); } }
+mod p91 { const N: &str = std::any::type_name::<u8>(); }
+mod p92 { const fn f(r: std::ops::Range<u8>) -> bool { r.is_empty() } fn m() { f(1..2); } }
+mod p93 { const V: Vec<u8> = Vec::with_capacity(0); }
+mod p94 { const fn f(p: &'static str) -> &'static std::path::Path { std::path::Path::new(p) } fn m() { f("a"); } }
+mod p95 { const A: u8 = std::cmp::max(1, 2); }
+mod p96 { const A: u8 = std::mem::take(&mut 3); }
+mod p97 { const A: u8 = std::mem::replace(&mut 3, 4); const B: usize = std::mem::size_of_val(&[1u16, 2]); }
+mod p98 { const fn f(x: Option<u8>) -> Option<u8> { x.map(g) } const fn g(x: u8) -> u8 { x } fn m() { f(None); } }
+mod p99 { const fn f(x: &mut Option<u8>) -> Option<&mut u8> { x.as_mut() } const fn g(x: &mut Option<u8>) -> &mut u8 { x.insert(1) } fn m() { f(&mut None); } }
+mod p100 { const A: Option<char> = true.then_some('a'); }
+mod p101 { const A: [u8; 2] = std::array::from_fn(|i| i as u8); }
+mod p102 { const A: &std::ffi::OsStr = std::ffi::OsStr::new("a"); }
+mod p103 { const A: f64 = 2.0f64.sqrt(); }
+mod p104 { const A: f64 = 2.5f64.floor() + 1.0f64.abs() + 2.0f64.max(1.0); const B: u32 = 1.5f32.to_bits(); }
+mod p105 { const A: u32 = u32::MAX.midpoint(1) + 3u32.isqrt() + 7u32.ilog2() + 5u32.div_ceil(2); const B: Option<u32> = 5u32.checked_next_multiple_of(3); }
+mod p106 { const fn f(s: &str) -> &str { s.trim_ascii_start() } const fn g(s: &str) -> bool { s.is_empty() } const fn h(s: &str) -> bool { s.is_ascii() } const fn i(s: &[u8]) -> &str { match std::str::from_utf8(s) { Ok(s) => s, Err(_) => "" } } fn m() { f(""); g(""); h(""); i(b""); } }
+mod p107 { const fn f(s: &str) -> Option<&str> { s.get(1..) } fn m() { f(""); } }
+mod p108 { const A: std::collections::HashMap<u8, u8> = std::collections::HashMap::new(); }
+mod p109 { const A: std::collections::BTreeMap<u8, u8> = std::collections::BTreeMap::new(); const B: usize = std::collections::BTreeMap::<u8, u8>::new().len(); }
+mod p110 { const A: std::net::Ipv4Addr = std::net::Ipv4Addr::new(1, 2, 3, 4); const B: bool = A.is_loopback(); const C: [u8; 4] = A.octets(); }
+mod p111 { const A: std::rc::Weak<u8> = std::rc::Weak::new(); const B: std::sync::Weak<u8> = std::sync::Weak::new(); }
+mod p112 { use std::sync::*; static A: Once = Once::new(); static B: Condvar = Condvar::new(); static C: RwLock<u8> = RwLock::new(1); static D: LazyLock<u8> = LazyLock::new(|| 1); static E: Barrier = Barrier::new(2); }
+mod p113 { const A: u8 = b'a'.to_ascii_uppercase(); const B: bool = 'a'.is_alphabetic(); }
+mod p114 { const A: bool = 'a'.is_ascii_alphabetic(); const B: usize = 'a'.len_utf8(); const C: Option<u32> = 'a'.to_digit(16); const D: char = 'a'.to_ascii_uppercase(); }
+fn main() {}
+-- errors
+2:24 constructing invalid value of type bool: encountered 0x03, but expected a boolean
+3:24 constructing invalid value of type char: encountered 0x0000d800, but expected a valid unicode scalar value (in `0..=0x10FFFF` but not in `0xD800..=0xDFFF`)
+4:83 constructing invalid value of type E: at .<enum-tag>, encountered 0x02, but expected a valid enum tag
+5:24 *
+6:24 constructing invalid value of type (u8, [bool; 2]): at .1[1], encountered 0x09, but expected a boolean
+7:24 constructing invalid value of type &u8: encountered a null reference
+8:24 *
+9:24 constructing invalid value of type &[u8]: encountered a dangling reference (going beyond the bounds of its allocation)
+10:24 constructing invalid value of type &u32: encountered an unaligned reference (required 4 byte alignment but found 1)
+11:25 constructing invalid value of type fn(): encountered null pointer, but expected a function pointer
+12:25 *
+13:66 *
+14:34 *
+15:* *
+16:38 constructing invalid value of type [u8; 4]: at [1], encountered uninitialized memory, but expected an integer
+17:* *
+18:52 *
+19:71 *
+20:11 encountered dangling pointer in final value of constant
+21:25 *
+22:173 mutable borrows of temporaries that have their lifetime extended until the end of the program are not allowed
+38:176 *
+42:164 `UnsafeCell<u8>` cannot be shared between threads safely
+45:286 cannot match on `str` in constants
+49:49 cannot match on `str` in constant functions
+51:70 cannot match on `str` in constant functions
+52:41 cannot match on `str` in constants
+53:33 cannot match on `str` in statics
+54:56 cannot match on `str` in constant functions
+58:88 cannot match on `str` in constant functions
+59:67 cannot match on `str` in constant functions
+65:104 constructing invalid value of type [u8; 8]: at [1], encountered uninitialized memory, but expected an integer
+66:* *
+69:* *
+70:75 *
+72:34 `assume` called with `false`
+74:141 *
+77:41 *
+78:51 *
+79:* *
+80:68 *
+81:105 destructor of `Vec<u8>` cannot be evaluated at compile-time
+83:42 cannot call non-const associated function `Duration::from_secs_f64` in constants
+87:* *
+89:* *
+90:58 *
+92:27 *
+93:58 *
+94:30 *
+95:69 *
+96:25 *
+97:25 *
+99:55 *
+100:122 *
+101:41 *
+102:31 *
+103:40 *
+104:34 *
+108:52 *
+109:57 *
+110:110 destructor of `BTreeMap<u8, u8>` cannot be evaluated at compile-time
+114:73 *

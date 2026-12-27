@@ -95,6 +95,7 @@ pub mod option {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_option_ops")]
         pub const fn is_some_and(self, f: impl FnOnce(T) -> bool) -> bool {
             match self {
                 Some(value) => f(value),
@@ -108,6 +109,7 @@ pub mod option {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_option_ops")]
         pub const fn is_none_or(self, f: impl FnOnce(T) -> bool) -> bool {
             match self {
                 Some(value) => f(value),
@@ -186,6 +188,7 @@ pub mod option {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_option_ops")]
         pub const fn unwrap_or(self, default: T) -> T {
             match self {
                 Some(value) => value,
@@ -195,6 +198,7 @@ pub mod option {
 
         #[inline]
         #[track_caller]
+        #[rustc_const_unstable(feature = "const_option_ops")]
         pub const fn unwrap_or_else<F: FnOnce() -> T>(self, f: F) -> T {
             match self {
                 Some(value) => value,
@@ -203,6 +207,7 @@ pub mod option {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_option_ops")]
         pub const fn unwrap_or_default(self) -> T
         where
             T: Default,
@@ -223,6 +228,7 @@ pub mod option {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_option_ops")]
         pub const fn map<U, F: FnOnce(T) -> U>(self, f: F) -> Option<U> {
             match self {
                 Some(value) => Some(f(value)),
@@ -231,6 +237,7 @@ pub mod option {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_option_ops")]
         pub const fn inspect<F: FnOnce(&T)>(self, f: F) -> Self {
             if let Some(ref value) = self {
                 f(value);
@@ -239,6 +246,7 @@ pub mod option {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_option_ops")]
         pub const fn map_or<U, F: FnOnce(T) -> U>(self, default: U, f: F) -> U {
             match self {
                 Some(value) => f(value),
@@ -247,6 +255,7 @@ pub mod option {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_option_ops")]
         pub const fn map_or_else<U, D: FnOnce() -> U, F: FnOnce(T) -> U>(self, default: D, f: F) -> U {
             match self {
                 Some(value) => f(value),
@@ -255,6 +264,7 @@ pub mod option {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_option_ops")]
         pub const fn map_or_default<U: Default, F: FnOnce(T) -> U>(self, f: F) -> U {
             match self {
                 Some(value) => f(value),
@@ -263,6 +273,7 @@ pub mod option {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_option_ops")]
         pub const fn ok_or<E>(self, err: E) -> Result<T, E> {
             match self {
                 Some(value) => Ok(value),
@@ -271,6 +282,7 @@ pub mod option {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_option_ops")]
         pub const fn ok_or_else<E, F: FnOnce() -> E>(self, err: F) -> Result<T, E> {
             match self {
                 Some(value) => Ok(value),
@@ -279,6 +291,7 @@ pub mod option {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_convert")]
         pub const fn as_deref(&self) -> Option<&T::Target>
         where
             T: Deref,
@@ -287,6 +300,7 @@ pub mod option {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_convert")]
         pub const fn as_deref_mut(&mut self) -> Option<&mut T::Target>
         where
             T: DerefMut,
@@ -310,6 +324,7 @@ pub mod option {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_option_ops")]
         pub const fn and<U>(self, optb: Option<U>) -> Option<U> {
             match self {
                 Some(_) => optb,
@@ -318,6 +333,7 @@ pub mod option {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_option_ops")]
         pub const fn and_then<U, F: FnOnce(T) -> Option<U>>(self, f: F) -> Option<U> {
             match self {
                 Some(value) => f(value),
@@ -326,6 +342,7 @@ pub mod option {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_option_ops")]
         pub const fn filter<P: FnOnce(&T) -> bool>(self, predicate: P) -> Self {
             match self {
                 Some(value) if predicate(&value) => Some(value),
@@ -334,6 +351,7 @@ pub mod option {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_option_ops")]
         pub const fn or(self, optb: Option<T>) -> Option<T> {
             match self {
                 Some(value) => Some(value),
@@ -342,6 +360,7 @@ pub mod option {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_option_ops")]
         pub const fn or_else<F: FnOnce() -> Option<T>>(self, f: F) -> Option<T> {
             match self {
                 Some(value) => Some(value),
@@ -350,6 +369,7 @@ pub mod option {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_option_ops")]
         pub const fn xor(self, optb: Option<T>) -> Option<T> {
             match (self, optb) {
                 (Some(value), None) | (None, Some(value)) => Some(value),
@@ -358,17 +378,20 @@ pub mod option {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_option_ops")]
         pub const fn insert(&mut self, value: T) -> &mut T {
             *self = Some(value);
             self.filled()
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_option_ops")]
         pub const fn get_or_insert(&mut self, value: T) -> &mut T {
             self.get_or_insert_with(|| value)
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_option_ops")]
         pub const fn get_or_insert_default(&mut self) -> &mut T
         where
             T: Default,
@@ -377,6 +400,7 @@ pub mod option {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_option_ops")]
         pub const fn get_or_insert_with<F: FnOnce() -> T>(&mut self, f: F) -> &mut T {
             if self.is_none() {
                 *self = Some(f());
@@ -412,6 +436,7 @@ pub mod option {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_option_ops")]
         pub const fn take_if<P: FnOnce(&mut T) -> bool>(&mut self, predicate: P) -> Option<T> {
             if self.as_mut().is_some_and(predicate) { self.take() } else { None }
         }
@@ -422,6 +447,7 @@ pub mod option {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_option_ops")]
         pub const fn zip<U>(self, other: Option<U>) -> Option<(T, U)> {
             self.zip_with(other, |a, b| (a, b))
         }
@@ -722,6 +748,7 @@ pub mod result {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_result_trait_fn")]
         pub const fn is_ok_and<F: FnOnce(T) -> bool>(self, f: F) -> bool {
             match self {
                 Ok(value) => f(value),
@@ -735,6 +762,7 @@ pub mod result {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_result_trait_fn")]
         pub const fn is_err_and<F: FnOnce(E) -> bool>(self, f: F) -> bool {
             match self {
                 Ok(_) => false,
@@ -743,6 +771,7 @@ pub mod result {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_result_trait_fn")]
         pub const fn ok(self) -> Option<T> {
             match self {
                 Ok(value) => Some(value),
@@ -751,6 +780,7 @@ pub mod result {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_result_trait_fn")]
         pub const fn err(self) -> Option<E> {
             match self {
                 Ok(_) => None,
@@ -775,6 +805,7 @@ pub mod result {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_result_trait_fn")]
         pub const fn map<U, F: FnOnce(T) -> U>(self, op: F) -> Result<U, E> {
             match self {
                 Ok(value) => Ok(op(value)),
@@ -783,6 +814,7 @@ pub mod result {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_result_trait_fn")]
         pub const fn map_or<U, F: FnOnce(T) -> U>(self, default: U, f: F) -> U {
             match self {
                 Ok(value) => f(value),
@@ -791,6 +823,7 @@ pub mod result {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_result_trait_fn")]
         pub const fn map_or_else<U, D: FnOnce(E) -> U, F: FnOnce(T) -> U>(self, default: D, f: F) -> U {
             match self {
                 Ok(value) => f(value),
@@ -799,6 +832,7 @@ pub mod result {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_result_trait_fn")]
         pub const fn map_or_default<U: Default, F: FnOnce(T) -> U>(self, f: F) -> U {
             match self {
                 Ok(value) => f(value),
@@ -807,6 +841,7 @@ pub mod result {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_result_trait_fn")]
         pub const fn map_err<F, O: FnOnce(E) -> F>(self, op: O) -> Result<T, F> {
             match self {
                 Ok(value) => Ok(value),
@@ -815,6 +850,7 @@ pub mod result {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_result_trait_fn")]
         pub const fn inspect<F: FnOnce(&T)>(self, f: F) -> Self {
             if let Ok(ref value) = self {
                 f(value);
@@ -823,6 +859,7 @@ pub mod result {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_result_trait_fn")]
         pub const fn inspect_err<F: FnOnce(&E)>(self, f: F) -> Self {
             if let Err(ref e) = self {
                 f(e);
@@ -831,6 +868,7 @@ pub mod result {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_convert")]
         pub const fn as_deref(&self) -> Result<&T::Target, &E>
         where
             T: Deref,
@@ -839,6 +877,7 @@ pub mod result {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_convert")]
         pub const fn as_deref_mut(&mut self) -> Result<&mut T::Target, &mut E>
         where
             T: DerefMut,
@@ -847,11 +886,13 @@ pub mod result {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_result_trait_fn")]
         pub const fn iter(&self) -> Iter<'_, T> {
             Iter { inner: self.as_ref().ok() }
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_result_trait_fn")]
         pub const fn iter_mut(&mut self) -> IterMut<'_, T> {
             IterMut { inner: self.as_mut().ok() }
         }
@@ -881,6 +922,7 @@ pub mod result {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_result_trait_fn")]
         pub const fn unwrap_or_default(self) -> T
         where
             T: Default,
@@ -940,6 +982,7 @@ pub mod result {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_result_trait_fn")]
         pub const fn and<U>(self, res: Result<U, E>) -> Result<U, E> {
             match self {
                 Ok(_) => res,
@@ -948,6 +991,7 @@ pub mod result {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_result_trait_fn")]
         pub const fn and_then<U, F: FnOnce(T) -> Result<U, E>>(self, op: F) -> Result<U, E> {
             match self {
                 Ok(value) => op(value),
@@ -956,6 +1000,7 @@ pub mod result {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_result_trait_fn")]
         pub const fn or<F>(self, res: Result<T, F>) -> Result<T, F> {
             match self {
                 Ok(value) => Ok(value),
@@ -964,6 +1009,7 @@ pub mod result {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_result_trait_fn")]
         pub const fn or_else<F, O: FnOnce(E) -> Result<T, F>>(self, op: O) -> Result<T, F> {
             match self {
                 Ok(value) => Ok(value),
@@ -972,6 +1018,7 @@ pub mod result {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_result_trait_fn")]
         pub const fn unwrap_or(self, default: T) -> T {
             match self {
                 Ok(value) => value,
@@ -981,6 +1028,7 @@ pub mod result {
 
         #[inline]
         #[track_caller]
+        #[rustc_const_unstable(feature = "const_result_trait_fn")]
         pub const fn unwrap_or_else<F: FnOnce(E) -> T>(self, op: F) -> T {
             match self {
                 Ok(value) => value,
@@ -990,6 +1038,7 @@ pub mod result {
 
         #[inline]
         #[track_caller]
+        #[rustc_const_unstable(feature = "const_result_unwrap_unchecked")]
         pub const unsafe fn unwrap_unchecked(self) -> T {
             match self {
                 Ok(value) => value,
@@ -999,6 +1048,7 @@ pub mod result {
 
         #[inline]
         #[track_caller]
+        #[rustc_const_unstable(feature = "const_result_unwrap_unchecked")]
         pub const unsafe fn unwrap_err_unchecked(self) -> E {
             match self {
                 Ok(_) => unsafe { hint::unreachable_unchecked() },

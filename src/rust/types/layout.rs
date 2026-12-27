@@ -499,6 +499,17 @@ impl TypeTable {
         })
     }
 
+    /// The type, the first, and the last value of the scalar at the start of a struct that has
+    /// not all the values of the scalar.
+    pub fn own_range(&self, id: TypeId) -> Option<(IntKind, u128, u128)> {
+        match self.get(id) {
+            TypeKind::Struct(s) if s.repr.first_value.or(s.repr.last_value).is_some() => {
+                self.scalar(id)
+            }
+            _ => None,
+        }
+    }
+
     /// Whether the type has neither a size nor an alignment.
     pub(super) fn is_nothing(&self, id: TypeId) -> bool {
         self.is_zero_sized(id) && self.align_of(id) <= 1

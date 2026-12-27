@@ -6,7 +6,7 @@
 //! what it is in that definition. Items, fields, and types are not affected.
 
 use alloc::collections::BTreeMap;
-use alloc::string::String;
+use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 
@@ -38,13 +38,22 @@ impl MacroId {
     }
 }
 
+/// A crate of the program.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CrateId {
+    /// The one that is compiled. Another one can have the same name.
+    Own,
+    /// The one that the options call so.
+    Other(Rc<str>),
+}
+
 /// The contexts of all tokens of the program: the last expansion of each, by its macro, and the
 /// rest.
 #[derive(Debug, Default)]
 pub struct Contexts {
     expansions: Vec<(MacroId, Context)>,
-    /// The crates of the macros that other crates can use.
-    crates: BTreeMap<MacroId, String>,
+    /// The crates of the macros.
+    crates: BTreeMap<MacroId, CrateId>,
     /// The modules of `macro` items, where the names in their bodies are looked up.
     sites: BTreeMap<MacroId, ModId>,
 }
@@ -72,10 +81,9 @@ impl Contexts {
         first
     }
 
-    /// The crate of the macro whose body has introduced a token with this context. The crate
-    /// that is compiled has no name here.
-    pub fn crate_of(&self, context: Context) -> Option<&str> {
-        self.crates.get(&self.origin(context)?).map(String::as_str)
+    /// The crate of the macro whose body has introduced a token with this context.
+    pub fn crate_of(&self, context: Context) -> Option<&CrateId> {
+        self.crates.get(&self.origin(context)?)
     }
 
     /// The module in which a name with this context is looked up, if that is not the one that
@@ -94,17 +102,15 @@ pub struct Expansion<'a> {
 }
 
 impl<'a> Expansion<'a> {
-    /// `krate` is the crate of `mac`, unless that is the one that is compiled, and `site` the
-    /// module of a `macro` item.
+    /// `krate` is the crate of `mac`, and `site` the module of a `macro` item.
     pub fn new(
         contexts: &'a mut Contexts,
         mac: MacroId,
-        krate: Option<&str>,
+        krate: &CrateId,
         site: Option<ModId>,
     ) -> Self {
-        if let Some(name) = krate {
-            contexts.crates.entry(mac).or_insert_with(|| name.into());
-        }
+        let crates = &mut contexts.crates;
+        crates.entry(mac).or_insert_with(|| krate.clone());
         if let Some(site) = site {
             contexts.sites.insert(mac, site);
         }

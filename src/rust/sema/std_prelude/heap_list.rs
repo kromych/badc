@@ -121,11 +121,11 @@ pub mod __binary_heap {
             self.data
         }
 
-        pub const fn len(&self) -> usize {
+        pub fn len(&self) -> usize {
             self.data.len()
         }
 
-        pub const fn is_empty(&self) -> bool {
+        pub fn is_empty(&self) -> bool {
             self.data.len() == 0
         }
 
@@ -630,11 +630,11 @@ pub mod __linked_list {
             IterMut { head: self.head, tail: self.tail, len: self.len, marker: PhantomData }
         }
 
-        pub const fn is_empty(&self) -> bool {
+        pub fn is_empty(&self) -> bool {
             self.head.is_none()
         }
 
-        pub const fn len(&self) -> usize {
+        pub fn len(&self) -> usize {
             self.len
         }
 

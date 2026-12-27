@@ -1875,11 +1875,13 @@ mod __slice_iter {
     macro_rules! exact_chunks {
         ($($shared:ident $exclusive:ident;)*) => { $(
             impl<'a, T> $shared<'a, T> {
+                #[rustc_const_unstable(feature = "const_slice_make_iter")]
                 pub const fn remainder(&self) -> &'a [T] {
                     self.rem
                 }
             }
             impl<'a, T> $exclusive<'a, T> {
+                #[rustc_const_unstable(feature = "const_slice_make_iter")]
                 pub const fn into_remainder(self) -> &'a mut [T] {
                     self.rem
                 }

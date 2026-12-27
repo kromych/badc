@@ -126,8 +126,6 @@ struct TakenBody {
     async_meta: Option<HirAsyncMeta>,
 }
 
-type SharedBytes = (Rc<Vec<u8>>, Rc<Vec<HirReloc>>);
-
 pub fn lower_to_program_consuming(
     hir: &mut HirProgram,
     target: Target,
@@ -236,9 +234,6 @@ pub(crate) enum Image {
     ThreadLocal,
 }
 
-/// Alignment, bytes, and relocations.
-pub(crate) type ConstBlob = (usize, Vec<u8>, Vec<HirReloc>);
-
 pub(crate) struct ModuleIrGen<'a> {
     pub(crate) hir: &'a HirProgram,
     pub(crate) target: Target,
@@ -267,11 +262,10 @@ pub(crate) struct ModuleIrGen<'a> {
     pub(crate) global_sym_indices: Vec<Option<u32>>,
     pub(crate) vtable_offsets: Vec<i64>,
     pub(crate) string_cache: BTreeMap<Vec<u8>, i64>,
-    /// The offsets, and the symbols if there are any, of read-only data by alignment, bytes, and
-    /// relocations.
-    pub(crate) const_blobs: crate::hash::HashMap<ConstBlob, (i64, Option<u32>)>,
-    /// The offsets of shared buffers by address and alignment, with the buffers.
-    pub(crate) const_rc_blob_cache: BTreeMap<(usize, usize, usize), (i64, SharedBytes)>,
+    /// The offsets of objects, and their symbols if they have any. Equal constants are one.
+    objects: crate::hash::HashMap<Rc<HirObject>, (i64, Option<u32>)>,
+    /// The offsets of objects by the address, and the objects, which keeps it theirs.
+    object_places: crate::hash::HashMap<*const HirObject, (i64, Rc<HirObject>)>,
     /// The constants of type `Location` by the position that they describe.
     pub(crate) locations: BTreeMap<u32, i64>,
     /// The index of the root file of the program among the sources.
@@ -352,8 +346,8 @@ impl<'a> ModuleIrGen<'a> {
             global_sym_indices: vec![None; hir.globals.len()],
             vtable_offsets: vec![0; hir.vtables.len()],
             string_cache: BTreeMap::new(),
-            const_blobs: crate::hash::HashMap::default(),
-            const_rc_blob_cache: BTreeMap::new(),
+            objects: crate::hash::HashMap::default(),
+            object_places: crate::hash::HashMap::default(),
             locations: BTreeMap::new(),
             root_file: hir
                 .sources
@@ -558,44 +552,43 @@ impl<'a> ModuleIrGen<'a> {
         };
         let c = match hir.sources.location(span) {
             Some((source, line, column)) => {
-                HirConstBytes::location(&hir.types, ty, &source.name, line, column)
+                HirObject::location(&hir.types, ty, &source.name, line, column)
             }
-            None => HirConstBytes::location(&hir.types, ty, "", 0, 0),
+            None => HirObject::location(&hir.types, ty, "", 0, 0),
         };
-        let off = self.alloc_const_blob(&c.bytes, c.align, &c.relocs);
+        let off = self.place_of_object(&c);
         self.locations.insert(span.start(), off);
         off
     }
 
-    /// Read-only data. Equal constants have one address.
-    pub(crate) fn alloc_const_blob(
-        &mut self,
-        bytes: &[u8],
-        align: usize,
-        relocs: &[HirReloc],
-    ) -> i64 {
-        let key = (align, bytes.to_vec(), relocs.to_vec());
-        if let Some(&(off, _)) = self.const_blobs.get(&key) {
+    /// The offset of an object in the data.
+    pub(crate) fn place_of_object(&mut self, object: &Rc<HirObject>) -> i64 {
+        let key = Rc::as_ptr(object);
+        if let Some(&(off, _)) = self.object_places.get(&key) {
             return off;
         }
-        let is_const = relocs.is_empty();
-        let off = self.alloc_data(bytes, align, is_const);
-        self.apply_hir_relocs(Image::Data, off, relocs);
-        self.const_blobs.insert(key, (off, None));
+        let found = self.objects.get(object).map(|&(off, _)| off);
+        let off = found.unwrap_or_else(|| {
+            let HirData {
+                bytes, addresses, ..
+            } = &object.data;
+            let is_const = !object.is_mutable && addresses.is_empty();
+            let off = self.alloc_data(bytes, object.align, is_const);
+            self.objects.insert(Rc::clone(object), (off, None));
+            self.write_addresses(Image::Data, off, addresses);
+            off
+        });
+        self.object_places.insert(key, (off, Rc::clone(object)));
         off
     }
 
-    /// Writes the pointers of the object at `base` of `image`.
-    pub(crate) fn apply_hir_relocs(&mut self, image: Image, base: i64, relocs: &[HirReloc]) {
-        for r in relocs {
-            match r {
-                HirReloc::Global {
-                    offset,
-                    target,
-                    addend,
-                } => {
-                    let at = base + *offset as i64;
-                    let index = target.0 as usize;
+    /// Writes the addresses in the object at `base` of `image`.
+    fn write_addresses(&mut self, image: Image, base: i64, addresses: &[(usize, HirAddress)]) {
+        for (offset, address) in addresses {
+            let at = base + *offset as i64;
+            match address {
+                HirAddress::Global { id, addend } => {
+                    let index = id.0 as usize;
                     if let Some(object) = self.global_offsets[index] {
                         let sym = self.global_sym_indices[index];
                         self.point_to_data(image, at, object, *addend, sym);
@@ -613,53 +606,23 @@ impl<'a> ModuleIrGen<'a> {
                         }
                     }
                 }
-                HirReloc::Bytes {
-                    offset,
-                    bytes,
-                    align,
-                    addend,
-                    mutable: true,
-                    sub_relocs,
-                } => {
-                    let object = self.alloc_data(bytes, *align, false);
-                    self.apply_hir_relocs(Image::Data, object, sub_relocs);
-                    self.point_to_data(image, base + *offset as i64, object, *addend, None);
+                HirAddress::Object { object, addend } => {
+                    let object = self.place_of_object(object);
+                    self.point_to_data(image, at, object, *addend, None);
                 }
-                HirReloc::Bytes {
-                    offset,
-                    bytes,
-                    align,
-                    addend,
-                    mutable: false,
-                    sub_relocs,
-                } => {
-                    let key = (
-                        Rc::as_ptr(bytes) as usize,
-                        Rc::as_ptr(sub_relocs) as usize,
-                        *align,
-                    );
-                    let found = self.const_rc_blob_cache.get(&key).map(|(off, _)| *off);
-                    let object = found.unwrap_or_else(|| {
-                        let off = self.alloc_const_blob(bytes, *align, sub_relocs);
-                        let shared = (Rc::clone(bytes), Rc::clone(sub_relocs));
-                        self.const_rc_blob_cache.insert(key, (off, shared));
-                        off
-                    });
-                    self.point_to_data(image, base + *offset as i64, object, *addend, None);
-                }
-                HirReloc::Fn { offset, target } => {
-                    if let Some(&pc) = self.fn_ent_pcs.get(target) {
-                        self.point_to_code(image, base + *offset as i64, pc);
+                HirAddress::Fn(id) => {
+                    if let Some(&pc) = self.fn_ent_pcs.get(id) {
+                        self.point_to_code(image, at, pc);
                     }
                 }
-                HirReloc::ExternFn { offset, target } => {
-                    if let Some(&pc) = self.extern_fn_pcs.get(target) {
-                        self.point_to_code(image, base + *offset as i64, pc);
+                HirAddress::ExternFn(id) => {
+                    if let Some(&pc) = self.extern_fn_pcs.get(id) {
+                        self.point_to_code(image, at, pc);
                     }
                 }
-                HirReloc::Vtable { offset, target } => {
-                    let object = self.vtable_offsets[target.0 as usize];
-                    self.point_to_data(image, base + *offset as i64, object, 0, None);
+                HirAddress::Vtable(id) => {
+                    let object = self.vtable_offsets[id.0 as usize];
+                    self.point_to_data(image, at, object, 0, None);
                 }
             }
         }
@@ -744,32 +707,14 @@ impl<'a> ModuleIrGen<'a> {
                 continue;
             }
             let off = self.vtable_offsets[vt.id.0 as usize];
-            let mut relocs = Vec::new();
-            if let Some(dfid) = vt.drop_fn {
-                relocs.push(HirReloc::Fn {
-                    offset: 0,
-                    target: dfid,
-                });
-            }
-            for (i, m) in vt.methods.iter().enumerate() {
-                if let Some(fid) = m {
-                    relocs.push(HirReloc::Fn {
-                        offset: (3 + i) * 8,
-                        target: *fid,
-                    });
-                }
-            }
-            for (j, sv) in vt.super_vtables.iter().enumerate() {
-                if let Some(svid) = sv {
-                    relocs.push(HirReloc::Vtable {
-                        offset: (3 + vt.methods.len() + j) * 8,
-                        target: *svid,
-                    });
-                }
-            }
-            if !relocs.is_empty() {
-                self.apply_hir_relocs(Image::Data, off, &relocs);
-            }
+            let function = |f: Option<FnId>| f.map(HirAddress::Fn);
+            let methods = vt.methods.iter().map(|&m| function(m));
+            let supers = vt.super_vtables.iter().map(|&v| v.map(HirAddress::Vtable));
+            let words = methods.chain(supers).zip(3..);
+            let words = core::iter::once((function(vt.drop_fn), 0)).chain(words);
+            let addresses = words.filter_map(|(address, word)| Some((word * 8, address?)));
+            let addresses: Vec<_> = addresses.collect();
+            self.write_addresses(Image::Data, off, &addresses);
         }
     }
 
@@ -874,7 +819,7 @@ impl<'a> ModuleIrGen<'a> {
     }
 
     fn layout_globals(&mut self) {
-        let mut deferred_relocs: Vec<(Image, i64, Vec<HirReloc>)> = Vec::new();
+        let mut to_write: Vec<(Image, i64, Rc<HirObject>)> = Vec::new();
         // Lay out globals without a custom `#[link_section]` first, then group
         // custom-section globals by section name in deterministic order so each
         // custom section occupies a single contiguous range in `data`.
@@ -925,37 +870,24 @@ impl<'a> ModuleIrGen<'a> {
                 Placement::Data | Placement::Startup { .. } => None,
             };
             let is_zst_marker = !g.is_thread_local && link_section.is_some() && raw_sz == 0;
-            let (mut bytes, relocs) = match init {
+            let object = match init {
                 HirGlobalInit::Missing => panic!("the static `{}` has no value", g.name),
-                HirGlobalInit::Zero => (vec![0u8; sz], Vec::new()),
-                HirGlobalInit::Bytes { bytes, relocs } => {
-                    let mut b = bytes.clone();
-                    if b.len() < sz {
-                        b.resize(sz, 0);
-                    }
-                    (b, relocs.clone())
-                }
+                HirGlobalInit::Zero => HirObject::fixed(&self.hir.types, g.ty, HirData::zero(sz)),
+                HirGlobalInit::Value(object) => Rc::clone(object),
             };
-            if bytes.is_empty() {
-                bytes.push(0);
-            }
+            let HirData {
+                bytes, addresses, ..
+            } = &object.data;
             let is_const = if let Some(sec) = link_section {
-                sec.starts_with("__TEXT,") && !g.is_mut && relocs.is_empty()
+                sec.starts_with("__TEXT,") && !g.is_mut && addresses.is_empty()
             } else {
-                !g.is_mut && relocs.is_empty() && !self.hir.types.has_interior_mutability(g.ty)
+                !g.is_mut && addresses.is_empty() && !self.hir.types.has_interior_mutability(g.ty)
             };
             if let &Placement::Startup { at_exit, priority } = placement {
-                let mut fn_relocs: Vec<(usize, FnId)> = relocs
-                    .iter()
-                    .filter_map(|r| match r {
-                        HirReloc::Fn { offset, target } => Some((*offset, *target)),
-                        _ => None,
-                    })
-                    .collect();
-                fn_relocs.sort_by_key(|&(off, _)| off);
-                for (_, target_fid) in fn_relocs {
-                    if let Some(&pc) = self.fn_ent_pcs.get(&target_fid)
-                        && let Some(hf) = self.hir.fns.get(target_fid.0 as usize)
+                for (_, address) in addresses {
+                    if let HirAddress::Fn(id) = address
+                        && let Some(&pc) = self.fn_ent_pcs.get(id)
+                        && let Some(hf) = self.hir.fns.get(id.0 as usize)
                     {
                         self.init_funcs
                             .push(crate::badc_codegen::program::InitFunc {
@@ -972,29 +904,28 @@ impl<'a> ModuleIrGen<'a> {
                 let aligned = cur.next_multiple_of(al);
                 self.tls_data.resize(aligned, 0);
                 let off = self.tls_data.len() as i64;
-                self.tls_data.extend_from_slice(&bytes);
+                self.tls_data.extend_from_slice(bytes);
                 self.tls_init_size = self.tls_data.len();
                 self.tls_align = self.tls_align.max(al);
                 self.global_offsets[i] = Some(off);
                 self.global_is_tls[i] = true;
-                deferred_relocs.push((Image::ThreadLocal, off, relocs));
+                to_write.push((Image::ThreadLocal, off, object));
             } else {
-                let key = (al, bytes, relocs);
                 if g.is_made
-                    && let Some(&(off, symbol)) = self.const_blobs.get(&key)
+                    && let Some(&(off, symbol)) = self.objects.get(&object)
                 {
                     self.global_offsets[i] = Some(off);
                     self.global_sym_indices[i] = symbol;
                     continue;
                 }
-                let off = self.alloc_data(&key.1, al, is_const);
+                let off = self.alloc_data(bytes, al, is_const);
                 self.global_offsets[i] = Some(off);
-                if !key.2.is_empty() {
-                    deferred_relocs.push((Image::Data, off, key.2.clone()));
+                if !addresses.is_empty() {
+                    to_write.push((Image::Data, off, Rc::clone(&object)));
                 }
                 if g.is_made {
                     let symbol = self.symbols.len() as u32;
-                    self.const_blobs.insert(key, (off, Some(symbol)));
+                    self.objects.insert(object, (off, Some(symbol)));
                 }
             }
             let off = self.global_offsets[i].unwrap_or(0);
@@ -1040,8 +971,8 @@ impl<'a> ModuleIrGen<'a> {
                 self.exported_objects.push(g.symbol());
             }
         }
-        for (image, off, relocs) in deferred_relocs {
-            self.apply_hir_relocs(image, off, &relocs);
+        for (image, off, object) in to_write {
+            self.write_addresses(image, off, &object.data.addresses);
         }
     }
 
@@ -1604,16 +1535,14 @@ impl ReachState<'_> {
         }
     }
 
-    fn visit_relocs(&mut self, relocs: &[HirReloc]) {
-        for r in relocs {
-            match r {
-                HirReloc::Fn { target, .. } => self.mark_fn(*target),
-                HirReloc::ExternFn { target, .. } => self.mark_ext(*target),
-                HirReloc::Global { target, .. } => self.mark_glo(*target),
-                HirReloc::Bytes { sub_relocs, .. } => self.visit_relocs(sub_relocs),
-                HirReloc::Vtable { target, .. } => self.mark_vt(*target),
-            }
-        }
+    fn visit_data(&mut self, data: &HirData) {
+        data.each_address(&mut |address| match address {
+            HirAddress::Fn(id) => self.mark_fn(*id),
+            HirAddress::ExternFn(id) => self.mark_ext(*id),
+            HirAddress::Global { id, .. } => self.mark_glo(*id),
+            HirAddress::Vtable(id) => self.mark_vt(*id),
+            HirAddress::Object { .. } => {}
+        });
     }
 
     fn visit_part(&mut self, part: HirPart<'_>) {
@@ -1651,7 +1580,7 @@ impl ReachState<'_> {
             HirExprKind::FnRef(fid) => self.mark_fn(*fid),
             HirExprKind::ExternFnRef(eid) => self.mark_ext(*eid),
             HirExprKind::Global(gid) => self.mark_glo(*gid),
-            HirExprKind::ConstBytes(cb) => self.visit_relocs(&cb.relocs),
+            HirExprKind::Value(object) => self.visit_data(&object.data),
             HirExprKind::UnsizeToDyn { vtable, .. } => self.mark_vt(*vtable),
             HirExprKind::CallDirect { callee, .. } => self.mark_call(*callee),
             HirExprKind::CallExtern { callee, .. } => {
@@ -1775,8 +1704,8 @@ fn compute_reachability(hir: &HirProgram, freestanding: bool) -> Reachability {
             hfn.blocks().for_each(|b| st.visit_block(b));
         }
         while let Some(gid) = st.glo_queue.pop() {
-            if let Some(HirGlobalInit::Bytes { relocs, .. }) = hir.globals[gid.0 as usize].init() {
-                st.visit_relocs(relocs);
+            if let Some(HirGlobalInit::Value(object)) = hir.globals[gid.0 as usize].init() {
+                st.visit_data(&object.data);
             }
         }
         while let Some(vid) = st.vt_queue.pop() {

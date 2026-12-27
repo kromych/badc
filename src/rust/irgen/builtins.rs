@@ -145,11 +145,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let r = rv.map(|v| self.as_scalar(v, rhs.unwrap().ty));
 
         let res = match op {
-            BuiltinIntOp::WrappingAdd => {
+            BuiltinIntOp::WrappingAdd | BuiltinIntOp::OffsetAdd => {
                 let v = self.b.binop(BinOp::Add, l, r.unwrap());
                 self.normalize_int(v, ty)
             }
-            BuiltinIntOp::WrappingSub => {
+            BuiltinIntOp::WrappingSub | BuiltinIntOp::OffsetSub => {
                 let v = self.b.binop(BinOp::Sub, l, r.unwrap());
                 self.normalize_int(v, ty)
             }
@@ -343,11 +343,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             load_i128(&mut this.b, ra)
         };
         let (rlo, rhi) = match op {
-            BuiltinIntOp::WrappingAdd => {
+            BuiltinIntOp::WrappingAdd | BuiltinIntOp::OffsetAdd => {
                 let (blo, bhi) = load_rhs128(self);
                 add128(&mut self.b, alo, ahi, blo, bhi)
             }
-            BuiltinIntOp::WrappingSub => {
+            BuiltinIntOp::WrappingSub | BuiltinIntOp::OffsetSub => {
                 let (blo, bhi) = load_rhs128(self);
                 sub128(&mut self.b, alo, ahi, blo, bhi)
             }

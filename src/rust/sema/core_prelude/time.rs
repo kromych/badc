@@ -192,7 +192,7 @@ pub mod time {
         }
 
         /// The exact value of `secs` rounded to nanoseconds, a tie to the even one.
-        pub const fn try_from_secs_f64(secs: f64) -> Result<Duration, TryFromFloatSecsError> {
+        pub fn try_from_secs_f64(secs: f64) -> Result<Duration, TryFromFloatSecsError> {
             const MANTISSA_BITS: u32 = 52;
             if secs < 0.0 {
                 return Err(TryFromFloatSecsError { kind: TryFromFloatSecsErrorKind::Negative });
@@ -219,28 +219,28 @@ pub mod time {
             let up = rest > half || (rest == half && floor & 1 == 1);
             Ok(Duration::from_nanos_u128(floor + up as u128))
         }
-        pub const fn try_from_secs_f32(secs: f32) -> Result<Duration, TryFromFloatSecsError> {
+        pub fn try_from_secs_f32(secs: f32) -> Result<Duration, TryFromFloatSecsError> {
             Duration::try_from_secs_f64(secs as f64)
         }
-        pub const fn from_secs_f64(secs: f64) -> Duration {
+        pub fn from_secs_f64(secs: f64) -> Duration {
             match Duration::try_from_secs_f64(secs) {
                 Ok(d) => d,
                 Err(e) => panic!("{}", e.description()),
             }
         }
-        pub const fn from_secs_f32(secs: f32) -> Duration {
+        pub fn from_secs_f32(secs: f32) -> Duration {
             Duration::from_secs_f64(secs as f64)
         }
-        pub const fn mul_f64(self, rhs: f64) -> Duration {
+        pub fn mul_f64(self, rhs: f64) -> Duration {
             Duration::from_secs_f64(rhs * self.as_secs_f64())
         }
-        pub const fn mul_f32(self, rhs: f32) -> Duration {
+        pub fn mul_f32(self, rhs: f32) -> Duration {
             self.mul_f64(rhs as f64)
         }
-        pub const fn div_f64(self, rhs: f64) -> Duration {
+        pub fn div_f64(self, rhs: f64) -> Duration {
             Duration::from_secs_f64(self.as_secs_f64() / rhs)
         }
-        pub const fn div_f32(self, rhs: f32) -> Duration {
+        pub fn div_f32(self, rhs: f32) -> Duration {
             self.div_f64(rhs as f64)
         }
         pub const fn div_duration_f64(self, rhs: Duration) -> f64 {

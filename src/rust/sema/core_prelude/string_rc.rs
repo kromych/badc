@@ -924,6 +924,7 @@ impl bool {
     pub const fn toggle(&mut self) {
         *self = !*self;
     }
+    #[rustc_const_unstable(feature = "const_bool")]
     pub const fn then_some<T>(self, t: T) -> crate::option::Option<T> {
         if self {
             crate::option::Option::Some(t)
@@ -931,6 +932,7 @@ impl bool {
             crate::option::Option::None
         }
     }
+    #[rustc_const_unstable(feature = "const_bool")]
     pub const fn then<T, F: FnOnce() -> T>(self, f: F) -> crate::option::Option<T> {
         if self {
             crate::option::Option::Some(f())

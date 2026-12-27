@@ -103,6 +103,17 @@ impl Builder<'_, '_> {
             Def::Trait(..) | Def::ImplItem(..) => self.has_feature("const_trait_impl"),
             of => self.cx.sema.fn_decl(of).is_some_and(|f| f.is_const),
         };
+        let decl = self.cx.sema.fn_decl(self.cx.sema.def(def));
+        let feature = decl.and_then(|f| f.unstable_in_constants.clone());
+        if let Some(feature) = feature.filter(|f| !self.has_feature(f)) {
+            let cx = &mut *self.cx;
+            let args = cx.infer.resolve_args(&mut cx.sema.tys, args);
+            self.not_evaluated(span, |s| {
+                let what = s.cx.sema.describe_fn(def, &args);
+                format!("{what} is not yet stable as a const fn (feature `{feature}`)")
+            });
+            return;
+        }
         if is_const {
             if self
                 .cx

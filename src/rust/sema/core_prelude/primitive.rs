@@ -243,6 +243,7 @@ mod __primitive {
                 pub const fn from_ne_bytes(bytes: [u8; $bytes]) -> $t {
                     $t::from_bits($bits::from_ne_bytes(bytes))
                 }
+                #[rustc_const_unstable(feature = "const_cmp")]
                 pub const fn total_cmp(&self, other: &$t) -> crate::cmp::Ordering {
                     let mut left = self.to_bits() as $signed;
                     let mut right = other.to_bits() as $signed;
@@ -448,15 +449,15 @@ mod __primitive {
                 pub const unsafe fn offset(self, count: isize) -> *$m T
                 where
                     T: Sized;
-                #[rustc_intrinsic = "ptr_add"]
+                #[rustc_intrinsic = "wrapping_ptr_add"]
                 pub const fn wrapping_add(self, count: usize) -> *$m T
                 where
                     T: Sized;
-                #[rustc_intrinsic = "ptr_sub"]
+                #[rustc_intrinsic = "wrapping_ptr_sub"]
                 pub const fn wrapping_sub(self, count: usize) -> *$m T
                 where
                     T: Sized;
-                #[rustc_intrinsic = "ptr_add"]
+                #[rustc_intrinsic = "wrapping_ptr_add"]
                 pub const fn wrapping_offset(self, count: isize) -> *$m T
                 where
                     T: Sized;

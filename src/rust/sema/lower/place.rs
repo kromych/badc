@@ -281,7 +281,7 @@ impl Lowerer<'_> {
         // Nothing can be written through a reference to an empty array.
         let is_empty = matches!(self.sema.types.get(e.ty), TypeKind::Array { len: 0, .. });
         let promoted = match !mutable || is_empty {
-            true => self.sema.promoted(&e),
+            true => self.sema.promoted(&e, self.in_constant),
             false => None,
         };
         promoted.unwrap_or(e)

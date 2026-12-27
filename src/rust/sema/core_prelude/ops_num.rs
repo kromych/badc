@@ -317,6 +317,7 @@ pub mod ops {
             matches!(self, ControlFlow::Continue(_))
         }
         #[inline]
+        #[rustc_const_unstable(feature = "const_control_flow")]
         pub const fn break_value(self) -> crate::option::Option<B> {
             match self {
                 ControlFlow::Break(b) => crate::option::Option::Some(b),
@@ -324,6 +325,7 @@ pub mod ops {
             }
         }
         #[inline]
+        #[rustc_const_unstable(feature = "const_control_flow")]
         pub const fn continue_value(self) -> crate::option::Option<C> {
             match self {
                 ControlFlow::Continue(c) => crate::option::Option::Some(c),
@@ -331,6 +333,7 @@ pub mod ops {
             }
         }
         #[inline]
+        #[rustc_const_unstable(feature = "const_control_flow")]
         pub const fn map_break<T, F: crate::ops::FnOnce(B) -> T>(self, f: F) -> ControlFlow<T, C> {
             match self {
                 ControlFlow::Continue(c) => ControlFlow::Continue(c),
@@ -338,6 +341,7 @@ pub mod ops {
             }
         }
         #[inline]
+        #[rustc_const_unstable(feature = "const_control_flow")]
         pub const fn map_continue<T, F: crate::ops::FnOnce(C) -> T>(self, f: F) -> ControlFlow<B, T> {
             match self {
                 ControlFlow::Continue(c) => ControlFlow::Continue(f(c)),
@@ -863,6 +867,7 @@ pub mod num {
 }
 
 impl bool {
+    #[rustc_const_unstable(feature = "const_bool")]
     pub const fn ok_or<E>(self, err: E) -> crate::result::Result<(), E> {
         if self { crate::result::Result::Ok(()) } else { crate::result::Result::Err(err) }
     }

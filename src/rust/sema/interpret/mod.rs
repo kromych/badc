@@ -5,6 +5,7 @@
 
 mod memory;
 mod scalar;
+mod validity;
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -15,14 +16,14 @@ use alloc::vec::Vec;
 use crate::hash::HashMap;
 
 use super::typeck::defs::Res;
-use super::value::{ConstVal, Data};
+use super::value::ConstVal;
 use super::{FnId, GlobalId, Sema};
 use crate::rust::ast::{BinOpKind, UnaryOp};
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hir::*;
 use crate::rust::span::{Origin, Span};
 use crate::rust::types::*;
-use memory::{Address, Base, Image, Memory, WORD};
+use memory::{Address, AllocationId, Base, Image, Memory, NotFinal, Unreadable, WORD};
 use scalar::Scalar;
 
 /// The number of expressions that one constant evaluates.
@@ -58,52 +59,40 @@ impl From<RustError> for Stop {
 
 type Eval<T> = Result<T, Stop>;
 
-/// Memory with a value of a type, and the length or the vtable if the type has no size.
-#[derive(Clone)]
+/// What a pointer has besides the address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Meta {
+    None,
+    /// The number of elements.
+    Length(u64),
+    Vtable(Address),
+}
+
+/// Memory with a value of a type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Place {
     address: Address,
-    meta: Option<Image>,
+    /// What pointers to the type have.
+    meta: Meta,
 }
 
 impl Place {
     fn thin(address: Address) -> Self {
-        Self {
-            address,
-            meta: None,
-        }
+        let meta = Meta::None;
+        Self { address, meta }
     }
 
-    fn plus(&self, bytes: u64) -> Self {
-        Self {
-            address: self.address.plus(bytes),
-            meta: self.meta.clone(),
-        }
-    }
-
-    /// The pointer to the place, wide if the place has no size.
-    fn pointer(&self, is_wide: bool) -> Image {
+    /// The pointer to the place.
+    fn pointer(self) -> Image {
         let address = Image::address(self.address);
-        if !is_wide {
-            return address;
-        }
+        let meta = match self.meta {
+            Meta::None => return address,
+            Meta::Length(len) => Image::number(len.into(), WORD),
+            Meta::Vtable(vtable) => Image::address(vtable),
+        };
         let mut wide = address.resized(2 * WORD);
-        if let Some(meta) = &self.meta {
-            wide.put(WORD, meta);
-        }
+        wide.put(WORD, &meta);
         wide
-    }
-
-    /// The place that a pointer points to.
-    fn behind(pointer: &Image) -> Self {
-        Self {
-            address: pointer.address_at(0),
-            meta: (pointer.len() == 2 * WORD).then(|| pointer.part(WORD, WORD)),
-        }
-    }
-
-    fn len(&self) -> u64 {
-        let meta = self.meta.as_ref().and_then(Image::as_number);
-        meta.map_or(0, |n| n as u64)
     }
 }
 
@@ -115,8 +104,11 @@ struct Frame {
     is_checked: bool,
     types: Vec<TypeId>,
     /// The memory of the variables that have been used.
-    locals: Vec<Option<usize>>,
-    temporaries: Vec<usize>,
+    locals: Vec<Option<AllocationId>>,
+    /// The values without a name that end with their statement.
+    temporaries: Vec<AllocationId>,
+    /// Those that end with the block of a `let`, or not before the constant.
+    extended: Vec<AllocationId>,
 }
 
 pub(crate) struct Machine<'s> {
@@ -127,10 +119,12 @@ pub(crate) struct Machine<'s> {
     /// The calls and the rounds of loops that are left.
     rounds: u64,
     /// The memory of statics.
-    globals: HashMap<GlobalId, usize>,
+    globals: HashMap<GlobalId, AllocationId>,
     /// The memory of literals, by the address of their expression, which lives as long as its
     /// function.
-    literals: HashMap<*const HirExpr, usize>,
+    literals: HashMap<*const HirExpr, AllocationId>,
+    /// The places of calls.
+    locations: HashMap<Span, Rc<HirObject>>,
     callees: HashMap<FnId, Callee>,
 }
 
@@ -142,6 +136,8 @@ enum Callee {
     Panic {
         is_text: bool,
     },
+    /// Its argument has to be true.
+    Assume,
 }
 
 /// What only some values of a type can have.
@@ -154,28 +150,36 @@ enum Quality {
 }
 
 impl Sema {
-    /// The value of a lowered expression with these variables.
-    pub(crate) fn interpret(&mut self, locals: &[HirLocal], e: &HirExpr) -> Res<ConstVal> {
-        let data = self.interpret_data(locals, e)?;
+    /// The value of a lowered expression with these variables. Errors about the whole value are
+    /// at `whole`.
+    pub(crate) fn interpret(
+        &mut self,
+        locals: &[HirLocal],
+        e: &HirExpr,
+        whole: Span,
+    ) -> Res<ConstVal> {
+        let data = self.interpret_with(locals, e, |machine, value| {
+            machine.end();
+            machine.check_valid(value, e.ty, whole)?;
+            machine.export(value, whole)
+        })?;
         Ok(ConstVal::of(&self.types, e.ty, data))
-    }
-
-    pub(crate) fn interpret_data(&mut self, locals: &[HirLocal], e: &HirExpr) -> Res<Data> {
-        self.interpret_with(locals, e, |machine, value| Ok(machine.export(value)))
     }
 
     /// The value of `e` if one static can stand for all its evaluations: nothing changes it
     /// behind a shared reference, and dropping it does nothing.
-    pub(super) fn interpret_shareable(&mut self, e: &HirExpr) -> Res<Option<Data>> {
-        self.interpret_with(&[], e, |machine, value| {
+    pub(super) fn interpret_shareable(&mut self, e: &HirExpr) -> Res<Option<Rc<HirObject>>> {
+        let data = self.interpret_with(&[], e, |machine, value| {
             let place = Place::thin(machine.temporary(value.clone(), e.ty, false));
             for quality in [Quality::Changes, Quality::Drops] {
-                if machine.has(quality, e.ty, &place, e.span)? {
+                if machine.has(quality, e.ty, place, e.span)? {
                     return Ok(None);
                 }
             }
-            Ok(Some(machine.export(value)))
-        })
+            machine.check_valid(value, e.ty, e.span)?;
+            machine.export(value, e.span).map(Some)
+        })?;
+        Ok(data.map(|data| HirObject::fixed(&self.types, e.ty, data)))
     }
 
     fn interpret_with<T>(
@@ -197,6 +201,7 @@ impl Sema {
             rounds,
             globals: HashMap::default(),
             literals: HashMap::default(),
+            locations: HashMap::default(),
             callees: HashMap::default(),
         };
         let types = locals.iter().map(|l| l.ty).collect();
@@ -275,18 +280,40 @@ impl Machine<'_> {
             locals: alloc::vec![None; types.len()],
             types,
             temporaries: Vec::new(),
+            extended: Vec::new(),
         });
         Ok(())
     }
 
-    /// Ends the current function. Nothing refers to its variables any more.
+    /// Ends the current function, and the memory of its variables with it.
     fn leave(&mut self) {
         if let Some(frame) = self.frames.pop() {
             let locals = frame.locals.into_iter().flatten();
-            for index in locals.chain(frame.temporaries) {
-                self.memory.release(index);
-            }
+            self.release(locals.chain(frame.temporaries).chain(frame.extended));
         }
+    }
+
+    /// Ends the variables of the constant itself. The memory that is left can be a part of it.
+    fn end(&mut self) {
+        let frame = self.frame();
+        let locals = core::mem::take(&mut frame.locals).into_iter().flatten();
+        let temporaries = core::mem::take(&mut frame.temporaries);
+        self.release(locals.chain(temporaries));
+    }
+
+    fn release(&mut self, ended: impl IntoIterator<Item = AllocationId>) {
+        for id in ended {
+            self.memory.release(id);
+        }
+    }
+
+    /// Runs `f`, with which the temporaries end that it makes.
+    fn scoped<T>(&mut self, f: impl FnOnce(&mut Self) -> Eval<T>) -> Eval<T> {
+        let before = self.frame().temporaries.len();
+        let result = f(self);
+        let ended = self.frame().temporaries.split_off(before);
+        self.release(ended);
+        result
     }
 
     fn frame(&mut self) -> &mut Frame {
@@ -312,38 +339,42 @@ impl Machine<'_> {
 
     // Memory
 
-    fn local(&mut self, id: LocalId) -> usize {
+    fn local(&mut self, id: LocalId) -> AllocationId {
         let index = id.0 as usize;
         if let Some(memory) = self.frame().locals[index] {
             return memory;
         }
         let ty = self.frame().types[index];
         let (size, align) = (self.size(ty), self.sema.types.align_of(ty));
-        let memory = self.memory.add(Image::zero(size), align, true);
+        let memory = self.memory.add(Image::unset(size), align, true);
         self.frame().locals[index] = Some(memory);
         memory
     }
 
     fn set_local(&mut self, id: LocalId, value: Image) {
         let memory = self.local(id);
-        self.memory.get_mut(memory).image = value;
+        self.memory[memory].image = value;
     }
 
     /// Memory for a value that has none. That of the constant itself becomes a part of it.
-    fn temporary(&mut self, value: Image, ty: TypeId, is_mutable: bool) -> Address {
+    fn new_memory(&mut self, value: Image, ty: TypeId, is_mutable: bool) -> AllocationId {
         let is_mutable = is_mutable || self.sema.types.has_interior_mutability(ty);
-        let align = self.sema.types.align_of(ty);
-        let memory = self.memory.add(value, align, is_mutable);
+        self.memory
+            .add(value, self.sema.types.align_of(ty), is_mutable)
+    }
+
+    fn temporary(&mut self, value: Image, ty: TypeId, is_mutable: bool) -> Address {
+        let memory = self.new_memory(value, ty, is_mutable);
         self.frame().temporaries.push(memory);
         Address::of(Base::Memory(memory))
     }
 
-    /// New memory of the heap, which exists until the end of the evaluation.
+    /// New memory of the heap, which exists until it is freed.
     fn allocate(&mut self, len: usize, span: Span) -> Eval<Address> {
         if len > MAX_MEMORY {
             return self.fail(span, "constant evaluation needs too much memory");
         }
-        let memory = self.memory.add(Image::zero(len), 16, true);
+        let memory = self.memory.add(Image::unset(len), 16, true);
         Ok(Address::of(Base::Memory(memory)))
     }
 
@@ -361,9 +392,9 @@ impl Machine<'_> {
     }
 
     /// The memory that has the bytes from `at` to `at + len`, and where in it they are.
-    fn find(&mut self, at: Address, len: usize, span: Span) -> Eval<(usize, usize)> {
+    fn find(&mut self, at: Address, len: usize, span: Span) -> Eval<(AllocationId, usize)> {
         let memory = match at.base {
-            Some(Base::Memory(index)) => index,
+            Some(Base::Memory(id)) => id,
             Some(Base::Global(id)) => self.global(id, span)?,
             Some(Base::Fn(_) | Base::ExternFn(_)) => {
                 return self.fail(span, "a constant reads the code of a function");
@@ -377,7 +408,11 @@ impl Machine<'_> {
                 return self.fail(span, format!("{}, but got {found}", access(len)));
             }
         };
-        let size = self.memory.get(memory).image.len();
+        let Some(allocation) = self.memory.get(memory) else {
+            let found = "a pointer to memory that has been freed";
+            return self.fail(span, format!("{}, but got {found}", access(len)));
+        };
+        let size = allocation.image.len();
         let start = usize::try_from(at.offset).unwrap_or(usize::MAX);
         match start.checked_add(len) {
             Some(end) if end <= size => Ok((memory, start)),
@@ -404,7 +439,7 @@ impl Machine<'_> {
             return self.fail(span, "constant accesses mutable global memory");
         }
         let (memory, start) = self.find(at, len, span)?;
-        Ok(self.memory.get(memory).image.part(start, len))
+        Ok(self.memory[memory].image.part(start, len))
     }
 
     fn store(&mut self, at: Address, value: &Image, span: Span) -> Eval<()> {
@@ -412,10 +447,15 @@ impl Machine<'_> {
             return Ok(());
         }
         if let Some(Base::Global(_)) = at.base {
-            return self.fail(span, "a constant changes a static");
+            let message = "modifying a static's initial value from another static's initializer";
+            return self.fail(span, message);
         }
         let (memory, start) = self.find(at, value.len(), span)?;
-        self.memory.get_mut(memory).image.put(start, value);
+        let allocation = &mut self.memory[memory];
+        if allocation.object.is_some() {
+            return self.fail(span, "writing to memory which is read-only");
+        }
+        allocation.image.put(start, value);
         Ok(())
     }
 
@@ -427,7 +467,7 @@ impl Machine<'_> {
     }
 
     /// The memory of a static with its first value.
-    fn global(&mut self, id: GlobalId, span: Span) -> Eval<usize> {
+    fn global(&mut self, id: GlobalId, span: Span) -> Eval<AllocationId> {
         if let Some(memory) = self.globals.get(&id) {
             return Ok(*memory);
         }
@@ -437,14 +477,12 @@ impl Machine<'_> {
         }
         self.sema.initialize(id)?;
         let global = &self.sema.globals[id.0 as usize];
-        let size = self.size(global.ty);
-        let align = self.sema.types.align_of(global.ty);
-        let image = match global.init() {
-            Some(HirGlobalInit::Zero) => Image::zero(size),
-            Some(HirGlobalInit::Bytes { bytes, relocs }) => {
-                let (bytes, relocs) = (bytes.clone(), relocs.clone());
-                self.memory.import(&bytes, &relocs)
+        let object = match global.init() {
+            Some(HirGlobalInit::Zero) => {
+                let data = HirData::zero(self.size(global.ty));
+                HirObject::fixed(&self.sema.types, global.ty, data)
             }
+            Some(HirGlobalInit::Value(object)) => Rc::clone(object),
             Some(HirGlobalInit::Missing) => {
                 let message = format!("the value of the static `{}` is not known yet", global.name);
                 return self.fail(span, message);
@@ -454,7 +492,7 @@ impl Machine<'_> {
                 return self.fail(span, message);
             }
         };
-        let memory = self.memory.add(image, align, self.sema.is_static(id));
+        let memory = self.memory.object(&object);
         self.globals.insert(id, memory);
         Ok(memory)
     }
@@ -491,30 +529,36 @@ impl Machine<'_> {
     // Statements
 
     fn block(&mut self, b: &HirBlock) -> Eval<Image> {
-        for stmt in &b.stmts {
-            match stmt {
-                HirStmt::Let { pat, init, span } => {
-                    if let Some(init) = init {
-                        self.bind_new(pat, init, *span)?;
-                    }
+        let before = self.frame().extended.len();
+        let mut stmts = b.stmts.iter();
+        let done = stmts.try_for_each(|stmt| self.scoped(|machine| machine.statement(stmt)));
+        let extended = self.frame().extended.split_off(before);
+        let value = match (done, &b.tail) {
+            (Err(stop), _) => Err(stop),
+            (Ok(()), Some(tail)) => self.expr(tail),
+            (Ok(()), None) => Ok(Image::unset(self.size(b.ty))),
+        };
+        self.release(extended);
+        value
+    }
+
+    fn statement(&mut self, stmt: &HirStmt) -> Eval<()> {
+        match stmt {
+            HirStmt::Let { pat, init, span } => match init {
+                Some(init) => self.bind_new(pat, init, *span),
+                None => Ok(()),
+            },
+            HirStmt::Expr { expr, .. } => self.expr(expr).map(|_| ()),
+            // A panic is an error of the constant.
+            HirStmt::Cleanup(_) => Ok(()),
+            HirStmt::LetElse(l) => {
+                let place = self.scrutinee(&l.init, &[&l.pat])?;
+                if self.matches(&l.pat, place)? {
+                    return Ok(());
                 }
-                HirStmt::Expr { expr, .. } => {
-                    self.expr(expr)?;
-                }
-                // A panic is an error of the constant.
-                HirStmt::Cleanup(_) => {}
-                HirStmt::LetElse(l) => {
-                    let place = self.place_of(&l.init, false)?;
-                    if !self.matches(&l.pat, &place)? {
-                        self.block(&l.otherwise)?;
-                        return self.fail(l.span, "the block after `else` does not leave");
-                    }
-                }
+                self.block(&l.otherwise)?;
+                self.fail(l.span, "the block after `else` does not leave")
             }
-        }
-        match &b.tail {
-            Some(tail) => self.expr(tail),
-            None => Ok(Image::zero(self.size(b.ty))),
         }
     }
 
@@ -529,8 +573,8 @@ impl Machine<'_> {
             self.set_local(*local, value);
             return Ok(());
         }
-        let place = self.place_of(init, false)?;
-        match self.matches(pat, &place)? {
+        let place = self.scrutinee(init, &[pat])?;
+        match self.matches(pat, place)? {
             true => Ok(()),
             false => self.fail(span, "a value does not match its pattern"),
         }
@@ -538,16 +582,44 @@ impl Machine<'_> {
 
     // Places
 
-    /// The place of an expression, or memory with its value.
-    fn place_of(&mut self, e: &HirExpr, is_mutable: bool) -> Eval<Place> {
-        if e.is_place() {
-            return self.place(e);
-        }
-        let value = self.expr(e)?;
-        Ok(Place::thin(self.temporary(value, e.ty, is_mutable)))
+    /// The place that the patterns `pats` take apart. They can change a value that they refer to.
+    fn scrutinee(&mut self, e: &HirExpr, pats: &[&HirPat]) -> Eval<Place> {
+        let value = match &e.kind {
+            HirExprKind::Extended(inner) => inner,
+            _ => e,
+        };
+        self.place_of(
+            e,
+            is_value(value) && pats.iter().any(|p| refers_to_parts(p)),
+        )
     }
 
-    fn place(&mut self, e: &HirExpr) -> Eval<Place> {
+    /// The place of an expression, or memory with its value. `is_mutable` if the place can be
+    /// changed.
+    fn place_of(&mut self, e: &HirExpr, is_mutable: bool) -> Eval<Place> {
+        let (is_extended, e) = match &e.kind {
+            HirExprKind::Extended(inner) => (true, &**inner),
+            _ if e.is_place() => return self.place(e, is_mutable),
+            _ => (false, e),
+        };
+        // All evaluations of a constant can have one place.
+        if let HirExprKind::Value(object) = &e.kind
+            && !is_mutable
+            && !self.sema.types.has_interior_mutability(e.ty)
+        {
+            let memory = self.memory.object(object);
+            return Ok(Place::thin(Address::of(Base::Memory(memory))));
+        }
+        let value = self.expr(e)?;
+        if !is_extended {
+            return Ok(Place::thin(self.temporary(value, e.ty, is_mutable)));
+        }
+        let memory = self.new_memory(value, e.ty, is_mutable);
+        self.frame().extended.push(memory);
+        Ok(Place::thin(Address::of(Base::Memory(memory))))
+    }
+
+    fn place(&mut self, e: &HirExpr, is_mutable: bool) -> Eval<Place> {
         Ok(match &e.kind {
             HirExprKind::Local(id) => {
                 let memory = self.local(*id);
@@ -561,66 +633,108 @@ impl Machine<'_> {
             HirExprKind::Unary {
                 op: UnaryOp::Deref,
                 expr,
-            } => Place::behind(&self.expr(expr)?),
+            } => {
+                let pointer = self.expr(expr)?;
+                self.behind(&pointer, e.ty, e.span)?
+            }
             HirExprKind::Field { base, field_idx } => {
-                let place = self.place_of(base, true)?;
+                let place = self.place_of(base, is_mutable)?;
                 let mut offset = self.sema.types.field_offset(base.ty, *field_idx);
                 if self.sema.types.unsized_tail_is_dyn(e.ty) {
                     // The field of an object has the alignment of its type.
-                    let align = self.meta_word(&place, 2, e.span)?;
+                    let align = self.vtable_number(place, 2, e.span)?;
                     offset = offset.next_multiple_of(align.max(1));
                 }
-                place.plus(offset)
+                self.part(place, offset, e.ty)
             }
-            HirExprKind::UnionField { base, .. } => self.place_of(base, true)?,
+            HirExprKind::UnionField { base, .. } => self.place_of(base, is_mutable)?,
             HirExprKind::Index { base, index } => {
-                let (place, elem) = self.elements(base)?;
+                let (elements, len, elem) = self.elements(base, is_mutable)?;
                 let index_value = self.expr(index)?;
                 let index = self.number(&index_value, index.span)? as u64;
-                let len = place.len();
                 if index >= len {
                     let message = format!(
                         "index out of bounds: the length is {len} but the index is {index}"
                     );
                     return self.fail(e.span, message);
                 }
-                let size = self.size(elem) as u64;
-                Place::thin(place.address.plus(index * size))
+                match index.checked_mul(self.size(elem) as u64) {
+                    Some(offset) => Place::thin(elements.plus(offset)),
+                    None => {
+                        let message = "overflowing pointer arithmetic: the total offset in bytes \
+                                       does not fit in an `isize`";
+                        return self.fail(e.span, message);
+                    }
+                }
             }
-            _ => self.place_of(e, true)?,
+            _ => self.place_of(e, is_mutable)?,
         })
     }
 
+    /// The part of the type `ty` that begins `offset` bytes after the start of `place`.
+    fn part(&self, place: Place, offset: u64, ty: TypeId) -> Place {
+        let meta = match self.sema.types.is_unsized(ty) {
+            true => place.meta,
+            false => Meta::None,
+        };
+        let address = place.address.plus(offset);
+        Place { address, meta }
+    }
+
+    /// The place of the type `ty` that a pointer points to.
+    fn behind(&self, pointer: &Image, ty: TypeId, span: Span) -> Eval<Place> {
+        let address = self.address(pointer, 0, span)?;
+        let meta = match self.sema.types.metadata(ty) {
+            Metadata::None => Meta::None,
+            Metadata::Length => {
+                let len = self.number(&pointer.part(WORD, WORD), span)?;
+                Meta::Length(len as u64)
+            }
+            Metadata::Vtable => Meta::Vtable(self.address(pointer, WORD, span)?),
+        };
+        Ok(Place { address, meta })
+    }
+
     /// The word number `index` of the vtable of an object.
-    fn meta_word(&mut self, place: &Place, index: u64, span: Span) -> Eval<u64> {
-        let Some(meta) = &place.meta else {
+    fn vtable_number(&mut self, object: Place, index: u64, span: Span) -> Eval<u64> {
+        let Meta::Vtable(vtable) = object.meta else {
             return self.fail(span, "the value has no vtable");
         };
-        let word = meta.address_at(0).plus(index * WORD as u64);
-        let word = self.load(word, WORD, span)?;
+        let word = self.load(vtable.plus(index * WORD as u64), WORD, span)?;
         Ok(self.number(&word, span)? as u64)
     }
 
-    /// The elements of an array or a slice, with their number, and their type.
-    fn elements(&mut self, base: &HirExpr) -> Eval<(Place, TypeId)> {
-        let mut place = self.place_of(base, true)?;
-        match *self.sema.types.get(base.ty) {
-            TypeKind::Array { elem, len } => {
-                place.meta = Some(Image::number(len.into(), WORD));
-                Ok((place, elem))
-            }
-            TypeKind::Slice(elem) => Ok((place, elem)),
-            _ => self.fail(base.span, "the value has no elements"),
+    /// The address of the elements of an array or a slice, their number, and their type.
+    fn elements(&mut self, base: &HirExpr, is_mutable: bool) -> Eval<(Address, u64, TypeId)> {
+        let place = self.place_of(base, is_mutable)?;
+        self.elements_at(place, base.ty, base.span)
+    }
+
+    fn elements_at(&self, place: Place, ty: TypeId, span: Span) -> Eval<(Address, u64, TypeId)> {
+        match (self.sema.types.get(ty), place.meta) {
+            (&TypeKind::Array { elem, len }, _) => Ok((place.address, len, elem)),
+            (&TypeKind::Slice(elem), Meta::Length(len)) => Ok((place.address, len, elem)),
+            _ => self.fail(span, "the value has no elements"),
         }
     }
 
     // Expressions
 
     fn number(&self, value: &Image, span: Span) -> Eval<u128> {
-        match value.as_number() {
-            Some(n) => Ok(n),
-            None => self.fail(span, "a constant uses an address as a number"),
-        }
+        let number = value.as_number();
+        number.or_else(|why| self.fail(span, why.message()))
+    }
+
+    /// The address at the place `at` of a value.
+    fn address(&self, value: &Image, at: usize, span: Span) -> Eval<Address> {
+        let address = value.address_at(at);
+        address.or_else(|why| self.fail(span, why.message()))
+    }
+
+    /// Whether a value is the number that has the low bits of `number`.
+    fn is_number(&self, value: &Image, number: u128, span: Span) -> Eval<bool> {
+        self.number(value, span)?;
+        Ok(*value == Image::number(number, value.len()))
     }
 
     /// The number that `value` is as an integer of the type `kind`.
@@ -645,7 +759,18 @@ impl Machine<'_> {
 
     fn truth(&mut self, e: &HirExpr) -> Eval<bool> {
         let value = self.expr(e)?;
-        Ok(self.number(&value, e.span)? != 0)
+        self.truth_of(&value, e.span)
+    }
+
+    fn truth_of(&self, value: &Image, span: Span) -> Eval<bool> {
+        match self.number(value, span)? {
+            0 => Ok(false),
+            1 => Ok(true),
+            n => {
+                let message = format!("interpreting an invalid 8-bit value as a bool: {n:#04x}");
+                self.fail(span, message)
+            }
+        }
     }
 
     fn expr(&mut self, e: &HirExpr) -> Eval<Image> {
@@ -653,7 +778,7 @@ impl Machine<'_> {
         self.demand(e.ty, e.span)?;
         let size = self.size(e.ty);
         Ok(match &e.kind {
-            HirExprKind::Unit => Image::zero(size),
+            HirExprKind::Unit => Image::unset(size),
             HirExprKind::IntLit(v) => Image::number(*v as u128, size),
             HirExprKind::FloatLit(v) => Self::of_float(*v, size),
             HirExprKind::BoolLit(v) => Image::number(u128::from(*v), size),
@@ -671,9 +796,10 @@ impl Machine<'_> {
             HirExprKind::ByteStrLit(bytes) => self.text(e, bytes),
             HirExprKind::Local(id) => {
                 let memory = self.local(*id);
-                self.memory.get(memory).image.clone()
+                self.memory[memory].image.clone()
             }
-            HirExprKind::Field { base, field_idx } if !base.is_place() => {
+            HirExprKind::Value(object) => self.memory.import(&object.data),
+            HirExprKind::Field { base, field_idx } if !base.is_place() && !is_value(base) => {
                 let offset = self.sema.types.field_offset(base.ty, *field_idx);
                 self.expr(base)?.part(offset as usize, size)
             }
@@ -684,17 +810,18 @@ impl Machine<'_> {
             | HirExprKind::Unary {
                 op: UnaryOp::Deref, ..
             } => {
-                let place = self.place(e)?;
-                self.load(place.address, size, e.span)?
+                let place = self.place(e, false)?;
+                let value = self.load(place.address, size, e.span)?;
+                if self.sema.types.is_uninhabited(e.ty) {
+                    self.check_valid(&value, e.ty, e.span)?;
+                }
+                value
             }
             HirExprKind::FnRef(id) if size == WORD => Image::address(Address::of(Base::Fn(*id))),
             HirExprKind::ExternFnRef(id) if size == WORD => {
                 Image::address(Address::of(Base::ExternFn(*id)))
             }
-            HirExprKind::FnRef(_) | HirExprKind::ExternFnRef(_) => Image::zero(size),
-            HirExprKind::ConstBytes(data) => {
-                self.memory.import(&data.bytes, &data.relocs).resized(size)
-            }
+            HirExprKind::FnRef(_) | HirExprKind::ExternFnRef(_) => Image::unset(size),
             HirExprKind::CallerLocation => self.caller_location(e.span)?,
             HirExprKind::Block { label_id, block } => match (self.block(block), label_id) {
                 (Err(Stop::Break(label, value)), Some(own)) if label == *own => value,
@@ -707,20 +834,19 @@ impl Machine<'_> {
             } => match (self.truth(cond)?, else_expr) {
                 (true, _) => self.block(then_blk)?,
                 (false, Some(other)) => self.expr(other)?,
-                (false, None) => Image::zero(size),
+                (false, None) => Image::unset(size),
             },
             HirExprKind::Match(m) => self.match_expr(m, e.span)?,
             HirExprKind::Let(l) => {
-                let place = self.place_of(&l.scrutinee, false)?;
-                let matches = self.matches(&l.pat, &place)?;
+                let place = self.scrutinee(&l.scrutinee, &[&l.pat])?;
+                let matches = self.matches(&l.pat, place)?;
                 if matches {
                     self.block(&l.then)?;
                 }
                 Image::number(u128::from(matches), size)
             }
-            HirExprKind::Scope(e) | HirExprKind::Extended(e) | HirExprKind::Move(e) => {
-                self.expr(e)?
-            }
+            HirExprKind::Scope(e) => self.scoped(|machine| machine.expr(e))?,
+            HirExprKind::Extended(e) | HirExprKind::Move(e) => self.expr(e)?,
             HirExprKind::Then(t) => {
                 let value = self.expr(&t.value)?;
                 self.block(&t.last)?;
@@ -754,18 +880,18 @@ impl Machine<'_> {
             HirExprKind::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs, e)?,
             HirExprKind::Assign { lhs, rhs } => {
                 let value = self.expr(rhs)?;
-                let place = self.place(lhs)?;
+                let place = self.place(lhs, true)?;
                 self.store(place.address, &value, e.span)?;
-                Image::zero(size)
+                Image::unset(size)
             }
             HirExprKind::CompoundAssign { op, lhs, rhs } => {
                 let right = self.expr(rhs)?;
-                let place = self.place(lhs)?;
+                let place = self.place(lhs, true)?;
                 let left = self.load(place.address, self.size(lhs.ty), e.span)?;
                 let types = (lhs.ty, rhs.ty, lhs.ty);
                 let value = self.operate(*op, &left, &right, types, e.span)?;
                 self.store(place.address, &value, e.span)?;
-                Image::zero(size)
+                Image::unset(size)
             }
             HirExprKind::Cast { expr } => {
                 let value = self.expr(expr)?;
@@ -782,20 +908,22 @@ impl Machine<'_> {
             HirExprKind::CallIndirect(call) => {
                 let callee = self.expr(&call.callee)?;
                 let args = self.values(&call.args)?;
-                self.call_address(callee.address_at(0), args, size, e.span)?
+                let callee = self.address(&callee, 0, e.span)?;
+                self.call_address(callee, args, size, e.span)?
             }
             HirExprKind::DynMethodCall(call) => {
                 let receiver = self.expr(&call.receiver)?;
-                let place = Place::behind(&receiver.part(0, 2 * WORD));
-                let mut args = alloc::vec![Image::address(place.address)];
+                let object = self.address(&receiver, 0, e.span)?;
+                let vtable = self.address(&receiver, WORD, e.span)?;
+                if !matches!(vtable.base, Some(Base::Vtable(_))) {
+                    return self.fail(e.span, "the vtable pointer does not point to a vtable");
+                }
+                let mut args = alloc::vec![Image::address(object)];
                 args.extend(self.values(&call.args)?);
                 let method = 3 + call.slot as u64;
-                let Some(vtable) = &place.meta else {
-                    return self.fail(e.span, "the receiver has no vtable");
-                };
-                let at = vtable.address_at(0).plus(method * WORD as u64);
-                let callee = self.load(at, WORD, e.span)?;
-                self.call_address(callee.address_at(0), args, size, e.span)?
+                let callee = self.load(vtable.plus(method * WORD as u64), WORD, e.span)?;
+                let callee = self.address(&callee, 0, e.span)?;
+                self.call_address(callee, args, size, e.span)?
             }
             HirExprKind::UnsizeToDyn { expr, vtable } => {
                 let mut value = self.expr(expr)?.resized(2 * WORD);
@@ -805,7 +933,8 @@ impl Machine<'_> {
             }
             HirExprKind::DynUpcast { expr, vtable_slot } => {
                 let mut value = self.expr(expr)?;
-                let at = value.address_at(WORD).plus((*vtable_slot * WORD) as u64);
+                let vtable = self.address(&value, WORD, e.span)?;
+                let at = vtable.plus((*vtable_slot * WORD) as u64);
                 let vtable = self.load(at, WORD, e.span)?;
                 value.put(WORD, &vtable);
                 value
@@ -835,7 +964,7 @@ impl Machine<'_> {
                     TypeKind::Tuple(t) => t.offsets.clone(),
                     _ => Vec::new(),
                 };
-                let mut value = Image::zero(size);
+                let mut value = Image::unset(size);
                 for (elem, offset) in elems.iter().zip(offsets) {
                     let part = self.expr(elem)?;
                     value.put(offset as usize, &part);
@@ -843,7 +972,7 @@ impl Machine<'_> {
                 value
             }
             HirExprKind::ArrayInit(elems) => {
-                let mut value = Image::zero(size);
+                let mut value = Image::unset(size);
                 let mut at = 0;
                 for elem in elems {
                     let part = self.expr(elem)?;
@@ -868,17 +997,20 @@ impl Machine<'_> {
                 value
             }
             HirExprKind::PtrWrite { dst, val, .. } => {
-                let at = self.expr(dst)?.address_at(0);
+                let at = self.expr(dst)?;
+                let at = self.address(&at, 0, e.span)?;
                 let value = self.expr(val)?;
                 self.store(at, &value, e.span)?;
-                Image::zero(size)
+                Image::unset(size)
             }
             HirExprKind::SliceLen(pointer) => self.expr(pointer)?.part(WORD, WORD),
             HirExprKind::SlicePtr(pointer) => self.expr(pointer)?.part(0, WORD),
             HirExprKind::Discriminant(pointer) => {
-                let place = Place::behind(&self.expr(pointer)?);
+                let value = self.expr(pointer)?;
                 let ty = self.sema.types.deref_inner(pointer.ty);
-                self.discriminant_at(&place, ty.unwrap_or(pointer.ty), size, e.span)?
+                let ty = ty.unwrap_or(pointer.ty);
+                let place = self.behind(&value, ty, e.span)?;
+                self.discriminant_at(place, ty, size, e.span)?
             }
             HirExprKind::BuiltinInt { op, lhs, rhs } => {
                 self.builtin_int(*op, lhs, rhs.as_deref(), e)?
@@ -898,7 +1030,7 @@ impl Machine<'_> {
             }
             HirExprKind::DropDyn(ptr) => {
                 self.expr(ptr)?;
-                Image::zero(size)
+                Image::unset(size)
             }
             HirExprKind::Panic(message) => return self.fail(e.span, message.clone()),
             HirExprKind::Atomic { .. } | HirExprKind::CompilerFence | HirExprKind::SpinLoop => {
@@ -921,15 +1053,16 @@ impl Machine<'_> {
 
     /// The pointer to the text of a literal, with its length if the pointer is wide.
     fn text(&mut self, e: &HirExpr, bytes: &[u8]) -> Image {
-        let place = Place {
-            address: self.literal(e, bytes),
-            meta: Some(Image::number(bytes.len() as u128, WORD)),
-        };
         // An array has the bytes themselves.
-        match self.sema.types.get(e.ty) {
-            TypeKind::Array { .. } => Image::bytes(bytes.to_vec()),
-            _ => place.pointer(self.is_wide(e.ty)),
+        if matches!(self.sema.types.get(e.ty), TypeKind::Array { .. }) {
+            return Image::bytes(bytes.to_vec());
         }
+        let address = self.literal(e, bytes);
+        let meta = match self.is_wide(e.ty) {
+            true => Meta::Length(bytes.len() as u64),
+            false => Meta::None,
+        };
+        Place { address, meta }.pointer()
     }
 
     fn field_offsets(&self, ty: TypeId) -> Vec<u64> {
@@ -947,7 +1080,7 @@ impl Machine<'_> {
         offsets: &[u64],
         size: usize,
     ) -> Eval<Image> {
-        let mut value = Image::zero(size);
+        let mut value = Image::unset(size);
         for (index, field) in fields {
             let part = self.expr(field)?;
             let Some(&offset) = offsets.get(*index) else {
@@ -966,14 +1099,7 @@ impl Machine<'_> {
         if size > MAX_MEMORY {
             return self.fail(span, "constant evaluation needs too much memory");
         }
-        if elem.bases().is_empty() {
-            return Ok(Image::bytes(elem.as_bytes().repeat(count)));
-        }
-        let mut value = Image::zero(size);
-        for i in 0..count {
-            value.put(i * elem.len(), elem);
-        }
-        Ok(value)
+        Ok(elem.repeated(count))
     }
 
     fn caller_location(&mut self, span: Span) -> Eval<Image> {
@@ -984,7 +1110,11 @@ impl Machine<'_> {
             // The last parameter.
             let last = self.sema.fn_sigs[id.0 as usize].params.len() - 1;
             let memory = self.local(LocalId(last as u32));
-            return Ok(self.memory.get(memory).image.clone());
+            return Ok(self.memory[memory].image.clone());
+        }
+        if let Some(object) = self.locations.get(&span) {
+            let memory = self.memory.object(object);
+            return Ok(Image::address(Address::of(Base::Memory(memory))));
         }
         let (Some(ty), Some((source, line, column))) =
             (self.sema.location_ty(), self.sema.sources.location(span))
@@ -992,9 +1122,10 @@ impl Machine<'_> {
             return self.fail(span, "the place of the call is not known");
         };
         let types = &self.sema.types;
-        let data = HirConstBytes::location(types, ty, &source.name, line, column);
-        let image = self.memory.import(&data.bytes, &data.relocs);
-        Ok(Image::address(self.temporary(image, ty, false)))
+        let object = HirObject::location(types, ty, &source.name, line, column);
+        let memory = self.memory.object(&object);
+        self.locations.insert(span, object);
+        Ok(Image::address(Address::of(Base::Memory(memory))))
     }
 
     // Operators
@@ -1011,12 +1142,11 @@ impl Machine<'_> {
             | UnaryOp::RawAddrOfConst
             | UnaryOp::RawAddrOfMut => {
                 let is_mutable = matches!(op, UnaryOp::AddrOfMut | UnaryOp::RawAddrOfMut);
-                let place = self.place_of(operand, is_mutable)?;
-                return Ok(place.pointer(self.is_wide(e.ty)));
+                return Ok(self.place_of(operand, is_mutable)?.pointer());
             }
             UnaryOp::Deref => {
-                let pointer = self.expr(operand)?;
-                return self.load(pointer.address_at(0), size, e.span);
+                let place = self.place(e, false)?;
+                return self.load(place.address, size, e.span);
             }
             UnaryOp::Neg | UnaryOp::Not => {}
         }
@@ -1039,7 +1169,7 @@ impl Machine<'_> {
                 Image::number(negated as u128, size)
             }
             (UnaryOp::Not, Some(Scalar::Bool)) => {
-                Image::number(u128::from(self.number(&value, e.span)? == 0), size)
+                Image::number(u128::from(!self.truth_of(&value, e.span)?), size)
             }
             (UnaryOp::Not, Some(Scalar::Int(kind))) => {
                 let n = self.integer(&value, kind, e.span)?;
@@ -1075,8 +1205,7 @@ impl Machine<'_> {
         let (lhs, rhs, result) = types;
         let size = self.size(result);
         let truth = |b: bool| Image::number(u128::from(b), 1);
-        let has_address = !left.bases().is_empty() || !right.bases().is_empty();
-        if has_address || left.len() > 16 {
+        if !left.is_plain() || !right.is_plain() || left.len() > 16 {
             return self.operate_on_addresses(op, left, right, size, span);
         }
         let Some(scalar) = Scalar::of(&self.sema.types, lhs) else {
@@ -1163,15 +1292,31 @@ impl Machine<'_> {
         span: Span,
     ) -> Eval<Image> {
         let truth = |b: bool| Ok(Image::number(u128::from(b), 1));
-        match op {
-            BinOpKind::Eq => return truth(left == right),
-            BinOpKind::Ne => return truth(left != right),
-            _ => {}
+        for value in [left, right] {
+            let why = value.plain(0, value.len()).err();
+            if let Some(why) = why.filter(|&why| why != Unreadable::Address) {
+                return self.fail(span, why.message());
+            }
         }
         if left.len() != WORD || right.len() != WORD {
-            return self.unsupported("this operator", span);
+            return match op {
+                BinOpKind::Eq => truth(left == right),
+                BinOpKind::Ne => truth(left != right),
+                _ => self.unsupported("this operator", span),
+            };
         }
-        let (a, b) = (left.address_at(0), right.address_at(0));
+        let (a, b) = (self.address(left, 0, span)?, self.address(right, 0, span)?);
+        let is_null = |x: Address| (x.base, x.offset) == (None, 0);
+        let is_open = |x, y| is_null(x) && !is_null(y) && self.can_be_null(y);
+        if is_open(a, b) || is_open(b, a) {
+            let message = "null-ness of this pointer cannot be determined in const context";
+            return self.fail(span, message);
+        }
+        match op {
+            BinOpKind::Eq => return truth(a == b),
+            BinOpKind::Ne => return truth(a != b),
+            _ => {}
+        }
         if a.base == b.base {
             if let Some(b) = scalar::holds(op, Some(a.offset.cmp(&b.offset))) {
                 return truth(b);
@@ -1195,16 +1340,16 @@ impl Machine<'_> {
                 if mask.wrapping_add(1).is_power_of_two() && mask < align {
                     return Ok(Image::number((a.offset & mask).into(), size));
                 }
-                return self.fail(span, "a constant uses an address as a number");
+                return self.fail(span, Unreadable::Address.message());
             }
-            _ => return self.fail(span, "a constant uses an address as a number"),
+            _ => return self.fail(span, Unreadable::Address.message()),
         };
         Ok(Image::address(moved))
     }
 
     fn align_of_base(&self, base: Base) -> u64 {
         let align = match base {
-            Base::Memory(index) => self.memory.get(index).align,
+            Base::Memory(id) => self.memory.get(id).map_or(1, |allocation| allocation.align),
             Base::Global(id) => {
                 let ty = self.sema.globals[id.0 as usize].ty;
                 self.sema.types.align_of(ty)
@@ -1229,12 +1374,19 @@ impl Machine<'_> {
             None => Image::zero(size.min(16)),
         };
         let binary = match op {
-            BuiltinIntOp::WrappingAdd => Some(BinOpKind::Add),
-            BuiltinIntOp::WrappingSub => Some(BinOpKind::Sub),
+            BuiltinIntOp::WrappingAdd | BuiltinIntOp::OffsetAdd => Some(BinOpKind::Add),
+            BuiltinIntOp::WrappingSub | BuiltinIntOp::OffsetSub => Some(BinOpKind::Sub),
             _ => None,
         };
+        if matches!(op, BuiltinIntOp::OffsetAdd | BuiltinIntOp::OffsetSub) {
+            let (from, by) = (
+                self.address(&left, 0, e.span)?,
+                self.number(&right, e.span)?,
+            );
+            self.check_offset(from, by as i64, op == BuiltinIntOp::OffsetSub, e.span)?;
+        }
         if let Some(binary) = binary
-            && !(left.bases().is_empty() && right.bases().is_empty())
+            && !(left.is_plain() && right.is_plain())
         {
             return self.operate_on_addresses(binary, &left, &right, size, e.span);
         }
@@ -1245,6 +1397,35 @@ impl Machine<'_> {
         let b = self.integer(&right, right_kind, e.span)?;
         let value = scalar::builtin_int(op, kind, a, b);
         Ok(Image::number(value as u128, size))
+    }
+
+    /// An error unless the address can move by `by` bytes without leaving what it belongs to.
+    fn check_offset(&self, from: Address, by: i64, is_back: bool, span: Span) -> Eval<()> {
+        let to = match is_back {
+            true => from.offset.wrapping_sub(by as u64),
+            false => from.offset.wrapping_add(by as u64),
+        };
+        let size = from.base.map(|base| self.size_of_base(base));
+        let found = match size {
+            _ if by == 0 => return Ok(()),
+            // An extern static, of which no more is known.
+            Some(None) => return Ok(()),
+            Some(Some(size)) if from.offset.max(to) <= size as u64 => return Ok(()),
+            Some(Some(size)) => format!(
+                "a pointer at the offset {} of an allocation of {}",
+                from.offset as i64,
+                bytes(size)
+            ),
+            None => self.show_address(from),
+        };
+        let by = if is_back { by.wrapping_neg() } else { by };
+        let sign = if by < 0 { "-" } else { "" };
+        let by = bytes(by.unsigned_abs() as usize);
+        let message = format!(
+            "in-bounds pointer arithmetic failed: attempting to offset pointer by {sign}{by}, but \
+             got {found}"
+        );
+        self.fail(span, message)
     }
 
     fn cast(&mut self, value: Image, from: TypeId, to: TypeId, span: Span) -> Eval<Image> {
@@ -1258,16 +1439,13 @@ impl Machine<'_> {
         let types = &self.sema.types;
         if matches!(types.get(from), TypeKind::Enum(_)) {
             let place = Place::thin(self.temporary(value, from, false));
-            return self.discriminant_at(&place, from, size, span);
+            return self.discriminant_at(place, from, size, span);
         }
         let (Some(source), Some(target)) = (Scalar::of(types, from), Scalar::of(types, to)) else {
             return Ok(value.resized(size));
         };
-        if !value.bases().is_empty() {
-            return match size {
-                WORD => Ok(value),
-                _ => self.fail(span, "a constant uses an address as a number"),
-            };
+        if size == WORD && value.as_number() == Err(Unreadable::Address) {
+            return Ok(value);
         }
         Ok(match (source, target) {
             (Scalar::Float(_), Scalar::Float(_)) => {
@@ -1303,12 +1481,25 @@ impl Machine<'_> {
         })
     }
 
-    fn export(&mut self, value: &Image) -> Data {
-        let (bytes, relocs) = self.memory.export(value, &mut HashMap::default());
-        Data { bytes, relocs }
+    fn export(&self, value: &Image, span: Span) -> Eval<HirData> {
+        let what = match self.sema.constants.is_of_static() {
+            true => "static",
+            false => "constant",
+        };
+        self.memory.export(value).or_else(|why| match why {
+            NotFinal::Dangling => self.fail(
+                span,
+                format!("encountered dangling pointer in final value of {what}"),
+            ),
+            NotFinal::Parts => self.fail(
+                span,
+                format!("encountered partial pointer in final value of {what}"),
+            ),
+            NotFinal::Endless => self.unsupported("a pointer to itself", span),
+        })
     }
 
-    fn has(&mut self, quality: Quality, ty: TypeId, place: &Place, span: Span) -> Eval<bool> {
+    fn has(&mut self, quality: Quality, ty: TypeId, place: Place, span: Span) -> Eval<bool> {
         let sema = &mut *self.sema;
         let (of_values, of_type) = match quality {
             Quality::Changes => (
@@ -1343,7 +1534,7 @@ impl Machine<'_> {
             _ => return Ok(true),
         };
         for (offset, ty) in parts {
-            if self.has(quality, ty, &place.plus(offset), span)? {
+            if self.has(quality, ty, self.part(place, offset, ty), span)? {
                 return Ok(true);
             }
         }
@@ -1352,12 +1543,16 @@ impl Machine<'_> {
 
     // Enums and patterns
 
-    fn variant_at(&mut self, en: &EnumType, place: &Place, span: Span) -> Eval<usize> {
+    fn variant_at(&mut self, en: &EnumType, place: Place, span: Span) -> Eval<usize> {
         let bits = match en.tag_place() {
             None => Some(0),
             Some((offset, kind)) => {
                 let at = place.address.plus(offset);
-                self.load(at, kind.bytes() as usize, span)?.as_number()
+                let tag = self.load(at, kind.bytes() as usize, span)?;
+                match tag.as_number() {
+                    Err(Unreadable::Address) => None,
+                    _ => Some(self.number(&tag, span)?),
+                }
             }
         };
         match en.variant_with(bits) {
@@ -1369,7 +1564,7 @@ impl Machine<'_> {
     /// The discriminant of the enum at `place` as a number of `size` bytes.
     fn discriminant_at(
         &mut self,
-        place: &Place,
+        place: Place,
         ty: TypeId,
         size: usize,
         span: Span,
@@ -1385,9 +1580,10 @@ impl Machine<'_> {
     }
 
     fn match_expr(&mut self, m: &HirMatch, span: Span) -> Eval<Image> {
-        let place = self.place_of(&m.scrutinee, false)?;
+        let pats: Vec<&HirPat> = m.arms.iter().map(|arm| &arm.pat).collect();
+        let place = self.scrutinee(&m.scrutinee, &pats)?;
         for arm in &m.arms {
-            if !self.matches(&arm.pat, &place)? {
+            if !self.matches(&arm.pat, place)? {
                 continue;
             }
             if let Some(guard) = &arm.guard
@@ -1398,8 +1594,8 @@ impl Machine<'_> {
             for (seen, value) in arm.pat.clone().take_guarded() {
                 let ty = self.frame().types[value.0 as usize];
                 let (size, seen) = (self.size(ty), self.local(seen));
-                let part = Place::behind(&self.memory.get_mut(seen).image);
-                let part = self.load(part.address, size, arm.span)?;
+                let part = self.address(&self.memory[seen].image, 0, arm.span)?;
+                let part = self.load(part, size, arm.span)?;
                 self.set_local(value, part);
             }
             return self.expr(&arm.body);
@@ -1408,14 +1604,14 @@ impl Machine<'_> {
     }
 
     /// Whether the value at `place` matches. Its parts are bound as they are found.
-    fn matches(&mut self, pat: &HirPat, place: &Place) -> Eval<bool> {
+    fn matches(&mut self, pat: &HirPat, place: Place) -> Eval<bool> {
         self.step(pat.span)?;
         let (size, span) = (self.size(pat.ty), pat.span);
         Ok(match &pat.kind {
             HirPatKind::Wildcard => true,
             HirPatKind::Binding { local, by, subpat } => {
                 let value = if by.is_ref() {
-                    place.pointer(place.meta.is_some())
+                    place.pointer()
                 } else {
                     self.load(place.address, size, span)?
                 };
@@ -1426,10 +1622,12 @@ impl Machine<'_> {
                 }
             }
             HirPatKind::IntLit(n) => {
-                self.load(place.address, size, span)? == Image::number(*n as u128, size)
+                let value = self.load(place.address, size, span)?;
+                self.is_number(&value, *n as u128, span)?
             }
             HirPatKind::BoolLit(b) => {
-                self.load(place.address, size, span)? == Image::number(u128::from(*b), size)
+                let value = self.load(place.address, size, span)?;
+                self.truth_of(&value, span)? == *b
             }
             HirPatKind::FloatLit(f) => {
                 let value = self.load(place.address, size, span)?;
@@ -1482,12 +1680,13 @@ impl Machine<'_> {
             HirPatKind::Slice(slice) => self.slice_matches(slice, pat, place)?,
             HirPatKind::Deref(inner) => {
                 let pointer = self.load(place.address, size, span)?;
-                self.matches(inner, &Place::behind(&pointer))?
+                let target = self.behind(&pointer, inner.ty, span)?;
+                self.matches(inner, target)?
             }
             HirPatKind::Overloaded { deref, pat } => {
-                let reference = place.pointer(place.meta.is_some());
-                let target = self.call(*deref, alloc::vec![reference], span)?;
-                self.matches(pat, &Place::behind(&target))?
+                let target = self.call(*deref, alloc::vec![place.pointer()], span)?;
+                let target = self.behind(&target, pat.ty, span)?;
+                self.matches(pat, target)?
             }
             HirPatKind::Or(pats) => {
                 for pat in pats {
@@ -1503,61 +1702,53 @@ impl Machine<'_> {
     fn parts_match(
         &mut self,
         parts: &[(usize, HirPat)],
-        place: &Place,
+        place: Place,
         offset: impl Fn(usize) -> u64,
     ) -> Eval<bool> {
         for (index, part) in parts {
-            let mut at = place.plus(offset(*index));
-            if !self.sema.types.is_unsized(part.ty) {
-                at.meta = None;
-            }
-            if !self.matches(part, &at)? {
+            if !self.matches(part, self.part(place, offset(*index), part.ty))? {
                 return Ok(false);
             }
         }
         Ok(true)
     }
 
-    fn slice_matches(&mut self, slice: &HirSlicePat, pat: &HirPat, place: &Place) -> Eval<bool> {
-        let (place, elem) = match *self.sema.types.get(pat.ty) {
-            TypeKind::Array { elem, len } => {
-                let meta = Some(Image::number(len.into(), WORD));
-                let address = place.address;
-                (Place { address, meta }, elem)
+    fn slice_matches(&mut self, slice: &HirSlicePat, pat: &HirPat, place: Place) -> Eval<bool> {
+        let (ty, span) = (pat.ty, pat.span);
+        let (place, ty) = match self.sema.types.deref_inner(ty) {
+            Some(inner) => {
+                let pointer = self.load(place.address, self.size(ty), span)?;
+                (self.behind(&pointer, inner, span)?, inner)
             }
-            TypeKind::Slice(elem) => (place.clone(), elem),
-            // A reference to the slice.
-            _ => {
-                let pointer = self.load(place.address, self.size(pat.ty), pat.span)?;
-                let elem = self.sema.types.fat_ptr_elem(pat.ty).unwrap_or(TY_U8);
-                (Place::behind(&pointer), elem)
-            }
+            None => (place, ty),
         };
-        let (len, elem) = (place.len() as usize, self.size(elem) as u64);
+        let (elements, len, elem) = self.elements_at(place, ty, span)?;
+        let (len, elem) = (len as usize, self.size(elem) as u64);
         let ends = slice.prefix.len() + slice.suffix.len();
         if len < ends || len > ends && slice.rest == HirRest::Absent {
             return Ok(false);
         }
-        let at = |i: usize| Place::thin(place.address.plus(i as u64 * elem));
+        let at = |i: usize| Place::thin(elements.plus(i as u64 * elem));
         for (i, part) in slice.prefix.iter().enumerate() {
-            if !self.matches(part, &at(i))? {
+            if !self.matches(part, at(i))? {
                 return Ok(false);
             }
         }
         let after = len - slice.suffix.len();
         for (i, part) in slice.suffix.iter().enumerate() {
-            if !self.matches(part, &at(after + i))? {
+            if !self.matches(part, at(after + i))? {
                 return Ok(false);
             }
         }
         if let HirRest::Named { local, by } = slice.rest {
-            let count = (after - slice.prefix.len()) as u128;
             let mut middle = at(slice.prefix.len());
-            middle.meta = Some(Image::number(count, WORD));
             let ty = self.frame().types[local.0 as usize];
+            if self.is_wide(ty) {
+                middle.meta = Meta::Length((after - slice.prefix.len()) as u64);
+            }
             let value = match by.is_ref() {
-                true => middle.pointer(self.is_wide(ty)),
-                false => self.load(middle.address, self.size(ty), pat.span)?,
+                true => middle.pointer(),
+                false => self.load(middle.address, self.size(ty), span)?,
             };
             self.set_local(local, value);
         }
@@ -1565,19 +1756,25 @@ impl Machine<'_> {
     }
 
     /// Whether a string, an array of bytes, or a reference to one has these bytes.
-    fn has_text(&mut self, ty: TypeId, place: &Place, text: &[u8], span: Span) -> Eval<bool> {
-        let place = match self.sema.types.get(ty) {
-            TypeKind::Str | TypeKind::Slice(_) | TypeKind::Array { .. } => place.clone(),
-            _ => {
+    fn has_text(&mut self, ty: TypeId, place: Place, text: &[u8], span: Span) -> Eval<bool> {
+        let place = match self.sema.types.deref_inner(ty) {
+            Some(inner) => {
                 let pointer = self.load(place.address, self.size(ty), span)?;
-                Place::behind(&pointer)
+                self.behind(&pointer, inner, span)?
             }
+            None => place,
         };
-        if place.meta.is_some() && place.len() != text.len() as u64 {
+        if matches!(place.meta, Meta::Length(len) if len != text.len() as u64) {
             return Ok(false);
         }
         let found = self.load(place.address, text.len(), span)?;
-        Ok(found.as_bytes() == text)
+        Ok(self.text_of(&found, span)? == text)
+    }
+
+    /// The bytes of a value that has no addresses.
+    fn text_of<'v>(&self, value: &'v Image, span: Span) -> Eval<&'v [u8]> {
+        let bytes = value.plain(0, value.len());
+        bytes.or_else(|why| self.fail(span, why.message()))
     }
 
     // Calls
@@ -1590,6 +1787,8 @@ impl Machine<'_> {
             Callee::Panic { is_text: false }
         } else if self.sema.is_library_fn(id, "rt", "begin_panic") {
             Callee::Panic { is_text: true }
+        } else if self.sema.is_library_fn(id, "intrinsics", "assume") {
+            Callee::Assume
         } else if let Some(body) = self.sema.constant_function(id)? {
             Callee::Body(body)
         } else {
@@ -1616,6 +1815,12 @@ impl Machine<'_> {
     fn run(&mut self, id: FnId, args: Vec<Image>, span: Span) -> Eval<Image> {
         let body = match self.callee(id, span)? {
             Callee::Body(body) => body,
+            Callee::Assume => {
+                return match self.truth_of(&args[0], span)? {
+                    true => Ok(Image::default()),
+                    false => self.fail(span, "`assume` called with `false`"),
+                };
+            }
             Callee::Panic { is_text } => {
                 let of = self.sema.fn_sigs[id.0 as usize].params[0];
                 let is_str = matches!(self.sema.types.get(of), TypeKind::Ref { inner: TY_STR, .. });
@@ -1674,26 +1879,29 @@ impl Machine<'_> {
         span: Span,
     ) -> Eval<Image> {
         let name = self.sema.extern_fns[id.0 as usize].link_name.clone();
-        let address = |i: usize| args[i].address_at(0);
         match (name.as_str(), args.len()) {
             ("memcmp" | "bcmp", 3) => {
                 let len = self.number(&args[2], span)? as usize;
-                let a = self.load(address(0), len, span)?;
-                let b = self.load(address(1), len, span)?;
-                let order = a.as_bytes().cmp(b.as_bytes()) as i32;
+                let a = self.address(&args[0], 0, span)?;
+                let b = self.address(&args[1], 0, span)?;
+                let (a, b) = (self.load(a, len, span)?, self.load(b, len, span)?);
+                let order = self.text_of(&a, span)?.cmp(self.text_of(&b, span)?) as i32;
                 Ok(Image::number(order as u32 as u128, size))
             }
             ("memcpy" | "memmove", 3) => {
                 let len = self.number(&args[2], span)? as usize;
-                let value = self.load(address(1), len, span)?;
-                self.store(address(0), &value, span)?;
+                let to = self.address(&args[0], 0, span)?;
+                let from = self.address(&args[1], 0, span)?;
+                let value = self.load(from, len, span)?;
+                self.store(to, &value, span)?;
                 Ok(args[0].clone())
             }
             ("memset", 3) => {
                 let len = self.number(&args[2], span)? as usize;
                 let byte = self.number(&args[1], span)? as u8;
+                let to = self.address(&args[0], 0, span)?;
                 let value = Image::bytes(alloc::vec![byte; len.min(MAX_MEMORY)]);
-                self.store(address(0), &value, span)?;
+                self.store(to, &value, span)?;
                 Ok(args[0].clone())
             }
             // The text of a panic is made with a `String`.
@@ -1704,20 +1912,31 @@ impl Machine<'_> {
             }
             ("realloc", 2) => {
                 let len = self.number(&args[1], span)? as usize;
+                let old = self.address(&args[0], 0, span)?;
+                let (id, _) = self.find(old, 0, span)?;
+                let value = self.memory[id].image.resized(len);
+                self.memory.release(id);
                 let memory = self.allocate(len, span)?;
-                let (old, _) = self.find(address(0), 0, span)?;
-                let old = self.memory.get(old).image.resized(len);
-                self.store(memory, &old, span)?;
+                self.store(memory, &value, span)?;
                 Ok(Image::address(memory))
             }
-            ("free", 1) => Ok(Image::zero(size)),
+            ("free", 1) => {
+                if let Some(Base::Memory(id)) = self.address(&args[0], 0, span)?.base {
+                    self.memory.release(id);
+                }
+                Ok(Image::unset(size))
+            }
             ("strlen", 1) => {
+                let text = self.address(&args[0], 0, span)?;
                 let mut len = 0u64;
-                while self.load(address(0).plus(len), 1, span)?.as_number() != Some(0) {
+                loop {
+                    let byte = self.load(text.plus(len), 1, span)?;
+                    if self.number(&byte, span)? == 0 {
+                        return Ok(Image::number(len.into(), size));
+                    }
                     self.round(span)?;
                     len += 1;
                 }
-                Ok(Image::number(len.into(), size))
             }
             _ => self.fail(
                 span,
@@ -1736,11 +1955,17 @@ impl Machine<'_> {
             Err(e) => Err(e.into()),
         };
         let text = text.and_then(|text| {
-            let text = Place::behind(&text);
-            self.load(text.address, text.len() as usize, span)
+            let text = self.behind(&text, TY_STR, span)?;
+            let len = match text.meta {
+                Meta::Length(len) => len as usize,
+                _ => 0,
+            };
+            let text = self.load(text.address, len, span)?;
+            let text = String::from_utf8_lossy(self.text_of(&text, span)?);
+            Ok(text.into_owned())
         });
         match text {
-            Ok(text) => String::from_utf8_lossy(text.as_bytes()).into_owned(),
+            Ok(text) => text,
             Err(Stop::Error(failure)) => {
                 let why = failure.error.message;
                 format!("with a message that cannot be shown: {why}")
@@ -1748,6 +1973,26 @@ impl Machine<'_> {
             Err(_) => "with a message that cannot be shown".into(),
         }
     }
+}
+
+/// Whether `e` is a constant, which is read where it is.
+fn is_value(e: &HirExpr) -> bool {
+    matches!(e.kind, HirExprKind::Value(_))
+}
+
+/// Whether the pattern makes references to parts of what it matches.
+fn refers_to_parts(pat: &HirPat) -> bool {
+    let mut found = false;
+    pat.walk(&mut |p| {
+        found |= match &p.kind {
+            HirPatKind::Binding { by, .. } => by.is_ref(),
+            HirPatKind::Slice(slice) => {
+                matches!(slice.rest, HirRest::Named { by, .. } if by.is_ref())
+            }
+            _ => false,
+        };
+    });
+    found
 }
 
 fn bytes(n: usize) -> String {

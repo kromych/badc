@@ -1325,7 +1325,7 @@ impl<'a> Lower<'a> {
             _ => None,
         });
         let owner = self.sema.traits[tr.trait_id.0 as usize].mod_id;
-        if let Some(feature) = declared.and_then(|(_, attrs)| unstable_feature(attrs))
+        if let Some(feature) = declared.and_then(|(_, attrs)| feature_of(attrs, "unstable"))
             && !(self.sema.crate_of(self.scope.mod_id)).can_use(&feature, self.sema.crate_of(owner))
             && self.sema.sources.origin(span) != Origin::Library
         {

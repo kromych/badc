@@ -589,6 +589,7 @@ pub mod sync {
         }
 
         #[inline]
+        #[rustc_const_unstable(feature = "const_atomic")]
         pub const fn fence(order: Ordering) {
             match order {
                 Ordering::Acquire => unsafe { __atomic_fence::<{ Ordering::Acquire as u8 }>() },
@@ -599,6 +600,7 @@ pub mod sync {
             }
         }
         #[inline]
+        #[rustc_const_unstable(feature = "const_atomic")]
         pub const fn compiler_fence(order: Ordering) {
             if let Ordering::Relaxed = order {
                 panic!("there is no such thing as a relaxed fence");
@@ -636,34 +638,42 @@ pub mod sync {
                     #[inline]
                     pub const fn as_ptr(&self) -> *mut $value { self.v.get() }
                     #[inline]
+                    #[rustc_const_unstable(feature = "const_atomic")]
                     pub const fn get_mut(&mut self) -> &mut $value { self.v.get_mut() }
                     #[inline]
+                    #[rustc_const_unstable(feature = "const_atomic")]
                     pub const fn from_mut(v: &mut $value) -> &mut Self {
                         unsafe { &mut *(v as *mut $value as *mut Self) }
                     }
                     #[inline]
+                    #[rustc_const_unstable(feature = "const_atomic")]
                     pub const fn get_mut_slice(this: &mut [Self]) -> &mut [$value] {
                         unsafe { &mut *(this as *mut [Self] as *mut [$value]) }
                     }
                     #[inline]
+                    #[rustc_const_unstable(feature = "const_atomic")]
                     pub const fn from_mut_slice(v: &mut [$value]) -> &mut [Self] {
                         unsafe { &mut *(v as *mut [$value] as *mut [Self]) }
                     }
                     #[inline]
                     pub const fn into_inner(self) -> $value { self.v.into_inner() }
                     #[inline]
+                    #[rustc_const_unstable(feature = "const_atomic")]
                     pub const fn load(&self, order: Ordering) -> $value {
                         unsafe { load(self.as_ptr(), order) }
                     }
                     #[inline]
+                    #[rustc_const_unstable(feature = "const_atomic")]
                     pub const fn store(&self, value: $value, order: Ordering) {
                         unsafe { store(self.as_ptr(), value, order) }
                     }
                     #[inline]
+                    #[rustc_const_unstable(feature = "const_atomic")]
                     pub const fn swap(&self, value: $value, order: Ordering) -> $value {
                         unsafe { swap(self.as_ptr(), value, order) }
                     }
                     #[inline]
+                    #[rustc_const_unstable(feature = "const_atomic")]
                     pub const fn compare_exchange(
                         &self,
                         current: $value,
@@ -676,6 +686,7 @@ pub mod sync {
                         if found == current { Result::Ok(found) } else { Result::Err(found) }
                     }
                     #[inline]
+                    #[rustc_const_unstable(feature = "const_atomic")]
                     pub const fn compare_exchange_weak(
                         &self,
                         current: $value,
@@ -686,6 +697,7 @@ pub mod sync {
                         self.compare_exchange(current, new, success, failure)
                     }
                     #[inline]
+                    #[rustc_const_unstable(feature = "const_atomic")]
                     pub const fn compare_and_swap(&self, current: $value, new: $value, order: Ordering) -> $value {
                         let failure = match order {
                             Ordering::Release => Ordering::Relaxed,
@@ -747,20 +759,25 @@ pub mod sync {
         atomic_type!([] AtomicBool(bool));
         impl AtomicBool {
             #[inline]
+            #[rustc_const_unstable(feature = "const_atomic")]
             pub const fn fetch_and(&self, value: bool, order: Ordering) -> bool {
                 unsafe { and(self.as_ptr(), value, order) }
             }
             #[inline]
+            #[rustc_const_unstable(feature = "const_atomic")]
             pub const fn fetch_or(&self, value: bool, order: Ordering) -> bool {
                 unsafe { or(self.as_ptr(), value, order) }
             }
             #[inline]
+            #[rustc_const_unstable(feature = "const_atomic")]
             pub const fn fetch_xor(&self, value: bool, order: Ordering) -> bool {
                 unsafe { xor(self.as_ptr(), value, order) }
             }
             #[inline]
+            #[rustc_const_unstable(feature = "const_atomic")]
             pub const fn fetch_not(&self, order: Ordering) -> bool { self.fetch_xor(true, order) }
             #[inline]
+            #[rustc_const_unstable(feature = "const_atomic")]
             pub const fn fetch_nand(&self, value: bool, order: Ordering) -> bool {
                 match value {
                     true => self.fetch_xor(true, order),
@@ -774,34 +791,42 @@ pub mod sync {
                 atomic_type!([] $name($int));
                 impl $name {
                     #[inline]
+                    #[rustc_const_unstable(feature = "const_atomic")]
                     pub const fn fetch_add(&self, value: $int, order: Ordering) -> $int {
                         unsafe { add(self.as_ptr(), value, order) }
                     }
                     #[inline]
+                    #[rustc_const_unstable(feature = "const_atomic")]
                     pub const fn fetch_sub(&self, value: $int, order: Ordering) -> $int {
                         unsafe { sub(self.as_ptr(), value, order) }
                     }
                     #[inline]
+                    #[rustc_const_unstable(feature = "const_atomic")]
                     pub const fn fetch_and(&self, value: $int, order: Ordering) -> $int {
                         unsafe { and(self.as_ptr(), value, order) }
                     }
                     #[inline]
+                    #[rustc_const_unstable(feature = "const_atomic")]
                     pub const fn fetch_or(&self, value: $int, order: Ordering) -> $int {
                         unsafe { or(self.as_ptr(), value, order) }
                     }
                     #[inline]
+                    #[rustc_const_unstable(feature = "const_atomic")]
                     pub const fn fetch_xor(&self, value: $int, order: Ordering) -> $int {
                         unsafe { xor(self.as_ptr(), value, order) }
                     }
                     #[inline]
+                    #[rustc_const_unstable(feature = "const_atomic")]
                     pub const fn fetch_nand(&self, value: $int, order: Ordering) -> $int {
                         retry!(self, order, |now| !(now & value))
                     }
                     #[inline]
+                    #[rustc_const_unstable(feature = "const_atomic")]
                     pub const fn fetch_max(&self, value: $int, order: Ordering) -> $int {
                         retry!(self, order, |now| if now > value { now } else { value })
                     }
                     #[inline]
+                    #[rustc_const_unstable(feature = "const_atomic")]
                     pub const fn fetch_min(&self, value: $int, order: Ordering) -> $int {
                         retry!(self, order, |now| if now < value { now } else { value })
                     }
@@ -828,31 +853,31 @@ pub mod sync {
             #[inline]
             const fn bits(&self) -> *mut usize { self.as_ptr() as *mut usize }
             #[inline]
-            pub const fn fetch_ptr_add(&self, count: usize, order: Ordering) -> *mut T {
+            pub fn fetch_ptr_add(&self, count: usize, order: Ordering) -> *mut T {
                 self.fetch_byte_add(count.wrapping_mul(crate::mem::size_of::<T>()), order)
             }
             #[inline]
-            pub const fn fetch_ptr_sub(&self, count: usize, order: Ordering) -> *mut T {
+            pub fn fetch_ptr_sub(&self, count: usize, order: Ordering) -> *mut T {
                 self.fetch_byte_sub(count.wrapping_mul(crate::mem::size_of::<T>()), order)
             }
             #[inline]
-            pub const fn fetch_byte_add(&self, count: usize, order: Ordering) -> *mut T {
+            pub fn fetch_byte_add(&self, count: usize, order: Ordering) -> *mut T {
                 unsafe { add(self.bits(), count, order) as *mut T }
             }
             #[inline]
-            pub const fn fetch_byte_sub(&self, count: usize, order: Ordering) -> *mut T {
+            pub fn fetch_byte_sub(&self, count: usize, order: Ordering) -> *mut T {
                 unsafe { sub(self.bits(), count, order) as *mut T }
             }
             #[inline]
-            pub const fn fetch_or(&self, bits: usize, order: Ordering) -> *mut T {
+            pub fn fetch_or(&self, bits: usize, order: Ordering) -> *mut T {
                 unsafe { or(self.bits(), bits, order) as *mut T }
             }
             #[inline]
-            pub const fn fetch_and(&self, bits: usize, order: Ordering) -> *mut T {
+            pub fn fetch_and(&self, bits: usize, order: Ordering) -> *mut T {
                 unsafe { and(self.bits(), bits, order) as *mut T }
             }
             #[inline]
-            pub const fn fetch_xor(&self, bits: usize, order: Ordering) -> *mut T {
+            pub fn fetch_xor(&self, bits: usize, order: Ordering) -> *mut T {
                 unsafe { xor(self.bits(), bits, order) as *mut T }
             }
         }

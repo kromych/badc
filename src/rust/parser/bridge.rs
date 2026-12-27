@@ -92,7 +92,8 @@ pub(super) struct Exchange<'p, 'a> {
 impl<'p, 'a> Exchange<'p, 'a> {
     pub fn new(parser: &'p Parser<'a>, site: CallSite) -> Self {
         let mut contexts = parser.env.contexts.borrow_mut();
-        let own = Expansion::new(&mut contexts, MacroId::fresh(), None, None).mark(site.context);
+        let krate = parser.env.crate_id();
+        let own = Expansion::new(&mut contexts, MacroId::fresh(), &krate, None).mark(site.context);
         let (call, mixed) = ((site.span, site.context), (site.span, own));
         Self {
             parser,

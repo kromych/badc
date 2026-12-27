@@ -106,16 +106,13 @@ impl Walk<'_> {
         }
     }
 
-    fn visit_relocs(&mut self, relocs: &[HirReloc]) {
-        for r in relocs {
-            match r {
-                HirReloc::Fn { target, .. } => self.function(*target),
-                HirReloc::Vtable { target, .. } => self.visit_vtable(*target),
-                HirReloc::Global { target, .. } => self.visit_global(*target),
-                HirReloc::Bytes { sub_relocs, .. } => self.visit_relocs(sub_relocs),
-                HirReloc::ExternFn { .. } => {}
-            }
-        }
+    fn visit_data(&mut self, data: &HirData) {
+        data.each_address(&mut |address| match address {
+            HirAddress::Fn(id) => self.function(*id),
+            HirAddress::Vtable(id) => self.visit_vtable(*id),
+            HirAddress::Global { id, .. } => self.visit_global(*id),
+            HirAddress::ExternFn(_) | HirAddress::Object { .. } => {}
+        });
     }
 
     fn visit_global(&mut self, id: GlobalId) {
@@ -125,8 +122,8 @@ impl Walk<'_> {
         let sema = self.sema;
         if let Some(global) = sema.globals.get(id.0 as usize) {
             self.visit_type(global.ty);
-            if let Some(HirGlobalInit::Bytes { relocs, .. }) = global.init() {
-                self.visit_relocs(relocs);
+            if let Some(HirGlobalInit::Value(object)) = global.init() {
+                self.visit_data(&object.data);
             }
         }
     }
@@ -159,7 +156,7 @@ impl Walk<'_> {
             HirExprKind::SizeOf(t) | HirExprKind::AlignOf(t) => self.visit_type(*t),
             HirExprKind::Global(gid) => self.visit_global(*gid),
             HirExprKind::FnRef(fid) => self.function(*fid),
-            HirExprKind::ConstBytes(cb) => self.visit_relocs(&cb.relocs),
+            HirExprKind::Value(object) => self.visit_data(&object.data),
             HirExprKind::CallDirect { callee, .. } => self.function(*callee),
             HirExprKind::UnsizeToDyn { vtable, .. } => self.visit_vtable(*vtable),
             HirExprKind::DynMethodCall(dmc) => {

@@ -35,7 +35,7 @@ impl Lowerer<'_> {
             return Ok(None);
         };
         match self.sema.const_value(def, &args) {
-            Ok((value, _)) => Ok(Some(self.sema.const_expr(&value, ty, span))),
+            Ok((value, _)) => Ok(Some(Sema::const_expr(&value, ty, span))),
             Err(_) if self.is_premature() => {
                 let value = self.sema.deferred((def, args), ty, span);
                 Ok(Some(hir(HirExprKind::Global(value), ty, span)))

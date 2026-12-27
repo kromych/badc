@@ -1617,6 +1617,7 @@ pub mod str {
             i
         }
 
+        #[rustc_const_unstable(feature = "const_index")]
         pub const fn get<I: SliceIndex<str>>(&self, index: I) -> Option<&I::Output> {
             index.get(self)
         }
@@ -1907,7 +1908,7 @@ pub mod str {
             if end <= self.len() { Some(crate::range::Range { start, end }) } else { None }
         }
 
-        pub const fn replace<P: Pattern>(&self, from: P, to: &str) -> String {
+        pub fn replace<P: Pattern>(&self, from: P, to: &str) -> String {
             self.replacen(from, to, usize::MAX)
         }
         pub fn replacen<P: Pattern>(&self, pat: P, to: &str, count: usize) -> String {

@@ -161,8 +161,8 @@ pub(super) fn builtin_int(op: BuiltinIntOp, kind: IntKind, a: i128, b: i128) -> 
     // The bits of the number alone.
     let low = a as u128 & (u128::MAX >> (128 - bits));
     let value = match op {
-        BuiltinIntOp::WrappingAdd => a.wrapping_add(b),
-        BuiltinIntOp::WrappingSub => a.wrapping_sub(b),
+        BuiltinIntOp::WrappingAdd | BuiltinIntOp::OffsetAdd => a.wrapping_add(b),
+        BuiltinIntOp::WrappingSub | BuiltinIntOp::OffsetSub => a.wrapping_sub(b),
         BuiltinIntOp::WrappingMul => a.wrapping_mul(b),
         BuiltinIntOp::SaturatingAdd | BuiltinIntOp::SaturatingSub => {
             return saturate(op == BuiltinIntOp::SaturatingAdd, kind, a, b);

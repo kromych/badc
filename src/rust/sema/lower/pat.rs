@@ -562,7 +562,7 @@ impl Lowerer<'_> {
         let mut end = |e: Option<&Expr>| -> Res<Option<ConstVal>> {
             let Some(e) = e else { return Ok(None) };
             let value = self.expr_to(e, ty)?;
-            self.sema.interpret(&[], &value).map(Some)
+            self.sema.interpret(&[], &value, e.span).map(Some)
         };
         let (lo, hi) = (end(lo)?, end(hi)?);
         // A range without an end includes the largest value.

@@ -366,9 +366,9 @@ pub fn legacy_const_positions(attrs: &[Attr]) -> Vec<usize> {
     positions.collect()
 }
 
-/// The feature in `#[unstable(feature = "name")]`.
-pub fn unstable_feature(attrs: &[Attr]) -> Option<alloc::rc::Rc<str>> {
-    let attr = attrs.iter().find(|a| a.path == ["unstable"])?;
+/// The feature in the attribute `name`, as in `#[unstable(feature = "name")]`.
+pub fn feature_of(attrs: &[Attr], name: &str) -> Option<alloc::rc::Rc<str>> {
+    let attr = attrs.iter().find(|a| a.path == [name])?;
     let AttrArgs::List(list) = &attr.args else {
         return None;
     };
@@ -986,6 +986,8 @@ pub struct FnDecl {
     pub body: Option<alloc::rc::Rc<Block>>,
     /// The feature that crates other than the library must turn on to use the function.
     pub unstable: Option<alloc::rc::Rc<str>>,
+    /// The same for its use in constants.
+    pub unstable_in_constants: Option<alloc::rc::Rc<str>>,
     pub span: Span,
 }
 

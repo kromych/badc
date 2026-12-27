@@ -116,10 +116,12 @@ pub mod any {
 
 
     #[rustc_intrinsic]
+    #[rustc_const_unstable(feature = "const_type_name")]
     pub const fn type_name<T: ?Sized>() -> &'static str {
         ""
     }
 
+    #[rustc_const_unstable(feature = "const_type_name")]
     pub const fn type_name_of_val<T: ?Sized>(_val: &T) -> &'static str {
         type_name::<T>()
     }

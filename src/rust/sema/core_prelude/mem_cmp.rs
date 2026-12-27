@@ -148,6 +148,7 @@ pub mod cmp {
             }
         }
         #[inline]
+        #[rustc_const_unstable(feature = "const_cmp")]
         pub const fn then_with<F: FnOnce() -> Ordering>(self, f: F) -> Ordering {
             match self {
                 Ordering::Equal => f(),
@@ -503,10 +504,12 @@ pub mod cmp {
     }
 
     #[inline]
+    #[rustc_const_unstable(feature = "const_cmp")]
     pub const fn min<T: Ord>(v1: T, v2: T) -> T { v1.min(v2) }
 
     /// `v2` if both are equal.
     #[inline]
+    #[rustc_const_unstable(feature = "const_cmp")]
     pub const fn max<T: Ord>(v1: T, v2: T) -> T { v1.max(v2) }
 
     #[inline]
@@ -547,6 +550,7 @@ pub mod cmp {
 
 pub mod mem {
     #[inline]
+    #[rustc_const_unstable(feature = "const_destruct")]
     pub const fn drop<T>(_x: T) {}
     #[inline]
     pub const fn forget<T>(t: T) {
@@ -595,6 +599,7 @@ pub mod mem {
     }
 
     #[inline]
+    #[rustc_const_unstable(feature = "const_default")]
     pub const fn take<T: crate::default::Default>(dest: &mut T) -> T {
         replace(dest, <T as crate::default::Default>::default())
     }
@@ -793,12 +798,14 @@ pub mod mem {
             slot.value
         }
         #[inline]
+        #[rustc_const_unstable(feature = "const_manually_drop_take")]
         pub const unsafe fn take(slot: &mut ManuallyDrop<T>) -> T {
             unsafe { crate::ptr::read(&slot.value) }
         }
     }
     impl<T: ?Sized> ManuallyDrop<T> {
         #[inline]
+        #[rustc_const_unstable(feature = "const_drop_in_place")]
         pub const unsafe fn drop(slot: &mut ManuallyDrop<T>) {
             unsafe { crate::ptr::drop_in_place(&mut slot.value) }
         }
@@ -881,6 +888,7 @@ pub mod mem {
         pub const unsafe fn assume_init_read(&self) -> T {
             unsafe { self.as_ptr().read() }
         }
+        #[rustc_const_unstable(feature = "const_drop_in_place")]
         pub const unsafe fn assume_init_drop(&mut self) {
             unsafe { crate::ptr::drop_in_place(self.as_mut_ptr()) }
         }
@@ -892,6 +900,7 @@ pub mod mem {
     }
     impl<T, F: crate::ops::FnOnce(T)> DropGuard<T, F> {
         #[inline]
+        #[rustc_const_unstable(feature = "const_drop_guard")]
         pub const fn new(inner: T, f: F) -> Self {
             DropGuard {
                 inner: ManuallyDrop::new(inner),
@@ -899,6 +908,7 @@ pub mod mem {
             }
         }
         #[inline]
+        #[rustc_const_unstable(feature = "const_drop_guard")]
         pub const fn dismiss(guard: Self) -> T {
             let mut guard = ManuallyDrop::new(guard);
             unsafe {
@@ -1020,6 +1030,7 @@ pub mod cell {
             }
         }
         #[inline]
+        #[rustc_const_unstable(feature = "const_cell_traits")]
         pub const fn set(&self, val: T) {
             self.replace(val);
         }
@@ -1039,6 +1050,7 @@ pub mod cell {
             unsafe { crate::ptr::swap(a, b) }
         }
         #[inline]
+        #[rustc_const_unstable(feature = "const_cell_traits")]
         pub const fn take(&self) -> T
         where
             T: crate::default::Default,
@@ -1056,6 +1068,7 @@ pub mod cell {
             unsafe { *self.value.get() }
         }
         #[inline]
+        #[rustc_const_unstable(feature = "const_cell_traits")]
         pub const fn update(&self, f: impl FnOnce(T) -> T) {
             self.set(f(self.get()));
         }
@@ -1191,6 +1204,7 @@ pub mod cell {
     }
     impl<'b, T: ?Sized> Ref<'b, T> {
         #[inline]
+        #[rustc_const_unstable(feature = "const_ref_cell")]
         pub const fn clone(orig: &Ref<'b, T>) -> Ref<'b, T> {
             Ref { value: orig.value, borrow: orig.borrow.clone() }
         }
@@ -1337,6 +1351,7 @@ pub mod cell {
         }
         #[inline]
         #[track_caller]
+        #[rustc_const_unstable(feature = "const_ref_cell")]
         pub const fn replace(&self, t: T) -> T {
             crate::mem::replace(&mut *self.borrow_mut(), t)
         }
@@ -1348,6 +1363,7 @@ pub mod cell {
             crate::mem::replace(&mut *dst, replacement)
         }
         #[inline]
+        #[rustc_const_unstable(feature = "const_ref_cell")]
         pub const fn swap(&self, other: &RefCell<T>) {
             crate::mem::swap(&mut *self.borrow_mut(), &mut *other.borrow_mut())
         }
@@ -1362,6 +1378,7 @@ pub mod cell {
     impl<T: ?Sized> RefCell<T> {
         #[inline]
         #[track_caller]
+        #[rustc_const_unstable(feature = "const_ref_cell")]
         pub const fn borrow(&self) -> Ref<'_, T> {
             match self.try_borrow() {
                 crate::result::Result::Ok(b) => b,
@@ -1369,6 +1386,7 @@ pub mod cell {
             }
         }
         #[inline]
+        #[rustc_const_unstable(feature = "const_ref_cell")]
         pub const fn try_borrow(&self) -> crate::result::Result<Ref<'_, T>, BorrowError> {
             match BorrowRef::new(&self.borrow) {
                 crate::option::Option::Some(borrow) => {
@@ -1379,6 +1397,7 @@ pub mod cell {
         }
         #[inline]
         #[track_caller]
+        #[rustc_const_unstable(feature = "const_ref_cell")]
         pub const fn borrow_mut(&self) -> RefMut<'_, T> {
             match self.try_borrow_mut() {
                 crate::result::Result::Ok(b) => b,
@@ -1386,6 +1405,7 @@ pub mod cell {
             }
         }
         #[inline]
+        #[rustc_const_unstable(feature = "const_ref_cell")]
         pub const fn try_borrow_mut(&self) -> crate::result::Result<RefMut<'_, T>, BorrowMutError> {
             match BorrowRefMut::new(&self.borrow) {
                 crate::option::Option::Some(borrow) => {
@@ -1395,6 +1415,7 @@ pub mod cell {
             }
         }
         #[inline]
+        #[rustc_const_unstable(feature = "const_ref_cell")]
         pub const unsafe fn try_borrow_unguarded(&self) -> crate::result::Result<&T, BorrowError> {
             if self.borrow.get() < 0 {
                 return crate::result::Result::Err(BorrowError {});
@@ -1402,10 +1423,12 @@ pub mod cell {
             crate::result::Result::Ok(unsafe { &*self.value.get() })
         }
         #[inline]
+        #[rustc_const_unstable(feature = "const_ref_cell")]
         pub const fn get_mut(&mut self) -> &mut T {
             self.value.get_mut()
         }
         #[inline]
+        #[rustc_const_unstable(feature = "const_ref_cell")]
         pub const fn as_ptr(&self) -> *mut T {
             self.value.get()
         }
@@ -1722,6 +1745,7 @@ pub mod pin {
             pin.pointer
         }
         #[inline]
+        #[rustc_const_unstable(feature = "const_convert")]
         pub const fn as_ref(&self) -> Pin<&Ptr::Target> {
             Pin { pointer: &*self.pointer }
         }
@@ -1729,10 +1753,12 @@ pub mod pin {
 
     impl<Ptr: DerefMut> Pin<Ptr> {
         #[inline]
+        #[rustc_const_unstable(feature = "const_convert")]
         pub const fn as_mut(&mut self) -> Pin<&mut Ptr::Target> {
             Pin { pointer: &mut *self.pointer }
         }
         #[inline]
+        #[rustc_const_unstable(feature = "const_convert")]
         pub const fn as_deref_mut(self: Pin<&mut Self>) -> Pin<&mut Ptr::Target> {
             unsafe { self.get_unchecked_mut() }.as_mut()
         }
@@ -1886,13 +1912,16 @@ pub mod hint {
     #[inline]
     pub const fn unlikely(b: bool) -> bool { b }
     #[inline]
-    pub const unsafe fn assert_unchecked(_cond: bool) {}
+    pub const unsafe fn assert_unchecked(cond: bool) {
+        unsafe { crate::intrinsics::assume(cond) }
+    }
     pub const unsafe fn unreachable_unchecked() -> ! {
         panic!("entered unreachable_unchecked")
     }
     #[rustc_intrinsic]
     pub fn spin_loop() {}
     #[inline]
+    #[rustc_const_unstable(feature = "const_select_unpredictable")]
     pub const fn select_unpredictable<T>(condition: bool, true_val: T, false_val: T) -> T {
         if condition { true_val } else { false_val }
     }
@@ -1912,6 +1941,7 @@ pub mod intrinsics {
     #[cold]
     #[inline]
     pub const fn cold_path() {}
+    /// The interpreter for constants reports `false`.
     #[inline]
     pub const unsafe fn assume(_b: bool) {}
     #[inline]

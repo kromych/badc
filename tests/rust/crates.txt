@@ -610,3 +610,23 @@ tt twice i:a | a
 <<l:1 + l:2 >> <<i:u8 >> <<i:pub >> i:end | 1 + 2 u8 pub end
 <<l:1 + l:2 >> , <<l:3 >> => # [<<i:allow (i:dead_code ) >> ] <<i:pub (i:crate ) >> i:struct i:N (<<i:pub (i:crate ) >> i:u8 , <<i:u16 >> ) ; 
 <<l:1 >> , <<l:3 >> => # [<<i:allow (i:dead_code ) >> ] <<>> i:struct i:N (<<>> i:u8 , <<i:u8 >> ) ; 
+== a crate with the name of the program
+-- crate program
+pub const PLACE: &str = "in the crate";
+#[macro_export]
+macro_rules! place { () => { $crate::PLACE } }
+macro_rules! define { () => { #[macro_export] macro_rules! defined { () => { $crate::PLACE } } } }
+define!();
+#[macro_export(local_inner_macros)]
+macro_rules! inner { () => { place!() } }
+pub fn function() -> &'static str { module_path!() }
+-- program
+const PLACE: &str = "in the program";
+macro_rules! own { () => { $crate::PLACE } }
+fn main() {
+    println!("{} {} {}", program::place!(), program::defined!(), program::inner!());
+    println!("{} {}", own!(), program::function());
+}
+-- prints
+in the crate in the crate in the crate
+in the program program

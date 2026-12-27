@@ -16,6 +16,7 @@ pub mod path {
     pub const MAIN_SEPARATOR: char = if cfg!(windows) { '\\' } else { '/' };
     pub const MAIN_SEPARATOR_STR: &str = if cfg!(windows) { "\\" } else { "/" };
 
+    #[rustc_const_unstable(feature = "const_path_separators")]
     pub const fn is_separator(c: char) -> bool { c == '/' || c == MAIN_SEPARATOR }
 
     const fn __is_sep(b: u8) -> bool { is_separator(b as char) }
@@ -377,6 +378,7 @@ pub mod path {
         inner: OsStr,
     }
     impl Path {
+        #[rustc_const_unstable(feature = "const_convert")]
         pub const fn new<S: AsRef<OsStr> + ?Sized>(s: &S) -> &Path {
             unsafe { &*(s.as_ref() as *const OsStr as *const Path) }
         }

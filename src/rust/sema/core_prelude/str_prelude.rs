@@ -269,11 +269,13 @@ macro_rules! impl_uint_ext {
                 let r = self.wrapping_sub(rhs);
                 (r, self < rhs)
             }
+            #[rustc_const_unstable(feature = "const_unsigned_bigint_helpers")]
             pub const fn carrying_add(self, rhs: $t, carry: bool) -> ($t, bool) {
                 let (a, b) = self.overflowing_add(rhs);
                 let (c, d) = a.overflowing_add(carry as $t);
                 (c, b | d)
             }
+            #[rustc_const_unstable(feature = "const_unsigned_bigint_helpers")]
             pub const fn borrowing_sub(self, rhs: $t, borrow: bool) -> ($t, bool) {
                 let (a, b) = self.overflowing_sub(rhs);
                 let (c, d) = a.overflowing_sub(borrow as $t);
@@ -655,11 +657,13 @@ macro_rules! impl_sint_ext {
                 let ov = (rhs > 0 && r > self) || (rhs < 0 && r < self);
                 (r, ov)
             }
+            #[rustc_const_unstable(feature = "const_unsigned_bigint_helpers")]
             pub const fn carrying_add(self, rhs: $t, carry: bool) -> ($t, bool) {
                 let (a, b) = self.overflowing_add(rhs);
                 let (c, d) = a.overflowing_add(carry as $t);
                 (c, b != d)
             }
+            #[rustc_const_unstable(feature = "const_unsigned_bigint_helpers")]
             pub const fn borrowing_sub(self, rhs: $t, borrow: bool) -> ($t, bool) {
                 let (a, b) = self.overflowing_sub(rhs);
                 let (c, d) = a.overflowing_sub(borrow as $t);
@@ -942,10 +946,12 @@ macro_rules! impl_uint_widening_mul {
                 let wide = (self as $wide) * (rhs as $wide);
                 (wide as $t, (wide >> $bits) as $t)
             }
+            #[rustc_const_unstable(feature = "const_unsigned_bigint_helpers")]
             pub const fn carrying_mul(self, rhs: $t, carry: $t) -> ($t, $t) {
                 let wide = (self as $wide) * (rhs as $wide) + (carry as $wide);
                 (wide as $t, (wide >> $bits) as $t)
             }
+            #[rustc_const_unstable(feature = "const_unsigned_bigint_helpers")]
             pub const fn carrying_mul_add(self, rhs: $t, carry: $t, add: $t) -> ($t, $t) {
                 let wide = (self as $wide) * (rhs as $wide) + (carry as $wide) + (add as $wide);
                 (wide as $t, (wide >> $bits) as $t)
@@ -962,6 +968,7 @@ impl u128 {
     pub const fn widening_mul(self, rhs: u128) -> (u128, u128) {
         self.carrying_mul_add(rhs, 0, 0)
     }
+    #[rustc_const_unstable(feature = "const_unsigned_bigint_helpers")]
     pub const fn carrying_mul(self, rhs: u128, carry: u128) -> (u128, u128) {
         self.carrying_mul_add(rhs, carry, 0)
     }

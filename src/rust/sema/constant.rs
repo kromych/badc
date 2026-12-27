@@ -48,6 +48,8 @@ pub(crate) struct ValueBody {
     pub types: Rc<BodyTypes>,
     pub args: Args,
     pub ty: TypeId,
+    /// Where errors about the whole value are.
+    pub whole: Span,
 }
 
 /// A declaration, and the module that it is in.
@@ -245,6 +247,7 @@ impl Sema {
                 types,
                 args: Rc::clone(args),
                 ty: id,
+                whole: self.constant_name(def).2,
             },
         )
     }
@@ -253,7 +256,7 @@ impl Sema {
         let (span, ty) = (body.value.span, body.ty);
         let value = self.evaluating(now, span, |s| {
             let (locals, value) = s.lower_value(&body)?;
-            s.interpret(&locals, &value)
+            s.interpret(&locals, &value, body.whole)
         });
         value.map(|v| (v, ty)).map_err(|e| e.or_at(span))
     }
@@ -384,6 +387,7 @@ impl Sema {
             Now::Constant,
             ValueBody {
                 mod_id,
+                whole: value.span,
                 value,
                 types,
                 args,
@@ -458,7 +462,7 @@ impl Sema {
     }
 
     fn set_initial(&mut self, id: GlobalId, value: &ConstVal, ty: TypeId) {
-        let init = value.data(&self.types, ty).into();
+        let init = HirGlobalInit::of(value.object(&self.types, ty));
         if let Some(own) = self.globals[id.0 as usize].init_mut() {
             *own = init;
         }
@@ -484,7 +488,7 @@ impl Sema {
     /// constants, unless the value can be changed or dropped. An expression that fails has none:
     /// it does so when the program evaluates it.
     pub(super) fn promoted_static(&mut self, e: &HirExpr) -> Option<GlobalId> {
-        let init: HirGlobalInit = self.interpret_shareable(e).ok()??.into();
+        let init = HirGlobalInit::of(self.interpret_shareable(e).ok()??);
         let (size, align) = (self.types.size_of(e.ty), self.types.align_of(e.ty));
         let key = (size, align, init);
         if let Some(&id) = self.constants.promoted.get(&key) {

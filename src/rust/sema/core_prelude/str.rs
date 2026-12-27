@@ -1624,9 +1624,11 @@ pub mod str {
         pub const fn get_mut<I: SliceIndex<str>>(&mut self, index: I) -> Option<&mut I::Output> {
             index.get_mut(self)
         }
+        #[badc_checked]
         pub unsafe fn get_unchecked<I: SliceIndex<str>>(&self, index: I) -> &I::Output {
             unsafe { &*index.get_unchecked(self) }
         }
+        #[badc_checked]
         pub unsafe fn get_unchecked_mut<I: SliceIndex<str>>(&mut self, index: I) -> &mut I::Output {
             unsafe { &mut *index.get_unchecked_mut(self) }
         }

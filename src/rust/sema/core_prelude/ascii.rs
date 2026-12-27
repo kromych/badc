@@ -170,8 +170,21 @@ pub mod ascii {
             }
         }
         #[inline]
+        #[badc_checked]
         pub const unsafe fn from_u8_unchecked(b: u8) -> Char {
+            __requires!(b <= 127, "`ascii::Char::from_u8_unchecked` input cannot exceed 127.");
             unsafe { crate::mem::transmute::<u8, Char>(b) }
+        }
+        #[inline]
+        pub const fn digit(d: u8) -> Option<Char> {
+            if d < 10 { Option::Some(unsafe { Self::digit_unchecked(d) }) } else { Option::None }
+        }
+        #[inline]
+        #[track_caller]
+        #[badc_checked]
+        pub const unsafe fn digit_unchecked(d: u8) -> Char {
+            __requires!(d < 10, "`ascii::Char::digit_unchecked` input cannot exceed 9.");
+            unsafe { Self::from_u8_unchecked(b'0' + d) }
         }
         #[inline]
         pub const fn to_u8(self) -> u8 {

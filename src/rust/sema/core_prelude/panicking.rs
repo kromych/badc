@@ -44,6 +44,49 @@ pub mod panicking {
         last_panic(message, __End::Abort)
     }
 
+    /// Ends a program that calls an unsafe function without what this demands.
+    #[cold]
+    #[inline(never)]
+    #[track_caller]
+    pub(crate) const fn __demand_violated(demand: fmt::Arguments<'_>) -> ! {
+        let message = format_args!(
+            "unsafe precondition(s) violated: {demand}\n\nThis indicates a bug in the program. \
+             This Undefined Behavior check is optional, and cannot be relied on for safety."
+        );
+        last_panic(message, __End::Abort)
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[track_caller]
+    fn panic_misaligned_pointer_dereference(required: usize, found: usize) -> ! {
+        let message = format_args!(
+            "misaligned pointer dereference: address must be a multiple of {required:#x} but is \
+             {found:#x}"
+        );
+        last_panic(message, __End::Abort)
+    }
+    #[cold]
+    #[inline(never)]
+    #[track_caller]
+    fn panic_null_pointer_dereference() -> ! {
+        last_panic(fmt::Arguments::from_str("null pointer dereference occurred"), __End::Abort)
+    }
+    #[cold]
+    #[inline(never)]
+    #[track_caller]
+    fn panic_null_reference_constructed() -> ! {
+        last_panic(fmt::Arguments::from_str("null reference produced"), __End::Abort)
+    }
+    #[cold]
+    #[inline(never)]
+    #[track_caller]
+    fn panic_invalid_enum_construction(source: usize) -> ! {
+        let message =
+            format_args!("trying to construct an enum from an invalid value {source:#x}");
+        last_panic(message, __End::Abort)
+    }
+
     /// The text of a message, with which the compiler reports a panic in a constant.
     fn constant_message(message: fmt::Arguments<'_>) -> &'static str {
         crate::fmt::format(message).leak()

@@ -36,6 +36,11 @@ impl Niche {
         self.kind.bytes()
     }
 
+    /// The first and the last value that the scalar has.
+    pub fn range(&self) -> (u128, u128) {
+        (self.first, self.last)
+    }
+
     /// The number of values that the scalar never has.
     pub fn available(&self) -> u128 {
         self.first.wrapping_sub(self.last).wrapping_sub(1) & self.kind.mask()

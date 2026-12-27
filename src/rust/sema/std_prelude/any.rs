@@ -15,7 +15,15 @@ pub mod rt {
         }
         return crate::thread::__run_main(|| {
             // A panic that nothing else catches ends the program.
-            crate::panic::catch_unwind(|| main().report().__number()).unwrap_or(101)
+            let result = crate::panic::catch_unwind(|| main().report().__number());
+            result.unwrap_or_else(|payload| {
+                let guard = crate::thread::__NoPanic(
+                    "fatal runtime error: drop of the panic payload panicked, aborting",
+                );
+                drop(payload);
+                crate::mem::forget(guard);
+                101
+            })
         });
     }
 

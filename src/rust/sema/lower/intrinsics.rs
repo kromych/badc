@@ -66,6 +66,7 @@ impl Lowerer<'_> {
             "va_arg" => HirExprKind::VaArg(Box::new(values.remove(0))),
             "panic_impl" => return self.panic_impl(values, span),
             "overflow_checks" => HirExprKind::BoolLit(self.sema.config.overflow_checks),
+            "__is_checked" => HirExprKind::BoolLit(self.checked.is_some()),
             "size_of" => HirExprKind::SizeOf(ty),
             "align_of" => HirExprKind::AlignOf(ty),
             "needs_drop" => HirExprKind::BoolLit(self.sema.type_needs_drop(ty)),
@@ -151,7 +152,12 @@ impl Lowerer<'_> {
                 let addr = HirExpr::wrapping(op, cast(ptr, TY_USIZE), bytes);
                 return Ok(cast(HirExpr { span, ..addr }, ret));
             }
-            "read_via_copy" => return self.hir_step(values.remove(0), Step::Deref),
+            "read_via_copy" => {
+                let ptr = values.remove(0);
+                // Only `*ptr` itself needs an aligned pointer, which a debug build checks.
+                let ty = self.reference(true, ret);
+                return self.hir_step(cast(ptr, ty), Step::Deref);
+            }
             "write_via_move" | "write_unaligned" => {
                 let val = Box::new(values.remove(1));
                 let dst = Box::new(values.remove(0));
@@ -175,7 +181,7 @@ impl Lowerer<'_> {
                 let callee = Box::new(values.remove(0));
                 HirExprKind::Catch(Box::new(HirCallIndirect { callee, args }))
             }
-            "abort" => stop(span),
+            "abort" | "unreachable" => stop(span),
             "__compiler_fence" => HirExprKind::CompilerFence,
             "spin_loop" => HirExprKind::SpinLoop,
             _ => {

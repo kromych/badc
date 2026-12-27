@@ -649,3 +649,60 @@ fn main() {}
 18:9 lifetime may not live long enough
 30:20 the trait bound `dyn Sub<T, U>: Super<T>` is not satisfied
 41:9 lifetime may not live long enough
+== a debug build checks each read and write through a pointer
+#![allow(warnings)]
+use std::alloc::Layout;
+use std::hint::{self, black_box as bb};
+use std::num::NonZero;
+use std::process::Command;
+use std::ptr::{self, NonNull};
+use std::{env, mem, slice};
+
+#[repr(u8)]
+#[derive(Clone, Copy)]
+enum Three {
+    One = 1,
+    Two = 2,
+    Five = 5,
+}
+
+#[repr(align(4))]
+struct Words([u8; 12]);
+static WORDS: Words = Words([1; 12]);
+/// A pointer that is not aligned.
+fn odd() -> *mut u32 {
+    unsafe { WORDS.0.as_ptr().add(bb(1)).cast_mut().cast() }
+}
+
+const CASES: &[(&str, fn())] = &[
+    ("ptr::read requires that the pointer argument is aligned", || unsafe { bb(ptr::read(odd())); }),
+    ("ptr::read requires that the pointer argument is aligned", || unsafe { bb(odd().read()); }),
+    ("ptr::read requires that the pointer argument is aligned", || unsafe {
+        bb(NonNull::new(odd()).unwrap().read());
+    }),
+    ("ptr::write requires that the pointer argument is aligned", || unsafe {
+        ptr::write(bb(ptr::null_mut::<u8>()), 1);
+    }),
+    ("trying to construct an enum from an invalid value 0x9", || unsafe {
+        bb(mem::transmute::<[u8; 2], (u8, Option<Three>)>(bb([1, 9])));
+    }),
+];
+
+fn main() {
+    if let Some(n) = env::args().nth(1) {
+        CASES[n.parse::<usize>().unwrap()].1();
+        return println!("went on");
+    }
+    // A program without debug assertions can do anything.
+    for (n, (message, _)) in CASES.iter().enumerate().filter(|_| cfg!(debug_assertions)) {
+        let program = env::current_exe().unwrap();
+        let run = Command::new(program).arg(n.to_string()).output().unwrap();
+        let text = String::from_utf8_lossy(&run.stderr);
+        if !text.contains(message) || run.status.success() || !run.stdout.is_empty() {
+            println!("{n}: {message}: {} {text}", run.status);
+        }
+    }
+    println!("{} cases", CASES.len());
+}
+-- prints unlike rustc
+5 cases

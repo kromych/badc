@@ -16,6 +16,7 @@ use alloc::vec::Vec;
 use crate::hash::HashMap;
 
 use super::typeck::defs::Res;
+use super::typeck::instance::FnSource;
 use super::value::ConstVal;
 use super::{FnId, GlobalId, Sema};
 use crate::rust::ast::{BinOpKind, UnaryOp};
@@ -1796,6 +1797,16 @@ impl Machine<'_> {
     fn callee(&mut self, id: FnId, span: Span) -> Eval<Callee> {
         if let Some(callee) = self.callees.get(&id) {
             return Ok(callee.clone());
+        }
+        // The interpreter finds out itself what an operation cannot do.
+        if self.sema.checked_fns.contains(&id)
+            && let Some(FnSource::Item(def, args)) = self.sema.defs.instances.sources.get(&id)
+        {
+            let (def, args) = (*def, Rc::clone(args));
+            let trusted = self.sema.fn_instance(def, &args)?;
+            let callee = self.callee(trusted, span)?;
+            self.callees.insert(id, callee.clone());
+            return Ok(callee);
         }
         // The allocator of the program is not there yet.
         let mut fns = ["alloc", "alloc_zeroed", "realloc", "dealloc"].iter();

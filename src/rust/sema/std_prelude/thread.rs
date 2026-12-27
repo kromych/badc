@@ -198,9 +198,9 @@ pub mod thread {
     }
 
     /// Ends the program if a panic drops it.
-    struct NoPanic(&'static str);
+    pub(crate) struct __NoPanic(pub &'static str);
 
-    impl Drop for NoPanic {
+    impl Drop for __NoPanic {
         fn drop(&mut self) {
             let _ = io::Write::write_fmt(&mut io::stderr(), format_args!("{}\n", self.0));
             process::abort();
@@ -208,12 +208,12 @@ pub mod thread {
     }
 
     pub fn park() {
-        let guard = NoPanic("an irrecoverable error occurred while synchronizing threads");
+        let guard = __NoPanic("an irrecoverable error occurred while synchronizing threads");
         unsafe { current().inner().parker.park() };
         mem::forget(guard);
     }
     pub fn park_timeout(dur: Duration) {
-        let guard = NoPanic("an irrecoverable error occurred while synchronizing threads");
+        let guard = __NoPanic("an irrecoverable error occurred while synchronizing threads");
         unsafe { current().inner().parker.park_timeout(dur) };
         mem::forget(guard);
     }
@@ -376,7 +376,7 @@ pub mod thread {
     impl<T> Drop for Outcome<'_, T> {
         fn drop(&mut self) {
             let has_unseen_panic = matches!(self.value.get_mut(), Some(Err(_)));
-            let guard = NoPanic("fatal runtime error: thread result panicked on drop, aborting");
+            let guard = __NoPanic("fatal runtime error: thread result panicked on drop, aborting");
             *self.value.get_mut() = None;
             mem::forget(guard);
             if let Some(scope) = &self.scope {
@@ -738,7 +738,7 @@ pub mod thread {
     /// The end of a thread. The library calls `run` in the threads that it starts, in that of
     /// `main`, and before the program exits. The system calls it in the others.
     pub(crate) mod __at_exit {
-        use super::{__native, CURRENT, Current, NoPanic};
+        use super::{__native, CURRENT, Current, __NoPanic};
         use crate::alloc::{GlobalAlloc, Layout, System, handle_alloc_error};
         use crate::cell::Cell;
         use crate::mem;
@@ -818,7 +818,7 @@ pub mod thread {
         }
 
         pub fn run() {
-            let guard = NoPanic("fatal runtime error: thread local panicked on drop, aborting");
+            let guard = __NoPanic("fatal runtime error: thread local panicked on drop, aborting");
             // A destructor can use other values and so register more destructors.
             while let Some((place, destructor)) = DESTRUCTORS.pop() {
                 destructor(place);

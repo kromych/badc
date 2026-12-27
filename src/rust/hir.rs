@@ -100,10 +100,18 @@ pub enum Check {
     Bounds,
     AsyncResumed,
     AsyncPanicked,
+    /// A pointer that is used is not aligned.
+    Misaligned,
+    /// A null pointer is used for an access.
+    NullAccess,
+    /// A null pointer becomes a reference.
+    NullReference,
+    /// `transmute` gives an enum that has no such value.
+    InvalidEnum,
 }
 
 impl Check {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 17] = [
         Self::AddOverflow,
         Self::SubOverflow,
         Self::MulOverflow,
@@ -117,6 +125,10 @@ impl Check {
         Self::Bounds,
         Self::AsyncResumed,
         Self::AsyncPanicked,
+        Self::Misaligned,
+        Self::NullAccess,
+        Self::NullReference,
+        Self::InvalidEnum,
     ];
 
     pub fn overflow(op: BinOpKind) -> Self {
@@ -184,6 +196,22 @@ impl Check {
             Self::AsyncResumed => (
                 "panic_const_async_fn_resumed",
                 "`async fn` resumed after completion",
+            ),
+            Self::Misaligned => (
+                "panic_misaligned_pointer_dereference",
+                "misaligned pointer dereference",
+            ),
+            Self::NullAccess => (
+                "panic_null_pointer_dereference",
+                "null pointer dereference occurred",
+            ),
+            Self::NullReference => (
+                "panic_null_reference_constructed",
+                "null reference produced",
+            ),
+            Self::InvalidEnum => (
+                "panic_invalid_enum_construction",
+                "trying to construct an enum from an invalid value",
             ),
         }
     }

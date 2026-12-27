@@ -4,12 +4,13 @@ use core::borrow::Borrow;
 
 use super::super::typeck::body::{CallBy, Value, ValueCall};
 use super::super::typeck::defs::*;
-use super::super::typeck::instance::{Entry, Resolved};
+use super::super::typeck::instance::{Demands, Entry, Resolved};
 use super::super::typeck::select::Answer;
 use super::super::typeck::ty::{Arg, TraitRef, TyKind};
 use super::vtable::Slot;
 use super::*;
 use crate::rust::call_kind::Abi;
+use crate::rust::span::Origin;
 
 impl Sema {
     /// The parameters and the result of a call of a value of type `ty` as [`Lowerer::call_value`]
@@ -172,7 +173,7 @@ impl Lowerer<'_> {
                 callee: self.sema.builtin_fn(&tr, item)?,
                 args: values,
             },
-            Resolved::Def(d, a) => match self.sema.def(d) {
+            Resolved::Def(mut d, a) => match self.sema.def(d) {
                 Def::Extern(callee) => {
                     let mut args = values;
                     if self.sema.extern_fns[callee.0 as usize].is_tracked {
@@ -185,10 +186,18 @@ impl Lowerer<'_> {
                     return self.aggregate(ret, variant, fields, span);
                 }
                 _ => {
+                    let demands = self.demands(d, span);
+                    if demands == Demands::Checked {
+                        let checks = self.sema.with_checks(d);
+                        // The function with the checks calls the intrinsic itself.
+                        if self.checked != Some(checks) {
+                            d = checks;
+                        }
+                    }
                     if let Some(name) = self.sema.intrinsic_name(d) {
                         return self.intrinsic(&name, &a, values, ret, span);
                     }
-                    let callee = self.sema.fn_instance(d, &a)?;
+                    let callee = self.sema.instance_with(d, &a, demands)?;
                     let mut args = values;
                     if self.sema.is_tracked(callee) {
                         args.push(self.caller_location(span));
@@ -198,6 +207,19 @@ impl Lowerer<'_> {
             },
         };
         Ok(hir(kind, ret, span))
+    }
+
+    /// Whether a call of `def` at `span` checks what an unsafe function of the library demands.
+    /// The library trusts itself.
+    fn demands(&self, def: DefId, span: Span) -> Demands {
+        let sema = &*self.sema;
+        let is_checked = sema.config.overflow_checks
+            && has_attr(sema.attrs_of(sema.def(def)), "badc_checked")
+            && (self.checked.is_some() || sema.sources.origin(span) != Origin::Library);
+        match is_checked {
+            true => Demands::Checked,
+            false => Demands::Trusted,
+        }
     }
 
     /// The location that a call at `span` passes to a function with `#[track_caller]`.

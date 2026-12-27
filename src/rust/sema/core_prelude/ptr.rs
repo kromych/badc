@@ -56,28 +56,84 @@ pub mod ptr {
     #[rustc_intrinsic]
     pub const unsafe fn drop_in_place<T: ?Sized>(to_drop: *mut T);
     #[rustc_intrinsic = "read_via_copy"]
+    #[badc_checked = "__checked_read"]
     pub const unsafe fn read<T>(src: *const T) -> T;
     #[rustc_intrinsic = "read_via_copy"]
     pub const unsafe fn read_unaligned<T>(src: *const T) -> T;
     // TODO: volatile accesses are ordinary ones.
     #[rustc_intrinsic = "read_via_copy"]
+    #[badc_checked = "__checked_read_volatile"]
     pub unsafe fn read_volatile<T>(src: *const T) -> T;
     #[rustc_intrinsic = "write_via_move"]
+    #[badc_checked = "__checked_write"]
     pub const unsafe fn write<T>(dst: *mut T, src: T);
     #[rustc_intrinsic]
     pub const unsafe fn write_unaligned<T>(dst: *mut T, src: T);
     #[rustc_intrinsic = "write_via_move"]
+    #[badc_checked = "__checked_write_volatile"]
     pub unsafe fn write_volatile<T>(dst: *mut T, src: T);
 
+    /// Whether a reference to a `T` can have this address, or one to a value of size 0 if
+    /// `is_empty`.
+    pub(crate) fn __is_place<T>(ptr: *const T, is_empty: bool) -> bool {
+        ptr.addr() % align_of::<T>() == 0 && (is_empty || size_of::<T>() == 0 || !ptr.is_null())
+    }
+    fn __are_apart<T>(a: *const T, b: *const T, count: usize) -> bool {
+        let size = size_of::<T>().checked_mul(count);
+        size.is_some_and(|size| a.addr().abs_diff(b.addr()) >= size)
+    }
+
+    const unsafe fn __checked_read<T>(src: *const T) -> T {
+        __requires!(
+            __is_place(src, false),
+            "ptr::read requires that the pointer argument is aligned and non-null",
+        );
+        unsafe { read(src) }
+    }
+    unsafe fn __checked_read_volatile<T>(src: *const T) -> T {
+        __requires!(
+            src.addr() % align_of::<T>() == 0,
+            "ptr::read_volatile requires that the pointer argument is aligned",
+        );
+        unsafe { read_volatile(src) }
+    }
+    const unsafe fn __checked_write<T>(dst: *mut T, src: T) {
+        __requires!(
+            __is_place(dst, false),
+            "ptr::write requires that the pointer argument is aligned and non-null",
+        );
+        unsafe { write(dst, src) }
+    }
+    unsafe fn __checked_write_volatile<T>(dst: *mut T, src: T) {
+        __requires!(
+            dst.addr() % align_of::<T>() == 0,
+            "ptr::write_volatile requires that the pointer argument is aligned",
+        );
+        unsafe { write_volatile(dst, src) }
+    }
+
     #[inline]
+    #[badc_checked]
     pub const unsafe fn copy<T>(src: *const T, dst: *mut T, count: usize) {
+        __requires!(
+            __is_place(src, count == 0) && __is_place(dst, count == 0),
+            "ptr::copy requires that both pointer arguments are aligned and non-null",
+        );
         let size = count * mem::size_of::<T>();
         if size > 0 {
             unsafe { crate::alloc::memmove(dst as *mut u8, src as *const u8, size) };
         }
     }
     #[inline]
+    #[badc_checked]
     pub const unsafe fn copy_nonoverlapping<T>(src: *const T, dst: *mut T, count: usize) {
+        __requires!(
+            __is_place(src, count == 0)
+                && __is_place(dst, count == 0)
+                && __are_apart(src, dst, count),
+            "ptr::copy_nonoverlapping requires that both pointer arguments are aligned and \
+             non-null and the specified memory ranges do not overlap",
+        );
         let size = count * mem::size_of::<T>();
         if size > 0 {
             unsafe { crate::alloc::memcpy(dst as *mut u8, src as *const u8, size) };
@@ -93,7 +149,12 @@ pub mod ptr {
         }
     }
     #[inline]
+    #[badc_checked]
     pub const unsafe fn write_bytes<T>(dst: *mut T, val: u8, count: usize) {
+        __requires!(
+            __is_place(dst, count == 0),
+            "ptr::write_bytes requires that the destination pointer is aligned and non-null",
+        );
         let size = count * mem::size_of::<T>();
         if size > 0 {
             unsafe { crate::alloc::memset(dst as *mut u8, val as i32, size) };
@@ -101,7 +162,12 @@ pub mod ptr {
     }
 
     #[inline]
+    #[badc_checked]
     pub const unsafe fn replace<T>(dst: *mut T, src: T) -> T {
+        __requires!(
+            __is_place(dst, false),
+            "ptr::replace requires that the pointer argument is aligned and non-null",
+        );
         unsafe {
             let old = read(dst);
             write(dst, src);
@@ -119,7 +185,13 @@ pub mod ptr {
         }
     }
     #[inline]
+    #[badc_checked]
     pub const unsafe fn swap_nonoverlapping<T>(x: *mut T, y: *mut T, count: usize) {
+        __requires!(
+            __is_place(x, count == 0) && __is_place(y, count == 0) && __are_apart(x, y, count),
+            "ptr::swap_nonoverlapping requires that both pointer arguments are aligned and \
+             non-null and the specified memory ranges do not overlap",
+        );
         let mut i = 0;
         while i < count {
             unsafe {
@@ -394,7 +466,9 @@ pub mod ptr {
                 (self.cast(), ptr::metadata(self.pointer))
             }
             #[inline(always)]
+            #[badc_checked]
             pub const unsafe fn new_unchecked(ptr: *mut T) -> Self {
+                __requires!(!ptr.is_null(), "NonNull::new_unchecked requires that the pointer is non-null");
                 NonNull { pointer: ptr as *const T }
             }
             #[inline]
@@ -505,6 +579,7 @@ pub mod ptr {
                 unsafe { self.pointer.byte_offset_from_unsigned(origin.pointer) }
             }
             #[inline]
+            #[badc_checked]
             pub const unsafe fn read(self) -> T
             where
                 T: Sized,
@@ -512,6 +587,7 @@ pub mod ptr {
                 unsafe { ptr::read(self.pointer) }
             }
             #[inline]
+            #[badc_checked]
             pub unsafe fn read_volatile(self) -> T
             where
                 T: Sized,
@@ -526,6 +602,7 @@ pub mod ptr {
                 unsafe { ptr::read_unaligned(self.pointer) }
             }
             #[inline]
+            #[badc_checked]
             pub const unsafe fn copy_to(self, dest: NonNull<T>, count: usize)
             where
                 T: Sized,
@@ -533,6 +610,7 @@ pub mod ptr {
                 unsafe { ptr::copy(self.pointer, dest.as_ptr(), count) }
             }
             #[inline]
+            #[badc_checked]
             pub const unsafe fn copy_to_nonoverlapping(self, dest: NonNull<T>, count: usize)
             where
                 T: Sized,
@@ -540,6 +618,7 @@ pub mod ptr {
                 unsafe { ptr::copy_nonoverlapping(self.pointer, dest.as_ptr(), count) }
             }
             #[inline]
+            #[badc_checked]
             pub const unsafe fn copy_from(self, src: NonNull<T>, count: usize)
             where
                 T: Sized,
@@ -547,6 +626,7 @@ pub mod ptr {
                 unsafe { ptr::copy(src.pointer, self.as_ptr(), count) }
             }
             #[inline]
+            #[badc_checked]
             pub const unsafe fn copy_from_nonoverlapping(self, src: NonNull<T>, count: usize)
             where
                 T: Sized,
@@ -559,6 +639,7 @@ pub mod ptr {
                 unsafe { ptr::drop_in_place(self.as_ptr()) }
             }
             #[inline]
+            #[badc_checked]
             pub const unsafe fn write(self, val: T)
             where
                 T: Sized,
@@ -566,6 +647,7 @@ pub mod ptr {
                 unsafe { ptr::write(self.as_ptr(), val) }
             }
             #[inline]
+            #[badc_checked]
             pub const unsafe fn write_bytes(self, val: u8, count: usize)
             where
                 T: Sized,
@@ -573,6 +655,7 @@ pub mod ptr {
                 unsafe { ptr::write_bytes(self.as_ptr(), val, count) }
             }
             #[inline]
+            #[badc_checked]
             pub unsafe fn write_volatile(self, val: T)
             where
                 T: Sized,
@@ -587,6 +670,7 @@ pub mod ptr {
                 unsafe { ptr::write_unaligned(self.as_ptr(), val) }
             }
             #[inline]
+            #[badc_checked]
             pub const unsafe fn replace(self, src: T) -> T
             where
                 T: Sized,
@@ -594,6 +678,7 @@ pub mod ptr {
                 unsafe { ptr::replace(self.as_ptr(), src) }
             }
             #[inline]
+            #[badc_checked]
             pub const unsafe fn swap(self, with: NonNull<T>)
             where
                 T: Sized,
@@ -659,6 +744,7 @@ pub mod ptr {
             }
             #[inline]
             #[unstable(feature = "slice_ptr_get")]
+            #[badc_checked]
             pub unsafe fn get_unchecked_mut<I: SliceIndex<[T]>>(
                 self,
                 index: I,

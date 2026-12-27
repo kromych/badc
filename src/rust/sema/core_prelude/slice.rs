@@ -19,10 +19,34 @@ pub mod slice {
     };
 
     #[rustc_intrinsic = "slice_from_raw_parts"]
+    #[badc_checked = "__checked_from_raw_parts"]
     pub const unsafe fn from_raw_parts<'a, T>(data: *const T, len: usize) -> &'a [T];
 
     #[rustc_intrinsic = "slice_from_raw_parts"]
+    #[badc_checked = "__checked_from_raw_parts_mut"]
     pub const unsafe fn from_raw_parts_mut<'a, T>(data: *mut T, len: usize) -> &'a mut [T];
+
+    fn __can_be_slice<T>(data: *const T, len: usize) -> bool {
+        let size = size_of::<T>().checked_mul(len);
+        crate::ptr::__is_place(data, false) && !data.is_null()
+            && size.is_some_and(|size| size <= isize::MAX as usize)
+    }
+    const unsafe fn __checked_from_raw_parts<'a, T>(data: *const T, len: usize) -> &'a [T] {
+        __requires!(
+            __can_be_slice(data, len),
+            "slice::from_raw_parts requires the pointer to be aligned and non-null, and the \
+             total size of the slice not to exceed `isize::MAX`",
+        );
+        unsafe { from_raw_parts(data, len) }
+    }
+    const unsafe fn __checked_from_raw_parts_mut<'a, T>(data: *mut T, len: usize) -> &'a mut [T] {
+        __requires!(
+            __can_be_slice(data, len),
+            "slice::from_raw_parts_mut requires the pointer to be aligned and non-null, and the \
+             total size of the slice not to exceed `isize::MAX`",
+        );
+        unsafe { from_raw_parts_mut(data, len) }
+    }
 
     #[inline]
     pub const fn from_ref<T>(s: &T) -> &[T] {
@@ -415,11 +439,13 @@ pub mod slice {
         }
 
         #[inline]
+        #[badc_checked]
         pub const unsafe fn get_unchecked<I: SliceIndex<[T]>>(&self, index: I) -> &I::Output {
             unsafe { &*index.get_unchecked(self) }
         }
 
         #[inline]
+        #[badc_checked]
         pub const unsafe fn get_unchecked_mut<I: SliceIndex<[T]>>(&mut self, index: I) -> &mut I::Output {
             unsafe { &mut *index.get_unchecked_mut(self) }
         }
@@ -495,12 +521,24 @@ pub mod slice {
         }
 
         #[inline]
+        #[badc_checked]
         pub const unsafe fn as_chunks_unchecked<const N: usize>(&self) -> &[[T; N]] {
+            __requires!(
+                N != 0 && self.len() % N == 0,
+                "slice::as_chunks_unchecked requires `N != 0` and the slice to split exactly \
+                 into `N`-element chunks",
+            );
             unsafe { from_raw_parts(self.as_ptr().cast(), self.len() / N) }
         }
 
         #[inline]
+        #[badc_checked]
         pub const unsafe fn as_chunks_unchecked_mut<const N: usize>(&mut self) -> &mut [[T; N]] {
+            __requires!(
+                N != 0 && self.len() % N == 0,
+                "slice::as_chunks_unchecked requires `N != 0` and the slice to split exactly \
+                 into `N`-element chunks",
+            );
             unsafe { from_raw_parts_mut(self.as_mut_ptr().cast(), self.len() / N) }
         }
 
@@ -567,13 +605,23 @@ pub mod slice {
         }
 
         #[inline]
+        #[badc_checked]
         pub const unsafe fn split_at_unchecked(&self, mid: usize) -> (&[T], &[T]) {
+            __requires!(
+                mid <= self.len(),
+                "slice::split_at_unchecked requires the index to be within the slice",
+            );
             let (len, start) = (self.len(), self.as_ptr());
             unsafe { (from_raw_parts(start, mid), from_raw_parts(start.add(mid), len - mid)) }
         }
 
         #[inline]
+        #[badc_checked]
         pub const unsafe fn split_at_mut_unchecked(&mut self, mid: usize) -> (&mut [T], &mut [T]) {
+            __requires!(
+                mid <= self.len(),
+                "slice::split_at_mut_unchecked requires the index to be within the slice",
+            );
             let (len, start) = (self.len(), self.as_mut_ptr());
             unsafe { (from_raw_parts_mut(start, mid), from_raw_parts_mut(start.add(mid), len - mid)) }
         }

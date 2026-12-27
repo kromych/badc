@@ -1,12 +1,14 @@
 //! The functions of an instance, and the functions that the compiler makes itself.
 
 use super::super::FnSig;
-use super::super::generics::{GenericTypeId, TraitId};
+use super::super::generics::{GenericFnId, GenericTypeId, TraitId};
 use super::super::resolve::intrinsic_of;
+use super::super::typeck::body::CallBy;
 use super::super::typeck::defs::*;
-use super::super::typeck::instance::{FnSource, Resolved};
+use super::super::typeck::instance::{Demands, FnSource, Resolved};
 use super::super::typeck::ty::*;
 use super::*;
+use crate::rust::names;
 
 /// The length to which the names of types are cut in the names of symbols.
 const MAX_PREFIX: usize = 160;
@@ -58,8 +60,12 @@ impl Sema {
     /// The function that is `def` for the concrete arguments `args`. Its body is lowered when
     /// the worklist reaches it.
     pub(crate) fn fn_instance(&mut self, def: DefId, args: &Args) -> Res<FnId> {
+        self.instance_with(def, args, Demands::Trusted)
+    }
+
+    pub(super) fn instance_with(&mut self, def: DefId, args: &Args, demands: Demands) -> Res<FnId> {
         let declared = self.def(def);
-        let key = Exact((Rc::clone(args), def));
+        let key = Exact((Rc::clone(args), (def, demands)));
         if let Some(&id) = self.defs.instances.fns.get(&key) {
             return Ok(id);
         }
@@ -97,6 +103,11 @@ impl Sema {
         if inherits_checks {
             self.inherit_overflow_fns.insert(id);
         }
+        if demands == Demands::Checked {
+            // It reports the place of the call.
+            self.checked_fns.insert(id);
+            self.track_caller_fns.insert(id);
+        }
         self.intrinsic_fns.extend(intrinsic.map(|name| (id, name)));
         self.fn_sigs.push(FnSig::new(head, Vec::new(), TY_UNIT));
         // Entered before its types, which can need the function itself.
@@ -111,6 +122,36 @@ impl Sema {
         (sig.params, sig.ret) = (params, ret);
         self.request(id);
         Ok(id)
+    }
+
+    /// The function that checks the demands of the intrinsic `def` and then does the same, which
+    /// `#[badc_checked = ".."]` names, or `def` itself.
+    pub(super) fn with_checks(&mut self, def: DefId) -> DefId {
+        if let Some(&known) = self.defs.instances.checking.get(&def) {
+            return known;
+        }
+        let declared = self.def(def);
+        let mut attrs = self.attrs_of(declared).iter();
+        let named = attrs.find(|a| a.path == ["badc_checked"]);
+        let named = named.and_then(|a| a.args.text().map(String::from));
+        let is_it = |name: &str| Some(&*names::spelled(name)) == named.as_deref();
+        let found = match declared {
+            Def::Free(g) => {
+                let mod_id = self.generic_fns[g.0 as usize].mod_id;
+                let mut fns = self.generic_fns.iter();
+                let k = fns.position(|f| f.mod_id == mod_id && is_it(&f.name));
+                k.map(|k| Def::Free(GenericFnId(k as u32)))
+            }
+            Def::Inherent(i, _) => {
+                let mut items = self.generic_impls[i].block.items.iter();
+                let k = items.position(|item| item.kind.name().is_some_and(is_it));
+                k.map(|k| Def::Inherent(i, k as u32))
+            }
+            _ => None,
+        };
+        let found = found.map_or(def, |found| self.def_id(found));
+        self.defs.instances.checking.insert(def, found);
+        found
     }
 
     pub(crate) fn attrs_of(&self, def: Def) -> &[Attr] {
@@ -266,6 +307,22 @@ impl Sema {
         } else if this == lang.clone {
             self.shim("clone_parts", params, ret, |l, mut values| {
                 l.clone_parts(values.remove(0), ret)
+            })?
+        } else if let Some((family, kind)) = lang.fn_trait(tr.trait_id) {
+            self.shim("call_with_tuple", params, ret, |l, mut values| {
+                let (tuple, callee) = (values.remove(1), values.remove(0));
+                let callee = match kind {
+                    FnKind::FnOnce => callee,
+                    _ => l.hir_step(callee, Step::Deref)?,
+                };
+                let types = match l.kind(tuple.ty) {
+                    TypeKind::Tuple(t) => t.elems.clone(),
+                    _ => Vec::new(),
+                };
+                let args = types.iter().enumerate();
+                let args = args.map(|(i, &ty)| super::place::field(tuple.clone(), i, ty));
+                let args = args.collect();
+                l.call_value(callee, (CallBy::Trait(family), kind), args, ret)
             })?
         } else {
             return Err(self.type_error("the method has no implementation for the type", ty));

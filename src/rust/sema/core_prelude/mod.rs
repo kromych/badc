@@ -8,6 +8,7 @@ pub(crate) const MACROS: &str = include_str!("macros.rs");
 /// Name and text of each file, in the order the crate assembles them.
 pub(crate) const FILES: &[(&str, &str)] = &[
     ("core/macros.rs", MACROS),
+    ("core/demands.rs", include_str!("demands.rs")),
     ("core/option.rs", include_str!("option.rs")),
     ("core/slice.rs", include_str!("slice.rs")),
     ("core/index.rs", include_str!("index.rs")),

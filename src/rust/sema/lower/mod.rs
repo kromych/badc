@@ -75,6 +75,8 @@ pub(crate) struct Lowerer<'a> {
     extended: HashSet<Key>,
     /// Whether the code is the value of a constant or a static, which is evaluated once.
     in_constant: bool,
+    /// The function, if this is an instance with [`Demands::Checked`].
+    checked: Option<DefId>,
 }
 
 impl Locals {
@@ -187,9 +189,11 @@ impl Sema {
         let mod_id = self.def_info(def)?.scope.mod_id;
         let sig = &self.fn_sigs[id.0 as usize];
         let (params, ret) = (sig.params.clone(), sig.ret);
+        let is_checked = self.checked_fns.contains(&id);
         let mut l = Lowerer::new(self, mod_id, ret);
         l.types = types;
         l.args = Rc::clone(args);
+        l.checked = is_checked.then_some(def);
         let (mut pats, mut variadic): (Vec<Option<&Pat>>, _) = (Vec::new(), None);
         for p in decl_params.iter() {
             match p {
@@ -240,6 +244,7 @@ impl<'a> Lowerer<'a> {
             frames: alloc::vec![Frame::new(ret)],
             extended: HashSet::default(),
             in_constant: false,
+            checked: None,
         }
     }
 }

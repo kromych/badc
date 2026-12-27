@@ -15,15 +15,43 @@ mod __primitive {
                 #[rustc_intrinsic]
                 pub const fn wrapping_mul(self, rhs: $t) -> $t;
                 #[rustc_intrinsic]
+                #[badc_checked = "__checked_add"]
                 pub const unsafe fn unchecked_add(self, rhs: $t) -> $t;
                 #[rustc_intrinsic]
+                #[badc_checked = "__checked_sub"]
                 pub const unsafe fn unchecked_sub(self, rhs: $t) -> $t;
                 #[rustc_intrinsic]
+                #[badc_checked = "__checked_mul"]
                 pub const unsafe fn unchecked_mul(self, rhs: $t) -> $t;
                 #[rustc_intrinsic]
+                #[badc_checked = "__checked_shl"]
                 pub const unsafe fn unchecked_shl(self, rhs: u32) -> $t;
                 #[rustc_intrinsic]
+                #[badc_checked = "__checked_shr"]
                 pub const unsafe fn unchecked_shr(self, rhs: u32) -> $t;
+                const unsafe fn __checked_add(self, rhs: $t) -> $t {
+                    let (sum, overflows) = self.overflowing_add(rhs);
+                    __requires!(!overflows, "{}::unchecked_add cannot overflow", stringify!($t));
+                    sum
+                }
+                const unsafe fn __checked_sub(self, rhs: $t) -> $t {
+                    let (difference, overflows) = self.overflowing_sub(rhs);
+                    __requires!(!overflows, "{}::unchecked_sub cannot overflow", stringify!($t));
+                    difference
+                }
+                const unsafe fn __checked_mul(self, rhs: $t) -> $t {
+                    let (product, overflows) = self.overflowing_mul(rhs);
+                    __requires!(!overflows, "{}::unchecked_mul cannot overflow", stringify!($t));
+                    product
+                }
+                const unsafe fn __checked_shl(self, rhs: u32) -> $t {
+                    __requires!(rhs < $t::BITS, "{}::unchecked_shl cannot overflow", stringify!($t));
+                    self << rhs
+                }
+                const unsafe fn __checked_shr(self, rhs: u32) -> $t {
+                    __requires!(rhs < $t::BITS, "{}::unchecked_shr cannot overflow", stringify!($t));
+                    self >> rhs
+                }
                 #[rustc_intrinsic]
                 pub const fn saturating_add(self, rhs: $t) -> $t;
                 #[rustc_intrinsic]
@@ -100,7 +128,9 @@ mod __primitive {
                 pub const MIN: $t = 1 << ($t::BITS - 1);
                 pub const MAX: $t = !$t::MIN;
                 #[inline]
+                #[badc_checked]
                 pub const unsafe fn unchecked_neg(self) -> $t {
+                    __requires!(self != $t::MIN, "{}::unchecked_neg cannot overflow", stringify!($t));
                     self.wrapping_neg()
                 }
             }
@@ -462,10 +492,12 @@ mod __primitive {
                 where
                     T: Sized;
                 #[rustc_intrinsic = "read_via_copy"]
+                #[badc_checked = "__checked_read"]
                 pub const unsafe fn read(self) -> T
                 where
                     T: Sized;
                 #[rustc_intrinsic = "read_via_copy"]
+                #[badc_checked = "__checked_read_volatile"]
                 pub const unsafe fn read_volatile(self) -> T
                 where
                     T: Sized;
@@ -473,6 +505,27 @@ mod __primitive {
                 pub const unsafe fn read_unaligned(self) -> T
                 where
                     T: Sized;
+
+                const unsafe fn __checked_read(self) -> T
+                where
+                    T: Sized,
+                {
+                    __requires!(
+                        crate::ptr::__is_place(self, false),
+                        "ptr::read requires that the pointer argument is aligned and non-null",
+                    );
+                    unsafe { self.read() }
+                }
+                unsafe fn __checked_read_volatile(self) -> T
+                where
+                    T: Sized,
+                {
+                    __requires!(
+                        self.addr() % align_of::<T>() == 0,
+                        "ptr::read_volatile requires that the pointer argument is aligned",
+                    );
+                    unsafe { self.read_volatile() }
+                }
 
                 #[inline(always)]
                 pub fn addr(self) -> usize {
@@ -536,10 +589,15 @@ mod __primitive {
                     distance as isize / size as isize
                 }
                 #[inline]
+                #[badc_checked]
                 pub const unsafe fn offset_from_unsigned(self, origin: *const T) -> usize
                 where
                     T: Sized,
                 {
+                    __requires!(
+                        self.addr() >= origin.addr(),
+                        "ptr::offset_from_unsigned requires `self >= origin`",
+                    );
                     let size = crate::mem::size_of::<T>();
                     assert!(0 < size && size <= isize::MAX as usize);
                     (self as usize).wrapping_sub(origin as usize) / size
@@ -562,6 +620,7 @@ mod __primitive {
                     unsafe { &*self }
                 }
                 #[inline]
+                #[badc_checked]
                 pub const unsafe fn copy_to(self, dest: *mut T, count: usize)
                 where
                     T: Sized,
@@ -569,6 +628,7 @@ mod __primitive {
                     unsafe { crate::ptr::copy(self, dest, count) }
                 }
                 #[inline]
+                #[badc_checked]
                 pub const unsafe fn copy_to_nonoverlapping(self, dest: *mut T, count: usize)
                 where
                     T: Sized,
@@ -625,13 +685,35 @@ mod __primitive {
     }
     impl<T: ?Sized> *mut T {
         #[rustc_intrinsic = "write_via_move"]
+        #[badc_checked = "__checked_write"]
         pub const unsafe fn write(self, val: T)
         where
             T: Sized;
         #[rustc_intrinsic = "write_via_move"]
+        #[badc_checked = "__checked_write_volatile"]
         pub unsafe fn write_volatile(self, val: T)
         where
             T: Sized;
+        const unsafe fn __checked_write(self, val: T)
+        where
+            T: Sized,
+        {
+            __requires!(
+                crate::ptr::__is_place(self, false),
+                "ptr::write requires that the pointer argument is aligned and non-null",
+            );
+            unsafe { self.write(val) }
+        }
+        unsafe fn __checked_write_volatile(self, val: T)
+        where
+            T: Sized,
+        {
+            __requires!(
+                self.addr() % align_of::<T>() == 0,
+                "ptr::write_volatile requires that the pointer argument is aligned",
+            );
+            unsafe { self.write_volatile(val) }
+        }
         #[rustc_intrinsic]
         pub const unsafe fn write_unaligned(self, val: T)
         where
@@ -652,6 +734,7 @@ mod __primitive {
             unsafe { &mut *self }
         }
         #[inline]
+        #[badc_checked]
         pub const unsafe fn copy_from(self, src: *const T, count: usize)
         where
             T: Sized,
@@ -659,6 +742,7 @@ mod __primitive {
             unsafe { crate::ptr::copy(src, self, count) }
         }
         #[inline]
+        #[badc_checked]
         pub const unsafe fn copy_from_nonoverlapping(self, src: *const T, count: usize)
         where
             T: Sized,
@@ -666,6 +750,7 @@ mod __primitive {
             unsafe { crate::ptr::copy_nonoverlapping(src, self, count) }
         }
         #[inline]
+        #[badc_checked]
         pub const unsafe fn write_bytes(self, val: u8, count: usize)
         where
             T: Sized,
@@ -673,6 +758,7 @@ mod __primitive {
             unsafe { crate::ptr::write_bytes(self, val, count) }
         }
         #[inline]
+        #[badc_checked]
         pub const unsafe fn replace(self, src: T) -> T
         where
             T: Sized,
@@ -680,6 +766,7 @@ mod __primitive {
             unsafe { crate::ptr::replace(self, src) }
         }
         #[inline]
+        #[badc_checked]
         pub const unsafe fn swap(self, with: *mut T)
         where
             T: Sized,
@@ -696,6 +783,7 @@ mod __primitive {
             self as *const T
         }
         #[unstable(feature = "slice_ptr_get")]
+        #[badc_checked]
         pub unsafe fn get_unchecked<I: crate::slice::SliceIndex<[T]>>(
             self,
             index: I,
@@ -725,6 +813,7 @@ mod __primitive {
             self as *mut T
         }
         #[unstable(feature = "slice_ptr_get")]
+        #[badc_checked]
         pub unsafe fn get_unchecked_mut<I: crate::slice::SliceIndex<[T]>>(
             self,
             index: I,

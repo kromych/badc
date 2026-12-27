@@ -56,6 +56,17 @@ pub(super) struct ControlTarget {
     scope_depth: usize,
 }
 
+/// What a place behind a pointer is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Access {
+    /// To read or write the value.
+    Value,
+    /// To make a reference to something with this alignment.
+    Reference(u64),
+    /// Only the address counts.
+    Address,
+}
+
 pub(super) struct FnIrGen<'a, 'b> {
     pub(super) m: &'a mut ModuleIrGen<'b>,
     pub(super) f: &'a HirFn,
@@ -72,6 +83,8 @@ pub(super) struct FnIrGen<'a, 'b> {
     pub(super) targets: BTreeMap<LabelId, ControlTarget>,
     pub(super) terminated: bool,
     pub(super) overflow_checks: bool,
+    /// What the place that is evaluated is for.
+    access: Access,
     pub(super) scopes: Vec<Vec<i64>>,
     /// The slots in the open scopes.
     open: HashSet<i64>,
@@ -353,6 +366,7 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
         targets: BTreeMap::new(),
         terminated: false,
         overflow_checks,
+        access: Access::Value,
         scopes: vec![Vec::new()],
         open: HashSet::default(),
         endless: Vec::new(),
@@ -958,7 +972,14 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     Some(dst) => {
                         self.eval_expr_into(init, Some(dst));
                     }
-                    None => self.match_pat(init, pat, None),
+                    None => {
+                        // Nothing is read for `_`.
+                        let access = match pat.kind {
+                            HirPatKind::Wildcard => Access::Address,
+                            _ => Access::Value,
+                        };
+                        self.for_access(access, |ir| ir.match_pat(init, pat, None));
+                    }
                 }
                 self.close_scope();
             }
@@ -1193,7 +1214,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     let a = self.materialize_addr(ptr, inner.ty);
                     return (self.b.load(a, LoadKind::I64), false);
                 }
-                (self.as_scalar(ptr, inner.ty), false)
+                let ptr = self.as_scalar(ptr, inner.ty);
+                self.check_pointer(ptr, inner.ty);
+                (ptr, false)
             }
             HirExprKind::Field { base, field_idx } => {
                 let base_pack = self.types().packed_align(base.ty);
@@ -1253,7 +1276,44 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if self.terminated {
             return IrVal::Void;
         }
-        self.with_src(expr.span, |ir| ir.eval_expr_kind(expr, dst))
+        self.for_access(Access::Value, |ir| {
+            ir.with_src(expr.span, |ir| ir.eval_expr_kind(expr, dst))
+        })
+    }
+
+    /// Runs `f` for a place that is there for `access`.
+    pub(super) fn for_access<T>(&mut self, access: Access, f: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = core::mem::replace(&mut self.access, access);
+        let result = f(self);
+        self.access = outer;
+        result
+    }
+
+    /// Ends a program with debug assertions if the raw pointer `ptr` of the type `ty` cannot be
+    /// used for the present access.
+    pub(super) fn check_pointer(&mut self, ptr: ValueId, ty: TypeId) {
+        let TypeKind::Ptr { inner: to, .. } = *self.types().get(ty) else {
+            return;
+        };
+        if !self.overflow_checks || self.access == Access::Address || self.types().is_unsized(to) {
+            return;
+        }
+        let (size, mut align) = (self.types().size_of(to), self.types().align_of(to));
+        if let Access::Reference(needed) = self.access {
+            align = needed;
+        }
+        if align > 1 {
+            let rest = self.b.binop_imm(BinOp::And, ptr, align as i64 - 1);
+            let required = self.b.imm(align as i64);
+            self.trap_if(rest, Check::Misaligned, &[required, ptr]);
+        }
+        let check = match self.access {
+            Access::Reference(_) => Check::NullReference,
+            _ if size == 0 => return,
+            _ => Check::NullAccess,
+        };
+        let is_null = self.b.binop_imm(BinOp::Eq, ptr, 0);
+        self.trap_if(is_null, check, &[]);
     }
 
     /// Runs `f` for the code of an expression at `span`. What that does with the values of its
@@ -1634,7 +1694,14 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     /// The bytes of `inner` as a value of the type `ty`.
     fn eval_transmute(&mut self, inner: &HirExpr, ty: TypeId) -> IrVal {
         let v = self.eval_expr(inner);
-        if self.terminated || self.types().is_zero_sized(ty) {
+        if self.terminated {
+            return IrVal::Void;
+        }
+        if self.types().is_zero_sized(ty) {
+            if self.overflow_checks {
+                let nothing = self.b.imm(0);
+                self.check_tags(nothing, ty);
+            }
             return IrVal::Void;
         }
         let from = self.materialize_fresh_temp_addr(v, inner.ty);
@@ -1645,6 +1712,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let align = types.align_of(ty).min(types.align_of(inner.ty)).max(1) as u32;
         if size > 0 {
             self.b.mcpy(to, from, size, align);
+        }
+        if self.overflow_checks {
+            self.check_tags(to, ty);
         }
         if self.types().is_aggregate(ty) {
             return IrVal::Addr(to);

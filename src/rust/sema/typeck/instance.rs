@@ -74,13 +74,24 @@ impl Entry {
     }
 }
 
+/// What a function of the library does about the demands on its callers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Demands {
+    /// It relies on them.
+    Trusted,
+    /// It checks them, for calls from other crates in a program with debug assertions.
+    Checked,
+}
+
 #[derive(Default)]
 pub(crate) struct Instances {
     types: HashMap<Exact<Ty>, Ty>,
     providers: HashMap<Exact<TraitRef>, Provider>,
     holds: HashMap<Goal, Holds>,
     depth: usize,
-    pub(crate) fns: HashMap<Exact<(Args, DefId)>, FnId>,
+    pub(crate) fns: HashMap<Exact<(Args, (DefId, Demands))>, FnId>,
+    /// The functions that check the demands of intrinsics.
+    pub(crate) checking: HashMap<DefId, DefId>,
     /// What stands for a function in a pointer, where that is not the function itself.
     pub(crate) pointers: HashMap<Exact<(Args, DefId)>, FnId>,
     /// The same in a vtable.

@@ -28,10 +28,10 @@ pub(crate) mod __nonzero {
         /// # Safety
         /// `n` is not zero.
         #[inline]
-        #[track_caller]
+        #[badc_checked]
         pub const unsafe fn new_unchecked(n: T) -> Self {
+            __requires!(!n.__is_zero(), "NonZero::new_unchecked requires the argument to be non-zero");
             unsafe { crate::intrinsics::assume(!n.__is_zero()) };
-            debug_assert!(!n.__is_zero(), "NonZero::new_unchecked requires a non-zero argument");
             Self(n)
         }
         #[unstable(feature = "nonzero_from_mut")]
@@ -40,6 +40,16 @@ pub(crate) mod __nonzero {
                 true => None,
                 false => Some(unsafe { &mut *(&raw mut *n).cast() }),
             }
+        }
+        #[inline]
+        #[badc_checked]
+        #[unstable(feature = "nonzero_from_mut")]
+        pub unsafe fn from_mut_unchecked(n: &mut T) -> &mut Self {
+            __requires!(
+                !n.__is_zero(),
+                "NonZero::from_mut_unchecked requires the argument to dereference as non-zero",
+            );
+            unsafe { &mut *(&raw mut *n).cast() }
         }
         #[inline]
         pub const fn get(self) -> T {

@@ -659,7 +659,12 @@ pub mod mem {
         crate::mem::forget(e);
         r
     }
+    #[badc_checked]
     pub const unsafe fn transmute_copy<T, U>(src: &T) -> U {
+        __requires!(
+            size_of::<T>() >= size_of::<U>(),
+            "cannot transmute_copy if Dst is larger than Src",
+        );
         unsafe { crate::ptr::read_unaligned(src as *const T as *const U) }
     }
 
@@ -723,8 +728,9 @@ pub mod mem {
         }
         /// `align` must be a power of two.
         #[unstable(feature = "ptr_alignment_type")]
+        #[badc_checked]
         pub const unsafe fn new_unchecked(align: usize) -> Self {
-            debug_assert!(align.is_power_of_two());
+            __requires!(align.is_power_of_two(), "Alignment::new_unchecked requires a power of two");
             Alignment(unsafe { crate::num::NonZero::new_unchecked(align) })
         }
         #[unstable(feature = "ptr_alignment_type")]
@@ -1912,11 +1918,16 @@ pub mod hint {
     #[inline]
     pub const fn unlikely(b: bool) -> bool { b }
     #[inline]
+    #[badc_checked]
     pub const unsafe fn assert_unchecked(cond: bool) {
+        __requires!(cond, "hint::assert_unchecked must never be called when the condition is false");
         unsafe { crate::intrinsics::assume(cond) }
     }
+    #[inline]
+    #[badc_checked]
     pub const unsafe fn unreachable_unchecked() -> ! {
-        panic!("entered unreachable_unchecked")
+        __requires!(false, "hint::unreachable_unchecked must never be reached");
+        unsafe { crate::intrinsics::unreachable() }
     }
     #[rustc_intrinsic]
     pub fn spin_loop() {}
@@ -1948,10 +1959,11 @@ pub mod intrinsics {
     pub const fn black_box<T>(dummy: T) -> T { dummy }
     #[rustc_intrinsic]
     pub fn abort() -> !;
-    #[inline]
-    pub unsafe fn unreachable() -> ! {
-        panic!("entered intrinsics::unreachable")
-    }
+    #[rustc_intrinsic]
+    pub const unsafe fn unreachable() -> !;
+    /// Whether the function is one that checks the demands on its caller.
+    #[rustc_intrinsic]
+    pub(crate) const fn __is_checked() -> bool;
     #[inline]
     pub const fn select_unpredictable<T>(b: bool, true_val: T, false_val: T) -> T {
         if b { true_val } else { false_val }

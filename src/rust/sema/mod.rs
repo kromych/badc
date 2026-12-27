@@ -232,6 +232,8 @@ pub(crate) struct Sema {
     pub(crate) modules: Vec<ModuleScope>,
     pub(crate) fn_sigs: Vec<FnSig>,
     pub(crate) track_caller_fns: BTreeSet<FnId>,
+    /// The instances with [`Demands::Checked`].
+    pub(crate) checked_fns: BTreeSet<FnId>,
     /// Library functions with `#[rustc_inherit_overflow_checks]`.
     inherit_overflow_fns: BTreeSet<FnId>,
     /// The functions that the compiler expands at the call.
@@ -356,6 +358,7 @@ impl Sema {
             modules: Vec::new(),
             fn_sigs: Vec::new(),
             track_caller_fns: BTreeSet::new(),
+            checked_fns: BTreeSet::new(),
             inherit_overflow_fns: BTreeSet::new(),
             intrinsic_fns: BTreeMap::new(),
             extern_fns: Vec::new(),

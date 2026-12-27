@@ -28,11 +28,21 @@ mod __index {
             if self < slice.len() { Some(unsafe { &mut *slice.as_mut_ptr().add(self) }) } else { None }
         }
         #[inline]
+        #[badc_checked]
         unsafe fn get_unchecked(self, slice: *const [T]) -> *const T {
+            __requires!(
+                self < slice.len(),
+                "slice::get_unchecked requires that the index is within the slice",
+            );
             unsafe { (slice as *const T).add(self) }
         }
         #[inline]
+        #[badc_checked]
         unsafe fn get_unchecked_mut(self, slice: *mut [T]) -> *mut T {
+            __requires!(
+                self < slice.len(),
+                "slice::get_unchecked_mut requires that the index is within the slice",
+            );
             unsafe { (slice as *mut T).add(self) }
         }
         // The compiler indexes a slice with a `usize` itself.
@@ -50,6 +60,8 @@ mod __index {
 
     /// What ranges select a part of.
     pub(crate) trait Sequence {
+        /// The names of the module and of the type, for messages.
+        const NAMES: (&'static str, &'static str);
         /// The number of elements, or of bytes.
         fn count(&self) -> usize;
         /// Whether a part can start or end at a position up to `count`.
@@ -61,6 +73,7 @@ mod __index {
     }
 
     impl<T> Sequence for [T] {
+        const NAMES: (&'static str, &'static str) = ("slice", "slice");
         #[inline(always)]
         fn count(&self) -> usize {
             self.len()
@@ -81,6 +94,7 @@ mod __index {
     }
 
     impl Sequence for str {
+        const NAMES: (&'static str, &'static str) = ("str", "string slice");
         #[inline(always)]
         fn count(&self) -> usize {
             self.len()
@@ -221,15 +235,30 @@ mod __index {
                     Some(unsafe { &mut *(part as *mut S) })
                 }
                 #[inline]
+                #[badc_checked]
                 unsafe fn get_unchecked(self, slice: *const S) -> *const S {
                     let ($r, $len) = (self, unsafe { (*slice).count() });
                     let (start, end) = match $span {
                         Ok(span) | Err(span) => span,
                     };
+                    __requires!(
+                        start <= end && end <= unsafe { (*slice).count() },
+                        "{0}::get_unchecked requires that the range is within the {1}",
+                        S::NAMES.0,
+                        S::NAMES.1,
+                    );
                     unsafe { S::part(slice, start, end) }
                 }
                 #[inline]
+                #[badc_checked]
                 unsafe fn get_unchecked_mut(self, slice: *mut S) -> *mut S {
+                    let ($r, $len) = (self.clone(), unsafe { (*slice).count() });
+                    __requires!(
+                        matches!($span, Ok((start, end)) if start <= end && end <= unsafe { (*slice).count() }),
+                        "{0}::get_unchecked_mut requires that the range is within the {1}",
+                        S::NAMES.0,
+                        S::NAMES.1,
+                    );
                     unsafe { SliceIndex::<S>::get_unchecked(self, slice as *const S) as *mut S }
                 }
                 #[inline]

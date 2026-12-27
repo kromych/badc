@@ -140,13 +140,23 @@ pub mod vec {
         }
 
         #[rustc_const_unstable(feature = "const_heap")]
+        #[badc_checked]
         pub const unsafe fn from_raw_parts(ptr: *mut T, length: usize, capacity: usize) -> Vec<T> {
+            __requires!(
+                length <= capacity,
+                "Vec::from_raw_parts_in requires that length <= capacity",
+            );
             let ptr = unsafe { NonNull::new_unchecked(ptr) };
             unsafe { Vec::from_parts(ptr, length, capacity) }
         }
         #[unstable(feature = "box_vec_non_null")]
         #[rustc_const_unstable(feature = "const_heap")]
+        #[badc_checked]
         pub const unsafe fn from_parts(ptr: NonNull<T>, length: usize, capacity: usize) -> Vec<T> {
+            __requires!(
+                length <= capacity,
+                "Vec::from_parts_in requires that length <= capacity",
+            );
             Vec { buf: unsafe { RawVec::from_parts(ptr, capacity) }, len: length }
         }
         pub const fn into_raw_parts(self) -> (*mut T, usize, usize) {
@@ -172,7 +182,14 @@ pub mod vec {
         pub const fn capacity(&self) -> usize { self.buf.capacity() }
         #[inline]
         #[rustc_const_unstable(feature = "const_heap")]
-        pub const unsafe fn set_len(&mut self, new_len: usize) { self.len = new_len; }
+        #[badc_checked]
+        pub const unsafe fn set_len(&mut self, new_len: usize) {
+            __requires!(
+                new_len <= self.capacity(),
+                "Vec::set_len requires that new_len <= capacity()",
+            );
+            self.len = new_len;
+        }
 
         #[inline]
         pub const fn as_ptr(&self) -> *const T { self.buf.as_ptr() }

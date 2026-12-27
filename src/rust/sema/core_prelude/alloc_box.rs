@@ -164,7 +164,13 @@ pub mod alloc {
             }
             crate::result::Result::Ok(Layout { size_: size, align_: align })
         }
+        #[badc_checked]
         pub const unsafe fn from_size_align_unchecked(size: usize, align: usize) -> Layout {
+            __requires!(
+                Self::from_size_align(size, align).is_ok(),
+                "Layout::from_size_align_unchecked requires that align is a power of 2 \
+                 and the rounded-up allocation size does not exceed isize::MAX",
+            );
             Layout { size_: size, align_: align }
         }
         pub const fn array<T>(n: usize) -> crate::result::Result<Layout, LayoutError> {

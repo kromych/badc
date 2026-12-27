@@ -569,7 +569,11 @@ impl<'a> ModuleIrGen<'a> {
                 bytes, addresses, ..
             } = &object.data;
             let is_const = !object.is_mutable && addresses.is_empty();
-            let off = self.alloc_data(bytes, object.align, is_const);
+            // It can have the place of a string literal.
+            let off = match is_const && object.align == 1 && !bytes.is_empty() {
+                true => self.intern_bytes(bytes, false),
+                false => self.alloc_data(bytes, object.align, is_const),
+            };
             self.objects.insert(Rc::clone(object), (off, None));
             self.write_addresses(Image::Data, off, addresses);
             off
@@ -1573,6 +1577,19 @@ impl ReachState<'_> {
             HirExprKind::Unary {
                 op: UnaryOp::Neg, ..
             } if self.overflow_checks => self.mark_check(Check::NegOverflow),
+            HirExprKind::Unary {
+                op: UnaryOp::Deref,
+                expr,
+            } if self.overflow_checks => {
+                if matches!(self.hir.types.get(expr.ty), TypeKind::Ptr { .. }) {
+                    for check in [Check::Misaligned, Check::NullAccess, Check::NullReference] {
+                        self.mark_check(check);
+                    }
+                }
+            }
+            HirExprKind::Transmute(_) if self.overflow_checks => {
+                self.mark_check(Check::InvalidEnum);
+            }
             HirExprKind::Index { .. } => self.mark_check(Check::Bounds),
             _ => {}
         }

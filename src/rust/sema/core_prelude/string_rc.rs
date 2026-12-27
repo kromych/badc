@@ -302,6 +302,7 @@ pub mod string {
             }
         }
 
+        #[badc_checked]
         pub unsafe fn from_raw_parts(buf: *mut u8, length: usize, capacity: usize) -> String {
             String {
                 vec: unsafe { crate::vec::Vec::from_raw_parts(buf, length, capacity) },

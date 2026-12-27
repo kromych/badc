@@ -5,7 +5,7 @@ use super::super::{load_kind_for, store_kind_for};
 use super::{AggDst, FnIrGen, IrVal};
 use crate::badc_codegen::ir::{BinOp, LoadKind, ValueId};
 use crate::rust::ast::BinOpKind;
-use crate::rust::hir::{HirEnumInit, HirExpr};
+use crate::rust::hir::{Check, HirEnumInit, HirExpr};
 use crate::rust::types::{EnumType, IntKind, Tag, TagNiche, TypeId, TypeKind, int_type};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
@@ -265,6 +265,69 @@ impl FnIrGen<'_, '_> {
             FieldValue::Of(value) => self.eval_expr(value),
             FieldValue::Is(value) => *value,
         }
+    }
+
+    /// Ends the program if an enum in the value of type `ty` at `addr`, which has the bits of
+    /// another type, has a tag that it never has.
+    pub(super) fn check_tags(&mut self, addr: ValueId, ty: TypeId) {
+        let parts: Vec<(u64, TypeId)> = match self.types().get(ty) {
+            TypeKind::Enum(e) if *e.tag == Tag::Only(None) => {
+                let (bad, tag) = (self.b.imm(1), self.b.imm(0));
+                return self.trap_if(bad, Check::InvalidEnum, &[tag]);
+            }
+            TypeKind::Enum(_) => return self.check_tag(addr, ty),
+            TypeKind::Struct(s) => {
+                let offsets = (0..s.fields.len()).map(|i| self.types().field_offset(ty, i));
+                offsets.zip(s.fields.iter().map(|f| f.ty)).collect()
+            }
+            TypeKind::Tuple(t) => {
+                let offsets = t.offsets.iter().copied();
+                offsets.zip(t.elems.iter().copied()).collect()
+            }
+            _ => return,
+        };
+        for (offset, part) in parts {
+            let at = self.after(addr, offset);
+            self.check_tags(at, part);
+        }
+    }
+
+    fn check_tag(&mut self, addr: ValueId, ty: TypeId) {
+        let Some(niche) = self.types().niche(ty) else {
+            return;
+        };
+        let e = self.enum_type(ty);
+        // TODO: tags of 128 bits.
+        if e.tag_place() != Some((niche.offset, niche.kind)) || niche.kind.bits() > 64 {
+            return;
+        }
+        let (first, last) = niche.range();
+        let mask = niche.kind.mask();
+        let at = self.after(addr, niche.offset);
+        let kind = load_kind_for(self.types(), int_type(niche.kind));
+        let mut tag = self.b.load(at, kind);
+        if niche.kind.bits() < 64 {
+            tag = self.b.binop_imm(BinOp::And, tag, mask as i64);
+        }
+        let mut distance = self.b.binop_imm(BinOp::Sub, tag, first as i64);
+        if niche.kind.bits() < 64 {
+            distance = self.b.binop_imm(BinOp::And, distance, mask as i64);
+        }
+        let span = last.wrapping_sub(first) & mask;
+        let bad = self.b.binop_imm(BinOp::Ugt, distance, span as i64);
+        self.trap_if(bad, Check::InvalidEnum, &[tag]);
+        if !matches!(*e.tag, Tag::Direct(_)) || e.variants.len() as u128 > span {
+            return;
+        }
+        // Not all numbers in the range are discriminants.
+        let mut is_one = self.b.imm(0);
+        for i in 0..e.variants.len() {
+            let bits = e.tag_bits(i).unwrap_or(0);
+            let is_this = self.b.binop_imm(BinOp::Eq, tag, bits as i64);
+            is_one = self.b.binop(BinOp::Or, is_one, is_this);
+        }
+        let bad = self.b.binop_imm(BinOp::Eq, is_one, 0);
+        self.trap_if(bad, Check::InvalidEnum, &[tag]);
     }
 
     /// The discriminant of the enum `val`, which is also at `addr`, as an integer of the type

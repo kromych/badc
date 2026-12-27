@@ -16,7 +16,9 @@ pub mod char {
         Some(unsafe { from_u32_unchecked(code) })
     }
 
+    #[badc_checked]
     pub const unsafe fn from_u32_unchecked(code: u32) -> char {
+        __requires!(from_u32(code).is_some(), "invalid value for `char`");
         unsafe { crate::mem::transmute(code) }
     }
 
@@ -396,6 +398,7 @@ impl char {
     pub const fn from_u32(code: u32) -> Option<char> {
         crate::char::from_u32(code)
     }
+    #[badc_checked]
     pub const unsafe fn from_u32_unchecked(code: u32) -> char {
         unsafe { crate::char::from_u32_unchecked(code) }
     }

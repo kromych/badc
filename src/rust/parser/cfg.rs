@@ -124,7 +124,7 @@ impl CfgContext {
         match name {
             "unix" => !self.target.is_windows(),
             "windows" => self.target.is_windows(),
-            "debug_assertions" => self.debug_assertions,
+            "debug_assertions" | "overflow_checks" | "ub_checks" => self.debug_assertions,
             "test" => self.test_mode,
             "badc" => true,
             other => self.flags.contains(other),

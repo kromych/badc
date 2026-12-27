@@ -378,6 +378,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     return IrVal::Void;
                 }
                 let at = self.as_scalar(pointer, inner.ty);
+                self.check_pointer(at, inner.ty);
                 self.load_irval_from_addr(at, ty, false)
             }
             UnaryOp::AddrOf
@@ -389,10 +390,18 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 {
                     return self.pair(data, metadata, ty);
                 }
-                let (at, _) = match op {
-                    UnaryOp::AddrOf | UnaryOp::RawAddrOfConst => self.eval_lvalue_addr_ro(inner),
-                    _ => self.eval_lvalue_addr(inner),
+                let access = match op {
+                    UnaryOp::AddrOf | UnaryOp::AddrOfMut => {
+                        let is_sized = !self.types().is_unsized(inner.ty);
+                        let align = is_sized.then(|| self.types().align_of(inner.ty));
+                        Access::Reference(align.unwrap_or(1))
+                    }
+                    _ => Access::Address,
                 };
+                let (at, _) = self.for_access(access, |ir| match op {
+                    UnaryOp::AddrOf | UnaryOp::RawAddrOfConst => ir.eval_lvalue_addr_ro(inner),
+                    _ => ir.eval_lvalue_addr(inner),
+                });
                 IrVal::Scalar(at)
             }
         }

@@ -932,3 +932,136 @@ now
 2000
 0
 rest 2998
+== temporaries end before the block after `else`
+struct D(&'static str, u8);
+impl Drop for D {
+    fn drop(&mut self) {
+        println!("  drop {}", self.0);
+    }
+}
+
+fn tell(what: &str) -> bool {
+    println!("  {what}");
+    true
+}
+
+fn try_all(n: u8) {
+    println!("{n}");
+    loop {
+        let 1 = D("field", n).1 else {
+            let _own = D("own", 0);
+            tell("else field");
+            break;
+        };
+        tell("match field");
+        break;
+    }
+    loop {
+        let &1 = &D("extended", n).1 else {
+            tell("else extended");
+            break;
+        };
+        tell("match extended");
+        break;
+    }
+    loop {
+        let _first = D("first", 0);
+        let (&D(_, 1), _kept) = (&D("a", n), D("kept", 0)) else {
+            let _inner = &D("inner", 0);
+            if n == 2 {
+                tell("else, continue");
+                break;
+            }
+            tell("else pair");
+            break;
+        };
+        tell("match pair");
+        break;
+    }
+    let caught = std::panic::catch_unwind(|| {
+        let D(_, 1) = (&D("before panic", n), 0).0 else {
+            let _local = D("local", 0);
+            panic!("no match")
+        };
+        tell("match, no panic");
+    });
+    println!("  {}", caught.is_ok());
+}
+
+fn borrows() -> u32 {
+    struct Clears<'a>(&'a mut u32);
+    impl Drop for Clears<'_> {
+        fn drop(&mut self) {
+            *self.0 += 10;
+        }
+    }
+    let mut n = 1;
+    loop {
+        let Clears(0) = Clears(&mut n) else {
+            n += 100;
+            break n;
+        };
+        break 0;
+    }
+}
+
+fn main() {
+    std::panic::set_hook(Box::new(|_| {}));
+    try_all(1);
+    try_all(2);
+    println!("{}", borrows());
+}
+-- prints
+1
+  drop field
+  match field
+  match extended
+  drop extended
+  match pair
+  drop kept
+  drop a
+  drop first
+  drop before panic
+  match, no panic
+  true
+2
+  drop field
+  else field
+  drop own
+  drop extended
+  else extended
+  drop kept
+  drop a
+  else, continue
+  drop inner
+  drop first
+  drop before panic
+  drop local
+  false
+111
+== a constant that is repeated no times is not dropped
+struct Loud(&'static str);
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+const LOUD: Loud = Loud("constant");
+struct Of<'a, T: ?Sized>(&'a T);
+impl<T: ?Sized> Drop for Of<'_, T> {
+    fn drop(&mut self) {
+        println!("drop a reference");
+    }
+}
+
+fn main() {
+    let _none = [LOUD; 0];
+    let _none = [const { Loud("block") }; 0];
+    println!("a value");
+    let _none = [Loud("value"); 0];
+    println!("end");
+}
+-- prints
+a value
+drop value
+end

@@ -203,7 +203,12 @@ impl Lowerer<'_> {
                         Some(TyKind::Array(_, Const::Value(_))) => Ok(false),
                         _ => s.ty_of(value).map(|t| t == TY_NEVER),
                     };
-                    let stmts = match self.types.is_constant(value) && !ends(self)? {
+                    // That it is cast to its other type does not evaluate it.
+                    let mut operand = &**value;
+                    while let ExprKind::Cast { expr, .. } = &operand.kind {
+                        operand = expr;
+                    }
+                    let stmts = match self.types.is_constant(operand) && !ends(self)? {
                         true => Vec::new(),
                         false => alloc::vec![stmt(self.expr_to(value, elem)?)],
                     };

@@ -6,8 +6,11 @@ use alloc::vec::Vec;
 use crate::hash::HashMap;
 
 use super::super::body::LocalId;
+use super::super::defs::Res;
+use super::control::Dest;
 use super::values::Until;
 use super::*;
+use crate::rust::ast::Block;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -100,6 +103,32 @@ impl Builder<'_, '_> {
                 self.end(slot);
             }
         }
+    }
+
+    /// How many slots each open scope has.
+    pub(super) fn slot_counts(&self) -> Vec<usize> {
+        self.scopes.list.iter().map(|s| s.slots.len()).collect()
+    }
+
+    /// Ends what the scopes got since they had `counts` slots, and evaluates the block `b`, which
+    /// does not end, without that.
+    pub(super) fn diverge_without(&mut self, counts: &[usize], b: &Block) -> Res<()> {
+        let mut since = Vec::with_capacity(self.scopes.list.len());
+        for i in (0..self.scopes.list.len()).rev() {
+            let first = counts.get(i).copied().unwrap_or_default();
+            let scope = &mut self.scopes.list[i];
+            scope.ways.clear();
+            let slots = scope.slots.split_off(first);
+            slots.iter().rev().for_each(|slot| self.end(slot.clone()));
+            since.push(slots);
+        }
+        let never = Dest::Value(self.cx.sema.tys.never.into());
+        self.body(b, never)?;
+        for (scope, slots) in self.scopes.list.iter_mut().rev().zip(since) {
+            scope.ways.clear();
+            scope.slots.extend(slots);
+        }
+        Ok(())
     }
 
     /// A coroutine that nothing pins gives a value. Until it goes on, it can be moved with all that

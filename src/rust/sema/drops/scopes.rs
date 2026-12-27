@@ -482,7 +482,7 @@ impl<'a> Drops<'a> {
     /// The drops at the end of the scope `at`, which a value of the type `ty` leaves.
     fn end_of(&mut self, at: usize, ty: TypeId) -> Res<Last> {
         let mut stmts = Vec::new();
-        self.drop_items(at, &mut stmts)?;
+        self.drop_items(at, 0, &mut stmts)?;
         self.last(at, ty, stmts)
     }
 
@@ -506,7 +506,7 @@ impl<'a> Drops<'a> {
         let is_left = |s: &HirStmt| matches!(s, HirStmt::Expr { expr, .. } if expr.ty == TY_NEVER);
         let is_left = out.last().is_some_and(is_left);
         if !is_left {
-            self.drop_items(at, out)?;
+            self.drop_items(at, 0, out)?;
         }
         let mut stmts = self.declarations(at);
         self.scopes.pop();
@@ -701,8 +701,9 @@ impl<'a> Drops<'a> {
 
     // Drops
 
-    fn drop_items(&mut self, scope: usize, out: &mut Vec<HirStmt>) -> Res<()> {
-        for i in (0..self.scopes[scope].items.len()).rev() {
+    /// Drops the items of `scope` from the number `first` on, the last one first.
+    fn drop_items(&mut self, scope: usize, first: usize, out: &mut Vec<HirStmt>) -> Res<()> {
+        for i in (first..self.scopes[scope].items.len()).rev() {
             let mut item = self.scopes[scope].items[i];
             if let Held::Operand(ty, None) = item.held
                 && self.needs_drop(ty)
@@ -748,7 +749,7 @@ impl<'a> Drops<'a> {
     fn leave(&mut self, to: usize, waits: bool) -> Res<Vec<HirStmt>> {
         let mut out = Vec::new();
         for at in (to..self.scopes.len()).rev() {
-            self.drop_items(at, &mut out)?;
+            self.drop_items(at, 0, &mut out)?;
             let scope = &mut self.scopes[at];
             let holds = |i: &Item| matches!(i.held, Held::Operand(_, Some(_)));
             let needed = match waits {
@@ -869,6 +870,7 @@ impl<'a> Drops<'a> {
             self.scopes[scope].declared.extend(&ids);
         }
         let outer = core::mem::replace(&mut self.extended, scope);
+        let first = self.scopes[scope].items.len();
         let is_name = matches!(
             p.kind,
             HirPatKind::Binding {
@@ -897,7 +899,7 @@ impl<'a> Drops<'a> {
                 Some(b) => HirStmt::LetElse(Box::new(HirLetElse {
                     pat: p.clone(),
                     init: place,
-                    otherwise: self.otherwise(b)?,
+                    otherwise: self.otherwise(b, (scope, first))?,
                     span,
                 })),
             });
@@ -910,16 +912,26 @@ impl<'a> Drops<'a> {
         Ok(())
     }
 
-    /// The block after `else`, before which the temporaries of the statement are dropped.
-    fn otherwise(&mut self, b: HirBlock) -> Res<HirBlock> {
+    /// The block after `else`, before which the temporaries of the statement are dropped. They
+    /// are in a scope of their own, and in `scope` from the number `first` on if they live longer
+    /// where the pattern matches.
+    fn otherwise(&mut self, b: HirBlock, (scope, first): (usize, usize)) -> Res<HirBlock> {
         let mut stmts = Vec::new();
         let at = self.scopes.len() - 1;
-        self.drop_items(at, &mut stmts)?;
+        self.drop_items(at, 0, &mut stmts)?;
         let temporaries = self.scopes.pop();
+        self.drop_items(scope, first, &mut stmts)?;
+        let extended = self.scopes[scope].items.split_off(first);
+        let cleanup = self.scopes[scope].cleanup;
+        if let Some(id) = extended.first().and_then(|item| item.cleanup) {
+            self.scopes[scope].cleanup = self.cleanups.list[id.0 as usize].outer;
+        }
         let span = b.span;
         self.depth += 1;
         let left = self.ended(block_expr(b, None))?;
         self.depth -= 1;
+        self.scopes[scope].items.extend(extended);
+        self.scopes[scope].cleanup = cleanup;
         self.scopes.extend(temporaries);
         stmts.push(stmt(left));
         Ok(HirBlock {
@@ -1461,7 +1473,7 @@ impl<'a> Drops<'a> {
             let cond = self.condition(cond)?;
             let then_blk = self.block(then_blk, None)?;
             let last = self.end_of(at, then_blk.ty)?;
-            self.drop_items(at, &mut failed)?;
+            self.drop_items(at, 0, &mut failed)?;
             first = self.declarations(at);
             self.scopes.pop();
             (cond, self.after_block(then_blk, last))
@@ -1570,7 +1582,7 @@ impl<'a> Drops<'a> {
         };
         self.depth -= 1;
         let mut failed = Vec::new();
-        self.drop_items(at, &mut failed)?;
+        self.drop_items(at, 0, &mut failed)?;
         // They are declared where the arm sees them, too.
         let declared = core::mem::take(&mut self.scopes[at].declared);
         let flags = core::mem::take(&mut self.scopes[at].flags);

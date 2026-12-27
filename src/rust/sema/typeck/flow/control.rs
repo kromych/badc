@@ -174,7 +174,7 @@ impl Builder<'_, '_> {
     }
 
     /// The block of a branch or of a loop, whose temporaries end with it.
-    fn body(&mut self, b: &Block, to: Dest) -> Res<Operand> {
+    pub(super) fn body(&mut self, b: &Block, to: Dest) -> Res<Operand> {
         self.enter(Kind::Temporaries);
         let value = self.block(b, To::Dest(to))?;
         self.leave();
@@ -208,6 +208,7 @@ impl Builder<'_, '_> {
             }
             return Ok(());
         };
+        let counts = self.slot_counts();
         // The temporaries of a `super let` are those of what is around it.
         if !l.is_super {
             self.enter(Kind::Temporaries);
@@ -218,8 +219,7 @@ impl Builder<'_, '_> {
         if let Some(b) = &l.else_blk {
             let tested = self.at;
             self.at = self.after(tested);
-            let never = Dest::Value(self.cx.sema.tys.never.into());
-            self.body(b, never)?;
+            self.diverge_without(&counts, b)?;
             // The block does not end.
             self.at = self.after(tested);
         }

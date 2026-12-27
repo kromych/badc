@@ -136,10 +136,9 @@ impl Sema {
         of: &ImplBlock,
     ) -> Option<RustError> {
         let decl = trait_id.map(|t| &self.traits[t.0 as usize].decl);
-        let promises = of
-            .generics
-            .iter()
-            .any(|g| matches!(g, GenericParam::Type(p) if p.may_dangle));
+        let is_promise = |g: &GenericParam| matches!(g, GenericParam::Type(p) if p.may_dangle);
+        let promises = of.generics.iter().any(is_promise)
+            || of.generics.lifetimes.iter().any(|p| p.may_dangle);
         let message: String = match (decl, of.is_unsafe) {
             (None, true) => "inherent impls cannot be unsafe".into(),
             (Some(_), true) if of.is_negative => "negative impls cannot be unsafe".into(),
@@ -339,8 +338,8 @@ impl Sema {
     }
 
     /// The pairs of impls of one trait that apply to a common type, which coherence forbids
-    /// (E0119), and of which one is in `among`. Of an impl with `default` items and one that
-    /// specializes it, none is listed.
+    /// (E0119), and of which one is in `among`. Those of which one specializes the other are not
+    /// listed.
     fn overlapping_impls(&mut self, among: Option<&[usize]>) -> Vec<Overlap> {
         let mut found = Vec::new();
         let traits: BTreeSet<TraitId> = match among {
@@ -379,7 +378,9 @@ impl Sema {
 
     /// What two impls both implement, if they overlap.
     fn common_type(&mut self, trait_id: TraitId, (a, b): (usize, usize)) -> Option<TraitRef> {
-        if self.trait_impls[a].block.is_default || self.trait_impls[b].block.is_default {
+        // A `default impl` makes no type implement the trait.
+        let is_default = |i: usize| self.trait_impls[i].block.is_default;
+        if is_default(a) || is_default(b) || self.are_ordered(a, b) {
             return None;
         }
         let root = self.crate_with_both((a, b));

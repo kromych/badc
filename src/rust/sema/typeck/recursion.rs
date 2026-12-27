@@ -159,7 +159,7 @@ impl Sema {
             }
             UnnamedKind::AsyncBlock => (of.span, "async block"),
             UnnamedKind::GenBlock => (of.span, "gen block"),
-            UnnamedKind::AsyncBody(_) => (of.span, "async closure"),
+            UnnamedKind::AsyncBody { .. } => (of.span, "async closure"),
         })
     }
 

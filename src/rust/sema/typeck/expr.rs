@@ -1302,8 +1302,20 @@ impl Checker<'_> {
             (None, None) => self.fresh(),
         };
         let futures = future.map(|_| Futures {
-            lent: self.new_unnamed(UnnamedKind::AsyncBody(id), body.span),
-            owned: self.new_unnamed(UnnamedKind::AsyncBody(id), body.span),
+            lent: self.new_unnamed(
+                UnnamedKind::AsyncBody {
+                    of: id,
+                    is_owned: false,
+                },
+                body.span,
+            ),
+            owned: self.new_unnamed(
+                UnnamedKind::AsyncBody {
+                    of: id,
+                    is_owned: true,
+                },
+                body.span,
+            ),
         });
         self.out.nested.insert(expr_key(e), id);
         let args = self.own_args();

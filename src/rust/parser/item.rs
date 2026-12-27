@@ -808,6 +808,7 @@ impl<'a> Parser<'a> {
         match &mut kind {
             ItemKind::Fn(decl) => {
                 Self::check_variadic(decl, &attrs)?;
+                check_tracked(decl.call.abi, &attrs)?;
                 decl.unstable = feature_of(&attrs, "unstable");
                 decl.unstable_in_constants = feature_of(&attrs, "rustc_const_unstable");
             }
@@ -815,7 +816,7 @@ impl<'a> Parser<'a> {
             _ => {}
         }
         if let ItemKind::Impl(decl) = &mut kind {
-            decl.is_default |= is_default;
+            decl.is_default = is_default;
         }
         Ok(Some(Item {
             attrs: attrs.into(),
@@ -1769,6 +1770,7 @@ impl<'a> Parser<'a> {
                 ForeignKind::Type(_) => Form::ForeignType,
             };
             self.check_attrs(&item.attrs, form)?;
+            check_tracked(abi, &item.attrs)?;
             item.ordinal = ordinal_of(&item.attrs, &links)?;
         }
         Ok(ExternBlock {
@@ -1925,6 +1927,7 @@ impl<'a> Parser<'a> {
             }
             if !self.is_dry() {
                 Self::check_variadic(&decl, &attrs)?;
+                check_tracked(decl.call.abi, &attrs)?;
             }
             decl.unstable = feature_of(&attrs, "unstable");
             TraitItem::Fn(decl)
@@ -2078,7 +2081,7 @@ impl<'a> Parser<'a> {
         Ok(ImplBlock {
             is_unsafe: false,
             is_negative,
-            is_default: items.iter().any(|i| i.is_default),
+            is_default: false,
             is_derived: false,
             generics,
             where_clause,
@@ -2432,6 +2435,17 @@ fn check_safe_method(features: &TargetFeatures, attrs: &[Attr]) -> Result<(), Ru
     };
     let message = "`#[target_feature(..)]` cannot be applied to safe trait method";
     Err(RustError::new(Phase::Parse, attr.span, message))
+}
+
+/// Refuses `#[track_caller]` for a function with this ABI if that is not the one of Rust.
+pub(super) fn check_tracked(abi: Abi, attrs: &[Attr]) -> Result<(), RustError> {
+    match attrs.iter().find(|a| a.path == ["track_caller"]) {
+        Some(attr) if abi != Abi::RUST => {
+            let message = "`#[track_caller]` can only be used with the Rust ABI";
+            Err(RustError::new(Phase::Parse, attr.span, message))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The unstable features that a macro with these attributes can use.

@@ -35,6 +35,7 @@ mod promote;
 mod recursion;
 pub(crate) mod repr;
 pub(crate) mod select;
+mod special;
 #[cfg(feature = "codegen_test")]
 mod survey;
 pub(crate) mod ty;

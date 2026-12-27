@@ -21,6 +21,7 @@ pub(crate) mod scope;
 pub(crate) mod std_prelude;
 mod symbols;
 mod testing;
+mod type_names;
 mod typeck;
 mod value;
 
@@ -108,6 +109,8 @@ pub(crate) struct ExternNames {
 /// What concerns a crate as a whole.
 #[derive(Debug)]
 pub(crate) struct CrateInfo {
+    /// Its name for itself, as in `module_path!`.
+    pub name: String,
     /// The root modules of the crate itself, of the library, of the crates that it names, and of
     /// those that they name.
     pub dependencies: BTreeSet<usize>,
@@ -129,15 +132,22 @@ impl CrateInfo {
     }
 }
 
-/// The impl of which a function has a block.
+/// What has the block whose items are in a scope of their own.
 #[derive(Debug, Clone, Default)]
-pub(crate) enum ImplOf {
-    /// The block is in another item, or in another block.
+pub(crate) enum BlockOwner {
+    /// Another block; or the scope is that of a module.
     #[default]
     Nothing,
-    Type,
-    /// The trait, by its path at the impl.
-    Trait(Vec<String>),
+    /// The item with this name.
+    Item(String),
+    /// A function of an impl.
+    Method {
+        /// The text of the type.
+        ty: String,
+        /// The path of the trait at the impl.
+        of_trait: Option<Vec<String>>,
+        name: String,
+    },
 }
 
 #[derive(Debug, Clone, Default)]
@@ -150,7 +160,7 @@ pub(crate) struct ModuleScope {
     pub is_transparent_scope: bool,
     /// Whether it or a module around it has the attribute `no_implicit_prelude`.
     pub has_no_prelude: bool,
-    pub impl_of: ImplOf,
+    pub owner: BlockOwner,
 }
 
 #[derive(Debug, Clone)]
@@ -321,8 +331,8 @@ pub(crate) struct Sema {
     pub(crate) checks: BTreeMap<Check, FnId>,
     args: Option<[GlobalId; 2]>,
     pub(crate) unwind: Option<HirUnwind>,
-    pub(crate) global_allocator_static: Option<GlobalId>,
-    pub(crate) global_allocator: Option<HirGlobalAllocator>,
+    /// The static with `#[global_allocator]`.
+    pub(crate) allocator: Option<GlobalId>,
     pub(crate) file_asm: Vec<HirNakedAsm>,
     next_label_id: u32,
 }
@@ -415,8 +425,7 @@ impl Sema {
             checks: BTreeMap::new(),
             args: None,
             unwind: None,
-            global_allocator_static: None,
-            global_allocator: None,
+            allocator: None,
             file_asm: Vec::new(),
             next_label_id: 1,
         }
@@ -539,7 +548,6 @@ impl Sema {
             vtables: self.vtables,
             entry_fn: self.entry_fn,
             panic_handler: self.panic_handler,
-            global_allocator: self.global_allocator,
             file_asm: self.file_asm,
             sources: self.sources,
             overflow_checked,
@@ -576,6 +584,7 @@ impl Sema {
                 open.extend(deps.filter(|&&d| reached.insert(d)));
             }
             let info = CrateInfo {
+                name: krate.name.clone(),
                 dependencies: reached,
                 features: features_of(&krate.attrs),
                 is_no_std: has_attr(&krate.attrs, "no_std"),
@@ -591,6 +600,7 @@ impl Sema {
         // What other crates implement does not concern the library.
         if let Some(root) = library {
             let info = CrateInfo {
+                name: String::from("core"),
                 dependencies: BTreeSet::from([root]),
                 features: BTreeSet::new(),
                 is_no_std: false,

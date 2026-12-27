@@ -1070,3 +1070,239 @@ fn main() {
 Some(3) 123
 Some(5) 12365
 true 123654
+== all memory is that of the allocator of the program
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+struct Counts {
+    calls: AtomicUsize,
+    bytes: AtomicUsize,
+}
+unsafe impl GlobalAlloc for Counts {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        self.calls.fetch_add(1, Relaxed);
+        self.bytes.fetch_add(layout.size(), Relaxed);
+        unsafe { System.alloc(layout) }
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        self.bytes.fetch_sub(layout.size(), Relaxed);
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+mod inner {
+    pub fn use_it() {
+        // An allocator in a block is that of the whole program.
+        #[global_allocator]
+        static COUNTS: super::Counts = super::Counts {
+            calls: super::AtomicUsize::new(0),
+            bytes: super::AtomicUsize::new(0),
+        };
+        super::report("start", &COUNTS);
+        super::steps(|name| super::report(name, &COUNTS));
+    }
+}
+
+fn report(what: &str, counts: &Counts) {
+    let (calls, bytes) = (counts.calls.swap(0, Relaxed) > 0, counts.bytes.load(Relaxed));
+    static BEFORE: AtomicUsize = AtomicUsize::new(0);
+    let before = BEFORE.swap(bytes, Relaxed);
+    if what != "start" {
+        println!("{what}: {calls} {}", bytes as isize - before as isize);
+    }
+}
+
+fn steps(report: impl Fn(&str)) {
+    println!("warm up");
+    report("start");
+    let one = Box::new(1u64);
+    report("box");
+    let zeros = vec![0u8; 100];
+    report("zeros");
+    let mut grows = Vec::with_capacity(4);
+    grows.extend([1u32, 2, 3, 4]);
+    report("vector");
+    grows.reserve_exact(12);
+    report("grown");
+    grows.shrink_to_fit();
+    report("shrunk");
+    let shared: Rc<str> = Rc::from("12345678");
+    report("shared");
+    let nothing: (Box<[u8]>, String, Vec<u8>) = Default::default();
+    report("nothing");
+    drop((one, zeros, grows, shared, nothing));
+    report("all dropped");
+    let map = HashMap::from([(1, 2)]).len() + BTreeMap::from([(1, 2)]).len();
+    report("maps");
+    #[repr(align(4096))]
+    struct Page([u8; 4096]);
+    let page = Box::new(Page([map as u8; 4096]));
+    println!("{} {}", (&raw const *page).addr() % 4096, page.0[4095]);
+    report("page");
+    drop(page);
+    report("no page");
+}
+
+fn main() {
+    inner::use_it();
+}
+-- prints
+warm up
+box: true 8
+zeros: true 100
+vector: true 16
+grown: true 48
+shrunk: true -48
+shared: true 24
+nothing: false 0
+all dropped: false -148
+maps: true 0
+0 2
+page: true 4096
+no page: false -4096
+== an allocator with only the required methods
+use std::alloc::{GlobalAlloc, Layout, System, alloc, alloc_zeroed, dealloc, realloc};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
+struct Fills;
+static ALLOCATED: AtomicU32 = AtomicU32::new(0);
+unsafe impl GlobalAlloc for Fills {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        ALLOCATED.fetch_add(1, Relaxed);
+        unsafe {
+            let ptr = System.alloc(layout);
+            ptr.write_bytes(0xAA, layout.size());
+            ptr
+        }
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+#[global_allocator]
+static FILLS: Fills = Fills;
+
+fn main() {
+    for align in [1, 8, 64] {
+        let layout = Layout::from_size_align(24, align).unwrap();
+        unsafe {
+            let ptr = alloc(layout);
+            println!("{:x} {}", ptr.read(), ptr.addr() % align);
+            ptr.write(7);
+            // It is the provided method, which calls `alloc`.
+            let before = ALLOCATED.load(Relaxed);
+            let larger = realloc(ptr, layout, 48);
+            println!("{} {:x} {}", larger.read(), larger.add(24).read(), ALLOCATED.load(Relaxed) - before);
+            dealloc(larger, Layout::from_size_align(48, align).unwrap());
+            let zeroed = alloc_zeroed(layout);
+            println!("{:?}", std::slice::from_raw_parts(zeroed, 24).iter().max());
+            dealloc(zeroed, layout);
+        }
+    }
+    println!("{:?}", vec![0u16; 3]);
+}
+-- prints
+aa 0
+7 aa 1
+Some(0)
+aa 0
+7 aa 1
+Some(0)
+aa 0
+7 aa 1
+Some(0)
+[0, 0, 0]
+== the type of an allocator needs the trait
+struct Nothing;
+#[global_allocator]
+static NOTHING: Nothing = Nothing;
+fn main() {}
+-- error
+3:17 the trait bound `Nothing: GlobalAlloc` is not satisfied
+== names of types
+use std::any::{type_name, type_name_of_val};
+use std::collections::{BTreeMap, HashMap, hash_map};
+use std::{borrow::Cow, cell::RefCell, fmt::Debug, future::Future, rc::Rc, sync::Arc};
+
+mod inner {
+    pub struct Of<T>(pub T);
+    pub enum Kind {
+        One(u8),
+    }
+    pub trait Tr<'a, T> {
+        type Out;
+        fn call(&self) -> &'static str;
+    }
+    impl<'a, T> Tr<'a, T> for Of<T> {
+        type Out = T;
+        fn call(&self) -> &'static str {
+            struct Local;
+            std::any::type_name::<Local>()
+        }
+    }
+    impl<T> Of<T> {
+        pub fn new<U>(_: U) -> &'static str {
+            std::any::type_name_of_val(&|| ())
+        }
+    }
+}
+use inner::{Kind, Of, Tr};
+
+struct Lt<'a, T, const N: usize>(&'a [T; N]);
+
+fn show<T: ?Sized>() {
+    println!("{}", type_name::<T>());
+}
+
+fn in_generic<T: Debug>(value: T) {
+    println!("{}", type_name_of_val(&value));
+    let outer = || println!("{}", type_name_of_val(&|| ()));
+    println!("{}", type_name_of_val(&outer));
+    outer();
+}
+
+fn main() {
+    show::<(String, Vec<Option<i32>>, (u8,), ())>();
+    show::<Result<Box<dyn Debug + Send>, Rc<RefCell<Arc<str>>>>>();
+    show::<&mut [*const Cow<'static, [u8; 4]>]>();
+    show::<HashMap<u8, hash_map::Entry<'static, u8, i8>>>();
+    show::<BTreeMap<char, std::vec::IntoIter<f32>>>();
+    show::<std::pin::Pin<Box<dyn Future<Output = !>>>>();
+    show::<dyn Fn(u8, &'static str) -> bool>();
+    show::<dyn FnOnce()>();
+    show::<unsafe extern "C" fn(i32, ...)>();
+    show::<Of<Kind>>();
+    show::<dyn Tr<'static, u8, Out = i8>>();
+    show::<Lt<'static, u8, 3>>();
+    show::<std::iter::Map<std::ops::Range<u8>, fn(u8) -> u8>>();
+    println!("{} {}", Of(1u8).call(), Of::<u8>::new(1i8));
+    println!("{}", type_name_of_val(&in_generic::<u8>));
+    println!("{}", type_name_of_val(&<Of<u8> as Tr<u8>>::call));
+    println!("{}", type_name_of_val(&Kind::One));
+    println!("{}", type_name_of_val(&async { 1 }));
+    in_generic(1u64);
+}
+-- prints
+(alloc::string::String, alloc::vec::Vec<core::option::Option<i32>>, (u8,), ())
+core::result::Result<alloc::boxed::Box<dyn core::fmt::Debug + core::marker::Send>, alloc::rc::Rc<core::cell::RefCell<alloc::sync::Arc<str>>>>
+&mut [*const alloc::borrow::Cow<'_, [u8; 4]>]
+std::collections::hash::map::HashMap<u8, std::collections::hash::map::Entry<'_, u8, i8>>
+alloc::collections::btree::map::BTreeMap<char, alloc::vec::into_iter::IntoIter<f32>>
+core::pin::Pin<alloc::boxed::Box<dyn core::future::future::Future<Output = !>>>
+dyn core::ops::function::Fn(u8, &str) -> bool
+dyn core::ops::function::FnOnce()
+unsafe extern "C" fn(i32, ...)
+program::inner::Of<program::inner::Kind>
+dyn program::inner::Tr<'_, u8, Out = i8>
+program::Lt<'_, u8, 3>
+core::iter::adapters::map::Map<core::ops::range::Range<u8>, fn(u8) -> u8>
+<program::inner::Of<_> as program::inner::Tr<'_, _>>::call::Local program::inner::Of<u8>::new<i8>::{{closure}}
+program::in_generic<u8>
+<program::inner::Of<u8> as program::inner::Tr<'_, u8>>::call
+program::inner::Kind::One::{{constructor}}
+program::main::{{closure}}
+u64
+program::in_generic<u64>::{{closure}}
+program::in_generic<u64>::{{closure}}::{{closure}}

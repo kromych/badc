@@ -437,3 +437,66 @@ fn main() {
 }
 -- prints unlike rustc
 b 5
+== supertraits that differ in the lifetimes that a function type binds
+trait Super<U> {
+    fn which(&self) -> &'static str;
+}
+impl Super<fn(&'static u8)> for u8 {
+    fn which(&self) -> &'static str {
+        "for one lifetime"
+    }
+}
+impl Super<for<'a> fn(&'a u8)> for u8 {
+    fn which(&self) -> &'static str {
+        "for all lifetimes"
+    }
+}
+trait Sub: Super<fn(&'static u8)> + Super<for<'a> fn(&'a u8)> {}
+impl Sub for u8 {}
+
+fn main() {
+    let sub: &dyn Sub = &1u8;
+    let one: &dyn Super<fn(&'static u8)> = sub;
+    let all: &dyn Super<for<'a> fn(&'a u8)> = sub;
+    println!("{}, {}", one.which(), all.which());
+}
+-- prints
+for one lifetime, for all lifetimes
+== methods that track their callers
+use std::panic::Location;
+
+trait Tracks {
+    #[track_caller]
+    fn declared(&self) -> u32;
+    fn only_in_impl(&self) -> u32;
+    #[track_caller]
+    fn provided(&self) -> u32 {
+        Location::caller().line()
+    }
+}
+impl Tracks for u8 {
+    fn declared(&self) -> u32 {
+        Location::caller().line()
+    }
+    #[track_caller]
+    fn only_in_impl(&self) -> u32 {
+        Location::caller().line()
+    }
+}
+
+fn main() {
+    let object: &dyn Tracks = &1u8;
+    println!("{}", object.declared());
+    // The table has a stand-in for a method that only the impl marks.
+    println!("{}", object.only_in_impl());
+    println!("{}", object.provided());
+    println!("{}", 1u8.only_in_impl());
+    let boxed: Box<dyn Tracks> = Box::new(2u8);
+    println!("{}", boxed.declared());
+}
+-- prints
+24
+17
+27
+28
+30

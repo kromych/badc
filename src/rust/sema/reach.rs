@@ -234,15 +234,12 @@ impl Sema {
                 walk.function(f.id);
             }
         }
-        let allocator = sema.global_allocator;
         let fns = more.iter().copied();
         let fns = fns.chain(sema.entry_fn).chain(sema.panic_handler);
-        let fns = fns.chain(allocator.iter().flat_map(|a| [a.alloc_fn, a.dealloc_fn]));
         let asm = sema.file_asm.iter();
         let fns = fns.chain(asm.clone().flat_map(|a| a.sym_fns.iter().copied()));
         fns.for_each(|f| walk.function(f));
-        let globals = allocator.iter().map(|a| a.global);
-        let globals = globals.chain(asm.flat_map(|a| a.sym_globals.iter().copied()));
+        let globals = asm.flat_map(|a| a.sym_globals.iter().copied());
         globals.for_each(|g| walk.visit_global(g));
         for global in &sema.globals {
             let is_own = || roots == Roots::Lowered && origin(global.span) == Origin::Own;

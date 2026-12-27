@@ -268,7 +268,11 @@ impl Machine<'_> {
         call: Span,
     ) -> Eval<()> {
         self.round(call)?;
-        let inherits = id.is_some_and(|id| self.sema.inherit_overflow_fns.contains(&id));
+        // The code of a function does what it does at run time.
+        let is_checked = id.is_none_or(|id| {
+            let inherits = self.sema.inherit_overflow_fns.contains(&id);
+            self.sema.config.overflow_checks && (!is_library || inherits)
+        });
         if !self.sema.limit().allows(self.frames.len() + 1) {
             return self.fail(
                 call,
@@ -278,7 +282,7 @@ impl Machine<'_> {
         self.frames.push(Frame {
             id,
             is_library,
-            is_checked: !is_library || inherits,
+            is_checked,
             locals: alloc::vec![None; types.len()],
             types,
             temporaries: Vec::new(),
@@ -1792,6 +1796,15 @@ impl Machine<'_> {
     fn callee(&mut self, id: FnId, span: Span) -> Eval<Callee> {
         if let Some(callee) = self.callees.get(&id) {
             return Ok(callee.clone());
+        }
+        // The allocator of the program is not there yet.
+        let mut fns = ["alloc", "alloc_zeroed", "realloc", "dealloc"].iter();
+        if let Some(name) = fns.find(|name| self.sema.is_library_fn(id, "alloc", name))
+            && let Some(own) = self.sema.library_fn("alloc", &format!("$system_{name}"))?
+        {
+            let callee = self.callee(own, span)?;
+            self.callees.insert(id, callee.clone());
+            return Ok(callee);
         }
         let callee = if self.sema.is_library_fn(id, "panicking", "panic_fmt") {
             Callee::Panic { is_text: false }

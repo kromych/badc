@@ -6,6 +6,7 @@ use super::super::typeck::ty::{Arg, Const};
 use super::*;
 use crate::badc_codegen::ir::{AtomicRmwOp, MemOrder};
 use crate::rust::ast::AdtBody;
+use crate::rust::span::Origin;
 
 impl Lowerer<'_> {
     /// The call of the intrinsic `name` for the arguments `args` of its parameters.
@@ -40,6 +41,9 @@ impl Lowerer<'_> {
             let lhs = Box::new(values.remove(0));
             return Ok(hir(HirExprKind::Binary { op, lhs, rhs }, ret, span));
         }
+        if let Some(method) = name.strip_prefix("__global_") {
+            return self.allocator_call(method, values, ret, span);
+        }
         let ty = tys.first().copied().unwrap_or(TY_UNIT);
         if matches!(name, "zeroed" | "conjure_zst" | "transmute") {
             self.sema.demand_layout(ret, span)?;
@@ -57,7 +61,13 @@ impl Lowerer<'_> {
             "align_of" => HirExprKind::AlignOf(ty),
             "needs_drop" => HirExprKind::BoolLit(self.sema.type_needs_drop(ty)),
             "__clones_trivially" => HirExprKind::BoolLit(self.sema.clones_trivially(ty)),
-            "type_name" => HirExprKind::StrLit(types.type_name(ty)),
+            "type_name" => {
+                let of = args
+                    .first()
+                    .and_then(|a| a.ty())
+                    .unwrap_or(self.sema.tys.unit);
+                HirExprKind::StrLit(self.sema.complete_name(of)?)
+            }
             "type_id" => {
                 let id = hir(HirExprKind::IntLit(i128::from(ty.0)), TY_U64, span);
                 return self.aggregate(ret, 0, alloc::vec![(0, id)], span);
@@ -164,6 +174,33 @@ impl Lowerer<'_> {
             }
         };
         Ok(hir(kind, ret, span))
+    }
+
+    /// Calls the method `name` of the static with `#[global_allocator]`.
+    fn allocator_call(
+        &mut self,
+        name: &str,
+        mut args: Vec<HirExpr>,
+        ret: TypeId,
+        span: Span,
+    ) -> Res<HirExpr> {
+        let Some(id) = self.sema.allocator else {
+            return self.err(span, "the library has no allocator");
+        };
+        self.sema.use_static(id)?;
+        let HirGlobal { ty, span: at, .. } = self.sema.globals[id.0 as usize];
+        if self.sema.config.freestanding && self.sema.sources.origin(at) == Origin::Library {
+            let message = "no global memory allocator found but one is required; link to std or \
+                           add `#[global_allocator]` to a static item that implements the \
+                           GlobalAlloc trait";
+            return Err(RustError::new(Phase::Sema, Span::DUMMY, message));
+        }
+        let allocator = hir(HirExprKind::Global(id), ty, span);
+        args.insert(0, self.addr_of(allocator, false));
+        let callee = self
+            .sema
+            .core_method_of(("alloc", "GlobalAlloc", name), ty)?;
+        Ok(hir(HirExprKind::CallDirect { callee, args }, ret, span))
     }
 
     /// Calls the `#[panic_handler]` of the program, else the one of the standard library. The

@@ -3,7 +3,7 @@
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 
-use super::super::{ImplOf, Sema, TraitId};
+use super::super::{BlockOwner, Sema, TraitId};
 use super::body::*;
 use super::coerce::Derefs;
 use super::defs::*;
@@ -75,15 +75,12 @@ impl Sema {
             let Some(outer) = m.parent.filter(|_| m.is_transparent_scope) else {
                 return self.prelude_of(mod_id).is_some_and(has);
             };
-            match &m.impl_of {
-                ImplOf::Trait(path) if !is_in_impl => {
-                    if self.resolve_trait_path(path, outer) == Some(tid) {
-                        return true;
-                    }
-                    is_in_impl = true;
+            if let BlockOwner::Method { of_trait, .. } = &m.owner {
+                let path = of_trait.as_ref().filter(|_| !is_in_impl);
+                if path.is_some_and(|path| self.resolve_trait_path(path, outer) == Some(tid)) {
+                    return true;
                 }
-                ImplOf::Type => is_in_impl = true,
-                ImplOf::Nothing | ImplOf::Trait(_) => {}
+                is_in_impl = true;
             }
             mod_id = outer;
         }

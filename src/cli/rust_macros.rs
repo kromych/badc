@@ -247,6 +247,11 @@ impl Job {
                 option("--extern", format!("{name}={path}"));
             }
         }
+        for (name, own) in &cli.front.rust.extern_names {
+            if crates.contains(name) {
+                option("--extern-crate-name", format!("{name}:{own}"));
+            }
+        }
         for (name, edition) in &cli.front.rust.extern_editions {
             if crates.contains(name) {
                 option("--extern-edition", format!("{name}:{edition}"));

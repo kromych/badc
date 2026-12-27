@@ -80,9 +80,13 @@ impl Cx<'_> {
         if !self.limit().allows(depth) {
             return Size::Depends;
         }
-        let ty = self.normalize(ty);
+        let mut ty = self.normalize(ty);
         if self.sema.tys.has(ty, HAS_LOCAL | HAS_OPAQUE | HAS_VAR) {
             return Size::Later;
+        }
+        // Without parameters, no other impl can change what an associated type is.
+        if self.sema.tys.has(ty, HAS_PROJ) && !self.sema.tys.has(ty, HAS_PARAM) {
+            ty = self.sema.instance_ty(ty, &[]).unwrap_or(ty);
         }
         let is_open = self.sema.tys.has(ty, DEPENDS);
         match self.kind(ty) {

@@ -1023,10 +1023,12 @@ Rust options (the `rust` feature; `.rs` inputs are Rust sources):
   --edition <year>         The edition of the crate: 2015, 2018, 2021, or 2024
                            (default).
   --extern <name>=<file>   Another crate by its root file.
+  --extern-crate-name <crate>:<name>
   --extern-edition <crate>:<year>
   --extern-cfg <crate>:<flag|k=v>
   --extern-env <crate>:<name>=<value>
-                           The edition, predicates, and variables of that crate.
+                           The name of that crate for itself, its edition,
+                           predicates, and variables.
   --extern-deps <crate>:<name>,..
                            The crates that it can name (default: all of them).
   --extern-dep <crate>:<name>=<other>

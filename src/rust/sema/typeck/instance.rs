@@ -81,6 +81,10 @@ pub(crate) struct Instances {
     holds: HashMap<Goal, Holds>,
     depth: usize,
     pub(crate) fns: HashMap<Exact<(Args, DefId)>, FnId>,
+    /// What stands for a function in a pointer, where that is not the function itself.
+    pub(crate) pointers: HashMap<Exact<(Args, DefId)>, FnId>,
+    /// The same in a vtable.
+    pub(crate) slots: HashMap<Exact<(Args, DefId)>, FnId>,
     /// The functions that are not made by the compiler.
     pub(crate) sources: HashMap<FnId, FnSource>,
     pub(crate) closures: HashMap<Exact<(Ty, Entry)>, FnId>,
@@ -258,13 +262,23 @@ impl Sema {
         if let Some(p) = self.defs.instances.providers.get(&key) {
             return Ok(p.clone());
         }
-        let found = self.in_instance(|cx| {
-            let idx = match cx.select(tr, 0) {
-                Answer::Yes(Selection::Impl(idx)) => idx,
-                Answer::Yes(Selection::Bound(_)) => return Ok(Provider::Object),
-                Answer::Yes(Selection::Builtin(_)) => return Ok(Provider::Builtin),
-                _ => return Err(cx.unsatisfied(tr)),
-            };
+        let selected = self.in_instance(|cx| match cx.select(tr, 0) {
+            Answer::Yes(selection) => Ok(selection),
+            _ => Err(cx.unsatisfied(tr)),
+        })?;
+        let found = match selected {
+            Selection::Impl(idx) => Provider::Impl(idx, self.args_of_impl(idx, tr)?),
+            Selection::Bound(_) => Provider::Object,
+            Selection::Builtin(_) => Provider::Builtin,
+        };
+        let providers = &mut self.defs.instances.providers;
+        providers.insert(key, found.clone());
+        Ok(found)
+    }
+
+    /// The arguments with which the impl `idx` is one for `tr`.
+    fn args_of_impl(&mut self, idx: usize, tr: &TraitRef) -> Res<Args> {
+        let args = self.in_instance(|cx| {
             let Some(args) = cx.match_impl(idx, tr) else {
                 return Err(cx.unsatisfied(tr));
             };
@@ -276,16 +290,9 @@ impl Sema {
                 }
                 cx.solve()?;
             }
-            let args = cx.infer.resolve_args(&mut cx.sema.tys, &args);
-            Ok(Provider::Impl(idx, args.into()))
+            Ok(cx.infer.resolve_args(&mut cx.sema.tys, &args))
         })?;
-        let found = match found {
-            Provider::Impl(idx, args) => Provider::Impl(idx, self.concrete_args(&args)?),
-            p => p,
-        };
-        let providers = &mut self.defs.instances.providers;
-        providers.insert(key, found.clone());
-        Ok(found)
+        self.concrete_args(&args)
     }
 
     /// Whether clones of values of the type are copies of them.
@@ -367,7 +374,8 @@ impl Sema {
             let d = self.def_id(Def::ImplItem(idx, k));
             return Ok(Resolved::Def(d, own(&impl_args)));
         }
-        if let Some((parent, args, k)) = self.specialized_item(&tr, idx, &name) {
+        if let Some((parent, k)) = self.inherited(idx, &name) {
+            let args = self.args_of_impl(parent, &tr)?;
             let d = self.def_id(Def::ImplItem(parent, k));
             return Ok(Resolved::Def(d, own(&args)));
         }
@@ -395,32 +403,5 @@ impl Sema {
             _ => false,
         };
         items.iter().position(is_it).map(|k| k as u32)
-    }
-
-    /// The item that the impl `idx` inherits from an impl that it specializes.
-    pub(super) fn specialized_item(
-        &mut self,
-        tr: &TraitRef,
-        idx: usize,
-        name: &str,
-    ) -> Option<(usize, Args, u32)> {
-        let head = self.head_of(tr.self_ty());
-        let others = self.impls_for(tr.trait_id, head, false);
-        for other in others {
-            if other == idx || !self.trait_impls[other].block.is_default {
-                continue;
-            }
-            let Some(k) = self.impl_item(other, name) else {
-                continue;
-            };
-            let args = self.in_instance(|cx| {
-                let args = cx.match_impl(other, tr);
-                Ok(args.map(|a| cx.infer.resolve_args(&mut cx.sema.tys, &a)))
-            });
-            if let Ok(Some(args)) = args {
-                return Some((other, args.into(), k));
-            }
-        }
-        None
     }
 }

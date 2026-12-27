@@ -278,13 +278,21 @@ pub(crate) enum UnnamedKind {
     /// The body of an async function.
     AsyncFn(Option<DefId>),
     /// The body of the async closure with this id.
-    AsyncBody(u32),
+    AsyncBody {
+        of: u32,
+        /// Whether it is that of a call that consumes the closure.
+        is_owned: bool,
+    },
 }
 
 /// A type without a name in the source, and where it is.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Unnamed {
     pub kind: UnnamedKind,
+    /// The function that has it.
+    pub owner: Option<DefId>,
+    /// The closure or coroutine in the function whose body has it.
+    pub within: Option<u32>,
     pub span: Span,
 }
 
@@ -388,6 +396,8 @@ pub(crate) struct DefTable {
     trait_impls: Queries<usize, Rc<ImplInfo>>,
     inherent_impls: Queries<usize, Rc<ImplInfo>>,
     impl_assocs: HashMap<(usize, Symbol), Option<Ty>>,
+    /// The impls that an impl specializes, the nearest first.
+    pub(super) specialized: HashMap<usize, Rc<[usize]>>,
     /// The bounds in where clauses that depend on no parameter of the item.
     // TODO: `&'a T` and `&'static T` are one type here, and only a bound of the second is global.
     pub global_bounds: HashSet<TraitRef>,
@@ -426,6 +436,18 @@ impl DefTable {
 }
 
 pub(crate) type Res<T> = Result<T, RustError>;
+
+/// The bounds in the scope of an impl. The items of a `default impl` are those of types that
+/// another impl gives the trait.
+pub(super) fn with_own_trait(preds: Rc<[Pred]>, of: &ImplBlock, scope: &Scope) -> Rc<[Pred]> {
+    match &scope.self_trait {
+        Some(tr) if of.is_default => {
+            let own = Pred::Trait(tr.clone());
+            preds.iter().cloned().chain([own]).collect()
+        }
+        _ => preds,
+    }
+}
 
 /// The error of a definition whose kind has no signature or no fields.
 pub(super) fn no_item() -> RustError {
@@ -789,7 +811,10 @@ impl Sema {
                 let imp = self.trait_impl(idx)?;
                 let tpl = &self.trait_impls[idx];
                 let (mod_id, block) = (tpl.mod_id, Rc::clone(&tpl.block));
-                self.impl_item_info(id, &block.items[item as usize], &imp.scope, mod_id)
+                let item = &block.items[item as usize];
+                let mut info = self.impl_item_info(id, item, &imp.scope, mod_id)?;
+                info.preds = with_own_trait(info.preds, &block, &imp.scope);
+                Ok(info)
             }
             Def::Trait(tid, item) => {
                 let tr = self.trait_info(tid)?;
@@ -1260,7 +1285,7 @@ impl Sema {
         }
         scope.generics = self.with_allocators(&scope.generics, &allocators);
         let scope = Rc::new(scope);
-        let preds = self.preds_of(&scope)?;
+        let preds = with_own_trait(self.preds_of(&scope)?, block, &scope);
         Ok(Rc::new(ImplInfo {
             generics: Rc::clone(&scope.generics),
             trait_ref: scope.self_trait.clone(),

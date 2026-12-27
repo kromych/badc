@@ -31,7 +31,8 @@ impl Sema {
         };
         let preds = self.in_instance(|cx| Ok(cx.object_bounds(ty, &d)))?;
         let (mut slots, mut supers) = (Vec::new(), Vec::new());
-        let mut seen: Vec<TraitRef> = Vec::new();
+        // Traits with `fn(&u8)` and with `fn(&'static u8)` are different ones.
+        let mut seen: Vec<Exact<TraitRef>> = Vec::new();
         // The others are about the associated types.
         let own = preds.into_iter().filter(|p| p.self_ty(&self.tys) == ty);
         for p in own.collect::<Vec<Pred>>() {
@@ -47,7 +48,7 @@ impl Sema {
             };
             let args = self.concrete_args(&t.args)?;
             let t = TraitRef { args, ..t };
-            if seen.contains(&t) {
+            if seen.contains(&Exact(t.clone())) {
                 continue;
             }
             let decl = Rc::clone(&self.traits[t.trait_id.0 as usize].decl);
@@ -68,7 +69,7 @@ impl Sema {
                     supers.push(id);
                 }
             }
-            seen.push(t);
+            seen.push(Exact(t));
         }
         let layout = Rc::new(ObjectLayout { slots, supers });
         let objects = &mut self.defs.instances.objects;
@@ -92,7 +93,7 @@ impl Sema {
                     let args: Args = args.into();
                     let def = self.def_id(Def::Trait(t.trait_id, *item));
                     match self.is_callable(def, &args)? {
-                        true => Some(self.fn_value(def, &args)?),
+                        true => Some(self.slot_value(t.trait_id, *item, &args)?),
                         false => None,
                     }
                 }

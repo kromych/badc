@@ -9,7 +9,7 @@ use super::declare::Role;
 use super::generics::*;
 use super::scope::{TypeName, ValueName};
 use super::typeck::defs::Def;
-use super::{ImplOf, ModuleScope, PendingGlobalAsm, PendingImpl, Sema};
+use super::{BlockOwner, ModuleScope, PendingGlobalAsm, PendingImpl, Sema};
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::expansions::ExpansionId;
@@ -23,7 +23,7 @@ impl Sema {
     fn collect_blocks(
         &mut self,
         mod_id: usize,
-        impl_of: &ImplOf,
+        owner: &BlockOwner,
         blocks: impl IntoIterator<Item = BlockItems>,
     ) {
         for block in blocks {
@@ -39,12 +39,12 @@ impl Sema {
                 parent: Some(mod_id),
                 is_transparent_scope: true,
                 has_no_prelude: outer.has_no_prelude,
-                impl_of: impl_of.clone(),
+                owner: owner.clone(),
                 ..Default::default()
             });
             self.block_mods.insert((mod_id, block.id), scope);
             self.collect_module_items(scope, block.items);
-            self.collect_blocks(scope, &ImplOf::Nothing, block.blocks);
+            self.collect_blocks(scope, &BlockOwner::Nothing, block.blocks);
         }
     }
 
@@ -59,7 +59,9 @@ impl Sema {
     pub(super) fn collect_module_items(&mut self, mod_id: usize, items: Vec<Item>) {
         for item in items {
             let by = item.decl();
-            self.collect_blocks(mod_id, &ImplOf::Nothing, item.blocks);
+            let name = item.kind.name().map(String::from);
+            let owner = name.map_or(BlockOwner::Nothing, BlockOwner::Item);
+            self.collect_blocks(mod_id, &owner, item.blocks);
             match item.kind {
                 ItemKind::Derives(decl) => {
                     self.derive_from((mod_id, item.span), *decl, item.attrs.into_vec());
@@ -116,11 +118,7 @@ impl Sema {
                     self.declare_name(mod_id, &s.name, ValueName::Static(gid), by);
                     self.constants.declare_static(gid, mod_id, *s);
                     for _ in item.attrs.iter().filter(|a| a.path == ["global_allocator"]) {
-                        if self.global_allocator_static.replace(gid).is_some() {
-                            let message = "cannot define multiple global allocators";
-                            self.errors
-                                .push(RustError::new(Phase::Sema, item.span, message));
-                        }
+                        self.declare_allocator(gid, item.span);
                     }
                 }
                 ItemKind::Fn(f) => {
@@ -173,13 +171,14 @@ impl Sema {
                     self.declare_name(mod_id, &bind, TypeName::Module(em), by);
                 }
                 ItemKind::Impl(mut imp) => {
-                    let impl_of = match &imp.trait_path {
-                        Some((path, _)) => ImplOf::Trait(path.clone()),
-                        None => ImplOf::Type,
-                    };
+                    let ty = imp.target.head_text();
+                    let of_trait = imp.trait_path.as_ref().map(|(path, _)| path.clone());
                     for member in &mut imp.items {
                         let blocks = core::mem::take(&mut member.blocks);
-                        self.collect_blocks(mod_id, &impl_of, blocks);
+                        let (ty, of_trait) = (ty.clone(), of_trait.clone());
+                        let name = member.kind.name().unwrap_or_default().into();
+                        let owner = BlockOwner::Method { ty, of_trait, name };
+                        self.collect_blocks(mod_id, &owner, blocks);
                     }
                     let block = *imp;
                     self.pending_impls.push(PendingImpl { mod_id, block });
@@ -239,6 +238,7 @@ impl Sema {
                         params: Vec::new(),
                         ret: TY_UNIT,
                         call: f.call,
+                        is_tracked: has_attr(&item.attrs, "track_caller"),
                         is_system: self.sources.origin(f.span) == Origin::Library,
                     });
                     let to = ValueName::Fn(Def::Extern(id));
@@ -322,7 +322,5 @@ impl Sema {
             });
         }
         self.synthesize_all_derived_impls();
-        // A specialized impl comes before one with `default`.
-        self.trait_impls.sort_by_key(|ti| ti.block.is_default);
     }
 }

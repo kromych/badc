@@ -40,6 +40,7 @@ mod __try_reserve {
 
 pub mod alloc {
     use crate::__try_reserve::{TryReserveError, TryReserveErrorKind};
+    use crate::ptr::{self, NonNull};
 
     unsafe extern "C" {
         pub(crate) fn malloc(size: usize) -> *mut u8;
@@ -229,80 +230,109 @@ pub mod alloc {
         }
     }
 
+    // The methods of the static with `#[global_allocator]`: that of the program, or `__SYSTEM`.
+    #[rustc_intrinsic]
+    unsafe fn __global_alloc(layout: Layout) -> *mut u8;
+    #[rustc_intrinsic]
+    unsafe fn __global_alloc_zeroed(layout: Layout) -> *mut u8;
+    #[rustc_intrinsic]
+    unsafe fn __global_realloc(ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8;
+    #[rustc_intrinsic]
+    unsafe fn __global_dealloc(ptr: *mut u8, layout: Layout);
+
+    #[global_allocator]
+    static __SYSTEM: System = System;
+
+    #[inline]
     pub unsafe fn alloc(layout: Layout) -> *mut u8 {
-        let sz = if layout.size() == 0 { 1 } else { layout.size() };
-        #[cfg(not(target_os = "windows"))]
-        if layout.align() > 16 {
-            let mut p: *mut u8 = 0 as *mut u8;
-            let rc = unsafe { posix_memalign(&mut p as *mut *mut u8, layout.align(), sz) };
-            return if rc == 0 { p } else { 0 as *mut u8 };
-        }
-        #[cfg(target_os = "windows")]
-        if layout.align() > 16 {
-            let align = layout.align();
-            let hdr = crate::mem::size_of::<usize>();
-            let raw = unsafe { malloc(sz + align + hdr) };
-            if raw.is_null() {
-                return 0 as *mut u8;
-            }
-            let aligned = ((raw as usize) + hdr + align - 1) & !(align - 1);
-            unsafe { *((aligned - hdr) as *mut *mut u8) = raw };
-            return aligned as *mut u8;
-        }
-        unsafe { malloc(sz) }
+        unsafe { __global_alloc(layout) }
     }
+    #[inline]
     pub unsafe fn alloc_zeroed(layout: Layout) -> *mut u8 {
-        let sz = if layout.size() == 0 { 1 } else { layout.size() };
-        if layout.align() > 16 {
-            let p = unsafe { alloc(layout) };
-            if !p.is_null() {
-                unsafe { memset(p, 0, sz) };
-            }
-            return p;
-        }
-        unsafe { calloc(1, sz) }
+        unsafe { __global_alloc_zeroed(layout) }
     }
-    pub unsafe fn __dealloc_aligned(ptr: *mut u8, align: usize) {
-        if ptr.is_null() {
-            return;
+    #[inline]
+    pub unsafe fn realloc(ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        unsafe { __global_realloc(ptr, layout, new_size) }
+    }
+    #[inline]
+    pub unsafe fn dealloc(ptr: *mut u8, layout: Layout) {
+        unsafe { __global_dealloc(ptr, layout) }
+    }
+
+    /// The alignment of all memory of `malloc`.
+    const __LEAST_ALIGN: usize = 16;
+
+    unsafe fn __system_alloc(layout: Layout) -> *mut u8 {
+        let (size, align) = (layout.size().max(1), layout.align());
+        if align <= __LEAST_ALIGN {
+            return unsafe { malloc(size) };
         }
-        #[cfg(target_os = "windows")]
-        if align > 16 {
-            let hdr = crate::mem::size_of::<usize>();
-            let raw = unsafe { *((ptr as usize - hdr) as *const *mut u8) };
-            unsafe { free(raw) };
-            return;
+        #[cfg(not(windows))]
+        {
+            let mut ptr = ptr::null_mut();
+            match unsafe { posix_memalign(&mut ptr, align, size) } {
+                0 => ptr,
+                _ => ptr::null_mut(),
+            }
         }
-        let _ = align;
+        #[cfg(windows)]
+        {
+            let all = unsafe { malloc(size + align) };
+            if all.is_null() {
+                return all;
+            }
+            // The address of all memory is in front of the aligned part.
+            let ptr = all.wrapping_add(align - all.addr() % align);
+            unsafe { ptr.cast::<*mut u8>().sub(1).write(all) };
+            ptr
+        }
+    }
+    unsafe fn __system_alloc_zeroed(layout: Layout) -> *mut u8 {
+        if layout.align() <= __LEAST_ALIGN {
+            return unsafe { calloc(1, layout.size().max(1)) };
+        }
+        unsafe { __zeroed(__system_alloc(layout), layout.size()) }
+    }
+    unsafe fn __system_realloc(ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        if layout.align() <= __LEAST_ALIGN {
+            return unsafe { __c_realloc(ptr, new_size.max(1)) };
+        }
+        unsafe { __moved(&System, ptr, layout, new_size) }
+    }
+    unsafe fn __system_dealloc(ptr: *mut u8, layout: Layout) {
+        #[cfg(windows)]
+        if layout.align() > __LEAST_ALIGN {
+            return unsafe { free(ptr.cast::<*mut u8>().sub(1).read()) };
+        }
+        let _ = layout;
         unsafe { free(ptr) }
     }
-    pub unsafe fn dealloc(ptr: *mut u8, layout: Layout) {
-        unsafe { __dealloc_aligned(ptr, layout.align()) }
-    }
-    pub unsafe fn realloc(ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        if layout.align() > 16 {
-            let new_layout = Layout {
-                size_: new_size,
-                align_: layout.align(),
-            };
-            let new_ptr = unsafe { alloc(new_layout) };
-            if !new_ptr.is_null() {
-                let copy_n = if layout.size() < new_size {
-                    layout.size()
-                } else {
-                    new_size
-                };
-                if copy_n > 0 && !ptr.is_null() {
-                    unsafe { memcpy(new_ptr, ptr as *const u8, copy_n) };
-                }
-                if !ptr.is_null() {
-                    unsafe { __dealloc_aligned(ptr, layout.align()) };
-                }
-            }
-            return new_ptr;
+
+    unsafe fn __zeroed(ptr: *mut u8, size: usize) -> *mut u8 {
+        if !ptr.is_null() {
+            unsafe { memset(ptr, 0, size) };
         }
-        unsafe { __c_realloc(ptr, new_size) }
+        ptr
     }
+
+    /// Moves what is at `ptr` to new memory of the allocator `of`.
+    unsafe fn __moved<A: GlobalAlloc + ?Sized>(
+        of: &A,
+        ptr: *mut u8,
+        layout: Layout,
+        new_size: usize,
+    ) -> *mut u8 {
+        unsafe {
+            let new = of.alloc(Layout::from_size_align_unchecked(new_size, layout.align()));
+            if !new.is_null() {
+                memcpy(new, ptr, layout.size().min(new_size));
+                of.dealloc(ptr, layout);
+            }
+            new
+        }
+    }
+
     /// Memory for `layout`. The address for size 0 is only aligned.
     pub fn __allocate(layout: Layout) -> *mut u8 {
         match __try_allocate(layout) {
@@ -354,10 +384,10 @@ pub mod alloc {
         unsafe fn alloc(&self, layout: Layout) -> *mut u8;
         unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout);
         unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-            unsafe { alloc_zeroed(layout) }
+            unsafe { __zeroed(self.alloc(layout), layout.size()) }
         }
         unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-            unsafe { realloc(ptr, layout, new_size) }
+            unsafe { __moved(self, ptr, layout, new_size) }
         }
     }
 
@@ -365,141 +395,120 @@ pub mod alloc {
     pub struct System;
 
     unsafe impl GlobalAlloc for System {
+        #[inline]
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-            unsafe { alloc(layout) }
+            unsafe { __system_alloc(layout) }
         }
+        #[inline]
         unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-            unsafe { dealloc(ptr, layout) }
+            unsafe { __system_dealloc(ptr, layout) }
+        }
+        #[inline]
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            unsafe { __system_alloc_zeroed(layout) }
+        }
+        #[inline]
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            unsafe { __system_realloc(ptr, layout, new_size) }
         }
     }
 
-
     pub unsafe trait Allocator {
-        fn allocate(
-            &self,
-            layout: Layout,
-        ) -> crate::result::Result<crate::ptr::NonNull<[u8]>, AllocError>;
-        fn allocate_zeroed(
-            &self,
-            layout: Layout,
-        ) -> crate::result::Result<crate::ptr::NonNull<[u8]>, AllocError> {
-            let ptr = self.allocate(layout)?;
-            unsafe {
-                if layout.size() > 0 {
-                    memset(ptr.as_ptr() as *mut u8, 0, layout.size());
-                }
-            }
-            crate::result::Result::Ok(ptr)
+        fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError>;
+        fn allocate_zeroed(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+            let block = self.allocate(layout)?;
+            unsafe { block.cast::<u8>().write_bytes(0, block.len()) };
+            Ok(block)
         }
-        unsafe fn deallocate(&self, ptr: crate::ptr::NonNull<u8>, layout: Layout);
+        unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout);
         unsafe fn grow(
             &self,
-            ptr: crate::ptr::NonNull<u8>,
+            ptr: NonNull<u8>,
             old_layout: Layout,
             new_layout: Layout,
-        ) -> crate::result::Result<crate::ptr::NonNull<[u8]>, AllocError> {
-            let new_ptr = self.allocate(new_layout)?;
-            unsafe {
-                if old_layout.size() > 0 {
-                    memcpy(
-                        new_ptr.as_ptr() as *mut u8,
-                        ptr.as_ptr() as *const u8,
-                        old_layout.size(),
-                    );
-                    self.deallocate(ptr, old_layout);
-                }
-            }
-            crate::result::Result::Ok(new_ptr)
+        ) -> Result<NonNull<[u8]>, AllocError> {
+            let block = self.allocate(new_layout)?;
+            unsafe { __move_block(self, (ptr, old_layout), block, old_layout.size()) }
         }
         unsafe fn grow_zeroed(
             &self,
-            ptr: crate::ptr::NonNull<u8>,
+            ptr: NonNull<u8>,
             old_layout: Layout,
             new_layout: Layout,
-        ) -> crate::result::Result<crate::ptr::NonNull<[u8]>, AllocError> {
-            let new_ptr = self.allocate_zeroed(new_layout)?;
-            unsafe {
-                if old_layout.size() > 0 {
-                    memcpy(
-                        new_ptr.as_ptr() as *mut u8,
-                        ptr.as_ptr() as *const u8,
-                        old_layout.size(),
-                    );
-                    self.deallocate(ptr, old_layout);
-                }
-            }
-            crate::result::Result::Ok(new_ptr)
+        ) -> Result<NonNull<[u8]>, AllocError> {
+            let block = self.allocate_zeroed(new_layout)?;
+            unsafe { __move_block(self, (ptr, old_layout), block, old_layout.size()) }
         }
         unsafe fn shrink(
             &self,
-            ptr: crate::ptr::NonNull<u8>,
+            ptr: NonNull<u8>,
             old_layout: Layout,
             new_layout: Layout,
-        ) -> crate::result::Result<crate::ptr::NonNull<[u8]>, AllocError> {
-            let new_ptr = self.allocate(new_layout)?;
-            unsafe {
-                if new_layout.size() > 0 {
-                    memcpy(
-                        new_ptr.as_ptr() as *mut u8,
-                        ptr.as_ptr() as *const u8,
-                        new_layout.size(),
-                    );
-                }
-                if old_layout.size() > 0 {
-                    self.deallocate(ptr, old_layout);
-                }
-            }
-            crate::result::Result::Ok(new_ptr)
+        ) -> Result<NonNull<[u8]>, AllocError> {
+            let block = self.allocate(new_layout)?;
+            unsafe { __move_block(self, (ptr, old_layout), block, new_layout.size()) }
         }
         #[inline]
-        fn by_ref(&self) -> &Self where Self: Sized {
+        fn by_ref(&self) -> &Self
+        where
+            Self: Sized,
+        {
             self
         }
+    }
+
+    /// Moves the first `count` bytes of the block `old` to `new`.
+    unsafe fn __move_block<A: Allocator + ?Sized>(
+        of: &A,
+        old: (NonNull<u8>, Layout),
+        new: NonNull<[u8]>,
+        count: usize,
+    ) -> Result<NonNull<[u8]>, AllocError> {
+        unsafe {
+            new.cast::<u8>().copy_from_nonoverlapping(old.0, count);
+            of.deallocate(old.0, old.1);
+        }
+        Ok(new)
     }
 
     /// An allocator whose clones can free what it allocated.
     pub unsafe trait AllocatorClone: Allocator + Clone {}
     unsafe impl<A: Allocator + ?Sized> AllocatorClone for &A {}
     unsafe impl AllocatorClone for Global {}
+    unsafe impl AllocatorClone for System {}
 
     const unsafe impl<A: Allocator + ?Sized> Allocator for &A {
-        fn allocate(
-            &self,
-            layout: Layout,
-        ) -> crate::result::Result<crate::ptr::NonNull<[u8]>, AllocError> {
+        fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
             (**self).allocate(layout)
         }
-        fn allocate_zeroed(
-            &self,
-            layout: Layout,
-        ) -> crate::result::Result<crate::ptr::NonNull<[u8]>, AllocError> {
+        fn allocate_zeroed(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
             (**self).allocate_zeroed(layout)
         }
-        unsafe fn deallocate(&self, ptr: crate::ptr::NonNull<u8>, layout: Layout) {
+        unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
             unsafe { (**self).deallocate(ptr, layout) }
         }
         unsafe fn grow(
             &self,
-            ptr: crate::ptr::NonNull<u8>,
+            ptr: NonNull<u8>,
             old_layout: Layout,
             new_layout: Layout,
-        ) -> crate::result::Result<crate::ptr::NonNull<[u8]>, AllocError> {
+        ) -> Result<NonNull<[u8]>, AllocError> {
             unsafe { (**self).grow(ptr, old_layout, new_layout) }
         }
         unsafe fn grow_zeroed(
             &self,
-            ptr: crate::ptr::NonNull<u8>,
+            ptr: NonNull<u8>,
             old_layout: Layout,
             new_layout: Layout,
-        ) -> crate::result::Result<crate::ptr::NonNull<[u8]>, AllocError> {
+        ) -> Result<NonNull<[u8]>, AllocError> {
             unsafe { (**self).grow_zeroed(ptr, old_layout, new_layout) }
         }
         unsafe fn shrink(
             &self,
-            ptr: crate::ptr::NonNull<u8>,
+            ptr: NonNull<u8>,
             old_layout: Layout,
             new_layout: Layout,
-        ) -> crate::result::Result<crate::ptr::NonNull<[u8]>, AllocError> {
+        ) -> Result<NonNull<[u8]>, AllocError> {
             unsafe { (**self).shrink(ptr, old_layout, new_layout) }
         }
     }
@@ -507,59 +516,125 @@ pub mod alloc {
     #[derive(Copy, Clone, Default, Debug)]
     pub struct Global;
 
-    const unsafe impl Allocator for Global {
+    /// The allocator of the program.
+    struct __Program;
+
+    unsafe impl GlobalAlloc for __Program {
         #[inline]
-        fn allocate(
-            &self,
-            layout: Layout,
-        ) -> crate::result::Result<crate::ptr::NonNull<[u8]>, AllocError> {
-            if layout.size() == 0 {
-                let d = layout.dangling().as_ptr();
-                return crate::result::Result::Ok(unsafe {
-                    crate::ptr::NonNull::new_unchecked(crate::ptr::slice_from_raw_parts_mut(d, 0))
-                });
-            }
-            let p = unsafe { alloc(layout) };
-            if p.is_null() {
-                crate::result::Result::Err(AllocError)
-            } else {
-                crate::result::Result::Ok(unsafe {
-                    crate::ptr::NonNull::new_unchecked(crate::ptr::slice_from_raw_parts_mut(
-                        p,
-                        layout.size(),
-                    ))
-                })
-            }
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            unsafe { alloc(layout) }
         }
         #[inline]
-        fn allocate_zeroed(
-            &self,
-            layout: Layout,
-        ) -> crate::result::Result<crate::ptr::NonNull<[u8]>, AllocError> {
-            if layout.size() == 0 {
-                let d = layout.dangling().as_ptr();
-                return crate::result::Result::Ok(unsafe {
-                    crate::ptr::NonNull::new_unchecked(crate::ptr::slice_from_raw_parts_mut(d, 0))
-                });
-            }
-            let p = unsafe { alloc_zeroed(layout) };
-            if p.is_null() {
-                crate::result::Result::Err(AllocError)
-            } else {
-                crate::result::Result::Ok(unsafe {
-                    crate::ptr::NonNull::new_unchecked(crate::ptr::slice_from_raw_parts_mut(
-                        p,
-                        layout.size(),
-                    ))
-                })
-            }
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            unsafe { dealloc(ptr, layout) }
         }
         #[inline]
-        unsafe fn deallocate(&self, ptr: crate::ptr::NonNull<u8>, layout: Layout) {
-            if layout.size() != 0 {
-                unsafe { dealloc(ptr.as_ptr(), layout) };
-            }
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            unsafe { alloc_zeroed(layout) }
         }
+        #[inline]
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            unsafe { realloc(ptr, layout, new_size) }
+        }
+    }
+
+    /// `size` bytes at `ptr`, which is null if there is no memory.
+    fn __block(ptr: *mut u8, size: usize) -> Result<NonNull<[u8]>, AllocError> {
+        let ptr = NonNull::new(ptr).ok_or(AllocError)?;
+        Ok(NonNull::slice_from_raw_parts(ptr, size))
+    }
+
+    // Blocks of size 0 have no memory of the functions `of`.
+
+    #[inline]
+    fn __new_block<A: GlobalAlloc>(
+        of: &A,
+        layout: Layout,
+        is_zeroed: bool,
+    ) -> Result<NonNull<[u8]>, AllocError> {
+        let ptr = match (layout.size(), is_zeroed) {
+            (0, _) => layout.dangling_ptr().as_ptr(),
+            (_, false) => unsafe { of.alloc(layout) },
+            (_, true) => unsafe { of.alloc_zeroed(layout) },
+        };
+        __block(ptr, layout.size())
+    }
+
+    #[inline]
+    unsafe fn __free_block<A: GlobalAlloc>(of: &A, ptr: NonNull<u8>, layout: Layout) {
+        if layout.size() > 0 {
+            unsafe { of.dealloc(ptr.as_ptr(), layout) };
+        }
+    }
+
+    unsafe fn __resized_block<A: GlobalAlloc>(
+        of: &A,
+        ptr: NonNull<u8>,
+        old: Layout,
+        new: Layout,
+    ) -> Result<NonNull<[u8]>, AllocError> {
+        unsafe {
+            if old.size() > 0 && new.size() > 0 && old.align() == new.align() {
+                return __block(of.realloc(ptr.as_ptr(), old, new.size()), new.size());
+            }
+            let block = __new_block(of, new, false)?;
+            let count = old.size().min(new.size());
+            block.cast::<u8>().copy_from_nonoverlapping(ptr, count);
+            __free_block(of, ptr, old);
+            Ok(block)
+        }
+    }
+
+    macro_rules! allocates {
+        ($($ty:ty: $functions:expr,)+) => {$(
+            const unsafe impl Allocator for $ty {
+                #[inline]
+                fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+                    __new_block(&$functions, layout, false)
+                }
+                #[inline]
+                fn allocate_zeroed(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+                    __new_block(&$functions, layout, true)
+                }
+                #[inline]
+                unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+                    unsafe { __free_block(&$functions, ptr, layout) }
+                }
+                unsafe fn grow(
+                    &self,
+                    ptr: NonNull<u8>,
+                    old_layout: Layout,
+                    new_layout: Layout,
+                ) -> Result<NonNull<[u8]>, AllocError> {
+                    unsafe { __resized_block(&$functions, ptr, old_layout, new_layout) }
+                }
+                unsafe fn grow_zeroed(
+                    &self,
+                    ptr: NonNull<u8>,
+                    old_layout: Layout,
+                    new_layout: Layout,
+                ) -> Result<NonNull<[u8]>, AllocError> {
+                    unsafe {
+                        let block = __resized_block(&$functions, ptr, old_layout, new_layout)?;
+                        let (start, end) = (old_layout.size(), new_layout.size());
+                        block.cast::<u8>().add(start).write_bytes(0, end - start);
+                        Ok(block)
+                    }
+                }
+                unsafe fn shrink(
+                    &self,
+                    ptr: NonNull<u8>,
+                    old_layout: Layout,
+                    new_layout: Layout,
+                ) -> Result<NonNull<[u8]>, AllocError> {
+                    unsafe { __resized_block(&$functions, ptr, old_layout, new_layout) }
+                }
+            }
+        )+};
+    }
+    allocates! {
+        Global: __Program,
+        System: System,
     }
 }
 

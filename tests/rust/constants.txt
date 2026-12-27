@@ -1486,3 +1486,20 @@ fn main() {
 }
 -- prints
 9 0 3 3 1
+== functions overflow in constants as they do at run time
+const fn add(x: i8, y: i8) -> i8 {
+    x + y
+}
+const fn negate(x: i8) -> i8 {
+    -x
+}
+// Only without the checks of a debug build do they have a result.
+const RESULTS: [i8; 3] = match cfg!(debug_assertions) {
+    true => [-56, 127, -128],
+    false => [add(100, 100), add(-128, -1), negate(-128)],
+};
+fn main() {
+    println!("{RESULTS:?}");
+}
+-- prints
+[-56, 127, -128]

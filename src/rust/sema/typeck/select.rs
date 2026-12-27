@@ -434,7 +434,8 @@ impl<'a> Cx<'a> {
             };
             for sup in info.supers.iter() {
                 let sup = sup.subst(&mut self.sema.tys, &tr.args);
-                if !preds.contains(&sup) {
+                // Two can differ in the lifetimes that a type binds.
+                if !preds.iter().any(|p| *p == sup && p.has_forms_of(&sup)) {
                     preds.push(sup);
                 }
             }
@@ -909,7 +910,10 @@ impl<'a> Cx<'a> {
             candidates.dedup();
         }
         candidates.retain(|&idx| {
-            self.is_dependency(self.sema.trait_impls[idx].mod_id)
+            let imp = &self.sema.trait_impls[idx];
+            let (mod_id, is_default) = (imp.mod_id, imp.block.is_default);
+            !is_default
+                && self.is_dependency(mod_id)
                 && self.probe(|s| s.match_impl(idx, tr).is_some())
         });
         // Of impls for `fn(A)` and `fn(&A)`, one is for the type.
@@ -937,17 +941,14 @@ impl<'a> Cx<'a> {
                 candidates = fitting;
             }
         }
-        if candidates.len() > 1 {
-            let default = |s: &Self, i: usize| s.sema.trait_impls[i].block.is_default;
-            if candidates.iter().any(|&i| !default(self, i)) {
-                candidates.retain(|&i| !default(self, i));
-            }
-        }
         match candidates[..] {
             [] => self.structural_impl(tr, self_ty),
             [idx] => Answer::Yes(Selection::Impl(idx)),
             _ if literal || self.args_open(&tr.args) => Answer::Maybe,
-            [idx, ..] => Answer::Yes(Selection::Impl(idx)),
+            [first, ..] => {
+                let idx = self.most_special(&candidates).unwrap_or(first);
+                Answer::Yes(Selection::Impl(idx))
+            }
         }
     }
 
@@ -1113,7 +1114,7 @@ impl<'a> Cx<'a> {
         let head = self.sema.head_of(tr.self_ty());
         let mut found = self.sema.impls_for(tr.trait_id, head, false);
         found.retain(|&idx| {
-            !self.sema.trait_impls[idx].block.is_default
+            !self.sema.trait_impls[idx].block.has_defaults()
                 && self.is_dependency(self.sema.trait_impls[idx].mod_id)
                 && self.probe(|s| s.impl_holds(idx, tr, depth + 1)) != Holds::No
         });
@@ -1553,7 +1554,7 @@ impl<'a> Cx<'a> {
         self.all_hold(goals, 0)
     }
 
-    fn impl_holds(&mut self, idx: usize, tr: &TraitRef, depth: u32) -> Holds {
+    pub(super) fn impl_holds(&mut self, idx: usize, tr: &TraitRef, depth: u32) -> Holds {
         self.at_depth(depth, |s| match s.match_impl(idx, tr) {
             Some(args) => {
                 let mut nested = s.impl_bounds(idx, &args);
@@ -2454,9 +2455,13 @@ impl<'a> Cx<'a> {
                 Projected::Rigid
             }
             Answer::Yes(Selection::Impl(idx)) => {
-                let Some(mut impl_args) = self.match_impl(idx, &tr) else {
+                let Some(impl_args) = self.match_impl(idx, &tr) else {
                     return Projected::No;
                 };
+                let Some(owner) = self.assoc_owner((idx, impl_args), name, &tr) else {
+                    return Projected::Rigid;
+                };
+                let (idx, mut impl_args) = owner;
                 let Some(ty) = self.sema.impl_assoc(idx, name) else {
                     return Projected::No;
                 };

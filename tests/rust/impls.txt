@@ -669,3 +669,245 @@ fn main() {
 Greater Less true
 Equal true
 [Low, Low, Zero, High] true
+== the most special impl counts
+#![feature(specialization)]
+trait Name {
+    fn name(&self) -> &'static str;
+}
+impl<T> Name for T {
+    default fn name(&self) -> &'static str {
+        "any"
+    }
+}
+impl<T: Clone> Name for T {
+    default fn name(&self) -> &'static str {
+        "Clone"
+    }
+}
+impl<T: Clone, U: Clone> Name for (T, U) {
+    default fn name(&self) -> &'static str {
+        "pair"
+    }
+}
+impl<T: Clone> Name for (T, T) {
+    default fn name(&self) -> &'static str {
+        "two of one type"
+    }
+}
+impl Name for (u8, u8) {
+    fn name(&self) -> &'static str {
+        "two u8"
+    }
+}
+impl Name for Vec<i32> {
+    fn name(&self) -> &'static str {
+        "Vec<i32>"
+    }
+}
+
+struct Plain;
+
+// The caller decides which one it is.
+fn generic<T>(value: T) -> &'static str {
+    value.name()
+}
+
+fn main() {
+    println!("{} {}", Plain.name(), 1u8.name());
+    println!("{} {} {}", (1u8, 'a').name(), ('a', 'b').name(), (1u8, 2u8).name());
+    println!("{} {}", vec![1u8].name(), vec![1].name());
+    println!("{} {} {}", generic(Plain), generic((1u8, 2u8)), generic(("", Plain)));
+}
+-- prints
+any Clone
+pair two of one type two u8
+Clone Vec<i32>
+any two u8 any
+== a special impl has the other items of the general one
+#![feature(specialization)]
+trait Shape {
+    const SIDES: u32;
+    type Unit: Default + std::fmt::Debug;
+    fn area(&self) -> u32;
+    fn name(&self) -> String {
+        format!("{} sides, area {}", Self::SIDES, self.area())
+    }
+}
+impl<T: Copy + Into<u32>> Shape for T {
+    default const SIDES: u32 = 4;
+    default type Unit = u8;
+    default fn area(&self) -> u32 {
+        (*self).into() * (*self).into()
+    }
+}
+impl Shape for u8 {
+    const SIDES: u32 = 3;
+}
+impl Shape for u16 {
+    fn area(&self) -> u32 {
+        7
+    }
+    type Unit = String;
+}
+
+fn unit<T: Shape>(_: T) -> T::Unit {
+    T::Unit::default()
+}
+
+fn main() {
+    println!("{}, {}, {}", 5u8.name(), 5u16.name(), 5u32.name());
+    println!("{:?} {:?} {:?}", unit(1u8), unit(1u16), unit(1u32));
+    // An impl without the item has that of the general one for good.
+    let of_u8: <u8 as Shape>::Unit = 9u8;
+    println!("{of_u8}");
+}
+-- prints
+3 sides, area 25, 4 sides, area 7, 4 sides, area 25
+0 "" 0
+9
+== a default impl implements nothing by itself
+#![feature(specialization)]
+trait Steps {
+    fn first(&self) -> String;
+    fn second(&self) -> String;
+}
+default impl<T> Steps for T {
+    fn first(&self) -> String {
+        format!("first, then {}", self.second())
+    }
+}
+struct Whole;
+impl Steps for Whole {
+    fn second(&self) -> String {
+        "second".into()
+    }
+}
+fn main() {
+    println!("{}", Whole.first());
+}
+-- prints
+first, then second
+== a type has no trait by a default impl
+#![feature(specialization)]
+trait Steps {
+    fn first(&self);
+}
+default impl<T> Steps for T {
+    fn first(&self) {}
+}
+fn needs<T: Steps>(_: T) {}
+fn main() {
+    needs(1u8);
+}
+-- error
+10:11 the trait bound `u8: Steps` is not satisfied
+== an associated type that can be specialized is not known
+#![feature(specialization)]
+trait Of {
+    type Out;
+}
+impl<T> Of for T {
+    default type Out = u8;
+}
+fn make<T>() -> <T as Of>::Out {
+    0u8
+}
+fn main() {
+    make::<u8>();
+}
+-- error
+9:5 mismatched types
+== only default items can be specialized
+#![feature(specialization)]
+trait Name {
+    fn name(&self) {}
+}
+impl<T> Name for T {
+    fn name(&self) {}
+}
+impl Name for u8 {
+    fn name(&self) {}
+}
+fn main() {}
+-- error
+9:5 `name` specializes an item from a parent `impl`, but that item is not marked `default`
+== of two overlapping impls, one has to be more special
+#![feature(specialization)]
+trait Name {
+    fn name(&self);
+}
+impl<T: Clone> Name for T {
+    default fn name(&self) {}
+}
+impl<T: std::fmt::Debug> Name for T {
+    default fn name(&self) {}
+}
+fn main() {}
+-- error
+8:1 conflicting implementations of trait `Name`
+== an unsafe impl of Drop for a lifetime that may dangle
+#![feature(dropck_eyepatch)]
+struct Holds<'a>(&'a str);
+unsafe impl<#[may_dangle] 'a> Drop for Holds<'a> {
+    fn drop(&mut self) {
+        println!("dropped");
+    }
+}
+fn main() {
+    let (_holds, text);
+    text = String::from("text");
+    _holds = Holds(&text);
+}
+-- prints
+dropped
+== a derived Debug does not use the methods of other traits
+#![allow(warnings)]
+use std::fmt;
+trait Takes {
+    fn field(&mut self, _: impl Sized, _: impl Sized) {
+        panic!("field");
+    }
+    fn finish(&mut self) -> fmt::Result {
+        panic!("finish");
+    }
+    fn debug_struct(&mut self, _: impl Sized) -> Self
+    where
+        Self: Sized,
+    {
+        panic!("debug_struct");
+    }
+    fn write_str(&mut self, _: &str) {
+        panic!("write_str");
+    }
+}
+impl<T> Takes for T {}
+
+#[derive(Debug)]
+struct Unit;
+#[derive(Debug)]
+struct Named<T: ?Sized> {
+    r#type: u8,
+    last: T,
+}
+#[derive(Debug)]
+enum Kinds {
+    Unit,
+    Tuple(u8, &'static str),
+    Named { a: Unit },
+}
+#[derive(Debug)]
+#[repr(packed)]
+struct Packed(u8, u32);
+
+fn main() {
+    println!("{:?} {:?}", Unit, Named { r#type: 1, last: "x" });
+    let slice: &Named<[u8]> = &Named { r#type: 2, last: [1, 2] };
+    println!("{slice:?} {:?}", Packed(1, 2));
+    println!("{:?} {:?} {:#?}", Kinds::Unit, Kinds::Tuple(1, "b"), Kinds::Named { a: Unit });
+}
+-- prints
+Unit Named { type: 1, last: "x" }
+Named { type: 2, last: [1, 2] } Packed(1, 2)
+Unit Tuple(1, "b") Named {
+    a: Unit,
+}

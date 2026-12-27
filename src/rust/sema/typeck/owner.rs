@@ -211,7 +211,7 @@ impl Sema {
     /// closure is that of two futures.
     pub(super) fn set_held(&mut self, id: u32, held: Rc<[Ty]>) {
         let of_closure = match self.defs.unnamed[id as usize].kind {
-            UnnamedKind::AsyncBody(closure) => self.defs.closures.get(&closure),
+            UnnamedKind::AsyncBody { of: closure, .. } => self.defs.closures.get(&closure),
             _ => None,
         };
         let futures = of_closure.and_then(|c| c.futures);

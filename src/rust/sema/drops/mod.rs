@@ -76,26 +76,6 @@ impl Sema {
             false => Ok(None),
         }
     }
-    /// Finds the functions of the allocator that the program declares, unless that is the one of
-    /// the system.
-    pub(super) fn resolve_global_allocator(&mut self) -> Res<()> {
-        let Some(global) = self.global_allocator_static else {
-            return Ok(());
-        };
-        self.use_static(global)?;
-        let ty = self.globals[global.0 as usize].ty;
-        if self.core_adt("alloc", "System") == Some(AdtId::Plain(ty)) {
-            return Ok(());
-        }
-        let mut method = |name| self.core_method_of(("alloc", "GlobalAlloc", name), ty);
-        let (alloc_fn, dealloc_fn) = (method("alloc")?, method("dealloc")?);
-        self.global_allocator = Some(HirGlobalAllocator {
-            global,
-            alloc_fn,
-            dealloc_fn,
-        });
-        Ok(())
-    }
 
     /// Adds the destructors to all functions, and those of the values in the vtables.
     pub(crate) fn elaborate_all_drops(&mut self) -> Result<(), RustError> {

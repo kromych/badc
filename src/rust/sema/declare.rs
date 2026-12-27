@@ -42,8 +42,37 @@ impl Sema {
         }
         self.log_phase("roots");
         self.lower_global_asms();
-        let allocator = self.resolve_global_allocator();
+        let allocator = self.check_allocator();
         self.errors.extend(allocator.err());
+    }
+
+    /// Notes a static with `#[global_allocator]`. That of the library is for programs without one.
+    pub(super) fn declare_allocator(&mut self, id: GlobalId, span: Span) {
+        let is_library = |s: &Self, id: GlobalId| {
+            let span = s.globals[id.0 as usize].span;
+            s.sources.origin(span) == Origin::Library
+        };
+        match self.allocator {
+            Some(first) if !is_library(self, first) => {
+                if !is_library(self, id) {
+                    let message = "cannot define multiple global allocators";
+                    self.errors.push(RustError::new(Phase::Sema, span, message));
+                }
+            }
+            _ => self.allocator = Some(id),
+        }
+    }
+
+    /// The type of the allocator has to implement `GlobalAlloc`.
+    fn check_allocator(&mut self) -> Res<()> {
+        let Some(id) = self.allocator else {
+            return Ok(());
+        };
+        self.use_static(id)?;
+        let ty = self.globals[id.0 as usize].ty;
+        let method = self.core_method_of(("alloc", "GlobalAlloc", "alloc"), ty);
+        let at = self.constants.static_item(id).1.ty.span;
+        method.map(|_| ()).map_err(|e| RustError { span: at, ..e })
     }
 
     /// Makes sure that the layout of `ty` is known. The parts of types get computed for it as
@@ -153,7 +182,10 @@ impl Sema {
         for i in 0..self.extern_decls.len() {
             let def = self.def_id(Def::Extern(ExternFnId(i as u32)));
             match self.fn_types(def, &Args::default()) {
-                Ok((params, ret)) => {
+                Ok((mut params, ret)) => {
+                    if self.extern_fns[i].is_tracked {
+                        params.push(self.location_ref());
+                    }
                     let sig = &mut self.extern_fns[i];
                     (sig.params, sig.ret) = (params, ret);
                 }

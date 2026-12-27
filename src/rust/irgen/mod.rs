@@ -1,7 +1,6 @@
 //! Lowering concrete Rust HIR directly onto `badc::c5::program::Program` SSA IR.
 
 pub mod abi;
-mod alloc_fs;
 mod builtins;
 mod call;
 mod cmp;
@@ -104,7 +103,6 @@ pub fn lower_to_program(hir: &HirProgram, target: Target, opts: LowerOptions) ->
     ctx.predeclare_fns();
     ctx.layout_vtables();
     ctx.layout_globals();
-    ctx.emit_freestanding_alloc_fns();
     ctx.emit_frame_tables();
     ctx.lower_all_fns();
     ctx.emit_entry_wrapper();
@@ -175,7 +173,6 @@ pub fn lower_to_program_consuming(
     ctx.predeclare_fns();
     ctx.layout_vtables();
     ctx.layout_globals();
-    ctx.emit_freestanding_alloc_fns();
     ctx.emit_frame_tables();
     ctx.lower_all_fns_consuming(&mut fn_bodies);
     ctx.emit_entry_wrapper();
@@ -297,7 +294,6 @@ pub(crate) struct ModuleIrGen<'a> {
     pub(crate) asm_sym_globals: alloc::collections::BTreeSet<GlobalId>,
     /// The functions that a panic can leave.
     pub(crate) panicking: Vec<bool>,
-    pub(crate) freestanding_alloc_pcs: Option<alloc_fs::FreestandingAllocPcs>,
     /// The entries of the tables of the frames, by the sections whose code they describe.
     frame_tables: Vec<(Option<String>, usize)>,
 }
@@ -380,7 +376,6 @@ impl<'a> ModuleIrGen<'a> {
             asm_sym_fns: reach.asm_sym_fns,
             asm_sym_globals: reach.asm_sym_globals,
             panicking: reach.panicking,
-            freestanding_alloc_pcs: None,
             frame_tables: Vec::new(),
         }
     }
@@ -763,7 +758,6 @@ impl<'a> ModuleIrGen<'a> {
             }
         }
 
-        self.predeclare_freestanding_alloc();
         self.predeclare_frame_tables();
 
         for ef in &self.hir.extern_fns {
@@ -780,10 +774,6 @@ impl<'a> ModuleIrGen<'a> {
             self.extern_fn_abis.insert(ef.id, abi);
             if let Some(&local_pc) = exported_fn_pcs.get(ef.import.symbol.as_str()) {
                 self.extern_fn_pcs.insert(ef.id, local_pc);
-                continue;
-            }
-            if let Some(fs_pc) = self.freestanding_alloc_pc_for(&ef.import.symbol) {
-                self.extern_fn_pcs.insert(ef.id, fs_pc);
                 continue;
             }
             let is_system = ef.is_system && !self.freestanding;
@@ -1660,11 +1650,6 @@ fn compute_reachability(hir: &HirProgram, freestanding: bool) -> Reachability {
     if let Some(u) = hir.unwind {
         let fns = [u.enter, u.resume, u.cannot_unwind, u.table];
         fns.into_iter().for_each(|f| st.mark_fn(f));
-    }
-    if freestanding && let Some(ga) = hir.global_allocator {
-        st.mark_glo(ga.global);
-        st.mark_fn(ga.alloc_fn);
-        st.mark_fn(ga.dealloc_fn);
     }
     for ga in &hir.file_asm {
         for &fid in &ga.sym_fns {

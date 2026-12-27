@@ -26,6 +26,8 @@ pub(crate) struct RustOptions {
     pub(crate) extern_cfgs: Vec<(String, Cfg)>,
     pub(crate) edition: Edition,
     pub(crate) extern_editions: Vec<(String, Edition)>,
+    /// `--extern-crate-name`: the names of crates for themselves.
+    pub(crate) extern_names: Vec<(String, String)>,
     /// `--extern-env`: a crate, and a variable for its `env!` with the value.
     pub(crate) extern_envs: Vec<(String, String, String)>,
     /// `--extern-dep`: a crate, the name that it uses, and the crate with that name. The first is
@@ -84,6 +86,7 @@ impl Parser {
             "--crate-name" | "--rust-runs-macros-of" => "a name",
             "--extern" => "<name>=<path>",
             "--extern-edition" => "<crate>:<edition>",
+            "--extern-crate-name" => "<crate>:<name>",
             "--extern-cfg" => "<crate>:<cfg>",
             "--extern-env" => "<crate>:<name>=<value>",
             "--extern-dep" => "<crate>:<name>=<other>",
@@ -114,6 +117,10 @@ impl Parser {
                 let (krate, year) = split(&value, ':').ok_or_else(wrong)?;
                 let edition = Edition::named(&year).ok_or_else(wrong)?;
                 rust.extern_editions.push((krate, edition));
+            }
+            "--extern-crate-name" => {
+                rust.extern_names
+                    .push(split(&value, ':').ok_or_else(wrong)?);
             }
             "--extern-cfg" => {
                 let (krate, spec) = split(&value, ':').ok_or_else(wrong)?;

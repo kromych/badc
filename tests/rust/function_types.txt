@@ -990,3 +990,80 @@ fn main() {}
 5:40 binding for associated type `Output` references lifetime `'a`, which does not appear in the trait input types
 6:55 binding for associated type `Output` references lifetime `'a`, which does not appear in the trait input types
 7:41 return type references lifetime `'a`, which is not constrained by the fn input types
+== pointers to functions that track their callers
+use std::panic::Location;
+
+#[track_caller]
+fn line() -> u32 {
+    Location::caller().line()
+}
+#[track_caller]
+fn plus(n: u32) -> u32 {
+    Location::caller().line() + n
+}
+
+mod named {
+    #[unsafe(no_mangle)]
+    #[track_caller]
+    fn tracked_and_exported(n: u32) -> u32 {
+        std::panic::Location::caller().line() + n
+    }
+}
+unsafe extern "Rust" {
+    #[track_caller]
+    safe fn tracked_and_exported(n: u32) -> u32;
+}
+
+fn apply(f: impl Fn() -> u32) -> u32 {
+    f()
+}
+
+fn main() {
+    println!("{}", line());
+    // Calls through a pointer have the place of the definition.
+    let pointer: fn() -> u32 = line;
+    println!("{} {}", pointer(), (line as fn() -> u32)());
+    let list: Vec<u32> = [1, 2].into_iter().map(|n| plus(n)).collect();
+    println!("{list:?} {}", apply(|| line()));
+    let mapped: Vec<u32> = [100, 200].into_iter().map(plus as fn(u32) -> u32).collect();
+    println!("{mapped:?}");
+    let foreign: fn(u32) -> u32 = tracked_and_exported;
+    println!("{} {}", foreign(4), tracked_and_exported(5));
+}
+-- prints
+29
+4 4
+[34, 35] 34
+[108, 208]
+25 43
+== a function with the ABI of C cannot track its callers
+#[track_caller]
+extern "C" fn tracks() {}
+fn main() {}
+-- error
+1:1 `#[track_caller]` can only be used with the Rust ABI
+== a foreign function with the ABI of C cannot track its callers
+unsafe extern "C" {
+    #[track_caller]
+    fn foreign();
+}
+fn main() {}
+-- error
+2:5 `#[track_caller]` can only be used with the Rust ABI
+== a method with another ABI cannot track its callers
+struct S;
+impl S {
+    #[track_caller]
+    extern "system" fn method() {}
+}
+fn main() {}
+-- error
+3:5 `#[track_caller]` can only be used with the Rust ABI
+== a method of a trait with another ABI cannot track its callers
+trait T {
+    #[track_caller]
+    extern "C" fn provided() {}
+}
+fn main() {}
+-- error
+2:5 `#[track_caller]` can only be used with the Rust ABI

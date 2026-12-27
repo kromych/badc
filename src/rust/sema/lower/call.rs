@@ -166,17 +166,20 @@ impl Lowerer<'_> {
         let (params, ret) = self.sema.fn_types(def, args)?;
         let kind = match self.sema.resolve_def(def, args)? {
             Resolved::Virtual(tr, item) => {
-                return self.virtual_call(&tr, item, values, params, ret);
+                return self.virtual_call(&tr, item, values, params, ret, span);
             }
             Resolved::Builtin(tr, item) => HirExprKind::CallDirect {
                 callee: self.sema.builtin_fn(&tr, item)?,
                 args: values,
             },
             Resolved::Def(d, a) => match self.sema.def(d) {
-                Def::Extern(callee) => HirExprKind::CallExtern {
-                    callee,
-                    args: values,
-                },
+                Def::Extern(callee) => {
+                    let mut args = values;
+                    if self.sema.extern_fns[callee.0 as usize].is_tracked {
+                        args.push(self.caller_location(span));
+                    }
+                    HirExprKind::CallExtern { callee, args }
+                }
                 Def::Ctor(_, variant) => {
                     let fields = values.into_iter().enumerate().collect();
                     return self.aggregate(ret, variant, fields, span);
@@ -188,14 +191,18 @@ impl Lowerer<'_> {
                     let callee = self.sema.fn_instance(d, &a)?;
                     let mut args = values;
                     if self.sema.is_tracked(callee) {
-                        let ty = self.sema.location_ref();
-                        args.push(hir(HirExprKind::CallerLocation, ty, span));
+                        args.push(self.caller_location(span));
                     }
                     HirExprKind::CallDirect { callee, args }
                 }
             },
         };
         Ok(hir(kind, ret, span))
+    }
+
+    /// The location that a call at `span` passes to a function with `#[track_caller]`.
+    fn caller_location(&mut self, span: Span) -> HirExpr {
+        hir(HirExprKind::CallerLocation, self.sema.location_ref(), span)
     }
 
     /// Calls the method of the `core` trait `(module, trait, method)` for these types.
@@ -231,7 +238,9 @@ impl Lowerer<'_> {
         span: Span,
     ) -> Res<HirExpr> {
         let kind = match self.sema.def(def) {
-            Def::Extern(id) => HirExprKind::ExternFnRef(id),
+            Def::Extern(id) if !self.sema.extern_fns[id.0 as usize].is_tracked => {
+                HirExprKind::ExternFnRef(id)
+            }
             _ => HirExprKind::FnRef(self.sema.fn_value(def, args)?),
         };
         Ok(hir(kind, ty, span))
@@ -245,6 +254,7 @@ impl Lowerer<'_> {
         mut values: Vec<HirExpr>,
         params: Vec<TypeId>,
         ret_ty: TypeId,
+        span: Span,
     ) -> Res<HirExpr> {
         let object = self.sema.type_id_of(tr.self_ty())?;
         let layout = self.sema.object_layout(object)?;
@@ -260,9 +270,14 @@ impl Lowerer<'_> {
             TraitItem::Fn(f) => f.call.abi,
             _ => Abi::RUST,
         };
-        let args = values.split_off(1);
+        let mut args = values.split_off(1);
+        let mut params = params[1..].to_vec();
+        if self.sema.is_tracked_method(tr.trait_id, item) {
+            args.push(self.caller_location(span));
+            params.push(self.sema.location_ref());
+        }
         let place = (values.remove(0), slot, abi);
-        self.object_call(place, args, params[1..].to_vec(), ret_ty)
+        self.object_call(place, args, params, ret_ty)
     }
 
     /// Calls the function in the slot of the vtable of `receiver`.

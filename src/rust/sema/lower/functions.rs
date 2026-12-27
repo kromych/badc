@@ -1,7 +1,7 @@
 //! The functions of an instance, and the functions that the compiler makes itself.
 
 use super::super::FnSig;
-use super::super::generics::GenericTypeId;
+use super::super::generics::{GenericTypeId, TraitId};
 use super::super::resolve::intrinsic_of;
 use super::super::typeck::defs::*;
 use super::super::typeck::instance::{FnSource, Resolved};
@@ -123,6 +123,12 @@ impl Sema {
         }
     }
 
+    /// Whether the declaration of a trait has `#[track_caller]` for the method `item`.
+    pub(super) fn is_tracked_method(&self, of: TraitId, item: u32) -> bool {
+        let decl = &self.traits[of.0 as usize].decl;
+        has_attr(&decl.item_attrs[item as usize], "track_caller")
+    }
+
     /// `#[track_caller]` on a method of a trait applies to every implementation of it.
     fn is_tracked_by_trait(&self, def: Def) -> bool {
         let Def::ImplItem(i, k) = def else {
@@ -138,36 +144,62 @@ impl Sema {
         item.is_some_and(|k| has_attr(&decl.item_attrs[k], "track_caller"))
     }
 
-    /// The function to which a pointer to `def` points, unless the function is foreign.
+    /// The function to which a pointer to `def` points, unless that is a foreign function itself.
     /// To a function with `#[track_caller]` it seems to be called from its own definition.
     pub(crate) fn fn_value(&mut self, def: DefId, args: &Args) -> Res<FnId> {
         let (params, ret) = self.fn_types(def, args)?;
         let mut span = Span::DUMMY;
         match self.resolve_def(def, args)? {
             Resolved::Def(d, a) => {
-                let is_ctor = matches!(self.def(d), Def::Ctor(..));
-                if !is_ctor && self.intrinsic_name(d).is_none() {
+                let declared = self.def(d);
+                let is_own = !matches!(declared, Def::Ctor(..) | Def::Extern(_));
+                if is_own && self.intrinsic_name(d).is_none() {
                     let id = self.fn_instance(d, &a)?;
                     if !self.is_tracked(id) {
                         return Ok(id);
                     }
-                    let declared = self.def(d);
-                    if let Some(decl) = self.fn_decl(declared) {
-                        span = decl.span;
-                    }
+                }
+                if let Some(decl) = self.fn_decl(declared) {
+                    span = decl.span;
                 }
             }
             Resolved::Builtin(tr, item) => return self.builtin_fn(&tr, item),
             Resolved::Virtual(..) => {}
         }
         let key = Exact((Rc::clone(args), def));
-        if let Some(&id) = self.defs.instances.fns.get(&key) {
+        if let Some(&id) = self.defs.instances.pointers.get(&key) {
             return Ok(id);
         }
         let id = self.shim_at(span, "call_item", params, ret, |l, values| {
             l.call_fn(def, args, values, span)
         })?;
-        self.defs.instances.fns.insert(key, id);
+        self.defs.instances.pointers.insert(key, id);
+        Ok(id)
+    }
+
+    /// The function for the method `item` of the trait `of` in a vtable. It gets the location of
+    /// the caller if the trait declares that.
+    pub(super) fn slot_value(&mut self, of: TraitId, item: u32, args: &Args) -> Res<FnId> {
+        let def = self.def_id(Def::Trait(of, item));
+        if !self.is_tracked_method(of, item) {
+            return self.fn_value(def, args);
+        }
+        if let Resolved::Def(d, a) = self.resolve_def(def, args)? {
+            return self.fn_instance(d, &a);
+        }
+        let key = Exact((Rc::clone(args), def));
+        if let Some(&id) = self.defs.instances.slots.get(&key) {
+            return Ok(id);
+        }
+        let (mut params, ret) = self.fn_types(def, args)?;
+        params.push(self.location_ref());
+        let id = self.shim("call_method", params, ret, |l, mut values| {
+            // The call passes its own parameter on.
+            values.pop();
+            l.call_fn(def, args, values, Span::DUMMY)
+        })?;
+        self.track_caller_fns.insert(id);
+        self.defs.instances.slots.insert(key, id);
         Ok(id)
     }
 

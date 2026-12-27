@@ -45,13 +45,6 @@ pub struct HirVtable {
     pub super_vtables: Vec<Option<VtableId>>,
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct HirGlobalAllocator {
-    pub global: GlobalId,
-    pub alloc_fn: FnId,
-    pub dealloc_fn: FnId,
-}
-
 /// The functions of the library that take a panic from one frame to the next.
 #[derive(Debug, Clone, Copy)]
 pub struct HirUnwind {
@@ -74,7 +67,6 @@ pub struct HirProgram {
     pub vtables: Vec<HirVtable>,
     pub entry_fn: Option<FnId>,
     pub panic_handler: Option<FnId>,
-    pub global_allocator: Option<HirGlobalAllocator>,
     pub file_asm: Vec<HirNakedAsm>,
     pub sources: Rc<SourceMap>,
     /// Functions whose integer arithmetic panics on overflow.
@@ -457,6 +449,8 @@ pub struct HirExternFn {
     pub params: Vec<TypeId>,
     pub ret: TypeId,
     pub call: CallKind,
+    /// Whether it has the location of its caller as an additional last parameter.
+    pub is_tracked: bool,
     /// Declared by the bundled library, whose functions the system provides.
     pub is_system: bool,
 }

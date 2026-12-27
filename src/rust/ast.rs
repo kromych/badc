@@ -327,6 +327,8 @@ impl PathArgs {
 
 #[derive(Debug, Clone)]
 pub struct Crate {
+    /// Its name for itself, as in `module_path!`.
+    pub name: String,
     pub edition: Edition,
     pub limit: RecursionLimit,
     /// Whether it allows the lint `long_running_const_eval` somewhere.
@@ -483,6 +485,21 @@ pub enum ItemKind {
     /// The impls that the attribute `derive` of this item stands for. The type itself is what an
     /// attribute macro after it has made of the same declaration.
     Derives(Box<AdtDecl>),
+}
+
+impl ItemKind {
+    /// The name that the item declares, unless that is one of other items.
+    pub fn name(&self) -> Option<&str> {
+        match self {
+            Self::Fn(f) => Some(&f.name),
+            Self::Adt(a) => Some(&a.name),
+            Self::TypeAlias(a) => Some(&a.name),
+            Self::Const(c) => Some(&c.name),
+            Self::Static(s) => Some(&s.name),
+            Self::Trait(t) => Some(&t.name),
+            _ => None,
+        }
+    }
 }
 
 /// A name and its place.
@@ -1211,6 +1228,7 @@ pub enum TraitItem {
 pub struct ImplBlock {
     pub is_unsafe: bool,
     pub is_negative: bool,
+    /// Whether it only has items for the impls that specialize it.
     pub is_default: bool,
     /// Whether it is what `#[derive(..)]` stands for.
     pub is_derived: bool,
@@ -1225,6 +1243,11 @@ pub struct ImplBlock {
 }
 
 impl ImplBlock {
+    /// Whether another impl can have its own form of one of the items.
+    pub fn has_defaults(&self) -> bool {
+        self.is_default || self.items.iter().any(|item| item.is_default)
+    }
+
     /// The place for errors without one of their own: the attribute that it stands for, or all
     /// of the impl.
     pub fn place(&self) -> Span {
@@ -1243,6 +1266,20 @@ pub struct TypeExpr {
 }
 
 impl TypeExpr {
+    /// The name that a path to a type ends with, with `_` for its arguments.
+    pub fn head_text(&self) -> String {
+        match &self.kind {
+            TypeExprKind::Path { segs, args } => {
+                let name = segs.last().map_or("_", |name| name.as_str());
+                match alloc::vec!["_"; args.len()].join(", ") {
+                    list if list.is_empty() => name.into(),
+                    list => format!("{name}<{list}>"),
+                }
+            }
+            _ => String::from("_"),
+        }
+    }
+
     pub fn ident(name: &str, span: Span) -> Self {
         Self {
             kind: TypeExprKind::Path {

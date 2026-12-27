@@ -98,7 +98,7 @@ impl Parser<'_> {
             "line" => u32_literal(source.map_or(0, |s| s.line_col(span.start()).line)),
             "column" => u32_literal(source.map_or(0, |s| s.line_col(span.start()).col)),
             "module_path" => {
-                let root = String::from(self.env.crate_name.unwrap_or("crate"));
+                let root = self.env.name_for_itself().into();
                 let mut path = self.env.names.borrow().path(self.place.module);
                 path.insert(0, root);
                 ExprKind::StrLit(path.join("::"))

@@ -100,6 +100,22 @@ impl Forms for TraitRef {
     }
 }
 
+impl Forms for Pred {
+    fn has_forms_of(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Pred::Trait(a), Pred::Trait(b)) => a.has_forms_of(b),
+            (Pred::Proj(a, x), Pred::Proj(b, y)) => a.has_forms_of(b) && x.has_forms_of(y),
+            (Pred::Fn(a), Pred::Fn(b)) => {
+                let params = a.params.iter().zip(&*b.params);
+                a.callee.has_forms_of(&b.callee)
+                    && a.ret.has_forms_of(&b.ret)
+                    && params.into_iter().all(|(x, y)| x.has_forms_of(y))
+            }
+            _ => true,
+        }
+    }
+}
+
 /// With something that has no types.
 impl<T: Forms, U> Forms for (T, U) {
     fn has_forms_of(&self, other: &Self) -> bool {

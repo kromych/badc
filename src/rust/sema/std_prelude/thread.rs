@@ -1,6 +1,7 @@
 /// Threads, and the values that every thread has for itself.
 pub mod thread {
     use crate::__lock::Parker;
+    use crate::alloc::{GlobalAlloc, Layout, System, handle_alloc_error};
     use crate::any::Any;
     use crate::boxed::Box;
     use crate::cell::{Cell, RefCell, UnsafeCell};
@@ -14,10 +15,10 @@ pub mod thread {
     use crate::num::NonZero;
     use crate::panic::{self, AssertUnwindSafe};
     use crate::process;
-    use crate::ptr;
+    use crate::ptr::{self, NonNull};
     use crate::string::String;
     use crate::sync::atomic::Ordering::{Acquire, Relaxed, Release};
-    use crate::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
+    use crate::sync::atomic::{self, AtomicBool, AtomicU64, AtomicUsize};
     use crate::sync::{Arc, OnceLock};
     use crate::time::Duration;
     use crate::vec::Vec;
@@ -60,41 +61,74 @@ pub mod thread {
         id: ThreadId,
         os_id: OnceLock<u64>,
         parker: Parker,
+        /// The number of the handles.
+        handles: AtomicUsize,
     }
 
-    #[derive(Clone)]
-    pub struct Thread(Arc<Inner>);
+    /// Handles are in memory of the system. The allocator of the program can use them itself.
+    pub struct Thread(NonNull<Inner>);
+
+    unsafe impl Send for Thread {}
+    unsafe impl Sync for Thread {}
 
     impl Thread {
         fn new(id: ThreadId, name: Option<String>) -> Self {
             let name = name.map(|name| {
                 CString::new(name).expect("thread name may not contain interior null bytes")
             });
-            let (os_id, parker) = (OnceLock::new(), Parker::new());
-            Self(Arc::new(Inner { name, id, os_id, parker }))
+            let (os_id, parker, handles) = (OnceLock::new(), Parker::new(), AtomicUsize::new(1));
+            let layout = Layout::new::<Inner>();
+            let Some(place) = NonNull::new(unsafe { System.alloc(layout) }) else {
+                handle_alloc_error(layout)
+            };
+            let place = place.cast::<Inner>();
+            unsafe { place.write(Inner { name, id, os_id, parker, handles }) };
+            Self(place)
+        }
+        fn inner(&self) -> &Inner {
+            unsafe { self.0.as_ref() }
         }
         fn is_main(&self) -> bool {
-            self.0.id.0.get() == MAIN.load(Relaxed)
+            self.id().0.get() == MAIN.load(Relaxed)
         }
         fn c_name(&self) -> Option<&CStr> {
-            match &self.0.name {
+            match &self.inner().name {
                 Some(name) => Some(name),
                 None => self.is_main().then_some(c"main"),
             }
         }
         pub fn unpark(&self) {
-            self.0.parker.unpark();
+            self.inner().parker.unpark();
         }
         pub fn id(&self) -> ThreadId {
-            self.0.id
+            self.inner().id
         }
         #[unstable(feature = "thread_os_id")]
         pub fn os_id(&self) -> Option<u64> {
-            self.0.os_id.get().copied()
+            self.inner().os_id.get().copied()
         }
         pub fn name(&self) -> Option<&str> {
             // It was made from a string.
             self.c_name().map(|name| unsafe { str::from_utf8_unchecked(name.to_bytes()) })
+        }
+    }
+    impl Clone for Thread {
+        fn clone(&self) -> Self {
+            if self.inner().handles.fetch_add(1, Relaxed) > isize::MAX as usize {
+                process::abort();
+            }
+            Self(self.0)
+        }
+    }
+    impl Drop for Thread {
+        fn drop(&mut self) {
+            if self.inner().handles.fetch_sub(1, Release) == 1 {
+                atomic::fence(Acquire);
+                unsafe {
+                    self.0.drop_in_place();
+                    System.dealloc(self.0.as_ptr().cast(), Layout::new::<Inner>());
+                }
+            }
         }
     }
     impl fmt::Debug for Thread {
@@ -129,7 +163,7 @@ pub mod thread {
 
     fn set_current(thread: Thread) {
         ID.set(Some(thread.id()));
-        let _ = thread.0.os_id.set(__native::os_id());
+        let _ = thread.inner().os_id.set(__native::os_id());
         __at_exit::enable();
         CURRENT.replace(Current::Known(thread));
     }
@@ -175,12 +209,12 @@ pub mod thread {
 
     pub fn park() {
         let guard = NoPanic("an irrecoverable error occurred while synchronizing threads");
-        unsafe { current().0.parker.park() };
+        unsafe { current().inner().parker.park() };
         mem::forget(guard);
     }
     pub fn park_timeout(dur: Duration) {
         let guard = NoPanic("an irrecoverable error occurred while synchronizing threads");
-        unsafe { current().0.parker.park_timeout(dur) };
+        unsafe { current().inner().parker.park_timeout(dur) };
         mem::forget(guard);
     }
     #[deprecated(since = "1.6.0", note = "replaced by `std::thread::park_timeout`")]
@@ -277,7 +311,6 @@ pub mod thread {
             let (theirs, handle) = (Arc::clone(&outcome), thread.clone());
             let share_capture = crate::io::__share_capture();
             let main = move || {
-                __at_exit::expect();
                 if let Some(name) = handle.c_name() {
                     __native::set_name(name);
                 }
@@ -288,7 +321,6 @@ pub mod thread {
                 let value = panic::catch_unwind(AssertUnwindSafe(f));
                 unsafe { *theirs.value.get() = Some(value) };
                 drop(theirs);
-                __at_exit::run();
             };
             if let Some(scope) = &outcome.scope {
                 scope.enter();
@@ -297,6 +329,19 @@ pub mod thread {
             let main = unsafe { mem::transmute::<_, Box<dyn FnOnce() + Send + 'static>>(main) };
             Ok(Handle { native: __native::Thread::start(stack_size, main)?, thread, outcome })
         }
+    }
+
+    type Main = Box<dyn FnOnce() + Send>;
+
+    /// Runs all of a new thread, for which `data` is a `Box<Main>`. That is freed before the
+    /// thread drops its values, which the allocator can use.
+    fn __run_thread(data: *mut u8) {
+        __at_exit::expect();
+        {
+            let main = unsafe { Box::from_raw(data.cast::<Main>()) };
+            main();
+        }
+        __at_exit::run();
     }
 
     fn default_stack_size() -> usize {
@@ -456,7 +501,7 @@ pub mod thread {
         let scope = Scope { threads, scope: PhantomData, env: PhantomData };
         let result = panic::catch_unwind(AssertUnwindSafe(|| f(&scope)));
         while scope.threads.running.load(Acquire) != 0 {
-            unsafe { scope.threads.owner.0.parker.park() };
+            unsafe { scope.threads.owner.inner().parker.park() };
         }
         match result {
             Err(payload) => panic::resume_unwind(payload),
@@ -604,23 +649,28 @@ pub mod thread {
         }
     }
 
-    enum Local<T> {
+    #[derive(Clone, Copy)]
+    enum Local {
         New,
-        Alive(T),
+        Alive,
         Dropped,
     }
 
-    /// The place of a value that a thread makes at the first use.
-    pub struct __Lazy<T>(UnsafeCell<Local<T>>);
+    /// The place of a value that a thread makes at the first use. The value stays there: it is
+    /// also dropped in its place.
+    pub struct __Lazy<T> {
+        state: Cell<Local>,
+        value: UnsafeCell<mem::MaybeUninit<T>>,
+    }
 
     impl<T: 'static> __Lazy<T> {
         pub const fn new() -> Self {
-            Self(UnsafeCell::new(Local::New))
+            Self { state: Cell::new(Local::New), value: UnsafeCell::new(mem::MaybeUninit::uninit()) }
         }
         #[inline]
         pub fn get(&self, first: Option<&mut Option<T>>, make: fn() -> T) -> *const T {
-            match unsafe { &*self.0.get() } {
-                Local::Alive(value) => value,
+            match self.state.get() {
+                Local::Alive => self.value.get().cast(),
                 Local::New => self.make(first, make),
                 Local::Dropped => ptr::null(),
             }
@@ -628,19 +678,22 @@ pub mod thread {
         #[cold]
         fn make(&self, first: Option<&mut Option<T>>, make: fn() -> T) -> *const T {
             let value = first.and_then(Option::take).unwrap_or_else(make);
+            let place = self.value.get().cast::<T>();
             // `make` can have used the place itself.
-            let before = unsafe { self.0.get().replace(Local::Alive(value)) };
-            if mem::needs_drop::<T>() && matches!(before, Local::New) {
+            if let Local::Alive = self.state.get() {
+                drop(unsafe { place.replace(value) });
+                return place;
+            }
+            unsafe { place.write(value) };
+            self.state.set(Local::Alive);
+            if mem::needs_drop::<T>() {
                 __at_exit::register(ptr::from_ref(self).cast_mut().cast(), |place| {
-                    let place = place.cast::<Local<T>>();
-                    drop(unsafe { place.replace(Local::Dropped) });
+                    let place = unsafe { &*place.cast::<Self>() };
+                    place.state.set(Local::Dropped);
+                    unsafe { place.value.get().cast::<T>().drop_in_place() };
                 });
             }
-            drop(before);
-            match unsafe { &*self.0.get() } {
-                Local::Alive(value) => value,
-                _ => ptr::null(),
-            }
+            place
         }
     }
 
@@ -686,21 +739,70 @@ pub mod thread {
     /// `main`, and before the program exits. The system calls it in the others.
     pub(crate) mod __at_exit {
         use super::{__native, CURRENT, Current, NoPanic};
-        use crate::cell::{Cell, RefCell};
+        use crate::alloc::{GlobalAlloc, Layout, System, handle_alloc_error};
+        use crate::cell::Cell;
         use crate::mem;
-        use crate::vec::Vec;
+        use crate::ptr;
 
         type Destructor = (*mut u8, fn(*mut u8));
 
+        /// A list in memory of the system. The allocator of the program can have thread-local
+        /// values itself, and is not used.
+        struct List {
+            items: Cell<*mut Destructor>,
+            len: Cell<usize>,
+            room: Cell<usize>,
+        }
+
+        impl List {
+            fn push(&self, item: Destructor) {
+                let (len, room) = (self.len.get(), self.room.get());
+                if len == room {
+                    self.resize(room.max(4) * 2);
+                }
+                unsafe { self.items.get().add(len).write(item) };
+                self.len.set(len + 1);
+            }
+
+            fn pop(&self) -> Option<Destructor> {
+                let len = self.len.get().checked_sub(1)?;
+                self.len.set(len);
+                Some(unsafe { self.items.get().add(len).read() })
+            }
+
+            /// Makes room for `room` items, or gives the memory back if that is 0.
+            fn resize(&self, room: usize) {
+                let layout = |n| Layout::array::<Destructor>(n).expect("capacity overflow");
+                let (items, old) = (self.items.get().cast::<u8>(), layout(self.room.get()));
+                let new = layout(room);
+                let items = unsafe {
+                    match (old.size(), room) {
+                        (0, _) => System.alloc(new),
+                        (_, 0) => {
+                            System.dealloc(items, old);
+                            ptr::null_mut()
+                        }
+                        _ => System.realloc(items, old, new.size()),
+                    }
+                };
+                if items.is_null() && room > 0 {
+                    handle_alloc_error(new);
+                }
+                self.items.set(items.cast());
+                self.room.set(room);
+            }
+        }
+
         #[thread_local]
-        static DESTRUCTORS: RefCell<Vec<Destructor>> = RefCell::new(Vec::new());
+        static DESTRUCTORS: List =
+            List { items: Cell::new(ptr::null_mut()), len: Cell::new(0), room: Cell::new(0) };
         #[thread_local]
         static IS_ENABLED: Cell<bool> = Cell::new(false);
 
         /// Makes the end of the current thread call `destructor` with `place`.
         pub fn register(place: *mut u8, destructor: fn(*mut u8)) {
             enable();
-            DESTRUCTORS.borrow_mut().push((place, destructor));
+            DESTRUCTORS.push((place, destructor));
         }
 
         /// The current thread calls `run` at its end.
@@ -718,14 +820,12 @@ pub mod thread {
         pub fn run() {
             let guard = NoPanic("fatal runtime error: thread local panicked on drop, aborting");
             // A destructor can use other values and so register more destructors.
-            loop {
-                let last = DESTRUCTORS.borrow_mut().pop();
-                match last {
-                    Some((place, destructor)) => destructor(place),
-                    None => break,
-                }
+            while let Some((place, destructor)) = DESTRUCTORS.pop() {
+                destructor(place);
             }
-            DESTRUCTORS.take();
+            if DESTRUCTORS.room.get() > 0 {
+                DESTRUCTORS.resize(0);
+            }
             drop(CURRENT.replace(Current::Gone));
             mem::forget(guard);
         }
@@ -739,7 +839,7 @@ pub mod thread {
         use crate::mem;
         use crate::num::NonZero;
         use crate::ptr;
-        use crate::thread::__at_exit;
+        use crate::thread::{Main, __at_exit, __run_thread};
         use crate::time::Duration;
 
         #[cfg(target_os = "macos")]
@@ -752,8 +852,6 @@ pub mod thread {
             tv_sec: i64,
             tv_nsec: i64,
         }
-
-        type Main = Box<dyn FnOnce() + Send>;
 
         unsafe extern "C" {
             fn pthread_attr_init(attributes: *mut usize) -> i32;
@@ -778,8 +876,7 @@ pub mod thread {
         impl Thread {
             pub fn start(stack_size: usize, main: Main) -> io::Result<Self> {
                 extern "C" fn start(data: *mut u8) -> *mut u8 {
-                    let main = unsafe { Box::from_raw(data.cast::<Main>()) };
-                    main();
+                    __run_thread(data);
                     ptr::null_mut()
                 }
                 // The size must be a multiple of that of a page, and enough for the system.
@@ -945,14 +1042,12 @@ pub mod thread {
         use crate::num::NonZero;
         use crate::ptr;
         use crate::sync::OnceLock;
-        use crate::thread::__at_exit;
+        use crate::thread::{Main, __at_exit, __run_thread};
         use crate::time::{Duration, __milliseconds};
         use crate::vec::Vec;
 
         /// A handle.
         pub type Id = *mut u8;
-
-        type Main = Box<dyn FnOnce() + Send>;
 
         #[repr(C)]
         struct SystemInfo {
@@ -1010,8 +1105,7 @@ pub mod thread {
         impl Thread {
             pub fn start(stack_size: usize, main: Main) -> io::Result<Self> {
                 extern "system" fn start(data: *mut u8) -> u32 {
-                    let main = unsafe { Box::from_raw(data.cast::<Main>()) };
-                    main();
+                    __run_thread(data);
                     0
                 }
                 const IS_RESERVATION: u32 = 0x10000;

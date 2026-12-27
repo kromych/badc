@@ -923,8 +923,18 @@ impl Checker<'_> {
 
     /// The id for the type of a closure or a coroutine.
     pub(super) fn new_unnamed(&mut self, kind: UnnamedKind, span: Span) -> u32 {
+        let owner = self.item.as_ref().map(|(def, _)| *def);
+        let within = match kind {
+            UnnamedKind::AsyncBody { of, .. } => Some(of),
+            _ => self.frames.last().and_then(|f| f.of.unnamed()),
+        };
         let unnamed = &mut self.sema.defs.unnamed;
-        unnamed.push(Unnamed { kind, span });
+        unnamed.push(Unnamed {
+            kind,
+            owner,
+            within,
+            span,
+        });
         unnamed.len() as u32 - 1
     }
 

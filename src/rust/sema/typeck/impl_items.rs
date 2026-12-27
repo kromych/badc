@@ -205,6 +205,7 @@ impl Sema {
                 errors.push(error(block.span, message));
             }
         }
+        errors.extend(self.check_replaced(idx));
         if errors.is_empty() {
             for (k, t) in same {
                 let compared = self.compare_items((idx, k as u32), (trait_id, t as u32));
@@ -239,7 +240,7 @@ impl Sema {
             if is_unsized && self.needs_sized_self(def) {
                 continue;
             }
-            if self.specialized_item(&tr, idx, name).is_none() {
+            if self.inherited(idx, name).is_none() {
                 missing.push(name.into());
             }
         }

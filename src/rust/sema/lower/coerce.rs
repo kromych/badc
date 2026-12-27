@@ -286,7 +286,7 @@ impl Sema {
             let ty = s.ty_of(id);
             match s.tys.kind(ty) {
                 TyKind::Dyn(d) => match &d.principal {
-                    Principal::Trait(t, args) => Some((*t, args.clone())),
+                    Principal::Trait(t, args) => Some(Exact((Args::from(args.clone()), *t))),
                     _ => None,
                 },
                 _ => None,

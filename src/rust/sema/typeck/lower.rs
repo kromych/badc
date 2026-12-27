@@ -94,13 +94,13 @@ impl Sema {
             UnnamedKind::AsyncClosure => "async closure",
             UnnamedKind::AsyncBlock => "async block",
             UnnamedKind::GenBlock => "gen block",
-            UnnamedKind::AsyncBody(_) => "async closure body",
+            UnnamedKind::AsyncBody { .. } => "async closure body",
         }
     }
 
     /// The name of the type of a closure or a coroutine: what it is, and where.
     pub(crate) fn unnamed_name(&self, id: u32) -> String {
-        let Unnamed { kind, span } = self.defs.unnamed[id as usize];
+        let Unnamed { kind, span, .. } = self.defs.unnamed[id as usize];
         if let UnnamedKind::AsyncFn(Some(def)) = kind {
             return alloc::format!("{{async fn body of {}()}}", self.item_name(self.def(def)).0);
         }

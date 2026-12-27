@@ -90,6 +90,8 @@ pub struct ParseEnv<'a> {
     pub cfg: &'a CfgContext,
     /// The name of the crate, by which the options call it if it is not the one to compile.
     pub crate_name: Option<&'a str>,
+    /// Its name for itself, if that is another one.
+    pub own_name: Option<&'a str>,
     /// The part of the compilation that the crate is.
     pub part: CrateText,
     /// Access to files, the environment, and procedural macros.
@@ -128,6 +130,7 @@ impl<'a> ParseEnv<'a> {
             names,
             cfg,
             crate_name: None,
+            own_name: None,
             part: Origin::Own.into(),
             host: None,
             root,
@@ -143,6 +146,10 @@ impl<'a> ParseEnv<'a> {
             features: RefCell::default(),
             errors: RefCell::default(),
         }
+    }
+
+    fn name_for_itself(&self) -> &str {
+        self.own_name.or(self.crate_name).unwrap_or("crate")
     }
 
     fn crate_id(&self) -> CrateId {
@@ -258,6 +265,7 @@ impl<'a> ParseEnv<'a> {
                 checked.map_err(|e| alloc::vec![e])?;
                 let items = library.into_iter().chain(items).collect();
                 return Ok(Crate {
+                    name: self.name_for_itself().into(),
                     edition: self.part.edition,
                     limit: self.limit.get(),
                     allows_long_constants: self.allows_long_constants.get(),

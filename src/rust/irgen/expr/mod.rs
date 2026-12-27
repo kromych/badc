@@ -1009,37 +1009,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         })
     }
 
-    /// Evaluates `init` and matches it with `pat`; `fail` is for values that do not match.
-    pub(super) fn match_pat(&mut self, init: &HirExpr, pat: &HirPat, fail: Option<BlockId>) {
-        if self.types().is_unsized(init.ty)
-            && let HirExprKind::Unary {
-                op: UnaryOp::Deref,
-                expr: ptr,
-            } = &init.kind
-            && self.types().is_fat_ptr(ptr.ty)
-        {
-            let fv = self.eval_expr(ptr);
-            if self.terminated {
-                return;
-            }
-            let faddr = self.materialize_addr(fv, ptr.ty);
-            self.emit_pat_with_addr(IrVal::Addr(faddr), Some(faddr), init.ty, pat, fail);
-        } else if init.is_place() {
-            let (paddr, packed) = self.eval_lvalue_addr(init);
-            if self.terminated {
-                return;
-            }
-            let v = self.load_irval_from_addr(paddr, init.ty, packed);
-            self.emit_pat_with_addr(v, Some(paddr), init.ty, pat, fail);
-        } else {
-            let v = self.eval_expr(init);
-            if self.terminated {
-                return;
-            }
-            self.emit_pat(v, init.ty, pat, fail);
-        }
-    }
-
     /// The value of the condition `e`, which contains a pattern.
     fn eval_condition(&mut self, e: &HirExpr) -> IrVal {
         let slot = self.b.alloc_synthetic_local();

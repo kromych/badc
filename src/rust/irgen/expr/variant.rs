@@ -31,7 +31,7 @@ enum Bits {
 }
 
 impl FnIrGen<'_, '_> {
-    pub(super) fn enum_type(&self, ty: TypeId) -> Rc<EnumType> {
+    pub(in crate::rust::irgen) fn enum_type(&self, ty: TypeId) -> Rc<EnumType> {
         match self.types().get(ty) {
             TypeKind::Enum(e) => e.clone(),
             _ => panic!("`{}` is not an enum", self.types().type_name(ty)),

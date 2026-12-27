@@ -3,9 +3,8 @@
 use alloc::vec;
 
 use crate::badc_codegen::ir::{ArgWidths, BinOp, FpMask, LoadKind, StoreKind, ValueId};
-use crate::rust::types::*;
 
-use super::expr::{FnIrGen, IrVal};
+use super::expr::FnIrGen;
 
 impl<'a, 'b> FnIrGen<'a, 'b> {
     pub(super) fn emit_memcmp_call(&mut self, lhs: ValueId, rhs: ValueId, len: ValueId) -> ValueId {
@@ -55,46 +54,34 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         self.b.load_local(res_slot, LoadKind::I32)
     }
 
-    pub(super) fn emit_str_lit_eq(&mut self, val: IrVal, ty: TypeId, lit: &[u8]) -> ValueId {
-        let (ptr, len) = match self.types().get(ty).clone() {
-            TypeKind::Ref { inner, .. } => match self.types().get(inner).clone() {
-                TypeKind::Array { len, .. } => (self.as_scalar(val, ty), self.b.imm(len as i64)),
-                _ => {
-                    let a = self.materialize_addr(val, ty);
-                    let p = self.b.load(a, LoadKind::I64);
-                    let len_addr = self.b.binop_imm(BinOp::Add, a, 8);
-                    let l = self.b.load(len_addr, LoadKind::I64);
-                    (p, l)
-                }
-            },
-            TypeKind::Array { len, .. } => (self.materialize_addr(val, ty), self.b.imm(len as i64)),
-            _ => {
-                let a = self.materialize_addr(val, ty);
-                let p = self.b.load(a, LoadKind::I64);
-                let len_addr = self.b.binop_imm(BinOp::Add, a, 8);
-                let l = self.b.load(len_addr, LoadKind::I64);
-                (p, l)
-            }
-        };
-        let lit_len = self.b.imm(lit.len() as i64);
-        let len_eq = self.b.binop(BinOp::Eq, len, lit_len);
-        if lit.is_empty() {
-            return len_eq;
+    /// Whether the bytes at `at`, of which there are `len`, are those of `text`.
+    pub(super) fn is_text(&mut self, (at, len): (ValueId, ValueId), text: &[u8]) -> ValueId {
+        let has_len = self.b.binop_imm(BinOp::Eq, len, text.len() as i64);
+        if text.is_empty() {
+            return has_len;
         }
-        let res_slot = self.b.alloc_synthetic_local();
-        let z = self.b.imm(0);
-        self.b.store_local(res_slot, z, StoreKind::I8);
-        let bb_cmp = self.b.new_block();
-        let bb_done = self.b.new_block();
-        self.b.branch_nonzero(len_eq, bb_cmp, bb_done);
-        self.b.switch_to(bb_cmp);
-        let lit_off = self.m.intern_bytes(lit, true);
-        let lit_ptr = self.b.imm_data(lit_off);
-        let c32 = self.emit_memcmp_call(ptr, lit_ptr, lit_len);
-        let eq = self.b.binop_imm(BinOp::Eq, c32, 0);
-        self.b.store_local(res_slot, eq, StoreKind::I8);
+        let slot = self.b.alloc_synthetic_local();
+        let no = self.b.imm(0);
+        self.b.store_local(slot, no, StoreKind::I8);
+        let (bb_compare, bb_done) = (self.b.new_block(), self.b.new_block());
+        self.b.branch_nonzero(has_len, bb_compare, bb_done);
+        self.b.switch_to(bb_compare);
+        let is_it = self.has_bytes(at, text);
+        self.b.store_local(slot, is_it, StoreKind::I8);
         self.b.jmp(bb_done);
         self.b.switch_to(bb_done);
-        self.b.load_local(res_slot, LoadKind::U8)
+        self.b.load_local(slot, LoadKind::U8)
+    }
+
+    /// Whether the bytes of `text` are at `at`, where there are as many.
+    pub(super) fn has_bytes(&mut self, at: ValueId, text: &[u8]) -> ValueId {
+        if text.is_empty() {
+            return self.b.imm(1);
+        }
+        let len = self.b.imm(text.len() as i64);
+        let text = self.m.intern_bytes(text, true);
+        let text = self.b.imm_data(text);
+        let order = self.emit_memcmp_call(at, text, len);
+        self.b.binop_imm(BinOp::Eq, order, 0)
     }
 }

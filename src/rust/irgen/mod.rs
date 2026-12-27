@@ -8,7 +8,8 @@ mod cmp;
 pub mod dwarf;
 pub mod expr;
 pub mod int128;
-mod pat;
+mod matching;
+mod switch;
 mod unwind;
 
 use alloc::collections::BTreeMap;

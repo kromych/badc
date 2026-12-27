@@ -531,3 +531,62 @@ fn main() {}
 6:* *
 7:* *
 9:49 gen block may outlive the current function, but it borrows `x`, which is owned by the current function
+== guards that wait, and matches around them
+use std::future::{Future, poll_fn};
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
+
+async fn pause() {
+    let mut is_first = true;
+    poll_fn(|_| match std::mem::replace(&mut is_first, false) {
+        true => Poll::Pending,
+        false => Poll::Ready(()),
+    })
+    .await
+}
+
+async fn holds(n: u32, log: &mut Vec<u32>) -> bool {
+    pause().await;
+    log.push(n);
+    n > 2
+}
+
+#[derive(Clone, Debug)]
+enum Item { Pair(u32, Box<str>), Many(Vec<u32>), One(u32) }
+
+async fn one(item: Item, log: &mut Vec<u32>) -> String {
+    match (item, 7) {
+        (Item::Pair(n, s), _) if holds(n, log).await => format!("{s} {n}"),
+        (Item::Pair(0 | 1, s), k) => format!("small {s} {k}"),
+        (Item::Many(v), k) if holds(v.len() as u32, log).await && v[0] == k => format!("{v:?}"),
+        (Item::One(n) | Item::Pair(n, _), 7) if { pause().await; n != 9 } => format!("one {n}"),
+        (item, k) => format!("{item:?} {k}"),
+    }
+}
+
+async fn all(log: &mut Vec<u32>) {
+    let pair = |n| Item::Pair(n, "p".into());
+    for item in [pair(5), pair(1), pair(2), pair(9), Item::Many(vec![7, 1, 2]), Item::Many(vec![1, 2, 3]), Item::Many(vec![7]), Item::One(3), Item::One(9)] {
+        println!("{}", one(item, log).await);
+    }
+}
+
+fn main() {
+    let (mut log, mut polls) = (Vec::new(), 0);
+    let mut future = pin!(all(&mut log));
+    while future.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending() {
+        polls += 1;
+    }
+    println!("{polls}");
+}
+-- prints
+p 5
+small p 7
+one 2
+p 9
+[7, 1, 2]
+Many([1, 2, 3]) 7
+Many([7]) 7
+one 3
+One(9) 7
+10

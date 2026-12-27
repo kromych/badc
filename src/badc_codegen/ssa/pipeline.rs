@@ -298,7 +298,7 @@ pub(crate) fn optimize_unit(
     let (mut ssa_funcs, prebuilt_promoted, prebuilt_owners, param_ranges) = match prebuilt {
         Some(p) if p.is_raw => (
             time_pass_arch("ssa::prune_ssa_funcs", arch, || {
-                super::shadow::prune_ssa_funcs(p.funcs, graph())
+                super::shadow::prune_ssa_funcs(p.funcs, graph(), target)
             }),
             BTreeMap::new(),
             None,

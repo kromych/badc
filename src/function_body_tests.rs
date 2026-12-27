@@ -72,14 +72,20 @@ fn returns_twice_only_guards_indirect_calls_when_the_address_is_taken() {
 
 #[cfg(any(feature = "c3", feature = "fortran", feature = "hare"))]
 fn check_returns_twice_import(program: &crate::Program) {
-    for optimize in [false, true] {
-        let funcs = produce_ssa_funcs(program, Target::LinuxX64, optimize, true).expect("lower");
+    use crate::badc_codegen::ssa::shadow::prune_ssa_funcs;
+
+    let target = Target::LinuxX64;
+    let lowered = |optimize| produce_ssa_funcs(program, target, optimize, true).expect("lower");
+    let taken = program.clone().bodies.take().expect("bodies in SSA");
+    let taken = prune_ssa_funcs(taken, &ReachGraph::new(program, target), target);
+    for (way, funcs) in [
+        ("-O0", lowered(false)),
+        ("-O", lowered(true)),
+        ("taken", taken),
+    ] {
         for (name, twice) in [("fork_child", true), ("once", false)] {
             let f = funcs.iter().find(|f| f.name == name).expect(name);
-            assert_eq!(
-                f.has_returns_twice_call, twice,
-                "{name} optimize={optimize}"
-            );
+            assert_eq!(f.has_returns_twice_call, twice, "{name} {way}");
         }
     }
 }

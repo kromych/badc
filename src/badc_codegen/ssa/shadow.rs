@@ -137,7 +137,7 @@ pub(crate) fn produce_ssa_funcs_on(
         optimize,
         jump_tables,
     };
-    let (mut funcs, failed) = bodies.lower(program, opts, &reachable);
+    let (funcs, failed) = bodies.lower(program, opts, &reachable);
     // C99 6.2.2: a function with internal linkage that no reachable
     // code or data references is unobservable; drop it before codegen
     // so the unused `static inline` helpers headers pull into every
@@ -157,16 +157,32 @@ pub(crate) fn produce_ssa_funcs_on(
             "the AST reachability dropped functions the SSA liveness keeps: {dropped:?}"
         );
     }
+    Ok(live_funcs(funcs, &live, graph, target))
+}
+
+/// The functions of `funcs` in `live`, as every lowering starts from them: the
+/// callers of functions that return twice are marked, and they are in section
+/// order.
+fn live_funcs(
+    mut funcs: Vec<FunctionSsa>,
+    live: &alloc::collections::BTreeSet<usize>,
+    graph: &ReachGraph,
+    target: Target,
+) -> Vec<FunctionSsa> {
     funcs.retain(|f| live.contains(&f.ent_pc));
-    super::bodies::mark_returns_twice(program, target, &mut funcs);
+    super::bodies::mark_returns_twice(graph.program, target, &mut funcs);
     #[cfg(feature = "codegen_test")]
     measure_dead_data(&funcs, graph);
-    Ok(order_by_section(funcs, program))
+    order_by_section(funcs, graph.program)
 }
 
 /// [`produce_ssa_funcs_on`] for bodies that a frontend has made in SSA, taken
 /// over from the program.
-pub(crate) fn prune_ssa_funcs(mut funcs: Vec<FunctionSsa>, graph: &ReachGraph) -> Vec<FunctionSsa> {
+pub(crate) fn prune_ssa_funcs(
+    mut funcs: Vec<FunctionSsa>,
+    graph: &ReachGraph,
+    target: Target,
+) -> Vec<FunctionSsa> {
     #[cfg(test)]
     super::thread_state::count(|w| w.ssa_builds += 1);
     let all_data = data_dce_disabled();
@@ -175,8 +191,7 @@ pub(crate) fn prune_ssa_funcs(mut funcs: Vec<FunctionSsa>, graph: &ReachGraph) -
     funcs.retain(|f| reachable.contains(&f.ent_pc) && covered.insert(f.ent_pc));
     funcs.sort_by_key(|f| f.ent_pc);
     let live = compute_live_sets(&funcs, &Default::default(), graph, all_data, None).func_pcs;
-    funcs.retain(|f| live.contains(&f.ent_pc));
-    order_by_section(funcs, graph.program)
+    live_funcs(funcs, &live, graph, target)
 }
 
 /// The bodies lowered from source that the SSA liveness `live` keeps and

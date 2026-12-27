@@ -1713,6 +1713,7 @@ pub mod pin {
 
     #[derive(Copy, Clone)]
     #[repr(transparent)]
+    #[fundamental]
     pub struct Pin<Ptr> {
         pub pointer: Ptr,
     }

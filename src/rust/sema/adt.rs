@@ -212,6 +212,9 @@ impl Sema {
         {
             self.allocating.insert(id);
         }
+        if has_attr(&attrs, "fundamental") {
+            self.fundamental.insert(id);
+        }
         if has_attr(&attrs, "non_exhaustive") {
             self.non_exhaustive.insert(id);
         }

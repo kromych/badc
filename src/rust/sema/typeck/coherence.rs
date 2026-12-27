@@ -84,12 +84,11 @@ impl Sema {
     /// What `ty` is for the orphan rules in the crate `root`. A reference, a `Box`, and a `Pin` are
     /// what they point to (Reference, `items.impl.trait.fundamental`).
     fn place_of(&self, root: usize, mut ty: Ty) -> Place {
-        let pointers = [self.core_adt("boxed", "Box"), self.core_adt("pin", "Pin")];
         loop {
             ty = match self.tys.kind(ty) {
                 TyKind::Ref(_, t) => *t,
                 TyKind::Adt(id, args) => match args.first().and_then(Arg::ty) {
-                    Some(t) if pointers.contains(&Some(*id)) => t,
+                    Some(t) if self.fundamental.contains(id) => t,
                     _ if self.declares_type(root, *id) => return Place::Local,
                     _ => return Place::Foreign,
                 },
@@ -179,35 +178,50 @@ impl Sema {
             return None;
         }
         let mut cx = Cx::new(self, &info.preds);
-        let types: Vec<Ty> = tr.args.iter().filter_map(Arg::ty).collect();
-        let types: Vec<Ty> = types.into_iter().map(|ty| cx.normalize(ty)).collect();
+        let written: Vec<Ty> = tr.args.iter().filter_map(Arg::ty).collect();
+        let types: Vec<Ty> = written.iter().map(|&ty| cx.normalize(ty)).collect();
         let mut uncovered = None;
         let mut local = None;
-        for &ty in &types {
+        for (&ty, &written) in types.iter().zip(&written) {
+            // rustc only warns of a parameter that an associated type stands for.
+            let is_written = !matches!(self.tys.kind(written), TyKind::Proj(..));
             match self.place_of(root, ty) {
                 Place::Local => {
                     local = Some(ty);
                     break;
                 }
-                Place::Uncovered(param) => uncovered = uncovered.or(Some(param)),
-                Place::Open | Place::Foreign => {}
+                Place::Uncovered(param) if is_written => uncovered = uncovered.or(Some(param)),
+                Place::Uncovered(_) | Place::Open | Place::Foreign => {}
             }
         }
         let self_ty = types[0];
         let is_adt =
             matches!(self.tys.kind(self_ty), TyKind::Adt(id, _) if self.declares_type(root, *id));
-        match (uncovered.map(|param| self.tys.name(param)), local) {
+        let at_param = |param: &str, message| {
+            let declared = block.generics.iter().find(|p| p.name() == param);
+            let span = declared.map_or(block.trait_span, GenericParam::span);
+            Some(RustError::new(Phase::Sema, span, message))
+        };
+        let uncovered = uncovered.map(|param| String::from(self.tys.name(param)));
+        match (uncovered, local) {
             (Some(param), Some(local)) => {
+                let hidden = Arg::Ty(self.tys.mk(TyKind::Var(0)));
+                let hidden = alloc::vec![hidden; info.generics.params.len()];
+                let local = self.tys.subst(local, &hidden);
                 let local = self.show_ty(local);
-                error(alloc::format!(
+                let message = alloc::format!(
                     "type parameter `{param}` must be covered by another type when it appears \
                      before the first local type (`{local}`)"
-                ))
+                );
+                at_param(&param, message)
             }
-            (Some(param), None) => error(alloc::format!(
-                "type parameter `{param}` must be used as an argument to some local type (e.g., \
-                 `MyStruct<{param}>`)"
-            )),
+            (Some(param), None) => {
+                let message = alloc::format!(
+                    "type parameter `{param}` must be used as an argument to some local type \
+                     (e.g., `MyStruct<{param}>`)"
+                );
+                at_param(&param, message)
+            }
             (None, None) => {
                 let what = match self.tys.kind(self_ty) {
                     TyKind::Adt(..) | TyKind::Dyn(_) => "types defined outside of the crate",

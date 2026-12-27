@@ -294,6 +294,9 @@ pub(crate) struct Sema {
     /// The types of the library that lack the parameter for an allocator, their last one.
     // TODO: allocators other than the global one.
     pub(crate) allocating: HashSet<GenericTypeId>,
+    /// The types with the attribute `fundamental`, which are what they point to for the orphan
+    /// rules (Reference, `items.impl.trait.fundamental`).
+    pub(crate) fundamental: HashSet<typeck::ty::AdtId>,
     /// The types with the attribute `non_exhaustive`.
     pub(crate) non_exhaustive: HashSet<typeck::ty::AdtId>,
     /// The functions of coroutines, by their states.
@@ -401,6 +404,7 @@ impl Sema {
             bodies: typeck::owner::Bodies::default(),
             plain_types: HashMap::default(),
             allocating: HashSet::default(),
+            fundamental: HashSet::default(),
             non_exhaustive: HashSet::default(),
             future_fns: BTreeMap::new(),
             vtables: Vec::new(),

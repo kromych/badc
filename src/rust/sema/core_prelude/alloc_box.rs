@@ -650,6 +650,7 @@ pub mod boxed {
     #[repr(transparent)]
     #[rustc_layout_scalar_valid_range_start(1)]
     #[badc_allocator_parameter]
+    #[fundamental]
     pub struct Box<T: ?Sized> {
         pub __ptr: *mut T,
     }

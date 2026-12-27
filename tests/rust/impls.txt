@@ -911,3 +911,32 @@ Named { type: 2, last: [1, 2] } Packed(1, 2)
 Unit Tuple(1, "b") Named {
     a: Unit,
 }
+== a parameter that an associated type of a foreign impl stands for
+trait Same {
+    type Type;
+}
+impl<T> Same for T {
+    type Type = T;
+}
+struct Near<T>(T, T);
+// The type is `T`, which no other type covers. That is an error if it is written so.
+impl<T: Copy + PartialOrd> PartialEq<Near<T>> for <T as Same>::Type {
+    fn eq(&self, near: &Near<T>) -> bool {
+        near.0 <= *self && *self <= near.1
+    }
+}
+fn main() {
+    println!("{} {}", 2 == Near(1, 3), 2.5 == Near(3.0, 4.0));
+}
+-- prints
+true false
+== a parameter of a foreign impl that no type covers
+struct Near<T>(T, T);
+impl<T: Copy + PartialOrd> PartialEq<Near<T>> for T {
+    fn eq(&self, _: &Near<T>) -> bool {
+        true
+    }
+}
+fn main() {}
+-- error
+2:6 type parameter `T` must be covered by another type when it appears before the first local type (`Near<_>`)

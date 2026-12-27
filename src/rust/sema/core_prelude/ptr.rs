@@ -83,6 +83,15 @@ pub mod ptr {
             unsafe { crate::alloc::memcpy(dst as *mut u8, src as *const u8, size) };
         }
     }
+    /// Fills `all` elements with copies of the first `have` of them, which are there. At least one
+    /// has to be.
+    pub(crate) unsafe fn __repeat<T>(first: *mut T, mut have: usize, all: usize) {
+        while have < all {
+            let count = have.min(all - have);
+            unsafe { copy_nonoverlapping(first, first.add(have), count) };
+            have += count;
+        }
+    }
     #[inline]
     pub const unsafe fn write_bytes<T>(dst: *mut T, val: u8, count: usize) {
         let size = count * mem::size_of::<T>();

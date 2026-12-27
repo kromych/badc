@@ -81,8 +81,9 @@ pub mod vec {
     use crate::boxed::Box;
     use crate::cmp;
     use crate::fmt;
-    use crate::iter::{self, FusedIterator, InPlace, TrustedLen};
+    use crate::iter::{self, FusedIterator, InPlace, TrustedLen, remaining};
     use crate::mem::{self, ManuallyDrop, MaybeUninit};
+    use crate::num::NonZero;
     use crate::ops::{Deref, DerefMut, DerefPure, Range, RangeBounds};
     use crate::ptr::{self, NonNull};
     use crate::slice;
@@ -454,6 +455,15 @@ pub mod vec {
                 return self.truncate(new_len);
             };
             self.reserve(more);
+            if more > 0 && mem::__clones_trivially::<T>() {
+                unsafe {
+                    let end = self.buf.as_ptr().add(self.len);
+                    end.write(value);
+                    ptr::__repeat(end, 1, more);
+                }
+                self.len = new_len;
+                return;
+            }
             for _ in 1..more {
                 self.push(value.clone());
             }
@@ -764,6 +774,13 @@ pub mod vec {
             (len, Some(len))
         }
         fn count(self) -> usize { self.len() }
+        fn advance_by(&mut self, n: usize) -> Result<(), NonZero<usize>> {
+            let there = n.min(self.len());
+            let gone = ptr::from_mut(&mut self.as_mut_slice()[..there]);
+            self.start += there;
+            unsafe { gone.drop_in_place() };
+            remaining(n - there)
+        }
     }
     impl<T> DoubleEndedIterator for IntoIter<T> {
         #[inline]
@@ -773,6 +790,14 @@ pub mod vec {
             }
             self.end -= 1;
             Some(unsafe { self.buf.as_ptr().add(self.end).read() })
+        }
+        fn advance_back_by(&mut self, n: usize) -> Result<(), NonZero<usize>> {
+            let there = n.min(self.len());
+            let kept = self.len() - there;
+            let gone = ptr::from_mut(&mut self.as_mut_slice()[kept..]);
+            self.end -= there;
+            unsafe { gone.drop_in_place() };
+            remaining(n - there)
         }
     }
     impl<T> ExactSizeIterator for IntoIter<T> {}

@@ -839,6 +839,12 @@ pub mod slice {
         where
             T: Clone,
         {
+            if mem::__clones_trivially::<T>()
+                && let Some(first) = self.first_mut()
+            {
+                *first = value;
+                return unsafe { ptr::__repeat(self.as_mut_ptr(), 1, self.len()) };
+            }
             if let Some((last, rest)) = self.split_last_mut() {
                 for element in rest {
                     element.clone_from(&value);
@@ -1068,9 +1074,14 @@ pub mod slice {
         where
             T: Copy,
         {
-            let mut all = Vec::with_capacity(self.len().checked_mul(n).expect("capacity overflow"));
-            for _ in 0..n {
+            let total = self.len().checked_mul(n).expect("capacity overflow");
+            let mut all = Vec::with_capacity(total);
+            if total > 0 {
                 all.extend_from_slice(self);
+                unsafe {
+                    ptr::__repeat(all.as_mut_ptr(), self.len(), total);
+                    all.set_len(total);
+                }
             }
             all
         }

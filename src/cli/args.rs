@@ -1513,7 +1513,7 @@ fn source_language(name: &str) -> Result<Option<SourceKind>, ParseError> {
                 cpp: name.ends_with("-cpp-input"),
             }
         ),
-        "rust" | "rs" => frontend!("rust", "badrs", SourceKind::Rust),
+        "rust" | "rs" => frontend!("rust", "badr", SourceKind::Rust),
         _ => {
             return Err(ParseError::diag(format!(
                 "badc: error: language `{name}` not recognized"

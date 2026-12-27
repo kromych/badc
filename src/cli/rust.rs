@@ -331,7 +331,7 @@ fn run_rust_in_process(
     if cli.mode == Mode::Jit {
         let mut jit_opts = NativeOptions::new()
             .with_inline_cap(cli.codegen.inline_cap)
-            .with_diag(cli.front.diag.clone());
+            .with_diag(rust_diag(cli));
         jit_opts.fixed_regs = cli.codegen.fixed_regs;
         jit_opts.frame_larger_than = cli.codegen.frame_larger_than;
         jit_opts.dump_ssa = cli.codegen.dump_ssa;
@@ -339,10 +339,7 @@ fn run_rust_in_process(
         if cli.front.optimize {
             jit_opts = jit_opts.with_optimize();
         }
-        let tty = super::diag::color_diagnostics();
-        let mut report = |d: &badc::diag::Diagnostic| {
-            eprintln!("{}", rendered(d, tty));
-        };
+        let mut report = reporter();
         let sources = OnDemandSources::new(badc::Target::host(), front)
             .with_required(cli.link.required.clone());
         return super::jit_exec(&program, &prog_args, jit_opts, &sources, &mut report);
@@ -370,10 +367,23 @@ fn run_rust_in_process(
     }
 }
 
+/// The levels of the warnings about code. `#[inline(always)]` is a hint (Reference,
+/// `attributes.codegen.inline`), so a call that stays one is nothing to report.
+fn rust_diag(cli: &Cli) -> badc::diag::Config {
+    let mut diag = cli.front.diag.clone();
+    diag.set_level(badc::diag::Code::ALWAYS_INLINE, badc::diag::Level::Ignore);
+    diag
+}
+
+fn reporter() -> impl FnMut(&badc::diag::Diagnostic) {
+    let tty = super::diag::color_diagnostics();
+    move |d| eprintln!("{}", rendered(d, tty))
+}
+
 fn rust_reloc_options(cli: &Cli, pic_link: bool) -> NativeOptions {
     let mut opts = cli
         .codegen
-        .relocatable_options(cli.front.optimize, pic_link, &cli.front.diag);
+        .relocatable_options(cli.front.optimize, pic_link, &rust_diag(cli));
     opts.output_kind = OutputKind::Relocatable;
     opts
 }
@@ -388,6 +398,10 @@ fn emit_rust_reloc_bytes(
     let t_emit = rust_stats_enabled().then(std::time::Instant::now);
     match badc::emit_native_reporting(program, cli.target, opts, None) {
         Ok(emitted) => {
+            emitted.diagnostics.iter().for_each(reporter());
+            if (emitted.diagnostics.iter()).any(|d| d.level == badc::diag::Level::Error) {
+                std::process::exit(1);
+            }
             if let Some(te) = t_emit {
                 let emit_ms = te.elapsed().as_secs_f64() * 1000.0;
                 eprintln!(

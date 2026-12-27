@@ -830,11 +830,7 @@ impl SsaBuilder {
     }
 
     /// Record the convention of the call `v` of a library function.
-    pub fn set_call_conv(
-        &mut self,
-        v: ValueId,
-        conv: crate::badc_codegen::target::CallConv,
-    ) {
+    pub fn set_call_conv(&mut self, v: ValueId, conv: crate::badc_codegen::target::CallConv) {
         if let Some(call) = self.func.insts[v as usize].call_operands_mut() {
             call.callee_conv = conv;
         }

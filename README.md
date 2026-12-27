@@ -12,7 +12,7 @@
 >
 > -- Carl Sagan, [*Cosmos*](https://en.wikiquote.org/wiki/Carl_Sagan#Cosmos_(1980)) (1980), p. 218
 
-`badc` is a set of compilers for C, C3, Fortran, Hare, Modula-2, and Zig. They
+`badc` is a set of compilers for C, C3, Fortran, Hare, Modula-2, Rust, and Zig. They
 share one backend, which holds an SSA optimizer, code generators for x86-64,
 ARM64, and WebAssembly, an assembler, a linker, an archiver, DWARF and PDB
 writers, an in-process JIT, and an SSA interpreter. Each frontend lowers its
@@ -38,8 +38,8 @@ csmith jobs compare `badc -O` against `-O0` and against the reference compilers.
 
 Each [driver](doc/languages.md) compiles C. Choose `badc` for C alone,
 `badz` for Zig, `badh` for Hare, `badf` for Fortran, `badc3` for C3, or
-`badm2` for Modula-2. `badx` compiles all six languages. The project can also be used as a
-Rust library.
+`badm2` for Modula-2, or `badr` for Rust. `badx` compiles all seven languages. The
+project can also be used as a Rust library.
 
 > * `badc` was bad when the project started, and the name stuck. The letters
 >   can also read *Batteries-included, All-in-one, Dependency-free C*.
@@ -71,12 +71,13 @@ Rust library.
 | [C3](./src/c3/README.md) | `c3` | c3c's test suite, its unit tests, and the hosted `lib/std` modules |
 | [Zig](./src/zig/README.md) | `zig` | the Zig 0.17.1 compiler, [Zig's behavior tests](./demos/zig/README.md#zigs-behavior-suite), and eight Zig library suites. badc compiles the tests directly. The compiler badc builds from Zig's sources emits the official `zig2.c` byte for byte. Built from that `zig2.c`, the compiler compiles itself to a byte-identical fixed point. |
 | [Fortran](./src/fortran/README.md) 90, FORTRAN 77 fixed form | `fortran` | Reference BLAS, a part of Reference LAPACK, MINPACK, FFTPACK, and QUADPACK, with their tests |
+| [Rust](./src/rust/README.md), editions 2015 to 2024 | `rust` | the examples of the Rust Reference, rustc's UI tests, the sources of rustc 1.100, and the Zed editor with its test suites |
 
-All six languages share the optimizer (`-O`), the interpreter (`--interp`),
+All seven languages share the optimizer (`-O`), the interpreter (`--interp`),
 the JIT (`--jit`), and `-g` debug information. Each frontend compiles for
-the five native targets and the four
+the five native targets, and all but Rust for the four
 [WebAssembly targets](./doc/native-compilation.md#webassembly-and-wasi).
-Modula-2, C3, Zig, and Fortran sources share a command line with C and can
+Modula-2, C3, Zig, Fortran, and Rust sources share a command line with C and can
 call C functions or be called from C under the C ABI. Hare modules compile
 to objects that badc's linker links.
 [Languages](./doc/languages.md) says how to enable and run each one, how they
@@ -204,7 +205,7 @@ exit(0) cycle = 11152710
 * [`--interp` and `--jit`](./doc/interpreter.md): running C without writing
   an image, and the interpreter's pointer checks.
 * [Library and `no_std`](./doc/library-and-no-std.md): using badc from Rust.
-* [Languages](./doc/languages.md): Modula-2, Hare, C3, Zig and Fortran --
+* [Languages](./doc/languages.md): Modula-2, Hare, C3, Zig, Fortran and Rust --
   enabling, running, mixing with C, what is checked, and the limits.
   * [Modula-2 frontend](./src/m2/README.md): the opt-in ISO/IEC 10514-1 and
     PIM Modula-2 front end (`--features modula2`), its bundled library, and
@@ -220,7 +221,8 @@ exit(0) cycle = 11152710
     frontend (`--features fortran`), which compiles free- and fixed-form
     Fortran sources beside C with no Fortran runtime library.
   * [Rust frontend](./src/rust/README.md): the opt-in Rust frontend
-    (`--features rust`), which is in development and in no release binary.
+    (`--features rust`), which checks types, lifetimes, and borrows, and
+    bundles `core`, `alloc`, and `std`.
 * [Testing](./doc/testing.md): the suites, fixtures, snapshots, fuzzing,
   benchmarks, and CI.
 * [Tools](./doc/tools.md): the helper programs under `tools/` and `scripts/`.

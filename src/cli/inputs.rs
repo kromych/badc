@@ -714,6 +714,7 @@ fn missing_driver(path: &str, ext: &str) -> Option<(&'static str, &'static str)>
         "ha" if !cfg!(feature = "hare") => Some(("Hare", "badh")),
         "c3" | "c3i" if !cfg!(feature = "c3") => Some(("C3", "badc3")),
         "zig" if !cfg!(feature = "zig") => Some(("Zig", "badz")),
+        "rs" if !cfg!(feature = "rust") => Some(("Rust", "badr")),
         "f" | "F" | "for" | "FOR" | "f77" | "F77" | "ftn" | "FTN" | "f90" | "F90" | "f95"
         | "F95" | "f03" | "F03" | "f08" | "F08"
             if !cfg!(feature = "fortran") =>

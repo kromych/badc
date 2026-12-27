@@ -18,6 +18,7 @@ DRIVERS = {
     "badf": "full fortran",
     "badc3": "full c3",
     "badm2": "full modula2",
+    "badr": "full rust",
     "badx": FEATURES,
 }
 

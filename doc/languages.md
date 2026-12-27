@@ -1,6 +1,6 @@
 # Languages
 
-Besides C, badc compiles Modula-2, Hare, C3, Zig and Fortran. Each frontend
+Besides C, badc compiles Modula-2, Hare, C3, Zig, Fortran and Rust. Each frontend
 lowers its language straight onto badc's SSA IR (`Program`), with no C
 intermediate, so a program in any of them takes the same path as a C program:
 the optimizer (`-O`, `--verify-ssa`), the interpreter (`--interp`), the JIT
@@ -8,13 +8,14 @@ the optimizer (`-O`, `--verify-ssa`), the interpreter (`--interp`), the JIT
 targets (`linux-x64`, `linux-aarch64`, `macos-aarch64`, `windows-x64`,
 `windows-aarch64`), and the WebAssembly targets (`wasm32`, `wasm32-wasi`,
 `wasm64`, `wasm64-wasi`). `--jit` runs no WebAssembly target, and `--interp`
-runs none of `wasm32` and `wasm32-wasi`.
+runs none of `wasm32` and `wasm32-wasi`. Rust does not compile for WebAssembly
+yet.
 
 Each frontend is an opt-in Cargo feature that is part of neither `default` nor
 `full`. The release drivers select their frontends at build time. Renaming a
 driver leaves its languages unchanged. A driver given a file it cannot
-compile names the driver that supports it. Each frontend also builds as
-a library under `--no-default-features` (`no_std + alloc`).
+compile names the driver that supports it. Each frontend but Rust also builds
+as a library under `--no-default-features` (`no_std + alloc`).
 
 | Driver | Languages | Cargo features |
 | --- | --- | --- |
@@ -24,24 +25,22 @@ a library under `--no-default-features` (`no_std + alloc`).
 | `badf` | C and Fortran | `full fortran` |
 | `badc3` | C and C3 | `full c3` |
 | `badm2` | C and Modula-2 | `full modula2` |
-| `badx` | All six | `full modula2 hare c3 zig fortran` |
+| `badr` | C and Rust | `full rust` |
+| `badx` | All seven | `full modula2 hare c3 zig fortran rust` |
 
-| | Modula-2 | Hare | C3 | Zig | Fortran |
-|---|---|---|---|---|---|
-| Feature | `modula2` | `hare` | `c3` | `zig` | `fortran` |
-| Language | ISO/IEC 10514-1 (default), PIM3/PIM4, and gm2's extensions to either | Hare 0.26.3 | C3, checked against the c3c tree of 2026-11-30 | Zig, checked against the libraries [demos/zig](../demos/zig/) pins | Fortran 90, FORTRAN 77 fixed form, and parts of Fortran 2003 and 2008 |
-| Sources | `.mod` `.m2` `.mi`, definition modules `.def` `.md` | `.ha` | `.c3` `.c3i` | `.zig` | `.f90` `.f95` `.f03` `.f08` `.f` `.for` `.f77` `.ftn`; the uppercase extensions are preprocessed |
-| Selected by | the extension, or `-x modula2` / `-x modula2-pim` | the extension, `--hare`, or invocation as `harec` | the extension, or `-x c3` / `-x c3i` | the extension, or `-x zig` | the extension, or `-x fortran` / `-x f90` / `-x f77` |
-| Library | 58 bundled ISO and PIM modules, loaded on demand | Hare's own standard library, found through `-L` or `HAREPATH` | a bundled `std::*` subset, or c3c's `lib/std` through `--c3-stdlib` | a bundled `std` subset and a `builtin` generated for the target, or a `std` tree through `--zig-std` | the intrinsic modules `ISO_FORTRAN_ENV`, `ISO_C_BINDING` and `IEEE_ARITHMETIC`; I/O and intrinsics lower onto the C library |
-| Reference | [src/m2/README.md](../src/m2/README.md) | [src/hare/README.md](../src/hare/README.md) | [src/c3/README.md](../src/c3/README.md) | [src/zig/README.md](../src/zig/README.md) | [src/fortran/README.md](../src/fortran/README.md) |
-
-A frontend for Rust (`rust`) is in development and in neither binary; see
-[src/rust/README.md](../src/rust/README.md).
+| | Modula-2 | Hare | C3 | Zig | Fortran | Rust |
+|---|---|---|---|---|---|---|
+| Feature | `modula2` | `hare` | `c3` | `zig` | `fortran` | `rust` |
+| Language | ISO/IEC 10514-1 (default), PIM3/PIM4, and gm2's extensions to either | Hare 0.26.3 | C3, checked against the c3c tree of 2026-11-30 | Zig, checked against the libraries [demos/zig](../demos/zig/) pins | Fortran 90, FORTRAN 77 fixed form, and parts of Fortran 2003 and 2008 | Rust, by the Reference; the behavior of rustc 1.100 where that is silent |
+| Sources | `.mod` `.m2` `.mi`, definition modules `.def` `.md` | `.ha` | `.c3` `.c3i` | `.zig` | `.f90` `.f95` `.f03` `.f08` `.f` `.for` `.f77` `.ftn`; the uppercase extensions are preprocessed | `.rs` |
+| Selected by | the extension, or `-x modula2` / `-x modula2-pim` | the extension, `--hare`, or invocation as `harec` | the extension, or `-x c3` / `-x c3i` | the extension, or `-x zig` | the extension, or `-x fortran` / `-x f90` / `-x f77` | the extension, or `-x rust` |
+| Library | 58 bundled ISO and PIM modules, loaded on demand | Hare's own standard library, found through `-L` or `HAREPATH` | a bundled `std::*` subset, or c3c's `lib/std` through `--c3-stdlib` | a bundled `std` subset and a `builtin` generated for the target, or a `std` tree through `--zig-std` | the intrinsic modules `ISO_FORTRAN_ENV`, `ISO_C_BINDING` and `IEEE_ARITHMETIC`; I/O and intrinsics lower onto the C library | bundled `core`, `alloc` and `std` |
+| Reference | [src/m2/README.md](../src/m2/README.md) | [src/hare/README.md](../src/hare/README.md) | [src/c3/README.md](../src/c3/README.md) | [src/zig/README.md](../src/zig/README.md) | [src/fortran/README.md](../src/fortran/README.md) | [src/rust/README.md](../src/rust/README.md) |
 
 ## Building
 
 ```sh
-cargo build --release --features "full modula2 hare c3 zig fortran"
+cargo build --release --features "full modula2 hare c3 zig fortran rust"
 ```
 
 A library user names the features it needs, as in
@@ -94,9 +93,17 @@ Each frontend adds options of its own:
   turn the preprocessor on or off, and `-J <dir>` / `-I <dir>` set where
   `.mod` files are written and searched.
 
+* Rust: `--extern <name>=<file>` names another crate by the file of its root, and
+  `--extern-edition`, `--extern-cfg`, `--extern-env` and `--extern-deps` what a
+  build tool says of it. `--edition` and `--cfg` are for the crate itself.
+  `--rust-test` builds a runner for the `#[test]` functions,
+  `--rust-panic=<unwind|abort>` says what a panic does, and
+  `--rust-debug-assertions` and `--rust-no-debug-assertions` set
+  `debug_assertions` with the overflow checks, which `-O` turns off.
+
 ## Mixing with C
 
-Modula-2, C3, Zig and Fortran sources share a command line with C sources,
+Modula-2, C3, Zig, Fortran and Rust sources share a command line with C sources,
 objects and libraries, and call and are called from C under the target's C
 ABI:
 
@@ -106,6 +113,7 @@ badc -O c_main.c M2Lib.def M2Lib.mod -o app    # C calls Modula-2
 badc -O --verify-ssa app.c3 helper.c -o app
 badc -O --verify-ssa app.zig helper.c -o app
 badc -O driver.c lib.f90 -o app                # C calls Fortran
+badc -O main.rs helper.c -o app                # Rust calls C, or C calls Rust
 ```
 
 A Modula-2 `DEFINITION MODULE FOR "C"` or `FOREIGN MODULE` declares C
@@ -129,13 +137,13 @@ function: on Windows, the C99 `printf` family and `fflush` and `fclose`.
 The frontend unit tests include shared debugger and WebAssembly checks.
 
 ```sh
-cargo test --features "full modula2 hare c3 zig fortran" --lib -- \
-    m2:: hare:: c3:: zig:: fortran:: c5::tests::vm_debugger c5::tests::wasm::frontends_
+cargo test --features "full modula2 hare c3 zig fortran rust" --lib -- \
+    m2:: hare:: c3:: zig:: fortran:: rust:: c5::tests::vm_debugger c5::tests::wasm::frontends_
 ```
 
 The CLI tests cover each language (`tests/cli_modula2.rs`,
-`tests/cli_hare_smoke.rs`, `tests/cli_c3.rs`, `tests/cli_zig.rs`, and
-`tests/cli_fortran.rs`) and the WebAssembly targets
+`tests/cli_hare_smoke.rs`, `tests/cli_c3.rs`, `tests/cli_zig.rs`,
+`tests/cli_fortran.rs`, `tests/cli_rust.rs`, and `tests/rust_programs.rs`) and the WebAssembly targets
 (`tests/cli_wasm_frontends.rs`). Each frontend also runs upstream code.
 The Modula-2, Hare, C3, and Zig demos check the expected results in
 `demos/<language>/expected/<host>.txt`. The Fortran demo expects every

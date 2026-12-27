@@ -21846,7 +21846,10 @@ fn a_reference_to_dso_handle_links_on_linux() {
     use crate::{CompileOptions, Compiler, NativeOptions};
     let src = "extern void *__dso_handle;\n\
                int main(void) { return __dso_handle != &__dso_handle; }\n";
-    for &target in [&crate::Target::MacOSAarch64].into_iter().chain(super::ELF_TARGETS) {
+    for &target in [&crate::Target::MacOSAarch64]
+        .into_iter()
+        .chain(super::ELF_TARGETS)
+    {
         let program = Compiler::with_options(src.into(), target, CompileOptions::default())
             .compile()
             .unwrap_or_else(|e| panic!("{target:?}: {e}"));

@@ -110,7 +110,8 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
     let abi = m.fn_abis[&f.id].clone();
 
     if let Some(asm_text) = extract_naked_asm_block(&f.body) {
-        let mut b = SsaBuilder::with_movable_slots(ent_pc, abi.params.len(), f.head.call.is_variadic, 0);
+        let mut b =
+            SsaBuilder::with_movable_slots(ent_pc, abi.params.len(), f.head.call.is_variadic, 0);
         b.set_conv(abi.conv);
         b.set_name(f.symbol());
         let _ = b.inline_asm(

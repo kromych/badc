@@ -7081,6 +7081,7 @@ fn a_missing_frontend_names_its_driver() {
         ("a.c3i", "c3i", cfg!(feature = "c3"), "badc3"),
         ("a.F90", "f90-cpp-input", cfg!(feature = "fortran"), "badf"),
         ("a.MOD", "modula2-pim", cfg!(feature = "modula2"), "badm2"),
+        ("a.rs", "rust", cfg!(feature = "rust"), "badr"),
     ] {
         if enabled {
             continue;

@@ -8,14 +8,14 @@ import subprocess
 import sys
 from pathlib import Path
 
-FEATURES = "full modula2 hare c3 zig fortran"
+FEATURES = "full modula2 hare c3 zig fortran rust"
 FILTERS = (
-    "m2::", "hare::", "c3::", "zig::", "fortran::",
+    "m2::", "hare::", "c3::", "zig::", "fortran::", "rust::",
     "c5::tests::vm_debugger", "c5::tests::wasm::frontends_",
 )
 CLI = (
     "cli_modula2", "cli_hare_smoke", "cli_c3", "cli_zig", "cli_fortran",
-    "cli_wasm_frontends", "cli_variadic_calls",
+    "cli_rust", "rust_programs", "cli_wasm_frontends", "cli_variadic_calls",
 )
 STEPS = ("build", "unit", "cli", "debug-unit", "debug-cli", "clippy", "doc", "dist")
 

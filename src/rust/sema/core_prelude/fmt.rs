@@ -755,6 +755,31 @@ pub mod fmt {
     const LIST: Braces = ("", "", "]");
     const SET: Braces = ("", "", "}");
 
+    // What a derived `Debug` calls.
+
+    pub fn __write_name(f: &mut Formatter<'_>, name: &str) -> Result {
+        f.write_str(name)
+    }
+    pub fn __debug_tuple(f: &mut Formatter<'_>, name: &str, fields: &[&dyn Debug]) -> Result {
+        let mut all = f.debug_tuple(name);
+        for field in fields {
+            all.field(*field);
+        }
+        all.finish()
+    }
+    pub fn __debug_struct(
+        f: &mut Formatter<'_>,
+        name: &str,
+        names: &[&str],
+        fields: &[&dyn Debug],
+    ) -> Result {
+        let mut all = f.debug_struct(name);
+        for (name, field) in names.iter().zip(fields) {
+            all.field(name, *field);
+        }
+        all.finish()
+    }
+
     pub struct DebugStruct<'a, 'b: 'a>(Entries<'a, 'b>);
 
     impl<'a, 'b: 'a> DebugStruct<'a, 'b> {

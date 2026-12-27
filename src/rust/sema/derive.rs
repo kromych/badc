@@ -151,19 +151,6 @@ pub(super) fn call_expr(callee: Expr, args: Vec<Expr>) -> Expr {
     }
 }
 
-fn method_expr(receiver: Expr, method: &str, args: Vec<Expr>) -> Expr {
-    Expr {
-        kind: ExprKind::MethodCall(Box::new(MethodCallExpr {
-            receiver: Box::new(receiver),
-            method: String::from(method),
-            span: D,
-            ty_args: GenericArgs::EMPTY,
-            args,
-        })),
-        span: D,
-    }
-}
-
 fn ident_pat(name: &str) -> Pat {
     Pat {
         kind: PatKind::Ident {
@@ -468,141 +455,69 @@ fn variant_pat(v: &VariantDecl, prefix: &str) -> (Pat, Vec<(String, String)>) {
     }
 }
 
-/// The type of the last field may be unsized, so that a reference to it cannot become
-/// `&dyn Debug`, but a reference to the reference can.
-fn sized(field: Expr, is_last: bool) -> Expr {
-    if is_last { ref_expr(field) } else { field }
+fn text(s: &str) -> Expr {
+    Expr {
+        kind: ExprKind::StrLit(s.into()),
+        span: D,
+    }
+}
+
+/// `&[elems]`
+fn list_of(elems: Vec<Expr>) -> Expr {
+    ref_expr(Expr {
+        kind: ExprKind::Array(elems),
+        span: D,
+    })
+}
+
+/// Shows a value of the kind `kind` with the name `name` and references to its fields. It names
+/// the functions by their paths: a trait in scope can have methods with the names of those of
+/// `Formatter`.
+fn show(name: &str, kind: &StructKind, fields: Vec<Expr>) -> Expr {
+    let (f, name) = (path_expr(&["f"]), text(name));
+    let (function, args) = match kind {
+        StructKind::Unit => ("$write_name", vec![f, name]),
+        StructKind::Tuple(_) => ("$debug_tuple", vec![f, name, list_of(fields)]),
+        StructKind::Named(named) => {
+            let names = named.iter().map(|f| text(&f.name)).collect();
+            let args = vec![f, name, list_of(names), list_of(fields)];
+            ("$debug_struct", args)
+        }
+    };
+    call_expr(path_expr(&["core", "fmt", function]), args)
 }
 
 fn build_debug_body(name: &str, body: &AdtBody, is_packed: bool) -> Block {
-    match body {
+    let shown = match body {
         AdtBody::Struct(kind) => {
-            let expr = match kind {
-                StructKind::Unit => method_expr(
-                    path_expr(&["f"]),
-                    "write_str",
-                    vec![Expr {
-                        kind: ExprKind::StrLit(name.into()),
-                        span: D,
-                    }],
-                ),
-                StructKind::Tuple(tfs) => {
-                    let mut chain = method_expr(
-                        path_expr(&["f"]),
-                        "debug_tuple",
-                        vec![Expr {
-                            kind: ExprKind::StrLit(name.into()),
-                            span: D,
-                        }],
-                    );
-                    for (i, field) in field_refs("self", kind, is_packed).into_iter().enumerate() {
-                        let field = sized(field, i + 1 == tfs.len());
-                        chain = method_expr(chain, "field", vec![field]);
-                    }
-                    method_expr(chain, "finish", Vec::new())
-                }
-                StructKind::Named(nfs) => {
-                    let mut chain = method_expr(
-                        path_expr(&["f"]),
-                        "debug_struct",
-                        vec![Expr {
-                            kind: ExprKind::StrLit(name.into()),
-                            span: D,
-                        }],
-                    );
-                    let fields = field_refs("self", kind, is_packed);
-                    for (i, (f, field)) in nfs.iter().zip(fields).enumerate() {
-                        let name = Expr {
-                            kind: ExprKind::StrLit(f.name.clone()),
-                            span: D,
-                        };
-                        let field = sized(field, i + 1 == nfs.len());
-                        chain = method_expr(chain, "field", vec![name, field]);
-                    }
-                    method_expr(chain, "finish", Vec::new())
-                }
-            };
-            block_of(Vec::new(), Some(expr))
+            let mut fields = field_refs("self", kind, is_packed);
+            // The type of the last field may have no size, so that a reference to it cannot
+            // become `&dyn Debug`, but a reference to the reference can.
+            if let Some(last) = fields.pop() {
+                fields.push(ref_expr(last));
+            }
+            show(name, kind, fields)
         }
         AdtBody::Enum(variants) => {
             let mut arms = Vec::with_capacity(variants.len());
             for v in variants {
                 let (pat, binds) = variant_pat(v, "f");
-                let body = match &v.kind {
-                    StructKind::Unit => method_expr(
-                        path_expr(&["f"]),
-                        "write_str",
-                        vec![Expr {
-                            kind: ExprKind::StrLit(v.name.clone()),
-                            span: D,
-                        }],
-                    ),
-                    StructKind::Tuple(_) => {
-                        let mut chain = method_expr(
-                            path_expr(&["f"]),
-                            "debug_tuple",
-                            vec![Expr {
-                                kind: ExprKind::StrLit(v.name.clone()),
-                                span: D,
-                            }],
-                        );
-                        for (_, b) in &binds {
-                            chain = method_expr(chain, "field", vec![path_expr(&[b])]);
-                        }
-                        method_expr(chain, "finish", Vec::new())
-                    }
-                    StructKind::Named(_) => {
-                        let mut chain = method_expr(
-                            path_expr(&["f"]),
-                            "debug_struct",
-                            vec![Expr {
-                                kind: ExprKind::StrLit(v.name.clone()),
-                                span: D,
-                            }],
-                        );
-                        for (fname, b) in &binds {
-                            chain = method_expr(
-                                chain,
-                                "field",
-                                vec![
-                                    Expr {
-                                        kind: ExprKind::StrLit(fname.clone()),
-                                        span: D,
-                                    },
-                                    path_expr(&[b]),
-                                ],
-                            );
-                        }
-                        method_expr(chain, "finish", Vec::new())
-                    }
-                };
+                let fields = binds.iter().map(|(_, b)| path_expr(&[b])).collect();
                 arms.push(MatchArm {
                     pat,
                     guard: None,
-                    body,
+                    body: show(&v.name, &v.kind, fields),
                     span: D,
                 });
             }
-            block_of(
-                Vec::new(),
-                Some(Expr {
-                    kind: match_on(path_expr(&["self"]), arms),
-                    span: D,
-                }),
-            )
+            Expr {
+                kind: match_on(path_expr(&["self"]), arms),
+                span: D,
+            }
         }
-        AdtBody::Union(_) => block_of(
-            Vec::new(),
-            Some(method_expr(
-                path_expr(&["f"]),
-                "write_str",
-                vec![Expr {
-                    kind: ExprKind::StrLit(name.into()),
-                    span: D,
-                }],
-            )),
-        ),
-    }
+        AdtBody::Union(_) => show(name, &StructKind::Unit, Vec::new()),
+    };
+    block_of(Vec::new(), Some(shown))
 }
 
 fn build_clone_body(body: &AdtBody, is_packed: bool) -> Block {

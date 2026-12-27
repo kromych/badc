@@ -569,12 +569,13 @@ impl Borrows<'_, '_> {
             None => crate::rust::ast::Family::Plain,
         };
         let live = self.live(of);
-        let called = match self.cx.kind(borrow.ty) {
-            TyKind::Ref(..) => CalledBy::Borrow(self.lives_of(borrow.lives).first().copied()),
+        let life = match self.cx.kind(borrow.ty) {
+            TyKind::Ref(..) => self.lives_of(borrow.lives).first().copied(),
             // An async closure gives the same future if this call takes it.
-            _ if matches!(by, Some(CallBy::Closure)) => CalledBy::Borrow(None),
-            _ => CalledBy::Value,
+            _ if matches!(by, Some(CallBy::Closure)) => Some(self.lives.open()),
+            _ => None,
         };
+        let called = life.map_or(CalledBy::Value, CalledBy::Borrow);
         let found = self.signature(&live, family, Asks::Call, called);
         self.call(found)
     }

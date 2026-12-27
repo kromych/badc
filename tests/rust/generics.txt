@@ -235,3 +235,67 @@ fn main() {
 -- prints
 four
 eight
+== impls for types that differ in what they bind
+trait Marked {}
+impl Marked for fn(&'static u8) {}
+impl Marked for Box<dyn Fn(&'static u8)> {}
+trait Kind { const NAME: &'static str; fn name(&self) -> &'static str { Self::NAME } }
+impl<T: Marked> Kind for T { const NAME: &'static str = "marked"; }
+impl Kind for fn(&u8) { const NAME: &'static str = "for all lifetimes"; }
+impl Kind for Box<dyn Fn(&u8)> { const NAME: &'static str = "a box for all lifetimes"; }
+struct Held<T>(T);
+trait Named { fn name(&self) -> &'static str; }
+impl<T: Kind> Named for Held<T> { fn name(&self) -> &'static str { T::NAME } }
+fn of<T: Kind>() -> &'static str { T::NAME }
+fn f(_: &u8) {}
+fn main() {
+    let general: fn(&u8) = f;
+    let special: fn(&'static u8) = f;
+    println!("{}, {}", general.name(), special.name());
+    println!("{}, {}", of::<fn(&u8)>(), of::<fn(&'static u8)>());
+    println!("{}, {}", of::<Box<dyn Fn(&u8)>>(), of::<Box<dyn Fn(&'static u8)>>());
+    let all: [&dyn Named; 2] = [&Held(general), &Held(special)];
+    println!("{}, {}", all[0].name(), all[1].name());
+}
+-- prints
+for all lifetimes, marked
+for all lifetimes, marked
+a box for all lifetimes, marked
+for all lifetimes, marked
+== methods of objects whose clauses hold for one of two function pointer types
+trait Marked { const N: u8; }
+impl Marked for fn(&'static ()) { const N: u8 = 1; }
+trait Object<T> {
+    fn clause(&self) -> u8 where T: Marked { T::N }
+    fn always(&self) -> u8 { 8 }
+}
+impl<T> Object<T> for () {}
+fn main() {
+    let general: &dyn Object<fn(&())> = &();
+    let special: &dyn Object<fn(&'static ())> = &();
+    println!("{} {} {}", general.always(), special.always(), special.clause());
+}
+-- prints
+8 8 1
+== the expected result tells the type of a closure for a function pointer
+use std::fmt::Display;
+trait Erase<'a> { type Output; }
+impl<'a> Erase<'a> for Box<dyn Display> { type Output = Box<dyn Display + 'a>; }
+impl<'a> Erase<'a> for &'static str { type Output = &'a str; }
+struct Yoke<T: for<'a> Erase<'a>>(T);
+fn map<T: for<'a> Erase<'a>>(f: for<'a> fn(&'a u8) -> <T as Erase<'a>>::Output) -> String
+where
+    for<'a> <T as Erase<'a>>::Output: Display,
+{
+    f(&7).to_string()
+}
+fn made<T: for<'a> Erase<'a>>(t: T, f: for<'a> fn(&'a u8) -> <T as Erase<'a>>::Output) -> Yoke<T> {
+    let _ = f(&1);
+    Yoke(t)
+}
+fn main() {
+    let y: Yoke<Box<dyn Display>> = made(Box::new("held"), |x| Box::new(*x));
+    println!("{} {}", y.0, map::<Box<dyn Display>>(|x| Box::new(*x)));
+}
+-- prints
+held 7

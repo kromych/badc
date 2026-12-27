@@ -8,7 +8,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::expand::MacroCall;
-use super::item::{has_attr, path_attr};
+use super::item::path_attr;
 use super::{ParseEnv, Parser, Place};
 use crate::rust::ast::*;
 use crate::rust::cursor::Mark;
@@ -85,7 +85,7 @@ impl Scan<'_> {
         let Ok(attrs) = p.parse_inner_attrs() else {
             return false;
         };
-        let is_enabled = self.env.cfg.attrs_enabled(&attrs);
+        let is_enabled = self.env.cfg.attrs_enabled(&attrs).unwrap_or(false);
         while is_enabled && !p.at_eof() && !p.at(&TokenKind::RBrace) {
             let start = p.cursor.mark();
             if self.item(p).is_err() || p.cursor.mark() == start {
@@ -97,7 +97,7 @@ impl Scan<'_> {
 
     fn item(&mut self, p: &mut Parser<'_>) -> Result<(), RustError> {
         let attrs = p.parse_outer_attrs()?;
-        let is_enabled = self.env.cfg.attrs_enabled(&attrs);
+        let is_enabled = self.env.cfg.attrs_enabled(&attrs).unwrap_or(false);
         let vis = p.parse_vis()?;
         if p.at_macro_rules() {
             let def = Rc::new(p.parse_macro_rules(&attrs)?);
@@ -230,31 +230,19 @@ impl Scan<'_> {
             return;
         };
         for attr in attrs {
+            let metas: Vec<Meta> = attr.args.metas().collect();
             let (name, kind) = match attr.path.last().map(String::as_str) {
                 Some("proc_macro") => (function, MacroKind::Bang),
                 Some("proc_macro_attribute") => (function, MacroKind::Attr),
-                Some("proc_macro_derive") => match &attr.args {
-                    AttrArgs::List(metas) => match metas.first() {
-                        Some(AttrMeta::Word(name)) => (name, MacroKind::Derive),
-                        _ => continue,
-                    },
-                    _ => continue,
+                Some("proc_macro_derive") => match metas.first() {
+                    Some(meta) => (&meta.path[0], MacroKind::Derive),
+                    None => continue,
                 },
                 _ => continue,
             };
-            let helpers = match &attr.args {
-                AttrArgs::List(metas) if kind == MacroKind::Derive => metas.iter().find_map(|m| {
-                    let AttrMeta::List { name, items } = m else {
-                        return None;
-                    };
-                    let words = items.iter().filter_map(|m| match m {
-                        AttrMeta::Word(word) => Some(word.clone()),
-                        _ => None,
-                    });
-                    (name == "attributes").then(|| words.collect())
-                }),
-                _ => None,
-            };
+            let helpers = metas.iter().find(|m| m.path == ["attributes"]);
+            let helpers = helpers.filter(|_| kind == MacroKind::Derive);
+            let helpers = helpers.map(|m| m.args.words().collect());
             let mac = MacroRef::Proc(Rc::new(ProcMacro {
                 krate: String::from(krate),
                 edition: self.env.part.edition,
@@ -353,15 +341,17 @@ impl Scan<'_> {
     }
 }
 
-/// The names that `#[macro_use]` lists; `Some(None)` stands for all.
+/// The names that all `#[macro_use]` list; `Some(None)` stands for every macro.
 fn macro_use_names(attrs: &[Attr]) -> Option<Option<Vec<String>>> {
     let is_macro_use = |a: &&Attr| a.path.last().is_some_and(|name| name == "macro_use");
-    let AttrArgs::List(metas) = &attrs.iter().find(is_macro_use)?.args else {
-        return Some(None);
-    };
-    let listed = metas.iter().filter_map(|m| match m {
-        AttrMeta::Word(name) => Some(name.clone()),
-        _ => None,
-    });
-    Some(Some(listed.collect()))
+    let mut attrs = attrs.iter().filter(is_macro_use).peekable();
+    attrs.peek()?;
+    let mut listed = Vec::new();
+    for attr in attrs {
+        match attr.args {
+            AttrArgs::Group(..) => listed.extend(attr.args.words()),
+            _ => return Some(None),
+        }
+    }
+    Some(Some(listed))
 }

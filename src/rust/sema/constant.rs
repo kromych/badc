@@ -12,8 +12,9 @@ use super::value::ConstVal;
 use super::*;
 use crate::rust::hir::HirFn;
 
-/// How many constants may need one another. Each takes a part of the compiler's stack.
-const MAX_DEPTH: usize = 1000;
+/// How many constants may need one another if the recursion limit of the crate does not allow
+/// more. Each takes a part of the compiler's stack.
+const LEAST_DEPTH: usize = 1000;
 
 /// A value and its type.
 pub(crate) type Constant = (ConstVal, TypeId);
@@ -143,16 +144,7 @@ impl Constants {
         core::mem::replace(&mut self.now, now)
     }
 
-    /// Starts an evaluation, which `leave` ends with the result.
-    pub fn enter(&mut self, now: Now, span: Span) -> Res<Now> {
-        if self.depth >= MAX_DEPTH {
-            let message = "reached the limit of constants that need one another";
-            return Err(RustError::new(Phase::Sema, span, message));
-        }
-        self.depth += 1;
-        Ok(self.switch(now))
-    }
-
+    /// Ends the evaluation that [`Sema::begin_evaluation`] has started with this result.
     pub fn leave(&mut self, outer: Now) {
         self.depth -= 1;
         self.switch(outer);
@@ -261,6 +253,16 @@ impl Sema {
         value.map(|v| (v, ty)).map_err(|e| e.or_at(span))
     }
 
+    pub(super) fn begin_evaluation(&mut self, now: Now, span: Span) -> Res<Now> {
+        let depth = self.constants.depth;
+        if depth >= LEAST_DEPTH && !self.limit().allows(depth + 1) {
+            let message = "reached the limit of constants that need one another";
+            return Err(RustError::new(Phase::Sema, span, message));
+        }
+        self.constants.depth += 1;
+        Ok(self.constants.switch(now))
+    }
+
     /// Runs `f`, which evaluates a constant or the value of a static.
     fn evaluating<R>(
         &mut self,
@@ -268,7 +270,7 @@ impl Sema {
         span: Span,
         f: impl FnOnce(&mut Self) -> Res<R>,
     ) -> Res<R> {
-        let outer = self.constants.enter(now, span)?;
+        let outer = self.begin_evaluation(now, span)?;
         let r = f(self);
         self.constants.leave(outer);
         r

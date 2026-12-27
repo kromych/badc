@@ -102,8 +102,11 @@ impl Checker<'_> {
         if info.kind == AdtKind::Union && given.len() != 1 {
             return self.err("union expressions should have exactly one field");
         }
-        if info.kind == AdtKind::Struct && self.is_open_here(&info) {
-            return self.err("cannot create non-exhaustive struct using struct expression");
+        if self.is_open_here(v, &info) {
+            let noun = info.kind.noun_of_variant();
+            return self.err(format!(
+                "cannot create non-exhaustive {noun} using struct expression"
+            ));
         }
         if rest == Rest::Base && info.kind != AdtKind::Struct {
             return self.err("functional record update syntax requires a struct");
@@ -175,8 +178,11 @@ impl Checker<'_> {
         if has_rest {
             return Ok(given);
         }
-        if info.kind == AdtKind::Struct && self.is_open_here(&info) {
-            return self.err("`..` required with struct marked as non-exhaustive");
+        if self.is_open_here(v, &info) {
+            let noun = info.kind.noun_of_variant();
+            return self.err(format!(
+                "`..` required with {noun} marked as non-exhaustive"
+            ));
         }
         let missing = (0..fields.len()).filter(|i| !given.contains(i));
         let (private, visible): (Vec<usize>, Vec<usize>) =
@@ -237,10 +243,15 @@ impl Checker<'_> {
         !self.sema.is_vis_accessible(f.vis, info.mod_id, use_mod)
     }
 
-    /// Whether the type is `#[non_exhaustive]` and belongs to another crate.
-    pub(super) fn is_open_here(&self, info: &AdtInfo) -> bool {
+    /// Whether the struct or variant is `#[non_exhaustive]` and belongs to another crate.
+    pub(super) fn is_open_here(&self, v: &Variant, info: &AdtInfo) -> bool {
+        info.variants[v.index as usize].is_open && self.is_foreign(info)
+    }
+
+    /// Whether the type belongs to another crate.
+    pub(super) fn is_foreign(&self, info: &AdtInfo) -> bool {
         let root = |m: usize| self.sema.modules[m].crate_root;
-        info.is_open && root(info.mod_id) != root(self.mod_id())
+        root(info.mod_id) != root(self.mod_id())
     }
 
     pub(super) fn owner_of_fields(&self, v: &Variant, info: &AdtInfo) -> String {

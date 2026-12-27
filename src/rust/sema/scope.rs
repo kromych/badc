@@ -102,8 +102,8 @@ pub(crate) trait Space: Copy + PartialEq + 'static {
     fn table_mut(names: &mut Names) -> &mut Table<Self>
     where
         Self: Sized;
-    /// The variant `index` of the enum `adt`.
-    fn variant(adt: AdtId, index: u32) -> Self;
+    /// What the name of the variant `index` of the enum `adt`, declared as `v`, means.
+    fn variant(adt: AdtId, index: u32, v: &VariantDecl) -> Option<Self>;
     /// What `self` means after the path to a module, an enum, or a trait.
     fn parent(owner: TypeName) -> Option<Self>;
     /// What messages call the item.
@@ -123,8 +123,8 @@ impl Space for TypeName {
     fn table_mut(names: &mut Names) -> &mut Table<Self> {
         &mut names.types
     }
-    fn variant(adt: AdtId, index: u32) -> Self {
-        TypeName::Variant(adt, index)
+    fn variant(adt: AdtId, index: u32, _: &VariantDecl) -> Option<Self> {
+        Some(TypeName::Variant(adt, index))
     }
     fn parent(owner: TypeName) -> Option<Self> {
         Some(owner)
@@ -176,8 +176,9 @@ impl Space for ValueName {
     fn table_mut(names: &mut Names) -> &mut Table<Self> {
         &mut names.values
     }
-    fn variant(adt: AdtId, index: u32) -> Self {
-        ValueName::Ctor(adt, index)
+    /// A variant with named fields has no constructor (Reference, `names.namespaces.kinds`).
+    fn variant(adt: AdtId, index: u32, v: &VariantDecl) -> Option<Self> {
+        (!matches!(v.kind, StructKind::Named(_))).then_some(ValueName::Ctor(adt, index))
     }
     fn parent(_: TypeName) -> Option<Self> {
         None
@@ -292,6 +293,11 @@ impl Sema {
 
     /// The crate `name` as the crate of the module `from` knows it.
     fn crate_named(&self, name: &str, from: usize) -> Option<usize> {
+        let root = self.modules[from].crate_root;
+        let own = self.extern_names.get(&root);
+        if let Some(&own) = own.and_then(|names| names.roots.get(name)) {
+            return Some(own);
+        }
         let found = self.resolve_extern_crate(from, name);
         match name {
             "core" => self.core_mod_id,
@@ -498,11 +504,12 @@ impl Sema {
                 Some((TypeName::Adt(adt), reach)) => {
                     let binding = own(self.narrower(import.reach, reach));
                     let mut changed = false;
-                    for (i, name) in self.variant_names(adt).into_iter().enumerate() {
+                    for (name, ty, value) in self.names_of_variants(adt) {
                         let names = &mut self.modules[into].names;
-                        let i = i as u32;
-                        changed |= names.set_glob(name, &[binding.with(TypeName::Variant(adt, i))]);
-                        changed |= names.set_glob(name, &[binding.with(ValueName::Ctor(adt, i))]);
+                        changed |= names.set_glob(name, &[binding.with(ty)]);
+                        if let Some(value) = value {
+                            changed |= names.set_glob(name, &[binding.with(value)]);
+                        }
                     }
                     changed
                 }
@@ -535,7 +542,7 @@ impl Sema {
                 return None;
             }
             let failed = match i.kind {
-                ImportKind::Name(_) => {
+                ImportKind::Name(_) | ImportKind::Unnamed => {
                     let as_type = self.failure::<TypeName>(i)?;
                     let as_value = self.failure::<ValueName>(i)?;
                     if as_type.private.is_some() {
@@ -544,7 +551,7 @@ impl Sema {
                         as_value
                     }
                 }
-                _ => self.failure::<TypeName>(i)?,
+                ImportKind::Glob => self.failure::<TypeName>(i)?,
             };
             let path = i.path.names();
             let (message, span) = match failed.private {
@@ -553,12 +560,16 @@ impl Sema {
                     // `self` cannot follow the name before it.
                     let is_self = failed.index > 0 && path[failed.index] == "self";
                     let index = failed.index - usize::from(is_self);
+                    // The root is no name.
+                    let is_root = path[index].is_empty() || path[index] == names::ROOT;
+                    let index = index + usize::from(is_root && path.len() > 1);
                     let is_whole = index == path.len() - 1 && !matches!(i.kind, ImportKind::Glob);
                     let span = match is_whole {
                         true => i.path.place_up_to(index),
                         false => i.path.place(index),
                     };
-                    let path = names::path(&path[..=index]);
+                    let from = usize::from(path[0] == names::ROOT);
+                    let path = names::path(&path[from..=index]);
                     (format!("unresolved import `{path}`"), span)
                 }
             };
@@ -687,10 +698,10 @@ impl Sema {
         changed
     }
 
-    fn variant_names(&mut self, adt: AdtId) -> Vec<Symbol> {
-        let decl = match self.adt_decl(adt) {
-            Ok(decl) => decl,
-            Err(_) => return Vec::new(),
+    /// The names of the variants of an enum, with what they mean.
+    fn names_of_variants(&mut self, adt: AdtId) -> Vec<(Symbol, TypeName, Option<ValueName>)> {
+        let Ok(decl) = self.adt_decl(adt) else {
+            return Vec::new();
         };
         let GenericTypeKind::Adt {
             body: AdtBody::Enum(e),
@@ -699,8 +710,11 @@ impl Sema {
         else {
             return Vec::new();
         };
-        let variants = e.iter();
-        variants.map(|v| self.tys.symbol(&v.name)).collect()
+        let variants = e.iter().zip(0..).filter_map(|(v, i)| {
+            let ty = TypeName::variant(adt, i, v)?;
+            Some((self.tys.symbol(&v.name), ty, ValueName::variant(adt, i, v)))
+        });
+        variants.collect()
     }
 
     /// What `name` means in the module `m`, seen from the module `from`.
@@ -806,8 +820,16 @@ impl Sema {
         match owner {
             TypeName::Module(m) => self.in_module(m, name, from, seen),
             TypeName::Adt(adt) => {
-                let index = self.adt_decl(adt).ok()?.variant(name)?;
-                everywhere(T::variant(adt, index))
+                let decl = self.adt_decl(adt).ok()?;
+                let index = decl.variant(name)?;
+                let GenericTypeKind::Adt {
+                    body: AdtBody::Enum(e),
+                    ..
+                } = &decl.kind
+                else {
+                    return None;
+                };
+                everywhere(T::variant(adt, index, &e[index as usize])?)
             }
             _ => None,
         }

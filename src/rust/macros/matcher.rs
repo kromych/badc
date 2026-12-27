@@ -375,7 +375,7 @@ fn can_begin(frag: FragSpec, args: &Cursor<'_>) -> bool {
         FragSpec::Expr => begins_expr(token) || is_blank,
         FragSpec::Expr2021 { .. } => begins_expr(token) && *kind != K::Kw(Kw::Const),
         FragSpec::Ty => begins_type(token),
-        FragSpec::Ident => is_word && !is_blank && *kind != K::Kw(Kw::DollarCrate),
+        FragSpec::Ident => is_word && !is_blank,
         FragSpec::Lifetime => matches!(kind, K::Lifetime(_)),
         FragSpec::Literal => is_literal(kind) || *kind == K::Minus,
         FragSpec::Vis => is_word || *kind == K::Comma || begins_type(token),

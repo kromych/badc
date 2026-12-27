@@ -7,6 +7,7 @@ use super::super::{ImplOf, Sema, TraitId};
 use super::body::*;
 use super::coerce::Derefs;
 use super::defs::*;
+use super::infer::VarKind;
 use super::lower::Generic;
 use super::select::Holds;
 use super::ty::*;
@@ -163,12 +164,11 @@ impl Checker<'_> {
                 if !self.unify(of, ty) || !self.sized_args(&imp.generics, &args) {
                     return None;
                 }
-                for p in imp.preds.iter() {
-                    let p = p.subst(&mut self.sema.tys, &args);
-                    let p = self.normalize_goal(&p);
-                    if self.holds(&p, 0) == Holds::No {
-                        return None;
-                    }
+                let preds = imp.preds.iter();
+                let preds = preds.map(|p| p.subst(&mut self.sema.tys, &args));
+                let preds: Vec<Pred> = preds.collect();
+                if !self.probe(|s| s.can_all_hold(preds)) {
+                    return None;
                 }
                 // The bounds of the function do not take part, but its result type has to exist.
                 if mode == Mode::Method {
@@ -321,6 +321,36 @@ impl Checker<'_> {
 
     fn method_among(&mut self, recv: Ty, name: &str, all: bool) -> Res<Option<Method>> {
         let recv = self.structural(recv)?;
+        self.never_at_end(recv);
+        // Methods are those of the bounds of an `impl Trait` type also where it is defined.
+        let defined = self.keep_opaque();
+        let found = self.method_of(recv, name, all);
+        if let Some(defined) = defined {
+            self.define(defined);
+        }
+        found
+    }
+
+    /// Gives the type `!` to a receiver that is the value of a diverging expression, or to what
+    /// it points to.
+    fn never_at_end(&mut self, recv: Ty) {
+        if !self.sema.tys.has(recv, HAS_VAR) {
+            return;
+        }
+        let last = self.probe(|s| {
+            let (mut steps, mut last) = (Derefs::new(recv), recv);
+            while let Some((_, ty)) = steps.next(s) {
+                last = ty;
+            }
+            s.shallow(last)
+        });
+        if self.infer.var_kind(&self.sema.tys, last) == Some(VarKind::Diverging) {
+            let never = self.sema.tys.never;
+            self.unify(last, never);
+        }
+    }
+
+    fn method_of(&mut self, recv: Ty, name: &str, all: bool) -> Res<Option<Method>> {
         // What the search requires of the dereferences after the one that has the method does
         // not count.
         let Some((c, adjust)) = self.probe(|s| s.search_method(recv, name, all))? else {

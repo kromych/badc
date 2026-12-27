@@ -241,6 +241,7 @@ impl Job {
         if let Some(home) = &cli.badc_home {
             option("--badc-home", home.to_string_lossy().into_owned());
         }
+        option("--rust-runs-macros-of", String::from(krate));
         for (name, path) in &cli.front.rust.externs {
             if crates.contains(name) {
                 option("--extern", format!("{name}={path}"));

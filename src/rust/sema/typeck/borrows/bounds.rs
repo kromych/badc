@@ -36,6 +36,16 @@ pub(super) struct Need {
     shorter: Life,
 }
 
+impl Need {
+    /// What makes two lifetimes the same.
+    pub fn equal(a: Life, b: Life) -> [Self; 2] {
+        [(a, b), (b, a)].map(|(longer, shorter)| Self {
+            longer: Longest::Lifetime(longer),
+            shorter,
+        })
+    }
+}
+
 /// A bound that holds. One for the lifetimes of a binder is one for those with which its types
 /// are well-formed. `needs` tells which ones these are, and whoever uses the bound for certain
 /// lifetimes has to see to it.
@@ -282,7 +292,10 @@ impl Borrows<'_, '_> {
         // The types of the parameters of a closure are well-formed in its body.
         let first = self.first_life() as usize;
         let is_slot = |l: Life| {
-            l.index() >= first && matches!(self.lives.origins[l.index()], Origin::Slot(_))
+            // Everything around a call outlives its borrow of the closure.
+            l.index() >= first
+                && matches!(self.lives.origins[l.index()], Origin::Slot(_))
+                && !self.is_of_call(l)
         };
         if !is_slot(longer) {
             let known = self.outlived.get(&longer).into_iter().flatten();
@@ -445,7 +458,7 @@ impl Borrows<'_, '_> {
     pub(super) fn stated(&mut self, k: Known) -> Fact {
         let needs = Rc::new(Needs {
             outlives: self.premises_of(&k),
-            stated: Vec::new(),
+            ..Needs::default()
         });
         Fact { bound: k, needs }
     }
@@ -619,11 +632,27 @@ impl Borrows<'_, '_> {
         lives
     }
 
-    /// Demands the bounds of the associated type for which an object type states a type.
+    /// Demands what has to hold for an object type because it has the bound `stated` without an
+    /// impl that has shown it.
     fn demand_stated(&mut self, stated: Known) {
-        let Pred::Proj(p, _) = stated.pred else {
+        // To find the type itself takes the same statement again.
+        if self.open_stated.contains(&stated)
+            || !self.done.stated.insert((self.context(), stated.clone()))
+        {
             return;
-        };
+        }
+        self.open_stated.push(stated.clone());
+        match &stated.pred {
+            Pred::Trait(tr) => self.demand_clauses_about_types(tr, &stated.lives),
+            Pred::Proj(p, ty) => self.demand_of_stated_type(*p, *ty, &stated.lives),
+            Pred::Fn(_) => {}
+        }
+        self.open_stated.pop();
+    }
+
+    /// Demands the bounds of the associated type `p` for which an object type states the type
+    /// `ty`, and that the impls that are for the object type as well give it the same type.
+    fn demand_of_stated_type(&mut self, p: Ty, ty: Ty, lives: &[Life]) {
         let TyKind::Proj(tid, name, args) = self.cx.kind(p) else {
             return;
         };
@@ -632,18 +661,53 @@ impl Borrows<'_, '_> {
         let (Some(of), Some(clauses)) = (self.ok(of), self.ok(clauses)) else {
             return;
         };
-        // To find the type itself takes the same statement again.
-        if self.open_stated.contains(&stated)
-            || !self.done.stated.insert((self.context(), stated.clone()))
-        {
-            return;
-        }
-        let count = self.count(p);
-        let given = self.given_to_projection(tid, &args, &stated.lives[..count]);
-        self.open_stated.push(stated);
+        let (of_proj, of_type) = lives.split_at(self.count(p));
+        let given = self.given_to_projection(tid, &args, of_proj);
         self.demand(&of.demands, &args, &given);
         self.demand(&clauses, &args, &given);
-        self.open_stated.pop();
+        let count = self.cx.sema.trait_info(tid);
+        let count = count.map_or(0, |info| info.generics.params.len());
+        let tr = TraitRef {
+            trait_id: tid,
+            args: args[..count].into(),
+        };
+        for idx in self.cx.impls_beside_object(&tr, 0) {
+            if let Some(found) = self.type_by_impl(idx, (tid, name, &args), of_proj) {
+                let found = self.normalized(found);
+                if found.ty == ty {
+                    self.equate(ty, &found.lives, of_type);
+                }
+            }
+        }
+    }
+
+    /// The bounds of the trait, and its demands on lifetimes, that are not about `Self` but about
+    /// its associated types.
+    fn clauses_about_types(&mut self, id: TraitId) -> Option<(Vec<LtPred>, Vec<Outlives>)> {
+        let all = self.cx.sema.trait_lifetimes(id);
+        let all = self.ok(all)?;
+        let is_self = |ty: Ty| matches!(self.cx.kind(ty), TyKind::Param(0, _));
+        let preds = all.demands.preds.iter().filter(|p| {
+            matches!(p.pred, Pred::Trait(_)) && !is_self(p.pred.self_ty(&self.cx.sema.tys))
+        });
+        let outlives = all.demands.outlives.iter().filter(|o| match &o.longer {
+            Longer::Type(t) => !is_self(t.ty),
+            Longer::Lifetime(_) => false,
+        });
+        let clauses: (Vec<_>, Vec<_>) = (preds.cloned().collect(), outlives.cloned().collect());
+        (!clauses.0.is_empty() || !clauses.1.is_empty()).then_some(clauses)
+    }
+
+    pub(super) fn has_clauses_about_types(&mut self, id: TraitId) -> bool {
+        self.clauses_about_types(id).is_some()
+    }
+
+    /// Demands these for `tr`, whose lifetimes are `lives`.
+    fn demand_clauses_about_types(&mut self, tr: &TraitRef, lives: &[Life]) {
+        if let Some((preds, outlives)) = self.clauses_about_types(tr.trait_id) {
+            let given = self.given_to_projection(tr.trait_id, &tr.args, lives);
+            self.demand_all((&preds, &outlives), &tr.args, &given);
+        }
     }
 
     /// Demands that two types are equal which are equal without lifetimes.
@@ -999,11 +1063,42 @@ impl Borrows<'_, '_> {
         let Some(found) = fitting.iter().min_by_key(rank) else {
             return;
         };
+        if found.bound.lives != lives && self.is_one_of(found, fitting, lives) {
+            return;
+        }
         let own = self.use_fact(found, lives);
         if own.len() == lives.len() {
             let shape = self.shape_of(&found.bound.pred);
             self.equate_all(&shape, &own, lives);
         }
+    }
+
+    /// Leaves it to the check of the whole body which of the bounds `fitting` that are `like` in
+    /// all but lifetimes the goal is. That is only a question if several need nothing else.
+    fn is_one_of(&mut self, like: &Fact, fitting: &[Fact], lives: &[Life]) -> bool {
+        let mut others: Vec<&Fact> = Vec::new();
+        for k in fitting {
+            let is_like = k.needs.is_empty() && k.bound.pred == like.bound.pred;
+            if is_like && !others.contains(&k) {
+                others.push(k);
+            }
+        }
+        if others.len() < 2 || lives.iter().any(|l| l.is_bound()) {
+            return false;
+        }
+        let shape = self.shape_of(&like.bound.pred);
+        let mut reasons = Vec::with_capacity(others.len());
+        for k in others {
+            let own = self.use_fact(k, lives);
+            if own.len() != lives.len() || own.iter().any(|l| l.is_bound()) {
+                return false;
+            }
+            let pairs = own.iter().zip(lives).zip(&shape.positions);
+            let pairs = pairs.filter(|(_, p)| p.variance != Variance::Independent);
+            reasons.push(pairs.flat_map(|((&a, &b), _)| [(a, b), (b, a)]).collect());
+        }
+        self.lives.one_of(None, reasons);
+        true
     }
 
     /// Demands that the value of an object with the bounds `known` has the bound `goal`.
@@ -1041,9 +1136,19 @@ impl Borrows<'_, '_> {
     }
 
     fn prove_signature(&mut self, f: &FnPred, callee: &Live, lives: &[Life], variance: Variance) {
+        self.lives.enter();
         let by = match f.kind {
             FnKind::FnOnce => CalledBy::Value,
-            FnKind::Fn | FnKind::FnMut => CalledBy::Borrow(None),
+            // Such a closure gives away nothing that it has borrowed for the call.
+            _ if f.family == Family::Plain => CalledBy::Borrow(self.lives.open()),
+            // The result is the same for every lifetime for which a call can borrow the callee.
+            FnKind::Fn | FnKind::FnMut => {
+                let life = self.lives.any();
+                let ty = self.cx.sema.tys.mk(TyKind::Ref(false, callee.ty));
+                let lives = [&[life], &callee.lives[..]].concat();
+                self.give(&Live { ty, lives });
+                CalledBy::Borrow(life)
+            }
         };
         // A pointer has a type of its own, whatever that of the callee tells of its result.
         let asks = match variance {
@@ -1051,7 +1156,7 @@ impl Borrows<'_, '_> {
             _ => Asks::Bound(&f.params),
         };
         let Some(sig) = self.signature(callee, f.family, asks, by) else {
-            return;
+            return self.lives.leave();
         };
         if let TyKind::FnDef(..) | TyKind::FnPtr(_) = self.cx.kind(callee.ty) {
             self.lives.cause.why = Why::Callable;
@@ -1074,6 +1179,7 @@ impl Borrows<'_, '_> {
         if ret.ty == f.ret {
             self.flow_at(variance, f.ret, &ret.lives, &lives[at..]);
         }
+        self.lives.leave();
     }
 
     /// How a value of the type is called, for lifetimes that the check finds.
@@ -1096,7 +1202,7 @@ impl Borrows<'_, '_> {
             TyKind::Closure(id, _) => self.closure_signature(id, callee, (family, asks), by),
             TyKind::Ref(_, t) => {
                 let lives = callee.lives[1..].to_vec();
-                let by = CalledBy::Borrow(Some(callee.lives[0]));
+                let by = CalledBy::Borrow(callee.lives[0]);
                 self.signature(&Live { ty: t, lives }, family, asks, by)
             }
             TyKind::Adt(AdtId::Generic(g), args) if Some(g) == self.cx.lang.boxed => {

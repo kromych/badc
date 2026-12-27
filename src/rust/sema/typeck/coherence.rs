@@ -7,8 +7,8 @@ use alloc::vec::Vec;
 
 use super::super::{Sema, TraitId};
 use super::defs::Head;
-use super::select::{Cx, Holds};
-use super::ty::{AdtId, Arg, Principal, Symbol, TraitRef, Ty, TyKind};
+use super::select::{Binders, Cx, Holds};
+use super::ty::{AdtId, Arg, Args, Principal, Symbol, TraitRef, Ty, TyKind};
 use crate::hash::HashMap;
 use crate::rust::ast::{GenericParam, ImplBlock, ItemKind};
 use crate::rust::diag::{Phase, RustError};
@@ -309,12 +309,21 @@ impl Sema {
         errors
     }
 
+    /// The rules by which the crate `root` finds out whether impls overlap.
+    fn comparing_impls(&mut self, root: usize) -> Cx<'_> {
+        let mut cx = Cx::new(self, &[]);
+        cx.coherence_of = Some(root);
+        cx.binders = Binders::Compared;
+        cx
+    }
+
     /// Whether the two inherent impls apply to a common type.
     fn have_common_type(&mut self, a: usize, b: usize) -> bool {
         let (Ok(first), Ok(second)) = (self.inherent_impl(a), self.inherent_impl(b)) else {
             return false;
         };
-        let mut cx = Cx::new(self, &[]);
+        let root = self.modules[self.generic_impls[a].mod_id].crate_root;
+        let mut cx = self.comparing_impls(root);
         let mut goals = Vec::new();
         let [first, second] = [first, second].map(|info| {
             let args = cx.fresh_args(&info.generics);
@@ -323,9 +332,10 @@ impl Sema {
             let ty = cx.sema.tys.subst(info.self_ty, &args);
             cx.normalize(ty)
         });
-        cx.unify(first, second)
-            && cx.resolve(first).is(cx.resolve(second))
-            && cx.can_all_hold(goals)
+        let fits = cx.unify(first, second);
+        let [first, second] =
+            [first, second].map(|t| -> Args { Rc::new([Arg::Ty(cx.resolve(t))]) });
+        fits && cx.can_be_exact(&first, &second) && cx.can_all_hold(goals)
     }
 
     /// The pairs of impls of one trait that apply to a common type, which coherence forbids
@@ -373,14 +383,13 @@ impl Sema {
             return None;
         }
         let root = self.crate_with_both((a, b));
-        let mut cx = Cx::new(self, &[]);
-        cx.coherence_of = Some(root);
+        let mut cx = self.comparing_impls(root);
         let any = cx.fresh_trait_ref(trait_id);
         let first = cx.match_impl(a, &any)?;
         let args = cx.infer.resolve_args(&mut cx.sema.tys, &any.args).into();
         let common = TraitRef { trait_id, args };
         let second = cx.match_impl(b, &common)?;
-        if !cx.is_impl_for(b, &common) {
+        if !cx.probe(|cx| cx.is_impl_for(b, &common)) {
             return None;
         }
         // A parameter of the first can stand for an unsized type of the second.

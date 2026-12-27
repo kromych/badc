@@ -72,6 +72,8 @@ impl Checker<'_> {
             }
             Some(ValueName::Ctor(adt, i)) => {
                 let list = self.adt_args(adt, args.adt_args())?;
+                let at = self.sema.sources.segment(span, segs.len() - 1);
+                self.check_variant(adt, i, at)?;
                 self.ctor(adt, i, list)
             }
             None => {
@@ -183,8 +185,9 @@ impl Checker<'_> {
     /// Whether the unit or tuple variant `v` can be named here as a value. The constructor of a
     /// struct is as private as its fields are.
     fn is_ctor_visible(&self, info: &AdtInfo, v: &VariantInfo) -> bool {
-        info.kind != AdtKind::Struct
-            || !self.is_open_here(info) && !v.fields.iter().any(|f| self.is_private(info, f))
+        let is_private = |f: &FieldInfo| self.is_private(info, f);
+        !(v.is_open && self.is_foreign(info))
+            && (info.kind != AdtKind::Struct || !v.fields.iter().any(is_private))
     }
 
     /// The value that a plain name in a pattern refers to. Functions, and constructors that are
@@ -204,6 +207,19 @@ impl Checker<'_> {
             }
             Some(ValueName::Fn(_)) | None => Ok(None),
         }
+    }
+
+    /// Reports a variant of an enum whose constructor belongs to its crate. Its name is at `at`.
+    fn check_variant(&mut self, id: AdtId, index: u32, at: Span) -> Res<()> {
+        let info = self.sema.adt_info(id)?;
+        let v = &info.variants[index as usize];
+        if info.kind != AdtKind::Enum || v.ctor == CtorKind::Named || self.is_ctor_visible(&info, v)
+        {
+            return Ok(());
+        }
+        self.span = at;
+        let (name, noun) = (self.sema.tys.name(v.name), v.ctor.noun());
+        self.err(alloc::format!("{noun} variant `{name}` is private"))
     }
 
     /// The value of the constructor of a unit or tuple variant.
@@ -346,6 +362,11 @@ impl Checker<'_> {
             if !own.is_empty() {
                 args = self.adt_args(adt, own)?;
             }
+            let at = match own.is_empty() {
+                true => self.span.end_of(name.len()),
+                false => self.span,
+            };
+            self.check_variant(adt, i, at)?;
             return self.ctor(adt, i, args);
         }
         // An error is at the name, unless arguments follow it.

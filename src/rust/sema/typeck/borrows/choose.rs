@@ -81,6 +81,12 @@ impl Ways {
         self.to[shorter as usize].push(longer);
     }
 
+    /// Takes back the last [`Self::add`], which was for these lifetimes.
+    fn remove(&mut self, longer: u32, shorter: u32) {
+        self.from[longer as usize].pop();
+        self.to[shorter as usize].pop();
+    }
+
     /// All that can be reached from `first`, which is what has a mark then. What is behind a
     /// lifetime for which `is_end` holds is not looked at.
     fn reached(&mut self, side: Side, first: u32, is_end: &dyn Fn(u32) -> bool) -> Vec<u32> {
@@ -104,6 +110,16 @@ impl Ways {
     }
 }
 
+/// The reasons that choices take, one after the other.
+#[derive(Default)]
+struct Decisions {
+    /// The numbers of the choices, each with that of its reason.
+    taken: Vec<(usize, usize)>,
+    deferred: Vec<Deferred>,
+    /// The first choice for which every reason contradicts the declarations.
+    failed: Option<usize>,
+}
+
 /// What a reason demands, and the pairs of lifetimes for which that is a matter of the
 /// signature of the closure.
 struct Price {
@@ -116,9 +132,8 @@ impl Borrows<'_, '_> {
     /// of a closure of which its signature decides.
     pub(super) fn choose(&mut self, solver: &Solver<'_>) -> Vec<Deferred> {
         let choices = core::mem::take(&mut self.lives.choices);
-        let mut deferred = Vec::new();
         if choices.is_empty() {
-            return deferred;
+            return Vec::new();
         }
         let count = solver.count();
         let none = alloc::vec![Vec::new(); count];
@@ -134,32 +149,79 @@ impl Borrows<'_, '_> {
         for f in &self.lives.flows {
             ways.add(solver.number(f.longer), solver.number(f.shorter));
         }
-        for Choice { of, reasons, cause } in choices {
-            let prices = reasons.iter().map(|r| self.price(solver, &mut ways, r));
+        let mut order: Vec<usize> = (0..choices.len()).collect();
+        let mut found = self.decide(solver, &mut ways, &choices, &order, false);
+        // What another one has taken can contradict the only reason that is left for a choice.
+        let mut failed = found.failed;
+        let mut earlier = 0;
+        while let Some(at) = failed.and_then(|n| order[earlier..].iter().position(|&o| o == n)) {
+            order[..=earlier + at].rotate_right(1);
+            earlier += 1;
+            let next = self.decide(solver, &mut ways, &choices, &order, true);
+            failed = next.failed;
+            if failed.is_none() {
+                found = next;
+            }
+        }
+        for (choice, reason) in found.taken {
+            let Choice { of, reasons, cause } = &choices[choice];
+            let flows = reasons[reason].iter().map(|&(longer, shorter)| Flow {
+                longer,
+                shorter,
+                cause: *cause,
+                alias: *of,
+            });
+            self.lives.flows.extend(flows);
+        }
+        found.deferred
+    }
+
+    /// Goes through the choices in this order, or only up to the first one that fails if
+    /// `until_failed`. `ways` are as before then.
+    fn decide(
+        &self,
+        solver: &Solver<'_>,
+        ways: &mut Ways,
+        choices: &[Choice],
+        order: &[usize],
+        until_failed: bool,
+    ) -> Decisions {
+        let mut found = Decisions::default();
+        for &number in order {
+            let Choice { of, reasons, cause } = &choices[number];
+            let prices = reasons.iter().map(|r| self.price(solver, ways, r));
             let prices: Vec<Price> = prices.collect();
-            let least = (0..reasons.len()).min_by_key(|&i| prices[i].cost);
-            if least.is_some_and(|i| prices[i].cost == Cost::Demand) {
+            let Some(least) = (0..reasons.len()).min_by_key(|&i| prices[i].cost) else {
+                continue;
+            };
+            if prices[least].cost == Cost::Demand {
                 let open = prices.iter().filter(|p| p.cost == Cost::Demand);
                 let ends = |&(a, b): &(Life, Life)| (self.end_of(a), self.end_of(b));
                 let reasons = open.map(|p| p.of_signature.iter().map(ends).collect());
                 let reasons: Vec<Vec<(End, End)>> = reasons.collect();
                 if reasons.len() > 1 {
-                    let span = cause.span;
-                    deferred.push(Deferred { of, reasons, span });
+                    let (of, span) = (*of, cause.span);
+                    found.deferred.push(Deferred { of, reasons, span });
                     continue;
                 }
             }
-            for &(longer, shorter) in least.map_or(&[][..], |i| &reasons[i]) {
+            if prices[least].cost == Cost::Error && found.failed.is_none() {
+                found.failed = Some(number);
+                if until_failed {
+                    break;
+                }
+            }
+            for &(longer, shorter) in &reasons[least] {
                 ways.add(solver.number(longer), solver.number(shorter));
-                self.lives.flows.push(Flow {
-                    longer,
-                    shorter,
-                    cause,
-                    alias: of,
-                });
+            }
+            found.taken.push((number, least));
+        }
+        for &(number, reason) in found.taken.iter().rev() {
+            for &(longer, shorter) in choices[number].reasons[reason].iter().rev() {
+                ways.remove(solver.number(longer), solver.number(shorter));
             }
         }
-        deferred
+        found
     }
 
     fn price(&self, solver: &Solver<'_>, ways: &mut Ways, reason: &Reason) -> Price {

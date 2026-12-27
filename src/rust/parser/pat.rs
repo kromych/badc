@@ -370,6 +370,10 @@ impl<'a> Parser<'a> {
         if !own.is_absent() || parent.is_absent() && segs.len() > 1 {
             return Ok(PatKind::Path(segs, own));
         }
+        let is_root = |name: &str| matches!(name, "Self" | "self" | "super" | "crate");
+        if segs.len() == 1 && is_root(&segs[0]) {
+            return Ok(PatKind::Path(segs, own));
+        }
         let name = segs.pop().unwrap_or_default();
         if parent.is_absent() {
             return self.parse_binding(false, false, &name, context);

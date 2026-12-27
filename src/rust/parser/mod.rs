@@ -42,7 +42,7 @@ use super::names;
 use super::span::{CrateText, Edition, Origin, Source, SourceMap, Span};
 use super::token::{Delim, FragGroup, Kw, Token, TokenKind, is_reserved};
 
-pub use cfg::CfgContext;
+pub use cfg::{CfgContext, cfg_name};
 use expand::CallSite;
 use files::{Dirs, ModuleFile};
 
@@ -186,7 +186,7 @@ impl<'a> ParseEnv<'a> {
     /// Notes which part of the library the crate with the attributes `attrs` has. In the edition
     /// of 2015, that is an item of the crate root, which paths can name.
     fn library_item(&self, attrs: &[Attr]) -> Option<Item> {
-        let name = match item::has_attr(attrs, "no_std") {
+        let name = match has_attr(attrs, "no_std") {
             true => "core",
             false => "std",
         };
@@ -194,7 +194,7 @@ impl<'a> ParseEnv<'a> {
         if name == "core" {
             names.set_no_std(self.root);
         }
-        if self.part.edition != Edition::E2015 || item::has_attr(attrs, "no_core") {
+        if self.part.edition != Edition::E2015 || has_attr(attrs, "no_core") {
             return None;
         }
         let vis = Vis::default();
@@ -640,6 +640,14 @@ impl<'a> Parser<'a> {
         let unclosed = || RustError::new(Phase::Parse, open.span, "unclosed delimiter");
         let inner = self.cursor.eat_group(delim).ok_or_else(unclosed)?.to_vec();
         Ok((delim, inner, open.span.merge(self.prev_span())))
+    }
+
+    /// Runs `f` for something that is no part of the program, whose macros need not exist.
+    pub(crate) fn without_macros<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let outer = core::mem::replace(&mut self.skip_macros, true);
+        let found = f(self);
+        self.skip_macros = outer;
+        found
     }
 
     /// Expands a macro that is defined by rules. The parser finds the ends of the fragments.

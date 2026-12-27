@@ -6,7 +6,6 @@ use alloc::vec::Vec;
 
 use super::super::constant::Queries;
 use super::super::generics::{GenericFnId, GenericTypeId, GenericTypeKind};
-use super::super::resolve::has_attr;
 use super::super::{Sema, TraitId};
 use super::body::{Body, BodyDecl, BodyTypes};
 use super::defs::*;

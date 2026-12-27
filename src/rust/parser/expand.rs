@@ -8,7 +8,7 @@ use super::bridge::Exchange;
 use super::files::ModuleFile;
 use super::scan::scan;
 use super::{Expansion, ParseEnv, Parser, Place};
-use crate::rust::ast::{Attr, AttrArgs, AttrMeta, ExprKind, Item};
+use crate::rust::ast::{Attr, AttrArgs, ExprKind, Item};
 use crate::rust::cursor::Mark;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hygiene::Context;
@@ -76,6 +76,9 @@ const BUILTIN_ATTRIBUTES: &[&str] = &[
     "used",
     "warn",
 ];
+
+/// A path in `#[derive(..)]`, its place, and the macro that it means.
+type Derived = (Vec<String>, Span, Option<MacroRef>);
 
 /// What `#[derive(..)]` names.
 struct Derives {
@@ -264,7 +267,7 @@ impl<'a> Parser<'a> {
     }
 
     fn is_derive(&self, attr: &Attr) -> bool {
-        matches!(attr.args, AttrArgs::List(_))
+        matches!(attr.args, AttrArgs::Group(Delim::Paren, _))
             && matches!(
                 self.resolve_macro(&attr.path, MacroKind::Attr),
                 Some(MacroRef::Std("derive" | "derive_const", _))
@@ -277,13 +280,8 @@ impl<'a> Parser<'a> {
         let mut helpers = self.place.helpers.to_vec();
         let at = attrs.iter().position(|(attr, _)| {
             if self.is_derive(attr) {
-                let AttrArgs::List(metas) = &attr.args else {
-                    return false;
-                };
-                for meta in metas {
-                    if let AttrMeta::Word(path) = meta
-                        && let Some(MacroRef::Proc(mac)) = self.resolve_derive(path)
-                    {
+                for (_, _, found) in self.derived(attr).unwrap_or_default() {
+                    if let Some(MacroRef::Proc(mac)) = found {
                         helpers.extend_from_slice(&mac.helpers);
                     }
                 }
@@ -295,9 +293,22 @@ impl<'a> Parser<'a> {
         at.map(|at| (at, helpers))
     }
 
-    fn resolve_derive(&self, path: &str) -> Option<MacroRef> {
-        let segs: Vec<String> = path.split("::").map(String::from).collect();
-        self.resolve_macro(&segs, MacroKind::Derive)
+    /// The paths that a `derive` names, with the macros that they mean.
+    fn derived(&self, derive: &Attr) -> Result<Vec<Derived>, RustError> {
+        let AttrArgs::Group(_, tokens) = &derive.args else {
+            return Ok(Vec::new());
+        };
+        let parts = split_at_commas(tokens).map(|part| {
+            let mut sub = self.sub_parser_slice(part);
+            let (path, span) = sub.parse_simple_path()?;
+            if !sub.at_eof() {
+                let message = "traits in `#[derive(...)]` don't accept arguments";
+                return Err(RustError::new(Phase::Parse, sub.cur().span, message));
+            }
+            let found = self.resolve_macro(&path, MacroKind::Derive);
+            Ok((path, span, found))
+        });
+        parts.collect()
     }
 
     /// Applies the first of `attrs`, which start at the token `first`, that invokes a macro
@@ -364,33 +375,26 @@ impl<'a> Parser<'a> {
         let mut has_macros = false;
         for attr in &mut item.attrs {
             if !self.is_derive(attr) {
-                continue;
-            }
-            let AttrArgs::List(metas) = &mut attr.args else {
-                continue;
-            };
-            let mut kept = Vec::new();
-            for meta in core::mem::take(metas) {
-                let AttrMeta::Word(path) = &meta else {
+                let found = self.resolve_macro(&attr.path, MacroKind::Attr);
+                let is_none = !matches!(found, Some(MacroRef::Std("derive" | "derive_const", _)));
+                if is_none || matches!(attr.args, AttrArgs::Traits(_)) {
                     continue;
-                };
-                match self.resolve_derive(path) {
+                }
+                let message = "malformed `derive` attribute input";
+                return Err(RustError::new(Phase::Parse, attr.span, message));
+            }
+            let mut kept = Vec::new();
+            for (path, span, found) in self.derived(attr)? {
+                match found {
                     Some(MacroRef::Proc(_) | MacroRef::Rules(_)) => has_macros = true,
-                    Some(MacroRef::Std(name, _)) => kept.push(AttrMeta::Word(String::from(name))),
+                    Some(MacroRef::Std(name, _)) => kept.push(name),
                     None => {
-                        let name = path.split("::").find(|s| !s.is_empty());
-                        let tokens = self.cursor.between(first, start);
-                        let written = tokens.iter().find(|t| {
-                            let is_inside = t.span.start() >= attr.span.start();
-                            let is_name = |n: &str| Some(n) == name;
-                            is_inside && matches!(&t.kind, TokenKind::Ident(n) if is_name(n))
-                        });
-                        let span = written.map_or(attr.span, |t| t.span);
-                        return Err(unknown_macro(&format!("derive macro `{path}`"), span));
+                        let what = format!("derive macro `{}`", names::path(&path));
+                        return Err(unknown_macro(&what, span));
                     }
                 }
             }
-            *metas = kept;
+            attr.args = AttrArgs::Traits(kept);
         }
         if !has_macros {
             return Ok(Vec::new());
@@ -458,7 +462,7 @@ impl<'a> Parser<'a> {
             let attrs = sub.parse_outer_attrs()?;
             if sub.cursor.mark() == start {
                 out.push(sub.bump());
-            } else if self.env.cfg.attrs_enabled(&attrs) {
+            } else if self.env.cfg.attrs_enabled(&attrs)? {
                 let mut active = Vec::new();
                 self.active_attributes(&sub.cursor.since(start), &mut active)?;
                 active.retain(|(attr, _)| {
@@ -535,7 +539,8 @@ impl<'a> Parser<'a> {
                 continue;
             };
             let mut predicate = self.sub_parser_slice(predicate);
-            if self.env.cfg.eval_meta(&predicate.parse_attr_meta()?) {
+            // The parse of the attributes reports what is no predicate.
+            if self.env.cfg.holds(&predicate.parse_meta_item()?) == Ok(true) {
                 for part in parts {
                     let around = [
                         core::slice::from_ref(pound),

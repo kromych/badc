@@ -2,7 +2,7 @@
 
 use super::super::FnSig;
 use super::super::generics::GenericTypeId;
-use super::super::resolve::{has_attr, intrinsic_of};
+use super::super::resolve::intrinsic_of;
 use super::super::typeck::defs::*;
 use super::super::typeck::instance::{FnSource, Resolved};
 use super::super::typeck::ty::*;

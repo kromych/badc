@@ -30,6 +30,7 @@ pub(crate) mod __nonzero {
         #[inline]
         #[track_caller]
         pub const unsafe fn new_unchecked(n: T) -> Self {
+            unsafe { crate::intrinsics::assume(!n.__is_zero()) };
             debug_assert!(!n.__is_zero(), "NonZero::new_unchecked requires a non-zero argument");
             Self(n)
         }

@@ -388,11 +388,8 @@ impl<'a> Parser<'a> {
         let mut def = macros::parse_macro_rules_body(name, &body, span, edition)?;
         def.krate = self.env.crate_id();
         let is_local_inner = |a: &Attr| {
-            let AttrArgs::List(metas) = &a.args else {
-                return false;
-            };
-            let listed = |m: &AttrMeta| matches!(m, AttrMeta::Word(w) if w == "local_inner_macros");
-            a.path.last().is_some_and(|p| p == "macro_export") && metas.iter().any(listed)
+            a.path.last().is_some_and(|p| p == "macro_export")
+                && a.args.words().any(|w| w == "local_inner_macros")
         };
         if attrs.iter().any(is_local_inner) {
             def.qualify_inner_macros();
@@ -424,10 +421,10 @@ impl<'a> Parser<'a> {
         };
         def.krate = self.env.crate_id();
         let is_transparency = |a: &&Attr| a.path == ["rustc_macro_transparency"];
-        let transparency = attrs.iter().find(is_transparency).map(|a| &a.args);
-        def.hygiene = match transparency {
-            Some(AttrArgs::EqStr(s)) if s == "transparent" => Hygiene::Transparent,
-            Some(AttrArgs::EqStr(s)) if s == "semiopaque" => Hygiene::Mixed,
+        let transparency = attrs.iter().find(is_transparency);
+        def.hygiene = match transparency.and_then(|a| a.args.text()) {
+            Some("transparent") => Hygiene::Transparent,
+            Some("semiopaque") => Hygiene::Mixed,
             _ => Hygiene::Definition(self.place.module),
         };
         Ok(def)
@@ -736,8 +733,9 @@ impl<'a> Parser<'a> {
         place: FnPlace,
         generics: &mut Vec<GenericParam>,
     ) -> Result<(Vec<FnParam>, bool), RustError> {
-        self.expect(&TokenKind::LParen)?;
-        let types_alone = place == FnPlace::Trait && self.cur().span.edition() == Edition::E2015;
+        // A type that a macro puts there can come from another crate.
+        let edition = self.expect(&TokenKind::LParen)?.edition();
+        let types_alone = place == FnPlace::Trait && edition == Edition::E2015;
         let (mut params, mut is_variadic) = (Vec::new(), false);
         while !self.at(&TokenKind::RParen) && !self.at_eof() {
             let attrs = self.parse_outer_attrs()?;
@@ -1864,18 +1862,10 @@ fn block_expr(b: Block) -> Expr {
     }
 }
 
-pub(super) fn has_attr(attrs: &[Attr], name: &str) -> bool {
-    attrs
-        .iter()
-        .any(|a| a.path.last().map(String::as_str) == Some(name))
-}
-
 /// The value of `#[path = ".."]`.
 pub(super) fn path_attr(attrs: &[Attr]) -> Option<&str> {
-    attrs.iter().find_map(|a| match &a.args {
-        AttrArgs::EqStr(value) if a.path == ["path"] => Some(value.as_str()),
-        _ => None,
-    })
+    let is_it = |a: &&Attr| a.path == ["path"];
+    attrs.iter().filter(is_it).find_map(|a| a.args.text())
 }
 
 /// The places before `end` of the attributes of `macro_rules!` items.

@@ -15,6 +15,7 @@ use super::bounds::{Gives, Signature as Lifted};
 use super::choose::Choice;
 use super::lives::{Cause, Flow, Life, Live, Lives, Origin, Slot, Why};
 use super::loans::{Held, Loan};
+use super::normal::Rest;
 use super::solve::Solved;
 use super::values::Signature;
 use crate::hash::HashMap;
@@ -89,6 +90,8 @@ pub(super) enum Told {
     Param(u32),
     /// It is the one for which the call borrows the closure.
     Call,
+    /// It is that of a borrow of what the closure owns.
+    Own,
 }
 
 /// What asks for the signature of a callee.
@@ -124,13 +127,13 @@ pub(super) struct Demand {
     pub is_returned: bool,
 }
 
-/// How a call uses the closure.
+/// How a call has the callee.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CalledBy {
-    /// It takes the closure.
+    /// It takes it.
     Value,
-    /// It borrows it, for this lifetime if that is known, and can do that again.
-    Borrow(Option<Life>),
+    /// It borrows it for this lifetime.
+    Borrow(Life),
 }
 
 /// The closure whose body is checked.
@@ -333,7 +336,7 @@ impl Borrows<'_, '_> {
             id,
             first_local: info.locals.start,
             captures,
-            fields,
+            fields: fields.clone(),
             call,
             general,
             expected,
@@ -346,12 +349,44 @@ impl Borrows<'_, '_> {
             params.push(self.slots(ty, Slot::Signature, &mut next));
         }
         let ret = self.slots(ret, Slot::Signature, &mut next);
+        if let Some(futures) = info.futures {
+            self.future_holds(futures, &params, ret);
+        }
+        // What the closure has captured outlives the borrow of a call, which no borrow of what
+        // the closure owns is longer than.
+        if let Some(call) = call {
+            self.know(call.captured, call.own);
+            for &field in &fields {
+                let live = self.live(field);
+                self.know_type(&live, call.captured);
+            }
+        }
+        for field in fields {
+            let live = self.live(field);
+            self.assume(&live);
+        }
         // Who calls the closure sees to it that these types are well-formed.
         for of in params.iter().chain([&ret]) {
             let live = self.live(*of);
             self.assume(&live);
         }
         Signature { params, ret }
+    }
+
+    /// The future of an async closure, which has the type `future`, begins with the arguments.
+    /// They have the types of the parameters there.
+    fn future_holds(&mut self, futures: Futures, params: &[Typed], future: Typed) {
+        self.lives.cause = Cause::always(self.cx.sema.defs.unnamed[futures.lent as usize].span);
+        let mut first = 0;
+        for param in params {
+            let lives = self.lives_of(param.lives).to_vec();
+            let next = first + lives.len();
+            if let Some(held) = self.lives_of(future.lives).get(first..next) {
+                let held = held.to_vec();
+                self.equate(param.ty, &lives, &held);
+            }
+            first = next;
+        }
     }
 
     /// The type of what a call of the closure gives, or of the output of the coroutine.
@@ -381,11 +416,11 @@ impl Borrows<'_, '_> {
     /// What tells the position `i` of a signature, which is in the result: a lifetime that
     /// everything outlives that outlives the result, and that outlives all that the result has to.
     /// Without one, the context can expect the result to have that of the parameter `expected`.
-    /// `general` is that of [`Inside`].
+    /// `general` is that of [`Inside`]. The first `params` positions are of parameters.
     fn told_by(
         order: &Order,
         choices: &[Deferred],
-        general: &[bool],
+        (general, params): (&[bool], u32),
         i: u32,
         expected: Option<u32>,
     ) -> Told {
@@ -403,9 +438,12 @@ impl Borrows<'_, '_> {
         let mut others: Vec<End> = above.iter().chain(&below).copied().collect();
         others.sort_unstable();
         others.dedup();
+        // That other lifetimes of the result outlive it is for the caller to show, for whom the
+        // type of the result is well-formed.
+        let is_of_result = |e: End| matches!(e, End::Of(Slot::Signature(k)) if k >= params);
         let tells = |e: End| {
             let own_below = order.outlived_by(e);
-            let mut longer = above.iter().filter(|&&a| a != e);
+            let mut longer = above.iter().filter(|&&a| a != e && !is_of_result(a));
             let mut shorter = below.iter().filter(|&&b| b != e);
             longer.all(|&a| order.outlived_by(a).contains(&e))
                 && shorter.all(|b| own_below.contains(b))
@@ -413,7 +451,8 @@ impl Borrows<'_, '_> {
         let told = others.into_iter().filter(|&e| e != own).find_map(|e| {
             let told = match e {
                 End::Of(Slot::Signature(k)) if *general.get(k as usize)? => Told::Param(k),
-                End::Of(Slot::Call | Slot::Own) => Told::Call,
+                End::Of(Slot::Call) => Told::Call,
+                End::Of(Slot::Own) => Told::Own,
                 _ => return None,
             };
             tells(e).then_some(told)
@@ -541,7 +580,7 @@ impl Borrows<'_, '_> {
         let order = self.order_of(&demands);
         let told = (params..all).map(|i| {
             let expected = i.checked_sub(unexpected).and_then(|k| expected[k as usize]);
-            Self::told_by(&order, &choices, &general, i, expected)
+            Self::told_by(&order, &choices, (&general, params), i, expected)
         });
         let told = told.collect();
         let scheme = Scheme {
@@ -595,6 +634,9 @@ impl Borrows<'_, '_> {
             End::Of(_) => None,
             End::Outer(life) => Some(*life),
         };
+        for field in self.captured_by(id, &value) {
+            self.demand_well_formed(&field);
+        }
         for d in &scheme.demands {
             if let (Some(longer), Some(shorter)) = (end(&d.longer), end(&d.shorter)) {
                 self.lives.cause.span = d.span;
@@ -626,6 +668,12 @@ impl Borrows<'_, '_> {
             return self.signature_by_type(id, value, (family, by));
         };
         let futures = self.futures_of(id);
+        let returned = scheme.ret?;
+        // Nothing that the call gives has a borrow of what the closure owns if the call takes it.
+        let is_taken = by == CalledBy::Value;
+        if is_taken {
+            self.lives.enter();
+        }
         let escape = scheme
             .demands
             .iter()
@@ -640,11 +688,12 @@ impl Borrows<'_, '_> {
             live
         };
         let params: Vec<Live> = scheme.params.iter().map(|&t| open(self, t)).collect();
-        let mut ret = open(self, scheme.ret?);
-        let call = match by {
-            CalledBy::Borrow(Some(life)) => life,
-            _ => self.lives.open(),
+        let mut ret = open(self, returned);
+        let (call, storage) = match by {
+            CalledBy::Borrow(life) => (life, life),
+            CalledBy::Value => (self.lives.open(), self.lives.any()),
         };
+        self.relate_captures(id, value, by, storage);
         if matches!(asks, Asks::Output | Asks::Bound(_)) {
             let first = own.len() - ret.lives.len();
             let of_type = &value.lives[value.lives.len() - ret.lives.len()..];
@@ -654,6 +703,7 @@ impl Borrows<'_, '_> {
                         Told::Type => of_type[i],
                         Told::Param(k) => own[*k as usize],
                         Told::Call => call,
+                        Told::Own => storage,
                     };
                 }
             }
@@ -662,7 +712,8 @@ impl Borrows<'_, '_> {
         let of = |end: &End| match end {
             End::Of(Slot::Signature(i)) => own[*i as usize],
             End::Of(Slot::Capture(i)) => value.lives.get(*i as usize).copied().unwrap_or(call),
-            End::Of(Slot::Call | Slot::Own) => call,
+            End::Of(Slot::Call) => call,
+            End::Of(Slot::Own) => storage,
             End::Outer(life) => *life,
         };
         let outer = self.lives.cause;
@@ -687,7 +738,34 @@ impl Borrows<'_, '_> {
             self.lives.one_of(c.of, reasons.collect());
         }
         self.lives.cause = outer;
+        if is_taken {
+            self.lives.leave();
+        }
         Some(self.with_future((id, value), (family, by), params, ret))
+    }
+
+    /// The captures in a value of the closure `id`, whose type has the lifetimes `lives`.
+    fn captured_by(&mut self, id: u32, lives: &[Life]) -> Vec<Live> {
+        let captures = capture::captures_of(self.cx, id);
+        let mut rest = Rest(lives);
+        let field = |c: &Capture| {
+            let ty = c.field_ty(&mut self.cx.sema.tys);
+            let lives = rest.take(self.count(ty)).to_vec();
+            Live { ty, lives }
+        };
+        captures.iter().map(field).collect()
+    }
+
+    /// Relates what `value`, a value of the closure `id`, has captured to a call. All of it
+    /// outlives the borrow of a call. If the call takes the closure, it outlives `storage`, which
+    /// stands for any borrow of what the closure owns.
+    fn relate_captures(&mut self, id: u32, value: &Live, by: CalledBy, storage: Life) {
+        for field in self.captured_by(id, &value.lives) {
+            match by {
+                CalledBy::Value => self.know_type(&field, storage),
+                CalledBy::Borrow(life) => self.type_outlives(&field, life),
+            }
+        }
     }
 
     /// The signature of a closure of which only the type is known: nothing makes it.

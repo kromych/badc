@@ -182,6 +182,16 @@ pub(crate) enum CtorKind {
     Named,
 }
 
+impl CtorKind {
+    pub fn noun(self) -> &'static str {
+        match self {
+            CtorKind::Unit => "unit",
+            CtorKind::Tuple => "tuple",
+            CtorKind::Named => "struct",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct FieldInfo {
     pub name: Symbol,
@@ -196,6 +206,8 @@ pub(crate) struct VariantInfo {
     pub name: Symbol,
     pub ctor: CtorKind,
     pub fields: Vec<FieldInfo>,
+    /// `#[non_exhaustive]`, which a struct has itself: other crates cannot rely on the fields.
+    pub is_open: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -216,6 +228,13 @@ impl AdtKind {
             AdtKind::Foreign => "extern type",
         }
     }
+
+    pub fn noun_of_variant(self) -> &'static str {
+        match self {
+            AdtKind::Enum => "variant",
+            _ => self.noun(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -224,7 +243,7 @@ pub(crate) struct AdtInfo {
     pub mod_id: usize,
     pub generics: Rc<Generics>,
     pub variants: Vec<VariantInfo>,
-    /// `#[non_exhaustive]`: other crates cannot rely on the fields or the variants.
+    /// `#[non_exhaustive]`: other crates cannot rely on the variants of an enum.
     pub is_open: bool,
 }
 
@@ -1193,21 +1212,16 @@ impl Sema {
         Ok(out)
     }
 
-    fn impl_info(
-        &mut self,
-        mod_id: usize,
-        block: &ImplBlock,
-        tid: Option<TraitId>,
-    ) -> Res<Rc<ImplInfo>> {
-        let tid = match (tid, &block.trait_path) {
-            (None, Some((path, _))) => {
+    fn impl_info(&mut self, mod_id: usize, block: &ImplBlock) -> Res<Rc<ImplInfo>> {
+        let tid = match &block.trait_path {
+            Some((path, _)) => {
                 let scope = Scope {
                     mod_id,
                     ..Scope::default()
                 };
                 Some(Lower::new(self, &Rc::new(scope)).trait_id(path, block.trait_span)?)
             }
-            _ => tid,
+            None => None,
         };
         let bounds = BoundDecls {
             mod_id,
@@ -1259,12 +1273,12 @@ impl Sema {
     /// The header of the trait impl `idx`.
     pub(crate) fn trait_impl(&mut self, idx: usize) -> Res<Rc<ImplInfo>> {
         let tpl = &self.trait_impls[idx];
-        let (mod_id, tid, block) = (tpl.mod_id, tpl.trait_id, Rc::clone(&tpl.block));
+        let (mod_id, block) = (tpl.mod_id, Rc::clone(&tpl.block));
         self.query(
             |s| &mut s.defs.trait_impls,
             idx,
             |_| impl_cycle(&block),
-            |s| s.impl_info(mod_id, &block, tid),
+            |s| s.impl_info(mod_id, &block),
         )
     }
 
@@ -1276,7 +1290,7 @@ impl Sema {
             |s| &mut s.defs.inherent_impls,
             idx,
             |_| impl_cycle(&block),
-            |s| s.impl_info(mod_id, &block, None),
+            |s| s.impl_info(mod_id, &block),
         )
     }
 
@@ -1561,6 +1575,7 @@ impl Sema {
             GenericTypeKind::Foreign => AdtKind::Foreign,
             GenericTypeKind::Alias { .. } => return Err(no_item()),
         };
+        let is_open = self.non_exhaustive.contains(&id);
         let mut variants = Vec::new();
         for v in decl.variants() {
             let mut fields = Vec::with_capacity(v.fields.len());
@@ -1579,6 +1594,10 @@ impl Sema {
                 name: self.tys.symbol(v.name),
                 ctor: v.ctor,
                 fields,
+                is_open: match kind {
+                    AdtKind::Enum => has_attr(v.attrs, "non_exhaustive"),
+                    _ => is_open,
+                },
             });
         }
         Ok(AdtInfo {
@@ -1586,7 +1605,7 @@ impl Sema {
             mod_id: decl.mod_id,
             generics: Rc::clone(&scope.generics),
             variants,
-            is_open: self.non_exhaustive.contains(&id),
+            is_open,
         })
     }
 }

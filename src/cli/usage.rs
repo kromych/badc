@@ -1014,6 +1014,9 @@ Rust options (the `rust` feature; `.rs` inputs are Rust sources):
                            `catch_unwind` (default) or ends the program.
   --rust-optimize-macros   Build procedural macros with -O. They take longer
                            to build, once, and less time to run.
+  --rust-runs-macros-of <crate>
+                           The program calls the functions of a procedural
+                           macro crate (for the programs that badc builds).
   --rust-test              Synthesize a `main` that runs every `#[test]`
                            function.
   --cfg <flag|k=v>         Set a custom `#[cfg(...)]` / `cfg!(...)` predicate.

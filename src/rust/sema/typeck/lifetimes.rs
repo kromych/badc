@@ -9,6 +9,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use super::super::TraitId;
 use super::super::generics::GenericTypeId;
 use super::defs::{BoundDecls, Def, Res, Scope};
 use super::lower::{Declared, Generic, Given, Lower};
@@ -219,6 +220,34 @@ pub(super) enum ObjectBound {
     Unclear,
     /// The trait tells it.
     OfTrait,
+}
+
+/// The bound of an object type that is an argument for a parameter with these `bounds`, in terms
+/// of the lifetimes `params` for which `given` has arguments.
+fn object_bound<'b>(
+    bounds: impl Iterator<Item = &'b Bound>,
+    params: &[LifetimeParam],
+    given: impl Fn(usize) -> Option<Found>,
+) -> ObjectBound {
+    let mut found: Vec<Found> = Vec::new();
+    for b in bounds {
+        let Bound::Outlives(l) = b else {
+            continue;
+        };
+        let bound = match &l.name {
+            LifetimeName::Static => Some(Found::Static),
+            name => {
+                let i = params.iter().position(|p| p.lifetime.name == *name);
+                i.and_then(&given)
+            }
+        };
+        found.extend(bound.filter(|b| !found.contains(b)));
+    }
+    match found[..] {
+        [] => ObjectBound::OfTrait,
+        [one] => ObjectBound::Is(one),
+        _ => ObjectBound::Unclear,
+    }
 }
 
 /// The rules that hold in a part of a declaration.
@@ -740,31 +769,27 @@ impl Lower<'_> {
         let clause = clause.filter(|w| w.ty.as_ident() == Some(&p.name));
         let bounds = p.bounds.iter().chain(clause.flat_map(|w| &w.bounds));
         let params = &declared.generics.lifetimes;
-        let mut found: Vec<Found> = Vec::new();
-        for b in bounds {
-            let Bound::Outlives(l) = b else {
-                continue;
-            };
-            let bound = match &l.name {
-                LifetimeName::Static => Some(Found::Static),
-                name => {
-                    let i = params.iter().position(|p| p.lifetime.name == *name);
-                    i.and_then(|i| lifetimes.get(i).copied())
-                }
-            };
-            found.extend(bound.filter(|b| !found.contains(b)));
-        }
-        let object = match found[..] {
-            [] => ObjectBound::OfTrait,
-            [one] => ObjectBound::Is(one),
-            _ => ObjectBound::Unclear,
-        };
+        let object = object_bound(bounds, params, |i| lifetimes.get(i).copied());
         Some(core::mem::replace(&mut n.rules.object, object))
     }
 
-    /// Enters the type before the trait in a path. No type contains it, so that the traits of an
-    /// object there tell its bound (Reference, `lifetime-elision.trait-object`).
-    pub(super) fn enter_self(&mut self) -> Outside {
+    /// Enters the type before the trait `id` in a path, which has the arguments `given`. The
+    /// bounds of `Self` are those of a parameter.
+    pub(super) fn enter_self(&mut self, id: TraitId, given: &GenericArgs) -> Outside {
+        let decl = Rc::clone(&self.sema.traits[id.0 as usize].decl);
+        let n = self.notes.as_mut()?;
+        let lifetime = |i: usize| match &given.lifetimes().get(i)?.name {
+            LifetimeName::Static => Some(Found::Static),
+            LifetimeName::Named(name) => n.find(self.sema.tys.find_symbol(name)?),
+            LifetimeName::Anonymous => None,
+        };
+        let bounds = decl.self_bounds().map(|(_, bound)| bound);
+        let object = object_bound(bounds, &decl.generics.lifetimes, lifetime);
+        Some(core::mem::replace(&mut n.rules.object, object))
+    }
+
+    /// Enters the bounds of an `impl Trait` type, in which no type is around that of an object.
+    pub(super) fn enter_bounds(&mut self) -> Outside {
         let rules = &mut self.notes.as_mut()?.rules;
         Some(core::mem::replace(&mut rules.object, ObjectBound::OfTrait))
     }

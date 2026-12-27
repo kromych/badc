@@ -12,10 +12,21 @@ use super::super::positions::{Part, Variance, nested};
 use super::super::select::{ASYNC_FN_MUT, ASYNC_FN_ONCE, Answer, Selection, is_async_call};
 use super::super::ty::*;
 use super::Borrows;
-use super::bounds::{Fact, Given, Known, Needs};
+use super::bounds::{Fact, Given, Known, Need, Needs};
 use super::closures::{Asks, CalledBy};
 use super::lives::{Life, Live};
 use crate::rust::ast::{Family, ItemKind};
+
+/// Whether the normal form of a type is for what is assumed about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Assumed {
+    /// It is for a proof, which demands what the normal form needs.
+    No,
+    /// It is, and what is known has told it so far.
+    Told,
+    /// It is, and something else would be needed to tell it.
+    Open,
+}
 
 /// The parts of a list of lifetimes, one after the other.
 pub(super) struct Rest<'l>(pub &'l [Life]);
@@ -34,7 +45,7 @@ impl Borrows<'_, '_> {
         if !self.cx.sema.tys.has(live.ty, HAS_PROJ | HAS_OPAQUE) {
             return live;
         }
-        if live.lives.is_empty() {
+        if live.lives.is_empty() || self.assumed != Assumed::No {
             return self.normal_form(live);
         }
         let key = (self.context(), live);
@@ -44,6 +55,16 @@ impl Borrows<'_, '_> {
         let normal = self.normal_form(key.1.clone());
         self.done.normal.insert(key, normal.clone());
         normal
+    }
+
+    /// The normal form of a type that is taken as well-formed, if what is known tells it. A bound
+    /// in scope for other lifetimes says nothing about the type: whoever calls the function shows
+    /// that the type is well-formed, and not that the lifetimes are the same.
+    pub(super) fn assumed_form(&mut self, live: &Live) -> Option<Live> {
+        let outer = core::mem::replace(&mut self.assumed, Assumed::Told);
+        let normal = self.normalized(live.clone());
+        let found = core::mem::replace(&mut self.assumed, outer);
+        (found == Assumed::Told).then_some(normal)
     }
 
     /// The normal form of `ty` without lifetimes.
@@ -162,10 +183,8 @@ impl Borrows<'_, '_> {
             false => Family::Plain,
         };
         // The lifetime for which the call borrows the callee is the last one.
-        let by = match tid {
-            ASYNC_FN_MUT => CalledBy::Borrow(lives.last().copied()),
-            _ => CalledBy::Value,
-        };
+        let life = lives.last().filter(|_| tid == ASYNC_FN_MUT);
+        let by = life.map_or(CalledBy::Value, |l| CalledBy::Borrow(*l));
         let sig = self.signature(&callee, family, Asks::Output, by)?;
         if let Some(TyKind::Tuple(ts)) = args.get(1).and_then(Arg::ty).map(|t| self.cx.kind(t)) {
             for (&t, param) in ts.iter().zip(&sig.params) {
@@ -183,10 +202,7 @@ impl Borrows<'_, '_> {
     pub(super) fn future_of_call(&mut self, callee: &Live, params: &[Live], by: CalledBy) -> Live {
         let (tid, name, own) = match by {
             CalledBy::Value => (ASYNC_FN_ONCE, "CallOnceFuture", None),
-            CalledBy::Borrow(life) => {
-                let life = life.unwrap_or_else(|| self.lives.open());
-                (ASYNC_FN_MUT, "CallRefFuture", Some(life))
-            }
+            CalledBy::Borrow(life) => (ASYNC_FN_MUT, "CallRefFuture", Some(life)),
         };
         let tys = &mut self.cx.sema.tys;
         let types = tys.tuple(params.iter().map(|p| p.ty).collect());
@@ -352,6 +368,7 @@ impl Borrows<'_, '_> {
         };
         let own_ty = self.normalized(own_ty);
         let (normal, own_lives) = self.normalized_args(tid, args, lives);
+        let mut is_left_out = false;
         for k in self.known_of(&own_ty) {
             let is_it = |s: &Self, k: &Fact, of: &[Arg]| match k.bound.pred {
                 Pred::Proj(q, _) => matches!(s.cx.kind(q), TyKind::Proj(t, n, a)
@@ -374,29 +391,31 @@ impl Borrows<'_, '_> {
             let Pred::Proj(q, ty) = known.bound.pred else {
                 continue;
             };
-            let first = match own_lives.len() == self.count(q) {
-                true => &own_lives[..],
-                false => &[],
-            };
+            let is_whole = own_lives.len() == self.count(q);
+            let first = if is_whole { &own_lives[..] } else { &[] };
+            // What the bound itself needs follows from the type being well-formed.
             let lives = self.use_fact(&known, first);
             let (of_proj, of_type) = lives.split_at(self.count(q));
-            if of_proj.len() == own_lives.len() {
+            let is_sure = is_whole && self.are_known_equal(q, of_proj, &own_lives);
+            if self.assumed != Assumed::No && !is_sure {
+                is_left_out = true;
+                continue;
+            }
+            if is_whole {
                 self.equate(q, of_proj, &own_lives);
             }
             let lives = of_type.to_vec();
             return Some(self.normalized(Live { ty, lives }));
+        }
+        if is_left_out {
+            self.assumed = Assumed::Open;
+            return None;
         }
         let count = self.cx.sema.trait_info(tid).ok()?.generics.params.len();
         let tr = TraitRef {
             trait_id: tid,
             args: normal[..count].into(),
         };
-        let own = self.cx.sema.traits[tid.0 as usize]
-            .decl
-            .generics
-            .lifetimes
-            .len();
-        let of_trait = own_lives[..self.count_all(&normal[..count]) + own].to_vec();
         let selection = self.cx.probe(|cx| match cx.select(&tr, 0) {
             Answer::Yes(s) => Some(s),
             _ => None,
@@ -409,6 +428,24 @@ impl Borrows<'_, '_> {
                 _ => None,
             };
         };
+        self.type_by_impl(idx, (tid, name, &normal), &own_lives)
+    }
+
+    /// The type that the impl `idx` gives the projection with these arguments and lifetimes.
+    pub(super) fn type_by_impl(
+        &mut self,
+        idx: usize,
+        (tid, name, args): (TraitId, Symbol, &[Arg]),
+        lives: &[Life],
+    ) -> Option<Live> {
+        let count = self.cx.sema.trait_info(tid).ok()?.generics.params.len();
+        let tr = TraitRef {
+            trait_id: tid,
+            args: args[..count].into(),
+        };
+        let generics = &self.cx.sema.traits[tid.0 as usize].decl.generics;
+        let own = generics.lifetimes.len();
+        let of_trait = lives[..self.count_all(&args[..count]) + own].to_vec();
         let (mut impl_args, mut given) = self.by_impl(idx, &tr, &of_trait)?;
         let block = Rc::clone(&self.cx.sema.trait_impls[idx].block);
         let name = String::from(self.cx.sema.tys.name(name));
@@ -420,24 +457,34 @@ impl Borrows<'_, '_> {
             let symbol = self.cx.sema.tys.symbol(&name);
             let default = self.cx.sema.assoc_default(tid, symbol);
             let default = self.ok(default)??;
-            let given = self.given_to_projection(tid, &normal, &own_lives);
-            return Some(self.instance(&default, &normal, &given));
+            let given = self.given_to_projection(tid, args, lives);
+            return Some(self.instance(&default, args, &given));
         };
         let def = self.cx.sema.def_id(Def::ImplItem(idx, item as u32));
         let output = self.cx.sema.def_lifetimes(def);
         let output = self.ok(output)?;
         // The arguments of the associated type itself come last.
-        let own_args = &normal[count..];
+        let own_args = &args[count..];
         let own = output.params.len() - output.parent;
         // It is an error of the impl if its type has more lifetimes than that of the trait.
-        let first = own_lives
-            .len()
-            .checked_sub(own + self.count_all(own_args))?;
-        let mut rest = Rest(&own_lives[first..]);
+        let first = lives.len().checked_sub(own + self.count_all(own_args))?;
+        let mut rest = Rest(&lives[first..]);
         given.lifetimes.extend_from_slice(rest.take(own));
         given.args.extend(self.split(own_args, rest.0));
         impl_args.extend_from_slice(own_args);
         Some(self.instance(&output.output, &impl_args, &given))
+    }
+
+    /// Whether the declarations tell that the lifetimes `a` and `b` of the type `ty` are the same
+    /// wherever that matters.
+    fn are_known_equal(&mut self, ty: Ty, a: &[Life], b: &[Life]) -> bool {
+        let shape = self.shape(ty);
+        let mut pairs = a.iter().zip(b).zip(&shape.positions);
+        pairs.all(|((&a, &b), place)| {
+            a == b
+                || place.variance == Variance::Independent
+                || !a.is_bound() && !b.is_bound() && self.is_known(a, b) && self.is_known(b, a)
+        })
     }
 
     pub(super) fn count_all(&mut self, args: &[Arg]) -> usize {
@@ -498,26 +545,112 @@ impl Borrows<'_, '_> {
     pub(super) fn bounds_of_object(&mut self, live: &Live, d: &DynTy, is_type: bool) -> Vec<Fact> {
         let of_trait = &live.lives[..live.lives.len() - 1];
         let known = self.bounds_with_self(live, d, of_trait).into_iter();
-        let mut known: Vec<Fact> = known.map(|k| self.stated(k)).collect();
+        let known: Vec<Fact> = known.map(|k| self.stated(k)).collect();
+        let count = known.len();
+        let mut known = self.with_supertraits(known);
         // It has its trait for those lifetimes with which its associated types are well-formed
         // as well.
-        let outlives = known.iter().flat_map(|k| k.needs.outlives.iter().cloned());
-        let mut needs = Needs {
-            outlives: outlives.collect(),
-            stated: Vec::new(),
-        };
+        let own = known[..count].iter();
+        let mut outlives: Vec<Need> = own.flat_map(|k| k.needs.outlives.iter().cloned()).collect();
+        let bounds: Vec<Known> = known.iter().map(|k| k.bound.clone()).collect();
         if is_type {
-            for Fact { bound, .. } in &known {
-                match &bound.pred {
-                    Pred::Trait(_) => needs.outlives.extend(self.demands_on_self(bound)),
-                    Pred::Proj(..) => needs.stated.push(bound.clone()),
-                    Pred::Fn(_) => {}
+            for bound in &bounds[..count] {
+                outlives.extend(self.demands_on_self(bound));
+            }
+            outlives.extend(self.agreements(&bounds));
+        }
+        let states_type = bounds.iter().any(|k| matches!(k.pred, Pred::Proj(..)));
+        let mut of_traits: Vec<(Option<TraitRef>, Rc<Needs>)> = Vec::new();
+        for fact in &mut known {
+            let of = match is_type && states_type {
+                true => self.trait_of(&fact.bound.pred),
+                false => None,
+            };
+            if let Some((_, needs)) = of_traits.iter().find(|(t, _)| *t == of) {
+                fact.needs = Rc::clone(needs);
+                continue;
+            }
+            let stated = of.as_ref().map(|tr| self.stated_for(tr, &bounds));
+            fact.needs = Rc::new(Needs {
+                outlives: outlives.clone(),
+                stated: stated.unwrap_or_default(),
+            });
+            of_traits.push((of, Rc::clone(&fact.needs)));
+        }
+        known
+    }
+
+    /// The trait that the bound is of, or that of the associated type.
+    fn trait_of(&mut self, pred: &Pred) -> Option<TraitRef> {
+        let proj = match pred {
+            Pred::Trait(tr) => return Some(tr.clone()),
+            Pred::Proj(proj, _) => *proj,
+            Pred::Fn(_) => return None,
+        };
+        let TyKind::Proj(trait_id, _, args) = self.cx.kind(proj) else {
+            return None;
+        };
+        let count = self
+            .cx
+            .sema
+            .trait_info(trait_id)
+            .ok()?
+            .generics
+            .params
+            .len();
+        let args = args[..count].into();
+        Some(TraitRef { trait_id, args })
+    }
+
+    /// What of the `bounds` of an object type tells what has to hold for it to have the trait of
+    /// `tr`: the types that it states for this trait and its supertraits, and those of the traits
+    /// that have clauses about them.
+    fn stated_for(&mut self, tr: &TraitRef, bounds: &[Known]) -> Vec<Known> {
+        let mut reached = alloc::vec![Pred::Trait(tr.clone())];
+        self.cx.elaborate(&mut reached);
+        let mut out = Vec::new();
+        for k in bounds {
+            let is_wanted = match &k.pred {
+                Pred::Trait(t) => {
+                    t.self_ty() == tr.self_ty() && self.has_clauses_about_types(t.trait_id)
                 }
+                _ => true,
+            };
+            let of = self.trait_of(&k.pred).map(Pred::Trait);
+            if is_wanted && of.is_some_and(|of| reached.contains(&of)) {
+                out.push(k.clone());
             }
         }
-        let needs = Rc::new(needs);
-        known.iter_mut().for_each(|k| k.needs = Rc::clone(&needs));
-        self.with_supertraits(known)
+        out
+    }
+
+    /// What has to hold for no two of the types that an object type states to contradict one
+    /// another: those for one projection are the same if the lifetimes of the projection are.
+    fn agreements(&mut self, stated: &[Known]) -> Vec<Need> {
+        let mut out = Vec::new();
+        for (i, a) in stated.iter().enumerate() {
+            let Pred::Proj(p, _) = a.pred else {
+                continue;
+            };
+            let of_proj = self.count(p);
+            for b in stated[..i].iter().filter(|b| b.pred == a.pred) {
+                let lives = || a.lives.iter().copied().zip(b.lives.iter().copied());
+                // The lifetimes that are one then.
+                let mut classes: Vec<Vec<Life>> = Vec::new();
+                for (x, y) in lives().take(of_proj) {
+                    let has = |c: &Vec<Life>| c.contains(&x) || c.contains(&y);
+                    let (joined, others): (Vec<_>, Vec<_>) = classes.into_iter().partition(has);
+                    classes = others;
+                    classes.push(joined.into_iter().flatten().chain([x, y]).collect());
+                }
+                let is_one = |(x, y): (Life, Life)| {
+                    x == y || classes.iter().any(|c| c.contains(&x) && c.contains(&y))
+                };
+                let others = lives().skip(of_proj).filter(|&pair| !is_one(pair));
+                out.extend(others.flat_map(|(x, y)| Need::equal(x, y)));
+            }
+        }
+        out
     }
 
     /// The parameters of a trait and of its associated type for the projection with `lives`.

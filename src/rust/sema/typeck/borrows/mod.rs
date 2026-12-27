@@ -31,6 +31,7 @@ use core::ops::Range;
 
 use crate::hash::{HashMap, HashSet};
 
+use self::normal::Assumed;
 use super::body::{BodyDecl, BodyTypes, LocalId};
 use super::declared::{DefLifetimes, ImplId};
 use super::defs::{Def, DefId, Res, Scope};
@@ -107,6 +108,8 @@ pub(super) struct Borrows<'u, 'a> {
     types: Vec<Life>,
     /// The declarations tell that each lifetime outlives these.
     outlived: HashMap<Life, Vec<Life>>,
+    /// What normal forms are for.
+    assumed: Assumed,
     /// They tell that the types outlive these lifetimes, which are associated types or
     /// `impl Trait` types.
     aliases: Vec<(Live, Life)>,
@@ -233,6 +236,7 @@ impl<'u, 'a> Borrows<'u, 'a> {
             premises: Vec::new(),
             types: Vec::new(),
             outlived: HashMap::default(),
+            assumed: Assumed::No,
             aliases: Vec::new(),
             universal: 1,
             def,
@@ -357,7 +361,9 @@ impl<'u, 'a> Borrows<'u, 'a> {
                 continue;
             }
             let first = self.lives.flows.len();
-            let mut live = self.normalized(written.clone());
+            let Some(mut live) = self.assumed_form(&written) else {
+                continue;
+            };
             if live != written {
                 for life in &mut live.lives {
                     *life = self.lives.told(*life, first, self.universal as usize);

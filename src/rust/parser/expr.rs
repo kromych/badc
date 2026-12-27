@@ -16,11 +16,13 @@ use super::scan::scan_items;
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::macro_names::Local;
-use crate::rust::span::Span;
+use crate::rust::span::{Edition, Span};
 use crate::rust::token::{Delim, FragGroup, Kw, TokenKind};
 
 /// The precedence of the comparison operators, of which none can follow another one.
 const COMPARISON: u8 = 5;
+
+const OR_IN_CHAIN: &str = "`||` operators are not supported in let chain conditions";
 
 /// The statements of a block and, apart from them, the items that it declares.
 #[derive(Default)]
@@ -403,30 +405,75 @@ impl<'a> Parser<'a> {
 
     /// An expression up to an operator that binds less than `min_prec`.
     fn parse_operand(&mut self, min_prec: u8, allow_struct: bool) -> Result<Expr, RustError> {
-        // `let <pat> = <expr>` expression (valid in `if`/`while` let-chains and match guards).
-        if self.at_kw(Kw::Let) {
-            let start = self.advance();
-            let (pat, bound) = self.parse_binding_pat()?;
-            self.expect(&TokenKind::Eq)?;
-            let scrutinee = self.parse_pratt(COMPARISON, allow_struct)?;
-            // The variables are in scope up to the end of the `if`, `while`, or match arm.
-            self.declare(bound);
-            let span = start.merge(scrutinee.span);
-            let lhs = Expr {
-                kind: ExprKind::Let {
-                    pat: Box::new(pat),
-                    scrutinee: Box::new(scrutinee),
-                },
-                span,
-            };
-            return self.parse_pratt_rhs(lhs, min_prec, allow_struct);
-        }
         if self.at(&TokenKind::DotDot) || self.at(&TokenKind::DotDotEq) {
             return self.parse_range_to(allow_struct);
         }
 
         let lhs = self.parse_prefix_expr(allow_struct)?;
         self.parse_pratt_rhs(lhs, min_prec, allow_struct)
+    }
+
+    /// The condition of an `if`, a `while`, or a match arm: an expression, or a chain of
+    /// expressions and `let`s (Reference, `expr.if.chains`). `head` is the `if` or `while`.
+    fn parse_condition(
+        &mut self,
+        head: Option<Span>,
+        allow_struct: bool,
+    ) -> Result<Expr, RustError> {
+        let mut found: Option<Expr> = None;
+        let mut first_let: Option<Span> = None;
+        loop {
+            let operand = match self.at_kw(Kw::Let) {
+                true => self.nested(|p| p.parse_let(allow_struct))?,
+                false => self.parse_pratt(COMPARISON, allow_struct)?,
+            };
+            if let ExprKind::Let { .. } = operand.kind {
+                first_let = first_let.or(Some(operand.span));
+            }
+            found = Some(match found {
+                Some(lhs) => {
+                    self.wrap(lhs.span)?;
+                    let span = lhs.span.merge(operand.span);
+                    let (lhs, rhs) = (Box::new(lhs), Box::new(operand));
+                    let op = BinOpKind::LogAnd;
+                    let kind = ExprKind::Binary { op, lhs, rhs };
+                    Expr { kind, span }
+                }
+                None => operand,
+            });
+            if !self.eat(&TokenKind::AndAnd) {
+                break;
+            }
+        }
+        let Some(found) = found else {
+            return self.parse_pratt(1, allow_struct);
+        };
+        let Some(at) = first_let else {
+            return self.parse_pratt_rhs(found, 1, allow_struct);
+        };
+        if self.at(&TokenKind::OrOr) {
+            return Err(RustError::new(Phase::Parse, self.cur().span, OR_IN_CHAIN));
+        }
+        let is_chain = !matches!(found.kind, ExprKind::Let { .. });
+        if is_chain && head.is_some_and(|head| head.edition() < Edition::E2024) {
+            let message = "let chains are only allowed in Rust 2024 or later";
+            return Err(RustError::new(Phase::Parse, at, message));
+        }
+        Ok(found)
+    }
+
+    /// `let pattern = scrutinee` in a condition.
+    fn parse_let(&mut self, allow_struct: bool) -> Result<Expr, RustError> {
+        let start = self.expect_kw(Kw::Let)?;
+        let (pat, bound) = self.parse_binding_pat()?;
+        self.expect(&TokenKind::Eq)?;
+        let scrutinee = self.parse_pratt(COMPARISON, allow_struct)?;
+        // The variables are in scope up to the end of the `if`, `while`, or match arm.
+        self.declare(bound);
+        let span = start.merge(scrutinee.span);
+        let (pat, scrutinee) = (Box::new(pat), Box::new(scrutinee));
+        let kind = ExprKind::Let { pat, scrutinee };
+        Ok(Expr { kind, span })
     }
 
     /// `..`, `..end`, or `..=end`.
@@ -551,7 +598,11 @@ impl<'a> Parser<'a> {
                 let message = "comparison operators cannot be chained";
                 return Err(RustError::new(Phase::Parse, first, message));
             }
-            last = Some((prec, self.advance()));
+            let op_span = self.advance();
+            last = Some((prec, op_span));
+            if op == BinOpKind::LogOr && self.at_kw(Kw::Let) {
+                return Err(RustError::new(Phase::Parse, op_span, OR_IN_CHAIN));
+            }
             let rhs = self.parse_pratt(prec + 1, allow_struct)?;
             let span = lhs.span.merge(rhs.span);
             lhs = Expr {
@@ -832,10 +883,7 @@ impl<'a> Parser<'a> {
         }
         let attrs = self.parse_outer_attrs()?;
         if !self.is_enabled(&attrs)? {
-            let outer = core::mem::replace(&mut self.skip_macros, true);
-            let skipped = self.parse_expr();
-            self.skip_macros = outer;
-            return skipped.map(|_| None);
+            return self.without_macros(Self::parse_expr).map(|_| None);
         }
         if !self.skip_macros && self.at_macro_call() {
             let save = self.cursor.mark();
@@ -885,6 +933,10 @@ impl<'a> Parser<'a> {
 
         if self.at(&TokenKind::FragOpen(FragGroup::Ty)) {
             return Err(self.misplaced_type("expression"));
+        }
+        if self.at_kw(Kw::Let) {
+            let message = "expected expression, found `let` statement";
+            return Err(RustError::new(Phase::Parse, start, message));
         }
 
         // Optional outer attributes on expressions (e.g. `#[allow(...)] { ... }`).
@@ -1406,7 +1458,7 @@ impl<'a> Parser<'a> {
     fn parse_if_expr(&mut self) -> Result<Expr, RustError> {
         let start = self.expect_kw(Kw::If)?;
         let outer = self.place.text.clone();
-        let cond = self.parse_expr_no_struct()?;
+        let cond = self.parse_condition(Some(start), false)?;
         let then_blk = self.parse_branch()?;
         self.place.text = outer;
         let else_expr = match self.eat_kw(Kw::Else) {
@@ -1456,7 +1508,7 @@ impl<'a> Parser<'a> {
     fn parse_while_expr(&mut self, label: Option<String>, start: Span) -> Result<Expr, RustError> {
         self.expect_kw(Kw::While)?;
         let outer = self.place.text.clone();
-        let cond = self.parse_expr_no_struct()?;
+        let cond = self.parse_condition(Some(start), false)?;
         let body = self.parse_block()?;
         self.place.text = outer;
         let kind = match cond.kind {
@@ -1514,7 +1566,7 @@ impl<'a> Parser<'a> {
                 let (pat, bound) = self.parse_binding_pat()?;
                 self.declare(bound);
                 let guard = if self.eat_kw(Kw::If) {
-                    Some(self.parse_expr()?)
+                    Some(self.parse_condition(None, true)?)
                 } else {
                     None
                 };

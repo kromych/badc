@@ -31,15 +31,9 @@ impl Mark {
         let Some(attr) = attrs.iter().find(|a| a.path == [name]) else {
             return Mark::No;
         };
-        let text = match &attr.args {
-            AttrArgs::EqStr(text) => Some(text),
-            AttrArgs::List(list) => list.iter().find_map(|m| match m {
-                AttrMeta::NameValue { key: k, val } if k == key => Some(val),
-                _ => None,
-            }),
-            _ => None,
-        };
-        text.map_or(Mark::Yes, |text| Mark::Text(text.clone()))
+        let own = attr.args.text().map(String::from);
+        let text = own.or_else(|| attr.args.value_of(key));
+        text.map_or(Mark::Yes, Mark::Text)
     }
 
     /// The value of the enum `ty` of the library, which has a variant for each case.

@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 
 use super::declare::Role;
 use super::generics::*;
-use super::resolve::{extract_link_attrs, extract_link_lib_and_kind, has_attr};
+use super::resolve::{extract_link_attrs, extract_link_lib_and_kind};
 use super::scope::{TypeName, ValueName};
 use super::typeck::defs::Def;
 use super::{ExternFnSig, ImplOf, ModuleScope, PendingGlobalAsm, PendingImpl, Sema};

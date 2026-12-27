@@ -362,3 +362,29 @@ Pair { a: 21, b: 0.75 } Large { n: [14, 3, 2, 21] }
 Pair { a: 21, b: 0.75 } Large { n: [14, 3, 2, 21] }
 19.5 Large { n: [1, 2, 3, 4] }
 42 42
+== operands of assembly are evaluated from left to right
+use std::arch::asm;
+#[repr(C)]
+struct Blob { small: [u64; 1], filler: [u64; 7], canary: u64 }
+fn main() {
+    let mut buf = [0u64; 16];
+    let mut blob = Blob { small: [0], filler: [0; 7], canary: 5 };
+    let mut s: &mut [u64] = &mut buf[..];
+    let i = 8usize;
+    unsafe {
+        asm!(
+            "mov {dst}, {val}",
+            "/* {set} */",
+            dst = out(reg) (*s)[i],
+            val = in(reg) 7u64,
+            set = in(reg) { s = &mut blob.small[..]; 0u64 },
+        );
+    }
+    println!("{} {} {}", blob.canary, blob.small[0], buf[8]);
+    let (mut x, y) = (3u64, 0u64);
+    unsafe { asm!("/* {a} {b} */", a = inout(reg) x, b = in(reg) { x = 100; y }) };
+    println!("{x}");
+}
+-- prints unlike rustc
+5 0 7
+3

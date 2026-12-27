@@ -3,7 +3,6 @@
 
 use alloc::vec::Vec;
 
-use super::super::resolve::has_attr;
 use super::body::*;
 use super::borrows::Borrows;
 use super::defs::{AdtKind, Def, DefId};

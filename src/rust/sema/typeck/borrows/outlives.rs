@@ -63,7 +63,14 @@ impl Borrows<'_, '_> {
             Longest::Lifetime(l) => self.know(l, shorter),
             Longest::Param(p) => self.know(self.types[p as usize], shorter),
             Longest::Alias(ty, lives) => {
-                let live = self.normalized(Live { ty, lives });
+                let of = Live { ty, lives };
+                let Some(mut live) = self.assumed_form(&of) else {
+                    return self.aliases.push((of, shorter));
+                };
+                // The bounds of an impl can say which lifetimes the type has.
+                for life in &mut live.lives {
+                    *life = self.lives.told(*life, 0, self.universal as usize);
+                }
                 match self.cx.kind(live.ty) {
                     TyKind::Proj(..) | TyKind::Opaque(..) => self.aliases.push((live, shorter)),
                     _ => self.know_type(&live, shorter),

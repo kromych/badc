@@ -806,23 +806,19 @@ fn is_informational_attr(a: &Attr) -> bool {
     )
 }
 
-fn strip_struct_kind_attrs(kind: &mut StructKind) {
+/// Drops the attributes that have no effect after parsing.
+fn strip(attrs: &mut Vec<Attr>) {
+    attrs.retain(|a| !is_informational_attr(a));
+    if attrs.is_empty() {
+        *attrs = Vec::new();
+    }
+}
+
+fn strip_fields(kind: &mut StructKind) {
     match kind {
         StructKind::Unit => {}
-        StructKind::Tuple(fs) => {
-            for f in fs {
-                if !f.attrs.is_empty() {
-                    f.attrs = Vec::new();
-                }
-            }
-        }
-        StructKind::Named(fs) => {
-            for f in fs {
-                if !f.attrs.is_empty() {
-                    f.attrs = Vec::new();
-                }
-            }
-        }
+        StructKind::Tuple(fields) => fields.iter_mut().for_each(|f| strip(&mut f.attrs)),
+        StructKind::Named(fields) => fields.iter_mut().for_each(|f| strip(&mut f.attrs)),
     }
 }
 
@@ -851,25 +847,20 @@ fn parse_library(
 fn strip_informational_attrs(items: &mut [Item]) {
     for item in items {
         BlockItems::visit_mut(&mut item.blocks, &mut strip_informational_attrs);
-        if !item.attrs.is_empty() {
-            item.attrs.retain(|a| !is_informational_attr(a));
-            if item.attrs.is_empty() {
-                item.attrs = Vec::new();
-            }
-        }
+        strip(&mut item.attrs);
         match &mut item.kind {
             ItemKind::Mod(md) => strip_informational_attrs(&mut md.items),
             ItemKind::Impl(imp) => strip_informational_attrs(&mut imp.items),
             ItemKind::ExternBlock(eb) => strip_informational_attrs(&mut eb.items),
             ItemKind::Adt(d) => match &mut d.body {
-                AdtBody::Struct(kind) => strip_struct_kind_attrs(kind),
+                AdtBody::Struct(kind) => strip_fields(kind),
                 AdtBody::Enum(variants) => {
                     for v in variants {
-                        v.attrs = Vec::new();
-                        strip_struct_kind_attrs(&mut v.kind);
+                        strip(&mut v.attrs);
+                        strip_fields(&mut v.kind);
                     }
                 }
-                AdtBody::Union(fields) => fields.iter_mut().for_each(|f| f.attrs = Vec::new()),
+                AdtBody::Union(fields) => fields.iter_mut().for_each(|f| strip(&mut f.attrs)),
             },
             _ => {}
         }

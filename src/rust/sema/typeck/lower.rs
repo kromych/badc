@@ -348,11 +348,11 @@ impl<'a> Lower<'a> {
                 };
                 let mark = self.mark();
                 let in_expr = core::mem::take(&mut self.in_expr);
-                let outside = self.enter_self();
+                let trait_id = self.trait_id(path, te.span)?;
+                let outside = self.enter_self(trait_id, &q.trait_args);
                 let self_ty = self.without_impls("paths", |s| s.ty(&q.self_ty))?;
                 self.restore(outside);
                 let self_lts = self.noted(mark);
-                let trait_id = self.trait_id(path, te.span)?;
                 self.check_notation(trait_id, te.span)?;
                 let at = (self.sema.sources).trait_after(q.self_ty.span, te.span, path.len());
                 let given = Given::new(&q.trait_args, at);
@@ -529,7 +529,9 @@ impl<'a> Lower<'a> {
             self.sized((ty, &inside.own), Span::DUMMY, &mut out);
         }
         let others = bounds.iter().filter(|b| !matches!(b, Bound::Captures(..)));
+        let outside = self.enter_bounds();
         self.bounds((ty, &inside.own), others, &mut out)?;
+        self.restore(outside);
         self.opaques[index] = out.into();
         self.end_opaque(index, inside, span);
         Ok(ty)

@@ -731,7 +731,7 @@ impl Checker<'_> {
     }
 
     /// A type that is cast like `f64`, as which the library defines it.
-    fn float_of_library(&mut self, ty: Ty) -> Option<Ty> {
+    pub(super) fn float_of_library(&mut self, ty: Ty) -> Option<Ty> {
         let TyKind::Adt(id, _) = self.kind(ty) else {
             return None;
         };
@@ -740,7 +740,8 @@ impl Checker<'_> {
     }
 
     /// Whether a cast can turn values of the type into numbers (Reference,
-    /// `items.enum.discriminant.coercion.fieldless`).
+    /// `items.enum.discriminant.coercion.fieldless`,
+    /// `attributes.type-system.non_exhaustive.match`).
     fn is_number(&mut self, id: AdtId) -> bool {
         let (Ok(info), Ok(decl)) = (self.sema.adt_info(id), self.sema.adt_decl(id)) else {
             return false;
@@ -748,6 +749,7 @@ impl Checker<'_> {
         let is_open =
             |v: &DeclaredVariant<'_>| v.discriminant.is_some() && v.ctor != CtorKind::Unit;
         info.kind == AdtKind::Enum
+            && !(self.is_foreign(&info) && info.variants.iter().any(|v| v.is_open))
             && info.variants.iter().all(|v| v.fields.is_empty())
             && !decl.variants().iter().any(is_open)
     }

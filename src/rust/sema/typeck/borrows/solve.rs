@@ -1137,6 +1137,12 @@ impl Borrows<'_, '_> {
         )
     }
 
+    /// Whether it is the borrow for which something calls a closure.
+    pub(super) fn is_of_call(&self, life: Life) -> bool {
+        let is_slot = |o: &Origin| matches!(o, Origin::Slot(Slot::Call | Slot::Own));
+        !life.is_bound() && is_slot(&self.lives.origins[life.index()])
+    }
+
     /// What a lifetime for which that holds is outside of the body of a closure.
     pub(super) fn end_of(&self, life: Life) -> End {
         // Those from before the body belong to what is around it, which can be a closure, too.
@@ -1241,6 +1247,8 @@ impl Borrows<'_, '_> {
             next += 1;
             let demanded = left.get(&at).into_iter().flatten();
             let known = self.outlived.get(&at).into_iter().flatten();
+            // What a call takes does not have to outlive all that it gives.
+            let known = known.filter(|l| !self.is_of_call(**l));
             for &to in demanded.chain(known) {
                 if (at, to) == (longer, shorter) {
                     continue;

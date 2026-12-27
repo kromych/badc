@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 
 use super::Sema;
 use super::generics::{GenericTypeId, GenericTypeKind, GenericTypeTemplate, ReprAttr};
-use super::resolve::{has_attr, parse_repr_attrs};
+use super::resolve::parse_repr_attrs;
 use super::typeck::defs::{AdtKind, CtorKind, Res, Scope};
 use super::typeck::ty::{AdtId, Args};
 use crate::rust::ast::*;
@@ -23,6 +23,8 @@ pub(crate) struct DeclaredVariant<'a> {
     pub ctor: CtorKind,
     pub fields: Vec<DeclaredField<'a>>,
     pub discriminant: Option<&'a Expr>,
+    /// The attributes of the variant of an enum.
+    pub attrs: &'a [Attr],
     pub span: Span,
 }
 
@@ -39,6 +41,7 @@ impl<'a> DeclaredVariant<'a> {
             ctor,
             fields,
             discriminant: None,
+            attrs: &[],
             span: Span::DUMMY,
         }
     }
@@ -62,6 +65,7 @@ impl GenericTypeTemplate {
                 ctor: CtorKind::Named,
                 fields: d.iter().map(DeclaredField::from).collect(),
                 discriminant: None,
+                attrs: &[],
                 span: self.span,
             }],
             GenericTypeKind::Adt {
@@ -71,6 +75,7 @@ impl GenericTypeTemplate {
                 let variants = d.iter();
                 let new = variants.map(|v| DeclaredVariant {
                     discriminant: v.discriminant.as_ref(),
+                    attrs: &v.attrs,
                     span: v.span,
                     ..DeclaredVariant::new(&v.name, &v.kind)
                 });

@@ -170,3 +170,35 @@ fn a(gen: u8) {}
 fn main() {}
 -- errors
 2:6 expected identifier, found reserved keyword `gen`
+== macros in attributes that do not count
+#![cfg_attr(any(), doc = missing::missing!())]
+#[cfg_attr(any(), path = missing!(), deprecated = concat!(missing!()))]
+fn f() -> u8 { 1 }
+fn main() {
+    #[cfg_attr(any(), allow(unused), doc = missing!("a", b))]
+    let x = f();
+    println!("{x}");
+}
+-- prints
+1
+== predicates with values in cfg_select
+fn f() -> &'static str {
+    cfg_select! {
+        target_os = "none" => { "none" }
+        all(unix, target_pointer_width = "64") => { "unix" }
+        any(target_os = "windows", windows) => "windows",
+        _ => { "other" }
+    }
+}
+cfg_select! {
+    target_vendor = "nobody" => { fn g() -> u8 { 1 } }
+    _ => { fn g() -> u8 { 2 } }
+}
+macro_rules! select {
+    ($value:literal) => { cfg_select! { target_os = $value => { 1 } _ => { 0 } } };
+}
+fn main() {
+    println!("{} {} {}", f() != "other", g(), select!("none"));
+}
+-- prints
+true 2 0

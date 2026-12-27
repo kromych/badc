@@ -4,7 +4,6 @@ use core::ops::{Deref, DerefMut};
 
 use alloc::vec::Vec;
 
-use super::super::super::resolve::has_attr;
 use super::super::body::*;
 use super::super::borrows::{Borrows, LoanId};
 use super::super::capture::taken;

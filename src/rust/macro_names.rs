@@ -1114,7 +1114,7 @@ mod tests {
     use crate::rust::span::{Edition, Span};
 
     fn def(name: &str) -> Rc<MacroDef> {
-        let rules = lex_text("() => {}").unwrap();
+        let rules = lex_text("() => {}", Edition::E2024).unwrap();
         let rules = &rules[..rules.len() - 1];
         let edition = Edition::default();
         let def = parse_macro_rules_body(String::from(name), rules, Span::DUMMY, edition);

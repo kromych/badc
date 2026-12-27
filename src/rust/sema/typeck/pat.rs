@@ -240,6 +240,14 @@ impl Checker<'_> {
         }
     }
 
+    /// Whether the values of the type can be the ends of a range pattern (Reference,
+    /// `patterns.range.type`).
+    fn has_ranges(&mut self, ty: Ty) -> bool {
+        use TyKind::{Char, Float, Int, Var};
+        let ty = self.float_of_library(ty).unwrap_or(ty);
+        matches!(self.kind(ty), Char | Int(_) | Float(_) | Var(_))
+    }
+
     pub(super) fn second_rest<T>(&mut self, span: Span, list: &str) -> Res<T> {
         self.span = span;
         let message = alloc::format!("`..` can only be used once per {list} pattern");
@@ -280,6 +288,11 @@ impl Checker<'_> {
                 let (ty, _) = self.peel(key, ty, mode, None)?;
                 for e in [lo, hi].into_iter().flatten() {
                     let t = self.expr(e, Expect::Has(ty))?;
+                    self.span = e.span;
+                    if !self.has_ranges(t) {
+                        let msg = "only `char` and numeric types are allowed in range patterns";
+                        return self.err(msg);
+                    }
                     self.equate(ty, t)?;
                 }
                 Ok(())

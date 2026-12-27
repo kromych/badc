@@ -64,32 +64,18 @@ pub(in crate::rust::sema) fn primitive_type(name: &str) -> Option<TypeId> {
     })
 }
 
-pub(super) fn has_attr(attrs: &[Attr], name: &str) -> bool {
-    attrs.iter().any(|a| a.path.len() == 1 && a.path[0] == name)
-}
-
 /// The intrinsic that the function `name` declares with the attribute `rustc_intrinsic`, whose
 /// value replaces the name.
 pub(super) fn intrinsic_of(attrs: &[Attr], name: &str) -> Option<String> {
     let is_it = |a: &&Attr| a.path.len() == 1 && a.path[0] == "rustc_intrinsic";
-    Some(match &attrs.iter().find(is_it)?.args {
-        AttrArgs::EqStr(s) => s.clone(),
-        _ => names::spelled(name).into_owned(),
-    })
+    let named = attrs.iter().find(is_it)?.args.text();
+    Some(named.map_or_else(|| names::spelled(name).into_owned(), String::from))
 }
 
 /// The unstable features that the attributes of a crate turn on.
 pub(super) fn features_of(attrs: &[Attr]) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    for attr in attrs.iter().filter(|a| a.path == ["feature"]) {
-        if let AttrArgs::List(list) = &attr.args {
-            out.extend(list.iter().filter_map(|meta| match meta {
-                AttrMeta::Word(name) => Some(name.clone()),
-                _ => None,
-            }));
-        }
-    }
-    out
+    let attrs = attrs.iter().filter(|a| a.path == ["feature"]);
+    attrs.flat_map(|a| a.args.words()).collect()
 }
 
 pub(super) fn is_test_attr(attrs: &[Attr]) -> bool {
@@ -100,15 +86,8 @@ pub(super) fn is_test_attr(attrs: &[Attr]) -> bool {
 }
 
 pub(super) fn attr_str(attrs: &[Attr], name: &str) -> Option<String> {
-    for a in attrs {
-        if a.path.len() == 1
-            && a.path[0] == name
-            && let AttrArgs::EqStr(s) = &a.args
-        {
-            return Some(s.clone());
-        }
-    }
-    None
+    let mut attrs = attrs.iter().filter(|a| a.path == [name]);
+    attrs.find_map(|a| a.args.text().map(String::from))
 }
 
 /// What the attributes of a type say about its layout, and the errors in that.
@@ -120,25 +99,25 @@ pub(super) fn parse_repr_attrs(attrs: &[Attr]) -> (Repr, Vec<RustError>) {
         let [name] = &a.path[..] else {
             continue;
         };
-        match (name.as_str(), &a.args) {
-            ("repr", AttrArgs::List(items)) => {
+        let value = || a.args.numbers().next();
+        match name.as_str() {
+            "repr" => {
+                let items = a.args.items().ok();
+                let items = items.filter(|_| matches!(a.args, AttrArgs::Group(..)));
+                let Some(items) = items else {
+                    errors.push(error(a, MALFORMED_REPR));
+                    continue;
+                };
                 for item in items {
-                    let wrong = read_repr(item, &mut repr).err();
+                    let wrong = read_repr(&item, &mut repr).err();
                     errors.extend(wrong.map(|message| error(a, message)));
                 }
             }
-            ("repr", _) => errors.push(error(a, MALFORMED_REPR)),
-            ("lang", AttrArgs::EqStr(item)) => {
-                repr.is_cell |= item == "unsafe_cell";
-            }
-            ("rustc_layout_scalar_valid_range_start", AttrArgs::List(items)) => {
-                repr.first_value = first_int(items).map(|n| n as u128);
-            }
-            ("badc_range_arguments", _) => repr.has_range_arguments = true,
-            ("badc_pass_by_address", _) => repr.is_passed_by_address = true,
-            ("rustc_layout_scalar_valid_range_end", AttrArgs::List(items)) => {
-                repr.last_value = first_int(items).map(|n| n as u128);
-            }
+            "lang" => repr.is_cell |= a.args.text() == Some("unsafe_cell"),
+            "rustc_layout_scalar_valid_range_start" => repr.first_value = value(),
+            "rustc_layout_scalar_valid_range_end" => repr.last_value = value(),
+            "badc_range_arguments" => repr.has_range_arguments = true,
+            "badc_pass_by_address" => repr.is_passed_by_address = true,
             _ => {}
         }
     }
@@ -148,15 +127,23 @@ pub(super) fn parse_repr_attrs(attrs: &[Attr]) -> (Repr, Vec<RustError>) {
 const MALFORMED_REPR: &str = "malformed `repr` attribute input";
 
 /// Reads a hint (Reference, `layout.repr`).
-fn read_repr(item: &AttrMeta, repr: &mut Repr) -> Result<(), &'static str> {
-    let (name, value) = match item {
-        AttrMeta::Word(name) => (name.as_str(), None),
-        AttrMeta::List { name, items } => match items[..] {
-            [AttrMeta::Int(n)] => (name.as_str(), Some(u32::try_from(n).unwrap_or(u32::MAX))),
+fn read_repr(item: &MetaItem, repr: &mut Repr) -> Result<(), &'static str> {
+    let MetaItem::Path(meta) = item else {
+        return Err(MALFORMED_REPR);
+    };
+    let value = match &meta.args {
+        AttrArgs::Empty => None,
+        args => match args.items().as_deref() {
+            Ok([MetaItem::Literal(MetaValue::Int(n), _)]) => {
+                Some(u32::try_from(*n).unwrap_or(u32::MAX))
+            }
             _ => return Err(MALFORMED_REPR),
         },
-        _ => return Err(MALFORMED_REPR),
     };
+    let [name] = &meta.path[..] else {
+        return Err(MALFORMED_REPR);
+    };
+    let name = name.as_str();
     if let Some(value) = value.filter(|_| matches!(name, "packed" | "align")) {
         if !value.is_power_of_two() {
             return Err("invalid alignment value: not a power of two");
@@ -192,24 +179,14 @@ fn read_repr(item: &AttrMeta, repr: &mut Repr) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn first_int(items: &[AttrMeta]) -> Option<i64> {
-    match items.first() {
-        Some(AttrMeta::Int(n)) => Some(*n),
-        _ => None,
-    }
-}
-
 /// What the attribute `inline` asks for.
 pub(super) fn inline_of(attrs: &[Attr]) -> Inline {
     let Some(attr) = attrs.iter().rfind(|a| a.path == ["inline"]) else {
         return Inline::Auto;
     };
-    match &attr.args {
-        AttrArgs::List(items) => match &items[..] {
-            [AttrMeta::Word(w)] if w == "always" => Inline::Always,
-            [AttrMeta::Word(w)] if w == "never" => Inline::Never,
-            _ => Inline::Hint,
-        },
+    match attr.args.words().next().as_deref() {
+        Some("always") => Inline::Always,
+        Some("never") => Inline::Never,
         _ => Inline::Hint,
     }
 }
@@ -219,29 +196,9 @@ pub(super) fn extract_link_lib_and_kind(attrs: &[Attr]) -> Option<(String, Optio
 }
 
 pub(super) fn extract_link_attrs(attrs: &[Attr]) -> Vec<(String, Option<String>)> {
-    let mut out = Vec::new();
-    for a in attrs {
-        if a.path.len() == 1
-            && a.path[0] == "link"
-            && let AttrArgs::List(items) = &a.args
-        {
-            let mut name: Option<String> = None;
-            let mut kind: Option<String> = None;
-            for m in items {
-                if let AttrMeta::NameValue { key, val } = m {
-                    if key == "name" {
-                        name = Some(val.clone());
-                    } else if key == "kind" {
-                        kind = Some(val.clone());
-                    }
-                }
-            }
-            if let Some(n) = name {
-                out.push((n, kind));
-            }
-        }
-    }
-    out
+    let links = attrs.iter().filter(|a| a.path == ["link"]);
+    let links = links.filter_map(|a| Some((a.args.value_of("name")?, a.args.value_of("kind"))));
+    links.collect()
 }
 
 pub(crate) fn type_expr_has_impl_trait(te: &TypeExpr) -> bool {
@@ -253,21 +210,12 @@ pub(crate) fn derives_of<'a>(
     attrs: &'a [Attr],
     trait_name: &str,
 ) -> impl Iterator<Item = &'a Attr> {
-    let is_it = move |m: &AttrMeta| match m {
-        AttrMeta::Word(w) => {
-            let path = w.strip_suffix(trait_name);
-            path.is_some_and(|path| path.is_empty() || path.ends_with("::"))
-        }
-        _ => false,
-    };
     attrs.iter().flat_map(move |a| {
-        let name = a.path.last().map(String::as_str);
-        let is_derive = matches!(name, Some("derive" | "derive_const"));
-        let items = match &a.args {
-            AttrArgs::List(items) if is_derive => &items[..],
+        let traits = match &a.args {
+            AttrArgs::Traits(traits) => &traits[..],
             _ => &[],
         };
-        core::iter::repeat_n(a, items.iter().filter(|m| is_it(m)).count())
+        core::iter::repeat_n(a, traits.iter().filter(|t| **t == trait_name).count())
     })
 }
 
@@ -281,20 +229,6 @@ pub(crate) fn has_derive(attrs: &[Attr], trait_name: &str) -> bool {
 }
 
 pub(crate) fn has_derive_const(attrs: &[Attr], trait_name: &str) -> bool {
-    for a in attrs {
-        if a.path.last().map(String::as_str) == Some("derive_const")
-            && let AttrArgs::List(items) = &a.args
-        {
-            for m in items {
-                if let AttrMeta::Word(w) = m
-                    && (w == trait_name
-                        || w.strip_suffix(trait_name)
-                            .is_some_and(|p| p.ends_with("::")))
-                {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    let is_const = |a: &Attr| a.path.last().map(String::as_str) == Some("derive_const");
+    derives_of(attrs, trait_name).any(is_const)
 }

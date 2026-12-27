@@ -425,7 +425,8 @@ impl Machine<'_> {
     }
 
     fn load(&mut self, at: Address, len: usize, span: Span) -> Eval<Image> {
-        if len == 0 {
+        // A static has no value yet that is being evaluated, also if it has no size.
+        if len == 0 && !matches!(at.base, Some(Base::Global(_))) {
             return Ok(Image::default());
         }
         if let Some(Base::Vtable(id)) = at.base {
@@ -433,6 +434,7 @@ impl Machine<'_> {
         }
         // Reference, `const-eval.const-expr.path-static`.
         if let Some(Base::Global(id)) = at.base
+            && len > 0
             && !self.sema.constants.is_of_static()
             && self.can_change(id)
         {

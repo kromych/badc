@@ -240,12 +240,17 @@ impl<'a> Loader<'a> {
                 names.close_externs(parse.root);
             }
         }
-        let krate = parse.parse(source);
+        let mut krate = parse.parse(source);
         let mut expanded = self.expanded.get();
         expanded += host.runners.counts.get();
         self.expanded.set(expanded);
         if let Some(name) = name {
             let macros = self.names.borrow().proc_macros(name);
+            // Such a crate exports nothing else (Reference, `macro.proc.proc_macro.crate-type`).
+            let is_run = front.rust.runs_macros_of.as_deref() == Some(name);
+            if let (Ok(krate), false) = (&mut krate, macros.is_empty() || is_run) {
+                krate.items = Vec::new();
+            }
             self.macros
                 .add_crate(name, host.digest.get(), &parse.path_roots(), &macros);
         }

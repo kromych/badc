@@ -8,12 +8,12 @@ use alloc::vec::Vec;
 
 use super::expand::{CallSite, Invoked, misplaced_macro};
 use super::path::PathStyle;
-use super::{GenericArgList, Parser};
+use super::{GenericArgList, Parser, is_segment};
 use crate::rust::ast::*;
 use crate::rust::call_kind::CallKind;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::names;
-use crate::rust::span::Span;
+use crate::rust::span::{Edition, Span};
 use crate::rust::token::{FragGroup, Kw, TokenKind};
 
 /// What a `+` after a type is.
@@ -32,6 +32,26 @@ fn dyn_type(bounds: Vec<Bound>, span: Span) -> TypeExpr {
 }
 
 impl<'a> Parser<'a> {
+    /// Whether an object type starts here. Before the edition of 2018, `dyn` is a keyword only in
+    /// front of what can follow it (Reference, `lex.keywords.weak.dyn.edition2018`).
+    fn at_dyn(&self) -> bool {
+        let token = self.cur();
+        if token.is_raw || !matches!(&token.kind, TokenKind::Ident(s) if s == "dyn") {
+            return false;
+        }
+        let next = &self.peek(1).kind;
+        token.span.edition() != Edition::E2015
+            || is_segment(next)
+            || matches!(
+                next,
+                TokenKind::Lifetime(_)
+                    | TokenKind::Question
+                    | TokenKind::LParen
+                    | TokenKind::Kw(Kw::For)
+                    | TokenKind::FragOpen(_)
+            )
+    }
+
     pub(crate) fn parse_type(&mut self) -> Result<TypeExpr, RustError> {
         self.nested(|p| p.parse_type_with(Plus::OfType))
     }
@@ -261,18 +281,7 @@ impl<'a> Parser<'a> {
         }
 
         // `dyn Trait + ...` trait object type (including `dyn ::crate::Trait`).
-        if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "dyn")
-            && !matches!(
-                self.peek(1).kind,
-                TokenKind::Comma
-                    | TokenKind::Gt
-                    | TokenKind::Shr
-                    | TokenKind::RParen
-                    | TokenKind::Semi
-                    | TokenKind::LBrace
-                    | TokenKind::Eq
-            )
-        {
+        if self.at_dyn() {
             self.advance();
             let bounds = self.parse_own_bounds(start, binder, plus)?;
             return self.object_type(bounds, start);

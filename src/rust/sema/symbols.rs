@@ -5,12 +5,12 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::Sema;
-use super::resolve::{attr_str, has_attr, inline_of};
+use super::resolve::{attr_str, inline_of};
 use super::typeck::defs::Res;
 use crate::badc_codegen::init_table::{InitTable, init_table};
 use crate::badc_codegen::mach_o_name::{MachOSection, name as mach_o_name};
 use crate::badc_codegen::target::BinaryFormat;
-use crate::rust::ast::{Attr, FnDecl};
+use crate::rust::ast::{Attr, FnDecl, has_attr};
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hir::{FnHead, LinkName, Placement};
 use crate::rust::names;

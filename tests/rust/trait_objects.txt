@@ -421,3 +421,19 @@ fn main() {
 }
 -- prints
 7 super
+== an object becomes one of a supertrait whatever its trait demands of implementors
+trait Holds {}
+impl<'a> Holds for &'a S {}
+trait A<T> { fn a(&self, t: T) -> T; }
+trait B<T, U> { fn b(&self, t: T) -> U; }
+trait Sub<T, U>: A<T> + B<T, U> where for<'a> &'a Self: Holds {}
+struct S;
+impl<T> A<T> for S { fn a(&self, t: T) -> T { t } }
+impl B<u8, String> for S { fn b(&self, t: u8) -> String { format!("b {t}") } }
+impl Sub<u8, String> for S {}
+fn upcast<'a, T, U>(x: &'a dyn Sub<T, U>) -> &'a dyn B<T, U> { x }
+fn main() {
+    println!("{}", upcast::<u8, String>(&S).b(5));
+}
+-- prints unlike rustc
+b 5

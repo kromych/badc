@@ -1012,3 +1012,15 @@ fn main() {
 }
 -- prints
 4 5 1 ..
+== a chain of conditions with let before the edition 2024, edition 2021
+fn d(b: Option<u8>) { if let Some(x) = b {} while let Some(x) = b {} }
+fn e(b: u8) { match b { x if x > 0 && let 1 = x => {} _ => {} } }
+fn a(b: Option<u8>) { if true && let Some(x) = b {} }
+fn main() {}
+-- errors
+3:34 let chains are only allowed in Rust 2024 or later
+== a chain of conditions that begins with let before the edition 2024, edition 2021
+fn c(b: Option<u8>) { while let Some(x) = b && x > 1 {} }
+fn main() {}
+-- errors
+1:29 let chains are only allowed in Rust 2024 or later

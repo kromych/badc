@@ -1,0 +1,254 @@
+//! Attributes: a path and its input. Who knows the attribute takes the input apart (Reference,
+//! `attributes.input` and `attributes.meta`).
+
+use alloc::borrow::Cow;
+use alloc::rc::Rc;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use super::cursor::Cursor;
+use super::span::Span;
+use super::token::{Delim, FragGroup, Kw, Token, TokenKind};
+
+#[derive(Debug, Clone)]
+pub struct Attr {
+    pub path: Vec<String>,
+    pub args: AttrArgs,
+    /// Whether the source has it in `unsafe(..)`.
+    pub is_unsafe: bool,
+    pub span: Span,
+    /// The place of what is in the brackets.
+    pub at: Span,
+}
+
+/// What follows the path.
+#[derive(Debug, Clone)]
+pub enum AttrArgs {
+    Empty,
+    /// `= value`
+    Value(MetaValue),
+    /// The tokens between delimiters.
+    Group(Delim, Rc<[Token]>),
+    /// The traits of the library that a `derive` names, once its macros are expanded.
+    Traits(Vec<&'static str>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MetaValue {
+    Str(String),
+    Int(u128),
+    Bool(bool),
+    /// Another expression.
+    Other,
+}
+
+/// An element of a list in parentheses.
+#[derive(Debug, Clone)]
+pub enum MetaItem {
+    Path(Meta),
+    Literal(MetaValue, Span),
+}
+
+/// A path and what follows it.
+#[derive(Debug, Clone)]
+pub struct Meta {
+    pub path: Vec<String>,
+    pub args: AttrArgs,
+    pub span: Span,
+}
+
+impl Attr {
+    /// Whether applying it can lead to undefined behavior (Reference, `attributes.safety`).
+    pub fn needs_unsafe(&self) -> bool {
+        const NAMES: [&str; 4] = ["export_name", "link_section", "naked", "no_mangle"];
+        matches!(&self.path[..], [name] if NAMES.contains(&&**name))
+    }
+}
+
+impl AttrArgs {
+    /// The text in `= "text"`.
+    pub fn text(&self) -> Option<&str> {
+        match self {
+            Self::Value(MetaValue::Str(text)) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// The items of a list in parentheses. The error is the place of what is none.
+    pub fn items(&self) -> Result<Vec<MetaItem>, Span> {
+        let Self::Group(Delim::Paren, tokens) = self else {
+            return Ok(Vec::new());
+        };
+        let mut cursor = Cursor::of_parser(Cow::Borrowed(tokens), Span::DUMMY);
+        let mut items = Vec::new();
+        while !cursor.is_at_end() {
+            items.push(MetaItem::parse(&mut cursor)?);
+            if !cursor.is_at_end() && !cursor.eat_first(&TokenKind::Comma) {
+                return Err(cursor.cur().span);
+            }
+        }
+        Ok(items)
+    }
+
+    /// The items that are paths.
+    pub fn metas(&self) -> impl Iterator<Item = Meta> {
+        let items = self.items().unwrap_or_default().into_iter();
+        items.filter_map(|item| match item {
+            MetaItem::Path(meta) => Some(meta),
+            MetaItem::Literal(..) => None,
+        })
+    }
+
+    /// The items that are names.
+    pub fn words(&self) -> impl Iterator<Item = String> {
+        self.metas().filter_map(Meta::into_word)
+    }
+
+    /// The items that are numbers.
+    pub fn numbers(&self) -> impl Iterator<Item = u128> {
+        let items = self.items().unwrap_or_default().into_iter();
+        items.filter_map(|item| match item {
+            MetaItem::Literal(MetaValue::Int(n), _) => Some(n),
+            _ => None,
+        })
+    }
+
+    /// The text of the item `key = "text"`.
+    pub fn value_of(&self, key: &str) -> Option<String> {
+        let mut metas = self.metas().filter(|m| m.path == [key]);
+        metas.find_map(|m| m.args.text().map(String::from))
+    }
+}
+
+impl MetaItem {
+    pub fn span(&self) -> Span {
+        match self {
+            Self::Path(meta) => meta.span,
+            Self::Literal(_, span) => *span,
+        }
+    }
+
+    /// Reads one item. The error is the place of what cannot begin or continue one.
+    pub(super) fn parse(cursor: &mut Cursor<'_>) -> Result<Self, Span> {
+        // A fragment that a macro has put there.
+        if let TokenKind::FragOpen(group @ (FragGroup::Expr | FragGroup::Ty)) = cursor.cur().kind {
+            cursor.skip(1);
+            let item = Self::parse(cursor)?;
+            return match cursor.eat_first(&TokenKind::FragClose(group)) {
+                true => Ok(item),
+                false => Err(cursor.cur().span),
+            };
+        }
+        let start = cursor.cur().span;
+        if let Some(value) = literal(cursor.cur()) {
+            cursor.skip(1);
+            return Ok(Self::Literal(value, start));
+        }
+        let mut path = Vec::new();
+        if cursor.eat_first(&TokenKind::ColonColon) {
+            path.push(String::new());
+        }
+        let mut end;
+        loop {
+            let token = cursor.cur();
+            path.push(match &token.kind {
+                TokenKind::Ident(name) => name.clone(),
+                TokenKind::Kw(kw) => String::from(kw.as_str()),
+                _ => return Err(token.span),
+            });
+            end = token.span;
+            cursor.skip(1);
+            if !cursor.eat_first(&TokenKind::ColonColon) {
+                break;
+            }
+        }
+        let mut args = AttrArgs::Empty;
+        if cursor.eat_first(&TokenKind::Eq) {
+            end = cursor.cur().span;
+            args = AttrArgs::Value(value(cursor)?);
+        } else if let Some(delim) = cursor.cur().kind.is_open_delim()
+            && let Some((tokens, close)) = cursor.eat_delimited(delim)
+        {
+            end = close.span;
+            args = AttrArgs::Group(delim, tokens.into());
+        }
+        let span = start.merge(end);
+        Ok(Self::Path(Meta { path, args, span }))
+    }
+}
+
+impl Meta {
+    /// The path as it is written, if nothing follows it.
+    fn into_word(self) -> Option<String> {
+        matches!(self.args, AttrArgs::Empty).then(|| self.path.join("::"))
+    }
+}
+
+/// The value of a token that is a literal.
+pub fn literal(token: &Token) -> Option<MetaValue> {
+    Some(match &token.kind {
+        TokenKind::StrLit(text) | TokenKind::RawStrLit(text, _) => MetaValue::Str(text.clone()),
+        TokenKind::IntLit { value, .. } => MetaValue::Int(*value),
+        TokenKind::Kw(Kw::True) => MetaValue::Bool(true),
+        TokenKind::Kw(Kw::False) => MetaValue::Bool(false),
+        TokenKind::FloatLit { .. }
+        | TokenKind::CharLit(_)
+        | TokenKind::ByteLit(_)
+        | TokenKind::ByteStrLit(_)
+        | TokenKind::CStrLit(_) => MetaValue::Other,
+        _ => return None,
+    })
+}
+
+/// The value after `=`, which ends before the next comma or `=>`.
+fn value(cursor: &mut Cursor<'_>) -> Result<MetaValue, Span> {
+    let mut found = None;
+    let is_end = |t: &Token| matches!(t.kind, TokenKind::Comma | TokenKind::FatArrow);
+    while !cursor.is_at_end() && !is_end(cursor.cur()) {
+        let is_border = matches!(
+            cursor.cur().kind,
+            TokenKind::FragOpen(_) | TokenKind::FragClose(_)
+        );
+        if is_border {
+            cursor.skip(1);
+            continue;
+        }
+        found = Some(match (&found, literal(cursor.cur())) {
+            (None, Some(value)) => value,
+            _ => MetaValue::Other,
+        });
+        cursor.skip_tree();
+    }
+    found.ok_or(cursor.cur().span)
+}
+
+/// The feature in the attribute `name`, as in `#[unstable(feature = "name")]`.
+pub fn feature_of(attrs: &[Attr], name: &str) -> Option<Rc<str>> {
+    let attr = attrs.iter().find(|a| a.path == [name])?;
+    attr.args.value_of("feature").map(Into::into)
+}
+
+/// The positions in a call, by `rustc_legacy_const_generics`, of the arguments that stand for the
+/// const parameters of the function.
+pub fn legacy_const_positions(attrs: &[Attr]) -> Vec<usize> {
+    let is_it = |a: &&Attr| a.path == ["rustc_legacy_const_generics"];
+    let Some(attr) = attrs.iter().find(is_it) else {
+        return Vec::new();
+    };
+    let positions = attr.args.numbers();
+    positions.filter_map(|n| usize::try_from(n).ok()).collect()
+}
+
+/// The message of `diagnostic::on_unimplemented` for a type that has no impl of the trait.
+pub fn unimplemented_message(attrs: &[Attr]) -> Option<String> {
+    let is_it = |a: &&Attr| {
+        a.path == ["diagnostic", "on_unimplemented"] || a.path == ["rustc_on_unimplemented"]
+    };
+    let mut attrs = attrs.iter().filter(is_it);
+    attrs.find_map(|a| a.args.value_of("message"))
+}
+
+/// Whether one of the attributes is `name`.
+pub fn has_attr(attrs: &[Attr], name: &str) -> bool {
+    attrs.iter().any(|a| a.path == [name])
+}

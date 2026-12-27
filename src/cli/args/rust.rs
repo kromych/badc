@@ -35,16 +35,20 @@ pub(crate) struct RustOptions {
     /// Without it they are those of all `--extern` options.
     pub(crate) extern_lists: Vec<(String, Vec<String>)>,
     pub(crate) crate_name: Option<String>,
+    /// `--rust-runs-macros-of`: the program calls the functions of this procedural macro crate.
+    pub(crate) runs_macros_of: Option<String>,
 }
 
-fn cfg(spec: &str) -> Cfg {
-    match spec.split_once('=') {
+/// A name, or a name and a value, which can be in quotes.
+fn cfg(spec: &str) -> Option<Cfg> {
+    let (key, value) = match spec.split_once('=') {
         Some((key, value)) => {
             let quoted = value.strip_prefix('"').and_then(|v| v.strip_suffix('"'));
-            (key.trim().into(), Some(quoted.unwrap_or(value).into()))
+            (key, Some(quoted.unwrap_or(value).into()))
         }
-        None => (spec.trim().into(), None),
-    }
+        None => (spec, None),
+    };
+    Some((badc::rust::cfg_name(key)?, value))
 }
 
 impl Parser {
@@ -77,7 +81,7 @@ impl Parser {
         let form = match name {
             "--cfg" => "<flag> or <key>=<value>",
             "--edition" => "2015, 2018, 2021, or 2024",
-            "--crate-name" => "a name",
+            "--crate-name" | "--rust-runs-macros-of" => "a name",
             "--extern" => "<name>=<path>",
             "--extern-edition" => "<crate>:<edition>",
             "--extern-cfg" => "<crate>:<cfg>",
@@ -101,9 +105,10 @@ impl Parser {
             is_whole.then(|| (left.to_string(), right.to_string()))
         };
         match name {
-            "--cfg" => rust.cfgs.push(cfg(&value)),
+            "--cfg" => rust.cfgs.push(cfg(&value).ok_or_else(wrong)?),
             "--edition" => rust.edition = Edition::named(&value).ok_or_else(wrong)?,
             "--crate-name" => rust.crate_name = Some(value),
+            "--rust-runs-macros-of" => rust.runs_macros_of = Some(value),
             "--extern" => rust.externs.push(split(&value, '=').ok_or_else(wrong)?),
             "--extern-edition" => {
                 let (krate, year) = split(&value, ':').ok_or_else(wrong)?;
@@ -112,7 +117,8 @@ impl Parser {
             }
             "--extern-cfg" => {
                 let (krate, spec) = split(&value, ':').ok_or_else(wrong)?;
-                rust.extern_cfgs.push((krate, cfg(&spec)));
+                rust.extern_cfgs
+                    .push((krate, cfg(&spec).ok_or_else(wrong)?));
             }
             _ => {
                 let (krate, rest) = value.split_once(':').ok_or_else(wrong)?;

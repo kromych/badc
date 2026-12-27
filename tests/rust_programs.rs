@@ -262,9 +262,14 @@ fn other_crates(case: &Case, dir: &Path) -> Result<Vec<String>, String> {
     if reference().is_some() {
         args.push(format!("-L{}", dir.display()));
     }
+    // A crate can have the name of the program.
+    let sources = dir.join("crates");
+    if !case.crates.is_empty() {
+        std::fs::create_dir(&sources).unwrap();
+    }
     for krate in &case.crates {
         let name = &krate.name;
-        let source = dir.join(format!("{name}.rs"));
+        let source = sources.join(format!("{name}.rs"));
         std::fs::write(&source, &krate.text).unwrap();
         let mut file = source.clone();
         if let Some(mut rustc) = reference() {
@@ -274,7 +279,6 @@ fn other_crates(case: &Case, dir: &Path) -> Result<Vec<String>, String> {
             };
             file = dir.join(format!("{prefix}{name}{suffix}"));
             rustc.args(["--edition", &krate.edition]);
-            // It can have the name of the program.
             rustc.args(["-C", "metadata=dependency"]);
             rustc.args(["--crate-type", kind, "--crate-name", name, "-o"]);
             let (ok, _, messages) = run(rustc.arg(&file).arg(&source).args(&args));

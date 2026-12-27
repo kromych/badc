@@ -522,3 +522,24 @@ fn main() {
 drop value
 0
 0 3
+== what a guard makes for each alternative is dropped
+struct D(u8);
+impl Drop for D { fn drop(&mut self) { println!("drop {}", self.0); } }
+fn f(x: Result<u8, u8>) {
+    match x {
+        Ok(v) | Err(v) if let p = std::pin::pin!(D(v)) && p.0 > 0 => println!("arm {v}"),
+        _ => println!("other"),
+    }
+}
+fn main() {
+    f(Ok(1));
+    f(Err(2));
+    f(Err(0));
+}
+-- prints unlike rustc
+arm 1
+drop 1
+arm 2
+drop 2
+drop 0
+other

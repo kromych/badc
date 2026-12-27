@@ -78,7 +78,7 @@ impl Entry {
 pub(crate) struct Instances {
     types: HashMap<Exact<Ty>, Ty>,
     providers: HashMap<Exact<TraitRef>, Provider>,
-    holds: HashMap<TraitRef, Holds>,
+    holds: HashMap<Goal, Holds>,
     depth: usize,
     pub(crate) fns: HashMap<Exact<(Args, DefId)>, FnId>,
     /// The functions that are not made by the compiler.
@@ -146,6 +146,7 @@ impl Sema {
     /// Whether all of `preds` can hold for `args`. An item with others has no instance.
     pub(crate) fn can_hold(&mut self, preds: &[Pred], args: &[Arg]) -> Res<bool> {
         self.in_instance(|cx| {
+            cx.binders = Binders::Compared;
             let mut can_hold = |p: &Pred| {
                 let p = p.subst(&mut cx.sema.tys, args);
                 let p = cx.normalize_goal(&p);

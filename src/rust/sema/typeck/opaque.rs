@@ -2,7 +2,6 @@
 //! type give it the type that they infer for it.
 
 use alloc::rc::Rc;
-use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::hash::HashMap;
@@ -86,15 +85,9 @@ impl Sema {
     fn add_defined(&mut self, found: &mut Definers, def: Def, mod_id: usize) {
         let attrs = self.attrs_of(def);
         let listed = attrs.iter().find(|a| a.path == ["define_opaque"]);
-        let Some(AttrArgs::List(listed)) = listed.map(|a| a.args.clone()) else {
-            return;
-        };
-        for path in listed {
-            let AttrMeta::Word(path) = path else {
-                continue;
-            };
-            let segs: Vec<String> = path.split("::").map(String::from).collect();
-            if let Some(gid) = self.resolve_generic_type_path(&segs, mod_id) {
+        let listed: Vec<Meta> = listed.into_iter().flat_map(|a| a.args.metas()).collect();
+        for Meta { path, .. } in listed {
+            if let Some(gid) = self.resolve_generic_type_path(&path, mod_id) {
                 let (alias, function) = (self.def_id(Def::Alias(gid)), self.def_id(def));
                 found.add(alias, function);
             }

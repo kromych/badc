@@ -4,7 +4,7 @@
 
 use super::derive::{block_of, call_expr, path_expr, path_ty};
 use super::generics::{GenericFnId, GenericFnTemplate};
-use super::resolve::{attr_str, has_attr};
+use super::resolve::attr_str;
 use super::scope::ValueName;
 use super::testing::TestCase;
 use super::typeck::defs::{Def, DefId, Res};

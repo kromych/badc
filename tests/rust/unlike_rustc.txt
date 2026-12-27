@@ -596,3 +596,56 @@ fn main() {}
 24:54 lifetime may not live long enough
 26:9 lifetime may not live long enough
 30:69 borrowed data escapes outside of function
+== object types that have their traits without an impl
+#![allow(dead_code)]
+// What an object type states of an associated type meets the bounds of its supertraits.
+mod bound {
+    trait Super { type Item; }
+    trait Sub: Super<Item: Copy> {}
+    fn copied<T: Sub + ?Sized>(x: &T::Item) -> T::Item { *x }
+    fn two(x: &String) -> String {
+        copied::<dyn Sub<Item = String>>(x)
+    }
+    fn one(x: &u8) -> u8 { copied::<dyn Sub<Item = u8>>(x) }
+}
+// The same for a bound that is a lifetime.
+mod lifetime {
+    trait Super { type Item; }
+    trait Sub<'a>: Super<Item: 'a> {}
+    fn boxed<'a, T: Sub<'a, Item: Fn()> + ?Sized>(x: T::Item) -> Box<dyn Fn() + 'a> { Box::new(x) }
+    fn extended<'b>(x: Box<dyn Fn() + 'b>) -> Box<dyn Fn() + 'static> {
+        boxed::<dyn Sub<'static, Item = Box<dyn Fn() + 'b>>>(x)
+    }
+    fn same<'b>(x: Box<dyn Fn() + 'b>) -> Box<dyn Fn() + 'b> {
+        boxed::<dyn Sub<'b, Item = Box<dyn Fn() + 'b>>>(x)
+    }
+}
+// Two supertraits that can be one trait cannot state different types.
+mod contradiction {
+    trait Super<X> { type Item; }
+    trait Sub<T, U>: Super<T, Item = u8> + Super<U, Item = u16> {}
+    fn needs<X, T: Super<X> + ?Sized>() {}
+    fn f<T, U>() {
+        needs::<T, dyn Sub<T, U>>();
+    }
+    trait Apart: Super<u8, Item = u8> + Super<u16, Item = u16> {}
+    fn g() { needs::<u8, dyn Apart>(); }
+}
+// An impl for all types is one for the object type, and gives it the same type.
+mod every_type {
+    trait Object { type Output; }
+    impl<T: ?Sized> Object for T { type Output = &'static u64; }
+    fn first<'a, T: ?Sized>(x: <T as Object>::Output) -> &'a u64 { x }
+    fn extended<'a, 'b>(x: &'a u64) -> &'b u64 {
+        first::<dyn Object<Output = &'a u64>>(x)
+    }
+    fn other(x: &'static u64) -> &'static u64 {
+        first::<dyn Object<Output = &'static u64>>(x)
+    }
+}
+fn main() {}
+-- errors unlike rustc
+8:18 the trait bound `dyn Sub: Sub` is not satisfied
+18:9 lifetime may not live long enough
+30:20 the trait bound `dyn Sub<T, U>: Super<T>` is not satisfied
+41:9 lifetime may not live long enough

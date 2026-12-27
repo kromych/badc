@@ -7,6 +7,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 
+pub use super::attr::*;
 use super::call_kind::CallKind;
 use super::limit::RecursionLimit;
 use super::span::{Edition, Span};
@@ -331,85 +332,6 @@ pub struct Crate {
     /// The names with which its paths begin, also those that macros make. Those of other crates
     /// are among them, and so are those of modules and types.
     pub path_roots: BTreeSet<String>,
-}
-
-#[derive(Debug, Clone)]
-pub struct Attr {
-    pub path: Vec<String>,
-    pub args: AttrArgs,
-    /// Whether the source has it in `unsafe(..)`.
-    pub is_unsafe: bool,
-    pub span: Span,
-    /// The place of what is in the brackets.
-    pub at: Span,
-}
-
-impl Attr {
-    /// Whether applying it can lead to undefined behavior (Reference, `attributes.safety`).
-    pub fn needs_unsafe(&self) -> bool {
-        const NAMES: [&str; 4] = ["export_name", "link_section", "naked", "no_mangle"];
-        matches!(&self.path[..], [name] if NAMES.contains(&&**name))
-    }
-}
-
-/// The positions in a call, by `rustc_legacy_const_generics`, of the arguments that stand for the
-/// const parameters of the function.
-pub fn legacy_const_positions(attrs: &[Attr]) -> Vec<usize> {
-    let is_it = |a: &&Attr| a.path == ["rustc_legacy_const_generics"];
-    let Some(AttrArgs::List(list)) = attrs.iter().find(is_it).map(|a| &a.args) else {
-        return Vec::new();
-    };
-    let positions = list.iter().filter_map(|meta| match meta {
-        AttrMeta::Int(n) => usize::try_from(*n).ok(),
-        _ => None,
-    });
-    positions.collect()
-}
-
-/// The feature in the attribute `name`, as in `#[unstable(feature = "name")]`.
-pub fn feature_of(attrs: &[Attr], name: &str) -> Option<alloc::rc::Rc<str>> {
-    let attr = attrs.iter().find(|a| a.path == [name])?;
-    let AttrArgs::List(list) = &attr.args else {
-        return None;
-    };
-    list.iter().find_map(|m| match m {
-        AttrMeta::NameValue { key, val } if key == "feature" => Some(val.as_str().into()),
-        _ => None,
-    })
-}
-
-/// The message of `diagnostic::on_unimplemented` for a type that has no impl of the trait.
-pub fn unimplemented_message(attrs: &[Attr]) -> Option<String> {
-    attrs.iter().find_map(|a| match &a.args {
-        AttrArgs::List(list)
-            if a.path == ["diagnostic", "on_unimplemented"]
-                || a.path == ["rustc_on_unimplemented"] =>
-        {
-            list.iter().find_map(|meta| match meta {
-                AttrMeta::NameValue { key, val } if key == "message" => Some(val.clone()),
-                _ => None,
-            })
-        }
-        _ => None,
-    })
-}
-
-#[derive(Debug, Clone)]
-pub enum AttrArgs {
-    Empty,
-    EqStr(String),
-    EqInt(i64),
-    List(Vec<AttrMeta>),
-    Raw(String),
-}
-
-#[derive(Debug, Clone)]
-pub enum AttrMeta {
-    Word(String),
-    NameValue { key: String, val: String },
-    List { name: String, items: Vec<AttrMeta> },
-    RawList { name: String, raw: String },
-    Int(i64),
 }
 
 /// From where an item can be used (Reference, `vis`).

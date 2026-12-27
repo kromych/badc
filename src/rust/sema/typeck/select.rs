@@ -11,7 +11,7 @@ use super::super::scope::ValueName;
 use super::super::{CrateInfo, Sema, TraitId};
 use super::body::RevealOpaque;
 use super::defs::*;
-use super::infer::{Infer, OpenVar, Snapshot, VarKind, all_parts, is_instance, parts};
+use super::infer::{Hidden, Infer, OpenVar, Snapshot, VarKind, all_parts, is_instance, parts};
 use super::opaque::Defining;
 use super::ty::*;
 use crate::rust::ast::{AdtBody, Family, FnKind, GenericParam};
@@ -19,7 +19,7 @@ use crate::rust::call_kind::CallKind;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::limit::RecursionLimit;
 use crate::rust::span::Span;
-use crate::rust::types::IntKind;
+use crate::rust::types::{BoundLifetimes, IntKind};
 
 /// Stand for the traits in `<F as AsyncFnMut<Args>>::CallRefFuture` and
 /// `<F as AsyncFnOnce<Args>>::CallOnceFuture`.
@@ -83,6 +83,19 @@ pub(crate) struct Obligation {
     stalled: Vec<OpenVar>,
     above: Option<Rc<Above>>,
 }
+
+/// Whether an impl for `fn(&u8)` counts for the type `fn(&'static u8)`, which is equal to the
+/// other one without lifetimes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Binders {
+    /// It does. The borrow check finds out that it is not for the type.
+    Erased,
+    /// It does not. The question is which one of several impls a type has.
+    Compared,
+}
+
+/// A canonical trait goal whose answer is for exactly these types.
+pub(super) type Goal = Exact<(TraitRef, Binders)>;
 
 /// The goals that led to an obligation, the nearest first, each in the form that it had when the
 /// work on it began.
@@ -163,6 +176,14 @@ pub(crate) struct ClosureSig {
     pub binds: OwnLifetimes,
 }
 
+/// What the body knows of the `impl Trait` types that it defines, with the answers that can
+/// depend on it.
+pub(super) struct Defined {
+    hidden: Hidden,
+    holds: HashMap<Goal, Holds>,
+    projections: HashMap<Exact<Ty>, Ty>,
+}
+
 /// The state to which `Cx::undo` returns.
 pub(super) struct Mark {
     infer: Snapshot,
@@ -178,6 +199,8 @@ pub(crate) struct Cx<'a> {
     pub infer: Infer,
     /// The bounds in scope, with those that they imply.
     pub env: Rc<[Pred]>,
+    /// The bounds without parameters that are not in `env`, as impls fulfill them.
+    told: Vec<TraitRef>,
     pub pending: Vec<Obligation>,
     /// Obligations that depend on what a closure of the body captures.
     pub waiting: Vec<Obligation>,
@@ -195,6 +218,7 @@ pub(crate) struct Cx<'a> {
     /// The crate whose impls are compared with others. An impl that another crate can still add
     /// counts as one that there can be.
     pub coherence_of: Option<usize>,
+    pub(super) binders: Binders,
     /// Whether `impl Trait` types are replaced by what they stand for.
     pub reveals: bool,
     pub defining: Vec<Defining>,
@@ -203,24 +227,26 @@ pub(crate) struct Cx<'a> {
     pub closures: HashMap<u32, ClosureSig>,
     pub span: Span,
     /// The canonical trait goals whose evaluation has started, outermost first.
-    open: Vec<TraitRef>,
+    open: Vec<Goal>,
     /// The outermost of them that an answer so far depends on.
     pub(super) reached: usize,
     /// Goals for auto traits that hold if goals in `open` do, in the order in which that was
     /// found, each with the number of the outermost one that it needs.
-    assumed: Vec<(TraitRef, usize)>,
+    assumed: Vec<(Goal, usize)>,
     /// The associated types at the end of structs whose types are looked for.
     pub(super) open_tails: Vec<Ty>,
     /// The places of the goals in `assumed`.
-    assumed_at: HashMap<TraitRef, usize>,
+    assumed_at: HashMap<Goal, usize>,
     /// The bounds whose arguments are being normalized.
     normalizing: Vec<TraitRef>,
     /// The types for which it is being found out where the lifetimes are that they bind.
     pub(super) placing: Vec<Ty>,
-    pub(super) holds_cache: HashMap<TraitRef, Holds>,
+    pub(super) holds_cache: HashMap<Goal, Holds>,
     /// The types of projections that do not depend on the context.
     projections: HashMap<Exact<Ty>, Ty>,
     bounds_cache: HashMap<Exact<Ty>, Rc<[Pred]>>,
+    /// Whether object types can have these traits.
+    fitting: HashMap<Exact<TraitRef>, Holds>,
     /// The error for something that nests deeper than the crate allows. No answer counts then.
     overflow: Option<RustError>,
     /// How deep types are normalized: what a step of a proof normalizes is deeper than the step.
@@ -301,6 +327,7 @@ impl<'a> Cx<'a> {
             sema,
             infer: Infer::default(),
             env: Rc::new([]),
+            told: Vec::new(),
             pending: Vec::new(),
             waiting: Vec::new(),
             sized: Vec::new(),
@@ -309,6 +336,7 @@ impl<'a> Cx<'a> {
             krate: None,
             item: None,
             coherence_of: None,
+            binders: Binders::Erased,
             reveals: false,
             defining: Vec::new(),
             closures: HashMap::default(),
@@ -323,6 +351,7 @@ impl<'a> Cx<'a> {
             holds_cache: HashMap::default(),
             projections: HashMap::default(),
             bounds_cache: HashMap::default(),
+            fitting: HashMap::default(),
             overflow: None,
             depth: 0,
         };
@@ -331,7 +360,9 @@ impl<'a> Cx<'a> {
             // An impl that fulfills such a bound says more than the bound.
             env.retain(|p| match p {
                 Pred::Trait(t) if cx.sema.defs.global_bounds.contains(t) => {
-                    cx.holds(p, 0) != Holds::Yes
+                    let is_told = cx.holds(p, 0) == Holds::Yes;
+                    cx.told.extend(is_told.then(|| t.clone()));
+                    !is_told
                 }
                 _ => true,
             });
@@ -353,6 +384,7 @@ impl<'a> Cx<'a> {
         cx.holds_cache.clear();
         cx.projections.clear();
         cx.bounds_cache.clear();
+        cx.fitting.clear();
         cx.env = env.into();
         cx.pending.clear();
         cx.sized.clear();
@@ -520,6 +552,23 @@ impl<'a> Cx<'a> {
             self.infer.rollback(s);
         }
         r
+    }
+
+    /// Makes the `impl Trait` types that the body defines types of their own, of which no more is
+    /// known than their bounds, until `define` gets the result.
+    pub(super) fn keep_opaque(&mut self) -> Option<Defined> {
+        // The answers so far can come from what is behind them.
+        Some(Defined {
+            hidden: self.infer.hidden.take()?,
+            holds: core::mem::take(&mut self.holds_cache),
+            projections: core::mem::take(&mut self.projections),
+        })
+    }
+
+    pub(super) fn define(&mut self, defined: Defined) {
+        self.infer.hidden = Some(defined.hidden);
+        self.holds_cache = defined.holds;
+        self.projections = defined.projections;
     }
 
     pub fn unify(&mut self, a: Ty, b: Ty) -> bool {
@@ -809,19 +858,23 @@ impl<'a> Cx<'a> {
         // Those in scope come before those that the type itself has.
         let scope = self.scope_bounds(self_ty);
         if let Some(answer) = self.select_bound(&scope, tr) {
-            return answer;
+            // A bound without parameters can be meant as well.
+            let is_open = self.args_open(&tr.args)
+                && (0..self.told.len()).any(|i| {
+                    let told = self.told[i].clone();
+                    self.probe(|s| s.unify_trait(&told, tr))
+                });
+            return if is_open { Answer::Maybe } else { answer };
         }
         let own = self.bounds_of(self_ty);
         if let Some(answer) = self.select_bound(&own, tr) {
-            return match (&answer, self.kind(self_ty)) {
-                (Answer::Yes(Selection::Bound(b)), TyKind::Dyn(d)) => {
-                    match self.probe(|s| s.object_fits(&d, b, depth)) {
-                        Holds::Yes => answer,
-                        Holds::Maybe => Answer::Maybe,
-                        Holds::No => Answer::No,
-                    }
-                }
-                _ => answer,
+            let Answer::Yes(Selection::Bound(b)) = &answer else {
+                return answer;
+            };
+            return match self.object_fits(b, depth) {
+                Holds::Yes => answer,
+                Holds::Maybe => Answer::Maybe,
+                Holds::No => Answer::No,
             };
         }
         if let Some((Family::Plain, kind)) = self.lang.fn_trait(tr.trait_id)
@@ -850,17 +903,30 @@ impl<'a> Cx<'a> {
             self.is_dependency(self.sema.trait_impls[idx].mod_id)
                 && self.probe(|s| s.match_impl(idx, tr).is_some())
         });
-        if candidates.len() > 1 && self.sema.tys.args_have(&tr.args, HAS_BINDER) {
-            // Of impls for `fn(A)` and `fn(&A)`, one is for the type.
+        // Of impls for `fn(A)` and `fn(&A)`, one is for the type.
+        let is_strict = self.binders == Binders::Compared;
+        if (candidates.len() > 1 || is_strict) && self.has_binder(&tr.args) {
             let fitting = candidates.iter().copied();
             let fitting = fitting.filter(|&idx| self.probe(|s| s.is_impl_for(idx, tr)));
             let fitting: Vec<usize> = fitting.collect();
-            if !fitting.is_empty() {
+            if !fitting.is_empty() || is_strict {
                 candidates = fitting;
             }
         }
         if candidates.len() > 1 {
             candidates.retain(|&idx| self.probe(|s| s.impl_holds(idx, tr, depth + 1)) != Holds::No);
+        }
+        if candidates.len() > 1 && !is_strict && !self.args_open(&tr.args) {
+            // So can the bounds of an impl be for one of these types.
+            let outer = core::mem::replace(&mut self.binders, Binders::Compared);
+            let fitting = candidates.iter().copied();
+            let fitting = fitting
+                .filter(|&idx| self.probe(|s| s.impl_holds(idx, tr, depth + 1)) != Holds::No);
+            let fitting: Vec<usize> = fitting.collect();
+            self.binders = outer;
+            if !fitting.is_empty() {
+                candidates = fitting;
+            }
         }
         if candidates.len() > 1 {
             let default = |s: &Self, i: usize| s.sema.trait_impls[i].block.is_default;
@@ -876,34 +942,218 @@ impl<'a> Cx<'a> {
         }
     }
 
-    /// Whether the associated types that the object type `d` states meet what the trait of `tr` and
-    /// its supertraits say about them. No impl is there that has shown it.
-    fn object_fits(&mut self, d: &DynTy, tr: &TraitRef, depth: u32) -> Holds {
+    /// Whether one of the types can bind lifetimes, by what is known of them.
+    fn has_binder(&mut self, args: &[Arg]) -> bool {
+        let args = self.infer.resolve_args(&mut self.sema.tys, args);
+        self.sema.tys.args_have(&args, HAS_BINDER)
+    }
+
+    /// Whether an object type can have the trait of `tr`: no impl is there that has shown it. Any
+    /// other type can.
+    fn object_fits(&mut self, tr: &TraitRef, depth: u32) -> Holds {
+        // The check of the generic code has answered it for instances.
+        let TyKind::Dyn(d) = self.kind(tr.self_ty()) else {
+            return Holds::Yes;
+        };
+        if self.reveals {
+            return Holds::Yes;
+        }
+        let tr = TraitRef {
+            trait_id: tr.trait_id,
+            args: self.infer.resolve_args(&mut self.sema.tys, &tr.args).into(),
+        };
+        // To find that out takes the bounds of the type itself.
+        let known = self.fitting.get(&Exact(tr.clone())).copied();
+        if let Some(holds) = known {
+            return holds;
+        }
+        self.fitting.insert(Exact(tr.clone()), Holds::Yes);
+        let holds = match self.contradicts_itself(&d) {
+            true => Holds::No,
+            false => self.probe(|s| s.meets_bounds_of(&d, &tr, depth)),
+        };
+        if self.sema.tys.args_have(&tr.args, HAS_VAR) {
+            self.fitting.remove(&Exact(tr));
+        } else if holds != Holds::Yes {
+            self.fitting.insert(Exact(tr), holds);
+            // Other answers can come from it.
+            self.holds_cache.clear();
+            self.projections.clear();
+        }
+        holds
+    }
+
+    /// Whether the associated types that the object type `d` states, or `tr` and its supertraits,
+    /// meet what these traits say about them, and are those of the impls that are for the object
+    /// type as well.
+    fn meets_bounds_of(&mut self, d: &DynTy, tr: &TraitRef, depth: u32) -> Holds {
+        let object = tr.self_ty();
         let mut all = alloc::vec![Pred::Trait(tr.clone())];
         self.elaborate(&mut all);
-        let mut goals = Vec::new();
+        let is_own = |s: &Self, p: &Pred| p.self_ty(&s.sema.tys) == object;
+        let said = all.iter().filter_map(|p| match p {
+            Pred::Proj(proj, _) => match self.sema.tys.kind(*proj) {
+                TyKind::Proj(_, name, _) => Some(*name),
+                _ => None,
+            },
+            _ => None,
+        });
+        let mut names: Vec<Symbol> = d.assocs.iter().map(|&(name, _)| name).chain(said).collect();
+        names.sort_unstable();
+        names.dedup();
+        let mut goals: Vec<Pred> = Vec::new();
         for p in all {
-            let tr = match p {
-                Pred::Trait(tr) => tr,
-                Pred::Proj(..) => {
+            let tr = match &p {
+                Pred::Trait(tr) if is_own(self, &p) => tr,
+                Pred::Trait(_) | Pred::Proj(..) => {
                     goals.push(p);
                     continue;
                 }
                 Pred::Fn(_) => continue,
             };
-            for &(name, _) in &d.assocs {
+            for &name in &names {
+                let text = self.sema.tys.name(name);
+                if !self.sema.declares_assoc_type(tr.trait_id, text) {
+                    continue;
+                }
                 let bounds = self.sema.assoc_bounds(tr.trait_id, name);
                 let clauses = self.sema.assoc_clauses(tr.trait_id, name);
                 let clauses = clauses.iter().flat_map(|c| &c.preds).map(|p| &p.pred);
                 let bounds = bounds.iter().flat_map(|b| b.iter()).chain(clauses);
                 goals.extend(bounds.map(|p| p.subst(&mut self.sema.tys, &tr.args)));
+                match self.is_type_of_impls((tr.trait_id, name, &tr.args), depth) {
+                    Holds::Yes => {}
+                    other => return other,
+                }
             }
         }
         let goals = goals.iter().map(|p| self.normalize_goal(p)).collect();
         self.all_hold(goals, depth + 1)
     }
 
-    /// The same for a function trait, unless the impls for the type decide it.
+    /// Whether no type can be behind the object type `d`, because its traits state two types for
+    /// one projection of some types.
+    fn contradicts_itself(&mut self, d: &DynTy) -> bool {
+        self.probe(|s| {
+            // `Self` in what a trait says is the type of the value.
+            let hidden = s.fresh();
+            let stated = s.object_bounds(hidden, d).into_iter();
+            let mut said = Vec::new();
+            if let Principal::Trait(trait_id, args) = &d.principal {
+                let args = [Arg::Ty(hidden)].into_iter().chain(args.iter().copied());
+                let (trait_id, args) = (*trait_id, args.collect());
+                said.push(Pred::Trait(TraitRef { trait_id, args }));
+                s.elaborate(&mut said);
+            }
+            let types = stated.chain(said).filter_map(|p| match p {
+                Pred::Proj(proj, ty) => Some((proj, ty)),
+                _ => None,
+            });
+            let types: Vec<(Ty, Ty)> = types.collect();
+            let mut pairs = types.iter().enumerate();
+            pairs.any(|(i, a)| types[..i].iter().any(|b| s.can_contradict(a, b)))
+        })
+    }
+
+    /// Whether two projections, each with the type that is stated for it, are one for some types
+    /// in the place of the parameters, but not their types. No impl can be there for these.
+    fn can_contradict(&mut self, a: &(Ty, Ty), b: &(Ty, Ty)) -> bool {
+        let (TyKind::Proj(ta, na, of_a), TyKind::Proj(tb, nb, of_b)) =
+            (self.kind(a.0), self.kind(b.0))
+        else {
+            return false;
+        };
+        if (ta, na) != (tb, nb) {
+            return false;
+        }
+        self.probe(|s| {
+            let mut params = Vec::new();
+            for ty in [a.0, a.1, b.0, b.1] {
+                s.params_in(ty, &mut params);
+            }
+            let params = params.into_iter().map(|p| (p, s.fresh())).collect();
+            let mut open = Replace::of(params);
+            let of_a: Vec<Arg> = s.sema.tys.fold_args(&of_a, &mut open);
+            let of_b: Vec<Arg> = s.sema.tys.fold_args(&of_b, &mut open);
+            let [first, second] = [a.1, b.1].map(|ty| s.sema.tys.fold(ty, &mut open));
+            let (of_a, of_b) = (s.normalize_args(&of_a), s.normalize_args(&of_b));
+            let (first, second) = (s.normalize(first), s.normalize(second));
+            s.infer.unify_args(&mut s.sema.tys, &of_a, &of_b) && !s.unify(first, second)
+        })
+    }
+
+    /// Adds the type parameters in `ty` that `out` does not have.
+    fn params_in(&self, ty: Ty, out: &mut Vec<Ty>) {
+        if !self.sema.tys.has(ty, HAS_PARAM) {
+            return;
+        }
+        let kind = self.sema.tys.kind(ty);
+        if matches!(kind, TyKind::Param(..)) {
+            if !out.contains(&ty) {
+                out.push(ty);
+            }
+            return;
+        }
+        for (part, _) in Replace::parts_of(kind).types {
+            self.params_in(part, out);
+        }
+    }
+
+    /// The impls for the type of `tr`, an object type, whose bounds do not rule them out.
+    pub(super) fn impls_beside_object(&mut self, tr: &TraitRef, depth: u32) -> Vec<usize> {
+        let head = self.sema.head_of(tr.self_ty());
+        let mut found = self.sema.impls_for(tr.trait_id, head, false);
+        found.retain(|&idx| {
+            !self.sema.trait_impls[idx].block.is_default
+                && self.is_dependency(self.sema.trait_impls[idx].mod_id)
+                && self.probe(|s| s.impl_holds(idx, tr, depth + 1)) != Holds::No
+        });
+        found
+    }
+
+    /// Whether every impl for the object type of a projection gives this the type that the object
+    /// type states.
+    fn is_type_of_impls(
+        &mut self,
+        (trait_id, name, args): (TraitId, Symbol, &Args),
+        depth: u32,
+    ) -> Holds {
+        let count = self
+            .sema
+            .trait_info(trait_id)
+            .map_or(0, |i| i.generics.params.len());
+        let args: Args = args[..count.min(args.len())].into();
+        let tr = TraitRef { trait_id, args };
+        let impls = self.impls_beside_object(&tr, depth);
+        if impls.is_empty() {
+            return Holds::Yes;
+        }
+        let proj = TyKind::Proj(trait_id, name, Rc::clone(&tr.args));
+        let proj = self.sema.tys.mk(proj);
+        let ty = self.normalize_at(proj, depth + 1);
+        for idx in impls {
+            let holds = self.probe(|s| {
+                let (Some(own), Some(given)) =
+                    (s.match_impl(idx, &tr), s.sema.impl_assoc(idx, name))
+                else {
+                    return Holds::Yes;
+                };
+                let given = s.sema.tys.subst(given, &own);
+                let given = s.normalize_at(given, depth + 1);
+                let is_open = s.args_open(&tr.args);
+                match (s.unify(given, ty), is_open) {
+                    (true, _) => Holds::Yes,
+                    (false, true) => Holds::Maybe,
+                    (false, false) => Holds::No,
+                }
+            });
+            if holds != Holds::Yes {
+                return holds;
+            }
+        }
+        Holds::Yes
+    }
+
     /// The answer for a trait of which another crate can add impls. It cannot if one of the
     /// supertraits does not hold.
     fn is_ruled_out(&mut self, tr: &TraitRef, depth: u32) -> Answer<Selection> {
@@ -918,6 +1168,7 @@ impl<'a> Cx<'a> {
         Answer::Maybe
     }
 
+    /// The same for a function trait, unless the impls for the type decide it.
     fn select_callable(
         &mut self,
         tr: &TraitRef,
@@ -1220,12 +1471,35 @@ impl<'a> Cx<'a> {
             return false;
         };
         let header: Args = self.sema.tys.subst_args(&header.args, &args);
+        // An associated type in it can be known by now.
         let header = self.normalize_args(&header);
+        let fits = self.infer.unify_args(&mut self.sema.tys, &header, &tr.args);
         let mut resolved = |args: &[Arg]| -> Args {
             let args = self.infer.resolve_args(&mut self.sema.tys, args);
             args.into()
         };
-        Exact(resolved(&header)) == Exact(resolved(&tr.args))
+        let (header, goal) = (resolved(&header), resolved(&tr.args));
+        fits && self.can_be_exact(&header, &goal)
+    }
+
+    /// Whether equal arguments can bind the same lifetimes.
+    pub(super) fn can_be_exact(&self, a: &Args, b: &Args) -> bool {
+        let lost = |args: &Args| {
+            let mut types = args.iter().filter_map(Arg::ty);
+            types.any(|t| self.has_lost_binder(t))
+        };
+        a.has_forms_of(b) || lost(a) || lost(b)
+    }
+
+    /// Whether nothing tells yet where some lifetime is that a binder in the type binds.
+    fn has_lost_binder(&self, ty: Ty) -> bool {
+        if !self.sema.tys.has(ty, HAS_BINDER) {
+            return false;
+        }
+        let kind = self.sema.tys.kind(ty);
+        let parts = || Replace::parts_of(kind).types;
+        matches!(kind.binds(), BoundLifetimes::Lost(_))
+            || parts().iter().any(|(part, _)| self.has_lost_binder(*part))
     }
 
     /// Whether no parameter that must be `Sized` stands for an unsized type.
@@ -1283,7 +1557,7 @@ impl<'a> Cx<'a> {
 
     /// Decides the goals together. The types of projections bind variables, which can decide
     /// other goals. A goal that is decided is replaced by its nested goals.
-    fn all_hold(&mut self, goals: Vec<Pred>, depth: u32) -> Holds {
+    pub(super) fn all_hold(&mut self, goals: Vec<Pred>, depth: u32) -> Holds {
         let mut open: Vec<(Pred, u32)> = goals.into_iter().map(|g| (g, depth)).collect();
         loop {
             let mut progress = false;
@@ -1357,31 +1631,36 @@ impl<'a> Cx<'a> {
                 false => Holds::Yes,
             };
         }
-        let goal = TraitRef {
+        let of = TraitRef {
             trait_id: tr.trait_id,
             args: self.infer.canonical(&mut self.sema.tys, &tr.args).into(),
         };
+        let goal = Exact((of, self.binders));
         if let Some(h) = self.holds_cache.get(&goal) {
             return *h;
         }
         if let Some(&i) = self.assumed_at.get(&goal)
-            && let of = self.assumed[i].1
-            && self.open[of..].iter().all(|g| self.is_auto(g))
+            && let first = self.assumed[i].1
+            && self.are_auto(first)
         {
-            self.reached = self.reached.min(of);
+            self.reached = self.reached.min(first);
             return Holds::Yes;
         }
         let tys = &self.sema.tys;
-        let is_open = tys.args_have(&goal.args, HAS_VAR);
-        let same = |prev: &TraitRef| match is_open {
-            true => prev.trait_id == goal.trait_id && is_instance(tys, &goal.args, &prev.args),
+        let Exact((of, _)) = &goal;
+        let is_open = tys.args_have(&of.args, HAS_VAR);
+        let same = |prev: &Goal| match is_open {
+            true => {
+                let Exact((prev, _)) = prev;
+                prev.trait_id == of.trait_id && is_instance(tys, &of.args, &prev.args)
+            }
             false => *prev == goal,
         };
         if let Some(at) = self.open.iter().rposition(same) {
             self.reached = self.reached.min(at);
             return match is_open {
                 true => Holds::Maybe,
-                false if self.open[at..].iter().all(|g| self.is_auto(g)) => Holds::Yes,
+                false if self.are_auto(at) => Holds::Yes,
                 false => Holds::No,
             };
         }
@@ -1391,7 +1670,7 @@ impl<'a> Cx<'a> {
             return Holds::Maybe;
         }
         let outer = core::mem::replace(&mut self.reached, usize::MAX);
-        let has_closure = self.sema.tys.args_have(&goal.args, HAS_LOCAL);
+        let has_closure = self.sema.tys.args_have(&of.args, HAS_LOCAL);
         let can_change = has_closure && !self.closures.is_empty();
         self.open.push(goal.clone());
         let first = self.assumed.len();
@@ -1411,12 +1690,18 @@ impl<'a> Cx<'a> {
             if !can_change && !is_waiting {
                 self.holds_cache.insert(goal, holds);
             }
-        } else if holds == Holds::Yes && !is_open && self.is_auto(&goal) {
+        } else if holds == Holds::Yes && !is_open && self.is_auto(tr) {
             self.assumed_at.insert(goal.clone(), self.assumed.len());
             self.assumed.push((goal, self.reached));
         }
         self.reached = self.reached.min(outer);
         holds
+    }
+
+    /// Whether the goals in `open` from the number `first` on are for auto traits.
+    fn are_auto(&self, first: usize) -> bool {
+        let mut goals = self.open[first..].iter();
+        goals.all(|Exact((tr, _))| self.is_auto(tr))
     }
 
     /// The goal with the number `at` is evaluated, during which the assumed ones from `first` on
@@ -1430,7 +1715,8 @@ impl<'a> Cx<'a> {
         }
         for (goal, _) in self.assumed.split_off(first) {
             self.assumed_at.remove(&goal);
-            let has_closure = self.sema.tys.args_have(&goal.args, HAS_LOCAL);
+            let Exact((of, _)) = &goal;
+            let has_closure = self.sema.tys.args_have(&of.args, HAS_LOCAL);
             if holds == Holds::Yes && !(has_closure && !self.closures.is_empty()) {
                 self.holds_cache.insert(goal, Holds::Yes);
             }
@@ -2056,34 +2342,49 @@ impl<'a> Cx<'a> {
                 Answer::No => Projected::No,
             };
         }
+        let Ok(info) = self.sema.trait_info(trait_id) else {
+            return Projected::No;
+        };
+        let count = info.generics.params.len();
+        let given = self.infer.resolve_args(&mut self.sema.tys, &args[count..]);
         let (scope, own) = (self.scope_bounds(self_ty), self.bounds_of(self_ty));
-        for bounds in [&scope[..], &own[..]] {
+        for (is_own, bounds) in [(false, &scope[..]), (true, &own[..])] {
             let mut found: Vec<(Ty, Ty)> = Vec::new();
             for p in bounds {
-                if let &Pred::Proj(q, ty) = p
-                    && matches!(self.sema.tys.kind(q), TyKind::Proj(t, n, _) if (*t, *n) == (trait_id, name))
-                    && !found.contains(&(q, ty))
-                    && self.probe(|s| s.is_projection_of(q, proj))
-                {
-                    found.push((q, ty));
+                let &Pred::Proj(q, ty) = p else { continue };
+                let is_named = matches!(self.sema.tys.kind(q), TyKind::Proj(t, n, _) if (*t, *n) == (trait_id, name));
+                if !is_named || found.contains(&(q, ty)) {
+                    continue;
+                }
+                let matched = self.probe(|s| {
+                    let fits = s.is_projection_of(q, proj);
+                    fits.then(|| s.infer.resolve_args(&mut s.sema.tys, &given))
+                });
+                match matched {
+                    Some(own) if own == given => found.push((q, ty)),
+                    // The bound does not decide the arguments of the associated type itself.
+                    Some(_) => return Projected::Maybe,
+                    None => {}
                 }
             }
             match found[..] {
                 [] => {}
                 [(q, ty)] => {
                     self.is_projection_of(q, proj);
+                    let args = args[..count].into();
+                    let tr = TraitRef { trait_id, args };
+                    if is_own && self.object_fits(&tr, depth) == Holds::No {
+                        // That is the error.
+                        self.require(Pred::Trait(tr), depth + 1);
+                    }
                     return Projected::Ty(self.normalize_at(ty, depth + 1));
                 }
                 _ => return Projected::Maybe,
             }
         }
-        let Ok(info) = self.sema.trait_info(trait_id) else {
-            return Projected::No;
-        };
-        let own = info.generics.params.len();
         let tr = TraitRef {
             trait_id,
-            args: args[..own].into(),
+            args: args[..count].into(),
         };
         match self.select(&tr, depth + 1) {
             Answer::Yes(Selection::Bound(b)) => {
@@ -2098,7 +2399,7 @@ impl<'a> Cx<'a> {
                     return Projected::No;
                 };
                 let bounds = self.impl_bounds(idx, &impl_args);
-                impl_args.extend(args[own..].iter().copied());
+                impl_args.extend(args[count..].iter().copied());
                 let ty = self.sema.tys.subst(ty, &impl_args);
                 let ty = self.resolve(ty);
                 if self.sema.tys.has(ty, HAS_VAR) {
@@ -2553,13 +2854,17 @@ pub(super) struct Replace {
 }
 
 impl Replace {
-    /// Each part of `kind`, as its own replacement.
-    pub fn parts_of(kind: &TyKind) -> Self {
-        let mut out = Self {
-            types: Vec::new(),
+    fn of(types: Vec<(Ty, Ty)>) -> Self {
+        Self {
+            types,
             consts: Vec::new(),
             memo: Memo::default(),
-        };
+        }
+    }
+
+    /// Each part of `kind`, as its own replacement.
+    pub fn parts_of(kind: &TyKind) -> Self {
+        let mut out = Self::of(Vec::new());
         all_parts(kind, &mut |part| match part {
             Arg::Ty(t) if !out.types.iter().any(|(from, _)| from.is(t)) => out.types.push((t, t)),
             Arg::Const(c) if out.consts.iter().all(|(from, _)| *from != c) => {

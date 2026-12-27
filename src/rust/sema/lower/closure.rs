@@ -3,7 +3,7 @@
 
 use super::super::FnSig;
 use super::super::async_lower::FutureFns;
-use super::super::resolve::{has_attr, inline_of};
+use super::super::resolve::inline_of;
 use super::super::typeck::body::Nested;
 use super::super::typeck::capture::Mode;
 use super::super::typeck::defs::ClosureDef;

@@ -630,3 +630,140 @@ fn main() {
 -- prints
 in the crate in the crate in the crate
 in the program program
+== the names of all macro_use attributes of a crate
+-- crate source
+#[macro_export]
+macro_rules! first { () => { "first" } }
+#[macro_export]
+macro_rules! second { () => { "second" } }
+#[macro_export]
+macro_rules! third { () => { "third" } }
+-- program
+#[macro_use(first)]
+#[macro_use(second, third)]
+extern crate source;
+fn main() {
+    println!("{} {} {}", first!(), second!(), third!());
+}
+-- prints
+first second third
+== a crate that the root declares hides another one of the same name
+-- crate source
+pub mod fmt { pub fn name() -> &'static str { "the source" } }
+-- program
+extern crate source as std;
+fn main() {
+    ::core::assert_eq!(std::fmt::name(), "the source");
+    println!("{}", ::std::fmt::name());
+}
+-- prints
+the source
+== a crate of procedural macros exports only its macros
+-- macros helper
+extern crate proc_macro;
+use proc_macro::TokenStream;
+#[proc_macro]
+pub fn answer(_: TokenStream) -> TokenStream { "42".parse().unwrap() }
+-- program
+use helper::*;
+fn name() -> &'static str { "the program" }
+fn main() {
+    println!("{} {}", answer!(), name());
+}
+-- prints
+42 the program
+== the keyword for the own crate in an identifier fragment
+-- crate source
+#[macro_export]
+macro_rules! count { ($($name:ident)*) => { 0 $(+ { let _ = stringify!($name); 1 })* } }
+#[macro_export]
+macro_rules! own { () => { $crate::count!($crate a b) } }
+-- program
+fn main() {
+    println!("{}", source::own!());
+}
+-- prints
+3
+== the number of parameters without names in a crate of 2015, edition 2024
+-- crate old, edition 2015
+pub trait Shape { fn scale(&self, u32) -> u32; }
+pub struct Square(pub u32);
+impl Shape for Square { fn scale(&self, by: u32) -> u32 { self.0 * by } }
+pub fn dyn(x: u32) -> u32 { x + 1 }
+pub mod async { pub fn await() -> &'static str { "names in 2015" } }
+-- program
+use old::Shape;
+fn main() {
+    println!("{} {} {}", old::Square(3).scale(4), old::r#dyn(1), old::r#async::r#await());
+}
+-- prints
+12 2 names in 2015
+== a trait that is not public in its crate cannot be implemented
+-- crate source
+trait Hidden {}
+pub trait Shown {}
+pub mod inner { pub(crate) trait Near {} }
+-- program
+struct S;
+impl source::Hidden for S {}
+impl source::Shown for S {}
+impl source::inner::Near for S {}
+fn main() {}
+-- errors
+2:14 trait `Hidden` is private
+4:21 trait `Near` is private
+== an impl that another crate can add keeps inherent impls apart
+-- crate source
+pub trait Remote {}
+-- program
+struct A<X>(X);
+struct B<X>(X);
+struct Local;
+impl<T: source::Remote> A<T> { fn name(&self) {} }
+impl A<i16> { fn name(&self) {} }
+impl<T: source::Remote> B<T> { fn name(&self) {} }
+impl B<Local> { fn name(&self) {} }
+fn main() {}
+-- errors
+4:32 duplicate definitions with name `name`
+== non-exhaustive variants of another crate
+-- crate source
+pub enum Message {
+    #[non_exhaustive] Send { from: u32 },
+    #[non_exhaustive] Reaction(u32),
+    #[non_exhaustive] Quit,
+    Open(u8),
+}
+#[repr(u8)]
+pub enum Part { A, #[non_exhaustive] B }
+#[repr(u8)]
+pub enum Whole { A, B }
+pub fn message() -> Message { Message::Quit }
+-- program
+use source::{Message, Part, Whole, message};
+fn a() -> Message { Message::Send { from: 1 } }
+fn b() -> Message { Message::Reaction(1) }
+fn c() -> Message { Message::Quit }
+fn d() -> Message { Message::Open(1) }
+fn e() { match message() { Message::Quit => {} _ => {} } }
+fn f() { match message() { Message::Reaction(_) => {} _ => {} } }
+fn g() { match message() { Message::Send { from } => {} _ => {} } }
+fn h() {
+    match message() {
+        Message::Send { from, .. } => {}
+        Message::Reaction { 0: number, .. } => {}
+        Message::Quit { .. } => {}
+        Message::Open(_) => {}
+    }
+}
+fn i(p: Part) -> u8 { p as u8 }
+fn j(w: Whole) -> u8 { w as u8 }
+fn main() {}
+-- errors
+2:21 cannot create non-exhaustive variant using struct expression
+3:30 tuple variant `Reaction` is private
+4:30 unit variant `Quit` is private
+6:37 unit variant `Quit` is private
+7:37 tuple variant `Reaction` is private
+8:28 `..` required with variant marked as non-exhaustive
+17:23 *

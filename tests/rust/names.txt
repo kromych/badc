@@ -277,3 +277,22 @@ use m::f::{self};
 fn main() {}
 -- error
 4:8 unresolved import `m::f`
+== names and parameters of old editions, edition 2015
+use std::fmt;
+trait Shape { fn scale(&self, u32) -> u32; fn both(&self, u8, by: u8) -> u8; }
+struct Square(u32);
+impl Shape for Square {
+    fn scale(&self, by: u32) -> u32 { self.0 * by }
+    fn both(&self, a: u8, by: u8) -> u8 { a + by }
+}
+mod async { pub fn await() -> u8 { 3 } }
+fn boxed(x: Box<fmt::Debug>) -> String { format!("{:?}", x) }
+fn object(x: &dyn fmt::Debug) -> String { format!("{:?}", x) }
+fn main() {
+    let dyn = 4;
+    println!("{} {}", Square(3).scale(dyn), Square(3).both(1, 2));
+    println!("{} {} {}", async::await(), boxed(Box::new(5)), object(&6));
+}
+-- prints
+12 3
+3 5 6

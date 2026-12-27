@@ -2259,3 +2259,178 @@ fn main() {}
 40:* cannot move out of `s.0` because it is borrowed
 42:* cannot move out of `t` in pattern guard
 45:44 missing lifetime specifier
+== what futures of async closures borrow
+#![allow(warnings)]
+mod p1 { use std::{future::Future, ops::AsyncFnMut, pin::Pin}; enum S<'d> { D(&'d ()), A(Box<S<'d>>, Box<S<'d>>) } struct T<'e, 'd> { db: &'d (), env: &'e &'d () } impl<'e, 'd> T<'e, 'd> { fn p<'l>(&'l self, perm: &'l S<'d>, y: &'l mut impl AsyncFnMut(&S<'d>)) -> Pin<Box<dyn Future<Output = ()> + 'l>> { Box::pin(async move { match perm { S::D(_) => y(perm).await, S::A(l, r) => { self.p(l, &mut async move |left| { self.p(r, y).await }).await } } }) } } }
+mod p2 { use std::{future::Future, ops::AsyncFnMut, pin::Pin}; struct T; impl T { fn p<'l>(&'l self, y: &'l mut impl AsyncFnMut(&u8)) -> Pin<Box<dyn Future<Output = ()> + 'l>> { Box::pin(async move { y(&1).await }) } fn q<'l>(&'l self, y: &'l mut impl AsyncFnMut(&u8)) -> Pin<Box<dyn Future<Output = ()> + 'l>> { Box::pin(async move { self.p(&mut async move |x| { self.p(y).await }).await }) } } }
+mod p3 { use std::ops::AsyncFnMut; async fn p(y: &mut impl AsyncFnMut(&u8)) { y(&1).await } async fn q(y: &mut impl AsyncFnMut(&u8)) { p(&mut async move |x| { p(y).await }).await } }
+mod p4 { use std::ops::AsyncFnMut; async fn p<F: AsyncFnMut(&u8)>(mut y: F) { y(&1).await } async fn q(y: &mut impl AsyncFnMut(&u8)) { p(async move |x| { y(x).await }).await } }
+mod p5 { use std::ops::AsyncFnMut; async fn p<F: AsyncFnMut()>(mut y: F) { y().await; y().await } async fn q(mut v: Vec<u8>) { p(async move || { v.push(1); let r = &mut v; r.push(2); }).await } }
+mod p6 { use std::ops::AsyncFnMut; async fn p<F: AsyncFnMut()>(mut y: F) { y().await } async fn r(v: &mut Vec<u8>) { v.push(1) } async fn q(v: &mut Vec<u8>) { p(async move || { r(v).await }).await } }
+mod p7 { use std::ops::AsyncFnMut; async fn p<F: AsyncFnMut()>(mut y: F) { y().await } fn r<'l>(v: &'l mut Vec<u8>) -> std::pin::Pin<Box<dyn Future<Output = ()> + 'l>> { Box::pin(async move { v.push(1) }) } async fn q(v: &mut Vec<u8>) { p(async move || { r(v).await }).await } }
+mod p8 { use std::ops::AsyncFnMut; fn p<'l>(y: &'l mut impl AsyncFnMut()) -> std::pin::Pin<Box<dyn Future<Output = ()> + 'l>> { Box::pin(async move { y().await }) } async fn q(v: &mut Vec<u8>) { p(&mut async move || { v.push(1) }).await } }
+mod p9 { use std::ops::AsyncFnMut; fn p<'l>(y: &'l mut impl AsyncFnMut()) -> std::pin::Pin<Box<dyn Future<Output = ()> + 'l>> { Box::pin(async move { y().await }) } async fn q<F: AsyncFnMut()>(y: &mut F) { p(&mut async move || { p(y).await }).await } }
+mod p10 { use std::{future::Future, ops::AsyncFnMut, pin::Pin}; struct S<'d>(&'d ()); fn p<'l, 'd>(perm: &'l S<'d>, y: &'l mut impl AsyncFnMut(&S<'d>)) -> Pin<Box<dyn Future<Output = ()> + 'l>> { Box::pin(async move { p(perm, &mut async move |left| { p(perm, y).await }).await }) } }
+mod p11 { use std::{future::Future, ops::AsyncFnMut, pin::Pin}; struct S<'d>(&'d ()); fn p<'l, 'd>(perm: &'l S<'d>, y: &'l mut impl AsyncFnMut(&'d ())) -> Pin<Box<dyn Future<Output = ()> + 'l>> { Box::pin(async move { p(perm, &mut async move |left| { p(perm, y).await }).await }) } }
+mod p12 { use std::{future::Future, ops::AsyncFnMut, pin::Pin}; fn p<'l, 'd>(perm: &'l &'d (), y: &'l mut impl AsyncFnMut(&'d ())) -> Pin<Box<dyn Future<Output = ()> + 'l>> { Box::pin(async move { p(perm, &mut async move |left| { let _ = (perm, &y); }).await }) } }
+mod p13 { use std::ops::AsyncFnMut; async fn p<'d, F: AsyncFnMut(&'d ())>(x: &'d (), mut y: F) { } async fn q<'d>(x: &'d (), v: &'d ()) { p(x, async move |left| { let _ = v; }).await } }
+mod p14 { use std::ops::AsyncFnMut; fn p<'l, 'd, F: AsyncFnMut(&'d ())>(x: &'d (), y: &'l mut F) -> Box<dyn Fn() + 'l> { todo!() } fn q<'l, 'd>(x: &'l &'d (), v: &'l mut u8) -> Box<dyn Fn() + 'l> { p(x, &mut async move |left| { let _ = &v; }); todo!() } }
+mod p15 { use std::{future::Future, ops::AsyncFnMut, pin::Pin}; struct S<'d>(&'d ()); fn p<'l, 'd>(perm: &'l S<'d>, y: &'l mut impl AsyncFnMut(&S<'d>)) -> Pin<Box<dyn Future<Output = ()> + 'l>> { Box::pin(async move { let mut c = async move |left: &S<'d>| { p(perm, y).await }; p(perm, &mut c).await }) } }
+mod p16 { use std::{future::Future, pin::Pin}; struct S<'d>(&'d ()); fn p<'l, 'd>(perm: &'l S<'d>, y: &'l mut dyn FnMut(&S<'d>)) -> Pin<Box<dyn Future<Output = ()> + 'l>> { Box::pin(async move { p(perm, &mut move |left| { drop(p(perm, y)) }).await }) } }
+mod p17 { use std::{future::Future, pin::Pin}; struct S<'d>(&'d ()); fn p<'l, 'd>(perm: &'l S<'d>, y: &'l mut impl FnMut(&S<'d>)) -> Pin<Box<dyn Future<Output = ()> + 'l>> { Box::pin(async move { p(perm, &mut move |left| { drop(p(perm, y)) }).await }) } }
+mod p18 { use std::{future::Future, ops::AsyncFnMut, pin::Pin}; struct S<'d>(&'d ()); fn p<'l, 'd>(perm: &'l S<'d>, y: &'l mut impl AsyncFnMut(&S<'d>)) -> Pin<Box<dyn Future<Output = ()> + 'l>> { p(perm, &mut async move |left| { }); todo!() } }
+mod p19 { use std::{future::Future, ops::AsyncFnMut, pin::Pin}; struct S<'d>(&'d ()); fn p<'l, 'd>(perm: &'l S<'d>, y: &'l mut impl AsyncFnMut(&S<'d>)) -> Pin<Box<dyn Future<Output = ()> + 'l>> { p(perm, &mut async move |left| { let _: &S<'d> = perm; }); todo!() } }
+mod p20 { struct S<'d>(&'d ()); fn p<'d, F: AsyncFnMut(&S<'d>)>(x: &S<'d>, y: F) {} fn q<'d>(x: &S<'d>) { p(x, async |left| {}) } }
+mod p21 { struct S<'d>(&'d ()); fn p<'d, F: AsyncFn(&S<'d>)>(x: &S<'d>, y: F) {} fn q<'d>(x: &S<'d>) { p(x, async |left| {}) } }
+mod p22 { struct S<'d>(&'d ()); fn p<'d, F: AsyncFnMut(&S<'d>)>(x: &S<'d>, y: F) {} fn q<'d>(x: &S<'d>) { p(x, async |left: &S<'d>| {}) } }
+mod p23 { fn p<'d, F: AsyncFnMut(&&'d u8)>(x: &'d u8, y: F) {} fn q<'d>(x: &'d u8) { p(x, async |left| {}) } }
+mod p24 { fn p<'d, F: AsyncFnMut(&&'d u8)>(x: &'d u8, y: F) {} async fn r(x: &&u8) {} fn q<'d>(x: &'d u8) { p(x, r) } }
+mod p25 { fn p<'l, 'd, F: AsyncFnMut(&&'d u8)>(x: &'l &'d u8, y: &'l mut F) -> Box<dyn Fn() + 'l> { todo!() } fn q<'l, 'd>(x: &'l &'d u8) { p(x, &mut async |left| {}); } }
+mod p26 { fn p<'l, 'd>(x: &'l &'d u8, y: &'l mut impl AsyncFnMut(&&'d u8)) -> Box<dyn Fn() + 'l> { todo!() } fn q<'l, 'd>(x: &'l &'d u8) { p(x, &mut async |left| {}); } }
+mod p27 { fn p<'l, 'd>(x: &'l &'d u8, y: &'l mut impl AsyncFnMut(&&'d u8)) -> Box<dyn Fn() + 'l> { p(x, &mut async |left| {}); todo!() } }
+mod p28 { fn p<'d>(x: &'d u8, y: impl AsyncFnMut(&&'d u8)) { p(x, async |left| {}); } }
+mod p29 { fn p<'d, F: AsyncFnMut(&&'d u8)>(x: &'d u8, y: F) { } fn q<'d>(x: &'d u8, y: impl AsyncFnMut(&&'d u8)) { p(x, async |left| {}); } }
+mod p30 { async fn call<T, F: AsyncFn() -> T>(f: F) -> T { f().await } fn m() { let s = String::new(); let r = call(async move || &s); } }
+mod p31 { async fn call<T, F: AsyncFn() -> T>(f: F) -> T { f().await } fn m() { let s = String::new(); let r = call(async || &s); } }
+mod p32 { async fn call<T, F: AsyncFnMut() -> T>(mut f: F) -> (T, T) { (f().await, f().await) } fn m() { let mut s = String::new(); let r = call(async move || &mut s); } }
+mod p33 { async fn call<T, F: AsyncFnMut() -> T>(mut f: F) -> (T, T) { (f().await, f().await) } fn m() { let mut s = String::new(); let r = call(async || &mut s); } }
+mod p34 { async fn m() { let mut s = String::new(); let mut f = async move || &mut s; let a = f().await; let b = f().await; a.push('a'); b.push('b'); } }
+mod p35 { async fn m() { let s = String::new(); let f = async move || &s; let a = f().await; drop(f); a.len(); } }
+mod p36 { async fn m() { let s = String::new(); let f = async move || &s; let a = f(); drop(f); a.await; } }
+mod p37 { async fn m() { let f = async |x: &str| -> &str { x }; let r = { let s = String::new(); f(&s).await }; r.len(); } }
+mod p38 { async fn m() { let mut v = vec![1]; let mut f = async || { v.push(1); &v }; let a = f().await; let b = f().await; a.len(); b.len(); } }
+mod p39 { async fn call<F: AsyncFnOnce() -> R, R>(f: F) -> R { f().await } async fn m() { let s = String::new(); let r = call(async move || &s).await; } }
+mod p40 { async fn call<'a, F: AsyncFn(&'a str) -> &'a str>(f: F, s: &'a str) -> &'a str { f(s).await } async fn m() { let s = String::new(); call(async |x| x, &s).await; } }
+mod p41 { async fn call<F: AsyncFn(&str) -> &'static str>(f: F) -> &'static str { let s = String::new(); f(&s).await } async fn m() { call(async |x| x).await; } }
+mod p42 { async fn call<F: AsyncFn(&str) -> &str>(f: F) { let s = String::new(); f(&s).await; } async fn m() { call(async |x| x).await; } }
+mod p43 { async fn call<F: AsyncFn(&str, &str) -> &'static str>(f: F) {} async fn m<'a>(o: &'a str) { call(async |x, y| o).await; } }
+mod p44 { fn call<F: Fn(&str) -> Fut, Fut: Future>(f: F) {} async fn m() { call(async |x| { x.len(); }); } }
+mod p45 { fn call<F: Fn(&str) -> Fut, Fut: Future>(f: F) {} async fn m() { call(async |x| { }); } }
+mod p46 { fn once<R, F: FnOnce() -> R>(f: F) -> R { f() } fn m() { let s = String::new(); let r = once(move || &s); r.len(); } }
+mod p47 { fn once<R, F: FnOnce() -> R>(f: F) -> R { f() } fn m() { let s = String::new(); let r = once(move || &s[..]); r.len(); } }
+mod p48 { fn once<R, F: FnOnce() -> R>(f: F) -> R { f() } fn m() { let mut s = String::new(); let r = once(move || &mut s); r.len(); } }
+mod p49 { fn m() { let s = String::new(); let f = move || &s; f(); } }
+mod p50 { fn m() { let s = String::new(); let t = String::new(); let f = move || { drop(t); &s }; let r = f(); } }
+mod p51 { fn m() { let s = String::new(); let t = String::new(); let f = move || { drop(t); s.as_str() }; let r = f(); r.len(); } }
+mod p52 { async fn m() { let s = String::new(); let t = String::new(); let f = async move || { drop(t); &s }; let r = f().await; r.len(); } }
+mod p53 { async fn m() { let s = String::new(); let t = String::new(); let f = async move || { drop(t); s.as_str() }; let r = f().await; r.len(); } }
+mod p54 { async fn m() { let s = String::new(); let t = String::new(); let f = async move || { drop(t); s.len() }; let r = f().await; } }
+mod p55 { async fn once<R, F: FnOnce() -> U, U: Future<Output = R>>(f: F) -> R { f().await } async fn m() { let s = String::new(); let r = once(async move || &s).await; r.len(); } }
+mod p56 { async fn once<R, F: FnOnce() -> U, U: Future<Output = R>>(f: F) -> R { f().await } async fn m() { let s = String::new(); let r = once(async move || s.len()).await; } }
+mod p57 { async fn once<R, F: FnOnce() -> U, U: Future<Output = R>>(f: F) -> R { f().await } async fn m() { let s = String::new(); let r = once(async || &s).await; r.len(); } }
+mod p58 { async fn once<R, F: AsyncFnOnce() -> R>(f: F) -> R { f().await } async fn m() { let s = String::new(); let r = once(async || &s).await; r.len(); } }
+mod p59 { async fn once<R, F: AsyncFnOnce() -> R>(f: F) -> R { f().await } async fn m() { let mut s = String::new(); let r = once(async || &mut s).await; r.push('a'); } }
+mod p60 { async fn muts<R, F: AsyncFnMut() -> R>(mut f: F) -> R { f().await } async fn m() { let mut s = String::new(); let r = muts(async || &mut s).await; r.push('a'); } }
+mod p61 { async fn shared<R, F: AsyncFn() -> R>(f: F) -> R { f().await } async fn m() { let s = String::new(); let r = shared(async || &s).await; r.len(); } }
+mod p62 { async fn shared<R, F: AsyncFn() -> R>(f: F) -> R { f().await } async fn m() { let s = String::new(); let t = &s; let r = shared(async move || t).await; r.len(); } }
+mod p63 { async fn shared<R, F: AsyncFn() -> R>(f: F) -> R { f().await } async fn m() { let s = String::new(); let r = shared(async move || s.clone()).await; r.len(); } }
+mod p64 { async fn m() { let mut f = async || {}; f().await; let v = String::new(); let g = async move || { v.len() }; let a = g(); let b = g(); a.await; b.await; } }
+mod p65 { fn b(f: Box<dyn FnOnce() -> &'static str>) {} fn m() { let s = String::new(); b(Box::new(move || s.as_str())); } }
+mod p66 { struct W<F>(F); impl<R, F: AsyncFn() -> R> W<F> { async fn c(&self) -> R { (self.0)().await } } async fn m() { let s = String::new(); let w = W(async move || &s); let r = w.c().await; drop(w); r.len(); } }
+mod p67 { async fn two<R, F: AsyncFnMut(u8) -> R>(mut f: F) -> [R; 2] { [f(1).await, f(2).await] } async fn m() { let mut v = vec![1u8]; let r = two(async |n| { v.push(n); v.last_mut().unwrap() }).await; } }
+mod p68 { async fn f<F: AsyncFnMut(&mut u8) -> R, R>(mut f: F) -> R { let mut a = 1; f(&mut a).await } async fn m() { f(async |x| { *x += 1; *x }).await; } }
+mod p69 { async fn f<F: AsyncFnMut(&mut u8) -> R, R>(mut f: F) -> R { let mut a = 1; f(&mut a).await } async fn m() { f(async |x| x).await; } }
+mod p70 { struct S<'a>(&'a mut Vec<u8>); async fn f<F: AsyncFnMut()>(mut f: F) { f().await; f().await } async fn m(s: S<'_>) { let S(v) = s; f(async || v.push(1)).await; f(async move || v.push(1)).await; } }
+mod p71 { struct S<'a>(&'a mut Vec<u8>); async fn f<F: AsyncFnMut() -> usize>(mut f: F) { f().await; } async fn m(s: S<'_>) { f(async || { s.0.push(1); s.0.len() }).await; } }
+mod p72 { async fn f<'a, F: AsyncFn() -> &'a str>(f: F) -> &'a str { f().await } async fn m<'a>(s: &'a str) -> &'a str { f(async || s).await } }
+mod p73 { async fn f<'a, F: AsyncFn() -> &'a str>(f: F) -> &'a str { f().await } async fn m<'a>(s: &'a str) -> &'a str { f(async move || s).await } }
+mod p74 { async fn f<'a, F: AsyncFnMut() -> &'a str>(mut f: F) -> &'a str { f().await } async fn m<'a>(s: &'a str) -> &'a str { let mut n = 0; f(async move || { n += 1; &s[n..] }).await } }
+mod p75 { async fn f<'a, F: AsyncFnMut() -> &'a mut Vec<u8>>(mut f: F) -> &'a mut Vec<u8> { f().await } async fn m<'a>(s: &'a mut Vec<u8>) -> &'a mut Vec<u8> { f(async move || &mut *s).await } }
+mod p76 { async fn f<'a, F: AsyncFnOnce() -> &'a mut Vec<u8>>(f: F) -> &'a mut Vec<u8> { f().await } async fn m<'a>(s: &'a mut Vec<u8>) -> &'a mut Vec<u8> { f(async move || &mut *s).await } }
+mod p77 { async fn f<'a, F: AsyncFnOnce() -> &'a mut Vec<u8>>(f: F) -> &'a mut Vec<u8> { f().await } async fn m<'a>(s: &'a mut Vec<u8>) -> &'a mut Vec<u8> { f(async move || s).await } }
+mod p78 { use std::fmt::Debug; async fn f<F: AsyncFn(&str) -> R, R: Debug>(f: F) { let s = String::new(); f(&s).await; } async fn m() { f(async |x: &str| x.len()).await; f(async |x: &str| x.to_string()).await; } }
+mod p79 { use std::fmt::Debug; async fn f<F: AsyncFn(&str) -> R, R: Debug>(f: F) { let s = String::new(); f(&s).await; } async fn m() { f(async |x: &str| x).await; } }
+mod p80 { trait H { type O; async fn call(&mut self) -> Self::O; } impl<R, F: AsyncFnMut() -> R> H for F { type O = R; async fn call(&mut self) -> R { self().await } } async fn u(mut h: impl H) { h.call().await; } async fn m() { let mut v = vec![1]; u(async || { v.push(1); v.len() }).await; } }
+mod p81 { trait H { type O; async fn call(&mut self) -> Self::O; } impl<R, F: AsyncFnMut() -> R> H for F { type O = R; async fn call(&mut self) -> R { self().await } } async fn u(mut h: impl H) { h.call().await; } async fn m() { let mut v = vec![1]; u(async || { v.push(1); &mut v }).await; } }
+mod p82 { fn g<F: Fn() -> U, U: Future<Output = R>, R>(f: F) -> R { todo!() } fn m() { let s = String::new(); let r = g(async || s.len()); let t = g(async || &s); t.len(); } }
+mod p83 { fn g<F: FnMut() -> U, U: Future<Output = R>, R>(f: F) -> R { todo!() } fn m() { let mut s = String::new(); let t = g(async || &mut s); } }
+mod p84 { fn g<F: FnMut() -> U, U: Future<Output = R>, R>(f: F) -> R { todo!() } fn m() { let mut s = String::new(); let t = g(|| async { &mut s }); } }
+mod p85 { fn g<F: FnMut() -> R, R>(f: F) -> [R; 2] { todo!() } fn m() { let mut s = String::new(); let t = g(|| &mut s); } }
+mod p86 { fn g<F: FnOnce() -> R, R>(f: F) -> R { todo!() } fn m() { let mut s = String::new(); let t = g(|| &mut s); t.push('a'); } }
+mod p87 { async fn f<F: for<'a> AsyncFn(&'a u8) -> R, R>(f: &F) -> R { let b = 1; f(&b).await } async fn m(o: &u8) -> u8 { *f(&async |x: &u8| o).await } }
+mod p88 { async fn f<F: for<'a> AsyncFn(&'a u8) -> R, R>(f: &F) -> R { let b = 1; f(&b).await } async fn m(o: String) { let r = f(&async move |x: &u8| &o).await; } }
+mod p89 { async fn f<F: AsyncFn() -> R, R>(f: Box<F>) -> R { f().await } async fn m(o: String) { let r = f(Box::new(async move || &o)).await; } }
+mod p90 { async fn f<F: AsyncFnMut() -> R, R>(f: &mut F) -> (R, R) { (f().await, f().await) } async fn m(mut o: String) { let r = f(&mut async || &mut o).await; } }
+fn main() {}
+-- errors
+31:* lifetime may not live long enough
+33:* lifetime may not live long enough
+34:* lifetime may not live long enough
+35:* *
+36:* *
+37:93 cannot move out of `f` because it is borrowed
+38:* *
+39:* *
+40:* *
+42:* lifetime may not live long enough
+44:* lifetime may not live long enough
+45:76 *
+46:76 *
+47:112 *
+48:112 *
+49:116 *
+50:59 lifetime may not live long enough
+51:93 *
+52:93 *
+53:105 *
+54:105 *
+56:* *
+61:* lifetime may not live long enough
+66:108 *
+67:* lifetime may not live long enough
+68:* lifetime may not live long enough
+70:* lifetime may not live long enough
+76:* lifetime may not live long enough
+80:* lifetime may not live long enough
+82:* lifetime may not live long enough
+84:128 async closure does not implement `FnMut` because it captures state from its environment
+85:131 captured variable cannot escape `FnMut` closure body
+86:113 captured variable cannot escape `FnMut` closure body
+89:* lifetime may not live long enough
+90:* lifetime may not live long enough
+91:* lifetime may not live long enough
+== what calls that take a closure give
+#![allow(warnings)]
+mod p1 { fn split<T>(slice: &mut [T], len: usize) -> Option<(&mut [T], &mut [T])> { (len <= slice.len()).then(|| slice.split_at_mut(len)) } }
+mod p2 { struct M { v: Vec<(usize, u8)> } impl M { fn at(&mut self, lib: usize) -> Option<&mut u8> { let f = (lib < 9).then_some(1u8); f.and_then(|m| { self.v.push((lib, m)); self.v.last_mut().map(|x| &mut x.1) }) } } }
+mod p3 { fn f<'a>(v: &'a mut Vec<u8>, n: usize) -> Option<&'a mut u8> { let m = n; Some(1).and_then(|_| v.get_mut(m)) } }
+mod p4 { fn f<'a>(v: &'a [u8], n: usize) -> Option<&'a u8> { let m = n; Some(1).and_then(|_| v.get(m)) } }
+mod p5 { fn f<'a>(v: &'a mut Vec<u8>) -> Option<&'a usize> { let m = 1; Some(1).map(|_| { v.push(1); &m }) } }
+mod p6 { fn f<'a>(v: &'a mut Vec<u8>, n: &'a mut u8) -> Option<(&'a mut u8, &'a mut u8)> { let k = 3; Some(1).and_then(|_| Some((v.get_mut(k)?, &mut *n))) } }
+mod p7 { fn f<'a, 'b>(v: &'a mut Vec<u8>, n: &'b mut u8) -> Option<&'a mut u8> { let k = 3; Some(1).and_then(|_| { *n += 1; v.get_mut(k) }) } }
+mod p8 { fn f<'a, 'b>(v: &'a mut Vec<u8>, n: &'b mut u8) -> Option<&'a mut u8> { Some(1).map(|_| if *n > 1 { &mut *n } else { &mut v[0] }) } }
+mod p9 { async fn f(v: &mut Vec<u8>, n: usize) -> Option<&mut u8> { let k = n; let g = async || v.get_mut(k); g().await } }
+mod p10 { async fn once<R, F: AsyncFnOnce() -> R>(f: F) -> R { f().await } async fn f(v: &mut Vec<u8>, n: usize) -> Option<&mut u8> { let k = n; once(async || v.get_mut(k)).await } }
+mod p11 { fn spans(r: (u8, u8)) -> [std::ops::Range<u8>; 2] { [0..r.0, 0..r.1] } fn h(src: &u8, y: u8) -> Option<u8> { let (a, b) = (1, 2); spans((a, b))[1].contains(&y).then(|| *src + a) } }
+mod p12 { trait IterTrait<'a, T: 'a>: Iterator<Item = &'a T> + DoubleEndedIterator<Item = &'a T> + ExactSizeIterator<Item = &'a T> { fn clone_box(&self) -> Box<dyn IterTrait<'a, T> + 'a>; } struct Iter<'a, T> { inner: Box<dyn IterTrait<'a, T> + 'a> } impl<'a, T> Iterator for Iter<'a, T> { type Item = &'a T; fn next(&mut self) -> Option<&'a T> { self.inner.next() } } }
+mod p13 { trait IterTrait<'a, T: 'a>: Iterator<Item = &'a T> { fn clone_box(&self) -> Box<dyn IterTrait<'a, T> + 'a>; } struct Iter<'a, T> { inner: Box<dyn IterTrait<'a, T> + 'a> } impl<'a, T> Iterator for Iter<'a, T> { type Item = &'a T; fn next(&mut self) -> Option<&'a T> { self.inner.next() } } }
+mod p14 { trait IterTrait<'a>: Iterator<Item = &'a u8> + DoubleEndedIterator<Item = &'a u8> {} fn f<'a, 'b>(x: &'b mut (dyn IterTrait<'a> + 'b)) -> Option<&'a u8> { x.next() } }
+mod p15 { trait IterTrait<'a>: Iterator<Item = &'a u8> + DoubleEndedIterator<Item = &'a u8> {} fn f<'a, 'b>(mut x: Box<dyn IterTrait<'a> + 'b>) -> Option<&'a u8> { x.next_back() } }
+mod p16 { trait IterTrait<'a>: Iterator<Item = (&'a u8, &'static u8)> + DoubleEndedIterator<Item = (&'a u8, &'static u8)> {} fn f<'a, 'b>(mut x: Box<dyn IterTrait<'a> + 'b>) -> Option<(&'a u8, &'static u8)> { x.next_back() } }
+mod p17 { trait Has<'x> { type A; } trait Both<'a, 'b>: Has<'a, A = &'a u8> + Has<'b, A = &'b u8> { fn m(&self) {} } fn f<'a, 'b>(x: &dyn Both<'a, 'b>) { x.m() } }
+mod p18 { fn f() -> u8 { cfg_select! { target_os = "none" => { 1 } unix => { 2 } _ => { 3 } } } }
+mod p19 { cfg_select! { target_os = "none" => { fn f() -> u8 { 1 } } unix => { fn f() -> u8 { 2 } } _ => { fn f() -> u8 { 3 } } } fn m() { f(); } }
+mod p20 { fn m() { let x = cfg!(target_os = "none"); let y = cfg!(all(unix, not(target_os = "none"))); } }
+mod p21 { trait Super { type A; fn s(&self) -> Self::A; } trait Sub<'a>: Super<A: 'a> { fn t(&self) {} } fn f<'a, 'b>(x: &dyn Sub<'a, A = &'b u8>) -> &'b u8 { x.s() } }
+mod p22 { trait Super { type A; fn s(&self) -> Self::A; } trait Sub<'a>: Super<A: 'a> { fn t(&self) {} } fn f<'a, 'b>(x: &dyn Sub<'a, A = &'b u8>) { x.t() } }
+mod p23 { trait Super { type A; fn s(&self) -> Self::A; } trait Sub: Super<A: Copy> { fn t(&self) {} } fn f(x: &dyn Sub<A = String>) -> String { x.s() } }
+mod p24 { trait Super { type A; fn s(&self) -> Self::A; } trait Sub: Super<A: Copy> { fn t(&self) {} } fn f(x: &dyn Sub<A = String>) { x.t() } }
+mod p25 { trait Super { type A; fn s(&self) -> Self::A; } trait Sub: Super<A: Copy> { fn t(&self) {} } fn f(x: &dyn Sub<A = u8>) -> u8 { x.t(); x.s() } }
+mod p26 { trait Super { type A; fn s(&self) -> Self::A; } trait Sub: Super<A: Copy> { fn t(&self) {} } fn f(x: &dyn Sub<A = String>) -> &dyn Super<A = String> { x } }
+mod p27 { trait Base { type Output: ?Sized; fn get(&self) -> &Self::Output; } trait N: Base<Output = Self> {} impl Base for u8 { type Output = u8; fn get(&self) -> &u8 { self } } impl N for u8 {} fn g(x: &dyn N<Output = u8>) -> &u8 { x.get() } fn m() { assert_eq!(*g(&5u8), 5); } }
+mod p28 { trait Object { type Output; fn o(&self) -> Self::Output; } impl<T: ?Sized> Object for T { type Output = u8; fn o(&self) -> u8 { 1 } } fn f(x: &dyn Object<Output = u8>) -> u8 { x.o() } fn m() { assert_eq!(f(&2), 1); } }
+mod p29 { trait Super<X> { type A; fn s(&self, x: X) -> Self::A; } trait Sub: Super<u8, A = u8> + Super<u16, A = u16> { fn t(&self) {} } fn f(x: &dyn Sub) -> u8 { x.t(); x.s(1u16); x.s(1u8) } }
+mod p30 { use std::ops::Add; trait Num: Copy + Add<Output = Self> {} trait Shape { type N: Num; fn area(&self) -> Self::N; } impl Num for u8 {} fn f(x: &dyn Shape<N = u8>) -> u8 { x.area() + x.area() } }
+mod p31 { trait Tr: Iterator<Item = Self::X> { type X; } fn f(x: &mut dyn Tr<Item = u8, X = u8>) -> Option<u8> { x.next() } }
+mod p32 { trait Tr: Iterator<Item = Self::X> { type X; } fn f(x: &mut dyn Tr<X = u8>) -> Option<u8> { x.next() } }
+mod p33 { trait Tr: Iterator<Item = Self::X> { type X; } fn f<T: Tr + ?Sized>(_: &T) {} fn g(x: &dyn Tr<Item = u8, X = u16>) { f(x) } }
+fn main() {}
+-- errors
+6:85 closure may outlive the current function, but it borrows `m`, which is owned by the current function
+9:82 lifetime may not live long enough
+10:111 cannot borrow `g` as mutable, as it is not declared as mutable
+18:* *
+23:150 lifetime may not live long enough
+25:138 *
+33:* the value of the associated type `Item` in `Iterator` must be specified
+34:130 *

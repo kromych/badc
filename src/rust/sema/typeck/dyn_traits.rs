@@ -93,14 +93,15 @@ impl Sema {
     /// associated types and auto traits. A caller proves it for the object type, not for the type
     /// of the value in it.
     fn clause_names_own_type(&mut self, scope: &Rc<Scope>, of: &[TraitRef]) -> Res<bool> {
-        let Some(last) = scope.bounds.last() else {
+        if scope.bounds.is_empty() {
             return Ok(false);
-        };
-        let mut own = Scope::clone(scope);
-        own.bounds = alloc::vec![Rc::clone(last)];
-        let preds = self.preds_of(&Rc::new(own))?;
-        // The first one is that `Self` has the trait.
-        Ok(preds[1..].iter().any(|p| match p {
+        }
+        // Those of the trait come first. They can give their meaning to the names in the clause.
+        let mut outer = Scope::clone(scope);
+        outer.bounds.pop();
+        let first = self.preds_of(&Rc::new(outer))?.len();
+        let preds = self.preds_of(scope)?;
+        Ok(preds[first..].iter().any(|p| match p {
             Pred::Trait(tr) if self.is_own_type(tr.self_ty()) => {
                 !self.traits[tr.trait_id.0 as usize].decl.is_auto
             }

@@ -354,7 +354,7 @@ impl Lowerer<'_> {
 
     /// The block, whose tail is coerced to the type `to`.
     fn const_block(&mut self, b: &Block, ty: TypeId, span: Span) -> Res<HirExpr> {
-        let outer = self.sema.constants.enter(Now::Constant, span)?;
+        let outer = self.sema.begin_evaluation(Now::Constant, span)?;
         self.frames.push(Frame::new(ty));
         if let Some(tail) = &b.tail {
             self.extends_like_let(tail);

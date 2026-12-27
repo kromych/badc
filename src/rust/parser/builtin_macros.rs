@@ -43,7 +43,7 @@ impl Parser<'_> {
                 sub.advance();
                 true
             } else {
-                self.env.cfg.eval_meta(&sub.parse_attr_meta()?)
+                self.predicate(&mut sub, "cfg_select")?
             };
             sub.expect(&TokenKind::FatArrow)?;
             let (tokens, is_complete) = if sub.at(&TokenKind::LBrace) {
@@ -62,6 +62,15 @@ impl Parser<'_> {
         }
         let message = "none of the predicates in this `cfg_select` evaluated to true";
         Err(RustError::new(Phase::Macro, span, message))
+    }
+
+    /// Whether the predicate that `sub` is at holds, for the macro `name`.
+    fn predicate(&self, sub: &mut Parser<'_>, name: &str) -> Result<bool, RustError> {
+        let span = sub.cur().span;
+        self.env.cfg.holds(&sub.parse_meta_item()?).map_err(|why| {
+            let message = format!("malformed `{name}` macro input: {why}");
+            RustError::new(Phase::Macro, span, message)
+        })
     }
 
     /// The expression that the macro `name` stands for.
@@ -92,10 +101,7 @@ impl Parser<'_> {
                 path.insert(0, root);
                 ExprKind::StrLit(path.join("::"))
             }
-            "cfg" => {
-                let predicate = self.sub_parser(args).parse_attr_meta()?;
-                ExprKind::BoolLit(self.env.cfg.eval_meta(&predicate))
-            }
+            "cfg" => ExprKind::BoolLit(self.predicate(&mut self.sub_parser(args), name)?),
             "asm" => ExprKind::InlineAsm(Box::new(self.parse_asm(args)?)),
             "naked_asm" => ExprKind::NakedAsm(self.parse_fixed_asm(name, args, span)?),
             "compile_error" => return error(self.string_argument(name, args, span)?),

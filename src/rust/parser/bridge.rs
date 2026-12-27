@@ -13,7 +13,7 @@ use crate::rust::ast::{Expr, ExprKind, UnaryOp};
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hygiene::{Context, Expansion, MacroId};
 use crate::rust::lexer;
-use crate::rust::span::Span;
+use crate::rust::span::{Edition, Span};
 use crate::rust::token::{Delim, FragGroup, Kw, Token, TokenKind};
 
 /// The messages of the program, in the order of their numbers.
@@ -87,6 +87,8 @@ pub(super) struct Exchange<'p, 'a> {
     places: Vec<Place>,
     /// The expansion, once the program has sent it.
     expansion: Option<Res<Vec<Token>>>,
+    /// What the macro got if that has fragments, and the same as the program sees it.
+    input: Option<(Vec<Token>, Vec<Token>)>,
 }
 
 impl<'p, 'a> Exchange<'p, 'a> {
@@ -99,6 +101,7 @@ impl<'p, 'a> Exchange<'p, 'a> {
             parser,
             places: alloc::vec![call, mixed, mixed],
             expansion: None,
+            input: None,
         }
     }
 
@@ -108,6 +111,13 @@ impl<'p, 'a> Exchange<'p, 'a> {
         out.text(name);
         self.stream(args, None, &mut out);
         self.stream(item, None, &mut out);
+        let input = if item.is_empty() { args } else { item };
+        let is_border =
+            |t: &Token| matches!(t.kind, TokenKind::FragOpen(_) | TokenKind::FragClose(_));
+        if input.iter().any(is_border) {
+            let plain = input.iter().filter(|t| !is_border(t)).cloned().collect();
+            self.input = Some((input.to_vec(), plain));
+        }
         out.0
     }
 
@@ -137,7 +147,17 @@ impl<'p, 'a> Exchange<'p, 'a> {
 
     pub fn finish(self) -> Res<Vec<Token>> {
         let missing = || Err("it ended without an expansion".into());
-        self.expansion.unwrap_or_else(missing)
+        let mut made = self.expansion.unwrap_or_else(missing)?;
+        // Fragments that come back with everything around them stay what they are.
+        if let Some((input, plain)) = self.input {
+            let is_same =
+                |a: &Token, b: &Token| (&a.kind, a.span, a.context) == (&b.kind, b.span, b.context);
+            let is_it = |run: &[Token]| run.iter().zip(&plain).all(|(a, b)| is_same(a, b));
+            if let Some(at) = made.windows(plain.len().max(1)).position(is_it) {
+                made.splice(at..at + plain.len(), input);
+            }
+        }
+        Ok(made)
     }
 
     fn answer(&mut self, kind: Message, message: &mut Reader<'_>, out: &mut Writer) -> Res<()> {
@@ -147,7 +167,8 @@ impl<'p, 'a> Exchange<'p, 'a> {
         };
         match kind {
             Message::Done => {}
-            Message::Lex => match lex(message.text()?) {
+            // The edition is that of the macro.
+            Message::Lex => match lex(message.text()?, self.places[0].0.edition()) {
                 Ok(tokens) => {
                     out.0.push(1);
                     self.stream(&tokens, Some(CALL_SITE), out);
@@ -451,9 +472,9 @@ fn delimiters(number: u8) -> Option<(TokenKind, TokenKind)> {
 }
 
 /// The tokens of a text whose delimiters match.
-fn lex(text: &str) -> Res<Vec<Token>> {
+fn lex(text: &str, edition: Edition) -> Res<Vec<Token>> {
     let first = |mut errors: Vec<RustError>| errors.swap_remove(0).message;
-    let mut tokens = lexer::lex_text(text).map_err(first)?;
+    let mut tokens = lexer::lex_text(text, edition).map_err(first)?;
     tokens.retain(|t| t.kind != TokenKind::Eof);
     let mut open: Vec<Delim> = Vec::new();
     for token in &tokens {
@@ -477,7 +498,7 @@ fn lex(text: &str) -> Res<Vec<Token>> {
 
 /// Checks that a text is a literal, or a number after `-`, and nothing else.
 fn check_literal(text: &str) -> Res<()> {
-    let tokens = lex(text)?;
+    let tokens = lex(text, Edition::E2024)?;
     let (is_negative, rest) = match &tokens[..] {
         [minus, rest @ ..] if minus.kind == TokenKind::Minus => (true, rest),
         tokens => (false, tokens),
@@ -716,7 +737,7 @@ impl<'m> Reader<'m> {
                     if is_negative {
                         out.push(token(TokenKind::Minus, place, true));
                     }
-                    let lexed = lex(text)?;
+                    let lexed = lex(text, Edition::E2024)?;
                     let [literal] = &lexed[..] else {
                         return Err(format!("`{text}` is not a literal"));
                     };
@@ -764,7 +785,7 @@ pub(super) mod program {
     /// The last message with these tokens.
     pub fn done(text: &str) -> Vec<u8> {
         let mut out = Writer(alloc::vec![0]);
-        out.tokens(&lex(text).unwrap(), &mut |_| CALL_SITE);
+        out.tokens(&lex(text, Edition::E2024).unwrap(), &mut |_| CALL_SITE);
         out.0
     }
 

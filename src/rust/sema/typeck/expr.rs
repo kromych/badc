@@ -966,8 +966,22 @@ impl Checker<'_> {
         if let Some(t) = exp.only_has() {
             let (t, ret) = (self.structural(t)?, self.structural(ret)?);
             if !self.is_var(t) {
+                // The result of a function pointer can be an associated type of what the expected
+                // result tells.
+                let is_open = |s: &mut Self, f: &Ty| {
+                    let f = s.resolve(*f);
+                    s.sema.tys.has(f, HAS_BINDER) && s.sema.tys.has(f, HAS_VAR)
+                };
+                let known = match formal.iter().any(|f| is_open(self, f)) {
+                    true => self.pending.clone(),
+                    false => Vec::new(),
+                };
                 expected = self.probe(|s| {
-                    let fits = s.unify(t, ret);
+                    let mut fits = s.unify(t, ret);
+                    if fits && !known.is_empty() {
+                        s.pending.extend(known);
+                        fits = s.solve().is_ok();
+                    }
                     let wanted = formal.iter().map(|&f| s.resolve(f));
                     let wanted = fits.then(|| wanted.collect::<Vec<Ty>>())?;
                     wanted.iter().all(|&t| s.can_be_formed(t)).then_some(wanted)
@@ -1376,9 +1390,16 @@ impl Checker<'_> {
             if f.params.iter().chain([&f.ret]).any(names_own) {
                 continue;
             }
-            match &mut found {
-                Some(d) => d.kind = d.kind.min(f.kind),
-                None => found = Some(*f),
+            let Some(d) = &mut found else {
+                found = Some(*f);
+                continue;
+            };
+            // The closure has one signature for all of them.
+            d.kind = d.kind.min(f.kind);
+            let pairs = d.params.iter().zip(&f.params).chain([(&d.ret, &f.ret)]);
+            let pairs: Vec<(Ty, Ty)> = pairs.map(|(&a, &b)| (a, b)).collect();
+            for (a, b) in pairs {
+                self.unify(a, b);
             }
         }
         found

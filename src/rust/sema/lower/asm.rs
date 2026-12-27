@@ -71,13 +71,26 @@ impl Lowerer<'_> {
             .iter()
             .flat_map(|(value, place)| value.iter().chain(place));
         if used.any(HirExpr::may_write) {
-            for (value, place) in &mut parts {
+            for (o, (value, place)) in operands.iter().zip(&mut parts) {
+                let is_read = matches!(
+                    &o.kind,
+                    AsmOperandKind::InOut {
+                        output: AsmOutput::Same,
+                        ..
+                    }
+                );
+                if is_read {
+                    *place = place.take().map(|p| self.once(p, stmts));
+                    value.clone_from(place);
+                }
                 if let Some(v) = value.take() {
                     let id = self.temp("asm_in", v.ty, v.span);
                     *value = Some(local(id, v.ty, v.span));
                     stmts.push(let_local(id, v));
                 }
-                *place = place.take().map(|p| self.once(p, stmts));
+                if !is_read {
+                    *place = place.take().map(|p| self.once(p, stmts));
+                }
             }
         }
         let mut asm = Asm::new(self.sema.config.target);
@@ -117,9 +130,9 @@ impl Lowerer<'_> {
         Ok(asm)
     }
 
-    /// The place `p`, whose address is computed by `stmts` if that has effects.
+    /// The place `p`, whose address `stmts` compute if it depends on values.
     fn once(&mut self, p: HirExpr, stmts: &mut Vec<HirStmt>) -> HirExpr {
-        if !p.may_write() {
+        if is_fixed(&p) {
             return p;
         }
         let (ty, span) = (p.ty, p.span);
@@ -185,6 +198,15 @@ impl Lowerer<'_> {
         };
         asm.symbol(name, &item, &link_name);
         Ok(())
+    }
+}
+
+/// Whether the place is always the same memory: a variable, a static, or a field of one.
+fn is_fixed(place: &HirExpr) -> bool {
+    match &place.kind {
+        HirExprKind::Local(_) | HirExprKind::Global(_) => true,
+        HirExprKind::Field { base, .. } | HirExprKind::UnionField { base, .. } => is_fixed(base),
+        _ => false,
     }
 }
 

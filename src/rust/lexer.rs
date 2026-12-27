@@ -34,8 +34,8 @@ pub fn lex(source: &Source) -> Result<Vec<Token>, Vec<RustError>> {
 }
 
 /// The tokens of a text outside of the position space; their spans are offsets.
-pub fn lex_text(source: &str) -> Result<Vec<Token>, Vec<RustError>> {
-    lex_with(source, Edition::E2021, false)
+pub fn lex_text(source: &str, edition: Edition) -> Result<Vec<Token>, Vec<RustError>> {
+    lex_with(source, edition, false)
 }
 
 /// The kind of an identifier or a keyword without `r#`.

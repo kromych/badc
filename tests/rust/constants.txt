@@ -1444,3 +1444,31 @@ fn main() {
 }
 -- error
 1:31 in-bounds pointer arithmetic failed: attempting to offset pointer by 2 bytes, but got
+== a constant that an array of no elements repeats is not evaluated
+trait Has { type Result; const VALUE: Self::Result; }
+impl<R> Has for fn() -> R { type Result = R; const VALUE: R = panic!(); }
+fn f(b: bool) -> u32 {
+    if b {
+        let _: [<fn() -> ! as Has>::Result; 0] = [<fn() -> ! as Has>::VALUE; 0];
+    }
+    7
+}
+fn main() {
+    println!("{} {}", f(false), f(true));
+}
+-- prints
+7 7
+== constants of a function whose where clause is about a lifetime
+trait Has { type Type; }
+impl<'b> Has for &'b u8 { type Type = u8; }
+fn f<'a>(_: &'a u8) -> bool where &'a u8: Has {
+    let x: Result<u8, &'static [usize; 3]> = const {
+        if std::mem::needs_drop::<<&'a u8 as Has>::Type>() { Ok(1) } else { Err(&[8, 8, 8]) }
+    };
+    matches!(x, Ok(1))
+}
+fn main() {
+    println!("{}", f(&1));
+}
+-- prints
+false

@@ -2,7 +2,7 @@
 
 use alloc::string::String;
 
-use super::ast::{Attr, AttrArgs};
+use super::attr::Attr;
 use super::diag::{Phase, RustError};
 use super::span::Span;
 
@@ -27,7 +27,7 @@ impl RecursionLimit {
         let Some(attr) = attrs.iter().find(is_it) else {
             return Ok(Self::default());
         };
-        let AttrArgs::EqStr(text) = &attr.args else {
+        let Some(text) = attr.args.text() else {
             return Err(error(
                 attr.at,
                 "malformed `recursion_limit` attribute input",

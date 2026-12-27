@@ -420,7 +420,7 @@ impl Parser<'_> {
         }
         Ok(match at {
             0 => Vis::PubCrate,
-            _ => Vis::Above((around.len() - at) as u32),
+            _ => Vis::Above((around.len() - at) as u16),
         })
     }
 }

@@ -472,3 +472,53 @@ look 7
 none
 drop 1
 drop 7
+== a mutable reference to a part of an annotated value
+fn main() {
+    let mut pair: (&'static str, u8) = ("a", 1);
+    let (ref mut name, ref number): (&'static str, u8) = pair;
+    *name = "b";
+    println!("{number}");
+    println!("{pair:?}");
+    let mut word: &'static str = "c";
+    let ref mut place: &'static str = word;
+    *place = "d";
+    println!("{word}");
+    let mut list = [1, 2, 3];
+    let [ref mut first, .., last]: [i32; 3] = list;
+    *first += last;
+    println!("{list:?}");
+}
+-- prints
+1
+("b", 1)
+d
+[4, 2, 3]
+== no repetition evaluates no constant
+struct Loud(&'static str);
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+
+const fn never() -> Loud {
+    panic!()
+}
+
+fn repeat<const N: usize>() -> [Option<Loud>; N] {
+    [const { None }; N]
+}
+
+fn main() {
+    let none: [Loud; 0] = [const { never() }; 0];
+    println!("{}", none.len());
+    let once: [Loud; 0] = [Loud("value"); 0];
+    println!("{}", once.len());
+    println!("{} {}", repeat::<0>().len(), repeat::<3>().len());
+}
+-- prints
+0
+drop value
+0
+0 3

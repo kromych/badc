@@ -16,8 +16,9 @@ use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hir::{HirPat, HirPatKind, HirRest};
 use crate::rust::sema::constant::Constant;
+use crate::rust::sema::value::ConstVal;
 use crate::rust::span::Span;
-use crate::rust::types::IntKind;
+use crate::rust::types::{FloatKind, IntKind};
 
 /// The number of rows that a `match` may visit.
 const MAX_STEPS: usize = 1 << 24;
@@ -245,10 +246,11 @@ impl Check<'_, '_> {
 
     fn block(&mut self, b: &Block) {
         for s in &b.stmts {
-            if let StmtKind::Let(l) = &s.kind
-                && l.else_blk.is_none()
-            {
-                self.binding(&l.pat, l.init.as_ref(), "local binding");
+            if let StmtKind::Let(l) = &s.kind {
+                match l.else_blk {
+                    Some(_) => self.condition(&l.pat),
+                    None => self.binding(&l.pat, l.init.as_ref(), "local binding"),
+                }
             }
         }
         b.parts(&mut |p| self.part(p));
@@ -257,6 +259,9 @@ impl Check<'_, '_> {
     fn expr(&mut self, e: &Expr) {
         match &e.kind {
             ExprKind::Match { scrutinee, arms } => self.arms(scrutinee, arms),
+            ExprKind::IfLet(i) => self.condition(&i.pat),
+            ExprKind::WhileLet(w) => self.condition(&w.pat),
+            ExprKind::Let { pat, .. } => self.condition(pat),
             ExprKind::Assign { lhs, .. } => {
                 let is_unit = matches!(self.out.values.get(&expr_key(lhs)), Some(Value::Unit(..)));
                 let is_pattern = is_unit || takes_apart(lhs);
@@ -275,6 +280,15 @@ impl Check<'_, '_> {
             _ => {}
         }
         e.parts(&mut |p| self.part(p));
+    }
+
+    /// A pattern that can leave out values.
+    fn condition(&mut self, p: &Pat) {
+        if self.found.is_err() {
+            return;
+        }
+        let read = self.decon(p).map(|_| Missing::default());
+        self.report(read, p.span, |_| String::new());
     }
 
     fn binding(&mut self, p: &Pat, from: Option<&Expr>, what: &str) {
@@ -498,14 +512,77 @@ impl Check<'_, '_> {
                     if let Some(e) = e {
                         *end = self.end(e)?;
                         if end.is_none() {
+                            if let (Some(lo), Some(hi)) = (lo, hi) {
+                                self.check_float_range([lo, hi], *inclusive, p.span)?;
+                            }
                             return Ok(Decon::new(Ctor::Value, Vec::new()));
                         }
                     }
+                }
+                if let ([Some(first), Some(last)], Some(e)) = (ends, lo) {
+                    self.check_range((e, first), last, *inclusive, p.span)?;
                 }
                 let [lo, hi] = ends;
                 let inclusive = *inclusive || hi.is_none();
                 Decon::new(Ctor::Range { lo, hi, inclusive }, Vec::new())
             }
+        })
+    }
+
+    /// A range pattern matches at least one value (Reference, `patterns.range.constraint-nonempty`).
+    fn check_range(
+        &self,
+        (e, first): (&Expr, i128),
+        last: i128,
+        inclusive: bool,
+        span: Span,
+    ) -> Res<()> {
+        let ty = self.out.exprs.get(&expr_key(e));
+        let kind = match ty.map(|&t| self.cx.sema.tys.kind(t)) {
+            Some(TyKind::Int(kind)) => *kind,
+            _ => IntKind::U32,
+        };
+        let (first, last) = (order(kind, first), order(kind, last));
+        let is_empty = first > last || !inclusive && first == last;
+        self.not_empty(is_empty, inclusive, span)
+    }
+
+    fn check_float_range(&mut self, ends: [&Expr; 2], inclusive: bool, span: Span) -> Res<()> {
+        let [Some(first), Some(last)] = [self.float_end(ends[0])?, self.float_end(ends[1])?] else {
+            return Ok(());
+        };
+        let is_empty = first > last || !inclusive && first == last;
+        self.not_empty(is_empty, inclusive, span)
+    }
+
+    fn not_empty(&self, is_empty: bool, inclusive: bool, span: Span) -> Res<()> {
+        let than = match inclusive {
+            _ if !is_empty => return Ok(()),
+            true => "less than or equal to",
+            false => "less than",
+        };
+        let message = format!("lower bound for range pattern must be {than} upper bound");
+        Err(RustError::new(Phase::Sema, span, message))
+    }
+
+    /// The end `e` of a range of floating-point numbers.
+    fn float_end(&mut self, e: &Expr) -> Res<Option<f64>> {
+        let ty = self.out.exprs.get(&expr_key(e)).map(|&t| self.cx.kind(t));
+        Ok(match &e.kind {
+            ExprKind::FloatLit(f) => {
+                Some(f.rounded(matches!(ty, Some(TyKind::Float(FloatKind::F32)))))
+            }
+            ExprKind::Unary {
+                op: UnaryOp::Neg,
+                expr,
+            } => self.float_end(expr)?.map(|f| -f),
+            _ => match self.out.values.get(&expr_key(e)).cloned() {
+                Some(v) => match constant(self.cx, &v, e.span)?.0 {
+                    ConstVal::Float(f) => Some(f),
+                    _ => None,
+                },
+                None => None,
+            },
         })
     }
 

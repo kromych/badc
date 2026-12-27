@@ -416,7 +416,7 @@ pub enum Vis {
     /// From the whole crate.
     PubCrate,
     /// From the module this many levels above that of the item, and from the modules in it.
-    Above(u32),
+    Above(u16),
 }
 
 impl Vis {

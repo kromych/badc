@@ -147,7 +147,7 @@ fn extended_places(e: &Expr, f: &mut dyn FnMut(Key)) {
 }
 
 /// Whether a name in `p` is declared with `ref`.
-fn binds_a_reference(p: &Pat) -> bool {
+pub(super) fn binds_a_reference(p: &Pat) -> bool {
     match &p.kind {
         PatKind::Ident { by_ref, .. } => *by_ref,
         PatKind::TupleStruct(t) => t.elems.iter().any(binds_a_reference),

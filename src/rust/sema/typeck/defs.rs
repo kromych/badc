@@ -1008,19 +1008,27 @@ impl Sema {
         found.contains(&tid)
     }
 
+    /// The error for a trait that needs itself, at the bound that leads back to it.
+    pub(super) fn super_cycle(&self, tid: TraitId) -> RustError {
+        let info = &self.traits[tid.0 as usize];
+        let leads_back = info.decl.self_bounds().find_map(|(_, bound)| match bound {
+            Bound::Trait(b) => {
+                let id = self.resolve_trait_path(&b.path, info.mod_id)?;
+                let supers = self.collect_supertraits(id);
+                supers.contains(&tid).then_some(b.span)
+            }
+            _ => None,
+        });
+        let name = &info.decl.name;
+        let message = alloc::format!("cycle detected when computing the super clauses of `{name}`");
+        RustError::new(Phase::Sema, leads_back.unwrap_or(info.decl.span), message)
+    }
+
     pub(crate) fn trait_info(&mut self, tid: TraitId) -> Res<Rc<TraitInfo>> {
-        let cycle = |s: &Self| {
-            let decl = &s.traits[tid.0 as usize].decl;
-            let message = alloc::format!(
-                "cycle detected when computing the super clauses of `{}`",
-                decl.name
-            );
-            RustError::new(Phase::Sema, decl.span, message)
-        };
         self.query(
             |s| &mut s.defs.traits,
             tid,
-            cycle,
+            |s| s.super_cycle(tid),
             |s| {
                 let tpl = &s.traits[tid.0 as usize];
                 let (mod_id, decl) = (tpl.mod_id, Rc::clone(&tpl.decl));

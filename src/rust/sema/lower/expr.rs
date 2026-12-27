@@ -188,13 +188,21 @@ impl Lowerer<'_> {
                 let TypeKind::Array { len, .. } = *self.sema.types.get(ty) else {
                     return self.err(span, "the value is not an array");
                 };
-                let is_constant = self.types.is_constant(value);
-                let value = self.expr_to(value, elem)?;
                 if len == 0 {
-                    // The value of anything but a constant is evaluated, and dropped at once.
-                    let stmts = match is_constant {
+                    // The value of anything but a constant is evaluated, and dropped at once. A
+                    // constant without a value ends a function that does not know the length.
+                    let ends = |s: &mut Self| match s
+                        .types
+                        .exprs
+                        .get(&expr_key(e))
+                        .map(|t| s.sema.tys.kind(*t))
+                    {
+                        Some(TyKind::Array(_, Const::Value(_))) => Ok(false),
+                        _ => s.ty_of(value).map(|t| t == TY_NEVER),
+                    };
+                    let stmts = match self.types.is_constant(value) && !ends(self)? {
                         true => Vec::new(),
-                        false => alloc::vec![stmt(value)],
+                        false => alloc::vec![stmt(self.expr_to(value, elem)?)],
                     };
                     let none = hir(HirExprKind::ArrayInit(Vec::new()), ty, span);
                     let block = Box::new(HirBlock {
@@ -206,7 +214,7 @@ impl Lowerer<'_> {
                     let label_id = None;
                     return Ok(hir(HirExprKind::Block { label_id, block }, ty, span));
                 }
-                let value = Box::new(value);
+                let value = Box::new(self.expr_to(value, elem)?);
                 HirExprKind::ArrayRepeat { value, len }
             }
             ExprKind::StructLit(s) => return self.struct_literal(e, s, ty),

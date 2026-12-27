@@ -335,6 +335,8 @@ pub(crate) struct Checker<'a> {
     pub(super) pattern_of: PatternOf,
     pub(super) frames: Vec<Frame>,
     pub(super) diverges: bool,
+    /// The place of type `!` that was checked last, if nothing before it diverges.
+    pub(super) never_place: Option<Key>,
     /// The places of the arguments, the receiver of a method first, while the path or the name
     /// of a called function is checked.
     pub(super) call: Option<Vec<Span>>,
@@ -405,6 +407,7 @@ impl Sema {
             pattern_of: PatternOf::Let,
             frames: Vec::new(),
             diverges: false,
+            never_place: None,
             call: None,
             casts: Vec::new(),
             constants: Vec::new(),

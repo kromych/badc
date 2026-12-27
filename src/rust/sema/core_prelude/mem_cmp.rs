@@ -1701,6 +1701,17 @@ pub mod pin {
         }
     }
 
+    /// What `pin!` pins. A reference to it is not dereferenced to become the one that is
+    /// expected.
+    pub struct __Pinned<T> {
+        pub value: T,
+    }
+
+    #[inline]
+    pub const unsafe fn __pin<T>(of: &mut __Pinned<T>) -> Pin<&mut T> {
+        unsafe { Pin::new_unchecked(&mut of.value) }
+    }
+
     impl<Ptr: Deref> Pin<Ptr> {
         #[inline]
         pub const unsafe fn new_unchecked(pointer: Ptr) -> Pin<Ptr> {

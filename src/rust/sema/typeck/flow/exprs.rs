@@ -8,6 +8,7 @@ use super::super::borrows::Call;
 use super::super::defs::Res;
 use super::super::expr::takes_apart;
 use super::super::extend::FinalBorrows;
+use super::super::ty::{Const, TyKind};
 use super::control::{Decided, Dest, To};
 use super::scopes::Kind;
 use super::*;
@@ -311,6 +312,12 @@ impl Builder<'_, '_> {
                 let to = self.known_dest(e).map(|to| self.type_of(to));
                 let result = to.unwrap_or_else(|| self.result(e));
                 let elem = self.element(result);
+                let is_empty =
+                    matches!(self.cx.kind(self.ty(e)), TyKind::Array(_, Const::Value(0)));
+                if is_empty && self.out.is_constant(value) {
+                    // The constant is not evaluated.
+                    return Ok(self.made(result));
+                }
                 let one = self.consume(value)?;
                 self.pass(one, elem, value.span);
                 if self.is_on() && self.out.copies.contains(&expr_key(e)) {

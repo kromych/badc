@@ -1291,6 +1291,27 @@ impl<'a> Cx<'a> {
         }
     }
 
+    /// Works on those of `goals` that tell types until none gets further, and requires the rest.
+    fn settle(&mut self, mut goals: Vec<Pred>, depth: u32) {
+        let mut progress = true;
+        while core::mem::take(&mut progress) {
+            for goal in core::mem::take(&mut goals) {
+                let answer = match goal {
+                    Pred::Trait(_) => Answer::Maybe,
+                    _ => self.advance_all(&goal, depth),
+                };
+                match answer {
+                    Answer::Yes(nested) => {
+                        progress = true;
+                        goals.extend(nested);
+                    }
+                    Answer::Maybe | Answer::No => goals.push(goal),
+                }
+            }
+        }
+        goals.into_iter().for_each(|p| self.require(p, depth));
+    }
+
     /// Whether `p` can hold. Binds nothing.
     pub fn holds(&mut self, p: &Pred, depth: u32) -> Holds {
         match p {
@@ -1357,7 +1378,9 @@ impl<'a> Cx<'a> {
         if is_known {
             // Nothing outside this goal took part in the answer.
             self.reached = usize::MAX;
-            if !can_change {
+            // What is undecided without variables waits for something outside of the goal.
+            let is_waiting = holds == Holds::Maybe && !is_open && self.coherence_of.is_none();
+            if !can_change && !is_waiting {
                 self.holds_cache.insert(goal, holds);
             }
         } else if holds == Holds::Yes && !is_open && self.is_auto(&goal) {
@@ -2046,11 +2069,16 @@ impl<'a> Cx<'a> {
                 let Some(ty) = self.sema.impl_assoc(idx, name) else {
                     return Projected::No;
                 };
-                for p in self.impl_bounds(idx, &impl_args) {
-                    self.require(p, depth + 1);
-                }
+                let bounds = self.impl_bounds(idx, &impl_args);
                 impl_args.extend(args[own..].iter().copied());
                 let ty = self.sema.tys.subst(ty, &impl_args);
+                let ty = self.resolve(ty);
+                if self.sema.tys.has(ty, HAS_VAR) {
+                    // The bounds can tell the parameters that the header leaves open.
+                    self.settle(bounds, depth + 1);
+                } else {
+                    bounds.into_iter().for_each(|p| self.require(p, depth + 1));
+                }
                 Projected::Ty(self.normalize_at(ty, depth + 1))
             }
             Answer::Yes(Selection::Builtin(_)) if Some(trait_id) == self.lang.pointee => {

@@ -249,6 +249,7 @@ impl Checker<'_> {
                 self.out.exprs.insert(expr_key(operand), target);
                 t = target;
             }
+            self.is_not_read(operand);
             let is_raw = matches!(op, UnaryOp::RawAddrOfConst | UnaryOp::RawAddrOfMut);
             if is_raw && self.out.temporary(operand).is_some() {
                 self.cx.span = operand.span;

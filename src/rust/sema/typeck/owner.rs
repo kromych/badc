@@ -14,7 +14,7 @@ use super::select::Cx;
 use super::ty::{AdtId, Args, Ty};
 use crate::hash::HashSet;
 use crate::rust::ast::*;
-use crate::rust::diag::{Phase, RustError};
+use crate::rust::diag::RustError;
 use crate::rust::hir::ExternFnId;
 use crate::rust::span::Span;
 use crate::rust::types::TypeId;
@@ -358,21 +358,9 @@ impl Sema {
         }
         for i in 0..self.traits.len() {
             let tid = TraitId(i as u32);
-            let (decl, mod_id) = (Rc::clone(&self.traits[i].decl), self.traits[i].mod_id);
-            if !is_own(self, mod_id) {
+            let decl = Rc::clone(&self.traits[i].decl);
+            if !is_own(self, self.traits[i].mod_id) {
                 continue;
-            }
-            for (_, bound) in decl.self_bounds() {
-                if let Bound::Trait(b) = bound
-                    && let Some(id) = self.resolve_trait_path(&b.path, mod_id)
-                    && self.collect_supertraits(id).contains(&tid)
-                {
-                    let message = alloc::format!(
-                        "cycle detected when computing the super clauses of `{}`",
-                        decl.name
-                    );
-                    errors.push(RustError::new(Phase::Sema, b.span, message));
-                }
             }
             let known = self.trait_info(tid);
             if known.is_ok() {

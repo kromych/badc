@@ -8,6 +8,7 @@ use core::borrow::Borrow;
 use super::body::*;
 use super::coerce::{Derefs, Join};
 use super::defs::*;
+use super::extend::binds_a_reference;
 use super::fields::OwnField;
 use super::fields::Rest;
 use super::infer::VarKind;
@@ -43,16 +44,44 @@ pub(crate) fn takes_apart(lhs: &Expr) -> bool {
     }
 }
 
+/// Whether every value that the pattern matches is read for that.
+fn reads_value(p: &Pat) -> bool {
+    match &p.kind {
+        PatKind::Wildcard => false,
+        PatKind::Or(ps) => ps.iter().all(reads_value),
+        _ => true,
+    }
+}
+
 impl Checker<'_> {
     pub(super) fn expr(&mut self, e: &Expr, exp: Expect) -> Res<Ty> {
         let outer = core::mem::replace(&mut self.diverges, false);
         let span = core::mem::replace(&mut self.cx.span, e.span);
         let ty = self.expr_kind(e, exp)?;
         let ty = self.shallow(ty);
-        self.diverges |= outer || ty == self.sema.tys.never;
+        let is_never = ty == self.sema.tys.never;
+        if is_never {
+            let is_first = !outer && !self.diverges && self.out.is_place(e);
+            self.never_place = is_first.then(|| expr_key(e));
+        }
+        self.diverges |= outer || is_never;
         self.out.exprs.insert(expr_key(e), ty);
         self.cx.span = span;
         Ok(ty)
+    }
+
+    /// Nothing reads the value in the place `e`, so its type does not end the code.
+    pub(super) fn is_not_read(&mut self, e: &Expr) {
+        if self.never_place == Some(expr_key(e)) {
+            self.diverges = false;
+        }
+    }
+
+    /// The same if one of the patterns that `e` is for does not look at the value.
+    fn is_read_by<'p>(&mut self, e: &Expr, mut pats: impl Iterator<Item = &'p Pat>) {
+        if !pats.all(reads_value) {
+            self.is_not_read(e);
+        }
     }
 
     /// Checks `e` where a value of type `ty` is expected.
@@ -211,9 +240,13 @@ impl Checker<'_> {
             ExprKind::Assign { lhs, rhs } => {
                 if takes_apart(lhs) {
                     let ty = self.expr(rhs, Expect::None)?;
+                    if let ExprKind::Path { .. } = lhs.kind {
+                        self.is_not_read(rhs);
+                    }
                     self.assign_to(lhs, ty)?;
                 } else {
                     let ty = self.expr(lhs, Expect::None)?;
+                    self.is_not_read(lhs);
                     self.check_target(lhs, true)?;
                     self.cx.sized.push((ty, lhs.span));
                     self.expr_to(rhs, ty)?;
@@ -286,10 +319,17 @@ impl Checker<'_> {
                     Some(t) => t,
                     None => self.fresh(),
                 };
+                let before = self.diverges;
                 self.expr_to(value, elem)?;
                 self.cx.sized.push((elem, value.span));
                 let len = self.lower_with(|l| l.konst(count, crate::rust::types::TY_USIZE))?;
-                if !self.out.is_constant(value) {
+                if self.out.is_constant(value) {
+                    // No repetition does not evaluate it (Reference,
+                    // `expr.array.repeat-evaluation-zero`).
+                    if let Const::Value(0) | Const::Var(_) = len {
+                        self.diverges = before;
+                    }
+                } else {
                     let (array, span) = (expr_key(e), value.span);
                     self.repeats.push(Repeat {
                         array,
@@ -528,7 +568,17 @@ impl Checker<'_> {
             None => self.fresh(),
         };
         if let Some(init) = &l.init {
-            self.expr_to(init, ty)?;
+            if binds_a_reference(&l.pat) {
+                // The name refers to the value itself, not to what it becomes.
+                let t = self.expr(init, Expect::Has(ty))?;
+                match t == self.sema.tys.never {
+                    true => self.coerce_expr(init, t, ty)?,
+                    false => self.equate(ty, t)?,
+                }
+            } else {
+                self.expr_to(init, ty)?;
+            }
+            self.is_read_by(init, [&l.pat].into_iter());
         }
         if let Some(b) = &l.else_blk {
             let diverges = self.diverges;
@@ -548,6 +598,7 @@ impl Checker<'_> {
     /// `let pat = scrutinee` in a condition. Its variables stay in scope.
     fn let_condition(&mut self, pat: &Pat, scrutinee: &Expr) -> Res<()> {
         let ty = self.expr(scrutinee, Expect::None)?;
+        self.is_read_by(scrutinee, [pat].into_iter());
         let ty = self.matched_ty(scrutinee, ty);
         let bindings = self.pattern(pat, ty, PatternOf::Let)?;
         self.bind(bindings);
@@ -606,6 +657,7 @@ impl Checker<'_> {
         if arms.is_empty() {
             return Ok(self.sema.tys.never);
         }
+        self.is_read_by(scrutinee, arms.iter().map(|a| &a.pat));
         let ty = self.matched_ty(scrutinee, ty);
         let outer = core::mem::replace(&mut self.diverges, false);
         let mut bindings = Vec::with_capacity(arms.len());
@@ -874,6 +926,17 @@ impl Checker<'_> {
         Ok(ret)
     }
 
+    /// Whether nothing shows that the type is not well-formed.
+    fn can_be_formed(&mut self, ty: Ty) -> bool {
+        let sized = core::mem::take(&mut self.cx.sized);
+        let can_be = self.probe(|s| {
+            let result = s.well_formed(ty).and_then(|()| s.solve());
+            result.and_then(|()| s.check_sized()).is_ok()
+        });
+        self.cx.sized = sized;
+        can_be
+    }
+
     /// Checks the arguments of a call of a `callee` with these parameters and this result.
     fn args(
         &mut self,
@@ -902,7 +965,9 @@ impl Checker<'_> {
             if !self.is_var(t) {
                 expected = self.probe(|s| {
                     let fits = s.unify(t, ret);
-                    fits.then(|| formal.iter().map(|&f| s.resolve(f)).collect::<Vec<Ty>>())
+                    let wanted = formal.iter().map(|&f| s.resolve(f));
+                    let wanted = fits.then(|| wanted.collect::<Vec<Ty>>())?;
+                    wanted.iter().all(|&t| s.can_be_formed(t)).then_some(wanted)
                 });
             }
         }

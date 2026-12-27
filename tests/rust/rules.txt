@@ -549,3 +549,112 @@ fn main() {}
 12:89 lifetime may not live long enough
 13:124 lifetime may not live long enough
 14:* lifetime may not live long enough
+== annotated patterns, pinned values, empty ranges, and places that nothing reads
+#![allow(warnings)]
+mod p1 { struct F<T>(T); fn m() { let mut x: F<for<'a> fn(&'a str)> = F(|_| ()); let F(ref mut y): F<fn(&'static str)> = x; *y = |s| {}; (x.0)("a"); } }
+mod p2 { struct F<T>(T); fn f<'a>(mut x: F<&'static str>, s: &'a str) -> &'static str { let F(ref mut y): F<&'a str> = x; *y = s; x.0 } }
+mod p3 { fn f<'a>(mut x: (&'static str,), s: &'a str) -> &'static str { let (ref mut y,): (&'a str,) = x; *y = s; x.0 } }
+mod p4 { fn f<'a>(mut x: &'static str, s: &'a str) -> &'static str { let ref mut y: &'a str = x; *y = s; x } }
+mod p5 { fn f<'a>(x: (&'static str,), s: &'a str) -> &'static str { let (ref y,): (&'a str,) = x; x.0 } }
+mod p6 { fn f<'a>(mut x: (&'static str,)) -> &'static str { let (ref mut y,): (&'static str,) = x; *y = "a"; x.0 } }
+mod p7 { fn f<'a>(mut x: (&'static str,)) -> &'static str { let (ref mut y,): (&str,) = x; *y = "a"; x.0 } }
+mod p8 { fn f<'a>(mut x: (&'static str,), s: &'a str) -> &'static str { let (ref mut y,): (&str,) = x; *y = s; x.0 } }
+mod p9 { fn f<'a>(mut x: (&'static str,), s: &'a str) -> &'static str { let (ref mut y,): (_,) = x; *y = s; x.0 } }
+mod p10 { fn f<'a>(mut x: [&'static str; 2], s: &'a str) -> &'static str { let [ref mut y, _]: [&'a str; 2] = x; *y = s; x[0] } }
+mod p11 { fn f<'a>(x: &mut (&'static str,), s: &'a str) { let (y,): &mut (&'a str,) = x; *y = s; } }
+mod p12 { fn f<'a>(mut x: (&'static str, String), s: &'a str) -> &'static str { let (ref mut y, _): (&'a str, String) = x; *y = s; x.0 } }
+mod p13 { use std::pin::{Pin, pin}; fn f<T>(data: &mut T, c: impl FnOnce(Pin<&mut T>)) { c(pin!(data)); } }
+mod p14 { use std::pin::{Pin, pin}; fn f<T>(data: &mut T) { let p: Pin<&mut T> = pin!(data); } }
+mod p15 { use std::pin::{Pin, pin}; fn f<T>(data: Box<T>) { let p: Pin<&mut T> = pin!(data); } }
+mod p16 { use std::pin::{Pin, pin}; fn f<T>(data: T) { let p: Pin<&mut T> = pin!(data); } }
+mod p17 { use std::pin::{Pin, pin}; use std::future::Future; fn f<T: Future<Output = ()>>(data: T) { let p: Pin<&mut dyn Future<Output = ()>> = pin!(data); } }
+mod p18 { fn m() { match 5 { 6 ..= 1 => {} _ => {} } } }
+mod p19 { fn m() { match 5 { 0 .. 0 => {} _ => {} } } }
+mod p20 { const A: u8 = 5; const B: u8 = 1; fn m() { match 5u8 { A ..= B => {} _ => {} } } }
+mod p21 { fn m() { if let 'b'..='a' = 'c' {} } }
+mod p22 { fn f(x: &!) -> ! { let _ = *x; } }
+mod p23 { fn f(x: &!) -> ! { *x } }
+mod p24 { fn f(x: &!) -> ! { match *x { _ => {} } } }
+mod p25 { fn f(x: &!) -> ! { match *x {} } }
+mod p26 { fn f(x: &(!, u8)) -> ! { let (_, y) = *x; } }
+mod p27 { fn f(x: &!) -> u8 { let y: ! = *x; } }
+mod p28 { fn f(x: &!) -> u8 { *x } }
+mod p29 { fn f(x: &!) -> u8 { *x; } }
+mod p30 { fn f(x: &!) -> u8 { let y = &*x; } }
+mod p31 { fn f(x: *const !) -> ! { unsafe { let _: ! = *x; } } }
+mod p32 { fn f(x: *const !) -> ! { unsafe { _ = *x; } } }
+mod p33 { fn f(x: *const !) -> ! { unsafe { match *x { _ => {} }; } } }
+mod p34 { fn f(x: *const (!, ())) -> ! { unsafe { let _ = (*x).0; } } }
+mod p35 { fn f(x: *const !) -> ! { unsafe { match *x { _ if false => {} , _y => {} } } } }
+mod p36 { fn f(x: *const !) -> ! { unsafe { let _y = *x; } } }
+mod p37 { fn f(x: *const !) -> ! { unsafe { let y = &raw const *x; } } }
+mod p38 { fn f(x: *const !) -> ! { unsafe { *x; } } }
+mod p39 { fn f(x: *const !) -> ! { unsafe { drop(*x); } } }
+mod p40 { fn f(x: *mut !) -> ! { unsafe { *x = loop {}; } } }
+mod p41 { fn g() -> u8 { 1 } fn f(x: *mut !) -> u8 { unsafe { *x = return 1; } } }
+mod p42 { fn f(x: *const !) -> ! { unsafe { if let _ = *x {} } } }
+mod p43 { fn f() -> u32 { [const { panic!() }; 0]; } }
+mod p44 { fn f() -> u32 { let _: [_; 0] = [const { panic!() }; _]; } }
+mod p45 { fn f<const N: usize>() -> u32 { [const { panic!() }; N]; } }
+mod p46 { fn f() -> [String; 0] { [const { panic!() }; 0] } fn m() { f(); } }
+mod p47 { const fn n() -> String { panic!() } fn m() { let x: [String; 0] = [const { n() }; 0]; println!("{}", x.len()); } }
+mod p48 { fn f(x: u8) -> u8 { match x { 0..=5 => 1, 3..3 => 2, _ => 3 } } }
+mod p49 { fn f(x: i8) -> u8 { match x { -5..=5 => 1, 5..=-5 => 2, _ => 3 } } }
+mod p50 { fn f(x: i8) -> u8 { match x { -5..=-5 => 1, -5..-4 => 2, i8::MIN..=i8::MAX => 3 } } }
+mod p51 { fn f(x: usize) -> u8 { match x { usize::MAX..=0 => 1, _ => 3 } } }
+mod p52 { fn f(x: f32) -> u8 { match x { 1.0..=0.5 => 1, _ => 3 } } }
+mod p53 { fn f(x: f32) -> u8 { match x { 0.5..0.5 => 1, _ => 3 } } }
+mod p54 { static A: [u8; 1 << 61] = [0; 1 << 61]; }
+mod p55 { const A: [u8; 1 << 61] = [0; 1 << 61]; }
+mod p56 { fn m() { let x: [u8; 1 << 61]; } }
+mod p57 { fn m() { let x = std::mem::size_of::<[u8; 1 << 61]>(); } }
+mod p58 { fn m() { let x = std::mem::size_of::<[u16; 1 << 60]>(); } }
+mod p59 { fn m() { const N: usize = std::mem::size_of::<[u8; 1 << 61]>(); } }
+mod p60 { fn m() { let x: Box<[u8; 1 << 62]>; } }
+mod p61 { struct S([u8; 1 << 60], [u8; 1 << 60]); fn m() { let x: S; } }
+mod p62 { fn m() { let x: [(); usize::MAX] = [(); usize::MAX]; } }
+mod p63 { const A: [(); usize::MAX] = [(); usize::MAX]; fn m() { let x = A.len(); } }
+mod p64 { fn m() { let _: [!; 0] = [const { panic!() }; 0]; } }
+mod p65 { fn m() { let x: [String; 0] = [const { panic!() }; 0]; } }
+mod p66 { const P: u8 = panic!(); fn m() { let x = [P; 0]; } }
+mod p67 { fn f<const N: usize>() -> [u8; N] { [const { panic!() }; N] } fn m() { f::<0>(); } }
+fn main() {}
+-- errors
+2:* *
+3:* lifetime may not live long enough
+4:* lifetime may not live long enough
+5:* lifetime may not live long enough
+9:* lifetime may not live long enough
+10:* lifetime may not live long enough
+11:* lifetime may not live long enough
+12:* lifetime may not live long enough
+13:* lifetime may not live long enough
+14:92 mismatched types
+15:82 mismatched types
+16:82 mismatched types
+19:30 lower bound for range pattern must be less than or equal to upper bound
+20:30 lower bound for range pattern must be less than upper bound
+21:66 lower bound for range pattern must be less than or equal to upper bound
+22:27 lower bound for range pattern must be less than or equal to upper bound
+23:* mismatched types
+25:46 mismatched types
+27:* mismatched types
+31:* mismatched types
+32:* mismatched types
+33:* mismatched types
+34:* mismatched types
+35:* mismatched types
+36:70 mismatched types
+38:* mismatched types
+43:59 mismatched types
+44:* mismatched types
+45:* mismatched types
+46:* mismatched types
+49:53 lower bound for range pattern must be less than upper bound
+50:54 lower bound for range pattern must be less than or equal to upper bound
+52:44 lower bound for range pattern must be less than or equal to upper bound
+53:42 lower bound for range pattern must be less than or equal to upper bound
+54:42 lower bound for range pattern must be less than upper bound
+55:* *
+56:* *
+67:25 evaluation panicked: explicit panic

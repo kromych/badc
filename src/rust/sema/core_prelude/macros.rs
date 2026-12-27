@@ -206,8 +206,8 @@ macro_rules! ready {
 
 macro_rules! pin {
     ($value:expr $(,)?) => {{
-        super let mut pinned = $value;
-        unsafe { $crate::pin::Pin::new_unchecked(&mut pinned) }
+        super let mut pinned: $crate::pin::__Pinned<_> = $crate::pin::__Pinned { value: $value };
+        unsafe { $crate::pin::__pin(&mut pinned) }
     }};
 }
 

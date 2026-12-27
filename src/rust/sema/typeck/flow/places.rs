@@ -312,6 +312,19 @@ impl Builder<'_, '_> {
         }
         let mutable = pats.iter().any(|p| binds_mut(p, through == Some(true)));
         if let Some(to) = to.filter(|_| self.is_on()) {
+            if self.out.is_place(e) && self.ty(e) == to.ty {
+                // The names of the pattern mean the parts of the place itself.
+                let mut place = self.named_place(e, mutable)?;
+                let value = self.made(place.typed());
+                self.pass(value, to, e.span);
+                if mutable {
+                    // What a mutable reference stores there has to be of its type.
+                    let value = self.made(to);
+                    self.pass(value, place.typed(), e.span);
+                }
+                place.see_as(to);
+                return Ok(place);
+            }
             // The value is taken, and the pattern takes the one of the written type apart.
             let is_promoted = !self.out.is_place(e) && self.is_promoted(e, mutable);
             let value = self.consume(e)?;

@@ -878,13 +878,7 @@ impl Sema {
     pub(super) fn trait_outlives(&mut self, tid: TraitId) -> Res<Rc<[Lt]>> {
         let info = &self.traits[tid.0 as usize];
         let (decl, mod_id) = (Rc::clone(&info.decl), info.mod_id);
-        let cycle = |_: &Self| {
-            let message = alloc::format!(
-                "cycle detected when computing the super clauses of `{}`",
-                decl.name
-            );
-            RustError::new(Phase::Sema, decl.span, message)
-        };
+        let cycle = |s: &Self| s.super_cycle(tid);
         let make = |s: &mut Self| {
             let own = &decl.generics.lifetimes;
             let declared = |l: &Lifetime| match &l.name {

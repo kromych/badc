@@ -82,9 +82,9 @@ features; `examples/emit_image.rs` writes an executable for any target.
 | `full` | every feature above; the `badc` binary requires it |
 | `codegen_test` | register-allocator limits for tests (`BADC_MAX_GPR`, `BADC_MAX_FPR`), and the SSA after the passes `BADC_DUMP_AFTER` names, for the functions `BADC_DUMP_FN` names |
 
-The five [language frontends](languages.md) below are opt-in features outside
-`default` and `full`. Each lowers sources to `badc::Program` and builds under
-`no_std + alloc`. For example, `full` includes the WebAssembly backend and
+The six [language frontends](languages.md) below are opt-in features outside
+`default` and `full`. Each lowers sources to `badc::Program`. All but the one for
+Rust build under `no_std + alloc`. For example, `full` includes the WebAssembly backend and
 linker, and `full zig` also accepts Zig sources.
 
 | feature | adds |
@@ -94,6 +94,7 @@ linker, and `full zig` also accepts Zig sources.
 | `c3` | the [C3 frontend](../src/c3/README.md) (`badc::c3`) and the driver's `.c3` and `.c3i` inputs |
 | `zig` | the [Zig frontend](../src/zig/README.md) (`badc::zig`), including comptime evaluation, the bundled `std` subset, and the driver's `.zig` inputs and `--zig-test` runner |
 | `fortran` | the [Fortran frontend](../src/fortran/README.md) (`badc::fortran`) for free- and fixed-form sources and `.mod` module interfaces |
+| `rust` | the [Rust frontend](../src/rust/README.md) (`badc::rust`), including the bundled `core` and `std`, procedural macros, and the driver's `.rs` inputs; it needs `std` |
 
 ## `no_std`
 

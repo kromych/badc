@@ -7,10 +7,10 @@ covers the targets, object and image formats, the linker, the bundled headers
 and their library bindings, the instruction-set baseline, optimization, and the
 code-generation options for kernel and firmware builds.
 
-The Cargo workspace has three crates. The six frontends in `badc`
+The Cargo workspace has three crates. The seven frontends in `badc`
 supply a `Program` and its function bodies to
 [`badc_codegen`](../src/badc_codegen). C lowers reachable functions on demand. C3, Fortran,
-Hare, Modula-2, and Zig supply SSA directly. The same code selects the
+Hare, Modula-2, Rust, and Zig supply SSA directly. The same code selects the
 reachable bodies, optimizes them, allocates registers, and assembles
 instructions. [`badc_backend`](../src/badc_backend) depends on `badc_codegen`, writes object files and images, links
 programs, and runs them through the JIT or interpreter. `src/runtime`
@@ -570,7 +570,8 @@ The WebAssembly link options:
 offsets relative to the code section, 32-bit on `wasm32` and 64-bit on
 `wasm64`, and `DW_OP_WASM_location` for variables in Wasm locals. The
 Modula-2, Hare, C3, Zig, and Fortran frontends build for the four targets,
-and their objects link with C objects and archives. `--jit` does not run a
+and their objects link with C objects and archives. The Rust frontend has no
+WebAssembly target. `--jit` does not run a
 WebAssembly target. `--interp` runs a C program for one: the linker-defined
 `__heap_base` and the `memory.size` and `memory.grow` built-ins are not
 defined there, and the other frontends refuse `--interp` on `wasm32` and

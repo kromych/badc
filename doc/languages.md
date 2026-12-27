@@ -167,12 +167,17 @@ test to pass.
   FFTPACK and QUADPACK with their examples and tests, built into archives
   with `badc --ar` under `-O --verify-ssa`.
 
-CI's `frontends` job builds with all five features on Linux, macOS and
+CI's `frontends` job builds with all six features on Linux, macOS and
 Windows and runs the unit and CLI tests there, the Modula-2 demo on all three,
 the Hare demo on Linux, and the C3 demos on Linux and macOS. The pre-push gate
 runs the same on the local boxes, and the Hare, Zig and Fortran demos on every
 lane.
 All these demos fetch the upstream sources from the vendor-deps mirror.
+
+For Rust, `tests/rust/<topic>.txt` holds programs with the output or the errors that
+rustc gives them. [`scripts/rust_fixpoint.py`](../scripts/rust_fixpoint.py) builds badc
+with its own Rust frontend until two stages are the same bytes, and runs badc's tests
+compiled that way with `--tests`.
 
 ## Limits
 
@@ -191,5 +196,8 @@ All these demos fetch the upstream sources from the vendor-deps mirror.
 * Fortran: the object-oriented features of Fortran 2003 (`EXTENDS`, `CLASS`,
   type-bound procedures), parameterized derived types and coarrays are not
   implemented; `REAL(16)` and `INTEGER(16)` are not supported.
+
+* Rust: no lints, no WebAssembly targets, and only some of the unstable features;
+  collections have no allocator parameters.
 
 Each README lists its frontend's limits in full.

@@ -1061,7 +1061,7 @@ jobs:
           cargo fmt --check
           cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings
 
-  # badc's Modula-2, Hare, C3, Zig and Fortran frontends, each an opt-in
+  # badc's Modula-2, Hare, C3, Zig, Fortran, and Rust frontends, each an opt-in
   # feature outside `full`: their lints and documentation links, their unit
   # and CLI tests, and the Modula-2, Hare and C3 frontends over their
   # languages' vendored suites. One runner per object format. The Hare smoke

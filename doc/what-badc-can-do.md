@@ -98,13 +98,19 @@ interpreter that keeps code apart from data and can check every heap access
 ([`--interp` and `--jit`](./interpreter.md)). A `.c` file that starts with a
 `#!` line can be run directly.
 
-## Compile Modula-2, Hare, C3, Zig, and Fortran
+## Compile Modula-2, Hare, C3, Zig, Fortran, and Rust
 
 The [opt-in frontends](./languages.md) in `badx` lower their sources to the
 same SSA IR as C. They share the optimizer, interpreter, host JIT, and code
-generators for the five native targets and the four WebAssembly targets.
-Modula-2, C3, Zig, and Fortran sources can share a command line with C
-sources. Calls in either direction use the target's C ABI.
+generators for the five native targets and, except for Rust, the four
+WebAssembly targets. Modula-2, C3, Zig, Fortran, and Rust sources can share a
+command line with C sources. Calls in either direction use the target's C ABI.
+
+The Rust frontend checks types, traits, and borrows, runs procedural macros, and
+comes with its own `core` and `std`. It compiles all crates of a program in one
+run; [`scripts/badr_cargo.py`](../scripts/badr_cargo.py) builds the targets of a
+Cargo package that way. It compiles badc itself to a fixed point
+([`scripts/rust_fixpoint.py`](../scripts/rust_fixpoint.py)).
 
 ## Be a library
 

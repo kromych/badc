@@ -51,10 +51,12 @@ backend tests. With the default features, `cargo test` skips the suites that
 need the driver, linker, or image writers.
 
 The [other languages](languages.md) have their own features. These commands
-test the Zig driver and WebAssembly output from all five opt-in frontends.
+test the Zig driver, the Rust programs with their expected output, and the
+WebAssembly output of the five opt-in frontends that have it.
 
 ```sh
 cargo test --features "full zig" --test cli_zig
+cargo test --release --features "full rust" --test rust_programs
 cargo test --features "full modula2 hare c3 zig fortran" --test cli_wasm_frontends
 ```
 

@@ -144,8 +144,8 @@ jobs:
           # pages that give none, and the URL of the canonical links are
           # named here.
           printf '%s\n' 'theme: jekyll-theme-primer' 'title: badc' \
-              'tagline: Compiler for C, C3, Hare, Modula-2, Fortran, and Zig' \
-              'description: Compilers for C, C3, Fortran, Hare, Modula-2, and Zig with a shared optimizer, assembler, and linker. Build native programs for Linux, macOS, and Windows or WebAssembly modules with or without WASI.' \
+              'tagline: Compiler for C, C3, Hare, Modula-2, Fortran, Rust, and Zig' \
+              'description: Compilers for C, C3, Fortran, Hare, Modula-2, Rust, and Zig with a shared optimizer, assembler, and linker. Build native programs for Linux, macOS, and Windows or WebAssembly modules with or without WASI.' \
               'url: https://badc.dev' > _src/_config.yml
           # The theme's own layout ends every page with an edit link built
           # from the staged path, which exists in no branch of this

@@ -81,7 +81,7 @@ def timed(args: argparse.Namespace, record: dict, what: str) -> bool:
 def stages(options: argparse.Namespace) -> Path | None:
     """The last stage, if it is the same program as the one before."""
     record = badr_cargo.ask_cargo(request(options, "build", bin="badc"))
-    compiler, hashes = options.badc.resolve(), []
+    compiler, hashes = options.badc, []
     for number in range(1, options.stages + 1):
         # The programs have the same name, which a platform may write into them.
         out = options.work / f"stage{number}" / f"badc{SUFFIX}"
@@ -173,9 +173,9 @@ def main() -> int:
     split = argv.index("--") if "--" in argv else len(argv)
     options = parser.parse_args(argv[:split])
     options.badc_options = argv[split + 1 :]
-    options.work = options.work.resolve()
+    options.work, options.badc = options.work.resolve(), options.badc.resolve()
     os.chdir(ROOT)
-    subprocess.run([str(options.badc.resolve()), "--version"], check=True)
+    subprocess.run([str(options.badc), "--version"], check=True)
     compiler = stages(options)
     if compiler is None:
         return 1

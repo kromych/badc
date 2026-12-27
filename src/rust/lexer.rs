@@ -10,10 +10,13 @@ use ra_ap_rustc_lexer::{
     Base, DocStyle, FrontmatterAllowed, LiteralKind as RLit, TokenKind as RTok,
 };
 
+mod strings;
+
 use super::diag::{Phase, RustError};
 use super::names;
 use super::span::{Edition, Source, Span};
 use super::token::{FloatSuffix, IntSuffix, Kw, Token, TokenKind};
+use strings::{Hashes, Quoted};
 
 /// The tokens of a text, with `TokenKind::Eof` at the end.
 pub fn lex(source: &Source) -> Result<Vec<Token>, Vec<RustError>> {
@@ -33,9 +36,19 @@ pub fn lex(source: &Source) -> Result<Vec<Token>, Vec<RustError>> {
     }
 }
 
-/// The tokens of a text outside of the position space; their spans are offsets.
+/// The tokens of a text outside of the position space; their spans are offsets in the normalized
+/// text.
 pub fn lex_text(source: &str, edition: Edition) -> Result<Vec<Token>, Vec<RustError>> {
-    lex_with(source, edition, false)
+    let normalized = normalized(source);
+    lex_with(normalized.as_deref().unwrap_or(source), edition, false)
+}
+
+/// A text without its byte order mark and with LF for each CR LF, if that is another one
+/// (Reference, `input.byte-order-mark` and `input.crlf`).
+pub(super) fn normalized(text: &str) -> Option<String> {
+    let body = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let has_crlf = body.as_bytes().contains(&b'\r') && body.contains("\r\n");
+    (has_crlf || body.len() < text.len()).then(|| body.replace("\r\n", "\n"))
 }
 
 /// The kind of an identifier or a keyword without `r#`.
@@ -79,12 +92,8 @@ fn lex_with(
     let mut errors = Vec::new();
     let mut raw_tokens: Vec<Token> = Vec::with_capacity(source.len() / 4 + 8);
 
-    // Reference, `input.byte-order-mark` and `input.shebang`
-    let mark = source.len() - source.trim_start_matches('\u{feff}').len();
-    let mark = mark.min('\u{feff}'.len_utf8());
-    let shebang = ra_ap_rustc_lexer::strip_shebang(&source[mark..]);
-    let start_offset = mark + shebang.unwrap_or(0);
-    let mut pos = start_offset;
+    // Reference, `input.shebang`
+    let mut pos = ra_ap_rustc_lexer::strip_shebang(source).unwrap_or(0);
 
     'lex: while pos < source.len() {
         let slice = &source[pos..];
@@ -113,6 +122,7 @@ fn lex_with(
                             .strip_prefix("///")
                             .or_else(|| text.strip_prefix("//!"))
                             .unwrap_or("");
+                        errors.extend(find_cr(body, "doc-comment", span));
                         push_doc_attr(&mut raw_tokens, style, body, span);
                     }
                 }
@@ -132,6 +142,7 @@ fn lex_with(
                             .or_else(|| text.strip_prefix("/*!"))
                             .unwrap_or(text);
                         let body = inner.strip_suffix("*/").unwrap_or(inner);
+                        errors.extend(find_cr(body, "block doc-comment", span));
                         push_doc_attr(&mut raw_tokens, style, body, span);
                     }
                 }
@@ -283,6 +294,14 @@ fn lex_with(
     Ok(out)
 }
 
+/// The error for a carriage return in the documentation comment at `span`, whose text follows three
+/// characters (Reference, `comments.doc.bare-crs`).
+fn find_cr(body: &str, what: &str, span: Span) -> Option<RustError> {
+    let at = 3 + body.find('\r')?;
+    let message = format!("bare CR not allowed in {what}");
+    Some(RustError::new(Phase::Lex, span.part(at, at + 1), message))
+}
+
 fn push_doc_attr(raw_tokens: &mut Vec<Token>, style: DocStyle, body: &str, span: Span) {
     raw_tokens.push(Token::new(TokenKind::Pound, span));
     if matches!(style, DocStyle::Inner) {
@@ -334,234 +353,92 @@ fn combine_punct(raw: Vec<Token>) -> Vec<Token> {
     out
 }
 
+/// The token of the literal `body` with its suffix. A suffix that the literal cannot have is an error
+/// only if the program uses the literal (Reference, `lex.token.literal.suffix.validity`).
 fn decode_literal(
     kind: RLit,
     body: &str,
     suffix: &str,
     span: Span,
 ) -> Result<TokenKind, RustError> {
-    let invalid = |reason: String| TokenKind::InvalidLit {
-        text: format!("{body}{suffix}"),
-        reason,
+    let fail = |message: String| Err(RustError::new(Phase::Lex, span, message));
+    let invalid = |reason: String| {
+        let text = format!("{body}{suffix}");
+        Ok(TokenKind::InvalidLit { text, reason })
     };
-    let what = match kind {
-        RLit::Int { .. } | RLit::Float { .. } => None,
-        RLit::Char { .. } => Some("char"),
-        RLit::Byte { .. } => Some("byte"),
-        RLit::Str { .. } | RLit::RawStr { .. } => Some("string"),
-        RLit::ByteStr { .. } | RLit::RawByteStr { .. } => Some("byte string"),
-        RLit::CStr { .. } | RLit::RawCStr { .. } => Some("C string"),
+    let float = |suffix: Option<FloatSuffix>| {
+        let raw = body.replace('_', "");
+        match raw.parse() {
+            Ok(value) => Ok(TokenKind::FloatLit { value, suffix, raw }),
+            Err(_) => fail(format!("invalid float literal `{body}`")),
+        }
     };
-    if let Some(what) = what.filter(|_| !suffix.is_empty()) {
-        // Without the suffix it still has to be a literal.
-        decode_literal(kind, body, "", span)?;
-        return Ok(invalid(format!("suffixes on {what} literals are invalid")));
-    }
-    match kind {
-        RLit::Int { base, empty_int } => {
-            if empty_int {
-                return Err(RustError::new(Phase::Lex, span, "empty integer literal"));
-            }
-            // Float literals written without a decimal point (e.g. `1f32`, `0f64`).
-            if matches!(suffix, "f32" | "f64") {
-                let radix = match base {
-                    Base::Binary => Some("binary"),
-                    Base::Octal => Some("octal"),
-                    Base::Hexadecimal => Some("hexadecimal"),
-                    Base::Decimal => None,
-                };
-                if let Some(radix) = radix {
-                    return Ok(invalid(format!("{radix} float literal is not supported")));
-                }
-                let cleaned = body.replace('_', "");
-                let val: f64 = cleaned.parse().map_err(|_| {
-                    RustError::new(Phase::Lex, span, format!("invalid float literal `{body}`"))
-                })?;
-                return Ok(TokenKind::FloatLit {
-                    value: val,
-                    suffix: FloatSuffix::parse(suffix),
-                    raw: cleaned,
-                });
-            }
-            let int_suffix = if suffix.is_empty() {
-                None
-            } else {
-                match IntSuffix::named(suffix) {
-                    Some(s) => Some(s),
-                    None => return Ok(invalid(no_suffix(suffix, "number"))),
-                }
+    let (quoted, raw) = match kind {
+        RLit::Int {
+            empty_int: true, ..
+        } => return fail("no valid digits found for number".into()),
+        RLit::Int { base, .. } => {
+            let (digits, radix) = match base {
+                Base::Binary => (&body[2..], "binary"),
+                Base::Octal => (&body[2..], "octal"),
+                Base::Hexadecimal => (&body[2..], "hexadecimal"),
+                Base::Decimal => (body, "decimal"),
             };
-            let digits = match base {
-                Base::Binary => body.strip_prefix("0b").or_else(|| body.strip_prefix("0B")),
-                Base::Octal => body.strip_prefix("0o").or_else(|| body.strip_prefix("0O")),
-                Base::Hexadecimal => body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")),
-                Base::Decimal => Some(body),
+            match FloatSuffix::parse(suffix) {
+                None => {}
+                float_suffix if base == Base::Decimal => return float(float_suffix),
+                Some(_) => return invalid(format!("{radix} float literal is not supported")),
             }
-            .unwrap_or(body);
-            let cleaned = digits.replace('_', "");
-            let value = u128::from_str_radix(&cleaned, base as u32).map_err(|_| {
-                RustError::new(
-                    Phase::Lex,
-                    span,
-                    format!("invalid integer literal `{body}`"),
-                )
-            })?;
-            let is_plain = body == value.to_string();
-            Ok(TokenKind::IntLit {
-                value,
-                suffix: int_suffix,
-                is_plain,
-            })
+            let int_suffix = IntSuffix::named(suffix);
+            if int_suffix.is_none() && !suffix.is_empty() {
+                return invalid(no_suffix(suffix, "number"));
+            }
+            return match u128::from_str_radix(&digits.replace('_', ""), base as u32) {
+                Ok(value) => Ok(TokenKind::IntLit {
+                    value,
+                    suffix: int_suffix,
+                    is_plain: body == value.to_string(),
+                }),
+                Err(_) => fail(format!("invalid integer literal `{body}`")),
+            };
         }
         RLit::Float {
             base,
             empty_exponent,
         } => {
             if base != Base::Decimal {
-                return Err(RustError::new(
-                    Phase::Lex,
-                    span,
-                    "non-decimal float literal is not allowed",
-                ));
+                return fail("non-decimal float literal is not allowed".into());
             }
             if empty_exponent {
-                return Err(RustError::new(
-                    Phase::Lex,
-                    span,
-                    "float literal has empty exponent",
-                ));
+                return fail("expected at least one digit in exponent".into());
             }
-            let flt_suffix = if suffix.is_empty() {
-                None
-            } else {
-                match FloatSuffix::parse(suffix) {
-                    Some(s) => Some(s),
-                    None => return Ok(invalid(no_suffix(suffix, "float"))),
-                }
+            let float_suffix = FloatSuffix::parse(suffix);
+            if float_suffix.is_none() && !suffix.is_empty() {
+                return invalid(no_suffix(suffix, "float"));
+            }
+            return float(float_suffix);
+        }
+        RLit::Char { terminated } => (Quoted::Char, terminated.then_some(Hashes::NotRaw)),
+        RLit::Byte { terminated } => (Quoted::Byte, terminated.then_some(Hashes::NotRaw)),
+        RLit::Str { terminated } => (Quoted::Str, terminated.then_some(Hashes::NotRaw)),
+        RLit::ByteStr { terminated } => (Quoted::ByteStr, terminated.then_some(Hashes::NotRaw)),
+        RLit::CStr { terminated } => (Quoted::CStr, terminated.then_some(Hashes::NotRaw)),
+        RLit::RawStr { n_hashes } => (Quoted::Str, n_hashes.map(Hashes::Raw)),
+        RLit::RawByteStr { n_hashes } => (Quoted::ByteStr, n_hashes.map(Hashes::Raw)),
+        RLit::RawCStr { n_hashes } => (Quoted::CStr, n_hashes.map(Hashes::Raw)),
+    };
+    let Some(hashes) = raw else {
+        return fail(format!("unterminated {} literal", quoted.name()));
+    };
+    let token = quoted.decode(body, hashes, span)?;
+    match suffix.is_empty() {
+        true => Ok(token),
+        false => {
+            let name = match quoted {
+                Quoted::Char => "char",
+                _ => quoted.name(),
             };
-            let cleaned = body.replace('_', "");
-            let value: f64 = cleaned.parse().map_err(|_| {
-                RustError::new(Phase::Lex, span, format!("invalid float literal `{body}`"))
-            })?;
-            Ok(TokenKind::FloatLit {
-                value,
-                suffix: flt_suffix,
-                raw: cleaned,
-            })
-        }
-        RLit::Char { terminated } => {
-            if !terminated {
-                return Err(RustError::new(
-                    Phase::Lex,
-                    span,
-                    "unterminated character literal",
-                ));
-            }
-            let inner = body
-                .strip_prefix('\'')
-                .and_then(|s| s.strip_suffix('\''))
-                .ok_or_else(|| RustError::new(Phase::Lex, span, "malformed character literal"))?;
-            let c = unescape_char(inner, span)?;
-            Ok(TokenKind::CharLit(c))
-        }
-        RLit::Byte { terminated } => {
-            if !terminated {
-                return Err(RustError::new(
-                    Phase::Lex,
-                    span,
-                    "unterminated byte literal",
-                ));
-            }
-            let inner = body
-                .strip_prefix("b'")
-                .and_then(|s| s.strip_suffix('\''))
-                .ok_or_else(|| RustError::new(Phase::Lex, span, "malformed byte literal"))?;
-            let b = unescape_byte(inner, span)?;
-            Ok(TokenKind::ByteLit(b))
-        }
-        RLit::Str { terminated } => {
-            if !terminated {
-                return Err(RustError::new(
-                    Phase::Lex,
-                    span,
-                    "unterminated string literal",
-                ));
-            }
-            let inner = body
-                .strip_prefix('"')
-                .and_then(|s| s.strip_suffix('"'))
-                .ok_or_else(|| RustError::new(Phase::Lex, span, "malformed string literal"))?;
-            Ok(TokenKind::StrLit(unescape_str(inner, span)?))
-        }
-        RLit::ByteStr { terminated } => {
-            if !terminated {
-                return Err(RustError::new(
-                    Phase::Lex,
-                    span,
-                    "unterminated byte string literal",
-                ));
-            }
-            let inner = body
-                .strip_prefix("b\"")
-                .and_then(|s| s.strip_suffix('"'))
-                .ok_or_else(|| RustError::new(Phase::Lex, span, "malformed byte string literal"))?;
-            Ok(TokenKind::ByteStrLit(unescape_bytes(inner, span)?))
-        }
-        RLit::CStr { terminated } => {
-            if !terminated {
-                return Err(RustError::new(
-                    Phase::Lex,
-                    span,
-                    "unterminated C string literal",
-                ));
-            }
-            let inner = body
-                .strip_prefix("c\"")
-                .and_then(|s| s.strip_suffix('"'))
-                .ok_or_else(|| RustError::new(Phase::Lex, span, "malformed C string literal"))?;
-            let bytes = unescape_cstr(inner, span)?;
-            if bytes.contains(&0) {
-                return Err(RustError::new(
-                    Phase::Lex,
-                    span,
-                    "C string literal cannot contain interior NUL byte",
-                ));
-            }
-            Ok(TokenKind::CStrLit(bytes))
-        }
-        RLit::RawStr { n_hashes } => {
-            let n = n_hashes.ok_or_else(|| {
-                RustError::new(Phase::Lex, span, "unterminated raw string literal")
-            })? as usize;
-            let content = strip_raw_delims(body, 1, n, span)?;
-            Ok(TokenKind::RawStrLit(
-                content.replace("\r\n", "\n"),
-                n.min(255) as u8,
-            ))
-        }
-        RLit::RawByteStr { n_hashes } => {
-            let n = n_hashes.ok_or_else(|| {
-                RustError::new(Phase::Lex, span, "unterminated raw byte string literal")
-            })? as usize;
-            let content = strip_raw_delims(body, 2, n, span)?;
-            Ok(TokenKind::ByteStrLit(
-                content.replace("\r\n", "\n").into_bytes(),
-            ))
-        }
-        RLit::RawCStr { n_hashes } => {
-            let n = n_hashes.ok_or_else(|| {
-                RustError::new(Phase::Lex, span, "unterminated raw C string literal")
-            })? as usize;
-            let content = strip_raw_delims(body, 2, n, span)?;
-            let normalized = content.replace("\r\n", "\n");
-            if normalized.as_bytes().contains(&0) {
-                return Err(RustError::new(
-                    Phase::Lex,
-                    span,
-                    "C string literal cannot contain interior NUL byte",
-                ));
-            }
-            Ok(TokenKind::CStrLit(normalized.into_bytes()))
+            invalid(format!("suffixes on {name} literals are invalid"))
         }
     }
 }
@@ -582,277 +459,10 @@ fn no_suffix(suffix: &str, what: &str) -> String {
     }
 }
 
-fn strip_raw_delims(
-    body: &str,
-    prefix_len: usize,
-    hashes: usize,
-    span: Span,
-) -> Result<&str, RustError> {
-    let start = prefix_len + hashes + 1; // prefix + `#*` + `"`
-    let end_trim = 1 + hashes; // `"` + `#*`
-    if body.len() < start + end_trim {
-        return Err(RustError::new(
-            Phase::Lex,
-            span,
-            "malformed raw string literal",
-        ));
-    }
-    Ok(&body[start..body.len() - end_trim])
-}
-
-/// Reports a character that has to be written as an escape in a literal of this `kind`
-/// (Reference, `lex.token.literal.char.syntax`).
-fn needs_no_escape(c: char, kind: &str, span: Span) -> Result<(), RustError> {
-    if !matches!(c, '\n' | '\r' | '\t' | '\'') {
-        return Ok(());
-    }
-    let message = format!("{kind} constant must be escaped: `{}`", c.escape_default());
-    Err(RustError::new(Phase::Lex, span, message))
-}
-
-fn unescape_char(s: &str, span: Span) -> Result<char, RustError> {
-    let mut chars = s.chars();
-    let Some(first) = chars.next() else {
-        return Err(RustError::new(Phase::Lex, span, "empty character literal"));
-    };
-    let c = if first == '\\' {
-        parse_escape(&mut chars, span)?
-    } else {
-        needs_no_escape(first, "character", span)?;
-        first
-    };
-    if chars.next().is_some() {
-        return Err(RustError::new(
-            Phase::Lex,
-            span,
-            "character literal may only contain one codepoint",
-        ));
-    }
-    Ok(c)
-}
-
-fn unescape_byte(s: &str, span: Span) -> Result<u8, RustError> {
-    let mut chars = s.chars();
-    let Some(first) = chars.next() else {
-        return Err(RustError::new(Phase::Lex, span, "empty byte literal"));
-    };
-    let b = if first == '\\' {
-        parse_byte_escape(&mut chars, span)?
-    } else if first.is_ascii() {
-        needs_no_escape(first, "byte", span)?;
-        first as u8
-    } else {
-        return Err(RustError::new(
-            Phase::Lex,
-            span,
-            "non-ASCII character in byte literal",
-        ));
-    };
-    if chars.next().is_some() {
-        return Err(RustError::new(
-            Phase::Lex,
-            span,
-            "byte literal may only contain one byte",
-        ));
-    }
-    Ok(b)
-}
-
-fn unescape_str(s: &str, span: Span) -> Result<String, RustError> {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            if matches!(chars.peek(), Some('\n' | '\r')) {
-                // String continuation: skip newline and leading horizontal whitespace.
-                while let Some(&nc) = chars.peek() {
-                    if matches!(nc, ' ' | '\t' | '\n' | '\r') {
-                        chars.next();
-                    } else {
-                        break;
-                    }
-                }
-                continue;
-            }
-            out.push(parse_escape(&mut chars, span)?);
-        } else if c == '\r' && chars.peek() == Some(&'\n') {
-            continue;
-        } else {
-            out.push(c);
-        }
-    }
-    Ok(out)
-}
-
-fn unescape_bytes(s: &str, span: Span) -> Result<Vec<u8>, RustError> {
-    let mut out = Vec::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            if matches!(chars.peek(), Some('\n' | '\r')) {
-                while let Some(&nc) = chars.peek() {
-                    if matches!(nc, ' ' | '\t' | '\n' | '\r') {
-                        chars.next();
-                    } else {
-                        break;
-                    }
-                }
-                continue;
-            }
-            out.push(parse_byte_escape(&mut chars, span)?);
-        } else if c == '\r' && chars.peek() == Some(&'\n') {
-            continue;
-        } else {
-            let mut buf = [0u8; 4];
-            out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
-        }
-    }
-    Ok(out)
-}
-
-fn unescape_cstr(s: &str, span: Span) -> Result<Vec<u8>, RustError> {
-    let mut out = Vec::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            if matches!(chars.peek(), Some('\n' | '\r')) {
-                while let Some(&nc) = chars.peek() {
-                    if matches!(nc, ' ' | '\t' | '\n' | '\r') {
-                        chars.next();
-                    } else {
-                        break;
-                    }
-                }
-                continue;
-            }
-            if chars.peek() == Some(&'u') {
-                let ch = parse_escape(&mut chars, span)?;
-                let mut buf = [0u8; 4];
-                out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
-            } else {
-                out.push(parse_byte_escape(&mut chars, span)?);
-            }
-        } else if c == '\r' && chars.peek() == Some(&'\n') {
-            continue;
-        } else {
-            let mut buf = [0u8; 4];
-            out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
-        }
-    }
-    Ok(out)
-}
-
-fn parse_escape(chars: &mut impl Iterator<Item = char>, span: Span) -> Result<char, RustError> {
-    let Some(esc) = chars.next() else {
-        return Err(RustError::new(
-            Phase::Lex,
-            span,
-            "incomplete escape sequence",
-        ));
-    };
-    match esc {
-        'n' => Ok('\n'),
-        'r' => Ok('\r'),
-        't' => Ok('\t'),
-        '\\' => Ok('\\'),
-        '\'' => Ok('\''),
-        '"' => Ok('"'),
-        '0' => Ok('\0'),
-        'x' => {
-            let h1 = chars
-                .next()
-                .and_then(|c| c.to_digit(16))
-                .ok_or_else(|| RustError::new(Phase::Lex, span, "invalid \\x escape"))?;
-            let h2 = chars
-                .next()
-                .and_then(|c| c.to_digit(16))
-                .ok_or_else(|| RustError::new(Phase::Lex, span, "invalid \\x escape"))?;
-            let val = (h1 << 4) | h2;
-            if val > 0x7f {
-                return Err(RustError::new(
-                    Phase::Lex,
-                    span,
-                    "\\x escape out of ASCII range in char/string literal",
-                ));
-            }
-            Ok(val as u8 as char)
-        }
-        'u' => {
-            if chars.next() != Some('{') {
-                return Err(RustError::new(Phase::Lex, span, "expected `{` after \\u"));
-            }
-            let mut val: u32 = 0;
-            let mut digits = 0;
-            let mut closed = false;
-            for c in chars.by_ref() {
-                if c == '}' {
-                    closed = true;
-                    break;
-                }
-                if c == '_' && digits > 0 {
-                    continue;
-                }
-                if c == '_' {
-                    let message = "invalid start of unicode escape: `_`";
-                    return Err(RustError::new(Phase::Lex, span, message));
-                }
-                let d = c.to_digit(16).ok_or_else(|| {
-                    RustError::new(Phase::Lex, span, "invalid hex digit in \\u{}")
-                })?;
-                val = (val << 4) | d;
-                digits += 1;
-                if digits > 6 {
-                    return Err(RustError::new(Phase::Lex, span, "too many digits in \\u{}"));
-                }
-            }
-            if !closed || digits == 0 {
-                return Err(RustError::new(Phase::Lex, span, "malformed \\u{} escape"));
-            }
-            char::from_u32(val)
-                .ok_or_else(|| RustError::new(Phase::Lex, span, "invalid unicode scalar in \\u{}"))
-        }
-        other => Err(RustError::new(
-            Phase::Lex,
-            span,
-            format!("unknown escape sequence `\\{other}`"),
-        )),
-    }
-}
-
-fn parse_byte_escape(chars: &mut impl Iterator<Item = char>, span: Span) -> Result<u8, RustError> {
-    let Some(esc) = chars.next() else {
-        return Err(RustError::new(Phase::Lex, span, "incomplete byte escape"));
-    };
-    match esc {
-        'n' => Ok(b'\n'),
-        'r' => Ok(b'\r'),
-        't' => Ok(b'\t'),
-        '\\' => Ok(b'\\'),
-        '\'' => Ok(b'\''),
-        '"' => Ok(b'"'),
-        '0' => Ok(0),
-        'x' => {
-            let h1 = chars
-                .next()
-                .and_then(|c| c.to_digit(16))
-                .ok_or_else(|| RustError::new(Phase::Lex, span, "invalid \\x escape"))?;
-            let h2 = chars
-                .next()
-                .and_then(|c| c.to_digit(16))
-                .ok_or_else(|| RustError::new(Phase::Lex, span, "invalid \\x escape"))?;
-            Ok(((h1 << 4) | h2) as u8)
-        }
-        other => Err(RustError::new(
-            Phase::Lex,
-            span,
-            format!("unknown byte escape `\\{other}`"),
-        )),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::lex_text;
+    use crate::rust::diag::RustError;
     use crate::rust::span::Edition;
     use crate::rust::token::{Kw, TokenKind};
 
@@ -862,10 +472,65 @@ mod tests {
             let text = alloc::format!("{before}fn");
             let tokens = lex_text(&text, Edition::E2024).unwrap();
             assert_eq!(tokens[0].kind, TokenKind::Kw(Kw::Fn));
+            let before = before.trim_start_matches('\u{feff}');
             assert_eq!(tokens[0].span.start() as usize, before.len());
         }
         for text in ["fn\u{feff}", "\u{feff}\u{feff}fn"] {
             assert!(lex_text(text, Edition::E2024).is_err());
+        }
+    }
+
+    #[test]
+    fn carriage_returns() {
+        let text = |text: &str| {
+            let tokens = lex_text(text, Edition::E2024).map_err(|mut e| e.remove(0))?;
+            Ok(match &tokens[0].kind {
+                TokenKind::StrLit(text) | TokenKind::RawStrLit(text, _) => text.clone(),
+                kind => kind.to_source_string(),
+            })
+        };
+        let ok = [
+            ("\"a\r\nb\"", "a\nb"),
+            ("\"a\\\r\n \t\n b\"", "ab"),
+            ("r\"a\r\nb\"", "a\nb"),
+            ("fn\r{}", "fn"),
+            ("// a\rb\nfn", "fn"),
+        ];
+        for (written, wanted) in ok {
+            assert_eq!(
+                text(written).map_err(|e: RustError| e.message),
+                Ok(wanted.into())
+            );
+        }
+        let errors = [
+            (
+                "\"a\rb\"",
+                2,
+                "bare CR not allowed in string, use `\\r` instead",
+            ),
+            (
+                "\"a\r\r\nb\"",
+                2,
+                "bare CR not allowed in string, use `\\r` instead",
+            ),
+            (
+                "b\"a\rb\"",
+                3,
+                "bare CR not allowed in string, use `\\r` instead",
+            ),
+            ("r#\"a\rb\"#", 4, "bare CR not allowed in raw string"),
+            ("\"a\\\rb\"", 3, "unknown character escape: `\\r`"),
+            ("'\r'", 1, "character constant must be escaped: `\\r`"),
+            ("/// a\rb", 5, "bare CR not allowed in doc-comment"),
+            ("/** a\rb */", 5, "bare CR not allowed in block doc-comment"),
+        ];
+        for (written, place, message) in errors {
+            let error = text(written).unwrap_err();
+            assert_eq!(
+                (error.span.start(), &*error.message),
+                (place, message),
+                "{written:?}"
+            );
         }
     }
 }

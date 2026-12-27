@@ -62,6 +62,7 @@ impl Borrows<'_, '_> {
                 Event::Name(p) => std::format!("Name {}", self.show_place(p)),
                 Event::End(p) => std::format!("End {}", self.show_place(p)),
                 Event::Drop(p) => std::format!("Drop {}", self.show_place(p)),
+                Event::Relocate(p) => std::format!("Relocate {}", self.show_place(p)),
                 other => std::format!("{other:?}"),
             };
             let line = self.cx.sema.sources.place(node.span).unwrap_or_default();

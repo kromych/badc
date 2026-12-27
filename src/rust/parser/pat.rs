@@ -14,7 +14,7 @@ use crate::rust::builtin_attrs::Form;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hygiene::Context;
 use crate::rust::span::{Edition, Span};
-use crate::rust::token::{FragGroup, Kw, TokenKind};
+use crate::rust::token::{FragGroup, Kw, Token, TokenKind};
 
 /// An element of a tuple or slice pattern.
 pub(super) enum PatElem {
@@ -76,11 +76,11 @@ impl<'a> Parser<'a> {
     fn unnamed_rest(&self, rest: Option<Rest>, span: Span) -> Result<Option<usize>, RustError> {
         match rest {
             Some((at, rest)) => match rest.binding {
-                Some(b) => {
+                Some(b) if !self.is_dry() => {
                     let msg = format!("`{} @ ..` is only allowed in a slice pattern", b.name);
                     Err(RustError::new(Phase::Parse, span, msg))
                 }
-                None => Ok(Some(at)),
+                _ => Ok(Some(at)),
             },
             None => Ok(None),
         }
@@ -103,6 +103,7 @@ impl<'a> Parser<'a> {
         let is_binding = by_ref || is_mut || binding.is_some();
         if self.eat(&TokenKind::DotDot)
             && !self.at_pat_head()
+            && !self.at(&TokenKind::Or)
             && is_binding == binding.is_some()
             && (!frag || self.eat(&TokenKind::FragClose(FragGroup::Pat)))
         {
@@ -199,9 +200,15 @@ impl<'a> Parser<'a> {
     /// What follows `&` in a reference pattern.
     fn parse_ref_pat(&mut self) -> Result<PatKind, RustError> {
         let mutable = self.eat_kw(Kw::Mut);
+        let start = self.cursor.mark();
         let in_parens = self.at(&TokenKind::LParen);
         let inner = Box::new(self.parse_pat_no_or()?);
-        if !in_parens && matches!(inner.kind, PatKind::Range { .. }) {
+        // An old `&0...9` has one meaning.
+        let is_old = |t: &Token| t.kind == TokenKind::DotDotDot;
+        if !in_parens
+            && matches!(inner.kind, PatKind::Range { .. })
+            && !self.cursor.since(start).iter().any(is_old)
+        {
             let message = "the range pattern here has ambiguous interpretation";
             return Err(RustError::new(Phase::Parse, inner.span, message));
         }
@@ -267,7 +274,7 @@ impl<'a> Parser<'a> {
         let op = self.bump();
         let inclusive = op.kind != TokenKind::DotDot;
         let is_old = op.kind == TokenKind::DotDotDot && op.span.edition() >= Edition::E2021;
-        if is_old && !self.skip_macros {
+        if is_old && !self.is_dry() {
             let msg = "`...` range patterns are deprecated";
             return Err(RustError::new(Phase::Parse, op.span, msg));
         }
@@ -321,7 +328,7 @@ impl<'a> Parser<'a> {
                 return Ok(Head::Lit(lit));
             }
             // Another macro can still take the pattern as an expression.
-            if self.skip_macros {
+            if self.is_dry() {
                 self.cursor.reset(first);
                 self.cursor.skip_tree();
                 return Ok(Head::Lit(LitPat::Invalid(String::from(ARBITRARY))));
@@ -471,7 +478,7 @@ impl<'a> Parser<'a> {
     ) -> Result<Pat, RustError> {
         let call = self.finish_macro_call(path, CallSite { span, context })?;
         let span = call.site.span;
-        if self.skip_macros {
+        if self.is_dry() {
             let kind = PatKind::Wildcard;
             return Ok(Pat { kind, span });
         }

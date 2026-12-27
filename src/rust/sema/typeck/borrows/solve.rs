@@ -32,6 +32,15 @@ enum Happens {
     Set { gives: bool },
     /// Its value is dropped, and it ends.
     End,
+    /// It can be in other memory after that.
+    Relocate,
+}
+
+impl Happens {
+    /// Whether the variable has the same value after it as before.
+    fn keeps_value(self) -> bool {
+        matches!(self, Self::Use | Self::Relocate)
+    }
 }
 
 /// A variable or a temporary with what happens to it, in the order of the points.
@@ -257,7 +266,7 @@ impl Solver<'_> {
             here.any(|s| match s.1 {
                 Happens::Set { .. } | Happens::End => true,
                 Happens::Move => is_drop,
-                Happens::Use | Happens::Drop => false,
+                Happens::Use | Happens::Drop | Happens::Relocate => false,
             })
         };
         let mut next = 0;
@@ -309,7 +318,7 @@ impl Solver<'_> {
                 out.push(q);
                 let i = happens.partition_point(|h| h.0 < q);
                 let mut here = happens[i..].iter().take_while(|h| h.0 == q);
-                if !here.any(|h| h.1 != Happens::Use) {
+                if here.all(|h| h.1.keeps_value()) {
                     open.push(q);
                 }
             }
@@ -348,7 +357,7 @@ impl Solver<'_> {
                 out.push(q);
                 let i = v.happens.partition_point(|h| h.0 < q);
                 let mut here = v.happens[i..].iter().take_while(|h| h.0 == q);
-                if !here.any(|h| h.1 != Happens::Use) {
+                if here.all(|h| h.1.keeps_value()) {
                     open.push(q);
                 }
             }
@@ -365,7 +374,7 @@ impl Solver<'_> {
             is_filled = match what {
                 Happens::Set { gives } => *gives,
                 Happens::Move | Happens::Drop | Happens::End => false,
-                Happens::Use => is_filled,
+                Happens::Use | Happens::Relocate => is_filled,
             };
         }
         is_filled
@@ -500,9 +509,11 @@ impl Solver<'_> {
     fn flow_root(&self, variable: u32) -> Option<Place> {
         let (at, _) = *self.variables[variable as usize].happens.first()?;
         match &self.flow.nodes[(at + self.graph.start) as usize].event {
-            Event::Use(place, _) | Event::Name(place) | Event::End(place) | Event::Drop(place) => {
-                Some(Place::new(place.root, place.of))
-            }
+            Event::Use(place, _)
+            | Event::Name(place)
+            | Event::End(place)
+            | Event::Relocate(place)
+            | Event::Drop(place) => Some(Place::new(place.root, place.of)),
             _ => None,
         }
     }
@@ -703,6 +714,7 @@ impl Borrows<'_, '_> {
                 }
                 Event::Name(place) => (place, Happens::Use),
                 Event::End(place) => (place, Happens::End),
+                Event::Relocate(place) => (place, Happens::Relocate),
                 Event::Drop(place) => {
                     let is_whole = place.steps.is_empty();
                     let happens = if is_whole {
@@ -1090,6 +1102,10 @@ impl Borrows<'_, '_> {
             }
             Event::Drop(place) => {
                 let (place, how) = (place.clone(), (Effect::Write, Reach::Owned));
+                return self.conflicts(&place, how, i, is_exclusive);
+            }
+            Event::Relocate(place) => {
+                let (place, how) = (place.clone(), (Effect::Write, Reach::Shallow));
                 return self.conflicts(&place, how, i, is_exclusive);
             }
             Event::Activate(loan) => {

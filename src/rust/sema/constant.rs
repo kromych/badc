@@ -4,6 +4,7 @@ use core::hash::Hash;
 
 use crate::hash::{HashMap, HashSet};
 
+use super::interpret::Objects;
 use super::typeck::body::{Body, BodyDecl, BodyTypes};
 use super::typeck::defs::{Def, DefId, Res, Scope, Sig};
 use super::typeck::instance::{FnSource, Resolved};
@@ -74,6 +75,8 @@ pub(crate) struct Constants {
     pub bodies: HashMap<u32, Rc<BodyTypes>>,
     /// The statics of values to which references are constants, by size, alignment, and value.
     pub promoted: HashMap<(u64, u64, ExactInit), GlobalId>,
+    /// The finished values that evaluations refer to.
+    pub objects: Objects,
     /// The number of constants that are being evaluated.
     depth: usize,
     /// What is done at the moment.

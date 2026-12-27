@@ -259,6 +259,7 @@ impl Check<'_, '_> {
             | Event::Declare(_)
             | Event::Drop(_)
             | Event::End(_)
+            | Event::Relocate(_)
             | Event::Activate(_) => {}
         }
     }

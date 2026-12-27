@@ -459,7 +459,9 @@ impl Machine<'_> {
             (None, n) => format!("{n:#x}"),
             (Some(Base::Fn(_) | Base::ExternFn(_)), _) => "a pointer to a function".into(),
             (Some(Base::Vtable(_)), _) => "a pointer to a vtable".into(),
-            (Some(Base::Memory(_) | Base::Global(_)), _) => "a pointer to data".into(),
+            (Some(Base::Memory(_) | Base::Object(_) | Base::Global(_)), _) => {
+                "a pointer to data".into()
+            }
         }
     }
 
@@ -468,6 +470,7 @@ impl Machine<'_> {
     pub(super) fn size_of_base(&self, base: Base) -> Option<usize> {
         match base {
             Base::Memory(id) => self.memory.get(id).map(|a| a.image.len()),
+            Base::Object(id) => Some(self.sema.constants.objects.image(id).len()),
             Base::Global(id) => {
                 let global = &self.sema.globals[id.0 as usize];
                 (!global.is_extern()).then(|| self.size(global.ty))
@@ -532,8 +535,9 @@ impl Machine<'_> {
         if let Err(message) = self.check_place(place, to, kind) {
             return Ok(Err(walk.invalid(message)));
         }
-        let memory = match place.address.base {
-            Some(Base::Memory(id)) => id,
+        let found = match place.address.base {
+            Some(Base::Memory(id)) => Found::Memory(id),
+            Some(Base::Object(id)) => Found::Object(id),
             // A static has a value of its type, which is checked on its own.
             Some(Base::Global(id)) => {
                 let global = &self.sema.globals[id.0 as usize];
@@ -544,14 +548,17 @@ impl Machine<'_> {
                 if self.sema.is_initializing(id) {
                     return Ok(Ok(()));
                 }
-                self.global(id, span)?
+                Found::Object(self.global(id, span)?)
             }
             // It has no size.
             _ => return Ok(Ok(())),
         };
         walk.path.push(Step::Target);
+        let Some(image) = self.image(found) else {
+            return Ok(Ok(()));
+        };
         let target = Part {
-            image: &self.memory[memory].image,
+            image,
             at: place.address.offset as usize,
             ty: to,
             meta: place.meta,
@@ -627,6 +634,10 @@ impl Machine<'_> {
             Base::Memory(id) => {
                 let is_mutable = self.memory.get(id).is_some_and(|a| a.is_mutable);
                 is_mutable && self.sema.constants.is_of_static()
+            }
+            Base::Object(id) => {
+                let constants = &self.sema.constants;
+                constants.objects.get(id).is_mutable && constants.is_of_static()
             }
             Base::Global(id) => self.can_change(id) || self.sema.globals[id.0 as usize].is_extern(),
             Base::Fn(_) | Base::ExternFn(_) | Base::Vtable(_) => false,

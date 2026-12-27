@@ -336,18 +336,30 @@ impl Place {
     }
 }
 
+/// What the tokens belong to. Only the program has macros that are expanded, names that are
+/// declared, and rules for what it means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Program,
+    /// Code that `cfg` removes, to which the grammar applies.
+    Removed,
+    /// The input of a macro, of which a rule looks for the end of a fragment. Another rule can
+    /// match it as well.
+    Fragment,
+}
+
 pub(crate) struct Parser<'a> {
     pub(crate) env: &'a ParseEnv<'a>,
     pub(crate) place: Place,
     /// The number of the token stream.
     stream: u32,
     cursor: Cursor<'a>,
-    /// Whether the parse only looks for the end of a macro fragment.
-    pub(crate) skip_macros: bool,
+    mode: Mode,
     /// The start of the last statement or element of a list, where an expression can have
     /// attributes (Reference, `expr.attr.restriction`), and its first one.
     whole_expr: Option<(Mark, Option<Span>)>,
-    pub(crate) gen_buf_name: Option<String>,
+    /// The variable that gets the values of `yield`.
+    yields_to: Option<String>,
     /// How deep the current construct is inside of others, and how deep what has been read of it
     /// nests. All later phases walk down the whole tree.
     nesting: u32,
@@ -367,9 +379,9 @@ impl<'a> Parser<'a> {
             place,
             stream: env.new_stream(),
             cursor: Cursor::of_parser(tokens, Span::DUMMY),
-            skip_macros: false,
+            mode: Mode::Program,
             whole_expr: None,
-            gen_buf_name: None,
+            yields_to: None,
             nesting: 0,
             height: 0,
             blocks: Rc::default(),
@@ -383,14 +395,29 @@ impl<'a> Parser<'a> {
         'a: 'b,
     {
         Parser {
-            skip_macros: self.skip_macros,
-            gen_buf_name: self.gen_buf_name.clone(),
+            mode: self.mode,
+            yields_to: self.yields_to.clone(),
             nesting: self.nesting,
             height: 0,
             blocks: Rc::clone(&self.blocks),
             cursor: Cursor::of_parser(tokens, self.prev_span()),
             ..Parser::new(self.env, Cow::Borrowed(&[]), self.place.clone())
         }
+    }
+
+    /// Whether the parse has no effects, because what it reads is no part of the program.
+    fn is_dry(&self) -> bool {
+        self.mode != Mode::Program
+    }
+
+    /// Goes on with something that is no part of the program if `is_removed`. Returns the mode to
+    /// restore after it.
+    fn leave_program(&mut self, is_removed: bool) -> Mode {
+        let outer = self.mode;
+        if is_removed && outer == Mode::Program {
+            self.mode = Mode::Removed;
+        }
+        outer
     }
 
     /// Whether the unstable feature is on here.
@@ -408,7 +435,8 @@ impl<'a> Parser<'a> {
     /// The same for a part that begins with a token at `span` with this context. Macros of the
     /// library can use all.
     fn gate_at(&self, part: Unstable, (span, context): (Span, Context)) -> Result<(), RustError> {
-        let is_free = self.skip_macros && !part.is_never_syntax()
+        let is_free = self.mode == Mode::Fragment
+            || self.mode == Mode::Removed && !part.is_never_syntax()
             || self.env.part.origin == Origin::Library
             || part.is_on(|feature| self.has_feature(feature))
             || self.is_from_library(context);
@@ -459,6 +487,11 @@ impl<'a> Parser<'a> {
 
     pub(crate) fn at(&self, kind: &TokenKind) -> bool {
         &self.cur().kind == kind
+    }
+
+    /// Whether `word` comes next, which is a keyword in some places only.
+    pub(super) fn at_word(&self, word: &str) -> bool {
+        self.cur().is_word(word)
     }
 
     pub(crate) fn at_kw(&self, kw: Kw) -> bool {
@@ -732,9 +765,9 @@ impl<'a> Parser<'a> {
 
     /// Runs `f` for something that is no part of the program, whose macros need not exist.
     pub(crate) fn without_macros<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        let outer = core::mem::replace(&mut self.skip_macros, true);
+        let outer = self.leave_program(true);
         let found = f(self);
-        self.skip_macros = outer;
+        self.mode = outer;
         found
     }
 
@@ -748,7 +781,7 @@ impl<'a> Parser<'a> {
         self.check_depth(&def.name, at.span)?;
         let parse = |tokens: &[Token], frag: FragSpec| -> Result<Mark, RustError> {
             let mut sub = self.sub_parser_slice(tokens);
-            sub.skip_macros = true;
+            sub.mode = Mode::Fragment;
             sub.blocks = Rc::default();
             let parsed = sub.skip_fragment(frag);
             let end = sub.cursor.end();

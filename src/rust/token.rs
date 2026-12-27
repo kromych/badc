@@ -339,6 +339,16 @@ impl Token {
         }
     }
 
+    /// Whether the token is `word`, which is a keyword in some places only.
+    pub fn is_word(&self, word: &str) -> bool {
+        !self.is_raw && matches!(&self.kind, TokenKind::Ident(name) if name == word)
+    }
+
+    /// Whether the token is `word`, which is a keyword from `edition` on.
+    pub fn is_word_since(&self, word: &str, edition: Edition) -> bool {
+        self.is_word(word) && self.span.edition() >= edition
+    }
+
     /// The name that the token is, if it is no reserved word.
     pub fn name(&self) -> Option<&str> {
         match &self.kind {

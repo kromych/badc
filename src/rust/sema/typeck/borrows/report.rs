@@ -50,6 +50,10 @@ impl Borrows<'_, '_> {
                     self.used_while_lent(place, Access::Assign, &loan, node.span);
                 }
                 Event::End(place) => self.ended_while_lent(solver, place, &loan),
+                Event::Relocate(_) => {
+                    let message = "borrow may still be in use when `gen` block yields";
+                    self.error(loan.span, message.into());
+                }
                 _ => {}
             }
         }

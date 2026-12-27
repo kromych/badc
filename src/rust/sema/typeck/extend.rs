@@ -25,7 +25,7 @@ pub(crate) fn extended_with(e: &Expr) -> Option<&Expr> {
             expr: of,
         }
         | ExprKind::Index { base: of, .. } => Some(of),
-        ExprKind::Field { base, field } if !field.is_await() => Some(base),
+        ExprKind::Field { base, .. } => Some(base),
         _ => None,
     }
 }
@@ -119,13 +119,12 @@ impl BodyTypes {
             // After an overloaded index or a dereference, the place is behind a pointer.
             let is_direct = || matches!(self.fields.get(&key), None | Some((_, 0)));
             e = match &e.kind {
-                ExprKind::Field { base, field } if !field.is_await() && is_direct() => base,
+                ExprKind::Field { base, .. } if is_direct() => base,
                 ExprKind::Index { base, .. }
                     if matches!(self.fields.get(&key), None | Some((0, 0))) =>
                 {
                     base
                 }
-                ExprKind::Field { field, .. } if field.is_await() => return Some(e),
                 ExprKind::Field { .. } | ExprKind::Index { .. } => return None,
                 ExprKind::Unary {
                     op: UnaryOp::Deref, ..

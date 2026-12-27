@@ -42,7 +42,7 @@ impl Parser<'_> {
 
     /// Adds the attribute, or those for which a `cfg_attr` stands (Reference, `cfg.attr`).
     fn expand_cfg_attr(&self, attr: Attr, out: &mut Vec<Attr>) -> Result<(), RustError> {
-        if attr.path != ["cfg_attr"] || self.skip_macros {
+        if attr.path != ["cfg_attr"] || self.is_dry() {
             out.push(attr);
             return Ok(());
         }
@@ -172,7 +172,7 @@ impl Parser<'_> {
     /// Reports attributes on `form` that name nothing, can mean several things, or do not suit
     /// their names. Those that invoke macros on an item are not among them any more.
     pub(super) fn check_attrs(&self, attrs: &[Attr], form: Form) -> Result<(), RustError> {
-        let is_open = self.skip_macros || self.place.has_open_attrs;
+        let is_open = self.is_dry() || self.place.has_open_attrs;
         if is_open || self.env.part.origin == Origin::Library {
             return Ok(());
         }
@@ -377,7 +377,7 @@ impl Parser<'_> {
         let edition = self.cur().span.edition();
         let (path, span) = self.parse_simple_path()?;
         self.expect(&TokenKind::RParen)?;
-        if self.skip_macros {
+        if self.is_dry() {
             return Ok(Vis::PRIVATE);
         }
         let found = self.vis_within(&path, edition);

@@ -53,7 +53,7 @@ impl Promoter<'_, '_, '_> {
                     && self.is_fixed(index)
                     && self.is_fixed_place(base)
             }
-            ExprKind::Field { base, field } if !field.is_await() => self.is_fixed_place(base),
+            ExprKind::Field { base, .. } => self.is_fixed_place(base),
             _ => true,
         }
     }
@@ -141,9 +141,7 @@ impl Promoter<'_, '_, '_> {
                 tail.is_some_and(|e| self.is_fixed(e))
             }
             // Whether a union has a value of the type of the field is not known.
-            ExprKind::Field { base, field } => {
-                !field.is_await() && !self.is_union(base) && self.is_fixed(base)
-            }
+            ExprKind::Field { base, .. } => !self.is_union(base) && self.is_fixed(base),
             ExprKind::Index { base, index, .. } => {
                 matches!(self.borrows.cx.kind(self.ty(base)), TyKind::Array(..))
                     && self.is_fixed(base)

@@ -236,8 +236,7 @@ impl BodyTypes {
                 self.values.get(&expr_key(e)),
                 Some(Value::Local(_) | Value::Static(_))
             ),
-            ExprKind::Field { field, .. } => !matches!(field, FieldName::Named(n) if n == "await"),
-            ExprKind::Index { .. } => true,
+            ExprKind::Field { .. } | ExprKind::Index { .. } => true,
             ExprKind::Unary { op, .. } => *op == UnaryOp::Deref,
             _ => false,
         }

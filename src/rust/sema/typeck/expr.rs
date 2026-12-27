@@ -272,6 +272,7 @@ impl Checker<'_> {
             ExprKind::Call { callee, args } => self.call(callee, args, exp),
             ExprKind::MethodCall(m) => self.method_call(key, m, exp),
             ExprKind::Field { base, field } => self.field(e, base, field),
+            ExprKind::Await { future, pause } => self.awaited(e, future, *pause),
             ExprKind::Index { base, index, .. } => self.index(e, base, index),
             ExprKind::Tuple(es) => {
                 let wanted = match exp.only_has() {
@@ -1040,21 +1041,27 @@ impl Checker<'_> {
         Ok(())
     }
 
+    /// The expression `e`, which waits for `future`.
+    fn awaited(&mut self, e: &Expr, future: &Expr, pause: Pause) -> Res<Ty> {
+        let ty = self.expr(future, Expect::None)?;
+        let around = match self.frames.last().map(|f| &f.of) {
+            Some(BodyOf::Coroutine(id)) => Some(self.sema.defs.unnamed[*id as usize].kind),
+            _ => None,
+        };
+        if pause == Pause::Await && matches!(around, None | Some(UnnamedKind::GenBlock)) {
+            let at = e.span.end_of("await".len());
+            let message = "`await` is only allowed inside `async` functions and blocks";
+            return Err(RustError::new(Phase::Sema, at, message));
+        }
+        let into = self.core_trait("future", "IntoFuture")?;
+        let goal = self.trait_goal(into, alloc::vec![ty]);
+        self.require(goal, 0);
+        Ok(self.assoc_type(into, "Output", alloc::vec![ty]))
+    }
+
     /// The field `field` of `base`, which the expression `e` names at its end.
     fn field(&mut self, e: &Expr, base: &Expr, field: &FieldName) -> Res<Ty> {
         let ty = self.expr(base, Expect::None)?;
-        if field.is_await() {
-            let is_async = |f: &Frame| matches!(f.of, BodyOf::Coroutine(_));
-            if !self.frames.last().is_some_and(is_async) {
-                let at = e.span.end_of("await".len());
-                let message = "`await` is only allowed inside `async` functions and blocks";
-                return Err(RustError::new(Phase::Sema, at, message));
-            }
-            let into = self.core_trait("future", "IntoFuture")?;
-            let goal = self.trait_goal(into, alloc::vec![ty]);
-            self.require(goal, 0);
-            return Ok(self.assoc_type(into, "Output", alloc::vec![ty]));
-        }
         let ty = self.known(ty)?;
         let mut private = None;
         let mut steps = Derefs::new(ty);
@@ -1450,6 +1457,7 @@ impl Checker<'_> {
         let kind = match a.of {
             // The body of an async closure is checked with the closure.
             AsyncOf::Block { .. } | AsyncOf::Closure => UnnamedKind::AsyncBlock,
+            AsyncOf::Gen { .. } => UnnamedKind::GenBlock,
             AsyncOf::Fn => UnnamedKind::AsyncFn(self.def),
         };
         let id = self.new_unnamed(kind, e.span);
@@ -1514,7 +1522,6 @@ impl Checker<'_> {
                     _ => false,
                 }
             }
-            ExprKind::Field { field, .. } => !field.is_await(),
             _ => lhs.is_place(),
         };
         if is_place {

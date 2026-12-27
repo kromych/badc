@@ -15,7 +15,7 @@ use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::names;
 use crate::rust::span::Span;
-use crate::rust::token::{IntSuffix, Token, TokenKind};
+use crate::rust::token::{IntSuffix, Kw, Token, TokenKind};
 
 /// What `is_aarch64_feature_detected!` reports.
 /// TODO: ask the processor at run time.
@@ -37,7 +37,7 @@ impl Parser<'_> {
     ) -> Result<Vec<Token>, RustError> {
         let mut sub = self.sub_parser(args);
         // The parse of an arm only finds its end.
-        sub.skip_macros = true;
+        sub.leave_program(true);
         while !sub.at_eof() {
             let is_selected = if matches!(&sub.cur().kind, TokenKind::Ident(s) if s == "_") {
                 sub.advance();
@@ -217,31 +217,21 @@ impl Parser<'_> {
 
     /// The closure of `iter!`, whose body gives the values of an iterator by `yield`.
     fn parse_iter_closure(&self, args: Vec<Token>, span: Span) -> Result<ExprKind, RustError> {
-        let buffer = format!("$gen_buf_{}", span.start());
         let mut sub = self.sub_parser(args);
-        sub.gen_buf_name = Some(buffer.clone());
-        let mut closure = sub.parse_expr()?.kind;
-        if let ExprKind::Closure(closure) = &mut closure {
-            let body = &mut Rc::make_mut(closure).body;
-            let span = body.span;
-            let value = core::mem::replace(body, unit(span));
-            let block = match value.kind {
-                ExprKind::Block { block, .. } => *block,
-                _ => Block {
-                    attrs: ThinVec::new(),
-                    stmts: Vec::new(),
-                    tail: Some(Box::new(value)),
-                    items: None,
-                    span,
-                },
-            };
-            *body = self.wrap_gen_body(block, span, buffer);
+        let is_move = sub.eat_kw(Kw::Move);
+        if !matches!(sub.cur().kind, TokenKind::Or | TokenKind::OrOr) {
+            let message = "`iter!` body must be a closure";
+            return Err(RustError::new(Phase::Macro, span, message));
         }
-        Ok(closure)
+        let closure = sub.parse_gen_closure(is_move)?;
+        match sub.at_eof() {
+            true => Ok(ExprKind::Closure(Rc::new(closure))),
+            false => Err(sub.expect(&TokenKind::Eof).unwrap_err()),
+        }
     }
 }
 
-fn unit(span: Span) -> Expr {
+pub(super) fn unit(span: Span) -> Expr {
     let kind = ExprKind::Tuple(Vec::new());
     Expr { kind, span }
 }

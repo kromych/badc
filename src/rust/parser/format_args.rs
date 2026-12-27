@@ -390,10 +390,6 @@ fn literal_text(e: &Expr) -> Option<String> {
 fn is_plain(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Path { .. } => true,
-        ExprKind::Field {
-            base,
-            field: FieldName::Named(name),
-        } => name != "await" && is_plain(base),
         ExprKind::Field { base, .. } => is_plain(base),
         _ => false,
     }

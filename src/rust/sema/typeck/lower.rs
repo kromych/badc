@@ -93,6 +93,7 @@ impl Sema {
             UnnamedKind::Closure => "closure",
             UnnamedKind::AsyncClosure => "async closure",
             UnnamedKind::AsyncBlock => "async block",
+            UnnamedKind::GenBlock => "gen block",
             UnnamedKind::AsyncBody(_) => "async closure body",
         }
     }

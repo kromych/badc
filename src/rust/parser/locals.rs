@@ -13,7 +13,7 @@ use crate::rust::macro_names::{FoundLocal, Local, LocalKind};
 use crate::rust::names;
 
 impl Parser<'_> {
-    fn unique_name(&self, name: &str) -> String {
+    pub(super) fn unique_name(&self, name: &str) -> String {
         let number = self.env.aliases.get() + 1;
         self.env.aliases.set(number);
         names::unique(name, number)
@@ -21,7 +21,7 @@ impl Parser<'_> {
 
     /// The name in the syntax tree of what `name` refers to.
     fn local(&self, kind: LocalKind, name: &str, context: Context) -> String {
-        if self.skip_macros {
+        if self.is_dry() {
             return name.into();
         }
         let contexts = self.env.contexts.borrow();
@@ -60,7 +60,7 @@ impl Parser<'_> {
     /// pattern bind the same variables.
     pub(super) fn bind(&mut self, name: &str, context: Context) -> String {
         // The prelude has the variant `None`, so a pattern does not bind it.
-        if self.skip_macros || name == "None" {
+        if self.is_dry() || name == "None" {
             return name.into();
         }
         let is_same = |local: &&Local| local.name == name && local.context == context;

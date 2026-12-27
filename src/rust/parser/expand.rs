@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 
 use super::bridge::Exchange;
 use super::files::ModuleFile;
+use super::item::FnPlace;
 use super::scan::scan;
 use super::{Expansion, ParseEnv, Parser, Place};
 use crate::rust::ast::{Attr, AttrArgs, ExprKind, Item, ItemKind};
@@ -224,6 +225,10 @@ impl<'a> Parser<'a> {
         is_expr: bool,
         parse: impl FnOnce(&mut Self) -> Result<T, RustError>,
     ) -> Result<T, RustError> {
+        if is_expr {
+            // Its attributes are those of the whole expansion.
+            self.whole_expr = Some((self.cursor.mark(), None));
+        }
         let parsed = parse(&mut self)?;
         // TODO: a `;` after an expression is a lint, `semicolon_in_expressions_from_macros`.
         if is_expr {
@@ -435,7 +440,7 @@ impl<'a> Parser<'a> {
             attrs,
             span,
             ..
-        }) = sub.parse_item_after_vis(attrs, vis, start)?
+        }) = sub.parse_item_after_vis(FnPlace::Free, attrs, vis, start)?
         else {
             let message = "`derive` may only be applied to `struct`s, `enum`s and `union`s";
             return Err(RustError::new(Phase::Parse, derive.span, message));

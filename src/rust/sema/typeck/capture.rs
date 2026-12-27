@@ -149,6 +149,7 @@ pub(super) fn analyze(
                 | Event::Declare(_)
                 | Event::Drop(_)
                 | Event::End(_)
+                | Event::Relocate(_)
                 | Event::Activate(_) => {}
             }
             i += 1;

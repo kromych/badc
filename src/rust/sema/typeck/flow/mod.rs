@@ -263,6 +263,8 @@ pub(super) enum Event {
     Drop(Place),
     /// The variable or temporary ends, and its value is dropped. Only the second pass has this.
     End(Place),
+    /// The place can be in other memory after this. Only the second pass has this.
+    Relocate(Place),
     /// A call takes the mutable reference that it has reserved. Only the second pass has this.
     Activate(LoanId),
 }

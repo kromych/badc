@@ -11,6 +11,7 @@ use core::cell::{Cell, RefCell};
 use super::LibrarySources;
 use super::diag::{Phase, RustError};
 use super::expansions::Expansions;
+use super::lexer::normalized;
 use super::token::{Token, TokenKind};
 
 /// The place of some code, and the edition of that code. What a macro makes is at the place of
@@ -319,7 +320,10 @@ impl SourceMap {
         text: impl Into<Rc<str>>,
         of: impl Into<CrateText>,
     ) -> Result<Rc<Source>, RustError> {
-        let (name, text) = (name.into(), text.into());
+        let (name, mut text) = (name.into(), text.into());
+        if let Some(normalized) = normalized(&text) {
+            text = normalized.into();
+        }
         let CrateText { origin, edition } = of.into();
         let mut sources = self.sources.borrow_mut();
         let start = sources.last().map_or(1, |s| s.end() as usize + 1);

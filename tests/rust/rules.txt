@@ -1825,7 +1825,7 @@ mod p62 { fn f<T>() { #[unsafe(no_mangle)] fn g() {} } }
 mod p63 {  #[unsafe(no_mangle)] pub fn f<T>() where T: Copy {} }
 fn main() {}
 -- errors
-12:* invalid start of unicode escape: `_`
+12:32 invalid start of unicode escape: `_`
 == syntax of statements, patterns, and types, part 2
 #![allow(warnings)]
 mod p1 { unsafe async fn f() {} }
@@ -1959,7 +1959,7 @@ fn main() {}
 mod p1 { fn f(self: #[cfg(any())] u8) {} }
 fn main() {}
 -- errors
-2:21 *
+2:15 `self` parameter is only allowed in associated functions
 == attributes in lists, part 6
 #![allow(warnings)]
 mod p1 { fn m() { #[cfg(any())] use nope; #[cfg(any())] fn f() {} f() } }

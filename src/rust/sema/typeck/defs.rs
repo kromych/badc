@@ -274,6 +274,7 @@ pub(crate) enum UnnamedKind {
     Closure,
     AsyncClosure,
     AsyncBlock,
+    GenBlock,
     /// The body of an async function.
     AsyncFn(Option<DefId>),
     /// The body of the async closure with this id.

@@ -7,6 +7,7 @@ use core::ops::{Index, IndexMut};
 use crate::hash::HashMap;
 
 use crate::rust::hir::{ExternFnId, FnId, GlobalId, HirAddress, HirData, HirObject, VtableId};
+use crate::rust::span::Span;
 
 /// The size of an address.
 pub(super) const WORD: usize = 8;
@@ -22,10 +23,16 @@ pub(super) struct AllocationId {
     version: u32,
 }
 
+/// The number of an object in [`Objects`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct ObjectId(u32);
+
 /// What an address belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Base {
     Memory(AllocationId),
+    /// A finished value, which nothing changes.
+    Object(ObjectId),
     Global(GlobalId),
     Fn(FnId),
     ExternFn(ExternFnId),
@@ -104,6 +111,86 @@ impl Run {
     }
 }
 
+/// Runs in increasing order, of which none continues in the next one. They are in two parts, and
+/// the last change was between these: changes in order do not move the runs behind.
+#[derive(Debug, Clone, Default)]
+struct Runs {
+    before: Vec<Run>,
+    /// The last one comes first.
+    behind: Vec<Run>,
+}
+
+impl Runs {
+    fn new(runs: Vec<Run>) -> Self {
+        Self {
+            before: runs,
+            behind: Vec::new(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.before.is_empty() && self.behind.is_empty()
+    }
+
+    /// How many runs at the beginning have the property. None after them has it.
+    fn count(&self, has: impl Fn(&Run) -> bool) -> usize {
+        match self.before.last() {
+            Some(last) if !has(last) => self.before.partition_point(has),
+            _ => {
+                let others = self.behind.partition_point(|run| !has(run));
+                self.before.len() + self.behind.len() - others
+            }
+        }
+    }
+
+    /// The first run that ends after `at`.
+    fn first_after(&self, at: usize) -> Option<&Run> {
+        match self.is_empty() {
+            true => None,
+            false => self.after(self.count(|r| r.end <= at)).next(),
+        }
+    }
+
+    /// The runs from the number `first` on.
+    fn after(&self, first: usize) -> impl Iterator<Item = &Run> {
+        let count = self.before.len();
+        let before = self.before[first.min(count)..].iter();
+        before.chain(self.behind.iter().rev().skip(first.saturating_sub(count)))
+    }
+
+    /// Puts `new` in the place of the runs with the numbers in `old`.
+    fn replace(&mut self, old: core::ops::Range<usize>, new: Vec<Run>) {
+        match old.end.checked_sub(self.before.len()) {
+            Some(more) => {
+                let rest = self.behind.len() - more;
+                self.before.extend(self.behind.drain(rest..).rev());
+            }
+            None => self.behind.extend(self.before.drain(old.end..).rev()),
+        }
+        self.before.truncate(old.start);
+        self.before.extend(new);
+    }
+}
+
+impl PartialEq for Runs {
+    fn eq(&self, other: &Self) -> bool {
+        self.after(0).eq(other.after(0))
+    }
+}
+impl Eq for Runs {}
+
+/// Joins runs in increasing order with those that they continue in.
+fn joined(runs: impl IntoIterator<Item = Run>) -> Vec<Run> {
+    let mut out: Vec<Run> = Vec::new();
+    for run in runs {
+        match out.last_mut() {
+            Some(last) if last.continues_in(run) => last.end = run.end,
+            _ => out.push(run),
+        }
+    }
+    out
+}
+
 /// Why bytes are not the number or the address that an operation needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Unreadable {
@@ -130,8 +217,8 @@ impl Unreadable {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Image {
     bytes: Vec<u8>,
-    /// What is more than numbers, in increasing order. No run continues in the next one.
-    runs: Vec<Run>,
+    /// What is more than numbers.
+    runs: Runs,
 }
 
 impl Image {
@@ -148,12 +235,12 @@ impl Image {
         };
         Self {
             bytes: alloc::vec![0; len],
-            runs: run.between(0, len).into_iter().collect(),
+            runs: Runs::new(run.between(0, len).into_iter().collect()),
         }
     }
 
     pub fn bytes(bytes: Vec<u8>) -> Self {
-        let runs = Vec::new();
+        let runs = Runs::default();
         Self { bytes, runs }
     }
 
@@ -166,11 +253,12 @@ impl Image {
 
     pub fn address(address: Address) -> Self {
         let mut image = Self::number(u128::from(address.offset), WORD);
-        image.runs.extend(address.base.map(|base| Run {
+        let run = address.base.map(|base| Run {
             start: 0,
             end: WORD,
             kind: RunKind::Address(base, 0),
-        }));
+        });
+        image.runs = Runs::new(run.into_iter().collect());
         image
     }
 
@@ -185,8 +273,7 @@ impl Image {
 
     /// The bytes from `at` to `at + len` if they are numbers.
     pub fn plain(&self, at: usize, len: usize) -> Result<&[u8], Unreadable> {
-        let first = self.runs.partition_point(|r| r.end <= at);
-        let found = self.runs.get(first).filter(|r| r.start < at + len);
+        let found = self.runs.first_after(at).filter(|r| r.start < at + len);
         match found.map(|r| r.kind) {
             None => Ok(&self.bytes[at..at + len]),
             Some(RunKind::Unset) => Err(Unreadable::Unset),
@@ -216,8 +303,8 @@ impl Image {
         let word = self.bytes.get(at..at + WORD).ok_or(Unreadable::Parts)?;
         let mut bytes = [0; WORD];
         bytes.copy_from_slice(word);
-        let first = self.runs.partition_point(|r| r.end <= at);
-        let base = match self.runs.get(first).filter(|r| r.start < at + WORD) {
+        let found = self.runs.first_after(at);
+        let base = match found.filter(|r| r.start < at + WORD) {
             None => None,
             Some(run) => match run.kind {
                 RunKind::Address(base, 0) if (run.start, run.end) == (at, at + WORD) => Some(base),
@@ -230,12 +317,16 @@ impl Image {
     }
 
     pub fn part(&self, at: usize, len: usize) -> Self {
-        let first = self.runs.partition_point(|r| r.end <= at);
-        let runs = self.runs[first..].iter();
+        let bytes = self.bytes[at..at + len].to_vec();
+        if self.runs.is_empty() {
+            return Self::bytes(bytes);
+        }
+        let first = self.runs.count(|r| r.end <= at);
+        let runs = self.runs.after(first);
         let runs = runs.map_while(|r| r.between(at, at + len));
         Self {
-            bytes: self.bytes[at..at + len].to_vec(),
-            runs: runs.map(|r| r.at(r.start - at)).collect(),
+            bytes,
+            runs: Runs::new(runs.map(|r| r.at(r.start - at)).collect()),
         }
     }
 
@@ -246,20 +337,14 @@ impl Image {
             return;
         }
         // Also those that end or start at the borders, which can go on in the part.
-        let first = self.runs.partition_point(|r| r.end < at);
-        let after = self.runs.partition_point(|r| r.start <= end).max(first);
-        let old = &self.runs[first..after];
-        let before = old.first().and_then(|r| r.between(0, at));
-        let behind = old.last().and_then(|r| r.between(end, usize::MAX));
-        let new = part.runs.iter().map(|r| r.at(r.start + at));
-        let mut runs: Vec<Run> = Vec::with_capacity(part.runs.len() + 2);
-        for run in before.into_iter().chain(new).chain(behind) {
-            match runs.last_mut() {
-                Some(last) if last.continues_in(run) => last.end = run.end,
-                _ => runs.push(run),
-            }
-        }
-        self.runs.splice(first..after, runs);
+        let first = self.runs.count(|r| r.end < at);
+        let after = self.runs.count(|r| r.start <= end).max(first);
+        let old = || self.runs.after(first).take(after - first);
+        let before = old().next().and_then(|r| r.between(0, at));
+        let behind = old().last().and_then(|r| r.between(end, usize::MAX));
+        let new = part.runs.after(0).map(|r| r.at(r.start + at));
+        let new = joined(before.into_iter().chain(new).chain(behind));
+        self.runs.replace(first..after, new);
     }
 
     /// The image with another length: cut, or with bytes at the end that have no value.
@@ -274,23 +359,18 @@ impl Image {
 
     /// The image `count` times in a row.
     pub fn repeated(&self, count: usize) -> Self {
-        let mut bytes = Self::bytes(self.bytes.repeat(count));
-        let runs = |i: usize| {
-            self.runs
-                .iter()
-                .map(move |r| r.at(r.start + i * self.len()))
-        };
-        let all = match self.runs.is_empty() {
+        let copies = match self.runs.is_empty() {
             true => 0..0,
             false => 0..count,
         };
-        for run in all.flat_map(runs) {
-            match bytes.runs.last_mut() {
-                Some(last) if last.continues_in(run) => last.end = run.end,
-                _ => bytes.runs.push(run),
-            }
+        let runs = |i: usize| {
+            let own = self.runs.after(0);
+            own.map(move |r| r.at(r.start + i * self.len()))
+        };
+        Self {
+            bytes: self.bytes.repeat(count),
+            runs: Runs::new(joined(copies.flat_map(runs))),
         }
-        bytes
     }
 }
 
@@ -300,8 +380,6 @@ pub(super) struct Allocation {
     pub align: u64,
     /// Whether the program can change the memory if it is a part of the constant.
     pub is_mutable: bool,
-    /// The object of the program that this is. Nothing changes it here.
-    pub object: Option<Rc<HirObject>>,
 }
 
 #[derive(Default)]
@@ -315,10 +393,80 @@ pub(super) struct Memory {
     slots: Vec<Slot>,
     /// The slots without an allocation.
     free: Vec<u32>,
-    /// The allocations of objects, by their address.
-    objects: HashMap<*const HirObject, AllocationId>,
     /// The size of all allocations.
     size: usize,
+}
+
+struct Object {
+    image: Image,
+    of: Rc<HirObject>,
+}
+
+/// The finished values that constants use. All evaluations share them.
+#[derive(Default)]
+pub(crate) struct Objects {
+    list: Vec<Object>,
+    ids: HashMap<*const HirObject, ObjectId>,
+    /// The first values of statics.
+    pub(super) globals: HashMap<GlobalId, ObjectId>,
+    /// The places of calls.
+    pub(super) locations: HashMap<Span, ObjectId>,
+}
+
+impl Objects {
+    /// The number of the object, which is the same for all its addresses.
+    pub(super) fn add(&mut self, object: &Rc<HirObject>) -> ObjectId {
+        let key = Rc::as_ptr(object);
+        if let Some(&id) = self.ids.get(&key) {
+            return id;
+        }
+        let image = self.import(&object.data);
+        let id = ObjectId(self.list.len() as u32);
+        let of = Rc::clone(object);
+        self.list.push(Object { image, of });
+        self.ids.insert(key, id);
+        id
+    }
+
+    /// The image of the data, with addresses of the objects that it refers to.
+    pub(super) fn import(&mut self, data: &HirData) -> Image {
+        let mut image = Image::bytes(data.bytes.clone());
+        if data.addresses.is_empty() && data.unset.is_empty() {
+            return image;
+        }
+        let mut runs = Vec::with_capacity(data.addresses.len() + data.unset.len());
+        for (at, address) in &data.addresses {
+            let (base, addend) = match address {
+                HirAddress::Global { id, addend } => (Base::Global(*id), *addend),
+                HirAddress::Object { object, addend } => (Base::Object(self.add(object)), *addend),
+                HirAddress::Fn(id) => (Base::Fn(*id), 0),
+                HirAddress::ExternFn(id) => (Base::ExternFn(*id), 0),
+                HirAddress::Vtable(id) => (Base::Vtable(*id), 0),
+            };
+            let (start, end) = (*at, *at + WORD);
+            let address = Address::of(base).plus(addend as u64);
+            image.bytes[start..end].copy_from_slice(&address.offset.to_le_bytes());
+            let kind = RunKind::Address(base, 0);
+            runs.push(Run { start, end, kind });
+        }
+        let kind = RunKind::Unset;
+        let gaps = data
+            .unset
+            .iter()
+            .map(|&(start, end)| Run { start, end, kind });
+        runs.extend(gaps);
+        runs.sort_unstable_by_key(|run| run.start);
+        image.runs = Runs::new(joined(runs));
+        image
+    }
+
+    pub(super) fn image(&self, id: ObjectId) -> &Image {
+        &self.list[id.0 as usize].image
+    }
+
+    pub(super) fn get(&self, id: ObjectId) -> &Rc<HirObject> {
+        &self.list[id.0 as usize].of
+    }
 }
 
 /// Why a value cannot be the final one of a constant.
@@ -347,7 +495,6 @@ impl Memory {
             image,
             align,
             is_mutable,
-            object: None,
         });
         let version = own.version;
         AllocationId { slot, version }
@@ -384,50 +531,23 @@ impl Memory {
         slot.allocation.as_mut().filter(|_| is_own)
     }
 
-    /// The memory of an object, which is the same for all its addresses.
-    pub fn object(&mut self, object: &Rc<HirObject>) -> AllocationId {
-        let key = Rc::as_ptr(object);
-        if let Some(&id) = self.objects.get(&key) {
-            return id;
-        }
-        let image = self.import(&object.data);
-        let id = self.add(image, object.align as u64, object.is_mutable);
-        self[id].object = Some(Rc::clone(object));
-        self.objects.insert(key, id);
-        id
-    }
-
-    pub fn import(&mut self, data: &HirData) -> Image {
-        let mut image = Image::bytes(data.bytes.clone());
-        for (at, address) in &data.addresses {
-            let (base, addend) = match address {
-                HirAddress::Global { id, addend } => (Base::Global(*id), *addend),
-                HirAddress::Object { object, addend } => {
-                    (Base::Memory(self.object(object)), *addend)
-                }
-                HirAddress::Fn(id) => (Base::Fn(*id), 0),
-                HirAddress::ExternFn(id) => (Base::ExternFn(*id), 0),
-                HirAddress::Vtable(id) => (Base::Vtable(*id), 0),
-            };
-            image.put(*at, &Image::address(Address::of(base).plus(addend as u64)));
-        }
-        for &(start, end) in &data.unset {
-            image.put(start, &Image::unset(end - start));
-        }
-        image
-    }
-
-    pub fn export(&self, image: &Image) -> Result<HirData, NotFinal> {
-        self.export_with(image, &mut Exported::default())
+    /// The data that an image is, which can have addresses of `objects`.
+    pub fn export(&self, image: &Image, objects: &Objects) -> Result<HirData, NotFinal> {
+        self.export_with(image, objects, &mut Exported::default())
     }
 
     /// The data that an image is. One allocation is one object in it.
-    fn export_with(&self, image: &Image, done: &mut Exported) -> Result<HirData, NotFinal> {
+    fn export_with(
+        &self,
+        image: &Image,
+        objects: &Objects,
+        done: &mut Exported,
+    ) -> Result<HirData, NotFinal> {
         let mut data = HirData {
             bytes: image.bytes.clone(),
             ..HirData::default()
         };
-        for run in &image.runs {
+        for run in image.runs.after(0) {
             data.bytes[run.start..run.end].fill(0);
             let RunKind::Address(base, _) = run.kind else {
                 data.unset.push((run.start, run.end));
@@ -437,7 +557,11 @@ impl Memory {
             let addend = address.offset as i64;
             let address = match base {
                 Base::Memory(id) => HirAddress::Object {
-                    object: self.export_allocation(id, done)?,
+                    object: self.export_allocation(id, objects, done)?,
+                    addend,
+                },
+                Base::Object(id) => HirAddress::Object {
+                    object: Rc::clone(objects.get(id)),
                     addend,
                 },
                 Base::Global(id) => HirAddress::Global { id, addend },
@@ -453,12 +577,10 @@ impl Memory {
     fn export_allocation(
         &self,
         id: AllocationId,
+        objects: &Objects,
         done: &mut Exported,
     ) -> Result<Rc<HirObject>, NotFinal> {
         let allocation = self.get(id).ok_or(NotFinal::Dangling)?;
-        if let Some(object) = &allocation.object {
-            return Ok(Rc::clone(object));
-        }
         match done.get(&id) {
             Some(Some(object)) => return Ok(Rc::clone(object)),
             Some(None) => return Err(NotFinal::Endless),
@@ -466,7 +588,7 @@ impl Memory {
         }
         done.insert(id, None);
         let object = Rc::new(HirObject {
-            data: self.export_with(&allocation.image, done)?,
+            data: self.export_with(&allocation.image, objects, done)?,
             align: allocation.align.max(1) as usize,
             is_mutable: allocation.is_mutable,
         });
@@ -539,8 +661,45 @@ mod tests {
         image.put(0, &Image::zero(2));
         assert_eq!(image.part(0, 4), Image::number(5 << 16, 4));
         assert_eq!(image.part(4, 4), Image::unset(4));
-        assert_eq!(Image::number(1, 1).resized(2).repeated(3).runs.len(), 3);
+        let three = Image::number(1, 1).resized(2).repeated(3);
+        assert_eq!(three.runs.after(0).count(), 3);
         assert_eq!(Image::unset(4).repeated(5), Image::unset(20));
+    }
+
+    /// Stores in any order leave the same as stores to each byte.
+    #[test]
+    fn stores_at_random_places() {
+        const LEN: usize = 96;
+        let mut random = 1u32;
+        let mut below = |n: usize| {
+            random = random.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (random >> 8) as usize % n
+        };
+        let mut image = Image::unset(LEN);
+        let mut bytes: Vec<Image> = (0..LEN).map(|_| Image::unset(1)).collect();
+        for _ in 0..4000 {
+            let part = match below(4) {
+                0 => Image::unset(1 + below(20)),
+                1 => Image::address(global(below(3) as u32)),
+                2 => Image::number(below(200) as u128, 1 + below(9)),
+                _ => {
+                    let from = below(LEN - 30);
+                    image.part(from, 1 + below(30))
+                }
+            };
+            let at = below(LEN - part.len());
+            image.put(at, &part);
+            for i in 0..part.len() {
+                bytes[at + i] = part.part(i, 1);
+            }
+            let from = below(LEN - 8);
+            let mut whole = Image::zero(8);
+            for i in 0..8 {
+                assert_eq!(image.part(from + i, 1), bytes[from + i]);
+                whole.put(i, &bytes[from + i]);
+            }
+            assert_eq!(image.part(from, 8), whole);
+        }
     }
 
     #[test]
@@ -576,11 +735,11 @@ mod tests {
             unset: alloc::vec![(16, 20)],
             ..HirData::zero(24)
         };
-        let mut memory = Memory::default();
-        let image = memory.import(&data);
+        let (memory, mut objects) = (Memory::default(), Objects::default());
+        let image = objects.import(&data);
         let (first, second) = (image.address_at(0).unwrap(), image.address_at(8).unwrap());
         assert_eq!((first.base, first.plus(2)), (second.base, second));
-        let exported = memory.export(&image).unwrap();
+        let exported = memory.export(&image, &objects).unwrap();
         assert_eq!((&exported, &exported.unset), (&data, &data.unset));
         for (_, address) in &exported.addresses {
             assert!(
@@ -592,6 +751,7 @@ mod tests {
     #[test]
     fn an_allocation_that_has_ended_is_no_other_one() {
         let mut memory = Memory::default();
+        let none = Objects::default();
         let first = memory.add(Image::zero(8), 8, false);
         let second = memory.add(Image::zero(4), 4, false);
         assert_eq!((first != second, memory.size()), (true, 12));
@@ -601,11 +761,11 @@ mod tests {
         let third = memory.add(Image::zero(2), 1, true);
         assert_eq!((third.slot, memory.size()), (first.slot, 6));
         assert!(memory.get(first).is_none() && memory[third].is_mutable);
-        assert_eq!(memory.export(&pointer), Err(NotFinal::Dangling));
+        assert_eq!(memory.export(&pointer, &none), Err(NotFinal::Dangling));
         let itself = Image::address(Address::of(Base::Memory(second)));
         memory[second].image = itself.clone();
-        assert_eq!(memory.export(&itself), Err(NotFinal::Endless));
-        let cut = memory.export(&itself.part(0, 4).resized(8));
+        assert_eq!(memory.export(&itself, &none), Err(NotFinal::Endless));
+        let cut = memory.export(&itself.part(0, 4).resized(8), &none);
         assert_eq!(cut, Err(NotFinal::Parts));
     }
 }

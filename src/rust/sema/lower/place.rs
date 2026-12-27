@@ -124,7 +124,7 @@ impl Lowerer<'_> {
                     }
                 }
             }
-            ExprKind::Field { base, field } if !field.is_await() => {
+            ExprKind::Field { base, .. } => {
                 let Some(&(index, derefs)) = self.types.fields.get(&expr_key(e)) else {
                     return self.err(e.span, "the field was not checked");
                 };

@@ -176,7 +176,7 @@ impl Lowerer<'_> {
             }
             ExprKind::Call { callee, args } => return self.call(e, callee, args),
             ExprKind::MethodCall(m) => return self.method_call(e, m),
-            ExprKind::Field { base, .. } => return self.await_expr(base, ty, span),
+            ExprKind::Await { future, .. } => return self.await_expr(future, ty, span),
             ExprKind::Tuple(es) => {
                 let tys = self.field_tys(ty, 0);
                 HirExprKind::TupleInit(self.arguments(es, &tys)?)
@@ -266,7 +266,9 @@ impl Lowerer<'_> {
                 let ty = self.id_of(*ty)?;
                 HirExprKind::IntLit(i128::from(self.sema.offset_of(ty, path, span)?))
             }
-            ExprKind::Index { .. } => return self.err(span, "an index is a place"),
+            ExprKind::Field { .. } | ExprKind::Index { .. } => {
+                return self.err(span, "a field or an element is a place");
+            }
             ExprKind::InlineAsm(a) => return self.inline_asm(a, span),
             ExprKind::NakedAsm(a) => HirExprKind::NakedAsm(Box::new(self.naked_asm(a, span)?)),
         };

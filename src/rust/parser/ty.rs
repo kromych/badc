@@ -32,12 +32,19 @@ enum AnyParam {
     Other(GenericParam),
 }
 
+/// One of the arguments of a path (Reference, `paths.expr.argument-order`).
+enum PathArg {
+    Lifetime(Lifetime),
+    Constraint(AssocConstraint),
+    Other(GenericArg),
+}
+
 impl<'a> Parser<'a> {
     /// Whether an object type starts here. Before the edition of 2018, `dyn` is a keyword only in
     /// front of what can follow it (Reference, `lex.keywords.weak.dyn.edition2018`).
     fn at_dyn(&self) -> bool {
         let token = self.cur();
-        if token.is_raw || !matches!(&token.kind, TokenKind::Ident(s) if s == "dyn") {
+        if !token.is_word("dyn") {
             return false;
         }
         let next = &self.peek(1).kind;
@@ -211,40 +218,9 @@ impl<'a> Parser<'a> {
                 call.abi = self.parse_abi()?;
             }
             self.expect_kw(Kw::Fn)?;
-            self.expect(&TokenKind::LParen)?;
-            let mut params = Vec::new();
-            while !self.at(&TokenKind::RParen) && !self.at_eof() {
-                let pattrs = self.parse_outer_attrs()?;
-                let param_enabled = self.is_active(&pattrs, Form::Param)?;
-                let prev_skip = self.skip_macros;
-                if !param_enabled {
-                    self.skip_macros = true;
-                }
-                if self.eat(&TokenKind::DotDotDot) {
-                    self.skip_macros = prev_skip;
-                    if param_enabled {
-                        call.is_variadic = true;
-                    }
-                    break;
-                }
-                // Optional parameter name `x: T` or `_: T` in fn pointer types.
-                if matches!(self.cur().kind, TokenKind::Ident(_))
-                    && self.peek(1).kind == TokenKind::Colon
-                {
-                    self.advance();
-                    self.advance();
-                }
-                let pty = self.parse_type();
-                self.skip_macros = prev_skip;
-                let pty = pty?;
-                if param_enabled {
-                    params.push(pty);
-                }
-                if !self.eat(&TokenKind::Comma) {
-                    break;
-                }
-            }
-            let mut end = self.expect(&TokenKind::RParen)?;
+            let params;
+            (params, call.is_variadic) = self.parse_pointer_params()?;
+            let mut end = self.prev_span();
             let ret = if self.eat(&TokenKind::Arrow) {
                 let r = self.parse_type_no_bounds()?;
                 end = r.span;
@@ -266,7 +242,7 @@ impl<'a> Parser<'a> {
         if self.eat_kw(Kw::Impl) {
             let bounds = self.parse_own_bounds(start, Binder::new(), plus)?;
             let span = start.merge(self.prev_span());
-            if !bounds.iter().any(Bound::is_trait) && !self.skip_macros {
+            if !bounds.iter().any(Bound::is_trait) && !self.is_dry() {
                 let msg = "at least one trait must be specified";
                 return Err(RustError::new(Phase::Parse, span, msg));
             }
@@ -294,7 +270,7 @@ impl<'a> Parser<'a> {
             if self.at(&TokenKind::Bang) && !has_binder {
                 let call = self.finish_macro_call(segs, CallSite { span, context })?;
                 let span = call.site.span;
-                if self.skip_macros {
+                if self.is_dry() {
                     let kind = TypeExprKind::Infer;
                     return Ok(TypeExpr { kind, span });
                 }
@@ -422,7 +398,7 @@ impl<'a> Parser<'a> {
             }
             (None, None) => None,
         };
-        match error.filter(|_| !self.skip_macros) {
+        match error.filter(|_| !self.is_dry()) {
             Some((span, message)) => Err(RustError::new(Phase::Parse, span, message)),
             None => {
                 let lifetimes = params.lifetimes.into_vec().into_iter();
@@ -503,7 +479,7 @@ impl<'a> Parser<'a> {
             };
             match param {
                 _ if !is_enabled => {}
-                AnyParam::Lifetime(_) if !out.params.is_empty() && !self.skip_macros => {
+                AnyParam::Lifetime(_) if !out.params.is_empty() && !self.is_dry() => {
                     let message = "lifetime parameters must be declared prior to type and const \
                                    parameters";
                     return Err(RustError::new(Phase::Parse, start, message));
@@ -522,7 +498,7 @@ impl<'a> Parser<'a> {
         let has_default = |p: &&GenericParam| p.has_default();
         let last = out.params.iter().rposition(|p| !p.has_default());
         let early = out.params[..last.unwrap_or(0)].iter().find(has_default);
-        match early.filter(|_| !self.skip_macros) {
+        match early.filter(|_| !self.is_dry()) {
             Some(p) => {
                 let message = "generic parameters with a default must be trailing";
                 Err(RustError::new(Phase::Parse, p.span(), message))
@@ -536,6 +512,10 @@ impl<'a> Parser<'a> {
         let mut out = WhereClause::default();
         if !self.eat_kw(Kw::Where) {
             return Ok(out);
+        }
+        if self.at(&TokenKind::Lt) && !self.at_qualified_type() {
+            let message = "generic parameters on `where` clauses are reserved for future use";
+            return Err(RustError::new(Phase::Parse, self.cur().span, message));
         }
         while !self.at(&TokenKind::LBrace)
             && !self.at(&TokenKind::Semi)
@@ -554,7 +534,7 @@ impl<'a> Parser<'a> {
                 let inner = bounds.iter().find_map(|b| b.binder().first());
                 if let Some(l) = inner
                     && !binder.is_empty()
-                    && !self.skip_macros
+                    && !self.is_dry()
                 {
                     let message = "nested quantification of lifetimes";
                     return Err(RustError::new(Phase::Parse, l.span, message));
@@ -594,7 +574,7 @@ impl<'a> Parser<'a> {
     ) -> Result<TypeExpr, RustError> {
         let span = start.merge(self.prev_span());
         let has_trait = bounds.iter().any(Bound::is_trait);
-        if !has_trait && !self.skip_macros {
+        if !has_trait && !self.is_dry() {
             let msg = "at least one trait is required for an object type";
             return Err(RustError::new(Phase::Parse, span, msg));
         }
@@ -619,60 +599,73 @@ impl<'a> Parser<'a> {
     /// Parses `<Args, Name = Type, Name: Bounds>` after the path of a type or a trait.
     pub(crate) fn parse_path_args_with_assoc(&mut self) -> Result<GenericArgList, RustError> {
         self.expect_first(&TokenKind::Lt)?;
-        let mut lifetimes = Vec::new();
-        let mut args = Vec::new();
-        let mut assocs = Vec::new();
+        let (mut lifetimes, mut args, mut constraints) = (Vec::new(), Vec::new(), Vec::new());
         while !self.at_first(&TokenKind::Gt) && !self.at_eof() {
-            if let Some(lifetime) = self.parse_lifetime() {
-                if let (Some(first), false) = (args.first(), self.skip_macros) {
-                    let kind = match first {
-                        GenericArg::Type(_) => "type",
-                        GenericArg::Const(_) => "constant",
-                    };
-                    let message = format!("{kind} provided when a lifetime was expected");
-                    return Err(RustError::new(Phase::Parse, first.span(), message));
+            let start = self.cur().span;
+            match self.parse_path_arg()? {
+                PathArg::Constraint(constraint) => constraints.push(constraint),
+                _ if !constraints.is_empty() && !self.is_dry() => {
+                    let message = "generic arguments must come before the first constraint";
+                    return Err(RustError::new(Phase::Parse, start, message));
                 }
-                lifetimes.push(lifetime);
-            } else if self.cur().kind.is_literal()
-                || matches!(
-                    self.cur().kind,
-                    TokenKind::LBrace
-                        | TokenKind::FragOpen(FragGroup::Expr)
-                        | TokenKind::Minus
-                        | TokenKind::Kw(Kw::True | Kw::False)
-                )
-            {
-                args.push(GenericArg::Const(self.parse_const_generic_arg()?));
-            } else {
-                let ty = self.parse_type()?;
-                let is_name =
-                    matches!(&ty.kind, TypeExprKind::Path { segs, .. } if segs.len() == 1);
-                let kind = if is_name && self.eat(&TokenKind::Eq) {
-                    AssocConstraintKind::Is(self.parse_type()?)
-                } else if is_name && self.eat(&TokenKind::Colon) {
-                    AssocConstraintKind::Bounds(self.parse_bounds()?)
-                } else {
-                    args.push(GenericArg::Type(ty));
-                    if !self.eat(&TokenKind::Comma) {
-                        break;
+                PathArg::Lifetime(lifetime) => {
+                    if let (Some(first), false) = (args.first(), self.is_dry()) {
+                        let kind = match first {
+                            GenericArg::Type(_) => "type",
+                            GenericArg::Const(_) => "constant",
+                        };
+                        let message = format!("{kind} provided when a lifetime was expected");
+                        return Err(RustError::new(Phase::Parse, first.span(), message));
                     }
-                    continue;
-                };
-                if let TypeExprKind::Path { mut segs, args } = ty.kind {
-                    assocs.push(AssocConstraint {
-                        name: segs.remove(0),
-                        args,
-                        kind,
-                        span: ty.span,
-                    });
+                    lifetimes.push(lifetime);
                 }
+                PathArg::Other(arg) => args.push(arg),
             }
             if !self.eat(&TokenKind::Comma) {
                 break;
             }
         }
         self.expect_first(&TokenKind::Gt)?;
-        Ok((GenericArgs::new(lifetimes, args), assocs))
+        Ok((GenericArgs::new(lifetimes, args), constraints))
+    }
+
+    fn parse_path_arg(&mut self) -> Result<PathArg, RustError> {
+        if let Some(lifetime) = self.parse_lifetime() {
+            return Ok(PathArg::Lifetime(lifetime));
+        }
+        let is_const = match &self.cur().kind {
+            TokenKind::LBrace
+            | TokenKind::FragOpen(FragGroup::Expr)
+            | TokenKind::Minus
+            | TokenKind::Kw(Kw::True | Kw::False) => true,
+            kind => kind.is_literal(),
+        };
+        if is_const {
+            let value = self.parse_const_generic_arg()?;
+            return Ok(PathArg::Other(GenericArg::Const(value)));
+        }
+        let ty = self.parse_type()?;
+        let (mut segs, args) = match ty.kind {
+            TypeExprKind::Path { segs, args }
+                if segs.len() == 1 && (self.at(&TokenKind::Eq) || self.at(&TokenKind::Colon)) =>
+            {
+                (segs, args)
+            }
+            _ => return Ok(PathArg::Other(GenericArg::Type(ty))),
+        };
+        let kind = match self.eat(&TokenKind::Eq) {
+            true => AssocConstraintKind::Is(self.parse_type()?),
+            false => {
+                self.expect(&TokenKind::Colon)?;
+                AssocConstraintKind::Bounds(self.parse_bounds()?)
+            }
+        };
+        Ok(PathArg::Constraint(AssocConstraint {
+            name: segs.remove(0),
+            args,
+            kind,
+            span: ty.span,
+        }))
     }
 
     /// Parses the bounds after `:`, `impl`, or `dyn`.
@@ -719,7 +712,7 @@ impl<'a> Parser<'a> {
                         return Err(RustError::new(Phase::Parse, span, Bound::WRONGLY_RELAXED));
                     }
                 }
-            } else if self.at(&TokenKind::FragOpen(FragGroup::Ty)) && !self.skip_macros {
+            } else if self.at(&TokenKind::FragOpen(FragGroup::Ty)) && !self.is_dry() {
                 let message = "expected a trait, found type";
                 return Err(RustError::new(Phase::Parse, self.cur().span, message));
             } else if self.is_path_start() {

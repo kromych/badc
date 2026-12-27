@@ -348,6 +348,7 @@ impl Builder<'_, '_> {
                 | Event::None
                 | Event::Drop(_)
                 | Event::End(_)
+                | Event::Relocate(_)
                 | Event::Activate(_) => {
                     open.extend(&next[i as usize]);
                     continue;

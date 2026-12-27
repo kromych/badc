@@ -11,7 +11,7 @@ pub mod iter {
         Scan, Skip, SkipWhile, StepBy, Take, TakeWhile, Zip, chain, zip,
     };
     pub use crate::__iter_sources::{
-        Empty, FromFn, Once, OnceWith, Repeat, RepeatN, RepeatWith, Successors, empty, from_fn,
+        __gen, Empty, FromFn, Once, OnceWith, Repeat, RepeatN, RepeatWith, Successors, empty, from_fn,
         once, once_with, repeat, repeat_n, repeat_with, successors,
     };
 
@@ -3294,6 +3294,99 @@ mod __iter_sources {
 
     #[derive(Clone)]
     pub struct FromFn<F>(F);
+
+    /// The iterators that `gen` blocks give. Such a block is a coroutine that waits at each `yield`
+    /// for a future, which hands the value out.
+    pub mod __gen {
+        use crate::future::Future;
+        use crate::iter::{FusedIterator, Iterator};
+        use crate::marker::PhantomData;
+        use crate::pin::Pin;
+        use crate::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
+
+        /// Where a block gives values of the type `T`.
+        pub struct Out<T>(PhantomData<T>);
+
+        impl<T> Out<T> {
+            pub fn new() -> Self {
+                Out(PhantomData)
+            }
+
+            pub fn item(&self) -> PhantomData<T> {
+                PhantomData
+            }
+
+            pub fn put(&self, value: T) -> Put<T> {
+                Put(Some(value))
+            }
+        }
+
+        /// Hands the value out, and is ready after that.
+        pub struct Put<T>(Option<T>);
+
+        impl<T> Future for Put<T> {
+            type Output = ();
+
+            fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+                // Only `Gen::next` polls it, whose waker has the address of the place for the value.
+                let place = cx.waker().data().cast_mut().cast::<Option<T>>();
+                match unsafe { self.get_unchecked_mut() }.0.take() {
+                    Some(value) => {
+                        unsafe { *place = Some(value) };
+                        Poll::Pending
+                    }
+                    None => Poll::Ready(()),
+                }
+            }
+        }
+
+        pub struct Gen<T, F> {
+            coroutine: F,
+            is_done: bool,
+            item: PhantomData<T>,
+        }
+
+        impl<T, F: Future<Output = ()>> Gen<T, F> {
+            pub fn new(item: PhantomData<T>, coroutine: F) -> Self {
+                Gen {
+                    coroutine,
+                    is_done: false,
+                    item,
+                }
+            }
+        }
+
+        static NOTHING: RawWakerVTable = {
+            const fn clone(_: *const ()) -> RawWaker {
+                RawWaker::new(crate::ptr::null(), &NOTHING)
+            }
+            const fn nothing(_: *const ()) {}
+            RawWakerVTable::new(clone, nothing, nothing, nothing)
+        };
+
+        impl<T, F: Future<Output = ()>> Iterator for Gen<T, F> {
+            type Item = T;
+
+            fn next(&mut self) -> Option<T> {
+                if self.is_done {
+                    return None;
+                }
+                let mut place = None::<T>;
+                let waker = unsafe { Waker::new((&raw mut place).cast(), &NOTHING) };
+                // It stays so if the block panics.
+                self.is_done = true;
+                // No borrow of what the coroutine owns lasts over a `yield`, so it needs no pin.
+                let coroutine = unsafe { Pin::new_unchecked(&mut self.coroutine) };
+                let state = coroutine.poll(&mut Context::from_waker(&waker));
+                self.is_done = state.is_ready();
+                place
+            }
+        }
+
+        impl<T, F: Future<Output = ()>> FusedIterator for Gen<T, F> {}
+
+        impl<T, F> Unpin for Gen<T, F> {}
+    }
 
     pub fn from_fn<T, F: FnMut() -> Option<T>>(f: F) -> FromFn<F> {
         FromFn(f)

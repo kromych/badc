@@ -1747,11 +1747,13 @@ pub enum FieldName {
     Index(u32),
 }
 
-impl FieldName {
-    /// Whether `e.name` waits for the future `e`.
-    pub fn is_await(&self) -> bool {
-        matches!(self, Self::Named(n) if n == "await")
-    }
+/// Where a coroutine pauses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pause {
+    /// `future.await`
+    Await,
+    /// `yield value`. The future hands the value out, and is ready when the block goes on.
+    Yield,
 }
 
 impl core::fmt::Display for FieldName {
@@ -1868,6 +1870,12 @@ pub struct StructLitExpr {
 pub enum AsyncOf {
     Block {
         is_move: bool,
+    },
+    /// A `gen` block, or the closure of `iter!`, whose parameters it owns. Its value can be moved
+    /// at each `yield`.
+    Gen {
+        is_move: bool,
+        owns_params: bool,
     },
     /// The future owns the parameters.
     Fn,
@@ -2019,7 +2027,7 @@ impl Expr {
                 f(E(&m.receiver));
                 m.args.iter().for_each(|e| f(E(e)));
             }
-            ExprKind::Field { base, .. } => f(E(base)),
+            ExprKind::Field { base, .. } | ExprKind::Await { future: base, .. } => f(E(base)),
             ExprKind::Index { base, index, .. } => {
                 f(E(base));
                 f(E(index));
@@ -2167,6 +2175,10 @@ pub enum ExprKind {
         args: Vec<Expr>,
     },
     MethodCall(Box<MethodCallExpr>),
+    Await {
+        future: Box<Expr>,
+        pause: Pause,
+    },
     Field {
         base: Box<Expr>,
         field: FieldName,

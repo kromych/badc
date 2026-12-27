@@ -102,6 +102,16 @@ impl Builder<'_, '_> {
         }
     }
 
+    /// A coroutine that nothing pins gives a value. Until it goes on, it can be moved with all that
+    /// it owns.
+    pub(super) fn can_move(&mut self, span: Span) {
+        let scopes = self.scopes.list.iter();
+        let slots: Vec<Place> = scopes.flat_map(|s| &s.slots).cloned().collect();
+        for slot in slots {
+            self.event(Event::Relocate(slot), span);
+        }
+    }
+
     fn end(&mut self, slot: Place) {
         let span = self.flow.nodes[self.at.0 as usize].span;
         self.event(Event::End(slot), span);

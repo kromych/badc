@@ -23,7 +23,8 @@ use crate::rust::diag::{Phase, RustError};
 use crate::rust::hir::*;
 use crate::rust::span::{Origin, Span};
 use crate::rust::types::*;
-use memory::{Address, AllocationId, Base, Image, Memory, NotFinal, Unreadable, WORD};
+pub(crate) use memory::Objects;
+use memory::{Address, AllocationId, Base, Image, Memory, NotFinal, ObjectId, Unreadable, WORD};
 use scalar::Scalar;
 
 /// The number of expressions that one constant evaluates.
@@ -111,6 +112,13 @@ struct Frame {
     extended: Vec<AllocationId>,
 }
 
+/// Where the bytes at an address are.
+#[derive(Clone, Copy)]
+enum Found {
+    Memory(AllocationId),
+    Object(ObjectId),
+}
+
 pub(crate) struct Machine<'s> {
     sema: &'s mut Sema,
     memory: Memory,
@@ -118,13 +126,9 @@ pub(crate) struct Machine<'s> {
     steps: u64,
     /// The calls and the rounds of loops that are left.
     rounds: u64,
-    /// The memory of statics.
-    globals: HashMap<GlobalId, AllocationId>,
     /// The memory of literals, by the address of their expression, which lives as long as its
     /// function.
     literals: HashMap<*const HirExpr, AllocationId>,
-    /// The places of calls.
-    locations: HashMap<Span, Rc<HirObject>>,
     callees: HashMap<FnId, Callee>,
 }
 
@@ -199,9 +203,7 @@ impl Sema {
             frames: Vec::new(),
             steps: 0,
             rounds,
-            globals: HashMap::default(),
             literals: HashMap::default(),
-            locations: HashMap::default(),
             callees: HashMap::default(),
         };
         let types = locals.iter().map(|l| l.ty).collect();
@@ -391,11 +393,20 @@ impl Machine<'_> {
         Address::of(Base::Memory(memory))
     }
 
+    /// What is in the memory, unless that has ended.
+    fn image(&self, found: Found) -> Option<&Image> {
+        match found {
+            Found::Memory(id) => self.memory.get(id).map(|a| &a.image),
+            Found::Object(id) => Some(self.sema.constants.objects.image(id)),
+        }
+    }
+
     /// The memory that has the bytes from `at` to `at + len`, and where in it they are.
-    fn find(&mut self, at: Address, len: usize, span: Span) -> Eval<(AllocationId, usize)> {
-        let memory = match at.base {
-            Some(Base::Memory(id)) => id,
-            Some(Base::Global(id)) => self.global(id, span)?,
+    fn find(&mut self, at: Address, len: usize, span: Span) -> Eval<(Found, usize)> {
+        let found = match at.base {
+            Some(Base::Memory(id)) => Found::Memory(id),
+            Some(Base::Object(id)) => Found::Object(id),
+            Some(Base::Global(id)) => Found::Object(self.global(id, span)?),
             Some(Base::Fn(_) | Base::ExternFn(_)) => {
                 return self.fail(span, "a constant reads the code of a function");
             }
@@ -408,14 +419,14 @@ impl Machine<'_> {
                 return self.fail(span, format!("{}, but got {found}", access(len)));
             }
         };
-        let Some(allocation) = self.memory.get(memory) else {
+        let Some(image) = self.image(found) else {
             let found = "a pointer to memory that has been freed";
             return self.fail(span, format!("{}, but got {found}", access(len)));
         };
-        let size = allocation.image.len();
+        let size = image.len();
         let start = usize::try_from(at.offset).unwrap_or(usize::MAX);
         match start.checked_add(len) {
-            Some(end) if end <= size => Ok((memory, start)),
+            Some(end) if end <= size => Ok((found, start)),
             _ => {
                 let (offset, size) = (at.offset as i64, bytes(size));
                 let found = format!("an address at the offset {offset} of an allocation of {size}");
@@ -440,8 +451,9 @@ impl Machine<'_> {
         {
             return self.fail(span, "constant accesses mutable global memory");
         }
-        let (memory, start) = self.find(at, len, span)?;
-        Ok(self.memory[memory].image.part(start, len))
+        let (found, start) = self.find(at, len, span)?;
+        let image = self.image(found).map(|image| image.part(start, len));
+        Ok(image.unwrap_or_default())
     }
 
     fn store(&mut self, at: Address, value: &Image, span: Span) -> Eval<()> {
@@ -452,12 +464,12 @@ impl Machine<'_> {
             let message = "modifying a static's initial value from another static's initializer";
             return self.fail(span, message);
         }
-        let (memory, start) = self.find(at, value.len(), span)?;
-        let allocation = &mut self.memory[memory];
-        if allocation.object.is_some() {
-            return self.fail(span, "writing to memory which is read-only");
+        match self.find(at, value.len(), span)? {
+            (Found::Memory(id), start) => self.memory[id].image.put(start, value),
+            (Found::Object(_), _) => {
+                return self.fail(span, "writing to memory which is read-only");
+            }
         }
-        allocation.image.put(start, value);
         Ok(())
     }
 
@@ -468,10 +480,10 @@ impl Machine<'_> {
         self.sema.is_static(id) && (global.is_mut || has_cell())
     }
 
-    /// The memory of a static with its first value.
-    fn global(&mut self, id: GlobalId, span: Span) -> Eval<AllocationId> {
-        if let Some(memory) = self.globals.get(&id) {
-            return Ok(*memory);
+    /// The first value of a static.
+    fn global(&mut self, id: GlobalId, span: Span) -> Eval<ObjectId> {
+        if let Some(object) = self.sema.constants.objects.globals.get(&id) {
+            return Ok(*object);
         }
         if self.sema.is_initializing(id) {
             let message = "encountered static that tried to access itself during initialization";
@@ -494,9 +506,10 @@ impl Machine<'_> {
                 return self.fail(span, message);
             }
         };
-        let memory = self.memory.object(&object);
-        self.globals.insert(id, memory);
-        Ok(memory)
+        let objects = &mut self.sema.constants.objects;
+        let object = objects.add(&object);
+        objects.globals.insert(id, object);
+        Ok(object)
     }
 
     /// A word of a vtable: the destructor, the size, the alignment, and the methods.
@@ -609,8 +622,8 @@ impl Machine<'_> {
             && !is_mutable
             && !self.sema.types.has_interior_mutability(e.ty)
         {
-            let memory = self.memory.object(object);
-            return Ok(Place::thin(Address::of(Base::Memory(memory))));
+            let object = self.sema.constants.objects.add(object);
+            return Ok(Place::thin(Address::of(Base::Object(object))));
         }
         let value = self.expr(e)?;
         if !is_extended {
@@ -630,7 +643,7 @@ impl Machine<'_> {
             HirExprKind::Global(id) => Place::thin(Address::of(match self.sema.is_static(*id) {
                 true => Base::Global(*id),
                 // The compiler made it for a value, of which it becomes a part.
-                false => Base::Memory(self.global(*id, e.span)?),
+                false => Base::Object(self.global(*id, e.span)?),
             })),
             HirExprKind::Unary {
                 op: UnaryOp::Deref,
@@ -800,7 +813,7 @@ impl Machine<'_> {
                 let memory = self.local(*id);
                 self.memory[memory].image.clone()
             }
-            HirExprKind::Value(object) => self.memory.import(&object.data),
+            HirExprKind::Value(object) => self.sema.constants.objects.import(&object.data),
             HirExprKind::Field { base, field_idx } if !base.is_place() && !is_value(base) => {
                 let offset = self.sema.types.field_offset(base.ty, *field_idx);
                 self.expr(base)?.part(offset as usize, size)
@@ -1114,9 +1127,8 @@ impl Machine<'_> {
             let memory = self.local(LocalId(last as u32));
             return Ok(self.memory[memory].image.clone());
         }
-        if let Some(object) = self.locations.get(&span) {
-            let memory = self.memory.object(object);
-            return Ok(Image::address(Address::of(Base::Memory(memory))));
+        if let Some(object) = self.sema.constants.objects.locations.get(&span) {
+            return Ok(Image::address(Address::of(Base::Object(*object))));
         }
         let (Some(ty), Some((source, line, column))) =
             (self.sema.location_ty(), self.sema.sources.location(span))
@@ -1125,9 +1137,10 @@ impl Machine<'_> {
         };
         let types = &self.sema.types;
         let object = HirObject::location(types, ty, &source.name, line, column);
-        let memory = self.memory.object(&object);
-        self.locations.insert(span, object);
-        Ok(Image::address(Address::of(Base::Memory(memory))))
+        let objects = &mut self.sema.constants.objects;
+        let object = objects.add(&object);
+        objects.locations.insert(span, object);
+        Ok(Image::address(Address::of(Base::Object(object))))
     }
 
     // Operators
@@ -1352,6 +1365,7 @@ impl Machine<'_> {
     fn align_of_base(&self, base: Base) -> u64 {
         let align = match base {
             Base::Memory(id) => self.memory.get(id).map_or(1, |allocation| allocation.align),
+            Base::Object(id) => self.sema.constants.objects.get(id).align as u64,
             Base::Global(id) => {
                 let ty = self.sema.globals[id.0 as usize].ty;
                 self.sema.types.align_of(ty)
@@ -1488,7 +1502,8 @@ impl Machine<'_> {
             true => "static",
             false => "constant",
         };
-        self.memory.export(value).or_else(|why| match why {
+        let objects = &self.sema.constants.objects;
+        self.memory.export(value, objects).or_else(|why| match why {
             NotFinal::Dangling => self.fail(
                 span,
                 format!("encountered dangling pointer in final value of {what}"),
@@ -1915,9 +1930,12 @@ impl Machine<'_> {
             ("realloc", 2) => {
                 let len = self.number(&args[1], span)? as usize;
                 let old = self.address(&args[0], 0, span)?;
-                let (id, _) = self.find(old, 0, span)?;
-                let value = self.memory[id].image.resized(len);
-                self.memory.release(id);
+                let (found, _) = self.find(old, 0, span)?;
+                let value = self.image(found).map(|image| image.resized(len));
+                let value = value.unwrap_or_default();
+                if let Found::Memory(id) = found {
+                    self.memory.release(id);
+                }
                 let memory = self.allocate(len, span)?;
                 self.store(memory, &value, span)?;
                 Ok(Image::address(memory))

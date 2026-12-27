@@ -317,12 +317,14 @@ impl Builder<'_, '_> {
                 self.call(e, callee, args)
             }
             ExprKind::MethodCall(m) => self.method_call(e, m),
-            // `fut.await`; the other fields are places.
-            ExprKind::Field { base, .. } => {
-                let future = self.consume(base)?;
+            ExprKind::Await { future, pause } => {
+                let future = self.consume(future)?;
+                if *pause == Pause::Yield {
+                    self.can_move(e.span);
+                }
                 Ok(self.awaited(e, future))
             }
-            ExprKind::Index { .. } => Ok(self.nothing(e)),
+            ExprKind::Field { .. } | ExprKind::Index { .. } => Ok(self.nothing(e)),
             ExprKind::Tuple(es) => self.tuple(e, es),
             // Each element is coerced itself (Reference, `coerce.site.array`).
             ExprKind::Array(es) => {
@@ -369,9 +371,17 @@ impl Builder<'_, '_> {
                 Ok(())
             }),
             ExprKind::Async(a) => {
-                self.not_constant(e.span, |_| "`async` blocks are not allowed".into());
+                let what = match a.of {
+                    AsyncOf::Gen { .. } => "gen",
+                    _ => "async",
+                };
+                self.not_constant(e.span, |_| format!("`{what}` blocks are not allowed"));
                 let (is_move, owns_params) = match a.of {
                     AsyncOf::Block { is_move } => (is_move, false),
+                    AsyncOf::Gen {
+                        is_move,
+                        owns_params,
+                    } => (is_move, owns_params),
                     AsyncOf::Fn => (true, true),
                     AsyncOf::Closure => (false, true),
                 };

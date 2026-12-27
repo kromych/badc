@@ -262,3 +262,272 @@ fn main() {
 }
 -- errors
 1:1 recursion in an async fn requires boxing
+== a gen block runs as far as its values are asked for
+#![feature(gen_blocks)]
+fn main() {
+    let g = gen { yield 1u8; yield 2; println!("between"); yield 3; println!("end"); };
+    println!("made");
+    for x in g { println!("got {x}"); }
+}
+-- prints
+made
+got 1
+got 2
+between
+got 3
+end
+== an endless gen block
+#![feature(gen_blocks)]
+fn count(from: u32) -> impl Iterator<Item = u32> {
+    gen move { let mut n = from; loop { yield n; n += 1; } }
+}
+fn main() { println!("{:?}", count(5).take(4).collect::<Vec<_>>()); let mut c = count(1); println!("{:?} {:?}", c.next(), c.nth(2)); }
+-- prints
+[5, 6, 7, 8]
+Some(1) Some(4)
+== what a gen block drops
+#![feature(gen_blocks)]
+struct D(&'static str);
+impl Drop for D { fn drop(&mut self) { println!("drop {}", self.0); } }
+fn main() {
+    let outer = D("outer");
+    let mut g = gen move { let _a = D("a"); yield 1; let _b = D("b"); yield 2; drop(_a); yield 3; let _o = &outer; };
+    println!("{:?} {:?}", g.next(), g.next());
+    drop(g);
+    let mut g = gen { let _c = D("c"); yield 1; };
+    println!("{:?}", g.next()); println!("{:?}", g.next()); println!("{:?}", g.next());
+    let never = gen { let _d = D("d"); yield 1; };
+    drop(never);
+    println!("end");
+}
+-- prints
+Some(1) Some(2)
+drop b
+drop a
+drop outer
+Some(1)
+drop c
+None
+None
+end
+== a gen block over borrowed text
+#![feature(gen_blocks)]
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    gen move {
+        let mut rest = text;
+        while let Some((word, tail)) = rest.split_once(' ') { yield word; rest = tail; }
+        if !rest.is_empty() { yield rest; }
+    }
+}
+fn main() { println!("{:?}", words("a bc def").collect::<Vec<_>>()); println!("{}", words("x y z").map(|w| w.to_uppercase()).collect::<String>()); }
+-- prints
+["a", "bc", "def"]
+XYZ
+== gen blocks that contain others of their function
+#![feature(gen_blocks)]
+enum Tree { Leaf(i32), Node(Vec<Tree>) }
+impl Tree {
+    fn leaves(&self) -> Box<dyn Iterator<Item = i32> + '_> {
+        Box::new(gen move {
+            match self {
+                Tree::Leaf(n) => yield *n,
+                Tree::Node(list) => for t in list { for n in t.leaves() { yield n; } },
+            }
+        })
+    }
+}
+fn main() {
+    let t = Tree::Node(vec![Tree::Leaf(1), Tree::Node(vec![Tree::Leaf(2), Tree::Leaf(3)]), Tree::Node(vec![]), Tree::Leaf(4)]);
+    println!("{:?} {}", t.leaves().collect::<Vec<_>>(), t.leaves().sum::<i32>());
+}
+-- prints
+[1, 2, 3, 4] 10
+== what a gen block borrows and changes
+#![feature(gen_blocks)]
+fn main() {
+    let mut log = vec![];
+    let v = vec![String::from("a"), String::from("b")];
+    let g = gen { for s in &v { yield s.len(); yield s.capacity().min(1); } };
+    log.extend(g);
+    println!("{log:?} {v:?}");
+    let mut n = 0;
+    let g = gen { for i in 0..3 { n += i; yield n; } };
+    println!("{:?}", g.collect::<Vec<i32>>());
+    println!("{n}");
+}
+-- prints
+[1, 1, 1, 1] ["a", "b"]
+[0, 1, 3]
+3
+== a gen block that panics
+#![feature(gen_blocks)]
+use std::panic::{catch_unwind, AssertUnwindSafe};
+fn main() {
+    std::panic::set_hook(Box::new(|_| {}));
+    let mut g = gen { yield 1; panic!("x"); };
+    println!("{:?}", g.next());
+    println!("{}", catch_unwind(AssertUnwindSafe(|| g.next())).is_err());
+}
+-- prints
+Some(1)
+true
+== closures of iter!
+#![feature(iter_macro, yield_expr)]
+use std::iter::iter;
+fn main() {
+    let up_to = iter!(|n: u32| { for i in 0..n { yield i * i; } });
+    println!("{:?} {:?}", up_to(4).collect::<Vec<_>>(), up_to(2).collect::<Vec<_>>());
+    let base = 10;
+    let add = iter!(move |x| { yield base + x; yield base - x; });
+    println!("{:?}", add(3).collect::<Vec<i32>>());
+}
+-- prints
+[0, 1, 4, 9] [0, 1]
+[13, 7]
+== gen blocks as other values
+#![feature(gen_blocks)]
+fn main() {
+    let g = gen { yield (1, "a"); yield (2, "b"); let t = (3, "c"); yield t; };
+    let (n, s): (Vec<_>, Vec<_>) = g.unzip();
+    println!("{n:?} {s:?}");
+    fn is_send<T: Send + Unpin>(_: &T) {}
+    let h = gen { yield String::from("x"); };
+    is_send(&h);
+    let handle = std::thread::spawn(move || h.collect::<Vec<_>>());
+    println!("{:?}", handle.join().unwrap());
+}
+-- prints
+[1, 2, 3] ["a", "b", "c"]
+["x"]
+== what gen blocks capture
+#![feature(gen_blocks)]
+use std::rc::Rc;
+fn main() {
+    let shared = Rc::new(5);
+    let g = { let shared = Rc::clone(&shared); gen move { yield Rc::clone(&shared); yield shared; } };
+    println!("{}", Rc::strong_count(&shared));
+    let all: Vec<_> = g.collect();
+    println!("{} {all:?}", Rc::strong_count(&shared));
+}
+-- prints
+2
+3 [5, 5]
+== gen functions
+#![feature(gen_blocks)]
+gen fn count(n: u32) -> u32 { for i in 0..n { yield i; } }
+gen fn units() { yield; yield (); }
+struct S(Vec<u8>);
+impl S {
+    gen fn each(&self, times: usize) -> &u8 { for _ in 0..times { for x in &self.0 { yield x; } } }
+    pub gen fn own(self) -> u8 { for x in self.0 { yield x; } }
+}
+gen fn pairs<T: Clone, const N: usize>(list: [T; N]) -> (usize, T) { let mut i = 0; for x in list { yield (i, x.clone()); yield (i, x); i += 1; } }
+fn main() {
+    println!("{:?} {}", count(3).collect::<Vec<_>>(), units().count());
+    let s = S(vec![1, 2]);
+    println!("{:?}", s.each(2).collect::<Vec<_>>());
+    println!("{:?}", s.own().sum::<u8>());
+    println!("{:?}", pairs(["a", "b"]).collect::<Vec<_>>());
+    fn inner() -> usize { gen fn g() -> u8 { yield 1; yield 2; } g().count() }
+    println!("{}", inner());
+}
+-- prints
+[0, 1, 2] 2
+[1, 2, 1, 2]
+3
+[(0, "a"), (0, "a"), (1, "b"), (1, "b")]
+2
+== what gen functions drop
+#![feature(gen_blocks)]
+struct D(u8);
+impl Drop for D { fn drop(&mut self) { println!("drop {}", self.0); } }
+gen fn f(a: D, _: D, (b, c): (D, D)) -> u8 { yield b.0; let _x = c; yield a.0; }
+fn main() {
+    let mut g = f(D(1), D(2), (D(3), D(4)));
+    println!("made");
+    println!("{:?}", g.next());
+    println!("{:?}", g.next());
+    println!("{:?}", g.next());
+    println!("ended");
+    drop(g);
+    let mut g = f(D(5), D(6), (D(7), D(8)));
+    println!("{:?}", g.next());
+    drop(g);
+    println!("end");
+}
+-- prints
+made
+Some(3)
+Some(1)
+drop 4
+drop 3
+drop 2
+drop 1
+None
+ended
+Some(7)
+drop 8
+drop 7
+drop 6
+drop 5
+end
+== borrows that last over a yield
+#![feature(gen_blocks)]
+fn main() {
+    let v = vec![1];
+    let _ = gen { for x in &v { yield *x; } };
+    let _ = gen { let w = vec![1]; for x in w { yield x; } };
+    let _ = gen { let b = Box::new(1); let r = &*b; yield 1; let _ = *r; };
+    let _ = gen { let x = 1; let r = &x; let y = *r; yield y; };
+    let _ = gen { let w = vec![1]; for x in &w { yield *x; } };
+    let _ = gen { let x = 1; let r = &x; yield 1; let _ = *r; };
+    let _ = gen { let mut x = 1; let r = &mut x; yield 1; *r = 2; };
+    let _ = gen { let s = String::new(); let r = s.as_str(); yield 1; r.len(); };
+    let _ = gen move { for x in &v { yield *x; } };
+}
+gen fn f(v: Vec<u8>) -> u8 { for x in &v { yield *x; } }
+gen fn g(v: &[u8]) -> u8 { for x in v { yield *x; } }
+-- errors
+8:45 borrow may still be in use when `gen` block yields
+9:38 borrow may still be in use when `gen` block yields
+10:42 borrow may still be in use when `gen` block yields
+11:50 borrow may still be in use when `gen` block yields
+12:33 borrow may still be in use when `gen` block yields
+14:39 borrow may still be in use when `gen
+== ends of gen blocks
+#![feature(gen_blocks)]
+gen fn twice(n: i32) -> i32 { yield n; yield n; }
+fn main() {
+    let g = gen { yield 1; if true { return; } yield 2; };
+    println!("{:?}", g.collect::<Vec<i32>>());
+    let mut e = gen { if false { yield 1u8; } };
+    println!("{:?} {:?}", e.next(), e.next());
+    let nested = gen { for n in 0..3 { for g in [twice(n), twice(n + 1)] { for x in g { yield x; } } } };
+    println!("{:?}", nested.collect::<Vec<_>>());
+    let labels = gen { 'a: for i in 0.. { for j in 0..i { if i + j == 5 { break 'a; } if j == 1 { continue 'a; } yield (i, j); } } };
+    println!("{:?}", labels.collect::<Vec<_>>());
+}
+-- prints
+[1]
+None None
+[0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3]
+[(1, 0), (2, 0), (3, 0), (4, 0)]
+== what the bodies of gen blocks can have
+#![feature(gen_blocks)]
+fn send<T: Send>(_: T) {}
+fn a() { let _ = gen { yield 1; yield "a"; }; }
+fn b() { let _ = gen { yield 1; 5 }; }
+fn c() { let _ = gen { async {}.await; yield 1; }; }
+fn d() { let _ = gen { return 1; }; }
+fn e() { send(gen { let r = std::rc::Rc::new(1); yield 1; drop(r); }); }
+fn f() { send(gen { { let _r = std::rc::Rc::new(1); } yield 1; }); }
+fn g() -> impl Iterator<Item = u8> { let x = 1; gen { yield x; } }
+fn h() -> impl Iterator<Item = u8> { let x = 1; gen move { yield x; } }
+fn main() {}
+-- errors
+3:39 mismatched types
+4:33 mismatched types
+5:33 `await` is only allowed inside `async` functions and blocks
+6:* *
+7:* *
+9:49 gen block may outlive the current function, but it borrows `x`, which is owned by the current function

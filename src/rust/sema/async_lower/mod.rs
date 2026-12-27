@@ -12,12 +12,13 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::Sema;
-use super::generics::{GenericTypeId, MonoArg};
+use super::generics::GenericTypeId;
 use super::typeck::defs::Res;
 use super::typeck::ty::AdtId;
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hir::*;
+use crate::rust::types::MonoArg;
 use crate::rust::types::*;
 
 mod state;

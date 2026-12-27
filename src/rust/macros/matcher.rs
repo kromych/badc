@@ -134,7 +134,6 @@ impl Pattern {
                 step: 0,
                 last: None,
             },
-            &args,
             &mut ways,
         );
         loop {
@@ -177,7 +176,7 @@ impl Pattern {
                             Step::Separator(..) => run.note(*way, Event::Next),
                             _ => *way,
                         };
-                        run.go_on(Way { step, ..way }, &args, &mut ways);
+                        run.go_on(Way { step, ..way }, &mut ways);
                     }
                 }
                 ([], [(way, _, frag)]) => {
@@ -186,7 +185,7 @@ impl Pattern {
                     let bind = Event::Bind(way.step, start, args.mark());
                     let way = run.note(*way, bind);
                     let step = way.step + 1;
-                    run.go_on(Way { step, ..way }, &args, &mut ways);
+                    run.go_on(Way { step, ..way }, &mut ways);
                 }
                 (next, fragments) => {
                     let each = fragments.iter();
@@ -216,18 +215,18 @@ impl Run<'_> {
     }
 
     /// Adds the steps at which the next token matters that `way` leads to.
-    fn go_on(&mut self, way: Way, args: &Cursor<'_>, ways: &mut Vec<Way>) {
+    fn go_on(&mut self, way: Way, ways: &mut Vec<Way>) {
         let pattern = self.pattern;
         match pattern.steps.get(way.step) {
             Some(&Step::Start(number)) => {
                 let repeat = &pattern.repeats[number];
                 let entered = self.note(way, Event::Enter);
                 let step = repeat.body;
-                self.go_on(Way { step, ..entered }, args, ways);
+                self.go_on(Way { step, ..entered }, ways);
                 if repeat.kind != RepKind::OneOrMore {
                     let skipped = self.note(way, Event::Skip(number));
                     let step = repeat.after;
-                    self.go_on(Way { step, ..skipped }, args, ways);
+                    self.go_on(Way { step, ..skipped }, ways);
                 }
             }
             Some(&Step::End(number)) => {
@@ -239,17 +238,11 @@ impl Run<'_> {
                 } else if repeat.kind != RepKind::ZeroOrOne {
                     let again = self.note(way, Event::Next);
                     let step = repeat.body;
-                    self.go_on(Way { step, ..again }, args, ways);
+                    self.go_on(Way { step, ..again }, ways);
                 }
                 let left = self.note(way, Event::Leave(number));
                 let step = repeat.after;
-                self.go_on(Way { step, ..left }, args, ways);
-            }
-            // A visibility can be empty, also before the end.
-            Some(Step::Var(_, FragSpec::Vis)) if args.is_at_end() => {
-                let bound = self.note(way, Event::Bind(way.step, args.mark(), args.mark()));
-                let step = way.step + 1;
-                self.go_on(Way { step, ..bound }, args, ways);
+                self.go_on(Way { step, ..left }, ways);
             }
             _ => ways.push(way),
         }

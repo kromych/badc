@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use super::super::resolve::has_attr;
 use super::body::*;
 use super::borrows::Borrows;
-use super::defs::{Def, DefId};
+use super::defs::{AdtKind, Def, DefId};
 use super::extend::{FinalBorrows, Part};
 use super::ty::*;
 use crate::rust::ast::*;
@@ -37,6 +37,13 @@ impl Promoter<'_, '_, '_> {
     fn ty(&self, e: &Expr) -> Ty {
         let ty = self.out.exprs.get(&expr_key(e)).copied();
         ty.unwrap_or(self.borrows.cx.sema.tys.error)
+    }
+
+    fn is_union(&mut self, e: &Expr) -> bool {
+        let ty = self.ty(e);
+        let cx = &mut *self.borrows.cx;
+        matches!(cx.kind(ty), TyKind::Adt(id, _)
+            if cx.sema.adt_info(id).is_ok_and(|i| i.kind == AdtKind::Union))
     }
 
     /// Whether the indices in the place are constants.
@@ -134,7 +141,10 @@ impl Promoter<'_, '_, '_> {
                 let tail = block.tail.as_ref().filter(|_| block.stmts.is_empty());
                 tail.is_some_and(|e| self.is_fixed(e))
             }
-            ExprKind::Field { base, field } => !field.is_await() && self.is_fixed(base),
+            // Whether a union has a value of the type of the field is not known.
+            ExprKind::Field { base, field } => {
+                !field.is_await() && !self.is_union(base) && self.is_fixed(base)
+            }
             ExprKind::Index { base, index, .. } => {
                 matches!(self.borrows.cx.kind(self.ty(base)), TyKind::Array(..))
                     && self.is_fixed(base)
@@ -196,15 +206,7 @@ impl Promoter<'_, '_, '_> {
 
     /// Whether the value can change behind a shared reference.
     fn has_cell(&mut self, e: &Expr) -> bool {
-        if let Some(has_cell) = self.of_constant(e, |s, e| s.has_cell(e)) {
-            return has_cell;
-        }
-        let mut borrows = FinalBorrows {
-            cx: &mut *self.borrows.cx,
-            out: self.out,
-            is_static_mut: false,
-        };
-        borrows.makes_cell(e)
+        FinalBorrows::new(&mut *self.borrows.cx, self.out, self.through.clone()).makes_cell(e)
     }
 
     /// Whether dropping the value of `e` does something. That of `None` does nothing, whatever

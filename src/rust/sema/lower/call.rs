@@ -281,7 +281,7 @@ impl Lowerer<'_> {
         ) {
             (Some(_), Some(gid)) => {
                 let thin = self.reference(true, TY_UNIT);
-                let args = alloc::vec![super::super::generics::MonoArg::Type(thin)];
+                let args = alloc::vec![crate::rust::types::MonoArg::Type(thin)];
                 self.sema.adt_instance(gid, args)?
             }
             _ => TY_USIZE,

@@ -1326,19 +1326,17 @@ mod p14 { fn f<'a>(x: &'a str) -> impl Fn(u8) -> bool + use<> { move |y| x.len()
 mod p15 { use std::future::Future; fn a<'a>(x: &'a u8, y: &u8) -> impl Future<Output = &'a u8> + use<'a> { async move { let z = y; x } } }
 mod p16 { trait Cx { type R; type Tr<T>; } #[derive(Clone, Copy)] struct Tc<'t>(&'t u8); struct W<T>(u8, T); impl<'t> Cx for Tc<'t> { type R = Result<&'t u8, u8>; type Tr<T> = W<T>; } struct T1<X: Cx>(Vec<(X::R, X::Tr<X::R>)>); fn mk<T>() -> T { loop {} } fn f() { fn own<'t>(_: &'t T1<Tc<'t>>) {} let a: T1<Tc<'_>> = mk(); own(&a); } }
 mod p17 { trait Cx { type R; type Tr<T>; } #[derive(Clone, Copy)] struct Tc<'t>(&'t u8); struct W<T>(u8, T); impl<T> Drop for W<T> { fn drop(&mut self) {} } impl<'t> Cx for Tc<'t> { type R = Result<&'t u8, u8>; type Tr<T> = W<T>; } struct T1<X: Cx>(Vec<(X::R, X::Tr<X::R>)>); fn mk<T>() -> T { loop {} } fn f() { fn own<'t>(_: &'t T1<Tc<'t>>) {} let a: T1<Tc<'_>> = mk(); own(&a); } }
-mod p18 { trait Kv<'a> { type G: ?Sized; type S: Get<'a, Self::G>; } trait Get<'a, T: ?Sized> { fn n(&self) -> usize; fn g(&self, i: usize) -> Option<&'a T>; } struct B<'a, K: Kv<'a> + ?Sized>(&'a K::S); impl<'a, K: Kv<'a> + ?Sized> B<'a, K> { fn i(self) -> impl Iterator<Item = &'a K::G> { (0..self.0.n()).map(move |i| self.0.g(i).unwrap()) } } }
-mod p19 { trait Kv<'a> { type G: ?Sized; type S: Get<'a, Self::G>; } trait Get<'a, T: ?Sized> { fn n(&self) -> usize; fn g(&self, i: usize) -> Option<&'a T>; } struct B<'a, K: Kv<'a> + ?Sized>(&'a K::S); impl<'l, 'a, K: Kv<'a> + ?Sized> B<'a, K> { fn i(&self) -> impl Iterator<Item = (u8, &'a K::G)> + '_ { (0..self.0.n()).map(move |i| (1, self.0.g(i).unwrap())) } } }
-mod p20 { trait Kv<'a> { type G: ?Sized + 'static; type S: Get<'a, Self::G>; } trait Get<'a, T: ?Sized> { fn n(&self) -> usize; fn g(&self, i: usize) -> Option<&'a T>; } struct B<'a, K: Kv<'a> + ?Sized>(&'a K::S); impl<'a, K: Kv<'a> + ?Sized> B<'a, K> { fn i(self) -> impl Iterator<Item = &'a K::G> { (0..self.0.n()).map(move |i| self.0.g(i).unwrap()) } } }
-mod p21 { trait Vl<T: ?Sized> { type G: ?Sized + 'static; fn n(&self) -> usize; fn g(&self, i: usize) -> Option<&Self::G>; } trait Kv<'a> { type C: Vl<Self>; type S: Vl<Self, G = Self::G> + ?Sized; type G: ?Sized + 'static; } struct B<'a, K: Kv<'a> + ?Sized>(&'a K::S); impl<'a, K: Kv<'a> + ?Sized> B<'a, K> { fn i(self) -> impl Iterator<Item = &'a <K as Kv<'a>>::G> { (0..self.0.n()).map(move |i| self.0.g(i).unwrap()) } } }
-mod p22 { trait Vl<T: ?Sized> { type G: ?Sized + 'static; fn n(&self) -> usize; fn g(&self, i: usize) -> Option<&Self::G>; } trait Kv<'a> { type C: Vl<Self>; type S: Vl<Self, G = Self::G> + ?Sized; type G: ?Sized + 'static; } struct B<'l, 'a, K: Kv<'a> + ?Sized>(&'l K::S, &'a u8); impl<'l, 'a, K: Kv<'a> + ?Sized> B<'l, 'a, K> { fn i(&self) -> impl Iterator<Item = (u8, &'l <K as Kv<'a>>::G)> + '_ { (0..self.0.n()).map(move |i| (1, self.0.g(i).unwrap())) } } }
-mod p23 { trait Kv<'a> { type G: ?Sized + 'static; } fn f<'a, 'r, K: Kv<'a> + ?Sized>(x: &'a u8, y: &'static K::G) -> &'r K::G { y } fn w<'r, T: ?Sized>(x: &'r u8, y: &'static T) -> &'r T { y } fn g<'a, 'r, K: Kv<'a> + ?Sized>(x: &'r u8, y: &'static K::G) { w::<K::G>(x, y); } }
-mod p24 { trait Vl<T: ?Sized> { type G: ?Sized + 'static; fn g(&self) -> &Self::G; } fn f<'r, T: ?Sized, V: Vl<T>>(v: &'r V) { v.g(); let c = |i: u8| v.g(); c(1); } fn h<'r, T: ?Sized, V: Vl<T>>(v: &'r V) -> impl Fn() -> &'r V::G { move || v.g() } }
-mod p25 { trait Vl<T: ?Sized> { type G: ?Sized; fn g(&self) -> &Self::G; } fn f<'r, T: ?Sized, V: Vl<T>>(v: &'r V) { v.g(); let c = |i: u8| v.g(); c(1); } fn h<'r, T: ?Sized, V: Vl<T>>(v: &'r V) -> impl Fn() -> &'r V::G { move || v.g() } }
-mod p26 { fn st<T: 'static + ?Sized>(t: &T) {} trait Vl<T: ?Sized> { type G: ?Sized + 'static; type H: 'static; type I; fn g(&self) -> &Self::G; fn h(&self) -> Self::H; fn i(&self) -> Self::I; } fn f<T: ?Sized, V: Vl<T>>(v: &V) { st(v.g()); st(&v.h()); } fn g<T: ?Sized, V: Vl<T>>(v: &V) { st(&v.i()); } }
-mod p27 { fn st<T: 'static + ?Sized>(t: &T) {} trait Vl<'a, T: ?Sized> { type G: ?Sized + 'a; type H: 'a; fn g(&self) -> &Self::G; fn h(&self) -> Self::H; } fn f<T: ?Sized, V: Vl<'static, T>>(v: &V) { st(v.g()); st(&v.h()); } fn g<'a, T: ?Sized, V: Vl<'a, T>>(v: &V) { st(&v.h()); } }
-mod p28 { trait Kv<'a> { type S: ?Sized; fn g(s: &Self::S) -> &u8; } struct B<'a, K: Kv<'a> + ?Sized>(&'a K::S); impl<'a, K: Kv<'a> + ?Sized> B<'a, K> { fn i(self) -> impl Fn() -> &'a u8 { move || K::g(self.0) } fn j(self) -> &'a u8 { let c = || K::g(self.0); c() } fn k(self) -> impl Fn() -> &'static u8 { move || K::g(self.0) } } }
-mod p29 { fn own<'r, T>(t: &'r T) -> &'r T { t } trait Tr { type A; fn a(&self) -> &Self::A; } fn f<'a, T: Tr>(t: &'a T) -> impl Fn() -> &'a T::A + use<'a, T> { let c = move || own(t.a()); move || c() } fn g<'a, T: Tr>(t: &'a T) -> Box<dyn Fn() -> &'a T::A + 'a> { let c = move || own(t.a()); Box::new(move || c()) } }
-mod p30 { fn own<'r, T>(t: &'r T) -> &'r T { t } trait Tr { type A; fn a(&self) -> &Self::A; } fn g<'a, T: Tr>(t: &'a T) -> Box<dyn Fn() -> &'a T::A> { let c = move || own(t.a()); Box::new(move || c()) } }
+mod p18 { trait Kv<'a> { type G: ?Sized + 'static; type S: Get<'a, Self::G>; } trait Get<'a, T: ?Sized> { fn n(&self) -> usize; fn g(&self, i: usize) -> Option<&'a T>; } struct B<'a, K: Kv<'a> + ?Sized>(&'a K::S); impl<'a, K: Kv<'a> + ?Sized> B<'a, K> { fn i(self) -> impl Iterator<Item = &'a K::G> { (0..self.0.n()).map(move |i| self.0.g(i).unwrap()) } } }
+mod p19 { trait Vl<T: ?Sized> { type G: ?Sized + 'static; fn n(&self) -> usize; fn g(&self, i: usize) -> Option<&Self::G>; } trait Kv<'a> { type C: Vl<Self>; type S: Vl<Self, G = Self::G> + ?Sized; type G: ?Sized + 'static; } struct B<'a, K: Kv<'a> + ?Sized>(&'a K::S); impl<'a, K: Kv<'a> + ?Sized> B<'a, K> { fn i(self) -> impl Iterator<Item = &'a <K as Kv<'a>>::G> { (0..self.0.n()).map(move |i| self.0.g(i).unwrap()) } } }
+mod p20 { trait Vl<T: ?Sized> { type G: ?Sized + 'static; fn n(&self) -> usize; fn g(&self, i: usize) -> Option<&Self::G>; } trait Kv<'a> { type C: Vl<Self>; type S: Vl<Self, G = Self::G> + ?Sized; type G: ?Sized + 'static; } struct B<'l, 'a, K: Kv<'a> + ?Sized>(&'l K::S, &'a u8); impl<'l, 'a, K: Kv<'a> + ?Sized> B<'l, 'a, K> { fn i(&self) -> impl Iterator<Item = (u8, &'l <K as Kv<'a>>::G)> + '_ { (0..self.0.n()).map(move |i| (1, self.0.g(i).unwrap())) } } }
+mod p21 { trait Kv<'a> { type G: ?Sized + 'static; } fn f<'a, 'r, K: Kv<'a> + ?Sized>(x: &'a u8, y: &'static K::G) -> &'r K::G { y } fn w<'r, T: ?Sized>(x: &'r u8, y: &'static T) -> &'r T { y } fn g<'a, 'r, K: Kv<'a> + ?Sized>(x: &'r u8, y: &'static K::G) { w::<K::G>(x, y); } }
+mod p22 { trait Vl<T: ?Sized> { type G: ?Sized + 'static; fn g(&self) -> &Self::G; } fn f<'r, T: ?Sized, V: Vl<T>>(v: &'r V) { v.g(); let c = |i: u8| v.g(); c(1); } fn h<'r, T: ?Sized, V: Vl<T>>(v: &'r V) -> impl Fn() -> &'r V::G { move || v.g() } }
+mod p23 { trait Vl<T: ?Sized> { type G: ?Sized; fn g(&self) -> &Self::G; } fn f<'r, T: ?Sized, V: Vl<T>>(v: &'r V) { v.g(); let c = |i: u8| v.g(); c(1); } fn h<'r, T: ?Sized, V: Vl<T>>(v: &'r V) -> impl Fn() -> &'r V::G { move || v.g() } }
+mod p24 { fn st<T: 'static + ?Sized>(t: &T) {} trait Vl<T: ?Sized> { type G: ?Sized + 'static; type H: 'static; type I; fn g(&self) -> &Self::G; fn h(&self) -> Self::H; fn i(&self) -> Self::I; } fn f<T: ?Sized, V: Vl<T>>(v: &V) { st(v.g()); st(&v.h()); } fn g<T: ?Sized, V: Vl<T>>(v: &V) { st(&v.i()); } }
+mod p25 { fn st<T: 'static + ?Sized>(t: &T) {} trait Vl<'a, T: ?Sized> { type G: ?Sized + 'a; type H: 'a; fn g(&self) -> &Self::G; fn h(&self) -> Self::H; } fn f<T: ?Sized, V: Vl<'static, T>>(v: &V) { st(v.g()); st(&v.h()); } fn g<'a, T: ?Sized, V: Vl<'a, T>>(v: &V) { st(&v.h()); } }
+mod p26 { trait Kv<'a> { type S: ?Sized; fn g(s: &Self::S) -> &u8; } struct B<'a, K: Kv<'a> + ?Sized>(&'a K::S); impl<'a, K: Kv<'a> + ?Sized> B<'a, K> { fn i(self) -> impl Fn() -> &'a u8 { move || K::g(self.0) } fn j(self) -> &'a u8 { let c = || K::g(self.0); c() } fn k(self) -> impl Fn() -> &'static u8 { move || K::g(self.0) } } }
+mod p27 { fn own<'r, T>(t: &'r T) -> &'r T { t } trait Tr { type A; fn a(&self) -> &Self::A; } fn f<'a, T: Tr>(t: &'a T) -> impl Fn() -> &'a T::A + use<'a, T> { let c = move || own(t.a()); move || c() } fn g<'a, T: Tr>(t: &'a T) -> Box<dyn Fn() -> &'a T::A + 'a> { let c = move || own(t.a()); Box::new(move || c()) } }
+mod p28 { fn own<'r, T>(t: &'r T) -> &'r T { t } trait Tr { type A; fn a(&self) -> &Self::A; } fn g<'a, T: Tr>(t: &'a T) -> Box<dyn Fn() -> &'a T::A> { let c = move || own(t.a()); Box::new(move || c()) } }
 fn main() {}
 -- errors
 3:123 lifetime may not live long enough
@@ -1355,12 +1353,10 @@ fn main() {}
 15:65 hidden type for `impl Fn(u8) -> bool` captures lifetime that does not appear in bounds
 16:108 *
 18:377 `a` does not live long enough
-19:* the parameter type `K` may not live long enough
-20:* the parameter type `K` may not live long enough
-27:291 *
-28:270 lifetime may not live long enough
-29:* lifetime may not live long enough
-31:181 lifetime may not live long enough
+25:291 *
+26:270 lifetime may not live long enough
+27:308 lifetime may not live long enough
+29:181 lifetime may not live long enough
 == captures and reborrows
 #![allow(warnings)]
 mod p1 { fn hc<'x>(f: impl Fn(&'x u8) -> &'x u8, x: &'x u8) -> &'x u8 { f(x) } fn f(mut p: &'static u8) { hc(|x| p, *&mut p); } }
@@ -2102,3 +2098,108 @@ fn main() {}
 38:461 cannot assign `*x` in match guard
 41:451 cannot assign `*x` in match guard
 43:464 cannot assign `*x` in match guard
+== moves out of runs of elements
+#![allow(warnings)]
+mod p1 { fn m() { let a = [String::from("p"), String::from("q"), String::from("r")]; let [x, rest @ ..] = a; let [y, ..] = a; } }
+mod p2 { fn m() { let a = [String::from("p"), String::from("q"), String::from("r")]; let [_, rest @ ..] = a; let [y, ..] = a; println!("{y}{}", rest.len()); } }
+mod p3 { fn m() { let a = [String::from("p"), String::from("q"), String::from("r")]; let [_, rest @ ..] = a; let [_, y, _] = a; } }
+mod p4 { fn m() { let a = [String::from("p"), String::from("q"), String::from("r")]; let [rest @ .., _] = a; let [.., y] = a; println!("{y}{}", rest.len()); } }
+mod p5 { fn m() { let a = [String::from("p"), String::from("q"), String::from("r")]; let [rest @ .., _] = a; let [.., y, _] = a; } }
+mod p6 { fn m() { let mut a = [1, 2, 3, 4]; let [x, rest @ ..] = &mut a; *x = 5; rest[0] = 6; println!("{a:?}"); } }
+mod p7 { fn m() { let mut a = [1, 2, 3, 4]; let [x, rest @ ..] = &mut a; let [_, y, ..] = &mut a; rest[0] = 6; } }
+mod p8 { fn m() { let mut a = [1, 2, 3, 4]; let [_, _, rest @ ..] = &mut a; let [_, y, ..] = &mut a; rest[0] = 6; *y = 7; println!("{a:?}"); } }
+mod p9 { fn m() { let mut a = [1, 2, 3, 4, 5, 6]; let [_, m @ .., _] = &mut a; let [x, .., y] = &mut a; m[0] = 6; *x = 7; *y = 8; println!("{a:?}"); } }
+mod p10 { fn m() { let mut a = [1, 2, 3, 4, 5, 6]; let [_, m @ .., _] = &mut a; let r = &mut a[0]; m[0] = 6; *r = 7; } }
+mod p11 { fn m() { let mut a = [1, 2, 3, 4, 5, 6]; let [_, m @ .., _] = &mut a; let [_, n @ ..] = &mut a; m[0] = 6; n[0] = 7; } }
+mod p12 { fn m() { let mut a = [String::from("p"), String::from("q"), String::from("r")]; let [_, rest @ ..] = a; let z = &a[0]; } }
+mod p13 { fn m() { let mut a = [String::from("p"), String::from("q"), String::from("r")]; let [_, rest @ ..] = a; a = [const { String::new() }; 3]; println!("{a:?}{rest:?}"); } }
+mod p14 { fn m() { let a = [String::from("p"), String::from("q")]; let [_, _, rest @ ..] = a; let [x, y] = a; println!("{x}{y}{}", rest.len()); } }
+mod p15 { fn m() { let mut a = [vec![1], vec![2], vec![3], vec![4]]; if a.len() > 3 { let [_, m @ .., _] = a; println!("{m:?}"); } else { let [x, ..] = a; } let [.., w] = a; } }
+mod p16 { fn m() { let mut a = [vec![1], vec![2], vec![3], vec![4]]; if a.len() > 3 { let [_, m @ .., _] = a; println!("{m:?}"); } else { let [_, x, ..] = a; } let [.., w] = a; println!("{w:?}"); } }
+mod p17 { fn m() { let (a, b); [a, b] = [1, 2, 3]; } }
+mod p18 { fn m() { let (a, b); [a, b] = [1]; } }
+mod p19 { fn m() { let (a, b); [a, .., b] = [1, 2, 3]; println!("{a} {b}"); } }
+mod p20 { fn m() { let (a, b); [a, .., b] = [1]; } }
+mod p21 { fn f(s: [u8; 3]) { let a; [a, ..] = s; println!("{a}"); } fn m() { f([4, 5, 6]) } }
+mod p22 { fn f(s: &[u8]) { let a; [a, ..] = *s; } }
+mod p23 { fn f(s: &[u8]) { [..] = *s; } fn m() { f(&[1]) } }
+mod p24 { fn f(s: &[u8]) { let a; [a] = *s; } }
+mod p25 { fn f<const N: usize>(s: [u8; N]) { let a; [a, ..] = s; } }
+mod p26 { fn f<const N: usize>(s: [u8; N]) { [..] = s; } }
+mod p27 { fn f<const N: usize>(s: [u8; N]) { let [..] = s; } }
+mod p28 { fn m() { let (a, b); [a, .., b, ..] = [1, 2, 3]; } }
+mod p29 { fn m() { let mut a = [String::new(), String::new()]; let x; [x, _] = a; println!("{}", a[1]); drop(x); } }
+mod p30 { fn m() { let a = [String::from("p"), String::from("q")]; let x; [x, ..] = a; let [_, y] = a; println!("{x}{y}"); } }
+mod p31 { fn m() { let a = [String::from("p"), String::from("q")]; let x; [_, x] = a; let [y, _] = a; println!("{x}{y}"); let [z, ..] = a; } }
+fn main() {}
+-- errors
+2:* *
+4:* *
+6:* *
+8:91 cannot borrow `a` as mutable more than once at a time
+9:94 cannot borrow `a` as mutable more than once at a time
+10:97 cannot borrow `a` as mutable more than once at a time
+11:89 cannot borrow `a[_]` as mutable more than once at a time
+12:99 cannot borrow `a` as mutable more than once at a time
+13:124 use of partially moved value: `a`
+18:32 pattern requires 2 elements but array has 3
+19:32 pattern requires 2 elements but array has 1
+21:32 pattern requires at least 2 elements but array has 1
+23:35 refutable pattern in assignment
+25:35 refutable pattern in assignment
+26:53 cannot pattern-match on an array without a fixed length
+27:46 cannot pattern-match on an array without a fixed length
+28:50 cannot pattern-match on an array without a fixed length
+29:43 `..` can only be used once per slice pattern
+30:98 use of partially moved value: `a`
+32:* *
+== unsized structs, constants of traits, and guards
+#![allow(warnings)]
+mod p1 { struct Foo<T: ?Sized>(Box<T>, T); fn m() { let x: Foo<[u8; 1]> = Foo(Box::new([2]), [3]); let y: &Foo<[u8]> = &x; println!("{}", y.0.len()); } }
+mod p2 { struct Foo<T: ?Sized>(std::marker::PhantomData<T>, T); fn m() { let x: Foo<[u8; 1]> = Foo(std::marker::PhantomData, [3]); let y: &Foo<[u8]> = &x; println!("{}", y.1.len()); } }
+mod p3 { struct Foo<U, T: ?Sized>(U, T); fn m() { let x: Foo<u8, [u8; 1]> = Foo(1, [3]); let y: &Foo<u8, [u8]> = &x; println!("{}", y.1.len()); } }
+mod p4 { struct Foo<U, T: ?Sized>(Box<U>, T); fn f(x: &Foo<[u8; 1], [u8; 1]>) -> &Foo<[u8], [u8]> { x } }
+mod p5 { struct In<A, T: ?Sized>(A, T); struct Foo<T: ?Sized>(u8, In<u8, T>); fn m() { let x: Foo<[u8; 1]> = Foo(1, In(2, [3])); let y: &Foo<[u8]> = &x; println!("{}", y.1.1.len()); } }
+mod p6 { struct In<A: ?Sized, T: ?Sized>(Box<A>, T); struct Foo<T: ?Sized>(u8, In<T, T>); fn f(x: &Foo<[u8; 1]>) -> &Foo<[u8]> { x } }
+mod p7 { struct Foo<T: ?Sized> { a: [Box<T>; 0], t: T } fn f(x: &Foo<[u8; 1]>) -> &Foo<[u8]> { x } }
+mod p8 { struct Foo<T: ?Sized>(T); fn f(x: std::rc::Rc<Foo<[u8; 1]>>) -> std::rc::Rc<Foo<[u8]>> { x } }
+mod p9 { trait Tr { type A; } impl<T: ?Sized> Tr for T { type A = u8; } struct Foo<T: ?Sized>(<T as Tr>::A, T); fn f(x: &Foo<[u8; 1]>) -> &Foo<[u8]> { x } }
+mod p10 { trait D {} impl D for u8 {} struct Foo<T: ?Sized>(Box<T>, T); fn f(x: &Foo<u8>) -> &Foo<dyn D> { x } }
+mod p11 { trait Foo { const N: &'static str; } impl<'a> Foo for &'a () { const N: &'a str = "u"; } }
+mod p12 { trait Foo { const F: fn(&u8) -> &u8; } struct S; fn st(x: &'static u8) -> &'static u8 { x } impl Foo for S { const F: fn(&'static u8) -> &'static u8 = st; } }
+mod p13 { trait Foo<'a> { const N: &'a str; } struct S; impl<'a> Foo<'a> for S { const N: &'static str = "u"; } }
+mod p14 { trait Foo<'a> { const N: Option<&'a str>; } struct S; impl<'a, 'b> Foo<'a> for (S, &'b u8) { const N: Option<&'b str> = None; } }
+mod p15 { fn f<const N: usize>(x: [u32; N]) -> bool { match x { [1, 2] => true, _ => false } } }
+mod p16 { fn f<const N: usize>(x: &[u32; N]) -> bool { let [a] = x; true } }
+mod p17 { fn f<const N: usize>(x: [u32; N]) { let (a, b); [a, b] = x; } }
+mod p18 { trait Foo { fn foo(&self) -> [u8]; } fn foo(f: &dyn Foo) { let _ = f.foo(); } }
+mod p19 { trait Foo { fn foo(&self) -> [u8]; } fn foo(f: &dyn Foo) { f.foo(); } }
+mod p20 { trait Foo { fn foo(&self) -> [u8]; } fn foo<T: Foo>(f: T) { f.foo().len(); } }
+mod p21 { trait Foo { fn foo(&self, x: [u8]); } fn foo<T: Foo>(f: T) {} }
+mod p22 { fn m() { let x: Option<Option<String>> = Some(Some(String::new())); match x { Some(y) if let Some(ref z) = y => { let _z: &String = z; let _y: Option<String> = y; } _ => {} } } }
+mod p23 { fn m() { let x: Option<Option<String>> = Some(Some(String::from("abc"))); match x { Some(y) if let Some(ref z) = y => { drop(y); println!("{z}"); } _ => {} } } }
+mod p24 { fn m() { let x: Option<Option<String>> = Some(Some(String::from("abc"))); match x { Some(y) if let Some(ref z) = y => { println!("{z}"); } _ => {} } } }
+mod p25 { fn m() { let x: Option<Option<String>> = Some(Some(String::from("abc"))); match x { Some(y) if let Some(ref z) = y && z.len() > 1 => { drop(y); } _ => {} } } }
+mod p26 { fn m() { let x: Option<Option<u8>> = Some(Some(1)); match x { Some(y) if let Some(ref z) = y => { println!("{z}"); } _ => {} } } }
+mod p27 { fn m() { let x: Option<Option<u8>> = Some(Some(1)); match x { Some(mut y) if let Some(ref z) = y => { y = None; println!("{z}"); } _ => {} } } }
+fn main() {}
+-- errors
+2:120 mismatched types
+3:152 mismatched types
+5:83 the size for values of type `[u8]` cannot be known at compilation time
+7:130 mismatched types
+8:96 mismatched types
+10:152 mismatched types
+11:108 mismatched types
+12:* const not compatible with trait
+13:* const not compatible with trait
+15:* const not compatible with trait
+16:65 mismatched types
+17:60 mismatched types
+18:59 mismatched types
+19:* *
+20:* *
+21:* *
+23:* cannot move out of `x.0` because it is borrowed
+24:* cannot move out of `x.0` because it is borrowed
+25:* cannot move out of `x.0` because it is borrowed

@@ -12,6 +12,7 @@ use super::positions::{Nested, Part};
 use super::select::is_async_call;
 use super::ty::*;
 use crate::hash::{HashMap, HashSet};
+use crate::rust::diag::{Phase, RustError};
 
 /// A lifetime of a type, or all of those in the type that a parameter, an associated type, or
 /// an `impl Trait` type stands for.
@@ -55,6 +56,10 @@ impl<'l, L> At<'l, L> {
         At { ty, lives, depth }
     }
 }
+
+/// A type that contains itself with an associated type as argument demands something of ever
+/// longer ones. After this many rounds, only what does not follow from the rest is added.
+const SIMPLE_ROUNDS: usize = 8;
 
 /// Whether the lifetime is none of the parameters of a declaration.
 fn is_of_binder(lt: Lt) -> bool {
@@ -164,6 +169,15 @@ impl Sema {
                 let parts: Vec<&[L]> = parts.collect();
                 self.declared_relations(&known, (&args, &own, &parts), depth, is_bound, f)
             }
+            // The types in its bounds are a part of the signature that has the type.
+            TyKind::Opaque(def, index, args) => {
+                self.relations_of_parts(at, is_bound, f)?;
+                let known = self.opaque_relations(def, index)?;
+                let count = self.count_of_args(&args)?;
+                let (own, rest) = lives.split_at(lives.len() - count);
+                let parts = self.split_lives(&args, rest)?;
+                self.declared_relations(&known, (&args, own, &parts), depth, is_bound, f)
+            }
             // What the trait demands of every type that has it.
             TyKind::Dyn(d) => {
                 self.relations_of_parts(at, is_bound, f)?;
@@ -247,6 +261,59 @@ impl Sema {
             }
         }
         Ok(())
+    }
+
+    /// What the types in the bounds of an `impl Trait` type demand, in the parameters of its
+    /// function. Those of `impl Fn(T)` demand nothing: whoever calls the value has a `T`.
+    fn opaque_relations(&mut self, def: DefId, index: u32) -> Res<Relations> {
+        if let Some(known) = self.defs.opaque_relations.get(&(def, index)) {
+            return Ok(Rc::clone(known));
+        }
+        // The bounds name the type itself.
+        let known = &mut self.defs.opaque_relations;
+        known.insert((def, index), Rc::new([]));
+        let declared = self.def_lifetimes(def)?;
+        let (mut out, mut types, mut adts) = (Vec::new(), Vec::new(), Vec::new());
+        for p in &declared.opaques[index as usize].demands.preds {
+            if matches!(p.pred, Pred::Fn(_)) {
+                continue;
+            }
+            let mut rest = &p.lts[..];
+            for part in self.parts_of_pred(&p.pred)? {
+                let count = match part {
+                    Part::Lifetimes(count, _) => count,
+                    Part::Type(t, _) | Part::Result(t) => self.places(t)?.positions.len(),
+                    Part::Binder | Part::EndOfBinder => 0,
+                };
+                let (lives, after) = rest.split_at(count);
+                rest = after;
+                if let Part::Type(ty, _) | Part::Result(ty) = part {
+                    let depth = 0;
+                    self.find_related_adts(ty, &mut adts);
+                    types.push(At { ty, lives, depth });
+                }
+            }
+        }
+        self.find_relations(adts)?;
+        for at in types {
+            self.relations_at(at, &is_of_binder, &mut |found| {
+                if !out.contains(&found) {
+                    out.push(found);
+                }
+            })?;
+        }
+        let out: Relations = out.into();
+        let known = &mut self.defs.opaque_relations;
+        known.insert((def, index), Rc::clone(&out));
+        Ok(out)
+    }
+
+    fn count_of_args(&mut self, args: &[Arg]) -> Res<usize> {
+        let mut count = 0;
+        for ty in args.iter().filter_map(Arg::ty) {
+            count += self.places(ty)?.positions.len();
+        }
+        Ok(count)
     }
 
     /// What the trait demands of its parameters, and its associated type `name` of all of them.
@@ -434,15 +501,29 @@ impl Sema {
             self.defs.relations.insert(id, Rc::new([]));
         }
         let mut is_changed = !found.is_empty();
+        let mut rounds = 0;
         while is_changed {
             is_changed = false;
-            for &id in &found {
-                let new = self.relations_by_fields(id)?;
-                let old = self.defs.relations.get_mut(&id).expect("was put in");
-                if old.len() != new.len() {
-                    *old = new.into();
-                    is_changed = true;
+            rounds += 1;
+            // Those that a type has as fields come after it, and what they demand is a part of
+            // what it does.
+            for &id in found.iter().rev() {
+                let mut new = self.relations_by_fields(id)?;
+                let old = Rc::clone(&self.defs.relations[&id]);
+                if rounds > SIMPLE_ROUNDS {
+                    new = self.not_implied(new, &old);
                 }
+                if old.len() == new.len() {
+                    continue;
+                }
+                if !self.limit().allows(rounds) {
+                    let decl = self.adt_decl(id)?;
+                    let message =
+                        alloc::format!("overflow evaluating what `{}` demands", decl.name);
+                    return Err(RustError::new(Phase::Sema, decl.span, message));
+                }
+                self.defs.relations.insert(id, new.into());
+                is_changed = true;
             }
         }
         Ok(())
@@ -464,6 +545,29 @@ impl Sema {
             self.relations_at(At { ty, lives, depth }, &is_of_binder, &mut add)?;
         }
         Ok(out)
+    }
+
+    /// The relations `found` without those that are not in `old` and follow from others.
+    fn not_implied(&self, found: Vec<Relation<Lt>>, old: &[Relation<Lt>]) -> Vec<Relation<Lt>> {
+        let is_kept = |r: &&Relation<Lt>| old.contains(r) || !self.follows(r, &found);
+        found.iter().filter(is_kept).cloned().collect()
+    }
+
+    /// Whether the relation is one of an associated type that holds because all that the type
+    /// depends on outlives the lifetime.
+    fn follows(&self, of: &Relation<Lt>, known: &[Relation<Lt>]) -> bool {
+        let Longest::Alias(ty, lts) = &of.longer else {
+            return false;
+        };
+        let outlives = |longer: Longest<Lt>| {
+            let mut known = known.iter();
+            known.any(|r| (&r.longer, r.shorter) == (&longer, of.shorter))
+        };
+        let mut params = Vec::new();
+        self.tys.params_of(*ty, &mut params);
+        let is_longer =
+            |l: &Lt| *l == of.shorter || *l == Lt::Static || outlives(Longest::Lifetime(*l));
+        lts.iter().all(is_longer) && params.into_iter().all(|p| outlives(Longest::Param(p)))
     }
 
     /// The parts of `lives` that belong to each of `args`.

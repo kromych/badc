@@ -224,7 +224,10 @@ impl Lowerer<'_> {
     fn moves(&mut self, p: &HirPat) -> bool {
         let mut found = Vec::new();
         p.walk(&mut |p| {
-            if let HirPatKind::Binding { by_ref: false, .. } = p.kind {
+            if let HirPatKind::Binding {
+                by: BindBy::Value, ..
+            } = p.kind
+            {
                 found.push(p.ty);
             }
         });
@@ -422,7 +425,7 @@ impl Lowerer<'_> {
                     };
                     HirPatKind::Binding {
                         local: self.declare(var, *is_mut && !by_ref)?,
-                        by_ref: *by_ref || mode.is_some() && !is_mut,
+                        by: binds(*by_ref || mode.is_some() && !is_mut),
                         subpat,
                     }
                 }
@@ -541,7 +544,7 @@ impl Lowerer<'_> {
             (None, _) => HirRest::Absent,
             (Some(Some(b)), Some(var)) => HirRest::Named {
                 local: self.declare(var, b.is_mut && !b.by_ref)?,
-                by_ref: b.by_ref || mode.is_some() && !b.is_mut,
+                by: binds(b.by_ref || mode.is_some() && !b.is_mut),
             },
             (Some(_), _) => HirRest::Unnamed,
         };
@@ -612,5 +615,131 @@ fn literal(l: &LitPat, ty: TypeId) -> HirPatKind {
         LitPat::ByteStr(b) => HirPatKind::ByteStrLit(b.clone()),
         // The checker has rejected it.
         LitPat::Invalid(_) => HirPatKind::Wildcard,
+    }
+}
+
+fn binds(by_ref: bool) -> BindBy {
+    match by_ref {
+        true => BindBy::Ref,
+        false => BindBy::Value,
+    }
+}
+
+/// The variable of which the place `e` is a part.
+fn root_of(e: &HirExpr) -> Option<LocalId> {
+    match &e.kind {
+        HirExprKind::Local(id) => Some(*id),
+        HirExprKind::Field { base, .. }
+        | HirExprKind::UnionField { base, .. }
+        | HirExprKind::Index { base, .. } => root_of(base),
+        _ => None,
+    }
+}
+
+/// Adds the variables of which something in `e` has a reference to a part.
+fn add_borrowed(e: &HirExpr, out: &mut Vec<LocalId>) {
+    match &e.kind {
+        HirExprKind::Unary {
+            op:
+                UnaryOp::AddrOf | UnaryOp::AddrOfMut | UnaryOp::RawAddrOfConst | UnaryOp::RawAddrOfMut,
+            expr,
+        } => out.extend(root_of(expr)),
+        HirExprKind::Match(m) if m.arms.iter().any(|a| a.pat.borrows()) => {
+            out.extend(root_of(&m.scrutinee));
+        }
+        HirExprKind::Let(l) if l.pat.borrows() => out.extend(root_of(&l.scrutinee)),
+        _ => {}
+    }
+    e.each_part(&mut |part| match part {
+        HirPart::Expr(e) => add_borrowed(e, out),
+        HirPart::Block(b) => add_borrowed_in(b, out),
+        HirPart::Pat(_) => {}
+    });
+}
+
+fn add_borrowed_in(b: &HirBlock, out: &mut Vec<LocalId>) {
+    for s in &b.stmts {
+        match s {
+            HirStmt::Let {
+                pat,
+                init: Some(init),
+                ..
+            } if pat.borrows() => out.extend(root_of(init)),
+            HirStmt::LetElse(l) if l.pat.borrows() => out.extend(root_of(&l.init)),
+            _ => {}
+        }
+    }
+    b.each_part(&mut |part| match part {
+        HirPart::Expr(e) => add_borrowed(e, out),
+        HirPart::Block(b) => add_borrowed_in(b, out),
+        HirPart::Pat(_) => {}
+    });
+}
+
+/// Calls `f` for the expression and for all inside it.
+fn each_mut(part: HirPartMut<'_>, f: &mut dyn FnMut(&mut HirExpr)) {
+    match part {
+        HirPartMut::Expr(e) => {
+            f(e);
+            e.each_part_mut(&mut |part| each_mut(part, f));
+        }
+        HirPartMut::Block(b) => b.each_part_mut(&mut |part| each_mut(part, f)),
+        HirPartMut::Pat(_) => {}
+    }
+}
+
+impl Lowerer<'_> {
+    /// In a guard, a name that gets a value stands for the part that it matches (Reference,
+    /// `expr.match.guard.shared-ref`). The pattern first binds a reference for those names of
+    /// which `guard` borrows something. The result is whether there are some.
+    pub(super) fn see_parts(&mut self, pat: &mut HirPat, guard: &mut HirExpr) -> bool {
+        let mut borrowed = Vec::new();
+        add_borrowed(guard, &mut borrowed);
+        let mut names: Vec<(LocalId, Span)> = Vec::new();
+        pat.walk(&mut |p| {
+            let local = match &p.kind {
+                HirPatKind::Binding {
+                    local,
+                    by: BindBy::Value,
+                    ..
+                } => *local,
+                HirPatKind::Slice(s) => match s.rest {
+                    HirRest::Named {
+                        local,
+                        by: BindBy::Value,
+                    } => local,
+                    _ => return,
+                },
+                _ => return,
+            };
+            if borrowed.contains(&local) && names.iter().all(|n| n.0 != local) {
+                names.push((local, p.span));
+            }
+        });
+        for &(name, span) in &names {
+            let ty = self.frame().locals.0[name.0 as usize].ty;
+            let of = self.reference(false, ty);
+            let seen = self.temp("seen", of, span);
+            each_mut(HirPartMut::Expr(guard), &mut |e| {
+                if matches!(e.kind, HirExprKind::Local(id) if id == name) {
+                    *e = unary(UnaryOp::Deref, local(seen, of, e.span), ty);
+                }
+            });
+            let bind = |local: &mut LocalId, by: &mut BindBy| {
+                if *local == name {
+                    (*local, *by) = (seen, BindBy::Guarded(name));
+                }
+            };
+            pat.walk_mut(&mut |p| match &mut p.kind {
+                HirPatKind::Binding { local, by, .. } => bind(local, by),
+                HirPatKind::Slice(s) => {
+                    if let HirRest::Named { local, by } = &mut s.rest {
+                        bind(local, by);
+                    }
+                }
+                _ => {}
+            });
+        }
+        !names.is_empty()
     }
 }

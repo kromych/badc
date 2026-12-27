@@ -288,6 +288,31 @@ impl Lives {
         self.outlives(b, a);
     }
 
+    /// The lifetime among the first `count` ones that the flows from `first` on make equal to
+    /// `life`, or `life` if there is none.
+    pub fn told(&self, life: Life, first: usize, count: usize) -> Life {
+        if life.is_bound() || life.index() < count {
+            return life;
+        }
+        let reached = |ends: fn(&Flow) -> (Life, Life)| {
+            let (mut found, mut next) = (alloc::vec![life], 0);
+            while let Some(&at) = found.get(next) {
+                next += 1;
+                for (from, to) in self.flows[first..].iter().map(ends) {
+                    if from == at && !found.contains(&to) {
+                        found.push(to);
+                    }
+                }
+            }
+            found
+        };
+        let longer = reached(|f| (f.shorter, f.longer));
+        let shorter = reached(|f| (f.longer, f.shorter));
+        // Nothing has to outlive `'static`.
+        let is_same = |l: &Life| *l == Life::STATIC || l.index() < count && longer.contains(l);
+        shorter.into_iter().find(is_same).unwrap_or(life)
+    }
+
     /// A lifetime of a declaration that is no parameter.
     pub fn declared(&mut self, lt: Lt) -> Life {
         match lt {

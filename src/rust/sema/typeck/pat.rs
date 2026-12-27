@@ -13,6 +13,7 @@ use super::ty::*;
 use crate::rust::ast::*;
 use crate::rust::names;
 use crate::rust::span::Edition;
+use crate::rust::span::Span;
 use crate::rust::types::{FloatKind, IntKind};
 
 /// A variable that a pattern declares.
@@ -178,17 +179,66 @@ impl Checker<'_> {
         }
     }
 
+    /// The type of the elements of an array or a slice, and that of its rest, for a pattern or an
+    /// assignment that names `first` elements at the start and `last` ones at the end.
+    pub(super) fn elements(
+        &mut self,
+        ty: Ty,
+        (first, last): (usize, usize),
+        has_rest: bool,
+    ) -> Res<(Ty, Ty)> {
+        let count = (first + last) as i128;
+        if self.is_var(ty) && !has_rest {
+            let elem = self.fresh();
+            let array = TyKind::Array(elem, Const::Value(count));
+            let array = self.sema.tys.mk(array);
+            self.equate(ty, array)?;
+        }
+        let ty = self.known(ty)?;
+        let (elem, len) = match self.kind(ty) {
+            TyKind::Slice(t) => return Ok((t, ty)),
+            TyKind::Array(t, len) => (t, self.cx.infer.shallow_const(len)),
+            _ => {
+                let t = self.show(ty);
+                return self.err(alloc::format!("expected an array or slice, found `{t}`"));
+            }
+        };
+        let rest = match len {
+            Const::Value(n) if n == count || has_rest && n > count => Const::Value(n - count),
+            Const::Value(n) => {
+                let least = if has_rest { "at least " } else { "" };
+                let s = if count == 1 { "" } else { "s" };
+                return self.err(alloc::format!(
+                    "pattern requires {least}{count} element{s} but array has {n}"
+                ));
+            }
+            _ if has_rest => {
+                return self.err("cannot pattern-match on an array without a fixed length");
+            }
+            _ if self.cx.infer.unify_const(len, Const::Value(count)) => Const::Value(0),
+            _ => {
+                let len = self.show(ty);
+                return self.err(alloc::format!(
+                    "mismatched types: expected an array of {count} elements, found `{len}`"
+                ));
+            }
+        };
+        self.out.named_elements.add(first, last);
+        Ok((elem, self.sema.tys.mk(TyKind::Array(elem, rest))))
+    }
+
     /// The parts of a list of patterns do not contain a second `..`.
     fn one_rest(&mut self, parts: [&[Pat]; 2], list: &str) -> Res<()> {
         match parts.into_iter().flatten().find(|p| p.is_rest()) {
-            Some(p) => {
-                self.span = p.span;
-                self.err(alloc::format!(
-                    "`..` can only be used once per {list} pattern"
-                ))
-            }
+            Some(p) => self.second_rest(p.span, list),
             None => Ok(()),
         }
+    }
+
+    pub(super) fn second_rest<T>(&mut self, span: Span, list: &str) -> Res<T> {
+        self.span = span;
+        let message = alloc::format!("`..` can only be used once per {list} pattern");
+        self.err(message)
     }
 
     /// Checks `pat` against `ty`. In a `mode`, an identifier binds by reference.
@@ -279,48 +329,8 @@ impl Checker<'_> {
             PatKind::Slice(p) => {
                 self.one_rest([&p.prefix, &p.suffix], "slice")?;
                 let (ty, mode) = self.peel(key, ty, mode, None)?;
-                let count = p.prefix.len() + p.suffix.len();
-                if self.is_var(ty) && p.rest.is_none() {
-                    let elem = self.fresh();
-                    let len = Const::Value(count as i128);
-                    let array = self.sema.tys.mk(TyKind::Array(elem, len));
-                    self.equate(ty, array)?;
-                }
-                let ty = self.known(ty)?;
-                let (elem, rest) = match self.kind(ty) {
-                    TyKind::Slice(t) => (t, ty),
-                    TyKind::Array(t, len) => {
-                        let len = self.cx.infer.shallow_const(len);
-                        let rest = match len {
-                            Const::Value(n)
-                                if n == count as i128 || p.rest.is_some() && n > count as i128 =>
-                            {
-                                Const::Value(n - count as i128)
-                            }
-                            Const::Value(n) => {
-                                let least = if p.rest.is_some() { "at least " } else { "" };
-                                let s = if count == 1 { "" } else { "s" };
-                                return self.err(alloc::format!(
-                                    "pattern requires {least}{count} element{s} but array has {n}"
-                                ));
-                            }
-                            _ if p.rest.is_none() => {
-                                let n = Const::Value(count as i128);
-                                self.cx.infer.unify_const(len, n);
-                                n
-                            }
-                            _ => {
-                                let msg = "cannot pattern-match on an array without a fixed length";
-                                return self.err(msg);
-                            }
-                        };
-                        (t, self.sema.tys.mk(TyKind::Array(t, rest)))
-                    }
-                    _ => {
-                        let t = self.show(ty);
-                        return self.err(alloc::format!("expected an array or slice, found `{t}`"));
-                    }
-                };
+                let named = (p.prefix.len(), p.suffix.len());
+                let (elem, rest) = self.elements(ty, named, p.rest.is_some())?;
                 for q in &p.prefix {
                     self.pat(q, elem, mode, out)?;
                 }
@@ -473,8 +483,9 @@ impl Checker<'_> {
     /// The value that an identifier in a pattern names, unless a variable can hide it.
     fn pat_name(&mut self, name: &str) -> Res<Option<(Value, Ty)>> {
         let name = names::written(name);
-        let mut params = self.scope.generics.params.iter();
-        if params.any(|p| p.const_ty().is_some() && self.sema.tys.name(p.name) == name) {
+        let symbol = self.sema.tys.find_symbol(name);
+        let param = symbol.and_then(|s| self.scope.find_param(s));
+        if param.is_some_and(|i| self.scope.generics.params[i].const_ty().is_some()) {
             return self.err("constant parameters cannot be referenced in patterns");
         }
         // Most identifiers name nothing; the lookup needs no result type then.

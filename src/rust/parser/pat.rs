@@ -12,7 +12,7 @@ use super::expand::{CallSite, Invoked, misplaced_macro};
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hygiene::Context;
-use crate::rust::span::Span;
+use crate::rust::span::{Edition, Span};
 use crate::rust::token::{FragGroup, Kw, TokenKind};
 
 /// An element of a tuple or slice pattern.
@@ -260,6 +260,10 @@ impl<'a> Parser<'a> {
     fn parse_range_pat(&mut self, lo: Option<Expr>) -> Result<PatKind, RustError> {
         let op = self.bump();
         let inclusive = op.kind != TokenKind::DotDot;
+        if op.kind == TokenKind::DotDotDot && op.span.edition() >= Edition::E2021 {
+            let msg = "`...` range patterns are deprecated";
+            return Err(RustError::new(Phase::Parse, op.span, msg));
+        }
         let hi = if self.at_pat_head() {
             let start = self.cur().span;
             let head = self.parse_pat_head()?;

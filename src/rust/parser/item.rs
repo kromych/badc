@@ -68,6 +68,14 @@ fn hide_impl(t: &mut TypeExpr, generics: &mut Vec<GenericParam>) {
     })));
 }
 
+/// What declares fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FieldsOf {
+    /// A struct or a union.
+    Type,
+    Variant,
+}
+
 impl<'a> Parser<'a> {
     pub(super) fn parse_file(&mut self) -> Result<Contents, RustError> {
         let attrs = self.parse_inner_attrs()?;
@@ -76,6 +84,27 @@ impl<'a> Parser<'a> {
             items.append(&mut self.parse_items_or_macro()?);
         }
         Ok(Contents { attrs, items })
+    }
+
+    /// The visibility where only the syntax has one (Reference,
+    /// `items.traits.associated-visibility`, `items.enum.variant-visibility`).
+    fn expect_no_vis(&mut self) -> Result<Vis, RustError> {
+        let (start, is_written) = (self.cur().span, self.at_kw(Kw::Pub));
+        let vis = self.parse_vis()?;
+        if is_written && !self.skip_macros {
+            let span = start.merge(self.prev_span());
+            let message = "visibility qualifiers are not permitted here";
+            return Err(RustError::new(Phase::Parse, span, message));
+        }
+        Ok(vis)
+    }
+
+    /// The fields of variants are as visible as the enum.
+    fn parse_field_vis(&mut self, of: FieldsOf) -> Result<Vis, RustError> {
+        match of {
+            FieldsOf::Type => self.parse_vis(),
+            FieldsOf::Variant => self.expect_no_vis(),
+        }
     }
 
     /// Parses one item, or a macro invocation, which stands for any number of items.
@@ -265,8 +294,18 @@ impl<'a> Parser<'a> {
     }
 
     /// Skips an item, whose tokens need not form a valid one. Returns the positions of the
-    /// `macro_rules!` items with attributes in its body: `#[macro_export]` exports them.
+    /// `macro_rules!` items with attributes in it: `#[macro_export]` exports them.
     pub(super) fn skip_item(&mut self) -> Result<Vec<Mark>, RustError> {
+        let start = self.cursor.mark();
+        self.skip_to_next_item()?;
+        let end = self.cursor.mark();
+        self.cursor.reset(start);
+        let found = nested_macros(&mut self.cursor, end);
+        self.cursor.reset(end);
+        Ok(found)
+    }
+
+    fn skip_to_next_item(&mut self) -> Result<(), RustError> {
         self.parse_vis()?;
         self.eat_default();
         let is_const_value = self.at_kw(Kw::Const)
@@ -294,16 +333,11 @@ impl<'a> Parser<'a> {
             match self.cur().kind {
                 TokenKind::Semi => {
                     self.cursor.skip(1);
-                    return Ok(Vec::new());
+                    return Ok(());
                 }
                 TokenKind::LBrace if !to_semi && angles == 0 => {
-                    let start = self.cursor.mark();
                     self.cursor.skip_group();
-                    let end = self.cursor.mark();
-                    self.cursor.reset(start);
-                    let found = nested_macros(&mut self.cursor, end);
-                    self.cursor.reset(end);
-                    return Ok(found);
+                    return Ok(());
                 }
                 TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => {
                     self.cursor.skip_group();
@@ -424,11 +458,16 @@ impl<'a> Parser<'a> {
         vis: Vis,
         start: Span,
     ) -> Result<Item, RustError> {
+        let has_vis = self.cur().span != start;
         let is_default = self.eat_default();
         let outer = self.blocks.borrow().len();
         let item = self.in_item(|p| p.parse_item_kind(start));
         let blocks = self.blocks.borrow_mut().split_off(outer);
         let (mut kind, span) = item?;
+        if has_vis && matches!(kind, ItemKind::Impl(_) | ItemKind::ExternBlock(_)) {
+            let message = "visibility qualifiers are not permitted here";
+            return Err(RustError::new(Phase::Parse, start, message));
+        }
         match &mut kind {
             ItemKind::Fn(decl) => {
                 Self::check_variadic(decl, &attrs)?;
@@ -521,7 +560,7 @@ impl<'a> Parser<'a> {
                         && self.peek(2).kind == TokenKind::Kw(Kw::Trait))));
         if is_trait_start {
             let _ = self.eat_kw(Kw::Const);
-            let _ = self.eat_kw(Kw::Unsafe);
+            let is_unsafe = self.eat_kw(Kw::Unsafe);
             let _ = self.eat_kw(Kw::Const);
             let is_auto = if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "auto") {
                 self.advance();
@@ -531,6 +570,7 @@ impl<'a> Parser<'a> {
             };
             let mut decl = self.parse_trait_decl(start)?;
             decl.is_auto = is_auto;
+            decl.is_unsafe = is_unsafe;
             let span = decl.span;
             return Ok((ItemKind::Trait(Box::new(decl)), span));
         }
@@ -542,9 +582,10 @@ impl<'a> Parser<'a> {
                         && self.peek(2).kind == TokenKind::Kw(Kw::Impl))))
         {
             let c1 = self.eat_kw(Kw::Const);
-            let _ = self.eat_kw(Kw::Unsafe);
+            let is_unsafe = self.eat_kw(Kw::Unsafe);
             let c2 = self.eat_kw(Kw::Const);
-            let decl = self.parse_impl_block(c1 || c2, start)?;
+            let mut decl = self.parse_impl_block(c1 || c2, start)?;
+            decl.is_unsafe = is_unsafe;
             let span = decl.span;
             return Ok((ItemKind::Impl(Box::new(decl)), span));
         }
@@ -716,6 +757,14 @@ impl<'a> Parser<'a> {
         Ok((params, is_variadic))
     }
 
+    /// Reads the name `self` of a parameter, which only code from the same place can use.
+    fn bind_self(&mut self) -> Result<Span, RustError> {
+        let context = self.cur().context;
+        let span = self.expect_kw(Kw::SelfLower)?;
+        self.bind("self", context);
+        Ok(span)
+    }
+
     /// A parameter. The first one can be `self`. With `types_alone`, a type without a pattern is
     /// one, too.
     fn parse_param(&mut self, is_first: bool, types_alone: bool) -> Result<FnParam, RustError> {
@@ -732,7 +781,7 @@ impl<'a> Parser<'a> {
             };
             return Ok(FnParam::SelfParam {
                 by,
-                span: start.merge(self.expect_kw(Kw::SelfLower)?),
+                span: start.merge(self.bind_self()?),
             });
         }
         if is_first && self.is_typed_self_param() {
@@ -744,7 +793,7 @@ impl<'a> Parser<'a> {
                     name: String::from("self"),
                     subpat: None,
                 },
-                span: start.merge(self.expect_kw(Kw::SelfLower)?),
+                span: start.merge(self.bind_self()?),
             };
             self.expect(&TokenKind::Colon)?;
             let mut ty = self.parse_type()?;
@@ -801,6 +850,25 @@ impl<'a> Parser<'a> {
         matches!(self.peek(name).kind, Ident(_)) && self.peek(name + 1).kind == Colon
     }
 
+    /// Refuses qualifiers that a function cannot have (Reference, `items.fn.syntax`).
+    fn check_fn_qualifiers(
+        &self,
+        place: FnPlace,
+        start: Span,
+        (is_const, is_async): (bool, bool),
+    ) -> Result<(), RustError> {
+        let message = match place {
+            _ if self.skip_macros => return Ok(()),
+            _ if is_const && is_async => "functions cannot be both `const` and `async`",
+            FnPlace::Trait if is_const => "functions in traits cannot be declared const",
+            _ if is_async && start.edition() < Edition::E2018 => {
+                "`async fn` is not permitted in Rust 2015"
+            }
+            _ => return Ok(()),
+        };
+        Err(RustError::new(Phase::Parse, start, message))
+    }
+
     /// Parses a function whose item begins at `start`.
     fn parse_fn_decl(&mut self, place: FnPlace, start: Span) -> Result<FnDecl, RustError> {
         if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "final") {
@@ -813,6 +881,7 @@ impl<'a> Parser<'a> {
         } else {
             false
         };
+        self.check_fn_qualifiers(place, start, (is_const, is_async))?;
         let mut call = CallKind {
             is_unsafe: self.eat_kw(Kw::Unsafe),
             ..CallKind::default()
@@ -943,14 +1012,14 @@ impl<'a> Parser<'a> {
         let generics = self.parse_generic_params()?;
         let where_clause;
         let (kind, end) = if self.at(&TokenKind::LParen) {
-            let (fields, _) = self.parse_tuple_fields()?;
+            let (fields, _) = self.parse_tuple_fields(FieldsOf::Type)?;
             where_clause = self.parse_where_clause()?;
             let end = self.expect(&TokenKind::Semi)?;
             (StructKind::Tuple(fields), end)
         } else {
             where_clause = self.parse_where_clause()?;
             if self.at(&TokenKind::LBrace) {
-                let (fields, end) = self.parse_named_fields()?;
+                let (fields, end) = self.parse_named_fields(FieldsOf::Type)?;
                 (StructKind::Named(fields), end)
             } else {
                 let end = self.expect(&TokenKind::Semi)?;
@@ -967,13 +1036,13 @@ impl<'a> Parser<'a> {
         Ok((decl, end))
     }
 
-    fn parse_named_fields(&mut self) -> Result<(Vec<FieldDecl>, Span), RustError> {
+    fn parse_named_fields(&mut self, of: FieldsOf) -> Result<(Vec<FieldDecl>, Span), RustError> {
         self.expect(&TokenKind::LBrace)?;
         let mut fields = Vec::new();
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
             let attrs = self.parse_outer_attrs()?;
             let fstart = self.cur().span;
-            let vis = self.parse_vis()?;
+            let vis = self.parse_field_vis(of)?;
             let (name, _) = self.expect_ident()?;
             self.expect(&TokenKind::Colon)?;
             let ty = self.parse_type()?;
@@ -1003,13 +1072,16 @@ impl<'a> Parser<'a> {
         Ok((fields, end))
     }
 
-    fn parse_tuple_fields(&mut self) -> Result<(Vec<TupleFieldDecl>, Span), RustError> {
+    fn parse_tuple_fields(
+        &mut self,
+        of: FieldsOf,
+    ) -> Result<(Vec<TupleFieldDecl>, Span), RustError> {
         self.expect(&TokenKind::LParen)?;
         let mut fields = Vec::new();
         while !self.at(&TokenKind::RParen) && !self.at_eof() {
             let attrs = self.parse_outer_attrs()?;
             let fstart = self.cur().span;
-            let vis = self.parse_vis()?;
+            let vis = self.parse_field_vis(of)?;
             let ty = self.parse_type()?;
             let fend = ty.span;
             if self.is_enabled(&attrs)? {
@@ -1039,13 +1111,17 @@ impl<'a> Parser<'a> {
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
             let attrs = self.parse_outer_attrs()?;
             let vstart = self.cur().span;
+            match self.is_enabled(&attrs)? {
+                true => self.expect_no_vis()?,
+                false => self.parse_vis()?,
+            };
             let (vname, mut vend) = self.expect_ident()?;
             let kind = if self.at(&TokenKind::LBrace) {
-                let (fields, end) = self.parse_named_fields()?;
+                let (fields, end) = self.parse_named_fields(FieldsOf::Variant)?;
                 vend = end;
                 StructKind::Named(fields)
             } else if self.at(&TokenKind::LParen) {
-                let (fields, end) = self.parse_tuple_fields()?;
+                let (fields, end) = self.parse_tuple_fields(FieldsOf::Variant)?;
                 vend = end;
                 StructKind::Tuple(fields)
             } else {
@@ -1092,7 +1168,7 @@ impl<'a> Parser<'a> {
         let (name, name_span) = self.expect_ident()?;
         let generics = self.parse_generic_params()?;
         let where_clause = self.parse_where_clause()?;
-        let (fields, end) = self.parse_named_fields()?;
+        let (fields, end) = self.parse_named_fields(FieldsOf::Type)?;
         let decl = AdtDecl {
             name,
             name_span,
@@ -1266,6 +1342,7 @@ impl<'a> Parser<'a> {
             is_alias,
             message: None,
             is_auto: false,
+            is_unsafe: false,
             span: start.merge(end),
         })
     }
@@ -1276,7 +1353,7 @@ impl<'a> Parser<'a> {
         items: &mut Vec<(Vec<Attr>, TraitItem)>,
     ) -> Result<(), RustError> {
         let start = self.cur().span;
-        self.parse_vis()?;
+        self.expect_no_vis()?;
         let item = if self.eat_kw(Kw::Type) {
             let (name, _) = self.expect_ident()?;
             let generics = self.parse_generic_params()?;
@@ -1399,19 +1476,33 @@ impl<'a> Parser<'a> {
         self.expect(&TokenKind::LBrace)?;
         let _ = self.parse_inner_attrs()?;
         let mut items: Vec<Item> = Vec::new();
-        self.parse_body(&mut items, |p, attrs, items| {
-            let start = p.cur().span;
-            let vis = p.parse_vis()?;
-            items.push(p.parse_item_after_vis(attrs, vis, start)?);
-            Ok(())
-        })?;
+        let item: Element<'a, Item> = match trait_path {
+            Some(_) => |p, attrs, items| {
+                let start = p.cur().span;
+                let vis = p.expect_no_vis()?;
+                items.push(p.parse_item_after_vis(attrs, vis, start)?);
+                Ok(())
+            },
+            None => |p, attrs, items| {
+                let start = p.cur().span;
+                let vis = p.parse_vis()?;
+                items.push(p.parse_item_after_vis(attrs, vis, start)?);
+                Ok(())
+            },
+        };
+        self.parse_body(&mut items, item)?;
         for item in &mut items {
             if let ItemKind::Fn(f) = &mut item.kind {
+                if f.is_const && trait_path.is_some() {
+                    let message = "functions in trait impls cannot be declared const";
+                    return Err(RustError::new(Phase::Parse, item.span, message));
+                }
                 f.is_const |= is_const_impl;
             }
         }
         let end = self.expect(&TokenKind::RBrace)?;
         Ok(ImplBlock {
+            is_unsafe: false,
             is_negative,
             is_default: items.iter().any(|i| i.is_default),
             is_derived: false,
@@ -1660,8 +1751,9 @@ pub(super) fn move_param(index: usize, param: &mut Pat, span: Span, stmts: &mut 
             ..
         } => name.clone(),
         _ => {
+            // The pattern can bind by a mutable reference.
             let name = names::unique("", index as u32);
-            declare(variable(&name, false, span), &name);
+            declare(variable(&name, true, span), &name);
             name
         }
     };
@@ -1722,7 +1814,7 @@ fn nested_macros(c: &mut Cursor<'_>, end: Mark) -> Vec<Mark> {
     let mut found = Vec::new();
     let mut attrs = None;
     c.skip(1);
-    while c.mark() < end {
+    while c.mark() < end && !c.is_at_end() {
         let at = c.mark();
         if c.cur().kind == TokenKind::Pound && c.peek(1).kind == TokenKind::LBracket {
             attrs.get_or_insert(at);

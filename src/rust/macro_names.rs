@@ -88,7 +88,13 @@ const PRELUDE_ITEM_MACROS: &[(&str, &str, MacroKind)] = &[
 const STD_MODULES: &[(&str, &[&str])] = &[
     (
         "",
-        &["assert_matches", "debug_assert_matches", "format_args_nl"],
+        &[
+            "$assert_2015",
+            "$panic_2015",
+            "assert_matches",
+            "debug_assert_matches",
+            "format_args_nl",
+        ],
     ),
     (
         "arch",
@@ -706,8 +712,9 @@ impl MacroNames {
         let limit = match vis {
             Vis::Pub => return true,
             Vis::PubCrate => self.root(owner),
-            Vis::PubSuper => self.module(self.enclosing(owner)).parent.unwrap_or(owner),
-            Vis::Private => owner,
+            Vis::Above(levels) => (0..levels).fold(self.enclosing(owner), |m, _| {
+                self.module(m).parent.map_or(m, |p| self.enclosing(p))
+            }),
         };
         let mut cur = Some(from);
         while let Some(m) = cur {
@@ -728,12 +735,19 @@ impl MacroNames {
         path: &[String],
         kind: MacroKind,
     ) -> Option<MacroRef> {
-        let found = self.lookup(at, text, path, &mut Search::new(kind))?;
-        let rules = match found {
-            MacroRef::Std(name, MacroKind::Bang) => self.std_rules.get(name),
-            _ => None,
+        self.lookup(at, text, path, &mut Search::new(kind))
+    }
+
+    /// The macro `found` for an invocation in code of the edition `edition`: some macros of the
+    /// library have other rules before 2021.
+    pub fn with_rules(&self, found: MacroRef, edition: Edition) -> MacroRef {
+        let MacroRef::Std(name, MacroKind::Bang) = found else {
+            return found;
         };
-        Some(rules.map_or(found, |def| MacroRef::Rules(Rc::clone(def))))
+        let older = || self.std_rules.get(&format!("{}{name}_2015", names::MARK));
+        let older = (edition < Edition::E2021).then(older).flatten();
+        let rules = older.or_else(|| self.std_rules.get(name));
+        rules.map_or(found, |def| MacroRef::Rules(Rc::clone(def)))
     }
 
     /// The imports that name a macro.
@@ -908,6 +922,7 @@ impl MacroNames {
                 rest = after;
                 self.krate(at, name)?
             }
+            names::ROOT if rest.is_empty() => Scope::Module(self.root(at)),
             names::ROOT => {
                 let (name, after) = rest.split_first()?;
                 rest = after;
@@ -1175,7 +1190,7 @@ mod tests {
         names.import(
             n,
             &tree("crate::m::vec as v"),
-            Vis::Private,
+            Vis::PRIVATE,
             &TextScope::default(),
         );
         assert_eq!(found(&names, n, "v").as_deref(), Some("vec"));
@@ -1192,7 +1207,7 @@ mod tests {
             inner,
             "hidden",
             MacroRef::Rules(def("hidden")),
-            Vis::Private,
+            Vis::PRIVATE,
         );
         names.import(
             lib,
@@ -1223,7 +1238,7 @@ mod tests {
         names.import(
             app,
             &tree("same::same"),
-            Vis::Private,
+            Vis::PRIVATE,
             &TextScope::default(),
         );
         assert_eq!(found(&names, app, "same").as_deref(), Some("same"));
@@ -1246,7 +1261,7 @@ mod tests {
         names.import(
             root,
             &tree("std::prelude::v1::*"),
-            Vis::Private,
+            Vis::PRIVATE,
             &TextScope::default(),
         );
         let lib = names.crate_root("lib");
@@ -1267,7 +1282,7 @@ mod tests {
         names.import(
             root,
             &tree("core::ptr"),
-            Vis::Private,
+            Vis::PRIVATE,
             &TextScope::default(),
         );
         assert_eq!(
@@ -1277,7 +1292,7 @@ mod tests {
         names.import(
             root,
             &tree("core::arch::*"),
-            Vis::Private,
+            Vis::PRIVATE,
             &TextScope::default(),
         );
         assert_eq!(found(&names, root, "asm").as_deref(), Some("std asm"));
@@ -1295,11 +1310,11 @@ mod tests {
         names.import(
             root,
             &tree("m::shared as pick"),
-            Vis::Private,
+            Vis::PRIVATE,
             &TextScope::default(),
         );
         let block = names.block(root);
-        names.import(block, &tree("std::pin::pin as pick"), Vis::Private, &text);
+        names.import(block, &tree("std::pin::pin as pick"), Vis::PRIVATE, &text);
         assert_eq!(found(&names, root, "pick").as_deref(), Some("local"));
         assert_eq!(found(&names, block, "pick").as_deref(), Some("std pin"));
         assert_eq!(found(&names, block, "m::shared").as_deref(), Some("local"));
@@ -1339,7 +1354,7 @@ mod tests {
             find(&names, "std::fmt::Debug", MacroKind::Derive).as_deref(),
             Some("std Debug")
         );
-        names.import(app, &tree("pm::*"), Vis::Private, &TextScope::default());
+        names.import(app, &tree("pm::*"), Vis::PRIVATE, &TextScope::default());
         assert_eq!(
             find(&names, "Debug", MacroKind::Derive).as_deref(),
             Some("derive_debug")

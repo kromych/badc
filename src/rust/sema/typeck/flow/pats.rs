@@ -205,11 +205,28 @@ impl Builder<'_, '_> {
         if !self.is_on() && taken(self.cx, Access::Take, elem) == Access::Read {
             return alloc::vec![place.clone()];
         }
-        let to = self.element_of(place.typed(), elem);
-        let end = len as u64 - pat.suffix.len() as u64;
-        let elements = pat.prefix.len() as u64..end;
-        let element = |i| place.clone().step(Step::Element(i, Least(0)), to);
-        elements.map(element).collect()
+        let (start, end) = (
+            pat.prefix.len() as u64,
+            len as u64 - pat.suffix.len() as u64,
+        );
+        let to = match self.is_on() {
+            // The variable has an array, which has the lifetimes of an element.
+            true => {
+                let count = Const::Value((end - start).into());
+                let ty = self.cx.sema.tys.mk(TyKind::Array(elem, count));
+                Typed {
+                    ty,
+                    ..place.typed()
+                }
+            }
+            false => self.element_of(place.typed(), elem),
+        };
+        let others = self.out.named_elements.others(len as u64);
+        let named = (start..others.start.min(end)).chain(others.end.max(start)..end);
+        let steps = named.map(|i| Step::Element(i, Least(0)));
+        let others = (!others.is_empty()).then_some(Step::Elements(others.start, others.end));
+        let steps = steps.chain(others);
+        steps.map(|step| place.clone().step(step, to)).collect()
     }
 
     /// Names the constants of `pat`. To compare the value of the type `ty` with one says nothing
@@ -235,8 +252,8 @@ impl Builder<'_, '_> {
     pub(super) fn tests(&mut self, pat: &Pat, place: &Place, span: Span) -> Res<()> {
         let steps = place.steps.len();
         let (place, _) = self.look_through(pat, place.clone(), None, span);
-        if place.steps.len() > steps && !self.is_on() {
-            self.event(Event::Name(place.clone()), span);
+        if place.steps.len() > steps {
+            self.names_place(&place, span);
         }
         let key = pat_key(pat);
         // What reads the place by itself, by the rules for capturing discriminants and lengths.
@@ -284,8 +301,8 @@ impl Builder<'_, '_> {
         }
         for (p, part) in self.parts(pat, &place)? {
             // To look behind a reference takes the reference.
-            if matches!(pat.kind, PatKind::Ref { .. }) && !self.is_on() {
-                self.event(Event::Name(part.clone()), span);
+            if matches!(pat.kind, PatKind::Ref { .. }) {
+                self.names_place(&part, span);
             }
             self.tests(p, &part, span)?;
         }
@@ -343,6 +360,9 @@ impl Builder<'_, '_> {
                 _ => alloc::vec![place.clone()],
             };
             for place in places {
+                if let (Some(id), None, Guard::Sees(_)) = (variable, by, &self.guard) {
+                    self.seen_parts.push((id, place.clone()));
+                }
                 let value = self.matched(place, by, (pat.span, span));
                 if let (Some(id), Some(value)) = (variable, value) {
                     self.bound(id, value, pat.span);
@@ -392,6 +412,8 @@ impl Builder<'_, '_> {
             let message = match (whole, by) {
                 (Some(false), Some(false)) => continue,
                 (None, _) if is_copy(self.cx, ty) => continue,
+                // Nothing moves where nothing leads.
+                (None, None) if !self.is_reached() => continue,
                 (None, None) => "use of partially moved value",
                 (None, Some(_)) => "borrow of moved value",
                 (Some(_), None) => "cannot move out of value because it is borrowed",

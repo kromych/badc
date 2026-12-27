@@ -1,6 +1,7 @@
 //! The functions with the attribute `rustc_intrinsic`, which the compiler expands at the call.
 
 use super::super::generics::GenericTypeKind;
+use super::super::typeck::repr::OTHER_SIZE;
 use super::super::typeck::ty::{Arg, Const};
 use super::*;
 use crate::badc_codegen::ir::{AtomicRmwOp, MemOrder};
@@ -85,6 +86,10 @@ impl Lowerer<'_> {
             },
             "transmute" | "transmute_unchecked" => {
                 let v = values.remove(0);
+                // The size of a closure is known here, and not where its body is checked.
+                if name == "transmute" && types.size_of(v.ty) != types.size_of(ret) {
+                    return Err(RustError::new(Phase::Sema, span, OTHER_SIZE));
+                }
                 match (types.get(v.ty), types.get(ret)) {
                     _ if v.ty == ret => return Ok(v),
                     _ if types.is_fat_ptr(v.ty) && types.is_fat_ptr(ret) => {

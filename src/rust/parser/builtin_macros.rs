@@ -180,25 +180,20 @@ impl Parser<'_> {
         sub.expect(&TokenKind::Comma)?;
         let mut fields = Vec::new();
         loop {
-            let token = sub.bump();
-            let at = token.span;
-            match token.kind {
-                TokenKind::Ident(name) => fields.push((FieldName::Named(name), at)),
-                TokenKind::IntLit { value, .. } => {
-                    fields.push((FieldName::Index(value as u32), at));
-                }
-                // `0.1` is one token.
-                TokenKind::FloatLit { raw, .. } => {
-                    let index = |part: &str| Some((FieldName::Index(part.parse().ok()?), at));
-                    fields.extend(raw.split('.').filter_map(index));
-                }
-                other => {
-                    let found = other.to_source_string();
+            let (indexes, is_dot_last) = sub.eat_field_indexes();
+            let is_index = !indexes.is_empty();
+            let indexes = indexes.into_iter();
+            fields.extend(indexes.map(|(i, at)| (FieldName::Index(i), at)));
+            if !is_index {
+                let token = sub.bump();
+                let TokenKind::Ident(name) = token.kind else {
+                    let found = token.kind.to_source_string();
                     let message = format!("expected the name of a field, found `{found}`");
-                    return Err(RustError::new(Phase::Macro, at, message));
-                }
+                    return Err(RustError::new(Phase::Macro, token.span, message));
+                };
+                fields.push((FieldName::Named(name), token.span));
             }
-            if !sub.eat(&TokenKind::Dot) {
+            if !is_dot_last && !sub.eat(&TokenKind::Dot) {
                 break;
             }
         }

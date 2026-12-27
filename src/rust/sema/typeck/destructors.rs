@@ -31,10 +31,14 @@ impl Extra<'_> {
 }
 
 impl Sema {
-    /// The errors of the trait impl `i` if it is one of `Drop` or `Copy`.
+    /// The errors of the trait impl `i` if it is one of `Drop` or `Copy`, or a derived one of
+    /// `Eq`.
     pub(super) fn check_impl_of_language(&mut self, i: usize) -> Vec<RustError> {
         let find = |s: &mut Self| -> Res<Vec<RustError>> {
             let (lang, of) = (s.lang(), s.trait_impls[i].trait_id);
+            if s.trait_impls[i].block.is_derived && of == s.core_trait_id("cmp", "Eq") {
+                return s.check_derived_eq(i);
+            }
             if s.trait_impls[i].block.is_negative || of.is_none() {
                 return Ok(Vec::new());
             }
@@ -155,6 +159,31 @@ impl Sema {
         Ok(all.len() == args.len()
             && (0..all.len()).all(differ)
             && (0..lifetimes.len()).all(is_other))
+    }
+
+    /// Each field of a type that derives `Eq` has the trait.
+    fn check_derived_eq(&mut self, i: usize) -> Res<Vec<RustError>> {
+        let info = self.trait_impl(i)?;
+        let TyKind::Adt(id, args) = self.tys.kind(info.self_ty).clone() else {
+            return Ok(Vec::new());
+        };
+        let Some(trait_id) = self.trait_impls[i].trait_id else {
+            return Ok(Vec::new());
+        };
+        let (own, decl) = (self.adt_info(id)?, self.adt_decl(id)?);
+        let mut errors = Vec::new();
+        for (v, declared) in own.variants.iter().zip(decl.variants()) {
+            for (f, written) in v.fields.iter().zip(&declared.fields) {
+                let ty = self.tys.subst(f.ty, &args);
+                let mut cx = Cx::new(self, &info.preds);
+                cx.span = written.ty.span;
+                let args: Args = Rc::new([Arg::Ty(ty)]);
+                let goal = cx.normalize_goal(&Pred::Trait(TraitRef { trait_id, args }));
+                cx.require(goal, 0);
+                errors.extend(cx.solve().err());
+            }
+        }
+        Ok(errors)
     }
 
     fn check_copy(&mut self, i: usize) -> Res<Vec<RustError>> {

@@ -340,7 +340,10 @@ impl Sema {
         for i in 0..self.generic_types.len() {
             let gid = GenericTypeId(i as u32);
             let decl = &self.generic_types[i];
-            let (is_alias, span) = (matches!(decl.kind, GenericTypeKind::Alias(_)), decl.span);
+            let (is_alias, span) = (
+                matches!(decl.kind, GenericTypeKind::Alias { .. }),
+                decl.span,
+            );
             if !is_own(self, decl.mod_id) {
                 continue;
             }
@@ -402,6 +405,8 @@ impl Sema {
             errors.extend(self.check_bounds_of_declarations(is_own));
         }
         impls.retain(|&i| {
+            let of = &self.trait_impls[i];
+            errors.extend(self.safety_error(of.trait_id, &of.block));
             let error = self.orphan_error(i);
             let is_allowed = error.is_none();
             errors.extend(error);
@@ -409,6 +414,7 @@ impl Sema {
         });
         for i in 0..self.generic_impls.len() {
             if is_own(self, self.generic_impls[i].mod_id) {
+                errors.extend(self.safety_error(None, &self.generic_impls[i].block));
                 errors.extend(self.foreign_impl_error(i));
             }
         }
@@ -445,6 +451,13 @@ impl Sema {
                 self.found(&mut errors, own, |s| s.place_of_type(id));
             }
         }
+        for i in 0..self.generic_types.len() {
+            let decl = &self.generic_types[i];
+            if matches!(decl.kind, GenericTypeKind::Alias { .. }) && of(self, decl.mod_id) {
+                let own = self.check_alias(GenericTypeId(i as u32));
+                self.found(&mut errors, own, |s| s.generic_types[i].span);
+            }
+        }
         for i in 0..self.trait_impls.len() {
             if of(self, self.trait_impls[i].mod_id) {
                 let mut own = self.check_trait_header(i);
@@ -464,6 +477,7 @@ impl Sema {
             if of(self, self.traits[i].mod_id) {
                 let mut own = self.check_trait_declaration(TraitId(i as u32));
                 own.extend(self.trait_bound_errors(TraitId(i as u32)));
+                own.extend(self.missing_clause_errors(TraitId(i as u32)));
                 self.found(&mut errors, own, |s| s.traits[i].decl.span);
             }
         }

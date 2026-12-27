@@ -500,7 +500,7 @@ impl Solver<'_> {
     fn flow_root(&self, variable: u32) -> Option<Place> {
         let (at, _) = *self.variables[variable as usize].happens.first()?;
         match &self.flow.nodes[(at + self.graph.start) as usize].event {
-            Event::Use(place, _) | Event::End(place) | Event::Drop(place) => {
+            Event::Use(place, _) | Event::Name(place) | Event::End(place) | Event::Drop(place) => {
                 Some(Place::new(place.root, place.of))
             }
             _ => None,
@@ -701,6 +701,7 @@ impl Borrows<'_, '_> {
                     };
                     (place, happens)
                 }
+                Event::Name(place) => (place, Happens::Use),
                 Event::End(place) => (place, Happens::End),
                 Event::Drop(place) => {
                     let is_whole = place.steps.is_empty();
@@ -1138,9 +1139,11 @@ impl Borrows<'_, '_> {
 
     /// What a lifetime for which that holds is outside of the body of a closure.
     pub(super) fn end_of(&self, life: Life) -> End {
+        // Those from before the body belong to what is around it, which can be a closure, too.
+        let first = self.inside.as_ref().map_or(0, |inside| inside.first_life);
         match self.lives.origins[life.index()] {
-            Origin::Slot(slot) => End::Of(slot),
-            Origin::Outer(outer) => End::Outer(outer),
+            Origin::Slot(slot) if life.index() >= first as usize => End::Of(slot),
+            Origin::Outer(outer) if life.index() >= first as usize => End::Outer(outer),
             _ => End::Outer(life),
         }
     }
@@ -1154,33 +1157,21 @@ impl Borrows<'_, '_> {
     /// Checks that the lifetimes of the declaration outlive those that they have to, and finds
     /// what a closure demands.
     fn check_universal(&mut self, solver: &mut Solver<'_>) -> Vec<Demand> {
-        let mut demands = Vec::new();
+        let mut demands: Vec<(Life, Life, Demand)> = Vec::new();
         let own = solver.own.clone();
         let first = 0..solver.universal;
         for at in first.chain(own) {
             let life = Life::at(at as usize);
             let origin = self.lives.origins[at as usize];
-            let is_any = matches!(origin, Origin::Any(_));
-            if at == 0 || !is_any && !self.is_universal(life) {
+            if let Origin::Any(level) = origin {
+                self.check_for_all(solver, life, level);
                 continue;
             }
-            let reached = solver.reached(life);
-            let implied = match is_any {
-                true => self.implied_past(solver, life, &reached),
-                false => Vec::new(),
-            };
-            for n in reached {
+            if at == 0 || !self.is_universal(life) {
+                continue;
+            }
+            for n in solver.reached(life) {
                 let other = solver.life(n);
-                if let Origin::Any(level) = origin {
-                    let is_outside = match self.lives.origins[other.index()] {
-                        Origin::Open(of) => of < level,
-                        _ => other != life,
-                    };
-                    if is_outside && !implied.contains(&n) && !self.is_known(life, other) {
-                        self.not_general(solver, life, other);
-                    }
-                    continue;
-                }
                 if other == life || !self.is_universal(other) {
                     continue;
                 }
@@ -1202,27 +1193,95 @@ impl Borrows<'_, '_> {
                             id.into_iter().for_each(|id| self.escapes_body(id, span));
                             continue;
                         }
-                        demands.push(Demand {
+                        let demand = Demand {
                             longer,
                             shorter,
                             span,
                             is_returned: why == Why::Returned,
-                        });
+                        };
+                        demands.push((life, other, demand));
                     }
                 }
             }
         }
+        let mut demands = self.without_implied(demands);
         demands.sort_unstable();
         demands.dedup();
         demands
     }
 
-    /// What `life` outlives because something that it has to outlive, which is in `reached`, is
-    /// known to outlive others, and so on.
-    fn implied_past(&self, solver: &mut Solver<'_>, life: Life, reached: &[u32]) -> Vec<u32> {
+    /// Leaves out each demand on the signature that follows from those that are left and from
+    /// what is known. A result would seem to depend on more parameters otherwise. Whoever makes
+    /// the closure meets the others, which its calls have nothing to do with.
+    fn without_implied(&self, demands: Vec<(Life, Life, Demand)>) -> Vec<Demand> {
+        let mut left: HashMap<Life, Vec<Life>> = HashMap::default();
+        for &(longer, shorter, _) in &demands {
+            left.entry(longer).or_default().push(shorter);
+        }
+        let mut out = Vec::with_capacity(demands.len());
+        for (longer, shorter, demand) in demands {
+            let is_of_call = [demand.longer, demand.shorter]
+                .iter()
+                .any(End::is_of_signature);
+            if !is_of_call || !self.follows(&left, longer, shorter) {
+                out.push(demand);
+            } else if let Some(own) = left.get_mut(&longer) {
+                own.retain(|l| *l != shorter);
+            }
+        }
+        out
+    }
+
+    /// Whether what is known and the demands `left`, apart from this one, tell that `longer`
+    /// outlives `shorter`.
+    fn follows(&self, left: &HashMap<Life, Vec<Life>>, longer: Life, shorter: Life) -> bool {
+        let mut seen = alloc::vec![longer];
+        let mut next = 0;
+        while let Some(&at) = seen.get(next) {
+            next += 1;
+            let demanded = left.get(&at).into_iter().flatten();
+            let known = self.outlived.get(&at).into_iter().flatten();
+            for &to in demanded.chain(known) {
+                if (at, to) == (longer, shorter) {
+                    continue;
+                }
+                if to == shorter || to == Life::STATIC {
+                    return true;
+                }
+                if !seen.contains(&to) {
+                    seen.push(to);
+                }
+            }
+        }
+        false
+    }
+
+    /// Checks that whatever `life` stands for, a lifetime of a binder of this level, outlives
+    /// what it has to.
+    fn check_for_all(&mut self, solver: &mut Solver<'_>, life: Life, level: u32) {
+        let is_met = |s: &Self, other: Life| match s.lives.origins[other.index()] {
+            // It can depend on the lifetime of the binder.
+            Origin::Open(of) if of >= level => true,
+            _ => s.is_known(life, other),
+        };
+        let reached = solver.reached(life).into_iter();
+        let (met, unmet): (Vec<u32>, Vec<u32>) =
+            reached.partition(|&n| is_met(self, solver.life(n)));
+        if unmet.is_empty() {
+            return;
+        }
+        let implied = self.implied_past(solver, life, &met);
+        for n in unmet.into_iter().filter(|n| !implied.contains(n)) {
+            self.not_general(solver, life, solver.life(n));
+        }
+    }
+
+    /// What `life` outlives because something in `met`, which it does outlive, is known to
+    /// outlive others, and what those have to outlive, and so on.
+    fn implied_past(&self, solver: &mut Solver<'_>, life: Life, met: &[u32]) -> Vec<u32> {
         let mut implied: Vec<u32> = Vec::new();
         loop {
-            let from = reached.iter().chain(&implied);
+            let from = met.iter().chain(&implied);
             let known = from.map(|&n| self.outlived.get(&solver.life(n)));
             let mut known: Vec<Life> = known.flatten().flatten().copied().collect();
             let mut next = 0;

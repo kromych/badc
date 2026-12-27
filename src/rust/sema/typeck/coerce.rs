@@ -6,6 +6,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::super::TraitId;
+use super::super::adt::DeclaredVariant;
 use super::body::{Checker, Expect, Key, expr_key};
 use super::defs::*;
 use super::infer::VarKind;
@@ -261,12 +262,19 @@ impl Cx<'_> {
                 ty = last;
                 continue;
             }
+            // To find the type can take that the struct has a size, when it is behind a pointer.
+            if self.open_tails.contains(&last) {
+                self.reached = 0;
+                return Ok(Tail::Sized);
+            }
             // The declaration of the struct answers for what the projection requires.
+            self.open_tails.push(last);
             let known = self.probe(|s| {
                 let ty = s.normalize(last);
                 let ty = s.resolve(ty);
                 (!s.sema.tys.has(ty, HAS_VAR)).then_some(ty)
             });
+            self.open_tails.pop();
             match known {
                 Some(last) => ty = last,
                 None => return Ok(Tail::Sized),
@@ -323,26 +331,27 @@ impl Cx<'_> {
         }
     }
 
-    /// `S<.., T, ..>: Unsize<S<.., U, ..>>` if the last field makes that step.
+    /// `S<.., T, ..>: Unsize<S<.., U, ..>>` if the last field makes that step and no other one
+    /// has a type with `T` (Reference, `coerce.unsized.composite`).
     fn unsize_tail(&mut self, id: AdtId, from: &[Arg], to: &[Arg]) -> bool {
         let Ok(info) = self.sema.adt_info(id) else {
             return false;
         };
-        let tail = match (&info.variants[..], info.kind) {
-            ([v], AdtKind::Struct) => v.fields.last(),
+        let fields = match (&info.variants[..], info.kind) {
+            ([v], AdtKind::Struct) => v.fields.split_last(),
             _ => None,
         };
-        let Some(tail) = tail.map(|f| f.ty) else {
+        let Some((tail, others)) = fields.map(|(last, others)| (last.ty, others)) else {
             return false;
         };
-        let mut in_tail = Vec::new();
+        let (mut in_tail, mut in_others) = (Vec::new(), Vec::new());
         self.sema.tys.params_of(tail, &mut in_tail);
-        for (i, pair) in from.iter().zip(to).enumerate() {
-            let (a, b) = pair;
-            let same = [*a];
-            if !in_tail.contains(&(i as u32))
-                && !self.infer.unify_args(&mut self.sema.tys, &same, &[*b])
-            {
+        for field in others {
+            self.sema.tys.params_of(field.ty, &mut in_others);
+        }
+        for (i, (a, b)) in (0..).zip(from.iter().zip(to)) {
+            let can_differ = in_tail.contains(&i) && !in_others.contains(&i);
+            if !can_differ && !self.infer.unify_args(&mut self.sema.tys, &[*a], &[*b]) {
                 return false;
             }
         }
@@ -730,6 +739,19 @@ impl Checker<'_> {
         (found == Some(id)).then(|| self.sema.tys.mk(TyKind::Float(FloatKind::F64)))
     }
 
+    /// Whether a cast can turn values of the type into numbers (Reference,
+    /// `items.enum.discriminant.coercion.fieldless`).
+    fn is_number(&mut self, id: AdtId) -> bool {
+        let (Ok(info), Ok(decl)) = (self.sema.adt_info(id), self.sema.adt_decl(id)) else {
+            return false;
+        };
+        let is_open =
+            |v: &DeclaredVariant<'_>| v.discriminant.is_some() && v.ctor != CtorKind::Unit;
+        info.kind == AdtKind::Enum
+            && info.variants.iter().all(|v| v.fields.is_empty())
+            && !decl.variants().iter().any(is_open)
+    }
+
     fn cast_by_kind(&mut self, from: Ty, to: Ty) -> Res<bool> {
         use TyKind::*;
         let from = self.float_of_library(from).unwrap_or(from);
@@ -743,9 +765,15 @@ impl Checker<'_> {
                 let u8_ty = self.sema.tys.int(IntKind::U8);
                 self.unify(from, u8_ty)
             }
-            (Adt(id, _), Int(_)) => self.sema.adt_info(id).is_ok_and(|a| {
-                a.kind == AdtKind::Enum && a.variants.iter().all(|v| v.fields.is_empty())
-            }),
+            (Adt(id, _), Int(_)) if self.is_number(id) => {
+                if super::capture::has_destructor(&mut self.cx, from) {
+                    let (from, to) = (self.show(from), self.show(to));
+                    return self.err(format!(
+                        "cannot cast enum `{from}` into integer `{to}` because it implements `Drop`"
+                    ));
+                }
+                true
+            }
             (Ptr(_, a), Ptr(_, b)) if self.is_var(b) => {
                 self.unify(a, b);
                 true
@@ -782,9 +810,7 @@ impl Checker<'_> {
         let mut is_basic = |kind: &TyKind| match kind {
             Int(_) | Float(_) | Bool | Char | Ptr(..) | FnPtr(_) | FnDef(..) => true,
             Var(_) => true,
-            Adt(id, _) => self.sema.adt_info(*id).is_ok_and(|a| {
-                a.kind == AdtKind::Enum && a.variants.iter().all(|v| v.fields.is_empty())
-            }),
+            Adt(id, _) => self.is_number(*id),
             _ => false,
         };
         let is_from_basic = is_basic(&a);
@@ -821,6 +847,7 @@ impl Checker<'_> {
                 "cannot cast thin pointer `{shown_from}` to wide pointer `{shown_to}`"
             ));
         }
+        let (end_a, end_b) = (self.normalize(end_a), self.normalize(end_b));
         let is_same = match (self.kind(end_a), self.kind(end_b)) {
             _ if (tail_a, tail_b) == (Tail::Elements, Tail::Elements) => true,
             (TyKind::Dyn(a), TyKind::Dyn(b)) => {
@@ -834,7 +861,9 @@ impl Checker<'_> {
                 let (one, other) = (self.sema.tys.mk(one), self.sema.tys.mk(other));
                 if !self.unify(one, other) {
                     false
-                } else if let Some(&auto) = self.added_auto(end_a, &a, &b).first() {
+                } else if b.principal != Principal::None
+                    && let Some(&auto) = self.added_auto(end_a, &a, &b).first()
+                {
                     let name = &self.sema.traits[auto.0 as usize].decl.name;
                     let message =
                         format!("cannot add auto trait `{name}` to dyn bound via pointer cast");

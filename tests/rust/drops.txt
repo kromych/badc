@@ -889,3 +889,46 @@ mod more {
 20
   drop t26
   next
+== a part of a large array that moves
+struct Loud(u32);
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        if self.0 % 1000 == 0 {
+            println!("{}", self.0);
+        }
+    }
+}
+
+type Large = [Loud; 3000];
+
+fn numbers() -> Box<Large> {
+    let all: Vec<Loud> = (0..3000).map(Loud).collect();
+    all.into_boxed_slice().try_into().ok().unwrap()
+}
+
+fn first(all: Large) -> Loud {
+    let [first, ..] = all;
+    first
+}
+
+fn rest(all: Large) -> usize {
+    let [_, rest @ .., _] = all;
+    println!("now");
+    rest.len()
+}
+
+fn main() {
+    println!("first {}", first(*numbers()).0);
+    println!("rest {}", rest(*numbers()));
+}
+-- prints
+1000
+2000
+first 0
+0
+now
+1000
+2000
+0
+rest 2998

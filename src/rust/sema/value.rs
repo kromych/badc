@@ -6,6 +6,9 @@ use super::typeck::defs::Res;
 use super::typeck::ty::TyKind;
 use super::*;
 
+/// The statics on the way to a part of a pattern, each of which refers to the next.
+const MAX_STATICS: usize = 128;
+
 /// The value of a constant of a type that goes with it.
 #[derive(Debug, Clone)]
 pub(crate) enum ConstVal {
@@ -166,6 +169,7 @@ impl Sema {
     pub(crate) fn const_pat(&mut self, value: &ConstVal, ty: TypeId, span: Span) -> Res<HirPat> {
         let adts = RefCell::default();
         let data = value.data(&self.types, ty);
+        let data = self.with_statics(data, 0);
         let found = self.pat_at((&data, 0), ty, span, &adts)?;
         for ty in adts.into_inner() {
             if !self.is_structural(ty) {
@@ -175,6 +179,84 @@ impl Sema {
             }
         }
         Ok(found)
+    }
+
+    /// The data with the values of the statics that it refers to and that cannot change (Reference,
+    /// `patterns.const.immutable`) in the place of their addresses.
+    fn with_statics(&mut self, data: Data, depth: usize) -> Data {
+        let Data { bytes, relocs } = data;
+        // A static can refer to itself. No pattern has an end then.
+        if depth > MAX_STATICS {
+            return Data { bytes, relocs };
+        }
+        let relocs = relocs.into_iter().map(|r| match r {
+            HirReloc::Global {
+                offset,
+                target,
+                addend: 0,
+            } => match self.fixed_value(target) {
+                Some((value, align)) => {
+                    let Data { bytes, relocs } = self.with_statics(value, depth + 1);
+                    HirReloc::Bytes {
+                        offset,
+                        bytes: Rc::new(bytes),
+                        align,
+                        addend: 0,
+                        mutable: false,
+                        sub_relocs: Rc::new(relocs),
+                    }
+                }
+                None => r,
+            },
+            HirReloc::Bytes {
+                offset,
+                bytes,
+                align,
+                addend,
+                mutable,
+                sub_relocs,
+            } if !sub_relocs.is_empty() => {
+                let behind = Data {
+                    bytes: bytes.to_vec(),
+                    relocs: sub_relocs.to_vec(),
+                };
+                let sub_relocs = Rc::new(self.with_statics(behind, depth + 1).relocs);
+                HirReloc::Bytes {
+                    offset,
+                    bytes,
+                    align,
+                    addend,
+                    mutable,
+                    sub_relocs,
+                }
+            }
+            other => other,
+        });
+        let relocs = relocs.collect();
+        Data { bytes, relocs }
+    }
+
+    /// The value of a static and its alignment, if nothing can change it.
+    fn fixed_value(&mut self, id: GlobalId) -> Option<(Data, usize)> {
+        self.initialize(id).ok()?;
+        let global = &self.globals[id.0 as usize];
+        let ty = global.ty;
+        if global.is_mut || self.types.has_interior_mutability(ty) {
+            return None;
+        }
+        let align = self.types.align_of(ty).max(1) as usize;
+        let data = match global.init()? {
+            HirGlobalInit::Missing => return None,
+            HirGlobalInit::Zero => Data {
+                bytes: alloc::vec![0; self.types.size_of(ty) as usize],
+                relocs: Vec::new(),
+            },
+            HirGlobalInit::Bytes { bytes, relocs } => Data {
+                bytes: bytes.clone(),
+                relocs: relocs.clone(),
+            },
+        };
+        Some((data, align))
     }
 
     /// Whether the struct or enum compares its values part by part: `PartialEq` is derived for it,
@@ -273,6 +355,8 @@ impl Sema {
                 let (bytes, relocs) = match (data.behind(at), unsized_len) {
                     (Some(found), _) => found,
                     (None, Some(0)) => (&[][..], &[][..]),
+                    // An address without a value behind it, such as that of `&()`.
+                    (None, _) if types.size_of(*inner) == 0 => (&[][..], &[][..]),
                     (None, _) => return Err(unfit()),
                 };
                 match (types.get(*inner), unsized_len) {

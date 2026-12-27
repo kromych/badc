@@ -152,7 +152,7 @@ impl Lowerer<'_> {
 
     /// The value of `e` for a place, which can live like the variables of a `let`.
     pub(super) fn extended_value(&self, e: &Expr, value: HirExpr) -> HirExpr {
-        if !self.extended.contains(&expr_key(e)) {
+        if value.ty == TY_NEVER || !self.extended.contains(&expr_key(e)) {
             return value;
         }
         let (ty, span) = (value.ty, value.span);

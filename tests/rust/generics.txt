@@ -200,3 +200,38 @@ fn main() {
 "x"
 Ready(55)
 true
+== goals that wait for the length of an array
+trait Name {
+    fn name(&self) -> &'static str;
+}
+
+impl Name for [i32; 4] {
+    fn name(&self) -> &'static str {
+        "four"
+    }
+}
+
+impl Name for [i64; 8] {
+    fn name(&self) -> &'static str {
+        "eight"
+    }
+}
+
+fn zeros<T, const N: usize>() -> [T; N]
+where
+    [T; N]: Default,
+{
+    Default::default()
+}
+
+fn main() {
+    let a = zeros();
+    println!("{}", Name::name(&a));
+    let _: [_; 4] = a;
+    let b = zeros();
+    let _: [_; 8] = b;
+    println!("{}", Name::name(&b));
+}
+-- prints
+four
+eight

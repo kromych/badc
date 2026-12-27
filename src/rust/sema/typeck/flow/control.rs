@@ -7,7 +7,7 @@ use super::super::body::*;
 use super::super::defs::Res;
 use super::super::ty::Ty;
 use super::scopes::Kind;
-use super::values::Until;
+use super::values::{Guarded, Until};
 use super::*;
 use crate::rust::ast::*;
 use crate::rust::span::Edition;
@@ -334,12 +334,17 @@ impl Builder<'_, '_> {
                 let examined = self.examined.take();
                 let places = examined.as_deref().unwrap_or_default();
                 let protected = self.protect(places, During::Guard, scrutinee.span);
+                let parts = core::mem::take(&mut self.seen_parts);
                 let seen = self.enter_guard(&a.pat, &place, scrutinee.span)?;
+                let parts = core::mem::replace(&mut self.seen_parts, parts);
                 self.protects(&protected);
                 let outer = self.guarded.len();
                 if self.is_on() {
-                    let own = self.variables(&a.pat);
-                    self.guarded.extend(own.iter().map(|v| v.0));
+                    for (id, _) in self.variables(&a.pat) {
+                        let own = parts.iter().filter(|(of, _)| *of == id);
+                        let parts = own.map(|(_, part)| part.clone()).collect();
+                        self.guarded.push(Guarded { id, parts });
+                    }
                 }
                 let at = self.condition(g)?;
                 self.guarded.truncate(outer);

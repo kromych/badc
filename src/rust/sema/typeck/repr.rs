@@ -22,6 +22,13 @@ pub(super) struct Extent {
     pub has_size: bool,
 }
 
+impl Extent {
+    /// Whether nothing shows that the type is a part of another one.
+    pub fn is_trivial(self) -> bool {
+        self.align == 1 && !self.has_size
+    }
+}
+
 /// A part of a type.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Part {
@@ -32,7 +39,163 @@ struct Part {
     is_absent: bool,
 }
 
+/// What is known of the size of a type for all arguments of the item around it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Size {
+    Is(u64),
+    /// It is a pointer to something that ends in the type `tail`, which can have a size or not.
+    Pointer {
+        tail: Ty,
+        can_be_null: bool,
+    },
+    Depends,
+    /// Something decides that is not complete here, such as a closure of the body.
+    Later,
+}
+
+pub(crate) const OTHER_SIZE: &str =
+    "cannot transmute between types of different sizes, or dependently-sized types";
+
+impl Size {
+    /// Whether nothing speaks against the sizes being the same.
+    pub fn can_be(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Later, _) | (_, Self::Later) => true,
+            (Self::Pointer { tail: a, .. }, Self::Pointer { tail: b, .. }) => a == b,
+            (Self::Is(a), Self::Is(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
 impl Cx<'_> {
+    pub(super) fn size(&mut self, ty: Ty) -> Size {
+        self.size_inside(ty, 0)
+    }
+
+    /// The same for a type that is inside of `depth` others.
+    fn size_inside(&mut self, ty: Ty, depth: usize) -> Size {
+        const DEPENDS: u8 = HAS_PARAM | HAS_PROJ;
+        // A type that contains itself is an error of its own.
+        if !self.limit().allows(depth) {
+            return Size::Depends;
+        }
+        let ty = self.normalize(ty);
+        if self.sema.tys.has(ty, HAS_LOCAL | HAS_OPAQUE | HAS_VAR) {
+            return Size::Later;
+        }
+        let is_open = self.sema.tys.has(ty, DEPENDS);
+        match self.kind(ty) {
+            TyKind::Ref(_, to) if is_open => return self.size_of_pointer(to, false),
+            TyKind::Ptr(_, to) if is_open => return self.size_of_pointer(to, true),
+            TyKind::FnPtr(_) if is_open => return self.pointers(1),
+            TyKind::Adt(id, args) if is_open => {
+                if let Some(pointer) = self.only_pointer(id, &args, depth) {
+                    return pointer;
+                }
+            }
+            _ => {}
+        }
+        if is_open && self.has_dependent_part(ty) {
+            return Size::Depends;
+        }
+        // The arguments have no part in the size, so that any will do.
+        let mut params = Vec::new();
+        self.sema.tys.params_of(ty, &mut params);
+        let count = params.iter().max().map_or(0, |i| i + 1);
+        let unit = Arg::Ty(self.sema.tys.unit);
+        let any = alloc::vec![unit; count as usize];
+        let ty = self.sema.tys.subst(ty, &any);
+        match self.sema.type_id_of(ty) {
+            Ok(id) => Size::Is(self.sema.types.size_of(id)),
+            Err(_) => Size::Later,
+        }
+    }
+
+    fn pointers(&self, count: u64) -> Size {
+        Size::Is(count * self.sema.types.size_of(TY_USIZE))
+    }
+
+    fn size_of_pointer(&mut self, to: Ty, can_be_null: bool) -> Size {
+        let Some(tail) = self.unsized_part(to) else {
+            return self.pointers(1);
+        };
+        match self.kind(tail) {
+            TyKind::Slice(_) | TyKind::Str | TyKind::Dyn(_) => self.pointers(2),
+            TyKind::Adt(..) => self.pointers(1),
+            _ => Size::Pointer { tail, can_be_null },
+        }
+    }
+
+    /// The size of a struct that has nothing but a pointer of which the size is not known, or of
+    /// an enum with a variant for null besides it.
+    fn only_pointer(&mut self, id: AdtId, args: &Args, depth: usize) -> Option<Size> {
+        let info = self.sema.adt_info(id).ok()?;
+        let is_enum = info.kind == AdtKind::Enum;
+        if info.variants.len() > 2 || !is_enum && info.kind != AdtKind::Struct {
+            return None;
+        }
+        let mut found = None;
+        for field in info.variants.iter().flat_map(|v| &v.fields) {
+            let ty = self.sema.tys.subst(field.ty, args);
+            if self.extent(ty).is_some_and(|e| e.is_trivial()) {
+                continue;
+            }
+            match self.size_inside(ty, depth + 1) {
+                Size::Pointer { tail, can_be_null } if found.is_none() => {
+                    found = Some((tail, can_be_null));
+                }
+                _ => return None,
+            }
+        }
+        let (tail, can_be_null) = found?;
+        let first = self.sema.adt_decl(id).ok()?.repr.first_value;
+        let can_be_null = can_be_null && first.unwrap_or(0) == 0;
+        match info.variants.len() {
+            1 => Some(Size::Pointer { tail, can_be_null }),
+            _ => (!can_be_null).then_some(Size::Pointer {
+                tail,
+                can_be_null: true,
+            }),
+        }
+    }
+
+    /// Whether an argument of the item around the type decides how a part of it looks.
+    fn has_dependent_part(&mut self, ty: Ty) -> bool {
+        let mut seen = HashSet::default();
+        let mut parts = alloc::vec![ty];
+        while let Some(ty) = parts.pop() {
+            let ty = self.normalize(ty);
+            if !seen.insert(ty) {
+                continue;
+            }
+            if seen.len() > MAX_PARTS {
+                return true;
+            }
+            match self.kind(ty) {
+                TyKind::Param(..) | TyKind::Proj(..) | TyKind::Opaque(..) => return true,
+                TyKind::Array(ty, len) => {
+                    if !matches!(len, Const::Value(_)) {
+                        return true;
+                    }
+                    parts.push(ty);
+                }
+                TyKind::Slice(ty) => parts.push(ty),
+                TyKind::Tuple(ts) => parts.extend(ts.iter()),
+                TyKind::Adt(id, args) => {
+                    let Ok(info) = self.sema.adt_info(id) else {
+                        continue;
+                    };
+                    for f in info.variants.iter().flat_map(|v| &v.fields) {
+                        parts.push(self.sema.tys.subst(f.ty, &args));
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
     /// The extent of a type, unless it depends on the arguments of the item or on the value.
     pub(super) fn extent(&mut self, ty: Ty) -> Option<Extent> {
         let mut out = Extent {
@@ -256,10 +419,7 @@ impl Sema {
             ));
         };
         let mut cx = Cx::new(self, preds);
-        let mut has_layout = |ty| {
-            let extent = cx.extent(ty);
-            extent.is_none_or(|e| e.has_size || e.align > 1)
-        };
+        let mut has_layout = |ty| !cx.extent(ty).is_some_and(Extent::is_trivial);
         let count = variant.fields.iter().filter(|f| has_layout(f.ty)).count();
         (count > 1).then(|| {
             alloc::format!(

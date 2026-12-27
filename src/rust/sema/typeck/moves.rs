@@ -162,8 +162,13 @@ pub(super) fn check(cx: &mut Cx<'_>, out: &BodyTypes, flow: &Flow) -> Vec<RustEr
             let mut state = state.clone();
             match &flow.nodes[i].event {
                 Event::Capture(id) => c.check_named(*id, &state),
-                // To find the place takes the pointers that lead there.
-                Event::Name(place) => c.check_base(place, flow.nodes[i].span, &state),
+                // To find the place takes the last pointer that leads there, which takes those
+                // before it.
+                Event::Name(place) => {
+                    if let Some(pointer) = place.pointer() {
+                        c.check_pointer(&pointer, flow.nodes[i].span, &state);
+                    }
+                }
                 _ => {}
             }
             for (place, access) in uses.at(i) {
@@ -230,7 +235,7 @@ impl Check<'_, '_> {
     fn own_steps(&self, place: &Place) -> usize {
         let is_own = |i: usize| match place.steps[i].0 {
             Step::Deref => matches!(self.cx.kind(place.before(i)), TyKind::Adt(..)),
-            Step::Field(_) | Step::Variant(_) | Step::Element(..) => true,
+            Step::Field(_) | Step::Variant(_) | Step::Element(..) | Step::Elements(..) => true,
             Step::Overlap(_) | Step::Index | Step::FromEnd(..) | Step::Rest { .. } => false,
         };
         let count = place.steps.len();
@@ -490,6 +495,15 @@ impl Check<'_, '_> {
         self.error(span, message);
     }
 
+    /// Checks that `place`, through which something looks for a part, has a value. Other parts of
+    /// it can have moved.
+    fn check_pointer(&mut self, place: &Place, span: Span, state: &State) {
+        let found = self.find(place);
+        if !found.is_some_and(|(path, steps)| steps.is_empty() && state.has_value(path)) {
+            self.check_value(place, Access::Read, span, state);
+        }
+    }
+
     /// Checks that what the assigned place is a part of has a value.
     fn check_base(&mut self, place: &Place, span: Span, state: &State) {
         for i in (0..place.steps.len()).rev() {
@@ -498,15 +512,12 @@ impl Check<'_, '_> {
             let needs_value = match place.steps[i].0 {
                 Step::Deref | Step::Index | Step::FromEnd(..) | Step::Rest { .. } => true,
                 Step::Field(_) => has_destructor(self.cx, base.ty()),
-                Step::Overlap(_) | Step::Variant(_) | Step::Element(..) => false,
+                Step::Overlap(_) | Step::Variant(_) | Step::Element(..) | Step::Elements(..) => {
+                    false
+                }
             };
             if needs_value {
-                // The parts of it can have moved.
-                let found = self.find(&base);
-                if !found.is_some_and(|(path, steps)| steps.is_empty() && state.has_value(path)) {
-                    self.check_value(&base, Access::Read, span, state);
-                }
-                return;
+                return self.check_pointer(&base, span, state);
             }
             let Some((path, _)) = self.find(&base) else {
                 continue;
@@ -655,7 +666,10 @@ impl Check<'_, '_> {
                     let target = place.steps[i].1.ty;
                     if let TyKind::Slice(_) | TyKind::Array(..) = self.cx.kind(target)
                         && place.steps.len() > i + 1
-                        && matches!(place.steps[i + 1].0, Step::Index | Step::Element(..))
+                        && matches!(
+                            place.steps[i + 1].0,
+                            Step::Index | Step::Element(..) | Step::Elements(..)
+                        )
                     {
                         self.interior_of(target)
                     } else {

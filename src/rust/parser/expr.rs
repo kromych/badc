@@ -27,24 +27,24 @@ const COMPARISON: u8 = 5;
 struct BlockBody {
     stmts: Vec<Stmt>,
     items: Vec<Item>,
-    /// An item follows the last statement.
-    ends_with_item: bool,
+    /// An item, or a macro invocation with a `;`, follows the last statement.
+    is_after_last: bool,
 }
 
 impl BlockBody {
     fn push(&mut self, kind: StmtKind, span: Span) {
         self.stmts.push(Stmt { kind, span });
-        self.ends_with_item = false;
+        self.is_after_last = false;
     }
 
     fn push_items(&mut self, items: Vec<Item>) {
-        self.ends_with_item |= !items.is_empty();
+        self.is_after_last |= !items.is_empty();
         self.items.extend(items);
     }
 
     /// Puts a `;` after the last of the statements from `first` on.
     fn end_with_semi(&mut self, first: usize) {
-        if !self.ends_with_item
+        if !self.is_after_last
             && let Some(last) = self.stmts[first..].last_mut()
             && let StmtKind::Expr { has_semi, .. } = &mut last.kind
         {
@@ -58,7 +58,7 @@ impl BlockBody {
             let kind = &st.kind;
             matches!(kind, StmtKind::Expr { has_semi, .. } if !has_semi)
         };
-        if self.ends_with_item {
+        if self.is_after_last {
             return None;
         }
         match self.stmts.pop_if(is_value)?.kind {
@@ -165,14 +165,14 @@ impl<'a> Parser<'a> {
                 continue;
             }
             let is_enabled = !self.skip_macros && self.is_enabled(&attrs)?;
-            let before = (body.stmts.len(), body.ends_with_item);
+            let before = (body.stmts.len(), body.is_after_last);
             let outer = core::mem::replace(&mut self.skip_macros, !is_enabled);
             let parsed = self.parse_stmt(body);
             self.skip_macros = outer;
             parsed?;
             if !is_enabled {
                 body.stmts.truncate(before.0);
-                body.ends_with_item = before.1;
+                body.is_after_last = before.1;
             }
         }
         Ok(())
@@ -246,6 +246,7 @@ impl<'a> Parser<'a> {
         }
         if self.eat(&TokenKind::Semi) {
             body.end_with_semi(first);
+            body.is_after_last |= body.stmts.len() == first;
         }
         Ok(true)
     }
@@ -359,9 +360,11 @@ impl<'a> Parser<'a> {
     /// after it, whatever follows (Reference, `statement.expr.restriction-semicolon`), except for
     /// a method call, a field, and `?`.
     fn parse_stmt_expr(&mut self) -> Result<Expr, RustError> {
-        if self.starts_block_like_expr() {
+        let is_fragment = self.at(&TokenKind::FragOpen(FragGroup::Expr));
+        if is_fragment || self.starts_block_like_expr() {
             let expr = self.parse_primary_expr(true)?;
-            if !matches!(self.cur().kind, TokenKind::Dot | TokenKind::Question) {
+            let has_block = !is_fragment || is_block_like_expr(&expr);
+            if has_block && !matches!(self.cur().kind, TokenKind::Dot | TokenKind::Question) {
                 return Ok(expr);
             }
             let lhs = self.parse_postfix_from(expr, true)?;
@@ -426,6 +429,9 @@ impl<'a> Parser<'a> {
         let inclusive = self.at(&TokenKind::DotDotEq);
         self.advance();
         let has_end = self.can_start_expr() && (allow_struct || !self.at(&TokenKind::LBrace));
+        if inclusive && !has_end {
+            return Err(endless(span));
+        }
         let end = match has_end {
             true => Some(Box::new(self.parse_pratt(3, allow_struct)?)),
             false => None,
@@ -508,6 +514,8 @@ impl<'a> Parser<'a> {
                         let e = self.parse_pratt(3, allow_struct)?;
                         let sp = e.span;
                         (Some(Box::new(e)), sp)
+                    } else if inclusive {
+                        return Err(endless(op_span));
                     } else {
                         (None, op_span)
                     };
@@ -699,21 +707,19 @@ impl<'a> Parser<'a> {
                 continue;
             }
             if self.eat(&TokenKind::Dot) {
-                if let TokenKind::IntLit {
-                    value,
-                    suffix: None,
-                    ..
-                } = self.cur().kind
-                {
-                    let sp = self.advance();
-                    let span = base.span.merge(sp);
+                let (indexes, is_dot_last) = self.eat_field_indexes();
+                let is_index = !indexes.is_empty();
+                for (index, at) in indexes {
+                    let span = base.span.merge(at);
                     base = Expr {
                         kind: ExprKind::Field {
                             base: Box::new(base),
-                            field: FieldName::Index(value as u32),
+                            field: FieldName::Index(index),
                         },
                         span,
                     };
+                }
+                if is_index && !is_dot_last {
                     continue;
                 }
                 let (name, fspan) = match &self.cur().kind {
@@ -751,6 +757,40 @@ impl<'a> Parser<'a> {
             break;
         }
         Ok(base)
+    }
+
+    /// The positions of fields that the number after a dot consists of, and whether it ends with
+    /// a dot: `x.0.1` has the tokens `x`, `.`, and `0.1`.
+    pub(super) fn eat_field_indexes(&mut self) -> (Vec<(u32, Span)>, bool) {
+        let at = self.cur().span;
+        let mut found = Vec::new();
+        let mut is_dot_last = false;
+        match &self.cur().kind {
+            TokenKind::IntLit {
+                value,
+                suffix: None,
+            } => found.push((*value as u32, at)),
+            TokenKind::FloatLit {
+                raw, suffix: None, ..
+            } => {
+                let mut start = 0;
+                for digits in raw.split('.') {
+                    let end = start + digits.len();
+                    is_dot_last = digits.is_empty();
+                    match digits.parse() {
+                        Ok(index) => found.push((index, at.part(start, end))),
+                        Err(_) if is_dot_last => {}
+                        Err(_) => return (Vec::new(), false),
+                    }
+                    start = end + 1;
+                }
+            }
+            _ => {}
+        }
+        if !found.is_empty() {
+            self.advance();
+        }
+        (found, is_dot_last)
     }
 
     /// The expressions separated by commas up to `close`, and the place of `close`.
@@ -1829,6 +1869,10 @@ impl<'a> Parser<'a> {
             span,
         }
     }
+}
+
+fn endless(span: Span) -> RustError {
+    RustError::new(Phase::Parse, span, "inclusive range with no end")
 }
 
 fn is_block_like_expr(e: &Expr) -> bool {

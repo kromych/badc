@@ -6,11 +6,12 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::super::Sema;
-use super::super::generics::{GenericTypeId, MAX_MONO_INSTANCES, MonoArg};
+use super::super::generics::{GenericTypeId, MAX_MONO_INSTANCES};
 use super::super::typeck::defs::*;
 use super::super::typeck::ty::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::span::Span;
+use crate::rust::types::MonoArg;
 use crate::rust::types::*;
 
 /// The nesting of a type beyond which it is taken to come from an endless instantiation.

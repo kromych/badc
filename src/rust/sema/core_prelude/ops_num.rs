@@ -535,6 +535,7 @@ pub mod ops {
         #[inline]
         fn deref(&self) -> &T { *self }
     }
+    impl<T: ?Sized> !DerefMut for &T {}
     const impl<T: ?Sized> DerefMut for &mut T {
         #[inline]
         fn deref_mut(&mut self) -> &mut T { *self }

@@ -3,6 +3,7 @@
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
+use core::ops::Range;
 
 use super::Res;
 use super::moves::Step;
@@ -33,11 +34,13 @@ impl Value {
         Self { ty, flag, parts }
     }
 
-    pub fn at(&self, steps: &[Step]) -> Option<&Value> {
-        match steps.split_first() {
-            None => Some(self),
-            Some((first, rest)) => self.part(*first)?.at(rest),
-        }
+    /// Calls `f` with the parts that make up the one at `steps`.
+    pub fn each_at(&self, steps: &[Step], f: &mut dyn FnMut(&Value)) {
+        let Some((first, rest)) = steps.split_first() else {
+            return f(self);
+        };
+        let parts = self.parts.iter().filter(|(step, _)| first.has(*step));
+        parts.for_each(|(_, part)| part.each_at(rest, f));
     }
 
     fn part(&self, step: Step) -> Option<&Value> {
@@ -125,18 +128,21 @@ impl Drops<'_> {
             return Ok(());
         };
         // The destructor gets a reference.
-        let place = match is_packed(&self.sema.types, &place) {
-            true => {
-                let id = self.temp("aligned", place.ty, place.span);
-                out.push(let_local(id, place));
-                self.variable(id)
-            }
-            false => place,
-        };
+        let place = self.aligned(place, out);
         let args = alloc::vec![self.pointer_to(place)];
         let kind = HirExprKind::CallDirect { callee, args };
         out.push(stmt(hir(kind, TY_UNIT, Span::DUMMY)));
         Ok(())
+    }
+
+    /// The place, or a variable with its value if it can have a lower alignment than its type.
+    fn aligned(&mut self, place: HirExpr, out: &mut Vec<HirStmt>) -> HirExpr {
+        if !is_packed(&self.sema.types, &place) {
+            return place;
+        }
+        let id = self.temp("aligned", place.ty, place.span);
+        out.push(let_local(id, place));
+        self.variable(id)
     }
 
     /// Drops the value `v` in `place`, whose parts are dropped one by one.
@@ -147,6 +153,12 @@ impl Drops<'_> {
         outer: Option<CleanupId>,
         out: &mut Vec<HirStmt>,
     ) -> Res<()> {
+        // The elements of an array are dropped by references to slices of it.
+        if let TypeKind::Array { .. } = self.sema.types.get(v.ty) {
+            let place = self.aligned(place.clone(), out);
+            let steps = self.steps(v, &place)?;
+            return self.in_turn(&steps, v, &place, outer, out);
+        }
         let steps = self.steps(v, place)?;
         self.in_turn(&steps, v, place, outer, out)
     }
@@ -188,15 +200,12 @@ impl Drops<'_> {
                 let elements = unary(UnaryOp::Deref, hir(kind, ty, place.span), slice);
                 steps.push(Action::Part(elements, None));
             }
-            TypeKind::Array { elem, len } => {
-                for i in 0..len as usize {
-                    let index = HirExpr::int(i as i128, TY_USIZE, place.span);
-                    let kind = HirExprKind::Index {
-                        base: Box::new(place.clone()),
-                        index: Box::new(index),
-                    };
-                    let part = v.part(Step::Element(i)).cloned();
-                    steps.push(Action::Part(hir(kind, elem, place.span), part));
+            TypeKind::Array { elem, .. } => {
+                for (step, part) in &v.parts {
+                    if let Step::Elements { from, to, .. } = *step {
+                        let elements = self.elements(place, elem, from..to);
+                        steps.push(Action::Part(elements, Some(part.clone())));
+                    }
                 }
             }
             TypeKind::Slice(elem) => steps.push(Action::Elements(elem)),
@@ -204,6 +213,24 @@ impl Drops<'_> {
             _ => {}
         }
         Ok(steps)
+    }
+
+    /// These elements of the array in `place`: one as itself, and more as a slice.
+    fn elements(&mut self, place: &HirExpr, elem: TypeId, range: Range<u64>) -> HirExpr {
+        let span = place.span;
+        let index = HirExpr::int(range.start.into(), TY_USIZE, span);
+        let (base, index) = (Box::new(place.clone()), Box::new(index));
+        let first = hir(HirExprKind::Index { base, index }, elem, span);
+        let len = range.end - range.start;
+        if len == 1 {
+            return first;
+        }
+        let slice = self.sema.types.intern_slice(elem);
+        let ty = self.sema.types.intern_ptr(true, slice);
+        let ptr = Box::new(self.pointer_to(first));
+        let len = Box::new(HirExpr::int(len.into(), TY_USIZE, span));
+        let kind = HirExprKind::MakeSlice { ptr, len };
+        unary(UnaryOp::Deref, hir(kind, ty, span), slice)
     }
 
     fn in_turn(
@@ -406,7 +433,7 @@ impl Drops<'_> {
     }
 
     /// The type of the part at `step` of a value of the type `ty`.
-    pub(super) fn part_ty(&self, ty: TypeId, step: Step) -> Option<TypeId> {
+    pub(super) fn part_ty(&mut self, ty: TypeId, step: Step) -> Option<TypeId> {
         if step == Step::Boxed {
             return self.sema.box_inner_ty(ty);
         }
@@ -417,7 +444,12 @@ impl Drops<'_> {
                 let fields = e.variants.get(v).map(|v| &v.fields)?;
                 fields.get(i).map(|f| f.ty)
             }
-            (TypeKind::Array { elem, .. }, Step::Element(_)) => Some(*elem),
+            (&TypeKind::Array { elem, .. }, Step::Elements { from, to, .. }) => {
+                Some(match to - from {
+                    1 => elem,
+                    _ => self.sema.types.intern_slice(elem),
+                })
+            }
             _ => None,
         }
     }

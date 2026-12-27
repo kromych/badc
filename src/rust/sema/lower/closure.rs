@@ -2,7 +2,6 @@
 
 use super::super::FnSig;
 use super::super::async_lower::AsyncFutureInfo;
-use super::super::generics::MonoArg;
 use super::super::resolve::{has_attr, inline_of};
 use super::super::typeck::body::Body;
 use super::super::typeck::capture::Mode;
@@ -10,6 +9,7 @@ use super::super::typeck::defs::ClosureDef;
 use super::super::typeck::instance::Entry;
 use super::super::typeck::ty::{Arg, TyKind};
 use super::*;
+use crate::rust::types::MonoArg;
 
 impl Sema {
     fn closure_def(&self, id: u32) -> Res<Rc<ClosureDef>> {

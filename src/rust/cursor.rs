@@ -65,9 +65,14 @@ impl<'a> Cursor<'a> {
         cursor
     }
 
-    /// The tokens as the parser sees them, without the hidden borders of fragments.
-    pub fn of_parser(tokens: Cow<'a, [Token]>) -> Self {
-        Self::new(tokens, true)
+    /// The tokens as the parser sees them, without the hidden borders of fragments. If there are
+    /// none, they end at `place`.
+    pub fn of_parser(tokens: Cow<'a, [Token]>, place: Span) -> Self {
+        let mut cursor = Self::new(tokens, true);
+        if cursor.tokens.is_empty() {
+            cursor.end.span = place;
+        }
+        cursor
     }
 
     /// All tokens.
@@ -75,10 +80,27 @@ impl<'a> Cursor<'a> {
         Self::new(Cow::Borrowed(tokens), false)
     }
 
+    /// Whether the token is a border that the parser does not see. An expression that is a
+    /// literal is one also where the grammar wants just that.
+    fn is_hidden(&self, index: usize) -> bool {
+        let kind = |i: usize| self.tokens.get(i).map(|t| &t.kind);
+        let is_literal = |i: usize| kind(i).is_some_and(TokenKind::is_literal);
+        let is = |i: usize, border: TokenKind| kind(i) == Some(&border);
+        self.hides
+            && match kind(index) {
+                Some(TokenKind::FragOpen(FragGroup::Expr)) => {
+                    is_literal(index + 1) && is(index + 2, TokenKind::FragClose(FragGroup::Expr))
+                }
+                Some(TokenKind::FragClose(FragGroup::Expr)) if index >= 2 => {
+                    is_literal(index - 1) && is(index - 2, TokenKind::FragOpen(FragGroup::Expr))
+                }
+                kind => kind.is_some_and(TokenKind::is_hidden_border),
+            }
+    }
+
     /// The first place from `index` on that is not hidden.
     fn visible(&self, mut index: usize) -> usize {
-        let is_hidden = |t: &Token| self.hides && t.kind.is_hidden_border();
-        while self.tokens.get(index).is_some_and(is_hidden) {
+        while self.is_hidden(index) {
             index += 1;
         }
         index
@@ -86,9 +108,9 @@ impl<'a> Cursor<'a> {
 
     /// The hidden borders before the current place, the last one first.
     fn hidden_before(&self) -> impl Iterator<Item = &TokenKind> {
-        let before = &self.tokens[..self.mark.index.min(self.tokens.len())];
-        let kinds = before.iter().rev().map(|t| &t.kind);
-        kinds.take_while(|kind| self.hides && self.mark.taken == 0 && kind.is_hidden_border())
+        let before = (0..self.mark.index.min(self.tokens.len())).rev();
+        let hidden = before.take_while(|&i| self.mark.taken == 0 && self.is_hidden(i));
+        hidden.map(|i| &self.tokens[i].kind)
     }
 
     /// Whether a fragment of the kind `group`, which is hidden, starts here.

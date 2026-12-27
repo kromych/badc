@@ -10,7 +10,7 @@ use super::defs::Head;
 use super::select::{Cx, Holds};
 use super::ty::{AdtId, Arg, Principal, Symbol, TraitRef, Ty, TyKind};
 use crate::hash::HashMap;
-use crate::rust::ast::ItemKind;
+use crate::rust::ast::{GenericParam, ImplBlock, ItemKind};
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::span::Span;
 
@@ -32,6 +32,8 @@ enum Place {
     Local,
     /// Any type can be there: the parameter with this name.
     Uncovered(Symbol),
+    /// Nothing tells yet which type it is.
+    Open,
     Foreign,
 }
 
@@ -56,8 +58,15 @@ impl Sema {
                 block.trait_span
             };
             let (of, name) = (self.show_ty(common.self_ty()), self.show_trait(&common));
-            let msg =
-                alloc::format!("conflicting implementations of trait `{name}` for type `{of}`");
+            let is_negative = |i: usize| self.trait_impls[i].block.is_negative;
+            let msg = if is_negative(impls.0) == is_negative(impls.1) {
+                alloc::format!("conflicting implementations of trait `{name}` for type `{of}`")
+            } else {
+                alloc::format!(
+                    "found both positive and negative implementation of trait `{name}` for type \
+                     `{of}`"
+                )
+            };
             errors.push(RustError::new(Phase::Sema, span, msg));
         }
         errors
@@ -91,9 +100,66 @@ impl Sema {
                     _ => return Place::Foreign,
                 },
                 TyKind::Param(_, name) => return Place::Uncovered(*name),
+                TyKind::Var(_) => return Place::Open,
                 _ => return Place::Foreign,
             };
         }
+    }
+
+    /// Whether the crate `root` can tell that `tr` has no impl. A crate that uses it can add one
+    /// for a type of its own, and a later version of the crate with the trait can add one that
+    /// this crate cannot have.
+    pub(super) fn is_knowable(&self, root: usize, tr: &TraitRef) -> bool {
+        let places = tr.args.iter().filter_map(Arg::ty);
+        let places: Vec<Place> = places.map(|ty| self.place_of(root, ty)).collect();
+        if places.iter().any(|p| matches!(p, Place::Open)) {
+            return false;
+        }
+        self.declares_trait(root, tr.trait_id) || places.iter().any(|p| matches!(p, Place::Local))
+    }
+
+    /// The crate that sees both impls: the one that depends on the other.
+    fn crate_with_both(&self, (a, b): (usize, usize)) -> usize {
+        let of = |i: usize| self.trait_impls[i].mod_id;
+        let root = |m: usize| self.modules[m].crate_root;
+        match self.crate_of(of(a)).dependencies.contains(&root(of(b))) {
+            true => root(of(a)),
+            false => root(of(b)),
+        }
+    }
+
+    /// The error for an impl that is `unsafe` and its trait is not, or the other way around
+    /// (Reference, `items.impl.trait.safety`).
+    pub(super) fn safety_error(
+        &self,
+        trait_id: Option<TraitId>,
+        of: &ImplBlock,
+    ) -> Option<RustError> {
+        let decl = trait_id.map(|t| &self.traits[t.0 as usize].decl);
+        let promises = of
+            .generics
+            .iter()
+            .any(|g| matches!(g, GenericParam::Type(p) if p.may_dangle));
+        let message: String = match (decl, of.is_unsafe) {
+            (None, true) => "inherent impls cannot be unsafe".into(),
+            (Some(_), true) if of.is_negative => "negative impls cannot be unsafe".into(),
+            (Some(t), true) if !t.is_unsafe && !promises => {
+                format!("implementing the trait `{}` is not unsafe", t.name)
+            }
+            (Some(t), false) if t.is_unsafe && !of.is_negative => {
+                format!(
+                    "the trait `{}` requires an `unsafe impl` declaration",
+                    t.name
+                )
+            }
+            (Some(t), false) if promises => format!(
+                "the trait `{}` requires an `unsafe impl` declaration because of \
+                 `#[may_dangle]`",
+                t.name
+            ),
+            _ => return None,
+        };
+        Some(RustError::new(Phase::Sema, of.place(), message))
     }
 
     /// The error if only another crate can have the trait impl `idx` (Reference,
@@ -125,7 +191,7 @@ impl Sema {
                     break;
                 }
                 Place::Uncovered(param) => uncovered = uncovered.or(Some(param)),
-                Place::Foreign => {}
+                Place::Open | Place::Foreign => {}
             }
         }
         let self_ty = types[0];
@@ -287,6 +353,10 @@ impl Sema {
                     pairs.extend(impls[..n].iter().map(|&b| (a.min(b), a.max(b))));
                 }
             }
+            for a in self.negative_impls(trait_id) {
+                let others = blanket.iter().chain(heads.iter().flatten());
+                pairs.extend(others.map(|&b| (a.min(b), a.max(b))));
+            }
             pairs.retain(|&(a, b)| is_asked(a) || is_asked(b));
             for impls in pairs {
                 let common = self.common_type(trait_id, impls);
@@ -302,7 +372,9 @@ impl Sema {
         if self.trait_impls[a].block.is_default || self.trait_impls[b].block.is_default {
             return None;
         }
+        let root = self.crate_with_both((a, b));
         let mut cx = Cx::new(self, &[]);
+        cx.coherence_of = Some(root);
         let any = cx.fresh_trait_ref(trait_id);
         let first = cx.match_impl(a, &any)?;
         let args = cx.infer.resolve_args(&mut cx.sema.tys, &any.args).into();

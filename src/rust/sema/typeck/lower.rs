@@ -44,6 +44,9 @@ pub(crate) struct Lower<'a> {
     pub notes: Option<Box<Notes>>,
 }
 
+/// More supertraits of an object type, each with other arguments, are not looked at.
+const MAX_SUPERTRAITS: usize = 1024;
+
 impl Sema {
     pub(crate) fn type_error(&self, what: &str, ty: Ty) -> RustError {
         let msg = alloc::format!("{what}: `{}`", self.show_ty(ty));
@@ -192,6 +195,8 @@ struct Fixed {
 pub(super) struct Declared<'a> {
     pub generics: &'a GenericParams,
     pub clause: &'a [WherePredicate],
+    /// The module of the item.
+    pub mod_id: usize,
 }
 
 impl Generic<'_> {
@@ -254,6 +259,10 @@ impl<'a> Lower<'a> {
 
     pub fn self_ty(&self, span: Span) -> Res<Ty> {
         match self.scope.self_ty {
+            Some(_) if self.scope.default_of.is_some() && self.scope.self_trait.is_none() => {
+                let message = "generic parameters cannot use `Self` in their defaults";
+                self.err(span, String::from(message))
+            }
             Some(t) if self.scope.barred.is_some() && self.sema.tys.has(t, HAS_PARAM) => {
                 let message = "generic `Self` types are currently not permitted in anonymous \
                                constants";
@@ -270,14 +279,14 @@ impl<'a> Lower<'a> {
             return Ok(None);
         }
         let name = self.sema.tys.symbol(name);
-        let params = &self.scope.generics.params;
-        let Some(i) = params.iter().rposition(|p| p.name == name) else {
+        let Some(i) = self.scope.find_param(name) else {
             return Ok(None);
         };
-        if let Some(why) = self.scope.barred {
+        if let Some(why) = self.scope.bar(i) {
             return self.err(span, String::from(why));
         }
-        Ok(Some(params[i].as_arg(i as u32, &mut self.sema.tys)))
+        let param = &self.scope.generics.params[i];
+        Ok(Some(param.as_arg(i as u32, &mut self.sema.tys)))
     }
 
     pub fn param(&mut self, name: &str, span: Span) -> Res<Ty> {
@@ -339,7 +348,9 @@ impl<'a> Lower<'a> {
                 };
                 let mark = self.mark();
                 let in_expr = core::mem::take(&mut self.in_expr);
+                let outside = self.enter_self();
                 let self_ty = self.without_impls("paths", |s| s.ty(&q.self_ty))?;
+                self.restore(outside);
                 let self_lts = self.noted(mark);
                 let trait_id = self.trait_id(path, te.span)?;
                 self.check_notation(trait_id, te.span)?;
@@ -426,6 +437,65 @@ impl<'a> Lower<'a> {
         }
         let named = self.sema.named(&[ty], lts, false)?;
         self.not_determined((&named, &fixed), Some(&a.name), a.span);
+        Ok(())
+    }
+
+    /// What the supertraits say of the bound `of`, with the lifetimes if they are noted.
+    fn super_bounds(&mut self, (tr, lts): &(TraitRef, Vec<Lt>)) -> Res<Vec<(Pred, Vec<Lt>)>> {
+        if self.has_notes() {
+            return self.sema.super_bounds(tr, lts, self.bound_count());
+        }
+        let supers = self.sema.trait_info(tr.trait_id)?.supers.clone();
+        let of = |p: &Pred| (p.subst(&mut self.sema.tys, &tr.args), Vec::new());
+        Ok(supers.iter().map(of).collect())
+    }
+
+    /// The same for what the supertraits of the trait of an object type say.
+    fn check_supertraits(&mut self, of: &(TraitRef, Vec<Lt>), span: Span) -> Res<()> {
+        let count = self.bound_count();
+        if count == 0 {
+            return Ok(());
+        }
+        let mut found = alloc::vec![of.clone()];
+        let mut next = 0;
+        while let Some((tr, lts)) = found.get(next).filter(|_| next < MAX_SUPERTRAITS).cloned() {
+            next += 1;
+            for (pred, lts) in self.super_bounds(&(tr, lts))? {
+                let (mut named, fixed, name) = match pred {
+                    Pred::Trait(tr) => {
+                        let of = (tr, lts);
+                        if !found.contains(&of) {
+                            found.push(of);
+                        }
+                        continue;
+                    }
+                    Pred::Proj(p, ty) => {
+                        let TyKind::Proj(trait_id, name, args) = self.sema.tys.kind(p).clone()
+                        else {
+                            continue;
+                        };
+                        let (own, of_type) = lts.split_at(self.sema.places(p)?.positions.len());
+                        let fixed = self
+                            .sema
+                            .named_by_trait(&TraitRef { trait_id, args }, own)?;
+                        (self.sema.named(&[ty], of_type, false)?, fixed, name)
+                    }
+                    Pred::Fn(f) => {
+                        let mut first = self.sema.places(f.callee)?.positions.len();
+                        let start = first;
+                        for ty in &f.params {
+                            first += self.sema.places(*ty)?.positions.len();
+                        }
+                        let fixed = self.sema.named(&f.params, &lts[start..first], true)?;
+                        let named = self.sema.named(&[f.ret], &lts[first..], false)?;
+                        (named, fixed, self.sema.tys.symbol("Output"))
+                    }
+                };
+                named.retain(|i| (*i as usize) < count);
+                let name = String::from(self.sema.tys.name(name));
+                self.not_determined((&named, &fixed), Some(&name), span);
+            }
+        }
         Ok(())
     }
 
@@ -584,12 +654,26 @@ impl<'a> Lower<'a> {
                 let msg = "associated type bounds are not allowed in `dyn` types";
                 return self.err(a.span, String::from(msg));
             };
+            let name = self.sema.tys.symbol(&a.name);
+            if assocs.iter().any(|other: &Fixed| other.name == name) {
+                let of = &self.sema.traits[tid.0 as usize].decl.name;
+                let message = alloc::format!(
+                    "the value of the associated type `{}` in trait `{of}` is already specified",
+                    a.name
+                );
+                return self.err(a.span, message);
+            }
             let first = self.mark();
             let ty = self.ty(te)?;
             let lts = self.noted(first);
-            if let Some((tr, own)) = self.declaring((&of.0, &of.1), &a.name)?.first() {
+            let found = self.declaring((&of.0, &of.1), &a.name)?;
+            if found.is_empty() {
+                let of = &self.sema.traits[tid.0 as usize].decl.name;
+                let message = alloc::format!("associated type `{}` not found for `{of}`", a.name);
+                return self.err(a.span, message);
+            }
+            if let Some((tr, own)) = found.first() {
                 self.check_assoc((tr, own), None, (ty, &lts), a)?;
-                let name = self.sema.tys.symbol(&a.name);
                 let (generics, _) = self.sema.assoc_scope(tr.trait_id, name)?;
                 if !generics.is_empty() || !generics.lifetimes.is_empty() {
                     let name = &self.sema.traits[tid.0 as usize].decl.name;
@@ -597,27 +681,26 @@ impl<'a> Lower<'a> {
                     return self.err(t.span, message);
                 }
             }
-            assocs.push(Fixed {
-                name: self.sema.tys.symbol(&a.name),
-                ty,
-                lts,
-            });
+            assocs.push(Fixed { name, ty, lts });
         }
-        let args = of.0.args;
-        let supers = self.sema.trait_info(tid)?.supers.clone();
-        for (i, p) in supers.iter().enumerate() {
-            let Pred::Proj(proj, ty) = p else {
+        self.check_supertraits(&of, t.span)?;
+        for (pred, mut lts) in self.super_bounds(&of)? {
+            let Pred::Proj(proj, ty) = pred else {
                 continue;
             };
-            let TyKind::Proj(_, name, _) = *self.sema.tys.kind(*proj) else {
+            let TyKind::Proj(_, name, _) = *self.sema.tys.kind(proj) else {
                 continue;
             };
-            if !assocs.iter().any(|a| a.name == name) {
-                let lts = self.lifetimes_of_super((tid, &args), i, (*proj, *ty), mark)?;
-                let ty = self.sema.tys.subst(*ty, &args);
+            // The object has no name for `Self`, so another bound has to tell the type.
+            let is_told = !self.sema.tys.has(ty, HAS_ERROR);
+            if is_told && !assocs.iter().any(|a| a.name == name) {
+                if !lts.is_empty() {
+                    lts.drain(..self.sema.places(proj)?.positions.len());
+                }
                 assocs.push(Fixed { name, ty, lts });
             }
         }
+        let args = of.0.args;
         Ok((Principal::Trait(tid, args[1..].to_vec()), assocs))
     }
 
@@ -660,6 +743,7 @@ impl<'a> Lower<'a> {
         let params = Declared {
             generics: &decl.generics,
             clause: &decl.where_clause,
+            mod_id: self.sema.traits[tid.0 as usize].mod_id,
         };
         self.note(lts);
         let parents = (alloc::vec![Arg::Ty(self_ty)], alloc::vec![lts.to_vec()]);
@@ -682,11 +766,7 @@ impl<'a> Lower<'a> {
         let lifetimes = self.lifetime_args(of, &declared.generics.lifetimes, written);
         let all_open = core::mem::take(&mut self.in_expr) && given.is_empty();
         if !all_open {
-            let has_default = |p: &&GenericParam| match p {
-                GenericParam::Type(p) => p.default.is_some(),
-                GenericParam::Const(p) => p.default.is_some(),
-            };
-            let least = params.len() - params.iter().filter(has_default).count();
+            let least = params.iter().filter(|p| !p.has_default()).count();
             if let Some(message) = of.wrong_count(least, params.len(), given.len()) {
                 let sources = &self.sema.sources;
                 let at = given.first().map(|a| sources.name_of_args(a.span()));
@@ -705,18 +785,23 @@ impl<'a> Lower<'a> {
                     Arg::Ty(ty)
                 }
                 (GenericParam::Const(p), Some(ga)) => {
-                    let ty = self.const_param_ty(p, &scope)?;
+                    let ty = self.const_param_ty(p, declared.mod_id)?;
                     Arg::Const(self.const_arg(ga, ty)?)
                 }
                 (GenericParam::Type(p), _) if let Some(te) = &p.default => {
                     let scope = scope(self.sema)?;
-                    let ty = self.default(te, &scope, declared, (&args, &lifetimes, &lts))?;
+                    let given = (&args[..], &lifetimes[..], &lts[..]);
+                    let ty = self.of_param((&p.name, p.span), |s| {
+                        s.default(te, &scope, declared, given)
+                    })?;
                     Arg::Ty(self.sema.tys.subst(ty, &args))
                 }
                 (GenericParam::Const(p), None) if let Some(e) = &p.default => {
-                    let ty = self.const_param_ty(p, &scope)?;
+                    let ty = self.const_param_ty(p, declared.mod_id)?;
                     let scope = scope(self.sema)?;
-                    let c = Lower::new(self.sema, &scope).konst(e, ty)?;
+                    let c = self.of_param((&p.name, p.span), |s| {
+                        Lower::new(s.sema, &scope).konst(e, ty)
+                    })?;
                     let c: Args = self.sema.tys.subst_args(&[Arg::Const(c)], &args);
                     c[0]
                 }
@@ -755,14 +840,37 @@ impl<'a> Lower<'a> {
         }
     }
 
-    fn const_param_ty(
-        &mut self,
-        p: &ConstGenericParam,
-        scope: &impl Fn(&mut Sema) -> Res<Rc<Scope>>,
-    ) -> Res<TypeId> {
-        let scope = scope(self.sema)?;
-        let ty = Lower::new(self.sema, &scope).ty(&p.ty)?;
+    /// The default `e` of the const parameter `p`.
+    pub fn const_default(&mut self, p: &ConstGenericParam, e: &Expr) -> Res<Const> {
+        let ty = self.const_param_ty(p, self.scope.mod_id)?;
+        self.konst(e, ty)
+    }
+
+    /// The type of a parameter that is declared in the module `mod_id`. It depends on no others
+    /// (Reference, `items.generics.const.allowed-types`).
+    fn const_param_ty(&mut self, p: &ConstGenericParam, mod_id: usize) -> Res<TypeId> {
+        let scope = Rc::new(Scope {
+            mod_id,
+            ..Scope::default()
+        });
+        let ty = self.of_param((&p.name, p.span), |s| Lower::new(s.sema, &scope).ty(&p.ty))?;
         self.sema.type_id_of(ty)
+    }
+
+    /// Runs `lower` on a part of the declaration of a generic parameter, which cannot need itself.
+    fn of_param<T>(
+        &mut self,
+        (name, at): (&str, Span),
+        lower: impl FnOnce(&mut Self) -> Res<T>,
+    ) -> Res<T> {
+        if self.sema.defs.open_params.contains(&at) {
+            let message = alloc::format!("cycle detected when computing type of `{name}`");
+            return self.err(at, message);
+        }
+        self.sema.defs.open_params.push(at);
+        let result = lower(self);
+        self.sema.defs.open_params.pop();
+        result
     }
 
     /// A constant argument that reads like a type: `_` or a path.
@@ -799,10 +907,31 @@ impl<'a> Lower<'a> {
         }
     }
 
+    /// Checks that the const parameter `c` has the type `ty`.
+    fn is_const_of(&mut self, c: Const, ty: TypeId, span: Span) -> Res<()> {
+        let Const::Param(i, name) = c else {
+            return Ok(());
+        };
+        let declared = self.scope.generics.params.get(i as usize);
+        let Some(own) = declared.and_then(Param::const_ty) else {
+            return Ok(());
+        };
+        if self.sema.type_id_of(own)? == ty {
+            return Ok(());
+        }
+        let ty = self.sema.ty_of(ty);
+        let (name, ty) = (self.sema.tys.name(name), self.sema.show_ty(ty));
+        self.err(
+            span,
+            alloc::format!("the constant `{name}` is not of type `{ty}`"),
+        )
+    }
+
     pub fn konst(&mut self, e: &Expr, ty: TypeId) -> Res<Const> {
         match &e.kind {
             ExprKind::Path { segs, .. } if segs.len() == 1 => {
                 if let Some(Arg::Const(c)) = self.find_param(&segs[0], e.span)? {
+                    self.is_const_of(c, ty, e.span)?;
                     return Ok(c);
                 }
                 if let (true, Some(infer)) = (segs[0] == "_", &mut self.holes) {
@@ -949,12 +1078,13 @@ impl<'a> Lower<'a> {
                 GenericTypeKind::Adt { where_clause, .. } => where_clause,
                 _ => &[],
             },
+            mod_id: tpl.mod_id,
         };
         let args = self.args((of, params), given, Default::default(), |s| {
             s.type_scope(gid)
         })?;
         match &tpl.kind {
-            GenericTypeKind::Alias(_) => {
+            GenericTypeKind::Alias { .. } => {
                 let ty = self.sema.alias(gid)?;
                 self.expand_alias(gid, &args, mark)?;
                 Ok(self.sema.tys.subst(ty, &args))
@@ -1215,6 +1345,7 @@ impl<'a> Lower<'a> {
                 let params = Declared {
                     generics,
                     clause: &[],
+                    mod_id: owner,
                 };
                 let first = given.lifetimes().first().map(|l| l.span);
                 let first = first.or_else(|| given.first().map(GenericArg::span));

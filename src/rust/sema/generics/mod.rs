@@ -40,12 +40,6 @@ pub(crate) struct TraitImplTemplate {
     pub block: Rc<ImplBlock>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) enum MonoArg {
-    Type(TypeId),
-    Const(i128),
-}
-
 #[derive(Debug, Clone)]
 pub(crate) enum GenericTypeKind {
     Adt {
@@ -54,7 +48,11 @@ pub(crate) enum GenericTypeKind {
         body: AdtBody,
         hints: Option<ReprAttr>,
     },
-    Alias(TypeExpr),
+    Alias {
+        ty: TypeExpr,
+        /// Its bounds only tell which associated types short paths name.
+        where_clause: WhereClause,
+    },
     /// `type Name;` in an extern block
     Foreign,
 }
@@ -64,7 +62,7 @@ impl GenericTypeKind {
     pub fn name(&self) -> &'static str {
         match self {
             GenericTypeKind::Adt { body, .. } => body.kind(),
-            GenericTypeKind::Alias(_) => "type alias",
+            GenericTypeKind::Alias { .. } => "type alias",
             GenericTypeKind::Foreign => "foreign type",
         }
     }

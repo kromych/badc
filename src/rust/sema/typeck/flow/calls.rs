@@ -285,7 +285,7 @@ impl Builder<'_, '_> {
         };
         let is_own = |i: usize| match place.steps[i].0 {
             Step::Deref => matches!(self.cx.kind(place.before(i)), TyKind::Adt(..)),
-            Step::Field(_) | Step::Variant(_) | Step::Element(..) => true,
+            Step::Field(_) | Step::Variant(_) | Step::Element(..) | Step::Elements(..) => true,
             Step::Overlap(_) | Step::Index | Step::FromEnd(..) | Step::Rest { .. } => false,
         };
         let once = Some(FnKind::FnOnce);

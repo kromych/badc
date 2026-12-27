@@ -3,6 +3,7 @@
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::ops::Range;
 use core::ops::{Deref, DerefMut};
 
 use crate::hash::{HashMap, HashSet};
@@ -15,6 +16,7 @@ use super::defs::*;
 use super::infer::Hidden;
 use super::lower::Lower;
 use super::pat::PatternOf;
+use super::repr::OTHER_SIZE;
 use super::select::Cx;
 use super::ty::*;
 use crate::rust::ast::*;
@@ -164,6 +166,28 @@ pub(crate) struct BodyTypes {
     pub copies: HashSet<Key>,
     /// The types that the function gives those of aliases, in the parameters of the alias.
     pub defined: HashMap<DefId, Rc<[Ty]>>,
+    pub named_elements: NamedElements,
+}
+
+/// How many elements at the start and at the end of an array the patterns and assignments of a
+/// body name one by one, at most.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct NamedElements {
+    first: u64,
+    last: u64,
+}
+
+impl NamedElements {
+    pub fn add(&mut self, first: usize, last: usize) {
+        self.first = self.first.max(first as u64);
+        self.last = self.last.max(last as u64);
+    }
+
+    /// The positions of the elements of an array of `len` ones that are never named alone.
+    pub fn others(self, len: u64) -> Range<u64> {
+        let from = self.first.min(len);
+        from..len.saturating_sub(self.last).max(from)
+    }
 }
 
 impl BodyTypes {
@@ -221,10 +245,19 @@ pub(crate) enum Expect {
     Unsized(Ty),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ExitOf {
+    /// A block with a label.
+    Block,
+    Loop,
+    /// A `while` loop whose condition contains the place.
+    Condition,
+}
+
 /// Something that `break` leaves.
 pub(super) struct Exit {
     pub label: Option<String>,
-    pub is_loop: bool,
+    pub of: ExitOf,
     /// The type of the values that `break` takes, if it can take one.
     pub join: Option<Join>,
     pub is_used: bool,
@@ -237,14 +270,34 @@ pub(super) struct TryBlock {
     pub has_type: bool,
 }
 
-/// The body of a function, a closure, an `async` block, or a `const` block.
+/// What a body is that of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum BodyOf {
+    Function,
+    /// A constant, a static, a `const` block, or the length of an array.
+    Constant,
+    Closure(u32),
+    /// An `async` block, or the body of an async function or closure.
+    Coroutine(u32),
+}
+
+impl BodyOf {
+    /// The closure or coroutine.
+    pub fn unnamed(self) -> Option<u32> {
+        match self {
+            Self::Closure(id) | Self::Coroutine(id) => Some(id),
+            Self::Function | Self::Constant => None,
+        }
+    }
+}
+
 pub(super) struct Frame {
     pub ret: Join,
     pub exits: Vec<Exit>,
     /// The targets of `?` that `try` blocks make.
     pub tries: Vec<TryBlock>,
-    /// The closure or coroutine, and the first of its variables.
-    pub closure: Option<u32>,
+    pub of: BodyOf,
+    /// The first variable of the body.
     pub first_local: u32,
 }
 
@@ -287,6 +340,8 @@ pub(crate) struct Checker<'a> {
     pub(super) call: Option<Vec<Span>>,
     pub(super) casts: Vec<Cast>,
     pub(super) constants: Vec<ConstantPat>,
+    /// The arguments of `transmute` where the body names it.
+    pub(super) transmutes: Vec<(Args, Span)>,
     /// The types of the literals behind a `-`.
     pub(super) negated: Vec<(Ty, Span)>,
     /// The array expressions that repeat a value which is no constant.
@@ -353,6 +408,7 @@ impl Sema {
             call: None,
             casts: Vec::new(),
             constants: Vec::new(),
+            transmutes: Vec::new(),
             negated: Vec::new(),
             repeats: Vec::new(),
             registers: Vec::new(),
@@ -520,7 +576,10 @@ impl Checker<'_> {
             ret: Join::new(ret),
             exits: Vec::new(),
             tries: Vec::new(),
-            closure: None,
+            of: match decl.body {
+                Body::Block(_) => BodyOf::Function,
+                Body::Value(_) => BodyOf::Constant,
+            },
             first_local: 0,
         });
         let ty = match decl.body {
@@ -559,11 +618,17 @@ impl Checker<'_> {
     }
 
     /// A value that an array has more than once is copied (Reference, `expr.array.repeat-copy`).
-    fn check_repeats(&mut self) {
+    /// Lengths that are not known are left for the last time.
+    fn check_repeats(&mut self, is_last: bool) {
         let copy = self.cx.lang.copy;
         for r in core::mem::take(&mut self.repeats) {
-            if let Const::Value(0 | 1) = self.cx.infer.shallow_const(r.len) {
-                continue;
+            match self.cx.infer.shallow_const(r.len) {
+                Const::Value(0 | 1) => continue,
+                Const::Var(_) if !is_last => {
+                    self.repeats.push(r);
+                    continue;
+                }
+                _ => {}
             }
             self.out.copies.insert(r.array);
             if let Some(trait_id) = copy {
@@ -621,6 +686,9 @@ impl Checker<'_> {
 
     fn finish(&mut self, decl: &BodyDecl<'_>, opaques: Vec<Ty>) -> Res<BodyTypes> {
         self.solve()?;
+        // Which types can be copied can tell what a number is.
+        self.check_repeats(false);
+        self.solve()?;
         let never = self.sema.tys.never;
         self.cx.infer.apply_defaults(&mut self.cx.sema.tys, never);
         self.solve()?;
@@ -633,7 +701,7 @@ impl Checker<'_> {
             }
         }
         self.check_negated()?;
-        self.check_repeats();
+        self.check_repeats(true);
         self.check_registers()?;
         self.check_variable_args()?;
         self.solve()?;
@@ -644,9 +712,7 @@ impl Checker<'_> {
             return Err(RustError::new(Phase::Sema, span, message));
         }
         if let Some(o) = self.pending.first().cloned() {
-            let goal = self.show_pred(&o.pred);
-            let msg = alloc::format!("type annotations needed: cannot satisfy `{goal}`");
-            return Err(RustError::new(Phase::Sema, o.span, msg));
+            return Err(self.cx.cannot_decide(&o));
         }
         let mut out = core::mem::take(&mut self.out);
         out.opaques = opaques;
@@ -724,6 +790,7 @@ impl Checker<'_> {
         }
         let mut errors = super::moves::check(&mut self.cx, &out, &flow);
         let has_moves = !errors.is_empty();
+        errors.extend(self.check_transmutes());
         for (callee, kind) in calls {
             if let Some(c) = out.calls.get_mut(&callee) {
                 c.kind = kind;
@@ -744,9 +811,27 @@ impl Checker<'_> {
         // What a closure does with its captures tells more than the trait that it does not have.
         if !has_moves {
             errors.extend(self.solve().err());
+            errors.extend(self.cx.undecided());
         }
         self.report(errors, is_own)?;
         Ok(out)
+    }
+
+    /// Reports each `transmute` between types that have other sizes, or sizes that depend on the
+    /// arguments of the function. One that changes only lifetimes is allowed for all types.
+    fn check_transmutes(&mut self) -> Vec<RustError> {
+        let mut errors = Vec::new();
+        for (args, span) in core::mem::take(&mut self.transmutes) {
+            let args = self.cx.infer.resolve_args(&mut self.cx.sema.tys, &args);
+            let (Some(from), Some(to)) = (args[0].ty(), args[1].ty()) else {
+                continue;
+            };
+            let (from, to) = (self.cx.normalize(from), self.cx.normalize(to));
+            if from != to && !self.cx.size(from).can_be(self.cx.size(to)) {
+                errors.push(RustError::new(Phase::Sema, span, OTHER_SIZE));
+            }
+        }
+        errors
     }
 
     /// The first of the errors is that of the body.
@@ -788,7 +873,7 @@ impl Checker<'_> {
                 InScope::Local(n, id) if n == name => {
                     let id = *id;
                     for f in &self.frames {
-                        if let Some(c) = f.closure
+                        if let Some(c) = f.of.unnamed()
                             && id.0 < f.first_local
                             && let Some(c) = self.out.closures.get_mut(&c)
                             && !c.names.contains(&id)
@@ -815,10 +900,9 @@ impl Checker<'_> {
         let names = self.names.len();
         let outer = Rc::clone(&self.scope);
         if block.items.is_some() {
-            let mut scope = Scope::clone(&outer);
-            scope.mod_id = self.sema.block_scope(outer.mod_id, block);
-            self.names.push(InScope::Items(scope.mod_id));
-            self.scope = Rc::new(scope);
+            let items = self.sema.block_scope(outer.mod_id, block);
+            self.names.push(InScope::Items(items));
+            self.scope = Rc::new(self.sema.scope_in_block(&outer, items));
         }
         let r = f(self)?;
         self.names.truncate(names);

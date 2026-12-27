@@ -1,11 +1,12 @@
 //! Which lifetimes a type outlives (Reference, `bound.lifetime.outlive-type`), and what the
 //! declarations tell about that.
 
+use alloc::rc::Rc;
 use alloc::vec::Vec;
 
 use super::super::flow::Typed;
 use super::super::implied::Longest;
-use super::super::lifetimes::{Demands, Longer, Lt};
+use super::super::lifetimes::{Longer, Lt, Outlives};
 use super::super::positions::{Part, Variance};
 use super::super::select::is_async_call;
 use super::super::ty::*;
@@ -328,32 +329,7 @@ impl Borrows<'_, '_> {
         let known = self.aliases.iter().filter(|(of, _)| of.ty == live.ty);
         let known = known.map(|(of, bound)| Declared::stated(&of.lives, *bound, &live.lives));
         let mut out: Vec<Declared> = known.collect();
-        let mut own = Vec::new();
-        match self.cx.kind(live.ty) {
-            TyKind::Proj(tid, name, args) if !is_async_call(tid) => {
-                let of = self.cx.sema.assoc_lifetimes(tid, name);
-                if let Some(of) = self.ok(of) {
-                    let given = self.given_to_projection(tid, &args, &live.lives);
-                    own = self.outlived_by_itself(&of.demands, &given);
-                }
-                self.stated_by_clauses(live, &mut out);
-            }
-            TyKind::Opaque(def, i, args) => {
-                let of = self.cx.sema.def_lifetimes(def);
-                if let Some(of) = self.ok(of) {
-                    let (lifetimes, rest) = live.lives.split_at(of.params.len());
-                    let given = Given {
-                        lifetimes: lifetimes.to_vec(),
-                        args: self.split(&args, rest),
-                    };
-                    let demands = &of.opaques[i as usize].demands;
-                    own = self.outlived_by_itself(demands, &given);
-                }
-            }
-            _ => {}
-        }
-        let own = own.into_iter();
-        out.extend(own.map(|bound| Declared { bound, of: None }));
+        self.stated_by_declarations(live, &mut out);
         // What has a trait outlives what the trait demands.
         for Fact { bound: k, .. } in self.known_of(live) {
             let Pred::Trait(tr) = &k.pred else {
@@ -377,18 +353,56 @@ impl Borrows<'_, '_> {
         out
     }
 
-    /// Adds what the where clauses of traits state for the associated type `live`. That of the
-    /// trait of an associated type which leads to it can do so, too.
-    fn stated_by_clauses(&mut self, live: &Live, out: &mut Vec<Declared>) {
+    /// Adds what declarations state for the type `live`: those of the associated type or the
+    /// `impl Trait` type itself, those of the types that it is an associated type of, and the
+    /// supertraits of the traits that these have.
+    fn stated_by_declarations(&mut self, live: &Live, out: &mut Vec<Declared>) {
         let mut of = live.clone();
-        while let TyKind::Proj(tid, name, args) = self.cx.kind(of.ty)
-            && !is_async_call(tid)
-        {
-            let clauses = self.cx.sema.assoc_clauses(tid, name);
-            let clauses = self.ok(clauses).unwrap_or_default();
-            if !clauses.outlives.is_empty() {
-                let given = self.given_to_projection(tid, &args, &of.lives);
-                for o in &clauses.outlives {
+        loop {
+            let mut found: Vec<(Vec<Outlives>, Args, Given)> = Vec::new();
+            let kind = self.cx.kind(of.ty);
+            match &kind {
+                TyKind::Proj(tid, name, args) if !is_async_call(*tid) => {
+                    let bounds = self.cx.sema.assoc_lifetimes(*tid, *name);
+                    let bounds = self.ok(bounds).map(|of| of.demands.outlives.clone());
+                    let clauses = self.cx.sema.assoc_clauses(*tid, *name);
+                    let clauses = self.ok(clauses).map(|of| of.outlives.clone());
+                    let stated = [bounds, clauses].into_iter().flatten().flatten();
+                    let given = self.given_to_projection(*tid, args, &of.lives);
+                    found.push((stated.collect(), Rc::clone(args), given));
+                }
+                TyKind::Opaque(def, i, args) => {
+                    let declared = self.cx.sema.def_lifetimes(*def);
+                    if let Some(declared) = self.ok(declared) {
+                        let (lifetimes, rest) = of.lives.split_at(declared.params.len());
+                        let given = Given {
+                            lifetimes: lifetimes.to_vec(),
+                            args: self.split(args, rest),
+                        };
+                        let stated = declared.opaques[*i as usize].demands.outlives.clone();
+                        found.push((stated, Rc::clone(args), given));
+                    }
+                }
+                _ => {}
+            }
+            if of.ty != live.ty {
+                for Fact { bound: k, needs } in self.known_of(&of) {
+                    let Pred::Trait(tr) = &k.pred else {
+                        continue;
+                    };
+                    if tr.self_ty() != of.ty || !needs.is_empty() {
+                        continue;
+                    }
+                    let supers = self.cx.sema.trait_lifetimes(tr.trait_id);
+                    let supers = self.ok(supers).map(|of| of.demands.outlives.clone());
+                    if let Some(stated) = supers.filter(|stated| !stated.is_empty()) {
+                        let given = self.given_to_projection(tr.trait_id, &tr.args, &k.lives);
+                        found.push((stated, Rc::clone(&tr.args), given));
+                    }
+                }
+            }
+            for (stated, args, given) in found {
+                for o in &stated {
                     let Longer::Type(longer) = &o.longer else {
                         continue;
                     };
@@ -399,24 +413,15 @@ impl Borrows<'_, '_> {
                     }
                 }
             }
-            let Some(owner) = args[0].ty() else {
+            let owner = match &kind {
+                TyKind::Proj(tid, _, args) if !is_async_call(*tid) => args[0].ty(),
+                _ => None,
+            };
+            let Some(owner) = owner else {
                 return;
             };
             of.lives.truncate(self.count(owner));
             of.ty = owner;
         }
-    }
-
-    /// The lifetimes that the bounds of an associated type or an `impl Trait` type state for the
-    /// type itself.
-    fn outlived_by_itself(&mut self, demands: &Demands, given: &Given) -> Vec<Life> {
-        let is_alias =
-            |s: &Self, t: Ty| matches!(s.cx.kind(t), TyKind::Proj(..) | TyKind::Opaque(..));
-        let outlives = demands.outlives.iter();
-        let own = outlives.filter(|o| matches!(&o.longer, Longer::Type(t) if is_alias(self, t.ty)));
-        let own: Vec<_> = own.map(|o| o.shorter).collect();
-        own.into_iter()
-            .map(|lt| self.lives.of_parameter(lt, &given.lifetimes))
-            .collect()
     }
 }

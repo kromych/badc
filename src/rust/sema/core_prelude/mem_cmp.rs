@@ -1794,10 +1794,39 @@ pub mod pin {
         }
     }
 
-    const impl<Ptr: DerefMut<Target: crate::marker::Unpin>> DerefMut for Pin<Ptr> {
+    /// Whether a `Pin` can be dereferenced to a mutable reference is not known in other crates
+    /// where it cannot, so that these cannot have an impl for such a `Pin`.
+    mod helper {
+        use crate::ops::DerefMut;
+
+        #[repr(transparent)]
+        pub struct PinHelper<Ptr> {
+            pointer: Ptr,
+        }
+
+        pub const trait PinDerefMutHelper {
+            type Target: ?Sized;
+            fn deref_mut(&mut self) -> &mut Self::Target;
+        }
+
+        const impl<Ptr: DerefMut<Target: crate::marker::Unpin>> PinDerefMutHelper for PinHelper<Ptr> {
+            type Target = Ptr::Target;
+            #[inline]
+            fn deref_mut(&mut self) -> &mut Ptr::Target {
+                &mut *self.pointer
+            }
+        }
+    }
+
+    const impl<Ptr: Deref> DerefMut for Pin<Ptr>
+    where
+        helper::PinHelper<Ptr>: helper::PinDerefMutHelper<Target = Self::Target>,
+    {
         #[inline]
         fn deref_mut(&mut self) -> &mut Ptr::Target {
-            &mut *self.pointer
+            // SAFETY: both have the pointer as their only field and its layout.
+            let helper = unsafe { &mut *(self as *mut Pin<Ptr> as *mut helper::PinHelper<Ptr>) };
+            helper::PinDerefMutHelper::deref_mut(helper)
         }
     }
 
@@ -1918,13 +1947,12 @@ pub mod intrinsics {
     pub const fn forget<T>(arg: T) {
         crate::mem::forget(arg)
     }
-    #[inline]
-    pub unsafe fn transmute<Src, Dst>(src: Src) -> Dst {
-        unsafe { crate::mem::transmute::<Src, Dst>(src) }
-    }
-    #[inline]
-    pub unsafe fn transmute_unchecked<Src, Dst>(src: Src) -> Dst {
-        unsafe { crate::mem::transmute::<Src, Dst>(src) }
+    pub use crate::mem::transmute;
+    #[rustc_intrinsic]
+    pub const unsafe fn transmute_unchecked<Src, Dst>(src: Src) -> Dst {
+        let dst = unsafe { crate::ptr::read(&src as *const Src as *const Dst) };
+        crate::mem::forget(src);
+        dst
     }
     #[inline]
     pub const fn type_name<T: ?Sized>() -> &'static str {

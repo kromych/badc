@@ -9,7 +9,6 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::super::TraitId;
 use super::super::generics::GenericTypeId;
 use super::defs::{BoundDecls, Def, Res, Scope};
 use super::lower::{Declared, Generic, Given, Lower};
@@ -763,6 +762,13 @@ impl Lower<'_> {
         Some(core::mem::replace(&mut n.rules.object, object))
     }
 
+    /// Enters the type before the trait in a path. No type contains it, so that the traits of an
+    /// object there tell its bound (Reference, `lifetime-elision.trait-object`).
+    pub(super) fn enter_self(&mut self) -> Outside {
+        let rules = &mut self.notes.as_mut()?.rules;
+        Some(core::mem::replace(&mut rules.object, ObjectBound::OfTrait))
+    }
+
     pub(super) fn restore(&mut self, outside: Outside) {
         if let (Some(n), Some(object)) = (&mut self.notes, outside) {
             n.rules.object = object;
@@ -782,10 +788,19 @@ impl Lower<'_> {
         }
     }
 
+    pub(super) fn has_notes(&self) -> bool {
+        self.notes.is_some()
+    }
+
     /// Whether the innermost binder has lifetimes.
     pub(super) fn names_bound(&self) -> bool {
+        self.bound_count() > 0
+    }
+
+    /// The number of the lifetimes of the innermost binder.
+    pub(super) fn bound_count(&self) -> usize {
         let innermost = self.notes.as_ref().and_then(|n| n.binders.last());
-        innermost.is_some_and(|names| !names.is_empty())
+        innermost.map_or(0, Vec::len)
     }
 
     /// Reports the lifetimes of the innermost binder that are in `named` and not in `fixed`: the
@@ -1005,29 +1020,6 @@ impl Lower<'_> {
         Ok(())
     }
 
-    /// The lifetimes of `ty` in the bound `i` of the supertraits of `tid`, which makes it the
-    /// associated type `proj`. Those of the arguments of `tid` begin at `mark`.
-    pub(super) fn lifetimes_of_super(
-        &mut self,
-        (tid, args): (TraitId, &Args),
-        i: usize,
-        (proj, ty): (Ty, Ty),
-        mark: usize,
-    ) -> Res<Vec<Lt>> {
-        if self.notes.is_none() {
-            return Ok(Vec::new());
-        }
-        let list = self.noted_copy(mark);
-        let supers = self.sema.trait_lifetimes(tid)?;
-        let own = &supers.demands.preds[i].lts[self.sema.places(proj)?.positions.len()..];
-        let (lifetimes, rest) = list.split_at(supers.params.len());
-        let types = args;
-        let args = self.sema.split_lifetimes(args, rest)?;
-        let shape = self.sema.places(ty)?;
-        let depths = |i: u32| self.sema.depths_of(types[i as usize]);
-        Ok(shape.fill(own, lifetimes, &args, depths, |lt| lt))
-    }
-
     /// Enters an object type, whose lifetimes begin at the current mark.
     pub(super) fn enter_object(&mut self) -> (usize, Outside) {
         let mark = self.mark();
@@ -1205,7 +1197,25 @@ impl Lower<'_> {
             let message = format!("`impl Trait` must mention {kind} in `use<...>`");
             return Err(RustError::new(Phase::Sema, span, message));
         }
-        Ok(())
+        self.captures_all_of_trait(lifetimes, span)
+    }
+
+    /// Checks that `use<..>` in a method of a trait names the lifetimes of the trait (Reference,
+    /// `type.impl-trait.generic-capture.precise.constraint-in-trait`).
+    fn captures_all_of_trait(&mut self, named: &[Lifetime], span: Span) -> Res<()> {
+        let def = self.opaque_of.ok().map(|d| self.sema.def(d));
+        let Some(Def::Trait(tid, _)) = def else {
+            return Ok(());
+        };
+        let decl = Rc::clone(&self.sema.traits[tid.0 as usize].decl);
+        let mut of_trait = decl.generics.lifetimes.iter();
+        let is_named = |name: &LifetimeName| named.iter().any(|l| l.name == *name);
+        if of_trait.all(|p| is_named(&p.lifetime.name)) {
+            return Ok(());
+        }
+        let message = "`impl Trait` captures lifetime parameter, but it is not mentioned in \
+                       `use<...>` precise captures list";
+        Err(RustError::new(Phase::Sema, span, message))
     }
 
     /// The error for something in `use<..>` that is no parameter.
@@ -1302,6 +1312,7 @@ impl Lower<'_> {
         let Some(n) = &mut self.notes else {
             return;
         };
+        let outside = n.set_elided(Elided::Never(Never::Bound));
         let params = decls.generics.lifetimes.iter();
         let params = params.map(|p| (&p.lifetime, &p.bounds));
         let clause = decls.where_clause.lifetimes.iter();
@@ -1321,5 +1332,6 @@ impl Lower<'_> {
                 });
             }
         }
+        n.set_elided(outside);
     }
 }

@@ -917,3 +917,29 @@ fn main() {}
 8:18 cannot apply unary operator `-` to type `usize`
 10:18 *
 11:25 cannot apply unary operator `!` to type `&str`
+== positions of nested tuples in macros
+macro_rules! literal {
+    (. $l:literal) => { stringify!($l) };
+}
+
+macro_rules! last {
+    ($t:expr, $m:ident) => { $t.1.1.$m() };
+}
+
+struct Pair((u8, (u8, u8)), u8);
+
+fn main() {
+    let t = ((1u8, 2u8), (3u8, (4u8, 5u8)));
+    println!("{} {} {}", t.0.1, t.1.1.0, t.1.0);
+    println!("{}", last!(t, clone).0);
+    println!("{}", literal!(.0.0));
+    let p = Pair((6, (7, 8)), 9);
+    println!("{} {} {}", p.0.1.1, p.0.0, p.1);
+    println!("{}", std::mem::offset_of!(Pair, 0.1.0) < std::mem::size_of::<Pair>());
+}
+-- prints
+2 4 3
+4
+0.0
+8 6 9
+true

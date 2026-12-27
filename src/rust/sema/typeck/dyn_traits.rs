@@ -6,7 +6,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::super::{Sema, TraitId};
-use super::defs::{Def, DefInfo, Res};
+use super::defs::{Def, DefInfo, Res, Scope};
 use super::select::Cx;
 use super::ty::{
     AdtId, Arg, Args, DynTy, Folder, HAS_ERROR, HAS_PARAM, Memo, Pred, Principal, Symbol, TraitRef,
@@ -25,26 +25,31 @@ pub(crate) enum Dispatch {
     Invalid,
 }
 
-/// Looks for the type `Self` of a trait in a signature. Its associated types do not count: an
-/// object type states them.
-#[derive(Default)]
-struct OwnType {
+/// Looks for the type `Self` of a trait in a signature. The associated types that it has by the
+/// trait and its supertraits, which are `of`, do not count: an object type states them.
+struct OwnType<'t> {
+    of: &'t [TraitRef],
     found: bool,
     memo: Memo,
 }
 
-impl Folder for OwnType {
+impl Folder for OwnType<'_> {
     fn ty(&mut self, table: &mut TyTable, ty: Ty) -> Option<Ty> {
         let args = match table.kind(ty) {
             TyKind::Param(0, _) => {
                 self.found = true;
                 return Some(ty);
             }
-            TyKind::Proj(_, _, args) => Rc::clone(args),
+            TyKind::Proj(id, _, args) => {
+                let count = |t: &&TraitRef| t.trait_id == *id && args.starts_with(&t.args);
+                match self.of.iter().find(count) {
+                    Some(t) => args[t.args.len()..].into(),
+                    None => Rc::clone(args),
+                }
+            }
             _ => return None,
         };
-        let of_self = matches!(args[0], Arg::Ty(t) if matches!(table.kind(t), TyKind::Param(0, _)));
-        let _: Args = table.fold_args(&args[usize::from(of_self)..], self);
+        let _: Args = table.fold_args(&args, self);
         Some(ty)
     }
 
@@ -62,48 +67,103 @@ impl Sema {
         matches!(self.tys.kind(ty), TyKind::Param(0, _))
     }
 
-    fn names_own_type(&mut self, types: impl IntoIterator<Item = Ty>) -> bool {
-        let mut own = OwnType::default();
+    fn names_own_type(&mut self, types: impl IntoIterator<Item = Ty>, of: &[TraitRef]) -> bool {
+        let (found, memo) = (false, Memo::default());
+        let mut own = OwnType { of, found, memo };
         for ty in types {
             self.tys.fold(ty, &mut own);
         }
         own.found
     }
 
+    /// The trait and its supertraits, for the parameters that the trait declares.
+    fn own_traits(&mut self, trait_id: TraitId) -> Res<Vec<TraitRef>> {
+        let args = self.trait_info(trait_id)?.generics.identity(&mut self.tys);
+        let args = args.into();
+        let mut preds = alloc::vec![Pred::Trait(TraitRef { trait_id, args })];
+        Cx::new(self, &[]).elaborate(&mut preds);
+        let traits = preds.into_iter().filter_map(|p| match p {
+            Pred::Trait(t) => Some(t),
+            _ => None,
+        });
+        Ok(traits.collect())
+    }
+
+    /// Whether the where clause of the method, which `scope` is of, names `Self` for more than its
+    /// associated types and auto traits. A caller proves it for the object type, not for the type
+    /// of the value in it.
+    fn clause_names_own_type(&mut self, scope: &Rc<Scope>, of: &[TraitRef]) -> Res<bool> {
+        let Some(last) = scope.bounds.last() else {
+            return Ok(false);
+        };
+        let mut own = Scope::clone(scope);
+        own.bounds = alloc::vec![Rc::clone(last)];
+        let preds = self.preds_of(&Rc::new(own))?;
+        // The first one is that `Self` has the trait.
+        Ok(preds[1..].iter().any(|p| match p {
+            Pred::Trait(tr) if self.is_own_type(tr.self_ty()) => {
+                !self.traits[tr.trait_id.0 as usize].decl.is_auto
+            }
+            Pred::Trait(tr) => {
+                let types: Vec<Ty> = tr.args.iter().filter_map(Arg::ty).collect();
+                self.names_own_type(types, of)
+            }
+            Pred::Proj(proj, ty) => self.names_own_type([*proj, *ty], of),
+            Pred::Fn(f) => {
+                let types: Vec<Ty> = f
+                    .params
+                    .iter()
+                    .chain([&f.callee, &f.ret])
+                    .copied()
+                    .collect();
+                self.names_own_type(types, of)
+            }
+        }))
+    }
+
     /// Whether the bound names `Self` outside of its subject.
-    fn bound_names_own_type(&mut self, p: &Pred) -> bool {
+    fn bound_names_own_type(&mut self, p: &Pred, of: &[TraitRef]) -> bool {
         let types: Vec<Ty> = match p {
             Pred::Trait(tr) => tr.args[1..].iter().filter_map(Arg::ty).collect(),
-            Pred::Proj(proj, ty) => {
+            // An object type has to state what depends on `Self`.
+            Pred::Proj(proj, _) => {
                 let TyKind::Proj(_, _, args) = self.tys.kind(*proj) else {
                     return false;
                 };
-                args[1..].iter().filter_map(Arg::ty).chain([*ty]).collect()
+                args[1..].iter().filter_map(Arg::ty).collect()
             }
             Pred::Fn(f) => f.params.iter().chain([&f.ret]).copied().collect(),
         };
-        self.names_own_type(types)
+        self.names_own_type(types, of)
     }
 
-    fn asks_for_size(&mut self, preds: &[Pred]) -> bool {
+    /// Whether every type with the trait is `Sized`.
+    fn has_size(&mut self, id: TraitId) -> bool {
         let sized = self.lang().sized;
+        sized.is_some_and(|sized| self.collect_supertraits(id).contains(&sized))
+    }
+
+    /// Whether one of the bounds of an item of a trait is that `Self` is `Sized`, or says so.
+    pub(super) fn asks_for_size(&mut self, preds: &[Pred]) -> bool {
         let mut traits = preds.iter().filter_map(|p| match p {
             Pred::Trait(tr) => Some(tr),
             _ => None,
         });
-        traits.any(|tr| Some(tr.trait_id) == sized && self.is_own_type(tr.self_ty()))
+        traits.any(|tr| self.is_own_type(tr.self_ty()) && self.has_size(tr.trait_id))
     }
 
     fn clause_asks_for_size(&mut self, clause: &[WherePredicate], mod_id: usize) -> bool {
-        let sized = self.lang().sized;
-        let is_sized = |b: &Bound| match b {
-            Bound::Trait(b) => self.resolve_trait_path(&b.path, mod_id) == sized,
+        let mut is_sized = |b: &Bound| match b {
+            Bound::Trait(b) => {
+                let id = self.resolve_trait_path(&b.path, mod_id);
+                id.is_some_and(|id| self.has_size(id))
+            }
             _ => false,
         };
         clause.iter().any(|w| {
             let is_own =
                 matches!(&w.ty.kind, TypeExprKind::Path { segs, .. } if segs[..] == ["Self"]);
-            is_own && w.bounds.iter().any(&is_sized)
+            is_own && w.bounds.iter().any(&mut is_sized)
         })
     }
 
@@ -124,14 +184,19 @@ impl Sema {
         }
     }
 
-    fn dispatch_of(&mut self, info: &DefInfo, decl: &FnDecl, of_trait: usize) -> Dispatch {
+    fn dispatch_of(
+        &mut self,
+        info: &DefInfo,
+        decl: &FnDecl,
+        (of_trait, traits): (usize, &[TraitRef]),
+    ) -> Res<Dispatch> {
         let receiver = info.sig.params.first().copied().filter(|_| decl.has_self());
         let by_value = receiver.is_some_and(|ty| self.is_own_type(ty));
         if by_value || self.asks_for_size(&info.preds) {
-            return Dispatch::No;
+            return Ok(Dispatch::No);
         }
         let Some(receiver) = receiver else {
-            return Dispatch::Invalid;
+            return Ok(Dispatch::Invalid);
         };
         let others = info.sig.params[1..].iter().chain([&info.sig.ret]);
         let others: Vec<Ty> = others.copied().collect();
@@ -139,11 +204,12 @@ impl Sema {
             && info.opaques.is_empty()
             && !info.sig.call.is_variadic
             && self.is_dyn_receiver(receiver)
-            && !self.names_own_type(others);
-        match is_valid {
+            && !self.names_own_type(others, traits)
+            && !self.clause_names_own_type(&info.scope, traits)?;
+        Ok(match is_valid {
             true => Dispatch::Yes,
             false => Dispatch::Invalid,
-        }
+        })
     }
 
     /// What objects of the trait can do with its item number `item`.
@@ -158,7 +224,8 @@ impl Sema {
         };
         let info = self.def_info(def)?;
         let of_trait = self.trait_info(trait_id)?.generics.params.len();
-        let found = self.dispatch_of(&info, decl, of_trait);
+        let traits = self.own_traits(trait_id)?;
+        let found = self.dispatch_of(&info, decl, (of_trait, &traits))?;
         self.defs.dispatch.insert(def, found);
         Ok(found)
     }
@@ -170,7 +237,7 @@ impl Sema {
 
     /// What is wrong with an object type, except for the arguments of its trait.
     pub(super) fn object_error(&mut self, object: &DynTy) -> Res<Option<String>> {
-        let Principal::Trait(id, args) = &object.principal else {
+        let Principal::Trait(id, _) = &object.principal else {
             return Ok(None);
         };
         let decl = Rc::clone(&self.traits[id.0 as usize].decl);
@@ -178,6 +245,15 @@ impl Sema {
             let message = format!("the trait `{}` is not dyn compatible", decl.name);
             return Ok(Some(message));
         }
+        self.unstated_in_object(object)
+    }
+
+    /// What the object type does not state, but has to.
+    pub(super) fn unstated_in_object(&mut self, object: &DynTy) -> Res<Option<String>> {
+        let Principal::Trait(id, args) = &object.principal else {
+            return Ok(None);
+        };
+        let decl = Rc::clone(&self.traits[id.0 as usize].decl);
         // The default of a parameter can name `Self`, for which the type has no name.
         let is_open = |arg: &Arg| arg.ty().is_some_and(|ty| self.tys.has(ty, HAS_ERROR));
         if let Some(GenericParam::Type(p)) = args
@@ -276,14 +352,16 @@ impl Sema {
         preds.extend(info.supers.iter().cloned());
         let is_own = |p: &Pred| matches!(p, Pred::Trait(tr) if tr.trait_id == trait_id);
         preds.retain(|p| !is_own(p));
+        let traits = self.own_traits(trait_id)?;
         if Some(trait_id) == self.lang().sized
             || self.asks_for_size(&preds)
-            || preds.iter().any(|p| self.bound_names_own_type(p))
+            || preds.iter().any(|p| self.bound_names_own_type(p, &traits))
         {
             return Ok(false);
         }
         for p in info.supers.iter() {
             if let Pred::Trait(tr) = p
+                && self.is_own_type(tr.self_ty())
                 && !self.is_dyn_compatible(tr.trait_id)?
             {
                 return Ok(false);
@@ -304,7 +382,7 @@ impl Sema {
                     let bounds = self.assoc_bounds(trait_id, name)?;
                     self.clause_asks_for_size(where_clause, info.scope.mod_id)
                         || generics.is_absent()
-                            && !bounds.iter().any(|p| self.bound_names_own_type(p))
+                            && !bounds.iter().any(|p| self.bound_names_own_type(p, &traits))
                 }
             };
             if !is_valid {

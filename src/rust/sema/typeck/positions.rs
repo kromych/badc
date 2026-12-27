@@ -12,11 +12,13 @@ use alloc::vec::Vec;
 use crate::hash::HashMap;
 
 use super::super::{Sema, TraitId};
-use super::defs::{AdtKind, Res};
+use super::defs::{AdtKind, ClosureDef, Res};
 use super::lifetimes::Lt;
 use super::select::{ASYNC_FN_MUT, is_async_call};
 use super::ty::*;
 use crate::rust::ast::TraitItem;
+use crate::rust::diag::{Phase, RustError};
+use crate::rust::span::Span;
 
 /// How subtyping of a part affects the subtyping of the whole (Reference,
 /// `subtyping.variance`).
@@ -366,10 +368,10 @@ impl Parts<'_> {
             // They are like structs whose fields are the captures. The type also tells what a
             // call or the future gives.
             TyKind::Closure(id, args) | TyKind::Coroutine(id, args) => {
-                for t in self.sema.fields_of_closure(id, &args) {
+                for t in self.sema.fields_of_closure(id, &args)? {
                     self.out.push(Part::Type(t, Covariant));
                 }
-                let result = self.sema.result_of_closure(id, &args);
+                let result = self.sema.result_of_closure(id, &args)?;
                 self.out.push(Part::Result(result));
             }
             TyKind::Dyn(d) => {
@@ -519,29 +521,44 @@ impl Sema {
         Ok(shape)
     }
 
+    pub(super) fn parts_of_pred(&mut self, pred: &Pred) -> Res<Vec<Part>> {
+        self.collect_parts(Need::Places, |p| {
+            p.pred(pred);
+            Ok(())
+        })
+    }
+
+    /// The same without the variances, which an error in a declaration can keep from being known.
+    pub(super) fn places_of_pred(&mut self, pred: &Pred) -> Res<Shape> {
+        let parts = self.parts_of_pred(pred)?;
+        self.walk(&parts, Need::Places)
+    }
+
+    /// The closure or coroutine `id`. Its captures are not known before the check of the body
+    /// around it has come to its flow.
+    fn known_closure(&self, id: u32) -> Res<&Rc<ClosureDef>> {
+        self.defs.closures.get(&id).ok_or_else(|| {
+            let message = "internal error: the captures of a closure are not known yet";
+            RustError::new(Phase::Sema, Span::DUMMY, message)
+        })
+    }
+
     /// The types of the fields that hold what a closure or a coroutine captures.
-    pub(super) fn fields_of_closure(&mut self, id: u32, args: &[Arg]) -> Vec<Ty> {
-        let Some(c) = self.defs.closures.get(&id).cloned() else {
-            return Vec::new();
-        };
-        let captures = c.captures.iter();
-        let fields = captures.map(|c| c.field_ty(&mut self.tys));
+    pub(super) fn fields_of_closure(&mut self, id: u32, args: &[Arg]) -> Res<Vec<Ty>> {
+        let captures = Rc::clone(&self.known_closure(id)?.captures);
+        let fields = captures.iter().map(|c| c.field_ty(&mut self.tys));
         let fields: Vec<Ty> = fields.collect();
-        fields
-            .into_iter()
-            .map(|t| self.tys.subst(t, args))
-            .collect()
+        let fields = fields.into_iter().map(|t| self.tys.subst(t, args));
+        Ok(fields.collect())
     }
 
     /// The type of what a call of the closure `id` gives, or of the output of the coroutine.
-    pub(super) fn result_of_closure(&mut self, id: u32, args: &Args) -> Ty {
-        let Some(c) = self.defs.closures.get(&id) else {
-            return self.tys.unit;
-        };
-        match (c.futures, c.ret) {
+    pub(super) fn result_of_closure(&mut self, id: u32, args: &Args) -> Res<Ty> {
+        let c = self.known_closure(id)?;
+        Ok(match (c.futures, c.ret) {
             (Some(f), _) => self.tys.mk(TyKind::Coroutine(f.lent, Rc::clone(args))),
             (None, ret) => self.tys.subst(ret, args),
-        }
+        })
     }
 
     /// The parts of `lts` that belong to each of `args`.

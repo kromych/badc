@@ -1,12 +1,12 @@
 //! Expressions and statements.
 
-use super::super::generics::MonoArg;
 use super::super::typeck::body::Value;
 use super::super::typeck::expr::{is_rest, takes_apart};
 use super::super::typeck::ty::{AdtId, Arg, Const, TyKind};
 use super::pat::sequence;
 use super::*;
 use crate::rust::span::Edition;
+use crate::rust::types::MonoArg;
 
 impl Lowerer<'_> {
     pub(super) fn is_place(&self, e: &Expr) -> bool {
@@ -480,12 +480,17 @@ impl Lowerer<'_> {
 
     fn match_expr(&mut self, e: &Expr, arms: &[MatchArm], ty: TypeId) -> Res<HirExprKind> {
         let pats: Vec<&Pat> = arms.iter().map(|a| &a.pat).collect();
-        let s = self.scrutinee(e, &pats, None)?;
+        let mut s = self.scrutinee(e, &pats, None)?;
         let mut out = Vec::with_capacity(arms.len());
+        let mut is_seen = false;
         for a in arms {
-            let (pat, lets) = self.arm(&s, &a.pat, a.guard.is_some())?;
+            let (mut pat, lets) = self.arm(&s, &a.pat, a.guard.is_some())?;
             let guard = match &a.guard {
-                Some(g) => Some(self.expr_to(g, TY_BOOL)?),
+                Some(g) => {
+                    let mut guard = self.expr_to(g, TY_BOOL)?;
+                    is_seen |= self.see_parts(&mut pat, &mut guard);
+                    Some(guard)
+                }
                 None => None,
             };
             let body = after(lets, self.expr_to(&a.body, ty)?);
@@ -495,6 +500,9 @@ impl Lowerer<'_> {
                 body,
                 span: a.span,
             });
+        }
+        if is_seen {
+            s.place = self.lasting(s.place, false);
         }
         Ok(HirExprKind::Match(Box::new(HirMatch {
             scrutinee: Box::new(s.place),
@@ -574,6 +582,10 @@ impl Lowerer<'_> {
         match op {
             UnaryOp::AddrOf | UnaryOp::AddrOfMut => {
                 let p = self.hir_place(x, mutable)?;
+                // There is no value to borrow.
+                if p.ty == TY_NEVER && !p.is_place() {
+                    return Ok(p);
+                }
                 return Ok(HirExpr {
                     span,
                     ..self.addr_of(p, mutable)

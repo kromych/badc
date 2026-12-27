@@ -1012,7 +1012,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     fn memory_of(&self, pat: &HirPat) -> Option<AggDst> {
         let HirPatKind::Binding {
             local,
-            by_ref: false,
+            by: BindBy::Value,
             subpat: None,
         } = &pat.kind
         else {

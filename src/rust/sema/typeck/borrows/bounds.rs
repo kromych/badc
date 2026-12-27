@@ -42,7 +42,22 @@ pub(super) struct Need {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Fact {
     pub bound: Known,
-    pub needs: Rc<[Need]>,
+    pub needs: Rc<Needs>,
+}
+
+/// What has to hold where a bound is used.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Needs {
+    pub outlives: Vec<Need>,
+    /// The types that an object type states for associated types. They have to be some that the
+    /// trait allows.
+    pub stated: Vec<Known>,
+}
+
+impl Needs {
+    pub fn is_empty(&self) -> bool {
+        self.outlives.is_empty() && self.stated.is_empty()
+    }
 }
 
 /// The lifetimes with which a declaration is used: its own parameters, and those in its
@@ -51,6 +66,14 @@ pub(super) struct Fact {
 pub(in super::super) struct Given {
     pub lifetimes: Vec<Life>,
     pub args: Vec<Vec<Life>>,
+}
+
+impl Given {
+    /// The lifetimes of a type that depends on all of them.
+    pub fn all(&self) -> impl Iterator<Item = Life> {
+        let args = self.args.iter().flatten();
+        self.lifetimes.iter().chain(args).copied()
+    }
 }
 
 /// The parameters and the result of a call.
@@ -78,7 +101,9 @@ impl Borrows<'_, '_> {
         let shape = self.cx.sema.shape(ty);
         shape.unwrap_or_else(|e| {
             self.failed(e);
-            Rc::default()
+            // An error in a declaration does not change how many lifetimes the type has.
+            let places = self.cx.sema.places(ty);
+            places.map(Rc::new).unwrap_or_default()
         })
     }
 
@@ -313,7 +338,8 @@ impl Borrows<'_, '_> {
         let shape = self.cx.sema.shape_of_pred(pred);
         shape.unwrap_or_else(|e| {
             self.failed(e);
-            Rc::default()
+            let places = self.cx.sema.places_of_pred(pred);
+            places.map(Rc::new).unwrap_or_default()
         })
     }
 
@@ -339,6 +365,28 @@ impl Borrows<'_, '_> {
             return;
         }
         self.open_goals.push(goal.clone());
+        self.in_binder_of(goal, |s, goal| {
+            let lives = &goal.lives[..];
+            match &goal.pred {
+                Pred::Trait(tr) => s.prove_trait(tr, lives),
+                Pred::Proj(p, t) => {
+                    let (of_proj, of_type) = lives.split_at(s.count(*p));
+                    let lives = of_proj.to_vec();
+                    let found = s.normalized(Live { ty: *p, lives });
+                    if found.ty == *t {
+                        s.equate(*t, &found.lives, of_type);
+                    }
+                }
+                // The types of a trait are invariant.
+                Pred::Fn(f) => s.prove_call(f, lives, Variance::Invariant),
+            }
+        });
+        self.open_goals.pop();
+    }
+
+    /// Runs `f` with the goal for any lifetimes in the place of those of its binder, and with
+    /// normal types.
+    fn in_binder_of(&mut self, goal: &Known, f: impl FnOnce(&mut Self, &Known)) {
         let shape = self.shape_of(&goal.pred);
         let outer = (self.aliases.len(), self.premises.len());
         // Without a binder, the proof is one for the lifetimes around it.
@@ -351,27 +399,13 @@ impl Borrows<'_, '_> {
         }
         // What the types turn out to be says nothing about how they are written.
         let pred = goal.pred.clone();
-        let goal = &self.normalized_goal(Known { pred, lives });
-        let lives = goal.lives.clone();
-        match &goal.pred {
-            Pred::Trait(tr) => self.prove_trait(tr, &lives),
-            Pred::Proj(p, t) => {
-                let (of_proj, of_type) = lives.split_at(self.count(*p));
-                let lives = of_proj.to_vec();
-                let found = self.normalized(Live { ty: *p, lives });
-                if found.ty == *t {
-                    self.equate(*t, &found.lives, of_type);
-                }
-            }
-            // The types of a trait are invariant.
-            Pred::Fn(f) => self.prove_call(f, &lives, Variance::Invariant),
-        }
+        let goal = self.normalized_goal(Known { pred, lives });
+        f(self, &goal);
         if has_binder {
             self.lives.leave();
         }
         self.aliases.truncate(outer.0);
         self.premises.truncate(outer.1);
-        self.open_goals.pop();
     }
 
     /// A bound for all lifetimes is one for those with which its types are well-formed.
@@ -392,7 +426,7 @@ impl Borrows<'_, '_> {
     }
 
     /// The types in a bound with `lives`.
-    fn types_in(&mut self, pred: &Pred, lives: &[Life]) -> Vec<Live> {
+    pub(super) fn types_in(&mut self, pred: &Pred, lives: &[Life]) -> Vec<Live> {
         match pred {
             Pred::Trait(tr) => {
                 let header = self.header_of(tr, lives);
@@ -409,7 +443,10 @@ impl Borrows<'_, '_> {
 
     /// The bound `k`, which something states.
     pub(super) fn stated(&mut self, k: Known) -> Fact {
-        let needs = self.premises_of(&k).into();
+        let needs = Rc::new(Needs {
+            outlives: self.premises_of(&k),
+            stated: Vec::new(),
+        });
         Fact { bound: k, needs }
     }
 
@@ -433,6 +470,29 @@ impl Borrows<'_, '_> {
                     out.push(Need { longer, shorter });
                 }
             }
+        }
+        out
+    }
+
+    /// What the type with the bound `k` has to outlive because the trait or one of its
+    /// supertraits says so.
+    pub(super) fn demands_on_self(&mut self, k: &Known) -> Vec<Need> {
+        let Pred::Trait(tr) = &k.pred else {
+            return Vec::new();
+        };
+        let outlived = self.cx.sema.trait_outlives(tr.trait_id);
+        let outlived = self.ok(outlived).unwrap_or_default();
+        if outlived.is_empty() {
+            return Vec::new();
+        }
+        let header = self.header_of(tr, &k.lives);
+        let own = self.types_in(&k.pred, &k.lives).swap_remove(0);
+        let parts = self.parts_that_outlive(&own);
+        let mut out = Vec::new();
+        for lt in outlived.iter() {
+            let shorter = self.lives.of_parameter(*lt, &header.given.lifetimes);
+            let needs = parts.iter().cloned();
+            out.extend(needs.map(|longer| Need { longer, shorter }));
         }
         out
     }
@@ -544,11 +604,46 @@ impl Borrows<'_, '_> {
         let lives = self
             .lives
             .release_for(&mut binder, &shape, lives, 0, Lives::open);
-        for need in fact.needs.iter() {
+        for need in &fact.needs.outlives {
             let Need { longer, shorter } = self.released_need(&mut binder, need, Lives::open);
             self.part_outlives(longer, shorter);
         }
+        for Known { pred, lives } in &fact.needs.stated {
+            let shape = self.shape_of(pred);
+            let lives = self
+                .lives
+                .release_for(&mut binder, &shape, lives, 0, Lives::open);
+            let pred = pred.clone();
+            self.demand_stated(Known { pred, lives });
+        }
         lives
+    }
+
+    /// Demands the bounds of the associated type for which an object type states a type.
+    fn demand_stated(&mut self, stated: Known) {
+        let Pred::Proj(p, _) = stated.pred else {
+            return;
+        };
+        let TyKind::Proj(tid, name, args) = self.cx.kind(p) else {
+            return;
+        };
+        let of = self.cx.sema.assoc_lifetimes(tid, name);
+        let clauses = self.cx.sema.assoc_clauses(tid, name);
+        let (Some(of), Some(clauses)) = (self.ok(of), self.ok(clauses)) else {
+            return;
+        };
+        // To find the type itself takes the same statement again.
+        if self.open_stated.contains(&stated)
+            || !self.done.stated.insert((self.context(), stated.clone()))
+        {
+            return;
+        }
+        let count = self.count(p);
+        let given = self.given_to_projection(tid, &args, &stated.lives[..count]);
+        self.open_stated.push(stated);
+        self.demand(&of.demands, &args, &given);
+        self.demand(&clauses, &args, &given);
+        self.open_stated.pop();
     }
 
     /// Demands that two types are equal which are equal without lifetimes.
@@ -726,14 +821,14 @@ impl Borrows<'_, '_> {
             let preds: Vec<LtPred> = preds.cloned().collect();
             self.demand_all((&preds, &[]), &args, &given);
         }
-        self.demand_arguments(&args, &given);
-        // The impl relies on well-formed types in its header. To tell whether they are can take
-        // the same impl.
+        // The impl relies on well-formed types in its header and as its arguments. To tell whether
+        // they are can take the same impl.
         let header = Known {
             pred: Pred::Trait(tr.clone()),
             lives: lives.to_vec(),
         };
         if self.done.headers.insert((self.context(), header)) {
+            self.demand_arguments(&args, &given);
             for ty in self.header_of(tr, lives).types() {
                 self.demand_well_formed(&ty);
             }
@@ -863,8 +958,9 @@ impl Borrows<'_, '_> {
             ty: tr.self_ty(),
             lives: lives[..count].to_vec(),
         };
+        let known = self.known_of(&of);
         let mut fitting: Vec<Fact> = Vec::new();
-        for k in self.known_of(&of) {
+        for k in known {
             let Pred::Trait(t) = &k.bound.pred else {
                 continue;
             };
@@ -880,6 +976,11 @@ impl Borrows<'_, '_> {
                 fitting.push(k);
             }
         }
+        self.prove_by_one_of(&fitting, lives);
+    }
+
+    /// The goal with `lives` is each of the bounds `fitting` for some lifetimes.
+    fn prove_by_one_of(&mut self, fitting: &[Fact], lives: &[Life]) {
         // Of several that differ only in lifetimes, one with those of the goal is it, and one
         // that needs nothing comes before the others.
         let rank = |k: &&Fact| (k.bound.lives != lives, !k.needs.is_empty());
@@ -891,6 +992,18 @@ impl Borrows<'_, '_> {
             let shape = self.shape_of(&found.bound.pred);
             self.equate_all(&shape, &own, lives);
         }
+    }
+
+    /// Demands that the value of an object with the bounds `known` has the bound `goal`.
+    pub(super) fn prove_for_value(&mut self, goal: &Known, known: &[Fact]) {
+        self.in_binder_of(goal, |s, goal| {
+            let fitting = known.iter().filter(|k| k.bound.pred == goal.pred);
+            let fitting: Vec<Fact> = fitting.cloned().collect();
+            match fitting.is_empty() {
+                true => s.prove(goal),
+                false => s.prove_by_one_of(&fitting, &goal.lives),
+            }
+        });
     }
 
     /// Demands that the callee can be called as the bound says. Its result is one of the type of

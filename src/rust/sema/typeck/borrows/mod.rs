@@ -20,6 +20,7 @@ mod normal;
 mod opaque;
 mod outlives;
 mod report;
+mod required;
 mod solve;
 mod values;
 mod written;
@@ -66,6 +67,8 @@ struct Done {
     proven: HashSet<(Context, Known)>,
     /// The traits for which an impl has been used.
     headers: HashSet<(Context, Known)>,
+    /// The types that object types state for associated types.
+    stated: HashSet<(Context, Known)>,
 }
 
 /// The check of one body.
@@ -119,6 +122,8 @@ pub(super) struct Borrows<'u, 'a> {
     hidden: Vec<Vec<Life>>,
     /// The goals that are being proven, the outermost first.
     open_goals: Vec<Known>,
+    /// The types of associated types that are being demanded, for which object types state them.
+    open_stated: Vec<Known>,
     /// The bounds in scope whose types are being normalized.
     normalizing: Vec<Known>,
     done: Done,
@@ -236,6 +241,7 @@ impl<'u, 'a> Borrows<'u, 'a> {
             scope: Rc::clone(scope),
             hidden: Vec::new(),
             open_goals: Vec::new(),
+            open_stated: Vec::new(),
             normalizing: Vec::new(),
             done: Done::default(),
             schemes: HashMap::default(),
@@ -349,8 +355,12 @@ impl<'u, 'a> Borrows<'u, 'a> {
             if i == of.inputs.len() && !of.opaques.is_empty() {
                 continue;
             }
-            let live = self.normalized(written.clone());
+            let first = self.lives.flows.len();
+            let mut live = self.normalized(written.clone());
             if live != written {
+                for life in &mut live.lives {
+                    *life = self.lives.told(*life, first, self.universal as usize);
+                }
                 self.assume(&live);
             }
         }

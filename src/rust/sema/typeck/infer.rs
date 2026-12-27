@@ -50,6 +50,13 @@ pub(crate) struct Infer {
     projected: HashMap<Exact<Ty>, Ty>,
 }
 
+/// A variable for a type or for a constant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OpenVar {
+    Type(u32),
+    Const(u32),
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Snapshot {
     undo: usize,
@@ -272,10 +279,6 @@ impl Infer {
         }
     }
 
-    pub fn is_bound(&self, var: u32) -> bool {
-        matches!(self.vars.get(var as usize), Some(Slot::Bound(_)))
-    }
-
     /// `ty` with every variable replaced that has a type.
     pub fn resolve(&self, tys: &mut TyTable, ty: Ty) -> Ty {
         let memo = Memo::default();
@@ -292,18 +295,25 @@ impl Infer {
         p.fold(tys, &mut Resolve { infer: self, memo })
     }
 
-    /// The open variables of `ty`, which is resolved.
-    pub fn open_vars(&self, tys: &TyTable, ty: Ty, out: &mut Vec<u32>) {
-        if !tys.has(ty, HAS_VAR) {
-            return;
+    /// The open variables of `arg`, which is resolved.
+    pub fn open_vars(&self, tys: &TyTable, arg: Arg, out: &mut Vec<OpenVar>) {
+        let var = match arg {
+            Arg::Const(Const::Var(i)) => OpenVar::Const(i),
+            Arg::Ty(ty) if tys.has(ty, HAS_VAR) => match tys.kind(ty) {
+                TyKind::Var(i) => OpenVar::Type(*i),
+                kind => return all_parts(kind, &mut |part| self.open_vars(tys, part, out)),
+            },
+            _ => return,
+        };
+        if !out.contains(&var) {
+            out.push(var);
         }
-        match tys.kind(ty) {
-            TyKind::Var(i) => {
-                if !out.contains(i) {
-                    out.push(*i);
-                }
-            }
-            kind => parts(kind, &mut |t| self.open_vars(tys, t, out)),
+    }
+
+    pub fn is_known(&self, var: OpenVar) -> bool {
+        match var {
+            OpenVar::Type(i) => matches!(self.vars[i as usize], Slot::Bound(_)),
+            OpenVar::Const(i) => self.consts[i as usize].is_some(),
         }
     }
 

@@ -9,7 +9,7 @@ use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::names;
 use crate::rust::span::{Edition, Span};
-use crate::rust::token::{Kw, Token, TokenKind};
+use crate::rust::token::{FragGroup, Kw, Token, TokenKind};
 
 impl Parser<'_> {
     /// Parse outer attributes `#[...]` (including `#[unsafe(...)]` and `#[cfg_attr(...)]`).
@@ -254,6 +254,11 @@ impl Parser<'_> {
     }
 
     pub(crate) fn parse_attr_meta(&mut self) -> Result<AttrMeta, RustError> {
+        if self.eat(&TokenKind::FragOpen(FragGroup::Expr)) {
+            let meta = self.parse_attr_meta()?;
+            self.expect(&TokenKind::FragClose(FragGroup::Expr))?;
+            return Ok(meta);
+        }
         if let TokenKind::IntLit { value, .. } = self.cur().kind {
             self.advance();
             return Ok(AttrMeta::Int(value as i64));
@@ -367,33 +372,56 @@ impl Parser<'_> {
 
     pub(crate) fn parse_vis(&mut self) -> Result<Vis, RustError> {
         if !self.eat_kw(Kw::Pub) {
-            return Ok(Vis::Private);
+            return Ok(Vis::PRIVATE);
         }
-        // Only treat `pub(...)` as restricted visibility when `(` is followed by
-        // `crate`, `super`, `self`, or `in`; otherwise `(` begins a tuple type
-        // such as `pub ()` or `pub (A, B)` in a tuple struct field.
-        if self.at(&TokenKind::LParen)
+        // In a field of a tuple struct, the parentheses can be those of a type.
+        let is_path = self.peek(1).kind == TokenKind::Kw(Kw::In);
+        let is_name = self.peek(2).kind == TokenKind::RParen
             && matches!(
                 self.peek(1).kind,
-                TokenKind::Kw(Kw::Crate | Kw::Super | Kw::SelfLower | Kw::In)
-            )
-        {
-            self.advance();
-            let vis = if self.eat_kw(Kw::Crate) {
-                Vis::PubCrate
-            } else if self.eat_kw(Kw::Super) {
-                Vis::PubSuper
-            } else {
-                // Skip `in path` or `self`.
-                let _ = self.eat_kw(Kw::In);
-                let _ = self.parse_simple_path();
-                Vis::PubCrate
-            };
-            self.expect(&TokenKind::RParen)?;
-            Ok(vis)
-        } else {
-            Ok(Vis::Pub)
+                TokenKind::Kw(Kw::Crate | Kw::Super | Kw::SelfLower)
+            );
+        if !self.at(&TokenKind::LParen) || !is_path && !is_name {
+            return Ok(Vis::Pub);
         }
+        self.advance();
+        let _ = self.eat_kw(Kw::In);
+        let edition = self.cur().span.edition();
+        let (path, span) = self.parse_simple_path()?;
+        self.expect(&TokenKind::RParen)?;
+        let found = self.vis_within(&path, edition);
+        found.map_err(|message| RustError::new(Phase::Parse, span, message))
+    }
+
+    /// The visibility within the module `path`, which is one around the item, and whose names
+    /// are those of modules (Reference, `vis.scoped.in`).
+    fn vis_within(&self, path: &[String], edition: Edition) -> Result<Vis, &'static str> {
+        let around = self.env.names.borrow().path(self.place.module);
+        let (mut at, names) = match path[0].as_str() {
+            "crate" => (0, &path[1..]),
+            "self" => (around.len(), &path[1..]),
+            "super" => (around.len(), path),
+            names::ROOT => (0, &path[1..]),
+            _ if edition == Edition::E2015 => (0, path),
+            _ => {
+                return Err(
+                    "relative paths are not supported in visibilities of 2018 edition or later",
+                );
+            }
+        };
+        for name in names {
+            at = match name.as_str() {
+                "super" if at == 0 => return Err("there are too many leading `super` keywords"),
+                "super" => at - 1,
+                "self" => at,
+                name if around.get(at).is_some_and(|m| m == name) => at + 1,
+                _ => return Err("visibilities can only be restricted to ancestor modules"),
+            };
+        }
+        Ok(match at {
+            0 => Vis::PubCrate,
+            _ => Vis::Above((around.len() - at) as u32),
+        })
     }
 }
 

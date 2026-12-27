@@ -120,6 +120,9 @@ pub(super) enum Step {
     Variant(u32),
     /// The element at this position, which a pattern names.
     Element(u64, Least),
+    /// The elements of an array from the first position up to the second one, of which the body
+    /// names none alone.
+    Elements(u64, u64),
     /// The element at this position from the end of a slice. The last one has the position 1.
     FromEnd(u32, Least),
     /// The elements of a slice after the first `from` ones and before the last `to_end` ones.
@@ -148,6 +151,18 @@ impl Place {
 
     pub fn typed(&self) -> Typed {
         self.steps.last().map_or(self.of, |s| s.1)
+    }
+
+    /// The last pointer, or the last array of which an element is chosen, that leads to the place.
+    pub fn pointer(&self) -> Option<Place> {
+        let is_taken = |s: &Step| {
+            matches!(
+                s,
+                Step::Deref | Step::Index | Step::FromEnd(..) | Step::Rest { .. }
+            )
+        };
+        let last = self.steps.iter().rposition(|(s, _)| is_taken(s))?;
+        Some(self.up_to(last))
     }
 
     /// Something looks at the place as one of the type `of`, which differs in lifetimes.

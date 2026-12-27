@@ -21,12 +21,15 @@ impl Sema {
         }
         for i in 0..self.trait_impls.len() {
             errors.extend(self.check_impl_items(i));
+            let of = &self.trait_impls[i];
+            errors.extend(self.safety_error(of.trait_id, &of.block));
             if is_other(self, self.trait_impls[i].mod_id) {
                 errors.extend(self.orphan_error(i));
             }
         }
         for i in 0..self.generic_impls.len() {
             if is_other(self, self.generic_impls[i].mod_id) {
+                errors.extend(self.safety_error(None, &self.generic_impls[i].block));
                 errors.extend(self.foreign_impl_error(i));
             }
         }

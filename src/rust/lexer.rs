@@ -180,62 +180,6 @@ fn lex_with(
                     let body = &text[..suffix_idx];
                     let suffix = &text[suffix_idx..];
 
-                    // Handle nested tuple indexing such as `t.0.1`, where `rustc_lexer`
-                    // lexes `0.1` as a single float literal immediately after `.`.
-                    if matches!(
-                        kind,
-                        RLit::Float {
-                            base: Base::Decimal,
-                            ..
-                        }
-                    ) && suffix.is_empty()
-                        && raw_tokens.last().is_some_and(|t| t.kind == TokenKind::Dot)
-                        && !(raw_tokens.len() >= 2
-                            && raw_tokens[raw_tokens.len() - 2].kind == TokenKind::Dot
-                            && raw_tokens[raw_tokens.len() - 2].span.end()
-                                == raw_tokens[raw_tokens.len() - 1].span.start())
-                        && let Some(dot_idx) = body.find('.')
-                        && !body.contains(['e', 'E'])
-                    {
-                        let lhs_str = &body[..dot_idx];
-                        let rhs_str = &body[dot_idx + 1..];
-                        if rhs_str.is_empty()
-                            && let Ok(lhs) = lhs_str.replace('_', "").parse::<u128>()
-                        {
-                            // Handle `self.0.$method` inside macros, where `rustc_lexer` lexes `0.`
-                            // as a trailing-dot float literal because `$` is not an ident char.
-                            let dot_pos = start + dot_idx;
-                            let kind = TokenKind::IntLit {
-                                value: lhs,
-                                suffix: None,
-                            };
-                            raw_tokens.push(Token::new(kind, Span::new(start, dot_pos)));
-                            raw_tokens.push(Token::new(TokenKind::Dot, Span::new(dot_pos, end)));
-                            continue;
-                        }
-                        if !rhs_str.is_empty()
-                            && let (Ok(lhs), Ok(rhs)) = (
-                                lhs_str.replace('_', "").parse::<u128>(),
-                                rhs_str.replace('_', "").parse::<u128>(),
-                            )
-                        {
-                            let dot_pos = start + dot_idx;
-                            let kind = TokenKind::IntLit {
-                                value: lhs,
-                                suffix: None,
-                            };
-                            raw_tokens.push(Token::new(kind, Span::new(start, dot_pos)));
-                            raw_tokens
-                                .push(Token::new(TokenKind::Dot, Span::new(dot_pos, dot_pos + 1)));
-                            let kind = TokenKind::IntLit {
-                                value: rhs,
-                                suffix: None,
-                            };
-                            raw_tokens.push(Token::new(kind, Span::new(dot_pos + 1, end)));
-                            continue;
-                        }
-                    }
-
                     match decode_literal(kind, body, suffix, span) {
                         Ok(kind) => {
                             let mut token = Token::new(kind, span);

@@ -328,10 +328,17 @@ impl Builder<'_, '_> {
     /// The place that `e` names, or a place for its value, which a pattern is for.
     pub(super) fn named_place(&mut self, e: &Expr, mutable: bool) -> Res<Place> {
         let place = self.place_or_value(e, mutable)?;
-        if !self.is_on() && self.out.is_place(e) {
-            self.event(Event::Name(place.clone()), e.span);
+        if self.out.is_place(e) {
+            self.names_place(&place, e.span);
         }
         Ok(place)
+    }
+
+    /// Something names `place` without using it. That takes the pointers which lead there.
+    pub(super) fn names_place(&mut self, place: &Place, span: Span) {
+        if !self.is_on() || place.pointer().is_some() {
+            self.event(Event::Name(place.clone()), span);
+        }
     }
 
     /// Uses the parts of `place` that a destructuring assignment to `lhs` stores.
@@ -340,6 +347,8 @@ impl Builder<'_, '_> {
             (ExprKind::Path { segs, .. }, _) if segs.len() == 1 && segs[0] == "_" => return Ok(()),
             (ExprKind::Tuple(es), TyKind::Tuple(ts)) => (es, ts.len()),
             (ExprKind::Array(es), TyKind::Array(_, Const::Value(n))) => (es, n as usize),
+            // Only `[..]` matches slices of all lengths.
+            (ExprKind::Array(_), TyKind::Slice(_)) => return Ok(()),
             (ExprKind::Call { args, .. }, TyKind::Adt(id, _)) => {
                 let info = self.cx.sema.adt_info(id)?;
                 (args, info.variants.first().map_or(0, |v| v.fields.len()))

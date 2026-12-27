@@ -19,9 +19,17 @@ pub mod rt {
         });
     }
 
-    /// `panic!` with a value that is not a format string.
+    /// `panic!(msg)` before the edition 2021.
     #[cfg(any(unix, windows))]
-    pub use crate::__std_panicking::panic_any as begin_panic;
+    #[track_caller]
+    pub const fn begin_panic<M: crate::any::Any + Send>(msg: M) -> ! {
+        crate::__std_panicking::panic_any(msg)
+    }
+    #[cfg(not(any(unix, windows)))]
+    #[track_caller]
+    pub const fn begin_panic(msg: &'static str) -> ! {
+        crate::panicking::panic(msg)
+    }
 }
 
 pub mod any {
@@ -37,7 +45,7 @@ pub mod any {
 
     impl TypeId {
         #[rustc_intrinsic = "type_id"]
-        pub const fn of<T: ?Sized>() -> TypeId {
+        pub const fn of<T: ?Sized + 'static>() -> TypeId {
             TypeId { __id: 0 }
         }
     }

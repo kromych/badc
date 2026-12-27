@@ -275,7 +275,7 @@ impl<'a> Parser<'a> {
             env,
             place,
             stream: 0,
-            cursor: Cursor::of_parser(tokens),
+            cursor: Cursor::of_parser(tokens, Span::DUMMY),
             skip_macros: false,
             gen_buf_name: None,
             nesting: 0,
@@ -296,7 +296,8 @@ impl<'a> Parser<'a> {
             nesting: self.nesting,
             height: 0,
             blocks: Rc::clone(&self.blocks),
-            ..Parser::new(self.env, tokens, self.place.clone())
+            cursor: Cursor::of_parser(tokens, self.prev_span()),
+            ..Parser::new(self.env, Cow::Borrowed(&[]), self.place.clone())
         }
     }
 

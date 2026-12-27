@@ -295,17 +295,19 @@ impl Borrows<'_, '_> {
             return;
         };
         self.lives.outlives(a, b);
-        if let TyKind::Dyn(of) = self.cx.kind(from.ty)
-            && (&of.principal, &of.assocs) == (&d.principal, &d.assocs)
-        {
+        let TyKind::Dyn(of) = self.cx.kind(from.ty) else {
+            return;
+        };
+        let binds = |d: &DynTy| d.binds.clone();
+        if (&of.principal, &of.assocs) == (&d.principal, &d.assocs) && binds(&of).0 == binds(d).0 {
             // The rest of the types is the same.
             let own = [own, &[b]].concat();
             return self.equate(to.ty, &own, &to.lives);
         }
         let of_object = &to.lives[..to.lives.len() - 1];
-        let goals = self.bounds_as_object(from, d, of_object);
-        for goal in goals {
-            self.prove(&goal);
+        let known = self.bounds_of_object(from, &of, false);
+        for goal in self.bounds_as_object(from, d, of_object) {
+            self.prove_for_value(&goal, &known);
         }
     }
 
@@ -380,9 +382,14 @@ impl Borrows<'_, '_> {
                 self.target_becomes(a, &b, m, Crossed::default());
             } else if a == b && self.can_be_object(a) {
                 self.equate(a, &from.lives, &to.lives);
+            } else if let Some(a) = self.object_at_end(self.behind(a, &from.lives))
+                && let Some(b) = self.object_at_end(self.behind(b, &to.lives))
+                && let TyKind::Dyn(d) = self.cx.kind(b.ty)
+            {
+                self.upcast(&a, &b, &d);
             }
         } else if from.ty == to.ty {
-            self.flow(from.ty, &from.lives, &to.lives);
+            self.becomes(&from, &to);
         } else if let (TyKind::Ref(_, a), TyKind::Ptr(m, b)) = kinds
             && matches!(self.cx.kind(a), TyKind::Array(t, _) if t == b)
         {
@@ -391,6 +398,21 @@ impl Borrows<'_, '_> {
         } else {
             self.coerces(&from, &to);
         }
+    }
+
+    /// The type of the object that a struct ends in, or that the type is.
+    fn object_at_end(&mut self, mut of: Live) -> Option<Live> {
+        let limit = self.cx.limit();
+        for taken in 0.. {
+            match self.cx.kind(of.ty) {
+                TyKind::Dyn(_) => return Some(of),
+                TyKind::Adt(id, args) if limit.allows(taken) => {
+                    of = self.last_field(id, &args, &of)?;
+                }
+                _ => break,
+            }
+        }
+        None
     }
 
     /// Whether the type, of which only bounds are known, can stand for that of an object. Its

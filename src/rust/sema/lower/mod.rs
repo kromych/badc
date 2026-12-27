@@ -175,15 +175,11 @@ pub(crate) fn pat(kind: HirPatKind, ty: TypeId, span: Span) -> HirPat {
 
 pub(crate) fn binding(local: LocalId, by_ref: bool, ty: TypeId, span: Span) -> HirPat {
     let subpat = None;
-    pat(
-        HirPatKind::Binding {
-            local,
-            by_ref,
-            subpat,
-        },
-        ty,
-        span,
-    )
+    let by = match by_ref {
+        true => BindBy::Ref,
+        false => BindBy::Value,
+    };
+    pat(HirPatKind::Binding { local, by, subpat }, ty, span)
 }
 
 impl Sema {

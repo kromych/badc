@@ -475,6 +475,20 @@ impl DynTy {
 }
 
 impl TyTable {
+    /// Whether `ty` is `owner` or an associated type of it, or one of that, and so on.
+    pub fn is_type_of(&self, mut ty: Ty, owner: Ty) -> bool {
+        while ty != owner {
+            match self.kind(ty) {
+                TyKind::Proj(_, _, args) => match args[0].ty() {
+                    Some(of) => ty = of,
+                    None => return false,
+                },
+                _ => return false,
+            }
+        }
+        true
+    }
+
     pub fn new() -> Self {
         let none = Ty { id: 0, form: 0 };
         let mut t = Self {

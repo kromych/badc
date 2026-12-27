@@ -360,3 +360,115 @@ fn main() { println!("{} {}", a(5), f(9)); a(0); }
 -- prints
 7 9
 stop 0
+== a guard sees the matched parts by reference
+use std::cell::Cell;
+
+fn main() {
+    let x: Option<Option<u8>> = Some(Some(1));
+    match x {
+        Some(mut y) if let Some(ref z) = y => {
+            y = None;
+            println!("{z} {y:?}");
+        }
+        _ => {}
+    }
+    let x: Option<[u8; 3]> = Some([1, 2, 3]);
+    match x {
+        Some(mut y) if let [ref a, ref rest @ ..] = y => {
+            y = [7, 8, 9];
+            println!("{a} {rest:?} {y:?}");
+        }
+        _ => {}
+    }
+    let x: Option<Cell<u8>> = Some(Cell::new(1));
+    match x {
+        Some(y) if y.replace(5) == 1 && y.get() == 6 => println!("never"),
+        Some(y) if y.get() == 5 => println!("{}", y.get()),
+        _ => println!("other"),
+    }
+    match (3u8, 4u8) {
+        (mut a, b) if let r = &a && *r == 3 => {
+            a = 9;
+            println!("{a} {b} {r}");
+        }
+        _ => {}
+    }
+    match Some(String::from("abc")) {
+        Some(y) if let n = y.len() && n == 3 => println!("{y} {n}"),
+        _ => {}
+    }
+    match (Cell::new(1), Cell::new(2)) {
+        (a, _) | (_, a) if a.replace(7) == 2 => println!("{}", a.get()),
+        (a, b) => println!("{} {}", a.get(), b.get()),
+    }
+    match [1u8, 2, 3, 4] {
+        [first, mut rest @ .., last] if let seen = &rest && seen.len() == 2 => {
+            rest = [0, 0];
+            println!("{first} {seen:?} {rest:?} {last}");
+        }
+        _ => {}
+    }
+}
+-- prints
+1 None
+1 [2, 3] [7, 8, 9]
+5
+9 4 3
+abc 3
+7
+1 [2, 3] [0, 0] 4
+== a value that moves after its guard is dropped once
+struct Loud(u8);
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+
+impl Loud {
+    fn is(&self, n: u8) -> bool {
+        println!("look {}", self.0);
+        self.0 == n
+    }
+}
+
+fn pick(x: (Loud, Loud), n: u8) {
+    match x {
+        (a, _) if a.is(n) => println!("first {}", a.0),
+        (_, b) if b.is(n) => println!("second {}", b.0),
+        (a, b) if a.is(n) || b.is(n + 1) => println!("both {} {}", a.0, b.0),
+        _ => println!("none"),
+    }
+}
+
+fn main() {
+    pick((Loud(1), Loud(2)), 1);
+    pick((Loud(1), Loud(3)), 3);
+    pick((Loud(1), Loud(5)), 4);
+    pick((Loud(1), Loud(7)), 9);
+}
+-- prints
+look 1
+first 1
+drop 1
+drop 2
+look 1
+look 3
+second 3
+drop 3
+drop 1
+look 1
+look 5
+look 1
+look 5
+both 1 5
+drop 5
+drop 1
+look 1
+look 7
+look 1
+look 7
+none
+drop 1
+drop 7

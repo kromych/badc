@@ -246,12 +246,18 @@ impl<'a> Parser<'a> {
         if self.eat_kw(Kw::Impl) {
             let bounds = self.parse_own_bounds(start, Binder::new(), plus)?;
             let span = start.merge(self.prev_span());
-            if !bounds.iter().any(Bound::is_trait) {
+            if !bounds.iter().any(Bound::is_trait) && !self.skip_macros {
                 let msg = "at least one trait must be specified";
                 return Err(RustError::new(Phase::Parse, span, msg));
             }
             let kind = TypeExprKind::Impl(bounds);
             return Ok(TypeExpr { kind, span });
+        }
+
+        // An object type without `dyn` can begin with a relaxed bound.
+        if self.at(&TokenKind::Question) {
+            let bounds = self.parse_own_bounds(start, Binder::new(), plus)?;
+            return self.object_type(bounds, start);
         }
 
         // `dyn Trait + ...` trait object type (including `dyn ::crate::Trait`).
@@ -503,7 +509,16 @@ impl<'a> Parser<'a> {
             }
         }
         self.expect_first(&TokenKind::Gt)?;
-        Ok(out)
+        let has_default = |p: &&GenericParam| p.has_default();
+        let last = out.params.iter().rposition(|p| !p.has_default());
+        let early = out.params[..last.unwrap_or(0)].iter().find(has_default);
+        match early.filter(|_| !self.skip_macros) {
+            Some(p) => {
+                let message = "generic parameters with a default must be trailing";
+                Err(RustError::new(Phase::Parse, p.span(), message))
+            }
+            None => Ok(out),
+        }
     }
 
     /// Parses an optional where clause.
@@ -526,6 +541,14 @@ impl<'a> Parser<'a> {
                 let ty = self.parse_type()?;
                 self.expect(&TokenKind::Colon)?;
                 let bounds = self.parse_bounds()?;
+                let inner = bounds.iter().find_map(|b| b.binder().first());
+                if let Some(l) = inner
+                    && !binder.is_empty()
+                    && !self.skip_macros
+                {
+                    let message = "nested quantification of lifetimes";
+                    return Err(RustError::new(Phase::Parse, l.span, message));
+                }
                 out.types.push(WherePredicate { binder, ty, bounds });
             }
             if !self.eat(&TokenKind::Comma) {
@@ -667,12 +690,15 @@ impl<'a> Parser<'a> {
                         return Err(RustError::new(Phase::Parse, span, Bound::WRONGLY_RELAXED));
                     }
                 }
-            } else if self.at(&TokenKind::FragOpen(FragGroup::Ty)) || self.is_path_start() {
+            } else if self.at(&TokenKind::FragOpen(FragGroup::Ty)) && !self.skip_macros {
+                let message = "expected a trait, found type";
+                return Err(RustError::new(Phase::Parse, self.cur().span, message));
+            } else if self.is_path_start() {
                 out.push(self.parse_bound(binder)?);
             } else {
                 break;
             }
-            if plus == Plus::Outside || !self.eat(&TokenKind::Plus) {
+            if plus == Plus::Outside || !self.cursor.eat_first(&TokenKind::Plus) {
                 break;
             }
         }
@@ -700,11 +726,6 @@ impl<'a> Parser<'a> {
 
     /// Parses one trait with its arguments, after its binder.
     fn parse_bound(&mut self, binder: Binder) -> Result<Bound, RustError> {
-        if self.eat(&TokenKind::FragOpen(FragGroup::Ty)) {
-            let bound = self.parse_bound(binder)?;
-            self.expect(&TokenKind::FragClose(FragGroup::Ty))?;
-            return Ok(bound);
-        }
         let (path, span) = self.parse_simple_path()?;
         if self.at(&TokenKind::ColonColon) && self.peek(1).kind == TokenKind::LParen {
             self.advance();

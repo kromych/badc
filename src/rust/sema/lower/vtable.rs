@@ -1,10 +1,10 @@
 //! Trait objects: the order of the functions in their vtables, and the vtables.
 
-use super::super::generics::MonoArg;
 use super::super::typeck::body::CallBy;
 use super::super::typeck::defs::{Def, DefId};
 use super::super::typeck::ty::{Arg, Args, DynTy, OwnLifetimes, Pred, Principal, TraitRef, TyKind};
 use super::*;
+use crate::rust::types::MonoArg;
 
 #[derive(Clone)]
 pub(crate) enum Slot {

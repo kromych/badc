@@ -433,42 +433,8 @@ impl Sema {
         }
     }
 
-    pub(crate) fn enclosing_non_transparent_mod(&self, mut mod_id: usize) -> usize {
-        while mod_id < self.modules.len() && self.modules[mod_id].is_transparent_scope {
-            match self.modules[mod_id].parent {
-                Some(p) => mod_id = p,
-                None => break,
-            }
-        }
-        mod_id
-    }
-
-    pub(crate) fn is_vis_accessible(&self, vis: &Vis, def_mod: usize, use_mod: usize) -> bool {
-        let def_real = self.enclosing_non_transparent_mod(def_mod);
-        let use_real = self.enclosing_non_transparent_mod(use_mod);
-        let is_descendant = |ancestor: usize, mut cur: usize| -> bool {
-            loop {
-                if cur == ancestor {
-                    return true;
-                }
-                match self.modules[cur].parent {
-                    Some(p) => cur = p,
-                    None => return false,
-                }
-            }
-        };
-        match vis {
-            Vis::Pub => true,
-            Vis::PubCrate => self.modules[use_real].crate_root == self.modules[def_real].crate_root,
-            Vis::PubSuper => {
-                let target = self.modules[def_real]
-                    .parent
-                    .map(|p| self.enclosing_non_transparent_mod(p))
-                    .unwrap_or(def_real);
-                is_descendant(target, use_real)
-            }
-            Vis::Private => is_descendant(def_real, use_real),
-        }
+    pub(crate) fn is_vis_accessible(&self, vis: Vis, def_mod: usize, use_mod: usize) -> bool {
+        self.reaches(self.reach_of(def_mod, vis), use_mod)
     }
 
     /// Reports the time and the table sizes after a phase when `BADC_RUST_STATS` is set.

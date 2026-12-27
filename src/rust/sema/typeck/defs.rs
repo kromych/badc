@@ -9,9 +9,7 @@ use alloc::vec::Vec;
 use crate::hash::{HashMap, HashSet};
 
 use super::super::constant::{ConstId, Queries, Query};
-use super::super::generics::{
-    GenericFnId, GenericTypeId, GenericTypeKind, GenericTypeTemplate, MonoArg,
-};
+use super::super::generics::{GenericFnId, GenericTypeId, GenericTypeKind, GenericTypeTemplate};
 use super::super::{ExternFnId, GlobalId, Sema, TraitId};
 use super::capture::Capture;
 use super::declared::LifetimeTable;
@@ -29,7 +27,7 @@ use crate::rust::ast::*;
 use crate::rust::call_kind::CallKind;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::span::Span;
-use crate::rust::types::{TypeId, TypeKind};
+use crate::rust::types::{DynPrincipal, MonoArg, TypeId, TypeKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct DefId(pub u32);
@@ -132,8 +130,12 @@ impl BoundDecls {
 pub(crate) struct Scope {
     pub mod_id: usize,
     pub generics: Rc<Generics>,
+    /// The generic parameters whose names mean items of a block here.
+    pub hidden: Vec<usize>,
     /// Why the generic parameters, which hide other names, cannot be used.
     pub barred: Option<&'static str>,
+    /// The parameter whose default contains the place.
+    pub default_of: Option<usize>,
     pub self_ty: Option<Ty>,
     /// The trait of a trait declaration or trait impl, whose associated types `Self::Name` means.
     pub self_trait: Option<TraitRef>,
@@ -321,6 +323,8 @@ struct TraitImpls {
     blanket: Vec<usize>,
     /// The others, by the head of `Self`.
     heads: HashMap<Head, Vec<usize>>,
+    /// The negative impls, apart from those of auto traits.
+    negative: Vec<usize>,
 }
 
 /// Traits, each with its lifetimes.
@@ -350,6 +354,7 @@ pub(crate) struct DefTable {
     pub(super) relations: AdtRelations,
     /// The same for the associated types of traits.
     pub(super) assoc_relations: HashMap<(TraitId, Symbol), Relations>,
+    pub(super) opaque_relations: HashMap<(DefId, u32), Relations>,
     /// The same for whole types.
     pub(super) type_relations: HashMap<Ty, super::implied::Relations>,
     /// Whether these bounds, which have no parameters, hold for all lifetimes in their types.
@@ -375,6 +380,8 @@ pub(crate) struct DefTable {
     pub(super) unnamed: Vec<Unnamed>,
     /// The types that the `impl Trait` types of signatures stand for.
     pub(super) hidden: HashMap<DefId, Rc<[Ty]>>,
+    /// The generic parameters whose types or defaults are being read.
+    pub(super) open_params: Vec<Span>,
     pub(super) definers: Option<Rc<Definers>>,
     pub(super) lang: Option<Rc<Lang>>,
     /// Whether a type has no values, from a module.
@@ -452,23 +459,17 @@ impl Sema {
                 binds: OwnLifetimes(f.binds),
             })),
             TypeKind::DynTrait(d) => {
-                let principal = match d.fn_sig {
-                    Some((params, ret)) => {
-                        let kind = match d.name.rsplit("::").next() {
-                            Some("Fn") => FnKind::Fn,
-                            Some("FnOnce") => FnKind::FnOnce,
-                            _ => FnKind::FnMut,
-                        };
+                let principal = match d.principal {
+                    DynPrincipal::Fn { kind, params, ret } => {
                         let params = params.iter().map(|&p| self.ty_of(p)).collect();
                         Principal::Fn(kind, params, self.ty_of(ret))
                     }
-                    None if d.trait_id < self.traits.len() => {
-                        let args = d.type_args.iter().map(|&t| Arg::Ty(self.ty_of(t)));
-                        Principal::Trait(TraitId(d.trait_id as u32), args.collect())
+                    DynPrincipal::Trait { id, args, .. } => {
+                        Principal::Trait(TraitId(id as u32), self.args_of(&args))
                     }
-                    None => Principal::None,
+                    DynPrincipal::None => Principal::None,
                 };
-                let assocs = d.assoc_bindings.iter();
+                let assocs = d.assocs.iter();
                 let assocs = assocs.map(|(n, t)| (self.tys.symbol(n), self.ty_of(*t)));
                 TyKind::Dyn(Rc::new(DynTy {
                     assocs: assocs.collect(),
@@ -564,37 +565,30 @@ impl Sema {
                 self.unnamed_type(ty)?
             }
             TyKind::Dyn(d) => {
-                let (trait_id, name, type_args, fn_sig) = match &d.principal {
-                    Principal::Trait(t, args) => {
-                        let types: Vec<Ty> = args.iter().filter_map(Arg::ty).collect();
-                        let name = self.traits[t.0 as usize].decl.name.clone();
-                        (t.0 as usize, name, self.name_types(&types)?, None)
-                    }
-                    Principal::Fn(k, params, ret) => {
-                        let sig = (self.name_types(params)?, self.name_type(*ret)?);
-                        (
-                            usize::MAX,
-                            String::from(k.trait_name()),
-                            Vec::new(),
-                            Some(sig),
-                        )
-                    }
-                    Principal::None => (usize::MAX, String::new(), Vec::new(), None),
+                let principal = match &d.principal {
+                    Principal::Trait(t, args) => DynPrincipal::Trait {
+                        id: t.0 as usize,
+                        name: self.traits[t.0 as usize].decl.name.clone(),
+                        args: self.mono_args_of(args)?,
+                    },
+                    Principal::Fn(kind, params, ret) => DynPrincipal::Fn {
+                        kind: *kind,
+                        params: self.name_types(params)?,
+                        ret: self.name_type(*ret)?,
+                    },
+                    Principal::None => DynPrincipal::None,
                 };
                 let name_of = |t: &TraitId| self.traits[t.0 as usize].decl.name.clone();
                 let autos = d.autos.iter().map(|t| (t.0 as usize, name_of(t)));
                 let autos = autos.collect();
-                let mut assoc_bindings = Vec::with_capacity(d.assocs.len());
+                let mut assocs = Vec::with_capacity(d.assocs.len());
                 for (n, t) in &d.assocs {
                     let t = self.name_type(*t)?;
-                    assoc_bindings.push((String::from(self.tys.name(*n)), t));
+                    assocs.push((String::from(self.tys.name(*n)), t));
                 }
                 self.types.intern_dyn_trait(DynTraitType {
-                    trait_id,
-                    name,
-                    type_args,
-                    assoc_bindings,
-                    fn_sig,
+                    principal,
+                    assocs,
                     autos,
                     binds: d.binds.0.clone(),
                 })
@@ -745,7 +739,7 @@ impl Sema {
             }
             Def::Alias(gid) => {
                 let decl = Rc::clone(&self.generic_types[gid.0 as usize]);
-                let GenericTypeKind::Alias(ty) = &decl.kind else {
+                let GenericTypeKind::Alias { ty, .. } = &decl.kind else {
                     return Err(no_item());
                 };
                 let scope = self.type_scope(gid)?;
@@ -978,6 +972,42 @@ impl Sema {
         })
     }
 
+    /// Whether the supertraits of `tid` say of an associated type that it has the trait as well,
+    /// `trait A: B<Name: A>`, and so of that type's associated type, and so on.
+    fn implies_itself(&self, tid: TraitId) -> bool {
+        /// The traits of a bound: that of the bound, and those that its constraints name.
+        fn traits(s: &Sema, bound: &Bound, mod_id: usize, is_own: bool, out: &mut Vec<TraitId>) {
+            let Bound::Trait(b) = bound else {
+                return;
+            };
+            if !is_own {
+                out.extend(s.resolve_trait_path(&b.path, mod_id));
+            }
+            for constraint in &b.assocs {
+                if let AssocConstraintKind::Bounds(list) = &constraint.kind {
+                    list.iter().for_each(|b| traits(s, b, mod_id, false, out));
+                }
+            }
+        }
+        let mut found = Vec::new();
+        let tpl = &self.traits[tid.0 as usize];
+        for (_, bound) in tpl.decl.self_bounds() {
+            traits(self, bound, tpl.mod_id, true, &mut found);
+        }
+        let mut next = 0;
+        while let Some(&id) = found.get(next) {
+            next += 1;
+            let tpl = &self.traits[id.0 as usize];
+            let mut inner = Vec::new();
+            for (_, bound) in tpl.decl.self_bounds() {
+                traits(self, bound, tpl.mod_id, false, &mut inner);
+            }
+            inner.retain(|t| !found.contains(t));
+            found.append(&mut inner);
+        }
+        found.contains(&tid)
+    }
+
     pub(crate) fn trait_info(&mut self, tid: TraitId) -> Res<Rc<TraitInfo>> {
         let cycle = |s: &Self| {
             let decl = &s.traits[tid.0 as usize].decl;
@@ -994,6 +1024,13 @@ impl Sema {
             |s| {
                 let tpl = &s.traits[tid.0 as usize];
                 let (mod_id, decl) = (tpl.mod_id, Rc::clone(&tpl.decl));
+                if s.implies_itself(tid) {
+                    let message = alloc::format!(
+                        "cycle detected when computing the implied clauses of `{}`",
+                        decl.name
+                    );
+                    return Err(RustError::new(Phase::Sema, decl.span, message));
+                }
                 let scope = s.trait_scope(&decl, mod_id, Some(tid))?;
                 let mut supers = Vec::new();
                 let mut lower = Lower::new(s, &scope);
@@ -1310,6 +1347,13 @@ impl Sema {
         }
     }
 
+    /// The negative impls of `tid`, unless that is an auto trait.
+    pub(super) fn negative_impls(&mut self, tid: TraitId) -> Vec<usize> {
+        self.impls_for(tid, None, false);
+        let impls = self.defs.by_trait.get(&tid);
+        impls.map_or_else(Vec::new, |impls| impls.negative.clone())
+    }
+
     /// The impls of `tid` whose `Self` can be a type with the head `head`, or a literal of open
     /// type.
     pub(crate) fn impls_for(
@@ -1327,9 +1371,14 @@ impl Sema {
                 let is_auto = self.traits[tid.0 as usize].decl.is_auto;
                 tpl.block.is_negative && !is_auto
             };
-            let Some(tid) = tpl.trait_id.filter(|&t| !is_left_out(t)) else {
+            let Some(tid) = tpl.trait_id else {
                 continue;
             };
+            if is_left_out(tid) {
+                let impls = self.defs.by_trait.entry(tid).or_default();
+                impls.negative.push(idx);
+                continue;
+            }
             let Ok(info) = self.trait_impl(idx) else {
                 continue;
             };
@@ -1349,7 +1398,7 @@ impl Sema {
                 None => impls.blanket.push(idx),
             }
         }
-        let Some(TraitImpls { blanket, heads }) = self.defs.by_trait.get(&tid) else {
+        let Some(TraitImpls { blanket, heads, .. }) = self.defs.by_trait.get(&tid) else {
             return Vec::new();
         };
         let mut out = match head {
@@ -1423,12 +1472,13 @@ impl Sema {
             mod_id: decl.mod_id,
             generics: decl.generics.clone(),
             where_clause: match &decl.kind {
-                GenericTypeKind::Adt { where_clause, .. } => where_clause.clone(),
-                GenericTypeKind::Alias(_) | GenericTypeKind::Foreign => WhereClause::default(),
+                GenericTypeKind::Adt { where_clause, .. }
+                | GenericTypeKind::Alias { where_clause, .. } => where_clause.clone(),
+                GenericTypeKind::Foreign => WhereClause::default(),
             },
         };
         let scope = self.extend_scope(&Scope::default(), bounds, false)?;
-        if matches!(decl.kind, GenericTypeKind::Alias(_)) {
+        if matches!(decl.kind, GenericTypeKind::Alias { .. }) {
             return Ok(scope);
         }
         let mut scope = Scope::clone(&*scope);
@@ -1490,7 +1540,7 @@ impl Sema {
                 ..
             } => AdtKind::Enum,
             GenericTypeKind::Foreign => AdtKind::Foreign,
-            GenericTypeKind::Alias(_) => return Err(no_item()),
+            GenericTypeKind::Alias { .. } => return Err(no_item()),
         };
         let mut variants = Vec::new();
         for v in decl.variants() {
@@ -1523,6 +1573,30 @@ impl Sema {
 }
 
 impl Scope {
+    /// The number of the generic parameter that the name means.
+    pub fn find_param(&self, name: Symbol) -> Option<usize> {
+        let mut params = self.generics.params.iter();
+        let i = params.rposition(|p| p.name == name)?;
+        (!self.hidden.contains(&i)).then_some(i)
+    }
+
+    /// The scope of the default of the generic parameter with the number `i`.
+    pub fn of_default(&self, i: usize) -> Self {
+        let mut scope = self.clone();
+        scope.default_of = Some(i);
+        scope
+    }
+
+    /// Why the generic parameter with the number `i` cannot be used here.
+    pub fn bar(&self, i: usize) -> Option<&'static str> {
+        match self.default_of {
+            Some(own) if i >= own => Some(
+                "generic parameter defaults cannot reference parameters before they are declared",
+            ),
+            _ => self.barred,
+        }
+    }
+
     /// Whether `Self` is the parameter of a trait declaration.
     pub fn self_is_param(&self, table: &TyTable) -> bool {
         let is_self = |t| matches!(table.kind(t), TyKind::Param(0, n) if table.name(*n) == "Self");

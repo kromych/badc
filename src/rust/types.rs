@@ -15,6 +15,7 @@ mod niche;
 
 use layout::{Layout, Progress};
 
+use super::ast::FnKind;
 use super::call_kind::CallKind;
 pub use enums::{Tag, TagNiche};
 pub use layout::{Frame, Missing, Parts, field};
@@ -358,16 +359,49 @@ pub struct FnPtrType {
     pub binds: BoundLifetimes,
 }
 
+/// The value of a generic parameter in an instance.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum MonoArg {
+    Type(TypeId),
+    Const(i128),
+}
+
+/// A type of trait objects.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DynTraitType {
-    pub trait_id: usize,
-    pub name: String,
-    pub type_args: Vec<TypeId>,
-    pub assoc_bindings: Vec<(String, TypeId)>,
-    pub fn_sig: Option<(Vec<TypeId>, TypeId)>,
+    pub principal: DynPrincipal,
+    /// The associated types that it states, by their names.
+    pub assocs: Vec<(String, TypeId)>,
     /// The auto traits, with their names.
     pub autos: Vec<(usize, String)>,
     pub binds: BoundLifetimes,
+}
+
+/// What an object type has besides auto traits.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum DynPrincipal {
+    None,
+    Trait {
+        id: usize,
+        name: String,
+        args: Vec<MonoArg>,
+    },
+    /// A trait of functions, `dyn Fn(A) -> B`.
+    Fn {
+        kind: FnKind,
+        params: Vec<TypeId>,
+        ret: TypeId,
+    },
+}
+
+impl DynPrincipal {
+    fn name(&self) -> Option<&str> {
+        match self {
+            Self::None => None,
+            Self::Trait { name, .. } => Some(name),
+            Self::Fn { kind, .. } => Some(kind.trait_name()),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -632,7 +666,7 @@ impl TypeTable {
     }
 
     pub fn intern_dyn_trait(&mut self, mut dt: DynTraitType) -> TypeId {
-        dt.assoc_bindings.sort_by(|a, b| a.0.cmp(&b.0));
+        dt.assocs.sort_by(|a, b| a.0.cmp(&b.0));
         if let Some(&id) = self.dyn_trait_cache.get(&dt) {
             return id;
         }
@@ -861,8 +895,7 @@ impl TypeTable {
             }
             TypeKind::DynTrait(dt) => {
                 let autos = dt.autos.iter().map(|(_, name)| name.as_str());
-                let principal = Some(dt.name.as_str()).filter(|name| !name.is_empty());
-                let all: Vec<&str> = principal.into_iter().chain(autos).collect();
+                let all: Vec<&str> = dt.principal.name().into_iter().chain(autos).collect();
                 out.push_str("dyn ");
                 out.push_str(&all.join(" + "));
             }

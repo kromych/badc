@@ -29,6 +29,43 @@ pub(super) enum End {
     Outer(Life),
 }
 
+impl End {
+    /// Whether each call of the closure tells what it is.
+    pub fn is_of_signature(&self) -> bool {
+        matches!(self, End::Of(Slot::Signature(_)))
+    }
+}
+
+/// Which lifetimes outlive which.
+#[derive(Debug, Default)]
+pub(super) struct Order(HashMap<End, Vec<End>>);
+
+impl Order {
+    fn add(&mut self, longer: End, shorter: End) {
+        self.0.entry(longer).or_default().push(shorter);
+        self.0.entry(shorter).or_default();
+    }
+
+    fn ends(&self) -> impl Iterator<Item = End> {
+        self.0.keys().copied()
+    }
+
+    /// All that `end` outlives, which can be itself.
+    fn outlived_by(&self, end: End) -> Vec<End> {
+        let mut out: Vec<End> = Vec::new();
+        let mut open = alloc::vec![end];
+        while let Some(at) = open.pop() {
+            for &to in self.0.get(&at).into_iter().flatten() {
+                if !out.contains(&to) {
+                    out.push(to);
+                    open.push(to);
+                }
+            }
+        }
+        out
+    }
+}
+
 /// The signature of a closure or a coroutine, and what its body demands.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Scheme {
@@ -320,48 +357,68 @@ impl Borrows<'_, '_> {
     /// The type of what a call of the closure gives, or of the output of the coroutine.
     pub(in super::super) fn returned_by(&mut self, id: u32) -> Ty {
         let args = Rc::clone(&self.own_args);
-        self.cx.sema.result_of_closure(id, &args)
+        let result = self.cx.sema.result_of_closure(id, &args);
+        self.ok(result).unwrap_or(self.cx.sema.tys.error)
     }
 
-    /// What tells the position `i` of a signature whose result begins at `first`. If the body
-    /// does not tell it, the context can expect it to be that of the parameter `expected`.
+    /// Which lifetimes in the signature and around the closure outlive which, by the demands of
+    /// its body and by what that knows.
+    fn order_of(&self, demands: &[Demand]) -> Order {
+        let mut order = Order::default();
+        for d in demands {
+            order.add(d.longer, d.shorter);
+        }
+        for (&longer, shorter) in &self.outlived {
+            for &shorter in shorter.iter().filter(|l| !l.is_bound()) {
+                if self.is_universal(longer) && self.is_universal(shorter) {
+                    order.add(self.end_of(longer), self.end_of(shorter));
+                }
+            }
+        }
+        order
+    }
+
+    /// What tells the position `i` of a signature, which is in the result: a lifetime that
+    /// everything outlives that outlives the result, and that outlives all that the result has to.
+    /// Without one, the context can expect the result to have that of the parameter `expected`.
     /// `general` is that of [`Inside`].
     fn told_by(
-        (demands, choices): (&[Demand], &[Deferred]),
+        order: &Order,
+        choices: &[Deferred],
         general: &[bool],
         i: u32,
         expected: Option<u32>,
     ) -> Told {
-        let first = general.len() as u32;
         let otherwise = expected.map_or(Told::Type, Told::Param);
         let own = End::Of(Slot::Signature(i));
-        let pairs = demands.iter().map(|d| (d.longer, d.shorter));
-        let mut only = None;
-        for (a, b) in pairs {
-            let other = match (a == own, b == own) {
-                (true, false) => b,
-                (false, true) => a,
-                _ => continue,
-            };
-            let told = match other {
-                End::Of(Slot::Signature(k)) if k < first => match general[k as usize] {
-                    true => Told::Param(k),
-                    false => Told::Type,
-                },
-                // The other one is in the result as well.
-                End::Of(Slot::Signature(_)) => continue,
-                End::Of(Slot::Call | Slot::Own) => Told::Call,
-                End::Of(Slot::Capture(_)) | End::Outer(_) => Told::Type,
-            };
-            if *only.get_or_insert(told) != told {
-                return otherwise;
-            }
-        }
         let mut reasons = choices.iter().flat_map(|c| c.reasons.iter().flatten());
-        match only.filter(|told| *told != Told::Type) {
-            Some(told) if !reasons.any(|(a, b)| *a == own || *b == own) => told,
-            _ => otherwise,
+        if reasons.any(|(a, b)| *a == own || *b == own) {
+            return otherwise;
         }
+        let below = order.outlived_by(own);
+        let above = order
+            .ends()
+            .filter(|&e| e != own && order.outlived_by(e).contains(&own));
+        let above: Vec<End> = above.collect();
+        let mut others: Vec<End> = above.iter().chain(&below).copied().collect();
+        others.sort_unstable();
+        others.dedup();
+        let tells = |e: End| {
+            let own_below = order.outlived_by(e);
+            let mut longer = above.iter().filter(|&&a| a != e);
+            let mut shorter = below.iter().filter(|&&b| b != e);
+            longer.all(|&a| order.outlived_by(a).contains(&e))
+                && shorter.all(|b| own_below.contains(b))
+        };
+        let told = others.into_iter().filter(|&e| e != own).find_map(|e| {
+            let told = match e {
+                End::Of(Slot::Signature(k)) if *general.get(k as usize)? => Told::Param(k),
+                End::Of(Slot::Call | Slot::Own) => Told::Call,
+                _ => return None,
+            };
+            tells(e).then_some(told)
+        });
+        told.unwrap_or(otherwise)
     }
 
     /// What the body of a closure knows of the types that the `impl Trait` types stand for, and
@@ -481,9 +538,10 @@ impl Borrows<'_, '_> {
             }
         }
         let unexpected = all.saturating_sub(expected.len() as u32);
+        let order = self.order_of(&demands);
         let told = (params..all).map(|i| {
             let expected = i.checked_sub(unexpected).and_then(|k| expected[k as usize]);
-            Self::told_by((&demands, &choices), &general, i, expected)
+            Self::told_by(&order, &choices, &general, i, expected)
         });
         let told = told.collect();
         let scheme = Scheme {
@@ -494,7 +552,7 @@ impl Borrows<'_, '_> {
             choices,
         };
         #[cfg(feature = "codegen_test")]
-        self.dump_scheme(id, &scheme);
+        self.dump_scheme(id, &scheme, &general, &order);
         self.schemes.insert(id, Rc::new(scheme));
         self.done = Default::default();
         let around = self.around.pop().expect("the closure is in a body");
@@ -673,6 +731,7 @@ impl Borrows<'_, '_> {
         let ret = match (futures.filter(|_| is_owned), self.cx.kind(value.ty)) {
             (Some(futures), TyKind::Closure(_, args)) => {
                 let output = self.cx.sema.result_of_closure(futures.owned, &args);
+                let output = self.ok(output).unwrap_or(self.cx.sema.tys.error);
                 let ty = TyKind::Coroutine(futures.owned, args);
                 let ty = self.cx.sema.tys.mk(ty);
                 let lives = match self.takes_captures(futures) {

@@ -234,7 +234,7 @@ impl Checker<'_> {
 
     pub(super) fn is_private(&self, info: &AdtInfo, f: &FieldInfo) -> bool {
         let use_mod = self.mod_id();
-        !self.sema.is_vis_accessible(&f.vis, info.mod_id, use_mod)
+        !self.sema.is_vis_accessible(f.vis, info.mod_id, use_mod)
     }
 
     /// Whether the type is `#[non_exhaustive]` and belongs to another crate.

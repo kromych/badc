@@ -413,3 +413,134 @@ macro_rules! m { ($a) => {}; }
 fn main() {}
 -- error
 1:19 missing fragment specifier
+== panics with a single argument before the edition 2021, edition 2018
+use std::panic::catch_unwind;
+
+fn show(name: &str, f: fn()) {
+    let e = catch_unwind(f).unwrap_err();
+    let text = e.downcast_ref::<&str>().map(|s| format!("str {}", s));
+    let text = text.or_else(|| e.downcast_ref::<String>().map(|s| format!("string {}", s)));
+    let text = text.or_else(|| e.downcast_ref::<i32>().map(|n| format!("number {}", n)));
+    println!("{}: {:?}", name, text);
+}
+
+macro_rules! forward {
+    ($($t:tt)*) => { panic!($($t)*) };
+}
+
+const MESSAGE: &str = "constant {}";
+
+const fn small(x: u8) -> u8 {
+    if x > 9 {
+        panic!("{ too large }");
+    }
+    x
+}
+
+const SMALL: u8 = small(3);
+
+fn main() {
+    std::panic::set_hook(Box::new(|_| {}));
+    show("no argument", || panic!());
+    show("brace", || panic!("a { b"));
+    show("hole", || panic!("a {} b"));
+    show("name", || panic!("a {x} b"));
+    show("string", || panic!(String::from("a {}")));
+    show("number", || panic!(5));
+    show("constant", || panic!(MESSAGE));
+    show("concat", || panic!(concat!("a", " {}")));
+    show("trailing comma", || panic!("a {}",));
+    show("format", || panic!("a {} b", 1));
+    show("display", || panic!("{}", "a {"));
+    show("forwarded", || forward!("a { b"));
+    show("assert", || assert!(1 > 2, "a { b"));
+    show("assert with a number", || assert!(1 > 2, 7));
+    show("assert with a format", || assert!(1 > 2, "a {} b", 7));
+    show("assert alone", || assert!(1 > 2));
+    show("unreachable", || unreachable!("a { b"));
+    show("unreachable with a string", || unreachable!(String::from("a {}")));
+    show("unreachable with a format", || unreachable!("a {} b", 2));
+    show("unreachable alone", || unreachable!());
+    let none: &usize = if SMALL > 5 { &panic!() } else { &3 };
+    println!("{} {}", none, SMALL);
+}
+-- prints
+no argument: Some("str explicit panic")
+brace: Some("str a { b")
+hole: Some("str a {} b")
+name: Some("str a {x} b")
+string: Some("string a {}")
+number: Some("number 5")
+constant: Some("str constant {}")
+concat: Some("str a {}")
+trailing comma: Some("str a {}")
+format: Some("str a 1 b")
+display: Some("string a {")
+forwarded: Some("str a { b")
+assert: Some("str a { b")
+assert with a number: Some("number 7")
+assert with a format: Some("str a 7 b")
+assert alone: Some("str assertion failed: 1 > 2")
+unreachable: Some("string internal error: entered unreachable code: a { b")
+unreachable with a string: Some("string internal error: entered unreachable code: a {}")
+unreachable with a format: Some("str internal error: entered unreachable code: a 2 b")
+unreachable alone: Some("str internal error: entered unreachable code")
+3 3
+== exported macros in constants and signatures
+fn before() -> u8 {
+    in_constant!() + in_type!() + crate::in_static!()
+}
+
+const ONE: u8 = {
+    #[macro_export]
+    macro_rules! in_constant {
+        () => { 1 };
+    }
+    1
+};
+
+fn takes(_: [u8; {
+    #[macro_export]
+    macro_rules! in_type {
+        () => { 20 };
+    }
+    1
+}]) {
+}
+
+mod inner {
+    pub static TWO: u8 = {
+        #[macro_export]
+        macro_rules! in_static {
+            () => { 100 };
+        }
+        2
+    };
+}
+
+fn main() {
+    takes([0]);
+    println!("{} {} {}", before(), ONE, inner::TWO);
+}
+-- prints
+121 1 2
+== macros at the root of the crate, edition 2015
+#[macro_export]
+macro_rules! root {
+    ($e:expr) => { $e + 1 };
+}
+
+mod inner {
+    pub fn f() -> u8 {
+        ::root!(1) + ::inner::g()
+    }
+    pub fn g() -> u8 {
+        root!(2)
+    }
+}
+
+fn main() {
+    println!("{}", inner::f());
+}
+-- prints
+5

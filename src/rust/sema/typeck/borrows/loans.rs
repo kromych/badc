@@ -98,6 +98,9 @@ fn can_meet(a: Step, b: Step) -> bool {
     match (a, b) {
         (Field(x), Field(y)) | (Variant(x), Variant(y)) => x == y,
         (Element(x, _), Element(y, _)) => x == y,
+        (Element(i, _), Elements(from, to)) | (Elements(from, to), Element(i, _)) => {
+            (from..to).contains(&i)
+        }
         (FromEnd(x, _), FromEnd(y, _)) => x == y,
         // The two are different if the first one comes earlier in the shortest slice that both
         // patterns match.

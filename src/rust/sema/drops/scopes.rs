@@ -615,11 +615,10 @@ impl<'a> Drops<'a> {
 
     /// Notes that a part of a variable is there from here on, or that it is moved away.
     fn mark(&self, (id, steps): &Path, is_there: bool, out: &mut Vec<HirStmt>) {
-        let Some(part) = self.values.get(id).and_then(|v| v.at(steps)) else {
-            return;
-        };
         let mut flags = Vec::new();
-        part.flags(&mut flags);
+        if let Some(value) = self.values.get(id) {
+            value.each_at(steps, &mut |part| part.flags(&mut flags));
+        }
         for flag in flags {
             out.push(assign(self.variable(flag), truth(is_there)));
         }
@@ -653,7 +652,7 @@ impl<'a> Drops<'a> {
         let mut moved = Moved::default();
         for p in pats {
             moved_parts(self.sema, p, &mut Vec::new(), &mut |steps| {
-                moved.at(steps).whole = true;
+                moved.note(steps)
             });
         }
         moved
@@ -873,7 +872,7 @@ impl<'a> Drops<'a> {
         let is_name = matches!(
             p.kind,
             HirPatKind::Binding {
-                by_ref: false,
+                by: BindBy::Value,
                 subpat: None,
                 ..
             }
@@ -1361,8 +1360,10 @@ impl<'a> Drops<'a> {
         }
         let of = path(self.sema, &place);
         let old = of.as_ref().and_then(|(id, steps)| {
+            let mut old = None;
             let value = self.values.get(id)?;
-            Some(value.at(steps).cloned())
+            value.each_at(steps, &mut |part| old = Some(part.clone()));
+            Some(old)
         });
         if old.is_none() && of.is_none() {
             let ptr = self.pointer_to(place);
@@ -1513,7 +1514,7 @@ impl<'a> Drops<'a> {
         let of = path(self.sema, &place);
         self.depth += 1;
         let mut arms = Vec::with_capacity(m.arms.len());
-        for a in m.arms {
+        for mut a in m.arms {
             let before = self.awaits.as_ref().map(Vec::len);
             let at = self.push(Kind::Block(None));
             let has_guard = a.guard.is_some();
@@ -1527,7 +1528,15 @@ impl<'a> Drops<'a> {
                 self.enter(self.cleanup(), &mut own);
             }
             self.take_parts(&a.pat, &place, &of, &mut own);
-            self.register_names(&a.pat, at, &mut own)?;
+            let names = a.pat.variables();
+            // What the guard has seen by reference moves now.
+            for (seen, value) in a.pat.take_guarded() {
+                let ty = self.locals[value.0 as usize].ty;
+                let part = unary(UnaryOp::Deref, self.variable(seen), ty);
+                own.push(let_local(value, part));
+            }
+            let mut names = names.into_iter();
+            names.try_for_each(|id| self.register(id, at, true, &mut own))?;
             let mut body = self.ended(a.body)?;
             if has_guard {
                 body = self.close(Vec::new(), body)?;

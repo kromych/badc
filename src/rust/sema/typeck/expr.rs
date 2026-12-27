@@ -119,7 +119,7 @@ impl Checker<'_> {
             ExprKind::ConstBlock(b) => {
                 let ret = self.target_of(exp);
                 self.names.push(InScope::Barrier);
-                let ty = self.nested_body(None, ret, |s| s.block(b, exp));
+                let ty = self.nested_body(BodyOf::Constant, ret, |s| s.block(b, exp));
                 self.names.pop();
                 ty?;
                 Ok(ret)
@@ -161,7 +161,7 @@ impl Checker<'_> {
             ExprKind::While(w) => {
                 let names = self.names.len();
                 self.enter_loop(w.label.as_ref(), None);
-                self.condition(&w.cond)?;
+                self.loop_condition(|s| s.condition(&w.cond))?;
                 self.unit_block(&w.body)?;
                 self.leave_exit()?;
                 self.names.truncate(names);
@@ -171,7 +171,7 @@ impl Checker<'_> {
             ExprKind::WhileLet(w) => {
                 let names = self.names.len();
                 self.enter_loop(w.label.as_ref(), None);
-                self.let_condition(&w.pat, &w.scrutinee)?;
+                self.loop_condition(|s| s.let_condition(&w.pat, &w.scrutinee))?;
                 self.unit_block(&w.body)?;
                 self.leave_exit()?;
                 self.names.truncate(names);
@@ -185,8 +185,9 @@ impl Checker<'_> {
                 Ok(self.sema.tys.never)
             }
             ExprKind::Return { value } => {
-                let Some(f) = self.frames.last() else {
-                    return self.err("`return` outside of a function");
+                let outside = |f: &&Frame| f.of != BodyOf::Constant;
+                let Some(f) = self.frames.last().filter(outside) else {
+                    return self.err("return statement outside of function body");
                 };
                 let ret = f.ret.target;
                 let ty = match value {
@@ -204,6 +205,7 @@ impl Checker<'_> {
             ExprKind::Binary { op, lhs, rhs } => self.binary(key, *op, lhs, rhs, false),
             ExprKind::CompoundAssign { op, lhs, rhs } => {
                 self.binary(key, *op, lhs, rhs, true)?;
+                self.check_target(lhs, false)?;
                 Ok(self.sema.tys.unit)
             }
             ExprKind::Assign { lhs, rhs } => {
@@ -212,6 +214,7 @@ impl Checker<'_> {
                     self.assign_to(lhs, ty)?;
                 } else {
                     let ty = self.expr(lhs, Expect::None)?;
+                    self.check_target(lhs, true)?;
                     self.cx.sized.push((ty, lhs.span));
                     self.expr_to(rhs, ty)?;
                 }
@@ -467,7 +470,11 @@ impl Checker<'_> {
 
     fn labeled_block(&mut self, label: &str, b: &Block, exp: Expect) -> Res<Ty> {
         let target = self.target_of(exp);
-        self.push_exit(Some(String::from(label)), false, Some(Join::new(target)));
+        self.push_exit(
+            Some(String::from(label)),
+            ExitOf::Block,
+            Some(Join::new(target)),
+        );
         self.in_block(b, |s| {
             s.stmts(b)?;
             let ty = match &b.tail {
@@ -625,18 +632,33 @@ impl Checker<'_> {
         self.joined(join, all_diverge)
     }
 
-    pub(super) fn push_exit(&mut self, label: Option<String>, is_loop: bool, join: Option<Join>) {
+    pub(super) fn push_exit(&mut self, label: Option<String>, of: ExitOf, join: Option<Join>) {
         let last = self.frames.len() - 1;
         self.frames[last].exits.push(Exit {
             label,
-            is_loop,
+            of,
             join,
             is_used: false,
         });
     }
 
     fn enter_loop(&mut self, label: Option<&String>, join: Option<Join>) {
-        self.push_exit(label.cloned(), true, join);
+        self.push_exit(label.cloned(), ExitOf::Loop, join);
+    }
+
+    /// Checks the condition of the loop that was entered last.
+    fn loop_condition(&mut self, check: impl FnOnce(&mut Self) -> Res<()>) -> Res<()> {
+        self.exit_is(ExitOf::Condition);
+        let result = check(self);
+        self.exit_is(ExitOf::Loop);
+        result
+    }
+
+    fn exit_is(&mut self, of: ExitOf) {
+        let last = self.frames.last_mut();
+        if let Some(exit) = last.and_then(|f| f.exits.last_mut()) {
+            exit.of = of;
+        }
     }
 
     fn leave_exit(&mut self) -> Res<Exit> {
@@ -651,10 +673,13 @@ impl Checker<'_> {
     fn find_exit(&self, label: Option<&String>, needs_loop: bool) -> Res<usize> {
         let exits = self.frames.last().map_or(&[][..], |f| &f.exits);
         let fits = |e: &Exit| match label {
-            Some(l) => e.label.as_ref() == Some(l) && (e.is_loop || !needs_loop),
-            None => e.is_loop,
+            Some(l) => e.label.as_ref() == Some(l) && (e.of != ExitOf::Block || !needs_loop),
+            None => e.of != ExitOf::Block,
         };
         match exits.iter().rposition(fits) {
+            Some(i) if label.is_none() && exits[i].of == ExitOf::Condition => {
+                self.err("`break` or `continue` with no label in the condition of a `while` loop")
+            }
             Some(i) => Ok(i),
             None => self.err("`break` or `continue` outside of a loop, or an undeclared label"),
         }
@@ -735,8 +760,12 @@ impl Checker<'_> {
                     self.out.calls.insert(expr_key(callee), call);
                     self.const_args(callee, t, args)?;
                     let values = self.out.values_of(callee, args);
-                    if !matches!(self.kind(t), TyKind::FnDef(..)) {
-                        // No declaration has checked this signature.
+                    let is_checked = match self.kind(t) {
+                        TyKind::FnDef(id, _) => !matches!(self.sema.def(id), Def::Trait(..)),
+                        _ => false,
+                    };
+                    if !is_checked {
+                        // Nor does the declaration of a trait demand it of its functions.
                         self.cx
                             .sized
                             .extend(c.params.iter().map(|&p| (p, callee.span)));
@@ -839,6 +868,9 @@ impl Checker<'_> {
         self.out.callees.insert(key, Callee { def, args, adjust });
         let is_variadic = info.sig.call.is_variadic;
         self.args("method", (&params[1..], ret), &m.args, is_variadic, exp)?;
+        if let Def::Trait(..) = self.sema.def(found.def) {
+            self.cx.sized.push((ret, m.span));
+        }
         Ok(ret)
     }
 
@@ -929,7 +961,13 @@ impl Checker<'_> {
     /// The field `field` of `base`, which the expression `e` names at its end.
     fn field(&mut self, e: &Expr, base: &Expr, field: &FieldName) -> Res<Ty> {
         let ty = self.expr(base, Expect::None)?;
-        if matches!(field, FieldName::Named(n) if n == "await") {
+        if field.is_await() {
+            let is_async = |f: &Frame| matches!(f.of, BodyOf::Coroutine(_));
+            if !self.frames.last().is_some_and(is_async) {
+                let at = e.span.end_of("await".len());
+                let message = "`await` is only allowed inside `async` functions and blocks";
+                return Err(RustError::new(Phase::Sema, at, message));
+            }
             let into = self.core_trait("future", "IntoFuture")?;
             let goal = self.trait_goal(into, alloc::vec![ty]);
             self.require(goal, 0);
@@ -1091,7 +1129,7 @@ impl Checker<'_> {
     /// Checks a body inside the current one, with the result type `ret`.
     pub(super) fn nested_body(
         &mut self,
-        closure: Option<u32>,
+        of: BodyOf,
         ret: Ty,
         f: impl FnOnce(&mut Self) -> Res<Ty>,
     ) -> Res<()> {
@@ -1100,7 +1138,7 @@ impl Checker<'_> {
             ret: Join::new(ret),
             exits: Vec::new(),
             tries: Vec::new(),
-            closure,
+            of,
             first_local,
         });
         let diverges = core::mem::replace(&mut self.diverges, false);
@@ -1111,7 +1149,8 @@ impl Checker<'_> {
             let joined = f.ret.ty(never);
             self.equate(ret, joined)?;
         }
-        if let Some(c) = closure.and_then(|id| self.out.closures.get_mut(&id)) {
+        let unnamed = of.unnamed();
+        if let Some(c) = unnamed.and_then(|id| self.out.closures.get_mut(&id)) {
             c.locals = first_local..self.out.locals.len() as u32;
         }
         self.diverges = diverges;
@@ -1223,7 +1262,7 @@ impl Checker<'_> {
             }
             None => ret,
         };
-        self.nested_body(Some(id), given, |s| {
+        self.nested_body(BodyOf::Closure(id), given, |s| {
             let first = s.names.len();
             for (p, t) in params.iter().zip(types) {
                 s.param(&p.pat, t, first)?;
@@ -1264,8 +1303,9 @@ impl Checker<'_> {
             _ => None,
         };
         let mut found: Option<FnPred> = None;
-        for p in preds {
-            let Pred::Fn(f) = p else {
+        for p in preds.iter().filter(|p| matches!(p, Pred::Fn(_))) {
+            // The supertrait of an object can have associated types of its arguments.
+            let Pred::Fn(f) = self.normalize_goal(p) else {
                 continue;
             };
             // A signature in terms of the closure's own type tells nothing.
@@ -1353,7 +1393,8 @@ impl Checker<'_> {
                 locals: 0..0,
             },
         );
-        self.nested_body(Some(id), output, |s| s.block(&a.body, Expect::Has(output)))?;
+        let of = BodyOf::Coroutine(id);
+        self.nested_body(of, output, |s| s.block(&a.body, Expect::Has(output)))?;
         let args = self.own_args();
         let ty = self.sema.tys.mk(TyKind::Coroutine(id, args));
         self.out.exprs.insert(expr_key(e), ty);
@@ -1377,6 +1418,27 @@ impl Checker<'_> {
         })
     }
 
+    /// Checks that a value can be assigned to `lhs`, whose type is known: to a place, or to a
+    /// struct or variant without fields if the assignment is one that `takes_apart` the value.
+    fn check_target(&mut self, lhs: &Expr, takes_apart: bool) -> Res<()> {
+        let is_place = match &lhs.kind {
+            ExprKind::Path { .. } | ExprKind::QualifiedPath(_) => {
+                match self.out.values.get(&expr_key(lhs)) {
+                    Some(Value::Local(_) | Value::Static(_)) => true,
+                    Some(Value::Unit(..)) => takes_apart,
+                    _ => false,
+                }
+            }
+            ExprKind::Field { field, .. } => !field.is_await(),
+            _ => lhs.is_place(),
+        };
+        if is_place {
+            return Ok(());
+        }
+        self.cx.span = lhs.span;
+        self.err("invalid left-hand side of assignment")
+    }
+
     /// Checks the assignment of a value of type `ty` to the places in `lhs`.
     fn assign_to(&mut self, lhs: &Expr, ty: Ty) -> Res<()> {
         self.span = lhs.span;
@@ -1384,10 +1446,11 @@ impl Checker<'_> {
         match &lhs.kind {
             _ if !takes_apart(lhs) => {
                 let to = self.expr(lhs, Expect::None)?;
+                self.check_target(lhs, true)?;
                 self.coerce(ty, to)
             }
             ExprKind::Tuple(es) => {
-                let rest = es.iter().position(is_rest);
+                let rest = self.rest_among(es, "tuple")?;
                 let ty = self.structural(ty)?;
                 let types: Vec<Ty> = match self.kind(ty) {
                     TyKind::Tuple(ts) => ts.to_vec(),
@@ -1401,11 +1464,9 @@ impl Checker<'_> {
                 self.assign_elems(es, rest, &types)
             }
             ExprKind::Array(es) => {
-                let ty = self.known(ty)?;
-                let elem = match self.kind(ty) {
-                    TyKind::Array(t, _) | TyKind::Slice(t) => t,
-                    _ => return self.err("mismatched types: expected an array or a slice"),
-                };
+                let rest = self.rest_among(es, "slice")?;
+                let named = rest.map_or((es.len(), 0), |r| (r, es.len() - r - 1));
+                let (elem, _) = self.elements(ty, named, rest.is_some())?;
                 for e in es.iter().filter(|e| !is_rest(e)) {
                     self.assign_to(e, elem)?;
                 }
@@ -1439,7 +1500,8 @@ impl Checker<'_> {
                 let fields = self.variant_fields(&variant, &own)?;
                 self.out.variants.insert(expr_key(lhs), variant);
                 let types: Vec<Ty> = fields.iter().map(|(_, t)| *t).collect();
-                self.assign_elems(args, args.iter().position(is_rest), &types)
+                let rest = self.rest_among(args, "tuple struct")?;
+                self.assign_elems(args, rest, &types)
             }
             // The parser drops the parentheses of `(..) = value`.
             ExprKind::Range { .. } => match self.known(ty).map(|t| self.kind(t))? {
@@ -1447,6 +1509,16 @@ impl Checker<'_> {
                 _ => self.err("mismatched types: expected a tuple"),
             },
             _ => Ok(()),
+        }
+    }
+
+    /// The position of the `..` in the list `es` of an assignment.
+    fn rest_among(&mut self, es: &[Expr], list: &str) -> Res<Option<usize>> {
+        let mut found = (0..es.len()).filter(|&i| is_rest(&es[i]));
+        let first = found.next();
+        match found.next() {
+            Some(second) => self.second_rest(es[second].span, list),
+            None => Ok(first),
         }
     }
 

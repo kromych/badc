@@ -103,3 +103,81 @@ struct St; impl TryStream for St { type Ok = F; fn next(&self) -> F { F } }
 fn main() { println!("{}", first(St)); }
 -- prints
 7
+== an import that hides what a glob import provides
+mod m {
+    pub enum Same {
+        Same,
+        Other,
+    }
+    impl Same {
+        pub fn n(&self) -> u8 {
+            match self {
+                Same::Same => 1,
+                Same::Other => 2,
+            }
+        }
+    }
+}
+use m::*;
+use Same::Same;
+
+mod foo {
+    pub mod bar {
+        pub mod bar {
+            pub fn foobar() -> u8 {
+                3
+            }
+        }
+    }
+}
+use bar::bar;
+use bar::foobar;
+use foo::*;
+
+fn main() {
+    println!("{} {} {}", Same.n(), bar::foobar(), foobar());
+}
+-- prints
+1 3 3
+== visibilities within modules around an item
+mod a {
+    pub mod b {
+        pub(in crate::a) const C: u8 = 1;
+        pub(super) fn f() -> u8 {
+            2
+        }
+        pub(in super::super) fn g() -> u8 {
+            private() + C
+        }
+        pub(self) fn private() -> u8 {
+            3
+        }
+        pub(in crate::a::self) use self::f as again;
+        #[derive(Default)]
+        pub struct S {
+            pub(in crate::a) x: i32,
+        }
+        pub struct Inner {
+            pub(crate) x: bool,
+        }
+        impl std::ops::Deref for S {
+            type Target = Inner;
+            fn deref(&self) -> &Inner {
+                &Inner { x: true }
+            }
+        }
+    }
+    pub struct T(pub (crate::a::b::S), pub(crate) (u8, u8), pub (u8));
+    pub fn h() -> i32 {
+        i32::from(b::C + b::f() + b::again()) + b::S::default().x
+    }
+}
+
+fn main() {
+    // The field that cannot be used does not hide that of the target.
+    let x: bool = a::b::S::default().x;
+    let t = a::T(Default::default(), (1, 2), 3);
+    println!("{} {} {x} {}", a::h(), a::b::g(), t.1.1 + t.2 + u8::from(t.0.x));
+}
+-- prints
+5 4 true 6

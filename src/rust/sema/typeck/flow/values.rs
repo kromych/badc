@@ -322,7 +322,7 @@ impl Builder<'_, '_> {
         if !self.is_on() {
             return self.borrowed(place, true, span);
         }
-        if matches!(place.root, Root::Local(id) if self.guarded.contains(&id)) {
+        if matches!(place.root, Root::Local(id) if self.is_guarded(id)) {
             self.changes_in_guard(&place, Access::BorrowMut, span);
         }
         self.used(place.clone(), Access::Borrow, span);
@@ -794,6 +794,28 @@ impl Builder<'_, '_> {
         Ok(())
     }
 
+    pub(super) fn is_guarded(&self, id: LocalId) -> bool {
+        self.guarded.iter().any(|g| g.id == id)
+    }
+
+    /// The places that something borrows in `place`: while a guard is evaluated, a variable of
+    /// the arm stands for the parts of the matched value.
+    pub(super) fn borrowed_parts(&self, place: &Place) -> Vec<Place> {
+        let Root::Local(id) = place.root else {
+            return Vec::new();
+        };
+        let found = self.guarded.iter().rev().find(|g| g.id == id);
+        match found.map(|g| &g.parts[..]) {
+            Some([part]) => {
+                let mut part = part.clone();
+                part.steps.extend(place.steps.iter().cloned());
+                alloc::vec![part]
+            }
+            Some(parts) => parts.to_vec(),
+            None => Vec::new(),
+        }
+    }
+
     /// A guard uses `place`, which belongs to a variable of its pattern.
     pub(super) fn changes_in_guard(&mut self, place: &Place, access: Access, span: Span) {
         let name = place.describe(self.borrows.cx, self.out);
@@ -840,6 +862,15 @@ impl Builder<'_, '_> {
 pub(super) struct Protected {
     pub values: Vec<Operand>,
     loans: core::ops::Range<usize>,
+}
+
+/// A variable of an arm while the guard is evaluated.
+#[derive(Debug, Clone)]
+pub(super) struct Guarded {
+    pub id: LocalId,
+    /// The parts that it matches, if it gets a value and not a reference. It stands for them
+    /// (Reference, `expr.match.guard.shared-ref`).
+    pub parts: Vec<Place>,
 }
 
 /// Which part of an arm with a guard gives the variables of its pattern their values.

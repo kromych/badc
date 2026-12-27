@@ -240,7 +240,15 @@ impl Checker<'_> {
                     };
                 }
             }
-            let t = self.expr(operand, hint)?;
+            let mut t = self.expr(operand, hint)?;
+            // The last expression of a block is coerced to the type that is expected.
+            if let (Some(target), true) = (hint.only_has(), t == self.sema.tys.never)
+                && has_last_expr(operand)
+            {
+                self.coerce_expr(operand, t, target)?;
+                self.out.exprs.insert(expr_key(operand), target);
+                t = target;
+            }
             let is_raw = matches!(op, UnaryOp::RawAddrOfConst | UnaryOp::RawAddrOfMut);
             if is_raw && self.out.temporary(operand).is_some() {
                 self.cx.span = operand.span;
@@ -319,5 +327,14 @@ impl Checker<'_> {
         }
         let b = self.show(b);
         self.err(alloc::format!("cannot index into a value of type `{b}`"))
+    }
+}
+
+/// Whether the value of `e` is that of a last expression in a block or in branches.
+fn has_last_expr(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Block { block, .. } => block.tail.is_some(),
+        ExprKind::If { .. } | ExprKind::Match { .. } => true,
+        _ => false,
     }
 }

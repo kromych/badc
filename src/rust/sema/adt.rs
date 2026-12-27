@@ -76,7 +76,7 @@ impl GenericTypeTemplate {
                 });
                 new.collect()
             }
-            GenericTypeKind::Alias(_) | GenericTypeKind::Foreign => Vec::new(),
+            GenericTypeKind::Alias { .. } | GenericTypeKind::Foreign => Vec::new(),
         }
     }
 

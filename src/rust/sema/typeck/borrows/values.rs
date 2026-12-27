@@ -409,8 +409,7 @@ impl Borrows<'_, '_> {
         let outer = Rc::clone(&self.scope);
         let mod_id = self.cx.sema.block_scope(outer.mod_id, b);
         if mod_id != outer.mod_id {
-            let scope = Rc::make_mut(&mut self.scope);
-            scope.mod_id = mod_id;
+            self.scope = Rc::new(self.cx.sema.scope_in_block(&outer, mod_id));
         }
         outer
     }

@@ -1,10 +1,10 @@
 //! Coercions and casts between concrete types.
 
-use super::super::generics::MonoArg;
 use super::super::typeck::ty::{AdtId, Principal, TyKind};
 use super::*;
 use crate::rust::call_kind::CallKind;
 use crate::rust::types::BoundLifetimes;
+use crate::rust::types::MonoArg;
 
 /// How a pointer to a sized value becomes a pointer to an unsized one.
 enum Unsize {

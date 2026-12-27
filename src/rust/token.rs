@@ -384,6 +384,7 @@ impl TokenKind {
             Self::AndEq => (Self::And, Self::Eq),
             Self::OrOr => (Self::Or, Self::Or),
             Self::OrEq => (Self::Or, Self::Eq),
+            Self::PlusEq => (Self::Plus, Self::Eq),
             _ => return None,
         })
     }

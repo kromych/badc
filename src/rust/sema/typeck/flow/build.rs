@@ -13,7 +13,7 @@ use super::super::extend::FinalBorrows;
 use super::super::ty::*;
 use super::control::{Dest, Exit, Return, To, Try};
 use super::scopes::{Kind, Scopes};
-use super::values::{Guard, Until};
+use super::values::{Guard, Guarded, Until};
 use super::*;
 use crate::hash::HashMap;
 use crate::rust::ast::*;
@@ -59,7 +59,9 @@ pub(in super::super) struct Builder<'u, 'a> {
     /// What the variables of an arm with a guard bind at this point.
     pub(super) guard: Guard,
     /// The variables of the arms whose guards are evaluated. These only read them.
-    pub(super) guarded: Vec<LocalId>,
+    pub(super) guarded: Vec<Guarded>,
+    /// The parts that the variables of a pattern with a guard match, unless they bind references.
+    pub(super) seen_parts: Vec<(LocalId, Place)>,
     /// Where the value of an expression goes.
     pub(super) expected: Option<(Key, Dest)>,
     /// For a value that several ways give, by the point where they meet, where each of them has
@@ -120,6 +122,7 @@ pub(in super::super) fn build<'u, 'a>(
         examined: None,
         guard: Guard::None,
         guarded: Vec::new(),
+        seen_parts: Vec::new(),
         hinted: Vec::new(),
         expected: None,
         meets: HashMap::default(),
@@ -153,11 +156,9 @@ pub(in super::super) fn build<'u, 'a>(
                 Some(Def::Static(id)) => b.cx.sema.globals[id.0 as usize].is_mut,
                 _ => false,
             };
-            let mut borrows = FinalBorrows {
-                cx: &mut *b.borrows.cx,
-                out,
-                is_static_mut,
-            };
+            let through = decl.def.into_iter().collect();
+            let mut borrows = FinalBorrows::new(&mut *b.borrows.cx, out, through);
+            borrows.is_static_mut = is_static_mut;
             borrows.check(e)?;
             // What the value borrows lasts as long as the program.
             b.enter(Kind::Temporaries);
@@ -271,7 +272,7 @@ impl Builder<'_, '_> {
     pub(super) fn used(&mut self, place: Place, access: Access, span: Span) {
         let reference = match place.root {
             Root::Returned(_, made) => Some((place.of, made)),
-            Root::Local(id) if self.guarded.contains(&id) => {
+            Root::Local(id) if self.is_guarded(id) => {
                 self.changes_in_guard(&place, access, span);
                 None
             }
@@ -331,8 +332,15 @@ impl Builder<'_, '_> {
         self.arise(span);
         let (at, ty) = (self.at, place.ty());
         let ty = self.cx.sema.tys.reference(mutable, ty);
-        let (lives, loan) = self.borrow_of(&place, mutable, at, span);
-        (self.made(Typed { ty, lives }), loan)
+        let mut parts = self.borrowed_parts(&place).into_iter();
+        let first = parts.next().unwrap_or(place);
+        let (lives, loan) = self.borrow_of(&first, mutable, at, span);
+        let of = Typed { ty, lives };
+        for part in parts {
+            let (lives, _) = self.borrow_of(&part, mutable, at, span);
+            self.convert(Typed { ty, lives }, of);
+        }
+        (self.made(of), loan)
     }
 
     /// Takes the value of the place.

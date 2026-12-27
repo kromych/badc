@@ -15,7 +15,12 @@ pub(super) enum Step {
     Field(usize),
     /// A field of a variant.
     Payload(usize, usize),
-    Element(usize),
+    /// The elements from `from` up to `to` of an array of `len` ones.
+    Elements {
+        from: u64,
+        to: u64,
+        len: u64,
+    },
     /// The value that a box owns.
     Boxed,
 }
@@ -28,16 +33,27 @@ impl Step {
             _ => Step::Field(index),
         }
     }
+
+    /// Whether the part at `other` belongs to the one at this step.
+    pub fn has(self, other: Step) -> bool {
+        match (self, other) {
+            (Step::Elements { from: a, to: b, .. }, Step::Elements { from, to, .. }) => {
+                a <= from && to <= b
+            }
+            _ => self == other,
+        }
+    }
 }
 
 /// A variable or a part of it.
 pub(super) type Path = (LocalId, Vec<Step>);
 
 /// Which parts of a value are moved while the rest stays, as a tree.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct Moved {
     /// The value itself is moved, or it is first assigned after its declaration.
     pub whole: bool,
+    /// Those of an array are all of its elements, in their order.
     pub parts: Vec<(Step, Moved)>,
 }
 
@@ -49,16 +65,50 @@ impl Moved {
         }
     }
 
-    pub fn at(&mut self, path: &[Step]) -> &mut Moved {
+    /// Notes that the part at `path` is moved.
+    pub fn note(&mut self, path: &[Step]) {
         let Some((first, rest)) = path.split_first() else {
-            return self;
+            self.whole = true;
+            return;
         };
-        let found = self.parts.iter().position(|(s, _)| s == first);
-        let i = found.unwrap_or_else(|| {
-            self.parts.push((*first, Moved::default()));
-            self.parts.len() - 1
-        });
-        self.parts[i].1.at(rest)
+        self.split(*first);
+        for (step, part) in &mut self.parts {
+            if first.has(*step) {
+                part.note(rest);
+            }
+        }
+    }
+
+    /// Takes the parts apart so that the one at `step` consists of some of them.
+    fn split(&mut self, step: Step) {
+        let Step::Elements { from, to, len } = step else {
+            if self.parts.iter().all(|(s, _)| *s != step) {
+                self.parts.push((step, Moved::default()));
+            }
+            return;
+        };
+        if self.parts.is_empty() {
+            let all = Step::Elements {
+                from: 0,
+                to: len,
+                len,
+            };
+            self.parts.push((all, Moved::default()));
+        }
+        for at in [from, to] {
+            for i in 0..self.parts.len() {
+                if let Step::Elements { from, to, .. } = self.parts[i].0
+                    && from < at
+                    && at < to
+                {
+                    let last = Step::Elements { from: at, to, len };
+                    self.parts[i].0 = Step::Elements { from, to: at, len };
+                    let moved = self.parts[i].1.clone();
+                    self.parts.insert(i + 1, (last, moved));
+                    break;
+                }
+            }
+        }
     }
 
     /// The moves out of the value whose part at `step` this is.
@@ -111,6 +161,24 @@ pub(super) fn path(sema: &Sema, e: &HirExpr) -> Option<Path> {
     }
 }
 
+/// The steps to single elements of an array of the type `ty`.
+fn elements<'p>(
+    sema: &Sema,
+    ty: TypeId,
+    parts: impl Iterator<Item = (u64, &'p HirPat)>,
+) -> impl Iterator<Item = (Step, &'p HirPat)> {
+    let len = match sema.types.get(ty) {
+        TypeKind::Array { len, .. } => *len,
+        _ => 0,
+    };
+    parts
+        .filter(move |(from, _)| *from < len)
+        .map(move |(from, p)| {
+            let to = from + 1;
+            (Step::Elements { from, to, len }, p)
+        })
+}
+
 /// Calls `f` with the steps to each part that `p` moves out of the value it takes apart.
 pub(super) fn moved_parts(
     sema: &mut Sema,
@@ -119,7 +187,10 @@ pub(super) fn moved_parts(
     f: &mut dyn FnMut(&[Step]),
 ) {
     let parts: Vec<(Step, &HirPat)> = match &p.kind {
-        HirPatKind::Binding { by_ref: false, .. } => {
+        HirPatKind::Binding {
+            by: BindBy::Value | BindBy::Guarded(_),
+            ..
+        } => {
             if sema.type_needs_drop(p.ty) {
                 f(steps);
             }
@@ -143,26 +214,22 @@ pub(super) fn moved_parts(
             parts.collect()
         }
         HirPatKind::Array { elems } => {
-            let parts = elems.iter().map(|(i, p)| (Step::Element(*i), p));
-            parts.collect()
+            let parts = elems.iter().map(|(i, p)| (*i as u64, p));
+            elements(sema, p.ty, parts).collect()
         }
         HirPatKind::Slice(s) => {
             let TypeKind::Array { len, .. } = *sema.types.get(p.ty) else {
                 return;
             };
-            let last = len as usize - s.suffix.len();
-            let rest = s.prefix.len()..last;
-            let is_moved = matches!(s.rest, HirRest::Named { by_ref: false, .. });
-            if is_moved && sema.type_needs_drop(p.ty) {
-                for i in rest {
-                    steps.push(Step::Element(i));
-                    f(steps);
-                    steps.pop();
-                }
+            let (from, to) = (s.prefix.len() as u64, len - s.suffix.len() as u64);
+            let is_moved = matches!(s.rest, HirRest::Named { by, .. } if by != BindBy::Ref);
+            if is_moved && from < to && sema.type_needs_drop(p.ty) {
+                steps.push(Step::Elements { from, to, len });
+                f(steps);
+                steps.pop();
             }
-            let suffix = s.suffix.iter().enumerate().map(|(i, p)| (last + i, p));
-            let parts = s.prefix.iter().enumerate().chain(suffix);
-            parts.map(|(i, p)| (Step::Element(i), p)).collect()
+            let suffix = (to..).zip(&s.suffix);
+            elements(sema, p.ty, (0..).zip(&s.prefix).chain(suffix)).collect()
         }
         HirPatKind::Or(ps) => {
             ps.iter().for_each(|p| moved_parts(sema, p, steps, f));
@@ -193,7 +260,7 @@ impl<'a> Moves<'a> {
     }
 
     fn note(&mut self, (id, steps): &Path) {
-        self.found.entry(*id).or_default().at(steps).whole = true;
+        self.found.entry(*id).or_default().note(steps);
     }
 
     fn block(&mut self, b: &HirBlock) {

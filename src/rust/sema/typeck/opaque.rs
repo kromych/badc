@@ -115,7 +115,7 @@ impl Sema {
         }
         let mut span = self.item_name(self.def(alias)).1;
         if let Def::Alias(gid) = self.def(alias)
-            && let GenericTypeKind::Alias(ty) = &self.generic_types[gid.0 as usize].kind
+            && let GenericTypeKind::Alias { ty, .. } = &self.generic_types[gid.0 as usize].kind
         {
             ty.any(&mut |part| match part {
                 TypePart::Type(t) if t.is_impl_trait() => {
@@ -136,7 +136,7 @@ impl Sema {
                 t.any(&mut |part| matches!(part, TypePart::Type(t) if t.is_impl_trait()))
             };
             self.modules[a.mod_id].crate_root == 0
-                && matches!(&a.kind, GenericTypeKind::Alias(t) if has_opaque(t))
+                && matches!(&a.kind, GenericTypeKind::Alias { ty, .. } if has_opaque(ty))
         };
         let own = self.generic_types.iter().enumerate();
         let own: Vec<usize> = own.filter(|(_, a)| is_own(a)).map(|(i, _)| i).collect();

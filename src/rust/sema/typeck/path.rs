@@ -25,10 +25,13 @@ impl Checker<'_> {
         span: Span,
     ) -> Res<(Value, Ty)> {
         let found = self.named_value(segs, args, span)?;
-        if let Value::Fn(def, _) = &found.0
-            && segs.first().is_none_or(|s| s != names::LIBRARY)
-        {
-            self.check_feature(*def)?;
+        if let Value::Fn(def, args) = &found.0 {
+            if segs.first().is_none_or(|s| s != names::LIBRARY) {
+                self.check_feature(*def)?;
+            }
+            if self.lang.transmute == Some(self.sema.def(*def)) {
+                self.transmutes.push((args.clone(), span));
+            }
         }
         Ok(found)
     }
@@ -36,6 +39,9 @@ impl Checker<'_> {
     fn named_value(&mut self, segs: &[String], args: &PathArgs, span: Span) -> Res<(Value, Ty)> {
         if let [name] = segs {
             if let Some(id) = self.find_local(name) {
+                if !args.is_empty() {
+                    return self.err("type arguments are not allowed on local variable");
+                }
                 let ty = self.out.locals[id.0 as usize].ty;
                 return Ok((Value::Local(id), ty));
             }
@@ -43,6 +49,9 @@ impl Checker<'_> {
                 return Ok(v);
             }
             if name == "Self" {
+                if !args.is_empty() {
+                    return self.err("type arguments are not allowed on self constructor");
+                }
                 let ty = self.lower_with(|l| l.self_ty(span))?;
                 let ty = self.normalize(ty);
                 let TyKind::Adt(adt, args) = self.kind(ty) else {
@@ -122,11 +131,11 @@ impl Checker<'_> {
     fn const_param(&mut self, name: &str) -> Res<Option<(Value, Ty)>> {
         let symbol = self.sema.tys.symbol(name);
         let params = &self.scope.generics.params;
-        let found = params.iter().rposition(|p| p.name == symbol);
+        let found = self.scope.find_param(symbol);
         let Some((i, ty)) = found.and_then(|i| Some((i, params[i].const_ty()?))) else {
             return Ok(None);
         };
-        if let Some(why) = self.scope.barred {
+        if let Some(why) = self.scope.bar(i) {
             return self.err(why);
         }
         Ok(Some((Value::ConstParam(i as u32), ty)))
@@ -143,7 +152,7 @@ impl Checker<'_> {
     /// Whether the name is `Self` or a type parameter.
     fn names_type(&mut self, name: &str) -> bool {
         let symbol = self.sema.tys.symbol(name);
-        name == "Self" || self.scope.generics.params.iter().any(|p| p.name == symbol)
+        name == "Self" || self.scope.find_param(symbol).is_some()
     }
 
     /// The arguments of `adt` that a path gives, or variables.

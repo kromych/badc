@@ -6,7 +6,7 @@
 use crate::hash::{HashMap, HashSet};
 
 use super::constant::ConstId;
-use super::typeck::defs::Def;
+use super::typeck::defs::{Def, Scope};
 use super::typeck::ty::{AdtId, Symbol};
 use super::*;
 use crate::rust::names;
@@ -48,12 +48,25 @@ pub(crate) struct Binding<T> {
     import: Option<u32>,
 }
 
+/// What a name means in a module.
 #[derive(Debug, Clone)]
-pub(crate) enum Entry<T> {
-    /// Declared or imported by its name.
-    Own(Binding<T>),
+pub(crate) struct Entry<T> {
+    /// It is declared or imported by its name, which hides what glob imports provide.
+    own: Option<Binding<T>>,
     /// From glob imports. The name is ambiguous if they differ.
-    Glob(Vec<Binding<T>>),
+    globs: Vec<Binding<T>>,
+}
+
+impl<T> Entry<T> {
+    fn new() -> Self {
+        let (own, globs) = (None, Vec::new());
+        Self { own, globs }
+    }
+
+    /// The meanings that nothing hides.
+    fn visible(&self) -> &[Binding<T>] {
+        self.own.as_ref().map_or(&self.globs, core::slice::from_ref)
+    }
 }
 
 pub(crate) type Table<T> = HashMap<Symbol, Entry<T>>;
@@ -95,6 +108,8 @@ pub(crate) trait Space: Copy + PartialEq + 'static {
     fn parent(owner: TypeName) -> Option<Self>;
     /// What messages call the item.
     fn kind(self, sema: &Sema) -> &'static str;
+    /// Where the item is declared.
+    fn place(self, sema: &Sema) -> Option<Span>;
     /// What a name means that no module declares: a crate, or a type of the language.
     fn external(sema: &Sema, name: &str, from: usize) -> Option<Self>;
     /// The type of the language with this name.
@@ -113,6 +128,14 @@ impl Space for TypeName {
     }
     fn parent(owner: TypeName) -> Option<Self> {
         Some(owner)
+    }
+    fn place(self, sema: &Sema) -> Option<Span> {
+        match self {
+            TypeName::Adt(id) => sema.adt_decl(id).ok().map(|d| d.span),
+            TypeName::Alias(id) => Some(sema.generic_types[id.0 as usize].span),
+            TypeName::Trait(id) => Some(sema.traits[id.0 as usize].decl.span),
+            TypeName::Module(_) | TypeName::Variant(..) | TypeName::Primitive(_) => None,
+        }
     }
     fn kind(self, sema: &Sema) -> &'static str {
         match self {
@@ -158,6 +181,14 @@ impl Space for ValueName {
     }
     fn parent(_: TypeName) -> Option<Self> {
         None
+    }
+    fn place(self, sema: &Sema) -> Option<Span> {
+        match self {
+            ValueName::Const(id) => Some(sema.item_name(Def::Const(id)).1),
+            ValueName::Static(id) => Some(sema.item_name(Def::Static(id)).1),
+            ValueName::Fn(def) => Some(sema.item_name(def).1),
+            ValueName::Ctor(id, _) => sema.adt_decl(id).ok().map(|d| d.span),
+        }
     }
     fn kind(self, sema: &Sema) -> &'static str {
         let is_tuple = |id| {
@@ -222,10 +253,8 @@ impl Seen {
 impl Names {
     /// Sets what the glob import of `new` provides for `name`.
     fn set_glob<T: Space>(&mut self, name: Symbol, new: &[Binding<T>]) -> bool {
-        let empty = || Entry::Glob(Vec::new());
-        let Entry::Glob(list) = T::table_mut(self).entry(name).or_insert_with(empty) else {
-            return false;
-        };
+        let entry = T::table_mut(self).entry(name).or_insert_with(Entry::new);
+        let list = &mut entry.globs;
         let import = new[0].import;
         if list.iter().filter(|b| b.import == import).eq(new) {
             return false;
@@ -237,13 +266,13 @@ impl Names {
     }
 
     fn set_own<T: Space>(&mut self, name: Symbol, b: Binding<T>) -> bool {
-        let table = T::table_mut(self);
-        match table.get(&name) {
-            // A declaration comes before an import of the same name, which is an error.
-            Some(Entry::Own(x)) if *x == b || x.import.is_none() => return false,
-            _ => {}
+        let entry = T::table_mut(self).entry(name).or_insert_with(Entry::new);
+        // A declaration comes before an import of the same name, and that before the next one.
+        // Such a name is an error.
+        if entry.own.is_some_and(|x| x == b || x.import < b.import) {
+            return false;
         }
-        table.insert(name, Entry::Own(b));
+        entry.own = Some(b);
         self.version += 1;
         true
     }
@@ -272,6 +301,23 @@ impl Sema {
         }
     }
 
+    /// The scope in a block whose items are in `block`. They hide the parameters around it.
+    pub(super) fn scope_in_block(&self, outer: &Scope, block: usize) -> Scope {
+        let mut scope = outer.clone();
+        scope.mod_id = block;
+        let names = &self.modules[block].names;
+        for (i, p) in outer.generics.params.iter().enumerate() {
+            let is_hidden = match p.const_ty() {
+                Some(_) => names.values.contains_key(&p.name),
+                None => names.types.contains_key(&p.name),
+            };
+            if is_hidden && !scope.hidden.contains(&i) {
+                scope.hidden.push(i);
+            }
+        }
+        scope
+    }
+
     /// The module that the scope of a block is in, or `m`.
     fn module_of(&self, mut m: usize) -> usize {
         while let (true, Some(p)) = (self.modules[m].is_transparent_scope, self.modules[m].parent) {
@@ -290,7 +336,7 @@ impl Sema {
         true
     }
 
-    fn reaches(&self, reach: Reach, from: usize) -> bool {
+    pub(super) fn reaches(&self, reach: Reach, from: usize) -> bool {
         match reach {
             Reach::Everywhere => true,
             Reach::Module(m) => self.is_inside(from, m),
@@ -308,15 +354,13 @@ impl Sema {
 
     /// From where an item of the module `m` with the visibility `vis` can be used.
     pub(super) fn reach_of(&self, m: usize, vis: Vis) -> Reach {
-        let module = self.module_of(m);
         match vis {
             Vis::Pub => Reach::Everywhere,
             Vis::PubCrate => Reach::Module(self.modules[m].crate_root),
-            Vis::PubSuper => match self.modules[module].parent {
-                Some(p) => Reach::Module(self.module_of(p)),
-                None => Reach::Module(module),
-            },
-            Vis::Private => Reach::Module(m),
+            Vis::Above(levels) => {
+                let outer = |m: usize, _| self.modules[m].parent.map_or(m, |p| self.module_of(p));
+                Reach::Module((0..levels).fold(self.module_of(m), outer))
+            }
         }
     }
 
@@ -325,7 +369,8 @@ impl Sema {
         let import = None;
         let binding = Binding { to, reach, import };
         let names = &mut self.modules[m].names;
-        T::table_mut(names).insert(name, Entry::Own(binding));
+        let entry = T::table_mut(names).entry(name).or_insert_with(Entry::new);
+        entry.own = Some(binding);
         names.version += 1;
     }
 
@@ -405,17 +450,11 @@ impl Sema {
         for m in 0..self.modules.len() {
             let names = &self.modules[m].names;
             let mut found: Vec<TraitId> = names.unnamed.iter().map(|b| b.to).collect();
-            let mut add = |b: &Binding<TypeName>| {
-                if let TypeName::Trait(id) = b.to {
-                    found.push(id);
-                }
-            };
-            for entry in names.types.values() {
-                match entry {
-                    Entry::Own(b) => add(b),
-                    Entry::Glob(list) => list.iter().for_each(&mut add),
-                }
-            }
+            let visible = names.types.values().flat_map(Entry::visible);
+            found.extend(visible.filter_map(|b| match b.to {
+                TypeName::Trait(id) => Some(id),
+                _ => None,
+            }));
             // An alias brings the traits that it names.
             let mut next = 0;
             while let Some(&id) = found.get(next) {
@@ -489,6 +528,9 @@ impl Sema {
         let imports = self.imports.iter();
         let imports = imports.filter(|i| (self.modules[i.into].crate_root == 0) == is_own);
         let errors = imports.filter_map(|i| {
+            if let Some(error) = self.repeats_name(i) {
+                return Some(error);
+            }
             if self.macro_imports.has(&i.path) {
                 return None;
             }
@@ -523,6 +565,35 @@ impl Sema {
             Some(RustError::new(Phase::Sema, span, message))
         });
         errors.collect()
+    }
+
+    /// The error for an import by a name that the module declares or that an earlier import has
+    /// (Reference, `items.use.restrictions`).
+    fn repeats_name(&self, i: &Import) -> Option<RustError> {
+        let ImportKind::Name(name) = i.kind else {
+            return None;
+        };
+        let own = i.path.place(i.path.names().len() - 1);
+        let as_type = self.earlier::<TypeName>(i, name);
+        let as_value = || self.earlier::<ValueName>(i, name);
+        let other = as_type.or_else(as_value)?;
+        let name = names::written(self.tys.name(name));
+        let message = format!("the name `{name}` is defined multiple times");
+        let span = if other.start() > own.start() {
+            other
+        } else {
+            own
+        };
+        Some(RustError::new(Phase::Sema, span, message))
+    }
+
+    /// The place of what else has the name in the namespace, if the import finds something there.
+    fn earlier<T: Space>(&self, i: &Import, name: Symbol) -> Option<Span> {
+        let x = T::table(&self.modules[i.into].names).get(&name)?.own?;
+        if x.import == i.seen.import || self.failure::<T>(i).is_some() {
+            return None;
+        }
+        Some(x.to.place(self).unwrap_or(Span::DUMMY))
     }
 
     /// How far the lookup of an import gets, unless it finds something that can be used.
@@ -583,13 +654,9 @@ impl Sema {
         };
         let mut copied: Vec<(Symbol, Binding<T>)> = Vec::with_capacity(table.len());
         for (&name, entry) in table {
-            let usable = |b: &&Binding<T>| self.reaches(b.reach, into);
-            match entry {
-                Entry::Own(b) => copied.extend(Some(b).filter(usable).map(|b| (name, copy(b)))),
-                Entry::Glob(list) => {
-                    copied.extend(list.iter().filter(usable).map(|b| (name, copy(b))));
-                }
-            }
+            let usable = entry.visible().iter();
+            let usable = usable.filter(|b| self.reaches(b.reach, into));
+            copied.extend(usable.map(|b| (name, copy(b))));
         }
         let names = &mut self.modules[into].names;
         let mut changed = false;
@@ -626,13 +693,15 @@ impl Sema {
     fn in_module<T: Space>(&self, m: usize, name: &str, from: usize, seen: &mut Seen) -> Lookup<T> {
         let names = &self.modules[m].names;
         seen.add(m, names);
-        let found = match T::table(names).get(&self.tys.find_symbol(name)?)? {
-            // An import does not find itself.
-            Entry::Own(b) if b.import.is_some() && b.import == seen.import => return None,
-            Entry::Own(b) => b,
-            Entry::Glob(list) => {
-                let mut usable = list.iter().filter(|b| self.reaches(b.reach, from));
-                let first = usable.next().or(list.first())?;
+        let entry = T::table(names).get(&self.tys.find_symbol(name)?)?;
+        // An import does not find itself.
+        let is_other = |b: &&Binding<T>| b.import.is_none() || b.import != seen.import;
+        let found = match entry.own.as_ref().filter(is_other) {
+            Some(b) => b,
+            None => {
+                let mut usable = entry.globs.iter();
+                let mut usable = usable.by_ref().filter(|b| self.reaches(b.reach, from));
+                let first = usable.next().or(entry.globs.first())?;
                 if usable.any(|b| b.to != first.to) {
                     return Some(Err(Unusable::Ambiguous));
                 }
@@ -804,11 +873,8 @@ impl Sema {
     /// The module `name` that the module `m` itself declares.
     pub(super) fn own_module(&self, m: usize, name: &str) -> Option<usize> {
         let symbol = self.tys.find_symbol(name)?;
-        match self.modules[m].names.types.get(&symbol)? {
-            Entry::Own(Binding {
-                to: TypeName::Module(m),
-                ..
-            }) => Some(*m),
+        match self.modules[m].names.types.get(&symbol)?.own?.to {
+            TypeName::Module(m) => Some(m),
             _ => None,
         }
     }
@@ -843,7 +909,7 @@ mod tests {
     use alloc::string::String;
     use alloc::vec::Vec;
 
-    use super::{Binding, Entry, Reach, Space, TypeName, ValueName};
+    use super::{Binding, Reach, Space, TypeName, ValueName};
     use crate::rust::sema::{Sema, SemaConfig};
     use crate::rust::tests::reference;
     use crate::rust::{CompileOptions, parse_source};
@@ -853,10 +919,7 @@ mod tests {
         fn of<T: Space>(sema: &Sema, m: usize) -> Vec<(String, T)> {
             let table = T::table(&sema.modules[m].names).iter();
             let named = table.filter_map(|(&name, entry)| {
-                let Binding { to, reach, .. } = match entry {
-                    Entry::Own(b) => *b,
-                    Entry::Glob(list) => *list.first()?,
-                };
+                let Binding { to, reach, .. } = *entry.visible().first()?;
                 let name = String::from(sema.tys.name(name));
                 (reach == Reach::Everywhere && !name.contains('$')).then_some((name, to))
             });

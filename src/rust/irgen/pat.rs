@@ -246,11 +246,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
         match &pat.kind {
             HirPatKind::Wildcard => {}
-            HirPatKind::Binding {
-                local,
-                by_ref,
-                subpat,
-            } => {
+            HirPatKind::Binding { local, by, subpat } => {
                 if let Some(sub) = subpat {
                     self.emit_pat_with_addr(val, src_addr, ty, sub, fail_bb);
                     if self.terminated {
@@ -259,7 +255,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 }
                 let local_ty = self.f.locals[local.0 as usize].ty;
                 let has_storage = self.local_has_storage(*local);
-                if *by_ref {
+                if by.is_ref() {
                     if self.types().is_fat_ptr(local_ty) {
                         if let Some(fat_addr) = src_addr
                             && has_storage
@@ -620,11 +616,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     let ev = self.load_irval_from_addr(eaddr, elem_ty, false);
                     self.emit_pat_with_addr(ev, Some(eaddr), elem_ty, pp, fail_bb);
                 }
-                if let HirRest::Named {
-                    local: rlid,
-                    by_ref,
-                } = *rest
-                {
+                if let HirRest::Named { local: rlid, by } = *rest {
                     let pre_bytes = (prefix.len() as i64) * esz;
                     let rptr = if pre_bytes == 0 {
                         data_ptr
@@ -632,7 +624,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                         self.b.binop_imm(BinOp::Add, data_ptr, pre_bytes)
                     };
                     let rty = self.f.locals[rlid.0 as usize].ty;
-                    if !by_ref {
+                    if !by.is_ref() {
                         let raddr = self.local_addr_of(rlid);
                         let copy_sz = self.types().size_of(rty) as i64;
                         let copy_al = self.types().align_of(rty).max(1) as u32;
@@ -1267,11 +1259,7 @@ fn extract_arm_switch<'p>(
                 false
             }
         }
-        HirPatKind::Binding {
-            local,
-            by_ref,
-            subpat,
-        } => {
+        HirPatKind::Binding { local, by, subpat } => {
             if subpat.is_none() {
                 if cur_depth == 0 && outer_binds.is_empty() {
                     *is_catch_all = true;
@@ -1280,7 +1268,11 @@ fn extract_arm_switch<'p>(
                     false
                 }
             } else if cur_depth == 0 || cur_depth == deref_depth {
-                outer_binds.push((*local, *by_ref, cur_depth == deref_depth && deref_depth > 0));
+                outer_binds.push((
+                    *local,
+                    by.is_ref(),
+                    cur_depth == deref_depth && deref_depth > 0,
+                ));
                 let ok = extract_arm_switch(
                     subpat.as_deref().unwrap(),
                     deref_depth,

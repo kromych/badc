@@ -3,15 +3,15 @@
 
 use super::super::flow::Event;
 use super::Borrows;
-use super::closures::Scheme;
+use super::closures::{Order, Scheme};
 use super::lives::Life;
 use super::solve::Solver;
 
 impl Borrows<'_, '_> {
     /// What the body of the closure `id` demands.
-    pub(super) fn dump_scheme(&self, id: u32, scheme: &Scheme) {
+    pub(super) fn dump_scheme(&self, id: u32, scheme: &Scheme, general: &[bool], order: &Order) {
         if std::env::var_os("BADC_BORROWS_PAIRS").is_some() {
-            std::eprintln!("borrows: SCHEME {id} {scheme:?}");
+            std::eprintln!("borrows: SCHEME {id} {scheme:?} general {general:?} {order:?}");
         }
     }
 
@@ -59,6 +59,7 @@ impl Borrows<'_, '_> {
                 Event::Use(p, a) => {
                     std::format!("{a:?} {} {:?}", self.show_place(p), p.typed().lives)
                 }
+                Event::Name(p) => std::format!("Name {}", self.show_place(p)),
                 Event::End(p) => std::format!("End {}", self.show_place(p)),
                 Event::Drop(p) => std::format!("Drop {}", self.show_place(p)),
                 other => std::format!("{other:?}"),

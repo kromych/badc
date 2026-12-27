@@ -4,14 +4,42 @@
 macro_rules! panic {
     () => { $crate::panicking::panic("explicit panic") };
     ("{}", $arg:expr $(,)?) => {{ $crate::panicking::panic_display(&$arg); }};
-    ($fmt:literal $($rest:tt)*) => {{
-        $crate::panicking::panic_fmt($crate::const_format_args!($fmt $($rest)*));
-    }};
-    // TODO: a payload that is not a format string needs an edition before 2021.
-    ($payload:expr $(,)?) => {{ $crate::rt::begin_panic($payload); }};
     ($($arg:tt)+) => {{
         $crate::panicking::panic_fmt($crate::const_format_args!($($arg)+));
     }};
+}
+
+// The compiler takes `$name_2015` for `name` in the editions before 2021. There, a single
+// argument is no format string.
+macro_rules! __panic_2015 {
+    () => {{ $crate::panicking::panic("explicit panic") }};
+    ($payload:expr $(,)?) => {{ $crate::rt::begin_panic($payload); }};
+    ("{}", $arg:expr $(,)?) => {{ $crate::panicking::panic_display(&$arg); }};
+    ($($arg:tt)+) => {{
+        $crate::panicking::panic_fmt($crate::const_format_args!($($arg)+));
+    }};
+}
+
+macro_rules! __unreachable_2015 {
+    () => { $crate::unreachable!() };
+    ($message:expr $(,)?) => { $crate::panicking::unreachable_display(&$message) };
+    ($format:expr, $($arg:tt)*) => {
+        $crate::panic!(
+            $crate::concat!("internal error: entered unreachable code: ", $format),
+            $($arg)*
+        )
+    };
+}
+
+macro_rules! __assert_2015 {
+    ($cond:expr $(,)?) => { $crate::assert!($cond) };
+    ($cond:expr, $($arg:tt)+) => { if !$cond { $crate::__panic_2015!($($arg)+) } };
+}
+
+macro_rules! __debug_assert_2015 {
+    ($($arg:tt)*) => {
+        if $crate::cfg!(debug_assertions) { $crate::__assert_2015!($($arg)*); }
+    };
 }
 
 macro_rules! unreachable {

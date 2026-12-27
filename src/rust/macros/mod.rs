@@ -506,10 +506,36 @@ fn parse_pattern(tokens: &[Token], edition: Edition) -> Result<Pattern, RustErro
     Ok(Pattern::new(&items))
 }
 
+/// The number of tokens that a documentation comment at the start of `tokens` stands for. They
+/// all have the place of the comment.
+fn doc_comment(tokens: &[Token]) -> usize {
+    use TokenKind as K;
+    let is_inner = tokens.get(1).is_some_and(|t| t.kind == K::Bang);
+    let count = 6 + usize::from(is_inner);
+    let Some(comment) = tokens.get(..count) else {
+        return 0;
+    };
+    let kinds: Vec<&TokenKind> = comment.iter().map(|t| &t.kind).collect();
+    let is_doc = matches!(&kinds[count - 4..], [K::Ident(name), K::Eq, K::RawStrLit(..), K::RBracket]
+        if name == "doc");
+    let place = |t: &Token| (t.span.start(), t.span.end());
+    let is_one = comment.iter().all(|t| place(t) == place(&comment[0]));
+    match is_doc && *kinds[0] == K::Pound && *kinds[count - 5] == K::LBracket && is_one {
+        true => count,
+        false => 0,
+    }
+}
+
 fn parse_matcher(tokens: &[Token], edition: Edition) -> Result<Vec<MatcherItem>, RustError> {
     let mut items = Vec::new();
     let mut i = 0;
     while i < tokens.len() {
+        // No input has to have the comments that document the rules.
+        let comment = doc_comment(&tokens[i..]);
+        if comment > 0 {
+            i += comment;
+            continue;
+        }
         if tokens[i].kind == TokenKind::Dollar {
             let dspan = tokens[i].span;
             if i + 1 >= tokens.len()

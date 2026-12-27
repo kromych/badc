@@ -94,7 +94,8 @@ impl ParseEnv<'_> {
             Some(site) => (site, &TextScope::default()),
             None => (place.module, &place.text),
         };
-        names.resolve(at, text, &call.path, MacroKind::Bang)
+        let found = names.resolve(at, text, &call.path, MacroKind::Bang)?;
+        Some(names.with_rules(found, call.site.span.edition()))
     }
 }
 

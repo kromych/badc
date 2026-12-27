@@ -109,11 +109,7 @@ impl Builder<'_, '_> {
             }
             ExprKind::ConstBlock(block) => {
                 let out = self.out;
-                let mut borrows = FinalBorrows {
-                    cx: &mut *self.cx,
-                    out,
-                    is_static_mut: false,
-                };
+                let mut borrows = FinalBorrows::new(&mut *self.cx, out, Vec::new());
                 borrows.block(block)?;
                 self.extend_block_forever(block);
                 let outer = core::mem::replace(&mut self.in_constant, true);

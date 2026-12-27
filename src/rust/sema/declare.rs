@@ -182,7 +182,14 @@ impl Sema {
             false => self.declare_main()?,
         }
         for def in self.functions_without_users() {
-            self.plain_instance(def)?;
+            // Nothing can call one whose bounds do not hold.
+            let id = self.def_id(def);
+            if self
+                .def_info(id)
+                .is_ok_and(|info| self.all_hold(&info.preds))
+            {
+                self.plain_instance(def)?;
+            }
         }
         for check in Check::ALL {
             if let Some(id) = self.library_fn("panicking", check.function().0)? {
@@ -269,6 +276,10 @@ impl Sema {
         let f = &self.generic_fns[main.0 as usize];
         if !f.decl.generics.is_empty() {
             let message = "`main` function is not allowed to have generic parameters";
+            return Err(RustError::new(Phase::Sema, f.decl.span, message));
+        }
+        if !f.decl.where_clause.is_empty() {
+            let message = "`main` function is not allowed to have a `where` clause";
             return Err(RustError::new(Phase::Sema, f.decl.span, message));
         }
         let (mod_id, name, span) = (f.mod_id, f.decl.name.clone(), f.decl.span);

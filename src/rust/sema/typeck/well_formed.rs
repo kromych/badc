@@ -7,7 +7,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::super::generics::GenericTypeKind;
+use super::super::generics::{GenericTypeId, GenericTypeKind};
 use super::super::{Sema, TraitId};
 use super::capture::is_copy;
 use super::defs::{AdtKind, CtorKind, Def, DefId, ImplInfo, ParamKind, Res, Scope};
@@ -56,8 +56,8 @@ impl<'a> Check<'a> {
         cx.span = span;
         let result = f(cx).and_then(|()| cx.solve());
         let result = result.and_then(|()| cx.check_sized());
+        let result = result.and_then(|()| cx.undecided().map_or(Ok(()), Err));
         cx.pending.clear();
-        cx.waiting.clear();
         cx.sized.clear();
         self.errors.extend(result.err().map(|e| e.or_at(span)));
     }
@@ -206,7 +206,8 @@ impl<'a> Check<'a> {
                 self.errors.push(error);
             }
         }
-        for p in params {
+        let mut args = scope.generics.identity(&mut self.cx.sema.tys);
+        for (i, p) in params.iter().enumerate() {
             match p {
                 GenericParam::Type(p) => {
                     let ty = Lower::new(self.cx.sema, scope).param(&p.name, p.span);
@@ -214,8 +215,21 @@ impl<'a> Check<'a> {
                 }
                 GenericParam::Const(p) => self.const_param(scope, &p.ty),
             }
+            self.default(scope, first + i, p, &mut args);
         }
         for w in clause {
+            // One with several parameters can hold for other arguments.
+            let of_default = Lower::new(self.cx.sema, scope).ty(&w.ty).map(|ty| {
+                let mut params = Vec::new();
+                self.cx.sema.tys.params_of(ty, &mut params);
+                params.dedup();
+                (params.len() == 1).then(|| self.cx.sema.tys.subst(ty, &args))
+            });
+            if let Ok(Some(ty)) = of_default
+                && !w.names_lifetime(false)
+            {
+                self.bounds(scope, Ok(ty), &w.bounds, true);
+            }
             let ty = Lower::new(self.cx.sema, scope).ty(&w.ty);
             if let Ok(ty) = ty {
                 self.written(scope, ty, &w.ty);
@@ -230,14 +244,41 @@ impl<'a> Check<'a> {
         }
     }
 
+    /// The default of the parameter `p`, which has the number `i`. One without parameters has to
+    /// be a type that the item can have, and becomes its argument in `args`.
+    fn default(&mut self, scope: &Rc<Scope>, i: usize, p: &GenericParam, args: &mut [Arg]) {
+        let inside = Rc::new(scope.of_default(i));
+        let GenericParam::Type(p) = p else {
+            let GenericParam::Const(p) = p else { return };
+            if let Some(e) = &p.default {
+                let found = Lower::new(self.cx.sema, &inside).const_default(p, e);
+                self.errors.extend(found.err());
+            }
+            return;
+        };
+        let Some(te) = &p.default else { return };
+        let ty = match Lower::new(self.cx.sema, &inside).ty(te) {
+            Ok(ty) => ty,
+            Err(e) => return self.errors.push(e),
+        };
+        if self.cx.sema.tys.has(ty, HAS_PARAM) {
+            return;
+        }
+        self.written(scope, ty, te);
+        // One with lifetimes can hold for some of them.
+        for b in p.bounds.iter().filter(|b| !b.names_lifetime()) {
+            self.bounds(scope, Ok(ty), core::slice::from_ref(b), true);
+        }
+        if !p.bounds.iter().any(|b| matches!(b, Bound::Relaxed(_))) {
+            self.sized(ty, p.span);
+        }
+        args[i] = Arg::Ty(ty);
+    }
+
     /// Only types and traits have defaults for their parameters.
     fn no_defaults(&mut self, params: &[GenericParam]) {
         for p in params {
-            let has_default = match p {
-                GenericParam::Type(p) => p.default.is_some(),
-                GenericParam::Const(p) => p.default.is_some(),
-            };
-            if has_default {
+            if p.has_default() {
                 let message = "defaults for generic parameters are not allowed here";
                 let error = RustError::new(Phase::Sema, p.span(), message);
                 self.errors.push(error);
@@ -399,8 +440,7 @@ impl Sema {
                 }
                 check.written(&scope, f.ty, declared.ty);
                 // To drop the last field of a packed struct, it is moved to where it is aligned.
-                let is_moved = decl.repr.packed.is_some()
-                    && check.cx.sema.dropped(f.ty).is_ok_and(|d| d.is_needed());
+                let is_moved = decl.repr.packed.is_some() && check.cx.needs_drop(f.ty);
                 if info.kind != AdtKind::Struct || i != last || is_moved {
                     check.sized(f.ty, declared.ty.span);
                 }
@@ -460,6 +500,56 @@ impl Sema {
                 errors.push(RustError::new(Phase::Sema, l.lifetime.span, message));
             }
         }
+        errors
+    }
+
+    /// The errors in the type alias `gid`: object types that lack something, and type parameters
+    /// that it does not use.
+    pub(super) fn check_alias(&mut self, gid: GenericTypeId) -> Vec<RustError> {
+        let decl = Rc::clone(&self.generic_types[gid.0 as usize]);
+        let id = self.def_id(Def::Alias(gid));
+        let Ok(info) = self.def_info(id) else {
+            return Vec::new();
+        };
+        let mut errors = Vec::new();
+        let mut objects = Vec::new();
+        let mut find = |part: TypePart<'_>| {
+            if let TypePart::Type(t) = part
+                && let TypeExprKind::Dyn(_) = t.kind
+            {
+                objects.push(t.clone());
+            }
+            false
+        };
+        if let GenericTypeKind::Alias { ty, .. } = &decl.kind {
+            ty.any(&mut find);
+        }
+        let defaults = decl.generics.iter().filter_map(|p| match p {
+            GenericParam::Type(p) => p.default.as_ref(),
+            GenericParam::Const(_) => None,
+        });
+        defaults.for_each(|te| {
+            te.any(&mut find);
+        });
+        for te in objects {
+            if let Ok(ty) = Lower::new(self, &info.scope).ty(&te)
+                && let TyKind::Dyn(object) = self.tys.kind(ty).clone()
+                && let Ok(Some(message)) = self.unstated_in_object(&object)
+            {
+                errors.push(RustError::new(Phase::Sema, te.span, message));
+            }
+        }
+        let mut used = Vec::new();
+        self.tys.params_of(info.sig.ret, &mut used);
+        let params = decl.generics.iter().zip(0..);
+        let unused = params.filter_map(|(p, i)| match p {
+            GenericParam::Type(p) if !used.contains(&i) => Some(p),
+            _ => None,
+        });
+        errors.extend(unused.map(|p| {
+            let message = alloc::format!("type parameter `{}` is never used", p.name);
+            RustError::new(Phase::Sema, p.span, message)
+        }));
         errors
     }
 

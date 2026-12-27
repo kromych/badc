@@ -258,7 +258,9 @@ impl Check<'_, '_> {
         match &e.kind {
             ExprKind::Match { scrutinee, arms } => self.arms(scrutinee, arms),
             ExprKind::Assign { lhs, .. } => {
-                if let (Some(&ty), true) = (self.out.exprs.get(&expr_key(lhs)), takes_apart(lhs)) {
+                let is_unit = matches!(self.out.values.get(&expr_key(lhs)), Some(Value::Unit(..)));
+                let is_pattern = is_unit || takes_apart(lhs);
+                if let (Some(&ty), true) = (self.out.exprs.get(&expr_key(lhs)), is_pattern) {
                     let to = self.target(lhs);
                     let missing = to.and_then(|d| self.missing(vec![&d], ty, true));
                     self.report(missing, lhs.span, |names| refutable("assignment", names));
@@ -324,7 +326,10 @@ impl Check<'_, '_> {
                     };
                     (ctor, fields)
                 }
-                None => (Ctor::Wild, Vec::new()),
+                None => match self.out.values.get(&expr_key(e)) {
+                    Some(&Value::Unit(adt, index)) => (self.ctor(adt, index)?, Vec::new()),
+                    _ => (Ctor::Wild, Vec::new()),
+                },
             },
         };
         Ok(Decon::new(ctor, fields))
@@ -754,7 +759,7 @@ impl Check<'_, '_> {
             .zip(self.field_types(id, variant, args)?)
         {
             let sema = &self.cx.sema;
-            let is_visible = sema.is_vis_accessible(&f.vis, info.mod_id, self.mod_id);
+            let is_visible = sema.is_vis_accessible(f.vis, info.mod_id, self.mod_id);
             if is_visible && self.is_empty(ty)? {
                 return Ok(true);
             }

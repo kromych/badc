@@ -304,3 +304,105 @@ fn main() {}
 9:17 *
 11:19 *
 13:18 *
+== objects of traits with constant parameters
+use std::any::TypeId;
+
+trait Sized3<const N: usize = 3> {
+    fn array(&self) -> [u8; N];
+    fn len(&self) -> usize {
+        N
+    }
+}
+
+impl<const N: usize> Sized3<N> for u8 {
+    fn array(&self) -> [u8; N] {
+        [*self; N]
+    }
+}
+
+trait Mixed<A, const N: u8, B> {
+    fn get(&self, a: A, b: B) -> String;
+}
+
+impl<A: std::fmt::Debug, const N: u8, B: std::fmt::Debug> Mixed<A, N, B> for () {
+    fn get(&self, a: A, b: B) -> String {
+        format!("{a:?} {N} {b:?}")
+    }
+}
+
+trait Seven: Mixed<char, 7, bool> {}
+impl Seven for () {}
+
+fn of<const N: usize>(x: &dyn Sized3<N>) -> (Vec<u8>, usize) {
+    (x.array().to_vec(), x.len())
+}
+
+fn by_bound<X: ?Sized + Mixed<char, 7, bool>>(x: &X) -> String {
+    x.get('x', true)
+}
+
+fn main() {
+    println!("{:?} {:?}", of::<2>(&5), of::<4>(&6));
+    let plain: &dyn Sized3 = &7;
+    println!("{:?} {}", plain.array(), plain.len());
+    let boxed: Box<dyn Mixed<u16, 9, &str>> = Box::new(());
+    println!("{}", boxed.get(1, "b"));
+    let seven: &dyn Seven = &();
+    println!("{}", by_bound(seven));
+    println!("{}", TypeId::of::<dyn Sized3<2>>() == TypeId::of::<dyn Sized3<3>>());
+    println!("{}", TypeId::of::<dyn Sized3>() == TypeId::of::<dyn Sized3<3>>());
+}
+-- prints
+([5, 5], 2) ([6, 6, 6, 6], 4)
+[7, 7, 7] 3
+1 9 "b"
+'x' 7 true
+false
+true
+== casts of pointers to objects without a principal trait and to structs that end in objects
+trait Tr<'a, T> {
+    fn get(&self) -> T;
+}
+
+impl<'a> Tr<'a, i64> for i64 {
+    fn get(&self) -> i64 {
+        *self
+    }
+}
+
+trait Name {
+    type Out;
+}
+
+impl Name for i32 {
+    type Out = i64;
+}
+
+struct Last<'a>(dyn Tr<'a, <i32 as Name>::Out>);
+struct Wrapped<T: ?Sized>(T);
+
+fn shorter<'a>(x: *mut dyn for<'b> Tr<'b, i64>) -> *mut dyn Tr<'a, i64> {
+    x as _
+}
+
+fn other_autos<'a: 'b, 'b>(x: *mut (dyn Send + 'a)) -> *mut (dyn Sync + 'b) {
+    x as _
+}
+
+fn main() {
+    let mut x = 5i64;
+    let general: *mut dyn for<'b> Tr<'b, i64> = &mut x;
+    let one = shorter(general);
+    println!("{}", unsafe { &*one }.get());
+    let last = one as *mut Last;
+    println!("{}", unsafe { &*last }.0.get());
+    let wrapped = one as *mut Wrapped<dyn Tr<i64>>;
+    println!("{}", unsafe { &*wrapped }.0.get());
+    let plain: *mut (dyn Send + 'static) = &mut x;
+    println!("{}", std::ptr::addr_eq(other_autos(plain), general));
+}
+-- prints
+5
+5
+5
+true

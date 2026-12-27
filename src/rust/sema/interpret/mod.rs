@@ -133,8 +133,10 @@ pub(crate) struct Machine<'s> {
 #[derive(Clone)]
 enum Callee {
     Body(Rc<HirFn>),
-    /// Reports a panic with the message that it gets.
-    Panic,
+    /// Reports a panic with the message that it gets: format arguments, or a text.
+    Panic {
+        is_text: bool,
+    },
 }
 
 /// What only some values of a type can have.
@@ -486,7 +488,7 @@ impl Machine<'_> {
     fn bind_new(&mut self, pat: &HirPat, init: &HirExpr, span: Span) -> Eval<()> {
         if let HirPatKind::Binding {
             local,
-            by_ref: false,
+            by: BindBy::Value,
             subpat: None,
         } = &pat.kind
         {
@@ -1360,6 +1362,13 @@ impl Machine<'_> {
             {
                 continue;
             }
+            for (seen, value) in arm.pat.clone().take_guarded() {
+                let ty = self.frame().types[value.0 as usize];
+                let (size, seen) = (self.size(ty), self.local(seen));
+                let part = Place::behind(&self.memory.get_mut(seen).image);
+                let part = self.load(part.address, size, arm.span)?;
+                self.set_local(value, part);
+            }
             return self.expr(&arm.body);
         }
         self.fail(span, "a constant enters unreachable code")
@@ -1371,12 +1380,8 @@ impl Machine<'_> {
         let (size, span) = (self.size(pat.ty), pat.span);
         Ok(match &pat.kind {
             HirPatKind::Wildcard => true,
-            HirPatKind::Binding {
-                local,
-                by_ref,
-                subpat,
-            } => {
-                let value = if *by_ref {
+            HirPatKind::Binding { local, by, subpat } => {
+                let value = if by.is_ref() {
                     place.pointer(place.meta.is_some())
                 } else {
                     self.load(place.address, size, span)?
@@ -1512,12 +1517,12 @@ impl Machine<'_> {
                 return Ok(false);
             }
         }
-        if let HirRest::Named { local, by_ref } = slice.rest {
+        if let HirRest::Named { local, by } = slice.rest {
             let count = (after - slice.prefix.len()) as u128;
             let mut middle = at(slice.prefix.len());
             middle.meta = Some(Image::number(count, WORD));
             let ty = self.frame().types[local.0 as usize];
-            let value = match by_ref {
+            let value = match by.is_ref() {
                 true => middle.pointer(self.is_wide(ty)),
                 false => self.load(middle.address, self.size(ty), pat.span)?,
             };
@@ -1549,7 +1554,9 @@ impl Machine<'_> {
             return Ok(callee.clone());
         }
         let callee = if self.sema.is_library_fn(id, "panicking", "panic_fmt") {
-            Callee::Panic
+            Callee::Panic { is_text: false }
+        } else if self.sema.is_library_fn(id, "rt", "begin_panic") {
+            Callee::Panic { is_text: true }
         } else if let Some(body) = self.sema.constant_function(id)? {
             Callee::Body(body)
         } else {
@@ -1576,8 +1583,14 @@ impl Machine<'_> {
     fn run(&mut self, id: FnId, args: Vec<Image>, span: Span) -> Eval<Image> {
         let body = match self.callee(id, span)? {
             Callee::Body(body) => body,
-            Callee::Panic => {
-                let text = self.panic_text(args, span);
+            Callee::Panic { is_text } => {
+                let of = self.sema.fn_sigs[id.0 as usize].params[0];
+                let is_str = matches!(self.sema.types.get(of), TypeKind::Ref { inner: TY_STR, .. });
+                if is_text && !is_str {
+                    let message = "argument to `panic!()` in a const context must have type `&str`";
+                    return self.fail(span, message);
+                }
+                let text = self.panic_text(args, is_text, span);
                 return self.fail(span, format!("evaluation panicked: {text}"));
             }
         };
@@ -1681,9 +1694,10 @@ impl Machine<'_> {
     }
 
     /// The text of the message of a panic.
-    fn panic_text(&mut self, mut args: Vec<Image>, span: Span) -> String {
+    fn panic_text(&mut self, mut args: Vec<Image>, is_text: bool, span: Span) -> String {
         args.truncate(1);
         let text = match self.sema.library_fn("panicking", "constant_message") {
+            _ if is_text => Ok(args.remove(0)),
             Ok(Some(format)) => self.run(format, args, span),
             Ok(None) => self.fail(span, "the library has no formatting"),
             Err(e) => Err(e.into()),

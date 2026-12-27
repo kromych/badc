@@ -162,7 +162,7 @@ impl<'u, 'a> Borrows<'u, 'a> {
     fn check_bounds<'d>(&mut self, bounds: impl IntoIterator<Item = &'d LtPred>) {
         let (args, given) = (Rc::clone(&self.own_args), self.own.clone());
         for p in bounds {
-            if !self.is_trivial(&p.pred) {
+            if self.cx.sema.names_types(p) {
                 let blame = Blame::Lifetimes("lifetime bound not satisfied");
                 self.check_item(p.span, blame, |b| b.demand_bound(p, &args, &given));
             }
@@ -259,7 +259,7 @@ impl<'u, 'a> Borrows<'u, 'a> {
         &mut self,
         header: &Header,
         (of, span): (&DefLifetimes, Span),
-        (like, params): (&DefLifetimes, usize),
+        (like_def, like, params): (DefId, &DefLifetimes, usize),
     ) {
         let own = like.params.len() - like.parent;
         let (args, given) = self.with_own(header, own, params);
@@ -271,12 +271,8 @@ impl<'u, 'a> Borrows<'u, 'a> {
             of_impl.lifetimes.push(self.lives.open());
         }
         let impl_args = Rc::clone(&self.own_args);
-        let stricter = Blame::All("impl has stricter requirements than trait");
-        self.check_item(span, stricter, |b| {
-            b.demand(&of.demands, &impl_args, &of_impl);
-        });
-        let other = Blame::All("method not compatible with trait");
-        self.check_item(span, other, |b| {
+        let demands = |b: &mut Self| b.demand(&of.demands, &impl_args, &of_impl);
+        let signature = |b: &mut Self| {
             // The body relies on well-formed types in its own signature.
             for t in of.inputs.iter().chain([&of.output]) {
                 let written = b.written_instance(t, &impl_args, &of_impl);
@@ -293,11 +289,54 @@ impl<'u, 'a> Borrows<'u, 'a> {
             for opaque in &like.opaques {
                 b.demand(&opaque.demands, &args, &given);
             }
+        };
+        let stricter = || Blame::All("impl has stricter requirements than trait");
+        let first = self.errors.len();
+        let is_met = |b: &mut Self, blame: Blame, f: &dyn Fn(&mut Self)| {
+            b.errors.truncate(first);
+            b.check_item(span, blame, f);
+            b.errors.len() == first
+        };
+        // The same lifetimes of the function have to meet its bounds and to fit its signature.
+        let both = |b: &mut Self| {
+            demands(b);
+            signature(b);
+        };
+        let other = Blame::All("method not compatible with trait");
+        let _ = is_met(self, stricter(), &both)
+            || !is_met(self, stricter(), &demands)
+            || !is_met(self, other, &signature)
+            || is_met(self, stricter(), &both);
+        let captured = Blame::All("return type captures more lifetimes than trait definition");
+        self.check_item(span, captured, |b| {
+            b.check_captures((like_def, like), &args, &given);
         });
     }
 
+    /// What the impl has for an `impl Trait` type of the function `like` of the trait has only
+    /// lifetimes that this type captures, or that the trait and its arguments have.
+    fn check_captures(&mut self, (def, like): (DefId, &DefLifetimes), args: &Args, given: &Given) {
+        for (i, opaque) in like.opaques.iter().enumerate() {
+            let Some(captures) = &opaque.captures else {
+                continue;
+            };
+            let kind = TyKind::Opaque(def, i as u32, Rc::clone(args));
+            let of_trait = Live {
+                ty: self.cx.sema.tys.mk(kind),
+                lives: given.all().collect(),
+            };
+            let chosen = self.normalized(of_trait);
+            let is_captured =
+                |k: &usize| *k < like.parent || captures.contains(&Lt::Param(*k as u32));
+            let own = (0..like.params.len()).filter(is_captured);
+            let own = own.map(|k| given.lifetimes[k]);
+            let captured: Vec<Life> = own.chain(given.args.iter().flatten().copied()).collect();
+            self.tell_hidden(i, &chosen, (&captured, false));
+        }
+    }
+
     /// A value of the type `from` is used as one of the type `to`.
-    fn used_as(&mut self, from: &Live, to: &Live) {
+    pub(super) fn used_as(&mut self, from: &Live, to: &Live) {
         if from.ty == to.ty {
             self.flow(from.ty, &from.lives, &to.lives);
         }
@@ -312,7 +351,7 @@ struct Pair {
 
 impl Sema {
     /// Runs `f` with what the declaration in `scope` can use. The result are the errors.
-    fn with_item(
+    pub(super) fn with_item(
         &mut self,
         (scope, preds): (&Rc<Scope>, &[Pred]),
         lifetimes: usize,
@@ -422,13 +461,13 @@ impl Sema {
             let name = match &block.items[k].kind {
                 ItemKind::Fn(f) => &f.name,
                 ItemKind::TypeAlias(a) => &a.name,
+                ItemKind::Const(c) => &c.name,
                 _ => continue,
             };
             let items = &self.traits[header.trait_id.0 as usize].decl.items;
             let is_it = |t: &TraitItem| match t {
                 TraitItem::Fn(f) => f.name == *name,
-                TraitItem::Type { name: n, .. } => n == name,
-                _ => false,
+                TraitItem::Type { name: n, .. } | TraitItem::Const { name: n, .. } => n == name,
             };
             let Some(t) = items.iter().position(is_it) else {
                 continue;
@@ -486,9 +525,9 @@ impl Sema {
                 Ok(errors)
             }
             ItemKind::Fn(f) => {
-                let like = self.def_id(Def::Trait(header.trait_id, pair.of_trait));
-                let of_trait = self.def_info(like)?;
-                let like = self.def_lifetimes(like)?;
+                let def = self.def_id(Def::Trait(header.trait_id, pair.of_trait));
+                let of_trait = self.def_info(def)?;
+                let like = self.def_lifetimes(def)?;
                 let is_like = of_trait.generics.params.len() - of_trait.generics.parent == params;
                 if !is_like || !like.errors.is_empty() || like.inputs.len() != own.inputs.len() {
                     return Ok(Vec::new());
@@ -511,10 +550,27 @@ impl Sema {
                 };
                 errors.extend(self.with_item(place, lifetimes, |b| {
                     if let Some(h) = b.assume_impl(header, of) {
-                        b.check_method(&h, (&own, f.name_span), (&like, params));
+                        b.check_method(&h, (&own, f.name_span), (def, &like, params));
                     }
                 }));
                 Ok(errors)
+            }
+            ItemKind::Const(c) => {
+                let def = self.def_id(Def::Trait(header.trait_id, pair.of_trait));
+                let like = self.def_lifetimes(def)?;
+                Ok(self.with_item(place, own.params.len(), |b| {
+                    let Some(h) = b.assume_impl(header, of) else {
+                        return;
+                    };
+                    let (args, given) = b.with_own(&h, 0, 0);
+                    let (own_args, own_given) = (Rc::clone(&b.own_args), b.own.clone());
+                    let other = Blame::All("const not compatible with trait");
+                    b.check_item(c.ty.span, other, |b| {
+                        let from = b.instance(&own.output, &own_args, &own_given);
+                        let to = b.instance(&like.output, &args, &given);
+                        b.used_as(&from, &to);
+                    });
+                }))
             }
             _ => Ok(Vec::new()),
         }
@@ -558,7 +614,7 @@ impl Sema {
     pub(in super::super) fn item_bound_errors(&mut self, id: DefId) -> Vec<RustError> {
         let find = |s: &mut Self| -> Res<Vec<RustError>> {
             let def = s.def(id);
-            let (is_fn, sized) = (s.fn_decl(def).is_some(), s.lang().sized);
+            let is_fn = s.fn_decl(def).is_some();
             // Those of an associated type are looked at with its impl or trait.
             if !is_fn && !s.is_constant(id) {
                 return Ok(Vec::new());
@@ -566,12 +622,8 @@ impl Sema {
             let (info, of) = (s.def_info(id)?, s.def_lifetimes(id)?);
             let opaques = of.opaques.iter().flat_map(|o| &o.demands.preds);
             let opaques = opaques.filter(|p| !matches!(p.pred, Pred::Fn(_)));
-            let says_more = |p: &&LtPred| match &p.pred {
-                Pred::Trait(t) => Some(t.trait_id) != sized,
-                _ => true,
-            };
-            let bounds = of.demands.own().0.iter().chain(opaques).filter(says_more);
-            let bounds: Vec<&LtPred> = bounds.collect();
+            let bounds = of.demands.own().0.iter().chain(opaques);
+            let bounds: Vec<&LtPred> = bounds.filter(|p| s.names_types(p)).collect();
             let has_params = s.tys.has(of.output.ty, HAS_PARAM);
             let type_matters = !is_fn && (has_params || !of.output.lts.is_empty());
             let mut types = of.inputs.iter().chain([&of.output]);
@@ -668,6 +720,18 @@ impl Sema {
         find(self).unwrap_or_default()
     }
 
+    /// Whether a bound has types that have to be well-formed. The `Sized` that nothing states has
+    /// none.
+    fn names_types(&mut self, p: &LtPred) -> bool {
+        let sized = self.lang().sized;
+        match &p.pred {
+            Pred::Trait(t) if Some(t.trait_id) == sized => {
+                p.span != Span::DUMMY && !matches!(self.tys.kind(t.self_ty()), TyKind::Param(..))
+            }
+            _ => true,
+        }
+    }
+
     fn errors_in_bounds(
         &mut self,
         (tid, name): (TraitId, Option<Symbol>),
@@ -679,7 +743,9 @@ impl Sema {
         Ok(self.with_item((scope, &preds[..]), of.params.len(), |b| {
             let (args, given) = (Rc::clone(&b.own_args), b.own.clone());
             b.assume_demands(&clauses, &args, &given);
-            b.check_bounds(of.demands.preds.iter().chain(clauses.own().0));
+            // Whoever names an associated type sees to its where clause and the types in it.
+            let clauses = clauses.own().0.iter().filter(|_| name.is_none());
+            b.check_bounds(of.demands.preds.iter().chain(clauses));
         }))
     }
 

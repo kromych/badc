@@ -12,7 +12,7 @@ use super::super::positions::{Part, Variance, nested};
 use super::super::select::{ASYNC_FN_MUT, ASYNC_FN_ONCE, Answer, Selection, is_async_call};
 use super::super::ty::*;
 use super::Borrows;
-use super::bounds::{Fact, Given, Known, Need};
+use super::bounds::{Fact, Given, Known, Needs};
 use super::closures::{Asks, CalledBy};
 use super::lives::{Life, Live};
 use crate::rust::ast::{Family, ItemKind};
@@ -269,13 +269,38 @@ impl Borrows<'_, '_> {
         let impl_def = self.cx.sema.def_id(Def::ImplItem(idx, given_item));
         let method = self.cx.sema.def_lifetimes(impl_def);
         let method = self.ok(method)?;
-        let mut own = own.iter().copied();
-        for _ in method.parent..method.params.len() {
-            let life = own.next().unwrap_or_else(|| self.lives.open());
+        // Arguments can be written for the early lifetimes, in this order. The function of the
+        // impl can declare the others in any way: it takes what that of the trait is given.
+        let early = own.iter().zip(&of.is_late[of.parent..]);
+        let mut early = early.filter(|(_, is_late)| !**is_late).map(|(l, _)| *l);
+        for is_late in &method.is_late[method.parent..] {
+            let life = match is_late {
+                true => None,
+                false => early.next(),
+            };
+            let life = life.unwrap_or_else(|| self.lives.open());
             given.lifetimes.push(life);
         }
-        given.args.extend(self.split(&args[count..], own_args));
+        let of_method = self.split(&args[count..], own_args);
+        given.args.extend(of_method.iter().cloned());
         impl_args.extend(args[count..].iter().copied());
+        let mut of_args = alloc::vec![first.to_vec()];
+        of_args.extend(self.split(&args[1..count], others));
+        of_args.extend(of_method);
+        let of_like = Given {
+            lifetimes: lifetimes.to_vec(),
+            args: of_args,
+        };
+        for (like, input) in of.inputs.iter().zip(&method.inputs) {
+            let from = self.instance(like, args, &of_like);
+            let to = self.instance(input, &impl_args, &given);
+            self.used_as(&from, &to);
+        }
+        // The function of the impl relies on well-formed types in its own signature.
+        for t in method.inputs.iter().chain([&method.output]) {
+            let written = self.written_instance(t, &impl_args, &given);
+            self.demand_well_formed(&written);
+        }
         let output = self.instance(&method.output, &impl_args, &given);
         self.part_like((def, i), of.output.ty, output)
     }
@@ -453,22 +478,39 @@ impl Borrows<'_, '_> {
                 };
                 self.instances(&of.opaques[i as usize].demands, &args, &given)
             }
-            TyKind::Dyn(d) => {
-                let of_trait = &live.lives[..live.lives.len() - 1];
-                self.bounds_with_self(live, &d, of_trait)
-            }
+            TyKind::Dyn(d) => return self.bounds_of_object(live, &d, true),
             _ => return Vec::new(),
         };
         let known = known.into_iter().map(|k| self.stated(k));
         let mut known: Vec<Fact> = known.collect();
-        if let TyKind::Dyn(_) = self.cx.kind(live.ty) {
-            // An object has its trait for those lifetimes with which its associated types are
-            // well-formed as well.
-            let needs = known.iter().flat_map(|k| k.needs.iter().cloned());
-            let needs: Rc<[Need]> = needs.collect();
-            known.iter_mut().for_each(|k| k.needs = Rc::clone(&needs));
-        }
         known.extend(of_owner);
+        self.with_supertraits(known)
+    }
+
+    /// The bounds of the object type `d`, or those of the value in such an object. The type has
+    /// them if it meets what the trait demands. That the value does is known.
+    pub(super) fn bounds_of_object(&mut self, live: &Live, d: &DynTy, is_type: bool) -> Vec<Fact> {
+        let of_trait = &live.lives[..live.lives.len() - 1];
+        let known = self.bounds_with_self(live, d, of_trait).into_iter();
+        let mut known: Vec<Fact> = known.map(|k| self.stated(k)).collect();
+        // It has its trait for those lifetimes with which its associated types are well-formed
+        // as well.
+        let outlives = known.iter().flat_map(|k| k.needs.outlives.iter().cloned());
+        let mut needs = Needs {
+            outlives: outlives.collect(),
+            stated: Vec::new(),
+        };
+        if is_type {
+            for Fact { bound, .. } in &known {
+                match &bound.pred {
+                    Pred::Trait(_) => needs.outlives.extend(self.demands_on_self(bound)),
+                    Pred::Proj(..) => needs.stated.push(bound.clone()),
+                    Pred::Fn(_) => {}
+                }
+            }
+        }
+        let needs = Rc::new(needs);
+        known.iter_mut().for_each(|k| k.needs = Rc::clone(&needs));
         self.with_supertraits(known)
     }
 

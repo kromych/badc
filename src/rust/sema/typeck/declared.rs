@@ -127,11 +127,16 @@ impl Lower<'_> {
     fn defaults(&mut self, params: &GenericParams) -> Res<()> {
         let never = Elided::Never(Never::Bound);
         let outside = self.notes.as_mut().map(|n| n.set_elided(never));
-        for p in params.iter() {
+        // A trait has `Self` before its own parameters.
+        let first = self.scope.generics.params.len() - params.len();
+        for (i, p) in params.iter().enumerate() {
             if let GenericParam::Type(p) = p
                 && let Some(te) = &p.default
             {
+                let scope = Rc::new(self.scope.of_default(first + i));
+                let scope = core::mem::replace(&mut self.scope, scope);
                 self.with_lifetimes(te)?;
+                self.scope = scope;
             }
         }
         if let (Some(notes), Some(outside)) = (&mut self.notes, outside) {
@@ -286,7 +291,7 @@ impl Sema {
                 notes.declare(&decl.generics.lifetimes, &mut self.tys);
                 notes.set_elided(Elided::Never(Never::Item));
                 match &decl.kind {
-                    GenericTypeKind::Alias(te) => te.clone(),
+                    GenericTypeKind::Alias { ty, .. } => ty.clone(),
                     _ => return Err(no_item()),
                 }
             }
@@ -666,15 +671,7 @@ impl Sema {
             let ty = self.tys.mk(TyKind::Proj(tid, name, args.into()));
             let clauses = self.trait_clauses(tid, None)?;
             let (preds, outlives) = clauses.own();
-            let is_about = |mut of: Ty| {
-                while of != ty
-                    && let TyKind::Proj(_, _, args) = self.tys.kind(of)
-                    && let Some(owner) = args[0].ty()
-                {
-                    of = owner;
-                }
-                of == ty
-            };
+            let is_about = |of: Ty| self.tys.is_type_of(of, ty);
             let preds = preds.iter().filter(|p| is_about(p.pred.self_ty(&self.tys)));
             about.preds.extend(preds.cloned());
             let of_type = |o: &&Outlives| matches!(&o.longer, Longer::Type(t) if is_about(t.ty));
@@ -755,6 +752,40 @@ impl Sema {
             where_clause: where_clause.clone(),
         };
         Ok((generics.clone(), self.extend_scope(&scope, decls, true)?))
+    }
+
+    /// What the declaration of a trait says of its supertraits for the bound `tr`, which has the
+    /// lifetimes `lts` and is in a binder with `bound` ones. Those that a supertrait binds itself
+    /// come after them.
+    pub(super) fn super_bounds(
+        &mut self,
+        tr: &TraitRef,
+        lts: &[Lt],
+        bound: usize,
+    ) -> Res<Vec<(Pred, Vec<Lt>)>> {
+        let supers = self.trait_lifetimes(tr.trait_id)?;
+        let of_self = self.places(tr.self_ty())?.positions.len();
+        let (own, rest) = lts.split_at(of_self);
+        let (lifetimes, of_args) = rest.split_at(supers.params.len());
+        let of_args = [own, of_args].concat();
+        let args = self.split_lifetimes(&tr.args, &of_args)?;
+        let mut out = Vec::with_capacity(supers.demands.preds.len());
+        for p in &supers.demands.preds {
+            let shape = self.shape_of_pred(&p.pred)?;
+            let depths = shape.positions.iter().map(|p| p.depth);
+            let own = p.lts.iter().zip(depths).map(|(lt, of)| match *lt {
+                Lt::Bound { depth, index } if depth == of => Lt::Bound {
+                    depth,
+                    index: index + bound as u32,
+                },
+                other => other,
+            });
+            let own: Vec<Lt> = own.collect();
+            let depths = |i: u32| self.depths_of(tr.args[i as usize]);
+            let lts = shape.fill(&own, lifetimes, &args, depths, |lt| lt);
+            out.push((p.pred.subst(&mut self.tys, &tr.args), lts));
+        }
+        Ok(out)
     }
 
     /// The bounds that the trait puts on its associated type `name`.
@@ -910,7 +941,7 @@ impl Sema {
                 continue;
             }
             match (&decl.kind, id) {
-                (GenericTypeKind::Alias(_), AdtId::Generic(gid)) => {
+                (GenericTypeKind::Alias { .. }, AdtId::Generic(gid)) => {
                     let id = self.def_id(Def::Alias(gid));
                     add(self
                         .def_lifetimes(id)

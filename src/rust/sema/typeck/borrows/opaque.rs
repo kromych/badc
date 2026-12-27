@@ -128,37 +128,18 @@ impl Borrows<'_, '_> {
             let Some(opaque) = of.opaques.get(i) else {
                 continue;
             };
-            let lives = self.hidden[i].clone();
-            let all = self.lives.add(Origin::Hidden(i as u32));
-            let mut captured = Vec::new();
-            for (k, &life) in given.lifetimes.iter().enumerate() {
-                let is_it = |l: &Lt| *l == Lt::Param(k as u32);
-                if opaque.captures.as_ref().is_none_or(|c| c.iter().any(is_it)) {
-                    self.know(life, all);
-                    captured.push(life);
-                }
-            }
-            for k in 0..self.types.len() {
-                self.know(self.types[k], all);
-            }
-            // Two `impl Trait` types that capture the same are equal. So the captured lifetimes
-            // have to tell the hidden one: it is one of them, or what they have in common.
+            let captures = opaque.captures.as_ref();
+            let is_captured = |k: usize| captures.is_none_or(|c| c.contains(&Lt::Param(k as u32)));
+            let captured = (0..given.lifetimes.len()).filter(|&k| is_captured(k));
+            let captured: Vec<Life> = captured.map(|k| given.lifetimes[k]).collect();
             let tells_all = captured.len() == given.lifetimes.len();
+            let live = Live {
+                ty: self.out.opaques[i],
+                lives: self.hidden[i].clone(),
+            };
             let outer = self.lives.cause;
             self.lives.cause.why = Why::Hidden(i as u32);
-            for life in lives {
-                if tells_all {
-                    self.lives.outlives(life, all);
-                    continue;
-                }
-                let mut common = alloc::vec![(life, all)];
-                common.extend(captured.iter().map(|&c| (c, life)));
-                let mut reasons = alloc::vec![common];
-                let one = captured.iter().map(|&c| alloc::vec![(life, c), (c, life)]);
-                reasons.extend(one);
-                reasons.push(alloc::vec![(life, Life::STATIC)]);
-                self.lives.one_of(None, reasons);
-            }
+            self.tell_hidden(i, &live, (&captured, tells_all));
             self.lives.cause = outer;
             for p in &opaque.demands.preds {
                 let goal = self.goal(p, &args, &given);
@@ -179,6 +160,41 @@ impl Borrows<'_, '_> {
                     }
                 }
             }
+        }
+    }
+
+    /// Demands that the lifetimes `captured`, which are all that the function has if `tells_all`,
+    /// tell those of the type `live`, for which the `impl Trait` type `i` stands. Two such types
+    /// that capture the same are equal. So each is one of them, or what they have in common.
+    pub(super) fn tell_hidden(
+        &mut self,
+        i: usize,
+        live: &Live,
+        (captured, tells_all): (&[Life], bool),
+    ) {
+        let all = self.lives.add(Origin::Hidden(i as u32));
+        for &life in captured {
+            self.know(life, all);
+        }
+        for k in 0..self.types.len() {
+            self.know(self.types[k], all);
+        }
+        let shape = self.shape(live.ty);
+        for (place, &life) in shape.positions.iter().zip(&live.lives) {
+            if place.variance == Variance::Independent {
+                continue;
+            }
+            if tells_all {
+                self.lives.outlives(life, all);
+                continue;
+            }
+            let mut common = alloc::vec![(life, all)];
+            common.extend(captured.iter().map(|&c| (c, life)));
+            let mut reasons = alloc::vec![common];
+            let one = captured.iter().map(|&c| alloc::vec![(life, c), (c, life)]);
+            reasons.extend(one);
+            reasons.push(alloc::vec![(life, Life::STATIC)]);
+            self.lives.one_of(None, reasons);
         }
     }
 

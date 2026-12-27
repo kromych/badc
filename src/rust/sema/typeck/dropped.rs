@@ -6,9 +6,11 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 
 use super::super::Sema;
+use super::capture::is_copy;
 use super::declared::ImplId;
 use super::defs::*;
 use super::lifetimes::Lt;
+use super::select::Cx;
 use super::ty::*;
 use crate::hash::HashMap;
 use crate::rust::ast::GenericParam;
@@ -83,9 +85,11 @@ pub(crate) struct DropTable {
 impl Dropped {
     /// Whether dropping a value of the type can do anything.
     pub fn is_needed(&self) -> bool {
-        self.has_destructor
-            || self.params.iter().any(|(_, does)| *does >= Use::Dropped)
-            || self.assocs.iter().any(|a| !a.is_promised)
+        self.has_destructor || self.drops_params() || self.assocs.iter().any(|a| !a.is_promised)
+    }
+
+    fn drops_params(&self) -> bool {
+        self.params.iter().any(|(_, does)| *does >= Use::Dropped)
     }
 
     fn add(&mut self, of: Dropped) {
@@ -96,6 +100,31 @@ impl Dropped {
         let assocs = of.assocs.into_iter();
         self.assocs
             .extend(assocs.map(|a| a.with(|i| Lt::Param(i + first))));
+    }
+}
+
+impl Cx<'_> {
+    /// Whether dropping a value of the type can do anything for some arguments of the item around
+    /// it.
+    pub(super) fn needs_drop(&mut self, ty: Ty) -> bool {
+        let mut seen: Vec<Ty> = Vec::new();
+        let mut open = alloc::vec![ty];
+        while let Some(ty) = open.pop() {
+            let ty = self.normalize(ty);
+            if seen.contains(&ty) || is_copy(self, ty) {
+                continue;
+            }
+            seen.push(ty);
+            let Ok(of) = self.sema.dropped(ty) else {
+                continue;
+            };
+            let is_unknown = matches!(self.kind(ty), TyKind::Proj(..) | TyKind::Opaque(..));
+            if is_unknown || of.has_destructor || of.drops_params() {
+                return true;
+            }
+            open.extend(of.assocs.iter().filter(|a| !a.is_promised).map(|a| a.ty));
+        }
+        false
     }
 }
 
@@ -150,15 +179,15 @@ impl Sema {
             TyKind::Array(t, _) | TyKind::Slice(t) => self.drop_of(t),
             TyKind::Tuple(ts) => self.drop_of_list(&ts),
             TyKind::Closure(id, args) => {
-                let fields = self.fields_of_closure(id, &args);
-                let result = self.result_of_closure(id, &args);
+                let fields = self.fields_of_closure(id, &args)?;
+                let result = self.result_of_closure(id, &args)?;
                 let mut out = self.drop_of_list(&fields)?;
                 out.add(self.drop_all(result, false)?);
                 Ok(out)
             }
             TyKind::Coroutine(id, args) => {
-                let fields = self.fields_of_closure(id, &args);
-                let result = self.result_of_closure(id, &args);
+                let fields = self.fields_of_closure(id, &args)?;
+                let result = self.result_of_closure(id, &args)?;
                 let mut out = self.drop_of_list(&fields)?;
                 let captured = out.positions.len();
                 out.add(self.drop_all(result, false)?);
@@ -269,7 +298,8 @@ impl Sema {
                 found.push(*id);
             }
             TyKind::Closure(id, args) | TyKind::Coroutine(id, args) => {
-                for t in self.fields_of_closure(*id, args) {
+                let fields = self.fields_of_closure(*id, args);
+                for t in fields.into_iter().flatten() {
                     self.find_dropped_adts(t, found);
                 }
                 if let TyKind::Coroutine(..) = &kind

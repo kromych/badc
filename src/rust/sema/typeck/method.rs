@@ -123,7 +123,7 @@ impl Checker<'_> {
         for (idx, item) in self.sema.inherent_items(head, name) {
             let tpl = &self.sema.generic_impls[idx];
             let vis = tpl.block.items[item as usize].vis;
-            if self.sema.is_vis_accessible(&vis, tpl.mod_id, use_mod) {
+            if self.sema.is_vis_accessible(vis, tpl.mod_id, use_mod) {
                 add(Candidate::Impl(idx, item));
             }
         }

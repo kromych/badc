@@ -33,7 +33,7 @@ mod path;
 mod positions;
 mod promote;
 mod recursion;
-mod repr;
+pub(crate) mod repr;
 pub(crate) mod select;
 #[cfg(feature = "codegen_test")]
 mod survey;

@@ -5,8 +5,8 @@
 use alloc::vec::Vec;
 
 use super::super::Sema;
-use super::body::{BodyTypes, Key, Value, expr_key, pat_key};
-use super::defs::{Def, Res};
+use super::body::{Body, BodyTypes, Key, LocalId, Value, expr_key, pat_key};
+use super::defs::{Def, DefId, Res};
 use super::select::{Cx, Holds};
 use super::ty::{Arg, Pred, TraitRef};
 use crate::rust::ast::{Block, Expr, ExprKind, LetStmt, Pat, PatKind, StmtKind, UnaryOp};
@@ -175,6 +175,22 @@ pub(super) struct FinalBorrows<'c, 'a> {
     pub out: &'c BodyTypes,
     /// Whether the value is that of a `static mut`, which can own what it borrows mutably.
     pub is_static_mut: bool,
+    /// The constants whose values lead to this expression.
+    pub through: Vec<DefId>,
+    /// The variables without `mut` whose values cannot change behind a shared reference.
+    fixed: Vec<LocalId>,
+}
+
+impl<'c, 'a> FinalBorrows<'c, 'a> {
+    pub fn new(cx: &'c mut Cx<'a>, out: &'c BodyTypes, through: Vec<DefId>) -> Self {
+        Self {
+            cx,
+            out,
+            is_static_mut: false,
+            through,
+            fixed: Vec::new(),
+        }
+    }
 }
 
 impl FinalBorrows<'_, '_> {
@@ -238,15 +254,54 @@ impl FinalBorrows<'_, '_> {
         self.cx.holds(&goal, 0) != Holds::Yes
     }
 
+    /// Whether the value that `e` names can change behind a shared reference.
+    fn is_cell(&mut self, e: &Expr) -> bool {
+        let def = match self.out.values.get(&expr_key(e)) {
+            Some(Value::Const(def, _)) => def,
+            Some(Value::Unit(..)) => return false,
+            Some(Value::Local(id)) => return !self.fixed.contains(id),
+            _ => return true,
+        };
+        let sema = &mut *self.cx.sema;
+        // That of a trait can be another one for each type.
+        if matches!(sema.def(*def), Def::Trait(..)) {
+            return true;
+        }
+        if self.through.contains(def) {
+            return false;
+        }
+        let Some((_, Body::Value(value))) = sema.body_of(sema.def(*def)) else {
+            return true;
+        };
+        let Ok(out) = sema.body_types(*def) else {
+            return false;
+        };
+        let through = [&self.through[..], &[*def]].concat();
+        FinalBorrows::new(&mut *self.cx, &out, through).makes_cell(&value)
+    }
+
+    fn block_makes_cell(&mut self, b: &Block) -> bool {
+        for s in &b.stmts {
+            if let StmtKind::Let(l) = &s.kind
+                && let PatKind::Ident { is_mut: false, .. } = l.pat.kind
+                && let Some(value) = &l.init
+                && let Some(&id) = self.out.bindings.get(&pat_key(&l.pat))
+                && !self.makes_cell(value)
+            {
+                self.fixed.push(id);
+            }
+        }
+        b.tail.as_ref().is_some_and(|e| self.makes_cell(e))
+    }
+
     /// Whether the value of `e` can change behind a shared reference. `None` cannot, whatever
-    /// the type of its field is. The value of a named constant is not looked at, nor is a
-    /// closure, whose captures are not known yet.
+    /// the type of its field is. A closure is not looked at, as its captures are not known yet.
     pub fn makes_cell(&mut self, e: &Expr) -> bool {
         if matches!(e.kind, ExprKind::Closure { .. }) || !self.has_cell(e) {
             return false;
         }
         match &e.kind {
-            ExprKind::Path { .. } | ExprKind::QualifiedPath(_) => false,
+            ExprKind::Path { .. } | ExprKind::QualifiedPath(_) => self.is_cell(e),
             ExprKind::Call { callee, .. } if !self.out.is_constructor(self.cx.sema, callee) => true,
             ExprKind::StructLit(_)
             | ExprKind::Tuple(_)
@@ -261,7 +316,7 @@ impl FinalBorrows<'_, '_> {
                     .extending_parts(self.cx.sema, e, &mut |p| parts.push(p));
                 parts.into_iter().any(|p| match p {
                     Part::Expr(e) => self.makes_cell(e),
-                    Part::Block(b) => b.tail.as_ref().is_some_and(|e| self.makes_cell(e)),
+                    Part::Block(b) => self.block_makes_cell(b),
                 })
             }
             ExprKind::ArrayRepeat { value, .. } => self.makes_cell(value),

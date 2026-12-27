@@ -409,13 +409,24 @@ pub enum AttrMeta {
     Int(i64),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// From where an item can be used (Reference, `vis`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Vis {
-    #[default]
-    Private,
     Pub,
+    /// From the whole crate.
     PubCrate,
-    PubSuper,
+    /// From the module this many levels above that of the item, and from the modules in it.
+    Above(u32),
+}
+
+impl Vis {
+    pub const PRIVATE: Self = Self::Above(0);
+}
+
+impl Default for Vis {
+    fn default() -> Self {
+        Self::PRIVATE
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -435,7 +446,7 @@ impl Item {
     pub fn new(kind: ItemKind, span: Span) -> Self {
         Self {
             attrs: Vec::new(),
-            vis: Vis::Private,
+            vis: Vis::PRIVATE,
             is_default: false,
             kind,
             span,
@@ -794,6 +805,20 @@ impl core::ops::DerefMut for WhereClause {
 }
 
 impl Bound {
+    /// The lifetimes that it declares.
+    pub fn binder(&self) -> &[Lifetime] {
+        match self {
+            Bound::Trait(b) | Bound::Relaxed(b) => &b.binder,
+            Bound::Fn(b) => &b.binder,
+            Bound::Outlives(_) | Bound::Captures(..) => &[],
+        }
+    }
+
+    /// Whether it names a lifetime other than `'static`.
+    pub fn names_lifetime(&self) -> bool {
+        self.any(&mut |p| matches!(p, TypePart::Lifetime(l) if l.name != LifetimeName::Static))
+    }
+
     /// Whether it demands a trait.
     pub fn is_trait(&self) -> bool {
         matches!(self, Bound::Trait(_) | Bound::Fn(_))
@@ -914,6 +939,13 @@ pub enum GenericParam {
 }
 
 impl GenericParam {
+    pub fn has_default(&self) -> bool {
+        match self {
+            GenericParam::Type(p) => p.default.is_some(),
+            GenericParam::Const(p) => p.default.is_some(),
+        }
+    }
+
     pub fn span(&self) -> Span {
         match self {
             GenericParam::Type(p) => p.span,
@@ -1149,6 +1181,8 @@ pub struct TraitDecl {
     pub item_attrs: Vec<Vec<Attr>>,
     pub is_alias: bool,
     pub is_auto: bool,
+    /// An impl has to be `unsafe` as well.
+    pub is_unsafe: bool,
     /// The message of `on_unimplemented`, in which `{Self}` and `{T}` are the arguments.
     pub message: Option<String>,
     pub span: Span,
@@ -1187,6 +1221,7 @@ pub enum TraitItem {
 
 #[derive(Debug, Clone)]
 pub struct ImplBlock {
+    pub is_unsafe: bool,
     pub is_negative: bool,
     pub is_default: bool,
     /// Whether it is what `#[derive(..)]` stands for.

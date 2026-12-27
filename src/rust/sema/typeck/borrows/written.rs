@@ -131,10 +131,7 @@ impl Borrows<'_, '_> {
 
     /// The same without that demand. With `in_expr`, the type begins a path in an expression.
     pub(in super::super) fn written_as(&mut self, te: &TypeExpr, ty: Ty, in_expr: bool) -> Typed {
-        // An associated type without lifetimes can be one of a trait with lifetimes.
-        let is_qualified =
-            |p: TypePart<'_>| matches!(p, TypePart::Type(t) if t.is_qualified_with_trait());
-        if self.count_if_on(ty) == 0 && !(self.is_on && te.any(&mut { is_qualified })) {
+        if self.count_if_on(ty) == 0 && !(self.is_on && names_associated(te)) {
             return ty.into();
         }
         let scope = Rc::clone(&self.scope);
@@ -328,8 +325,7 @@ impl Borrows<'_, '_> {
     /// The type `adt` with the arguments of its constructor.
     fn adt_of(&mut self, adt: AdtId, args: &Args, given: &Given) -> Typed {
         let ty = self.cx.sema.tys.adt(adt, args.to_vec());
-        let args = given.args.iter().flatten();
-        let lives: Vec<Life> = given.lifetimes.iter().chain(args).copied().collect();
+        let lives: Vec<Life> = given.all().collect();
         self.typed(&super::lives::Live { ty, lives })
     }
 
@@ -337,7 +333,7 @@ impl Borrows<'_, '_> {
     fn names(&mut self, owner: Owner<'_>) -> Option<TypeName> {
         let first = owner.path.first()?;
         let symbol = self.cx.sema.tys.symbol(first);
-        let is_param = self.scope.generics.params.iter().any(|p| p.name == symbol);
+        let is_param = self.scope.find_param(symbol).is_some();
         if first == "Self" || is_param {
             return None;
         }
@@ -410,8 +406,11 @@ impl Borrows<'_, '_> {
         let TyKind::Adt(id, args) = self.cx.kind(ty) else {
             return None;
         };
+        if !self.is_on {
+            return None;
+        }
         let has_param = self.cx.sema.tys.has(ty, HAS_PARAM);
-        if !self.is_on || self.count(ty) == 0 && !has_param {
+        if !has_param && self.count(ty) == 0 && !owner.names_associated() {
             return None;
         }
         let info = self.cx.sema.adt_info(id);
@@ -566,7 +565,18 @@ impl Borrows<'_, '_> {
     }
 }
 
+/// Whether the type names an associated type. One without lifetimes can be one of a trait with
+/// lifetimes.
+fn names_associated(te: &TypeExpr) -> bool {
+    te.any(&mut |p| matches!(p, TypePart::Type(t) if t.is_qualified_with_trait()))
+}
+
 impl Owner<'_> {
+    fn names_associated(&self) -> bool {
+        let mut args = self.args.iter();
+        args.any(|a| matches!(a, GenericArg::Type(te) if names_associated(te)))
+    }
+
     fn as_type(&self) -> TypeExpr {
         let kind = TypeExprKind::Path {
             segs: self.path.to_vec(),

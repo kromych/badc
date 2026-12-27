@@ -74,7 +74,10 @@ impl Sema {
                         name: alias.name,
                         generics: alias.generics,
                         repr: Repr::default(),
-                        kind: GenericTypeKind::Alias(alias.ty),
+                        kind: GenericTypeKind::Alias {
+                            ty: alias.ty,
+                            where_clause: alias.where_clause,
+                        },
                     }));
                 }
                 ItemKind::Const(c) => {

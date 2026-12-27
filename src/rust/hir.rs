@@ -683,7 +683,25 @@ pub enum HirRest {
     /// `..`
     Unnamed,
     /// `name @ ..`
-    Named { local: LocalId, by_ref: bool },
+    Named { local: LocalId, by: BindBy },
+}
+
+/// What a name in a pattern gets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BindBy {
+    /// The part that it matches.
+    Value,
+    /// A reference to the part.
+    Ref,
+    /// The same for the guard of the arm. Once that holds, the part moves into the variable with
+    /// this number (Reference, `expr.match.guard.value`).
+    Guarded(LocalId),
+}
+
+impl BindBy {
+    pub fn is_ref(self) -> bool {
+        self != BindBy::Value
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -691,7 +709,7 @@ pub enum HirPatKind {
     Wildcard,
     Binding {
         local: LocalId,
-        by_ref: bool,
+        by: BindBy,
         subpat: Option<Box<HirPat>>,
     },
     IntLit(i128),
@@ -812,18 +830,24 @@ impl HirPat {
     /// The variables that the pattern declares, in the order of the source. Its alternatives
     /// declare the same ones.
     pub fn variables(&self) -> Vec<LocalId> {
-        fn add(local: LocalId, found: &mut Vec<LocalId>) {
-            if !found.contains(&local) {
-                found.push(local);
+        fn add(local: LocalId, by: BindBy, found: &mut Vec<LocalId>) {
+            let after = match by {
+                BindBy::Guarded(value) => Some(value),
+                BindBy::Value | BindBy::Ref => None,
+            };
+            for local in [Some(local), after].into_iter().flatten() {
+                if !found.contains(&local) {
+                    found.push(local);
+                }
             }
         }
         fn collect(p: &HirPat, found: &mut Vec<LocalId>) {
             match &p.kind {
-                HirPatKind::Binding { local, .. } => add(*local, found),
+                HirPatKind::Binding { local, by, .. } => add(*local, *by, found),
                 HirPatKind::Slice(s) => {
                     s.prefix.iter().for_each(|p| collect(p, found));
-                    if let HirRest::Named { local, .. } = s.rest {
-                        add(local, found);
+                    if let HirRest::Named { local, by } = s.rest {
+                        add(local, by, found);
                     }
                     return s.suffix.iter().for_each(|p| collect(p, found));
                 }
@@ -833,6 +857,30 @@ impl HirPat {
         }
         let mut found = Vec::new();
         collect(self, &mut found);
+        found
+    }
+
+    /// Replaces what the names that get a value after a guard are bound to before it by plain
+    /// references. The result are these variables, each with that for the value.
+    pub fn take_guarded(&mut self) -> Vec<(LocalId, LocalId)> {
+        let mut found = Vec::new();
+        let mut take = |local: LocalId, by: &mut BindBy| {
+            if let BindBy::Guarded(value) = *by {
+                *by = BindBy::Ref;
+                if !found.contains(&(local, value)) {
+                    found.push((local, value));
+                }
+            }
+        };
+        self.walk_mut(&mut |p| match &mut p.kind {
+            HirPatKind::Binding { local, by, .. } => take(*local, by),
+            HirPatKind::Slice(s) => {
+                if let HirRest::Named { local, by } = &mut s.rest {
+                    take(*local, by);
+                }
+            }
+            _ => {}
+        });
         found
     }
 
@@ -858,8 +906,8 @@ impl HirPat {
     /// Whether names of the pattern refer to the value itself or to a part of it.
     pub fn borrows(&self) -> bool {
         let mut found = match &self.kind {
-            HirPatKind::Binding { by_ref, .. } => *by_ref,
-            HirPatKind::Slice(s) => matches!(s.rest, HirRest::Named { by_ref: true, .. }),
+            HirPatKind::Binding { by, .. } => by.is_ref(),
+            HirPatKind::Slice(s) => matches!(s.rest, HirRest::Named { by, .. } if by.is_ref()),
             HirPatKind::Overloaded { .. } => true,
             // The target is a value of its own.
             HirPatKind::Deref(_) => return false,

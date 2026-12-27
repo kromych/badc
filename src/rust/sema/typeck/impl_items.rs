@@ -10,7 +10,7 @@ use super::body::RevealOpaque;
 use super::defs::{Def, Generics, Param, Res};
 use super::lifetimes::LtPred;
 use super::select::Cx;
-use super::ty::{Arg, Const, Folder, HAS_PARAM, Memo, Pred, Ty, TyKind, TyTable};
+use super::ty::{Arg, Const, Folder, HAS_PARAM, Memo, Ty, TyKind, TyTable};
 use crate::rust::ast::{FnDecl, FnParam, GenericParam, GenericParams, Item, ItemKind, TraitItem};
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::names;
@@ -247,15 +247,9 @@ impl Sema {
     }
 
     fn needs_sized_self(&mut self, def: Def) -> bool {
-        let sized = self.lang().sized;
         let id = self.def_id(def);
-        let Ok(info) = self.def_info(id) else {
-            return false;
-        };
-        info.preds.iter().any(|p| {
-            matches!(p, Pred::Trait(t) if Some(t.trait_id) == sized
-                && matches!(self.tys.kind(t.self_ty()), TyKind::Param(0, _)))
-        })
+        self.def_info(id)
+            .is_ok_and(|info| self.asks_for_size(&info.preds))
     }
 
     /// Whether the item `ours` of an impl has the type of the item `theirs` of its trait.

@@ -10,7 +10,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::generics::{GenericTypeKind, GenericTypeTemplate, TraitImplTemplate};
-use super::resolve::derive_of;
+use super::resolve::{derive_of, derives_of};
 use super::{Sema, has_derive, has_derive_const};
 use crate::rust::ast::*;
 use crate::rust::call_kind::CallKind;
@@ -188,9 +188,10 @@ struct Header {
     generics: GenericParams,
     where_clause: WhereClause,
     target: TypeExpr,
-    /// The types of fields that are associated types of a parameter, `T::Name`. The derived
-    /// trait must hold for them and for the parameters.
-    projections: Vec<TypeExpr>,
+    /// The types of fields that are associated types of a parameter, `T::Name`, with the
+    /// lifetimes that binders around them have. The derived trait must hold for them and for the
+    /// parameters.
+    projections: Vec<(Binder, TypeExpr)>,
 }
 
 impl Header {
@@ -232,7 +233,7 @@ impl Header {
                     && segs.len() > 1
                     && is_param(&segs[0])
                 {
-                    projections.push(t.clone());
+                    projections.push((binder_around(t, &generics), t.clone()));
                 }
                 false
             });
@@ -268,15 +269,44 @@ impl Header {
                 p.bounds.extend_from_slice(&bounds);
             }
         }
-        for ty in &self.projections {
+        for (binder, ty) in &self.projections {
             out.where_clause.push(WherePredicate {
-                binder: Binder::new(),
+                binder: binder.clone(),
                 ty: ty.clone(),
                 bounds: bounds.clone(),
             });
         }
         out
     }
+}
+
+/// The lifetimes in the type `ty` that neither `generics` nor a binder inside of it declares.
+fn binder_around(ty: &TypeExpr, generics: &GenericParams) -> Binder {
+    let mut named: Vec<Lifetime> = Vec::new();
+    let mut declared: Vec<Lifetime> = Vec::new();
+    declared.extend(generics.lifetimes.iter().map(|p| p.lifetime.clone()));
+    ty.any(&mut |part| {
+        match part {
+            TypePart::Lifetime(l) => named.push(l.clone()),
+            TypePart::Type(t) => match &t.kind {
+                TypeExprKind::FnPtr(p) => declared.extend(p.binder.iter().cloned()),
+                TypeExprKind::Dyn(list) | TypeExprKind::Impl(list) => {
+                    declared.extend(list.iter().flat_map(|b| b.binder()).cloned());
+                }
+                _ => {}
+            },
+            TypePart::Const(_) => {}
+        }
+        false
+    });
+    let mut binder = Binder::new();
+    for l in named {
+        let is_known = |known: &[Lifetime]| known.iter().any(|k| k.name == l.name);
+        if matches!(l.name, LifetimeName::Named(_)) && !is_known(&declared) && !is_known(&binder) {
+            binder.push(l);
+        }
+    }
+    binder
 }
 
 fn trait_bound(path: Vec<String>) -> Bound {
@@ -1054,8 +1084,17 @@ impl Sema {
                 continue;
             };
             for (module, name, method) in DERIVABLE {
-                if has_derive(&pd.attrs, name) {
+                let mut derives = derives_of(&pd.attrs, name);
+                if derives.next().is_some() {
                     self.derive_impl(&pd, body, &header, (module, name), method);
+                }
+                if let Some(second) = derives.next() {
+                    let message = format!(
+                        "conflicting implementations of trait `{name}` for type `{}`",
+                        pd.decl.name
+                    );
+                    self.errors
+                        .push(RustError::new(Phase::Sema, second.span, message));
                 }
             }
         }
@@ -1166,7 +1205,7 @@ impl Sema {
                 } else {
                     Vec::new()
                 },
-                vis: Vis::Private,
+                vis: Vis::PRIVATE,
                 is_default: false,
                 kind: ItemKind::Fn(Box::new(decl)),
                 span: D,
@@ -1179,6 +1218,7 @@ impl Sema {
             mod_id: pd.mod_id,
             trait_id: Some(trait_id),
             block: alloc::rc::Rc::new(ImplBlock {
+                is_unsafe: self.traits[trait_id.0 as usize].decl.is_unsafe,
                 is_negative: false,
                 is_default: false,
                 is_derived: true,

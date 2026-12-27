@@ -208,7 +208,7 @@ fn main() {}
 18:47 field must implement `Copy` or be wrapped in `ManuallyDrop<...>` to be used in a union
 19:21 field must implement `Copy` or be wrapped in `ManuallyDrop<...>` to be used in a union
 20:144 use of moved value: `u`
-21:144 *
+21:144 use of moved value: `u`
 22:128 use of moved value: `u`
 23:128 borrow of moved value: `u`
 24:120 use of moved value: `u`
@@ -302,7 +302,7 @@ fn main() {}
 20:147 use of moved value: `u`
 21:130 use of moved value: `u`
 22:120 cannot move out of type `[ManuallyDrop<Vec<u8>>; 2]`, a non-copy array
-23:128 *
+23:128 use of moved value: `u`
 24:150 use of moved value: `u`
 25:149 use of moved value: `u`
 26:144 use of moved value: `u`

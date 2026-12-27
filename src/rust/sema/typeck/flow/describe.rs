@@ -70,9 +70,11 @@ impl Place {
                     text.push('.');
                     text += &self.field_name(cx, i, *n);
                 }
-                Step::Element(..) | Step::FromEnd(..) | Step::Rest { .. } | Step::Index => {
-                    text += "[_]";
-                }
+                Step::Element(..)
+                | Step::Elements(..)
+                | Step::FromEnd(..)
+                | Step::Rest { .. }
+                | Step::Index => text += "[_]",
             }
         }
         Some(text)

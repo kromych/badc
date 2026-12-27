@@ -1946,10 +1946,8 @@ pub mod intrinsics {
     pub const unsafe fn assume(_b: bool) {}
     #[inline]
     pub const fn black_box<T>(dummy: T) -> T { dummy }
-    #[inline]
-    pub fn abort() -> ! {
-        panic!("intrinsic abort")
-    }
+    #[rustc_intrinsic]
+    pub fn abort() -> !;
     #[inline]
     pub unsafe fn unreachable() -> ! {
         panic!("entered intrinsics::unreachable")

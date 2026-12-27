@@ -196,6 +196,9 @@ class Plan:
         for index in self.crates:
             unit, key = self.units[index], self.keys[index]
             args += ["--extern", f"{key}={self.source(index)}"]
+            name = crate_name(unit["target"]["name"])
+            if name != key:
+                args += ["--extern-crate-name", f"{key}:{name}"]
             args += ["--extern-edition", f"{key}:{unit['target']['edition']}"]
             for cfg in self.cfgs(index):
                 args += ["--extern-cfg", f"{key}:{cfg}"]

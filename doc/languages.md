@@ -94,8 +94,8 @@ Each frontend adds options of its own:
   `.mod` files are written and searched.
 
 * Rust: `--extern <name>=<file>` names another crate by the file of its root, and
-  `--extern-edition`, `--extern-cfg`, `--extern-env` and `--extern-deps` what a
-  build tool says of it. `--edition` and `--cfg` are for the crate itself.
+  `--extern-crate-name`, `--extern-edition`, `--extern-cfg`, `--extern-env`, and
+  `--extern-deps` what a build tool says of it. `--edition` and `--cfg` are for the crate itself.
   `--rust-test` builds a runner for the `#[test]` functions,
   `--rust-panic=<unwind|abort>` says what a panic does, and
   `--rust-debug-assertions` and `--rust-no-debug-assertions` set

@@ -685,6 +685,38 @@ fn one_file_with_other_features_is_another_crate() {
     );
 }
 
+/// Two versions of a crate have the same name for themselves.
+#[test]
+fn a_crate_with_another_key_keeps_its_name() {
+    let dir = TempDir::new("badc-cli-rust-crate-name");
+    let (dep, main) = (dir.join("dep.rs"), dir.join("main.rs"));
+    let of_dep = "pub struct Tag; pub fn path() -> &'static str { module_path!() }";
+    std::fs::write(&dep, of_dep).unwrap();
+    let source =
+        "fn main() { println!(\"{} {}\", dep::path(), std::any::type_name::<dep::Tag>()); }";
+    std::fs::write(&main, source).unwrap();
+    let exe = exe_path(&dir, "main");
+    let built = badc()
+        .args(["--extern", &format!("dep__v1={}", dep.display())])
+        .args(["--extern-crate-name", "dep__v1:real_name"])
+        .args(["--extern-dep", ":dep=dep__v1"])
+        .arg(&main)
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let ran = Command::new(&exe).output().unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&ran.stdout).trim(),
+        "real_name real_name::Tag"
+    );
+}
+
 #[test]
 fn rust_cross_crate_macro_export_dollar_crate_and_include() {
     let dir = TempDir::new("badc-cli-rust-xmacro");

@@ -8,6 +8,15 @@ use crate::badc_codegen::ir::{AtomicRmwOp, MemOrder};
 use crate::rust::ast::AdtBody;
 use crate::rust::span::Origin;
 
+/// Ends the program with an instruction that is not valid.
+fn stop(span: Span) -> HirExprKind {
+    HirExprKind::Match(Box::new(HirMatch {
+        scrutinee: Box::new(unit(span)),
+        arms: Vec::new(),
+        drop_before_else: false,
+    }))
+}
+
 impl Lowerer<'_> {
     /// The call of the intrinsic `name` for the arguments `args` of its parameters.
     pub(super) fn intrinsic(
@@ -166,6 +175,7 @@ impl Lowerer<'_> {
                 let callee = Box::new(values.remove(0));
                 HirExprKind::Catch(Box::new(HirCallIndirect { callee, args }))
             }
+            "abort" => stop(span),
             "__compiler_fence" => HirExprKind::CompilerFence,
             "spin_loop" => HirExprKind::SpinLoop,
             _ => {
@@ -214,11 +224,7 @@ impl Lowerer<'_> {
         };
         let kind = match handler {
             Some(callee) => HirExprKind::CallDirect { callee, args },
-            None => HirExprKind::Match(Box::new(HirMatch {
-                scrutinee: Box::new(unit(span)),
-                arms: Vec::new(),
-                drop_before_else: false,
-            })),
+            None => stop(span),
         };
         Ok(hir(kind, TY_NEVER, span))
     }

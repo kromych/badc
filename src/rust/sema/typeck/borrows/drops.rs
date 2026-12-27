@@ -1,15 +1,21 @@
 //! What dropping a value can use of its lifetimes, if the value has fields of associated types:
 //! that depends on what these types are for the value at hand.
 
+use alloc::format;
 use alloc::rc::Rc;
+use alloc::string::String;
 use alloc::vec::Vec;
 
+use super::super::capture::{has_destructor, is_copy};
 use super::super::dropped::Dropped;
+use super::super::flow::{Flow, Root};
 use super::super::lifetimes::Lt;
+use super::super::moves;
 use super::super::ty::*;
 use super::Borrows;
 use super::lives::{Life, Live};
 use crate::hash::HashMap;
+use crate::rust::diag::{Phase, RustError};
 
 /// With more types than that in one value, all that it has is used.
 const MAX_TYPES: usize = 1 << 16;
@@ -29,6 +35,60 @@ struct Node {
 }
 
 impl Borrows<'_, '_> {
+    /// Whether dropping a value of the type does something for some arguments of the function.
+    /// Its bounds can tell that a type parameter is `Copy`.
+    pub fn can_drop(&mut self, ty: Ty) -> bool {
+        if !self.is_dropped(ty) || is_copy(self.cx, ty) {
+            return false;
+        }
+        if has_destructor(self.cx, ty) {
+            return true;
+        }
+        let parts: Vec<Ty> = match self.cx.kind(ty) {
+            TyKind::Tuple(types) => types.to_vec(),
+            TyKind::Array(_, Const::Value(0)) => return false,
+            TyKind::Array(elem, _) => alloc::vec![elem],
+            TyKind::Adt(id, args) => {
+                let Ok(info) = self.cx.sema.adt_info(id) else {
+                    return true;
+                };
+                let fields = info.variants.iter().flat_map(|v| &v.fields);
+                let fields = fields.map(|f| self.cx.sema.tys.subst(f.ty, &args));
+                fields.collect()
+            }
+            _ => return true,
+        };
+        parts.into_iter().any(|part| {
+            let part = self.cx.normalize(part);
+            self.can_drop(part)
+        })
+    }
+
+    /// The error for a destructor that a constant or a constant function would run.
+    pub fn runs_destructor(&mut self, ty: Ty) -> String {
+        let ty = self.cx.show(ty);
+        format!("destructor of `{ty}` cannot be evaluated at compile-time")
+    }
+
+    /// Reports what is dropped at compile time (Reference, `const-eval.const-expr.list`).
+    pub(super) fn check_evaluated(&mut self, flow: &Flow) {
+        for (place, held, span) in moves::held_at_ends(self.cx, self.out, flow) {
+            if !held.into_iter().any(|ty| self.can_drop(ty)) {
+                continue;
+            }
+            let span = match place.root {
+                Root::Local(id) if place.steps.is_empty() => self.out.locals[id.0 as usize].span,
+                Root::Slot(n) => self.slots[n as usize].1,
+                _ => span,
+            };
+            let message = self.runs_destructor(place.ty());
+            let error = RustError::new(Phase::Sema, span, message);
+            if !self.errors.iter().any(|e| e.span == span) {
+                self.errors.push(error);
+            }
+        }
+    }
+
     /// What dropping a value of the type does, if it does anything.
     pub(super) fn positions_of_drop(&mut self, ty: Ty) -> Option<Rc<Dropped>> {
         if !self.drops.contains_key(&ty) {

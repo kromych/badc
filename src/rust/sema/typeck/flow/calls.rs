@@ -42,6 +42,7 @@ impl Builder<'_, '_> {
 
     pub(super) fn call(&mut self, e: &Expr, callee: &Expr, args: &[Expr]) -> Res<Operand> {
         let called = self.callee(callee)?;
+        self.calls_value(called.of.ty, e.span);
         self.in_flight.push(called.value);
         let es = self.out.values_of(callee, args);
         let call = self.call_of(callee, &called);
@@ -117,6 +118,9 @@ impl Builder<'_, '_> {
 
     pub(super) fn method_call(&mut self, e: &Expr, m: &MethodCallExpr) -> Res<Operand> {
         let key = expr_key(e);
+        if let Some(callee) = self.out.callees.get(&key) {
+            self.calls_function(callee.def, &callee.args, m.span);
+        }
         if let Some(def) = self.out.callees.get(&key).map(|c| c.def)
             && self.cx.sema.def_info(def)?.sig.call.is_unsafe
             && !self.was_safe(def, e.span)
@@ -376,6 +380,7 @@ impl Builder<'_, '_> {
             in_flight: core::mem::take(&mut self.in_flight),
             returns: self.returns,
             in_constant: core::mem::take(&mut self.in_constant),
+            evaluated: self.evaluated.take(),
             guarded: core::mem::take(&mut self.guarded),
         };
         self.returns = self.new_return(signature.ret);
@@ -393,9 +398,11 @@ impl Builder<'_, '_> {
             in_flight,
             returns,
             in_constant,
+            evaluated,
             guarded,
         } = outside;
-        (self.in_constant, self.guarded) = (in_constant, guarded);
+        (self.in_constant, self.evaluated) = (in_constant, evaluated);
+        self.guarded = guarded;
         (self.exits, self.tries, self.scopes) = (exits, tries, scopes);
         (self.in_flight, self.returns) = (in_flight, returns);
         (self.at, self.first_local) = (outer, first);
@@ -425,6 +432,7 @@ struct Outside {
     in_flight: Vec<Operand>,
     returns: super::control::Return,
     in_constant: bool,
+    evaluated: Option<super::constness::Evaluated>,
     /// The closure sees what it captures of them.
     guarded: Vec<super::values::Guarded>,
 }

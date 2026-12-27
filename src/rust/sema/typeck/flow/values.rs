@@ -168,7 +168,9 @@ impl Builder<'_, '_> {
             Some(until) => *until,
             None => Until::EndOf(self.scopes.innermost(Kind::Temporaries)),
         };
-        self.new_slot(value, until, e.span)
+        let slot = self.new_slot(value, until, e.span);
+        self.has_value_of(e);
+        slot
     }
 
     /// A place that has `value` up to `until`.
@@ -468,6 +470,9 @@ impl Builder<'_, '_> {
     /// The result of the operator `e` for these operands.
     pub(super) fn operated(&mut self, e: &Expr, values: &[Operand]) -> Operand {
         let ty = self.ty(e);
+        if self.is_overloaded_op(e) {
+            self.calls_trait(e.span, |_| "cannot call non-const operator".into());
+        }
         self.can_panic();
         values.iter().for_each(|v| self.activate(*v, e.span));
         if !self.is_on() || values.iter().all(|v| v.of.lives.is_empty()) {

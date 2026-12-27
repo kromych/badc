@@ -2118,7 +2118,7 @@ pub enum ExprKind {
         /// As in a block.
         attrs: ThinVec<Attr>,
         scrutinee: Box<Expr>,
-        arms: Vec<MatchArm>,
+        arms: ThinVec<MatchArm>,
     },
     Loop {
         label: Option<String>,

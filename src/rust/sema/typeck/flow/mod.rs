@@ -4,6 +4,7 @@
 
 mod build;
 mod calls;
+mod constness;
 mod control;
 mod describe;
 mod exprs;
@@ -323,6 +324,10 @@ pub(super) struct Flow {
     /// The unsafe operations that are neither in an unsafe function nor in an unsafe block, and
     /// the dereferences that have to be written.
     pub errors: Vec<RustError>,
+    /// The ends of variables and temporaries, and the drops, that are evaluated at compile time.
+    pub evaluated: Vec<Point>,
+    /// Where something gets a value there that has nothing to drop, such as `None`.
+    pub empty: Vec<Point>,
 }
 
 impl Flow {

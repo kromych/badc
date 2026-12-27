@@ -815,3 +815,250 @@ fn main() {}
 6:85 *
 7:72 *
 8:67 *
+== what is evaluated at compile time
+#![allow(warnings)]
+mod p1 { fn g() -> u8 { 1 } const fn f() -> u8 { g() } }
+mod p2 { const fn f(x: fn() -> u8) -> u8 { x() } }
+mod p3 { const fn f() -> u8 { (|| 1)() } }
+mod p4 { const C: u8 = (|| 1)(); }
+mod p5 { const fn f() -> u32 { let mut n = 0; for i in 0..3 { n += i; } n } }
+mod p6 { const fn f() -> u32 { let mut n = 0; while n < 3 { n += 1; } n } fn m() { println!("{}", f()); } }
+mod p7 { const fn f(x: Option<u8>) -> Option<u8> { Some(x? + 1) } }
+mod p8 { const fn f<T: Default>() -> T { T::default() } }
+mod p9 { const fn f<T: Clone>(x: &T) -> T { x.clone() } }
+mod p10 { struct S; impl PartialEq for S { fn eq(&self, _: &S) -> bool { true } } const fn f(a: &S, b: &S) -> bool { *a == *b } }
+mod p11 { const fn f(a: &str, b: &str) -> bool { a == b } }
+mod p12 { const fn f(a: u8, b: u8) -> bool { a == b && a < 3 } fn m() { println!("{}", f(1, 1)); } }
+mod p13 { const fn f() -> String { String::from("a") } }
+mod p14 { const fn f() -> String { String::new() } fn m() { println!("{}", f()); } }
+mod p15 { const fn f() -> String { format!("a") } }
+mod p16 { const fn f(x: Vec<u8>) {} }
+mod p17 { const fn f(x: Vec<u8>) -> Vec<u8> { x } fn m() { f(vec![]); } }
+mod p18 { const fn f<T>(x: Option<T>) -> bool { match x { Some(_) => true, None => false } } }
+mod p19 { const fn f<T: Copy>(x: Option<T>) -> bool { match x { Some(_) => true, None => false } } fn m() { println!("{}", f(Some(1))); } }
+mod p20 { const C: usize = Vec::<u8>::new().len(); }
+mod p21 { const C: Vec<u8> = Vec::new(); fn m() { println!("{:?}", C); } }
+mod p22 { struct D; impl Drop for D { fn drop(&mut self) {} } const C: u8 = { let _d = D; 1 }; }
+mod p23 { struct D; impl Drop for D { fn drop(&mut self) {} } const C: Option<D> = { let d = D; Some(d) }; }
+mod p24 { struct D; impl Drop for D { fn drop(&mut self) {} } const fn f(d: D) -> u8 { std::mem::forget(d); 1 } fn m() { println!("{}", f(D)); } }
+mod p25 { const C: usize = &3 as *const i32 as usize; }
+mod p26 { const C: bool = { let a = 1; let p = &a as *const i32; p == p }; }
+mod p27 { const fn f(x: &mut u8) { *x += 1; } const C: u8 = { let mut a = 1; f(&mut a); a }; fn m() { println!("{C}"); } }
+mod p28 { use std::sync::atomic::AtomicU8; const C: &AtomicU8 = &AtomicU8::new(0); }
+mod p29 { const C: &mut u8 = &mut 3; }
+mod p30 { static S: &mut u8 = &mut 3; }
+mod p31 { use std::cell::Cell; const fn f() -> &'static Cell<u8> { &Cell::new(1) } }
+mod p32 { static S: std::cell::Cell<u8> = std::cell::Cell::new(1); }
+mod p33 { const C: &dyn std::fmt::Debug = &3; const fn f() -> usize { let x: &dyn std::fmt::Debug = &3; std::mem::size_of_val(x) } fn m() { println!("{:?} {}", C, f()); } }
+mod p34 { const fn f() { println!("a"); } }
+mod p35 { const fn f() { panic!("a"); } }
+mod p36 { const fn f(x: u8) { panic!("a {}", x); } }
+mod p37 { const fn f(x: &str) { panic!("{}", x); } }
+mod p38 { const fn f(x: u8) { assert!(x > 1, "a"); assert!(x < 200); } fn m() { f(3); } }
+mod p39 { const fn f(x: u8) { assert_eq!(x, 1); } }
+mod p40 { trait T { fn a() -> u8; } struct S; impl T for S { fn a() -> u8 { 1 } } const fn f() -> u8 { <S as T>::a() } }
+mod p41 { const fn f() -> u8 { async { 1 }; 1 } }
+mod p42 { const fn f() { unsafe { std::arch::asm!("nop") } } }
+mod p43 { const X: u8 = { static mut S: u8 = 1; unsafe { S } }; }
+mod p44 { static mut S: u8 = 1; const fn f() -> u8 { unsafe { S } } fn m() { println!("{}", f()); } }
+mod p45 { const fn f() -> &'static u8 { static S: u8 = 1; &S } const C: &u8 = f(); fn m() { println!("{}", C); } }
+mod p46 { const fn f(x: u8) { panic!("a {x}"); } }
+mod p47 { const fn f(s: &str) { panic!("a {s}"); } }
+mod p48 { const fn f(s: &str) { panic!("{s}"); } }
+mod p49 { const fn f(s: &str) { panic!("{}", s); } }
+mod p50 { const fn f(s: &&str) { panic!("{}", s); } }
+mod p51 { const fn f(s: u8) { panic!("{}", s); } }
+mod p52 { const fn f() -> core::fmt::Arguments<'static> { format_args!("a") } }
+mod p53 { const fn f() { let x = 1; let _ = format_args!("a {}", x); } }
+mod p54 { const fn f() { unreachable!() } }
+mod p55 { const fn f() { unreachable!("a") } }
+mod p56 { const fn f() { unreachable!("a {}", 1) } }
+mod p57 { const fn f() { todo!() } }
+mod p58 { const fn f() { unimplemented!("a") } }
+mod p59 { const fn f(x: u8) -> bool { matches!(x, 1 | 2) && !matches!(x, 3..=5) } }
+mod p60 { const fn f(x: u8) -> u8 { -(x as i8) as u8 + !x } }
+mod p61 { const fn f(x: f32) -> f32 { -x * 2.0 } }
+mod p62 { const fn f(x: i32) -> i32 { let mut y = x; y += 1; y <<= 2; y ^= 3; y % 5 } }
+mod p63 { const fn f(x: bool, y: bool) -> bool { x & y | !x ^ y } }
+mod p64 { const fn f(x: &i32) -> i32 { *x + 1 } }
+mod p65 { const fn f(x: &i32) -> i32 { x + 1 } }
+mod p66 { const fn f(x: &i32, y: &i32) -> bool { *x < *y } }
+mod p67 { const fn f(x: &i32, y: &i32) -> bool { x < y } }
+mod p68 { const fn f(x: ()) -> bool { x == () } }
+mod p69 { const fn f(x: core::num::Wrapping<u8>) -> core::num::Wrapping<u8> { x + x } }
+mod p70 { const fn f(x: [u8; 3], i: usize) -> u8 { x[i] } }
+mod p71 { const fn f(x: &[u8], i: usize) -> u8 { x[i] } }
+mod p72 { const fn f(x: &mut [u8], i: usize) { x[i] = 3; } }
+mod p73 { struct D; impl Drop for D { fn drop(&mut self) {} } const fn f(d: D) {} }
+mod p74 { struct D; impl Drop for D { fn drop(&mut self) {} } const fn f(_: D) {} }
+mod p75 { struct D; impl Drop for D { fn drop(&mut self) {} } const fn f(d: D) -> D { d } }
+mod p76 { struct D; impl Drop for D { fn drop(&mut self) {} } const fn f(d: D, b: bool) -> Option<D> { if b { Some(d) } else { None } } }
+mod p77 { struct D; impl Drop for D { fn drop(&mut self) {} } const fn f(d: D, b: bool) -> Option<D> { if b { Some(d) } else { std::mem::forget(d); None } } }
+mod p78 { const fn f(x: Option<String>) -> String { match x { Some(s) => s, None => String::new() } } }
+mod p79 { const fn f<T>(x: Option<T>, d: T) -> T { match x { Some(s) => s, None => d } } }
+mod p80 { const fn f() -> Option<String> { let x: Option<String> = None; x } }
+mod p81 { const fn f() -> u8 { let x: Option<String> = None; 1 } }
+mod p82 { const fn f() -> u8 { let x: Option<String> = None; let _y = x; 1 } }
+mod p83 { const fn f() -> u8 { let mut x: Option<String> = None; x = None; 1 } }
+mod p84 { const fn f() -> u8 { let mut x: Option<String> = None; x = Some(String::new()); 1 } }
+mod p85 { const fn f() -> u8 { let x = String::new(); 1 } }
+mod p86 { const fn f() -> u8 { String::new(); 1 } }
+mod p87 { const fn f() -> usize { String::new().len() } }
+mod p88 { const fn f() -> usize { let s = String::new(); let n = s.len(); std::mem::forget(s); n } }
+mod p89 { const fn f(x: (String, u8)) -> u8 { x.1 } }
+mod p90 { const fn f(x: (String, String)) -> String { x.0 } }
+mod p91 { struct P { a: String, b: u8 } impl P { const fn new(a: String) -> P { P { a, b: 1 } } const fn into(self) -> String { self.a } const fn b(self) -> u8 { self.b } } }
+mod p92 { struct P { a: String, b: u8 } impl P { const fn set(&mut self, a: String) { self.a = a; } } }
+mod p93 { struct P { a: Option<String>, b: u8 } impl P { const fn set(mut self, b: u8) -> P { self.b = b; self } } }
+mod p94 { struct P { a: Option<String>, b: u8 } impl P { const fn set(mut self, a: String) -> P { self.a = Some(a); self } } }
+mod p95 { struct P { a: Option<&'static str>, b: u8 } impl P { const fn set(mut self, a: &'static str) -> P { self.a = Some(a); self } } }
+mod p96 { const fn f<T>(x: T) -> [T; 1] { [x] } }
+mod p97 { const fn f<T>(x: [T; 1]) -> T { let [y] = x; y } }
+mod p98 { const fn f<T>(x: [T; 2]) -> T { let [y, _z] = x; y } }
+mod p99 { const fn f<T: Copy>(x: [T; 2]) -> T { let [y, _z] = x; y } }
+mod p100 { use std::mem::ManuallyDrop; const fn f<T>(x: T) -> usize { let _y = ManuallyDrop::new(x); 1 } }
+mod p101 { use std::marker::PhantomData; struct W<T>(PhantomData<T>); const fn f<T>(x: W<T>) -> u8 { 1 } }
+mod p102 { const C: u8 = { let v: Vec<u8> = Vec::new(); 1 }; }
+mod p103 { static S: usize = { let v: Vec<u8> = Vec::new(); v.len() }; }
+mod p104 { const C: Vec<Vec<u8>> = { let v = Vec::new(); v }; }
+mod p105 { const fn f(b: Box<u8>) -> u8 { *b } }
+mod p106 { const fn f(x: Result<u8, String>) -> u8 { match x { Ok(a) => a, Err(_) => 0 } } }
+mod p107 { const fn f(x: Result<u8, u16>) -> u8 { match x { Ok(a) => a, Err(_) => 0 } } }
+mod p108 { const fn f(x: &Result<u8, String>) -> u8 { match x { Ok(a) => *a, Err(_) => 0 } } }
+mod p109 { const fn f<T>(x: &Option<T>) -> bool { match x { Some(_) => true, None => false } } }
+mod p110 { const fn f() { let c = || String::new(); } }
+mod p111 { const fn f(s: String) { let c = move || s.len(); } }
+mod p112 { const fn f(mut s: String) -> String { let mut n = 0; while n < 3 { s = String::new(); n += 1; } s } }
+mod p113 { const fn f() -> String { let s; if true { s = String::new(); } else { s = String::new(); } s } }
+mod p114 { const fn f(b: bool) { let s; if b { s = String::new(); } } }
+mod p115 { const EMPTY: Option<String> = None; const fn f() { let x = EMPTY; } }
+mod p116 { const fn f() { let x: [Option<String>; 2] = [None, None]; } }
+mod p117 { const fn f() { let x = (None::<String>, 1); } }
+mod p118 { struct P(Option<String>); const fn f() { let x = P(None); } }
+mod p119 { struct D; impl Drop for D { fn drop(&mut self) {} } const fn f() { let x = (1, D); } }
+mod p120 { const fn f(x: Option<Box<dyn Fn()>>) -> bool { x.is_some() } }
+mod p121 { fn f() -> usize { const { let v: Vec<u8> = Vec::new(); v.len() } } }
+mod p122 { fn f() { let v = String::new(); const { let _x = 1; } } }
+mod p123 { static mut S: u8 = 1; const C: u8 = unsafe { S }; }
+mod p124 { static mut S: u8 = 1; const C: *mut u8 = &raw mut S; }
+mod p125 { static mut S: u8 = 1; const C: &u8 = unsafe { &*&raw const S }; }
+mod p126 { static mut S: u8 = 1; static C: u8 = unsafe { S }; }
+mod p127 { static mut S: u8 = 1; const C: u8 = { unsafe { S = 2; } 1 }; }
+mod p128 { static mut S: u8 = 1; static C: u8 = { unsafe { S = 2; } 1 }; }
+mod p129 { static S: u8 = 1; const C: u8 = S; fn m() { println!("{C}"); } }
+mod p130 { static S: u8 = 1; const C: &u8 = &S; fn m() { println!("{C}"); } }
+mod p131 { use std::sync::atomic::{AtomicU8, Ordering}; static S: AtomicU8 = AtomicU8::new(1); const C: &AtomicU8 = &S; fn m() { println!("{}", C.load(Ordering::Relaxed)); } }
+mod p132 { use std::sync::atomic::{AtomicU8, Ordering}; static S: AtomicU8 = AtomicU8::new(1); static C: &AtomicU8 = &S; fn m() { println!("{}", C.load(Ordering::Relaxed)); } }
+mod p133 { use std::cell::UnsafeCell; struct U(UnsafeCell<u8>); unsafe impl Sync for U {} static S: U = U(UnsafeCell::new(1)); const C: u8 = unsafe { *S.0.get() }; }
+mod p134 { use std::cell::UnsafeCell; struct U(UnsafeCell<u8>); unsafe impl Sync for U {} static S: U = U(UnsafeCell::new(1)); static C: u8 = unsafe { *S.0.get() }; }
+mod p135 { static mut S: [u8; 2] = [1, 2]; const C: usize = unsafe { S.len() }; }
+mod p136 { static mut S: u8 = 1; const fn f() -> u8 { unsafe { S } } const C: u8 = f(); }
+mod p137 { static mut S: u8 = 1; const fn f() -> u8 { unsafe { S } } static C: u8 = f(); fn m() { println!("{C}"); } }
+mod p138 { unsafe extern "C" { static E: u8; } const C: &u8 = unsafe { &E }; }
+mod p139 { unsafe extern "C" { static E: u8; } const C: u8 = unsafe { E }; }
+mod p140 { unsafe extern "C" { static E: u8; } static C: u8 = unsafe { E }; }
+mod p141 { unsafe extern "C" { static E: u8; } static C: &u8 = unsafe { &E }; }
+mod p142 { static mut S: u8 = 1; fn m() { let x = const { unsafe { S } }; } }
+mod p143 { static mut S: u8 = 1; static mut T: *mut u8 = &raw mut S; const C: *mut u8 = unsafe { T }; }
+mod p144 { use std::cell::Cell; thread_local!(static T: Cell<u8> = const { Cell::new(1) }); static X: u8 = 3; const Y: u8 = X + 1; fn m() { println!("{Y}"); } }
+mod p145 { static A: u8 = B + 1; static B: u8 = 2; fn m() { println!("{A}"); } }
+mod p146 { static A: u8 = A; }
+mod p147 { static A: &u8 = &B; static B: u8 = *A; }
+mod p148 { static mut A: [u8; 3] = [1, 2, 3]; static B: &mut [u8; 3] = unsafe { &mut *&raw mut A }; }
+mod p149 { const C: u8 = { let mut x = 1; let p = &mut x; *p = 2; x }; fn m() { println!("{C}"); } }
+mod p150 { const fn f(p: *const u8, q: *mut u8) -> bool { let _ = p.wrapping_offset(1); let _ = q.wrapping_offset(1); true } fn m() { println!("{}", f(&1, &mut 2)); } }
+mod p151 { const fn f(s: &mut str) -> usize { unsafe { s.as_bytes_mut().len() } } fn m() { println!("{}", f(&mut String::from("abc"))); } }
+mod p152 { const fn f(p: *mut u8) -> usize { std::ptr::slice_from_raw_parts_mut(p, 3).len() } fn m() { println!("{}", f(&mut 1)); } }
+mod p153 { const fn f(s: &[u8]) -> usize { size_of_val(s) + align_of_val(s) } fn m() { println!("{}", f(&[1, 2])); } }
+mod p154 { const fn f(p: *const u8) -> u8 { unsafe { std::ptr::read(p) } } const fn g(p: *mut u8) { unsafe { std::ptr::write(p, 3) } } const C: u8 = { let mut a = 1; g(&mut a); f(&a) }; fn m() { println!("{C}"); } }
+mod p155 { use std::num::NonZero; const N: NonZero<u8> = NonZero::new(3).unwrap(); const M: u8 = N.get() + 1; fn m() { println!("{M}"); } }
+mod p156 { const S: &str = "a,b"; const B: u8 = S.as_bytes()[1]; const L: usize = S.len(); const T: (&str, &str) = S.split_at(1); fn m() { println!("{B} {L} {T:?}"); } }
+mod p157 { use std::time::Duration; const D: Duration = Duration::from_millis(1500).saturating_mul(2); const S: u64 = D.as_secs(); fn m() { println!("{S}"); } }
+mod p158 { use std::alloc::Layout; const L: Layout = Layout::new::<(u8, u32)>(); const A: usize = L.align() + L.size(); const M: Result<Layout, std::alloc::LayoutError> = Layout::array::<u8>(3); fn m() { println!("{A} {}", M.is_ok()); } }
+mod p159 { use std::cell::*; const A: Cell<u8> = Cell::new(1); const B: RefCell<Vec<u8>> = RefCell::new(Vec::new()); static O: std::sync::OnceLock<u8> = std::sync::OnceLock::new(); static M: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(vec![]); fn m() { println!("{} {} {:?} {:?}", A.get(), B.borrow().len(), O.get(), M.lock()); } }
+mod p160 { const A: [u8; 4] = 0x01020304u32.to_be_bytes(); const B: u32 = u32::from_le_bytes(A); const C: u32 = 7u32.pow(3).rotate_left(3).swap_bytes(); const D: Option<i32> = 5i32.checked_div(2); fn m() { println!("{A:?} {B} {C} {D:?}"); } }
+mod p161 { const A: Option<&u8> = [1, 2, 3].first(); const B: Option<(&u8, &[u8])> = [1, 2].split_first(); const C: Result<&str, std::str::Utf8Error> = std::str::from_utf8(b"ab"); const D: char = char::from_digit(7, 10).unwrap(); const E: bool = 'a'.is_ascii_lowercase(); fn m() { println!("{A:?} {B:?} {C:?} {D} {E}"); } }
+mod p162 { const A: Option<u8> = Some(1).as_ref().copied(); const B: u8 = match Some(3).as_mut() { Some(x) => { *x += 1; *x } None => 0 }; const C: Option<u8> = { let mut o = Some(1); o.replace(2) }; const D: Option<u8> = { let mut o = Some(1); o.take() }; fn m() { println!("{A:?} {B} {C:?} {D:?}"); } }
+mod p163 { use std::mem::*; const A: u32 = unsafe { transmute([1u8, 2, 3, 4]) }; const B: u8 = { let mut a = 1; replace(&mut a, 2) + a }; const C: (u8, u8) = { let (mut a, mut b) = (1, 2); swap(&mut a, &mut b); (a, b) }; const D: MaybeUninit<u8> = MaybeUninit::uninit(); const E: Discriminant<Option<u8>> = discriminant(&None); fn m() { let _ = (D, E); println!("{A} {B} {C:?}"); } }
+mod p164 { const fn f(a: &[u8], b: &[u8]) -> bool { a.eq_ignore_ascii_case(b) } const X: bool = f(b"aB", b"Ab"); const T: &[u8] = b" a ".trim_ascii(); const U: &str = " a ".trim_ascii(); fn m() { println!("{X} {T:?} {U}"); } }
+fn main() {}
+-- errors
+2:50 *
+3:44 function pointer calls are not allowed in constant functions
+4:31 cannot call non-const closure in constant functions
+5:24 cannot call non-const closure in constants
+6:56 *
+8:57 `?` is not allowed on `Option<u8>` in constant functions
+9:42 cannot call non-const associated function `<T as Default>::default` in constant functions
+10:47 cannot call non-const method `<T as Clone>::clone` in constant functions
+11:118 cannot call non-const operator in constant functions
+12:50 *
+14:36 cannot call non-const associated function `<String as From<&str>>::from` in constant functions
+16:36 cannot call non-const function `format` in constant functions
+17:22 destructor of `Vec<u8>` cannot be evaluated at compile-time
+19:25 destructor of `Option<T>` cannot be evaluated at compile-time
+21:28 destructor of `Vec<u8>` cannot be evaluated at compile-time
+23:83 *
+26:28 pointers cannot be cast to integers during const eval
+27:66 pointers cannot be reliably compared during const eval
+29:65 interior mutable shared borrows of temporaries that have their lifetime extended until the end of the program are not allowed
+30:30 mutable borrows of temporaries that have their lifetime extended until the end of the program are not allowed
+31:31 mutable borrows of temporaries that have their lifetime extended until the end of the program are not allowed
+32:68 cannot return reference to temporary value
+33:21 *
+35:26 *
+37:* cannot call non-const formatting macro in constant functions
+40:31 *
+41:104 *
+42:32 `async` blocks are not allowed in constant functions
+43:35 inline assembly is not allowed in constant functions
+44:58 constant accesses mutable global memory
+47:* cannot call non-const formatting macro in constant functions
+48:* cannot call non-const formatting macro in constant functions
+49:* cannot call non-const formatting macro in constant functions
+51:34 argument to `panic!()` in a const context must have type `&str`
+52:31 argument to `panic!()` in a const context must have type `&str`
+54:* cannot call non-const formatting macro in constant functions
+56:26 cannot call non-const formatting macro in constant functions
+57:26 cannot call non-const formatting macro in constant functions
+59:26 cannot call non-const formatting macro in constant functions
+66:40 *
+68:50 *
+69:39 *
+70:79 *
+74:74 *
+75:74 *
+77:74 *
+79:22 destructor of `Option<String>` cannot be evaluated at compile-time
+80:39 destructor of `T` cannot be evaluated at compile-time
+85:36 destructor of `Option<String>` cannot be evaluated at compile-time
+86:36 destructor of `String` cannot be evaluated at compile-time
+87:32 destructor of `String` cannot be evaluated at compile-time
+88:35 destructor of `String` cannot be evaluated at compile-time
+90:22 destructor of `(String, u8)` cannot be evaluated at compile-time
+91:22 destructor of `(String, String)` cannot be evaluated at compile-time
+92:149 *
+93:87 destructor of `String` cannot be evaluated at compile-time
+95:99 destructor of `Option<String>` cannot be evaluated at compile-time
+98:25 destructor of `[T; 1]` cannot be evaluated at compile-time
+99:51 destructor of `T` cannot be evaluated at compile-time
+103:32 destructor of `Vec<u8>` cannot be evaluated at compile-time
+104:36 destructor of `Vec<u8>` cannot be evaluated at compile-time
+106:23 destructor of `Box<u8>` cannot be evaluated at compile-time
+107:23 destructor of `Result<u8, String>` cannot be evaluated at compile-time
+112:40 destructor of `{closure@program.rs:112:44}` cannot be evaluated at compile-time
+113:23 destructor of `String` cannot be evaluated at compile-time
+115:38 destructor of `String` cannot be evaluated at compile-time
+120:83 *
+121:23 *
+122:42 destructor of `Vec<u8>` cannot be evaluated at compile-time
+124:57 constant accesses mutable global memory
+128:59 *
+129:60 *
+134:151 constant accesses mutable global memory
+137:84 constant accesses mutable global memory
+140:71 *
+141:72 *
+144:98 constant accesses mutable global memory
+147:27 encountered static that tried to access itself during initialization
+148:47 encountered static that tried to access itself during initialization

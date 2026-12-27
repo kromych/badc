@@ -1,5 +1,6 @@
 //! Expressions and statements.
 
+use super::super::constant::Now;
 use super::super::typeck::body::Value;
 use super::super::typeck::expr::{is_rest, takes_apart};
 use super::super::typeck::ty::{AdtId, Arg, Const, TyKind};
@@ -353,7 +354,7 @@ impl Lowerer<'_> {
 
     /// The block, whose tail is coerced to the type `to`.
     fn const_block(&mut self, b: &Block, ty: TypeId, span: Span) -> Res<HirExpr> {
-        let outer = self.sema.constants.enter(span)?;
+        let outer = self.sema.constants.enter(Now::Constant, span)?;
         self.frames.push(Frame::new(ty));
         let value = self.block_expr(b, ty);
         let locals = self.frames.pop().map(|f| f.locals).unwrap_or_default();

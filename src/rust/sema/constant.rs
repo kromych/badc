@@ -7,7 +7,7 @@ use crate::hash::{HashMap, HashSet};
 use super::typeck::body::{Body, BodyDecl, BodyTypes};
 use super::typeck::defs::{Def, DefId, Res, Scope, Sig};
 use super::typeck::instance::{FnSource, Resolved};
-use super::typeck::ty::{Args, Const, Exact, Pred, TraitRef, Ty, TyKind};
+use super::typeck::ty::{Arg, Args, Const, Exact, Pred, TraitRef, Ty, TyKind};
 use super::value::ConstVal;
 use super::*;
 use crate::rust::hir::HirFn;
@@ -73,8 +73,19 @@ pub(crate) struct Constants {
     pub promoted: HashMap<(u64, u64, HirGlobalInit), GlobalId>,
     /// The number of constants that are being evaluated.
     depth: usize,
-    /// Whether the functions that are asked for are for a constant and not for the program.
-    is_evaluated: bool,
+    /// What is done at the moment.
+    now: Now,
+}
+
+/// What functions and values are asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Now {
+    #[default]
+    Program,
+    /// The value of a constant, or of an expression that is one.
+    Constant,
+    /// The first value of a static.
+    Static,
 }
 
 /// A value as an argument or a length in a type.
@@ -116,27 +127,33 @@ impl Constants {
 
     /// Whether the functions that are asked for are for a constant and not for the program.
     pub fn are_evaluated(&self) -> bool {
-        self.is_evaluated
+        self.now != Now::Program
     }
 
-    /// Sets the answer of `are_evaluated`, and gives the one before.
-    pub fn evaluate(&mut self, is_evaluated: bool) -> bool {
-        core::mem::replace(&mut self.is_evaluated, is_evaluated)
+    /// Whether the first value of a static is being computed. It can read other statics that
+    /// can change.
+    pub fn is_of_static(&self) -> bool {
+        self.now == Now::Static
     }
 
-    /// Starts the evaluation of a constant, which `leave` ends with the result.
-    pub fn enter(&mut self, span: Span) -> Res<bool> {
+    /// Tells what is done from here on, and gives what was done before.
+    pub fn switch(&mut self, now: Now) -> Now {
+        core::mem::replace(&mut self.now, now)
+    }
+
+    /// Starts an evaluation, which `leave` ends with the result.
+    pub fn enter(&mut self, now: Now, span: Span) -> Res<Now> {
         if self.depth >= MAX_DEPTH {
             let message = "reached the limit of constants that need one another";
             return Err(RustError::new(Phase::Sema, span, message));
         }
         self.depth += 1;
-        Ok(self.evaluate(true))
+        Ok(self.switch(now))
     }
 
-    pub fn leave(&mut self, outer: bool) {
+    pub fn leave(&mut self, outer: Now) {
         self.depth -= 1;
-        self.evaluate(outer);
+        self.switch(outer);
     }
 }
 
@@ -216,27 +233,39 @@ impl Sema {
             return Err(self.type_error("the constant has no value for the type", ty));
         };
         let types = self.body_types(def)?;
-        self.compute(ValueBody {
-            mod_id: info.scope.mod_id,
-            value: e,
-            types,
-            args: Rc::clone(args),
-            ty: id,
-        })
+        let now = match self.def(def) {
+            Def::Static(_) => Now::Static,
+            _ => Now::Constant,
+        };
+        self.compute(
+            now,
+            ValueBody {
+                mod_id: info.scope.mod_id,
+                value: e,
+                types,
+                args: Rc::clone(args),
+                ty: id,
+            },
+        )
     }
 
-    fn compute(&mut self, body: ValueBody) -> Res<Constant> {
+    fn compute(&mut self, now: Now, body: ValueBody) -> Res<Constant> {
         let (span, ty) = (body.value.span, body.ty);
-        let value = self.in_constant(span, |s| {
+        let value = self.evaluating(now, span, |s| {
             let (locals, value) = s.lower_value(&body)?;
             s.interpret(&locals, &value)
         });
         value.map(|v| (v, ty)).map_err(|e| e.or_at(span))
     }
 
-    /// Runs `f`, which evaluates a constant.
-    fn in_constant<R>(&mut self, span: Span, f: impl FnOnce(&mut Self) -> Res<R>) -> Res<R> {
-        let outer = self.constants.enter(span)?;
+    /// Runs `f`, which evaluates a constant or the value of a static.
+    fn evaluating<R>(
+        &mut self,
+        now: Now,
+        span: Span,
+        f: impl FnOnce(&mut Self) -> Res<R>,
+    ) -> Res<R> {
+        let outer = self.constants.enter(now, span)?;
         let r = f(self);
         self.constants.leave(outer);
         r
@@ -351,13 +380,16 @@ impl Sema {
         }
         let ty = self.instance_ty(ty, &args)?;
         let id = self.type_id_of(ty)?;
-        self.compute(ValueBody {
-            mod_id,
-            value,
-            types,
-            args,
-            ty: id,
-        })
+        self.compute(
+            Now::Constant,
+            ValueBody {
+                mod_id,
+                value,
+                types,
+                args,
+                ty: id,
+            },
+        )
     }
 
     /// Whether the first value of the static `id` is being computed.
@@ -471,33 +503,69 @@ impl Sema {
         let Some(FnSource::Item(def, args)) = self.defs.instances.sources.get(&id).cloned() else {
             return None;
         };
+        self.fn_decl(self.def(def)).filter(|f| !f.is_const)?;
+        Some(self.describe_fn(def, &args))
+    }
+
+    /// What an error calls the function `def` with the arguments `args`.
+    pub(crate) fn describe_fn(&mut self, def: DefId, args: &[Arg]) -> String {
         let declared = self.def(def);
-        let decl = self.fn_decl(declared).filter(|f| !f.is_const)?;
-        let name = decl.name.clone();
-        let of_impl = match declared {
-            Def::Inherent(i, _) => self.inherent_impl(i).ok(),
-            Def::ImplItem(i, _) => self.trait_impl(i).ok(),
-            _ => None,
+        let name = self.item_name(declared).0;
+        let (self_ty, tr) = match declared {
+            Def::Inherent(i, _) => match self.inherent_impl(i) {
+                Ok(info) => (info.self_ty, None),
+                Err(_) => return format!("function `{name}`"),
+            },
+            Def::ImplItem(i, _) => match self.trait_impl(i) {
+                Ok(info) => (info.self_ty, info.trait_ref.clone()),
+                Err(_) => return format!("function `{name}`"),
+            },
+            Def::Trait(trait_id, _) => {
+                let count = self.traits[trait_id.0 as usize].decl.generics.params.len() + 1;
+                let own = args[..count.min(args.len())].into();
+                let tr = TraitRef {
+                    trait_id,
+                    args: own,
+                };
+                return self.describe_method(def, (tr.self_ty(), Some(tr)), &name);
+            }
+            _ => return format!("function `{name}`"),
         };
-        let Some(info) = of_impl else {
-            return Some(format!("function `{name}`"));
-        };
+        let ty = self.tys.subst(self_ty, args);
+        let tr = tr.map(|tr| TraitRef {
+            args: self.tys.subst_args(&tr.args, args),
+            ..tr
+        });
+        self.describe_method(def, (ty, tr), &name)
+    }
+
+    fn describe_method(
+        &mut self,
+        def: DefId,
+        (ty, tr): (Ty, Option<TraitRef>),
+        name: &str,
+    ) -> String {
         let has_self = self.def_info(def).is_ok_and(|d| d.sig.has_self);
         let what = match has_self {
             true => "method",
             false => "associated function",
         };
-        let ty = self.tys.subst(info.self_ty, &args);
         let ty = self.show_ty(ty);
-        Some(match &info.trait_ref {
+        match tr {
             None => format!("{what} `{ty}::{name}`"),
-            Some(tr) => {
-                let args = self.tys.subst_args(&tr.args, &args);
-                let trait_id = tr.trait_id;
-                let of = self.show_trait(&TraitRef { trait_id, args });
-                format!("{what} `<{ty} as {of}>::{name}`")
-            }
-        })
+            Some(tr) => format!("{what} `<{ty} as {}>::{name}`", self.show_trait(&tr)),
+        }
+    }
+
+    /// Whether `def` is a function that a formatting macro calls for one of its arguments.
+    pub(crate) fn is_formatting(&self, def: DefId) -> bool {
+        let Def::Inherent(i, _) = self.def(def) else {
+            return false;
+        };
+        let own = &self.generic_impls[i];
+        let fmt = self.core_mod_id.and_then(|m| self.own_module(m, "fmt"));
+        let rt = fmt.and_then(|m| self.own_module(m, "rt"));
+        Some(own.mod_id) == rt && own.block.target.as_ident() == Some("Argument")
     }
 
     /// The body of a function for the interpreter: as it is before destructors are added.

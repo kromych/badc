@@ -10,7 +10,8 @@ use crate::hash::HashMap;
 
 use super::body::*;
 use super::capture::{Mode, call_access, captures_of, has_destructor, taken};
-use super::flow::{Access, Event, Flow, Place, Root, Step, Typed};
+use super::defs::AdtKind;
+use super::flow::{Access, Event, Flow, Place, Point, Root, Step, Typed};
 use super::select::Cx;
 use super::ty::*;
 use crate::rust::ast::FnKind;
@@ -35,8 +36,10 @@ struct State {
     moved: Bits,
     /// It may not have a value yet.
     unset: Bits,
-    /// It may have a value.
+    /// It may have got a value.
     set: Bits,
+    /// It may still have one.
+    held: Bits,
 }
 
 impl State {
@@ -101,7 +104,8 @@ impl State {
     fn join(&mut self, other: &Self) -> bool {
         let moved = self.moved.join(&other.moved);
         let unset = self.unset.join(&other.unset);
-        self.set.join(&other.set) || moved || unset
+        let held = self.held.join(&other.held);
+        self.set.join(&other.set) || moved || unset || held
     }
 }
 
@@ -110,8 +114,8 @@ struct Check<'u, 'a> {
     out: &'u BodyTypes,
     flow: &'u Flow,
     paths: Vec<PathInfo>,
-    /// The paths of whole variables.
-    variables: HashMap<LocalId, Path>,
+    /// The paths of whole variables and temporaries.
+    variables: HashMap<Root, Path>,
     errors: Vec<RustError>,
 }
 
@@ -129,32 +133,43 @@ impl<'u> Uses<'u> {
     }
 }
 
+/// The ends of variables and temporaries, and the assignments, that are evaluated at compile
+/// time, each with the types of the values that may still be there and the place in the source.
+pub(super) fn held_at_ends(
+    cx: &mut Cx<'_>,
+    out: &BodyTypes,
+    flow: &Flow,
+) -> Vec<(Place, Vec<Ty>, Span)> {
+    if flow.evaluated.is_empty() {
+        return Vec::new();
+    }
+    let mut c = Check::new(cx, out, flow);
+    let uses = c.find_paths();
+    let states = c.states(&uses);
+    let mut found = Vec::new();
+    for &Point(i) in &flow.evaluated {
+        let node = &flow.nodes[i as usize];
+        let (Event::End(place) | Event::Drop(place)) = &node.event else {
+            continue;
+        };
+        let (Some(state), Some((path, rest))) = (&states[i as usize], c.find(place)) else {
+            continue;
+        };
+        let mut held = Vec::new();
+        match rest.is_empty() {
+            true => c.held(path, state, &mut held),
+            // It is behind a pointer.
+            false => held.push(place.ty()),
+        }
+        found.push((place.clone(), held, node.span));
+    }
+    found
+}
+
 /// The errors of the body, in the order of their places.
 pub(super) fn check(cx: &mut Cx<'_>, out: &BodyTypes, flow: &Flow) -> Vec<RustError> {
-    let mut c = Check {
-        cx,
-        out,
-        flow,
-        paths: Vec::new(),
-        variables: HashMap::default(),
-        errors: Vec::new(),
-    };
-    let (list, ends) = (Vec::new(), Vec::with_capacity(flow.nodes.len()));
-    let mut uses = Uses { list, ends };
-    for node in &flow.nodes {
-        c.uses(&node.event, &mut uses.list);
-        uses.ends.push(uses.list.len() as u32);
-    }
-    for (place, access) in &uses.list {
-        if matches!(access, Access::Move | Access::Assign | Access::Init) {
-            c.path_of(place);
-        }
-    }
-    for node in &flow.nodes {
-        if let Event::Declare(id) = node.event {
-            c.path_of(&Place::new(Root::Local(id), out.locals[id.0 as usize].ty));
-        }
-    }
+    let mut c = Check::new(cx, out, flow);
+    let uses = c.find_paths();
     let states = c.states(&uses);
     for (i, state) in states.iter().enumerate() {
         // Nothing leads to a point without a state.
@@ -179,6 +194,42 @@ pub(super) fn check(cx: &mut Cx<'_>, out: &BodyTypes, flow: &Flow) -> Vec<RustEr
     }
     c.errors.sort_by_key(|e| e.span);
     c.errors
+}
+
+impl<'u, 'a> Check<'u, 'a> {
+    fn new(cx: &'u mut Cx<'a>, out: &'u BodyTypes, flow: &'u Flow) -> Self {
+        Self {
+            cx,
+            out,
+            flow,
+            paths: Vec::new(),
+            variables: HashMap::default(),
+            errors: Vec::new(),
+        }
+    }
+
+    /// The uses that the body makes, for which there are paths then.
+    fn find_paths(&mut self) -> Uses<'u> {
+        let flow = self.flow;
+        let (list, ends) = (Vec::new(), Vec::with_capacity(flow.nodes.len()));
+        let mut uses = Uses { list, ends };
+        for node in &flow.nodes {
+            self.uses(&node.event, &mut uses.list);
+            uses.ends.push(uses.list.len() as u32);
+        }
+        for (place, access) in &uses.list {
+            if matches!(access, Access::Move | Access::Assign | Access::Init) {
+                self.path_of(place);
+            }
+        }
+        for node in &flow.nodes {
+            if let Event::Declare(id) = node.event {
+                let ty = self.out.locals[id.0 as usize].ty;
+                self.path_of(&Place::new(Root::Local(id), ty));
+            }
+        }
+        uses
+    }
 }
 
 impl Check<'_, '_> {
@@ -258,14 +309,14 @@ impl Check<'_, '_> {
 
     /// Makes a path of the part of a variable that `place` is, or is in.
     fn path_of(&mut self, place: &Place) {
-        let Root::Local(id) = place.root else {
+        let (Root::Local(_) | Root::Slot(_)) = place.root else {
             return;
         };
-        let mut path = match self.variables.get(&id) {
+        let mut path = match self.variables.get(&place.root) {
             Some(path) => *path,
             None => {
                 let path = self.new_path(place, 0);
-                self.variables.insert(id, path);
+                self.variables.insert(place.root, path);
                 path
             }
         };
@@ -282,10 +333,7 @@ impl Check<'_, '_> {
 
     /// The longest path that `place` is in, and the steps from there to the place.
     fn find<'p>(&self, place: &'p Place) -> Option<(Path, &'p [(Step, Typed)])> {
-        let Root::Local(id) = place.root else {
-            return None;
-        };
-        let mut path = *self.variables.get(&id)?;
+        let mut path = *self.variables.get(&place.root)?;
         for n in 0..self.own_steps(place) {
             match self.part_of(path, &place.steps[n].0) {
                 Some(part) => path = part,
@@ -328,12 +376,14 @@ impl Check<'_, '_> {
                 moved: empty.clone(),
                 unset: empty.clone(),
                 set: set.clone(),
+                held: set.clone(),
             });
         }
         states[0] = Some(State {
             moved: empty.clone(),
             unset: empty.clone(),
-            set: empty,
+            set: empty.clone(),
+            held: empty,
         });
         let mut open: Vec<u32> = (0..count as u32).rev().collect();
         let mut waits = alloc::vec![true; count];
@@ -343,16 +393,20 @@ impl Check<'_, '_> {
                 continue;
             };
             if let Event::Declare(id) = self.flow.nodes[i as usize].event
-                && let Some(&path) = self.variables.get(&id)
+                && let Some(&path) = self.variables.get(&Root::Local(id))
             {
                 self.with_parts(path, &mut |p| {
                     state.moved.put(p, false);
                     state.unset.put(p, true);
                     state.set.put(p, false);
+                    state.held.put(p, false);
                 });
             }
             for (place, access) in uses.at(i as usize) {
                 self.apply(place, *access, &mut state);
+            }
+            if let Some(path) = self.emptied_at(i) {
+                self.with_parts(path, &mut |p| state.held.put(p, false));
             }
             for &n in &next[i as usize] {
                 let changed = match &mut states[n as usize] {
@@ -368,6 +422,67 @@ impl Check<'_, '_> {
             }
         }
         states
+    }
+
+    /// The path that has nothing to drop after the point `i`.
+    fn emptied_at(&self, i: u32) -> Option<Path> {
+        let place = match &self.flow.nodes[i as usize].event {
+            Event::End(place) => place,
+            Event::Use(place, _) if self.flow.empty.contains(&Point(i)) => place,
+            _ => return None,
+        };
+        let found = self.find(place).filter(|(_, rest)| rest.is_empty());
+        found.map(|(path, _)| path)
+    }
+
+    /// Adds the types of the values that may still be in `path` to `out`.
+    fn held(&mut self, path: Path, state: &State, out: &mut Vec<Ty>) {
+        let PathInfo { place, parts } = &self.paths[path.0 as usize];
+        let (ty, parts) = (place.ty(), parts.clone());
+        let of_variant = match place.steps.last() {
+            Some((Step::Variant(v), _)) => Some(*v),
+            _ => None,
+        };
+        if parts.is_empty() || has_destructor(self.cx, ty) {
+            out.extend(state.held.has(path).then_some(ty));
+            return;
+        }
+        for (_, part) in &parts {
+            self.held(*part, state, out);
+        }
+        if state.held.has(path) {
+            // Those that never move alone.
+            let has_path = |i: usize| parts.iter().any(|p| p.0 == Step::Field(i as u32));
+            let fields = self.fields_of(ty, of_variant).into_iter().enumerate();
+            out.extend(fields.filter(|(i, _)| !has_path(*i)).map(|(_, ty)| ty));
+        }
+    }
+
+    /// The types of the fields of a tuple, a struct, or this variant of an enum. The memory of a
+    /// box counts as well, and so do the elements of an array.
+    fn fields_of(&mut self, ty: Ty, variant: Option<u32>) -> Vec<Ty> {
+        match self.cx.kind(ty) {
+            TyKind::Tuple(types) => types.to_vec(),
+            TyKind::Adt(id, _) if Some(id) == self.cx.lang.boxed.map(AdtId::Generic) => {
+                alloc::vec![ty]
+            }
+            TyKind::Adt(id, args) => {
+                let Ok(info) = self.cx.sema.adt_info(id) else {
+                    return Vec::new();
+                };
+                let variant = match (info.kind, variant) {
+                    (AdtKind::Struct, _) => 0,
+                    (AdtKind::Enum, Some(v)) => v as usize,
+                    // Its variants have paths of their own.
+                    _ => return Vec::new(),
+                };
+                let fields = info.variants[variant].fields.iter();
+                let fields = fields.map(|f| self.cx.sema.tys.subst(f.ty, &args));
+                fields.collect()
+            }
+            TyKind::Array(elem, _) => alloc::vec![elem],
+            _ => Vec::new(),
+        }
     }
 
     /// What a use changes.
@@ -389,6 +504,7 @@ impl Check<'_, '_> {
         }
         self.with_parts(path, &mut |p| {
             state.moved.put(p, is_move);
+            state.held.put(p, !is_move);
             if !is_move {
                 state.unset.put(p, false);
                 state.set.put(p, true);

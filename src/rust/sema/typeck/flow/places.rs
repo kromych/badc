@@ -88,6 +88,10 @@ impl Builder<'_, '_> {
         if !self.is_overloaded(ty) {
             return self.deref_step(place);
         }
+        self.calls_trait(span, |s| {
+            let ty = s.cx.show(ty);
+            alloc::format!("cannot perform non-const deref coercion on `{ty}`")
+        });
         let target = self.target(ty);
         let by = Overloaded::Deref(ty);
         let mutable = mutable && by.has_mutable(self.cx);
@@ -217,6 +221,7 @@ impl Builder<'_, '_> {
                 }
                 // `*Index::index(&base, index)`, or the same with `&mut` (Reference,
                 // `expr.array.index.trait`). It borrows before it evaluates the index.
+                self.calls_trait(e.span, |_| "cannot call non-const operator".into());
                 let by = Overloaded::Index(place.ty());
                 let mutable = mutable && by.has_mutable(self.cx);
                 let receiver = self.borrowed(place, mutable, base.span);
@@ -452,6 +457,7 @@ impl Builder<'_, '_> {
                 let is_dropped = self.is_on() && self.borrows.is_dropped(to.ty);
                 if is_dropped {
                     self.event(Event::Drop(place.clone()), span);
+                    self.drops_at(self.at);
                 }
                 self.used(place, Access::Assign, span);
                 if is_dropped {

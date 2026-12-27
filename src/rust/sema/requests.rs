@@ -1,6 +1,6 @@
 //! The functions that the program needs, and the order in which their bodies are lowered.
 
-use super::constant::Queries;
+use super::constant::{Now, Queries};
 use super::reach::{Reached, Roots};
 use super::typeck::defs::Res;
 use super::typeck::instance::FnSource;
@@ -142,9 +142,9 @@ impl Sema {
 
     /// Runs `f`, whose functions the program needs, even if a constant is being evaluated.
     pub(super) fn for_program<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        let outer = self.constants.evaluate(false);
+        let outer = self.constants.switch(Now::Program);
         let r = f(self);
-        self.constants.evaluate(outer);
+        self.constants.switch(outer);
         r
     }
 

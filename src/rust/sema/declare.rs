@@ -7,7 +7,7 @@ use super::generics::{GenericFnId, GenericFnTemplate};
 use super::resolve::{attr_str, has_attr};
 use super::scope::ValueName;
 use super::testing::TestCase;
-use super::typeck::defs::{Def, Res};
+use super::typeck::defs::{Def, DefId, Res};
 use super::typeck::instance::FnSource;
 use super::typeck::ty::{AdtId, Arg, Args, TraitRef};
 use super::*;
@@ -184,7 +184,12 @@ impl Sema {
         let Some(FnSource::Item(def, _)) = self.defs.instances.sources.get(&id) else {
             return false;
         };
-        self.library_name(module, name) == Some(ValueName::Fn(self.def(*def)))
+        self.is_library_item(*def, module, name)
+    }
+
+    /// Whether `def` is the function `name` of the module `module` of the library.
+    pub(crate) fn is_library_item(&self, def: DefId, module: &str, name: &str) -> bool {
+        self.library_name(module, name) == Some(ValueName::Fn(self.def(def)))
     }
 
     fn instantiate_roots(&mut self) -> Res<()> {

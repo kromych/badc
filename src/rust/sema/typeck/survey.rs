@@ -36,9 +36,17 @@ impl Sema {
         errors.extend(self.check_inherent_overlaps(is_other));
         errors.extend(self.check_bounds_of_declarations(|_, _| true));
         self.show("DECL", "", errors);
+        let lists_functions = std::env::var("BADC_RUST_SURVEY").is_ok_and(|v| v == "functions");
         for (def, _) in self.all_bodies() {
             let name = self.item_name(def).0;
             let id = self.def_id(def);
+            if lists_functions {
+                if let Some(f) = self.fn_decl(def) {
+                    let kind = if f.is_const { "const" } else { "plain" };
+                    std::eprintln!("survey: {kind} fn {}", self.path_of(id));
+                }
+                continue;
+            }
             let start = std::time::Instant::now();
             let checked = catch_unwind(AssertUnwindSafe(|| self.body_types(id).map(|_| ())));
             let time = start.elapsed().as_micros();

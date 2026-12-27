@@ -211,7 +211,7 @@ impl Promoter<'_, '_, '_> {
 
     /// Whether dropping the value of `e` does something. That of `None` does nothing, whatever
     /// the type of its field is.
-    fn drops(&mut self, e: &Expr) -> bool {
+    pub fn drops(&mut self, e: &Expr) -> bool {
         let ty = self.ty(e);
         if !self.borrows.is_dropped(ty) {
             return false;

@@ -165,6 +165,7 @@ pub(super) fn check(cx: &mut Cx<'_>, out: &BodyTypes, decl: &BodyDecl<'_>) -> Re
         before = core::mem::take(&mut borrows.schemes);
     };
     borrows.check_hidden();
+    borrows.check_evaluated(&flow);
     let points = 0..flow.nodes.len() as u32;
     let _ = borrows.solve(&flow, points);
     borrows.errors.sort_by_key(|e| e.span.start());

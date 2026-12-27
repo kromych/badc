@@ -1548,7 +1548,7 @@ impl<'a> Parser<'a> {
             kind: ExprKind::Match {
                 attrs,
                 scrutinee: Box::new(scrutinee),
-                arms,
+                arms: arms.into(),
             },
             span: start.merge(end),
         })

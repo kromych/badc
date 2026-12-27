@@ -9,6 +9,7 @@ use super::super::defs::Res;
 use super::super::expr::takes_apart;
 use super::super::extend::FinalBorrows;
 use super::super::ty::{Const, TyKind};
+use super::constness::Evaluated;
 use super::control::{Decided, Dest, To};
 use super::scopes::Kind;
 use super::*;
@@ -113,9 +114,10 @@ impl Builder<'_, '_> {
                 let mut borrows = FinalBorrows::new(&mut *self.cx, out, Vec::new());
                 borrows.block(block)?;
                 self.extend_block_forever(block);
-                let outer = core::mem::replace(&mut self.in_constant, true);
+                let outer = (self.in_constant, self.evaluated);
+                (self.in_constant, self.evaluated) = (true, Some(Evaluated::Constant));
                 let value = self.block(block, To::Type(self.ty(e)))?;
-                self.in_constant = outer;
+                (self.in_constant, self.evaluated) = outer;
                 Ok(value)
             }
             ExprKind::Block {
@@ -215,6 +217,9 @@ impl Builder<'_, '_> {
             }
             ExprKind::Try(x) => {
                 let value = self.consume(x)?;
+                self.calls_trait(e.span, |s| {
+                    format!("`?` is not allowed on `{}`", s.cx.show(value.of.ty))
+                });
                 let (output, residual) = self.branched(value, e.span);
                 self.in_flight.push(output);
                 let failure = self.fails_with(residual, e.span);
@@ -237,6 +242,10 @@ impl Builder<'_, '_> {
                 }
             },
             ExprKind::Binary { op, lhs, rhs } => {
+                if op.is_comparison() && self.is_address(self.ty(lhs)) {
+                    let message = "pointers cannot be reliably compared during const eval";
+                    self.not_evaluated(e.span, |_| message.into());
+                }
                 if self.is_builtin_op(lhs, rhs) || !op.is_comparison() {
                     let values = self.operands([&**lhs, rhs], |_, _| None)?;
                     return Ok(self.operated(e, &values));
@@ -278,11 +287,16 @@ impl Builder<'_, '_> {
                 self.in_flight.push(value);
                 self.assign(lhs, Some(value), e.span)?;
                 self.in_flight.pop();
+                self.has_value_of(rhs);
                 Ok(self.unit())
             }
             ExprKind::Cast { expr, ty } => {
                 let value = self.consume(expr)?;
                 let of = self.ty(e);
+                if self.is_address(value.of.ty) && matches!(self.cx.kind(of), TyKind::Int(_)) {
+                    let message = "pointers cannot be cast to integers during const eval";
+                    self.not_evaluated(e.span, |_| message.into());
+                }
                 let to = self.written(ty, of);
                 self.cast(value, to, e.span);
                 Ok(self.made(to))
@@ -346,6 +360,7 @@ impl Builder<'_, '_> {
                 Ok(())
             }),
             ExprKind::Async(a) => {
+                self.not_constant(e.span, |_| "`async` blocks are not allowed".into());
                 let (is_move, owns_params) = match a.of {
                     AsyncOf::Block { is_move } => (is_move, false),
                     AsyncOf::Fn => (true, true),
@@ -373,6 +388,7 @@ impl Builder<'_, '_> {
             }
             ExprKind::InlineAsm(a) => {
                 self.needs_unsafe("use of inline assembly", e.span);
+                self.not_constant(e.span, |_| "inline assembly is not allowed".into());
                 self.asm(&a.operands)?;
                 Ok(self.unit())
             }

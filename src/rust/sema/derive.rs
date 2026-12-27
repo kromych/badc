@@ -177,7 +177,7 @@ fn match_on(scrutinee: Expr, arms: Vec<MatchArm>) -> ExprKind {
     ExprKind::Match {
         attrs: ThinVec::new(),
         scrutinee: Box::new(scrutinee),
-        arms,
+        arms: arms.into(),
     }
 }
 
@@ -872,7 +872,8 @@ fn chain_cmp_pairs(pairs: Vec<(Expr, Expr)>, is_partial: bool) -> Expr {
                         body: path_expr(&["$ord"]),
                         span: D,
                     },
-                ],
+                ]
+                .into(),
             },
             span: D,
         };

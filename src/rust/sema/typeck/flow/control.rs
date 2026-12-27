@@ -142,6 +142,7 @@ impl Builder<'_, '_> {
                     self.enter(Kind::Temporaries);
                     let value = self.consume(expr)?;
                     self.discard(value);
+                    self.drops_value(value, expr);
                     self.leave();
                 }
                 StmtKind::Let(l) => self.let_statement(l)?,
@@ -223,6 +224,9 @@ impl Builder<'_, '_> {
             self.at = self.after(tested);
         }
         self.bind_until(until, &l.pat, &place, init.span)?;
+        if matches!(l.pat.kind, PatKind::Ident { subpat: None, .. }) {
+            self.has_value_of(init);
+        }
         if !l.is_super {
             self.leave();
         }
@@ -453,6 +457,9 @@ impl Builder<'_, '_> {
         // The temporaries of the iterator expression live as long as the loop.
         self.enter(Kind::Temporaries);
         let iter = self.consume(&f.iter)?;
+        self.calls_trait(f.iter.span, |s| {
+            alloc::format!("cannot use `for` loop on `{}`", s.cx.show(iter.of.ty))
+        });
         let item = self.out.pats.get(&pat_key(&f.pat)).copied();
         let item = item.unwrap_or(self.cx.sema.tys.error);
         let iterator = self.iterator(iter, f.iter.span);

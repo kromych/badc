@@ -11,6 +11,7 @@ use super::super::capture::taken;
 use super::super::defs::{Def, DefId, Res};
 use super::super::extend::FinalBorrows;
 use super::super::ty::*;
+use super::constness::Evaluated;
 use super::control::{Dest, Exit, Return, To, Try};
 use super::scopes::{Kind, Scopes};
 use super::values::{Guard, Guarded, Until};
@@ -37,6 +38,10 @@ pub(in super::super) struct Builder<'u, 'a> {
     pub(super) is_unsafe: bool,
     /// Whether this is the value of a constant, a static, or a constant block.
     pub(super) in_constant: bool,
+    /// What the code is a part of, if that is evaluated at compile time.
+    pub(super) evaluated: Option<Evaluated>,
+    /// The variables there that got a value without anything to drop last.
+    pub(super) plain: Vec<LocalId>,
     /// The places that `&raw` takes, with the unions that have them. They are not used.
     pub(super) raw_places: Vec<Key>,
     /// Whether the place is the target of an assignment, which can be a field of a union.
@@ -95,6 +100,7 @@ pub(in super::super) fn build<'u, 'a>(
     out: &'u BodyTypes,
     decl: &BodyDecl<'_>,
 ) -> Res<(Flow, Borrows<'u, 'a>)> {
+    let evaluated = Evaluated::of(borrows.cx, decl);
     let mut b = Builder {
         borrows,
         out,
@@ -111,6 +117,8 @@ pub(in super::super) fn build<'u, 'a>(
         first_local: 0,
         is_unsafe: decl.sig.call.is_unsafe,
         in_constant: matches!(decl.body, Body::Value(_)),
+        evaluated,
+        plain: Vec::new(),
         raw_places: Vec::new(),
         is_target: false,
         is_raw: false,

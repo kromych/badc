@@ -396,6 +396,13 @@ impl Machine<'_> {
         if let Some(Base::Vtable(id)) = at.base {
             return self.vtable_word(id, at.offset, len, span);
         }
+        // Reference, `const-eval.const-expr.path-static`.
+        if let Some(Base::Global(id)) = at.base
+            && !self.sema.constants.is_of_static()
+            && self.can_change(id)
+        {
+            return self.fail(span, "constant accesses mutable global memory");
+        }
         let (memory, start) = self.find(at, len, span)?;
         Ok(self.memory.get(memory).image.part(start, len))
     }
@@ -410,6 +417,13 @@ impl Machine<'_> {
         let (memory, start) = self.find(at, value.len(), span)?;
         self.memory.get_mut(memory).image.put(start, value);
         Ok(())
+    }
+
+    /// Whether the static `id` can change while the program runs.
+    fn can_change(&self, id: GlobalId) -> bool {
+        let global = &self.sema.globals[id.0 as usize];
+        let has_cell = || self.sema.types.has_interior_mutability(global.ty);
+        self.sema.is_static(id) && (global.is_mut || has_cell())
     }
 
     /// The memory of a static with its first value.

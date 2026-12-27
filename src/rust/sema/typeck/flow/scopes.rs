@@ -105,6 +105,7 @@ impl Builder<'_, '_> {
     fn end(&mut self, slot: Place) {
         let span = self.flow.nodes[self.at.0 as usize].span;
         self.event(Event::End(slot), span);
+        self.drops_at(self.at);
     }
 
     /// Leaves the scopes from the number `depth` on and goes on at `to`. All ways out of a scope
@@ -122,6 +123,7 @@ impl Builder<'_, '_> {
                 let slot = self.scopes.list[i].slots[k].clone();
                 let before = self.point();
                 self.flow.nodes[before.0 as usize].event = Event::End(slot);
+                self.drops_at(before);
                 self.edge(before, at);
                 at = before;
             }

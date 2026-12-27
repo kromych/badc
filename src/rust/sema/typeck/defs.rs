@@ -1008,20 +1008,26 @@ impl Sema {
         found.contains(&tid)
     }
 
-    /// The error for a trait that needs itself, at the bound that leads back to it.
-    pub(super) fn super_cycle(&self, tid: TraitId) -> RustError {
+    /// The bound of the trait that leads back to it, also for other arguments.
+    fn bound_to_itself(&self, tid: TraitId) -> Option<Span> {
         let info = &self.traits[tid.0 as usize];
-        let leads_back = info.decl.self_bounds().find_map(|(_, bound)| match bound {
+        info.decl.self_bounds().find_map(|(_, bound)| match bound {
             Bound::Trait(b) => {
                 let id = self.resolve_trait_path(&b.path, info.mod_id)?;
                 let supers = self.collect_supertraits(id);
                 supers.contains(&tid).then_some(b.span)
             }
             _ => None,
-        });
-        let name = &info.decl.name;
+        })
+    }
+
+    /// The error for a trait that needs itself.
+    pub(super) fn super_cycle(&self, tid: TraitId) -> RustError {
+        let decl = &self.traits[tid.0 as usize].decl;
+        let name = &decl.name;
         let message = alloc::format!("cycle detected when computing the super clauses of `{name}`");
-        RustError::new(Phase::Sema, leads_back.unwrap_or(info.decl.span), message)
+        let span = self.bound_to_itself(tid).unwrap_or(decl.span);
+        RustError::new(Phase::Sema, span, message)
     }
 
     pub(crate) fn trait_info(&mut self, tid: TraitId) -> Res<Rc<TraitInfo>> {
@@ -1032,6 +1038,9 @@ impl Sema {
             |s| {
                 let tpl = &s.traits[tid.0 as usize];
                 let (mod_id, decl) = (tpl.mod_id, Rc::clone(&tpl.decl));
+                if s.bound_to_itself(tid).is_some() {
+                    return Err(s.super_cycle(tid));
+                }
                 if s.implies_itself(tid) {
                     let message = alloc::format!(
                         "cycle detected when computing the implied clauses of `{}`",

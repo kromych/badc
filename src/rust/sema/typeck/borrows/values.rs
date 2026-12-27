@@ -376,7 +376,8 @@ impl Borrows<'_, '_> {
     /// The type of what the body gives.
     pub(in super::super) fn result_of(&mut self, decl: &BodyDecl<'_>) -> Typed {
         let Some(of) = self.declared.clone() else {
-            return decl.sig.ret.into();
+            // The value of a constant in a type.
+            return self.constant(decl.sig.ret);
         };
         let (args, given) = (Rc::clone(&self.own_args), self.own.clone());
         let live = self.instance(&of.output, &args, &given);

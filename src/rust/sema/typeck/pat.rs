@@ -22,6 +22,8 @@ pub(super) struct Binding {
     local: LocalId,
     /// The patterns that name the variable, one in each alternative.
     keys: Vec<Key>,
+    /// Whether they say `ref` and `mut`.
+    written: (bool, bool),
 }
 
 pub(super) type Bindings = Vec<Binding>;
@@ -141,6 +143,9 @@ impl Checker<'_> {
             return self.bound_twice(name);
         }
         let id = self.bind_name(name, bound, key, out);
+        if let Some(b) = out.last_mut() {
+            b.written = (by_ref, is_mut);
+        }
         self.out.locals[id.0 as usize].is_mut = is_mut && !by_ref;
         Ok(())
     }
@@ -384,6 +389,14 @@ impl Checker<'_> {
                         let Some(same) = first.iter_mut().find(|x| x.name == b.name) else {
                             continue;
                         };
+                        if same.written != b.written {
+                            self.span = self.out.locals[b.local.0 as usize].span;
+                            let name = names::written(&b.name);
+                            return self.err(alloc::format!(
+                                "variable `{name}` is bound inconsistently across alternatives \
+                                 separated by `|`"
+                            ));
+                        }
                         let of = |s: &Self, id: LocalId| s.out.locals[id.0 as usize].ty;
                         let (known, new) = (of(self, same.local), of(self, b.local));
                         self.equate(known, new)?;
@@ -413,6 +426,7 @@ impl Checker<'_> {
             name: String::from(name),
             local: id,
             keys: alloc::vec![key],
+            written: (false, false),
         });
         id
     }

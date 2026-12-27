@@ -81,6 +81,15 @@ pub(crate) struct Obligation {
     pub depth: u32,
     /// The open variables that decide whether another attempt can get further.
     stalled: Vec<OpenVar>,
+    above: Option<Rc<Above>>,
+}
+
+/// The goals that led to an obligation, the nearest first, each in the form that it had when the
+/// work on it began.
+#[derive(Debug)]
+struct Above {
+    form: Pred,
+    above: Option<Rc<Above>>,
 }
 
 #[derive(Debug, Clone)]
@@ -209,6 +218,8 @@ pub(crate) struct Cx<'a> {
     /// The types for which it is being found out where the lifetimes are that they bind.
     pub(super) placing: Vec<Ty>,
     pub(super) holds_cache: HashMap<TraitRef, Holds>,
+    /// The types of projections that do not depend on the context.
+    projections: HashMap<Exact<Ty>, Ty>,
     bounds_cache: HashMap<Exact<Ty>, Rc<[Pred]>>,
     /// The error for something that nests deeper than the crate allows. No answer counts then.
     overflow: Option<RustError>,
@@ -310,6 +321,7 @@ impl<'a> Cx<'a> {
             normalizing: Vec::new(),
             placing: Vec::new(),
             holds_cache: HashMap::default(),
+            projections: HashMap::default(),
             bounds_cache: HashMap::default(),
             overflow: None,
             depth: 0,
@@ -339,6 +351,7 @@ impl<'a> Cx<'a> {
             *p = cx.infer.resolve_pred(&mut cx.sema.tys, &normal);
         }
         cx.holds_cache.clear();
+        cx.projections.clear();
         cx.bounds_cache.clear();
         cx.env = env.into();
         cx.pending.clear();
@@ -528,6 +541,7 @@ impl<'a> Cx<'a> {
                 span,
                 depth,
                 stalled: Vec::new(),
+                above: None,
             }),
         }
     }
@@ -708,6 +722,18 @@ impl<'a> Cx<'a> {
 
     /// The bound among `bounds` that makes `tr` hold, if one can.
     fn select_bound(&mut self, bounds: &[Pred], tr: &TraitRef) -> Option<Answer<Selection>> {
+        let args = self.infer.resolve_args(&mut self.sema.tys, &tr.args);
+        if !self.sema.tys.args_have(&args, HAS_VAR) {
+            // The arguments of the others can need this bound to be normalized.
+            let is_same = |b: &&TraitRef| b.trait_id == tr.trait_id && b.args[..] == args[..];
+            let mut traits = bounds.iter().filter_map(|p| match p {
+                Pred::Trait(b) => Some(b),
+                _ => None,
+            });
+            if let Some(b) = traits.find(is_same) {
+                return Some(Answer::Yes(Selection::Bound(b.clone())));
+            }
+        }
         // Bounds are equal if they are after the normalization of their arguments.
         let mut found: Vec<TraitRef> = Vec::new();
         for p in bounds {
@@ -1012,7 +1038,8 @@ impl<'a> Cx<'a> {
     }
 
     pub(super) fn unsatisfied(&mut self, tr: &TraitRef) -> RustError {
-        let msg = self.unmet(&Pred::Trait(tr.clone()));
+        let (goal, is_held) = self.unmet_part(Pred::Trait(tr.clone()));
+        let msg = self.unmet(&goal, is_held);
         RustError::new(Phase::Sema, self.span, msg)
     }
 
@@ -1051,10 +1078,10 @@ impl<'a> Cx<'a> {
     }
 
     /// The message for a bound that does not hold.
-    fn unmet(&mut self, p: &Pred) -> String {
+    fn unmet(&mut self, p: &Pred, is_held: bool) -> String {
         let p = self.infer.resolve_pred(&mut self.sema.tys, p);
-        let (tr, is_held) = match &p {
-            Pred::Trait(tr) => self.unmet_part(tr.clone()),
+        let tr = match &p {
+            Pred::Trait(tr) => tr.clone(),
             Pred::Proj(..) => {
                 return alloc::format!("type mismatch resolving `{}`", self.show_pred(&p));
             }
@@ -1090,45 +1117,46 @@ impl<'a> Cx<'a> {
         text
     }
 
-    /// The innermost part of the type of `tr` for which the auto trait does not hold. For a
-    /// future it is what the innermost one holds, and the second result is true.
-    fn unmet_part(&mut self, mut tr: TraitRef) -> (TraitRef, bool) {
+    /// The innermost goal that `goal` needs and that does not hold. If that is an auto trait of a
+    /// future, it is about what the innermost one holds, and the second result is true.
+    fn unmet_part(&mut self, mut goal: Pred) -> (Pred, bool) {
         let mut held = None;
         let limit = self.limit();
         for _ in (0..).take_while(|&depth| limit.allows(depth)) {
-            if !self.is_auto(&tr) {
+            let Pred::Trait(tr) = &goal else {
                 break;
-            }
-            let parts = match self.select(&tr, 0) {
+            };
+            let parts = match self.select(tr, 0) {
                 Answer::Yes(Selection::Builtin(parts)) => parts,
-                Answer::Yes(Selection::Impl(idx)) => match self.match_impl(idx, &tr) {
+                Answer::Yes(Selection::Impl(idx)) => match self.match_impl(idx, tr) {
                     Some(args) => self.impl_bounds(idx, &args),
                     None => break,
                 },
                 _ => break,
             };
-            let unmet = parts.into_iter().find_map(|p| match p {
-                Pred::Trait(t) if self.trait_holds(&t, 0) == Holds::No => Some(t),
-                _ => None,
-            });
+            let mut unmet = None;
+            for p in parts {
+                if self.holds(&p, 0) == Holds::No {
+                    unmet = Some(self.infer.resolve_pred(&mut self.sema.tys, &p));
+                    break;
+                }
+                // It can tell types that the others are about.
+                if !matches!(p, Pred::Trait(_)) {
+                    self.advance_all(&p, 0);
+                }
+            }
             let Some(part) = unmet else {
                 break;
             };
             let of_future = matches!(self.kind(tr.self_ty()), TyKind::Coroutine(..));
-            tr = TraitRef {
-                args: self
-                    .infer
-                    .resolve_args(&mut self.sema.tys, &part.args)
-                    .into(),
-                ..part
-            };
+            goal = part;
             if of_future {
-                held = Some(tr.clone());
+                held = Some(goal.clone());
             }
         }
         match held {
-            Some(tr) => (tr, true),
-            None => (tr, false),
+            Some(goal) => (goal, true),
+            None => (goal, false),
         }
     }
 
@@ -2177,9 +2205,13 @@ impl<'a> Cx<'a> {
             _ => return ty,
         }
         let key = self.resolve(ty);
+        if let Some(&to) = self.projections.get(&Exact(key)) {
+            return to;
+        }
         if let Some(t) = self.infer.projected(key) {
             return self.shallow(t);
         }
+        let before = (self.pending.len(), self.sized.len());
         let to = match self.project(ty, depth) {
             Projected::Ty(t) => t,
             Projected::Rigid | Projected::No => return ty,
@@ -2189,8 +2221,42 @@ impl<'a> Cx<'a> {
                 var
             }
         };
+        let known = self.resolve(to);
+        if self.is_settled(key, known, before, depth) {
+            self.projections.insert(Exact(key), known);
+            return known;
+        }
         self.infer.set_projected(key, to);
         to
+    }
+
+    /// Whether the projection `from` is the type `to` in every context: neither has variables,
+    /// and the obligations from the given numbers on, which are those of the impl, hold. They are
+    /// done then.
+    fn is_settled(&mut self, from: Ty, to: Ty, first: (usize, usize), depth: u32) -> bool {
+        let tys = &self.sema.tys;
+        // The captures of the closures in the body that is checked are not known yet.
+        let can_change = match self.closures.is_empty() {
+            true => HAS_VAR,
+            false => HAS_VAR | HAS_LOCAL,
+        };
+        if tys.has(from, can_change) || tys.has(to, can_change) || self.overflow.is_some() {
+            return false;
+        }
+        let outer = core::mem::replace(&mut self.reached, usize::MAX);
+        let goals = self.pending[first.0..].iter().map(|o| o.pred.clone());
+        let goals: Vec<Pred> = goals.collect();
+        let sized: Vec<Ty> = self.sized[first.1..].iter().map(|(t, _)| *t).collect();
+        let hold = sized.iter().all(|&t| !self.is_unsized(t))
+            && goals.iter().all(|p| self.holds(p, depth + 1) == Holds::Yes);
+        // An answer can rely on a goal that is being evaluated.
+        let is_settled = hold && self.reached == usize::MAX;
+        self.reached = self.reached.min(outer);
+        if is_settled {
+            self.pending.truncate(first.0);
+            self.sized.truncate(first.1);
+        }
+        is_settled
     }
 
     /// Whether the normalized type has a projection that no impl and no bound gives a type.
@@ -2319,7 +2385,11 @@ impl<'a> Cx<'a> {
     pub fn solve(&mut self) -> Res<()> {
         for _ in 0..512 {
             let mut progress = false;
-            for o in core::mem::take(&mut self.pending) {
+            // What a goal needs comes before the goals after it, so that endless nesting reaches
+            // the recursion limit first.
+            let mut open = core::mem::take(&mut self.pending);
+            open.reverse();
+            while let Some(o) = open.pop() {
                 self.no_overflow()?;
                 if !o.stalled.is_empty() && !o.stalled.iter().any(|&v| self.infer.is_known(v)) {
                     self.pending.push(o);
@@ -2327,16 +2397,8 @@ impl<'a> Cx<'a> {
                 }
                 let before = self.pending.len();
                 let outer = core::mem::replace(&mut self.span, o.span);
-                let answer = match &o.pred {
-                    p if self.is_too_deep(p, o.depth) => Answer::Maybe,
-                    // The parts of a type can contain the type again.
-                    Pred::Trait(tr) if self.is_auto(tr) => match self.trait_holds(tr, 0) {
-                        Holds::Yes => Answer::Yes(Vec::new()),
-                        Holds::Maybe => Answer::Maybe,
-                        Holds::No => Answer::No,
-                    },
-                    _ => self.advance(&o.pred, o.depth),
-                };
+                let pred = self.infer.resolve_pred(&mut self.sema.tys, &o.pred);
+                let (answer, form) = self.work_on(&pred, &o);
                 self.span = outer;
                 self.no_overflow()?;
                 match answer {
@@ -2348,17 +2410,27 @@ impl<'a> Cx<'a> {
                             // What the closure does with its captures decides.
                             self.waiting.push(o.clone());
                         }
-                        for n in &mut self.pending[before..] {
-                            n.depth = n.depth.max(o.depth + 1);
-                            n.span = o.span;
-                        }
                         for pred in nested {
                             self.require_at(pred, o.span, o.depth + 1);
+                        }
+                        let above = match form {
+                            Some(form) => Some(Rc::new(Above {
+                                form,
+                                above: o.above,
+                            })),
+                            None => o.above,
+                        };
+                        for n in self.pending.drain(before..).rev() {
+                            open.push(Obligation {
+                                depth: n.depth.max(o.depth + 1),
+                                span: o.span,
+                                above: above.clone(),
+                                ..n
+                            });
                         }
                     }
                     Answer::Maybe => {
                         self.pending.truncate(before);
-                        let pred = self.infer.resolve_pred(&mut self.sema.tys, &o.pred);
                         let stalled = self.stalled_on(&pred);
                         match pred.has(&self.sema.tys, HAS_VAR) {
                             true => self.pending.push(Obligation { stalled, ..o }),
@@ -2366,10 +2438,11 @@ impl<'a> Cx<'a> {
                         }
                     }
                     Answer::No => {
-                        if let Some(e) = self.unmet_kind(&o.pred, o.span) {
+                        let (pred, is_held) = self.unmet_part(pred);
+                        if let Some(e) = self.unmet_kind(&pred, o.span) {
                             return Err(e);
                         }
-                        let msg = self.unmet(&o.pred);
+                        let msg = self.unmet(&pred, is_held);
                         return Err(RustError::new(Phase::Sema, o.span, msg));
                     }
                 }
@@ -2380,6 +2453,39 @@ impl<'a> Cx<'a> {
         }
         let msg = "overflow evaluating the bounds of the body";
         Err(RustError::new(Phase::Sema, self.span, msg))
+    }
+
+    /// Takes a step with the goal `p` of `o`. The result has the form of the goal if that has
+    /// variables.
+    fn work_on(&mut self, p: &Pred, o: &Obligation) -> (Answer<Vec<Pred>>, Option<Pred>) {
+        if self.is_too_deep(p, o.depth) {
+            return (Answer::Maybe, None);
+        }
+        // The signature of a closure of this body can have variables.
+        let is_open = p.has(&self.sema.tys, HAS_VAR | HAS_LOCAL);
+        if let Pred::Trait(tr) = p
+            && (!is_open || self.is_auto(tr))
+        {
+            let answer = match self.trait_holds(tr, 0) {
+                Holds::Yes => Answer::Yes(Vec::new()),
+                Holds::Maybe => Answer::Maybe,
+                Holds::No => Answer::No,
+            };
+            return (answer, None);
+        }
+        let form = is_open
+            .then(|| self.infer.form(&mut self.sema.tys, p))
+            .flatten();
+        // A goal that needs one of its own form for other variables needs another for these, and
+        // so on, unless something else tells which types they are.
+        let mut above = o.above.as_deref();
+        while let Some(a) = above {
+            if form.as_ref() == Some(&a.form) {
+                return (Answer::Maybe, None);
+            }
+            above = a.above.as_deref();
+        }
+        (self.advance(p, o.depth), form)
     }
 
     /// The limit of the crate whose code is checked.
@@ -2399,6 +2505,8 @@ impl<'a> Cx<'a> {
             let e = RustError::new(Phase::Sema, self.span, text(self));
             self.sema.more_errors.push(e.clone());
             self.overflow = Some(e);
+            // Other instances can need as many more.
+            self.sema.nests_too_deep |= self.reveals;
         }
         self.overflow.is_some()
     }

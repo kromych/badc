@@ -431,5 +431,7 @@ fn every_file_is_a_topic() {
     assert_eq!(names, TOPICS);
 }
 
-topics!(assembly auto_traits borrows bounds closures constants crates declarations drops expressions function_types generics impls imports inference layouts library lifetimes
-    limits macros moves names opaque_types panics patterns rules testing threads tokens trait_objects unions unlike_rustc unsafety unwinding variadic well_formed);
+topics!(assembly auto_traits borrows bounds closures constants crates declarations drops
+    expressions function_types futures generics impls imports inference layouts library
+    lifetimes limits macros moves names opaque_types panics patterns rules testing threads
+    tokens trait_objects unions unlike_rustc unsafety unwinding variadic well_formed);

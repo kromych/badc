@@ -206,6 +206,18 @@ impl Walk<'_> {
 }
 
 impl Sema {
+    /// The functions to which `f` refers, also by way of data, and which `known` does not have.
+    /// They come after what is known then.
+    pub(super) fn reached_by(&self, f: &HirFn, known: Reached) -> (Reached, Vec<FnId>) {
+        let mut walk = Walk {
+            sema: self,
+            found: known,
+            queue: Vec::new(),
+        };
+        walk.visit_fn(f);
+        (walk.found, walk.queue)
+    }
+
     /// What the program refers to, starting at `roots` and the functions `more`.
     pub(super) fn reached(&mut self, roots: Roots, more: &[FnId]) -> Reached {
         let sema = &*self;

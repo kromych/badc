@@ -68,6 +68,16 @@ fn hide_impl(t: &mut TypeExpr, generics: &mut Vec<GenericParam>) {
     })));
 }
 
+/// Refuses a function that nobody implements, with `message`. The compiler does for intrinsics.
+fn lacks_body(item: &Item, message: &str) -> Result<(), RustError> {
+    match &item.kind {
+        ItemKind::Fn(f) if f.body.is_none() && !has_attr(&item.attrs, "rustc_intrinsic") => {
+            Err(RustError::new(Phase::Parse, item.span, message))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// What declares fields.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FieldsOf {
@@ -162,6 +172,7 @@ impl<'a> Parser<'a> {
             return self.parse_module(attrs, vis, start);
         }
         let mut item = self.parse_item_after_vis(attrs, vis, start)?;
+        lacks_body(&item, "free function without a body")?;
         let mut derived = self.expand_derives(&mut item, (first, after))?;
         derived.insert(0, item);
         Ok(derived)
@@ -826,7 +837,15 @@ impl<'a> Parser<'a> {
             let pat = Pat { kind, span: start };
             return Ok(FnParam::Typed { pat, ty, span });
         }
-        let pat = self.parse_pat()?;
+        let has_alternatives = self.at(&TokenKind::Or);
+        let pat = match has_alternatives {
+            true => self.parse_pat()?,
+            false => self.nested(Self::parse_pat_no_or)?,
+        };
+        if has_alternatives || self.at(&TokenKind::Or) {
+            let message = "function parameters require top-level or-patterns in parentheses";
+            return Err(RustError::new(Phase::Parse, start, message));
+        }
         self.expect(&TokenKind::Colon)?;
         let end = self.cur().span;
         if self.at(&TokenKind::DotDotDot) {
@@ -1492,6 +1511,7 @@ impl<'a> Parser<'a> {
         };
         self.parse_body(&mut items, item)?;
         for item in &mut items {
+            lacks_body(item, "associated function in `impl` without body")?;
             if let ItemKind::Fn(f) = &mut item.kind {
                 if f.is_const && trait_path.is_some() {
                     let message = "functions in trait impls cannot be declared const";
@@ -1615,6 +1635,16 @@ impl<'a> Parser<'a> {
 
     pub(super) fn parse_use_tree(&mut self) -> Result<UseTree, RustError> {
         let tree = self.parse_use_subtree(true)?;
+        for (path, binds) in tree.imports() {
+            // `use a::super::{self};`
+            let is_keyword = |n: &str| matches!(n, "self" | "super" | "crate");
+            if matches!(&binds, Binds::Name(n) if is_keyword(n)) {
+                let last = path.names().len().checked_sub(1);
+                let at = last.map_or(self.prev_span(), |i| path.place(i));
+                let message = "imports need to be explicitly named";
+                return Err(RustError::new(Phase::Parse, at, message));
+            }
+        }
         self.env.note_imports(&tree);
         Ok(tree)
     }
@@ -1642,7 +1672,12 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_use_tree_after(&mut self, is_first: bool) -> Result<UseTree, RustError> {
+        let at = self.cur().span;
         if self.eat(&TokenKind::Star) {
+            if is_first {
+                let message = "cannot glob-import all possible crates";
+                return Err(RustError::new(Phase::Parse, at, message));
+            }
             return Ok(UseTree::Glob);
         }
         if self.eat(&TokenKind::LBrace) {
@@ -1657,7 +1692,9 @@ impl<'a> Parser<'a> {
             return Ok(UseTree::Group(list));
         }
         let span = self.cur().span;
-        let text = match self.eat_dollar_crate() {
+        let root = self.eat_dollar_crate();
+        let is_root = root.is_some();
+        let text = match root {
             Some(root) => root,
             None => self.expect_path_seg()?.0,
         };
@@ -1671,6 +1708,10 @@ impl<'a> Parser<'a> {
             true => Some(self.expect_ident_or_underscore()?.0),
             false => None,
         };
+        if is_first && is_root && alias.is_none() {
+            let message = "imports need to be explicitly named";
+            return Err(RustError::new(Phase::Parse, at, message));
+        }
         Ok(UseTree::Name { name, alias })
     }
 }

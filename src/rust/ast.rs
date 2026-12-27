@@ -323,6 +323,8 @@ impl PathArgs {
 pub struct Crate {
     pub edition: Edition,
     pub limit: RecursionLimit,
+    /// Whether it allows the lint `long_running_const_eval` somewhere.
+    pub allows_long_constants: bool,
     pub attrs: Vec<Attr>,
     pub items: Vec<Item>,
     /// The names with which its paths begin, also those that macros make. Those of other crates

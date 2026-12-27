@@ -28,6 +28,9 @@ use scalar::Scalar;
 /// The number of expressions that one constant evaluates.
 const MAX_STEPS: u64 = 400_000_000;
 
+/// The number of calls and rounds of loops in one constant, unless a crate allows more.
+const MAX_ROUNDS: u64 = 2_000_000;
+
 /// The bytes that one constant has in memory at a time.
 const MAX_MEMORY: usize = 1 << 30;
 
@@ -121,6 +124,8 @@ pub(crate) struct Machine<'s> {
     memory: Memory,
     frames: Vec<Frame>,
     steps: u64,
+    /// The calls and the rounds of loops that are left.
+    rounds: u64,
     /// The memory of statics.
     globals: HashMap<GlobalId, usize>,
     /// The memory of literals, by the address of their expression, which lives as long as its
@@ -180,11 +185,16 @@ impl Sema {
         finish: impl FnOnce(&mut Machine<'_>, &Image) -> Eval<T>,
     ) -> Res<T> {
         let span = e.span;
+        let rounds = match self.crates.values().any(|k| k.allows_long_constants) {
+            true => u64::MAX,
+            false => MAX_ROUNDS,
+        };
         let mut machine = Machine {
             sema: self,
             memory: Memory::default(),
             frames: Vec::new(),
             steps: 0,
+            rounds,
             globals: HashMap::default(),
             literals: HashMap::default(),
             callees: HashMap::default(),
@@ -234,6 +244,15 @@ impl Machine<'_> {
         Ok(())
     }
 
+    /// A call or another round of a loop.
+    fn round(&mut self, span: Span) -> Eval<()> {
+        let Some(left) = self.rounds.checked_sub(1) else {
+            return self.fail(span, "constant evaluation is taking a long time");
+        };
+        self.rounds = left;
+        self.step(span)
+    }
+
     fn enter(
         &mut self,
         id: Option<FnId>,
@@ -241,6 +260,7 @@ impl Machine<'_> {
         types: Vec<TypeId>,
         call: Span,
     ) -> Eval<()> {
+        self.round(call)?;
         let inherits = id.is_some_and(|id| self.sema.inherit_overflow_fns.contains(&id));
         if !self.sema.limit().allows(self.frames.len() + 1) {
             return self.fail(
@@ -280,7 +300,10 @@ impl Machine<'_> {
     /// Makes sure that the layout of a type is known, on which the constant may depend.
     fn demand(&mut self, ty: TypeId, span: Span) -> Eval<()> {
         self.sema.demand_layout(ty, span)?;
-        if !self.sema.async_layouts_finalized && self.sema.type_contains_async_future(ty) {
+        if self.size(ty) > MAX_MEMORY {
+            return self.fail(span, "constant evaluation needs too much memory");
+        }
+        if !self.sema.async_layouts_finalized && self.sema.holds_state(ty) {
             self.sema.const_eval_touched_async = true;
         }
         Ok(())
@@ -694,7 +717,7 @@ impl Machine<'_> {
                 value
             }
             HirExprKind::Loop { label_id, body } => loop {
-                self.step(e.span)?;
+                self.round(e.span)?;
                 match self.block(body) {
                     Ok(_) => {}
                     Err(Stop::Continue(label)) if label == *label_id => {}
@@ -1681,7 +1704,7 @@ impl Machine<'_> {
             ("strlen", 1) => {
                 let mut len = 0u64;
                 while self.load(address(0).plus(len), 1, span)?.as_number() != Some(0) {
-                    self.step(span)?;
+                    self.round(span)?;
                     len += 1;
                 }
                 Ok(Image::number(len.into(), size))

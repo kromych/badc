@@ -422,7 +422,11 @@ impl<'a> Parser<'a> {
         let by_ref = self.eat_kw(Kw::Ref);
         let is_mut = self.eat_kw(Kw::Mut);
         let index = match self.cur().kind {
-            TokenKind::IntLit { value, .. } if !by_ref && !is_mut => Some(value),
+            TokenKind::IntLit {
+                value,
+                suffix: None,
+                is_plain: true,
+            } if !by_ref && !is_mut => Some(value),
             _ => None,
         };
         let context = self.cur().context;

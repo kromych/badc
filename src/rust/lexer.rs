@@ -446,9 +446,11 @@ fn decode_literal(
                     format!("invalid integer literal `{body}`"),
                 )
             })?;
+            let is_plain = body == value.to_string();
             Ok(TokenKind::IntLit {
                 value,
                 suffix: int_suffix,
+                is_plain,
             })
         }
         RLit::Float {

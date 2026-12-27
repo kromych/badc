@@ -7,16 +7,19 @@ use super::*;
 /// The functions whose bodies are not lowered.
 #[derive(Default)]
 pub(crate) struct Requests {
-    /// The program refers to them.
-    queue: VecDeque<FnId>,
+    /// The program refers to them. The last one is next, so that instances which need others
+    /// without end reach the limit of nested types first.
+    queue: Vec<FnId>,
     /// Constants that were evaluated refer to them. That can be all.
     unused: BTreeSet<FnId>,
+    /// What the lowered functions refer to, as far as it was known then.
+    followed: Reached,
 }
 
 impl Requests {
     pub fn add(&mut self, id: FnId, is_used: bool) {
         if is_used {
-            self.queue.push_back(id);
+            self.queue.push(id);
         } else {
             self.unused.insert(id);
         }
@@ -26,7 +29,7 @@ impl Requests {
     pub fn use_function(&mut self, id: FnId) -> bool {
         let is_new = self.unused.remove(&id);
         if is_new {
-            self.queue.push_back(id);
+            self.queue.push(id);
         }
         is_new
     }
@@ -45,13 +48,19 @@ impl Sema {
     /// the statics.
     pub(crate) fn lower_requested(&mut self) {
         loop {
-            while let Some(id) = self.requests.queue.pop_front() {
+            while let Some(id) = self.requests.queue.pop() {
                 let key = self.defs.instances.keys[&id].clone();
                 match self.lower_fn(id, &key) {
-                    Ok(f) => self.completed_hir_fns.push(f),
+                    Ok(f) => {
+                        self.follow(&f);
+                        self.completed_hir_fns.push(f);
+                    }
                     Err(e) => {
                         let span = self.item_name(self.def(key.0)).1;
                         self.errors.push(e.or_at(span));
+                        if self.nests_too_deep {
+                            return self.requests.queue.clear();
+                        }
                     }
                 }
             }
@@ -59,6 +68,19 @@ impl Sema {
             if self.requests.is_empty() {
                 return;
             }
+        }
+    }
+
+    /// Requests the functions to which the constants in `f` refer.
+    fn follow(&mut self, f: &HirFn) {
+        if self.requests.unused.is_empty() {
+            return;
+        }
+        let known = core::mem::take(&mut self.requests.followed);
+        let (known, found) = self.reached_by(f, known);
+        self.requests.followed = known;
+        for id in found {
+            self.requests.use_function(id);
         }
     }
 

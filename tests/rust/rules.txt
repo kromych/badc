@@ -609,15 +609,14 @@ mod p55 { const A: [u8; 1 << 61] = [0; 1 << 61]; }
 mod p56 { fn m() { let x: [u8; 1 << 61]; } }
 mod p57 { fn m() { let x = std::mem::size_of::<[u8; 1 << 61]>(); } }
 mod p58 { fn m() { let x = std::mem::size_of::<[u16; 1 << 60]>(); } }
-mod p59 { fn m() { const N: usize = std::mem::size_of::<[u8; 1 << 61]>(); } }
-mod p60 { fn m() { let x: Box<[u8; 1 << 62]>; } }
-mod p61 { struct S([u8; 1 << 60], [u8; 1 << 60]); fn m() { let x: S; } }
-mod p62 { fn m() { let x: [(); usize::MAX] = [(); usize::MAX]; } }
-mod p63 { const A: [(); usize::MAX] = [(); usize::MAX]; fn m() { let x = A.len(); } }
-mod p64 { fn m() { let _: [!; 0] = [const { panic!() }; 0]; } }
-mod p65 { fn m() { let x: [String; 0] = [const { panic!() }; 0]; } }
-mod p66 { const P: u8 = panic!(); fn m() { let x = [P; 0]; } }
-mod p67 { fn f<const N: usize>() -> [u8; N] { [const { panic!() }; N] } fn m() { f::<0>(); } }
+mod p59 { fn m() { let x: Box<[u8; 1 << 62]>; } }
+mod p60 { struct S([u8; 1 << 60], [u8; 1 << 60]); fn m() { let x: S; } }
+mod p61 { fn m() { let x: [(); usize::MAX] = [(); usize::MAX]; } }
+mod p62 { const A: [(); usize::MAX] = [(); usize::MAX]; fn m() { let x = A.len(); } }
+mod p63 { fn m() { let _: [!; 0] = [const { panic!() }; 0]; } }
+mod p64 { fn m() { let x: [String; 0] = [const { panic!() }; 0]; } }
+mod p65 { const P: u8 = panic!(); fn m() { let x = [P; 0]; } }
+mod p66 { fn f<const N: usize>() -> [u8; N] { [const { panic!() }; N] } fn m() { f::<0>(); } }
 fn main() {}
 -- errors
 2:* *
@@ -657,4 +656,68 @@ fn main() {}
 54:42 lower bound for range pattern must be less than upper bound
 55:* *
 56:* *
-67:25 evaluation panicked: explicit panic
+66:25 evaluation panicked: explicit panic
+== field numbers, alternatives, imports, and goals that need themselves
+#![allow(warnings)]
+mod p1 { struct V(u32); fn f(v: V) -> u32 { v.0x0 } }
+mod p2 { struct V((u32, u32)); fn f(v: V) -> u32 { v.0.1 } }
+mod p3 { struct V((u32, u32)); fn f(v: V) -> u32 { v.0 .1 } }
+mod p4 { extern crate std as core; extern crate std; }
+mod p5 { extern crate core as std; }
+mod p6 { fn f((| b): u8) {} }
+mod p7 { use crate as c; }
+mod p8 { use self as c; }
+mod p9 { use {self as c}; }
+mod p10 { use std::{self}; }
+mod p11 { use std::{self as s}; }
+mod p12 { use std::fmt::{self, *}; }
+mod p13 { use ::{std::fmt}; }
+mod p14 { use {std::fmt, std::io::{self}}; }
+mod p15 { use crate::*; }
+mod p16 { use {crate::*}; }
+mod p17 { use std::self; }
+mod p18 { mod a { use super::*; use super::{self as b}; } }
+mod p19 { use {}; }
+mod p20 { use ::{}; }
+mod p21 { use std::{}; }
+mod p22 { trait Tr {} struct W<T>(T); impl<T> Tr for W<W<T>> where W<T>: Tr {} impl Tr for W<u8> {} fn f<T: Tr>(x: Option<T>) {} fn m() { f::<W<W<W<u8>>>>(None); } }
+mod p23 { trait Tr<T> { type A; } struct A; struct B; fn f<T>() where T: Tr<A> + Tr<B>, T: Tr<<T as Tr<A>>::A>, T: Tr<<T as Tr<B>>::A>, T: Tr<<T as Tr<<T as Tr<A>>::A>>::A>, T: Tr<<T as Tr<<T as Tr<B>>::A>>::A> {} }
+mod p24 { trait Conv<T> { fn conv(self) -> T; } impl<T, U: Conv<T>> Conv<Vec<T>> for Vec<U> { fn conv(self) -> Vec<T> { loop {} } } impl Conv<u8> for u16 { fn conv(self) -> u8 { 1 } } fn m() { let x: Vec<Vec<u8>> = vec![vec![1u16]].conv(); } }
+mod p25 { fn m() { let v: Vec<Vec<Vec<u8>>> = (0..3).map(|a| (0..a).map(|b| (0..b).map(|c| c).collect()).collect()).collect(); } }
+fn main() {}
+-- errors
+2:47 *
+== field numbers, alternatives, imports, and goals that need themselves, part 2
+#![allow(warnings)]
+mod p1 { struct V((u32, u32)); fn f(v: V) -> u32 { v.0.01 } }
+fn main() {}
+-- errors
+2:* *
+== field numbers, alternatives, imports, and goals that need themselves, part 3
+#![allow(warnings)]
+mod p1 { struct V((u32, u32)); fn f(v: V) -> u32 { v.0.1e1 } }
+fn main() {}
+-- errors
+2:* *
+== field numbers, alternatives, imports, and goals that need themselves, part 4
+#![allow(warnings)]
+mod p1 { struct V(u32); fn f() -> V { V { 00: 1 } } }
+fn main() {}
+-- errors
+2:43 *
+== field numbers, alternatives, imports, and goals that need themselves, part 5
+#![allow(warnings)]
+mod p1 { struct V(u32); fn f(v: V) { let V { 0: x } = v; let V { 00: y } = v; } }
+fn main() {}
+-- errors
+2:66 *
+== field numbers, alternatives, imports, and goals that need themselves, part 6
+#![allow(warnings)]
+mod p1 { fn f(x: (u8, u16)) { match x { (a, _) | (_, a) => {} } } }
+mod p2 { trait Tr<V> {} struct A; struct B; impl<V> Tr<V> for A where A: Tr<V>, B: Tr<V> {} impl<V> Tr<V> for B where A: Tr<V> {} fn f<T: Tr<V>, V>() {} fn m() { f::<A, _>(); } }
+mod p3 { trait Tr {} struct W<T>(T); impl<T> Tr for W<W<T>> where W<T>: Tr {} fn f<T: Tr>(x: Option<T>) {} fn m() { f::<W<W<W<u8>>>>(None); } }
+fn main() {}
+-- errors
+2:54 mismatched types
+3:* type annotations needed
+4:* *

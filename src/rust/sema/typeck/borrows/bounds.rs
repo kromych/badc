@@ -735,9 +735,21 @@ impl Borrows<'_, '_> {
                     self.demand(&of.demands, &args, &given);
                 }
             }
+            Some(Selection::Builtin(_)) if self.is_trait_alias(tr.trait_id) => {
+                let of = self.cx.sema.trait_lifetimes(tr.trait_id);
+                let Some(of) = self.ok(of) else {
+                    return;
+                };
+                let given = self.given_to_projection(tr.trait_id, &tr.args, lives);
+                self.demand(&of.demands, &tr.args, &given);
+            }
             Some(Selection::Builtin(nested)) => self.prove_parts(tr, lives, &nested),
             None => {}
         }
+    }
+
+    fn is_trait_alias(&self, id: TraitId) -> bool {
+        self.cx.sema.traits[id.0 as usize].decl.is_alias
     }
 
     /// The bounds that the solver finds for the parts of a type, such as the elements of a tuple.
@@ -756,7 +768,7 @@ impl Borrows<'_, '_> {
                 Pred::Proj(..) => continue,
             };
             let of = match n.self_ty() == ty {
-                // The supertraits of an alias, or a function item as its pointer type.
+                // A function item as its pointer type.
                 true => Some(lives.to_vec()),
                 false => self.part(ty, lives, n.self_ty()),
             };

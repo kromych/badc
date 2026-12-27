@@ -195,6 +195,21 @@ impl Infer {
         tys.fold_args(args, &mut f)
     }
 
+    /// The goal with its variables in the order in which they occur.
+    pub fn form(&self, tys: &mut TyTable, p: &Pred) -> Option<Pred> {
+        Some(match p {
+            Pred::Trait(tr) => Pred::Trait(TraitRef {
+                trait_id: tr.trait_id,
+                args: self.canonical(tys, &tr.args).into(),
+            }),
+            Pred::Proj(proj, ty) => {
+                let args = self.canonical(tys, &[Arg::Ty(*proj), Arg::Ty(*ty)]);
+                Pred::Proj(args[0].ty()?, args[1].ty()?)
+            }
+            Pred::Fn(_) => return None,
+        })
+    }
+
     pub fn var(&mut self, tys: &mut TyTable, kind: VarKind) -> Ty {
         self.vars.push(Slot::Free(kind));
         tys.mk(TyKind::Var(self.vars.len() as u32 - 1))

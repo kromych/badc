@@ -769,6 +769,7 @@ impl<'a> Parser<'a> {
             TokenKind::IntLit {
                 value,
                 suffix: None,
+                is_plain: true,
             } => found.push((*value as u32, at)),
             TokenKind::FloatLit {
                 raw, suffix: None, ..
@@ -777,8 +778,11 @@ impl<'a> Parser<'a> {
                 for digits in raw.split('.') {
                     let end = start + digits.len();
                     is_dot_last = digits.is_empty();
-                    match digits.parse() {
-                        Ok(index) => found.push((index, at.part(start, end))),
+                    match digits.parse::<u32>() {
+                        Ok(index) if index.to_string() == digits => {
+                            found.push((index, at.part(start, end)));
+                        }
+                        Ok(_) => return (Vec::new(), false),
                         Err(_) if is_dot_last => {}
                         Err(_) => return (Vec::new(), false),
                     }
@@ -1664,7 +1668,7 @@ impl<'a> Parser<'a> {
             let (fname, fspan) = if let TokenKind::IntLit {
                 value,
                 suffix: None,
-                ..
+                is_plain: true,
             } = &self.cur().kind
             {
                 let v = *value;

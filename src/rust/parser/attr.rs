@@ -103,6 +103,14 @@ impl Parser<'_> {
 
         let (path, args) = self.parse_attr_body()?;
         let end = self.expect(&TokenKind::RBracket)?;
+        if let (Some("allow" | "expect" | "warn"), AttrArgs::List(lints)) =
+            (path.last().map(String::as_str), &args)
+        {
+            let is_long =
+                |m: &AttrMeta| matches!(m, AttrMeta::Word(w) if w == "long_running_const_eval");
+            let allows = &self.env.allows_long_constants;
+            allows.set(allows.get() || lints.iter().any(is_long));
+        }
         Ok(Attr {
             path,
             args,

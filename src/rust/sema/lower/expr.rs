@@ -310,12 +310,17 @@ impl Lowerer<'_> {
             return Ok(self.sema.const_expr(&cv, ty, span));
         }
         let kind = match types.values.get(&key) {
-            Some(Value::ConstParam(i)) => match (self.args[*i as usize], self.kind(ty)) {
-                (Arg::Const(Const::Value(v)), TypeKind::Bool) => HirExprKind::BoolLit(v != 0),
-                (Arg::Const(Const::Value(v)), TypeKind::Char) => HirExprKind::CharLit(v as u32),
-                (Arg::Const(Const::Value(v)), _) => HirExprKind::IntLit(v),
-                _ => return self.err(span, "the constant parameter has no value"),
-            },
+            Some(Value::ConstParam(i)) => {
+                // A constant in a type is evaluated once, without arguments.
+                let Some(Arg::Const(Const::Value(v))) = self.args.get(*i as usize).copied() else {
+                    return self.err(span, "constant expression depends on a generic parameter");
+                };
+                match self.kind(ty) {
+                    TypeKind::Bool => HirExprKind::BoolLit(v != 0),
+                    TypeKind::Char => HirExprKind::CharLit(v as u32),
+                    _ => HirExprKind::IntLit(v),
+                }
+            }
             Some(Value::Fn(..)) => HirExprKind::StructInit { fields: Vec::new() },
             Some(Value::Unit(_, i)) => return self.aggregate(ty, *i, Vec::new(), span),
             _ => return self.err(span, "the path was not checked"),

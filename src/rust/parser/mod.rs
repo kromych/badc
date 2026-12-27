@@ -100,6 +100,7 @@ pub struct ParseEnv<'a> {
     /// The number of token streams so far.
     streams: Cell<u32>,
     limit: Cell<RecursionLimit>,
+    allows_long_constants: Cell<bool>,
     contexts: Rc<RefCell<Contexts>>,
     /// What is in scope at the `macro` items that the parse has come to.
     macro_sites: RefCell<BTreeMap<MacroId, TextScope>>,
@@ -129,6 +130,7 @@ impl<'a> ParseEnv<'a> {
             expansions: RefCell::default(),
             streams: Cell::new(0),
             limit: Cell::default(),
+            allows_long_constants: Cell::default(),
             contexts: Rc::clone(&names.borrow().contexts),
             macro_sites: RefCell::default(),
             aliases: Cell::new(0),
@@ -200,6 +202,7 @@ impl<'a> ParseEnv<'a> {
                 return Ok(Crate {
                     edition: self.part.edition,
                     limit: self.limit.get(),
+                    allows_long_constants: self.allows_long_constants.get(),
                     attrs,
                     items,
                     path_roots: self.path_roots(),

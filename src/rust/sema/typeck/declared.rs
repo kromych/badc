@@ -771,7 +771,8 @@ impl Sema {
         let args = self.split_lifetimes(&tr.args, &of_args)?;
         let mut out = Vec::with_capacity(supers.demands.preds.len());
         for p in &supers.demands.preds {
-            let shape = self.shape_of_pred(&p.pred)?;
+            // The declaration of a type whose variance it would need can ask for this.
+            let shape = self.places_of_pred(&p.pred)?;
             let depths = shape.positions.iter().map(|p| p.depth);
             let own = p.lts.iter().zip(depths).map(|(lt, of)| match *lt {
                 Lt::Bound { depth, index } if depth == of => Lt::Bound {

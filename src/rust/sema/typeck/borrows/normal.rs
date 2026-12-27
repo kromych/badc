@@ -60,6 +60,12 @@ impl Borrows<'_, '_> {
 
     fn normal_form(&mut self, live: Live) -> Live {
         let to = self.normal_ty(live.ty);
+        // What needs itself has no normal form.
+        let is_known = self.cx.no_overflow();
+        if self.ok(is_known).is_none() {
+            let (ty, lives) = (self.cx.sema.tys.error, Vec::new());
+            return Live { ty, lives };
+        }
         let lives = self.lives_after(live.ty, &live.lives, to);
         Live { ty: to, lives }
     }

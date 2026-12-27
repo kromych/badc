@@ -245,7 +245,12 @@ impl<'a> Transcriber<'a> {
     ) -> Result<Option<Option<TokenKind>>, RustError> {
         let literal = |value: usize| {
             let (value, suffix) = (value as u128, None);
-            Ok(Some(Some(TokenKind::IntLit { value, suffix })))
+            let is_plain = true;
+            Ok(Some(Some(TokenKind::IntLit {
+                value,
+                suffix,
+                is_plain,
+            })))
         };
         let around = |depth: &usize| {
             let level = self.repetitions.len().checked_sub(1 + depth);

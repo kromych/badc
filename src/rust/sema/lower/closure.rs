@@ -162,7 +162,7 @@ impl Sema {
 
     /// The function that polls the state of an `async` block. The type gets it, and the
     /// function that drops the state, together with its layout.
-    pub(super) fn poll_fn(&mut self, ty: Ty) -> Res<FnId> {
+    pub(crate) fn poll_fn(&mut self, ty: Ty) -> Res<FnId> {
         if let Some(&f) = self.defs.instances.closures.get(&Exact((ty, Entry::Poll))) {
             return Ok(f);
         }
@@ -208,7 +208,6 @@ impl Sema {
             drop: drop_fn,
         };
         self.async_futures.insert(state, info);
-        self.needs_drop_cache.insert(state, true);
         self.request_owner(id, &args)?;
         Ok(f)
     }

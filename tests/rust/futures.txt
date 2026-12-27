@@ -1,0 +1,103 @@
+== futures whose types are used before their functions, edition 2024
+use std::future::Future;
+use std::pin::pin;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::task::{Context, Waker};
+static DROPS: AtomicU32 = AtomicU32::new(0);
+struct D;
+impl Drop for D {
+    fn drop(&mut self) {
+        DROPS.fetch_add(1, Ordering::Relaxed);
+    }
+}
+async fn inner<const N: usize>() -> usize {
+    let d = D;
+    let x = std::hint::black_box([3u8; N]);
+    std::future::pending::<()>().await;
+    drop(d);
+    x.len()
+}
+fn one<const N: usize>() -> impl Future<Output = usize> { inner::<N>() }
+fn two<const N: usize>() -> impl Future<Output = usize> { one::<N>() }
+fn size_ref<T>(_: &T) -> &'static usize { &size_of::<T>() }
+fn check<T: Future>(f: T) {
+    println!("{} {}", *size_ref(&f) == size_of_val(&f), std::mem::needs_drop::<T>());
+    let mut v = Vec::new();
+    v.push(f);
+    {
+        let mut b: Vec<_> = v.into_iter().map(Box::pin).collect();
+        let mut cx = Context::from_waker(Waker::noop());
+        println!("{}", b[0].as_mut().poll(&mut cx).is_pending());
+    }
+    println!("{}", DROPS.load(Ordering::Relaxed));
+}
+struct Holds<T>(T);
+fn holds<T: Future>(f: T) {
+    let before = DROPS.load(Ordering::Relaxed);
+    let mut h = Box::new([Holds(f)]);
+    let p = unsafe { std::pin::Pin::new_unchecked(&mut h[0].0) };
+    let _ = p.poll(&mut Context::from_waker(Waker::noop()));
+    drop(h);
+    println!("{} {}", std::mem::needs_drop::<[Holds<T>; 1]>(), DROPS.load(Ordering::Relaxed) - before);
+}
+fn main() {
+    check(two::<100>());
+    holds(two::<7>());
+    let _ = pin!(two::<3>());
+}
+-- prints
+true true
+true
+1
+true 1
+== sizes of futures in constants, edition 2024
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll, Waker};
+async fn waits<const N: usize>() -> usize {
+    let x = std::hint::black_box([3u8; N]);
+    std::future::pending::<()>().await;
+    x.len()
+}
+const fn size_of_output<F: FnOnce() -> R, R>(f: F) -> usize {
+    std::mem::forget(f);
+    size_of::<R>()
+}
+const BIG: usize = size_of_output(waits::<300>);
+struct Ready(u8);
+impl Future for Ready {
+    type Output = u8;
+    fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<u8> {
+        Poll::Ready(self.0)
+    }
+}
+struct Of<T>(T);
+impl<T> Of<T> {
+    const SIZE: usize = size_of::<T>();
+    const HALVES: usize = Self::SIZE / 2 + Self::SIZE / 2;
+}
+fn same<T>(t: &T) -> bool {
+    Of::<T>::SIZE == size_of_val(t) && Of::<T>::HALVES <= Of::<T>::SIZE
+}
+impl Drop for Ready {
+    fn drop(&mut self) {
+        println!("in drop {}", same(&waits::<50>()));
+    }
+}
+async fn waits_for_ready() -> u8 {
+    Ready(5).await
+}
+fn main() {
+    // The first two functions are never called.
+    println!("{}", BIG >= 300);
+    println!("{}", size_of_output(waits::<700>) >= 700);
+    println!("{}", size_of_val(&waits::<300>()) == BIG);
+    let mut f = std::pin::pin!(waits_for_ready());
+    println!("{:?}", f.as_mut().poll(&mut Context::from_waker(Waker::noop())));
+}
+-- prints
+true
+true
+true
+in drop true
+Ready(5)

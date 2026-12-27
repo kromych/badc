@@ -528,7 +528,7 @@ impl Sema {
         let imports = self.imports.iter();
         let imports = imports.filter(|i| (self.modules[i.into].crate_root == 0) == is_own);
         let errors = imports.filter_map(|i| {
-            if let Some(error) = self.repeats_name(i) {
+            if let Some(error) = self.repeats_name(i).or_else(|| self.imports_itself(i)) {
                 return Some(error);
             }
             if self.macro_imports.has(&i.path) {
@@ -565,6 +565,20 @@ impl Sema {
             Some(RustError::new(Phase::Sema, span, message))
         });
         errors.collect()
+    }
+
+    /// The error for a module that imports all names from itself.
+    fn imports_itself(&self, i: &Import) -> Option<RustError> {
+        let ImportKind::Glob = i.kind else {
+            return None;
+        };
+        let path = i.path.names();
+        let from = self.find::<TypeName>(path, i.into, &mut Seen::default())?;
+        if !matches!(from.0, TypeName::Module(m) if m == i.into) {
+            return None;
+        }
+        let message = format!("unresolved import `{}::*`", names::path(path));
+        Some(RustError::new(Phase::Sema, i.path.place(0), message))
     }
 
     /// The error for an import by a name that the module declares or that an earlier import has

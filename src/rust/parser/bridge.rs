@@ -313,6 +313,7 @@ impl<'p, 'a> Exchange<'p, 'a> {
                 ExprKind::IntLit { value, suffix } => TokenKind::IntLit {
                     value: value.get(),
                     suffix: *suffix,
+                    is_plain: true,
                 },
                 ExprKind::FloatLit(lit) => TokenKind::FloatLit {
                     value: lit.value,

@@ -35,7 +35,7 @@ impl Sema {
         let Some(drop) = self.drop_trait_id() else {
             return false;
         };
-        self.async_futures.contains_key(&ty) || !self.declared_impls(drop, ty).is_empty()
+        self.is_state(ty) || !self.declared_impls(drop, ty).is_empty()
     }
 
     /// Whether a value of the type has a destructor to run.
@@ -59,15 +59,18 @@ impl Sema {
             TypeKind::Array { len: 0, .. } | TypeKind::Union(_) => Vec::new(),
             _ => self.types.parts(ty),
         };
-        self.declaration(ty).is_some()
-            && (self.box_inner_ty(ty).is_some() || self.has_explicit_drop_impl(ty))
+        self.is_state(ty)
+            || self.declaration(ty).is_some()
+                && (self.box_inner_ty(ty).is_some() || self.has_explicit_drop_impl(ty))
             || of_parts.into_iter().any(|ty| self.type_needs_drop(ty))
     }
 
     /// The destructor that the type itself has.
     pub(super) fn resolve_drop_impl_fn(&mut self, ty: TypeId) -> Res<Option<FnId>> {
-        if let Some(future) = self.async_futures.get(&ty) {
-            return Ok(Some(future.drop));
+        if self.is_state(ty) {
+            let state = self.ty_of(ty);
+            self.poll_fn(state)?;
+            return Ok(self.async_futures.get(&ty).map(|future| future.drop));
         }
         match self.has_explicit_drop_impl(ty) {
             true => self.core_method_of(("ops", "Drop", "drop"), ty).map(Some),

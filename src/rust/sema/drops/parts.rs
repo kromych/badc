@@ -178,7 +178,7 @@ impl Drops<'_> {
         let mut steps: Vec<Action> = own.into_iter().collect();
         match *self.sema.types.get(v.ty) {
             // The destructor of a coroutine drops what its state has.
-            _ if self.sema.async_futures.contains_key(&v.ty) => {}
+            _ if self.sema.is_state(v.ty) => {}
             TypeKind::Struct(_) | TypeKind::Tuple(_) => {
                 for i in 0.. {
                     let Some(ty) = self.part_ty(v.ty, Step::Field(i)) else {

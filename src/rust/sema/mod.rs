@@ -26,7 +26,7 @@ mod value;
 
 use crate::hash::{HashMap, HashSet};
 use crate::rust::call_kind::CallKind;
-use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
@@ -129,6 +129,8 @@ pub(crate) struct CrateInfo {
     pub features: BTreeSet<String>,
     pub edition: Edition,
     pub limit: RecursionLimit,
+    /// Whether its constants can take as long as they need.
+    pub allows_long_constants: bool,
 }
 
 impl CrateInfo {
@@ -259,6 +261,8 @@ pub(crate) struct Sema {
     pub(crate) mono_types: HashMap<(GenericTypeId, Vec<MonoArg>), TypeId>,
     pub(crate) mono_type_origin: HashMap<TypeId, (GenericTypeId, Vec<MonoArg>)>,
     pub(crate) requests: requests::Requests,
+    /// An instance has a type beyond the limit of nested types.
+    pub(crate) nests_too_deep: bool,
     pub(crate) completed_hir_fns: Completed,
     /// The types and items of the body checker.
     pub(crate) tys: typeck::ty::TyTable,
@@ -364,6 +368,7 @@ impl Sema {
             mono_types: HashMap::default(),
             mono_type_origin: HashMap::default(),
             requests: requests::Requests::default(),
+            nests_too_deep: false,
             completed_hir_fns: Completed::default(),
             tys: typeck::ty::TyTable::new(),
             defs: typeck::defs::DefTable::default(),
@@ -592,6 +597,7 @@ impl Sema {
                 features: resolve::features_of(&krate.attrs),
                 edition: krate.edition,
                 limit: krate.limit,
+                allows_long_constants: krate.allows_long_constants,
             };
             self.crates.insert(*root, Rc::new(info));
         }
@@ -602,6 +608,7 @@ impl Sema {
                 features: BTreeSet::new(),
                 edition: Edition::default(),
                 limit: RecursionLimit::default(),
+                allows_long_constants: false,
             };
             self.crates.insert(root, Rc::new(info));
         }
@@ -715,9 +722,15 @@ impl Sema {
         self.no_errors()
     }
 
-    pub(crate) fn type_contains_async_future(&self, ty: TypeId) -> bool {
-        let futures = &self.async_futures;
-        !futures.is_empty() && self.types.holds(ty, |ty| futures.contains_key(&ty))
+    /// Whether `ty` is the state of a coroutine. What it holds is known only when its function
+    /// is lowered.
+    pub(crate) fn is_state(&self, ty: TypeId) -> bool {
+        let ty = self.defs.from_ids.get(&ty);
+        ty.is_some_and(|&ty| matches!(self.tys.kind(ty), typeck::ty::TyKind::Coroutine(..)))
+    }
+
+    pub(crate) fn holds_state(&self, ty: TypeId) -> bool {
+        self.types.holds(ty, |ty| self.is_state(ty))
     }
 
     /// The function `id` with this body. The rest is in its signature.

@@ -228,6 +228,8 @@ pub enum TokenKind {
     IntLit {
         value: u128,
         suffix: Option<IntSuffix>,
+        /// Written in decimal digits alone, as the name of a field is.
+        is_plain: bool,
     },
     FloatLit {
         value: f64,
@@ -473,7 +475,7 @@ impl TokenKind {
             TokenKind::Kw(k) => String::from(k.as_str()),
             TokenKind::Ident(s) => s.clone(),
             TokenKind::Lifetime(s) => format!("'{s}"),
-            TokenKind::IntLit { value, suffix } => {
+            TokenKind::IntLit { value, suffix, .. } => {
                 format!("{value}{}", suffix.map_or("", IntSuffix::name))
             }
             TokenKind::FloatLit { value, suffix, raw } => {

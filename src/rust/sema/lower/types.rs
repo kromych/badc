@@ -55,8 +55,9 @@ impl Sema {
     }
 
     /// An error if types nest without end, as in a function that calls itself for `Option<T>`.
-    pub(super) fn check_nesting(&self, ty: Ty) -> Res<()> {
+    pub(super) fn check_nesting(&mut self, ty: Ty) -> Res<()> {
         if self.tys.nesting(ty) > MAX_NESTING || self.types.len() >= MAX_MONO_INSTANCES {
+            self.nests_too_deep = true;
             let ty = self.show_ty(ty);
             let message = format!("reached the recursion limit while instantiating `{ty}`");
             return Err(RustError::new(Phase::Sema, Span::DUMMY, message));

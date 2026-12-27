@@ -184,10 +184,8 @@ Disassembly of section .text:
                	movi	v2.16b, #0x1
                	movi	v3.2d, #0000000000000000
                	add	v4.16b, v0.16b, v2.16b
-               	add	x4, x2, x0
-               	str	q4, [x4]
-               	add	x4, x3, x0
-               	str	q3, [x4]
+               	str	q4, [x2, x0]
+               	str	q3, [x3, x0]
                	add	v0.16b, v0.16b, v1.16b
                	add	x0, x0, #0x10
                	cmp	x0, x1

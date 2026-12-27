@@ -18,6 +18,16 @@ use crate::c3::parser::decl::is_valid_const_name;
 use crate::c3::span::Span;
 use crate::c3::types::{ConstVal, TypeId, TypeKind};
 
+/// The declaration chosen so far. Spans are local to the declaring unit.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Definition<T> {
+    value: T,
+    unit: usize,
+    span: Span,
+    weak_count: u32,
+    strong: bool,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct UnitImportEntry {
     pub path: String,
@@ -127,7 +137,7 @@ impl Analyzer {
             Some((m, u)) if m == &self.cur_mod => (m.as_str(), *u),
             _ => (self.cur_mod.as_str(), self.cur_unit_idx),
         };
-        let (eff_mod, eff_unit) = self.effective_vis_origin(raw_eff_mod, raw_eff_unit);
+        let (eff_mod, _) = self.effective_vis_origin(raw_eff_mod, raw_eff_unit);
         if eff_target_mod == eff_mod || raw_eff_mod == target_mod {
             return true;
         }
@@ -137,15 +147,6 @@ impl Analyzer {
             }
             if eff_target_mod == "std::core" || eff_target_mod.starts_with("std::core::") {
                 return true;
-            }
-            if let Some(by_unit) = self.unit_module_aliases.get(eff_mod) {
-                for u in [eff_unit, raw_eff_unit] {
-                    if let Some(als) = by_unit.get(&u)
-                        && als.values().any(|v| v == eff_target_mod)
-                    {
-                        return true;
-                    }
-                }
             }
         }
         self.imported_from_current_unit(target_mod, require_public_import)
@@ -517,6 +518,12 @@ impl Analyzer {
         tags
     }
 
+    pub(super) fn check_constant_attrs(&mut self, attrs: &[Attribute]) {
+        for a in attrs.iter().filter(|a| a.name == "tag") {
+            self.err(a.span, "'@tag' is not a valid constant attribute.");
+        }
+    }
+
     fn check_tag_attr(&mut self, a: &Attribute) {
         let [key, value] = a.args.as_slice() else {
             self.err(a.span, "'@tag' requires two arguments.");
@@ -594,7 +601,7 @@ impl Analyzer {
         let mut ext_name_count = 0usize;
         for a in attrs {
             match a.name.as_str() {
-                "cname" | "asmname" | "extern" => {
+                "cname" | "asmname" => {
                     ext_name_count += 1;
                     let s = self.eval_attr_string(core::slice::from_ref(a), &a.name);
                     if s.as_deref().is_none_or(str::is_empty) {
@@ -987,15 +994,11 @@ impl Analyzer {
         if ext_only || !self.attrs_enabled(&al.attrs) {
             return;
         }
-        let is_fn_type_alias = matches!(
-            al.target,
-            AliasTarget::Type(ref te)
-                | AliasTarget::CondType {
-                    then_ty: ref te,
-                    ..
-                }
-                if matches!(te.kind, TypeExprKind::FnPtr { .. })
-        );
+        let is_fn_type_alias = self
+            .modules
+            .get(mname)
+            .and_then(|module| module.types.get(&al.name))
+            .is_some_and(|&tid| matches!(self.types.get(tid).kind, TypeKind::FnPtr { .. }));
         for a in &al.attrs {
             let valid = matches!(
                 a.name.as_str(),
@@ -1047,48 +1050,29 @@ impl Analyzer {
         let is_type_name = is_type_ident_name(&al.name);
         let is_const_name = !al.name.starts_with('@') && is_valid_const_name(&al.name);
         match &al.target {
-            AliasTarget::Type(te) | AliasTarget::CondType { then_ty: te, .. } => {
+            AliasTarget::Type(_) | AliasTarget::CondType { .. } => {
                 if !is_type_name {
                     self.err(
                         al.span,
                         "To alias a type, the alias name must start with an uppercase letter and contain at least one lowercase letter.",
                     );
                 }
-                if matches!(
-                    te.kind,
-                    TypeExprKind::InferredArray(_) | TypeExprKind::InferredVector(_)
-                ) {
-                    self.err(te.span, "Inferred array/vector types cannot be aliased.");
-                }
-                if is_weak
-                    && let TypeExprKind::Named { path, generic_args } = &te.kind
-                    && generic_args.is_empty()
-                {
-                    let target_pair = if path.len() == 1 {
-                        self.lookup_type_in_scope_with_mod(&path[0])
-                            .map(|(tm, _)| (tm, path[0].clone()))
-                    } else {
-                        let p = path[..path.len() - 1].join("::");
-                        let leaf = path.last().unwrap().clone();
-                        self.lookup_type_qualified_with_mod(&p, &leaf)
-                            .map(|(tm, _)| (tm, leaf))
-                    };
-                    if let Some(tp) = target_pair {
-                        self.weak_type_aliases
-                            .insert((String::from(mname), al.name.clone()), tp);
-                    }
-                }
             }
-            AliasTarget::ConstType(expr) => {
-                if !matches!(self.eval_const_expr(expr), Some(ConstVal::Typeid(_))) {
-                    self.err(
-                        al.span,
-                        "A type alias requires a type or a constant typeid.",
-                    );
-                }
-            }
+            AliasTarget::ConstType(_) => {} // Checked when resolving the alias.
             AliasTarget::Path { path, generic_args } => {
                 let leaf = path.last().map(String::as_str).unwrap_or("");
+                if generic_args.is_empty() && !path.is_empty() {
+                    let prefix = path[..path.len() - 1].join("::");
+                    if let Some(owner) = self.path_alias_owner(&prefix, leaf) {
+                        self.check_visibility(&owner, leaf, al.span);
+                    } else {
+                        let target = path.join("::");
+                        self.err(
+                            al.span,
+                            format!("'{target}' could not be found, did you spell it right?"),
+                        );
+                    }
+                }
                 if leaf.starts_with('@') && !al.name.starts_with('@') {
                     self.err(al.span, "An at-macro alias must also start with '@'.");
                 }
@@ -1227,13 +1211,7 @@ impl Analyzer {
         (mod_name, type_name)
     }
 
-    pub(crate) fn record_weak_type_alias_early(&mut self, mname: &str, al: &AliasDecl) {
-        if !has_attr(&al.attrs, "weak") {
-            return;
-        }
-        let (AliasTarget::Type(te) | AliasTarget::CondType { then_ty: te, .. }) = &al.target else {
-            return;
-        };
+    pub(super) fn record_weak_type_alias(&mut self, name: &str, te: &TypeExpr) {
         if let TypeExprKind::Named { path, generic_args } = &te.kind
             && generic_args.is_empty()
         {
@@ -1248,7 +1226,7 @@ impl Analyzer {
             };
             if let Some(tp) = target_pair {
                 self.weak_type_aliases
-                    .insert((String::from(mname), al.name.clone()), tp);
+                    .insert((self.cur_mod.clone(), String::from(name)), tp);
             }
         }
     }
@@ -1303,7 +1281,7 @@ impl Analyzer {
         span: Span,
     ) -> Option<(String, TypeId)> {
         let eff_unit = self.eff_unit_idx();
-        if let Some(m) = self.modules.get(&self.cur_mod) {
+        while let Some(m) = self.modules.get(&self.cur_mod) {
             if !m.local_types.is_empty()
                 && let Some(&tid) = m.local_types.get(&(eff_unit, String::from(name)))
             {
@@ -1314,6 +1292,10 @@ impl Analyzer {
             {
                 return Some((self.cur_mod.clone(), tid));
             }
+            if let Some(&id) = m.type_aliases.get(name) {
+                self.require_type_alias(id);
+                continue;
+            }
             // Builtin prelude (`@builtin` types without a path) takes priority before imports.
             if let Some(&tid) = self
                 .modules
@@ -1321,6 +1303,12 @@ impl Analyzer {
                 .and_then(|p| p.types.get(name))
             {
                 return Some((String::from("__prelude__"), tid));
+            }
+            // Check all visible imports before testing for ambiguity. A
+            // local type above must not force resolution of a hidden alias.
+            if let Some(id) = self.pending_type_alias(None, name) {
+                self.require_type_alias(id);
+                continue;
             }
             let mut cands: Vec<(String, TypeId)> = Vec::new();
             for imp in &m.imports {
@@ -1374,6 +1362,7 @@ impl Analyzer {
                 }
                 return Some((first_mod, first_tid));
             }
+            break;
         }
         self.lookup_type_in_scope_with_mod(name)
     }
@@ -1458,52 +1447,55 @@ impl Analyzer {
     }
 
     fn record_weak_or_strong_item<T: Copy + PartialEq>(
-        table: &mut alloc::collections::BTreeMap<(String, String), (T, Span, u32, bool)>,
-        errors: &mut Vec<crate::c3::diag::C3Error>,
+        table: &mut alloc::collections::BTreeMap<(String, String), Definition<T>>,
         key: (String, String),
-        val: T,
+        value: T,
         is_weak: bool,
+        unit: usize,
         span: Span,
         mismatch_msg: impl FnOnce(T) -> String,
+    ) -> Result<bool, (usize, Span, String)> {
+        if let Some(prev) = table.get_mut(&key) {
+            if !is_weak && prev.strong {
+                return Err((
+                    prev.unit,
+                    prev.span,
+                    format!("'{}' would shadow a previous declaration.", key.1),
+                ));
+            }
+            if prev.value != value {
+                return Err((prev.unit, prev.span, mismatch_msg(prev.value)));
+            }
+            if is_weak {
+                prev.weak_count = prev.weak_count.saturating_add(1);
+                return Ok(false);
+            }
+        }
+        table.insert(
+            key,
+            Definition {
+                value,
+                unit,
+                span,
+                weak_count: u32::from(is_weak),
+                strong: !is_weak,
+            },
+        );
+        Ok(true)
+    }
+
+    fn check_definition(
+        &mut self,
+        span: Span,
+        result: Result<bool, (usize, Span, String)>,
     ) -> bool {
-        if is_weak {
-            if let Some(&(prev_val, prev_sp, prev_cnt, replaced)) = table.get(&key) {
-                if prev_val != val {
-                    errors.push(crate::c3::diag::C3Error::new(
-                        crate::c3::diag::Phase::Sema,
-                        span,
-                        mismatch_msg(prev_val),
-                    ));
-                } else if !replaced {
-                    table.insert(key, (prev_val, prev_sp, prev_cnt.saturating_add(1), false));
-                }
-                return false;
+        match result {
+            Ok(keep) => keep,
+            Err((unit, prev, message)) => {
+                self.err(span, message);
+                self.note_last(unit, prev, "Previous declaration here.");
+                false
             }
-            table.insert(key, (val, span, 1, false));
-            true
-        } else {
-            if let Some(&(prev_val, prev_sp, prev_cnt, replaced)) = table.get(&key) {
-                if replaced {
-                    let name = key.1.clone();
-                    errors.push(crate::c3::diag::C3Error::new(
-                        crate::c3::diag::Phase::Sema,
-                        span,
-                        format!("Duplicate definition of `{name}`."),
-                    ));
-                } else {
-                    if prev_val != val {
-                        errors.push(crate::c3::diag::C3Error::new(
-                            crate::c3::diag::Phase::Sema,
-                            span,
-                            mismatch_msg(prev_val),
-                        ));
-                    }
-                    table.insert(key, (val, prev_sp, prev_cnt, true));
-                    return true;
-                }
-            }
-            table.insert(key, (val, span, 0, true));
-            true
         }
     }
 
@@ -1522,6 +1514,7 @@ impl Analyzer {
             return true;
         }
         let c_attrs = self.expand_attrs(&c.attrs);
+        self.check_constant_attrs(&c_attrs);
         self.check_common_decl_attrs(&c_attrs, None, c.span);
         if visibility_of(&c_attrs, sec_attrs) == Visibility::Local {
             return true;
@@ -1530,19 +1523,20 @@ impl Analyzer {
         let is_typed = c.ty.is_some();
         let key = (String::from(mname), c.name.clone());
         let cname = c.name.as_str();
-        Self::record_weak_or_strong_item(
+        let result = Self::record_weak_or_strong_item(
             &mut self.weak_consts,
-            &mut self.errors,
             key,
             is_typed,
             is_weak,
+            self.cur_unit_idx,
             c.span,
             |_| {
                 format!(
                     "The definition for '{cname}' doesn't match the replaced definition, mixing untyped and typed definitions."
                 )
             },
-        )
+        );
+        self.check_definition(c.span, result)
     }
 
     pub(crate) fn check_global_var_validation(
@@ -1568,7 +1562,7 @@ impl Analyzer {
                 );
             }
         }
-        if ext_only
+        if (ext_only && !self.object_units.contains(&self.cur_unit_idx))
             || self.in_defined_probe
             || visibility_of(gv_attrs, sec_attrs) == Visibility::Local
         {
@@ -1578,13 +1572,13 @@ impl Analyzer {
         let key = (String::from(mname), gv.name.clone());
         let gname = gv.name.as_str();
         let types = &self.types;
-        Self::record_weak_or_strong_item(
+        let result = Self::record_weak_or_strong_item(
             &mut self.weak_globals,
-            &mut self.errors,
             key,
             ty,
             is_weak,
-            gv.span,
+            self.cur_unit_idx,
+            gv.name_span,
             |prev_ty| {
                 format!(
                     "The definition for '{gname}' doesn't match the replaced definition, type mismatch between '{}' and '{}'.",
@@ -1592,7 +1586,8 @@ impl Analyzer {
                     types.type_name(prev_ty)
                 )
             },
-        )
+        );
+        self.check_definition(gv.name_span, result)
     }
 
     pub(crate) fn validate_post_pass4(&mut self) {
@@ -1607,28 +1602,30 @@ impl Analyzer {
         self.cur_mod = saved_mod;
         self.cur_unit_idx = saved_unit;
 
-        let mut multi_weaks: Vec<(Span, String)> = Vec::new();
+        let mut multi_weaks: Vec<(usize, Span, String)> = Vec::new();
         for ((_, name), &(_, sp, cnt, replaced)) in &self.weak_fns {
             if cnt >= 2 && !replaced {
-                multi_weaks.push((sp, name.clone()));
+                multi_weaks.push((saved_unit, sp, name.clone()));
             }
         }
-        for ((_, name), &(_, sp, cnt, replaced)) in &self.weak_globals {
-            if cnt >= 2 && !replaced {
-                multi_weaks.push((sp, name.clone()));
+        for ((_, name), def) in &self.weak_globals {
+            if def.weak_count >= 2 && !def.strong {
+                multi_weaks.push((def.unit, def.span, name.clone()));
             }
         }
-        for ((_, name), &(_, sp, cnt, replaced)) in &self.weak_consts {
-            if cnt >= 2 && !replaced {
-                multi_weaks.push((sp, name.clone()));
+        for ((_, name), def) in &self.weak_consts {
+            if def.weak_count >= 2 && !def.strong {
+                multi_weaks.push((def.unit, def.span, name.clone()));
             }
         }
-        for (sp, name) in multi_weaks {
+        for (unit, sp, name) in multi_weaks {
+            self.cur_unit_idx = unit;
             self.err(
                 sp,
                 format!("The symbol '{name}' matches multiple @weak declarations."),
             );
         }
+        self.cur_unit_idx = saved_unit;
     }
 
     pub(crate) fn type_requires_mustinit(&self, tid: TypeId) -> bool {

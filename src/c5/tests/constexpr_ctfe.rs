@@ -252,6 +252,7 @@ fn ctfe_rejects_impure_and_nonterminating_calls() {
 /// A compile-time evaluation that reaches a function of another unit or of
 /// the C library, directly, through the library's binding or through a
 /// pointer, is refused as the external call it is.
+#[cfg(feature = "headers")]
 #[test]
 fn ctfe_refuses_an_external_call_by_any_path() {
     for body in [
@@ -303,6 +304,7 @@ fn compile_and_ipsccp(
         &prog,
         Target::host(),
         &Default::default(),
+        Default::default(),
     );
     for f in &funcs {
         crate::badc_codegen::ssa::verify::check(f)
@@ -807,6 +809,7 @@ fn ctfe_does_not_read_a_zero_initialized_mutable_object() {
 /// is no branch the solver may settle: the loop keeps its exit test.
 #[cfg(feature = "linker")]
 #[test]
+#[cfg(feature = "optimizer")]
 fn ipsccp_does_not_settle_a_branch_on_an_indeterminate_word() {
     let src = "\
         struct bits { int s : 11; unsigned u : 13; };\n\
@@ -833,7 +836,7 @@ fn ipsccp_does_not_settle_a_branch_on_an_indeterminate_word() {
     let (body, _) = super::codegen::optimized_function_with(
         src,
         "main",
-        Target::LinuxAarch64,
+        super::test_elf_target(),
         CompileOptions::default(),
     );
     assert_eq!(
@@ -848,9 +851,10 @@ fn ipsccp_does_not_settle_a_branch_on_an_indeterminate_word() {
 /// call, where it had stopped the compiler.
 #[cfg(feature = "linker")]
 #[test]
+#[cfg(all(feature = "optimizer", feature = "inline-asm"))]
 fn ctfe_gives_up_at_a_try_region() {
     let src = super::load_fixture("seh_finally.c");
-    for target in [Target::WindowsX64, Target::WindowsAarch64] {
+    for &target in super::PE_TARGETS {
         let (body, _) = super::codegen::optimized_function_with(
             &src,
             "main",
@@ -866,6 +870,7 @@ fn ctfe_gives_up_at_a_try_region() {
 /// the interpreter's own frame record in its place.
 #[cfg(feature = "linker")]
 #[test]
+#[cfg(all(feature = "optimizer", badc_x86_64))]
 fn ctfe_does_not_run_an_intrinsic_that_reads_the_machine() {
     let src = super::load_fixture("msvc_intrinsics_self_declared.c");
     let (body, _) = super::codegen::optimized_function_with(
@@ -926,6 +931,7 @@ fn ipsccp_keeps_the_calls_of_a_hooked_entry() {
         &prog,
         Target::host(),
         &hooked,
+        Default::default(),
     );
     let main_fn = funcs.iter().find(|f| f.name == "main").expect("main");
     let calls: Vec<usize> = (main_fn.insts.iter())

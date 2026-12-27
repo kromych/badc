@@ -1,5 +1,6 @@
 //! Multi-module semantic analysis, generic instantiation, and macro expansion for C3.
 
+mod aliases;
 mod builtins;
 mod consts;
 mod ct_check;
@@ -12,6 +13,9 @@ mod featdef;
 mod fold;
 pub use featdef::is_builtin_feature;
 mod generics;
+mod initializers;
+mod names;
+mod non_null;
 mod safety;
 mod stmt;
 mod tags;
@@ -77,6 +81,7 @@ pub(crate) struct FnSig {
     pub is_exported: bool,
     pub is_external_linkage: bool,
     pub is_nostrip: bool,
+    pub is_weak: bool,
     pub is_stdlib: bool,
     pub is_noreturn: bool,
     pub is_nodiscard: bool,
@@ -96,6 +101,7 @@ pub(crate) struct FnParamSig {
     pub default: Option<super::ast::Expr>,
     pub vararg_elem: Option<TypeId>,
     pub is_vararg_untyped: bool,
+    pub nonnull: bool,
     pub inout_mode: super::ast::ParamInOutMode,
 }
 
@@ -104,6 +110,7 @@ pub(crate) struct GlobalInfo {
     pub id: GlobalId,
     pub name: String,
     pub link_name: String,
+    pub section: Option<String>,
     pub ty: TypeId,
     pub is_const: bool,
     pub is_tlocal: bool,
@@ -111,6 +118,7 @@ pub(crate) struct GlobalInfo {
     pub is_exported: bool,
     pub is_external_linkage: bool,
     pub is_nostrip: bool,
+    pub is_weak: bool,
     pub is_stdlib: bool,
     pub qualified_name: String,
     pub source_file: u32,
@@ -212,10 +220,13 @@ pub(crate) struct ModuleScopeInner {
     pub imports: Vec<String>,
     pub public_imports: Vec<String>,
     pub types: BTreeMap<String, TypeId>,
+    pub type_aliases: BTreeMap<String, usize>,
     pub consts: BTreeMap<String, ConstId>,
     pub faults: BTreeMap<String, FaultId>,
     pub globals: BTreeMap<String, GlobalId>,
     pub fns: BTreeMap<String, FnId>,
+    /// Index of the declaration group until Pass 4 registers its signatures.
+    pending_signatures: BTreeMap<String, usize>,
     pub macros: BTreeMap<String, MacroDecl>,
     pub fn_aliases: BTreeMap<String, (Vec<String>, Vec<super::ast::GenericArg>)>,
     pub expr_aliases: BTreeMap<String, super::ast::Expr>,
@@ -239,6 +250,10 @@ impl ModuleScopeInner {
             || self.globals.contains_key(name)
             || self.consts.contains_key(name)
             || self.types.contains_key(name)
+            || self.type_aliases.contains_key(name)
+            || self.pending_signatures.contains_key(name)
+            || self.fn_aliases.contains_key(name)
+            || self.expr_aliases.contains_key(name)
             || self.faults.contains_key(name)
     }
 }
@@ -254,10 +269,12 @@ impl ModuleScope {
             imports: Vec::new(),
             public_imports: Vec::new(),
             types: BTreeMap::new(),
+            type_aliases: BTreeMap::new(),
             consts: BTreeMap::new(),
             faults: BTreeMap::new(),
             globals: BTreeMap::new(),
             fns: BTreeMap::new(),
+            pending_signatures: BTreeMap::new(),
             macros: BTreeMap::new(),
             fn_aliases: BTreeMap::new(),
             expr_aliases: BTreeMap::new(),
@@ -302,9 +319,16 @@ pub struct SemaConfig {
     pub embedded_files: BTreeMap<String, Vec<u8>>,
     pub unit_line_maps: Vec<super::span::LineMap>,
     pub unit_sources: Vec<String>,
+    /// Units explicitly supplied for separate object emission.
+    pub object_units: core::ops::Range<usize>,
     /// The levels the `-W` options give the cataloged warnings.
     pub diag: crate::diag::Config,
     pub runtime_checks: bool,
+    /// Select the optimized value of `$$COMPILER_OPT_LEVEL`.
+    pub optimize: bool,
+    /// UTC seconds since the Unix epoch for `$$DATE` and `$$TIME`.
+    /// Absent an override, read the host clock once during analysis.
+    pub translation_time: Option<i64>,
     pub compiler_rt_module: Option<String>,
 }
 
@@ -318,8 +342,11 @@ impl Default for SemaConfig {
             embedded_files: BTreeMap::new(),
             unit_line_maps: Vec::new(),
             unit_sources: Vec::new(),
+            object_units: 0..0,
             diag: crate::diag::Config::default(),
             runtime_checks: true,
+            optimize: false,
+            translation_time: None,
             compiler_rt_module: None,
         }
     }
@@ -349,11 +376,34 @@ pub fn analyze_units_with_warnings(
     Result<TypedProgram, Vec<C3Error>>,
     Vec<crate::diag::Diagnostic>,
 ) {
+    analyze_for_lowering(units, target, cfg, &mut LoweringFacts::default())
+}
+
+/// Information needed by SSA lowering beyond the public single-program
+/// HIR. Volatile operations have become ordinary dereferences, and separate
+/// objects can each have their own main function.
+#[derive(Default)]
+pub(super) struct LoweringFacts {
+    pub fixed_fns: BTreeSet<FnId>,
+    pub fixed_initializer: bool,
+    pub object_entries: BTreeMap<usize, (FnId, EntryKind)>,
+}
+
+pub(super) fn analyze_for_lowering(
+    units: &[SourceUnit],
+    target: Target,
+    cfg: &SemaConfig,
+    facts: &mut LoweringFacts,
+) -> (
+    Result<TypedProgram, Vec<C3Error>>,
+    Vec<crate::diag::Diagnostic>,
+) {
     let mut a = Analyzer::new(target, cfg);
     a.run(units);
     a.restore_const_check_errors();
     let warnings = a.diag.take();
     if a.errors.is_empty() {
+        *facts = core::mem::take(&mut a.facts);
         (Ok(a.finish()), warnings)
     } else {
         (Err(a.errors), warnings)
@@ -375,7 +425,27 @@ pub(crate) type PendingCtExpand = (
 );
 pub(crate) type FnCallMeta = (String, Vec<Option<String>>, Vec<Option<super::ast::Expr>>);
 
+/// Only the operand itself inherits an enclosing write or address-of.
+/// Expressions that compute its index or value are independent reads.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+struct OperandContext {
+    writing: bool,
+    address: bool,
+    field_base: bool,
+}
+
+/// The declaration being initialized and the storage of any temporaries
+/// it creates. Restored as a unit when the checker follows a reference.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+struct InitializerContext {
+    global: Option<GlobalId>,
+    local: Option<LocalId>,
+    static_storage: bool,
+    constant: bool,
+}
+
 pub(crate) struct Analyzer {
+    facts: LoweringFacts,
     pub(crate) target: Target,
     pub(crate) types: TypeTable,
     pub(crate) modules: CowBox<BTreeMap<String, ModuleScope>>,
@@ -393,6 +463,8 @@ pub(crate) struct Analyzer {
     pub(crate) anon_sub_types: BTreeSet<TypeId>,
     pub(crate) faults: Vec<FaultInfo>,
     pub(crate) fn_sigs: Vec<FnSig>,
+    /// Function requirements being checked, across nested calls.
+    active_requires: Vec<FnId>,
     pub(crate) fn_links: BTreeMap<FnId, Vec<String>>,
     pub(crate) global_links: BTreeMap<GlobalId, Vec<String>>,
     pub(crate) extern_fns: Vec<ExternFnInfo>,
@@ -413,6 +485,8 @@ pub(crate) struct Analyzer {
     #[allow(clippy::type_complexity)]
     pub(crate) pending_pass2_methods:
         BTreeMap<String, Vec<(String, usize, Vec<Attribute>, TopDecl)>>,
+    pending_signatures: Vec<Vec<declarations::PendingSignature>>,
+    signature_states: BTreeMap<(usize, Span), declarations::SignatureState>,
     /// User-defined attribute macros (`attrmacro @Foo(x) = @cname(x), ...;`).
     pub(crate) attr_defs: BTreeMap<String, (String, super::ast::AttrDefDecl)>,
     pub(crate) operators: CowBox<BTreeMap<(TypeId, OperatorKind), Vec<FnId>>>,
@@ -429,10 +503,13 @@ pub(crate) struct Analyzer {
     /// is not computed yet, laid out on their first need.
     pub(crate) layout_decls: BTreeMap<TypeId, LayoutDecl>,
     seeded_structs: BTreeSet<(usize, Span)>,
-    probing_alias_at: Option<u32>,
+    type_aliases: Vec<aliases::AliasState>,
+    pending_alias_names: BTreeMap<String, usize>,
     /// The layouts being computed, with the name a cycle through them is
     /// reported by, taken when it is reported.
     pub(crate) layouts_in_progress: Vec<(TypeId, Span, Option<String>)>,
+    /// Member types being inferred from expressions in unfinished layouts.
+    fields_in_progress: Vec<ResolvingField>,
     pub(crate) all_resolved_structs: Vec<ResolvedStructRecord>,
     pub(crate) all_resolved_struct_tids: BTreeSet<TypeId>,
     pub(crate) const_table: consts::ConstTable,
@@ -441,7 +518,7 @@ pub(crate) struct Analyzer {
     pub(crate) const_aggregates_open: bool,
     pub(crate) pending_interfaces: Vec<(String, usize, TypeId, InterfaceDecl)>,
     pub(crate) pending_ct_asserts: Vec<PendingCtAssert>,
-    pub(crate) struct_interfaces: Vec<(String, TypeId, Vec<TypeExpr>, Span)>,
+    pub(crate) struct_interfaces: Vec<(String, usize, TypeId, Vec<TypeExpr>, Span)>,
     pub(crate) used_iface_impls: BTreeSet<(TypeId, TypeId)>,
     pub(crate) pending_ct_echos: Vec<(String, usize, super::ast::Expr, Span)>,
     pub(crate) pending_ct_expands: Vec<PendingCtExpand>,
@@ -472,8 +549,8 @@ pub(crate) struct Analyzer {
     pub(crate) provisional_enums: Vec<ProvisionalEnum>,
     /// The enum laid out with checked values, and its members done.
     pub(crate) enum_layout_progress: Option<(TypeId, usize)>,
-    /// Set when a member of that enum not yet done is read.
-    pub(crate) enum_forward_read: core::cell::Cell<bool>,
+    /// Index of the first member read before its value was available.
+    pub(crate) enum_forward_read: core::cell::Cell<Option<usize>>,
     pub(crate) entry_fn: Option<FnId>,
     pub(crate) entry_kind: EntryKind,
     pub(crate) errors: Vec<C3Error>,
@@ -491,20 +568,21 @@ pub(crate) struct Analyzer {
     pub(crate) unit_sources: Vec<String>,
     pub(crate) diag: crate::diag::Sink,
     pub(crate) unit_external_only: Vec<bool>,
+    pub(crate) object_units: core::ops::Range<usize>,
     pub(crate) stdlib_units: Vec<bool>,
     pub(crate) interface_units: Vec<bool>,
     pub(crate) runtime_checks: bool,
-    pub(crate) in_addr_of_deref: bool,
+    optimize: bool,
+    translation_time: i64,
+    operand: OperandContext,
     pub(crate) cur_mod: String,
     pub(crate) cur_unit_idx: usize,
     /// Outermost macro call-site `(span, caller_module, caller_unit_idx)` so `$$LINE`/`$$FILE`/`$$MODULE`
     /// expand to the caller's location even through nested macro calls.
     pub(crate) macro_call_site: Option<(Span, String, usize)>,
-    /// True while checking a global or static-local initializer (so temporary storage
-    /// for `&&expr` and slice literals lives in static `.data` instead of a stack frame).
-    pub(crate) in_global_init: bool,
-    /// True while checking the initializer of a constant or a compile-time variable.
-    pub(crate) in_const_init: bool,
+    initializer: InitializerContext,
+    /// Unlike the check context, this path spans nested declarations.
+    resolving_globals: BTreeSet<GlobalId>,
     /// Generic instances whose declarations are not all registered yet.
     pub(crate) incomplete_modules: BTreeSet<String>,
     /// True while speculatively checking `$defined(...)` (allows method-name probes like `x.popcount`).
@@ -535,7 +613,6 @@ pub(crate) struct Analyzer {
     pub(crate) generic_depth: u32,
     pub(crate) generic_limit_exceeded: bool,
     pub(crate) generic_infer_mod: Option<String>,
-    pub(crate) last_ct_ret_ty: Option<TypeId>,
     /// The path aliases installed, which bounds a chain of them.
     pub(crate) path_aliases: usize,
     /// Hygienic `#expr` macro parameter frames.
@@ -579,8 +656,8 @@ pub(crate) struct Analyzer {
     pub(crate) mustinit_types: BTreeSet<TypeId>,
     pub(crate) pure_fns: BTreeSet<FnId>,
     pub(crate) cur_fn_is_pure: bool,
-    pub(crate) weak_globals: BTreeMap<(String, String), (TypeId, Span, u32, bool)>,
-    pub(crate) weak_consts: BTreeMap<(String, String), (bool, Span, u32, bool)>,
+    pub(crate) weak_globals: BTreeMap<(String, String), validate::Definition<TypeId>>,
+    pub(crate) weak_consts: BTreeMap<(String, String), validate::Definition<bool>>,
     pub(crate) weak_fns: BTreeMap<(String, String), (FnId, Span, u32, bool)>,
     pub(crate) weak_type_aliases: BTreeMap<(String, String), (String, String)>,
     pub(crate) declared_mod_types: BTreeSet<(String, String)>,
@@ -607,19 +684,14 @@ pub(crate) struct Analyzer {
     pub(crate) temp_stack_locals: BTreeSet<LocalId>,
     pub(crate) ct_uninit_vars: BTreeSet<String>,
     pub(crate) ct_uninit_types: BTreeSet<String>,
-    pub(crate) evaluating_global: Option<GlobalId>,
-    pub(crate) evaluating_local_init: Option<LocalId>,
     pub(crate) macro_unbound_ellipsis_params: BTreeSet<String>,
     pub(crate) macro_unbound_frames: Vec<BTreeSet<String>>,
     pub(crate) macro_bound_frames: Vec<BTreeSet<String>>,
-    pub(crate) in_addr_of_operand: u32,
-    pub(crate) in_write_lhs: u32,
     pub(crate) fn_type_call_meta: BTreeMap<TypeId, FnCallMeta>,
     pub(crate) fn_raw_opt_returns: BTreeMap<FnId, (String, Vec<super::ast::Expr>)>,
     pub(crate) fn_format_attrs: BTreeMap<FnId, usize>,
     pub(crate) alias_opt_returns: BTreeMap<(String, String), Vec<super::ast::Expr>>,
     pub(crate) switch_nextcases: Vec<(u32, Vec<(TypedExpr, Span)>)>,
-    pub(crate) lifted_opt_call_spans: BTreeSet<Span>,
     pub(crate) in_unevaluated_context: bool,
 }
 
@@ -630,6 +702,9 @@ pub(crate) struct PendingGenericDocContract {
     pub cenv: BTreeMap<String, ConstVal>,
     pub ctenv: BTreeMap<String, TypeId>,
     pub docs: super::ast::DocContractSpec,
+    /// A module contract must fold in its defining file. Item contracts
+    /// can also depend on runtime parameters checked at the call.
+    pub module_unit_idx: Option<usize>,
     pub call_span: Span,
     pub call_unit_idx: usize,
 }
@@ -641,6 +716,14 @@ pub(crate) struct LayoutDecl {
     pub unit: usize,
     pub env: Option<Box<consts::GenericEnv>>,
     pub decl: LayoutDeclKind,
+}
+
+struct ResolvingField {
+    owner: TypeId,
+    unit: usize,
+    at: Span,
+    name: String,
+    previous: Vec<super::types::FieldLayout>,
 }
 
 #[derive(Debug, Clone)]
@@ -694,9 +777,22 @@ pub(crate) struct MacroExprBinding {
     pub snapshot: Option<MacroContextSnapshot>,
 }
 
+/// The compile-time bindings saved on entry to a macro. A deferred
+/// variadic argument needs these same bindings while it is checked.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct MacroCtBindings {
+    vars: BTreeMap<String, ConstVal>,
+    var_types: BTreeMap<String, TypeId>,
+    untyped_vars: BTreeSet<String>,
+    types: BTreeMap<String, TypeId>,
+    uninit_vars: BTreeSet<String>,
+    uninit_types: BTreeSet<String>,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct MacroVaFrame {
     pub args: Vec<super::ast::Expr>,
+    pub caller_ct: MacroCtBindings,
     pub caller_scope_depth: usize,
     pub caller_ret_depth: usize,
     pub caller_owner_depth: usize,
@@ -732,8 +828,20 @@ pub(crate) struct LoopTarget {
 }
 
 impl Analyzer {
+    fn with_initializer<T>(
+        &mut self,
+        context: InitializerContext,
+        check: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let saved = core::mem::replace(&mut self.initializer, context);
+        let result = check(self);
+        self.initializer = saved;
+        result
+    }
+
     fn new(target: Target, cfg: &SemaConfig) -> Self {
         let mut a = Self {
+            facts: LoweringFacts::default(),
             target,
             types: TypeTable::new(target),
             modules: CowBox::default(),
@@ -749,6 +857,7 @@ impl Analyzer {
             anon_sub_types: BTreeSet::new(),
             faults: Vec::new(),
             fn_sigs: Vec::new(),
+            active_requires: Vec::new(),
             fn_links: BTreeMap::new(),
             global_links: BTreeMap::new(),
             extern_fns: Vec::new(),
@@ -761,6 +870,8 @@ impl Analyzer {
             fn_tags: CowBox::default(),
             field_tags: BTreeMap::new(),
             pending_pass2_methods: BTreeMap::new(),
+            pending_signatures: Vec::new(),
+            signature_states: BTreeMap::new(),
             attr_defs: BTreeMap::new(),
             operators: CowBox::default(),
             symmetric_ops: CowBox::default(),
@@ -772,8 +883,10 @@ impl Analyzer {
             pending_structs: Vec::new(),
             layout_decls: BTreeMap::new(),
             seeded_structs: BTreeSet::new(),
-            probing_alias_at: None,
+            type_aliases: Vec::new(),
+            pending_alias_names: BTreeMap::new(),
             layouts_in_progress: Vec::new(),
+            fields_in_progress: Vec::new(),
             all_resolved_structs: Vec::new(),
             all_resolved_struct_tids: BTreeSet::new(),
             const_table: consts::ConstTable::default(),
@@ -806,7 +919,7 @@ impl Analyzer {
             pending_enums: Vec::new(),
             provisional_enums: Vec::new(),
             enum_layout_progress: None,
-            enum_forward_read: core::cell::Cell::new(false),
+            enum_forward_read: core::cell::Cell::new(None),
             entry_fn: None,
             entry_kind: EntryKind::None,
             errors: Vec::new(),
@@ -821,15 +934,20 @@ impl Analyzer {
             unit_sources: cfg.unit_sources.clone(),
             diag: crate::diag::Sink::new(cfg.diag.clone(), Default::default()),
             unit_external_only: Vec::new(),
+            object_units: cfg.object_units.clone(),
             stdlib_units: Vec::new(),
             interface_units: Vec::new(),
             runtime_checks: cfg.runtime_checks,
-            in_addr_of_deref: false,
+            optimize: cfg.optimize,
+            translation_time: cfg
+                .translation_time
+                .unwrap_or_else(crate::translation_time::default_translation_time),
+            operand: OperandContext::default(),
             cur_mod: String::new(),
             cur_unit_idx: 0,
             macro_call_site: None,
-            in_global_init: false,
-            in_const_init: false,
+            initializer: InitializerContext::default(),
+            resolving_globals: BTreeSet::new(),
             incomplete_modules: BTreeSet::new(),
             in_defined_probe: false,
             cur_fn_id: None,
@@ -850,7 +968,6 @@ impl Analyzer {
             generic_depth: 0,
             generic_limit_exceeded: false,
             generic_infer_mod: None,
-            last_ct_ret_ty: None,
             path_aliases: 0,
             macro_expr_frames: Vec::new(),
             macro_body_frames: Vec::new(),
@@ -911,19 +1028,14 @@ impl Analyzer {
             temp_stack_locals: BTreeSet::new(),
             ct_uninit_vars: BTreeSet::new(),
             ct_uninit_types: BTreeSet::new(),
-            evaluating_global: None,
-            evaluating_local_init: None,
             macro_unbound_ellipsis_params: BTreeSet::new(),
             macro_unbound_frames: Vec::new(),
             macro_bound_frames: Vec::new(),
-            in_addr_of_operand: 0,
-            in_write_lhs: 0,
             fn_type_call_meta: BTreeMap::new(),
             fn_raw_opt_returns: BTreeMap::new(),
             fn_format_attrs: BTreeMap::new(),
             alias_opt_returns: BTreeMap::new(),
             switch_nextcases: Vec::new(),
-            lifted_opt_call_spans: BTreeSet::new(),
             in_unevaluated_context: false,
         };
         a.seed_target_features(target);
@@ -1033,19 +1145,6 @@ impl Analyzer {
         self.decl_attrs_enabled(attrs, false)
     }
 
-    /// Evaluate `@if(...)` attributes returning `Some(true)` if all hold, `Some(false)` if any
-    /// definitely fails, or `None` if a condition cannot yet be evaluated.
-    pub(crate) fn eval_if_attrs_status(&mut self, attrs: &[Attribute]) -> Option<bool> {
-        let mark = self.errors.len();
-        let enabled = self.attrs_enabled(attrs);
-        if self.errors.len() > mark {
-            self.errors.truncate(mark);
-            None
-        } else {
-            Some(enabled)
-        }
-    }
-
     fn check_pending_ct_asserts(&mut self) {
         let asserts = core::mem::take(&mut self.pending_ct_asserts);
         let saved_mod = self.cur_mod.clone();
@@ -1077,12 +1176,19 @@ impl Analyzer {
         &mut self,
         concrete_sections: &mut Vec<(usize, String, ModuleSection)>,
     ) {
-        for _ in 0..8 {
-            let expands = core::mem::take(&mut self.pending_ct_expands);
-            if expands.is_empty() {
-                break;
-            }
-            for (mname, uidx, imports, attrs, expr, span) in expands {
+        // Generated declarations can add further expansions. Keep the
+        // ancestry of each one, so a recursive expansion is diagnosed
+        // without bounding valid chains or rejecting independent repeats.
+        let mut parents: Vec<(Option<usize>, Vec<u8>, Span)> = Vec::new();
+        let mut pending: Vec<_> = self
+            .pending_ct_expands
+            .drain(..)
+            .map(|e| (None, e))
+            .collect();
+        while !pending.is_empty() {
+            'expand: for (parent, (mname, uidx, imports, attrs, expr, span)) in
+                core::mem::take(&mut pending)
+            {
                 self.cur_mod = mname.clone();
                 self.cur_unit_idx = uidx;
                 self.in_top_level_ct_expand = true;
@@ -1092,6 +1198,15 @@ impl Analyzer {
                     self.err(span, "$expand requires a compile-time string");
                     continue;
                 };
+                let mut ancestor: Option<usize> = parent;
+                while let Some(index) = ancestor {
+                    let (previous, source, root) = &parents[index];
+                    if *source == bytes {
+                        self.err(*root, "Recursive top-level $expand.");
+                        continue 'expand;
+                    }
+                    ancestor = *previous;
+                }
                 let Ok(src) = core::str::from_utf8(&bytes) else {
                     self.err(span, "$expand string is not valid UTF-8");
                     continue;
@@ -1108,6 +1223,14 @@ impl Analyzer {
                             span,
                         };
                         self.register_section_pass1(&mname, &synth);
+                        if !self.pending_ct_expands.is_empty() {
+                            let index = parents.len();
+                            let root = parent.map_or(span, |index| parents[index].2);
+                            parents.push((parent, bytes, root));
+                            pending.extend(
+                                self.pending_ct_expands.drain(..).map(|e| (Some(index), e)),
+                            );
+                        }
                         concrete_sections.push((uidx, mname, synth));
                     }
                     Err(perrs) => {
@@ -1119,13 +1242,15 @@ impl Analyzer {
                 }
             }
             self.attach_generic_item_methods(concrete_sections);
-            self.index_pending_pass2_methods(concrete_sections);
+            self.index_pending_signatures(concrete_sections);
             self.resolve_pending_types_and_consts();
+            pending.extend(self.pending_ct_expands.drain(..).map(|e| (None, e)));
         }
     }
 
     fn seed_builtin_aliases(&mut self) {
-        // C3's built-in prelude types: `String = char[]`, `ZString = char*`, `WString = ushort*`.
+        // Fallbacks for builds without a standard library. The core string
+        // module replaces them with its distinct types when loaded.
         let mut prelude = ModuleScope::new();
         prelude.types.insert(String::from("String"), TypeId::STRING);
         prelude
@@ -1139,18 +1264,36 @@ impl Analyzer {
         self.modules.insert(String::from("__prelude__"), prelude);
     }
 
+    /// Macro bodies belong to the defining file. Deferred arguments restore
+    /// the caller's owner stack while their own expressions are checked.
+    fn diagnostic_unit(&self) -> usize {
+        if self.macro_owner_stack.is_empty() {
+            self.cur_unit_idx
+        } else {
+            self.eff_unit_idx()
+        }
+    }
+
     /// `file:line:col` of `span` in the current unit.
     pub(crate) fn source_position(&self, span: Span) -> String {
-        let file = self
-            .unit_files
-            .get(self.cur_unit_idx)
-            .map_or("", String::as_str);
-        match self.unit_line_maps.get(self.cur_unit_idx) {
+        let ui = self.diagnostic_unit();
+        let file = self.unit_files.get(ui).map_or("", String::as_str);
+        match self.unit_line_maps.get(ui) {
             Some(m) => {
                 let lc = m.line_col(span.start);
                 format!("{file}:{}:{}", lc.line, lc.col)
             }
             None => format!("{file}: offset {}", span.start),
+        }
+    }
+
+    fn keep_current_frame(&mut self) {
+        if let Some(id) = self.cur_fn_id {
+            self.facts.fixed_fns.insert(id);
+        }
+        // Static local initializers are emitted by the global constructor.
+        if self.initializer.static_storage || self.cur_fn_id.is_none() {
+            self.facts.fixed_initializer = true;
         }
     }
 
@@ -1160,8 +1303,17 @@ impl Analyzer {
     }
 
     pub(crate) fn err(&mut self, span: Span, msg: impl Into<String>) {
+        self.err_in_unit(self.diagnostic_unit(), span, msg);
+        if !self.macro_owner_stack.is_empty()
+            && let Some((call, _, caller)) = self.macro_call_site
+        {
+            self.note_last(caller, call, "Macro called here.");
+        }
+    }
+
+    fn err_in_unit(&mut self, unit: usize, span: Span, msg: impl Into<String>) {
         let mut e = C3Error::new(Phase::Sema, span, msg);
-        if let Some(fname) = self.unit_files.get(self.cur_unit_idx)
+        if let Some(fname) = self.unit_files.get(unit)
             && !fname.is_empty()
         {
             e = e.with_file(fname.clone());
@@ -1169,10 +1321,24 @@ impl Analyzer {
         self.errors.push(e);
     }
 
+    fn note_last(&mut self, unit: usize, span: Span, message: &str) {
+        let Some(map) = self.unit_line_maps.get(unit) else {
+            return;
+        };
+        let file = self.unit_files.get(unit).map_or("", String::as_str);
+        let src = self.unit_sources.get(unit).map_or("", String::as_str);
+        let (loc, source_line) = super::diag::locate(span, file, src, map);
+        self.errors.last_mut().unwrap().note = Some(Box::new(crate::diag::Note {
+            loc: Some(loc),
+            text: String::from(message),
+            source_line,
+        }));
+    }
+
     /// Reports the cataloged warning `code` at `span` in the current unit, at
     /// the level the `-W` options give it.
     pub(crate) fn warn(&mut self, code: crate::diag::Code, span: Span, msg: impl Into<String>) {
-        let ui = self.cur_unit_idx;
+        let ui = self.diagnostic_unit();
         let file = self.unit_files.get(ui).map_or("", String::as_str);
         let source = self.unit_sources.get(ui).map_or("", String::as_str);
         let Some(map) = self.unit_line_maps.get(ui) else {
@@ -1187,6 +1353,7 @@ impl Analyzer {
         let gid = GlobalId(self.globals.len() as u32);
         let name = format!("__c3_const_tmp_{}", gid.0);
         self.globals.push(GlobalInfo {
+            section: None,
             id: gid,
             name: name.clone(),
             link_name: name,
@@ -1197,6 +1364,7 @@ impl Analyzer {
             is_exported: false,
             is_external_linkage: false,
             is_nostrip: false,
+            is_weak: false,
             is_stdlib: self.unit_is_stdlib(self.cur_unit_idx),
             qualified_name: String::new(),
             source_file: self.cur_unit_idx as u32,
@@ -1736,12 +1904,16 @@ impl Analyzer {
         // Attach non-generic method declarations targeting item-level generic types (`Atomic.load`, etc.)
         // BEFORE Pass 3 so generic instantiations triggered during layout already have all methods.
         self.attach_generic_item_methods(&concrete_sections);
-        self.index_pending_pass2_methods(&concrete_sections);
+        self.index_pending_signatures(&concrete_sections);
 
         // Pass 3: resolve aliases, typedefs, enums, bitstructs, struct layouts, interfaces, consts.
         self.resolve_pending_types_and_consts();
         self.expand_pending_ct_expands(&mut concrete_sections);
-        self.pending_pass2_methods.clear();
+        // Validate unused aliases too. Like a field that needs a type
+        // earlier, $Typeof in the alias can demand a signature here.
+        for id in 0..self.type_aliases.len() {
+            self.require_type_alias(id);
+        }
 
         // Pass 4: register globals and function signatures (including methods and operators).
         for (unit_idx, mname, sec) in &concrete_sections {
@@ -1749,6 +1921,9 @@ impl Analyzer {
             self.register_section_pass2(mname, sec);
         }
         self.pass4_complete = true;
+        self.pending_pass2_methods.clear();
+        self.clear_pending_signatures();
+        self.signature_states.clear();
         self.resolve_pending_types_and_consts();
         self.check_ct_expand_out_of_order_generics();
         self.validate_post_pass4();
@@ -1916,7 +2091,6 @@ impl Analyzer {
         let cloc_saved = self.const_locals.clone();
         let tstack_saved = self.temp_stack_locals.clone();
         let unwrap_saved = self.unwrapped_opt_locals.clone();
-        let lifted_saved = self.lifted_opt_call_spans.clone();
         let modules_saved = self.modules.clone();
         let gen_inst_saved = self.generic_instances.clone();
         let gen_mods_saved = self.generic_inst_mods.clone();
@@ -1924,6 +2098,7 @@ impl Analyzer {
         let gen_orig_saved = self.generic_inst_origin.clone();
         let gen_args_saved = self.generic_inst_args.clone();
         let methods_saved = self.methods.clone();
+        let signatures_saved = self.signature_states.clone();
         let morder_saved = self.method_order.clone();
         let fntags_saved = self.fn_tags.clone();
         let mvis_saved = self.method_vis.clone();
@@ -1958,8 +2133,7 @@ impl Analyzer {
         let ct_type_saved = self.ct_type_env.clone();
         let ct_uiv_saved = self.ct_uninit_vars.clone();
         let ct_uit_saved = self.ct_uninit_types.clone();
-        let saved_global_init = self.in_global_init;
-        let saved_const_init = self.in_const_init;
+        let saved_initializer = self.initializer;
         let consts_mark = self.const_table.begin_probe();
 
         let out = f(self);
@@ -1975,7 +2149,6 @@ impl Analyzer {
         self.const_locals = cloc_saved;
         self.temp_stack_locals = tstack_saved;
         self.unwrapped_opt_locals = unwrap_saved;
-        self.lifted_opt_call_spans = lifted_saved;
         self.modules = modules_saved;
         self.generic_instances = gen_inst_saved;
         self.generic_inst_mods = gen_mods_saved;
@@ -1983,6 +2156,7 @@ impl Analyzer {
         self.generic_inst_origin = gen_orig_saved;
         self.generic_inst_args = gen_args_saved;
         self.methods = methods_saved;
+        self.signature_states = signatures_saved;
         self.method_order = morder_saved;
         self.fn_tags = fntags_saved;
         self.method_vis = mvis_saved;
@@ -2025,8 +2199,7 @@ impl Analyzer {
         self.ct_type_env = ct_type_saved;
         self.ct_uninit_vars = ct_uiv_saved;
         self.ct_uninit_types = ct_uit_saved;
-        self.in_global_init = saved_global_init;
-        self.in_const_init = saved_const_init;
+        self.initializer = saved_initializer;
         self.const_table.end_probe(consts_mark);
 
         (out, ok)
@@ -2043,14 +2216,15 @@ impl Analyzer {
         let cloc_saved = self.const_locals.clone();
         let tstack_saved = self.temp_stack_locals.clone();
         let unwrap_saved = self.unwrapped_opt_locals.clone();
-        let lifted_saved = self.lifted_opt_call_spans.clone();
         let next_lbl = self.next_label_id;
         let saved_uneval = core::mem::replace(&mut self.in_unevaluated_context, true);
-        let saved_ginit = core::mem::replace(&mut self.in_global_init, false);
-
-        let out = f(self);
-
-        self.in_global_init = saved_ginit;
+        let out = self.with_initializer(
+            InitializerContext {
+                static_storage: false,
+                ..self.initializer
+            },
+            f,
+        );
         self.in_unevaluated_context = saved_uneval;
         self.cur_locals.truncate(loc_mark);
         self.scopes = scopes_saved;
@@ -2060,7 +2234,6 @@ impl Analyzer {
         self.const_locals = cloc_saved;
         self.temp_stack_locals = tstack_saved;
         self.unwrapped_opt_locals = unwrap_saved;
-        self.lifted_opt_call_spans = lifted_saved;
         self.next_label_id = next_lbl;
         self.macro_exit_labels.split_off(&next_lbl);
         out
@@ -2297,11 +2470,12 @@ impl Analyzer {
         zero_init: bool,
         span: Span,
     ) -> (TypedStmt, TypedExpr) {
-        if self.in_global_init {
+        if self.initializer.static_storage {
             let gid = GlobalId(self.globals.len() as u32);
             let mod_clean = self.cur_mod.replace("::", "_");
             let link_name = format!("__c3_{prefix}_{mod_clean}_{}", gid.0);
             self.globals.push(GlobalInfo {
+                section: None,
                 id: gid,
                 name: format!("{prefix}_{}", gid.0),
                 link_name,
@@ -2312,6 +2486,7 @@ impl Analyzer {
                 is_exported: false,
                 is_external_linkage: false,
                 is_nostrip: false,
+                is_weak: false,
                 is_stdlib: self.unit_is_stdlib(self.cur_unit_idx),
                 qualified_name: String::new(),
                 source_file: self.cur_unit_idx as u32,
@@ -2438,6 +2613,7 @@ impl Analyzer {
             .into_iter()
             .zip(self.global_inits)
             .map(|(g, init)| TypedGlobal {
+                section: g.section,
                 id: g.id,
                 name: g.name,
                 link_name: g.link_name,
@@ -2448,6 +2624,7 @@ impl Analyzer {
                 is_exported: g.is_exported,
                 is_external_linkage: g.is_external_linkage,
                 is_nostrip: g.is_nostrip,
+                is_weak: g.is_weak,
                 is_stdlib: g.is_stdlib,
                 qualified_name: g.qualified_name,
                 source_file: g.source_file,
@@ -2785,6 +2962,7 @@ pub(crate) fn const_is_truthy(v: &ConstVal) -> bool {
         ConstVal::Fault(f) => *f != 0,
         ConstVal::Typeid(t) => *t != 0,
         ConstVal::List(v) => !v.is_empty(),
+        ConstVal::ListItem { value, .. } => const_is_truthy(value),
         ConstVal::GlobalAddr { .. } | ConstVal::GlobalValue { .. } | ConstVal::Fn(_) => true,
         ConstVal::GlobalSlice { len, .. } => *len != 0,
         ConstVal::Member { .. } => true,

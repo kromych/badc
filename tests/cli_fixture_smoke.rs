@@ -2302,6 +2302,11 @@ fn a_run_passes_option_like_arguments_to_the_program() {
         };
         let after = ["-v", "--", "x y", "-o"];
         assert_eq!(
+            run(&[], &src, &["payload.zig"]),
+            (Some(2), "[payload.zig]".into()),
+            "{mode}"
+        );
+        assert_eq!(
             run(&[], &src, &after),
             (Some(5), "[-v][--][x y][-o]".into()),
             "{mode}"
@@ -3746,6 +3751,17 @@ fn unrecognized_input_extension_is_rejected() {
         stderr.contains("unrecognized input file extension") && stderr.contains("foo.cc"),
         "expected a diagnostic naming foo.cc, got: {stderr}"
     );
+    for (enabled, ext) in [
+        (true, "sx"),
+        (cfg!(feature = "modula2"), "md"),
+        (cfg!(feature = "hare"), "ha"),
+        (cfg!(feature = "c3"), "c3"),
+        (cfg!(feature = "c3"), "c3i"),
+        (cfg!(feature = "zig"), "zig"),
+        (cfg!(feature = "fortran"), "F08"),
+    ] {
+        assert_eq!(stderr.contains(&format!("`.{ext}`")), enabled, "{stderr}");
+    }
     // Two valid `.c` inputs still link (b.c is not silently dropped in
     // the valid case).
     let ok = Command::new(badc)
@@ -5015,7 +5031,7 @@ fn a_diagnostic_pragma_governs_a_parser_diagnostic() {
     assert!(!mixed.status.success(), "-Werror must fail the unit");
     let stderr = String::from_utf8_lossy(&mixed.stderr);
     assert!(
-        stderr.contains("mixed.c:1: error:") && stderr.contains("mixed.c:3: warning:"),
+        stderr.contains("mixed.c:1:19: error:") && stderr.contains("mixed.c:3:22: warning:"),
         "the pragma must override -Werror at its position only: {stderr}"
     );
 }
@@ -5304,9 +5320,15 @@ fn a_void_value_read_as_a_value_is_an_error() {
         let out = compile(name, body);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success(), "{name}: {stderr}");
-        let expected =
-            format!("{name}.c:3: error: `void` expression used as a value [B3027] [void-value]");
-        assert!(stderr.contains(&expected), "{name}: {stderr}");
+        assert!(
+            reports_at(
+                &stderr,
+                name,
+                3,
+                "`void` expression used as a value [B3027] [void-value]"
+            ),
+            "{name}: {stderr}"
+        );
     }
     let out = compile("void_return", "void w(void) { return f(); }");
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -5372,11 +5394,7 @@ fn an_operand_outside_its_category_is_an_error() {
         let out = compile(name, body);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success(), "{name}: {stderr}");
-        let at_operand = format!("{name}.c:2: error: ");
-        assert!(
-            stderr.contains(&at_operand) && stderr.contains(code),
-            "{name}: {stderr}"
-        );
+        assert!(reports_at(&stderr, name, 2, code), "{name}: {stderr}");
     }
     let out = compile(
         "valid",
@@ -6572,6 +6590,72 @@ int main(int argc, char **argv) {
     }
 }
 
+#[test]
+fn interp_creates_renames_and_removes_paths() {
+    let dir = TempDir::new("badc-interp-paths");
+    let src = dir.join("paths.c");
+    std::fs::write(
+        &src,
+        r#"
+#include <errno.h>
+#include <stdio.h>
+#ifdef _WIN32
+#include <direct.h>
+#define make(path) _mkdir(path)
+#define drop(path) _rmdir(path)
+#else
+#include <sys/stat.h>
+#include <unistd.h>
+#define make(path) mkdir(path, 0700)
+#define drop(path) rmdir(path)
+#endif
+int main(int argc, char **argv) {
+    if (argc != 4 || make(argv[1])) return 1;
+    if (make(argv[1]) != -1 || errno != EEXIST) return 2;
+    FILE *f = fopen(argv[2], "w");
+    if (!f || fputs("x", f) < 0 || fclose(f)) return 3;
+    if (drop(argv[1]) != -1 || errno != ENOTEMPTY) return 4;
+    if (rename(argv[2], argv[3])) return 5;
+    if (rename(argv[2], argv[3]) != -1 || errno != ENOENT) return 6;
+    f = fopen(argv[3], "r");
+    if (!f || fgetc(f) != 'x' || fclose(f) || remove(argv[3])) return 7;
+#ifdef _WIN32
+    if (remove(argv[1]) != -1 || drop(argv[1])) return 8;
+#else
+    if (unlink(argv[1]) != -1 || remove(argv[1])) return 8;
+#endif
+    return 0;
+}
+"#,
+    )
+    .expect("write source");
+    for target in [
+        "linux-x64",
+        "linux-aarch64",
+        "windows-x64",
+        "windows-arm64",
+        "macos-aarch64",
+    ] {
+        let root = dir.join(target);
+        let out = Command::new(env!("CARGO_BIN_EXE_badc"))
+            .arg(format!("--target={target}"))
+            .arg("--interp")
+            .arg(&src)
+            .arg(&root)
+            .arg(root.join("before"))
+            .arg(root.join("after"))
+            .output()
+            .expect("run badc --interp");
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{target}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!root.exists(), "{target}: {} remains", root.display());
+    }
+}
+
 /// `open` under `--interp` reads the flags as the target's `<fcntl.h>`
 /// numbers them: create, truncate, exclusive, and append. `fdopen` takes the
 /// descriptor, and `mkstemp` and `unlink` make and remove a file; on Windows
@@ -6970,4 +7054,49 @@ fn response_files_expand_in_place() {
     let out = run("@missing.rsp");
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("@missing.rsp"));
+}
+
+fn reports_at(stderr: &str, name: &str, line: usize, message: &str) -> bool {
+    let location = format!("{name}.c:{line}:");
+    stderr.lines().any(|s| {
+        s.split_once(&location)
+            .and_then(|(_, rest)| rest.split_once(": error: "))
+            .is_some_and(|(column, body)| {
+                column.parse::<usize>().is_ok_and(|c| c > 0) && body.contains(message)
+            })
+    })
+}
+
+#[test]
+fn a_missing_frontend_names_its_driver() {
+    for (name, language, enabled, driver) in [
+        ("a.zig", "zig", cfg!(feature = "zig"), "badz"),
+        ("a.ha", "hare", cfg!(feature = "hare"), "badh"),
+        ("a.c3i", "c3i", cfg!(feature = "c3"), "badc3"),
+        ("a.F90", "f90-cpp-input", cfg!(feature = "fortran"), "badf"),
+        ("a.MOD", "modula2-pim", cfg!(feature = "modula2"), "badm2"),
+    ] {
+        if enabled {
+            continue;
+        }
+        for args in [
+            &["-c", name][..],
+            &["--interp", name],
+            &["--interp", "-lm", name],
+            &["--jit", "-lm", name],
+            &["-c", "-x", language, name],
+            &["-fsyntax-only", "-x", language, "-"],
+        ] {
+            let output = Command::new(env!("CARGO_BIN_EXE_badc"))
+                .args(args)
+                .output()
+                .unwrap();
+            let message = String::from_utf8_lossy(&output.stderr);
+            assert!(!output.status.success());
+            assert!(
+                message.contains(driver) && message.contains("badx"),
+                "{message}"
+            );
+        }
+    }
 }

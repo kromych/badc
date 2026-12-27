@@ -501,6 +501,7 @@ const DECLARATIONS: &[&str] = &[
     "__attribute__((gnu_inline)) inline int ga(void) { return 0; }",
     "__attribute__((gnu_inline)) extern inline int gb(void) { return 0; }",
     "__attribute__((used)) inline int kept(void) { return 0; }",
+    #[cfg(feature = "assembler")]
     "__asm__(\".globl asm_fn\\nasm_fn:\\n ret\\n\");",
     "#define DEF(n) int n(void) { return 0; }\nDEF(made)",
     "#ifdef _WIN32\nint win_only(void) { return 0; }\n#else\nint not_win(void) { return 0; }\n#endif",
@@ -514,7 +515,7 @@ const DECLARATIONS: &[&str] = &[
 fn a_sources_index_lists_the_names_it_defines() {
     let options = CompileOptions::default().with_no_entry_point(true);
     for options in [options.clone(), options.with_gnu89_inline(true)] {
-        for target in Target::NATIVE {
+        for target in super::native_targets() {
             for src in DECLARATIONS {
                 let [indexed, _, in_object] = definitions(src, target, &options).expect("compile");
                 assert_eq!(indexed, in_object, "{target:?}: {src}");
@@ -541,13 +542,14 @@ fn each_on_demand_sources_index_lists_the_names_it_defines() {
         define("__BADC_EFI__"),
         define("__BADC_INTERP__"),
         base().with_code_model(crate::badc_codegen::CodeModel::Kernel),
+        #[cfg(feature = "optimizer")]
         base().with_optimize(true),
         base().with_no_fp_regs(true),
     ];
     let sources = crate::runtime::embedded_compiler_rt().iter();
     let sources: alloc::vec::Vec<_> = sources.chain(crate::runtime::embedded_libc()).collect();
     let mut wrong = alloc::vec::Vec::new();
-    for target in Target::NATIVE {
+    for target in super::native_targets() {
         for (i, options) in settings.iter().enumerate() {
             for (name, body) in &sources {
                 let Some([indexed, in_program, in_object]) = definitions(body, target, options)
@@ -573,12 +575,17 @@ const UNIT_DEFINITIONS: &[&str] = &[
     "__attribute__((weak)) int wk(void) { return 0; } __attribute__((weak)) int wd = 1;",
     "int tgt(void) { return 0; } int al(void) __attribute__((alias(\"tgt\")));\n\
      int wal(void) __attribute__((weak, alias(\"tgt\")));",
+    #[cfg(feature = "assembler")]
     "__asm__(\".globl asm_fn\\nasm_fn:\\n ret\\n.globl elsewhere\\n\");",
+    #[cfg(feature = "assembler")]
     "__asm__(\".weak wl\\nwl:\\n ret\\n.weak wnowhere\\n\");",
     "#pragma weak pw\nint pw(void) { return 0; }\n#pragma weak nowhere",
     "int f2(void) { return 0; }\n#pragma weak walias = f2\n#pragma weak wdangling = absent",
+    #[cfg(feature = "assembler")]
     "__asm__(\".globl s1\\n.globl s2\\nlbl:\\n ret\\n.set s1, lbl\\n.set s2, absent\\n\");",
+    #[cfg(feature = "assembler")]
     "__asm__(\".comm cm, 8, 8\\n.globl ab\\n.set ab, 42\\n\");",
+    #[cfg(feature = "assembler")]
     "static int sf(void) { return 0; } int use(void) { return sf(); }\n\
      __asm__(\".globl sf\");",
     "__attribute__((visibility(\"hidden\"))) int hid(void) { return 0; }\n\
@@ -591,7 +598,7 @@ const UNIT_DEFINITIONS: &[&str] = &[
 #[test]
 fn a_programs_external_definitions_are_its_objects() {
     let mut wrong = alloc::vec::Vec::new();
-    for target in Target::NATIVE {
+    for target in super::native_targets() {
         for src in UNIT_DEFINITIONS {
             let options = CompileOptions::default().with_no_entry_point(true);
             let program = Compiler::with_options(src.to_string(), target, options).compile();
@@ -626,6 +633,7 @@ fn a_programs_external_definitions_are_its_objects() {
 /// export's name, an object binding's the local name. An interposer's
 /// definition is meant to satisfy it.
 #[test]
+#[cfg(feature = "inline-asm")]
 fn no_c_library_binding_names_what_a_libc_member_defines() {
     let options = (CompileOptions::default())
         .with_no_entry_point(true)
@@ -633,7 +641,11 @@ fn no_c_library_binding_names_what_a_libc_member_defines() {
     let sources = crate::runtime::embedded_compiler_rt().iter();
     let sources: alloc::vec::Vec<_> = sources.chain(crate::runtime::embedded_libc()).collect();
     let mut wrong = alloc::vec::Vec::new();
-    for target in Target::NATIVE {
+    for target in super::native_targets() {
+        // The Windows stack probes in compiler_rt.c use file-scope assembly.
+        if target.is_windows() && !cfg!(feature = "assembler") {
+            continue;
+        }
         let mut defined = alloc::collections::BTreeMap::new();
         let mut bound = alloc::vec::Vec::new();
         for (member, body) in &sources {

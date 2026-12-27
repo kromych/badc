@@ -410,10 +410,10 @@ impl FnIrGen<'_, '_> {
         if matches!(op, HirReduceOp::Min | HirReduceOp::Max) {
             return self.soft_min_max(op == HirReduceOp::Min, &lanes, elem);
         }
-        let rt = if op == HirReduceOp::Mul {
-            RtOp::Mul
-        } else {
-            RtOp::Add
+        let rt = match op {
+            HirReduceOp::Mul => RtOp::Mul,
+            HirReduceOp::Add => RtOp::Add,
+            _ => unreachable!("Sema rejects bitwise reductions on floats"),
         };
         let mut acc = lanes[0];
         for &cur in &lanes[1..] {

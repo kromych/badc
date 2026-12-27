@@ -161,6 +161,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
         end_label: Option<u32>,
         span: Span,
     ) -> HirStmtKind {
+        self.ctx.check_frame_decls(decls);
         let mut bs = self.open_block_scope(decls);
         self.block_shadow_declared_names(&mut bs, decls);
 

@@ -214,7 +214,8 @@ impl<'a> ElfImageWriter<'a> {
     /// The digest of the whole image, its own field still zero, as the
     /// build-id note's descriptor.
     pub(super) fn fill_build_id(&mut self) {
-        let digest = self.build.elf.build_id.digest(&self.out);
+        let digest =
+            crate::badc_backend::object::build_id_digest(self.build.elf.build_id, &self.out);
         let at = (self.seg.note_off + 16) as usize;
         self.out[at..at + digest.len()].copy_from_slice(&digest);
     }

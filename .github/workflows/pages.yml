@@ -40,6 +40,8 @@ on:
       - build.rs
       - Cargo.toml
       - Cargo.lock
+      - rust-toolchain.toml
+      - .github/actions/rust/**
   # A branch's build of the playground is ready: publish the site again, from
   # master, with that build at `/playground-dev/`.
   workflow_run:
@@ -76,9 +78,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/configure-pages@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
         with:
-          targets: wasm32-unknown-unknown
+          target: wasm32-unknown-unknown
       # The checks run programs as WebAssembly that suspend through
       # WebAssembly.Suspending, which Node 26 has.
       - uses: actions/setup-node@v4

@@ -1,13 +1,11 @@
 //! In-process entry points. Supply the bundled runtime unless the caller
 //! has already chosen the sources for the run.
 
-#[cfg(feature = "std")]
-use crate::StdHost;
 use crate::badc_backend::jit;
 use crate::badc_codegen::diag::Diagnostic;
-use crate::{C5Error, Host, JitModule, NativeOptions, Program, Vm, VmDebugger};
+use crate::{C5Error, JitModule, NativeOptions, Program, Target};
 #[cfg(feature = "linker")]
-use crate::{CompileOptions, JitProcess, OnDemandSources, Target};
+use crate::{CompileOptions, JitProcess, OnDemandSources};
 use alloc::string::String;
 
 /// Compile, lower, and run `program` in-process. Returns the exit
@@ -45,7 +43,9 @@ pub fn jit_run_with_options(
         args,
         options,
         #[cfg(feature = "linker")]
-        &sources,
+        Some(&sources),
+        #[cfg(not(feature = "linker"))]
+        None,
         report,
     )
 }
@@ -59,7 +59,7 @@ pub fn jit_run_with_sources(
     sources: &OnDemandSources,
     report: &mut dyn FnMut(&Diagnostic),
 ) -> Result<i32, C5Error> {
-    jit::run(program, args, options, sources, report)
+    jit::run(program, args, options, Some(sources), report)
 }
 
 /// Map `program` into this process for the host and run its constructors,
@@ -80,7 +80,9 @@ pub fn jit_load(
         program,
         options,
         #[cfg(feature = "linker")]
-        &sources,
+        Some(&sources),
+        #[cfg(not(feature = "linker"))]
+        None,
         report,
     )
 }
@@ -98,65 +100,31 @@ pub fn jit_load_process(
     jit::jit_load_process(program, options, sources, report)
 }
 
-/// `Vm::new` is only available with the `std` feature; it picks the
-/// `StdHost` adapter as the default. In `no_std`, callers must use
-/// [`Vm::with_host`] and supply their own host.
-#[cfg(feature = "std")]
-impl Vm<StdHost> {
-    /// Construct a `Vm` with the default (std-backed) host. Trace is
-    /// off by default -- chain [`Vm::with_trace`] to opt in.
-    pub fn new(program: Program) -> Self {
-        Self::with_host(program, StdHost::default())
-    }
-}
+/// Select the same library members for the interpreter as for a native link.
+pub struct BundledRuntime;
 
-impl<H: Host> Vm<H> {
-    /// Construct a `Vm` with an explicit `Host`. Required in `no_std`
-    /// where there's no default; convenient in `std` for tests that
-    /// want to stub IO. Trace defaults to off.
-    /// The target's on-demand sources join as [`Vm::with_sources`] joins them.
-    pub fn with_host(program: Program, host: H) -> Self {
+impl crate::badc_backend::vm::DefaultRuntime for BundledRuntime {
+    fn with_sources<T>(
+        target: Target,
+        run: impl FnOnce(crate::badc_backend::RunSources<'_>) -> T,
+    ) -> T {
         #[cfg(feature = "linker")]
-        let sources = OnDemandSources::new(program.target, CompileOptions::default());
-        Self::with_runtime(
-            program,
-            host,
-            #[cfg(feature = "linker")]
-            &sources,
-        )
-    }
-
-    /// [`Vm::with_host`] joining `sources` as a native link joins them, for
-    /// the names the interpreter's own library does not supply.
-    #[cfg(feature = "linker")]
-    pub fn with_sources(program: Program, host: H, sources: &OnDemandSources) -> Self {
-        Self::with_runtime(program, host, sources)
+        {
+            run(Some(&OnDemandSources::new(
+                target,
+                CompileOptions::default(),
+            )))
+        }
+        #[cfg(not(feature = "linker"))]
+        {
+            let _ = target;
+            run(None)
+        }
     }
 }
 
-#[cfg(feature = "std")]
-impl VmDebugger<StdHost> {
-    pub fn new(program: Program) -> Self {
-        Self::with_host(program, StdHost::default())
-    }
-}
+/// Interpreter using the bundled runtime by default.
+pub type Vm<H> = crate::badc_backend::vm::Vm<H, BundledRuntime>;
 
-impl<H: Host> VmDebugger<H> {
-    /// As [`Vm::with_host`].
-    pub fn with_host(program: Program, host: H) -> Self {
-        #[cfg(feature = "linker")]
-        let sources = OnDemandSources::new(program.target, CompileOptions::default());
-        Self::with_runtime(
-            program,
-            host,
-            #[cfg(feature = "linker")]
-            &sources,
-        )
-    }
-
-    /// As [`Vm::with_sources`].
-    #[cfg(feature = "linker")]
-    pub fn with_sources(program: Program, host: H, sources: &OnDemandSources) -> Self {
-        Self::with_runtime(program, host, sources)
-    }
-}
+/// Interpreter debugger using the bundled runtime by default.
+pub type VmDebugger<H> = crate::badc_backend::vm::VmDebugger<H, BundledRuntime>;

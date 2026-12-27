@@ -6,6 +6,8 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::c3::sema::MacroCtBindings;
+
 use super::{
     Analyzer, CallArg, ConstVal, Expr, ExprKind, FnBody, IntSuffix, MacroDecl, MacroParamKind,
     Span, TypeId, TypeKind, TypedExpr, TypedExprKind, TypedStmt, TypedStmtKind,
@@ -23,6 +25,69 @@ enum MacroArgStep {
 }
 
 impl Analyzer {
+    fn save_macro_bindings(&self) -> MacroCtBindings {
+        MacroCtBindings {
+            vars: self.ct_var_env.clone(),
+            var_types: self.ct_var_types.clone(),
+            untyped_vars: self.ct_untyped_vars.clone(),
+            types: self.ct_type_env.clone(),
+            uninit_vars: self.ct_uninit_vars.clone(),
+            uninit_types: self.ct_uninit_types.clone(),
+        }
+    }
+
+    fn swap_macro_bindings(&mut self, other: &mut MacroCtBindings) {
+        use core::mem::swap;
+        swap(&mut self.ct_var_env, &mut other.vars);
+        swap(&mut self.ct_var_types, &mut other.var_types);
+        swap(&mut self.ct_untyped_vars, &mut other.untyped_vars);
+        swap(&mut self.ct_type_env, &mut other.types);
+        swap(&mut self.ct_uninit_vars, &mut other.uninit_vars);
+        swap(&mut self.ct_uninit_types, &mut other.uninit_types);
+    }
+
+    /// The index is evaluated inside the macro, but the argument itself
+    /// refers to the caller's locals, compile-time names and outer vaargs.
+    pub(crate) fn with_vaarg<R>(
+        &mut self,
+        index: &Expr,
+        span: Span,
+        f: impl FnOnce(&mut Self, &Expr) -> R,
+    ) -> Option<R> {
+        let Some(len) = self.macro_va_frames.last().map(|frame| frame.args.len()) else {
+            self.err(
+                span,
+                "'$vaarg' can only be used inside of a macro with untyped varargs.",
+            );
+            return None;
+        };
+        let Some(i) = self.eval_const_int(index) else {
+            self.err(index.span, "$vaarg index must be a compile-time integer");
+            return None;
+        };
+        if i < 0 {
+            self.err(index.span, format!("$vaarg index `{i}` cannot be negative"));
+            return None;
+        }
+        let Some(idx) = usize::try_from(i).ok().filter(|n| *n < len) else {
+            self.err(index.span, format!("$vaarg[{i}] out of bounds (len {len})"));
+            return None;
+        };
+        let mut frame = self.macro_va_frames.pop().expect("checked vaarg frame");
+        let arg = &frame.args[idx];
+        self.swap_macro_bindings(&mut frame.caller_ct);
+        let value = self.with_caller_context(
+            frame.caller_mod.clone(),
+            frame.caller_scope_depth,
+            frame.caller_ret_depth,
+            frame.caller_owner_depth,
+            |this| f(this, arg),
+        );
+        self.swap_macro_bindings(&mut frame.caller_ct);
+        self.macro_va_frames.push(frame);
+        Some(value)
+    }
+
     pub(crate) fn with_caller_context<R>(
         &mut self,
         eval_mod: String,
@@ -602,7 +667,15 @@ impl Analyzer {
             let value = self.checked_ct_initializer(expr, ty)?;
             return Some((ty, value));
         }
-        let (actual, value) = self.eval_const_typed(expr)?;
+        let mark = self.errors.len();
+        let Some((actual, value)) = self.eval_const_typed(expr) else {
+            // A non-foldable builtin may leave its operands unchecked. Report
+            // invalid arguments before falling back to "not a constant".
+            if self.errors.len() == mark {
+                self.check_expr(expr, None);
+            }
+            return None;
+        };
         // A list representing a typed sequence retains its element type.
         if matches!(value, ConstVal::List(_))
             && !matches!(
@@ -834,6 +907,11 @@ impl Analyzer {
             .iter()
             .any(|s| matches!(s, MacroArgStep::OptCheck { .. }));
         if !has_opt {
+            // An expression macro may forward a lifted call directly. Its
+            // own result is then governed by the macro's discard contract.
+            if let Some(id) = self.lifted_call_result(&result) {
+                self.cur_locals[id.0 as usize].is_lifted_call_result = false;
+            }
             if arg_steps.is_empty() {
                 return result;
             }
@@ -871,6 +949,7 @@ impl Analyzer {
         }
         let res_opt_ty = self.types.make_optional(result.ty);
         let out_lid = self.alloc_local(String::from("__mac_opt_res"), res_opt_ty, false);
+        self.cur_locals[out_lid.0 as usize].is_lifted_call_result = true;
         let out_ref = TypedExpr {
             kind: TypedExprKind::Local(out_lid),
             ty: res_opt_ty,
@@ -1057,6 +1136,8 @@ impl Analyzer {
                 span,
             };
         }
+        let mark = self.errors.len();
+        let caller_unit = self.diagnostic_unit();
         let exp_m_attrs = self.expand_attrs(&mdecl.attrs);
         let param_off = usize::from(receiver.is_some() && !mdecl.params.is_empty());
         let macro_va_start = mdecl
@@ -1084,10 +1165,6 @@ impl Analyzer {
                 })
                 .map(|i| i.saturating_sub(param_off))
         });
-        let saved_call_site = self.macro_call_site.clone();
-        if self.macro_call_site.is_none() {
-            self.macro_call_site = Some((span, self.cur_mod.clone(), self.cur_unit_idx));
-        }
         self.macro_depth += 1;
         // Temp scope for synthetic splat locals visible to caller-context `#expr` and `$vaarg`.
         self.scopes.push(BTreeMap::new());
@@ -1095,12 +1172,7 @@ impl Analyzer {
         let caller_macro_ret_depth = self.macro_ret_stack.len();
         let caller_owner_depth = self.macro_owner_stack.len();
         let caller_mod = self.cur_mod.clone();
-        let saved_ct_vars = self.ct_var_env.clone();
-        let saved_ct_var_tys = self.ct_var_types.clone();
-        let saved_ct_untyped = self.ct_untyped_vars.clone();
-        let saved_ct_types = self.ct_type_env.clone();
-        let saved_uninit_vars = self.ct_uninit_vars.clone();
-        let saved_uninit_types = self.ct_uninit_types.clone();
+        let mut caller_ct = self.save_macro_bindings();
         let mut expr_frame: BTreeMap<String, Option<crate::c3::sema::MacroExprBinding>> =
             BTreeMap::new();
         let mut pending_locals: Vec<(String, crate::c3::hir::LocalId)> = Vec::new();
@@ -1347,6 +1419,12 @@ impl Analyzer {
             }
         }
 
+        // Arguments run at the caller. A macro invoked inside an argument
+        // must retain its own call site until that argument has been checked.
+        let saved_call_site = self.macro_call_site.clone();
+        if caller_owner_depth == 0 {
+            self.macro_call_site = Some((span, caller_mod.clone(), caller_unit));
+        }
         self.check_missing_macro_args(owner.0, mdecl, &bound, param_off, args, span);
         let saved_unbound_ellipsis = core::mem::take(&mut self.macro_unbound_ellipsis_params);
         self.fill_unbound_macro_defaults(
@@ -1423,18 +1501,16 @@ impl Analyzer {
             self.err(span, "Too many arguments in macro call.");
         }
         let has_untyped_va = mdecl.is_variadic && !mdecl.params.iter().any(|p| p.is_vararg_typed);
-        let pushed_va = if has_untyped_va {
+        if has_untyped_va {
             self.macro_va_frames.push(crate::c3::sema::MacroVaFrame {
                 args: va_exprs,
+                caller_ct: core::mem::take(&mut caller_ct),
                 caller_scope_depth,
                 caller_ret_depth: caller_macro_ret_depth,
                 caller_owner_depth,
                 caller_mod: caller_mod.clone(),
             });
-            true
-        } else {
-            false
-        };
+        }
         let pushed_body = self.push_macro_trailing_body(
             owner.0,
             mdecl,
@@ -1453,9 +1529,10 @@ impl Analyzer {
             .push(self.macro_unbound_ellipsis_params.clone());
         self.macro_bound_frames.push(cur_bound_ellipsis);
         self.cur_mod = String::from(owner.0);
-        let req_stmts = self.check_macro_requires(mdecl, span, true);
-        for rs in req_stmts {
-            arg_steps.push(MacroArgStep::Stmt(rs));
+        if self.errors.len() == mark {
+            for rs in self.check_macro_requires(mdecl, caller_unit, span, true) {
+                arg_steps.push(MacroArgStep::Stmt(rs));
+            }
         }
         for (name, lid) in pending_locals {
             self.cur_locals[lid.0 as usize].is_runtime_binding = true;
@@ -1465,18 +1542,17 @@ impl Analyzer {
             }
         }
         let is_const_macro = crate::c3::sema::has_attr(&exp_m_attrs, "const");
-        let result = self.eval_macro_body(mdecl, &exp_m_attrs, expected, span);
-        let result = self.fold_untyped_list_macro(result, span);
-        // Fold only the checked expansion, including the conversion at
-        // each return. An ordinary argument still needs a run-time binding.
-        let result = if is_const_macro
-            && arg_steps.is_empty()
-            && matches!(result.kind, TypedExprKind::BlockExpr { .. })
-            && let Some(cv) = self.fold_const(&result)
-        {
-            self.materialize_const_val(cv, Some(result.ty), None, span)
+        // A failed binding leaves holes in the parameter environment. Skip
+        // the body but unwind all the frames pushed for this expansion.
+        let mut result = if self.errors.len() == mark {
+            let body = self.eval_macro_body(mdecl, &exp_m_attrs, expected, span);
+            self.fold_macro_result(body, span, mark, is_const_macro && arg_steps.is_empty())
         } else {
-            result
+            TypedExpr {
+                kind: TypedExprKind::Const(ConstVal::Int(0)),
+                ty: expected.unwrap_or(TypeId::INT),
+                span,
+            }
         };
         self.cur_mod = caller_mod;
         self.macro_bound_frames.pop();
@@ -1486,26 +1562,27 @@ impl Analyzer {
         if pushed_body {
             self.macro_body_frames.pop();
         }
-        if pushed_va {
-            self.macro_va_frames.pop();
+        if has_untyped_va {
+            caller_ct = self
+                .macro_va_frames
+                .pop()
+                .expect("balanced variadic frames")
+                .caller_ct;
         }
         self.macro_expr_frames.pop();
-        self.ct_var_env = saved_ct_vars;
-        self.ct_var_types = saved_ct_var_tys;
-        self.ct_untyped_vars = saved_ct_untyped;
-        self.ct_type_env = saved_ct_types;
-        self.ct_uninit_vars = saved_uninit_vars;
-        self.ct_uninit_types = saved_uninit_types;
+        self.swap_macro_bindings(&mut caller_ct);
         self.macro_unbound_ellipsis_params = saved_unbound_ellipsis;
         self.scopes.pop(); // macro body scope
         self.scopes.pop(); // splat temp scope
         self.macro_depth -= 1;
         self.macro_call_site = saved_call_site;
-        if arg_steps
-            .iter()
-            .any(|s| matches!(s, MacroArgStep::OptCheck { .. }))
-        {
-            self.lifted_opt_call_spans.insert(span);
+        if self.errors.len() > mark {
+            return result;
+        }
+        // Keep definition spans during checking, then move an imported
+        // expansion into the caller's file before adding its argument steps.
+        if owner.1 != caller_unit {
+            result.set_use_span(span);
         }
         let mut wrapped = self.wrap_macro_arg_steps(arg_steps, result, span);
         if wrapped.ty == TypeId::CT_UNTYPED_LIST && untyped_list_items(&wrapped).is_none() {
@@ -1517,12 +1594,37 @@ impl Analyzer {
                 TypedExprKind::BlockExpr { ref stmts, .. } if !stmts.is_empty()
             )
         {
-            self.err(
+            self.err_in_unit(
+                owner.1,
                 mdecl.span,
                 "The macro failed to fold to a constant value, despite being '@const'.",
             );
+            self.note_last(caller_unit, span, "Macro called here.");
         }
         wrapped
+    }
+
+    fn fold_macro_result(
+        &mut self,
+        result: TypedExpr,
+        span: Span,
+        mark: usize,
+        can_fold: bool,
+    ) -> TypedExpr {
+        if self.errors.len() > mark {
+            return result;
+        }
+        let result = self.fold_untyped_list_macro(result, span);
+        // Fold only the checked expansion, including the conversion at
+        // each return. An ordinary argument still needs a run-time binding.
+        if can_fold
+            && matches!(result.kind, TypedExprKind::BlockExpr { .. })
+            && let Some(cv) = self.fold_const(&result)
+        {
+            self.materialize_const_val(cv, Some(result.ty), None, span)
+        } else {
+            result
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2301,7 +2403,7 @@ impl Analyzer {
     ) -> TypedExpr {
         if let Some(res_lid) = result_local {
             crate::c3::sema::stmt::patch_macro_ret_stmts(&mut macro_body, res_lid, ty, &self.types);
-            if (self.in_global_init || self.in_const_init)
+            if (self.initializer.static_storage || self.initializer.constant)
                 && let Some(ret) = Self::direct_macro_return(&macro_body, res_lid, exit_label)
                 && ret.ty == ty
             {

@@ -13,7 +13,7 @@ mod bindings;
 mod runtime_init;
 mod static_storage;
 
-use crate::badc_codegen::diag::Code;
+use crate::badc_codegen::diag::{Code, Site};
 use alloc::format;
 
 use super::super::token::Token;
@@ -66,6 +66,7 @@ pub(super) struct BlockFunction {
 /// its type, the storage class the specifiers gave it, and the register
 /// binding, spelling and alignment the declarator collected.
 struct LocalDeclarator {
+    name_at: Site,
     loc_idx: usize,
     ty: i64,
     enum_tag: Option<u32>,
@@ -451,7 +452,7 @@ impl Compiler {
             is_static = true;
         }
         // A dllimport object is declared, never defined, here.
-        if self.pending.attrs.dllimport
+        if self.pending.attrs.dllimport.is_some()
             && !is_static
             && self.target.binary_format() == crate::badc_codegen::target::BinaryFormat::Pe
         {
@@ -513,6 +514,10 @@ impl Compiler {
             // Filled by a declarator group holding its entity's own list.
             self.pending.fn_params = None;
             let (loc_idx, ty, mut array_size, mut zero_len) = self.parse_named_declarator(lbt)?;
+            let name_at = self
+                .pending
+                .declarator_name_at
+                .unwrap_or_else(|| self.site());
             self.pending.vla_allowed = saved_vla;
             self.emit_vm_bound_stores(loc_idx, is_extern)?;
             let (mut ty, array_size_vla) = self.vla_typed_object(ty, array_size)?;
@@ -579,9 +584,11 @@ impl Compiler {
             // C99 6.7p3: an identifier with no linkage is declared once per
             // scope. An `extern` redeclaration has linkage and is exempt.
             if !is_extern && self.binds_in_current_scope(loc_idx) {
-                return Err(
-                    self.compile_err(Code::INVALID_DECLARATION, "duplicate local definition")
-                );
+                return Err(Self::error_at_loc(
+                    Code::INVALID_DECLARATION,
+                    self.loc_of(&self.lex.file, name_at),
+                    "duplicate local definition",
+                ));
             }
             // Save the outer binding of any name this declarator rebinds; an
             // extern naming an existing entity writes nothing to restore.
@@ -677,6 +684,7 @@ impl Compiler {
                 self.symbols[loc_idx].fn_type = fn_type.unwrap_or_default();
             }
             self.bind_local_declarator(&LocalDeclarator {
+                name_at,
                 loc_idx,
                 ty,
                 enum_tag: base_enum_tag,
@@ -721,12 +729,8 @@ impl Compiler {
         Ok(())
     }
 
-    pub(super) fn set_decl_site(&mut self, idx: usize) {
-        let (at, file, in_user) = (
-            self.site(),
-            self.intern_source_file() as u32,
-            self.in_user_source(),
-        );
+    pub(super) fn set_decl_site(&mut self, idx: usize, at: Site) {
+        let (file, in_user) = (self.intern_source_file() as u32, self.in_user_source());
         self.decl_count += 1;
         let b = &mut self.symbols[idx].binding;
         b.set_decl_site(at);
@@ -745,7 +749,7 @@ impl Compiler {
                 self.symbols[d.loc_idx].type_ = d.ty;
                 self.symbols[d.loc_idx].incomplete_enum_tag = d.enum_tag;
                 self.symbols[d.loc_idx].binding.decl_spelling = self.decl_spelling(d.base_spelling);
-                self.set_decl_site(d.loc_idx);
+                self.set_decl_site(d.loc_idx, d.name_at);
                 // Record the dimension so a subscript sees an array
                 // (6.7.6.2). `-1` (unsized `extern T name[];`) is kept as
                 // at file scope: an incomplete array still decays to a
@@ -772,7 +776,7 @@ impl Compiler {
             self.symbols[d.loc_idx].type_ = d.ty;
             self.symbols[d.loc_idx].incomplete_enum_tag = d.enum_tag;
             self.symbols[d.loc_idx].binding.decl_spelling = self.decl_spelling(d.base_spelling);
-            self.set_decl_site(d.loc_idx);
+            self.set_decl_site(d.loc_idx, d.name_at);
             self.symbols[d.loc_idx].is_thread_local = d.is_thread_local;
             // C99 6.2.2p6: the block-scope object has no linkage; an
             // outer extern declaration's mark must not classify it.
@@ -853,7 +857,7 @@ impl Compiler {
             self.symbols[d.loc_idx].type_ = d.ty;
             self.symbols[d.loc_idx].incomplete_enum_tag = d.enum_tag;
             self.symbols[d.loc_idx].binding.decl_spelling = self.decl_spelling(d.base_spelling);
-            self.set_decl_site(d.loc_idx);
+            self.set_decl_site(d.loc_idx, d.name_at);
             // Unconditional write so a reused symbol slot does not leak
             // a stale binding from an outer name.
             self.symbols[d.loc_idx].asm_register = d.asm_reg;

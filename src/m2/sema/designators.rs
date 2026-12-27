@@ -2,8 +2,7 @@
 
 use super::{
     Box, CompilationUnit, Designator, ErrorKind, M2TypeKind, OpenDimLen, ProcId, Selector, Sema,
-    Span, Sym, TypedExpr, TypedExprKind, TypedLValue, TypedLValueKind, UpvalueTarget, Vec,
-    collect_direct_callees_stmts, format,
+    Span, Sym, TypedExpr, TypedExprKind, TypedLValue, TypedLValueKind, UpvalueTarget, Vec, format,
 };
 
 impl Sema {
@@ -74,7 +73,7 @@ impl Sema {
                     return None;
                 }
             }
-            if let Sym::Const { ref val, ty } = sym
+            if let Sym::Const { ref val, ty, .. } = sym
                 && let Some(Selector::Deref { span: deref_span }) = d.selectors.get(sel_start)
                 && self.types.is_pointer(ty)
             {
@@ -109,8 +108,7 @@ impl Sema {
             Sym::WithField {
                 base_local,
                 rec_ty,
-                offset,
-                ty,
+                index,
             } => {
                 let base = TypedLValue {
                     kind: TypedLValueKind::WithBase(base_local),
@@ -118,15 +116,7 @@ impl Sema {
                     line,
                     span,
                 };
-                Some(TypedLValue {
-                    kind: TypedLValueKind::Field {
-                        base: Box::new(base),
-                        offset,
-                    },
-                    ty,
-                    line,
-                    span,
-                })
+                Some(self.select_field(base, index, span))
             }
             Sym::Global { id, ty } => Some(TypedLValue {
                 kind: TypedLValueKind::Global(id),
@@ -224,16 +214,11 @@ impl Sema {
     }
 
     pub(super) fn propagate_static_links(&mut self) {
+        let calls = self.bind_direct_calls();
         let mut changed = true;
         while changed {
             changed = false;
-            let n = self.procs.len();
-            for i in 0..n {
-                let mut callees = Vec::new();
-                collect_direct_callees_stmts(&self.procs[i].body, &mut callees);
-                if let Some(ex) = &self.procs[i].except_body {
-                    collect_direct_callees_stmts(ex, &mut callees);
-                }
+            for (i, callees) in calls.iter().enumerate() {
                 let cur_depth = self.procs[i].depth;
                 for target in callees {
                     if !self.procs[target.index()].needs_static_link {
@@ -269,6 +254,36 @@ impl Sema {
         }
     }
 
+    /// A field reached through WITH has the same restrictions as r.f.
+    fn select_field(&mut self, base: TypedLValue, index: usize, site: Span) -> TypedLValue {
+        let rec = self.types.resolve_opaque(base.ty);
+        let M2TypeKind::Record { fields, .. } = &self.types.get(rec).kind else {
+            unreachable!("field of a non-record")
+        };
+        let field = &fields[index];
+        let (offset, ty, packed) = (field.offset, field.ty, field.packed);
+        if field.unused {
+            self.error(
+                ErrorKind::Semantic,
+                site,
+                format!(
+                    "record field '{}' was declared as unused by a pragma",
+                    field.name
+                ),
+            );
+        }
+        TypedLValue {
+            span: base.span.merge(site),
+            line: base.line,
+            ty,
+            kind: TypedLValueKind::Field {
+                base: Box::new(base),
+                offset,
+                packed,
+            },
+        }
+    }
+
     pub(super) fn apply_selector(
         &mut self,
         unit: &CompilationUnit,
@@ -280,18 +295,9 @@ impl Sema {
             Selector::Field(f) => {
                 let rec_ty = self.types.resolve_opaque(lv.ty);
                 if let M2TypeKind::Record { fields, .. } = &self.types.get(rec_ty).kind
-                    && let Some(rf) = fields.iter().find(|rf| rf.name == f.name)
+                    && let Some(index) = fields.iter().position(|rf| rf.name == f.name)
                 {
-                    let span = lv.span.merge(f.span);
-                    return Some(TypedLValue {
-                        kind: TypedLValueKind::Field {
-                            base: Box::new(lv),
-                            offset: rf.offset,
-                        },
-                        ty: rf.ty,
-                        line,
-                        span,
-                    });
+                    return Some(self.select_field(lv, index, f.span));
                 }
                 self.error(
                     ErrorKind::Name,

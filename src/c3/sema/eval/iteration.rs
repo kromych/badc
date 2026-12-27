@@ -66,8 +66,17 @@ impl Analyzer {
         }
     }
 
-    pub(super) fn eval_is_defined(&mut self, expr: &Expr) -> bool {
-        if let ExprKind::TypeProp { ty, prop } = &expr.kind
+    pub(in crate::c3::sema) fn eval_is_defined(&mut self, expr: &Expr) -> bool {
+        if let ExprKind::BuiltinCall {
+            name,
+            invoked: false,
+            ..
+        } = &expr.kind
+            && !super::is_const_name(name)
+        {
+            return super::super::builtins::builtin_min_arity(name).is_some();
+        }
+        if let ExprKind::TypeProp { ty, prop, .. } = &expr.kind
             && prop == "members"
         {
             let err_mark = self.errors.len();
@@ -193,102 +202,58 @@ impl Analyzer {
         self.unpack_ct_seq(ty, &cv)
     }
 
+    /// Preserve a checked element type until extraction from a heterogeneous
+    /// sequence. Ordinary literals already carry their natural type.
+    pub(in crate::c3::sema) fn list_item(&self, ty: TypeId, value: ConstVal) -> ConstVal {
+        if ty.is_ct_only()
+            || matches!(value, ConstVal::ListItem { .. })
+            || (!matches!(value, ConstVal::Bytes(_)) && ty == self.const_default_type(&value))
+        {
+            value
+        } else {
+            ConstVal::ListItem {
+                ty,
+                value: alloc::boxed::Box::new(value),
+            }
+        }
+    }
+
     pub(in crate::c3::sema) fn const_list_items(
         &mut self,
         elems: &[crate::c3::ast::InitElem],
-    ) -> Option<Vec<ConstVal>> {
+    ) -> Result<Vec<ConstVal>, crate::c3::span::Span> {
         let mut items = Vec::with_capacity(elems.len());
         for el in elems {
             if el.designator.is_some() {
-                return None;
+                return Err(el.span);
             }
             if el.is_splat {
-                let Some((_, values)) = self.const_splat(&el.value) else {
+                let Some((elem, values)) = self.const_splat(&el.value) else {
                     self.err(
                         el.span,
                         "Expected a constant sequence to expand in this list.",
                     );
-                    return None;
+                    return Err(el.span);
                 };
-                items.extend(values);
+                if let Some(elem) = elem {
+                    items.extend(values.into_iter().map(|v| self.list_item(elem, v)));
+                } else {
+                    items.extend(values);
+                }
             } else {
-                items.push(self.eval_const_expr(&el.value)?);
+                let (ty, value) = self.eval_const_typed(&el.value).ok_or(el.value.span)?;
+                items.push(self.list_item(ty, value));
             }
         }
-        Some(items)
+        Ok(items)
     }
 
     fn ct_iterable_items(&mut self, expr: &Expr) -> Option<Vec<ConstVal>> {
         match &expr.kind {
-            ExprKind::InitList(elems) if elems.iter().any(|el| el.is_splat) => {
-                self.const_list_items(elems)
-            }
-            ExprKind::InitList(elems) => elems
-                .iter()
-                .map(|e| self.checked_const(&e.value, None).map(|(_, v)| v))
-                .collect(),
             ExprKind::VectorLit(elems) => elems
                 .iter()
                 .map(|e| self.checked_const(e, None).map(|(_, v)| v))
                 .collect(),
-            ExprKind::TypeProp { ty, prop } => {
-                let tid = self.resolve_type(ty);
-                let unw = self.types.unwrap_distinct(tid);
-                if prop == "params" {
-                    return Some(match &self.types.get(unw).kind {
-                        TypeKind::FnPtr { params, .. } => (0..params.len())
-                            .map(|i| ConstVal::Member {
-                                owner_ty: tid,
-                                field_idx: i as u32,
-                            })
-                            .collect(),
-                        _ => return None,
-                    });
-                }
-                if prop == "members" {
-                    return Some(match &self.types.get(unw).kind {
-                        TypeKind::Struct(sl) => {
-                            let count = self
-                                .struct_direct_members
-                                .get(&unw)
-                                .map_or(sl.fields.len(), Vec::len);
-                            (0..count)
-                                .map(|i| ConstVal::Member {
-                                    owner_ty: unw,
-                                    field_idx: i as u32,
-                                })
-                                .collect()
-                        }
-                        TypeKind::Bitstruct(bl) => (0..bl.fields.len())
-                            .map(|i| ConstVal::Member {
-                                owner_ty: unw,
-                                field_idx: i as u32,
-                            })
-                            .collect(),
-                        TypeKind::Enum(el) => (0..el.assoc_fields.len())
-                            .map(|i| ConstVal::Member {
-                                owner_ty: unw,
-                                field_idx: i as u32,
-                            })
-                            .collect(),
-                        _ => return None,
-                    });
-                }
-                if let TypeKind::Enum(el) = self.types.get(unw).kind.clone() {
-                    if prop == "values" {
-                        return Some(el.variants.iter().map(|v| ConstVal::Int(v.value)).collect());
-                    }
-                    if prop == "names" {
-                        return Some(
-                            el.variants
-                                .iter()
-                                .map(|v| ConstVal::String(v.name.as_bytes().to_vec()))
-                                .collect(),
-                        );
-                    }
-                }
-                None
-            }
             _ => match self.eval_const_typed(expr) {
                 Some((_, ConstVal::List(items))) => Some(items),
                 Some((ty, ConstVal::Bytes(bytes))) => {
@@ -334,7 +299,7 @@ impl Analyzer {
                 expr.kind,
                 ExprKind::InitList(_) | ExprKind::TypedInit { .. } | ExprKind::BytesLit(_)
             ) {
-                self.eval_const_for_type(expr, ty)
+                self.fold_init_or_object(converted)
             } else {
                 None
             }
@@ -352,78 +317,6 @@ impl Analyzer {
             return ConstVal::List(items);
         }
         cv
-    }
-
-    pub(in crate::c3::sema) fn update_ct_subscript(
-        &mut self,
-        lhs: &Expr,
-        at: crate::c3::span::Span,
-        value: impl FnOnce(&mut Self, Option<TypeId>) -> Option<ConstVal>,
-    ) {
-        let ExprKind::Index {
-            base,
-            index,
-            from_end,
-        } = &lhs.kind
-        else {
-            return;
-        };
-        let ExprKind::Ident(name) = &base.kind else {
-            return;
-        };
-        let Some(idx_raw) = self.eval_const_int(index) else {
-            self.err(index.span, "The argument must be a constant value.");
-            return;
-        };
-        let elem_ty_opt = self.ct_var_types.get(name).copied().and_then(|t| {
-            let u = self.types.unwrap_distinct(t);
-            self.types
-                .array_info(u)
-                .map(|(e, _)| e)
-                .or_else(|| self.types.vector_info(u).map(|(e, _)| e))
-                .or_else(|| self.types.slice_elem(u))
-        });
-        let Some(mut cur) = self.ct_var_env.get(name).cloned() else {
-            self.err(base.span, "Expected a compile time variable.");
-            return;
-        };
-        let elem_ty = elem_ty_opt.unwrap_or(TypeId::CHAR);
-        let esz = self.types.size_of(elem_ty).max(1) as usize;
-        let len = match &cur {
-            ConstVal::List(items) => items.len(),
-            ConstVal::String(bytes) | ConstVal::Bytes(bytes) => bytes.len() / esz,
-            _ => {
-                self.err(base.span, "Expected an indexable compile time value.");
-                return;
-            }
-        };
-        let Some(slot) = self.ct_index(idx_raw, *from_end, len, index.span) else {
-            return;
-        };
-        let mark = self.errors.len();
-        let value = value(self, elem_ty_opt);
-        let Some(value) = value else {
-            if self.errors.len() == mark {
-                self.err(at, "The argument must be a constant value.");
-            }
-            return;
-        };
-        match &mut cur {
-            ConstVal::List(items) => items[slot] = value,
-            ConstVal::String(bytes) | ConstVal::Bytes(bytes) => {
-                let Some(enc) = self
-                    .cast_const_val(value, elem_ty)
-                    .and_then(|v| self.serialize_const_bytes(&v, elem_ty))
-                    .filter(|enc| enc.len() == esz)
-                else {
-                    self.err(at, "Expected a constant value of the element type.");
-                    return;
-                };
-                bytes[slot * esz..(slot + 1) * esz].copy_from_slice(&enc);
-            }
-            _ => unreachable!(),
-        }
-        self.ct_var_env.insert(name.clone(), cur);
     }
 
     pub(crate) fn exec_ct_step(&mut self, expr: &Expr) {
@@ -460,7 +353,7 @@ impl Analyzer {
             }
             ExprKind::Assign { op, lhs, rhs } => {
                 if *op == AssignOp::Assign
-                    && let ExprKind::TypeProp { ty, prop } = &lhs.kind
+                    && let ExprKind::TypeProp { ty, prop, .. } = &lhs.kind
                     && prop == "typeid"
                     && let crate::c3::ast::TypeExprKind::Named { path, generic_args } = &ty.kind
                     && generic_args.is_empty()
@@ -485,22 +378,7 @@ impl Analyzer {
                 if let ExprKind::Index { base, .. } = &lhs.kind
                     && matches!(&base.kind, ExprKind::Ident(name) if name.starts_with('$'))
                 {
-                    self.update_ct_subscript(lhs, rhs.span, |this, elem_ty_opt| {
-                        if *op != AssignOp::Assign {
-                            this.ct_binary_value(
-                                assign_op_to_bin(*op),
-                                lhs,
-                                rhs,
-                                rhs.span,
-                                elem_ty_opt,
-                            )
-                            .map(|(_, cv)| cv)
-                        } else if let Some(ty) = elem_ty_opt {
-                            this.checked_const(rhs, Some(ty)).map(|(_, cv)| cv)
-                        } else {
-                            this.eval_const_expr(rhs)
-                        }
-                    });
+                    self.assign_ct_element(*op, lhs, rhs, expr.span);
                     return;
                 }
                 if let ExprKind::Ident(name) = &lhs.kind
@@ -515,7 +393,7 @@ impl Analyzer {
                     }
                     if !matches!(op, AssignOp::Assign | AssignOp::CtConcatEq) {
                         if self.ct_var_env.contains_key(name) {
-                            self.ct_update(name, assign_op_to_bin(*op), lhs, rhs, rhs.span);
+                            self.ct_update(name, op.binary(), lhs, rhs, rhs.span);
                         }
                         return;
                     }
@@ -584,7 +462,8 @@ impl Analyzer {
                             .get(name)
                             .copied()
                             .unwrap_or_else(|| self.const_default_type(&lv));
-                        if let Some((new_ty, nv)) = self.eval_const_ct_concat_vals(lty, lv, rty, rv)
+                        if let Some((new_ty, nv)) =
+                            self.eval_const_ct_concat_vals((lhs, lty, lv), (rhs, rty, rv))
                         {
                             if self.ct_untyped_vars.contains(name) || !self.types.is_slice(lty) {
                                 self.ct_var_types.insert(name.clone(), new_ty);
@@ -607,18 +486,16 @@ impl Analyzer {
         rhs: &Expr,
         span: crate::c3::span::Span,
     ) {
-        if let Some(&ty) = self.ct_var_types.get(name)
-            && let TypeKind::Distinct { inner, .. } = self.types.get(ty).kind
-            && self.types.is_int(inner)
-            && let Some(left) = self.ct_var_env.get(name).cloned()
-            && let Some((_, right)) = self.checked_const(rhs, None)
-            && let Some(value) = self.fold_binary(op, left, right, inner)
-        {
-            self.ct_var_env.insert(String::from(name), value);
-            return;
-        }
         let mark = self.errors.len();
-        match self.ct_binary_value(op, lhs, rhs, span, None) {
+        let bin = Expr {
+            kind: ExprKind::Binary {
+                op,
+                lhs: alloc::boxed::Box::new(lhs.clone()),
+                rhs: alloc::boxed::Box::new(rhs.clone()),
+            },
+            span,
+        };
+        match self.checked_const(&bin, None) {
             Some((ty, v)) => {
                 self.ct_var_types.insert(String::from(name), ty);
                 self.ct_var_env.insert(String::from(name), v);
@@ -631,42 +508,5 @@ impl Analyzer {
             }
             None => {}
         }
-    }
-
-    fn ct_binary_value(
-        &mut self,
-        op: BinaryOp,
-        lhs: &Expr,
-        rhs: &Expr,
-        span: crate::c3::span::Span,
-        expected: Option<TypeId>,
-    ) -> Option<(TypeId, ConstVal)> {
-        let bin = Expr {
-            kind: ExprKind::Binary {
-                op,
-                lhs: alloc::boxed::Box::new(lhs.clone()),
-                rhs: alloc::boxed::Box::new(rhs.clone()),
-            },
-            span,
-        };
-        self.checked_const(&bin, expected)
-    }
-}
-
-fn assign_op_to_bin(op: crate::c3::ast::AssignOp) -> BinaryOp {
-    use crate::c3::ast::AssignOp;
-    match op {
-        AssignOp::AddAssign => BinaryOp::Add,
-        AssignOp::SubAssign => BinaryOp::Sub,
-        AssignOp::MulAssign => BinaryOp::Mul,
-        AssignOp::DivAssign => BinaryOp::Div,
-        AssignOp::ModAssign => BinaryOp::Mod,
-        AssignOp::ShlAssign => BinaryOp::Shl,
-        AssignOp::ShrAssign => BinaryOp::Shr,
-        AssignOp::BitAndAssign => BinaryOp::BitAnd,
-        AssignOp::BitOrAssign => BinaryOp::BitOr,
-        AssignOp::BitXorAssign => BinaryOp::BitXor,
-        AssignOp::CtConcatEq => BinaryOp::CtConcat,
-        AssignOp::Assign => unreachable!(),
     }
 }

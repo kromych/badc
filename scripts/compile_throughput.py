@@ -70,6 +70,11 @@ reuse, and the tables of 8,000 struct returns pass 32 MiB where those
 of 4,000 do not, so the pair reads 2.64 to 2.78 on Linux against 2.09
 to 2.18 on macOS, with user time at 2.09 to 2.14.
 
+For both generated sizes the report also gives the compiler's peak RSS
+in bytes per source byte, from the same repetition as the fastest build.
+It excludes the separate linker process. The ratio is informational:
+the allocator and the compiler's fixed startup cost vary across hosts.
+
 `--check` fails when any is over its committed ceiling.
 
 The two costs of a ratio are taken back to back, so load that starts or
@@ -93,6 +98,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import NamedTuple
@@ -103,6 +109,19 @@ except ImportError:  # Windows reports no child's CPU time.
     resource = None
 
 import host_load
+
+if sys.platform == "win32":
+    import ctypes
+    from ctypes import wintypes
+
+    class ProcessMemoryCounters(ctypes.Structure):
+        _fields_ = [
+            ("cb", wintypes.DWORD),
+            ("PageFaultCount", wintypes.DWORD),
+            ("PeakWorkingSetSize", ctypes.c_size_t),
+            ("remaining", ctypes.c_size_t * 7),
+        ]
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 QJS = REPO_ROOT / "demos" / "quickjs"
@@ -261,13 +280,54 @@ def returns_source(n: int) -> str:
 
 
 class Cost(NamedTuple):
-    """Wall seconds of a build, its user and system CPU seconds, and its
-    minor page faults; the last three 0 where the platform reports none."""
+    """Wall and CPU seconds and faults for a build, plus the compiler's
+    peak RSS and input size in bytes. CPU and faults default to zero on
+    hosts without resource, peak RSS to None where unavailable."""
 
     wall: float
     user: float
     sys: float
     faults: int
+    peak_rss: int | None = None
+    input_bytes: int = 0
+
+    def rss_per_byte(self) -> str:
+        if not self.peak_rss or not self.input_bytes:
+            return "n/a"
+        return f"{self.peak_rss / self.input_bytes:.2f} ({self.peak_rss} B/{self.input_bytes} B)"
+
+
+def rss_bytes(maxrss: int, platform: str) -> int | None:
+    """wait4 reports bytes on macOS and KiB on Linux."""
+    if not maxrss:
+        return None
+    if platform == "darwin":
+        return maxrss
+    if platform.startswith(("linux", "freebsd")):
+        return maxrss * 1024
+    return None
+
+
+def wait_for_peak_rss(child: subprocess.Popen) -> int | None:
+    """Reap just this compiler. RUSAGE_CHILDREN's high-water mark cannot
+    be differenced: it includes earlier builds and the linker."""
+    if hasattr(os, "wait4"):
+        _, status, usage = os.wait4(child.pid, 0)
+        child.returncode = os.waitstatus_to_exitcode(status)
+        return rss_bytes(usage.ru_maxrss, sys.platform)
+
+    child.wait()
+    # CPython keeps the Windows process handle open until Popen is
+    # destroyed. The peak working set is in bytes, even after exit.
+    handle = getattr(child, "_handle", None)
+    if sys.platform == "win32" and handle is not None:
+        size = ctypes.sizeof(ProcessMemoryCounters)
+        counters = ProcessMemoryCounters(cb=size)
+        if ctypes.windll.psapi.GetProcessMemoryInfo(
+            wintypes.HANDLE(int(handle)), ctypes.byref(counters), size
+        ):
+            return counters.PeakWorkingSetSize or None
+    return None
 
 
 def build_once(
@@ -279,21 +339,32 @@ def build_once(
     if link:
         cmds.append([str(badc), *flags, str(obj), "-o", str(exe)])
     before = resource.getrusage(resource.RUSAGE_CHILDREN) if resource else None
-    start = time.perf_counter()
-    for cmd in cmds:
-        r = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
-        if r.returncode != 0:
-            tail = (r.stderr or r.stdout).strip().splitlines()[-3:]
-            raise SystemExit(f"[throughput] {src.name} failed:\n" + "\n".join(tail))
-    wall = time.perf_counter() - start
+    # wait4 waits without draining pipes. A file also handles diagnostics
+    # larger than a pipe buffer without blocking the compiler.
+    with tempfile.TemporaryFile() as log:
+        start = time.perf_counter()
+        for i, cmd in enumerate(cmds):
+            with subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT) as child:
+                if i == 0:
+                    peak = wait_for_peak_rss(child)
+                else:
+                    child.wait()
+                if child.returncode != 0:
+                    log.seek(0)
+                    tail = log.read().decode(errors="replace").strip().splitlines()[-3:]
+                    raise SystemExit(f"[throughput] {src.name} failed:\n" + "\n".join(tail))
+        wall = time.perf_counter() - start
+    size = src.stat().st_size
     if before is None:
-        return Cost(wall, 0.0, 0.0, 0)
+        return Cost(wall, 0.0, 0.0, 0, peak, size)
     after = resource.getrusage(resource.RUSAGE_CHILDREN)
     return Cost(
         wall,
         after.ru_utime - before.ru_utime,
         after.ru_stime - before.ru_stime,
         after.ru_minflt - before.ru_minflt,
+        peak,
+        size,
     )
 
 
@@ -316,18 +387,19 @@ def scaling(
 
 
 def growth(pair: tuple[Cost, Cost]) -> tuple[float, str]:
-    """`2N / N` of a scaling pair's wall time, and the pair's CPU times and
-    faults with their `2N / N` where the platform reports them."""
+    """Wall growth, CPU and faults where available, and compiler peak RSS
+    per input byte for each size."""
     n, n2 = pair
     ratio = n2.wall / n.wall if n.wall else float("inf")
+    rss = f"; peak RSS/input byte {n.rss_per_byte()}, {n2.rss_per_byte()}"
     if resource is None:
-        return ratio, ""
+        return ratio, rss
     user = n2.user / n.user if n.user else float("inf")
     faults = n2.faults / n.faults if n.faults else float("inf")
     return ratio, (
         f"; user {n.user:.3f}s, {n2.user:.3f}s, 2N/N {user:.2f}; "
         f"sys {n.sys:.3f}s, {n2.sys:.3f}s; "
-        f"minor faults {n.faults}, {n2.faults}, 2N/N {faults:.2f}"
+        f"minor faults {n.faults}, {n2.faults}, 2N/N {faults:.2f}{rss}"
     )
 
 
@@ -555,6 +627,24 @@ def report(
     return rc
 
 
+def self_test() -> int:
+    n = Cost(1, 1, 0, 1, rss_bytes(8, "linux"), 1024)
+    n2 = Cost(2, 2, 0, 2, rss_bytes(12288, "darwin"), 2048)
+    ratio, text = growth((n, n2))
+    expected = "peak RSS/input byte 8.00 (8192 B/1024 B), 6.00 (12288 B/2048 B)"
+    if ratio != 2 or not text.endswith(expected):
+        raise SystemExit(f"[throughput] wrong scaling report: {ratio} {text}")
+    missing = n._replace(peak_rss=rss_bytes(42, "unknown"))
+    if n._replace(input_bytes=0).rss_per_byte() != "n/a" or missing.rss_per_byte() != "n/a":
+        raise SystemExit("[throughput] unavailable RSS should report n/a")
+    # A child with no compiler dependencies exercises the real wait path.
+    with subprocess.Popen([sys.executable, "-c", "raise SystemExit(7)"]) as child:
+        peak = wait_for_peak_rss(child)
+        if child.returncode != 7 or (sys.platform in ("linux", "darwin") and not peak):
+            raise SystemExit(f"[throughput] child exit {child.returncode}, peak RSS {peak}")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument(
@@ -578,7 +668,10 @@ def main() -> int:
         action="store_true",
         help="fail when a counter is over its committed ceiling",
     )
+    ap.add_argument("--self-test", action="store_true", help="test the counters without a compiler")
     args = ap.parse_args()
+    if args.self_test:
+        return self_test()
 
     badc = Path(args.badc)
     if not badc.is_file():
@@ -593,8 +686,6 @@ def main() -> int:
         )
     if len(corpus) < 3:
         raise SystemExit("[throughput] the counters need at least three units")
-
-    import tempfile
 
     with tempfile.TemporaryDirectory() as tmp, host_load.held(exclusive=True) as waited:
         if waited > 1:

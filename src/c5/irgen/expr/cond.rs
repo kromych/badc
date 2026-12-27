@@ -132,6 +132,9 @@ impl<'a> Walker<'a> {
         // `a ?: b` form keeps its runtime path.
         if !elvis && let Some(c) = self.const_fold_int(cond) {
             let live = if c != 0 { then_e } else { else_e };
+            if self.sve_kind(ty).is_some() {
+                return self.walk_sve_value(b, live);
+            }
             let v = self.walk_expr_rvalue(b, live)?;
             if is_void_ty(ty) {
                 return Ok(v);
@@ -153,6 +156,21 @@ impl<'a> Walker<'a> {
         let after_blk = b.new_block();
         b.expect(self.expected_truth(cond));
         b.branch_zero(cond_v, else_blk, then_blk);
+        // SVE values have no fixed-width slot. Merge the whole Z or P
+        // register at the join, using each arm's exit after nested branches.
+        if let Some(kind) = self.sve_kind(ty) {
+            let mut incoming = alloc::vec::Vec::with_capacity(2);
+            for (blk, arm) in [(then_blk, then_e), (else_blk, else_e)] {
+                b.switch_to(blk);
+                let value = self.walk_sve_value(b, arm)?;
+                if let Some(pred) = b.current_block() {
+                    incoming.push((pred, value));
+                    b.jmp(after_blk);
+                }
+            }
+            b.switch_to(after_blk);
+            return Ok(b.sve_phi(kind, incoming));
+        }
         // C99 6.5.15p5: void arms have no value to merge, so each is walked
         // for its effects; the result is a placeholder nothing valid reads.
         if is_void_ty(ty) && !elvis {

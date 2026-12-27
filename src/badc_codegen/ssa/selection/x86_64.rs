@@ -132,7 +132,7 @@ pub(crate) fn condition(func: &FunctionSsa, v: ValueId, low_word: bool) -> Optio
 /// One comparison supplies CF to the only select reading it. Adding
 /// CF uses adc r,0. Adding its complement uses sbb r,-1.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct CarryIncrement {
+pub struct CarryIncrement {
     pub base: ValueId,
     pub on_set: bool,
     pub threshold: i64,
@@ -194,16 +194,59 @@ pub(super) fn carry_increment(
     None
 }
 
-/// An adjacent load folded into a VEX instruction after coloring.
+/// A load folded into a VEX instruction after coloring.
 /// Neither address formation nor the consuming instruction needs scratch.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct VectorMemory {
+pub struct VectorMemory {
     pub base: u8,
     pub index: Option<u8>,
     pub disp: i32,
     pub input: u8,
     pub dst: u8,
     pub bytes: u8,
+}
+
+/// A vectorized column update can load the next column before computing
+/// the first product. Delay the read only across ordinary vector reads,
+/// arithmetic and address adds that leave both address registers intact.
+/// No store, volatile access, spill or implicit register write may intervene.
+fn can_delay_indexed_load(
+    func: &FunctionSsa,
+    places: &[super::Place],
+    between: core::ops::Range<ValueId>,
+    base: u8,
+    index: u8,
+) -> bool {
+    use super::Place::{FpReg, IntReg};
+    let reg = |v: ValueId| places[v as usize];
+    for pc in between {
+        match func.insts[pc as usize] {
+            Inst::Binop {
+                op: BinOp::Add,
+                lhs,
+                rhs,
+            } if matches!(reg(lhs), IntReg(_))
+                && matches!(reg(rhs), IntReg(_))
+                && matches!(reg(pc), IntReg(r) if r != base && r != index) => {}
+            Inst::Load {
+                addr,
+                kind: LoadKind::V128 | LoadKind::V256,
+                volatile: false,
+                pc_rel: false,
+                ..
+            } if matches!(reg(addr), IntReg(_)) && matches!(reg(pc), FpReg(_)) => {}
+            Inst::VecBinop {
+                op: BinOp::Fmul | BinOp::Fadd | BinOp::Fsub,
+                lhs,
+                rhs,
+                ..
+            } if matches!(reg(lhs), FpReg(_))
+                && matches!(reg(rhs), FpReg(_))
+                && matches!(reg(pc), FpReg(_)) => {}
+            _ => return false,
+        }
+    }
+    true
 }
 
 pub(super) fn vector_memory(
@@ -243,7 +286,12 @@ pub(super) fn vector_memory(
         }
         _ => return None,
     };
-    if load != v - 1 || counts[load as usize] != 1 || !matches!(bytes, 16 | 32) {
+    if load < first
+        || load >= v
+        || v - load > 8
+        || counts[load as usize] != 1
+        || !matches!(bytes, 16 | 32)
+    {
         return None;
     }
     let FpReg(input) = places[lhs as usize] else {
@@ -271,7 +319,8 @@ pub(super) fn vector_memory(
     };
     let mut index = None;
     // A single-use add of two allocated registers is a SIB address.
-    // Keep its inputs live by removing both intervening definitions.
+    // If the load is not adjacent to the consumer, prove the registers
+    // survive the gap before suppressing either definition.
     if load > first
         && addr == load - 1
         && counts[addr as usize] == 1
@@ -283,9 +332,14 @@ pub(super) fn vector_memory(
         && let (IntReg(a), IntReg(b)) = (places[lhs as usize], places[rhs as usize])
         && b != 4
     {
+        if !can_delay_indexed_load(func, places, load + 1..v, a, b) {
+            return None;
+        }
         base = a;
         index = Some(b);
         counts[addr as usize] = 0;
+    } else if load != v - 1 {
+        return None;
     }
     counts[load as usize] = 0;
     Some(VectorMemory {
@@ -304,7 +358,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_vector_load_and_index_must_be_adjacent_and_single_use() {
+    fn vector_memory_respects_boundaries_alignment_and_shared_uses() {
         use crate::badc_codegen::ir::VecLane;
         let mut f = FunctionSsa {
             insts: alloc::vec![
@@ -359,6 +413,42 @@ mod tests {
             *volatile = true;
         }
         assert!(fold(&f, 0, &mut [1; 6], false).is_none());
+
+        if let Inst::Load { volatile, .. } = &mut f.insts[4] {
+            *volatile = false;
+        }
+        let mut locations = places.to_vec();
+        locations.insert(5, Place::IntReg(3));
+        f.insts.insert(
+            5,
+            Inst::Binop {
+                op: BinOp::Add,
+                lhs: 0,
+                rhs: 1,
+            },
+        );
+        let mut uses = [1; 7];
+        assert!(vector_memory(&f, 0, 6, &mut uses, &locations, false).is_some());
+        assert_eq!(&uses[3..5], &[0, 0]);
+        // If the intermediate add overwrites either SIB input, the load
+        // must stay where it was. A failed fold must leave both uses intact.
+        for p in [Place::IntReg(1), Place::IntReg(7), Place::Spill(0)] {
+            locations[5] = p;
+            let mut uses = [1; 7];
+            assert!(vector_memory(&f, 0, 6, &mut uses, &locations, false).is_none());
+            assert_eq!(uses, [1; 7]);
+        }
+        locations[5] = Place::None;
+        f.insts[5] = Inst::Store {
+            addr: 0,
+            disp: 0,
+            value: 2,
+            kind: crate::badc_codegen::ir::StoreKind::V256,
+            volatile: false,
+            align: 8,
+            pc_rel: false,
+        };
+        assert!(vector_memory(&f, 0, 6, &mut [1; 7], &locations, false).is_none());
     }
 
     #[test]

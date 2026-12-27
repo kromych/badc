@@ -1009,6 +1009,7 @@ mod tests {
         assert_eq!(on_disk, listed);
     }
 
+    #[cfg(feature = "headers")]
     #[test]
     fn header_declaring_finds_printf_in_stdio() {
         assert_eq!(
@@ -1017,6 +1018,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "headers")]
     #[test]
     fn header_declaring_finds_malloc_in_stdlib() {
         assert_eq!(
@@ -1025,6 +1027,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "headers")]
     #[test]
     fn header_declaring_finds_strlen_in_string() {
         assert_eq!(
@@ -1037,6 +1040,7 @@ mod tests {
     /// A name whose declaring header a target withholds resolves through a
     /// served header that includes it: Windows ships no <alloca.h>, and its
     /// <malloc.h> declares `alloca` and `_alloca`.
+    #[cfg(feature = "headers")]
     #[test]
     fn header_declaring_falls_back_to_a_served_includer() {
         for t in [Target::WindowsX64, Target::WindowsAarch64] {
@@ -1050,6 +1054,7 @@ mod tests {
         assert_eq!(header_declaring("_alloca", Target::LinuxX64), None);
     }
 
+    #[cfg(feature = "headers")]
     #[test]
     fn header_declaring_credits_a_block_to_its_includers() {
         assert_eq!(headers_declaring("_wcsrev"), ["string.h", "wchar.h"]);
@@ -1059,6 +1064,7 @@ mod tests {
         assert_eq!(header_declaring("_wcsrev", Target::LinuxX64), None);
     }
 
+    #[cfg(feature = "headers")]
     #[test]
     fn header_declaring_finds_pthread_create() {
         assert_eq!(
@@ -1067,6 +1073,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "headers")]
     #[test]
     fn header_declaring_finds_socket() {
         assert_eq!(
@@ -1075,6 +1082,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "headers")]
     #[test]
     fn header_declaring_finds_pread64() {
         // glibc large-file variants. Some code references them by name
@@ -1091,6 +1099,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "headers")]
     #[test]
     fn header_declaring_finds_functions_a_header_defines() {
         // A library function a header provides as a `static inline`
@@ -1168,7 +1177,9 @@ mod tests {
     /// For every name of the build-time index and every target, the header
     /// the hint names declares the name there, and every served header the
     /// index lists ahead of it, or at all when no hint is given, does not,
-    /// as the compiler's own declarations decide.
+    /// as the compiler's own declarations decide. The probes compile
+    /// every served header, including intrinsic headers with inline asm.
+    #[cfg(all(feature = "headers", feature = "inline-asm"))]
     #[test]
     fn include_hints_name_a_header_declaring_the_name_on_the_target() {
         use alloc::collections::BTreeMap;
@@ -1224,6 +1235,7 @@ mod tests {
     /// it -- the `y` and `p` cells of `libc/header-targets.txt`, which
     /// `scripts/measure_header_targets.py` writes -- and on those
     /// `BEYOND_REFERENCE` gives a reason for, which the reference lacks.
+    #[cfg(feature = "headers")]
     #[test]
     fn target_sets_match_the_measured_reference() {
         const TABLE: &str = include_str!("../../libc/header-targets.txt");
@@ -1284,6 +1296,7 @@ mod tests {
 
     /// Every registry header compiles alone, with and without `_GNU_SOURCE`,
     /// on every target it is served on, and is not found on the others.
+    #[cfg(all(feature = "headers", feature = "inline-asm"))]
     #[test]
     fn every_embedded_header_compiles_where_it_is_served() {
         use crate::{CompileOptions, Compiler, Target};
@@ -1320,6 +1333,7 @@ mod tests {
     /// driverspecs.h define these names as object-like macros, and under
     /// `--msvc` they precede the compiler's headers (winnt.h includes
     /// `<intrin.h>`), so no compiler header may use one as an identifier.
+    #[cfg(all(feature = "headers", feature = "inline-asm"))]
     #[test]
     fn compiler_headers_compile_after_the_sdk_annotation_macros() {
         use crate::{CompileOptions, Compiler, Target};
@@ -1382,6 +1396,7 @@ mod tests {
 
     /// The C99 library functions a target lacked a declaration for are
     /// declared on every target with the standard type (C99 7.12, 7.19.6.14).
+    #[cfg(feature = "headers")]
     #[test]
     fn c99_functions_are_declared_on_every_target() {
         use crate::{CompileOptions, Compiler, Target};
@@ -1418,6 +1433,7 @@ mod tests {
 
     /// The POSIX declarations take POSIX's types on the Linux and macOS
     /// targets, as glibc's and Darwin's headers give them.
+    #[cfg(feature = "headers")]
     #[test]
     fn posix_declarations_take_posix_types() {
         use crate::{CompileOptions, Compiler, Target};
@@ -1461,6 +1477,7 @@ mod tests {
     /// prototype, so a call passing an argument is diagnosed (C99
     /// 6.5.2.2p2), and the POSIX id functions return uid_t, gid_t and pid_t,
     /// the ids unsigned on Linux and macOS as their C libraries have them.
+    #[cfg(feature = "headers")]
     #[test]
     fn parameterless_library_functions_are_prototyped() {
         use crate::{CompileOptions, Compiler, Target};
@@ -1529,6 +1546,7 @@ mod tests {
 
     /// mingw-w64's `<windows.h>` brings the x86 intrinsics on x86-64, through
     /// winnt.h's `<x86intrin.h>`; the SDK's, which `--msvc` follows, does not.
+    #[cfg(all(feature = "headers", feature = "inline-asm"))]
     #[test]
     fn windows_h_brings_the_x86_intrinsics_as_mingw_does() {
         use crate::{CompileOptions, Compiler, Target};
@@ -1555,6 +1573,7 @@ mod tests {
     /// `<x86intrin.h>`, whose <mm_malloc.h> includes it. A unit calling
     /// them needs no auto-included header, and none of the orders with
     /// those headers and msvc_compat.h collides.
+    #[cfg(all(feature = "headers", feature = "inline-asm"))]
     #[test]
     fn windows_h_brings_the_c_runtime_headers_the_sdk_does() {
         use crate::{CompileOptions, Compiler, Target};
@@ -1629,6 +1648,7 @@ mod tests {
     /// two-argument form is `_wcstok`, and `wcstok` only under the UCRT's
     /// `_CRT_NON_CONFORMING_WCSTOK`, with <string.h> and <wchar.h> in either
     /// order.
+    #[cfg(feature = "headers")]
     #[test]
     fn wcstok_is_c99s_and_the_two_argument_form_is_asked_for() {
         use crate::c5::token::Token;
@@ -1674,6 +1694,7 @@ mod tests {
     /// prototypes -- a call with one argument too many is an error against
     /// the declared count -- and msvcrt's `__argc`, `__argv` and `__wargv`
     /// as the objects they are, which a reference reads through the import.
+    #[cfg(all(feature = "headers", feature = "inline-asm"))]
     #[test]
     fn windows_crt_declarations_are_prototypes() {
         use crate::{CompileOptions, Compiler, Target};
@@ -1728,6 +1749,7 @@ mod tests {
 
     /// <windows.h> defines the virtual-key codes, the mouse, IME, browser,
     /// media, OEM and gamepad ranges included.
+    #[cfg(all(feature = "headers", feature = "inline-asm"))]
     #[test]
     fn windows_defines_the_virtual_key_codes() {
         use crate::{Compiler, Target};
@@ -1746,6 +1768,7 @@ mod tests {
 
     /// <linux/mman.h> gives the kernel's flags and agrees with <sys/mman.h>
     /// in either include order: no redefinition, the UAPI headers' values.
+    #[cfg(feature = "headers")]
     #[test]
     fn linux_mman_agrees_with_sys_mman_in_either_order() {
         use crate::{CompileOptions, Compiler, Target};
@@ -1778,6 +1801,7 @@ mod tests {
 
     /// A program may repeat the C99 and POSIX prototypes after the bundled
     /// headers on every target with no redeclaration diagnostic.
+    #[cfg(feature = "headers")]
     #[test]
     fn standard_redeclarations_compose_with_the_bundled_headers() {
         use crate::badc_codegen::diag::Code;
@@ -1804,6 +1828,7 @@ mod tests {
     /// `<windows.h>` with the SDK's types, spelled through the SDK's
     /// typedefs or out in full, with no redeclaration
     /// diagnostic on either Windows target.
+    #[cfg(all(feature = "headers", feature = "inline-asm"))]
     #[test]
     fn win32_redeclarations_compose_with_the_bundled_windows_h() {
         use crate::badc_codegen::diag::Code;

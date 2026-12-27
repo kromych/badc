@@ -81,5 +81,26 @@ pub fn link_wasm_items(
     items: Vec<WasmLinkItem>,
     options: &WasmLinkOptions,
 ) -> Result<Vec<u8>, C5Error> {
-    wasm_link::link_wasm_items(items, options, &BundledRuntime)
+    wasm_link::link_wasm_items(items, options, &BundledRuntime, None)
+}
+
+impl super::RuntimeSet {
+    /// Link with the precompiled WASI members in this target's runtime
+    /// set. A freestanding link or an external sysroot uses its usual inputs.
+    pub fn link_wasm_items(
+        self,
+        items: Vec<WasmLinkItem>,
+        options: &WasmLinkOptions,
+    ) -> Result<Vec<u8>, C5Error> {
+        let members = self
+            .pool
+            .into_iter()
+            .map(|(name, bytes, symbols)| wasm_link::WasmArchiveMember {
+                name,
+                bytes,
+                symbols,
+            })
+            .collect();
+        wasm_link::link_wasm_items(items, options, &BundledRuntime, Some(members))
+    }
 }

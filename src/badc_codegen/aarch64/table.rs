@@ -468,7 +468,7 @@ impl A64Op {
 
 /// A resolved operand handed to [`encode`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Opnd {
+pub enum Opnd {
     /// Register: `num` 0..31, `is64` selects X vs W. `sp` records that
     /// register 31 was written as `sp`/`wsp` rather than `xzr`/`wzr`; the two
     /// spellings share the field value and differ only by form.
@@ -797,7 +797,7 @@ fn unscaled_sibling(mnem: &str) -> Option<&'static str> {
 /// trailing shift defaults to 0). An operand list the hand-written forms
 /// reject is the generated catalog's, whose error is kept only when it
 /// rejects too.
-pub(crate) fn encode(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
+pub fn encode(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
     if let Some((base, size, q)) = apple_arrangement(mnemonic) {
         return encode_apple(base, size, q, ops);
     }

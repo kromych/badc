@@ -641,6 +641,7 @@ CONST
   rs = 036C;
   us = 037C;
   del = 177C;
+  eof = eot;
   tab = 011C;
   nl = 012C;
   EOL = 012C;

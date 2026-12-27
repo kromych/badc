@@ -234,7 +234,7 @@ fn scalar_kind(ty: i64, target: Target) -> ScalarKind {
 /// element's times its length, and no padding. On macOS an `_Atomic`
 /// aggregate or member is none, the platform ABI's classification; elsewhere
 /// `_Atomic` is a qualifier the classification looks through.
-pub(crate) fn homogeneous_aggregate(
+pub fn homogeneous_aggregate(
     structs: &[StructDef],
     target: Target,
     ty: i64,
@@ -324,7 +324,7 @@ fn homogeneous_elements(
 /// V AMD64 classifies it X87 + X87UP, memory as an argument and `st(0)` as
 /// a return value (3.2.3); AAPCS64 gives it a whole vector register, as a
 /// one-member HFA of binary128 (6.8.2). `None` where the type is `double`.
-pub(crate) fn long_double_agg_desc(
+pub fn long_double_agg_desc(
     target: Target,
     conv: crate::badc_codegen::target::CallConv,
 ) -> Option<AggDesc> {
@@ -519,7 +519,7 @@ fn wasm_agg_desc(structs: &[StructDef], target: Target, id: usize) -> Option<Agg
 /// the member layout -- scalar widths are a property of the target, not
 /// of the calling convention -- while the classification follows the
 /// convention's ABI row.
-pub(crate) fn host_abi_agg_desc_conv(
+pub fn host_abi_agg_desc_conv(
     structs: &[StructDef],
     target: Target,
     conv: crate::badc_codegen::target::CallConv,
@@ -590,7 +590,7 @@ pub(crate) fn host_abi_agg_desc_conv(
 
 /// The alignment a variadic `ty` is placed and read at: 8 on 64-bit targets,
 /// natural alignment clamped to [4, 16] on wasm32.
-pub(crate) fn va_arg_align(structs: &[StructDef], target: Target, ty: i64) -> u32 {
+pub fn va_arg_align(structs: &[StructDef], target: Target, ty: i64) -> u32 {
     if target.is_wasm() {
         if let Some(d) = host_abi_agg_desc(structs, target, ty) {
             return d.align.clamp(4, 16);
@@ -636,7 +636,7 @@ pub(crate) fn variadic_aggregate_as_integer(
 
 /// How an argument of `ty` on `conv` reaches its callee by value.
 #[derive(Clone, Debug)]
-pub(crate) enum AggArg {
+pub enum AggArg {
     /// Its bytes, in registers or the argument area as the descriptor says.
     Bytes(AggDesc),
     /// The address of a copy the caller makes and the callee owns.
@@ -650,7 +650,7 @@ pub(crate) enum AggArg {
 /// How an argument of `ty` on `conv`, in the variadic part of the call when
 /// `variadic`, is passed: the decision every front end's calls and procedures
 /// share.
-pub(crate) fn aggregate_arg(
+pub fn aggregate_arg(
     structs: &[StructDef],
     target: Target,
     conv: crate::badc_codegen::target::CallConv,
@@ -671,7 +671,7 @@ pub(crate) fn aggregate_arg(
 /// bytes other than a homogeneous aggregate (B.4), and on Windows AArch64 any
 /// variadic one over 16 bytes; under the Microsoft x64 convention an
 /// aggregate of any size but 1, 2, 4 or 8 bytes.
-pub(crate) fn passes_by_reference(
+pub fn passes_by_reference(
     structs: &[StructDef],
     target: Target,
     conv: crate::badc_codegen::target::CallConv,
@@ -700,7 +700,7 @@ pub(crate) fn passes_by_reference(
 
 /// How a function returns a value of its declared return type.
 #[derive(Clone, Debug)]
-pub(crate) enum StructReturnAbi {
+pub enum StructReturnAbi {
     /// Scalar / void / pointer return -- not a by-value aggregate.
     NotStruct,
     /// c5 by-address convention: the caller passes a result-temp
@@ -720,7 +720,7 @@ pub(crate) enum StructReturnAbi {
 /// return type. Integer-class AArch64 aggregates use the host ABI
 /// (registers or x8); every other aggregate keeps the c5 out-pointer
 /// convention. See [`host_abi_agg_desc`] for the argument-side gate.
-pub(crate) fn struct_return_abi(structs: &[StructDef], target: Target, ty: i64) -> StructReturnAbi {
+pub fn struct_return_abi(structs: &[StructDef], target: Target, ty: i64) -> StructReturnAbi {
     struct_return_abi_conv(
         structs,
         target,
@@ -732,7 +732,7 @@ pub(crate) fn struct_return_abi(structs: &[StructDef], target: Target, ty: i64) 
 /// [`struct_return_abi`] for a function or call site on `conv`; see
 /// [`host_abi_agg_desc_conv`] for why the layout and the classification
 /// take different targets.
-pub(crate) fn struct_return_abi_conv(
+pub fn struct_return_abi_conv(
     structs: &[StructDef],
     target: Target,
     conv: crate::badc_codegen::target::CallConv,

@@ -32,17 +32,21 @@ Disassembly of section .text:
                	cmpl	$0x10, %ecx
                	jl	<addr>
                	movq	%rcx, %rax
-               	andq	$-0x8, %rax
-               	movq	%rax, %r9
-               	shlq	$0x2, %r9
+               	andq	$-0x10, %rax
+               	movq	%rax, %rbx
+               	shlq	$0x2, %rbx
                	xorl	%r8d, %r8d
-               	leaq	(%rsi,%r8), %r10
-               	vmovups	(%r10), %ymm0
-               	vaddps	(%rdx,%r8), %ymm0, %ymm0
-               	leaq	(%rdi,%r8), %r10
-               	vmovups	%ymm0, (%r10)
-               	addq	$0x20, %r8
-               	cmpq	%r9, %r8
+               	leaq	(%rsi,%r8), %r9
+               	vmovups	(%r9), %ymm0
+               	leaq	(%rdx,%r8), %r10
+               	vaddps	(%r10), %ymm0, %ymm0
+               	leaq	(%rdi,%r8), %r11
+               	vmovups	%ymm0, (%r11)
+               	vmovups	0x20(%r9), %ymm0
+               	vaddps	0x20(%r10), %ymm0, %ymm0
+               	vmovups	%ymm0, 0x20(%r11)
+               	addq	$0x40, %r8
+               	cmpq	%rbx, %r8
                	jne	<addr>
                	vzeroupper
                	cmpl	%ecx, %eax
@@ -62,31 +66,35 @@ Disassembly of section .text:
                	cmpl	$0x8, %edx
                	jl	<addr>
                	movq	%rdx, %rcx
-               	andq	$-0x4, %rcx
-               	movq	%rcx, %r8
-               	shlq	$0x3, %r8
-               	leaq	(%rdi,%r8), %r9
-               	leaq	(%rsi,%r8), %r10
-               	cmpq	%rsi, %r9
+               	andq	$-0x8, %rcx
+               	movq	%rcx, %r10
+               	shlq	$0x3, %r10
+               	leaq	(%rdi,%r10), %r8
+               	leaq	(%rsi,%r10), %r9
+               	cmpq	%rsi, %r8
+               	setbe	%r8b
+               	movzbq	%r8b, %r8
+               	cmpq	%rdi, %r9
                	setbe	%r9b
                	movzbq	%r9b, %r9
-               	cmpq	%rdi, %r10
-               	setbe	%r10b
-               	movzbq	%r10b, %r10
-               	orq	%r10, %r9
-               	testq	%r9, %r9
+               	orq	%r9, %r8
+               	testq	%r8, %r8
                	je	<addr>
                	xorl	%eax, %eax
                	vbroadcastsd	%xmm1, %ymm2
                	vbroadcastsd	%xmm0, %ymm3
-               	leaq	(%rsi,%rax), %r9
-               	vmovups	(%r9), %ymm4
+               	leaq	(%rsi,%rax), %r8
+               	vmovups	(%r8), %ymm4
                	vmovaps	%ymm2, %ymm5
                	vfmadd231pd	%ymm3, %ymm4, %ymm5 # ymm5 = (ymm4 * ymm3) + ymm5
                	leaq	(%rdi,%rax), %r9
                	vmovups	%ymm5, (%r9)
-               	addq	$0x20, %rax
-               	cmpq	%r8, %rax
+               	vmovups	0x20(%r8), %ymm4
+               	vmovaps	%ymm2, %ymm5
+               	vfmadd231pd	%ymm3, %ymm4, %ymm5 # ymm5 = (ymm4 * ymm3) + ymm5
+               	vmovups	%ymm5, 0x20(%r9)
+               	addq	$0x40, %rax
+               	cmpq	%r10, %rax
                	jne	<addr>
                	vzeroupper
                	movq	%rcx, %rax

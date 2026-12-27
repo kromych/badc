@@ -21,6 +21,22 @@ pub(crate) struct TypeExtern {
 }
 
 impl Analyzer {
+    /// An assembler name already includes any platform prefix. A C name
+    /// receives that prefix when the object is written.
+    pub(super) fn explicit_link_name(&mut self, attrs: &[Attribute]) -> Option<String> {
+        if let Some(raw) = self.eval_attr_string(attrs, "asmname") {
+            return Some(
+                if self.target.binary_format() == crate::BinaryFormat::MachO {
+                    crate::badc_codegen::mach_o_symbol_name(&raw).into_owned()
+                } else {
+                    raw
+                },
+            );
+        }
+        self.eval_attr_string(attrs, "cname")
+            .or_else(|| self.eval_attr_string(attrs, "export"))
+    }
+
     /// Whether `attrs` or the section's `sec_attrs` export a declaration.
     pub(crate) fn is_export(&self, attrs: &[Attribute], sec_attrs: &[Attribute]) -> bool {
         [attrs, sec_attrs]
@@ -37,7 +53,7 @@ impl Analyzer {
         attrs: &[Attribute],
         sec_attrs: &[Attribute],
     ) {
-        let cname = if mname == "std::core::string" && name == "String" {
+        let cname = if self.unit_is_stdlib(self.cur_unit_idx) && name == "String" {
             Some(String::from("String"))
         } else {
             self.eval_attr_string(attrs, "cname")

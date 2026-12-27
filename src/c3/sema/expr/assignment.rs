@@ -5,6 +5,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use super::super::OperandContext;
 use super::{
     Analyzer, AssignOp, BinaryOp, C3Builtin, CallArg, ConstId, ConstVal, Expr, ExprKind,
     OperatorKind, ScopeBinding, Span, TypeId, TypeKind, TypedExpr, TypedExprKind, TypedStmt,
@@ -12,6 +13,23 @@ use super::{
 };
 
 impl Analyzer {
+    fn with_operand<R>(
+        &mut self,
+        operand: OperandContext,
+        check: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let saved = core::mem::replace(&mut self.operand, operand);
+        let result = check(self);
+        self.operand = saved;
+        result
+    }
+
+    pub(super) fn check_value_expr(&mut self, e: &Expr, expected: Option<TypeId>) -> TypedExpr {
+        self.with_operand(OperandContext::default(), |this| {
+            this.check_expr(e, expected)
+        })
+    }
+
     pub(in crate::c3::sema) fn try_check_ct_inc_dec(
         &mut self,
         sub: &Expr,
@@ -41,19 +59,161 @@ impl Analyzer {
                     ExprKind::Ident(n) if n.starts_with('$') && self.ct_var_env.contains_key(n)
                 ) =>
             {
-                let (elem_ty, old_cv) = self.eval_const_typed(sub)?;
                 let op = if delta > 0 {
                     BinaryOp::Add
                 } else {
                     BinaryOp::Sub
                 };
-                let new_cv = self.fold_binary(op, old_cv.clone(), ConstVal::Int(1), elem_ty)?;
-                self.update_ct_subscript(sub, span, |_, _| Some(new_cv.clone()));
-                let ret_cv = if is_post { old_cv } else { new_cv };
-                Some(self.materialize_const_val(ret_cv, Some(elem_ty), expected, span))
+                Some(
+                    self.update_ct_element(sub, span, expected, is_post, |this, _, ty, old| {
+                        let value = this.fold_binary(op, old, ConstVal::Int(1), ty)?;
+                        Some((ty, value))
+                    }),
+                )
             }
             _ => None,
         }
+    }
+
+    pub(in crate::c3::sema) fn assign_ct_element(
+        &mut self,
+        op: AssignOp,
+        lhs: &Expr,
+        rhs: &Expr,
+        span: Span,
+    ) -> TypedExpr {
+        self.update_ct_element(lhs, span, None, false, |this, elem, ty, old| {
+            if op == AssignOp::Assign {
+                return match elem {
+                    Some(t) => this.checked_const(rhs, Some(t)),
+                    None => this.eval_const_typed(rhs),
+                };
+            }
+            let left = this.materialize_const_val(old, Some(ty), None, lhs.span);
+            let right = this.check_value_expr(rhs, None);
+            let mut out = this.check_compound_binary(op.binary(), left, right, span);
+            if let Some(elem) = elem {
+                out = this.coerce_expr(out, elem);
+            }
+            Some((out.ty, this.fold_const(&out)?))
+        })
+    }
+
+    /// Resolve the slot once. The right operand can change another slot of
+    /// the same sequence, so write through its current binding after folding.
+    fn update_ct_element(
+        &mut self,
+        lhs: &Expr,
+        span: Span,
+        expected: Option<TypeId>,
+        post: bool,
+        update: impl FnOnce(&mut Self, Option<TypeId>, TypeId, ConstVal) -> Option<(TypeId, ConstVal)>,
+    ) -> TypedExpr {
+        let ExprKind::Index {
+            base,
+            index,
+            from_end,
+        } = &lhs.kind
+        else {
+            unreachable!()
+        };
+        let ExprKind::Ident(name) = &base.kind else {
+            unreachable!()
+        };
+        let mark = self.errors.len();
+        let result = (|| {
+            let raw = self.eval_const_int(index)?;
+            let elem = self.ct_var_types.get(name).and_then(|&t| self.elem_of(t));
+            let byte_ty = elem.unwrap_or(TypeId::CHAR);
+            let width = self.types.size_of(byte_ty).max(1) as usize;
+            let len = match self.ct_var_env.get(name) {
+                Some(ConstVal::List(items)) => items.len(),
+                Some(ConstVal::String(b) | ConstVal::Bytes(b)) => b.len() / width,
+                Some(_) => {
+                    self.err(base.span, "Expected an indexable compile time value.");
+                    return None;
+                }
+                None => {
+                    self.err(base.span, "Expected a compile time variable.");
+                    return None;
+                }
+            };
+            let slot = self.ct_index(raw, *from_end, len, index.span)?;
+            let old = match self.ct_var_env.get(name)? {
+                ConstVal::List(items) => items[slot].clone(),
+                ConstVal::String(b) | ConstVal::Bytes(b) => {
+                    self.decode_const_elem(b, slot, byte_ty)?
+                }
+                _ => unreachable!(),
+            };
+            let (hint, old) = old.into_list_item();
+            let old_ty = elem
+                .or(hint)
+                .unwrap_or_else(|| self.const_default_type(&old));
+            let old = self.bytes_as_scalar(old, old_ty);
+            let prior = post.then(|| (old_ty, old.clone()));
+            let (ty, value) = update(self, elem, old_ty, old)?;
+            if self.errors.len() != mark {
+                return None;
+            }
+            match self.ct_var_env.get(name)? {
+                ConstVal::List(_) => {
+                    let stored = if elem.is_none() {
+                        self.list_item(ty, value.clone())
+                    } else {
+                        value.clone()
+                    };
+                    let ConstVal::List(items) = self.ct_var_env.get_mut(name)? else {
+                        unreachable!()
+                    };
+                    *items.get_mut(slot)? = stored;
+                }
+                ConstVal::String(_) | ConstVal::Bytes(_) => {
+                    let data = self
+                        .serialize_const_bytes(&value, byte_ty)
+                        .filter(|b| b.len() == width)?;
+                    let (ConstVal::String(bytes) | ConstVal::Bytes(bytes)) =
+                        self.ct_var_env.get_mut(name)?
+                    else {
+                        unreachable!()
+                    };
+                    bytes
+                        .get_mut(slot * width..(slot + 1) * width)?
+                        .copy_from_slice(&data);
+                }
+                _ => return None,
+            }
+            Some(prior.unwrap_or((ty, value)))
+        })();
+        if let Some((ty, value)) = result {
+            return self.materialize_const_val(value, Some(ty), expected, span);
+        }
+        if self.errors.len() == mark {
+            self.err(lhs.span, "The argument must be a constant value.");
+        }
+        let ty = expected.unwrap_or(TypeId::INT);
+        TypedExpr {
+            kind: TypedExprKind::Const(self.zero_const(ty)),
+            ty,
+            span,
+        }
+    }
+
+    fn check_compound_binary(
+        &mut self,
+        op: BinaryOp,
+        lhs: TypedExpr,
+        rhs: TypedExpr,
+        span: Span,
+    ) -> TypedExpr {
+        // Unlike plain pointer addition, += requires an implicit conversion
+        // to sz. Subtraction already requires that conversion for both forms.
+        let rhs = if op == BinaryOp::Add && self.types.is_ptr(lhs.ty) && self.types.is_int(rhs.ty) {
+            self.coerce_ptr_offset(rhs, true, span)
+        } else {
+            rhs
+        };
+        self.check_binary_typed(op, lhs, rhs, span)
     }
 
     pub(super) fn check_assign(
@@ -63,14 +223,11 @@ impl Analyzer {
         rhs: &Expr,
         span: Span,
     ) -> TypedExpr {
-        if op == AssignOp::Assign {
-            self.in_write_lhs += 1;
-        }
-        let res = self.check_assign_inner(op, lhs, rhs, span);
-        if op == AssignOp::Assign {
-            self.in_write_lhs -= 1;
-        }
-        res
+        let operand = OperandContext {
+            writing: op == AssignOp::Assign,
+            ..self.operand
+        };
+        self.with_operand(operand, |this| this.check_assign_inner(op, lhs, rhs, span))
     }
 
     fn check_assign_inner(
@@ -169,6 +326,9 @@ impl Analyzer {
             _ => false,
         };
         if is_ct_lhs {
+            if matches!(lhs.kind, ExprKind::Index { .. }) {
+                return self.assign_ct_element(op, lhs, rhs, span);
+            }
             self.exec_ct_step(&Expr {
                 kind: ExprKind::Assign {
                     op,
@@ -189,9 +349,7 @@ impl Analyzer {
                     let raw_base = self.check_lvalue_expr(base);
                     if self.types.is_optional(raw_base.ty) {
                         self.err(span, "You cannot assign to an optional value.");
-                        let sw = core::mem::replace(&mut self.in_write_lhs, 0);
-                        let _ = self.check_expr(rhs, None);
-                        self.in_write_lhs = sw;
+                        let _ = self.check_value_expr(rhs, None);
                         return TypedExpr {
                             kind: TypedExprKind::Const(ConstVal::Int(0)),
                             ty: TypeId::INT,
@@ -238,9 +396,7 @@ impl Analyzer {
                 } => match self.check_lvalue_for_mutation(lhs, span) {
                     Ok(checked) => prechecked_lhs = Some(checked),
                     Err(()) => {
-                        let sw = core::mem::replace(&mut self.in_write_lhs, 0);
-                        let _ = self.check_expr(rhs, None);
-                        self.in_write_lhs = sw;
+                        let _ = self.check_value_expr(rhs, None);
                         return TypedExpr {
                             kind: TypedExprKind::Const(ConstVal::Int(0)),
                             ty: TypeId::INT,
@@ -267,9 +423,7 @@ impl Analyzer {
             && let Some((ScopeBinding::Local(lid), full_ty)) = self.lookup_scope(name)
             && self.unwrapped_opt_locals.contains_key(&lid)
         {
-            let sw = core::mem::replace(&mut self.in_write_lhs, 0);
-            let r = self.check_expr(rhs, Some(full_ty));
-            self.in_write_lhs = sw;
+            let r = self.check_value_expr(rhs, Some(full_ty));
             if self.types.is_optional(r.ty) || r.ty == TypeId::FAULT {
                 self.unwrapped_opt_locals.remove(&lid);
             }
@@ -292,10 +446,9 @@ impl Analyzer {
             let dst = self.check_expr(lhs, None);
             self.check_lvalue_write_allowed(&dst, span);
             if let Some(elem_ty) = self.types.slice_elem(dst.ty) {
-                let sw = core::mem::replace(&mut self.in_write_lhs, 0);
-                let out = self.lower_slice_assign(dst, elem_ty, rhs, span);
-                self.in_write_lhs = sw;
-                return out;
+                return self.with_operand(OperandContext::default(), |this| {
+                    this.lower_slice_assign(dst, elem_ty, rhs, span)
+                });
             }
         }
         let l = prechecked_lhs.unwrap_or_else(|| self.check_lvalue_expr(lhs));
@@ -309,9 +462,7 @@ impl Analyzer {
         }
         let lty = l.ty;
         if op == AssignOp::Assign {
-            let sw = core::mem::replace(&mut self.in_write_lhs, 0);
-            let r = self.check_expr(rhs, Some(lty));
-            self.in_write_lhs = sw;
+            let r = self.check_value_expr(rhs, Some(lty));
             let r = self.coerce_expr(r, lty);
             return TypedExpr {
                 kind: TypedExprKind::Assign {
@@ -418,7 +569,7 @@ impl Analyzer {
                     ),
                 );
             }
-            let bin_op = assign_to_binary_op(op);
+            let bin_op = op.binary();
             let (setup, l_once) = self.stabilize_lvalue(l, span);
             let mac_bin = if !self.types.is_optional(l_once.ty)
                 && !self.types.is_optional(r.ty)
@@ -512,7 +663,7 @@ impl Analyzer {
                 } else {
                     r
                 };
-                self.check_binary_typed(bin_op, l_once.clone(), r_adj, span)
+                self.check_compound_binary(bin_op, l_once.clone(), r_adj, span)
             };
             let coerced = self.coerce_expr(bin, lty);
             let assign = TypedExpr {
@@ -1169,11 +1320,11 @@ impl Analyzer {
                 bitfield: None,
                 base,
                 ..
-            } if !self.in_addr_of_deref => {
+            } if !self.operand.field_base => {
                 self.reject_non_addressable_target(base, span);
             }
             TypedExprKind::Call { .. }
-                if !self.in_addr_of_deref
+                if !self.operand.field_base
                     && !matches!(self.types.get(e.ty).kind, TypeKind::FnPtr { .. }) =>
             {
                 self.err(
@@ -1192,10 +1343,11 @@ impl Analyzer {
     }
 
     pub(super) fn check_addr_of(&mut self, sub: &Expr, span: Span) -> TypedExpr {
-        self.in_addr_of_operand += 1;
-        let res = self.check_addr_of_inner(sub, span);
-        self.in_addr_of_operand -= 1;
-        res
+        let operand = OperandContext {
+            address: true,
+            ..self.operand
+        };
+        self.with_operand(operand, |this| this.check_addr_of_inner(sub, span))
     }
 
     fn check_addr_of_inner(&mut self, sub: &Expr, span: Span) -> TypedExpr {
@@ -1237,10 +1389,7 @@ impl Analyzer {
             expr: inner,
         } = &sub.kind
         {
-            let saved_ao = core::mem::replace(&mut self.in_addr_of_operand, 0);
-            let res = self.check_expr(inner, None);
-            self.in_addr_of_operand = saved_ao;
-            return res;
+            return self.check_value_expr(inner, None);
         }
         if let ExprKind::Unary {
             op: UnaryOp::MaybeDeref,
@@ -1256,39 +1405,41 @@ impl Analyzer {
         if let ExprKind::Field { base, name } = &sub.kind
             && self.base_expr_can_addr(base)
         {
-            let prev_aod = self.in_addr_of_deref;
-            self.in_addr_of_deref = true;
-            let bp = self.check_addr_of(base, base.span);
+            let field = OperandContext {
+                field_base: true,
+                ..self.operand
+            };
+            let bp = self.with_operand(field, |this| this.check_addr_of(base, base.span));
             if self.types.is_optional(bp.ty) {
-                let res = self.lift_one_opt(bp, span, |this, ptr_val| {
-                    let base_ty = this.types.ptr_elem(ptr_val.ty).unwrap_or(TypeId::INT);
-                    let deref = TypedExpr {
-                        kind: TypedExprKind::Deref(Box::new(ptr_val)),
-                        ty: base_ty,
-                        span,
-                    };
-                    let fld = this.check_field_typed(deref, name, span);
-                    this.reject_non_addressable_target(&fld, span);
-                    let pty = this.types.make_ptr(fld.ty);
-                    TypedExpr {
-                        kind: TypedExprKind::AddrOf(Box::new(fld)),
-                        ty: pty,
-                        span,
-                    }
+                return self.with_operand(field, |this| {
+                    this.lift_one_opt(bp, span, |this, ptr_val| {
+                        let base_ty = this.types.ptr_elem(ptr_val.ty).unwrap_or(TypeId::INT);
+                        let deref = TypedExpr {
+                            kind: TypedExprKind::Deref(Box::new(ptr_val)),
+                            ty: base_ty,
+                            span,
+                        };
+                        let fld = this.check_field_typed(deref, name, span);
+                        this.reject_non_addressable_target(&fld, span);
+                        let pty = this.types.make_ptr(fld.ty);
+                        TypedExpr {
+                            kind: TypedExprKind::AddrOf(Box::new(fld)),
+                            ty: pty,
+                            span,
+                        }
+                    })
                 });
-                self.in_addr_of_deref = prev_aod;
-                return res;
             }
             if let TypedExprKind::AddrOf(inner_base) = bp.kind {
                 if self.types.is_ptr(inner_base.ty) {
                     match inner_base.kind {
-                        TypedExprKind::Local(lid) if self.evaluating_local_init == Some(lid) => {
+                        TypedExprKind::Local(lid) if self.initializer.local == Some(lid) => {
                             self.err(
                                 inner_base.span,
                                 "This looks like the initialization of the variable was circular.",
                             );
                         }
-                        TypedExprKind::Global(gid) if self.evaluating_global == Some(gid) => {
+                        TypedExprKind::Global(gid) if self.initializer.global == Some(gid) => {
                             self.err(
                                 inner_base.span,
                                 "This looks like the initialization of the variable was circular.",
@@ -1297,8 +1448,9 @@ impl Analyzer {
                         _ => {}
                     }
                 }
-                let fld = self.check_field_typed(*inner_base, name, span);
-                self.in_addr_of_deref = prev_aod;
+                let fld = self.with_operand(field, |this| {
+                    this.check_field_typed(*inner_base, name, span)
+                });
                 self.reject_non_addressable_target(&fld, span);
                 if matches!(
                     fld.kind,
@@ -1320,8 +1472,8 @@ impl Analyzer {
                     ty: base_ty,
                     span,
                 };
-                let fld = self.check_field_typed(deref, name, span);
-                self.in_addr_of_deref = prev_aod;
+                let fld =
+                    self.with_operand(field, |this| this.check_field_typed(deref, name, span));
                 self.reject_non_addressable_target(&fld, span);
                 let pty = self.types.make_ptr(fld.ty);
                 return TypedExpr {
@@ -1330,7 +1482,6 @@ impl Analyzer {
                     span,
                 };
             }
-            self.in_addr_of_deref = prev_aod;
         }
         if let ExprKind::Index {
             base,
@@ -1351,9 +1502,7 @@ impl Analyzer {
                     .and_then(|fid| self.fn_sigs.get(fid.0 as usize))
                     .and_then(|s| s.params.get(1))
                     .map(|p| p.ty);
-                let saved_ao = core::mem::replace(&mut self.in_addr_of_operand, 0);
-                let idx = self.check_expr(index, idx_ty_hint);
-                self.in_addr_of_operand = saved_ao;
+                let idx = self.check_value_expr(index, idx_ty_hint);
                 let call_ref = |this: &mut Self, target: TypedExpr, ix: TypedExpr| -> TypedExpr {
                     let (t_obj, ref_fid) = this
                         .unwrap_inline_for_operator(target, OperatorKind::IndexRef, span)
@@ -1422,9 +1571,7 @@ impl Analyzer {
                     call_ref(self, target, idx)
                 };
             }
-            let saved_ao = core::mem::replace(&mut self.in_addr_of_operand, 0);
-            let idx = self.check_expr(index, Some(TypeId::ISZ));
-            self.in_addr_of_operand = saved_ao;
+            let idx = self.check_value_expr(index, Some(TypeId::ISZ));
             if self.types.is_optional(bp.ty) {
                 return self.lift_one_opt(bp, span, |this, ptr_val| {
                     let base_ty = this.types.ptr_elem(ptr_val.ty).unwrap_or(TypeId::INT);
@@ -1535,7 +1682,11 @@ impl Analyzer {
                 };
             }
         }
+        let mark = self.errors.len();
         let e = self.check_expr(sub, None);
+        if self.errors.len() > mark {
+            return e;
+        }
         // In C3, `&func` produces a function pointer value of type `fn Ret(Params...)`,
         // not a pointer-to-function-pointer.
         if matches!(
@@ -1756,7 +1907,7 @@ impl Analyzer {
                     span,
                 },
             };
-            let updated = this.check_binary_typed(bin_op, old_ref.clone(), rhs_val, span);
+            let updated = this.check_compound_binary(bin_op, old_ref.clone(), rhs_val, span);
             let finish_set = |this2: &mut Self, new_raw: TypedExpr| -> TypedExpr {
                 let new_coerced = this2.coerce_expr(new_raw, val_ty);
                 let new_lid = this2.alloc_local(String::from("__op_new"), val_ty, false);
@@ -1932,9 +2083,7 @@ impl Analyzer {
                     && self.has_inline_operator(inner_ty, OperatorKind::IndexRef)
                 {
                     let idx_hint = self.operator_index_param_ty(inner_ty);
-                    let sw = core::mem::replace(&mut self.in_write_lhs, 0);
-                    let idx = self.check_expr(index, idx_hint);
-                    self.in_write_lhs = sw;
+                    let idx = self.check_value_expr(index, idx_hint);
                     if !self.types.is_optional(obj.ty) && !self.types.is_optional(idx.ty) {
                         let (t_obj, ref_fid) = self
                             .unwrap_inline_for_operator(obj, OperatorKind::IndexRef, span)
@@ -2001,23 +2150,9 @@ impl Analyzer {
         {
             return None;
         }
-        let cv = self.eval_const_expr(expr)?;
-        let explicit_elem_ty = if let ExprKind::Ident(n) = &base.kind
-            && let Some(&bty) = self.ct_var_types.get(n)
-        {
-            self.types
-                .array_info(bty)
-                .map(|(e, _)| e)
-                .or_else(|| self.types.vector_info(bty).map(|(e, _)| e))
-                .or_else(|| self.types.slice_elem(bty))
-        } else if let ExprKind::TypeProp { ty, prop } = &base.kind
-            && prop == "values"
-        {
-            Some(self.resolve_type(ty))
-        } else {
-            None
-        };
-        Some(self.materialize_const_val(cv, explicit_elem_ty, expected, span))
+        let (ty, cv) = self.eval_const_typed(expr)?;
+        let elem = (!ty.is_ct_only()).then_some(ty);
+        Some(self.materialize_const_val(cv, elem, expected, span))
     }
 
     pub(super) fn resolve_field_eval_name(&mut self, name_expr: &Expr) -> Option<String> {
@@ -2060,11 +2195,7 @@ impl Analyzer {
                 expr: sub,
             } => {
                 let ptr_name = Self::expr_display_name(sub);
-                let sw = core::mem::replace(&mut self.in_write_lhs, 0);
-                let saved_ao = core::mem::replace(&mut self.in_addr_of_operand, 0);
-                let e = self.check_expr(sub, None);
-                self.in_addr_of_operand = saved_ao;
-                self.in_write_lhs = sw;
+                let e = self.check_value_expr(sub, None);
                 if self.types.is_optional(e.ty) {
                     self.err(mut_span, "You cannot assign to a dereferenced optional.");
                     return Err(());
@@ -2135,9 +2266,7 @@ impl Analyzer {
                 && self.has_inline_operator(inner_ty, OperatorKind::IndexAssign))
         {
             let idx_hint = self.operator_index_param_ty(inner_ty);
-            let sw = core::mem::replace(&mut self.in_write_lhs, 0);
-            let idx = self.check_expr(index, idx_hint);
-            self.in_write_lhs = sw;
+            let idx = self.check_value_expr(index, idx_hint);
             if !self.types.is_optional(obj.ty) && !self.types.is_optional(idx.ty) {
                 let (t_obj, ref_fid) = self
                     .unwrap_inline_for_operator(obj, OperatorKind::IndexRef, span)
@@ -2190,9 +2319,7 @@ impl Analyzer {
                 }
             }
             let idx_hint = self.operator_index_param_ty(inner_ty);
-            let sw = core::mem::replace(&mut self.in_write_lhs, 0);
-            let idx = self.check_expr(index, idx_hint);
-            self.in_write_lhs = sw;
+            let idx = self.check_value_expr(index, idx_hint);
             let run = |this: &mut Self, target: TypedExpr, idx_val: TypedExpr| -> TypedExpr {
                 if op == AssignOp::Assign {
                     let (t_obj, set_fid) = this
@@ -2201,9 +2328,7 @@ impl Analyzer {
                     let (setup, obj_once, final_idx) =
                         this.prepare_operator_index(t_obj, idx_val, from_end, span);
                     let val_expected = this.fn_sigs[set_fid.0 as usize].params.get(2).map(|p| p.ty);
-                    let sw_r = core::mem::replace(&mut this.in_write_lhs, 0);
-                    let val = this.check_expr(rhs, val_expected);
-                    this.in_write_lhs = sw_r;
+                    let val = this.check_value_expr(rhs, val_expected);
                     let call = if this.types.is_optional(val.ty)
                         && !val_expected.is_some_and(|t| this.types.is_optional(t))
                     {
@@ -2237,7 +2362,7 @@ impl Analyzer {
                         }
                     };
                 }
-                let bin_op = assign_to_binary_op(op);
+                let bin_op = op.binary();
                 this.emit_op_index_mutate_inner(
                     target,
                     idx_val,
@@ -2382,9 +2507,7 @@ impl Analyzer {
             );
         }
         let swiz_ty = self.types.make_vector(elem_ty, lanes.len() as u64);
-        let sw = core::mem::replace(&mut self.in_write_lhs, 0);
-        let r = self.check_expr(rhs, Some(swiz_ty));
-        self.in_write_lhs = sw;
+        let r = self.check_value_expr(rhs, Some(swiz_ty));
         if op == AssignOp::Assign {
             let r = self.coerce_expr(r, swiz_ty);
             return TypedExpr {
@@ -2399,7 +2522,7 @@ impl Analyzer {
         }
         let r = self.coerce_vector_operand(r, swiz_ty);
         let (setup, bobj_once) = self.stabilize_lvalue(bobj, span);
-        let bin_op = assign_to_binary_op(op);
+        let bin_op = op.binary();
         let cur = TypedExpr {
             kind: TypedExprKind::VectorSwizzle {
                 base: Box::new(bobj_once.clone()),
@@ -2441,19 +2564,21 @@ impl Analyzer {
     }
 }
 
-fn assign_to_binary_op(op: AssignOp) -> BinaryOp {
-    match op {
-        AssignOp::AddAssign => BinaryOp::Add,
-        AssignOp::SubAssign => BinaryOp::Sub,
-        AssignOp::MulAssign => BinaryOp::Mul,
-        AssignOp::DivAssign => BinaryOp::Div,
-        AssignOp::ModAssign => BinaryOp::Mod,
-        AssignOp::ShlAssign => BinaryOp::Shl,
-        AssignOp::ShrAssign => BinaryOp::Shr,
-        AssignOp::BitAndAssign => BinaryOp::BitAnd,
-        AssignOp::BitOrAssign => BinaryOp::BitOr,
-        AssignOp::BitXorAssign => BinaryOp::BitXor,
-        AssignOp::CtConcatEq => BinaryOp::CtConcat,
-        AssignOp::Assign => unreachable!(),
+impl AssignOp {
+    pub(in crate::c3::sema) fn binary(self) -> BinaryOp {
+        match self {
+            AssignOp::AddAssign => BinaryOp::Add,
+            AssignOp::SubAssign => BinaryOp::Sub,
+            AssignOp::MulAssign => BinaryOp::Mul,
+            AssignOp::DivAssign => BinaryOp::Div,
+            AssignOp::ModAssign => BinaryOp::Mod,
+            AssignOp::ShlAssign => BinaryOp::Shl,
+            AssignOp::ShrAssign => BinaryOp::Shr,
+            AssignOp::BitAndAssign => BinaryOp::BitAnd,
+            AssignOp::BitOrAssign => BinaryOp::BitOr,
+            AssignOp::BitXorAssign => BinaryOp::BitXor,
+            AssignOp::CtConcatEq => BinaryOp::CtConcat,
+            AssignOp::Assign => unreachable!(),
+        }
     }
 }

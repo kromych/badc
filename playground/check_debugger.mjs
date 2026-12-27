@@ -24,7 +24,8 @@ import {
   encodeDebugStart,
   encodeRunRequest,
 } from "./site/protocol.js";
-import { ProgramHost } from "./site/program.js";
+import { ProgramHost, canRunWasm } from "./site/program.js";
+import { evaluateDebugCondition } from "./site/text_edit.js";
 import { startSiteWorker } from "./worker_thread.mjs";
 
 const SITE = new URL("./site/", import.meta.url);
@@ -857,8 +858,136 @@ async function checkWorker() {
   await host.drained(97);
   host.assertNone(4, "a failed session takes no commands");
 
-  await host.close();
   console.log("17. worker: run streams, slice loop, set_breakpoints, breakable_lines and pause while yielding, session filtering: ok");
+  try {
+    await checkWasmWorker(host);
+  } finally {
+    await host.close();
+  }
+}
+
+// The linked program suspends inside a Wasm import. It keeps its own
+// stack, memory, file descriptors and graphics waits until it returns.
+async function checkWasmWorker(host) {
+  let sessionId = 5;
+  const cmd = (op, extra = {}) => host.post({ type: "debug_cmd", sessionId, op, ...extra });
+  const next = async (status) => {
+    const { data } = await host.event(sessionId);
+    assert.equal(data.status, status, JSON.stringify(data));
+    return data;
+  };
+  const start = (files, extra = {}) =>
+    host.post({ type: "debug_start", sessionId, engine: "wasm", files, ...extra });
+
+  const main = `#include <stdio.h>
+int inner(int);
+int outer(int n) {
+  volatile int x = n + 10;
+  int answer = inner(x);
+  return answer;
+}
+int main(void) {
+  int value = outer(28);
+  printf("%d\\n", value);
+  return 0;
+}
+`;
+  const inner = `int inner(int arg) {
+  volatile int n = arg + 4;
+
+  return n;
+}
+`;
+  start([{ name: "main.c", content: main }, { name: "inner.c", content: inner }], { flags: "-O" });
+  if (!canRunWasm) {
+    assert.match((await host.event(sessionId)).data.error, /WebAssembly.Suspending/);
+    return;
+  }
+  assert.equal((await next("ready")).engine, "wasm");
+  cmd("breakable_lines");
+  const lines = (await host.reply(sessionId, "breakable_lines")).data.lines;
+  assert.ok(lines["main.c"].includes(9) && lines["inner.c"].includes(4));
+  cmd("begin", { startAction: "pause" });
+  const entry = await next("paused");
+  assert.equal(entry.reason, "entry");
+  assert.equal(entry.location.line, 9);
+  cmd("step_into");
+  assert.equal((await next("paused")).frames[0].function, "outer");
+  cmd("step_over");
+  assert.equal((await next("paused")).location.line, 5);
+  cmd("set_breakpoints", { breakpoints: [{ file: "inner.c", line: 3 }, { file: "missing.c", line: 4 }] });
+  assert.deepEqual((await host.reply(sessionId, "set_breakpoints")).data.breakpoints.map((b) => b.resolved_line), [4, null]);
+  cmd("continue");
+  const hit = await next("paused");
+  assert.equal(hit.reason, "breakpoint");
+  assert.deepEqual(hit.location, { file: "inner.c", line: 4 });
+  assert.deepEqual(hit.frames.map((f) => f.function), ["inner", "outer", "main"]);
+  const n = findVar(hit.variables.locals, "n");
+  assert.equal(n.value, "42");
+  assert.ok(n.addr > 0);
+  assert.deepEqual(evaluateDebugCondition("n == 42", hit), { ok: true, matched: true });
+  const arg = findVar(hit.variables.params, "arg");
+  if (arg.addr == null) assert.equal(arg.value, "<unavailable>");
+  else assert.equal(arg.value, "38");
+  cmd("frame_vars", { frameIndex: 1 });
+  const caller = (await host.reply(sessionId, "frame_vars")).data;
+  assert.equal(findVar(caller.variables.locals, "x").value, "38");
+  cmd("set_breakpoints", { breakpoints: [] });
+  assert.deepEqual((await host.reply(sessionId, "set_breakpoints")).data.breakpoints, []);
+  cmd("step_out");
+  assert.deepEqual((await next("paused")).location, { file: "main.c", line: 6 });
+  cmd("continue");
+  assert.equal((await next("exited")).exit_code, 0);
+  assert.equal(host.streamText("debug_stream", "sessionId", sessionId), "42\n");
+
+  sessionId++;
+  const gfx = `#include <stdio.h>
+#include <playground.h>
+int main(void) {
+  FILE *input = fopen("/data/test.bin", "rb");
+  if (!input) return 1;
+  volatile int color = fgetc(input);
+  pg_init(8, 8, "dbg");
+  if (pg_frame()) {
+    pg_clear(color);
+    pg_present();
+  }
+  return color;
+}
+`;
+  const dataFiles = [{ path: "/data/test.bin", bytes: new Uint8Array([42]) }];
+  start([{ name: "main.c", content: gfx }], { dataFiles });
+  await next("ready");
+  cmd("begin", { startAction: "continue" });
+  await next("host_suspended");
+  await host.take((m) => m.type === "debug_gfx_frame" && m.sessionId === sessionId, "first debug frame");
+  cmd("resume_frame", { pauseAfter: true });
+  const pause = await next("paused");
+  assert.equal(pause.reason, "pause");
+  assert.equal(findVar(pause.variables.locals, "color").value, "42");
+  cmd("continue");
+  await next("host_suspended");
+  cmd("resume_frame");
+  assert.equal((await next("exited")).exit_code, 42);
+
+  sessionId++;
+  start([{ name: "main.c", content: "int main(void) { return 0; }" }]);
+  await next("ready");
+  cmd("begin", { startAction: "pause" });
+  await next("paused");
+  cmd("stop");
+  await next("stopped");
+  cmd("continue");
+  await host.drained(96);
+  host.assertNone(sessionId, "a stopped WebAssembly session cannot resume");
+
+  // A flag that requires the interpreter must not silently run user code.
+  sessionId++;
+  start([{ name: "main.c", content: main }], { flags: "--track-pointers" });
+  const unsupported = (await host.event(sessionId)).data;
+  assert.equal(unsupported.ok, false);
+  assert.match(unsupported.error, /--track-pointers/);
+  console.log("18. WebAssembly debugger: source steps, call stack, locals, data, graphics waits and stop: ok");
 }
 
 await checkWorker();

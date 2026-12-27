@@ -35,7 +35,7 @@ fn build<F>(body: F) -> FunctionSsa
 where
     F: FnOnce(&mut SsaBuilder, ValueId, ValueId) -> ValueId,
 {
-    let mut b = SsaBuilder::new(0, 2, false);
+    let mut b = SsaBuilder::hand_built(0, 2, false);
     b.set_split_modulo(true);
     let a = b.load_local(2, LoadKind::I64);
     let d = b.load_local(3, LoadKind::I64);
@@ -143,7 +143,7 @@ fn immediate_divisor_is_not_split() {
 /// through the immediate so the lone modulo still comes back whole.
 #[test]
 fn folded_immediate_divisor_still_folds_back() {
-    let mut b = SsaBuilder::new(0, 1, false);
+    let mut b = SsaBuilder::hand_built(0, 1, false);
     let a = b.load_local(2, LoadKind::I64);
     let d = b.imm(7);
     let q = b.binop(BinOp::Div, a, d);
@@ -160,7 +160,7 @@ fn folded_immediate_divisor_still_folds_back() {
 /// declines and both keep their own instruction.
 #[test]
 fn split_over_two_blocks_is_left_alone() {
-    let mut b = SsaBuilder::new(0, 2, false);
+    let mut b = SsaBuilder::hand_built(0, 2, false);
     b.set_split_modulo(true);
     let a = b.load_local(2, LoadKind::I64);
     let d = b.load_local(3, LoadKind::I64);
@@ -180,7 +180,7 @@ fn split_over_two_blocks_is_left_alone() {
 /// emits the same single modulo it always did.
 #[test]
 fn split_is_opt_in() {
-    let mut b = SsaBuilder::new(0, 2, false);
+    let mut b = SsaBuilder::hand_built(0, 2, false);
     let a = b.load_local(2, LoadKind::I64);
     let d = b.load_local(3, LoadKind::I64);
     let q = b.binop(BinOp::Div, a, d);
@@ -198,7 +198,7 @@ fn build_narrow<F>(ret: Option<i64>, body: F) -> FunctionSsa
 where
     F: FnOnce(&mut SsaBuilder, ValueId, ValueId) -> ValueId,
 {
-    let mut b = SsaBuilder::new(0, 2, false);
+    let mut b = SsaBuilder::hand_built(0, 2, false);
     b.set_split_modulo(true);
     let a = b.load_local(2, LoadKind::I32);
     let d = b.load_local(3, LoadKind::I32);

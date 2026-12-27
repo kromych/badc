@@ -360,6 +360,7 @@ impl Compiler {
             at_end,
             element_of: None,
             bound: None,
+            element_typedef: field.decl_spelling.typedef,
             flexible: false,
         };
         if field.bit_width > 0 {

@@ -19,24 +19,28 @@ fn ent_pc=0 n_params=4 variadic=false locals=0
     v30  BinopI { op=ge, lhs=v7, rhs_imm=16 }             -> x8 [cmp32]
     terminator Bz { cond=v30, target=b10, fall=b2 }
   block 2  start_pc=0
-    v31  BinopI { op=and, lhs=v7, rhs_imm=-8 }            -> x0
-    v32  BinopI { op=shl, lhs=v31, rhs_imm=2 }            -> x9
+    v31  BinopI { op=and, lhs=v7, rhs_imm=-16 }           -> x0
+    v32  BinopI { op=shl, lhs=v31, rhs_imm=2 }            -> x3
     v33  Imm(0)                                           -> x8
     terminator Jmp(b3)
   block 3  start_pc=0
-    v34  Phi { incoming=[b2:v33, b5:v42], kind=I64 }      -> x8
-    v35  Binop { op=add, lhs=v3, rhs=v34 }                -> x10
+    v34  Phi { incoming=[b2:v33, b5:v46], kind=I64 }      -> x8
+    v35  Binop { op=add, lhs=v3, rhs=v34 }                -> x9
     v36  Load { addr=v35, disp=0, kind=V256, align=4 }    -> d0
     v37  Binop { op=add, lhs=v5, rhs=v34 }                -> x10
     v38  Load { addr=v37, disp=0, kind=V256, align=4 }    -> d1
     v39  VecBinop { op=Fadd, lane=F32, bytes=32, lhs=v36, rhs=v38 } -> d0
-    v40  Binop { op=add, lhs=v1, rhs=v34 }                -> x10
+    v40  Binop { op=add, lhs=v1, rhs=v34 }                -> x11
     v41  Store { addr=v40, disp=0, value=v39, kind=V256, align=4 } -> -
-    v42  BinopI { op=add, lhs=v34, rhs_imm=32 }           -> x8
+    v42  Load { addr=v35, disp=32, kind=V256, align=4 }   -> d0
+    v43  Load { addr=v37, disp=32, kind=V256, align=4 }   -> d1
+    v44  VecBinop { op=Fadd, lane=F32, bytes=32, lhs=v42, rhs=v43 } -> d0
+    v45  Store { addr=v40, disp=32, value=v44, kind=V256, align=4 } -> -
+    v46  BinopI { op=add, lhs=v34, rhs_imm=64 }           -> x8
     terminator Jmp(b4)
   block 4  start_pc=0
-    v43  Binop { op=ne, lhs=v42, rhs=v32 }                -> x3
-    terminator Bnz { cond=v43, target=b5, fall=b6 }
+    v47  Binop { op=ne, lhs=v46, rhs=v32 }                -> x9
+    terminator Bnz { cond=v47, target=b5, fall=b6 }
   block 5  start_pc=0
     terminator Jmp(b3)
   block 6  start_pc=0
@@ -91,13 +95,13 @@ fn ent_pc=1 n_params=5 variadic=false locals=0
     v32  BinopI { op=ge, lhs=v9, rhs_imm=8 }              -> x1 [cmp32]
     terminator Bz { cond=v32, target=b11, fall=b2 }
   block 2  start_pc=0
-    v33  BinopI { op=and, lhs=v9, rhs_imm=-4 }            -> x1
-    v34  BinopI { op=shl, lhs=v33, rhs_imm=3 }            -> x8
-    v35  Binop { op=add, lhs=v1, rhs=v34 }                -> x9
-    v36  Binop { op=add, lhs=v3, rhs=v34 }                -> x10
-    v37  Binop { op=ule, lhs=v35, rhs=v3 }                -> x9
-    v38  Binop { op=ule, lhs=v36, rhs=v1 }                -> x10
-    v39  Binop { op=or, lhs=v37, rhs=v38 }                -> x9
+    v33  BinopI { op=and, lhs=v9, rhs_imm=-8 }            -> x1
+    v34  BinopI { op=shl, lhs=v33, rhs_imm=3 }            -> x10
+    v35  Binop { op=add, lhs=v1, rhs=v34 }                -> x8
+    v36  Binop { op=add, lhs=v3, rhs=v34 }                -> x9
+    v37  Binop { op=ule, lhs=v35, rhs=v3 }                -> x8
+    v38  Binop { op=ule, lhs=v36, rhs=v1 }                -> x9
+    v39  Binop { op=or, lhs=v37, rhs=v38 }                -> x8
     terminator Bz { cond=v39, target=b11, fall=b3 }
   block 3  start_pc=0
     v40  Imm(0)                                           -> x0
@@ -105,17 +109,20 @@ fn ent_pc=1 n_params=5 variadic=false locals=0
     v42  VecSplat { value=v5, kind=F64, bytes=32 }        -> d3
     terminator Jmp(b4)
   block 4  start_pc=0
-    v43  Phi { incoming=[b3:v40, b6:v49], kind=I64 }      -> x0
-    v44  Binop { op=add, lhs=v3, rhs=v43 }                -> x9
+    v43  Phi { incoming=[b3:v40, b6:v52], kind=I64 }      -> x0
+    v44  Binop { op=add, lhs=v3, rhs=v43 }                -> x8
     v45  Load { addr=v44, disp=0, kind=V256, align=8 }    -> d4
     v46  SimdVal { op=__builtin_ia32_vfmadd231pd256, imm=None, args=[v41, v45, v42] } -> d5
     v47  Binop { op=add, lhs=v1, rhs=v43 }                -> x9
     v48  Store { addr=v47, disp=0, value=v46, kind=V256, align=8 } -> -
-    v49  BinopI { op=add, lhs=v43, rhs_imm=32 }           -> x0
+    v49  Load { addr=v44, disp=32, kind=V256, align=8 }   -> d4
+    v50  SimdVal { op=__builtin_ia32_vfmadd231pd256, imm=None, args=[v41, v49, v42] } -> d5
+    v51  Store { addr=v47, disp=32, value=v50, kind=V256, align=8 } -> -
+    v52  BinopI { op=add, lhs=v43, rhs_imm=64 }           -> x0
     terminator Jmp(b5)
   block 5  start_pc=0
-    v50  Binop { op=ne, lhs=v49, rhs=v34 }                -> x9
-    terminator Bnz { cond=v50, target=b6, fall=b7 }
+    v53  Binop { op=ne, lhs=v52, rhs=v34 }                -> x8
+    terminator Bnz { cond=v53, target=b6, fall=b7 }
   block 6  start_pc=0
     terminator Jmp(b4)
   block 7  start_pc=0

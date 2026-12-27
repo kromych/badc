@@ -926,7 +926,6 @@ end module m_gen
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn mod_specification_expressions_with_constructors_complex_and_boz_reach_a_submodule() {
     let src = r#"
 module m_spec
@@ -958,9 +957,8 @@ end module
         external_modules: alloc::vec![decoded],
         ..CompileOptions::default()
     };
-    assert_eq!(
-        run_all_opts(
-            r#"
+    check_program(
+        r#"
 submodule (m_spec) sm_spec
 contains
   module procedure fill
@@ -986,14 +984,12 @@ program spec_submodule
   stop 421
 end program
 "#,
-            &opts
-        ),
-        421
+        &opts,
+        421,
     );
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn mod_member_inquiries_serialized_without_parentheses() {
     let src = r#"
 module m_mem
@@ -1027,9 +1023,8 @@ end module
         external_modules: alloc::vec![decoded],
         ..CompileOptions::default()
     };
-    assert_eq!(
-        run_all_opts(
-            r#"
+    check_program(
+        r#"
 submodule (m_mem) sm_mem
 contains
   module procedure mem_sub
@@ -1054,14 +1049,12 @@ program mem_submodule
   stop 431
 end program
 "#,
-            &opts
-        ),
-        431
+        &opts,
+        431,
     );
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn mod_specification_expressions_starting_with_format() {
     let src = r#"
 module m_fmt
@@ -1100,9 +1093,8 @@ end module
         external_modules: alloc::vec![decoded],
         ..CompileOptions::default()
     };
-    assert_eq!(
-        run_all_opts(
-            r#"
+    check_program(
+        r#"
 submodule (m_fmt) sm_fmt
 contains
   module procedure fmt_f
@@ -1128,9 +1120,8 @@ program fmt_submodule
   stop 441
 end program
 "#,
-            &opts
-        ),
-        441
+        &opts,
+        441,
     );
 }
 

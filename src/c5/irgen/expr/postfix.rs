@@ -972,7 +972,7 @@ impl<'a> Walker<'a> {
             return self.walk_atomic_inc(b, lvalue, by, lvalue_ty, yields);
         }
         if self.is_int128_value_ty(ty) {
-            return self.walk_int128_inc(b, lvalue, by, yields);
+            return self.walk_int128_inc(b, lvalue, by, ty, yields, check);
         }
         if self.wide_ld(ty) {
             let dst = self.walk_expr_lvalue(b, lvalue)?;

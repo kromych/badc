@@ -44,7 +44,7 @@ use crate::badc_codegen::target::Target;
 /// One of the 16 x86_64 GPRs. The byte holds the architectural
 /// register number 0..15.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Reg(pub u8);
+pub struct Reg(pub u8);
 
 // Every register has its name, whether or not a lowering names it.
 #[allow(dead_code)]
@@ -402,7 +402,7 @@ fn emit_bytes(code: &mut Vec<u8>, bs: &[u8]) {
 /// dynamically-chosen register pairs (e.g. moving a popped pool
 /// register into r13), so guarding here catches every emit site
 /// without the lowering having to spell out the check.
-pub(crate) fn emit_mov_rr(code: &mut CodeBuf, dst: Reg, src: Reg) {
+pub fn emit_mov_rr(code: &mut CodeBuf, dst: Reg, src: Reg) {
     if dst == src {
         return;
     }
@@ -540,7 +540,7 @@ pub(crate) fn emit_ret(code: &mut CodeBuf) {
 /// Encoding: `REX.W + 8B /r` with the addressing form chosen by
 /// `disp`'s magnitude. Handles `[rsp + disp]` (which always needs a
 /// SIB byte) and `[rbp + disp]` (which always needs `mod >= 01`).
-pub(crate) fn emit_mov_r_mem(code: &mut CodeBuf, dst: Reg, base: Reg, disp: i32) {
+pub fn emit_mov_r_mem(code: &mut CodeBuf, dst: Reg, base: Reg, disp: i32) {
     super::table::encode_into(code, Mnem::Mov, Some(8), &[rw(dst, 8), mw(base, disp, 8)]);
 }
 
@@ -686,7 +686,7 @@ pub(crate) fn emit_movzx_r_mem16(code: &mut CodeBuf, dst: Reg, base: Reg, disp: 
 
 /// `LEA r64, [base + disp]` -- compute effective address.
 /// Encoding: `REX.W + 8D /r`.
-pub(crate) fn emit_lea_r_mem(code: &mut CodeBuf, dst: Reg, base: Reg, disp: i32) {
+pub fn emit_lea_r_mem(code: &mut CodeBuf, dst: Reg, base: Reg, disp: i32) {
     emit_lea_r_mem_w(code, 8, dst, base, disp);
 }
 
@@ -717,11 +717,11 @@ pub(crate) fn emit_lea_r_rip32(code: &mut CodeBuf, dst: Reg, disp32: i32) {
 /// Byte length of [`emit_lea_r_rip32`]. The writer needs this to
 /// compute the RIP that the disp32 is measured from (i.e. the byte
 /// just after the lea, which is `instr_offset + LEA_RIP32_LEN`).
-pub(crate) const LEA_RIP32_LEN: usize = 7;
+pub const LEA_RIP32_LEN: usize = 7;
 
 /// `CALL rel32`. The 5-byte direct-call form. `rel32` is a signed
 /// 32-bit displacement from the byte *after* the instruction.
-pub(crate) fn emit_call_rel32(code: &mut CodeBuf, rel32: i32) {
+pub fn emit_call_rel32(code: &mut CodeBuf, rel32: i32) {
     emit_rel(code, Mnem::Call, false, rel32);
 }
 
@@ -2185,7 +2185,7 @@ pub(crate) fn indirect_thunk_symbol(target: Reg) -> &'static str {
 /// Intel SDM Vol. 2A, Table 2-7) + disp32. 6 bytes total. Used
 /// for GOT calls on Linux x86_64; the writer patches `disp32` so
 /// the load points at the right `.got` slot.
-pub(crate) fn emit_call_qword_rip32(code: &mut CodeBuf, disp32: i32) {
+pub fn emit_call_qword_rip32(code: &mut CodeBuf, disp32: i32) {
     let mem = super::table::Opnd::RipRel {
         disp: disp32,
         width: 8,
@@ -2195,7 +2195,7 @@ pub(crate) fn emit_call_qword_rip32(code: &mut CodeBuf, disp32: i32) {
 
 /// Byte length of [`emit_call_qword_rip32`]. Used by the writer to
 /// compute the `disp32` measurement origin (just after the call).
-pub(crate) const CALL_QWORD_RIP32_LEN: usize = 6;
+pub const CALL_QWORD_RIP32_LEN: usize = 6;
 
 /// `JMP qword ptr [rip+disp32]` -- 6-byte indirect tail-jump
 /// through a memory operand. Same `FF /4` opcode family as the
@@ -2278,7 +2278,7 @@ pub(crate) fn emit_load_sib_disp(
 }
 
 /// `lea dst, [base + index * scale + disp]`.
-pub(crate) fn emit_lea_sib_disp(
+pub fn emit_lea_sib_disp(
     code: &mut CodeBuf,
     dst: Reg,
     (base, index, scale, disp): (Reg, Reg, u8, i32),

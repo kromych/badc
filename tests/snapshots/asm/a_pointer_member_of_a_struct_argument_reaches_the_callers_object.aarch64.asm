@@ -37,8 +37,7 @@ Disassembly of section .text:
                	mov	x16, #0xa               // =10
                	dup	v2.2d, x16
                	add	v3.2d, v0.2d, v2.2d
-               	add	x5, x0, x3
-               	str	q3, [x5]
+               	str	q3, [x0, x3]
                	add	v0.2d, v0.2d, v1.2d
                	add	x3, x3, #0x10
                	cmp	x3, x4
@@ -61,8 +60,7 @@ Disassembly of section .text:
                	lsl	x4, x0, #3
                	mov	x2, #0x0                // =0
                	movi	v0.2d, #0000000000000000
-               	add	x5, x3, x2
-               	ldr	q1, [x5]
+               	ldr	q1, [x3, x2]
                	add	v0.2d, v0.2d, v1.2d
                	add	x2, x2, #0x10
                	cmp	x2, x4

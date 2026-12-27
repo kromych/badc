@@ -546,7 +546,7 @@ pub enum HirCallArg {
     Expr {
         expr: HirExpr,
         pass_by_value: bool,
-        /// See [`param_passed_as_c_struct`].
+        /// See `param_passed_as_c_struct`.
         c_struct: bool,
         is_value: bool,
         may_write: bool,

@@ -258,7 +258,7 @@ impl<'a> Walker<'a> {
         ty: i64,
         init: &LocalInit,
     ) -> Result<(), WalkError> {
-        self.release_atomic_lock_word(b, slot, ty);
+        self.init_atomic_storage(b, slot, ty);
         match init {
             // An object declared without an initializer is indeterminate
             // each time its declaration is reached (C17 6.2.4p6). Stating

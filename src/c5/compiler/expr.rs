@@ -18,8 +18,8 @@ use super::CODE_BASE;
 use super::Compiler;
 use super::declarator::Derivation;
 use super::diag::{Category, Operand};
-use crate::badc_codegen::diag::Code;
 use crate::badc_codegen::diag::Site;
+use crate::badc_codegen::diag::{Code, Loc};
 use crate::badc_codegen::error::C5Error;
 use crate::badc_codegen::ir::{LoadKind, MemOrder};
 use crate::badc_codegen::symbol::FnType;
@@ -517,11 +517,25 @@ impl Compiler {
     fn parse_identifier(&mut self) -> Result<(), C5Error> {
         let id_idx = self.lex.curr_id_idx;
         self.warn_deprecated_use(id_idx);
+        // Preserve the name before advancing through a possible call.
+        // A normal binding needs no saved diagnostic location.
+        let undeclared =
+            (self.symbols[id_idx].class == 0).then(|| self.loc_of(&self.lex.file, self.site()));
         self.lvalue_at = self.lex.position();
+        // Lookahead can cross a #line. Preserve the identifier's site for
+        // diagnostics without adding files or moving debug locations.
+        let read = (self.symbols[id_idx].class == Token::Loc as i64
+            && self.uninitialized_enabled())
+        .then(|| {
+            let file = self.last_source_file;
+            let other = (self.source_files.get(file) != Some(&self.lex.file))
+                .then(|| self.lex.file.clone());
+            (self.site(), file, other)
+        });
         self.next()?;
         if self.lex.tk == '(' {
             self.next()?;
-            let called = self.parse_call(id_idx);
+            let called = self.parse_call(id_idx, undeclared);
             // A call's result designates no object; what its arguments
             // designated does not reach the caller.
             self.pending.object_ref = None;
@@ -544,7 +558,21 @@ impl Compiler {
         {
             self.parse_register_variable(id_idx)
         } else {
-            self.parse_variable(id_idx)
+            self.parse_variable(id_idx, undeclared)?;
+            if let Some((site, file, other)) = read
+                && let Some(id) = self.ast_acc
+            {
+                let pos = self.ast.expr_src[id as usize];
+                if site.line != pos.line as usize
+                    || site.offset != Some(pos.offset)
+                    || file != pos.file as usize
+                    || other.is_some()
+                {
+                    let name = other.unwrap_or_else(|| self.source_files[file].clone());
+                    self.pending.local_read_sites.insert(id, (name, site));
+                }
+            }
+            Ok(())
         }
     }
 
@@ -637,7 +665,7 @@ impl Compiler {
         Ok(())
     }
 
-    fn parse_variable(&mut self, id_idx: usize) -> Result<(), C5Error> {
+    fn parse_variable(&mut self, id_idx: usize, undeclared: Option<Loc>) -> Result<(), C5Error> {
         let identifier_is_local = self.symbols[id_idx].class == Token::Loc as i64;
         if identifier_is_local {
             self.symbols[id_idx].binding.was_referenced = true;
@@ -654,9 +682,10 @@ impl Compiler {
             self.ms_noop_value();
             return Ok(());
         } else {
-            return Err(self.compile_err(
+            return Err(Self::error_at_loc(
                 Code::UNDECLARED_IDENTIFIER,
-                format!("undefined variable {}", self.symbols[id_idx].name),
+                undeclared.unwrap_or_else(|| self.loc_of(&self.lex.file, self.site())),
+                &format!("undefined variable {}", self.symbols[id_idx].name),
             ));
         }
         self.ty = self.symbols[id_idx].type_;
@@ -751,6 +780,7 @@ impl Compiler {
         };
         Some(super::ObjectRef {
             addr: true,
+            element_typedef: self.symbols[id_idx].binding.decl_spelling.typedef,
             ..super::ObjectRef::declared(bytes, Some(bytes))
         })
     }
@@ -941,6 +971,7 @@ impl Compiler {
             self.reject_void_value(self.ty)?;
             self.reject_incomplete_value(self.ty)?;
             self.check_cast(t, self.ty)?;
+            self.check_pointer_cast_size(t, self.ty, at);
         }
         if let Some(to) = type_name.fn_ty.as_ref().filter(|f| f.ptr_depth == 1)
             && let Some(from) = self.value_fn_type(self.ast_acc).filter(|f| f.1 == 1)
@@ -1495,7 +1526,7 @@ impl Compiler {
             return self.emit_direct_inc_dec(lvalue, ty, is_inc, false);
         }
         self.require_complete_pointee(self.ty, if is_inc { "++" } else { "--" })?;
-        let (lvalue, fn_ptr_step) = self.inc_dec_lvalue("pre-increment")?;
+        let (lvalue, fn_ptr_step, local) = self.inc_dec_lvalue("pre-increment")?;
         let step = if fn_ptr_step {
             1
         } else {
@@ -1513,6 +1544,9 @@ impl Compiler {
             self.ast_acc = Some(self.vla_step_assign(lvalue, slot, is_inc, ty));
         } else if let Some(lvalue) = lvalue {
             self.ast_emit_pre_inc(lvalue, if is_inc { step } else { -step }, ty);
+        }
+        if let Some(idx) = local {
+            self.record_assignment_value(idx);
         }
         Ok(())
     }
@@ -1547,13 +1581,12 @@ impl Compiler {
 
     /// The lvalue of a `++` / `--` that reads and stores through the
     /// trailing load: the load becomes a push of the address, and the
-    /// local it read is recorded as read and written. Returns the lvalue
-    /// node and whether the value is a function pointer, which steps by
-    /// one byte.
+    /// old value feeds the update. The caller records whether the
+    /// expression's result is used once it has built the final node.
     fn inc_dec_lvalue(
         &mut self,
         what: &str,
-    ) -> Result<(Option<super::super::ast::ExprId>, bool), C5Error> {
+    ) -> Result<(Option<super::super::ast::ExprId>, bool, Option<usize>), C5Error> {
         self.reject_function_designator(what)?;
         let lvalue = self.ast_acc;
         let fn_ptr_step = self.value_is_function_pointer();
@@ -1561,15 +1594,23 @@ impl Compiler {
             self.compile_err(Code::INVALID_OPERANDS, format!("bad lvalue in {what}"))
         })?;
         let at = self.site();
-        if let Some(idx) = self.take_last_loaded_local() {
-            self.symbols[idx].binding.was_read = true;
+        let local = self.take_last_loaded_local();
+        if let Some(idx) = local {
             self.symbols[idx].binding.was_written = true;
             self.record_local_read(idx);
             self.record_local_store(idx, at);
         }
         self.mark_emit_other();
         self.ast_psh();
-        Ok((lvalue, fn_ptr_step))
+        Ok((lvalue, fn_ptr_step, local))
+    }
+
+    /// A read-modify-write consumes the preceding store, but only a use of
+    /// the result counts for unused-binding warnings. `discard_value` undoes
+    /// this tentative use. Capture prior reads after evaluating the RHS.
+    fn record_assignment_value(&mut self, idx: usize) {
+        let prior = core::mem::replace(&mut self.symbols[idx].binding.was_read, true);
+        self.pending.value_assignment = self.ast_acc.map(|id| (id, idx, prior));
     }
 
     /// A `++` / `--` on a bitfield member or a 128-bit integer, whose
@@ -1585,6 +1626,7 @@ impl Compiler {
         let by = if is_inc { 1 } else { -1 };
         let src = self.ast_src_pos();
         let expr = if postfix {
+            self.operator_at = self.lex.position();
             self.next()?;
             super::super::ast::Expr::PostInc {
                 lvalue,
@@ -1601,6 +1643,9 @@ impl Compiler {
             }
         };
         let id = self.ast.push_expr(expr, src);
+        if self.is_int128_ty(ty) {
+            self.check_inc(id, by, ty);
+        }
         self.ast_acc = Some(id);
         self.ty = ty;
         Ok(())

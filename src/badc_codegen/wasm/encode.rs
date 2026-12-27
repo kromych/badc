@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 /// WebAssembly value type byte encoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
-pub(crate) enum ValType {
+pub enum ValType {
     I32 = 0x7F,
     I64 = 0x7E,
     F32 = 0x7D,
@@ -20,11 +20,11 @@ pub(crate) enum ValType {
 }
 
 impl ValType {
-    pub(crate) const fn byte(self) -> u8 {
+    pub const fn byte(self) -> u8 {
         self as u8
     }
 
-    pub(crate) const fn from_byte(b: u8) -> Option<Self> {
+    pub const fn from_byte(b: u8) -> Option<Self> {
         match b {
             0x7F => Some(ValType::I32),
             0x7E => Some(ValType::I64),
@@ -86,33 +86,33 @@ impl MemArg {
 }
 
 /// Standard Wasm binary section IDs.
-pub(crate) mod section {
-    pub(crate) const CUSTOM: u8 = 0;
-    pub(crate) const TYPE: u8 = 1;
-    pub(crate) const IMPORT: u8 = 2;
-    pub(crate) const FUNCTION: u8 = 3;
-    pub(crate) const TABLE: u8 = 4;
-    pub(crate) const MEMORY: u8 = 5;
-    pub(crate) const GLOBAL: u8 = 6;
-    pub(crate) const EXPORT: u8 = 7;
-    pub(crate) const ELEMENT: u8 = 9;
-    pub(crate) const CODE: u8 = 10;
-    pub(crate) const DATA: u8 = 11;
-    pub(crate) const DATA_COUNT: u8 = 12;
-    pub(crate) const TAG: u8 = 13;
+pub mod section {
+    pub const CUSTOM: u8 = 0;
+    pub const TYPE: u8 = 1;
+    pub const IMPORT: u8 = 2;
+    pub const FUNCTION: u8 = 3;
+    pub const TABLE: u8 = 4;
+    pub const MEMORY: u8 = 5;
+    pub const GLOBAL: u8 = 6;
+    pub const EXPORT: u8 = 7;
+    pub const ELEMENT: u8 = 9;
+    pub const CODE: u8 = 10;
+    pub const DATA: u8 = 11;
+    pub const DATA_COUNT: u8 = 12;
+    pub const TAG: u8 = 13;
 }
 
 /// Standard Wasm export/import descriptor kinds.
-pub(crate) mod desc {
-    pub(crate) const FUNC: u8 = 0x00;
-    pub(crate) const TABLE: u8 = 0x01;
-    pub(crate) const MEMORY: u8 = 0x02;
-    pub(crate) const GLOBAL: u8 = 0x03;
-    pub(crate) const TAG: u8 = 0x04;
+pub mod desc {
+    pub const FUNC: u8 = 0x00;
+    pub const TABLE: u8 = 0x01;
+    pub const MEMORY: u8 = 0x02;
+    pub const GLOBAL: u8 = 0x03;
+    pub const TAG: u8 = 0x04;
 }
 
 /// Append unsigned LEB128 encoding of `val`.
-pub(crate) fn write_u32_leb(out: &mut Vec<u8>, mut val: u32) {
+pub fn write_u32_leb(out: &mut Vec<u8>, mut val: u32) {
     loop {
         let mut byte = (val & 0x7F) as u8;
         val >>= 7;
@@ -140,7 +140,7 @@ pub(crate) fn write_u32_leb_padded5(out: &mut Vec<u8>, mut val: u32) {
 
 /// Overwrite a 5-byte padded unsigned LEB128 slot in place during linking.
 #[cfg_attr(not(feature = "linker"), allow(dead_code))]
-pub(crate) fn patch_u32_leb_padded5(buf: &mut [u8], off: usize, mut val: u32) {
+pub fn patch_u32_leb_padded5(buf: &mut [u8], off: usize, mut val: u32) {
     for i in 0..5 {
         let mut byte = (val & 0x7F) as u8;
         val >>= 7;
@@ -152,7 +152,7 @@ pub(crate) fn patch_u32_leb_padded5(buf: &mut [u8], off: usize, mut val: u32) {
 }
 
 /// Append signed LEB128 encoding of `val` (`i32`).
-pub(crate) fn write_i32_leb(out: &mut Vec<u8>, mut val: i32) {
+pub fn write_i32_leb(out: &mut Vec<u8>, mut val: i32) {
     loop {
         let byte = (val & 0x7F) as u8;
         val >>= 7;
@@ -178,7 +178,7 @@ pub(crate) fn write_i32_leb_padded5(out: &mut Vec<u8>, mut val: i32) {
 
 /// Overwrite a 5-byte padded signed LEB128 slot in place during linking.
 #[cfg_attr(not(feature = "linker"), allow(dead_code))]
-pub(crate) fn patch_i32_leb_padded5(buf: &mut [u8], off: usize, mut val: i32) {
+pub fn patch_i32_leb_padded5(buf: &mut [u8], off: usize, mut val: i32) {
     for i in 0..5 {
         let mut byte = (val & 0x7F) as u8;
         val >>= 7;
@@ -190,7 +190,7 @@ pub(crate) fn patch_i32_leb_padded5(buf: &mut [u8], off: usize, mut val: i32) {
 }
 
 /// Append unsigned LEB128 encoding of `val` (`u64`).
-pub(crate) fn write_u64_leb(out: &mut Vec<u8>, mut val: u64) {
+pub fn write_u64_leb(out: &mut Vec<u8>, mut val: u64) {
     loop {
         let mut byte = (val & 0x7F) as u8;
         val >>= 7;
@@ -206,7 +206,7 @@ pub(crate) fn write_u64_leb(out: &mut Vec<u8>, mut val: u64) {
 
 /// Overwrite a 10-byte padded unsigned LEB128 slot in place during linking (`wasm64`).
 #[cfg_attr(not(feature = "linker"), allow(dead_code))]
-pub(crate) fn patch_u64_leb_padded10(buf: &mut [u8], off: usize, mut val: u64) {
+pub fn patch_u64_leb_padded10(buf: &mut [u8], off: usize, mut val: u64) {
     for i in 0..10 {
         let mut byte = (val & 0x7F) as u8;
         val >>= 7;
@@ -218,7 +218,7 @@ pub(crate) fn patch_u64_leb_padded10(buf: &mut [u8], off: usize, mut val: u64) {
 }
 
 /// Append signed LEB128 encoding of `val` (`i64`).
-pub(crate) fn write_i64_leb(out: &mut Vec<u8>, mut val: i64) {
+pub fn write_i64_leb(out: &mut Vec<u8>, mut val: i64) {
     loop {
         let byte = (val & 0x7F) as u8;
         val >>= 7;
@@ -244,7 +244,7 @@ pub(crate) fn write_i64_leb_padded10(out: &mut Vec<u8>, mut val: i64) {
 
 /// Overwrite a 10-byte padded signed LEB128 slot in place during linking (`wasm64`).
 #[cfg_attr(not(feature = "linker"), allow(dead_code))]
-pub(crate) fn patch_i64_leb_padded10(buf: &mut [u8], off: usize, mut val: i64) {
+pub fn patch_i64_leb_padded10(buf: &mut [u8], off: usize, mut val: i64) {
     for i in 0..10 {
         let mut byte = (val & 0x7F) as u8;
         val >>= 7;
@@ -256,20 +256,20 @@ pub(crate) fn patch_i64_leb_padded10(buf: &mut [u8], off: usize, mut val: i64) {
 }
 
 /// Append a length-prefixed UTF-8 Wasm name.
-pub(crate) fn write_name(out: &mut Vec<u8>, name: &str) {
+pub fn write_name(out: &mut Vec<u8>, name: &str) {
     write_u32_leb(out, name.len() as u32);
     out.extend_from_slice(name.as_bytes());
 }
 
 /// Append a complete Wasm section (`id || byte_len || payload`).
-pub(crate) fn write_section(out: &mut Vec<u8>, id: u8, payload: &[u8]) {
+pub fn write_section(out: &mut Vec<u8>, id: u8, payload: &[u8]) {
     out.push(id);
     write_u32_leb(out, payload.len() as u32);
     out.extend_from_slice(payload);
 }
 
 /// Append a custom section (`0 || len || name || data`).
-pub(crate) fn write_custom_section(out: &mut Vec<u8>, name: &str, data: &[u8]) {
+pub fn write_custom_section(out: &mut Vec<u8>, name: &str, data: &[u8]) {
     let mut payload = Vec::with_capacity(name.len() + 8 + data.len());
     write_name(&mut payload, name);
     payload.extend_from_slice(data);
@@ -278,7 +278,7 @@ pub(crate) fn write_custom_section(out: &mut Vec<u8>, name: &str, data: &[u8]) {
 
 /// Wasm 2.0 instruction bytecode stream builder.
 #[derive(Debug, Default)]
-pub(crate) struct WasmEncoder {
+pub struct WasmEncoder {
     buf: Vec<u8>,
     /// Tracks a trailing `local.set idx` (`(opcode_off, end_off, idx)`) so an
     /// immediately following `local.get idx` folds into `local.tee idx`.
@@ -286,7 +286,7 @@ pub(crate) struct WasmEncoder {
 }
 
 impl WasmEncoder {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             buf: Vec::new(),
             last_local_set: None,
@@ -301,7 +301,7 @@ impl WasmEncoder {
         self.buf.len()
     }
 
-    pub(crate) fn into_bytes(self) -> Vec<u8> {
+    pub fn into_bytes(self) -> Vec<u8> {
         self.buf
     }
 
@@ -320,7 +320,7 @@ impl WasmEncoder {
 
     // ---- Control flow ----
 
-    pub(crate) fn unreachable(&mut self) {
+    pub fn unreachable(&mut self) {
         self.buf.push(0x00);
     }
 
@@ -384,7 +384,7 @@ impl WasmEncoder {
         self.buf.push(0x0F);
     }
 
-    pub(crate) fn call(&mut self, func_idx: u32) {
+    pub fn call(&mut self, func_idx: u32) {
         self.buf.push(0x10);
         write_u32_leb(&mut self.buf, func_idx);
     }
@@ -447,7 +447,7 @@ impl WasmEncoder {
 
     // ---- Parametric ----
 
-    pub(crate) fn drop_(&mut self) {
+    pub fn drop_(&mut self) {
         self.buf.push(0x1A);
     }
 
@@ -457,7 +457,7 @@ impl WasmEncoder {
 
     // ---- Variable access ----
 
-    pub(crate) fn local_get(&mut self, idx: u32) {
+    pub fn local_get(&mut self, idx: u32) {
         if let Some((start, end, prev)) = self.last_local_set.take()
             && end == self.buf.len()
             && prev == idx
@@ -719,7 +719,7 @@ impl WasmEncoder {
         self.write_memarg(m);
     }
 
-    pub(crate) fn v128_const_zero(&mut self) {
+    pub fn v128_const_zero(&mut self) {
         self.v128_const([0u8; 16]);
     }
 
@@ -748,7 +748,7 @@ impl WasmEncoder {
 
     // ---- Constants ----
 
-    pub(crate) fn i32_const(&mut self, val: i32) {
+    pub fn i32_const(&mut self, val: i32) {
         self.buf.push(0x41);
         write_i32_leb(&mut self.buf, val);
     }
@@ -760,7 +760,7 @@ impl WasmEncoder {
         off
     }
 
-    pub(crate) fn i64_const(&mut self, val: i64) {
+    pub fn i64_const(&mut self, val: i64) {
         self.buf.push(0x42);
         write_i64_leb(&mut self.buf, val);
     }
@@ -772,19 +772,19 @@ impl WasmEncoder {
         off
     }
 
-    pub(crate) fn f32_const_bits(&mut self, bits: u32) {
+    pub fn f32_const_bits(&mut self, bits: u32) {
         self.buf.push(0x43);
         self.buf.extend_from_slice(&bits.to_le_bytes());
     }
 
-    pub(crate) fn f64_const_bits(&mut self, bits: u64) {
+    pub fn f64_const_bits(&mut self, bits: u64) {
         self.buf.push(0x44);
         self.buf.extend_from_slice(&bits.to_le_bytes());
     }
 
     // ---- Numeric single-byte & 0xFC opcodes ----
 
-    pub(crate) fn op(&mut self, opcode: u8) {
+    pub fn op(&mut self, opcode: u8) {
         self.buf.push(opcode);
     }
 
@@ -796,7 +796,7 @@ impl WasmEncoder {
 
 /// Core Wasm 2.0 numeric opcodes (`0x45..=0xC4`).
 #[allow(dead_code)]
-pub(crate) mod op {
+pub mod op {
     // i32 comparisons
     pub(crate) const I32_EQZ: u8 = 0x45;
     pub(crate) const I32_EQ: u8 = 0x46;
@@ -904,19 +904,19 @@ pub(crate) mod op {
     pub(crate) const F64_DIV: u8 = 0xA3;
 
     // Conversions and reinterpretations
-    pub(crate) const I32_WRAP_I64: u8 = 0xA7;
+    pub const I32_WRAP_I64: u8 = 0xA7;
     pub(crate) const I64_EXTEND_I32_S: u8 = 0xAC;
-    pub(crate) const I64_EXTEND_I32_U: u8 = 0xAD;
+    pub const I64_EXTEND_I32_U: u8 = 0xAD;
     pub(crate) const F32_CONVERT_I32_S: u8 = 0xB2;
     pub(crate) const F32_CONVERT_I32_U: u8 = 0xB3;
     pub(crate) const F32_CONVERT_I64_S: u8 = 0xB4;
     pub(crate) const F32_CONVERT_I64_U: u8 = 0xB5;
-    pub(crate) const F32_DEMOTE_F64: u8 = 0xB6;
+    pub const F32_DEMOTE_F64: u8 = 0xB6;
     pub(crate) const F64_CONVERT_I32_S: u8 = 0xB7;
     pub(crate) const F64_CONVERT_I32_U: u8 = 0xB8;
     pub(crate) const F64_CONVERT_I64_S: u8 = 0xB9;
     pub(crate) const F64_CONVERT_I64_U: u8 = 0xBA;
-    pub(crate) const F64_PROMOTE_F32: u8 = 0xBB;
+    pub const F64_PROMOTE_F32: u8 = 0xBB;
     pub(crate) const I32_REINTERPRET_F32: u8 = 0xBC;
     pub(crate) const I64_REINTERPRET_F64: u8 = 0xBD;
     pub(crate) const F32_REINTERPRET_I32: u8 = 0xBE;

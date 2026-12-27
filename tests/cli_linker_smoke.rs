@@ -12021,25 +12021,13 @@ fn a_placed_image_lays_out_two_loads_without_page_padding() {
 /// exit status counts the wrong results.
 const ABS_FORMS_MAIN: &str = r#"
 long sys_call3(long nr, long a, long b, long c);
-__asm__(".text
-.globl _start
-_start:
-  xor %ebp, %ebp
-  and $-16, %rsp
-"
-        "  call start_c
-  hlt
-"
-        ".globl sys_call3
-sys_call3:
-  mov %rdi, %rax
-  mov %rsi, %rdi
-"
-        "  mov %rdx, %rsi
-  mov %rcx, %rdx
-  syscall
-  ret
-");
+__asm__(".text\n.globl _start\n_start:\n"
+        "  xor %ebp, %ebp\n  and $-16, %rsp\n"
+        "  call start_c\n  hlt\n"
+        ".globl sys_call3\nsys_call3:\n"
+        "  mov %rdi, %rax\n  mov %rsi, %rdi\n"
+        "  mov %rdx, %rsi\n  mov %rcx, %rdx\n"
+        "  syscall\n  ret\n");
 extern const int squares[];
 static long acc[8];
 static unsigned char seen[8];
@@ -27366,7 +27354,7 @@ fn version_manifest(text: &str) -> std::collections::BTreeMap<(String, String), 
 }
 
 // An import's version requirement is a property of the target, not of
-// the machine that ran the link: it comes from `libc/versions/`, which
+// the machine that ran the link: it comes from `src/badc_backend/versions/`, which
 // pins the ABI floor, or from a library the command line named. Both
 // probes below have a newer default in any current glibc --
 // `cfgetispeed@@GLIBC_2.42`, `pow@@GLIBC_2.29` -- so a link that read
@@ -27387,10 +27375,13 @@ fn elf_import_versions_come_from_the_target_not_the_host() {
     let dir = tempdir("elf-import-versions");
     let src = write_source(&dir, "m.c", VERSIONED_IMPORT_SRC);
     for (target, manifest) in [
-        ("linux-x64", include_str!("../libc/versions/elf-x86_64.txt")),
+        (
+            "linux-x64",
+            include_str!("../src/badc_backend/versions/elf-x86_64.txt"),
+        ),
         (
             "linux-aarch64",
-            include_str!("../libc/versions/elf-aarch64.txt"),
+            include_str!("../src/badc_backend/versions/elf-aarch64.txt"),
         ),
     ] {
         let exe = dir.join(format!("m-{target}"));
@@ -27451,10 +27442,13 @@ fn header_less_c_library_imports_carry_the_manifest_version() {
          }\n",
     );
     for (target, manifest) in [
-        ("linux-x64", include_str!("../libc/versions/elf-x86_64.txt")),
+        (
+            "linux-x64",
+            include_str!("../src/badc_backend/versions/elf-x86_64.txt"),
+        ),
         (
             "linux-aarch64",
-            include_str!("../libc/versions/elf-aarch64.txt"),
+            include_str!("../src/badc_backend/versions/elf-aarch64.txt"),
         ),
     ] {
         let exe = dir.join(format!("h-{target}"));

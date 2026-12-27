@@ -3,7 +3,7 @@
 use super::super::comptime_val::*;
 use super::super::options::Operand;
 use super::super::{CallModifier, CallSite, EvalSite, Sema};
-use super::{EvalFlow, EvalFrame, LocalSlot, const_env};
+use super::{EvalFlow, EvalFrame, EvalMode, EvalStop, LocalSlot, const_env};
 use crate::zig::ast::*;
 use crate::zig::span::Span;
 use crate::zig::types::*;
@@ -22,11 +22,24 @@ impl Sema {
         args: &[TypedComptime],
         site: CallSite,
     ) -> Option<TypedComptime> {
-        self.nested(site, |s| s.call_comptime_fn_at(key, args, site))
+        self.call_fn_in(EvalMode::COMPTIME, &mut None, key, args, site)
+    }
+
+    fn call_fn_in(
+        &mut self,
+        mode: EvalMode,
+        stop: &mut EvalStop,
+        key: &FnTemplateKey,
+        args: &[TypedComptime],
+        site: CallSite,
+    ) -> Option<TypedComptime> {
+        self.nested(site, |s| s.call_comptime_fn_at(mode, stop, key, args, site))
     }
 
     fn call_comptime_fn_at(
         &mut self,
+        mode: EvalMode,
+        stop: &mut EvalStop,
         key: &FnTemplateKey,
         args: &[TypedComptime],
         site: CallSite,
@@ -105,7 +118,7 @@ impl Sema {
         let ret_comptime_only = ret_ty.is_some_and(|t| self.comptime_only(t));
         // An @TypeOf operand is analyzed, not evaluated: only a call whose
         // result has no run-time representation runs.
-        if self.typeof_operand
+        if mode.type_only
             && let Some(rt) = ret_ty
             && (!ret_comptime_only || args.iter().any(|a| a.val.holds_runtime()))
         {
@@ -114,7 +127,7 @@ impl Sema {
         // In a run-time context a call to a function that is not `inline` is a
         // run-time call unless its result type is comptime-only.
         let inline = site.inline || self.is_inline_fn(key);
-        if self.folding_runtime && ret_ty.is_some() && !ret_comptime_only && !inline {
+        if mode.folding_runtime && ret_ty.is_some() && !ret_comptime_only && !inline {
             return None;
         }
         let mut frame = EvalFrame::new(&env);
@@ -122,10 +135,11 @@ impl Sema {
         let fn_name = fdecl.proto.name.as_deref().unwrap_or_default();
         frame.type_name = self.fn_type_name(key.container, fn_name, args);
         // A call returning a comptime-only type is comptime wherever it is made.
-        let comptime = !self.folding_runtime || ret_comptime_only;
-        let flow = self.comptime_scope(comptime, |s| {
-            s.eval_expr_flow(key.file, key.container, &mut frame, body_expr, ret_ty)
-        });
+        frame.mode = EvalMode {
+            folding_runtime: mode.folding_runtime && !ret_comptime_only,
+            ..mode
+        };
+        let flow = self.eval_expr_flow(key.file, key.container, &mut frame, body_expr, ret_ty);
         let result = match flow {
             EvalFlow::Return(v) | EvalFlow::Value(v) => {
                 let v = if let Some(rt) = ret_ty {
@@ -135,7 +149,10 @@ impl Sema {
                 };
                 Some(v)
             }
-            _ => None,
+            _ => {
+                *stop = frame.stop;
+                None
+            }
         };
         // Cache pure type-returning or non-mutating results (especially `fn(...) type`).
         if !has_slot_arg
@@ -165,7 +182,7 @@ impl Sema {
         let m = match self.builtin_option((file, cid), frame, args[0], opt, false) {
             Operand::Known(cv) => match self.call_modifier(file, at, &cv) {
                 Some(CallModifier::NeverInline | CallModifier::NeverTail)
-                    if !self.folding_runtime =>
+                    if !frame.mode.folding_runtime =>
                 {
                     let name = self.enum_tag_name(&cv).unwrap_or_default();
                     let msg = format!("unable to perform '{name}' call at compile-time");
@@ -233,18 +250,6 @@ impl Sema {
             self.exec_comptime_memcpy(&dst, &src);
             return EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void));
         }
-        if name == "memset" && args.len() >= 2 {
-            let dst = match self.eval_expr_flow(file, cid, frame, args[0], None) {
-                EvalFlow::Value(v) => v,
-                other => return other,
-            };
-            let val = match self.eval_expr_flow(file, cid, frame, args[1], None) {
-                EvalFlow::Value(v) => v,
-                other => return other,
-            };
-            self.exec_comptime_memset(&dst, &val);
-            return EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void));
-        }
         let res =
             self.eval_comptime_builtin(EvalSite { file, cid, span }, frame, name, args, target_ty);
         match (frame.arg_flow.take(), res) {
@@ -280,7 +285,7 @@ impl Sema {
                 Ok(vals) => vals,
                 Err(flow) => return flow,
             };
-            return match self.call_comptime_fn(&key, &vals, call) {
+            return match self.call_fn_in(frame.mode, &mut frame.stop, &key, &vals, call) {
                 Some(v) => EvalFlow::Value(v),
                 None => EvalFlow::Err,
             };
@@ -312,7 +317,7 @@ impl Sema {
                         Ok(vals) => vals,
                         Err(flow) => return flow,
                     };
-                    return match self.call_comptime_fn(&key, &vals, call) {
+                    return match self.call_fn_in(frame.mode, &mut frame.stop, &key, &vals, call) {
                         Some(v) => EvalFlow::Value(v),
                         None => EvalFlow::Err,
                     };
@@ -326,7 +331,7 @@ impl Sema {
                 if let Some(tcid) = self.types.container_id_of(recv_struct_ty)
                     && let Some(binding) = self.resolve_container_decl(tcid, &name)
                     && (binding.fn_template(&self.types).is_some()
-                        || self.typeof_operand && binding.extern_fn().is_some())
+                        || frame.mode.type_only && binding.extern_fn().is_some())
                 {
                     let key = binding.fn_template(&self.types);
                     let sig = binding
@@ -408,7 +413,7 @@ impl Sema {
                         Ok(vals) => vals,
                         Err(flow) => return flow,
                     };
-                    return match self.call_comptime_fn(key, &vals, call) {
+                    return match self.call_fn_in(frame.mode, &mut frame.stop, key, &vals, call) {
                         Some(v) => EvalFlow::Value(v),
                         None => EvalFlow::Err,
                     };
@@ -421,7 +426,7 @@ impl Sema {
             other => return other,
         };
         let key = callee_val.fn_template(&self.types);
-        if self.typeof_operand && key.is_none() {
+        if frame.mode.type_only && key.is_none() {
             let ty = match self.types.get(callee_val.ty) {
                 TypeKind::Pointer(p) if p.size == PtrSize::One => p.child,
                 _ => callee_val.ty,
@@ -437,7 +442,7 @@ impl Sema {
             Err(flow) => return flow,
         };
         if let Some(key) = key {
-            return match self.call_comptime_fn(key, &vals, call) {
+            return match self.call_fn_in(frame.mode, &mut frame.stop, key, &vals, call) {
                 Some(v) => EvalFlow::Value(v),
                 None => EvalFlow::Err,
             };
@@ -450,7 +455,7 @@ impl Sema {
                 let args: Vec<_> = (bound.into_iter())
                     .map_while(|b| b.or_else(|| runtime.next()))
                     .collect();
-                match self.call_comptime_fn(&key, &args, call) {
+                match self.call_fn_in(frame.mode, &mut frame.stop, &key, &args, call) {
                     Some(v) => EvalFlow::Value(v),
                     None => EvalFlow::Err,
                 }
@@ -542,11 +547,10 @@ impl Sema {
         let env: BTreeMap<_, _> = (names.into_iter().zip(prior))
             .filter_map(|(n, v)| Some((n?, v.clone())))
             .collect();
-        let (cp, stop) = (self.checkpoint(), self.comptime_stop);
+        let cp = self.checkpoint();
         let ty = self.eval_type_expr(key.file, key.container, &const_env(&env), te);
         if self.reported_since(cp) {
             self.rollback(cp);
-            self.comptime_stop = stop;
             return None;
         }
         ty.filter(|&t| t != TypeId::GENERIC)

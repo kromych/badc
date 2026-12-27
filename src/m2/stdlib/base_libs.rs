@@ -1,5 +1,5 @@
 //! Modules with the interfaces of GNU Modula-2's base library: character
-//! streams that can be redirected (`StdIO`), strings (`StrLib`, `StrIO`),
+//! streams that can be redirected (`StdIO`), strings (`M2RTS`, `StrLib`, `StrIO`),
 //! whole and real number conversions (`NumberIO`, `FpuIO`), files (`FIO`),
 //! and the C library (`libc`).
 
@@ -109,6 +109,63 @@ BEGIN
   inTop := 0;
   ins[0] := ConsoleRead
 END StdIO.
+";
+
+pub(super) const M2RTS_DEF: &str = "
+DEFINITION MODULE M2RTS;
+
+PROCEDURE Length(a: ARRAY OF CHAR): CARDINAL;
+PROCEDURE Halt(description, filename, function: ARRAY OF CHAR; line: CARDINAL) <* noreturn *>;
+
+END M2RTS.
+";
+
+pub(super) const M2RTS_IMP: &str = "
+IMPLEMENTATION MODULE M2RTS;
+IMPORT SYSTEM, __M2RT;
+
+PROCEDURE Length(a: ARRAY OF CHAR): CARDINAL;
+BEGIN
+  RETURN LENGTH(a)
+END Length;
+
+PROCEDURE ErrorString(text: ARRAY OF CHAR);
+  VAR n, offset: CARDINAL; written: INTEGER;
+BEGIN
+  n := LENGTH(text);
+  offset := 0;
+  WHILE offset < n DO
+    written := __M2RT.WriteFd(2, SYSTEM.ADR(text[offset]), VAL(LONGCARD, n - offset));
+    IF written <= 0 THEN RETURN END;
+    INC(offset, VAL(CARDINAL, written))
+  END
+END ErrorString;
+
+PROCEDURE LineNumber(line: CARDINAL);
+  VAR digit: CHAR;
+BEGIN
+  IF line >= 10 THEN LineNumber(line DIV 10) END;
+  digit := CHR(ORD('0') + (line MOD 10));
+  IF __M2RT.WriteFd(2, SYSTEM.ADR(digit), 1) # 1 THEN RETURN END
+END LineNumber;
+
+PROCEDURE Halt(description, filename, function: ARRAY OF CHAR; line: CARDINAL) <* noreturn *>;
+BEGIN
+  ErrorString(filename);
+  ErrorString(':');
+  LineNumber(line);
+  ErrorString(':');
+  IF LENGTH(function) # 0 THEN
+    ErrorString('in ');
+    ErrorString(function);
+    ErrorString(' has caused ')
+  END;
+  ErrorString(description);
+  ErrorString(12C);
+  __M2RT.Exit(1)
+END Halt;
+
+END M2RTS.
 ";
 
 pub(super) const STRLIB_DEF: &str = "

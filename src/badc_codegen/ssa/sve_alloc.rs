@@ -32,7 +32,7 @@ pub(crate) const PRED_OPERAND: u8 = 15;
 /// Where an SVE predicate value lives: a register, or a slot of the
 /// VL-scaled region.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PredPlace {
+pub enum PredPlace {
     Reg(u8),
     Slot(u32),
 }
@@ -40,7 +40,7 @@ pub(crate) enum PredPlace {
 /// The SVE side of an allocation: each predicate's place, and the vector
 /// and predicate slots of the VL-scaled region.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct SveAlloc {
+pub struct SveAlloc {
     pub pred: BTreeMap<ValueId, PredPlace>,
     pub z_slots: u32,
     pub p_slots: u32,
@@ -422,7 +422,7 @@ mod tests {
 
     /// `n` vectors, or predicates, loaded, a call, and each stored back.
     fn loads_then_stores(n: usize, call: bool, preds: bool) -> FunctionSsa {
-        let mut b = SsaBuilder::new(0, 1, false);
+        let mut b = SsaBuilder::hand_built(0, 1, false);
         let p = b.param_ref(0, LoadKind::I64);
         let (load, store) = if preds {
             (I::SveLoadP, I::SveStoreP)

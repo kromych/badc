@@ -31,6 +31,10 @@ pub const STDLIB_MODULE_NAMES: &[&str] = &[
     "LongMath",
     "RealMath",
     "MathLib0",
+    "SMathLib0",
+    "Builtins",
+    "cbuiltin",
+    "libm",
     "SLongIO",
     "SRealIO",
     "RealInOut",
@@ -71,6 +75,7 @@ pub const STDLIB_MODULE_NAMES: &[&str] = &[
     "SComplexIO",
     "SLongComplexIO",
     "StdIO",
+    "M2RTS",
     "StrLib",
     "StrIO",
     "NumberIO",
@@ -109,6 +114,7 @@ const STD_MODULES: &[StdModule] = &[
     std_mod!("LongMath", math::LONGMATH_DEF, math::LONGMATH_IMP),
     std_mod!("RealMath", math::REALMATH_DEF, math::REALMATH_IMP),
     std_mod!("MathLib0", math::MATHLIB0_DEF, math::MATHLIB0_IMP),
+    std_mod!("SMathLib0", math::SMATHLIB0_DEF, math::SMATHLIB0_IMP),
     std_mod!(
         "__M2RealConv",
         real_io::M2REALCONV_DEF,
@@ -191,6 +197,7 @@ const STD_MODULES: &[StdModule] = &[
         real_io::SCOMPLEXIO_IMP
     ),
     std_mod!("StdIO", base_libs::STDIO_DEF, base_libs::STDIO_IMP),
+    std_mod!("M2RTS", base_libs::M2RTS_DEF, base_libs::M2RTS_IMP),
     std_mod!("StrLib", base_libs::STRLIB_DEF, base_libs::STRLIB_IMP),
     std_mod!("StrIO", base_libs::STRIO_DEF, base_libs::STRIO_IMP),
     std_mod!("NumberIO", base_libs::NUMBERIO_DEF, base_libs::NUMBERIO_IMP),
@@ -322,6 +329,10 @@ pub fn resolve_stdlib_modules_for_target(
 
     let mut loaded: BTreeMap<String, (CompilationUnit, Option<CompilationUnit>)> = BTreeMap::new();
     let mut visited: BTreeSet<String> = BTreeSet::new();
+    let gm2 = main
+        .or_else(|| user_impls.first())
+        .or_else(|| user_defs.first())
+        .is_some_and(|u| u.dialect.gm2());
     let mut head = 0usize;
     while head < queue.len() {
         let name = queue[head].clone();
@@ -332,7 +343,12 @@ pub fn resolve_stdlib_modules_for_target(
         if provided_defs.contains(&name) {
             continue;
         }
-        let Some(std_mod) = find_std_module(&name) else {
+        let math_def = math::c_math_definition(&name, gm2);
+        let (def, imp) = if let Some(def) = math_def.as_deref() {
+            (def, "")
+        } else if let Some(m) = find_std_module(&name) {
+            (m.def, m.imp)
+        } else {
             continue;
         };
         // The bundled modules are ISO Modula-2 with gm2's optional parameters,
@@ -345,10 +361,10 @@ pub fn resolve_stdlib_modules_for_target(
             .with_unit(STDLIB_UNIT)
             .with_target(target)
         };
-        let def_unit = parse_with_options(std_mod.def, opts())?;
+        let def_unit = parse_with_options(def, opts())?;
         collect_unit_imports(&def_unit, &mut queue);
-        let imp_unit = if !std_mod.imp.is_empty() && !provided_impls.contains(&name) {
-            let iu = parse_with_options(std_mod.imp, opts())?;
+        let imp_unit = if !imp.is_empty() && !provided_impls.contains(&name) {
+            let iu = parse_with_options(imp, opts())?;
             collect_unit_imports(&iu, &mut queue);
             Some(iu)
         } else {

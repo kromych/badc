@@ -88,6 +88,67 @@ fn run_with_stdin(program: &str, args: &[&str], stdin_data: &str) -> std::proces
 }
 
 #[test]
+fn gm2_halt_reports_the_call_site_to_stderr() {
+    for mode in ["--interp", "--jit"] {
+        for (d, function, line, expected) in [
+            (
+                "--m2-dialect=gm2-pim",
+                "Read",
+                "123",
+                "user.mod:123:in Read has caused unexpected value",
+            ),
+            (
+                "--m2-dialect=gm2-iso",
+                "",
+                "0",
+                "user.mod:0:unexpected value",
+            ),
+            (
+                "--m2-dialect=gm2-iso",
+                "",
+                "4294967295",
+                "user.mod:4294967295:unexpected value",
+            ),
+        ] {
+            let source = format!(
+                "MODULE Error; FROM M2RTS IMPORT Halt;
+                BEGIN Halt('unexpected value', 'user.mod', '{function}', {line}); HALT(9) END Error."
+            );
+            let out = run_with_stdin(badc_bin(), &[mode, d, "-x", "m2", "-"], &source);
+            let err = String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n");
+            assert_eq!(out.status.code(), Some(1), "{mode} {d}: {err}");
+            assert!(out.stdout.is_empty());
+            assert_eq!(err, format!("{expected}\n"), "{mode} {d}");
+        }
+    }
+}
+
+#[test]
+fn real_io_uses_compact_exponents_in_the_gnu_dialects() {
+    let source = "MODULE Compact;
+        FROM SRealIO IMPORT WriteFloat, WriteEng;
+        FROM STextIO IMPORT WriteString;
+        BEGIN
+          WriteFloat(12.3456, 10, 15); WriteString('|');
+          WriteEng(12.3456789, 3, 0); WriteString('|');
+          WriteFloat(0.125, 3, 0); WriteString('|');
+          WriteFloat(0.0, 3, 0); WriteString('|');
+          WriteFloat(12500000000.0, 3, 0)
+        END Compact.";
+    for dialect in ["iso", "pim", "gm2-iso", "gm2-pim"] {
+        let d = format!("--m2-dialect={dialect}");
+        let expected = if dialect.starts_with("gm2-") {
+            " 1.234560000E+1|12.3|1.25E-1|0.00|1.25E+10"
+        } else {
+            "1.234560000E+01|12.3E+00|1.25E-01|0.00E+00|1.25E+10"
+        };
+        let out = run_with_stdin(badc_bin(), &["--interp", &d, "-x", "m2", "-"], source);
+        assert!(out.status.success(), "{dialect}: {out:?}");
+        assert_eq!(stdout_text(&out), expected, "{dialect}");
+    }
+}
+
+#[test]
 fn cli_modula2_interp_jit_and_native_io_with_storage() {
     let dir = TempDir::new("io-storage");
     let src = "
@@ -2785,4 +2846,55 @@ fn cli_modula2_string_literals_hold_the_source_bytes() {
         let err = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(7), "{name}: {err}");
     }
+}
+
+#[test]
+fn stdin_language_preserves_the_explicit_dialect() {
+    let src = r#"MODULE M; BEGIN ASM("nop") END M."#;
+    for args in [
+        ["-x", "m2", "--m2-dialect=gm2-pim"],
+        ["--m2-dialect=gm2-iso", "-x", "modula2"],
+    ] {
+        let [a, b, c] = args;
+        let out = run_with_stdin(badc_bin(), &["-fsyntax-only", a, b, c, "-"], src);
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+#[test]
+fn pim_requires_div_for_whole_number_operands() {
+    let check = |dialect: &str, src: &str| {
+        run_with_stdin(
+            badc_bin(),
+            &["-fsyntax-only", dialect, "-x", "m2", "-"],
+            src,
+        )
+    };
+    for source in [
+        "MODULE D; CONST q = 7 / 2; BEGIN END D.",
+        "MODULE D; VAR x: INTEGER; BEGIN x := 7; x := x / 2 END D.",
+    ] {
+        let out = check("--m2-dialect=pim", source);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && err.contains("use DIV"), "{err}");
+        let out = check("--m2-dialect=iso", source);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let out = check(
+        "--m2-dialect=pim",
+        "MODULE D; CONST q = 7 DIV 2; r = 7.0 / 2.0; s = {1,2} / {2,3}; BEGIN END D.",
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }

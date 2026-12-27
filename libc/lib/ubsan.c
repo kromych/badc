@@ -105,23 +105,56 @@ static unsigned __ubsan_bits(const struct __ubsan_type_descriptor *t) {
     return 1u << (t->info >> 1);
 }
 
-// An integer operand as its type reads it: the low bits of its width,
-// sign-extended for a signed type.
-static int64_t __ubsan_signed(const struct __ubsan_type_descriptor *t, uintptr_t v) {
-    unsigned shift = 64 - __ubsan_bits(t);
-    return (int64_t)((uint64_t)v << shift) >> shift;
+// Decode to two little-endian words, sign-extending signed integers.
+// The ABI passes 128-bit operands by address, with only 8-byte alignment
+// guaranteed. Copy the representation rather than dereferencing an int128.
+static void __ubsan_integer(const struct __ubsan_type_descriptor *t, uintptr_t v,
+                            uint64_t words[2]) {
+    unsigned bits = __ubsan_bits(t);
+    if (bits == 128) {
+        __builtin_memcpy(words, (const void *)v, 16);
+        return;
+    }
+    uint64_t mask = ~(uint64_t)0 >> (64 - bits);
+    uint64_t sign = (t->info & 1) && ((uint64_t)v >> (bits - 1) & 1) ? ~(uint64_t)0 : 0;
+    words[0] = (v & mask) | (sign & ~mask);
+    words[1] = sign;
 }
 
-static int __ubsan_negative(const struct __ubsan_type_descriptor *t, uintptr_t v) {
-    return (t->info & 1) && __ubsan_signed(t, v) < 0;
+// Divide the magnitude by ten in base 2^32 so even the most negative
+// value needs neither signed negation nor a 128-bit division helper.
+static void __ubsan_print_wide(uint64_t lo, uint64_t hi, int negative) {
+    if (negative) {
+        lo = 0 - lo;
+        hi = ~hi + (lo == 0);
+    }
+    uint32_t limbs[4] = {(uint32_t)lo, (uint32_t)(lo >> 32), (uint32_t)hi, (uint32_t)(hi >> 32)};
+    char buf[41]; // sign, at most 39 digits, terminator
+    char *p = buf + sizeof(buf);
+    *--p = '\0';
+    do {
+        uint64_t rem = 0;
+        for (int i = 3; i >= 0; --i) {
+            uint64_t x = (rem << 32) | limbs[i];
+            limbs[i] = (uint32_t)(x / 10);
+            rem = x % 10;
+        }
+        *--p = (char)('0' + rem);
+    } while (limbs[0] | limbs[1] | limbs[2] | limbs[3]);
+    if (negative)
+        *--p = '-';
+    fprintf(stderr, "%s", p);
 }
 
 static void __ubsan_print_int(const struct __ubsan_type_descriptor *t, uintptr_t v) {
-    unsigned shift = 64 - __ubsan_bits(t);
-    if (t->info & 1)
-        fprintf(stderr, "%lld", (long long)__ubsan_signed(t, v));
+    uint64_t words[2];
+    __ubsan_integer(t, v, words);
+    if (__ubsan_bits(t) == 128)
+        __ubsan_print_wide(words[0], words[1], (t->info & 1) && (words[1] >> 63));
+    else if (t->info & 1)
+        fprintf(stderr, "%lld", (long long)words[0]);
     else
-        fprintf(stderr, "%llu", (unsigned long long)(((uint64_t)v << shift) >> shift));
+        fprintf(stderr, "%llu", (unsigned long long)words[0]);
 }
 
 static void __ubsan_shift(struct __ubsan_shift_data *d, uintptr_t lhs, uintptr_t rhs) {
@@ -129,16 +162,19 @@ static void __ubsan_shift(struct __ubsan_shift_data *d, uintptr_t lhs, uintptr_t
     if (!__ubsan_claim(&d->loc, &column))
         return;
     fprintf(stderr, "%s:%u:%u: runtime error: ", d->loc.file, d->loc.line, column);
-    if (__ubsan_negative(d->rhs_type, rhs)) {
+    uint64_t left[2], right[2];
+    __ubsan_integer(d->lhs_type, lhs, left);
+    __ubsan_integer(d->rhs_type, rhs, right);
+    if ((d->rhs_type->info & 1) && (right[1] >> 63)) {
         fprintf(stderr, "shift exponent ");
         __ubsan_print_int(d->rhs_type, rhs);
         fprintf(stderr, " is negative\n");
-    } else if ((uint64_t)rhs >= __ubsan_bits(d->lhs_type)) {
+    } else if (right[1] || right[0] >= __ubsan_bits(d->lhs_type)) {
         fprintf(stderr, "shift exponent ");
         __ubsan_print_int(d->rhs_type, rhs);
         fprintf(stderr, " is too large for %u-bit type %s\n", __ubsan_bits(d->lhs_type),
                 d->lhs_type->name);
-    } else if (__ubsan_negative(d->lhs_type, lhs)) {
+    } else if ((d->lhs_type->info & 1) && (left[1] >> 63)) {
         fprintf(stderr, "left shift of negative value ");
         __ubsan_print_int(d->lhs_type, lhs);
         fprintf(stderr, "\n");
@@ -207,7 +243,9 @@ static void __ubsan_divrem(struct __ubsan_overflow_data *d, uintptr_t lhs, uintp
     if (!__ubsan_claim(&d->loc, &column))
         return;
     fprintf(stderr, "%s:%u:%u: runtime error: ", d->loc.file, d->loc.line, column);
-    if ((d->type->info & 1) && __ubsan_signed(d->type, rhs) == -1) {
+    uint64_t divisor[2];
+    __ubsan_integer(d->type, rhs, divisor);
+    if ((d->type->info & 1) && (divisor[0] & divisor[1]) == ~(uint64_t)0) {
         fprintf(stderr, "division of ");
         __ubsan_print_int(d->type, lhs);
         fprintf(stderr, " by -1 cannot be represented in type %s\n", d->type->name);

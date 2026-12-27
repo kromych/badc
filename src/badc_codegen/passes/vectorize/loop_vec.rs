@@ -1,7 +1,7 @@
 //! Counted-loop auto-vectorization over the shared SIMD rows.
 //!
-//! Recognizes innermost canonical counted loops (`for (i = init; i < bound; i++)`)
-//! whose body executes unit-stride array loads and stores, `Select` blends,
+//! Recognizes loops controlled by a rising index or a separate countdown.
+//! Supports unit-stride array loads and stores, `Select` blends,
 //! associative integer reductions, ordered IEEE-754 floating-point reductions,
 //! and 32-bit signed integer to floating-point index arithmetic.
 
@@ -29,12 +29,15 @@ use crate::badc_codegen::ir::{
 };
 use crate::badc_codegen::simd::{Addend, FOp, Form, Sem};
 
+mod countdown;
 mod emit;
+#[cfg(test)]
+mod tests;
 
 use emit::apply_plan;
 
 const MAX_LOOPS_PER_FUNC: usize = 16;
-const MAX_BODY_BLOCKS: usize = 3;
+const MAX_BODY_BLOCKS: usize = 4;
 const MAX_RUNTIME_CHECKS: usize = 6;
 const MAX_REDUCTIONS: usize = 4;
 const MAX_ADDR_DEPTH: u32 = 8;
@@ -241,6 +244,7 @@ struct LoopPlan {
 
 #[derive(Clone, Copy, Debug)]
 enum BoundVal {
+    Countdown(countdown::Countdown),
     LowU32(ValueId),
     Value(ValueId),
     Const(i64),
@@ -420,10 +424,56 @@ fn analyze_loop_shape(
     dom: &DomOrder,
     holder: &[BlockId],
 ) -> Option<LoopCandidate> {
-    if header == 0
-        || body.len() < 2
-        || body.len() > MAX_BODY_BLOCKS + 1
-        || body.iter().any(|b| func.computed_goto_targets.contains(b))
+    if body.len() > MAX_BODY_BLOCKS + 1 {
+        return None;
+    }
+    let (mut cand, enter, latch) =
+        analyze_loop_header(func, header, body, preds, idom, dom, holder)?;
+    let in_loop = |b: BlockId| body.binary_search(&b).is_ok();
+    let body_blocks = &mut cand.body_blocks;
+    let mut cur = enter;
+    let mut prev = header;
+    while cur != header {
+        if !in_loop(cur)
+            || cur == 0
+            || body_blocks.contains(&cur)
+            || body_blocks.len() >= MAX_BODY_BLOCKS
+        {
+            return None;
+        }
+        if preds[cur as usize] != [prev] {
+            return None;
+        }
+        body_blocks.push(cur);
+        let next = match func.blocks[cur as usize].terminator {
+            Terminator::Jmp(t) => t,
+            ref term if matches!(cand.bound, BoundVal::Countdown(_)) => {
+                countdown::checked_successor(func, term, cand.iv_phi, cand.init, cand.const_trip?)?
+            }
+            _ => return None,
+        };
+        prev = cur;
+        cur = next;
+    }
+    if prev != latch || body_blocks.len() + 1 != body.len() {
+        return None;
+    }
+
+    Some(cand)
+}
+
+// Match the loop controls independently of the path from entry to latch.
+// The caller checks that path and, for an inner loop, records its blocks.
+fn analyze_loop_header(
+    func: &FunctionSsa,
+    header: BlockId,
+    body: &[BlockId],
+    preds: &Preds,
+    idom: &[BlockId],
+    dom: &DomOrder,
+    holder: &[BlockId],
+) -> Option<(LoopCandidate, BlockId, BlockId)> {
+    if header == 0 || body.len() < 2 || body.iter().any(|b| func.computed_goto_targets.contains(b))
     {
         return None;
     }
@@ -465,28 +515,6 @@ fn analyze_loop_shape(
         func.blocks[pre as usize].terminator,
         Terminator::Jmp(h) if h == header
     ) {
-        return None;
-    }
-
-    let mut body_blocks = Vec::with_capacity(body.len() - 1);
-    let mut cur = enter;
-    let mut prev = header;
-    while cur != header {
-        if cur == 0 || body_blocks.contains(&cur) || body_blocks.len() >= MAX_BODY_BLOCKS {
-            return None;
-        }
-        if preds[cur as usize] != [prev] {
-            return None;
-        }
-        body_blocks.push(cur);
-        let next = match func.blocks[cur as usize].terminator {
-            Terminator::Jmp(t) => t,
-            _ => return None,
-        };
-        prev = cur;
-        cur = next;
-    }
-    if prev != latch || body_blocks.len() + 1 != body.len() {
         return None;
     }
 
@@ -554,10 +582,11 @@ fn analyze_loop_shape(
             break;
         }
     }
-    let (iv_idx, iv_phi, init, bound, is_unsigned) = matched_iv?;
+    let (iv_idx, iv_phi, init, bound, is_unsigned) =
+        matched_iv.or_else(|| countdown::recognize(func, cond, continues_on_nonzero, &all_phis))?;
     let mut header_reds = Vec::with_capacity(all_phis.len() - 1);
     for (idx, &(phi, r_init, r_back, phi_kind)) in all_phis.iter().enumerate() {
-        if idx != iv_idx {
+        if idx != iv_idx && !matches!(bound, BoundVal::Countdown(c) if phi == c.phi) {
             header_reds.push(HeaderReduction {
                 phi,
                 init: r_init,
@@ -568,18 +597,22 @@ fn analyze_loop_shape(
     }
 
     let const_trip = const_trip_count(func, init, bound, is_unsigned);
-    Some(LoopCandidate {
-        pre,
-        header,
-        exit_block,
-        body_blocks,
-        iv_phi,
-        init,
-        bound,
-        is_unsigned,
-        const_trip,
-        header_reds,
-    })
+    Some((
+        LoopCandidate {
+            pre,
+            header,
+            exit_block,
+            body_blocks: Vec::new(),
+            iv_phi,
+            init,
+            bound,
+            is_unsigned,
+            const_trip,
+            header_reds,
+        },
+        enter,
+        latch,
+    ))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -676,6 +709,7 @@ fn fits_i32(func: &FunctionSsa, v: ValueId) -> bool {
 
 fn bound_fits_i32(func: &FunctionSsa, bound: BoundVal) -> bool {
     match bound {
+        BoundVal::Countdown(_) => true,
         BoundVal::Const(c) => i32::try_from(c).is_ok(),
         BoundVal::Value(bv) => fits_i32(func, bv),
         BoundVal::LowU32(_) => false,
@@ -695,6 +729,7 @@ fn fits_u32(func: &FunctionSsa, v: ValueId) -> bool {
 
 fn bound_fits_u32(func: &FunctionSsa, bound: BoundVal) -> bool {
     match bound {
+        BoundVal::Countdown(_) => true,
         BoundVal::Const(c) => (0..=i64::from(u32::MAX)).contains(&c),
         BoundVal::Value(bv) => fits_u32(func, bv),
         BoundVal::LowU32(_) => true,
@@ -876,7 +911,7 @@ fn match_header_bound(
             } else {
                 i64::MAX
             };
-            (c < max_excl).then_some((BoundVal::Const(c + 1), false))
+            (c < max_excl).then(|| (BoundVal::Const(c + 1), false))
         }
         (BinOp::Ule, BoundVal::Const(c)) => {
             let max_excl = if step_width == StepWidth::U32 || cmp_is_32 {
@@ -971,6 +1006,30 @@ impl AffineAddr {
     }
 }
 
+impl LoopCandidate {
+    // A wrapping sign extension can be ignored only if both endpoints fit.
+    fn index_fits_i32(&self, func: &FunctionSsa, offset: i64) -> bool {
+        let Inst::Imm(first) = func.insts[self.init as usize] else {
+            return false;
+        };
+        let count = match (self.const_trip, self.bound) {
+            (Some(n), _) => i64::try_from(n).ok(),
+            (_, BoundVal::Countdown(c)) => Some(c.max_trip),
+            _ => None,
+        };
+        let Some(n) = count.filter(|&n| n > 0) else {
+            return false;
+        };
+        let Some(lo) = first.checked_add(offset) else {
+            return false;
+        };
+        i32::try_from(lo).is_ok()
+            && lo
+                .checked_add(n - 1)
+                .is_some_and(|hi| i32::try_from(hi).is_ok())
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn decompose_addr(
     func: &FunctionSsa,
@@ -1009,6 +1068,13 @@ fn decompose_addr(
             kind: LoadKind::I32,
             nsw: true,
         } => sub(value),
+        Inst::Extend {
+            value,
+            kind: LoadKind::I32,
+            ..
+        } => sub(value).filter(|a| {
+            a.base.terms.is_empty() && a.stride == 1 && cand.index_fits_i32(func, a.disp)
+        }),
         Inst::Extend {
             value,
             kind: LoadKind::U32,
@@ -1243,6 +1309,12 @@ fn const_trip_count(
     let Inst::Imm(a) = func.insts[init as usize] else {
         return None;
     };
+    if let BoundVal::Countdown(c) = bound {
+        return match func.insts[c.start as usize] {
+            Inst::Imm(n) => u64::try_from(n).ok(),
+            _ => None,
+        };
+    }
     let BoundVal::Const(b) = bound else {
         return None;
     };

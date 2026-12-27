@@ -35,7 +35,7 @@ impl IncludeForm {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum IncludeOrigin {
     /// The including file's own directory, an `-iquote` directory or
-    /// an `-I` directory.
+    /// an `-I` directory or a user framework (`-F`).
     User,
     /// The compiler's own header set: an `own_header_roots` file, or
     /// an in-binary body with no filesystem path.
@@ -54,6 +54,7 @@ pub(super) enum SearchStep {
     SourceDir,
     Quote(usize),
     Path(usize),
+    Framework(usize),
     Isystem(usize),
     /// The compiler's own header set.
     Own,
@@ -68,7 +69,8 @@ impl SearchStep {
             SearchStep::Absolute
             | SearchStep::SourceDir
             | SearchStep::Quote(_)
-            | SearchStep::Path(_) => IncludeOrigin::User,
+            | SearchStep::Path(_)
+            | SearchStep::Framework(_) => IncludeOrigin::User,
             SearchStep::Own | SearchStep::OwnFolded => IncludeOrigin::Own,
             SearchStep::Isystem(_) | SearchStep::System(_) => IncludeOrigin::System,
         }
@@ -144,8 +146,7 @@ pub(super) struct Resolved {
 }
 
 impl Resolved {
-    /// A body served from a file on disk.
-    #[cfg(feature = "std")]
+    /// A body served from a supplied file or from disk.
     fn file(body: String, path: String, id: FileId, step: SearchStep, dir: &str) -> Self {
         Resolved {
             body,
@@ -306,31 +307,23 @@ impl Preprocessor {
         quoted: bool,
         filename: &str,
     ) -> Option<(String, Vec<u8>)> {
-        #[cfg(feature = "std")]
-        {
-            let name = if self.target.ms_extensions() {
-                name.replace('\\', "/")
-            } else {
-                name.to_string()
-            };
-            let read = |dir: &str| {
-                let path = join_include_path(dir, &name);
-                self.read_file(&path, |_| false)
-                    .map(|(bytes, _)| (path, bytes))
-            };
-            if std::path::Path::new(&name).is_absolute() {
-                return read("");
-            }
-            if quoted && let Some(found) = read(&include_parent_dir(filename).unwrap_or_default()) {
-                return Some(found);
-            }
-            self.embed_search_paths.iter().find_map(|dir| read(dir))
+        let name = if self.target.ms_extensions() {
+            name.replace('\\', "/")
+        } else {
+            name.to_string()
+        };
+        let read = |dir: &str| {
+            let path = join_include_path(dir, &name);
+            self.read_file(&path, |_| false)
+                .map(|(bytes, _)| (path, bytes))
+        };
+        if absolute_path(&name) {
+            return read("");
         }
-        #[cfg(not(feature = "std"))]
-        {
-            let _ = (name, quoted, filename);
-            None
+        if quoted && let Some(found) = read(&include_parent_dir(filename).unwrap_or_default()) {
+            return Some(found);
         }
+        self.embed_search_paths.iter().find_map(|dir| read(dir))
     }
 
     /// Whether no `--embed-dir` directory was given.
@@ -477,8 +470,10 @@ impl Preprocessor {
 
     /// Whether search directory `dir` is the one `-print-file-name=include`
     /// names ([`Preprocessor::set_compiler_include_dir`]).
-    #[cfg(feature = "std")]
     fn is_compiler_include_dir(&self, dir: &str) -> bool {
+        #[cfg(not(feature = "std"))]
+        let same = |c: &String| normal_path(c) == normal_path(dir);
+        #[cfg(feature = "std")]
         let same = |c: &String| std::path::Path::new(c) == std::path::Path::new(dir);
         self.compiler_include_dir.as_ref().is_some_and(same)
     }
@@ -526,7 +521,7 @@ impl Preprocessor {
 
     /// Look `name` up from `start`, visiting the [`SearchStep`]s in order:
     /// the including file's directory and the `-iquote` paths for the
-    /// quoted form, the `-I` and `-isystem` paths, then, unless `-nostdinc`,
+    /// quoted form, the `-I`, `-F` and `-isystem` paths, then, unless `-nostdinc`,
     /// the own set (its compiler headers alone under `-nostdlibinc`) and the
     /// sysroot's system directories. `#include_next` visits only the steps
     /// past the one that supplied the current file.
@@ -544,19 +539,35 @@ impl Preprocessor {
             SearchStart::After(frame) => frame.dir.as_deref().map(|d| (d, canonical_dir(d))),
             _ => None,
         };
-        #[cfg(feature = "std")]
         let probe = |step: SearchStep, dir: &str| {
+            #[cfg(feature = "std")]
             let alias = |(d, canon): &(&str, Option<std::path::PathBuf>)| {
                 path_dirs_equal(dir, d, canon.as_deref())
             };
-            if !runs(step) || supplier.as_ref().is_some_and(alias) {
+            #[cfg(feature = "std")]
+            let duplicate = || supplier.as_ref().is_some_and(alias);
+            #[cfg(not(feature = "std"))]
+            let duplicate = || {
+                matches!(start, SearchStart::After(frame)
+                if frame.dir.as_ref().is_some_and(|d| normal_path(d) == normal_path(dir)))
+            };
+            if !runs(step) || duplicate() {
                 return None;
+            }
+            if let SearchStep::Framework(_) = step {
+                let (framework, header) = name.split_once('/')?;
+                if framework.is_empty() || header.is_empty() {
+                    return None;
+                }
+                return ["Headers", "PrivateHeaders"].into_iter().find_map(|kind| {
+                    let path = format!("{framework}.framework/{kind}/{header}");
+                    self.probe_dir(&path, dir, step)
+                });
             }
             self.probe_dir(name, dir, step)
         };
-        #[cfg(feature = "std")]
         {
-            if std::path::Path::new(name).is_absolute() {
+            if absolute_path(name) {
                 return self.probe_dir(name, "", SearchStep::Absolute);
             }
             if let SearchStart::Quoted(dirs) = &start
@@ -602,8 +613,10 @@ impl Preprocessor {
                 return Some(found);
             }
             let paths = self.search_paths.iter().enumerate();
+            let frameworks = self.framework_paths.iter().enumerate();
             let isystem = self.isystem_paths.iter().enumerate();
             let dirs = (paths.map(|(i, d)| (SearchStep::Path(i), d)))
+                .chain(frameworks.map(|(i, d)| (SearchStep::Framework(i), d)))
                 .chain(isystem.map(|(i, d)| (SearchStep::Isystem(i), d)));
             for (step, dir) in dirs {
                 // The directory `-print-file-name=include` names serves the
@@ -622,7 +635,7 @@ impl Preprocessor {
                 };
                 // Another compiler's intrinsic header is written against its
                 // builtins and can never compile here; the name binds badc's.
-                let user_dir = matches!(step, SearchStep::Path(_));
+                let user_dir = step.origin() == IncludeOrigin::User;
                 if crate::c5::headers::replaces_found_copy(name, user_dir)
                     && let Some(own) = self.own_header(name, false)
                 {
@@ -650,7 +663,6 @@ impl Preprocessor {
         // `libfdt.h`) falls back to the sysroot's system directories,
         // probed only here so a standard header still resolves to the
         // embedded copy above. They are the C library's.
-        #[cfg(feature = "std")]
         if !self.nostdlibinc {
             for (i, dir) in self.system_fallback_paths.iter().enumerate() {
                 if let Some(found) = probe(SearchStep::System(i), dir) {
@@ -679,9 +691,15 @@ impl Preprocessor {
     }
 }
 
+fn absolute_path(name: &str) -> bool {
+    #[cfg(feature = "std")]
+    return std::path::Path::new(name).is_absolute();
+    #[cfg(not(feature = "std"))]
+    name.starts_with(['/', '\\'])
+}
+
 /// Join a search directory and an include name. An empty directory
 /// yields the bare name, which resolves against the working directory.
-#[cfg(feature = "std")]
 fn join_include_path(dir: &str, name: &str) -> String {
     if dir.is_empty() {
         name.to_string()
@@ -692,7 +710,6 @@ fn join_include_path(dir: &str, name: &str) -> String {
     }
 }
 
-#[cfg(feature = "std")]
 impl Preprocessor {
     /// `name` in `dir`, as a resolved include supplied by `step`. A file
     /// the include drops ([`Self::include_dropped`]) is left unread.
@@ -724,16 +741,24 @@ impl Preprocessor {
                 return Some((body.clone(), FileId::Path(k.clone())));
             }
         }
-        use std::io::Read;
-        let mut file = std::fs::File::open(path).ok()?;
-        let meta = file.metadata().ok();
-        let id = file_id(&file, meta.as_ref(), path);
-        if unread(&id) {
-            return Some((Vec::new(), id));
+        #[cfg(not(feature = "std"))]
+        {
+            let _ = unread;
+            None
         }
-        let mut bytes = Vec::with_capacity(meta.as_ref().map_or(0, |m| m.len() as usize));
-        file.read_to_end(&mut bytes).ok()?;
-        Some((bytes, id))
+        #[cfg(feature = "std")]
+        {
+            use std::io::Read;
+            let mut file = std::fs::File::open(path).ok()?;
+            let meta = file.metadata().ok();
+            let id = file_id(&file, meta.as_ref(), path);
+            if unread(&id) {
+                return Some((Vec::new(), id));
+            }
+            let mut bytes = Vec::with_capacity(meta.as_ref().map_or(0, |m| m.len() as usize));
+            file.read_to_end(&mut bytes).ok()?;
+            Some((bytes, id))
+        }
     }
 }
 

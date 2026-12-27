@@ -94,7 +94,7 @@ export const tests = [
       assert.deepEqual(splitWords(`-O "-DA=\\"x y\\"" 'b c' d\\ e -- 1`), ["-O", '-DA="x y"', "b c", "d e", "--", "1"]);
       assert.deepEqual(cliArgs({ target: "linux-x64", kind: "exe", includePaths: [], libraryPaths: [], flags: "-O -- 1 2", inputs: ["a.c"], libraries: [], output: "a" }), ["--target=linux-x64", "-O", "a.c", "-o", "a"]);
       assert.equal(cliExecutable("", ["/p/a.c", "/p/s.S"]), "badc");
-      assert.equal(cliExecutable("", ["/p/a.c", "/p/m.zig"]), "badc-x");
+      assert.equal(cliExecutable("", ["/p/a.c", "/p/m.zig"]), "badx");
       assert.equal(cliExecutable("badc-dev", ["/p/m.zig"]), "badc-dev");
       assert.equal(cliExecutable("${workspaceFolder}/bin/badc", [], "/w"), path.resolve("/w/bin/badc"));
     },

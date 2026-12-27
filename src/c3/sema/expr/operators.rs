@@ -12,6 +12,49 @@ use super::{
 };
 
 impl Analyzer {
+    fn temporary_address(&mut self, value: TypedExpr, span: Span) -> TypedExpr {
+        let ty = value.ty;
+        let ptr = self.types.make_ptr(ty);
+        // A static temporary is a writable object with its own initializer.
+        // Its address can then appear in a constant or associated value.
+        if self.initializer.static_storage {
+            let folded = self.fold_initializer(&value);
+            if folded.is_some() || self.is_runtime_const_typed_expr(&value, self.initializer.global)
+            {
+                let init = self.static_global_init(super::super::initializers::StaticInit {
+                    ty,
+                    expr: value,
+                    locals: self.cur_locals.clone(),
+                    value: folded,
+                    ok: true,
+                });
+                let gid = self.alloc_static_const_global(ty, init);
+                self.globals[gid.0 as usize].is_const = false;
+                return TypedExpr {
+                    kind: TypedExprKind::Const(ConstVal::GlobalAddr {
+                        gid: gid.0,
+                        offset: 0,
+                    }),
+                    ty: ptr,
+                    span,
+                };
+            }
+        }
+        let (init_stmt, storage_ref) = self.alloc_temp_storage("__c3_tmp", ty, value, false, span);
+        TypedExpr {
+            kind: TypedExprKind::BlockExpr {
+                stmts: alloc::vec![init_stmt],
+                value: Some(Box::new(TypedExpr {
+                    kind: TypedExprKind::AddrOf(Box::new(storage_ref)),
+                    ty: ptr,
+                    span,
+                })),
+            },
+            ty: ptr,
+            span,
+        }
+    }
+
     pub(super) fn check_unary(
         &mut self,
         op: UnaryOp,
@@ -24,47 +67,14 @@ impl Analyzer {
             UnaryOp::TempAddrOf => {
                 let e = self.check_expr(sub, None);
                 if self.types.is_optional(e.ty) {
-                    return self.lift_one_opt(e, span, |this, inner| {
-                        let it = inner.ty;
-                        let pty = this.types.make_ptr(it);
-                        let (init_stmt, storage_ref) =
-                            this.alloc_temp_storage("__c3_tmp", it, inner, false, span);
-                        TypedExpr {
-                            kind: TypedExprKind::BlockExpr {
-                                stmts: alloc::vec![init_stmt],
-                                value: Some(Box::new(TypedExpr {
-                                    kind: TypedExprKind::AddrOf(Box::new(storage_ref)),
-                                    ty: pty,
-                                    span,
-                                })),
-                            },
-                            ty: pty,
-                            span,
-                        }
-                    });
+                    return self
+                        .lift_one_opt(e, span, |this, inner| this.temporary_address(inner, span));
                 }
-                let ety = e.ty;
-                let pty = self.types.make_ptr(ety);
-                let (init_stmt, storage_ref) =
-                    self.alloc_temp_storage("__c3_tmp", ety, e, false, span);
-                TypedExpr {
-                    kind: TypedExprKind::BlockExpr {
-                        stmts: alloc::vec![init_stmt],
-                        value: Some(Box::new(TypedExpr {
-                            kind: TypedExprKind::AddrOf(Box::new(storage_ref)),
-                            ty: pty,
-                            span,
-                        })),
-                    },
-                    ty: pty,
-                    span,
-                }
+                self.temporary_address(e, span)
             }
             UnaryOp::Deref => {
                 let ptr_name = Self::expr_display_name(sub);
-                let saved_ao = core::mem::replace(&mut self.in_addr_of_operand, 0);
-                let e = self.check_expr(sub, None);
-                self.in_addr_of_operand = saved_ao;
+                let e = self.check_value_expr(sub, None);
                 if self.types.is_optional(e.ty) {
                     return self.lift_one_opt(e, span, |this, inner| {
                         let elem = this.types.ptr_elem(inner.ty).unwrap_or_else(|| {
@@ -494,10 +504,12 @@ impl Analyzer {
                         self.types.is_int(vu) || self.types.is_bool(vu)
                     });
                 if !ok_bitnot {
-                    self.err(
-                        span,
-                        format!("cannot apply `~` to `{}`", self.types.type_name(ty)),
-                    );
+                    let name = if matches!(e.kind, TypedExprKind::StringLit(_)) {
+                        String::from("String")
+                    } else {
+                        self.canonical_type_short_name(ty)
+                    };
+                    self.err(span, format!("Cannot bit negate '{name}'."));
                 }
                 // C3: `~` on a constant or compound-literal bitstruct (`~(Flags){}`, `~FLAGS`)
                 // inverts only the declared bitstruct fields, whereas runtime `~flags` inverts all backing bits.
@@ -603,6 +615,17 @@ impl Analyzer {
         }
     }
 
+    /// An operand already failed. Use the surrounding type for recovery so
+    /// neither the operator nor its consumer diagnoses a placeholder type.
+    fn failed_binary(&self, expected: Option<TypeId>, span: Span) -> TypedExpr {
+        let ty = expected.unwrap_or(TypeId::INT);
+        TypedExpr {
+            kind: TypedExprKind::Const(self.zero_const(ty)),
+            ty,
+            span,
+        }
+    }
+
     pub(super) fn check_binary(
         &mut self,
         op: BinaryOp,
@@ -617,6 +640,7 @@ impl Analyzer {
         if op == BinaryOp::CtConcat {
             return self.check_ct_concat(lhs, rhs, expected, span);
         }
+        let before_operands = self.errors.len();
         if matches!(op, BinaryOp::LogAnd | BinaryOp::LogOr) {
             let l = self.check_expr(lhs, None);
             let r = if op == BinaryOp::LogAnd {
@@ -636,6 +660,9 @@ impl Analyzer {
             } else {
                 self.check_expr(rhs, None)
             };
+            if self.errors.len() != before_operands {
+                return self.failed_binary(expected.or(Some(TypeId::BOOL)), span);
+            }
             if self.types.is_optional(l.ty) || self.types.is_optional(r.ty) {
                 return self.lift_logical_opt(op, l, r, span);
             }
@@ -663,6 +690,9 @@ impl Analyzer {
             let r = self.check_expr(rhs, enum_hint);
             let r_unwrapped = self.types.unwrap_optional(r.ty);
             let l = self.check_expr(lhs, Some(r_unwrapped));
+            if self.errors.len() != before_operands {
+                return self.failed_binary(expected, span);
+            }
             return self.check_binary_typed(op, l, r, span);
         }
         let l = self.check_expr(lhs, enum_hint);
@@ -746,6 +776,9 @@ impl Analyzer {
             enum_hint
         };
         let r = self.check_expr(rhs, r_expected);
+        if self.errors.len() != before_operands {
+            return self.failed_binary(expected, span);
+        }
         if !self.types.is_optional(l.ty)
             && !self.types.is_optional(r.ty)
             && let Some(mac_res) = self.try_binary_macro_operator(op, lhs, rhs, l.ty, r.ty, span)
@@ -1056,7 +1089,7 @@ impl Analyzer {
             && matches!(op, BinaryOp::Add | BinaryOp::Sub)
         {
             let esz = self.types.size_of(pointee).max(1) as i128;
-            // `ptr_vec - ptr_vec` -> `isz[<N>]` element difference.
+            // `ptr_vec - ptr_vec` -> `sz[<N>]` element difference.
             if op == BinaryOp::Sub
                 && let Some((re, rlen)) = self.types.vector_info(r.ty)
                 && rlen == len
@@ -1544,60 +1577,36 @@ impl Analyzer {
                 .unwrap_or(32);
             return self.wrap_scalar_shift_safety(op, l, r, lty, shift_ty, lhs_bits, span);
         }
-        // A distinct or constset integer combined with a constant integer keeps its type.
-        if self.is_distinct_int(l.ty)
-            && !self.is_distinct_int(r.ty)
-            && self.types.is_int(r.ty)
-            && matches!(
-                r.kind,
-                TypedExprKind::Const(ConstVal::Int(_) | ConstVal::Uint(_))
-            )
-        {
-            let lty = l.ty;
-            let r_coerced = TypedExpr {
-                kind: TypedExprKind::Cast {
-                    from: r.ty,
-                    to: lty,
-                    expr: Box::new(r),
-                },
-                ty: lty,
-                span,
+        // A distinct integer keeps its type when paired with a representable
+        // constant. Check the narrowing before building a cast in either order.
+        let constant_for = |value: &TypedExpr, ty: TypeId| {
+            self.is_distinct_int(ty)
+                && !self.is_distinct_int(value.ty)
+                && self.types.is_int(value.ty)
+                && self.eval_typed_const_num(value).is_some()
+        };
+        let target = if constant_for(&r, l.ty) {
+            Some((l.ty, true))
+        } else if constant_for(&l, r.ty) {
+            Some((r.ty, false))
+        } else {
+            None
+        };
+        if let Some((ty, right)) = target {
+            let operand = if right { &r } else { &l };
+            self.check_implicit_numeric_cast(operand, self.types.underlying_repr(ty));
+            let (lhs, rhs) = if right {
+                (l, self.cast_internal(r, ty))
+            } else {
+                (self.cast_internal(l, ty), r)
             };
             return TypedExpr {
                 kind: TypedExprKind::Binary {
                     op,
-                    lhs: Box::new(l),
-                    rhs: Box::new(r_coerced),
+                    lhs: Box::new(lhs),
+                    rhs: Box::new(rhs),
                 },
-                ty: lty,
-                span,
-            };
-        }
-        if self.is_distinct_int(r.ty)
-            && !self.is_distinct_int(l.ty)
-            && self.types.is_int(l.ty)
-            && matches!(
-                l.kind,
-                TypedExprKind::Const(ConstVal::Int(_) | ConstVal::Uint(_))
-            )
-        {
-            let rty = r.ty;
-            let l_coerced = TypedExpr {
-                kind: TypedExprKind::Cast {
-                    from: l.ty,
-                    to: rty,
-                    expr: Box::new(l),
-                },
-                ty: rty,
-                span,
-            };
-            return TypedExpr {
-                kind: TypedExprKind::Binary {
-                    op,
-                    lhs: Box::new(l_coerced),
-                    rhs: Box::new(r),
-                },
-                ty: rty,
+                ty,
                 span,
             };
         }
@@ -2004,7 +2013,14 @@ impl Analyzer {
         span: Span,
     ) -> TypedExpr {
         if let Some((ct_ty, cv)) = self.eval_const_ct_concat(lhs, rhs) {
-            let explicit = (ct_ty != TypeId::VOID_PTR).then_some(ct_ty);
+            if ct_ty == TypeId::CT_UNTYPED_LIST && expected.is_none() {
+                return TypedExpr {
+                    kind: TypedExprKind::Const(cv),
+                    ty: ct_ty,
+                    span,
+                };
+            }
+            let explicit = (ct_ty != TypeId::CT_UNTYPED_LIST).then_some(ct_ty);
             let exp = expected.or(explicit);
             return self.materialize_const_val(cv, explicit, exp, span);
         }

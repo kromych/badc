@@ -7,14 +7,16 @@ covers the targets, object and image formats, the linker, the bundled headers
 and their library bindings, the instruction-set baseline, optimization, and the
 code-generation options for kernel and firmware builds.
 
-All six frontends supply a `Program` and its function bodies to
-`src/badc_codegen`. C lowers reachable functions on demand. C3, Fortran,
+The Cargo workspace has three crates. The six frontends in `badc`
+supply a `Program` and its function bodies to
+[`badc_codegen`](../src/badc_codegen). C lowers reachable functions on demand. C3, Fortran,
 Hare, Modula-2, and Zig supply SSA directly. The same code selects the
 reachable bodies, optimizes them, allocates registers, and assembles
-instructions. `src/badc_backend` writes object files and images, links
+instructions. [`badc_backend`](../src/badc_backend) depends on `badc_codegen`, writes object files and images, links
 programs, and runs them through the JIT or interpreter. `src/runtime`
 compiles the bundled sources and supplies their definitions and library
-bindings to those stages.
+bindings to those stages. Neither lower crate depends on a language frontend.
+Applications can continue to import compiler types through `badc`.
 
 ## Contents
 
@@ -359,7 +361,7 @@ platform's linker resolves it through the libraries the driver adds:
 | image  | export list                                       | consulted as        |
 |--------|---------------------------------------------------|---------------------|
 | Mach-O | libSystem's, in `src/badc_backend/linker/dylibs/libSystem.txt` | ld64's `-lSystem` |
-| ELF    | libc.so.6's, libm.so.6's and the dynamic linker's, in `libc/versions/elf-<arch>.txt` | GNU ld's `-lc` |
+| ELF    | libc.so.6's, libm.so.6's and the dynamic linker's, in `src/badc_backend/versions/elf-<arch>.txt` | GNU ld's `-lc` |
 | PE     | msvcrt.dll's, then ucrtbase.dll's, in `src/badc_backend/linker/dlls` | link.exe's import libraries, msvcrt's first |
 
 Such a name is a function of a header badc does not bundle (`cexp`,
@@ -514,6 +516,14 @@ directory, time, `<regex.h>`, and `<getopt.h>` interfaces over the
 32-bit addresses, so `wasm64-wasi` calls it through thunks and caps memory at
 4 GiB (65536 pages).
 
+Release binaries embed precompiled compiler-rt and C library objects for
+both WASI targets. The linker pulls only the members the program needs,
+using the same optimized library at `-O0` and `-O`. Startup code still
+uses the selected entry point. For a development build, set
+`BADC_RUNTIME_SETS_DIR` to cache the libraries across runs, or populate
+that directory with `badc --emit-runtime-sets <dir>`. Set
+`BADC_RUNTIME_SOURCE=1` to compile from the bundled sources for comparison.
+
 Calls follow the Tool Conventions' Basic C ABI: a struct or union of one
 scalar is passed as that scalar, any other aggregate by reference, and a
 variadic call passes its arguments in a buffer. Memory holds the shadow stack
@@ -522,6 +532,18 @@ the zero-filled data, and the heap from `__heap_base`. Slot 0 of the function
 table is empty, so a call through a null pointer traps. A link builds
 `__wasm_call_ctors` from the objects' constructors in priority order, and a
 WASI module registers the destructors with `atexit`.
+
+The four targets use `long long` for `int64_t` and `intmax_t`, `long` for
+`intptr_t`, and `int` for `int_fast32_t`. The freestanding targets use
+`short` for `int_fast16_t`. The WASI targets use `int`, as
+[wasi-libc](https://github.com/WebAssembly/wasi-libc/blob/main/libc-top-half/musl/arch/generic/bits/stdint.h)
+does.
+
+The object writer gives static data objects separate segments. By default
+the driver asks the linker to keep only reachable functions and segments,
+including those marked `used`. A module that defines its own memory can omit
+long runs of zeros from its initializers. With `--import-memory`, the host
+may have written to that memory already, so the module writes the zeros.
 
 `__attribute__((import_module("m")))` and `__attribute__((import_name("n")))`
 name a host import, `__attribute__((export_name("n")))` an export, and so do
@@ -536,10 +558,10 @@ The WebAssembly link options:
 | `--export=<sym>` | export `<sym>` (repeatable) |
 | `--export-all` | export every defined global symbol that is not `visibility("hidden")` |
 | `--no-entry` | a module with no `_start`, whose exports a host calls |
-| `--no-gc-sections` | keep the functions and data no export, entry, or constructor reaches; a link drops them by default, as `wasm-ld` does |
+| `--gc-sections`, `--no-gc-sections` | discard unreachable functions and data segments (default) or keep them |
 | `--import-memory` | import memory as `env.memory` instead of defining it |
 | `--initial-memory=<n>`, `--max-memory=<n>` | the initial and maximum memory in bytes, a multiple of 64 KiB |
-| `--stack-size=<n>`, `-Wl,-z,stack-size=<n>` | the shadow stack in bytes, 64 KiB by default |
+| `--stack-size=<n>`, `-Wl,-z,stack-size=<n>` | the shadow stack in bytes, 1 MiB by default |
 | `--allow-undefined` | an undefined function is an import from `env` |
 | `--strip-debug` | no `.debug_*` sections |
 
@@ -618,7 +640,7 @@ from it. Another target's headers bind the same name elsewhere: `puts` from
 `libc.so.6` on Linux and from `msvcrt.dll` on Windows.
 `badc --dump-bindings --target=<t>` lists every binding the bundled headers
 state for a target, and `badc --dump-c-library --target=<t>` the C library
-they describe, which `libc/bindings/<t>.txt` records for the other
+they describe, which `src/badc_codegen/bindings/<t>.txt` records for the other
 frontends.
 
 A binding declares nothing. From C99 on, a call to an undeclared function is
@@ -912,6 +934,8 @@ implement is refused, so a configure-time probe gets a true answer.
 | `-mfunction-return=keep\|thunk-extern` | return thunk (x86-64) |
 | `-mharden-sls=none\|return\|indirect-jmp\|all` | straight-line-speculation barriers (x86-64) |
 | `-fcf-protection=none\|branch` | `endbr64` landing pads (x86-64); `return` and `full` are refused |
+| `-fzero-call-used-regs=used-gpr\|skip` | Linux x86-64 and AArch64, [clear volatile GPRs on return](#register-clearing-and-shadow-call-stacks) |
+| `-fsanitize=shadow-call-stack` | Linux AArch64, [protect saved return addresses](#register-clearing-and-shadow-call-stacks) using x18 |
 | `-mbranch-protection=none\|bti\|pac-ret[+leaf]\|standard` | AArch64 only; see [below](#aarch64-branch-protection) |
 | `-m[no-]branches-within-32B-boundaries` | x86-64: every function starts at a multiple of 32 bytes, and NOPs keep every jump and fused compare-and-jump from crossing or ending on a 32-byte boundary; or neither. Under `-O`, unless given, functions start on 32 bytes and only the jumps of blocks inside a loop, or of a function that calls itself, are kept off the boundaries. The calls and returns of those blocks are kept off them with the option or without it: the decoding cost falls where a transfer repeats, and padding every call and return grows the code for transfers that mostly run once |
 | `-fno-zero-initialized-in-bss` | an object initialized to zero stays in `.data`; only one with no initializer goes to `.bss` |
@@ -936,6 +960,30 @@ architectural spelling names the register (`x9` / `w9`, `q16` / `v16` / `d16`
   scratch registers the code generator needs (x16, x17, x19; r10, r11).
 - A function is refused when the reservations leave its floating-point work
   no scratch register.
+
+### Register clearing and shadow call stacks
+
+On Linux x86-64 and AArch64, `-fzero-call-used-regs=used-gpr` clears
+volatile general-purpose registers used by a function before each return.
+It preserves the result registers, including both parts of a register
+pair, and leaves fixed registers alone. A sibling call keeps its arguments.
+The set is conservative. Calls and inline assembly count as potential
+clobbers of the whole volatile bank. The default is
+`-fzero-call-used-regs=skip`.
+
+On Linux AArch64, `-fsanitize=shadow-call-stack` saves a second copy of the
+return address whenever the function spills the link register. A return
+or sibling call reloads that copy. With `-mbranch-protection=pac-ret`,
+the copy is signed on entry and authenticated after the reload.
+
+The runtime must set x18 to the next free slot of a per-thread shadow
+stack before entering instrumented code and preserve that state across
+context switches. Reserve x18 in every object, including uninstrumented
+code. badc already reserves it on AArch64. Compile a kernel unit with
+`badc --target=linux-aarch64 -c -ffixed-x18 -fsanitize=shadow-call-stack unit.c`.
+The ordinary hosted startup, JIT and interpreter provide no shadow stack.
+Use `-fno-sanitize=shadow-call-stack` for an entire unit or
+`__attribute__((no_sanitize("shadow-call-stack")))` for one function.
 
 ### Stack protector
 

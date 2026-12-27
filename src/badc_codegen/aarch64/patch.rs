@@ -29,7 +29,7 @@ use alloc::string::String;
 /// [`AddrPart::Whole`]. An x86_64 reference is a single rip-relative
 /// displacement, recorded as `Whole` for a `lea` or as [`AddrPart::Disp32`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum AddrPart {
+pub enum AddrPart {
     /// The whole reference: an `adrp` at the site with its in-page half
     /// at `+4` on aarch64, a `lea` with its displacement at `+3` on x86_64.
     #[default]
@@ -46,7 +46,7 @@ pub(crate) enum AddrPart {
 
 /// Why a page-relative reference could not be patched.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PairError {
+pub enum PairError {
     /// The page delta does not fit `adrp`'s signed 21-bit page field,
     /// i.e. the target is more than +-4 GiB from the instruction.
     PageRange(i64),
@@ -64,7 +64,7 @@ pub(crate) enum PairError {
 
 impl PairError {
     /// Render with `label` naming the reference being patched.
-    pub(crate) fn describe(self, label: &str) -> String {
+    pub fn describe(self, label: &str) -> String {
         match self {
             Self::PageRange(d) => {
                 format!("{label}: adrp page delta {d:#x} out of +-4 GiB range")
@@ -96,7 +96,7 @@ pub(crate) fn page_fields(adrp_addr: i64, target_addr: i64) -> Result<(i32, u32)
 /// `word` with bits 25:0 holding `distance / 4`, the field of `b` and `bl`
 /// that R_AARCH64_JUMP26 and CALL26 fill; `None` for a distance that is
 /// unaligned or beyond 128 MiB either way.
-pub(crate) fn branch26_word(word: u32, distance: i64) -> Option<u32> {
+pub fn branch26_word(word: u32, distance: i64) -> Option<u32> {
     (distance & 3 == 0 && (-(1 << 27)..1 << 27).contains(&distance))
         .then_some((word & !0x03ff_ffff) | ((distance >> 2) as u32 & 0x03ff_ffff))
 }
@@ -130,12 +130,12 @@ pub(crate) fn lo12_word(word: u32, in_page: u32) -> Result<u32, PairError> {
 }
 
 /// Access size of an in-page word that is an unsigned-offset load or store.
-pub(crate) fn lo12_access_size(word: u32) -> Option<u8> {
+pub fn lo12_access_size(word: u32) -> Option<u8> {
     is_ldst_unsigned(word).then(|| 1 << ldst_scale_log2(word))
 }
 
 /// `add rd, rn, #imm12` with no `lsl #12`.
-pub(crate) fn is_add_imm(word: u32) -> bool {
+pub fn is_add_imm(word: u32) -> bool {
     word & 0x7FC0_0000 == 0x1100_0000
 }
 
@@ -159,7 +159,7 @@ fn ldst_scale_log2(word: u32) -> u32 {
 
 /// Access width of a slot load: `ldr w` or `ldr x`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SlotWidth {
+pub enum SlotWidth {
     W32,
     W64,
 }
@@ -201,12 +201,12 @@ fn lo12_base_reg(word: u32) -> Reg {
 /// The in-page word of a slot reference as a load of `width` bytes at
 /// offset zero from its own base register, for an object whose
 /// relocation fills the scaled immediate.
-pub(crate) fn slot_load_form(word: u32, width: SlotWidth) -> Result<u32, PairError> {
+pub fn slot_load_form(word: u32, width: SlotWidth) -> Result<u32, PairError> {
     slot_load_word(lo12_base_reg(word), word, 0, width)
 }
 
 /// Whether `value` fits a checked field of `bits` bits, signed or unsigned.
-pub(crate) fn movw_fits(value: i64, bits: u32, signed: bool) -> bool {
+pub fn movw_fits(value: i64, bits: u32, signed: bool) -> bool {
     if signed {
         let lim = 1i128 << (bits - 1);
         (-lim..lim).contains(&(value as i128))
@@ -221,7 +221,7 @@ pub(crate) fn movw_fits(value: i64, bits: u32, signed: bool) -> bool {
 /// sets the groups the sequence does not write, and any other value is
 /// `movz`, whichever of the two the object holds (clang writes `movn`);
 /// `movk` has no `movn` form, so a signed group is only encodable on `movz`.
-pub(crate) fn movw_word(word: u32, group: u8, signed: bool, value: i64) -> u32 {
+pub fn movw_word(word: u32, group: u8, signed: bool, value: i64) -> u32 {
     let negate = signed && value < 0;
     let src = if negate { !value } else { value };
     let imm = ((src as u64) >> (16 * group as u32)) & 0xffff;
@@ -236,7 +236,7 @@ pub(crate) fn movw_word(word: u32, group: u8, signed: bool, value: i64) -> u32 {
 /// `movw_word` over a value that folded to a constant, under the range
 /// check the specifier names. A value that does not fit is rejected rather
 /// than narrowed, and the message names the sign.
-pub(crate) fn movw_const_word(
+pub fn movw_const_word(
     word: u32,
     group: u8,
     signed: bool,
@@ -263,7 +263,7 @@ fn write_word(code: &mut [u8], at: usize, word: u32) {
 }
 
 /// Patch the `adrp` at `at` so its page base reaches `target_addr`.
-pub(crate) fn patch_adrp(
+pub fn patch_adrp(
     code: &mut [u8],
     at: usize,
     adrp_addr: i64,
@@ -276,7 +276,7 @@ pub(crate) fn patch_adrp(
 }
 
 /// Patch the in-page half of an `adrp` pair at `at`.
-pub(crate) fn patch_lo12(code: &mut [u8], at: usize, target_addr: i64) -> Result<(), PairError> {
+pub fn patch_lo12(code: &mut [u8], at: usize, target_addr: i64) -> Result<(), PairError> {
     let word = lo12_word(read_word(code, at), (target_addr & 0xFFF) as u32)?;
     write_word(code, at, word);
     Ok(())
@@ -304,7 +304,7 @@ pub(crate) fn patch_pair(
 /// the input spelled it -- an object referencing an extern data symbol
 /// carries `adrp` + `add`, which materializes the slot's address rather
 /// than reading it.
-pub(crate) fn patch_slot_load(
+pub fn patch_slot_load(
     code: &mut [u8],
     at: usize,
     adrp_addr: i64,
@@ -324,7 +324,7 @@ pub(crate) fn patch_slot_load(
 /// Patch the in-page half of a slot reference on its own site. The base
 /// register comes from the word itself, so a site that is not adjacent
 /// to its `adrp` needs nothing from it.
-pub(crate) fn patch_lo12_slot_load(
+pub fn patch_lo12_slot_load(
     code: &mut [u8],
     at: usize,
     slot_addr: i64,
@@ -339,7 +339,7 @@ pub(crate) fn patch_lo12_slot_load(
 /// Patch the fields `part` names at `at` so the reference computes
 /// `target_addr`. `site_addr` is the runtime address of `at`; it is
 /// unused for [`AddrPart::InPage`], whose field is page-independent.
-pub(crate) fn patch_addr(
+pub fn patch_addr(
     code: &mut [u8],
     at: usize,
     site_addr: i64,
@@ -356,7 +356,7 @@ pub(crate) fn patch_addr(
 
 /// [`patch_addr`] for a reference reaching its target through
 /// `slot_addr`: the in-page instruction ends up a load of `width` bytes.
-pub(crate) fn patch_slot(
+pub fn patch_slot(
     code: &mut [u8],
     at: usize,
     site_addr: i64,

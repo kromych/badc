@@ -67,6 +67,25 @@ impl<'a> FnAnalyzer<'a> {
             self.sema.err_with_notes(self.file, span, msg, note);
         }
         let val = val_expr.map(|ve| {
+            // Keep a pointer to comptime storage typed until its immediate
+            // consumer, without turning it into a runtime address.
+            if self.inlined.last().is_some_and(|f| f.pointer_operand) && self.comptime_reference(ve)
+            {
+                let Some(cv) = self.eval_comptime_checked(ve, Some(self.ret_ty), span) else {
+                    return (self.void_expr(span), false);
+                };
+                let cv = self.sema.coerce_comptime(self.file, span, cv, self.ret_ty);
+                let at = self.expr_span(ve);
+                self.inlined.last_mut().unwrap().comptime_pointer = Some(at);
+                return (
+                    HirExpr {
+                        kind: HirExprKind::Comptime(cv.val),
+                        ty: cv.ty,
+                        span,
+                    },
+                    false,
+                );
+            }
             let raw = self.check_expr(ve, Some(self.ret_ty));
             // As Zig's `ret_is_non_err`, an operand that cannot be an error
             // runs no errdefer, which is then never analyzed.
@@ -75,7 +94,7 @@ impl<'a> FnAnalyzer<'a> {
                     self.sema.types.get(raw.ty),
                     TypeKind::ErrorUnion { .. } | TypeKind::ErrorSet(_) | TypeKind::AnyError
                 );
-            (self.coerce_value(ve, raw, self.ret_ty), may_err)
+            (self.coerce_hir(raw, self.ret_ty), may_err)
         });
         self.return_value(val, span)
     }
@@ -85,7 +104,7 @@ impl<'a> FnAnalyzer<'a> {
     pub(super) fn leave_fn(&mut self, value: Option<Box<HirExpr>>, span: Span) -> HirExpr {
         let kind = match self.inlined.last() {
             Some(f) => {
-                self.scopes[0].breaks += 1;
+                self.scopes[0].breaks.push((self.ret_ty, Some(span)));
                 HirExprKind::Break {
                     label: f.label,
                     value,
@@ -129,6 +148,22 @@ impl<'a> FnAnalyzer<'a> {
         let ret_val = match val {
             Some((raw, may_err)) => {
                 let coerced = self.coerce_hir(raw, self.ret_ty);
+                // A known return may depend on an inline binding. Keep its
+                // value before the callee's local names leave scope.
+                let coerced = if !self.inlined.is_empty()
+                    && (matches!(
+                        coerced.kind,
+                        HirExprKind::OptionalWrap(_) | HirExprKind::ErrorUnionOk(_)
+                    ) || (matches!(coerced.kind, HirExprKind::Local(_))
+                        && (self.sema.types.is_int(coerced.ty)
+                            || self.sema.types.is_float(coerced.ty)
+                            || coerced.ty == TypeId::BOOL)))
+                    && let Some(cv) = self.constant_operand(&coerced)
+                {
+                    self.comptime_to_hir(cv, None, span)
+                } else {
+                    coerced
+                };
                 let may_err = may_err && !self.known_non_error(&coerced);
                 let is_eu = matches!(
                     self.sema.types.get(self.ret_ty),
@@ -340,21 +375,14 @@ impl<'a> FnAnalyzer<'a> {
         };
         let rl = self.scopes[sidx].break_rl.clone();
         let target_ty = rl.ty();
-        self.scopes[sidx].breaks += 1;
         let val = value.map(|ve| {
             let h = self.check_operand(ve, &rl, comptime);
-            let (prev_at, at) = (self.scopes[sidx].break_at, Some(self.expr_span(ve)));
-            let elems = rl.elems();
-            let bty = match self.scopes[sidx].break_ty {
-                Some(prev) => self.merge_in(target_ty, span, (prev, prev_at), (h.ty, at), elems),
-                None => h.ty,
-            };
-            self.scopes[sidx].break_ty = Some(bty);
-            self.scopes[sidx].break_at = prev_at.or(at);
+            let at = self.expr_span(ve);
+            self.scopes[sidx].breaks.push((h.ty, Some(at)));
             // Without a result type, the operand is coerced once, to the peer
             // type of all the `break`s, where its block or loop ends.
             Box::new(match self.result_type(target_ty) {
-                Some(t) => self.coerce_value(ve, h, t),
+                Some(t) => self.coerce_hir(h, t),
                 None => h,
             })
         });
@@ -409,15 +437,7 @@ impl<'a> FnAnalyzer<'a> {
     /// `break`'s operand, coerced.
     pub(super) fn void_break(&mut self, sidx: usize, span: Span) -> Option<Box<HirExpr>> {
         let target_ty = self.scopes[sidx].break_rl.ty();
-        let (at, sc) = (Some(span), &self.scopes[sidx]);
-        let prev_at = sc.break_at;
-        let bty = match sc.break_ty {
-            Some(p) => self.merge_type(target_ty, span, (p, prev_at), (TypeId::VOID, at)),
-            None => TypeId::VOID,
-        };
-        let sc = &mut self.scopes[sidx];
-        sc.break_ty = Some(bty);
-        sc.break_at = prev_at.or(at);
+        self.scopes[sidx].breaks.push((TypeId::VOID, Some(span)));
         let t = self.result_type(target_ty).filter(|&t| t != TypeId::VOID)?;
         self.void_under(Some(t), span).map(Box::new)
     }
@@ -489,7 +509,7 @@ impl<'a> FnAnalyzer<'a> {
         if let Some(ve) = value {
             let h = self.check_operand(ve, &ResultLoc::of(cont_ty), comptime);
             let h = match cont_ty {
-                Some(ct) => self.coerce_value(ve, h, ct),
+                Some(ct) => self.coerce_hir(h, ct),
                 None => h,
             };
             match operand {

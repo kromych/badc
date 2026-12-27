@@ -35,6 +35,8 @@ pub(crate) struct Frame {
     pub omit_fp: bool,
     /// Registers `-ffixed-` keeps out of every scratch pick.
     pub fixed_regs: super::FixedRegs,
+    /// Volatile GPRs used by this body, before protecting the result.
+    pub zero_gprs: u32,
     /// The FP scratch d-registers, outside the allocator's banks; see
     /// `RegBanks::fp_scratch`.
     pub fp_scratch: [u8; super::ssa::reg_alloc::FP_SCRATCH_COUNT],
@@ -383,7 +385,20 @@ pub(crate) fn compute_frame_with_tail_calls(
         + asm_bytes
         + static_region_bytes
         + outgoing_bytes;
+    let zero_gprs = if abi.hardening.zero_call_used_gprs && !func.is_naked {
+        super::ssa::reg_alloc::used_volatile_gprs(
+            func,
+            alloc,
+            target,
+            fixed_regs,
+            &param_home_store_dead(func, alloc, abi),
+        )
+        .1
+    } else {
+        0
+    };
     let mut frame = Frame {
+        zero_gprs,
         frame_bytes,
         alloc_spill_base: upper_bytes,
         canary_bytes,
@@ -1243,6 +1258,24 @@ fn shares_binary128_helper(func: &FunctionSsa, alloc: &Allocation) -> bool {
         }
     }
     false
+}
+
+/// Only a function spilling LR needs a shadow slot. A naked function
+/// owns its prologue and a TailExt forwarder has no matching teardown.
+pub(super) fn shadows_lr(
+    func: &FunctionSsa,
+    frame: Frame,
+    alloc: &Allocation,
+    abi: super::Abi,
+) -> bool {
+    abi.hardening.shadow_call_stack
+        && !func.is_naked
+        && !func.ssp.no_shadow_call_stack
+        && saves_lr(frame, alloc)
+        && !func
+            .blocks
+            .iter()
+            .any(|b| matches!(b.terminator, Terminator::TailExt(_)))
 }
 
 /// Whether the function signs its return address under

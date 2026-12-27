@@ -8,7 +8,7 @@
 
 use alloc::vec::Vec;
 
-/// A set of [`FEATURES`], by index.
+/// A set of `FEATURES`, by index.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Aarch64Features(u128);
 

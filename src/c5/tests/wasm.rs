@@ -5,7 +5,9 @@
 use super::{Compiler, Vm, fixture_tables, load_fixture};
 use crate::badc_codegen::abi_classify::{AggClass, RegClass, classify_aggregate};
 use crate::badc_codegen::diag::{Code, Sink};
-use crate::badc_codegen::ir::{BinOp, Inst};
+#[cfg(feature = "optimizer")]
+use crate::badc_codegen::ir::BinOp;
+use crate::badc_codegen::ir::Inst;
 use crate::badc_codegen::ssa::pipeline::{OptimizedUnit, optimize_unit};
 use crate::badc_codegen::target::Target;
 use crate::badc_codegen::{LowerMode, NativeOptions, ResolvedImports};
@@ -33,6 +35,10 @@ fn run_wasm_vm(src: &str, target: Target) -> i64 {
 
 fn optimize_wasm(src: &str, optimize: bool) -> OptimizedUnit {
     let prog = compile_wasm(src, Target::Wasm32, true);
+    optimize_wasm_program(&prog, optimize)
+}
+
+fn optimize_wasm_program(prog: &crate::Program, optimize: bool) -> OptimizedUnit {
     let native = NativeOptions {
         optimize,
         ..Default::default()
@@ -41,8 +47,8 @@ fn optimize_wasm(src: &str, optimize: bool) -> OptimizedUnit {
     let mut sink = Sink::new(Default::default(), prog.diag_control.clone());
     optimize_unit(
         crate::badc_backend::vm::run_ctfe_call,
-        &prog,
-        Target::Wasm32,
+        prog,
+        prog.target,
         &native,
         &imports,
         None,
@@ -54,6 +60,68 @@ fn optimize_wasm(src: &str, optimize: bool) -> OptimizedUnit {
     .expect("optimize_unit on wasm32")
 }
 
+/// A frontend supplying SSA can leave a call's declaration for the shared
+/// lowering to resolve. In particular, argument counts alone cannot tell
+/// the two one-argument calls apart.
+#[test]
+fn variadic_calls_with_no_extra_arguments_use_the_callee_signature() {
+    use crate::badc_codegen::ir::FpMask;
+    use crate::badc_codegen::ssa::bodies::{Bodies, SsaBodies};
+    use crate::badc_codegen::ssa::build::SsaBuilder;
+    use crate::badc_codegen::target::CallConv;
+
+    let src = r#"
+        #pragma dylib(lib, "lib.so")
+        #pragma binding(lib::external, "external")
+        #pragma binding(lib::record, "record")
+        int external(int, ...);
+        struct large { int fields[8]; };
+        struct large record(int, ...);
+        int main(void) { return external(42); }
+    "#;
+    for target in [
+        Target::Wasm32,
+        Target::Wasm64,
+        Target::Wasm32Wasi,
+        Target::Wasm64Wasi,
+    ] {
+        let mut prog = compile_wasm(src, target, true);
+        let pc = prog.entry_pc;
+        let mut b = SsaBuilder::hand_built(pc, 0, false);
+        let n = b.imm(42);
+        b.call_ext(0, vec![n], FpMask::EMPTY, false);
+        let slot = b.alloc_synthetic_struct(32, 4);
+        let ptr = b.local_addr(slot);
+        let result = b.call_ext(1, vec![ptr, n], FpMask::EMPTY, false);
+        b.set_call_out_slot(result, slot);
+        b.call(pc + 2, vec![n], 1, false, FpMask::EMPTY, CallConv::Target);
+        let v = b.call(pc + 4, vec![n], 1, false, FpMask::EMPTY, CallConv::Target);
+        b.return_(v);
+        let mut funcs = vec![b.finish()];
+        for (entry, variadic) in [(pc + 2, true), (pc + 4, false)] {
+            let mut b = SsaBuilder::hand_built(entry, 1, variadic);
+            let v = b.imm(1);
+            b.return_(v);
+            funcs.push(b.finish());
+        }
+        prog.bodies = Bodies::new(SsaBodies(funcs));
+        let unit = optimize_wasm_program(&prog, false);
+        let f = unit.funcs.iter().find(|f| f.ent_pc == pc).unwrap();
+        let calls: Vec<_> = f
+            .insts
+            .iter()
+            .filter_map(Inst::call_operands)
+            .map(|c| (c.callee_variadic, c.fixed_args))
+            .collect();
+        assert_eq!(
+            calls,
+            [(true, 1), (true, 2), (true, 1), (false, 1)],
+            "{target:?}"
+        );
+    }
+}
+
+#[cfg(feature = "headers")]
 #[test]
 fn ilp32_type_sizes_alignments_and_struct_layouts() {
     let src = r#"
@@ -102,6 +170,7 @@ fn ilp32_type_sizes_alignments_and_struct_layouts() {
     assert_eq!(run_wasm_vm(src, Target::Wasm32Wasi), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn wasm_predefines_and_freestanding_headers() {
     let common = r#"
@@ -145,6 +214,7 @@ fn wasm_predefines_and_freestanding_headers() {
     assert_eq!(run_wasm_vm(&wasi_src, Target::Wasm32Wasi), 0);
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn wasm_import_export_attributes_and_asm_guards() {
     let src = r#"
@@ -199,6 +269,7 @@ fn wasm_import_export_attributes_and_asm_guards() {
     }
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn wasm_pointer_casts_zero_extension_and_high_bit() {
     let src = r#"
@@ -237,6 +308,7 @@ fn wasm_pointer_casts_zero_extension_and_high_bit() {
     assert_eq!(run_wasm_vm(src, Target::Wasm32), 0);
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn wasm_four_byte_static_and_tls_relocations() {
     let src = r#"
@@ -472,6 +544,7 @@ fn wasm_basic_c_abi_classification_and_wide_arity() {
     assert_eq!(Vm::new(prog).run().expect("run"), 0);
 }
 
+#[cfg(feature = "linker")]
 #[test]
 fn wasm_va_arg_argv_and_long_double_vm() {
     let src = r#"
@@ -518,6 +591,7 @@ fn wasm_va_arg_argv_and_long_double_vm() {
     assert_eq!(vm.run().expect("run"), 0);
 }
 
+#[cfg(feature = "optimizer")]
 #[test]
 fn wasm_optimize_unit_pass_policy() {
     let src = r#"
@@ -602,6 +676,7 @@ fn wasm_optimize_unit_pass_policy() {
     }
 }
 
+#[cfg(all(feature = "headers", feature = "optimizer"))]
 #[test]
 fn wasm_ilp32_offsetof_object_size_and_wide_enum() {
     let src = r#"
@@ -911,6 +986,17 @@ fn freestanding_fixture_corpus_matches_manifest_under_wasm32_vm() {
                 if (got as i32) != fx.exit {
                     mismatches.push(format!("{}: expected {}, got {}", fx.name, fx.exit, got));
                 }
+            }
+            // The walker introduces binary128 helpers while lowering, after
+            // the source-level extern check. Without the bundled runtime only
+            // an unresolved helper from that exact set can be skipped.
+            #[cfg(not(feature = "linker"))]
+            Err(crate::C5Error::Runtime(ref msg))
+                if crate::badc_codegen::types::LONG_DOUBLE_LIBCALLS
+                    .iter()
+                    .any(|(name, _, _)| msg == &format!("undefined reference to `{name}`")) =>
+            {
+                continue;
             }
             Err(e) => {
                 mismatches.push(format!("{}: VM error: {e}", fx.name));

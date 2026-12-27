@@ -1,5 +1,6 @@
 use super::*;
 use crate::badc_backend::linker::object::parse_native_elf;
+use crate::badc_codegen::test_targets::{native_target_enabled, test_elf_target};
 use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
 
 use crate::badc_codegen::elf_reloc_types::{
@@ -449,7 +450,7 @@ fn an_absolute_in_a_pie_names_the_constraint_and_the_output_kind() {
 /// per-TU compile-then-link surface is a separate task).
 #[test]
 fn single_unit_link_records_defined_symbols() {
-    let target = Target::LinuxAarch64;
+    let target = test_elf_target();
     let mut opts = NativeOptions::new().with_debug_info(false);
     opts.output_kind = OutputKind::Relocatable;
     let obj = compile_native(
@@ -489,6 +490,7 @@ fn single_unit_link_records_defined_symbols() {
 /// in `pending_imports`. Pins the end-to-end relocatable
 /// path: codegen emits the placeholder + reloc, reader
 /// surfaces the UNDEF symbol, link pass resolves in place.
+#[cfg(badc_aarch64)]
 #[test]
 fn cross_unit_call_resolves_to_defined_symbol() {
     let target = Target::LinuxAarch64;
@@ -580,6 +582,9 @@ fn a_static_pointer_to_a_libc_function_names_the_import() {
         (Target::LinuxX64, "puts"),
         (Target::LinuxAarch64, "puts"),
     ] {
+        if !native_target_enabled(target) {
+            continue;
+        }
         let mut opts = NativeOptions::new().with_debug_info(false);
         opts.output_kind = OutputKind::Relocatable;
         // The unit's `.eh_frame` relocates against its text.
@@ -637,7 +642,7 @@ fn shared_library_data_object_resolves_as_data_import() {
     // `data_exports` set drives this: it marks the site the way a
     // `#pragma binding(data ...)` local's is marked, so the PLT pass
     // skips a call stub for it.
-    let target = Target::LinuxAarch64;
+    let target = test_elf_target();
     let mut opts = NativeOptions::new().with_debug_info(false);
     opts.output_kind = OutputKind::Relocatable;
     let copts = crate::CompileOptions::default().with_no_entry_point(true);
@@ -647,7 +652,7 @@ fn shared_library_data_object_resolves_as_data_import() {
     let names = |n: &str| core::iter::once(alloc::string::String::from(n)).collect();
     let lib = SharedLibrary {
         soname: alloc::string::String::from("libext.so.1"),
-        machine: NativeMachine::Aarch64,
+        machine: obj.machine,
         exports: names("tbl"),
         slot_exports: Default::default(),
         data_exports: names("tbl"),
@@ -685,7 +690,14 @@ fn shared_library_data_object_resolves_as_data_import() {
 #[test]
 fn a_dll_link_reports_a_reference_no_library_supplies() {
     let src = "int host_fn(void);\nint f(void) { return host_fn(); }\n";
-    for target in [Target::LinuxX64, Target::WindowsX64, Target::WindowsAarch64] {
+    for target in [
+        test_elf_target(),
+        Target::WindowsX64,
+        Target::WindowsAarch64,
+    ] {
+        if !native_target_enabled(target) {
+            continue;
+        }
         let mut opts = NativeOptions::new().with_debug_info(false);
         opts.output_kind = OutputKind::Relocatable;
         let copts = crate::CompileOptions::default().with_no_entry_point(true);
@@ -719,6 +731,9 @@ fn shared_library_undefined_data_reference_takes_no_call_stub() {
                    int read_var(void) { return host_var; }\n\
                    int call_fn(void) { return host_fn(); }\n";
     for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        if !native_target_enabled(target) {
+            continue;
+        }
         let mut opts = NativeOptions::new().with_debug_info(false);
         opts.output_kind = OutputKind::Relocatable;
         let copts = crate::CompileOptions::default().with_no_entry_point(true);
@@ -775,7 +790,7 @@ fn shared_library_undefined_data_reference_takes_no_call_stub() {
 
 #[test]
 fn shared_library_export_resolves_undefined_reference() {
-    let target = Target::LinuxAarch64;
+    let target = test_elf_target();
     let mut opts = NativeOptions::new().with_debug_info(false);
     opts.output_kind = OutputKind::Relocatable;
     let copts = crate::CompileOptions::default().with_no_entry_point(true);
@@ -794,7 +809,7 @@ fn shared_library_export_resolves_undefined_reference() {
     // load-time import and records the library as DT_NEEDED.
     let lib = SharedLibrary {
         soname: alloc::string::String::from("libext.so.1"),
-        machine: NativeMachine::Aarch64,
+        machine: caller.machine,
         exports: core::iter::once(alloc::string::String::from("ext_fn")).collect(),
         slot_exports: Default::default(),
         data_exports: alloc::collections::BTreeSet::new(),
@@ -827,6 +842,7 @@ fn shared_library_export_resolves_undefined_reference() {
 /// initializer) links instead of erroring, and the PLT pass turns the
 /// data slot into a
 /// stub-targeting DataAbsReloc so the slot holds a valid pointer.
+#[cfg(badc_aarch64)]
 #[test]
 fn shared_library_function_pointer_in_data_resolves_via_stub() {
     let target = Target::LinuxAarch64;
@@ -896,7 +912,7 @@ fn jump26_reloc_patches_branch_immediate() {
 /// (main, helper, ...) appears in both objects.
 #[test]
 fn duplicate_global_definition_errors() {
-    let target = Target::LinuxAarch64;
+    let target = test_elf_target();
     let mut opts = NativeOptions::new().with_debug_info(false);
     opts.output_kind = OutputKind::Relocatable;
     let a = compile_native("int main(void){return 0;}\n", target, opts.clone());
@@ -915,6 +931,7 @@ fn duplicate_global_definition_errors() {
 /// `puts` import => two trampolines past the original
 /// `.text` payload, each starting with `FF 25` (jmp
 /// qword ptr [rip + disp32]).
+#[cfg(badc_x86_64)]
 #[test]
 fn emit_x86_64_plt_materializes_one_trampoline_per_import() {
     let target = Target::LinuxX64;
@@ -994,6 +1011,7 @@ fn emit_x86_64_plt_materializes_one_trampoline_per_import() {
 
 /// Errors out cleanly on aarch64 -- that path needs an
 /// adrp+ldr+br trampoline, not the x86_64 jmp shape.
+#[cfg(badc_aarch64)]
 #[test]
 fn emit_x86_64_plt_rejects_aarch64() {
     let target = Target::LinuxAarch64;
@@ -1014,6 +1032,7 @@ fn emit_x86_64_plt_rejects_aarch64() {
 /// and verifies one twelve-byte `adrp+ldr+br` trampoline per
 /// unique import. `pending_imports` drains of every
 /// `R_AARCH64_CALL26` reloc; data-ref parks stay.
+#[cfg(badc_aarch64)]
 #[test]
 fn emit_aarch64_plt_materializes_one_trampoline_per_import() {
     let target = Target::LinuxAarch64;
@@ -1084,6 +1103,7 @@ fn emit_aarch64_plt_materializes_one_trampoline_per_import() {
 }
 
 /// Aarch64 emitter rejects x86_64 input.
+#[cfg(badc_x86_64)]
 #[test]
 fn emit_aarch64_plt_rejects_x86_64() {
     let target = Target::LinuxX64;
@@ -1331,13 +1351,13 @@ fn section_map_records_placements_and_common_slots() {
     };
     let mut a = compile_native(
         "int a_data = 1;\nint main(void) { return a_data; }\n",
-        Target::LinuxX64,
+        test_elf_target(),
         opts.clone(),
     );
     a.source = "a.o".to_string();
     let mut b = compile_native_with(
         "int b_data = 2;\nint bfn(void) { return b_data; }\n",
-        Target::LinuxX64,
+        test_elf_target(),
         opts,
         crate::CompileOptions::default().with_no_entry_point(true),
     );
@@ -1809,7 +1829,7 @@ fn code_and_data_bss_references_agree() {
                    long readg(void){ return g[0]; } \
                    int main(void){ return (int)readg() + (gp != 0) \
                    + (lp != 0) + (int)big[0]; }";
-    let obj = compile_native(src, Target::LinuxX64, opts);
+    let obj = compile_native(src, test_elf_target(), opts);
     let merged = link_native_objects(&[obj]).expect("link");
     assert!(merged.bss_size > 0, "the zero global must occupy bss");
 

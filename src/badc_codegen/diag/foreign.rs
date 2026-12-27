@@ -18,16 +18,14 @@ pub fn defined_elsewhere(name: &str) -> bool {
 }
 
 /// The slot of the warning option `name` in the gcc and clang table.
-#[cfg(feature = "zig")]
-pub(crate) fn foreign_warning_slot(name: &str) -> Option<u16> {
+pub fn foreign_warning_slot(name: &str) -> Option<u16> {
     let at = NAMES.binary_search_by(|(n, _)| n.cmp(&name));
     at.ok().map(|i| i as u16)
 }
 
 /// [`foreign_warning_slot`] at compile time, where a name the table does
 /// not hold fails the build.
-#[cfg(feature = "zig")]
-pub(crate) const fn foreign_warning_slot_of(name: &[u8]) -> u16 {
+pub const fn foreign_warning_slot_of(name: &[u8]) -> u16 {
     let (mut lo, mut hi) = (0, NAMES.len());
     while lo < hi {
         let mid = (lo + hi) / 2;
@@ -40,7 +38,6 @@ pub(crate) const fn foreign_warning_slot_of(name: &[u8]) -> u16 {
     panic!("not a gcc or clang warning option")
 }
 
-#[cfg(feature = "zig")]
 const fn compare(a: &[u8], b: &[u8]) -> core::cmp::Ordering {
     let mut i = 0;
     while i < a.len() && i < b.len() {

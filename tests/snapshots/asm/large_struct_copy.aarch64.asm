@@ -55,14 +55,11 @@ Disassembly of section .text:
                	mov	x16, #0xbb8             // =3000
                	dup	v4.4s, w16
                	add	v5.4s, v0.4s, v2.4s
-               	add	x5, x2, x0
-               	str	q5, [x5]
+               	str	q5, [x2, x0]
                	add	v5.4s, v0.4s, v3.4s
-               	add	x5, x3, x0
-               	str	q5, [x5]
+               	str	q5, [x3, x0]
                	add	v5.4s, v0.4s, v4.4s
-               	add	x5, x4, x0
-               	str	q5, [x5]
+               	str	q5, [x4, x0]
                	add	v0.4s, v0.4s, v1.4s
                	add	x0, x0, #0x10
                	cmp	x0, x1

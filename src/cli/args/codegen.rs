@@ -19,13 +19,17 @@ impl Parser {
                 self.target_spec = Some(s["--target=".len()..].to_string());
             }
             #[cfg(feature = "modula2")]
-            "--m2-dialect=iso" => self.front.m2_dialect = badc::m2::Dialect::Iso,
+            "--m2-dialect=iso" => self.m2_dialect = Some(badc::m2::Dialect::Iso),
             #[cfg(feature = "modula2")]
-            "--m2-dialect=pim" => self.front.m2_dialect = badc::m2::Dialect::Pim,
+            "--m2-dialect=pim" => self.m2_dialect = Some(badc::m2::Dialect::Pim),
             #[cfg(feature = "modula2")]
-            "--m2-dialect=gm2-iso" => self.front.m2_dialect = badc::m2::Dialect::Gm2Iso,
+            "--m2-dialect=gm2-iso" => self.m2_dialect = Some(badc::m2::Dialect::Gm2Iso),
             #[cfg(feature = "modula2")]
-            "--m2-dialect=gm2-pim" => self.front.m2_dialect = badc::m2::Dialect::Gm2Pim,
+            "--m2-dialect=gm2-pim" => self.m2_dialect = Some(badc::m2::Dialect::Gm2Pim),
+            #[cfg(feature = "modula2")]
+            "-fextended-opaque" | "-fno-extended-opaque" => {
+                self.front.m2_extended_opaque = arg == "-fextended-opaque";
+            }
             #[cfg(feature = "modula2")]
             s if s.starts_with("--m2-dialect=") => {
                 return Err(ParseError::diag(format!(
@@ -527,7 +531,7 @@ fn sanitize_choices() -> String {
         .map(|c| c.name())
         .collect();
     format!(
-        "\n  checks: {}\n  groups: {}\n  `all` (every check): -fno-sanitize=, -fsanitize-trap=, \
+        "\n  checks: {}\n  Linux AArch64: shadow-call-stack\n  groups: {}\n  `all` (every check): -fno-sanitize=, -fsanitize-trap=, \
          -fno-sanitize-trap=, -fsanitize-recover=, -fno-sanitize-recover=",
         checks.join(", "),
         badc::SanitizerCheck::GROUPS.join(", ")
@@ -542,7 +546,6 @@ const GCC_SANITIZERS: &[&str] = &[
     "kernel-hwaddress",
     "pointer-compare",
     "pointer-subtract",
-    "shadow-call-stack",
     "thread",
     "leak",
     "undefined",
@@ -579,6 +582,7 @@ const GCC_SANITIZERS: &[&str] = &[
 /// so `-fsanitize=all` is refused.
 pub(super) fn sanitize_option(
     s: &mut badc::Sanitize,
+    shadow_call_stack: &mut bool,
     arg: &str,
 ) -> Result<Vec<String>, ParseError> {
     let (flag, list) = arg.split_once('=').unwrap_or((arg, ""));
@@ -586,6 +590,16 @@ pub(super) fn sanitize_option(
     let mut bits = 0;
     let mut absent = Vec::new();
     for name in list.split(',').filter(|n| !n.is_empty()) {
+        // This sanitizer has no reporting checks, so it is separate
+        // from the UBSan groups and their trap and recovery policies.
+        if name == "shadow-call-stack" {
+            match flag {
+                "-fsanitize" => *shadow_call_stack = true,
+                "-fno-sanitize" => *shadow_call_stack = false,
+                _ => {}
+            }
+            continue;
+        }
         match badc::SanitizerCheck::named(name) {
             Some(b) => bits |= b,
             None if GCC_SANITIZERS.contains(&name) => {
@@ -613,7 +627,12 @@ pub(super) fn sanitize_option(
     let some = if list.is_empty() { every } else { bits };
     match flag {
         "-fsanitize" if !list.is_empty() => s.enabled |= bits,
-        "-fno-sanitize" => s.enabled &= !some,
+        "-fno-sanitize" => {
+            s.enabled &= !some;
+            if list.is_empty() || list.split(',').any(|n| n == "all") {
+                *shadow_call_stack = false;
+            }
+        }
         "-fsanitize-trap" | "-fsanitize-undefined-trap-on-error" => s.trap |= some,
         "-fno-sanitize-trap" => s.trap &= !some,
         "-fsanitize-recover" => s.recover |= some,

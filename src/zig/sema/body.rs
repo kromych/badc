@@ -14,8 +14,8 @@ use crate::zig::span::Span;
 use crate::zig::types::*;
 
 use super::comptime_val::*;
-use super::eval::{DeferItem, EvalEnv, LocalSlot};
-use super::{CallPos, DeclBinding, EvalSite, Peer, Sema};
+use super::eval::{DeferItem, EvalEnv, EvalMode, EvalStop, LocalSlot};
+use super::{CallPos, DeclBinding, Peer, ResultLoc, Sema};
 use crate::badc_codegen::bigint::BigInt;
 use crate::badc_codegen::softfloat::F128;
 
@@ -33,6 +33,13 @@ mod payloads;
 mod statements;
 mod switch;
 mod transfer;
+
+/// A checked pointer operand may address mutable comptime storage or
+/// designate an ordinary runtime address, including a mutable global.
+enum PointerOperand {
+    Comptime(TypedComptime, Option<Box<HirExpr>>),
+    Runtime(HirExpr),
+}
 
 #[derive(Debug, Clone)]
 enum LocalEntry {
@@ -63,10 +70,6 @@ struct SwitchArmOperand<'h> {
 /// The most values one `inline` prong is expanded to.
 const MAX_INLINE_PRONG_VALUES: i128 = 1 << 16;
 
-/// A label's break type, when a `break` to it has a value, and the span of
-/// the `break` that gave it.
-type LabelBreaks = (Option<TypeId>, Option<Span>);
-
 /// What a pass over the `break`s to a label makes of each one's operand,
 /// given the operand, if any, and the `break`'s span.
 type BreakOperandFn<'a, 'f> =
@@ -85,51 +88,11 @@ struct Scope {
     is_loop: bool,
     /// Where the scope's `break` operands go.
     break_rl: ResultLoc,
-    /// The peer type of the `break` operands checked so far.
-    break_ty: Option<TypeId>,
-    /// Where the first `break` operand is.
-    break_at: Option<Span>,
-    /// The `break`s that target this scope.
-    breaks: u32,
+    /// Every operand that breaks to this scope, including implicit voids.
+    /// Resolve them together when all the exits are known.
+    breaks: Vec<Peer>,
     /// The `continue`s that target this scope.
     continues: u32,
-}
-
-/// Where a value goes, as AstGen's `ResultInfo.Loc`: an `if`, `switch`,
-/// `catch` or `orelse` passes its own to its branches, and a labeled block
-/// or loop to its `break` operands and `else`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum ResultLoc {
-    /// No result type: the value keeps its type, branches their peer type.
-    None,
-    /// The value coerces to the type.
-    Ty(TypeId),
-    /// `_ =`: the value is discarded, and branches have no peer type.
-    Discard,
-    /// `&`: the value is taken by reference, with the address's result type.
-    Ref(Option<TypeId>),
-    /// A destructuring, with the element result types.
-    Destructure(Vec<Option<TypeId>>),
-}
-
-impl ResultLoc {
-    fn of(t: Option<TypeId>) -> Self {
-        t.map_or(Self::None, Self::Ty)
-    }
-
-    /// The result type the value is analyzed and merged with.
-    fn ty(&self) -> Option<TypeId> {
-        match self {
-            Self::Ty(t) => Some(*t),
-            Self::Ref(t) => *t,
-            _ => None,
-        }
-    }
-
-    /// Whether branch values join element by element.
-    fn elems(&self) -> bool {
-        matches!(self, Self::Destructure(_))
-    }
 }
 
 /// The operand of a `try`, or of a `catch` or `orelse` with its capture
@@ -148,9 +111,7 @@ impl Scope {
             switch_operand: None,
             is_loop: false,
             break_rl: ResultLoc::None,
-            break_ty: None,
-            break_at: None,
-            breaks: 0,
+            breaks: Vec::new(),
             continues: 0,
         }
     }
@@ -164,12 +125,6 @@ pub struct FnAnalyzer<'a> {
     pub ret_ty: TypeId,
     pub locals: Vec<HirLocal>,
     scopes: Vec<Scope>,
-    /// The constant slot of each container-level constant at the root of a
-    /// place under `&`, which lowers to that slot's global.
-    decl_places: BTreeMap<ExprId, u32>,
-    /// The span and value of the last comptime field read, which an
-    /// assignment to it stores to at comptime.
-    comptime_field_read: Option<(Span, TypedComptime)>,
     /// The constant slots of `const` locals that state an alignment.
     aligned_const_slots: BTreeMap<u32, u32>,
     /// The labeled blocks one `break` leaves.
@@ -183,20 +138,21 @@ pub struct FnAnalyzer<'a> {
 struct InlineFrame {
     key: FnTemplateKey,
     comptime_args: bool,
+    pointer_operand: bool,
+    /// The span of a comptime pointer that may not cross a runtime merge.
+    comptime_pointer: Option<Span>,
     label: u32,
     /// Where the call is, in the file of the function analyzed.
     call: Span,
 }
 
 /// The state of the function being analyzed that an inlined body does not
-/// see: its file, container, return type, scopes and expression marks.
+/// see: its file, container, return type, and scopes.
 struct CallerState {
     file: FileId,
     cid: ContainerId,
     ret_ty: TypeId,
     scopes: Vec<Scope>,
-    decl_places: BTreeMap<ExprId, u32>,
-    comptime_field_read: Option<(Span, TypedComptime)>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -220,8 +176,6 @@ pub fn analyze_body_expr(
         ret_ty,
         locals: Vec::new(),
         scopes: vec![Scope::new()],
-        decl_places: BTreeMap::new(),
-        comptime_field_read: None,
         aligned_const_slots: BTreeMap::new(),
         sole_break_labels: BTreeSet::new(),
         inlined: Vec::new(),
@@ -498,6 +452,20 @@ impl<'a> FnAnalyzer<'a> {
         None
     }
 
+    /// A comptime binding may hold a runtime pointer into data that
+    /// has no runtime layout. Project from the original typed value,
+    /// keeping the pointer's ordinary runtime representation elsewhere.
+    fn bound_constant(&self, expr: ExprId) -> Option<TypedComptime> {
+        let ExprKind::Ident(name) = &self.sema.files[self.file.0 as usize].ast.expr(expr).kind
+        else {
+            return None;
+        };
+        match self.lookup_local(name)? {
+            LocalEntry::Comptime(cv) => Some(cv),
+            _ => None,
+        }
+    }
+
     /// A runtime local of type `ty` as the evaluator sees it: its value when the
     /// type has only one.
     fn runtime_value(&self, ty: TypeId) -> TypedComptime {
@@ -508,29 +476,6 @@ impl<'a> FnAnalyzer<'a> {
     /// The bindings a comptime evaluation sees, as [`Self::current_comptime_slots`].
     fn current_comptime_env(&mut self) -> EvalEnv {
         self.current_comptime_slots()
-    }
-
-    /// The comptime value of `@name(args)` when its operands are comptime-known,
-    /// reporting nothing otherwise.
-    fn fold_comptime_builtin(
-        &mut self,
-        name: &str,
-        args: &[ExprId],
-        span: Span,
-    ) -> Option<TypedComptime> {
-        if args.iter().any(|&a| self.expr_references_runtime_local(a)) {
-            return None;
-        }
-        let env = self.current_comptime_env();
-        let cp = self.sema.begin_speculation();
-        let mut frame = super::eval::EvalFrame::new(&env);
-        let site = EvalSite {
-            file: self.file,
-            cid: self.cid,
-            span,
-        };
-        let res = (self.sema).eval_comptime_builtin(site, &mut frame, name, args, None);
-        self.keep_speculation(cp, res)
     }
 
     /// The bindings a comptime evaluation sees: each local by name, and as
@@ -594,46 +539,24 @@ impl<'a> FnAnalyzer<'a> {
         expr: ExprId,
         target_ty: Option<TypeId>,
     ) -> Option<TypedComptime> {
-        Some(self.eval_comptime_live_flow(expr, target_ty)?.0)
+        Some(self.eval_comptime_live_flow(expr, target_ty).ok()?.0)
     }
 
     fn eval_comptime_live_flow(
         &mut self,
         expr: ExprId,
         target_ty: Option<TypeId>,
-    ) -> Option<(TypedComptime, bool)> {
+    ) -> Result<(TypedComptime, bool), EvalStop> {
         let slots = self.current_comptime_slots();
         let tys = (target_ty, Some(self.ret_ty));
-        (self.sema).eval_comptime_with_slots(self.file, self.cid, slots, expr, tys)
-    }
-
-    /// The value of `expr` if comptime-known in this run-time context, silently.
-    fn speculate_comptime(&mut self, expr: ExprId) -> Option<TypedComptime> {
-        let cp = self.sema.begin_speculation();
-        self.sema.comptime_stop = None;
-        let slots = self.current_comptime_slots();
-        let (file, cid, tys) = (self.file, self.cid, (None, Some(self.ret_ty)));
-        let res = (self.sema).comptime_scope(false, |s| {
-            s.eval_comptime_with_slots(file, cid, slots, expr, tys)
-        });
-        self.keep_speculation(cp, res.and_then(|(v, ret)| (!ret).then_some(v)))
-    }
-
-    /// The value of a speculation begun at `cp`, kept when it is fully known,
-    /// reported nothing and wrote no comptime variable, which the analysis
-    /// that follows does; otherwise none, with the speculation undone.
-    fn keep_speculation(
-        &mut self,
-        cp: super::Checkpoint,
-        res: Option<TypedComptime>,
-    ) -> Option<TypedComptime> {
-        let res = res.filter(|cv| {
-            !cv.val.holds_runtime()
-                && !self.sema.reported_since(cp)
-                && !self.sema.heap.speculation_wrote()
-        });
-        self.sema.end_speculation(cp, res.is_some());
-        res
+        (self.sema).eval_comptime_with_slots(
+            self.file,
+            self.cid,
+            slots,
+            expr,
+            tys,
+            EvalMode::COMPTIME,
+        )
     }
 
     /// `a ++ b`, or `a ** repeat`, with an operand known only at run time.
@@ -644,17 +567,16 @@ impl<'a> FnAnalyzer<'a> {
     /// operand is a pointer.
     fn check_runtime_cat(
         &mut self,
-        operands: &[(ExprId, Option<TypedComptime>)],
+        operands: impl IntoIterator<Item = (ExprId, HirExpr, Option<TypedComptime>)>,
         repeat: u64,
         span: Span,
     ) -> HirExpr {
         let mut stmts = Vec::new();
         let mut places = Vec::new();
-        for (e, known) in operands.iter().cloned() {
+        for (e, h, known) in operands {
             let (ty, place) = match known {
                 Some(cv) => (cv.ty, Err(cv)),
                 None => {
-                    let h = self.check_expr(e, None);
                     let ty = h.ty;
                     let tmp = self.alloc_local(String::from("cat"), ty, false, None, span);
                     stmts.push(HirStmt::InitLocal {
@@ -862,64 +784,19 @@ impl<'a> FnAnalyzer<'a> {
         span: Span,
     ) -> Option<(TypedComptime, bool)> {
         let diags = self.sema.reports;
-        self.sema.comptime_stop = None;
         match self.eval_comptime_live_flow(expr, target_ty) {
-            Some((cv, ret)) if matches!(cv.val, ComptimeVal::RuntimeValue) => {
+            Ok((cv, ret)) if matches!(cv.val, ComptimeVal::RuntimeValue) => {
                 self.sema
                     .err(self.file, span, "unable to resolve comptime value");
                 Some((cv, ret))
             }
-            Some(cv) => Some(cv),
-            None => {
+            Ok(cv) => Some(cv),
+            Err(stop) => {
                 if self.sema.reports == diags {
                     let msg = "unable to evaluate comptime expression";
-                    self.sema.err_comptime_failed(self.file, span, msg);
+                    self.sema.err_comptime_failed(self.file, span, msg, stop);
                 }
                 None
-            }
-        }
-    }
-
-    /// The constant at the root of the place `e`, through fields, elements
-    /// and payloads: a container-level constant of a runtime type, or a
-    /// comptime-known value interned as one constant, as Zig interns an
-    /// anonymous value. Its expression and its constant slot.
-    fn const_decl_place_root(&mut self, mut e: ExprId) -> Option<(ExprId, u32)> {
-        let start = e;
-        loop {
-            match self.sema.files[self.file.0 as usize]
-                .ast
-                .expr(e)
-                .kind
-                .clone()
-            {
-                ExprKind::Ident(n) => {
-                    if self.lookup_local(&n).is_some() {
-                        return None;
-                    }
-                    let owner = self.sema.declaring_container(self.cid, &n)?;
-                    return self.decl_slot(owner, &n).map(|s| (e, s));
-                }
-                ExprKind::Field { base, name, .. } => {
-                    let ns = (self.try_eval_comptime(base, None))
-                        .filter(|cv| cv.ty == TypeId::TYPE)
-                        .and_then(|cv| cv.val.as_type())
-                        .and_then(|t| self.sema.types.container_id_of(t));
-                    if let Some(owner) = ns {
-                        self.sema.ensure_container_fields(owner);
-                        return self.decl_slot(owner, &name).map(|s| (e, s));
-                    }
-                    e = base;
-                }
-                ExprKind::Index { base, .. } | ExprKind::UnwrapOptional(base) => e = base,
-                _ if e != start && !self.is_place_syntax(e) => {
-                    let cv = self.try_eval_comptime(e, None)?;
-                    if !self.sema.types.is_aggregate(cv.ty) {
-                        return None;
-                    }
-                    return self.sema.const_slot(&cv).map(|s| (e, s));
-                }
-                _ => return None,
             }
         }
     }
@@ -947,7 +824,7 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
-    /// The global of the container-level constant held in `slot`, as a place.
+    /// The global of the constant held in `slot`, as a place.
     fn decl_place_hir(&mut self, slot: u32, span: Span) -> HirExpr {
         let gid = self.sema.const_slot_global(slot, self.file, span);
         let ty = self.sema.hir_globals[gid.0 as usize].ty;
@@ -1001,61 +878,83 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
-    /// Whether the place `lhs` is in a `comptime var`, reached through a pointer.
-    fn in_comptime_var(&mut self, lhs: ExprId) -> bool {
-        if self.expr_references_runtime_local(lhs) {
-            return false;
+    /// Classify destinations by the storage they reference. Running the
+    /// destination under speculation would discard writes in its indices.
+    fn comptime_var_dest(&self, dest: ExprId) -> bool {
+        let ast = &self.sema.files[self.file.0 as usize].ast;
+        match &ast.expr(dest).kind {
+            ExprKind::UnwrapOptional(base)
+            | ExprKind::Field { base, .. }
+            | ExprKind::Index { base, .. }
+            | ExprKind::Deref(base) => self.comptime_var_dest(*base),
+            ExprKind::Slice { base, .. } => {
+                self.stores_into_comptime_var(*base) || self.comptime_var_dest(*base)
+            }
+            ExprKind::Block { stmts, .. }
+                if let Some(&last) = stmts.last()
+                    && let StmtKind::Expr(e) = ast.stmt(last).kind
+                    && let ExprKind::Break { value: Some(v), .. } = ast.expr(e).kind =>
+            {
+                self.comptime_var_dest(v) && !self.expr_references_runtime_local(dest)
+            }
+            ExprKind::Call { args, .. } => {
+                args.iter().any(|&e| self.comptime_reference(e))
+                    && !self.expr_references_runtime_local(dest)
+            }
+            _ => self.comptime_reference(dest),
         }
-        let slots = self.current_comptime_slots();
-        let cp = self.sema.begin_speculation();
-        let addr = (self.sema).eval_comptime_addr_of(self.file, self.cid, slots, lhs);
-        self.sema.end_speculation(cp, false);
-        let heap = &self.sema.heap;
-        addr.is_some_and(|a| {
-            matches!(a.val, ComptimeVal::Ptr(ComptimePtr::Slot { slot, .. }) if !heap.is_const(slot))
+    }
+
+    fn check_pointer_operand(&mut self, expr: ExprId) -> Option<PointerOperand> {
+        if !self.comptime_var_dest(expr) {
+            return Some(PointerOperand::Runtime(self.check_expr(expr, None)));
+        }
+        // Passing a comptime pointer to a function does not force that
+        // function to return the same pointer. Inspect the actual value.
+        let span = self.expr_span(expr);
+        let (cv, checked) = if let ExprKind::Call {
+            callee,
+            args,
+            lparen,
+        } = self.sema.files[self.file.0 as usize]
+            .ast
+            .expr(expr)
+            .kind
+            .clone()
+        {
+            // An inline call can address comptime storage and still perform
+            // runtime operations. Keep the checked call and its effects.
+            let inline = self.sema.call_inline.get(&(self.file, expr)).copied();
+            let pos = CallPos {
+                span,
+                lparen,
+                inline,
+                pointer_operand: true,
+            };
+            let h = self.check_call(callee, &args, None, pos);
+            let Some(v) = self.known_operand(&h) else {
+                return Some(PointerOperand::Runtime(h));
+            };
+            (v, Some(h))
+        } else {
+            (self.eval_comptime_checked(expr, None, span)?, None)
+        };
+        let storage = match &cv.val {
+            ComptimeVal::Ptr(ComptimePtr::Slot { slot, .. })
+            | ComptimeVal::Slice {
+                ptr: ComptimePtr::Slot { slot, .. },
+                ..
+            } => !self.sema.heap.is_const(*slot),
+            _ => false,
+        };
+        Some(if storage {
+            PointerOperand::Comptime(cv, checked.map(Box::new))
+        } else {
+            PointerOperand::Runtime(checked.unwrap_or_else(|| self.comptime_to_hir(cv, None, span)))
         })
     }
 
-    /// The value of `dest` when it points into a `comptime var`.
-    fn comptime_var_dest(&mut self, dest: ExprId) -> Option<TypedComptime> {
-        if self.expr_references_runtime_local(dest) {
-            return None;
-        }
-        let cp = self.sema.begin_speculation();
-        let v = self.eval_comptime_live(dest, None);
-        self.sema.end_speculation(cp, false);
-        let v = v?;
-        let heap = &self.sema.heap;
-        let slot_ptr =
-            |p: &ComptimePtr| matches!(p, ComptimePtr::Slot { slot, .. } if !heap.is_const(*slot));
-        match &v.val {
-            ComptimeVal::Ptr(p) | ComptimeVal::Slice { ptr: p, .. } if slot_ptr(p) => Some(v),
-            _ => None,
-        }
-    }
-
-    /// Try to evaluate `expr` purely at comptime without recording errors if it uses runtime locals.
-    fn try_eval_comptime(
-        &mut self,
-        expr: ExprId,
-        target_ty: Option<TypeId>,
-    ) -> Option<TypedComptime> {
-        if self.expr_references_runtime_local(expr) {
-            return None;
-        }
-        let env = self.current_comptime_env();
-        let cp = self.sema.begin_speculation();
-        let (file, cid) = (self.file, self.cid);
-        let res = (self.sema).comptime_scope(false, |s| {
-            s.eval_comptime_with_slots(file, cid, env, expr, (target_ty, None))
-        });
-        let res = res.and_then(|(v, ret)| (!ret).then_some(v));
-        // A speculative evaluation that reports anything, or whose value has a
-        // run-time part, leaves the expression to runtime analysis.
-        self.keep_speculation(cp, res)
-    }
-
-    fn expr_references_runtime_local(&mut self, expr_id: ExprId) -> bool {
+    fn expr_references_runtime_local(&self, expr_id: ExprId) -> bool {
         let expr = self.sema.files[self.file.0 as usize]
             .ast
             .expr(expr_id)
@@ -1104,31 +1003,6 @@ impl<'a> FnAnalyzer<'a> {
             | ExprKind::UnwrapOptional(operand)
             | ExprKind::Try(operand)
             | ExprKind::Field { base: operand, .. } => self.expr_references_runtime_local(*operand),
-            // An operand known at comptime to decide `and` or `or` decides it
-            // alone. The left one short-circuits; the right one drops the left
-            // from a folded result, which must then have no effects.
-            ExprKind::Binary {
-                op: op @ (BinaryOp::And | BinaryOp::Or),
-                lhs,
-                rhs,
-            } => {
-                let decides = *op == BinaryOp::Or;
-                let (l, r) = (*lhs, *rhs);
-                let decided = |s: &mut Self, e: ExprId| {
-                    !s.expr_references_runtime_local(e)
-                        && s.try_eval_comptime(e, Some(TypeId::BOOL))
-                            .is_some_and(|v| v.val.as_bool() == Some(decides))
-                };
-                match (
-                    self.expr_references_runtime_local(l),
-                    self.expr_references_runtime_local(r),
-                ) {
-                    (false, false) => false,
-                    (false, true) => !decided(self, l),
-                    (true, false) => self.has_effects(l) || !decided(self, r),
-                    (true, true) => true,
-                }
-            }
             ExprKind::Binary { lhs, rhs, .. } | ExprKind::Catch { lhs, rhs, .. } => {
                 self.expr_references_runtime_local(*lhs) || self.expr_references_runtime_local(*rhs)
             }
@@ -1159,49 +1033,23 @@ impl<'a> FnAnalyzer<'a> {
                     self.expr_references_runtime_local(*value)
                 }
             }),
-            // A comptime-known condition or operand selects one branch: only a
-            // run-time local in that one stops the evaluation.
+            // Only checking an expression decides which branches are live.
+            // A dependency walk must never evaluate the condition itself.
             ExprKind::If {
                 cond,
                 then_expr,
                 else_expr,
                 ..
             } => {
-                if self.expr_references_runtime_local(*cond) {
-                    return true;
-                }
-                match self
-                    .try_eval_comptime(*cond, None)
-                    .and_then(|c| c.val.as_bool())
-                {
-                    Some(true) => self.expr_references_runtime_local(*then_expr),
-                    Some(false) => else_expr.is_some_and(|e| self.expr_references_runtime_local(e)),
-                    None => {
-                        self.expr_references_runtime_local(*then_expr)
-                            || else_expr.is_some_and(|e| self.expr_references_runtime_local(e))
-                    }
-                }
+                self.expr_references_runtime_local(*cond)
+                    || self.expr_references_runtime_local(*then_expr)
+                    || else_expr.is_some_and(|e| self.expr_references_runtime_local(e))
             }
-            ExprKind::Switch {
-                label,
-                cond,
-                prongs,
-            } => {
-                if self.expr_references_runtime_local(*cond) {
-                    return true;
-                }
-                let taken = match label {
-                    None => self
-                        .try_eval_comptime(*cond, None)
-                        .and_then(|cv| self.comptime_prong(&cv, prongs)),
-                    Some(_) => None,
-                };
-                match taken {
-                    Some(i) => self.expr_references_runtime_local(prongs[i].body),
-                    None => prongs
+            ExprKind::Switch { cond, prongs, .. } => {
+                self.expr_references_runtime_local(*cond)
+                    || prongs
                         .iter()
-                        .any(|p| self.expr_references_runtime_local(p.body)),
-                }
+                        .any(|p| self.expr_references_runtime_local(p.body))
             }
             ExprKind::Block { stmts, .. } => stmts
                 .iter()
@@ -1218,50 +1066,7 @@ impl<'a> FnAnalyzer<'a> {
 
     /// [`Self::expr_references_runtime_local`] for a statement of a block: a
     /// run-time `var` the block declares makes its value run-time too.
-    /// Whether `e` can have run-time effects: it holds a call or a block.
-    fn has_effects(&self, e: ExprId) -> bool {
-        self.sema.files[self.file.0 as usize].ast.any_expr(e, |k| {
-            matches!(
-                k,
-                ExprKind::Call { .. }
-                    | ExprKind::BuiltinCall { .. }
-                    | ExprKind::Block { .. }
-                    | ExprKind::Asm(_)
-            )
-        })
-    }
-
-    /// The prong of `prongs` a switch on the comptime-known `cv` takes: the
-    /// first whose case matches, else the `else` prong.
-    fn comptime_prong(&mut self, cv: &TypedComptime, prongs: &[SwitchProng]) -> Option<usize> {
-        let env = self.current_comptime_env();
-        let case_target = match self.sema.types.get(cv.ty) {
-            TypeKind::Union(u) if !self.sema.types.is_packed(cv.ty) => u.tag_ty,
-            TypeKind::ErrorSet(_) => Some(TypeId::ANYERROR),
-            _ => Some(cv.ty),
-        };
-        let (file, cid) = (self.file, self.cid);
-        let matches = |s: &mut Self, case: &SwitchCase, span: Span| match case {
-            SwitchCase::Single(ce) => {
-                (s.sema.eval_comptime_expr(file, cid, &env, *ce, case_target))
-                    .is_some_and(|ccv| s.sema.comptime_eq(cv, &ccv))
-            }
-            SwitchCase::Range(..) => {
-                let ranges = s.switch_case_ranges(case, span, cv.ty, &env);
-                switch_value(&s.sema.types, &cv.val, cv.ty)
-                    .is_some_and(|v| ranges.iter().any(|(lo, hi)| *lo <= v && v <= *hi))
-            }
-            SwitchCase::Unnamed => s.sema.types.is_unnamed_enum_value(cv.ty, &cv.val),
-        };
-        for (i, p) in prongs.iter().enumerate() {
-            if !p.is_else && p.cases.iter().any(|c| matches(self, c, p.span)) {
-                return Some(i);
-            }
-        }
-        prongs.iter().position(|p| p.is_else)
-    }
-
-    fn stmt_references_runtime_local(&mut self, st: StmtId) -> bool {
+    fn stmt_references_runtime_local(&self, st: StmtId) -> bool {
         match &self.sema.files[self.file.0 as usize]
             .ast
             .stmt(st)
@@ -1366,55 +1171,28 @@ impl<'a> FnAnalyzer<'a> {
         matches!(self.sema.types.get(ty), TypeKind::Struct(s) if s.fields.iter().any(|f| f.is_comptime))
     }
 
-    /// `&x` of a local constant whose value is comptime-known: the value in
-    /// constant data, which outlives the frame, as Zig places a comptime
-    /// value whose address is taken.
-    fn known_const_addr(&mut self, operand: ExprId, span: Span) -> Option<HirExpr> {
-        let ExprKind::Ident(name) = &self.sema.files[self.file.0 as usize].ast.expr(operand).kind
-        else {
-            return None;
-        };
-        let (ty, cv, align, ptr_ty) = match self.lookup_local(name)? {
+    /// An address into a known immutable local uses the same storage as
+    /// `&local` itself, including when the local states an alignment.
+    fn known_local_slot(&mut self, name: &str) -> Option<u32> {
+        match self.lookup_local(name)? {
             LocalEntry::Runtime {
                 id,
-                ty,
                 comptime_val: Some(cv),
+                ..
             } => {
                 let local = &self.locals[id.0 as usize];
                 if local.is_var || local.is_param {
                     return None;
                 }
-                let align = local.align.unwrap_or(1);
-                let place = HirExpr {
-                    kind: HirExprKind::Local(id),
-                    ty,
-                    span,
-                };
-                (ty, cv, align, self.place_ptr_ty(&place, ty, true))
+                if local.align.is_some() {
+                    self.aligned_const_slot(id, &cv)
+                } else {
+                    self.sema.const_slot(&cv)
+                }
             }
-            LocalEntry::Comptime(cv)
-                if !self.sema.comptime_only(cv.ty)
-                    && !cv.val.refs_comptime_var(&self.sema.heap) =>
-            {
-                let ptr_ty = self.sema.types.intern_one_ptr(cv.ty, true);
-                (cv.ty, cv, 1, ptr_ty)
-            }
-            _ => return None,
-        };
-        if matches!(cv.val, ComptimeVal::RuntimeValue) {
-            return None;
+            LocalEntry::Comptime(cv) => self.sema.const_slot(&cv),
+            _ => None,
         }
-        let align = self.sema.align_of(ty).max(align) as usize;
-        let (bytes, relocs) = self.sema.serialize_value(ty, &cv.val, self.file, span);
-        Some(HirExpr {
-            kind: HirExprKind::ConstData {
-                bytes,
-                align,
-                relocs,
-            },
-            ty: ptr_ty,
-            span,
-        })
     }
 
     fn lvalue_root_is_runtime_local(&self, expr_id: ExprId) -> bool {
@@ -1459,20 +1237,32 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
+    /// A result type fixes the merge at runtime. Otherwise a later peer
+    /// can change how earlier values join, so keep all their original types.
+    fn merge_peers(&mut self, rl: &ResultLoc, at: Span, mut peers: Vec<Peer>) -> Option<TypeId> {
+        if let Some(t) = rl.ty() {
+            if !self.sema.comptime_only(t) {
+                return Some(t);
+            }
+            peers.insert(0, (t, None));
+        }
+        (!peers.is_empty()).then(|| self.sema.peer_types_in(self.file, at, &peers, rl.elems()))
+    }
+
     /// The peer type of `a` and `b`, reported as incompatible at `at`.
     fn peer(&mut self, at: Span, a: Peer, b: Peer) -> TypeId {
         self.sema.peer_type_at(self.file, at, a, b)
     }
 
-    /// The operand `h` of `e` beside an operand of type `other`: a
+    /// The operand `h` beside an operand of type `other`: a
     /// comptime-known integer takes a float's type whatever its width, as
     /// Zig's `fixed_float` peer strategy admits it.
-    fn known_int_operand(&mut self, h: HirExpr, e: ExprId, other: TypeId) -> HirExpr {
+    fn known_int_operand(&mut self, h: HirExpr, other: TypeId) -> HirExpr {
         let t = &self.sema.types;
-        if !t.is_int(h.ty) || !t.is_float(other) || self.try_eval_comptime(e, None).is_none() {
+        if !t.is_int(h.ty) || !t.is_float(other) || self.constant_operand(&h).is_none() {
             return h;
         }
-        self.coerce_value(e, h, other)
+        self.coerce_hir(h, other)
     }
 
     /// The literal `v` of the float type `ty`, rounded to its precision.
@@ -1502,10 +1292,6 @@ impl<'a> FnAnalyzer<'a> {
         {
             let span = self.sema.files[self.file.0 as usize].ast.expr(expr_id).span;
             return self.check_unary(UnaryOp::AddrOf, expr_id, *t, span);
-        }
-        if let Some(slot) = self.decl_places.remove(&expr_id) {
-            let span = self.sema.files[self.file.0 as usize].ast.expr(expr_id).span;
-            return self.decl_place_hir(slot, span);
         }
         match rl {
             ResultLoc::Destructure(tys) if !passes => self.check_destructured(expr_id, tys),
@@ -1579,16 +1365,16 @@ impl<'a> FnAnalyzer<'a> {
             }
             _ => self.check_expr_kind(value, &ResultLoc::None),
         };
-        self.destructure_elems(value, h, tys)
+        self.destructure_elems(h, tys)
     }
 
     fn check_expr_kind(&mut self, expr_id: ExprId, rl: &ResultLoc) -> HirExpr {
-        let target_ty = rl.ty();
         let expr = self.sema.files[self.file.0 as usize]
             .ast
             .expr(expr_id)
             .clone();
-        let span = expr.span;
+        let target_ty = rl.operand_ty(&expr.kind);
+        let span = expr.diagnostic_span();
         // A load through a pointer into a `comptime var` is at comptime.
         if self.through_comptime_var_ptr(expr_id)
             && let Some(cv) = self.eval_comptime_live(expr_id, target_ty)
@@ -1683,7 +1469,7 @@ impl<'a> FnAnalyzer<'a> {
                     span,
                 };
                 match target_ty {
-                    Some(tt) => self.coerce_value(expr_id, raw, tt),
+                    Some(tt) => self.coerce_hir(raw, tt),
                     None => raw,
                 }
             }
@@ -1707,6 +1493,20 @@ impl<'a> FnAnalyzer<'a> {
                             ty,
                             span,
                         },
+                        // Keep a representable aggregate in its constant slot like
+                        // a const local. Serializing an inline capture here loses
+                        // its field values before a method can inspect them.
+                        LocalEntry::Comptime(cv)
+                            if matches!(
+                                cv.val,
+                                ComptimeVal::Struct(_)
+                                    | ComptimeVal::Union { .. }
+                                    | ComptimeVal::Array(_)
+                            ) && let Some(h) =
+                                self.const_global_expr(&cv, None, target_ty, span) =>
+                        {
+                            h
+                        }
                         LocalEntry::Comptime(cv) => self.comptime_to_hir(cv, target_ty, span),
                         LocalEntry::ComptimeVar { slot, ty } => {
                             let val = self
@@ -1745,7 +1545,7 @@ impl<'a> FnAnalyzer<'a> {
             }
             ExprKind::Suspend(_) => self.void_expr(span),
             ExprKind::Unary { op, operand } => self.check_unary(op, operand, target_ty, span),
-            ExprKind::Binary { op, lhs, rhs } => self.check_binary(op, lhs, rhs, rl, span),
+            ExprKind::Binary { op, lhs, rhs, .. } => self.check_binary(op, lhs, rhs, rl, span),
             ExprKind::Try(inner) => self.check_try(inner, target_ty, span),
             ExprKind::Catch { lhs, capture, rhs } => self.check_catch(
                 lhs,
@@ -1761,7 +1561,7 @@ impl<'a> FnAnalyzer<'a> {
             } => self.check_field(base, (&name, name_at), target_ty, span),
             ExprKind::Deref(base) => {
                 let b = self.check_expr(base, None);
-                let b = self.slice_array_pointer(base, b);
+                let b = self.slice_array_pointer(b);
                 let child = match self.sema.types.get(b.ty).clone() {
                     TypeKind::Pointer(p) if matches!(p.size, PtrSize::One | PtrSize::C) => p.child,
                     TypeKind::Void | TypeKind::NoReturn | TypeKind::Generic => b.ty,
@@ -1784,7 +1584,11 @@ impl<'a> FnAnalyzer<'a> {
                 // `analyzeLoad`; one of a comptime-only type is comptime-known.
                 self.sema.ensure_type_laid_out(child);
                 if child != b.ty && self.sema.comptime_only(child) {
-                    if let Some(cv) = self.try_eval_comptime(expr_id, None) {
+                    if let Some(v) = self.constant_pointee(&b, child).or_else(|| {
+                        let cv = self.bound_constant(base)?;
+                        self.sema.read_comptime_ptr(&cv.val, child)
+                    }) {
+                        let cv = TypedComptime::new(child, v);
                         return self.comptime_to_hir(cv, None, span);
                     }
                     let (cn, pn) = (
@@ -1803,141 +1607,12 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
             ExprKind::UnwrapOptional(base) => {
-                // A payload of a comptime-only type has no run-time value: a
-                // comptime-known optional decides the unwrap, as Zig's
-                // `zirOptionalPayload`.
-                if let Some(cv) = self.try_eval_comptime(base, None)
-                    && let TypeKind::Optional(payload) = *self.sema.types.get(cv.ty)
-                    && self.sema.comptime_only(payload)
-                {
-                    match cv.val {
-                        ComptimeVal::Optional(Some(v)) => {
-                            let v = TypedComptime::new(payload, *v);
-                            return self.comptime_to_hir(v, target_ty, span);
-                        }
-                        ComptimeVal::Optional(None) => {
-                            return HirExpr {
-                                kind: HirExprKind::FailedCheck(PanicFn::UnwrapNull),
-                                ty: TypeId::NORETURN,
-                                span,
-                            };
-                        }
-                        _ => {}
-                    }
-                }
                 let b = self.check_expr(base, None);
-                let inner_ty = match self.sema.types.get(b.ty) {
-                    TypeKind::Optional(c) => *c,
-                    _ => return b,
-                };
-                HirExpr {
-                    kind: HirExprKind::OptionalUnwrap {
-                        base: Box::new(b),
-                        checked: true,
-                    },
-                    ty: inner_ty,
-                    span,
-                }
+                self.optional_payload(b, target_ty, span)
             }
-            ExprKind::Index { base, index } => {
-                let mut b = self.check_expr(base, None);
-                // A single-item pointer to a tuple or a vector indexes its pointee.
-                let mut through_ptr = false;
-                if let TypeKind::Pointer(p) = self.sema.types.get(b.ty).clone()
-                    && p.size == PtrSize::One
-                {
-                    self.sema.ensure_type_laid_out(p.child);
-                    if matches!(self.sema.types.get(p.child), TypeKind::Struct(s) if s.is_tuple)
-                        || matches!(self.sema.types.get(p.child), TypeKind::Vector(_))
-                    {
-                        let kind = HirExprKind::Deref(Box::new(b));
-                        b = HirExpr {
-                            kind,
-                            ty: p.child,
-                            span,
-                        };
-                        through_ptr = true;
-                    }
-                }
-                self.sema.ensure_fields(b.ty);
-                // A tuple's fields have their own types and comptime fields have no
-                // storage, so its index is a comptime-known field number.
-                if let TypeKind::Struct(s) = self.sema.types.get(b.ty).clone()
-                    && s.is_tuple
-                {
-                    let len = s.fields.len();
-                    let Some(cv) = self.try_eval_comptime(index, Some(TypeId::USIZE)) else {
-                        self.sema.err(
-                            self.file,
-                            span,
-                            "a tuple index must be a comptime-known integer",
-                        );
-                        return self.void_expr(span);
-                    };
-                    let Some(i) = self
-                        .sema
-                        .checked_usize(self.file, index, cv)
-                        .and_then(|v| v.as_usize())
-                    else {
-                        return self.void_expr(span);
-                    };
-                    if i < len {
-                        return self.struct_field_read(b, &s, i, span);
-                    }
-                    self.sema.err(
-                        self.file,
-                        span,
-                        format!("index {i} outside tuple of length {len}"),
-                    );
-                    return self.void_expr(span);
-                }
-                let idx_raw = self.check_expr(index, Some(TypeId::USIZE));
-                let mut idx = self.coerce_value(index, idx_raw, TypeId::USIZE);
-                // A comptime-known lane index is the constant that addresses
-                // the lane as a place.
-                if matches!(self.sema.types.get(b.ty), TypeKind::Vector(_))
-                    && !matches!(idx.kind, HirExprKind::Int(_))
-                    && let Some(k) = self
-                        .try_eval_comptime(index, Some(TypeId::USIZE))
-                        .and_then(|cv| cv.val.as_int())
-                {
-                    idx.kind = HirExprKind::Int(k);
-                }
-                // Zig's `elemVal` reads a lane through a pointer by its address.
-                if through_ptr {
-                    self.check_lane_index(b.ty, &idx);
-                }
-                let elem_ty = match self.sema.types.get(b.ty).clone() {
-                    TypeKind::Array(a) => a.child,
-                    TypeKind::Vector(v) => v.child,
-                    TypeKind::Pointer(p) => match self.sema.types.get(p.child) {
-                        TypeKind::Array(a) if p.size == PtrSize::One => a.child,
-                        _ => p.child,
-                    },
-                    _ => {
-                        if b.ty != TypeId::VOID {
-                            let name = self.sema.types.type_name(b.ty);
-                            let msg = format!("type `{name}` does not support indexing");
-                            self.sema.err(self.file, span, msg);
-                        }
-                        return self.void_expr(span);
-                    }
-                };
-                // An element of a comptime-only type is comptime-known, as Zig's
-                // `elemVal`, which rejects a runtime index.
-                if self.sema.comptime_only(elem_ty) {
-                    if let Some(cv) = self.try_eval_comptime(expr_id, None) {
-                        return self.comptime_to_hir(cv, None, span);
-                    }
-                    let tn = self.sema.types.type_name(b.ty);
-                    let msg = format!(
-                        "values of type `{tn}` must be comptime-known, but index value is runtime-known"
-                    );
-                    self.sema.err(self.file, span, msg);
-                    return self.void_expr(span);
-                }
-                self.elem_hir(b, idx, elem_ty, span)
-            }
+            ExprKind::Index { base, index } => self
+                .check_index(base, index, span, access::Access::Value)
+                .read(self, None, span),
             ExprKind::Slice {
                 base,
                 start,
@@ -1954,6 +1629,7 @@ impl<'a> FnAnalyzer<'a> {
                     span,
                     lparen,
                     inline,
+                    pointer_operand: false,
                 };
                 self.check_call(callee, &args, target_ty, pos)
             }
@@ -2055,6 +1731,43 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
+    fn optional_payload(&mut self, b: HirExpr, target_ty: Option<TypeId>, span: Span) -> HirExpr {
+        // A payload of a comptime-only type has no run-time value: a
+        // comptime-known optional decides the unwrap, as Zig's
+        // `zirOptionalPayload`.
+        if let TypeKind::Optional(payload) = *self.sema.types.get(b.ty)
+            && self.sema.comptime_only(payload)
+            && let Some(cv) = self.constant_operand(&b)
+        {
+            match cv.val {
+                ComptimeVal::Optional(Some(v)) => {
+                    let v = TypedComptime::new(payload, *v);
+                    return self.comptime_to_hir(v, target_ty, span);
+                }
+                ComptimeVal::Optional(None) => {
+                    return HirExpr {
+                        kind: HirExprKind::FailedCheck(PanicFn::UnwrapNull),
+                        ty: TypeId::NORETURN,
+                        span,
+                    };
+                }
+                _ => {}
+            }
+        }
+        let inner_ty = match self.sema.types.get(b.ty) {
+            TypeKind::Optional(c) => *c,
+            _ => return b,
+        };
+        HirExpr {
+            kind: HirExprKind::OptionalUnwrap {
+                base: Box::new(b),
+                checked: true,
+            },
+            ty: inner_ty,
+            span,
+        }
+    }
+
     fn check_unary(
         &mut self,
         op: UnaryOp,
@@ -2063,50 +1776,10 @@ impl<'a> FnAnalyzer<'a> {
         span: Span,
     ) -> HirExpr {
         if op == UnaryOp::AddrOf {
-            // `&func` is the function's address.
-            match self.try_eval_comptime(operand, None) {
-                Some(TypedComptime {
-                    val: ComptimeVal::FnTemplate(key),
-                    ..
-                }) => {
-                    if let Some(fid) = self.sema.instantiate_concrete(&key, self.site(span)) {
-                        let ptr_ty = self.sema.fn_ptr_type(fid);
-                        return HirExpr {
-                            kind: HirExprKind::FnAddr(fid),
-                            ty: ptr_ty,
-                            span,
-                        };
-                    }
-                }
-                Some(TypedComptime {
-                    val: ComptimeVal::ExternFn(eid),
-                    ty,
-                }) => {
-                    return HirExpr {
-                        kind: HirExprKind::ExternFnAddr(eid),
-                        ty: self.sema.extern_fn_ptr_type(eid, ty),
-                        span,
-                    };
-                }
-                _ => {}
-            }
             if self.passes_result(operand, &ResultLoc::Ref(None)) {
                 return self.check_expr_rl(operand, &ResultLoc::Ref(target_ty));
             }
-            let inner_target = self.sema.ref_operand_ty(self.file, operand, target_ty);
-            // In Zig, `&rvalue` of a comptime-known non-lvalue (e.g. `&.{ .drain = ... }`,
-            // `&[_]u8{1, 2}`) has static lifetime and lives in static constant data.
-            if !self.is_place_syntax(operand)
-                && let Some(cv) = self.try_eval_comptime(operand, inner_target)
-                && !matches!(cv.val, ComptimeVal::RuntimeValue)
-            {
-                let to = self.sema.ref_value_ty(target_ty, cv.ty).or(inner_target);
-                return self.const_data_addr(cv, to, span);
-            }
             if let Some(h) = self.check_addr_of_unwrap(operand, span) {
-                return h;
-            }
-            if let Some(h) = self.known_const_addr(operand, span) {
                 return h;
             }
             // The address of a part of a `comptime var` is comptime-known.
@@ -2117,36 +1790,51 @@ impl<'a> FnAnalyzer<'a> {
                     return self.comptime_to_hir(cv, None, span);
                 }
             }
-            // A comptime-only value has no run-time place.
-            if let Some(cv) = self.try_eval_comptime(operand, inner_target)
-                && !matches!(cv.val, ComptimeVal::RuntimeValue)
-                && self.sema.comptime_only(cv.ty)
-            {
-                return self.const_data_addr(cv, inner_target, span);
-            }
-            // A container-level constant is one object, as Zig's `decl_ref`:
-            // its places are in the global its comptime address lowers to.
-            let decl_root = self.const_decl_place_root(operand);
-            let inner = match decl_root {
-                Some((root, slot)) if root == operand => self.decl_place_hir(slot, span),
-                root => {
-                    if let Some((root, slot)) = root {
-                        self.decl_places.insert(root, slot);
+            let inner_target = self.sema.ref_operand_ty(self.file, operand, target_ty);
+            let inner = self.check_place_expr(operand, inner_target);
+            // A function body, unlike a function pointer variable, takes
+            // the address of its code.
+            if matches!(self.sema.types.get(inner.ty), TypeKind::Fn(_)) {
+                let ty = match inner.kind {
+                    HirExprKind::FnAddr(fid) => Some(self.sema.fn_ptr_type(fid)),
+                    HirExprKind::ExternFnAddr(id) => {
+                        Some(self.sema.extern_fn_ptr_type(id, inner.ty))
                     }
-                    let inner = self.check_place_expr(operand, inner_target);
-                    if let Some((root, _)) = root {
-                        self.decl_places.remove(&root);
-                    }
-                    inner
+                    _ => None,
+                };
+                if let Some(ty) = ty {
+                    return HirExpr { ty, ..inner };
                 }
-            };
+            }
+            if matches!(
+                inner.kind,
+                HirExprKind::Cast {
+                    kind: HirCastKind::PtrFromInt,
+                    ..
+                }
+            ) && let Some(cv) = self.initializer_value(&inner)
+            {
+                let value = self.const_data_addr(cv, inner_target, span);
+                return after_effects(inner, value);
+            }
+            // A comptime-known temporary has static lifetime. Preserve
+            // any effects of computing it before taking its address.
+            if (!self.is_place_syntax(operand) || self.sema.comptime_only(inner.ty))
+                && let Some(cv) = self
+                    .bound_constant(operand)
+                    .or_else(|| self.known_operand(&inner))
+            {
+                let to = self.sema.ref_value_ty(target_ty, cv.ty).or(inner_target);
+                let value = self.const_data_addr(cv, to, span);
+                return Self::after_operand(inner, value);
+            }
             // A branch that does not complete yields no place.
             if inner.ty == TypeId::NORETURN {
                 return inner;
             }
             // A value that is not a place takes the pointer's child type.
             let inner = match self.sema.ref_value_ty(target_ty, inner.ty) {
-                Some(t) if !self.is_place_syntax(operand) => self.coerce_value(operand, inner, t),
+                Some(t) if !self.is_place_syntax(operand) => self.coerce_hir(inner, t),
                 _ => inner,
             };
             let child_ty = inner.ty;
@@ -2167,74 +1855,37 @@ impl<'a> FnAnalyzer<'a> {
                 None => self.void_expr(span),
             };
         }
-        // A comptime-known `comptime_int` negates exactly: its run-time form
-        // past i128::MAX is a `u128`.
-        if matches!(op, UnaryOp::Neg | UnaryOp::NegWrap)
-            && let Some(cv) = self.try_eval_comptime(operand, None)
-            && cv.ty == TypeId::COMPTIME_INT
-            && let Some(v) = int_value(&self.sema.types, &cv.val, cv.ty)
-        {
-            let neg = ComptimeVal::from_big(v.neg());
-            return self.comptime_to_hir(TypedComptime::new(TypeId::COMPTIME_INT, neg), None, span);
-        }
         // The operand has no result type, as AstGen evaluates it.
         let inner = self.check_expr(operand, None);
+        // An inline call can produce a known operand after runtime effects.
+        // Fold its result and retain those effects exactly once.
+        let value = self
+            .known_operand(&inner)
+            .unwrap_or_else(|| TypedComptime::new(inner.ty, ComptimeVal::RuntimeValue));
+        let diags = self.sema.reports;
+        let rty = match self.sema.eval_unary_val(self.file, span, op, value) {
+            super::eval::EvalFlow::Value(v) if matches!(v.val, ComptimeVal::RuntimeValue) => v.ty,
+            super::eval::EvalFlow::Value(v) => {
+                return Self::after_operand(inner, self.folded_operand(v, span));
+            }
+            _ => {
+                if self.sema.reports == diags {
+                    let name = self.sema.types.type_name(inner.ty);
+                    self.sema.err(
+                        self.file,
+                        span,
+                        format!("invalid unary operand of type `{name}`"),
+                    );
+                }
+                return self.void_expr(span);
+            }
+        };
         let hop = match op {
             UnaryOp::Not => HirUnaryOp::Not,
             UnaryOp::Neg => HirUnaryOp::Neg,
             UnaryOp::NegWrap => HirUnaryOp::NegWrap,
             UnaryOp::BitNot => HirUnaryOp::BitNot,
             UnaryOp::AddrOf => unreachable!(),
-        };
-        // Fold literal unary negation/not directly so comptime_int/comptime_float
-        // literals keep their exact constant value during coercion.
-        match (hop, &inner.kind) {
-            (
-                HirUnaryOp::Neg | HirUnaryOp::NegWrap,
-                HirExprKind::Int(_) | HirExprKind::WideInt(_),
-            ) => {
-                let v = literal_val(&inner.kind)
-                    .and_then(|v| int_value(&self.sema.types, &v, inner.ty))
-                    .unwrap_or_else(|| BigInt::from_i128(0));
-                let wrap = hop == HirUnaryOp::NegWrap;
-                let Some(r) = int_of_type(&self.sema.types, &v.neg(), inner.ty, wrap) else {
-                    self.sema.int_overflow(self.file, span, inner.ty, &v.neg());
-                    return HirExpr {
-                        kind: HirExprKind::Int(0),
-                        ty: inner.ty,
-                        span,
-                    };
-                };
-                return self.comptime_to_hir(TypedComptime::new(inner.ty, r), None, span);
-            }
-            (HirUnaryOp::Neg | HirUnaryOp::NegWrap, HirExprKind::Float(v)) => {
-                return HirExpr {
-                    kind: HirExprKind::Float(-*v),
-                    ty: inner.ty,
-                    span,
-                };
-            }
-            (HirUnaryOp::BitNot, HirExprKind::Int(_) | HirExprKind::WideInt(_)) => {
-                let r = literal_val(&inner.kind)
-                    .and_then(|v| int_value(&self.sema.types, &v, inner.ty))
-                    .and_then(|v| int_of_type(&self.sema.types, &v.not(), inner.ty, true))
-                    .unwrap_or(ComptimeVal::Int(0));
-                return self.comptime_to_hir(TypedComptime::new(inner.ty, r), None, span);
-            }
-            (HirUnaryOp::Not, HirExprKind::Bool(b)) => {
-                return HirExpr {
-                    kind: HirExprKind::Bool(!*b),
-                    ty: TypeId::BOOL,
-                    span,
-                };
-            }
-            _ => {}
-        }
-        let is_vector = matches!(self.sema.types.get(inner.ty), TypeKind::Vector(_));
-        let rty = if hop == HirUnaryOp::Not && !is_vector {
-            TypeId::BOOL
-        } else {
-            inner.ty
         };
         HirExpr {
             kind: HirExprKind::Unary {
@@ -2279,14 +1930,19 @@ impl<'a> FnAnalyzer<'a> {
                 }
                 // Otherwise instantiate directly if non-generic.
                 if let Some(fid) = self.sema.instantiate_concrete(&key, self.site(span)) {
-                    let pty = self.sema.fn_ptr_type(fid);
+                    let ty = self.sema.instance_fn_type(fid);
                     return HirExpr {
                         kind: HirExprKind::FnAddr(fid),
-                        ty: pty,
+                        ty,
                         span,
                     };
                 }
-                self.void_expr(span)
+                let cv = self.sema.fn_template_value(key);
+                HirExpr {
+                    kind: HirExprKind::Comptime(cv.val),
+                    ty: cv.ty,
+                    span,
+                }
             }
         }
     }
@@ -2347,7 +2003,7 @@ impl<'a> FnAnalyzer<'a> {
         let mut sc = Scope::new();
         if let (Some(name), Some(id)) = (label, lid) {
             sc.label = Some((String::from(name), id));
-            (sc.break_rl, sc.break_ty) = (rl.clone(), rl.ty());
+            sc.break_rl = rl.clone();
         }
         self.scopes.push(sc);
         let mut hir_stmts = Vec::new();
@@ -2359,7 +2015,6 @@ impl<'a> FnAnalyzer<'a> {
         // A labeled block whose end is reachable leaves it as `break :l {}`.
         if let Some(id) = lid.filter(|_| !diverged) {
             let value = self.void_break(scope_idx, span);
-            self.scopes[scope_idx].breaks += 1;
             hir_stmts.push(HirStmt::Expr(HirExpr {
                 kind: HirExprKind::Break { label: id, value },
                 ty: TypeId::NORETURN,
@@ -2381,27 +2036,25 @@ impl<'a> FnAnalyzer<'a> {
         mut hir_stmts: Vec<HirStmt>,
         span: Span,
     ) -> HirExpr {
-        if let Some(id) = lid.filter(|_| popped.breaks == 1) {
+        let breaks = popped.breaks.len();
+        if let Some(id) = lid.filter(|_| breaks == 1) {
             self.sole_break_labels.insert(id);
         }
-        // A `break` with no operand leaves the block with `{}`.
-        let bty = if lid.is_some() {
-            popped
-                .break_ty
-                .unwrap_or(if diverged && popped.breaks == 0 {
-                    TypeId::NORETURN
-                } else {
-                    TypeId::VOID
-                })
-        } else if diverged {
+        let fallback = if diverged && breaks == 0 {
             TypeId::NORETURN
         } else {
             TypeId::VOID
         };
+        let bty = if lid.is_some() {
+            self.merge_peers(&popped.break_rl, span, popped.breaks)
+                .unwrap_or(fallback)
+        } else {
+            fallback
+        };
         // Zig takes the operand of a sole trailing `break` as the block's
         // value; merged `break`s of a comptime-only type are an error.
         let comptime_ty = matches!(bty, TypeId::COMPTIME_INT | TypeId::COMPTIME_FLOAT);
-        if let Some(id) = lid.filter(|_| popped.breaks == 1) {
+        if let Some(id) = lid.filter(|_| breaks == 1) {
             if comptime_ty && let Some(v) = sole_trailing_break(&mut hir_stmts, id) {
                 let block = HirBlock {
                     label: None,
@@ -2421,7 +2074,7 @@ impl<'a> FnAnalyzer<'a> {
                 return followed_by(labeled_void(hir_stmts, id, span), v, span);
             }
         }
-        if popped.breaks > 1 && self.sema.comptime_only(bty) {
+        if breaks > 1 && self.sema.comptime_only(bty) {
             self.err_runtime_merge(bty, span, None);
         }
         if let Some(id) = lid

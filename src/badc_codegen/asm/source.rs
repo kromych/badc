@@ -8,7 +8,7 @@ use crate::badc_codegen::diag::{Code, Level, Loc};
 /// statement owns it), and the macro invocations it was expanded from,
 /// innermost first. `code` is [`Code::ASSEMBLER`] for an error.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AsmError {
+pub struct AsmError {
     pub line: u32,
     pub invoked_at: alloc::vec::Vec<u32>,
     pub text: alloc::string::String,
@@ -29,14 +29,14 @@ impl AsmError {
         }
     }
 
-    pub(crate) fn is_error(&self) -> bool {
+    pub fn is_error(&self) -> bool {
         self.code.default_level() == Level::Error
     }
 }
 
 /// A pass's diagnostics, at least one of them an error.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AsmErrors(pub alloc::vec::Vec<AsmError>);
+pub struct AsmErrors(pub alloc::vec::Vec<AsmError>);
 
 impl AsmErrors {
     pub(crate) fn at(line: u32, text: alloc::string::String) -> Self {

@@ -15,12 +15,15 @@
 //! rsp-relative access and no call may sit between the first pop and the
 //! exit.
 
-use super::codegen::{elf_func_symbols, function_bytes, text_relocs};
+#[cfg(feature = "optimizer")]
+use super::codegen::text_relocs;
+use super::codegen::{elf_func_symbols, function_bytes};
 use super::perf_codegen::{X64Insn, x64_insns};
+#[cfg(feature = "optimizer")]
 use crate::badc_codegen::PrologueStep;
-use crate::{
-    Hardening, NativeOptions, PatchableEntry, Profiling, StackProtect, StackProtector, Target,
-};
+#[cfg(feature = "optimizer")]
+use crate::{Hardening, PatchableEntry, Profiling, StackProtect, StackProtector};
+use crate::{NativeOptions, Target};
 
 /// The relocatable object of `src`.
 fn object(
@@ -438,6 +441,9 @@ fn every_exit_mirrors_the_prologue() {
     let mut saving = 0;
     for target in [Target::LinuxX64, Target::WindowsX64] {
         for (optimize, form) in [(true, Some(false)), (true, None), (false, None)] {
+            if optimize && !cfg!(feature = "optimizer") {
+                continue;
+            }
             for caps in [FULL, (2, 2), (1, 1)] {
                 for (n, src) in SOURCES.iter().enumerate() {
                     let obj = object(src, target, optimize, caps, with_form(form));
@@ -448,8 +454,10 @@ fn every_exit_mirrors_the_prologue() {
             }
         }
     }
+    // Without the optimizer only the default unoptimized frame is exercised.
+    let minimum = if cfg!(feature = "optimizer") { 100 } else { 50 };
     assert!(
-        saving > 100,
+        saving > minimum,
         "{saving} functions with saves: the corpus is too thin"
     );
 }
@@ -460,6 +468,7 @@ fn every_exit_mirrors_the_prologue() {
 /// share, and no instruction addresses below rsp. With the banks full and
 /// capped, so that more values are live across each borrow.
 #[test]
+#[cfg(feature = "optimizer")]
 fn win64_keeps_borrowed_registers_inside_the_frame() {
     let src = include_str!("../../../tests/fixtures/c/frame_without_pointer_borrows.c");
     let target = Target::WindowsX64;
@@ -505,6 +514,7 @@ fn win64_keeps_borrowed_registers_inside_the_frame() {
 /// a register its lowering borrows in a keep slot inside the frame, as with
 /// the red zone the function keeps no frame pointer.
 #[test]
+#[cfg(feature = "optimizer")]
 fn no_red_zone_keeps_borrowed_registers_inside_the_frame() {
     const SRC: &str = "long h(long);\n\
         long one(long a, long b) { long t = h(a); return t / b + t % (a | 1) + (a << (b & 7)); }\n";
@@ -528,6 +538,7 @@ fn no_red_zone_keeps_borrowed_registers_inside_the_frame() {
 /// variadic library function -- stores them at the bottom of its caller's
 /// outgoing-argument area, rsp unmoved; a frame with no such call has none.
 #[test]
+#[cfg(feature = "optimizer")]
 fn memory_arguments_go_to_the_outgoing_area() {
     const SRC: &str = "#include <stdio.h>\n\
         long seven(long, long, long, long, long, long, long);\n\
@@ -561,6 +572,7 @@ fn memory_arguments_go_to_the_outgoing_area() {
 /// stack parameter just past them and the return address, whatever their
 /// count, the save area's rounding to 16 aside.
 #[test]
+#[cfg(feature = "optimizer")]
 fn stack_parameters_are_read_past_the_pushes_alone() {
     const SRC: &str = "long seven(long a0, long a1, long a2, long a3, long a4, long a5, long a6,\n\
         long a7, signed char c, short s, int i) {\n\
@@ -583,6 +595,7 @@ fn stack_parameters_are_read_past_the_pushes_alone() {
 /// which its prologue pushes and each exit pops as any other; with the
 /// frame pointer, rbp holds the frame record alone.
 #[test]
+#[cfg(feature = "optimizer")]
 fn a_frame_with_no_pointer_gives_rbp_out() {
     const SRC: &str = "long leaf6(long, long, long, long, long, long);\n\
         long mid6(long a, long b, long c, long d, long e, long f) {\n\
@@ -604,6 +617,7 @@ fn a_frame_with_no_pointer_gives_rbp_out() {
 /// is read from memory: it alone keeps a cell, and the others' debug
 /// locations name no home.
 #[test]
+#[cfg(feature = "optimizer")]
 fn only_a_parameter_read_from_memory_keeps_a_cell() {
     use crate::{CompileOptions, Compiler, OutputKind};
     const SRC: &str = "void sink(long *);\n\
@@ -647,6 +661,7 @@ const FIB: &str = "__attribute__((noinline)) long fib(int n) { if (n < 2) return
 /// The pushes are the whole frame of `fib`: no `sub`, and `pop rbp` in place
 /// of `leave`.
 #[test]
+#[cfg(feature = "optimizer")]
 fn pushes_alone_make_the_frame() {
     let insns = insns_of(&optimized(FIB, Target::LinuxX64), "fib");
     let frame = frame_of(&insns, Target::LinuxX64).expect("a frame");
@@ -665,6 +680,7 @@ fn pushes_alone_make_the_frame() {
 /// An odd number of pushes keeps the frame a multiple of 16: the `sub`
 /// carries the pad.
 #[test]
+#[cfg(feature = "optimizer")]
 fn an_odd_push_count_keeps_the_frame_aligned() {
     const SRC: &str = "long h(long);\nlong one(long a) { return h(a) + a; }\n";
     for (target, form) in [
@@ -697,6 +713,9 @@ fn a_framed_win64_frame_reserves_its_outgoing_area() {
         matches!(x.op, 0x81 | 0x83) && x.rex_w() && matches!(x.modrm, Some(0xEC | 0xC4))
     };
     for (optimize, form) in [(false, None), (true, Some(false))] {
+        if optimize && !cfg!(feature = "optimizer") {
+            continue;
+        }
         let obj = object(SRC, target, optimize, FULL, with_form(form));
         let insns = insns_of(&obj, "calls");
         let frame = frame_of(&insns, target).expect("a frame");
@@ -720,6 +739,7 @@ fn a_framed_win64_frame_reserves_its_outgoing_area() {
 /// `rsp = rbp - frame`, the `sub` plus the pushes below rbp; on Win64 the
 /// last push, `rbp - 8 * pushes`, as every Win64 exit does.
 #[test]
+#[cfg(feature = "optimizer")]
 fn a_dynamic_frame_resets_rsp_ahead_of_the_pops() {
     const SRC: &str = "long h(long *, long);\n\
         long vla(long n, long m) { long a[n]; a[0] = m; return h(a, n) + m + n; }\n";
@@ -747,6 +767,7 @@ fn a_dynamic_frame_resets_rsp_ahead_of_the_pops() {
 /// The canary check can call `__stack_chk_fail`, so it runs ahead of the
 /// pops, where rsp is 16-aligned: each exit is check, scratch clear, pops.
 #[test]
+#[cfg(feature = "optimizer")]
 fn the_canary_is_checked_ahead_of_the_pops() {
     const SRC: &str = "void snk(char *); long h(long);\n\
         long guarded(long a) { char b[24]; snk(b); return h(a) + a + b[0]; }\n";
@@ -788,6 +809,7 @@ fn the_canary_is_checked_ahead_of_the_pops() {
 /// that rsp; every exit reloads them through rbp from the same slots
 /// ahead of the pops.
 #[test]
+#[cfg(feature = "optimizer")]
 fn win64_xmm_saves_sit_in_the_save_block() {
     const SRC: &str = "double g(double); long h(long);\n\
         double mixed(double a, long n) { long t = h(n); return g(a) * a + (double)(t + n); }\n";
@@ -831,6 +853,7 @@ fn win64_xmm_saves_sit_in_the_save_block() {
 /// xmm6..xmm15, one `movups` save per register; a leaf FP function whose
 /// values fit xmm0..xmm3 builds no frame.
 #[test]
+#[cfg(feature = "optimizer")]
 fn win64_fp_values_live_across_calls_take_the_callee_saved_xmms() {
     const SRC: &str = "double g(double);\n\
         double f(double a, double b, double c) {\n\
@@ -868,6 +891,7 @@ fn win64_fp_values_live_across_calls_take_the_callee_saved_xmms() {
 /// A tail call marshals its arguments, then restores and tears the frame
 /// down as a return does, and leaves through `jmp`.
 #[test]
+#[cfg(feature = "optimizer")]
 fn a_tail_jump_pops_what_the_prologue_pushed() {
     const SRC: &str = "long h(long);\n\
         __attribute__((noinline)) long g(long a, long b) { return h(a) + b; }\n\
@@ -894,6 +918,7 @@ fn a_tail_jump_pops_what_the_prologue_pushed() {
 
 /// A promoted aggregate's lifetime marker after the call keeps the tail jump.
 #[test]
+#[cfg(feature = "optimizer")]
 fn a_lifetime_marker_after_the_call_keeps_the_tail_jump() {
     const SRC: &str = "struct p { long a, b; };\n\
         __attribute__((noinline)) long g(long v) { return v * 3; }\n\
@@ -912,6 +937,7 @@ fn a_lifetime_marker_after_the_call_keeps_the_tail_jump() {
 /// volatile, which keeps it in memory, and its address is not taken, which
 /// is what admits the tail call.
 #[test]
+#[cfg(feature = "optimizer")]
 fn a_tail_jump_out_of_a_realigned_frame_resets_rsp() {
     const SRC: &str = "long h(long);\n\
         __attribute__((noinline)) long g(long a) { return h(a) * 3; }\n\
@@ -945,6 +971,7 @@ fn a_tail_jump_out_of_a_realigned_frame_resets_rsp() {
 /// With the banks capped, `r` lives across the loop's calls with nothing
 /// reading it there, and is returned from its slot.
 #[test]
+#[cfg(feature = "optimizer")]
 fn a_spilled_return_value_is_read_ahead_of_the_pops() {
     const SRC: &str = "long h(long);\n\
         long keep(long a, long b) { long x = h(a); long y = h(b); h(x + y); return y; }\n\
@@ -981,6 +1008,7 @@ fn a_spilled_return_value_is_read_ahead_of_the_pops() {
 /// long double, two floats in one eightbyte, a union, a float beside an
 /// int) and those the tape gathers (a double beside a long, twelve bytes).
 #[test]
+#[cfg(feature = "optimizer")]
 fn a_returned_aggregate_is_read_ahead_of_the_epilogue() {
     const SRC: &str = "struct L { long double x; };\n\
         struct F2 { float a, b; };\n\
@@ -1036,6 +1064,7 @@ fn decoded(obj: &[u8], name: &str) -> (crate::badc_codegen::FnUnwind, Vec<u8>) {
 /// patchable NOPs, the `-mfentry` call -- and the `-pg` call that follows
 /// the pushes leave the prologue readable by the link path's decoder.
 #[test]
+#[cfg(feature = "optimizer")]
 fn the_prologue_decoder_reads_a_frame_with_pushes_behind_every_entry_form() {
     const SRC: &str = "long h(long); void snk(char *);\n\
         long one(long a) { char b[40]; snk(b); return h(a) + a + b[0]; }\n";

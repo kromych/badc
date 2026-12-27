@@ -1013,7 +1013,70 @@ pub(super) enum MemPair {
         r1: u8,
         r2: u8,
     },
+    IndexedQ {
+        load: bool,
+        base: Reg,
+        index: Reg,
+        reg: u8,
+    },
     Folded,
+}
+
+/// An ADD used only by the immediately following vector transfer. The
+/// original operands are still in their registers at that point if the
+/// ADD is omitted, even when its result would have reused one of them.
+fn indexed_q(addr: u32, func: &FunctionSsa, alloc: &Allocation) -> Option<MemPair> {
+    let Inst::Binop {
+        op: BinOp::Add,
+        lhs,
+        rhs,
+    } = func.insts[addr as usize]
+    else {
+        return None;
+    };
+    if alloc.use_counts.get(addr as usize) != Some(&1)
+        || alloc.high_dead(addr)
+        || alloc.arm_forms().and_then(|f| f.index(rhs)).is_some()
+    {
+        return None;
+    }
+    let (Place::IntReg(base), Place::IntReg(index)) = (place_of(alloc, lhs), place_of(alloc, rhs))
+    else {
+        return None;
+    };
+    if base == 31 || index == 31 {
+        return None;
+    }
+    let access = addr + 1;
+    let (load, value) = match func.insts[access as usize] {
+        Inst::Load {
+            addr: a,
+            disp: 0,
+            kind: LoadKind::V128,
+            volatile: false,
+            pc_rel: false,
+            ..
+        } if a == addr => (true, access),
+        Inst::Store {
+            addr: a,
+            disp: 0,
+            kind: StoreKind::V128,
+            volatile: false,
+            pc_rel: false,
+            value,
+            ..
+        } if a == addr && place_of(alloc, access) == Place::None => (false, value),
+        _ => return None,
+    };
+    let Place::FpReg(reg) = place_of(alloc, value) else {
+        return None;
+    };
+    Some(MemPair::IndexedQ {
+        load,
+        base: Reg(base),
+        index: Reg(index),
+        reg,
+    })
 }
 
 struct PairAccess {
@@ -1187,6 +1250,8 @@ fn is_reg_only_pure(inst: &Inst) -> bool {
 /// Combine adjacent AArch64 loads or stores off the same base into `ldp` /
 /// `ldpsw` / `stp`. Stores may sink across a short run of pure register-only
 /// instructions that clobber neither the base nor the stored register.
+/// Also combine an address add and one Q-register access into a register
+/// offset transfer where the ABI allows unaligned vector memory accesses.
 pub(super) fn memory_pairs(
     func: &FunctionSsa,
     alloc: &Allocation,
@@ -1208,6 +1273,16 @@ pub(super) fn memory_pairs(
         let end = block.inst_range.end;
         for v1 in block.inst_range.clone() {
             if out[v1 as usize].is_some() || !eligible(v1) {
+                continue;
+            }
+            if !abi.strict_align
+                && v1 + 1 < end
+                && let Some(indexed) = indexed_q(v1, func, alloc)
+                && out[v1 as usize + 1].is_none()
+                && eligible(v1 + 1)
+            {
+                out[v1 as usize] = Some(MemPair::Folded);
+                out[v1 as usize + 1] = Some(indexed);
                 continue;
             }
             let Some(a1) = pair_access(v1, func, alloc, frame, abi) else {
@@ -1314,6 +1389,15 @@ pub(super) fn emit_memory_pair(
     let pair = pairs.get(v as usize).copied().flatten()?;
     match pair {
         MemPair::Folded => Some(Ok(())),
+        MemPair::IndexedQ {
+            load,
+            base,
+            index,
+            reg,
+        } => {
+            emit(code, super::encode::enc_q_reg(load, reg, base, index));
+            Some(Ok(()))
+        }
         MemPair::Emit {
             is_load,
             kind,

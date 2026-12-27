@@ -34,7 +34,45 @@ use crate::c3::token::{FloatSuffix, IntSuffix};
 use crate::c3::types::{ConstVal, TypeId, TypeKind, fnv1a_64_nonzero};
 
 impl Analyzer {
+    /// This belongs in semantic analysis because a failed lookup inside
+    /// `$defined` is a valid probe. Constants and call results have a type.
+    fn builtin_member_error(&mut self, base: &Expr) -> Option<TypedExpr> {
+        if let ExprKind::BuiltinCall {
+            name,
+            invoked: false,
+            ..
+        } = &base.kind
+            && !is_const_name(name)
+        {
+            if super::builtins::builtin_min_arity(name).is_some() {
+                self.err(
+                    base.span,
+                    "Builtin functions have neither methods nor fields.",
+                );
+            } else {
+                self.err(base.span, format!("Unsupported builtin '{name}'."));
+            }
+            return Some(TypedExpr {
+                kind: TypedExprKind::Const(ConstVal::Int(0)),
+                ty: TypeId::INT,
+                span: base.span,
+            });
+        }
+        None
+    }
+
     pub(crate) fn check_expr(&mut self, expr: &Expr, expected: Option<TypeId>) -> TypedExpr {
+        if self.in_unevaluated_context
+            && !self.pending_signatures.is_empty()
+            && let Some((owner, id)) = self.pending_signature(expr)
+            && !self.require_signature(&owner, id)
+        {
+            return TypedExpr {
+                kind: TypedExprKind::Const(ConstVal::Int(0)),
+                ty: TypeId::INT,
+                span: expr.span,
+            };
+        }
         if let Some(exp) = expected
             && let Some(gmod) = self.generic_inst_mod_of_type(exp)
         {
@@ -417,7 +455,11 @@ impl Analyzer {
                 body,
             } => self.check_lambda(ret.as_ref(), params, attrs, body, expected, span),
             ExprKind::Lengthof(sub) => self.check_lengthof(sub, span),
-            ExprKind::TypeProp { ty, prop } => self.check_type_prop(ty, prop, expected, span),
+            ExprKind::TypeProp {
+                ty,
+                prop,
+                prop_span,
+            } => self.check_type_prop(ty, prop, *prop_span, expected, span),
             ExprKind::TypeAccess { ty, name } => self.check_type_access(ty, name, expected, span),
             ExprKind::TypePropEval { ty, prop_expr } => {
                 if let Some(name) = self.eval_const_str_name(prop_expr) {
@@ -434,7 +476,11 @@ impl Analyzer {
                     }
                 }
             }
-            ExprKind::BuiltinCall { name, args } => self.check_builtin(name, args, span),
+            ExprKind::BuiltinCall {
+                name,
+                args,
+                invoked,
+            } => self.check_builtin(name, args, *invoked, span),
             ExprKind::CtDefined(_)
             | ExprKind::CtStringify(_)
             | ExprKind::CtEval(_)
@@ -873,19 +919,13 @@ impl Analyzer {
 
     fn check_ct_expr(&mut self, expr: &Expr, expected: Option<TypeId>, span: Span) -> TypedExpr {
         match &expr.kind {
-            ExprKind::CtDefined(sub) => {
-                let ok = self
-                    .eval_const_expr(&Expr {
-                        kind: ExprKind::CtDefined(sub.clone()),
-                        span,
-                    })
-                    .unwrap_or(ConstVal::Bool(false));
-                TypedExpr {
-                    kind: TypedExprKind::Const(ok),
-                    ty: TypeId::BOOL,
-                    span,
-                }
-            }
+            ExprKind::CtDefined(sub) => TypedExpr {
+                kind: TypedExprKind::Const(ConstVal::Bool(
+                    sub.iter().all(|e| self.eval_is_defined(e)),
+                )),
+                ty: TypeId::BOOL,
+                span,
+            },
             ExprKind::CtStringify(sub) => {
                 let text = self.stringify_hash_param(sub).unwrap_or_default();
                 let lit = Expr {
@@ -996,65 +1036,13 @@ impl Analyzer {
                     .unwrap_or(0);
                 self.check_int_lit(n, IntSuffix::None, expected, span)
             }
-            ExprKind::CtVaarg(idx_e) => {
-                if self.macro_va_frames.is_empty() {
-                    self.err(
-                        span,
-                        "'$vaarg' can only be used inside of a macro with untyped varargs.",
-                    );
-                    return TypedExpr {
-                        kind: TypedExprKind::Const(ConstVal::Int(0)),
-                        ty: expected.unwrap_or(TypeId::INT),
-                        span,
-                    };
-                }
-                let Some(idx_i) = self.eval_const_int(idx_e) else {
-                    self.err(span, "$vaarg index must be a compile-time integer");
-                    return TypedExpr {
-                        kind: TypedExprKind::Const(ConstVal::Int(0)),
-                        ty: expected.unwrap_or(TypeId::INT),
-                        span,
-                    };
-                };
-                if idx_i < 0 {
-                    self.err(span, format!("$vaarg index `{idx_i}` cannot be negative"));
-                    return TypedExpr {
-                        kind: TypedExprKind::Const(ConstVal::Int(0)),
-                        ty: expected.unwrap_or(TypeId::INT),
-                        span,
-                    };
-                }
-                let Some(frame) = self.macro_va_frames.pop() else {
-                    self.err(span, "$vaarg used outside a variadic macro");
-                    return TypedExpr {
-                        kind: TypedExprKind::Const(ConstVal::Int(0)),
-                        ty: expected.unwrap_or(TypeId::INT),
-                        span,
-                    };
-                };
-                let idx = idx_i as usize;
-                let res = if let Some(arg) = frame.args.get(idx).cloned() {
-                    self.with_caller_context(
-                        frame.caller_mod.clone(),
-                        frame.caller_scope_depth,
-                        frame.caller_ret_depth,
-                        frame.caller_owner_depth,
-                        |this| this.check_expr(&arg, expected),
-                    )
-                } else {
-                    self.err(
-                        span,
-                        format!("$vaarg[{idx}] out of bounds (len {})", frame.args.len()),
-                    );
-                    TypedExpr {
-                        kind: TypedExprKind::Const(ConstVal::Int(0)),
-                        ty: expected.unwrap_or(TypeId::INT),
-                        span,
-                    }
-                };
-                self.macro_va_frames.push(frame);
-                res
-            }
+            ExprKind::CtVaarg(idx_e) => self
+                .with_vaarg(idx_e, span, |this, arg| this.check_expr(arg, expected))
+                .unwrap_or_else(|| TypedExpr {
+                    kind: TypedExprKind::Const(ConstVal::Int(0)),
+                    ty: expected.unwrap_or(TypeId::INT),
+                    span,
+                }),
             ExprKind::CtVasplat(_) => {
                 self.err(
                     span,
@@ -1115,10 +1103,13 @@ impl Analyzer {
                 if let Some(et_raw) = expected {
                     let et = self.types.unwrap_optional(et_raw);
                     let et_base = self.types.unwrap_distinct(et);
-                    if matches!(
-                        self.types.get(et_base).kind,
-                        TypeKind::Int { .. } | TypeKind::Float { .. }
-                    ) && super::validate_casts::unsigned_int_fits_type(&self.types, v, et_base)
+                    if (!self.types.is_non_inline_distinct(et)
+                        || self.types.is_constinit_distinct(et))
+                        && matches!(
+                            self.types.get(et_base).kind,
+                            TypeKind::Int { .. } | TypeKind::Float { .. }
+                        )
+                        && super::validate_casts::unsigned_int_fits_type(&self.types, v, et_base)
                     {
                         et
                     } else if v <= i32::MAX as u128 {
@@ -1164,6 +1155,34 @@ impl Analyzer {
     }
 
     fn check_ident(&mut self, name: &str, expected: Option<TypeId>, span: Span) -> TypedExpr {
+        if let Some(te) = self.try_check_ident(name, expected, span, false) {
+            return te;
+        }
+        if name.starts_with('$') {
+            self.err(
+                span,
+                format!("'{name}' could not be found, did you spell it right?"),
+            );
+        } else if !self.check_unqualified_cross_module_hint(name, span) {
+            self.err(span, format!("undefined identifier `{name}`"));
+        }
+        TypedExpr {
+            kind: TypedExprKind::Const(ConstVal::Int(0)),
+            ty: TypeId::INT,
+            span,
+        }
+    }
+
+    /// A declaration probe can precede registration of an ordinary global.
+    /// Let its caller decide how to report an unresolved name. Once found,
+    /// check a use exactly as in an ordinary expression.
+    pub(super) fn try_check_ident(
+        &mut self,
+        name: &str,
+        expected: Option<TypeId>,
+        span: Span,
+        folding: bool,
+    ) -> Option<TypedExpr> {
         if let Some(binding) = self
             .macro_expr_frames
             .last()
@@ -1171,9 +1190,9 @@ impl Analyzer {
             .and_then(|o| o.as_ref())
             .cloned()
         {
-            return self.with_macro_binding_context(&binding, |this| {
+            return Some(self.with_macro_binding_context(&binding, |this| {
                 this.check_expr(&binding.expr, expected)
-            });
+            }));
         }
         if !self.in_defined_probe && self.ct_uninit_vars.contains(name) {
             self.err(
@@ -1183,30 +1202,43 @@ impl Analyzer {
         }
         if !self.in_defined_probe && self.ct_uninit_types.contains(name) {
             self.err(span, format!("You need to assign a type to '{name}'."));
-            return TypedExpr {
+            return Some(TypedExpr {
                 kind: TypedExprKind::Const(ConstVal::Int(0)),
                 ty: expected.unwrap_or(TypeId::TYPEID),
                 span,
-            };
+            });
         }
         // Static contracts bind ordinary parameter names in the same
         // environment as compile-time variables.
         if let Some(cv) = self.ct_var_env.get(name).cloned() {
             let explicit_ty = self.ct_var_types.get(name).copied();
-            return self.materialize_const_val(cv, explicit_ty, expected, span);
+            // Keep the elements of a compile-time list until a run-time
+            // use actually needs a backing array, as for reflected lists.
+            if matches!(cv, ConstVal::List(_))
+                && (folding
+                    || (expected.is_none()
+                        && explicit_ty.is_none_or(|ty| ty == TypeId::CT_UNTYPED_LIST)))
+            {
+                return Some(TypedExpr {
+                    kind: TypedExprKind::Const(cv),
+                    ty: explicit_ty.unwrap_or(TypeId::CT_UNTYPED_LIST),
+                    span,
+                });
+            }
+            return Some(self.materialize_const_val(cv, explicit_ty, expected, span));
         }
         if self.macro_unbound_ellipsis_params.contains(name) {
             self.err(span, format!("'{name}' could not be found."));
-            return TypedExpr {
+            return Some(TypedExpr {
                 kind: TypedExprKind::Const(ConstVal::Int(0)),
                 ty: expected.unwrap_or(TypeId::INT),
                 span,
-            };
+            });
         }
         if let Some((binding, ty)) = self.lookup_scope(name) {
-            return match binding {
+            return Some(match binding {
                 ScopeBinding::Local(lid) => {
-                    if self.evaluating_local_init == Some(lid) && self.in_addr_of_operand == 0 {
+                    if self.initializer.local == Some(lid) && !self.operand.address {
                         self.err(
                             span,
                             "This looks like the initialization of the variable was circular.",
@@ -1236,16 +1268,16 @@ impl Analyzer {
                         span,
                     }
                 }
-            };
+            });
         }
         if let Some(cv) = self.generic_const_env.get(name).cloned() {
             let ty = (self.generic_const_types.get(name).copied())
                 .unwrap_or_else(|| self.const_default_type(&cv));
-            return TypedExpr {
+            return Some(TypedExpr {
                 kind: TypedExprKind::Const(cv),
                 ty,
                 span,
-            };
+            });
         }
         // A constset's member value names its members with the underlying type.
         if let Some((et, _)) = self.enum_layout_progress
@@ -1255,11 +1287,11 @@ impl Analyzer {
             self.note_enum_member_read(et, idx);
             let v = &el.variants[idx];
             let cv = v.const_value.clone().unwrap_or(ConstVal::Int(v.value));
-            return TypedExpr {
+            return Some(TypedExpr {
                 kind: TypedExprKind::Const(cv),
                 ty: el.backing,
                 span,
-            };
+            });
         }
         // In C3, when the expected type is an enum (or optional enum), an unqualified
         // enum variant name resolves against that enum BEFORE module constants (e.g. `ZERO` for
@@ -1272,40 +1304,40 @@ impl Analyzer {
                 self.note_enum_member_read(et, idx);
                 let v = &el.variants[idx];
                 let cv = v.const_value.clone().unwrap_or(ConstVal::Int(v.value));
-                return TypedExpr {
+                return Some(TypedExpr {
                     kind: TypedExprKind::Const(cv),
                     ty: et,
                     span,
-                };
+                });
             }
         }
         if let Some((owner, id)) = self.find_const_in_scope(name)
             && let Some(e) = self.const_use(id, span)
         {
             self.check_visibility(&owner, name, span);
-            return e;
+            return Some(e);
         }
         if let Some(fid) = self.lookup_fault_in_scope(name) {
-            return TypedExpr {
+            return Some(TypedExpr {
                 kind: TypedExprKind::Const(ConstVal::Fault(fid.0)),
                 ty: TypeId::FAULT,
                 span,
-            };
+            });
         }
         if let Some((owner, gid)) = self.lookup_global_in_scope_with_mod(name) {
             self.use_named_global(gid, span);
             self.check_visibility(&owner, name, span);
             self.check_pure_global(gid, span);
             let ty = self.globals[gid.0 as usize].ty;
-            return TypedExpr {
+            return Some(TypedExpr {
                 kind: TypedExprKind::Global(gid),
                 ty,
                 span,
-            };
+            });
         }
         if let Some((owner, fid)) = self.lookup_fn_in_scope_with_mod(name) {
             self.check_visibility(&owner, name, span);
-            return self.fn_ref_expr(fid, span);
+            return Some(self.fn_ref_expr(fid, span));
         }
         if let Some((alias_mod, alias_path, alias_gargs)) = self.lookup_fn_alias_in_scope(name)
             && !alias_gargs.is_empty()
@@ -1316,7 +1348,7 @@ impl Analyzer {
             let res = self.check_path_expr(&alias_path, &alias_gargs, span);
             self.cur_mod = saved_mod;
             self.macro_depth -= 1;
-            return res;
+            return Some(res);
         }
         if let Some((alias_mod, alias_expr)) = self.lookup_expr_alias_in_scope(name)
             && self.macro_depth < 32
@@ -1326,7 +1358,7 @@ impl Analyzer {
             let res = self.check_expr(&alias_expr, expected);
             self.cur_mod = saved_mod;
             self.macro_depth -= 1;
-            return res;
+            return Some(res);
         }
         // Check enum variant when expected type is an enum.
         if let Some(et) = expected
@@ -1336,11 +1368,11 @@ impl Analyzer {
             self.note_enum_member_read(et, idx);
             let v = &el.variants[idx];
             let cv = v.const_value.clone().unwrap_or(ConstVal::Int(v.value));
-            return TypedExpr {
+            return Some(TypedExpr {
                 kind: TypedExprKind::Const(cv),
                 ty: et,
                 span,
-            };
+            });
         }
         // Type name used as a value evaluates to its `typeid` (e.g. `v.type != $Type`, `case MyType:`).
         if let Some(&tid) = self
@@ -1348,7 +1380,7 @@ impl Analyzer {
             .get(name)
             .or_else(|| self.generic_type_env.get(name))
         {
-            if tid.is_ct_only() {
+            if !tid.has_typeid() {
                 self.err(
                     span,
                     format!(
@@ -1357,14 +1389,14 @@ impl Analyzer {
                     ),
                 );
             }
-            return TypedExpr {
+            return Some(TypedExpr {
                 kind: TypedExprKind::Const(ConstVal::Typeid(self.types.stable_typeid(tid))),
                 ty: TypeId::TYPEID,
                 span,
-            };
+            });
         }
         if let Some((_, tid)) = self.check_ambiguous_unqualified_type(name, span) {
-            if tid.is_ct_only() {
+            if !tid.has_typeid() {
                 self.err(
                     span,
                     format!(
@@ -1373,25 +1405,13 @@ impl Analyzer {
                     ),
                 );
             }
-            return TypedExpr {
+            return Some(TypedExpr {
                 kind: TypedExprKind::Const(ConstVal::Typeid(self.types.stable_typeid(tid))),
                 ty: TypeId::TYPEID,
                 span,
-            };
+            });
         }
-        if name.starts_with('$') {
-            self.err(
-                span,
-                format!("'{name}' could not be found, did you spell it right?"),
-            );
-        } else if !self.check_unqualified_cross_module_hint(name, span) {
-            self.err(span, format!("undefined identifier `{name}`"));
-        }
-        TypedExpr {
-            kind: TypedExprKind::Const(ConstVal::Int(0)),
-            ty: TypeId::INT,
-            span,
-        }
+        None
     }
 
     pub(super) fn check_path_expr(
@@ -1408,7 +1428,7 @@ impl Analyzer {
                 },
                 span,
             };
-            return self.check_type_prop(&te, &segments[1], None, span);
+            return self.check_type_prop(&te, &segments[1], span, None, span);
         }
         if segments.len() == 1 && !generic_args.is_empty() {
             let name = &segments[0];
@@ -1669,24 +1689,44 @@ impl Analyzer {
         expected: Option<TypeId>,
         span: Span,
     ) -> TypedExpr {
-        let (exp_ret, exp_params) = expected
-            .and_then(|t| {
-                let unw = self.types.unwrap_distinct(self.types.unwrap_optional(t));
-                match &self.types.get(unw).kind {
-                    TypeKind::FnPtr { ret, params, .. } => Some((*ret, params.clone())),
-                    _ => None,
-                }
-            })
-            .unwrap_or((TypeId::VOID, Vec::new()));
-
+        let signature = expected.and_then(|t| {
+            let unw = self.types.unwrap_distinct(self.types.unwrap_optional(t));
+            match &self.types.get(unw).kind {
+                TypeKind::FnPtr { ret, params, .. } => Some((*ret, params.clone())),
+                _ => None,
+            }
+        });
+        let refused = || TypedExpr {
+            kind: TypedExprKind::Const(ConstVal::Null),
+            ty: expected.unwrap_or(TypeId::VOID_PTR),
+            span,
+        };
+        if let Some((_, target_params)) = &signature
+            && target_params.len() != params.len()
+        {
+            self.err(span, "The lambda doesn't match the required type.");
+            return refused();
+        }
+        let cannot_infer =
+            "Inferred lambda expressions cannot be used unless the type can be determined.";
+        let Some(ret_ty) = ret
+            .map(|t| self.resolve_type(t))
+            .or_else(|| signature.as_ref().map(|(ret, _)| *ret))
+        else {
+            self.err(span, cannot_infer);
+            return refused();
+        };
         let mut fn_params = Vec::new();
         let mut param_tys = Vec::new();
         for (i, p) in params.iter().enumerate() {
-            let pty =
+            let Some(pty) =
                 p.ty.as_ref()
                     .map(|t| self.resolve_type(t))
-                    .or_else(|| exp_params.get(i).copied())
-                    .unwrap_or(TypeId::INT);
+                    .or_else(|| signature.as_ref().map(|(_, params)| params[i]))
+            else {
+                self.err(span, cannot_infer);
+                return refused();
+            };
             param_tys.push(pty);
             fn_params.push(super::FnParamSig {
                 name: p.name.clone(),
@@ -1694,10 +1734,10 @@ impl Analyzer {
                 default: None,
                 vararg_elem: None,
                 is_vararg_untyped: false,
+                nonnull: p.is_ref,
                 inout_mode: crate::c3::ast::ParamInOutMode::Any,
             });
         }
-        let ret_ty = ret.map(|t| self.resolve_type(t)).unwrap_or(exp_ret);
         let fty = self.types.make_fn_ptr(ret_ty, param_tys.clone(), false);
 
         let out_fn_ty = expected
@@ -1751,6 +1791,7 @@ impl Analyzer {
             is_exported: false,
             is_external_linkage: false,
             is_nostrip: false,
+            is_weak: false,
             is_stdlib: self.unit_is_stdlib(self.cur_unit_idx),
             is_noreturn: false,
             is_nodiscard: false,
@@ -1777,6 +1818,7 @@ impl Analyzer {
             ret: synthetic_ret,
             receiver_type: None,
             name,
+            name_span: span,
             generic_params: Vec::new(),
             params: params.to_vec(),
             is_variadic: false,

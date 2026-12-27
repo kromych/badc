@@ -513,7 +513,8 @@ impl<'c> Tr<'c> {
         if self.sym_table.contains(&name) {
             return;
         }
-        if s.is_weak {
+        let export_weak = self.z.dependency && s.is_weak_definition();
+        if s.is_weak && !export_weak {
             self.warn(at, "TODO weak linkage ignored");
         }
         let ret = View {
@@ -551,7 +552,7 @@ impl<'c> Tr<'c> {
         self.bool_params.insert(name.clone(), bools);
         let cc = self.callconv(&s.fn_type, false);
         let translated = body.as_ref().is_some_and(|b| b.1);
-        let text = body.map(|b| b.0).unwrap_or_else(|| {
+        let mut text = body.map(|b| b.0).unwrap_or_else(|| {
             let params = parts.params.join(", ");
             format!(
                 "pub extern fn {}({params}){cc} {};\n",
@@ -559,6 +560,9 @@ impl<'c> Tr<'c> {
                 parts.ret
             )
         });
+        if export_weak && translated {
+            text.push_str(&weak_export(s));
+        }
         if self.add_decl(&name, text) && (!def || translated) {
             self.add_member_fn(&s.fn_type, &name);
         }
@@ -688,7 +692,8 @@ impl<'c> Tr<'c> {
             self.fail_decl(at, &name, "non-extern variable has opaque type");
             return;
         }
-        if s.is_weak {
+        let export_weak = self.z.dependency && s.is_weak_definition();
+        if s.is_weak && !export_weak {
             self.warn(at, "TODO weak linkage ignored");
         }
         let is_const = self.c.quals.level_qualifiers(s.type_, depth).0;
@@ -698,7 +703,7 @@ impl<'c> Tr<'c> {
             ""
         };
         let id = names::id(&name);
-        let text = if extern_decl && dims.first() == Some(&-1) {
+        let mut text = if extern_decl && dims.first() == Some(&-1) {
             format!(
                 "pub const {id}: {ty} = @extern({ty}, .{{\n    .name = \"{}\",\n}});\n",
                 super::expr::escape_str(&name)
@@ -734,11 +739,22 @@ impl<'c> Tr<'c> {
             let kw = if is_const { "const" } else { "var" };
             format!("pub {export}{tls}{kw} {id}: {ty} = {init};\n")
         };
+        if export_weak && !extern_decl {
+            text.push_str(&weak_export(s));
+        }
         if !is_const {
             self.mutable_vars.insert(name.clone());
         }
         self.add_decl(&name, text);
     }
+}
+
+/// A Zig `export` declaration would be strong. Use the same `@export`
+/// options as a hand-written weak definition.
+fn weak_export(s: &crate::badc_codegen::symbol::Symbol) -> String {
+    let id = names::id(&s.name);
+    let link = super::expr::escape_str(s.def_link_name());
+    format!("comptime {{ @export(&{id}, .{{ .name = \"{link}\", .linkage = .weak }}); }}\n")
 }
 
 /// The accessor of flexible array member `name`, a slice-like view

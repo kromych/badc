@@ -154,8 +154,7 @@ Disassembly of section .text:
                	dup	v1.2d, x16
                	dup	v2.2d, x22
                	add	v3.2d, v0.2d, v2.2d
-               	add	x3, x20, x2
-               	str	q3, [x3]
+               	str	q3, [x20, x2]
                	add	v0.2d, v0.2d, v1.2d
                	add	x2, x2, #0x10
                	cmp	x2, x0

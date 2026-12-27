@@ -117,14 +117,14 @@ builds each one on its own. `-c -o` does not take C inputs beside Zig ones.
 
 ## WebAssembly
 
-Use `badc-x` from a release or `target/release/badc` from the build above.
+Use `badx` from a release or `target/release/badc` from the build above.
 For a command with a `pub fn main`, or a runner for Zig tests, choose
 `wasm32-wasi` or `wasm64-wasi`. Run the resulting module in a WASI Preview 1
 runtime.
 
 ```sh
-badc-x -O --target=wasm32-wasi hello.zig -o hello.wasm
-badc-x --zig-test --target=wasm32-wasi lib.zig -o tests.wasm
+badx -O --target=wasm32-wasi hello.zig -o hello.wasm
+badx --zig-test --target=wasm32-wasi lib.zig -o tests.wasm
 ```
 
 For a [freestanding module](../../doc/getting-started.md#compile-for-webassembly),

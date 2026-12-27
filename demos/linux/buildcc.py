@@ -246,6 +246,12 @@ def _self_test() -> int:
             "-o", "a.o", "kernel/a.c"]
     assert badc_command("badc", "linux-x64", line, {}) == [
         "badc", "--gnu", "-q", "--target=linux-x64", *line, *POLICY]
+    # The kernel provides x18. Preserve both per-unit hardening and
+    # the later opt-out on files that set up the shadow stack.
+    hardening = ["-fzero-call-used-regs=used-gpr", "-ffixed-x18",
+                 "-fsanitize=shadow-call-stack", "-fno-sanitize=shadow-call-stack"]
+    assert badc_command("badc", "linux-aarch64", [*line, *hardening], {}) == [
+        "badc", "--gnu", "-q", "--target=linux-aarch64", *line, *hardening, *POLICY]
     assert source_of(line) == "kernel/a.c"
     assert source_of(["-x", "c.c", "-c", "b.S"]) == "b.S"
 

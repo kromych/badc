@@ -163,6 +163,7 @@ pub struct FnDecl {
     /// Optional receiver type for methods: `fn int Point.len(&self)`.
     pub receiver_type: Option<TypeExpr>,
     pub name: String,
+    pub name_span: Span,
     pub generic_params: Vec<GenericParam>,
     pub params: Vec<Param>,
     pub is_variadic: bool,
@@ -249,6 +250,8 @@ pub struct StructDecl {
 pub enum StructMember {
     Field {
         ty: TypeExpr,
+        /// The first declarator, distinct from the span of its type.
+        name_span: Span,
         names: Vec<String>,
         is_inline: bool,
         attrs: Vec<Attribute>,
@@ -341,6 +344,8 @@ pub enum AliasTarget {
     },
     CondType {
         cond: Expr,
+        /// `???` checks only the selected type. `?` checks both.
+        lazy: bool,
         then_ty: TypeExpr,
         else_ty: TypeExpr,
     },
@@ -382,6 +387,7 @@ pub struct ConstDecl {
 
 #[derive(Debug, Clone)]
 pub struct VarDecl {
+    pub name_span: Span,
     pub ty: Option<TypeExpr>, // None for `var x = ...`
     pub name: String,
     pub is_static: bool,
@@ -493,6 +499,7 @@ pub enum TypeExprKind {
     TypeAssoc {
         ty: Box<TypeExpr>,
         prop: String,
+        prop_span: Span,
     },
     Simd(Box<TypeExpr>),
 }
@@ -514,6 +521,8 @@ pub enum StmtKind {
     If {
         label: Option<String>,
         cond: IfCond,
+        /// An unbraced then-statement starting after the closing line.
+        misplaced_then: Option<Span>,
         then_br: Box<Stmt>,
         else_br: Option<Box<Stmt>>,
     },
@@ -873,6 +882,7 @@ pub enum ExprKind {
     TypeProp {
         ty: TypeExpr,
         prop: String,
+        prop_span: Span,
     },
     /// `Type.name`: an enum constant, a member, or a method of the type.
     TypeAccess {
@@ -886,6 +896,8 @@ pub enum ExprKind {
     BuiltinCall {
         name: String,
         args: Vec<Expr>,
+        /// Distinguish a bare builtin from the result of a zero-argument call.
+        invoked: bool,
     },
     CtDefined(Vec<Expr>),
     /// `$stringify(#param)`; the parser turns any other operand into its

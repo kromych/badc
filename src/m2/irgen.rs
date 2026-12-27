@@ -227,8 +227,9 @@ struct ModuleIrGen<'a> {
 
 impl<'a> ModuleIrGen<'a> {
     fn new(typed: &'a TypedProgram, target: Target, runtime_checks: bool) -> Self {
-        let dwarf = M2DwarfBuilder::from_types(&typed.types);
+        let mut dwarf = M2DwarfBuilder::from_program(typed);
         let abi = AbiTypes::new(&typed.types, &dwarf, target);
+        dwarf.describe_sets(&typed.types);
         Self {
             typed,
             files: SourceFiles::new(&[]),
@@ -626,6 +627,7 @@ impl<'a> ModuleIrGen<'a> {
             }
             (self.dwarf.object_type(&self.typed.types, g.ty)).apply_to_symbol(&mut sym);
             sym.binding.decl_file = self.files.of_unit.get(&g.span.unit).copied().unwrap_or(0);
+            sym.binding.decl_line = g.decl_line as usize;
             self.symbols.push(sym);
         }
     }
@@ -707,6 +709,9 @@ impl<'a> ModuleIrGen<'a> {
                 wasm_export_name: (self.target.is_wasm() && p.exported).then(|| p.name.clone()),
                 ..Default::default()
             };
+            (sym.type_, sym.binding.decl_spelling.typedef) =
+                self.dwarf
+                    .result_type(&self.typed.types, p.return_type, &mut self.symbols);
             if self.is_bundled(p.span.unit) {
                 Self::link_once(&mut sym, "text");
             }
@@ -852,7 +857,9 @@ impl<'a> ModuleIrGen<'a> {
         } else {
             build_proc_abi(&self.typed.types, &self.abi, proc)
         };
-        let mut b = SsaBuilder::new(ent_pc, abi.params.len(), false);
+        // All locals, including the capture frame, use the builder's
+        // allocator. Static links and VAR arguments escape through addresses.
+        let mut b = SsaBuilder::with_movable_slots(ent_pc, abi.params.len(), false, 0);
         b.set_name(proc.name.clone());
         b.set_conv(CallConv::Target);
         b.set_end_pc(ent_pc + 1);
@@ -911,17 +918,11 @@ impl<'a> ModuleIrGen<'a> {
 
         let (param_slots, local_slots) = self.frame_storage(&mut b, proc);
 
-        let proc_file = self
-            .files
-            .of_unit
-            .get(&proc.span.unit)
-            .copied()
-            .unwrap_or(0);
         self.dwarf.record_proc_variables(
             &self.typed.types,
             proc,
             ent_pc,
-            proc_file,
+            &self.files.of_unit,
             capture_frame_slot,
             &param_slots,
             &local_slots,
@@ -1383,7 +1384,12 @@ impl<'a> ModuleIrGen<'a> {
             dllmain_pc: None,
             source_files: self.files.table,
             dwarf_language: crate::badc_codegen::program::DW_LANG_C99,
-            debug_names: alloc::collections::BTreeMap::new(),
+            debug_names: (self.typed.procs.iter())
+                .filter_map(|p| {
+                    let name = p.source_name.as_ref()?;
+                    (p.defined && name != &p.name).then(|| (p.name.clone(), name.clone()))
+                })
+                .collect(),
             source_path: self.files.path,
             variables: self.variables,
             structs: self.dwarf.structs,

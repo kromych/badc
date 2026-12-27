@@ -237,7 +237,7 @@ pub struct MergedNative {
     pub(crate) tls_image_base_slots: Vec<crate::badc_codegen::ImageBaseSlot>,
     /// PC-relative 4-byte slots in [`Self::data`] targeting `.text`
     /// (switch dispatch tables from folded `.rodata`); see
-    /// [`DataPcRel`].
+    /// `DataPcRel`.
     pub data_pcrel_relocs: Vec<DataPcRel>,
     /// Text relocations the merge applied in place, kept so a writer
     /// under `--emit-relocs` can re-emit each as a `.rela.text` entry
@@ -2816,7 +2816,7 @@ fn stub_for(
     text_offset
 }
 
-/// [`emit_plt`] for x86_64: each call site's disp32 reaches its
+/// `emit_plt` for x86_64: each call site's disp32 reaches its
 /// trampoline through the standard `R_X86_64_PLT32` (`(S + A) - P`)
 /// formula. The site's `text_offset` points at the disp32 byte (the
 /// codegen sets it to `instr_offset + 1`), so `S` is the trampoline
@@ -2865,7 +2865,7 @@ pub fn emit_x86_64_plt(
     })
 }
 
-/// [`emit_plt`] for aarch64. CALL26 / JUMP26 are PC-relative, so the
+/// `emit_plt` for aarch64. CALL26 / JUMP26 are PC-relative, so the
 /// stub's `merged.text` offset patches in directly regardless of where
 /// the text segment lands in vmaddr space. The address-of pair (`adrp`
 /// + `add`) is page-relative, so its immediates depend on the stub's

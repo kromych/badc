@@ -2,6 +2,9 @@
 
 use super::*;
 
+mod jam;
+mod reuse;
+
 struct Builder<'a> {
     func: &'a mut FunctionSsa,
     scope_block: BlockId,
@@ -458,6 +461,36 @@ fn emit_horiz_int_reduction(
     )
 }
 
+// A pair of short vector updates can share the address calculations.
+// Keep the vector groups in order for dependences one vector apart.
+fn unroll_factor(plan: &LoopPlan) -> u8 {
+    if !plan.reductions.is_empty()
+        || plan.const_trip.is_some_and(|n| n < 4 * u64::from(plan.vf))
+        || plan.ops.len() > 5
+        || !plan.ops.iter().all(|op| op.bytes == plan.bytes)
+        || !matches!(plan.ops.last().map(|op| &op.op), Some(VecOp::Store { .. }))
+    {
+        return 1;
+    }
+    let body = &plan.ops[..plan.ops.len() - 1];
+    let copy = matches!(
+        body,
+        [ScheduledOp {
+            op: VecOp::Load { .. },
+            ..
+        }]
+    );
+    let update = matches!(plan.lane, VecLane::F32 | VecLane::F64)
+        && body.iter().any(|op| matches!(op.op, VecOp::Load { .. }))
+        && body.iter().all(|op| {
+            matches!(
+                op.op,
+                VecOp::Load { .. } | VecOp::Binary { .. } | VecOp::Simd { .. }
+            )
+        });
+    if copy || update { 2 } else { 1 }
+}
+
 pub(super) fn apply_plan(
     func: &mut FunctionSsa,
     opts: &Options,
@@ -508,6 +541,7 @@ pub(super) fn apply_plan(
         },
     };
 
+    let nest = jam::Nest::find(&ec, plan, opts);
     let guard_scalar = exact_const_trip
         .is_none()
         .then(|| (ec.b.new_block(), ec.b.new_block()));
@@ -518,8 +552,15 @@ pub(super) fn apply_plan(
     let vec_exit_tramp = ec.b.new_block();
 
     let elem_shift = plan.lane.bytes().trailing_zeros() as i64;
-    let vf_i64 = i64::from(plan.vf);
-    let min_trip = vf_i64 * 2;
+    let unroll = unroll_factor(plan);
+    // A known trip count includes peeled vectors. Otherwise round down
+    // to a complete unrolled iteration and use the ordinary scalar tail.
+    let vf_i64 = if plan.const_trip.is_some() {
+        i64::from(plan.vf)
+    } else {
+        i64::from(plan.vf * unroll)
+    };
+    let min_trip = vf_i64.max(i64::from(plan.vf) * 2);
     let init_is_zero = matches!(ec.b.func.insts[plan.init as usize], Inst::Imm(0));
     let has_mem = !plan.accesses.is_empty();
 
@@ -534,13 +575,18 @@ pub(super) fn apply_plan(
         extract_256,
         elem_shift,
         vf_i64,
+        unroll,
         min_trip,
         init_is_zero,
         has_mem,
     };
     let pre = emit_vec_preheader(&mut ec, opts, plan, &shape);
+    let pair = nest.map(|n| (n, pre.acc_start_base.clone()));
     let body = emit_vec_body_ops(&mut ec, opts, plan, &shape, pre);
     let tail = emit_vec_body_tail(&mut ec, opts, plan, &shape, body);
+    if let Some((nest, bases)) = pair {
+        nest.emit(&mut ec, plan, &shape, &bases, tail.byte_end);
+    }
     finish_vec_loop(ec, opts, plan, &shape, tail)
 }
 
@@ -557,6 +603,7 @@ struct VecLoopShape {
     extract_256: Option<u32>,
     elem_shift: i64,
     vf_i64: i64,
+    unroll: u8,
     min_trip: i64,
     init_is_zero: bool,
     has_mem: bool,
@@ -569,7 +616,8 @@ struct PreheaderOut {
     iv_step_inits: BTreeMap<(VecLane, u8), (ValueId, ValueId)>,
     red_vec_inits: Vec<ValueId>,
     vec_end: ValueId,
-    zero_iv: Option<ValueId>,
+    initial_byte_iv: Option<ValueId>,
+    carry: Option<reuse::Carry>,
 }
 
 /// What the vector body's phis and operations leave for its tail.
@@ -601,7 +649,7 @@ struct TailOut {
 
 fn emit_vec_preheader(
     ec: &mut EmitCtx<'_>,
-    _opts: &Options,
+    opts: &Options,
     plan: &LoopPlan,
     shape: &VecLoopShape,
 ) -> PreheaderOut {
@@ -621,6 +669,7 @@ fn emit_vec_preheader(
     let n_iters = if let Some((guard_trip, scalar_pre_tramp)) = guard_scalar {
         let guard_start = ec.b.func.insts.len() as u32;
         let bound_val = match plan.bound {
+            BoundVal::Countdown(c) => c.start,
             BoundVal::LowU32(value) => ec.b.push_inst(
                 Inst::BinopI {
                     op: BinOp::And,
@@ -632,7 +681,31 @@ fn emit_vec_preheader(
             BoundVal::Value(bv) => bv,
             BoundVal::Const(c) => ec.b.push_inst(Inst::Imm(c), false),
         };
-        let (ok_trip, n_iters) = if init_is_zero {
+        let (ok_trip, n_iters) = if let BoundVal::Countdown(c) = plan.bound {
+            // Reject negative, short and wrapping ranges before using the
+            // count as a trip length, even for a 32-bit loop condition.
+            let ok = if c.max_trip < min_trip {
+                ec.b.push_inst(Inst::Imm(0), false)
+            } else {
+                let delta = ec.b.push_inst(
+                    Inst::BinopI {
+                        op: BinOp::Sub,
+                        lhs: c.start,
+                        rhs_imm: min_trip,
+                    },
+                    false,
+                );
+                ec.b.push_inst(
+                    Inst::BinopI {
+                        op: BinOp::Ule,
+                        lhs: delta,
+                        rhs_imm: c.max_trip - min_trip,
+                    },
+                    false,
+                )
+            };
+            (ok, c.start)
+        } else if init_is_zero {
             let ge_op = if plan.is_unsigned {
                 BinOp::Uge
             } else {
@@ -918,7 +991,13 @@ fn emit_vec_preheader(
             false,
         )
     };
-    let zero_iv = has_mem.then(|| ec.b.push_inst(Inst::Imm(0), false));
+    // Peel an unpaired vector after the alias check and invariant setup.
+    let prefix = plan.const_trip.map_or(0, |n| {
+        ((n / u64::from(plan.vf)) % u64::from(shape.unroll)) as u8
+    });
+    let initial_byte_iv = has_mem.then(|| {
+        ec.b.push_inst(Inst::Imm(i64::from(prefix) * i64::from(plan.bytes)), false)
+    });
 
     let mut iv_step_inits: BTreeMap<(VecLane, u8), (ValueId, ValueId)> = BTreeMap::new();
     for sop in &plan.ops {
@@ -1043,6 +1122,18 @@ fn emit_vec_preheader(
         }
     }
 
+    if prefix != 0 {
+        emit_groups(
+            ec,
+            plan,
+            &acc_start_base,
+            None,
+            &BTreeMap::new(),
+            prefix,
+            None,
+        );
+    }
+    let carry = reuse::seed(&mut ec.b, opts, plan, shape, &acc_start_base);
     ec.b.seal_block(vec_pre, vec_pre_start, Terminator::Jmp(vec_body));
 
     if let Some((_, scalar_pre_tramp)) = guard_scalar {
@@ -1056,7 +1147,8 @@ fn emit_vec_preheader(
         iv_step_inits,
         red_vec_inits,
         vec_end,
-        zero_iv,
+        initial_byte_iv,
+        carry,
     }
 }
 
@@ -1076,14 +1168,15 @@ fn emit_vec_body_ops(
         iv_step_inits,
         red_vec_inits,
         vec_end,
-        zero_iv,
+        initial_byte_iv,
+        carry,
     } = input;
     // Emit `vec_body`: phis come first.
     let vb_start = ec.b.func.insts.len() as u32;
-    let byte_iv_phi = zero_iv.map(|ziv| {
+    let byte_iv_phi = initial_byte_iv.map(|iv| {
         ec.b.push_inst(
             Inst::Phi {
-                incoming: vec![(vec_pre, ziv)],
+                incoming: vec![(vec_pre, iv)],
                 kind: LoadKind::I64,
             },
             false,
@@ -1130,32 +1223,81 @@ fn emit_vec_body_ops(
         red_body_phis.push(rphi);
     }
 
-    let mut vec_val: BTreeMap<ValueId, ValueId> = BTreeMap::new();
-    let mut body_addr_cache: BTreeMap<ValueId, ValueId> = BTreeMap::new();
+    let forwarded = carry.map(|c| c.phi(&mut ec.b, vec_pre));
+    let vec_val = emit_groups(
+        ec,
+        plan,
+        &acc_start_base,
+        byte_iv_phi,
+        &iv_vec_phis,
+        shape.unroll,
+        forwarded,
+    );
+    if let Some(c) = forwarded {
+        c.finish(&mut ec.b, shape.vec_latch, &vec_val);
+    }
+    BodyOut {
+        byte_end,
+        byte_iv_phi,
+        elem_iv_phi,
+        iv_step_inits,
+        iv_vec_phis,
+        red_body_phis,
+        red_vec_inits,
+        vb_start,
+        vec_end,
+        vec_val,
+    }
+}
 
-    for sop in &plan.ops {
+fn emit_groups(
+    ec: &mut EmitCtx<'_>,
+    plan: &LoopPlan,
+    acc_start_base: &[ValueId],
+    byte_iv_phi: Option<ValueId>,
+    iv_vec_phis: &BTreeMap<(VecLane, u8), ValueId>,
+    groups: u8,
+    forwarded: Option<reuse::Carry>,
+) -> BTreeMap<ValueId, ValueId> {
+    let mut vec_val = BTreeMap::new();
+    let mut body_addr_cache = BTreeMap::new();
+    let mut address = |ec: &mut EmitCtx<'_>, idx: usize| {
+        let lhs = acc_start_base[idx];
+        let Some(rhs) = byte_iv_phi else {
+            return lhs;
+        };
+        *body_addr_cache.entry(lhs).or_insert_with(|| {
+            ec.b.push_inst(
+                Inst::Binop {
+                    op: BinOp::Add,
+                    lhs,
+                    rhs,
+                },
+                false,
+            )
+        })
+    };
+    for (sop, disp) in (0..groups).flat_map(|i| {
+        let offset = i32::from(i) * i32::from(plan.bytes);
+        plan.ops.iter().map(move |op| (op, offset))
+    }) {
         let (pc, lane, bytes) = (sop.pc, sop.lane, sop.bytes);
         match sop.op {
             VecOp::IvStep => {
                 vec_val.insert(pc, iv_vec_phis[&(lane, bytes)]);
             }
             VecOp::Load { mem_idx } => {
-                let sb = acc_start_base[mem_idx];
-                let biv = byte_iv_phi.expect("byte_iv_phi present");
-                let addr = *body_addr_cache.entry(sb).or_insert_with(|| {
-                    ec.b.push_inst(
-                        Inst::Binop {
-                            op: BinOp::Add,
-                            lhs: sb,
-                            rhs: biv,
-                        },
-                        false,
-                    )
-                });
+                if let Some(c) = forwarded
+                    && c.earlier == pc
+                {
+                    vec_val.insert(pc, c.value);
+                    continue;
+                }
+                let addr = address(ec, mem_idx);
                 let lv = ec.b.push_inst(
                     Inst::Load {
                         addr,
-                        disp: 0,
+                        disp,
                         kind: vec_load_kind(bytes).expect("vec load kind"),
                         volatile: false,
                         align: plan.accesses[mem_idx].align,
@@ -1302,23 +1444,12 @@ fn emit_vec_body_ops(
                 vec_val.insert(pc, res);
             }
             VecOp::Store { mem_idx, val } => {
-                let sb = acc_start_base[mem_idx];
-                let biv = byte_iv_phi.expect("byte_iv_phi present");
-                let addr = *body_addr_cache.entry(sb).or_insert_with(|| {
-                    ec.b.push_inst(
-                        Inst::Binop {
-                            op: BinOp::Add,
-                            lhs: sb,
-                            rhs: biv,
-                        },
-                        false,
-                    )
-                });
+                let addr = address(ec, mem_idx);
                 let vv = ec.resolve_vec(val, lane, bytes, &vec_val);
                 ec.b.push_inst(
                     Inst::Store {
                         addr,
-                        disp: 0,
+                        disp,
                         value: vv,
                         kind: vec_store_kind(bytes).expect("vec store kind"),
                         volatile: false,
@@ -1331,18 +1462,7 @@ fn emit_vec_body_ops(
         }
     }
 
-    BodyOut {
-        byte_end,
-        byte_iv_phi,
-        elem_iv_phi,
-        iv_step_inits,
-        iv_vec_phis,
-        red_body_phis,
-        red_vec_inits,
-        vb_start,
-        vec_end,
-        vec_val,
-    }
+    vec_val
 }
 
 fn emit_vec_body_tail(
@@ -1557,7 +1677,7 @@ fn emit_vec_body_tail(
             Inst::BinopI {
                 op: BinOp::Add,
                 lhs: biv,
-                rhs_imm: i64::from(plan.bytes),
+                rhs_imm: i64::from(plan.bytes) * i64::from(shape.unroll),
             },
             false,
         )
@@ -1722,6 +1842,20 @@ fn finish_vec_loop(
             }
         }
     }
+    // The vector trip count was rounded down by clearing these bits.
+    let remaining = if let BoundVal::Countdown(c) = plan.bound {
+        let left = ec.b.push_inst(
+            Inst::BinopI {
+                op: BinOp::And,
+                lhs: c.start,
+                rhs_imm: shape.vf_i64 - 1,
+            },
+            false,
+        );
+        Some((c.phi, left))
+    } else {
+        None
+    };
     ec.b.seal_block(vec_exit_tramp, vet_start, Terminator::Jmp(plan.header));
 
     let func = ec.b.func;
@@ -1749,6 +1883,7 @@ fn finish_vec_loop(
     // The initial value dominates both new entries. Reuse it on the
     // vector edge for a phi with no live users.
     let results = core::iter::once((plan.iv_phi, vec_end))
+        .chain(remaining)
         .chain(
             plan.reductions
                 .iter()

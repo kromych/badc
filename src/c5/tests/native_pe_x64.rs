@@ -24,8 +24,11 @@
 ))]
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(any(not(target_os = "windows"), feature = "assembler"))]
+use std::path::PathBuf;
 
+#[cfg(feature = "assembler")]
 use super::fixture_tables::{BADC_FIXTURES, NATIVE_PE_X64_FIXTURES, at_level};
 use crate::{Compiler, NativeOptions, Target};
 
@@ -96,6 +99,7 @@ fn wine_binary() -> Option<PathBuf> {
 /// binary. On Windows the answer is always yes; on macOS / Linux
 /// it depends on whether `BADC_RUN_WINE` is set *and* WINE is
 /// installed.
+#[cfg(feature = "assembler")]
 fn host_can_run_pe() -> bool {
     #[cfg(target_os = "windows")]
     {
@@ -107,6 +111,10 @@ fn host_can_run_pe() -> bool {
     }
 }
 
+// Single-unit runtime links compile the on-demand Windows compiler runtime,
+// including file-scope assembly in compiler_rt.c. Multi-unit links use
+// runtime.c alone and can still test the image without the assembler.
+#[cfg(feature = "assembler")]
 #[derive(Debug)]
 #[allow(dead_code)]
 enum RunOutcome {
@@ -118,17 +126,20 @@ enum RunOutcome {
     HostCannotRun,
 }
 
+#[cfg(feature = "assembler")]
 impl RunOutcome {
     fn matches(&self, expected: i32) -> bool {
         matches!(self, RunOutcome::Exit(c) if *c == expected)
     }
 }
 
+#[cfg(feature = "assembler")]
 fn build_and_run(src: &str, stem: &str, args: &[&str]) -> RunOutcome {
     build_and_run_with_options(src, stem, args, NativeOptions::default())
 }
 
 /// Compile and link `src` as a Windows x64 executable at a temporary path.
+#[cfg(feature = "assembler")]
 fn build_pe(src: &str, stem: &str, opts: NativeOptions) -> Result<std::path::PathBuf, String> {
     // Compile with the same target the codegen will lower for, so
     // the per-target header (`headers/badc-windows-x64.h`) is the
@@ -152,6 +163,7 @@ fn build_pe(src: &str, stem: &str, opts: NativeOptions) -> Result<std::path::Pat
     Ok(path)
 }
 
+#[cfg(feature = "assembler")]
 fn build_and_run_with_options(
     src: &str,
     stem: &str,
@@ -193,6 +205,7 @@ fn build_and_run_with_options(
 /// Runs the build-and-run path, asserting on the expected exit
 /// code. Skips silently when the host can't execute PE binaries
 /// (macOS without WINE).
+#[cfg(feature = "assembler")]
 fn assert_exit(src: &str, stem: &str, args: &[&str], expected: i32) {
     match build_and_run(src, stem, args) {
         RunOutcome::Exit(c) => {
@@ -206,6 +219,7 @@ fn assert_exit(src: &str, stem: &str, args: &[&str], expected: i32) {
 
 // ---------------- smoke tests ----------------
 
+#[cfg(feature = "assembler")]
 #[test]
 fn return_zero() {
     assert_exit("int main() { return 0; }", "ret0", &[], 0);
@@ -213,6 +227,7 @@ fn return_zero() {
 
 /// The zero-filled thread-local storage past the template is the TLS
 /// directory's `SizeOfZeroFill`.
+#[cfg(feature = "assembler")]
 #[test]
 fn zero_filled_thread_local_storage_runs() {
     assert_exit(
@@ -223,6 +238,7 @@ fn zero_filled_thread_local_storage_runs() {
     );
 }
 
+#[cfg(feature = "assembler")]
 #[test]
 fn string_literal_store_faults() {
     // The literal lives in `.rdata`; the store hits a page mapped
@@ -255,6 +271,7 @@ fn string_literal_store_faults() {
 /// it survives the program's fault, as under the UCRT. msvcrt.dll buffers a
 /// stderr that is not a console unless the startup code says otherwise.
 /// Windows-native only, as `string_literal_store_faults`.
+#[cfg(feature = "assembler")]
 #[test]
 fn stderr_written_before_a_fault_reaches_the_pipe() {
     #[cfg(target_os = "windows")]
@@ -277,11 +294,13 @@ fn stderr_written_before_a_fault_reaches_the_pipe() {
     }
 }
 
+#[cfg(feature = "assembler")]
 #[test]
 fn return_42() {
     assert_exit("int main() { return 42; }", "ret42", &[], 42);
 }
 
+#[cfg(feature = "assembler")]
 #[test]
 fn return_257_round_trips() {
     // Windows surfaces the full 32-bit DWORD that ExitProcess was
@@ -301,6 +320,7 @@ fn return_257_round_trips() {
     }
 }
 
+#[cfg(feature = "assembler")]
 #[test]
 fn arithmetic_and_locals() {
     let src = r#"
@@ -314,6 +334,7 @@ fn arithmetic_and_locals() {
     assert_exit(src, "locals", &[], 42);
 }
 
+#[cfg(feature = "assembler")]
 #[test]
 fn while_loop_terminates() {
     let src = r#"
@@ -332,6 +353,7 @@ fn while_loop_terminates() {
     assert_exit(src, "while", &[], 45);
 }
 
+#[cfg(feature = "assembler")]
 #[test]
 fn function_call_returns_value() {
     let src = r#"
@@ -341,6 +363,7 @@ fn function_call_returns_value() {
     assert_exit(src, "fncall", &[], 40);
 }
 
+#[cfg(feature = "assembler")]
 #[test]
 fn recursion_factorial() {
     let src = r#"
@@ -353,6 +376,7 @@ fn recursion_factorial() {
     assert_exit(src, "fact", &[], 120);
 }
 
+#[cfg(feature = "assembler")]
 #[test]
 fn indirect_call_through_fn_ptr_max_int_args() {
     // Win64 passes the first four integer arguments in rcx, rdx, r8,
@@ -381,6 +405,7 @@ fn indirect_call_through_fn_ptr_max_int_args() {
     assert_exit(src, "icall4", &[], 42);
 }
 
+#[cfg(feature = "assembler")]
 #[test]
 fn printf_through_iat() {
     // Exits with the number of chars printf returned (4: "42\n" on
@@ -393,10 +418,15 @@ fn printf_through_iat() {
 
 /// An offset reaching below the image base keeps its sign through the
 /// data, read-only and function fixups.
+#[cfg(feature = "assembler")]
 #[test]
 fn asm_offsets_below_the_image_base_resolve() {
     let src = super::asm_below_image_base_source();
-    for opts in [NativeOptions::new(), NativeOptions::new().with_optimize()] {
+    for &optimize in super::optimization_levels() {
+        let opts = NativeOptions {
+            optimize,
+            ..NativeOptions::default()
+        };
         let outcome = build_and_run_with_options(src, "below-base", &[], opts);
         if matches!(outcome, RunOutcome::HostCannotRun) {
             super::skip("below-base: no PE runner on this host");
@@ -407,6 +437,7 @@ fn asm_offsets_below_the_image_base_resolve() {
 }
 
 /// The init/fini arrays a writable named section precedes stay in `.data`.
+#[cfg(feature = "assembler")]
 #[test]
 fn constructors_run_beside_writable_named_sections() {
     let src = super::init_fini_beside_named_sections_source();
@@ -418,6 +449,7 @@ fn constructors_run_beside_writable_named_sections() {
 #[test]
 fn over_aligned_objects_keep_their_alignment() {
     let (defs, main) = super::over_aligned_objects_units(Target::WindowsX64);
+    #[cfg(feature = "assembler")]
     assert_exit(&format!("{defs}{main}"), "overaligned", &[], 0);
     let compile = |src: &str| {
         let opts = crate::CompileOptions::default().with_no_entry_point(true);
@@ -506,6 +538,7 @@ fn grouped_sections_join_their_base_across_units() {
     }
 }
 
+#[cfg(feature = "assembler")]
 #[test]
 fn malloc_memset_memcmp_roundtrip() {
     let src = r#"
@@ -544,7 +577,12 @@ fn windows_crt_open_flags_defined() {
         _Static_assert(_O_BINARY == O_BINARY, "_O_BINARY alias");
         int main(void) { return (O_TEMPORARY | O_BINARY) == 0x8040 ? 0 : 1; }
     "#;
+    #[cfg(feature = "assembler")]
     assert_exit(src, "win_open_flags", &[], 0);
+    #[cfg(not(feature = "assembler"))]
+    Compiler::with_target(src.to_string(), Target::WindowsX64)
+        .compile()
+        .expect("check the Windows CRT flag definitions");
 }
 
 #[test]
@@ -659,6 +697,7 @@ fn cross_unit_thread_local_rebased() {
     })
 }
 
+#[cfg(feature = "assembler")]
 #[test]
 fn argc_argv_round_trip_through_getmainargs() {
     // The PE entry stub pumps argc / argv out of msvcrt's
@@ -668,6 +707,7 @@ fn argc_argv_round_trip_through_getmainargs() {
     assert_exit(src, "argc", &["one", "two", "three"], 4);
 }
 
+#[cfg(feature = "assembler")]
 #[test]
 fn variadic_printf_with_six_args_uses_stack_slots() {
     // Win64 only passes the first 4 ints in registers; args 5 and
@@ -764,6 +804,7 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
     hay.windows(needle.len()).any(|w| w == needle)
 }
 
+#[cfg(feature = "assembler")]
 #[test]
 fn c5_internal_variadic_sum_runs() {
     // End-to-end correctness of the Win64 host variadic ABI: a
@@ -790,10 +831,12 @@ fn c5_internal_variadic_sum_runs() {
 
 // ---------------- fixture parity ----------------
 
+#[cfg(feature = "assembler")]
 fn build_and_run_fixture(name: &str) -> RunOutcome {
     build_and_run_fixture_with_options(name, NativeOptions::default(), "")
 }
 
+#[cfg(feature = "assembler")]
 fn build_and_run_fixture_with_options(name: &str, opts: NativeOptions, suffix: &str) -> RunOutcome {
     let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     path.push("tests");
@@ -806,6 +849,7 @@ fn build_and_run_fixture_with_options(name: &str, opts: NativeOptions, suffix: &
     build_and_run_with_options(&src, &format!("fixture-{stem}{suffix}"), &[], opts)
 }
 
+#[cfg(feature = "assembler")]
 #[test]
 fn fixture_parity() {
     if !host_can_run_pe() {
@@ -836,6 +880,7 @@ fn fixture_parity() {
 /// upper 32 bits of RAX unspecified for `int` returns, so
 /// without the post-call `movsxd` the c5 accumulator sees
 /// garbage above EAX.
+#[cfg(feature = "assembler")]
 #[test]
 fn atoi_negative_sign_extends() {
     if !host_can_run_pe() {
@@ -849,20 +894,24 @@ fn atoi_negative_sign_extends() {
     );
 }
 
+#[cfg(all(feature = "assembler", feature = "optimizer"))]
 #[test]
 fn fixture_parity_native_optimized() {
     parity_under("-O", true, None);
 }
 
 /// The fixtures at both levels the way [`super::crowded`] compiles.
+#[cfg(feature = "assembler")]
 #[test]
 fn fixture_parity_with_values_crowded_out() {
     parity_under("-O0c", false, Some((4, 6)));
+    #[cfg(feature = "optimizer")]
     parity_under("-Oc", true, Some((4, 6)));
 }
 
 /// Every fixture at -O0 or -O, built under `label`, with the crowd bounds
 /// of `crowd` when it gives them.
+#[cfg(feature = "assembler")]
 fn parity_under(label: &'static str, optimize: bool, crowd: Option<(usize, usize)>) {
     if !host_can_run_pe() {
         super::skip(&format!(
@@ -882,6 +931,7 @@ fn parity_under(label: &'static str, optimize: bool, crowd: Option<(usize, usize
 
 /// The failures of `corpus` at -O0 or -O, built under `label`, with the
 /// crowd bounds of `crowd` when it gives them.
+#[cfg(feature = "assembler")]
 fn failures_under(
     corpus: &[(&str, i32)],
     label: &'static str,
@@ -905,6 +955,7 @@ fn failures_under(
 }
 
 /// [`BADC_FIXTURES`], at -O0 and -O.
+#[cfg(feature = "assembler")]
 #[test]
 fn badc_fixtures() {
     if !host_can_run_pe() {
@@ -913,6 +964,7 @@ fn badc_fixtures() {
     }
     for (opts, suffix) in [
         (NativeOptions::default(), "-O0"),
+        #[cfg(feature = "optimizer")]
         (NativeOptions::new().with_optimize(), "-O"),
     ] {
         let failures = super::parity_failures(BADC_FIXTURES, |name, expected| {
@@ -924,6 +976,7 @@ fn badc_fixtures() {
     }
 }
 
+#[cfg(feature = "assembler")]
 #[test]
 fn original_c4_compiles_and_runs_hello_pe() {
     if !host_can_run_pe() {
@@ -957,6 +1010,7 @@ fn original_c4_compiles_and_runs_hello_pe() {
     }
 }
 
+#[cfg(feature = "assembler")]
 #[test]
 fn dll_export_load_unload_reload_cycle() {
     // A c5-built loader EXE resolves a c5-built DLL at runtime through

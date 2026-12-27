@@ -1687,7 +1687,8 @@ fn live_across_self_calls(f: &FunctionSsa) -> usize {
 /// [`SELF_INLINE_GROWTH`] times its own size, does not run. Each
 /// level adds the values live across a recursive call to those the
 /// innermost call crosses, so the levels stop where those values would
-/// outnumber the `callee_saved` registers and spill.
+/// outnumber the `callee_saved` registers and spill. Keep the unexpanded
+/// body of a self-contained recursion for memoized compile-time calls.
 pub(crate) fn inline_self(
     funcs: &mut [FunctionSsa],
     Limits {
@@ -1698,9 +1699,10 @@ pub(crate) fn inline_self(
     }: Limits,
     abi: Abi,
     callee_saved: usize,
-) {
+) -> BTreeMap<usize, FunctionSsa> {
+    let mut originals = BTreeMap::new();
     if cap == 0 {
-        return;
+        return originals;
     }
     let sp_tainted = crate::badc_codegen::ir::sp_asm_reachers(funcs);
     let sccs = call_graph_sccs(funcs);
@@ -1770,6 +1772,7 @@ pub(crate) fn inline_self(
         let mut regions = CallerRegions::new(
             repacked && crate::badc_codegen::ssa::slot_coalesce::shares_storage(f),
         );
+        let mut expanded = false;
         for _ in 0..depth {
             let caller = &mut *f;
             let sites = self_calls(caller);
@@ -1807,9 +1810,23 @@ pub(crate) fn inline_self(
             if !spliced {
                 break;
             }
+            expanded = true;
             caller.did_inline = true;
         }
+        // The evaluator can run a body by itself only when it needs no
+        // other definition. Other calls use the full optimized program.
+        if expanded
+            && bodies[0].insts.iter().all(|inst| match inst {
+                Inst::Call { target_pc, .. } => *target_pc == f.ent_pc,
+                Inst::CallIndirect { .. } | Inst::CallExt { .. } => false,
+                _ => true,
+            })
+        {
+            let [body] = bodies;
+            originals.insert(f.ent_pc, body);
+        }
     }
+    originals
 }
 
 /// The number of `Inst::Call` sites in `funcs`' blocks per target entry PC.

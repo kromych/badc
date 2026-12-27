@@ -22,9 +22,9 @@ pub(super) const LEVEL_MASK: i64 = POINTER_MASK | (15 << BASE);
 pub(super) const BASE_VOLATILE: i64 = (V as i64) << BASE;
 
 // Requests from the lexer. A volatile request also marks accesses.
-pub(crate) const CONST_BIT: i64 = (C as i64) << BASE;
-pub(crate) const RESTRICT_BIT: i64 = (R as i64) << BASE;
-pub(crate) const ATOMIC_BIT: i64 = (A as i64) << BASE;
+pub const CONST_BIT: i64 = (C as i64) << BASE;
+pub const RESTRICT_BIT: i64 = (R as i64) << BASE;
+pub const ATOMIC_BIT: i64 = (A as i64) << BASE;
 
 type Pointers = [u8; MAX_PTR_LEVELS as usize];
 
@@ -38,7 +38,11 @@ struct Entries {
 /// Type queries can derive new tags, and parallel code generation
 /// shares the finished unit. Only extended tags need a table lookup.
 #[derive(Debug, Default)]
-pub(crate) struct QualifierTable {
+pub struct QualifierTable {
+    /// The first direct typedef of each untagged type. Keep the registry
+    /// keys intact for type identity, layout and cross-unit compatibility.
+    pub(super) tag_typedefs: BTreeMap<usize, alloc::string::String>,
+    pub(super) tag_sites: BTreeMap<usize, alloc::string::String>,
     #[cfg(feature = "std")]
     entries: std::sync::Mutex<Entries>,
     #[cfg(not(feature = "std"))]
@@ -48,12 +52,23 @@ pub(crate) struct QualifierTable {
 impl Clone for QualifierTable {
     fn clone(&self) -> Self {
         Self {
+            tag_typedefs: self.tag_typedefs.clone(),
+            tag_sites: self.tag_sites.clone(),
             entries: self.entries().clone().into(),
         }
     }
 }
 
 impl QualifierTable {
+    pub fn name_untagged_type(&mut self, id: usize, name: &str) {
+        self.tag_typedefs.entry(id).or_insert_with(|| name.into());
+        self.tag_sites.remove(&id);
+    }
+
+    pub fn locate_untagged_type(&mut self, id: usize, at: alloc::string::String) {
+        self.tag_sites.insert(id, at);
+    }
+
     fn entries(&self) -> impl core::ops::DerefMut<Target = Entries> + '_ {
         #[cfg(feature = "std")]
         {
@@ -65,7 +80,7 @@ impl QualifierTable {
         }
     }
 
-    pub(crate) fn limit_error(&self) -> Option<&'static str> {
+    pub fn limit_error(&self) -> Option<&'static str> {
         self.entries()
             .exhausted
             .then_some("more than 131072 distinct deep pointer qualifications")
@@ -167,7 +182,7 @@ impl QualifierTable {
         self.encode(ty, levels)
     }
 
-    pub(crate) fn has_volatile_marker(&self, ty: i64) -> bool {
+    pub fn has_volatile_marker(&self, ty: i64) -> bool {
         is_volatile_ty(ty) || self.has_volatile_level(ty)
     }
 
@@ -178,36 +193,35 @@ impl QualifierTable {
         ty & BASE_VOLATILE != 0 || self.pointers(ty).iter().any(|q| q & V != 0)
     }
 
-    pub(crate) fn without_level_qual_bits(&self, ty: i64) -> i64 {
+    pub fn without_level_qual_bits(&self, ty: i64) -> i64 {
         self.without(ty, C | V | R)
     }
 
-    pub(crate) fn is_volatile_object_ty(&self, ty: i64) -> bool {
+    pub fn is_volatile_object_ty(&self, ty: i64) -> bool {
         self.at(ty, ptr_depth_of(ty)) & V != 0
     }
 
-    pub(crate) fn is_const_object_ty(&self, ty: i64) -> bool {
+    pub fn is_const_object_ty(&self, ty: i64) -> bool {
         self.at(ty, ptr_depth_of(ty)) & C != 0
     }
 
-    pub(crate) fn is_atomic_object_ty(&self, ty: i64) -> bool {
+    pub fn is_atomic_object_ty(&self, ty: i64) -> bool {
         self.at(ty, ptr_depth_of(ty)) & A != 0
     }
 
-    pub(crate) fn non_atomic_ty(&self, ty: i64) -> i64 {
+    pub fn non_atomic_ty(&self, ty: i64) -> i64 {
         self.change(ty, ptr_depth_of(ty), A, 0)
     }
 
-    pub(crate) fn add_object_const(&self, ty: i64) -> i64 {
+    pub fn add_object_const(&self, ty: i64) -> i64 {
         self.change(ty, ptr_depth_of(ty), 0, C)
     }
 
-    pub(crate) fn pointer_to_const(&self, elem: i64) -> i64 {
+    pub fn pointer_to_const(&self, elem: i64) -> i64 {
         add_ptr_level(self.add_object_const(elem))
     }
 
-    #[cfg(feature = "zig")]
-    pub(crate) fn level_qualifiers(&self, ty: i64, level: i64) -> (bool, bool, bool) {
+    pub fn level_qualifiers(&self, ty: i64, level: i64) -> (bool, bool, bool) {
         let q = self.at(ty, level);
         (q & C != 0, q & V != 0, q & A != 0)
     }
@@ -219,29 +233,29 @@ impl QualifierTable {
         self.change(ty, ptr_depth_of(ty), R, 0)
     }
 
-    pub(crate) fn unqualified_at_level(&self, ty: i64, level: i64) -> i64 {
+    pub fn unqualified_at_level(&self, ty: i64, level: i64) -> i64 {
         self.change(ty, level, C | V | R | A, 0)
     }
 
     /// Lvalue conversion, retaining volatility for accesses through the value.
-    pub(crate) fn strip_object_const(&self, ty: i64) -> i64 {
+    pub fn strip_object_const(&self, ty: i64) -> i64 {
         self.change(ty, ptr_depth_of(ty), C | R | A, 0)
     }
 
     /// C23 typeof_unqual and C17 type compatibility ignore the qualifiers
     /// of the object itself, keeping all levels below it.
-    pub(crate) fn unqualified_version_ty(&self, ty: i64) -> i64 {
+    pub fn unqualified_version_ty(&self, ty: i64) -> i64 {
         self.exact_volatile_ty(self.unqualified_at_level(ty, ptr_depth_of(ty)))
     }
 
-    pub(crate) fn unqualified_pointee_ty(&self, ty: i64) -> i64 {
+    pub fn unqualified_pointee_ty(&self, ty: i64) -> i64 {
         let ty = self.unqualified_at_level(ty, ptr_depth_of(ty));
         self.exact_volatile_ty(self.change(ty, ptr_depth_of(ty) - 1, C | V | R, 0))
     }
 
     /// Drop the conservative access marker left by dereferencing a
     /// volatile pointer when no remaining level is volatile.
-    pub(crate) fn exact_volatile_ty(&self, ty: i64) -> i64 {
+    pub fn exact_volatile_ty(&self, ty: i64) -> i64 {
         if is_volatile_ty(ty) && !self.has_volatile_level(ty) {
             without_volatile_bit(ty)
         } else {
@@ -250,7 +264,7 @@ impl QualifierTable {
     }
 
     /// C17 6.5.15p6 combines both arms' pointed-to qualifications.
-    pub(crate) fn with_pointee_quals(&self, to: i64, from: i64) -> i64 {
+    pub fn with_pointee_quals(&self, to: i64, from: i64) -> i64 {
         let q = self.at(from, ptr_depth_of(from) - 1) & (C | V | R);
         self.change(with_volatile_bit_of(to, from), ptr_depth_of(to) - 1, 0, q)
     }
@@ -268,7 +282,7 @@ impl QualifierTable {
     }
 
     /// C17 6.5.16.1p1 requires the target pointee to keep these qualifiers.
-    pub(crate) fn discarded_pointee_quals(
+    pub fn discarded_pointee_quals(
         &self,
         to: i64,
         from: i64,
@@ -283,7 +297,7 @@ impl QualifierTable {
 
     /// Compare pointers without their own qualifiers or their pointees'
     /// CVR qualifiers. Each deeper level must match exactly.
-    pub(crate) fn pointer_conversion_key(&self, ty: i64) -> i64 {
+    pub fn pointer_conversion_key(&self, ty: i64) -> i64 {
         let ty = without_volatile_bit(self.unqualified_pointee_ty(ty));
         if segment_of_object_ty(ty).is_some() || is_ptr32_ty(ty) {
             ty & !(SEG_MASK | SEG_LVL_MASK)
@@ -294,13 +308,13 @@ impl QualifierTable {
 
     /// Drop assignment-irrelevant qualifiers. Pointer conversions check
     /// the pointed-to qualifications separately.
-    pub(crate) fn unqualified_object_ty(&self, ty: i64) -> i64 {
+    pub fn unqualified_object_ty(&self, ty: i64) -> i64 {
         without_object_markers(self.without_level_qual_bits(self.non_atomic_ty(ty)))
     }
 
     /// Dereference drops only the removed level's qualifiers. The
     /// conservative volatile access marker stays.
-    pub(crate) fn pointee_ty(&self, ty: i64) -> i64 {
+    pub fn pointee_ty(&self, ty: i64) -> i64 {
         let mut ty = self.unqualified_at_level(ty, ptr_depth_of(ty));
         if segment_of_object_ty(ty).is_some() || is_ptr32_ty(ty) {
             ty &= !(SEG_MASK | SEG_LVL_MASK);
@@ -310,7 +324,7 @@ impl QualifierTable {
 
     /// Absorb the first pointer applied to a function typedef. Its return
     /// type keeps its levels and those above the function move down one.
-    pub(crate) fn absorb_function_level(&self, ty: i64, level: i64) -> i64 {
+    pub fn absorb_function_level(&self, ty: i64, level: i64) -> i64 {
         let mut out = remove_ptr_level(ty);
         if ty & EXTENDED != 0 && (1..=MAX_PTR_LEVELS).contains(&level) {
             let mut levels = self.pointers(ty);
@@ -330,7 +344,7 @@ impl QualifierTable {
     }
 
     /// Record each requested qualifier at the current pointer depth.
-    pub(crate) fn apply_qual_bits(&self, ty: i64, bits: i64) -> i64 {
+    pub fn apply_qual_bits(&self, ty: i64, bits: i64) -> i64 {
         if bits == 0 {
             return ty;
         }
@@ -368,7 +382,7 @@ impl QualifierTable {
     /// pointer it qualifies: a segment on a pointer object above the
     /// element, a `__ptr32` on the pointer to the array or above. One at
     /// the element's own level rides in the element type.
-    pub(crate) fn ptr_quals_over_array(&self, ty: i64, elem_depth: i64) -> i64 {
+    pub fn ptr_quals_over_array(&self, ty: i64, elem_depth: i64) -> i64 {
         let space = ty & SEG_MASK;
         let level = (ty & SEG_LVL_MASK) >> SEG_LVL_SHIFT;
         let first = if space == PTR32_SPACE {

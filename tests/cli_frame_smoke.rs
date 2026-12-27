@@ -48,6 +48,210 @@ fn run(cmd: &mut Command, what: &str) -> std::process::Output {
     out
 }
 
+/// Return the executable bytes of one ELF object without depending on
+/// a cross disassembler. These probes each define one function.
+fn linux_code(dir: &Path, target: &str, flags: &[&str], source: &str) -> (Vec<u8>, Vec<u8>) {
+    let src = dir.join("probe.c");
+    let obj = dir.join("probe.o");
+    std::fs::write(&src, source).unwrap();
+    run(
+        badc()
+            .arg(format!("--target=linux-{target}"))
+            .args(["-q", "-c"])
+            .args(flags)
+            .arg("-o")
+            .arg(&obj)
+            .arg(&src),
+        "compile a hardened function",
+    );
+    let bytes = std::fs::read(obj).unwrap();
+    assert_eq!(&bytes[..6], b"\x7fELF\x02\x01");
+    let u16_at = |i| u16::from_le_bytes(bytes[i..i + 2].try_into().unwrap()) as usize;
+    let u64_at = |i| u64::from_le_bytes(bytes[i..i + 8].try_into().unwrap()) as usize;
+    let section = (0..u16_at(60))
+        .map(|i| u64_at(40) + i * u16_at(58))
+        .find(|&at| u64_at(at + 8) & 4 != 0 && u64_at(at + 32) != 0)
+        .expect("an executable section");
+    let start = u64_at(section + 24);
+    (bytes[start..start + u64_at(section + 32)].to_vec(), bytes)
+}
+
+#[test]
+fn aarch64_shadow_stack_tracks_lr_saves_and_precedes_authentication() {
+    const PUSH: u32 = 0xf800_865e; // str x30, [x18], #8
+    const POP: u32 = 0xf85f_8e5e; // ldr x30, [x18, #-8]!
+    const RET: u32 = 0xd65f_03c0;
+    const SCS: &str = "-fsanitize=shadow-call-stack";
+    let dir = tempdir("shadow-call-stack");
+    let probe = |flags: &[&str], body: &str| {
+        let src = format!("extern long sink(long);\n{body}");
+        let (code, obj) = linux_code(&dir, "aarch64", flags, &src);
+        let words: Vec<u32> = code
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&w| u32::from_le_bytes(w))
+            .collect();
+        let cfi = obj.windows(5).any(|w| w == [0x16, 18, 2, 0x82, 0x78]);
+        (words, cfi)
+    };
+    let body = "long f(long n) { return sink(n) + 3; }";
+    for opt in ["-O0", "-O2"] {
+        let (words, cfi) = probe(
+            &[opt, SCS, "-ffixed-x18", "-fasynchronous-unwind-tables"],
+            body,
+        );
+        assert_eq!(words[0], PUSH, "{words:x?}");
+        assert!(words.ends_with(&[POP, RET]), "{words:x?}");
+        assert!(cfi, "the unwinder must recover the caller's x18");
+    }
+    let (signed, _) = probe(
+        &[
+            "-O2",
+            SCS,
+            "-mbranch-protection=pac-ret",
+            "-fomit-frame-pointer",
+        ],
+        body,
+    );
+    assert!(signed.starts_with(&[0xd503_233f, PUSH]), "{signed:x?}");
+    assert!(signed.ends_with(&[POP, 0xd503_23bf, RET]), "{signed:x?}");
+
+    let off = probe(&["-O2", SCS, "-fno-sanitize=shadow-call-stack"], body);
+    assert_eq!(off, probe(&["-O2"], body));
+    for exempt in [
+        "long f(long n) { return n + 3; }",
+        r#"__attribute__((no_sanitize("shadow-call-stack"))) long f(long n) { return sink(n) + 3; }"#,
+        r#"__attribute__((__no_sanitize__("address", "shadow-call-stack"))) long f(long);
+           long f(long n) { return sink(n) + 3; }"#,
+    ] {
+        let (words, cfi) = probe(&["-O2", SCS], exempt);
+        assert!(
+            !words.contains(&PUSH) && !words.contains(&POP) && !cfi,
+            "{exempt} {words:x?}"
+        );
+    }
+    // A call followed by a sibling transfer must pop first, without
+    // disturbing the argument registers. A plain leaf tail needs no slot.
+    let (tail, _) = probe(&["-O2", SCS], "long f(long n) { return sink(sink(n)); }");
+    assert!(tail.contains(&PUSH), "{tail:x?}");
+    assert!(
+        tail.windows(2).any(|w| w[0] == POP && w[1] >> 26 == 5),
+        "{tail:x?}"
+    );
+}
+
+/// Read the consecutive xor reg32, reg32 instructions ending an x86
+/// return, or mov xN, #0 on AArch64. No toolchain dependency.
+fn cleared_gprs(code: &[u8], target: &str) -> u32 {
+    let mut mask = 0;
+    if target == "aarch64" {
+        let (last, body) = code.as_chunks::<4>().0.split_last().unwrap();
+        assert_eq!(u32::from_le_bytes(*last), 0xd65f_03c0, "{code:x?}");
+        for &word in body.iter().rev() {
+            let word = u32::from_le_bytes(word);
+            if word & !31 != 0xd280_0000 {
+                break;
+            }
+            mask |= 1 << (word & 31);
+        }
+    } else {
+        let mut body = code.strip_suffix(&[0xc3]).unwrap();
+        while let [rest @ .., 0x31 | 0x33, rr] = body {
+            if rr & 0xc0 != 0xc0 || (rr >> 3) & 7 != rr & 7 {
+                break;
+            }
+            let mut reg = rr & 7;
+            body = rest;
+            if let Some(shorter) = rest.strip_suffix(&[0x45]) {
+                body = shorter;
+                reg += 8;
+            }
+            mask |= 1 << reg;
+        }
+    }
+    mask
+}
+
+#[test]
+fn clear_call_used_registers_keeps_results_and_reserved_registers() {
+    let dir = tempdir("zero-call-used");
+    const USED: &str = "-fzero-call-used-regs=used-gpr";
+    const SKIP: &str = "-fzero-call-used-regs=skip";
+    for target in ["x64", "aarch64"] {
+        let x86 = target == "x64";
+        let compile = |flags: &[&str], body: &str| {
+            let src = format!("extern long sink(long);\n{body}");
+            linux_code(&dir, target, flags, &src).0
+        };
+        let cleared = |flags: &[&str], body: &str| {
+            let code = compile(flags, body);
+            cleared_gprs(&code, target)
+        };
+        let add = "long f(long a, long b) { return a + b; }";
+        let opts = ["-O2", USED];
+        assert_eq!(compile(&["-O2"], add), compile(&["-O2", USED, SKIP], add));
+        assert_eq!(cleared(&opts, add), if x86 { 0xc0 } else { 2 });
+        assert_eq!(cleared(&opts, "long f(void) { return 123; }"), 0);
+        let tail = "long f(long n) { return sink(n); }";
+        assert_eq!(compile(&opts, tail), compile(&["-O2"], tail));
+        let call = "long f(long n) { return sink(n)+1; }";
+        let volatile = if x86 { 0xfc7 } else { 0x3ffff };
+        let pair =
+            "struct Pair {long a,b;}; struct Pair f(long n){return (struct Pair){sink(n),n};}";
+        let reserved = if x86 { "-ffixed-r9" } else { "-ffixed-x9" };
+        let big =
+            "struct Big { long a,b,c; }; struct Big f(long n){return (struct Big){sink(n),n,n};}";
+        let fp = "double f(long n) { return (double)sink(n); }";
+        let void = "void f(long n) { sink(n); }";
+        if x86 {
+            // Even a leaf division produces a remainder in rdx.
+            assert_ne!(
+                cleared(&opts, "long f(long a,long b) { return a / b; }") & 4,
+                0
+            );
+            let ms = "__attribute__((ms_abi)) long f(long n) { return sink(n) + 1; }";
+            assert_eq!(cleared(&opts, ms), volatile & !0xc1);
+            let thunk = compile(&["-O2", USED, "-mfunction-return=thunk-extern"], call);
+            // The pop into r11 is followed by its clear before the jmp.
+            assert!(
+                thunk.ends_with(&[0x45, 0x31, 0xdb, 0xe9, 0, 0, 0, 0]),
+                "{thunk:x?}"
+            );
+        } else {
+            let signed = compile(
+                &[
+                    "-O2",
+                    USED,
+                    "-fsanitize=shadow-call-stack",
+                    "-mbranch-protection=standard",
+                ],
+                call,
+            );
+            assert_eq!(cleared_gprs(&signed, target), volatile & !1);
+            let pop_auth = [0xf85f8e5e_u32.to_le_bytes(), 0xd50323bf_u32.to_le_bytes()];
+            assert!(signed.as_chunks::<4>().0.windows(2).any(|w| w == pop_auth));
+        }
+        for o in ["-O0", "-O2"] {
+            let flags = [o, USED, "-fno-optimize-sibling-calls"];
+            assert_eq!(cleared(&flags, call), volatile & !1, "{target} {o}");
+            assert_eq!(
+                cleared(&flags, pair),
+                volatile & !if x86 { 5 } else { 3 },
+                "{target} {o}"
+            );
+            assert_eq!(cleared(&flags, void), volatile, "{target} {o}");
+            assert_eq!(cleared(&flags, fp), volatile, "{target} {o}");
+            assert_eq!(cleared(&flags, big), volatile & !1, "{target} {o}");
+            assert_eq!(
+                cleared(&[o, USED, reserved], call),
+                volatile & !1 & !(1 << 9),
+                "{target} {o}"
+            );
+        }
+    }
+}
+
 /// Every parameter shape the x86_64 prologue homes: register scalars in
 /// both banks, stack-passed scalars, a register-passed and a memory-passed
 /// aggregate, an out-pointer return, a variadic callee, an alloca frame,

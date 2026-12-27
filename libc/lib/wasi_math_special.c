@@ -802,19 +802,19 @@ static float __lgammaf_r(float x, int *signgamp)
 	return r;
 }
 
-/* src/math/lgamma.c */
+/* src/badc_codegen/math/lgamma.c */
 double lgamma(double x)
 {
 	return __lgamma_r(x, &signgam);
 }
 
-/* src/math/lgammaf.c */
+/* src/badc_codegen/math/lgammaf.c */
 float lgammaf(float x)
 {
 	return __lgammaf_r(x, &signgam);
 }
 
-/* src/math/tgamma.c */
+/* src/badc_codegen/math/tgamma.c */
 static const double tgamma_pi = 3.141592653589793238462643383279502884;
 
 static double sinpi(double x)
@@ -992,7 +992,7 @@ static double __lgamma_r(double x, int *sign)
 #endif
 #undef N
 
-/* src/math/tgammaf.c */
+/* src/badc_codegen/math/tgammaf.c */
 float tgammaf(float x)
 {
 	return tgamma(x);

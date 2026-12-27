@@ -59,6 +59,9 @@ fn check(text: &str) -> Vec<String> {
     let mut failures = Vec::new();
     for target in Target::ALL.into_iter().filter(|t| !t.is_wasm()) {
         for case in &cases {
+            if !cfg!(feature = "inline-asm") && case.body.contains("__asm__") {
+                continue;
+            }
             let src = format!("{prelude}{}", case.body);
             let opts = CompileOptions::default().with_no_entry_point(true);
             let reported: Vec<(Level, Code)> =
@@ -84,6 +87,7 @@ fn check(text: &str) -> Vec<String> {
 
 /// C17 6.3.2.1p1, 6.5.16p2 and 6.5.16.1p1 over const-qualified objects,
 /// members, pointers and the library and builtin interfaces that write.
+#[cfg(feature = "headers")]
 #[test]
 fn const_qualifier_cases() {
     let failures = check(include_str!(

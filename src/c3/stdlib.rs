@@ -502,7 +502,7 @@ fn bool FmtState.out_unknown(&self, String category, any arg) @private {
 fn bool FmtState.out_collection(&self, any arg, String open, String close) @private {
     typeid inner = arg.type.inner;
     if (inner == void::typeid) inner = char::typeid;
-    long size = inner.size;
+    sz size = inner.size;
     char* data = arg.ptr;
     long alen = arg.type.len;
     if (arg.type.kind == SLICE) {
@@ -781,10 +781,28 @@ fn void println_double(double v) {
 }
 "#;
 
+const STD_CORE_STRING_SRC: &str = r#"
+module std::core::string;
+
+typedef String @constinit @weak = inline char[];
+typedef ZString @constinit = inline char*;
+
+extern fn int __c3_bi_strcmp(char* a, char* b) @cname("strcmp");
+
+fn bool ZString.eq(self, ZString other) @operator(==) {
+    char* a = (char*)self;
+    char* b = (char*)other;
+    if (a == b) return true;
+    if (a == null || b == null) return false;
+    return __c3_bi_strcmp(a, b) == 0;
+}
+"#;
+
 const STD_CORE_BUILTIN_SRC: &str = r#"
 module std::core::builtin;
 
 faultdef NOT_FOUND @builtin, TYPE_MISMATCH @builtin, OVERFLOW @builtin, UNDERFLOW @builtin, INVALID_ARG @builtin, OUT_OF_BOUNDS @builtin, FORMAT_ERROR @builtin, IO_ERROR @builtin, MALFORMED_UTF8 @builtin;
+faultdef NO_MORE_ELEMENT @builtin, CAPACITY_EXCEEDED @builtin, NOT_IMPLEMENTED @builtin, TIMEOUT @builtin;
 
 alias Allocator = void*;
 void* mem @builtin = null;
@@ -794,16 +812,6 @@ extern fn void* __c3_bi_malloc(usz size) @cname("malloc");
 extern fn void* __c3_bi_calloc(usz n, usz size) @cname("calloc");
 extern fn void __c3_bi_free(void* p) @cname("free");
 extern fn double __c3_bi_strtod(char* s, char** end) @cname("strtod");
-extern fn int __c3_bi_strcmp(char* a, char* b) @cname("strcmp");
-
-typedef ZString @constinit = inline char*;
-fn bool ZString.eq(self, ZString other) @operator(==) {
-    char* a = (char*)self;
-    char* b = (char*)other;
-    if (a == b) return true;
-    if (a == null || b == null) return false;
-    return __c3_bi_strcmp(a, b) == 0;
-}
 
 macro fault @catch(#expr) @builtin {
     if (catch f = #expr) return f;
@@ -815,7 +823,7 @@ macro bool @ok(#expr) @builtin {
     return true;
 }
 
-macro void? @try(#v, #expr) @builtin {
+macro void? @try(#v, #expr) @builtin @maydiscard {
     var res = #expr;
     if (catch err = res) return err~;
     #v = res;
@@ -831,10 +839,22 @@ macro bool? @try_catch(#v, #expr, fault expected_fault) @builtin {
     return false;
 }
 
-macro @swap(#a, #b) @builtin {
+macro void @swap(#a, #b) @builtin {
     var tmp = #a;
     #a = #b;
     #b = tmp;
+}
+
+// Check every candidate, including those after a match. Comparing in
+// place lets a bare enum constant take its type from the needle.
+macro bool @in($needle, ...) @builtin @const {
+    var $found = false;
+    $for var $i = 0; $i < $vaarg.len; $i++:
+        $if $needle == $vaarg[$i]:
+            $found = true;
+        $endif
+    $endfor
+    return $found;
 }
 
 macro min(a, b) @builtin => a < b ? a : b;
@@ -843,8 +863,8 @@ macro @min(#a, #b) @builtin { var a = #a; var b = #b; return a < b ? a : b; }
 macro @max(#a, #b) @builtin { var a = #a; var b = #b; return a > b ? a : b; }
 macro @volatile_load(#x) @builtin => $$volatile_load(&#x);
 macro @volatile_store(#x, val) @builtin => $$volatile_store(&#x, val);
-macro bool @likely(bool #v, $p = 1.0) @builtin => #v;
-macro bool @unlikely(bool #v, $p = 1.0) @builtin => #v;
+macro bool @likely(bool #value, $probability = 1.0) @builtin => #value;
+macro bool @unlikely(bool #value, $probability = 1.0) @builtin => #value;
 macro swizzle(v, ...) @builtin => $$swizzle(v, ...$vaarg);
 macro swizzle2(v, v2, ...) @builtin => $$swizzle2(v, v2, ...$vaarg);
 macro void* tmalloc(usz size, usz align = 0) @builtin => __c3_bi_malloc(size);
@@ -1255,7 +1275,7 @@ extern fn int snprintf(char* buf, usz size, char* fmt, ...);
 extern fn int puts(char* s);
 extern fn int putchar(int c);
 extern fn int getchar();
-extern fn usz strlen(char* s);
+extern fn usz strlen(char* s) @if(env::LIBC);
 extern fn int strcmp(char* a, char* b);
 extern fn int strncmp(char* a, char* b, usz n);
 extern fn char* strcpy(char* dst, char* src);
@@ -1267,10 +1287,10 @@ extern fn void* memcpy(void* dst, void* src, usz n);
 extern fn void* memmove(void* dst, void* src, usz n);
 extern fn void* memset(void* dst, int c, usz n);
 extern fn int memcmp(void* a, void* b, usz n);
-extern fn void* malloc(usz size);
-extern fn void* calloc(usz nmemb, usz size);
-extern fn void* realloc(void* ptr, usz size);
-extern fn void free(void* ptr);
+extern fn void* malloc(usz size) @if(env::LIBC);
+extern fn void* calloc(usz nmemb, usz size) @if(env::LIBC);
+extern fn void* realloc(void* ptr, usz size) @if(env::LIBC);
+extern fn void free(void* ptr) @if(env::LIBC);
 extern fn int atoi(char* s);
 extern fn CLong atol(char* s);
 extern fn double atof(char* s);
@@ -1290,6 +1310,18 @@ extern fn CLong ftell(void* f);
 extern fn int fflush(void* f);
 extern fn char* getenv(char* name);
 extern fn int system(char* cmd);
+
+module libc @feat(NO_LIBC);
+fn usz strlen(char* s) @cname("strlen") @weak @nostrip {
+    usz n = 0;
+    while (s[n] != 0) n++;
+    return n;
+}
+fn void __stack_chk_fail() @cname("__stack_chk_fail") @weak @nostrip @noreturn { $$trap(); }
+fn void* malloc(usz size) @cname("malloc") @weak @nostrip { $$trap(); }
+fn void* calloc(usz nmemb, usz size) @cname("calloc") @weak @nostrip { $$trap(); }
+fn void* realloc(void* ptr, usz size) @cname("realloc") @weak @nostrip { $$trap(); }
+fn void free(void* ptr) @cname("free") @weak { $$trap(); }
 "#;
 
 const STD_ATOMIC_SRC: &str = r#"
@@ -1310,11 +1342,11 @@ macro fetch_exchange(ptr, val, ...) => $$atomic_fetch_exchange(ptr, val, false, 
 const STD_SORT_SRC: &str = r#"
 module std::sort;
 
-fn void quicksort_int_range(int* a, isz lo, isz hi) {
+fn void quicksort_int_range(int* a, sz lo, sz hi) {
     if (lo >= hi) return;
     int pivot = a[(lo + hi) / 2];
-    isz i = lo;
-    isz j = hi;
+    sz i = lo;
+    sz j = hi;
     while (i <= j) {
         while (a[i] < pivot) { i++; }
         while (a[j] > pivot) { j--; }
@@ -1332,7 +1364,7 @@ fn void quicksort_int_range(int* a, isz lo, isz hi) {
 
 fn void quicksort_ints(int[] slice) {
     if (slice.len <= 1) return;
-    quicksort_int_range(slice.ptr, 0, (isz)slice.len - 1);
+    quicksort_int_range(slice.ptr, 0, (sz)slice.len - 1);
 }
 "#;
 
@@ -1546,8 +1578,8 @@ macro void DString.append(&self, val) {
     $endif
 }
 
-fn String DString.str_view(&self) => self.data[0:self.size];
-fn char* DString.zstr_view(&self) => self.data;
+fn String DString.str_view(&self) => (String)self.data[0:self.size];
+fn ZString DString.zstr_view(&self) => (ZString)self.data;
 fn usz DString.len(&self) @operator(len) => self.size;
 fn char DString.char_at(&self, usz idx) @operator([]) => self.data[idx];
 fn char* DString.char_ref(&self, usz idx) @operator(&[]) => &self.data[idx];
@@ -1964,6 +1996,7 @@ macro bool is_numerical($Type) @const
 const BUNDLED_MODULES: &[(&str, &str)] = &[
     ("std::core::builtin", STD_CORE_BUILTIN_SRC),
     ("std::core::types", STD_CORE_TYPES_SRC),
+    ("std::core::string", STD_CORE_STRING_SRC),
     ("std::core::test", STD_CORE_TEST_SRC),
     ("std::core::mem", STD_CORE_MEM_SRC),
     ("std::core::dstring", STD_DSTRING_SRC),
@@ -1983,6 +2016,14 @@ const BUNDLED_MODULES: &[(&str, &str)] = &[
 
 pub fn is_stdlib_module(name: &str) -> bool {
     BUNDLED_MODULES.iter().any(|&(m, _)| m == name)
+}
+
+/// Resolve the synthetic file name assigned by `resolve_stdlib_units`.
+pub(super) fn bundled_source(file: &str) -> Option<&'static str> {
+    let module = file.strip_prefix("<stdlib:")?.strip_suffix('>')?;
+    BUNDLED_MODULES
+        .iter()
+        .find_map(|&(name, source)| (name == module).then_some(source))
 }
 
 pub fn collect_unit_imports(file: &ModuleFile) -> Vec<String> {
@@ -2319,6 +2360,7 @@ pub fn resolve_stdlib_units(user_units: &[SourceUnit]) -> Vec<SourceUnit> {
         for core_mod in [
             "std::core::builtin",
             "std::core::types",
+            "std::core::string",
             "std::core::test",
             "std::core::mem",
             "std::core::dstring",

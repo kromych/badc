@@ -8,6 +8,8 @@
 //! Warnings go through `Compiler::sink` and never fail the compile
 //! at their site.
 
+mod uninitialized;
+
 use super::super::ast::expr_ty;
 use super::super::ast::{Expr, ExprId, ShortCircuitOp, Stmt, StmtId, UnOp};
 use super::super::irgen::fold_const_int_binop;
@@ -405,6 +407,31 @@ impl Compiler {
         })
     }
 
+    /// GCC warns on different widths in either direction, except for
+    /// truth tests (C17 6.3.1.2) and integer constant addresses.
+    pub(super) fn check_pointer_cast_size(&mut self, to: i64, from: i64, at: Site) {
+        let (code, text) = match (self.operand(to), self.operand(from)) {
+            (Operand::Integer, Operand::Pointer) if !is_bool_ty(to) => (
+                Code::POINTER_TO_INT_CAST,
+                "cast from pointer to integer of different size",
+            ),
+            (Operand::Pointer, Operand::Integer) => (
+                Code::INT_TO_POINTER_CAST,
+                "cast to pointer from integer of different size",
+            ),
+            _ => return,
+        };
+        if self.size_of_type(to) == self.size_of_type(from)
+            || (code == Code::INT_TO_POINTER_CAST
+                && self
+                    .ast_acc
+                    .is_some_and(|id| self.const_int(id, Fold::Ice).is_some()))
+        {
+            return;
+        }
+        self.warn_at(code, at, text.into());
+    }
+
     /// Fold a literal-rooted integer constant expression, each value in its
     /// own type: a cast to an integer type converts (C99 6.3.1.3).
     pub(super) fn expr_const_int(&self, e: ExprId) -> Option<i64> {
@@ -736,15 +763,37 @@ impl Compiler {
     /// The position `at` in `file` reports at -- with the unit offset the
     /// diagnostic pragmas resolve on -- and the source text it echoes.
     fn locate(&self, file: &str, at: Site) -> (Loc, Option<alloc::string::String>) {
-        (self.loc_of(file, at), self.echo_of(file, at.line))
+        let mut loc = self.loc_of(file, at);
+        let source = self.echo_at(&mut loc);
+        (loc, source)
     }
 
-    fn loc_of(&self, file: &str, at: Site) -> Loc {
-        let file_s = alloc::string::String::from(file);
-        match at.offset.or_else(|| self.lex.line_offset(file, at.line)) {
-            Some(offset) => Loc::in_unit(file_s, at.line as u32, offset),
-            None => Loc::new(file_s, at.line as u32),
+    pub(super) fn loc_of(&self, file: &str, at: Site) -> Loc {
+        if let Some(offset) = at.offset {
+            let (line, column) = self.lex.diagnostic_position(at.line as u32, offset);
+            return Loc::in_unit(file, line, offset).with_columns(column, 1);
         }
+        // A line-only site has a position for pragma lookup but no token
+        // to underline. Do not point at the start of the line.
+        match self.lex.line_offset(file, at.line) {
+            Some(offset) => Loc::in_unit(file, at.line as u32, offset),
+            None => Loc::new(file, at.line as u32),
+        }
+    }
+
+    /// A macro may change the length of a token. Underline the name
+    /// the reader sees in the quoted source, not its replacement list.
+    fn echo_at(&self, loc: &mut Loc) -> Option<alloc::string::String> {
+        let text = self.echo_of(&loc.file, loc.line as usize)?;
+        if let Some(columns) = &mut loc.columns
+            && let Some(rest) = text.get((columns.start.saturating_sub(1)) as usize..)
+        {
+            let word = rest
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '$'));
+            columns.width = word.map(char::len_utf8).sum::<usize>().max(1) as u32;
+        }
+        Some(text)
     }
 
     /// The line a diagnostic quotes: as written, where the file can be
@@ -795,8 +844,7 @@ impl Compiler {
     pub(super) fn with_echoes(&self, e: C5Error) -> C5Error {
         e.map_diagnostics(|d| {
             if core::mem::take(&mut d.echo_pending) {
-                d.source_line =
-                    (d.loc.as_ref()).and_then(|l| self.echo_of(&l.file, l.line as usize));
+                d.source_line = d.loc.as_mut().and_then(|l| self.echo_at(l));
             }
         })
     }
@@ -1009,10 +1057,18 @@ impl Compiler {
     }
 
     fn compile_err_line(&self, code: Code, line: usize, message: &str) -> C5Error {
+        Self::error_at_loc(
+            code,
+            self.loc_of(&self.lex.file, self.line_site(line)),
+            message,
+        )
+    }
+
+    pub(super) fn error_at_loc(code: Code, loc: Loc, message: &str) -> C5Error {
         let diagnostic = crate::badc_codegen::diag::Diagnostic::new(
             code,
             crate::badc_codegen::diag::Level::Error,
-            Some(self.loc_of(&self.lex.file, self.line_site(line))),
+            Some(loc),
             message,
         )
         .with_pending_echo();

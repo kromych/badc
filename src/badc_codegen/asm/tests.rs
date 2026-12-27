@@ -4,6 +4,49 @@
 use super::*;
 use crate::badc_codegen::map_syms::MapClass;
 
+#[cfg(feature = "assembler")]
+#[test]
+fn standalone_assembly_needs_no_c_storage_or_symbols() {
+    let mut opts = AssemblerOptions::new(crate::Target::LinuxAarch64);
+    opts.source_label = "packet.s".into();
+    let p = assemble(
+        ".file \"packet.s\"\n.ident \"unit\"\n.data\n.globl packet\npacket: .byte 7\n\
+         .weak extra\n.set extra, packet + 1\n.variant_pcs send\n",
+        opts,
+    )
+    .unwrap();
+    assert!(p.asm_unit);
+    assert!(p.data.is_empty() && p.symbols.is_empty());
+    assert_eq!(p.source_path, "packet.s");
+    assert_eq!(p.asm_file_names, ["packet.s"]);
+    assert_eq!(p.asm_idents, ["unit"]);
+    assert_eq!(p.asm_definitions.get("packet"), Some(&false));
+    assert_eq!(p.asm_global_names, ["packet"]);
+    assert_eq!(p.asm_weak_names, ["extra"]);
+    assert_eq!(p.variant_pcs, ["send"]);
+    let alias = &p.function_aliases[0];
+    assert_eq!(alias.name, "extra");
+    assert_eq!(alias.target, "packet");
+    assert_eq!(alias.addend, 1);
+}
+
+#[cfg(feature = "assembler")]
+#[test]
+fn standalone_assembly_uses_its_warning_levels_and_line_markers() {
+    let mut opts = AssemblerOptions::new(crate::Target::LinuxX64);
+    opts.source_label = "input.S".into();
+    let src = "# 27 \"body.inc\"\n.warning \"message\"\n";
+    let p = assemble(src, opts.clone()).unwrap();
+    assert_eq!(p.warnings.len(), 1);
+    let warning = &p.warnings[0];
+    let loc = warning.loc.as_ref().unwrap();
+    assert_eq!(loc.file, "body.inc");
+    assert_eq!(loc.line, 27);
+    opts.diag
+        .set_level(warning.code, crate::diag::Level::Ignore);
+    assert!(assemble(src, opts).unwrap().warnings.is_empty());
+}
+
 /// The name of the block each statement's items landed in, for the
 /// section-stack tests below.
 fn block_of(blocks: &[AsmSectionBlock], label: &str) -> alloc::string::String {

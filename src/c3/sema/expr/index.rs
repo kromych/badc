@@ -44,6 +44,7 @@ impl Analyzer {
         span: Span,
     ) -> TypedExpr {
         let obj = self.check_lvalue_expr(base);
+        self.check_out_param_index_read(&obj, span);
         self.check_index_with_obj(obj, index, from_end, span)
     }
 
@@ -58,11 +59,7 @@ impl Analyzer {
             return self.index_untyped_list(items.to_vec(), index, from_end, span);
         }
         let idx_hint = self.operator_index_param_ty(obj.ty);
-        let sw = core::mem::replace(&mut self.in_write_lhs, 0);
-        let saved_ao = core::mem::replace(&mut self.in_addr_of_operand, 0);
-        let idx = self.check_expr(index, idx_hint);
-        self.in_addr_of_operand = saved_ao;
-        self.in_write_lhs = sw;
+        let idx = self.check_value_expr(index, idx_hint);
         if self.types.is_optional(obj.ty) {
             return self.lift_one_opt(obj, span, |this, inner| {
                 if this.types.is_optional(idx.ty) {
@@ -114,6 +111,27 @@ impl Analyzer {
         self.check_index_typed_rec(obj, idx, from_end, span, 0)
     }
 
+    /// Reading both the pointer and length must evaluate the slice once.
+    /// A temporary still points to the original, possibly constant, data.
+    fn slice_base_once(
+        &mut self,
+        name: &str,
+        obj: TypedExpr,
+        span: Span,
+        setup: &mut Vec<TypedStmt>,
+    ) -> TypedExpr {
+        if matches!(obj.kind, TypedExprKind::Local(_) | TypedExprKind::Global(_)) {
+            return obj;
+        }
+        let constant = self.is_const_slice_data(&obj);
+        let (init, tmp) = self.alloc_temp_storage(name, obj.ty, obj, false, span);
+        if constant && let TypedExprKind::Local(lid) = tmp.kind {
+            self.const_locals.insert(lid);
+        }
+        setup.push(init);
+        tmp
+    }
+
     fn check_index_typed_rec(
         &mut self,
         obj: TypedExpr,
@@ -132,12 +150,8 @@ impl Analyzer {
             let pty = self.types.make_ptr(elem);
             let mut setup = Vec::new();
             let safe_panics = self.safe_mode_panic_enabled();
-            let slice_obj = if (from_end || safe_panics)
-                && !matches!(obj.kind, TypedExprKind::Local(_) | TypedExprKind::Global(_))
-            {
-                let (init_s, tmp_ref) = self.alloc_temp_storage("__idx_sl", oty, obj, false, span);
-                setup.push(init_s);
-                tmp_ref
+            let slice_obj = if from_end || safe_panics {
+                self.slice_base_once("__idx_sl", obj, span, &mut setup)
             } else {
                 obj
             };
@@ -786,15 +800,7 @@ impl Analyzer {
         }
         let oty = obj.ty;
         let (elem, base_ptr, total_len) = if let Some(elem) = self.types.slice_elem(oty) {
-            let slice_obj =
-                if matches!(obj.kind, TypedExprKind::Local(_) | TypedExprKind::Global(_)) {
-                    obj
-                } else {
-                    let (init_s, tmp_ref) =
-                        self.alloc_temp_storage("__sl_base", oty, obj, false, base_span);
-                    init_setup.push(init_s);
-                    tmp_ref
-                };
+            let slice_obj = self.slice_base_once("__sl_base", obj, base_span, &mut init_setup);
             let pty = self.types.make_ptr(elem);
             (
                 elem,

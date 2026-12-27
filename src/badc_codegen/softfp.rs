@@ -42,7 +42,7 @@ fn round_to_f64(sign: u64, exp: i64, frac: u64, sticky: bool) -> u64 {
 /// fraction digits `frac` (other bytes are skipped) and binary exponent
 /// `exp`, rounded once to nearest, ties to even: to binary64, or to
 /// binary32 held as binary64 when `single` (C17 6.4.4.2p3).
-pub(crate) fn hex_float(int: &[u8], frac: &[u8], exp: i64, single: bool) -> f64 {
+pub fn hex_float(int: &[u8], frac: &[u8], exp: i64, single: bool) -> f64 {
     // The first 32 significant hex digits; later non-zero ones are sticky.
     let (mut mant, mut sticky, mut exp2) = (0u128, false, exp);
     let int_digits = int.iter().map(|&b| (b, false));
@@ -88,7 +88,7 @@ pub(crate) fn hex_float(int: &[u8], frac: &[u8], exp: i64, single: bool) -> f64 
 /// Narrow a binary64 bit pattern to binary32, rounding to nearest with
 /// ties to even. A NaN keeps its quiet bit and its payload's leading bits,
 /// so a binary32 NaN carried in binary64 narrows back unchanged.
-pub(crate) fn f64_to_f32(bits: u64) -> u32 {
+pub fn f64_to_f32(bits: u64) -> u32 {
     if (bits >> 52) & 0x7ff == 0x7ff && bits & ((1 << 52) - 1) != 0 {
         let sign = ((bits >> 63) as u32) << 31;
         return sign | 0x7f80_0000 | ((bits >> 29) as u32 & 0x007f_ffff).max(1);
@@ -99,7 +99,7 @@ pub(crate) fn f64_to_f32(bits: u64) -> u32 {
 /// Widen a binary64 bit pattern to the x87 80-bit extended format:
 /// `(fraction, sign_exponent)` where `fraction` holds the explicit
 /// integer bit at bit 63. Exact for every input.
-pub(crate) fn f64_to_f80(bits: u64) -> (u64, u16) {
+pub fn f64_to_f80(bits: u64) -> (u64, u16) {
     let sign = ((bits >> 63) as u16) << 15;
     let e = (bits >> 52) & 0x7ff;
     let m = bits & ((1u64 << 52) - 1);
@@ -124,7 +124,7 @@ pub(crate) fn f64_to_f80(bits: u64) -> (u64, u16) {
 /// nearest with ties to even. An encoding with a clear integer bit
 /// and a non-zero exponent (unnormal, pseudo-infinity, pseudo-NaN)
 /// converts to the indefinite QNaN, as FSTP m64 does.
-pub(crate) fn f80_to_f64(frac: u64, sign_exp: u16) -> u64 {
+pub fn f80_to_f64(frac: u64, sign_exp: u16) -> u64 {
     let sign = (sign_exp >> 15) as u64;
     let e = (sign_exp & 0x7fff) as i64;
     if e != 0 && frac >> 63 == 0 {
@@ -150,7 +150,7 @@ pub(crate) fn f80_to_f64(frac: u64, sign_exp: u16) -> u64 {
 
 /// Widen a binary64 bit pattern to IEEE binary128 as `(low, high)`
 /// 64-bit halves. Exact for every input.
-pub(crate) fn f64_to_f128(bits: u64) -> (u64, u64) {
+pub fn f64_to_f128(bits: u64) -> (u64, u64) {
     let sign = (bits >> 63) << 63;
     let e = (bits >> 52) & 0x7ff;
     let m = bits & ((1u64 << 52) - 1);
@@ -175,7 +175,7 @@ pub(crate) fn f64_to_f128(bits: u64) -> (u64, u64) {
 
 /// Narrow an IEEE binary128 value to binary64, rounding to nearest
 /// with ties to even.
-pub(crate) fn f128_to_f64(lo: u64, hi: u64) -> u64 {
+pub fn f128_to_f64(lo: u64, hi: u64) -> u64 {
     let sign = hi >> 63;
     let e = ((hi >> 48) & 0x7fff) as i64;
     let mh = hi & ((1u64 << 48) - 1);

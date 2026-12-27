@@ -532,6 +532,7 @@ int main(void) {
     }
 }
 
+#[cfg(feature = "linker")]
 #[test]
 fn constructors_main_and_destructors_run_in_order_under_the_debugger() {
     let src = "\
@@ -569,6 +570,7 @@ int main(void) {
 /// C17 7.22.4.4: `exit` calls the functions `atexit` registered, latest
 /// first, a function registered meanwhile next; then the destructors run.
 /// `abort` ends the program where it is (C17 7.22.4.1).
+#[cfg(feature = "linker")]
 #[test]
 fn an_exit_runs_the_atexit_functions_then_the_destructors() {
     let in_init = "\
@@ -637,6 +639,7 @@ int main(void) {
 
 /// [`super::ATEXIT_BY_ADDRESS`] on every native target, `atexit` the
 /// interpreter's.
+#[cfg(feature = "headers")]
 #[test]
 fn atexit_is_a_function_on_every_target() {
     for target in Target::NATIVE {
@@ -667,6 +670,7 @@ int main(void) { puts(\"main\"); return 0; }
 /// after its priority's constructors, as Apple clang registers them, so it
 /// runs before the handlers those registered; elsewhere every destructor
 /// runs after the handlers, as the C library walks `.fini_array` last.
+#[cfg(feature = "linker")]
 #[test]
 fn destructors_run_where_the_targets_runtime_registers_them() {
     for target in Target::NATIVE {
@@ -702,6 +706,7 @@ int main(void) {
 }
 ";
 
+#[cfg(feature = "headers")]
 #[test]
 fn breakpoints_stop_in_a_comparison_function_the_library_calls() {
     for target in targets() {
@@ -731,6 +736,7 @@ fn breakpoints_stop_in_a_comparison_function_the_library_calls() {
     }
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn a_step_in_a_comparison_function_returns_past_the_library_call() {
     for target in targets() {
@@ -749,6 +755,7 @@ fn a_step_in_a_comparison_function_returns_past_the_library_call() {
     }
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn a_comparison_function_that_never_returns_yields_and_pauses() {
     let src = "\
@@ -783,6 +790,7 @@ int main(void) {
     }
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn the_library_calls_back_through_nested_and_imported_comparisons() {
     let src = "\
@@ -918,13 +926,13 @@ END Main.
         let Stop::Paused(Breakpoint, 11, stack) = go(&mut dbg, Continue) else {
             panic!("the producer's breakpoint");
         };
-        assert_eq!(stack[0], "Main__Producer");
+        assert_eq!(stack[0], "Producer");
         let frames = dbg.stack_frames();
         assert!(frames[1..].iter().all(|f| !f.is_user), "{frames:?}");
         let Stop::Paused(Breakpoint, 20, main) = go(&mut dbg, Continue) else {
             panic!("the body's breakpoint");
         };
-        assert!(!main.iter().any(|f| f == "Main__Producer"), "{main:?}");
+        assert!(!main.iter().any(|f| f == "Producer"), "{main:?}");
         dbg.set_breakpoints(&[]);
         // A switch away and back is stepped over as a call is.
         assert!(matches!(go(&mut dbg, StepOver), Stop::Paused(Step, 21, ref s) if *s == main));
@@ -940,6 +948,7 @@ END Main.
 /// The memory limit bounds the static storage, the stack and the heap: a
 /// program whose static storage and stack fit starts, with the heap the
 /// rest allows, in the plain run and under the debugger alike.
+#[cfg(feature = "headers")]
 #[test]
 fn a_program_starts_when_its_static_storage_and_stack_fit_the_memory_limit() {
     let src = "\
@@ -995,6 +1004,7 @@ int main(void) { big[0] = 1; return sq(7) + big[0]; }
             &prog,
             target,
             &Default::default(),
+            Default::default(),
         );
         let sq = funcs.iter().find(|f| f.name == "sq").expect("sq").ent_pc;
         let main = funcs.iter().find(|f| f.name == "main").expect("main");

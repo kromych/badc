@@ -22,6 +22,7 @@ impl<'a> FnAnalyzer<'a> {
         target_ty: Option<TypeId>,
         span: Span,
     ) -> Option<HirExpr> {
+        self.sema.ensure_type_laid_out(cv.ty);
         if !self.sema.types.is_aggregate(cv.ty) || target_ty.is_some_and(|t| t != cv.ty) {
             return None;
         }
@@ -83,6 +84,15 @@ impl<'a> FnAnalyzer<'a> {
     /// global that the slot lowers to.
     fn const_ptr_as_global(&mut self, cv: TypedComptime, span: Span) -> TypedComptime {
         let (slot, path, offset, len) = match &cv.val {
+            // A pointer to a constant object retains its typed elements,
+            // even if erased or if some elements require relocations.
+            ComptimeVal::Ptr(ComptimePtr::Const { val, ty })
+                if let Some(slot) = self
+                    .sema
+                    .const_slot(&TypedComptime::new(*ty, (**val).clone())) =>
+            {
+                (slot, Vec::new(), 0, None)
+            }
             ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, offset }) => {
                 (*slot, path.clone(), *offset, None)
             }
@@ -108,58 +118,352 @@ impl<'a> FnAnalyzer<'a> {
         TypedComptime::new(cv.ty, val)
     }
 
-    /// A `*const T` to the first element of `cv`, the comptime-known sequence
-    /// `expr` gives with `elem` its element type, sentinel and length: the
-    /// address `expr` has at run time, which pointers taken into it share,
-    /// none for a sequence in a comptime variable. With it, the comptime
-    /// pointer to the sequence when there is one.
-    pub(super) fn inline_seq_base(
-        &mut self,
-        expr: ExprId,
-        cv: TypedComptime,
-        elem: (TypeId, Option<Sentinel>, usize),
-        span: Span,
-    ) -> (Option<HirExpr>, Option<TypedComptime>) {
-        let (ety, sent, len) = elem;
-        let addr = if matches!(self.sema.types.get(cv.ty), TypeKind::Pointer(_)) {
-            Some(cv.clone())
-        } else {
-            let slots = self.current_comptime_slots();
-            let cp = self.sema.begin_speculation();
-            let a = (self.sema).eval_comptime_addr_of(self.file, self.cid, slots, expr);
-            let a = a.filter(|_| !self.sema.reported_since(cp));
-            self.sema.end_speculation(cp, a.is_some());
-            a.filter(|a| !a.val.refs_comptime_var(&self.sema.heap))
+    /// A load from a known immutable place. An address in the HIR keeps
+    /// its original object, including the slot of a named constant.
+    pub(super) fn constant_pointee(&self, ptr: &HirExpr, child: TypeId) -> Option<ComptimeVal> {
+        let TypeKind::Pointer(p) = self.sema.types.get(ptr.ty) else {
+            return None;
         };
-        if addr
-            .as_ref()
-            .is_some_and(|a| a.val.refs_comptime_var(&self.sema.heap))
-        {
-            return (None, addr);
+        if p.is_volatile || p.child != child {
+            return None;
         }
-        let seq = addr.clone();
-        let ptr = match addr {
-            Some(a) if self.sema.types.is_slice(a.ty) => {
-                let mptr = self.sema.types.intern_many_ptr(ety, true, sent);
-                let slice = self.comptime_to_hir(a, None, span);
-                HirExpr {
-                    kind: HirExprKind::SlicePtr(Box::new(slice)),
-                    ty: mptr,
-                    span,
-                }
+        match &ptr.kind {
+            HirExprKind::AddrOf(h) if h.ty == child => Some(self.constant_operand(h)?.val),
+            HirExprKind::ConstData { bytes, relocs, .. }
+                if relocs.is_empty() && self.sema.types.int_info(child).is_some() =>
+            {
+                deserialize_comptime(&self.sema.types, child, bytes)
             }
-            Some(a) => self.comptime_to_hir(a, None, span),
-            None => self.const_seq_ptr(ety, sent, &cv.val, len, span),
-        };
-        let base = HirExpr {
-            kind: HirExprKind::Cast {
+            _ => {
+                let val = self.constant_operand(ptr)?.val;
+                match &val {
+                    ComptimeVal::Ptr(ComptimePtr::Slot { slot, .. })
+                        if self.sema.heap.is_const(*slot) => {}
+                    ComptimeVal::Ptr(ComptimePtr::Const { .. }) => {}
+                    ComptimeVal::Ptr(ComptimePtr::Bytes { bytes, offset, .. })
+                        if matches!(self.sema.types.get(child), TypeKind::Array(a)
+                            if a.child == TypeId::U8 && bytes.len().checked_sub(*offset) == Some(a.len as usize)) =>
+                        {}
+                    _ => return None,
+                }
+                self.sema.read_comptime_ptr(&val, child)
+            }
+        }
+    }
+
+    /// An operand that can be folded without discarding side effects.
+    pub(super) fn constant_operand(&self, e: &HirExpr) -> Option<TypedComptime> {
+        let val = match &e.kind {
+            HirExprKind::AddrOf(base) => ComptimeVal::Ptr(self.constant_place(base)?),
+            HirExprKind::Void if e.ty == TypeId::VOID => ComptimeVal::Void,
+            // An aggregate with an undefined field can still be projected
+            // through another field, or sliced to its defined elements.
+            HirExprKind::Undef => ComptimeVal::Undef,
+            HirExprKind::Local(id) if self.locals[id.0 as usize].is_var => {
+                one_possible_value(&self.sema.types, e.ty)?
+            }
+            HirExprKind::Cast {
                 kind: HirCastKind::PtrToPtr,
-                operand: Box::new(ptr),
+                operand,
+            } if matches!(self.sema.types.get(operand.ty), TypeKind::Pointer(_)) => {
+                self.constant_operand(operand)?.val
+            }
+            HirExprKind::Splat { elem, .. } => match self.sema.types.get(e.ty) {
+                TypeKind::Vector(v) => {
+                    ComptimeVal::Vector(vec![self.constant_operand(elem)?.val; v.len as usize])
+                }
+                TypeKind::Array(a) => {
+                    ComptimeVal::Array(vec![self.constant_operand(elem)?.val; a.len as usize])
+                }
+                _ => return None,
             },
-            ty: self.sema.types.intern_one_ptr(ety, true),
-            span,
+            // A concrete function body remains a known value through an
+            // optional wrap and unwrap. A function pointer is a distinct type.
+            HirExprKind::FnAddr(id) if matches!(self.sema.types.get(e.ty), TypeKind::Fn(_)) => {
+                ComptimeVal::FnConcrete(*id)
+            }
+            // In particular the function pointers in a constant vtable
+            // have static addresses and can be serialized as relocations.
+            HirExprKind::FnAddr(id) => ComptimeVal::Ptr(ComptimePtr::Fn(*id)),
+            HirExprKind::ExternFnAddr(id) => ComptimeVal::Ptr(ComptimePtr::ExternFn(*id)),
+            HirExprKind::Deref(ptr) => self.constant_pointee(ptr, e.ty)?,
+            HirExprKind::Global(id) => self.sema.heap.global_const_value(*id)?.clone(),
+            // A string or a folded byte sequence still denotes its own
+            // whole object. Leave projected pointers and relocations alone.
+            HirExprKind::ConstData { bytes, relocs, .. } if relocs.is_empty() => {
+                let TypeKind::Pointer(ptr) = self.sema.types.get(e.ty) else {
+                    return None;
+                };
+                if !ptr.is_const || ptr.is_volatile || ptr.size != PtrSize::One {
+                    return None;
+                }
+                if bytes.is_empty()
+                    && matches!(self.sema.types.get(ptr.child), TypeKind::Struct(s) if s.is_tuple && s.fields.is_empty())
+                {
+                    let ptr = ComptimePtr::Const {
+                        ty: ptr.child,
+                        val: Box::new(ComptimeVal::Struct(vec![])),
+                    };
+                    return Some(TypedComptime::new(e.ty, ComptimeVal::Ptr(ptr)));
+                }
+                let TypeKind::Array(a) = self.sema.types.get(ptr.child) else {
+                    return None;
+                };
+                let nul_terminated = a.sentinel == Some(Sentinel::ZERO);
+                let bytes = if nul_terminated {
+                    bytes.strip_suffix(&[0])?
+                } else if a.sentinel.is_none() {
+                    bytes
+                } else {
+                    return None;
+                };
+                if a.child != TypeId::U8 || a.len != bytes.len() as u64 {
+                    return None;
+                }
+                ComptimeVal::Ptr(ComptimePtr::Bytes {
+                    bytes: bytes.to_vec(),
+                    offset: 0,
+                    nul_terminated,
+                    within: None,
+                })
+            }
+            HirExprKind::EnumLiteral(name) => ComptimeVal::EnumLiteral(name.clone()),
+            HirExprKind::Null if matches!(self.sema.types.get(e.ty), TypeKind::Optional(_)) => {
+                ComptimeVal::Optional(None)
+            }
+            HirExprKind::Null => ComptimeVal::Null,
+            HirExprKind::OptionalUnwrap { base, .. } => {
+                let ComptimeVal::Optional(Some(v)) = self.constant_operand(base)?.val else {
+                    return None;
+                };
+                *v
+            }
+            HirExprKind::OptionalWrap(inner) => {
+                ComptimeVal::Optional(Some(Box::new(self.constant_operand(inner)?.val)))
+            }
+            HirExprKind::ErrorUnionOk(inner) => {
+                ComptimeVal::ErrorUnion(Ok(Box::new(self.constant_operand(inner)?.val)))
+            }
+            HirExprKind::ErrorUnionErr(inner) => {
+                let ComptimeVal::Error(code) = self.constant_operand(inner)?.val else {
+                    return None;
+                };
+                ComptimeVal::ErrorUnion(Err(code))
+            }
+            HirExprKind::ErrorCode(e) => ComptimeVal::Error(*e),
+            HirExprKind::Field { base, field_idx } => {
+                let ComptimeVal::Struct(fields) = self.constant_operand(base)?.val else {
+                    return None;
+                };
+                fields.get(*field_idx)?.clone()
+            }
+            HirExprKind::StructInit(fields) => {
+                let TypeKind::Struct(s) = self.sema.types.get(e.ty) else {
+                    return None;
+                };
+                // Initializers run in source order. Field lookup, including
+                // through a comptime receiver, uses declaration order.
+                let mut values = vec![None; s.fields.len()];
+                for (i, f) in s.fields.iter().enumerate() {
+                    if let Some(ci) = f.comptime_val_idx.filter(|_| f.is_comptime) {
+                        values[i] = Some(self.sema.comptime_defaults[ci].val.clone());
+                    }
+                }
+                for (i, value) in fields {
+                    values[*i] = Some(self.constant_operand(value)?.val);
+                }
+                ComptimeVal::Struct(values.into_iter().collect::<Option<_>>()?)
+            }
+            HirExprKind::ArrayInit { elems, .. } => {
+                let values = elems.iter().map(|h| Some(self.constant_operand(h)?.val));
+                ComptimeVal::Array(values.collect::<Option<_>>()?)
+            }
+            HirExprKind::UnionInit { field_idx, payload } => ComptimeVal::Union {
+                field_idx: *field_idx,
+                payload: Box::new(match payload {
+                    Some(h) => self.constant_operand(h)?.val,
+                    None => ComptimeVal::Void,
+                }),
+            },
+            // A whole-array pointer coerces to a slice of its elements.
+            HirExprKind::SliceInit { ptr, len }
+                if let HirExprKind::Cast {
+                    kind: HirCastKind::PtrToPtr,
+                    operand,
+                } = &ptr.kind
+                    && let TypeKind::Pointer(p) = self.sema.types.get(operand.ty)
+                    && p.size == PtrSize::One
+                    && let TypeKind::Array(a) = self.sema.types.get(p.child)
+                    && self.sema.list_elem_ty(e.ty) == Some(a.child)
+                    && let Some(n) = self.constant_operand(len)?.as_usize()
+                    && n as u64 == a.len =>
+            {
+                let ComptimeVal::Ptr(ptr) = self.constant_operand(operand)?.val else {
+                    return None;
+                };
+                ComptimeVal::Slice { ptr, len: n }
+            }
+            HirExprKind::SlicePtr(base) => {
+                let ComptimeVal::Slice { ptr, .. } = self.constant_operand(base)?.val else {
+                    return None;
+                };
+                ptr.into_val()
+            }
+            HirExprKind::SliceLen(base) => {
+                let len = match self.constant_operand(base)?.val {
+                    ComptimeVal::Slice { len, .. } => len,
+                    ComptimeVal::Bytes(bytes) => bytes.len(),
+                    _ => return None,
+                };
+                ComptimeVal::Int(len as i128)
+            }
+            HirExprKind::VectorInit(lanes) => {
+                let values = lanes
+                    .iter()
+                    .map(|lane| Some(self.constant_operand(lane)?.val));
+                ComptimeVal::Vector(values.collect::<Option<_>>()?)
+            }
+            _ => literal_val(&e.kind).or_else(|| self.const_value(e))?,
         };
-        (Some(base), seq)
+        (!val.holds_runtime()).then_some(TypedComptime::new(e.ty, val))
+    }
+
+    /// Preserve the value of a checked pointer cast for later comptime use.
+    /// Its runtime cast still performs any required alignment and null checks.
+    pub(super) fn initializer_value(&mut self, h: &HirExpr) -> Option<TypedComptime> {
+        match &h.kind {
+            // Evaluating the splat operand can have effects even for an empty array.
+            HirExprKind::Splat { .. } if matches!(self.sema.types.get(h.ty), TypeKind::Array(a) if a.len == 0) => {
+                Some(TypedComptime::new(h.ty, ComptimeVal::Array(vec![])))
+            }
+            HirExprKind::Block(b) if b.label.is_none() => {
+                self.initializer_value(b.result.as_deref()?)
+            }
+            HirExprKind::Cast {
+                kind: HirCastKind::PtrFromInt,
+                operand,
+            } => {
+                let val = self.initializer_value(operand)?;
+                Some(self.sema.pointer_from_integer(val, h.ty))
+            }
+            HirExprKind::Cast {
+                kind: HirCastKind::PtrCast,
+                operand,
+            } => {
+                let val = self.initializer_value(operand)?;
+                self.sema
+                    .cast_known_pointer(self.file, h.span, "ptrCast", val, h.ty)
+            }
+            HirExprKind::Cast {
+                kind: HirCastKind::IntToInt,
+                operand,
+            } if self.sema.types.is_int(h.ty) && self.sema.types.is_int(operand.ty) => {
+                let val = self.initializer_value(operand)?;
+                Some(self.sema.coerce_comptime(self.file, h.span, val, h.ty))
+            }
+            HirExprKind::OptionalUnwrap { base, .. } => {
+                let ComptimeVal::Optional(Some(value)) = self.initializer_value(base)?.val else {
+                    return None;
+                };
+                Some(TypedComptime::new(h.ty, *value))
+            }
+            HirExprKind::SliceInit { ptr, len }
+                if let HirExprKind::Cast {
+                    kind: HirCastKind::PtrCast,
+                    operand,
+                } = &ptr.kind =>
+            {
+                let val = self.initializer_value(operand)?;
+                let cast = self
+                    .sema
+                    .cast_known_pointer(self.file, h.span, "ptrCast", val, h.ty)?;
+                let ComptimeVal::Slice { len: n, .. } = &cast.val else {
+                    return None;
+                };
+                (*n == self.constant_operand(len)?.as_usize()?).then_some(cast)
+            }
+            // The initializer itself remains in HIR. Its lanes can each have
+            // effects and still end with a single known value.
+            HirExprKind::VectorInit(lanes) => {
+                let values = lanes.iter().map(|h| Some(self.initializer_value(h)?.val));
+                Some(TypedComptime::new(
+                    h.ty,
+                    ComptimeVal::Vector(values.collect::<Option<_>>()?),
+                ))
+            }
+            _ => self.constant_operand(h),
+        }
+    }
+
+    /// A constant, including a value produced after runtime effects. The
+    /// folded result must retain those effects through `after_operand`.
+    pub(super) fn known_operand(&self, e: &HirExpr) -> Option<TypedComptime> {
+        match &e.kind {
+            HirExprKind::Block(b) if b.label.is_none() => self.known_operand(b.result.as_deref()?),
+            _ => self.constant_operand(e),
+        }
+    }
+
+    /// Yield `result` after the effects of a known operand. A single-result
+    /// block keeps its statements, replacing only the result at its tail.
+    pub(super) fn after_operand(operand: HirExpr, result: HirExpr) -> HirExpr {
+        let HirExprKind::Block(mut b) = operand.kind else {
+            return result;
+        };
+        debug_assert!(b.label.is_none());
+        let (span, ty) = (result.span, result.ty);
+        let tail = b.result.take().expect("a known block yields one value");
+        b.result = Some(Box::new(Self::after_operand(*tail, result)));
+        b.ty = ty;
+        HirExpr {
+            kind: HirExprKind::Block(b),
+            ty,
+            span,
+        }
+    }
+
+    /// A checked operand for a shared evaluator. A folded result must retain
+    /// the operand's effects, even when the value is known.
+    pub(super) fn typed_operand(&self, h: &HirExpr) -> TypedComptime {
+        self.known_operand(h)
+            .unwrap_or_else(|| TypedComptime::new(h.ty, ComptimeVal::RuntimeValue))
+    }
+
+    /// A folded value already has the type of the operation.
+    pub(super) fn folded_operand(&mut self, value: TypedComptime, span: Span) -> HirExpr {
+        self.comptime_to_hir(value, None, span)
+    }
+
+    pub(super) fn fold_numeric(
+        &mut self,
+        op: BinaryOp,
+        a: &HirExpr,
+        b: &HirExpr,
+        span: Span,
+    ) -> Option<HirExpr> {
+        let types = &self.sema.types;
+        let compare = matches!(
+            op,
+            BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+        );
+        let numeric = |ty| types.is_int(ty) || types.is_float(ty);
+        if compare {
+            let bools = matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                && a.ty == TypeId::BOOL
+                && b.ty == TypeId::BOOL;
+            if !(bools || numeric(a.ty) && numeric(b.ty)) {
+                return None;
+            }
+        } else if !numeric(types.scalar_type(a.ty)) {
+            return None;
+        }
+        let (x, y) = (self.known_operand(a)?, self.known_operand(b)?);
+        let reports = self.sema.reports;
+        match self.sema.eval_binary_values(self.file, span, op, x, y) {
+            super::super::eval::EvalFlow::Value(cv) => Some(self.folded_operand(cv, span)),
+            _ if self.sema.reports != reports => Some(self.void_expr(span)),
+            _ => None,
+        }
     }
 
     /// A division builtin or exact shift of two constants, folded.
@@ -170,8 +474,7 @@ impl<'a> FnAnalyzer<'a> {
         b: &HirExpr,
         span: Span,
     ) -> Option<HirExpr> {
-        let (x, y) = (literal_val(&a.kind)?, literal_val(&b.kind)?);
-        let (x, y) = (TypedComptime::new(a.ty, x), TypedComptime::new(b.ty, y));
+        let (x, y) = (self.known_operand(a)?, self.known_operand(b)?);
         let reports = self.sema.reports;
         let folded = match name {
             "shlExact" | "shrExact" => self.sema.comptime_exact_shift(self.file, span, name, x, y),
@@ -276,6 +579,20 @@ impl<'a> FnAnalyzer<'a> {
             cv
         };
         let ty = coerced.ty;
+        // Keep typed lanes for subsequent operations, including across an
+        // inline return. A byte image would lose undefined lanes.
+        if let ComptimeVal::Vector(lanes) = coerced.val {
+            let elem = self.sema.types.scalar_type(ty);
+            let elems = lanes
+                .into_iter()
+                .map(|v| self.folded_operand(TypedComptime::new(elem, v), span))
+                .collect();
+            return HirExpr {
+                kind: HirExprKind::VectorInit(elems),
+                ty,
+                span,
+            };
+        }
         if !self.sema.comptime_only(ty) && coerced.val.refs_comptime_var(&self.sema.heap) {
             self.sema.err_with_notes(
                 self.file,
@@ -286,6 +603,28 @@ impl<'a> FnAnalyzer<'a> {
                     "comptime var pointers are not available at runtime".into(),
                 )],
             );
+        }
+        // A slice of comptime-only elements (for example the parameter
+        // types in @typeInfo) cannot be read from a serialized byte image.
+        if matches!(coerced.val, ComptimeVal::Slice { .. }) && self.points_to_comptime_data(ty) {
+            return HirExpr {
+                kind: HirExprKind::Comptime(coerced.val),
+                ty,
+                span,
+            };
+        }
+        // Preserve the values of known aggregates. An immediate projection
+        // or a subsequent concatenation may still need their typed elements.
+        if matches!(
+            coerced.val,
+            ComptimeVal::Slice { .. }
+                | ComptimeVal::Union { .. }
+                | ComptimeVal::Struct(_)
+                | ComptimeVal::Array(_)
+                | ComptimeVal::Bytes(_)
+        ) && let Some(h) = self.const_global_expr(&coerced, None, None, span)
+        {
+            return h;
         }
         let coerced = self.const_ptr_as_global(coerced, span);
         match coerced.val {
@@ -309,6 +648,11 @@ impl<'a> FnAnalyzer<'a> {
                 ty: TypeId::BOOL,
                 span,
             },
+            ComptimeVal::EnumLiteral(name) => HirExpr {
+                kind: HirExprKind::EnumLiteral(name),
+                ty,
+                span,
+            },
             ComptimeVal::Int(i) | ComptimeVal::Ptr(ComptimePtr::Address(i)) => HirExpr {
                 kind: HirExprKind::Int(i),
                 ty,
@@ -324,15 +668,16 @@ impl<'a> FnAnalyzer<'a> {
                     span,
                 }
             }
-            // A `comptime_int` above i128::MAX is held at run time as a `u128`.
-            ComptimeVal::BigInt(v) if v.fits(false, 128) => HirExpr {
-                kind: HirExprKind::Int(v.low_u128() as i128),
-                ty: TypeId::U128,
-                span,
-            },
+            // A comptime_int has no fixed width. Keep an exact integer until
+            // a coercion supplies the runtime representation, even at 2^127.
             ComptimeVal::BigInt(v) if ty == TypeId::COMPTIME_INT => HirExpr {
                 kind: HirExprKind::WideInt(*v),
                 ty,
+                span,
+            },
+            ComptimeVal::BigInt(v) if v.fits(false, 128) => HirExpr {
+                kind: HirExprKind::Int(v.low_u128() as i128),
+                ty: TypeId::U128,
                 span,
             },
             ComptimeVal::BigInt(v) => {
@@ -359,7 +704,11 @@ impl<'a> FnAnalyzer<'a> {
                         span,
                     }
                 } else {
-                    self.void_expr(span)
+                    HirExpr {
+                        kind: HirExprKind::Comptime(ComptimeVal::FnTemplate(key)),
+                        ty,
+                        span,
+                    }
                 }
             }
             ComptimeVal::FnConcrete(fid) => HirExpr {
@@ -530,8 +879,51 @@ impl<'a> FnAnalyzer<'a> {
                     span,
                 }
             }
+            // Keep the discriminant and payload visible to the checked
+            // operand of if, try, catch and orelse.
+            ComptimeVal::Optional(payload)
+                if let TypeKind::Optional(child) = *self.sema.types.get(ty) =>
+            {
+                let kind = match payload {
+                    Some(v) => HirExprKind::OptionalWrap(Box::new(self.comptime_to_hir(
+                        TypedComptime::new(child, *v),
+                        None,
+                        span,
+                    ))),
+                    None => HirExprKind::Null,
+                };
+                HirExpr { kind, ty, span }
+            }
+            ComptimeVal::ErrorUnion(value)
+                if let TypeKind::ErrorUnion { err, payload } = *self.sema.types.get(ty) =>
+            {
+                let kind = match value {
+                    Ok(v) => HirExprKind::ErrorUnionOk(Box::new(self.comptime_to_hir(
+                        TypedComptime::new(payload, *v),
+                        None,
+                        span,
+                    ))),
+                    Err(c) => HirExprKind::ErrorUnionErr(Box::new(HirExpr {
+                        kind: HirExprKind::ErrorCode(c),
+                        ty: err,
+                        span,
+                    })),
+                };
+                HirExpr { kind, ty, span }
+            }
+            // A comptime-only aggregate or one with no runtime bits still
+            // carries fields for subsequent projections and method calls.
+            v @ (ComptimeVal::Union { .. } | ComptimeVal::Struct(_) | ComptimeVal::Array(_))
+                if self.sema.comptime_only(ty) || self.sema.size_of(ty) == 0 =>
+            {
+                HirExpr {
+                    kind: HirExprKind::Comptime(v),
+                    ty,
+                    span,
+                }
+            }
             other => {
-                // Serialize any aggregate / slice / optional / error union / array / vector / struct constant into static data
+                // Serialize the remaining aggregates into static data.
                 let rty = ty;
                 if self.sema.size_of(rty) == 0 {
                     return HirExpr {

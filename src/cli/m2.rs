@@ -1,15 +1,13 @@
 use std::collections::BTreeSet;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use badc::m2::{
-    CompilationUnit, Dialect, LineMap, ParseError, ParseOptions, STDLIB_UNIT, TypedProgram,
-    UnitKind, analyze_modules_for_target, is_stdlib_module, lower_to_program_named,
+    CompilationUnit, CompileOptions, DeclKind, LineMap, ParseError, ParseOptions, STDLIB_UNIT,
+    TypedProgram, UnitKind, analyze_modules_with_options, is_stdlib_module, lower_to_program_named,
     parse_with_options, resolve_stdlib_modules_for_target, stdlib::collect_unit_imports,
 };
 use badc::{
-    BinaryFormat, Compiler, NativeOptions, OnDemandSources, Vm, emit_native_with_options,
-    parse_native_elf,
+    Compiler, NativeOptions, OnDemandSources, Vm, emit_native_with_options, parse_native_elf,
 };
 
 use super::args::Cli;
@@ -17,7 +15,8 @@ use super::diag::{
     color_diagnostics, colorize_diagnostic, eprint_diagnostic, eprint_diagnostics, eprint_error,
     rendered,
 };
-use super::inputs::{Inputs, LinkInput, StdinSource};
+use super::inputs::{Inputs, StdinSource};
+pub(crate) use super::m2_paths::*;
 use super::options::Mode;
 use super::output::write_output;
 
@@ -30,129 +29,6 @@ fn display_text(bytes: &[u8]) -> String {
             .iter()
             .map(|&b| if b.is_ascii() { char::from(b) } else { '?' })
             .collect(),
-    }
-}
-
-/// Unambiguous Modula-2 program/implementation source extensions
-/// (case-insensitive): `.mod`, `.m2`, and `.mi`.
-pub(crate) fn is_modula2_impl_ext(ext: &str) -> bool {
-    ext.eq_ignore_ascii_case("mod")
-        || ext.eq_ignore_ascii_case("m2")
-        || ext.eq_ignore_ascii_case("mi")
-}
-
-/// Definition-module extensions that can overlap with non-Modula-2 files
-/// (Windows PE `.def`, Markdown `.md`).
-pub(crate) fn is_modula2_def_ext(ext: &str) -> bool {
-    ext.eq_ignore_ascii_case("def") || ext.eq_ignore_ascii_case("md")
-}
-
-/// Return `true` when `path`'s extension selects the Modula-2 frontend
-/// (inspecting leading keywords for `.def`/`.md` to avoid matching Windows PE
-/// module-definition files or Markdown documents).
-pub(crate) fn is_modula2_path(path: &str) -> bool {
-    let Some(ext) = Path::new(path).extension().and_then(|s| s.to_str()) else {
-        return false;
-    };
-    if is_modula2_impl_ext(ext) {
-        true
-    } else if is_modula2_def_ext(ext) {
-        is_modula2_def_file(path)
-    } else {
-        false
-    }
-}
-
-fn skip_m2_trivia(bytes: &[u8], mut i: usize) -> usize {
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b.is_ascii_whitespace() {
-            i += 1;
-            continue;
-        }
-        if b == b'(' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
-            i += 2;
-            let mut depth = 1usize;
-            while i < bytes.len() && depth > 0 {
-                if bytes[i] == b'(' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
-                    depth += 1;
-                    i += 2;
-                } else if bytes[i] == b'*' && i + 1 < bytes.len() && bytes[i + 1] == b')' {
-                    depth -= 1;
-                    i += 2;
-                } else {
-                    i += 1;
-                }
-            }
-            continue;
-        }
-        if b == b'<' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
-            i += 2;
-            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'>') {
-                i += 1;
-            }
-            i = (i + 2).min(bytes.len());
-            continue;
-        }
-        break;
-    }
-    i
-}
-
-fn read_leading_m2_keywords(path: &str) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
-    let mut file = std::fs::File::open(Path::new(path)).ok()?;
-    let mut buf = [0u8; 16_384];
-    let n = file.read(&mut buf).ok()?;
-    let bytes = &buf[..n];
-    let mut i = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
-        3
-    } else {
-        0
-    };
-    i = skip_m2_trivia(bytes, i);
-    let start1 = i;
-    while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-        i += 1;
-    }
-    if i == start1 {
-        return None;
-    }
-    let kw1 = bytes[start1..i].to_vec();
-    i = skip_m2_trivia(bytes, i);
-    let start2 = i;
-    while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-        i += 1;
-    }
-    let kw2 = (i > start2).then(|| bytes[start2..i].to_vec());
-    Some((kw1, kw2))
-}
-
-/// Distinguish a Modula-2 `DEFINITION MODULE` or `FOREIGN MODULE` `.def`/`.md`
-/// file from a Windows PE module-definition or Markdown file by inspecting its
-/// leading keywords.
-pub(crate) fn is_modula2_def_file(path: &str) -> bool {
-    matches!(
-        read_leading_m2_keywords(path),
-        Some((kw1, Some(kw2)))
-            if (kw1.as_slice() == b"DEFINITION" || kw1.as_slice() == b"FOREIGN")
-                && kw2.as_slice() == b"MODULE"
-    )
-}
-
-/// Check that an existing file starts with a Modula-2 compilation-unit header
-/// (`MODULE`, `DEFINITION MODULE`, `IMPLEMENTATION MODULE`, or `FOREIGN MODULE`).
-pub(crate) fn is_modula2_source_file(path: &str) -> bool {
-    match read_leading_m2_keywords(path) {
-        Some((kw1, _)) if kw1.as_slice() == b"MODULE" => true,
-        Some((kw1, Some(kw2)))
-            if matches!(
-                kw1.as_slice(),
-                b"DEFINITION" | b"IMPLEMENTATION" | b"FOREIGN"
-            ) && kw2.as_slice() == b"MODULE" =>
-        {
-            true
-        }
-        _ => false,
     }
 }
 
@@ -248,16 +124,6 @@ fn find_module_file(search_dirs: &[PathBuf], mod_name: &str, is_def: bool) -> Op
         }
     }
     None
-}
-
-fn select_dialect(cli: &Cli, sources: &[String]) -> Dialect {
-    let mut dialect = cli.front.m2_dialect;
-    for s in sources {
-        if let Some(d) = cli.front.source_kind(s).m2_dialect() {
-            dialect = d;
-        }
-    }
-    dialect
 }
 
 /// A run's sources, split by language.
@@ -399,6 +265,7 @@ fn read_or_exit(path: &Path) -> Vec<u8> {
 struct Loaded {
     defs: Vec<LoadedUnit>,
     impls: Vec<LoadedUnit>,
+    imported_types: Vec<LoadedUnit>,
     main: Option<LoadedUnit>,
 }
 
@@ -411,6 +278,7 @@ fn load_units(
     let mut loaded = Loaded {
         defs: Vec::new(),
         impls: Vec::new(),
+        imported_types: Vec::new(),
         main: None,
     };
     let mut mains: Vec<LoadedUnit> = Vec::new();
@@ -494,7 +362,17 @@ fn load_imported(
         if !loaded_impls.contains(&mod_name)
             && let Some(imp_path) = find_module_file(dirs, &mod_name, false)
         {
-            if cli.compile_only {
+            // Even a separately compiled client needs the implementation
+            // of an extended opaque type to know its size and calling ABI.
+            if cli.compile_only
+                && !(cli.front.m2_extended_opaque
+                    && loaded.defs.iter().any(|d| {
+                        matches!(&d.unit.kind, UnitKind::Definition(dm)
+                        if dm.name.name == mod_name && dm.decls.iter().any(|&id| {
+                            matches!(&d.unit.decl(id).kind, DeclKind::Type(td) if td.ty.is_none())
+                        }))
+                    }))
+            {
                 continue;
             }
             let path_str = imp_path.to_string_lossy().into_owned();
@@ -502,7 +380,11 @@ fn load_imported(
             if matches!(unit.unit.kind, UnitKind::Implementation(_)) {
                 collect_unit_imports(&unit.unit, &mut queue);
                 loaded_impls.insert(mod_name.clone());
-                loaded.impls.push(unit);
+                if cli.compile_only {
+                    loaded.imported_types.push(unit);
+                } else {
+                    loaded.impls.push(unit);
+                }
             }
         }
     }
@@ -511,7 +393,12 @@ fn load_imported(
 /// Analyze the loaded units with the library modules they import.
 fn analyze_loaded(cli: &Cli, loaded: &Loaded, primary_path: &str) -> TypedProgram {
     let raw_defs: Vec<CompilationUnit> = loaded.defs.iter().map(|u| u.unit.clone()).collect();
-    let raw_impls: Vec<CompilationUnit> = loaded.impls.iter().map(|u| u.unit.clone()).collect();
+    let raw_impls: Vec<CompilationUnit> = loaded
+        .impls
+        .iter()
+        .chain(&loaded.imported_types)
+        .map(|u| u.unit.clone())
+        .collect();
     let main_unit = loaded.main.as_ref().map(|m| &m.unit);
     let (std_defs, std_impls) = if cli.front.m2_no_stdlib {
         (Vec::new(), Vec::new())
@@ -530,9 +417,14 @@ fn analyze_loaded(cli: &Cli, loaded: &Loaded, primary_path: &str) -> TypedProgra
     let impl_refs: Vec<&CompilationUnit> = (std_impls.iter())
         .chain(loaded.impls.iter().map(|u| &u.unit))
         .collect();
-    let analyzed = analyze_modules_for_target(&def_refs, &impl_refs, main_unit, cli.target);
+    let options =
+        CompileOptions::for_target(cli.target).with_extended_opaque(cli.front.m2_extended_opaque);
+    let imported: Vec<_> = loaded.imported_types.iter().map(|u| &u.unit).collect();
+    let analyzed =
+        analyze_modules_with_options(&def_refs, &impl_refs, &imported, main_unit, &options);
     let units: Vec<&LoadedUnit> = (loaded.main.iter())
         .chain(loaded.impls.iter())
+        .chain(loaded.imported_types.iter())
         .chain(loaded.defs.iter())
         .collect();
     let diagnostics = analyzed.as_ref().map_or_else(|e| e, |t| &t.warnings);
@@ -549,11 +441,16 @@ fn analyze_loaded(cli: &Cli, loaded: &Loaded, primary_path: &str) -> TypedProgra
 /// load the units and the modules their imports reach, analyze them, and
 /// lower the program; C and assembly sources, objects, archives and
 /// libraries join it as each mode joins them.
-pub(crate) fn run_modula2(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
+pub(crate) fn run_modula2(
+    cli: Cli,
+    mut inputs: Inputs,
+    stdin: &StdinSource,
+    mut objects: super::programs::Objects,
+) {
     let part = Partition::new(&cli, &inputs);
     refuse_unsupported(&cli, &inputs, &part);
     let parse_opts = ParseOptions {
-        dialect: select_dialect(&cli, &part.m2),
+        dialect: cli.front.m2_dialect,
         defines: cli.front.defines.clone(),
         undefines: cli.front.undefines.clone(),
         target: Some(cli.target),
@@ -564,6 +461,7 @@ pub(crate) fn run_modula2(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
         && !cli.syntax_only
         && !cli.compile_only
         && !part.has_mixed()
+        && objects.first.is_none()
         && !cli.link.no_entry
         && !matches!(cli.mode, Mode::SharedLibrary | Mode::BuildArchive)
     {
@@ -578,11 +476,9 @@ pub(crate) fn run_modula2(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
         .unwrap_or_else(|| String::from("<modula2>"));
     let typed = analyze_loaded(&cli, &loaded, &primary_path);
     if cli.syntax_only {
-        if part.has_c_sources() {
-            inputs.sources = part.other;
-            super::objects::check_syntax(&cli, &inputs, stdin);
-        }
-        return;
+        inputs.remap_sources(&part.old_to_new);
+        inputs.sources = part.other;
+        return objects.finish(cli, inputs, stdin);
     }
     let names: Vec<(u32, String)> = (loaded.main.iter())
         .chain(&loaded.impls)
@@ -613,7 +509,10 @@ pub(crate) fn run_modula2(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
         return super::hand_off(exec);
     }
     if cli.compile_only {
-        return write_relocatable(&cli, inputs, stdin, program, part, &primary_path);
+        write_relocatable(&cli, program, &primary_path);
+        inputs.remap_sources(&part.old_to_new);
+        inputs.sources = part.other;
+        return objects.finish(cli, inputs, stdin);
     }
     if cli.mode == Mode::BuildArchive {
         return write_archive(&cli, inputs, stdin, program, part, &primary_path);
@@ -626,24 +525,9 @@ pub(crate) fn run_modula2(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
             main_path,
             &primary_path,
         );
-        let stem = Some(default_stem.as_str());
-        if cli.target.is_wasm() {
-            let bytes = emit_m2_wasm_bytes(&cli, &program);
-            super::native_link::link_wasm_bytes_with_prebuilt(
-                &cli,
-                inputs,
-                stdin,
-                &bytes,
-                &primary_path,
-                stem,
-            );
-            return;
-        }
-        let placed = cli.exec_form().placed() && cli.target.binary_format() == BinaryFormat::Elf;
-        let shared = cli.mode == Mode::SharedLibrary;
-        let m2_obj = emit_m2_object(&cli, &program, &primary_path, shared, !placed);
-        super::native_link::link_image_with_prebuilt(&cli, inputs, stdin, vec![m2_obj], stem);
-        return;
+        objects.first.get_or_insert(default_stem);
+        objects.emit(&cli, program, &primary_path);
+        return objects.finish(cli, inputs, stdin);
     }
     unreachable!(
         "every supported Modula-2 mode was handled above: {}",
@@ -853,16 +737,7 @@ fn run_jit(
     super::jit_exec(primary, args, jit_opts, sources, &mut report)
 }
 
-/// `-c` / `-S`: the program's relocatable object or listing, then each C
-/// or assembly source's.
-fn write_relocatable(
-    cli: &Cli,
-    mut inputs: Inputs,
-    stdin: &StdinSource,
-    program: badc::Program,
-    part: Partition,
-    primary_path: &str,
-) {
+fn write_relocatable(cli: &Cli, program: badc::Program, primary_path: &str) {
     let pic_link = super::objects::pic_link_default(cli);
     let mut reloc_opts =
         cli.codegen
@@ -883,7 +758,6 @@ fn write_relocatable(
             if let Err(e) = std::io::stdout().write_all(&bytes) {
                 fail(format!("badc: error: failed to write the listing: {e}"));
             }
-            return;
         }
         Some(out) => write_output(out, &bytes, cli.target, cli.quiet, false),
         None => {
@@ -894,10 +768,6 @@ fn write_relocatable(
                 .unwrap_or_else(|| Path::new(primary_path).with_extension(ext));
             write_output(&out, &bytes, cli.target, cli.quiet, false);
         }
-    }
-    if part.has_c_sources() {
-        inputs.sources = part.other;
-        super::objects::compile_objects(cli, &inputs, stdin);
     }
 }
 
@@ -928,23 +798,6 @@ fn write_archive(
     inputs.sources = part.other;
     let member = vec![(format!("{base}.o"), bytes)];
     super::objects::build_archive_with_prebuilt(cli, &inputs, stdin, member);
-}
-
-fn emit_m2_wasm_bytes(cli: &Cli, program: &badc::Program) -> Vec<u8> {
-    let mut reloc_opts =
-        cli.codegen
-            .relocatable_options(cli.front.optimize, false, &cli.front.diag);
-    reloc_opts.dump_ssa = cli.codegen.dump_ssa;
-    if cli.codegen.verify_ssa {
-        reloc_opts = reloc_opts.with_verify_ssa();
-    }
-    match emit_native_with_options(program, cli.target, reloc_opts) {
-        Ok(b) => b,
-        Err(e) => {
-            eprint_error("badc: ", &e);
-            std::process::exit(1);
-        }
-    }
 }
 
 fn emit_m2_object(
@@ -991,23 +844,12 @@ fn remap_inputs_for_link(
     main_path: Option<&str>,
     primary_path: &str,
 ) -> String {
-    let mut remapped = Vec::with_capacity(inputs.ordered.len());
-    for item in core::mem::take(&mut inputs.ordered) {
-        match item {
-            LinkInput::Source(old_idx) => {
-                if let Some(new_idx) = old_to_new.get(old_idx).copied().flatten() {
-                    remapped.push(LinkInput::Source(new_idx));
-                }
-            }
-            other => remapped.push(other),
-        }
-    }
+    inputs.remap_sources(old_to_new);
     let default_stem = main_path
         .map(String::from)
         .or_else(|| non_m2_sources.first().cloned())
         .unwrap_or_else(|| primary_path.to_string());
     inputs.sources = non_m2_sources;
-    inputs.ordered = remapped;
     default_stem
 }
 

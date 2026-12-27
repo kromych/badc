@@ -253,7 +253,7 @@ impl Compiler {
     /// unit defines or references that follows the SVE PCS: its type takes
     /// or returns an SVE value, or names `aarch64_sve_pcs`.
     pub(super) fn variant_pcs_names(&mut self) -> Vec<alloc::string::String> {
-        let mut names = core::mem::take(&mut self.asm_variant_pcs);
+        let mut names = core::mem::take(&mut self.assembly.asm_variant_pcs);
         if self.target != Target::LinuxAarch64 {
             return names;
         }
@@ -343,6 +343,7 @@ impl Compiler {
             enum_tag: None,
             anon_union_group: 0,
             anon_struct_group: 0,
+            alignas: 0,
             explicit_align: 0,
             type_align: 0,
             align: 0,
@@ -378,6 +379,7 @@ impl Compiler {
             string_view: false,
             spelled_name: false,
             tagged: false,
+            debug_set: None,
         });
         struct_ty_for(self.structs.len() - 1)
     }
@@ -470,6 +472,7 @@ impl Compiler {
             enum_tag: None,
             anon_union_group: 0,
             anon_struct_group: 0,
+            alignas: 0,
             explicit_align: 0,
             type_align: 0,
             align: 0,
@@ -502,6 +505,7 @@ impl Compiler {
             string_view: false,
             spelled_name: false,
             tagged: false,
+            debug_set: None,
         });
         struct_ty_for(self.structs.len() - 1)
     }
@@ -667,6 +671,7 @@ impl Compiler {
             enum_tag: None,
             anon_union_group: 0,
             anon_struct_group: 0,
+            alignas: 0,
             explicit_align: 0,
             type_align: 0,
             align: 0,
@@ -698,6 +703,7 @@ impl Compiler {
             string_view: false,
             spelled_name: false,
             tagged: false,
+            debug_set: None,
         });
         struct_ty_for(self.structs.len() - 1)
     }
@@ -757,6 +763,7 @@ impl Compiler {
             enum_tag: None,
             anon_union_group: 0,
             anon_struct_group: 0,
+            alignas: 0,
             explicit_align: 0,
             type_align: 0,
             align: 0,
@@ -792,6 +799,7 @@ impl Compiler {
             string_view: false,
             spelled_name: false,
             tagged: false,
+            debug_set: None,
         });
         struct_ty_for(self.structs.len() - 1)
     }

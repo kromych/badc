@@ -10,7 +10,7 @@ fn build<F>(body: F) -> FunctionSsa
 where
     F: FnOnce(&mut SsaBuilder, ValueId, ValueId) -> ValueId,
 {
-    let mut b = SsaBuilder::new(0, 2, false);
+    let mut b = SsaBuilder::hand_built(0, 2, false);
     let x = b.load_local(2, LoadKind::I64);
     let y = b.load_local(3, LoadKind::I64);
     let out = body(&mut b, x, y);

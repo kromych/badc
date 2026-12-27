@@ -19,7 +19,10 @@ pub(crate) const DEFAULT_STACK_OBJECT_SIZE: u64 = 64 * 1024;
 
 impl Analyzer {
     pub(crate) fn check_stack_object_size(&mut self, ty: TypeId, is_local_var: bool, span: Span) {
-        if self.in_global_init || self.in_unevaluated_context || self.cur_fn_id.is_none() {
+        if self.initializer.static_storage
+            || self.in_unevaluated_context
+            || self.cur_fn_id.is_none()
+        {
             return;
         }
         let sz = self.types.size_of(ty);

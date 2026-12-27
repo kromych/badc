@@ -13,7 +13,15 @@ use std::io::Write;
 use std::path::Path;
 use std::process::Command;
 
-use super::fixture_tables::{BADC_FIXTURES, NATIVE_ELF_X64_FIXTURES, at_level};
+#[cfg(feature = "inline-asm")]
+use super::fixture_tables::BADC_FIXTURES;
+#[cfg(any(
+    feature = "assembler",
+    all(feature = "optimizer", feature = "inline-asm")
+))]
+use super::fixture_tables::NATIVE_ELF_X64_FIXTURES;
+#[cfg(feature = "assembler")]
+use super::fixture_tables::at_level;
 use crate::{Compiler, NativeOptions, Target, emit_native, emit_native_with_options};
 
 #[derive(Debug)]
@@ -130,7 +138,7 @@ pub(super) fn set_executable(path: &Path) {
 /// `write_native_image_from_merged`) and run the produced image.
 /// Exercises the merged stream layout -- the direct
 /// `emit_native` path above never produces a relro region.
-#[cfg(feature = "linker")]
+#[cfg(feature = "inline-asm")]
 fn link_and_run_outcome(src: &str, stem: &str) -> RunOutcome {
     let program = match Compiler::with_target(src.to_string(), Target::LinuxX64).compile() {
         Ok(p) => p,
@@ -171,7 +179,7 @@ fn link_and_run_outcome(src: &str, stem: &str) -> RunOutcome {
 /// are re-protected (PT_GNU_RELRO), so a store faults while a
 /// writable global stays writable.
 #[test]
-#[cfg(feature = "linker")]
+#[cfg(feature = "inline-asm")]
 fn relro_const_store_faults() {
     let decls = "const unsigned char tab[2048] = {7, 7, 7, 7};\n\
                  const char *const cp = \"hello\";\n\
@@ -208,7 +216,7 @@ fn relro_const_store_faults() {
 fn zero_filled_thread_local_storage_runs() {
     let src = super::zero_filled_thread_local_source();
     assert_eq!(build_and_run(src, "zero_filled_tls"), 0);
-    #[cfg(feature = "linker")]
+    #[cfg(feature = "inline-asm")]
     match link_and_run_outcome(src, "zero_filled_tls_linked") {
         RunOutcome::Exit(0) => {}
         other => panic!("the linked image must exit 0, got {other:?}"),
@@ -219,6 +227,7 @@ fn zero_filled_thread_local_storage_runs() {
 /// register once the transfers ran: the address arrives in `%rax`, which
 /// the `"+a"` operand's transfer then takes.
 #[test]
+#[cfg(all(feature = "inline-asm", feature = "optimizer"))]
 fn lea_of_a_memory_operand_reads_its_address_register() {
     let src = "struct pair { unsigned long low, high; };\n\
         __attribute__((noinline)) struct pair *get(struct pair *p) { return p; }\n\
@@ -240,6 +249,7 @@ fn lea_of_a_memory_operand_reads_its_address_register() {
 /// [`super::ATEXIT_BY_ADDRESS`]: `atexit` is the C library member that
 /// registers the handler under the image's `__dso_handle`.
 #[test]
+#[cfg(feature = "inline-asm")]
 fn atexit_is_a_function_a_program_may_take_the_address_of() {
     assert_eq!(build_and_run(super::ATEXIT_BY_ADDRESS, "atexit-fn"), 0);
 }
@@ -337,6 +347,7 @@ fn main_return_flushes_stdout() {
 /// library's: the image binds every reference to it, asm operands included,
 /// and a definition under the binding's name is the unit's own object.
 #[test]
+#[cfg(feature = "inline-asm")]
 fn a_data_binding_reaches_the_library_object_or_the_units_definition() {
     let imported = r#"
         #pragma binding(data libc::my_env, "environ")
@@ -358,6 +369,7 @@ fn a_data_binding_reaches_the_library_object_or_the_units_definition() {
     ] {
         for opts in [
             NativeOptions::default(),
+            #[cfg(feature = "optimizer")]
             NativeOptions::new().with_optimize(),
         ] {
             let outcome = build_and_run_outcome_with_options(src, stem, opts);
@@ -400,6 +412,7 @@ fn malloc_memset_memcmp_roundtrip() {
 /// used by the fixture parity table does not link the runtime, so this is
 /// linked through `link_executable_with_runtime` and run.
 #[test]
+#[cfg(feature = "inline-asm")]
 fn environ_populated_through_runtime() {
     use crate::{CompileOptions, Compiler, NativeOptions, Target};
     // Compile for the exact link target with the driver's default
@@ -446,6 +459,7 @@ fn environ_populated_through_runtime() {
 /// A `static` constructor runs before `main` (sets a global main
 /// returns). Full link path: runtime.c walks the linker's `.init_array`.
 #[test]
+#[cfg(feature = "inline-asm")]
 fn constructor_runs_before_main() {
     use crate::{Compiler, NativeOptions, Target};
     let program = Compiler::new(super::with_prelude(
@@ -477,6 +491,7 @@ fn constructor_runs_before_main() {
 /// Constructor priority ordering plus a destructor firing at exit; the
 /// stdout sequence pins the whole order.
 #[test]
+#[cfg(feature = "inline-asm")]
 fn constructor_priority_and_destructor_order() {
     use crate::{Compiler, NativeOptions, Target};
     let program = Compiler::new(super::with_prelude(
@@ -532,11 +547,13 @@ fn build_and_run_fixture_with_options(name: &str, opts: NativeOptions, suffix: &
 /// because the fixture leaves them undefined. This builds the fixture
 /// without the test prelude through the object-then-link writer.
 #[test]
+#[cfg(feature = "inline-asm")]
 fn string_extensions_join_the_linux_link() {
     let src = super::load_fixture("self_declared_string_and_ctype_extensions.c");
     let program = super::compile_str_bare_for(&src, Target::LinuxX64);
     for opts in [
         NativeOptions::default(),
+        #[cfg(feature = "optimizer")]
         NativeOptions::new().with_optimize(),
     ] {
         let bytes = super::link_executable_with_runtime(&program, Target::LinuxX64, opts)
@@ -555,6 +572,7 @@ fn string_extensions_join_the_linux_link() {
 }
 
 #[test]
+#[cfg(feature = "assembler")]
 fn fixture_parity() {
     let failures = super::parity_failures(
         &at_level(NATIVE_ELF_X64_FIXTURES, false),
@@ -580,6 +598,7 @@ fn fixture_parity() {
 /// the mapped address. The absolute-boundary semantics are locked at
 /// run time by the `inline_asm_x64_align_above_section.c` fixture.
 #[test]
+#[cfg(feature = "inline-asm")]
 fn inline_asm_align_beyond_section_default_accepted() {
     let program = Compiler::new(super::with_prelude(
         "int main(void) { __asm__(\".align 64\"); return 0; }\n",
@@ -728,19 +747,23 @@ fn atoi_negative_sign_extends() {
 }
 
 #[test]
+#[cfg(all(feature = "assembler", feature = "optimizer"))]
 fn fixture_parity_native_optimized() {
     parity_under("-O", true, None);
 }
 
 /// The fixtures at both levels the way [`super::crowded`] compiles.
 #[test]
+#[cfg(feature = "assembler")]
 fn fixture_parity_with_values_crowded_out() {
     parity_under("-O0c", false, Some((4, 6)));
+    #[cfg(feature = "optimizer")]
     parity_under("-Oc", true, Some((4, 6)));
 }
 
 /// Every fixture at -O0 or -O, built under `label`, with the crowd bounds
 /// of `crowd` when it gives them.
+#[cfg(feature = "assembler")]
 fn parity_under(label: &'static str, optimize: bool, crowd: Option<(usize, usize)>) {
     let failures = failures_under(NATIVE_ELF_X64_FIXTURES, label, optimize, crowd);
     assert!(
@@ -754,6 +777,7 @@ fn parity_under(label: &'static str, optimize: bool, crowd: Option<(usize, usize
 
 /// The failures of `corpus` at -O0 or -O, built under `label`, with the
 /// crowd bounds of `crowd` when it gives them.
+#[cfg(feature = "assembler")]
 fn failures_under(
     corpus: &[(&str, i32)],
     label: &'static str,
@@ -781,6 +805,7 @@ fn failures_under(
 /// one in the red zone, which their committed snapshot shows as an access
 /// below rsp, and the one written for the option run at -O with it.
 #[test]
+#[cfg(all(feature = "inline-asm", feature = "optimizer"))]
 fn fixtures_that_borrow_below_rsp_run_without_a_red_zone() {
     let snapshots = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/snapshots/asm");
     let borrows = |name: &&(&str, i32)| {
@@ -813,9 +838,11 @@ fn fixtures_that_borrow_below_rsp_run_without_a_red_zone() {
 
 /// [`BADC_FIXTURES`], at -O0 and -O.
 #[test]
+#[cfg(feature = "inline-asm")]
 fn badc_fixtures() {
     for (opts, suffix) in [
         (NativeOptions::default(), "-O0"),
+        #[cfg(feature = "optimizer")]
         (NativeOptions::new().with_optimize(), "-O"),
     ] {
         let failures = super::parity_failures(BADC_FIXTURES, |name, expected| {
@@ -833,6 +860,7 @@ fn badc_fixtures() {
 /// carries the address into the asm input capture. gcc likewise
 /// rejects the shape at -O0, so no -O0 parity entry exists.
 #[test]
+#[cfg(all(feature = "inline-asm", feature = "optimizer"))]
 fn riprel_param_fixture_runs_under_optimize() {
     let outcome = build_and_run_fixture_with_options(
         "inline_asm_x64_riprel_param.c",
@@ -848,9 +876,14 @@ fn riprel_param_fixture_runs_under_optimize() {
 /// An offset in an inline-asm reference counts from its symbol's own address,
 /// in the single image and the linked executable, position-independent and placed.
 #[test]
+#[cfg(feature = "inline-asm")]
 fn asm_offsets_count_from_the_symbols_own_address() {
     let src = format!("#define WITH_TLS 1\n{}", super::asm_region_edges_source());
-    for opts in [NativeOptions::new(), NativeOptions::new().with_optimize()] {
+    for opts in [
+        NativeOptions::new(),
+        #[cfg(feature = "optimizer")]
+        NativeOptions::new().with_optimize(),
+    ] {
         let outcome = build_and_run_outcome_with_options(&src, "asm-edges", opts.clone());
         assert!(outcome.matches(0), "single image: {outcome:?}");
         let linked = format!("#define WITH_WORDS 1\n{src}");
@@ -879,9 +912,14 @@ fn asm_offsets_count_from_the_symbols_own_address() {
 /// file-scope block defines, and the address of it, of a label in a function
 /// body and of a word in a file-scope data section, bind to them.
 #[test]
+#[cfg(feature = "assembler")]
 fn asm_defined_names_bind_to_their_definitions() {
     let src = super::asm_defined_names_source();
-    for opts in [NativeOptions::new(), NativeOptions::new().with_optimize()] {
+    for opts in [
+        NativeOptions::new(),
+        #[cfg(feature = "optimizer")]
+        NativeOptions::new().with_optimize(),
+    ] {
         let outcome = build_and_run_outcome_with_options(src, "asm-defined", opts);
         assert!(outcome.matches(0), "{outcome:?}");
     }
@@ -889,9 +927,14 @@ fn asm_defined_names_bind_to_their_definitions() {
 
 /// A static slot naming what the unit's C does not define binds as a link binds it.
 #[test]
+#[cfg(feature = "assembler")]
 fn a_slot_naming_what_the_unit_does_not_define_binds_to_it() {
     let src = super::named_slots_source();
-    for opts in [NativeOptions::new(), NativeOptions::new().with_optimize()] {
+    for opts in [
+        NativeOptions::new(),
+        #[cfg(feature = "optimizer")]
+        NativeOptions::new().with_optimize(),
+    ] {
         let outcome = build_and_run_outcome_with_options(src, "named-slots", opts);
         assert!(outcome.matches(0), "{outcome:?}");
     }
@@ -901,8 +944,13 @@ fn a_slot_naming_what_the_unit_does_not_define_binds_to_it() {
 /// read and an inline-asm address alike; an asm load or store in place is
 /// refused, as the slot stands in for the object's address alone.
 #[test]
+#[cfg(feature = "inline-asm")]
 fn asm_reaches_an_imported_object_through_its_slot() {
-    for opts in [NativeOptions::new(), NativeOptions::new().with_optimize()] {
+    for opts in [
+        NativeOptions::new(),
+        #[cfg(feature = "optimizer")]
+        NativeOptions::new().with_optimize(),
+    ] {
         let src = super::asm_library_object_source(1);
         let outcome = build_and_run_outcome_with_options(&src, "asm-import", opts.clone());
         assert!(outcome.matches(0), "{outcome:?}");
@@ -920,6 +968,7 @@ fn asm_reaches_an_imported_object_through_its_slot() {
 
 /// A single-file image is the unit: inline asm naming its definitions binds to them.
 #[test]
+#[cfg(all(feature = "assembler", feature = "optimizer"))]
 fn asm_pcrel_reference_binds_to_the_units_definition() {
     let src = format!(
         "#define FILE_SCOPE_ASM 1\n#define ASM_DATA_END 1\n{}",
@@ -1048,6 +1097,7 @@ fn original_c4_compiles_and_runs_hello_natively() {
 /// take the block size rounded up to `p_align`. Both threads check the
 /// addresses; `main` returns a bitmask of failures.
 #[test]
+#[cfg(feature = "inline-asm")]
 fn over_aligned_thread_locals_across_units() {
     use crate::{CompileOptions, Program};
 
@@ -1126,43 +1176,46 @@ int check_other(void) {\n\
 /// image, the linked executable (PIE and placed) and a two-unit link.
 #[test]
 fn over_aligned_objects_keep_their_alignment() {
-    use crate::{CompileOptions, ExecForm};
-    let run = |bytes: Vec<u8>, stem: &str| -> Option<i32> {
-        let path = super::unique_temp_path("badc-elf64-overaligned", stem, ".bin");
-        std::fs::write(&path, &bytes).expect("write temp file");
-        set_executable(&path);
-        let output = exec_with_retry(&path).expect("exec produced binary");
-        let _ = std::fs::remove_file(&path);
-        output.status.code()
-    };
     let (defs, main) = super::over_aligned_objects_units(Target::LinuxX64);
     let one = format!("{defs}{main}");
     let got = build_and_run_outcome(&one, "over_aligned_single");
     assert!(got.matches(0), "single image: {got:?}");
-    let compile = |src: &str| {
-        let opts = CompileOptions::default().with_no_entry_point(true);
-        Compiler::with_options(src.to_string(), Target::LinuxX64, opts)
-            .compile()
-            .unwrap_or_else(|e| panic!("compile: {e}"))
-    };
-    let program = compile(&one);
-    for form in [ExecForm::Pie, ExecForm::Placed] {
-        let bytes = super::link_executable_with_runtime_as(
-            &program,
+    #[cfg(feature = "inline-asm")]
+    {
+        use crate::{CompileOptions, ExecForm};
+        let run = |bytes: Vec<u8>, stem: &str| -> Option<i32> {
+            let path = super::unique_temp_path("badc-elf64-overaligned", stem, ".bin");
+            std::fs::write(&path, &bytes).expect("write temp file");
+            set_executable(&path);
+            let output = exec_with_retry(&path).expect("exec produced binary");
+            let _ = std::fs::remove_file(&path);
+            output.status.code()
+        };
+        let compile = |src: &str| {
+            let opts = CompileOptions::default().with_no_entry_point(true);
+            Compiler::with_options(src.to_string(), Target::LinuxX64, opts)
+                .compile()
+                .unwrap_or_else(|e| panic!("compile: {e}"))
+        };
+        let program = compile(&one);
+        for form in [ExecForm::Pie, ExecForm::Placed] {
+            let bytes = super::link_executable_with_runtime_as(
+                &program,
+                Target::LinuxX64,
+                NativeOptions::default(),
+                form,
+            )
+            .unwrap_or_else(|e| panic!("link {form:?}: {e}"));
+            assert_eq!(run(bytes, "over_aligned_linked"), Some(0), "{form:?}");
+        }
+        let bytes = super::link_executable_with_runtime_multi(
+            &[&compile(main), &compile(&defs)],
             Target::LinuxX64,
             NativeOptions::default(),
-            form,
         )
-        .unwrap_or_else(|e| panic!("link {form:?}: {e}"));
-        assert_eq!(run(bytes, "over_aligned_linked"), Some(0), "{form:?}");
+        .unwrap_or_else(|e| panic!("link two units: {e}"));
+        assert_eq!(run(bytes, "over_aligned_two_units"), Some(0), "two units");
     }
-    let bytes = super::link_executable_with_runtime_multi(
-        &[&compile(main), &compile(&defs)],
-        Target::LinuxX64,
-        NativeOptions::default(),
-    )
-    .unwrap_or_else(|e| panic!("link two units: {e}"));
-    assert_eq!(run(bytes, "over_aligned_two_units"), Some(0), "two units");
 }
 
 /// Cross-unit `extern _Thread_local` on Linux/x86_64. Two translation
@@ -1174,6 +1227,7 @@ fn over_aligned_objects_keep_their_alignment() {
 /// access gated by a prior conditional read). `main` returns a bitmask
 /// of failures, so exit 0 means every access resolved correctly.
 #[test]
+#[cfg(feature = "inline-asm")]
 fn cross_unit_thread_local() {
     use crate::{CompileOptions, Program};
 
@@ -1242,6 +1296,7 @@ int main(void) {\n\
 /// optimizer inlines `get_shared` into `main`; the spliced `ImmData`
 /// has to resolve to `shared_value`, not the caller's local data base.
 #[test]
+#[cfg(all(feature = "inline-asm", feature = "optimizer"))]
 fn cross_unit_inlined_extern_data_ref() {
     use crate::{CompileOptions, Program};
 
@@ -1290,6 +1345,7 @@ int main(void) { return (read_shared() == 0x12345678) ? 0 : 1; }\n";
 /// cross-TU symbol. `sym_a` is read in the entry block and `sym_b` only
 /// in a dominated one; a merge makes the later reference read `sym_a`.
 #[test]
+#[cfg(all(feature = "inline-asm", feature = "optimizer"))]
 fn cross_unit_address_values_keep_their_symbols() {
     use crate::{CompileOptions, Program};
 
@@ -1489,6 +1545,7 @@ fn foreign_caller_r13_preserved() {
 /// AVX, which the x86-64 baseline has): a cc-compiled `-mavx2` caller and
 /// callee meet badc's at -O0 and -O. Each went through memory.
 #[test]
+#[cfg(feature = "inline-asm")]
 fn ymm_vectors_cross_calls_with_cc() {
     let Some(cc) = host_cc() else {
         super::skip("no system C compiler");
@@ -1574,7 +1631,7 @@ fn ymm_units_agree_with_cc(cc: &std::ffi::OsStr, badc_unit: &str, main_unit: &st
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let main_path = dir.join("main.c");
     std::fs::write(&main_path, main_unit).expect("write main");
-    for optimize in [false, true] {
+    for &optimize in super::optimization_levels() {
         let prog = Compiler::with_options(
             badc_unit.to_string(),
             Target::LinuxX64,
@@ -1692,6 +1749,7 @@ fn badc_caller_oversize_struct_return_from_foreign() {
 /// a sibling unit (ELF STB_WEAK semantics), with no
 /// multiple-definition error; calls resolve to the strong body.
 #[test]
+#[cfg(feature = "inline-asm")]
 fn weak_definition_overridden_by_strong_at_runtime() {
     use crate::{CompileOptions, Program};
 
@@ -1737,6 +1795,7 @@ int main(void) { return pick(); }\n";
 /// but a weak definition is replaceable, so the call has to stay out of
 /// line for the linker to bind it to the strong definition.
 #[test]
+#[cfg(all(feature = "inline-asm", feature = "optimizer"))]
 fn weak_definition_overridden_by_strong_under_optimize() {
     use crate::{CompileOptions, Program};
 
@@ -1824,6 +1883,7 @@ fn weak_hidden_redeclaration_undef_reads_null() {
 /// comparison folds must leave the weak-undefined case to the link,
 /// which resolves it to null.
 #[test]
+#[cfg(feature = "optimizer")]
 fn weak_hidden_redeclaration_undef_reads_null_optimized() {
     let outcome = build_and_run_outcome_with_options(
         "extern void optional_hook(void);\n\

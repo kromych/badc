@@ -166,6 +166,7 @@ impl Sema {
         span: Span,
         mut base: TypedComptime,
         idx: usize,
+        mode: super::EvalMode,
     ) -> EvalFlow {
         if base.val.targets_global() {
             base.val = ComptimeVal::RuntimeValue;
@@ -186,7 +187,7 @@ impl Sema {
                     },
                 };
                 let pointee = TypedComptime::new(p.child, val);
-                return self.eval_comptime_index(file, span, pointee, idx);
+                return self.eval_comptime_index(file, span, pointee, idx, mode);
             }
         }
         let elem_ty = match self.types.get(base.ty) {
@@ -248,7 +249,7 @@ impl Sema {
         }
         // Under @TypeOf an element's type and alignment need no read of
         // the underlying storage. Still check any bounds the type gives.
-        if self.typeof_operand {
+        if mode.type_only {
             let bounds = match self.types.get(base.ty) {
                 TypeKind::Array(a) => Some((a.len, a.sentinel)),
                 TypeKind::Pointer(p) => match p.size {
@@ -290,13 +291,14 @@ impl Sema {
     /// `base[lo..hi :sentinel]`, `lo` `None` where only known at run time,
     /// the sentinel with the file and span it is written at; `place` is the
     /// array place a run-time array `base` is in.
-    pub(super) fn eval_comptime_slice(
+    pub(in crate::zig::sema) fn eval_comptime_slice(
         &mut self,
         base: TypedComptime,
         lo_known: Option<usize>,
         hi: SliceEnd,
         sentinel: Option<(FileId, Span, TypedComptime)>,
         place: Option<PlaceAttrs>,
+        mode: super::EvalMode,
     ) -> EvalFlow {
         let lo = lo_known.unwrap_or(0);
         let (elem_ty, is_const, type_len) = match self.types.get(base.ty).clone() {
@@ -362,7 +364,7 @@ impl Sema {
             true => ComptimeVal::Ptr(ptr),
             false => ComptimeVal::Slice { ptr, len: new_len },
         };
-        if self.typeof_operand && matches!(base.val, ComptimeVal::Undef) {
+        if mode.type_only && matches!(base.val, ComptimeVal::Undef) {
             return EvalFlow::Value(TypedComptime::new(result_ty, ComptimeVal::RuntimeValue));
         }
         if (open_ptr || to_array && matches!(base.val, ComptimeVal::Int(_)))
@@ -403,8 +405,16 @@ impl Sema {
             _ => None,
         };
         if elem_ty == TypeId::U8
-            && let Some(bytes) = base.val.as_bytes(&self.heap, &self.types)
+            && let Some(mut bytes) = base.val.as_bytes(&self.heap, &self.types)
         {
+            // A slice may explicitly include the sentinel as its final
+            // element. The backing sequence omits it from its normal length.
+            if end.is_some_and(|hi| hi > bytes.len())
+                && let Some(s) = seq_sentinel
+                && let Some(v) = self.types.sentinel_val(s).as_int()
+            {
+                bytes.push(v as u8);
+            }
             let stop = end.unwrap_or(bytes.len()).min(bytes.len());
             // A slice of a pointer's bytes is into the string they are part of.
             let within = match &base.val {
@@ -444,7 +454,12 @@ impl Sema {
             };
             return EvalFlow::Value(TypedComptime::new(result_ty, value(ptr)));
         }
-        if let Some(elems) = self.extract_val_list(&base.val) {
+        if let Some(mut elems) = self.extract_val_list(&base.val) {
+            if end.is_some_and(|hi| hi > elems.len())
+                && let Some(s) = seq_sentinel
+            {
+                elems.push(self.types.sentinel_val(s).clone());
+            }
             let stop = end.unwrap_or(elems.len()).min(elems.len());
             let sub = elems.get(lo..stop).unwrap_or(&[]).to_vec();
             let arr_ty = self

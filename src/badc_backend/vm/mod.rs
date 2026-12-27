@@ -33,7 +33,7 @@ pub(crate) fn host_index(v: i64) -> usize {
 pub(crate) fn host_index_u64(v: u64) -> usize {
     usize::try_from(v).unwrap_or(usize::MAX)
 }
-pub(crate) use ssa::{run_ctfe_agg_call, run_ctfe_call};
+pub use ssa::{run_ctfe_agg_call, run_ctfe_call};
 
 /// Safe borrowed view of interpreter guest memory passed to [`Host::call_ext`].
 /// Enforces null-pointer, bounds, and `--track-pointers` checks on every access.
@@ -111,11 +111,12 @@ pub enum Trace {
 }
 
 /// Virtual machine that executes a [`Program`]. The interpreter
-/// walks the per-function [`FunctionSsa`] lift produced by
+/// walks the per-function `FunctionSsa` lift produced by
 /// `produce_ssa_funcs`; `launch` carries the program's static
 /// segment + the concatenated TLS block; `host` plumbs IO and
 /// libdl through the [`Host`] trait.
-pub struct Vm<H: Host> {
+pub struct Vm<H: Host, Runtime> {
+    runtime: core::marker::PhantomData<fn() -> Runtime>,
     launch: Launch,
     options: RunOptions,
     host: H,
@@ -139,6 +140,10 @@ pub struct Vm<H: Host> {
 #[derive(Default)]
 struct Launch {
     data: Vec<u8>,
+    /// First accessible byte. A raw SSA test runs without VM linking.
+    data_start: usize,
+    /// Runtime relocations for the WebAssembly heap, when referenced.
+    wasm_heap: Option<Vec<(usize, i64)>>,
     /// The stdio block in `data`.
     stdio: usize,
     /// Base address (within `data`) of the thread-local block.
@@ -244,6 +249,8 @@ impl Linked {
             binding_names: linked.binding_names,
             launch: Launch {
                 data: linked.data,
+                data_start: link::NULL_PAGE,
+                wasm_heap: linked.wasm_heap,
                 stdio: linked.stdio,
                 tls_base: linked.tls_base,
                 entry_pc: linked.entry_pc,
@@ -370,23 +377,63 @@ fn bind_interpreter_library(
     supplied_bindings
 }
 
-impl<H: Host> Vm<H> {
+/// Supplies a default library for a VM constructed without explicit sources.
+/// The driver chooses the library. A VM retains only the linked program.
+pub trait DefaultRuntime {
+    fn with_sources<T>(
+        target: Target,
+        run: impl FnOnce(crate::badc_backend::RunSources<'_>) -> T,
+    ) -> T;
+}
+
+macro_rules! constructors {
+    ($vm:ident) => {
+        #[cfg(any(feature = "std", test))]
+        impl<R: DefaultRuntime> $vm<super::StdHost, R> {
+            /// Construct an interpreter with the standard host and tracing off.
+            pub fn new(program: Program) -> Self {
+                Self::with_host(program, super::StdHost::default())
+            }
+        }
+
+        impl<H: Host, R: DefaultRuntime> $vm<H, R> {
+            /// Use an explicit host and the default runtime for this target.
+            /// In no_std builds the caller supplies the host.
+            pub fn with_host(program: Program, host: H) -> Self {
+                R::with_sources(program.target, |sources| {
+                    Self::with_runtime(program, host, sources)
+                })
+            }
+
+            /// Join the given sources for names the interpreter does not supply.
+            #[cfg(feature = "linker")]
+            pub fn with_sources(
+                program: Program,
+                host: H,
+                sources: &dyn crate::badc_backend::linker::on_demand::RuntimeSources,
+            ) -> Self {
+                Self::with_runtime(program, host, Some(sources))
+            }
+        }
+    };
+}
+
+constructors!(Vm);
+constructors!(VmDebugger);
+
+impl<H: Host, Runtime> Vm<H, Runtime> {
     pub(crate) fn with_runtime(
         program: Program,
         host: H,
-        #[cfg(feature = "linker")]
-        sources: &dyn crate::badc_backend::linker::on_demand::RuntimeSources,
+        sources: crate::badc_backend::RunSources<'_>,
     ) -> Self {
-        #[cfg(feature = "linker")]
-        let sources = Some(sources);
-        #[cfg(not(feature = "linker"))]
-        let sources = None;
         let linked = Linked::new(program, sources, false, &|n| host.supplies_ext(n));
         Self::from_linked(linked, host)
     }
 
     fn from_linked(linked: Linked, host: H) -> Self {
         Self {
+            runtime: core::marker::PhantomData,
             launch: linked.launch,
             options: RunOptions::default(),
             host,

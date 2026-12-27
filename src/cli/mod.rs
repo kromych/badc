@@ -39,12 +39,20 @@ mod inputs;
 mod jit_link;
 #[cfg(feature = "modula2")]
 mod m2;
+mod m2_paths;
 mod native_link;
 mod objects;
 mod options;
 mod output;
 mod paths;
 mod preprocess;
+#[cfg(any(
+    feature = "modula2",
+    feature = "c3",
+    feature = "zig",
+    feature = "fortran"
+))]
+mod programs;
 mod rsp;
 mod runtime_sets;
 mod script_link;

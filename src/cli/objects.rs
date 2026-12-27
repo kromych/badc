@@ -242,6 +242,7 @@ pub(crate) fn zig_translate_header(cli: &Cli, path: &str) -> String {
             .relocatable_options(cli.front.optimize, pic_link_default(cli), &cli.front.diag);
     let mut cfg = CompileCfg::new(cli, reloc_opts, &sources, None);
     (cfg.front, cfg.deps) = (&front, None);
+    cfg.zig_dependency = true;
     let mut log = TuLog::default();
     let res = translate_tu(path, None, &cfg, &mut log);
     log.flush();

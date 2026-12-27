@@ -160,6 +160,9 @@ fn points_at(obj: &EtRel, place: &Place, to: To) -> bool {
 /// Check one accepted case on one target.
 fn check(case: &Case, which: usize) {
     let (target, rtype) = TARGETS[which];
+    if !super::native_target_enabled(target) {
+        return;
+    }
     let at = alloc::format!("{} [{target:?}]: {}", case.name, case.src);
     let obj = object(case.src, target).unwrap_or_else(|e| panic!("{at}\n{e}"));
     let (bytes, relocs) = read_x(&obj);
@@ -373,6 +376,9 @@ const VALUES: &[Case] = &[
     case!("double_element", "static const double a[] = {1e300, -2.5}; double x = a[1];", "00000000000004c0"),
     case!("double_member", "static const struct { double p; double q; } s = {1e300, -2.5}; double x = s.q;", "00000000000004c0"),
     case!("double_block_scope", "int g(void) { static const double a[] = {1e300, -2.5}; static double x = a[1]; return (int)x; }", "00000000000004c0"),
+    // The object image of 1.5L uses padded x87 extended precision on x64
+    // and IEEE binary128 on AArch64.
+    case!("long_double_element_read", "static const long double a[] = {1.5L}; long double x = a[0];", ["00000000000000c0ff3f000000000000", "0000000000000000000000000080ff3f"]),
     case!("char_to_int", "static const char a[] = {-1}; int x = a[0];", ["ffffffff", "ff000000"]),
     case!("signed_char_to_unsigned", "static const signed char a[] = {-1}; unsigned x = a[0];", "ffffffff"),
     case!("unsigned_char_to_int", "static const unsigned char a[] = {0xff}; int x = a[0];", "ff000000"),
@@ -533,14 +539,6 @@ const ACCEPTED_ONLY_BY_BADC: &[Case] = &[
     case!("byte_address_minus_null", "char c; long x = &c - (char *)0;", "0000000000000000", 0 => Sym("c", 0)),
 ];
 
-/// Initializers badc rejects where clang accepts them.
-#[rustfmt::skip]
-const REJECTED_ONLY_BY_BADC: &[Reject] = &[
-    // TODO: the constant folder carries floating values as `f64`, so a
-    // `long double` element does not fold; gcc and clang fold it.
-    reject!("long_double_element_read", "static const long double a[] = {1.5L}; long double x = a[0];", "constant integer expected (got identifier `a`)"),
-];
-
 #[test]
 fn address_constants() {
     check_table(ADDRESSES);
@@ -574,5 +572,4 @@ fn rejected_initializers() {
 #[test]
 fn where_badc_and_clang_disagree() {
     check_table(ACCEPTED_ONLY_BY_BADC);
-    check_rejections(REJECTED_ONLY_BY_BADC);
 }

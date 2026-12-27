@@ -59,7 +59,7 @@ pub(crate) mod pe_rsrc;
 pub(crate) mod relr;
 pub(crate) mod section_table;
 pub(crate) mod sha1;
-pub(crate) mod sha256;
+pub mod sha256;
 #[cfg(feature = "std")]
 pub(crate) mod so_versions;
 #[cfg(feature = "std")]
@@ -159,7 +159,7 @@ pub(crate) fn apply_merged_dwarf_data_reloc(
 /// the PE `.rdata` tail) so decoders never walk into it.
 #[cfg(feature = "native-emit")]
 fn provenance_comment() -> Vec<u8> {
-    let mut v = crate::OUTPUT_MARKER.as_bytes().to_vec();
+    let mut v = crate::badc_codegen::OUTPUT_MARKER.as_bytes().to_vec();
     v.push(0);
     v
 }
@@ -498,22 +498,15 @@ fn bss_segregation_disabled() -> bool {
 }
 
 #[cfg(feature = "native-emit")]
-pub(crate) fn emit_native_reporting(
+pub fn emit_native_reporting(
     program: Program,
     target: Target,
     options: NativeOptions,
     shared_lib_name: Option<&str>,
-    #[cfg(all(feature = "linker", feature = "target-wasm"))]
-    runtime: &dyn crate::badc_codegen::wasm::Runtime,
+    runtime: crate::badc_codegen::WasmRuntime<'_>,
 ) -> Result<NativeEmit, C5Error> {
     if target.is_wasm() {
-        return emit_wasm_reporting(
-            program,
-            target,
-            options,
-            #[cfg(all(feature = "linker", feature = "target-wasm"))]
-            runtime,
-        );
+        return emit_wasm_reporting(program, target, options, runtime);
     }
     let output_kind = options.output_kind;
     let freed_by_exit = options.freed_by_exit;
@@ -635,8 +628,7 @@ fn emit_wasm_reporting(
     mut program: Program,
     target: Target,
     options: NativeOptions,
-    #[cfg(all(feature = "linker", feature = "target-wasm"))]
-    runtime: &dyn crate::badc_codegen::wasm::Runtime,
+    runtime: crate::badc_codegen::WasmRuntime<'_>,
 ) -> Result<NativeEmit, C5Error> {
     if options.listing && !cfg!(feature = "listing") {
         return Err(C5Error::hard(
@@ -652,7 +644,7 @@ fn emit_wasm_reporting(
     }
     #[cfg(not(feature = "target-wasm"))]
     {
-        let _ = (&mut program, target, options);
+        let _ = (&mut program, target, options, runtime);
         return Err(C5Error::hard(
             Code::UNSUPPORTED,
             "WebAssembly emission requires the `target-wasm` feature",
@@ -665,7 +657,6 @@ fn emit_wasm_reporting(
         }
         program.weak_refs_by_name = options.output_kind == OutputKind::Relocatable;
         let build = crate::badc_codegen::wasm::lower_unit(
-            #[cfg(feature = "linker")]
             runtime,
             crate::badc_backend::vm::run_ctfe_call,
             &program,
@@ -877,7 +868,9 @@ pub(crate) fn single_tu_image_for_test(
             target,
             options,
             #[cfg(all(feature = "linker", feature = "target-wasm"))]
-            &crate::runtime::BundledRuntime,
+            Some(&crate::runtime::BundledRuntime),
+            #[cfg(not(all(feature = "linker", feature = "target-wasm")))]
+            None,
         )?;
         let regions = SingleTuRegions {
             ro_len: program.data_ro_len,
@@ -1007,15 +1000,14 @@ fn write_image_for(
     }
 }
 
+/// The build ID of an image whose descriptor bytes are still zero.
 #[cfg(feature = "native-emit")]
-impl crate::badc_codegen::BuildId {
-    /// The id of `image`, whose descriptor bytes are still zero.
-    pub(crate) fn digest(self, image: &[u8]) -> Vec<u8> {
-        match self {
-            Self::None => Vec::new(),
-            Self::Sha1 => sha1::sha1(image).to_vec(),
-            Self::Fast => xxh3::build_id_fast(image).to_vec(),
-        }
+pub(crate) fn build_id_digest(style: crate::badc_codegen::BuildId, image: &[u8]) -> Vec<u8> {
+    use crate::badc_codegen::BuildId;
+    match style {
+        BuildId::None => Vec::new(),
+        BuildId::Sha1 => sha1::sha1(image).to_vec(),
+        BuildId::Fast => xxh3::build_id_fast(image).to_vec(),
     }
 }
 

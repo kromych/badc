@@ -176,29 +176,28 @@ impl<'a> FnAnalyzer<'a> {
         let decl_call = decl_call.and_then(|(c, args, lparen)| {
             Some((self.decl_literal_fn(c, target_ty)?, args, lparen))
         });
-        // A comptime-known operand decides the branch by its value, which
-        // leaves its inferred error set unresolved, as in Zig.
-        let known = match decl_call {
-            Some(_) => None,
-            None => self.try_eval_comptime(inner_expr, None),
-        };
-        let known_err = match known.map(|cv| (self.sema.types.get(cv.ty).clone(), cv.val)) {
-            Some((TypeKind::ErrorUnion { payload, .. }, ComptimeVal::ErrorUnion(Ok(v)))) => {
-                return self.comptime_to_hir(TypedComptime::new(payload, *v), None, span);
-            }
-            Some((TypeKind::ErrorUnion { .. }, _)) => true,
-            _ => false,
-        };
         let inner = match decl_call {
             Some((key, args, lparen)) => {
                 let pos = CallPos {
                     span,
                     lparen,
                     inline: None,
+                    pointer_operand: false,
                 };
                 self.call_fn_template(&key, None, &args, None, pos)
             }
             None => self.check_expr(inner_expr, None),
+        };
+        // A comptime-known operand decides the branch by its value, which
+        // leaves its inferred error set unresolved, as in Zig.
+        let known = self.known_operand(&inner);
+        let known_err = match known.map(|cv| (self.sema.types.get(cv.ty).clone(), cv.val)) {
+            Some((TypeKind::ErrorUnion { payload, .. }, ComptimeVal::ErrorUnion(Ok(v)))) => {
+                let h = self.comptime_to_hir(TypedComptime::new(payload, *v), None, span);
+                return Self::after_operand(inner, h);
+            }
+            Some((TypeKind::ErrorUnion { .. }, _)) => true,
+            _ => false,
         };
         if !matches!(self.sema.types.get(inner.ty), TypeKind::ErrorUnion { .. }) {
             self.expect_error_union(&inner, diags);
@@ -242,6 +241,7 @@ impl<'a> FnAnalyzer<'a> {
                 op: BinaryOp::Orelse,
                 lhs,
                 rhs,
+                ..
             } if is_ref(lhs) => Some((lhs, Some((None, rhs)))),
             _ => None,
         }
@@ -259,6 +259,29 @@ impl<'a> FnAnalyzer<'a> {
     ) -> HirExpr {
         let child_ty = inner_target.unwrap_or(cv.ty);
         let cv = self.sema.coerce_comptime(self.file, span, cv, child_ty);
+        // A zero-sized comptime value cannot be recovered from its bytes.
+        // Mixed aggregates still need storage for their runtime fields.
+        if self.sema.comptime_only(child_ty) && self.sema.size_of(child_ty) == 0 {
+            let ptr = ComptimePtr::Const {
+                val: Box::new(cv.val),
+                ty: child_ty,
+            };
+            return HirExpr {
+                kind: HirExprKind::Comptime(ComptimeVal::Ptr(ptr)),
+                ty: self.sema.types.intern_one_ptr(child_ty, true),
+                span,
+            };
+        }
+        // Keep the typed pointee as well as its runtime representation.
+        // A pointer, or an array of strings, cannot be recovered from bytes.
+        if let Some(slot) = self.sema.const_slot(&cv) {
+            let global = self.decl_place_hir(slot, span);
+            return HirExpr {
+                kind: HirExprKind::AddrOf(Box::new(global)),
+                ty: self.sema.types.intern_one_ptr(child_ty, true),
+                span,
+            };
+        }
         let (bytes, relocs) = (self.sema).serialize_value(child_ty, &cv.val, self.file, span);
         let align = self.sema.align_of(child_ty).max(1) as usize;
         HirExpr {
@@ -308,17 +331,24 @@ impl<'a> FnAnalyzer<'a> {
         rhs_expr: ExprId,
         span: Span,
     ) -> Option<HirExpr> {
-        // A comptime-known operand takes one branch, which `check_catch` and
-        // the `orelse` check analyze alone.
-        if self.try_eval_comptime(place_expr, None).is_some() {
-            return None;
-        }
         let place = self.check_unwrap_place(place_expr, span);
         let (payload_ty, is_eu, err_ty) = match self.sema.types.get(place.ty) {
             TypeKind::ErrorUnion { err, payload } => (*payload, true, *err),
             TypeKind::Optional(c) => (*c, false, TypeId::ANYERROR),
             _ => return None,
         };
+        // Select a known payload or handler before lowering a runtime
+        // branch. A reference to the payload must outlive this expression.
+        if let Some(taken) = self.unwrap_taken_branch(
+            &place,
+            capture,
+            rhs_expr,
+            &ResultLoc::Ref(None),
+            span,
+            !is_eu,
+        ) {
+            return Some(Self::after_operand(place, taken));
+        }
         let holder_ty = place.ty;
         let ptr_ty = self.place_ptr_ty(&place, holder_ty, false);
         let tmp = self.alloc_local(String::from("__unwrap"), ptr_ty, false, None, span);
@@ -718,7 +748,7 @@ impl<'a> FnAnalyzer<'a> {
     /// its own type, `capture` holding the comptime-known error.
     pub(super) fn unwrap_taken_branch(
         &mut self,
-        lhs_expr: ExprId,
+        lhs: &HirExpr,
         capture: Option<&str>,
         rhs_expr: ExprId,
         rl: &ResultLoc,
@@ -726,8 +756,9 @@ impl<'a> FnAnalyzer<'a> {
         optional: bool,
     ) -> Option<HirExpr> {
         let target_ty = rl.ty();
-        let cv =
-            (self.try_eval_comptime(lhs_expr, None)).filter(|v| !self.sema.null_unknown(&v.val))?;
+        let cv = self
+            .known_operand(lhs)
+            .filter(|v| !self.sema.null_unknown(&v.val))?;
         let cv = if optional {
             self.sema.c_pointer_optional(cv)
         } else {
@@ -736,7 +767,11 @@ impl<'a> FnAnalyzer<'a> {
         match (self.sema.types.get(cv.ty).clone(), cv.val) {
             (TypeKind::ErrorUnion { payload, .. }, ComptimeVal::ErrorUnion(Ok(v)))
             | (TypeKind::Optional(payload), ComptimeVal::Optional(Some(v))) => {
-                Some(self.comptime_to_hir(TypedComptime::new(payload, *v), target_ty, span))
+                let value = TypedComptime::new(payload, *v);
+                Some(match rl {
+                    ResultLoc::Ref(_) => self.const_data_addr(value, None, span),
+                    _ => self.comptime_to_hir(value, target_ty, span),
+                })
             }
             (TypeKind::ErrorUnion { err, .. }, ComptimeVal::ErrorUnion(Err(code))) => {
                 self.scopes.push(Scope::new());
@@ -764,12 +799,11 @@ impl<'a> FnAnalyzer<'a> {
         span: Span,
     ) -> HirExpr {
         let target_ty = rl.ty();
-        if let Some(taken) = self.unwrap_taken_branch(lhs_expr, capture, rhs_expr, rl, span, false)
-        {
-            return taken;
-        }
         let diags = self.sema.reports;
         let lhs = self.check_expr(lhs_expr, None);
+        if let Some(taken) = self.unwrap_taken_branch(&lhs, capture, rhs_expr, rl, span, false) {
+            return Self::after_operand(lhs, taken);
+        }
         let (err_ty, payload_ty) = match self.sema.types.get(lhs.ty).clone() {
             TypeKind::ErrorUnion { err, payload } => (err, payload),
             // An error set is always an error: as Zig's `is_non_err` decides
@@ -812,7 +846,7 @@ impl<'a> FnAnalyzer<'a> {
             ty: payload_ty,
             span,
         };
-        let payload = self.coerce_payload_result(payload, rl);
+        let payload = self.check_branch(payload, rl.ty());
         let payload_ty = payload.ty;
         let err_local = self.alloc_local(
             capture.unwrap_or("__catch_err").into(),
@@ -854,7 +888,7 @@ impl<'a> FnAnalyzer<'a> {
             _ => {
                 let at = Some(self.expr_span(lhs_expr));
                 let r = self.check_err_handler(rhs_expr, capture, (payload_ty, at), rl);
-                self.check_branch(rhs_expr, r, rl.ty())
+                self.check_branch(r, rl.ty())
             }
         };
         self.scopes.pop();

@@ -17,24 +17,24 @@ use alloc::vec::Vec;
 
 mod inline_asm;
 
-pub(crate) use inline_asm::*;
+pub use inline_asm::*;
 
-pub(crate) mod eval;
+pub mod eval;
 mod stamped;
 pub(crate) use stamped::{Derived, Stamped};
 
 /// Index into a function's instruction list.
-pub(crate) type ValueId = u32;
-pub(crate) const NO_VALUE: ValueId = u32::MAX;
+pub type ValueId = u32;
+pub const NO_VALUE: ValueId = u32::MAX;
 
 /// Index into a function's block list.
-pub(crate) type BlockId = u32;
+pub type BlockId = u32;
 
 /// The operands of a call, which few instructions carry: boxed in
 /// [`Inst::Call`], [`Inst::CallIndirect`] and [`Inst::CallExt`] so every
 /// instruction stays small.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct CallOperands {
+pub struct CallOperands {
     pub args: Vec<ValueId>,
     /// Count of named (fixed) parameters the callee declares.
     /// For a variadic callee this is the prototype's
@@ -158,7 +158,7 @@ impl CallOperands {
 /// metadata for the per-arch lowering to emit native code
 /// directly.
 #[derive(Debug, Clone)]
-pub(crate) enum Inst {
+pub enum Inst {
     /// Plain integer immediate with no data / code segment
     /// provenance. Lowering uses `load_imm64`.
     Imm(i64),
@@ -1290,7 +1290,7 @@ impl Inst {
 /// The element type of a 16-byte vector operation: its width and whether it
 /// is a floating type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) enum VecLane {
+pub enum VecLane {
     I8,
     I16,
     I32,
@@ -1300,7 +1300,7 @@ pub(crate) enum VecLane {
 }
 
 impl VecLane {
-    pub(crate) fn bytes(self) -> u8 {
+    pub fn bytes(self) -> u8 {
         match self {
             VecLane::I8 => 1,
             VecLane::I16 => 2,
@@ -1377,7 +1377,7 @@ impl VecLane {
     /// instruction, and on x86-64 an 8-byte one fills the low half of an xmm
     /// register, whose floating upper lanes the instruction would compute
     /// too, raising their exceptions.
-    pub(crate) fn binop_in_one_instruction(
+    pub fn binop_in_one_instruction(
         self,
         op: BinOp,
         x86: Option<crate::badc_codegen::X86Features>,
@@ -1407,7 +1407,7 @@ impl VecLane {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum LoadKind {
+pub enum LoadKind {
     /// 8-byte signed integer.
     I64,
     /// 1-byte unsigned char, zero-extended.
@@ -1451,7 +1451,7 @@ pub(crate) enum LoadKind {
 impl LoadKind {
     /// The zero-extending integer load of `width` bytes, the access an
     /// `Inst::AtomicLoad` performs.
-    pub(crate) fn int_of_width(width: u8) -> LoadKind {
+    pub fn int_of_width(width: u8) -> LoadKind {
         match width {
             1 => LoadKind::U8,
             2 => LoadKind::U16,
@@ -1462,7 +1462,7 @@ impl LoadKind {
 
     /// Bytes the access reads; an `F80` reads its 10 bytes from a 16-byte
     /// object. Zero for the SVE kinds, which no access carries.
-    pub(crate) fn bytes(self) -> u8 {
+    pub fn bytes(self) -> u8 {
         match self {
             LoadKind::I8 | LoadKind::U8 => 1,
             LoadKind::I16 | LoadKind::U16 => 2,
@@ -1476,13 +1476,13 @@ impl LoadKind {
     }
 
     /// Whether the kind is an SVE register's, of no static size.
-    pub(crate) fn is_sve(self) -> bool {
+    pub fn is_sve(self) -> bool {
         matches!(self, LoadKind::SveVector | LoadKind::SvePredicate)
     }
 
     /// Bytes an integer kind reads; `None` for the floating and vector
     /// kinds.
-    pub(crate) fn int_bytes(self) -> Option<u8> {
+    pub fn int_bytes(self) -> Option<u8> {
         match self {
             LoadKind::I64 => Some(8),
             LoadKind::I32 | LoadKind::U32 => Some(4),
@@ -1513,7 +1513,7 @@ impl LoadKind {
 /// Only AArch64, whose register-offset addressing has the forms, sets
 /// the extending ones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
-pub(crate) enum IndexExt {
+pub enum IndexExt {
     #[default]
     None,
     Sxtw,
@@ -1521,7 +1521,7 @@ pub(crate) enum IndexExt {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum StoreKind {
+pub enum StoreKind {
     /// 8-byte integer.
     I64,
     /// 1-byte char.
@@ -1551,7 +1551,7 @@ pub(crate) enum StoreKind {
 
 impl StoreKind {
     /// The integer store of `width` bytes.
-    pub(crate) fn int_of_width(width: u8) -> StoreKind {
+    pub fn int_of_width(width: u8) -> StoreKind {
         match width {
             1 => StoreKind::I8,
             2 => StoreKind::I16,
@@ -1561,7 +1561,7 @@ impl StoreKind {
     }
 
     /// Bytes the access writes; an `F80` writes 10 of its object's 16.
-    pub(crate) fn bytes(self) -> u8 {
+    pub fn bytes(self) -> u8 {
         match self {
             StoreKind::I8 => 1,
             StoreKind::I16 => 2,
@@ -1576,7 +1576,7 @@ impl StoreKind {
 
     /// The size of the object the store writes into, as [`LoadKind::bytes`]
     /// has it: 16 for the x87 format, whose store writes 10.
-    pub(crate) fn object_bytes(self) -> u8 {
+    pub fn object_bytes(self) -> u8 {
         match self {
             StoreKind::F80 => 16,
             k => k.bytes(),
@@ -1597,7 +1597,7 @@ impl StoreKind {
 /// signed / unsigned forms is preserved (Div vs Divu, Shr vs
 /// Shru).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum BinOp {
+pub enum BinOp {
     Or,
     Xor,
     And,
@@ -1669,11 +1669,11 @@ pub(crate) enum BinOp {
 /// division and modulo by zero undefined; `badc` evaluates neither -- the
 /// interpreter reports it, the constant folders decline the operands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct DivByZero;
+pub struct DivByZero;
 
 /// Integer relational and equality operators (C99 6.5.8 / 6.5.9),
 /// signed and unsigned.
-pub(crate) fn is_int_comparison_op(op: BinOp) -> bool {
+pub fn is_int_comparison_op(op: BinOp) -> bool {
     matches!(
         op,
         BinOp::Eq
@@ -1691,7 +1691,7 @@ pub(crate) fn is_int_comparison_op(op: BinOp) -> bool {
 
 /// Floating-point relational and equality operators (C99 6.5.8 /
 /// 6.5.9) and the 7.12.14 comparison macros.
-pub(crate) fn is_fp_comparison_op(op: BinOp) -> bool {
+pub fn is_fp_comparison_op(op: BinOp) -> bool {
     matches!(
         op,
         BinOp::Feq
@@ -1722,19 +1722,19 @@ pub(crate) fn fp_relation(op: BinOp) -> BinOp {
 }
 
 /// Whether a floating compare raises invalid for a quiet NaN operand too.
-pub(crate) fn fp_compare_signals(op: BinOp) -> bool {
+pub fn fp_compare_signals(op: BinOp) -> bool {
     matches!(op, BinOp::Flt | BinOp::Fgt | BinOp::Fle | BinOp::Fge)
 }
 
 /// Floating-point arithmetic or comparison.
-pub(crate) fn is_fp_op(op: BinOp) -> bool {
+pub fn is_fp_op(op: BinOp) -> bool {
     is_fp_arith_op(op) || is_fp_comparison_op(op)
 }
 
 /// True for a relational or equality operator (integer or
 /// floating-point). The result is `int` (C99 6.5.8 / 6.5.9) regardless
 /// of operand type.
-pub(crate) fn is_comparison_op(op: BinOp) -> bool {
+pub fn is_comparison_op(op: BinOp) -> bool {
     is_int_comparison_op(op) || is_fp_comparison_op(op)
 }
 
@@ -1758,12 +1758,12 @@ pub(crate) fn is_imm_arith_op(op: BinOp) -> bool {
 
 /// Ops whose two-constant fold and per-arch `BinopI` immediate
 /// lowering are both defined.
-pub(crate) fn imm_safe_binop(op: BinOp) -> bool {
+pub fn imm_safe_binop(op: BinOp) -> bool {
     is_imm_arith_op(op) || is_int_comparison_op(op)
 }
 
 /// [`Inst::BitField`]'s value for `x`.
-pub(crate) fn eval_bit_field(x: i64, lsb: u8, width: u8, signed: bool) -> i64 {
+pub fn eval_bit_field(x: i64, lsb: u8, width: u8, signed: bool) -> i64 {
     let left = x.wrapping_shl(64 - u32::from(lsb) - u32::from(width));
     let down = 64 - u32::from(width);
     if signed {
@@ -1782,7 +1782,7 @@ pub(crate) fn eval_bit_field(x: i64, lsb: u8, width: u8, signed: bool) -> i64 {
 /// undefined, so the fold gates refuse those operands instead of
 /// committing to the mask at translation time. Mulh, Mulhu, Ror and the FP
 /// opcodes are not C operators and are not covered here.
-pub(crate) fn eval_int_binop(op: BinOp, lhs: i64, rhs: i64) -> Result<i64, DivByZero> {
+pub fn eval_int_binop(op: BinOp, lhs: i64, rhs: i64) -> Result<i64, DivByZero> {
     let v = match op {
         BinOp::Add => lhs.wrapping_add(rhs),
         BinOp::Sub => lhs.wrapping_sub(rhs),
@@ -1836,7 +1836,7 @@ pub(crate) fn eval_int_binop(op: BinOp, lhs: i64, rhs: i64) -> Result<i64, DivBy
 }
 
 /// Floating-point arithmetic operators (C99 6.5.5 / 6.5.6).
-pub(crate) fn is_fp_arith_op(op: BinOp) -> bool {
+pub fn is_fp_arith_op(op: BinOp) -> bool {
     matches!(
         op,
         BinOp::Fadd | BinOp::Fsub | BinOp::Fmul | BinOp::FmulContractible | BinOp::Fdiv
@@ -1870,7 +1870,7 @@ pub(crate) fn remainder_op(op: BinOp) -> Option<BinOp> {
 /// The bits [`Inst::BitCount`] counts: the zeros above the highest set
 /// bit, the zeros below the lowest set bit, or the set bits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum BitCountOp {
+pub enum BitCountOp {
     Clz,
     Ctz,
     Popcount,
@@ -1885,19 +1885,25 @@ pub(crate) enum BitCountOp {
 /// `Xchg` discards the prior contents in the new value; the others
 /// combine the prior contents with the operand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum AtomicRmwOp {
+pub enum AtomicRmwOp {
     Xchg,
     Add,
     Sub,
     And,
     Or,
     Xor,
+    // Integer extrema use these operations on AArch64. Other targets
+    // expand them to an AtomicCas retry during lowering.
+    Smax,
+    Smin,
+    Umax,
+    Umin,
 }
 
 /// C11 7.17.1 memory order of an atomic access or fence. `consume`
 /// is folded into `Acquire` where the order is parsed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum MemOrder {
+pub enum MemOrder {
     Relaxed,
     Acquire,
     Release,
@@ -1927,7 +1933,7 @@ impl MemOrder {
     /// does and releases when the success order does (C11 7.17.7.4p2).
     /// A failure order the standard excludes, release or acq_rel, makes
     /// both seq_cst.
-    pub(crate) fn with_failure(self, failure: MemOrder) -> Self {
+    pub fn with_failure(self, failure: MemOrder) -> Self {
         if matches!(failure, MemOrder::Release | MemOrder::AcqRel)
             || self == MemOrder::SeqCst
             || failure == MemOrder::SeqCst
@@ -1943,7 +1949,7 @@ impl MemOrder {
     }
 
     /// The `memory_order` constant naming the order.
-    pub(crate) fn to_c11(self) -> i64 {
+    pub fn to_c11(self) -> i64 {
         match self {
             MemOrder::Relaxed => 0,
             MemOrder::Acquire => 2,
@@ -1954,7 +1960,7 @@ impl MemOrder {
     }
 
     /// The order a `memory_order` / `__ATOMIC_*` constant names.
-    pub(crate) fn from_c11(v: i64) -> Option<Self> {
+    pub fn from_c11(v: i64) -> Option<Self> {
         Some(match v {
             0 => MemOrder::Relaxed,
             1 | 2 => MemOrder::Acquire,
@@ -1967,7 +1973,7 @@ impl MemOrder {
 
     /// The order a load performs. C11 7.17.7.2p2 excludes release and
     /// acq_rel; those take the strongest order.
-    pub(crate) fn for_load(self) -> Self {
+    pub fn for_load(self) -> Self {
         match self {
             MemOrder::Release | MemOrder::AcqRel => MemOrder::SeqCst,
             o => o,
@@ -1976,7 +1982,7 @@ impl MemOrder {
 
     /// The order a store performs. C11 7.17.7.1p2 excludes consume,
     /// acquire and acq_rel; those take the strongest order.
-    pub(crate) fn for_store(self) -> Self {
+    pub fn for_store(self) -> Self {
         match self {
             MemOrder::Acquire | MemOrder::AcqRel => MemOrder::SeqCst,
             o => o,
@@ -1985,7 +1991,7 @@ impl MemOrder {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum FpCastKind {
+pub enum FpCastKind {
     /// Truncating f64 to signed i64.
     FpToInt,
     /// Truncating f64 to unsigned u64. A separate kind because a
@@ -1996,10 +2002,8 @@ pub(crate) enum FpCastKind {
     /// above it, truncates, and sets bit 63; aarch64 uses `FCVTZU`.
     UFpToInt,
     /// Float to signed i64, defined for every operand by `fp_to_int_sat`.
-    #[cfg_attr(not(feature = "hare"), allow(dead_code))]
     FpToIntSat,
     /// Float to unsigned u64, defined for every operand by `fp_to_int_sat`.
-    #[cfg_attr(not(feature = "hare"), allow(dead_code))]
     UFpToIntSat,
     /// Signed i64 to f64.
     IntToFp,
@@ -2029,14 +2033,14 @@ pub(crate) enum FpCastKind {
 
 /// `FpToIntSat` (`signed`) or `UFpToIntSat` of `x`: `x` truncated, saturated to
 /// the i64 or u64 range, a NaN giving 0.
-pub(crate) fn fp_to_int_sat(x: f64, signed: bool) -> i64 {
+pub fn fp_to_int_sat(x: f64, signed: bool) -> i64 {
     if signed { x as i64 } else { x as u64 as i64 }
 }
 
 /// A basic block's terminator. Drives the block's control-flow
 /// successor edges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Terminator {
+pub enum Terminator {
     /// Unconditional branch to `target_block`.
     Jmp(BlockId),
     /// Conditional branch: if `cond` (the block's exit
@@ -2140,7 +2144,7 @@ impl Terminator {
 
 /// A single basic block of SSA instructions plus its terminator.
 #[derive(Debug, Clone)]
-pub(crate) struct Block {
+pub struct Block {
     /// PC identifier of the block's first instruction. Useful
     /// for debug output and for the `pc_to_native` map the
     /// per-arch lowering builds.
@@ -2163,7 +2167,7 @@ pub(crate) struct Block {
 /// frame's registers restored, sp aside; one that unwinds the region runs
 /// its `__finally` funclet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct SehScope {
+pub struct SehScope {
     pub parent: Option<u32>,
     /// The `__except` body's entry, `None` for a `__finally`.
     pub target: Option<BlockId>,
@@ -2172,7 +2176,7 @@ pub(crate) struct SehScope {
 
 /// What a region's scope-table row names as its HandlerAddress.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ScopeHandler {
+pub enum ScopeHandler {
     /// The constant filter `EXCEPTION_EXECUTE_HANDLER`: every exception.
     ExecuteHandler,
     /// The filter funclet at this `ent_pc`, `long (EXCEPTION_POINTERS *,
@@ -2198,10 +2202,10 @@ impl ScopeHandler {
 /// alignment (Apple arm64), this is the size. Two bits per position below
 /// 64, 0 for 8 bytes and 1, 2, 3 for 1, 2, 4.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct ArgWidths(u128);
+pub struct ArgWidths(u128);
 
 impl ArgWidths {
-    pub(crate) fn set(&mut self, i: usize, bytes: u32) {
+    pub fn set(&mut self, i: usize, bytes: u32) {
         if i < 64 {
             let code: u128 = match bytes {
                 1 => 1,
@@ -2228,18 +2232,18 @@ impl ArgWidths {
 /// in `low`, the rest by 64-bit word in `high`, which ends at the word of the
 /// highest position set.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct FpMask {
+pub struct FpMask {
     low: u64,
     high: Vec<u64>,
 }
 
 impl FpMask {
-    pub(crate) const EMPTY: FpMask = FpMask {
+    pub const EMPTY: FpMask = FpMask {
         low: 0,
         high: Vec::new(),
     };
 
-    pub(crate) fn set(&mut self, i: usize) {
+    pub fn set(&mut self, i: usize) {
         let Some(word) = (i / 64).checked_sub(1) else {
             self.low |= 1 << i;
             return;
@@ -2260,7 +2264,7 @@ impl FpMask {
         }
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.low == 0 && self.high.is_empty()
     }
 
@@ -2270,7 +2274,7 @@ impl FpMask {
     }
 
     /// Every position moved up by `by`, for a hidden leading argument.
-    pub(crate) fn shifted(&self, by: usize) -> FpMask {
+    pub fn shifted(&self, by: usize) -> FpMask {
         let mut out = FpMask::EMPTY;
         for i in (0..(self.high.len() + 1) * 64).filter(|&i| self.has(i)) {
             out.set(i + by);
@@ -2311,7 +2315,7 @@ impl core::fmt::LowerHex for FpMask {
 /// convention classifies the aggregate.
 /// Each target passes it to `abi_classify::classify_aggregate`.
 #[derive(Debug, Clone)]
-pub(crate) struct AggDesc {
+pub struct AggDesc {
     pub size: u32,
     pub align: u32,
     /// `StructDef::member_align`: `align` without the aggregate's own attribute.
@@ -2329,7 +2333,7 @@ pub(crate) struct AggDesc {
 /// is a link-time constant, so the slot is filled by a relocation
 /// rather than by stores at the declaration point.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct LabelDataReloc {
+pub struct LabelDataReloc {
     /// Byte offset in the program's data image of the 8-byte slot.
     pub data_offset: u64,
     /// Block whose code address the slot receives.
@@ -2341,7 +2345,7 @@ pub(crate) struct LabelDataReloc {
 /// `Program::source_files`, and the unit offset the diagnostic pragmas
 /// resolve at.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct InstSrc {
+pub struct InstSrc {
     pub line: u32,
     pub col: u32,
     pub file: u32,
@@ -2352,7 +2356,7 @@ pub(crate) struct InstSrc {
 /// entry into the `cells` frame slots from `base`; `align` is its
 /// [`Inst::Load`] alignment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct OwnedParam {
+pub struct OwnedParam {
     pub base: i64,
     pub cells: i64,
     pub cell: i64,
@@ -2361,7 +2365,7 @@ pub(crate) struct OwnedParam {
 
 /// An arm of a conditional branch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Arm {
+pub enum Arm {
     Target,
     FallThrough,
 }
@@ -2388,7 +2392,7 @@ pub(crate) struct BodyKey {
 /// Per-function SSA program. Consumed by the allocator and the
 /// per-arch lowering.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct FunctionSsa {
+pub struct FunctionSsa {
     /// Source-level function name. Empty for SSA functions built
     /// outside the parser (test fixtures, archive-reloaded units
     /// whose name field didn't round-trip yet). Codegen consumers
@@ -2471,7 +2475,7 @@ pub(crate) struct FunctionSsa {
     pub patchable_entry: Option<(u32, u32)>,
     /// The `-fsanitize=function` hash of the function's type, written with
     /// its signature ahead of the entry ([`crate::badc_codegen::op::Intrinsic::FunctionPrefix`]).
-    pub type_hash: Option<u32>,
+    pub type_hash: Option<crate::badc_codegen::op::FunctionTypeHash>,
     /// `__attribute__((no_instrument_function))`: no profiling call.
     pub no_instrument: bool,
     /// `__attribute__((no_stack_protector))`: no canary.
@@ -2638,15 +2642,11 @@ pub(crate) struct FunctionSsa {
     /// repeat (case-value holes point at the default block). Empty
     /// for functions with no jump table.
     pub jump_tables: Stamped<Vec<BlockId>>,
-    /// Boundary between the parser's declared local slots and the SSA
-    /// builder's synthetic slots. `set_locals` records the declared-
-    /// plus-alloca count here; every slot reserved afterward by
-    /// `alloc_synthetic_local` / `alloc_synthetic_struct` has an offset
-    /// magnitude greater than this. The declared/synthetic boundary:
-    /// `slot_coalesce` confines itself to the synthetic range when
-    /// debug info is emitted (preserving per-local `DW_OP_fbreg`
-    /// locations); without debug info it coalesces the declared range
-    /// too. -1 for SSA built outside the walker, which disables coalescing.
+    /// Initial cell count for a frame built with `with_movable_slots`.
+    /// The coalescer may repack the whole movable frame, including those
+    /// initial cells. Debug locations follow the remap and are unavailable
+    /// for shared slots. A negative value disables coalescing and copy
+    /// elision for a hand-built frame.
     pub synthetic_base: i64,
     /// `(base_offset, cells)` for each slot group -- a declared aggregate of
     /// any cell count / a multi-cell scalar (seeded from the parser) or a
@@ -2743,7 +2743,7 @@ pub(crate) struct FunctionSsa {
 /// the frame slot that names it, its byte offset in the region, and the
 /// alignment and size its placement needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RegionMember {
+pub struct RegionMember {
     pub slot: i64,
     pub off: i64,
     pub align: i64,
@@ -2788,6 +2788,9 @@ pub struct SspFacts {
     /// The body calls `alloca` or declares a variable-length array, so its
     /// frame holds storage no declaration bounds.
     pub dynamic_alloca: bool,
+    /// An explicit `no_sanitize("shadow-call-stack")` on this function.
+    /// Inlining merges facts about locals, never a callee's opt-out.
+    pub no_shadow_call_stack: bool,
 }
 
 impl SspFacts {
@@ -2821,7 +2824,7 @@ impl FunctionSsa {
         inst.is_pure() && !(self.fenv_access && inst.touches_fenv())
     }
 
-    pub(crate) fn has_seh(&self) -> bool {
+    pub fn has_seh(&self) -> bool {
         !self.seh_scopes.is_empty()
     }
 
@@ -2972,7 +2975,7 @@ impl FunctionSsa {
     /// Each value output of the asm statement at `site` with its value: the
     /// statement's own for the first, the following [`Inst::AsmOut`] for a
     /// later one, `NO_VALUE` for a dead one.
-    pub(crate) fn asm_output_values(&self, site: ValueId) -> Vec<(usize, ValueId)> {
+    pub fn asm_output_values(&self, site: ValueId) -> Vec<(usize, ValueId)> {
         let Some(Inst::InlineAsm { asm, .. }) = self.insts.get(site as usize) else {
             return Vec::new();
         };
@@ -3295,11 +3298,11 @@ impl crate::badc_codegen::layout::DataOffsets for FunctionSsa {
 /// Largest number of stores a fill is expanded to inline. Past it the
 /// `__builtin_memset` expansion calls the library, and a non-zero local
 /// fill or an `Inst::Mzero` runs as a loop.
-pub(crate) const MAX_MEM_FILL_ACCESSES: i64 = 32;
+pub const MAX_MEM_FILL_ACCESSES: i64 = 32;
 
 /// `__builtin_object_size`'s answer where the size is not known: the
 /// maximum forms (types 0 and 1) `(size_t)-1`, the minimum forms 0.
-pub(crate) fn object_size_fallback(kind: i64, target: crate::badc_codegen::target::Target) -> i64 {
+pub fn object_size_fallback(kind: i64, target: crate::badc_codegen::target::Target) -> i64 {
     if kind & 2 == 0 {
         if target.ptr_width_bytes() == 4 {
             u32::MAX as i64

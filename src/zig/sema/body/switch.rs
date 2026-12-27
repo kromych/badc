@@ -1,8 +1,9 @@
 //! Switch dispatch, prong coverage, and payload captures.
 
+use super::super::EvalSite;
+use super::super::Peer;
 use super::super::comptime_val::*;
-use super::super::eval::EvalEnv;
-use super::super::{Peer, Sema};
+use super::super::switch_cover::CheckedProng;
 use super::{
     FnAnalyzer, LocalEntry, MAX_INLINE_PRONG_VALUES, ResultLoc, Scope, SwitchArmOperand,
     take_sole_constant,
@@ -57,72 +58,64 @@ impl<'a> FnAnalyzer<'a> {
         other: Option<Peer>,
     ) -> HirExpr {
         let target_ty = rl.ty();
-        // A comptime-known operand selects one prong, unless a `continue`
-        // to the switch's label can dispatch again on a runtime value.
-        let ast = &self.sema.files[self.file.0 as usize].ast;
-        let is_loop = label.is_some_and(|l| {
-            prongs.iter().any(|p| {
-                ast.any_expr(
-                    p.body,
-                    |k| matches!(k, ExprKind::Continue { label: Some(c), .. } if c == l),
-                )
-            })
-        });
-        if !is_loop && let Some(cv) = self.try_eval_comptime(cond_expr, None) {
-            let env = self.current_comptime_env();
-            self.validate_switch(cv.ty, prongs, &env, span);
-            let taken = self.comptime_prong(&cv, prongs);
-            if let Some(p) = taken.map(|i| &prongs[i]) {
-                let lid = label.map(|_| self.sema.fresh_label());
-                let mut sc = Scope::new();
-                if let (Some(name), Some(id)) = (label, lid) {
-                    sc.label = Some((String::from(name), id));
-                    (sc.break_rl, sc.break_ty) = (rl.clone(), target_ty);
-                }
-                self.scopes.push(sc);
-                if let Some(ref cap) = p.capture
-                    && cap.name != "_"
-                {
-                    let mut frame = super::super::eval::EvalFrame::new(&env);
-                    let cap_v = self.sema.switch_payload(
-                        (self.file, self.cid),
-                        &mut frame,
-                        (cond_expr, None),
-                        prongs,
-                        p,
-                        &cv,
-                    );
-                    self.bind_local(cap.name.clone(), LocalEntry::Comptime(cap_v));
-                }
-                if let Some(tname) = p.tag_capture.as_ref().map(|c| &c.name)
-                    && tname != "_"
-                {
-                    let tag_v = match (&cv.val, self.sema.types.get(cv.ty)) {
-                        (ComptimeVal::Union { field_idx, .. }, TypeKind::Union(u)) => {
-                            let tag = u.fields.get(*field_idx).map(|f| f.tag().clone());
-                            TypedComptime::new(
-                                u.tag_ty.unwrap_or(TypeId::COMPTIME_INT),
-                                tag.unwrap_or(ComptimeVal::Undef),
-                            )
-                        }
-                        _ => cv.clone(),
-                    };
-                    self.bind_local(tname.clone(), LocalEntry::Comptime(tag_v));
-                }
-                let res = self.check_expr_rl(p.body, rl);
-                let popped = self.scopes.pop().unwrap();
-                return match lid.filter(|_| popped.breaks > 0) {
-                    Some(id) => {
-                        let brk = (popped.break_ty, popped.break_at);
-                        self.labeled_value(id, brk, res, rl.elems(), span)
-                    }
-                    None => res,
-                };
-            }
-        }
-
         let cond = self.check_expr(cond_expr, None);
         let cond_ty = cond.ty;
+        let env = self.current_comptime_env();
+        let site = EvalSite {
+            file: self.file,
+            cid: self.cid,
+            span,
+        };
+        let checked = self.sema.check_switch_items(site, cond_ty, prongs, &env);
+        if let Some(cv) = self.known_operand(&cond)
+            && let Some((index, cond_expr, cv)) =
+                self.known_prong(label, (cond_expr, cv), prongs, &checked)
+        {
+            let p = &prongs[index];
+            let lid = label.map(|_| self.sema.fresh_label());
+            let mut sc = Scope::new();
+            if let (Some(name), Some(id)) = (label, lid) {
+                sc.label = Some((String::from(name), id));
+                sc.break_rl = rl.clone();
+            }
+            self.scopes.push(sc);
+            if let Some(ref cap) = p.capture
+                && cap.name != "_"
+            {
+                let mut frame = super::super::eval::EvalFrame::new(&env);
+                let cap_v = self.sema.switch_payload(
+                    (self.file, self.cid),
+                    &mut frame,
+                    (cond_expr, None),
+                    (&checked, index),
+                    p,
+                    &cv,
+                );
+                self.bind_local(cap.name.clone(), LocalEntry::Comptime(cap_v));
+            }
+            if let Some(tname) = p.tag_capture.as_ref().map(|c| &c.name)
+                && tname != "_"
+            {
+                let tag_v = self.sema.switch_tag(&cv);
+                self.bind_local(tname.clone(), LocalEntry::Comptime(tag_v));
+            }
+            let res = self.check_expr_rl(p.body, rl);
+            let popped = self.scopes.pop().unwrap();
+            let result = match lid.filter(|_| !popped.breaks.is_empty()) {
+                Some(id) if res.ty == TypeId::NORETURN && popped.breaks.len() == 1 => {
+                    self.finish_block(popped, Some(id), true, vec![HirStmt::Expr(res)], span)
+                }
+                Some(id) => {
+                    let mut peers = popped.breaks;
+                    peers.push((res.ty, Some(res.span)));
+                    let ty = self.merge_peers(rl, span, peers).unwrap_or(TypeId::VOID);
+                    self.labeled_value(id, ty, res, span)
+                }
+                None => res,
+            };
+            return Self::after_operand(cond, result);
+        }
+
         let tag = match self.sema.types.get(cond_ty) {
             TypeKind::Union(u) => u.tag_ty,
             _ => None,
@@ -178,37 +171,19 @@ impl<'a> FnAnalyzer<'a> {
             cond_ref.clone()
         };
 
-        // A destructuring passes on its prongs' and `break`s' values.
-        let elems = rl.elems();
         let sw_label = label.map(|_| self.sema.fresh_label());
         if let (Some(name), Some(id)) = (label, sw_label) {
             let mut sc = Scope::new();
             sc.label = Some((String::from(name), id));
             sc.is_loop = true;
-            (sc.break_rl, sc.break_ty) = (rl.clone(), target_ty);
+            sc.break_rl = rl.clone();
             sc.continue_ty = Some(cond_ty);
             sc.switch_operand = Some((operand_loc, has_ptr_cap));
             self.scopes.push(sc);
         }
 
-        let env = self.current_comptime_env();
-        self.validate_switch(cond_ty, prongs, &env, span);
         let mut cases = Vec::new();
         let mut else_hir = None;
-        let mut res_ty: Option<TypeId> = target_ty;
-        let fixed = self.result_type(target_ty);
-        let (file, mut res_at) = (self.file, None);
-        let mut peer = |sema: &mut Sema, b: &HirExpr| {
-            res_ty = Some(match (fixed, res_ty) {
-                (Some(t), _) => t,
-                (None, Some(rt)) => {
-                    sema.peer_type_in(file, span, (rt, res_at), (b.ty, Some(b.span)), elems)
-                }
-                (None, None) => b.ty,
-            });
-            res_at = res_at.or(Some(b.span));
-        };
-
         let arm = SwitchArmOperand {
             cond_ref: &cond_ref,
             disc: &sw_disc,
@@ -217,12 +192,12 @@ impl<'a> FnAnalyzer<'a> {
             covered: &[],
         };
         let mut else_prong = None;
-        for p in prongs {
+        for (p, arm_cases) in prongs.iter().zip(checked) {
             if p.is_else {
                 else_prong = Some(p);
                 continue;
             }
-            let ranges = self.switch_prong_ranges(p, tag_ty, &env);
+            let ranges = arm_cases.ranges;
             let arms: Vec<Vec<(BigInt, BigInt)>> = if p.is_inline {
                 self.inline_prong_values(&ranges, p.span)
                     .into_iter()
@@ -238,7 +213,6 @@ impl<'a> FnAnalyzer<'a> {
                 } else {
                     self.check_switch_arm(p, &arm, field, &ranges, rl)
                 };
-                peer(self.sema, &body);
                 cases.push(HirSwitchCase { ranges, body });
             }
         }
@@ -263,7 +237,6 @@ impl<'a> FnAnalyzer<'a> {
                         } else {
                             self.check_switch_arm(p, &arm, field, &ranges, rl)
                         };
-                        peer(self.sema, &body);
                         cases.push(HirSwitchCase {
                             ranges: ranges.into(),
                             body,
@@ -284,56 +257,54 @@ impl<'a> FnAnalyzer<'a> {
                         };
                         self.check_switch_arm(p, &arm, None, &[], rl)
                     };
-                    peer(self.sema, &body);
                     else_hir = Some(body);
                 }
             }
         }
 
-        // The values `break`s to the label give are results too, `{}` for a
-        // `break` with no operand.
+        // Prongs, labeled breaks and the payload of a handled error all
+        // contribute to one merge. In particular, do not collapse two array
+        // pointers into a slice before seeing a later many-item pointer.
+        let mut peers: Vec<Peer> = cases
+            .iter()
+            .map(|c| &c.body)
+            .chain(else_hir.as_ref())
+            .map(|b| (b.ty, Some(b.span)))
+            .collect();
         let mut breaks = 0;
-        if label.is_some()
-            && let Some(sc) = self.scopes.pop()
-            && sc.breaks > 0
-        {
-            let bt = sc.break_ty.unwrap_or(TypeId::VOID);
-            breaks = sc.breaks;
-            res_ty = Some(match res_ty {
-                Some(rt) => self.merge_in(fixed, span, (rt, res_at), (bt, sc.break_at), elems),
-                None => bt,
-            });
+        if label.is_some() {
+            let sc = self.scopes.pop().unwrap();
+            breaks = sc.breaks.len();
+            peers.extend(sc.breaks);
         }
-
-        // The other branch's value merges with the prongs' when one completes.
-        let completes = res_ty.is_some_and(|t| t != TypeId::NORETURN);
-        let merged = other.is_some() && target_ty.is_none() && completes;
-        if let (Some(o), Some(rt), true) = (other, res_ty, merged) {
-            res_ty = Some((self.sema).peer_type_in(file, span, o, (rt, res_at), elems));
+        let completes = peers.iter().any(|p| p.0 != TypeId::NORETURN);
+        let other = other.filter(|_| target_ty.is_none() && completes);
+        let merged = other.is_some();
+        if let Some(peer) = other {
+            peers.insert(0, peer);
         }
+        let res_ty = self.merge_peers(rl, span, peers);
         let results = (cases.iter().map(|c| c.body.ty))
             .chain(else_hir.iter().map(|e| e.ty))
             .map(|t| t != TypeId::NORETURN)
-            .chain(core::iter::repeat_n(true, breaks as usize))
+            .chain(core::iter::repeat_n(true, breaks))
             .chain(merged.then_some(true));
         if let Some(ty) = res_ty {
             self.check_runtime_merge(ty, results, cond_expr, span);
         }
-        // As Zig's block with one result, a run-time switch whose one value
-        // is a comptime number literal has that value after its control flow,
-        // whether a prong or a `break` gives it.
+        // As with a labeled block, a single known break value follows
+        // the switch's effects even when the dispatch stays at runtime.
         let bodies_yield = (cases.iter().map(|c| &c.body))
             .chain(else_hir.as_ref())
             .any(|b| b.ty != TypeId::NORETURN);
         let sole = match (res_ty.is_some_and(|t| self.sema.comptime_only(t)), breaks) {
-            (false, _) => None,
             (true, 0) => take_sole_constant(
                 cases
                     .iter_mut()
                     .map(|c| &mut c.body)
                     .chain(else_hir.as_mut()),
             ),
-            (true, 1) if !bodies_yield => sw_label.and_then(|lid| {
+            (_, 1) if !bodies_yield && !merged => sw_label.and_then(|lid| {
                 let bodies = cases.iter_mut().map(|c| &mut c.body);
                 self.take_sole_break_in(bodies.chain(else_hir.as_mut()), lid, span)
             }),
@@ -398,66 +369,62 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
-    /// The operand values a prong's cases name, as inclusive ranges of the
-    /// tag type's integer representation.
-    fn switch_prong_ranges(
-        &mut self,
-        p: &SwitchProng,
-        tag_ty: TypeId,
-        env: &EvalEnv,
-    ) -> Vec<(BigInt, BigInt)> {
-        (p.cases.iter())
-            .flat_map(|c| self.switch_case_ranges(c, p.span, tag_ty, env))
-            .collect()
-    }
-
-    pub(in crate::zig::sema) fn switch_case_ranges(
-        &mut self,
-        c: &SwitchCase,
-        span: Span,
-        tag_ty: TypeId,
-        env: &EvalEnv,
-    ) -> Vec<(BigInt, BigInt)> {
-        match c {
-            SwitchCase::Single(ce) => (self.switch_item(*ce, span, tag_ty, env))
-                .map(|v| vec![(v.clone(), v)])
-                .unwrap_or_default(),
-            SwitchCase::Range(lo_e, hi_e) => {
-                let lo = self.switch_item(*lo_e, span, tag_ty, env);
-                let hi = self.switch_item(*hi_e, span, tag_ty, env);
-                lo.zip(hi).into_iter().collect()
+    /// A known switch operand selects one prong. Direct jumps to a literal
+    /// select another without running any code. A cycle or a possible runtime
+    /// jump requires normal dispatch, including its operand storage.
+    fn known_prong(
+        &self,
+        label: Option<&str>,
+        (mut expr, mut cv): (ExprId, TypedComptime),
+        prongs: &[SwitchProng],
+        checked: &[CheckedProng],
+    ) -> Option<(usize, ExprId, TypedComptime)> {
+        // Each direct jump has one fixed destination. Revisiting a prong
+        // cannot select a different result.
+        for _ in 0..prongs.len() {
+            let index = self.sema.chosen_prong(checked, &cv)?;
+            let ast = &self.sema.files[self.file.0 as usize].ast;
+            let body = prongs[index].body;
+            let jumps = label.is_some_and(|name| {
+                ast.any_expr(
+                    body,
+                    |k| matches!(k, ExprKind::Continue { label: Some(c), .. } if c == name),
+                )
+            });
+            if !jumps {
+                return Some((index, expr, cv));
             }
-            SwitchCase::Unnamed => match unnamed_enum_ranges(&self.sema.types, tag_ty) {
-                Some(r) => r,
-                None => {
-                    let msg = "'_' prong only allowed when switching on non-exhaustive enums";
-                    self.sema.err(self.file, span, msg);
-                    Vec::new()
+            let ExprKind::Continue {
+                value: Some(next), ..
+            } = ast.expr(body).kind
+            else {
+                return None;
+            };
+            // Never analyze an operand speculatively. If the jump may
+            // run code, analyze it once in the ordinary switch below.
+            let types = &self.sema.types;
+            cv.val = match &ast.expr(next).kind {
+                ExprKind::IntLit(n) => {
+                    let n = BigInt::from_u128(*n);
+                    if cv.ty != TypeId::COMPTIME_INT {
+                        let (signed, bits) = types.int_info(cv.ty)?;
+                        if !n.fits(signed, bits) {
+                            return None;
+                        }
+                    }
+                    switch_comptime(types, cv.ty, n)
                 }
-            },
+                ExprKind::EnumLiteral(name) => {
+                    let TypeKind::Enum(e) = types.get(cv.ty) else {
+                        return None;
+                    };
+                    e.fields.iter().find(|f| f.name == *name)?.value().clone()
+                }
+                _ => return None,
+            };
+            expr = next;
         }
-    }
-
-    /// The value of the switch item `e`, coerced to the operand type.
-    fn switch_item(
-        &mut self,
-        e: ExprId,
-        span: Span,
-        tag_ty: TypeId,
-        env: &EvalEnv,
-    ) -> Option<BigInt> {
-        let item_ty = match self.sema.types.get(tag_ty) {
-            TypeKind::ErrorSet(_) => TypeId::ANYERROR,
-            _ => tag_ty,
-        };
-        let cv = (self.sema).eval_comptime_expr(self.file, self.cid, env, e, Some(item_ty))?;
-        let cv = self.sema.coerce_comptime(self.file, span, cv, item_ty);
-        if self.sema.types.is_packed(tag_ty) {
-            let backing = self.sema.types.backing_int_of(tag_ty)?;
-            let bits = self.sema.comptime_bitcast(cv, backing);
-            return switch_value(&self.sema.types, &bits.val, backing);
-        }
-        switch_value(&self.sema.types, &cv.val, tag_ty)
+        None
     }
 
     /// The values an `inline else` prong is analyzed with, as Zig's
@@ -766,7 +733,7 @@ impl<'a> FnAnalyzer<'a> {
             }
         }
         let b = self.check_expr_rl(p.body, rl);
-        let b = self.check_branch(p.body, b, rl.ty());
+        let b = self.check_branch(b, rl.ty());
         self.scopes.pop();
         if stmts.is_empty() {
             return b;

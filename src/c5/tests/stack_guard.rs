@@ -157,6 +157,7 @@ fn stack_decrements_cannot_step_over_a_guard_page() {
     assert!(!fixtures.is_empty(), "no fixtures under {}", dir.display());
 
     let mut violations: Vec<String> = Vec::new();
+    let targets = super::ELF_TARGETS;
     let mut scanned = 0usize;
     let mut decrements = 0usize;
     let mut largest = 0u32;
@@ -165,7 +166,7 @@ fn stack_decrements_cannot_step_over_a_guard_page() {
             continue;
         };
         let name = fixture.file_name().unwrap().to_string_lossy().into_owned();
-        for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        for &target in targets {
             let Some(text) = text_for(&src, target) else {
                 continue;
             };
@@ -200,7 +201,7 @@ fn stack_decrements_cannot_step_over_a_guard_page() {
     // scan that stopped decoding or stopped compiling would otherwise
     // pass on any output.
     assert!(
-        scanned > 1900,
+        scanned > 950 * targets.len(),
         "too few units scanned: {scanned} ({decrements} decrements)"
     );
     assert!(

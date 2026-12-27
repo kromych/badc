@@ -1,14 +1,17 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
+use std::thread::LocalKey;
 
 type RuntimeCacheKey = (&'static str, String, bool, bool);
 type PoolCacheKey = (&'static str, bool, bool, bool, bool);
 type CachedEtRels = Vec<(String, Vec<u8>)>;
+type ObjectCache<K> = RefCell<BTreeMap<K, Rc<CachedEtRels>>>;
 
 thread_local! {
-    static RUNTIME_ET_REL_CACHE: RefCell<BTreeMap<RuntimeCacheKey, CachedEtRels>> =
+    static RUNTIME_ET_REL_CACHE: ObjectCache<RuntimeCacheKey> =
         const { RefCell::new(BTreeMap::new()) };
-    static POOL_ET_REL_CACHE: RefCell<BTreeMap<PoolCacheKey, CachedEtRels>> =
+    static POOL_ET_REL_CACHE: ObjectCache<PoolCacheKey> =
         const { RefCell::new(BTreeMap::new()) };
 }
 
@@ -270,7 +273,11 @@ fn compile_modula2(unit: &ProjectFile, target: Target, hosted: bool) -> Result<P
     m2::compile_parsed_modules(&defs, &impls, mains.first(), opts).map_err(report)
 }
 
-fn compile_c3(unit: &ProjectFile, target: Target) -> Result<Program, C5Error> {
+fn compile_c3(
+    unit: &ProjectFile,
+    target: Target,
+    copts: &CompileOptions,
+) -> Result<Program, C5Error> {
     use badc::c3::{self, LineMap, SourceUnit};
     let maps: Vec<LineMap> = (unit.group.iter()).map(|(_, s)| LineMap::new(s)).collect();
     let diag = |e: &c3::C3Error, fallback: usize| {
@@ -342,6 +349,8 @@ fn compile_c3(unit: &ProjectFile, target: Target) -> Result<Program, C5Error> {
         .with_target(target)
         .with_stdlib(true)
         .with_runtime_checks(unit.frontend.c3_checks)
+        .with_optimize(copts.optimize)
+        .with_translation_time(copts.translation_time)
         .with_debug_sources(debug_sources)
         .with_debug_texts(debug_texts);
     c3::compile_units(&units, &opts)
@@ -766,7 +775,7 @@ fn compile_source(
         }
         UnitKind::Modula2 => compile_modula2(file, target, hosted),
         UnitKind::Hare => hare::compile(file, target, &copts.diag),
-        UnitKind::C3 => compile_c3(file, target),
+        UnitKind::C3 => compile_c3(file, target, &copts),
         UnitKind::Zig => compile_zig(file, target, &base_copts.files),
         UnitKind::Fortran => compile_fortran(file, target, &copts),
         UnitKind::HeaderOrData => Err(C5Error::Runtime(format!(
@@ -774,6 +783,37 @@ fn compile_source(
             file.name
         ))),
     }
+}
+
+/// A direct Cargo build may omit the precompiled archives.
+pub(crate) fn runtime_set(target: Target, optimize: bool) -> Option<badc::RuntimeSet> {
+    let bytes = badc::embedded_runtime_set(target, optimize)?;
+    badc::RuntimeSet::read(&bytes, target, optimize).ok()
+}
+
+/// Keep the objects in this worker and borrow their bytes for each link.
+/// Nonstandard ABI options do not share the worker's default runtime.
+fn runtime_objects<K: Ord + 'static>(
+    cache: &'static LocalKey<ObjectCache<K>>,
+    key: K,
+    limit: usize,
+    standard: bool,
+    build: impl FnOnce() -> Result<CachedEtRels, C5Error>,
+) -> Result<Rc<CachedEtRels>, C5Error> {
+    if !standard {
+        return build().map(Rc::new);
+    }
+    if let Some(objects) = cache.with_borrow(|map| map.get(&key).cloned()) {
+        return Ok(objects);
+    }
+    let objects = Rc::new(build()?);
+    cache.with_borrow_mut(|map| {
+        if map.len() >= limit {
+            map.clear();
+        }
+        map.insert(key, objects.clone());
+    });
+    Ok(objects)
 }
 
 pub fn compile_embedded_reloc(
@@ -1096,8 +1136,16 @@ pub fn build_multi_unit(
         ));
     }
 
-    // Build link object list: embedded startup runtime (for hosted executables) + user objects.
-    // Cache compiled runtime ET_REL bytes in the worker across builds (10-15x faster warm links).
+    // Startup and the on-demand pool share one decompression on a cold
+    // link. A warm link takes the worker's cached objects directly.
+    let standard = badc::RuntimeAbi::serves(&reloc_opts);
+    let runtime = std::cell::LazyCell::new(|| {
+        if standard && !is_efi {
+            runtime_set(target, reloc_opts.optimize)
+        } else {
+            None
+        }
+    });
     let mut objs: Vec<NativeObject> = Vec::with_capacity(user_objs.len() + 2);
     if loads_user_crt && !has_defined_sym(&user_objs, "__c5_entry") {
         let cache_key: RuntimeCacheKey = (
@@ -1106,49 +1154,40 @@ pub fn build_multi_unit(
             placed,
             reloc_opts.optimize,
         );
-        let cached = RUNTIME_ET_REL_CACHE.with(|c| c.borrow().get(&cache_key).cloned());
-        let rt_blobs = if let Some(blobs) = cached {
-            blobs
-        } else {
-            let mut rt_defines: Vec<(&str, &str)> = vec![
-                ("__BADC_C5_START__", "1"),
-                ("__BADC_ENTRY__", entry_name.as_str()),
-            ];
-            match entry_name.as_str() {
-                "WinMain" => rt_defines.push(("__BADC_WIN_WINMAIN__", "1")),
-                "wWinMain" => {
-                    rt_defines.push(("__BADC_WIN_WINMAIN__", "1"));
-                    rt_defines.push(("__BADC_WIN_WIDE__", "1"));
-                }
-                "wmain" => rt_defines.push(("__BADC_WIN_WIDE__", "1")),
-                _ => {}
-            }
+        let rt_blobs = runtime_objects(&RUNTIME_ET_REL_CACHE, cache_key, 16, standard, || {
+            let variant = badc::RuntimeVariant {
+                start: Some(badc::EntryShape::of(&entry_name, target)),
+                ..Default::default()
+            };
             let mut built = Vec::new();
-            for (name, body) in embedded_runtime().iter() {
+            for (name, body) in embedded_runtime() {
                 let label = embedded_source_label("runtime", name, target);
-                let (bytes, _) = compile_embedded_reloc(
-                    &label,
-                    (*body).to_string(),
-                    target,
-                    epoch_secs,
-                    &rt_defines,
-                    &reloc_opts,
-                )
-                .map_err(|e| (e.to_string(), all_diags.clone()))?;
+                let bytes = if let Some(bytes) =
+                    runtime.as_ref().and_then(|set| set.variant(name, &variant))
+                {
+                    bytes.to_vec()
+                } else {
+                    let defs = variant.defines();
+                    let defs: Vec<_> = defs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+                    compile_embedded_reloc(
+                        &label,
+                        (*body).to_string(),
+                        target,
+                        epoch_secs,
+                        &defs,
+                        &reloc_opts,
+                    )?
+                    .0
+                };
                 built.push((label, bytes));
             }
-            RUNTIME_ET_REL_CACHE.with(|c| {
-                let mut map = c.borrow_mut();
-                if map.len() >= 16 {
-                    map.clear();
-                }
-                map.insert(cache_key, built.clone());
-            });
-            built
-        };
-        for (label, bytes) in rt_blobs {
-            let mut o = parse_native_elf(&bytes).map_err(|e| (e.to_string(), all_diags.clone()))?;
-            o.source = label;
+            Ok(built)
+        })
+        .map_err(|e| (e.to_string(), all_diags.clone()))?;
+        for (label, bytes) in rt_blobs.iter() {
+            let mut o = parse_native_elf(bytes).map_err(|e| (e.to_string(), all_diags.clone()))?;
+            badc::bind_runtime_entry(&mut o, &entry_name);
+            o.source = label.clone();
             objs.push(o);
         }
     }
@@ -1184,49 +1223,48 @@ pub fn build_multi_unit(
             binary_kind.is_shared(),
             reloc_opts.optimize,
         );
-        let cached_pool = POOL_ET_REL_CACHE.with(|c| c.borrow().get(&pool_key).cloned());
-        let pool_blobs = if let Some(blobs) = cached_pool {
-            blobs
-        } else {
-            let extra: &[(&str, &str)] = if is_efi {
-                &[("__BADC_EFI__", "1")]
+        let pool_blobs = runtime_objects(&POOL_ET_REL_CACHE, pool_key, 4, standard, || {
+            let built = if let Some(set) = runtime.as_ref() {
+                set.pool
+                    .iter()
+                    .map(|(name, bytes, _)| (name.clone(), bytes.clone()))
+                    .collect()
             } else {
-                &[]
+                let extra: &[(&str, &str)] = if is_efi {
+                    &[("__BADC_EFI__", "1")]
+                } else {
+                    &[]
+                };
+                let pool_sources = embedded_compiler_rt()
+                    .iter()
+                    .map(|(n, b)| (embedded_source_label("compiler-rt", n, target), *b))
+                    .chain(
+                        embedded_libc()
+                            .iter()
+                            .map(|(n, b)| (embedded_source_label("libc", n, target), *b)),
+                    );
+                let mut built = Vec::new();
+                for (label, body) in pool_sources {
+                    if let Ok((bytes, _)) = compile_embedded_reloc(
+                        &label,
+                        body.to_string(),
+                        target,
+                        epoch_secs,
+                        extra,
+                        &reloc_opts,
+                    ) {
+                        built.push((label, bytes));
+                    }
+                }
+                built
             };
-            let pool_sources = embedded_compiler_rt()
-                .iter()
-                .map(|(n, b)| (embedded_source_label("compiler-rt", n, target), *b))
-                .chain(
-                    embedded_libc()
-                        .iter()
-                        .map(|(n, b)| (embedded_source_label("libc", n, target), *b)),
-                );
-            let mut built = Vec::new();
-            for (label, body) in pool_sources {
-                if let Ok((bytes, _)) = compile_embedded_reloc(
-                    &label,
-                    body.to_string(),
-                    target,
-                    epoch_secs,
-                    extra,
-                    &reloc_opts,
-                ) {
-                    built.push((label, bytes));
-                }
-            }
-            POOL_ET_REL_CACHE.with(|c| {
-                let mut map = c.borrow_mut();
-                if map.len() >= 4 {
-                    map.clear();
-                }
-                map.insert(pool_key, built.clone());
-            });
-            built
-        };
+            Ok(built)
+        })
+        .map_err(|e| (e.to_string(), all_diags.clone()))?;
         let mut pool_objs: Vec<Option<NativeObject>> = Vec::with_capacity(pool_blobs.len());
-        for (label, bytes) in pool_blobs {
-            if let Ok(mut o) = parse_native_elf(&bytes) {
-                o.source = label;
+        for (label, bytes) in pool_blobs.iter() {
+            if let Ok(mut o) = parse_native_elf(bytes) {
+                o.source = label.clone();
                 pool_objs.push(Some(o));
             }
         }

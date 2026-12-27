@@ -35,6 +35,7 @@ pub enum IntRadix {
     Decimal,
     Octal,
     Hex,
+    Binary,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,8 +149,7 @@ pub enum TokenKind {
     Bar,
     Caret,
 
-    // The `<*` and `*>` of a pragma listing gm2's `bytealignment`, whose
-    // body is read as tokens.
+    // Declaration pragmas retain their position in the token stream.
     PragmaOpen,
     PragmaEnd,
 

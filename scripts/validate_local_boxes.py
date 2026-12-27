@@ -90,6 +90,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator
 
+import frontend_checks
 import host_load
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -586,41 +587,23 @@ STEP_FN = (
 )
 
 
-FRONTEND_FEATURES = "full modula2 hare c3 zig fortran"
-
-
 def frontend_commands(python: str, *, debug_lib: bool = False) -> list[str]:
-    """The opt-in language frontends, outside `full`: their badc, built into
-    a target directory of its own for the frontend demos, and their unit and
-    CLI tests, as CI's `frontends` job runs them."""
+    """Keep the binary for the frontend demos separate from the full build."""
     import run_demos
 
-    flags = f'--locked --target-dir {run_demos.FRONTENDS_TARGET} --features "{FRONTEND_FEATURES}"'
-    cargo = f"--release {flags}"
-    unit = "--lib -- m2:: hare:: c3:: zig:: fortran:: c5::tests::vm_debugger c5::tests::wasm::frontends_"
-    commands = [
-        f"cargo build {cargo}",
-        f"{python} scripts/cargo_test.py {cargo} {unit}",
-        f"{python} scripts/cargo_test.py {cargo} --test cli_modula2 --test cli_hare_smoke --test cli_c3 --test cli_zig --test cli_fortran --test cli_wasm_frontends --test cli_variadic_calls",
-    ]
-    # The Release workflow also runs the unit tests in debug, where a
-    # recursive walk can exhaust a libtest thread's stack.
+    steps = ["build", "unit", "cli"]
     if debug_lib:
-        commands.append(f"{python} scripts/cargo_test.py {flags} {unit}")
-    return commands
+        steps.append("debug-unit")
+    return [
+        f"{python} scripts/frontend_checks.py {step} --target-dir {run_demos.FRONTENDS_TARGET}"
+        for step in steps
+    ]
 
 
 def frontend_debug_cli(python: str) -> str:
-    """The frontends' CLI tests in a debug build, where `debug_assert!`
-    holds, as CI's `frontends` job runs them on macOS."""
     import run_demos
 
-    return (
-        f"{python} scripts/cargo_test.py --locked --target-dir {run_demos.FRONTENDS_TARGET} "
-        f'--features "{FRONTEND_FEATURES}" '
-        "--test cli_modula2 --test cli_hare_smoke --test cli_c3 --test cli_zig "
-        "--test cli_variadic_calls"
-    )
+    return f"{python} scripts/frontend_checks.py debug-cli --target-dir {run_demos.FRONTENDS_TARGET}"
 
 
 def kernel_steps(nested: bool = False) -> list[str]:
@@ -724,7 +707,7 @@ def posix_steps(
         # the commits it pushes.
         steps.append("step cargo fmt --all -- --check")
         steps.append("step cargo fmt --check --manifest-path playground/wasm/Cargo.toml")
-        for features in ("full", FRONTEND_FEATURES):
+        for features in ("full", frontend_checks.FEATURES):
             steps.append(f'step cargo clippy --all-targets --features "{features}" -- -D warnings')
             steps.append(
                 'step env "RUSTDOCFLAGS=-D warnings -A rustdoc::private_intra_doc_links" '
@@ -1201,13 +1184,13 @@ def self_test() -> int:
     # Every lane builds the libgm2 helpers the Modula-2 smoke links.
     assert run_demos.DEMO_ENV["demos/modula2/smoke.py"]["BADC_M2_REQUIRE_LIBGM2"] == "1"
     linux = posix_steps(boxes[0], False, False, False, 1)
-    units = [s for s in linux if "--target-dir target/frontends" in s and "--lib -- m2::" in s]
-    assert len(units) == 2 and "--release" in units[0], units
-    assert units[1] == units[0].replace("--release ", ""), units
-    assert units[1] not in posix_steps(boxes[2], False, False, False, 1)
+    mac = posix_steps(boxes[2], False, False, False, 1)
+    for step in ("build", "unit", "cli", "debug-unit"):
+        cmd = f"step python3 scripts/frontend_checks.py {step} --target-dir target/frontends"
+        assert cmd in linux, cmd
+        assert (cmd in mac) == (step != "debug-unit"), cmd
     debug_cli = f"step {frontend_debug_cli('python3')}"
-    assert debug_cli in posix_steps(boxes[2], False, False, False, 1)
-    assert debug_cli not in posix_steps(boxes[0], False, False, False, 1)
+    assert debug_cli in mac and debug_cli not in linux
     win = windows_inner(boxes[1], True, DEMO_JOBS)
     assert "--target-dir target/frontends" in win
     assert win.index('set "RUSTFLAGS=-D warnings"') < win.index("cargo build")

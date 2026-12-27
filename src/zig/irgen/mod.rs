@@ -148,7 +148,7 @@ pub(crate) struct ModuleIrGen<'a> {
     pub(crate) function_aliases: Vec<FunctionAlias>,
     pub(crate) entry_pc: usize,
     pub(crate) panic_fn: Option<usize>,
-    pub(crate) tag_name_tables: BTreeMap<TypeId, Option<(i64, i128)>>,
+    tag_name_tables: BTreeMap<TypeId, Option<panic::TagNameTable>>,
     pub(crate) error_name_table: Option<(i64, usize)>,
     pub(crate) variables: Vec<VariableInfo>,
     pub(crate) errors: Vec<ZigError>,
@@ -1036,8 +1036,12 @@ impl<'a> ModuleIrGen<'a> {
     }
 
     fn lower_all_fns(&mut self) {
+        // Skip the per-body walk when there are no volatile pointers.
+        let types = &self.hir.types;
+        let check_volatile = (0..types.len())
+            .any(|i| matches!(types.get(TypeId(i as u32)), TypeKind::Pointer(p) if p.is_volatile));
         for f in &self.hir.fns {
-            let ssa = expr::lower_fn(self, f);
+            let ssa = expr::lower_fn(self, f, check_volatile);
             self.ssa_funcs.push(ssa);
         }
     }
@@ -1070,7 +1074,7 @@ impl<'a> ModuleIrGen<'a> {
         self.symbols.push(sym);
 
         let ptr_w = self.ptr_size() as u32;
-        let mut b = SsaBuilder::new(wrapper_pc, 2, false);
+        let mut b = SsaBuilder::with_movable_slots(wrapper_pc, 2, false, 0);
         b.set_name(String::from("main"));
         let mut widths = ArgWidths::default();
         widths.set(0, 4);
@@ -1168,7 +1172,7 @@ impl<'a> ModuleIrGen<'a> {
         let total = self.hir.tests.len();
 
         let ptr_w = self.ptr_size() as u32;
-        let mut b = SsaBuilder::new(wrapper_pc, 2, false);
+        let mut b = SsaBuilder::with_movable_slots(wrapper_pc, 2, false, 0);
         b.set_name(String::from("main"));
         let mut widths = ArgWidths::default();
         widths.set(0, 4);
@@ -1627,5 +1631,31 @@ pub(crate) fn c5_type_tag(types: &TypeTable, ty: TypeId) -> Option<i64> {
         TypeKind::Float { bits: 64 } => Some(Ty::Double as i64),
         TypeKind::Pointer(_) | TypeKind::Optional(_) => Some((Ty::Char as i64) + (Ty::Ptr as i64)),
         _ => None,
+    }
+}
+
+#[test]
+fn external_calls_mark_only_the_returns_twice_callers() {
+    use crate::badc_codegen::ssa::shadow::produce_ssa_funcs;
+    use crate::zig::{CompileOptions, compile_source_with_options};
+    for target in [Target::LinuxX64, Target::MacOSAarch64, Target::WindowsX64] {
+        let opts = CompileOptions::default().with_target(target);
+        let src = r#"
+            extern fn setjmp(env: *anyopaque) c_int;
+            extern fn vfork() c_int;
+            extern fn ordinary() c_int;
+            export fn save(env: *anyopaque) c_int { return setjmp(env); }
+            export fn fork_child() c_int { return vfork(); }
+            export fn once() c_int { return ordinary(); }
+            pub fn main() void {}
+        "#;
+        let prog = compile_source_with_options(src, &opts).expect("compile external calls");
+        for optimize in [false, true] {
+            let funcs = produce_ssa_funcs(&prog, target, optimize, true).expect("lower calls");
+            for (name, twice) in [("save", true), ("fork_child", true), ("once", false)] {
+                let f = funcs.iter().find(|f| f.name == name).expect(name);
+                assert_eq!(f.has_returns_twice_call, twice, "{target:?} {name}");
+            }
+        }
     }
 }

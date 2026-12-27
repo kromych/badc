@@ -38,7 +38,7 @@ impl Compiler {
         }
         // A dllimport object is declared, never defined, here.
         let extern_seen = extern_seen
-            || self.pending.attrs.dllimport
+            || self.pending.attrs.dllimport.is_some()
                 && self.target.binary_format() == crate::badc_codegen::target::BinaryFormat::Pe;
         let definition = !extern_seen || self.lex.tk == Token::Assign;
         self.zig_note_object(b.id_idx, definition, b.name_at);
@@ -97,25 +97,20 @@ impl Compiler {
         let decl_align =
             self.object_alignment(id_idx, ty, base_type_align, thread_local, defines)?;
         let was_extern_only_decl = !defines && array_size != -1;
-        // `extern struct S s;` whose tag has no fixed size -- incomplete, or with a
-        // flexible array member whose count the defining initializer fixes (C99
-        // 6.7.2.1) -- reserves nothing: C99 6.9.2 makes it a pure declaration, and
-        // a wrong-sized slot here would either overlap the next global or strand
-        // the references emitted against it. After a prior definition the extern
-        // is a redeclaration of it (6.2.2p4), which keeps its storage.
+        // A reference to a Wasm array resolves by symbol, even when its bound
+        // is known. Reserving fallback storage would put a copy of the array
+        // in every declaring object's data segment. An incomplete struct or
+        // one with a flexible array member also needs the defining unit to
+        // choose its storage size. A prior definition keeps its storage.
         if was_extern_only_decl
             && !self.symbols[id_idx].defined_here
-            && is_struct_value_ty(ty)
-            && (self.structs[struct_id_of(ty)].fields.is_empty()
-                || self.flexible_array_member(struct_id_of(ty)).is_some())
+            && ((self.target.is_wasm() && array_size > 0)
+                || (is_struct_value_ty(ty)
+                    && (self.structs[struct_id_of(ty)].fields.is_empty()
+                        || self.flexible_array_member(struct_id_of(ty)).is_some())))
         {
-            // C99 6.2.2p4 + 6.9.2p2: after a prior definition in
-            // this unit the extern redeclaration is a pure
-            // redeclaration; the definition and its storage stand.
-            if !self.symbols[id_idx].defined_here {
-                self.symbols[id_idx].is_extern_decl = true;
-                self.symbols[id_idx].type_ = ty;
-            }
+            self.symbols[id_idx].is_extern_decl = true;
+            self.symbols[id_idx].type_ = ty;
             return Ok(());
         }
         if was_extern_only_decl {

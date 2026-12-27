@@ -308,9 +308,9 @@ accepts and does not apply.
 
 A GNU linker takes each import's symbol version from the shared library on its
 link path, so the image depends on the C library of the build machine. badc
-reads the versions from `libc/versions/elf-<arch>.txt` instead. Each entry is
+reads the versions from `src/badc_backend/versions/elf-<arch>.txt` instead. Each entry is
 the newest version at or below a glibc 2.17 floor, or the symbol's oldest
-version where the floor predates it. `libc/versions/minimums.txt` lists the
+version where the floor predates it. `src/badc_backend/versions/minimums.txt` lists the
 symbols whose floor definition behaves differently from the current one,
 states which interface the bundled headers declare, and raises the version
 where only the newer definition implements it. A library named with `-l`
@@ -408,7 +408,9 @@ badc accepts these gcc options with a narrower meaning than gcc's:
 | `-mno-outline-atomics` | Accepted on AArch64, where badc emits every atomic operation inline; refused on x86-64, which has no such option. |
 | `-fno-common`, `-fno-stack-check`, `-fno-allow-store-data-races`, `-fno-delete-null-pointer-checks`, `-fno-function-sections`, `-fno-data-sections`, `-fno-gcse`, `-fno-tree-loop-im`, `-fno-code-hoisting`, `-fno-ipa-cp-clone`, `-fno-partial-inlining`, `-fno-schedule-insns`, `-fno-schedule-insns2`, `-fsched-pressure`, `-fno-inline-functions-called-once`, `-fno-var-tracking`, `-femit-struct-debug-baseonly`, `-femit-struct-debug-detailed=`, and `-falign-jumps=`, `-falign-loops=`, `-falign-labels=` of 0 or 1 | Accepted and change nothing: badc emits no common symbol, no `-fstack-check` probe and no padding before a branch target, invents no store, keeps every null check, writes one text and one data section per object and one DWARF form per construct, and runs no global CSE, loop-invariant motion, code hoisting, cloning, partial inlining or instruction scheduling. |
 | `-fno-reorder-blocks`, `-mskip-rax-setup`, and `-falign-jumps`, `-falign-loops`, `-falign-labels` above 1 | Accepted and not applied, reported as `ignored-optimization-argument` (B7013): badc's block layout reorders blocks, it sets `al` before a variadic call, and it pads no branch target. |
-| `-fprofile-arcs`, `-ftest-coverage`, `-fprofile-update=`, `-fsanitize-coverage=`, `-fasan-shadow-offset=`, `-fzero-call-used-regs=`, a gcc `-fsanitize=` name outside badc's checks; on x86-64 `-mregparm=`, and `-mpreferred-stack-boundary=` or `-mincoming-stack-boundary=` below 4 | Refused as `unsupported-option` (B7007), an error that `-Wno-error=unsupported-option` lowers to a warning, the output then built without the instrumentation, the register clearing or the convention: badc keeps the psABI's 16-byte stack alignment and assumes it on entry. A `--param` of the `asan-`, `hwasan-` or `tsan-` family tunes such instrumentation and is accepted. |
+| `-fzero-call-used-regs=used-gpr`, `-fzero-call-used-regs=skip` | Clear used volatile integer registers on Linux x86-64 and AArch64, or disable clearing (default). |
+| `-fsanitize=shadow-call-stack` | Protect saved return addresses on Linux AArch64 with [a runtime-provided stack in x18](native-compilation.md#register-clearing-and-shadow-call-stacks). |
+| `-fprofile-arcs`, `-ftest-coverage`, `-fprofile-update=`, `-fsanitize-coverage=`, `-fasan-shadow-offset=`, `-fzero-call-used-regs=` modes other than `used-gpr` and `skip`, a gcc `-fsanitize=` name outside the supported set, or on x86-64 `-mregparm=`, and `-mpreferred-stack-boundary=` or `-mincoming-stack-boundary=` below 4 | Refused as `unsupported-option` (B7007). With `-Wno-error=unsupported-option`, badc warns and builds without the requested instrumentation, register clearing or convention. It maintains the psABI's 16-byte stack alignment and assumes it on entry. A `--param` of the `asan-`, `hwasan-` or `tsan-` family tunes such instrumentation and is accepted. |
 | `-mno-mmx`, `-mno-sse2`, `-mno-80387`, `-mno-fp-ret-in-387`, `-mhard-float` on x86-64 | `-mno-mmx` withdraws the MMX intrinsics. The other `-mno-` options are accepted after `-mno-sse`, under which no code uses SSE2 or the x87, and refused before it: floating point uses SSE2, and `long double` the x87. `-mhard-float` changes nothing. |
 | `-march=`, `-mtune=`, `-mregparm=`, `-mpreferred-stack-boundary=`, `-mincoming-stack-boundary=` with `-m16` or `-m32` | Accepted without a report and select nothing: badc assembles under them, encoding each instruction as written, and compiles no 32-bit C. |
 | `-mlittle-endian`, `-mabi=lp64` | Accepted on AArch64, whose data model badc emits; refused on x86-64. |
@@ -448,8 +450,9 @@ From `c23` on, `bool`, `true`, and `false` are keywords, `1` and `0` in `#if`
 as well, and `<stdbool.h>` defines only `__bool_true_false_are_defined`. An
 empty parameter list declares no parameters, as `(void)` does (C23
 6.7.7.4p13), and an identifier list is an error, C23 having removed K&R
-function definitions. The
-GNU extensions are available in every dialect. `__STRICT_ANSI__` is defined
+function definitions. A parameter in a function definition may omit its name.
+Earlier dialects accept the omission with a `-Wc23-extensions` warning.
+The GNU extensions are available in every dialect. `__STRICT_ANSI__` is defined
 only under `--gnu` ([GCC](#gcc)): a `gnu*` name leaves it undefined, and a
 `c*` or `iso9899:*` name defines it. With `--gnu` and no
 `-std=`, `__STRICT_ANSI__` is defined, so a header takes its standard-C path
@@ -675,12 +678,19 @@ and operand checks, so they work in preprocessed input too. `__builtin_nan`
 folds a string literal's payload and calls `nan` for any other
 operand.
 
-The `__sync_*` and `__atomic_*` families are recognized by prefix and lowered
-at the call site, so a name outside the C11 set also compiles. The memory
-order of an `__atomic_*` call selects the instructions as for
-`<stdatomic.h>`. `__sync_lock_release` is a release store,
+The compiler lowers GCC's `__sync_*` and `__atomic_*` builtins and Clang's
+`__c11_atomic_*` forms at the call site. The memory order selects the
+instructions as for `<stdatomic.h>`. A nonconstant order is evaluated once
+and uses seq_cst. `__sync_lock_release` is a release store,
 `__sync_synchronize` a seq_cst fence, and the other `__sync_*` operations are
 seq_cst.
+
+Integer minimum and maximum use a single LSE instruction on AArch64 for
+widths up to eight bytes. Other targets retry a compare-exchange, as do
+the NAND operations. Generic `__atomic_exchange` and
+`__atomic_compare_exchange` preserve the object's exact size. When its
+size or alignment requires a generic atomic runtime, Windows and
+WebAssembly targets report that requirement at compile time.
 
 **Inline assembly.** `asm` and `__asm__` (C99 J.5.10) on both architectures:
 the basic form, the extended form `asm(template : outputs : inputs : clobbers)`

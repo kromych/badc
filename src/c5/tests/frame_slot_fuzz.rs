@@ -1902,6 +1902,7 @@ fn sweep(base: u64, count: usize, reference: bool, adjust: impl Fn(u64, Shape) -
     flush(&mut batch, base, count - 1);
 }
 
+#[cfg(feature = "optimizer")]
 #[test]
 fn frame_slot_shapes() {
     sweep(seed_base(), budget(64, 4000), false, |_, s| s);
@@ -1910,6 +1911,7 @@ fn frame_slot_shapes() {
 /// The same shape space under register-pressure caps: the caps move
 /// `usable_gpr_count`, which is the promotion budget, so a shape
 /// admitted at full pressure may be declined here and vice versa.
+#[cfg(feature = "optimizer")]
 #[test]
 fn frame_slot_shapes_under_pressure() {
     const CAPS: [(usize, usize); 4] = [(2, 2), (3, 2), (6, 4), (8, 8)];

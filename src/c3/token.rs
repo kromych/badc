@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 
 use super::span::Span;
 
-/// Integer literal width/signedness suffix (e.g. `u`, `i64`, `u128`).
+/// Integer literal width/signedness suffix (e.g. `u`, `l`, `ull`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IntSuffix {
     None,
@@ -25,7 +25,7 @@ pub enum IntSuffix {
     UnsignedLong,
 }
 
-/// Floating-point literal width suffix (`f` / `f32`, `f64`).
+/// Floating-point literal width suffix (`f` or `d`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FloatSuffix {
     None,
@@ -107,6 +107,7 @@ pub enum TokenKind {
     Void,
     Any,
     Fault,
+    UntypedList,
     Bool,
     Char,
     Ichar,
@@ -228,6 +229,7 @@ impl TokenKind {
             TokenKind::Void
                 | TokenKind::Any
                 | TokenKind::Fault
+                | TokenKind::UntypedList
                 | TokenKind::Bool
                 | TokenKind::Char
                 | TokenKind::Ichar

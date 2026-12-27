@@ -84,42 +84,53 @@ def phase_of(label: str) -> str:
 
 
 def pass_totals(recs: list[dict]) -> dict[str, float]:
-    """Per-pass CPU summed over units, arch suffix folded away."""
+    """Per-pass wall summed over units, arch suffix folded away."""
     out: dict[str, float] = {}
     for r in recs:
         for label, secs in r.get("full", {}).get("passes", {}).items():
             k = ARCH_TAG.sub("", label)
+            # These timers run inside reg_alloc::allocate, including
+            # allocation trials. Keep their breakdown out of the totals.
+            if k in ("ssa::liveness::Liveness::compute",
+                     "ssa::liveness::values_live_across_calls"):
+                k += " [nested]"
             out[k] = out.get(k, 0.0) + secs
     return out
 
 
 def report_passes(recs: list[dict], top: int) -> None:
-    tot_cpu = sum(cpu(r, "full") for r in recs)
-    all_passes = pass_totals(recs)
-    if not all_passes:
+    # Instant::elapsed in badc measures wall time. Sum the matching
+    # per-invocation wall times, even when the harness ran jobs in parallel.
+    timed = [r for r in recs if r["full"].get("passes") and r["full"].get("wall", 0) > 0]
+    if not timed:
         print("\n-- no pass timings recorded (needs a codegen_test build)")
         return
+    wall = sum(r["full"]["wall"] for r in timed)
+    all_passes = pass_totals(timed)
     # A `[nested]` label times a region inside another timed pass. It is a
     # breakdown of its parent, not an addition to it, so it stays out of the
     # phase totals and out of the instrumented sum.
     passes = {k: v for k, v in all_passes.items() if "[nested]" not in k}
     inst = sum(passes.values())
-    print(f"\n-- per-pass wall over {len(recs)} compiled units "
-          f"(instrumented {inst:.1f}s of {tot_cpu:.1f}s CPU)")
+    print(f"\n-- per-pass wall over {len(timed)}/{len(recs)} compiled units "
+          f"(instrumented {inst:.3f}s of {wall:.3f}s summed wall)")
     byphase: dict[str, float] = {}
     for label, secs in passes.items():
         byphase[phase_of(label)] = byphase.get(phase_of(label), 0.0) + secs
-    byphase["uninstrumented"] = tot_cpu - inst
-    print("   phase              seconds   %total   %instrumented")
+    if inst <= wall:
+        byphase["uninstrumented"] = wall - inst
+    else:
+        print(f"   overlapping timers exceed measured wall by {inst - wall:.3f}s")
+    print("   phase              seconds    %wall   %instrumented")
     for name, secs in sorted(byphase.items(), key=lambda kv: -kv[1]):
-        inst_share = "" if name == "uninstrumented" \
+        inst_share = "" if not inst or name == "uninstrumented" \
             else f"{100.0 * secs / inst:>10.1f}"
-        print(f"   {name:<18} {secs:>8.2f} {100.0 * secs / tot_cpu:>8.1f}"
+        print(f"   {name:<18} {secs:>8.3f} {100.0 * secs / wall:>8.1f}"
               f"{inst_share}")
     print(f"\n-- {top} costliest individual passes")
-    print("   seconds   %total  pass")
+    print("   seconds    %wall  pass")
     for label, secs in sorted(all_passes.items(), key=lambda kv: -kv[1])[:top]:
-        print(f"   {secs:>7.2f} {100.0 * secs / tot_cpu:>8.2f}  {label}")
+        print(f"   {secs:>7.3f} {100.0 * secs / wall:>8.2f}  {label}")
 
 
 def report_reference(recs: list[dict], cc: str, top: int) -> None:
@@ -145,9 +156,41 @@ def report_reference(recs: list[dict], cc: str, top: int) -> None:
               f"{r['src']}")
 
 
+def self_test() -> None:
+    from contextlib import redirect_stdout
+    from io import StringIO
+
+    def report(*full: dict) -> str:
+        out = StringIO()
+        with redirect_stdout(out):
+            report_passes([{"full": f} for f in full], 10)
+        return out.getvalue()
+
+    a = {"wall": 6, "utime": 1, "stime": 0, "passes": {
+        "preprocess": 1,
+        "ssa::reg_alloc::allocate (x86_64)": 3,
+        "ssa::liveness::Liveness::compute": 1,
+        "ssa::liveness::values_live_across_calls": 0.5,
+    }}
+    b = {"wall": 4, "utime": 1, "stime": 0, "passes": {
+        "ssa::reg_alloc::allocate (aarch64)": 1,
+        "object::compact_program_data": 3,
+        "object::compact_program_data ssa build [nested]": 2,
+    }}
+    out = report(a, b, {"wall": 10, "passes": {}})
+    assert "2/3 compiled units (instrumented 8.000s of 10.000s summed wall)" in out
+    assert "regalloc 4.000 40.0 50.0" in " ".join(out.split())
+    assert "uninstrumented 2.000 20.0" in " ".join(out.split())
+    assert out.count("[nested]") == 3
+    assert "no pass timings" in report({"wall": 1})
+    assert "uninstrumented" in report({"wall": 1, "passes": {"preprocess": 0}})
+    assert "overlapping timers" in report({"wall": 1, "passes": {"preprocess": 2}})
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("json", type=Path, nargs="+")
+    ap.add_argument("json", type=Path, nargs="*")
+    ap.add_argument("--self-test", action="store_true")
     ap.add_argument("--top", type=int, default=20)
     ap.add_argument("--exclude", action="append", default=[],
                     help="drop units whose source path contains this "
@@ -155,6 +198,12 @@ def main() -> int:
                          "own most of the corpus cost, and the shares the "
                          "rest of the corpus shows are then unreadable.")
     args = ap.parse_args()
+    if args.self_test:
+        self_test()
+        print("timing_report: self-test passed")
+        return 0
+    if not args.json:
+        ap.error("at least one JSON file is required")
 
     for path in args.json:
         d = json.loads(path.read_text())
@@ -165,9 +214,12 @@ def main() -> int:
                 or r.get("pp", {}).get("rc") == 0]
         okfull = [r for r in d["units"] if r.get("full", {}).get("rc") == 0]
         print(f"\n===== {path.name}  arch={d['arch']} mode={d['mode']} "
-              f"opt={d['opt']} jobs={d['jobs']}")
+              f"opt={d['opt']} jobs={d['jobs']} "
+              f"backend-threads={d.get('backend_threads') or 'default'}")
         print(f"units={len(d['units'])} compiled-ok={len(okfull)} "
               f"harness-wall={d['wall_total']:.1f}s")
+        if not d["units"]:
+            continue
 
         has_full = d["mode"] in ("full", "both")
         has_pp = d["mode"] in ("pp", "both")
@@ -177,7 +229,7 @@ def main() -> int:
             print(f"total full-compile CPU: {tot_full:.1f}s")
         if has_pp:
             print(f"total preprocess-only CPU: {tot_pp:.1f}s")
-        if has_full and has_pp:
+        if has_full and has_pp and tot_full:
             print(f"preprocess share of full-compile CPU: "
                   f"{100.0 * tot_pp / tot_full:.1f}%  "
                   f"(post-preprocess {100.0 * (tot_full - tot_pp) / tot_full:.1f}%)")
@@ -196,11 +248,12 @@ def main() -> int:
                   f"p90 {pct(costs, 90) * 1000:.0f}ms  "
                   f"p99 {pct(costs, 99) * 1000:.0f}ms  "
                   f"max {max(costs) * 1000:.0f}ms")
-            s = sorted(costs, reverse=True)
-            for frac in (0.01, 0.05, 0.10, 0.25, 0.50):
-                k = max(1, int(len(s) * frac))
-                print(f"   top {frac * 100:4.0f}% of units ({k:5d}) = "
-                      f"{100.0 * sum(s[:k]) / tot:5.1f}% of CPU")
+            if tot:
+                s = sorted(costs, reverse=True)
+                for frac in (0.01, 0.05, 0.10, 0.25, 0.50):
+                    k = max(1, int(len(s) * frac))
+                    print(f"   top {frac * 100:4.0f}% of units ({k:5d}) = "
+                          f"{100.0 * sum(s[:k]) / tot:5.1f}% of CPU")
 
             if has_full and d.get("time_passes"):
                 report_passes(okfull, args.top)

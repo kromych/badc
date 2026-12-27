@@ -6,7 +6,7 @@ use super::*;
 /// GNU C operand-size modifier (`%b`/`%w`/`%k`/`%q` -> byte/word/long/quad
 /// sub-register name). Absent modifier defaults to the operand's width.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AsmRegSize {
+pub enum AsmRegSize {
     Byte,
     Word,
     Long,
@@ -14,7 +14,7 @@ pub(crate) enum AsmRegSize {
 }
 
 impl AsmRegSize {
-    pub(crate) fn from_width(width: u8) -> AsmRegSize {
+    pub fn from_width(width: u8) -> AsmRegSize {
         match width {
             1 => AsmRegSize::Byte,
             2 => AsmRegSize::Word,
@@ -22,7 +22,7 @@ impl AsmRegSize {
             _ => AsmRegSize::Quad,
         }
     }
-    pub(crate) fn bytes(self) -> u8 {
+    pub fn bytes(self) -> u8 {
         match self {
             AsmRegSize::Byte => 1,
             AsmRegSize::Word => 2,
@@ -34,7 +34,7 @@ impl AsmRegSize {
 
 /// Constraint on one extended-asm operand (x86_64 register classes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum AsmConstraint {
+pub enum AsmConstraint {
     /// Any allocatable general register (`r`, or the register arm of
     /// `rm`/`g`).
     Reg,
@@ -90,7 +90,7 @@ pub(crate) enum AsmConstraint {
 /// override prefix. `None` for an unqualified operand and on every
 /// target without segment registers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum AsmSeg {
+pub enum AsmSeg {
     None,
     Gs,
     Fs,
@@ -98,7 +98,7 @@ pub(crate) enum AsmSeg {
 
 /// One operand of an extended-asm statement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct AsmOperand {
+pub struct AsmOperand {
     pub constraint: AsmConstraint,
     /// `=`/`+` output: the operand argument is the destination address.
     pub is_output: bool,
@@ -136,7 +136,7 @@ pub(crate) struct AsmOperand {
 /// inputs : clobbers)`). The template's `%N` / `%<size>N` references
 /// are substituted with the operands' assigned registers at emit time.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct AsmBlock {
+pub struct AsmBlock {
     /// Template bytes, adjacent-literal concatenation already resolved.
     pub template: Vec<u8>,
     /// Operands in `%N` numbering order (outputs first, then inputs).

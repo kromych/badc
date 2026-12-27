@@ -39,17 +39,12 @@ impl Checker {
 
             let mut params = Vec::with_capacity(sig.params.len());
             for (i, pinfo) in sig.params.iter().enumerate() {
-                let pname = proto
-                    .params
-                    .get(i)
-                    .map(|p| p.name.clone())
-                    .unwrap_or_else(|| pinfo.name.clone());
-                // A parameter is in scope throughout the body.
-                let decl = super::super::error::Loc {
-                    line: 0,
-                    col: 0,
-                    ..body_ast.loc
-                };
+                // A parameter is in scope throughout the body, but its
+                // declaration can be several lines before the body starts.
+                let (pname, decl) = proto.params.get(i).map_or_else(
+                    || (pinfo.name.clone(), body_ast.loc),
+                    |p| (p.name.clone(), p.loc),
+                );
                 let lid = self.alloc_local(pname.clone(), pinfo.ty, false, Some(decl));
                 if pname != "_" {
                     self.bind_local_item(pname, ScopeItem::Local(lid));

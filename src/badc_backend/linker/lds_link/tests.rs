@@ -1963,7 +1963,7 @@ fn the_build_id_is_the_digest_of_the_image() {
         zeroed[at..at + len].fill(0);
         assert_eq!(
             res.image[at..at + len],
-            style.digest(&zeroed)[..],
+            crate::badc_backend::object::build_id_digest(style, &zeroed)[..],
             "{style:?}"
         );
     }

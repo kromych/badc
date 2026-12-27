@@ -69,8 +69,7 @@ Disassembly of section .text:
                	mov	x3, #0xf                // =15
                	mov	v0.b[15], w3
                	movi	v1.16b, #0x10
-               	add	x3, x2, x0
-               	str	q0, [x3]
+               	str	q0, [x2, x0]
                	add	v0.16b, v0.16b, v1.16b
                	add	x0, x0, #0x10
                	cmp	x0, x1

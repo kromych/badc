@@ -15,6 +15,7 @@
 //! moves together. The constants loop reuses
 //! `parse_constant_int` for explicit values like `B = 1 << 8`.
 
+use super::stmt::BindingExt;
 use crate::badc_codegen::diag::Code;
 use alloc::string::String;
 use alloc::vec::Vec;

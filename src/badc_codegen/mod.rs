@@ -4,6 +4,26 @@
 //! Native lowering assigns registers and emits code and fixups for the
 //! object writers. WebAssembly lowering builds a module for its writer.
 
+/// Keep the driver banner and the reproducible object marker in step.
+#[macro_export]
+macro_rules! compiler_version {
+    (gnu) => { "4.3.0" };
+    (line $(, $tail:expr)*) => {
+        concat!(
+            "badc ",
+            env!("CARGO_PKG_VERSION"),
+            " (gcc-compatible, GNU C ",
+            $crate::compiler_version!(gnu),
+            $($tail,)*
+            ")"
+        )
+    };
+}
+
+/// Stable producer string for object files. The driver adds its own build
+/// provenance only when reporting its version to a user.
+pub const OUTPUT_MARKER: &str = compiler_version!(line);
+
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -19,13 +39,13 @@ mod options;
 mod symbols;
 mod unwind;
 
-pub(crate) use abi::*;
-pub(crate) use fixups::*;
+pub use abi::*;
+pub use fixups::*;
 pub use fixups::{
     CompactUnwind, DataImportBind, EhFrameBlock, EhFrameField, EhFrameTarget, ExportForm,
     NamedSection, PointerSlot,
 };
-pub(crate) use options::*;
+pub use options::*;
 pub use options::{
     BuildId, DEFAULT_SSP_BUFFER_SIZE, ElfImageOptions, EntryArea, ExecForm, FixedReg, FixedRegs,
     GuardCfLink, GuardSeg, GuardSlot, GuardSymbol, GuardTableSymbol, Hardening, IndirectBranch,
@@ -34,37 +54,39 @@ pub use options::{
     stack_guard_sysreg,
 };
 pub use symbols::InitFiniArrays;
-pub(crate) use symbols::*;
-pub(crate) use unwind::*;
+pub use symbols::*;
+pub use unwind::*;
 
 pub(crate) mod aarch64_isa;
 pub(crate) mod aarch64_simd;
 pub(crate) mod aarch64_sve;
-pub(crate) mod asm;
+pub mod asm;
 pub mod bigint;
-pub(crate) mod crt_symbols;
+pub mod crt_symbols;
 pub mod diag;
 #[cfg_attr(not(feature = "native-emit"), allow(dead_code))]
-pub(crate) mod elf_reloc_types;
-pub(crate) mod error;
-pub(crate) mod ir;
+pub mod elf_reloc_types;
+pub mod error;
+pub mod ir;
 #[cfg(feature = "std")]
 pub(crate) mod jobserver;
-pub(crate) mod layout;
-pub(crate) mod line_marker;
-pub(crate) mod mach_o_name;
-pub(crate) mod op;
-pub(crate) mod program;
-pub(crate) mod simd;
+pub mod layout;
+pub mod line_marker;
+pub mod mach_o_name;
+pub mod op;
+pub mod program;
+pub mod simd;
 pub mod softfloat;
-pub(crate) mod softfp;
-pub(crate) mod symbol;
-pub(crate) mod target;
-pub(crate) mod threads;
-pub(crate) mod types;
+pub mod softfp;
+pub mod symbol;
+pub mod target;
+#[cfg(test)]
+pub(crate) mod test_targets;
+pub mod threads;
+pub mod types;
 pub(crate) mod wasm_simd;
 pub(crate) mod x86_isa;
-pub(crate) mod x86_simd;
+pub mod x86_simd;
 
 pub use aarch64_isa::{Aarch64ExtError, Aarch64Features};
 pub use error::C5Error;
@@ -83,40 +105,44 @@ pub use threads::{LentThreads, set_backend_threads, set_thread_budget, set_worke
 pub use types::{StructDef, StructField};
 pub use x86_isa::{X86ExtOption, X86Features};
 
-pub(crate) mod aarch64;
+pub mod aarch64;
 // Host-ABI aggregate classifier. Consumed by `plan_call_args` and
 // the walker once struct arguments / returns route through the host
 // ABI; the rules + unit tests land first as a standalone unit.
 #[allow(dead_code)]
-pub(crate) mod abi_classify;
-pub(crate) mod aggregate;
-pub(crate) mod asm_fold;
-#[cfg(feature = "c3")]
+pub mod abi_classify;
+pub mod aggregate;
+pub mod asm_fold;
 mod asm_writes;
 mod c_library;
-#[cfg(feature = "c3")]
-pub(crate) use asm_writes::asm_template_writes;
+pub use asm_writes::asm_template_writes;
 pub use c_library::CExport;
-pub(crate) mod listing;
+pub mod listing;
 pub(crate) mod magic;
-pub(crate) mod map_syms;
-pub(crate) mod passes;
-pub(crate) mod ssa;
-#[cfg(any(feature = "hare", feature = "zig"))]
+pub mod map_syms;
+pub mod passes;
+pub mod ssa;
 mod va_arg;
 pub use ssa::reg_alloc::{AllocationStats, allocation_stats};
 #[cfg(feature = "target-wasm")]
 #[cfg_attr(not(feature = "native-emit"), allow(dead_code))]
-pub(crate) mod wasm;
-pub(crate) mod x86_64;
+pub mod wasm;
+pub mod x86_64;
+
+/// An independent caller can request Wasm lowering without linking
+/// any runtime members, even when another consumer enabled the linker.
+#[cfg(all(feature = "linker", feature = "target-wasm"))]
+pub type WasmRuntime<'a> = Option<&'a dyn wasm::Runtime>;
+#[cfg(not(all(feature = "linker", feature = "target-wasm")))]
+pub type WasmRuntime<'a> = Option<&'a core::convert::Infallible>;
 
 /// The link tests check the emitter's recorded unwind steps against it.
-#[cfg(all(test, feature = "linker"))]
+#[cfg(all(test, feature = "linker", badc_x86_64))]
 pub(crate) use x86_64::decode_x86_64_prologue_unwind;
 
 /// Which fields of a page-relative reference a fixup record covers;
 /// carried by [`DataFixup`], [`FuncFixup`] and [`GotFixup`].
-pub(crate) use aarch64::patch::AddrPart;
+pub use aarch64::patch::AddrPart;
 
 /// Upper bound on ent_pcs the lowering needs to look up. The
 /// per-arch `lower` sizes `pc_to_native` by this value so
@@ -147,7 +173,7 @@ pub(crate) fn pc_extent_for_lowering(
 /// offsets into the merged code, of which only the function entries and
 /// the relocation targets are named, so its map holds those alone.
 #[derive(Debug, Clone)]
-pub(crate) enum PcMap {
+pub enum PcMap {
     Table(Vec<usize>),
     Sparse {
         len: usize,
@@ -175,7 +201,7 @@ impl FromIterator<usize> for PcMap {
 
 impl PcMap {
     /// An empty map that holds only the entries set.
-    pub(crate) fn sparse() -> Self {
+    pub fn sparse() -> Self {
         PcMap::Sparse {
             len: 0,
             at: crate::hash::HashMap::default(),
@@ -189,19 +215,19 @@ impl PcMap {
         }
     }
 
-    pub(crate) fn get(&self, pc: usize) -> Option<&usize> {
+    pub fn get(&self, pc: usize) -> Option<&usize> {
         match self {
             PcMap::Table(t) => t.get(pc),
             PcMap::Sparse { len, at } => (pc < *len).then(|| at.get(&pc).unwrap_or(&usize::MAX)),
         }
     }
 
-    pub(crate) fn last(&self) -> Option<&usize> {
+    pub fn last(&self) -> Option<&usize> {
         self.get(self.len().checked_sub(1)?)
     }
 
     /// Append an entry for the PC `len()`.
-    pub(crate) fn push(&mut self, native: usize) {
+    pub fn push(&mut self, native: usize) {
         match self {
             PcMap::Table(t) => t.push(native),
             PcMap::Sparse { len, at } => {
@@ -212,7 +238,7 @@ impl PcMap {
     }
 
     /// Set `pc`'s entry, extending the map to hold it.
-    pub(crate) fn set(&mut self, pc: usize, native: usize) {
+    pub fn set(&mut self, pc: usize, native: usize) {
         match self {
             PcMap::Table(t) => {
                 if t.len() <= pc {
@@ -228,7 +254,7 @@ impl PcMap {
     }
 
     /// Extend the map to `len` PCs, the new ones without an entry.
-    pub(crate) fn extend_to(&mut self, new_len: usize) {
+    pub fn extend_to(&mut self, new_len: usize) {
         match self {
             PcMap::Table(t) if t.len() < new_len => t.resize(new_len, usize::MAX),
             PcMap::Sparse { len, .. } => *len = (*len).max(new_len),
@@ -249,7 +275,7 @@ impl core::ops::Index<usize> for PcMap {
 /// `Program::source_files`. `col` is 1-based, 0 where the frontend records
 /// none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct LineRow {
+pub struct LineRow {
     pub at: usize,
     pub line: u32,
     pub col: u32,
@@ -257,7 +283,7 @@ pub(crate) struct LineRow {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct Build {
+pub struct Build {
     /// What the lowering's sink reported, at the level each row
     /// resolved to. The caller prints them; a row that resolved to
     /// `Error` has already failed the lowering.
@@ -780,12 +806,12 @@ pub(crate) struct Build {
     pub text_data_ranges: Vec<(usize, usize)>,
     /// Lookups of [`Self::fn_unwind`], [`Self::a64_unwind`] and
     /// [`Self::early_returns`] by function.
-    pub(crate) lookups: Lookups,
+    pub lookups: Lookups,
 }
 
 /// `list` by the text offset each record's function begins at. The first
 /// record of an offset stands, as a search in list order finds it.
-pub(crate) fn by_begin<T>(list: &[T], begin: impl Fn(&T) -> u32) -> crate::hash::HashMap<u32, &T> {
+pub fn by_begin<T>(list: &[T], begin: impl Fn(&T) -> u32) -> crate::hash::HashMap<u32, &T> {
     let mut index = crate::hash::HashMap::with_capacity_and_hasher(list.len(), Default::default());
     for record in list {
         index.entry(begin(record)).or_insert(record);
@@ -819,7 +845,7 @@ impl ByBegin {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct Lookups {
+pub struct Lookups {
     fn_unwind: ByBegin,
     a64_unwind: ByBegin,
     early_returns: ByBegin,
@@ -828,17 +854,17 @@ pub(crate) struct Lookups {
 impl Build {
     /// The x86-64 unwind record of the function that begins at text offset
     /// `at`.
-    pub(crate) fn fn_unwind_at(&self, at: usize) -> Option<&FnUnwind> {
+    pub fn fn_unwind_at(&self, at: usize) -> Option<&FnUnwind> {
         (self.lookups.fn_unwind).find(&self.fn_unwind, at, |u| u.begin)
     }
 
     /// The arm64 unwind record of the function that begins at `at`.
-    pub(crate) fn a64_unwind_at(&self, at: usize) -> Option<&A64Unwind> {
+    pub fn a64_unwind_at(&self, at: usize) -> Option<&A64Unwind> {
         (self.lookups.a64_unwind).find(&self.a64_unwind, at, |u| u.begin)
     }
 
     /// The early return of the function that begins at `at`.
-    pub(crate) fn early_return_at(&self, at: usize) -> Option<&EarlyReturn> {
+    pub fn early_return_at(&self, at: usize) -> Option<&EarlyReturn> {
         (self.lookups.early_returns).find(&self.early_returns, at, |e| e.begin)
     }
 
@@ -852,7 +878,7 @@ impl Build {
     /// [`Self::func_ends`] when the producer recorded one; otherwise the
     /// next function's entry offset stands in, which is the same number
     /// when nothing pads between them.
-    pub(crate) fn func_code_end(&self, i: usize) -> usize {
+    pub fn func_code_end(&self, i: usize) -> usize {
         if let Some(&end) = self.func_ends.get(i) {
             return end;
         }
@@ -864,7 +890,7 @@ impl Build {
 
     /// The `text` offset of the code at `ent_pc`; `None` where none starts,
     /// including the final entry, which is the code length.
-    pub(crate) fn native_entry(&self, ent_pc: usize) -> Option<usize> {
+    pub fn native_entry(&self, ent_pc: usize) -> Option<usize> {
         let last = self.pc_to_native.len().checked_sub(1)?;
         (ent_pc < last)
             .then(|| self.pc_to_native[ent_pc])
@@ -877,7 +903,7 @@ impl Build {
 /// definition of the unit, so a reference from C binds to it instead of
 /// leaving an undefined symbol.
 #[derive(Debug, Clone)]
-pub(crate) struct AsmTextLabel {
+pub struct AsmTextLabel {
     pub name: alloc::string::String,
     /// Byte offset of the definition within `Build::text`.
     pub text_offset: usize,
@@ -930,7 +956,7 @@ fn pow2_align(align: u32) -> u32 {
 
 /// Alignment storage that is `base`-aligned guarantees at byte offset
 /// `off`: the largest power of two dividing both.
-pub(crate) fn offset_align(base: u32, off: i64) -> u32 {
+pub fn offset_align(base: u32, off: i64) -> u32 {
     let base = pow2_align(base);
     if off == 0 {
         return base;
@@ -994,7 +1020,7 @@ pub(crate) fn lower_for(
 
 /// Lower `program` with the backend of `target`'s architecture, in a
 /// build that carries what `options` asks for.
-pub(crate) fn lower_arch(
+pub fn lower_arch(
     evaluate: crate::badc_codegen::passes::ipsccp::CtfeEvaluator,
     program: &Program,
     target: Target,
@@ -1022,11 +1048,11 @@ pub(crate) fn lower_arch(
         ));
     }
     match target {
-        #[cfg(any(feature = "target-aarch64", target_arch = "aarch64"))]
+        #[cfg(badc_aarch64)]
         Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64 => {
             aarch64::lower(evaluate, program, target, options, imports, prebuilt, mode)
         }
-        #[cfg(any(feature = "target-x86_64", target_arch = "x86_64"))]
+        #[cfg(badc_x86_64)]
         Target::LinuxX64 | Target::WindowsX64 => {
             x86_64::lower(evaluate, program, target, options, imports, prebuilt, mode)
         }
@@ -1050,7 +1076,7 @@ pub(crate) fn lower_arch(
 
 /// How far a lowering runs.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum LowerMode {
+pub enum LowerMode {
     /// Run to completion and return the emitted image.
     Full,
     /// Stop at the post-inline data-liveness report. The caller compacts
@@ -1068,19 +1094,19 @@ pub(crate) enum LowerMode {
 /// to be the one the caller keeps: the recompaction retry discards its
 /// first build, whose dump describes a layout the object never gets.
 #[cfg(feature = "std")]
-pub(crate) fn emit_ssa_dump(build: &mut Build) {
+pub fn emit_ssa_dump(build: &mut Build) {
     if !build.ssa_dump.is_empty() {
         eprint!("{}", core::mem::take(&mut build.ssa_dump));
     }
 }
 
 #[cfg(not(feature = "std"))]
-pub(crate) fn emit_ssa_dump(build: &mut Build) {
+pub fn emit_ssa_dump(build: &mut Build) {
     build.ssa_dump.clear();
 }
 
 /// Write out `--dump-ssa` text a caller kept until its build was final.
-pub(crate) fn print_ssa_dump(dump: &str) {
+pub fn print_ssa_dump(dump: &str) {
     #[cfg(feature = "std")]
     eprint!("{dump}");
     #[cfg(not(feature = "std"))]
@@ -1091,7 +1117,7 @@ pub(crate) fn print_ssa_dump(dump: &str) {
 /// the compaction retry, whose bodies are the post-inline ones the
 /// dropped-data report was derived from; the ASTs still describe the
 /// pre-inline program and cannot be re-walked against the new `.data`.
-pub(crate) fn lower_for_with_prebuilt(
+pub fn lower_for_with_prebuilt(
     evaluate: crate::badc_codegen::passes::ipsccp::CtfeEvaluator,
     program: &Program,
     target: Target,
@@ -1105,6 +1131,22 @@ pub(crate) fn lower_for_with_prebuilt(
         Some(p) => ResolvedImports::resolve_with(program, &p.funcs)?,
         None => ResolvedImports::resolve(program)?,
     };
+    if options.hardening.zero_call_used_gprs
+        && !matches!(target, Target::LinuxAarch64 | Target::LinuxX64)
+    {
+        return Err(C5Error::hard(
+            Code::UNSUPPORTED,
+            "clearing call-used registers requires Linux x86-64 or AArch64",
+        ));
+    }
+    if options.hardening.shadow_call_stack
+        && (target != Target::LinuxAarch64 || options.output_kind != OutputKind::Relocatable)
+    {
+        return Err(C5Error::hard(
+            Code::UNSUPPORTED,
+            "shadow call stack requires a Linux AArch64 object and a runtime reserving x18",
+        ));
+    }
     // A canary's failure branch names `__stack_chk_fail`, which only the
     // relocatable writer records a relocation for. Every path the driver
     // takes compiles to relocatable objects and links them; the single-TU
@@ -1407,7 +1449,7 @@ pub(crate) fn reloc_callee_ctx(
 /// `relocs` without the slots naming a C-library function the loader
 /// binds, and those slots' import bindings, so every slot naming one holds
 /// the import's own address (C99 6.5.9p6).
-pub(crate) fn split_import_slots(
+pub fn split_import_slots(
     program: &Program,
     imports: &ResolvedImports,
     relocs: &[crate::badc_codegen::program::CodeReloc],
@@ -1445,7 +1487,7 @@ pub(crate) fn split_import_slots(
 /// function alias of this unit resolves; see
 /// [`ssa::shadow::alias_import_bindings`]. Final-image outputs only --
 /// a relocatable object emits the by-name relocation instead.
-pub(crate) fn bind_code_reloc_aliases(
+pub fn bind_code_reloc_aliases(
     program: &Program,
     code_relocs: &mut [crate::badc_codegen::program::CodeReloc],
 ) {
@@ -1464,7 +1506,7 @@ pub(crate) fn bind_code_reloc_aliases(
 /// link does (C99 6.7.8p4): to the definition `defs` holds, else to what
 /// `import` binds; an undefined weak name holds 0 plus the offset under
 /// `weak_is_zero`, and is undefined otherwise (ld64).
-pub(crate) fn bind_named_slots(
+pub fn bind_named_slots(
     program: &Program,
     build: &mut Build,
     defs: &UnitDefs,
@@ -2162,7 +2204,7 @@ mod abi_plan_tests {
 
 /// `len` zero bytes, their pages untouched, or `None` where the allocation
 /// fails: `vec![0; len]` ends the process there.
-pub(crate) fn zeroed_bytes(len: usize) -> Option<alloc::vec::Vec<u8>> {
+pub fn zeroed_bytes(len: usize) -> Option<alloc::vec::Vec<u8>> {
     if len == 0 {
         return Some(alloc::vec::Vec::new());
     }
@@ -2184,8 +2226,8 @@ pub(crate) fn zeroed_bytes(len: usize) -> Option<alloc::vec::Vec<u8>> {
 ///
 /// Picked well above `STACK_BASE` (0x1000_0000) so a runaway data segment
 /// can't accidentally collide with code addresses.
-pub(crate) const CODE_BASE: usize = 0x2000_0000;
+pub const CODE_BASE: usize = 0x2000_0000;
 
 /// The bytes above [`CODE_BASE`] that code addresses take; no data object,
 /// heap block included, lies in them.
-pub(crate) const CODE_WINDOW: usize = 1 << 20;
+pub const CODE_WINDOW: usize = 1 << 20;

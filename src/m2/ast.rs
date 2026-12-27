@@ -340,6 +340,8 @@ pub enum FieldList {
     Fixed {
         names: Vec<Ident>,
         ty: TypeId,
+        /// A gm2 unused pragma applies to every name in the list.
+        unused: bool,
         span: Span,
     },
     Variant {
@@ -480,6 +482,11 @@ pub enum ExprKind {
     },
     /// The decimal spelling is kept until the dialect and target are known.
     Real(String),
+    /// GNU Modula-2's constant for a target floating-point property.
+    RealProperty {
+        ty: QualIdent,
+        property: Ident,
+    },
     Char(u32),
     /// The bytes between the quotes.
     String {

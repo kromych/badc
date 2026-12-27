@@ -1904,7 +1904,7 @@ fn write_et_rel(
     file[62..64].copy_from_slice(&e_shstrndx.to_le_bytes());
 
     if let Some(off) = build_id_desc_off {
-        let digest = build_id.digest(&file);
+        let digest = crate::badc_backend::object::build_id_digest(build_id, &file);
         file[off..off + digest.len()].copy_from_slice(&digest);
     }
     Ok(file)

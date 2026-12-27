@@ -32,6 +32,19 @@ with `CompileOptions`. From a `Program`:
   step budget per resume, the call stack, and each frame's parameters,
   locals, and globals.
 
+With the `assembler` feature, `assemble` reads a standalone assembly unit
+and returns a `Program` for the object writer. For a preprocessed `.S` file,
+pass the expanded text with its line markers so diagnostics point back to
+the original source.
+
+```rust
+use badc::{AssemblerOptions, Target, assemble};
+
+let mut options = AssemblerOptions::new(Target::LinuxX64);
+options.source_label = "answer.s".into();
+let program = assemble(".text\n.globl answer\nanswer:\nmovl $42, %eax\nret\n", options)?;
+```
+
 `CompileOptions::with_static_storage_limit` refuses a definition that takes
 the unit's static storage past a byte count, and
 `CompileOptions::with_macro_expansion_limit` replaces the 2^24 tokens a
@@ -61,7 +74,7 @@ features; `examples/emit_image.rs` writes an executable for any target.
 | `target-aarch64`, `target-x86_64` | the backend of an architecture other than the host's, which is always built; without it a lowering for that architecture fails |
 | `target-wasm` | the [WebAssembly backend](native-compilation.md#webassembly-and-wasi) for `Target::Wasm32`, `Target::Wasm64`, `Target::Wasm32Wasi`, and `Target::Wasm64Wasi` |
 | `inline-asm` | `asm` statements; without it the compiler refuses one |
-| `assembler` | file-scope `asm`, with the GNU as directives, sections and macros; requires `inline-asm`; without it the compiler refuses file-scope `asm` |
+| `assembler` | Standalone assembly and file-scope `asm` with GNU as directives, sections and macros. Requires `inline-asm`. |
 | `native-emit` | `emit_native` and the Mach-O, ELF, PE, and (with `target-wasm`) WebAssembly writers. Requires `std`. A call to a C library function binds through the bundled header that declares it (`headers`), or, with `linker`, by its name |
 | `listing` | assembly listings and, with `target-wasm`, WebAssembly text (WAT). Requires `native-emit` |
 | `debuginfo` | the DWARF and PDB writers `NativeOptions::debug_info` runs; requires `native-emit`; without it a lowering that asks for them fails |

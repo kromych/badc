@@ -10,7 +10,7 @@ use crate::badc_codegen::passes::value_range::Range;
 /// Per pass, the body state and the parameter ranges at which it last
 /// changed nothing.
 #[derive(Clone, Default)]
-pub(crate) struct Settled(Vec<(&'static str, BodyKey, Vec<Range>)>);
+pub struct Settled(Vec<(&'static str, BodyKey, Vec<Range>)>);
 
 impl Settled {
     pub(crate) fn holds(&self, pass: &'static str, key: BodyKey, params: &[Range]) -> bool {

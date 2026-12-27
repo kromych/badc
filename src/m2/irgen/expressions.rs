@@ -1,10 +1,11 @@
 //! Address calculation and expression lowering.
 
+use super::super::types::PackedField;
 use super::{
     BinOp, F128, FuncIrGen, IntWidth, LoadKind, LocalStorage, M2TypeId, M2TypeKind, ModuleIrGen,
-    OpenArraySource, OpenDimLen, ParamStorage, RealWidth, StoreKind, TypedBinaryOp, TypedExpr,
-    TypedExprKind, TypedLValue, TypedLValueKind, TypedSetElem, TypedUnaryOp, UpvalueTarget,
-    ValueId, load_kind_for, store_kind_for,
+    OpenArraySource, OpenDimLen, ParamStorage, StoreKind, TypedBinaryOp, TypedExpr, TypedExprKind,
+    TypedLValue, TypedLValueKind, TypedSetElem, TypedUnaryOp, UpvalueTarget, ValueId,
+    load_kind_for, store_kind_for,
 };
 
 impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
@@ -101,7 +102,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 }
                 LocalStorage::Aggregate(_) => unreachable!(),
             },
-            TypedLValueKind::Field { base, offset } => {
+            TypedLValueKind::Field { base, offset, .. } => {
                 let base_addr = self.emit_lvalue_addr(base);
                 if *offset == 0 {
                     base_addr
@@ -162,7 +163,46 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
         }
     }
 
+    pub(super) fn load_packed(&mut self, addr: ValueId, field: PackedField) -> ValueId {
+        let mut value = self.b.imm(0);
+        for (byte, shift, to, mask) in field.chunks() {
+            let at = self.b.binop_imm(BinOp::Add, addr, byte.into());
+            let part = self.b.load(at, LoadKind::U8);
+            let part = self.b.binop_imm(BinOp::Shru, part, shift.into());
+            let part = self.b.binop_imm(BinOp::And, part, mask.into());
+            let part = self.b.binop_imm(BinOp::Shl, part, to.into());
+            value = self.b.binop(BinOp::Or, value, part);
+        }
+        if field.signed && field.width < 64 {
+            let extend = 64 - i64::from(field.width);
+            value = self.b.binop_imm(BinOp::Shl, value, extend);
+            value = self.b.binop_imm(BinOp::Shr, value, extend);
+        }
+        value
+    }
+
+    pub(super) fn store_packed(&mut self, addr: ValueId, field: PackedField, value: ValueId) {
+        for (byte, shift, from, mask) in field.chunks() {
+            let at = self.b.binop_imm(BinOp::Add, addr, byte.into());
+            let part = self.b.binop_imm(BinOp::Shru, value, from.into());
+            let part = self.b.binop_imm(BinOp::And, part, mask.into());
+            let mut part = self.b.binop_imm(BinOp::Shl, part, shift.into());
+            if mask != u8::MAX {
+                let old = self.b.load(at, LoadKind::U8);
+                let kept = self
+                    .b
+                    .binop_imm(BinOp::And, old, i64::from(!(mask << shift)));
+                part = self.b.binop(BinOp::Or, kept, part);
+            }
+            self.b.store(at, part, StoreKind::I8);
+        }
+    }
+
     pub(super) fn load_lvalue_scalar(&mut self, lv: &TypedLValue) -> ValueId {
+        if let Some(field) = lv.packed() {
+            let addr = self.emit_lvalue_addr(lv);
+            return self.load_packed(addr, field);
+        }
         let lk = load_kind_for(self.types(), lv.ty);
         match &lv.kind {
             TypedLValueKind::Local(lid) => {
@@ -182,6 +222,10 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
     }
 
     pub(super) fn store_lvalue_scalar(&mut self, lv: &TypedLValue, mut val: ValueId) {
+        if let Some(field) = lv.packed() {
+            let addr = self.emit_lvalue_addr(lv);
+            return self.store_packed(addr, field, val);
+        }
         let sk = store_kind_for(self.types(), lv.ty);
         if matches!(sk, StoreKind::F32) && !self.b.is_f32(val) {
             val = self.b.fp_narrow_to_f32(val);
@@ -366,9 +410,8 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                     }
                     TypedUnaryOp::SetComplement => {
                         let inv = self.b.binop_imm(BinOp::Xor, v, -1);
-                        if let Some((lo, hi, 1)) = self.types().set_info(expr.ty)
-                            && (hi - lo + 1) < 64
-                        {
+                        let (lo, hi, _) = self.set_layout(expr.ty);
+                        if hi - lo + 1 < 64 {
                             let mask = ((1u64 << ((hi - lo + 1) as u32)) - 1) as i64;
                             self.b.binop_imm(BinOp::And, inv, mask)
                         } else {
@@ -585,6 +628,26 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
         }
     }
 
+    /// A truncating quotient exceeds the floor by one exactly when
+    /// its remainder is nonzero and has the opposite sign to the divisor.
+    fn floor_adjustment(&mut self, remainder: ValueId, divisor: ValueId) -> ValueId {
+        let nonzero = self.b.binop_imm(BinOp::Ne, remainder, 0);
+        let signs = self.b.binop(BinOp::Xor, remainder, divisor);
+        let opposite = self.b.binop_imm(BinOp::Lt, signs, 0);
+        self.b.binop(BinOp::And, nonzero, opposite)
+    }
+
+    fn signed_remainder(&mut self, dividend: ValueId, divisor: ValueId, floor: bool) -> ValueId {
+        let remainder = self.b.binop(BinOp::Mod, dividend, divisor);
+        if !floor {
+            return remainder;
+        }
+        let adjust = self.floor_adjustment(remainder, divisor);
+        let mask = self.b.neg(adjust);
+        let addend = self.b.binop(BinOp::And, divisor, mask);
+        self.b.binop(BinOp::Add, remainder, addend)
+    }
+
     fn emit_binary(
         &mut self,
         op: TypedBinaryOp,
@@ -634,7 +697,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 let r = self.b.binop(BinOp::Xor, lv, rv);
                 self.renormalize(r, res_ty)
             }
-            TypedBinaryOp::IntDivFloor => {
+            TypedBinaryOp::IntDivFloor | TypedBinaryOp::IntDivTrunc => {
                 if self.module.runtime_checks {
                     let nz = self.b.binop_imm(BinOp::Ne, rv, 0);
                     self.emit_guard(nz, 6, "integer division by zero");
@@ -648,35 +711,28 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                     }
                 }
                 let q = self.b.binop(BinOp::Div, lv, rv);
-                let r = self.b.binop(BinOp::Mod, lv, rv);
-                let r_nz = self.b.binop_imm(BinOp::Ne, r, 0);
-                let xr = self.b.binop(BinOp::Xor, r, rv);
-                let diff_sign = self.b.binop_imm(BinOp::Lt, xr, 0);
-                let adj = self.b.binop(BinOp::And, r_nz, diff_sign);
-                let res = self.b.binop(BinOp::Sub, q, adj);
-                self.renormalize(res, res_ty)
+                if matches!(op, TypedBinaryOp::IntDivFloor) {
+                    let r = self.b.binop(BinOp::Mod, lv, rv);
+                    let adjust = self.floor_adjustment(r, rv);
+                    let q = self.b.binop(BinOp::Sub, q, adjust);
+                    self.renormalize(q, res_ty)
+                } else {
+                    self.renormalize(q, res_ty)
+                }
             }
-            TypedBinaryOp::IntDivTrunc => {
+            TypedBinaryOp::IntModFloor | TypedBinaryOp::IntRem => {
+                let floor = matches!(op, TypedBinaryOp::IntModFloor);
                 if self.module.runtime_checks {
                     let nz = self.b.binop_imm(BinOp::Ne, rv, 0);
-                    self.emit_guard(nz, 6, "integer division by zero");
-                    if let Some((width, true)) = self.int_kind(res_ty) {
-                        let (min, _, _) = Self::int_min_max(width, true);
-                        let is_min = self.b.binop_imm(BinOp::Eq, lv, min);
-                        let is_neg1 = self.b.binop_imm(BinOp::Eq, rv, -1);
-                        let ovf = self.b.binop(BinOp::And, is_min, is_neg1);
-                        let ok = self.b.binop_imm(BinOp::Eq, ovf, 0);
-                        self.emit_guard(ok, 5, "integer division overflow");
-                    }
+                    let msg = if floor {
+                        "integer modulo by zero"
+                    } else {
+                        "integer remainder by zero"
+                    };
+                    self.emit_guard(nz, 6, msg);
                 }
-                let q = self.b.binop(BinOp::Div, lv, rv);
-                self.renormalize(q, res_ty)
-            }
-            TypedBinaryOp::IntModFloor => {
-                if self.module.runtime_checks {
-                    let nz = self.b.binop_imm(BinOp::Ne, rv, 0);
-                    self.emit_guard(nz, 6, "integer modulo by zero");
-                }
+                // A native signed divide may trap on MIN(LONGINT) / -1.
+                // Both remainders are zero for every dividend in this case.
                 if self.int_kind(res_ty) == Some((IntWidth::I64, true)) {
                     let res_slot = self.b.alloc_synthetic_local();
                     let zero = self.b.imm(0);
@@ -686,52 +742,14 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                     let merge = self.b.new_block();
                     self.b.branch_nonzero(is_neg1, merge, do_blk);
                     self.b.switch_to(do_blk);
-                    let r = self.b.binop(BinOp::Mod, lv, rv);
-                    let r_nz = self.b.binop_imm(BinOp::Ne, r, 0);
-                    let xr = self.b.binop(BinOp::Xor, r, rv);
-                    let diff_sign = self.b.binop_imm(BinOp::Lt, xr, 0);
-                    let adj = self.b.binop(BinOp::And, r_nz, diff_sign);
-                    let mask = self.b.neg(adj);
-                    let add_b = self.b.binop(BinOp::And, rv, mask);
-                    let res = self.b.binop(BinOp::Add, r, add_b);
+                    let res = self.signed_remainder(lv, rv, floor);
                     self.b.store_local(res_slot, res, StoreKind::I64);
                     self.b.jmp(merge);
                     self.b.switch_to(merge);
                     self.b.load_local(res_slot, LoadKind::I64)
                 } else {
-                    let r = self.b.binop(BinOp::Mod, lv, rv);
-                    let r_nz = self.b.binop_imm(BinOp::Ne, r, 0);
-                    let xr = self.b.binop(BinOp::Xor, r, rv);
-                    let diff_sign = self.b.binop_imm(BinOp::Lt, xr, 0);
-                    let adj = self.b.binop(BinOp::And, r_nz, diff_sign);
-                    let mask = self.b.neg(adj);
-                    let add_b = self.b.binop(BinOp::And, rv, mask);
-                    let res = self.b.binop(BinOp::Add, r, add_b);
+                    let res = self.signed_remainder(lv, rv, floor);
                     self.renormalize(res, res_ty)
-                }
-            }
-            TypedBinaryOp::IntRem => {
-                if self.module.runtime_checks {
-                    let nz = self.b.binop_imm(BinOp::Ne, rv, 0);
-                    self.emit_guard(nz, 6, "integer remainder by zero");
-                }
-                if self.int_kind(res_ty) == Some((IntWidth::I64, true)) {
-                    let res_slot = self.b.alloc_synthetic_local();
-                    let zero = self.b.imm(0);
-                    self.b.store_local(res_slot, zero, StoreKind::I64);
-                    let is_neg1 = self.b.binop_imm(BinOp::Eq, rv, -1);
-                    let do_blk = self.b.new_block();
-                    let merge = self.b.new_block();
-                    self.b.branch_nonzero(is_neg1, merge, do_blk);
-                    self.b.switch_to(do_blk);
-                    let r = self.b.binop(BinOp::Mod, lv, rv);
-                    self.b.store_local(res_slot, r, StoreKind::I64);
-                    self.b.jmp(merge);
-                    self.b.switch_to(merge);
-                    self.b.load_local(res_slot, LoadKind::I64)
-                } else {
-                    let r = self.b.binop(BinOp::Mod, lv, rv);
-                    self.renormalize(r, res_ty)
                 }
             }
             TypedBinaryOp::UIntDiv => {
@@ -777,76 +795,12 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
             }
             TypedBinaryOp::SetInter => self.b.binop(BinOp::And, lv, rv),
             TypedBinaryOp::SetSymDiff => self.b.binop(BinOp::Xor, lv, rv),
-            TypedBinaryOp::SetEq => {
-                if let Some((_, _, words)) = self.types().set_info(lhs.ty)
-                    && words > 1
-                {
-                    self.emit_wide_set_cmp(TypedBinaryOp::SetEq, lv, rv, words)
-                } else {
-                    self.b.binop(BinOp::Eq, lv, rv)
-                }
-            }
-            TypedBinaryOp::SetNe => {
-                if let Some((_, _, words)) = self.types().set_info(lhs.ty)
-                    && words > 1
-                {
-                    self.emit_wide_set_cmp(TypedBinaryOp::SetNe, lv, rv, words)
-                } else {
-                    self.b.binop(BinOp::Ne, lv, rv)
-                }
-            }
-            TypedBinaryOp::SetSubset => {
-                if let Some((_, _, words)) = self.types().set_info(lhs.ty)
-                    && words > 1
-                {
-                    self.emit_wide_set_cmp(TypedBinaryOp::SetSubset, lv, rv, words)
-                } else {
-                    let inv = self.b.binop_imm(BinOp::Xor, rv, -1);
-                    let rem = self.b.binop(BinOp::And, lv, inv);
-                    self.b.binop_imm(BinOp::Eq, rem, 0)
-                }
-            }
-            TypedBinaryOp::SetSuperset => {
-                if let Some((_, _, words)) = self.types().set_info(lhs.ty)
-                    && words > 1
-                {
-                    self.emit_wide_set_cmp(TypedBinaryOp::SetSuperset, lv, rv, words)
-                } else {
-                    let inv = self.b.binop_imm(BinOp::Xor, lv, -1);
-                    let rem = self.b.binop(BinOp::And, rv, inv);
-                    self.b.binop_imm(BinOp::Eq, rem, 0)
-                }
-            }
-            TypedBinaryOp::SetStrictSubset => {
-                if let Some((_, _, words)) = self.types().set_info(lhs.ty)
-                    && words > 1
-                {
-                    let sub = self.emit_wide_set_cmp(TypedBinaryOp::SetSubset, lv, rv, words);
-                    let neq = self.emit_wide_set_cmp(TypedBinaryOp::SetNe, lv, rv, words);
-                    self.b.binop(BinOp::And, sub, neq)
-                } else {
-                    let inv = self.b.binop_imm(BinOp::Xor, rv, -1);
-                    let rem = self.b.binop(BinOp::And, lv, inv);
-                    let sub = self.b.binop_imm(BinOp::Eq, rem, 0);
-                    let neq = self.b.binop(BinOp::Ne, lv, rv);
-                    self.b.binop(BinOp::And, sub, neq)
-                }
-            }
-            TypedBinaryOp::SetStrictSuperset => {
-                if let Some((_, _, words)) = self.types().set_info(lhs.ty)
-                    && words > 1
-                {
-                    let sup = self.emit_wide_set_cmp(TypedBinaryOp::SetSuperset, lv, rv, words);
-                    let neq = self.emit_wide_set_cmp(TypedBinaryOp::SetNe, lv, rv, words);
-                    self.b.binop(BinOp::And, sup, neq)
-                } else {
-                    let inv = self.b.binop_imm(BinOp::Xor, lv, -1);
-                    let rem = self.b.binop(BinOp::And, rv, inv);
-                    let sup = self.b.binop_imm(BinOp::Eq, rem, 0);
-                    let neq = self.b.binop(BinOp::Ne, lv, rv);
-                    self.b.binop(BinOp::And, sup, neq)
-                }
-            }
+            TypedBinaryOp::SetEq
+            | TypedBinaryOp::SetNe
+            | TypedBinaryOp::SetSubset
+            | TypedBinaryOp::SetSuperset
+            | TypedBinaryOp::SetStrictSubset
+            | TypedBinaryOp::SetStrictSuperset => self.emit_set_cmp(op, lv, rv, lhs.ty),
             TypedBinaryOp::SetIn { low, high } => {
                 if self.types().is_wide_set(rhs.ty) {
                     self.emit_wide_set_in(lv, rv, low, high)
@@ -863,7 +817,10 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 }
             }
             TypedBinaryOp::ComplexEq | TypedBinaryOp::ComplexNe => {
-                let rw = self.types().complex_width(lhs.ty).unwrap_or(RealWidth::F64);
+                let rw = self
+                    .types()
+                    .complex_width(lhs.ty)
+                    .expect("complex comparison requires a complex operand");
                 let (ar, ai) = self.complex_parts(rw, lv);
                 let (br, bi) = self.complex_parts(rw, rv);
                 let (cmp, combine) = if op == TypedBinaryOp::ComplexEq {
@@ -900,7 +857,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
     }
 
     fn emit_set_ctor(&mut self, low: i128, elements: &[TypedSetElem], ty: M2TypeId) -> ValueId {
-        let (slo, shi, _) = self.types().set_info(ty).unwrap_or((low, low + 63, 1));
+        let (slo, shi, _) = self.set_layout(ty);
         let max_idx = (shi - slo) as i64;
         let full_mask: i64 = if max_idx >= 63 {
             -1i64
@@ -1008,7 +965,10 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
         ty: M2TypeId,
         dst_addr: ValueId,
     ) {
-        let rw = self.types().complex_width(ty).unwrap_or(RealWidth::F64);
+        let rw = self
+            .types()
+            .complex_width(ty)
+            .expect("complex arithmetic requires a complex result");
         let laddr = self.emit_expr(lhs);
         let raddr = self.emit_expr(rhs);
         let (ar, ai) = self.complex_parts(rw, laddr);

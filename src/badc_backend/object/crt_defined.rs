@@ -55,7 +55,6 @@ mod tests {
     use crate::badc_codegen::crt_symbols::CRT_DEFINED;
     use crate::c5::compiler::{CompileOptions, Compiler};
     use alloc::collections::BTreeSet;
-    use alloc::string::String;
     use alloc::vec::Vec;
 
     const WINDOWS: [Target; 2] = [Target::WindowsX64, Target::WindowsAarch64];
@@ -119,8 +118,10 @@ mod tests {
     /// Each name the two C runtime DLLs export that a libc/lib source defines
     /// is in one list, defined as that list says: a table name as `__c5_X`
     /// with `X` weak, any other under its own name.
+    #[cfg(feature = "inline-asm")]
     #[test]
     fn each_exported_name_libc_defines_is_in_one_list() {
+        use alloc::string::String;
         let exports: BTreeSet<&str> = (include_str!("crt_exports.txt").lines())
             .filter(|l| !l.starts_with('#'))
             .collect();

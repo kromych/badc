@@ -429,6 +429,83 @@ fn select(b: &mut SsaBuilder, cond: ValueId, t: ValueId, f: ValueId) -> ValueId 
     b.binop(BinOp::Xor, f, m)
 }
 
+/// Address of a NUL-terminated decimal string in this frame for a panic.
+/// The high limb is already extended from the integer's actual width.
+pub(super) fn decimal_string(b: &mut SsaBuilder, value: &[ValueId], signed: bool) -> ValueId {
+    let n = value.len() as i64;
+    let tmp = b.alloc_synthetic_struct(8 * n, 8);
+    let magnitude = b.local_addr(tmp);
+    let zero = b.imm(0);
+    let negative = if signed {
+        let neg = b.binop_imm(BinOp::Lt, value[value.len() - 1], 0);
+        let mut abs = neg_limbs(b, value);
+        for (word, &orig) in abs.iter_mut().zip(value) {
+            *word = select(b, neg, *word, orig);
+        }
+        store_limbs(b, magnitude, &abs);
+        neg
+    } else {
+        store_limbs(b, magnitude, value);
+        zero
+    };
+
+    // At most twenty digits per limb, plus a possible sign and the NUL.
+    let buf = b.alloc_synthetic_struct(20 * n + 2, 1);
+    let start = b.local_addr(buf);
+    let end = b.binop_imm(BinOp::Add, start, 20 * n + 1);
+    b.store(end, zero, StoreKind::I8);
+    let cursor = b.alloc_synthetic_local();
+    b.store_local(cursor, end, StoreKind::I64);
+    let offset = b.alloc_synthetic_local();
+    let carry = b.alloc_synthetic_local();
+    let more = b.alloc_synthetic_local();
+    let (digit, word, emit, done) = (b.new_block(), b.new_block(), b.new_block(), b.new_block());
+    b.jmp(digit);
+    b.switch_to(digit);
+    let bytes = b.imm(8 * n);
+    b.store_local(offset, bytes, StoreKind::I64);
+    b.store_local(carry, zero, StoreKind::I64);
+    b.store_local(more, zero, StoreKind::I64);
+    b.jmp(word);
+
+    // Divide in place by ten, highest 32-bit word first. The remainder
+    // carried into each step is at most nine, so the dividend fits in u64.
+    b.switch_to(word);
+    let i = b.load_local(offset, LoadKind::I64);
+    let i = b.binop_imm(BinOp::Sub, i, 4);
+    let ptr = b.binop(BinOp::Add, magnitude, i);
+    let lo = b.load(ptr, LoadKind::U32);
+    let rem = b.load_local(carry, LoadKind::I64);
+    let hi = b.binop_imm(BinOp::Shl, rem, 32);
+    let x = b.binop(BinOp::Or, hi, lo);
+    let q = b.binop_imm(BinOp::Divu, x, 10);
+    let r = b.binop_imm(BinOp::Modu, x, 10);
+    b.store(ptr, q, StoreKind::I32);
+    let any = b.load_local(more, LoadKind::I64);
+    let any = b.binop(BinOp::Or, any, q);
+    b.store_local(more, any, StoreKind::I64);
+    b.store_local(carry, r, StoreKind::I64);
+    b.store_local(offset, i, StoreKind::I64);
+    b.branch_nonzero(i, word, emit);
+
+    b.switch_to(emit);
+    let p = b.load_local(cursor, LoadKind::I64);
+    let p = b.binop_imm(BinOp::Sub, p, 1);
+    let ascii = b.binop_imm(BinOp::Add, r, i64::from(b'0'));
+    b.store(p, ascii, StoreKind::I8);
+    b.store_local(cursor, p, StoreKind::I64);
+    b.branch_nonzero(any, digit, done);
+    b.switch_to(done);
+    if signed {
+        let sign = b.binop_imm(BinOp::Sub, p, 1);
+        let dash = b.imm(i64::from(b'-'));
+        b.store(sign, dash, StoreKind::I8);
+        b.binop(BinOp::Sub, p, negative)
+    } else {
+        p
+    }
+}
+
 /// Unsigned division or remainder of `num` by `den` by restoring binary
 /// long division over all the bits of the limbs.
 pub(crate) fn udivmod_limbs(

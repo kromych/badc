@@ -2469,6 +2469,7 @@ mod tests {
     /// `-g` on an ELFCLASS32 unit: the DWARF an i386 object carries is
     /// 4-byte-address DWARF, and its relocations are `R_386_32` in
     /// `SHT_REL` records like every other relocation in the object.
+    #[cfg(feature = "debuginfo")]
     #[test]
     fn elf32_debug_info_is_i386_dwarf() {
         let mut build = empty_build_for(Machine::X86_64);
@@ -2507,6 +2508,7 @@ mod tests {
 
     /// The driver's `-m16 -g -c <unit>.s` end to end: assemble a real unit
     /// and write it as an i386 object.
+    #[cfg(all(feature = "assembler", feature = "debuginfo", badc_x86_64))]
     #[test]
     fn elf32_assembled_unit_with_debug_info_writes() {
         use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
@@ -2558,15 +2560,25 @@ mod tests {
     /// `-g`.
     #[test]
     fn an_object_names_each_section_once_and_carries_dwarf_only_under_g() {
+        use crate::badc_codegen::test_targets::native_target_enabled;
         use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
+        #[cfg(feature = "assembler")]
         const ASM: &str = "\t.text\n\t.globl f\nf:\n\t.byte 0\n\
                            \t.data\n\t.globl d\nd:\n\t.long 1\n\
                            \t.section .rodata\nr:\n\t.long 2\n\
                            \t.bss\nb:\n\t.zero 4\n";
         const C: &str = "int g = 3; int f(void) { return g; }";
         for target in [Target::LinuxX64, Target::LinuxAarch64] {
-            for debug in [false, true] {
+            if !native_target_enabled(target) {
+                continue;
+            }
+            for debug in [
+                false,
+                #[cfg(feature = "debuginfo")]
+                true,
+            ] {
                 for (label, program) in [
+                    #[cfg(feature = "assembler")]
                     (
                         "asm",
                         Compiler::assemble(
@@ -2618,6 +2630,7 @@ mod tests {
     }
 
     /// `(offset, size)` of each named section of an ELFCLASS32 object.
+    #[cfg(feature = "debuginfo")]
     fn elf32_sections(
         bytes: &[u8],
     ) -> alloc::collections::BTreeMap<alloc::string::String, (usize, usize)> {

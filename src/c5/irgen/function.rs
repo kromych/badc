@@ -29,7 +29,16 @@ pub(crate) fn walk_function(
     (x86, no_fp_regs, wasm_simd128): (crate::badc_codegen::X86Features, bool, bool),
 ) -> Result<(FunctionSsa, alloc::vec::Vec<FunctionSsa>), WalkError> {
     let ast = &fun.ast;
-    let mut b = SsaBuilder::new(fun.ent_pc, fun.n_params, fun.is_variadic);
+    // C99 6.8: the frame holds the declared locals, alloca and VLA
+    // storage being carved from the stack at runtime. With alloca the
+    // parser's Ent patch appends one reserved slot.
+    let effective_locals = if fun.alloca_top_slot > 0 {
+        fun.alloca_top_slot
+    } else {
+        fun.n_locals
+    };
+    let mut b =
+        SsaBuilder::with_movable_slots(fun.ent_pc, fun.n_params, fun.is_variadic, effective_locals);
     b.set_conv(fun.conv);
     b.set_end_pc(fun.end_pc);
     b.set_ssp(fun.ssp);
@@ -41,15 +50,6 @@ pub(crate) fn walk_function(
     for &(slot, align, size) in &fun.over_aligned_slots {
         b.add_region_member(slot, align, size);
     }
-    // C99 6.8: the frame holds the declared locals, alloca and VLA
-    // storage being carved from the stack at runtime. With alloca the
-    // parser's Ent patch appends one reserved slot.
-    let effective_locals = if fun.alloca_top_slot > 0 {
-        fun.alloca_top_slot
-    } else {
-        fun.n_locals
-    };
-    b.set_locals(effective_locals);
     // A non-zero `alloca_top_slot` marks the function dynamic-sp for the
     // codegen: spill slots move to fp-based addressing and the epilogue
     // re-establishes sp.

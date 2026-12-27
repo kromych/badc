@@ -462,6 +462,7 @@ impl Analyzer {
                         cenv,
                         ctenv,
                         docs: (**docs).clone(),
+                        module_unit_idx: Some(uidx),
                         call_span: span,
                         call_unit_idx: saved_unit,
                     });
@@ -652,6 +653,7 @@ impl Analyzer {
                     cenv: new_const_env.clone(),
                     ctenv: new_const_types.clone(),
                     docs: *docs,
+                    module_unit_idx: None,
                     call_span: span,
                     call_unit_idx: saved_unit,
                 });

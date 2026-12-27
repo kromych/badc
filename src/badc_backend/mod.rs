@@ -2,39 +2,37 @@
 //! The runtime provider supplies the programs and library bindings used
 //! for on-demand linking.
 
-#[cfg(any(
-    feature = "modula2",
-    feature = "hare",
-    feature = "c3",
-    feature = "zig",
-    feature = "fortran"
-))]
-pub(crate) mod debug_info;
-pub(crate) mod host;
-pub(crate) mod jit;
-pub(crate) mod joined;
+pub mod debug_info;
+pub mod host;
+pub mod jit;
+pub mod joined;
 #[cfg(feature = "linker")]
-pub(crate) mod linker;
-pub mod lz;
-pub(crate) mod object;
+pub mod linker;
+pub mod object;
 #[cfg(feature = "std")]
-pub(crate) mod output_file;
-pub(crate) mod vm;
+pub mod output_file;
+pub mod vm;
 
-#[cfg(feature = "std")]
+/// The sources the caller chooses for a run. Another consumer can enable
+/// this crate's linker without enabling the calling driver's runtime.
+#[cfg(feature = "linker")]
+pub type RunSources<'a> = Option<&'a dyn linker::on_demand::RuntimeSources>;
+#[cfg(not(feature = "linker"))]
+pub type RunSources<'a> = Option<&'a core::convert::Infallible>;
+
+#[cfg(any(feature = "std", test))]
 pub use host::StdHost;
 pub use host::{FileStat, Host, HostCall, OpenHow, Overwrite, StatOf};
-#[cfg(all(test, windows))]
+#[cfg(all(test, feature = "std", feature = "headers"))]
+pub(crate) use jit::DATA_AT;
+#[cfg(all(test, feature = "std"))]
+pub(crate) use jit::FAIL_ONCE_PLACED;
+#[cfg(all(test, feature = "std", windows))]
 pub(crate) use jit::RELEASE_WAITS;
-#[cfg(test)]
-pub(crate) use jit::{DATA_AT, FAIL_ONCE_PLACED};
 pub use jit::{JitModule, JitProcess, host_environment};
 pub use object::crt_defined::program_alias as crt_program_alias;
-#[cfg(all(
-    test,
-    feature = "debuginfo",
-    any(feature = "modula2", feature = "hare")
-))]
+#[cfg(all(test, feature = "debuginfo"))]
+#[allow(unused_imports)]
 pub(crate) use object::debug_model;
 #[cfg(all(test, feature = "debuginfo"))]
 pub(crate) use object::dwarf_read::elf_debug_info;
@@ -47,8 +45,8 @@ pub use object::{NativeEmit, NativeImage};
 pub use output_file::write_output_file;
 pub use vm::{
     DebugStop, DebugVar, ExpandRef, FrameVariables, ResolvedBreakpoint, SourceLoc, StackFrameInfo,
-    StepMode, StopReason, Trace, Vm, VmDebugger, VmMemory, VmSession, VmStep, vm_arg_f32,
-    vm_arg_f64, vm_ret_f32, vm_ret_f64,
+    StepMode, StopReason, Trace, VmMemory, VmSession, VmStep, vm_arg_f32, vm_arg_f64, vm_ret_f32,
+    vm_ret_f64,
 };
 
 #[cfg(all(feature = "linker", feature = "std"))]
@@ -57,11 +55,11 @@ pub use linker::{
     LdsOptions, LdsResult, LinkOptions, LinkerScript, MergedNative, MergedSymbol, NativeMachine,
     NativeObject, NativeReloc, NativeSymSection, NativeSymbol, OrphanHandling, PendingImportReloc,
     PltTrampoline, Preemption, RelinkOptions, SectionContribution, SectionMap, SharedInput,
-    SharedLibrary, TargetCLibrary, ZKeyword, ZKeywords, ZSupport, c_library_part, copy_candidates,
-    delay_load_root, detect_binary_format, emit_aarch64_plt, emit_plt_for, emit_x86_64_plt,
-    import_libraries, is_arm64x_native_member, is_coff_import_member, is_coff_object,
-    is_elf_object, is_mach_o_dylib, is_mach_o_fat, is_mach_o_object, is_native_object, is_pe_dll,
-    is_tbd, link_native_objects, link_native_objects_with, link_native_objects_with_options,
+    SharedLibrary, ZKeyword, ZKeywords, ZSupport, c_library_part, copy_candidates, delay_load_root,
+    detect_binary_format, emit_aarch64_plt, emit_plt_for, emit_x86_64_plt, import_libraries,
+    is_arm64x_native_member, is_coff_import_member, is_coff_object, is_elf_object, is_mach_o_dylib,
+    is_mach_o_fat, is_mach_o_object, is_native_object, is_pe_dll, is_tbd, link_native_objects,
+    link_native_objects_with, link_native_objects_with_options,
     link_native_objects_with_shared_libs, link_relocatable, link_resolves_symbol, link_with_script,
     mach_o_archive_symbols, mach_o_fat_slice, map_concurrently, module_definition, parse_et_rel,
     parse_import_member, parse_lds_object, parse_linker_script, parse_mach_o_dylib,

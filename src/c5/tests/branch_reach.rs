@@ -149,9 +149,10 @@ fn far_sources() -> [(&'static str, String, bool); 5] {
 /// decides the direction (a rotated loop tests at its bottom), so the
 /// direction is checked at `-O0` only.
 #[test]
+#[cfg(feature = "inline-asm")]
 fn far_conditional_branch_is_the_inverted_test_over_b() {
     let mut forms = alloc::collections::BTreeSet::new();
-    for optimize in [false, true] {
+    for &optimize in super::optimization_levels() {
         for (name, src, forward) in far_sources() {
             let ws = words(&src, name, optimize);
             assert!(
@@ -177,6 +178,7 @@ fn far_conditional_branch_is_the_inverted_test_over_b() {
 /// body to that return, the function's last instruction here; with the hole
 /// in the body it is the inverted test over a `B`.
 #[test]
+#[cfg(all(feature = "inline-asm", feature = "optimizer"))]
 fn far_early_return_is_the_inverted_test_over_b() {
     let src = format!(
         "long g(long);\nlong far_early(long n) {{ if (n < 2) return n; {HOLE} return g(n) + 1; }}"
@@ -204,6 +206,7 @@ fn far_early_return_is_the_inverted_test_over_b() {
 /// over a hole past that is the inverted test over a `B`; over a short
 /// one it stays one instruction. Either way it tests bit 2.
 #[test]
+#[cfg(feature = "inline-asm")]
 fn far_bit_test_is_the_inverted_test_over_b() {
     let src = |space: u32| {
         format!(
@@ -217,7 +220,7 @@ fn far_bit_test_is_the_inverted_test_over_b() {
             .collect()
     };
     let tested_bit = |w: u32| ((w >> 31) << 5) | ((w >> 19) & 31);
-    for optimize in [false, true] {
+    for &optimize in super::optimization_levels() {
         let ws = words(&src(0x100), "bit", optimize);
         let near = bit_tests(&ws);
         assert!(
@@ -258,6 +261,7 @@ fn cascade_src(name: &str, pad: i64) -> String {
 /// after it sees that. The header's branch is sized to reach exactly the
 /// last displacement its field encodes while the `if`'s branch is short.
 #[test]
+#[cfg(feature = "inline-asm")]
 fn growth_that_puts_another_branch_out_of_reach_is_followed() {
     const PROBE_PAD: i64 = 0x40;
     let ws = words(&cascade_src("casc", PROBE_PAD), "casc", false);
@@ -306,6 +310,7 @@ fn growth_that_puts_another_branch_out_of_reach_is_followed() {
 /// keeps the reach of the instruction the template wrote: `cbnz` fails as
 /// it does under an assembler, `b` reaches.
 #[test]
+#[cfg(feature = "inline-asm")]
 fn template_branch_keeps_its_own_reach() {
     let src = |insn: &str| {
         format!(
@@ -318,7 +323,7 @@ fn template_branch_keeps_its_own_reach() {
              return s;\n}}\n"
         )
     };
-    for optimize in [false, true] {
+    for &optimize in super::optimization_levels() {
         let err = try_object(&src("cbnz x0,"), optimize).expect_err("cbnz over 1 MiB");
         assert!(
             err.contains("aarch64 inline asm: branch target out of range"),
@@ -333,6 +338,7 @@ fn template_branch_keeps_its_own_reach() {
 /// template four bytes later; the label's block opens with a `b` over a
 /// page, which no other instruction of the function is.
 #[test]
+#[cfg(feature = "inline-asm")]
 fn template_branch_follows_the_emitted_layout() {
     let src = format!(
         "int near_goto(int n) {{\n\
@@ -385,6 +391,7 @@ fn generated_loop_body_over_the_reach_compiles() {
 /// A function emitted more than once leaves one copy of its rows behind:
 /// the line rows and the data runs of the text stream stay ascending.
 #[test]
+#[cfg(feature = "inline-asm")]
 fn reemission_leaves_no_rows_of_the_discarded_pass() {
     use crate::badc_codegen::{LowerMode, ResolvedImports, aarch64};
     use crate::{CompileOptions, Compiler, NativeOptions};
@@ -429,6 +436,7 @@ fn reemission_leaves_no_rows_of_the_discarded_pass() {
 /// The far forms run: each function iterates or branches across its hole.
 #[cfg(all(target_arch = "aarch64", any(target_os = "linux", target_os = "macos")))]
 #[test]
+#[cfg(feature = "inline-asm")]
 fn far_branches_run_under_the_jit() {
     use crate::{Compiler, NativeOptions, jit_run_with_options};
     let mut src = String::new();
@@ -456,7 +464,7 @@ fn far_branches_run_under_the_jit() {
         ));
     }
     src.push_str("return 42;\n}\n");
-    for optimize in [false, true] {
+    for &optimize in super::optimization_levels() {
         let program = Compiler::new(super::with_prelude(&src))
             .compile()
             .expect("compile");

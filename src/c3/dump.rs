@@ -218,7 +218,7 @@ fn fmt_type(ty: &TypeExpr) -> String {
         TypeExprKind::FnPtr { ret, .. } => format!("fn {}(...)", fmt_type(ret)),
         TypeExprKind::Typeof(_) => String::from("$Typeof(...)"),
         TypeExprKind::CtTypefrom(_) => String::from("$Typefrom(...)"),
-        TypeExprKind::TypeAssoc { ty, prop } => format!("{}::{prop}", fmt_type(ty)),
+        TypeExprKind::TypeAssoc { ty, prop, .. } => format!("{}::{prop}", fmt_type(ty)),
         TypeExprKind::Simd(inner) => format!("{} @simd", fmt_type(inner)),
     }
 }

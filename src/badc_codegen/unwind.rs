@@ -18,7 +18,7 @@ use super::*;
 /// byte just past its instruction, which the unwind codes use as their
 /// `CodeOffset` (the offset of the next instruction).
 #[derive(Debug, Clone, Default)]
-pub(crate) struct FnUnwind {
+pub struct FnUnwind {
     /// Byte offset of the function's first instruction in `text`.
     pub begin: u32,
     /// Byte offset one past the function's last instruction in
@@ -41,7 +41,7 @@ impl FnUnwind {
     /// For a frame with no pointer, rsp's distance below where `push rbp`
     /// would have put rbp once the prologue is done: what the steps move
     /// rsp, less those 8 bytes. `None` for a frame that sets rbp.
-    pub(crate) fn sp_frame_base(&self) -> Option<i64> {
+    pub fn sp_frame_base(&self) -> Option<i64> {
         let mut moved = 0i64;
         for &(_, step) in &self.steps {
             match step {
@@ -59,7 +59,7 @@ impl FnUnwind {
 /// when `xmm`, `below_fp` bytes below rbp, stored by the instruction ending
 /// at `at` bytes from [`FnUnwind::begin`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct X64Save {
+pub struct X64Save {
     pub at: u32,
     pub reg: u8,
     pub xmm: bool,
@@ -70,13 +70,13 @@ pub(crate) struct X64Save {
 /// drops the frame, at the offset past it from [`FnUnwind::begin`], and the
 /// offset past its `ret` or jump.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct X64Exit {
+pub struct X64Exit {
     pub steps: Vec<(u32, X64ExitStep)>,
     pub end: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum X64ExitStep {
+pub enum X64ExitStep {
     /// `pop r`; `pop rbp` drops the frame as `leave` does.
     Pop(u8),
     /// `leave`.
@@ -89,7 +89,7 @@ pub(crate) enum X64ExitStep {
 
 /// One x86_64 prologue instruction an unwinder replays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PrologueStep {
+pub enum PrologueStep {
     /// `push r`, r a register number.
     Push(u8),
     /// A single `sub rsp, n`.
@@ -105,7 +105,7 @@ pub(crate) enum PrologueStep {
 /// or from the frame path's start where an [`EarlyReturn`] precedes it,
 /// its exits, and the callee saves past the steps.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct A64Unwind {
+pub struct A64Unwind {
     pub begin: u32,
     pub end: u32,
     pub steps: Vec<A64Step>,
@@ -117,7 +117,7 @@ pub(crate) struct A64Unwind {
 impl A64Unwind {
     /// SP-relative byte offset of the virtual frame base in a pointerless
     /// AArch64 frame (`sp + moved`); `None` when the prologue sets `x29`.
-    pub(crate) fn sp_frame_base(&self) -> Option<i64> {
+    pub fn sp_frame_base(&self) -> Option<i64> {
         let mut moved = 0i64;
         for &step in &self.steps {
             match step {
@@ -128,6 +128,7 @@ impl A64Unwind {
                 A64Step::SetFp | A64Step::AddFp(_) | A64Step::SaveFpLrX(_) => return None,
                 A64Step::Nop
                 | A64Step::PacSignLr
+                | A64Step::ShadowLr
                 | A64Step::SaveReg { pre: false, .. }
                 | A64Step::SaveFpLr(_) => {}
             }
@@ -141,7 +142,7 @@ impl A64Unwind {
 /// `below_fp` bytes below x29, stored by the instruction ending at `at`
 /// bytes from [`A64Unwind::begin`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct A64Save {
+pub struct A64Save {
     pub at: u32,
     pub fp: bool,
     pub reg: u8,
@@ -152,7 +153,7 @@ pub(crate) struct A64Save {
 /// An arm64 epilogue: the offset of its first instruction from
 /// [`A64Unwind::begin`] and one step per instruction before its `ret`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct A64Exit {
+pub struct A64Exit {
     pub at: u32,
     pub steps: Vec<A64Step>,
 }
@@ -162,12 +163,14 @@ pub(crate) struct A64Exit {
 /// handling"): each takes one unwind code. The epilogue's forms follow the
 /// prologue's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum A64Step {
+pub enum A64Step {
     /// `bti c`, `nop`, an argument register's store into its home, or an
     /// epilogue instruction leaving sp, x29 and the saved registers alone.
     Nop,
     /// `paciasp`; `autiasp`.
     PacSignLr,
+    /// Push lr via x18 on entry, pop on exit (Linux AArch64).
+    ShadowLr,
     /// `sub sp, sp, #n`; `add sp, sp, #n`.
     Alloc(u32),
     /// `stp x29, x30, [sp, #-n]!`; `ldp x29, x30, [sp], #n`.
@@ -193,7 +196,7 @@ pub(crate) enum A64Step {
 /// A function's recorded unwind steps as an object's `.note.badc` carries
 /// them to the link, keyed by its entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum UnwindSteps {
+pub enum UnwindSteps {
     /// [`FnUnwind::leaf`], [`FnUnwind::steps`], [`FnUnwind::saves`] and
     /// [`FnUnwind::exits`].
     X64 {
@@ -216,7 +219,7 @@ impl UnwindSteps {
     /// flags u8, value u32]`: its kind and counts, its steps, then an arm64
     /// record's exits (each a header and its steps) and saves, an x86_64
     /// record's saves and exits.
-    pub(crate) fn encode(&self, out: &mut Vec<u8>) {
+    pub fn encode(&self, out: &mut Vec<u8>) {
         let mut step = |offset: u32, tag: u8, a: u8, b: u8, flags: u8, value: u32| {
             out.extend(offset.to_le_bytes());
             out.extend([tag, a, b, flags]);
@@ -276,6 +279,7 @@ impl UnwindSteps {
                         let (tag, reg, reg2, flags, value) = match s {
                             A64Step::Nop => (0, 0, 0, 0, 0),
                             A64Step::PacSignLr => (1, 0, 0, 0, 0),
+                            A64Step::ShadowLr => (10, 0, 0, 0, 0),
                             A64Step::Alloc(n) => (2, 0, 0, 0, n),
                             A64Step::SaveFpLrX(n) => (3, 0, 0, 0, n),
                             A64Step::SetFp => (4, 0, 0, 0, 0),
@@ -306,7 +310,7 @@ impl UnwindSteps {
 
     /// The record at the start of `bytes` and its length; `None` for a
     /// truncated or unknown one.
-    pub(crate) fn decode(bytes: &[u8]) -> Option<(Self, usize)> {
+    pub fn decode(bytes: &[u8]) -> Option<(Self, usize)> {
         let field = |at: usize| -> Option<(u32, [u8; 4], u32)> {
             let b = bytes.get(at..at + 12)?;
             let word = |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
@@ -323,6 +327,7 @@ impl UnwindSteps {
                     Some(match tag {
                         0 => A64Step::Nop,
                         1 => A64Step::PacSignLr,
+                        10 => A64Step::ShadowLr,
                         2 => A64Step::Alloc(value),
                         3 => A64Step::SaveFpLrX(value),
                         4 => A64Step::SetFp,
@@ -442,14 +447,14 @@ impl UnwindSteps {
 
 /// An input's `RUNTIME_FUNCTION`: `[begin, end)` in `Build::text`, and its unwind data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PeUnwindRange {
+pub struct PeUnwindRange {
     pub begin: u64,
     pub end: u64,
     pub data: PeUnwindRef,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PeUnwindRef {
+pub enum PeUnwindRef {
     /// The `UNWIND_INFO` record at this data-byte offset.
     Info(u64),
     /// An arm64 packed unwind word.
@@ -459,7 +464,7 @@ pub(crate) enum PeUnwindRef {
 /// A function whose entry test branches to a return placed after the body,
 /// ahead of the frame (`ssa::early_exit`). Offsets are from `begin`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct EarlyReturn {
+pub struct EarlyReturn {
     /// Byte offset of the function's first instruction in `text`.
     pub begin: u32,
     /// Where the frame path starts.
@@ -474,7 +479,7 @@ pub(crate) struct EarlyReturn {
 /// target, runs its funclet. Byte offsets in `text`; a function's rows are
 /// adjacent, innermost region first.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct SehRow {
+pub struct SehRow {
     /// The function's first instruction.
     pub func: u32,
     pub begin: u32,

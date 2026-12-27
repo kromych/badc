@@ -11,7 +11,7 @@ fn build<F>(body: F) -> FunctionSsa
 where
     F: FnOnce(&mut SsaBuilder, ValueId, ValueId, ValueId) -> ValueId,
 {
-    let mut b = SsaBuilder::new(0, 3, false);
+    let mut b = SsaBuilder::hand_built(0, 3, false);
     let x = b.load_local(2, LoadKind::I64);
     let y = b.load_local(3, LoadKind::I64);
     let z = b.load_local(4, LoadKind::I64);
@@ -184,7 +184,7 @@ fn dead_add_does_not_rewrite_live_immediate_multiply() {
 #[test]
 fn loop_invariant_mul_plus_varying_addend_stays_separate() {
     use crate::badc_codegen::ir::{Block, InstSrc, Terminator};
-    let mut b = SsaBuilder::new(0, 1, false);
+    let mut b = SsaBuilder::hand_built(0, 1, false);
     let _ = b.load_local(2, LoadKind::I64);
     b.return_(0);
     let mut func = b.finish();

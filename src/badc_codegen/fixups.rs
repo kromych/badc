@@ -7,11 +7,7 @@ use super::*;
 /// The offset of the displacement an x86_64 address record at `site`
 /// covers: 3 bytes into a `lea` for [`AddrPart::Whole`], the site itself
 /// for [`AddrPart::Disp32`]. RIP is 4 bytes past it.
-pub(crate) fn x86_disp32_field(
-    site: u64,
-    part: AddrPart,
-    label: &str,
-) -> Result<u64, error::C5Error> {
+pub fn x86_disp32_field(site: u64, part: AddrPart, label: &str) -> Result<u64, error::C5Error> {
     match part {
         AddrPart::Whole => Ok(site + 3),
         AddrPart::Disp32 => Ok(site),
@@ -21,7 +17,7 @@ pub(crate) fn x86_disp32_field(
     }
 }
 
-pub(crate) fn require_whole_addr(part: AddrPart, label: &str) -> Result<(), error::C5Error> {
+pub fn require_whole_addr(part: AddrPart, label: &str) -> Result<(), error::C5Error> {
     if part == AddrPart::Whole {
         return Ok(());
     }
@@ -35,7 +31,7 @@ pub(crate) fn require_whole_addr(part: AddrPart, label: &str) -> Result<(), erro
 /// writable data, then the zero-fill region); the ELF writer maps
 /// them onto `.rodata` / `.data` / `.bss`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EmitStream {
+pub enum EmitStream {
     Text,
     Data,
 }
@@ -44,7 +40,7 @@ pub(crate) enum EmitStream {
 /// an offset from the GOT base, or a link-time constant address, which
 /// the ELF writer emits against no symbol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EmitTarget {
+pub enum EmitTarget {
     Stream(EmitStream),
     GotBase,
     Absolute,
@@ -54,7 +50,7 @@ pub(crate) enum EmitTarget {
 /// `--emit-relocs`: the KASLR-style consumers read the surviving
 /// `.rela.*` sections to locate every fixed-up slot.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct EmittedFinalReloc {
+pub struct EmittedFinalReloc {
     pub site: EmitStream,
     /// Site offset within its stream.
     pub site_offset: u64,
@@ -110,7 +106,7 @@ pub struct EhFrameField {
 }
 
 /// A text offset, a data offset attributed to the region of `anchor` (as
-/// [`DataPcRelReloc`] does), or a slot.
+/// `DataPcRelReloc` does), or a slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EhFrameTarget {
     Text(u64),
@@ -151,7 +147,7 @@ pub struct ExportForm {
 /// descriptor is emitted per entry; the codegen's
 /// [`MachoTlvFixup`]s reference these by index.
 #[derive(Debug, Clone)]
-pub(crate) struct MachoTlvDescriptor {
+pub struct MachoTlvDescriptor {
     /// Byte offset within this unit's TLS block where the variable
     /// starts. Mirrors `Inst::TlsAddr`'s operand. The linker rebases
     /// it by the unit's base in the merged TLS block; for a `symbol`
@@ -186,7 +182,7 @@ pub(crate) struct PltCallFixup {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct GotFixup {
+pub struct GotFixup {
     /// Byte offset within `Build::text` of the relocated instruction.
     pub instr_offset: usize,
     /// Fields of the reference this record covers.
@@ -205,7 +201,7 @@ pub(crate) struct GotFixup {
 /// A shared library's thread-local GOT entry: the dynamic TLS model it
 /// serves (psABI TLS supplement, AAELF64) and the variable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct TlsGotEntry {
+pub struct TlsGotEntry {
     pub kind: TlsGotKind,
     pub target: TlsGotTarget,
 }
@@ -214,7 +210,7 @@ pub(crate) struct TlsGotEntry {
 /// local-dynamic module index, or an initial-exec offset from the thread
 /// pointer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum TlsGotKind {
+pub enum TlsGotKind {
     Descriptor,
     ModuleOffset,
     Module,
@@ -222,7 +218,7 @@ pub(crate) enum TlsGotKind {
 }
 
 impl TlsGotKind {
-    pub(crate) fn words(self) -> usize {
+    pub fn words(self) -> usize {
         match self {
             TlsGotKind::TpOffset => 1,
             _ => 2,
@@ -232,7 +228,7 @@ impl TlsGotKind {
 
 /// An offset into this module's block, or a thread-local import by index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum TlsGotTarget {
+pub enum TlsGotTarget {
     Local(u64),
     Import(usize),
 }
@@ -240,7 +236,7 @@ pub(crate) enum TlsGotTarget {
 /// A text field addressing a TLS GOT entry: the x86-64 field or the
 /// AArch64 instruction at `site_text_offset`, `addend` an x86-64 RIP bias.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct TlsGotField {
+pub struct TlsGotField {
     pub site_text_offset: u64,
     pub entry: usize,
     pub form: TlsGotForm,
@@ -250,7 +246,7 @@ pub(crate) struct TlsGotField {
 /// A RIP-relative disp32 (`entry + addend - field`), an `adrp` to the
 /// entry's page, or the `ldr` / `add` taking its offset in the page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TlsGotForm {
+pub enum TlsGotForm {
     Pc32,
     A64Page,
     A64Lo12,
@@ -261,7 +257,7 @@ pub(crate) enum TlsGotForm {
 /// Same encoding shapes as [`DataFixup`]; the writer supplies the base's
 /// address.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct BaseFixup {
+pub struct BaseFixup {
     /// Byte offset within `Build::text` of the relocated instruction.
     pub instr_offset: usize,
     /// [`ImageAddr::GotBase`], [`ImageAddr::ImageBase`] or [`ImageAddr::ImportSlot`].
@@ -273,7 +269,7 @@ pub(crate) struct BaseFixup {
 
 /// A pointer-sized data slot holding PE's `__ImageBase` plus `addend`.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct ImageBaseSlot {
+pub struct ImageBaseSlot {
     pub data_offset: u64,
     pub addend: i64,
 }
@@ -282,7 +278,7 @@ pub(crate) struct ImageBaseSlot {
 /// that reads an import's slot (a GOTPCREL-family relocation): the field
 /// takes `slot + addend - field`, whatever the instruction.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct GotPcRelFixup {
+pub struct GotPcRelFixup {
     /// Byte offset of the field within `Build::text`.
     pub site_text_offset: u64,
     /// Index into the image's imports.
@@ -294,7 +290,7 @@ pub(crate) struct GotPcRelFixup {
 /// x86-64 medium and large PIC forms relative to `_GLOBAL_OFFSET_TABLE_`
 /// (psABI 4.4.1), and PE's image-relative ones, from `__ImageBase`.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct ImageRelField {
+pub struct ImageRelField {
     /// Byte offset of the field within `Build::text`.
     pub site_text_offset: u64,
     pub to: ImageAddr,
@@ -306,7 +302,7 @@ pub(crate) struct ImageRelField {
 
 /// An address the image writer places, named by what it holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ImageAddr {
+pub enum ImageAddr {
     /// The relocated field itself.
     Site,
     /// The GOT base `_GLOBAL_OFFSET_TABLE_` names.
@@ -329,7 +325,7 @@ pub(crate) enum ImageAddr {
 /// the VM accumulator, and the writer patches it once it knows where
 /// `__data` lands in vmaddr space.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct DataFixup {
+pub struct DataFixup {
     /// Byte offset within `Build::text` of the relocated instruction.
     pub instr_offset: usize,
     /// Offset into `Build::data`.
@@ -347,7 +343,7 @@ pub(crate) struct DataFixup {
 /// symbol, not an in-stream displacement. The writer resolves `section_index`
 /// to that section's placement and emits one PC-relative reloc.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct AsmSectionTextRef {
+pub struct AsmSectionTextRef {
     /// Byte offset within `Build::text` of the relocated field (the branch
     /// displacement); the reloc's `r_offset`.
     pub instr_offset: usize,
@@ -377,7 +373,7 @@ pub(crate) struct AsmSectionTextRef {
 /// path records its RIP-relative symbol operands as [`UserExternDataRef`] /
 /// [`DataFixup`].
 #[derive(Debug, Clone)]
-pub(crate) struct AsmSymFixup {
+pub struct AsmSymFixup {
     /// Byte offset within `Build::text` of the instruction word.
     pub instr_offset: usize,
     pub kind: crate::badc_codegen::asm::AsmRelocKind,
@@ -392,7 +388,7 @@ pub(crate) struct AsmSymFixup {
 /// value, so the 32-bit immediate carries an `R_X86_64_32S` reloc against the
 /// `.text` symbol with the label's text offset as addend.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct AsmTextAbsRef {
+pub struct AsmTextAbsRef {
     /// Byte offset within `Build::text` of the relocated 4-byte immediate.
     pub field_offset: usize,
     /// Byte offset within `Build::text` of the referenced label.
@@ -405,7 +401,7 @@ pub(crate) struct AsmTextAbsRef {
 /// object for a static link carries one ([`NativeOptions::abs32_addrs`]);
 /// the ELF writer emits an `R_X86_64_32S` per field.
 #[derive(Debug, Clone)]
-pub(crate) struct AbsAddrRef {
+pub struct AbsAddrRef {
     /// Byte offset within `Build::text` of the 4-byte field.
     pub field_offset: usize,
     pub target: AbsAddrTarget,
@@ -418,7 +414,7 @@ pub(crate) struct AbsAddrRef {
 
 /// What an [`AbsAddrRef`] addresses.
 #[derive(Debug, Clone)]
-pub(crate) enum AbsAddrTarget {
+pub enum AbsAddrTarget {
     /// Offset into `Build::data`.
     Data(u64),
     /// A data symbol another unit defines.
@@ -433,7 +429,7 @@ pub(crate) enum AbsAddrTarget {
 /// ([`AddrPart::Disp32`]), `adrp + add` on aarch64. Same patch shape as
 /// [`DataFixup`], resolved against the read-only blob's base instead.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct RodataAddrFixup {
+pub struct RodataAddrFixup {
     /// Byte offset within `Build::text` of the instruction (pair), or of
     /// the displacement for `Disp32`.
     pub code_offset: usize,
@@ -451,7 +447,7 @@ pub(crate) struct RodataAddrFixup {
 /// slot as an `R_*_PC32`-class reloc against the `.text` section
 /// symbol with `addend = text_offset + (slot_offset - base_offset)`.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct RodataRel32 {
+pub struct RodataRel32 {
     /// Slot position within `RodataBuild::bytes`.
     pub slot_offset: u64,
     /// Base the difference is taken against (the table start).
@@ -468,7 +464,7 @@ pub(crate) struct RodataRel32 {
 /// final image never carries these (its tables use [`RodataRel32`]
 /// differences, keeping the image free of load-time relocations).
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct RodataAbs64 {
+pub struct RodataAbs64 {
     /// Slot position within `RodataBuild::bytes`.
     pub slot_offset: u64,
     /// Target byte offset within `Build::text`.
@@ -483,7 +479,7 @@ pub(crate) struct RodataAbs64 {
 /// the final-image writers bake the address in and add a load-time
 /// rebase entry where the format needs one.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct LabelReloc {
+pub struct LabelReloc {
     /// Byte offset in `Program::data` of the 8-byte slot.
     pub data_offset: u64,
     /// Target byte offset within `Build::text`.
@@ -498,7 +494,7 @@ pub(crate) struct LabelReloc {
 /// `addr_fixups` sites, and fill each `rel32` slot; `abs64` slots
 /// surface as relocations of the relocatable object.
 #[derive(Debug, Default)]
-pub(crate) struct RodataBuild {
+pub struct RodataBuild {
     pub bytes: Vec<u8>,
     pub addr_fixups: Vec<RodataAddrFixup>,
     pub rel32: Vec<RodataRel32>,
@@ -509,7 +505,7 @@ pub(crate) struct RodataBuild {
 
 /// One slot per pattern and width, in a run of 8-byte and one of 4-byte slots.
 #[derive(Debug, Default)]
-pub(crate) struct LiteralPool {
+pub struct LiteralPool {
     slots: alloc::collections::BTreeMap<(u64, u8), u64>,
     runs: [Vec<u8>; 3],
     /// `(code_offset, width, offset in run, part)` per load.
@@ -520,7 +516,7 @@ pub(crate) struct LiteralPool {
 
 impl LiteralPool {
     /// The widths of the runs, in placement order.
-    pub(crate) const WIDTHS: [u8; 3] = [8, 4, 16];
+    pub const WIDTHS: [u8; 3] = [8, 4, 16];
 
     fn run(width: u8) -> usize {
         match width {
@@ -579,7 +575,7 @@ impl RodataBuild {
     }
 
     /// Length of the part of `bytes` ahead of the literals: the tables.
-    pub(crate) fn tables_len(&self) -> u64 {
+    pub fn tables_len(&self) -> u64 {
         let spans = self.literals.spans.iter().filter(|s| s.1 > 0);
         spans.map(|s| s.0).min().unwrap_or(self.bytes.len() as u64)
     }
@@ -591,7 +587,7 @@ impl RodataBuild {
 /// Produced by the linker from pc-relative relocations whose site
 /// lives in a data-family section.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct DataPcRelReloc {
+pub struct DataPcRelReloc {
     pub slot_data_offset: u64,
     /// Target byte offset: within `Build::text` when
     /// `target_in_data` is false, else within the data-byte space
@@ -622,7 +618,7 @@ pub(crate) struct DataPcRelReloc {
 /// Produced by the multi-object synthesizer from parked pc-relative
 /// data-word relocations; text-target ones resolve during the merge.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct TextPcRelReloc {
+pub struct TextPcRelReloc {
     /// Byte offset of the field within `Build::text`.
     pub site_text_offset: u64,
     /// Target byte offset within the data-byte space (zero-fill tail
@@ -648,7 +644,7 @@ pub(crate) struct TextPcRelReloc {
 /// image has no value to write, and the synthesizer declines the
 /// reference instead.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct TextAbsReloc {
+pub struct TextAbsReloc {
     /// Byte offset of the field within `Build::text`.
     pub site_text_offset: u64,
     /// Target byte offset: within `Build::text` when `target_in_text`
@@ -692,7 +688,7 @@ pub(crate) struct TextAbsReloc {
 /// pair (same encoding shape as [`DataFixup`]) that loads the
 /// 32-bit `_tls_index` value.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct TlsIndexFixup {
+pub struct TlsIndexFixup {
     /// Byte offset within `Build::text` of the instruction (or
     /// instruction pair) needing patching. See the per-arch
     /// docs above for the exact encoding shape.
@@ -727,7 +723,7 @@ pub(crate) struct TlsOffsetFixup {
 /// variable gets a single descriptor with a stable
 /// `descriptor_index` ordering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct MachoTlvFixup {
+pub struct MachoTlvFixup {
     /// Byte offset within `Build::text` of the instruction `part` names:
     /// the `adrp` of a whole pair, whose `add` follows it.
     pub offset: usize,
@@ -740,7 +736,7 @@ pub(crate) struct MachoTlvFixup {
 impl MachoTlvFixup {
     /// The `NT_BADC_MACHO_TLV_FIXUP` record: the offset, then the index
     /// with the part in its top byte (0 whole, 1 page, 2 in-page).
-    pub(crate) fn note_words(&self) -> [u64; 2] {
+    pub fn note_words(&self) -> [u64; 2] {
         use aarch64::patch::AddrPart;
         let part: u64 = match self.part {
             AddrPart::Page => 1,
@@ -754,7 +750,7 @@ impl MachoTlvFixup {
     }
 
     /// The fixup a note record states; `None` for a part no record names.
-    pub(crate) fn from_note_words([offset, word]: [u64; 2]) -> Option<Self> {
+    pub fn from_note_words([offset, word]: [u64; 2]) -> Option<Self> {
         use aarch64::patch::AddrPart;
         let part = match word >> 56 {
             0 => AddrPart::Whole,
@@ -790,7 +786,7 @@ impl MachoTlvFixup {
 /// [`ElfTpoffTarget::InitialExec`] marks the initial-exec shape instead,
 /// whose operand is a GOT slot.
 #[derive(Debug, Clone)]
-pub(crate) struct ElfTpoffFixup {
+pub struct ElfTpoffFixup {
     /// Byte offset within `Build::text` of the field the linker rewrites:
     /// the x86_64 imm32 or disp32, the first aarch64 `add`, or the
     /// initial-exec `adrp`.
@@ -808,7 +804,7 @@ pub(crate) struct TlsSymbolRef {
 
 /// How the link resolves an [`ElfTpoffFixup`].
 #[derive(Debug, Clone)]
-pub(crate) enum ElfTpoffTarget {
+pub enum ElfTpoffTarget {
     /// Cross-unit `extern _Thread_local` in the Windows TEB shape: the
     /// merged offset is the named symbol's entry in the merged TLS symbol
     /// table.
@@ -838,7 +834,7 @@ pub(crate) enum ElfTpoffTarget {
 /// `.rela.text` against the import's external symbol.
 #[derive(Debug, Clone, Copy)]
 #[allow(dead_code)] // consumed only by the std-only elf_reloc writer
-pub(crate) struct RelocCallSite {
+pub struct RelocCallSite {
     /// Byte offset within `Build::text` of the call instruction.
     /// For aarch64 BL/B the imm26 occupies the low 26 bits of
     /// the 4-byte instruction; the ELF reloc applies at this
@@ -868,7 +864,7 @@ pub(crate) struct RelocCallSite {
 /// cannot reach: the AArch64 `b` / `bl` field reaches 128 MiB either way.
 #[derive(Debug, Clone, Copy)]
 #[allow(dead_code)] // consumed only by the std-only elf_reloc writer
-pub(crate) struct FarBranchSite {
+pub struct FarBranchSite {
     /// Byte offset within `Build::text` of the branch instruction.
     pub instr_offset: usize,
     /// Byte offset within `Build::text` of its target.
@@ -893,7 +889,7 @@ pub(crate) fn branch_beyond_reach(from: usize, to: usize) -> crate::badc_codegen
 /// into one undefined symbol each by the writer's strtab build.
 #[derive(Debug, Clone)]
 #[allow(dead_code)] // consumed only by the std-only elf_reloc writer
-pub(crate) struct UserExternCallSite {
+pub struct UserExternCallSite {
     /// Byte offset within `Build::text` of the call instruction.
     /// Same convention as [`RelocCallSite::instr_offset`].
     pub instr_offset: usize,
@@ -919,7 +915,7 @@ pub(crate) struct UserExternCallSite {
 /// data.
 #[derive(Debug, Clone)]
 #[allow(dead_code)] // consumed only by the std-only elf_reloc writer
-pub(crate) struct UserExternDataRef {
+pub struct UserExternDataRef {
     /// Byte offset within `Build::text` of the `adrp` /
     /// `lea`-prefix instruction. The writer pairs it with the
     /// follow-up `add` on aarch64 to emit both halves of the
@@ -984,7 +980,7 @@ pub(crate) fn read_import_slots(
 /// Same shape as [`DataFixup`], but the target is another position
 /// inside `Build::text` rather than `Build::data`.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct FuncFixup {
+pub struct FuncFixup {
     /// Byte offset within `Build::text` of the relocated instruction.
     pub instr_offset: usize,
     /// Byte offset within `Build::text` of the target function's first

@@ -131,6 +131,28 @@ impl Analyzer {
         }
     }
 
+    /// A call's optionality belongs to its own output temporary. Two
+    /// expansions at identical definition offsets can lift different calls.
+    pub(in crate::c3::sema) fn lifted_call_result(
+        &self,
+        mut expr: &TypedExpr,
+    ) -> Option<crate::c3::hir::LocalId> {
+        // A splat or argument binding can add an enclosing block.
+        while let TypedExprKind::BlockExpr {
+            value: Some(value), ..
+        } = &expr.kind
+        {
+            expr = value;
+        }
+        let TypedExprKind::Local(id) = expr.kind else {
+            return None;
+        };
+        self.cur_locals
+            .get(id.0 as usize)?
+            .is_lifted_call_result
+            .then_some(id)
+    }
+
     pub(super) fn wrap_lifted_opt_call(
         &mut self,
         fid: FnId,
@@ -140,6 +162,7 @@ impl Analyzer {
     ) -> TypedExpr {
         let res_opt_ty = self.types.make_optional(sig.ret);
         let out_lid = self.alloc_local(String::from("__opt_call"), res_opt_ty, false);
+        self.cur_locals[out_lid.0 as usize].is_lifted_call_result = true;
         let out_ref = TypedExpr {
             kind: TypedExprKind::Local(out_lid),
             ty: res_opt_ty,

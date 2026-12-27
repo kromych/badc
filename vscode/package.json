@@ -2,7 +2,7 @@
   "name": "badc-vscode",
   "displayName": "badc",
   "description": "C, C3, Fortran, Hare, Modula-2, and Zig with badc's compilers built to WebAssembly.",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "publisher": "badc",
   "license": "MIT",
   "repository": {
@@ -599,7 +599,7 @@
         "badc.cli.path": {
           "type": "string",
           "default": "",
-          "description": "The badc executable the CLI backend runs, a name on PATH or a path. Empty: `badc` for a project of C and assembly, `badc-x` (all front ends) for one with another language, as the release names them."
+          "description": "The badc executable the CLI backend runs, a name on PATH or a path. Empty: `badc` for a project of C and assembly, `badx` (all front ends) for one with another language, as the release names them."
         },
         "badc.runTimeoutSeconds": {
           "type": "number",

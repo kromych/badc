@@ -5,7 +5,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::{
-    BuiltinCall, C5Error, Code, Compiler, FnType, LoadKind, Site, Token, Ty, is_float_ty,
+    BuiltinCall, C5Error, Code, Compiler, FnType, LoadKind, Loc, Site, Token, Ty, is_float_ty,
     is_floating_scalar, is_pointer_ty, is_struct_ty, is_struct_value_ty,
 };
 
@@ -59,7 +59,11 @@ impl DirectCallee {
 impl Compiler {
     /// A call on a bare identifier, the `(` consumed: a builtin lowered
     /// at the call site, or a call to the declared function.
-    pub(super) fn parse_call(&mut self, id_idx: usize) -> Result<(), C5Error> {
+    pub(super) fn parse_call(
+        &mut self,
+        id_idx: usize,
+        undeclared: Option<Loc>,
+    ) -> Result<(), C5Error> {
         // An alias of a library function its header binds to an intrinsic
         // lowers to the intrinsic, whatever the unit declares.
         if self.symbols[id_idx].class == 0
@@ -131,7 +135,7 @@ impl Compiler {
                 {
                     self.declare_implicitly(id_idx)?;
                 }
-                self.parse_direct_call(id_idx, spelled)
+                self.parse_direct_call(id_idx, spelled, undeclared)
             }
         }
     }
@@ -186,7 +190,12 @@ impl Compiler {
         id_idx
     }
 
-    fn parse_direct_call(&mut self, id_idx: usize, spelled: String) -> Result<(), C5Error> {
+    fn parse_direct_call(
+        &mut self,
+        id_idx: usize,
+        spelled: String,
+        undeclared: Option<Loc>,
+    ) -> Result<(), C5Error> {
         let callee_at = self.lex.position_at(self.operand_start);
         let builtin_spelling = crate::c5::preprocessor::builtins::library_alias(&spelled)
             .is_some_and(|f| self.library_name_is_opaque(f));
@@ -309,9 +318,10 @@ impl Compiler {
         } else {
             let name = self.symbols[id_idx].name.clone();
             let suggestion = self.include_hint(&name);
-            return Err(self.compile_err(
+            return Err(Self::error_at_loc(
                 Code::UNDECLARED_IDENTIFIER,
-                format!("unknown function `{name}`{suggestion}"),
+                undeclared.unwrap_or_else(|| self.loc_of(&self.lex.file, self.site())),
+                &format!("unknown function `{name}`{suggestion}"),
             ));
         }
         self.ast_vstack.truncate(saved_ast_vstack_depth);

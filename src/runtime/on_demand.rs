@@ -143,7 +143,6 @@ impl OnDemandSources {
     }
 
     /// The sources' labels and texts, in the link's order.
-    #[cfg(test)]
     pub(crate) fn sources(&self) -> &[(String, &'static str)] {
         &self.sources
     }
@@ -196,7 +195,7 @@ impl RuntimeSources for OnDemandSources {
         self.programs_ahead
     }
     fn library(&self, target: Target) -> TargetCLibrary {
-        TargetCLibrary::new(target)
+        super::TargetCLibrary::new(target).0
     }
 
     /// `program`, then those joined to it, each name with one definition;

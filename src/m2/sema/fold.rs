@@ -4,16 +4,17 @@
 //! rounded to the result type after each operation. A result the run time
 //! traps on is a compile-time error.
 
+use alloc::collections::BTreeSet;
 use alloc::format;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::{Sema, floor_div_mod};
+use super::{STDLIB_UNIT, Sema, floor_div_mod};
 use crate::badc_codegen::softfloat::{F128, Format};
 use crate::m2::diag::ErrorKind;
 use crate::m2::hir::{
-    ConstVal, OpenArraySource, TypedBinaryOp as Op, TypedExpr, TypedExprKind, TypedSetElem,
-    TypedUnaryOp,
+    Callee, ConstVal, OpenArraySource, TypedArg, TypedBinaryOp as Op, TypedExpr, TypedExprKind,
+    TypedSetElem, TypedUnaryOp,
 };
 use crate::m2::span::Span;
 use crate::m2::types::{M2TypeId, M2TypeKind, RealWidth};
@@ -22,6 +23,10 @@ use crate::m2::types::{M2TypeId, M2TypeKind, RealWidth};
 pub(super) enum NoConst {
     /// An operand is not a constant.
     Operand,
+    /// An address must be resolved when the program is linked or run.
+    Address(Span),
+    /// Materializing this set in the compiler would require a large buffer.
+    LargeSet(Span),
     /// The value is an error, already reported.
     Reported,
 }
@@ -75,9 +80,54 @@ impl Sema {
         }
         match self.fold(&e) {
             Ok(v) => self.const_to_expr(v, e.ty, e.span, e.line),
-            Err(NoConst::Operand) => e,
+            Err(NoConst::Operand | NoConst::Address(_) | NoConst::LargeSet(_)) => e,
             Err(NoConst::Reported) => self.error_expr(e.span, e.line),
         }
+    }
+
+    /// Require a constant, with the location of a non-constant address
+    /// even when it occurs inside a structured constructor.
+    pub(super) fn fold_required(&mut self, e: &TypedExpr) -> Result<ConstVal, ()> {
+        let (span, msg) = match self.fold(e) {
+            Ok(v) => return Ok(v),
+            Err(NoConst::Reported) => return Err(()),
+            Err(NoConst::Operand) => (e.span, "expression is not a compile-time constant"),
+            Err(NoConst::LargeSet(at)) => (at, "a constant set exceeds 8388608 elements"),
+            Err(NoConst::Address(at)) => (
+                at,
+                "a variable or procedure address is not a compile-time constant",
+            ),
+        };
+        self.error(ErrorKind::Semantic, span, msg);
+        Err(())
+    }
+
+    /// A SET OF CARDINAL is 512 MiB. Keep such operations in the run-time
+    /// tree instead of allocating a buffer for each folded operand. Check
+    /// enclosing constructors before they allocate their own result.
+    fn contains_large_set(&self, ty: M2TypeId) -> bool {
+        const MAX_FOLDED_SET_BYTES: u64 = 1024 * 1024;
+        let large = |id| self.types.get(self.types.resolve_opaque(id)).size > MAX_FOLDED_SET_BYTES;
+        if !large(ty) {
+            return false;
+        }
+        let mut pending = vec![ty];
+        let mut seen = BTreeSet::new();
+        while let Some(id) = pending.pop() {
+            let id = self.types.resolve_opaque(id);
+            if !seen.insert(id) {
+                continue;
+            }
+            match &self.types.get(id).kind {
+                M2TypeKind::Set { .. } => return true,
+                M2TypeKind::Array { elem, .. } if large(*elem) => pending.push(*elem),
+                M2TypeKind::Record { fields, .. } => {
+                    pending.extend(fields.iter().filter(|f| large(f.ty)).map(|f| f.ty));
+                }
+                _ => {}
+            }
+        }
+        false
     }
 
     /// The value of `e` when every operand is a constant.
@@ -86,6 +136,17 @@ impl Sema {
             return Err(NoConst::Reported);
         }
         let span = e.span;
+        if matches!(
+            e.kind,
+            TypedExprKind::SetCtor { .. }
+                | TypedExprKind::ArrayCtor { .. }
+                | TypedExprKind::RecordCtor { .. }
+                | TypedExprKind::Convert { .. }
+                | TypedExprKind::BitCast { .. }
+        ) && self.contains_large_set(e.ty)
+        {
+            return Err(NoConst::LargeSet(span));
+        }
         match &e.kind {
             TypedExprKind::Int(n) if self.types.is_set(e.ty) => Ok(ConstVal::Set(*n as u64)),
             TypedExprKind::Int(n) if self.outside_subrange(*n, e.ty).is_some() => {
@@ -96,8 +157,37 @@ impl Sema {
             TypedExprKind::Char(c) => Ok(ConstVal::Char(*c)),
             TypedExprKind::Bool(b) => Ok(ConstVal::Bool(*b)),
             TypedExprKind::Nil => Ok(ConstVal::Nil),
+            TypedExprKind::AddrOf(_)
+            | TypedExprKind::ProcAddr(_)
+            | TypedExprKind::ForeignProcAddr(_) => Err(NoConst::Address(span)),
             TypedExprKind::String(s) => Ok(ConstVal::String(s.clone())),
             TypedExprKind::ConstAggregate(bytes) => Ok(self.aggregate_const(bytes, e.ty)),
+            // GNU permits the library square root in a constant. Require
+            // both the declaration and the body from the bundled library,
+            // so a user-defined sqrt is never evaluated as an intrinsic.
+            TypedExprKind::Call {
+                callee: Callee::Direct { proc, .. },
+                args,
+            } if self.dialect.gm2() => {
+                let p = &self.procs[proc.index()];
+                let [TypedArg::Value(arg)] = args.as_slice() else {
+                    return Err(NoConst::Operand);
+                };
+                if !p.defined
+                    || p.span.unit != STDLIB_UNIT
+                    || !p.params.first().is_some_and(|v| v.span.unit == STDLIB_UNIT)
+                    || !matches!(p.name.as_str(), "RealMath__sqrt" | "LongMath__sqrt")
+                {
+                    return Err(NoConst::Operand);
+                }
+                let ConstVal::Real(value) = self.fold(arg)? else {
+                    return Err(NoConst::Operand);
+                };
+                // Both modules call __M2RT.Sqrt at LONGREAL precision.
+                let width = self.types.real_width(self.types.ty_longreal).unwrap();
+                let root = value.sqrt(width.format());
+                Ok(ConstVal::Real(self.round_real(root, e.ty)))
+            }
             TypedExprKind::Unary { op, operand } => {
                 let v = self.fold(operand)?;
                 self.fold_unary(*op, v, e.ty, span)
@@ -119,9 +209,17 @@ impl Sema {
             TypedExprKind::RecordCtor { fields } => {
                 let mut buf =
                     vec![0; self.types.get(self.types.resolve_opaque(e.ty)).size as usize];
-                for (offset, ty, fe) in fields {
+                for (offset, ty, packed, fe) in fields {
                     let v = self.fold(fe)?;
-                    self.write_const(&mut buf, *offset as usize, *ty, &v)?;
+                    if let Some(field) = packed {
+                        let value = ordinal(&v).ok_or(NoConst::Operand)?;
+                        for (byte, shift, from, mask) in field.chunks() {
+                            buf[*offset as usize + byte as usize] |=
+                                ((value >> from) as u8 & mask) << shift;
+                        }
+                    } else {
+                        self.write_const(&mut buf, *offset as usize, *ty, &v)?;
+                    }
                 }
                 Ok(ConstVal::Aggregate(buf))
             }
@@ -204,7 +302,7 @@ fn round(r: F128, w: Option<RealWidth>) -> F128 {
 
 /// SHIFT or ROTATE of the `bits` low elements of a set, as the run time
 /// computes them.
-fn shift_set(words: &[u64], n: i128, bits: u32, rotate: bool) -> Vec<u64> {
+fn shift_set(words: &[u64], n: i128, bits: u64, rotate: bool) -> Vec<u64> {
     let bits = i128::from(bits.max(1));
     let test = |i: i128| {
         words
@@ -275,7 +373,7 @@ impl Sema {
 
     /// `n` reduced to the width of `ty`, as a store and reload of a type
     /// without a range check gives it.
-    fn wrap(&self, n: i128, ty: M2TypeId) -> i128 {
+    pub(super) fn wrap(&self, n: i128, ty: M2TypeId) -> i128 {
         if self.types.base_type(ty) == self.types.ty_int_lit {
             return n;
         }
@@ -532,6 +630,24 @@ impl Sema {
             self.error(ErrorKind::Semantic, span, msg);
             return Err(NoConst::Reported);
         }
+        // GNU Modula-2 folds unsigned arithmetic at the operand width.
+        // A LONGCARD product can exceed i128 before the low bits are taken.
+        if self.dialect.gm2()
+            && matches!(
+                self.types.get(ty).kind,
+                M2TypeKind::Char | M2TypeKind::Int { signed: false, .. }
+            )
+        {
+            let n = match op {
+                Op::IntAdd => Some(x.wrapping_add(y)),
+                Op::IntSub => Some(x.wrapping_sub(y)),
+                Op::IntMul => Some(x.wrapping_mul(y)),
+                _ => None,
+            };
+            if let Some(n) = n {
+                return Ok(self.ordinal_const(self.wrap(n, ty), ty));
+            }
+        }
         let r = match op {
             Op::IntAdd => x.checked_add(y),
             Op::IntSub => x.checked_sub(y),
@@ -567,7 +683,7 @@ impl Sema {
                 ar.mul(br, f).sub(ai.mul(bi, f), f),
                 ar.mul(bi, f).add(ai.mul(br, f), f),
             ),
-            _ => {
+            Op::ComplexDiv => {
                 if br.is_zero() && bi.is_zero() {
                     self.error(ErrorKind::Semantic, span, "division by zero in constant");
                     return Err(NoConst::Reported);
@@ -588,6 +704,7 @@ impl Sema {
                     )
                 }
             }
+            _ => unreachable!("expected complex arithmetic"),
         };
         if !re.is_finite() || !im.is_finite() {
             self.error(
@@ -620,7 +737,8 @@ impl Sema {
             Op::SetSubset => ConstVal::Bool(subset()),
             Op::SetSuperset => ConstVal::Bool(superset()),
             Op::SetStrictSubset => ConstVal::Bool(subset() && !equal()),
-            _ => ConstVal::Bool(superset() && !equal()),
+            Op::SetStrictSuperset => ConstVal::Bool(superset() && !equal()),
+            _ => unreachable!("expected a set operation"),
         }
     }
 

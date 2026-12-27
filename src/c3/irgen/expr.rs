@@ -313,7 +313,17 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 }
                 self.emit_load_scalar(dst, ty)
             }
-            _ => self.emit_zero_scalar(ty),
+            TypedExprKind::SliceMake { .. }
+            | TypedExprKind::AnyMake { .. }
+            | TypedExprKind::ArrayLit(_)
+            | TypedExprKind::VectorSplat(_)
+            | TypedExprKind::VectorSwizzle { .. }
+            | TypedExprKind::VectorSwizzleAssign { .. } => panic!(
+                "internal compiler error: cannot lower {} as scalar `{}` at {}",
+                expr.kind.description(),
+                self.m.typed.types.type_name(ty),
+                self.source_position(expr.span),
+            ),
         }
     }
 
@@ -517,6 +527,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             | ConstVal::Fault(_)
             | ConstVal::Typeid(_)
             | ConstVal::List(_)
+            | ConstVal::ListItem { .. }
             | ConstVal::GlobalAddr { .. }
             | ConstVal::Fn(_)
             | ConstVal::Member { .. } => panic!(
@@ -612,7 +623,13 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     .array_info(ty)
                     .or_else(|| self.m.typed.types.vector_info(ty))
                     .map(|(e, _)| e)
-                    .unwrap_or(TypeId::INT);
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "internal compiler error: cannot store an array literal as `{}` at {}",
+                            self.m.typed.types.type_name(ty),
+                            self.source_position(expr.span),
+                        )
+                    });
                 let esz = self.m.typed.types.size_of(elem_ty) as i64;
                 for (i, el) in elems.iter().enumerate() {
                     if self.terminated {
@@ -935,11 +952,12 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     self.b.mcpy(dst, src, sz, al);
                 }
             }
-            _ => {
-                if sz > 0 {
-                    self.b.mzero(dst, sz, al);
-                }
-            }
+            _ => panic!(
+                "internal compiler error: cannot store {} as aggregate `{}` at {}",
+                expr.kind.description(),
+                self.m.typed.types.type_name(ty),
+                self.source_position(expr.span),
+            ),
         }
     }
 
@@ -1267,7 +1285,10 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 }
             }
             ConstVal::Fn(fid) => self.emit_any_fn_ref(FnId(*fid)),
-            ConstVal::List(_) | ConstVal::GlobalSlice { .. } | ConstVal::Member { .. } => panic!(
+            ConstVal::List(_)
+            | ConstVal::ListItem { .. }
+            | ConstVal::GlobalSlice { .. }
+            | ConstVal::Member { .. } => panic!(
                 "internal compiler error: a constant {} does not lower as `{}` at {}",
                 cv.form_name(),
                 self.m.typed.types.type_name(ty),
@@ -1862,6 +1883,30 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         self.b.load_local(res_slot, LoadKind::U8)
     }
 
+    /// A private ABI copy lives until this call returns. Its source
+    /// address can escape and must keep its own lifetime.
+    fn copy_by_value_arg(
+        &mut self,
+        addr: ValueId,
+        ty: TypeId,
+        by_ref_copies: &mut Vec<i64>,
+    ) -> ValueId {
+        let sz = self.m.typed.types.size_of(ty) as i64;
+        let al = self.m.typed.types.align_of(ty).max(1) as i64;
+        let copy_al = if self.m.target == Target::WindowsX64 {
+            al.max(16)
+        } else {
+            al
+        };
+        let slot = self.b.alloc_synthetic_struct(sz.max(1), copy_al);
+        let dst = self.b.local_addr(slot);
+        if sz > 0 {
+            self.b.mcpy(dst, addr, sz, al as u32);
+        }
+        by_ref_copies.push(slot);
+        dst
+    }
+
     pub(crate) fn emit_eq_overload_call(
         &mut self,
         eq_fid: FnId,
@@ -1888,6 +1933,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         let mut widths = ArgWidths::default();
         let mut low_word_mask = 0u64;
         let mut arg_aggs: Vec<Option<u32>> = Vec::new();
+        let mut by_ref_copies = Vec::new();
         let ptr_w = self.m.ptr_size() as u32;
         for (i, &addr) in [a_addr, b_addr].iter().enumerate() {
             let pty = ptys.get(i).copied().unwrap_or(TypeId::VOID_PTR);
@@ -1895,19 +1941,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 let mut arg_addr = addr;
                 widths.set(i, ptr_w);
                 if c3_passes_by_reference(&self.m.typed.types, self.m.target, pty, false) {
-                    let sz = self.m.typed.types.size_of(pty) as i64;
-                    let al = self.m.typed.types.align_of(pty).max(1) as i64;
-                    let copy_al = if self.m.target == Target::WindowsX64 {
-                        al.max(16)
-                    } else {
-                        al
-                    };
-                    let cslot = self.b.alloc_synthetic_struct(sz.max(1), copy_al);
-                    let cdst = self.b.local_addr(cslot);
-                    if sz > 0 {
-                        self.b.mcpy(cdst, addr, sz, al as u32);
-                    }
-                    arg_addr = cdst;
+                    arg_addr = self.copy_by_value_arg(addr, pty, &mut by_ref_copies);
                 } else if let Some(desc) =
                     c3_param_agg_desc(&self.m.typed.types, self.m.target, pty)
                 {
@@ -1957,6 +1991,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         if arg_aggs.iter().any(Option::is_some) {
             arg_aggs.resize(2, None);
             self.b.set_call_arg_aggs(call, arg_aggs);
+        }
+        for slot in by_ref_copies {
+            self.b.lifetime_end(slot);
         }
         self.b.binop_imm(BinOp::Ne, call, 0)
     }
@@ -2718,6 +2755,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         let mut extra_widths: Vec<u8> = Vec::new();
         let mut low_word_mask = 0u64;
         let mut arg_aggs: Vec<Option<u32>> = Vec::new();
+        let mut by_ref_copies = Vec::new();
         let mut ret_slot: Option<i64> = None;
         let mut ret_agg_idx: Option<u32> = None;
 
@@ -2759,19 +2797,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     expected_ty,
                     is_vararg,
                 ) {
-                    let sz = self.m.typed.types.size_of(expected_ty) as i64;
-                    let al = self.m.typed.types.align_of(expected_ty).max(1) as i64;
-                    let copy_al = if self.m.target == Target::WindowsX64 {
-                        al.max(16)
-                    } else {
-                        al
-                    };
-                    let cslot = self.b.alloc_synthetic_struct(sz.max(1), copy_al);
-                    let cdst = self.b.local_addr(cslot);
-                    if sz > 0 {
-                        self.b.mcpy(cdst, addr, sz, al as u32);
-                    }
-                    addr = cdst;
+                    addr = self.copy_by_value_arg(addr, expected_ty, &mut by_ref_copies);
                 } else if let Some(desc) = if self.m.target.is_wasm() && is_vararg {
                     Some(super::abi::build_agg_desc(
                         &self.m.typed.types,
@@ -2906,6 +2932,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             self.b.set_call_ret_agg(res, ridx, rslot);
         } else if let Some(oslot) = ret_slot {
             self.b.set_call_out_slot(res, oslot);
+        }
+        for slot in by_ref_copies {
+            self.b.lifetime_end(slot);
         }
 
         if let Some(rslot) = ret_slot {
@@ -3188,6 +3217,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         let mut extra_widths: Vec<u8> = Vec::new();
         let mut low_word_mask = 0u64;
         let mut arg_aggs: Vec<Option<u32>> = Vec::new();
+        let mut by_ref_copies = Vec::new();
         let mut ret_slot: Option<i64> = None;
         let mut ret_agg_idx: Option<u32> = None;
 
@@ -3216,19 +3246,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 let mut addr = self_ptr;
                 widths.set(arg_pos, ptr_w);
                 if c3_passes_by_reference(&self.m.typed.types, self.m.target, p0_ty, false) {
-                    let sz = self.m.typed.types.size_of(p0_ty) as i64;
-                    let al = self.m.typed.types.align_of(p0_ty).max(1) as i64;
-                    let copy_al = if self.m.target == Target::WindowsX64 {
-                        al.max(16)
-                    } else {
-                        al
-                    };
-                    let cslot = self.b.alloc_synthetic_struct(sz.max(1), copy_al);
-                    let cdst = self.b.local_addr(cslot);
-                    if sz > 0 {
-                        self.b.mcpy(cdst, addr, sz, al as u32);
-                    }
-                    addr = cdst;
+                    addr = self.copy_by_value_arg(addr, p0_ty, &mut by_ref_copies);
                 } else if let Some(desc) =
                     c3_param_agg_desc(&self.m.typed.types, self.m.target, p0_ty)
                 {
@@ -3270,19 +3288,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     extra_widths.push(ptr_w as u8);
                 }
                 if c3_passes_by_reference(&self.m.typed.types, self.m.target, expected_ty, false) {
-                    let sz = self.m.typed.types.size_of(expected_ty) as i64;
-                    let al = self.m.typed.types.align_of(expected_ty).max(1) as i64;
-                    let copy_al = if self.m.target == Target::WindowsX64 {
-                        al.max(16)
-                    } else {
-                        al
-                    };
-                    let cslot = self.b.alloc_synthetic_struct(sz.max(1), copy_al);
-                    let cdst = self.b.local_addr(cslot);
-                    if sz > 0 {
-                        self.b.mcpy(cdst, addr, sz, al as u32);
-                    }
-                    addr = cdst;
+                    addr = self.copy_by_value_arg(addr, expected_ty, &mut by_ref_copies);
                 } else if let Some(desc) =
                     c3_param_agg_desc(&self.m.typed.types, self.m.target, expected_ty)
                 {
@@ -3370,6 +3376,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             self.b.set_call_ret_agg(res, ridx, rslot);
         } else if let Some(oslot) = ret_slot {
             self.b.set_call_out_slot(res, oslot);
+        }
+        for slot in by_ref_copies {
+            self.b.lifetime_end(slot);
         }
 
         if let Some(rslot) = ret_slot {
@@ -3581,6 +3590,44 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         self.b.binop_imm(BinOp::Ne, fv, 0)
     }
 
+    /// The checker supplies a complete column of associated values.
+    /// A missing column or owner here means the checked tree is invalid.
+    fn enum_assoc_values(
+        &self,
+        enum_ty: TypeId,
+        assoc_idx: usize,
+        ev: &TypedExpr,
+    ) -> Vec<(i64, ConstVal)> {
+        let types = &self.m.typed.types;
+        let TypeKind::Enum(layout) = &types.get(types.unwrap_distinct(enum_ty)).kind else {
+            panic!(
+                "internal compiler error: associated value on non-enum `{}` at {}",
+                types.type_name(enum_ty),
+                self.source_position(ev.span)
+            );
+        };
+        let missing = || -> ! {
+            panic!(
+                "internal compiler error: missing associated value {assoc_idx} of `{}` at {}",
+                types.type_name(enum_ty),
+                self.source_position(ev.span)
+            )
+        };
+        if assoc_idx >= layout.assoc_fields.len() {
+            missing();
+        }
+        layout
+            .variants
+            .iter()
+            .map(|v| {
+                let Some(value) = v.assoc_values.get(assoc_idx) else {
+                    missing()
+                };
+                (v.value as i64, value.clone())
+            })
+            .collect()
+    }
+
     fn emit_enum_assoc(
         &mut self,
         enum_ty: TypeId,
@@ -3592,28 +3639,23 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         if self.terminated {
             return 0;
         }
-        let variants = match &self.m.typed.types.get(enum_ty).kind {
-            TypeKind::Enum(e) => e.variants.clone(),
-            _ => return self.emit_zero_scalar(res_ty),
-        };
+        let variants = self.enum_assoc_values(enum_ty, assoc_idx, ev);
         let slot = self.b.alloc_synthetic_local();
         let sk = store_kind_for(&self.m.typed.types, res_ty);
         let lk = load_kind_for(&self.m.typed.types, res_ty);
         let zero = self.emit_zero_scalar(res_ty);
         self.b.store_local(slot, zero, sk);
         let done_bb = self.b.new_block();
-        for v in &variants {
-            if let Some(av) = v.assoc_values.get(assoc_idx) {
-                let cmp = self.b.binop_imm(BinOp::Eq, val, v.value as i64);
-                let hit = self.b.new_block();
-                let next = self.b.new_block();
-                self.b.branch_nonzero(cmp, hit, next);
-                self.b.switch_to(hit);
-                let c = self.emit_const(av, res_ty, ev.span);
-                self.b.store_local(slot, c, sk);
-                self.b.jmp(done_bb);
-                self.b.switch_to(next);
-            }
+        for (ordinal, av) in variants {
+            let cmp = self.b.binop_imm(BinOp::Eq, val, ordinal);
+            let hit = self.b.new_block();
+            let next = self.b.new_block();
+            self.b.branch_nonzero(cmp, hit, next);
+            self.b.switch_to(hit);
+            let c = self.emit_const(&av, res_ty, ev.span);
+            self.b.store_local(slot, c, sk);
+            self.b.jmp(done_bb);
+            self.b.switch_to(next);
         }
         self.b.jmp(done_bb);
         self.b.switch_to(done_bb);
@@ -3637,26 +3679,20 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         if self.terminated {
             return;
         }
-        let variants = match &self.m.typed.types.get(enum_ty).kind {
-            TypeKind::Enum(e) => e.variants.clone(),
-            _ => return,
-        };
+        let variants = self.enum_assoc_values(enum_ty, assoc_idx, ev);
         let sz = self.m.typed.types.size_of(res_ty) as i64;
         let al = self.m.typed.types.align_of(res_ty).max(1) as u32;
         if sz > 0 {
             self.b.mzero(dst, sz, al);
         }
         let done_bb = self.b.new_block();
-        for v in &variants {
-            let Some(cv) = v.assoc_values.get(assoc_idx) else {
-                continue;
-            };
-            let cmp = self.b.binop_imm(BinOp::Eq, val, v.value as i64);
+        for (ordinal, cv) in variants {
+            let cmp = self.b.binop_imm(BinOp::Eq, val, ordinal);
             let hit = self.b.new_block();
             let next = self.b.new_block();
             self.b.branch_nonzero(cmp, hit, next);
             self.b.switch_to(hit);
-            self.emit_store_const_to_addr(cv, dst, res_ty, (sz, al), ev.span);
+            self.emit_store_const_to_addr(&cv, dst, res_ty, (sz, al), ev.span);
             self.b.jmp(done_bb);
             self.b.switch_to(next);
         }

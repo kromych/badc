@@ -13,155 +13,155 @@ use alloc::string::String;
 /// The GOT base, named by the psABIs' GOT-relative relocations and by
 /// hand-written PIC that computes the base itself. Every path that
 /// defines or resolves the name spells it from here.
-pub(crate) const GOT_BASE_SYMBOL: &str = "_GLOBAL_OFFSET_TABLE_";
+pub const GOT_BASE_SYMBOL: &str = "_GLOBAL_OFFSET_TABLE_";
 
 // ---- x86_64 ----
-pub(crate) const R_X86_64_64: u32 = 1;
-pub(crate) const R_X86_64_PC32: u32 = 2;
-pub(crate) const R_X86_64_PLT32: u32 = 4;
-pub(crate) const R_X86_64_COPY: u32 = 5;
-pub(crate) const R_X86_64_GLOB_DAT: u32 = 6;
-pub(crate) const R_X86_64_JUMP_SLOT: u32 = 7;
-pub(crate) const R_X86_64_RELATIVE: u32 = 8;
-pub(crate) const R_X86_64_GOT32: u32 = 3;
-pub(crate) const R_X86_64_GOTPCREL: u32 = 9;
-pub(crate) const R_X86_64_32: u32 = 10;
-pub(crate) const R_X86_64_32S: u32 = 11;
-pub(crate) const R_X86_64_16: u32 = 12;
-pub(crate) const R_X86_64_8: u32 = 14;
-pub(crate) const R_X86_64_PC16: u32 = 13;
-pub(crate) const R_X86_64_PC8: u32 = 15;
+pub const R_X86_64_64: u32 = 1;
+pub const R_X86_64_PC32: u32 = 2;
+pub const R_X86_64_PLT32: u32 = 4;
+pub const R_X86_64_COPY: u32 = 5;
+pub const R_X86_64_GLOB_DAT: u32 = 6;
+pub const R_X86_64_JUMP_SLOT: u32 = 7;
+pub const R_X86_64_RELATIVE: u32 = 8;
+pub const R_X86_64_GOT32: u32 = 3;
+pub const R_X86_64_GOTPCREL: u32 = 9;
+pub const R_X86_64_32: u32 = 10;
+pub const R_X86_64_32S: u32 = 11;
+pub const R_X86_64_16: u32 = 12;
+pub const R_X86_64_8: u32 = 14;
+pub const R_X86_64_PC16: u32 = 13;
+pub const R_X86_64_PC8: u32 = 15;
 /// The module's thread-local block, named by a local-dynamic descriptor
 /// sequence; 0 from the thread pointer once the sequence is rewritten.
-pub(crate) const TLS_MODULE_BASE: &str = "_TLS_MODULE_BASE_";
+pub const TLS_MODULE_BASE: &str = "_TLS_MODULE_BASE_";
 
-pub(crate) const R_X86_64_DTPMOD64: u32 = 16;
-pub(crate) const R_X86_64_DTPOFF64: u32 = 17;
-pub(crate) const R_X86_64_TPOFF64: u32 = 18;
-pub(crate) const R_X86_64_TLSGD: u32 = 19;
-pub(crate) const R_X86_64_TLSLD: u32 = 20;
-pub(crate) const R_X86_64_DTPOFF32: u32 = 21;
-pub(crate) const R_X86_64_GOTTPOFF: u32 = 22;
-pub(crate) const R_X86_64_TPOFF32: u32 = 23;
-pub(crate) const R_X86_64_PC64: u32 = 24;
+pub const R_X86_64_DTPMOD64: u32 = 16;
+pub const R_X86_64_DTPOFF64: u32 = 17;
+pub const R_X86_64_TPOFF64: u32 = 18;
+pub const R_X86_64_TLSGD: u32 = 19;
+pub const R_X86_64_TLSLD: u32 = 20;
+pub const R_X86_64_DTPOFF32: u32 = 21;
+pub const R_X86_64_GOTTPOFF: u32 = 22;
+pub const R_X86_64_TPOFF32: u32 = 23;
+pub const R_X86_64_PC64: u32 = 24;
 /// `S + A - GOT`: an address as a distance from the GOT base.
-pub(crate) const R_X86_64_GOTOFF64: u32 = 25;
+pub const R_X86_64_GOTOFF64: u32 = 25;
 /// `GOT + A - P` against `_GLOBAL_OFFSET_TABLE_`: the GOT base computed
 /// from the program counter, 4 bytes wide and 8 for the `64` form.
-pub(crate) const R_X86_64_GOTPC32: u32 = 26;
+pub const R_X86_64_GOTPC32: u32 = 26;
 /// `G + A`: the symbol's GOT slot as a distance from the GOT base.
-pub(crate) const R_X86_64_GOT64: u32 = 27;
-pub(crate) const R_X86_64_GOTPCREL64: u32 = 28;
-pub(crate) const R_X86_64_GOTPC64: u32 = 29;
+pub const R_X86_64_GOT64: u32 = 27;
+pub const R_X86_64_GOTPCREL64: u32 = 28;
+pub const R_X86_64_GOTPC64: u32 = 29;
 /// `L + A - GOT`: the symbol's call entry as a distance from the GOT base.
-pub(crate) const R_X86_64_PLTOFF64: u32 = 31;
-pub(crate) const R_X86_64_GOTPC32_TLSDESC: u32 = 34;
-pub(crate) const R_X86_64_TLSDESC_CALL: u32 = 35;
-pub(crate) const R_X86_64_TLSDESC: u32 = 36;
-pub(crate) const R_X86_64_GOTPCRELX: u32 = 41;
-pub(crate) const R_X86_64_REX_GOTPCRELX: u32 = 42;
+pub const R_X86_64_PLTOFF64: u32 = 31;
+pub const R_X86_64_GOTPC32_TLSDESC: u32 = 34;
+pub const R_X86_64_TLSDESC_CALL: u32 = 35;
+pub const R_X86_64_TLSDESC: u32 = 36;
+pub const R_X86_64_GOTPCRELX: u32 = 41;
+pub const R_X86_64_REX_GOTPCRELX: u32 = 42;
 
 // ---- PE/COFF forms no ELF psABI numbers ----
 /// `S + A - ImageBase` in 32 bits, the RVA of COFF's `ADDR32NB` on both
 /// machines; numbered past every psABI range.
-pub(crate) const R_PE_ADDR32NB: u32 = 0x1_0003;
+pub const R_PE_ADDR32NB: u32 = 0x1_0003;
 /// The image base, PE `__ImageBase`: the address of the DOS header.
-pub(crate) const IMAGE_BASE_SYMBOL: &str = "__ImageBase";
+pub const IMAGE_BASE_SYMBOL: &str = "__ImageBase";
 
 // ---- i386 ----
-pub(crate) const R_386_32: u32 = 1;
-pub(crate) const R_386_PC32: u32 = 2;
-pub(crate) const R_386_GOT32: u32 = 3;
-pub(crate) const R_386_PLT32: u32 = 4;
-pub(crate) const R_386_COPY: u32 = 5;
-pub(crate) const R_386_GLOB_DAT: u32 = 6;
-pub(crate) const R_386_JUMP_SLOT: u32 = 7;
-pub(crate) const R_386_RELATIVE: u32 = 8;
-pub(crate) const R_386_GOTOFF: u32 = 9;
-pub(crate) const R_386_GOTPC: u32 = 10;
-pub(crate) const R_386_16: u32 = 20;
-pub(crate) const R_386_PC16: u32 = 21;
-pub(crate) const R_386_8: u32 = 22;
-pub(crate) const R_386_PC8: u32 = 23;
-pub(crate) const R_386_GOT32X: u32 = 43;
+pub const R_386_32: u32 = 1;
+pub const R_386_PC32: u32 = 2;
+pub const R_386_GOT32: u32 = 3;
+pub const R_386_PLT32: u32 = 4;
+pub const R_386_COPY: u32 = 5;
+pub const R_386_GLOB_DAT: u32 = 6;
+pub const R_386_JUMP_SLOT: u32 = 7;
+pub const R_386_RELATIVE: u32 = 8;
+pub const R_386_GOTOFF: u32 = 9;
+pub const R_386_GOTPC: u32 = 10;
+pub const R_386_16: u32 = 20;
+pub const R_386_PC16: u32 = 21;
+pub const R_386_8: u32 = 22;
+pub const R_386_PC8: u32 = 23;
+pub const R_386_GOT32X: u32 = 43;
 
 // ---- aarch64 ----
-pub(crate) const R_AARCH64_ABS64: u32 = 257;
-pub(crate) const R_AARCH64_ABS32: u32 = 258;
-pub(crate) const R_AARCH64_ABS16: u32 = 259;
-pub(crate) const R_AARCH64_PREL64: u32 = 260;
-pub(crate) const R_AARCH64_PREL32: u32 = 261;
+pub const R_AARCH64_ABS64: u32 = 257;
+pub const R_AARCH64_ABS32: u32 = 258;
+pub const R_AARCH64_ABS16: u32 = 259;
+pub const R_AARCH64_PREL64: u32 = 260;
+pub const R_AARCH64_PREL32: u32 = 261;
 /// `G(GDAT(S + A)) - P` in a 32-bit data field.
-pub(crate) const R_AARCH64_GOTPCREL32: u32 = 315;
-pub(crate) const R_AARCH64_PREL16: u32 = 262;
-pub(crate) const R_AARCH64_MOVW_UABS_G0: u32 = 263;
-pub(crate) const R_AARCH64_MOVW_UABS_G0_NC: u32 = 264;
-pub(crate) const R_AARCH64_MOVW_UABS_G1: u32 = 265;
-pub(crate) const R_AARCH64_MOVW_UABS_G1_NC: u32 = 266;
-pub(crate) const R_AARCH64_MOVW_UABS_G2: u32 = 267;
-pub(crate) const R_AARCH64_MOVW_UABS_G2_NC: u32 = 268;
-pub(crate) const R_AARCH64_MOVW_UABS_G3: u32 = 269;
-pub(crate) const R_AARCH64_MOVW_SABS_G0: u32 = 270;
-pub(crate) const R_AARCH64_MOVW_SABS_G1: u32 = 271;
-pub(crate) const R_AARCH64_MOVW_SABS_G2: u32 = 272;
-pub(crate) const R_AARCH64_LD_PREL_LO19: u32 = 273;
-pub(crate) const R_AARCH64_ADR_PREL_LO21: u32 = 274;
-pub(crate) const R_AARCH64_ADR_PREL_PG_HI21: u32 = 275;
-pub(crate) const R_AARCH64_ADR_PREL_PG_HI21_NC: u32 = 276;
-pub(crate) const R_AARCH64_TSTBR14: u32 = 279;
-pub(crate) const R_AARCH64_CONDBR19: u32 = 280;
-pub(crate) const R_AARCH64_ADD_ABS_LO12_NC: u32 = 277;
-pub(crate) const R_AARCH64_LDST8_ABS_LO12_NC: u32 = 278;
-pub(crate) const R_AARCH64_JUMP26: u32 = 282;
-pub(crate) const R_AARCH64_CALL26: u32 = 283;
-pub(crate) const R_AARCH64_LDST16_ABS_LO12_NC: u32 = 284;
-pub(crate) const R_AARCH64_LDST32_ABS_LO12_NC: u32 = 285;
-pub(crate) const R_AARCH64_LDST64_ABS_LO12_NC: u32 = 286;
-pub(crate) const R_AARCH64_LDST128_ABS_LO12_NC: u32 = 299;
-pub(crate) const R_AARCH64_ADR_GOT_PAGE: u32 = 311;
-pub(crate) const R_AARCH64_LD64_GOT_LO12_NC: u32 = 312;
-pub(crate) const R_AARCH64_TLSGD_ADR_PAGE21: u32 = 513;
-pub(crate) const R_AARCH64_TLSGD_ADD_LO12_NC: u32 = 514;
-pub(crate) const R_AARCH64_TLSLD_MOVW_DTPREL_G2: u32 = 523;
-pub(crate) const R_AARCH64_TLSLD_MOVW_DTPREL_G1: u32 = 524;
-pub(crate) const R_AARCH64_TLSLD_MOVW_DTPREL_G1_NC: u32 = 525;
-pub(crate) const R_AARCH64_TLSLD_MOVW_DTPREL_G0: u32 = 526;
-pub(crate) const R_AARCH64_TLSLD_MOVW_DTPREL_G0_NC: u32 = 527;
-pub(crate) const R_AARCH64_TLSLD_ADD_DTPREL_HI12: u32 = 528;
-pub(crate) const R_AARCH64_TLSLD_ADD_DTPREL_LO12: u32 = 529;
-pub(crate) const R_AARCH64_TLSLD_ADD_DTPREL_LO12_NC: u32 = 530;
-pub(crate) const R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21: u32 = 541;
-pub(crate) const R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC: u32 = 542;
-pub(crate) const R_AARCH64_TLSLE_MOVW_TPREL_G2: u32 = 544;
-pub(crate) const R_AARCH64_TLSLE_MOVW_TPREL_G1: u32 = 545;
-pub(crate) const R_AARCH64_TLSLE_MOVW_TPREL_G1_NC: u32 = 546;
-pub(crate) const R_AARCH64_TLSLE_MOVW_TPREL_G0: u32 = 547;
-pub(crate) const R_AARCH64_TLSLE_MOVW_TPREL_G0_NC: u32 = 548;
-pub(crate) const R_AARCH64_TLSLE_ADD_TPREL_HI12: u32 = 549;
-pub(crate) const R_AARCH64_TLSLE_ADD_TPREL_LO12: u32 = 550;
-pub(crate) const R_AARCH64_TLSLE_ADD_TPREL_LO12_NC: u32 = 551;
-pub(crate) const R_AARCH64_TLSLE_LDST8_TPREL_LO12_NC: u32 = 553;
-pub(crate) const R_AARCH64_TLSLE_LDST16_TPREL_LO12_NC: u32 = 555;
-pub(crate) const R_AARCH64_TLSLE_LDST32_TPREL_LO12_NC: u32 = 557;
-pub(crate) const R_AARCH64_TLSLE_LDST64_TPREL_LO12_NC: u32 = 559;
-pub(crate) const R_AARCH64_TLSLE_LDST128_TPREL_LO12_NC: u32 = 571;
-pub(crate) const R_AARCH64_TLSDESC_ADR_PAGE21: u32 = 562;
-pub(crate) const R_AARCH64_TLSDESC_LD64_LO12: u32 = 563;
-pub(crate) const R_AARCH64_TLSDESC_ADD_LO12: u32 = 564;
-pub(crate) const R_AARCH64_TLSDESC_CALL: u32 = 569;
-pub(crate) const R_AARCH64_COPY: u32 = 1024;
-pub(crate) const R_AARCH64_GLOB_DAT: u32 = 1025;
-pub(crate) const R_AARCH64_JUMP_SLOT: u32 = 1026;
-pub(crate) const R_AARCH64_RELATIVE: u32 = 1027;
-pub(crate) const R_AARCH64_TLS_DTPMOD64: u32 = 1028;
-pub(crate) const R_AARCH64_TLS_DTPREL64: u32 = 1029;
-pub(crate) const R_AARCH64_TLS_TPREL64: u32 = 1030;
-pub(crate) const R_AARCH64_TLSDESC: u32 = 1031;
+pub const R_AARCH64_GOTPCREL32: u32 = 315;
+pub const R_AARCH64_PREL16: u32 = 262;
+pub const R_AARCH64_MOVW_UABS_G0: u32 = 263;
+pub const R_AARCH64_MOVW_UABS_G0_NC: u32 = 264;
+pub const R_AARCH64_MOVW_UABS_G1: u32 = 265;
+pub const R_AARCH64_MOVW_UABS_G1_NC: u32 = 266;
+pub const R_AARCH64_MOVW_UABS_G2: u32 = 267;
+pub const R_AARCH64_MOVW_UABS_G2_NC: u32 = 268;
+pub const R_AARCH64_MOVW_UABS_G3: u32 = 269;
+pub const R_AARCH64_MOVW_SABS_G0: u32 = 270;
+pub const R_AARCH64_MOVW_SABS_G1: u32 = 271;
+pub const R_AARCH64_MOVW_SABS_G2: u32 = 272;
+pub const R_AARCH64_LD_PREL_LO19: u32 = 273;
+pub const R_AARCH64_ADR_PREL_LO21: u32 = 274;
+pub const R_AARCH64_ADR_PREL_PG_HI21: u32 = 275;
+pub const R_AARCH64_ADR_PREL_PG_HI21_NC: u32 = 276;
+pub const R_AARCH64_TSTBR14: u32 = 279;
+pub const R_AARCH64_CONDBR19: u32 = 280;
+pub const R_AARCH64_ADD_ABS_LO12_NC: u32 = 277;
+pub const R_AARCH64_LDST8_ABS_LO12_NC: u32 = 278;
+pub const R_AARCH64_JUMP26: u32 = 282;
+pub const R_AARCH64_CALL26: u32 = 283;
+pub const R_AARCH64_LDST16_ABS_LO12_NC: u32 = 284;
+pub const R_AARCH64_LDST32_ABS_LO12_NC: u32 = 285;
+pub const R_AARCH64_LDST64_ABS_LO12_NC: u32 = 286;
+pub const R_AARCH64_LDST128_ABS_LO12_NC: u32 = 299;
+pub const R_AARCH64_ADR_GOT_PAGE: u32 = 311;
+pub const R_AARCH64_LD64_GOT_LO12_NC: u32 = 312;
+pub const R_AARCH64_TLSGD_ADR_PAGE21: u32 = 513;
+pub const R_AARCH64_TLSGD_ADD_LO12_NC: u32 = 514;
+pub const R_AARCH64_TLSLD_MOVW_DTPREL_G2: u32 = 523;
+pub const R_AARCH64_TLSLD_MOVW_DTPREL_G1: u32 = 524;
+pub const R_AARCH64_TLSLD_MOVW_DTPREL_G1_NC: u32 = 525;
+pub const R_AARCH64_TLSLD_MOVW_DTPREL_G0: u32 = 526;
+pub const R_AARCH64_TLSLD_MOVW_DTPREL_G0_NC: u32 = 527;
+pub const R_AARCH64_TLSLD_ADD_DTPREL_HI12: u32 = 528;
+pub const R_AARCH64_TLSLD_ADD_DTPREL_LO12: u32 = 529;
+pub const R_AARCH64_TLSLD_ADD_DTPREL_LO12_NC: u32 = 530;
+pub const R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21: u32 = 541;
+pub const R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC: u32 = 542;
+pub const R_AARCH64_TLSLE_MOVW_TPREL_G2: u32 = 544;
+pub const R_AARCH64_TLSLE_MOVW_TPREL_G1: u32 = 545;
+pub const R_AARCH64_TLSLE_MOVW_TPREL_G1_NC: u32 = 546;
+pub const R_AARCH64_TLSLE_MOVW_TPREL_G0: u32 = 547;
+pub const R_AARCH64_TLSLE_MOVW_TPREL_G0_NC: u32 = 548;
+pub const R_AARCH64_TLSLE_ADD_TPREL_HI12: u32 = 549;
+pub const R_AARCH64_TLSLE_ADD_TPREL_LO12: u32 = 550;
+pub const R_AARCH64_TLSLE_ADD_TPREL_LO12_NC: u32 = 551;
+pub const R_AARCH64_TLSLE_LDST8_TPREL_LO12_NC: u32 = 553;
+pub const R_AARCH64_TLSLE_LDST16_TPREL_LO12_NC: u32 = 555;
+pub const R_AARCH64_TLSLE_LDST32_TPREL_LO12_NC: u32 = 557;
+pub const R_AARCH64_TLSLE_LDST64_TPREL_LO12_NC: u32 = 559;
+pub const R_AARCH64_TLSLE_LDST128_TPREL_LO12_NC: u32 = 571;
+pub const R_AARCH64_TLSDESC_ADR_PAGE21: u32 = 562;
+pub const R_AARCH64_TLSDESC_LD64_LO12: u32 = 563;
+pub const R_AARCH64_TLSDESC_ADD_LO12: u32 = 564;
+pub const R_AARCH64_TLSDESC_CALL: u32 = 569;
+pub const R_AARCH64_COPY: u32 = 1024;
+pub const R_AARCH64_GLOB_DAT: u32 = 1025;
+pub const R_AARCH64_JUMP_SLOT: u32 = 1026;
+pub const R_AARCH64_RELATIVE: u32 = 1027;
+pub const R_AARCH64_TLS_DTPMOD64: u32 = 1028;
+pub const R_AARCH64_TLS_DTPREL64: u32 = 1029;
+pub const R_AARCH64_TLS_TPREL64: u32 = 1030;
+pub const R_AARCH64_TLSDESC: u32 = 1031;
 
 /// The AAELF64 type of an in-page offset in `insn`: `ADD` for an `add`
 /// immediate, `LDST<n>` of an unsigned-offset load / store's access size
 /// (thread-pointer-relative when `tprel`), `None` for another instruction.
-pub(crate) fn aarch64_lo12_rtype(insn: u32, tprel: bool) -> Option<u32> {
+pub fn aarch64_lo12_rtype(insn: u32, tprel: bool) -> Option<u32> {
     if insn & 0x7F80_0000 == 0x1100_0000 {
         return Some(if tprel {
             R_AARCH64_TLSLE_ADD_TPREL_LO12_NC
@@ -198,7 +198,7 @@ pub(crate) fn aarch64_lo12_rtype(insn: u32, tprel: bool) -> Option<u32> {
 /// relocation scales its immediate by, or `None` for any other type.
 /// The ABI defines the field as bits `[11:log2(n)]` of `S + A`, which
 /// matches the scaling of the unsigned-offset load/store immediate.
-pub(crate) fn aarch64_ldst_lo12_scale(rtype: u32) -> Option<u32> {
+pub fn aarch64_ldst_lo12_scale(rtype: u32) -> Option<u32> {
     match rtype {
         R_AARCH64_LDST8_ABS_LO12_NC => Some(1),
         R_AARCH64_LDST16_ABS_LO12_NC => Some(2),
@@ -214,7 +214,7 @@ pub(crate) fn aarch64_ldst_lo12_scale(rtype: u32) -> Option<u32> {
 /// `(S + A - P) / scale` into bits `[lsb + width - 1 : lsb]` and
 /// rejects a value the field cannot hold; the ABI gives every form
 /// below a class-2 (checked) overflow rule.
-pub(crate) fn aarch64_pcrel_imm_field(rtype: u32) -> Option<(u32, u32, u32)> {
+pub fn aarch64_pcrel_imm_field(rtype: u32) -> Option<(u32, u32, u32)> {
     match rtype {
         R_AARCH64_TSTBR14 => Some((5, 14, 4)),
         R_AARCH64_CONDBR19 | R_AARCH64_LD_PREL_LO19 => Some((5, 19, 4)),
@@ -230,7 +230,7 @@ pub(crate) fn aarch64_pcrel_imm_field(rtype: u32) -> Option<(u32, u32, u32)> {
 /// over `16 * (n + 1)` bits; the signed forms admit one bit more, because
 /// their range is `-2^(16*(n+1)) <= X < 2^(16*(n+1))`. `None` for any other
 /// type.
-pub(crate) fn aarch64_movw_field(rtype: u32) -> Option<(u8, bool, Option<u32>)> {
+pub fn aarch64_movw_field(rtype: u32) -> Option<(u8, bool, Option<u32>)> {
     let group = |n: u8| 16 * (n as u32 + 1);
     match rtype {
         R_AARCH64_MOVW_UABS_G0 => Some((0, false, Some(group(0)))),
@@ -249,19 +249,19 @@ pub(crate) fn aarch64_movw_field(rtype: u32) -> Option<(u8, bool, Option<u32>)> 
 
 /// Whether an x86_64 relocation type is a thread-local one: psABI types
 /// 16-23 and the TLS descriptor types 34-36.
-pub(crate) fn x86_64_is_tls(rtype: u32) -> bool {
+pub fn x86_64_is_tls(rtype: u32) -> bool {
     matches!(rtype, 16..=23 | 34..=36)
 }
 
 /// Whether an aarch64 relocation type is a thread-local one: AAELF64's
 /// static types 512-573 and dynamic types 1028-1031.
-pub(crate) fn aarch64_is_tls(rtype: u32) -> bool {
+pub fn aarch64_is_tls(rtype: u32) -> bool {
     matches!(rtype, 512..=573 | 1028..=1031)
 }
 
 /// Byte width and overflow rule of the field an x86_64 local-exec
 /// relocation writes the offset from the thread pointer into.
-pub(crate) fn x86_64_tpoff_field(rtype: u32) -> Option<(u32, AbsCheck)> {
+pub fn x86_64_tpoff_field(rtype: u32) -> Option<(u32, AbsCheck)> {
     match rtype {
         R_X86_64_TPOFF32 => Some((4, AbsCheck::Signed)),
         R_X86_64_TPOFF64 => Some((8, AbsCheck::None)),
@@ -272,7 +272,7 @@ pub(crate) fn x86_64_tpoff_field(rtype: u32) -> Option<(u32, AbsCheck)> {
 /// The field an aarch64 local-exec relocation writes the offset from
 /// the thread pointer into, per AAELF64.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum TprelField {
+pub enum TprelField {
     /// An `add` immediate: bits `[23:12]` of the offset when `hi`, else
     /// bits `[11:0]`; `check` requires the offset below 2^24 or 2^12.
     Add { hi: bool, check: bool },
@@ -284,7 +284,7 @@ pub(crate) enum TprelField {
 
 /// [`TprelField`] of an aarch64 local-exec relocation type. The checked
 /// MOVW groups admit the signed range `-2^(16*(n+1)) <= X < 2^(16*(n+1))`.
-pub(crate) fn aarch64_tprel_field(rtype: u32) -> Option<TprelField> {
+pub fn aarch64_tprel_field(rtype: u32) -> Option<TprelField> {
     let signed = |n: u8| TprelField::Movw(n, true, Some(16 * (n as u32 + 1) + 1));
     Some(match rtype {
         R_AARCH64_TLSLE_ADD_TPREL_HI12 => TprelField::Add {
@@ -315,13 +315,13 @@ pub(crate) fn aarch64_tprel_field(rtype: u32) -> Option<TprelField> {
 
 /// An aarch64 reference to the symbol's GOT slot: the `adrp` page of the
 /// slot and the `ldr` that reads it.
-pub(crate) const fn aarch64_got_slot_ref(rtype: u32) -> bool {
+pub const fn aarch64_got_slot_ref(rtype: u32) -> bool {
     matches!(rtype, R_AARCH64_ADR_GOT_PAGE | R_AARCH64_LD64_GOT_LO12_NC)
 }
 
 /// [`TprelField`] of an aarch64 local-dynamic relocation type, whose
 /// value is the offset into the module's block (`DTPREL(S + A)`).
-pub(crate) fn aarch64_dtprel_field(rtype: u32) -> Option<TprelField> {
+pub fn aarch64_dtprel_field(rtype: u32) -> Option<TprelField> {
     let signed = |n: u8| TprelField::Movw(n, true, Some(16 * (n as u32 + 1) + 1));
     Some(match rtype {
         R_AARCH64_TLSLD_ADD_DTPREL_HI12 => TprelField::Add {
@@ -349,7 +349,7 @@ pub(crate) fn aarch64_dtprel_field(rtype: u32) -> Option<TprelField> {
 /// A value the rule rejects is a link error in the GNU linkers and in
 /// badc: a narrowed address is a miscompile, not a warning.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum AbsCheck {
+pub enum AbsCheck {
     /// The field is as wide as an address; nothing to check.
     None,
     /// `S + A` must zero-extend back from the field.
@@ -363,7 +363,7 @@ pub(crate) enum AbsCheck {
 
 impl AbsCheck {
     /// Whether a `width`-byte field may hold `value` under this rule.
-    pub(crate) fn admits(self, value: i64, width: u32) -> bool {
+    pub fn admits(self, value: i64, width: u32) -> bool {
         if width >= 8 {
             return true;
         }
@@ -383,7 +383,7 @@ impl AbsCheck {
 /// PC-relative relocation writes `S + A - P` into -- the `.long x - .`
 /// / `.quad x - .` forms, as opposed to an instruction immediate.
 /// AAELF64 checks `PREL32` the way it checks `ABS32`.
-pub(crate) fn aarch64_pcrel_data_field(rtype: u32) -> Option<(u32, AbsCheck)> {
+pub fn aarch64_pcrel_data_field(rtype: u32) -> Option<(u32, AbsCheck)> {
     match rtype {
         R_AARCH64_PREL64 => Some((8, AbsCheck::None)),
         R_AARCH64_PREL32 => Some((4, AbsCheck::SignedOrUnsigned)),
@@ -394,7 +394,7 @@ pub(crate) fn aarch64_pcrel_data_field(rtype: u32) -> Option<(u32, AbsCheck)> {
 /// x86_64 counterpart of [`aarch64_pcrel_data_field`]. `R_X86_64_PC32`
 /// is an instruction displacement rather than a data word, so it keeps
 /// its own patcher.
-pub(crate) fn x86_64_pcrel_data_field(rtype: u32) -> Option<(u32, AbsCheck)> {
+pub fn x86_64_pcrel_data_field(rtype: u32) -> Option<(u32, AbsCheck)> {
     match rtype {
         R_X86_64_PC64 => Some((8, AbsCheck::None)),
         _ => None,
@@ -405,7 +405,7 @@ pub(crate) fn x86_64_pcrel_data_field(rtype: u32) -> Option<(u32, AbsCheck)> {
 /// relocation writes `S + A` into. `None` for every other type.
 /// SysV AMD64 psABI table 4.10: `R_X86_64_32` zero-extends,
 /// `R_X86_64_32S` sign-extends.
-pub(crate) fn x86_64_abs_field(rtype: u32) -> Option<(u32, AbsCheck)> {
+pub fn x86_64_abs_field(rtype: u32) -> Option<(u32, AbsCheck)> {
     match rtype {
         R_X86_64_64 => Some((8, AbsCheck::None)),
         R_X86_64_32 => Some((4, AbsCheck::Unsigned)),
@@ -417,7 +417,7 @@ pub(crate) fn x86_64_abs_field(rtype: u32) -> Option<(u32, AbsCheck)> {
 /// aarch64 counterpart of [`x86_64_abs_field`]. AAELF64 gives
 /// `R_AARCH64_ABS32` the check `-2^31 <= X < 2^32`; GNU ld applies the
 /// narrower unsigned rule, so badc accepts a superset of what ld does.
-pub(crate) fn aarch64_abs_field(rtype: u32) -> Option<(u32, AbsCheck)> {
+pub fn aarch64_abs_field(rtype: u32) -> Option<(u32, AbsCheck)> {
     match rtype {
         R_AARCH64_ABS64 => Some((8, AbsCheck::None)),
         R_AARCH64_ABS32 => Some((4, AbsCheck::SignedOrUnsigned)),
@@ -428,7 +428,7 @@ pub(crate) fn aarch64_abs_field(rtype: u32) -> Option<(u32, AbsCheck)> {
 /// `R_X86_64_<NAME> (<n>)` for an ABI-assigned type, `relocation
 /// type <n>` otherwise. Diagnostics name a relocation the way
 /// `readelf -r` prints it.
-pub(crate) fn x86_64_reloc_desc(rtype: u32) -> String {
+pub fn x86_64_reloc_desc(rtype: u32) -> String {
     if rtype == R_PE_ADDR32NB {
         return "IMAGE_REL_AMD64_ADDR32NB".into();
     }
@@ -436,7 +436,7 @@ pub(crate) fn x86_64_reloc_desc(rtype: u32) -> String {
 }
 
 /// aarch64 counterpart of [`x86_64_reloc_desc`].
-pub(crate) fn aarch64_reloc_desc(rtype: u32) -> String {
+pub fn aarch64_reloc_desc(rtype: u32) -> String {
     if rtype == R_PE_ADDR32NB {
         return "IMAGE_REL_ARM64_ADDR32NB".into();
     }
@@ -444,7 +444,7 @@ pub(crate) fn aarch64_reloc_desc(rtype: u32) -> String {
 }
 
 /// i386 counterpart of [`x86_64_reloc_desc`].
-pub(crate) fn i386_reloc_desc(rtype: u32) -> String {
+pub fn i386_reloc_desc(rtype: u32) -> String {
     desc(I386_RELOC_NAMES, rtype)
 }
 
@@ -452,7 +452,7 @@ pub(crate) fn i386_reloc_desc(rtype: u32) -> String {
 /// relocation reads and writes. `None` for a type with no such field.
 /// Every x86_64 form is either a data word or an instruction
 /// displacement, both read at their width.
-pub(crate) fn x86_64_field_width(rtype: u32) -> Option<u32> {
+pub fn x86_64_field_width(rtype: u32) -> Option<u32> {
     if let Some((w, _)) = x86_64_abs_field(rtype) {
         return Some(w);
     }
@@ -477,7 +477,7 @@ pub(crate) fn x86_64_field_width(rtype: u32) -> Option<u32> {
 /// aarch64 counterpart of [`x86_64_field_width`]. Only the data forms
 /// have a plain field: the instruction forms write an immediate split
 /// across an encoding, which no addend can be read back from.
-pub(crate) fn aarch64_field_width(rtype: u32) -> Option<u32> {
+pub fn aarch64_field_width(rtype: u32) -> Option<u32> {
     if let Some((w, _)) = aarch64_abs_field(rtype) {
         return Some(w);
     }
@@ -493,7 +493,7 @@ pub(crate) fn aarch64_field_width(rtype: u32) -> Option<u32> {
 /// Byte width of the field an `R_386_*` relocation reads and writes, or
 /// `None` for a type that touches no field. i386 uses `SHT_REL`, so the
 /// width is also what the implicit addend is read at.
-pub(crate) fn i386_field_width(rtype: u32) -> Option<u32> {
+pub fn i386_field_width(rtype: u32) -> Option<u32> {
     match rtype {
         R_386_8 | R_386_PC8 => Some(1),
         R_386_16 | R_386_PC16 => Some(2),
@@ -930,6 +930,7 @@ mod tests {
     /// numbering, two consumers: a value that disagrees would make a
     /// program badc compiles read its own relocations under the wrong
     /// name.
+    #[cfg(feature = "headers")]
     #[test]
     fn bundled_elf_header_agrees_with_the_abi_tables() {
         use alloc::string::ToString;

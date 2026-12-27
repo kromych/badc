@@ -263,6 +263,7 @@ fn sizeof_int128_is_predefined() {
 /// is included: nothing is predefined, the defaults stand when nothing is
 /// requested, a requested POSIX level stands alone and silently, and
 /// `_GNU_SOURCE` implies the rest. `<features.h>` is served there.
+#[cfg(feature = "headers")]
 #[test]
 fn feature_test_macros_derive_from_the_request_on_linux() {
     let probe = "_DEFAULT_SOURCE _POSIX_SOURCE _POSIX_C_SOURCE _XOPEN_SOURCE";
@@ -1025,6 +1026,7 @@ fn cli_empty_define_expands_to_nothing() {
 /// an identical list (white-space separation alike, 6.10.3p1) and a
 /// redefinition inside a system header do not. The lines are the ones gcc
 /// 16 and clang 22 report for the same unit.
+#[cfg(feature = "headers")]
 #[test]
 fn a_macro_redefined_differently_is_reported() {
     let mut pp = Preprocessor::new("linux-x64", Target::LinuxX64, "0.1.0");
@@ -1636,6 +1638,7 @@ fn function_like_macro_fires_with_paren_on_next_line() {
 }
 
 #[test]
+#[cfg(feature = "std")]
 fn guarded_mutual_include_is_not_cyclic() {
     // Two headers may include each other when an include guard breaks the
     // recursion: the second pass over a guarded header skips its body
@@ -2534,6 +2537,7 @@ fn a_defined_inside_a_macro_argument_takes_the_expanded_operand() {
 }
 
 #[test]
+#[cfg(feature = "std")]
 fn a_produced_defined_is_reported_under_wextra_outside_a_system_header() {
     // -Wexpansion-to-defined is under -Wextra and -Wpedantic, and nothing
     // of a system header is reported.
@@ -2672,7 +2676,11 @@ fn has_include_operator_in_if() {
     let src = "#if defined(__has_include) && __has_include(<stdint.h>)\nint found;\n#endif\n\
                #if __has_include(<no_such_header_zz.h>)\nint bogus;\n#endif\n";
     let out = process(src);
-    assert!(out.contains("int found;"), "{out:?}");
+    assert_eq!(
+        out.contains("int found;"),
+        cfg!(feature = "headers"),
+        "{out:?}"
+    );
     assert!(!out.contains("int bogus;"), "{out:?}");
 }
 
@@ -2680,6 +2688,7 @@ fn has_include_operator_in_if() {
 /// compiler ships it, by `__has_include` and by `#include` alike: Apple
 /// clang finds `<mach/mach.h>` and none of `<sys/epoll.h>`, `<windows.h>`
 /// and `<sys/inotify.h>`, and gcc installs `<immintrin.h>` for x86 alone.
+#[cfg(feature = "headers")]
 #[test]
 fn bundled_headers_are_found_only_where_the_target_ships_them() {
     const NAMES: [&str; 9] = [
@@ -2739,7 +2748,9 @@ fn bundled_headers_are_found_only_where_the_target_ships_them() {
 /// A name the target is not served stays unfound when the installed header
 /// tree carries it, since that tree serves every target; a bundled header
 /// still reaches it, as `<winsock2.h>` reaches `<sys/socket.h>` on Windows.
+#[cfg(feature = "headers")]
 #[test]
+#[cfg(feature = "std")]
 fn a_withheld_bundled_name_is_reached_only_from_the_bundled_headers() {
     let root = std::env::temp_dir().join(format!("badc-withheld-{}", std::process::id()));
     std::fs::create_dir_all(root.join("sys")).unwrap();
@@ -3112,7 +3123,9 @@ fn show_includes_records_resolution_trace() {
 /// The trace names the path an include resolved to, so a header found
 /// through a search directory prints that directory; the spelling
 /// alone cannot tell two directories carrying the same name apart.
+#[cfg(feature = "headers")]
 #[test]
+#[cfg(feature = "std")]
 fn show_includes_names_the_resolved_path() {
     let (mut pp, base) = pp_with_headers("h-path", &[("found.h", "int found;\n")]);
     pp.set_track_includes(true);
@@ -3126,6 +3139,7 @@ fn show_includes_names_the_resolved_path() {
 }
 
 #[test]
+#[cfg(feature = "std")]
 fn quoted_include_form_is_recognized() {
     // `"foo.h"` resolves through the same search chain as
     // `<foo.h>` (C99 6.10.2p2/p3), so a search-path hit works
@@ -3142,6 +3156,7 @@ fn quoted_include_form_is_recognized() {
 }
 
 #[test]
+#[cfg(feature = "std")]
 fn iquote_paths_apply_to_quoted_includes_only() {
     // `-iquote` scope: probed for `#include "..."` (after the
     // including file's directory, before `-I`), never for `<...>`.
@@ -3167,7 +3182,9 @@ fn iquote_paths_apply_to_quoted_includes_only() {
     assert!(out.contains("from_angle_dir"), "{out}");
 }
 
+#[cfg(feature = "headers")]
 #[test]
+#[cfg(feature = "std")]
 fn isystem_paths_follow_the_i_paths_and_precede_the_bundled_headers() {
     // `-isystem` scope: probed after `-I` for both include forms and
     // ahead of the standard headers, which an `#include_next` there
@@ -3376,6 +3393,7 @@ fn macro_argument_list_closed_inside_conditional_arm() {
 }
 
 #[test]
+#[cfg(feature = "std")]
 fn has_include_quoted_form_searches_the_including_dir() {
     // C99 6.10.2p2 via C23 6.10.1: the quoted `__has_include` form
     // probes the including file's directory exactly as the matching
@@ -3396,6 +3414,7 @@ fn has_include_quoted_form_searches_the_including_dir() {
 }
 
 #[test]
+#[cfg(feature = "std")]
 fn has_include_next_resumes_after_the_current_entry() {
     // `__has_include_next` must answer what `#include_next` would
     // resolve: found through a later search-path entry, not the
@@ -3426,6 +3445,7 @@ fn has_include_next_resumes_after_the_current_entry() {
 }
 
 #[test]
+#[cfg(feature = "std")]
 fn foreign_header_sharing_a_bundled_name_keeps_search_path_order() {
     // An OS source tree carries its own `linux/cdrom.h` and
     // `linux/fs.h`, names the embedded registry also has. The tree's
@@ -3463,7 +3483,9 @@ fn foreign_header_sharing_a_bundled_name_keeps_search_path_order() {
     );
 }
 
+#[cfg(feature = "headers")]
 #[test]
+#[cfg(feature = "std")]
 fn bundled_header_resolves_bundled_includes_over_search_paths() {
     // The closed-set rule itself: a header served from the embedded
     // set resolves the bundled names it includes within the set, even
@@ -3485,7 +3507,9 @@ fn bundled_header_resolves_bundled_includes_over_search_paths() {
     assert!(out.contains("file_clone_range"), "{out}");
 }
 
+#[cfg(feature = "headers")]
 #[test]
+#[cfg(feature = "std")]
 fn nostdinc_withdraws_the_bundled_headers_compilers_included() {
     // `-nostdinc` takes the bundled headers off the search, so a name only
     // the bundled set carries stops resolving; a `-I` directory that
@@ -3550,7 +3574,9 @@ fn not_found(err: &impl core::fmt::Debug, name: &str) -> bool {
     format!("{err:?}").contains(&format!("`{name}` not found"))
 }
 
+#[cfg(feature = "headers")]
 #[test]
+#[cfg(feature = "std")]
 fn a_compiler_header_under_nostdinc_searches_for_the_library_header_it_includes() {
     // The hosted `<xmmintrin.h>` includes `<mm_malloc.h>`,
     // which includes `<stdlib.h>`; under `-nostdinc` with the compiler's
@@ -3583,7 +3609,9 @@ fn a_compiler_header_under_nostdinc_searches_for_the_library_header_it_includes(
     std::fs::remove_dir_all(&base).ok();
 }
 
+#[cfg(feature = "headers")]
 #[test]
+#[cfg(feature = "std")]
 fn asm_unistd_on_a_search_path_shadows_the_bundled_copy() {
     // A `-I` copy of <asm/unistd.h> wins for a unit that includes it. The
     // bundled <sys/syscall.h> includes the bundled copy (closed-set rule).
@@ -3603,6 +3631,7 @@ fn asm_unistd_on_a_search_path_shadows_the_bundled_copy() {
 }
 
 #[test]
+#[cfg(feature = "std")]
 fn nostdinc_takes_the_unistd_headers_from_the_uapi_paths_alone() {
     // `-nostdinc` with a source tree's uapi directories on `-I`: the unistd
     // headers resolve there, and a name they lack is not found.
@@ -3649,6 +3678,7 @@ fn computed_include_dir(tag: &str) -> std::path::PathBuf {
 }
 
 #[test]
+#[cfg(feature = "std")]
 fn computed_include_combines_pp_number_spelling() {
     // C99 6.10.2p4: the expanded operand is reparsed as a header
     // name built from the token spellings, a space only where the
@@ -3666,6 +3696,7 @@ fn computed_include_combines_pp_number_spelling() {
 }
 
 #[test]
+#[cfg(feature = "std")]
 fn computed_has_include_combines_pp_number_spelling() {
     // C23 6.10.1: a pp-token `__has_include` operand expands and
     // reparses as a header name under the same spelling rule as the
@@ -3704,6 +3735,7 @@ fn stringize_and_expansion_spacing_around_pp_numbers() {
 }
 
 #[test]
+#[cfg(feature = "std")]
 fn include_next_resumes_after_the_current_files_search_path() {
     // Two search paths each hold a `foo.h`. The first is a shim that
     // declares a symbol and forwards via `#include_next <foo.h>`; the
@@ -3737,7 +3769,9 @@ fn include_next_resumes_after_the_current_files_search_path() {
     );
 }
 
+#[cfg(feature = "headers")]
 #[test]
+#[cfg(feature = "std")]
 fn system_fallback_resolves_third_party_but_not_standard_headers() {
     // A system-fallback directory holds `zlib.h` (only there) and a
     // decoy `stdlib.h` that also exists in the embedded set. The
@@ -3768,6 +3802,7 @@ fn system_fallback_resolves_third_party_but_not_standard_headers() {
 }
 
 #[test]
+#[cfg(feature = "std")]
 fn include_next_skips_a_later_path_aliasing_the_current_dir() {
     // The shim directory is on the search path twice under different
     // strings (an explicit entry and an aliased duplicate, as the
@@ -3803,7 +3838,9 @@ fn include_next_skips_a_later_path_aliasing_the_current_dir() {
     );
 }
 
+#[cfg(feature = "headers")]
 #[test]
+#[cfg(feature = "std")]
 fn include_next_under_nostdinc_reaches_no_bundled_header() {
     // Under `-nostdinc` no step follows the shim's directory; without the
     // flag the bundled header does.
@@ -3833,6 +3870,7 @@ fn include_next_under_nostdinc_reaches_no_bundled_header() {
 }
 
 #[test]
+#[cfg(feature = "std")]
 fn include_next_resumes_past_the_directory_a_nested_name_was_found_through() {
     // `sys/x.h` is found through `d1`, not `d1/sys`, so the forward resumes
     // at `d2`. In the primary source the directive searches as `#include`.
@@ -3865,7 +3903,9 @@ fn include_next_resumes_past_the_directory_a_nested_name_was_found_through() {
     assert!(out.contains("int w = 1 + 2;"), "{out}");
 }
 
+#[cfg(feature = "headers")]
 #[test]
+#[cfg(feature = "std")]
 fn include_next_in_a_bundled_header_resumes_past_the_own_set() {
     // A bundled header reached through the closed-set rule forwards past the
     // own set to the system directories, never to itself or to an `-I` copy.
@@ -3910,6 +3950,7 @@ fn include_next_in_a_bundled_header_resumes_past_the_own_set() {
 }
 
 #[test]
+#[cfg(feature = "std")]
 fn include_next_resumes_past_the_including_files_directory_and_the_quote_paths() {
     // Past the including file's directory, skipping an `-I` alias of it, and
     // past one `-iquote` path to the next.
@@ -3944,6 +3985,7 @@ fn include_next_resumes_past_the_including_files_directory_and_the_quote_paths()
 }
 
 #[test]
+#[cfg(feature = "std")]
 fn include_of_an_absolute_name_opens_that_file() {
     // Not joined onto the including file's directory; `#include_next` in
     // the file searches as `#include` does.
@@ -3971,6 +4013,7 @@ fn include_of_an_absolute_name_opens_that_file() {
 }
 
 #[test]
+#[cfg(feature = "std")]
 fn include_next_takes_a_macro_operand() {
     // C99 6.10.2p4's expanded operand, for `#include_next` as for `#include`.
     let base = std::env::temp_dir().join(format!("badc-incnext-macro-{}", std::process::id()));
@@ -4407,6 +4450,7 @@ fn directive_keyword_requires_a_word_boundary() {
     // The boundary rule admits every operand form that is not an
     // identifier continuation.
     assert!(process("#define Y 2\n#if(Y)\nok\n#endif\n").contains("ok"));
+    #[cfg(feature = "headers")]
     assert!(process("#include<stddef.h>\n").contains("size_t"));
     // And the real spellings still parse.
     let out = process("#define Z 3\n#undef Z\nint c = Z;\n");
@@ -4582,6 +4626,7 @@ fn builtin_table_answers_all_three_roles() {
 /// header that declares its library function for the target: redeclared
 /// after it, the function compiles, `size_t`, `wchar_t`, `wint_t` and
 /// `va_list` taking the target's types.
+#[cfg(feature = "headers")]
 #[test]
 fn builtin_prototypes_agree_with_the_bundled_headers() {
     use super::builtins::{FALLBACK_FUNCTIONS, LIBRARY_BUILTINS};
@@ -4784,7 +4829,9 @@ fn has_builtin_reports_every_accepted_builtin() {
 fn every_gcc_atomic_builtin_in_the_table_compiles() {
     use super::builtins;
     let call = |n: &str| -> String {
-        let rmw = ["add", "sub", "and", "or", "xor"];
+        let rmw = [
+            "add", "sub", "and", "or", "xor", "nand", "min", "max", "umin", "umax",
+        ];
         let fetch_first = n
             .strip_prefix("__atomic_fetch_")
             .or(n.strip_prefix("__sync_fetch_and_"));
@@ -5049,6 +5096,7 @@ fn serializer_separates_an_encoding_prefix_from_a_literal() {
 /// would find. The quoted form probes the including file's directory
 /// (C99 6.10.2p2); the angle form does not.
 #[test]
+#[cfg(feature = "std")]
 fn has_include_matches_what_include_resolves() {
     let base = std::env::temp_dir().join(format!("badc-hasincl-{}", std::process::id()));
     let sub = base.join("sub");
@@ -5074,7 +5122,9 @@ fn has_include_matches_what_include_resolves() {
     );
 }
 
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
+#[cfg(feature = "std")]
 fn msvcs_neon_header_name_binds_the_embedded_neon_header() {
     // MSVC's <intrin.h> includes <arm64_neon.h> on arm64, as badc's includes
     // <arm_neon.h>: the name binds badc's NEON header over a copy in a system
@@ -5103,7 +5153,9 @@ fn msvcs_neon_header_name_binds_the_embedded_neon_header() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+#[cfg(feature = "headers")]
 #[test]
+#[cfg(feature = "std")]
 fn a_foreign_intrinsic_header_on_a_search_path_binds_the_embedded_copy() {
     // An intrinsic header (arm_neon.h) resolves to the embedded copy where a
     // `-I` directory holds a same-named file (a foreign toolchain's private
@@ -5144,7 +5196,9 @@ fn a_foreign_intrinsic_header_on_a_search_path_binds_the_embedded_copy() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+#[cfg(feature = "headers")]
 #[test]
+#[cfg(feature = "std")]
 fn a_projects_intrin_h_in_a_user_directory_is_used() {
     // A project ships an `<intrin.h>` of its own over badc's builtins (the
     // MSVC intrinsics badc's leaves out); in a `-I` directory it stands,
@@ -5173,7 +5227,9 @@ fn a_projects_intrin_h_in_a_user_directory_is_used() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+#[cfg(feature = "headers")]
 #[test]
+#[cfg(feature = "std")]
 fn msvc_intrin_h_on_a_system_path_binds_the_embedded_copy() {
     // MSVC's include directory carries an `<intrin.h>` written against cl's
     // builtins; on a Windows target the name binds badc's. Off Windows,
@@ -5227,6 +5283,7 @@ fn pp_with_headers(tag: &str, files: &[(&str, &str)]) -> (Preprocessor, std::pat
 /// line markers and `__FILE__` use `/`. Another target keeps `\` as an
 /// ordinary character, so on a POSIX host the name finds no file.
 #[test]
+#[cfg(feature = "std")]
 fn a_backslash_in_a_header_name_separates_directories_for_a_windows_target() {
     let (_, base) = pp_with_headers("backslash-include", &[]);
     for dir in ["sub/deep", "inc/sys"] {
@@ -5276,6 +5333,7 @@ fn a_backslash_in_a_header_name_separates_directories_for_a_windows_target() {
 /// `_Pragma("once")` from an expansion, with a declaration after it on its
 /// line, marks the header as the directive does.
 #[test]
+#[cfg(feature = "std")]
 fn a_pragma_once_operator_from_an_expansion_marks_its_header() {
     let (mut pp, base) = pp_with_headers(
         "once-expansion",
@@ -5296,6 +5354,7 @@ fn a_pragma_once_operator_from_an_expansion_marks_its_header() {
 /// where the file system folds it) is the same file, and a file of the
 /// same name in another directory is another.
 #[test]
+#[cfg(feature = "std")]
 fn import_reads_a_file_once_and_not_after_the_unit_read_it() {
     // gcc and clang: an imported file is read once, whatever guards it,
     // and never where the unit read it before, the primary source among
@@ -5337,6 +5396,7 @@ fn import_reads_a_file_once_and_not_after_the_unit_read_it() {
 }
 
 #[test]
+#[cfg(feature = "std")]
 fn pragma_once_and_the_guard_drop_identify_a_file_by_its_identity() {
     let (mut pp, base) = pp_with_headers(
         "once-identity",
@@ -5397,6 +5457,7 @@ fn pragma_once_and_the_guard_drop_identify_a_file_by_its_identity() {
 /// on re-inclusion while `G` is defined, so the repeat `#include` is
 /// dropped without reading the file.
 #[test]
+#[cfg(feature = "std")]
 fn guarded_header_is_included_once() {
     let (mut pp, base) = pp_with_headers(
         "mi-once",
@@ -5414,6 +5475,7 @@ fn guarded_header_is_included_once() {
 /// drop tracks whether the macro is defined, not whether the file has
 /// been seen.
 #[test]
+#[cfg(feature = "std")]
 fn undefining_the_guard_reinstates_the_header() {
     let (mut pp, base) = pp_with_headers(
         "mi-undef",
@@ -5429,6 +5491,7 @@ fn undefining_the_guard_reinstates_the_header() {
 /// Anything outside the guard would be lost by dropping the file, so
 /// only a wholly wrapped header qualifies.
 #[test]
+#[cfg(feature = "std")]
 fn partially_guarded_headers_are_reprocessed() {
     for (tag, body, marker, want) in [
         (
@@ -5462,6 +5525,7 @@ fn partially_guarded_headers_are_reprocessed() {
 /// The guard's own `#else` / `#elif` arm is what runs once the macro is
 /// defined, so such a file is not silent on re-inclusion.
 #[test]
+#[cfg(feature = "std")]
 fn guard_with_an_else_arm_is_reprocessed() {
     for (tag, body) in [
         (
@@ -5504,6 +5568,7 @@ fn guard_with_an_else_arm_is_reprocessed() {
 /// A `#define` after the guard's `#endif` is a side effect the second
 /// inclusion still performs.
 #[test]
+#[cfg(feature = "std")]
 fn trailing_directive_disqualifies_the_guard() {
     let (mut pp, base) = pp_with_headers(
         "mi-trail",
@@ -5519,6 +5584,7 @@ fn trailing_directive_disqualifies_the_guard() {
 
 /// `#if !defined(G)` is the other spelling of the same test.
 #[test]
+#[cfg(feature = "std")]
 fn if_not_defined_guard_form_is_recognized() {
     for open in [
         "#if !defined(G_H)",
@@ -5557,6 +5623,7 @@ fn if_not_defined_guard_form_is_recognized() {
 /// dropped inclusion `(cached)`, so the claim holds exactly rather than
 /// to within timer noise: whatever n is, the body is read once.
 #[test]
+#[cfg(feature = "std")]
 fn repeat_inclusion_cost_is_independent_of_header_size() {
     let mut body = String::from("#ifndef BIG_H\n#define BIG_H\n");
     for i in 0..500 {
@@ -5665,6 +5732,7 @@ fn reuse_pp() -> Preprocessor {
     Preprocessor::new("linux-x64", Target::LinuxX64, "0.1.0")
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn retry_reuses_the_source_pass_when_the_extension_is_disjoint() {
     // The source's observations (its macros, conditionals, an embedded
@@ -5753,6 +5821,7 @@ fn retry_reuse_declines_when_the_extension_defines_an_observed_name() {
 }
 
 #[test]
+#[cfg(feature = "std")]
 fn retry_reuse_declines_when_the_extension_reads_a_file_the_source_imports() {
     // An unguarded header the extension reads turns the source's
     // `#import` of it from open to skip, with no macro or registry change.
@@ -5766,6 +5835,7 @@ fn retry_reuse_declines_when_the_extension_reads_a_file_the_source_imports() {
     assert!(declined, "an import the extension pre-empts must fall back");
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn retry_reuse_declines_when_the_extension_covers_a_source_include() {
     // The extension once-registers (and pre-defines) what the source's
@@ -5783,6 +5853,7 @@ fn retry_reuse_declines_when_the_extension_covers_a_source_include() {
 }
 
 #[test]
+#[cfg(feature = "std")]
 fn retry_reuse_follows_the_counter_position() {
     // A preamble that consumes `__COUNTER__` values shifts every later
     // expansion: reuse must decline for a source that used the counter
@@ -5821,6 +5892,7 @@ fn retry_reuse_follows_the_counter_position() {
 }
 
 #[test]
+#[cfg(feature = "std")]
 fn retry_reuse_declines_when_the_extension_pushes_a_name_the_source_pops() {
     // The macro tables at source entry agree, but the extension leaves a
     // `push_macro` save of `N` that the source's `pop_macro` reinstates.
@@ -6234,6 +6306,7 @@ fn preprocessor_codes_are_live_catalog_rows() {
 /// but `#warning`; `#error` stays an error. The same lines in a user header
 /// warn.
 #[test]
+#[cfg(feature = "std")]
 fn a_system_headers_warnings_are_suppressed_but_warning_directives() {
     let body = "#pragma deprecated(old_name)\n#pragma intrinsic(no_such_builtin)\n\
                 #pragma frobnicate\n#warning from the header\n";
@@ -6428,6 +6501,7 @@ fn other_gcc_pragmas_stay_silent() {
 }
 
 #[test]
+#[cfg(feature = "std")]
 fn a_push_inside_a_header_does_not_leak_past_it() {
     use std::io::Write;
     let dir = std::env::temp_dir().join(format!("badc-diag-scope-{}", std::process::id()));
@@ -6563,6 +6637,7 @@ fn a_msvc_pragma_operator_records_at_its_own_position() {
     assert_eq!(codes(&pp), Vec::<Code>::new());
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn a_source_pass_with_a_diagnostic_pragma_is_not_reused() {
     // The pragma's events are keyed on output offsets, which the
@@ -7057,6 +7132,7 @@ fn embed_pp() -> Preprocessor {
 /// `suffix` frame a non-empty list, `if_empty` replaces an empty one, and
 /// the clauses and a pp-token operand are macro-replaced.
 #[test]
+#[cfg(feature = "std")]
 fn embed_lists_the_selected_bytes_with_their_clauses() {
     let dir = EmbedDir::new(
         "clauses",
@@ -7100,6 +7176,7 @@ fn embed_lists_the_selected_bytes_with_their_clauses() {
 /// The directive line keeps one output line, and inside a macro's
 /// argument list the bytes join the invocation.
 #[test]
+#[cfg(feature = "std")]
 fn embed_keeps_the_line_count_and_joins_an_argument_list() {
     let dir = EmbedDir::new("lines", &[("d.bin", b"AB")]);
     let d = dir.path("d.bin");
@@ -7117,6 +7194,7 @@ fn embed_keeps_the_line_count_and_joins_an_argument_list() {
 /// `#embed "..."` searches the including file's directory, then the
 /// `--embed-dir` directories; `#embed <...>` searches only the latter.
 #[test]
+#[cfg(feature = "std")]
 fn embed_searches_the_including_directory_then_the_embed_dirs() {
     let dir = EmbedDir::new("search", &[("h.h", b"#embed \"d.bin\"\n"), ("d.bin", b"Z")]);
     let data = EmbedDir::new("search_data", &[("q.bin", b"Q")]);
@@ -7143,6 +7221,7 @@ fn embed_searches_the_including_directory_then_the_embed_dirs() {
 /// the parameters select no byte, and `_NOT_FOUND__` for a missing resource
 /// or a parameter badc does not implement.
 #[test]
+#[cfg(feature = "std")]
 fn has_embed_answers_found_empty_and_not_found() {
     let dir = EmbedDir::new("has", &[("d.bin", b"AB"), ("e.bin", b"")]);
     let (d, e) = (dir.path("d.bin"), dir.path("e.bin"));
@@ -7167,6 +7246,7 @@ fn has_embed_answers_found_empty_and_not_found() {
 /// A repeated parameter, one badc does not implement, and a missing
 /// resource are errors.
 #[test]
+#[cfg(feature = "std")]
 fn embed_rejects_what_it_cannot_honor() {
     let dir = EmbedDir::new("errors", &[("d.bin", b"A")]);
     let d = dir.path("d.bin");
@@ -7374,6 +7454,7 @@ fn has_attribute_reports_what_the_parser_applies() {
 /// / `__has_embed` operands. Elsewhere `<` stays an
 /// operator, and every scanner agrees with the reference composition.
 #[test]
+#[cfg(feature = "std")]
 fn a_header_name_keeps_its_comment_delimiters() {
     let reference = |s: &str| strip_c_comments(&unfold_line_continuations(s));
     let kept = [

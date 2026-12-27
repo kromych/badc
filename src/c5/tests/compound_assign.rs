@@ -2,7 +2,7 @@
 //! operation performed in the type of `E1 op E2`, read off the SSA the
 //! walker builds.
 
-use crate::badc_codegen::ir::{BinOp, FpCastKind, FunctionSsa, Inst};
+use crate::badc_codegen::ir::{BinOp, BitCountOp, FpCastKind, FunctionSsa, Inst};
 use crate::{CompileOptions, Compiler, Target};
 
 const TARGETS: [Target; 5] = [
@@ -122,5 +122,23 @@ fn an_int128_lvalue_with_a_floating_operand_computes_in_floating_point() {
     for target in TARGETS {
         let f = walked(SRC, "f", target);
         assert!(has_binop(&f, BinOp::Fsub), "{target:?}: {:?}", f.insts);
+        let clz = count(&f, |i| {
+            matches!(
+                i,
+                Inst::BitCount {
+                    op: BitCountOp::Clz,
+                    width: 8,
+                    ..
+                }
+            )
+        });
+        assert_eq!(clz, 1, "{target:?}: {:?}", f.insts);
+        for kind in [FpCastKind::BitsFp, FpCastKind::FpBits] {
+            let moves = count(
+                &f,
+                |i| matches!(i, Inst::FpCast { kind: k, .. } if *k == kind),
+            );
+            assert_eq!(moves, 1, "{target:?} {kind:?}: {:?}", f.insts);
+        }
     }
 }

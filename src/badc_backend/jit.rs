@@ -125,11 +125,11 @@ pub fn host_environment() -> *const *const core::ffi::c_char {
     }
 }
 
-pub(crate) fn run(
+pub fn run(
     program: &Program,
     args: &[String],
     options: NativeOptions,
-    #[cfg(feature = "linker")] sources: &dyn crate::badc_backend::linker::on_demand::RuntimeSources,
+    sources: super::RunSources<'_>,
     report: &mut dyn FnMut(&Diagnostic),
 ) -> Result<i32, C5Error> {
     if program.target.is_wasm() {
@@ -147,8 +147,6 @@ pub(crate) fn run(
         ),
     ))]
     {
-        #[cfg(not(feature = "linker"))]
-        let sources = None;
         jit_impl::jit_run(program, args, options, sources, report)
     }
     #[cfg(not(all(
@@ -160,9 +158,7 @@ pub(crate) fn run(
         ),
     )))]
     {
-        #[cfg(feature = "linker")]
-        let _ = sources;
-        let _ = (program, args, options, report);
+        let _ = (program, args, options, report, sources);
         Err(C5Error::internal(
             "JIT: requires the `std` feature on Linux (any arch), \
              macOS/aarch64, or Windows (x86_64 / aarch64)",
@@ -171,7 +167,7 @@ pub(crate) fn run(
 }
 
 /// A program the JIT mapped into this process, as a loader maps a shared
-/// object: [`crate::jit_load`] runs its constructors, and dropping it runs the
+/// object: [`jit_load`] runs its constructors, and dropping it runs the
 /// `atexit` handlers registered on the dropping thread and its destructors,
 /// last registered first, and unmaps it. The addresses it returns are valid
 /// while it lives; an `exit` the program calls ends the process.
@@ -266,10 +262,10 @@ impl Drop for JitModule {
     }
 }
 
-pub(crate) fn jit_load(
+pub fn jit_load(
     program: &Program,
     options: NativeOptions,
-    #[cfg(feature = "linker")] sources: &dyn crate::badc_backend::linker::on_demand::RuntimeSources,
+    sources: super::RunSources<'_>,
     report: &mut dyn FnMut(&Diagnostic),
 ) -> Result<JitModule, C5Error> {
     #[cfg(all(
@@ -281,8 +277,6 @@ pub(crate) fn jit_load(
         ),
     ))]
     {
-        #[cfg(not(feature = "linker"))]
-        let sources = None;
         let loaded = jit_impl::load(program, options, sources, report, false)?;
         loaded.start();
         Ok(JitModule { loaded })
@@ -296,9 +290,7 @@ pub(crate) fn jit_load(
         ),
     )))]
     {
-        #[cfg(feature = "linker")]
-        let _ = sources;
-        let _ = (program, options, report);
+        let _ = (program, options, report, sources);
         Err(C5Error::internal(
             "JIT: requires the `std` feature on Linux (any arch), \
              macOS/aarch64, or Windows (x86_64 / aarch64)",
@@ -368,7 +360,7 @@ impl JitProcess {
 }
 
 #[cfg(feature = "linker")]
-pub(crate) fn jit_load_process(
+pub fn jit_load_process(
     program: &Program,
     options: NativeOptions,
     sources: &dyn crate::badc_backend::linker::on_demand::RuntimeSources,
@@ -383,7 +375,7 @@ pub(crate) fn jit_load_process(
         ),
     ))]
     {
-        let process = jit_impl::load_process(program, options, sources, report)?;
+        let process = jit_impl::load_process(program, options, Some(sources), report)?;
         Ok(JitProcess { process })
     }
     #[cfg(not(all(

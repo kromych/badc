@@ -748,6 +748,17 @@ impl Compiler {
         r
     }
 
+    pub(super) fn with_initializer_target<T>(
+        &mut self,
+        ty: i64,
+        parse: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let saved = core::mem::replace(&mut self.float_initializer, is_floating_scalar(ty));
+        let result = parse(self);
+        self.float_initializer = saved;
+        result
+    }
+
     /// C99 6.6p6: an integer constant expression has integer type, so
     /// neither a floating result nor an address is one.
     pub(super) fn require_integer_const(&self, v: ConstVal) -> Result<ConstVal, C5Error> {
@@ -2381,6 +2392,7 @@ impl Compiler {
             let sym = &self.symbols[idx];
             if sym.class == Token::Loc as i64
                 && (sym.is_constexpr || self.const_object_fold > 0)
+                && !self.quals.is_volatile_object_ty(sym.type_)
                 && let Some(v) = sym.const_object_value
             {
                 let ty = sym.type_;
@@ -2412,7 +2424,11 @@ impl Compiler {
         if self.lex.tk == Token::Id {
             let idx = self.lex.curr_id_idx;
             let sym = &self.symbols[idx];
-            if sym.is_const_qualified && sym.class == Token::Glo as i64 && !sym.is_extern_decl {
+            if sym.is_const_qualified
+                && sym.class == Token::Glo as i64
+                && !sym.is_extern_decl
+                && !self.quals.is_volatile_object_ty(sym.type_)
+            {
                 let (ty, tls) = (sym.type_, sym.is_thread_local);
                 let off = sym.val as usize;
                 let size = self.size_of_type(ty);
@@ -2545,11 +2561,16 @@ impl Compiler {
             return Ok(ConstVal::int(0));
         }
         self.pending.const_expr_nonconst = true;
+        let expected = if self.const_object_fold > 0 && self.float_initializer {
+            "constant expression"
+        } else {
+            "constant integer"
+        };
         if self.lex.tk != Token::Id {
             return Err(self.compile_err(
                 Code::CONSTANT_EXPRESSION,
                 format!(
-                    "constant integer expected (got {})",
+                    "{expected} expected (got {})",
                     super::super::token::describe(self.lex.tk),
                 ),
             ));
@@ -2571,7 +2592,7 @@ impl Compiler {
         }
         Err(self.compile_err(
             Code::CONSTANT_EXPRESSION,
-            format!("constant integer expected (got identifier `{name}`)"),
+            format!("{expected} expected (got identifier `{name}`)"),
         ))
     }
 }

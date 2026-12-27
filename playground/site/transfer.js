@@ -3,16 +3,20 @@
 // cap, IEEE CRC-32 verification, UTF-8 fatal decoding, prototype-pollution-safe
 // parsing, and strict filename/project sanitization via projects.js.
 
+import { crc32 } from "./crc32.js";
 import { MAX_SAVED_BYTES, MAX_SAVED_FILES } from "./limits.js";
 import {
   MAX_PROJECTS,
   normalizeProjectMode,
+  openExampleProject,
+  projectSources,
   sanitizeFilename,
   sanitizeProjectName,
   utf8ByteLength,
   validateProjectRecord,
 } from "./projects.js";
 
+export { crc32 };
 export const PROJECT_JSON_FORMAT = "badc-playground-project";
 export const BACKUP_JSON_FORMAT = "badc-playground-backup";
 export const MAX_IMPORT_JSON_BYTES = 8 * 1024 * 1024;
@@ -23,27 +27,6 @@ const MANIFEST_NAMES = new Set(["badc-project.json", ".badc-project.json"]);
 
 const textEncoder = new TextEncoder();
 const textDecoderFatal = new TextDecoder("utf-8", { fatal: true });
-
-// Standard IEEE 802.3 CRC-32 lookup table (polynomial 0xEDB88320).
-const CRC32_TABLE = (() => {
-  const table = new Uint32Array(256);
-  for (let i = 0; i < 256; i++) {
-    let c = i;
-    for (let k = 0; k < 8; k++) {
-      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    }
-    table[i] = c >>> 0;
-  }
-  return table;
-})();
-
-export function crc32(bytes) {
-  let c = 0xffffffff;
-  for (let i = 0; i < bytes.length; i++) {
-    c = CRC32_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
-  }
-  return (c ^ 0xffffffff) >>> 0;
-}
 
 export function slugifyFilename(name, fallback = "badc-project") {
   const slug = String(name || "")
@@ -63,7 +46,7 @@ function projectToTransferObject(project) {
     flags: project.flags,
     lang: project.lang,
     activeFile: project.activeFile,
-    files: project.files.map((f) => ({ name: f.name, content: f.content })),
+    ...projectSources(project),
   };
 }
 
@@ -147,6 +130,48 @@ export function buildProjectZip(project) {
     });
   }
 
+  return zipEntries(entries);
+}
+
+export async function computeSha256Hex(bytes) {
+  if (!crypto?.subtle) return null;
+  try {
+    const digest = await crypto.subtle.digest("SHA-256", bytes);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+  } catch {
+    return null;
+  }
+}
+
+export async function buildBinaryZip(bin) {
+  const { files, flags, activeFile, data } = bin.inputs;
+  const sources = await Promise.all(files.map(async (file) => ({
+    name: file.name,
+    sha256: await computeSha256Hex(textEncoder.encode(file.content)),
+  })));
+  const manifest = {
+    compiler: bin.version,
+    target: bin.target,
+    kind: bin.kind,
+    format: bin.format,
+    signing: bin.signing,
+    flags,
+    activeFile,
+    sources,
+    imports: bin.imports,
+    data,
+    output: { name: bin.name, size: bin.bytes.length, sha256: await computeSha256Hex(bin.bytes) },
+  };
+  const json = JSON.stringify(manifest, null, 2) + "\n";
+  return zipEntries([
+    { nameBytes: textEncoder.encode(bin.name), dataBytes: bin.bytes },
+    { nameBytes: textEncoder.encode("badc-build.json"), dataBytes: textEncoder.encode(json) },
+  ]);
+}
+
+function zipEntries(entries) {
   const { dosDate, dosTime } = dosDateTime();
   const localParts = [];
   const centralParts = [];
@@ -229,7 +254,7 @@ export function buildProjectZip(project) {
   return out;
 }
 
-export function parseProjectJson(text, maxSourceBytes = MAX_SAVED_BYTES) {
+export async function parseProjectJson(text, maxSourceBytes = MAX_SAVED_BYTES) {
   if (typeof text !== "string" || !text.trim()) {
     return { ok: false, error: "JSON file is empty" };
   }
@@ -260,9 +285,13 @@ export function parseProjectJson(text, maxSourceBytes = MAX_SAVED_BYTES) {
         continue;
       }
       const cleanRaw = { ...raw, id: undefined };
-      const proj = validateProjectRecord(cleanRaw, maxSourceBytes);
-      if (proj) projects.push(proj);
-      else skipped++;
+      try {
+        const proj = raw.example ? await openExampleProject(cleanRaw) : validateProjectRecord(cleanRaw, maxSourceBytes);
+        if (proj) projects.push(proj);
+        else skipped++;
+      } catch {
+        skipped++;
+      }
     }
     if (projects.length === 0) {
       return { ok: false, error: `Backup JSON contained no valid projects (max ${Math.round(maxSourceBytes / 1024)} KiB / ${MAX_SAVED_FILES} files each)` };
@@ -271,9 +300,14 @@ export function parseProjectJson(text, maxSourceBytes = MAX_SAVED_BYTES) {
   }
 
   // Single-project format ({ format: "badc-playground-project", files: [...] })
-  if (Array.isArray(parsed.files)) {
+  if (parsed.example || Array.isArray(parsed.files)) {
     const cleanRaw = { ...parsed, id: undefined };
-    const proj = validateProjectRecord(cleanRaw, maxSourceBytes);
+    let proj;
+    try {
+      proj = parsed.example ? await openExampleProject(cleanRaw) : validateProjectRecord(cleanRaw, maxSourceBytes);
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
     if (!proj) {
       return {
         ok: false,

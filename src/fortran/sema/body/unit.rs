@@ -116,6 +116,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
         contains: &[Subprogram],
         inherited_sig: Option<&ModuleProcSig>,
     ) {
+        self.ctx.check_frame_decls(decls);
         // 1-2. Import the enclosing module or host scope and the `USE` statements.
         self.import_unit_scope(uses);
 

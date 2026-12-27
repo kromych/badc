@@ -490,6 +490,49 @@ pub(crate) struct Inputs {
     pub(crate) target_libc: Option<badc::TargetCLibrary>,
 }
 
+fn source_extensions(_cli: &Cli) -> String {
+    let groups: &[&[&str]] = &[
+        &["c", "i", "s", "S", "sx"],
+        #[cfg(feature = "modula2")]
+        &["mod", "m2", "mi", "md", "def"],
+        #[cfg(feature = "hare")]
+        &["ha"],
+        #[cfg(feature = "c3")]
+        &["c3", "c3i"],
+        #[cfg(feature = "zig")]
+        &["zig"],
+    ];
+    let extensions = groups.iter().flat_map(|group| group.iter().copied());
+    #[cfg(feature = "zig")]
+    let extensions = extensions.chain(_cli.front.zig_translate_c.then_some("h"));
+    #[cfg(feature = "fortran")]
+    let extensions = extensions.chain(badc::fortran::SourceForm::extensions());
+    extensions
+        .map(|ext| format!("`.{ext}`"))
+        .collect::<Vec<_>>()
+        .join(" / ")
+}
+
+/// Recognize optional languages independently of the filename the driver
+/// was installed under. An explicit -x takes precedence over a suffix.
+fn missing_driver(path: &str, ext: &str) -> Option<(&'static str, &'static str)> {
+    match ext {
+        "ha" if !cfg!(feature = "hare") => Some(("Hare", "badh")),
+        "c3" | "c3i" if !cfg!(feature = "c3") => Some(("C3", "badc3")),
+        "zig" if !cfg!(feature = "zig") => Some(("Zig", "badz")),
+        "f" | "F" | "for" | "FOR" | "f77" | "F77" | "ftn" | "FTN" | "f90" | "F90" | "f95"
+        | "F95" | "f03" | "F03" | "f08" | "F08"
+            if !cfg!(feature = "fortran") =>
+        {
+            Some(("Fortran", "badf"))
+        }
+        _ if !cfg!(feature = "modula2") && super::m2_paths::is_modula2_path(path) => {
+            Some(("Modula-2", "badm2"))
+        }
+        _ => None,
+    }
+}
+
 enum InputKind {
     Source,
     Object,
@@ -515,6 +558,41 @@ fn linker_input_kind(path: &str, target: Target) -> Result<InputKind, String> {
 }
 
 impl Inputs {
+    #[cfg(any(feature = "c3", feature = "zig", feature = "fortran"))]
+    pub(super) fn take_sources(&mut self, take: impl Fn(&str) -> bool) -> Vec<String> {
+        let mut selected = Vec::new();
+        let mut remap = Vec::with_capacity(self.sources.len());
+        for src in std::mem::take(&mut self.sources) {
+            if take(&src) {
+                remap.push(None);
+                selected.push(src);
+            } else {
+                remap.push(Some(self.sources.len()));
+                self.sources.push(src);
+            }
+        }
+        self.remap_sources(&remap);
+        selected
+    }
+
+    #[cfg(any(
+        feature = "modula2",
+        feature = "c3",
+        feature = "zig",
+        feature = "fortran"
+    ))]
+    pub(super) fn remap_sources(&mut self, remap: &[Option<usize>]) {
+        self.ordered.retain_mut(|item| {
+            if let LinkInput::Source(index) = item {
+                let Some(new) = remap[*index] else {
+                    return false;
+                };
+                *index = new;
+            }
+            true
+        });
+    }
+
     /// Classify every positional input by extension, unless a `-x` names
     /// its language: `.c`, and a name
     /// with no extension, is a C source; `.s` / `.S` / `.sx` an
@@ -556,6 +634,17 @@ impl Inputs {
                 .extension()
                 .and_then(|s| s.to_str())
                 .unwrap_or("");
+            // Link markers can already be in `named` before the first
+            // positional input. Only a later argument can belong to main.
+            if (!takes_prog_args || i == 1)
+                && !cli.front.languages.contains_key(a)
+                && let Some((language, bin)) = missing_driver(a, ext)
+            {
+                eprint_diagnostic(format!(
+                    "badc: error: this build lacks the {language} frontend for `{a}`. Use `{bin}` or `badx`."
+                ));
+                std::process::exit(1);
+            }
             let kind = match ext {
                 _ if a == "-" || cli.front.languages.contains_key(a) => InputKind::Source,
                 "c" | "i" | "" | "s" | "S" | "sx" => InputKind::Source,
@@ -586,13 +675,10 @@ impl Inputs {
                 }
                 // Any other suffix goes to the linker, which reads its content.
                 _ => linker_input_kind(a, cli.target).unwrap_or_else(|why| {
-                    #[cfg(feature = "modula2")]
-                    let src_exts = "`.c` / `.i` / `.s` / `.S` / `.mod` / `.def` / `.m2` / `.mi`";
-                    #[cfg(not(feature = "modula2"))]
-                    let src_exts = "`.c` / `.i` / `.s` / `.S`";
+                    let src_exts = source_extensions(cli);
                     eprint_diagnostic(format!(
                         "badc: error: unrecognized input file extension: `{a}` \
-                         (expected a {src_exts} source, `.o` / `.obj` \
+                         (expected a {src_exts} source, `.o` / `.obj` / `.res` / `.def` \
                          object, `.a` / `.lib` archive, or `.so` / `.dylib` / `.tbd` / `.dll` \
                          shared library); {why}"
                     ));

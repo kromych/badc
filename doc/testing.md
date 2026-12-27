@@ -16,12 +16,31 @@ fuzzing, the benchmarks, CI, and the checks to run before a push.
   * [Reducing a case](#reducing-a-case)
   * [Assembler encodings](#assembler-encodings)
 * [Benchmarks](#benchmarks)
+  * [Building the compiler crates](#building-the-compiler-crates)
 * [CI](#ci)
 * [Before a push](#before-a-push)
   * [Git hooks](#git-hooks)
   * [The local gate](#the-local-gate)
 
 ## Running the tests
+
+Rustup selects the compiler, Clippy, and rustfmt from
+[`rust-toolchain.toml`](../rust-toolchain.toml) in a checkout. CI and release
+jobs read the same file. Use `rustup show active-toolchain` to check for
+a local override. The published crate omits the checkout's test fixtures,
+reference measurements, and unit test sources.
+
+The root package runs the unit tests for all three crates. It includes the
+lower modules in its test harness so tests can inspect internal state while
+compiling real source programs. The command-line tests link the same three
+crates as a release driver. Run `python3 scripts/backend_layers.py` to check
+each lower crate independently, with and without the full set of backends.
+
+Use `cargo package --workspace --locked --all-features` to verify all three
+release archives together, including dependencies at versions that have not
+yet been published. Each compressed archive must fit within 10 MiB.
+Update the three package versions and exact dependency requirements together.
+Publish `badc_codegen` first, then `badc_backend`, then `badc`.
 
 ```sh
 cargo test --features full
@@ -37,6 +56,19 @@ test the Zig driver and WebAssembly output from all five opt-in frontends.
 ```sh
 cargo test --features "full zig" --test cli_zig
 cargo test --features "full modula2 hare c3 zig fortran" --test cli_wasm_frontends
+```
+
+[`scripts/frontend_checks.py`](../scripts/frontend_checks.py) runs the
+same frontend suites in a checkout, on the validation hosts, and in the
+workflows. `unit` selects the frontend, debugger, and WebAssembly library
+tests. `cli` selects the integration tests. Both use the release profile.
+The debug variants use the same test selections with assertions enabled.
+
+```sh
+python3 scripts/frontend_checks.py unit
+python3 scripts/frontend_checks.py cli
+python3 scripts/frontend_checks.py debug-unit
+python3 scripts/frontend_checks.py debug-cli
 ```
 
 The WebAssembly tests compile and link even without Node.js. They use Node.js
@@ -281,7 +313,7 @@ x86-64 and AArch64 instruction encodings with the system assembler's.
 
 ## Benchmarks
 
-`tests/perf/` holds twenty-five benchmark programs, each of which prints its
+`tests/perf/` holds twenty-seven C benchmark programs, each of which prints its
 own run time. `tests/perf/run.py` builds each with every compiler it finds,
 after one untimed compile per compiler, and runs each binary three times,
 and up to nine while the runs spread by more than 3%. The runs stay on one
@@ -320,6 +352,94 @@ and publishes each run to
 and compares any two. The CI job summary also carries the CPython and QuickJS
 build comparisons from the Linux runners.
 
+### Fortran loops and their C counterparts
+
+Two double-precision kernels exercise independent updates to adjacent
+elements. The five-point stencil updates a 640 by 640 grid 400 times,
+copying the interior back after each pass. DGEMM updates a contiguous
+column of a 360 by 360 matrix, changing the input between products. Both
+check weighted sums even with `-DNDEBUG`.
+
+In the C versions the element index increases while a separate count of
+remaining iterations decreases. This models how the Fortran frontend
+lowers a counted `DO`. Testing only a loop that compares the element
+index with the upper bound can miss a failure to vectorize this form.
+The C table times three products to limit the cost of unoptimized runs.
+Compile `tests/perf/dgemm.c` with `-DDGEMM_REPS=16` to match the Fortran driver.
+
+```sh
+cargo build --release --locked --features full,fortran
+python3 tests/perf/run.py --only stencil.c,dgemm.c
+python3 demos/fortran/setup.py
+python3 tests/perf/fortran_bench.py
+```
+
+The last command requires `gfortran`. It runs the Fortran workloads
+described in the [Fortran Discourse comparison](https://fortran-lang.discourse.group/t/badc-a-rust-compiler-with-a-fortran-frontend/11423)
+with deterministic inputs. Each compiler builds DGEMM and its helpers
+from the demo's pinned reference BLAS sources. The runner measures the
+whole process, including initialization and checksum output. It discards
+one warm-up per binary, shuffles the order for five rounds and reports
+the median. A second gfortran build disables vectorization to help
+separate the effect of SIMD from other loop optimizations. The Linux
+x86-64 frontend job reports these times and fails on a build, execution
+or checksum error. Times have no pass threshold.
+
+To inspect the stencil without running it, use `-S` with either target.
+The inner loop should have packed double operations such as `fmul` and
+`fadd` on `.2d` lanes on AArch64, or `vmulpd` and `vaddpd` on x86-64.
+Scalar instructions can still appear in the remainder and checksum loops.
+
+```sh
+target/release/badc -O -ffp-contract=off --target=linux-aarch64 -S tests/perf/fortran/stencil.f90 -o target/stencil-arm64.s
+target/release/badc -O -ffp-contract=off --target=linux-x64 -S tests/perf/fortran/stencil.f90 -o target/stencil-x64.s
+```
+
+### Building the compiler crates
+
+The table gives elapsed seconds for one run on a shared macOS ARM64 host
+with Rust 1.101.0. Each row started with a fresh source and target directory.
+The next two builds changed only a file timestamp, first `src/c5/ident.rs`
+and then `src/badc_codegen/mod.rs`. The commands used the dev profile with
+incremental compilation enabled.
+
+| Layout | Clean | C frontend touched | Code generation touched |
+|---|---:|---:|---:|
+| One compiler crate | 84.19 | 10.34 | 9.15 |
+| One compiler crate and one shared lower crate | 69.46 | 3.69 | 6.59 |
+| Separate `badc_codegen` and `badc_backend` | 90.03 | 7.07 | 10.60 |
+
+The last two layouts reuse the lower crates when a Rust module in the C
+frontend changes. Other validation ran concurrently, so these times cannot
+establish a speedup. To reproduce the layouts, start at `62ce20382d`, apply
+`b4e093a9ec` and `6602bafe36` for the second row and add `bf81f89ed9` for
+the third. Run this sequence in each fresh tree with dependencies cached.
+
+```sh
+export CARGO_PROFILE_DEV_DEBUG=0 CARGO_BUILD_JOBS=2 CARGO_NET_OFFLINE=true
+time -p cargo build --locked --features full
+touch src/c5/ident.rs
+time -p cargo build --locked --features full
+touch src/badc_codegen/mod.rs
+time -p cargo build --locked --features full
+```
+
+The three release compilers produced identical output for all 1,894
+snapshots generated on this host, with 31 fixtures skipped on each run.
+The comparison used the same source locations and diagnostic carets in
+all three sets. All 144 QuickJS objects were byte-identical across the
+three builds. This covers the eight files and defines in
+[`compile_throughput.py`](../scripts/compile_throughput.py), each compiled
+with `--gnu -c` at the default optimization level and with `-O` for all
+nine targets.
+
+The four WebAssembly targets used `-Ilibc/include -D__EMSCRIPTEN__ -DNDEBUG`
+for this object comparison. The freestanding targets also used `-D__wasi__`
+to select the header declarations, and `quickjs.c` and `quickjs-libc.c`
+used `-D__linux__` for their POSIX declarations. This checks object emission
+only. It makes no claim about linking or running a POSIX application on
+freestanding WebAssembly.
+
 ## CI
 
 `.github/workflows/ci.yml` runs on every pull request and every push to
@@ -331,8 +451,8 @@ build comparisons from the Linux runners.
 | `build badc` | all five, and `ubuntu-24.04` | the release binary that later jobs use |
 | `test` | all five | the test suites in a debug build, the `--no-default-features` build, and most demo smokes |
 | `pressure` | Linux x86-64 and ARM64 | the library tests and twelve demos with the register allocator limited to N registers per bank, N in 2, 3, 5, 7, 8, 9 and 16, and on x86-64 N = 4 with the x86-64 scratch pair first in the bank and every allocation checked |
-| `feature combos` | Linux x86-64 | Checks all feature combinations in `scripts/feature_combos.py`, code generation and backend builds without frontends, `cargo package --all-features`, and the playground crate for `wasm32-unknown-unknown`. |
-| `frontends` | all five | Runs unit and CLI tests with all five opt-in frontends, including shared debugger and WebAssembly checks. Also runs the Modula-2 suites, the Hare toolchain (Linux), the C3 compiler and suites (Linux and macOS), and Clippy and documentation checks (Linux x86-64). |
+| `feature combos` | Linux x86-64 | Checks all feature combinations in `scripts/feature_combos.py`, code generation and backend builds without frontends, the all-features package builds and their compressed sizes against the 10 MiB upload limit, and the playground crate for `wasm32-unknown-unknown`. |
+| `frontends` | all five | Runs unit and CLI tests with all five opt-in frontends, including shared debugger and WebAssembly checks. Repeats unit tests in debug on Linux x86-64 and CLI tests in debug on macOS. Also runs the Modula-2 suites, the Hare toolchain (Linux), the C3 compiler and suites (Linux and macOS), and Clippy and documentation checks (Linux x86-64). |
 | `snapshots clean` | Linux x86-64 | `scripts/snapshots.py --check` |
 | `perf comparison` | Linux x86-64 and ARM64, Windows x64 and ARM64 | the benchmarks and the compile-throughput check |
 | demo suites | per demo | Tcl, OpenSSL (C and assembly), SymCrypt, System Informer, libmill, libdill, coroutines, uemacs, picocom, GNU Screen, Vim, CPython, nasm, yasm, edk2 |
@@ -370,8 +490,8 @@ into `.git/hooks/`:
   `cargo doc --no-deps --features full --document-private-items` with
   warnings denied, `cargo build --no-default-features --lib`, and
   `cargo clippy --all-features --all-targets -- -D warnings`.
-* `post-commit` regenerates `tests/snapshots/` and prints what changed, to
-  be folded into the commit.
+* `post-commit` checks for snapshot drift. If it reports differences, run
+  `python3 scripts/snapshots.py` and review the changes before committing them.
 
 ### The local gate
 
@@ -397,13 +517,71 @@ the committed `HEAD` and refuses a tree with uncommitted changes;
 | `cargo doc --no-deps --features full --document-private-items` with `-D warnings`, `scripts/harness_self_tests.py`, as CI's `fmt + clippy` | yes | | |
 | `scripts/feature_combos.py` and `scripts/backend_layers.py`, as in CI's `feature combos` | yes | | |
 | release build, then `scripts/cargo_test.py` in release and in debug | yes | yes | yes |
-| the frontends' badc, unit tests, and CLI tests with `--features "full modula2 hare c3 zig fortran"`, as CI's `frontends` | yes | yes | yes |
+| frontend build, unit tests, and CLI tests in release | yes | yes | yes |
+| frontend unit tests in debug | yes | | |
+| frontend CLI tests in debug | | | yes |
 | `scripts/shape_fuzz.py --count 20` | yes | | yes |
 | the library tests in release with `--features "codegen_test full"` under `BADC_MAX_GPR=2 BADC_MAX_FPR=2`, and under N = 4 with the x86-64 scratch pair first and every allocation checked, as CI's `pressure` jobs | yes | | |
 | the gating demos, run concurrently by `scripts/run_demos.py` | yes | yes | yes |
 | `scripts/compile_throughput.py --check` | yes | | yes |
 | `scripts/snapshot_drift.py`, as CI's `snapshots clean`; needs `llvm-objdump` | yes | | |
 | `demos/linux/verify.py --linker badc` over the pinned `defconfig` kernel: compile, link and boot | yes | | |
+
+For each generated input pair, `scripts/compile_throughput.py` reports
+`peak RSS/input byte` alongside the timing ratio. Each number comes from
+the compiler process for the fastest repetition at that input size.
+It excludes the separate linker. Compare the same size on the same host
+to spot memory regressions. The compiler's startup cost matters most on
+small inputs, and allocators differ in how quickly they release pages.
+Only the timing ratios have pass/fail thresholds.
+
+The [C frontend memory study](https://github.com/kromych/badc/issues/3097)
+measured a different quantity, the heap bytes still owned by a completed
+C program when lowering starts. On macOS ARM64, a development build of
+`b28614baf0` with `full,zig` and one compiler thread counted live bytes
+requested from the system allocator. Dropping each field in a separate
+parse-only run gave the following breakdown. Each pair of columns
+compares the original with the change in `d72e179c01`, which releases
+parser caches and trims spare capacity when each function ends.
+
+| Selected allocations in bytes | QuickJS before | QuickJS after | SQLite before | SQLite after |
+|---|---:|---:|---:|---:|
+| Expressions and positions | 28,088,504 | 20,422,448 | 53,998,920 | 36,971,208 |
+| Statements, declarations and positions | 6,186,372 | 4,322,512 | 9,145,744 | 6,494,624 |
+| Parser depth, nesting and fold caches | 3,282,224 | 0 | 5,121,840 | 0 |
+| Symbols | 10,747,944 | 10,747,944 | 21,496,040 | 21,496,040 |
+| Other syntax tree maps | 3,480,936 | 3,480,936 | 4,099,832 | 4,099,832 |
+| Whole program | 58,622,934 | 45,810,794 | 103,355,845 | 78,555,173 |
+
+The input sizes were 2,020,354 and 9,582,521 bytes. In separate native
+object builds the median peak RSS over three runs fell from 132.97 to
+129.58 MiB for QuickJS and from 195.73 to 190.42 MiB for SQLite. Both
+objects stayed byte-identical.
+
+For a larger input, Zig 0.17.1's bootstrap generated a 228,108,481-byte
+`zig2.c` for AArch64 Linux. The same allocation profiler, built at
+optimization level 1 on macOS ARM64, measured a single-threaded
+`-fsyntax-only` run with and without trimming. Repeating the runs in
+reverse order gave identical allocation counts for each configuration.
+
+| Retained bytes in `zig2.c` | Before | After |
+|---|---:|---:|
+| Expressions and positions | 2,094,573,336 | 1,443,821,928 |
+| Statements, declarations and positions | 672,539,688 | 478,186,604 |
+| Parser depth, nesting and fold caches | 196,835,984 | 0 |
+| Variables | 402,707,656 | 402,707,656 |
+| Symbols | 343,935,452 | 343,935,452 |
+| Other syntax tree maps | 130,239,480 | 130,239,480 |
+| Remaining fields | 146,255,339 | 146,255,339 |
+| Whole program | 3,987,086,935 | 2,945,146,459 |
+
+Trimming saved 1,041,940,476 bytes (26.13%), taking the retained heap
+from 17.48 to 12.91 times the input size. This includes reserved capacity
+whose pages may never become resident. Parse-only peak RSS ranged from
+3,045 to 3,993 MiB before trimming and from 3,765 to 3,767 MiB after it.
+Those runs do not establish a reduction in peak RSS. A separate release
+build with `-j1 --target=linux-aarch64 -O -Istage1 -c` peaked at
+8,596 MiB including code generation.
 
 The gating demos are `GATING_DEMOS` in the script, with the reason for each.
 At this commit they are OpenSSL on Linux, one configuration per

@@ -451,7 +451,7 @@ fn gcc_options_badc_does_not_follow_are_reported_by_kind() {
         "-fprofile-arcs",
         "-fsanitize-coverage=trace-pc",
         "-fsanitize=kernel-address",
-        "-fzero-call-used-regs=used-gpr",
+        "-fzero-call-used-regs=all",
     ] {
         let (message, status) = reject(&[flag, "-c", "a.c"]);
         assert!(
@@ -2655,6 +2655,52 @@ fn help_lists_the_code_generation_link_and_debug_options() {
     }
 }
 
+#[test]
+fn used_gprs_are_cleared_only_for_native_linux() {
+    let flag = "-fzero-call-used-regs=used-gpr";
+    let off = "-fzero-call-used-regs=skip";
+    for target in ["--target=linux-x64", "--target=linux-aarch64"] {
+        let on = parse(&[target, off, flag, "-c", "a.c"]);
+        assert!(on.codegen.hardening.zero_call_used_gprs);
+        let off = parse(&[target, flag, off, "-c", "a.c"]);
+        assert!(!off.codegen.hardening.zero_call_used_gprs);
+    }
+    for args in [
+        ["--target=windows-x64", "-c", flag, "a.c"],
+        ["--target=linux-x64", "--interp", flag, "a.c"],
+    ] {
+        assert!(reject(&args).0.contains("compiled Linux"));
+    }
+}
+
+#[test]
+fn shadow_call_stack_is_separate_from_ubsan_and_requires_an_aarch64_runtime() {
+    let target = "--target=linux-aarch64";
+    let scs = "-fsanitize=shadow-call-stack";
+    let both = "-fsanitize=shift,shadow-call-stack";
+    let on = parse(&[target, "-c", both, "-fno-sanitize=undefined", "a.c"]);
+    assert!(on.codegen.hardening.shadow_call_stack);
+    assert_eq!(on.front.sanitize.enabled, 0);
+    let ubsan = parse(&[target, "-c", both, "-fno-sanitize=shadow-call-stack", "a.c"]);
+    assert!(!ubsan.codegen.hardening.shadow_call_stack);
+    assert_eq!(
+        ubsan.front.sanitize.enabled,
+        badc::SanitizerCheck::named("shift").unwrap()
+    );
+    for off in ["-fno-sanitize=all", "-fno-sanitize"] {
+        let cli = parse(&[target, "-c", both, off, "a.c"]);
+        assert!(!cli.codegen.hardening.shadow_call_stack);
+        assert_eq!(cli.front.sanitize.enabled, 0);
+    }
+    assert!(
+        reject(&["--target=linux-x64", "-c", scs, "a.c"])
+            .0
+            .contains("linux-aarch64")
+    );
+    assert!(reject(&[target, scs, "a.c"]).0.contains("x18"));
+    assert!(reject(&[target, "--interp", scs, "a.c"]).0.contains("x18"));
+}
+
 /// `all` names every check where checks are turned off, trapped or
 /// recovered, `bounds-strict` included. It turns no check on, so
 /// `-fsanitize=all` is an error that lists the checks and groups. A bare
@@ -2829,4 +2875,32 @@ fn modula2_extensions_select_the_frontend() {
     let cli = parse(&["--m2-dialect=gm2-pim", "a.mod"]);
     assert_eq!(cli.front.m2_dialect, badc::m2::Dialect::Gm2Pim);
     assert!(reject(&["--m2-dialect=gnu", "a.mod"]).0.contains("gm2-iso"));
+}
+
+#[cfg(feature = "modula2")]
+#[test]
+fn implied_and_explicit_dialects_must_agree() {
+    for args in [
+        &["-x", "m2-pim", "--m2-dialect=iso", "-"][..],
+        &["--m2-dialect=gm2-pim", "-x", "modula2-pim", "-"],
+        &["-x", "modula2-iso", "a", "-x", "m2-pim", "b"],
+    ] {
+        assert!(reject(args).0.contains("conflicting Modula-2 dialects"));
+    }
+    let cli = parse(&["-x", "m2-pim", "--m2-dialect=pim", "-"]);
+    assert_eq!(cli.front.m2_dialect, badc::m2::Dialect::Pim);
+}
+
+#[test]
+fn help_lists_the_enabled_language_options() {
+    assert!(USAGE.contains("(nt), driver, efi_application"));
+    for (enabled, spelling) in [
+        (cfg!(feature = "modula2"), "m2-pim"),
+        (cfg!(feature = "hare"), "-x hare"),
+        (cfg!(feature = "c3"), "A failed `!!` still traps"),
+        (cfg!(feature = "zig"), "-x zig"),
+        (cfg!(feature = "fortran"), "fortran-fixed-cpp-input"),
+    ] {
+        assert_eq!(USAGE.contains(spelling), enabled, "{spelling}");
+    }
 }

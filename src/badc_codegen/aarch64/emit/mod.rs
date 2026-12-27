@@ -92,7 +92,7 @@ pub(crate) use frame::{
 };
 pub(crate) use function::emit_function;
 pub(super) use inline_asm::a64_align_asm_stream;
-pub(crate) use inline_asm::{AsmOperands, encode_a64_file_asm_section_code};
+pub use inline_asm::{AsmOperands, encode_a64_file_asm_section_code};
 pub(super) use mem::{
     borrow_regs, bound_base, emit_agg_load_int, emit_mem, emit_reg_disp, enc_store_unit,
     object_base,

@@ -316,10 +316,12 @@ pub(crate) fn emit_function(
     // The keep slots the frame reserves: none, then the ones its lowerings
     // took where the emission found them missing ([`super::keep`]).
     let mut keep = 0u32;
+    let mut observed = 0;
     loop {
         cx.code.take_kept();
-        let frame =
+        let mut frame =
             super::frame::compute_frame_with_tail_calls(func, alloc, abi, target, &tail_pcs, keep);
+        frame.zero_gprs |= observed;
         if let Some(why) =
             super::ssa::reg_alloc::fp_scratch_shortfall(func, target, frame.fp_scratch)
                 .or_else(|| super::ssa::emit_common::naked_refusal(func, alloc, target))
@@ -395,7 +397,10 @@ pub(crate) fn emit_function(
         // `-mfentry` calls `mcount` once the frame stands; the evaluation may
         // need more temporaries than it has.
         let mcount_frame = entry.profile.is_some_and(|call| call.after_prologue);
-        let early_exit = if repeat_tests && !mcount_frame && !is_full_leaf(func, frame, alloc, abi)
+        let early_exit = if repeat_tests
+            && !abi.hardening.zero_call_used_gprs
+            && !mcount_frame
+            && !is_full_leaf(func, frame, alloc, abi)
         {
             super::ssa::early_exit::early_exit(func, &param_plan).filter(|exit| {
                 emit_early_test(&mut CodeBuf::default(), exit, frame.fixed_regs, None).is_some()
@@ -482,7 +487,9 @@ pub(crate) fn emit_function(
             block_addr_fixups: Vec::new(),
             jump_table_fixups: Vec::new(),
         };
+        fe.out.cx.code.emitted_gprs = (frame.volatile_gprs != 0).then_some(0);
         let ran = fe.run(rodata);
+        observed |= fe.out.cx.code.emitted_gprs.take().unwrap_or(0) & frame.volatile_gprs;
         fe.out.cx.code.windows = BranchWindows::default();
         match ran {
             Ok(Ok(uw)) => {
@@ -719,7 +726,12 @@ impl FnEmit<'_, '_> {
         let kept = self.out.cx.code.take_kept();
         let borrow = 1 << super::keep::BORROW_AREA;
         let slots = kept & !borrow;
-        if (!frame.red_zone && slots & !frame.keep != 0)
+        // An instruction in a later block can introduce a new scratch.
+        // Repeat with the larger mask so earlier returns clear it too.
+        let more_gprs =
+            self.out.cx.code.emitted_gprs.unwrap_or(0) & frame.volatile_gprs & !frame.zero_gprs;
+        if more_gprs != 0
+            || (!frame.red_zone && slots & !frame.keep != 0)
             || (kept & borrow != 0 && !frame.borrow_area)
         {
             return Ok(Err(kept));
@@ -2658,7 +2670,8 @@ fn emit_return(
         emit_canary_check(code, frame, abi, extern_sites, extern_data_refs);
         restore_dynamic_sp(code, frame, alloc);
         restore_callee_saved(code, frame, alloc, ex);
-        emit_epilogue_ret(code, func, frame, alloc, abi, extern_sites, ex);
+        let keep = super::ssa::reg_alloc::part_result_gprs(*fp_mask, parts.len(), Target::LinuxX64);
+        emit_epilogue_ret(code, func, frame, alloc, abi, extern_sites, ex, keep);
         return Ok(());
     }
     // A return value in a callee-saved register stages through rcx
@@ -2732,7 +2745,8 @@ fn emit_return(
         emit_canary_check(code, frame, abi, extern_sites, extern_data_refs);
         restore_dynamic_sp(code, frame, alloc);
         restore_callee_saved(code, frame, alloc, ex);
-        emit_epilogue_ret(code, func, frame, alloc, abi, extern_sites, ex);
+        let keep = int_ret.iter().take(int_i).fold(0, |m, r| m | 1 << r.0);
+        emit_epilogue_ret(code, func, frame, alloc, abi, extern_sites, ex, keep);
         return Ok(());
     }
     // An FP return rides xmm0 (C99 6.2.5p10); the declared type decides, since
@@ -2806,7 +2820,8 @@ fn emit_return(
     // AMD64 / Win64: scalar floating returns in xmm0). The receiving
     // call site is FP-classed (`Inst::Call::fp_return`) and reads
     // xmm0, so no rax mirror is emitted.
-    emit_epilogue_ret(code, func, frame, alloc, abi, extern_sites, ex);
+    let keep = u32::from((value.is_some() && !return_is_fp) || func.indirect_result_slot != 0);
+    emit_epilogue_ret(code, func, frame, alloc, abi, extern_sites, ex, keep);
     Ok(())
 }
 
@@ -2851,6 +2866,7 @@ fn emit_parts_return(
 
 /// Frame teardown and `ret` after the canary check and the callee-saved
 /// restores. A full leaf needs only the `ret`.
+#[allow(clippy::too_many_arguments)]
 fn emit_epilogue_ret(
     code: &mut CodeBuf,
     func: &FunctionSsa,
@@ -2859,11 +2875,21 @@ fn emit_epilogue_ret(
     abi: super::Abi,
     extern_sites: &mut Vec<super::UserExternCallSite>,
     ex: &mut Vec<(usize, super::X64ExitStep)>,
+    keep: u32,
 ) {
     code.clear_reg_copies();
     clear_upper(code, frame, wide_result(func, abi));
-    pad_epilogue(code, (func, frame, alloc, abi), ret_len(abi), Ends::Call);
+    let mut clear = frame.zero_gprs & !keep;
+    if clear == 0 {
+        pad_epilogue(code, (func, frame, alloc, abi), ret_len(abi), Ends::Call);
+    }
     emit_frame_teardown(code, func, frame, alloc, abi, ex);
+    // A pop into r11 can be the last teardown instruction. Clear after
+    // it, then let the normal transfer (ret or thunk) do its own padding.
+    while clear != 0 {
+        super::encode::emit_zero_r(code, Reg(clear.trailing_zeros() as u8));
+        clear &= clear - 1;
+    }
     emit_hardened_ret(code, abi, extern_sites);
     code.windows.quiet = false;
 }

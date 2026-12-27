@@ -36,6 +36,7 @@ pub(crate) fn step_codes(steps: &[A64Step]) -> Option<Vec<Vec<u8>>> {
     for &step in steps {
         fwd.push(match step {
             A64Step::Nop => alloc::vec![NOP],
+            A64Step::ShadowLr => return None, // Linux only.
             A64Step::PacSignLr => alloc::vec![0xFC],
             A64Step::Alloc(n) => alloc(n)?,
             A64Step::SaveFpLrX(n) => alloc::vec![0x80 | scaled(n, 64)?.checked_sub(1)?],

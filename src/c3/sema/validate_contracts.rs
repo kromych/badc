@@ -114,7 +114,7 @@ impl Analyzer {
                         let p = segments[..segments.len() - 1].join("::");
                         Some((Some(p), segments.last().unwrap().as_str()))
                     }
-                    ExprKind::TypeProp { ty, prop } if prop == "typeid" => match &ty.kind {
+                    ExprKind::TypeProp { ty, prop, .. } if prop == "typeid" => match &ty.kind {
                         crate::c3::ast::TypeExprKind::Named { path, .. } if path.len() == 1 => {
                             Some((None, path[0].as_str()))
                         }
@@ -296,6 +296,7 @@ impl Analyzer {
     pub(crate) fn check_macro_requires(
         &mut self,
         mdecl: &MacroDecl,
+        caller_unit: usize,
         call_span: Span,
         allow_runtime_asserts: bool,
     ) -> Vec<TypedStmt> {
@@ -319,11 +320,12 @@ impl Analyzer {
                     } else {
                         format!("@require \"{}\" violated.", c.cond_text)
                     };
-                    self.err(call_span, msg);
+                    self.err_in_unit(caller_unit, call_span, msg);
                 }
                 continue;
             }
-            if allow_runtime_asserts && self.cur_fn_id.is_some() && !self.in_global_init {
+            if allow_runtime_asserts && self.cur_fn_id.is_some() && !self.initializer.static_storage
+            {
                 out.push(self.build_contract_check(c));
             }
         }
@@ -340,6 +342,29 @@ impl Analyzer {
         if sig.requires.is_empty() {
             return;
         }
+        if let Some(start) = self.active_requires.iter().position(|id| *id == fid) {
+            // A nested call in a requirement can re-enter this check.
+            // The cycle is a declaration error, even if the caller later
+            // discards diagnostics from a speculative constant fold.
+            let (unit, at) = self
+                .pending_fn_bodies
+                .iter()
+                .find(|(_, _, id, _)| *id == fid)
+                .map_or((self.cur_unit_idx, call_span), |(_, unit, _, decl)| {
+                    (*unit, decl.name_span)
+                });
+            let caller = core::mem::replace(&mut self.cur_unit_idx, unit);
+            self.fatal_err(
+                at,
+                "Contract resolution exceeded the maximum depth for this function; remaining contracts will be ignored.",
+            );
+            self.cur_unit_idx = caller;
+            // Report a cycle only once, including mutual recursion.
+            for id in &self.active_requires[start..] {
+                self.fn_sigs[id.0 as usize].requires.clear();
+            }
+            return;
+        }
         let mut bound_names: Vec<(String, Option<ConstVal>, Option<TypeId>)> = Vec::new();
         for (p, arg) in sig.params.iter().zip(final_args.iter()) {
             let Some(ref pname) = p.name else {
@@ -354,6 +379,7 @@ impl Analyzer {
         if bound_names.is_empty() {
             return;
         }
+        self.active_requires.push(fid);
         let saved_mod = core::mem::replace(&mut self.cur_mod, sig.module);
         for c in &sig.requires {
             if let Some(ref filter) = c.param_filter
@@ -389,6 +415,7 @@ impl Analyzer {
             }
         }
         self.cur_mod = saved_mod;
+        self.active_requires.pop();
         for (name, prev_v, prev_t) in bound_names.into_iter().rev() {
             if let Some(v) = prev_v {
                 self.ct_var_env.insert(name.clone(), v);
@@ -516,6 +543,46 @@ impl Analyzer {
         }
     }
 
+    // C3 checks the directly indexed parameter, not an arbitrary expression
+    // derived from it. wrap_deref_safety first saves the pointer in a temporary.
+    fn indexed_parameter_mode(&self, obj: &TypedExpr) -> Option<ParamInOutMode> {
+        let source = if let TypedExprKind::BlockExpr {
+            stmts,
+            value: Some(value),
+        } = &obj.kind
+            && let TypedExprKind::Deref(ptr) = &value.kind
+            && let TypedExprKind::Local(id) = ptr.kind
+            && let TypedStmtKind::VarInit {
+                local,
+                init: Some(init),
+                ..
+            } = &stmts.first()?.kind
+            && *local == id
+        {
+            init
+        } else if let TypedExprKind::Deref(ptr) = &obj.kind {
+            ptr.as_ref()
+        } else {
+            obj
+        };
+        let TypedExprKind::Local(id) = source.kind else {
+            return None;
+        };
+        self.local_inout.get(&id).copied()
+    }
+
+    pub(crate) fn check_out_param_index_read(&mut self, obj: &TypedExpr, span: Span) {
+        if self.in_defined_probe || self.in_unevaluated_context || self.operand.writing {
+            return;
+        }
+        // Plain dereferences already check the read in check_unary.
+        if !matches!(obj.kind, TypedExprKind::Deref(_))
+            && self.indexed_parameter_mode(obj) == Some(ParamInOutMode::Out)
+        {
+            self.err(span, "'out' parameters may not be read.");
+        }
+    }
+
     pub(crate) fn is_in_param_write_target(&self, lhs: &TypedExpr) -> bool {
         match &lhs.kind {
             TypedExprKind::Deref(ptr) => self.expr_is_in_param_ref(ptr),
@@ -532,7 +599,11 @@ impl Analyzer {
                         TypedExprKind::Local(lid) => {
                             self.local_inout.get(lid) == Some(&ParamInOutMode::In)
                         }
-                        TypedExprKind::AddrOf(inner) => self.is_in_param_write_target(inner),
+                        // Only a directly dereferenced array retains the contract
+                        // after decay. C3 permits p.field[i] and p[0][i] writes.
+                        TypedExprKind::AddrOf(inner) => {
+                            self.indexed_parameter_mode(inner) == Some(ParamInOutMode::In)
+                        }
                         TypedExprKind::Cast { expr: sub, .. } if !self.types.is_ptr(sub.ty) => {
                             self.is_in_param_write_target(sub)
                         }
@@ -542,6 +613,9 @@ impl Analyzer {
                 self.is_in_param_write_target(base)
             }
             TypedExprKind::Cast { expr: sub, .. } => self.is_in_param_write_target(sub),
+            TypedExprKind::BlockExpr {
+                value: Some(val), ..
+            } => self.is_in_param_write_target(val),
             _ => false,
         }
     }
@@ -568,7 +642,7 @@ impl Analyzer {
     }
 
     pub(crate) fn check_out_param_read(&mut self, expr: &TypedExpr, span: Span) {
-        if self.in_defined_probe || self.in_unevaluated_context || self.in_write_lhs > 0 {
+        if self.in_defined_probe || self.in_unevaluated_context || self.operand.writing {
             return;
         }
         if self.lvalue_is_out_param(expr) {
@@ -585,6 +659,23 @@ impl Analyzer {
         }
         match &sl.kind {
             TypedExprKind::StringLit(_) | TypedExprKind::BytesLit(_) => true,
+            // Taking the address of an indexed constant can materialize
+            // its slice descriptor. Only the backing array decides whether
+            // an element is writable, e.g. a constant slice can refer to a
+            // mutable global array.
+            TypedExprKind::Global(gid) => {
+                let g = &self.globals[gid.0 as usize];
+                g.is_const
+                    && !g.is_extern
+                    && g.const_init.as_ref().is_some_and(|init| {
+                        matches!(
+                            init.kind,
+                            TypedExprKind::Const(ConstVal::GlobalSlice { .. })
+                                | TypedExprKind::StringLit(_)
+                                | TypedExprKind::BytesLit(_)
+                        ) && self.is_const_slice_data(init)
+                    })
+            }
             TypedExprKind::Const(ConstVal::GlobalSlice { gid, .. }) => {
                 if *gid == u32::MAX {
                     false
@@ -634,6 +725,9 @@ impl Analyzer {
                 _ => false,
             },
             TypedExprKind::Cast { expr: sub, .. } => self.is_const_write_target(sub),
+            TypedExprKind::BlockExpr {
+                value: Some(val), ..
+            } => self.is_const_write_target(val),
             _ => false,
         }
     }
@@ -650,6 +744,7 @@ impl Analyzer {
         }
         match &expr.kind {
             TypedExprKind::AddrOf(inner) => self.is_const_write_target(inner),
+            TypedExprKind::SlicePtr(slice) => self.is_const_slice_data(slice),
             TypedExprKind::Const(ConstVal::GlobalAddr { gid, .. }) => {
                 let g = &self.globals[*gid as usize];
                 g.is_const && !g.is_extern
@@ -692,8 +787,7 @@ impl Analyzer {
         }
         let call_attrs = self.direct_call_discard_flags(raw_e, checked);
         if self.types.is_optional(checked.ty) {
-            let lifted_from_arg = self.lifted_opt_call_spans.contains(&checked.span)
-                || self.lifted_opt_call_spans.contains(&raw_e.span);
+            let lifted_from_arg = self.lifted_call_result(checked).is_some();
             if matches!(raw_e.kind, ExprKind::Assign { .. }) && !lifted_from_arg {
                 return;
             }
@@ -924,11 +1018,15 @@ impl Analyzer {
         let Some(fmt_arg) = args.get(arg_fmt_idx) else {
             return;
         };
-        let saved_global_init = core::mem::replace(&mut self.in_global_init, false);
         let em = self.errors.len();
-        let fmt_cv = self.eval_const_expr(&fmt_arg.value);
+        let fmt_cv = self.with_initializer(
+            super::InitializerContext {
+                static_storage: false,
+                ..self.initializer
+            },
+            |this| this.eval_const_expr(&fmt_arg.value),
+        );
         self.errors.truncate(em);
-        self.in_global_init = saved_global_init;
         let Some(ConstVal::String(bytes) | ConstVal::Bytes(bytes)) = fmt_cv else {
             return;
         };
@@ -1061,6 +1159,26 @@ impl Analyzer {
 
     pub(crate) fn validate_builtin_call_rules(&mut self, name: &str, args: &[Expr], _span: Span) {
         match name {
+            "atomic_fetch_nand" if args.len() >= 5 => {
+                if let Some(extra) = args.get(5) {
+                    self.err(extra.span, "Too many arguments.");
+                }
+                if !matches!(
+                    self.eval_const_expr(&args[2]),
+                    Some(ConstVal::Bool(_) | ConstVal::Int(_) | ConstVal::Uint(_))
+                ) {
+                    self.err(
+                        args[2].span,
+                        "'is_volatile' must be a compile time constant.",
+                    );
+                }
+                match self.eval_const_int(&args[3]) {
+                    Some(0..=6) => {}
+                    Some(_) => self.err(args[3].span, "Expected a constant integer value < 7."),
+                    None => self.err(args[3].span, "Ordering must be a compile time constant."),
+                }
+                self.check_builtin_align_arg(&args[4], true);
+            }
             "unaligned_load" if args.len() >= 2 => {
                 self.check_builtin_align_arg(&args[1], false);
             }
@@ -1080,6 +1198,7 @@ impl Analyzer {
 
     fn check_builtin_align_arg(&mut self, arg: &Expr, allow_zero: bool) {
         let Some(v) = self.eval_const_int(arg) else {
+            self.err(arg.span, "Expected a constant power-of-two alignment.");
             return;
         };
         if v == 0 {
@@ -1103,8 +1222,6 @@ impl Analyzer {
     pub(crate) fn validate_static_initializer(
         &mut self,
         expr: &TypedExpr,
-        raw_init: &Expr,
-        target_ty: TypeId,
         owner_gid: Option<GlobalId>,
         span: Span,
         nonconst: &str,
@@ -1117,13 +1234,10 @@ impl Analyzer {
         {
             return;
         }
-        if !self.is_runtime_const_typed_expr(expr, owner_gid) && self.fold_const(expr).is_none() {
-            let em = self.errors.len();
-            let folded = self.eval_const_for_type(raw_init, target_ty).is_some();
-            self.errors.truncate(em);
-            if !folded {
-                self.err(span, nonconst);
-            }
+        if !self.is_runtime_const_typed_expr(expr, owner_gid)
+            && self.fold_initializer(expr).is_none()
+        {
+            self.err(span, nonconst);
         }
     }
 
@@ -1152,7 +1266,7 @@ impl Analyzer {
                     return false;
                 }
                 let g = &self.globals[gid.0 as usize];
-                (g.is_const || g.link_name.starts_with("__c3_")) && !g.is_extern && !g.is_tlocal
+                (g.is_const || g.artificial) && !g.is_extern && !g.is_tlocal
             }
             TypedExprKind::Cast { expr: sub, to, .. } => {
                 let ut = self.types.underlying_repr(*to);
@@ -1208,10 +1322,22 @@ impl Analyzer {
             TypedExprKind::StructLit { fields } => fields
                 .iter()
                 .all(|fi| self.is_runtime_const_typed_expr(&fi.value, owner_gid)),
-            TypedExprKind::Field { base, .. } => self.is_runtime_const_typed_expr(base, owner_gid),
-            TypedExprKind::Index { base, index, .. } => {
-                self.is_runtime_const_typed_expr(index, owner_gid)
+            // An integer recast does not initialize individual fields. A
+            // wide bitstruct initializer can reside in a static object even
+            // when its field has no immediate scalar representation.
+            TypedExprKind::Field { base, bitfield, .. } => {
+                (bitfield.is_none() || !self.int_recast(base))
                     && self.is_runtime_const_typed_expr(base, owner_gid)
+            }
+            TypedExprKind::Index { base, index, .. } => {
+                // A fixed array is indexed through its address in HIR.
+                // Knowing that address does not make its contents constant.
+                let array = match &base.kind {
+                    TypedExprKind::AddrOf(array) => array,
+                    _ => base,
+                };
+                self.is_runtime_const_typed_expr(index, owner_gid)
+                    && self.is_runtime_const_typed_expr(array, owner_gid)
             }
             TypedExprKind::AddrOf(inner) => self.is_addr_const_eval(inner, owner_gid),
             TypedExprKind::BlockExpr { stmts, value } => {
@@ -1224,7 +1350,7 @@ impl Analyzer {
                         matches!(
                             lhs.kind,
                             TypedExprKind::Global(gid)
-                                if self.globals[gid.0 as usize].link_name.starts_with("__c3_")
+                                if self.globals[gid.0 as usize].artificial
                         ) && self.is_runtime_const_typed_expr(rhs, owner_gid)
                     }
                     _ => false,
@@ -1399,6 +1525,7 @@ impl Analyzer {
             ExprKind::TypeProp {
                 ty: arg_ty,
                 prop: arg_prop,
+                ..
             } if arg_prop == "typeid" => match &arg_ty.kind {
                 TypeExprKind::Named { path, generic_args }
                     if generic_args.is_empty() && !path.is_empty() =>

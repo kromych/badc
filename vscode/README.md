@@ -106,7 +106,7 @@ on stdin and stdout.
 The `wasm` build backend runs the compiler in WebAssembly. **Build Binary**
 targets Linux, macOS, or Windows. To compile a Zig program to WebAssembly,
 run the release CLI in a terminal with
-`badc-x --target=wasm32-wasi main.zig -o main.wasm`.
+`badx --target=wasm32-wasi main.zig -o main.wasm`.
 
 **badc: Build Binary** (the editor's context menu, the Command Palette)
 builds the active file's project for the status bar's target. It asks for
@@ -124,7 +124,7 @@ the Problems panel. `badc.build.backend` chooses what builds it:
   files saved first, with `-I` for `badc.includePaths`, `-L` for
   `badc.libraryPaths` and `-l` for `badc.libraries`. `badc.cli.path`
   names it; empty, a project of C and assembly runs `badc` and one with
-  another language `badc-x`, the release's compiler with all front ends.
+  another language `badx`, the release's compiler with all front ends.
   A kind is `--shared`, `-c`, `--freestanding`, `-bundle` or
   `--subsystem=<kind>`. The CLI takes a driver's, a native image's, a UEFI
   image's or a freestanding image's entry from `#pragma entrypoint` or

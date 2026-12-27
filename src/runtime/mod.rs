@@ -27,7 +27,7 @@ mod wasm;
 
 #[cfg(test)]
 pub(crate) use headers::full_set;
-pub use headers::{c_library_table, library_bindings};
+pub use headers::{TargetCLibrary, c_library_table, library_bindings};
 pub use on_demand::OnDemandSources;
 pub use pool_index::source_definitions;
 pub use runtime_set::{
@@ -209,7 +209,7 @@ impl RuntimeAbi {
             frame_larger_than: _,
             keep_local_labels: _,
             x86_features: _,
-            // Wasm code generation only: a Wasm link takes no runtime set.
+            // Wasm runtime objects use the default Wasm feature set.
             wasm_simd128: _,
             wasm_tail_call: _,
             wasm_exceptions: _,

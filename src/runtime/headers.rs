@@ -2,7 +2,7 @@
 
 use alloc::collections::BTreeSet;
 
-use crate::badc_backend::linker::target_libc::{HeaderBindings, TargetCLibrary};
+use crate::badc_backend::linker::target_libc::{HeaderBindings, TargetCLibrary as Library};
 use crate::badc_codegen::program::DylibSpec;
 use crate::badc_codegen::target::Target;
 use crate::c5::headers;
@@ -26,9 +26,26 @@ impl HeaderBindings for BundledHeaders {
     }
 }
 
+/// Target library backed by the headers shipped with the compiler.
+pub struct TargetCLibrary(pub(crate) Library);
+
+impl core::ops::Deref for TargetCLibrary {
+    type Target = Library;
+
+    fn deref(&self) -> &Library {
+        &self.0
+    }
+}
+
+impl core::ops::DerefMut for TargetCLibrary {
+    fn deref_mut(&mut self) -> &mut Library {
+        &mut self.0
+    }
+}
+
 impl TargetCLibrary {
     pub fn new(target: Target) -> Self {
-        Self::with_headers(target, &BundledHeaders)
+        Self(Library::with_headers(target, &BundledHeaders))
     }
 
     /// A unit defining each of `names` the library exports as data,
@@ -64,7 +81,7 @@ impl TargetCLibrary {
 
 /// Every `(soname, symbol)` the bundled headers bind for `target`, in
 /// sorted order. The link's description of the target's libraries: the
-/// symbol-version manifest under `libc/versions/` is keyed by it, and
+/// symbol-version manifest under `src/badc_backend/versions/` is keyed by it, and
 /// `--dump-bindings` prints it.
 pub fn library_bindings(target: Target) -> alloc::vec::Vec<(String, String)> {
     let mut out = alloc::vec::Vec::new();
@@ -92,9 +109,9 @@ pub(crate) fn full_set(target: Target) -> TargetCLibrary {
     lib
 }
 
-/// `libc/bindings/<target>.txt`, which `--dump-c-library` prints: every
+/// `src/badc_codegen/bindings/<target>.txt`, which `--dump-c-library` prints: every
 /// name the target's C library exports as the bundled headers describe it,
-/// the set [`TargetCLibrary::admit`] answers from. A `[<dylib> <path>]` line
+/// the set [`Library::admit`] answers from. A `[<dylib> <path>]` line
 /// opens each library; a row states a name, the symbol the library exports
 /// it under, and `data` for an object. A name two libraries export is
 /// listed under the first, which a link admits it from.

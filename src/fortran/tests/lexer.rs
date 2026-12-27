@@ -71,7 +71,6 @@ fn preprocess_cpp_and_fortran_include() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn cpp_block_comments_removed_and_concatenation_kept() {
     // C `/* ... */` comments are removed in cpp-preprocessed source and `//` stays.
     let cpp_src = "/* header\n   comment */\n#define VAL 40 /* inline */\nprogram p_cpp\n  character(len=2) :: s\n  s = 'a' // 'b'\n  if (s /= 'ab') stop 1\n  stop VAL + 23\nend program p_cpp\n";
@@ -80,7 +79,7 @@ fn cpp_block_comments_removed_and_concatenation_kept() {
         ..Default::default()
     };
     let expanded = preprocess(cpp_src, &pp_opts).expect("cpp preprocess");
-    assert_eq!(run_all(&expanded), 63);
+    check_program(&expanded, &CompileOptions::default(), 63);
 }
 
 #[test]
@@ -138,7 +137,6 @@ fn lex_rejects_oversized_hollerith_count_and_stray_period() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn cpp_keeps_concatenation_exponents_and_quotes_in_macro_arguments() {
     // Fortran `//` and exponents survive expansion, macro arguments nest, doubled quotes
     // stay in arguments, and `#if` evaluates bitwise operators, comments, and function-like macros.
@@ -177,7 +175,7 @@ end program pp_check
         enable_cpp: true,
         ..CompileOptions::default()
     };
-    assert_eq!(run_all_opts(pp_src, &pp_opts), 55);
+    check_program(pp_src, &pp_opts, 55);
 }
 
 #[test]
@@ -189,7 +187,6 @@ fn cpp_strips_byte_order_mark_and_accepts_integer_suffixes() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn fixed_form_cpp_continuation_string_and_include() {
     // A column-6 `!` continuation, a continued string that keeps macro names unexpanded,
     // and INCLUDE with columns 1-6 blank.
@@ -222,11 +219,14 @@ fn fixed_form_cpp_continuation_string_and_include() {
         !pp.contains("99'"),
         "macro expanded inside continued string:\n{pp}"
     );
-    assert_eq!(run_fixed(&pp), 82);
+    check_program(
+        &pp,
+        &CompileOptions::default().with_form(SourceForm::Fixed { line_length: 72 }),
+        82,
+    );
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn free_form_cpp_leaves_continued_string_unexpanded() {
     let free_pp_src = concat!(
         "#define BAR 777\n",
@@ -248,7 +248,7 @@ fn free_form_cpp_leaves_continued_string_unexpanded() {
         },
     )
     .expect("preprocess free-form");
-    assert_eq!(run_all(&free_pp), 85);
+    check_program(&free_pp, &CompileOptions::default(), 85);
 }
 
 #[test]
@@ -300,7 +300,6 @@ fn include_names_follow_backslash_continuation() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn fixed_form_cpp_after_unmatched_quote_in_comment_and_tab_continuation() {
     // An indented `!` comment with an unmatched quote, a blank line past column 72, and a DEC
     // tab continuation do not stop `#define` expansion on later lines.
@@ -322,7 +321,7 @@ fn fixed_form_cpp_after_unmatched_quote_in_comment_and_tab_continuation() {
     );
     let mut fixed_opts = CompileOptions::default().with_form(SourceForm::Fixed { line_length: 72 });
     fixed_opts.enable_cpp = true;
-    assert_eq!(run_all_opts(fixed_src, &fixed_opts), 61);
+    check_program(fixed_src, &fixed_opts, 61);
 }
 
 #[test]
@@ -519,7 +518,6 @@ fn cpp_output_size_limit_across_lines() {
 }
 
 #[test]
-#[cfg(feature = "std")]
 fn cpp_if_with_empty_macros_octal_and_unsigned_literals() {
     let cpp_if_src = concat!(
         "#define PREFIX\n",
@@ -537,7 +535,7 @@ fn cpp_if_with_empty_macros_octal_and_unsigned_literals() {
         enable_cpp: true,
         ..Default::default()
     };
-    assert_eq!(run_all_opts(cpp_if_src, &cpp_opts), 91);
+    check_program(cpp_if_src, &cpp_opts, 91);
 }
 
 #[test]

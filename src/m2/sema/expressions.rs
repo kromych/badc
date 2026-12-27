@@ -69,6 +69,10 @@ impl Sema {
                     span: expr.span,
                 }
             }
+            ExprKind::RealProperty { ty, property } => {
+                let (value, ty) = self.real_property(ty, property);
+                self.const_to_expr(value, ty, expr.span, line)
+            }
             ExprKind::Char(c) => TypedExpr {
                 kind: TypedExprKind::Char(*c),
                 ty: self.types.ty_char,
@@ -241,7 +245,7 @@ impl Sema {
             if let Ok(q) = d.clone().into_qual_ident() {
                 if let Some(sym) = self.lookup_qual_silent(&q) {
                     match sym {
-                        Sym::Const { val, ty } => {
+                        Sym::Const { val, ty, .. } => {
                             return self.const_to_expr(val, ty, d.span, line);
                         }
                         Sym::Proc(pid) => {
@@ -337,7 +341,7 @@ impl Sema {
                         break;
                     }
                 }
-                if let Sym::Const { val, ty } = sym
+                if let Sym::Const { val, ty, .. } = sym
                     && sel_start < d.selectors.len()
                 {
                     let base_lv = match val {
@@ -480,6 +484,63 @@ impl Sema {
                 Some((ConstVal::String(name.into_bytes()), ty))
             }
             _ => None,
+        }
+    }
+
+    /// The constants of GNU Modula-2's Low* modules. As in GCC's
+    /// m2builtins.cc, places counts decimal digits, and the exponents
+    /// describe a significand in [1/2, 1). Use the target's real format.
+    fn real_property(
+        &mut self,
+        ty: &QualIdent,
+        property: &crate::m2::Ident,
+    ) -> (ConstVal, M2TypeId) {
+        use crate::badc_codegen::softfloat::F128;
+        use crate::m2::types::RealWidth;
+
+        let id = self.resolve_named_type(ty);
+        let Some(width) = self.types.real_width(id) else {
+            if id != self.types.ty_error {
+                self.error(
+                    ErrorKind::Type,
+                    ty.span,
+                    "floating-point property requires a real type",
+                );
+            }
+            return (ConstVal::Int(0), self.types.ty_error);
+        };
+        let fmt = width.format();
+        let max_exp = fmt.max_exponent();
+        let integer = |v| (ConstVal::Int(v), self.types.ty_int_lit);
+        let boolean = |v| (ConstVal::Bool(v), self.types.ty_boolean);
+        match property.name.as_str() {
+            "radix" => integer(2),
+            "places" => integer(match width {
+                RealWidth::F32 => 6,
+                RealWidth::F64 => 15,
+                RealWidth::F80 => 18,
+                RealWidth::F128 => 33,
+            }),
+            "expoMin" => integer(i128::from(2 - max_exp)),
+            "expoMax" => integer(i128::from(max_exp + 1)),
+            "large" => (ConstVal::Real(width.max()), id),
+            "small" => (
+                ConstVal::Real(F128::from_hex(b"1", b"", i64::from(1 - max_exp), fmt)),
+                id,
+            ),
+            "IEC559" => boolean(!width.wide()),
+            "LIA1" | "ISO" | "IEEE" | "rounds" | "gUnderflow" | "exception" | "extend" => {
+                boolean(true)
+            }
+            "nModes" => integer(1),
+            name => {
+                self.error(
+                    ErrorKind::Semantic,
+                    property.span,
+                    format!("unknown floating-point property '{name}'"),
+                );
+                (ConstVal::Int(0), self.types.ty_error)
+            }
         }
     }
 
@@ -744,7 +805,7 @@ impl Sema {
                     };
                     let val = self.check_component(unit, *e, f.ty);
                     let val = self.coerce_stored(val, f.ty);
-                    tfields.push((f.offset, f.ty, val));
+                    tfields.push((f.offset, f.ty, f.packed, val));
                 }
                 TypedExpr {
                     kind: TypedExprKind::RecordCtor { fields: tfields },

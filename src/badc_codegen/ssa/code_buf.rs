@@ -101,7 +101,7 @@ impl ScratchPlan {
     }
 }
 
-pub(crate) struct CodeBuf {
+pub struct CodeBuf {
     bytes: Vec<u8>,
     stored: [SpillStore; 8],
     stored_len: u8,
@@ -135,6 +135,9 @@ pub(crate) struct CodeBuf {
     /// x86-64: 256-bit code may have run since the last `vzeroupper`, so a
     /// call or return clears the upper halves first.
     pub(crate) upper_dirty: bool,
+    /// x86-64 scratch allocated while encoding, in addition to the
+    /// registers the SSA allocation names. Only tracked under used-gpr.
+    pub(crate) emitted_gprs: Option<u32>,
     /// Each instruction's text, when a listing is asked for.
     #[cfg(feature = "listing")]
     listing: Option<alloc::boxed::Box<super::super::listing::Listing>>,
@@ -163,6 +166,7 @@ impl Default for CodeBuf {
             pending: [None; 2],
             windows: BranchWindows::default(),
             upper_dirty: false,
+            emitted_gprs: None,
             #[cfg(feature = "listing")]
             listing: None,
             addresses: Vec::new(),
@@ -231,7 +235,7 @@ impl BranchWindows {
 }
 
 impl CodeBuf {
-    pub(crate) fn into_bytes(self) -> Vec<u8> {
+    pub fn into_bytes(self) -> Vec<u8> {
         self.bytes
     }
 
@@ -250,11 +254,16 @@ impl CodeBuf {
     /// An empty buffer to try an encoding in, recording text when this one
     /// does; [`Self::append`] keeps what it took.
     pub(crate) fn probe(&self) -> Self {
-        Self::listed(self.listing())
+        let mut probe = Self::listed(self.listing());
+        probe.emitted_gprs = self.emitted_gprs.map(|_| 0);
+        probe
     }
 
     /// Append `other`'s bytes and their text.
     pub(crate) fn append(&mut self, other: CodeBuf) {
+        if let Some(used) = &mut self.emitted_gprs {
+            *used |= other.emitted_gprs.unwrap_or(0);
+        }
         self.copies_len = 0;
         #[cfg(feature = "listing")]
         if let (Some(l), Some(o)) = (self.listing.as_deref_mut(), other.listing) {
@@ -271,7 +280,7 @@ impl CodeBuf {
 
     /// Whether each instruction's text is recorded.
     #[inline(always)]
-    pub(crate) fn listing(&self) -> bool {
+    pub fn listing(&self) -> bool {
         #[cfg(feature = "listing")]
         return self.listing.is_some();
         #[cfg(not(feature = "listing"))]

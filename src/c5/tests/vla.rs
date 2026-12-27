@@ -38,6 +38,7 @@ fn vla_initializer_rejected() {
 
 /// A VLA's array type under the interpreter, for both data models: `&v`,
 /// `*&v`, `sizeof` and arithmetic on the pointer read the run-time size.
+#[cfg(feature = "headers")]
 #[test]
 fn vla_array_type_runs_under_the_interpreter() {
     for t in [crate::Target::LinuxX64, crate::Target::WindowsAarch64] {
@@ -47,6 +48,7 @@ fn vla_array_type_runs_under_the_interpreter() {
 
 /// A block-scope typedef of a variable-length array type (C99 6.7.7p2)
 /// under the interpreter, for both data models.
+#[cfg(feature = "headers")]
 #[test]
 fn vla_typedef_runs_under_the_interpreter() {
     for t in [crate::Target::LinuxX64, crate::Target::WindowsAarch64] {
@@ -226,6 +228,7 @@ fn typeof_of_a_vla_is_rejected() {
     ),
     all(target_os = "macos", target_arch = "aarch64"),
 ))]
+#[cfg(feature = "std")]
 mod jit_lane {
     use crate::{Compiler, jit_run};
 

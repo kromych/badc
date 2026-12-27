@@ -256,7 +256,7 @@ mod print {
             f()
         }
 
-        pub(crate) fn text(&self) -> Text {
+        pub fn text(&self) -> Text {
             (self.call)(&self.env)
         }
     }
@@ -273,7 +273,7 @@ mod print {
     ];
 
     /// The text of `mnem` over `ops`, in its preferred disassembly.
-    pub(crate) fn text(mnem: &str, ops: &[Op]) -> Text {
+    pub fn text(mnem: &str, ops: &[Op]) -> Text {
         let canon = canonical(mnem, ops);
         let (mnem, ops) = match &canon {
             Some((m, o)) => (*m, o.as_slice()),

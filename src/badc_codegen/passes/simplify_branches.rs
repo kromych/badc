@@ -71,7 +71,7 @@ const CLEANUP: Opts<'static> = Opts {
 };
 
 /// The post-walk correctness cleanup, run at every optimization level.
-pub(crate) fn run(funcs: &mut [FunctionSsa]) {
+pub fn run(funcs: &mut [FunctionSsa]) {
     crate::badc_codegen::ssa::pool::for_each_mut(funcs, |func| {
         run_one(func, &CLEANUP);
     });

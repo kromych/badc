@@ -9,14 +9,14 @@ use crate::badc_codegen::types::StructField;
 use crate::badc_codegen::types::Ty;
 use crate::badc_codegen::types::{MAX_PTR_LEVELS, UNSIGNED_BIT, VOID_BIT, ptr_depth_of};
 
-pub(crate) const VOID_TAG: i64 = (Ty::Char as i64) | VOID_BIT;
+pub const VOID_TAG: i64 = (Ty::Char as i64) | VOID_BIT;
 
-pub(crate) const VOID_PTR: i64 = VOID_TAG + Ty::Ptr as i64;
+pub const VOID_PTR: i64 = VOID_TAG + Ty::Ptr as i64;
 
 /// Derivations followed before a type counts as cyclic.
 const MAX_STEPS: u32 = 64;
 
-pub(crate) fn int_tag(bytes: u64, signed: bool) -> i64 {
+pub fn int_tag(bytes: u64, signed: bool) -> i64 {
     let base = match bytes {
         1 => Ty::Char,
         2 => Ty::Short,
@@ -50,24 +50,14 @@ pub(crate) fn pack_array_dims(dims: Vec<i64>) -> (i64, i64, Vec<i64>) {
 
 /// A function type: its return type (`None` for `void`) and parameters,
 /// each with whether it is passed by reference.
-pub(crate) struct FnShape<Id> {
+pub struct FnShape<Id> {
     pub ret: Option<Id>,
     pub params: Vec<(Id, bool)>,
     pub variadic: bool,
 }
 
 /// One derivation of a front end's type; each builds the variants it has.
-#[cfg_attr(
-    not(all(
-        feature = "modula2",
-        feature = "hare",
-        feature = "c3",
-        feature = "zig",
-        feature = "fortran"
-    )),
-    allow(dead_code)
-)]
-pub(crate) enum Shape<Id> {
+pub enum Shape<Id> {
     Pointer(Id),
     Array(Id, Option<u64>),
     /// An array of the given length of the type the tag names.
@@ -78,7 +68,7 @@ pub(crate) enum Shape<Id> {
     Leaf(i64),
 }
 
-pub(crate) trait TypeShapes {
+pub trait TypeShapes {
     type Id: Copy;
     fn shape(&self, id: Self::Id) -> Shape<Self::Id>;
 }
@@ -87,7 +77,7 @@ pub(crate) trait TypeShapes {
 /// function pointer the levels down to the function and its parameter
 /// tags; its tag is the return type's with those levels, as in C.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ObjectType {
+pub struct ObjectType {
     pub tag: i64,
     pub array_size: i64,
     pub inner_array_size: i64,
@@ -105,12 +95,12 @@ impl ObjectType {
         }
     }
 
-    pub(crate) fn of<T: TypeShapes>(t: &T, id: T::Id) -> Self {
+    pub fn of<T: TypeShapes>(t: &T, id: T::Id) -> Self {
         Self::object(t, id, 0)
     }
 
     /// A pointer to an object of type `id`, as passed by reference.
-    pub(crate) fn pointer_to<T: TypeShapes>(t: &T, id: T::Id) -> Self {
+    pub fn pointer_to<T: TypeShapes>(t: &T, id: T::Id) -> Self {
         Self::pointed(t, id, 1, 0)
     }
 
@@ -186,7 +176,7 @@ impl ObjectType {
         }
     }
 
-    pub(crate) fn apply_to_field(&self, sf: &mut StructField) {
+    pub fn apply_to_field(&self, sf: &mut StructField) {
         sf.ty = self.tag;
         sf.array_size = self.array_size;
         sf.inner_array_size = self.inner_array_size;
@@ -195,7 +185,7 @@ impl ObjectType {
         sf.fn_type.params = self.fn_params();
     }
 
-    pub(crate) fn apply_to_symbol(&self, sym: &mut Symbol) {
+    pub fn apply_to_symbol(&self, sym: &mut Symbol) {
         sym.type_ = self.tag;
         sym.array_size = self.array_size;
         sym.inner_array_size = self.inner_array_size;
@@ -204,7 +194,7 @@ impl ObjectType {
         sym.set_fn_params(self.fn_params());
     }
 
-    pub(crate) fn variable(
+    pub fn variable(
         self,
         ent_pc: usize,
         name: &str,

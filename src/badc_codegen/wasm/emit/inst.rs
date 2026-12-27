@@ -331,7 +331,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 value,
                 width,
                 ..
-            } => self.emit_atomic_rmw(v, *rop, *addr, *value, *width),
+            } => self.emit_atomic_rmw(v, *rop, *addr, *value, *width)?,
             Inst::AtomicCas {
                 addr,
                 expected,

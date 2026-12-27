@@ -5,6 +5,7 @@ use super::super::hir::*;
 use super::super::span::Span;
 use super::super::types::*;
 use super::comptime_val::{ComptimePtr, ComptimeVal, FnTemplateKey, TypedComptime};
+use super::eval::{EvalMode, EvalStop};
 use super::{CallSite, DeclBinding, InitAddress, Sema, body};
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -71,12 +72,13 @@ impl Sema {
                 return None;
             }
             let binding = self.branch_scope(|s| {
-                let b = s.analyze_container_decl(cid, decl_id);
+                let mut stop = None;
+                let b = s.analyze_container_decl(cid, decl_id, &mut stop);
                 if b.is_none() {
                     let file = s.containers[cid.0 as usize].file;
                     let span = s.files[file.0 as usize].ast.decl(decl_id).span;
                     let msg = format!("unable to evaluate the value of `{name}`");
-                    s.err_comptime_failed(file, span, &msg);
+                    s.err_comptime_failed(file, span, &msg, stop);
                 }
                 b
             });
@@ -228,7 +230,36 @@ impl Sema {
         None
     }
 
-    fn analyze_container_decl(&mut self, cid: ContainerId, decl_id: DeclId) -> Option<DeclBinding> {
+    fn eval_initializer(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        init: ExprId,
+        ty: Option<TypeId>,
+        stop: &mut EvalStop,
+    ) -> Option<TypedComptime> {
+        match self.eval_comptime_with_slots(
+            file,
+            cid,
+            BTreeMap::new(),
+            init,
+            (ty, None),
+            EvalMode::COMPTIME,
+        ) {
+            Ok((cv, _)) => Some(cv),
+            Err(at) => {
+                *stop = at;
+                None
+            }
+        }
+    }
+
+    fn analyze_container_decl(
+        &mut self,
+        cid: ContainerId,
+        decl_id: DeclId,
+        stop: &mut EvalStop,
+    ) -> Option<DeclBinding> {
         let file = self.containers[cid.0 as usize].file;
         let decl = self.files[file.0 as usize].ast.decl(decl_id).clone();
         match decl.kind {
@@ -304,6 +335,9 @@ impl Sema {
                         }
                         return None;
                     };
+                    if !self.check_symbol_type(file, vdecl.span, ty, vdecl.linkage) {
+                        return None;
+                    }
                     let id = self.new_variable(file, &vdecl, ty, align);
                     return Some(DeclBinding::Global {
                         id,
@@ -330,15 +364,14 @@ impl Sema {
                 if constant {
                     // Container-level `const`: evaluate at comptime
                     if let Some(init_expr) = vdecl.init {
-                        let parent = self.types.type_name(self.containers[cid.0 as usize].ty);
-                        self.name_container(file, init_expr, format!("{parent}.{}", vdecl.name));
-                        let cv = self.eval_comptime_with_target(
-                            file,
-                            cid,
-                            &BTreeMap::new(),
-                            init_expr,
-                            explicit_ty,
-                        )?;
+                        let env = BTreeMap::new();
+                        let cv = if self.is_container_expr(file, init_expr) {
+                            let parent = self.types.type_name(self.containers[cid.0 as usize].ty);
+                            let name = format!("{parent}.{}", vdecl.name);
+                            self.named_container(file, cid, &env, init_expr, name)
+                        } else {
+                            self.eval_initializer(file, cid, init_expr, explicit_ty, stop)?
+                        };
                         let at = self.files[file.0 as usize].ast.expr(init_expr).span;
                         if self.init_holds_runtime(file, at, Some(&cv)) {
                             return None;
@@ -375,14 +408,7 @@ impl Sema {
                 };
                 let (ty, init) = {
                     let cp = self.checkpoint();
-                    self.comptime_stop = None;
-                    let cv = self.eval_comptime_with_target(
-                        file,
-                        cid,
-                        &BTreeMap::new(),
-                        init_expr,
-                        explicit_ty,
-                    );
+                    let cv = self.eval_initializer(file, cid, init_expr, explicit_ty, stop);
                     let at = self.files[file.0 as usize].ast.expr(init_expr).span;
                     if self.init_holds_runtime(file, at, cv.as_ref()) {
                         return None;
@@ -392,6 +418,7 @@ impl Sema {
                             file,
                             at,
                             "unable to evaluate comptime expression",
+                            *stop,
                         );
                     }
                     let cv = cv?;
@@ -401,7 +428,7 @@ impl Sema {
                         && !vdecl.is_threadlocal
                         && matches!(self.types.get(ty), TypeKind::Fn(_))
                     {
-                        if !self.check_export_type(file, vdecl.span, ty) {
+                        if !self.check_symbol_type(file, vdecl.span, ty, vdecl.linkage) {
                             return None;
                         }
                         let value = self.coerce_comptime(file, vdecl.span, cv, ty);
@@ -428,6 +455,9 @@ impl Sema {
                         } else {
                             self.report_comptime_only_var(file, ty, at);
                         }
+                        return None;
+                    }
+                    if !self.check_symbol_type(file, vdecl.span, ty, vdecl.linkage) {
                         return None;
                     }
                     let coerced = self.coerce_comptime(file, vdecl.span, cv, ty);

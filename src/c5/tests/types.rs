@@ -2,7 +2,17 @@
 //! error) on type mismatches, and a C-style cast should silence the
 //! warning. Variadic functions skip type-check past the fixed prefix.
 
-use super::{compile_fixture, compile_str, run_fixture};
+use super::{compile_fixture, compile_str};
+
+fn warning_at(text: &str, line: usize, message: &str) -> bool {
+    let Some(rest) = text.strip_prefix(&format!("<source>:{line}:")) else {
+        return false;
+    };
+    rest.split_once(": warning: ")
+        .is_some_and(|(column, body)| {
+            column.parse::<usize>().is_ok_and(|c| c > 0) && body.starts_with(message)
+        })
+}
 
 /// C99 6.4.4.4p11: a wide character constant (`L'x'`) has type `wchar_t`,
 /// whose width the target fixes -- 2 bytes on Windows (UTF-16) and 4 on
@@ -80,6 +90,7 @@ fn prefixed_char_constant_takes_its_own_type() {
 /// `L'...'` follow it, and a `wchar_t`-width array is then the 2-byte
 /// one (C99 6.7.8p15). The Windows targets are already 2-byte, so the
 /// flag is a no-op there and `-fno-short-wchar` does not widen them.
+#[cfg(feature = "headers")]
 #[test]
 fn short_wchar_narrows_wchar_t_on_every_target() {
     use super::Vm;
@@ -145,6 +156,7 @@ fn short_wchar_narrows_wchar_t_on_every_target() {
 /// CHAR_MAX, the `__CHAR_UNSIGNED__` predefine, a `#if` character
 /// constant and the promotion of a byte above 0x7F -- which is what
 /// gcc 16.1.1 and clang 22.1.8 report on both Linux targets.
+#[cfg(feature = "headers")]
 #[test]
 fn plain_char_signedness_follows_the_target_abi_and_its_flags() {
     use super::Vm;
@@ -188,6 +200,7 @@ fn plain_char_signedness_follows_the_target_abi_and_its_flags() {
 /// gcc 16.1.1 and clang 22.1.8 report on each. The `<stddef.h>` typedef,
 /// the `__WCHAR_MAX__` / `__WCHAR_MIN__` bounds and the type C11
 /// 6.4.4.4p2 gives `L'...'` all follow the one definition.
+#[cfg(feature = "headers")]
 #[test]
 fn wchar_t_signedness_follows_the_target_abi() {
     use super::Vm;
@@ -250,6 +263,7 @@ fn wchar_t_signedness_follows_the_target_abi() {
     }
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn warn_int_to_pointer_assignment() {
     // `int *p; p = 5;` -- assigning a non-zero integer to a pointer.
@@ -631,6 +645,7 @@ fn typedef_takes_a_name_only_a_binding_names() {
     }
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn shadowing_fnptr_param_does_not_clobber_signature() {
     // A prototype whose fn-ptr parameter reuses a bound library
@@ -1031,6 +1046,70 @@ fn an_assignment_whose_value_is_used_reads_its_left_operand() {
     assert_eq!(set, ["u", "v", "w", "z"], "{:?}", p.warnings);
 }
 
+#[test]
+fn pointer_integer_cast_warnings_follow_the_target_width_and_constant_addresses() {
+    use crate::badc_codegen::diag::Code;
+    use crate::{CompileOptions, Compiler, Target};
+    let src = "int f(int *p) { return (int)p; }\n\
+               int *g(int i) { return (int *)i; }\n\
+               void *k(void) { return (void *)(1 + 2); }\n\
+               int *nil(void) { return (int *)0; }\n\
+               _Bool test(void *p) { return (_Bool)p; }\n\
+               void *roundtrip(void *p) { return (void *)(__UINTPTR_TYPE__)p; }\n\
+               int main(void) { return 0; }";
+    for target in Target::ALL {
+        let program = Compiler::with_options(src.into(), target, CompileOptions::default())
+            .compile()
+            .expect("compile explicit casts");
+        let codes: alloc::vec::Vec<_> = program.warnings.iter().map(|w| w.code).collect();
+        if target.ptr_width_bytes() == 4 {
+            assert!(codes.is_empty(), "{target:?}: {codes:?}");
+        } else {
+            assert_eq!(
+                codes,
+                [Code::POINTER_TO_INT_CAST, Code::INT_TO_POINTER_CAST],
+                "{target:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn discarded_updates_distinguish_set_parameters_from_unused_parameters() {
+    use crate::badc_codegen::diag::Code;
+    let src = "void f(int a, int b, int c, int d) { a = 0; b++; --c; }\n\
+               int loop(int n) { int t = 0; for (int i = 0; i < n; i++) t += i; return n; }\n\
+               int read(int x, int y, int z) { int n = x++; y += y; return n + (++z) + (x += 1); }\n\
+               int main(void) { return 0; }";
+    let diagnostics = |flags: &[&str]| {
+        super::compile_str_bare_with_diags(src, flags)
+            .warnings
+            .into_iter()
+            .filter(|d| {
+                matches!(
+                    d.code,
+                    Code::UNUSED_PARAMETER
+                        | Code::UNUSED_BUT_SET_PARAMETER
+                        | Code::UNUSED_BUT_SET_VARIABLE
+                )
+            })
+            .map(|d| (d.code, d.text.split('`').nth(1).unwrap().to_string()))
+            .collect::<alloc::vec::Vec<_>>()
+    };
+    let set = Code::UNUSED_BUT_SET_PARAMETER;
+    let params = [(set, "a".into()), (set, "b".into()), (set, "c".into())];
+    assert_eq!(diagnostics(&["unused-but-set-parameter"]), params);
+    assert_eq!(
+        diagnostics(&["unused-parameter"]),
+        [(Code::UNUSED_PARAMETER, "d".into())]
+    );
+    assert_eq!(
+        diagnostics(&["unused-but-set-variable"]),
+        [(Code::UNUSED_BUT_SET_VARIABLE, "t".into())]
+    );
+    assert_eq!(diagnostics(&["all", "extra"]).len(), 5);
+}
+
 /// A binding starts with no uses and the outer one keeps its own: `n` is
 /// unused in `second` and ends no lifetime there, the outer `k` stays unread.
 #[test]
@@ -1320,11 +1399,12 @@ fn unknown_base_type_in_global_decl_is_an_error() {
     );
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn cast_to_struct_pointer_compiles_and_runs() {
     // `(struct Node *)malloc(...)` -- the cast operator must accept a
     // struct type expression, not only `int`/`char [*]`.
-    assert_eq!(run_fixture("cast_to_struct_pointer.c"), 42);
+    assert_eq!(super::run_fixture("cast_to_struct_pointer.c"), 42);
     let p = compile_fixture("cast_to_struct_pointer.c");
     assert!(
         p.warnings.is_empty(),
@@ -1387,6 +1467,7 @@ fn return_of_a_void_expression_stays_accepted() {
     compile_str("void f(void) { return; }\nint main(void){return 0;}");
 }
 
+#[cfg(feature = "headers")]
 #[test]
 fn void_returning_callees_are_typed_void() {
     // The 6.8.6.4p1 check keys off the operand's type, so anything the
@@ -1877,6 +1958,7 @@ fn shufflevector_types_its_result_and_checks_its_indices() {
 /// object of static storage duration, `_Atomic` and pointer arithmetic are
 /// errors; an SVE value is passed, returned or computed nowhere yet. Off
 /// AArch64 the names are ordinary identifiers.
+#[cfg(feature = "headers")]
 #[test]
 fn the_sve_types_are_sizeless() {
     use crate::{Compiler, Target};
@@ -1953,8 +2035,12 @@ fn the_sve_types_are_sizeless() {
             "past the prototype",
         ),
         (
-            "void f(int c, svint32_t *p, svint32_t *q) { svint32_t x = c ? *p : *q; }",
-            "an SVE value of this form",
+            "void f(int c, svint32_t *p, svuint32_t *q) { svint32_t x = c ? *p : *q; }",
+            "types differ in the conditional expression",
+        ),
+        (
+            "void f(int c, svbool_t p, svint32_t q) { (void)(c ? p : q); }",
+            "types differ in the conditional expression",
         ),
         (
             "void f(svint32_t *p, svuint32_t *q) { *p = *q; }",
@@ -2709,6 +2795,7 @@ fn a_ptr32_pointer_is_four_bytes_on_the_pe_targets() {
 /// `<stdbool.h>`, which then defines none of them as a macro. Before C23
 /// they are identifiers a program may declare. gcc 16.2.1 (`-std=c23`) and
 /// clang 22 accept the C23 unit and its run returns 0.
+#[cfg(feature = "headers")]
 #[test]
 fn c23_bool_true_and_false_are_keywords() {
     use crate::{CStd, CompileOptions, Compiler, Target};
@@ -2743,6 +2830,7 @@ int main(void) { return bool - 2 * true; }
 /// `typedef char *va_list;` (MSVC's `vadefs.h`) redeclares `<stdarg.h>`'s
 /// with the same type. clang 22 accepts the unit for both windows-msvc
 /// triples and Apple clang 21 on macOS.
+#[cfg(feature = "headers")]
 #[test]
 fn va_list_is_a_char_pointer_where_the_abi_makes_it_a_cursor() {
     use crate::{Compiler, Target};
@@ -2832,18 +2920,20 @@ fn an_unsigned_enums_bit_field_reads_unsigned_on_the_pe_targets() {
           return _Generic((enum kind)0, unsigned int: 0, default: 1)\n\
             + (read_k(&v) == K4 ? 0 : 2); }\n";
     for target in [Target::WindowsX64, Target::WindowsAarch64] {
-        for optimize in [false, true] {
-            let dump = super::perf_codegen::ssa_dump_for(SRC, "read_k", target, optimize);
-            assert!(
-                dump.contains("op=and") && dump.contains("rhs_imm=7"),
-                "{target:?}:\n{dump}"
-            );
-            assert!(
-                !["op=shl", "op=shr", "op=sar"]
-                    .iter()
-                    .any(|op| dump.contains(op)),
-                "{target:?}: the read extends the field's sign:\n{dump}"
-            );
+        if super::native_target_enabled(target) {
+            for &optimize in super::optimization_levels() {
+                let dump = super::perf_codegen::ssa_dump_for(SRC, "read_k", target, optimize);
+                assert!(
+                    dump.contains("op=and") && dump.contains("rhs_imm=7"),
+                    "{target:?}:\n{dump}"
+                );
+                assert!(
+                    !["op=shl", "op=shr", "op=sar"]
+                        .iter()
+                        .any(|op| dump.contains(op)),
+                    "{target:?}: the read extends the field's sign:\n{dump}"
+                );
+            }
         }
         let program = Compiler::with_target(SRC.to_string(), target)
             .compile()
@@ -3338,6 +3428,7 @@ fn a_bitfield_takes_its_declared_types_alignment() {
 /// into a `long double` object and read back is unchanged, and the
 /// object's bytes carry the platform's encoding rather than a binary64
 /// in the low half (which every foreign reader would misdecode).
+#[cfg(feature = "linker")]
 #[test]
 fn long_double_storage_round_trips_through_its_abi_format() {
     use super::Vm;
@@ -3405,6 +3496,7 @@ fn long_double_storage_round_trips_through_its_abi_format() {
 
 /// A `long double` parameter reads back what its caller passed on every
 /// target, through a register, the stack or `va_arg`.
+#[cfg(feature = "linker")]
 #[test]
 fn long_double_parameters_read_back_what_the_caller_passed() {
     use super::Vm;
@@ -3419,6 +3511,7 @@ fn long_double_parameters_read_back_what_the_caller_passed() {
 /// An `L` constant, an arithmetic operation and a conditional with a
 /// `long double` operand have type `long double` (C99 6.4.4.2p4,
 /// 6.3.1.8p1, 6.5.15p5) on every target, as `_Generic` and `sizeof` see.
+#[cfg(feature = "linker")]
 #[test]
 fn long_double_operands_give_long_double_results() {
     use super::Vm;
@@ -3439,6 +3532,7 @@ fn long_double_operands_give_long_double_results() {
 /// A `long double` argument, result, variadic argument and aggregate member
 /// crosses a call unchanged on every target, System V's x87 image in memory
 /// and `st(0)` included.
+#[cfg(feature = "linker")]
 #[test]
 fn long_double_call_shapes_keep_their_values() {
     use super::Vm;
@@ -3454,6 +3548,7 @@ fn long_double_call_shapes_keep_their_values() {
 /// for the x87 format, 113 for binary128, 53 where the type is binary64. An
 /// integer of up to 64 bits that fits round-trips; next to 1/3, a quarter
 /// of its unit in the last place rounds away and two units do not.
+#[cfg(feature = "linker")]
 #[test]
 fn long_double_carries_the_significand_of_its_format() {
     use crate::Target;
@@ -3623,6 +3718,7 @@ fn int_conversion_is_an_error_the_user_can_lower() {
 /// the user can lower. A null pointer constant, `void *`, a cast, a type
 /// without a prototype beside one whose parameters survive promotion, and a
 /// libc binding's approximated type pass.
+#[cfg(feature = "headers")]
 #[test]
 fn an_incompatible_function_pointer_conversion_is_rejected() {
     use crate::badc_codegen::diag::{Code, Config, Level};
@@ -5044,11 +5140,11 @@ fn a_pointer_conversion_that_drops_a_pointee_qualifier_warns() {
         (12, "in assignment (lhs=int*, rhs=const int*)"),
         (13, "(declared=struct T*, init=const struct T*)"),
     ] {
-        let at = format!(":{line}: warning: discards ");
+        let at = |w: &str| warning_at(w, line, "discards ");
         assert!(
             warnings
                 .iter()
-                .any(|w| w.contains(&at) && w.contains(text) && w.contains("[B3031]")),
+                .any(|w| at(w) && w.contains(text) && w.contains("[B3031]")),
             "line {line}: {warnings:?}"
         );
     }
@@ -5077,7 +5173,7 @@ fn a_pointer_conversion_that_drops_a_pointee_qualifier_warns() {
         program.warnings.iter().map(|w| w.to_string()).collect();
     assert!(
         warnings.len() == 1
-            && warnings[0].contains(":2: warning: discards `const`")
+            && warning_at(&warnings[0], 2, "discards `const`")
             && warnings[0].contains("(declared=int (*)[3], init=const int (*)[3])"),
         "{warnings:?}"
     );
@@ -5691,7 +5787,7 @@ fn an_enumerated_type_is_a_type_of_its_own() {
     .map(|e| e.to_string())
     .unwrap_or_default();
     assert!(
-        msg.contains(":4: error: incompatible pointer types in initializer")
+        msg.contains(":4:14: error: incompatible pointer types in initializer")
             && msg.contains("(declared=enum B*, init=enum A*)"),
         "got: {msg}"
     );
@@ -6108,7 +6204,7 @@ fn a_declaration_without_a_type_specifier_takes_int_and_reports_it() {
     let err = compile(Config::new()).err().map(|e| e.to_string());
     let err = err.unwrap_or_default();
     assert!(
-        err.contains(":1: error: type defaults to `int` in declaration of `x` [B2011]"),
+        err.contains(":1:8: error: type defaults to `int` in declaration of `x` [B2011]"),
         "{err}"
     );
     assert_eq!(
@@ -6321,9 +6417,9 @@ fn a_constant_pointer_to_an_array_keeps_its_type() {
         (3, "(declared=int (*)[3], init=const int (*)[3])"),
         (4, "(declared=int (*)[3], init=const int (*)[3])"),
     ] {
-        let at = format!(":{line}: warning: discards `const`");
+        let at = |w: &str| warning_at(w, line, "discards `const`");
         assert!(
-            warnings.iter().any(|w| w.contains(&at) && w.contains(text)),
+            warnings.iter().any(|w| at(w) && w.contains(text)),
             "line {line}: {warnings:?}"
         );
     }
@@ -6379,9 +6475,9 @@ fn a_qualifier_on_a_pointer_to_a_function_type_qualifies_the_pointer() {
         // The return type's own qualifiers stay below the absorbed level.
         (15, "(declared=const char**, init=const char* const *)"),
     ] {
-        let at = format!(":{line}: warning: discards `const`");
+        let at = |w: &str| warning_at(w, line, "discards `const`");
         assert!(
-            warnings.iter().any(|w| w.contains(&at) && w.contains(text)),
+            warnings.iter().any(|w| at(w) && w.contains(text)),
             "line {line}: {warnings:?}"
         );
     }
@@ -6415,9 +6511,9 @@ fn func_name_points_to_const_char() {
         (3, "in initializer (declared=char*, init=const char*)"),
         (7, "in assignment (lhs=char*, rhs=const char*)"),
     ] {
-        let at = format!(":{line}: warning: discards `const`");
+        let at = |w: &str| warning_at(w, line, "discards `const`");
         assert!(
-            warnings.iter().any(|w| w.contains(&at) && w.contains(text)),
+            warnings.iter().any(|w| at(w) && w.contains(text)),
             "line {line}: {warnings:?}"
         );
     }
@@ -6471,7 +6567,7 @@ fn an_incompatible_object_pointer_conversion_is_an_error() {
         .map(|e| e.to_string())
         .unwrap_or_default();
     assert!(
-        msg.contains(":7: error: incompatible pointer types in initializer")
+        msg.contains(":7:17: error: incompatible pointer types in initializer")
             && msg.contains("(declared=struct A*, init=struct B*) [B3029]"),
         "{msg}"
     );
@@ -6505,10 +6601,10 @@ fn an_incompatible_object_pointer_conversion_is_an_error() {
         (15, "__int128*, init=unsigned "),
     ];
     let found = |line: usize, code: &str, text: &str| {
-        let at = format!(":{line}: warning: ");
+        let at = |w: &str| warning_at(w, line, "");
         warnings
             .iter()
-            .any(|w| w.contains(&at) && w.contains(text) && w.contains(code))
+            .any(|w| at(w) && w.contains(text) && w.contains(code))
     };
     for (line, text) in incompatible {
         assert!(
@@ -6581,7 +6677,7 @@ fn a_pointer_to_a_function_converts_as_one() {
     };
     let err = compile(Config::new()).err().map(|e| e.to_string());
     assert!(
-        err.as_deref().is_some_and(|e| e.contains(":17: error")),
+        err.as_deref().is_some_and(|e| e.contains(":17:27: error")),
         "{err:?}"
     );
     let mut lowered = Config::new();
@@ -6672,7 +6768,7 @@ fn a_call_through_any_callee_checks_its_arguments() {
         Compiler::with_options(src.to_string(), Target::LinuxX64, opts).compile()
     };
     let err = compile(Config::new()).err().map(|e| e.to_string());
-    let stops = ":14: error: pointer assigned to integer in argument 1 of `s->cb`";
+    let stops = ":14:8: error: pointer assigned to integer in argument 1 of `s->cb`";
     assert!(err.as_deref().is_some_and(|e| e.contains(stops)), "{err:?}");
     let mut lowered = Config::new();
     lowered.set_level(Code::INCOMPATIBLE_POINTER_TYPES, Level::Warning);
@@ -6762,7 +6858,7 @@ fn a_brace_initializer_compares_function_pointer_leaves() {
         Compiler::with_options(src.to_string(), Target::LinuxX64, opts).compile()
     };
     let err = compile(Config::new()).err().map(|e| e.to_string());
-    let stops = ":5: error: incompatible function pointer types in initializer";
+    let stops = ":5:17: error: incompatible function pointer types in initializer";
     assert!(err.as_deref().is_some_and(|e| e.contains(stops)), "{err:?}");
     let mut lowered = Config::new();
     lowered.set_level(Code::INCOMPATIBLE_POINTER_TYPES, Level::Warning);
@@ -6791,6 +6887,7 @@ fn a_brace_initializer_compares_function_pointer_leaves() {
 /// still the B3029 error. A `wchar_t *` passed by address to a `PCWSTR *`
 /// parameter (`const wchar_t **`) through a `WINAPI` function pointer is the
 /// first shape.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn a_nested_qualifier_difference_between_pointer_targets_warns() {
     use crate::diag::Code;
@@ -7255,6 +7352,7 @@ fn bare_aligned_follows_the_biggest_alignment() {
 /// the Apple M1's on it, a 2-byte `wchar_t` and no AAPCS64 macro on
 /// Windows, `__ARM_NEON` with the Advanced SIMD set, and
 /// `-mgeneral-regs-only` dropping the floating-point and SIMD ones.
+#[cfg(all(feature = "headers", feature = "inline-asm"))]
 #[test]
 fn aarch64_targets_predefine_the_acle_macros() {
     use crate::{Aarch64Features, CompileOptions, Compiler, Target};

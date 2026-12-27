@@ -57,12 +57,7 @@ pub(crate) const NAMED_LABEL_BASE: u32 = 1 << 31;
 
 /// The definition of label `num` a reference at `site` binds: a named label's
 /// only one, a numeric label's next after `site` if `forward`, else its last.
-pub(crate) fn bind_label(
-    defs: &[(u32, usize)],
-    num: u32,
-    forward: bool,
-    site: usize,
-) -> Option<usize> {
+pub fn bind_label(defs: &[(u32, usize)], num: u32, forward: bool, site: usize) -> Option<usize> {
     let mut defs = defs.iter().filter(|&&(n, _)| n == num).map(|&(_, at)| at);
     if num >= NAMED_LABEL_BASE {
         defs.next()
@@ -515,7 +510,7 @@ pub(crate) const LOCAL_LABEL_PREFIX: &str = ".L";
 /// of `.symtab` unless `-L` / `--keep-locals` is given, whatever `.type`
 /// and `.size` name it, and references to it reduce to its section plus
 /// an addend.
-pub(crate) fn is_local_label(name: &str) -> bool {
+pub fn is_local_label(name: &str) -> bool {
     name.starts_with(LOCAL_LABEL_PREFIX)
 }
 
@@ -528,7 +523,7 @@ pub(crate) const MULTIDEF_LABEL_PREFIX: &str = ".Lc5ll_";
 
 /// A stand-in this module generated for a numeric label: a name no source
 /// can spell, kept out of `.symtab` even under `-L`.
-pub(crate) fn is_generated_local_label(name: &str) -> bool {
+pub fn is_generated_local_label(name: &str) -> bool {
     name.starts_with(ASMSEC_LABEL_PREFIX) || name.starts_with(MULTIDEF_LABEL_PREFIX)
 }
 
@@ -1135,7 +1130,7 @@ mod asm_noop_tests {
 /// file's name ([`crate::badc_codegen::mach_o_name::name`]), except a numeric or `.L`
 /// label, which the assembler resolves and keeps out of the object. ELF
 /// and PE assembly writes the symbols as they are.
-pub(crate) fn asm_symbol_name(
+pub fn asm_symbol_name(
     format: crate::badc_codegen::target::BinaryFormat,
     name: &str,
 ) -> alloc::borrow::Cow<'_, str> {
@@ -1147,7 +1142,7 @@ pub(crate) fn asm_symbol_name(
 
 /// How assembly for `format` spells badc's symbol `name`, the inverse of
 /// [`asm_symbol_name`].
-pub(crate) fn asm_symbol_spelling(
+pub fn asm_symbol_spelling(
     format: crate::badc_codegen::target::BinaryFormat,
     name: &str,
 ) -> alloc::borrow::Cow<'_, str> {

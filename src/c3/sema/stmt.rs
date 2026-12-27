@@ -6,7 +6,8 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::{Analyzer, GlobalInfo, LoopTarget, ScopeBinding};
+use super::initializers::NOT_CONSTANT;
+use super::{Analyzer, GlobalInfo, InitializerContext, LoopTarget, ScopeBinding};
 use crate::c3::ast::{
     BinaryOp, CasePattern, FnBody, FnDecl, IfCond, Stmt, StmtKind, TryChainElem, TypeExpr,
     TypeExprKind, VarDecl,
@@ -17,34 +18,6 @@ use crate::c3::hir::{
 };
 use crate::c3::span::Span;
 use crate::c3::types::{ConstVal, TypeId, TypeKind};
-
-/// The diagnostic for a static initializer that is not a constant.
-pub(crate) const NOT_CONSTANT: &str = "The expression must be a constant value.";
-
-/// The diagnostic for a non-constant static initializer, and a type whose
-/// values are taken as the target type's.
-#[derive(Clone, Copy)]
-pub(crate) struct InitRule<'a> {
-    pub nonconst: &'a str,
-    pub own: Option<TypeId>,
-}
-
-impl InitRule<'static> {
-    pub(crate) const STATIC: Self = InitRule {
-        nonconst: NOT_CONSTANT,
-        own: None,
-    };
-}
-
-/// A checked static initializer and its folded value.
-#[derive(Debug, Clone)]
-pub(crate) struct StaticInit {
-    pub ty: TypeId,
-    pub expr: TypedExpr,
-    pub locals: Vec<LocalInfo>,
-    pub value: Option<ConstVal>,
-    pub ok: bool,
-}
 
 /// The binding shadowed by a compile-time loop variable.
 struct CtBinding {
@@ -58,427 +31,13 @@ struct CtBinding {
 }
 
 impl Analyzer {
-    pub(crate) fn check_global_init(&mut self, mname: &str, gid: GlobalId, decl: &VarDecl) {
-        self.cur_mod = String::from(mname);
-        if decl.is_extern {
-            return;
-        }
-        let ext_only = self
-            .unit_external_only
-            .get(self.cur_unit_idx)
-            .copied()
-            .unwrap_or(false);
-        if self.global_inits[gid.0 as usize].is_some() {
-            return;
-        }
-        let gty = self.globals[gid.0 as usize].ty;
-        let is_inferred = self.is_inferred_len(gty);
-        let Some(ref init_expr) = decl.init else {
-            self.global_inits[gid.0 as usize] = Some(GlobalInit::Zero);
-            return;
-        };
-        if ext_only
-            && !is_inferred
-            && let Some(cv) = self.eval_const_for_type(init_expr, gty)
-            && let Some(init) = self.global_init_of_value(&cv, gty)
-        {
-            self.global_inits[gid.0 as usize] = Some(init);
-            return;
-        }
-        let prev_eval_gid = self.evaluating_global.replace(gid);
-        let si =
-            self.check_static_init(Some(gid), Some(gty), init_expr, decl.span, InitRule::STATIC);
-        self.evaluating_global = prev_eval_gid;
-        let g = &mut self.globals[gid.0 as usize];
-        g.ty = si.ty;
-        if si.ok && g.is_const {
-            g.const_init = Some(si.expr.clone());
-        }
-        self.global_inits[gid.0 as usize] = Some(self.static_global_init(si));
-    }
-
-    /// A use of global `gid` by name; a use from its own initializer is
-    /// circular unless only its address is taken.
-    pub(crate) fn use_named_global(&mut self, gid: GlobalId, span: Span) {
-        if self.evaluating_global == Some(gid) && self.in_addr_of_operand == 0 {
-            self.err(
-                span,
-                "This looks like the initialization of the variable was circular.",
-            );
-        } else if self.is_inferred_len(self.globals[gid.0 as usize].ty)
-            && self.global_inits[gid.0 as usize].is_none()
-            && let Some((mname, uidx, _, decl)) =
-                (self.pending_globals.iter()).find(|g| g.2 == gid).cloned()
-        {
-            self.in_decl_context(&mname, uidx, None, |this| {
-                this.check_global_init(&mname, gid, &decl)
-            });
-        }
-    }
-
-    /// Checks the initializer of a global or constant against `gty`, None for
-    /// an untyped constant; an inferred length is taken from the initializer.
-    pub(crate) fn check_static_init(
-        &mut self,
-        owner: Option<GlobalId>,
-        gty: Option<TypeId>,
-        init_expr: &crate::c3::ast::Expr,
-        span: Span,
-        rule: InitRule,
-    ) -> StaticInit {
-        self.cur_locals.clear();
-        self.local_const_vals.clear();
-        self.scopes.clear();
-        self.scopes.push(BTreeMap::new());
-        let prev_ginit = core::mem::replace(&mut self.in_global_init, true);
-        let is_const = owner.is_none_or(|g| self.globals[g.0 as usize].is_const);
-        let prev_const = core::mem::replace(&mut self.in_const_init, is_const);
-        let err_before = self.errors.len();
-        let checked = self.check_expr(init_expr, gty);
-        let checked = self.const_slice_init(checked, init_expr, gty);
-        let gty = gty.map(|t| self.inferred_init_type(t, &checked, init_expr, span));
-        let ty = gty.unwrap_or(checked.ty);
-        let coerced = if rule.own == Some(checked.ty) {
-            TypedExpr {
-                kind: TypedExprKind::Cast {
-                    from: checked.ty,
-                    to: ty,
-                    expr: Box::new(checked),
-                },
-                ty,
-                span: init_expr.span,
-            }
-        } else {
-            self.coerce_vector_operand(checked, ty)
-        };
-        // A constant of an optional type that is not a fault has the type of its value.
-        let (coerced, ty) = match coerced {
-            TypedExpr {
-                kind: TypedExprKind::OptionalOk(inner),
-                ..
-            } if owner.is_none() => (*inner, self.types.unwrap_optional(ty)),
-            c => (c, ty),
-        };
-        if self.errors.len() == err_before {
-            let (at, msg) = (init_expr.span, rule.nonconst);
-            self.validate_static_initializer(&coerced, init_expr, ty, owner, at, msg);
-        }
-        let locals = core::mem::take(&mut self.cur_locals);
-        let ok = self.errors.len() == err_before;
-        let value = if ok {
-            self.fold_initializer(&coerced, init_expr, ty)
-        } else {
-            None
-        };
-        self.in_global_init = prev_ginit;
-        self.in_const_init = prev_const;
-        StaticInit {
-            ty,
-            expr: coerced,
-            locals,
-            value,
-            ok,
-        }
-    }
-
-    /// The value of the run-time constant `e` a compile-time variable holds.
-    fn ct_runtime_const_value(&self, e: &TypedExpr) -> Option<ConstVal> {
-        (self.extract_const_val_from_typed(e))
-            .or_else(|| self.fold_const(e))
-            .or_else(|| self.read_const_bytes(e))
-            .or_else(|| {
-                // A constant, or a place in one, with no compile-time form.
-                let (gid, offset) = self.const_place(e)?;
-                Some(ConstVal::GlobalValue {
-                    gid,
-                    offset,
-                    ty: e.ty,
-                })
-            })
-    }
-
-    /// A constant object of type `ty` initialized from `init`, as the value
-    /// of a compile-time variable.
-    fn ct_object(&mut self, ty: TypeId, init: TypedExpr) -> ConstVal {
-        ConstVal::GlobalValue {
-            gid: self.alloc_const_object(ty, init),
-            offset: 0,
-            ty,
-        }
-    }
-
-    /// A constant global of type `ty` holding the run-time constant `init`.
-    pub(crate) fn alloc_const_object(&mut self, ty: TypeId, init: TypedExpr) -> u32 {
-        let expr = init.clone();
-        let gid = self.alloc_static_const_global(
-            ty,
-            crate::c3::hir::GlobalInit::RuntimeExpr {
-                expr,
-                locals: Vec::new(),
-            },
-        );
-        self.globals[gid.0 as usize].const_init = Some(init);
-        gid.0
-    }
-
-    /// In the initializer of a constant or a compile-time variable, the slice
-    /// of the `len` elements of array literal `arr` that have no compile-time
-    /// form, kept in a constant global.
-    pub(crate) fn const_slice_literal(
-        &mut self,
-        arr: &TypedExpr,
-        len: u64,
-        ty: TypeId,
-    ) -> Option<TypedExpr> {
-        if !self.in_const_init
-            || !self.is_runtime_const_typed_expr(arr, None)
-            || self
-                .fold_const(arr)
-                .is_some_and(|v| self.holds_form(&v, arr.ty))
-        {
-            return None;
-        }
-        let gid = self.alloc_const_object(arr.ty, arr.clone());
-        Some(TypedExpr {
-            kind: TypedExprKind::Const(ConstVal::GlobalSlice { gid, len }),
-            ty,
-            span: arr.span,
-        })
-    }
-
-    /// The slice `checked` initializing an array of type `gty`, as its constant.
-    fn const_slice_init(
-        &mut self,
-        checked: TypedExpr,
-        init_expr: &crate::c3::ast::Expr,
-        gty: Option<TypeId>,
-    ) -> TypedExpr {
-        let Some(elem) = self.types.slice_elem(checked.ty) else {
-            return checked;
-        };
-        if gty.is_none_or(|t| self.types.array_info(t).is_none())
-            || Self::const_slice_array(&checked).is_some()
-        {
-            return checked;
-        }
-        let mark = self.errors.len();
-        let value = self.fold_initializer(&checked, init_expr, checked.ty);
-        self.errors.truncate(mark);
-        let backing = match value {
-            Some(ConstVal::GlobalSlice { gid, len }) if gid != u32::MAX => Some((gid, len)),
-            Some(ConstVal::List(items)) => Some((
-                self.alloc_const_slice_backing(&items, elem, checked.span).0,
-                items.len() as u64,
-            )),
-            _ => None,
-        };
-        match backing {
-            Some((gid, len)) => TypedExpr {
-                kind: TypedExprKind::Const(ConstVal::GlobalSlice { gid, len }),
-                ..checked
-            },
-            None => checked,
-        }
-    }
-
-    /// Whether `ty` is the type an inferred-length `T[*]` or `T[<*>]`
-    /// resolves to before its initializer gives the length.
-    pub(crate) fn is_inferred_len(&self, ty: TypeId) -> bool {
-        matches!(
-            self.types.get(self.types.unwrap_optional(ty)).kind,
-            TypeKind::Array { len: 0, .. } | TypeKind::Vector { len: 0, .. }
-        )
-    }
-
-    /// The initializer `init` checked against the declared type `decl` and
-    /// converted to it; an inferred-length `decl` takes the length of the
-    /// checked initializer.
-    pub(crate) fn check_init_for(
-        &mut self,
-        decl: TypeId,
-        init: &crate::c3::ast::Expr,
-    ) -> TypedExpr {
-        let checked = self.check_expr(init, Some(decl));
-        let ty = self.inferred_init_type(decl, &checked, init, init.span);
-        self.coerce_vector_operand(checked, ty)
-    }
-
-    /// The declared type `decl` of an initializer, with the length of the
-    /// checked initializer `checked` of `init` when `decl` has an inferred
-    /// length; `decl` after an error.
-    pub(crate) fn inferred_init_type(
-        &mut self,
-        decl: TypeId,
-        checked: &TypedExpr,
-        init: &crate::c3::ast::Expr,
-        at: Span,
-    ) -> TypeId {
-        let ty = self.inferred_len_type(decl, checked, at);
-        let seq = self.types.unwrap_optional(ty);
-        let elem = (self.types.array_info(seq)).or_else(|| self.types.vector_info(seq));
-        if ty != decl
-            && let (Some((Some(ce), _)), Some((elem, _))) = (self.checked_seq_len(checked), elem)
-            && ce != elem
-            && !self.can_implicitly_convert(ce, elem)
-            && !matches!(init.kind, crate::c3::ast::ExprKind::InitList(_))
-            && !(matches!(init.kind, crate::c3::ast::ExprKind::BytesLit(_))
-                && elem == TypeId::ICHAR)
-        {
-            let msg = format!(
-                "It is not possible to cast '{}' to '{}[*]'.",
-                self.types.type_name(checked.ty),
-                self.types.type_name(elem)
-            );
-            self.err(init.span, msg);
-            return decl;
-        }
-        ty
-    }
-
-    /// The inferred-length type `decl` with the length of the checked
-    /// sequence `checked`; `decl` when it has no inferred length, and after
-    /// reporting a length of zero.
-    pub(crate) fn inferred_len_type(
-        &mut self,
-        decl: TypeId,
-        checked: &TypedExpr,
-        at: Span,
-    ) -> TypeId {
-        let seq = self.types.unwrap_optional(decl);
-        let (elem, is_vec) = match self.types.get(seq).kind {
-            TypeKind::Array { elem, len: 0 } => (elem, false),
-            TypeKind::Vector { elem, len: 0 } => (elem, true),
-            _ => return decl,
-        };
-        let ty = match self.checked_seq_len(checked).map(|(_, n)| n) {
-            Some(n) if n > 0 && is_vec => self.types.make_vector(elem, n),
-            Some(n) if n > 0 => self.types.make_array(elem, n),
-            _ => {
-                self.check_inferred_seq_len(0, is_vec, at);
-                return decl;
-            }
-        };
-        if seq == decl {
-            ty
-        } else {
-            self.types.make_optional(ty)
-        }
-    }
-
-    /// The element type, when it has one, and the length of the checked
-    /// sequence `e`: an array or vector, a constant slice or string, or a
-    /// constant list.
-    fn checked_seq_len(&self, e: &TypedExpr) -> Option<(Option<TypeId>, u64)> {
-        let ty = self.types.unwrap_optional(e.ty);
-        if let Some((elem, n)) = (self.types.array_info(ty))
-            .or_else(|| self.types.vector_info(ty))
-            .filter(|&(_, n)| n > 0)
-        {
-            return Some((Some(elem), n));
-        }
-        if let Some(elem) = self.types.slice_elem(e.ty)
-            && let Some(n) = self.const_slice_len(e)
-        {
-            return Some((Some(elem), n));
-        }
-        let val = self.fold_const(e)?;
-        let elem = matches!(val, ConstVal::String(_) | ConstVal::Bytes(_)).then_some(TypeId::CHAR);
-        Some((elem, super::consts::const_seq_len(&val)?))
-    }
-
-    /// The static initializer of a global from its checked initializer.
-    pub(crate) fn static_global_init(&mut self, si: StaticInit) -> GlobalInit {
-        if let Some(cv) = &si.value
-            && let Some(init) = self.global_init_of_value(cv, si.ty)
-        {
-            return init;
-        }
-        if si.locals.is_empty()
-            && let Some(init) = self.try_extract_static_global_reloc(&si.expr)
-        {
-            return init;
-        }
-        GlobalInit::RuntimeExpr {
-            expr: si.expr,
-            locals: si.locals,
-        }
-    }
-
-    /// The static initializer holding the folded value `cv` of type `gty`.
-    pub(crate) fn global_init_of_value(&self, cv: &ConstVal, gty: TypeId) -> Option<GlobalInit> {
-        if let ConstVal::String(bytes) = cv
-            && self.types.is_slice(gty)
-        {
-            return Some(GlobalInit::StringSlice(bytes.clone()));
-        }
-        if let ConstVal::GlobalAddr { gid: tgid, offset } = *cv
-            && tgid != u32::MAX
-            && self.types.is_ptr(gty)
-        {
-            let target = GlobalId(tgid);
-            let g = &self.globals[target.0 as usize];
-            if !g.is_tlocal && !g.is_extern {
-                return Some(GlobalInit::GlobalAddr { target, offset });
-            }
-        }
-        self.serialize_const_bytes(cv, gty).map(GlobalInit::Bytes)
-    }
-
-    fn try_extract_static_global_reloc(&self, expr: &TypedExpr) -> Option<GlobalInit> {
-        let extract_gaddr = |e: &TypedExpr| -> Option<(GlobalId, i64)> {
-            let mut cur = e;
-            loop {
-                match &cur.kind {
-                    TypedExprKind::Cast { expr: sub, to, .. }
-                        if self.types.size_of(*to) == self.types.ptr_size()
-                            && (self.types.is_ptr(*to) || self.types.is_int(*to)) =>
-                    {
-                        cur = sub;
-                    }
-                    TypedExprKind::AddrOf(inner) => match &inner.kind {
-                        TypedExprKind::Global(tgid) => {
-                            let g = &self.globals[tgid.0 as usize];
-                            if !g.is_tlocal && !g.is_extern {
-                                return Some((*tgid, 0));
-                            }
-                            return None;
-                        }
-                        _ => return None,
-                    },
-                    TypedExprKind::Const(ConstVal::GlobalAddr { gid, offset }) => {
-                        let tgid = GlobalId(*gid);
-                        let g = &self.globals[tgid.0 as usize];
-                        if !g.is_tlocal && !g.is_extern {
-                            return Some((tgid, *offset));
-                        }
-                        return None;
-                    }
-                    _ => return None,
-                }
-            }
-        };
-        if let Some((target, offset)) = extract_gaddr(expr) {
-            return Some(GlobalInit::GlobalAddr { target, offset });
-        }
-        if let TypedExprKind::AnyMake { ptr, typeid } = &expr.kind
-            && let TypedExprKind::Const(ConstVal::Typeid(tid)) = typeid.kind
-            && let Some((target, 0)) = extract_gaddr(ptr)
-        {
-            return Some(GlobalInit::AnyGlobal {
-                target,
-                typeid: tid,
-            });
-        }
-        None
-    }
-
     pub(crate) fn check_fn_body(&mut self, mname: &str, fid: FnId, decl: &FnDecl) {
         self.cur_mod = String::from(mname);
         let sig = self.fn_sigs[fid.0 as usize].clone();
         self.cur_fn_id = Some(fid);
         self.cur_fn_name = decl.name.clone();
         self.cur_fn_ret = sig.ret;
-        self.evaluating_local_init = None;
+        self.initializer.local = None;
         if !decl.name.starts_with("__c3_lambda_") {
             self.macro_unbound_ellipsis_params.clear();
         }
@@ -498,13 +57,15 @@ impl Analyzer {
             };
         let exp_fn_attrs = self.expand_attrs(&decl.attrs);
         self.cur_fn_is_naked = super::has_attr(&exp_fn_attrs, "naked");
+        if self.cur_fn_is_naked {
+            self.keep_current_frame();
+        }
         self.cur_fn_param_locals.clear();
         self.defer_stack.clear();
         self.local_inout.clear();
         self.const_locals.clear();
         self.temp_stack_locals.clear();
         self.switch_nextcases.clear();
-        self.lifted_opt_call_spans.clear();
         self.cur_locals.clear();
         self.local_tags.clear();
         self.local_const_vals.clear();
@@ -531,9 +92,7 @@ impl Analyzer {
         if decl.body.is_some() {
             if self.safe_mode_panic_enabled() {
                 for (i, p) in sig.params.iter().enumerate() {
-                    let is_ref_syntax = decl.params.get(i).is_some_and(|ap| ap.is_ref);
-                    let is_ref_doc = p.name.as_ref().is_some_and(|n| decl.ref_params.contains(n));
-                    if (is_ref_syntax || is_ref_doc) && self.types.is_ptr(p.ty) {
+                    if p.nonnull && self.types.is_ptr(p.ty) {
                         let pname = p.name.as_deref().unwrap_or("self");
                         body.push(self.build_ref_param_null_check(
                             param_ids[i],
@@ -546,9 +105,11 @@ impl Analyzer {
                     }
                 }
             }
+            self.active_requires.push(fid);
             for c in decl.contracts.iter().filter(|c| !c.is_ensure) {
                 body.push(self.check_contract_assert(c));
             }
+            self.active_requires.pop();
         }
         let is_void_like = sig.ret == TypeId::VOID
             || (self.types.is_optional(sig.ret)
@@ -656,6 +217,9 @@ impl Analyzer {
             }
             None => {}
         }
+        if !ext_only && self.errors.len() == fn_err_before {
+            self.check_null_arguments(&body, &param_ids);
+        }
         self.cur_fn_ensures.clear();
         self.cur_fn_opt_returns = None;
         self.cur_fn_is_naked = false;
@@ -672,6 +236,7 @@ impl Analyzer {
             is_exported: sig.is_exported,
             is_external_linkage: sig.is_external_linkage,
             is_nostrip: sig.is_nostrip,
+            is_weak: sig.is_weak,
             is_stdlib: sig.is_stdlib,
             is_noreturn: sig.is_noreturn,
             is_test: sig.is_test,
@@ -691,6 +256,7 @@ impl Analyzer {
             ty,
             is_param,
             is_runtime_binding: false,
+            is_lifted_call_result: false,
             decl: self.cur_stmt_start,
             scope_end: self.scope_ends.last().copied().unwrap_or(0),
         });
@@ -884,10 +450,16 @@ impl Analyzer {
                 | StmtKind::Foreach { .. }
                 | StmtKind::Switch { .. }
         );
+        // Debug information for locals uses offsets in the enclosing
+        // function's file, just like the expansion's statement rows.
+        let debug_span = match self.macro_call_site {
+            Some((call, _, caller)) if self.diagnostic_unit() != caller => call,
+            _ => stmt.span,
+        };
         if opens_scope {
-            self.scope_ends.push(stmt.span.end);
+            self.scope_ends.push(debug_span.end);
         }
-        let outer = core::mem::replace(&mut self.cur_stmt_start, stmt.span.start);
+        let outer = core::mem::replace(&mut self.cur_stmt_start, debug_span.start);
         let checked = self.check_stmt_kind(stmt);
         self.cur_stmt_start = outer;
         if opens_scope {
@@ -929,12 +501,8 @@ impl Analyzer {
                     && cname == "$expand"
                     && args.len() == 1
                 {
-                    if self.macro_depth >= 32 {
-                        self.err(span, "$expand recursion depth limit exceeded");
-                    } else if let Some(ConstVal::String(bytes)) =
-                        self.eval_const_expr(&args[0].value)
-                        && let Ok(src) = core::str::from_utf8(&bytes)
-                        && let Ok(parsed) = crate::c3::parser::parse_stmts_snippet(src)
+                    if let Some(parsed) =
+                        self.parse_expansion(&args[0].value, crate::c3::parser::parse_stmts_snippet)
                     {
                         self.macro_depth += 1;
                         let checked = self.check_stmt_list(&parsed);
@@ -982,9 +550,17 @@ impl Analyzer {
             StmtKind::If {
                 label,
                 cond,
+                misplaced_then,
                 then_br,
                 else_br,
-            } => self.check_if_stmt(label.clone(), cond, then_br, else_br.as_deref(), span),
+            } => self.check_if_stmt(
+                label.clone(),
+                cond,
+                *misplaced_then,
+                then_br,
+                else_br.as_deref(),
+                span,
+            ),
             StmtKind::While { label, cond, body } => {
                 self.check_while_stmt(label.clone(), cond, body, span)
             }
@@ -1249,6 +825,8 @@ impl Analyzer {
                 clobbers,
                 block,
             } => {
+                // The template can use frame addresses outside the operands.
+                self.keep_current_frame();
                 if !cfg!(feature = "inline-asm") {
                     self.err(span, "inline assembly requires the `inline-asm` feature");
                 }
@@ -1335,8 +913,9 @@ impl Analyzer {
                 self.ct_var_env.insert(iv.clone(), ConstVal::Int(i as i128));
                 self.ct_var_types.remove(iv);
             }
+            let (item_ty, item) = item.into_list_item();
             self.ct_var_env.insert(val_var.clone(), item);
-            if let Some(etid) = enum_item_ty {
+            if let Some(etid) = enum_item_ty.or(item_ty) {
                 self.ct_var_types.insert(val_var.clone(), etid);
             } else {
                 self.ct_var_types.remove(val_var);
@@ -1459,28 +1038,32 @@ impl Analyzer {
                 };
             }
             let mark = self.errors.len();
-            let in_const = core::mem::replace(&mut self.in_const_init, true);
-            let checked = if matches!(
-                init_e.kind,
-                ExprKind::TypedInit { .. }
-                    | ExprKind::Slice { .. }
-                    | ExprKind::Field { .. }
-                    | ExprKind::Index { .. }
-                    | ExprKind::TypeProp { .. }
-                    | ExprKind::Ident(_)
-                    | ExprKind::Binary {
-                        op: crate::c3::ast::BinaryOp::CtConcat,
-                        ..
-                    }
-            ) && declared_ty.is_none()
-            {
-                self.eval_const_typed(init_e)
-            } else if let Some(ty) = declared_ty {
-                self.checked_ct_initializer(init_e, ty).map(|v| (ty, v))
-            } else {
-                self.checked_const(init_e, None)
+            let constant = InitializerContext {
+                constant: true,
+                ..self.initializer
             };
-            self.in_const_init = in_const;
+            let checked = self.with_initializer(constant, |this| {
+                if matches!(
+                    init_e.kind,
+                    ExprKind::TypedInit { .. }
+                        | ExprKind::Slice { .. }
+                        | ExprKind::Field { .. }
+                        | ExprKind::Index { .. }
+                        | ExprKind::TypeProp { .. }
+                        | ExprKind::Ident(_)
+                        | ExprKind::Binary {
+                            op: crate::c3::ast::BinaryOp::CtConcat,
+                            ..
+                        }
+                ) && declared_ty.is_none()
+                {
+                    this.eval_const_typed(init_e)
+                } else if let Some(ty) = declared_ty {
+                    this.checked_ct_initializer(init_e, ty).map(|v| (ty, v))
+                } else {
+                    this.checked_const(init_e, None)
+                }
+            });
             if let Some((ty, val)) = checked
                 && (self.holds_form(&val, ty)
                     || declared_ty.is_none()
@@ -1519,9 +1102,8 @@ impl Analyzer {
             }
             // Check if RHS is runtime constant (`&g + 1`, `{ &g + 1, null }`) or `void` vs runtime non-constant:
             let em = self.errors.len();
-            let prev_const = core::mem::replace(&mut self.in_const_init, true);
-            let rhs_te = self.check_expr(init_e, declared_ty);
-            self.in_const_init = prev_const;
+            let rhs_te =
+                self.with_initializer(constant, |this| this.check_expr(init_e, declared_ty));
             if self.errors.len() == em {
                 if rhs_te.ty == TypeId::VOID {
                     self.err(
@@ -1632,7 +1214,10 @@ impl Analyzer {
         if vd.name.starts_with('$') && !vd.is_static && !vd.is_tlocal {
             return self.check_ct_local_var(vd);
         }
-        if self.in_global_init && !self.in_defined_probe && !self.macro_owner_stack.is_empty() {
+        if self.initializer.static_storage
+            && !self.in_defined_probe
+            && !self.macro_owner_stack.is_empty()
+        {
             self.err(
                 vd.span,
                 "Macros with declarations may not be used outside of functions.",
@@ -1640,6 +1225,9 @@ impl Analyzer {
         }
         let exp_vd_attrs = self.expand_attrs(&vd.attrs);
         self.eval_align_attr(&exp_vd_attrs, vd.span);
+        if vd.is_const {
+            self.check_constant_attrs(&exp_vd_attrs);
+        }
         if vd.ty.is_none()
             && !vd.is_const
             && self.macro_owner_stack.is_empty()
@@ -1706,14 +1294,15 @@ impl Analyzer {
             None
         };
 
-        let prev_eval_loc = self.evaluating_local_init;
-        if prebound_lid.is_some() {
-            self.evaluating_local_init = prebound_lid;
-        }
-        let (ty, init) = match (resolved_ty, &vd.init) {
+        let before_init = self.errors.len();
+        let ctx = InitializerContext {
+            local: prebound_lid.or(self.initializer.local),
+            ..self.initializer
+        };
+        let (ty, init) = self.with_initializer(ctx, |this| match (resolved_ty, &vd.init) {
             (Some(t), Some(init_e)) => {
-                let coerced = self.check_init_for(t, init_e);
-                let t = if self.is_inferred_len(t) {
+                let coerced = this.check_init_for(t, init_e);
+                let t = if this.is_inferred_len(t) {
                     coerced.ty
                 } else {
                     t
@@ -1722,50 +1311,32 @@ impl Analyzer {
             }
             (Some(t), None) => (t, None),
             (None, Some(init_e)) => {
-                if matches!(init_e.kind, crate::c3::ast::ExprKind::InitList(_)) {
-                    self.err(
+                let checked = this.check_expr(init_e, None);
+                let ty = this.inferred_init_type(None, &checked, init_e, init_e.span);
+                if matches!(
+                    &checked.kind,
+                    TypedExprKind::Rethrow(sub) if matches!(sub.kind, TypedExprKind::OptionalErr(_))
+                ) {
+                    this.err(
                         init_e.span,
-                        "The type of an untyped list cannot be inferred.",
+                        "No type can be inferred from the optional result.",
                     );
-                    (TypeId::INT, None)
-                } else {
-                    let checked = self.check_expr(init_e, None);
-                    if matches!(
-                        &checked.kind,
-                        TypedExprKind::Rethrow(sub) if matches!(sub.kind, TypedExprKind::OptionalErr(_))
-                    ) {
-                        self.err(
-                            init_e.span,
-                            "No type can be inferred from the optional result.",
-                        );
-                    } else if checked.ty == TypeId::CT_UNTYPED_LIST
-                        && matches!(&checked.kind, TypedExprKind::Const(ConstVal::List(items))
-                            if items.iter().any(|v| matches!(v, ConstVal::Member { .. })))
-                    {
-                        self.err(
-                            init_e.span,
-                            "The type of an untyped list cannot be inferred, you can try adding an explicit type to solve this.",
-                        );
-                    } else if checked.ty.is_ct_only()
-                        || matches!(checked.kind, TypedExprKind::Const(ConstVal::Member { .. }))
-                    {
-                        self.err(
-                            init_e.span,
-                            "Cannot declare a runtime variable of a compile time type.",
-                        );
-                    }
-                    let t = checked.ty;
-                    (t, Some(checked))
+                } else if ty != TypeId::CT_UNTYPED_LIST
+                    && (ty.is_ct_only()
+                        || matches!(checked.kind, TypedExprKind::Const(ConstVal::Member { .. })))
+                {
+                    this.err(
+                        init_e.span,
+                        "Cannot declare a runtime variable of a compile time type.",
+                    );
                 }
+                (ty, Some(checked))
             }
             (None, None) => {
-                self.err(vd.span, "`var` declaration requires an initializer");
+                this.err(vd.span, "`var` declaration requires an initializer");
                 (TypeId::INT, None)
             }
-        };
-        if prebound_lid.is_some() {
-            self.evaluating_local_init = prev_eval_loc;
-        }
+        });
         self.check_stack_object_size(ty, true, vd.span);
 
         if vd.no_init && self.type_requires_mustinit(ty) {
@@ -1789,21 +1360,19 @@ impl Analyzer {
         } else {
             self.cur_locals[lid.0 as usize].is_runtime_binding = true;
         }
-        if !vd.attrs.is_empty() {
+        if !vd.is_const && !vd.attrs.is_empty() {
             let ltags = self.check_nested_tags(&vd.attrs);
             if !ltags.is_empty() {
                 self.local_tags.insert(lid, ltags);
             }
         }
         let mut init = init;
-        let folded = (init.as_ref())
-            .and_then(|ie| self.fold_const(ie))
-            .filter(|cv| self.scalar_const_of_type(cv, ty).is_some());
+        // Only successful constant initializers need folding. Re-evaluating
+        // an invalid one repeats its diagnostics and can cache a bogus value.
         if vd.is_const
+            && self.errors.len() == before_init
             && let Some(ref init_e) = vd.init
-            && let Some(cv) = folded
-                .or_else(|| self.eval_const_for_type(init_e, ty))
-                .or_else(|| self.eval_const_expr(init_e))
+            && let Some(cv) = init.as_ref().and_then(|ie| self.fold_initializer(ie))
         {
             // A scalar constant is stored as its value: it is evaluated at
             // compile time, where `long::min / -1` wraps, and not again at
@@ -1829,88 +1398,77 @@ impl Analyzer {
 
     fn check_static_local_var(&mut self, vd: &VarDecl, resolved_ty: Option<TypeId>) -> TypedStmt {
         let span = vd.span;
-        let prev_ginit = self.in_global_init;
-        self.in_global_init = true;
+        let ctx = InitializerContext {
+            static_storage: true,
+            ..self.initializer
+        };
         let err_before = self.errors.len();
-        let (ty, const_init, runtime_init) = match (resolved_ty, &vd.init) {
-            (Some(t), Some(init_e)) => {
-                let coerced = self.check_init_for(t, init_e);
-                let t = if self.is_inferred_len(t) {
-                    coerced.ty
-                } else {
-                    t
-                };
-                if self.errors.len() == err_before {
-                    self.validate_static_initializer(
-                        &coerced,
-                        init_e,
-                        t,
-                        None,
-                        init_e.span,
-                        NOT_CONSTANT,
-                    );
-                }
-                if self.errors.len() == err_before
-                    && let Some(cv) = self.fold_initializer(&coerced, init_e, t)
-                {
-                    if let ConstVal::String(bytes) = &cv
-                        && self.types.is_slice(t)
+        let (ty, const_init, runtime_init) =
+            self.with_initializer(ctx, |this| match (resolved_ty, &vd.init) {
+                (Some(t), Some(init_e)) => {
+                    let coerced = this.check_init_for(t, init_e);
+                    let t = if this.is_inferred_len(t) {
+                        coerced.ty
+                    } else {
+                        t
+                    };
+                    if this.errors.len() == err_before {
+                        this.validate_static_initializer(&coerced, None, init_e.span, NOT_CONSTANT);
+                    }
+                    if this.errors.len() == err_before
+                        && let Some(cv) = this.fold_initializer(&coerced)
                     {
-                        (t, GlobalInit::StringSlice(bytes.clone()), None)
-                    } else if let Some(bytes) = self.serialize_const_bytes(&cv, t) {
-                        (t, GlobalInit::Bytes(bytes), None)
-                    } else if let Some(si) = self.try_extract_static_global_reloc(&coerced) {
+                        if let ConstVal::String(bytes) = &cv
+                            && this.types.is_slice(t)
+                        {
+                            (t, GlobalInit::StringSlice(bytes.clone()), None)
+                        } else if let Some(bytes) = this.serialize_const_bytes(&cv, t) {
+                            (t, GlobalInit::Bytes(bytes), None)
+                        } else if let Some(si) = this.try_extract_static_global_reloc(&coerced) {
+                            (t, si, None)
+                        } else {
+                            (t, GlobalInit::Zero, Some(coerced))
+                        }
+                    } else if let Some(si) = this.try_extract_static_global_reloc(&coerced) {
                         (t, si, None)
                     } else {
                         (t, GlobalInit::Zero, Some(coerced))
                     }
-                } else if let Some(si) = self.try_extract_static_global_reloc(&coerced) {
-                    (t, si, None)
-                } else {
-                    (t, GlobalInit::Zero, Some(coerced))
                 }
-            }
-            (Some(t), None) => (t, GlobalInit::Zero, None),
-            (None, Some(init_e)) => {
-                let checked = self.check_expr(init_e, None);
-                let t = checked.ty;
-                if self.errors.len() == err_before {
-                    self.validate_static_initializer(
-                        &checked,
-                        init_e,
-                        t,
-                        None,
-                        init_e.span,
-                        NOT_CONSTANT,
-                    );
-                }
-                if self.errors.len() == err_before
-                    && let Some(cv) = self.fold_initializer(&checked, init_e, t)
-                {
-                    if let ConstVal::String(bytes) = &cv
-                        && self.types.is_slice(t)
+                (Some(t), None) => (t, GlobalInit::Zero, None),
+                (None, Some(init_e)) => {
+                    let checked = this.check_expr(init_e, None);
+                    let t = this.inferred_init_type(None, &checked, init_e, init_e.span);
+                    if this.errors.len() == err_before {
+                        this.validate_static_initializer(&checked, None, init_e.span, NOT_CONSTANT);
+                    }
+                    if this.errors.len() == err_before
+                        && let Some(cv) = this.fold_initializer(&checked)
                     {
-                        (t, GlobalInit::StringSlice(bytes.clone()), None)
-                    } else if let Some(bytes) = self.serialize_const_bytes(&cv, t) {
-                        (t, GlobalInit::Bytes(bytes), None)
+                        if let ConstVal::String(bytes) = &cv
+                            && this.types.is_slice(t)
+                        {
+                            (t, GlobalInit::StringSlice(bytes.clone()), None)
+                        } else if let Some(bytes) = this.serialize_const_bytes(&cv, t) {
+                            (t, GlobalInit::Bytes(bytes), None)
+                        } else {
+                            (t, GlobalInit::Zero, Some(checked))
+                        }
                     } else {
                         (t, GlobalInit::Zero, Some(checked))
                     }
-                } else {
-                    (t, GlobalInit::Zero, Some(checked))
                 }
-            }
-            (None, None) => {
-                self.err(span, "`var` declaration requires an initializer");
-                (TypeId::INT, GlobalInit::Zero, None)
-            }
-        };
-        self.in_global_init = prev_ginit;
+                (None, None) => {
+                    this.err(span, "`var` declaration requires an initializer");
+                    (TypeId::INT, GlobalInit::Zero, None)
+                }
+            });
 
         let gid = GlobalId(self.globals.len() as u32);
         let mod_clean = self.cur_mod.replace("::", "_");
         let link_name = format!("__c3_static_{mod_clean}_{}_{}", vd.name, gid.0);
         self.globals.push(GlobalInfo {
+            section: None,
             id: gid,
             name: vd.name.clone(),
             link_name,
@@ -1921,6 +1479,7 @@ impl Analyzer {
             is_exported: false,
             is_external_linkage: false,
             is_nostrip: false,
+            is_weak: false,
             is_stdlib: self.unit_is_stdlib(self.cur_unit_idx),
             qualified_name: vd.name.clone(),
             source_file: self.cur_unit_idx as u32,
@@ -1942,6 +1501,7 @@ impl Analyzer {
             let guard_id = GlobalId(self.globals.len() as u32);
             let guard_link = format!("__c3_static_guard_{mod_clean}_{}_{}", vd.name, guard_id.0);
             self.globals.push(GlobalInfo {
+                section: None,
                 id: guard_id,
                 name: format!("__guard_{}", vd.name),
                 link_name: guard_link,
@@ -1952,6 +1512,7 @@ impl Analyzer {
                 is_exported: false,
                 is_external_linkage: false,
                 is_nostrip: false,
+                is_weak: false,
                 is_stdlib: self.unit_is_stdlib(self.cur_unit_idx),
                 qualified_name: String::new(),
                 source_file: self.cur_unit_idx as u32,
@@ -2351,14 +1912,51 @@ impl Analyzer {
         }
     }
 
+    fn if_body_error(
+        misplaced_then: Option<Span>,
+        then_br: &Stmt,
+        else_br: Option<&Stmt>,
+    ) -> Option<(Span, &'static str)> {
+        if let Some(at) = misplaced_then {
+            return Some((
+                at,
+                "The 'then' part of a single line if-statement must start on the same line as the 'if' or use '{ }'.",
+            ));
+        }
+        let eb = else_br?;
+        if !matches!(then_br.kind, StmtKind::Block(_)) {
+            return Some((
+                then_br.span,
+                "if-statements with an 'else' must use '{ }' even around a single statement.",
+            ));
+        }
+        match &eb.kind {
+            StmtKind::If {
+                then_br: inner,
+                misplaced_then: None,
+                ..
+            } if !matches!(inner.kind, StmtKind::Block(_)) => Some((
+                inner.span,
+                "An 'else if' must use '{ }' even around a single statement.",
+            )),
+            StmtKind::Block(_) | StmtKind::If { .. } => None,
+            _ => Some((
+                eb.span,
+                "An 'else' must use '{ }' even around a single statement.",
+            )),
+        }
+    }
+
     fn check_if_stmt(
         &mut self,
         label: Option<String>,
         cond: &IfCond,
+        misplaced_then: Option<Span>,
         then_br: &Stmt,
         else_br: Option<&Stmt>,
         span: Span,
     ) -> TypedStmt {
+        let before_cond = self.errors.len();
         let try_narrows = self.try_target_opt_locals(cond);
         let catch_narrows = self.catch_target_opt_locals(cond);
         self.scopes.push(BTreeMap::new());
@@ -2418,6 +2016,18 @@ impl Analyzer {
                 extra_exprs,
             } => self.check_catch_bind_cond(name.as_ref(), expr, extra_exprs),
         };
+        if let Some((at, message)) = Self::if_body_error(misplaced_then, then_br, else_br) {
+            if self.errors.len() == before_cond {
+                self.err(at, message);
+            }
+            // The body is not a valid part of this statement. Don't emit
+            // follow-on errors from inside it or leak condition bindings.
+            self.scopes.pop();
+            return TypedStmt {
+                kind: TypedStmtKind::Nop,
+                span,
+            };
+        }
         let label_id = label.map(|lbl| {
             let lid = self.alloc_label();
             self.loop_stack.push(LoopTarget {
@@ -3518,7 +3128,7 @@ impl Analyzer {
                 *op == AssignOp::Assign
                     && matches!(
                         &lhs.kind,
-                        ExprKind::TypeProp { ty, prop }
+                        ExprKind::TypeProp { ty, prop, .. }
                             if prop == "typeid"
                                 && matches!(
                                     &ty.kind,
@@ -3762,20 +3372,14 @@ impl Analyzer {
         let saved_consts = self.const_locals.clone();
         let saved_temps = self.temp_stack_locals.clone();
         let saved_nextcases = self.switch_nextcases.clone();
-        let saved_lifted = self.lifted_opt_call_spans.clone();
         let saved_locals = self.cur_locals.clone();
         let saved_ltags = self.local_tags.clone();
         let saved_lconsts = self.local_const_vals.clone();
         let saved_scopes = self.scopes.clone();
         let saved_unwrapped = self.unwrapped_opt_locals.clone();
         let saved_loops = self.loop_stack.clone();
-        let saved_eval_loc = self.evaluating_local_init;
-        let saved_eval_glob = self.evaluating_global.take();
-        let saved_ginit = core::mem::replace(&mut self.in_global_init, false);
-        let saved_cinit = core::mem::replace(&mut self.in_const_init, false);
-        let saved_wlhs = core::mem::replace(&mut self.in_write_lhs, 0);
-        let saved_ao = core::mem::replace(&mut self.in_addr_of_operand, 0);
-        let saved_aod = core::mem::replace(&mut self.in_addr_of_deref, false);
+        let saved_initializer = core::mem::take(&mut self.initializer);
+        let saved_operand = core::mem::take(&mut self.operand);
         let saved_iasm = core::mem::replace(&mut self.in_inline_asm, false);
         let saved_uneval = core::mem::replace(&mut self.in_unevaluated_context, false);
         let saved_unbound = self.macro_unbound_ellipsis_params.clone();
@@ -3827,20 +3431,14 @@ impl Analyzer {
         self.const_locals = saved_consts;
         self.temp_stack_locals = saved_temps;
         self.switch_nextcases = saved_nextcases;
-        self.lifted_opt_call_spans = saved_lifted;
         self.cur_locals = saved_locals;
         self.local_tags = saved_ltags;
         self.local_const_vals = saved_lconsts;
         self.scopes = saved_scopes;
         self.unwrapped_opt_locals = saved_unwrapped;
         self.loop_stack = saved_loops;
-        self.evaluating_local_init = saved_eval_loc;
-        self.evaluating_global = saved_eval_glob;
-        self.in_global_init = saved_ginit;
-        self.in_const_init = saved_cinit;
-        self.in_write_lhs = saved_wlhs;
-        self.in_addr_of_operand = saved_ao;
-        self.in_addr_of_deref = saved_aod;
+        self.initializer = saved_initializer;
+        self.operand = saved_operand;
         self.in_inline_asm = saved_iasm;
         self.in_unevaluated_context = saved_uneval;
         self.macro_unbound_ellipsis_params = saved_unbound;

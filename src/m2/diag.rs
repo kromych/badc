@@ -20,6 +20,8 @@ pub enum ErrorKind {
     RangeException,
     /// A warning: a pragma badc does not implement, which it ignores.
     UnknownPragma,
+    /// A gm2 enumerator hidden by an implicitly imported constant.
+    ShadowedBinding,
 }
 
 impl ErrorKind {
@@ -33,11 +35,15 @@ impl ErrorKind {
             ErrorKind::Semantic => Code::INVALID_DECLARATION,
             ErrorKind::RangeException => Code::RANGE_EXCEPTION,
             ErrorKind::UnknownPragma => crate::badc_codegen::diag::UNKNOWN_PRAGMA,
+            ErrorKind::ShadowedBinding => Code::SHADOWED_BINDING,
         }
     }
 
     pub const fn is_warning(self) -> bool {
-        matches!(self, ErrorKind::RangeException | ErrorKind::UnknownPragma)
+        matches!(
+            self,
+            ErrorKind::RangeException | ErrorKind::UnknownPragma | ErrorKind::ShadowedBinding
+        )
     }
 }
 

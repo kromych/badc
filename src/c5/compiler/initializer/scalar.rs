@@ -454,7 +454,7 @@ impl Compiler {
         }
         let at = self.site();
         let fn_checked = self.check_designator_initializer(ty, target_fn, at)?;
-        let leaf = self.parse_constant_init_value()?;
+        let leaf = self.with_initializer_target(ty, Self::parse_constant_init_value)?;
         if !fn_checked {
             let flags = (leaf.is_zero_int(), false);
             self.check_constant_init_conversion(ty, target_fn, leaf.ty, flags, at)?;

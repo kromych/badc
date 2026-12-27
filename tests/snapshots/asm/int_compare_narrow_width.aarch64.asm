@@ -137,8 +137,7 @@ Disassembly of section .text:
                	movi	v1.4s, #0x4
                	movi	v2.4s, #0x3
                	mul	v3.4s, v0.4s, v2.4s
-               	add	x6, x4, x2
-               	str	q3, [x6]
+               	str	q3, [x4, x2]
                	add	v0.4s, v0.4s, v1.4s
                	add	x2, x2, #0x10
                	cmp	x2, x3

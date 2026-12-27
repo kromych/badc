@@ -67,13 +67,13 @@ enum Model {
 /// Private name an inline definition of `f` emits its body under.
 const BODY: &str = "f.inline";
 
-/// Compile `src` for linux-x64 as a relocatable object and report what
+/// Compile `src` for ELF as a relocatable object and report what
 /// it holds for `f`. An inline definition splits the two: the body binds
 /// [`BODY`] and the identifier carries only the cross-unit reference, so
 /// the identifier's own entry is reported when it has one and the body
 /// fills in the row when nothing references the identifier.
 fn probe(src: &str, model: Model, optimize: bool) -> Sym {
-    probe_for(Target::LinuxX64, src, model, optimize)
+    probe_for(super::test_elf_target(), src, model, optimize)
 }
 
 fn probe_for(target: Target, src: &str, model: Model, optimize: bool) -> Sym {
@@ -287,7 +287,7 @@ fn ordinary_definition_after_an_extern_inline_body_is_the_external_one() {
                int f(int x) { return x + 2; }\n\
                int g(int x) { return f(x); }\n";
     for model in [Model::C99, Model::Gnu89] {
-        for optimize in [false, true] {
+        for &optimize in super::optimization_levels() {
             assert_eq!(
                 probe(src, model, optimize),
                 Sym::External,
@@ -358,7 +358,7 @@ const MICROSOFT: &[(Sym, Sym, Sym)] = &[
 
 #[test]
 fn the_pe_targets_take_the_microsoft_inline_model() {
-    for target in [Target::WindowsX64, Target::WindowsAarch64] {
+    for &target in super::PE_TARGETS {
         for model in [Model::C99, Model::Gnu89] {
             for (attr, expect) in [("", MICROSOFT), (GNU_ATTR, GNU89)] {
                 for (shape_idx, (shape_name, shape)) in SHAPES.iter().enumerate() {
@@ -380,7 +380,7 @@ fn the_pe_targets_take_the_microsoft_inline_model() {
         let forced = "__forceinline int f(int x) { return x + 1; }\n";
         let called = alloc::format!("{forced}int g(int x) {{ return f(x); }}\n");
         let taken = alloc::format!("{forced}int (*p)(int) = f;\n");
-        for optimize in [false, true] {
+        for &optimize in super::optimization_levels() {
             assert_eq!(probe_for(target, forced, Model::C99, optimize), Sym::Absent);
             assert_eq!(
                 probe_for(target, &called, Model::C99, optimize),
@@ -437,6 +437,7 @@ fn a_definitions_gnu_inline_does_not_reach_a_declaration_in_its_body() {
 }
 
 #[test]
+#[cfg(feature = "optimizer")]
 fn an_inline_only_body_is_still_available_to_the_inliner() {
     // The out-of-line copy is dropped once every call is absorbed, and
     // an `always_inline` request is honored at every level even though
@@ -466,6 +467,7 @@ fn used_keeps_an_inline_only_body_without_exporting_it() {
 }
 
 #[test]
+#[cfg(all(feature = "inline-asm", badc_x86_64))]
 fn an_inline_only_definition_does_not_collide_with_an_out_of_line_copy() {
     // The header shape a GNU89 inline-only definition exists for: an
     // `extern inline` prototype, an `extern inline` body carrying the
@@ -480,7 +482,7 @@ fn an_inline_only_definition_does_not_collide_with_an_out_of_line_copy() {
                { unsigned long v; __asm__ volatile(\"pushf ; pop %0\"\n\
                  : \"=rm\"(v) : : \"memory\"); return v; }\n\
                int probe(void) { return (int)read_flags(); }\n";
-    for optimize in [false, true] {
+    for &optimize in super::optimization_levels() {
         let copts = CompileOptions {
             no_entry_point: true,
             gnu: true,
@@ -510,6 +512,7 @@ fn an_inline_only_definition_does_not_collide_with_an_out_of_line_copy() {
 }
 
 #[test]
+#[cfg(feature = "optimizer")]
 fn an_uninlined_inline_only_call_binds_to_the_unit_local_body() {
     // A call the inliner does not absorb resolves against the copy the
     // unit already holds rather than an undefined symbol. The body is
@@ -528,7 +531,7 @@ fn an_inline_only_definitions_address_is_the_external_definition() {
     // in both models and at either optimization level.
     let c99 = "inline int f(int x) { return x + 1; }\nint (*p)(int) = f;\n";
     let gnu89 = "extern inline int f(int x) { return x + 1; }\nint (*p)(int) = f;\n";
-    for optimize in [false, true] {
+    for &optimize in super::optimization_levels() {
         assert_eq!(probe(c99, Model::C99, optimize), Sym::Undef);
         assert_eq!(probe(gnu89, Model::Gnu89, optimize), Sym::Undef);
     }
@@ -548,14 +551,14 @@ fn an_inline_only_definition_splits_its_body_from_its_identifier() {
         gnu: true,
         ..Default::default()
     };
-    let program = Compiler::with_options(src.to_string(), Target::LinuxX64, copts)
+    let program = Compiler::with_options(src.to_string(), super::test_elf_target(), copts)
         .compile()
         .expect("compile");
     let opts = NativeOptions {
         output_kind: OutputKind::Relocatable,
         ..Default::default()
     };
-    let bytes = emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit");
+    let bytes = emit_native_with_options(&program, super::test_elf_target(), opts).expect("emit");
     let obj = parse_native_elf(&bytes).expect("parse ET_REL");
     use crate::badc_backend::object::elf_abi::STB_LOCAL;
     let ident: Vec<_> = obj.symbols.iter().filter(|s| s.name == "f").collect();
@@ -637,14 +640,15 @@ fn builtin_alias_reaches_the_external_definition() {
                 gnu89_inline: model == Model::Gnu89,
                 ..Default::default()
             };
-            let program = Compiler::with_options(src.clone(), Target::LinuxX64, copts)
+            let program = Compiler::with_options(src.clone(), super::test_elf_target(), copts)
                 .compile()
                 .unwrap_or_else(|e| panic!("compile {name} under {model:?}: {e:?}"));
             let opts = NativeOptions {
                 output_kind: OutputKind::Relocatable,
                 ..Default::default()
             };
-            let bytes = emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit");
+            let bytes =
+                emit_native_with_options(&program, super::test_elf_target(), opts).expect("emit");
             let obj = parse_native_elf(&bytes).expect("parse ET_REL");
             // The body is emitted, and privately: that is what makes the
             // call inside it a call, rather than an inlined expansion.

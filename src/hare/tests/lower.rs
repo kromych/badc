@@ -559,6 +559,94 @@ export fn probe() i64 = {
     assert_eq!(prog.tls_data.len(), 16, ".tdata (8B) + .tbss (8B) = 16B");
 }
 
+/// Without optimization these scalar values still live in memory, but
+/// their disjoint lifetimes let the frame reuse the locals' storage.
+#[cfg(feature = "full")]
+#[test]
+fn disjoint_hare_locals_share_frame_cells() {
+    let src = "export fn chain(n: int) int = {
+        let a = n + 1;
+        let b = a + 2;
+        let c = b + 3;
+        let d = c + 4;
+        let e = d + 5;
+        return e;
+    };";
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let mut opts = CheckOptions::new(target);
+        opts.read_env_tds = false;
+        let out = compile(&[("chain.ha", src)], opts).expect("compile");
+        let native = NativeOptions {
+            output_kind: crate::OutputKind::Relocatable,
+            ..NativeOptions::default().with_dump_ssa().with_verify_ssa()
+        };
+        let dump = crate::badc_codegen::lower_for(&out.program, target, native)
+            .expect("lower")
+            .ssa_dump;
+        let pc = out
+            .program
+            .symbols
+            .iter()
+            .find(|s| s.defined_here && s.name == "chain")
+            .unwrap()
+            .val;
+        let head = format!("fn ent_pc={pc} ");
+        let chain = dump.lines().find(|l| l.starts_with(&head)).expect("chain");
+        let (_, count) = chain.split_once("locals=").unwrap();
+        let cells = count
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse::<usize>()
+            .unwrap();
+        assert!(cells < 6, "{target:?}: {dump}");
+    }
+}
+
+#[cfg(feature = "full")]
+#[test]
+fn by_reference_argument_copies_share_storage_after_the_call() {
+    use crate::badc_codegen::{ir::Inst, ssa};
+    let src = r#"
+type wide = struct { x: int, y: int, z: i64, w: i64 };
+fn change(p: *wide) int = { p.x += 1; return 5; };
+fn read(a: wide, b: int) int = a.x + b;
+export fn test_main() int = {
+    let w = wide { x = 1, y = 0, z = 0, w = 0 };
+    let a = read(w, change(&w));
+    let b = read(w, 1);
+    let c = read(w, change(&w));
+    return a + b + c + read(w, 1);
+};
+"#;
+    run_vm_and_jit(src, 6 + 3 + 7 + 4);
+    for target in [
+        Target::LinuxAarch64,
+        Target::WindowsX64,
+        Target::WindowsAarch64,
+    ] {
+        let mut prog = compile_source(src, target).expect("compile");
+        enter_test_main(&mut prog);
+        let mut funcs = ssa::bodies::prebuilt(&prog).to_vec();
+        let f = funcs.iter().find(|f| f.ent_pc == prog.entry_pc).unwrap();
+        let copies: Vec<_> = f
+            .insts
+            .iter()
+            .filter_map(|inst| match inst {
+                Inst::LifetimeEnd(slot) => Some(*slot),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(copies.len(), 4, "{target:?}");
+        // The optimized pass uses end markers to bound escaped pointers.
+        // At -O0 the coalescer keeps those objects pinned.
+        let moves = ssa::slot_coalesce::run(&mut funcs, true, Default::default());
+        for slot in copies {
+            assert_eq!(moves[&prog.entry_pc].get(slot), Some(None), "{target:?}");
+        }
+    }
+}
+
 /// A `void` function whose body only returns has no instructions; it lowers
 /// under either alignment mode on every target.
 #[cfg(feature = "full")]
@@ -615,7 +703,12 @@ fn unreferenced_internal_functions_are_dropped() {
                fn viadata() int = 7;\n\
                let table: [1]*fn() int = [&viadata];\n\
                export fn live() int = table[0]();\n";
-    for target in [Target::LinuxX64, Target::MacOSAarch64] {
+    for target in [
+        #[cfg(any(feature = "target-x86_64", target_arch = "x86_64"))]
+        Target::LinuxX64,
+        #[cfg(any(feature = "target-aarch64", target_arch = "aarch64"))]
+        Target::MacOSAarch64,
+    ] {
         let mut opts = CheckOptions::new(target);
         opts.read_env_tds = false;
         let out = compile(&[("prune.ha", src)], opts).expect("compile");
@@ -1268,6 +1361,59 @@ export fn main() void = {
 }
 
 #[test]
+fn hidden_result_pointer_is_returned_on_x64_and_void_on_wasm() {
+    use crate::badc_codegen::ir::{Inst, Terminator};
+    use crate::badc_codegen::types::{void_ptr_ty, void_ty};
+
+    let src = r#"
+export type big = struct { a: u64, b: u64, c: u64 };
+fn foreign_big() big;
+export fn forward_big() big = foreign_big();
+"#;
+    for target in [
+        Target::LinuxX64,
+        Target::WindowsX64,
+        Target::Wasm32,
+        Target::Wasm32Wasi,
+        Target::Wasm64,
+        Target::Wasm64Wasi,
+    ] {
+        let prog = compile_source(src, target).expect("compile Hare");
+        let tag = if target.is_wasm() {
+            void_ty()
+        } else {
+            void_ptr_ty()
+        };
+        let foreign = prog
+            .symbols
+            .iter()
+            .find(|s| s.name == "foreign_big")
+            .unwrap();
+        assert_eq!(foreign.type_, tag, "{target:?}");
+        let f = crate::badc_codegen::ssa::bodies::prebuilt(&prog)
+            .iter()
+            .find(|f| f.name == "forward_big")
+            .unwrap();
+        assert_eq!(f.ret_type_tag, Some(tag), "{target:?}");
+        let call = f
+            .insts
+            .iter()
+            .find_map(|inst| match inst {
+                Inst::Call { call, .. } | Inst::CallExt { call, .. } => Some(call),
+                _ => None,
+            })
+            .expect("call to foreign_big");
+        assert_eq!(call.ret_type_tag, Some(tag), "{target:?}");
+        assert!(
+            f.blocks.iter().any(|block| matches!(
+                block.terminator, Terminator::Return(value) if value.is_some() != target.is_wasm()
+            )),
+            "{target:?}"
+        );
+    }
+}
+
+#[test]
 fn aggregate_abi_classes_and_lowering_edge_cases() {
     use crate::badc_codegen::abi_classify::{AggClass, classify_aggregate};
     use crate::badc_codegen::ir::Inst;
@@ -1758,6 +1904,90 @@ fn an_optimized_program_keeps_only_the_fallback_it_calls() {
     assert!(!calls_libc(&emit(true)), "{:?}", emit(true));
 }
 
+#[test]
+fn debug_declaration_lines_come_from_each_global_and_parameter() {
+    let globals = "\nexport let total: int = 0;\n";
+    let funcs = "\n\nexport fn add(\n    x: int,\n    y: int\n) void = { total = x + y; };\n";
+    let prog = compile(
+        &[("globals.ha", globals), ("funcs.ha", funcs)],
+        CheckOptions::new(Target::LinuxX64),
+    )
+    .expect("compile")
+    .program;
+    let total = prog.symbols.iter().find(|s| s.name == "total").unwrap();
+    assert_eq!((total.binding.decl_file, total.binding.decl_line), (0, 2));
+    let params: Vec<_> = prog
+        .variables
+        .iter()
+        .filter(|v| v.is_parameter)
+        .map(|v| (v.name.as_str(), v.decl_file, v.decl_line, v.scope_end_line))
+        .collect();
+    assert_eq!(params, [("x", 1, 4, 0), ("y", 1, 5, 0)]);
+}
+
+/// Read the emitted DWARF back so the test covers the symbol-to-DIE mapping
+/// as well as the difference between a source result and its ABI.
+#[cfg(feature = "debuginfo")]
+#[test]
+fn debug_info_uses_declared_function_results() {
+    use crate::badc_backend::debug_model::Type;
+    let src = "\
+export type count = u32;
+export type point = struct { x: int, y: int };
+export let total: count = 5;
+export fn plus(x: count, y: count) count = x + y;
+export fn pair(x: int, y: int) point = point { x = x, y = y };
+export fn next() *count = &total;
+export fn numbers() [2]int = [1, 2];
+export fn double(i: int) int = i * 2;
+export fn callback() *fn(x: int) int = &double;
+export fn main() void = { total = plus(total, 1); };
+";
+    let mut opts = CheckOptions::new(Target::LinuxX64);
+    opts.emit_native_init_funcs = true;
+    opts.runtime_fallback = true;
+    let prog = compile(&[("results.ha", src)], opts)
+        .expect("compile")
+        .program;
+    let info = crate::badc_backend::elf_debug_info(&prog, Target::LinuxX64);
+    let result = |name: &str| {
+        let f = info.units[0]
+            .functions
+            .iter()
+            .find(|f| f.name == name)
+            .unwrap_or_else(|| panic!("missing {name}"));
+        let Type::Function { ret, .. } = &info.types[f.ty] else {
+            panic!("expected function {name}")
+        };
+        ret.map(|id| &info.types[id])
+    };
+    assert_eq!(result("main"), None);
+    assert!(matches!(result("double"), Some(Type::Base { name, .. }) if name == "int"));
+    assert!(matches!(result("plus"), Some(Type::Typedef { name, .. }) if name == "count"));
+    assert!(matches!(result("pair"), Some(Type::Aggregate { name: Some(n), .. }) if n == "point"));
+    assert!(
+        matches!(result("next"), Some(Type::Pointer { pointee: Some(t), .. }) if Some(&info.types[*t]) == result("plus"))
+    );
+    assert!(
+        matches!(result("numbers"), Some(Type::Array { element: Some(t), dims }) if dims == &[Some(2)] && Some(&info.types[*t]) == result("double"))
+    );
+    let Some(Type::Typedef {
+        inner: Some(ptr), ..
+    }) = result("callback")
+    else {
+        panic!("expected callback typedef")
+    };
+    let Type::Pointer {
+        pointee: Some(f), ..
+    } = info.types[*ptr]
+    else {
+        panic!("expected function pointer")
+    };
+    assert!(
+        matches!(&info.types[f], Type::Function { ret: Some(t), params, .. } if params == &[Some(*t)] && Some(&info.types[*t]) == result("double"))
+    );
+}
+
 /// `-g` describes a Hare unit's variables: a global under its source name,
 /// each function's parameters and locals with a frame location, a local
 /// declared with an alias by the alias's typedef, and a struct-typed one
@@ -1801,11 +2031,28 @@ export fn main() void = {
         [("a", true), ("b", true), ("sum", false), ("p", false)]
     );
     let var = |name: &str| add.scope.variables.iter().find(|v| v.name == name).unwrap();
+    // Sharing a cell gives neither local a single location for its
+    // entire scope. Parameter homes must always remain available.
+    let mut funcs = crate::badc_codegen::ssa::bodies::prebuilt(&prog).to_vec();
+    let moves = crate::badc_codegen::ssa::slot_coalesce::run_with_parameters(
+        &mut funcs,
+        false,
+        Default::default(),
+        &prog.variables,
+    );
     for v in &add.scope.variables {
-        assert!(
-            matches!(v.location, Location::RegisterRelative { .. }),
-            "{v:?}"
-        );
+        let original = prog.variables.iter().find(|x| x.name == v.name).unwrap();
+        let moved = moves
+            .get(&(original.function_bc_pc as usize))
+            .and_then(|m| m.get(original.fp_slot));
+        if !v.is_parameter && moved == Some(None) {
+            assert!(matches!(v.location, Location::Unavailable), "{v:?}");
+        } else {
+            assert!(
+                matches!(v.location, Location::RegisterRelative { .. }),
+                "{v:?}"
+            );
+        }
     }
     let ty = |name: &str| &info.types[var(name).ty.expect("typed")];
     assert!(

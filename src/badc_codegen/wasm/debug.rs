@@ -86,7 +86,7 @@ const ABBREV_PTR_TYPE_TYPED: u32 = 10;
 
 /// One instruction-offset-to-source-location mapping inside a Wasm function body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct WasmLineRow {
+pub struct WasmLineRow {
     pub offset: u32,
     pub file: u16,
     pub line: u32,
@@ -95,7 +95,7 @@ pub(crate) struct WasmLineRow {
 
 /// DWARF location of a local variable or formal parameter in WebAssembly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WasmVarLoc {
+pub enum WasmVarLoc {
     /// Promoted directly to a Wasm local index (`DW_OP_WASM_location 0 <idx> DW_OP_stack_value`).
     Local(u32),
     /// Stored in linear memory at `$__fp + offset`
@@ -105,7 +105,7 @@ pub(crate) enum WasmVarLoc {
 
 /// Captured debug metadata for one parameter or local variable.
 #[derive(Debug, Clone)]
-pub(crate) struct WasmDebugVar {
+pub struct WasmDebugVar {
     pub name: String,
     pub is_param: bool,
     pub file: u16,
@@ -116,7 +116,7 @@ pub(crate) struct WasmDebugVar {
 
 /// Captured debug metadata for one lowered WebAssembly function.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct WasmFuncDebug {
+pub struct WasmFuncDebug {
     pub decl_file: u16,
     pub decl_line: u32,
     pub ret_ty_tag: i64,
@@ -128,7 +128,7 @@ pub(crate) struct WasmFuncDebug {
 
 /// Compilation-unit metadata for WebAssembly DWARF emission.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct WasmUnitDebug {
+pub struct WasmUnitDebug {
     pub name: String,
     pub language: u16,
     pub files: Vec<String>,
@@ -136,7 +136,7 @@ pub(crate) struct WasmUnitDebug {
 
 /// Pre-serialized DWARF 4 custom section payloads for a linked `.wasm` module.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct WasmRawDwarf {
+pub struct WasmRawDwarf {
     pub debug_abbrev: Vec<u8>,
     pub debug_info: Vec<u8>,
     pub debug_line: Vec<u8>,
@@ -145,14 +145,14 @@ pub(crate) struct WasmRawDwarf {
 
 /// Relocatable DWARF output emitted for a `.o` object.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct WasmRelocDwarf {
+pub struct WasmRelocDwarf {
     pub sections: WasmRawDwarf,
     pub info_relocs: Vec<WasmReloc>,
     pub line_relocs: Vec<WasmReloc>,
 }
 
 /// Symbol indices needed to emit `reloc..debug_info` and `reloc..debug_line` in a `.o`.
-pub(crate) struct WasmDwarfRelocCtx<'a> {
+pub struct WasmDwarfRelocCtx<'a> {
     pub abbrev_sec_sym: u32,
     pub str_sec_sym: u32,
     pub line_sec_sym: u32,
@@ -162,7 +162,7 @@ pub(crate) struct WasmDwarfRelocCtx<'a> {
 
 /// Emit DWARF 4 sections (`.debug_abbrev`, `.debug_info`, `.debug_line`, `.debug_str`)
 /// for `unit` and `funcs`, whose final `Code`-section instruction spans are `func_spans`.
-pub(crate) fn emit_wasm_dwarf(
+pub fn emit_wasm_dwarf(
     unit: &WasmUnitDebug,
     funcs: &[WasmFunc],
     func_spans: &[(u32, u32)],

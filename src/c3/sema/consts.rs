@@ -8,7 +8,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::stmt::{InitRule, StaticInit};
+use super::initializers::{InitRule, StaticInit};
 use super::{
     Analyzer, GlobalInfo, LoopTarget, MacroBodyFrame, MacroExprBinding, MacroReturnTarget,
     MacroVaFrame, ModuleScope, ScopeBinding, has_attr, mangle_sym,
@@ -214,11 +214,8 @@ check_context! {
     cur_fn_opt_returns: Option<Vec<FaultId>>,
     cur_fn_is_naked: bool,
     cur_fn_param_locals: BTreeSet<LocalId>,
-    evaluating_local_init: Option<LocalId>,
-    evaluating_global: Option<GlobalId>,
-    in_global_init: bool,
-    in_addr_of_operand: u32,
-    in_addr_of_deref: bool,
+    initializer: super::InitializerContext,
+    operand: super::OperandContext,
     in_unevaluated_context: bool,
     in_defined_probe: bool,
     defer_stack: Vec<(usize, usize)>,
@@ -226,7 +223,6 @@ check_context! {
     const_locals: BTreeSet<LocalId>,
     temp_stack_locals: BTreeSet<LocalId>,
     switch_nextcases: Vec<(u32, Vec<(TypedExpr, Span)>)>,
-    lifted_opt_call_spans: BTreeSet<Span>,
     cur_locals: Vec<LocalInfo>,
     local_tags: BTreeMap<LocalId, super::Tags>,
     local_const_vals: BTreeMap<LocalId, ConstVal>,
@@ -251,12 +247,18 @@ check_context! {
     macro_call_site: Option<(Span, String, usize)>,
     macro_depth: u32,
     macro_limit_exceeded: bool,
-    last_ct_ret_ty: Option<TypeId>,
     enum_layout_progress: Option<(TypeId, usize)>,
 }
 
 #[cfg(debug_assertions)]
-type ContextMark = (String, usize, Option<FnId>, [usize; 8], u32, bool);
+type ContextMark = (
+    String,
+    usize,
+    Option<FnId>,
+    [usize; 8],
+    super::OperandContext,
+    super::InitializerContext,
+);
 
 impl Analyzer {
     #[cfg(debug_assertions)]
@@ -272,7 +274,7 @@ impl Analyzer {
             self.generic_type_env.len(),
         ];
         let (m, u, f) = (self.cur_mod.clone(), self.cur_unit_idx, self.cur_fn_id);
-        (m, u, f, lens, self.in_addr_of_operand, self.in_global_init)
+        (m, u, f, lens, self.operand, self.initializer)
     }
 
     /// Runs `f` in a fresh check context for a declaration of `module` and `unit`.
@@ -687,12 +689,7 @@ impl Analyzer {
             .map(|(_, n)| n)
             .filter(|&n| n > 0)
             .or_else(|| const_seq_len(val));
-        let Some(n) = n else { return decl };
-        match self.types.get(decl).kind {
-            TypeKind::Array { elem, len: 0 } => self.types.make_array(elem, n),
-            TypeKind::Vector { elem, len: 0 } => self.types.make_vector(elem, n),
-            _ => decl,
-        }
+        self.type_with_seq_len(decl, n, None)
     }
 
     /// The declared or inferred type of a constant; None after an error.
@@ -745,6 +742,8 @@ impl Analyzer {
     }
 
     /// The expression a use of constant `id` lowers to; None while it has no value.
+    /// Rebuild each read at its use span. The original checked initializer
+    /// can belong to a different file and stays with the backing object.
     pub(crate) fn const_use(&mut self, id: ConstId, span: Span) -> Option<TypedExpr> {
         let value = self.resolve_const(id);
         let gid = match self.const_state(id) {
@@ -778,13 +777,13 @@ impl Analyzer {
             )),
             _ => None,
         };
-        if self.in_addr_of_operand == 0 || ty.is_none() {
+        if !self.operand.address || ty.is_none() {
             if ty.is_some() {
                 let msg = "This looks like the initialization of the variable was circular.";
                 self.err(span, msg);
             } else {
                 let msg = format!("Recursive definition of '{}'.", c.name);
-                self.err(c.name_span, msg);
+                self.err_in_unit(unit, c.name_span, msg);
             }
         }
         Some(self.const_storage(id, ty.unwrap_or(TypeId::INT)))
@@ -828,6 +827,7 @@ impl Analyzer {
         let name = e.decl.as_ref().map_or_else(String::new, |c| c.name.clone());
         let gid = GlobalId(self.globals.len() as u32);
         self.globals.push(GlobalInfo {
+            section: None,
             id: gid,
             name: name.clone(),
             link_name: mangle_sym(&module, &name),
@@ -844,6 +844,7 @@ impl Analyzer {
             artificial: false,
             const_init: None,
             is_nostrip: false,
+            is_weak: false,
         });
         self.global_inits.push(Some(GlobalInit::Zero));
         self.const_table.update(id, |s| s.storage = Some(gid));
@@ -998,8 +999,15 @@ impl Analyzer {
                 None => self
                     .const_object_init(id, ty, &cv)
                     .map(|(init, const_init)| {
+                        // The first use may be in a different file from the
+                        // checked initializer stored on this object.
+                        let unit = self.const_table.entry(id).unit;
                         let gid = self.alloc_static_const_global(ty, init);
-                        self.globals[gid.0 as usize].const_init = const_init;
+                        let stdlib = self.unit_is_stdlib(unit);
+                        let g = &mut self.globals[gid.0 as usize];
+                        g.source_file = unit as u32;
+                        g.is_stdlib = stdlib;
+                        g.const_init = const_init;
                         gid
                     }),
             };
@@ -1009,29 +1017,6 @@ impl Analyzer {
             }
         }
         expr(TypedExprKind::Const(cv))
-    }
-
-    /// A member read `expr` of a module constant, folded from its checked
-    /// initializer: None when `expr` is not one, Some(None) when the member
-    /// is not a constant, as a union member the initializer did not set.
-    pub(crate) fn fold_const_member_read(
-        &mut self,
-        expr: &Expr,
-    ) -> Option<Option<(TypeId, ConstVal)>> {
-        let mut root = expr;
-        while let ExprKind::Field { base, .. } | ExprKind::Index { base, .. } = &root.kind {
-            root = base;
-        }
-        let id = self.named_const_of(root)?;
-        self.resolve_const(id)?;
-        self.const_table.slot(id).init.as_ref()?;
-        let mark = self.errors.len();
-        let te = self.check_expr(expr, None);
-        if self.errors.len() > mark || !matches!(te.kind, TypedExprKind::Field { .. }) {
-            self.errors.truncate(mark);
-            return None;
-        }
-        Some(self.fold_const(&te).map(|v| (te.ty, v)))
     }
 
     /// Reports again the errors of constant checks a caller discarded with

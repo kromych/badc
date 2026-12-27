@@ -18,6 +18,77 @@ use super::lexer::lex;
 use super::span::Span;
 use super::token::{Token, TokenKind};
 
+/// A lowercase attribute is built in. Attribute macros have type names.
+fn is_builtin_attribute(name: &str) -> bool {
+    matches!(
+        name,
+        "align"
+            | "allow_deprecated"
+            | "asmname"
+            | "benchmark"
+            | "bigendian"
+            | "builtin"
+            | "callconv"
+            | "cname"
+            | "compact"
+            | "const"
+            | "constinit"
+            | "deprecated"
+            | "dynamic"
+            | "export"
+            | "feat"
+            | "finalizer"
+            | "format"
+            | "if"
+            | "init"
+            | "inline"
+            | "jump"
+            | "link"
+            | "littleendian"
+            | "local"
+            | "maydiscard"
+            | "mustinit"
+            | "naked"
+            | "noalias"
+            | "nodiscard"
+            | "noinit"
+            | "noinline"
+            | "nopadding"
+            | "norecurse"
+            | "noredzone"
+            | "noreturn"
+            | "nosanitize"
+            | "nostackprobe"
+            | "nostackprotector"
+            | "nostrip"
+            | "obfuscate"
+            | "operator"
+            | "operator_r"
+            | "operator_s"
+            | "optional"
+            | "overlap"
+            | "packed"
+            | "private"
+            | "public"
+            | "pure"
+            | "reflect"
+            | "safeinfer"
+            | "safemacro"
+            | "section"
+            | "simd"
+            | "stackprobe"
+            | "stackprotector"
+            | "tag"
+            | "test"
+            | "unused"
+            | "used"
+            | "wasm"
+            | "weak"
+            | "weaklink"
+            | "winmain"
+    )
+}
+
 /// Parse a C3 source string into a `ModuleFile`.
 pub fn parse(source: &str) -> Result<ModuleFile, Vec<C3Error>> {
     let tokens = lex(source)?;
@@ -75,6 +146,9 @@ pub(crate) fn parse_expr_snippet(source: &str) -> Result<super::ast::Expr, Vec<C
     let tokens = lex(source)?;
     let mut parser = Parser::new_with_src(tokens, source);
     let expr = parser.parse_expr();
+    if !parser.at_eof() && parser.errors.is_empty() {
+        parser.err(parser.peek().span, "Unexpected token after expression.");
+    }
     if parser.errors.is_empty() {
         Ok(expr)
     } else {
@@ -328,6 +402,9 @@ impl Parser {
         ) {
             let tok = self.bump();
             let name = String::from(tok.kind.as_ident_str().unwrap_or(""));
+            if matches!(tok.kind, TokenKind::AtIdent(_)) && !is_builtin_attribute(&name) {
+                self.err(tok.span, "This is not a known valid attribute name.");
+            }
             let mut span = tok.span;
             let mut args = Vec::new();
             if self.eat(&TokenKind::LParen) {

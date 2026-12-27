@@ -35,8 +35,20 @@ fn emit_wasm_opts(src: &str, optimize: bool, simd128: bool, listing: bool) -> Na
         .unwrap_or_else(|e| panic!("failed to emit wasm32 (opt={optimize}, simd={simd128}): {e}"))
 }
 
-fn run_wasm_src(runner: &mut NodeWorker, src: &str, optimize: bool) -> i32 {
-    let emitted = emit_wasm(src, optimize, false);
+fn check_wasm_src(runner: &mut Option<NodeWorker>, src: &str) {
+    for optimize in [false, true] {
+        let emitted = emit_wasm(src, optimize, false);
+        if let Some(runner) = runner {
+            assert_eq!(
+                run_wasm(runner, &emitted, src, optimize),
+                0,
+                "opt={optimize}"
+            );
+        }
+    }
+}
+
+fn run_wasm(runner: &mut NodeWorker, emitted: &NativeEmit, src: &str, optimize: bool) -> i32 {
     match runner.call(&emitted.image, "main", &["test"], None, "") {
         CallResult::Ok(v) => v,
         CallResult::Err { kind, msg } => {
@@ -70,22 +82,15 @@ fn nested_calls_share_the_outgoing_varargs_area() {
         }
         int main(void) {
             int (*volatile indirect)(int, ...) = sum;
+            if (sum(0) != 0 || indirect(0) != 0) return 4;
             if (sum(2, 7, sum(1, 42)) != 49) return 1;
             if (sum(3, 7, 16, 2 * indirect(1, 42)) != 107) return 2;
             if (wide(2, 10LL, wide(2, 15LL, 19LL)) != 44) return 3;
             return 0;
         }
     "#;
-    let Some(mut runner) = NodeWorker::spawn() else {
-        return;
-    };
-    for optimize in [false, true] {
-        assert_eq!(
-            run_wasm_src(&mut runner, src, optimize),
-            0,
-            "opt={optimize}"
-        );
-    }
+    let mut runner = NodeWorker::spawn();
+    check_wasm_src(&mut runner, src);
 }
 
 #[test]
@@ -99,9 +104,7 @@ fn wasm32_smoke_leaf_zero_stack_pointer_and_determinism() {
             return add(19, 23);
         }
     "#;
-    let Some(mut runner) = NodeWorker::spawn() else {
-        return;
-    };
+    let mut runner = NodeWorker::spawn();
     for opt in [false, true] {
         let e1 = emit_wasm(src, opt, true);
         let e2 = emit_wasm(src, opt, true);
@@ -130,6 +133,9 @@ fn wasm32_smoke_leaf_zero_stack_pointer_and_determinism() {
             !add_body.contains("$__stack_pointer"),
             "leaf function $add must not touch $__stack_pointer (opt={opt}):\n{add_body}"
         );
+        let Some(runner) = runner.as_mut() else {
+            continue;
+        };
         assert_eq!(
             match runner.call(&e1.image, "main", &["test"], None, "") {
                 CallResult::Ok(v) => v,
@@ -225,18 +231,13 @@ fn wasm32_control_flow_irreducible_and_computed_goto() {
             return 0;
         }
     "#;
-    let Some(mut runner) = NodeWorker::spawn() else {
-        return;
-    };
-    assert_eq!(run_wasm_src(&mut runner, src, false), 0);
-    assert_eq!(run_wasm_src(&mut runner, src, true), 0);
+    let mut runner = NodeWorker::spawn();
+    check_wasm_src(&mut runner, src);
 }
 
 #[test]
 fn wasm32_function_pointers_null_trap_and_stack_overflow_trap() {
-    let Some(mut runner) = NodeWorker::spawn() else {
-        return;
-    };
+    let mut runner = NodeWorker::spawn();
 
     // Function pointer equality and indirect dispatch.
     let fp_src = r#"
@@ -254,8 +255,7 @@ fn wasm32_function_pointers_null_trap_and_stack_overflow_trap() {
             return 0;
         }
     "#;
-    assert_eq!(run_wasm_src(&mut runner, fp_src, false), 0);
-    assert_eq!(run_wasm_src(&mut runner, fp_src, true), 0);
+    check_wasm_src(&mut runner, fp_src);
 
     // Indirect call through NULL must trap at table slot 0.
     let null_src = r#"
@@ -263,13 +263,6 @@ fn wasm32_function_pointers_null_trap_and_stack_overflow_trap() {
         int main(void) { return g_null(5); }
     "#;
     let null_wasm = emit_wasm(null_src, false, false).image;
-    match runner.call(&null_wasm, "main", &["null"], None, "") {
-        CallResult::Err { kind, .. } => {
-            assert_eq!(kind, "RuntimeError", "NULL call must raise RuntimeError");
-        }
-        CallResult::Ok(v) => panic!("NULL indirect call must trap, got {v}"),
-    }
-
     // Stack overflow must trap at address 0 instead of corrupting static data.
     let stack_src = r#"
         int sink(volatile int *p) { return *p; }
@@ -281,6 +274,16 @@ fn wasm32_function_pointers_null_trap_and_stack_overflow_trap() {
         int main(void) { return blow(1); }
     "#;
     let stack_wasm = emit_wasm(stack_src, false, false).image;
+    let Some(runner) = runner.as_mut() else {
+        return;
+    };
+    match runner.call(&null_wasm, "main", &["null"], None, "") {
+        CallResult::Err { kind, .. } => {
+            assert_eq!(kind, "RuntimeError", "NULL call must raise RuntimeError");
+        }
+        CallResult::Ok(v) => panic!("NULL indirect call must trap, got {v}"),
+    }
+
     match runner.call(&stack_wasm, "main", &["stack"], None, "") {
         CallResult::Err { kind, .. } => {
             assert_eq!(
@@ -373,11 +376,8 @@ fn wasm32_variadic_structs_and_wide_arity_calls() {
             return 0;
         }
     "#;
-    let Some(mut runner) = NodeWorker::spawn() else {
-        return;
-    };
-    assert_eq!(run_wasm_src(&mut runner, src, false), 0);
-    assert_eq!(run_wasm_src(&mut runner, src, true), 0);
+    let mut runner = NodeWorker::spawn();
+    check_wasm_src(&mut runner, src);
 }
 
 /// `--dump-ssa` prints each function of a Wasm unit under the header the
@@ -417,9 +417,7 @@ fn wasm32_dump_ssa_prints_each_function() {
 /// before a grow.
 #[test]
 fn wasm32_memory_size_and_grow_builtins() {
-    let Some(mut runner) = NodeWorker::spawn() else {
-        return;
-    };
+    let mut runner = NodeWorker::spawn();
     let src = r#"
         #include <stddef.h>
         int main(void) {
@@ -431,13 +429,7 @@ fn wasm32_memory_size_and_grow_builtins() {
             return 0;
         }
     "#;
-    for optimize in [false, true] {
-        assert_eq!(
-            run_wasm_src(&mut runner, src, optimize),
-            0,
-            "optimize={optimize}"
-        );
-    }
+    check_wasm_src(&mut runner, src);
 }
 
 #[cfg(feature = "linker")]
@@ -464,11 +456,8 @@ fn wasm32_int128_and_long_double_runtime() {
             return 0;
         }
     "#;
-    let Some(mut runner) = NodeWorker::spawn() else {
-        return;
-    };
-    assert_eq!(run_wasm_src(&mut runner, src, false), 0);
-    assert_eq!(run_wasm_src(&mut runner, src, true), 0);
+    let mut runner = NodeWorker::spawn();
+    check_wasm_src(&mut runner, src);
 }
 
 #[test]
@@ -501,11 +490,12 @@ fn wasm32_imports_exports_and_constructors() {
 
         int main(void) { return run(10); }
     "#;
-    let Some(mut runner) = NodeWorker::spawn() else {
-        return;
-    };
+    let mut runner = NodeWorker::spawn();
     for opt in [false, true] {
         let emitted = emit_wasm(src, opt, false);
+        let Some(runner) = runner.as_mut() else {
+            continue;
+        };
         match runner.call(&emitted.image, "entry_run", &[], Some(&[10]), "host_add") {
             CallResult::Ok(v) => assert_eq!(v, 10 + 12 + 12, "opt={opt}"),
             CallResult::Err { kind, msg } => panic!("opt={opt}: {kind}: {msg}"),
@@ -829,11 +819,13 @@ fn wasm32_adversarial_edge_cases() {
             return 100 + (int)(r & 0x7FFFU);
         }
     "#;
+    let o0 = emit_wasm(src, false, false);
+    let o1 = emit_wasm(src, true, false);
     let Some(mut runner) = NodeWorker::spawn() else {
         return;
     };
-    let r_o0 = run_wasm_src(&mut runner, src, false);
-    let r_o1 = run_wasm_src(&mut runner, src, true);
+    let r_o0 = run_wasm(&mut runner, &o0, src, false);
+    let r_o1 = run_wasm(&mut runner, &o1, src, true);
     assert!(r_o0 >= 100, "unexpected early check failure: {r_o0}");
     assert_eq!(r_o1, r_o0, "-O nested scratch result must match -O0");
 }
@@ -1102,9 +1094,6 @@ fn wasm32_simd128_autovec_slp_gnu_vectors_and_gating() {
         }
     "#;
 
-    let Some(mut runner) = NodeWorker::spawn() else {
-        return;
-    };
     let no_simd_o0 = emit_wasm_opts(src, false, false, true);
     let no_simd_o1 = emit_wasm_opts(src, true, false, true);
     let simd_o0 = emit_wasm_opts(src, false, true, true);
@@ -1139,6 +1128,9 @@ fn wasm32_simd128_autovec_slp_gnu_vectors_and_gating() {
         );
     }
 
+    let Some(mut runner) = NodeWorker::spawn() else {
+        return;
+    };
     let r_no_o0 = match runner.call(&no_simd_o0.image, "main", &["test"], None, "") {
         CallResult::Ok(v) => v,
         CallResult::Err { kind, msg } => panic!("no-simd -O0 failed: {kind}: {msg}"),
@@ -1171,6 +1163,23 @@ fn wasm32_simd128_autovec_slp_gnu_vectors_and_gating() {
         r_simd_o1,
         r_no_o0 + 1,
         "-O -msimd128 must match scalar results and define __wasm_simd128__=1"
+    );
+}
+
+/// The golden fib.c module folds to a constant at -O. Keep a separate
+/// execution check whose recursive calls depend on a runtime load.
+#[test]
+fn wasm32_fibonacci_with_a_runtime_input() {
+    check_wasm_src(
+        &mut NodeWorker::spawn(),
+        r#"
+        static long fib(int n) {
+            return n < 2 ? n : fib(n - 1) + fib(n - 2);
+        }
+        int main(void) {
+            volatile int input = 20;
+            return fib(input) != 6765;
+        }"#,
     );
 }
 
@@ -1262,10 +1271,9 @@ fn wasm32_freestanding_fixture_corpus_o0_and_o() {
         "vla_loop_stack_restore.c",
     ];
 
-    let Some(mut runner) = NodeWorker::spawn() else {
-        return;
-    };
+    let mut runner = NodeWorker::spawn();
     for (optimize, simd128) in [(false, false), (true, false), (true, true)] {
+        let mut built = 0usize;
         let mut ran = 0usize;
         let mut mismatches = Vec::new();
         for fx in fixture_tables::FIXTURES {
@@ -1330,6 +1338,10 @@ fn wasm32_freestanding_fixture_corpus_o0_and_o() {
                     continue;
                 }
             };
+            built += 1;
+            let Some(runner) = runner.as_mut() else {
+                continue;
+            };
             ran += 1;
             match runner.call(&emitted.image, "main", &[fx.name], None, "") {
                 CallResult::Ok(got) => {
@@ -1349,12 +1361,12 @@ fn wasm32_freestanding_fixture_corpus_o0_and_o() {
             }
         }
         eprintln!(
-            "wasm32 Node.js V8 corpus (opt={optimize}, simd={simd128}): ran {ran} fixtures, {} mismatches",
+            "wasm32 Node.js V8 corpus (opt={optimize}, simd={simd128}): built {built} fixtures, ran {ran}, {} mismatches",
             mismatches.len()
         );
         assert!(
-            ran >= 1000,
-            "expected >=1000 freestanding fixtures to run under V8 (opt={optimize}, simd={simd128}), only ran {ran}"
+            built >= 1000,
+            "expected >=1000 freestanding fixtures to build (opt={optimize}, simd={simd128}), only built {built}"
         );
         assert!(
             mismatches.is_empty(),
@@ -1496,9 +1508,7 @@ int main(void) {
     return 0;
 }
 "#;
-    let Some(mut runner) = NodeWorker::spawn() else {
-        return;
-    };
+    let mut runner = NodeWorker::spawn();
     for optimize in [false, true] {
         let opts = CompileOptions {
             freestanding: true,
@@ -1522,6 +1532,9 @@ int main(void) {
                 emitted.ssa_dump
             );
         }
+        let Some(runner) = runner.as_mut() else {
+            continue;
+        };
         assert_eq!(
             runner.call(&emitted.image, "main", &["ext32_adv"], None, ""),
             CallResult::Ok(0),

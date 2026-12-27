@@ -33,6 +33,7 @@ mod builtins;
 mod calls;
 mod declarations;
 mod designators;
+mod direct_calls;
 mod expressions;
 mod fold;
 mod statements;
@@ -46,10 +47,13 @@ enum Builtin {
     Cap,
     Chr,
     Cmplx,
+    Convert,
     Dec,
     Dispose,
     Excl,
     Float,
+    FloatS,
+    FloatL,
     Halt,
     High,
     Im,
@@ -129,6 +133,7 @@ impl Builtin {
             (Builtin::Cap, 0) => Operand::Char,
             (Builtin::Chr | Builtin::Odd, 0) => Operand::Whole,
             (Builtin::Float | Builtin::LFloat, 0) => Operand::Number,
+            (Builtin::FloatS | Builtin::FloatL, 0) => Operand::Scalar,
             (Builtin::Int, 0) => Operand::Scalar,
             (Builtin::Trunc, 0) => Operand::Real,
             (Builtin::Ord, 0) => Operand::OrdinalOrSet,
@@ -145,8 +150,11 @@ impl Builtin {
             Builtin::Cap => "CAP",
             Builtin::Chr => "CHR",
             Builtin::Cmplx => "CMPLX",
+            Builtin::Convert => "CONVERT",
             Builtin::Dec => "DEC",
             Builtin::Float => "FLOAT",
+            Builtin::FloatS => "FLOATS",
+            Builtin::FloatL => "FLOATL",
             Builtin::Im => "IM",
             Builtin::Inc => "INC",
             Builtin::Int => "INT",
@@ -155,6 +163,7 @@ impl Builtin {
             Builtin::Ord => "ORD",
             Builtin::Re => "RE",
             Builtin::Trunc => "TRUNC",
+            Builtin::Val => "VAL",
             _ => "the standard procedure",
         }
     }
@@ -166,6 +175,8 @@ enum Sym {
     Const {
         val: ConstVal,
         ty: M2TypeId,
+        /// The import named the enumeration type and omitted this member.
+        implicit_variant: bool,
     },
     Global {
         id: GlobalId,
@@ -200,9 +211,28 @@ enum Sym {
     WithField {
         base_local: LocalId,
         rec_ty: M2TypeId,
-        offset: u64,
-        ty: M2TypeId,
+        index: usize,
     },
+}
+
+impl Sym {
+    fn constant(val: ConstVal, ty: M2TypeId) -> Self {
+        Self::Const {
+            val,
+            ty,
+            implicit_variant: false,
+        }
+    }
+
+    fn imported(mut self, implicit: bool) -> Self {
+        if let Self::Const {
+            implicit_variant, ..
+        } = &mut self
+        {
+            *implicit_variant = implicit;
+        }
+        self
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -240,18 +270,38 @@ pub fn analyze_modules(
     analyze_modules_opt(defs, impls, Some(main))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DefBindingMode {
-    /// The implementation is compiled here; `c_names` keeps the C names.
-    Local {
+/// Where a list of declarations is bound. A procedure body or a local
+/// module starts a new block even inside an implementation for C.
+#[derive(Clone, Copy)]
+enum DeclarationScope<'a> {
+    Block,
+    Implementation {
+        declarations: &'a BTreeMap<String, Sym>,
+        foreign: bool,
+    },
+    /// The definition has an implementation in this compilation.
+    Definition {
         c_names: bool,
     },
-    /// `c_escapes`: GNU Modula-2 reads the constant strings a `FOR "C"`
-    /// module's procedures take with C's escape sequences.
+    /// GNU Modula-2 reads constant string arguments to a FOR "C" procedure
+    /// with C escape sequences.
     ForeignC {
         c_escapes: bool,
     },
     ExternM2,
+}
+
+impl DeclarationScope<'_> {
+    fn is_definition(self) -> bool {
+        matches!(
+            self,
+            Self::Definition { .. } | Self::ForeignC { .. } | Self::ExternM2
+        )
+    }
+
+    fn external(self) -> bool {
+        matches!(self, Self::ForeignC { .. } | Self::ExternM2)
+    }
 }
 
 /// [`analyze_modules_for_target`] for the host target.
@@ -270,12 +320,98 @@ pub fn analyze_modules_for_target(
     main: Option<&CompilationUnit>,
     target: Target,
 ) -> Result<TypedProgram, Vec<ParseError>> {
+    analyze_modules_with_options(
+        defs,
+        impls,
+        &[],
+        main,
+        &super::CompileOptions::for_target(target),
+    )
+}
+
+/// Analyze already parsed units using the target and opaque-type policy in
+/// `options`. Each unit already carries its own dialect. For separate
+/// compilation `imported_types` supplies implementations that complete
+/// opaque types without defining their procedures or globals here.
+pub fn analyze_modules_with_options(
+    defs: &[&CompilationUnit],
+    impls: &[&CompilationUnit],
+    imported_types: &[&CompilationUnit],
+    main: Option<&CompilationUnit>,
+    options: &super::CompileOptions,
+) -> Result<TypedProgram, Vec<ParseError>> {
+    let target = options.target;
     let dialect = (main.into_iter().chain(impls.iter().copied()))
         .chain(defs.iter().copied())
         .find(|u| u.span.unit != STDLIB_UNIT)
         .map_or(Dialect::default(), |u| u.dialect);
-    let mut sema = Sema::new(target, dialect);
-    sema.types.gm2_references = dialect.gm2();
+    // A definition may use an opaque type by value in a record, array,
+    // or SIZE expression before we have seen its implementation. Recheck
+    // those declarations if a completion changed the assumed layout.
+    let mut layouts = BTreeMap::new();
+    let mut pass = 0;
+    let (mut sema, pending) = loop {
+        let mut sema = Sema::new(target, dialect);
+        sema.types.extended_opaque = options.extended_opaque;
+        sema.opaque_layouts = layouts;
+        let pending = prepare_modules(&mut sema, defs, impls, imported_types, main);
+        if !options.extended_opaque || !sema.opaque_layout_changed(pass) {
+            break (sema, pending);
+        }
+        layouts = sema.opaque_layouts;
+        pass += 1;
+    };
+    for (u, im, scope) in pending {
+        sema.check_implementation_body(u, im, scope);
+    }
+
+    let main_proc = match main {
+        Some(m) => match &m.kind {
+            UnitKind::Program(pm) => Some(sema.check_program_module(m, pm)),
+            _ => {
+                sema.error(
+                    ErrorKind::Semantic,
+                    m.span,
+                    "entry compilation unit must be a program MODULE",
+                );
+                None
+            }
+        },
+        None => None,
+    };
+
+    if sema.error_count == 0 {
+        sema.propagate_static_links();
+    }
+    sema.types.opaque_view = None;
+
+    if sema.error_count == 0 {
+        Ok(TypedProgram {
+            types: sema.types,
+            globals: sema.globals,
+            procs: sema.procs,
+            init_procs: sema.init_procs,
+            defined_elsewhere: sema.defined_elsewhere,
+            finally_procs: sema.finally_procs,
+            main_proc,
+            uses_exceptions: sema.uses_exceptions,
+            uses_args: sema.uses_args,
+            uses_protection: sema.uses_protection,
+            uses_termination: sema.uses_termination,
+            warnings: sema.diagnostics,
+        })
+    } else {
+        Err(sema.diagnostics)
+    }
+}
+
+fn prepare_modules<'a>(
+    sema: &mut Sema,
+    defs: &[&CompilationUnit],
+    impls: &[&'a CompilationUnit],
+    imported_types: &[&'a CompilationUnit],
+    main: Option<&CompilationUnit>,
+) -> Vec<(&'a CompilationUnit, &'a ModuleUnit, ImplementationScope)> {
     sema.register_system_module();
     sema.register_runtime_module();
     for u in (main.into_iter().chain(impls.iter().copied())).chain(defs.iter().copied()) {
@@ -301,10 +437,12 @@ pub fn analyze_modules_for_target(
 
     let mut impl_list: Vec<(&CompilationUnit, &ModuleUnit)> = Vec::new();
     let mut impl_names: BTreeSet<&str> = BTreeSet::new();
-    for &u in impls {
+    for (index, &u) in impls.iter().chain(imported_types).enumerate() {
         match &u.kind {
             UnitKind::Implementation(im) => {
-                impl_names.insert(im.name.name.as_str());
+                if index < impls.len() {
+                    impl_names.insert(im.name.name.as_str());
+                }
                 impl_list.push((u, im));
             }
             _ => sema.error(
@@ -322,19 +460,18 @@ pub fn analyze_modules_for_target(
     );
     for idx in def_order {
         let (mid, u, dm) = def_mods[idx];
-        sema.def_binding_mode = if impl_names.contains(dm.name.name.as_str()) {
-            DefBindingMode::Local {
+        let scope = if impl_names.contains(dm.name.name.as_str()) {
+            DeclarationScope::Definition {
                 c_names: dm.foreign,
             }
         } else if dm.foreign {
-            DefBindingMode::ForeignC {
+            DeclarationScope::ForeignC {
                 c_escapes: dm.for_c && sema.dialect.gm2(),
             }
         } else {
-            DefBindingMode::ExternM2
+            DeclarationScope::ExternM2
         };
-        sema.check_definition_module(mid, u, dm);
-        sema.def_binding_mode = DefBindingMode::Local { c_names: false };
+        sema.check_definition_module(mid, u, dm, scope);
     }
 
     let def_imports_by_name: BTreeMap<&str, Vec<&str>> = def_mods
@@ -352,51 +489,32 @@ pub fn analyze_modules_for_target(
             deps
         },
     );
+    // An implementation may use an opaque type from another module in
+    // the same import cycle. Complete all such types before any body
+    // inspects them, retaining the original initialization order.
+    let mut pending = Vec::new();
     for idx in impl_order {
         let (u, im) = impl_list[idx];
-        sema.check_implementation_module(u, im);
-    }
-
-    let main_proc = match main {
-        Some(m) => match &m.kind {
-            UnitKind::Program(pm) => Some(sema.check_program_module(m, pm)),
-            _ => {
-                sema.error(
-                    ErrorKind::Semantic,
-                    m.span,
-                    "entry compilation unit must be a program MODULE",
-                );
-                None
+        if let Some(scope) = sema.prepare_implementation_module(u, im, idx >= impls.len()) {
+            if sema.types.extended_opaque {
+                pending.push((u, im, scope));
+            } else {
+                sema.check_implementation_body(u, im, scope);
             }
-        },
-        None => None,
-    };
-
-    sema.propagate_static_links();
-    sema.types.opaque_view = None;
-
-    if sema.error_count == 0 {
-        Ok(TypedProgram {
-            types: sema.types,
-            globals: sema.globals,
-            procs: sema.procs,
-            init_procs: sema.init_procs,
-            defined_elsewhere: sema.defined_elsewhere,
-            finally_procs: sema.finally_procs,
-            main_proc,
-            uses_exceptions: sema.uses_exceptions,
-            uses_args: sema.uses_args,
-            uses_protection: sema.uses_protection,
-            uses_termination: sema.uses_termination,
-            warnings: sema.diagnostics,
-        })
-    } else {
-        Err(sema.diagnostics)
+        }
     }
+    pending
+}
+
+struct ImplementationScope {
+    symbols: BTreeMap<String, Sym>,
+    priority: Option<i64>,
 }
 
 struct Sema {
     types: TypeTable,
+    opaque_layouts: BTreeMap<(String, String), (u64, u64)>,
+    opaque_decls: Vec<(M2TypeId, Span)>,
     /// The names an implementation module sees through its definition
     /// module's imports; its own import of one rebinds it.
     def_import_names: BTreeSet<String>,
@@ -421,11 +539,6 @@ struct Sema {
     uses_protection: bool,
     uses_termination: bool,
     current_module_priority: Option<i64>,
-    def_binding_mode: DefBindingMode,
-    /// Checking the implementation module of a foreign definition module.
-    impl_of_foreign: bool,
-    defer_inline_pointers: bool,
-    deferred_ptr_targets: Vec<(M2TypeId, TypeId, Span)>,
     layout_done: BTreeSet<M2TypeId>,
     /// gm2's subranges without a host type, and the results of their arithmetic.
     unhosted: BTreeSet<M2TypeId>,
@@ -440,7 +553,7 @@ struct Sema {
 
 impl Sema {
     fn new(target: Target, dialect: Dialect) -> Self {
-        let types = TypeTable::for_dialect(target, dialect.gm2());
+        let types = TypeTable::for_dialect(target, dialect);
         let mut universe = BTreeMap::new();
         universe.insert(String::from("BOOLEAN"), Sym::Type(types.ty_boolean));
         universe.insert(String::from("CHAR"), Sym::Type(types.ty_char));
@@ -471,24 +584,15 @@ impl Sema {
         universe.insert(String::from("PROC"), Sym::Type(types.ty_proc));
         universe.insert(
             String::from("TRUE"),
-            Sym::Const {
-                val: ConstVal::Bool(true),
-                ty: types.ty_boolean,
-            },
+            Sym::constant(ConstVal::Bool(true), types.ty_boolean),
         );
         universe.insert(
             String::from("FALSE"),
-            Sym::Const {
-                val: ConstVal::Bool(false),
-                ty: types.ty_boolean,
-            },
+            Sym::constant(ConstVal::Bool(false), types.ty_boolean),
         );
         universe.insert(
             String::from("NIL"),
-            Sym::Const {
-                val: ConstVal::Nil,
-                ty: types.ty_nil,
-            },
+            Sym::constant(ConstVal::Nil, types.ty_nil),
         );
         for (name, b) in [
             ("ABS", Builtin::Abs),
@@ -520,9 +624,16 @@ impl Sema {
         ] {
             universe.insert(String::from(name), Sym::Builtin(b));
         }
+        if dialect.gm2() {
+            universe.insert(String::from("CONVERT"), Sym::Builtin(Builtin::Convert));
+            universe.insert(String::from("FLOATS"), Sym::Builtin(Builtin::FloatS));
+            universe.insert(String::from("FLOATL"), Sym::Builtin(Builtin::FloatL));
+        }
 
         Self {
             types,
+            opaque_layouts: BTreeMap::new(),
+            opaque_decls: Vec::new(),
             globals: Vec::new(),
             procs: Vec::new(),
             init_procs: Vec::new(),
@@ -543,10 +654,6 @@ impl Sema {
             uses_protection: false,
             uses_termination: false,
             current_module_priority: None,
-            def_binding_mode: DefBindingMode::Local { c_names: false },
-            impl_of_foreign: false,
-            defer_inline_pointers: false,
-            deferred_ptr_targets: Vec::new(),
             layout_done: BTreeSet::new(),
             unhosted: BTreeSet::new(),
             unhosted_full: BTreeMap::new(),
@@ -583,26 +690,15 @@ impl Sema {
         items.insert(String::from("INTEGER16"), Sym::Type(self.types.ty_int16));
         items.insert(String::from("INTEGER32"), Sym::Type(self.types.ty_integer));
         items.insert(String::from("INTEGER64"), Sym::Type(self.types.ty_longint));
-        items.insert(String::from("REAL32"), Sym::Type(self.types.ty_shortreal));
-        items.insert(
-            String::from("REAL64"),
-            Sym::Type(if self.types.wide_real(self.types.ty_longreal) {
-                self.types.ty_real
-            } else {
-                self.types.ty_longreal
-            }),
-        );
+        items.insert(String::from("REAL32"), Sym::Type(self.types.ty_real32));
+        items.insert(String::from("REAL64"), Sym::Type(self.types.ty_real64));
         items.insert(
             String::from("COMPLEX32"),
-            Sym::Type(self.types.ty_shortcomplex),
+            Sym::Type(self.types.ty_complex32),
         );
         items.insert(
             String::from("COMPLEX64"),
-            Sym::Type(if self.types.wide_real(self.types.ty_longreal) {
-                self.types.ty_complex
-            } else {
-                self.types.ty_longcomplex
-            }),
+            Sym::Type(self.types.ty_complex64),
         );
         for (name, hi, width, sz) in [
             ("BITSET8", 7i128, IntWidth::I8, 1u64),
@@ -611,6 +707,7 @@ impl Sema {
         ] {
             let sub = self.types.add(
                 M2TypeKind::Subrange {
+                    packed: false,
                     base: self.types.ty_cardinal,
                     low: 0,
                     high: hi,
@@ -662,24 +759,18 @@ impl Sema {
         items.insert(String::from("BOOL32"), Sym::Type(self.types.ty_bool32));
         items.insert(
             String::from("BITSPERLOC"),
-            Sym::Const {
-                val: ConstVal::Int(8),
-                ty: self.types.ty_int_lit,
-            },
+            Sym::constant(ConstVal::Int(8), self.types.ty_int_lit),
         );
         items.insert(
             String::from("LOCSPERWORD"),
-            Sym::Const {
-                val: ConstVal::Int(self.types.ptr_width as i128),
-                ty: self.types.ty_int_lit,
-            },
+            Sym::constant(
+                ConstVal::Int(self.types.ptr_width as i128),
+                self.types.ty_int_lit,
+            ),
         );
         items.insert(
             String::from("LOCSPERBYTE"),
-            Sym::Const {
-                val: ConstVal::Int(1),
-                ty: self.types.ty_int_lit,
-            },
+            Sym::constant(ConstVal::Int(1), self.types.ty_int_lit),
         );
         items.insert(String::from("ADR"), Sym::Builtin(Builtin::SysAdr));
         items.insert(String::from("CAST"), Sym::Builtin(Builtin::SysCast));
@@ -712,6 +803,12 @@ impl Sema {
     fn register_runtime_module(&mut self) {
         let mid = self.alloc_module(String::from("__M2RT"));
         let mut items = BTreeMap::new();
+        // The bundled sources use one parser dialect. Expose the caller's
+        // dialect separately for conventions such as real-number formatting.
+        items.insert(
+            String::from("GnuDialect"),
+            Sym::constant(ConstVal::Bool(self.dialect.gm2()), self.types.ty_boolean),
+        );
         for (name, prim) in [
             ("Malloc", ExternPrim::Malloc),
             ("Free", ExternPrim::Free),
@@ -780,11 +877,11 @@ impl Sema {
     }
 
     /// The link name of a module-level `name`: bare when bound to C, else mangled.
-    fn link_name(&self, name: &str, c_tagged: bool) -> String {
+    fn link_name(&self, name: &str, c_tagged: bool, scope: DeclarationScope<'_>) -> String {
         if c_tagged
             || matches!(
-                self.def_binding_mode,
-                DefBindingMode::ForeignC { .. } | DefBindingMode::Local { c_names: true }
+                scope,
+                DeclarationScope::ForeignC { .. } | DeclarationScope::Definition { c_names: true }
             )
         {
             String::from(name)
@@ -980,31 +1077,26 @@ impl Sema {
 
     fn process_imports(&mut self, imports: &[Import], enclosing: Option<&BTreeMap<String, Sym>>) {
         for imp in imports {
+            let explicit: BTreeSet<_> = imp.names.iter().map(|n| n.name.as_str()).collect();
             if let Some(from) = &imp.from {
-                let target_mid = self.module_by_name.get(&from.name).copied().or_else(|| {
-                    match enclosing.and_then(|e| e.get(&from.name)) {
-                        Some(Sym::Module(mid)) => Some(*mid),
-                        _ => None,
-                    }
-                });
+                let target_mid = match enclosing.and_then(|e| e.get(&from.name)) {
+                    Some(Sym::Module(mid)) => Some(*mid),
+                    _ => self.module_by_name.get(&from.name).copied(),
+                };
                 if let Some(mid) = target_mid {
-                    let mut implicit_variants: BTreeSet<String> = BTreeSet::new();
                     for name in &imp.names {
                         if let Some(sym) = self.modules[mid].items.get(&name.name).cloned() {
-                            if !implicit_variants.contains(&name.name) {
-                                self.define(name.name.clone(), sym.clone(), name.span);
-                            }
+                            self.define(name.name.clone(), sym.clone().imported(false), name.span);
                             if let Sym::Type(tid) = sym
                                 && let M2TypeKind::Enum { variants, .. } =
                                     self.types.get(tid).kind.clone()
                             {
                                 for v in variants {
-                                    if let Some(vsym) = self.modules[mid].items.get(&v).cloned()
+                                    if !explicit.contains(v.as_str())
+                                        && let Some(vsym) = self.modules[mid].items.get(&v).cloned()
                                         && let Some(top) = self.scopes.last_mut()
-                                        && !top.contains_key(&v)
                                     {
-                                        top.insert(v.clone(), vsym);
-                                        implicit_variants.insert(v);
+                                        top.entry(v).or_insert_with(|| vsym.imported(true));
                                     }
                                 }
                             }
@@ -1025,10 +1117,8 @@ impl Sema {
                 }
             } else {
                 for name in &imp.names {
-                    if let Some(&mid) = self.module_by_name.get(&name.name) {
-                        self.define(name.name.clone(), Sym::Module(mid), name.span);
-                    } else if let Some(sym) = enclosing.and_then(|e| e.get(&name.name)).cloned() {
-                        self.define(name.name.clone(), sym.clone(), name.span);
+                    if let Some(sym) = enclosing.and_then(|e| e.get(&name.name)).cloned() {
+                        self.define(name.name.clone(), sym.clone().imported(false), name.span);
                         if let Sym::Type(tid) = sym {
                             let resolved = self.types.resolve_opaque(tid);
                             if let M2TypeKind::Enum { variants, .. } =
@@ -1036,17 +1126,19 @@ impl Sema {
                                 && let Some(top) = self.scopes.last_mut()
                             {
                                 for (idx, v) in variants.into_iter().enumerate() {
-                                    let vsym = enclosing
-                                        .and_then(|e| e.get(&v))
-                                        .cloned()
-                                        .unwrap_or(Sym::Const {
-                                            val: ConstVal::Int(idx as i128),
-                                            ty: resolved,
-                                        });
-                                    top.entry(v).or_insert(vsym);
+                                    if explicit.contains(v.as_str()) {
+                                        continue;
+                                    }
+                                    let vsym =
+                                        enclosing.and_then(|e| e.get(&v)).cloned().unwrap_or(
+                                            Sym::constant(ConstVal::Int(idx as i128), resolved),
+                                        );
+                                    top.entry(v).or_insert_with(|| vsym.imported(true));
                                 }
                             }
                         }
+                    } else if let Some(&mid) = self.module_by_name.get(&name.name) {
+                        self.define(name.name.clone(), Sym::Module(mid), name.span);
                     } else if self
                         .prefix_stack
                         .last()
@@ -1070,6 +1162,7 @@ impl Sema {
         mid: usize,
         unit: &CompilationUnit,
         dm: &DefinitionModule,
+        binding: DeclarationScope<'_>,
     ) {
         self.prefix_stack.push(dm.name.name.clone());
         self.types.opaque_view = Some(dm.name.name.clone());
@@ -1078,7 +1171,7 @@ impl Sema {
 
         let mut declared_names: Vec<String> = Vec::new();
         self.register_decl_headers(unit, &dm.decls, true, &mut declared_names);
-        self.resolve_decl_types_and_sigs(unit, &dm.decls, true, true, None);
+        self.resolve_decl_types_and_sigs(unit, &dm.decls, binding);
 
         let scope = self.pop_scope();
         let mut decls = BTreeMap::new();
@@ -1122,10 +1215,10 @@ impl Sema {
             let resolved = self.types.resolve_opaque(tid);
             if let M2TypeKind::Enum { variants, .. } = &self.types.get(resolved).kind {
                 for (idx, v) in variants.iter().enumerate() {
-                    let vsym = scope.get(v).cloned().unwrap_or(Sym::Const {
-                        val: ConstVal::Int(idx as i128),
-                        ty: resolved,
-                    });
+                    let vsym = scope
+                        .get(v)
+                        .cloned()
+                        .unwrap_or(Sym::constant(ConstVal::Int(idx as i128), resolved));
                     exports.insert(v.clone(), vsym);
                 }
             }
@@ -1143,7 +1236,46 @@ impl Sema {
         Some(n)
     }
 
-    fn check_implementation_module(&mut self, unit: &CompilationUnit, im: &ModuleUnit) {
+    fn opaque_layout_changed(&mut self, pass: usize) -> bool {
+        let mut changed = false;
+        for (tid, span) in core::mem::take(&mut self.opaque_decls) {
+            let M2TypeKind::Opaque { module, name, .. } = &self.types.get(tid).kind else {
+                continue;
+            };
+            let ty = self.types.get(self.types.resolve_opaque(tid));
+            if matches!(ty.kind, M2TypeKind::Opaque { .. }) {
+                self.error(
+                    ErrorKind::Type,
+                    span,
+                    format!(
+                        "-fextended-opaque requires a concrete implementation of '{module}.{name}'"
+                    ),
+                );
+                continue;
+            }
+            let layout = (ty.size, ty.align);
+            let previous = self
+                .opaque_layouts
+                .insert((module.clone(), name.clone()), layout);
+            if previous != Some(layout) {
+                // Each pass resolves at least one link in an acyclic
+                // chain of by-value references. Stop on recursive layouts.
+                if pass >= self.opaque_layouts.len() {
+                    self.error(ErrorKind::Type, span, "cyclic extended opaque type layout");
+                } else {
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    fn prepare_implementation_module(
+        &mut self,
+        unit: &CompilationUnit,
+        im: &ModuleUnit,
+        types_only: bool,
+    ) -> Option<ImplementationScope> {
         let Some(&def_mid) = self.module_by_name.get(&im.name.name) else {
             self.error(
                 ErrorKind::Name,
@@ -1153,7 +1285,7 @@ impl Sema {
                     im.name.name
                 ),
             );
-            return;
+            return None;
         };
         // A pseudo-module such as SYSTEM has no definition module; its
         // declarations are its exports.
@@ -1167,7 +1299,6 @@ impl Sema {
         let def_imports = self.modules[def_mid].def_imports.clone();
         self.prefix_stack.push(im.name.name.clone());
         self.types.opaque_view = Some(im.name.name.clone());
-        self.impl_of_foreign = self.modules[def_mid].foreign;
         self.push_scope();
         for (k, v) in &def_items {
             if let Some(top) = self.scopes.last_mut() {
@@ -1186,11 +1317,49 @@ impl Sema {
         });
         self.process_imports(&im.imports, None);
         self.def_import_names.clear();
-        let saved_prio = self.current_module_priority;
-        self.current_module_priority = self.eval_module_priority(unit, im.priority);
-        self.check_module_block(unit, &im.block, Some(&def_items), false);
-        self.current_module_priority = saved_prio;
-        self.impl_of_foreign = false;
+        let declarations;
+        let decls = if types_only {
+            declarations = im
+                .block
+                .decls
+                .iter()
+                .copied()
+                .filter(|&id| matches!(unit.decl(id).kind, DeclKind::Type(_) | DeclKind::Const(_)))
+                .collect::<Vec<_>>();
+            &declarations
+        } else {
+            self.current_module_priority = self.eval_module_priority(unit, im.priority);
+            &im.block.decls
+        };
+        self.register_decl_headers(unit, decls, false, &mut Vec::new());
+        self.resolve_decl_types_and_sigs(
+            unit,
+            decls,
+            DeclarationScope::Implementation {
+                declarations: &def_items,
+                foreign: self.modules[def_mid].foreign,
+            },
+        );
+        let scope = ImplementationScope {
+            symbols: self.pop_scope(),
+            priority: self.current_module_priority.take(),
+        };
+        self.prefix_stack.pop();
+        (!types_only).then_some(scope)
+    }
+
+    fn check_implementation_body(
+        &mut self,
+        unit: &CompilationUnit,
+        im: &ModuleUnit,
+        scope: ImplementationScope,
+    ) {
+        self.prefix_stack.push(im.name.name.clone());
+        self.types.opaque_view = Some(im.name.name.clone());
+        self.current_module_priority = scope.priority;
+        self.scopes.push(scope.symbols);
+        self.check_module_body(unit, &im.block, false);
+        self.current_module_priority = None;
         self.pop_scope();
         self.prefix_stack.pop();
     }
@@ -1202,7 +1371,7 @@ impl Sema {
         self.process_imports(&pm.imports, None);
         let saved_prio = self.current_module_priority;
         self.current_module_priority = self.eval_module_priority(unit, pm.priority);
-        let main_id = self.check_module_block(unit, &pm.block, None, true);
+        let main_id = self.check_module_block(unit, &pm.block, true);
         self.current_module_priority = saved_prio;
         self.pop_scope();
         self.prefix_stack.pop();
@@ -1213,13 +1382,20 @@ impl Sema {
         &mut self,
         unit: &CompilationUnit,
         block: &ModuleBlock,
-        def_items: Option<&BTreeMap<String, Sym>>,
         is_program: bool,
     ) -> Option<ProcId> {
         let mut declared = Vec::new();
         self.register_decl_headers(unit, &block.decls, false, &mut declared);
-        self.resolve_decl_types_and_sigs(unit, &block.decls, false, false, def_items);
+        self.resolve_decl_types_and_sigs(unit, &block.decls, DeclarationScope::Block);
+        self.check_module_body(unit, block, is_program)
+    }
 
+    fn check_module_body(
+        &mut self,
+        unit: &CompilationUnit,
+        block: &ModuleBlock,
+        is_program: bool,
+    ) -> Option<ProcId> {
         for &did in &block.decls {
             if let DeclKind::Proc(pd) = &unit.decl(did).kind {
                 self.check_proc_body(unit, pd);
@@ -1252,6 +1428,7 @@ impl Sema {
             let main_id = self.alloc_proc(TypedProc {
                 id: ProcId(0),
                 name: String::from("main"),
+                source_name: None,
                 params: Vec::new(),
                 return_type: Some(self.types.ty_integer),
                 locals: Vec::new(),
@@ -1321,6 +1498,7 @@ impl Sema {
         let pid = self.alloc_proc(TypedProc {
             id: ProcId(0),
             name,
+            source_name: None,
             params: Vec::new(),
             return_type: None,
             locals: Vec::new(),
@@ -1378,14 +1556,13 @@ impl Sema {
         self.process_imports(&lm.imports, Some(&enclosing_visible));
         let saved_prio = self.current_module_priority;
         self.current_module_priority = self.eval_module_priority(unit, lm.priority);
-        self.check_module_block(unit, &lm.block, None, false);
+        self.check_module_block(unit, &lm.block, false);
         self.current_module_priority = saved_prio;
         let local_scope = self.pop_scope();
         self.prefix_stack.pop();
         self.scopes = saved_scopes;
 
         if let Some(exp) = &lm.export {
-            let mid = self.alloc_module(lm.name.name.clone());
             let mut items = BTreeMap::new();
             for n in &exp.names {
                 if let Some(sym) = local_scope.get(&n.name) {
@@ -1399,10 +1576,9 @@ impl Sema {
                                 self.types.get(resolved).kind.clone()
                             {
                                 for (idx, v) in variants.into_iter().enumerate() {
-                                    let vsym = local_scope.get(&v).cloned().unwrap_or(Sym::Const {
-                                        val: ConstVal::Int(idx as i128),
-                                        ty: resolved,
-                                    });
+                                    let vsym = local_scope.get(&v).cloned().unwrap_or(
+                                        Sym::constant(ConstVal::Int(idx as i128), resolved),
+                                    );
                                     if let Some(top) = self.scopes.last_mut() {
                                         top.entry(v).or_insert(vsym);
                                     }
@@ -1421,7 +1597,14 @@ impl Sema {
                     );
                 }
             }
-            self.modules[mid].items = items;
+            // Only the enclosing scope can name this module. Registering it
+            // globally would make it importable in unrelated procedures.
+            let mid = self.modules.len();
+            self.modules.push(ModuleExports {
+                name: lm.name.name.clone(),
+                items,
+                ..ModuleExports::default()
+            });
             if exp.qualified {
                 self.define(lm.name.name.clone(), Sym::Module(mid), lm.name.span);
             } else if let Some(top) = self.scopes.last_mut() {
@@ -1594,204 +1777,6 @@ impl Sema {
             line,
             span,
         }
-    }
-}
-
-fn collect_direct_callees_stmts(stmts: &[TypedStmt], out: &mut Vec<ProcId>) {
-    for s in stmts {
-        match &s.kind {
-            TypedStmtKind::Assign { target, value } => {
-                collect_direct_callees_lval(target, out);
-                collect_direct_callees_expr(value, out);
-            }
-            TypedStmtKind::Call { callee, args, .. } => {
-                collect_callee(callee, out);
-                collect_args(args, out);
-            }
-            TypedStmtKind::If {
-                cond,
-                then_body,
-                elsifs,
-                else_body,
-            } => {
-                collect_direct_callees_expr(cond, out);
-                collect_direct_callees_stmts(then_body, out);
-                for (c, b) in elsifs {
-                    collect_direct_callees_expr(c, out);
-                    collect_direct_callees_stmts(b, out);
-                }
-                if let Some(eb) = else_body {
-                    collect_direct_callees_stmts(eb, out);
-                }
-            }
-            TypedStmtKind::Case {
-                expr,
-                branches,
-                else_body,
-            } => {
-                collect_direct_callees_expr(expr, out);
-                for br in branches {
-                    collect_direct_callees_stmts(&br.body, out);
-                }
-                if let Some(eb) = else_body {
-                    collect_direct_callees_stmts(eb, out);
-                }
-            }
-            TypedStmtKind::While { cond, body } => {
-                collect_direct_callees_expr(cond, out);
-                collect_direct_callees_stmts(body, out);
-            }
-            TypedStmtKind::Repeat { body, until } => {
-                collect_direct_callees_stmts(body, out);
-                collect_direct_callees_expr(until, out);
-            }
-            TypedStmtKind::Loop { body } => collect_direct_callees_stmts(body, out),
-            TypedStmtKind::For {
-                var,
-                start,
-                end,
-                body,
-                ..
-            } => {
-                collect_direct_callees_lval(var, out);
-                collect_direct_callees_expr(start, out);
-                collect_direct_callees_expr(end, out);
-                collect_direct_callees_stmts(body, out);
-            }
-            TypedStmtKind::With { target, body, .. } => {
-                collect_direct_callees_lval(target, out);
-                collect_direct_callees_stmts(body, out);
-            }
-            TypedStmtKind::Return(Some(e)) | TypedStmtKind::Halt(Some(e)) => {
-                collect_direct_callees_expr(e, out);
-            }
-            TypedStmtKind::Inc { target, amount } | TypedStmtKind::Dec { target, amount } => {
-                collect_direct_callees_lval(target, out);
-                if let Some(a) = amount {
-                    collect_direct_callees_expr(a, out);
-                }
-            }
-            TypedStmtKind::Incl { target, elem, .. } | TypedStmtKind::Excl { target, elem, .. } => {
-                collect_direct_callees_lval(target, out);
-                collect_direct_callees_expr(elem, out);
-            }
-            TypedStmtKind::MemFill { addr, val, len } => {
-                collect_direct_callees_expr(addr, out);
-                collect_direct_callees_expr(val, out);
-                collect_direct_callees_expr(len, out);
-            }
-            TypedStmtKind::Seq(stmts) => {
-                collect_direct_callees_stmts(stmts, out);
-            }
-            TypedStmtKind::Asm { args, .. } => {
-                for a in args {
-                    match a {
-                        TypedAsmArg::Address(lv) => collect_direct_callees_lval(lv, out),
-                        TypedAsmArg::Value(e) => collect_direct_callees_expr(e, out),
-                    }
-                }
-            }
-            TypedStmtKind::Exit
-            | TypedStmtKind::Retry
-            | TypedStmtKind::Return(None)
-            | TypedStmtKind::Halt(None) => {}
-        }
-    }
-}
-
-fn collect_callee(callee: &Callee, out: &mut Vec<ProcId>) {
-    match callee {
-        Callee::Direct { proc, .. } => out.push(*proc),
-        Callee::Indirect(e) => collect_direct_callees_expr(e, out),
-        Callee::Extern(_) | Callee::Foreign { .. } => {}
-    }
-}
-
-fn collect_args(args: &[TypedArg], out: &mut Vec<ProcId>) {
-    for a in args {
-        match a {
-            TypedArg::Value(e) => collect_direct_callees_expr(e, out),
-            TypedArg::Var(lv) => collect_direct_callees_lval(lv, out),
-            TypedArg::OpenArray { source, .. } => match source {
-                OpenArraySource::LValue(lv) | OpenArraySource::OpenParam(lv) => {
-                    collect_direct_callees_lval(lv, out);
-                }
-                OpenArraySource::TempExpr(e) => collect_direct_callees_expr(e, out),
-                OpenArraySource::StringLit(_) => {}
-            },
-        }
-    }
-}
-
-fn collect_direct_callees_lval(lv: &TypedLValue, out: &mut Vec<ProcId>) {
-    match &lv.kind {
-        TypedLValueKind::Field { base, .. } => collect_direct_callees_lval(base, out),
-        TypedLValueKind::Index { base, index, .. }
-        | TypedLValueKind::OpenIndex { base, index, .. } => {
-            collect_direct_callees_lval(base, out);
-            collect_direct_callees_expr(index, out);
-        }
-        TypedLValueKind::Deref(e) => collect_direct_callees_expr(e, out),
-        _ => {}
-    }
-}
-
-fn collect_direct_callees_expr(e: &TypedExpr, out: &mut Vec<ProcId>) {
-    match &e.kind {
-        TypedExprKind::Load(lv) | TypedExprKind::AddrOf(lv) => collect_direct_callees_lval(lv, out),
-        TypedExprKind::Call { callee, args } => {
-            collect_callee(callee, out);
-            collect_args(args, out);
-        }
-        TypedExprKind::Unary { operand, .. }
-        | TypedExprKind::Convert { expr: operand, .. }
-        | TypedExprKind::BitCast { expr: operand, .. }
-        | TypedExprKind::ComplexRe(operand)
-        | TypedExprKind::ComplexIm(operand)
-        | TypedExprKind::Abs(operand)
-        | TypedExprKind::Cap(operand)
-        | TypedExprKind::Odd(operand) => collect_direct_callees_expr(operand, out),
-        TypedExprKind::ComplexCtor { re, im } => {
-            collect_direct_callees_expr(re, out);
-            collect_direct_callees_expr(im, out);
-        }
-        TypedExprKind::SetShift { set, shift, .. } => {
-            collect_direct_callees_expr(set, out);
-            collect_direct_callees_expr(shift, out);
-        }
-        TypedExprKind::Binary { lhs, rhs, .. } => {
-            collect_direct_callees_expr(lhs, out);
-            collect_direct_callees_expr(rhs, out);
-        }
-        TypedExprKind::SetCtor { elements, .. } => {
-            for el in elements {
-                match el {
-                    TypedSetElem::Single(x) => collect_direct_callees_expr(x, out),
-                    TypedSetElem::Range(a, b) => {
-                        collect_direct_callees_expr(a, out);
-                        collect_direct_callees_expr(b, out);
-                    }
-                }
-            }
-        }
-        TypedExprKind::RecordCtor { fields } => {
-            for (_, _, v) in fields {
-                collect_direct_callees_expr(v, out);
-            }
-        }
-        TypedExprKind::ArrayCtor { elements, .. } => {
-            for (v, _) in elements {
-                collect_direct_callees_expr(v, out);
-            }
-        }
-        TypedExprKind::Length { source, .. } => match source {
-            OpenArraySource::LValue(lv) | OpenArraySource::OpenParam(lv) => {
-                collect_direct_callees_lval(lv, out);
-            }
-            OpenArraySource::TempExpr(e) => collect_direct_callees_expr(e, out),
-            OpenArraySource::StringLit(_) => {}
-        },
-        _ => {}
     }
 }
 

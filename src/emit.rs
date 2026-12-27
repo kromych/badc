@@ -60,6 +60,8 @@ pub fn emit_native_reporting(
         options,
         shared_lib_name,
         #[cfg(all(feature = "linker", feature = "target-wasm"))]
-        &crate::runtime::BundledRuntime,
+        Some(&crate::runtime::BundledRuntime),
+        #[cfg(not(all(feature = "linker", feature = "target-wasm")))]
+        None,
     )
 }

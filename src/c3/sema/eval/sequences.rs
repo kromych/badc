@@ -12,7 +12,7 @@ impl Analyzer {
         rhs: &Expr,
     ) -> Option<(TypeId, ConstVal)> {
         if is_reflect_call_ast(rhs) {
-            let (lty, _) = self.eval_ct_concat_operand(lhs)?;
+            let (lty, _) = self.eval_const_typed(lhs)?;
             let elem = self
                 .types
                 .slice_elem(lty)
@@ -28,7 +28,7 @@ impl Analyzer {
             return None;
         }
         if is_reflect_call_ast(lhs) {
-            let (rty, _) = self.eval_ct_concat_operand(rhs)?;
+            let (rty, _) = self.eval_const_typed(rhs)?;
             let elem = self
                 .types
                 .slice_elem(rty)
@@ -43,43 +43,18 @@ impl Analyzer {
             );
             return None;
         }
-        let (lty, lv) = self.eval_ct_concat_operand(lhs)?;
-        let (rty, rv) = self.eval_ct_concat_operand(rhs)?;
-        self.eval_const_ct_concat_vals(lty, lv, rty, rv)
-    }
-
-    fn eval_ct_concat_operand(&mut self, expr: &Expr) -> Option<(TypeId, ConstVal)> {
-        if let ExprKind::TypedInit { ty, elems } = &expr.kind {
-            let target = self.resolve_type(ty);
-            let ut = self.types.unwrap_distinct(target);
-            if let TypeKind::Array { elem, len } = self.types.get(ut).kind
-                && elems
-                    .iter()
-                    .all(|el| el.designator.is_none() && !el.is_splat)
-                && (elems.len() as u64) <= len
-            {
-                let mut items = Vec::with_capacity(len as usize);
-                let mut ok = true;
-                for el in elems {
-                    if let Some(cv) = self
-                        .eval_const_for_type(&el.value, elem)
-                        .or_else(|| self.eval_const_expr(&el.value))
-                    {
-                        items.push(cv);
-                    } else {
-                        ok = false;
-                        break;
-                    }
-                }
-                if ok {
-                    while (items.len() as u64) < len {
-                        items.push(ConstVal::Int(0));
-                    }
-                    return Some((target, ConstVal::List(items)));
-                }
-            }
+        let (lty, lv) = self.eval_const_typed(lhs)?;
+        let (rty, rv) = self.eval_const_typed(rhs)?;
+        // A byte literal appended to an untyped list is one value.
+        // An explicitly typed array, on the other hand, is a sequence.
+        if lty == TypeId::CT_UNTYPED_LIST
+            && matches!(rhs.kind, ExprKind::BytesLit(_))
+            && let ConstVal::List(mut items) = lv
+        {
+            items.push(self.list_item(rty, rv));
+            return Some((lty, ConstVal::List(items)));
         }
-        self.eval_const_typed(expr)
+        self.eval_const_ct_concat_vals((lhs, lty, lv), (rhs, rty, rv))
     }
 
     pub(crate) fn unpack_ct_seq(
@@ -127,21 +102,50 @@ impl Analyzer {
 
     fn const_val_to_byte(v: &ConstVal) -> Option<u8> {
         match v {
+            ConstVal::ListItem { value, .. } => Self::const_val_to_byte(value),
             ConstVal::Int(n) => Some(*n as u8),
             ConstVal::Uint(n) => Some(*n as u8),
             _ => None,
         }
     }
 
+    /// Appending to a typed array has the same conversion and range
+    /// checks as initializing one of its elements.
+    fn concat_element(
+        &mut self,
+        expr: &Expr,
+        from: TypeId,
+        value: ConstVal,
+        elem: TypeId,
+    ) -> Option<ConstVal> {
+        if from == elem {
+            return Some(value);
+        }
+        let before = self.errors.len();
+        let source = self.materialize_const_val(value, Some(from), None, expr.span);
+        let converted = self.coerce_expr(source, elem);
+        if self.errors.len() != before {
+            return None;
+        }
+        self.fold_init_or_object(converted)
+    }
+
     pub(super) fn eval_const_ct_concat_vals(
         &mut self,
-        lty: TypeId,
-        lv: ConstVal,
-        rty: TypeId,
-        rv: ConstVal,
+        (lhs, lty, lv): (&Expr, TypeId, ConstVal),
+        (rhs, rty, rv): (&Expr, TypeId, ConstVal),
     ) -> Option<(TypeId, ConstVal)> {
         let lu = self.types.unwrap_distinct(lty);
         let ru = self.types.unwrap_distinct(rty);
+        // Packed bytes can represent any aggregate. Only char data
+        // can be appended directly to a string or byte literal.
+        if (matches!(lv, ConstVal::String(_)) || matches!(lhs.kind, ExprKind::BytesLit(_)))
+            && matches!(rv, ConstVal::Bytes(_))
+            && self.elem_of(rty) != Some(TypeId::CHAR)
+        {
+            self.err(rhs.span, "Expected a char array for byte concatenation.");
+            return None;
+        }
         // 1. String concatenation (`"hello" +++ " world"`, `"foo" +++ '!'`, `(ZString)"foo" +++ '\0'`).
         let lu_is_char_ptr =
             matches!(self.types.get(lu).kind, TypeKind::Ptr(e) if e == TypeId::CHAR);
@@ -181,40 +185,8 @@ impl Analyzer {
             b.insert(0, c);
             return Some((TypeId::STRING, ConstVal::String(b)));
         }
-        // 2. Raw byte-array concatenation (`x'403322' +++ "baz"`, `x'40334a' +++ 55`, `$bytes +++ $char_slice`).
-        let lhs_is_byte_arr = matches!(
-            (&lv, &self.types.get(lu).kind),
-            (ConstVal::Bytes(_), TypeKind::Array { elem, .. }) if *elem == TypeId::CHAR
-        );
-        if lhs_is_byte_arr && let ConstVal::Bytes(mut a) = lv.clone() {
-            match &rv {
-                ConstVal::String(b) | ConstVal::Bytes(b) => {
-                    a.extend_from_slice(b);
-                    let arr_ty = self.types.make_array(TypeId::CHAR, a.len() as u64);
-                    return Some((arr_ty, ConstVal::Bytes(a)));
-                }
-                ConstVal::Int(c) => {
-                    a.push(*c as u8);
-                    let arr_ty = self.types.make_array(TypeId::CHAR, a.len() as u64);
-                    return Some((arr_ty, ConstVal::Bytes(a)));
-                }
-                ConstVal::Uint(c) => {
-                    a.push(*c as u8);
-                    let arr_ty = self.types.make_array(TypeId::CHAR, a.len() as u64);
-                    return Some((arr_ty, ConstVal::Bytes(a)));
-                }
-                ConstVal::List(items) => {
-                    let bytes: Option<Vec<u8>> =
-                        items.iter().map(Self::const_val_to_byte).collect();
-                    if let Some(bs) = bytes {
-                        a.extend_from_slice(&bs);
-                        let arr_ty = self.types.make_array(TypeId::CHAR, a.len() as u64);
-                        return Some((arr_ty, ConstVal::Bytes(a)));
-                    }
-                }
-                _ => {}
-            }
-        }
+        // 2. A char array can take the bytes of a string directly.
+        // Other arrays use the ordinary sequence and element rules.
         // `(char[2]){1, 2} +++ "foo"` -> `char[5]`.
         if matches!(self.types.get(lu).kind, TypeKind::Array { elem, .. } if elem == TypeId::CHAR)
             && ru == TypeId::STRING
@@ -241,7 +213,7 @@ impl Analyzer {
                         && !matches!(rv, ConstVal::List(_))
                         && self.can_implicitly_convert(rty, le)) =>
             {
-                let conv = self.cast_const_val(rv, le).unwrap_or(ConstVal::Int(0));
+                let conv = self.concat_element(rhs, rty, rv, le)?;
                 li.push(conv);
                 (Some(le), li, self.types.is_slice(lu))
             }
@@ -251,7 +223,7 @@ impl Analyzer {
                         && !matches!(lv, ConstVal::List(_))
                         && self.can_implicitly_convert(lty, re)) =>
             {
-                let conv = self.cast_const_val(lv, re).unwrap_or(ConstVal::Int(0));
+                let conv = self.concat_element(lhs, lty, lv, re)?;
                 ri.insert(0, conv);
                 (Some(re), ri, self.types.is_slice(ru))
             }
@@ -306,21 +278,21 @@ impl Analyzer {
                 }
             }
             (Some((Some(te), mut li)), None) => {
-                let item = self.cast_const_val(rv.clone(), te).unwrap_or(rv);
+                let item = self.concat_element(rhs, rty, rv, te)?;
                 li.push(item);
                 (Some(te), li, self.types.is_slice(lu))
             }
             (None, Some((Some(te), mut ri))) => {
-                let item = self.cast_const_val(lv.clone(), te).unwrap_or(lv);
+                let item = self.concat_element(lhs, lty, lv, te)?;
                 ri.insert(0, item);
                 (Some(te), ri, self.types.is_slice(ru))
             }
             (Some((None, mut li)), None) => {
-                li.push(rv);
+                li.push(self.list_item(rty, rv));
                 (None, li, false)
             }
             (None, Some((None, mut ri))) => {
-                ri.insert(0, lv);
+                ri.insert(0, self.list_item(lty, lv));
                 (None, ri, false)
             }
             _ => return None,
@@ -349,7 +321,7 @@ impl Analyzer {
             }
             return Some((arr_ty, ConstVal::List(out_items)));
         }
-        Some((TypeId::VOID_PTR, ConstVal::List(out_items)))
+        Some((TypeId::CT_UNTYPED_LIST, ConstVal::List(out_items)))
     }
 }
 

@@ -186,16 +186,17 @@ pub fn compile_units_with_mods(
     units: &[SourceUnit],
     opts: &CompileOptions,
 ) -> Result<(Program, Vec<ModuleInterface>), Vec<FortranError>> {
-    let (hir, emitted_mods) = analyze_units(units, opts.sema_options())?;
-    let prog = lower_to_program(
-        &hir,
+    let analysis = sema::analyze_for_lowering(units, opts.sema_options())?;
+    let prog = irgen::lower_with_frame_model(
+        &analysis.hir,
         opts.target,
         LowerOptions {
             debug_sources: opts.debug_sources.clone(),
             primary_source_idx: opts.primary_source_idx,
         },
+        analysis.movable_slots,
     );
-    Ok((prog, emitted_mods))
+    Ok((prog, analysis.modules))
 }
 
 /// Compile multiple parsed Fortran source units into a [`Program`].

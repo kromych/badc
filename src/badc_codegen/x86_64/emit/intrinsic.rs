@@ -914,7 +914,8 @@ pub(super) fn emit_intrinsic(
             Ok(())
         }
         I::ReturnAddress => emit_return_address(code, args, dst, alloc, frame),
-        I::FunctionPrefix => emit_function_prefix(code, args, dst, alloc, frame),
+        I::FunctionPrefix => emit_function_prefix(code, args, dst, alloc, frame, -8),
+        I::FunctionBounds => emit_function_prefix(code, args, dst, alloc, frame, -16),
         I::Clz
         | I::Ctz
         | I::Popcount
@@ -967,7 +968,8 @@ pub(super) fn intrinsic_keeps_frame(
         | I::SveSt1H
         | I::SveSt1W
         | I::SveSt1D
-        | I::FunctionPrefix => false,
+        | I::FunctionPrefix
+        | I::FunctionBounds => false,
         I::VaStart
         | I::FrameAddress
         | I::ReturnAddress
@@ -1413,6 +1415,7 @@ fn emit_function_prefix(
     dst: Place,
     alloc: &Allocation,
     frame: Frame,
+    disp: i32,
 ) -> Emit {
     let (Some(rd), [target]) = (int_or_spill_dst(code, dst), args) else {
         return fail("FunctionPrefix: expected an int destination and 1 arg");
@@ -1420,7 +1423,7 @@ fn emit_function_prefix(
     let Some(r) = int_operand_into_rd(code, place_of(alloc, *target), rd, frame) else {
         return fail("FunctionPrefix: target not int reg / spill");
     };
-    emit_mov_r_mem(code, rd, r, -8);
+    emit_mov_r_mem(code, rd, r, disp);
     spill_dst_to_slot(code, dst, rd, frame);
     Ok(())
 }
@@ -1888,7 +1891,8 @@ pub(super) fn emit_atomic_rmw(
             Op::Sub => Mnem::Sub,
             Op::And => Mnem::And,
             Op::Or => Mnem::Or,
-            _ => Mnem::Xor,
+            Op::Xor => Mnem::Xor,
+            _ => return fail("AtomicRmw: expected a locked arithmetic operation"),
         };
         if alloc
             .folded
@@ -1937,6 +1941,9 @@ pub(super) fn emit_atomic_rmw(
         Op::And => Mnem::And,
         Op::Or => Mnem::Or,
         Op::Xor => Mnem::Xor,
+        Op::Smax | Op::Smin | Op::Umax | Op::Umin => {
+            return fail("AtomicRmw: extrema require a compare-exchange retry");
+        }
     };
     let Some(x) = materialize_int(code, place_of(alloc, value), S0, frame) else {
         return fail("AtomicRmw: operand not int reg / spill");

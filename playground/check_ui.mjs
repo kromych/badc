@@ -6,12 +6,13 @@
 // page's installability, the WebGL2 renderer's glyph atlas, the graphics
 // frame clock and waits under both engines, the color-scheme menu, clearing
 // the saved data, the links that name a bundled example, saved projects the
-// page cannot open, an example too large to save, and what an example's
+// page cannot open, edits to a large example, and what an example's
 // downloaded data leaves to the next one.
-//   node playground/check_ui.mjs [--shots DIR]
+//   node playground/check_ui.mjs [--shots DIR] [--example-projects]
 // Needs Node 22 or later (WebSocket), site/badc_playground.wasm (build.py),
 // and a browser: $CHROME, or one found in the usual places.
 import assert from "node:assert/strict";
+import "./check_projects.mjs";
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -475,6 +476,7 @@ async function run(cdp, origin) {
   await cdp.send("Page.enable");
   await cdp.send("Runtime.enable");
   await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: PAGE_HOOK });
+  if (process.argv.includes("--example-projects")) return exampleProjects(cdp, origin);
   await cdp.send("Page.navigate", { url: `${origin}/` });
   await cdp.waitFor(`document.getElementById("version-badge")?.classList.contains("badge-ok")`, "the module to load", 60000);
   await cdp.waitFor(`!document.getElementById("debug-btn").disabled`, "the first run to end");
@@ -1821,17 +1823,22 @@ async function run(cdp, origin) {
     scale: document.getElementById("set-ui-scale").value,
     projects: [...document.getElementById("project-select").options].map((o) => o.textContent),
   }))()`);
-  assert.deepEqual(fresh.settings, { theme: "system", uiScale: "1", editorFont: "system", editorFontSize: "13", runTimeoutSec: 20, runEngine: "auto" });
+  assert.deepEqual(fresh.settings, { theme: "system", uiScale: "1", editorFont: "system", editorFontSize: "13", runTimeoutSec: 20, runEngine: "auto", debugEngine: "interp" });
   assert.deepEqual([fresh.theme, fresh.scale, fresh.projects.length], ["system", "1", 1]);
   const prefixed = [...Object.keys(stored.local), ...Object.keys(stored.session)].filter((k) => k.startsWith("badc_playground_"));
   cdp.ok(`20. clear saved data: listed; Cancel and Escape keep; ${prefixed.length} keys deleted, 2 others kept; defaults: ok`);
 
   await exampleLinks(cdp, origin);
   await unopenedProjects(cdp, origin);
+  await exampleProjects(cdp, origin);
+}
+
+async function exampleProjects(cdp, origin) {
   await largeExample(cdp, origin);
   await exampleData(cdp, origin);
   await afterExampleData(cdp, origin);
   await manyFiles(cdp, origin);
+  await buildDownloads(cdp, origin);
 }
 
 // The page with these examples beside the bundled ones, opened at `hash`.
@@ -1847,9 +1854,8 @@ const pickExample = async (cdp, id) => {
   await cdp.eval(`document.querySelector('.example-item-row[data-example-id="${id}"]').click()`);
 };
 
-// 23. An example past the size of a saved project opens as a preview and
-// runs; an edit is not saved and has no link, the unchanged example keeps
-// its own; an example that can be saved takes its place as a project.
+// 23. An edited large example survives a reload. Its link carries the edits
+// and waits for Run. Reset restores the original files and link.
 async function largeExample(cdp, origin) {
   const pad = `/* ${"x".repeat(MAX_SAVED_BYTES * 0.6)} */\n`;
   const files = [
@@ -1866,8 +1872,8 @@ async function largeExample(cdp, origin) {
   const ran = (out) => cdp.waitFor(`document.getElementById("stdout-pre").textContent.includes(${q(out)})`, `the output ${out}`);
   const share = async () => {
     await cdp.eval(`document.getElementById("share-btn").click()`);
-    await cdp.waitFor(`!document.getElementById("share-bar").classList.contains("hidden") || document.getElementById("editor-notice").textContent.startsWith("Cannot share")`, "the share's answer");
-    return cdp.eval(`document.getElementById("share-bar").classList.contains("hidden") ? document.getElementById("editor-notice").textContent : location.hash`);
+    await cdp.waitFor(`!document.getElementById("share-bar").classList.contains("hidden")`, "the share link");
+    return cdp.eval("location.hash");
   };
   const ready = `document.getElementById("run-btn")?.disabled === false`;
   await openWithExamples(cdp, origin, [example("large", "examples/large-c.json"), example("lost", "examples/lost-c.json")]);
@@ -1883,33 +1889,60 @@ async function largeExample(cdp, origin) {
   assert.equal(await cdp.eval("location.hash"), "#ex=large");
   assert.equal(await cdp.eval(`document.getElementById("project-select").value`), "__shared__");
   assert.equal(await text("size-meter"), `${bytes} / ${MAX_PROJECT_BYTES} B`);
-  assert.match(await text("editor-notice"), /edits are not saved$/);
+  assert.match(await text("editor-notice"), /Editing saves a new project$/);
   await cdp.shot("large-example");
   assert.equal(await share(), "#ex=large");
-  assert.equal(await cdp.eval(`document.getElementById("share-save-project-btn").classList.contains("hidden")`), true);
+  assert.equal(await cdp.eval(`document.getElementById("share-save-project-btn").classList.contains("hidden")`), false);
+  assert.deepEqual(await saved(), before, "opening the preview keeps the current project");
 
   await loadProgram(cdp, files[0].content.replace("large", "edited"));
   await cdp.eval(`document.getElementById("run-btn").click()`);
   await ran("edited 42");
   assert.equal(await cdp.eval("location.hash"), "");
-  assert.equal(await share(), "Cannot share: a link carries at most 256 KiB in 32 files");
-  await loadProgram(cdp, files[0].content);
+  const reload = async () => {
+    await cdp.eval("window.__left = true");
+    await cdp.send("Page.reload");
+    await cdp.waitFor(`!window.__left && ${ready}`, "the page after a reload", 60000);
+  };
+  await reload();
+  await ran("edited 42");
+  assert.match(await cdp.eval(`document.getElementById("project-select").selectedOptions[0].textContent`), /^large/);
+  const record = await cdp.eval(`JSON.parse(localStorage.getItem("badc_playground_projects_v4")).projects[0]`);
+  assert.equal(record.example.id, "large");
+  assert.deepEqual(record.example.entries.slice(1), [1, 2]);
+  const edited = await share();
+  assert.match(edited, /^#v1[zu]=/);
+  assert.ok(edited.length < 1000);
+  await reload();
+  assert.equal(await cdp.eval(`document.getElementById("shared-run-gate").checkVisibility()`), true);
+  assert.equal(await text("stdout-pre"), "");
+  await cdp.eval(`document.getElementById("shared-run-btn").click()`);
+  await ran("edited 42");
+  await cdp.eval(`(() => {
+    const select = document.getElementById("project-select");
+    select.value = ${q(record.id)};
+    select.dispatchEvent(new Event("change"));
+  })()`);
+  await cdp.waitFor(`document.getElementById("reset-example-btn") && ${ready}`, "the saved project");
+  await cdp.eval(`window.confirm = () => false; document.getElementById("reset-example-btn").click()`);
+  assert.match(await cdp.eval(`document.getElementById("code-editor").value`), /edited/);
+  await cdp.eval(`window.confirm = () => true; document.getElementById("reset-example-btn").click()`);
+  assert.equal(await cdp.eval(`document.getElementById("code-editor").value`), files[0].content);
   assert.equal(await share(), "#ex=large");
-  await cdp.eval("window.dispatchEvent(new Event('pagehide'))");
-  assert.deepEqual(await saved(), before, "the preview is not saved");
-
-  await cdp.eval("window.__left = true");
-  await cdp.send("Page.reload");
-  await cdp.waitFor(`!window.__left && ${ready}`, "the link opened by a reload", 60000);
+  await reload();
   await ran("large 42");
   await pick("hello-fib");
   await ran("fib(10) = 55");
   const active = await cdp.eval(`document.getElementById("project-select").selectedOptions[0].textContent`);
   assert.ok(!active.includes("large") && !active.includes("unsaved"), active);
   await cdp.waitFor(`localStorage.getItem("badc_playground_projects_v4").includes("fib(")`, "the project saved");
-  assert.deepEqual((await saved()).slice(1), before, "the example is a project of its own");
+  assert.deepEqual((await saved()).slice(2), before, "the previous projects are still there");
+  overlay.set("/examples/large-c.json", JSON.stringify(files.slice(0, 2)));
+  await reload();
+  assert.match(await text("unopened-status"), /different version/);
+  assert.ok(await cdp.eval(`localStorage.getItem("badc_playground_projects_v4").includes(${q(record.id)})`));
   overlay.clear();
-  cdp.ok("23. an example past the size of a saved project: missing, runs, edits, link, reload, replaced: ok");
+  cdp.ok("23. large example edits, reload, share, reset and changed version: ok");
 }
 
 // 24. The data an example names is downloaded on its first run, before the
@@ -2022,15 +2055,36 @@ int main(void) {
   assert.equal(fetched, 1, "the second visit fetches nothing");
 
   await click("debug-btn");
-  await cdp.waitFor(`document.getElementById("run-error").textContent === "Not implemented for this program just yet. Check back later!"`, "the debugger's refusal");
+  await cdp.waitFor(`document.getElementById("run-error").textContent === "This project needs downloaded files. In Settings, choose As WebAssembly under Debug programs."`, "the debugger's refusal");
   assert.deepEqual(await bar(), links, "beside the refusal");
   await cdp.shot("data-debugger");
   await click("run-btn");
   await ends("exit 0", "the run after the refusal");
+  const debugEngine = (engine) => cdp.eval(`(() => {
+    const select = document.getElementById("set-debug-engine");
+    select.value = ${q(engine)};
+    select.dispatchEvent(new Event("change"));
+  })()`);
+  await debugEngine("wasm");
+  await click("debug-btn");
+  await cdp.waitFor(pausedAt(3), "WebAssembly debugger at the call to fopen");
+  await click("dbg-continue-btn");
+  await cdp.waitFor(`${pill} === "exit 0"`, "the data-backed debug run");
+  assert.equal(await cdp.eval('document.getElementById("dbg-stdout-pre").textContent'), `data run ${raw[7]}\n`);
+  assert.equal(fetched, 1, "WebAssembly debugging uses the same cached data");
+  await debugEngine("interp");
+  await cdp.eval(`document.querySelector('.tab[data-mode="run"]').click()`);
+  await ends("exit 0", "the run after WebAssembly debugging");
   await loadProgram(cdp, source.replace("data run", "edited"));
   await click("share-btn");
-  await cdp.waitFor(`document.getElementById("editor-notice").textContent.startsWith("Cannot share: a link to changed source")`, "the share refused");
-  assert.deepEqual(await bar(), links, "beside changed source");
+  const edited = await cdp.waitFor(`location.hash.startsWith("#v1") && location.hash`, "the link to the edited example");
+  assert.deepEqual((await bar()).urls, links.urls, "beside changed source");
+  await openWithExamples(cdp, origin, [example], edited);
+  assert.deepEqual(await bar(), links);
+  assert.equal(await cdp.eval(`document.getElementById("shared-run-gate").checkVisibility()`), true);
+  await click("shared-run-btn");
+  await ends("exit 0", "the edited example with data");
+  assert.equal(await cdp.eval(`document.getElementById("stdout-pre").textContent`), `edited ${raw[7]}\n`);
   await pickExample(cdp, "hello-fib");
   await cdp.waitFor(`document.getElementById("stdout-pre").textContent.includes("fib(10) = 55")`, "another example");
   assert.equal(await bar(), null);
@@ -2052,7 +2106,7 @@ int main(void) {
   assert.equal(fetched, 1, "nothing is fetched for a run that cannot start");
   await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
   overlay.clear();
-  cdp.ok("24. an example's links and data: missing, wrong, stopped, kept for later runs and visits, cleared; the debugger and a browser without suspension say why they cannot run it: ok");
+  cdp.ok("24. example data is verified, reused for WebAssembly debugging and cleared. The interpreter and a browser without suspension explain the limitation: ok");
 }
 
 // 26. An example, a link, and a saved project opened after an example with
@@ -2085,7 +2139,7 @@ int main(void) { /* reads data */
   const pill = `document.getElementById("status-pill").textContent`;
   const refused = `["run-error", "dbg-error"].some((id) => {
     const banner = document.getElementById(id);
-    return !banner.classList.contains("hidden") && banner.textContent === "Not implemented for this program just yet. Check back later!";
+    return !banner.classList.contains("hidden") && banner.textContent === "This project needs downloaded files. In Settings, choose As WebAssembly under Debug programs.";
   })`;
   const question = `document.getElementById("dbg-confirm-dialog").open`;
   const click = (id) => cdp.eval(`document.getElementById("${id}").click()`);
@@ -2270,6 +2324,79 @@ async function manyFiles(cdp, origin) {
   await cdp.waitFor(`document.getElementById("status-pill").textContent === "exit 0"`, "the edited program's run", 60000);
   overlay.clear();
   cdp.ok(`25. an example of 401 files: runs, tabs and buttons in view, arrow keys, ${ms.toFixed(1)} ms for a key without new tabs: ok`);
+}
+
+// The ZIP pairs the original input hashes and options with the downloaded
+// bytes, even when the editor changes before the worker answers.
+async function buildDownloads(cdp, origin) {
+  await openWithExamples(cdp, origin, [], "#ex=hello-fib");
+  await cdp.waitFor(`document.getElementById("run-btn")?.disabled === false`, "the initial run");
+  const source = "int main(void) { return 7; }\n";
+  await loadProgram(cdp, source);
+  const flags = `-O '-DTEXT="two words"' -- private`;
+  await cdp.eval(`(() => {
+    const field = document.getElementById("flags-input");
+    field.value = ${q(flags)};
+    field.dispatchEvent(new Event("input"));
+    document.getElementById("run-btn").click();
+    field.value = "-O0";
+    field.dispatchEvent(new Event("input"));
+    const create = URL.createObjectURL;
+    URL.createObjectURL = (blob) => { window.__file = blob; return create.call(URL, blob); };
+    HTMLAnchorElement.prototype.click = () => {};
+  })()`);
+  await cdp.waitFor(`document.getElementById("status-pill").textContent === "exit 7"`, "the module to run");
+  const read = async (button) => {
+    await cdp.eval(`window.__file = null; document.getElementById("${button}").click()`);
+    await cdp.waitFor("!!window.__file", button);
+    const data = await cdp.eval(`new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result.split(",")[1]);
+      reader.readAsDataURL(window.__file);
+    })`);
+    return Buffer.from(data, "base64");
+  };
+  const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+  const check = async (button, bytes) => {
+    const zip = await read(button);
+    const entries = new Map();
+    let at = 0;
+    while (zip.readUInt32LE(at) === 0x04034b50) {
+      const n = zip.readUInt32LE(at + 18);
+      const start = at + 30 + zip.readUInt16LE(at + 26);
+      entries.set(zip.toString("utf8", at + 30, start), zip.subarray(start, start + n));
+      at = start + n;
+    }
+    assert.equal(entries.size, 2);
+    const meta = JSON.parse(entries.get("badc-build.json"));
+    assert.deepEqual(entries.get(meta.output.name), bytes);
+    assert.equal(meta.output.sha256, sha256(bytes));
+    assert.equal(meta.output.size, bytes.length);
+    assert.equal(meta.compiler, await cdp.eval(`document.getElementById("version-badge").title`));
+    assert.equal(meta.sources[0].sha256, sha256(source));
+    assert.equal(meta.kind, "exe");
+    return meta;
+  };
+  assert.ok(await cdp.eval(`document.getElementById("wasm-download-btn").checkVisibility()`));
+  const wasm = await read("wasm-download-btn");
+  const run = await check("wasm-zip-btn", wasm);
+  assert.deepEqual(run.imports, WebAssembly.Module.imports(new WebAssembly.Module(wasm)).map((i) => `${i.module}.${i.name}`));
+  assert.deepEqual(run.flags, ["-O", '-DTEXT="two words"']);
+  assert.equal(run.target, "wasm32-wasi");
+  await cdp.eval(`document.querySelector('.tab[data-mode="build"]').click()`);
+  await cdp.waitFor(`document.getElementById("build-card-download").checkVisibility()`, "a native executable");
+  const binary = await read("build-card-download");
+  const native = await check("build-card-zip", binary);
+  assert.deepEqual(native.flags, ["-O0"]);
+  assert.equal(native.target, "linux-x64");
+  assert.equal(native.signing, "off");
+  assert.equal(binary.toString("ascii", 1, 4), "ELF");
+  await cdp.eval(`document.getElementById("flags-input").value = "--interp";
+    document.querySelector('.tab[data-mode="run"]').click()`);
+  await cdp.waitFor(`document.getElementById("run-note").textContent.startsWith("Ran in badc")`, "interpreter fallback");
+  assert.equal(await cdp.eval(`document.getElementById("wasm-download-btn").checkVisibility()`), false);
+  overlay.clear();
+  cdp.ok("27. downloaded WASM module and native binary match their manifests: ok");
 }
 
 // 22. A saved project the page cannot open is named, stays stored as it was
@@ -2467,7 +2594,7 @@ try {
   const cdp = new Cdp(await pageTarget(browser.port));
   await cdp.open();
   await run(cdp, `http://127.0.0.1:${server.address().port}`);
-  console.log("all playground UI checks passed");
+  console.log(process.argv.includes("--example-projects") ? "example project checks passed" : "all playground UI checks passed");
 } catch (error) {
   // Report the original failure even if browser cleanup also fails.
   console.error(error);

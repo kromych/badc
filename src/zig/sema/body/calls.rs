@@ -79,8 +79,12 @@ impl<'a> FnAnalyzer<'a> {
             name_at,
         } = ce.kind.clone()
         {
-            // Check namespace call first (comptime `Type` base).
-            if let Some(cv) = self.try_eval_comptime(base, None)
+            // The same checked base supplies the namespace or method receiver.
+            let recv_hir = self.check_expr(base, None);
+            let recv_ct = self
+                .bound_constant(base)
+                .or_else(|| self.constant_operand(&recv_hir));
+            if let Some(cv) = &recv_ct
                 && cv.ty == TypeId::TYPE
                 && let Some(target_t) = cv.val.as_type()
                 && let Some(tcid) = self.sema.types.container_id_of(target_t)
@@ -90,8 +94,6 @@ impl<'a> FnAnalyzer<'a> {
             }
 
             // Runtime receiver method call: `recv.method(args...)`
-            let recv_ct = self.try_eval_comptime(base, None);
-            let recv_hir = self.check_expr(base, None);
             let recv_struct_ty = match self.sema.types.get(recv_hir.ty) {
                 TypeKind::Pointer(p) if p.size == PtrSize::One => p.child,
                 _ => recv_hir.ty,
@@ -113,12 +115,12 @@ impl<'a> FnAnalyzer<'a> {
             if let Some((id, ty)) = method.as_ref().and_then(DeclBinding::extern_fn) {
                 return self.call_extern_fn(id, ty, Some(recv_hir), arg_exprs, pos);
             }
-            if let Some(h) = self.call_known_fn(callee_expr, arg_exprs, target_ty, pos) {
-                return h;
-            }
-            // Otherwise, `obj.fn_ptr_field(args...)`
-            let field_hir = self.check_field(base, (&name, name_at), None, span);
-            return self.call_indirect(field_hir, arg_exprs, pos);
+            return match self.receiver_field(recv_hir, recv_ct, (&name, name_at), span) {
+                super::access::Place::Fixed(v) => {
+                    self.call_binding(DeclBinding::Comptime(v), arg_exprs, target_ty, pos)
+                }
+                super::access::Place::Runtime(h) => self.call_indirect(h, arg_exprs, pos),
+            };
         }
 
         // 3. Direct identifier call (`foo(args...)`).
@@ -133,12 +135,13 @@ impl<'a> FnAnalyzer<'a> {
         }
 
         // 4. Indirect call through function pointer or comptime-resolved template.
-        if !matches!(ce.kind, ExprKind::Call { .. })
-            && let Some(h) = self.call_known_fn(callee_expr, arg_exprs, target_ty, pos)
-        {
-            return h;
-        }
         let cal = self.check_expr(callee_expr, None);
+        if let Some(cv) = self.known_operand(&cal)
+            && let Some(key) = cv.fn_template(&self.sema.types)
+        {
+            let call = self.call_fn_template(key, None, arg_exprs, target_ty, pos);
+            return Self::after_operand(cal, call);
+        }
         self.call_indirect(cal, arg_exprs, pos)
     }
 
@@ -157,25 +160,6 @@ impl<'a> FnAnalyzer<'a> {
         }
         let callee = self.binding_to_hir(binding, None, pos.span);
         self.call_indirect(callee, arg_exprs, pos)
-    }
-
-    /// A callee that is a comptime-known function body, such as a field of a
-    /// comptime-known struct, is called directly, generic or not.
-    fn call_known_fn(
-        &mut self,
-        callee_expr: ExprId,
-        arg_exprs: &[ExprId],
-        target_ty: Option<TypeId>,
-        pos: CallPos,
-    ) -> Option<HirExpr> {
-        let cv = self.try_eval_comptime(callee_expr, None)?;
-        if let Some(key) = cv.fn_template(&self.sema.types) {
-            return Some(self.call_fn_template(key, None, arg_exprs, target_ty, pos));
-        }
-        match cv.val {
-            ComptimeVal::ExternFn(id) => Some(self.call_extern_fn(id, cv.ty, None, arg_exprs, pos)),
-            _ => None,
-        }
     }
 
     pub(super) fn call_fn_template(
@@ -198,7 +182,8 @@ impl<'a> FnAnalyzer<'a> {
 
         let inline = self.sema.is_inline_fn(key);
         let returns_type = self.sema.is_bare_ident(key.file, proto.ret_ty, "type");
-        if returns_type && !inline && pos.inline != Some(true) {
+        // Methods must include their receiver, which is not in arg_exprs.
+        if returns_type && receiver.is_none() && !inline && pos.inline != Some(true) {
             let mut ct_args = Vec::new();
             for &ae in arg_exprs {
                 let env = self.current_comptime_env();
@@ -240,7 +225,9 @@ impl<'a> FnAnalyzer<'a> {
 
             if pi == 0 && has_recv {
                 let (mut recv, recv_ct) = receiver.clone().unwrap();
-                if p_is_comptime && let Some(cv) = recv_ct {
+                if (p_is_comptime || inline && p_expected == Some(recv.ty))
+                    && let Some(cv) = recv_ct
+                {
                     let coerced = if let Some(et) = p_expected {
                         self.sema.coerce_comptime(self.file, span, cv, et)
                     } else {
@@ -268,7 +255,9 @@ impl<'a> FnAnalyzer<'a> {
                 break;
             };
 
-            if p_is_comptime {
+            // An inlined body can consume a pointer to comptime storage
+            // even when its parameter has an ordinary pointer type.
+            if p_is_comptime || inline && self.comptime_reference(ae) {
                 let env = self.current_comptime_env();
                 let diags = self.sema.reports;
                 let cv = (self.sema)
@@ -292,27 +281,16 @@ impl<'a> FnAnalyzer<'a> {
                 ct_env.insert(pname, coerced.clone());
                 arg_specs.push((coerced.ty, Some(coerced)));
             } else {
-                if inline && let Some(cv) = self.try_eval_comptime(ae, p_expected) {
-                    let coerced = match p_expected {
-                        Some(et) => self.sema.coerce_comptime(self.file, span, cv, et),
-                        None => cv,
-                    };
-                    ct_env.insert(pname, coerced.clone());
-                    arg_specs.push((coerced.ty, Some(coerced)));
-                    continue;
-                }
-                // Check if `anytype` parameter receives a comptime-only value (e.g. a `type` or tuple with comptime fields).
-                if p_expected.is_none()
-                    && let Some(cv) = self.try_eval_comptime(ae, None)
-                    && self.sema.comptime_only(cv.ty)
+                let h = self.check_expr(ae, p_expected);
+                let final_ty = p_expected.unwrap_or(h.ty);
+                let h = self.coerce_hir(h, final_ty);
+                if (inline || p_expected.is_none() && self.sema.comptime_only(final_ty))
+                    && let Some(cv) = self.constant_operand(&h)
                 {
                     ct_env.insert(pname, cv.clone());
                     arg_specs.push((cv.ty, Some(cv)));
                     continue;
                 }
-                let mut h = self.check_expr(ae, p_expected);
-                let final_ty = p_expected.unwrap_or(h.ty);
-                h = self.coerce_value(ae, h, final_ty);
                 ct_env.insert(
                     pname,
                     TypedComptime::new(final_ty, ComptimeVal::RuntimeValue),
@@ -324,16 +302,20 @@ impl<'a> FnAnalyzer<'a> {
 
         // An inline call may have run-time side effects and yield a type.
         if inline && let Some(body) = fdecl.body {
-            return self.inline_call(key, proto, body, &arg_specs, runtime_args, span);
+            return self.inline_call(key, proto, body, &arg_specs, runtime_args, pos);
         }
         let eval_ret_ty =
             self.sema
                 .instance_return_type(key, &const_env(&ct_env), proto.ret_ty, None);
         if eval_ret_ty.is_some_and(|rt| self.sema.comptime_only(rt))
-            && let Some(ct_args) = self.comptime_call_args(&arg_specs, has_recv, arg_exprs)
+            && let Some(ct_args) = self.comptime_call_args(&arg_specs, &runtime_args)
             && let Some(res) = self.sema.call_comptime_fn(key, &ct_args, self.site(span))
         {
-            return self.comptime_to_hir(res, target_ty, span);
+            let result = self.comptime_to_hir(res, target_ty, span);
+            return runtime_args
+                .into_iter()
+                .rev()
+                .fold(result, |tail, arg| Self::after_operand(arg, tail));
         }
 
         let Some(fid) = self.sema.instantiate_fn(key, &arg_specs, self.site(span)) else {
@@ -390,8 +372,9 @@ impl<'a> FnAnalyzer<'a> {
         body: ExprId,
         specs: &[(TypeId, Option<TypedComptime>)],
         args: Vec<HirExpr>,
-        span: Span,
+        pos: CallPos,
     ) -> HirExpr {
+        let span = pos.span;
         // As an instantiation, an analysis that failed inlines nothing more.
         if self.sema.unit_failed == Some(true) {
             return self.void_expr(span);
@@ -430,6 +413,8 @@ impl<'a> FnAnalyzer<'a> {
         self.inlined.push(InlineFrame {
             key: key.clone(),
             comptime_args,
+            pointer_operand: pos.pointer_operand,
+            comptime_pointer: None,
             label,
             call,
         });
@@ -472,7 +457,20 @@ impl<'a> FnAnalyzer<'a> {
             stmts.push(HirStmt::Expr(end));
         }
         let popped = self.leave_body(caller);
-        self.inlined.pop();
+        let frame = self.inlined.pop().unwrap();
+        if let Some(at) = frame.comptime_pointer
+            && popped.breaks.len() > 1
+        {
+            self.sema.err_with_notes(
+                frame.key.file,
+                at,
+                "runtime value contains reference to comptime var",
+                vec![(
+                    at,
+                    "comptime var pointers are not available at runtime".into(),
+                )],
+            );
+        }
         self.finish_block(popped, Some(label), true, stmts, span)
     }
 
@@ -481,15 +479,12 @@ impl<'a> FnAnalyzer<'a> {
     fn enter_body(&mut self, key: &FnTemplateKey, ret_ty: TypeId, label: u32) -> CallerState {
         let mut root = Scope::new();
         root.label = Some((String::from("return"), label));
-        (root.break_rl, root.break_ty) = (ResultLoc::Ty(ret_ty), Some(ret_ty));
-        use core::mem::take;
+        root.break_rl = ResultLoc::Ty(ret_ty);
         CallerState {
             file: core::mem::replace(&mut self.file, key.file),
             cid: core::mem::replace(&mut self.cid, key.container),
             ret_ty: core::mem::replace(&mut self.ret_ty, ret_ty),
             scopes: core::mem::replace(&mut self.scopes, vec![root]),
-            decl_places: take(&mut self.decl_places),
-            comptime_field_read: take(&mut self.comptime_field_read),
         }
     }
 
@@ -498,8 +493,6 @@ impl<'a> FnAnalyzer<'a> {
         (self.file, self.cid, self.ret_ty) = (c.file, c.cid, c.ret_ty);
         let mut scopes = c.scopes;
         core::mem::swap(&mut self.scopes, &mut scopes);
-        self.decl_places = c.decl_places;
-        self.comptime_field_read = c.comptime_field_read;
         scopes.swap_remove(0)
     }
 
@@ -544,7 +537,7 @@ impl<'a> FnAnalyzer<'a> {
                 None if is_varargs => self.vararg_type(&h),
                 None => h.ty,
             };
-            args.push(self.coerce_value(ae, h, dst));
+            args.push(self.coerce_hir(h, dst));
         }
         args
     }
@@ -612,52 +605,18 @@ impl<'a> FnAnalyzer<'a> {
         self.coerce_hir(recv, et)
     }
 
-    /// An array or vector operand of `@shuffle` or `@select` as a vector of `elem`.
-    pub(super) fn vector_operand(&mut self, op: HirExpr, elem: TypeId) -> HirExpr {
-        let len = match self.sema.types.get(op.ty) {
-            TypeKind::Array(a) => a.len as u32,
-            TypeKind::Vector(v) => v.len,
-            _ if op.ty == TypeId::UNDEFINED => return op,
-            _ => {
-                let (en, on) = (
-                    self.sema.types.type_name(elem),
-                    self.sema.types.type_name(op.ty),
-                );
-                self.sema.err(
-                    self.file,
-                    op.span,
-                    format!("expected vector of `{en}`, found `{on}`"),
-                );
-                return op;
-            }
-        };
-        let vty = self.sema.types.intern_vector(len, elem);
-        self.coerce_hir(op, vty)
-    }
-
-    /// The comptime values of a call's arguments: those analyzed as
-    /// comptime-known and the others evaluated now; none when one is known
-    /// only at run time.
+    /// A function with a comptime-only result can also use known values of
+    /// ordinary parameters. Their checked operands include any receiver.
     fn comptime_call_args(
-        &mut self,
+        &self,
         specs: &[(TypeId, Option<TypedComptime>)],
-        has_recv: bool,
-        arg_exprs: &[ExprId],
+        args: &[HirExpr],
     ) -> Option<Vec<TypedComptime>> {
-        let mut out = Vec::with_capacity(specs.len());
-        for (i, (ty, ct)) in specs.iter().enumerate() {
-            let v = match ct {
-                Some(v) => v.clone(),
-                None => {
-                    let ae = *arg_exprs.get(i.checked_sub(usize::from(has_recv))?)?;
-                    let v = self.try_eval_comptime(ae, Some(*ty))?;
-                    self.sema
-                        .coerce_comptime(self.file, self.expr_span(ae), v, *ty)
-                }
-            };
-            out.push(v);
-        }
-        Some(out)
+        let mut runtime = args.iter();
+        specs
+            .iter()
+            .map(|(_, ct)| ct.clone().or_else(|| self.known_operand(runtime.next()?)))
+            .collect()
     }
 
     /// The receiver of a method call as an `anytype` first parameter: Zig's

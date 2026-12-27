@@ -304,6 +304,8 @@ fn byte_register_offset_forms() {
     assert_eq!(enc_ldrb_reg(r(30), r(29), r(17), lsl).word, 0x3871_6BBE);
     assert_eq!(enc_ldrsb_reg(r(9), r(16), r(28), lsl).word, 0x38BC_6A09);
     assert_eq!(enc_strb_reg(r(21), r(3), r(15), lsl).word, 0x382F_6875);
+    assert_eq!(enc_q_reg(true, 2, r(10), r(1)).word, 0x3CE1_6942);
+    assert_eq!(enc_q_reg(false, 2, r(6), r(1)).word, 0x3CA1_68C2);
 }
 
 /// The register-offset forms over a word index, every access size with
@@ -787,6 +789,12 @@ fn lse_rmw_orders_widths_and_operations() {
     assert_eq!(lse(LseOp::Eor, true, true, 9, 10, 11, 8), 0xF8E9_216A);
     assert_eq!(lse(LseOp::Set, true, true, 9, 10, 11, 8), 0xF8E9_316A);
     assert_eq!(lse(LseOp::Swp, true, true, 9, 10, 11, 8), 0xF8E9_816A);
+    // ldsmaxb, ldsminah, ldumaxl, lduminal and the release store alias.
+    assert_eq!(lse(LseOp::Smax, false, false, 9, 10, 11, 1), 0x3829_416A);
+    assert_eq!(lse(LseOp::Smin, true, false, 9, 10, 11, 2), 0x78A9_516A);
+    assert_eq!(lse(LseOp::Umax, false, true, 9, 10, 11, 4), 0xB869_616A);
+    assert_eq!(lse(LseOp::Umin, true, true, 9, 10, 11, 8), 0xF8E9_716A);
+    assert_eq!(lse(LseOp::Smin, false, true, 9, 31, 11, 4), 0xB869_517F);
     // swpb / swpah w9, w10, [x11]; swpl w9, w10, [sp]
     assert_eq!(lse(LseOp::Swp, false, false, 9, 10, 11, 1), 0x3829_816A);
     assert_eq!(lse(LseOp::Swp, true, false, 9, 10, 11, 2), 0x78A9_816A);

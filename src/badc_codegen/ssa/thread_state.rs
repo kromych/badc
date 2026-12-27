@@ -2,7 +2,7 @@
 //! makes for its thread and, in unit tests, the work counted there, which
 //! a thread running passes for another takes from it and hands back.
 
-#[cfg(feature = "std")]
+#[cfg(any(feature = "std", test))]
 use core::cell::Cell;
 
 // What a lowering hands to another thread, and what threads share.
@@ -45,21 +45,21 @@ impl Settings {
     };
 }
 
-#[cfg(feature = "std")]
+#[cfg(any(feature = "std", test))]
 std::thread_local! {
     static SETTINGS: Cell<Settings> = const { Cell::new(Settings::NONE) };
 }
 
 pub(crate) fn settings() -> Settings {
-    #[cfg(feature = "std")]
+    #[cfg(any(feature = "std", test))]
     return SETTINGS.with(Cell::get);
-    #[cfg(not(feature = "std"))]
+    #[cfg(not(any(feature = "std", test)))]
     Settings::NONE
 }
 
 /// Run `f` with this thread's settings changed by `change`, restoring them
 /// on return or unwind.
-#[cfg(feature = "std")]
+#[cfg(any(feature = "std", test))]
 pub(crate) fn with_settings<R>(change: impl FnOnce(&mut Settings), f: impl FnOnce() -> R) -> R {
     struct Restore(Settings);
     impl Drop for Restore {

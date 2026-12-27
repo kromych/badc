@@ -73,7 +73,7 @@ jobs:
       CSMITH_SHA256: d4d34820a910e7ab8a5e5978cc4ccf1c7687f6bc4ed1e3731a7338e38e0ba9a5
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
       - uses: Swatinem/rust-cache@v2
         with:
           key: fuzz-${{ matrix.os }}

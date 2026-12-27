@@ -99,7 +99,9 @@ fn function_patchable_entries(program: &Program) -> alloc::collections::BTreeMap
 }
 
 /// The `-fsanitize=function` type hash per defined function.
-fn function_type_hashes(program: &Program) -> alloc::collections::BTreeMap<&str, u32> {
+fn function_type_hashes(
+    program: &Program,
+) -> alloc::collections::BTreeMap<&str, crate::badc_codegen::op::FunctionTypeHash> {
     use crate::c5::token::Token;
     (program.symbols.iter())
         .filter(|s| s.class == Token::Fun as i64 && s.defined_here)
@@ -261,6 +263,7 @@ impl FunctionBodies for CBodies {
         let type_hashes = function_type_hashes(program);
         let no_instrument = no_instrument_function_names(program);
         let no_stack_protector = no_stack_protector_names(program);
+        let no_shadow_call_stack = defined_function_names(program, |s| s.no_shadow_call_stack);
         let renamed = renamed_functions(&program.symbols);
         let mut out: Vec<FunctionSsa> = Vec::with_capacity(self.functions.len());
         let mut failed = Vec::new();
@@ -332,6 +335,7 @@ impl FunctionBodies for CBodies {
             func.type_hash = type_hashes.get(func.name.as_str()).copied();
             func.no_instrument = no_instrument.contains(func.name.as_str());
             func.no_stack_protector = no_stack_protector.contains(func.name.as_str());
+            func.ssp.no_shadow_call_stack = no_shadow_call_stack.contains(func.name.as_str());
             // Seed declared multi-cell extents alongside the synthetic ones the
             // walker recorded. Slot coalescing reserves every interior cell.
             func.multi_cell_slots.extend_from_slice(&f.multi_cell_slots);
@@ -414,7 +418,6 @@ impl FunctionBodies for CBodies {
         }
     }
 
-    #[cfg(feature = "linker")]
     fn rename(&mut self, from: usize, to: usize, name: &str) {
         for f in self.functions.iter_mut().filter(|f| f.ent_pc == from) {
             f.end_pc = to + (f.end_pc - f.ent_pc);

@@ -138,6 +138,7 @@ pub(crate) fn check(ast: &AstFile) -> Vec<ZigError> {
         ast,
         frames: Vec::new(),
         errors: Vec::new(),
+        hint_slot: None,
         failed: false,
     };
     w.members(&ast.root_members, [None, None]);
@@ -149,6 +150,7 @@ struct Walker<'a> {
     ast: &'a AstFile,
     frames: Vec<Frame<'a>>,
     errors: Vec<ZigError>,
+    hint_slot: Option<ExprId>,
     /// AstGen stopped at an error that ends the container member it is in.
     failed: bool,
 }
@@ -377,16 +379,35 @@ impl<'a> Walker<'a> {
         }
     }
 
+    fn branch_body(&mut self, id: ExprId, rl: Rl) {
+        let first = match &self.ast.expr(id).kind {
+            ExprKind::Block { stmts, .. } => {
+                stmts.first().and_then(|s| match self.ast.stmt(*s).kind {
+                    StmtKind::Expr(e) => Some(e),
+                    _ => None,
+                })
+            }
+            _ => None,
+        };
+        let outer = core::mem::replace(&mut self.hint_slot, first);
+        self.expr(id, rl);
+        self.hint_slot = outer;
+    }
+
     fn expr(&mut self, id: ExprId, rl: Rl) {
         if self.failed {
             return;
         }
         let ast = self.ast;
         let e = ast.expr(id);
-        if let ExprKind::BuiltinCall { name, args } = &e.kind
-            && let Some(msg) = builtin_call_error(name, args.len())
-        {
-            return self.fail(e.span, msg, &[]);
+        if let ExprKind::BuiltinCall { name, args } = &e.kind {
+            if let Some(msg) = builtin_call_error(name, args.len()) {
+                return self.fail(e.span, msg, &[]);
+            }
+            if name == "branchHint" && self.hint_slot != Some(id) {
+                let msg = "'@branchHint' must appear as the first statement in a function or conditional branch";
+                return self.fail(e.span, msg.into(), &[]);
+            }
         }
         match &e.kind {
             ExprKind::Ident(name) => self.ident(id, name, e.span, rl),
@@ -421,12 +442,22 @@ impl<'a> Walker<'a> {
                 self.exprs([Some(*start), *end, *sentinel]);
             }
             ExprKind::Binary {
+                op: BinaryOp::And | BinaryOp::Or,
+                lhs,
+                rhs,
+                ..
+            } => {
+                self.expr(*lhs, Rl::Val);
+                self.branch_body(*rhs, Rl::Val);
+            }
+            ExprKind::Binary {
                 op: BinaryOp::Orelse,
                 lhs,
                 rhs,
+                ..
             } => {
                 self.expr(*lhs, rl.place());
-                self.expr(*rhs, rl.place());
+                self.branch_body(*rhs, rl.place());
             }
             ExprKind::Catch { lhs, capture, rhs } => {
                 self.expr(*lhs, rl.place());
@@ -436,7 +467,7 @@ impl<'a> Walker<'a> {
                 }
                 let mark = self.frames.len();
                 self.capture(capture, Cat::Capture);
-                self.expr(*rhs, rl.place());
+                self.branch_body(*rhs, rl.place());
                 self.close(mark);
             }
             ExprKind::Call { callee, args, .. } => {
@@ -467,7 +498,8 @@ impl<'a> Walker<'a> {
                 self.target(label, Kind::While, rl.place(), Rl::Val);
                 let inner = self.frames.len();
                 self.capture(capture, Cat::Capture);
-                self.exprs([*cont, Some(*body)]);
+                self.exprs([*cont]);
+                self.branch_body(*body, Rl::Val);
                 self.close(inner);
                 if let Some(e) = else_expr {
                     self.loop_else(mark);
@@ -495,11 +527,11 @@ impl<'a> Walker<'a> {
                 for c in captures {
                     self.declare(&c.name, c.span, Cat::Capture);
                 }
-                self.expr(*body, Rl::Val);
+                self.branch_body(*body, Rl::Val);
                 self.close(inner);
                 if let Some(e) = else_expr {
                     self.loop_else(mark);
-                    self.expr(*e, rl.place());
+                    self.branch_body(*e, rl.place());
                 }
                 self.close(mark);
             }
@@ -528,7 +560,7 @@ impl<'a> Walker<'a> {
                     self.frames.push(Frame::Scope);
                     self.capture(&p.capture, Cat::Capture);
                     self.capture(&p.tag_capture, Cat::TagCapture);
-                    self.expr(p.body, rl.place());
+                    self.branch_body(p.body, rl.place());
                     self.close(mark);
                 }
                 self.close(outer);
@@ -589,7 +621,7 @@ impl<'a> Walker<'a> {
                 else_expr,
             } = &self.ast.expr(id).kind
             else {
-                self.expr(id, rl.place());
+                self.branch_body(id, rl.place());
                 break;
             };
             let by_ref = capture.as_ref().is_some_and(|c| c.is_ptr);
@@ -620,7 +652,7 @@ impl<'a> Walker<'a> {
     fn branch(&mut self, capture: &'a Option<Capture>, body: ExprId, rl: Rl) {
         let mark = self.frames.len();
         self.open_branch(capture);
-        self.expr(body, rl.place());
+        self.branch_body(body, rl.place());
         self.close(mark);
     }
 
@@ -805,7 +837,7 @@ impl<'a> Walker<'a> {
         }
         self.expr(p.ret_ty, Rl::Val);
         if let Some(body) = f.body {
-            self.expr(body, Rl::Val);
+            self.branch_body(body, Rl::Val);
         }
         self.close(mark);
     }

@@ -82,7 +82,16 @@ impl Sema {
                     self.error(ErrorKind::Semantic, expr.span, text);
                     return None;
                 };
-                TypedAsmArg::Address(self.check_lvalue(unit, d)?)
+                let lv = self.check_lvalue(unit, d)?;
+                if lv.packed().is_some() {
+                    self.error(
+                        ErrorKind::Type,
+                        expr.span,
+                        "cannot take the address of a bit-packed field",
+                    );
+                    return None;
+                }
+                TypedAsmArg::Address(lv)
             } else {
                 let value = self.check_expr(unit, el.expr, None);
                 // A floating register operand without a declared type

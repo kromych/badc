@@ -6,14 +6,14 @@
 /// stripped by the lexer's `#`-line handler, so we see the
 /// body bytes only.
 #[derive(Debug)]
-pub(crate) struct LineMarker {
+pub struct LineMarker {
     /// 1-based line number to attribute to the *next* source
     /// line. The lexer subtracts 1 (so the trailing `\n` of the
     /// marker bumps the counter to exactly this value).
-    pub(crate) line: usize,
+    pub line: usize,
     /// Filename, if the marker carries one. `None` for bare
     /// `#line N` (C99 6.10.4 says: keep the existing file).
-    pub(crate) file: Option<alloc::string::String>,
+    pub file: Option<alloc::string::String>,
     /// GNU flag 2 follows the file name: the text returns to a file
     /// after an inclusion.
     pub(crate) returning: bool,
@@ -34,7 +34,7 @@ pub(crate) struct LineMarker {
 /// The filename is the string literal's value ([`decode_string_body`]).
 /// Anything malformed (missing digits, unterminated quote) returns
 /// `None` and falls through to the historical `#`-line skip.
-pub(crate) fn parse_line_marker(body: &[u8]) -> Option<LineMarker> {
+pub fn parse_line_marker(body: &[u8]) -> Option<LineMarker> {
     let mut i = 0;
     while i < body.len() && (body[i] == b' ' || body[i] == b'\t') {
         i += 1;
@@ -92,7 +92,7 @@ pub(crate) fn parse_line_marker(body: &[u8]) -> Option<LineMarker> {
 /// 6.4.4.4 and universal character names as 6.4.3 give them), read as
 /// UTF-8: a line marker's or `#line`'s file name, whose non-ASCII bytes
 /// gcc writes as octal escapes. An unknown escape stands for its character.
-pub(crate) fn decode_string_body(body: &[u8]) -> alloc::string::String {
+pub fn decode_string_body(body: &[u8]) -> alloc::string::String {
     let mut out = alloc::vec::Vec::with_capacity(body.len());
     let mut i = 0;
     let digits = |from: usize, max: usize, radix: u32| {

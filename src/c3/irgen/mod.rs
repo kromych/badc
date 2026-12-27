@@ -31,14 +31,24 @@ use crate::badc_codegen::{ArgAgg, ArgPlacement, CExport, plan_param_regs_aggs};
 
 use self::abi::{C3ReturnAbi, c3_param_agg_desc, c3_return_abi};
 use super::hir::{EntryKind, ExternFnInfo, FnId, GlobalId, GlobalInit, TypedFn, TypedProgram};
+use super::sema::LoweringFacts;
 use super::span::LineMap;
 use super::types::{TypeId, TypeKind, TypeTable, fnv1a_nonzero_for_target, iface_dispatch_key};
+
+/// The position of this translation unit in a separate-object build.
+#[derive(Debug, Clone, Copy)]
+pub struct ObjectGroup {
+    /// Zero-based index in command-line order.
+    pub index: usize,
+    pub count: usize,
+}
 
 /// Options controlling C3 SSA lowering.
 #[derive(Debug, Clone)]
 pub struct LowerOptions {
     pub runtime_checks: bool,
     pub test_mode: bool,
+    pub object_group: Option<ObjectGroup>,
     pub debug_sources: Vec<(String, LineMap)>,
     pub primary_source_idx: usize,
 }
@@ -93,6 +103,7 @@ impl Default for LowerOptions {
         Self {
             runtime_checks: true,
             test_mode: false,
+            object_group: None,
             debug_sources: Vec::new(),
             primary_source_idx: 0,
         }
@@ -109,16 +120,45 @@ const WINDOWS_DEFAULT_LIBS: &[&str] = &[
 
 /// Lower a semantically analyzed C3 program into a `badc::Program`.
 pub fn lower_to_program(typed: &TypedProgram, target: Target, opts: LowerOptions) -> Program {
-    let mut ctx = ModuleIrGen::new(typed, target, opts);
+    // Standalone HIR cannot distinguish volatile accesses from ordinary ones.
+    lower_with_facts(typed, target, opts, None, 0..0)
+}
+
+pub(super) fn lower_with_facts(
+    typed: &TypedProgram,
+    target: Target,
+    opts: LowerOptions,
+    facts: Option<&LoweringFacts>,
+    object_units: core::ops::Range<usize>,
+) -> Program {
+    let entry = if object_units.is_empty() {
+        typed.entry_fn.map(|id| (id, typed.entry_kind))
+    } else {
+        facts.and_then(|f| f.object_entries.get(&opts.primary_source_idx).copied())
+    };
+    let mut ctx = ModuleIrGen::new(typed, target, opts, object_units);
     ctx.layout_faults();
     ctx.register_typedefs();
     ctx.layout_globals();
     ctx.predeclare_symbols();
-    ctx.lower_all_fns();
-    ctx.emit_global_init_fn();
+    ctx.lower_all_fns(facts);
+    ctx.emit_global_init_fn(facts.is_some_and(|f| !f.fixed_initializer));
     ctx.emit_iface_init_fn();
-    ctx.emit_entry_wrapper();
+    ctx.emit_entry_wrapper(entry);
+    if ctx.separate_object {
+        ctx.retain_object_sources();
+    }
     ctx.finish()
+}
+
+/// The builder allocates all local and parameter homes, including
+/// over-aligned groups. Escaping addresses keep their own storage.
+fn frame_builder(ent_pc: usize, nparams: usize, movable: bool) -> SsaBuilder {
+    if movable {
+        SsaBuilder::with_movable_slots(ent_pc, nparams, false, 0)
+    } else {
+        SsaBuilder::hand_built(ent_pc, nparams, false)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -145,7 +185,8 @@ pub(crate) struct ModuleIrGen<'a> {
     pub(crate) typed: &'a TypedProgram,
     pub(crate) target: Target,
     pub(crate) runtime_checks: bool,
-    pub(crate) test_mode: bool,
+    separate_object: bool,
+    test_object: Option<ObjectGroup>,
     pub(crate) reachable: dce::ReachableSet,
     pub(crate) debug_sources: Vec<(String, LineMap)>,
     pub(crate) primary_source_idx: usize,
@@ -190,14 +231,31 @@ pub(crate) struct ModuleIrGen<'a> {
 }
 
 impl<'a> ModuleIrGen<'a> {
-    fn new(typed: &'a TypedProgram, target: Target, opts: LowerOptions) -> Self {
-        let dwarf = dwarf::DwarfBuilder::from_types(&typed.types);
-        let reachable = dce::ReachableSet::compute(typed, opts.test_mode);
+    fn new(
+        typed: &'a TypedProgram,
+        target: Target,
+        opts: LowerOptions,
+        object_units: core::ops::Range<usize>,
+    ) -> Self {
+        let reachable = dce::ReachableSet::compute(
+            typed,
+            opts.test_mode,
+            opts.primary_source_idx,
+            object_units,
+        );
+        let dwarf = dwarf::DwarfBuilder::from_types(
+            typed,
+            opts.object_group.is_some().then_some(&reachable),
+        );
         Self {
             typed,
             target,
             runtime_checks: opts.runtime_checks,
-            test_mode: opts.test_mode,
+            separate_object: opts.object_group.is_some(),
+            test_object: opts.test_mode.then_some(
+                opts.object_group
+                    .unwrap_or(ObjectGroup { index: 0, count: 1 }),
+            ),
             reachable,
             debug_sources: opts.debug_sources,
             primary_source_idx: opts.primary_source_idx,
@@ -571,6 +629,11 @@ impl<'a> ModuleIrGen<'a> {
             sym.asm_name = Some(g.link_name.clone());
             sym
         };
+        // The HIR's temporary and static-local names include a program-wide
+        // global ID. Number private storage within the object instead.
+        if self.separate_object && (g.artificial || g.local.is_some()) {
+            sym.asm_name = Some(format!("__c3_private_{sym_idx}"));
+        }
         sym.artificial = g.artificial;
         sym.class = SymbolClass::Glo as i64;
         let types = &self.typed.types;
@@ -594,7 +657,9 @@ impl<'a> ModuleIrGen<'a> {
         } else {
             Linkage::Internal
         };
+        sym.section_name = g.section.clone();
         sym.is_used = g.is_nostrip;
+        sym.is_weak = g.is_weak && sym.linkage == Linkage::External;
         let exported = if g.is_exported {
             Some(g.link_name.clone())
         } else {
@@ -619,7 +684,7 @@ impl<'a> ModuleIrGen<'a> {
                 continue;
             }
             let i = g.id.0 as usize;
-            if g.is_extern {
+            if g.is_extern || self.reachable.external_globals.contains(&g.id) {
                 let sym_idx = self.symbols.len() as u32;
                 let mut sym = Symbol::named(g.link_name.clone());
                 sym.class = SymbolClass::Glo as i64;
@@ -823,6 +888,7 @@ impl<'a> ModuleIrGen<'a> {
                 Linkage::Internal
             };
             sym.is_used = f.is_nostrip;
+            sym.is_weak = f.is_weak && sym.linkage == Linkage::External;
             sym.is_noreturn = f.is_noreturn;
             sym.is_constructor = f.init_priority.is_some();
             sym.is_destructor = f.finalizer_priority.is_some();
@@ -851,6 +917,22 @@ impl<'a> ModuleIrGen<'a> {
             }
         }
 
+        // Shared analysis keeps the siblings' bodies and direct call IDs.
+        // In this object those IDs name undefined symbols.
+        for f in &self.typed.fns {
+            if !self.reachable.extern_fns.contains(&f.id) {
+                continue;
+            }
+            let params: Vec<TypeId> = f
+                .params
+                .iter()
+                .map(|lid| f.locals[lid.0 as usize].ty)
+                .collect();
+            let abi = compute_abi_sig(&self.typed.types, self.target, &params, f.ret);
+            self.fn_abis.insert(f.id, abi);
+            let pc = self.extern_c_fn_pc(&f.link_name, &params, f.ret, false, f.is_noreturn);
+            self.fn_ent_pcs.insert(f.id, pc);
+        }
         // Predeclare reachable extern functions (known libc/libm binding or external object symbol).
         for ef in &self.typed.extern_fns {
             if !self.reachable.extern_fns.contains(&ef.id) {
@@ -996,16 +1078,16 @@ impl<'a> ModuleIrGen<'a> {
         idx
     }
 
-    fn lower_all_fns(&mut self) {
-        for f in self.typed.fns.clone() {
+    fn lower_all_fns(&mut self, facts: Option<&LoweringFacts>) {
+        for f in &self.typed.fns {
             if !self.reachable.fns.contains(&f.id) {
                 continue;
             }
-            self.lower_fn(&f);
+            self.lower_fn(f, facts.is_some_and(|r| !r.fixed_fns.contains(&f.id)));
         }
     }
 
-    fn lower_fn(&mut self, f: &TypedFn) {
+    fn lower_fn(&mut self, f: &TypedFn, movable: bool) {
         let ent_pc = self.fn_ent_pcs[&f.id];
         let abi = self.fn_abis[&f.id].clone();
         let param_tys: Vec<TypeId> = f
@@ -1014,7 +1096,7 @@ impl<'a> ModuleIrGen<'a> {
             .map(|&pid| f.locals[pid.0 as usize].ty)
             .collect();
         let (mut b, param_slots, ret_out_slot) =
-            self.begin_fn_with_params(ent_pc, &f.link_name, &param_tys, f.ret, &abi);
+            self.begin_fn_with_params(ent_pc, &f.link_name, &param_tys, &abi, movable);
 
         let mut local_slots: Vec<i64> = alloc::vec![0; f.locals.len()];
         for (&pid, &pslot) in f.params.iter().zip(param_slots.iter()) {
@@ -1054,6 +1136,8 @@ impl<'a> ModuleIrGen<'a> {
         let mut func = fg.b.finish();
         func.end_pc = ent_pc + 1;
         func.is_noreturn = f.is_noreturn;
+        // Inlining a fixed frame would subject it to the caller's slot model.
+        func.is_noinline = !movable;
         // A parameter is in scope throughout the body.
         let lines = |loc: &crate::c3::hir::LocalInfo| dwarf::LocalLines {
             decl_line: match loc.is_param {
@@ -1075,7 +1159,7 @@ impl<'a> ModuleIrGen<'a> {
         self.ssa_funcs.push(func);
     }
 
-    fn emit_global_init_fn(&mut self) {
+    fn emit_global_init_fn(&mut self, movable: bool) {
         let runtime_inits: Vec<(
             GlobalId,
             TypeId,
@@ -1085,7 +1169,10 @@ impl<'a> ModuleIrGen<'a> {
             .typed
             .globals
             .iter()
-            .filter(|g| self.reachable.globals.contains(&g.id))
+            .filter(|g| {
+                self.reachable.globals.contains(&g.id)
+                    && !self.reachable.external_globals.contains(&g.id)
+            })
             .filter_map(|g| match &g.init {
                 Some(GlobalInit::RuntimeExpr { expr, locals }) => {
                     Some((g.id, g.ty, expr.clone(), locals.clone()))
@@ -1105,7 +1192,7 @@ impl<'a> ModuleIrGen<'a> {
         let runtime_inits: Vec<_> = order.into_iter().filter_map(|i| slots[i].take()).collect();
         let ent_pc = self.alloc_ent_pc();
         let name = String::from("__c3_global_init");
-        let mut b = SsaBuilder::new(ent_pc, 0, false);
+        let mut b = frame_builder(ent_pc, 0, movable);
         b.set_name(name.clone());
         b.set_ret_type_tag(void_ty(), self.target);
         let _alloca = b.alloca_init(0);
@@ -1115,6 +1202,9 @@ impl<'a> ModuleIrGen<'a> {
             if global_init_terminated {
                 break;
             }
+            // The constructor collects initializers from multiple files.
+            // A synthesized initializer has no line of its own.
+            b.set_src(Default::default());
             let mut local_slots = Vec::with_capacity(locals.len());
             for loc in locals {
                 let slot = if self.typed.types.is_aggregate(loc.ty) {
@@ -1136,14 +1226,15 @@ impl<'a> ModuleIrGen<'a> {
                 is_exported: false,
                 is_external_linkage: false,
                 is_nostrip: false,
+                is_weak: false,
                 is_stdlib: false,
                 is_noreturn: false,
                 is_test: false,
-                source_file: 0,
+                source_file: self.typed.globals[gid.0 as usize].source_file,
                 init_priority: None,
                 finalizer_priority: None,
                 body: Vec::new(),
-                span: super::span::Span::DUMMY,
+                span: expr.span,
             };
             let mut fg = stmt::FuncIrGen {
                 m: self,
@@ -1157,6 +1248,7 @@ impl<'a> ModuleIrGen<'a> {
                 loop_targets: Vec::new(),
                 terminated: false,
             };
+            fg.set_src_from_span(expr.span);
             let off = fg.m.global_offsets[gid.0 as usize].unwrap_or(0);
             let dst = if fg.m.global_is_tls[gid.0 as usize] {
                 fg.b.tls_addr(off)
@@ -1174,6 +1266,7 @@ impl<'a> ModuleIrGen<'a> {
         b.place_region_members();
         let mut func = b.finish();
         func.end_pc = ent_pc + 1;
+        func.is_noinline = !movable;
         self.ssa_funcs.push(func);
 
         let mut sym = Symbol::named(name.clone());
@@ -1193,11 +1286,17 @@ impl<'a> ModuleIrGen<'a> {
     }
 
     fn emit_iface_init_fn(&mut self) {
-        if self.typed.iface_impls.is_empty() {
+        let impls: Vec<_> = self
+            .typed
+            .iface_impls
+            .iter()
+            .filter(|entry| self.reachable.fns.contains(&entry.fn_id))
+            .cloned()
+            .collect();
+        if impls.is_empty() {
             return;
         }
         let head_ptr_slot = self.ensure_iface_head_ptr_slot();
-        let impls = self.typed.iface_impls.clone();
         // Prepare target PCs (synthesizing a uniform `void* self` trampoline when a method
         // takes `self` by value) and static 32-byte registry nodes `[key, fn_ptr, off, next]`.
         let mut nodes: Vec<(i64, u64, usize, u64)> = Vec::with_capacity(impls.len());
@@ -1215,7 +1314,7 @@ impl<'a> ModuleIrGen<'a> {
         }
         let ent_pc = self.alloc_ent_pc();
         let name = String::from("__c3_iface_init");
-        let mut b = SsaBuilder::new(ent_pc, 0, false);
+        let mut b = SsaBuilder::with_movable_slots(ent_pc, 0, false, 0);
         b.set_name(name.clone());
         b.set_ret_type_tag(void_ty(), self.target);
         let _alloca = b.alloca_init(0);
@@ -1286,7 +1385,7 @@ impl<'a> ModuleIrGen<'a> {
         let ent_pc = self.alloc_ent_pc();
         let tramp_name = format!("__c3_iface_tramp_{}", f.link_name);
         let (mut b, param_slots_raw, ret_out_slot) =
-            self.begin_fn_with_params(ent_pc, &tramp_name, &tramp_param_tys, f.ret, &abi);
+            self.begin_fn_with_params(ent_pc, &tramp_name, &tramp_param_tys, &abi, true);
         let self_ptr_slot = param_slots_raw[0];
         let param_slots: Vec<(i64, TypeId, bool)> = tramp_param_tys
             .iter()
@@ -1304,6 +1403,7 @@ impl<'a> ModuleIrGen<'a> {
             is_exported: false,
             is_external_linkage: false,
             is_nostrip: false,
+            is_weak: false,
             is_stdlib: false,
             is_noreturn: false,
             is_test: false,
@@ -1373,10 +1473,10 @@ impl<'a> ModuleIrGen<'a> {
         ent_pc: usize,
         name: &str,
         param_tys: &[TypeId],
-        _ret_ty: TypeId,
         abi: &AbiSig,
+        movable: bool,
     ) -> (SsaBuilder, Vec<i64>, Option<i64>) {
-        let mut b = SsaBuilder::new(ent_pc, abi.params.len(), false);
+        let mut b = frame_builder(ent_pc, abi.params.len(), movable);
         b.set_name(String::from(name));
         b.set_param_widths(abi.widths);
         if !abi.extra_widths.is_empty() {
@@ -1491,19 +1591,19 @@ impl<'a> ModuleIrGen<'a> {
         (b, param_slots, ret_out_slot)
     }
 
-    fn emit_entry_wrapper(&mut self) {
-        if self.test_mode {
-            self.emit_test_runner();
+    fn emit_entry_wrapper(&mut self, entry: Option<(FnId, EntryKind)>) {
+        if let Some(group) = self.test_object {
+            self.emit_test_runner(group);
             return;
         }
-        let Some(user_main) = self.typed.entry_fn else {
+        let Some((user_main, entry_kind)) = entry else {
             return;
         };
         let ent_pc = self.alloc_ent_pc();
         self.entry_pc = ent_pc;
 
         let takes_c_args = matches!(
-            self.typed.entry_kind,
+            entry_kind,
             EntryKind::IntSliceArgs
                 | EntryKind::VoidSliceArgs
                 | EntryKind::IntCArgs
@@ -1514,7 +1614,7 @@ impl<'a> ModuleIrGen<'a> {
         let ptr_lk = self.ptr_load_kind();
         let ptr_sk = self.ptr_store_kind();
         let nparams = if takes_c_args { 2 } else { 0 };
-        let mut b = SsaBuilder::new(ent_pc, nparams, false);
+        let mut b = SsaBuilder::with_movable_slots(ent_pc, nparams, false, 0);
         b.set_name(String::from("main"));
         let mut widths = ArgWidths::default();
         if takes_c_args {
@@ -1524,7 +1624,7 @@ impl<'a> ModuleIrGen<'a> {
         b.set_param_widths(widths);
         b.set_ret_type_tag(Ty::Int as i64, self.target);
         let uses_alloca = matches!(
-            self.typed.entry_kind,
+            entry_kind,
             EntryKind::IntSliceArgs | EntryKind::VoidSliceArgs
         );
         let _alloca = if uses_alloca {
@@ -1558,7 +1658,7 @@ impl<'a> ModuleIrGen<'a> {
         // Runtime global initializers and `@init` constructors run via `Program::init_funcs`.
         // Call user's `main`.
         let user_pc = self.fn_ent_pcs[&user_main];
-        let rc = match self.typed.entry_kind {
+        let rc = match entry_kind {
             EntryKind::IntNoArgs => {
                 let r = b.call(
                     user_pc,
@@ -1592,7 +1692,7 @@ impl<'a> ModuleIrGen<'a> {
                 b.set_call_arg_widths(r, widths);
                 let lw = if ptr_w <= 4 { 3 } else { 1 };
                 b.set_call_low_word_args(r, lw);
-                if self.typed.entry_kind == EntryKind::VoidCArgs {
+                if entry_kind == EntryKind::VoidCArgs {
                     b.set_call_ret_type_tag(r, Some(void_ty()));
                     b.imm(0)
                 } else {
@@ -1670,7 +1770,7 @@ impl<'a> ModuleIrGen<'a> {
                     let agg_idx = b.intern_agg_desc(desc.clone());
                     b.set_call_arg_aggs(r, alloc::vec![Some(agg_idx)]);
                 }
-                if self.typed.entry_kind == EntryKind::VoidSliceArgs {
+                if entry_kind == EntryKind::VoidSliceArgs {
                     b.set_call_ret_type_tag(r, Some(void_ty()));
                     b.imm(0)
                 } else {
@@ -1696,15 +1796,25 @@ impl<'a> ModuleIrGen<'a> {
         self.symbols.push(sym);
     }
 
-    fn emit_test_runner(&mut self) {
+    /// Keep each unit's private tests and runtime context local. Only the
+    /// first object provides main; its siblings return their two counters
+    /// as one ulong. Each count fits in 32 bits because FnId is a u32.
+    fn emit_test_runner(&mut self, group: ObjectGroup) {
+        let part_name = |index| format!("__badc_c3_run_tests_{index}");
+        let count_tag = (Ty::LongLong as i64) | UNSIGNED_BIT;
         let ptr_w = self.ptr_size() as u32;
         let ptr_lk = self.ptr_load_kind();
         let ptr_sk = self.ptr_store_kind();
         let ent_pc = self.alloc_ent_pc();
-        self.entry_pc = ent_pc;
-        let mut b = SsaBuilder::new(ent_pc, 0, false);
-        b.set_name(String::from("main"));
-        b.set_ret_type_tag(Ty::Int as i64, self.target);
+        let (name, ret_tag) = if group.index == 0 {
+            self.entry_pc = ent_pc;
+            (String::from("main"), Ty::Int as i64)
+        } else {
+            (part_name(group.index), count_tag)
+        };
+        let mut b = SsaBuilder::with_movable_slots(ent_pc, 0, false, 0);
+        b.set_name(name.clone());
+        b.set_ret_type_tag(ret_tag, self.target);
         let _alloca = b.alloca_init(0);
 
         // If `std::core::runtime::test_context` is linked, point it to a `TestContext`
@@ -1933,35 +2043,48 @@ impl<'a> ModuleIrGen<'a> {
             }
         }
 
-        let summary_off = self.intern_bytes(b"c3 test: %lld passed, %lld failed\n", true);
-        let sfmt = b.imm_data(summary_off);
-        let p_tot = b.load_local(passed_slot, LoadKind::I64);
-        let f_tot = b.load_local(failed_slot, LoadKind::I64);
-        let sum_call = b.call_c(
-            printf_bind,
-            alloc::vec![sfmt, p_tot, f_tot],
-            FpMask::EMPTY,
-            false,
-        );
-        let mut sw = ArgWidths::default();
-        sw.set(0, ptr_w);
-        sw.set(1, 8);
-        sw.set(2, 8);
-        b.set_call_arg_widths(sum_call, sw);
-
-        let f_final = b.load_local(failed_slot, LoadKind::I64);
-        let rc = b.binop_imm(BinOp::Ne, f_final, 0);
-        b.return_(rc);
+        let mut passed = b.load_local(passed_slot, LoadKind::I64);
+        let mut failed = b.load_local(failed_slot, LoadKind::I64);
+        if group.index == 0 {
+            for index in 1..group.count {
+                let pc = self.extern_c_fn_pc(&part_name(index), &[], TypeId::ULONG, false, false);
+                let counts = b.call(pc, Vec::new(), 0, false, FpMask::EMPTY, CallConv::Target);
+                b.set_call_ret_type_tag(counts, Some(count_tag));
+                let ok = b.binop_imm(BinOp::And, counts, i64::from(u32::MAX));
+                let err = b.binop_imm(BinOp::Shru, counts, 32);
+                passed = b.binop(BinOp::Add, passed, ok);
+                failed = b.binop(BinOp::Add, failed, err);
+            }
+            let summary_off = self.intern_bytes(b"c3 test: %lld passed, %lld failed\n", true);
+            let sfmt = b.imm_data(summary_off);
+            let sum_call = b.call_c(
+                printf_bind,
+                alloc::vec![sfmt, passed, failed],
+                FpMask::EMPTY,
+                false,
+            );
+            let mut sw = ArgWidths::default();
+            sw.set(0, ptr_w);
+            sw.set(1, 8);
+            sw.set(2, 8);
+            b.set_call_arg_widths(sum_call, sw);
+            let rc = b.binop_imm(BinOp::Ne, failed, 0);
+            b.return_(rc);
+        } else {
+            let high = b.binop_imm(BinOp::Shl, failed, 32);
+            let counts = b.binop(BinOp::Or, high, passed);
+            b.return_(counts);
+        }
         b.place_region_members();
         let mut func = b.finish();
         func.end_pc = ent_pc + 1;
         self.ssa_funcs.push(func);
 
-        let mut sym = Symbol::named(String::from("main"));
+        let mut sym = Symbol::named(name);
         sym.class = SymbolClass::Fun as i64;
         sym.val = ent_pc as i64;
         sym.defined_here = true;
-        sym.type_ = Ty::Int as i64;
+        sym.type_ = ret_tag;
         sym.linkage = Linkage::External;
         self.symbols.push(sym);
     }
@@ -1987,6 +2110,61 @@ impl<'a> ModuleIrGen<'a> {
             }
         }
         out
+    }
+
+    /// The HIR numbers files across all inputs. Keep only the files that
+    /// emit definitions here and assign the object its own file indices.
+    fn retain_object_sources(&mut self) {
+        let mut live = alloc::vec![false; self.debug_sources.len()];
+        if self.primary_source_idx >= live.len() {
+            return;
+        }
+        live[self.primary_source_idx] = true;
+        for f in &self.typed.fns {
+            if self.reachable.fns.contains(&f.id)
+                && let Some(file) = live.get_mut(f.source_file as usize)
+            {
+                *file = true;
+            }
+        }
+        for g in &self.typed.globals {
+            if self.reachable.globals.contains(&g.id)
+                && !g.is_extern
+                && !self.reachable.external_globals.contains(&g.id)
+                && let Some(file) = live.get_mut(g.source_file as usize)
+            {
+                *file = true;
+            }
+        }
+        if live.iter().all(|&used| used) {
+            return;
+        }
+        let mut indices = alloc::vec![0u32; live.len()];
+        for (idx, file) in core::mem::take(&mut self.debug_sources)
+            .into_iter()
+            .enumerate()
+        {
+            if live[idx] {
+                indices[idx] = self.debug_sources.len() as u32;
+                self.debug_sources.push(file);
+            }
+        }
+        self.primary_source_idx = indices[self.primary_source_idx] as usize;
+        let remap = |id: &mut u32| *id = indices.get(*id as usize).copied().unwrap_or(0);
+        for sym in &mut self.symbols {
+            remap(&mut sym.binding.decl_file);
+        }
+        for var in &mut self.variables {
+            remap(&mut var.decl_file);
+        }
+        for f in &mut self.ssa_funcs {
+            for src in &mut f.inst_src {
+                remap(&mut src.file);
+            }
+            for block in &mut f.blocks {
+                remap(&mut block.term_src.file);
+            }
+        }
     }
 
     fn finish(self) -> Program {

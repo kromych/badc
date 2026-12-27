@@ -257,8 +257,9 @@ pub enum SymKind {
         threadlocal: bool,
         defined_here: bool,
         init: Option<ConstVal>,
-        /// For a static local: the function declaring it, and its scope.
+        /// The function declaring a static local.
         owner_fn: Option<SymId>,
+        /// The source declaration and scope, absent for artificial objects.
         scope: Option<LocalScope>,
         /// An object the compiler introduces, not one the source declares.
         artificial: bool,

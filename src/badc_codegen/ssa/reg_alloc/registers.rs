@@ -236,6 +236,104 @@ pub(crate) fn naked_kept_regs(func: &FunctionSsa, target: Target) -> (u32, u32) 
     (gpr, fpr)
 }
 
+/// The volatile integer bank and its subset used by this body before
+/// removing the ABI result. Count both ends of incoming parameter moves:
+/// an argument still lives in its source register after a copy or spill.
+///
+/// The allocator does not place every temporary. Calls and inline assembly
+/// can clobber the entire volatile bank. Likewise, the copy and intrinsic
+/// lowerings borrow free registers outside the allocation. For these paths
+/// include every candidate, even if a particular encoding needs fewer.
+pub(crate) fn used_volatile_gprs(
+    func: &FunctionSsa,
+    alloc: &Allocation,
+    target: Target,
+    fixed: FixedRegs,
+    home_store_dead: &[bool],
+) -> (u32, u32) {
+    use crate::badc_codegen::ArgPlacement as P;
+    let row = target.abi_row(func.conv);
+    let mask = |regs: &[u8]| regs.iter().fold(0u32, |m, &r| m | 1 << r);
+    // x16 and x17 are reserved for the AArch64 emitter. x18 belongs to
+    // the platform (including the shadow call stack) and is never cleared.
+    let arm = target.is_aarch64();
+    let scratch = if arm { (1 << 16) | (1 << 17) } else { 0 };
+    let volatile = (mask(Rows::for_target(row).caller_gprs) | scratch) & !fixed.gpr;
+    let mut used = 0;
+    let abi = row.abi();
+    if func.is_variadic {
+        used |= mask(abi.int_arg_regs) | u32::from(row == Target::LinuxX64);
+    }
+    if func.indirect_result_slot != 0 {
+        used |= if arm {
+            1 << 8
+        } else {
+            1 << abi.int_arg_regs[0]
+        };
+    }
+    let params = emit_common::param_placements_common(func, abi);
+    for (i, p) in params.iter().enumerate() {
+        if home_store_dead.get(i) == Some(&true) {
+            continue;
+        }
+        match p {
+            P::IntReg(r) => used |= 1 << r,
+            P::StructRegs { regs, n, .. } => {
+                for c in &regs[..*n as usize] {
+                    if !c.is_fp {
+                        used |= 1 << c.reg;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    for (i, inst) in func.insts.iter().enumerate() {
+        if emit_common::is_dead_pure(func, i as ValueId, alloc) {
+            continue;
+        }
+        if let Place::IntReg(r) = alloc.places[i] {
+            used |= 1 << r;
+        }
+        if let Some((false, r)) = incoming_reg(&params, inst) {
+            used |= 1 << r;
+        }
+        if !arm {
+            used |= u32::from(x86_implicit_writes(inst));
+        }
+        if matches!(
+            inst,
+            Inst::Call { .. }
+                | Inst::CallExt { .. }
+                | Inst::CallIndirect { .. }
+                | Inst::InlineAsm { .. }
+                | Inst::Intrinsic { .. }
+                | Inst::Mcpy { .. }
+                | Inst::Mzero { .. }
+                | Inst::AtomicCas16 { .. }
+                | Inst::TlsAddr(_)
+        ) {
+            return (volatile, volatile);
+        }
+    }
+    // The indirect AAPCS64 aggregate copy can stage through x0 and x1.
+    if arm
+        && func
+            .ret_agg
+            .is_some_and(|i| func.agg_descs[i as usize].size > 16)
+    {
+        used |= 3;
+    }
+    (volatile, used & volatile)
+}
+
+/// Integer result locations for a return already split into ABI parts.
+pub(crate) fn part_result_gprs(fp_mask: u64, n: usize, target: Target) -> u32 {
+    let (ints, _) = agg_return_regs(target);
+    let count = (0..n).filter(|&i| fp_mask >> i & 1 == 0).count();
+    ints.iter().take(count).fold(0, |m, &r| m | 1 << r)
+}
+
 /// The registers of `kept`'s preserved set that the call `inst` may change:
 /// those its callee's convention leaves volatile (AMD64 psABI 3.2.1).
 pub(crate) fn call_clobbers(
@@ -715,7 +813,7 @@ pub(crate) const X86_MOVE_ORDER: [u8; 14] = [10, 11, 9, 8, 0, 1, 2, 6, 7, 3, 12,
 /// What the x86-64 emitter plans each site's scratch from
 /// ([`Allocation::scratch_sites`]).
 #[derive(Debug, Clone)]
-pub(crate) struct ScratchSites {
+pub struct ScratchSites {
     pub masks: liveness::RegisterMasks,
     /// The first of the two spill slots past the allocation's own that a
     /// borrowed scratch register keeps its value in, which the frame adds

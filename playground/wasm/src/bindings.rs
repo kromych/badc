@@ -981,15 +981,14 @@ pub fn mat4Identity() [16]f32 {
 pub fn mat4Perspective(fov_rad: f32, aspect: f32, znear: f32, zfar: f32) [16]f32 {
     const t: f32 = @floatCast(tan(@as(f64, fov_rad) * 0.5));
     if (t == 0.0 or aspect == 0.0 or znear == zfar) return mat4Identity();
-    var m = [_]f32{0} ** 16;
     const f: f32 = 1.0 / t;
     const nf = 1.0 / (znear - zfar);
-    m[0] = f / aspect;
-    m[5] = f;
-    m[10] = (zfar + znear) * nf;
-    m[11] = -1.0;
-    m[14] = (2.0 * zfar * znear) * nf;
-    return m;
+    return .{
+        f / aspect, 0, 0, 0,
+        0, f, 0, 0,
+        0, 0, (zfar + znear) * nf, -1,
+        0, 0, (2.0 * zfar * znear) * nf, 0,
+    };
 }
 
 pub fn mat4LookAt(ex: f32, ey: f32, ez: f32, tx: f32, ty: f32, tz: f32, ux: f32, uy: f32, uz: f32) [16]f32 {

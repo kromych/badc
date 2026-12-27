@@ -1,4 +1,4 @@
-//! The C library each target's bundled headers describe: `libc/bindings/<target>.txt`,
+//! The C library each target's bundled headers describe: `src/badc_codegen/bindings/<target>.txt`,
 //! which build.rs embeds and a linker test holds in step with the headers.
 
 use core::cmp::Ordering;
@@ -24,7 +24,7 @@ struct Table {
 }
 
 mod tables {
-    include!(concat!(env!("OUT_DIR"), "/c_library.rs"));
+    include!(concat!(env!("BADC_TABLES"), "/c_library.rs"));
 }
 
 impl Target {

@@ -90,7 +90,7 @@ impl Analyzer {
                         out_vals.push(self.coerce_expr(lane, elem_ty));
                     }
                 } else if let Some(se) = self.types.slice_elem(sv.ty)
-                    && let Some(slen) = Self::const_slice_expr_len(&sv)
+                    && let Some(slen) = self.splat_slice_len(&sv, el.span)
                 {
                     let sv_ty = sv.ty;
                     let (init_s, tmp_ref) =
@@ -317,22 +317,6 @@ impl Analyzer {
                 span,
             }
         })
-    }
-
-    fn const_slice_expr_len(expr: &TypedExpr) -> Option<u64> {
-        match &expr.kind {
-            TypedExprKind::Const(ConstVal::GlobalSlice { len, .. }) => Some(*len),
-            TypedExprKind::SliceMake { len, .. } => match len.kind {
-                TypedExprKind::Const(ConstVal::Uint(n)) => u64::try_from(n).ok(),
-                TypedExprKind::Const(ConstVal::Int(n)) if n >= 0 => u64::try_from(n).ok(),
-                _ => None,
-            },
-            TypedExprKind::BlockExpr {
-                value: Some(inner), ..
-            } => Self::const_slice_expr_len(inner),
-            TypedExprKind::Cast { expr: inner, .. } => Self::const_slice_expr_len(inner),
-            _ => None,
-        }
     }
 
     fn check_bitfield_const_overflow(
@@ -874,20 +858,10 @@ impl Analyzer {
                     return res;
                 }
             }
-            let lid = self.alloc_local(String::from("__c3_splat_init"), target_ty, false);
-            let mut stmts = alloc::vec![TypedStmt {
-                kind: TypedStmtKind::VarInit {
-                    local: lid,
-                    init: None,
-                    zero_init: true,
-                },
-                span,
-            }];
-            let base_lval = TypedExpr {
-                kind: TypedExprKind::Local(lid),
-                ty: target_ty,
-                span,
-            };
+            // A struct splat initializes a whole object (or its inline
+            // parent) before the designated fields override it. Keep the
+            // ordered stores in the same HIR used for ordinary literals.
+            let mut fields = Vec::new();
             for el in elems {
                 if el.is_splat {
                     let sv = self.check_expr(&el.value, Some(target_ty));
@@ -895,74 +869,35 @@ impl Analyzer {
                         && self.types.unwrap_distinct(sv.ty) != base
                         && let Some(off) = self.types.inline_substruct_offset(base, sv.ty)
                     {
-                        let sv_ty = sv.ty;
-                        let lhs = TypedExpr {
-                            kind: TypedExprKind::Field {
-                                base: Box::new(base_lval.clone()),
-                                offset: off,
-                                bitfield: None,
-                                member: None,
-                            },
-                            ty: sv_ty,
-                            span: el.span,
-                        };
-                        stmts.push(TypedStmt {
-                            kind: TypedStmtKind::Expr(TypedExpr {
-                                kind: TypedExprKind::Assign {
-                                    lhs: Box::new(lhs),
-                                    rhs: Box::new(sv),
-                                },
-                                ty: sv_ty,
-                                span: el.span,
-                            }),
-                            span: el.span,
-                        });
+                        fields.push(FieldInit::new(off, None, sv));
                     } else {
-                        let sv = self.coerce_expr(sv, target_ty);
-                        stmts.push(TypedStmt {
-                            kind: TypedStmtKind::Expr(TypedExpr {
-                                kind: TypedExprKind::Assign {
-                                    lhs: Box::new(base_lval.clone()),
-                                    rhs: Box::new(sv),
-                                },
-                                ty: target_ty,
-                                span: el.span,
-                            }),
-                            span: el.span,
-                        });
+                        fields.push(FieldInit::new(0, None, self.coerce_expr(sv, target_ty)));
                     }
                 } else if let Some(ref des) = el.designator {
-                    for (off, fty, bf, _) in self.resolve_designator_paths(base, des) {
+                    for (off, fty, bf, picks) in self.resolve_designator_paths(base, des) {
                         let ce = self.check_expr(&el.value, Some(fty));
-                        let coerced = self.coerce_expr(ce, fty);
-                        let lhs = TypedExpr {
-                            kind: TypedExprKind::Field {
-                                base: Box::new(base_lval.clone()),
-                                offset: off,
-                                bitfield: bf,
-                                member: None,
-                            },
-                            ty: fty,
-                            span: el.span,
-                        };
-                        stmts.push(TypedStmt {
-                            kind: TypedStmtKind::Expr(TypedExpr {
-                                kind: TypedExprKind::Assign {
-                                    lhs: Box::new(lhs),
-                                    rhs: Box::new(coerced),
-                                },
-                                ty: fty,
-                                span: el.span,
-                            }),
-                            span: el.span,
-                        });
+                        let mut init = FieldInit::new(off, bf, self.coerce_expr(ce, fty));
+                        init.unions = picks.into();
+                        fields.push(init);
                     }
                 }
             }
+            let literal = TypedExpr {
+                kind: TypedExprKind::StructLit { fields },
+                ty: target_ty,
+                span,
+            };
+            if self.initializer.static_storage || self.initializer.constant {
+                return literal;
+            }
+            // An assignment can read its own destination in the splat.
+            // Finish creating the value before overwriting that destination.
+            let (init, value) =
+                self.alloc_temp_storage("__c3_splat_init", target_ty, literal, false, span);
             return TypedExpr {
                 kind: TypedExprKind::BlockExpr {
-                    stmts,
-                    value: Some(Box::new(base_lval)),
+                    stmts: alloc::vec![init],
+                    value: Some(Box::new(value)),
                 },
                 ty: target_ty,
                 span,
@@ -1288,6 +1223,8 @@ impl Analyzer {
         expected: Option<TypeId>,
         span: Span,
     ) -> TypedExpr {
+        let (item_ty, cv) = cv.into_list_item();
+        let explicit_ty = item_ty.or(explicit_ty);
         if let Some(t) = explicit_ty.filter(|&t| self.types.is_optional(t))
             && !matches!(cv, ConstVal::Fault(_))
         {

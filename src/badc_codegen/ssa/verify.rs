@@ -844,6 +844,7 @@ mod tests {
 
     /// The pipeline's output passes the checks on both architectures
     /// when a release build asks for them.
+    #[cfg(all(feature = "headers", feature = "optimizer"))]
     #[test]
     fn the_optimized_pipeline_passes_under_the_flag() {
         let src = "struct P { long a, b; };\n\
@@ -852,7 +853,7 @@ mod tests {
             for (int i = 0; i < n; i++) { switch (i % 3) { case 0: s += get(p, i); break;\n\
             case 1: s -= i; break; default: if (s > 9) goto out; } }\n\
             out: return s; }\n";
-        for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+        for &target in crate::badc_codegen::test_targets::ELF_TARGETS {
             let opts = crate::CompileOptions::default()
                 .with_no_entry_point(true)
                 .with_optimize(true);

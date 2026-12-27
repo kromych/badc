@@ -14,6 +14,9 @@ use crate::c3::types::BitFieldInfo;
 
 impl Analyzer {
     pub(super) fn check_field(&mut self, base: &Expr, name: &str, span: Span) -> TypedExpr {
+        if let Some(error) = self.builtin_member_error(base) {
+            return error;
+        }
         let resolved_ct_name: Option<String> = if name.starts_with('$') {
             match self.ct_var_env.get(name) {
                 Some(ConstVal::String(b) | ConstVal::Bytes(b)) => {
@@ -29,8 +32,8 @@ impl Analyzer {
             && let Some(n) = self.reflected_list_len(base)
         {
             return TypedExpr {
-                kind: TypedExprKind::Const(ConstVal::Uint(u128::from(n))),
-                ty: TypeId::USZ,
+                kind: TypedExprKind::Const(ConstVal::Int(i128::from(n))),
+                ty: TypeId::ISZ,
                 span,
             };
         }
@@ -57,18 +60,8 @@ impl Analyzer {
             && cname == "$reflect"
             && args.len() == 1
         {
+            let mark = self.errors.len();
             if let Some(cv) = self.eval_reflect_prop(&args[0].value, name) {
-                if name == "kind" {
-                    let tk_ty = self
-                        .lookup_type_qualified_with_mod("std::core::types", "TypeKind")
-                        .map(|(_, t)| t)
-                        .unwrap_or(TypeId::INT);
-                    return TypedExpr {
-                        kind: TypedExprKind::Const(cv),
-                        ty: tk_ty,
-                        span,
-                    };
-                }
                 if let ConstVal::List(items) = cv {
                     let elem_ty = match name {
                         "generic_args" => TypeId::TYPEID,
@@ -80,10 +73,14 @@ impl Analyzer {
                 }
                 return self.typed_expr_from_const_val(cv, span);
             }
-            self.err(
-                span,
-                format!("There is no property '{name}' available for the reflected expression."),
-            );
+            if self.errors.len() == mark {
+                self.err(
+                    span,
+                    format!(
+                        "There is no property '{name}' available for the reflected expression."
+                    ),
+                );
+            }
             return TypedExpr {
                 kind: TypedExprKind::Const(ConstVal::Int(0)),
                 ty: TypeId::INT,
@@ -99,13 +96,9 @@ impl Analyzer {
             && let Some(cv) = self.eval_member_prop(owner_ty, field_idx, name)
         {
             if name == "kind" {
-                let tk_ty = self
-                    .lookup_type_qualified_with_mod("std::core::types", "TypeKind")
-                    .map(|(_, t)| t)
-                    .unwrap_or(TypeId::INT);
                 return TypedExpr {
                     kind: TypedExprKind::Const(cv),
-                    ty: tk_ty,
+                    ty: self.type_kind_type(),
                     span,
                 };
             }
@@ -119,13 +112,9 @@ impl Analyzer {
         {
             if let Some(cv) = self.eval_member_access(base, owner_ty, field_idx, name) {
                 if name == "kind" {
-                    let tk_ty = self
-                        .lookup_type_qualified_with_mod("std::core::types", "TypeKind")
-                        .map(|(_, t)| t)
-                        .unwrap_or(TypeId::INT);
                     return TypedExpr {
                         kind: TypedExprKind::Const(cv),
-                        ty: tk_ty,
+                        ty: self.type_kind_type(),
                         span,
                     };
                 }
@@ -154,37 +143,7 @@ impl Analyzer {
                 .eval_type_prop_const(tid, name)
                 .or_else(|| self.resolve_type_member_const(tid, name))
             {
-                if name == "kind" {
-                    let tk_ty = self
-                        .lookup_type_qualified_with_mod("std::core::types", "TypeKind")
-                        .map(|(_, t)| t)
-                        .unwrap_or(TypeId::INT);
-                    return TypedExpr {
-                        kind: TypedExprKind::Const(cv),
-                        ty: tk_ty,
-                        span,
-                    };
-                }
-                if let ConstVal::List(items) = cv {
-                    let elem_ty = match name {
-                        "values" => tid,
-                        "generic_args" => TypeId::TYPEID,
-                        _ => self
-                            .lookup_type_in_scope("String")
-                            .unwrap_or(TypeId::STRING),
-                    };
-                    return self.reflected_list(&items, elem_ty, span);
-                }
-                let mut te = self.typed_expr_from_const_val(cv, span);
-                if matches!(name, "min" | "max" | "inf" | "nan") {
-                    te.ty = match &self.types.get(tid).kind {
-                        TypeKind::Enum(e) if !e.is_constset => e.backing,
-                        _ => tid,
-                    };
-                } else if matches!(name, "size" | "alignment" | "len" | "elements") {
-                    te.ty = TypeId::ISZ;
-                }
-                return te;
+                return self.typed_type_const(tid, name, cv, None, span);
             }
             self.ensure_pending_method_registered(tid, name);
             if let Some((fid, _)) = self.find_method_for_type(tid, name) {
@@ -203,40 +162,31 @@ impl Analyzer {
         &mut self,
         ty: &crate::c3::ast::TypeExpr,
         prop: &str,
+        prop_span: Span,
         expected: Option<TypeId>,
         span: Span,
     ) -> TypedExpr {
         let tid = self.resolve_type(ty);
-        if tid.is_ct_only() {
-            if prop == "typeid" {
-                let tdisp = crate::c3::sema::eval::short_type_display(&self.types, tid);
-                let msg = if span == ty.span {
-                    format!("You cannot take the typeid of a compile time type '{tdisp}'.")
-                } else {
-                    format!("Cannot get typeid of '{tdisp}'.")
-                };
-                self.err(span, msg);
-                return TypedExpr {
-                    kind: TypedExprKind::Const(ConstVal::Int(0)),
-                    ty: expected.unwrap_or(TypeId::TYPEID),
-                    span,
-                };
-            }
-            let allowed = if tid == TypeId::CT_UNTYPED_LIST {
-                matches!(prop, "kind" | "name" | "qname")
+        if prop == "typeid" && !tid.has_typeid() {
+            let tdisp = crate::c3::sema::eval::short_type_display(&self.types, tid);
+            let msg = if span == ty.span {
+                format!("You cannot take the typeid of a compile time type '{tdisp}'.")
             } else {
-                matches!(prop, "kind" | "qname")
+                format!("Cannot get typeid of '{tdisp}'.")
             };
-            if !allowed {
-                return self.invalid_type_property(tid, prop, expected, span);
-            }
+            self.err(span, msg);
+            return TypedExpr {
+                kind: TypedExprKind::Const(ConstVal::Int(0)),
+                ty: expected.unwrap_or(TypeId::TYPEID),
+                span,
+            };
         }
         if !TYPE_PROPERTIES.contains(&prop) {
-            return self.invalid_type_property(tid, prop, expected, span);
+            return self.invalid_type_property(tid, prop, prop_span, expected, span);
         }
         match self.eval_type_prop_const(tid, prop) {
             Some(cv) => self.typed_type_const(tid, prop, cv, expected, span),
-            None => self.invalid_type_property(tid, prop, expected, span),
+            None => self.invalid_type_property(tid, prop, prop_span, expected, span),
         }
     }
 
@@ -244,14 +194,22 @@ impl Analyzer {
         &mut self,
         tid: TypeId,
         prop: &str,
+        prop_span: Span,
         expected: Option<TypeId>,
         span: Span,
     ) -> TypedExpr {
         let tdisp = crate::c3::sema::eval::short_type_display(&self.types, tid);
-        self.err(
-            span,
-            format!("'{prop}' is not a valid property for '{tdisp}'."),
-        );
+        match prop {
+            "tags" => self.err(
+                span,
+                format!("'tags' is not defined for builtin types like '{tdisp}'."),
+            ),
+            "is_generic" => self.err(span, "A tag name must be given."),
+            _ => self.err(
+                prop_span,
+                format!("'{prop}' is not a valid property for '{tdisp}'."),
+            ),
+        }
         TypedExpr {
             kind: TypedExprKind::Const(ConstVal::Int(0)),
             ty: expected.unwrap_or(TypeId::INT),
@@ -277,6 +235,15 @@ impl Analyzer {
             let mut params = alloc::vec![TypeId::VOID_PTR];
             params.extend_from_slice(&m.params);
             let fpty = self.types.make_fn_ptr(m.ret, params, false);
+            // A method signature can be inspected by $defined and $Typeof.
+            // Only a receiver can select an implementation at run time.
+            if !self.in_defined_probe {
+                if self.operand.address {
+                    self.err(span, "You may not take the address of an interface method.");
+                } else {
+                    self.err(span, format!("A function name cannot be used as a value, did you want to pass it by pointer? If so then you need to add '&', like '&{prop}'."));
+                }
+            }
             TypedExpr {
                 kind: TypedExprKind::Const(ConstVal::Null),
                 ty: fpty,
@@ -324,7 +291,20 @@ impl Analyzer {
             }
             _ => format!("'{tdisp}' does not have a member or method '{name}'."),
         };
-        self.err(span, msg);
+        let suggestion = match name {
+            "sizeof" | "size" => Some("size"),
+            "alignof" | "alignment" => Some("alignment"),
+            "min" | "max" if self.types.is_int(tid) || self.types.is_float(tid) => Some(name),
+            _ => None,
+        };
+        if let Some(prop) = suggestion {
+            self.err(
+                span,
+                format!("{msg} Use '{tdisp}::{prop}' for the type property."),
+            );
+        } else {
+            self.err(span, msg);
+        }
     }
 
     /// The value `cv` of `tid`'s property or constant `prop`.
@@ -336,97 +316,59 @@ impl Analyzer {
         expected: Option<TypeId>,
         span: Span,
     ) -> TypedExpr {
-        if prop == "kind" {
-            let tk_ty = self
-                .lookup_type_qualified_with_mod("std::core::types", "TypeKind")
-                .map(|(_, t)| t)
-                .unwrap_or(TypeId::INT);
-            return TypedExpr {
-                kind: TypedExprKind::Const(cv),
-                ty: tk_ty,
-                span,
-            };
-        }
-        if let ConstVal::List(items) = cv {
-            if items.is_empty()
-                && let Some(exp) = expected
-                && !self.types.is_slice(self.types.unwrap_optional(exp))
-            {
-                return self.check_init_list(&[], exp, span);
-            }
-            let elem_ty = match prop {
-                "values" => tid,
-                "generic_args" => TypeId::TYPEID,
-                _ => self
-                    .lookup_type_in_scope("String")
-                    .unwrap_or(TypeId::STRING),
-            };
-            return self.reflected_list(&items, elem_ty, span);
-        }
-        let is_enum_variant_prop = matches!(self.types.get(tid).kind, TypeKind::Enum(_))
-            && !matches!(
-                prop,
-                "size"
-                    | "alignment"
-                    | "typeid"
-                    | "type"
-                    | "elements"
-                    | "len"
-                    | "values"
-                    | "names"
-                    | "methods"
-                    | "members"
-                    | "params"
-                    | "returns"
-                    | "inner"
-                    | "parent"
-                    | "parentof"
-                    | "min"
-                    | "max"
-                    | "inf"
-                    | "nan"
-                    | "name"
-                    | "qname"
-                    | "cname"
-                    | "generic_qname"
-                    | "generic_args"
-                    | "is_anonymous"
-                    | "is_nested"
-                    | "kind"
-                    | "is_generic"
-                    | "is_ordered"
-                    | "has_equals"
-            );
-        if let ConstVal::String(bytes) = cv {
-            let sty = if is_enum_variant_prop {
-                tid
-            } else {
-                self.lookup_type_in_scope("String")
-                    .unwrap_or(TypeId::STRING)
-            };
-            return TypedExpr {
-                kind: TypedExprKind::StringLit(bytes),
-                ty: sty,
-                span,
-            };
-        }
-        let rty = if is_enum_variant_prop {
-            tid
-        } else if matches!(prop, "min" | "max" | "inf" | "nan") {
-            match &self.types.get(tid).kind {
-                TypeKind::Enum(e) if !e.is_constset => e.backing,
-                _ => tid,
-            }
-        } else if matches!(prop, "size" | "alignment" | "len" | "elements") {
-            TypeId::ISZ
-        } else {
-            self.const_default_type(&cv)
+        let value = self.type_property_expr(tid, prop, cv, span);
+        let TypedExprKind::Const(ConstVal::List(items)) = &value.kind else {
+            return value;
         };
-        TypedExpr {
-            kind: TypedExprKind::Const(cv),
-            ty: rty,
-            span,
+        if items.is_empty()
+            && let Some(exp) = expected
+            && !self.types.is_slice(self.types.unwrap_optional(exp))
+        {
+            return self.check_init_list(&[], exp, span);
         }
+        if let Some(elem) = self.types.slice_elem(value.ty) {
+            self.materialize_const_list_as_slice(items, elem, span)
+        } else {
+            value
+        }
+    }
+
+    /// The checked property, before allocating any backing array. A
+    /// compile-time loop needs the list itself, a run-time user its slice.
+    pub(crate) fn type_property_expr(
+        &mut self,
+        tid: TypeId,
+        prop: &str,
+        cv: ConstVal,
+        span: Span,
+    ) -> TypedExpr {
+        let ty = match &cv {
+            ConstVal::List(items) if items.iter().any(|v| matches!(v, ConstVal::Member { .. })) => {
+                TypeId::CT_UNTYPED_LIST
+            }
+            ConstVal::List(_) => {
+                let elem_ty = match prop {
+                    "values" => tid,
+                    "generic_args" => TypeId::TYPEID,
+                    _ => self
+                        .lookup_type_in_scope("String")
+                        .unwrap_or(TypeId::STRING),
+                };
+                self.types.make_slice(elem_ty)
+            }
+            _ if prop == "kind" => self.type_kind_type(),
+            _ if matches!(prop, "min" | "max" | "inf" | "nan") => tid,
+            _ if matches!(prop, "size" | "alignment" | "len") => TypeId::ISZ,
+            _ if matches!(&self.types.get(tid).kind, TypeKind::Enum(e) if e.variants.iter().any(|v| v.name == prop)) => {
+                tid
+            }
+            _ => return self.typed_expr_from_const_val(cv, span),
+        };
+        let kind = match cv {
+            ConstVal::String(s) => TypedExprKind::StringLit(s),
+            v => TypedExprKind::Const(v),
+        };
+        TypedExpr { kind, ty, span }
     }
 
     fn materialize_const_list_as_slice(
@@ -556,6 +498,50 @@ impl Analyzer {
             .map(|(_, len)| i128::from(len))
     }
 
+    /// Resolve a reflected member by its direct or flattened field index.
+    fn reflected_field(
+        &self,
+        owner_ty: TypeId,
+        field_idx: u32,
+    ) -> Option<(String, u64, TypeId, Option<BitFieldInfo>)> {
+        let unw = self.types.unwrap_distinct(owner_ty);
+        match &self.types.get(unw).kind {
+            TypeKind::Struct(sl) => {
+                if (field_idx & 0x8000_0000) == 0
+                    && let Some(dm) = self
+                        .struct_direct_members
+                        .get(&unw)
+                        .and_then(|v| v.get(field_idx as usize))
+                {
+                    Some((dm.name.clone(), dm.offset, dm.ty, None))
+                } else {
+                    let flat = (field_idx & 0x7FFF_FFFF) as usize;
+                    sl.fields
+                        .get(flat)
+                        .map(|f| (f.name.clone(), f.offset, f.ty, f.bitfield))
+                }
+            }
+            TypeKind::Bitstruct(bl) => bl.fields.get(field_idx as usize).map(|(n, t, lo, w)| {
+                (
+                    n.clone(),
+                    0,
+                    *t,
+                    Some(BitFieldInfo {
+                        backing: bl.backing,
+                        bit_lo: *lo,
+                        bit_width: *w,
+                        is_bigendian: bl.is_bigendian,
+                    }),
+                )
+            }),
+            TypeKind::Enum(el) => el
+                .assoc_fields
+                .get(field_idx as usize)
+                .map(|(n, t)| (n.clone(), 0, *t, None)),
+            _ => None,
+        }
+    }
+
     pub(super) fn check_field_typed(
         &mut self,
         mut obj: TypedExpr,
@@ -567,64 +553,24 @@ impl Analyzer {
                 owner_ty,
                 field_idx,
             }) = self.ct_var_env.get(name).cloned()
+            && let Some((fname, off, fty, bf)) = self.reflected_field(owner_ty, field_idx)
         {
-            let unw = self.types.unwrap_distinct(owner_ty);
-            let resolved_field: Option<(String, u64, TypeId, Option<BitFieldInfo>)> =
-                match &self.types.get(unw).kind {
-                    TypeKind::Struct(sl) => {
-                        if (field_idx & 0x8000_0000) == 0
-                            && let Some(dm) = self
-                                .struct_direct_members
-                                .get(&unw)
-                                .and_then(|v| v.get(field_idx as usize))
-                        {
-                            Some((dm.name.clone(), dm.offset, dm.ty, None))
-                        } else {
-                            let flat = (field_idx & 0x7FFF_FFFF) as usize;
-                            sl.fields
-                                .get(flat)
-                                .map(|f| (f.name.clone(), f.offset, f.ty, f.bitfield))
-                        }
-                    }
-                    TypeKind::Bitstruct(bl) => {
-                        bl.fields.get(field_idx as usize).map(|(n, t, lo, w)| {
-                            (
-                                n.clone(),
-                                0,
-                                *t,
-                                Some(BitFieldInfo {
-                                    backing: bl.backing,
-                                    bit_lo: *lo,
-                                    bit_width: *w,
-                                    is_bigendian: bl.is_bigendian,
-                                }),
-                            )
-                        })
-                    }
-                    TypeKind::Enum(el) => el
-                        .assoc_fields
-                        .get(field_idx as usize)
-                        .map(|(n, t)| (n.clone(), 0, *t, None)),
-                    _ => None,
-                };
-            if let Some((fname, off, fty, bf)) = resolved_field {
-                if !fname.is_empty() {
-                    return self.check_field_typed(obj, &fname, span);
-                }
-                if let Some(elem) = self.types.ptr_elem(obj.ty) {
-                    obj = self.wrap_deref_safety(obj, elem, None, span);
-                }
-                return TypedExpr {
-                    kind: TypedExprKind::Field {
-                        base: Box::new(obj),
-                        offset: off,
-                        bitfield: bf,
-                        member: None,
-                    },
-                    ty: fty,
-                    span,
-                };
+            if !fname.is_empty() {
+                return self.check_field_typed(obj, &fname, span);
             }
+            if let Some(elem) = self.types.ptr_elem(obj.ty) {
+                obj = self.wrap_deref_safety(obj, elem, None, span);
+            }
+            return TypedExpr {
+                kind: TypedExprKind::Field {
+                    base: Box::new(obj),
+                    offset: off,
+                    bitfield: bf,
+                    member: None,
+                },
+                ty: fty,
+                span,
+            };
         }
         // Auto-dereference pointer for field access (`p.x` == `(*p).x`).
         if let Some(elem) = self.types.ptr_elem(obj.ty) {
@@ -967,12 +913,48 @@ impl Analyzer {
             }
         }
         // Struct / union / bitstruct field (including inline sub-structs and `inline` distinct)
-        self.require_layout(oty);
-        if let Some((offset, fty, bitfield)) = self
-            .types
-            .lookup_field(oty, name)
-            .or_else(|| self.types.lookup_field(inline_unw_oty, name))
+        let mut field = None;
+        if self.in_unevaluated_context
+            && let Some(open) = self
+                .fields_in_progress
+                .iter()
+                .rev()
+                .find(|f| f.owner == inline_unw_oty)
         {
+            if open.name == name {
+                self.err_in_unit(
+                    open.unit,
+                    open.at,
+                    format!("Recursive definition of '{name}'."),
+                );
+                return TypedExpr {
+                    kind: TypedExprKind::Const(ConstVal::Int(0)),
+                    ty: TypeId::INT,
+                    span,
+                };
+            }
+            field = open
+                .previous
+                .iter()
+                .find(|f| f.name == name)
+                .map(|f| (f.offset, f.ty, f.bitfield));
+        }
+        if field.is_none() {
+            self.require_layout(oty);
+            field = self
+                .types
+                .lookup_field(oty, name)
+                .or_else(|| self.types.lookup_field(inline_unw_oty, name));
+        }
+        if let Some((offset, fty, bitfield)) = field {
+            if self.inactive_literal_member(&obj, name) {
+                self.err(
+                    span,
+                    format!(
+                        "Could not fold to member '{name}' -- it wasn't the last assigned member."
+                    ),
+                );
+            }
             let member = self.types.member_index(oty, name);
             return TypedExpr {
                 kind: TypedExprKind::Field {
@@ -1064,49 +1046,32 @@ impl Analyzer {
             && let Some(tid) = self.find_type_by_stable_id(raw)
             && let Some(cv) = self.eval_type_prop_const(tid, name)
         {
-            if name == "kind" {
-                let tk_ty = self
-                    .lookup_type_qualified_with_mod("std::core::types", "TypeKind")
-                    .map(|(_, t)| t)
-                    .unwrap_or(TypeId::INT);
-                return Some(TypedExpr {
-                    kind: TypedExprKind::Const(cv),
-                    ty: tk_ty,
-                    span,
-                });
-            }
-            if let ConstVal::List(items) = cv {
-                let sty = self
-                    .lookup_type_in_scope("String")
-                    .unwrap_or(TypeId::STRING);
-                return Some(self.materialize_const_list_as_slice(&items, sty, span));
-            }
-            let mut te = self.typed_expr_from_const_val(cv, span);
-            if matches!(name, "min" | "max" | "inf" | "nan") {
-                te.ty = match &self.types.get(tid).kind {
-                    TypeKind::Enum(e) if !e.is_constset => e.backing,
-                    _ => tid,
-                };
-            } else if matches!(name, "size" | "alignment" | "len" | "elements") {
-                te.ty = TypeId::ISZ;
-            }
-            return Some(te);
+            return Some(self.typed_type_const(tid, name, cv, None, span));
+        }
+        // A dynamic typeid carries only the run-time metadata below. A
+        // known type without enum names cannot use the dynamic lookup.
+        if name == "alignment"
+            || (name == "names" && matches!(obj.kind, TypedExprKind::Const(ConstVal::Typeid(_))))
+        {
+            self.err(
+                span,
+                format!("The property '{name}' is not available on this typeid."),
+            );
+            return Some(TypedExpr {
+                kind: TypedExprKind::Const(ConstVal::Int(0)),
+                ty: TypeId::ISZ,
+                span,
+            });
         }
         match name {
-            "kind" => {
-                let tk_ty = self
-                    .lookup_type_qualified_with_mod("std::core::types", "TypeKind")
-                    .map(|(_, t)| t)
-                    .unwrap_or(TypeId::INT);
-                Some(TypedExpr {
-                    kind: TypedExprKind::Builtin {
-                        kind: C3Builtin::TypeidKind,
-                        args: alloc::vec![obj.clone()],
-                    },
-                    ty: tk_ty,
-                    span,
-                })
-            }
+            "kind" => Some(TypedExpr {
+                kind: TypedExprKind::Builtin {
+                    kind: C3Builtin::TypeidKind,
+                    args: alloc::vec![obj.clone()],
+                },
+                ty: self.type_kind_type(),
+                span,
+            }),
             "size" => Some(TypedExpr {
                 kind: TypedExprKind::Builtin {
                     kind: C3Builtin::TypeidSize,
@@ -1115,18 +1080,13 @@ impl Analyzer {
                 ty: TypeId::ISZ,
                 span,
             }),
-            "len" | "elements" => Some(self.wrap_typeid_prop_safety(
+            "len" => Some(self.wrap_typeid_prop_safety(
                 name,
                 obj.clone(),
                 TypeId::ISZ,
                 C3Builtin::TypeidLen,
                 span,
             )),
-            "alignment" => Some(TypedExpr {
-                kind: TypedExprKind::Const(ConstVal::Int(0)),
-                ty: TypeId::ISZ,
-                span,
-            }),
             "inner" => Some(self.wrap_typeid_prop_safety(
                 name,
                 obj.clone(),
@@ -1134,7 +1094,7 @@ impl Analyzer {
                 C3Builtin::TypeidInner,
                 span,
             )),
-            "parent" | "parentof" => Some(TypedExpr {
+            "parent" => Some(TypedExpr {
                 kind: TypedExprKind::Builtin {
                     kind: C3Builtin::TypeidParent,
                     args: alloc::vec![obj.clone()],
@@ -1165,7 +1125,7 @@ impl Analyzer {
         prop_name: &str,
     ) -> Option<TypeId> {
         match &callee.kind {
-            ExprKind::TypeProp { ty, prop } if prop == prop_name => {
+            ExprKind::TypeProp { ty, prop, .. } if prop == prop_name => {
                 let tid = self.resolve_type(ty);
                 if matches!(self.types.get(tid).kind, TypeKind::Enum(_)) {
                     Some(tid)

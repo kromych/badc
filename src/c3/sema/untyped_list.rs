@@ -34,34 +34,26 @@ pub(crate) fn untyped_list_items(e: &TypedExpr) -> Option<&[ConstVal]> {
 }
 
 impl Analyzer {
-    /// A brace list checked with no expected type. Its elements are
-    /// constants; one read as bytes keeps the list on the typed path.
+    /// A brace list checked with no expected type. Its elements must be
+    /// constants, and a designator needs a known aggregate type.
     pub(crate) fn check_untyped_list(&mut self, elems: &[InitElem], span: Span) -> TypedExpr {
-        if elems.iter().any(|e| e.is_splat)
-            && let Some(items) = self.const_list_items(elems)
-        {
-            return untyped_list(items, span);
-        }
-        if elems.iter().any(|e| e.designator.is_some() || e.is_splat) {
-            return self.check_init_list(elems, TypeId::INT, span);
-        }
-        let mut items = Vec::with_capacity(elems.len());
-        for e in elems {
-            match self.eval_const_expr(&e.value) {
-                Some(v) if self_typed(&v) => items.push(v),
-                Some(_) => return self.check_init_list(elems, TypeId::INT, span),
-                None => {
-                    self.err(
-                        e.value.span,
+        let mark = self.errors.len();
+        match self.const_list_items(elems) {
+            Ok(items) => untyped_list(items, span),
+            Err(pos) => {
+                if self.errors.len() == mark {
+                    let msg = if elems.iter().any(|e| e.designator.is_some()) {
+                        "This is not a valid member of 'untypedlist'."
+                    } else {
                         "An untyped list can only have constant elements, you can try to type \
                          the list by prefixing the type and possibly enclosing it in parentheses, \
-                         e.g. '((int[2]){ a, b })'.",
-                    );
-                    return self.check_init_list(elems, TypeId::INT, span);
+                         e.g. '((int[2]){ a, b })'."
+                    };
+                    self.err(pos, msg);
                 }
+                untyped_list(Vec::new(), span)
             }
         }
-        untyped_list(items, span)
     }
 
     /// Resolve a compile-time subscript for a read or assignment.

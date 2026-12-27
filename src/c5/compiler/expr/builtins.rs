@@ -1138,12 +1138,34 @@ impl Compiler {
         Ok(())
     }
 
-    /// A GCC `__atomic_*` / `__sync_*` builtin call, the `(` consumed,
-    /// lowered onto the C11 7.17 atomic operations. The `memory_order`
-    /// operand selects the load, store and fence lowering; an operand
-    /// that is not a constant naming an order takes seq_cst. The `weak`
-    /// operand and the failure order are parsed and dropped: the
-    /// compare-exchange is the strong seq_cst form.
+    /// GCC's fetch forms and the matching legacy __sync names. The
+    /// operator position selects whether the old or the new value is used.
+    fn atomic_fetch_kind(name: &str) -> Option<crate::c5::ast::AtomicKind> {
+        use crate::c5::ast::AtomicKind::*;
+        Some(match name {
+            "__atomic_fetch_add" | "__sync_fetch_and_add" | "__c11_atomic_fetch_add" => FetchAdd,
+            "__atomic_fetch_sub" | "__sync_fetch_and_sub" | "__c11_atomic_fetch_sub" => FetchSub,
+            "__atomic_fetch_and" | "__sync_fetch_and_and" => FetchAnd,
+            "__atomic_fetch_or" | "__sync_fetch_and_or" => FetchOr,
+            "__atomic_fetch_xor" | "__sync_fetch_and_xor" => FetchXor,
+            "__atomic_fetch_nand" | "__sync_fetch_and_nand" => FetchNand,
+            "__atomic_fetch_min" | "__atomic_fetch_umin" => FetchMin,
+            "__atomic_fetch_max" | "__atomic_fetch_umax" => FetchMax,
+            "__atomic_add_fetch" | "__sync_add_and_fetch" => AddFetch,
+            "__atomic_sub_fetch" | "__sync_sub_and_fetch" => SubFetch,
+            "__atomic_and_fetch" | "__sync_and_and_fetch" => AndFetch,
+            "__atomic_or_fetch" | "__sync_or_and_fetch" => OrFetch,
+            "__atomic_xor_fetch" | "__sync_xor_and_fetch" => XorFetch,
+            "__atomic_nand_fetch" | "__sync_nand_and_fetch" => NandFetch,
+            "__atomic_min_fetch" | "__atomic_umin_fetch" => MinFetch,
+            "__atomic_max_fetch" | "__atomic_umax_fetch" => MaxFetch,
+            _ => return None,
+        })
+    }
+
+    /// Parse an atomic builtin after its opening parenthesis. A dynamic
+    /// memory order uses seq_cst. Compare-exchange combines the two orders
+    /// and implements even a weak request with a strong exchange.
     pub(super) fn parse_gcc_atomic_builtin(
         &mut self,
         name: &str,
@@ -1187,6 +1209,57 @@ impl Compiler {
                 .unwrap_or(MemOrder::SeqCst)
         };
 
+        let c11 = name.starts_with("__c11_atomic_");
+        let mut order_effects = Vec::new();
+        if c11 || name.starts_with("__atomic_") {
+            // Even a strong implementation must evaluate a weak flag with
+            // side effects, along with all nonconstant memory orders.
+            let (arity, trailing) = match name {
+                "__atomic_is_lock_free" | "__atomic_always_lock_free" => (2, 0),
+                "__atomic_thread_fence" | "__atomic_signal_fence" => (1, 1),
+                "__atomic_load_n" | "__atomic_clear" | "__atomic_test_and_set" => (2, 1),
+                "__atomic_exchange" => (4, 1),
+                "__atomic_compare_exchange" | "__atomic_compare_exchange_n" => (6, 3),
+                "__c11_atomic_init" => (2, 0),
+                "__c11_atomic_is_lock_free" => (1, 0),
+                "__c11_atomic_thread_fence" | "__c11_atomic_signal_fence" => (1, 1),
+                "__c11_atomic_load" => (2, 1),
+                "__c11_atomic_compare_exchange_strong" | "__c11_atomic_compare_exchange_weak" => {
+                    (5, 2)
+                }
+                _ => (3, 1),
+            };
+            if args.len() != arity {
+                return Err(self.compile_err(
+                    Code::INVALID_ARGUMENTS,
+                    format!("`{name}` expects {arity} arguments"),
+                ));
+            }
+            for &arg in &args[arity - trailing..] {
+                if self.expr_const_int(arg).is_none() {
+                    order_effects.push(arg);
+                }
+            }
+        }
+        // Clang's C11 operations take values. The compare-exchange
+        // spellings omit GCC's weak argument. A strong exchange implements
+        // both forms, with the success and failure orders left intact.
+        let name = match name {
+            "__c11_atomic_load" => "__atomic_load_n",
+            "__c11_atomic_store" => "__atomic_store_n",
+            "__c11_atomic_exchange" => "__atomic_exchange_n",
+            "__c11_atomic_fetch_and" => "__atomic_fetch_and",
+            "__c11_atomic_fetch_or" => "__atomic_fetch_or",
+            "__c11_atomic_fetch_xor" => "__atomic_fetch_xor",
+            "__c11_atomic_fetch_nand" => "__atomic_fetch_nand",
+            "__c11_atomic_fetch_min" => "__atomic_fetch_min",
+            "__c11_atomic_fetch_max" => "__atomic_fetch_max",
+            "__c11_atomic_thread_fence" => "__atomic_thread_fence",
+            "__c11_atomic_signal_fence" => "__atomic_signal_fence",
+            "__c11_atomic_is_lock_free" => "__atomic_is_lock_free",
+            _ => name,
+        };
+
         // Fences (C11 7.17.4), no pointer operand. A relaxed fence has
         // no effect (7.17.4.1p4, 7.17.4.2p2) and lowers to nothing.
         if matches!(
@@ -1220,8 +1293,11 @@ impl Compiler {
                 ),
                 None => self.ast.push_expr(Expr::IntLit { val: 0, ty: int_ty }, pos),
             };
-            self.ty = int_ty;
+            self.ty = if c11 { void_ty() } else { int_ty };
             self.ast_acc = Some(id);
+            for effect in order_effects {
+                self.ast_emit_comma(effect, id, self.ty);
+            }
             return Ok(());
         }
 
@@ -1233,10 +1309,26 @@ impl Compiler {
         // then takes its locked path, which is correct for every width.
         if matches!(name, "__atomic_is_lock_free" | "__atomic_always_lock_free") {
             let size = args.first().and_then(|a| self.expr_const_int(*a));
+            if size.is_none() && c11 {
+                let size = self.convert_operand(args[0], self.size_t_ty());
+                let pos = self.ast_src_pos();
+                self.ty = Ty::Bool as i64;
+                self.ast_acc = Some(self.ast.push_expr(
+                    Expr::Atomic {
+                        kind: AtomicKind::IsLockFree,
+                        args: alloc::vec![size],
+                        elem_ty: int_ty,
+                        ty: self.ty,
+                        order: MemOrder::Relaxed,
+                    },
+                    pos,
+                ));
+                return Ok(());
+            }
             let val = matches!(size, Some(1 | 2 | 4 | 8 | 16)) as i64;
             let pos = self.ast_src_pos();
-            let id = self.ast.push_expr(Expr::IntLit { val, ty: int_ty }, pos);
-            self.ty = int_ty;
+            self.ty = if c11 { Ty::Bool as i64 } else { int_ty };
+            let id = self.ast.push_expr(Expr::IntLit { val, ty: self.ty }, pos);
             self.ast_acc = Some(id);
             return Ok(());
         }
@@ -1250,14 +1342,22 @@ impl Compiler {
             ));
         }
         let elem_ty = self.quals.pointee_ty(first_ty);
-        // The generic forms on an object no instruction covers call the
-        // runtime's generic functions, which Windows has none of.
-        if matches!(name, "__atomic_load" | "__atomic_store")
-            && !matches!(self.size_of_type(elem_ty), 1 | 2 | 4 | 8)
-            && !self.target.is_windows()
-            && !self.target.is_wasm()
+        // A generic operation on an ordinary object cannot assume the
+        // padding or extra alignment of a corresponding _Atomic type.
+        if matches!(
+            name,
+            "__atomic_load" | "__atomic_store" | "__atomic_exchange" | "__atomic_compare_exchange"
+        ) && !self.quals.is_atomic_object_ty(elem_ty)
         {
-            self.atomic_generic_libcalls = true;
+            let size = self.size_of_type(elem_ty);
+            if !matches!(size, 1 | 2 | 4 | 8 | 16) || self.align_of_type(elem_ty) < size {
+                if !self.target.has_atomic_libcalls() {
+                    return Err(self.compile_err(Code::UNSUPPORTED, format!(
+                        "`{name}` requires a generic atomic runtime for this object on this target"
+                    )));
+                }
+                self.atomic_generic_libcalls = true;
+            }
         }
         let ptr = args[0];
         let val1 = args.get(1).copied();
@@ -1272,7 +1372,10 @@ impl Compiler {
         }
         let out_arg = match name {
             "__atomic_load" => Some(1),
-            "__atomic_compare_exchange_n" | "__atomic_compare_exchange" => Some(1),
+            "__atomic_compare_exchange_n"
+            | "__atomic_compare_exchange"
+            | "__c11_atomic_compare_exchange_strong"
+            | "__c11_atomic_compare_exchange_weak" => Some(1),
             "__atomic_exchange" => Some(2),
             _ => None,
         };
@@ -1357,109 +1460,6 @@ impl Compiler {
                 };
                 (AtomicKind::Exchange, alloc::vec![ptr, v], elem_ty, order)
             }
-            "__atomic_fetch_add" | "__sync_fetch_and_add" => {
-                let v = self.gcc_atomic_value(val1, name, elem_ty)?;
-                (
-                    AtomicKind::FetchAdd,
-                    alloc::vec![ptr, v],
-                    elem_ty,
-                    rmw_order(self),
-                )
-            }
-            "__atomic_fetch_sub" | "__sync_fetch_and_sub" => {
-                let v = self.gcc_atomic_value(val1, name, elem_ty)?;
-                (
-                    AtomicKind::FetchSub,
-                    alloc::vec![ptr, v],
-                    elem_ty,
-                    rmw_order(self),
-                )
-            }
-            "__c11_atomic_fetch_add" | "__c11_atomic_fetch_sub" => {
-                let v = self.c11_atomic_operand(val1, name, elem_ty)?;
-                let kind = if name.ends_with("add") {
-                    AtomicKind::FetchAdd
-                } else {
-                    AtomicKind::FetchSub
-                };
-                (kind, alloc::vec![ptr, v], elem_ty, rmw_order(self))
-            }
-            "__atomic_fetch_and" | "__sync_fetch_and_and" => {
-                let v = self.gcc_atomic_value(val1, name, elem_ty)?;
-                (
-                    AtomicKind::FetchAnd,
-                    alloc::vec![ptr, v],
-                    elem_ty,
-                    rmw_order(self),
-                )
-            }
-            "__atomic_fetch_or" | "__sync_fetch_and_or" => {
-                let v = self.gcc_atomic_value(val1, name, elem_ty)?;
-                (
-                    AtomicKind::FetchOr,
-                    alloc::vec![ptr, v],
-                    elem_ty,
-                    rmw_order(self),
-                )
-            }
-            "__atomic_fetch_xor" | "__sync_fetch_and_xor" => {
-                let v = self.gcc_atomic_value(val1, name, elem_ty)?;
-                (
-                    AtomicKind::FetchXor,
-                    alloc::vec![ptr, v],
-                    elem_ty,
-                    rmw_order(self),
-                )
-            }
-            // The C11 `__atomic_*_fetch` forms return the new (post-op)
-            // value and take a memory-order argument; the `__sync_*_and_fetch`
-            // forms are the older two-argument spelling. Both map to the same
-            // read-modify-write returning the updated value.
-            "__atomic_add_fetch" | "__sync_add_and_fetch" => {
-                let v = self.gcc_atomic_value(val1, name, elem_ty)?;
-                (
-                    AtomicKind::AddFetch,
-                    alloc::vec![ptr, v],
-                    elem_ty,
-                    rmw_order(self),
-                )
-            }
-            "__atomic_sub_fetch" | "__sync_sub_and_fetch" => {
-                let v = self.gcc_atomic_value(val1, name, elem_ty)?;
-                (
-                    AtomicKind::SubFetch,
-                    alloc::vec![ptr, v],
-                    elem_ty,
-                    rmw_order(self),
-                )
-            }
-            "__atomic_and_fetch" | "__sync_and_and_fetch" => {
-                let v = self.gcc_atomic_value(val1, name, elem_ty)?;
-                (
-                    AtomicKind::AndFetch,
-                    alloc::vec![ptr, v],
-                    elem_ty,
-                    rmw_order(self),
-                )
-            }
-            "__atomic_or_fetch" | "__sync_or_and_fetch" => {
-                let v = self.gcc_atomic_value(val1, name, elem_ty)?;
-                (
-                    AtomicKind::OrFetch,
-                    alloc::vec![ptr, v],
-                    elem_ty,
-                    rmw_order(self),
-                )
-            }
-            "__atomic_xor_fetch" | "__sync_xor_and_fetch" => {
-                let v = self.gcc_atomic_value(val1, name, elem_ty)?;
-                (
-                    AtomicKind::XorFetch,
-                    alloc::vec![ptr, v],
-                    elem_ty,
-                    rmw_order(self),
-                )
-            }
             // `(p, expected, desired, weak, success, failure)`; a weak
             // exchange is lowered as a strong one, which C11 7.17.7.4p4
             // permits.
@@ -1486,14 +1486,21 @@ impl Compiler {
                     order_at(self, 3),
                 )
             }
-            "__atomic_compare_exchange_n" => {
+            "__atomic_compare_exchange_n"
+            | "__c11_atomic_compare_exchange_strong"
+            | "__c11_atomic_compare_exchange_weak" => {
+                let success = if name == "__atomic_compare_exchange_n" {
+                    4
+                } else {
+                    3
+                };
                 let exp = self.require_gcc_arg(val1, name)?;
                 let des = self.gcc_atomic_value(val2, name, elem_ty)?;
                 (
                     AtomicKind::CompareExchangeStrong,
                     alloc::vec![ptr, exp, des],
                     int_ty,
-                    order_at(self, 4).with_failure(order_at(self, 5)),
+                    order_at(self, success).with_failure(order_at(self, success + 1)),
                 )
             }
             "__sync_val_compare_and_swap" => {
@@ -1539,24 +1546,78 @@ impl Compiler {
                 (AtomicKind::Store, alloc::vec![ptr, zero], int_ty, order)
             }
             _ => {
-                return Err(self.compile_err(
-                    Code::UNSUPPORTED,
-                    format!("`{name}` -- unsupported atomic builtin"),
-                ));
+                let Some(kind) = Self::atomic_fetch_kind(name) else {
+                    return Err(self.compile_err(
+                        Code::UNSUPPORTED,
+                        format!("`{name}` -- unsupported atomic builtin"),
+                    ));
+                };
+                let arithmetic = matches!(
+                    kind,
+                    AtomicKind::FetchAdd
+                        | AtomicKind::FetchSub
+                        | AtomicKind::AddFetch
+                        | AtomicKind::SubFetch
+                );
+                let extrema = matches!(
+                    kind,
+                    AtomicKind::FetchMax
+                        | AtomicKind::FetchMin
+                        | AtomicKind::MaxFetch
+                        | AtomicKind::MinFetch
+                );
+                if (is_floating_scalar(elem_ty) && !(arithmetic || extrema))
+                    || (is_struct_value_ty(elem_ty) && !self.is_int128_ty(elem_ty))
+                {
+                    return Err(self.compile_err(
+                        Code::INVALID_ARGUMENTS,
+                        format!("invalid operand type for `{name}`"),
+                    ));
+                }
+                let v = if c11 && arithmetic {
+                    self.c11_atomic_operand(val1, name, elem_ty)?
+                } else {
+                    self.gcc_atomic_value(val1, name, elem_ty)?
+                };
+                (kind, alloc::vec![ptr, v], elem_ty, rmw_order(self))
             }
         };
 
+        let result_ty = match kind {
+            AtomicKind::CompareExchangeStrong if c11 => Ty::Bool as i64,
+            AtomicKind::Init | AtomicKind::Store if c11 => void_ty(),
+            _ => result_ty,
+        };
         self.ty = result_ty;
+        // Explicit unsigned extrema compare the object's bit pattern.
+        let op_ty = if name.contains("_umin") || name.contains("_umax") {
+            unsigned_ty(elem_ty)
+        } else {
+            elem_ty
+        };
         let id = self.ast.push_expr(
             Expr::Atomic {
                 kind,
                 args: op_args,
-                elem_ty,
-                ty: result_ty,
+                elem_ty: op_ty,
+                ty: if op_ty == elem_ty { result_ty } else { op_ty },
                 order,
             },
             pos,
         );
+        let id = if op_ty == elem_ty {
+            id
+        } else {
+            // The signedness override selects only the comparison. The
+            // builtin returns the original object's type, even for a byte.
+            self.ast.push_expr(
+                Expr::Cast {
+                    child: id,
+                    to_ty: elem_ty,
+                },
+                pos,
+            )
+        };
         // The generic exchange writes the old value through its third
         // pointer and yields nothing.
         let id = if name == "__atomic_exchange" {
@@ -1575,12 +1636,14 @@ impl Compiler {
             id
         };
         self.ast_acc = Some(id);
+        for effect in order_effects.into_iter().rev() {
+            self.ast_emit_comma(effect, self.ast_acc.unwrap(), self.ty);
+        }
         Ok(())
     }
 
     /// The SVE value of type `ty` an assignment, initializer, argument or
-    /// return reads: an SVE object, `*p`, a call, or another such
-    /// assignment.
+    /// return reads, including a selection or sequence of SVE values.
     pub(in crate::c5::compiler) fn parse_sve_operand(
         &mut self,
         ty: i64,
@@ -1616,12 +1679,13 @@ impl Compiler {
         match self.ast.exprs[id as usize] {
             Expr::VlaBase { .. }
             | Expr::Assign { .. }
+            | Expr::Ternary { .. }
+            | Expr::Comma { .. }
             | Expr::Call { .. }
             | Expr::Simd { .. }
             | Expr::Unary {
                 op: UnOp::Deref, ..
             } => Ok(id),
-            // TODO: SVE values from conditionals and comma expressions.
             _ => Err(self.compile_err(
                 Code::INVALID_OPERANDS,
                 format!(
@@ -1696,10 +1760,7 @@ impl Compiler {
             }
             if name.starts_with("__atomic_")
                 || name.starts_with("__sync_")
-                || matches!(
-                    name,
-                    "__c11_atomic_init" | "__c11_atomic_fetch_add" | "__c11_atomic_fetch_sub"
-                )
+                || name.starts_with("__c11_atomic_")
             {
                 return Some(BuiltinCall::GccAtomic);
             }

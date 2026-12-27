@@ -5,7 +5,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 
 /// Which native binary to produce. Adding a target is a structural
-/// change (new variant, new match arm in [`crate::emit_native`]) rather than
+/// change (new variant, new match arm in `badc::emit_native`) rather than
 /// a silent string parse, and gives `--target=...` somewhere to grow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
@@ -279,6 +279,15 @@ impl Target {
         matches!(self, Target::WindowsX64 | Target::WindowsAarch64)
     }
 
+    /// Whether an object without an inline atomic width can use the
+    /// size-taking libatomic ABI.
+    pub fn has_atomic_libcalls(self) -> bool {
+        matches!(
+            self,
+            Target::LinuxX64 | Target::LinuxAarch64 | Target::MacOSAarch64
+        )
+    }
+
     /// Whether the target is WebAssembly (32-bit or 64-bit, freestanding or WASI).
     pub fn is_wasm(self) -> bool {
         matches!(
@@ -462,8 +471,22 @@ impl Target {
     }
 
     /// The `<stdint.h>` and `<stddef.h>` types of the target, or of its
-    /// i386 data model under `i386`. clang's wasm32 keeps `intptr_t` `long`.
+    /// i386 data model under `i386`. WASI uses musl's 32-bit fast types.
+    /// Freestanding WebAssembly follows clang's predefined types.
     pub fn stdint_model(self, i386: bool) -> StdintModel {
+        if self.is_wasm() {
+            return StdintModel {
+                int64: CInt::LongLong,
+                intmax: CInt::LongLong,
+                intptr: CInt::Long,
+                fast16: if self.is_wasi() {
+                    CInt::Int
+                } else {
+                    CInt::Short
+                },
+                fast32: CInt::Int,
+            };
+        }
         let lp64 = !i386 && !self.is_ilp32() && !self.is_windows();
         let apple = self == Target::MacOSAarch64;
         let (fast16, fast32) = match (lp64, apple) {
@@ -531,7 +554,7 @@ impl Target {
     }
 
     /// Default target -- used when callers (mostly tests) construct a
-    /// [`crate::Compiler`] without an explicit `--target` choice. Picks the
+    /// `badc::Compiler` without an explicit `--target` choice. Picks the
     /// target matching the host badc is running on; someone running
     /// `badc foo.c` without naming a target gets a binary that runs
     /// on this machine. Cross-compilation always goes through
@@ -656,7 +679,7 @@ fn is_versioned_macos_aarch64_triple(spec: &str) -> bool {
 /// `e_machine`, dynamic-linker path, relocation type, and `_start`
 /// stub generator. Mach-O has its own dispatch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Machine {
+pub enum Machine {
     Aarch64,
     X86_64,
 }
@@ -681,7 +704,7 @@ pub enum CodeModel {
 /// The instruction set the lowering emits for a target. The object
 /// writers name the same choice [`Machine`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Arch {
+pub enum Arch {
     Aarch64,
     X86_64,
     Wasm32,
@@ -700,7 +723,7 @@ pub(crate) enum Arch {
 /// xmm6..xmm15 callee-saved) and `SysV` is [`Target::LinuxX64`]'s. See
 /// [`Target::abi_row`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
-pub(crate) enum CallConv {
+pub enum CallConv {
     /// The target's own convention.
     #[default]
     Target,
@@ -723,7 +746,7 @@ pub(crate) enum CallConv {
 /// `MAX_FRAME_ALIGN`. 64 KiB is the largest page size in common use and the
 /// granularity a PE image loads at; a Mach-O image keeps less
 /// (`BinaryFormat::max_object_align`).
-pub(crate) const MAX_STATIC_ALIGN: usize = 65536;
+pub const MAX_STATIC_ALIGN: usize = 65536;
 
 /// Windows PE subsystem selector, mirroring `<winnt.h>`'s
 /// `IMAGE_SUBSYSTEM_*`. The PE writer reads it for the optional

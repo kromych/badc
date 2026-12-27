@@ -22,7 +22,7 @@ use crate::badc_codegen::ssa::code_buf::CodeBuf;
 /// from, and whether REX (so 64-bit operands, `r8`..`r15`, and RIP-relative
 /// addressing) exists at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum Mode {
+pub enum Mode {
     Bits16,
     Bits32,
     #[default]
@@ -992,6 +992,29 @@ pub(crate) fn encode_in(
     }
 }
 
+/// Instructions can use additional registers outside the SSA coloring,
+/// e.g. for address calculation, the canary check and a pop into r11.
+#[inline]
+fn note_gprs(code: &mut CodeBuf, ops: &[Opnd]) {
+    let Some(used) = &mut code.emitted_gprs else {
+        return;
+    };
+    for &op in ops {
+        match op {
+            Opnd::Reg { num, .. } => *used |= 1 << num,
+            Opnd::HighByteReg(n) => *used |= 1 << (n - 4),
+            Opnd::Mem { base, index, .. } => {
+                *used |= 1 << base;
+                if let Some(n) = index {
+                    *used |= 1 << n;
+                }
+            }
+            Opnd::IndexMem { index, .. } => *used |= 1 << index,
+            Opnd::RipRel { .. } | Opnd::AbsMem { .. } | Opnd::Imm(_) => {}
+        }
+    }
+}
+
 /// Encode one instruction directly into `code`, no heap allocation. The native
 /// emitter's migrated families use this: the operands are always a form the
 /// catalog covers, so a failure is a codegen invariant violation and panics.
@@ -1005,6 +1028,7 @@ pub(crate) fn encode_into(
     let Some((b, _)) = encode_best(mnem, width_override, ops, mode, mode.addrsize()).0 else {
         panic!("native emit: no encoding for `{mnem:?}` with these operands");
     };
+    note_gprs(code, ops);
     code.prefixed(b.as_slice());
     let at = code.len();
     code.extend_from_slice(b.as_slice());
@@ -1033,6 +1057,7 @@ pub(crate) fn encode_into_disp32(
     let Some((b, imm)) = encode_best(mnem, width_override, ops, mode, mode.addrsize()).0 else {
         panic!("native emit: no encoding for `{mnem:?}` with these operands");
     };
+    note_gprs(code, ops);
     code.prefixed(b.as_slice());
     let at = code.len();
     code.extend_from_slice(b.as_slice());
@@ -1070,6 +1095,7 @@ pub(crate) fn encode_into_locked(
     locked[..sizes].copy_from_slice(&body[..sizes]);
     locked[sizes] = 0xF0;
     locked[sizes + 1..=body.len()].copy_from_slice(&body[sizes..]);
+    note_gprs(code, ops);
     code.prefixed(&locked[..=body.len()]);
     let at = code.len();
     code.extend_from_slice(&locked[..=body.len()]);
@@ -1101,6 +1127,7 @@ pub(crate) fn encode_into_imm32(
     let Some((b, 4)) = encode_best(mnem, width_override, &probe, mode, mode.addrsize()).0 else {
         panic!("native emit: no 32-bit immediate form of `{mnem:?}` for these operands");
     };
+    note_gprs(code, ops);
     code.prefixed(b.as_slice());
     let at = code.len();
     code.extend_from_slice(b.as_slice());

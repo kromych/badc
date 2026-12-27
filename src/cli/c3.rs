@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use badc::c3::ast::{FeatDefDecl, TopDecl};
 use badc::c3::{
-    C3Error, CompileOptions, LineMap, SourceUnit, collect_unit_embeds, collect_unit_imports,
-    compile_units_with_warnings, is_stdlib_module, parse,
+    C3Error, CompileOptions, LineMap, SourceUnit, check_units_with_warnings, collect_unit_embeds,
+    collect_unit_imports, is_stdlib_module, parse,
 };
 use badc::{NativeOptions, OnDemandSources, OutputKind, Vm};
 
@@ -30,33 +30,13 @@ struct LoadedUnit {
 }
 
 /// Dispatch a CLI invocation containing one or more C3 sources or a `--c3-project`.
-pub(crate) fn run_c3(mut cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
-    let mut c3_sources: Vec<String> = Vec::new();
-    let mut remaining_sources: Vec<String> = Vec::new();
-    let mut remap: Vec<Option<usize>> = Vec::with_capacity(inputs.sources.len());
-    for src in core::mem::take(&mut inputs.sources) {
-        if cli.front.source_kind(&src).is_c3() {
-            remap.push(None);
-            c3_sources.push(src);
-        } else {
-            let new_idx = remaining_sources.len();
-            remap.push(Some(new_idx));
-            remaining_sources.push(src);
-        }
-    }
-    inputs.sources = remaining_sources;
-    let mut new_ordered = Vec::with_capacity(inputs.ordered.len());
-    for item in core::mem::take(&mut inputs.ordered) {
-        match item {
-            LinkInput::Source(old) => {
-                if let Some(new_idx) = remap.get(old).copied().flatten() {
-                    new_ordered.push(LinkInput::Source(new_idx));
-                }
-            }
-            other => new_ordered.push(other),
-        }
-    }
-    inputs.ordered = new_ordered;
+pub(crate) fn run_c3(
+    mut cli: Cli,
+    mut inputs: Inputs,
+    stdin: &StdinSource,
+    mut objects: super::programs::Objects,
+) {
+    let mut c3_sources = inputs.take_sources(|src| cli.front.source_kind(src).is_c3());
 
     let mut bundle = C3ManifestBundle::default();
     if let Some(proj) = cli.front.c3_project.clone()
@@ -85,6 +65,13 @@ pub(crate) fn run_c3(mut cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
         }
     }
     apply_manifest_bundle(&mut cli, &mut c3_sources, &mut inputs, &bundle);
+    if inputs
+        .sources
+        .iter()
+        .any(|src| super::programs::frontend(cli.front.source_kind(src)).is_some())
+    {
+        super::programs::check_mixed(&cli);
+    }
     cli.front.c3_defines_reach_c =
         (inputs.sources.iter()).any(|s| cli.front.source_kind(s).takes_macros());
 
@@ -95,7 +82,7 @@ pub(crate) fn run_c3(mut cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
 
     if cli.syntax_only {
         let _ = compile_c3_sources(&cli, &c3_sources, &bundle.search_dirs, stdin, false);
-        return;
+        return objects.finish(cli, inputs, stdin);
     }
 
     if matches!(cli.mode, Mode::Jit | Mode::Interp) {
@@ -105,7 +92,7 @@ pub(crate) fn run_c3(mut cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
 
     if cli.compile_only {
         compile_c3_objects(&cli, &c3_sources, &bundle.search_dirs, &inputs, stdin);
-        return;
+        return objects.finish(cli, inputs, stdin);
     }
 
     if cli.mode == Mode::BuildArchive {
@@ -114,8 +101,9 @@ pub(crate) fn run_c3(mut cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
     }
 
     if cli.mode == Mode::NativeExecutable || cli.mode == Mode::SharedLibrary {
-        link_c3_image(&cli, &c3_sources, &bundle.search_dirs, inputs, stdin);
-        return;
+        let program = compile_c3_sources(&cli, &c3_sources, &bundle.search_dirs, stdin, false);
+        objects.emit(&cli, program, &c3_sources[0]);
+        return objects.finish(cli, inputs, stdin);
     }
 
     eprint_diagnostic(format!(
@@ -139,6 +127,12 @@ fn apply_manifest_bundle(
     }
     let mut seen_c: BTreeSet<String> = inputs.sources.iter().cloned().collect();
     for src in &bundle.c_sources {
+        if super::programs::frontend(cli.front.source_kind(src)).is_some() {
+            eprint_diagnostic(format!(
+                "badc: error: `{src}` in c-sources requires its own frontend"
+            ));
+            std::process::exit(1);
+        }
         if seen_c.insert(src.clone()) {
             let idx = inputs.sources.len();
             inputs.sources.push(src.clone());
@@ -579,24 +573,29 @@ fn compile_c3_sources(
     stdin: &StdinSource,
     discovered_external_only: bool,
 ) -> badc::Program {
-    compile_c3_sources_with_siblings(
+    check_c3_sources(
         cli,
         c3_sources,
-        &[],
+        if discovered_external_only && c3_sources.len() == 1 {
+            c3_sources
+        } else {
+            &[]
+        },
         extra_search_dirs,
         stdin,
         discovered_external_only,
     )
+    .into_program()
 }
 
-fn compile_c3_sources_with_siblings(
+fn check_c3_sources(
     cli: &Cli,
     c3_sources: &[String],
     sibling_sources: &[String],
     extra_search_dirs: &[PathBuf],
     stdin: &StdinSource,
     discovered_external_only: bool,
-) -> badc::Program {
+) -> badc::c3::CheckedUnits {
     let mut loaded: Vec<LoadedUnit> = Vec::new();
     let mut loaded_paths: BTreeSet<PathBuf> = BTreeSet::new();
     let mut defined_mods: BTreeSet<String> = BTreeSet::new();
@@ -614,7 +613,7 @@ fn compile_c3_sources_with_siblings(
     }
 
     for sib in sibling_sources {
-        if sib == "-" {
+        if sib == "-" && c3_sources.contains(sib) {
             continue;
         }
         let p = std::fs::canonicalize(sib).unwrap_or_else(|_| PathBuf::from(sib));
@@ -629,6 +628,13 @@ fn compile_c3_sources_with_siblings(
         loaded.push(lu);
     }
 
+    let object_group = sibling_sources
+        .iter()
+        .position(|source| Some(source) == c3_sources.first())
+        .map(|index| badc::c3::ObjectGroup {
+            index,
+            count: loaded.len(),
+        });
     let stdlib_dir = cli
         .front
         .c3_stdlib
@@ -645,10 +651,11 @@ fn compile_c3_sources_with_siblings(
     }
     let use_bundled_stdlib = !cli.front.c3_no_stdlib && stdlib_dir.is_none();
 
+    let freestanding = cli.freestanding || cli.front.freestanding;
     // Recursively discover imported `.c3` / `.c3i` files from search dirs and `--c3-stdlib`.
     let stdlib_index = stdlib_dir
         .as_deref()
-        .map(|sd| build_stdlib_index(sd, cli.freestanding));
+        .map(|sd| build_stdlib_index(sd, freestanding));
     let search_dirs = collect_search_dirs(cli, c3_sources, extra_search_dirs);
     let mut queue: VecDeque<String> = VecDeque::new();
     if stdlib_dir.is_some() && !cli.front.c3_no_stdlib {
@@ -682,12 +689,8 @@ fn compile_c3_sources_with_siblings(
             found_files = lookup_stdlib_index(idx, &mod_path);
         }
         if found_files.is_empty() && !defined_mods.contains(&mod_path) {
-            found_files = find_module_files(
-                &mod_path,
-                &search_dirs,
-                stdlib_dir.as_deref(),
-                cli.freestanding,
-            );
+            found_files =
+                find_module_files(&mod_path, &search_dirs, stdlib_dir.as_deref(), freestanding);
         }
         if !found_files.is_empty() {
             for found in found_files {
@@ -742,12 +745,15 @@ fn compile_c3_sources_with_siblings(
     let mut opts = CompileOptions::default()
         .with_target(cli.target)
         .with_runtime_checks(!cli.front.c3_no_checks)
+        .with_optimize(cli.front.optimize)
+        .with_translation_time(cli.front.translation_time)
         .with_stdlib(use_bundled_stdlib)
         .with_test_mode(cli.front.c3_test)
         .with_debug_sources(debug_sources)
         .with_debug_texts(debug_texts)
         .with_diag(cli.front.diag.clone())
         .with_defines_reach_c(cli.front.c3_defines_reach_c);
+    opts.object_group = object_group;
     if let Some((_, ref files)) = stdlib_index {
         opts = opts.with_library_feature_defs(library_feature_defs(files, &loaded_paths));
     }
@@ -784,7 +790,7 @@ fn compile_c3_sources_with_siblings(
         }
         opts = opts.with_removed_feature(name.clone());
     }
-    if cli.freestanding && !opts.features.contains("LIBC") {
+    if freestanding && !opts.features.contains("LIBC") {
         opts = opts.with_feature("NO_LIBC");
     }
     for lu in &loaded {
@@ -803,7 +809,7 @@ fn compile_c3_sources_with_siblings(
         }
     }
 
-    let (program, warnings) = compile_units_with_warnings(&units, &opts);
+    let (program, warnings) = check_units_with_warnings(&units, &opts);
     let promoted = eprint_diagnostics(&warnings).is_err();
     match program {
         Ok(_) if promoted => std::process::exit(1),
@@ -915,27 +921,46 @@ fn c3_reloc_options(cli: &Cli, pic_link: bool) -> NativeOptions {
     opts
 }
 
+fn try_emit_c3_reloc_bytes(
+    target: badc::Target,
+    program: badc::Program,
+    mut opts: NativeOptions,
+) -> Result<(Vec<u8>, String), badc::C5Error> {
+    let want_listing = opts.listing;
+    opts.output_kind = OutputKind::Relocatable;
+    let emitted = badc::emit_native_reporting(program, target, opts, None)?;
+    let bytes = if want_listing {
+        emitted.listing.into_bytes()
+    } else {
+        emitted.image
+    };
+    Ok((bytes, emitted.ssa_dump))
+}
+
 fn emit_c3_reloc_bytes(
     cli: &Cli,
     program: badc::Program,
-    mut opts: NativeOptions,
+    opts: NativeOptions,
 ) -> (Vec<u8>, String) {
-    let want_listing = opts.listing;
-    opts.output_kind = OutputKind::Relocatable;
-    match badc::emit_native_reporting(program, cli.target, opts, None) {
-        Ok(emitted) => {
-            let bytes = if want_listing {
-                emitted.listing.into_bytes()
-            } else {
-                emitted.image
-            };
-            (bytes, emitted.ssa_dump)
-        }
-        Err(e) => {
-            super::diag::eprint_error("badc: ", &e);
-            std::process::exit(1);
-        }
+    try_emit_c3_reloc_bytes(cli.target, program, opts).unwrap_or_else(|e| {
+        super::diag::eprint_error("badc: ", &e);
+        std::process::exit(1);
+    })
+}
+
+// Different source directories can resolve the same import or $embed
+// differently. Preserve their per-input search paths in that case.
+fn can_share_c3_analysis(cli: &Cli, sources: &[String], extra_dirs: &[PathBuf]) -> bool {
+    if sources.len() < 2 {
+        return false;
     }
+    let dirs = collect_search_dirs(cli, &sources[..1], extra_dirs);
+    let mut paths = BTreeSet::new();
+    sources.iter().all(|src| {
+        let path = std::fs::canonicalize(src).unwrap_or_else(|_| PathBuf::from(src));
+        paths.insert(path)
+            && collect_search_dirs(cli, core::slice::from_ref(src), extra_dirs) == dirs
+    })
 }
 
 fn compile_c3_objects(
@@ -979,26 +1004,73 @@ fn compile_c3_objects(
         return;
     }
 
+    let output_path = |src: &str| {
+        let path = Path::new(src).with_extension(extension);
+        path.file_name().map(PathBuf::from).unwrap_or(path)
+    };
+    if can_share_c3_analysis(cli, c3_sources, extra_search_dirs) {
+        let checked = check_c3_sources(cli, c3_sources, c3_sources, extra_search_dirs, stdin, true);
+        // A .c3 and a .c3i input can map to the same output. Preserve the
+        // last write in argument order when that happens.
+        let outputs: Vec<_> = c3_sources.iter().map(|src| output_path(src)).collect();
+        let mut seen = BTreeSet::new();
+        let workers = if outputs
+            .iter()
+            .all(|p| seen.insert(p.as_os_str().to_ascii_lowercase()))
+        {
+            super::compile::worker_count(cli.jobs, outputs.len())
+        } else {
+            1
+        };
+        let tty = super::diag::color_diagnostics();
+        super::compile::compile_units(&outputs, workers, |index, out| {
+            let mut log = super::diag::TuLog::default();
+            let program = checked.lower_object(index).expect("explicit C3 input");
+            let (bytes, dump) = match try_emit_c3_reloc_bytes(cli.target, program, opts.clone()) {
+                Ok(emitted) => emitted,
+                Err(e) => {
+                    log.error(tty, "badc: ", &e);
+                    return (log, Err(()));
+                }
+            };
+            if !dump.is_empty() {
+                log.raw(dump.strip_suffix('\n').unwrap_or(&dump).to_owned());
+            }
+            if let Err(e) = badc::write_output_file(out, &bytes, false) {
+                log.diag(
+                    tty,
+                    format!("badc: error: failed to write {}: {e}", out.display()),
+                );
+                return (log, Err(()));
+            }
+            if !cli.quiet {
+                log.diag(
+                    tty,
+                    format!(
+                        "info: wrote file {} for target {}",
+                        out.display(),
+                        cli.target.id_str()
+                    ),
+                );
+            }
+            (log, Ok(()))
+        });
+        return;
+    }
+
     for src in c3_sources {
-        let program = compile_c3_sources_with_siblings(
+        let program = check_c3_sources(
             cli,
             core::slice::from_ref(src),
             c3_sources,
             extra_search_dirs,
             stdin,
             true,
-        );
+        )
+        .into_program();
         let (bytes, dump) = emit_c3_reloc_bytes(cli, program, opts.clone());
         eprint!("{dump}");
-        let out = Path::new(src)
-            .with_extension(extension)
-            .file_name()
-            .map(PathBuf::from)
-            .unwrap_or_else(|| Path::new(src).with_extension(extension));
-        write_output(&out, &bytes, cli.target, cli.quiet, false);
-    }
-    if !inputs.sources.is_empty() {
-        super::objects::compile_objects(cli, inputs, stdin);
+        write_output(&output_path(src), &bytes, cli.target, cli.quiet, false);
     }
 }
 
@@ -1073,49 +1145,4 @@ fn build_c3_archive(
     }
     let blob = badc::write_archive(&members, &sym_index);
     write_output(&out_path, &blob, cli.target, cli.quiet, false);
-}
-
-fn link_c3_image(
-    cli: &Cli,
-    c3_sources: &[String],
-    extra_search_dirs: &[PathBuf],
-    inputs: Inputs,
-    stdin: &StdinSource,
-) {
-    let program = compile_c3_sources(cli, c3_sources, extra_search_dirs, stdin, false);
-    if cli.target.is_wasm() {
-        let reloc_opts = c3_reloc_options(cli, false);
-        let (bytes, dump) = emit_c3_reloc_bytes(cli, program, reloc_opts);
-        eprint!("{dump}");
-        let first = &c3_sources[0];
-        super::native_link::link_wasm_bytes_with_prebuilt(
-            cli,
-            inputs,
-            stdin,
-            &bytes,
-            first,
-            Some(first),
-        );
-        return;
-    }
-    let placed = cli.mode == Mode::NativeExecutable
-        && cli.exec_form().placed()
-        && cli.target.binary_format() == badc::BinaryFormat::Elf;
-    let mut reloc_opts = c3_reloc_options(cli, !placed);
-    if cli.mode == Mode::SharedLibrary {
-        reloc_opts.pic = true;
-        reloc_opts.pie = false;
-    }
-    let (bytes, dump) = emit_c3_reloc_bytes(cli, program, reloc_opts);
-    eprint!("{dump}");
-    let first = &c3_sources[0];
-    let mut obj = match badc::parse_native_elf(&bytes) {
-        Ok(o) => o,
-        Err(e) => {
-            eprint_diagnostic(format!("badc: {first}: {e}"));
-            std::process::exit(1);
-        }
-    };
-    obj.source = first.clone();
-    super::native_link::link_image_with_prebuilt(cli, inputs, stdin, vec![obj], Some(first));
 }

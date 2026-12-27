@@ -14,6 +14,24 @@ use alloc::vec::Vec;
 use core::cmp::Ordering;
 
 impl Sema {
+    pub(in crate::zig::sema) fn check_negation(
+        &mut self,
+        file: FileId,
+        at: Span,
+        ty: TypeId,
+    ) -> bool {
+        let elem = self.types.scalar_type(ty);
+        if elem == TypeId::COMPTIME_INT
+            || self.types.is_float(elem)
+            || matches!(self.types.int_info(elem), Some((true, _)))
+        {
+            return true;
+        }
+        let tn = self.types.type_name(ty);
+        self.err(file, at, format!("negation of type `{tn}`"));
+        false
+    }
+
     pub(in crate::zig::sema) fn eval_unary_val(
         &mut self,
         file: FileId,
@@ -21,6 +39,9 @@ impl Sema {
         op: UnaryOp,
         val: TypedComptime,
     ) -> EvalFlow {
+        if op == UnaryOp::Neg && !self.check_negation(file, span, val.ty) {
+            return EvalFlow::Err;
+        }
         let is_vector = matches!(self.types.get(val.ty), TypeKind::Vector(_));
         if matches!(val.val, ComptimeVal::RuntimeValue) {
             let res_ty = if op == UnaryOp::Not && !is_vector {
@@ -118,6 +139,26 @@ impl Sema {
         EvalFlow::Value(TypedComptime::new(ty, ComptimeVal::Vector(out)))
     }
 
+    /// A known count can fit `Log2Int` and still reach the bit width of a
+    /// non-power-of-two integer, even when the shifted value is runtime-known.
+    pub(in crate::zig::sema) fn check_builtin_shift(
+        &mut self,
+        file: FileId,
+        at: Span,
+        ty: TypeId,
+        count: &ComptimeVal,
+    ) -> bool {
+        let elem = self.types.scalar_type(ty);
+        let mut valid = |v: &ComptimeVal| match v {
+            ComptimeVal::Int(n) => self.check_shift(file, at, *n, elem),
+            _ => true,
+        };
+        match count {
+            ComptimeVal::Vector(lanes) => lanes.iter().all(valid),
+            _ => valid(count),
+        }
+    }
+
     /// Reports a shift Zig rejects at comptime: a negative amount, or an
     /// nonzero amount at or above the width of a sized operand.
     fn check_shift(&mut self, file: FileId, span: Span, y: i128, ty: TypeId) -> bool {
@@ -179,7 +220,7 @@ impl Sema {
                     self.end_speculation(cp, known.is_some());
                     return bool_val(known.map_or(ComptimeVal::RuntimeValue, ComptimeVal::Bool));
                 }
-                let lspan = self.files[file.0 as usize].ast.expr(lhs_expr).span;
+                let lspan = self.expr_span(file, lhs_expr);
                 let Some(lb) = self.comptime_cond(file, lspan, &lv) else {
                     return EvalFlow::Err;
                 };
@@ -193,7 +234,7 @@ impl Sema {
                 if matches!(rv.val, ComptimeVal::RuntimeValue) {
                     return bool_val(ComptimeVal::RuntimeValue);
                 }
-                let rspan = self.files[file.0 as usize].ast.expr(rhs_expr).span;
+                let rspan = self.expr_span(file, rhs_expr);
                 return match self.comptime_cond(file, rspan, &rv) {
                     Some(b) => bool_val(ComptimeVal::Bool(b)),
                     None => EvalFlow::Err,
@@ -250,11 +291,18 @@ impl Sema {
     /// The comparison of a run-time integer with an integer constant that
     /// every value of the run-time operand's type gives, as Zig's
     /// `compareIntsOnlyPossibleResult` decides it.
-    fn cmp_over_type(&self, op: BinaryOp, lv: &TypedComptime, rv: &TypedComptime) -> Option<bool> {
-        let (c, other_ty, c_left) = match (&lv.val, &rv.val) {
-            (ComptimeVal::RuntimeValue, ComptimeVal::RuntimeValue) => return None,
-            (ComptimeVal::RuntimeValue, _) => (rv, lv.ty, false),
-            (_, ComptimeVal::RuntimeValue) => (lv, rv.ty, true),
+    pub(in crate::zig::sema) fn cmp_over_type(
+        &self,
+        op: BinaryOp,
+        lv: &TypedComptime,
+        rv: &TypedComptime,
+    ) -> Option<bool> {
+        // A comparison decided for the entire range never reads an
+        // undefined operand. Its type is enough, just like a runtime one.
+        let unknown = |v: &ComptimeVal| matches!(v, ComptimeVal::RuntimeValue | ComptimeVal::Undef);
+        let (c, other_ty, c_left) = match (unknown(&lv.val), unknown(&rv.val)) {
+            (true, false) => (rv, lv.ty, false),
+            (false, true) => (lv, rv.ty, true),
             _ => return None,
         };
         let holds: fn(Ordering) -> bool = match op {
@@ -267,6 +315,68 @@ impl Sema {
             _ => return None,
         };
         known_number_comparison(&self.types, c, c_left, other_ty, op == BinaryOp::Ne, holds)
+    }
+
+    /// A signed division needs an explicit rounding direction once either
+    /// operand is unknown. Remainder needs a sign rule only if an original
+    /// operand can be negative, even when its peer is signed.
+    pub(in crate::zig::sema) fn check_runtime_division(
+        &mut self,
+        file: FileId,
+        span: Span,
+        op: BinaryOp,
+        operands: [(TypeId, Option<&ComptimeVal>); 2],
+        peer: TypeId,
+    ) -> bool {
+        if !matches!(op, BinaryOp::Div | BinaryOp::Rem) {
+            return true;
+        }
+        let scalar = self.types.scalar_type(peer);
+        let signed = matches!(self.types.int_info(scalar), Some((true, _)));
+        if !(signed || op == BinaryOp::Rem && self.types.is_float(scalar)) {
+            return true;
+        }
+        if op == BinaryOp::Rem {
+            let nonnegative = |v: &ComptimeVal| match v {
+                ComptimeVal::Int(x) => *x >= 0,
+                ComptimeVal::BigInt(x) => !x.is_neg(),
+                ComptimeVal::Float(x) => x.compare(F128::ZERO).is_some_and(Ordering::is_ge),
+                _ => false,
+            };
+            if operands.into_iter().all(|(ty, value)| {
+                let elem = self.types.scalar_type(ty);
+                matches!(self.types.int_info(elem), Some((false, _)))
+                    || match value {
+                        Some(ComptimeVal::Vector(lanes)) => lanes.iter().all(nonnegative),
+                        Some(v) => nonnegative(v),
+                        None => false,
+                    }
+            }) {
+                return true;
+            }
+        }
+        self.report_division(file, span, op, (operands[0].0, operands[1].0));
+        false
+    }
+
+    fn report_division(
+        &mut self,
+        file: FileId,
+        span: Span,
+        op: BinaryOp,
+        (left, right): (TypeId, TypeId),
+    ) {
+        let l = self.types.type_name(left);
+        let r = self.types.type_name(right);
+        let msg = match op {
+            BinaryOp::Div => format!(
+                "division with `{l}` and `{r}`: signed integers must use @divTrunc, @divFloor, or @divExact"
+            ),
+            _ => format!(
+                "remainder division with `{l}` and `{r}`: signed integers and floats must use @rem or @mod"
+            ),
+        };
+        self.err(file, span, msg);
     }
 
     /// `lv op rv` over comptime values, for every operator but the
@@ -283,12 +393,17 @@ impl Sema {
             BinaryOp::Eq | BinaryOp::Ne => (self.null_tested(lv), self.null_tested(rv)),
             _ => (lv, rv),
         };
+        if let Some(b) = self.cmp_over_type(op, &lv, &rv) {
+            return EvalFlow::Value(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(b)));
+        }
+        if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+            && (lv.ty == TypeId::UNDEFINED || rv.ty == TypeId::UNDEFINED)
+        {
+            return EvalFlow::Value(TypedComptime::new(TypeId::BOOL, ComptimeVal::Undef));
+        }
         if matches!(lv.val, ComptimeVal::RuntimeValue)
             || matches!(rv.val, ComptimeVal::RuntimeValue)
         {
-            if let Some(b) = self.cmp_over_type(op, &lv, &rv) {
-                return EvalFlow::Value(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(b)));
-            }
             let res_ty = if matches!(
                 op,
                 BinaryOp::Eq
@@ -319,6 +434,10 @@ impl Sema {
             } else {
                 self.peer_type_at(file, span, (lv.ty, None), (rv.ty, None))
             };
+            let operands = [(lv.ty, Some(&lv.val)), (rv.ty, Some(&rv.val))];
+            if !self.check_runtime_division(file, span, op, operands, res_ty) {
+                return EvalFlow::Err;
+            }
             return EvalFlow::Value(TypedComptime::new(res_ty, ComptimeVal::RuntimeValue));
         }
         if let Some(flow) = self.eval_vector_binary(file, span, op, &lv, &rv) {
@@ -510,7 +629,14 @@ impl Sema {
                 BinaryOp::Sub => x.sub(y, fmt),
                 BinaryOp::Mul => x.mul(y, fmt),
                 BinaryOp::Div => x.div(y, fmt),
-                BinaryOp::Rem => x.rem_in(y, fmt),
+                BinaryOp::Rem => {
+                    let r = x.rem_in(y, fmt);
+                    if !r.is_zero() && (x.is_sign_negative() || y.is_sign_negative()) {
+                        self.report_division(file, span, op, (lt, rt));
+                        return EvalFlow::Err;
+                    }
+                    r
+                }
                 _ => {
                     self.err(file, span, "invalid float operator at comptime");
                     return EvalFlow::Err;
@@ -608,6 +734,10 @@ impl Sema {
             }
             let fits = |r: i128| info.is_none_or(|(signed, bits)| int_fits(r, signed, bits));
             if let Some(r) = exact_small(op, a, b).filter(|&r| fits(r)) {
+                if op == Rem && r != 0 && (a < 0 || b < 0) {
+                    self.report_division(file, span, op, (lv.ty, rv.ty));
+                    return Some(EvalFlow::Err);
+                }
                 return Some(EvalFlow::Value(TypedComptime::new(
                     out_ty,
                     ComptimeVal::Int(r),
@@ -625,6 +755,10 @@ impl Sema {
                     self.div_by_zero(file, span);
                     return Some(EvalFlow::Err);
                 };
+                if op == Rem && r.bit_len() != 0 && (x.is_neg() || y.is_neg()) {
+                    self.report_division(file, span, op, (lv.ty, rv.ty));
+                    return Some(EvalFlow::Err);
+                }
                 if op == Div { q } else { r }
             }
             BitAnd => x.bitwise(&y, |a, b| a & b),
@@ -843,6 +977,15 @@ impl Sema {
                 };
                 int_value(&self.types, iv, ity)
                     .is_some_and(|v| F128::from_big(&v, Format::F128).eq_value(*x))
+            }
+            // A checked function body keeps the identity of its declaration.
+            // A specialization with bound arguments is a distinct value.
+            (ComptimeVal::FnTemplate(key), ComptimeVal::FnConcrete(id))
+            | (ComptimeVal::FnConcrete(id), ComptimeVal::FnTemplate(key)) => {
+                a.ty == b.ty
+                    && self.fn_origins.get(id).is_some_and(|(origin, bound)| {
+                        origin == key && bound.iter().all(Option::is_none)
+                    })
             }
             (ComptimeVal::Ptr(a), ComptimeVal::Ptr(b)) => {
                 match (

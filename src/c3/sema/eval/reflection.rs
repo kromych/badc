@@ -204,18 +204,41 @@ impl Analyzer {
     }
 
     pub(crate) fn eval_type_prop_const(&mut self, tid: TypeId, prop: &str) -> Option<ConstVal> {
-        if tid == TypeId::CT_UNTYPED_LIST {
-            return match prop {
-                "kind" => Some(ConstVal::Int(21)),
-                "name" | "qname" => Some(ConstVal::String(b"untypedlist".to_vec())),
-                _ => None,
-            };
+        if tid.is_ct_only()
+            && !matches!(prop, "kind" | "qname")
+            && !(tid.has_typeid() && matches!(prop, "typeid" | "name"))
+        {
+            return None;
         }
         if matches!(prop, "size" | "alignment" | "members") && !self.require_layout(tid) {
             return None;
         }
         let unw = self.types.unwrap_distinct(tid);
         match prop {
+            "cname"
+                if matches!(
+                    self.types.get(tid).kind,
+                    TypeKind::Void
+                        | TypeKind::Bool
+                        | TypeKind::Int { .. }
+                        | TypeKind::Float { .. }
+                        | TypeKind::Fault
+                        | TypeKind::Typeid
+                        | TypeKind::Any
+                        | TypeKind::FnPtr { .. }
+                        | TypeKind::Interface(_)
+                ) =>
+            {
+                None
+            }
+            "is_anonymous" | "is_nested"
+                if !matches!(
+                    self.types.get(unw).kind,
+                    TypeKind::Struct(_) | TypeKind::Bitstruct(_)
+                ) =>
+            {
+                None
+            }
             "size" => Some(ConstVal::Int(i128::from(self.types.size_of(tid)))),
             "alignment" => Some(ConstVal::Int(i128::from(self.types.align_of(tid)))),
             "typeid" | "type" => Some(ConstVal::Typeid(self.types.stable_typeid(tid))),
@@ -224,6 +247,16 @@ impl Analyzer {
                 Some(ConstVal::Typeid(self.types.stable_typeid(stid)))
             }
             "tags" => {
+                if !matches!(
+                    self.types.get(tid).kind,
+                    TypeKind::Struct(_)
+                        | TypeKind::Bitstruct(_)
+                        | TypeKind::Enum(_)
+                        | TypeKind::Distinct { .. }
+                        | TypeKind::Interface(_)
+                ) {
+                    return None;
+                }
                 let owner = self.type_tag_owner(tid);
                 Some(self.tag_keys(&owner.tags))
             }
@@ -244,7 +277,7 @@ impl Analyzer {
                 }
                 _ => None,
             },
-            "parent" | "parentof" => {
+            "parent" => {
                 let parent = self.types.direct_inline_parent(tid).unwrap_or(TypeId::VOID);
                 Some(ConstVal::Typeid(self.types.stable_typeid(parent)))
             }
@@ -272,7 +305,7 @@ impl Analyzer {
                 }
                 _ => None,
             },
-            "elements" | "len" => match &self.types.get(unw).kind {
+            "len" => match &self.types.get(unw).kind {
                 TypeKind::Enum(e) => Some(ConstVal::Uint(e.variants.len() as u128)),
                 TypeKind::Array { len, .. } | TypeKind::Vector { len, .. } => {
                     Some(ConstVal::Uint(u128::from(*len)))
@@ -348,25 +381,34 @@ impl Analyzer {
             "is_nested" => Some(ConstVal::Bool(false)),
             "generic_args" => {
                 let full = self.types.type_name(tid);
-                let (mod_part, _) = full.rsplit_once("::")?;
-                let args = self.generic_inst_args.get(mod_part)?;
+                let args = full
+                    .rsplit_once("::")
+                    .and_then(|(module, _)| self.generic_inst_args.get(module));
                 Some(ConstVal::List(
-                    args.iter().map(|(_, v)| v.clone()).collect(),
+                    args.into_iter().flatten().map(|(_, v)| v.clone()).collect(),
                 ))
             }
             "generic_qname" => {
                 let full = self.types.type_name(tid);
-                let (mod_part, short) = full.rsplit_once("::")?;
-                let (origin_mod, _) = self.generic_inst_origin.get(mod_part)?;
-                let head = short.split('.').next().unwrap_or(short);
-                Some(ConstVal::String(
-                    format!("{origin_mod}::{head}").into_bytes(),
-                ))
+                if let Some((module, short)) = full.rsplit_once("::")
+                    && let Some((origin_mod, _)) = self.generic_inst_origin.get(module)
+                {
+                    let head = short.split('.').next().unwrap_or(short);
+                    Some(ConstVal::String(
+                        format!("{origin_mod}::{head}").into_bytes(),
+                    ))
+                } else {
+                    Some(ConstVal::String(Vec::new()))
+                }
             }
             "kind" => Some(ConstVal::Int(self.canonical_type_kind(tid))),
-            "is_generic" => Some(ConstVal::Bool(self.type_is_generic_of(tid, None))),
+            // The predicate itself exists, but only a call supplies a value.
+            "is_generic" => self.in_defined_probe.then_some(ConstVal::Bool(false)),
             "is_ordered" => Some(ConstVal::Bool(self.type_is_ordered(tid))),
             "has_equals" => Some(ConstVal::Bool(self.type_has_equals(tid))),
+            "min" | "max" if matches!(&self.types.get(unw).kind, TypeKind::Enum(e) if !e.is_constset) => {
+                None
+            }
             "min" => self.type_min_val(unw),
             "max" => self.type_max_val(unw),
             _ => self.eval_type_access_const(tid, prop),
@@ -509,6 +551,13 @@ impl Analyzer {
         false
     }
 
+    /// Type properties and runtime typeids share the same representation.
+    /// Without the core enum c3c exposes its unsigned byte backing type.
+    pub(crate) fn type_kind_type(&self) -> TypeId {
+        self.lookup_type_qualified_with_mod("std::core::types", "TypeKind")
+            .map_or(TypeId::CHAR, |(_, ty)| ty)
+    }
+
     pub(crate) fn canonical_type_kind(&self, tid: TypeId) -> i128 {
         if tid == TypeId::CT_UNTYPED_LIST {
             return 21;
@@ -642,6 +691,25 @@ impl Analyzer {
     }
 
     pub(crate) fn eval_reflect_prop(&mut self, arg: &Expr, prop: &str) -> Option<ConstVal> {
+        if let ExprKind::CtVaarg(index) = &arg.kind {
+            return self
+                .with_vaarg(index, arg.span, |this, source| {
+                    // A type passed as an argument is a typeid value.
+                    // Measure that value, not the type it denotes.
+                    if matches!(prop, "size" | "alignment")
+                        && this.try_resolve_expr_as_type_id(source).is_some()
+                    {
+                        return this.eval_type_prop_const(TypeId::TYPEID, prop);
+                    }
+                    this.eval_reflect_prop(source, prop)
+                })
+                .flatten();
+        }
+        // `kind` belongs to types and typeids. A reflected expression does
+        // not expose it, even if the underlying value has a known type.
+        if prop == "kind" {
+            return None;
+        }
         // Reflection measures the storage of a value or a member. A type
         // expression has none; its layout is queried with Type::size.
         if matches!(prop, "size" | "alignment") && self.try_resolve_expr_as_type_id(arg).is_some() {
@@ -756,11 +824,14 @@ impl Analyzer {
             }
             _ => {
                 let err_mark = self.errors.len();
-                let saved_eg = self.evaluating_global.take();
-                let saved_el = self.evaluating_local_init.take();
-                let tid = self.resolve_type_or_expr_type(arg);
-                self.evaluating_global = saved_eg;
-                self.evaluating_local_init = saved_el;
+                let tid = self.with_initializer(
+                    super::super::InitializerContext {
+                        global: None,
+                        local: None,
+                        ..self.initializer
+                    },
+                    |this| this.resolve_type_or_expr_type(arg),
+                );
                 let tid = if prop == "kind" {
                     tid
                 } else {

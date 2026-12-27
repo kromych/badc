@@ -12,7 +12,7 @@ use super::WasmBuild;
 use super::encode::{ValType, desc};
 
 /// Render `build` as a deterministic, indented WebAssembly Text module.
-pub(crate) fn render(build: &WasmBuild) -> String {
+pub fn render(build: &WasmBuild) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "(module");
 

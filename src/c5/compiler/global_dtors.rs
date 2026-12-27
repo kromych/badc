@@ -103,7 +103,7 @@ impl Compiler {
         let slot = self.declare_registrar();
         let registrar = self.symbols[slot].val as usize;
         for r in registrations {
-            let mut sb = SsaBuilder::new(r.ent_pc, 0, false);
+            let mut sb = SsaBuilder::hand_built(r.ent_pc, 0, false);
             sb.set_name(r.name);
             sb.alloca_init(0);
             for pc in r.destructors {

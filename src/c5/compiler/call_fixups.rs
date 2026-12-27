@@ -287,7 +287,7 @@ impl Compiler {
                     .iter()
                     .any(|&p| is_float_ty(p) || is_double_ty(p));
             if is_variadic || touches_fp {
-                let mut sb = SsaBuilder::new(ent_pc, 0, false);
+                let mut sb = SsaBuilder::hand_built(ent_pc, 0, false);
                 sb.set_name(alloc::format!("__c5_sys_{}", self.symbols[sys_idx].name));
                 sb.alloca_init(0);
                 sb.tail_ext(binding_idx);
@@ -316,7 +316,7 @@ impl Compiler {
             // re-derived by `Inst::CallExt` lowering, so flipping
             // the trampoline's flag to `false` leaves the libc-
             // side `al = xmm_count` setup intact.
-            let mut sb = SsaBuilder::new(ent_pc, nargs_ssa, false);
+            let mut sb = SsaBuilder::hand_built(ent_pc, nargs_ssa, false);
             // Synthetic trampoline body forwarding to the libc
             // binding `self.symbols[sys_idx].name`; tag the
             // FunctionSsa with a deterministic name so the symbol

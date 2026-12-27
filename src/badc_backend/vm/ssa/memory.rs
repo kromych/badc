@@ -10,6 +10,8 @@ use super::{
 use super::{MEMORY_LIMIT, reserve_stdio};
 
 impl Memory {
+    const WASM_PAGE: usize = 65536;
+
     /// The memory of a run over a data image of `image_len` bytes: `data`,
     /// then zeros, holding the stdio block's [`super::STDIO_BYTES`] at `stdio`. A
     /// 256 KiB stack follows the image, then the heap, which grows on
@@ -29,6 +31,11 @@ impl Memory {
         } else {
             limit
         };
+        let limit = if target.is_wasm() {
+            limit / Self::WASM_PAGE as u64 * Self::WASM_PAGE as u64
+        } else {
+            limit
+        };
         let data_end = image_len.max(data.len());
         let heap_base = (data_end.checked_add(STACK_BYTES))
             .and_then(|n| n.checked_next_multiple_of(Self::MAX_ALIGN))
@@ -40,6 +47,11 @@ impl Memory {
                 ))
             })?;
         let total = heap_base + host_index_u64(HEAP_BYTES.min(limit - heap_base as u64));
+        let total = if target.is_wasm() {
+            total.next_multiple_of(Self::WASM_PAGE)
+        } else {
+            total
+        };
         let mut bytes = crate::badc_codegen::zeroed_bytes(total).ok_or_else(|| {
             C5Error::Runtime(format!(
                 "vm_ssa: unable to allocate {total} bytes of VM memory"
@@ -48,6 +60,7 @@ impl Memory {
         bytes[..data.len()].copy_from_slice(data);
         let mut mem = Self {
             bytes,
+            data_start: crate::badc_codegen::layout::DATA_GUARD,
             limit,
             sve_vl_bytes: SVE_DEFAULT_VL_BYTES,
             sve_args: Vec::new(),
@@ -56,6 +69,7 @@ impl Memory {
             stack_top: data_end,
             heap_base,
             heap_top: heap_base,
+            wasm_ranges: Vec::new(),
             stack_base: data_end,
             stack_limit: heap_base,
             allocations: Vec::new(),
@@ -263,6 +277,13 @@ impl Memory {
         if (self.data_end..self.heap_base).contains(&addr) {
             return Ok(());
         }
+        if self
+            .wasm_ranges
+            .iter()
+            .any(|r| r.contains(&addr) && len <= r.end - addr)
+        {
+            return Ok(());
+        }
         if let Some(at) = self.allocation_below(addr) {
             let alloc = &self.allocations[at];
             if addr < alloc.start + alloc.len {
@@ -358,6 +379,52 @@ impl Memory {
     /// (C17 7.22.3p1).
     const MAX_ALIGN: usize = 16;
 
+    /// Reserve bytes from `start` to the end of linear memory for the
+    /// module's own allocator. Consecutive growth extends one region.
+    pub(super) fn claim_wasm_heap(&mut self, start: usize) {
+        self.heap_top = self.bytes.len();
+        if self.track_pointers && start < self.heap_top {
+            match self.wasm_ranges.last_mut() {
+                Some(last) if last.end == start => last.end = self.heap_top,
+                _ => self.wasm_ranges.push(start..self.heap_top),
+            }
+        }
+    }
+
+    pub(super) fn wasm_pages(&self) -> usize {
+        self.bytes.len() / Self::WASM_PAGE
+    }
+
+    /// Return the previous page count on success. A failed memory.grow
+    /// leaves both the byte length and the allocator cursor unchanged.
+    pub(super) fn wasm_grow(&mut self, delta: u64) -> Option<usize> {
+        let pages = self.wasm_pages();
+        if delta != 0 {
+            let before = self.bytes.len();
+            let more = usize::try_from(delta).ok()?.checked_mul(Self::WASM_PAGE)?;
+            self.extend_memory(before.checked_add(more)?)?;
+            self.claim_wasm_heap(before);
+        }
+        Some(pages)
+    }
+
+    fn extend_memory(&mut self, end: usize) -> Option<()> {
+        let end = if self.target.is_wasm() {
+            end.checked_next_multiple_of(Self::WASM_PAGE)?
+        } else {
+            end
+        };
+        if end as u64 > self.limit {
+            return None;
+        }
+        let more = end - self.bytes.len();
+        if self.bytes.try_reserve(more).is_err() {
+            self.bytes.try_reserve_exact(more).ok()?;
+        }
+        self.bytes.resize(end, 0);
+        Some(())
+    }
+
     /// Bump-pointer `malloc`: the base of `n` fresh bytes, or 0 when the
     /// memory cannot grow to hold them. A zero-size request takes
     /// [`Self::MAX_ALIGN`] bytes, so each pointer returned is distinct
@@ -381,13 +448,8 @@ impl Memory {
         let Some(next) = next else {
             return 0;
         };
-        if next > self.bytes.len() {
-            let more = next - self.bytes.len();
-            if self.bytes.try_reserve(more).is_err() && self.bytes.try_reserve_exact(more).is_err()
-            {
-                return 0;
-            }
-            self.bytes.resize(next, 0);
+        if next > self.bytes.len() && self.extend_memory(next).is_none() {
+            return 0;
         }
         // Zero the new region so a `malloc` caller doesn't read
         // a previous allocation's leftovers (C99 doesn't promise
@@ -401,7 +463,7 @@ impl Memory {
     /// `n` bytes at `addr` set to `val`, checked as [`Self::write_bytes`]
     /// checks a store.
     pub(super) fn fill_bytes(&mut self, addr: usize, val: u8, n: usize) -> Result<(), C5Error> {
-        Self::null_access("store", addr, n)?;
+        self.null_access("store", addr, n)?;
         if addr.checked_add(n).is_none_or(|end| end > self.bytes.len()) {
             return Err(C5Error::Runtime(format!(
                 "vm_ssa: store: addr 0x{addr:x}, {n} bytes past memory len {}",
@@ -485,18 +547,16 @@ impl Memory {
         if n == 0 {
             return Some(&[]);
         }
-        if addr < crate::badc_codegen::layout::DATA_GUARD {
+        if addr < self.data_start {
             return None;
         }
         let range = self.span(addr, n)?;
         Some(&self.bytes[range])
     }
 
-    /// An access of `n` bytes at `addr` that touches the null pointer's bytes,
-    /// which no object holds (`DATA_GUARD`), reported as the dereference it
-    /// is; an access of no bytes touches none.
-    fn null_access(what: &str, addr: usize, n: usize) -> Result<(), C5Error> {
-        if n == 0 || addr >= crate::badc_codegen::layout::DATA_GUARD {
+    /// Zero-length operations touch no bytes, even at a null address.
+    pub(super) fn null_access(&self, what: &str, addr: usize, n: usize) -> Result<(), C5Error> {
+        if n == 0 || addr >= self.data_start {
             return Ok(());
         }
         Err(C5Error::Runtime(format!(
@@ -513,7 +573,7 @@ impl Memory {
     }
 
     pub(super) fn read_bytes(&self, addr: usize, n: usize) -> Result<&[u8], C5Error> {
-        Self::null_access("load", addr, n)?;
+        self.null_access("load", addr, n)?;
         let Some(range) = self.span(addr, n) else {
             return Err(C5Error::Runtime(format!(
                 "vm_ssa: load: addr 0x{addr:x}, {n} bytes past memory len {}",
@@ -536,7 +596,7 @@ impl Memory {
     }
 
     pub(super) fn write_bytes(&mut self, addr: usize, src: &[u8]) -> Result<(), C5Error> {
-        Self::null_access("store", addr, src.len())?;
+        self.null_access("store", addr, src.len())?;
         if self.ctfe_readonly_data && addr < self.data_end {
             return Err(C5Error::Runtime(
                 "CTFE: cannot modify global or static storage".to_string(),
@@ -566,7 +626,7 @@ impl Memory {
         if len == 0 {
             return Ok(&[]);
         }
-        Self::null_access("load", addr, len)?;
+        self.null_access("load", addr, len)?;
         self.check_data_access(addr, len, AccessKind::Read)?;
         self.read_bytes(addr, len)
     }
@@ -579,7 +639,7 @@ impl Memory {
         if src.is_empty() {
             return Ok(());
         }
-        Self::null_access("store", addr, src.len())?;
+        self.null_access("store", addr, src.len())?;
         self.check_data_access(addr, src.len(), AccessKind::Write)?;
         self.write_bytes(addr, src)
     }
@@ -589,7 +649,7 @@ impl Memory {
         addr: usize,
         max_len: usize,
     ) -> Result<Vec<u8>, C5Error> {
-        Self::null_access("load", addr, 1)?;
+        self.null_access("load", addr, 1)?;
         self.check_data_access(addr, 1, AccessKind::Read)?;
         let limit = self
             .bytes
@@ -610,8 +670,8 @@ impl Memory {
     }
 
     pub(super) fn copy_within(&mut self, dst: usize, src: usize, n: usize) -> Result<(), C5Error> {
-        Self::null_access("copy from", src, n)?;
-        Self::null_access("copy to", dst, n)?;
+        self.null_access("copy from", src, n)?;
+        self.null_access("copy to", dst, n)?;
         if self.ctfe_readonly_data && dst < self.data_end {
             return Err(C5Error::Runtime(
                 "CTFE: cannot modify global or static storage".to_string(),

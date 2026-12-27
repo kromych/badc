@@ -1,5 +1,6 @@
 //! Type representation and target-aware layout calculation for C3.
 
+use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
@@ -34,8 +35,8 @@ impl TypeId {
     pub const TYPEID: TypeId = TypeId(19); // u64 type id
     pub const ANY: TypeId = TypeId(20); // { void*, typeid }
     pub const VOID_PTR: TypeId = TypeId(21); // void*
-    pub const CHAR_PTR: TypeId = TypeId(22); // char* (ZString)
-    pub const STRING: TypeId = TypeId(23); // char[] (String)
+    pub const CHAR_PTR: TypeId = TypeId(22); // char*, the storage type of ZString
+    pub const STRING: TypeId = TypeId(23); // char[], the storage type of String
     pub const FLOAT16: TypeId = TypeId(24); // IEEE-754 binary16 (2 bytes)
     pub const BFLOAT: TypeId = TypeId(25); // bfloat16 (2 bytes)
     pub const CT_UNTYPED_LIST: TypeId = TypeId(26);
@@ -47,6 +48,11 @@ impl TypeId {
             self,
             Self::CT_UNTYPED_LIST | Self::CT_MEMBER_REF | Self::CT_REFLECT_REF
         )
+    }
+
+    /// An untyped list has a typeid even though it has no run-time storage.
+    pub(crate) fn has_typeid(self) -> bool {
+        !matches!(self, Self::CT_MEMBER_REF | Self::CT_REFLECT_REF)
     }
 
     pub fn index(self) -> usize {
@@ -66,6 +72,12 @@ pub enum ConstVal {
     Fault(u32),
     Typeid(u64),
     List(Vec<ConstVal>),
+    /// A member of an untyped list whose folded form alone would lose
+    /// its type (e.g. a struct in bytes, or a short integer).
+    ListItem {
+        ty: TypeId,
+        value: Box<ConstVal>,
+    },
     GlobalAddr {
         gid: u32,
         offset: i64,
@@ -89,6 +101,13 @@ pub enum ConstVal {
 }
 
 impl ConstVal {
+    pub(crate) fn into_list_item(self) -> (Option<TypeId>, Self) {
+        match self {
+            Self::ListItem { ty, value } => (Some(ty), *value),
+            value => (None, value),
+        }
+    }
+
     /// The name of the variant, for internal errors.
     pub fn form_name(&self) -> &'static str {
         match self {
@@ -102,6 +121,7 @@ impl ConstVal {
             ConstVal::Fault(_) => "Fault",
             ConstVal::Typeid(_) => "Typeid",
             ConstVal::List(_) => "List",
+            ConstVal::ListItem { .. } => "ListItem",
             ConstVal::GlobalAddr { .. } => "GlobalAddr",
             ConstVal::GlobalSlice { .. } => "GlobalSlice",
             ConstVal::GlobalValue { .. } => "GlobalValue",

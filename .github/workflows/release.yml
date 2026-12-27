@@ -55,9 +55,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
         with:
-          targets: ${{ matrix.target }}
+          target: ${{ matrix.target }}
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -76,12 +76,12 @@ jobs:
       - name: cargo test
         run: python scripts/cargo_test.py --locked --features full --verbose
 
-      # The Modula-2, Hare, C3, Zig and Fortran frontends `badc-x` adds,
+      # The Modula-2, Hare, C3, Zig and Fortran frontends `badx` adds,
       # tested as the gate's frontends step tests them.
       - name: cargo test (frontends)
         run: |
-          python scripts/cargo_test.py --locked --target-dir target/x --features "full modula2 hare c3 zig fortran" --lib -- m2:: hare:: c3:: zig:: fortran:: c5::tests::vm_debugger c5::tests::wasm::frontends_
-          python scripts/cargo_test.py --locked --target-dir target/x --features "full modula2 hare c3 zig fortran" --test cli_modula2 --test cli_hare_smoke --test cli_c3 --test cli_zig --test cli_fortran --test cli_wasm_frontends --test cli_variadic_calls
+          python scripts/frontend_checks.py debug-unit --target-dir target/x
+          python scripts/frontend_checks.py debug-cli --target-dir target/x
 
       # The runtime and the on-demand C library compiled ahead for every
       # target and level by the test build of each dist build's features,
@@ -95,38 +95,12 @@ jobs:
           "target/debug/badc$ext" --emit-runtime-sets "$RUNNER_TEMP/runtime-sets"
           "target/x/debug/badc$ext" --emit-runtime-sets "$RUNNER_TEMP/runtime-sets-x"
 
-      # `--features full` is required: the `badc` binary declares
-      # `required-features = ["std", "full"]`, so without it the bin
-      # is skipped (the crate default is the slim host-JIT library) and
-      # the staging step below would find no binary to ship. The flag
-      # yields a fully capable compiler (std + native-emit + the
-      # cross-TU linker); the test-only `codegen_test` pressure knobs
-      # stay out of the released binary.
-      - name: cargo build --profile dist
-        env:
-          BADC_RUNTIME_SETS: ${{ runner.temp }}/runtime-sets
-        run: cargo build --locked --profile dist --features full --target ${{ matrix.target }} --verbose
-
-      # `badc-x`: the same compiler with the optional Modula-2, Hare, C3, Zig
-      # and Fortran frontends. Features are crate-wide, so it is a second build of the
-      # `badc` binary, into its own target directory, shipped renamed.
-      - name: cargo build --profile dist (badc-x)
-        env:
-          BADC_RUNTIME_SETS: ${{ runner.temp }}/runtime-sets-x
-        run: cargo build --locked --profile dist --features "full modula2 hare c3 zig fortran" --target ${{ matrix.target }} --target-dir target/x --verbose
-
-      - name: Collect binaries
-        shell: bash
-        run: |
-          set -euo pipefail
-          ext=""
-          if [ "$RUNNER_OS" = Windows ]; then ext=.exe; fi
-          mkdir -p out
-          cp "target/${{ matrix.target }}/dist/badc$ext" "out/badc$ext"
-          cp "target/x/${{ matrix.target }}/dist/badc$ext" "out/badc-x$ext"
-          # Each binary compiles the sets again and checks they match the
-          # ones it embeds.
-          for bin in badc badc-x; do "out/$bin$ext" --verify-runtime-sets; done
+      # Select frontends at build time. Stage each executable before Cargo
+      # reuses the target directory. Verify the runtime in every driver.
+      - name: Build and check the seven drivers
+        run: >-
+          python scripts/build_drivers.py --profile dist --target ${{ matrix.target }}
+          --sets "${{ runner.temp }}"
 
       # Developer ID signature with the hardened runtime, then notarization.
       # The entitlements keep `--jit` working under the hardened runtime,
@@ -154,7 +128,7 @@ jobs:
             -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain"
           security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
-          for bin in out/badc out/badc-x; do
+          for bin in out/bad*; do
             codesign --force --options runtime --timestamp \
               --entitlements .github/macos-entitlements.plist \
               --keychain "$keychain" --sign "$MACOS_SIGNING_IDENTITY" "$bin"
@@ -270,7 +244,7 @@ jobs:
             target="${dir#final/final-}"
             target="${target%/}"
             case "$target" in *windows*) ext=.exe ;; *) ext="" ;; esac
-            for name in badc badc-x; do
+            for name in badc badz badh badf badc3 badm2 badx; do
               stage="$name-$ref-$target"
               mkdir -p "dist/stage/$stage"
               cp "$dir$name$ext" "dist/stage/$stage/"
@@ -292,7 +266,7 @@ jobs:
             dist/*.tar.gz
             dist/*.zip
             dist/SHA256SUMS
-            dist/stage/*/badc*
+            dist/stage/*/bad*
 
       # Workflow artifacts too, for `workflow_dispatch` dry runs that
       # don't have a tag to attach to.

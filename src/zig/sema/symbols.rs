@@ -10,7 +10,7 @@ use alloc::vec;
 
 use crate::badc_codegen::mach_o_name::MachOSection;
 use crate::badc_codegen::target::BinaryFormat;
-use crate::zig::ast::{ExprId, PtrSize};
+use crate::zig::ast::{ExprId, LinkageKind, PtrSize};
 use crate::zig::hir::{
     ExternFnId, GlobalId, HirExportAlias, HirExportTarget, HirExternFn, HirGlobal, HirGlobalInit,
     HirSymbolOptions, HirVisibility,
@@ -93,7 +93,7 @@ impl Sema {
         let span = self.files[file.0 as usize].ast.expr(e).span;
         let ty = self.types.intern_slice(TypeId::U8, true, None);
         let cp = self.checkpoint();
-        let cv = self.full_comptime_scope(|s| s.eval_comptime_expr(file, cid, env, e, Some(ty)));
+        let cv = self.eval_comptime_expr(file, cid, env, e, Some(ty));
         let cv = cv.filter(|cv| !cv.val.holds_runtime());
         let Some(bytes) = cv.and_then(|cv| cv.val.as_bytes(&self.heap, &self.types)) else {
             if !self.reported_since(cp) {
@@ -158,7 +158,7 @@ impl Sema {
             return;
         };
         if let TypeKind::Pointer(p) = self.types.get(target.ty)
-            && !self.check_export_type(file, span, p.child)
+            && !self.check_symbol_type(file, span, p.child, LinkageKind::Export)
         {
             return;
         }

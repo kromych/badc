@@ -71,7 +71,7 @@ pub(crate) mod map;
 #[cfg(feature = "std")]
 pub(crate) mod object;
 #[cfg(feature = "std")]
-pub(crate) mod on_demand;
+pub mod on_demand;
 
 #[cfg(feature = "std")]
 pub(crate) mod relocatable;
@@ -82,12 +82,12 @@ mod synth_build;
 #[cfg(feature = "std")]
 pub(crate) mod system_dlls;
 #[cfg(feature = "std")]
-pub(crate) mod target_libc;
+pub mod target_libc;
 pub(crate) mod thunks;
 #[cfg(feature = "std")]
 mod tls_relax;
 #[cfg(all(feature = "std", feature = "target-wasm"))]
-pub(crate) mod wasm_link;
+pub mod wasm_link;
 #[cfg(all(feature = "std", feature = "target-wasm"))]
 pub(crate) mod wasm_object;
 pub(crate) mod zkeyword;

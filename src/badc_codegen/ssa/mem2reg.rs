@@ -224,7 +224,7 @@ const MERGE_INDEX_MIN: usize = 16;
 /// in the incoming list of the merge's first phi, so no list is searched
 /// for each edge. [`income`] checks a position against the list it reads.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct MergeIndex(alloc::collections::BTreeMap<(BlockId, BlockId), u32>);
+pub struct MergeIndex(alloc::collections::BTreeMap<(BlockId, BlockId), u32>);
 
 impl MergeIndex {
     pub(crate) fn new(func: &FunctionSsa) -> Self {
@@ -291,7 +291,7 @@ fn cfg_key(func: &FunctionSsa) -> CfgKey {
 /// A body's successor graph and dominator tree, each held with the state
 /// of the arrays it was derived from.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct HeldCfg {
+pub struct HeldCfg {
     graph: crate::badc_codegen::ir::Derived<CfgKey, alloc::sync::Arc<SuccGraph>>,
     idom: crate::badc_codegen::ir::Derived<CfgKey, alloc::sync::Arc<Vec<BlockId>>>,
 }
@@ -1932,7 +1932,7 @@ fn fp_double(func: &FunctionSsa, value: ValueId) -> bool {
 
 /// Run `f` with phi promotion on this thread forced to `value`, restoring
 /// the prior setting on return or unwind.
-#[cfg(feature = "std")]
+#[cfg(any(feature = "std", test))]
 #[allow(dead_code)]
 pub(crate) fn with_phi_promote_override<R>(value: bool, f: impl FnOnce() -> R) -> R {
     super::thread_state::with_settings(|s| s.phi_promote = Some(value), f)

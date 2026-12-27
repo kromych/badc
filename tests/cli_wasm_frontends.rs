@@ -132,6 +132,10 @@ fn run_wasi(
 }
 
 fn run_node_js(wasm_path: &Path, js_body: &str) -> NodeOut {
+    run_module(wasm_path, js_body, false)
+}
+
+fn run_module(wasm_path: &Path, js_body: &str, wasi: bool) -> NodeOut {
     let script = format!(
         r#"
         const fs = require('node:fs');
@@ -141,8 +145,11 @@ fn run_node_js(wasm_path: &Path, js_body: &str) -> NodeOut {
             process.exit(2);
         }}
         const mod = new WebAssembly.Module(bytes);
-        const inst = new WebAssembly.Instance(mod, {{}});
-        if (typeof inst.exports.__wasm_call_ctors === 'function') {{
+        const wasi = {wasi} ? new (require('node:wasi').WASI)({{ version: 'preview1', returnOnExit: true }}) : null;
+        const inst = new WebAssembly.Instance(mod, wasi ? wasi.getImportObject() : {{}});
+        if (wasi) {{
+            wasi.initialize(inst);
+        }} else if (typeof inst.exports.__wasm_call_ctors === 'function') {{
             inst.exports.__wasm_call_ctors();
         }}
         {js_body}
@@ -881,6 +888,69 @@ export fn check(n: u32) u32 { return down(n, .{ .x = 12, .y = 15 }); }
             );
             assert_eq!(run.exit, 0, "{target}: {}", run.stderr);
             assert_eq!(run.stdout.trim(), "42");
+        }
+    }
+}
+
+/// Both products round to 1 before subtraction if multiplication and
+/// addition are emitted separately. Supply the operands from the host
+/// so the frontend cannot fold them.
+#[test]
+fn zig_wasm_mul_add_rounds_only_once() {
+    let dir = tempdir("zig-fma");
+    write_src(
+        &dir,
+        "fma.zig",
+        r#"
+export fn fused32(x: f32, y: f32, z: f32) f32 {
+    return @mulAdd(f32, x, y, z);
+}
+export fn fused64(x: f64, y: f64, z: f64) f64 {
+    return @mulAdd(f64, x, y, z);
+}
+export fn half(x: u16, y: u16, z: u16) u16 {
+    return @bitCast(@mulAdd(f16, @bitCast(x), @bitCast(y), @bitCast(z)));
+}
+export fn vector(x: f32, y: f32, z: f32) f32 {
+    const V = @Vector(2, f32);
+    return @mulAdd(V, V{1, x}, V{1, y}, V{1, z})[1];
+}
+"#,
+    );
+    for target in ["wasm32", "wasm64", "wasm32-wasi", "wasm64-wasi"] {
+        for level in ["-O0", "-O"] {
+            let output = format!("fma-{target}{level}.wasm");
+            must_badc(
+                &dir,
+                &[
+                    "--target",
+                    target,
+                    "--no-entry",
+                    level,
+                    "--verify-ssa",
+                    "fma.zig",
+                    "-o",
+                    &output,
+                ],
+            );
+            let path = dir.join(&output);
+            if common::engine_runs(&path) {
+                let run = run_module(
+                    &path,
+                    r#"
+const {fused32, fused64, vector, half} = inst.exports;
+if (half(0x3c10, 0x3c20, 1) !== 0x3c31) throw Error("double-rounded an f16 midpoint");
+for (const f of [fused32, vector]) {
+    if (f(1 + 2**-13, 1 - 2**-13, -1) !== -(2**-26)) throw Error("lost f32 residual");
+    if (f(1.000244140625, 1.000244140625, 2**-60) !== 1 + 4097 * 2**-23)
+        throw Error("double-rounded a result just above an f32 midpoint");
+}
+if (fused64(1 + 2**-27, 1 - 2**-27, -1) !== -(2**-54)) throw Error("lost f64 residual");
+"#,
+                    target.ends_with("-wasi"),
+                );
+                assert_eq!(run.exit, 0, "{output}: {}", run.stderr);
+            }
         }
     }
 }
@@ -2281,6 +2351,90 @@ fn fortran_wasm_bind_c_structures_cross_by_value_both_ways() {
                 assert_eq!(run.exit, 0, "{tgt} {opt} stderr: {}", run.stderr);
                 assert_eq!(run.stdout.trim(), "c=0 f=0", "{tgt} {opt}");
             }
+        }
+    }
+}
+
+#[test]
+fn mixed_program_groups_compile_and_link() {
+    let dir = tempdir("mixed-groups");
+    let sources = [
+        ("M.mod", "MODULE M; BEGIN END M."),
+        (
+            "funcs.c3",
+            r#"module funcs; fn int c3_fn() @export("c3_fn") { return 2; }"#,
+        ),
+        ("za.zig", "export fn zig_fn() i32 { return 3; }"),
+        ("fa.f90", "subroutine fsub()\nend subroutine fsub\n"),
+    ];
+    for (name, text) in sources {
+        write_src(&dir, name, text);
+    }
+    must_badc(
+        &dir,
+        &["-fsyntax-only", "za.zig", "fa.f90", "M.mod", "funcs.c3"],
+    );
+    must_badc(&dir, &["-c", "M.mod", "funcs.c3", "za.zig", "fa.f90"]);
+    for (name, _) in sources {
+        assert!(dir.join(name).with_extension("o").is_file(), "{name}");
+    }
+    write_src(
+        &dir,
+        "caller.c",
+        "int c3_fn(void), zig_fn(void); void fsub_(void);\n\
+         int main(void) { fsub_(); return c3_fn() + zig_fn() - 5; }\n",
+    );
+    let exe = if cfg!(windows) { "mixed.exe" } else { "mixed" };
+    must_badc(
+        &dir,
+        &["caller.c", "fa.f90", "za.zig", "funcs.c3", "-o", exe],
+    );
+    assert!(Command::new(dir.join(exe)).status().unwrap().success());
+
+    must_badc(
+        &dir,
+        &[
+            "--target=wasm32",
+            "--freestanding",
+            "--no-entry",
+            "funcs.c3",
+            "za.zig",
+            "-o",
+            "mixed.wasm",
+        ],
+    );
+    if common::requires("node", common::node_runs()) {
+        let out = run_node_js(
+            &dir.join("mixed.wasm"),
+            "console.log(inst.exports.c3_fn() + inst.exports.zig_fn());",
+        );
+        assert_eq!(out.exit, 0, "{}", out.stderr);
+        assert_eq!(out.stdout.trim(), "5");
+    }
+}
+
+#[test]
+fn unsupported_mixed_modes_fail_before_emitting_objects() {
+    let dir = tempdir("mixed-options");
+    write_src(&dir, "one.zig", "export fn one() i32 { return 1; }");
+    write_src(&dir, "two.c3", "module two; fn int two() => 2;");
+    for flags in [
+        &["-c", "-o", "only.o"][..],
+        &["-c", "-MMD", "-MF", "missing.d"],
+        &["--interp"],
+        &["--jit"],
+        &["--ar"],
+    ] {
+        let mut args = vec!["one.zig", "two.c3"];
+        args.extend_from_slice(flags);
+        let out = run_badc(&dir, &args);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.code() == Some(1) && err.contains("cannot combine"),
+            "{args:?}: {err}"
+        );
+        for obj in ["only.o", "one.o", "two.o"] {
+            assert!(!dir.join(obj).exists(), "{args:?}: {obj}");
         }
     }
 }

@@ -308,44 +308,17 @@ fn dispatch(cli: Cli) {
     #[cfg(feature = "c3")]
     if cli.front.c3_project.is_some() {
         let stdin = StdinSource::default();
-        return super::c3::run_c3(cli, inputs, &stdin);
+        return super::c3::run_c3(cli, inputs, &stdin, Default::default());
     }
     inputs.fall_back_to_stdin();
-    #[cfg(feature = "modula2")]
-    if inputs
-        .sources
-        .iter()
-        .any(|s| cli.front.source_kind(s).is_modula2())
-    {
-        let stdin = StdinSource::default();
-        return super::m2::run_modula2(cli, inputs, &stdin);
-    }
-    #[cfg(feature = "c3")]
-    if inputs
-        .sources
-        .iter()
-        .any(|s| cli.front.source_kind(s).is_c3())
-    {
-        let stdin = StdinSource::default();
-        return super::c3::run_c3(cli, inputs, &stdin);
-    }
-    #[cfg(feature = "zig")]
-    if inputs
-        .sources
-        .iter()
-        .any(|s| cli.front.source_kind(s).is_zig())
-    {
-        let stdin = StdinSource::default();
-        return super::zig::run_zig(cli, inputs, &stdin);
-    }
-    #[cfg(feature = "fortran")]
-    if inputs
-        .sources
-        .iter()
-        .any(|s| cli.front.source_kind(s).is_fortran())
-    {
-        let stdin = StdinSource::default();
-        return super::fortran::run_fortran(cli, inputs, &stdin);
+    #[cfg(any(
+        feature = "modula2",
+        feature = "c3",
+        feature = "zig",
+        feature = "fortran"
+    ))]
+    if let Some(run) = super::programs::select(&cli, &inputs) {
+        return run(cli, inputs, &StdinSource::default(), Default::default());
     }
     // The VM has no assembler: it walks SSA and never sees an assembled
     // section, so an asm unit would run as an empty program. Refuse it

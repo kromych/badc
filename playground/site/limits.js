@@ -6,8 +6,7 @@
 // language with one module per file gives a large example hundreds.
 export const MAX_PROJECT_BYTES = 4194304;
 export const MAX_PROJECT_FILES = 512;
-// The same of a project the page saves, or a link carries. The saved
-// projects share the browser's quota, about 5 MiB, and each save writes all
-// of them.
+// The source saved in a regular project or carried by a link. A link to
+// an edited large example counts only changed files against these limits.
 export const MAX_SAVED_BYTES = 262144;
 export const MAX_SAVED_FILES = 32;

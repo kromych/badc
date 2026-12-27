@@ -5,13 +5,33 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::{
-    Analyzer, Attribute, ConstVal, ContractClause, EntryKind, ExternFnInfo, FaultId, FaultInfo,
-    FnDecl, FnId, FnParamSig, FnSig, GenericItemTemplate, GlobalId, GlobalInfo, InterfaceLayout,
+    Analyzer, Attribute, ContractClause, EntryKind, ExternFnInfo, FaultId, FaultInfo, FnDecl, FnId,
+    FnParamSig, FnSig, GenericItemTemplate, GlobalId, GlobalInfo, InterfaceLayout,
     InterfaceMethodSig, LayoutDecl, LayoutDeclKind, MacroDecl, ModuleScope, ModuleSection,
     ResolvedStructRecord, Span, StructDecl, TopDecl, TypeExpr, TypeId, TypeTable, TypedefDecl,
-    Visibility, const_is_truthy, decl_cycles, enum_has_values, generic_item_info, has_attr,
-    mangle_method, mangle_sym, method_generic_receiver_name, parse_operator_kind, visibility_of,
+    Visibility, decl_cycles, enum_has_values, generic_item_info, has_attr, mangle_method,
+    mangle_sym, method_generic_receiver_name, parse_operator_kind, visibility_of,
 };
+
+pub(super) struct PendingSignature {
+    unit: usize,
+    attrs: Vec<Attribute>,
+    decl: TopDecl,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum SignatureState {
+    Resolving,
+    Done,
+}
+
+fn signature_name(decl: &TopDecl) -> Option<(&str, Span)> {
+    match decl {
+        TopDecl::Fn(f) => Some((&f.name, f.name_span)),
+        TopDecl::GlobalVar(g) => Some((&g.name, g.name_span)),
+        _ => None,
+    }
+}
 
 impl Analyzer {
     fn register_free_macro(
@@ -66,11 +86,12 @@ impl Analyzer {
             .unwrap_or(false)
     }
 
-    pub(super) fn index_pending_pass2_methods(
+    pub(super) fn index_pending_signatures(
         &mut self,
         concrete_sections: &[(usize, String, ModuleSection)],
     ) {
         self.pending_pass2_methods.clear();
+        self.clear_pending_signatures();
         for (unit_idx, mname, sec) in concrete_sections {
             self.cur_mod = mname.clone();
             self.cur_unit_idx = *unit_idx;
@@ -98,16 +119,92 @@ impl Analyzer {
                         sec.attrs.clone(),
                         decl,
                     ));
+                } else if let Some((name, _)) = signature_name(&decl) {
+                    let id = *self
+                        .modules
+                        .get_mut(mname)
+                        .unwrap()
+                        .pending_signatures
+                        .entry(String::from(name))
+                        .or_insert_with(|| {
+                            self.pending_signatures.push(Vec::new());
+                            self.pending_signatures.len() - 1
+                        });
+                    self.pending_signatures[id].push(PendingSignature {
+                        unit: *unit_idx,
+                        attrs: sec.attrs.clone(),
+                        decl,
+                    });
                 }
             }
         }
     }
 
-    /// On-demand registration of Pass-4 methods during Pass-3 `$defined(T.method)` probes so
+    pub(super) fn clear_pending_signatures(&mut self) {
+        if self.pending_signatures.is_empty() {
+            return;
+        }
+        self.pending_signatures.clear();
+        for scope in self.modules.values_mut() {
+            if !scope.pending_signatures.is_empty() {
+                scope.pending_signatures.clear();
+            }
+        }
+    }
+
+    /// A type expression can need a global or function while checking a
+    /// field, before the regular pass over signatures. Register the same
+    /// declaration in its original context, including conditional choices.
+    pub(super) fn require_signature(&mut self, owner: &str, id: usize) -> bool {
+        for index in 0..self.pending_signatures[id].len() {
+            let candidate = &self.pending_signatures[id][index];
+            let unit = candidate.unit;
+            let (name, span) = signature_name(&candidate.decl).unwrap();
+            match self.signature_states.get(&(unit, span)) {
+                Some(SignatureState::Resolving) => {
+                    self.err_in_unit(unit, span, format!("Recursive definition of '{name}'."));
+                    return false;
+                }
+                Some(SignatureState::Done) => continue,
+                None => {}
+            }
+            let attrs = candidate.attrs.clone();
+            self.register_signature_early(owner, unit, candidate.decl.clone(), &attrs);
+        }
+        true
+    }
+
+    fn register_signature_early(
+        &mut self,
+        owner: &str,
+        unit: usize,
+        decl: TopDecl,
+        attrs: &[Attribute],
+    ) {
+        let (_, span) = signature_name(&decl).expect("a function or global");
+        self.signature_states
+            .insert((unit, span), SignatureState::Resolving);
+        self.in_decl_context(owner, unit, None, |this| {
+            let enabled = match &decl {
+                TopDecl::GlobalVar(g) => this.attrs_enabled(&g.attrs),
+                TopDecl::Fn(f) => this.attrs_enabled(&f.attrs),
+                _ => unreachable!("only globals and functions have pending signatures"),
+            };
+            if enabled {
+                this.register_pass2_decl(owner, decl, attrs);
+            }
+        });
+        self.signature_states
+            .insert((unit, span), SignatureState::Done);
+    }
+
+    /// On-demand registration of Pass-4 methods during `$Typeof` and `$defined(T.method)` so
     /// generic module constants (e.g. `HashMap::COPY_KEYS = types::implements_copy(String)`) see
     /// methods declared on concrete types before Pass 4 runs.
     pub(crate) fn ensure_pending_method_registered(&mut self, tid: TypeId, method_name: &str) {
-        if self.pending_pass2_methods.is_empty() || !self.in_defined_probe {
+        if self.pending_pass2_methods.is_empty()
+            || !(self.in_defined_probe || self.in_unevaluated_context)
+        {
             return;
         }
         if self.find_method_for_type(tid, method_name).is_some()
@@ -142,6 +239,24 @@ impl Analyzer {
         let saved_mod = self.cur_mod.clone();
         let saved_unit = self.cur_unit_idx;
         for (mname, uidx, sec_attrs, decl) in candidates {
+            if !self.in_defined_probe {
+                // A real type query must retain the method's identity and
+                // diagnostics for the subsequent pass over declarations.
+                let TopDecl::Fn(f) = &decl else { continue };
+                let Some(recv) = &f.receiver_type else {
+                    continue;
+                };
+                if self.signature_states.contains_key(&(uidx, f.name_span)) {
+                    continue;
+                }
+                if self.in_decl_context(&mname, uidx, None, |this| {
+                    this.can_resolve_type_silently(recv)
+                        && target_tys.contains(&this.resolve_type(recv))
+                }) {
+                    self.register_signature_early(&mname, uidx, decl, &sec_attrs);
+                }
+                continue;
+            }
             self.cur_mod = mname.clone();
             self.cur_unit_idx = uidx;
             let recv_ty = match &decl {
@@ -268,10 +383,19 @@ impl Analyzer {
 
     pub(super) fn verify_declared_interfaces(&mut self) {
         let decls = core::mem::take(&mut self.struct_interfaces);
-        for (mname, stid, ifaces, span) in decls {
+        let saved_mod = core::mem::take(&mut self.cur_mod);
+        let saved_unit = self.cur_unit_idx;
+        for (mname, unit, stid, ifaces, span) in decls {
+            // Name lookup and every span in the list belong to its declaration.
             self.cur_mod = mname;
+            self.cur_unit_idx = unit;
             for te in ifaces {
+                let mark = self.errors.len();
                 let itid = self.resolve_type(&te);
+                if self.errors.len() > mark {
+                    // The recovery type cannot diagnose the interface claim.
+                    continue;
+                }
                 if self.types.is_interface(itid) {
                     if let Err(msg) = self.type_implements_interface(stid, itid) {
                         self.err(span, msg);
@@ -286,6 +410,8 @@ impl Analyzer {
                 }
             }
         }
+        self.cur_mod = saved_mod;
+        self.cur_unit_idx = saved_unit;
     }
 
     fn insert_mod_type(
@@ -304,10 +430,14 @@ impl Analyzer {
         } else {
             m.types.insert(name.clone(), tid);
         }
-        let is_core_prelude_override = (mname == "std::core::string"
-            && matches!(name.as_str(), "String" | "ZString" | "WString"))
-            || (mname == "std::core::mem::alloc" && name == "Allocator");
-        if has_attr(item_attrs, "builtin") || is_core_prelude_override {
+        // A user's module can have the same name as a standard library
+        // module. Only library declarations supply the prelude defaults.
+        let replaces_default = self.unit_is_stdlib(self.cur_unit_idx)
+            && matches!(
+                name.as_str(),
+                "String" | "ZString" | "WString" | "Allocator"
+            );
+        if has_attr(item_attrs, "builtin") || replaces_default {
             self.modules
                 .get_mut("__prelude__")
                 .unwrap()
@@ -339,8 +469,13 @@ impl Analyzer {
         );
         self.insert_mod_type(mname, s.name.clone(), tid, &s.attrs, &sec.attrs);
         if !s.interfaces.is_empty() {
-            self.struct_interfaces
-                .push((String::from(mname), tid, s.interfaces.clone(), s.span));
+            self.struct_interfaces.push((
+                String::from(mname),
+                self.cur_unit_idx,
+                tid,
+                s.interfaces.clone(),
+                s.span,
+            ));
         }
         self.layout_decls.insert(
             tid,
@@ -505,7 +640,7 @@ impl Analyzer {
                         self.record_vis(mname, &fname, &f.attrs, &sec.attrs);
                     }
                 }
-                TopDecl::Alias(al) => {
+                TopDecl::Alias(mut al) => {
                     self.record_vis(mname, &al.name, &al.attrs, &sec.attrs);
                     self.all_aliases.push((
                         String::from(mname),
@@ -514,6 +649,13 @@ impl Analyzer {
                         sec.attrs.clone(),
                     ));
                     if !matches!(al.target, crate::c3::ast::AliasTarget::Module(_)) {
+                        // Record weak aliases when the actual target is
+                        // selected, including a section-wide @weak.
+                        if !has_attr(&al.attrs, "weak")
+                            && let Some(weak) = sec.attrs.iter().find(|a| a.name == "weak")
+                        {
+                            al.attrs.push(weak.clone());
+                        }
                         self.pending_aliases
                             .push((String::from(mname), self.cur_unit_idx, al));
                     }
@@ -575,6 +717,7 @@ impl Analyzer {
                     if !bs.interfaces.is_empty() {
                         self.struct_interfaces.push((
                             String::from(mname),
+                            self.cur_unit_idx,
                             placeholder,
                             bs.interfaces.clone(),
                             bs.span,
@@ -665,10 +808,12 @@ impl Analyzer {
                     self.ct_type_env.contains_key(n)
                         || self.generic_type_env.contains_key(n)
                         || self.lookup_type_in_scope(n).is_some()
+                        || self.pending_type_alias(None, n).is_some()
                 } else {
                     let p = path[..path.len() - 1].join("::");
                     let leaf = path.last().unwrap();
                     self.lookup_type_qualified_with_mod(&p, leaf).is_some()
+                        || self.pending_type_alias(Some(&p), leaf).is_some()
                 }
             }
             TypeExprKind::Typeof(_) => false,
@@ -726,6 +871,7 @@ impl Analyzer {
                         default: p.default.clone(),
                         vararg_elem,
                         is_vararg_untyped: p.is_vararg_untyped,
+                        nonnull: p.is_ref,
                         inout_mode: crate::c3::ast::ParamInOutMode::Any,
                     });
                 }
@@ -776,11 +922,10 @@ impl Analyzer {
             }
         }
 
-        // Install path aliases first. Retry aliases whose names depend on
-        // another alias as names become available. Constants and layouts
-        // resolve on demand in their declaring scopes.
+        // Enter names before resolving any target. Layout and constant
+        // checks can then demand an alias through the usual type lookup.
         let aliases = core::mem::take(&mut self.pending_aliases);
-        let mut rem_aliases = Vec::new();
+        let first_alias = self.type_aliases.len();
         let mut path_decls = Vec::new();
         for (mname, uidx, al) in aliases {
             if matches!(al.target, crate::c3::ast::AliasTarget::Path { .. }) {
@@ -825,146 +970,12 @@ impl Analyzer {
                         .expr_aliases
                         .insert(al.name, expr);
                 }
-                _ => rem_aliases.push((mname, uidx, al)),
+                _ => self.register_type_alias(mname, uidx, al),
             }
         }
-        self.alias_cycles(&path_decls);
-        let saved_probe = self.probing_alias_at.replace(self.generic_depth);
-        loop {
-            let mut progressed = false;
-            let mut next_aliases = Vec::new();
-            for (mname, uidx, al) in rem_aliases {
-                self.cur_mod = mname.clone();
-                self.cur_unit_idx = uidx;
-                if let Some(ref dc) = al.doc_contracts
-                    && !dc.opt_returns.is_empty()
-                {
-                    self.alias_opt_returns
-                        .insert((mname.clone(), al.name.clone()), dc.opt_returns.clone());
-                }
-                let if_status = self.eval_if_attrs_status(&al.attrs);
-                if if_status == Some(false) {
-                    continue;
-                }
-                if if_status.is_none() {
-                    next_aliases.push((mname, uidx, al));
-                    continue;
-                }
-                let is_builtin = has_attr(&al.attrs, "builtin");
-                let err_mark = self.errors.len();
-                let resolved = match &al.target {
-                    crate::c3::ast::AliasTarget::Type(ty_expr) => {
-                        if matches!(ty_expr.kind, crate::c3::ast::TypeExprKind::Typeof(_))
-                            || self.can_resolve_type_silently(ty_expr)
-                        {
-                            Some(self.resolve_type(ty_expr))
-                        } else {
-                            None
-                        }
-                    }
-                    crate::c3::ast::AliasTarget::CondType {
-                        cond,
-                        then_ty,
-                        else_ty,
-                    } => {
-                        if let Some(cv) = self.eval_const_expr(cond) {
-                            let chosen = if const_is_truthy(&cv) {
-                                then_ty
-                            } else {
-                                else_ty
-                            };
-                            if self.can_resolve_type_silently(chosen) {
-                                Some(self.resolve_type(chosen))
-                            } else {
-                                None
-                            }
-                        } else {
-                            None
-                        }
-                    }
-                    crate::c3::ast::AliasTarget::ConstType(expr) => {
-                        if let Some(ConstVal::Typeid(raw)) = self.eval_const_expr(expr) {
-                            self.find_type_by_stable_id(raw)
-                        } else {
-                            None
-                        }
-                    }
-                    crate::c3::ast::AliasTarget::Path { .. }
-                    | crate::c3::ast::AliasTarget::Expr(_)
-                    | crate::c3::ast::AliasTarget::Module(_) => None,
-                };
-                if self.errors.len() > err_mark {
-                    self.errors.truncate(err_mark);
-                    next_aliases.push((mname, uidx, al));
-                } else if let Some(tid) = resolved {
-                    self.record_weak_type_alias_early(&mname, &al);
-                    self.install_type_alias(&mname, al.name, tid, is_builtin);
-                    progressed = true;
-                } else {
-                    next_aliases.push((mname, uidx, al));
-                }
-            }
-            rem_aliases = next_aliases;
-            if !progressed || rem_aliases.is_empty() {
-                break;
-            }
-        }
-        self.probing_alias_at = saved_probe;
-        self.report_alias_cycles(&mut rem_aliases);
-        // A generic value argument in a remaining alias can require a cast
-        // to a typedef. Resolve its representation before checking the cast.
+        self.bind_path_aliases(&path_decls);
+        let end_alias = self.type_aliases.len();
         self.resolve_pending_typedefs();
-        // Partition remaining aliases: defer `$Typeof(...)` aliases until after interfaces finish
-        // (e.g. `alias WriteFn = $Typeof(OutStream.write);`) and finalize all other aliases now.
-        let mut typeof_aliases = Vec::new();
-        for (mname, uidx, al) in rem_aliases {
-            self.cur_mod = mname.clone();
-            self.cur_unit_idx = uidx;
-            if !self.attrs_enabled(&al.attrs) {
-                continue;
-            }
-            if matches!(
-                al.target,
-                crate::c3::ast::AliasTarget::Type(crate::c3::ast::TypeExpr {
-                    kind: crate::c3::ast::TypeExprKind::Typeof(_)
-                        | crate::c3::ast::TypeExprKind::CtTypefrom(_),
-                    ..
-                })
-            ) {
-                typeof_aliases.push((mname, uidx, al));
-                continue;
-            }
-            let is_builtin = has_attr(&al.attrs, "builtin");
-            let tid = match &al.target {
-                crate::c3::ast::AliasTarget::Type(ty_expr) => self.resolve_type(ty_expr),
-                crate::c3::ast::AliasTarget::CondType {
-                    cond,
-                    then_ty,
-                    else_ty,
-                } => {
-                    let chosen = if self
-                        .eval_const_expr(cond)
-                        .is_some_and(|cv| const_is_truthy(&cv))
-                    {
-                        then_ty
-                    } else {
-                        else_ty
-                    };
-                    self.resolve_type(chosen)
-                }
-                crate::c3::ast::AliasTarget::ConstType(expr) => match self.eval_const_expr(expr) {
-                    Some(ConstVal::Typeid(raw)) => {
-                        self.find_type_by_stable_id(raw).unwrap_or(TypeId::INT)
-                    }
-                    _ => TypeId::INT,
-                },
-                crate::c3::ast::AliasTarget::Path { .. }
-                | crate::c3::ast::AliasTarget::Expr(_)
-                | crate::c3::ast::AliasTarget::Module(_) => continue,
-            };
-            self.record_weak_type_alias_early(&mname, &al);
-            self.install_type_alias(&mname, al.name, tid, is_builtin);
-        }
 
         // Resolve bitstructs before structs so structs containing bitstructs get exact sizes.
         let bitstructs = core::mem::take(&mut self.pending_bitstructs);
@@ -982,20 +993,12 @@ impl Analyzer {
         // Resolve interface method signatures before `$Typeof(Iface.method)` aliases & structs.
         self.resolve_pending_interfaces();
 
-        // Now resolve deferred `$Typeof(...)` / `$Typefrom(...)` aliases.
-        for (mname, uidx, al) in typeof_aliases {
-            self.cur_mod = mname.clone();
-            self.cur_unit_idx = uidx;
-            let is_builtin = has_attr(&al.attrs, "builtin");
-            let err_mark = self.errors.len();
-            if let crate::c3::ast::AliasTarget::Type(ref ty_expr) = al.target {
-                let tid = self.resolve_type(ty_expr);
-                if !self.pass4_complete && self.errors.len() > err_mark {
-                    self.errors.truncate(err_mark);
-                    self.pending_aliases.push((mname, uidx, al));
-                } else {
-                    self.install_type_alias(&mname, al.name, tid, is_builtin);
-                }
+        // A generic instantiation must finish its own exports before
+        // returning to its caller. The top level checks unused aliases
+        // after visiting the concrete sections and compile-time expansions.
+        if self.generic_depth != 0 || self.pass4_complete {
+            for id in first_alias..end_alias {
+                self.require_type_alias(id);
             }
         }
 
@@ -1054,6 +1057,7 @@ impl Analyzer {
         if !td.interfaces.is_empty() {
             self.struct_interfaces.push((
                 String::from(module),
+                self.cur_unit_idx,
                 tid,
                 td.interfaces.clone(),
                 td.span,
@@ -1066,15 +1070,11 @@ impl Analyzer {
         // A generic module instantiated by a field can contain the enclosing
         // struct by value even when the field is just a pointer. Lay out only
         // the types actually needed, then drain its queue with the caller's.
-        if self
-            .probing_alias_at
-            .is_some_and(|d| d < self.generic_depth)
-            || self.generic_type_env.values().any(|arg| {
-                self.layouts_in_progress
-                    .iter()
-                    .any(|(open, ..)| open == arg)
-            })
-        {
+        if self.generic_type_env.values().any(|arg| {
+            self.layouts_in_progress
+                .iter()
+                .any(|(open, ..)| open == arg)
+        }) {
             return;
         }
         let start_idx = if self.generic_depth == 0 {
@@ -1130,159 +1130,177 @@ impl Analyzer {
             {
                 continue;
             }
-            match decl {
-                TopDecl::Typedef(_) | TopDecl::Bitstruct(_) | TopDecl::Interface(_) => {}
-                TopDecl::Macro(m) => {
-                    self.check_macro_decl_validation(mname, &m, &sec.attrs);
-                    if let Some(ref recv_ty) = m.receiver_type {
-                        let rtid = self.resolve_type(recv_ty);
-                        self.check_receiver_method_and_operator_rules(
-                            rtid, &m.name, &m.attrs, m.span,
-                        );
-                        let vis = visibility_of(&m.attrs, &[]);
-                        if vis != Visibility::Public {
-                            self.method_vis.insert(
-                                (rtid, m.name.clone()),
-                                (String::from(mname), vis, self.cur_unit_idx),
-                            );
-                        }
-                        self.try_register_macro_operator_fn(mname, &m, &sec.attrs);
-                        for a in &m.attrs {
-                            if matches!(a.name.as_str(), "operator" | "operator_s" | "operator_r")
-                                && let Some(op_str) = a.args.first().and_then(|e| match &e.kind {
-                                    crate::c3::ast::ExprKind::StringLit(b) => {
-                                        core::str::from_utf8(b).ok()
-                                    }
-                                    _ => None,
-                                })
-                                && let Some(ok) = parse_operator_kind(op_str, m.params.len())
-                            {
-                                if a.name != "operator_r" {
-                                    self.macro_operators
-                                        .entry((rtid, ok, false))
-                                        .or_default()
-                                        .push((String::from(mname), self.cur_unit_idx, m.clone()));
-                                }
-                                if matches!(a.name.as_str(), "operator_s" | "operator_r") {
-                                    self.macro_operators
-                                        .entry((rtid, ok, true))
-                                        .or_default()
-                                        .push((String::from(mname), self.cur_unit_idx, m.clone()));
-                                }
-                            }
-                        }
-                        self.macro_methods.insert(
-                            (rtid, m.name.clone()),
-                            (String::from(mname), self.cur_unit_idx, m),
-                        );
-                    } else if has_attr(&m.attrs, "if") {
-                        self.register_free_macro(mname, m, &sec.attrs);
-                    }
+            if self.generic_depth == 0
+                && (!self.pending_signatures.is_empty() || !self.pending_pass2_methods.is_empty())
+                && let Some((_, span)) = signature_name(&decl)
+            {
+                let key = (self.cur_unit_idx, span);
+                if self.signature_states.contains_key(&key) {
+                    continue;
                 }
-                TopDecl::GlobalVar(gv) => {
-                    let ty = gv.ty.as_ref().map_or(TypeId::INT, |t| self.resolve_type(t));
-                    let gv_attrs = self.expand_attrs(&gv.attrs);
-                    if !self.check_global_var_validation(mname, &gv, &gv_attrs, &sec.attrs, ty) {
-                        continue;
-                    }
-                    let gid = GlobalId(self.globals.len() as u32);
-                    let links = self.link_names(&gv_attrs, &sec.attrs);
-                    if !links.is_empty() {
-                        self.global_links.insert(gid, links);
-                    }
-                    let is_exported = self.is_export(&gv_attrs, &sec.attrs);
-                    let vis = visibility_of(&gv_attrs, &sec.attrs);
-                    let is_tu_public = vis == Visibility::Public
-                        && !self.unit_is_stdlib(self.cur_unit_idx)
-                        && !self.generic_inst_mods.contains(mname);
-                    let ext_only = self
-                        .unit_external_only
-                        .get(self.cur_unit_idx)
-                        .copied()
-                        .unwrap_or(false);
-                    let is_extern = gv.is_extern
-                        || self.in_interface()
-                        || (ext_only && (is_exported || is_tu_public));
-                    let link_name = self
-                        .eval_attr_string(&gv_attrs, "cname")
-                        .or_else(|| self.eval_attr_string(&gv_attrs, "extern"))
-                        .or_else(|| self.eval_attr_string(&gv_attrs, "export"))
-                        .unwrap_or_else(|| {
-                            if gv.is_extern {
-                                gv.name.clone()
-                            } else if is_exported {
-                                self.export_extern_name(mname, &gv.name, None)
-                            } else {
-                                mangle_sym(mname, &gv.name)
-                            }
-                        });
-                    self.globals.push(GlobalInfo {
-                        id: gid,
-                        name: gv.name.clone(),
-                        link_name,
-                        ty,
-                        is_const: gv.is_const,
-                        is_tlocal: gv.is_tlocal,
-                        is_extern,
-                        is_exported: is_exported && !ext_only,
-                        is_external_linkage: !ext_only && is_tu_public && !is_extern,
-                        is_nostrip: has_attr(&gv_attrs, "nostrip"),
-                        is_stdlib: self.unit_is_stdlib(self.cur_unit_idx),
-                        qualified_name: format!("{mname}::{}", gv.name),
-                        source_file: self.cur_unit_idx as u32,
-                        local: None,
-                        artificial: false,
-                        const_init: None,
-                    });
-                    let gtags = self.tags_in(mname, &gv_attrs);
-                    if !gtags.is_empty() {
-                        self.global_tags.insert(gid, gtags);
-                    }
-                    self.global_inits.push(None);
-                    self.record_vis(mname, &gv.name, &gv_attrs, &sec.attrs);
-                    let prev_replaced = if vis != Visibility::Local {
-                        self.modules
-                            .get(mname)
-                            .and_then(|ms| ms.globals.get(&gv.name).copied())
-                    } else {
-                        None
-                    };
-                    if let Some(prev_gid) = prev_replaced {
-                        self.globals[prev_gid.0 as usize].is_external_linkage = false;
-                        self.globals[prev_gid.0 as usize].is_exported = false;
-                        self.globals[prev_gid.0 as usize].link_name =
-                            format!("__weak_replaced_g_{}", prev_gid.0);
-                    }
-                    let mscope = self.modules.get_mut(mname).unwrap();
-                    if vis == Visibility::Local {
-                        mscope
-                            .local_globals
-                            .insert((self.cur_unit_idx, gv.name.clone()), gid);
-                        mscope.globals.entry(gv.name.clone()).or_insert(gid);
-                    } else {
-                        mscope.globals.insert(gv.name.clone(), gid);
-                    }
-                    if has_attr(&gv_attrs, "builtin") {
-                        self.modules
-                            .get_mut("__prelude__")
-                            .unwrap()
-                            .globals
-                            .insert(gv.name.clone(), gid);
-                    }
-                    if !is_extern {
-                        self.pending_globals.push((
-                            String::from(mname),
-                            self.cur_unit_idx,
-                            gid,
-                            gv,
-                        ));
-                    }
-                }
-                TopDecl::Fn(f) => {
-                    self.register_fn_sig(mname, f, &sec.attrs);
-                }
-                _ => {}
+                self.signature_states.insert(key, SignatureState::Resolving);
+                self.register_pass2_decl(mname, decl, &sec.attrs);
+                self.signature_states.insert(key, SignatureState::Done);
+            } else {
+                self.register_pass2_decl(mname, decl, &sec.attrs);
             }
+        }
+    }
+
+    fn register_pass2_decl(&mut self, mname: &str, decl: TopDecl, attrs: &[Attribute]) {
+        match decl {
+            TopDecl::Typedef(_) | TopDecl::Bitstruct(_) | TopDecl::Interface(_) => {}
+            TopDecl::Macro(m) => {
+                self.check_macro_decl_validation(mname, &m, attrs);
+                if let Some(ref recv_ty) = m.receiver_type {
+                    let rtid = self.resolve_type(recv_ty);
+                    self.check_receiver_method_and_operator_rules(rtid, &m.name, &m.attrs, m.span);
+                    let vis = visibility_of(&m.attrs, &[]);
+                    if vis != Visibility::Public {
+                        self.method_vis.insert(
+                            (rtid, m.name.clone()),
+                            (String::from(mname), vis, self.cur_unit_idx),
+                        );
+                    }
+                    self.try_register_macro_operator_fn(mname, &m, attrs);
+                    for a in &m.attrs {
+                        if matches!(a.name.as_str(), "operator" | "operator_s" | "operator_r")
+                            && let Some(op_str) = a.args.first().and_then(|e| match &e.kind {
+                                crate::c3::ast::ExprKind::StringLit(b) => {
+                                    core::str::from_utf8(b).ok()
+                                }
+                                _ => None,
+                            })
+                            && let Some(ok) = parse_operator_kind(op_str, m.params.len())
+                        {
+                            if a.name != "operator_r" {
+                                self.macro_operators
+                                    .entry((rtid, ok, false))
+                                    .or_default()
+                                    .push((String::from(mname), self.cur_unit_idx, m.clone()));
+                            }
+                            if matches!(a.name.as_str(), "operator_s" | "operator_r") {
+                                self.macro_operators
+                                    .entry((rtid, ok, true))
+                                    .or_default()
+                                    .push((String::from(mname), self.cur_unit_idx, m.clone()));
+                            }
+                        }
+                    }
+                    self.macro_methods.insert(
+                        (rtid, m.name.clone()),
+                        (String::from(mname), self.cur_unit_idx, m),
+                    );
+                } else if has_attr(&m.attrs, "if") {
+                    self.register_free_macro(mname, m, attrs);
+                }
+            }
+            TopDecl::GlobalVar(gv) => {
+                let ty = gv.ty.as_ref().map_or(TypeId::INT, |t| self.resolve_type(t));
+                let gv_attrs = self.expand_attrs(&gv.attrs);
+                let is_weak = has_attr(&gv_attrs, "weak") || has_attr(attrs, "weak");
+                if !self.check_global_var_validation(mname, &gv, &gv_attrs, attrs, ty) {
+                    return;
+                }
+                let gid = GlobalId(self.globals.len() as u32);
+                let links = self.link_names(&gv_attrs, attrs);
+                if !links.is_empty() {
+                    self.global_links.insert(gid, links);
+                }
+                let is_exported = self.is_export(&gv_attrs, attrs);
+                let vis = visibility_of(&gv_attrs, attrs);
+                let is_tu_public = vis == Visibility::Public
+                    && (is_weak || !self.unit_is_stdlib(self.cur_unit_idx))
+                    && !self.generic_inst_mods.contains(mname);
+                let ext_only = self
+                    .unit_external_only
+                    .get(self.cur_unit_idx)
+                    .copied()
+                    .unwrap_or(false);
+                let ext_only = ext_only && !(is_weak && self.unit_is_stdlib(self.cur_unit_idx));
+                let is_extern = gv.is_extern
+                    || self.in_interface()
+                    || (ext_only && (is_exported || is_tu_public));
+                let section = self.eval_attr_string(&gv_attrs, "section");
+                let link_name = self.explicit_link_name(&gv_attrs).unwrap_or_else(|| {
+                    if gv.is_extern {
+                        gv.name.clone()
+                    } else if is_exported {
+                        self.export_extern_name(mname, &gv.name, None)
+                    } else {
+                        mangle_sym(mname, &gv.name)
+                    }
+                });
+                self.globals.push(GlobalInfo {
+                    section,
+                    id: gid,
+                    name: gv.name.clone(),
+                    link_name,
+                    ty,
+                    is_const: gv.is_const,
+                    is_tlocal: gv.is_tlocal,
+                    is_extern,
+                    is_exported: is_exported && !ext_only,
+                    is_external_linkage: !ext_only && is_tu_public && !is_extern,
+                    is_weak,
+                    is_nostrip: has_attr(&gv_attrs, "nostrip"),
+                    is_stdlib: self.unit_is_stdlib(self.cur_unit_idx),
+                    qualified_name: format!("{mname}::{}", gv.name),
+                    source_file: self.cur_unit_idx as u32,
+                    local: None,
+                    artificial: false,
+                    const_init: None,
+                });
+                let gtags = self.tags_in(mname, &gv_attrs);
+                if !gtags.is_empty() {
+                    self.global_tags.insert(gid, gtags);
+                }
+                self.global_inits.push(None);
+                self.record_vis(mname, &gv.name, &gv_attrs, attrs);
+                let prev_replaced = if vis != Visibility::Local {
+                    self.modules
+                        .get(mname)
+                        .and_then(|ms| ms.globals.get(&gv.name).copied())
+                } else {
+                    None
+                };
+                if let Some(prev_gid) = prev_replaced {
+                    self.globals[prev_gid.0 as usize].is_external_linkage = false;
+                    self.globals[prev_gid.0 as usize].is_exported = false;
+                    self.globals[prev_gid.0 as usize].link_name =
+                        format!("__weak_replaced_g_{}", prev_gid.0);
+                }
+                let mscope = self.modules.get_mut(mname).unwrap();
+                if vis == Visibility::Local {
+                    mscope
+                        .local_globals
+                        .insert((self.cur_unit_idx, gv.name.clone()), gid);
+                    mscope.globals.entry(gv.name.clone()).or_insert(gid);
+                } else {
+                    mscope.globals.insert(gv.name.clone(), gid);
+                }
+                if has_attr(&gv_attrs, "builtin") {
+                    self.modules
+                        .get_mut("__prelude__")
+                        .unwrap()
+                        .globals
+                        .insert(gv.name.clone(), gid);
+                }
+                if !is_extern {
+                    self.pending_globals
+                        .push((String::from(mname), self.cur_unit_idx, gid, gv));
+                }
+            }
+            TopDecl::Fn(f) => {
+                if f.body.is_none() && !f.is_extern && !self.in_interface() {
+                    self.err(
+                            f.name_span,
+                            "Expected a function body, if you want to declare an extern function use 'extern' or place it in an .c3i file.",
+                        );
+                }
+                self.register_fn_sig(mname, f, attrs);
+            }
+            _ => {}
         }
     }
 
@@ -1354,6 +1372,7 @@ impl Analyzer {
         };
         let synth = FnDecl {
             name: format!("__macop_{}", m.name),
+            name_span: m.span,
             receiver_type: Some(recv_ty.clone()),
             generic_params: Vec::new(),
             ret,
@@ -1419,6 +1438,7 @@ impl Analyzer {
                 default: p.default.clone(),
                 vararg_elem,
                 is_vararg_untyped: p.is_vararg_untyped,
+                nonnull: p.is_ref || p.name.as_ref().is_some_and(|n| f.ref_params.contains(n)),
                 inout_mode,
             });
         }
@@ -1429,10 +1449,12 @@ impl Analyzer {
             .copied()
             .unwrap_or(false);
         let f_attrs = self.expand_attrs(&f.attrs);
+        let is_weak = has_attr(&f_attrs, "weak") || has_attr(sec_attrs, "weak");
+        let ext_only = ext_only && !(is_weak && self.unit_is_stdlib(self.cur_unit_idx));
         let is_exported = self.is_export(&f_attrs, sec_attrs);
         let vis = visibility_of(&f_attrs, sec_attrs);
         let is_tu_public = vis == Visibility::Public
-            && !self.unit_is_stdlib(self.cur_unit_idx)
+            && (is_weak || !self.unit_is_stdlib(self.cur_unit_idx))
             && !self.generic_inst_mods.contains(mname);
         let is_extern_effective =
             f.is_extern || f.body.is_none() || (ext_only && (is_exported || is_tu_public));
@@ -1456,23 +1478,19 @@ impl Analyzer {
         };
         let is_main = receiver.is_none() && f.name == "main" && !is_extern_effective && !ext_only;
 
-        let link_name = self
-            .eval_attr_string(&f_attrs, "cname")
-            .or_else(|| self.eval_attr_string(&f_attrs, "extern"))
-            .or_else(|| self.eval_attr_string(&f_attrs, "export"))
-            .unwrap_or_else(|| {
-                if f.is_extern || (f.body.is_none() && !self.in_interface()) {
-                    f.name.clone()
-                } else if is_exported {
-                    self.export_extern_name(mname, &f.name, receiver)
-                } else if is_main {
-                    String::from("__c3_user_main")
-                } else if let Some(recv) = receiver {
-                    mangle_method(mname, &self.types.type_name(recv), &f.name)
-                } else {
-                    mangle_sym(mname, &f.name)
-                }
-            });
+        let link_name = self.explicit_link_name(&f_attrs).unwrap_or_else(|| {
+            if f.is_extern || (f.body.is_none() && !self.in_interface()) {
+                f.name.clone()
+            } else if is_exported {
+                self.export_extern_name(mname, &f.name, receiver)
+            } else if is_main {
+                String::from("__c3_user_main")
+            } else if let Some(recv) = receiver {
+                mangle_method(mname, &self.types.type_name(recv), &f.name)
+            } else {
+                mangle_sym(mname, &f.name)
+            }
+        });
 
         let skip_benchtest_body = !ext_only
             && (((has_attr(&f_attrs, "test")
@@ -1519,6 +1537,7 @@ impl Analyzer {
                 && !is_extern_effective
                 && !is_main
                 && !skip_benchtest_body,
+            is_weak,
             is_nostrip: has_attr(&f_attrs, "nostrip"),
             is_stdlib: self.unit_is_stdlib(self.cur_unit_idx),
             is_noreturn,
@@ -1556,7 +1575,6 @@ impl Analyzer {
             }
         }
 
-        let is_weak = has_attr(&f_attrs, "weak") || has_attr(sec_attrs, "weak");
         if let Some(recv) = receiver {
             if !is_weak || !self.methods.contains_key(&(recv, f.name.clone())) {
                 self.methods.insert((recv, f.name.clone()), fid);
@@ -1665,9 +1683,18 @@ impl Analyzer {
                 is_noreturn,
             });
         } else if !skip_benchtest_body {
-            if is_main && self.entry_fn.is_none() {
-                self.entry_fn = Some(fid);
-                self.entry_kind = classify_entry_kind(&self.types, ret, &params);
+            if is_main {
+                let kind = classify_entry_kind(&self.types, ret, &params);
+                if self.entry_fn.is_none() {
+                    self.entry_fn = Some(fid);
+                    self.entry_kind = kind;
+                }
+                if self.object_units.contains(&self.cur_unit_idx) {
+                    self.facts
+                        .object_entries
+                        .entry(self.cur_unit_idx)
+                        .or_insert((fid, kind));
+                }
             }
             self.pending_fn_bodies
                 .push((String::from(mname), self.cur_unit_idx, fid, f));

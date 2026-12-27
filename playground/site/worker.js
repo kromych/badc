@@ -15,11 +15,13 @@ import {
   unpackPtrLen,
 } from "./protocol.js";
 import { ProgramHost, canRunWasm } from "./program.js";
+import { WasmDebugSession } from "./debug_wasm.js";
 
 let wasm = null;
 let currentRequestId = 0;
 let activeRunId = 0;
 let activeDebugSessionId = 0;
+let wasmDebug = null;
 let streamIsDebug = false;
 let debugSliceTimer = null;
 let debugYieldCount = 0;
@@ -132,7 +134,7 @@ async function initWasm(wasmUrl, precompiledModule, limits) {
       host_gfx_submit: (ptr, len) => {
         if (!wasm || len === 0) return;
         const cmdBuf = new Uint8Array(wasm.memory.buffer, ptr, len).slice();
-        if (streamIsDebug && !program.calling) {
+        if (program.calling ? wasmDebug : streamIsDebug) {
           self.postMessage(
             { type: "debug_gfx_frame", sessionId: activeDebugSessionId, cmdBuf },
             [cmdBuf.buffer]
@@ -207,7 +209,7 @@ function runMode(msg) {
 
 // Runs a compiled program to its end, and answers the page as the
 // interpreter's runs do: each wait with `run_suspended`, the end with `result`.
-async function runProgram(id, meta, binary, data) {
+async function runProgram(id, meta, binary, data, exportProgram) {
   activeRunId = id;
   meta.keeps_files = Boolean(data);
   const waitFrame = (tag, runMs) =>
@@ -218,7 +220,12 @@ async function runProgram(id, meta, binary, data) {
       self.postMessage({ type: "run_suspended", id, meta: { ...meta, ...state } });
     });
   const write = (fd, bytes) => writeStream(fd, bytes, false);
-  const outcome = await program.run(binary, { argv: meta.argv, write, waitFrame, data });
+  // The engine has compiled the module and no longer needs its bytes.
+  const onCompiled = exportProgram ? (module) => {
+    const imports = WebAssembly.Module.imports(module).map((i) => `${i.module}.${i.name}`);
+    self.postMessage({ type: "wasm_program", id, binary, imports, version: meta.version, target: meta.engine_target }, [binary.buffer]);
+  } : undefined;
+  const outcome = await program.run(binary, { argv: meta.argv, write, waitFrame, data, onCompiled });
   activeRunId = 0;
   endStreams(runStreams);
   flushStream(true, false);
@@ -243,6 +250,7 @@ async function runRequest(msg) {
     return;
   }
 
+  if (msg.mode === "run" && wasmDebug) endDebugSession();
   if (activeRunId !== 0) handleRunStop();
   currentRequestId = msg.id;
   activeRunId = 0;
@@ -262,7 +270,7 @@ async function runRequest(msg) {
     const { meta, binary } = decodeRunReply(reply);
     if (msg.mode === "run" && msg.engine === "auto" && !canRunWasm) meta.engine_note ||= NO_SUSPENSION;
     if (meta.engine === "wasm") {
-      await runProgram(msg.id, meta, binary, msg.dataFiles);
+      await runProgram(msg.id, meta, binary, msg.dataFiles, msg.exportProgram);
     } else if (meta.suspended) {
       suspended = true;
       activeRunId = msg.id;
@@ -319,7 +327,7 @@ function handleGfxTick(msg) {
 function handleRunStop() {
   activeRunId = 0;
   resumeProgram = null;
-  if (wasm && !wasmTrapped) program.drop();
+  if (wasm && !wasmTrapped && !wasmDebug) program.drop();
   if (wasm && !wasmTrapped && typeof wasm.wasm_run_stop === "function") {
     const [p, l] = unpackPtrLen(wasm.wasm_run_stop());
     if (p && l) wasm.wasm_dealloc(p, l);
@@ -348,6 +356,10 @@ function postDebugReply(msg, data) {
 }
 
 function endDebugSession() {
+  if (wasmDebug) {
+    wasmDebug = null;
+    if (program.current && !wasmTrapped) program.drop();
+  }
   endDebugStreams();
   activeDebugSessionId = 0;
 }
@@ -392,8 +404,33 @@ function scheduleNextDebugSlice() {
 
 // The program is compiled and none of it runs: the page answers `ready` with
 // `begin`, which carries the breakpoints set when the program starts.
+function startWasmDebug(msg) {
+  if (!canRunWasm) throw new Error(NO_SUSPENSION);
+  const sid = msg.sessionId;
+  streamIsDebug = true;
+  const request = encodeRunRequest({ ...msg, mode: "debug-wasm" });
+  const { meta, binary } = decodeRunReply(callExport(wasm, wasm.wasm_run_start, request));
+  if (!meta.ok || !binary || meta.engine !== "wasm") {
+    endDebugSession();
+    postDebugEvent(sid, { ...meta, ok: false, error: meta.error || "Could not build WebAssembly debug program" });
+    return;
+  }
+  const write = (fd, bytes) => writeStream(fd, bytes, true);
+  const options = { argv: meta.argv, write, data: msg.dataFiles };
+  const session = new WasmDebugSession(program, binary, msg.files, options, (data) => {
+    if (session !== wasmDebug) return;
+    flushStream(true, true);
+    if (program.moduleTrap) noteTrap(program.moduleTrap);
+    if (!data.ok || data.status === "exited") endDebugSession();
+    postDebugEvent(sid, data);
+  });
+  wasmDebug = session;
+  postDebugEvent(sid, { ok: true, status: "ready", engine: "wasm", compile_ms: meta.compile_ms, diagnostics: meta.diagnostics });
+}
+
 function handleDebugStart(msg) {
   cancelDebugSlice();
+  if (wasmDebug) endDebugSession();
   if (activeRunId !== 0) handleRunStop();
   if (!wasm) {
     postDebugEvent(msg.sessionId, { ...errorData("WASM debugger is not initialized yet"), diagnostics: [] });
@@ -404,6 +441,12 @@ function handleDebugStart(msg) {
   debugStreams = newStreams();
   lastFlushMs = performance.now();
   try {
+    if (msg.engine === "wasm") {
+      // A host can start a replacement session without a separate stop.
+      // Release any interpreter state before allocating the debug build.
+      callWasmJson(wasm.wasm_debug_cmd, encodeDebugCmd({ op: "stop" }));
+      return startWasmDebug(msg);
+    }
     const data = callWasmJson(wasm.wasm_debug_start, encodeDebugStart(msg));
     if (!data.ok) endDebugSession();
     postDebugEvent(msg.sessionId, data);
@@ -433,11 +476,12 @@ function handleDebugCmd(msg) {
   const wasYielding = debugSliceTimer !== null;
   // A pause that arrives when no slice is scheduled was answered by the stop
   // that ended the slice.
-  if (msg.op === "pause" && !wasYielding) return;
+  if (msg.op === "pause" && !wasYielding && !wasmDebug) return;
   cancelDebugSlice();
 
   try {
-    const data = callWasmJson(wasm.wasm_debug_cmd, encodeDebugCmd(msg));
+    const data = wasmDebug ? wasmDebug.command(msg) : callWasmJson(wasm.wasm_debug_cmd, encodeDebugCmd(msg));
+    if (!data) return; // WebAssembly is running to the next stop or frame.
     if (isReplyOp) {
       postDebugReply(msg, data);
       if (wasYielding) scheduleNextDebugSlice();

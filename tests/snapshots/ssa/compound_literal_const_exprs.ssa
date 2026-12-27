@@ -1,5 +1,6 @@
-compound_literal_const_exprs.c:18: warning: implicit conversion from `int` to `unsigned char` changes value from 511 to 255 [B3010] [-Wconstant-conversion]
+compound_literal_const_exprs.c:18:44: warning: implicit conversion from `int` to `unsigned char` changes value from 511 to 255 [B3010] [-Wconstant-conversion]
 static unsigned char s5 = (unsigned char){ 0x1ff };
+                                           ^~~~~
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=main
 fn ent_pc=0 n_params=0 variadic=false locals=0

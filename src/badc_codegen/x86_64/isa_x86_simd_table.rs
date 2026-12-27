@@ -1334,7 +1334,7 @@ pub(crate) static FORMS: &[VForm] = &[
 
 /// Every mnemonic of [`FORMS`], in its order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SMnem {
+pub enum SMnem {
     Addpd,
     Addps,
     Addsd,

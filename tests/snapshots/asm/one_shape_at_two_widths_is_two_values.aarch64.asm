@@ -43,10 +43,8 @@ Disassembly of section .text:
                	cmp	x0, x1
                	cset	x10, lt
                	dup	v1.4s, w10
-               	add	x10, x8, x4
-               	str	q0, [x10]
-               	add	x10, x9, x4
-               	str	q1, [x10]
+               	str	q0, [x8, x4]
+               	str	q1, [x9, x4]
                	add	x4, x4, #0x10
                	cmp	x4, x7
                	b.ne	<addr>

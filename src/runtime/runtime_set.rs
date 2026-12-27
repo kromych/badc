@@ -20,6 +20,11 @@ const STAMP_HEAD: &str = "badc runtime set";
 
 /// Every startup variant a link on `target` selects.
 pub fn runtime_variants(target: Target) -> Vec<RuntimeVariant> {
+    // WASI startup depends on the entry override. Only the on-demand
+    // compiler runtime and C library are shared between links.
+    if target.is_wasi() {
+        return Vec::new();
+    }
     let pe = target.is_windows();
     let shapes: &[EntryShape] = if pe {
         &[
@@ -76,6 +81,20 @@ impl RuntimeVariant {
 
 /// The on-demand sources of `target`'s pool: label, member name and body.
 fn pool_units(target: Target) -> Vec<(String, String, &'static str)> {
+    if target.is_wasi() {
+        let sources = super::OnDemandSources::new(target, Default::default());
+        return sources
+            .sources()
+            .iter()
+            .map(|(label, body)| {
+                (
+                    label.clone(),
+                    alloc::format!("{}.o", label.replace('/', ".")),
+                    *body,
+                )
+            })
+            .collect();
+    }
     let rt = embedded_compiler_rt().iter().map(|u| ("compiler-rt", u));
     let libc = embedded_libc().iter().map(|u| ("libc", u));
     (rt.chain(libc))
@@ -104,7 +123,16 @@ pub fn generate_runtime_set(target: Target, optimize: bool) -> Result<Vec<u8>, C
     let hidden = Some(SymVisibility::Hidden);
     let pool =
         crate::badc_backend::map_concurrently(&pool_units(target), |(label, member, body)| {
-            let front = front(label, Vec::new()).with_default_visibility(hidden);
+            let front = if target.is_wasi() {
+                // Match the source pool's default front-end options. For
+                // Wasm it is the object emitter that selects optimization.
+                crate::CompileOptions::default()
+                    .with_source_label(label.clone())
+                    .with_no_entry_point(true)
+                    .with_own_source(true)
+            } else {
+                front(label, Vec::new()).with_default_visibility(hidden)
+            };
             let names = crate::source_definitions(body, target, &front)?;
             Ok::<_, C5Error>((label.clone(), member.clone(), *body, front, names))
         });
@@ -144,7 +172,15 @@ pub fn generate_runtime_set(target: Target, optimize: bool) -> Result<Vec<u8>, C
             });
         }
     }
-    let emit = runtime_emit_options(optimize, true);
+    let emit = if target.is_wasi() {
+        crate::NativeOptions {
+            output_kind: crate::OutputKind::Relocatable,
+            optimize,
+            ..Default::default()
+        }
+    } else {
+        runtime_emit_options(optimize, true)
+    };
     let compiled = crate::badc_backend::map_concurrently(&jobs, |j| {
         let program =
             Compiler::with_options(j.body.to_string(), target, j.front.clone()).compile()?;
@@ -240,6 +276,14 @@ impl RuntimeSet {
                     let (bytes, names) = by_member
                         .remove(*member)
                         .ok_or("a unit's member is missing")?;
+                    #[cfg(feature = "target-wasm")]
+                    if target.is_wasi()
+                        && (names.is_empty() || !crate::badc_backend::is_wasm_object(&bytes))
+                    {
+                        return Err(alloc::format!(
+                            "invalid WASI object or missing index for `{member}`"
+                        ));
+                    }
                     pool.push((label, bytes, names));
                 }
             }

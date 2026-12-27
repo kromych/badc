@@ -85,6 +85,12 @@ frames the system unwinder steps through. `-fstack-protector` and
 `-fstack-clash-protection` guard the stack
 ([hardening](./native-compilation.md#hardening-and-code-model-knobs)).
 
+For `-fsanitize=function`, rebuild the caller and callee together when
+upgrading from 0.6.0. The new check compares declared alignments and array
+bounds in untagged records. A call across the two metadata versions skips
+the type check. A flexible array's unspecified outer bound remains compatible
+with a known bound.
+
 ## Run C without writing a binary
 
 `--jit` compiles in memory and calls `main`. `--interp` runs the SSA IR in an
@@ -94,7 +100,7 @@ interpreter that keeps code apart from data and can check every heap access
 
 ## Compile Modula-2, Hare, C3, Zig, and Fortran
 
-The [opt-in frontends](./languages.md) in `badc-x` lower their sources to the
+The [opt-in frontends](./languages.md) in `badx` lower their sources to the
 same SSA IR as C. They share the optimizer, interpreter, host JIT, and code
 generators for the five native targets and the four WebAssembly targets.
 Modula-2, C3, Zig, and Fortran sources can share a command line with C

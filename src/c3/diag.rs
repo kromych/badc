@@ -1,10 +1,11 @@
 //! Diagnostics for the C3 frontend.
 
+use alloc::boxed::Box;
 use alloc::string::String;
 use core::fmt;
 
 use super::span::{LineMap, Span};
-use crate::badc_codegen::diag::{Code, Diagnostic, Level, Loc};
+use crate::badc_codegen::diag::{Code, Diagnostic, Level, Loc, Note};
 
 /// Frontend phase that reported an error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +34,7 @@ pub struct C3Error {
     pub span: Span,
     pub file: Option<String>,
     pub message: String,
+    pub note: Option<Box<Note>>,
 }
 
 impl C3Error {
@@ -42,6 +44,7 @@ impl C3Error {
             span,
             file: None,
             message: message.into(),
+            note: None,
         }
     }
 
@@ -56,13 +59,26 @@ impl C3Error {
         let name = self.file.as_deref().unwrap_or(file);
         let (loc, line) = locate(self.span, name, source, map);
         let text = self.message.clone();
-        Diagnostic::new(self.phase.diag_code(), Level::Error, Some(loc), text)
-            .with_source_line(line)
+        let mut diagnostic = Diagnostic::new(self.phase.diag_code(), Level::Error, Some(loc), text)
+            .with_source_line(line);
+        if let Some(note) = self.note.as_deref() {
+            diagnostic.notes.push(note.clone());
+        }
+        diagnostic
     }
 }
 
 /// The location of `span` in `file`, whose text is `source`, and the text of its line.
 pub(crate) fn locate(span: Span, file: &str, source: &str, map: &LineMap) -> (Loc, Option<String>) {
+    // A bundled unit isn't among the caller's source files. Its offsets
+    // refer to the embedded module even when the caller supplies main.c3.
+    let bundled;
+    let (source, map) = if let Some(text) = super::stdlib::bundled_source(file) {
+        bundled = LineMap::new(text);
+        (text, &bundled)
+    } else {
+        (source, map)
+    };
     let lc = map.line_col(span.start);
     let width = span.end.saturating_sub(span.start);
     let loc = Loc::new(file, lc.line).with_columns(lc.col, width);

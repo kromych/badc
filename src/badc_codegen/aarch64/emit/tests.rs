@@ -2767,6 +2767,7 @@ fn forced_va_arg(
 /// The cursor `va_arg` with a spilled cursor address and a spilled result
 /// holds both scratches, so the advance takes x19 and the frame saves it; a
 /// register result frees one.
+#[cfg(feature = "headers")]
 #[test]
 fn cursor_va_arg_takes_x19_only_with_both_places_spilled() {
     let target = Target::MacOSAarch64;
@@ -2796,6 +2797,7 @@ fn cursor_va_arg_takes_x19_only_with_both_places_spilled() {
 }
 
 /// The AAPCS64 `va_list` lowering takes no third scratch, whatever spills.
+#[cfg(feature = "headers")]
 #[test]
 fn aapcs64_va_arg_leaves_x19_alone() {
     let target = Target::LinuxAarch64;

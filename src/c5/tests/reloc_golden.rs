@@ -213,6 +213,9 @@ const GOLDEN: &[(&str, &str, u64, usize)] = &[
 fn reloc_object_bytes_are_byte_stable_across_runs() {
     for fx in FIXTURES {
         for (tname, t) in TARGETS {
+            if !super::native_target_enabled(*t) {
+                continue;
+            }
             let a = reloc_bytes(fx.src, *t);
             let b = reloc_bytes(fx.src, *t);
             assert_eq!(
@@ -239,6 +242,9 @@ fn reloc_object_bytes_match_golden() {
         let mut mismatch = GOLDEN.is_empty();
         for fx in FIXTURES {
             for (tname, t) in TARGETS {
+                if !super::native_target_enabled(*t) {
+                    continue;
+                }
                 let bytes = reloc_bytes(fx.src, *t);
                 let d = fnv1a(&bytes);
                 actual.push_str(&alloc::format!(
@@ -270,7 +276,7 @@ fn reloc_object_bytes_match_golden() {
 
 #[test]
 fn reloc_golden_detects_a_one_byte_source_change() {
-    let t = Target::LinuxX64;
+    let t = super::test_elf_target();
     let base = fnv1a(&reloc_bytes("int f(void){return 42;}", t));
     let perturbed = fnv1a(&reloc_bytes("int f(void){return 43;}", t));
     assert_ne!(
@@ -286,12 +292,12 @@ fn build_marker_is_masked_out_of_hashed_bytes() {
     // preserving, keeping the pinned length a real-size check.
     let marker = crate::OUTPUT_MARKER.as_bytes();
     let src = "int f(void){return 42;}";
-    let raw = reloc_bytes_raw(src, Target::LinuxX64);
+    let raw = reloc_bytes_raw(src, super::test_elf_target());
     assert!(
         raw.windows(marker.len()).any(|w| w == marker),
         "raw relocatable object does not carry the build marker"
     );
-    let hashed = reloc_bytes(src, Target::LinuxX64);
+    let hashed = reloc_bytes(src, super::test_elf_target());
     assert_eq!(raw.len(), hashed.len(), "masking changed the object length");
     assert!(
         !hashed.windows(marker.len()).any(|w| w == marker),

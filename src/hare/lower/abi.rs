@@ -524,6 +524,16 @@ pub(crate) fn build_va_arg_desc(ts: &TypeStore, target: Target, ty: TypeId) -> (
     VaArgDesc::aggregate(&agg, target, wasm_by_ref)
 }
 
+/// A hidden result argument also supplies the return value in RAX on
+/// SysV and Windows x64. Wasm writes through the argument and returns void.
+pub(super) fn out_ptr_return_tag(target: Target) -> i64 {
+    if target.is_wasm() {
+        crate::badc_codegen::types::void_ty()
+    } else {
+        crate::badc_codegen::types::void_ptr_ty()
+    }
+}
+
 pub(crate) fn classify_return_abi(ts: &TypeStore, target: Target, ty: TypeId) -> ReturnAbi {
     if is_zero_sized(ts, ty) {
         return ReturnAbi::Void;

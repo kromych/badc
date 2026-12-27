@@ -18,7 +18,7 @@
 
 use crate::c5::token::is_decl_modifier;
 use alloc::format;
-use alloc::string::ToString;
+use alloc::string::{String, ToString};
 
 use super::super::token::Token;
 use super::Compiler;
@@ -46,7 +46,7 @@ struct AttrFlags {
     noreturn: bool,
     returns_twice: bool,
     dllexport: bool,
-    dllimport: bool,
+    dllimport: Option<crate::badc_codegen::diag::Site>,
     aligned: bool,
     constructor: bool,
     destructor: bool,
@@ -59,6 +59,7 @@ struct AttrFlags {
     used: bool,
     no_instrument_function: bool,
     no_stack_protector: bool,
+    no_shadow_call_stack: bool,
     uninitialized: bool,
     transparent_union: bool,
     designated_init: bool,
@@ -78,7 +79,7 @@ impl AttrFlags {
         self.noreturn |= other.noreturn;
         self.returns_twice |= other.returns_twice;
         self.dllexport |= other.dllexport;
-        self.dllimport |= other.dllimport;
+        self.dllimport = self.dllimport.or(other.dllimport);
         self.always_inline |= other.always_inline;
         self.noinline |= other.noinline;
         self.gnu_inline |= other.gnu_inline;
@@ -88,6 +89,7 @@ impl AttrFlags {
         self.used |= other.used;
         self.no_instrument_function |= other.no_instrument_function;
         self.no_stack_protector |= other.no_stack_protector;
+        self.no_shadow_call_stack |= other.no_shadow_call_stack;
         self.uninitialized |= other.uninitialized;
         self.transparent_union |= other.transparent_union;
         self.designated_init |= other.designated_init;
@@ -235,6 +237,28 @@ impl Compiler {
         Ok(true)
     }
 
+    /// A typedef of a pointer, array or function does not name its base.
+    pub(super) fn note_untagged_typedef(&mut self, idx: usize) {
+        let s = &self.symbols[idx];
+        let ty = s.type_;
+        if s.array_size != 0
+            || s.is_function_type
+            || s.fn_ptr_indirection != 0
+            || ptr_depth_of(ty) != 0
+        {
+            return;
+        }
+        let Some(id) = types::enum_id_of(ty)
+            .or_else(|| types::is_struct_value_ty(ty).then(|| types::struct_id_of(ty)))
+        else {
+            return;
+        };
+        let def = &self.structs[id];
+        if def.is_anonymous || def.name.is_empty() {
+            self.quals.name_untagged_type(id, &s.name);
+        }
+    }
+
     /// Flag the aggregate a cast type-name named, which the debug-info
     /// type catalog seeds from. Pointer decoration is irrelevant: the
     /// tag is the use.
@@ -247,6 +271,11 @@ impl Compiler {
         }
     }
 
+    pub(super) fn anonymous_type_site(&self, keyword: usize) -> String {
+        let (line, column) = self.lex.position_at(keyword);
+        format!("{}:{line}:{column}", self.lex.file)
+    }
+
     /// Parse a struct / union / typedef-name base reference --
     /// the keyword token has already been peeked, but not yet
     /// consumed. Used by both `parse_decl_base_type` and the
@@ -254,6 +283,7 @@ impl Compiler {
     /// the same "named tag or anonymous body" handling and the
     /// same anonymous-struct synthetic tag scheme.
     pub(super) fn parse_aggregate_base_type(&mut self) -> Result<i64, C5Error> {
+        let keyword = self.lex.tok_start();
         let is_union = self.lex.tk == Token::Union;
         let kind = if is_union { "union" } else { "struct" };
         self.next()?;
@@ -264,7 +294,7 @@ impl Compiler {
         let leading_alignas = core::mem::take(&mut self.pending.attrs.alignas);
         // An attribute may sit between the keyword and the tag
         // (`struct __attribute__((packed)) name`).
-        let leading_dllimport = self.pending.attrs.dllimport;
+        let leading_dllimport = self.pending.attrs.dllimport.is_some();
         let (packed, head_deprecated) = self.own_deprecated(Self::skip_attribute_specifiers)?;
         self.dllimport_on_type(leading_dllimport);
         let head_transparent = core::mem::take(&mut self.pending.attrs.transparent_union);
@@ -285,8 +315,12 @@ impl Compiler {
             return Err(self.compile_err(Code::SYNTAX, format!("{kind} name or `{{` expected")));
         };
         let id = if self.lex.tk == '{' {
+            let site = anonymous.then(|| self.anonymous_type_site(keyword));
             let (id, prior) = self.parse_aggregate_body(&name, is_union, packed)?;
             self.structs[id].is_anonymous = anonymous;
+            if let Some(site) = site {
+                self.quals.locate_untagged_type(id, site);
+            }
             // `struct name { ... } __attribute__((...))`: the attributes
             // follow the body and apply to the aggregate just laid out.
             let ((), post) = self.own_deprecated(|c| c.apply_post_body_attributes(id))?;
@@ -1128,7 +1162,7 @@ impl Compiler {
             Attr::ReturnsTwice => f.returns_twice = true,
             Attr::ThreadLocal => f.thread_local = true,
             Attr::Dllexport => f.dllexport = true,
-            Attr::Dllimport => f.dllimport = true,
+            Attr::Dllimport => f.dllimport = Some(self.site()),
             Attr::Aligned => f.aligned = true,
             // `constructor(N)` / `destructor(N)` run before `main` / after it
             // returns.
@@ -1168,6 +1202,7 @@ impl Compiler {
             | Attr::Alias
             | Attr::Visibility
             | Attr::PatchableFunctionEntry
+            | Attr::NoSanitize
             | Attr::CallDiagnostic
             | Attr::Nonnull
             | Attr::ReturnsNonnull
@@ -1217,12 +1252,47 @@ impl Compiler {
         r
     }
 
+    fn bracket_attribute(
+        &mut self,
+    ) -> Result<Option<(&'static str, crate::c5::attr::Attr)>, C5Error> {
+        let identifier = |c: &Self| {
+            let i = c.lex.curr_id_idx;
+            if c.symbols.get(i).is_some_and(|s| s.token == c.lex.tk.raw()) {
+                Ok(i)
+            } else {
+                Err(c.compile_err(Code::SYNTAX, "attribute name expected"))
+            }
+        };
+        let at = self.site();
+        let first = identifier(self)?;
+        let (prefix, id) = if self.lex.peek_after_whitespace(b':') {
+            self.next()?;
+            self.consume(b':', "`::` expected after attribute prefix")?;
+            self.consume(b':', "`::` expected after attribute prefix")?;
+            (Some(first), identifier(self)?)
+        } else {
+            (None, first)
+        };
+        let name = &self.symbols[id].name;
+        let prefix = prefix.map(|i| self.symbols[i].name.as_str());
+        let item = crate::c5::attr::bracket_attribute(prefix, name, self.target);
+        if item.is_none() {
+            let text = match prefix {
+                Some(p) => format!("unknown attribute `{p}::{name}` ignored"),
+                None => format!("unknown attribute `{name}` ignored"),
+            };
+            self.warn_at(Code::ATTRIBUTES, at, text);
+        }
+        Ok(item)
+    }
+
     /// One attribute of a `__attribute__((...))` or `[[...]]` list, at its
     /// name: its effect on the declaration and the operands this parser
     /// models. Another attribute's operands are left to the caller, which
     /// skips them as a balanced run.
     fn parse_attribute_item(
         &mut self,
+        bracketed: bool,
         attrs: &mut AttrFlags,
         stmt: Option<&mut StmtAttrs>,
         align: &mut i64,
@@ -1230,7 +1300,9 @@ impl Compiler {
         init_priority: &mut Option<u32>,
     ) -> Result<(), C5Error> {
         use crate::c5::attr::{Attr, attribute};
-        let item = if self.lex.tk == Token::Id {
+        let item = if bracketed {
+            self.bracket_attribute()?
+        } else if self.lex.tk == Token::Id {
             attribute(&self.symbols[self.lex.curr_id_idx].name)
         } else if self.lex.tk == Token::Noreturn {
             // <stdnoreturn.h> expands `noreturn` to the keyword.
@@ -1293,6 +1365,20 @@ impl Compiler {
             attrs.constructor |= seen.constructor;
             attrs.destructor |= seen.destructor;
             *init_priority = self.parse_init_priority(*init_priority)?;
+        } else if named == Some(Attr::NoSanitize) && self.lex.tk == '(' {
+            self.next()?;
+            loop {
+                let list = self.parse_attribute_string_operand("no_sanitize")?;
+                attrs.no_shadow_call_stack |= list.split(',').any(|s| s == "shadow-call-stack");
+                if self.lex.tk != ',' {
+                    break;
+                }
+                self.next()?;
+            }
+            if self.lex.tk != ')' {
+                return Err(self.compile_err(Code::SYNTAX, "`)` expected after `no_sanitize`"));
+            }
+            self.next()?;
         } else if is_vector_size && self.lex.tk == '(' {
             // `vector_size(N)`: the declared type becomes a
             // vector N bytes wide. Captured here; the base-type
@@ -1609,6 +1695,7 @@ impl Compiler {
                             listed = true;
                         }
                         self.parse_attribute_item(
+                            false,
                             &mut attrs,
                             stmt.as_deref_mut(),
                             &mut align,
@@ -1621,10 +1708,7 @@ impl Compiler {
                 // C23 6.7.13 `[[ ... ]]` attribute. The opening `[[` and
                 // closing `]]` are each two bracket tokens; argument
                 // lists use balanced parentheses, so a `]` closes only at
-                // paren depth zero. The `gnu::` / `clang::` namespace
-                // prefixes lex as separate tokens and need no special
-                // handling -- the `packed` name is detected wherever it
-                // appears.
+                // paren depth zero.
                 self.next()?; // first `[`
                 self.next()?; // second `[`
                 let mut depth = 0i32;
@@ -1636,7 +1720,7 @@ impl Compiler {
                     } else if self.lex.tk == ')' {
                         depth -= 1;
                         self.next()?;
-                    } else if depth == 0 && (self.lex.tk == ',' || self.lex.tk == ':') {
+                    } else if depth == 0 && self.lex.tk == ',' {
                         listed = false;
                         self.next()?;
                     } else if self.lex.tk == ']' && depth == 0 {
@@ -1659,6 +1743,7 @@ impl Compiler {
                         }
                         listed = true;
                         self.parse_attribute_item(
+                            true,
                             &mut attrs,
                             stmt.as_deref_mut(),
                             &mut align,
@@ -1686,9 +1771,7 @@ impl Compiler {
         if attrs.dllexport {
             self.pending.attrs.dllexport = true;
         }
-        if attrs.dllimport {
-            self.pending.attrs.dllimport = true;
-        }
+        self.pending.attrs.dllimport = self.pending.attrs.dllimport.or(attrs.dllimport);
         if align > 0 {
             self.pending.attrs.align = self.pending.attrs.align.max(align);
         }
@@ -1735,6 +1818,7 @@ impl Compiler {
         if attrs.no_stack_protector {
             self.pending.attrs.no_stack_protector = true;
         }
+        self.pending.attrs.no_shadow_call_stack |= attrs.no_shadow_call_stack;
         if let Some(p) = init_priority {
             self.pending.attrs.init_priority = Some(p);
         }

@@ -1,8 +1,8 @@
 //! Addresses, lvalues, and storage in the compile-time heap.
 
 use super::super::comptime_val::*;
-use super::super::{CallSite, DeclBinding, Sema};
-use super::{ComptimeAlloc, EvalFlow, EvalFrame, LocalSlot, SlotPlace, in_bounds};
+use super::super::{CallSite, DeclBinding, ResultLoc, Sema};
+use super::{ComptimeAlloc, EvalFlow, EvalFrame, LocalSlot, SlotPlace};
 use crate::zig::ast::*;
 use crate::zig::hir::GlobalId;
 use crate::zig::types::*;
@@ -78,6 +78,7 @@ impl Sema {
                 op: BinaryOp::Orelse,
                 lhs,
                 rhs,
+                ..
             } => (lhs, None, rhs),
             _ => return None,
         };
@@ -251,7 +252,7 @@ impl Sema {
                 then_expr,
                 else_capture.as_ref(),
                 Some(ee),
-                target_ty,
+                &ResultLoc::of(target_ty),
                 true,
             );
         }
@@ -616,6 +617,47 @@ impl Sema {
         }
     }
 
+    /// The place selected by a checked pointer or slice. A dereference
+    /// and a store through the same pointer must project the same range.
+    pub(in crate::zig::sema) fn deref_slot(&mut self, v: TypedComptime) -> Option<SlotPlace> {
+        let child = match self.types.get(v.ty).clone() {
+            TypeKind::Pointer(p) if p.size == PtrSize::Slice => match &v.val {
+                ComptimeVal::Slice { len, .. } => {
+                    self.types.intern_array(*len as u64, p.child, p.sentinel)
+                }
+                _ => return None,
+            },
+            TypeKind::Pointer(p) => p.child,
+            _ => return None,
+        };
+        match v.val {
+            ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, offset })
+            | ComptimeVal::Slice {
+                ptr: ComptimePtr::Slot { slot, path, offset },
+                ..
+            } => {
+                let mut path = path;
+                // A pointer to an array within a larger array names a range of it.
+                let held = self.heap.read_path(&self.types, slot, &path);
+                let held_len = held.as_ref().and_then(|h| match h {
+                    ComptimeVal::Array(v) => Some(v.len()),
+                    ComptimeVal::Bytes(b) => Some(b.len()),
+                    _ => None,
+                });
+                match self.types.get(child) {
+                    TypeKind::Array(a) if offset > 0 || held_len != Some(a.len as usize) => {
+                        let len = a.len as usize;
+                        path.push(ComptimePathStep::Range { start: offset, len });
+                    }
+                    _ if offset > 0 => path.push(ComptimePathStep::Index(offset)),
+                    _ => {}
+                }
+                Some((slot, path, child, self.types.pointee_place(v.ty)?))
+            }
+            _ => None,
+        }
+    }
+
     /// Element `idx` of what the pointer `p` at `slot`/`path`/`offset`
     /// points to: a field of a tuple it points to, else an element.
     fn elem_of_slot_ptr(
@@ -881,44 +923,7 @@ impl Sema {
                     EvalFlow::Value(v) => v,
                     _ => return None,
                 };
-                let child = match self.types.get(v.ty).clone() {
-                    TypeKind::Pointer(p) if p.size == PtrSize::Slice => match &v.val {
-                        ComptimeVal::Slice { len, .. } => {
-                            self.types.intern_array(*len as u64, p.child, p.sentinel)
-                        }
-                        _ => return None,
-                    },
-                    TypeKind::Pointer(p) => p.child,
-                    _ => return None,
-                };
-                match v.val {
-                    ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, offset })
-                    | ComptimeVal::Slice {
-                        ptr: ComptimePtr::Slot { slot, path, offset },
-                        ..
-                    } => {
-                        let mut path = path;
-                        // A pointer to an array within a larger array names a range of it.
-                        let held = self.heap.read_path(&self.types, slot, &path);
-                        let held_len = held.as_ref().and_then(|h| match h {
-                            ComptimeVal::Array(v) => Some(v.len()),
-                            ComptimeVal::Bytes(b) => Some(b.len()),
-                            _ => None,
-                        });
-                        match self.types.get(child) {
-                            TypeKind::Array(a)
-                                if offset > 0 || held_len != Some(a.len as usize) =>
-                            {
-                                let len = a.len as usize;
-                                path.push(ComptimePathStep::Range { start: offset, len });
-                            }
-                            _ if offset > 0 => path.push(ComptimePathStep::Index(offset)),
-                            _ => {}
-                        }
-                        Some((slot, path, child, self.types.pointee_place(v.ty)?))
-                    }
-                    _ => None,
-                }
+                self.deref_slot(v)
             }
             ExprKind::Try(inner) | ExprKind::UnwrapOptional(inner) => {
                 let (slot, mut path, ty, attrs) =
@@ -952,9 +957,13 @@ impl Sema {
                     EvalFlow::Value(v) => v.as_usize()?,
                     _ => return None,
                 };
+                let at = self.files[file.0 as usize].ast.expr(index).span;
                 if let Some((slot, mut path, bty, attrs)) =
                     self.resolve_place(file, cid, frame, base, consts)
                 {
+                    if !self.check_array_index(file, at, bty, idx_val) {
+                        return None;
+                    }
                     if let Some(fty) = self.tuple_field_place(bty, idx_val) {
                         path.push(ComptimePathStep::Field(idx_val));
                         let attrs = self.types.field_place(attrs, bty, idx_val);
@@ -962,10 +971,6 @@ impl Sema {
                     }
                     match self.types.get(bty).clone() {
                         TypeKind::Array(a) => {
-                            // Let the index evaluator diagnose a bad subscript even under '&'.
-                            if self.typeof_operand && !in_bounds(idx_val, a.len, a.sentinel) {
-                                return None;
-                            }
                             // An element of a range is an element of the array holding it.
                             let idx = match path.last() {
                                 Some(&ComptimePathStep::Range { start, .. }) => {
@@ -1001,6 +1006,9 @@ impl Sema {
                     EvalFlow::Value(v) => v,
                     _ => return None,
                 };
+                if !self.check_array_index(file, at, base_v.ty, idx_val) {
+                    return None;
+                }
                 if let TypeKind::Pointer(p) = self.types.get(base_v.ty).clone()
                     && let Some((slot, path, offset)) = self.pointee_slot(&base_v.val)
                 {
@@ -1008,7 +1016,6 @@ impl Sema {
                 }
                 if consts
                     && let TypeKind::Array(a) = self.types.get(base_v.ty).clone()
-                    && (!self.typeof_operand || in_bounds(idx_val, a.len, a.sentinel))
                     && let Some(slot) = self.value_slot(file, frame, base, &base_v)
                 {
                     let attrs = self.slot_attrs(slot);
@@ -1057,10 +1064,20 @@ impl Sema {
     /// The sentinel of the array a comptime pointer `p` reaches, which
     /// follows its elements in memory whatever the pointer's own type.
     pub(super) fn pointee_sentinel(&self, p: &ComptimeVal) -> Option<Sentinel> {
-        let ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, .. }) = p else {
-            return None;
+        let ty = match p {
+            ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, .. }) => {
+                self.slot_place(*slot, path)?.0
+            }
+            ComptimeVal::Ptr(ComptimePtr::Const { ty, .. }) => *ty,
+            ComptimeVal::Ptr(ComptimePtr::Bytes {
+                nul_terminated: true,
+                ..
+            }) => {
+                return Some(Sentinel::ZERO);
+            }
+            _ => return None,
         };
-        match self.types.get(self.slot_place(*slot, path)?.0) {
+        match self.types.get(ty) {
             TypeKind::Array(a) => a.sentinel,
             _ => None,
         }

@@ -795,7 +795,7 @@ double pow(double x, double y)
 	return s * z;
 }
 
-/* src/math/__expo2.c */
+/* src/badc_codegen/math/__expo2.c */
 static const int k = 2043;
 static const double kln2 = 0x1.62066151add8bp+10;
 
@@ -808,7 +808,7 @@ static double __expo2(double x, double sign)
 	return exp(x - kln2) * (sign * scale) * scale;
 }
 
-/* src/math/sinh.c */
+/* src/badc_codegen/math/sinh.c */
 double sinh(double x)
 {
 	union {double f; uint64_t i;} u = {.f = x};
@@ -839,7 +839,7 @@ double sinh(double x)
 	return t;
 }
 
-/* src/math/cosh.c */
+/* src/badc_codegen/math/cosh.c */
 double cosh(double x)
 {
 	union {double f; uint64_t i;} u = {.f = x};
@@ -870,7 +870,7 @@ double cosh(double x)
 	return t;
 }
 
-/* src/math/tanh.c */
+/* src/badc_codegen/math/tanh.c */
 double tanh(double x)
 {
 	union {double f; uint64_t i;} u = {.f = x};
@@ -1309,7 +1309,7 @@ float powf(float x, float y)
 	return sn * z;
 }
 
-/* src/math/__expo2f.c */
+/* src/badc_codegen/math/__expo2f.c */
 static const int kf = 235;
 static const float kln2f = 0x1.45c778p+7f;
 
@@ -1322,7 +1322,7 @@ static float __expo2f(float x, float sign)
 	return expf(x - kln2f) * (sign * scale) * scale;
 }
 
-/* src/math/sinhf.c */
+/* src/badc_codegen/math/sinhf.c */
 float sinhf(float x)
 {
 	union {float f; uint32_t i;} u = {.f = x};
@@ -1351,7 +1351,7 @@ float sinhf(float x)
 	return t;
 }
 
-/* src/math/coshf.c */
+/* src/badc_codegen/math/coshf.c */
 float coshf(float x)
 {
 	union {float f; uint32_t i;} u = {.f = x};
@@ -1380,7 +1380,7 @@ float coshf(float x)
 	return t;
 }
 
-/* src/math/tanhf.c */
+/* src/badc_codegen/math/tanhf.c */
 float tanhf(float x)
 {
 	union {float f; uint32_t i;} u = {.f = x};

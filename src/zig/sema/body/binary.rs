@@ -1,7 +1,7 @@
 //! Binary operations, pointer arithmetic, and comparisons.
 
 use super::super::comptime_val::*;
-use super::{FnAnalyzer, ResultLoc, after_effects, known_bool, literal_val};
+use super::{FnAnalyzer, ResultLoc, after_effects, known_bool};
 use crate::zig::ast::*;
 use crate::zig::hir::*;
 use crate::zig::span::Span;
@@ -10,7 +10,6 @@ use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
-use core::cmp::Ordering;
 
 impl<'a> FnAnalyzer<'a> {
     pub(super) fn check_binary(
@@ -21,128 +20,105 @@ impl<'a> FnAnalyzer<'a> {
         rl: &ResultLoc,
         span: Span,
     ) -> HirExpr {
-        let target_ty = rl.ty();
+        // A folded arithmetic result keeps its own type under a hint.
+        let target_ty = match rl {
+            ResultLoc::Hint(_) => None,
+            _ => rl.ty(),
+        };
         // `++`, `**` and `||` are comptime operations on comptime-known operands.
         if matches!(
             op,
             BinaryOp::ArrayCat | BinaryOp::ArrayMul | BinaryOp::ErrorMerge
         ) {
-            let span_of = |s: &Self, e: ExprId| s.sema.files[s.file.0 as usize].ast.expr(e).span;
-            let (lspan, rspan) = (span_of(self, lhs_expr), span_of(self, rhs_expr));
-            let known = if op == BinaryOp::ArrayCat {
-                match (
-                    self.speculate_comptime(lhs_expr),
-                    self.speculate_comptime(rhs_expr),
-                ) {
-                    (Some(l), Some(r)) => Some((l, r)),
-                    (l, r) => {
-                        return self.check_runtime_cat(&[(lhs_expr, l), (rhs_expr, r)], 1, span);
-                    }
-                }
-            } else if op == BinaryOp::ArrayMul && self.speculate_comptime(lhs_expr).is_none() {
-                let n = self.eval_comptime_checked(rhs_expr, Some(TypeId::USIZE), rspan);
-                let Some(n) =
-                    n.and_then(|n| self.sema.checked_usize(self.file, rhs_expr, n)?.as_usize())
+            let (lv, rv) = if op == BinaryOp::ErrorMerge {
+                let Some(a) = self.eval_comptime_checked(lhs_expr, None, self.expr_span(lhs_expr))
                 else {
                     return self.void_expr(span);
                 };
-                return self.check_runtime_cat(&[(lhs_expr, None)], n as u64, span);
-            } else {
-                None
-            };
-            let (Some(lv), Some(rv)) = (match known {
-                Some((l, r)) => (Some(l), Some(r)),
-                None => (
-                    self.eval_comptime_checked(lhs_expr, None, lspan),
-                    self.eval_comptime_checked(
-                        rhs_expr,
-                        (op == BinaryOp::ArrayMul).then_some(TypeId::USIZE),
-                        rspan,
-                    ),
-                ),
-            }) else {
-                return self.void_expr(span);
-            };
-            let rv = if op == BinaryOp::ArrayMul {
-                let Some(n) = self.sema.checked_usize(self.file, rhs_expr, rv) else {
+                let Some(b) = self.eval_comptime_checked(rhs_expr, None, self.expr_span(rhs_expr))
+                else {
                     return self.void_expr(span);
                 };
-                n
+                (a, b)
             } else {
-                rv
+                let lhs = self.check_expr(lhs_expr, None);
+                let left = self
+                    .bound_constant(lhs_expr)
+                    .or_else(|| self.constant_operand(&lhs));
+                if op == BinaryOp::ArrayCat {
+                    let rhs = self.check_expr(rhs_expr, None);
+                    let right = self
+                        .bound_constant(rhs_expr)
+                        .or_else(|| self.constant_operand(&rhs));
+                    match (left, right) {
+                        (Some(l), Some(r)) => (l, r),
+                        (l, r) => {
+                            return self.check_runtime_cat(
+                                [(lhs_expr, lhs, l), (rhs_expr, rhs, r)],
+                                1,
+                                span,
+                            );
+                        }
+                    }
+                } else {
+                    let count = self.eval_comptime_checked(
+                        rhs_expr,
+                        Some(TypeId::USIZE),
+                        self.expr_span(rhs_expr),
+                    );
+                    let Some(n) =
+                        count.and_then(|v| self.sema.checked_usize(self.file, rhs_expr, v))
+                    else {
+                        return self.void_expr(span);
+                    };
+                    let Some(l) = left else {
+                        let Some(count) = n.as_usize() else {
+                            return self.void_expr(span);
+                        };
+                        return self.check_runtime_cat([(lhs_expr, lhs, None)], count as u64, span);
+                    };
+                    (l, n)
+                }
             };
             let diags = self.sema.reports;
             return match self.sema.eval_binary_values(self.file, span, op, lv, rv) {
                 super::super::eval::EvalFlow::Value(cv) => {
+                    // Keep the typed elements available for a subsequent
+                    // concatenation or destructuring, including narrowings.
+                    if let Some(h) = self.const_global_expr(&cv, None, target_ty, span) {
+                        return h;
+                    }
                     self.comptime_to_hir(cv, target_ty, span)
                 }
                 _ => {
                     if self.sema.reports == diags {
                         let msg = "unable to evaluate comptime expression";
-                        self.sema.err_comptime_failed(self.file, span, msg);
+                        self.sema.err(self.file, span, msg);
                     }
                     self.void_expr(span)
                 }
             };
         }
 
-        // Short-circuit comptime `and` / `or` so dead RHS (e.g. `@TypeOf(x) == T and x.field`) is not analyzed
-        if op == BinaryOp::And
-            && let Some(lv) = self.try_eval_comptime(lhs_expr, Some(TypeId::BOOL))
-            && let Some(b) = lv.val.as_bool()
-        {
-            if !b {
-                return HirExpr {
-                    kind: HirExprKind::Bool(false),
-                    ty: TypeId::BOOL,
-                    span,
-                };
-            }
-            let rv = self.check_expr(rhs_expr, Some(TypeId::BOOL));
-            return self.coerce_value(rhs_expr, rv, TypeId::BOOL);
-        }
-        if op == BinaryOp::Or
-            && let Some(lv) = self.try_eval_comptime(lhs_expr, Some(TypeId::BOOL))
-            && let Some(b) = lv.val.as_bool()
-        {
-            if b {
-                return HirExpr {
-                    kind: HirExprKind::Bool(true),
-                    ty: TypeId::BOOL,
-                    span,
-                };
-            }
-            let rv = self.check_expr(rhs_expr, Some(TypeId::BOOL));
-            return self.coerce_value(rhs_expr, rv, TypeId::BOOL);
-        }
-
-        // Operands of comptime-only types (`u8 != u16`, `180.0 / math.pi`) have
-        // no run-time values: fold them at their own precision before coercing
-        // to `target_ty`. A shift of one takes any comptime-known amount.
-        let shift = matches!(op, BinaryOp::Shl | BinaryOp::ShlSat | BinaryOp::Shr);
-        if !matches!(op, BinaryOp::Orelse | BinaryOp::And | BinaryOp::Or)
-            && let (Some(lv), Some(rv)) = (
-                self.try_eval_comptime(lhs_expr, None),
-                self.try_eval_comptime(rhs_expr, None),
-            )
-            && self.sema.comptime_only(lv.ty)
-            && (self.sema.comptime_only(rv.ty) || shift)
-        {
-            return match self.sema.eval_binary_values(self.file, span, op, lv, rv) {
-                super::super::eval::EvalFlow::Value(cv) => {
-                    self.comptime_to_hir(cv, target_ty, span)
-                }
-                _ => self.void_expr(span),
-            };
-        }
-
         // `orelse`: `opt orelse default`
         if op == BinaryOp::Orelse {
-            if let Some(taken) = self.unwrap_taken_branch(lhs_expr, None, rhs_expr, rl, span, true)
-            {
-                return taken;
-            }
             let l = self.check_expr(lhs_expr, None);
+            // A present C pointer is its own payload. Keep its checked
+            // address and effects instead of rebuilding a pointer literal.
+            if self.sema.types.is_c_ptr(l.ty)
+                && !matches!(rl, ResultLoc::Ref(_))
+                && let Some(cv) = self.known_operand(&l)
+                && !self.sema.null_unknown(&cv.val)
+                && matches!(
+                    self.sema.c_pointer_optional(cv).val,
+                    ComptimeVal::Optional(Some(_))
+                )
+            {
+                return self.check_branch(l, rl.ty());
+            }
+            if let Some(taken) = self.unwrap_taken_branch(&l, None, rhs_expr, rl, span, true) {
+                return Self::after_operand(l, taken);
+            }
             // An optional or a C pointer; `null orelse b` is `b`.
             let (inner_ty, c_ptr) = match self.sema.types.get(l.ty) {
                 TypeKind::Optional(c) => (*c, false),
@@ -162,10 +138,10 @@ impl<'a> FnAnalyzer<'a> {
                 span,
             };
             let unwrapped = self.payload_hir(held.clone(), inner_ty, c_ptr, span);
-            let unwrapped = self.coerce_payload_result(unwrapped, rl);
+            let unwrapped = self.check_branch(unwrapped, rl.ty());
             let inner_ty = unwrapped.ty;
             let r = self.check_expr_rl(rhs_expr, rl);
-            let r = self.check_branch(rhs_expr, r, rl.ty());
+            let r = self.check_branch(r, rl.ty());
             let discard = *rl == ResultLoc::Discard;
             let res_ty = if discard {
                 TypeId::VOID
@@ -252,16 +228,16 @@ impl<'a> FnAnalyzer<'a> {
             let amount_ty = (op != BinaryOp::ShlSat).then(|| self.sema.types.log2_int_type(lv.ty));
             let rv = self.check_expr(rhs_expr, amount_ty.flatten());
             let rv = match amount_ty.flatten() {
-                Some(t) => self.coerce_value(rhs_expr, rv, t),
+                Some(t) => self.coerce_hir(rv, t),
                 None => rv,
             };
             (lv, rv)
         } else {
-            let lv = self.check_expr(lhs_expr, None);
-            // A left operand analysis folded decides `and` and `or` as a
-            // comptime-known one does.
-            if matches!(op, BinaryOp::And | BinaryOp::Or)
-                && let Some(b) = known_bool(&lv)
+            let logical = matches!(op, BinaryOp::And | BinaryOp::Or);
+            let lv = self.check_expr(lhs_expr, logical.then_some(TypeId::BOOL));
+            // Check the left operand once. Keep its effects even when it
+            // decides the branch and the right operand is unreachable.
+            if logical && let Some(b) = known_bool(&lv).or_else(|| self.const_value(&lv)?.as_bool())
             {
                 let rest = if b == (op == BinaryOp::Or) {
                     HirExpr {
@@ -271,7 +247,7 @@ impl<'a> FnAnalyzer<'a> {
                     }
                 } else {
                     let rv = self.check_expr(rhs_expr, Some(TypeId::BOOL));
-                    self.coerce_value(rhs_expr, rv, TypeId::BOOL)
+                    self.coerce_hir(rv, TypeId::BOOL)
                 };
                 return after_effects(lv, rest);
             }
@@ -284,37 +260,30 @@ impl<'a> FnAnalyzer<'a> {
                     | BinaryOp::Gt
                     | BinaryOp::Ge
             );
-            let rhs_target = if matches!(self.sema.types.get(lv.ty), TypeKind::Pointer(_))
-                && matches!(op, BinaryOp::Add | BinaryOp::Sub)
-            {
-                Some(TypeId::USIZE)
-            } else if let elem = match self.sema.types.get(lv.ty) {
-                TypeKind::Vector(v) => v.child,
-                _ => lv.ty,
-            } && (self.sema.types.int_info(elem).is_some()
-                || self.sema.types.is_float(elem)
-                || matches!(elem, TypeId::COMPTIME_INT | TypeId::COMPTIME_FLOAT))
-            {
-                // Zig gives the operands no result type: they resolve as peers.
-                None
-            } else if let TypeKind::ErrorUnion { err, .. } = self.sema.types.get(lv.ty)
-                && is_cmp
-            {
-                Some(*err)
-            } else if is_cmp {
-                // Compared operands resolve as peers: `*T` and `?*T` are `?*T`.
-                None
-            } else {
-                Some(lv.ty)
-            };
+            let offset = matches!(self.sema.types.get(lv.ty), TypeKind::Pointer(_))
+                && matches!(op, BinaryOp::Add | BinaryOp::Sub);
+            let elem = self.sema.types.scalar_type(lv.ty);
+            let rhs_target =
+                if offset || self.sema.types.is_int(elem) || self.sema.types.is_float(elem) {
+                    // Numeric operands resolve as peers. A pointer offset coerces
+                    // to usize after its expression is checked.
+                    None
+                } else if let TypeKind::ErrorUnion { err, .. } = self.sema.types.get(lv.ty)
+                    && is_cmp
+                {
+                    Some(*err)
+                } else if is_cmp {
+                    // Compared operands resolve as peers: `*T` and `?*T` are `?*T`.
+                    None
+                } else {
+                    Some(lv.ty)
+                };
             let mut rv = self.check_expr(rhs_expr, rhs_target);
             // A comptime-known right operand of `and` and `or` is a constant
             // operand, whose value decides the result in `binary_hir`.
-            if matches!(op, BinaryOp::And | BinaryOp::Or)
+            if logical
                 && known_bool(&rv).is_none()
-                && let Some(b) = self
-                    .try_eval_comptime(rhs_expr, Some(TypeId::BOOL))
-                    .and_then(|v| v.val.as_bool())
+                && let Some(b) = self.const_value(&rv).and_then(|v| v.as_bool())
             {
                 let kind = HirExprKind::Bool(b);
                 let span = rv.span;
@@ -329,7 +298,46 @@ impl<'a> FnAnalyzer<'a> {
             }
             (lv, rv)
         };
+        // A comptime-only operation keeps its own precision until its
+        // result is coerced. Use the checked operands, including a known
+        // shift amount of any integer type.
+        let shift = matches!(op, BinaryOp::Shl | BinaryOp::ShlSat | BinaryOp::Shr);
+        let tagged = |ty, tag| matches!(self.sema.types.get(ty), TypeKind::Union(u) if u.tag_ty == Some(tag));
+        let tag_cmp =
+            matches!(op, BinaryOp::Eq | BinaryOp::Ne) && (tagged(l.ty, r.ty) || tagged(r.ty, l.ty));
+        if (tag_cmp || self.sema.comptime_only(l.ty) && (shift || self.sema.comptime_only(r.ty)))
+            && let (Some(lv), Some(rv)) = (self.known_operand(&l), self.known_operand(&r))
+        {
+            return match self.sema.eval_binary_values(self.file, span, op, lv, rv) {
+                super::super::eval::EvalFlow::Value(cv) => {
+                    let result = self.comptime_to_hir(cv, target_ty, span);
+                    Self::after_operand(l, Self::after_operand(r, result))
+                }
+                _ => self.void_expr(span),
+            };
+        }
         self.binary_operation(op, (l, lhs_expr), (r, rhs_expr), span)
+    }
+
+    /// Fold a checked, nonnumeric equality while both operands still
+    /// carry the payload or discriminant that runtime lowering extracts.
+    fn fold_equality(
+        &mut self,
+        op: BinaryOp,
+        l: &HirExpr,
+        r: &HirExpr,
+        span: Span,
+    ) -> Option<HirExpr> {
+        let (x, y) = (self.known_operand(l)?, self.known_operand(r)?);
+        if self.sema.null_unknown(&x.val) || self.sema.null_unknown(&y.val) {
+            return None;
+        }
+        match self.sema.eval_binary_values(self.file, span, op, x, y) {
+            super::super::eval::EvalFlow::Value(v) if v.ty == TypeId::BOOL => {
+                Some(self.folded_operand(v, span))
+            }
+            _ => None,
+        }
     }
 
     /// `l op r` of the checked operands of `lhs_expr op rhs_expr`, which an
@@ -366,25 +374,18 @@ impl<'a> FnAnalyzer<'a> {
             self.sema.err_with_notes(self.file, span, &msg, notes);
         }
 
-        // Comparison between tagged union and its tag enum: extract union tag
+        // Convert each tagged union to its enum before resolving peers. A
+        // known union such as @typeInfo(T) may have no runtime representation.
         if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
-            if let TypeKind::Union(u) = self.sema.types.get(l.ty).clone()
-                && let Some(tty) = u.tag_ty
+            if let TypeKind::Union(u) = self.sema.types.get(l.ty)
+                && let Some(tag) = u.tag_ty
             {
-                l = HirExpr {
-                    kind: HirExprKind::UnionTag(Box::new(l)),
-                    ty: tty,
-                    span,
-                };
+                l = self.coerce_hir(l, tag);
             }
-            if let TypeKind::Union(u) = self.sema.types.get(r.ty).clone()
-                && let Some(tty) = u.tag_ty
+            if let TypeKind::Union(u) = self.sema.types.get(r.ty)
+                && let Some(tag) = u.tag_ty
             {
-                r = HirExpr {
-                    kind: HirExprKind::UnionTag(Box::new(r)),
-                    ty: tty,
-                    span,
-                };
+                r = self.coerce_hir(r, tag);
             }
         }
 
@@ -401,6 +402,9 @@ impl<'a> FnAnalyzer<'a> {
         if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
             && (is_eu(self, l.ty) && is_set(self, r.ty) || is_set(self, l.ty) && is_eu(self, r.ty))
         {
+            if let Some(h) = self.fold_equality(op, &l, &r, span) {
+                return Self::after_operand(l, Self::after_operand(r, h));
+            }
             let code = |e: HirExpr, s: &Self| {
                 let e = match s.sema.types.get(e.ty) {
                     TypeKind::ErrorUnion { err, .. } => HirExpr {
@@ -440,25 +444,26 @@ impl<'a> FnAnalyzer<'a> {
             op,
             BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
         ) {
-            for (h, expr) in [(&mut l, lhs_expr), (&mut r, rhs_expr)] {
+            for h in [&mut l, &mut r] {
                 if self.sema.types.is_float(h.ty)
                     && !matches!(h.kind, HirExprKind::Float(_))
-                    && !self.has_effects(expr)
-                    && let Some(TypedComptime {
-                        val: ComptimeVal::Float(f),
-                        ..
-                    }) = self.try_eval_comptime(expr, None)
+                    && let Some(ComptimeVal::Float(f)) = self.const_value(h)
                 {
                     *h = self.float_lit(f, h.ty, h.span);
                 }
             }
         }
-        let l = self.known_int_operand(l, lhs_expr, r.ty);
-        let r = self.known_int_operand(r, rhs_expr, l.ty);
+        let l = self.known_int_operand(l, r.ty);
+        let r = self.known_int_operand(r, l.ty);
         // Optional == null or null == Optional
         if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
             let l_null = l.ty == TypeId::NULL || self.is_null_literal(lhs_expr);
             let r_null = r.ty == TypeId::NULL || self.is_null_literal(rhs_expr);
+            if (optional(self, l.ty) && r_null || l_null && optional(self, r.ty))
+                && let Some(h) = self.fold_equality(op, &l, &r, span)
+            {
+                return Self::after_operand(l, Self::after_operand(r, h));
+            }
             if matches!(self.sema.types.get(l.ty), TypeKind::Optional(_)) && r_null {
                 let is_some = HirExpr {
                     kind: HirExprKind::OptionalIsSome(Box::new(l)),
@@ -501,7 +506,7 @@ impl<'a> FnAnalyzer<'a> {
             // operand before resolving a common type.
             let number = |ty| self.sema.types.is_int(ty) || self.sema.types.is_float(ty);
             if number(l.ty) && number(r.ty) {
-                return self.binary_hir(op, l, r, Some((lhs_expr, rhs_expr)), span);
+                return self.binary_hir(op, l, r, span);
             }
             let (l_at, r_at) = (self.expr_span(lhs_expr), self.expr_span(rhs_expr));
             let pty = self.peer(span, (l.ty, Some(l_at)), (r.ty, Some(r_at)));
@@ -516,16 +521,26 @@ impl<'a> FnAnalyzer<'a> {
                     span,
                 };
             }
+            if matches!(
+                self.sema.types.get(pty),
+                TypeKind::ErrorSet(_)
+                    | TypeKind::AnyError
+                    | TypeKind::Enum(_)
+                    | TypeKind::Optional(_)
+            ) && let Some(h) = self.fold_equality(op, &l, &r, span)
+            {
+                return Self::after_operand(l, Self::after_operand(r, h));
+            }
         }
 
         if matches!(op, BinaryOp::Add | BinaryOp::Sub)
             && self.sema.is_non_slice_ptr(l.ty)
             && !self.sema.is_non_slice_ptr(r.ty)
         {
-            let r = self.coerce_value(rhs_expr, r, TypeId::USIZE);
-            return self.binary_hir(op, l, r, Some((lhs_expr, rhs_expr)), span);
+            let r = self.coerce_hir(r, TypeId::USIZE);
+            return self.binary_hir(op, l, r, span);
         }
-        self.binary_hir(op, l, r, Some((lhs_expr, rhs_expr)), span)
+        self.binary_hir(op, l, r, span)
     }
 
     /// `e` is the literal `null`, which no declaration may shadow.
@@ -581,7 +596,6 @@ impl<'a> FnAnalyzer<'a> {
         op: BinaryOp,
         l: HirExpr,
         r: HirExpr,
-        src: Option<(ExprId, ExprId)>,
         span: Span,
     ) -> HirExpr {
         let hop = match op {
@@ -610,7 +624,9 @@ impl<'a> FnAnalyzer<'a> {
             BinaryOp::Ge => HirBinOp::Ge,
             BinaryOp::And => HirBinOp::LogAnd,
             BinaryOp::Or => HirBinOp::LogOr,
-            _ => HirBinOp::Add,
+            BinaryOp::ArrayCat | BinaryOp::ArrayMul | BinaryOp::ErrorMerge | BinaryOp::Orelse => {
+                unreachable!("check_binary handles {op:?} before ordinary binary operations")
+            }
         };
 
         if hop == HirBinOp::Sub
@@ -639,6 +655,9 @@ impl<'a> FnAnalyzer<'a> {
                 },
                 _ => r,
             };
+            if let Some(h) = self.fold_numeric(op, &l, &r, span) {
+                return Self::after_operand(l, Self::after_operand(r, h));
+            }
             return HirExpr {
                 kind: HirExprKind::Binary {
                     op: hop,
@@ -650,14 +669,16 @@ impl<'a> FnAnalyzer<'a> {
             };
         }
 
-        if let Some(known) = self.cmp_constants(hop, &l, &r) {
-            return HirExpr {
-                kind: HirExprKind::Bool(known),
-                ty: TypeId::BOOL,
-                span,
-            };
+        let cmp = matches!(
+            op,
+            BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+        );
+        // Two known numbers may each lie outside the other's type. Compare
+        // their values before trying to find a common runtime type.
+        if cmp && let Some(h) = self.fold_numeric(op, &l, &r, span) {
+            return Self::after_operand(l, Self::after_operand(r, h));
         }
-        if let Some(known) = self.cmp_out_of_range(hop, &l, &r) {
+        if cmp && let Some(known) = self.cmp_out_of_range(op, &l, &r) {
             return HirExpr {
                 kind: HirExprKind::Block(HirBlock {
                     label: None,
@@ -675,10 +696,6 @@ impl<'a> FnAnalyzer<'a> {
             };
         }
 
-        let cmp = matches!(
-            hop,
-            HirBinOp::Eq | HirBinOp::Ne | HirBinOp::Lt | HirBinOp::Le | HirBinOp::Gt | HirBinOp::Ge
-        );
         let (l, r) = if cmp {
             let lt = l.ty;
             (
@@ -692,8 +709,29 @@ impl<'a> FnAnalyzer<'a> {
             Some(t) => t,
             None => self.peer(span, (l.ty, Some(l.span)), (r.ty, Some(r.span))),
         };
-        let l = self.coerce(src.map(|(a, _)| a), l, pty);
-        let r = self.coerce(src.map(|(_, b)| b), r, pty);
+        let operands = (l.ty, r.ty);
+        let l = self.coerce_hir(l, pty);
+        let r = self.coerce_hir(r, pty);
+        if !cmp && let Some(h) = self.fold_numeric(op, &l, &r, span) {
+            return Self::after_operand(l, Self::after_operand(r, h));
+        }
+        if matches!(op, BinaryOp::Div | BinaryOp::Rem) {
+            let known = |e| {
+                if op == BinaryOp::Rem {
+                    self.constant_operand(e).map(|v| v.val)
+                } else {
+                    None
+                }
+            };
+            let (x, y) = (known(&l), known(&r));
+            let args = [(operands.0, x.as_ref()), (operands.1, y.as_ref())];
+            if !self
+                .sema
+                .check_runtime_division(self.file, span, op, args, pty)
+            {
+                return self.void_expr(span);
+            }
+        }
 
         let res_ty = if matches!(
             hop,
@@ -781,24 +819,6 @@ impl<'a> FnAnalyzer<'a> {
         bin(HirBinOp::Div, bytes, n)
     }
 
-    /// Two integer constants compare at comptime.
-    fn cmp_constants(&self, op: HirBinOp, l: &HirExpr, r: &HirExpr) -> Option<bool> {
-        let (HirExprKind::Int(a), HirExprKind::Int(b)) = (&l.kind, &r.kind) else {
-            return None;
-        };
-        let types = &self.sema.types;
-        let ord = int_key(types, *a, l.ty).cmp(&int_key(types, *b, r.ty));
-        Some(match op {
-            HirBinOp::Eq => ord.is_eq(),
-            HirBinOp::Ne => ord.is_ne(),
-            HirBinOp::Lt => ord.is_lt(),
-            HirBinOp::Le => ord.is_le(),
-            HirBinOp::Gt => ord.is_gt(),
-            HirBinOp::Ge => ord.is_ge(),
-            _ => return None,
-        })
-    }
-
     /// A known float compared with an integer is converted exactly. The
     /// integer never has to fit in the significand of the float.
     fn float_cmp_integer(&mut self, e: HirExpr, other: TypeId) -> HirExpr {
@@ -812,39 +832,24 @@ impl<'a> FnAnalyzer<'a> {
     }
 
     /// A comparison whose result is fixed for all values of one operand.
-    fn cmp_out_of_range(&self, op: HirBinOp, l: &HirExpr, r: &HirExpr) -> Option<bool> {
-        let (c, c_ty, other_ty, c_left) = match (literal_val(&l.kind), literal_val(&r.kind)) {
-            (Some(c), None) => (c, l.ty, r.ty, true),
-            (None, Some(c)) => (c, r.ty, l.ty, false),
-            _ => return None,
-        };
-        let types = &self.sema.types;
-        let holds: fn(Ordering) -> bool = match op {
-            HirBinOp::Eq => |o| o.is_eq(),
-            HirBinOp::Ne => |o| o.is_ne(),
-            HirBinOp::Lt => |o| o.is_lt(),
-            HirBinOp::Le => |o| o.is_le(),
-            HirBinOp::Gt => |o| o.is_gt(),
-            HirBinOp::Ge => |o| o.is_ge(),
-            _ => return None,
-        };
-        let other = if c_left { r } else { l };
-        if matches!(op, HirBinOp::Eq | HirBinOp::Ne)
-            && let HirExprKind::UnionTag(base) = &other.kind
-            && let TypeKind::Union(u) = types.get(base.ty)
-            && u.tag_ty == Some(c_ty)
-            && let Some(i) = u.field_with_tag(types, &c)
-            && no_possible_value(types, u.fields[i].ty)
-        {
-            return Some(op == HirBinOp::Ne);
+    fn cmp_out_of_range(&self, op: BinaryOp, l: &HirExpr, r: &HirExpr) -> Option<bool> {
+        let (a, b) = (self.typed_operand(l), self.typed_operand(r));
+        if let Some(known) = self.sema.cmp_over_type(op, &a, &b) {
+            return Some(known);
         }
-        known_number_comparison(
-            types,
-            &TypedComptime::new(c_ty, c),
-            c_left,
-            other_ty,
-            op == HirBinOp::Ne,
-            holds,
-        )
+        let types = &self.sema.types;
+        if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
+            for (tag, other) in [(&a, r), (&b, l)] {
+                if let HirExprKind::UnionTag(base) = &other.kind
+                    && let TypeKind::Union(u) = types.get(base.ty)
+                    && u.tag_ty == Some(tag.ty)
+                    && let Some(i) = u.field_with_tag(types, &tag.val)
+                    && no_possible_value(types, u.fields[i].ty)
+                {
+                    return Some(op == BinaryOp::Ne);
+                }
+            }
+        }
+        None
     }
 }

@@ -1,0 +1,19 @@
+name: Set up the repository Rust toolchain
+description: Use rust-toolchain.toml from the checkout and add the job's optional target.
+inputs:
+  target:
+    description: Additional Rust target
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+      run: |
+        rustup toolchain install --no-self-update
+        rustc --version
+        if [[ -n "$TARGET" ]]; then
+          rustup target add "$TARGET"
+        fi

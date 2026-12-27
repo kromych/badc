@@ -34,19 +34,19 @@ impl C5Error {
         errors.clone().next().is_some() && errors.all(|d| d.code == Code::GENERAL_REGS_ONLY)
     }
 
-    pub(crate) fn into_diagnostics(self) -> Vec<Diagnostic> {
+    pub fn into_diagnostics(self) -> Vec<Diagnostic> {
         match self {
             C5Error::Compile(diagnostics) => diagnostics,
             C5Error::Runtime(_) => Vec::new(),
         }
     }
 
-    pub(crate) fn of(diagnostic: Diagnostic) -> Self {
+    pub fn of(diagnostic: Diagnostic) -> Self {
         Self::Compile(alloc::vec![diagnostic])
     }
 
     /// A hard error at a source position.
-    pub(crate) fn at(code: Code, file: &str, line: usize, text: impl Into<String>) -> Self {
+    pub fn at(code: Code, file: &str, line: usize, text: impl Into<String>) -> Self {
         Self::of(Diagnostic::new(
             code,
             Level::Error,
@@ -58,7 +58,7 @@ impl C5Error {
     /// A hard error with no source position: the driver, codegen, the
     /// linker and the object writers report from outside a translation
     /// unit.
-    pub(crate) fn hard(code: Code, text: impl Into<String>) -> Self {
+    pub fn hard(code: Code, text: impl Into<String>) -> Self {
         Self::of(Diagnostic::new(code, Level::Error, None, text))
     }
 
@@ -66,7 +66,7 @@ impl C5Error {
     /// marker tells the reader the failure is badc's to fix and worth
     /// filing. Anything reachable by valid input belongs to
     /// [`Self::hard`] instead, so the marker stays a reliable signal.
-    pub(crate) fn internal(text: impl AsRef<str>) -> Self {
+    pub fn internal(text: impl AsRef<str>) -> Self {
         Self::hard(
             Code::INTERNAL,
             alloc::format!("internal compiler error: {}", text.as_ref()),
@@ -74,7 +74,7 @@ impl C5Error {
     }
 
     /// The error with `f` applied to each of its diagnostics.
-    pub(crate) fn map_diagnostics(self, f: impl FnMut(&mut Diagnostic)) -> Self {
+    pub fn map_diagnostics(self, f: impl FnMut(&mut Diagnostic)) -> Self {
         match self {
             C5Error::Compile(mut diagnostics) => {
                 diagnostics.iter_mut().for_each(f);
@@ -87,7 +87,7 @@ impl C5Error {
     /// Put the diagnostics the failed phase reported before this error
     /// ahead of it, so none is lost when the error unwinds past the
     /// sink holding them.
-    pub(crate) fn after(self, mut earlier: Vec<Diagnostic>) -> Self {
+    pub fn after(self, mut earlier: Vec<Diagnostic>) -> Self {
         match self {
             C5Error::Compile(mine) => {
                 earlier.extend(mine);

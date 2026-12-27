@@ -18,6 +18,57 @@ struct Case {
 
 const DIV_BY_ZERO: &str = "division by zero here causes illegal behavior";
 
+#[test]
+fn signed_division_and_remainder_need_a_rule_at_run_time() {
+    for (expr, msg) in [
+        (
+            "_ = a / 2;",
+            "division with `i32` and `comptime_int`: signed integers must use @divTrunc, @divFloor, or @divExact",
+        ),
+        (
+            "_ = a % 2;",
+            "remainder division with `i32` and `comptime_int`: signed integers and floats must use @rem or @mod",
+        ),
+        ("a /= 2;", "division with `i32` and `i32`"),
+        ("a %= 2;", "remainder division with `i32` and `i32`"),
+        ("_ = 2 / a;", "division with `comptime_int` and `i32`"),
+        ("_ = @TypeOf(a % 2);", "remainder division with"),
+    ] {
+        let src = format!("export fn f(x: i32) void {{ var a = x; _ = &a; {expr} }}");
+        let errs = analyze_source(&src).expect_err(&src);
+        assert!(errs[0].message.starts_with(msg), "{src}: {errs:?}");
+    }
+    analyze_source(
+        "export fn f(x: i32) i32 { const a: i32 = -7; const b: i32 = -6; \
+         return @divTrunc(x, 2) + @rem(x, 2) + a / 2 + b % 2; }",
+    )
+    .expect("explicit runtime rules and known operands");
+}
+
+#[test]
+fn an_unsigned_operand_and_a_nonnegative_signed_constant_have_unambiguous_remainder() {
+    analyze_source(
+        "export fn f(x: u8) i32 { const d: i32 = 5; \
+         if (@TypeOf(x % d) != i32) @compileError(\"type\"); \
+         return x % d + d % x; }",
+    )
+    .expect("both orders, including a runtime operand under @TypeOf");
+    for expr in ["x % @as(i32, -5)", "@as(i32, -5) % x", "x / @as(i32, 5)"] {
+        let src = format!("export fn f(x: u8) void {{ _ = {expr}; }}");
+        let errs = analyze_source(&src).expect_err(&src);
+        assert!(errs[0].message.contains("must use @"), "{src}: {errs:?}");
+    }
+    let vector = |first| {
+        format!(
+            "fn f(x: @Vector(2, u8)) void {{ _ = x % @Vector(2, i32){{ {first}, 4 }}; }} \
+             export fn g() void {{ f(.{{3, 4}}); }}"
+        )
+    };
+    analyze_source(&vector(5)).expect("every lane is nonnegative");
+    let errors = analyze_source(&vector(-5)).expect_err("one ambiguous lane");
+    assert!(errors[0].message.contains("must use @rem or @mod"));
+}
+
 /// Analyzes every case as a container-level `comptime` block on its own
 /// line and returns the cases whose outcome differs from the expected one.
 /// Sema keeps the first 32 errors, so a source holds at most 16 cases that
@@ -175,11 +226,10 @@ macro_rules! binary_cases {
                     ("^", Ok(x ^ y)),
                 ];
                 for (op, r) in ops {
-                    // TODO(#3109): `%` on a negative signed operand is an error.
-                    if op == "%" && signed && (x < zero || y < zero) {
-                        continue;
-                    }
                     let want = match r {
+                        Ok(v) if op == "%" && signed && v != zero && (x < zero || y < zero) => {
+                            Err(String::from("remainder division with"))
+                        }
                         Ok(v) => Ok((String::from(ty), format!("{v}"))),
                         Err("div0") => Err(String::from(DIV_BY_ZERO)),
                         Err(_) => Err(overflow.clone()),
@@ -367,12 +417,15 @@ fn comptime_integer_comparisons_casts_and_unary_operators_on_edge_values() {
                     None => Err(format!("type `{b}` cannot represent integer value `{xs}`")),
                 };
                 cases.push(Case { expr: cast, want });
-                if sa == sb && bb <= ba {
+                if bb <= ba {
                     let expr = format!("@as({b}, @truncate(@as({a}, {xs})))");
-                    cases.push(Case {
-                        expr,
-                        want: Ok((String::from(b), wide_bits(x, sb, bb).text())),
-                    });
+                    let want = if sa == sb {
+                        Ok((String::from(b), wide_bits(x, sb, bb).text()))
+                    } else {
+                        let sign = if sb { "signed" } else { "unsigned" };
+                        Err(format!("expected {sign} integer type, found `{a}`"))
+                    };
+                    cases.push(Case { expr, want });
                 }
                 if ba == bb {
                     let expr = format!("@as({b}, @bitCast(@as({a}, {xs})))");
@@ -401,15 +454,16 @@ fn comptime_integer_comparisons_casts_and_unary_operators_on_edge_values() {
                     wide_bits(Wide::U(!v), false, bits),
                 ),
             };
-            if signed {
-                let want = neg.map(|v| (String::from(t), v.text()));
-                let want =
-                    want.ok_or_else(|| format!("overflow of integer type `{t}` with value `"));
-                cases.push(Case {
-                    expr: format!("-@as({t}, {xs})"),
-                    want,
-                });
-            }
+            let want = if signed {
+                neg.map(|v| (String::from(t), v.text()))
+                    .ok_or_else(|| format!("overflow of integer type `{t}` with value `"))
+            } else {
+                Err(format!("negation of type `{t}`"))
+            };
+            cases.push(Case {
+                expr: format!("-@as({t}, {xs})"),
+                want,
+            });
             cases.push(Case {
                 expr: format!("-%@as({t}, {xs})"),
                 want: Ok((String::from(t), wrap.text())),

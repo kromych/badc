@@ -67,7 +67,7 @@ pub fn lex_with_defines_and_undefines(
 }
 
 /// [`lex_with_defines_and_undefines`], with the pragma symbols that name
-/// `target` ([`target_symbols`]) defined before `defines`. The source is
+/// `target` (`target_symbols`) defined before `defines`. The source is
 /// bytes: a string literal holds the bytes between its quotes.
 pub fn lex_for_target(
     source: &(impl AsRef<[u8]> + ?Sized),
@@ -127,7 +127,7 @@ pub fn lex_for_target(
         errors: Vec::new(),
         cond_stack: Vec::new(),
         pragma_env,
-        layout_pragma: None,
+        declaration_pragma: None,
     };
     lexer.run();
     LexOutput {
@@ -174,8 +174,8 @@ struct Lexer<'a> {
     errors: Vec<ParseError>,
     cond_stack: Vec<CondFrame>,
     pragma_env: BTreeMap<String, PragmaVal>,
-    /// Where the open layout pragma, read as tokens, starts.
-    layout_pragma: Option<usize>,
+    /// Where the open declaration pragma, read as tokens, starts.
+    declaration_pragma: Option<usize>,
 }
 
 impl<'a> Lexer<'a> {
@@ -253,9 +253,9 @@ impl<'a> Lexer<'a> {
                     self.pos += 1;
                     self.push(TokenKind::Minus, start);
                 }
-                b'*' if self.layout_pragma.is_some() && self.peek(1) == Some(b'>') => {
+                b'*' if self.declaration_pragma.is_some() && self.peek(1) == Some(b'>') => {
                     self.pos += 2;
-                    self.layout_pragma = None;
+                    self.declaration_pragma = None;
                     self.push(TokenKind::PragmaEnd, start);
                 }
                 b'*' => {
@@ -405,7 +405,7 @@ impl<'a> Lexer<'a> {
                 "unterminated conditional pragma '<* IF ... *>'",
             );
         }
-        if let Some(start) = self.layout_pragma {
+        if let Some(start) = self.declaration_pragma {
             let span = Span::new(start as u32, self.bytes.len() as u32);
             self.push_error(ErrorKind::Lex, span, "unterminated pragma");
         }
@@ -604,46 +604,31 @@ impl<'a> Lexer<'a> {
                     );
                 }
             }
-        } else if self.pos > start + 1 && self.bytes[self.pos - 1] == b'B' {
+        } else if self.bytes[self.pos - 1] == b'B'
+            || (self.dialect.gm2() && self.bytes[self.pos - 1] == b'A')
+        {
+            // A and B can also be digits of a hexadecimal literal, so H takes
+            // precedence over either base suffix.
+            let (radix, base, name) = if self.bytes[self.pos - 1] == b'A' {
+                (IntRadix::Binary, 2, "binary")
+            } else {
+                (IntRadix::Octal, 8, "octal")
+            };
             let digits = self.text(start, self.pos - 1);
-            if !digits.bytes().all(|b| matches!(b, b'0'..=b'7')) {
+            let value = u128::from_str_radix(digits, base).unwrap_or_else(|err| {
+                let msg = if *err.kind() == core::num::IntErrorKind::InvalidDigit {
+                    format!("invalid digit in {name} integer literal")
+                } else {
+                    format!("{name} integer literal out of range")
+                };
                 self.push_error(
                     ErrorKind::Lex,
                     Span::new(start as u32, self.pos as u32),
-                    "invalid digit in octal integer literal",
+                    msg,
                 );
-                self.push(
-                    TokenKind::IntLit {
-                        value: 0,
-                        radix: IntRadix::Octal,
-                    },
-                    start,
-                );
-            } else {
-                match u128::from_str_radix(digits, 8) {
-                    Ok(value) => self.push(
-                        TokenKind::IntLit {
-                            value,
-                            radix: IntRadix::Octal,
-                        },
-                        start,
-                    ),
-                    Err(_) => {
-                        self.push_error(
-                            ErrorKind::Lex,
-                            Span::new(start as u32, self.pos as u32),
-                            "octal integer literal out of range",
-                        );
-                        self.push(
-                            TokenKind::IntLit {
-                                value: 0,
-                                radix: IntRadix::Octal,
-                            },
-                            start,
-                        );
-                    }
-                }
-            }
+                0
+            });
+            self.push(TokenKind::IntLit { value, radix }, start);
         } else if self.pos > start + 1 && self.bytes[self.pos - 1] == b'C' {
             let digits = self.text(start, self.pos - 1);
             if !digits.bytes().all(|b| matches!(b, b'0'..=b'7')) {
@@ -772,10 +757,10 @@ impl<'a> Lexer<'a> {
         self.pos += 2;
         let body_start = self.pos;
         if self.is_active()
-            && self.layout_pragma.is_none()
-            && lists_byte_alignment(&self.bytes[body_start..])
+            && self.declaration_pragma.is_none()
+            && lists_decl_attribute(&self.bytes[body_start..], self.dialect)
         {
-            self.layout_pragma = Some(start);
+            self.declaration_pragma = Some(start);
             self.push(TokenKind::PragmaOpen, start);
             return;
         }
@@ -992,9 +977,8 @@ enum Directive {
     Other,
 }
 
-/// Whether the pragma body that `rest` starts lists gm2's `bytealignment`
-/// as an item of its comma list.
-fn lists_byte_alignment(rest: &[u8]) -> bool {
+/// A declaration attribute needs its position in the token stream.
+fn lists_decl_attribute(rest: &[u8], dialect: Dialect) -> bool {
     let Some(end) = rest.windows(2).position(|w| w == b"*>") else {
         return false;
     };
@@ -1007,7 +991,10 @@ fn lists_byte_alignment(rest: &[u8]) -> bool {
             let word = body[i..]
                 .iter()
                 .take_while(|c| c.is_ascii_alphanumeric() || **c == b'_');
-            if body[i..i + word.count()] == *b"bytealignment" {
+            let name = &body[i..i + word.count()];
+            if name == b"bytealignment"
+                || (dialect.gm2() && matches!(name, b"noreturn" | b"unused"))
+            {
                 return true;
             }
         }

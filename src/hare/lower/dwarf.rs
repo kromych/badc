@@ -138,12 +138,14 @@ impl HareDwarfBuilder {
     }
 
     /// The typedefs naming the unit's types a tag does not name: aliases of
-    /// non-aggregate types, and primitives C spells otherwise.
+    /// non-aggregate types, primitives C spells otherwise, and function
+    /// pointer results whose signatures the return tag alone cannot carry.
     pub(crate) fn typedefs_to_declare(
         &self,
         types: &TypeStore,
     ) -> Vec<(TypeId, String, ObjectType)> {
         let mut out = Vec::new();
+        let mut callbacks = BTreeSet::new();
         for idx in 0..types.len() {
             let tid = TypeId(idx as u32);
             let name = match &types.get(tid).kind {
@@ -153,6 +155,17 @@ impl HareDwarfBuilder {
                     ..
                 } if !self.type_to_struct_id.contains_key(&tid) => ident.unparse(),
                 TyKind::Prim(p) if prim_spelled_by_typedef(*p) => String::from(p.as_str()),
+                TyKind::Func(sig)
+                    if matches!(types.get(sig.result).kind, TyKind::Pointer { .. }) =>
+                {
+                    if callbacks.insert(sig.result) {
+                        let ty = self.object_type_without_typedef(types, sig.result);
+                        if ty.fn_ptr_indirection > 0 {
+                            out.push((sig.result, spell(types, sig.result, 0), ty));
+                        }
+                    }
+                    continue;
+                }
                 _ => continue,
             };
             let target = match types.get(tid).kind {
@@ -181,6 +194,26 @@ impl HareDwarfBuilder {
     pub(crate) fn object_type(&self, types: &TypeStore, tid: TypeId) -> (ObjectType, Option<u32>) {
         let ty = ObjectType::of(&Shapes { types, b: self }, tid);
         (ty, self.spelling_typedef(types, tid))
+    }
+
+    /// A function symbol has just one result tag. For a by-value array,
+    /// use the shared array descriptor so the dimensions survive as well.
+    pub(crate) fn return_type(&mut self, types: &TypeStore, tid: TypeId) -> (i64, Option<u32>) {
+        if matches!(types.get(types.dealias(tid)).kind, TyKind::Array { .. }) {
+            let mut array = StructDef::empty(
+                spell(types, tid, 0),
+                types.size_of(tid) as usize,
+                types.align_of(tid).clamp(1, 8) as usize,
+                false,
+            );
+            array.is_array = true;
+            array.fields.push(self.field(types, String::new(), 0, tid));
+            let tag = struct_ty_for(self.structs.len());
+            self.structs.push(array);
+            return (tag, None);
+        }
+        let (ty, typedef) = self.object_type(types, tid);
+        (ty.tag, typedef)
     }
 
     /// The typedef naming the type below the array and pointer

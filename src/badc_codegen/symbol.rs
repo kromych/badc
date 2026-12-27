@@ -33,7 +33,7 @@ pub struct DeclSpelling {
 /// whose declarations change how the parser reads them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(i64)]
-pub(crate) enum SymbolClass {
+pub enum SymbolClass {
     Num = 128,
     Fun,
     Sys,
@@ -43,7 +43,7 @@ pub(crate) enum SymbolClass {
 }
 
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Symbol {
+pub struct Symbol {
     pub name: String,
     pub token: i64,
     pub class: i64,
@@ -197,7 +197,7 @@ pub(crate) struct Symbol {
 
     /// The `-fsanitize=function` hash of a defined function's type, which
     /// its entry carries ([`crate::badc_codegen::ir::FunctionSsa::type_hash`]).
-    pub function_type_hash: Option<u32>,
+    pub function_type_hash: Option<crate::badc_codegen::op::FunctionTypeHash>,
 
     /// `nonnull` on any declaration of the function or a parameter:
     /// `(parameter number, (file, line, column))`, 0 for every pointer
@@ -217,6 +217,9 @@ pub(crate) struct Symbol {
     /// `__attribute__((no_stack_protector))` seen on any declaration of
     /// the name: `-fstack-protector*` gives the body no canary.
     pub no_stack_protector: bool,
+
+    /// A declaration opts the function out of shadow-call-stack.
+    pub no_shadow_call_stack: bool,
 
     /// `__attribute__((noinline))` seen on any declaration of the name.
     /// Sticky like `is_constructor`: the attribute binds to the
@@ -605,39 +608,39 @@ macro_rules! scoped_binding {
         /// A declaration in an inner scope saves the enclosing binding here
         /// and the scope's exit restores it (C99 6.2.1p4).
         #[derive(Clone, Debug, Default)]
-        pub(crate) struct ScopedBinding {
+        pub struct ScopedBinding {
             $(pub $field: $ty,)*
             pub binding: BindingInfo,
         }
 
         impl ScopedBinding {
             /// The binding `s` holds, its [`BindingInfo`] moved out.
-            pub(crate) fn take(s: &mut Symbol) -> Self {
+            pub fn take(s: &mut Symbol) -> Self {
                 let binding = core::mem::take(&mut s.binding);
                 Self { $($field: s.$field.clone(),)* binding }
             }
 
             /// A copy of the binding `s` holds.
-            pub(crate) fn of(s: &Symbol) -> Self {
+            pub fn of(s: &Symbol) -> Self {
                 Self { $($field: s.$field.clone(),)* binding: s.binding.clone() }
             }
 
             /// Make `self` the binding `s` holds; returns the uses of the
             /// one it replaces.
-            pub(crate) fn install(self, s: &mut Symbol) -> BindingInfo {
+            pub fn install(self, s: &mut Symbol) -> BindingInfo {
                 $(s.$field = self.$field;)*
                 core::mem::replace(&mut s.binding, self.binding)
             }
 
             /// Exchange `self` with the binding `s` holds.
-            pub(crate) fn exchange(&mut self, s: &mut Symbol) {
+            pub fn exchange(&mut self, s: &mut Symbol) {
                 $(core::mem::swap(&mut self.$field, &mut s.$field);)*
                 core::mem::swap(&mut self.binding, &mut s.binding);
             }
 
             /// Whether `s` holds this binding, its uses aside.
             #[cfg(debug_assertions)]
-            pub(crate) fn held_by(&self, s: &Symbol) -> bool {
+            pub fn held_by(&self, s: &Symbol) -> bool {
                 true $(&& self.$field == s.$field)*
             }
         }
@@ -682,7 +685,7 @@ scoped_binding! {
 
 /// Why a use is diagnosed: `deprecated` warns, unavailable is an error.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Disuse {
+pub struct Disuse {
     pub unavailable: bool,
     pub message: alloc::boxed::Box<str>,
 }
@@ -690,7 +693,7 @@ pub(crate) struct Disuse {
 /// One binding of a name: its declaration site and its uses. Each binding
 /// starts with a fresh one and gives it up at its scope's exit.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct BindingInfo {
+pub struct BindingInfo {
     /// `deprecated` or unavailable on the target.
     pub deprecated: Option<Disuse>,
 
@@ -789,28 +792,28 @@ pub(crate) struct BindingInfo {
 }
 
 impl BindingInfo {
-    pub(crate) fn absorb_uses(&mut self, inner: &BindingInfo) {
+    pub fn absorb_uses(&mut self, inner: &BindingInfo) {
         self.was_referenced |= inner.was_referenced;
         self.was_read |= inner.was_read;
         self.was_written |= inner.was_written;
         self.address_escaped |= inner.address_escaped;
     }
 
-    pub(crate) fn decl_site(&self) -> crate::badc_codegen::diag::Site {
+    pub fn decl_site(&self) -> crate::badc_codegen::diag::Site {
         crate::badc_codegen::diag::Site {
             line: self.decl_line,
             offset: self.decl_offset,
         }
     }
 
-    pub(crate) fn set_decl_site(&mut self, at: crate::badc_codegen::diag::Site) {
+    pub fn set_decl_site(&mut self, at: crate::badc_codegen::diag::Site) {
         (self.decl_line, self.decl_offset) = (at.line, at.offset);
     }
 }
 
 /// A function type's parameter information (C99 6.7.5.3p14).
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct FnParams {
+pub struct FnParams {
     /// Parameter types, empty when the type declares none.
     pub types: Vec<i64>,
     pub variadic: bool,
@@ -828,7 +831,7 @@ pub(crate) struct FnParams {
 
 impl FnParams {
     /// The function type parameter `pos` leads to and its depth.
-    pub(crate) fn fn_type(&self, pos: usize) -> Option<(&FnType, i64)> {
+    pub fn fn_type(&self, pos: usize) -> Option<(&FnType, i64)> {
         let (_, f, depth) = self.fn_types.iter().find(|(p, ..)| *p == pos)?;
         Some((f, *depth))
     }
@@ -838,7 +841,7 @@ impl FnParams {
 /// out: what a call converts its arguments to (C99 6.5.2.2p7) and passes
 /// them by, and the function type a returned pointer points to.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct FnType {
+pub struct FnType {
     pub params: FnParams,
     pub conv: crate::badc_codegen::target::CallConv,
     /// An attribute named `conv`; a declaration of a type naming none takes
@@ -854,7 +857,7 @@ pub(crate) struct FnType {
 
 impl FnType {
     /// The convention an attribute named for this type, if one did.
-    pub(crate) fn named_conv(&self) -> Option<crate::badc_codegen::target::CallConv> {
+    pub fn named_conv(&self) -> Option<crate::badc_codegen::target::CallConv> {
         self.conv_named.then_some(self.conv)
     }
 }
@@ -956,7 +959,7 @@ pub fn inline_definition(sym: &Symbol, model: InlineModel) -> bool {
 }
 
 impl Symbol {
-    pub(crate) fn named(name: String) -> Self {
+    pub fn named(name: String) -> Self {
         Self {
             name,
             ..Self::default()
@@ -965,25 +968,25 @@ impl Symbol {
 
     /// The declared parameter types of the function type this symbol names
     /// or points to.
-    pub(crate) fn params(&self) -> &[i64] {
+    pub fn params(&self) -> &[i64] {
         &self.fn_type.params.types
     }
 
-    pub(crate) fn is_variadic(&self) -> bool {
+    pub fn is_variadic(&self) -> bool {
         self.fn_type.params.variadic
     }
 
-    pub(crate) fn prototyped(&self) -> bool {
+    pub fn prototyped(&self) -> bool {
         self.fn_type.params.prototyped
     }
 
     /// The parameter information of the function type this symbol names or
     /// points to.
-    pub(crate) fn fn_params(&self) -> FnParams {
+    pub fn fn_params(&self) -> FnParams {
         self.fn_type.params.clone()
     }
 
-    pub(crate) fn set_fn_params(&mut self, p: FnParams) {
+    pub fn set_fn_params(&mut self, p: FnParams) {
         self.fn_type.params = p;
     }
 
@@ -996,7 +999,7 @@ impl Symbol {
 
     /// The element count the debug info records, in `array_size`'s encoding:
     /// a zero-length array (GNU) counts as one of unknown length.
-    pub(crate) fn debug_array_size(&self) -> i64 {
+    pub fn debug_array_size(&self) -> i64 {
         if self.is_zero_len_array {
             -1
         } else {
@@ -1007,7 +1010,7 @@ impl Symbol {
     /// Whether a call may return more than once into the caller's frame:
     /// the function is declared `returns_twice`, or its C name or `asm`
     /// label is one `returns_twice_fn_name` lists.
-    pub(crate) fn is_returns_twice_callee(&self) -> bool {
+    pub fn is_returns_twice_callee(&self) -> bool {
         self.is_returns_twice
             || crate::badc_codegen::ir::returns_twice_fn_name(&self.name)
             || self
@@ -1124,6 +1127,7 @@ impl crate::badc_codegen::layout::DataOffsets for Symbol {
             code_align: _,
             no_instrument_function: _,
             no_stack_protector: _,
+            no_shadow_call_stack: _,
             is_noinline: _,
             is_constructor: _,
             is_destructor: _,

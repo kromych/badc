@@ -180,6 +180,10 @@ pub struct ModuleInterface {
 /// Complete semantic analysis state shared across all program units.
 pub(crate) struct SemaCtx {
     pub opts: SemaOptions,
+    /// A VOLATILE declaration can affect other procedures through host
+    /// association, COMMON and EQUIVALENCE. Until HIR tracks the individual
+    /// objects, require the whole compilation to be free of such declarations.
+    movable_slots: bool,
     pub types: TypeTable,
     pub commons: Vec<HirCommonBlock>,
     pub common_map: BTreeMap<String, CommonId>,
@@ -204,6 +208,8 @@ impl SemaCtx {
     fn new(opts: SemaOptions) -> Self {
         let target = opts.target;
         let mut ctx = Self {
+            // Imported module variables have no volatility metadata.
+            movable_slots: opts.external_modules.iter().all(|m| m.vars.is_empty()),
             opts,
             types: TypeTable::for_target(target),
             commons: Vec::new(),
@@ -226,6 +232,25 @@ impl SemaCtx {
             ctx.import_external_module(m);
         }
         ctx
+    }
+
+    fn check_frame_decls(&mut self, decls: &[DeclStmt]) {
+        for decl in decls {
+            match decl {
+                DeclStmt::TypeDecl { attrs, .. } | DeclStmt::Procedure { attrs, .. }
+                    if attrs.iter().any(|a| matches!(a, AttrSpec::Volatile)) =>
+                {
+                    self.movable_slots = false;
+                }
+                DeclStmt::TypeDef(d) => self.check_frame_decls(&d.components),
+                DeclStmt::Interface(i) => {
+                    for p in &i.bodies {
+                        self.check_frame_decls(&p.decls);
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
     pub fn const_env<'a>(
@@ -552,6 +577,20 @@ pub fn analyze_units(
     units: &[SourceUnit],
     opts: SemaOptions,
 ) -> Result<(HirProgram, Vec<ModuleInterface>), Vec<FortranError>> {
+    let analysis = analyze_for_lowering(units, opts)?;
+    Ok((analysis.hir, analysis.modules))
+}
+
+pub(super) struct Analysis {
+    pub hir: HirProgram,
+    pub modules: Vec<ModuleInterface>,
+    pub movable_slots: bool,
+}
+
+pub(super) fn analyze_for_lowering(
+    units: &[SourceUnit],
+    opts: SemaOptions,
+) -> Result<Analysis, Vec<FortranError>> {
     let mut ctx = SemaCtx::new(opts);
 
     // Collect references to all modules, external subprograms, block data, and main programs.
@@ -563,9 +602,15 @@ pub fn analyze_units(
     for (u_idx, su) in units.iter().enumerate() {
         for pu in &su.file.units {
             match pu {
-                ProgramUnit::Module(m) => mod_list.push((u_idx, su.external_only, m)),
+                ProgramUnit::Module(m) => {
+                    ctx.check_frame_decls(&m.decls);
+                    mod_list.push((u_idx, su.external_only, m));
+                }
                 ProgramUnit::Subprogram(s) => ext_subs.push((u_idx, su.external_only, s)),
-                ProgramUnit::BlockData(b) => block_datas.push((u_idx, su.external_only, b)),
+                ProgramUnit::BlockData(b) => {
+                    ctx.check_frame_decls(&b.decls);
+                    block_datas.push((u_idx, su.external_only, b));
+                }
                 ProgramUnit::MainProgram(p) => mains.push((u_idx, su.external_only, p)),
             }
         }
@@ -797,7 +842,11 @@ pub fn analyze_units(
         extern_procs: ctx.extern_procs,
         main_proc: ctx.main_proc,
     };
-    Ok((prog, emitted))
+    Ok(Analysis {
+        hir: prog,
+        modules: emitted,
+        movable_slots: ctx.movable_slots,
+    })
 }
 
 fn module_scope_key(m: &ModuleUnit) -> String {

@@ -13,8 +13,7 @@ pub(crate) enum BranchPadding {
     All,
 }
 
-/// Compiler-side speculative-execution mitigations, selected by the
-/// gcc `-m` hardening flags and off in every field by default: with no
+/// Native code hardening, off in every field by default: with no
 /// flag present the emitted code is byte-identical to an unhardened
 /// build. Fields name the construct the backend changes rather than the
 /// flag, so one field serves several spellings.
@@ -51,6 +50,14 @@ pub struct Hardening {
     /// on Windows, where unwind code `pac_sign_lr` names that key and MSVC
     /// signs with it; key A elsewhere.
     pub pac_b_key: bool,
+    /// `-fsanitize=shadow-call-stack`: on Linux AArch64 keep a second
+    /// copy of a spilled return address on a per-thread stack. The runtime
+    /// must initialize x18 to its next free slot and reserve x18 throughout.
+    pub shadow_call_stack: bool,
+    /// `-fzero-call-used-regs=used-gpr`: clear used volatile integer
+    /// registers before a normal return. ABI result registers and
+    /// registers reserved by `-ffixed-` are excluded.
+    pub zero_call_used_gprs: bool,
     /// `-fcf-protection=branch`: x86_64 indirect-branch tracking. An
     /// `endbr64` opens every function and every indirect-branch target,
     /// which is the only instruction CET permits an indirect transfer to
@@ -75,6 +82,8 @@ impl Hardening {
         pac_ret: false,
         pac_ret_leaf: false,
         pac_b_key: false,
+        shadow_call_stack: false,
+        zero_call_used_gprs: false,
         cf_protection_branch: false,
         guard_cf: false,
     };
@@ -95,7 +104,7 @@ pub enum IndirectBranch {
 }
 
 /// `-fstack-protector*`: which functions get a stack canary. The per-
-/// function decision reads [`crate::badc_codegen::ir::SspFacts`], which the front
+/// function decision reads `crate::badc_codegen::ir::SspFacts`, which the front
 /// end records from the declared automatic objects.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum StackProtector {
@@ -419,7 +428,7 @@ pub fn fixed_register(target: Target, name: &str) -> Result<FixedReg, String> {
 
 /// The `(gpr, fpr)` masks a clobber names, `None` where gcc and clang both refuse it or badc
 /// never took a one-sided name; digits name gcc's register (base 10) and clang's (C literal).
-pub(crate) fn clobber_registers(target: Target, name: &str) -> Option<(u32, u32)> {
+pub fn clobber_registers(target: Target, name: &str) -> Option<(u32, u32)> {
     if target.is_wasm() {
         return None;
     }
@@ -473,7 +482,7 @@ pub(crate) const CANARY_REGION_BYTES: u32 = 16;
 
 /// User-controllable knobs for the native lowering pass; the platform
 /// ABI comes from the [`Target`]. Threaded through
-/// [`crate::emit_native_with_options`] and [`crate::jit_run_with_options`];
+/// `badc::emit_native_with_options` and `badc::jit_run_with_options`;
 /// the zero-arg public functions (`emit_native`, ...) construct
 /// `NativeOptions::default()` and delegate.
 #[derive(Debug, Clone)]
@@ -531,9 +540,7 @@ pub struct NativeOptions {
     /// The level each diagnostic the lowering reports resolves to, as
     /// the `-W` family left it. A lowering reports through a sink built
     /// from this and hands the results to its caller; a row this raised
-    /// to an error fails the lowering. See [`emit_native_reporting`].
-    ///
-    /// [`emit_native_reporting`]: crate::emit_native_reporting
+    /// to an error fails the lowering. See `badc::emit_native_reporting`.
     pub diag: crate::badc_codegen::diag::Config,
     /// Segregate wholly-zero data objects into a no-file-backing
     /// `.bss` region instead of packing them into the file image.
@@ -546,7 +553,7 @@ pub struct NativeOptions {
     pub zero_init_in_bss: bool,
     /// Keep compiler-generated code off the floating-point / SIMD
     /// register file (`-mno-sse` on x86_64, `-mgeneral-regs-only` on
-    /// aarch64). See [`Abi::no_fp_regs`], which this sets.
+    /// aarch64). See `Abi::no_fp_regs`, which this sets.
     pub no_fp_regs: bool,
     /// The x86 extensions `-m<ext>` and `-march=` select; under AVX the
     /// 32-byte vectors are values in ymm registers.
@@ -570,8 +577,8 @@ pub struct NativeOptions {
     /// and return marshalling) then cap their transfer width at the
     /// alignment the operand types guarantee instead of using 8-byte
     /// units, and a register-passed eightbyte or HFA member composes
-    /// from accesses of that width. See [`access_chunk`] and
-    /// [`access_pieces`].
+    /// from accesses of that width. See `access_chunk` and
+    /// `access_pieces`.
     pub strict_align: bool,
     /// Whether a switch may dispatch through a jump table
     /// (`-fno-jump-tables` clears it). Cleared, a dense switch lowers
@@ -650,7 +657,7 @@ pub struct NativeOptions {
     /// it chooses the `-c` object's relocation shapes; final images are
     /// unaffected.
     pub code_model: CodeModel,
-    /// Speculative-execution mitigations (the `-m` hardening flags).
+    /// Native code hardening, including return-address protection.
     /// Default is every field off; see [`Hardening`].
     pub hardening: Hardening,
     /// Stack-canary configuration (`-fstack-protector*` /
@@ -676,7 +683,7 @@ pub struct NativeOptions {
     /// (`-fmin-function-alignment=N` / `-falign-functions=N`). 1 is the
     /// default and pads nothing, which is what a function packed against
     /// its predecessor gets. A larger value fills the gap with the
-    /// target's NOP encoding and raises [`Build::text_align`] to match,
+    /// target's NOP encoding and raises `Build::text_align` to match,
     /// so the alignment holds absolutely once the section is placed.
     /// A symbol's `st_size`
     /// covers its code only; the fill belongs to no function.
@@ -684,7 +691,7 @@ pub struct NativeOptions {
     /// x86-64 `-m[no-]branches-within-32B-boundaries`: function entries on
     /// 32 bytes, and no jump or fused compare-and-jump crossing or ending on
     /// a 32-byte boundary, everywhere or nowhere; unset, those of the blocks
-    /// that run repeatedly under `-O` ([`Self::branch_padding`]).
+    /// that run repeatedly under `-O` (`Self::branch_padding`).
     pub branches_within_32b: Option<bool>,
     /// Leave the program, the lowering and dead bodies unfreed to the process exit.
     pub freed_by_exit: bool,
@@ -743,7 +750,7 @@ impl Profiling {
 }
 
 /// A function's `-fpatchable-function-entry` NOP area: the index into
-/// [`Build::func_ent_pcs`] and the area's first byte in [`Build::text`].
+/// `Build::func_ent_pcs` and the area's first byte in `Build::text`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EntryArea {
     pub func: usize,

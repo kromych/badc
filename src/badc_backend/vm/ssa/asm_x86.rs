@@ -5,6 +5,77 @@ use super::{
     store_to_memory,
 };
 
+/// Ask the native encoder to check the operand forms before the register
+/// model indexes any of them or writes to the guest's memory.
+fn validate_instructions(
+    insns: &[crate::badc_codegen::x86_64::asm::AsmInsn],
+    block: &crate::badc_codegen::ir::AsmBlock,
+    regs: &[Option<u8>],
+    constant: impl Fn(usize) -> Option<i64>,
+) -> Result<(), alloc::string::String> {
+    use crate::badc_codegen::ir::{AsmConstraint, AsmRegSize};
+    use crate::badc_codegen::x86_64::asm::{self, AsmOpnd, Concrete, Mnemonic};
+    use crate::badc_codegen::x86_64::{emit::asm_mem_size, table::Mode};
+
+    let mut operands = alloc::vec::Vec::new();
+    let mut bytes = alloc::vec::Vec::new();
+    for insn in insns {
+        if matches!(
+            insn.mnemonic,
+            Mnemonic::RawBytes | Mnemonic::Data(_) | Mnemonic::Skip
+        ) {
+            continue;
+        }
+        operands.clear();
+        for op in &insn.operands {
+            operands.push(match *op {
+                AsmOpnd::Reg { reg, size } => Concrete::Reg { reg, size },
+                AsmOpnd::HighReg(r) => Concrete::HighReg(r),
+                AsmOpnd::HighRef(i) => asm::resolve_high_ref(i, &block.operands, regs)?,
+                AsmOpnd::Imm(v) => Concrete::Imm(v),
+                AsmOpnd::RefConst { idx, .. } => Concrete::Imm(
+                    constant(idx as usize)
+                        .ok_or_else(|| format!("inline asm: non-constant operand `%{idx}`"))?,
+                ),
+                AsmOpnd::Ref { idx, size } => {
+                    let i = idx as usize;
+                    let op = &block.operands[i];
+                    let width = AsmRegSize::from_width(op.width);
+                    match regs[i] {
+                        Some(base) if op.constraint == AsmConstraint::Mem => Concrete::Mem {
+                            base,
+                            index: None,
+                            scale: 1,
+                            disp: 0,
+                            size: asm_mem_size(size, insn, &block.operands, regs).unwrap_or(width),
+                        },
+                        Some(reg) => Concrete::Reg {
+                            reg,
+                            size: size.unwrap_or(width),
+                        },
+                        None => Concrete::Imm(
+                            constant(i).ok_or("inline asm: non-constant immediate operand")?,
+                        ),
+                    }
+                }
+                _ => return Err("inline asm: unsupported operand under --interp".into()),
+            });
+        }
+        bytes.clear();
+        asm::encode(
+            &mut bytes,
+            asm::addr_size(insn, Mode::Bits64),
+            insn.mnemonic,
+            insn.suffix,
+            &operands,
+        )?;
+        if let Some(rex) = insn.rex {
+            asm::splice_rex(&mut bytes, 0, rex)?;
+        }
+    }
+    Ok(())
+}
+
 /// Evaluate a GNU C extended-asm statement (`Inst::InlineAsm`) in the
 /// interpreter. The template is parsed into instructions and executed
 /// against a 16-entry model register file seeded from the operand
@@ -24,6 +95,13 @@ pub(super) fn run_inline_asm(
     use crate::badc_codegen::ir::AsmRegSize;
     use crate::badc_codegen::x86_64::asm::{AsmOpnd, Mnemonic, parse_template};
 
+    // Rejections from the shared parser and encoder are compiler
+    // diagnostics. Valid forms the VM cannot model remain runtime errors.
+    let invalid = |reason| {
+        use crate::badc_codegen::ssa::emit_common::{Unsupported, unsupported_error};
+        unsupported_error(&Unsupported::new(reason), "x86_64", &frame.func.name, None)
+    };
+
     // `%zN` prints operand N's size suffix into its mnemonic, as the
     // native lowering resolves it before parsing.
     let text = core::str::from_utf8(&asm.template).map_err(|_| {
@@ -34,9 +112,8 @@ pub(super) fn run_inline_asm(
             .get(idx as usize)
             .and_then(|op| crate::badc_codegen::x86_64::asm::att_size_suffix(op.width))
     })
-    .map_err(C5Error::Runtime)?;
-    let insns =
-        parse_template(sized.as_deref().unwrap_or(text).as_bytes()).map_err(C5Error::Runtime)?;
+    .map_err(invalid)?;
+    let insns = parse_template(sized.as_deref().unwrap_or(text).as_bytes()).map_err(invalid)?;
     // A cache line write-back or prefetch leaves the interpreter's memory as
     // it is, whatever its operand.
     let insns: alloc::vec::Vec<_> = (insns.into_iter())
@@ -84,20 +161,21 @@ pub(super) fn run_inline_asm(
         )));
     }
     crate::badc_codegen::x86_64::asm::check_operand_refs(&insns, asm.operands.len())
-        .map_err(C5Error::Runtime)?;
+        .map_err(invalid)?;
+    let constant = |i: usize| {
+        args.get(i)
+            .and_then(|&a| crate::badc_codegen::asm::asm_operand_const(frame.func, a))
+    };
     let op_reg = crate::badc_codegen::x86_64::asm::assign_operand_regs(
         &asm.operands,
         asm.clobber_regs,
         asm.clobber_fp_regs,
-        &|i| {
-            args.get(i)
-                .and_then(|&a| crate::badc_codegen::asm::asm_operand_const(frame.func, a))
-        },
+        &constant,
         // The register model holds every memory operand's address.
         &|_| false,
-        crate::badc_codegen::target::Target::host(),
+        mem.target,
     )
-    .map_err(C5Error::Runtime)?;
+    .map_err(invalid)?;
     // The interpreter models only the 16 GPRs; an `x` (xmm) operand carries a
     // 128-bit SSE value that has no modeled slot. Such asm also uses SSE
     // instructions, refused below -- reject the operand up front with a clear
@@ -123,6 +201,7 @@ pub(super) fn run_inline_asm(
             "inline asm: `=@cc` flag outputs are not supported under --interp",
         )));
     }
+    validate_instructions(&insns, asm, &op_reg, constant).map_err(invalid)?;
     // Model register file; operand `%N` reads / writes its assigned slot. A
     // memory operand's slot holds the object's value, read before the
     // template runs and, for an output, stored after it, when the template

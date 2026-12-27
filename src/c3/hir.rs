@@ -104,6 +104,7 @@ pub struct TypedGlobal {
     pub id: GlobalId,
     pub name: String,
     pub link_name: String,
+    pub section: Option<String>,
     pub ty: TypeId,
     pub is_const: bool,
     pub is_tlocal: bool,
@@ -112,6 +113,7 @@ pub struct TypedGlobal {
     pub is_external_linkage: bool,
     /// `@nostrip`: kept in its unit's object when nothing references it.
     pub is_nostrip: bool,
+    pub is_weak: bool,
     pub is_stdlib: bool,
     /// The name as C3 qualifies it, `module::name`; a static local's is its
     /// identifier.
@@ -175,6 +177,8 @@ pub struct LocalInfo {
     pub ty: TypeId,
     pub is_param: bool,
     pub is_runtime_binding: bool,
+    /// The result temporary of a call made optional by one of its arguments.
+    pub is_lifted_call_result: bool,
     /// Source offset of the statement declaring the local.
     pub decl: u32,
     /// Source offset where the local's scope ends, 0 for the end of the
@@ -193,6 +197,7 @@ pub struct TypedFn {
     pub is_exported: bool,
     pub is_external_linkage: bool,
     pub is_nostrip: bool,
+    pub is_weak: bool,
     pub is_stdlib: bool,
     pub is_noreturn: bool,
     pub is_test: bool,
@@ -262,7 +267,7 @@ pub enum TypedStmtKind {
     },
     Assert {
         cond: TypedExpr,
-        msg: String,
+        msg: Vec<u8>,
     },
     InlineAsm {
         template: Vec<u8>,
@@ -547,4 +552,226 @@ pub enum TypedExprKind {
         stmts: Vec<TypedStmt>,
         value: Option<Box<TypedExpr>>,
     },
+}
+
+impl TypedExprKind {
+    /// Description for folding and lowering diagnostics.
+    pub(crate) fn description(&self) -> &'static str {
+        use TypedExprKind as K;
+        match self {
+            K::Local(..) => "a run-time variable",
+            K::Global(..) => "a global variable",
+            K::FnRef(..) | K::ExternFnRef(..) => "a function",
+            K::Deref(..) => "a dereference",
+            K::AddrOf(..) => "an address",
+            K::Field { .. } => "a member",
+            K::Index { .. } | K::VectorSwizzle { .. } => "an element",
+            K::SliceMake { .. } | K::SlicePtr(..) | K::SliceLen(..) => "a slice",
+            K::AnyMake { .. } | K::AnyPtr(..) | K::AnyTypeid(..) => "an `any` value",
+            K::Bitcast(..) => "a bitcast",
+            K::Assign { .. } | K::IncDec { .. } | K::VectorSwizzleAssign { .. } => "an assignment",
+            K::Call { .. } | K::InterfaceCall { .. } => "a function call",
+            K::Builtin { .. } => "a builtin call",
+            K::StructLit { .. } => "a struct literal",
+            K::ArrayLit(..) => "an array literal",
+            K::VectorSplat(..) => "a vector splat",
+            K::CStringLit(..) => "a C string literal",
+            K::OptionalOk(..)
+            | K::OptionalErr(..)
+            | K::OptionalVal(..)
+            | K::OptionalFault(..)
+            | K::Rethrow(..)
+            | K::ForceUnwrap(..)
+            | K::OptionalOr { .. }
+            | K::TryBind { .. }
+            | K::CatchBind { .. } => "an optional",
+            K::BlockExpr { .. } => "a macro body",
+            _ => "an operation",
+        }
+    }
+}
+
+impl TypedExpr {
+    /// Move a substituted expression into the using function's source file.
+    /// An expansion can contain nested blocks even in an index, initializer
+    /// or call argument. All their statements become debug line rows.
+    pub(crate) fn set_use_span(&mut self, at: Span) {
+        use TypedExprKind as E;
+        self.span = at;
+        match &mut self.kind {
+            E::Const(_)
+            | E::StringLit(_)
+            | E::CStringLit(_)
+            | E::BytesLit(_)
+            | E::Local(_)
+            | E::Global(_)
+            | E::FnRef(_)
+            | E::ExternFnRef(_) => {}
+            E::Deref(e)
+            | E::AddrOf(e)
+            | E::Field { base: e, .. }
+            | E::SlicePtr(e)
+            | E::SliceLen(e)
+            | E::AnyPtr(e)
+            | E::AnyTypeid(e)
+            | E::Unary { expr: e, .. }
+            | E::Cast { expr: e, .. }
+            | E::Bitcast(e)
+            | E::IncDec { target: e, .. }
+            | E::VectorSplat(e)
+            | E::VectorSwizzle { base: e, .. }
+            | E::OptionalOk(e)
+            | E::OptionalErr(e)
+            | E::OptionalVal(e)
+            | E::OptionalFault(e)
+            | E::Rethrow(e)
+            | E::ForceUnwrap(e)
+            | E::TryBind { expr: e, .. }
+            | E::CatchBind { expr: e, .. }
+            | E::EnumAssoc { expr: e, .. } => e.set_use_span(at),
+            E::Index {
+                base: lhs,
+                index: rhs,
+                ..
+            }
+            | E::SliceMake { ptr: lhs, len: rhs }
+            | E::AnyMake {
+                ptr: lhs,
+                typeid: rhs,
+            }
+            | E::Assign { lhs, rhs }
+            | E::OptionalOr { lhs, rhs }
+            | E::VectorSwizzleAssign { base: lhs, rhs, .. }
+            | E::Binary { lhs, rhs, .. } => {
+                lhs.set_use_span(at);
+                rhs.set_use_span(at);
+            }
+            E::Ternary {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                cond.set_use_span(at);
+                then_expr.set_use_span(at);
+                else_expr.set_use_span(at);
+            }
+            E::Call { callee, args } => {
+                if let Callee::Indirect(e) = callee {
+                    e.set_use_span(at);
+                }
+                for e in args {
+                    e.set_use_span(at);
+                }
+            }
+            E::InterfaceCall {
+                receiver,
+                args,
+                on_miss,
+                ..
+            } => {
+                receiver.set_use_span(at);
+                for e in args {
+                    e.set_use_span(at);
+                }
+                if let Some(s) = on_miss {
+                    s.set_use_span(at);
+                }
+            }
+            E::StructLit { fields } => {
+                for field in fields {
+                    field.value.set_use_span(at);
+                }
+            }
+            E::ArrayLit(items) | E::Builtin { args: items, .. } => {
+                for e in items {
+                    e.set_use_span(at);
+                }
+            }
+            E::BlockExpr { stmts, value } => {
+                for s in stmts {
+                    s.set_use_span(at);
+                }
+                if let Some(e) = value {
+                    e.set_use_span(at);
+                }
+            }
+        }
+    }
+}
+
+impl TypedStmt {
+    fn set_use_span(&mut self, at: Span) {
+        use TypedStmtKind as S;
+        self.span = at;
+        match &mut self.kind {
+            S::Nop | S::Trap | S::Break(_) | S::BreakCatch(_) | S::Continue(_) => {}
+            S::Block(stmts) | S::FlatBlock(stmts) => {
+                for s in stmts {
+                    s.set_use_span(at);
+                }
+            }
+            S::VarInit { init: e, .. } | S::Return(e) | S::Nextcase { target_expr: e, .. } => {
+                if let Some(e) = e {
+                    e.set_use_span(at);
+                }
+            }
+            S::Expr(e) | S::Assert { cond: e, .. } => e.set_use_span(at),
+            S::If {
+                cond,
+                then_br,
+                else_br,
+                ..
+            } => {
+                cond.set_use_span(at);
+                then_br.set_use_span(at);
+                if let Some(s) = else_br {
+                    s.set_use_span(at);
+                }
+            }
+            S::Loop {
+                cond, step, body, ..
+            } => {
+                if let Some(e) = cond {
+                    e.set_use_span(at);
+                }
+                if let Some(e) = step {
+                    e.set_use_span(at);
+                }
+                body.set_use_span(at);
+            }
+            S::DoWhile { body, cond, .. } => {
+                body.set_use_span(at);
+                if let Some(e) = cond {
+                    e.set_use_span(at);
+                }
+            }
+            S::Switch { expr, cases, .. } => {
+                if let Some(e) = expr {
+                    e.set_use_span(at);
+                }
+                for case in cases {
+                    for pattern in &mut case.patterns {
+                        match pattern {
+                            TypedCasePattern::Value(e) => e.set_use_span(at),
+                            TypedCasePattern::Range(low, high) => {
+                                low.set_use_span(at);
+                                high.set_use_span(at);
+                            }
+                        }
+                    }
+                    for s in &mut case.stmts {
+                        s.set_use_span(at);
+                    }
+                }
+            }
+            S::Defer { body, .. } => body.set_use_span(at),
+            S::InlineAsm {
+                inputs, outputs, ..
+            } => {
+                for (_, e) in inputs.iter_mut().chain(outputs) {
+                    e.set_use_span(at);
+                }
+            }
+        }
+    }
 }

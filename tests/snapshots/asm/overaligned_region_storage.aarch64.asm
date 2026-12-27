@@ -58,8 +58,7 @@ Disassembly of section .text:
                	mul	v5.16b, v0.16b, v2.16b
                	add	v5.16b, v3.16b, v5.16b
                	and	v5.16b, v5.16b, v4.16b
-               	add	x5, x0, x4
-               	str	q5, [x5]
+               	str	q5, [x0, x4]
                	add	v0.16b, v0.16b, v1.16b
                	add	x4, x4, #0x10
                	cmp	x4, x3

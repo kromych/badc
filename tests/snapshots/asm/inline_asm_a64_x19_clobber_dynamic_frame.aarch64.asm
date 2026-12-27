@@ -46,8 +46,7 @@ Disassembly of section .text:
                	mov	x2, #0x20               // =32
                	mov	x0, #0x0                // =0
                	movi	v0.16b, #0x3
-               	add	x3, x1, x0
-               	str	q0, [x3]
+               	str	q0, [x1, x0]
                	add	x0, x0, #0x10
                	cmp	x0, x2
                	b.ne	<addr>

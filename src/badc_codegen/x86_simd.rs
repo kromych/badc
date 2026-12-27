@@ -8,7 +8,7 @@
 //! under `-O` they are values in xmm registers.
 
 use crate::badc_codegen::simd::{Addend, Cvt, FOp};
-pub(crate) use crate::badc_codegen::simd::{Form, Ret, Sem, SimdOp};
+pub use crate::badc_codegen::simd::{Form, Ret, Sem, SimdOp};
 
 const fn op(
     name: &'static str,

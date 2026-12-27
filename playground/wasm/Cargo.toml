@@ -17,6 +17,7 @@ badc = { path = "../..", default-features = false, features = [
     "headers",
     "optimizer",
     "native-emit",
+    "debuginfo",
     "listing",
     "target-x86_64",
     "target-aarch64",

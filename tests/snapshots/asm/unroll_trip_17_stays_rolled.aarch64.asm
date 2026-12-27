@@ -34,8 +34,7 @@ Disassembly of section .text:
                	add	x4, x4, <lo12>
                	mov	x1, #0x0                // =0
                	movi	v0.2d, #0000000000000000
-               	add	x5, x4, x1
-               	ldr	q1, [x5]
+               	ldr	q1, [x4, x1]
                	add	v0.2d, v0.2d, v1.2d
                	add	x1, x1, #0x10
                	cmp	x1, x2

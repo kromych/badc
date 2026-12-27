@@ -73,21 +73,25 @@ fn interpreter_state_stays_in_registers() {
     m.expect(count(&dump, "GotoIndirect") == 1, || {
         format!("SSA: dispatch blocks:\n{dump}")
     });
-    let ws = a64_at(INTERP, "interp_small", true);
-    m.expect(!ws.iter().any(|&w| a64_frame_access(w)), || {
-        format!("aarch64: a frame access: {ws:08x?}")
-    });
-    m.expect(ws.iter().filter(|&&w| a64_is_br(w)).count() == 2, || {
-        format!("aarch64: not one `br` per site: {ws:08x?}")
-    });
-    let insns = x64_at(INTERP, "interp_small", true);
-    m.expect(!insns.iter().any(x64_frame_access), || {
-        format!("x86-64: a frame access: {insns:x?}")
-    });
-    m.expect(
-        insns.iter().filter(|i| x64_is_jmp_indirect(i)).count() == 2,
-        || format!("x86-64: not one `jmp *` per site: {insns:x?}"),
-    );
+    if cfg!(badc_aarch64) {
+        let ws = a64_at(INTERP, "interp_small", true);
+        m.expect(!ws.iter().any(|&w| a64_frame_access(w)), || {
+            format!("aarch64: a frame access: {ws:08x?}")
+        });
+        m.expect(ws.iter().filter(|&&w| a64_is_br(w)).count() == 2, || {
+            format!("aarch64: not one `br` per site: {ws:08x?}")
+        });
+    }
+    if cfg!(badc_x86_64) {
+        let insns = x64_at(INTERP, "interp_small", true);
+        m.expect(!insns.iter().any(x64_frame_access), || {
+            format!("x86-64: a frame access: {insns:x?}")
+        });
+        m.expect(
+            insns.iter().filter(|i| x64_is_jmp_indirect(i)).count() == 2,
+            || format!("x86-64: not one `jmp *` per site: {insns:x?}"),
+        );
+    }
     m.finish();
 }
 
@@ -106,16 +110,20 @@ const COUNT_OPS: &str = "long hits[2];\n\
 #[test]
 fn an_address_the_handlers_read_is_built_ahead_of_the_dispatch() {
     let mut m = Misses::default();
-    let ws = a64_at(COUNT_OPS, "count_ops", true);
-    let first_br = ws.iter().position(|&w| a64_is_br(w)).unwrap_or(0);
-    m.expect(!ws[first_br..].iter().any(|&w| a64_is_adrp(w)), || {
-        format!("aarch64: an `adrp` past the dispatch: {ws:08x?}")
-    });
-    let insns = x64_at(COUNT_OPS, "count_ops", true);
-    let first_jmp = insns.iter().position(x64_is_jmp_indirect).unwrap_or(0);
-    m.expect(!insns[first_jmp..].iter().any(x64_is_rip_lea), || {
-        format!("x86-64: a RIP-relative `lea` past the dispatch: {insns:x?}")
-    });
+    if cfg!(badc_aarch64) {
+        let ws = a64_at(COUNT_OPS, "count_ops", true);
+        let first_br = ws.iter().position(|&w| a64_is_br(w)).unwrap_or(0);
+        m.expect(!ws[first_br..].iter().any(|&w| a64_is_adrp(w)), || {
+            format!("aarch64: an `adrp` past the dispatch: {ws:08x?}")
+        });
+    }
+    if cfg!(badc_x86_64) {
+        let insns = x64_at(COUNT_OPS, "count_ops", true);
+        let first_jmp = insns.iter().position(x64_is_jmp_indirect).unwrap_or(0);
+        m.expect(!insns[first_jmp..].iter().any(x64_is_rip_lea), || {
+            format!("x86-64: a RIP-relative `lea` past the dispatch: {insns:x?}")
+        });
+    }
     m.finish();
 }
 
@@ -166,6 +174,7 @@ fn an_aggregate_local_splits_into_its_fields() {
 }
 
 /// A vector a handler feeds to a SIMD operand stays in a vector register.
+#[cfg(all(feature = "inline-asm", badc_x86_64))]
 #[test]
 fn a_vector_local_stays_in_a_vector_register() {
     const SRC: &str = "typedef float v4f __attribute__((vector_size(16)));\n\
@@ -212,13 +221,17 @@ fn a_label_entered_directly_and_indirectly_merges_its_values() {
     m.expect(label_phis == 1, || {
         format!("not one phi past the dispatch:\n{dump}")
     });
-    let ws = a64_at(SRC, "steps", true);
-    m.expect(!ws.iter().any(|&w| a64_frame_access(w)), || {
-        format!("aarch64: a frame access: {ws:08x?}")
-    });
-    let insns = x64_at(SRC, "steps", true);
-    m.expect(!insns.iter().any(x64_frame_access), || {
-        format!("x86-64: a frame access: {insns:x?}")
-    });
+    if cfg!(badc_aarch64) {
+        let ws = a64_at(SRC, "steps", true);
+        m.expect(!ws.iter().any(|&w| a64_frame_access(w)), || {
+            format!("aarch64: a frame access: {ws:08x?}")
+        });
+    }
+    if cfg!(badc_x86_64) {
+        let insns = x64_at(SRC, "steps", true);
+        m.expect(!insns.iter().any(x64_frame_access), || {
+            format!("x86-64: a frame access: {insns:x?}")
+        });
+    }
     m.finish();
 }

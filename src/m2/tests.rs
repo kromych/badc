@@ -178,6 +178,57 @@ fn lex_numbers_chars_and_subrange() {
 }
 
 #[test]
+fn gm2_binary_literals_keep_hex_digits_and_diagnose_bad_input() {
+    for dialect in [Dialect::Gm2Pim, Dialect::Gm2Iso] {
+        assert_eq!(
+            lex_kinds("0A 101A 01AH 010B", dialect),
+            alloc::vec![
+                TokenKind::IntLit {
+                    value: 0,
+                    radix: IntRadix::Binary
+                },
+                TokenKind::IntLit {
+                    value: 5,
+                    radix: IntRadix::Binary
+                },
+                TokenKind::IntLit {
+                    value: 26,
+                    radix: IntRadix::Hex
+                },
+                TokenKind::IntLit {
+                    value: 8,
+                    radix: IntRadix::Octal
+                },
+                TokenKind::Eof,
+            ]
+        );
+        let bad = lex("102A", dialect);
+        assert_eq!(bad.errors.len(), 1);
+        assert!(bad.errors[0].message.contains("invalid digit in binary"));
+        let huge = lex(&format!("{}A", "1".repeat(129)), dialect);
+        assert_eq!(huge.errors.len(), 1);
+        assert!(
+            huge.errors[0]
+                .message
+                .contains("binary integer literal out of range")
+        );
+        let src = "MODULE M; CONST n = 0101A; END M.";
+        let unit = parse_with_options(
+            src,
+            ParseOptions {
+                dialect,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(dump_ast(&unit).contains("(const n 101A)"));
+    }
+    for dialect in [Dialect::Pim, Dialect::Iso] {
+        assert!(!lex("0101A", dialect).errors.is_empty());
+    }
+}
+
+#[test]
 fn lex_strings_no_escapes() {
     let src = r#"MODULE S; CONST A = ""; B = ''; C = 'a"b'; D = "a'b"; E = '\n\\'; END S."#;
     let unit = parse_ok(src);
@@ -461,6 +512,26 @@ END V.
     parse_pim_ok(pim2_variant);
     let iso_err = parse(pim2_variant).unwrap_err();
     assert!(iso_err.iter().any(|e| e.kind == ErrorKind::Dialect));
+    for dialect in [Dialect::Gm2Iso, Dialect::Gm2Pim] {
+        let options = ParseOptions {
+            dialect,
+            ..ParseOptions::iso()
+        };
+        let unit = parse_with_options(
+            "MODULE V;
+             TYPE R = RECORD CASE CARDINAL OF | 0: a: INTEGER ELSE END END;
+             VAR r: R;
+             END V.",
+            options,
+        )
+        .expect("GNU dialects allow an unnamed tag without a colon");
+        let program = analyze_unit(&unit).expect("valid variant");
+        let types = &program.types;
+        assert_eq!(
+            types.get(program.globals[0].ty).size,
+            types.get(types.ty_integer).size
+        );
+    }
 
     let pim_multi_open = "
 MODULE P;
@@ -1434,6 +1505,63 @@ fn declarations_resolve_in_dependency_order() {
     assert!(analyze_unit(&parse_ok(cycle)).is_err());
 }
 
+#[test]
+fn local_module_imports_enumerators_from_a_later_sibling() {
+    let src = "MODULE T;
+        MODULE A; IMPORT red, blue; CONST distance = ORD(blue) - ORD(red); END A;
+        MODULE B; EXPORT Color; TYPE Color = (red, blue); END B;
+    END T.";
+    sema::analyze_unit(&parse_ok(src)).expect("members of exported Color");
+}
+
+#[test]
+fn local_modules_keep_exports_in_their_enclosing_scope() {
+    for (decls, diagnostic) in [
+        (
+            "MODULE A; IMPORT x; END A;
+             MODULE B; EXPORT QUALIFIED x; CONST x = 1; END B;",
+            "unknown import 'x'",
+        ),
+        (
+            "MODULE A; IMPORT red; END A;
+             MODULE B; EXPORT QUALIFIED Color; TYPE Color = (red, blue); END B;",
+            "unknown import 'red'",
+        ),
+        (
+            "MODULE A; IMPORT red; END A;
+             MODULE B; EXPORT x; TYPE Color = (red, blue); CONST x = 1; END B;",
+            "unknown import 'red'",
+        ),
+        (
+            "MODULE A; IMPORT x; END A;
+             MODULE B; EXPORT x; CONST x = 1; END B;
+             MODULE C; EXPORT x; CONST x = 2; END C;",
+            "duplicate declaration of 'x'",
+        ),
+        (
+            "PROCEDURE Left;
+               MODULE Private; EXPORT QUALIFIED x; CONST x = 1; END Private;
+             END Left;
+             PROCEDURE Right;
+               MODULE A; FROM Private IMPORT x; END A;
+             END Right;",
+            "unknown module 'Private'",
+        ),
+        (
+            "MODULE A; IMPORT y; EXPORT x; CONST x = 1; END A;
+             MODULE B; IMPORT x; EXPORT y; CONST y = 2; END B;",
+            "unknown import",
+        ),
+    ] {
+        let src = format!("MODULE T; {decls} END T.");
+        let errors = sema::analyze_unit(&parse_ok(&src)).expect_err("invalid import or export");
+        assert!(
+            errors.iter().any(|e| e.message.contains(diagnostic)),
+            "{errors:?}"
+        );
+    }
+}
+
 /// `<* *>` is a pragma in the PIM dialect too, so a PIM definition module
 /// with a procedure attribute parses.
 #[test]
@@ -1569,6 +1697,115 @@ fn every_bundled_module_analyzes() {
         let impls: Vec<&CompilationUnit> = impls.iter().collect();
         analyze_modules(&defs, &impls, &main).unwrap_or_else(|errs| panic!("{name}: {errs:?}"));
     }
+}
+
+#[test]
+fn gm2_iso_requires_exhaustive_variant_records() {
+    let check = |dialect, branches: &str| {
+        let src = format!(
+            "MODULE V; TYPE E = (red, green, blue); Digit = [0..9];
+             R = RECORD CASE {branches} END END; END V."
+        );
+        let opts = ParseOptions {
+            dialect,
+            ..ParseOptions::iso()
+        };
+        analyze_unit(&parse_with_options(&src, opts).expect(branches))
+    };
+    for (branches, missing) in [
+        ("t: E OF green..blue: i: INTEGER", 0),
+        (": Digit OF 0..3: n: INTEGER | 5..9: c: CHAR", 4),
+        ("t: CARDINAL OF 0..2: c: CHAR", 3),
+        ("t: BOOLEAN OF FALSE: i: INTEGER", 1),
+    ] {
+        let errors = check(Dialect::Gm2Iso, branches).expect_err(branches);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            errors[0]
+                .message
+                .contains(&format!("tag value {missing} and no ELSE")),
+            "{errors:?}"
+        );
+        check(Dialect::Gm2Pim, branches).expect("GNU PIM permits partial variants");
+    }
+    for branches in [
+        "t: E OF green, blue: i: INTEGER | red: c: CHAR",
+        ": Digit OF 5..9: i: INTEGER | 0..4: c: CHAR",
+        "t: LONGCARD OF 0..MAX(LONGCARD): n: INTEGER",
+        "t: CARDINAL OF 0..2: n: INTEGER ELSE",
+        "t: BOOLEAN OF FALSE: i: INTEGER ELSE c: CHAR",
+    ] {
+        check(Dialect::Gm2Iso, branches).expect(branches);
+    }
+}
+
+#[test]
+fn gm2_real_properties_follow_the_target_format() {
+    for (target, real, places, min, max, iec559) in [
+        (Target::LinuxX64, "SHORTREAL", 6, -125, 128, "TRUE"),
+        (Target::LinuxX64, "REAL", 15, -1021, 1024, "TRUE"),
+        (Target::LinuxX64, "LONGREAL", 18, -16381, 16384, "FALSE"),
+        (Target::LinuxAarch64, "LONGREAL", 33, -16381, 16384, "FALSE"),
+        (Target::MacOSAarch64, "LONGREAL", 15, -1021, 1024, "TRUE"),
+        (Target::WindowsX64, "LONGREAL", 15, -1021, 1024, "TRUE"),
+        (Target::WindowsAarch64, "LONGREAL", 15, -1021, 1024, "TRUE"),
+    ] {
+        let source = format!(
+            "MODULE Machine;
+             TYPE R = {real};
+             CONST
+               base = __ATTRIBUTE__ __BUILTIN__ (( <R, radix> ));
+               digits = __ATTRIBUTE__ __BUILTIN__ (( <R, places> ));
+               low = __ATTRIBUTE__ __BUILTIN__ (( <R, expoMin> ));
+               high = __ATTRIBUTE__ __BUILTIN__ (( <R, expoMax> ));
+               large = __ATTRIBUTE__ __BUILTIN__ (( <R, large> ));
+               small = __ATTRIBUTE__ __BUILTIN__ (( <R, small> ));
+               ieee = __ATTRIBUTE__ __BUILTIN__ (( <R, IEC559> ));
+               nModes = __ATTRIBUTE__ __BUILTIN__ (( <R, nModes> ));
+               ok = (base = 2) AND (digits = {places}) AND (low = {min})
+                    AND (high = {max}) AND (large = MAX(R)) AND (small * large > 3.0)
+                    AND (small * large < 4.0) AND (ieee = {iec559}) AND (nModes = 1);
+             TYPE Modes = SET OF [0..nModes-1];
+             VAR check: ARRAY [0..ORD(ok)] OF CHAR;
+             END Machine."
+        );
+        for dialect in [Dialect::Gm2Iso, Dialect::Gm2Pim] {
+            let opts = ParseOptions {
+                dialect,
+                ..ParseOptions::iso()
+            };
+            let unit = parse_with_options(&source, opts).expect("properties");
+            let p = analyze_modules_for_target(&[], &[], Some(&unit), target).expect("fold");
+            assert_eq!(p.types.get(p.globals[0].ty).size, 2, "{target:?} {real}");
+        }
+    }
+}
+
+#[test]
+fn gm2_real_property_requires_a_real_type_and_a_known_property() {
+    let source = |pair: &str| {
+        format!("MODULE M; CONST c = __ATTRIBUTE__ __BUILTIN__ (( <{pair}> )); END M.")
+    };
+    for dialect in [Dialect::Iso, Dialect::Pim] {
+        let opts = ParseOptions {
+            dialect,
+            ..ParseOptions::iso()
+        };
+        assert!(parse_with_options(&source("REAL, radix"), opts).is_err());
+    }
+    let opts = ParseOptions {
+        dialect: Dialect::Gm2Iso,
+        ..ParseOptions::iso()
+    };
+    for (pair, error) in [
+        ("INTEGER, radix", "requires a real type"),
+        ("REAL, missing", "unknown floating-point property"),
+    ] {
+        let unit = parse_with_options(&source(pair), opts.clone()).unwrap();
+        let errs = analyze_unit(&unit).expect_err("bad property");
+        assert!(errs[0].message.contains(error), "{errs:?}");
+    }
+    assert!(parse_with_options(&source("REAL radix"), opts).is_err());
 }
 
 /// ISO/IEC 10514-1 definition modules export all they declare and take no
@@ -1975,6 +2212,42 @@ fn a_constant_is_checked_and_folded_as_at_run_time() {
     }
 }
 
+#[test]
+fn for_control_variables_belong_to_the_enclosing_block() {
+    for dialect in [Dialect::Iso, Dialect::Pim, Dialect::Gm2Iso, Dialect::Gm2Pim] {
+        let check = |decl: &str| {
+            let src = format!("MODULE M; {decl} END M.");
+            let opts = ParseOptions {
+                dialect,
+                ..ParseOptions::iso()
+            };
+            analyze_unit(&parse_with_options(&src, opts).expect(decl))
+        };
+        let global = "VAR i: INTEGER; PROCEDURE P; BEGIN FOR i := 1 TO 2 DO END END P;";
+        assert_eq!(check(global).is_ok(), dialect.gm2(), "{dialect:?}");
+        for decl in [
+            "PROCEDURE P(VAR i: INTEGER); BEGIN FOR i := 1 TO 2 DO END END P;",
+            "PROCEDURE P; VAR i: INTEGER; PROCEDURE Q; BEGIN FOR i := 1 TO 2 DO END END Q; END P;",
+            "VAR r: RECORD i: INTEGER END; BEGIN WITH r DO FOR i := 1 TO 2 DO END END",
+        ] {
+            let errs = check(decl).expect_err(decl);
+            assert_eq!(errs.len(), 1, "{dialect:?} {decl}: {errs:?}");
+            assert!(
+                errs[0]
+                    .message
+                    .contains("FOR control variable must be local")
+            );
+        }
+        for decl in [
+            "VAR i: INTEGER; BEGIN FOR i := 1 TO 2 DO END",
+            "PROCEDURE P(i: INTEGER); BEGIN FOR i := 1 TO 2 DO END END P;",
+            "VAR i: INTEGER; PROCEDURE P; VAR i: INTEGER; BEGIN FOR i := 1 TO 2 DO END END P;",
+        ] {
+            check(decl).expect(decl);
+        }
+    }
+}
+
 /// Subrange bounds, CASE labels, FOR steps, array bounds, LEN dimensions
 /// and repetition counts are constant expressions checked and folded as
 /// CONST declarations are; a subrange's bounds are of one ordinal type,
@@ -2032,15 +2305,15 @@ fn every_constant_site_checks_and_folds_as_a_declaration() {
             "a CASE label is not of the selector's type",
         ),
         (
-            "PROCEDURE P; BEGIN FOR i := 1 TO 2 BY 1 DIV 0 DO END END P",
+            "PROCEDURE P; VAR i: INTEGER; BEGIN FOR i := 1 TO 2 BY 1 DIV 0 DO END END P",
             "division by zero in constant",
         ),
         (
-            "PROCEDURE P; BEGIN FOR i := 1 TO 2 BY 1.0 DO END END P",
+            "PROCEDURE P; VAR i: INTEGER; BEGIN FOR i := 1 TO 2 BY 1.0 DO END END P",
             "a FOR step is not a whole-number constant",
         ),
         (
-            "PROCEDURE P; BEGIN FOR c := 'a' TO 'z' BY 'b' DO END END P",
+            "PROCEDURE P; VAR c: CHAR; BEGIN FOR c := 'a' TO 'z' BY 'b' DO END END P",
             "a FOR step is not a whole-number constant",
         ),
     ] {
@@ -2057,7 +2330,7 @@ fn every_constant_site_checks_and_folds_as_a_declaration() {
         "T = ['a'..CHR(ORD('a') + 25)]",
         "T = ARRAY [0..2 * 3 - 1] OF Color",
         "PROCEDURE P; BEGIN CASE i OF 2 + 2, 3 * 3: END END P",
-        "PROCEDURE P; BEGIN FOR i := 10 TO 1 BY -(2 * 2) DO END END P",
+        "PROCEDURE P; VAR i: INTEGER; BEGIN FOR i := 10 TO 1 BY -(2 * 2) DO END END P",
     ] {
         let src = module(decl);
         assert!(analyze_unit(&parse_ok(&src)).is_ok(), "{decl}");
@@ -2190,4 +2463,215 @@ fn sema_warnings_become_program_diagnostics() {
         (diags[0].level, diags[0].text.as_str()),
         (Level::Warning, "w")
     );
+}
+
+#[test]
+fn gm2_declaration_attributes_follow_their_declarations() {
+    for dialect in [Dialect::Gm2Iso, Dialect::Gm2Pim] {
+        let check = |decl: &str| {
+            let src = format!("MODULE M; {decl} END M.");
+            parse_with_options(
+                &src,
+                ParseOptions {
+                    dialect,
+                    ..ParseOptions::iso()
+                },
+            )
+        };
+        for decl in [
+            "VAR a: INTEGER; <* noreturn *> VAR b: INTEGER;",
+            "PROCEDURE P <* unused *>; END P;",
+            "PROCEDURE P(x: INTEGER <* noreturn *>); END P;",
+            "PROCEDURE P(x: INTEGER <* unused(2) *>); END P;",
+            "TYPE R = RECORD x: INTEGER <* noreturn *> END;",
+            "TYPE T = INTEGER <* noreturn *>;",
+            "VAR v: CHAR <* unused *>;",
+            "VAR x: INTEGER; BEGIN x := 1; <* unused *>",
+        ] {
+            let errs = check(decl).expect_err(decl);
+            assert_eq!(errs[0].kind, ErrorKind::Syntax, "{decl}: {errs:?}");
+        }
+        for decl in [
+            "PROCEDURE P <* noreturn *>; BEGIN HALT END P;",
+            "PROCEDURE P(x: INTEGER <* unused *>): INTEGER <* noreturn *>; BEGIN HALT END P;",
+            "TYPE R = RECORD x: INTEGER <* unused *> END;",
+            "<* IF FALSE THEN *> <* noreturn *> <* END *>",
+        ] {
+            check(decl).expect(decl);
+        }
+    }
+}
+
+#[test]
+fn unused_record_fields_cannot_be_selected_even_through_with() {
+    for dialect in [Dialect::Gm2Iso, Dialect::Gm2Pim] {
+        let check = |body: &str| {
+            let src = format!(
+                "MODULE M;
+                 TYPE R = RECORD a, b: CHAR <* unused, bytealignment (8) *>;
+                                  c: CHAR; d: CHAR <* unused *> END;
+                 VAR r: R; p: POINTER TO R;
+                 BEGIN {body} END M."
+            );
+            let opts = ParseOptions {
+                dialect,
+                ..ParseOptions::iso()
+            };
+            analyze_unit(&parse_with_options(&src, opts).expect(body))
+        };
+        let errs = check("r.a := r.b; WITH r DO c := d END; p^.d := r.c; HALT(SIZE(r.a))")
+            .expect_err("unused");
+        assert_eq!(errs.len(), 5, "{dialect:?} {errs:?}");
+        for (err, name) in errs.iter().zip(["a", "b", "d", "d", "a"]) {
+            assert_eq!(
+                err.message,
+                format!("record field '{name}' was declared as unused by a pragma")
+            );
+            assert_eq!(err.span.end - err.span.start, 1);
+        }
+        check("r.c := 'x'; WITH r DO c := p^.c END").expect("unmarked fields");
+    }
+}
+
+#[test]
+fn constants_bind_variable_and_procedure_names_before_folding() {
+    for (decl, at) in [
+        (
+            "FROM SYSTEM IMPORT ADR; VAR z: INTEGER; CONST pz = ADR(z);",
+            "ADR(z)",
+        ),
+        (
+            "TYPE T = ARRAY [0..1] OF PROC; PROCEDURE P0; END P0; PROCEDURE P1; END P1; CONST hook = P1; table = T{P0, P1};",
+            "P0",
+        ),
+        (
+            "TYPE T = RECORD f: PROC END; PROCEDURE P; END P; CONST alias = P; handler = T{alias};",
+            "alias",
+        ),
+        (
+            "FROM SYSTEM IMPORT ADR; PROCEDURE P; VAR x: INTEGER; CONST p = ADR(x); END P;",
+            "ADR(x)",
+        ),
+    ] {
+        let src = format!("MODULE M; {decl} END M.");
+        let errs = analyze_unit(&parse_ok(&src)).expect_err(decl);
+        assert_eq!(errs.len(), 1, "{decl}: {errs:?}");
+        assert_eq!(errs[0].kind, ErrorKind::Semantic);
+        assert!(
+            errs[0]
+                .message
+                .contains("address is not a compile-time constant")
+        );
+        assert_eq!(errs[0].span.slice(&src), at);
+    }
+    for decl in [
+        "PROCEDURE P; END P; CONST alias = P; BEGIN alias",
+        "CONST n = width + 1; width = SIZE(x); VAR x: INTEGER; a: ARRAY [0..n] OF CHAR;",
+    ] {
+        let src = format!("MODULE M; {decl} END M.");
+        analyze_unit(&parse_ok(&src)).expect(decl);
+    }
+    let unit = parse_ok("MODULE M; FROM SYSTEM IMPORT ADR; CONST p = ADR(missing); END M.");
+    assert!(
+        analyze_unit(&unit).expect_err("missing")[0]
+            .message
+            .contains("undeclared identifier")
+    );
+}
+
+#[test]
+fn gm2_keeps_an_implicitly_imported_enumerator_visible() {
+    let check = |dialect: Dialect, decl: &str| {
+        let opts = ParseOptions {
+            dialect,
+            ..ParseOptions::iso()
+        };
+        let def = parse_with_options(
+            "DEFINITION MODULE E; TYPE S = (padding, valid, invalid); END E.",
+            opts.clone(),
+        )
+        .expect("definition");
+        let src = format!("MODULE M; {decl} END M.");
+        let main = parse_with_options(&src, opts).expect(decl);
+        analyze_modules(&[&def], &[], &main)
+    };
+    let import = "FROM E IMPORT S; TYPE X = (noException, invalid, outofrange);";
+    let valid =
+        format!("{import} VAR s: S; a: ARRAY [0..ORD(invalid)] OF CHAR; BEGIN s := invalid");
+    for dialect in [Dialect::Gm2Iso, Dialect::Gm2Pim] {
+        let program = check(dialect, &valid).expect("the imported binding prevails");
+        assert_eq!(program.warnings.len(), 1);
+        let warning = &program.warnings[0];
+        assert_eq!(warning.kind.diag_code(), Code::SHADOWED_BINDING);
+        assert!(warning.message.contains("'invalid' is unreachable"));
+        assert_eq!(program.types.get(program.globals[1].ty).size, 3);
+        let invalid = format!("{import} VAR x: X; BEGIN x := invalid");
+        assert!(
+            check(dialect, &invalid)
+                .expect_err("wrong type")
+                .iter()
+                .any(|e| e.kind == ErrorKind::Type)
+        );
+        for bad in [
+            "FROM E IMPORT S; VAR invalid: INTEGER;",
+            "FROM E IMPORT invalid; TYPE X = (noException, invalid);",
+            "TYPE S = (padding, valid, invalid); X = (noException, invalid);",
+        ] {
+            let errs = check(dialect, bad).expect_err(bad);
+            assert!(
+                errs.iter()
+                    .any(|e| e.message.contains("duplicate declaration")),
+                "{bad} {errs:?}"
+            );
+        }
+    }
+    for dialect in [Dialect::Iso, Dialect::Pim] {
+        let errs = check(dialect, &valid).expect_err("duplicate enumerator");
+        assert!(errs[0].message.contains("duplicate declaration"));
+    }
+}
+
+/// Unnamed tags select a layout without reserving storage. The C ABI
+/// treats each variant part as a union, even inside an arm of another.
+#[test]
+fn nested_variant_tags_occupy_storage_only_when_named() {
+    for dialect in [Dialect::Gm2Iso, Dialect::Gm2Pim, Dialect::Iso, Dialect::Pim] {
+        for (outer, inner, a, b, size) in [
+            ("", "", 0, 1, 2),
+            ("", "inner", 0, 2, 3),
+            ("outer", "", 1, 2, 3),
+            ("outer", "inner", 1, 3, 4),
+        ] {
+            let src = format!(
+                "MODULE M;
+                TYPE R = RECORD
+                    CASE {outer}: BOOLEAN OF
+                        TRUE: a: CHAR;
+                              CASE {inner}: BOOLEAN OF TRUE: b: CHAR | FALSE: n: CHAR END
+                      | FALSE: i: CHAR
+                    END
+                END;
+                VAR r: R;
+                END M."
+            );
+            let opts = ParseOptions {
+                dialect,
+                ..ParseOptions::iso()
+            };
+            let unit = parse_with_options(&src, opts).expect("record");
+            for target in [Target::LinuxX64, Target::LinuxAarch64, Target::WindowsX64] {
+                let p = analyze_modules_for_target(&[], &[], Some(&unit), target).expect("layout");
+                let ty = p.types.get(p.globals[0].ty);
+                let M2TypeKind::Record { fields, .. } = &ty.kind else {
+                    panic!("record")
+                };
+                let offset = |s: &str| fields.iter().find(|f| f.name == s).expect(s).offset;
+                assert_eq!(
+                    (offset("a"), offset("i"), offset("b"), offset("n"), ty.size),
+                    (a, a, b, b, size),
+                    "{dialect:?} {target:?} {src}"
+                );
+            }
+        }
+    }
 }

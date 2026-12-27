@@ -69,8 +69,8 @@ TIMEOUT = 30
 CHECKS = (
     ("gm2-libs-iso", "lib", "iso", "m2/gm2-libs-iso", ("m2/gm2-libs",)),
     ("gm2-libs-iso@gm2", "lib", "gm2-iso", "m2/gm2-libs-iso", ("m2/gm2-libs",)),
-    ("gm2-libs", "lib", "pim", "m2/gm2-libs", ()),
-    ("gm2-libs@gm2", "lib", "gm2-pim", "m2/gm2-libs", ()),
+    ("gm2-libs", "lib", "pim", "m2/gm2-libs", ("m2/gm2-libs-iso",)),
+    ("gm2-libs@gm2", "lib", "gm2-pim", "m2/gm2-libs", ("m2/gm2-libs-iso",)),
     ("pim/pass", "syntax", "gm2-pim", "testsuite/gm2/pim/pass", ()),
     ("iso/pass", "syntax", "gm2-iso", "testsuite/gm2/iso/pass", ()),
     ("cse/pass", "syntax", "gm2-pim", "testsuite/gm2/cse/pass", ()),
@@ -95,6 +95,21 @@ CHECKS += tuple((f"{name}{GM2_LIBS}", kind, dialect, rel, ("m2/gm2-libs",))
                 for name, kind, dialect, rel, _ in CHECKS
                 if dialect == "gm2-pim" and rel.startswith("testsuite/") and kind != "refuse")
 
+EXTRA_ARGS = {
+    # libgm2 builds libm2iso with the implementations of opaque types visible.
+    "gm2-libs-iso@gm2": ("-fextended-opaque",),
+    # An explicit definition takes precedence over extensions/pass/libc.def,
+    # whose two declarations omit the allocator used by gm2's SysStorage.
+    "extensions/pass@gm2-libs": (str(GM2 / "m2/gm2-libs/libc.def"),),
+}
+
+# iso-pass.exp specifies -fcpp; only realbitscast uses directives. ACK's
+# Terminal starts with the standalone '#' that requests preprocessing.
+CPP_INPUTS = {
+    GM2 / "testsuite/gm2/iso/pass/realbitscast.mod",
+    ACK / "lang/m2/libm2/Terminal.mod",
+}
+
 # Keys not run, with the reason.
 SKIP = {
     # TODO(#3165): settle the out-of-range IN rule against the texts.
@@ -105,6 +120,20 @@ SKIP = {
 
 def root_of(rel: str) -> Path:
     return ACK / rel[len("@ack/"):] if rel.startswith("@ack/") else GM2 / rel
+
+
+def ack_definitions(tmp: Path) -> Path:
+    """Expose ACK interfaces by module name, without loading the library
+    implementations into each syntax check. ACK truncates filenames to ten
+    characters, e.g. Conversion.def declares Conversions."""
+    dest = tmp / "ack-defs"
+    dest.mkdir()
+    for source in (ACK / "lang/m2").rglob("*.def"):
+        module = re.search(r"^DEFINITION MODULE (\w+);", source.read_text(errors="replace"), re.M)
+        if not module:
+            raise ValueError(f"no module name in {source}")
+        shutil.copyfile(source, dest / f"{module[1]}.def")
+    return dest
 
 
 def badc_path() -> Path:
@@ -159,28 +188,46 @@ NO_LINK = "does not link with the libgm2 helpers"
 
 def one(badc: Path, kind: str, dialect: str, path: Path, includes: list[Path],
         tmp: Path, data: list[Path], objects: list[Path],
-        forwards: bool = False) -> tuple[bool, float, str]:
+        forwards: bool = False, extra_args: tuple[str, ...] = ()) -> tuple[bool, float, str]:
     """Whether `path` does what its suite expects, the time it took, and why not."""
-    cmd = [str(badc), f"--m2-dialect={dialect}"]
+    cmd = [str(badc), *extra_args]
+    source = path
+    start = time.monotonic()
+    if path in CPP_INPUTS:
+        source = tmp / path.name
+        try:
+            prep = subprocess.run([*cmd, "-x", "c", "-E", "-P", str(path)],
+                                  capture_output=True, timeout=TIMEOUT)
+        except subprocess.TimeoutExpired:
+            return False, time.monotonic() - start, f"preprocessing timed out after {TIMEOUT} s"
+        if prep.returncode != 0:
+            return False, time.monotonic() - start, f"preprocessing failed (exit {prep.returncode})"
+        source.write_bytes(prep.stdout)
+    cmd.append(f"--m2-dialect={dialect}")
     for d in [path.parent, *includes]:
         cmd += ["-I", str(d)]
     if kind == "lib":
-        cmd += ["-c", str(path), "-o", str(tmp / f"{path.stem}-{os.getpid()}-{id(path)}.o")]
+        cmd += ["-c", str(source), "-o", str(tmp / f"{path.stem}-{os.getpid()}-{id(path)}.o")]
     elif kind == "run":
-        cmd += ["--jit", str(path), *map(str, objects)]
+        cmd += ["--jit", str(source), *map(str, objects)]
     elif kind == "refuse":
         # gm2 16 compiles the fail tests storing a constant outside a subrange
         # with a warning and refuses them only under -Werror.
-        cmd += ["-Werror", "-fsyntax-only", str(path)]
+        cmd += ["-Werror", "-fsyntax-only", str(source)]
     else:
-        cmd += ["-fsyntax-only", str(path)]
+        cmd += ["-fsyntax-only", str(source)]
     # A program runs in a directory of its own: several write a data file of
     # the same name, and the pool runs them at once.
     cwd = Path(tempfile.mkdtemp(dir=tmp)) if kind == "run" else tmp
     if kind == "run":
+        # gm2-torture-execute also runs implementation modules. Importing the
+        # module gives badc a main and runs its initialization and finalization.
+        if path.with_suffix(".def").is_file():
+            driver = cwd / "SmokeRunner.mod"
+            driver.write_text(f"MODULE SmokeRunner; IMPORT {path.stem}; END SmokeRunner.\n")
+            cmd.append(str(driver))
         for f in data:
             shutil.copy(f, cwd)
-    start = time.monotonic()
     try:
         r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True,
                            timeout=TIMEOUT, cwd=cwd)
@@ -245,6 +292,7 @@ def main() -> int:
             print(f"modula2 smoke FAILED: {badc} has no `modula2` feature")
             return 1
         helpers, built = libgm2.build(tmp, args.jobs, forwarded_modules())
+        ack_defs = ack_definitions(tmp)
         print(f"modula2 smoke: libgm2 helpers {built}")
         with cf.ThreadPoolExecutor(max_workers=args.jobs) as pool:
             for name, kind, dialect, rel, incs in CHECKS:
@@ -257,6 +305,8 @@ def main() -> int:
                         print(f"    skip {f.relative_to(SRC)} "
                               f"({SKIP[f'{name} {f.relative_to(root).as_posix()}']})")
                 includes = [root_of(i) for i in incs]
+                if name.startswith("ack/"):
+                    includes.append(ack_defs)
                 forwards = kind == "run" and name.endswith(GM2_LIBS)
                 held = {f: held_back(f, [f.parent, *includes], built, helpers) if forwards
                         else "" for f in files}
@@ -269,7 +319,7 @@ def main() -> int:
                 objects = c_objects(badc, c_files, tmp) + (helpers if forwards else [])
                 results = list(pool.map(lambda f: one(
                     badc, "lib" if f in compiled else kind, dialect, f, includes, tmp, data,
-                    objects, forwards), files))
+                    objects, forwards, EXTRA_ARGS.get(name, ())), files))
                 for f, (ok, took, why) in zip(files, results):
                     key = f"{name} {f.relative_to(root).as_posix()}"
                     verdicts.add(key, ok, took, TIMEOUT, why)

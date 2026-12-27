@@ -39,8 +39,7 @@ Disassembly of section .text:
                	movk	x3, #0x3, lsl #32
                	mov	v0.d[1], x3
                	movi	v1.4s, #0x4
-               	add	x3, x2, x0
-               	str	q0, [x3]
+               	str	q0, [x2, x0]
                	add	v0.4s, v0.4s, v1.4s
                	add	x0, x0, #0x10
                	cmp	x0, x1

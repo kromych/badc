@@ -137,8 +137,7 @@ Disassembly of section .text:
                	mul	v5.16b, v0.16b, v2.16b
                	add	v5.16b, v5.16b, v3.16b
                	and	v5.16b, v5.16b, v4.16b
-               	add	x3, x2, x0
-               	str	q5, [x3]
+               	str	q5, [x2, x0]
                	add	v0.16b, v0.16b, v1.16b
                	add	x0, x0, #0x10
                	cmp	x0, x1
@@ -192,8 +191,7 @@ Disassembly of section .text:
                	mul	v5.16b, v0.16b, v2.16b
                	add	v5.16b, v5.16b, v3.16b
                	and	v5.16b, v5.16b, v4.16b
-               	add	x5, x4, x1
-               	str	q5, [x5]
+               	str	q5, [x4, x1]
                	add	v0.16b, v0.16b, v1.16b
                	add	x1, x1, #0x10
                	cmp	x1, x0
@@ -256,8 +254,7 @@ Disassembly of section .text:
                	mul	v5.16b, v0.16b, v2.16b
                	add	v5.16b, v5.16b, v3.16b
                	and	v5.16b, v5.16b, v4.16b
-               	add	x5, x4, x1
-               	str	q5, [x5]
+               	str	q5, [x4, x1]
                	add	v0.16b, v0.16b, v1.16b
                	add	x1, x1, #0x10
                	cmp	x1, x0
@@ -320,8 +317,7 @@ Disassembly of section .text:
                	mul	v5.16b, v0.16b, v2.16b
                	add	v5.16b, v5.16b, v3.16b
                	and	v5.16b, v5.16b, v4.16b
-               	add	x6, x5, x1
-               	str	q5, [x6]
+               	str	q5, [x5, x1]
                	add	v0.16b, v0.16b, v1.16b
                	add	x1, x1, #0x10
                	cmp	x1, x0

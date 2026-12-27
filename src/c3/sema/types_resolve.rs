@@ -5,7 +5,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::stmt::InitRule;
+use super::initializers::InitRule;
 use super::{Analyzer, LayoutDeclKind, has_attr};
 use crate::c3::ast::{
     BitstructDecl, EnumDecl, PrimType, StructDecl, StructMember, TypeExpr, TypeExprKind,
@@ -313,28 +313,23 @@ impl Analyzer {
             TypeExprKind::Named { path, generic_args } => {
                 self.resolve_named_type(path, generic_args, te.span)
             }
-            TypeExprKind::TypeAssoc { ty, prop } => {
+            TypeExprKind::TypeAssoc {
+                ty,
+                prop,
+                prop_span,
+            } => {
                 let tid = self.resolve_type(ty);
-                let base = self.types.unwrap_distinct(tid);
-                match prop.as_str() {
-                    "inner" => match self.types.get(tid).kind {
-                        TypeKind::Ptr(e)
-                        | TypeKind::Slice(e)
-                        | TypeKind::Array { elem: e, .. }
-                        | TypeKind::Vector { elem: e, .. }
-                        | TypeKind::Optional(e) => e,
-                        TypeKind::Distinct { inner, .. } => inner,
-                        TypeKind::Enum(ref el) => el.backing,
-                        TypeKind::Bitstruct(ref bl) => bl.backing,
-                        _ => base,
-                    },
-                    "returns" => match self.types.get(base).kind {
-                        TypeKind::FnPtr { ret, .. } => ret,
-                        _ => TypeId::VOID,
-                    },
-                    "base" => self.types.underlying_repr(tid),
-                    _ => tid,
+                if let Some(ConstVal::Typeid(raw)) = self.eval_type_prop_const(tid, prop)
+                    && let Some(inner) = self.find_type_by_stable_id(raw)
+                {
+                    return inner;
                 }
+                let name = super::eval::short_type_display(&self.types, tid);
+                self.err(
+                    *prop_span,
+                    format!("'{prop}' is not a valid property for '{name}'."),
+                );
+                TypeId::INT
             }
             TypeExprKind::Simd(inner) => {
                 let base = self.resolve_type(inner);
@@ -361,7 +356,7 @@ impl Analyzer {
             "ulong" => TypeId::ULONG,
             "int128" => TypeId::INT128,
             "uint128" => TypeId::UINT128,
-            "isz" => TypeId::ISZ,
+            "sz" => TypeId::ISZ,
             "usz" => TypeId::USZ,
             "iptr" => TypeId::IPTR,
             "uptr" => TypeId::UPTR,
@@ -496,6 +491,9 @@ impl Analyzer {
                 {
                     return tid;
                 }
+            }
+            if let Some(id) = self.pending_type_alias(Some(&mod_prefix), tname) {
+                self.require_type_alias(id);
             }
             if let Some((owner, tid)) = self.lookup_type_qualified_with_mod(&mod_prefix, tname) {
                 self.check_visibility(&owner, tname, span);
@@ -667,114 +665,6 @@ impl Analyzer {
         self.lookup_type_in_scope_with_mod(name).map(|(_, t)| t)
     }
 
-    pub(crate) fn lookup_type_in_scope_with_mod(&self, name: &str) -> Option<(String, TypeId)> {
-        let mut fallback: Option<(String, TypeId)> = None;
-        let eff_unit = self.eff_unit_idx();
-        if let Some(m) = self.modules.get(&self.cur_mod) {
-            if !m.local_types.is_empty()
-                && let Some(&tid) = m.local_types.get(&(eff_unit, String::from(name)))
-            {
-                return Some((self.cur_mod.clone(), tid));
-            }
-            if let Some(&tid) = m.types.get(name) {
-                if self.is_item_accessible(&self.cur_mod, name) {
-                    return Some((self.cur_mod.clone(), tid));
-                }
-                fallback = Some((self.cur_mod.clone(), tid));
-            }
-            for imp in &m.imports {
-                if let Some(&tid) = self.modules.get(imp).and_then(|im| im.types.get(name)) {
-                    if imp != "__prelude__" && !self.is_module_visible_from_current_unit(imp, false)
-                    {
-                        continue;
-                    }
-                    if imp == "__prelude__" || self.is_item_accessible(imp, name) {
-                        return Some((imp.clone(), tid));
-                    }
-                    if fallback.is_none() {
-                        fallback = Some((imp.clone(), tid));
-                    }
-                }
-            }
-        }
-        if let Some(ref gmod) = self.generic_infer_mod
-            && let Some(&tid) = self.modules.get(gmod).and_then(|m| m.types.get(name))
-        {
-            return Some((gmod.clone(), tid));
-        }
-        if let Some(&tid) = self
-            .modules
-            .get("__prelude__")
-            .and_then(|p| p.types.get(name))
-        {
-            return Some((String::from("__prelude__"), tid));
-        }
-        fallback
-    }
-
-    pub(crate) fn lookup_type_qualified_with_mod(
-        &self,
-        raw_prefix: &str,
-        name: &str,
-    ) -> Option<(String, TypeId)> {
-        let aliased = self.resolve_module_alias_prefix(raw_prefix);
-        let mod_prefix = aliased.as_deref().unwrap_or(raw_prefix);
-        let suffix = format!("::{mod_prefix}");
-        if self.cur_mod_matches_qualified(mod_prefix, &suffix)
-            && let Some(&tid) = self
-                .modules
-                .get(&self.cur_mod)
-                .and_then(|m| m.types.get(name))
-        {
-            return Some((self.cur_mod.clone(), tid));
-        }
-        let mut fallback: Option<(String, TypeId)> = None;
-        if let Some(cur) = self.modules.get(&self.cur_mod) {
-            for imp in &cur.imports {
-                if (imp == mod_prefix || imp.ends_with(&suffix))
-                    && let Some(&tid) = self.modules.get(imp).and_then(|m| m.types.get(name))
-                    && self.is_module_visible_from_current_unit(imp, false)
-                {
-                    if self.is_item_accessible(imp, name) {
-                        return Some((imp.clone(), tid));
-                    }
-                    if fallback.is_none() {
-                        fallback = Some((imp.clone(), tid));
-                    }
-                }
-            }
-        }
-        if let Some(gmod) = self.generic_infer_mod_matching(mod_prefix, &suffix)
-            && let Some(&tid) = self.modules.get(gmod).and_then(|m| m.types.get(name))
-        {
-            return Some((String::from(gmod), tid));
-        }
-        if let Some(&tid) = self.modules.get(mod_prefix).and_then(|m| m.types.get(name))
-            && self.is_module_visible_from_current_unit(mod_prefix, false)
-        {
-            if self.is_item_accessible(mod_prefix, name) {
-                return Some((String::from(mod_prefix), tid));
-            }
-            if fallback.is_none() {
-                fallback = Some((String::from(mod_prefix), tid));
-            }
-        }
-        for (mname, m) in &self.modules {
-            if mname.ends_with(&suffix)
-                && let Some(&tid) = m.types.get(name)
-                && self.is_module_visible_from_current_unit(mname, false)
-            {
-                if self.is_item_accessible(mname, name) {
-                    return Some((mname.clone(), tid));
-                }
-                if fallback.is_none() {
-                    fallback = Some((mname.clone(), tid));
-                }
-            }
-        }
-        fallback
-    }
-
     /// Computes the layout of the struct, union, or bitstruct `ty` holds by
     /// value, through arrays, vectors, and distinct types, if it is not
     /// computed yet, in the context of its declaration. False when that
@@ -815,19 +705,12 @@ impl Analyzer {
             LayoutDeclKind::Bitstruct(d) => (d.name_span, d.name.clone()),
             LayoutDeclKind::Typedef(d) => (d.span, d.name.clone()),
         };
-        // A failed alias probe can read a layout whose members still need
-        // other aliases. Retry that declaration with its dependencies in scope.
-        let mark = self.errors.len();
-        let original =
-            (self.probing_alias_at == Some(self.generic_depth)).then(|| self.types.get(t).clone());
         self.layouts_in_progress.push((t, at, Some(name)));
         self.in_decl_context(&ld.module, ld.unit, ld.env.as_deref(), |this| {
             match &ld.decl {
                 LayoutDeclKind::Struct(decl) => {
                     this.finish_struct_layout(&ld.module, t, decl);
-                    if original.is_none() || this.errors.len() == mark {
-                        this.record_resolved_struct(&ld.module, ld.unit, t, decl);
-                    }
+                    this.record_resolved_struct(&ld.module, ld.unit, t, decl);
                 }
                 LayoutDeclKind::Bitstruct(decl) => {
                     this.finish_bitstruct_layout(&ld.module, t, decl)
@@ -836,16 +719,6 @@ impl Analyzer {
             }
         });
         self.layouts_in_progress.pop();
-        if let Some(original) = original
-            && self.errors.len() > mark
-        {
-            self.types.entries[t.index()] = original;
-            if matches!(ld.decl, LayoutDeclKind::Typedef(_)) {
-                self.unresolved_typedef_ids.insert(t);
-            }
-            self.layout_decls.insert(t, ld);
-            return false;
-        }
         true
     }
 
@@ -918,6 +791,7 @@ impl Analyzer {
             match m {
                 StructMember::Field {
                     ty,
+                    name_span,
                     names,
                     is_inline,
                     attrs,
@@ -926,7 +800,26 @@ impl Analyzer {
                     if !self.attrs_enabled(attrs) {
                         continue;
                     }
-                    let fty = self.resolve_type(ty);
+                    // A $Typeof can reach this same layout through the
+                    // return type of a function. Its earlier fields already
+                    // have types and offsets, while this one is unresolved.
+                    let fty = if matches!(ty.kind, TypeExprKind::Typeof(_))
+                        && let Some(&(owner, ..)) = self.layouts_in_progress.last()
+                        && let Some(name) = names.first()
+                    {
+                        self.fields_in_progress.push(super::ResolvingField {
+                            owner,
+                            unit: self.cur_unit_idx,
+                            at: *name_span,
+                            name: name.clone(),
+                            previous: core::mem::take(&mut fields),
+                        });
+                        let ty = self.resolve_type(ty);
+                        fields = self.fields_in_progress.pop().unwrap().previous;
+                        ty
+                    } else {
+                        self.resolve_type(ty)
+                    };
                     if !self.require_layout(fty) {
                         continue;
                     }
@@ -1180,7 +1073,7 @@ impl Analyzer {
         if !self.require_layout(backing) {
             return;
         }
-        self.validate_enum_decl_rules(tid, decl, backing);
+        self.validate_enum_decl_rules(decl, backing);
         let assoc_fields: Vec<(String, TypeId)> = decl
             .assoc_params
             .iter()
@@ -1206,15 +1099,21 @@ impl Analyzer {
         // A checked constset value names earlier members only, as in c3c.
         let in_order = final_ && decl.is_constset;
         let saved_progress = self.enum_layout_progress;
+        let saved_read = self.enum_forward_read.take();
         for (idx, v) in decl.variants.iter().enumerate() {
             if in_order {
                 self.enum_layout_progress = Some((tid, idx));
-                self.enum_forward_read.set(false);
+                self.enum_forward_read.set(None);
             }
             let value = v.value.as_ref().and_then(|ve| {
                 let value = self.enum_const_value(ve, backing, final_, member_rule);
-                if in_order && self.enum_forward_read.get() {
-                    self.err(ve.span, FORWARD);
+                if in_order && let Some(read) = self.enum_forward_read.get() {
+                    let msg = if read == idx {
+                        "Recursive resolution of expression."
+                    } else {
+                        FORWARD
+                    };
+                    self.err(ve.span, msg);
                     return None;
                 }
                 value
@@ -1279,6 +1178,7 @@ impl Analyzer {
             });
         }
         self.enum_layout_progress = saved_progress;
+        self.enum_forward_read.set(saved_read);
         let etags = self.collect_tag_attrs(&decl.attrs);
         if !etags.is_empty() {
             self.type_tags.insert(tid, etags);
@@ -2000,6 +1900,13 @@ impl Analyzer {
         target_ty: TypeId,
         span: Span,
     ) -> TypedExpr {
+        // Like a braced slice literal, a constant byte literal needs immutable
+        // backing storage so later uses can still read its elements and length.
+        if matches!(expr.kind, TypedExprKind::BytesLit(_))
+            && let Some(slice) = self.const_slice_literal(&expr, len, target_ty)
+        {
+            return slice;
+        }
         let src_ty = expr.ty;
         let ptr_ty = self.types.make_ptr(slice_elem);
         let (init_stmt, tmp_ref) = self.alloc_temp_storage("__arr_sl", src_ty, expr, false, span);
@@ -2516,6 +2423,16 @@ impl Analyzer {
 
     pub(crate) fn resolve_typeof_preserving_fn(&mut self, e: &crate::c3::ast::Expr) -> TypeId {
         use crate::c3::ast::{ExprKind, UnaryOp};
+        if let ExprKind::BuiltinCall {
+            name,
+            invoked: false,
+            ..
+        } = &e.kind
+            && super::builtins::builtin_min_arity(name).is_some()
+        {
+            self.err(e.span, "A builtin function has no defined type.");
+            return TypeId::INT;
+        }
         let inner = match &e.kind {
             ExprKind::Unary {
                 op: UnaryOp::AddrOf,
@@ -2564,9 +2481,6 @@ impl Analyzer {
             if let Some((fid, _)) = self.find_method_for_type(rty, &prop) {
                 return self.wrap_fn_typeof_tid(fid);
             }
-        }
-        if matches!(e.kind, ExprKind::InitList(_)) {
-            return TypeId::CT_UNTYPED_LIST;
         }
         if let ExprKind::Call { callee, args, .. } = &inner.kind
             && let ExprKind::Ident(ref cname) = callee.kind
@@ -2680,6 +2594,7 @@ impl Analyzer {
                 default: None,
                 vararg_elem: None,
                 is_vararg_untyped: false,
+                nonnull: false,
                 inout_mode: crate::c3::ast::ParamInOutMode::Any,
             });
             psigs.extend(raw_psigs);
@@ -2711,6 +2626,7 @@ impl Analyzer {
                     default: None,
                     vararg_elem: None,
                     is_vararg_untyped: false,
+                    nonnull: false,
                     inout_mode: crate::c3::ast::ParamInOutMode::Any,
                 })
                 .collect();

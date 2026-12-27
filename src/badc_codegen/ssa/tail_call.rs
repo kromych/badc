@@ -69,7 +69,7 @@ pub(crate) enum Decline {
 
 impl Decline {
     /// The reason as a report about a required tail call states it.
-    pub(crate) fn text(self) -> &'static str {
+    pub fn text(self) -> &'static str {
         match self {
             Decline::Disabled => "sibling calls are off",
             Decline::NotReturned => "the call is not what the function returns",

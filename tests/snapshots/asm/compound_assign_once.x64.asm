@@ -327,57 +327,12 @@ Disassembly of section .text:
                	subq	%rdi, %rax
                	movabsq	$-0x8000000000000000, %rbx # imm = 0x8000000000000000
                	andq	%rcx, %rbx
-               	testq	%rax, %rax
-               	setne	%r8b
-               	movzbq	%r8b, %r8
-               	movq	%rax, %rcx
-               	shrq	$0x20, %rcx
-               	testl	%ecx, %ecx
-               	setne	%cl
-               	movzbq	%cl, %rcx
-               	shlq	$0x5, %rcx
-               	leaq	0x1(%rcx), %r9
-               	shrxq	%rcx, %rax, %rdi
-               	movq	%rdi, %rcx
-               	shrq	$0x10, %rcx
-               	testq	%rcx, %rcx
-               	setne	%cl
-               	movzbq	%cl, %rcx
-               	shlq	$0x4, %rcx
-               	addq	%rcx, %r9
-               	shrxq	%rcx, %rdi, %rdi
-               	movq	%rdi, %rcx
-               	shrq	$0x8, %rcx
-               	testq	%rcx, %rcx
-               	setne	%cl
-               	movzbq	%cl, %rcx
-               	shlq	$0x3, %rcx
-               	addq	%rcx, %r9
-               	shrxq	%rcx, %rdi, %rdi
-               	movq	%rdi, %rcx
-               	shrq	$0x4, %rcx
-               	testq	%rcx, %rcx
-               	setne	%cl
-               	movzbq	%cl, %rcx
-               	shlq	$0x2, %rcx
-               	addq	%rcx, %r9
-               	shrxq	%rcx, %rdi, %rdi
-               	movq	%rdi, %rcx
-               	shrq	$0x2, %rcx
-               	testq	%rcx, %rcx
-               	setne	%cl
-               	movzbq	%cl, %rcx
-               	shlq	%rcx
-               	addq	%rcx, %r9
-               	shrxq	%rcx, %rdi, %rcx
-               	shrq	%rcx
-               	testq	%rcx, %rcx
-               	setne	%cl
-               	movzbq	%cl, %rcx
-               	addq	%r9, %rcx
-               	imulq	%r8, %rcx
-               	movl	$0x40, %edi
-               	subl	%ecx, %edi
+               	movl	$0x7f, %r11d
+               	bsrq	%rax, %rdi
+               	cmovel	%r11d, %edi
+               	xorl	$0x3f, %edi
+               	movl	$0x40, %ecx
+               	subq	%rdi, %rcx
                	andq	$0x3f, %rdi
                	movq	$-0x1, %r8
                	shrxq	%rdi, %r8, %rdi

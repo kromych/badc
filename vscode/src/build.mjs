@@ -49,9 +49,9 @@ export function splitWords(text) {
   return words.map((w) => w.replace(/\\(.)|"((?:[^"\\]|\\.)*)"|'([^']*)'/g, (_, esc, dq, sq) => esc ?? sq ?? dq.replace(/\\(.)/g, "$1")));
 }
 
-// The release ships `badc` with the C front end and `badc-x` with all.
+// The release ships `badc` with the C front end and `badx` with all.
 export function cliExecutable(setting, inputs, workspaceRoot) {
-  if (!setting) return inputs.every((p) => ["c", "badc-asm"].includes(languageIdForPath(p))) ? "badc" : "badc-x";
+  if (!setting) return inputs.every((p) => ["c", "badc-asm"].includes(languageIdForPath(p))) ? "badc" : "badx";
   return /[\\/]|^~|\$\{/.test(setting) ? expandPath(setting, { workspaceRoot }) : setting;
 }
 

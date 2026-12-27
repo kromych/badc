@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 use crate::Target;
 use crate::badc_codegen::aggregate::AggArg;
 use crate::badc_codegen::ir::{
-    ArgWidths, BinOp, BlockId, FpCastKind, FpMask, InstSrc, LoadKind, StoreKind, ValueId,
+    ArgWidths, BinOp, BlockId, FpCastKind, FpMask, Inst, InstSrc, LoadKind, StoreKind, ValueId,
 };
 use crate::badc_codegen::op::Intrinsic;
 use crate::badc_codegen::ssa::build::SsaBuilder;
@@ -283,7 +283,7 @@ pub(crate) fn lower_proc<'a>(m: &mut ModuleIrGen<'a>, pid: ProcId) {
     let ent_pc = m.proc_pcs[&pid];
     let abi = m.proc_abis[&pid].clone();
 
-    let mut b = SsaBuilder::new(ent_pc, abi.slots.len(), false);
+    let mut b = m.builder(ent_pc, abi.slots.len());
     b.set_name(proc.link_name.clone());
     b.set_param_widths(abi.widths);
     if !abi.extra_widths.is_empty() {
@@ -667,6 +667,7 @@ pub(crate) fn lower_proc<'a>(m: &mut ModuleIrGen<'a>, pid: ProcId) {
     fg.b.place_region_members();
     let local_reps = fg.local_reps;
     let mut func = fg.b.finish();
+    discard_empty_stack_scopes(&mut func);
     func.end_pc = ent_pc + 1;
     for (idx, loc) in proc.locals.iter().enumerate() {
         if loc.name.starts_with("__") {
@@ -698,6 +699,70 @@ pub(crate) fn lower_proc<'a>(m: &mut ModuleIrGen<'a>, pid: ProcId) {
         m.variables.push(v);
     }
     m.ssa_funcs.push(func);
+}
+
+/// Each saved stack pointer has a private slot. In a procedure with dynamic
+/// storage, keep a slot if any restore crosses an allocation or a block edge.
+fn discard_empty_stack_scopes(func: &mut crate::badc_codegen::ir::FunctionSsa) {
+    let insts = &mut func.insts;
+    let mut init = None;
+    let mut dynamic = false;
+    let mut keep = BTreeSet::new();
+    let mut saved = Vec::new();
+    let mut markers = Vec::new();
+    for block in &func.blocks {
+        saved.clear();
+        for id in block.inst_range.clone() {
+            let pc = id as usize;
+            let (kind, args) = match &insts[pc] {
+                Inst::AllocaInit(_) => {
+                    init = Some(pc);
+                    continue;
+                }
+                Inst::Intrinsic { kind, args } => (Intrinsic::from_i64(*kind), args),
+                _ => continue,
+            };
+            // Check the shape emitted by save_alloca_stack / restore_alloca_stack
+            // before editing anything. One save can feed several exit paths.
+            match kind {
+                Some(Intrinsic::Alloca) => {
+                    dynamic = true;
+                    saved.clear();
+                }
+                Some(Intrinsic::AllocaSave) => {
+                    let Some(&Inst::StoreLocal { off, value, .. }) = insts.get(pc + 1) else {
+                        return;
+                    };
+                    if value != id {
+                        return;
+                    }
+                    saved.push(off);
+                    markers.push((off, pc, pc + 1));
+                }
+                Some(Intrinsic::AllocaRestore) => {
+                    let [slot] = args[..] else { return };
+                    let Some(&Inst::LoadLocal { off, .. }) = insts.get(slot as usize) else {
+                        return;
+                    };
+                    if saved.pop() != Some(off) {
+                        keep.insert(off);
+                        saved.clear();
+                    }
+                    markers.push((off, pc, slot as usize));
+                }
+                _ => {}
+            }
+        }
+    }
+    if !dynamic && let Some(pc) = init {
+        insts[pc] = Inst::Undef;
+    }
+    for (off, pc, slot) in markers {
+        if !dynamic || !keep.contains(&off) {
+            insts[pc] = Inst::Undef;
+            insts[slot] = Inst::Undef;
+        }
+    }
 }
 
 impl<'a, 'm> FuncIrGen<'a, 'm> {

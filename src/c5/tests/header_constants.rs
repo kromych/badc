@@ -166,6 +166,7 @@ fn check(target: Target, table: &str) {
     );
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn macos_aarch64_constants_are_the_sdks() {
     check(
@@ -174,6 +175,7 @@ fn macos_aarch64_constants_are_the_sdks() {
     );
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn linux_x64_constants_are_glibcs() {
     check(
@@ -182,6 +184,7 @@ fn linux_x64_constants_are_glibcs() {
     );
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn linux_aarch64_constants_are_glibcs() {
     check(
@@ -190,6 +193,7 @@ fn linux_aarch64_constants_are_glibcs() {
     );
 }
 
+#[cfg(feature = "inline-asm")]
 #[test]
 fn windows_x64_constants_are_mingw_w64s() {
     check(

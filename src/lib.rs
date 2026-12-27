@@ -23,7 +23,10 @@
 //! Everything else -- lexer, compiler, VM dispatch, pointer tracking,
 //! mprotect, optimizer -- runs on `extern crate alloc`.
 
-#![cfg_attr(not(feature = "std"), no_std)]
+// The host test harness uses std even when the library under test has
+// no host services enabled. Keep feature selection independent of the
+// test harness's prelude.
+#![cfg_attr(not(any(feature = "std", test)), no_std)]
 // A build without a feature of `full` gates out the users of code it
 // still compiles: the writers' support without `native-emit`, the link's
 // without `linker`, the emitter for the other architecture without its
@@ -41,39 +44,15 @@
 
 extern crate alloc;
 
-// The one-line identification and the GNU dialect version it
-// embeds are macros so `concat!`, which takes literals only, can
-// build the consts below from a single spelling of each.
-macro_rules! gnu_compat_version {
-    () => {
-        "4.3.0"
-    };
-}
-macro_rules! version_line_with {
-    ($($tail:expr),*) => {
-        concat!(
-            "badc ",
-            env!("CARGO_PKG_VERSION"),
-            " (gcc-compatible, GNU C ",
-            gnu_compat_version!(),
-            $($tail,)*
-            ")"
-        )
-    };
-}
-macro_rules! version_line {
-    () => {
-        version_line_with!()
-    };
-}
-
+#[cfg(not(test))]
+use ::badc_codegen::compiler_version;
 /// GNU C dialect version claimed under `--gnu`: the preprocessor
 /// derives `__GNUC__` / `__GNUC_MINOR__` / `__GNUC_PATCHLEVEL__`
 /// and `__VERSION__` from it, and [`VERSION_LINE`] states it, so
 /// the claim cannot drift between the macros and the banner. See
 /// `Preprocessor::enable_gnu` for what backs the value and what
 /// bounds it.
-pub const GNU_COMPAT_VERSION: &str = gnu_compat_version!();
+pub const GNU_COMPAT_VERSION: &str = compiler_version!(gnu);
 
 /// One-line compiler identification: name, release version, the
 /// gcc-compatibility statement, and the commit the compiler was
@@ -88,11 +67,11 @@ pub const GNU_COMPAT_VERSION: &str = gnu_compat_version!();
 /// it must not reach emitted objects, whose bytes have to be a
 /// function of the source, flags and target alone.
 #[cfg(badc_git_commit)]
-pub const VERSION_LINE: &str = version_line_with!(", git ", env!("BADC_GIT_ID"));
+pub const VERSION_LINE: &str = compiler_version!(line, ", git ", env!("BADC_GIT_ID"));
 
 /// As above, for a build whose source named no commit.
 #[cfg(not(badc_git_commit))]
-pub const VERSION_LINE: &str = version_line!();
+pub const VERSION_LINE: &str = compiler_version!(line);
 
 /// Compiler identification reported by `--version`:
 /// [`VERSION_LINE`] followed by the git commit / branch / remote
@@ -108,7 +87,7 @@ pub const VERSION_LINE: &str = version_line!();
 /// instead.
 #[cfg(badc_git)]
 pub const BUILD_INFO: &str = concat!(
-    version_line_with!(", git ", env!("BADC_GIT_ID")),
+    compiler_version!(line, ", git ", env!("BADC_GIT_ID")),
     "\n        commit ",
     env!("BADC_GIT_COMMIT"),
     "\n        branch ",
@@ -135,25 +114,57 @@ pub const BUILD_INFO: &str = VERSION_LINE;
 /// the same source, flags, and target must yield identical bytes
 /// regardless of where or from which checkout badc was built, and
 /// the git fields vary with exactly that.
-pub const OUTPUT_MARKER: &str = version_line!();
+pub use badc_codegen::OUTPUT_MARKER;
 
-pub mod badc_backend;
+// White-box tests exercise the optimizer, VM and object writers with real
+// frontend programs. Production and CLI tests use the Cargo dependencies.
+#[cfg(test)]
+#[path = "badc_backend/mod.rs"]
+mod backend;
+#[cfg(not(test))]
+use ::badc_backend::badc_backend as backend;
+#[cfg(not(test))]
+pub use ::badc_codegen::{badc_codegen, hash, math};
+
+pub mod lz;
+
+pub mod badc_backend {
+    pub use crate::backend::*;
+    pub use crate::execute::{Vm, VmDebugger};
+    pub use crate::lz;
+    #[cfg(feature = "linker")]
+    pub use crate::runtime::TargetCLibrary;
+
+    /// Run the linker driver with this compiler's version and provenance.
+    #[cfg(feature = "linker")]
+    pub fn run_ld(args: &[alloc::string::String]) -> i32 {
+        crate::backend::run_ld(args, crate::BUILD_INFO)
+    }
+}
+#[cfg(test)]
 pub mod badc_codegen;
 #[cfg(feature = "c3")]
 pub mod c3;
 pub mod c5;
 mod depth;
+mod translation_time;
 pub use depth::fit_expr_depth_to_stack;
 #[cfg(feature = "native-emit")]
 mod emit;
 mod execute;
 #[cfg(feature = "fortran")]
 pub mod fortran;
+#[cfg(test)]
+mod function_body_tests;
 #[cfg(feature = "hare")]
 pub mod hare;
+#[cfg(test)]
+#[path = "badc_codegen/hash/mod.rs"]
 pub mod hash;
 #[cfg(feature = "modula2")]
 pub mod m2;
+#[cfg(test)]
+#[path = "badc_codegen/math/mod.rs"]
 pub mod math;
 #[cfg(feature = "linker")]
 mod runtime;
@@ -161,6 +172,7 @@ mod runtime;
 pub mod zig;
 
 pub use badc_backend::*;
+pub use badc_codegen::asm::{AssemblerOptions, assemble};
 #[cfg(feature = "std")]
 pub use badc_codegen::use_jobserver;
 pub use badc_codegen::{

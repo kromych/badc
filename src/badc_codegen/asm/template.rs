@@ -148,7 +148,7 @@ pub(crate) fn resolve_asm_symbol_target(
 /// `shrl`). `suffix_of` yields the suffix for an operand's width, `None`
 /// when the width has no suffix. Returns `None` when the template carries
 /// no such reference.
-pub(crate) fn expand_size_suffix_refs(
+pub fn expand_size_suffix_refs(
     text: &str,
     suffix_of: &dyn Fn(u8) -> Option<&'static str>,
 ) -> Result<Option<alloc::string::String>, alloc::string::String> {
@@ -265,13 +265,13 @@ pub(crate) fn print_operand_refs(
 // zero, so restarting adds no collision the link does not handle.
 // Thread-local under `std`: lowerings run concurrently under the test
 // harness and must not share a sequence a peer can reset.
-#[cfg(feature = "std")]
+#[cfg(any(feature = "std", test))]
 std::thread_local! {
     static ASM_INSTANCE: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
 }
 
 /// Next value of the per-lowering asm-instance sequence.
-#[cfg(feature = "std")]
+#[cfg(any(feature = "std", test))]
 pub(crate) fn next_asm_instance() -> u32 {
     debug_assert!(!crate::badc_codegen::ssa::thread_state::settings().in_pool);
     ASM_INSTANCE.with(|c| {
@@ -282,21 +282,21 @@ pub(crate) fn next_asm_instance() -> u32 {
 }
 
 /// Restart the asm-instance sequence. Called once per lowering.
-#[cfg(feature = "std")]
+#[cfg(any(feature = "std", test))]
 pub(crate) fn reset_asm_instance() {
     ASM_INSTANCE.with(|c| c.set(0));
 }
 
 /// no_std has no thread-local storage; the sequence is a plain atomic.
-#[cfg(not(feature = "std"))]
+#[cfg(not(any(feature = "std", test)))]
 static ASM_INSTANCE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
-#[cfg(not(feature = "std"))]
+#[cfg(not(any(feature = "std", test)))]
 pub(crate) fn next_asm_instance() -> u32 {
     ASM_INSTANCE.fetch_add(1, core::sync::atomic::Ordering::Relaxed)
 }
 
-#[cfg(not(feature = "std"))]
+#[cfg(not(any(feature = "std", test)))]
 pub(crate) fn reset_asm_instance() {
     ASM_INSTANCE.store(0, core::sync::atomic::Ordering::Relaxed);
 }
@@ -361,7 +361,7 @@ pub(crate) const INST_BYTES_DIRECTIVE: &str = ".c5_inst_bytes";
 /// architecture, or `None`. `.word` is 2 bytes on x86 and 4 on
 /// AArch64, which also names 8 bytes `.xword` and `.dword`; `.value` is
 /// x86's alone.
-pub(crate) fn data_directive_width(tok: &str, aarch64: bool) -> Option<usize> {
+pub fn data_directive_width(tok: &str, aarch64: bool) -> Option<usize> {
     Some(match tok {
         ".byte" | INST_BYTES_DIRECTIVE => 1,
         ".2byte" | ".short" | ".hword" => 2,

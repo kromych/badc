@@ -88,7 +88,9 @@ const FORMAT_CORPUS: &[(&str, bool)] = &[
     ("(I3,\\)", false),
 ];
 
-#[cfg(all(feature = "std", feature = "optimizer"))]
+// Every complete Fortran program closes its units at exit, including
+// programs without I/O. The linker supplies that runtime and the format engine.
+#[cfg(all(feature = "linker", feature = "optimizer"))]
 fn run_all_opts(src: &str, opts: &CompileOptions) -> i64 {
     let prog = compile_source_with_options(src, opts).unwrap_or_else(|errs| {
         let map = LineMap::new(src);
@@ -121,7 +123,7 @@ fn run_all_opts(src: &str, opts: &CompileOptions) -> i64 {
     vm_res
 }
 
-#[cfg(all(feature = "std", not(feature = "optimizer")))]
+#[cfg(all(feature = "linker", not(feature = "optimizer")))]
 fn run_all_opts(src: &str, opts: &CompileOptions) -> i64 {
     let prog = compile_source_with_options(src, opts).expect("compile ok");
     vm_run(prog).expect("vm ok")
@@ -129,24 +131,31 @@ fn run_all_opts(src: &str, opts: &CompileOptions) -> i64 {
 
 /// Run `prog` in the VM with the C library sources a link offers, as the CLI does: they
 /// hold the format engine.
-#[cfg(all(feature = "std", feature = "linker"))]
+#[cfg(feature = "linker")]
 fn vm_run(prog: crate::Program) -> Result<i64, crate::C5Error> {
     let opts = crate::CompileOptions::default();
     let sources = crate::OnDemandSources::new(prog.target, opts);
     crate::Vm::with_sources(prog, crate::StdHost::default(), &sources).run()
 }
 
-#[cfg(all(feature = "std", not(feature = "linker")))]
-fn vm_run(prog: crate::Program) -> Result<i64, crate::C5Error> {
-    crate::Vm::new(prog).run()
+/// Preprocessing and module tests exercise the whole frontend even when
+/// the runtime needed to check the program's exit status is absent.
+#[cfg(not(feature = "linker"))]
+fn check_program(src: &str, opts: &CompileOptions, _status: i64) {
+    compile_source_with_options(src, opts).expect("compile program");
 }
 
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
+fn check_program(src: &str, opts: &CompileOptions, status: i64) {
+    assert_eq!(run_all_opts(src, opts), status);
+}
+
+#[cfg(feature = "linker")]
 fn run_all(src: &str) -> i64 {
     run_all_opts(src, &CompileOptions::default())
 }
 
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 fn run_fixed(src: &str) -> i64 {
     let opts = CompileOptions::default().with_form(SourceForm::Fixed { line_length: 72 });
     run_all_opts(src, &opts)
@@ -166,10 +175,10 @@ fn assert_rejected(cases: &[(&str, &str)]) {
 
 /// A directory under the system temporary directory for one test's files,
 /// removed with its contents when dropped.
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 struct ScratchDir(std::path::PathBuf);
 
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 impl ScratchDir {
     fn new(test: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("badc-fortran-{test}-{}", std::process::id()));
@@ -184,7 +193,7 @@ impl ScratchDir {
     }
 }
 
-#[cfg(feature = "std")]
+#[cfg(feature = "linker")]
 impl Drop for ScratchDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);

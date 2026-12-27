@@ -47,158 +47,37 @@ impl<'a> FnAnalyzer<'a> {
         is_statement: bool,
         span: Span,
     ) -> HirExpr {
-        let target_ty = rl.ty();
         if is_inline {
-            let lid = self.sema.fresh_label();
-            let mut sc = Scope::new();
-            sc.is_loop = true;
-            sc.loop_id = Some(lid);
-            (sc.break_rl, sc.break_ty) = (rl.clone(), target_ty);
-            if let Some(name) = label {
-                sc.label = Some((String::from(name), lid));
-            }
-            let outer_scope_idx = self.scopes.len();
-            self.scopes.push(sc);
-            let mut stmts = Vec::new();
-            let mut exited = false;
-            let cspan = self.sema.files[self.file.0 as usize]
-                .ast
-                .expr(cond_expr)
-                .span;
-            // A failed analysis unrolls no further: Zig abandons it at its
-            // first error.
-            while self.sema.unit_failed != Some(true) {
-                self.sema.eval_steps += 1;
-                if self.sema.eval_steps > self.sema.eval_quota {
-                    self.sema.err(
-                        self.file,
-                        cspan,
-                        "comptime evaluation exceeded branch quota",
-                    );
-                    break;
-                }
-                let Some(cv) = self.eval_comptime_checked(cond_expr, None, cspan) else {
-                    break;
-                };
-                if self.sema.null_unknown(&cv.val) {
-                    let msg = "unable to resolve comptime value";
-                    self.sema.err(self.file, cspan, msg);
-                    break;
-                }
-                let (keep, cap_val) = match self.sema.types.get(cv.ty).clone() {
-                    TypeKind::Optional(inner_ty) => match cv.val {
-                        ComptimeVal::Optional(Some(v)) => {
-                            (true, Some(TypedComptime::new(inner_ty, *v)))
-                        }
-                        _ => (false, None),
-                    },
-                    _ => match self.sema.comptime_cond(self.file, cspan, &cv) {
-                        Some(b) => (b, None),
-                        None => break,
-                    },
-                };
-                if !keep {
-                    break;
-                }
-                let iter_lid = self.sema.fresh_label();
-                self.scopes[outer_scope_idx].inline_continue_label = Some(iter_lid);
-                self.scopes.push(Scope::new());
-                if let (Some(cap), Some(val)) = (capture, cap_val.clone())
-                    && cap.name != "_"
-                {
-                    self.bind_local(cap.name.clone(), LocalEntry::Comptime(val));
-                }
-                let mut iter_stmts = Vec::new();
-                let conts = self.scopes[outer_scope_idx].continues;
-                let bh = self.check_unused(body_expr);
-                exited = self.leaves_iteration(&bh, iter_lid, outer_scope_idx, conts);
-                if bh.ty != TypeId::VOID || !matches!(bh.kind, HirExprKind::Void) {
-                    iter_stmts.push(HirStmt::Expr(bh));
-                }
-                let sidx = self.scopes.len() - 1;
-                self.emit_defers_from(sidx, &mut iter_stmts);
-                self.scopes.pop();
-                if !iter_stmts.is_empty() {
-                    stmts.push(HirStmt::Expr(HirExpr {
-                        kind: HirExprKind::Block(HirBlock {
-                            label: Some(iter_lid),
-                            stmts: iter_stmts,
-                            result: None,
-                            ty: TypeId::VOID,
-                            span,
-                        }),
-                        ty: TypeId::VOID,
-                        span,
-                    }));
-                }
-                if exited {
-                    break;
-                }
-                if let Some(ce) = cont_expr {
-                    self.scopes.push(Scope::new());
-                    if let (Some(cap), Some(val)) = (capture, cap_val)
-                        && cap.name != "_"
-                    {
-                        self.bind_local(cap.name.clone(), LocalEntry::Comptime(val));
-                    }
-                    let ch = self.check_unused(ce);
-                    self.scopes.pop();
-                    if !matches!(ch.kind, HirExprKind::Void) {
-                        stmts.push(HirStmt::Expr(ch));
-                    }
-                }
-            }
-            let popped = self.scopes.pop().unwrap();
-            let mut else_brk = None;
-            let else_hir = else_expr.filter(|_| !exited).map(|ee| {
-                let (h, brk) = self.check_loop_else(label, ee, rl, is_statement, popped.break_ty);
-                else_brk = brk;
-                h
-            });
-            let mut else_hir = match exited {
-                true => else_hir,
-                false => else_hir.or_else(|| self.loop_completion(&popped, span)),
-            };
-            let (eh, eb) = (else_hir.as_mut(), else_brk.is_some());
-            if let Some(v) = self.take_loop_merge(&popped, lid, &mut stmts, eh, eb) {
-                stmts.extend(else_hir.map(HirStmt::Expr));
-                return followed_by(labeled_void(stmts, lid, span), v, span);
-            }
-            let bty = self.loop_result_type(&popped, exited, else_hir.as_ref(), span);
-            if popped.break_ty.is_some() && bty != TypeId::NORETURN {
-                self.coerce_breaks_in_stmts(&mut stmts, lid, bty);
-            }
-            let else_coerced = else_hir.map(|eh| {
-                Box::new(if eh.ty != TypeId::NORETURN {
-                    self.coerce_hir(eh, bty)
-                } else {
-                    eh
-                })
-            });
-            let res = HirExpr {
-                kind: HirExprKind::Block(HirBlock {
-                    label: Some(lid),
-                    stmts,
-                    result: else_coerced,
-                    ty: bty,
-                    span,
-                }),
-                ty: bty,
+            return self.unroll_inline_while(
+                label,
+                cond_expr,
+                capture,
+                cont_expr,
+                body_expr,
+                else_capture,
+                else_expr,
+                rl,
+                is_statement,
                 span,
-            };
-            return self.loop_with_else_breaks(res, else_brk, rl.elems(), span);
+            );
         }
         let lid = self.sema.fresh_label();
         let mut sc = Scope::new();
         sc.is_loop = true;
         sc.loop_id = Some(lid);
-        (sc.break_rl, sc.break_ty) = (rl.clone(), target_ty);
+        sc.break_rl = rl.clone();
         if let Some(name) = label {
             sc.label = Some((String::from(name), lid));
         }
         // As AstGen's `whileExpr`, the condition is outside the loop's own
         // `break` and `continue` targets.
         let cond_raw = self.check_expr(cond_expr, None);
+        if !self
+            .sema
+            .check_condition(self.file, cond_expr, cond_raw.ty, capture, else_capture)
+        {
+            return self.void_expr(span);
+        }
         self.scopes.push(sc);
         // A comptime-known false condition leaves the body and the continue
         // expression unanalyzed, as `if` does its branch not taken.
@@ -456,17 +335,13 @@ impl<'a> FnAnalyzer<'a> {
                 )
             }
             _ => {
-                if self.check_payload_cond(cond_raw.ty, capture, else_capture, cond_expr) {
-                    self.scopes.pop();
-                    return self.void_expr(span);
-                }
                 let body = self.check_unused(body_expr);
                 (cond_raw, body)
             }
         };
 
         let cont = cont.or_else(|| cont_expr.map(|ce| Box::new(self.check_unused(ce))));
-        let popped = self.scopes.pop().unwrap();
+        let mut popped = self.scopes.pop().unwrap();
         let mut else_brk = None;
         let else_hir = else_expr.map(|ee| {
             let capture = (else_capture.zip(err_else_local)).filter(|(ec, _)| ec.name != "_");
@@ -480,7 +355,7 @@ impl<'a> FnAnalyzer<'a> {
                 };
                 self.bind_local(ec.name.clone(), entry);
             }
-            let (eb, brk) = self.check_loop_else(label, ee, rl, is_statement, popped.break_ty);
+            let (eb, brk) = self.check_loop_else(label, ee, is_statement, &mut popped);
             if capture.is_some() {
                 self.scopes.pop();
             }
@@ -490,7 +365,7 @@ impl<'a> FnAnalyzer<'a> {
         // A loop whose condition is `true` and that nothing breaks out of never
         // completes.
         let always = matches!(cond_bool.kind, HirExprKind::Bool(true)) && else_hir.is_none();
-        let endless = always && popped.breaks == 0;
+        let endless = always && popped.breaks.is_empty();
         let mut else_hir = match always {
             true => else_hir,
             false => else_hir.or_else(|| self.loop_completion(&popped, span).map(Box::new)),
@@ -506,7 +381,7 @@ impl<'a> FnAnalyzer<'a> {
         } else if value.is_some() {
             TypeId::VOID
         } else {
-            self.loop_peer_type(lid, &popped, &mut body_wrapped, &mut else_hir, span)
+            self.loop_peer_type(lid, popped, &mut body_wrapped, &mut else_hir, span)
         };
 
         let res = HirExpr {
@@ -523,26 +398,193 @@ impl<'a> FnAnalyzer<'a> {
         if let Some(v) = value {
             return followed_by(res, v, span);
         }
-        self.loop_with_else_breaks(res, else_brk, rl.elems(), span)
+        self.loop_with_else_breaks(res, else_brk, span)
     }
 
-    /// The comptime-known length of the range `start..end`.
-    fn range_len(&mut self, start: ExprId, end: Option<ExprId>) -> Option<u64> {
-        let s = self
-            .try_eval_comptime(start, Some(TypeId::USIZE))?
-            .val
-            .as_int()?;
-        let e = self
-            .try_eval_comptime(end?, Some(TypeId::USIZE))?
-            .val
-            .as_int()?;
-        u64::try_from(e.checked_sub(s)?).ok()
+    #[allow(clippy::too_many_arguments)]
+    fn unroll_inline_while(
+        &mut self,
+        label: Option<&str>,
+        cond_expr: ExprId,
+        capture: Option<&Capture>,
+        cont_expr: Option<ExprId>,
+        body_expr: ExprId,
+        else_capture: Option<&Capture>,
+        else_expr: Option<ExprId>,
+        rl: &ResultLoc,
+        is_statement: bool,
+        span: Span,
+    ) -> HirExpr {
+        let lid = self.sema.fresh_label();
+        let mut sc = Scope::new();
+        sc.is_loop = true;
+        sc.loop_id = Some(lid);
+        sc.break_rl = rl.clone();
+        if let Some(name) = label {
+            sc.label = Some((String::from(name), lid));
+        }
+        let outer_scope_idx = self.scopes.len();
+        self.scopes.push(sc);
+        let mut stmts = Vec::new();
+        let mut exited = false;
+        let mut err_value = None;
+        let cspan = self.sema.files[self.file.0 as usize]
+            .ast
+            .expr(cond_expr)
+            .span;
+        // A failed analysis unrolls no further: Zig abandons it at its
+        // first error.
+        while self.sema.unit_failed != Some(true) {
+            self.sema.eval_steps += 1;
+            if self.sema.eval_steps > self.sema.eval_quota {
+                self.sema.err(
+                    self.file,
+                    cspan,
+                    "comptime evaluation exceeded branch quota",
+                );
+                break;
+            }
+            let Some(cv) = self.eval_comptime_checked(cond_expr, None, cspan) else {
+                break;
+            };
+            if !self
+                .sema
+                .check_condition(self.file, cond_expr, cv.ty, capture, else_capture)
+            {
+                break;
+            }
+            let cv = self.sema.capture_condition(cv, capture);
+            if self.sema.null_unknown(&cv.val) {
+                let msg = "unable to resolve comptime value";
+                self.sema.err(self.file, cspan, msg);
+                break;
+            }
+            let (keep, cap_val) = match self.sema.types.get(cv.ty).clone() {
+                TypeKind::ErrorUnion { payload, err } => match cv.val {
+                    ComptimeVal::ErrorUnion(Ok(v)) => (true, Some(TypedComptime::new(payload, *v))),
+                    ComptimeVal::ErrorUnion(Err(c)) | ComptimeVal::Error(c) => {
+                        err_value = Some(TypedComptime::new(err, ComptimeVal::Error(c)));
+                        (false, None)
+                    }
+                    _ => (false, None),
+                },
+                TypeKind::Optional(inner_ty) => match cv.val {
+                    ComptimeVal::Optional(Some(v)) => {
+                        (true, Some(TypedComptime::new(inner_ty, *v)))
+                    }
+                    _ => (false, None),
+                },
+                _ => match self.sema.comptime_cond(self.file, cspan, &cv) {
+                    Some(b) => (b, None),
+                    None => break,
+                },
+            };
+            if !keep {
+                break;
+            }
+            let iter_lid = self.sema.fresh_label();
+            self.scopes[outer_scope_idx].inline_continue_label = Some(iter_lid);
+            self.scopes.push(Scope::new());
+            if let (Some(cap), Some(val)) = (capture, cap_val.clone())
+                && cap.name != "_"
+            {
+                self.bind_local(cap.name.clone(), LocalEntry::Comptime(val));
+            }
+            let mut iter_stmts = Vec::new();
+            let conts = self.scopes[outer_scope_idx].continues;
+            let bh = self.check_unused(body_expr);
+            exited = self.leaves_iteration(&bh, iter_lid, outer_scope_idx, conts);
+            if bh.ty != TypeId::VOID || !matches!(bh.kind, HirExprKind::Void) {
+                iter_stmts.push(HirStmt::Expr(bh));
+            }
+            let sidx = self.scopes.len() - 1;
+            self.emit_defers_from(sidx, &mut iter_stmts);
+            self.scopes.pop();
+            if !iter_stmts.is_empty() {
+                stmts.push(HirStmt::Expr(HirExpr {
+                    kind: HirExprKind::Block(HirBlock {
+                        label: Some(iter_lid),
+                        stmts: iter_stmts,
+                        result: None,
+                        ty: TypeId::VOID,
+                        span,
+                    }),
+                    ty: TypeId::VOID,
+                    span,
+                }));
+            }
+            if exited {
+                break;
+            }
+            if let Some(ce) = cont_expr {
+                self.scopes.push(Scope::new());
+                if let (Some(cap), Some(val)) = (capture, cap_val)
+                    && cap.name != "_"
+                {
+                    self.bind_local(cap.name.clone(), LocalEntry::Comptime(val));
+                }
+                let ch = self.check_unused(ce);
+                self.scopes.pop();
+                if !matches!(ch.kind, HirExprKind::Void) {
+                    stmts.push(HirStmt::Expr(ch));
+                }
+            }
+        }
+        let mut popped = self.scopes.pop().unwrap();
+        let mut else_brk = None;
+        let else_hir = else_expr.filter(|_| !exited).map(|ee| {
+            let bind = else_capture.zip(err_value).filter(|(ec, _)| ec.name != "_");
+            let scoped = bind.is_some();
+            if let Some((ec, val)) = bind {
+                self.scopes.push(Scope::new());
+                self.bind_local(ec.name.clone(), LocalEntry::Comptime(val));
+            }
+            let (h, brk) = self.check_loop_else(label, ee, is_statement, &mut popped);
+            if scoped {
+                self.scopes.pop();
+            }
+            else_brk = brk;
+            h
+        });
+        let mut else_hir = match exited {
+            true => else_hir,
+            false => else_hir.or_else(|| self.loop_completion(&popped, span)),
+        };
+        let (eh, eb) = (else_hir.as_mut(), else_brk.is_some());
+        if let Some(v) = self.take_loop_merge(&popped, lid, &mut stmts, eh, eb) {
+            stmts.extend(else_hir.map(HirStmt::Expr));
+            return followed_by(labeled_void(stmts, lid, span), v, span);
+        }
+        let has_breaks = !popped.breaks.is_empty();
+        let bty = self.loop_result_type(popped, exited, else_hir.as_ref(), span);
+        if has_breaks && bty != TypeId::NORETURN {
+            self.coerce_breaks_in_stmts(&mut stmts, lid, bty);
+        }
+        let else_coerced = else_hir.map(|eh| {
+            Box::new(if eh.ty != TypeId::NORETURN {
+                self.coerce_hir(eh, bty)
+            } else {
+                eh
+            })
+        });
+        let res = HirExpr {
+            kind: HirExprKind::Block(HirBlock {
+                label: Some(lid),
+                stmts,
+                result: else_coerced,
+                ty: bty,
+                span,
+            }),
+            ty: bty,
+            span,
+        };
+        self.loop_with_else_breaks(res, else_brk, span)
     }
 
-    /// The comptime-known length of the `for` operand `e` of type `ty`: an
+    /// The comptime-known length of a checked `for` operand: an
     /// array's or vector's, or a comptime-known slice's.
-    fn for_operand_len(&mut self, e: ExprId, ty: TypeId) -> Option<u64> {
-        match self.sema.types.get(ty).clone() {
+    fn for_operand_len(&self, value: &HirExpr) -> Option<u64> {
+        match self.sema.types.get(value.ty) {
             TypeKind::Array(a) => Some(a.len),
             TypeKind::Vector(v) => Some(u64::from(v.len)),
             TypeKind::Pointer(p) if p.size == PtrSize::One => match self.sema.types.get(p.child) {
@@ -550,9 +592,7 @@ impl<'a> FnAnalyzer<'a> {
                 _ => None,
             },
             TypeKind::Pointer(p) if p.size == PtrSize::Slice => {
-                let cv = self.try_eval_comptime(e, None)?;
-                let list = self.sema.extract_val_list(&cv.val)?;
-                Some(list.len() as u64)
+                self.known_slice_len(value).map(|n| n as u64)
             }
             _ => None,
         }
@@ -576,7 +616,7 @@ impl<'a> FnAnalyzer<'a> {
     }
 
     pub(in crate::zig::sema) fn expr_span(&self, e: ExprId) -> Span {
-        self.sema.files[self.file.0 as usize].ast.expr(e).span
+        self.sema.expr_span(self.file, e)
     }
 
     /// Reports the `for` operand `e` of type `ty`, which is neither indexable
@@ -633,7 +673,6 @@ impl<'a> FnAnalyzer<'a> {
                 span,
             );
         }
-        let target_ty = rl.ty();
 
         // Desugar runtime `for (in0, in1, ...) |c0, c1, ...| body` into a `While` loop over `__i: usize`
         let mut init_stmts = Vec::new();
@@ -648,11 +687,9 @@ impl<'a> FnAnalyzer<'a> {
         for (i, inp) in inputs.iter().enumerate() {
             match inp {
                 ForInput::Range { start, end } => {
-                    if let Some(n) = self.range_len(*start, *end) {
-                        known.push((self.expr_span(*start), n));
-                    }
                     let s = self.check_expr(*start, Some(TypeId::USIZE));
-                    let s = self.coerce_value(*start, s, TypeId::USIZE);
+                    let lo = self.known_operand(&s).and_then(|v| v.val.as_int());
+                    let s = self.coerce_hir(s, TypeId::USIZE);
                     let sloc =
                         self.alloc_local(format!("__fstart{i}"), TypeId::USIZE, false, None, span);
                     init_stmts.push(HirStmt::InitLocal {
@@ -662,7 +699,13 @@ impl<'a> FnAnalyzer<'a> {
                     });
                     if let Some(ee) = end {
                         let e = self.check_expr(*ee, Some(TypeId::USIZE));
-                        let e = self.coerce_value(*ee, e, TypeId::USIZE);
+                        if let Some(lo) = lo
+                            && let Some(hi) = self.known_operand(&e).and_then(|v| v.val.as_int())
+                            && let Some(n) = hi.checked_sub(lo).and_then(|d| u64::try_from(d).ok())
+                        {
+                            known.push((self.expr_span(*start), n));
+                        }
+                        let e = self.coerce_hir(e, TypeId::USIZE);
                         let el = self.alloc_local(
                             format!("__fend{i}"),
                             TypeId::USIZE,
@@ -699,7 +742,7 @@ impl<'a> FnAnalyzer<'a> {
                     let v = self.check_expr(*e, None);
                     let vty = v.ty;
                     operands.push((*e, vty, captures.get(i)));
-                    if let Some(n) = self.for_operand_len(*e, vty) {
+                    if let Some(n) = self.for_operand_len(&v) {
                         known.push((self.expr_span(*e), n));
                     }
                     match self.sema.types.get(vty).clone() {
@@ -909,7 +952,7 @@ impl<'a> FnAnalyzer<'a> {
         let mut sc = Scope::new();
         sc.is_loop = true;
         sc.loop_id = Some(lid);
-        (sc.break_rl, sc.break_ty) = (rl.clone(), target_ty);
+        sc.break_rl = rl.clone();
         if let Some(name) = label {
             sc.label = Some((String::from(name), lid));
         }
@@ -918,7 +961,7 @@ impl<'a> FnAnalyzer<'a> {
         let mut body_stmts = self.bind_for_captures(&sources, captures, idx_loc, span);
         let body = self.check_unused(body_expr);
         body_stmts.push(HirStmt::Expr(body));
-        let popped = self.scopes.pop().unwrap();
+        let mut popped = self.scopes.pop().unwrap();
 
         let cond = HirExpr {
             kind: HirExprKind::Binary {
@@ -974,7 +1017,7 @@ impl<'a> FnAnalyzer<'a> {
         };
         let mut else_brk = None;
         let else_hir = else_expr.map(|ee| {
-            let (h, brk) = self.check_loop_else(label, ee, rl, is_statement, popped.break_ty);
+            let (h, brk) = self.check_loop_else(label, ee, is_statement, &mut popped);
             else_brk = brk;
             Box::new(h)
         });
@@ -994,7 +1037,7 @@ impl<'a> FnAnalyzer<'a> {
         };
         let res_ty = match value {
             Some(_) => TypeId::VOID,
-            None => self.loop_peer_type(lid, &popped, &mut body, &mut else_hir, span),
+            None => self.loop_peer_type(lid, popped, &mut body, &mut else_hir, span),
         };
 
         let res = HirExpr {
@@ -1021,7 +1064,7 @@ impl<'a> FnAnalyzer<'a> {
         if let Some(v) = value {
             return followed_by(res, v, span);
         }
-        self.loop_with_else_breaks(res, else_brk, rl.elems(), span)
+        self.loop_with_else_breaks(res, else_brk, span)
     }
 
     /// The statements binding each capture of a run-time `for` loop to its
@@ -1103,6 +1146,61 @@ impl<'a> FnAnalyzer<'a> {
         stmts
     }
 
+    /// A pointer capture always has a pointer or slice operand. Keep that
+    /// checked address for both the comptime and runtime views of each item.
+    fn inline_seq_base(
+        &mut self,
+        cv: &TypedComptime,
+        elem: TypeId,
+        sent: Option<Sentinel>,
+        span: Span,
+    ) -> Option<HirExpr> {
+        debug_assert!(matches!(self.sema.types.get(cv.ty), TypeKind::Pointer(_)));
+        if cv.val.refs_comptime_var(&self.sema.heap) {
+            return None;
+        }
+        let mut ptr = self.comptime_to_hir(cv.clone(), None, span);
+        if self.sema.types.is_slice(cv.ty) {
+            ptr = HirExpr {
+                kind: HirExprKind::SlicePtr(Box::new(ptr)),
+                ty: self.sema.types.intern_many_ptr(elem, true, sent),
+                span,
+            };
+        }
+        Some(HirExpr {
+            kind: HirExprKind::Cast {
+                kind: HirCastKind::PtrToPtr,
+                operand: Box::new(ptr),
+            },
+            ty: self.sema.types.intern_one_ptr(elem, true),
+            span,
+        })
+    }
+
+    /// The value used to unroll a range or the checked runtime bound.
+    /// Preserve any runtime effects that precede a known bound.
+    fn inline_bound(
+        &mut self,
+        expr: ExprId,
+        init: &mut Vec<HirStmt>,
+    ) -> Result<usize, Box<HirExpr>> {
+        let h = self.check_expr(expr, Some(TypeId::USIZE));
+        if let Some(v) = self.known_operand(&h)
+            && let Some(i) = self
+                .sema
+                .checked_usize(self.file, expr, v)
+                .and_then(|v| v.as_usize())
+        {
+            if matches!(h.kind, HirExprKind::Block(_)) {
+                let tail = self.void_expr(h.span);
+                init.push(HirStmt::Expr(Self::after_operand(h, tail)));
+            }
+            Ok(i)
+        } else {
+            Err(Box::new(self.coerce_hir(h, TypeId::USIZE)))
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn unroll_inline_for(
         &mut self,
@@ -1115,8 +1213,6 @@ impl<'a> FnAnalyzer<'a> {
         is_statement: bool,
         span: Span,
     ) -> HirExpr {
-        let target_ty = rl.ty();
-        let env = self.current_comptime_env();
         enum InlineSrc {
             Range(usize),
             List {
@@ -1124,7 +1220,7 @@ impl<'a> FnAnalyzer<'a> {
                 /// For pointer captures: a `*const T` to the first element at
                 /// run time, and the pointer to the sequence when it is
                 /// comptime-known.
-                base: Option<Box<(Option<HirExpr>, Option<TypedComptime>)>>,
+                base: Option<Box<(Option<HirExpr>, TypedComptime)>>,
             },
             RuntimeSeq {
                 loc: LocalId,
@@ -1140,47 +1236,63 @@ impl<'a> FnAnalyzer<'a> {
         for (idx, inp) in inputs.iter().enumerate() {
             match inp {
                 ForInput::Range { start, end } => {
-                    let Some(s) = self
-                        .sema
-                        .eval_comptime_usize(self.file, self.cid, &env, *start)
-                    else {
-                        let h = self.check_expr(*start, Some(TypeId::USIZE));
-                        let h = self.coerce_value(*start, h, TypeId::USIZE);
-                        let loc = self.alloc_local(
-                            format!("__ifstart{idx}"),
-                            TypeId::USIZE,
-                            false,
-                            None,
-                            span,
-                        );
-                        init_stmts.push(HirStmt::InitLocal {
-                            local: loc,
-                            value: Some(h),
-                            span,
-                        });
-                        runtime_len = true;
-                        srcs.push(InlineSrc::RuntimeRange(loc));
-                        continue;
+                    let start_val = self.inline_bound(*start, &mut init_stmts);
+                    let s = match start_val {
+                        Ok(s) => Some(s),
+                        Err(h) => {
+                            let loc = self.alloc_local(
+                                format!("__ifstart{idx}"),
+                                TypeId::USIZE,
+                                false,
+                                None,
+                                span,
+                            );
+                            init_stmts.push(HirStmt::InitLocal {
+                                local: loc,
+                                value: Some(*h),
+                                span,
+                            });
+                            runtime_len = true;
+                            srcs.push(InlineSrc::RuntimeRange(loc));
+                            None
+                        }
                     };
-                    let e = end.and_then(|ee| {
-                        self.sema.eval_comptime_usize(self.file, self.cid, &env, ee)
+                    let e = end.and_then(|ee| match self.inline_bound(ee, &mut init_stmts) {
+                        Ok(n) => Some(n),
+                        Err(h) => {
+                            init_stmts.push(HirStmt::Expr(*h));
+                            runtime_len = true;
+                            None
+                        }
                     });
-                    if let Some(ev) = e {
-                        let n = ev.saturating_sub(s);
-                        known.push((self.expr_span(*start), n as u64));
+                    if let Some(s) = s {
+                        if let Some(ev) = e {
+                            known.push((self.expr_span(*start), ev.saturating_sub(s) as u64));
+                        }
+                        srcs.push(InlineSrc::Range(s));
                     }
-                    if e.is_none() && end.is_some() {
-                        runtime_len = true;
-                    }
-                    srcs.push(InlineSrc::Range(s));
                 }
                 ForInput::Expr(e) => {
-                    if let Some(cv) = self
-                        .sema
-                        .eval_comptime_expr(self.file, self.cid, &env, *e, None)
+                    let hir = if self.comptime_reference(*e) {
+                        let Some(v) = self.eval_comptime_checked(*e, None, span) else {
+                            return self.void_expr(span);
+                        };
+                        HirExpr {
+                            kind: HirExprKind::Comptime(v.val),
+                            ty: v.ty,
+                            span: self.expr_span(*e),
+                        }
+                    } else {
+                        self.check_expr(*e, None)
+                    };
+                    if let Some(cv) = self.bound_constant(*e).or_else(|| self.known_operand(&hir))
                         && !cv.val.holds_runtime()
                         && let Some(list) = self.sema.seq_elems(&cv)
                     {
+                        if matches!(hir.kind, HirExprKind::Block(_)) {
+                            let tail = self.void_expr(hir.span);
+                            init_stmts.push(HirStmt::Expr(Self::after_operand(hir, tail)));
+                        }
                         if !self.capture_operand_ok(*e, cv.ty, captures.get(idx)) {
                             return self.void_expr(span);
                         }
@@ -1193,12 +1305,8 @@ impl<'a> FnAnalyzer<'a> {
                                 if self.sema.size_of(ety) == 0 || self.sema.comptime_only(ety) {
                                     None
                                 } else {
-                                    Some(Box::new(self.inline_seq_base(
-                                        *e,
-                                        cv.clone(),
-                                        (ety, sent, typed_list.len()),
-                                        span,
-                                    )))
+                                    let ptr = self.inline_seq_base(&cv, ety, sent, span);
+                                    Some(Box::new((ptr, cv)))
                                 }
                             })
                         } else {
@@ -1213,7 +1321,6 @@ impl<'a> FnAnalyzer<'a> {
                     }
                     // Runtime fixed-length array, vector, pointer-to-array, or tuple:
                     // unroll using its comptime-known length and bind runtime elements.
-                    let hir = self.check_expr(*e, None);
                     let hty = hir.ty;
                     if !self.capture_operand_ok(*e, hty, captures.get(idx)) {
                         return self.void_expr(span);
@@ -1274,7 +1381,7 @@ impl<'a> FnAnalyzer<'a> {
         let mut sc = Scope::new();
         sc.is_loop = true;
         sc.loop_id = Some(lid);
-        (sc.break_rl, sc.break_ty) = (rl.clone(), target_ty);
+        sc.break_rl = rl.clone();
         if let Some(name) = label {
             sc.label = Some((String::from(name), lid));
         }
@@ -1337,17 +1444,16 @@ impl<'a> FnAnalyzer<'a> {
                             .cloned()
                             .unwrap_or((ComptimeVal::Undef, TypeId::VOID));
                         if cap.is_ptr {
-                            let seq = base.as_ref().and_then(|b| b.1.clone());
-                            let pty =
-                                match seq.as_ref().map(|s| self.sema.types.pointee_place(s.ty)) {
-                                    Some(Some(a)) => {
-                                        let a = self.sema.types.elem_place(a, ety, Some(i as u64));
-                                        self.sema.types.place_ptr(ety, a)
-                                    }
-                                    _ => self.sema.types.intern_one_ptr(ety, true),
-                                };
+                            let seq = base.as_ref().map(|b| &b.1);
+                            let pty = match seq.and_then(|s| self.sema.types.pointee_place(s.ty)) {
+                                Some(a) => {
+                                    let a = self.sema.types.elem_place(a, ety, Some(i as u64));
+                                    self.sema.types.place_ptr(ety, a)
+                                }
+                                _ => self.sema.types.intern_one_ptr(ety, true),
+                            };
                             let ct_ptr = seq
-                                .and_then(|s| self.sema.seq_elem_ptr(&s, i, pty))
+                                .and_then(|s| self.sema.seq_elem_ptr(s, i, pty))
                                 .unwrap_or_else(|| {
                                     let ptr = ComptimePtr::Const {
                                         val: Box::new(ev),
@@ -1407,7 +1513,7 @@ impl<'a> FnAnalyzer<'a> {
                             && let Some(f) = s.fields.get(i).filter(|f| f.is_comptime)
                             && let Some(ci) = f.comptime_val_idx
                         {
-                            let v = self.read_comptime_field(ci, span);
+                            let v = self.sema.comptime_defaults[ci].clone();
                             self.bind_local(cap.name.clone(), LocalEntry::Comptime(v));
                             continue;
                         }
@@ -1509,10 +1615,10 @@ impl<'a> FnAnalyzer<'a> {
                 span,
             }));
         }
-        let popped = self.scopes.pop().unwrap();
+        let mut popped = self.scopes.pop().unwrap();
         let mut else_brk = None;
         let else_hir = else_expr.filter(|_| !exited).map(|ee| {
-            let (h, brk) = self.check_loop_else(label, ee, rl, is_statement, popped.break_ty);
+            let (h, brk) = self.check_loop_else(label, ee, is_statement, &mut popped);
             else_brk = brk;
             Box::new(h)
         });
@@ -1525,12 +1631,13 @@ impl<'a> FnAnalyzer<'a> {
             stmts.extend(else_hir.map(|e| HirStmt::Expr(*e)));
             return followed_by(labeled_void(stmts, lid, span), v, span);
         }
-        let res_ty = self.loop_result_type(&popped, exited, else_hir.as_deref(), span);
+        let has_breaks = !popped.breaks.is_empty();
+        let res_ty = self.loop_result_type(popped, exited, else_hir.as_deref(), span);
         let else_hir = else_hir.map(|eh| match eh.ty == res_ty || eh.ty == TypeId::NORETURN {
             true => eh,
             false => Box::new(self.coerce_hir(*eh, res_ty)),
         });
-        if popped.break_ty.is_some() && res_ty != TypeId::NORETURN {
+        if has_breaks && res_ty != TypeId::NORETURN {
             self.coerce_breaks_in_stmts(&mut stmts, lid, res_ty);
         }
         let res = HirExpr {
@@ -1544,6 +1651,6 @@ impl<'a> FnAnalyzer<'a> {
             ty: res_ty,
             span,
         };
-        self.loop_with_else_breaks(res, else_brk, rl.elems(), span)
+        self.loop_with_else_breaks(res, else_brk, span)
     }
 }

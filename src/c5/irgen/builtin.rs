@@ -251,6 +251,11 @@ impl<'a> Walker<'a> {
         (lhs, rhs): (ExprId, ExprId),
         ty: i64,
     ) -> Result<ValueId, WalkError> {
+        if self.is_int128_value_ty(ty) {
+            let a = self.int128_operand(b, lhs)?;
+            let result = self.checked_int128_binary(b, check, op, a, rhs, ty)?;
+            return Ok(self.int128_materialize(b, result));
+        }
         if Self::is_pointer_step(check) {
             let lhs_is_pointer = expr_ty(self.ast.expr(lhs)).is_some_and(is_pointer_ty);
             let (base, offset) = if lhs_is_pointer {
@@ -263,14 +268,12 @@ impl<'a> Walker<'a> {
             return Ok(self.checked_pointer_step(b, check, base, offset, op == BinOp::Sub));
         }
         let va = self.walk_expr_rvalue(b, lhs)?;
+        if matches!(op, BinOp::Shl | BinOp::Shr | BinOp::Shru) {
+            return self.checked_scalar_shift(b, check, op, va, rhs, ty);
+        }
         let vb = self.walk_expr_rvalue(b, rhs)?;
         if !matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) {
-            let flag = match op {
-                BinOp::Shl | BinOp::Shr | BinOp::Shru => {
-                    self.shift_flag(b, check, op, (va, vb), ty)
-                }
-                _ => self.divide_flag(b, check, (va, vb), ty),
-            };
+            let flag = self.divide_flag(b, check, (va, vb), ty);
             self.report_failed_check(b, check, flag, &[va, vb]);
             let width = self.divmod_operand_width(op, ty, lhs, rhs);
             let mask = self.operand_mask(op, ty, lhs, rhs);
@@ -367,23 +370,53 @@ impl<'a> Walker<'a> {
         result
     }
 
+    /// A scalar shift can still have a 128-bit exponent. Only the
+    /// low word takes part in the shift, but the check needs both.
+    pub(super) fn checked_scalar_shift(
+        &mut self,
+        b: &mut SsaBuilder,
+        check: crate::c5::ast::SanitizeCheck,
+        op: BinOp,
+        va: ValueId,
+        rhs: ExprId,
+        ty: i64,
+    ) -> Result<ValueId, WalkError> {
+        let (vb, high) = if self.expr_is_int128_value(rhs) {
+            let (lo, hi) = self.int128_operand(b, rhs)?;
+            (lo, Some(hi))
+        } else {
+            (self.walk_expr_rvalue(b, rhs)?, None)
+        };
+        let flag = self.shift_flag(b, check, op, (va, vb), ty, high);
+        self.report_failed_check_with(b, check, flag, |b| {
+            let count = high.map_or(vb, |hi| self.int128_materialize(b, (vb, hi)));
+            alloc::vec![va, count]
+        });
+        Ok(Self::int_binop_values(b, op, va, vb, None, 0))
+    }
+
     /// Whether `va op vb`, a shift of a left operand promoted to `ty`,
     /// fails `check`: an amount below 0 or at the width or above
     /// (`shift-exponent`), or for a signed left shift, a negative value or
     /// one whose bits at or above the result's sign bit, after the shift,
     /// are not all zero (`shift-base`, C11 6.5.7p4).
-    pub(super) fn shift_flag(
+    fn shift_flag(
         &mut self,
         b: &mut SsaBuilder,
         check: crate::c5::ast::SanitizeCheck,
         op: BinOp,
         (va, vb): (ValueId, ValueId),
         ty: i64,
+        high: Option<ValueId>,
     ) -> ValueId {
         use crate::c5::compiler::sanitize::Check;
         let bits = 8 * type_size_bytes(ty, self.target) as i64;
         let width = b.imm(bits);
-        let too_far = b.binop(BinOp::Uge, vb, width);
+        let mut too_far = b.binop(BinOp::Uge, vb, width);
+        if let Some(hi) = high {
+            let nonzero = b.binop_imm(BinOp::Ne, hi, 0);
+            too_far = b.binop(BinOp::Or, too_far, nonzero);
+        }
         let mut flag = if check.checks & Check::ShiftExponent.bit() != 0 {
             too_far
         } else {
@@ -446,6 +479,22 @@ impl<'a> Walker<'a> {
         child: ExprId,
         ty: i64,
     ) -> Result<ValueId, WalkError> {
+        if self.is_int128_value_ty(ty) {
+            let a = self.int128_operand(b, child)?;
+            let zero = b.imm(0);
+            let signed = !is_unsigned_ty(ty);
+            let (result, flag) = Self::checked_arith_128(
+                b,
+                BinOp::Sub,
+                ((zero, zero), signed),
+                (a, signed),
+                !signed,
+            );
+            self.report_failed_check_with(b, check, flag, |b| {
+                alloc::vec![self.int128_materialize(b, a)]
+            });
+            return Ok(self.int128_materialize(b, result));
+        }
         let v = self.walk_expr_rvalue(b, child)?;
         let zero = b.imm(0);
         let raw = b.binop(BinOp::Sub, zero, v);
@@ -573,14 +622,26 @@ impl<'a> Walker<'a> {
                 b.branch_zero(value, join, read);
                 b.switch_to(read);
                 let prefix = b.intrinsic(Intrinsic::FunctionPrefix as i64, alloc::vec![value]);
-                let signature = b.binop_imm(BinOp::And, prefix, i64::from(u32::MAX));
-                let signature_imm = b.imm(i64::from(FUNCTION_PREFIX_SIGNATURE));
-                let prefixed = b.binop(BinOp::Eq, signature, signature_imm);
-                let wanted = u64::from(hash) << 32 | u64::from(FUNCTION_PREFIX_SIGNATURE);
-                let wanted = b.imm(wanted as i64);
-                let differs = b.binop(BinOp::Ne, prefix, wanted);
+                // The low bit of the signature signals an extra word. Its
+                // bounds can be checked only when both types are complete.
+                let base = b.binop_imm(BinOp::And, prefix, !1);
+                let signature = b.binop_imm(BinOp::And, base, i64::from(u32::MAX));
+                let prefixed =
+                    b.binop_imm(BinOp::Eq, signature, i64::from(FUNCTION_PREFIX_SIGNATURE));
+                let differs = b.binop_imm(BinOp::Ne, base, hash.prefix() & !1);
                 let flag = b.binop(BinOp::And, prefixed, differs);
                 self.report_failed_check(b, check.check, flag, &[value]);
+                if let Some(bounds) = hash.bounds {
+                    // Read past the standard prefix only after an exact
+                    // match of both the extended signature and base class.
+                    let extra = b.new_block();
+                    let matched = b.binop_imm(BinOp::Eq, prefix, hash.prefix());
+                    b.branch_zero(matched, join, extra);
+                    b.switch_to(extra);
+                    let got = b.intrinsic(Intrinsic::FunctionBounds as i64, alloc::vec![value]);
+                    let differs = b.binop_imm(BinOp::Ne, got, i64::from(bounds));
+                    self.report_failed_check(b, check.check, differs, &[value]);
+                }
                 b.jmp(join);
                 b.switch_to(join);
                 return;
@@ -754,15 +815,48 @@ impl<'a> Walker<'a> {
         let a = self.int128_operand(b, a_expr)?;
         let c = self.int128_operand(b, b_expr)?;
         let addr = self.walk_expr_rvalue(b, dst_expr)?;
+        let op = match op {
+            0 => BinOp::Add,
+            1 => BinOp::Sub,
+            _ => BinOp::Mul,
+        };
+        let (sum, ovf) = Self::checked_arith_128(b, op, (a, a_signed), (c, c_signed), unsigned);
+        if dst128 {
+            self.int128_store(b, addr, sum);
+            return Ok(ovf);
+        }
+        let wrapped = self.extend_atomic_result(b, sum.0, elem_ty);
+        b.store(addr, wrapped, store_kind_for(elem_ty, self.target));
+        let hi = if unsigned || is_pointer_ty(elem_ty) {
+            b.imm(0)
+        } else {
+            b.binop_imm(BinOp::Shr, wrapped, 63)
+        };
+        let lo_eq = b.binop(BinOp::Eq, wrapped, sum.0);
+        let hi_eq = b.binop(BinOp::Eq, hi, sum.1);
+        let fits = b.binop(BinOp::And, lo_eq, hi_eq);
+        let lost = b.binop_imm(BinOp::Xor, fits, 1);
+        Ok(b.binop(BinOp::Or, ovf, lost))
+    }
+
+    /// The wrapped result and the overflow flag, shared by the mixed-type
+    /// overflow builtins and C arithmetic under the integer sanitizers.
+    pub(super) fn checked_arith_128(
+        b: &mut SsaBuilder,
+        op: BinOp,
+        (a, a_signed): (Halves, bool),
+        (c, c_signed): (Halves, bool),
+        unsigned: bool,
+    ) -> (Halves, ValueId) {
         let ea = Self::int128_ext_word(b, a.1, a_signed);
         let ec = Self::int128_ext_word(b, c.1, c_signed);
-        let (sum, ovf) = match op {
+        match op {
             // The exact sum is `s + ext * 2^128` with `ext` the operand
             // extension words plus the carry out of bit 127; subtraction
             // takes the borrow out. The result is representable iff that
             // word is what the destination type would sign-extend to.
-            0 | 1 => {
-                let (s, adj) = if op == 0 {
+            BinOp::Add | BinOp::Sub => {
+                let (s, adj) = if op == BinOp::Add {
                     let s = Self::int128_add(b, a, c);
                     let carry = Self::int128_cmp(b, BinOp::Ult, s, a);
                     let e = b.binop(BinOp::Add, ea, ec);
@@ -807,23 +901,7 @@ impl<'a> Walker<'a> {
                 };
                 (s, b.binop(BinOp::Or, wide, f))
             }
-        };
-        if dst128 {
-            self.int128_store(b, addr, sum);
-            return Ok(ovf);
         }
-        let wrapped = self.extend_atomic_result(b, sum.0, elem_ty);
-        b.store(addr, wrapped, store_kind_for(elem_ty, self.target));
-        let hi = if unsigned || is_pointer_ty(elem_ty) {
-            b.imm(0)
-        } else {
-            b.binop_imm(BinOp::Shr, wrapped, 63)
-        };
-        let lo_eq = b.binop(BinOp::Eq, wrapped, sum.0);
-        let hi_eq = b.binop(BinOp::Eq, hi, sum.1);
-        let fits = b.binop(BinOp::And, lo_eq, hi_eq);
-        let lost = b.binop_imm(BinOp::Xor, fits, 1);
-        Ok(b.binop(BinOp::Or, ovf, lost))
     }
 
     /// A compiler builtin call in value position.

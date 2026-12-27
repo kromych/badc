@@ -82,15 +82,13 @@ libelf + openssl development headers; for a cross target also the matching
 
 `sweep.py` walks the built tree for Kbuild `.cmd` files, keeps the kernel C
 compiles (`-D__KERNEL__`, a `.c` source, `-c`), and rewrites each gcc command
-into badc's flag set: the preprocessor surface is kept (`-D`/`-U`/`-I`/
-`-iquote`/`-include`, `-isystem` folded into `-I`), the recorded optimization
-level is honored (`-O1` and above become badc `-O`; `-O0` units -- e.g. ones
-that `#error` under `__OPTIMIZE__` -- stay plain), and everything else is
-dropped -- warnings, `-g`/`-std`, and the gcc code-model/hardening set
-(`-mcmodel=kernel`, `-mno-red-zone`, `-fno-strict-aliasing`,
-`-fpatchable-function-entry=`, ...) have no badc spelling. Each unit runs as
-`badc --gnu -q -c --target=<triple>` from the kernel tree (Kbuild paths are
-relative). Assembly units (`.S`) are out of scope and counted separately, as
+as a source-compatibility check. It keeps `-D`, `-U`, `-I`, `-iquote`,
+`-include`, the C dialect, the code model, and the SSE selection. It folds
+`-isystem` and `-idirafter` into `-I` and maps optimization levels above
+`-O0` to `-O`. The sweep omits warnings, debug settings and hardening
+options. Use `buildcc.py` to apply the full kernel command line.
+The sweep runs each unit as `badc --gnu -q -c --target=<triple>` from
+the kernel tree because Kbuild uses relative paths. Assembly units (`.S`) are out of scope and counted separately, as
 are `.cmd` files that hold no kernel C compile (host tools, linker steps).
 
 Failures are bucketed by a normalized first-error signature (locations,
@@ -187,13 +185,19 @@ python3 demos/linux/timing_report.py /tmp/cost.json
 `--mode both` times `-E` and `-c` over the same unit, so their difference
 isolates the post-preprocessor cost with no instrumentation at all.
 
-`--time-passes` adds the per-pass breakdown, read from the `pass:` lines a
-`--features codegen_test` build writes to stderr under `BADC_TIME_PASSES`.
-The timers do not cover every instruction the process executes, so the report
-states the uninstrumented remainder as its own line rather than folding it
-into a pass. A label marked `[nested]` times a region inside another timed
-pass; it is listed among the costliest passes and kept out of the phase
-totals, so the columns still add up.
+`--time-passes` adds the per-pass breakdown from a compiler built with
+`cargo build --release --features full,codegen_test`. The pass timers measure
+elapsed time. The report divides by the summed wall time of successful
+invocations with timers and shows the number of such units. The difference
+is the uninstrumented remainder. A label marked `[nested]` times part of
+another pass. It appears in the individual ranking and is excluded from the
+phase totals. CPU time is reported separately.
+
+`-j1` runs one compiler process at a time. Add `--backend-threads 1` to run
+each lowering on a single thread too. Use `--source file.c --opt O` in
+place of `--kernel-dir` to measure a standalone translation unit. The
+[compile profile](compile-profile.md) gives the commands and results for
+491 Linux 7.2.9 defconfig units, SQLite and a generated export table.
 
 `--reference cc` compiles each unit with a second compiler as well, on the
 command kbuild recorded. That line carries work badc's rewritten flag set
@@ -290,8 +294,7 @@ the correctness test for those objects.
 
 Named as `CC=`, the shim classifies each invocation. A kernel C compile
 (`-c`, `-D__KERNEL__`, a `.c` source, not `-m16`/`-m32`) goes to badc alone,
-so no other compiler's object can reach the image. The rewritten flag set
-forwards kbuild's
+so no other compiler's object can reach the image. The shim forwards kbuild's
 `-Wp,-MMD,<path>`, so badc writes the `.d` file `fixdep` turns into the
 `.cmd` file and incremental rebuilds trigger on the right headers. A badc
 failure is the shim's failure -- it removes any partial object, puts
@@ -311,17 +314,15 @@ and gas assembles the unit. gas taking what badc's assembler does not yet
 implement is the expected state, so the counts are the measurement rather
 than a gate. A unit badc assembles is recorded `badc-asm`.
 
-The mitigation flags are forwarded verbatim rather than dropped
-(`-mindirect-branch*`, `-mfunction-return=`, `-mharden-sls=`,
-`-fcf-protection=`, `-mbranch-protection=`): each changes what the object
-guarantees, and the flags are probed with `cc-option`, which the shim
-delegates to the reference compiler -- so a flag the shim withheld would
-leave the unit unprotected under a configuration that says otherwise.
-`arch/arm64/kernel/pi/map_kernel.c` drops the shadow call stack on the
-strength of `CONFIG_ARM64_PTR_AUTH_KERNEL`, so the flag behind it has to
-reach badc. badc rejects the argument sets it does not implement, so a
-spelling it does not cover fails the unit rather than building it
-unprotected.
+The shim forwards the mitigation flags verbatim. This includes
+`-mindirect-branch*`, `-mfunction-return=`, `-mharden-sls=`,
+`-fcf-protection=` and `-mbranch-protection=`. On x86-64 and arm64,
+`CONFIG_ZERO_CALL_USED_REGS` selects `-fzero-call-used-regs=used-gpr`.
+On arm64, `-fsanitize=shadow-call-stack` requires the kernel to supply
+a shadow stack through x18. The unit-level opt-out
+`-fno-sanitize=shadow-call-stack` and the function attribute
+`no_sanitize("shadow-call-stack")` are honored. See
+[register clearing and shadow call stacks](../../doc/native-compilation.md#register-clearing-and-shadow-call-stacks).
 
 Every other flag on the command line is accounted for by badc itself: the
 shim passes the unit's line as kbuild wrote it, and badc's command line takes

@@ -52,6 +52,8 @@ pub(crate) type Protos = Vec<(FnParams, Vec<ParamSpelling>)>;
 #[cfg_attr(not(feature = "zig"), allow(dead_code))]
 #[derive(Debug, Default)]
 pub(crate) struct ZigRecord {
+    /// Emit linkable definitions when compiling a header as a Zig dependency.
+    pub dependency: bool,
     pub items: Vec<ZigItem>,
     pub macros: Vec<MacroDef>,
     pub tag_sites: HashMap<usize, SrcAt>,

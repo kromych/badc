@@ -12,7 +12,7 @@ use crate::zig::types::*;
 
 use super::Sema;
 use super::comptime_val::*;
-use super::eval::{EvalFlow, EvalFrame};
+use super::eval::{EvalFlow, EvalFrame, EvalMode};
 
 /// An option operand of a builtin.
 #[derive(Clone, Copy)]
@@ -115,13 +115,16 @@ impl Sema {
             None => Some(TypeId::BOOL),
         };
         let span = self.files[file.0 as usize].ast.expr(e).span;
-        let (report, diags) = (runtime || !self.folding_runtime, self.reports);
-        let flow = if opt.comptime {
-            self.full_comptime_scope(|s| s.eval_expr_flow(file, cid, frame, e, ty))
+        let (report, diags) = (runtime || !frame.mode.folding_runtime, self.reports);
+        let mode = if opt.comptime {
+            EvalMode::COMPTIME
         } else {
-            let fold = runtime || self.folding_runtime;
-            self.comptime_scope(!fold, |s| s.eval_expr_flow(file, cid, frame, e, ty))
+            EvalMode {
+                folding_runtime: runtime || frame.mode.folding_runtime,
+                ..frame.mode
+            }
         };
+        let flow = frame.with_mode(mode, |f| self.eval_expr_flow(file, cid, f, e, ty));
         let cv = match flow {
             EvalFlow::Value(cv) if self.reports == diags => cv,
             _ if self.reports != diags => return Operand::Failed,

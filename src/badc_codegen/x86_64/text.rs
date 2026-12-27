@@ -27,7 +27,7 @@ const R8: [&str; 16] = [
 const HIGH_BYTE: [&str; 4] = ["ah", "ch", "dh", "bh"];
 
 /// `%reg` of general-purpose register `num` at `width` bytes.
-pub(crate) fn gpr(num: u8, width: u8) -> String {
+pub fn gpr(num: u8, width: u8) -> String {
     let n = usize::from(num & 15);
     let name = match width {
         8 => R64[n],

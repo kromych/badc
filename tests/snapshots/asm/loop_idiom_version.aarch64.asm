@@ -149,10 +149,8 @@ Disassembly of section .text:
                	movi	v4.16b, #0x10
                	movi	v3.16b, #0x1
                	add	v0.16b, v1.16b, v3.16b
-               	add	x0, x4, x1
-               	str	q0, [x0]
-               	add	x0, x3, x1
-               	str	q0, [x0]
+               	str	q0, [x4, x1]
+               	str	q0, [x3, x1]
                	add	v1.16b, v1.16b, v4.16b
                	add	x1, x1, #0x10
                	cmp	x1, x2
@@ -224,10 +222,8 @@ Disassembly of section .text:
                	movi	v4.16b, #0x10
                	movi	v3.16b, #0x1
                	add	v0.16b, v1.16b, v3.16b
-               	add	x0, x21, x1
-               	str	q0, [x0]
-               	add	x0, x3, x1
-               	str	q0, [x0]
+               	str	q0, [x21, x1]
+               	str	q0, [x3, x1]
                	add	v1.16b, v1.16b, v4.16b
                	add	x1, x1, #0x10
                	cmp	x1, x2
@@ -343,10 +339,8 @@ Disassembly of section .text:
                	movi	v4.16b, #0x10
                	movi	v3.16b, #0x1
                	add	v0.16b, v1.16b, v3.16b
-               	add	x0, x21, x1
-               	str	q0, [x0]
-               	add	x0, x3, x1
-               	str	q0, [x0]
+               	str	q0, [x21, x1]
+               	str	q0, [x3, x1]
                	add	v1.16b, v1.16b, v4.16b
                	add	x1, x1, #0x10
                	cmp	x1, x2
@@ -436,10 +430,8 @@ Disassembly of section .text:
                	movi	v4.16b, #0x10
                	movi	v3.16b, #0x1
                	add	v0.16b, v1.16b, v3.16b
-               	add	x0, x3, x1
-               	str	q0, [x0]
-               	add	x0, x4, x1
-               	str	q0, [x0]
+               	str	q0, [x3, x1]
+               	str	q0, [x4, x1]
                	add	v1.16b, v1.16b, v4.16b
                	add	x1, x1, #0x10
                	cmp	x1, x2
@@ -507,10 +499,8 @@ Disassembly of section .text:
                	movi	v4.16b, #0x10
                	movi	v3.16b, #0x1
                	add	v0.16b, v1.16b, v3.16b
-               	add	x0, x22, x1
-               	str	q0, [x0]
-               	add	x0, x20, x1
-               	str	q0, [x0]
+               	str	q0, [x22, x1]
+               	str	q0, [x20, x1]
                	add	v1.16b, v1.16b, v4.16b
                	add	x1, x1, #0x10
                	cmp	x1, x2
@@ -579,10 +569,8 @@ Disassembly of section .text:
                	movi	v4.16b, #0x10
                	movi	v3.16b, #0x1
                	add	v0.16b, v1.16b, v3.16b
-               	add	x0, x22, x1
-               	str	q0, [x0]
-               	add	x0, x20, x1
-               	str	q0, [x0]
+               	str	q0, [x22, x1]
+               	str	q0, [x20, x1]
                	add	v1.16b, v1.16b, v4.16b
                	add	x1, x1, #0x10
                	cmp	x1, x2
@@ -675,10 +663,8 @@ Disassembly of section .text:
                	movi	v4.16b, #0x10
                	movi	v3.16b, #0x1
                	add	v0.16b, v1.16b, v3.16b
-               	add	x0, x2, x1
-               	str	q0, [x0]
-               	add	x0, x4, x1
-               	str	q0, [x0]
+               	str	q0, [x2, x1]
+               	str	q0, [x4, x1]
                	add	v1.16b, v1.16b, v4.16b
                	add	x1, x1, #0x10
                	cmp	x1, x3

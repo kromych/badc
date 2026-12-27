@@ -9,6 +9,8 @@
 // is plain. `highlightCode` renders the tokens as HTML, `tokenizeCode` returns
 // them.
 
+import { sourceKind } from "./extensions.js";
+
 export const LANGUAGES = {
   c: { label: "C", filename: "playground.c" },
   hare: { label: "Hare", filename: "playground.ha" },
@@ -21,20 +23,9 @@ export const LANGUAGES = {
 
 export function langForFilename(filename, fallback = "c") {
   if (typeof filename !== "string") return fallback;
-  const lower = filename.toLowerCase();
-  if (lower.endsWith(".c") || lower.endsWith(".h") || lower.endsWith(".hpp") || lower.endsWith(".inc")) {
-    return "c";
-  }
-  if (filename.endsWith(".S") || filename.endsWith(".sx") || lower.endsWith(".s") || lower.endsWith(".asm")) {
-    return "asm";
-  }
-  if (lower.endsWith(".ha")) return "hare";
-  if (lower.endsWith(".mod") || lower.endsWith(".def") || lower.endsWith(".m2") || lower.endsWith(".mi")) {
-    return "modula2";
-  }
-  if (lower.endsWith(".c3") || lower.endsWith(".c3i")) return "c3";
-  if (lower.endsWith(".zig")) return "zig";
-  if (/\.(?:f90|f95|f03|f08|f|for|f77|ftn)$/.test(lower)) return "fortran";
+  const kind = sourceKind(filename);
+  if (kind) return kind === "asm_cpp" ? "asm" : kind;
+  if (/\.(?:h|hpp|inc)$/i.test(filename)) return "c";
   return Object.hasOwn(LANGUAGES, fallback) ? fallback : "c";
 }
 

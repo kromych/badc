@@ -24,8 +24,7 @@ Disassembly of section .text:
                	movi	v1.2d, #0000000000000000
                	movi	v2.16b, #0x1
                	movi	v0.2d, #0000000000000000
-               	add	x4, x3, x2
-               	ldr	q3, [x4]
+               	ldr	q3, [x3, x2]
                	cmeq	v3.16b, v3.16b, v1.16b
                	and	v3.16b, v3.16b, v2.16b
                	uaddlp	v3.8h, v3.16b

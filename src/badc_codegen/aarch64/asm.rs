@@ -20,7 +20,7 @@ use alloc::vec::Vec;
 /// The lane of an operand-reference element: a literal, or `[%N]` / `[%cN]`,
 /// the constant of `i` operand N, which the emitter bounds by the element.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Lane {
+pub enum Lane {
     At(u8),
     Operand(u8),
 }
@@ -39,7 +39,7 @@ fn parse_lane(lane: &str, size: u8) -> Option<Lane> {
 
 /// One symbolic operand of a template instruction.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum AsmOpndA64 {
+pub enum AsmOpndA64 {
     /// `%N` / `%wN` / `%xN`: operand N of the statement, at the register width
     /// named by the modifier (or the operand's own width when unmodified).
     Ref { idx: u8, is64: Option<bool> },
@@ -229,7 +229,7 @@ pub(crate) enum AsmOpndA64 {
 /// Which part of a symbol expression's value an operand takes, from the
 /// relocation specifier written before the expression.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SymSpec {
+pub enum SymSpec {
     /// No specifier: the address itself, for a branch / `adr` / `adrp`.
     Addr,
     /// `:lo12:` -- the low 12 bits, for an `add` or a load/store immediate.
@@ -255,7 +255,7 @@ pub(crate) enum SymSpec {
 /// language operators"): the part of a thread-local variable's location an
 /// operand takes, by access model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TlsOp {
+pub enum TlsOp {
     /// `:tlsgd:`, `:tlsgd_lo12:`: the page and offset of the GOT pair
     /// `__tls_get_addr` takes.
     Gd { lo12: bool },
@@ -274,7 +274,7 @@ pub(crate) enum TlsOp {
 /// low 12 bits of an `add` (`_nc`: unchecked), or a 16-bit `movz` / `movk`
 /// group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TlsPart {
+pub enum TlsPart {
     Hi12,
     Lo12 { check: bool },
     Group { group: u8, check: bool },
@@ -422,7 +422,7 @@ impl TlsOp {
 
 /// The base register of a memory operand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MemBase {
+pub enum MemBase {
     Ref(u8),
     Reg(u8),
 }
@@ -431,7 +431,7 @@ pub(crate) enum MemBase {
 /// `s<op0>_<op1>_c<CRn>_c<CRm>_<op2>` spelling that names any register.
 /// `field = op0<<14 | op1<<11 | CRn<<7 | CRm<<3 | op2` (op0 is the full two
 /// bits; the generic spelling reaches op0 0/1, named registers use 2/3).
-pub(crate) fn sysreg_field(name: &str) -> Option<u16> {
+pub fn sysreg_field(name: &str) -> Option<u16> {
     // Register names are case-insensitive in the architecture; normalize before
     // matching either the named table or the generic spelling.
     let lower = name.to_ascii_lowercase();
@@ -479,7 +479,7 @@ fn pstate_field(name: &str) -> Option<(u16, u16)> {
 /// The base word of a `dc` / `ic` / `at` / `tlbi` system operation
 /// (`0xD5080000 | op1<<16 | CRn<<12 | CRm<<8 | op2<<5`, no Rt), or None if the
 /// mnemonic/op pair is not a known one.
-pub(crate) fn sysop_base(mnem: &str, op: &str) -> Option<u32> {
+pub fn sysop_base(mnem: &str, op: &str) -> Option<u32> {
     use super::sysreg_a64_table::{AT_OPS, DC_OPS, IC_OPS, TLBI_OPS};
     let table = match mnem {
         "dc" => DC_OPS,
@@ -618,7 +618,7 @@ fn prfop_code(name: &str) -> Option<u32> {
 
 /// One instruction of a parsed template.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct AsmInsnA64 {
+pub struct AsmInsnA64 {
     /// Empty for a raw-byte piece (`bytes` carries the payload) and for a
     /// local-label definition (`label_def` carries the number); the whole
     /// text of an instruction the parser encodes itself.
@@ -684,7 +684,7 @@ pub(crate) fn cond_code(name: &str) -> Option<u8> {
 }
 
 /// The condition of a conditional branch, spelled `b.<cond>` or `b<cond>`.
-pub(crate) fn branch_cond(mnem: &str) -> Option<u8> {
+pub fn branch_cond(mnem: &str) -> Option<u8> {
     (mnem.strip_prefix("b.").or_else(|| mnem.strip_prefix('b'))).and_then(cond_code)
 }
 
@@ -811,7 +811,6 @@ pub(crate) fn clobber_by_name(name: &str) -> Option<(u32, u32)> {
 /// The `(gpr, fpr)` masks of the registers instruction `name` writes without
 /// an operand naming them (Arm ARM C6.2): the branch-with-link forms and the
 /// LR-signing hints write x30, the `1716` pointer-authentication hints x17.
-#[cfg(feature = "c3")]
 pub(crate) fn implicit_writes(name: &str) -> (u32, u32) {
     match name {
         "bl" | "blr" | "blraa" | "blraaz" | "blrab" | "blrabz" | "paciasp" | "pacibsp"
@@ -2008,7 +2007,7 @@ fn template_text(tmpl: &[u8]) -> Result<String, String> {
 /// Instructions are separated by `;` or newlines; operands by commas. A piece
 /// that is all raw bytes (a `.byte`-family directive or a hex-byte run) becomes
 /// a raw-byte instruction.
-pub(crate) fn parse_template(tmpl: &[u8]) -> Result<Vec<AsmInsnA64>, String> {
+pub fn parse_template(tmpl: &[u8]) -> Result<Vec<AsmInsnA64>, String> {
     let text = template_text(tmpl)?;
     // Pre-scan the label definitions so an operand naming one resolves to a
     // template label rather than a symbol; named labels intern in definition
@@ -2489,7 +2488,7 @@ fn label_operand(mnem: &str) -> Option<usize> {
 /// free registers from a pool of x0..x15 (the emitter saves and restores them,
 /// and reserves x16 / x17 as bridge scratch); matching constraints alias the
 /// register of the operand they name.
-pub(crate) fn assign_operand_regs(
+pub fn assign_operand_regs(
     operands: &[crate::badc_codegen::ir::AsmOperand],
     clobber_regs: u32,
     clobber_fp_regs: u32,

@@ -81,11 +81,16 @@ impl Parser {
                 Code::UNSUPPORTED_OPTION,
                 "badc does not emit this instrumentation",
             ),
-            // TODO(#2365): the register-clearing epilogue.
-            "-fzero-call-used-regs" => not_applied(
-                Code::UNSUPPORTED_OPTION,
-                "badc clears no register before a return",
-            ),
+            "-fzero-call-used-regs" => match value {
+                "used-gpr" | "skip" => {
+                    self.codegen.hardening.zero_call_used_gprs = value == "used-gpr";
+                    None
+                }
+                _ => not_applied(
+                    Code::UNSUPPORTED_OPTION,
+                    "badc supports `used-gpr` and `skip`",
+                ),
+            },
             // How a diagnostic is presented: its color, which follows the
             // option, and its layout and annotations, of which badc has
             // one form, in text.

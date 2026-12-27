@@ -307,6 +307,8 @@ pub enum TokenKind {
     OrEq,
     CaretEq,
     ShlEq,
+    /// `<-`, which the grammar does not use.
+    LeftArrow,
     ShrEq,
 
     Eof,
@@ -382,6 +384,7 @@ impl TokenKind {
             Self::Shl => (Self::Lt, Self::Lt),
             Self::Le => (Self::Lt, Self::Eq),
             Self::ShlEq => (Self::Lt, Self::Le),
+            Self::LeftArrow => (Self::Lt, Self::Minus),
             Self::AndAnd => (Self::And, Self::And),
             Self::AndEq => (Self::And, Self::Eq),
             Self::OrOr => (Self::Or, Self::Or),
@@ -398,6 +401,7 @@ impl TokenKind {
             (Self::Eq, Self::Gt) => Self::FatArrow,
             (Self::Lt, Self::Eq) => Self::Le,
             (Self::Lt, Self::Lt) => Self::Shl,
+            (Self::Lt, Self::Minus) => Self::LeftArrow,
             (Self::Gt, Self::Eq) => Self::Ge,
             (Self::Gt, Self::Gt) => Self::Shr,
             (Self::Shl, Self::Eq) => Self::ShlEq,
@@ -420,6 +424,11 @@ impl TokenKind {
             (Self::Colon, Self::Colon) => Self::ColonColon,
             _ => return None,
         })
+    }
+
+    /// Whether a list of generic arguments can begin with the token.
+    pub fn opens_args(&self) -> bool {
+        matches!(self, Self::Lt | Self::Shl | Self::LeftArrow)
     }
 
     /// Whether the token is a literal of a number, which can follow a minus sign.
@@ -596,6 +605,7 @@ impl TokenKind {
             TokenKind::OrEq => String::from("|="),
             TokenKind::CaretEq => String::from("^="),
             TokenKind::ShlEq => String::from("<<="),
+            TokenKind::LeftArrow => String::from("<-"),
             TokenKind::ShrEq => String::from(">>="),
             TokenKind::Eof => String::from("<eof>"),
         }

@@ -232,6 +232,8 @@ impl<'a> Loader<'a> {
                 None if front.rust.crate_name.is_some() => names.name_crate(&own_name, "crate"),
                 None => {}
             }
+            let rust = &front.rust;
+            names.has_crate_names |= !rust.extern_deps.is_empty() || !rust.extern_lists.is_empty();
             let known = crate_names(self.cli, name.unwrap_or_default());
             for (alias, target) in &known.known {
                 names.add_extern(parse.root, alias, target);

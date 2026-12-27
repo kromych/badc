@@ -322,3 +322,83 @@ fn main() {
 }
 -- error
 4:9 borrow of moved value: `s`
+== reborrows of wide references as arguments
+use std::fmt::Write;
+#[inline(never)]
+fn shrink(mut v: &mut [u32], n: usize) -> usize {
+    while v.len() > n {
+        v = &mut v[1..];
+    }
+    v[0] += 100;
+    v.len()
+}
+#[inline(never)]
+fn slice(v: &mut [u32]) -> (usize, usize, u32) {
+    let n = shrink(v, 3);
+    (n, v.len(), v[0])
+}
+#[inline(never)]
+fn cut(mut s: &str) -> usize {
+    while s.len() > 1 {
+        s = &s[1..];
+    }
+    s.len()
+}
+#[inline(never)]
+fn text(s: &mut str) -> (usize, usize) {
+    let n = cut(s);
+    s.make_ascii_uppercase();
+    (n, s.len())
+}
+#[inline(never)]
+fn other<'a>(mut w: &'a mut dyn Write, to: &'a mut dyn Write) {
+    w.write_str("a").unwrap();
+    w = to;
+    w.write_str("b").unwrap();
+}
+#[inline(never)]
+fn object(w: &mut dyn Write, to: &mut dyn Write) {
+    other(w, to);
+    w.write_str("c").unwrap();
+}
+struct Holder<'a> {
+    items: &'a mut [u32],
+}
+impl Holder<'_> {
+    #[inline(never)]
+    fn twice(&mut self) -> (usize, usize) {
+        let first = shrink(self.items, 2);
+        (first, shrink(self.items, 4))
+    }
+}
+#[inline(never)]
+fn shared(v: &mut [u32]) -> (usize, u32) {
+    #[inline(never)]
+    fn last(mut v: &[u32]) -> u32 {
+        while let [_, rest @ ..] = v
+            && !rest.is_empty()
+        {
+            v = rest;
+        }
+        v[0]
+    }
+    let n = last(v);
+    (v.len(), n + v[0])
+}
+fn main() {
+    let mut w = [1u32, 2, 3, 4, 5, 6];
+    println!("{:?} {w:?}", slice(&mut w));
+    let mut s = String::from("text");
+    println!("{:?} {s}", text(&mut s));
+    let (mut a, mut b) = (String::new(), String::new());
+    object(&mut a, &mut b);
+    println!("{a} {b}");
+    println!("{:?} {w:?}", Holder { items: &mut w }.twice());
+    println!("{:?}", shared(&mut w));
+}
+-- prints
+(3, 6, 1) [1, 2, 3, 104, 5, 6]
+(1, 4) TEXT
+ac b
+(2, 4) [1, 2, 103, 104, 105, 6]
+(6, 7)

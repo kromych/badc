@@ -1099,7 +1099,7 @@ fn main() {}
 21:97 lifetime may not live long enough
 == notation of function traits
 #![allow(warnings)]
-mod p1 { struct S; impl Fn(u8) for S {} }
+mod p1 { struct S; impl FnOnce<(u8,)> for S { type Output = u8; extern "rust-call" fn call_once(self, a: (u8,)) -> u8 { 1 } } }
 mod p2 { fn f<Q: std::ops::Fn(u8)>(q: Q) { q(1) } }
 mod p3 { use std::ops::Fn as G; fn f<Q: G(u8)>(q: Q) { q(1) } }
 mod p4 { trait MyFn<A> { type Output; } fn f<Q: MyFn<(u8,), Output = u8>>(q: Q) {} }
@@ -1116,43 +1116,53 @@ mod p14 { macro_rules! m { ($t:ident) => { fn f<Q: $t(u8)>(q: Q) { q(1) } } } m!
 mod p15 { macro_rules! m { ($t:ty) => { fn f(q: &dyn Fn($t) -> $t) -> $t { q(1) } } } m!(u8); }
 fn main() {}
 -- errors
-2:25 *
+2:72 the extern "rust-call" ABI is experimental and subject to change
 == notation of function traits, part 2
+#![allow(warnings)]
+mod p1 { struct S; impl Fn(u8) for S {} }
+fn main() {}
+-- errors
+2:25 *
+== notation of function traits, part 3
+#![allow(warnings)]
+mod p1 { trait G = Fn(u8);  }
+fn main() {}
+-- errors
+2:10 trait aliases are experimental
+== notation of function traits, part 4
 #![allow(warnings)]
 mod p1 { fn f<Q: FnOnce<(u8,)>>(q: Q) {} }
 mod p2 { fn f<Q: FnOnce<(u8,), Output = u8>>(q: Q) {} }
 mod p3 { fn f<Q>(q: Q) where Q: Fn<(u8,)> {} }
-mod p4 { struct S; impl FnOnce<(u8,)> for S { type Output = u8; extern "rust-call" fn call_once(self, a: (u8,)) -> u8 { 1 } } }
-mod p5 { fn f(q: &dyn Fn<(u8,)>) {} }
-mod p6 { trait P: FnOnce<(u8,)> {} }
-mod p7 { fn f(q: impl Fn<(u8,)>) {} }
-mod p8 { fn f<Q: Iterator()>(q: Q) {} }
-mod p9 { fn f<Q: AsyncFn<(u8,)>>(q: Q) {} }
-mod p10 { fn f<Q: Fn>(q: Q) {} }
-mod p11 { fn f<Q: std::ops::Fn>(q: Q) {} }
-mod p12 { fn f(q: Fn(u8)) {} }
-mod p13 { trait MyFn<A> { type Output; } fn f<Q: MyFn(u8) -> u8>(q: Q) {} }
-mod p14 { trait Fn { fn a(&self); } fn f<Q: Fn()>(q: Q) { q.a() } }
-mod p15 { fn f<Q>(q: Q) where Q: Nope(u8) {} }
-mod p16 { struct S; fn f<Q>(q: Q) where Q: S(u8) {} }
+mod p4 { fn f(q: &dyn Fn<(u8,)>) {} }
+mod p5 { trait P: FnOnce<(u8,)> {} }
+mod p6 { fn f(q: impl Fn<(u8,)>) {} }
+mod p7 { fn f<Q: Iterator()>(q: Q) {} }
+mod p8 { fn f<Q: AsyncFn<(u8,)>>(q: Q) {} }
+mod p9 { fn f<Q: Fn>(q: Q) {} }
+mod p10 { fn f<Q: std::ops::Fn>(q: Q) {} }
+mod p11 { fn f(q: Fn(u8)) {} }
+mod p12 { trait MyFn<A> { type Output; } fn f<Q: MyFn(u8) -> u8>(q: Q) {} }
+mod p13 { trait Fn { fn a(&self); } fn f<Q: Fn()>(q: Q) { q.a() } }
+mod p14 { fn f<Q>(q: Q) where Q: Nope(u8) {} }
+mod p15 { struct S; fn f<Q>(q: Q) where Q: S(u8) {} }
 fn main() {}
 -- errors
 2:18 the precise format of `Fn`-family traits' type parameters is subject to change
 3:18 the precise format of `Fn`-family traits' type parameters is subject to change
 4:33 the precise format of `Fn`-family traits' type parameters is subject to change
-5:25 manual implementations of `FnOnce` are experimental
-6:23 the precise format of `Fn`-family traits' type parameters is subject to change
-7:19 the precise format of `Fn`-family traits' type parameters is subject to change
-8:23 the precise format of `Fn`-family traits' type parameters is subject to change
-9:18 parenthetical notation is only stable when used with `Fn`-family traits
+5:23 the precise format of `Fn`-family traits' type parameters is subject to change
+6:19 the precise format of `Fn`-family traits' type parameters is subject to change
+7:23 the precise format of `Fn`-family traits' type parameters is subject to change
+8:18 parenthetical notation is only stable when used with `Fn`-family traits
+9:18 the precise format of `Fn`-family traits' type parameters is subject to change
 10:18 the precise format of `Fn`-family traits' type parameters is subject to change
 11:19 the precise format of `Fn`-family traits' type parameters is subject to change
-12:19 the precise format of `Fn`-family traits' type parameters is subject to change
-13:19 *
-14:50 parenthetical notation is only stable when used with `Fn`-family traits
-15:45 parenthetical notation is only stable when used with `Fn`-family traits
-16:34 cannot find trait `Nope` in this scope
-17:44 expected trait, found struct `S`
+12:19 expected a type, found a trait
+13:50 parenthetical notation is only stable when used with `Fn`-family traits
+14:45 parenthetical notation is only stable when used with `Fn`-family traits
+15:34 cannot find trait `Nope` in this scope
+16:44 expected trait, found struct `S`
 == lifetimes that bounds determine
 #![allow(warnings)]
 mod p1 { trait T { type A; } impl<'a, F: Fn() -> &'a str> T for F { type A = &'a u8; } }

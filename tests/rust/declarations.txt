@@ -420,3 +420,126 @@ fn main() {}
 2:9 the name `T` is already used for a generic parameter in this item's generic parameters
 3:19 the name `T` is already used for a generic parameter in this item's generic parameters
 4:* *
+== calls of functions that enable features of the processor
+#[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "sse2"))]
+fn f(x: u8) -> u8 { x }
+#[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "sse2"))]
+fn g(x: u8) -> u8 { let c = |x| f(x); let p: fn(u8) -> u8 = f; c(x) + p(x) }
+struct S;
+impl S {
+    #[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]
+    #[cfg_attr(target_arch = "x86_64", target_feature(enable = "sse2"))]
+    fn m(&self) {}
+}
+fn main() {
+    f(1);
+    S.m();
+    S::m(&S);
+    let p = f;
+    p(1);
+    unsafe { f(g(1)); S.m() }
+}
+-- errors
+14:5 call to function `f` with `#[target_feature]` is unsafe and requires unsafe function or block
+15:5 call to function `S::m` with `#[target_feature]` is unsafe and requires unsafe function or block
+16:5 call to function `S::m` with `#[target_feature]` is unsafe and requires unsafe function or block
+18:5 call to function `f` with `#[target_feature]` is unsafe and requires unsafe function or block
+== calls of functions that enable other features
+#[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "sse2"))]
+fn less() {}
+#[cfg_attr(target_arch = "aarch64", target_feature(enable = "sha3"))]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx"))]
+fn more() { less(); }
+#[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "sse2"))]
+fn wrong() { more(); }
+#[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "sse2"))]
+fn inner() { fn own() { less(); } own(); }
+#[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "sse2"))]
+const fn number() -> usize { 1 }
+#[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "sse2"))]
+fn constant() { const N: usize = number(); }
+fn main() {}
+-- errors
+9:14 call to function `more` with `#[target_feature]` is unsafe and requires unsafe function or block
+12:25 call to function `less` with `#[target_feature]` is unsafe and requires unsafe function or block
+18:34 call to function `number` with `#[target_feature]` is unsafe and requires unsafe function or block
+== functions that enable features as values
+#[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "sse2"))]
+fn f() {}
+fn call(f: impl Fn()) { f() }
+fn main() {
+    let right: unsafe fn() = f;
+    call(|| unsafe { f() });
+    call(f);
+}
+#[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "sse2"))]
+fn g() { call(|| f()); call(f); }
+fn h() { let wrong: fn() = f; }
+fn i() { let wrong = f as fn(); }
+-- errors
+8:10 expected an `Fn()` closure, found
+12:29 expected an `Fn()` closure, found
+13:28 mismatched types
+14:22 *
+== a feature that does not exist
+#[target_feature(enable = "nonsense")]
+fn f() {}
+fn main() {}
+-- errors
+1:18 the feature named `nonsense` is not valid for this target
+== a main function with parameters for lifetimes
+fn main<'a>() {}
+-- errors
+1:* *
+== a main function with features of the processor
+#[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "sse2"))]
+fn main() {}
+-- errors
+3:1 `main` function is not allowed to have `#[target_feature]`
+== a function with features that is always inlined
+#[inline(always)]
+#[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]
+#[cfg_attr(target_arch = "x86_64", target_feature(enable = "sse2"))]
+fn f() {}
+fn main() {}
+-- errors
+1:1 cannot use `#[inline(always)]` with `#[target_feature]`
+== a main function that tracks its caller
+#[track_caller]
+fn main() {}
+-- errors
+1:1 `main` function is not allowed to be `#[track_caller]`
+== symbols of generic items
+struct S<T>(T);
+impl<T> S<T> {
+    #[unsafe(no_mangle)]
+    pub fn f() {}
+}
+fn main() {}
+-- errors
+4:5 functions generic over types or consts must be mangled
+== features of safe methods of a trait
+trait T {
+    #[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]
+    #[cfg_attr(target_arch = "x86_64", target_feature(enable = "sse2"))]
+    unsafe fn f() {}
+    #[cfg_attr(any(target_arch = "aarch64", target_arch = "x86_64"), inline)]
+    fn g() {}
+}
+trait U {
+    #[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))] #[cfg_attr(target_arch = "x86_64", target_feature(enable = "sse2"))]
+    fn f() {}
+}
+fn main() {}
+-- errors
+9:* *

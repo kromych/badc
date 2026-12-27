@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 use super::Parser;
 use super::expand::{CallSite, Invoked, misplaced_macro};
 use crate::rust::ast::*;
+use crate::rust::builtin_attrs::Form;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hygiene::Context;
 use crate::rust::span::{Edition, Span};
@@ -198,7 +199,12 @@ impl<'a> Parser<'a> {
     /// What follows `&` in a reference pattern.
     fn parse_ref_pat(&mut self) -> Result<PatKind, RustError> {
         let mutable = self.eat_kw(Kw::Mut);
+        let in_parens = self.at(&TokenKind::LParen);
         let inner = Box::new(self.parse_pat_no_or()?);
+        if !in_parens && matches!(inner.kind, PatKind::Range { .. }) {
+            let message = "the range pattern here has ambiguous interpretation";
+            return Err(RustError::new(Phase::Parse, inner.span, message));
+        }
         Ok(PatKind::Ref { mutable, inner })
     }
 
@@ -260,7 +266,8 @@ impl<'a> Parser<'a> {
     fn parse_range_pat(&mut self, lo: Option<Expr>) -> Result<PatKind, RustError> {
         let op = self.bump();
         let inclusive = op.kind != TokenKind::DotDot;
-        if op.kind == TokenKind::DotDotDot && op.span.edition() >= Edition::E2021 {
+        let is_old = op.kind == TokenKind::DotDotDot && op.span.edition() >= Edition::E2021;
+        if is_old && !self.skip_macros {
             let msg = "`...` range patterns are deprecated";
             return Err(RustError::new(Phase::Parse, op.span, msg));
         }
@@ -401,11 +408,15 @@ impl<'a> Parser<'a> {
             let attrs = self.parse_outer_attrs()?;
             rest = self.eat(&TokenKind::DotDot);
             if rest {
+                if !attrs.is_empty() {
+                    let message = "expected identifier, found `..`";
+                    return Err(RustError::new(Phase::Parse, self.prev_span(), message));
+                }
                 break;
             }
             let start = self.cur().span;
             let field = self.parse_field_pat(start)?;
-            if self.is_enabled(&attrs)? {
+            if self.is_active(&attrs, Form::PatternField)? {
                 fields.push(field);
             }
             if !self.eat(&TokenKind::Comma) {
@@ -425,14 +436,7 @@ impl<'a> Parser<'a> {
     fn parse_field_pat(&mut self, start: Span) -> Result<FieldPat, RustError> {
         let by_ref = self.eat_kw(Kw::Ref);
         let is_mut = self.eat_kw(Kw::Mut);
-        let index = match self.cur().kind {
-            TokenKind::IntLit {
-                value,
-                suffix: None,
-                is_plain: true,
-            } if !by_ref && !is_mut => Some(value),
-            _ => None,
-        };
+        let index = self.field_index().filter(|_| !by_ref && !is_mut);
         let context = self.cur().context;
         let name = match index {
             Some(value) => {
@@ -475,7 +479,7 @@ impl<'a> Parser<'a> {
             Invoked::Expansion(mut sub) => {
                 // The variables are those of the whole pattern.
                 sub.bound = core::mem::take(&mut self.bound);
-                sub.parse_expansion(&call.path, |sub| {
+                sub.parse_expansion(&call.path, false, |sub| {
                     let pat = sub.parse_pat();
                     self.bound = core::mem::take(&mut sub.bound);
                     pat

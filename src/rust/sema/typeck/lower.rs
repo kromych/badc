@@ -17,7 +17,7 @@ use crate::rust::ast::*;
 use crate::rust::call_kind::CallKind;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::names;
-use crate::rust::span::{Origin, Span};
+use crate::rust::span::{Edition, Origin, Span};
 use crate::rust::types::{TY_USIZE, TypeId, int_type};
 
 /// Where a type is that cannot be an `impl Trait` type (Reference, `type.impl-trait`).
@@ -339,7 +339,10 @@ impl<'a> Lower<'a> {
                 })))
             })?,
             TypeExprKind::Impl(bounds) => return self.opaque(te.span, bounds),
-            TypeExprKind::Dyn(bounds) => {
+            TypeExprKind::Dyn { bounds, is_bare } => {
+                if *is_bare {
+                    self.check_bare_object(bounds, te.span)?;
+                }
                 self.with_notes(|s, mark| s.dyn_ty(bounds, te.span, mark))?
             }
             TypeExprKind::Qualified(q) => {
@@ -1027,6 +1030,7 @@ impl<'a> Lower<'a> {
                     assocs: Vec::new(),
                     span,
                 });
+                self.check_bare_object(core::slice::from_ref(&bound), span)?;
                 let kind = self.with_notes(|s, mark| s.dyn_ty(&[bound], span, mark))?;
                 return Ok(self.sema.tys.mk(kind));
             }
@@ -1192,6 +1196,24 @@ impl<'a> Lower<'a> {
                                traits";
                 self.err(f.span, String::from(message))
             }
+        }
+    }
+
+    /// Checks an object type without `dyn`, which can also be a type with wrong arguments
+    /// (Reference, `type.trait-object.syntax-edition2021`).
+    fn check_bare_object(&mut self, bounds: &[Bound], span: Span) -> Res<()> {
+        match bounds {
+            [Bound::Fn(f)] if self.trait_id(&f.path, f.span).is_err() => {
+                self.path(&f.path, &GenericArgs::EMPTY, f.span)?;
+                let message = "parenthesized type parameters may only be used with a `Fn` trait";
+                return self.err(f.span, String::from(message));
+            }
+            [Bound::Trait(b), ..] => self.trait_id(&b.path, b.span).map(|_| ())?,
+            _ => {}
+        }
+        match span.edition() >= Edition::E2021 {
+            true => self.err(span, String::from("expected a type, found a trait")),
+            false => Ok(()),
         }
     }
 

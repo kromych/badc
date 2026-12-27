@@ -1,0 +1,751 @@
+ok
+  #[inline] fn f() {} #[inline(always)] fn g() {} #[inline(never)] fn h() {}
+  trait T { #[inline] fn f(); #[inline] fn g() {} }
+  struct S { #[inline] x: u8 }
+  #[cold] struct S;
+  #[must_use = "a"] struct S; #[must_use] trait T {} #[must_use] mod m {}
+  #[deprecated(since = "a", note = "b")] fn f() {} #[deprecated = "x"] fn g() {}
+  fn f(#[allow(unused)] #[cfg(true)] x: u8, #[cfg(false)] y: u8) {}
+  fn main() { match 1 { #[inline] _ => {} } }
+  #[cfg(false)] #[unknown_attr] fn f() {}
+  #[rustfmt::skip] fn f() {} #[clippy::foo = "a"] fn g() {} #[miri::x] fn h() {} #[rust_analyzer::x] fn i() {} #[diagnostic::x] fn j() {}
+  #[derive(Default)] enum E { #[default] A, B }
+  #[track_caller] #[track_caller] fn f() {}
+  #[used] static A: u8 = 1;
+  #[doc = "a"] #[doc(hidden)] #[doc(alias = "x")] fn f() {}
+  #[macro_export] fn f() {}
+  #[automatically_derived] impl Clone for S { fn clone(&self) -> S { S } } struct S; #[automatically_derived] struct T;
+  #[should_panic(expected = "a")] #[test] fn f() {} #[should_panic(foo)] #[test] fn g() {}
+  #[ignore = "a"] #[test] fn f() {} #[ignore(x)] #[test] fn g() {}
+  use derive as my; #[my(Clone)] struct S; fn main() { let _ = S.clone(); }
+  #![no_implicit_prelude] #[inline] fn f() {} #[derive(Clone)] struct S;
+  #[allow(unused, clippy::all, reason = "x")] fn f() {}
+  fn main() { let _ = [#[allow(unused)] 1, #[cfg(false)] 2]; }
+  fn f(a: u8) {} fn main() { f(#[allow(unused)] 1); let _ = (#[allow(unused)] 1, 2); }
+  fn main() { let x = { #[allow(unused)] 1 }; }
+  macro_rules! m { ({ $e:expr }) => { { $e } } } fn main() { let _ = m!({ #[allow(unused)] 1 }); }
+  macro_rules! m { ({ $e:expr }) => { $e } } fn main() { m!({ #[allow(unused)] 1 }); let _ = [m!({ #[allow(unused)] 1 })]; }
+  macro_rules! m { ({ $e:expr }) => { [$e, $e] } } fn main() { let _ = m!({ #[allow(unused)] 1 }); }
+  struct S { a: u8 } fn main() { let s = S { #[allow(unused)] a: 1 }; let S { #[allow(unused)] a } = s; match a { #[allow(unused)] 1 => {} _ => {} } }
+  thread_local! { static A: u8 = 1; static B: u8 = const { 2 }; } fn main() { A.with(|a| *a); B.with(|b| *b); }
+  fn main() { let a = 1; #[allow(unused)] (a + 1); #[allow(unused)] a.max(1); #[allow(unused)] -a; #[allow(unused)] &a; }
+  fn main() { let a = [1]; #[allow(unused)] a[0]; #[allow(unused)] a.iter().map(|x| x + 1).count(); }
+  fn main() { let mut a = 1; #[allow(unused)] { a = 2; } #[cfg(false)] { a = 3; } #[allow(unused)] if true { a = 4; } #[allow(unused)] match a { _ => {} } }
+  macro_rules! m { ($e:expr) => { #[allow(unused)] $e; } } fn main() { m!(1 + 1); }
+  #[cfg(target_has_atomic = "8")] fn f() {}
+  fn main() { match 1 { 1 | 2 if let Some(_) = Some(1) => {} _ => {} } }
+  fn main() { let x: ! = loop {}; }
+  fn f() -> ! { loop {} }
+  #[cfg(false)] auto trait A {}
+  async unsafe fn f() {}
+  fn f(x: &u8) { match x { &(0..) => {} _ => {} } }
+  fn main() { let true = (true && false) else { return }; }
+  macro_rules! m { () => {}; () => {}; }
+  fn f((0 | _): u8) {}
+  macro_rules! m { ($b:block) => { if true $b else $b } } fn main() { m!({}); }
+  macro_rules! m { ($b:block) => { loop $b } } fn main() { m!({ break }); }
+  macro_rules! m { ($b:block) => { const $b } } fn main() { m!({}); }
+  macro_rules! m { ($b:block) => { async $b } } fn main() { let _ = m!({}); }
+  fn main() { let _ = "\u{1_1}"; }
+  fn main() { assert_eq! { 1, 1 } assert_eq!(2, 2) }
+  fn f(x: &dyn for<'a> Fn(&'a u8)) {}
+  fn main() { let x @ _ = 1; }
+  type A<T> where T: Copy = Vec<T>;
+  fn f(x: Box<(dyn Fn() + Send)>, y: Box<dyn (Fn()) + Send>) {}
+  struct S(u8); fn main() { let S { 0: x } = S(1); let _ = S { 0: x }; }
+  fn main() { let a = !!1; let b = --a; let c = - -a; }
+  macro_rules! b { () => { { } } } fn main() { b!{} b!{} }
+  macro_rules! b { () => { { } } } fn main() { match 1 { 0 => b!(), 1 => {} _ => {} } }
+  macro_rules! b { () => { { } } } fn main() { match 1 { 0 => { b!() } 1 => {} _ => {} } }
+  macro_rules! b { () => { { } } } fn main() { match 1 { 0 => {} _ => b!() } }
+  macro_rules! b { ($e:expr) => { $e $e } } fn main() { b!({}); }
+  macro_rules! b { ($e:expr) => { $e; $e } } fn main() { b!({}); }
+  macro_rules! b { ($e:block) => { $e $e } } fn main() { b!({}); }
+  macro_rules! b { ($e:expr) => { match 1 { 0 => $e _ => $e } } } fn main() { b!({}); }
+  macro_rules! b { ($e:block) => { match 1 { 0 => $e _ => $e } } } fn main() { b!({}); }
+  fn main() { unsafe {} unsafe {} const {} const {} }
+  fn main() { async {}; async {}; }
+  fn main() { 'a: {} 'b: loop { break } 'c: while false {} }
+  fn main() { loop { break } let x = 1; for _ in 0..1 {} match 1 { _ => {} } }
+  fn main() { println!{"a"} println!{"b"} }
+  fn main() { #[allow(unused)] {} #[allow(unused)] {} }
+  macro_rules! u { ($b:block) => { fn f() $b } } u!({});
+  macro_rules! u { ($b:block) => { while false $b } } fn main() { u!({}); }
+  macro_rules! u { ($b:block) => { for _ in 0..1 $b } } fn main() { u!({}); }
+  macro_rules! u { ($b:block) => { 'a: loop $b } } fn main() { u!({ break }); }
+  macro_rules! u { ($b:block) => { async move $b } } fn main() { let _ = u!({}); }
+  macro_rules! u { ($b:block) => { let Some(_) = Some(1) else $b; } } fn main() { u!({ return }); }
+  macro_rules! u { ($b:block) => { if true $b else if false $b else $b } } fn main() { u!({}); }
+  macro_rules! u { ($b:block) => { match 1 { _ => $b } } } fn main() { u!({}); }
+  macro_rules! u { ($b:block) => { [0; const $b] } } fn main() { let _ = u!({ 1 }); }
+  struct A<const N: usize>; macro_rules! u { ($b:block) => { A<$b> } } fn main() { let _: u!({ 1 }) = A; }
+  use std::ops::Fn as F; fn f(x: Box<dyn F()>) {}
+  use std::ops::Fn as F; fn f(x: impl F(u8) -> u8) {}
+  trait T {} impl dyn T { fn f(&self) {} }
+  trait T { fn g(&self) {} } impl T for u8 {} fn main() { T::g(&1u8); }
+  trait T<X> { fn g(&self) {} } impl T<u8> for u8 {} fn main() { T::<u8>::g(&1u8); }
+  fn f(x: for<'a> fn(&'a u8)) {}
+  fn f(x: for<'a> unsafe extern "C" fn(&'a u8)) {}
+  fn main(x: u8) {}
+  fn main() where {}
+  fn main() -> Result<(), u8> { Ok(()) }
+  fn main() -> impl std::process::Termination {}
+  fn main() -> ! { loop {} }
+  fn main() -> std::process::ExitCode { std::process::ExitCode::SUCCESS }
+  fn f() {}
+  mod m { fn main() {} }
+  mod m { pub fn main() {} } use m::main;
+  mod m { pub fn f() {} } use m::f as main;
+  mod m { pub fn f(x: u8) {} } use m::f as main;
+  mod m { pub fn main() {} } use m::*;
+  struct main;
+  static main: u8 = 1;
+  const main: fn() = || {};
+  struct S; impl S { fn main() {} }
+  #[unsafe(no_mangle)] pub fn f<'a>(x: &'a u8) {}
+  trait T { #[unsafe(no_mangle)] fn f() {} }
+  trait T { fn f(); } impl T for u8 { #[unsafe(no_mangle)] fn f() {} }
+  #[unsafe(no_mangle)] pub fn a() {} mod m { #[unsafe(no_mangle)] pub fn a() {} }
+  #[unsafe(no_mangle)] pub static A: u8 = 1; #[unsafe(export_name = "A")] pub static B: u8 = 1;
+  #[target_feature()] fn f() {}
+  #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2"))] fn f() {} fn main() { f() }
+  #[cfg(target_arch = "x86_64")] #[target_feature(enable = "avx2")] fn f() {}
+  struct S<'a>(&'a u8); impl<'a> S<'a> { #[unsafe(no_mangle)] pub fn f() {} }
+  trait T { fn f(); } impl T for u8 { #[unsafe(export_name = "u8f")] fn f() {} }
+  fn f<T>() { #[unsafe(no_mangle)] fn g() {} }
+  /* a b */
+  fn main() { let _ = "a b"; }
+  fn main() { let _ = r"a b"; }
+  fn main() { let _ = b"a b"; }
+  fn main() { let _ = ' '; }
+  fn main() { let _ = c"a b"; }
+  #![crate_name = "1"]
+  #[doc = concat!("a", "b")] fn f() {}
+  #[doc = 1] fn f() {}
+  #[cfg(any())] fn f() { x::<Item = u8, u8>(); }
+  #[cfg(any())] fn f() { let x = 1 else { }; }
+  #[cfg(any())] enum E { A(u8) = 1, B, }
+  #[cfg(any())] async fn f() { x.await }
+  #[cfg(any())] fn f() { x.await }
+  #[cfg(any())] fn f() -> impl A + B {}
+  #[cfg(any())] macro_rules! m { () => }
+  #[cfg(any())] macro_rules! m { $ }
+  #[cfg(any())] fn f() { 1suffix }
+  #[cfg(any())] mod m;
+  #[cfg(any())] unsafe mod m {}
+  #[cfg(any())] const _: u8;
+  #[cfg(any())] static X: u8;
+  #[cfg(any())] fn f();
+  #[cfg(any())] type A;
+  #[cfg(any())] impl u8 { type A; const B: u8; fn f(); }
+  #[cfg(any())] impl !A for u8 {}
+  #[cfg(any())] default fn f() {}
+  #[cfg(any())] auto trait A {}
+  fn main() { let f = |#[allow(unused)] x: u8| x; f(1); }
+  fn main() { let f = |#[cfg(any())] x: u8| 1; f(); }
+  fn main() { let f = |#[cfg(any())] x: u8, y: u8| y; f(1); }
+  fn main() { let f = |#[cfg(all())] x: u8, #[cfg(any())] x: u16| x; f(1u8); }
+  fn main() { let f = |#[cfg(any())] nonsense!(): u8| 1; f(); }
+  struct S { #[cfg(any())] a: Nope, b: u8 } fn main() { let s = S { #[cfg(any())] a: 1, b: 2 }; let S { #[cfg(any())] a, b } = s; }
+  struct S(#[cfg(any())] Nope, u8); fn main() { let S(x) = S(1); }
+  enum E { #[cfg(any())] A(Nope), B } fn main() { match E::B { #[cfg(any())] E::A(_) => {} E::B => {} } }
+  fn f<#[cfg(any())] T, U>(x: U) {} fn main() { f::<u8>(1); }
+  fn f<#[cfg(any())] 'a, U>(x: U) {} fn main() { f::<u8>(1); }
+  struct S<#[cfg(any())] T, U>(U); fn main() { let _: S<u8> = S(1); }
+  impl<#[cfg(any())] T, U> Tr for (U,) {} trait Tr {}
+  fn f(x: fn(#[cfg(any())] Nope, u8)) { x(1) }
+  unsafe extern "C" { fn f(#[cfg(any())] x: Nope, y: u8); } fn main() { unsafe { f(1) } }
+  trait T { fn f(#[cfg(any())] &self, x: u8); } impl T for u8 { fn f(x: u8) {} } fn main() { <u8 as T>::f(1); }
+  fn main() { let x = [#[cfg(any())] nope!(), 1, #[cfg(all())] 2]; let _: [u8; 2] = x; }
+  fn f(x: u8) {} fn main() { f(#[cfg(any())] nope, 1); }
+  fn main() { let x = (#[cfg(any())] nope, 1); let _: (u8,) = x; }
+  fn main() { let x = (1, #[cfg(any())] nope); let _: (u8,) = x; }
+  struct S(u8); fn main() { S(#[cfg(any())] nope, 1); }
+  fn main() { "a".replace(#[cfg(any())] nope, "a", "b"); }
+  fn main() { #[cfg(any())] { nope } #[cfg(all())] { 1 } ; }
+  fn f() -> u8 { #[cfg(any())] { nope } #[cfg(all())] { 1 } }
+  fn main() { #[cfg(any())] let x = nope; #[cfg(all())] let x = 1; x; }
+  fn main() { #[cfg(any())] nope!(); #[cfg(any())] nope! {} }
+  macro_rules! m { (#[$a:meta] $e:expr) => { #[$a] $e; } } fn main() { m!(#[cfg(any())] nope); }
+  fn f(#[cfg(any())] x: u8, #[cfg(all())] y: u8,) {} fn main() { f(1) }
+  fn main() { match 1 { #[cfg(any())] nope!() => {} #[cfg(any())] X if nope => nope, _ => {} } }
+  const A: &[u8] = &[#[cfg(any())] nope, 1]; const _: () = assert!(A.len() == 1);
+  fn main() { vec![#[cfg(any())] nope, 1]; }
+  #[cfg_attr(all(), cfg(any()))] fn f() { nope }
+  struct S { #[cfg_attr(all(), cfg(any()))] a: Nope } fn main() { S {}; }
+  #[cfg(any())] mod m { mod a { pub mod b { pub(in crate::a) struct S; pub(self) struct P; pub(in self) struct Q; pub(in super) struct R; } fn f(_: b::S, _: b::R) {} } }
+  #[cfg(any())] mod m { mod a { pub mod b { pub(in crate::a) struct P; } } fn f(_: a::b::P) {} }
+  #[cfg(any())] mod m { mod a { pub mod b { pub(in super) struct P; } } fn f(_: a::b::P) {} }
+  #[cfg(any())] mod m { mod a { pub mod b { pub(in super::super) struct P; } } fn f(_: a::b::P) {} }
+  #[cfg(any())] mod m { mod a { pub mod b { pub(in super::super::super) struct P; } } }
+  #[cfg(any())] mod m { pub(super) struct P; }
+  #[cfg(any())] mod m { mod a { pub(in crate::b) struct P; } mod b {} }
+  #[cfg(any())] mod m { mod a { pub(in crate::c) struct P; } }
+  #[cfg(any())] mod m { mod a { pub mod b { pub(in crate::a::b) struct P; } fn f(_: b::P) {} } }
+  #[cfg(any())] mod m { mod a { pub mod b { pub(in a) struct P; } } }
+  #[cfg(any())] mod m { mod a { pub mod b { pub(in crate::a::S) struct P; } struct S; } }
+  #[cfg(any())] mod m { mod a { pub struct S { pub(in crate::a) x: u8 } impl S { pub(in crate::a) fn f(&self) {} } fn g(s: S) { s.x; s.f(); } } }
+  #[cfg(any())] mod m { mod a { pub mod b { pub struct S { pub(in crate::a) x: u8 } impl S { pub(in crate::a) fn f(&self) {} } } fn g(s: b::S) { s.x; s.f(); } } }
+  #[cfg(any())] mod m { mod a { pub mod b { pub struct S { pub(in crate::a) x: u8 } } } fn g(s: a::b::S) { s.x; } }
+  #[cfg(any())] mod m { mod a { pub mod b { pub(in crate::a) fn f() {} pub(in crate::a) use self::f as g; pub(in crate::a) const C: u8 = 1; } fn h() { b::f(); b::g(); b::C; } } }
+  #[cfg(any())] mod m { mod a { fn f() { mod c { pub(in super) struct S; pub(super) fn g() {} } c::g(); c::S; } } }
+  #[cfg(any())] mod m { mod a { pub mod b { macro_rules! m { () => {} } pub(in crate::a) use m; } b::m!(); } }
+  #[cfg(any())] mod m { mod a { pub mod b { macro_rules! m { () => {} } pub(in crate::a) use m; } } a::b::m!(); }
+  #[cfg(any())] mod m { mod r#mod { pub mod b { pub(in crate::r#mod) struct S; } fn f(_: b::S) {} } }
+  #[cfg(any())] mod m { fn main() { match 5 { 1...3 => {} _ => {} } } }
+  #[cfg(any())] mod m { struct Foo<const N: u8 = "a">; }
+  #[cfg(any())] mod m { struct V(u32); fn f(v: V) -> u32 { v.00 } }
+  #[cfg(any())] mod m { struct V(u32); fn f(v: V) -> u32 { v.0_ } }
+  #[cfg(any())] mod m { struct V(u32); fn f(v: V) -> u32 { v.0x0 } }
+  #[cfg(any())] mod m { struct V((u32, u32)); fn f(v: V) -> u32 { v.0.01 } }
+  #[cfg(any())] mod m { struct V((u32, u32)); fn f(v: V) -> u32 { v.0.1e1 } }
+  #[cfg(any())] mod m { struct V(u32); fn f() -> V { V { 00: 1 } } }
+  #[cfg(any())] mod m { struct V(u32); fn f(v: V) { let V { 0: x } = v; let V { 00: y } = v; } }
+  #[cfg(any())] mod m { use crate; }
+  #[cfg(any())] mod m { use *; }
+  #[cfg(any())] mod m { use {*}; }
+  #[cfg(any())] mod m { use self; }
+  #[cfg(any())] mod m { use {self}; }
+  #[cfg(any())] mod m { use super; }
+  #[cfg(any())] mod m { use std::crate; }
+  #[cfg(any())] mod m { mod a { use super::{self}; } }
+  #[cfg(any())] mod m { #[cfg_attr] fn f() {} }
+  #[cfg(any())] mod m { #[cfg_attr()] fn f() {} }
+  #[cfg(any())] mod m { #[cfg_attr(unix)] fn f() {} fn main() { f(); } }
+  #[cfg(any())] mod m { fn main() { let b = Some(1); if #[allow(unused)] let Some(x) = b {} } }
+  #[cfg(any())] mod m { fn main() { let b = Some(1); if #[allow(unused)] let Some(x) = b && true {} } }
+  #[cfg(any())] mod m { fn main() { let b = Some(1); if true && #[allow(unused)] let Some(x) = b {} } }
+  #[cfg(any())] mod m { mod a { pub(super) trait T {} } struct S; impl a::T for S {} }
+  #[cfg(any())] mod m { mod m { fn f() {} pub mod n { pub(super) use super::f; pub(crate) use super::f as g; } } }
+  #[cfg(any())] mod m { extern "vectorcall" fn f() {} }
+  #[cfg(any())] mod m { extern "nonsense" fn f() {} }
+  #[cfg(any())] mod m { extern "C-unwind" fn f() {} extern "system" fn g() {} extern "sysv64" fn h() {} }
+  #[cfg(any())] mod m { fn main() { let _ = ' '; } }
+  #[cfg(any())] mod m { #[cfg(any())] const _: u8; }
+  #[cfg(any())] mod m { #[cfg(any())] type A; }
+  #[cfg(any())] mod m { #[cfg(any())] impl u8 { type A; const B: u8; fn f(); } }
+  #[cfg(any())] mod m { impl ! { fn f() {} } }
+error: "sysv64" is not a supported ABI for the current target
+  62 extern "C-unwind" fn f() {} extern "system" fn g() {} extern "sysv64" fn h() {}
+error: SIMD types are experimental and possibly buggy
+   8 #[repr(simd)] struct S([u8; 16]);
+error: `#[used(linker)]` is currently unstable
+   * #[used(linker)] static A: u8 = 1;
+error: `cfg(overflow_checks)` is experimental and subject to change
+   7 #[cfg(overflow_checks)] fn f() {}
+error: `cfg(target_has_atomic_load_store)` is experimental and subject to change
+   7 #[cfg(target_has_atomic_load_store = "8")] fn f() {}
+error: `cfg(target_thread_local)` is experimental and subject to change
+   7 #[cfg(target_thread_local)] fn f() {}
+error: `cfg(ub_checks)` is experimental and subject to change
+   7 #[cfg(ub_checks)] fn f() {}
+error: `derive` may only be applied to `struct`s, `enum`s and `union`s
+   1 #[derive(Clone)] fn f() {}
+   1 #[derive(Clone)] trait T {}
+error: `do yeet` expression is experimental
+  24 fn f() -> Option<u8> { do yeet; }
+  46 #[cfg(any())] mod m { fn f() -> Option<u8> { do yeet; } }
+error: `env!` takes a string literal
+  21 fn main() { let _ = env!(); }
+error: `export_name` may not be empty
+   1 #[unsafe(export_name = "")] pub fn f() {}
+   1 #[unsafe(export_name = "")] pub static F: u8 = 1;
+error: `export_name` may not contain null characters
+   1 #[unsafe(export_name = "a\0b")] fn f() {}
+error: `final` on trait functions is experimental
+  11 trait T { final fn f() {} }
+  33 #[cfg(any())] mod m { trait T { final fn f() {} } }
+error: `for...else` loops are not supported
+  30 fn main() { for _ in 0..1 {} else {} }
+  52 #[cfg(any())] mod m { fn main() { for _ in 0..1 {} else {} } }
+error: `for<...>` binders for closures are experimental
+  21 fn main() { let _ = for<'a> |x: &'a u8| -> &'a u8 { x }; }
+  43 #[cfg(any())] mod m { fn main() { let _ = for<'a> |x: &'a u8| -> &'a u8 { x }; } }
+error: `for<...>` expected after `dyn`, not before
+   * fn f(x: &for<'a> dyn Fn(&'a u8)) {}
+   * #[cfg(any())] mod m { fn f(x: &for<'a> dyn Fn(&'a u8)) {} }
+error: `for<...>` expected after `impl`, not before
+   * fn f(x: for<'a> impl Fn(&'a u8)) {}
+   * #[cfg(any())] mod m { fn f(x: for<'a> impl Fn(&'a u8)) {} }
+error: `impl Trait` in associated types is unstable
+  65 trait T { type A; fn f() -> Self::A; } impl T for u8 { type A = impl Sized; fn f() -> Self::A { 1 } }
+error: `loop...else` loops are not supported
+  38 fn main() { let 1 = loop { break 1 } else { return }; }
+  21 fn main() { loop {} else {} }
+  32 #[cfg(any())] fn f() { loop {} else {} }
+  60 #[cfg(any())] mod m { fn main() { let 1 = loop { break 1 } else { return }; } }
+  43 #[cfg(any())] mod m { fn main() { loop {} else {} } }
+error: `macro_rules!` attributes are unstable
+   * macro_rules! m { attr() { } => { } }
+error: `macro_rules!` derives are unstable
+   * macro_rules! m { derive() { } => { } }
+error: `macro` is experimental
+   1 macro m() {}
+error: `super let` is experimental
+  13 fn main() { super let x = 1; }
+  35 #[cfg(any())] mod m { fn main() { super let x = 1; } }
+error: `try bikeshed` expression is experimental
+  21 fn main() { let _ = try bikeshed Option<u8> { 1 }; }
+  43 #[cfg(any())] mod m { fn main() { let _ = try bikeshed Option<u8> { 1 }; } }
+error: `try` expression is experimental
+  33 fn main() { let _: Option<u8> = try { 1 }; }
+   * macro_rules! u { ($b:block) => { try $b } } fn main() { u!({}); }
+error: `while...else` loops are not supported
+  28 fn main() { while false {} else {} }
+  50 #[cfg(any())] mod m { fn main() { while false {} else {} } }
+error: `||` operators are not supported in let chain conditions
+  48 #[cfg(any())] fn f() { if let Some(x) = y && z || w {} }
+error: a `&&` expression cannot be directly assigned in `let...else`
+  24 fn main() { let true = true && false else { return }; }
+  46 #[cfg(any())] mod m { fn main() { let true = true && false else { return }; } }
+error: allow, cfg, cfg_attr, deny, expect, forbid, and warn are the only allowed built-in attributes in function parameters
+   6 fn f(#[inline] x: u8) {}
+   6 fn f(/** doc */ x: u8) {}
+  22 fn main() { let f = |#[inline] x: u8| x; f(1); }
+error: ambiguous `+` in a type
+  24 #[cfg(any())] fn f(x: &dyn A + B) {}
+error: arguments to `macro_use` are not allowed here
+   1 #[macro_use(a)] mod m {}
+error: associated `static` items are not allowed
+  11 trait T { static A: u8; }
+  20 struct S; impl S { static A: u8 = 1; }
+  25 #[cfg(any())] trait T { static A: u8; }
+  33 #[cfg(any())] mod m { trait T { static A: u8; } }
+  42 #[cfg(any())] mod m { struct S; impl S { static A: u8 = 1; } }
+error: associated type defaults are unstable
+  11 trait T { type A = u8; }
+error: at least one trait is required for an object type
+   9 fn f(x: ?Sized) {}
+error: attribute value must be a literal
+   * #[doc = 1 + 1] fn f() {}
+error: attributes on expressions are experimental
+  21 fn main() { let _ = #[inline] || 1; }
+  21 fn main() { let _ = #[allow(unused)] 1; }
+  57 fn main() { #[allow(unused)] 1; #[allow(unused)] { 2; } #[allow(unused)] 3 as u8; }
+  23 fn main() { let x = { #[allow(unused)] 1 + 1 }; }
+  25 fn main() { let x = 1 + #[allow(unused)] 1; }
+  22 fn main() { let x = -#[allow(unused)] 1; }
+  21 fn main() { let x = #[allow(unused)] 1..2; }
+  16 fn main() { if #[allow(unused)] true {} }
+  24 fn main() { let x = || #[allow(unused)] 1; }
+  20 fn main() { return #[allow(unused)] (); }
+  69 macro_rules! m { ({ $e:expr }) => { $e } } fn main() { let _ = m!({ #[allow(unused)] 1 }); }
+  73 macro_rules! m { ({ $e:expr }) => { 1 + $e } } fn main() { let _ = m!({ #[allow(unused)] 1 }); }
+  21 fn main() { let x = #[allow(unused)] |a: u8| a; }
+  21 fn main() { let x = #[cfg(false)] 1; }
+  61 fn main() { let v = vec![#[allow(unused)] 1, 2]; assert_eq!(#[allow(unused)] v[0], 1); }
+  28 fn main() { println!("{}", #[allow(unused)] 1); }
+  28 fn main() { let mut a = 1; #[allow(unused)] a = 2; }
+  28 fn main() { let mut a = 1; #[cfg(true)] a = 2; #[cfg(false)] a = 3; }
+  28 fn main() { let mut a = 1; #[allow(unused)] a += 2; }
+  22 fn main() { let _ = [#[allow(unused)] 1 + 1]; }
+  22 fn main() { let _ = (#[allow(unused)] 1..2, 1); }
+  25 fn main() { let x = 1 + #[cfg(any())] 2; }
+  16 fn main() { if #[cfg(any())] true {} }
+  25 fn main() { let x: u8 = #[cfg(any())] 1; }
+error: auto traits are experimental and possibly buggy
+   1 auto trait A {}
+error: can't qualify macro_rules invocation with `pub`
+   1 pub macro_rules! m { () => {} }
+  23 #[cfg(any())] mod m { pub macro_rules! m { () => {} } }
+error: cannot find attribute `default` in this scope
+   * enum E { #[default] A, B }
+error: cannot find attribute `foo::bar` in this scope
+   * #[foo::bar] fn f() {}
+error: cannot find attribute `rustc_foo` in this scope
+   * #[rustc_foo] fn f() {}
+error: cannot find attribute `rustc_on_unimplemented` in this scope
+   * #[rustc_on_unimplemented = "a"] trait T {}
+error: cannot find attribute `rustfmt::skip` in this scope
+   * mod rustfmt {} #[rustfmt::skip] fn f() {}
+   * #![no_implicit_prelude] #[rustfmt::skip] fn f() {}
+error: cannot find attribute `unknown_attr` in this scope
+   * #[unknown_attr] fn f() {}
+   * struct S { #[unknown_attr] x: u8 }
+   * fn f(#[unknown_attr] x: u8) {}
+   * fn main() { #[unknown_attr] let x = 1; }
+  13 fn main() { #[unknown_attr] { } }
+   * fn main() { match 1 { #[unknown_attr] _ => {} } }
+   * fn f<#[unknown_attr] T>() {}
+error: cannot use a built-in attribute through an import
+   * use inline as fast; #[fast] fn f() {} #[fast(always)] fn g() {}
+   * use inline as fast; #[fast] struct S;
+error: character literal may only contain one codepoint
+  24 #[cfg(any())] fn f() { 'ab' }
+error: const trait impls are experimental
+   1 const trait T {}
+  27 trait T {} struct S; impl const T for S {}
+  23 #[cfg(any())] mod m { const trait T {} }
+  49 #[cfg(any())] mod m { trait T {} struct S; impl const T for S {} }
+error: default values on fields are experimental
+   * struct S { a: u8 = 1 }
+   * #[cfg(any())] struct S { x: u8 = 1 }
+   * #[cfg(any())] mod m { struct S { a: u8 = 1 } }
+error: expected `)`, found `!`
+  54 macro_rules! t { () => { fn(u8) } } fn f(x: for<'a> t!()) {}
+  76 #[cfg(any())] mod m { macro_rules! t { () => { fn(u8) } } fn f(x: for<'a> t!()) {} }
+error: expected `)`, found `(`
+  16 fn f(x: Vec<u8>()) {}
+  38 #[cfg(any())] mod m { fn f(x: Vec<u8>()) {} }
+error: expected `)`, found `+`
+   * fn f(x: &(dyn Send) + Sync) {}
+   * #[cfg(any())] mod m { fn f(x: &(dyn Send) + Sync) {} }
+error: expected `)`, found `=`
+  26 #[cfg(any())] fn f(x: u8 = 1) {}
+error: expected `,` following `match` arm
+   * macro_rules! b { () => { { } } } fn main() { match 1 { 0 => b!() 1 => {} _ => {} } }
+   * macro_rules! b { () => { { } } } fn main() { match 1 { 0 => b!{} 1 => {} _ => {} } }
+   * #[cfg(any())] mod m { macro_rules! b { () => { { } } } fn main() { match 1 { 0 => b!() 1 => {} _ => {} } } }
+   * #[cfg(any())] mod m { macro_rules! b { () => { { } } } fn main() { match 1 { 0 => b!{} 1 => {} _ => {} } } }
+error: expected `:`, found `==`
+   * fn f<T>() where T == u8 {}
+   * #[cfg(any())] mod m { fn f<T>() where T == u8 {} }
+error: expected `:`, found `=`
+   * fn f<T>() where T = u8 {}
+   * #[cfg(any())] mod m { fn f<T>() where T = u8 {} }
+error: expected `:`, found `}`
+   * fn main() { let S { 0 } = S(1); } struct S(u8);
+   * struct S(u8); fn main() { let S { 0 } = S(1); }
+   * #[cfg(any())] mod m { fn main() { let S { 0 } = S(1); } struct S(u8); }
+error: expected `;` or `}` after expression, found `#`
+   * fn f() -> u8 { #[cfg(any())] nope #[cfg(all())] 1 }
+error: expected `;` or `}` after expression, found `<-`
+  26 fn main() { let x = 1; x <- 2; }
+  48 #[cfg(any())] mod m { fn main() { let x = 1; x <- 2; } }
+error: expected `;` or `}` after expression, found `assert_eq`
+  30 fn main() { assert_eq!(1, 1) assert_eq!(2, 2) }
+  52 #[cfg(any())] mod m { fn main() { assert_eq!(1, 1) assert_eq!(2, 2) } }
+error: expected `;` or `}` after expression, found `async`
+  22 fn main() { async {} async {} }
+  44 #[cfg(any())] mod m { fn main() { async {} async {} } }
+error: expected `;` or `}` after expression, found `b`
+  51 macro_rules! b { () => { { } } } fn main() { b!() b!() }
+  66 macro_rules! b { () => { if true {} else {} } } fn main() { b!() b!(); }
+  73 #[cfg(any())] mod m { macro_rules! b { () => { { } } } fn main() { b!() b!() } }
+  88 #[cfg(any())] mod m { macro_rules! b { () => { if true {} else {} } } fn main() { b!() b!(); } }
+error: expected `;` or `}` after expression, found `let`
+  30 fn main() { assert_eq!(1, 1) let x = 1; }
+  51 macro_rules! b { () => { { } } } fn main() { b![] let x = 1; }
+  52 #[cfg(any())] mod m { fn main() { assert_eq!(1, 1) let x = 1; } }
+  73 #[cfg(any())] mod m { macro_rules! b { () => { { } } } fn main() { b![] let x = 1; } }
+error: expected `;` or `}` after expression, found `println`
+  27 fn main() { println!("a") println!("b") }
+  49 #[cfg(any())] mod m { fn main() { println!("a") println!("b") } }
+error: expected `;`, found `(`
+  27 macro_rules! m { () => {} () => {} }
+error: expected `;`, found `1`
+  26 fn main() { let x = &raw 1; }
+  48 #[cfg(any())] mod m { fn main() { let x = &raw 1; } }
+error: expected `;`, found `:`
+  27 fn main() { let _ = |0 | _: u8| 1; }
+  49 #[cfg(any())] mod m { fn main() { let _ = |0 | _: u8| 1; } }
+error: expected `;`, found `<eof>`
+   * const A: u8 = 1
+error: expected `;`, found `@`
+   * fn main() { let _ @ x = 1; }
+   * fn main() { let Some(_) @ x = Some(1) else { return }; }
+   * #[cfg(any())] fn f() { let _ @ x = 1; }
+   * #[cfg(any())] mod m { fn main() { let _ @ x = 1; } }
+   * #[cfg(any())] mod m { fn main() { let Some(_) @ x = Some(1) else { return }; } }
+error: expected `;`, found `let`
+  36 fn main() { let x = loop { break } let y = 1; }
+  58 #[cfg(any())] mod m { fn main() { let x = loop { break } let y = 1; } }
+error: expected `;`, found `{`
+   * struct S(u8); fn main() { let _ = S { 0 }; }
+error: expected `;`, found `}`
+  39 #[cfg(any())] mod m { const A: u8 = 1 }
+error: expected `fn`, found `A`
+  41 #[cfg(any())] unsafe extern "C" { const A: u8; }
+  49 #[cfg(any())] mod m { unsafe extern "C" { const A: u8; } }
+error: expected `{`, found `#`
+  29 fn main() { if true {} else #[allow(unused)] {} }
+  29 fn main() { if true {} else #[allow(unused)] if false {} }
+  51 #[cfg(any())] mod m { fn main() { if true {} else #[allow(unused)] {} } }
+  51 #[cfg(any())] mod m { fn main() { if true {} else #[allow(unused)] if false {} } }
+error: expected expression, found `+`
+  36 fn main() { #[allow(unused)] { 1 } + 1; }
+   * fn main() { let mut a = 1; a++; }
+  32 fn main() { let a = 1; let b = ++a; }
+   * #[cfg(any())] fn f() { a++; }
+  58 #[cfg(any())] mod m { fn main() { #[allow(unused)] { 1 } + 1; } }
+   * #[cfg(any())] mod m { fn main() { let mut a = 1; a++; } }
+  54 #[cfg(any())] mod m { fn main() { let a = 1; let b = ++a; } }
+error: expected expression, found `else`
+  41 fn main() { if true {} #[allow(unused)] else {} }
+  63 #[cfg(any())] mod m { fn main() { if true {} #[allow(unused)] else {} } }
+error: expected identifier, found `!`
+   * fn f(x: for<'a> !) {}
+   * #[cfg(any())] mod m { fn f(x: for<'a> !) {} }
+error: expected identifier, found `#`
+  11 use std::{#[cfg(any())] nope, fmt};
+  12 fn f<const #[cfg(any())] N: usize>() {}
+error: expected identifier, found `&`
+   * fn f(x: for<'a> &'a u8) {}
+   * #[cfg(any())] mod m { fn f(x: for<'a> &'a u8) {} }
+error: expected identifier, found `(`
+   * fn f(x: for<'a> (u8, u8)) {}
+   * #[cfg(any())] mod m { fn f(x: for<'a> (u8, u8)) {} }
+error: expected identifier, found `*`
+   * fn f(x: for<'a> *const u8) {}
+   * #[cfg(any())] mod m { fn f(x: for<'a> *const u8) {} }
+error: expected identifier, found `..`
+  67 struct S { a: u8, b: u8 } fn main() { let S { a, #[allow(unused)] .. } = S { a: 1, b: 2 }; }
+  89 #[cfg(any())] mod m { struct S { a: u8, b: u8 } fn main() { let S { a, #[allow(unused)] .. } = S { a: 1, b: 2 }; } }
+error: expected identifier, found `<`
+   * fn f(x: for<'a> <u8 as Iterator>::Item) {}
+   * #[cfg(any())] mod m { fn f(x: for<'a> <u8 as Iterator>::Item) {} }
+error: expected identifier, found `<eof>`
+   * const
+error: expected identifier, found `[`
+   * fn f(x: for<'a> [u8; 1]) {}
+   * #[cfg(any())] mod m { fn f(x: for<'a> [u8; 1]) {} }
+error: expected identifier, found keyword `async`
+  21 fn main() { let _ = async gen { 1 }; }
+   8 static async fn f() {}
+  43 #[cfg(any())] mod m { fn main() { let _ = async gen { 1 }; } }
+  30 #[cfg(any())] mod m { static async fn f() {} }
+error: expected identifier, found keyword `ref`
+   * fn f(x: &mut u8) { match x { mut ref y => {} } }
+   * #[cfg(any())] mod m { fn f(x: &mut u8) { match x { mut ref y => {} } } }
+error: expected identifier, found reserved keyword `box`
+  17 fn main() { let box x = Box::new(1); }
+  39 #[cfg(any())] mod m { fn main() { let box x = Box::new(1); } }
+error: expected identifier, found reserved keyword `yield`
+  26 fn main() { let _ = || { yield 1; }; }
+  48 #[cfg(any())] mod m { fn main() { let _ = || { yield 1; }; } }
+error: expected item, found `<eof>`
+   * #[track_caller]
+   * #[inline]
+   * #[inline(always)]
+   * #[cold]
+   * #[must_use]
+   * #[unsafe(no_mangle)]
+   * /** a b */
+error: expected item, found `async`
+   1 async
+error: expected item, found `extern`
+   * extern "C" unsafe fn f() {}
+   * extern "C"
+   * extern "Rust"
+   * #[cfg(any())] mod m { extern "C" unsafe fn f() {} }
+error: expected item, found `gen`
+   1 gen fn f() {}
+  23 #[cfg(any())] mod m { gen fn f() {} }
+error: expected item, found `unsafe`
+   * unsafe async fn f() {}
+   * unsafe const fn f() {}
+   1 unsafe
+   * #[cfg(any())] mod m { unsafe async fn f() {} }
+   * #[cfg(any())] mod m { unsafe const fn f() {} }
+error: expected macro rule matcher delimiter, found `;`
+  18 macro_rules! m { ; }
+error: expected pattern, found `)`
+  22 fn f(#[allow(unused)]) {}
+  44 #[cfg(any())] mod m { fn f(#[allow(unused)]) {} }
+error: expected type, found `#`
+  11 type A = (#[cfg(any())] u8, u8);
+  14 fn f() where #[cfg(any())] u8: Copy {}
+  12 fn f(self: #[cfg(any())] u8) {}
+error: expected type, found `'a`
+  34 fn f<'a>(x: impl Iterator<Item = 'a>) {}
+   * fn f() where<'a> for<'b> &'b u8: Copy {}
+  35 #[cfg(any())] fn f() { x::<Item = 'a>(); }
+  56 #[cfg(any())] mod m { fn f<'a>(x: impl Iterator<Item = 'a>) {} }
+   * #[cfg(any())] mod m { fn f() where<'a> for<'b> &'b u8: Copy {} }
+error: expected type, found `;`
+  31 fn main() { let x = 5 as u8 as; }
+  53 #[cfg(any())] mod m { fn main() { let x = 5 as u8 as; } }
+error: expected type, found `>`
+   * fn f(x: impl Iterator<Item = >) {}
+   * #[cfg(any())] fn f() { x::<Item = >(); }
+   * #[cfg(any())] mod m { fn f(x: impl Iterator<Item = >) {} }
+error: expected type, found `unsafe`
+   9 fn f(x: unsafe<'a> &'a u8) {}
+  31 #[cfg(any())] mod m { fn f(x: unsafe<'a> &'a u8) {} }
+error: extern types are experimental
+  21 unsafe extern "C" { type A; }
+error: function parameters require top-level or-patterns in parentheses
+   6 fn f(A(x) | B(x): u8) {}
+   6 fn f(| x: u8) {}
+  20 #[cfg(any())] fn f(A(x) | B(x): u8) {}
+  28 #[cfg(any())] mod m { fn f(A(x) | B(x): u8) {} }
+  28 #[cfg(any())] mod m { fn f(| x: u8) {} }
+error: functions cannot be both `const` and `async`
+   1 const async fn f() {}
+error: functions generic over types or consts must be mangled
+  22 #[unsafe(no_mangle)] pub fn f<T>() {}
+  22 #[unsafe(no_mangle)] pub fn f(x: impl Copy) {}
+  30 #[unsafe(export_name = "x")] pub fn f<const N: usize>() {}
+  53 struct S<T>(T); impl<T> S<T> { #[unsafe(no_mangle)] pub fn f() {} }
+  79 trait T { fn f(); } struct S<A>(A); impl<A> T for S<A> { #[unsafe(no_mangle)] fn f() {} }
+  22 #[unsafe(no_mangle)] pub fn f<T>() where T: Copy {}
+error: functions in `extern` blocks cannot have `const` qualifier
+   * unsafe extern "C" { const A: u8; }
+  21 unsafe extern "C" { const fn f(); }
+error: gen blocks are experimental
+  21 fn main() { let _ = gen { 1 }; }
+  43 #[cfg(any())] mod m { fn main() { let _ = gen { 1 }; } }
+error: inherent impls cannot be unsafe
+   * #[cfg(any())] mod m { struct S; unsafe impl S {} }
+error: invalid ABI: found `nonsense`
+   8 extern "nonsense" fn f() {}
+error: invalid integer literal `0b2`
+   * #[cfg(any())] fn f() { 0b2 }
+error: invalid start of unicode escape: `_`
+   * fn main() { let _ = "\u{_1}"; }
+error: labels cannot use keyword names
+  13 fn main() { 'if: loop { break 'if; } }
+  24 #[cfg(any())] fn f() { 'if: loop {} }
+  35 #[cfg(any())] mod m { fn main() { 'if: loop { break 'if; } } }
+error: lifetimes cannot use keyword names
+   6 fn f<'fn>() {}
+  14 fn f<'a>(x: &'fn u8) {}
+  20 #[cfg(any())] fn f<'fn>() {}
+  28 #[cfg(any())] mod m { fn f<'fn>() {} }
+  36 #[cfg(any())] mod m { fn f<'a>(x: &'fn u8) {} }
+error: link cfg is unstable
+  20 #[link(name = "a", cfg(false))] unsafe extern "C" {}
+error: linking to LLVM intrinsics is experimental
+   * unsafe extern "C" { #[link_name = "llvm.sqrt.f32"] fn f(x: f32) -> f32; }
+error: local ambiguity when calling macro `m`: multiple parsing options: built-in NTs expr ('e') or 1 other option.
+ 103 macro_rules! m { ($(#[$a:meta])* $e:expr) => { $(#[$a])* $e } } fn main() { let _ = m!(1); let _ = m!(#[allow(unused)] 1); }
+  96 macro_rules! m { ($(#[$a:meta])* $e:expr) => { { $(#[$a])* { $e } } } } fn main() { let _ = m!(#[allow(unused)] 1); }
+error: macro expansion ignores `;` and any tokens following
+   * macro_rules! t { () => { u8; } } fn main() { let _: t!() = 1; }
+   * macro_rules! t { () => { Some(_); } } fn main() { let t!() = Some(1) else { return }; }
+error: macros must contain at least one rule
+   1 macro_rules! m {}
+error: malformed `allow` attribute input
+   * #[allow("a")] fn f() {}
+   * #[allow { unused }] fn f() {}
+   * #[allow [unused]] fn f() {}
+error: malformed `cold` attribute input
+   * #[cold = "a"] fn f() {}
+   * #[cold()] fn f() {}
+error: malformed `crate_name` attribute input
+   * #![crate_name]
+error: malformed `deprecated` attribute input
+   * #[deprecated(since)] fn f() {}
+   * #[deprecated(foo = "a")] fn f() {}
+   * #[deprecated(since = "a", since = "b")] fn f() {}
+   * #[deprecated(note = concat!("a", "b"))] fn f() {}
+   * #[deprecated(note = 1 + 1)] fn f() {}
+error: malformed `export_name` attribute input
+   * #[unsafe(export_name)] fn f() {}
+error: malformed `inline` attribute input
+   * #[inline(foo)] fn f() {}
+   * #[inline = "always"] fn f() {}
+   * #[inline()] fn f() {}
+error: malformed `link_name` attribute input
+   * #[link_name] extern "C" { }
+   * unsafe extern "C" { #[link_name = "a"] fn f(); #[link_name(b)] fn g(); }
+error: malformed `macro_export` attribute input
+   * #[macro_export(foo)] macro_rules! m { () => {} }
+   * #[macro_export = "a"] macro_rules! m { () => {} }
+error: malformed `must_use` attribute input
+   * #[must_use(x)] fn f() -> u8 { 1 }
+   * #[must_use = 1] fn f() -> u8 { 1 }
+error: malformed `non_exhaustive` attribute input
+   * #[non_exhaustive(x)] struct S;
+error: malformed `path` attribute input
+   1 #[path = 1] mod m {}
+error: malformed `target_feature` attribute input
+   * #[target_feature] fn f() {}
+error: meta-variable expressions are unstable
+   * macro_rules! m { ($($x:tt)*) => { ${count($x)} } } fn main() { m!(a); }
+   * macro_rules! m { () => { $$ } }
+error: multiple `deprecated` attributes
+  15 #[deprecated] #[deprecated] fn f() {}
+error: negative impls are experimental
+  16 struct S; impl !Send for S {}
+error: option_env! takes 1 argument
+  21 fn main() { let _ = option_env!("a", "b"); }
+error: right curly brace `}` before `else` in a `let...else` statement not allowed
+  58 struct S { a: u8 } fn main() { let S { a: 1 } = S { a: 1 } else { return }; }
+  29 fn main() { let 1 = 1 + { 1 } else { return }; }
+  80 #[cfg(any())] mod m { struct S { a: u8 } fn main() { let S { a: 1 } = S { a: 1 } else { return }; } }
+  51 #[cfg(any())] mod m { fn main() { let 1 = 1 + { 1 } else { return }; } }
+error: specialization is experimental
+  41 trait T { fn f() {} } impl<X> T for X { default fn f() {} }
+  23 trait T { fn f() {} } default impl<X> T for X { }
+error: target feature `fp-armv8` cannot be enabled with `#[target_feature]`: Rust ties `fp-armv8` to `neon`
+  18 #[target_feature(enable = "fp-armv8")] fn f() {}
+error: the `concat` meta-variable expression is unstable
+   * macro_rules! m { ($x:ident) => { fn ${concat($x, a)}() {} } } m!(b);
+error: the `coverage` attribute is an experimental feature
+   * #[coverage(off)] fn f() {}
+error: the `doc(cfg)` and `doc(auto_cfg)` attributes are experimental
+   7 #[doc(cfg(unix))] fn f() {}
+error: the `inline` attribute cannot be used on enum variants
+   * enum E { #[inline] A }
+error: the `inline` attribute cannot be used on modules
+   * #[inline] mod m {}
+error: the `inline` attribute cannot be used on statements
+   * fn main() { #[allow(unused)] let x = 1; #[inline] let y = 1; }
+error: the `inline` attribute cannot be used on structs
+   * #[inline] struct S;
+error: the `lang` attribute is an experimental feature
+   * #[lang = "sized"] trait T {}
+error: the `marker` attribute is an experimental feature
+   * #[marker] trait T {}
+error: the `no_mangle` attribute cannot be used on constants
+   * #[unsafe(no_mangle)] const X: u8 = 1;
+error: the `non_exhaustive` attribute cannot be used on functions
+   * #[non_exhaustive] fn f() {}
+error: the `non_exhaustive` attribute cannot be used on unions
+   * #[non_exhaustive] union U { a: u8 }
+error: the `optimize` attribute is an experimental feature
+   * #[optimize(size)] fn f() {}
+error: the `thread_local` attribute is an experimental feature
+   * #[thread_local] static A: u8 = 1;
+error: the `track_caller` attribute cannot be used on structs
+   * #[track_caller] struct S;
+error: the `used` attribute cannot be used on functions
+   * #[used] fn f() {}
+error: the extern "rust-call" ABI is experimental and subject to change
+   8 extern "rust-call" fn f(x: ()) {}
+error: the extern "rust-cold" ABI is experimental and subject to change
+   8 extern "rust-cold" fn f() {}
+error: the extern "vectorcall" ABI is experimental and subject to change
+   8 extern "vectorcall" fn f() {}
+error: the feature named `+neon` is not valid for this target
+  18 #[target_feature(enable = "+neon")] fn f() {}
+error: the feature named `` is not valid for this target
+  18 #[target_feature(enable = "")] fn f() {}
+   * #[target_feature(enable)] fn f() {}
+error: the feature named `bad` is not valid for this target
+   * macro_rules! m { ($f:literal) => { #[target_feature(enable = $f)] fn f() {} } } m!("bad");
+error: the feature named `nonsense` is not valid for this target
+  18 #[target_feature(enable = "nonsense")] fn f() {}
+error: the feature named `sse2` is not valid for this target
+  18 #[target_feature(enable = "sse2")] fn f() {}
+error: the range pattern here has ambiguous interpretation
+  27 fn f(x: &u8) { match x { &0.. => {} _ => {} } }
+  27 fn f(x: &u8) { match x { &0..=9 => {} _ => {} } }
+  27 fn f(x: &u8) { match x { &..=9 => {} _ => {} } }
+  49 #[cfg(any())] mod m { fn f(x: &u8) { match x { &0.. => {} _ => {} } } }
+  49 #[cfg(any())] mod m { fn f(x: &u8) { match x { &0..=9 => {} _ => {} } } }
+  49 #[cfg(any())] mod m { fn f(x: &u8) { match x { &..=9 => {} _ => {} } } }
+error: the target feature `outline-atomics` is currently unstable
+  18 #[target_feature(enable = "outline-atomics")] fn f() {}
+error: the target feature `v8.1a` is currently unstable
+  18 #[target_feature(enable = "v8.1a")] fn f() {}
+error: trait aliases are experimental
+   1 trait T = Clone;
+error: transparent unions are unstable
+   * #[repr(transparent)] union U { a: u8 }
+error: unknown escape sequence `\ `
+   * fn main() { let _ = "a\ b"; }
+error: unknown escape sequence `\q`
+   * #[cfg(any())] fn f() { "\q" }
+error: unknown tool name `foo` found in scoped lint: `foo::bar`
+   * #[allow(foo::bar)] fn f() {}
+error: unsafe attribute used without unsafe
+   3 #[no_mangle] fn f() {} #[export_name = "x"] fn g() {}
+   * #[no_mangle]
+error: use of unstable library feature `concat_bytes`
+  21 fn main() { let _ = concat_bytes!(1); }
+error: use of unstable library feature `test`
+   3 #[bench] fn f() {}
+error: where clauses are not allowed after the type for type aliases
+  20 type A<T> = Vec<T> where T: Copy;

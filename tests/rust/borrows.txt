@@ -267,41 +267,47 @@ mod p3 { type R = std::io::Result<()>; fn h(b: &[u8], f: &mut dyn FnMut(&[u8]) -
 mod p4 { fn a<K, V, I: Copy>(v: &Vec<(K, V, I)>, n: fn() -> K, g: fn(&K) -> Option<(V, I)>, f: &mut dyn FnMut(&K, &V, I)) { for _ in v { let key = n(); let value = g(&key).unwrap(); f(&key, &value.0, value.1); } } }
 mod p5 { use std::sync::Arc; struct O { b: *const [u8], o: Arc<dyn Send + Sync> } fn a<T: Send + Sync + 'static, F: FnOnce(&T) -> Result<&[u8], E>, E>(o: T, s: F) -> Result<O, E> { let o = Arc::new(o); let b = s(&*o)?; Ok(O { b, o }) } }
 mod p6 { fn t(p: *const u8, v: Vec<u8>) {} fn a() { let v = vec![1u8]; let r = &v[0]; t(r, v); } }
-mod p7 { fn t(p: &u8, v: Vec<u8>) {} fn a() { let v = vec![1u8]; let r = &v[0]; t(r, v); } }
-mod p8 { fn m<'x>(o: Option<&'x Vec<u8>>) -> &'x [u8] { &o.map_or(&[][..], |x| &x[..]) } }
-mod p9 { fn m<'x>(o: Option<&'x [u8]>) -> &'x [u8] { &o.unwrap_or_default() } }
-mod p10 { fn m<'x>(o: Option<&'x [u8]>) -> &'x [u8] { let r: &[u8] = { &o.unwrap_or_default() }; r } }
-mod p11 { struct P { f: for<'t> fn(&'t u8, Option<&'t Vec<u8>>) -> &'t [u8] } fn a() -> P { P { f: |_, o| { &o.map_or(&[][..], |x| &x[..]) } } } }
-mod p12 { struct B { d: Vec<u8>, r: extern "C" fn(B, usize) -> B } fn a(s: &mut B, b: B) { *s = (b.r)(b, 1); } }
-mod p13 { struct B { d: Vec<u8>, r: Box<dyn Fn(B, usize) -> B> } fn a(s: &mut B, b: B) { *s = (b.r)(b, 1); } }
-mod p14 { use std::marker::PhantomData; use std::cell::RefCell; trait Cx: Sized { type Ty: Copy; type S: Clone; } struct Pat<C: Cx> { t: C::Ty, s: Option<C::S>, v: Vec<Pat<C>> } struct Ar<T> { c: RefCell<Vec<T>> } impl<T> Ar<T> { fn new() -> Self { Ar { c: RefCell::new(Vec::new()) } } fn al(&self, t: T) -> &T { todo!() } } struct Rc1<'p, 't> { a: &'p Ar<Pat<Rc1<'p, 't>>>, t: &'t str } impl<'p, 't> Cx for Rc1<'p, 't> { type Ty = &'t str; type S = u8; } fn a<'t>(t: &'t str) { let ar = Ar::new(); let c = Rc1 { a: &ar, t }; c.a.al(Pat { t, s: None, v: vec![] }); } }
-mod p15 { use std::marker::PhantomData; use std::cell::RefCell; trait Cx: Sized { type Ty; } struct D<'t>(&'t str); impl Drop for D<'_> { fn drop(&mut self) {} } struct Pat<C: Cx> { t: C::Ty, v: Vec<Pat<C>> } struct Ar<T> { c: RefCell<Vec<T>> } impl<T> Ar<T> { fn new() -> Self { Ar { c: RefCell::new(Vec::new()) } } fn al(&self, t: T) -> &T { todo!() } } struct Rc1<'p, 't> { a: &'p Ar<Pat<Rc1<'p, 't>>>, t: &'t str } impl<'p, 't> Cx for Rc1<'p, 't> { type Ty = D<'p>; } fn a<'t>(t: &'t str) { let ar = Ar::new(); let c = Rc1 { a: &ar, t }; c.a.al(Pat { t: D(""), v: vec![] }); } }
-mod p16 { use std::borrow::Borrow; use std::marker::PhantomData; struct SCx<'l> { c: &'l str } struct FCx<'l, 't> { s: SCx<'l>, t: &'t str } impl<'l, 't> Borrow<SCx<'l>> for FCx<'l, 't> { fn borrow(&self) -> &SCx<'l> { &self.s } } struct G<'l, T: Borrow<SCx<'l>>>(T, PhantomData<SCx<'l>>); type C<'l, 't> = G<'l, FCx<'l, 't>>; impl<'l, T: Borrow<SCx<'l>>> std::ops::Deref for G<'l, T> { type Target = T; fn deref(&self) -> &T { &self.0 } } impl<'l, 't> C<'l, 't> { fn df(&self, n: &str) -> &'l str { self.s.c } } fn a<'l, 't>(cx: &C<'l, 't>, n: &str) -> &'l str { let f = cx.df(n); f } fn b<'l>(cx: &C<'l, '_>, n: &str) -> &'l str { cx.df(n) } }
-mod p17 { fn k(a: u8) -> u8 { let new = match (a, Some(a)) { (x @ 1, Some(y @ 1..=3)) | (y @ 2, Some(x)) => x + y, (x @ (3 | 4), _) => x, (x, y) => y.unwrap() }; new } }
-mod p18 { fn k(a: String, b: String) -> String { let new = match (a, b) { (x, y) if x.len() > 1 => x, (ref x, ref y) if y.len() > 2 => x.clone(), (_, y) => y }; new } }
-mod p19 { trait Tr<'a> { type A; type B; fn m(&self) -> Self::B; } struct S<'x>(&'x str); impl<'x, 'a> Tr<'a> for S<'x> { type A = u8; type B = &'x str; fn m(&self) -> Self::B { self.0 } } }
-mod p20 { use std::mem; struct Bl<'f, A, R, C>(std::marker::PhantomData<(A, R, C, &'f u8)>, C); fn g<'f, R, C: Fn() -> R + 'f>() -> unsafe extern "C" fn() { unsafe extern "C" fn inv<'f, R, C>(b: *mut Bl<'f, (), R, C>) -> R where C: Fn() -> R + 'f { unsafe { ((*b).1)() } } unsafe { mem::transmute::<unsafe extern "C" fn(*mut Bl<'f, (), R, C>) -> R, unsafe extern "C" fn()>(inv) } } }
-mod p21 { fn h<'a, T: 'a>(x: &'a T) -> &'a T { x } fn f<T>(t: &T) { let g = h; g(t); let p: fn(&T) -> &T = |x| x; p(t); } }
-mod p22 { fn h<'a, T: 'a>(x: &'a T) -> &'a T { x } fn f<T>(t: &T) { let p: fn(&T) -> &T = h; p(t); } }
-mod p23 { struct S<'a>(&'a u8); impl<'a> S<'a> { fn m(x: &'a u8) -> S<'a> { S(x) } fn n(x: S<'a>) {} } fn f() { let g: for<'x> fn(&'x u8) -> S<'x> = S::m; let y = 1; g(&y); S::n(S(&y)); let k = S::n; k(S(&y)); } }
-mod p24 { use std::collections::HashMap; trait En<'t> { fn sh(&mut self) -> &mut HashMap<&'t str, usize>; } fn e<'t, E: En<'t>, T, M: for<'b> Fn(&'b mut E) -> &'b mut HashMap<T, usize>>(e: &mut E, v: &T, c: M) { c(e); } fn a<'t, E: En<'t>>(x: &mut E, v: &&'t str) { e(x, v, En::sh); } }
-mod p25 { struct Sl<T, C>(Vec<Option<T>>, C); struct It<'a, T, C>(std::slice::Iter<'a, Sl<Option<T>, C>>); impl<'a, T, C: Clone + 'a> Iterator for It<'a, T, C> where T: 'a { type Item = &'a T; fn next(&mut self) -> Option<&'a T> { None } } struct U<'a, T, C: Clone> { s: Option<It<'a, T, C>>, p: std::slice::Iter<'a, Vec<Sl<Option<T>, C>>> } impl<'a, T, C: Clone> Iterator for U<'a, T, C> { type Item = &'a T; fn next(&mut self) -> Option<Self::Item> { loop { if let Some(i) = self.s.as_mut().and_then(|s| s.next()) { return Some(i); } if let Some(p) = self.p.next() { self.s = Some(It(p.iter())); } else { return None; } } } } }
-mod p26 { struct W<'a>(&'a u8); fn f() { let g: for<'x> fn(&'x u8) -> W<'x> = W; }  }
-mod p27 { struct W<'a>(&'a u8); fn f(v: &[u8]) -> Vec<W<'_>> { v.iter().map(W).collect() } }
-mod p28 { fn k<'a>(x: &'a u8, y: &'a u8) -> &'a u8 { x } fn f() { let g = k; let a = 1; { let b = 2; g(&a, &b); } let p: for<'x> fn(&'x u8, &'x u8) -> &'x u8 = k; } }
-mod p29 { fn h<'a, T: 'a + ?Sized>(x: &'a T) {} fn f() { let g = h; let a = 1; { let b = 2; g(&b); } g(&a); } }
-mod p30 { fn h<'a: 'a>(x: &'a u8) {} fn f() { let g = h; let a = 1; let r = &a; g(r); { let b = 2; g(&b); } } }
-mod p31 { fn h<'a>() -> &'a str { "" } fn f() -> &'static str { let g = h; let p: fn() -> &'static str = h; g() } }
-mod p32 { fn h<'a>() {} fn f() { let p: fn() = h; let q: for<'x> fn() = h; } }
+mod p7 { fn m<'x>(o: Option<&'x Vec<u8>>) -> &'x [u8] { &o.map_or(&[][..], |x| &x[..]) } }
+mod p8 { fn m<'x>(o: Option<&'x [u8]>) -> &'x [u8] { &o.unwrap_or_default() } }
+mod p9 { fn m<'x>(o: Option<&'x [u8]>) -> &'x [u8] { let r: &[u8] = { &o.unwrap_or_default() }; r } }
+mod p10 { struct P { f: for<'t> fn(&'t u8, Option<&'t Vec<u8>>) -> &'t [u8] } fn a() -> P { P { f: |_, o| { &o.map_or(&[][..], |x| &x[..]) } } } }
+mod p11 { struct B { d: Vec<u8>, r: extern "C" fn(B, usize) -> B } fn a(s: &mut B, b: B) { *s = (b.r)(b, 1); } }
+mod p12 { use std::marker::PhantomData; use std::cell::RefCell; trait Cx: Sized { type Ty: Copy; type S: Clone; } struct Pat<C: Cx> { t: C::Ty, s: Option<C::S>, v: Vec<Pat<C>> } struct Ar<T> { c: RefCell<Vec<T>> } impl<T> Ar<T> { fn new() -> Self { Ar { c: RefCell::new(Vec::new()) } } fn al(&self, t: T) -> &T { todo!() } } struct Rc1<'p, 't> { a: &'p Ar<Pat<Rc1<'p, 't>>>, t: &'t str } impl<'p, 't> Cx for Rc1<'p, 't> { type Ty = &'t str; type S = u8; } fn a<'t>(t: &'t str) { let ar = Ar::new(); let c = Rc1 { a: &ar, t }; c.a.al(Pat { t, s: None, v: vec![] }); } }
+mod p13 { use std::borrow::Borrow; use std::marker::PhantomData; struct SCx<'l> { c: &'l str } struct FCx<'l, 't> { s: SCx<'l>, t: &'t str } impl<'l, 't> Borrow<SCx<'l>> for FCx<'l, 't> { fn borrow(&self) -> &SCx<'l> { &self.s } } struct G<'l, T: Borrow<SCx<'l>>>(T, PhantomData<SCx<'l>>); type C<'l, 't> = G<'l, FCx<'l, 't>>; impl<'l, T: Borrow<SCx<'l>>> std::ops::Deref for G<'l, T> { type Target = T; fn deref(&self) -> &T { &self.0 } } impl<'l, 't> C<'l, 't> { fn df(&self, n: &str) -> &'l str { self.s.c } } fn a<'l, 't>(cx: &C<'l, 't>, n: &str) -> &'l str { let f = cx.df(n); f } fn b<'l>(cx: &C<'l, '_>, n: &str) -> &'l str { cx.df(n) } }
+mod p14 { fn k(a: u8) -> u8 { let new = match (a, Some(a)) { (x @ 1, Some(y @ 1..=3)) | (y @ 2, Some(x)) => x + y, (x @ (3 | 4), _) => x, (x, y) => y.unwrap() }; new } }
+mod p15 { fn k(a: String, b: String) -> String { let new = match (a, b) { (x, y) if x.len() > 1 => x, (ref x, ref y) if y.len() > 2 => x.clone(), (_, y) => y }; new } }
+mod p16 { trait Tc<'v> { fn n(&self) {} } #[derive(Clone, Copy)] struct Tcx<'v>(&'v str); impl<'v> Tc<'v> for Tcx<'v> {} trait Nf<'v> { type M: Tc<'v>; } struct Ob; impl<'v> Nf<'v> for Ob { type M = Tcx<'v>; } trait Vi<'v>: Sized { type N: Nf<'v>; type M: Tc<'v> = <Self::N as Nf<'v>>::M; fn m(&mut self) -> Self::M; } fn main() {} }
+mod p17 { trait Tr<'a> { type A; type B; fn m(&self) -> Self::B; } struct S<'x>(&'x str); impl<'x, 'a> Tr<'a> for S<'x> { type A = u8; type B = &'x str; fn m(&self) -> Self::B { self.0 } } }
+mod p18 { use std::mem; struct Bl<'f, A, R, C>(std::marker::PhantomData<(A, R, C, &'f u8)>, C); fn g<'f, R, C: Fn() -> R + 'f>() -> unsafe extern "C" fn() { unsafe extern "C" fn inv<'f, R, C>(b: *mut Bl<'f, (), R, C>) -> R where C: Fn() -> R + 'f { unsafe { ((*b).1)() } } unsafe { mem::transmute::<unsafe extern "C" fn(*mut Bl<'f, (), R, C>) -> R, unsafe extern "C" fn()>(inv) } } }
+mod p19 { fn h<'a, T: 'a>(x: &'a T) -> &'a T { x } fn f<T>(t: &T) { let g = h; g(t); let p: fn(&T) -> &T = |x| x; p(t); } }
+mod p20 { use std::collections::HashMap; trait En<'t> { fn sh(&mut self) -> &mut HashMap<&'t str, usize>; } fn e<'t, E: En<'t>, T, M: for<'b> Fn(&'b mut E) -> &'b mut HashMap<T, usize>>(e: &mut E, v: &T, c: M) { c(e); } fn a<'t, E: En<'t>>(x: &mut E, v: &&'t str) { e(x, v, En::sh); } }
+mod p21 { struct Sl<T, C>(Vec<Option<T>>, C); struct It<'a, T, C>(std::slice::Iter<'a, Sl<Option<T>, C>>); impl<'a, T, C: Clone + 'a> Iterator for It<'a, T, C> where T: 'a { type Item = &'a T; fn next(&mut self) -> Option<&'a T> { None } } struct U<'a, T, C: Clone> { s: Option<It<'a, T, C>>, p: std::slice::Iter<'a, Vec<Sl<Option<T>, C>>> } impl<'a, T, C: Clone> Iterator for U<'a, T, C> { type Item = &'a T; fn next(&mut self) -> Option<Self::Item> { loop { if let Some(i) = self.s.as_mut().and_then(|s| s.next()) { return Some(i); } if let Some(p) = self.p.next() { self.s = Some(It(p.iter())); } else { return None; } } } } }
+mod p22 { struct W<'a>(&'a u8); fn f(v: &[u8]) -> Vec<W<'_>> { v.iter().map(W).collect() } }
+mod p23 { fn k<'a>(x: &'a u8, y: &'a u8) -> &'a u8 { x } fn f() { let g = k; let a = 1; { let b = 2; g(&a, &b); } let p: for<'x> fn(&'x u8, &'x u8) -> &'x u8 = k; } }
+mod p24 { fn h<'a: 'a>(x: &'a u8) {} fn f() { let g = h; let a = 1; let r = &a; g(r); { let b = 2; g(&b); } } }
+mod p25 { fn h<'a>() -> &'a str { "" } fn f() -> &'static str { let g = h; let p: fn() -> &'static str = h; g() } }
+mod p26 { fn h<'a>() {} fn f() { let p: fn() = h; let q: for<'x> fn() = h; } }
 fn main() {}
 -- errors
-8:86 cannot move out of `v` because it is borrowed
-14:101 cannot move out of `b` because it is borrowed
-16:533 `ar` does not live long enough
-23:91 mismatched types
-24:150 mismatched types
-27:79 mismatched types
-30:95 `b` does not live long enough
+17:249 associated type defaults are unstable
+== pointers to functions, part 2
+#![allow(warnings)]
+mod p1 { fn t(p: &u8, v: Vec<u8>) {} fn a() { let v = vec![1u8]; let r = &v[0]; t(r, v); } }
+mod p2 { struct B { d: Vec<u8>, r: Box<dyn Fn(B, usize) -> B> } fn a(s: &mut B, b: B) { *s = (b.r)(b, 1); } }
+mod p3 { use std::marker::PhantomData; use std::cell::RefCell; trait Cx: Sized { type Ty; } struct D<'t>(&'t str); impl Drop for D<'_> { fn drop(&mut self) {} } struct Pat<C: Cx> { t: C::Ty, v: Vec<Pat<C>> } struct Ar<T> { c: RefCell<Vec<T>> } impl<T> Ar<T> { fn new() -> Self { Ar { c: RefCell::new(Vec::new()) } } fn al(&self, t: T) -> &T { todo!() } } struct Rc1<'p, 't> { a: &'p Ar<Pat<Rc1<'p, 't>>>, t: &'t str } impl<'p, 't> Cx for Rc1<'p, 't> { type Ty = D<'p>; } fn a<'t>(t: &'t str) { let ar = Ar::new(); let c = Rc1 { a: &ar, t }; c.a.al(Pat { t: D(""), v: vec![] }); } }
+mod p4 { fn h<'a, T: 'a>(x: &'a T) -> &'a T { x } fn f<T>(t: &T) { let p: fn(&T) -> &T = h; p(t); } }
+mod p5 { struct S<'a>(&'a u8); impl<'a> S<'a> { fn m(x: &'a u8) -> S<'a> { S(x) } fn n(x: S<'a>) {} } fn f() { let g: for<'x> fn(&'x u8) -> S<'x> = S::m; let y = 1; g(&y); S::n(S(&y)); let k = S::n; k(S(&y)); } }
+mod p6 { struct W<'a>(&'a u8); fn f() { let g: for<'x> fn(&'x u8) -> W<'x> = W; }  }
+mod p7 { fn h<'a, T: 'a + ?Sized>(x: &'a T) {} fn f() { let g = h; let a = 1; { let b = 2; g(&b); } g(&a); } }
+fn main() {}
+-- errors
+2:86 cannot move out of `v` because it is borrowed
+3:100 cannot move out of `b` because it is borrowed
+4:532 `ar` does not live long enough
+5:90 mismatched types
+6:149 mismatched types
+7:78 mismatched types
+8:94 `b` does not live long enough
 == objects, unsized structs, and dereferences
 #![allow(warnings)]
 mod p1 { use std::borrow::Borrow; use std::ops::Deref; use std::marker::PhantomData; struct SCx<'l> { c: &'l str } struct FCx<'l, 't> { s: SCx<'l>, t: &'t str } impl<'l> Borrow<SCx<'l>> for FCx<'l, '_> { fn borrow(&self) -> &SCx<'l> { &self.s } } impl<'l, 't> Deref for FCx<'l, 't> { type Target = SCx<'l>; fn deref(&self) -> &SCx<'l> { &self.s } } struct G<'l, T: Borrow<SCx<'l>>>(T, PhantomData<SCx<'l>>); impl<'l, T: Borrow<SCx<'l>>> Deref for G<'l, T> { type Target = T; fn deref(&self) -> &T { &self.0 } } type C<'l, 't> = G<'l, FCx<'l, 't>>; fn ds<'l>(cx: &SCx<'l>, n: &str, t: &'l str) -> &'l str { t } fn a<'l, 't>(cx: &C<'l, 't>, n: &str, t: &'l str) -> &'l str { let f = ds(cx, n, t); f } }

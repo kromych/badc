@@ -9,7 +9,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::expand::MacroCall;
-use super::item::path_attr;
+use super::item::{allowed_by, path_attr};
 use super::{ParseEnv, Parser, Place};
 use crate::rust::ast::*;
 use crate::rust::cursor::Mark;
@@ -276,6 +276,7 @@ impl Scan<'_> {
                 function: function.clone(),
                 kind,
                 helpers: helpers.unwrap_or_default(),
+                allowed: allowed_by(attrs),
             }));
             let mut names = self.env.names.borrow_mut();
             names.declare(p.place.module, name, mac, p.place.decl(Vis::Pub));
@@ -350,7 +351,7 @@ impl Scan<'_> {
         let p = Parser::new(self.env, Cow::Borrowed(&[]), place.clone());
         // The parse expands the macro again if there is an error, and reports it.
         if let Ok(Some(expansion)) = p.expand_items(&mac, &call.call) {
-            place = place.inside(expansion.id);
+            place = place.inside(expansion.id, &expansion.allowed);
             if let Some(dirs) = &expansion.dirs {
                 place.dirs = Rc::clone(dirs);
             }

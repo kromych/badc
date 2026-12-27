@@ -128,6 +128,8 @@ pub(crate) struct CrateInfo {
     /// The unstable features that it turns on.
     pub features: BTreeSet<String>,
     pub is_no_std: bool,
+    /// Whether something else than its function `main` starts the program.
+    pub is_no_main: bool,
     pub edition: Edition,
     pub limit: RecursionLimit,
     /// Whether its constants can take as long as they need.
@@ -261,6 +263,9 @@ pub(crate) struct Sema {
     /// By the root modules.
     pub(crate) extern_names: HashMap<usize, ExternNames>,
     pub(crate) has_extern_std: bool,
+    /// Whether options tell which crates know which others. Another name of a crate is only
+    /// taken for want of a better one then.
+    has_crate_names: bool,
     pub(crate) has_extern_alloc: bool,
     pub(crate) traits: Vec<TraitTemplate>,
     pub(crate) trait_impls: Vec<TraitImplTemplate>,
@@ -374,6 +379,7 @@ impl Sema {
             extern_crates: HashMap::default(),
             extern_names: HashMap::default(),
             has_extern_std: false,
+            has_crate_names: false,
             has_extern_alloc: false,
             traits: Vec::new(),
             trait_impls: Vec::new(),
@@ -597,8 +603,9 @@ impl Sema {
             }
             let info = CrateInfo {
                 dependencies: reached,
-                features: resolve::features_of(&krate.attrs),
+                features: features_of(&krate.attrs),
                 is_no_std: has_attr(&krate.attrs, "no_std"),
+                is_no_main: has_attr(&krate.attrs, "no_main"),
                 edition: krate.edition,
                 limit: krate.limit,
                 allows_long_constants: krate.allows_long_constants,
@@ -612,6 +619,7 @@ impl Sema {
                 dependencies: BTreeSet::from([root]),
                 features: BTreeSet::new(),
                 is_no_std: false,
+                is_no_main: true,
                 edition: Edition::default(),
                 limit: RecursionLimit::default(),
                 allows_long_constants: false,
@@ -699,6 +707,7 @@ impl Sema {
             }
         }
 
+        self.has_crate_names = !crate_names.is_empty();
         for (owner, names) in crate_names {
             self.has_extern_std |= names.known.contains_key("std");
             self.has_extern_alloc |= names.known.contains_key("alloc");
@@ -856,7 +865,9 @@ fn parse_library(
 fn strip_informational_attrs(items: &mut [Item]) {
     for item in items {
         BlockItems::visit_mut(&mut item.blocks, &mut strip_informational_attrs);
-        strip(&mut item.attrs);
+        let mut attrs = core::mem::take(&mut item.attrs).into_vec();
+        strip(&mut attrs);
+        item.attrs = attrs.into();
         match &mut item.kind {
             ItemKind::Mod(md) => strip_informational_attrs(&mut md.items),
             ItemKind::Impl(imp) => strip_informational_attrs(&mut imp.items),

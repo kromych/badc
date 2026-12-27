@@ -14,10 +14,13 @@ use super::item::{self, move_param};
 use super::path::PathStyle;
 use super::scan::scan_items;
 use crate::rust::ast::*;
+use crate::rust::builtin_attrs::Form;
+use crate::rust::cursor::Mark;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::macro_names::Local;
 use crate::rust::span::{Edition, Span};
 use crate::rust::token::{Delim, FragGroup, Kw, TokenKind};
+use crate::rust::unstable::Unstable;
 
 /// The precedence of the comparison operators, of which none can follow another one.
 const COMPARISON: u8 = 5;
@@ -169,9 +172,14 @@ impl<'a> Parser<'a> {
                 body.push_items(items);
                 continue;
             }
-            let is_enabled = !self.skip_macros && self.is_enabled(&attrs)?;
+            let form = match self.at_kw(Kw::Let) || self.at_super_let() {
+                true => Form::Statement,
+                false => self.form_of_expr(),
+            };
+            let is_enabled = !self.skip_macros && self.is_active(&attrs, form)?;
             let before = (body.stmts.len(), body.is_after_last);
             let outer = core::mem::replace(&mut self.skip_macros, !is_enabled);
+            self.whole_expr = Some((self.cursor.mark(), attrs.first().map(|a| a.span)));
             let parsed = self.parse_stmt(body, needs_semi);
             self.skip_macros = outer;
             parsed?;
@@ -193,10 +201,10 @@ impl<'a> Parser<'a> {
             return Ok(());
         }
         let outer = self.blocks.borrow().len();
-        let expr = self.parse_stmt_expr()?;
+        let (expr, ends_by) = self.parse_stmt_expr()?;
         let has_semi = self.eat(&TokenKind::Semi);
         let is_last = self.at(&TokenKind::RBrace) || self.at_eof();
-        if !has_semi && !is_last && !is_block_like_expr(&expr) {
+        if !has_semi && !is_last && ends_by == EndsBy::Separator {
             return Err(RustError::new(
                 Phase::Parse,
                 self.cur().span,
@@ -278,6 +286,9 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_let_stmt(&mut self, require_semi: bool) -> Result<Stmt, RustError> {
+        if self.at_kw(Kw::Super) {
+            self.gate(Unstable::SuperLet)?;
+        }
         let is_super = self.eat_kw(Kw::Super);
         let start = self.expect_kw(Kw::Let)?;
         let (pat, bound) = self.parse_binding_pat()?;
@@ -288,6 +299,9 @@ impl<'a> Parser<'a> {
         };
         let (init, else_blk) = if self.eat(&TokenKind::Eq) {
             let init_expr = self.parse_expr()?;
+            if self.at_kw(Kw::Else) {
+                self.check_before_else(&init_expr)?;
+            }
             let eb = if self.eat_kw(Kw::Else) {
                 Some(self.parse_block()?)
             } else {
@@ -313,6 +327,41 @@ impl<'a> Parser<'a> {
             })),
             span: start.merge(end),
         })
+    }
+
+    /// Reports a value that cannot come before the `else` of a `let` (Reference,
+    /// `statement.let.syntax`).
+    fn check_before_else(&self, value: &Expr) -> Result<(), RustError> {
+        let is_open = self.cursor.is_after(&TokenKind::RBrace);
+        let (span, message) = match &value.kind {
+            _ if is_open => (
+                self.prev_span(),
+                String::from(
+                    "right curly brace `}` before `else` in a `let...else` statement not allowed",
+                ),
+            ),
+            ExprKind::Binary { op, .. } if !self.cursor.is_after(&TokenKind::RParen) => {
+                let op = match op {
+                    BinOpKind::LogAnd => "&&",
+                    BinOpKind::LogOr => "||",
+                    _ => return Ok(()),
+                };
+                let message =
+                    format!("a `{op}` expression cannot be directly assigned in `let...else`");
+                (value.span, message)
+            }
+            _ => return Ok(()),
+        };
+        Err(RustError::new(Phase::Parse, span, message))
+    }
+
+    /// Reports an `else` after the loop that `what` begins.
+    fn expect_no_else(&self, what: &str) -> Result<(), RustError> {
+        if !self.at_kw(Kw::Else) {
+            return Ok(());
+        }
+        let message = format!("`{what}...else` loops are not supported");
+        Err(RustError::new(Phase::Parse, self.cur().span, message))
     }
 
     fn is_stmt_item_start(&self) -> bool {
@@ -367,18 +416,18 @@ impl<'a> Parser<'a> {
     /// An expression where a statement or the body of a match arm begins. One with a block ends
     /// after it, whatever follows (Reference, `statement.expr.restriction-semicolon`), except for
     /// a method call, a field, and `?`.
-    fn parse_stmt_expr(&mut self) -> Result<Expr, RustError> {
+    fn parse_stmt_expr(&mut self) -> Result<(Expr, EndsBy), RustError> {
         let is_fragment = self.at(&TokenKind::FragOpen(FragGroup::Expr));
-        if is_fragment || self.starts_block_like_expr() {
-            let expr = self.parse_primary_expr(true)?;
-            let has_block = !is_fragment || is_block_like_expr(&expr);
-            if has_block && !matches!(self.cur().kind, TokenKind::Dot | TokenKind::Question) {
-                return Ok(expr);
-            }
-            let lhs = self.parse_postfix_from(expr, true)?;
-            return self.parse_pratt_rhs(lhs, 1, true);
+        if !is_fragment && !self.starts_block_like_expr() {
+            return Ok((self.parse_pratt(1, true)?, EndsBy::Separator));
         }
-        self.parse_pratt(1, true)
+        let expr = self.parse_primary_expr(true)?;
+        let has_block = !is_fragment || is_block_like_expr(&expr);
+        if has_block && !matches!(self.cur().kind, TokenKind::Dot | TokenKind::Question) {
+            return Ok((expr, EndsBy::Block));
+        }
+        let lhs = self.parse_postfix_from(expr, true)?;
+        Ok((self.parse_pratt_rhs(lhs, 1, true)?, EndsBy::Separator))
     }
 
     fn starts_block_like_expr(&self) -> bool {
@@ -409,8 +458,39 @@ impl<'a> Parser<'a> {
             return self.parse_range_to(allow_struct);
         }
 
+        let at_start = |w: &(Mark, _)| w.0 == self.cursor.mark();
+        let attribute = self.whole_expr.filter(at_start).and_then(|w| w.1);
         let lhs = self.parse_prefix_expr(allow_struct)?;
-        self.parse_pratt_rhs(lhs, min_prec, allow_struct)
+        let end = self.cursor.mark();
+        let whole = self.parse_pratt_rhs(lhs, min_prec, allow_struct)?;
+        // Attributes before an operand are for that alone (Reference, `expr.attr.never-before`).
+        match attribute.filter(|_| self.cursor.mark() != end) {
+            Some(attribute) => self.expect_no_attrs(attribute).map(|()| whole),
+            None => Ok(whole),
+        }
+    }
+
+    /// Reports the attribute at `span` on an expression that cannot have one.
+    fn expect_no_attrs(&self, span: Span) -> Result<(), RustError> {
+        if self.skip_macros || self.has_feature("stmt_expr_attributes") {
+            return Ok(());
+        }
+        let message = "attributes on expressions are experimental";
+        Err(RustError::new(Phase::Parse, span, message))
+    }
+
+    /// Takes attributes before a `let`, which only the grammar allows in a condition.
+    fn eat_attrs_of_let(&mut self) -> Result<bool, RustError> {
+        if !self.at(&TokenKind::Pound) {
+            return Ok(false);
+        }
+        let (start, span) = (self.cursor.mark(), self.cur().span);
+        self.parse_outer_attrs()?;
+        if !self.at_kw(Kw::Let) {
+            self.cursor.reset(start);
+            return Ok(false);
+        }
+        self.expect_no_attrs(span).map(|()| true)
     }
 
     /// The condition of an `if`, a `while`, or a match arm: an expression, or a chain of
@@ -423,7 +503,7 @@ impl<'a> Parser<'a> {
         let mut found: Option<Expr> = None;
         let mut first_let: Option<Span> = None;
         loop {
-            let operand = match self.at_kw(Kw::Let) {
+            let operand = match self.at_kw(Kw::Let) || self.eat_attrs_of_let()? {
                 true => self.nested(|p| p.parse_let(allow_struct))?,
                 false => self.parse_pratt(COMPARISON, allow_struct)?,
             };
@@ -824,37 +904,48 @@ impl<'a> Parser<'a> {
         Ok(base)
     }
 
+    /// The current token as the number of a field, which has no leading zeros, no underscores, and
+    /// no suffix (Reference, `lex.token.literal.int.tuple-field`).
+    pub(super) fn field_index(&self) -> Option<u128> {
+        match self.cur().kind {
+            TokenKind::IntLit {
+                value,
+                suffix: None,
+                is_plain,
+            } if is_plain || self.skip_macros => Some(value),
+            _ => None,
+        }
+    }
+
     /// The positions of fields that the number after a dot consists of, and whether it ends with
     /// a dot: `x.0.1` has the tokens `x`, `.`, and `0.1`.
     pub(super) fn eat_field_indexes(&mut self) -> (Vec<(u32, Span)>, bool) {
         let at = self.cur().span;
         let mut found = Vec::new();
         let mut is_dot_last = false;
-        match &self.cur().kind {
-            TokenKind::IntLit {
-                value,
-                suffix: None,
-                is_plain: true,
-            } => found.push((*value as u32, at)),
-            TokenKind::FloatLit {
-                raw, suffix: None, ..
-            } => {
-                let mut start = 0;
-                for digits in raw.split('.') {
-                    let end = start + digits.len();
-                    is_dot_last = digits.is_empty();
-                    match digits.parse::<u32>() {
-                        Ok(index) if index.to_string() == digits => {
-                            found.push((index, at.part(start, end)));
-                        }
-                        Ok(_) => return (Vec::new(), false),
-                        Err(_) if is_dot_last => {}
-                        Err(_) => return (Vec::new(), false),
+        if let Some(index) = self.field_index() {
+            found.push((index as u32, at));
+        }
+        if let TokenKind::FloatLit {
+            raw, suffix: None, ..
+        } = &self.cur().kind
+        {
+            let mut start = 0;
+            for digits in raw.split('.') {
+                let end = start + digits.len();
+                is_dot_last = digits.is_empty();
+                match digits.parse::<u32>() {
+                    Ok(index) if index.to_string() == digits || self.skip_macros => {
+                        found.push((index, at.part(start, end)));
                     }
-                    start = end + 1;
+                    Ok(_) => return (Vec::new(), false),
+                    Err(_) if is_dot_last => {}
+                    // `1e1`, which only removed code can have there.
+                    Err(_) if self.skip_macros => found.push((0, at)),
+                    Err(_) => return (Vec::new(), false),
                 }
+                start = end + 1;
             }
-            _ => {}
         }
         if !found.is_empty() {
             self.advance();
@@ -888,7 +979,8 @@ impl<'a> Parser<'a> {
             return Ok(elem);
         }
         let attrs = self.parse_outer_attrs()?;
-        if !self.is_enabled(&attrs)? {
+        let form = self.form_of_expr();
+        if !self.is_active(&attrs, form)? {
             return self.without_macros(Self::parse_expr).map(|_| None);
         }
         if !self.skip_macros && self.at_macro_call() {
@@ -914,24 +1006,43 @@ impl<'a> Parser<'a> {
             }
             self.cursor.reset(save);
         }
+        self.whole_expr = Some((self.cursor.mark(), attrs.first().map(|a| a.span)));
         Ok(Some(self.parse_expr()?.with_attrs(attrs)))
     }
 
     /// Parses an expansion in the place of an expression that `#[cfg]` can disable.
     fn parse_optional_expansion(self, segs: &[String]) -> Result<Option<Expr>, RustError> {
-        self.parse_expansion(segs, Self::parse_elem_expr)
+        self.parse_expansion(segs, true, Self::parse_elem_expr)
     }
 
     /// Skips an expression in the place of a statement. Returns whether it needs no `;`.
     pub(super) fn skip_stmt_expr(&mut self) -> Result<bool, RustError> {
-        Ok(is_block_like_expr(&self.parse_stmt_expr()?))
+        Ok(self.parse_stmt_expr()?.1 == EndsBy::Block)
     }
 
-    fn parse_primary_expr(&mut self, allow_struct: bool) -> Result<Expr, RustError> {
+    /// What the attributes before the expression here are on.
+    fn form_of_expr(&self) -> Form {
+        let is_start = |kind: &TokenKind| match kind {
+            TokenKind::Or | TokenKind::OrOr | TokenKind::Kw(Kw::Move) => true,
+            TokenKind::Ident(word) => word == "async",
+            _ => false,
+        };
+        match &self.cur().kind {
+            _ if self.at_macro_call() => Form::MacroCall,
+            kind if is_start(kind) => Form::Closure,
+            _ => Form::Expression,
+        }
+    }
+
+    pub(super) fn parse_primary_expr(&mut self, allow_struct: bool) -> Result<Expr, RustError> {
         let start = self.cur().span;
 
         // Synthetic invisible fragment wrapper from `macro_rules!` `$x:expr`.
+        let whole = self.whole_expr.filter(|(at, _)| *at == self.cursor.mark());
         if self.eat(&TokenKind::FragOpen(FragGroup::Expr)) {
+            if whole.is_some() {
+                self.whole_expr = Some((self.cursor.mark(), None));
+            }
             let e = self.parse_expr()?;
             self.expect(&TokenKind::FragClose(FragGroup::Expr))?;
             return Ok(e);
@@ -948,6 +1059,10 @@ impl<'a> Parser<'a> {
         // Optional outer attributes on expressions (e.g. `#[allow(...)] { ... }`).
         if self.at(&TokenKind::Pound) && self.peek(1).kind == TokenKind::LBracket {
             let attrs = self.parse_outer_attrs()?;
+            if whole.is_none() {
+                self.expect_no_attrs(start)?;
+            }
+            self.check_attrs(&attrs, self.form_of_expr())?;
             return Ok(self.parse_primary_expr(allow_struct)?.with_attrs(attrs));
         }
 
@@ -973,6 +1088,10 @@ impl<'a> Parser<'a> {
             && (self.peek(1).kind == TokenKind::LBrace
                 || matches!(&self.peek(1).kind, TokenKind::Ident(b) if b == "bikeshed"))
         {
+            self.gate(match self.peek(1).kind {
+                TokenKind::LBrace => Unstable::Try,
+                _ => Unstable::TryBikeshed,
+            })?;
             self.advance();
             let ty = if matches!(&self.cur().kind, TokenKind::Ident(b) if b == "bikeshed") {
                 self.advance();
@@ -992,6 +1111,7 @@ impl<'a> Parser<'a> {
         if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "do")
             && matches!(&self.peek(1).kind, TokenKind::Ident(y) if y == "yeet")
         {
+            self.gate(Unstable::Yeet)?;
             self.advance();
             let mut span = start.merge(self.advance());
             let has_value = !matches!(
@@ -1018,10 +1138,13 @@ impl<'a> Parser<'a> {
         // Contextual `gen { ... }` / `gen move { ... }` iterator generator block.
         if allow_struct
             && matches!(&self.cur().kind, TokenKind::Ident(s) if s == "gen")
+            && self.cur().span.edition() >= Edition::E2024
+            && !self.cur().is_raw
             && (self.peek(1).kind == TokenKind::LBrace
                 || (self.peek(1).kind == TokenKind::Kw(Kw::Move)
                     && self.peek(2).kind == TokenKind::LBrace))
         {
+            self.gate(Unstable::GenBlock)?;
             self.advance();
             let _is_move = self.eat_kw(Kw::Move);
             let buf_name = alloc::format!("$gen_buf_{}", start.start());
@@ -1325,18 +1448,7 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Kw(Kw::If) => self.parse_if_expr(),
             TokenKind::Kw(Kw::Match) => self.parse_match_expr(),
-            TokenKind::Kw(Kw::Loop) => {
-                self.advance();
-                let body = self.parse_block()?;
-                let sp = start.merge(body.span);
-                Ok(Expr {
-                    kind: ExprKind::Loop {
-                        label: None,
-                        body: Box::new(body),
-                    },
-                    span: sp,
-                })
-            }
+            TokenKind::Kw(Kw::Loop) => self.parse_loop_expr(None, start),
             TokenKind::Kw(Kw::While) => self.parse_while_expr(None, start),
             // `for<'a> |x: &'a T| ...`, an unstable part of the language.
             TokenKind::Kw(Kw::For)
@@ -1345,11 +1457,8 @@ impl<'a> Parser<'a> {
             {
                 self.parse_binder()?;
                 let span = start.merge(self.prev_span());
-                if !self.skip_macros {
-                    let message = "`for<...>` binders for closures are experimental";
-                    return Err(RustError::new(Phase::Parse, span, message));
-                }
-                self.parse_primary_expr(allow_struct)
+                let message = "`for<...>` binders for closures are experimental";
+                Err(RustError::new(Phase::Parse, span, message))
             }
             TokenKind::Kw(Kw::For) => self.parse_for_expr(None, start),
             TokenKind::Kw(Kw::Break) => {
@@ -1431,12 +1540,7 @@ impl<'a> Parser<'a> {
         let label = self.declare_label(name, label.context);
         self.expect(&TokenKind::Colon)?;
         let kind = match self.cur().kind {
-            TokenKind::Kw(Kw::Loop) => {
-                self.advance();
-                let body = Box::new(self.parse_block()?);
-                let label = Some(label);
-                ExprKind::Loop { label, body }
-            }
+            TokenKind::Kw(Kw::Loop) => self.parse_loop_expr(Some(label), start)?.kind,
             TokenKind::Kw(Kw::While) => self.parse_while_expr(Some(label), start)?.kind,
             TokenKind::Kw(Kw::For) => self.parse_for_expr(Some(label), start)?.kind,
             TokenKind::LBrace => ExprKind::Block {
@@ -1512,11 +1616,21 @@ impl<'a> Parser<'a> {
         Ok(block)
     }
 
+    fn parse_loop_expr(&mut self, label: Option<String>, start: Span) -> Result<Expr, RustError> {
+        self.expect_kw(Kw::Loop)?;
+        let body = Box::new(self.parse_block()?);
+        self.expect_no_else("loop")?;
+        let kind = ExprKind::Loop { label, body };
+        let span = start.merge(self.prev_span());
+        Ok(Expr { kind, span })
+    }
+
     fn parse_while_expr(&mut self, label: Option<String>, start: Span) -> Result<Expr, RustError> {
         self.expect_kw(Kw::While)?;
         let outer = self.place.text.clone();
         let cond = self.parse_condition(Some(start), false)?;
         let body = self.parse_block()?;
+        self.expect_no_else("while")?;
         self.place.text = outer;
         let kind = match cond.kind {
             ExprKind::Let { pat, scrutinee } => ExprKind::WhileLet(Box::new(WhileLetExpr {
@@ -1543,6 +1657,7 @@ impl<'a> Parser<'a> {
         let outer = self.place.text.clone();
         self.declare(bound);
         let body = self.parse_block()?;
+        self.expect_no_else("for")?;
         self.place.text = outer;
         let kind = ExprKind::For(Box::new(ForExpr {
             label,
@@ -1562,14 +1677,14 @@ impl<'a> Parser<'a> {
         let mut arms = Vec::new();
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
             let arm_attrs = self.parse_outer_attrs()?;
-            let arm_enabled = !self.skip_macros && self.is_enabled(&arm_attrs)?;
+            let arm_enabled = !self.skip_macros && self.is_active(&arm_attrs, Form::Arm)?;
             let prev_skip = self.skip_macros;
             if !arm_enabled {
                 self.skip_macros = true;
             }
             let astart = self.cur().span;
             let outer = self.place.text.clone();
-            let arm_res = (|| -> Result<(Pat, Option<Expr>, Expr), RustError> {
+            let arm_res = (|| -> Result<_, RustError> {
                 let (pat, bound) = self.parse_binding_pat()?;
                 self.declare(bound);
                 let guard = if self.eat_kw(Kw::If) {
@@ -1578,13 +1693,11 @@ impl<'a> Parser<'a> {
                     None
                 };
                 self.expect(&TokenKind::FatArrow)?;
-                let body = self.parse_stmt_expr()?;
-                Ok((pat, guard, body))
+                Ok((pat, guard, self.parse_stmt_expr()?))
             })();
             self.place.text = outer;
             self.skip_macros = prev_skip;
-            let (pat, guard, body) = arm_res?;
-            let block_like = is_block_like_expr(&body);
+            let (pat, guard, (body, ends_by)) = arm_res?;
             let aend = body.span;
             if arm_enabled {
                 arms.push(MatchArm {
@@ -1594,12 +1707,10 @@ impl<'a> Parser<'a> {
                     span: astart.merge(aend),
                 });
             }
-            if !self.eat(&TokenKind::Comma) && !block_like && !self.at(&TokenKind::RBrace) {
-                return Err(RustError::new(
-                    Phase::Parse,
-                    self.cur().span,
-                    "expected `,` or `}` after match arm",
-                ));
+            let is_last = self.at(&TokenKind::RBrace);
+            if !self.eat(&TokenKind::Comma) && !is_last && ends_by == EndsBy::Separator {
+                let message = "expected `,` following `match` arm";
+                return Err(RustError::new(Phase::Parse, self.cur().span, message));
             }
         }
         let end = self.expect(&TokenKind::RBrace)?;
@@ -1626,6 +1737,17 @@ impl<'a> Parser<'a> {
         Ok(Expr { kind, span })
     }
 
+    fn parse_closure_param(&mut self) -> Result<ClosureParam, RustError> {
+        let start = self.cur().span;
+        let pat = self.parse_pat_no_or()?;
+        let ty = match self.eat(&TokenKind::Colon) {
+            true => Some(self.parse_type()?),
+            false => None,
+        };
+        let span = start.merge(self.prev_span());
+        Ok(ClosureParam { pat, ty, span })
+    }
+
     fn parse_closure(
         &mut self,
         is_move: bool,
@@ -1635,21 +1757,16 @@ impl<'a> Parser<'a> {
         let mut params = Vec::new();
         self.expect_first(&TokenKind::Or)?;
         while !self.at_first(&TokenKind::Or) && !self.at_eof() {
-            let pstart = self.cur().span;
-            let pat = self.parse_pat_no_or()?;
-            let mut pend = pat.span;
-            let ty = if self.eat(&TokenKind::Colon) {
-                let t = self.parse_type()?;
-                pend = t.span;
-                Some(t)
-            } else {
-                None
-            };
-            params.push(ClosureParam {
-                pat,
-                ty,
-                span: pstart.merge(pend),
-            });
+            let attrs = self.parse_outer_attrs()?;
+            let is_enabled = self.is_active(&attrs, Form::Param)?;
+            let skips = self.skip_macros;
+            self.skip_macros |= !is_enabled;
+            let param = self.parse_closure_param();
+            self.skip_macros = skips;
+            let param = param?;
+            if is_enabled {
+                params.push(param);
+            }
             if !self.eat(&TokenKind::Comma) {
                 break;
             }
@@ -1698,7 +1815,7 @@ impl<'a> Parser<'a> {
             }
             return match self.invoke_macro(&call)? {
                 Invoked::Std(name) => self.eval_std_macro(name, call.args, span),
-                Invoked::Expansion(sub) => sub.parse_expansion(&call.path, Self::parse_expr),
+                Invoked::Expansion(sub) => sub.parse_expansion(&call.path, true, Self::parse_expr),
             };
         }
 
@@ -1743,17 +1860,12 @@ impl<'a> Parser<'a> {
                 break;
             }
             let context = self.cur().context;
-            let (fname, fspan) = if let TokenKind::IntLit {
-                value,
-                suffix: None,
-                is_plain: true,
-            } = &self.cur().kind
-            {
-                let v = *value;
-                let sp = self.advance();
-                (format!("{v}"), sp)
-            } else {
-                self.expect_ident()?
+            let index = self
+                .field_index()
+                .filter(|_| self.peek(1).kind == TokenKind::Colon);
+            let (fname, fspan) = match index {
+                Some(index) => (format!("{index}"), self.advance()),
+                None => self.expect_ident()?,
             };
             let val = if self.eat(&TokenKind::Colon) {
                 self.parse_expr()?
@@ -1766,7 +1878,7 @@ impl<'a> Parser<'a> {
                     span: fspan,
                 }
             };
-            if self.is_enabled(&fattrs)? {
+            if self.is_active(&fattrs, Form::FieldValue)? {
                 fields.push((fname, val));
             }
             if !self.eat(&TokenKind::Comma) {
@@ -1956,6 +2068,15 @@ impl<'a> Parser<'a> {
 
 fn endless(span: Span) -> RustError {
     RustError::new(Phase::Parse, span, "inclusive range with no end")
+}
+
+/// What ends an expression where a statement or the body of a match arm begins.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EndsBy {
+    /// Its own block.
+    Block,
+    /// `;` or `,`, except at the end of the list.
+    Separator,
 }
 
 fn is_block_like_expr(e: &Expr) -> bool {

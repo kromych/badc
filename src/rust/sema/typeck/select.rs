@@ -1859,12 +1859,28 @@ impl<'a> Cx<'a> {
         self.unify_trait(&b, tr) && known(self) != before
     }
 
+    /// How code here calls a function with this signature: as an unsafe one if it does not enable
+    /// all features of the function (Reference,
+    /// `attributes.codegen.target_feature.safety-restrictions`).
+    pub fn call_kind(&mut self, sig: &Sig) -> CallKind {
+        let mut call = sig.call;
+        if !sig.features.is_empty() {
+            let around = self.item.as_ref().map(|(def, _)| *def);
+            let around = around.and_then(|def| self.sema.def_info(def).ok());
+            call.is_unsafe |= !around.is_some_and(|f| f.sig.features.include(&sig.features));
+        }
+        call
+    }
+
     /// How a function or a function pointer of the type `ty` is called, and its signature.
     pub fn function(&mut self, ty: Ty) -> Option<(CallKind, Callable)> {
         let (call, (params, ret)) = match self.kind(ty) {
             TyKind::FnDef(def, args) => {
                 let info = self.sema.def_info(def).ok()?;
-                (info.sig.call, self.instantiate_sig(&info.sig, &args))
+                (
+                    self.call_kind(&info.sig),
+                    self.instantiate_sig(&info.sig, &args),
+                )
             }
             TyKind::FnPtr(f) => (f.call, (f.params.clone(), f.ret)),
             _ => return None,
@@ -1899,6 +1915,16 @@ impl<'a> Cx<'a> {
                 Some(c) => Answer::Yes(c),
                 None => Answer::Maybe,
             },
+            // Even where the features are on (Reference,
+            // `attributes.codegen.target_feature.fn-traits`).
+            TyKind::FnDef(def, _)
+                if self
+                    .sema
+                    .def_info(def)
+                    .is_ok_and(|f| !f.sig.features.is_empty()) =>
+            {
+                Answer::No
+            }
             TyKind::FnDef(..) | TyKind::FnPtr(_) => match self.function(ty) {
                 // A call gives a value, so its type has a size.
                 Some((call, sig)) if call.has_fn_traits() && !self.is_unsized(sig.ret) => {
@@ -2266,10 +2292,11 @@ impl<'a> Cx<'a> {
         };
         let info = self.sema.def_info(def).ok()?;
         let binds = self.sema.binds_of_fn(def).ok()?;
+        let call = self.call_kind(&info.sig);
         let pointer = self.sema.tys.mk(TyKind::FnPtr(Rc::new(FnPtrTy {
             params: info.sig.params.clone(),
             ret: info.sig.ret,
-            call: info.sig.call,
+            call,
             binds,
         })));
         let pointer = self.sema.tys.subst(pointer, &args);

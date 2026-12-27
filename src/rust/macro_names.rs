@@ -12,6 +12,7 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 
 use super::ast::{Binds, Decl, SpannedName, UsePath, UseTree, Vis};
+use super::builtin_attrs::{self, Builtin};
 use super::diag::RustError;
 use super::expansions::{ExpansionId, Expansions};
 use super::hygiene::{Context, Contexts, MacroId};
@@ -98,8 +99,11 @@ const PRELUDE_ITEM_MACROS: &[(&str, &str, MacroKind)] = &[
     ("Ord", "cmp", MacroKind::Derive),
     ("PartialEq", "cmp", MacroKind::Derive),
     ("PartialOrd", "cmp", MacroKind::Derive),
+    ("alloc_error_handler", "", MacroKind::Attr),
     ("bench", "", MacroKind::Attr),
+    ("cfg_accessible", "", MacroKind::Attr),
     ("cfg_eval", "", MacroKind::Attr),
+    ("define_opaque", "", MacroKind::Attr),
     ("derive", "", MacroKind::Attr),
     ("derive_const", "", MacroKind::Attr),
     ("global_allocator", "", MacroKind::Attr),
@@ -159,9 +163,20 @@ pub enum MacroRef {
     Proc(Rc<ProcMacro>),
     /// A macro of the standard library, which the compiler implements.
     Std(&'static str, MacroKind),
+    /// An attribute of the language, which is no macro.
+    Builtin(&'static Builtin),
 }
 
 impl MacroRef {
+    /// The unstable features that its expansions can use where the crate has not turned them on.
+    pub fn allowed(&self) -> &[String] {
+        match self {
+            MacroRef::Rules(def) => &def.allowed,
+            MacroRef::Proc(mac) => &mac.allowed,
+            MacroRef::Std(..) | MacroRef::Builtin(_) => &[],
+        }
+    }
+
     /// Whether an invocation of the `kind` can mean the macro.
     fn is(&self, kind: MacroKind) -> bool {
         match self {
@@ -172,6 +187,7 @@ impl MacroRef {
             }),
             MacroRef::Proc(p) => p.kind == kind,
             MacroRef::Std(_, k) => *k == kind,
+            MacroRef::Builtin(_) => kind == MacroKind::Attr,
         }
     }
 
@@ -184,6 +200,7 @@ impl MacroRef {
             }
             (MacroRef::Proc(a), MacroRef::Proc(b)) => a == b,
             (MacroRef::Std(a, _), MacroRef::Std(b, _)) => a == b,
+            (MacroRef::Builtin(a), MacroRef::Builtin(b)) => a.name == b.name,
             _ => false,
         }
     }
@@ -204,6 +221,8 @@ pub struct ProcMacro {
     pub kind: MacroKind,
     /// The attributes in the input of a derive that belong to it.
     pub helpers: Vec<String>,
+    /// The unstable features that its expansions can use.
+    pub allowed: Vec<String>,
 }
 
 /// What is in scope at a place in the text, the latest first: the names of `macro_rules!` items
@@ -622,6 +641,10 @@ pub struct MacroNames {
     crates: BTreeMap<String, ModId>,
     /// The macros of the standard library that are defined by rules.
     std_rules: BTreeMap<String, Rc<MacroDef>>,
+    /// The built-in attributes whose names something else has somewhere.
+    shadowed: BTreeSet<&'static str>,
+    /// Whether options tell which crates know which others.
+    pub has_crate_names: bool,
     /// The macros of a crate have tokens with contexts, so all crates share the table.
     pub contexts: Rc<RefCell<Contexts>>,
 }
@@ -634,6 +657,16 @@ impl MacroNames {
             names.std_rules = parse_macro_items(&rules)?;
         }
         Ok(names)
+    }
+
+    fn note_shadowed(&mut self, name: &str) {
+        let builtin = builtin_attrs::find(name);
+        self.shadowed.extend(builtin.map(|b| b.name));
+    }
+
+    /// Whether the name of a built-in attribute can also mean something else.
+    pub fn is_shadowed(&self, name: &str) -> bool {
+        self.shadowed.contains(name)
     }
 
     fn add_module(&mut self, module: Module) -> ModId {
@@ -760,6 +793,7 @@ impl MacroNames {
     /// Declares a macro that `use` and paths can name. Returns whether the module has another one
     /// that is written with this name.
     pub fn declare(&mut self, m: ModId, name: &str, mac: MacroRef, decl: Decl) -> bool {
+        self.note_shadowed(name);
         let named = self
             .module_mut(m)
             .macros
@@ -795,6 +829,9 @@ impl MacroNames {
                 1 => text.clone(),
                 _ => TextScope::default(),
             };
+            if let Binds::Name(name) = &binds {
+                self.note_shadowed(name);
+            }
             self.module_mut(m).imports.push(Import {
                 path,
                 binds,
@@ -808,8 +845,14 @@ impl MacroNames {
         self.module_mut(m).has_no_prelude = true;
     }
 
+    /// Whether `name` is a module in scope in `m`.
+    pub fn has_module(&self, m: ModId, name: &str) -> bool {
+        let search = &mut Search::new(MacroKind::Attr);
+        self.lexical_child(m, name, search).is_some()
+    }
+
     /// Whether the preludes are in scope in `m`.
-    fn has_prelude(&self, m: ModId) -> bool {
+    pub fn has_prelude(&self, m: ModId) -> bool {
         let mut around = core::iter::successors(Some(m), |&m| self.module(m).parent);
         !around.any(|m| self.module(m).has_no_prelude)
     }
@@ -1079,6 +1122,9 @@ impl MacroNames {
         }
         let of_core = self.module(self.root(at)).is_no_std;
         let known = prelude_macro(name, search.kind, of_core).map(Candidate::outside);
+        // Reference, `names.preludes.lang`
+        let builtin = builtin_attrs::find(name).filter(|_| search.kind == MacroKind::Attr);
+        let known = known.or_else(|| Some(Candidate::outside(MacroRef::Builtin(builtin?))));
         if !self.has_prelude(at) {
             let is_kept = search.kind != MacroKind::Bang || LANGUAGE.contains(&name);
             return known.filter(|_| is_kept).and_then(f);
@@ -1186,6 +1232,12 @@ impl MacroNames {
                 found.push(c);
                 None::<()>
             });
+            // Nothing else can have the name of a built-in attribute (Reference,
+            // `names.resolution.expansion.macros.ambiguity.built-in-attr`).
+            let is_builtin = |c: &Candidate<MacroRef>| matches!(c.to, MacroRef::Builtin(_));
+            if !found.first().is_some_and(is_builtin) && found.iter().any(is_builtin) {
+                return true;
+            }
             // A glob import can provide the other one of the library's two `panic` (Reference,
             // `names.resolution.expansion.imports.ambiguity.panic-hack`).
             let is_from_glob = found
@@ -1211,6 +1263,11 @@ impl MacroNames {
             true => self.krate(at, name),
             false => self.extern_prelude(at, name),
         };
+        let root = self.module(self.root(at));
+        let is_told = !self.has_crate_names
+            || matches!(&**name, "std" | "core")
+            || root.externs.contains_key(name);
+        let external = external.filter(|_| is_told);
         external.map(Candidate::outside).and_then(add);
         self.is_unclear(&found, Scope::is_same, &hides)
     }
@@ -1471,12 +1528,18 @@ mod tests {
     use crate::rust::ast::{Decl, SpannedName, UseTree, Vis};
     use crate::rust::macros::{MacroDef, parse_macro_rules_body};
     use crate::rust::span::{Edition, Span};
+    use crate::rust::token::TokenKind;
 
     fn def(name: &str) -> Rc<MacroDef> {
         let rules = lex_text("() => {}", Edition::E2024).unwrap();
         let rules = &rules[..rules.len() - 1];
         let edition = Edition::default();
-        let def = parse_macro_rules_body(String::from(name), rules, Span::DUMMY, edition);
+        let def = parse_macro_rules_body(
+            String::from(name),
+            rules,
+            (Span::DUMMY, &TokenKind::Semi),
+            edition,
+        );
         Rc::new(def.unwrap())
     }
 
@@ -1529,6 +1592,7 @@ mod tests {
             MacroRef::Rules(d) => d.name.clone(),
             MacroRef::Proc(p) => p.function.clone(),
             MacroRef::Std(n, _) => alloc::format!("std {n}"),
+            MacroRef::Builtin(b) => alloc::format!("built-in {}", b.name),
         })
     }
 
@@ -1724,6 +1788,7 @@ mod tests {
                 function: String::from(function),
                 kind,
                 helpers: Vec::new(),
+                allowed: Vec::new(),
             }))
         };
         names.declare(

@@ -62,10 +62,18 @@ impl Sema {
             self.collect_blocks(mod_id, &ImplOf::Nothing, item.blocks);
             match item.kind {
                 ItemKind::ForeignType(decl) => {
-                    self.declare_foreign_type((mod_id, item.span), *decl, item.attrs, by);
+                    self.declare_foreign_type(
+                        (mod_id, item.span),
+                        *decl,
+                        item.attrs.into_vec(),
+                        by,
+                    );
+                }
+                ItemKind::Derives(decl) => {
+                    self.derive_from((mod_id, item.span), *decl, item.attrs.into_vec());
                 }
                 ItemKind::Adt(decl) => {
-                    self.declare_adt((mod_id, item.span), *decl, item.attrs, by);
+                    self.declare_adt((mod_id, item.span), *decl, item.attrs.into_vec(), by);
                 }
                 ItemKind::TypeAlias(alias) => {
                     let gid = GenericTypeId(self.generic_types.len() as u32);
@@ -129,7 +137,7 @@ impl Sema {
                         mod_id,
                         name: f.name.clone(),
                         decl: *f,
-                        attrs: item.attrs,
+                        attrs: item.attrs.into_vec(),
                     });
                 }
                 ItemKind::ExternBlock(eb) => {
@@ -191,7 +199,7 @@ impl Sema {
                             }
                             ItemKind::ForeignType(decl) => {
                                 let at = (mod_id, eitem.span);
-                                self.declare_foreign_type(at, *decl, eitem.attrs, by);
+                                self.declare_foreign_type(at, *decl, eitem.attrs.into_vec(), by);
                             }
                             _ => {}
                         }

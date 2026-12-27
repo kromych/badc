@@ -119,6 +119,12 @@ impl<'a> Cursor<'a> {
             .any(|kind| *kind == TokenKind::FragOpen(group))
     }
 
+    /// Whether the last token before the current place has this kind.
+    pub fn is_after(&self, kind: &TokenKind) -> bool {
+        let before = (0..self.mark.index).rev().find(|&i| !self.is_hidden(i));
+        before.is_some_and(|i| self.tokens[i].kind == *kind)
+    }
+
     /// The current token, `Eof` after the last one.
     pub fn cur(&self) -> &Token {
         let whole = || self.tokens.get(self.mark.index);

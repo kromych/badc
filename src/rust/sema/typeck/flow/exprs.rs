@@ -311,8 +311,8 @@ impl Builder<'_, '_> {
                 Ok(self.made(to))
             }
             ExprKind::Call { callee, args } => {
-                if let Some(name) = self.unsafe_callee(callee) {
-                    self.needs_unsafe(&format!("call to unsafe function{name}"), e.span);
+                if let Some(what) = self.unsafe_callee(callee) {
+                    self.needs_unsafe(&what, e.span);
                 }
                 self.call(e, callee, args)
             }

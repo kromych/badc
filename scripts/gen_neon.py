@@ -621,6 +621,7 @@ def generate(library, out):
         if f.legacy:
             legacy = ", ".join(map(str, f.legacy))
             text += f"#[rustc_legacy_const_generics({legacy})]\n"
+        text += f'#[target_feature(enable = "{",".join(f.features)}")]\n'
         text += f"pub {'unsafe ' * f.is_unsafe}fn {f.name}{generics}({args}){ret} {{\n"
         lines = []
         for p, ((const, _), (low, high)) in enumerate(zip(f.consts, f.ranges)):
@@ -820,7 +821,7 @@ def check(library, badc, flags):
 def main(args):
     match args:
         case ["generate", library, *out] if len(out) < 2:
-            return generate(pathlib.Path(library), pathlib.Path(*out) if out else OUT)
+            return generate(pathlib.Path(library).resolve(), pathlib.Path(*out) if out else OUT)
         case ["check-rustc", library]:
             return check(pathlib.Path(library), None, [])
         case ["check-badc", library, badc, *flags]:

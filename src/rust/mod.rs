@@ -5,6 +5,7 @@
 
 pub mod ast;
 pub mod attr;
+pub mod builtin_attrs;
 pub mod call_kind;
 mod cursor;
 pub mod diag;
@@ -21,8 +22,10 @@ pub mod parser;
 pub mod process;
 pub mod sema;
 pub mod span;
+mod target_features;
 pub mod token;
 pub mod types;
+mod unstable;
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;

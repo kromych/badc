@@ -1472,3 +1472,17 @@ fn main() {
 }
 -- prints
 false
+== constants whose bytes are equal where one has padding or an absent field
+enum R { From(u8), No }
+static A: &[R] = &[R::No];
+static B: &[[u8; 2]] = &[[1, 0]];
+struct S { r: &'static [R], b: &'static [[u8; 2]] }
+static C: &[S] = &[S { r: &[R::No, R::From(3)], b: &[[1, 0], [0, 3]] }];
+const fn sum(b: &[[u8; 2]]) -> u8 { b[0][0] + b[0][1] }
+const D: u8 = sum(&[[1, 0]]);
+fn main() {
+    let first = |r: &R| match r { R::From(n) => *n, R::No => 9 };
+    println!("{} {} {} {} {}", first(&A[0]), B[0][1], first(&C[0].r[1]), C[0].b[1][1], D);
+}
+-- prints
+9 0 3 3 1

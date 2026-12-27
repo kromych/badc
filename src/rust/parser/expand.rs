@@ -1,6 +1,7 @@
 //! Macro invocations: the macro that a name refers to, and what it expands to.
 
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -8,7 +9,8 @@ use super::bridge::Exchange;
 use super::files::ModuleFile;
 use super::scan::scan;
 use super::{Expansion, ParseEnv, Parser, Place};
-use crate::rust::ast::{Attr, AttrArgs, ExprKind, Item};
+use crate::rust::ast::{Attr, AttrArgs, ExprKind, Item, ItemKind};
+use crate::rust::builtin_attrs;
 use crate::rust::cursor::Mark;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::expansions::ExpansionId;
@@ -18,6 +20,7 @@ use crate::rust::macros::Input;
 use crate::rust::names;
 use crate::rust::span::Span;
 use crate::rust::token::{Delim, Token, TokenKind};
+use crate::rust::unstable::Unstable;
 
 /// Where a macro is invoked, and the context of the names there.
 #[derive(Debug, Clone, Copy)]
@@ -43,49 +46,24 @@ pub(crate) enum Invoked<'a> {
     Expansion(Box<Parser<'a>>),
 }
 
-/// The attributes of the language, which no macro can shadow, except those that take part in
-/// the resolution of macro names.
-const BUILTIN_ATTRIBUTES: &[&str] = &[
-    "allow",
-    "automatically_derived",
-    "cfg",
-    "cold",
-    "deny",
-    "deprecated",
-    "derive",
-    "doc",
-    "expect",
-    "export_name",
-    "forbid",
-    "ignore",
-    "inline",
-    "link",
-    "link_name",
-    "link_section",
-    "macro_export",
-    "macro_use",
-    "must_use",
-    "no_mangle",
-    "non_exhaustive",
-    "path",
-    "repr",
-    "should_panic",
-    "target_feature",
-    "test",
-    "track_caller",
-    "unsafe",
-    "used",
-    "warn",
-];
-
 /// A path in `#[derive(..)]`, its place, and the macro that it means.
 type Derived = (Vec<String>, Span, Option<MacroRef>);
 
 /// What `#[derive(..)]` names.
 struct Derives {
     macros: Vec<(MacroRef, CallSite)>,
-    /// An attribute with the traits that the compiler derives.
-    rest: Vec<Token>,
+    /// An attribute with the traits that the compiler derives, if it names any.
+    rest: Option<Vec<Token>>,
+}
+
+/// What takes the place of an item with an attribute macro.
+pub(super) struct Replaced<'a> {
+    /// What the macro makes of the item.
+    pub made: Parser<'a>,
+    /// The items of the derives before it.
+    pub derived: Parser<'a>,
+    /// Those of the library.
+    pub derives: Vec<Item>,
 }
 
 impl ParseEnv<'_> {
@@ -173,22 +151,29 @@ impl<'a> Parser<'a> {
         self.env.sources.expansions.add(self.place.within)
     }
 
-    /// The parser over an expansion in the place of the invocation.
-    pub(super) fn expansion(&self, tokens: Vec<Token>) -> Parser<'a> {
+    /// The parser over an expansion of `mac` in the place of the invocation.
+    pub(super) fn expansion(&self, tokens: Vec<Token>, allowed: &[String]) -> Parser<'a> {
         let mut sub = self.sub_parser(tokens);
-        sub.place = self.place.inside(self.new_expansion());
+        sub.place = self.place.inside(self.new_expansion(), allowed);
         sub
     }
 
     pub(crate) fn invoke_macro(&self, call: &MacroCall) -> Result<Invoked<'a>, RustError> {
-        let expansion = match self.find_macro(call)? {
+        let mac = self.find_macro(call)?;
+        let expansion = match &mac {
             MacroRef::Std("cfg_select", _) => {
                 self.eval_cfg_select(call.args.clone(), call.site.span)?
             }
-            MacroRef::Std(name, _) => return Ok(Invoked::Std(name)),
-            mac => self.expand_macro(&mac, Input::Bang(&call.args), call.site)?,
+            MacroRef::Std(name, _) => {
+                if let Some(part) = Unstable::library_macro(name) {
+                    self.gate_at(part, (call.site.span, call.site.context))?;
+                }
+                return Ok(Invoked::Std(name));
+            }
+            mac => self.expand_macro(mac, Input::Bang(&call.args), call.site)?,
         };
-        Ok(Invoked::Expansion(Box::new(self.expansion(expansion))))
+        let sub = self.expansion(expansion, mac.allowed());
+        Ok(Invoked::Expansion(Box::new(sub)))
     }
 
     /// The items that an invocation of `mac` stands for, unless the parse makes them itself.
@@ -206,7 +191,7 @@ impl<'a> Parser<'a> {
                 file.tokens
             }
             MacroRef::Std("cfg_select", _) => self.eval_cfg_select(args, call.site.span)?,
-            MacroRef::Std(..) => return Ok(None),
+            MacroRef::Std(..) | MacroRef::Builtin(_) => return Ok(None),
             mac => self.expand_macro(mac, Input::Bang(&args), call.site)?,
         };
         if stream == 0 {
@@ -214,6 +199,7 @@ impl<'a> Parser<'a> {
         }
         Ok(Some(Expansion {
             id: self.new_expansion(),
+            allowed: mac.allowed().into(),
             stream,
             tokens,
             dirs,
@@ -223,7 +209,7 @@ impl<'a> Parser<'a> {
     /// The parser over the items of an expansion that is scanned.
     pub(super) fn parser_of_items(&self, items: Expansion) -> Parser<'a> {
         let mut sub = self.sub_parser(items.tokens);
-        sub.place = self.place.inside(items.id);
+        sub.place = self.place.inside(items.id, &items.allowed);
         sub.stream = items.stream;
         if let Some(dirs) = items.dirs {
             sub.place.dirs = dirs;
@@ -235,10 +221,17 @@ impl<'a> Parser<'a> {
     pub(super) fn parse_expansion<T>(
         mut self,
         segs: &[String],
+        is_expr: bool,
         parse: impl FnOnce(&mut Self) -> Result<T, RustError>,
     ) -> Result<T, RustError> {
         let parsed = parse(&mut self)?;
-        let _ = self.eat(&TokenKind::Semi);
+        // TODO: a `;` after an expression is a lint, `semicolon_in_expressions_from_macros`.
+        if is_expr {
+            let _ = self.eat(&TokenKind::Semi);
+        } else if self.at(&TokenKind::Semi) {
+            let message = "macro expansion ignores `;` and any tokens following";
+            return Err(RustError::new(Phase::Macro, self.cur().span, message));
+        }
         if self.at_eof() {
             return Ok(parsed);
         }
@@ -261,7 +254,7 @@ impl<'a> Parser<'a> {
         match mac {
             MacroRef::Rules(def) => self.expand_user_macro(def, input, site),
             MacroRef::Proc(mac) => self.expand_proc_macro(mac, args, item, site),
-            MacroRef::Std(..) => Ok(Vec::new()),
+            MacroRef::Std(..) | MacroRef::Builtin(_) => Ok(Vec::new()),
         }
     }
 
@@ -295,17 +288,18 @@ impl<'a> Parser<'a> {
 
     /// The macro that `attr` invokes.
     fn attribute_macro(&self, attr: &Attr) -> Option<MacroRef> {
-        if attr.path.len() == 1 && BUILTIN_ATTRIBUTES.contains(&attr.path[0].as_str()) {
+        if is_builtin(attr) {
             return None;
         }
         match self.resolve_macro(&attr.path, MacroKind::Attr) {
-            Some(MacroRef::Std(..)) => None,
+            Some(MacroRef::Std(..) | MacroRef::Builtin(_)) => None,
             found => found,
         }
     }
 
     fn is_derive(&self, attr: &Attr) -> bool {
         matches!(attr.args, AttrArgs::Group(Delim::Paren, _))
+            && !is_builtin(attr)
             && matches!(
                 self.resolve_macro(&attr.path, MacroKind::Attr),
                 Some(MacroRef::Std("derive" | "derive_const", _))
@@ -318,17 +312,36 @@ impl<'a> Parser<'a> {
         let mut helpers = self.place.helpers.to_vec();
         let at = attrs.iter().position(|(attr, _)| {
             if self.is_derive(attr) {
-                for (_, _, found) in self.derived(attr).unwrap_or_default() {
-                    if let Some(MacroRef::Proc(mac)) = found {
-                        helpers.extend_from_slice(&mac.helpers);
-                    }
-                }
+                self.add_helpers(attr, &mut helpers);
                 return false;
             }
             let is_helper = matches!(&attr.path[..], [name] if helpers.contains(name));
             !is_helper && self.attribute_macro(attr).is_some()
         });
         at.map(|at| (at, helpers))
+    }
+
+    /// Adds the names of the attributes that belong to the macros of `derive`.
+    fn add_helpers(&self, derive: &Attr, helpers: &mut Vec<String>) {
+        for (_, _, found) in self.derived(derive).unwrap_or_default() {
+            match found {
+                Some(MacroRef::Proc(mac)) => helpers.extend_from_slice(&mac.helpers),
+                Some(MacroRef::Std("Default", _)) => helpers.push("default".into()),
+                Some(MacroRef::Std("CoercePointee", _)) => helpers.push("pointee".into()),
+                _ => {}
+            }
+        }
+    }
+
+    /// The names of the attributes that belong to derives in an item with `attrs`.
+    pub(super) fn helpers_of(&self, attrs: &[Attr]) -> Rc<[String]> {
+        let mut derives = attrs.iter().filter(|a| self.is_derive(a)).peekable();
+        if derives.peek().is_none() {
+            return Rc::clone(&self.place.helpers);
+        }
+        let mut helpers = self.place.helpers.to_vec();
+        derives.for_each(|derive| self.add_helpers(derive, &mut helpers));
+        helpers.into()
     }
 
     /// The paths that a `derive` names, with the macros that they mean.
@@ -350,20 +363,19 @@ impl<'a> Parser<'a> {
     }
 
     /// Applies the first of `attrs`, which start at the token `first`, that invokes a macro
-    /// to the item after them. The parser over what it makes takes the place of the item,
-    /// with the items of the derives before it after that.
+    /// to the item after them.
     pub(super) fn expand_attribute_macro(
         &mut self,
         attrs: &[Attr],
         first: Mark,
-    ) -> Result<Option<(Parser<'a>, Vec<Token>)>, RustError> {
+    ) -> Result<Option<Replaced<'a>>, RustError> {
         if !attrs.iter().any(|a| self.attribute_macro(a).is_some()) {
             return Ok(None);
         }
         let start = self.cursor.mark();
         let mut active = Vec::new();
         self.active_attributes(&self.cursor.since(first), &mut active)?;
-        let Some((at, helpers)) = self.first_attribute_macro(&active) else {
+        let Some((mut at, helpers)) = self.first_attribute_macro(&active) else {
             return Ok(None);
         };
         self.skip_item()?;
@@ -372,17 +384,21 @@ impl<'a> Parser<'a> {
             let attrs = attrs.iter().flat_map(|(_, tokens)| tokens);
             attrs.chain(body).cloned().collect::<Vec<_>>()
         };
-        // A derive before the attribute sees the item as it is written.
-        let (mut derived, mut derives) = (Vec::new(), 0);
-        for i in 0..at {
-            if self.is_derive(&active[i].0) {
-                derives += 1;
-                let Derives { macros, rest } = self.split_derive(&active[i].1)?;
-                let input = self.derive_input(&item(&active), derives)?;
-                for (mac, site) in macros {
-                    derived.append(&mut self.expand_macro(&mac, Input::Derive(&input), site)?);
-                }
-                active[i].1 = rest;
+        // A derive before the attribute sees the item as it is written, and is gone after that.
+        let (mut derived, mut derives, mut allowed) = (Vec::new(), Vec::new(), Vec::new());
+        while let Some(i) = active[..at].iter().position(|(a, _)| self.is_derive(a)) {
+            let Derives { macros, rest } = self.split_derive(&active[i].1)?;
+            let input = self.derive_input(&item(&active), 1)?;
+            for (mac, site) in macros {
+                derived.append(&mut self.expand_macro(&mac, Input::Derive(&input), site)?);
+                allowed.extend_from_slice(mac.allowed());
+            }
+            let (derive, _) = active.remove(i);
+            at -= 1;
+            if let Some(mut tokens) = rest {
+                let others = active.iter().filter(|(a, _)| !self.is_derive(a));
+                tokens.extend(others.flat_map(|(_, tokens)| tokens).chain(body).cloned());
+                derives.push(self.parse_derives(tokens, &derive)?);
             }
         }
         let (attr, tokens) = active.remove(at);
@@ -398,9 +414,37 @@ impl<'a> Parser<'a> {
             context: tokens[2].context,
         };
         let made = self.expand_macro(&mac, Input::Attr(args, &item(&active)), site)?;
-        let mut made = self.scanned_items(made);
+        let mut made = self.scanned_items(made, mac.allowed());
         made.place.helpers = helpers.into();
-        Ok(Some((made, derived)))
+        let derived = self.scanned_items(derived, &allowed);
+        Ok(Some(Replaced {
+            made,
+            derived,
+            derives,
+        }))
+    }
+
+    /// The derives of the library in the attribute `derive` of the item with these tokens.
+    fn parse_derives(&self, item: Vec<Token>, derive: &Attr) -> Result<Item, RustError> {
+        let mut sub = self.sub_parser(item);
+        sub.place.has_open_attrs = true;
+        let attrs = sub.parse_outer_attrs()?;
+        let (start, vis) = (sub.cur().span, sub.parse_vis()?);
+        let Some(Item {
+            kind: ItemKind::Adt(decl),
+            attrs,
+            span,
+            ..
+        }) = sub.parse_item_after_vis(attrs, vis, start)?
+        else {
+            let message = "`derive` may only be applied to `struct`s, `enum`s and `union`s";
+            return Err(RustError::new(Phase::Parse, derive.span, message));
+        };
+        let mut item = Item::new(ItemKind::Derives(decl), span);
+        item.attrs = attrs;
+        let end = sub.cursor.mark();
+        sub.expand_derives(&mut item, (end, end))?;
+        Ok(item)
     }
 
     /// Expands the derives of `item`, whose attributes are the tokens from `first` to `start`.
@@ -426,7 +470,7 @@ impl<'a> Parser<'a> {
                 match found {
                     Some(MacroRef::Proc(_) | MacroRef::Rules(_)) => has_macros = true,
                     Some(MacroRef::Std(name, _)) => kept.push(name),
-                    None => {
+                    Some(MacroRef::Builtin(_)) | None => {
                         let what = format!("derive macro `{}`", names::path(&path));
                         return Err(unknown_macro(&what, span));
                     }
@@ -438,6 +482,7 @@ impl<'a> Parser<'a> {
             return Ok(Vec::new());
         }
         let (mut active, mut derived, mut derives) = (Vec::new(), Vec::new(), 0);
+        let mut allowed = Vec::new();
         self.active_attributes(&self.cursor.between(first, start), &mut active)?;
         for (attr, tokens) in &active {
             if !self.is_derive(attr) {
@@ -447,15 +492,16 @@ impl<'a> Parser<'a> {
             for (mac, site) in self.split_derive(tokens)?.macros {
                 let input = self.derive_input(&self.cursor.since(first), derives)?;
                 derived.append(&mut self.expand_macro(&mac, Input::Derive(&input), site)?);
+                allowed.extend_from_slice(mac.allowed());
             }
         }
-        let sub = self.scanned_items(derived);
+        let sub = self.scanned_items(derived, &allowed);
         self.parse_expanded_items(sub)
     }
 
     /// The parser over items that a macro made during the parse, after their scan.
-    pub(super) fn scanned_items(&self, tokens: Vec<Token>) -> Parser<'a> {
-        let sub = self.expansion(tokens);
+    pub(super) fn scanned_items(&self, tokens: Vec<Token>, allowed: &[String]) -> Parser<'a> {
+        let sub = self.expansion(tokens, allowed);
         scan(self.env, sub.stream, sub.cursor.all(), sub.place.clone());
         sub
     }
@@ -481,7 +527,9 @@ impl<'a> Parser<'a> {
                 }
             }
         }
+        let has_rest = rest.len() > head.len();
         rest.extend_from_slice(tail);
+        let rest = has_rest.then_some(rest);
         Ok(Derives { macros, rest })
     }
 
@@ -659,6 +707,11 @@ impl<'a> Parser<'a> {
         let file = self.env.read_included(&self.place.dirs, &path, span);
         file.map_err(first)
     }
+}
+
+/// Whether the name of the attribute is one of the language, which no macro can have.
+fn is_builtin(attr: &Attr) -> bool {
+    matches!(&attr.path[..], [name] if builtin_attrs::find(name).is_some())
 }
 
 fn first(mut errors: Vec<RustError>) -> RustError {

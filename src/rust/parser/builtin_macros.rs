@@ -66,8 +66,10 @@ impl Parser<'_> {
 
     /// Whether the predicate that `sub` is at holds, for the macro `name`.
     fn predicate(&self, sub: &mut Parser<'_>, name: &str) -> Result<bool, RustError> {
-        let span = sub.cur().span;
-        self.env.cfg.holds(&sub.parse_meta_item()?).map_err(|why| {
+        let (span, context) = (sub.cur().span, sub.cur().context);
+        let predicate = sub.parse_meta_item()?;
+        self.gate_predicate(&predicate, context)?;
+        self.env.cfg.holds(&predicate).map_err(|why| {
             let message = format!("malformed `{name}` macro input: {why}");
             RustError::new(Phase::Macro, span, message)
         })
@@ -107,6 +109,9 @@ impl Parser<'_> {
             "compile_error" => return error(self.string_argument(name, args, span)?),
             "env" | "option_env" => {
                 let texts = self.string_arguments(name, args, span)?;
+                if name == "option_env" && texts.len() > 1 {
+                    return error("option_env! takes 1 argument".into());
+                }
                 let value = self.env.host.and_then(|host| host.env(&texts[0]));
                 match (name, value) {
                     ("option_env", value) => return Ok(option_literal(value, span)),
@@ -121,7 +126,7 @@ impl Parser<'_> {
             }
             "include" => {
                 let file = self.included_file(args, span)?;
-                let mut sub = self.expansion(file.tokens);
+                let mut sub = self.expansion(file.tokens, &[]);
                 sub.place.dirs = file.dirs;
                 sub.parse_expr()?.kind
             }

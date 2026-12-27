@@ -1124,12 +1124,14 @@ impl<'a> Drops<'a> {
     }
 
     /// The value in the place, which is marked if that ends the use of its memory. That matters
-    /// for values that functions can get by address.
+    /// for values that functions can get by address. A reborrow reads a mutable reference that
+    /// stays in use.
     fn used_up(&mut self, place: HirExpr) -> HirExpr {
         let (ty, span) = (place.ty, place.span);
         let types = &self.sema.types;
         let is_large = types.holds_state(ty) || types.is_aggregate(ty) && types.size_of(ty) > 8;
-        match is_large && !is_packed(types, &place) && !self.sema.is_copy(ty) {
+        let is_ref = matches!(types.get(ty), TypeKind::Ref { .. });
+        match is_large && !is_ref && !is_packed(types, &place) && !self.sema.is_copy(ty) {
             true => hir(HirExprKind::Move(Box::new(place)), ty, span),
             false => place,
         }

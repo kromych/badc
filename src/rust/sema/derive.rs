@@ -16,8 +16,10 @@ use crate::rust::ast::*;
 use crate::rust::call_kind::CallKind;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::expansions::ExpansionId;
+use crate::rust::hygiene::Context;
 use crate::rust::names;
 use crate::rust::span::Span;
+use crate::rust::target_features::TargetFeatures;
 
 #[derive(Debug, Clone)]
 pub(crate) struct PendingDerive {
@@ -309,7 +311,7 @@ fn binder_around(ty: &TypeExpr, generics: &GenericParams) -> Binder {
             TypePart::Lifetime(l) => named.push(l.clone()),
             TypePart::Type(t) => match &t.kind {
                 TypeExprKind::FnPtr(p) => declared.extend(p.binder.iter().cloned()),
-                TypeExprKind::Dyn(list) | TypeExprKind::Impl(list) => {
+                TypeExprKind::Dyn { bounds: list, .. } | TypeExprKind::Impl(list) => {
                     declared.extend(list.iter().flat_map(|b| b.binder()).cloned());
                 }
                 _ => {}
@@ -1183,6 +1185,7 @@ impl Sema {
                 span: D,
                 unstable: None,
                 unstable_in_constants: None,
+                features: TargetFeatures::default(),
             };
             let inline = Attr {
                 path: vec![String::from("inline")],
@@ -1190,13 +1193,13 @@ impl Sema {
                 is_unsafe: false,
                 span: D,
                 at: D,
+                context: Context::default(),
             };
             Item {
                 blocks: ThinVec::new(),
-                attrs: if name == "Clone" && by_copy {
-                    vec![inline]
-                } else {
-                    Vec::new()
+                attrs: match name == "Clone" && by_copy {
+                    true => vec![inline].into(),
+                    false => ThinVec::new(),
                 },
                 vis: Vis::PRIVATE,
                 is_default: false,

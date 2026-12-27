@@ -2,12 +2,15 @@
 //! `attributes.input` and `attributes.meta`).
 
 use alloc::borrow::Cow;
+use alloc::collections::BTreeSet;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::ast::SpannedName;
+use super::builtin_attrs;
 use super::cursor::Cursor;
+use super::hygiene::Context;
 use super::span::Span;
 use super::token::{Delim, FragGroup, Kw, Token, TokenKind};
 
@@ -20,6 +23,8 @@ pub struct Attr {
     pub span: Span,
     /// The place of what is in the brackets.
     pub at: Span,
+    /// That of the first name.
+    pub context: Context,
 }
 
 /// What follows the path.
@@ -39,8 +44,10 @@ pub enum MetaValue {
     Str(String),
     Int(u128),
     Bool(bool),
-    /// Another expression.
+    /// Another literal, or a macro in the place of a documentation.
     Other,
+    /// Another expression, which no attribute can have.
+    Expr,
 }
 
 /// An element of a list in parentheses.
@@ -61,8 +68,10 @@ pub struct Meta {
 impl Attr {
     /// Whether applying it can lead to undefined behavior (Reference, `attributes.safety`).
     pub fn needs_unsafe(&self) -> bool {
-        const NAMES: [&str; 4] = ["export_name", "link_section", "naked", "no_mangle"];
-        matches!(&self.path[..], [name] if NAMES.contains(&&**name))
+        match &self.path[..] {
+            [name] => builtin_attrs::find(name).is_some_and(|b| b.needs_unsafe),
+            _ => false,
+        }
     }
 }
 
@@ -228,11 +237,17 @@ fn value(cursor: &mut Cursor<'_>) -> Result<MetaValue, Span> {
         }
         found = Some(match (&found, literal(cursor.cur())) {
             (None, Some(value)) => value,
-            _ => MetaValue::Other,
+            _ => MetaValue::Expr,
         });
         cursor.skip_tree();
     }
     found.ok_or(cursor.cur().span)
+}
+
+/// The unstable features that the attributes of a crate turn on.
+pub fn features_of(attrs: &[Attr]) -> BTreeSet<String> {
+    let attrs = attrs.iter().filter(|a| a.path == ["feature"]);
+    attrs.flat_map(|a| a.args.words()).collect()
 }
 
 /// The feature in the attribute `name`, as in `#[unstable(feature = "name")]`.

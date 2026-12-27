@@ -736,14 +736,14 @@ mod p9 { struct F; impl F { #[cfg(false)] fn m(&self) -> u8 { 1 } #[cfg(true)] f
 mod p10 { fn m() { #![cfg(false)] println!("no"); } fn m() { println!("yes"); } }
 mod p11 { trait T { #![cfg(false)] fn f(); } trait T {} }
 mod p12 { struct F; impl F { #![cfg_attr(all(), cfg(false))] fn m(&self) -> u8 { 1 } } impl F { fn m(&self) -> u8 { 2 } } fn m() { println!("{}", F.m()); } }
-mod p13 { fn m() { let (a, b); ((a, .., b), .., (..)) = ((4, 5), ()); println!("{a} {b}"); } }
-mod p14 { fn m() { let a; (a, (..)) = (1, (2, 3)); println!("{a}"); (..) = (1, 2); } }
-mod p15 { fn m() { let a; (a, ((..))) = (1, (2, 3)); println!("{a}"); } }
-mod p16 { fn m() { { #![cfg(false)] println!("no"); } println!("yes"); } }
-mod p17 { fn m() { let x = 1; { #![allow(unused)] let y = 2; } println!("{x}"); } }
-mod p18 { fn m() { loop { #![allow(unused)] let y = 2; break; } while false { #![allow(unused)] } for _ in 0..0 { #![allow(unused)] } } }
-mod p19 { fn m() { loop { #![cfg(false)] break; } } }
-mod p20 { fn m() { if true { #![allow(unused)] println!("a"); } } }
+mod p13 { struct F; #[inline] impl F { #![allow(unused)] fn m(&self) -> u8 { 1 } } fn m() { println!("{}", F.m()); } }
+mod p14 { fn m() { let (a, b); ((a, .., b), .., (..)) = ((4, 5), ()); println!("{a} {b}"); } }
+mod p15 { fn m() { let a; (a, (..)) = (1, (2, 3)); println!("{a}"); (..) = (1, 2); } }
+mod p16 { fn m() { let a; (a, ((..))) = (1, (2, 3)); println!("{a}"); } }
+mod p17 { fn m() { { #![cfg(false)] println!("no"); } println!("yes"); } }
+mod p18 { fn m() { let x = 1; { #![allow(unused)] let y = 2; } println!("{x}"); } }
+mod p19 { fn m() { loop { #![allow(unused)] let y = 2; break; } while false { #![allow(unused)] } for _ in 0..0 { #![allow(unused)] } } }
+mod p20 { fn m() { loop { #![cfg(false)] break; } } }
 mod p21 { fn f() -> u8 { { #![allow(unused)] 3 } } fn m() { println!("{}", f()); } }
 mod p22 { fn m() { match 1 { #![allow(unused)] _ => {} } } }
 mod p23 { fn m() { unsafe { #![allow(unused)] } } }
@@ -767,38 +767,44 @@ mod p40 { struct S0(usize); impl S0 { fn foo() -> S0 { fn bar() -> S0 { Self(0) 
 mod p41 { struct S0(usize); impl S0 { fn foo() -> S0 { const C: S0 = Self(3); C } } fn m() { println!("{}", S0::foo().0); } }
 fn main() {}
 -- errors
-21:30 an inner attribute is not permitted in this context
+14:* the `inline` attribute cannot be used on inherent impl blocks
 == attributes inside of blocks, fragments of statements, and targets with any elements, part 2
+#![allow(warnings)]
+mod p1 { fn m() { if true { #![allow(unused)] println!("a"); } } }
+fn main() {}
+-- errors
+2:29 an inner attribute is not permitted in this context
+== attributes inside of blocks, fragments of statements, and targets with any elements, part 3
 #![allow(warnings)]
 mod p1 { trait T { fn f() { #![cfg(false)] nonsense here } fn g() -> u8 { 1 } } struct S; impl T for S {} fn m() { println!("{}", S::g()); } }
 fn main() {}
 -- errors
 2:53 *
-== attributes inside of blocks, fragments of statements, and targets with any elements, part 3
+== attributes inside of blocks, fragments of statements, and targets with any elements, part 4
 #![allow(warnings)]
 mod p1 { impl Nope { #![cfg(false)] nonsense ( here ) } }
 fn main() {}
 -- errors
 2:37 *
-== attributes inside of blocks, fragments of statements, and targets with any elements, part 4
+== attributes inside of blocks, fragments of statements, and targets with any elements, part 5
 #![allow(warnings)]
 mod p1 { struct S { #![allow(unused)] a: u8 } }
 fn main() {}
 -- errors
 2:21 *
-== attributes inside of blocks, fragments of statements, and targets with any elements, part 5
+== attributes inside of blocks, fragments of statements, and targets with any elements, part 6
 #![allow(warnings)]
 mod p1 { enum E { #![allow(unused)] A } }
 fn main() {}
 -- errors
 2:19 *
-== attributes inside of blocks, fragments of statements, and targets with any elements, part 6
+== attributes inside of blocks, fragments of statements, and targets with any elements, part 7
 #![allow(warnings)]
 mod p1 { macro_rules! m { ($e:item) => { m!(x: $e); }; (x: $e:item) => { { $e } } } fn m() { m!(const A: u8 = 3;); m!(static S: u8 = 1;); } }
 fn main() {}
 -- errors
 2:* *
-== attributes inside of blocks, fragments of statements, and targets with any elements, part 7
+== attributes inside of blocks, fragments of statements, and targets with any elements, part 8
 #![allow(warnings)]
 mod p1 { fn m() { let a; [a, (..)] = [1, 2]; println!("{a}"); } }
 mod p2 { fn m() { let r = (..); println!("{r:?}"); let (..) = 5; } }
@@ -1635,3 +1641,328 @@ fn main() {}
 66:101 cannot assign twice to immutable variable `x`
 67:71 mismatched types
 76:277 `a` does not live long enough
+== attributes, their places, and unstable syntax
+#![allow(warnings)]
+mod p1 {  #[inline] fn f() {} #[inline(always)] fn g() {} #[inline(never)] fn h() {} }
+mod p2 { trait T { #[inline] fn f(); #[inline] fn g() {} } }
+mod p3 { struct S { #[inline] x: u8 } }
+mod p4 { enum E { #[inline] A } }
+mod p5 {  #[cold] struct S; }
+mod p6 {  #[must_use = "a"] struct S; #[must_use] trait T {} #[must_use] mod m {} }
+mod p7 {  #[deprecated(since = "a", note = "b")] fn f() {} #[deprecated = "x"] fn g() {} }
+mod p8 { fn f(#[allow(unused)] #[cfg(true)] x: u8, #[cfg(false)] y: u8) {} }
+mod p9 { fn m() { match 1 { #[inline] _ => {} } } }
+mod p10 {  #[cfg(false)] #[unknown_attr] fn f() {} }
+mod p11 {  #[rustfmt::skip] fn f() {} #[clippy::foo = "a"] fn g() {} #[miri::x] fn h() {} #[rust_analyzer::x] fn i() {} #[diagnostic::x] fn j() {} }
+mod p12 {  #[derive(Default)] enum E { #[default] A, B } }
+mod p13 {  #[track_caller] #[track_caller] fn f() {} }
+mod p14 {  #[used] static A: u8 = 1; }
+mod p15 {  #[doc = "a"] #[doc(hidden)] #[doc(alias = "x")] fn f() {} }
+mod p16 {  #[macro_export] fn f() {} }
+mod p17 {  #[automatically_derived] impl Clone for S { fn clone(&self) -> S { S } } struct S; #[automatically_derived] struct T; }
+mod p18 {  #[should_panic(expected = "a")] #[test] fn f() {} #[should_panic(foo)] #[test] fn g() {} }
+mod p19 {  #[ignore = "a"] #[test] fn f() {} #[ignore(x)] #[test] fn g() {} }
+mod p20 { use derive as my; #[my(Clone)] struct S; fn m() { let _ = S.clone(); } }
+mod p21 {  #![no_implicit_prelude] #[inline] fn f() {} #[derive(Clone)] struct S; }
+mod p22 {  #[allow(unused, clippy::all, reason = "x")] fn f() {} }
+mod p23 {  #[unsafe(no_mangle)] const X: u8 = 1; }
+mod p24 { fn m() { let _ = [#[allow(unused)] 1, #[cfg(false)] 2]; } }
+mod p25 { fn f(a: u8) {} fn m() { f(#[allow(unused)] 1); let _ = (#[allow(unused)] 1, 2); } }
+mod p26 { fn m() { let x = { #[allow(unused)] 1 }; } }
+mod p27 { macro_rules! m { ({ $e:expr }) => { { $e } } } fn m() { let _ = m!({ #[allow(unused)] 1 }); } }
+mod p28 { macro_rules! m { ({ $e:expr }) => { $e } } fn m() { m!({ #[allow(unused)] 1 }); let _ = [m!({ #[allow(unused)] 1 })]; } }
+mod p29 { macro_rules! m { ({ $e:expr }) => { [$e, $e] } } fn m() { let _ = m!({ #[allow(unused)] 1 }); } }
+mod p30 { struct S { a: u8 } fn m() { let s = S { #[allow(unused)] a: 1 }; let S { #[allow(unused)] a } = s; match a { #[allow(unused)] 1 => {} _ => {} } } }
+mod p31 { thread_local! { static A: u8 = 1; static B: u8 = const { 2 }; } fn m() { A.with(|a| *a); B.with(|b| *b); } }
+mod p32 { fn m() { let a = 1; #[allow(unused)] (a + 1); #[allow(unused)] a.max(1); #[allow(unused)] -a; #[allow(unused)] &a; } }
+mod p33 { fn m() { let a = [1]; #[allow(unused)] a[0]; #[allow(unused)] a.iter().map(|x| x + 1).count(); } }
+mod p34 { fn m() { let mut a = 1; #[allow(unused)] { a = 2; } #[cfg(false)] { a = 3; } #[allow(unused)] if true { a = 4; } #[allow(unused)] match a { _ => {} } } }
+mod p35 { macro_rules! m { ($e:expr) => { #[allow(unused)] $e; } } fn m() { m!(1 + 1); } }
+mod p36 {  #[cfg(target_has_atomic = "8")] fn f() {} }
+mod p37 { fn m() { match 1 { 1 | 2 if let Some(_) = Some(1) => {} _ => {} } } }
+mod p38 { fn m() { let x: ! = loop {}; } }
+mod p39 { fn f() -> ! { loop {} } }
+mod p40 {  #[cfg(false)] auto trait A {} }
+fn main() {}
+-- errors
+5:* the `inline` attribute cannot be used on enum variants
+== attributes, their places, and unstable syntax, part 2
+#![allow(warnings)]
+mod p1 {  #[inline] mod m {} }
+fn main() {}
+-- errors
+2:* the `inline` attribute cannot be used on modules
+== attributes, their places, and unstable syntax, part 3
+#![allow(warnings)]
+mod p1 {  #[cold = "a"] fn f() {} }
+fn main() {}
+-- errors
+2:* malformed `cold` attribute input
+== attributes, their places, and unstable syntax, part 4
+#![allow(warnings)]
+mod p1 {  #[cold()] fn f() {} }
+fn main() {}
+-- errors
+2:* malformed `cold` attribute input
+== attributes, their places, and unstable syntax, part 5
+#![allow(warnings)]
+mod p1 {  #[non_exhaustive] fn f() {} }
+fn main() {}
+-- errors
+2:* the `non_exhaustive` attribute cannot be used on functions
+== attributes, their places, and unstable syntax, part 6
+#![allow(warnings)]
+mod p1 {  #[non_exhaustive] union U { a: u8 } }
+fn main() {}
+-- errors
+2:* the `non_exhaustive` attribute cannot be used on unions
+== attributes, their places, and unstable syntax, part 7
+#![allow(warnings)]
+mod p1 {  #[non_exhaustive(x)] struct S; }
+fn main() {}
+-- errors
+2:* malformed `non_exhaustive` attribute input
+== attributes, their places, and unstable syntax, part 8
+#![allow(warnings)]
+mod p1 {  #[must_use(x)] fn f() -> u8 { 1 } }
+fn main() {}
+-- errors
+2:* malformed `must_use` attribute input
+== attributes, their places, and unstable syntax, part 9
+#![allow(warnings)]
+mod p1 {  #[must_use = 1] fn f() -> u8 { 1 } }
+fn main() {}
+-- errors
+2:* malformed `must_use` attribute input
+== attributes, their places, and unstable syntax, part 10
+#![allow(warnings)]
+mod p1 {  #[deprecated] #[deprecated] fn f() {} }
+fn main() {}
+-- errors
+2:25 multiple `deprecated` attributes
+== attributes, their places, and unstable syntax, part 11
+#![allow(warnings)]
+mod p1 {  #[deprecated(since)] fn f() {} }
+fn main() {}
+-- errors
+2:* malformed `deprecated` attribute input
+== attributes, their places, and unstable syntax, part 12
+#![allow(warnings)]
+mod p1 {  #[deprecated(foo = "a")] fn f() {} }
+fn main() {}
+-- errors
+2:* malformed `deprecated` attribute input
+== attributes, their places, and unstable syntax, part 13
+#![allow(warnings)]
+mod p1 {  #[deprecated(since = "a", since = "b")] fn f() {} }
+fn main() {}
+-- errors
+2:* malformed `deprecated` attribute input
+== syntax of statements, patterns, and types
+#![allow(warnings)]
+mod p1 { async unsafe fn f() {} }
+mod p2 { unsafe extern "C" { fn m(); } }
+mod p3 { fn f(x: &u8) { match x { &(0..) => {} _ => {} } } }
+mod p4 { fn m() { let true = (true && false) else { return }; } }
+mod p5 { macro_rules! m { () => {}; () => {}; } }
+mod p6 { fn f((0 | _): u8) {} }
+mod p7 { macro_rules! m { ($b:block) => { if true $b else $b } } fn m() { m!({}); } }
+mod p8 { macro_rules! m { ($b:block) => { loop $b } } fn m() { m!({ break }); } }
+mod p9 { macro_rules! m { ($b:block) => { const $b } } fn m() { m!({}); } }
+mod p10 { macro_rules! m { ($b:block) => { async $b } } fn m() { let _ = m!({}); } }
+mod p11 { fn m() { let _ = "\u{_1}"; } }
+mod p12 { fn m() { let _ = "\u{1_1}"; } }
+mod p13 { fn m() { assert_eq! { 1, 1 } assert_eq!(2, 2) } }
+mod p14 { fn f(x: &dyn for<'a> Fn(&'a u8)) {} }
+mod p15 { fn m() { let x @ _ = 1; } }
+mod p16 { fn m() { match 1u8 { 256 => {} _ => {} } } }
+mod p17 { fn m() { let x: u8 = 256; } }
+mod p18 { type A<T> where T: Copy = Vec<T>; }
+mod p19 { fn f(x: Box<(dyn Fn() + Send)>, y: Box<dyn (Fn()) + Send>) {} }
+mod p20 { struct S(u8); fn m() { let S { 0: x } = S(1); let _ = S { 0: x }; } }
+mod p21 { fn m() { let a = !!1; let b = --a; let c = - -a; } }
+mod p22 { macro_rules! b { () => { { } } } fn m() { b!{} b!{} } }
+mod p23 { macro_rules! b { () => { { } } } fn m() { match 1 { 0 => b!(), 1 => {} _ => {} } } }
+mod p24 { macro_rules! b { () => { { } } } fn m() { match 1 { 0 => { b!() } 1 => {} _ => {} } } }
+mod p25 { macro_rules! b { () => { { } } } fn m() { match 1 { 0 => {} _ => b!() } } }
+mod p26 { macro_rules! b { ($e:expr) => { $e $e } } fn m() { b!({}); } }
+mod p27 { macro_rules! b { ($e:expr) => { $e; $e } } fn m() { b!({}); } }
+mod p28 { macro_rules! b { ($e:block) => { $e $e } } fn m() { b!({}); } }
+mod p29 { macro_rules! b { ($e:expr) => { match 1 { 0 => $e _ => $e } } } fn m() { b!({}); } }
+mod p30 { macro_rules! b { ($e:block) => { match 1 { 0 => $e _ => $e } } } fn m() { b!({}); } }
+mod p31 { fn m() { unsafe {} unsafe {} const {} const {} } }
+mod p32 { fn m() { async {}; async {}; } }
+mod p33 { fn m() { 'a: {} 'b: loop { break } 'c: while false {} } }
+mod p34 { fn m() { loop { break } let x = 1; for _ in 0..1 {} match 1 { _ => {} } } }
+mod p35 { fn m() { println!{"a"} println!{"b"} } }
+mod p36 { fn m() { #[allow(unused)] {} #[allow(unused)] {} } }
+mod p37 { macro_rules! u { ($b:block) => { fn f() $b } } u!({}); }
+mod p38 { macro_rules! u { ($b:block) => { while false $b } } fn m() { u!({}); } }
+mod p39 { macro_rules! u { ($b:block) => { for _ in 0..1 $b } } fn m() { u!({}); } }
+mod p40 { macro_rules! u { ($b:block) => { 'a: loop $b } } fn m() { u!({ break }); } }
+mod p41 { macro_rules! u { ($b:block) => { async move $b } } fn m() { let _ = u!({}); } }
+mod p42 { macro_rules! u { ($b:block) => { let Some(_) = Some(1) else $b; } } fn m() { u!({ return }); } }
+mod p43 { macro_rules! u { ($b:block) => { if true $b else if false $b else $b } } fn m() { u!({}); } }
+mod p44 { macro_rules! u { ($b:block) => { match 1 { _ => $b } } } fn m() { u!({}); } }
+mod p45 { macro_rules! u { ($b:block) => { [0; const $b] } } fn m() { let _ = u!({ 1 }); } }
+mod p46 { struct A<const N: usize>; macro_rules! u { ($b:block) => { A<$b> } } fn m() { let _: u!({ 1 }) = A; } }
+mod p47 { use std::ops::Fn as F; fn f(x: Box<dyn F()>) {} }
+mod p48 { use std::ops::Fn as F; fn f(x: impl F(u8) -> u8) {} }
+mod p49 { trait T {} impl dyn T { fn f(&self) {} } }
+mod p50 { trait T { fn g(&self) {} } impl T for u8 {} fn m() { T::g(&1u8); } }
+mod p51 { trait T<X> { fn g(&self) {} } impl T<u8> for u8 {} fn m() { T::<u8>::g(&1u8); } }
+mod p52 { fn f(x: for<'a> fn(&'a u8)) {} }
+mod p53 { fn f(x: for<'a> unsafe extern "C" fn(&'a u8)) {} }
+mod p54 {  #[unsafe(no_mangle)] pub fn f<'a>(x: &'a u8) {} }
+mod p55 {  #[unsafe(no_mangle)] pub fn f<T>() {} }
+mod p56 {  #[unsafe(no_mangle)] pub fn f(x: impl Copy) {} }
+mod p57 {  #[unsafe(export_name = "x")] pub fn f<const N: usize>() {} }
+mod p58 { struct S<T>(T); impl<T> S<T> { #[unsafe(no_mangle)] pub fn f() {} } }
+mod p59 { struct S<'a>(&'a u8); impl<'a> S<'a> { #[unsafe(no_mangle)] pub fn f() {} } }
+mod p60 { trait T { fn f(); } struct S<A>(A); impl<A> T for S<A> { #[unsafe(no_mangle)] fn f() {} } }
+mod p61 { trait T { fn f(); } impl T for u8 { #[unsafe(export_name = "u8f")] fn f() {} } }
+mod p62 { fn f<T>() { #[unsafe(no_mangle)] fn g() {} } }
+mod p63 {  #[unsafe(no_mangle)] pub fn f<T>() where T: Copy {} }
+fn main() {}
+-- errors
+12:* invalid start of unicode escape: `_`
+== syntax of statements, patterns, and types, part 2
+#![allow(warnings)]
+mod p1 { unsafe async fn f() {} }
+fn main() {}
+-- errors
+2:* *
+== syntax of statements, patterns, and types, part 3
+#![allow(warnings)]
+mod p1 { unsafe const fn f() {} }
+fn main() {}
+-- errors
+2:* *
+== syntax of statements, patterns, and types, part 4
+#![allow(warnings)]
+mod p1 { extern "C" unsafe fn f() {} }
+fn main() {}
+-- errors
+2:* *
+== syntax of statements, patterns, and types, part 5
+#![allow(warnings)]
+mod p1 { pub macro_rules! m { () => {} } }
+fn main() {}
+-- errors
+2:10 can't qualify macro_rules invocation with `pub`
+== syntax of statements, patterns, and types, part 6
+#![allow(warnings)]
+mod p1 { fn m() { if true {} #[allow(unused)] else {} } }
+fn main() {}
+-- errors
+2:47 *
+== syntax of statements, patterns, and types, part 7
+#![allow(warnings)]
+mod p1 { fn m() { if true {} else #[allow(unused)] {} } }
+fn main() {}
+-- errors
+2:35 *
+== syntax of statements, patterns, and types, part 8
+#![allow(warnings)]
+mod p1 { fn m() { if true {} else #[allow(unused)] if false {} } }
+fn main() {}
+-- errors
+2:35 *
+== syntax of statements, patterns, and types, part 9
+#![allow(warnings)]
+mod p1 { fn f(x: &u8) { match x { &0.. => {} _ => {} } } }
+fn main() {}
+-- errors
+2:36 the range pattern here has ambiguous interpretation
+== syntax of statements, patterns, and types, part 10
+#![allow(warnings)]
+mod p1 { fn f(x: &u8) { match x { &0..=9 => {} _ => {} } } }
+fn main() {}
+-- errors
+2:36 the range pattern here has ambiguous interpretation
+== syntax of statements, patterns, and types, part 11
+#![allow(warnings)]
+mod p1 { fn f(x: &u8) { match x { &..=9 => {} _ => {} } } }
+fn main() {}
+-- errors
+2:36 the range pattern here has ambiguous interpretation
+== syntax of statements, patterns, and types, part 12
+#![allow(warnings)]
+mod p1 { fn m() { let true = true && false else { return }; } }
+fn main() {}
+-- errors
+2:30 a `&&` expression cannot be directly assigned in `let...else`
+== syntax of statements, patterns, and types, part 13
+#![allow(warnings)]
+mod p1 { struct S { a: u8 } fn m() { let S { a: 1 } = S { a: 1 } else { return }; } }
+fn main() {}
+-- errors
+2:64 right curly brace `}` before `else` in a `let...else` statement not allowed
+== attributes in lists
+#![allow(warnings)]
+mod p1 { fn m() { let f = |#[allow(unused)] x: u8| x; f(1); } }
+mod p2 { fn m() { let f = |#[cfg(any())] x: u8| 1; f(); } }
+mod p3 { fn m() { let f = |#[cfg(any())] x: u8, y: u8| y; f(1); } }
+mod p4 { fn m() { let f = |#[cfg(all())] x: u8, #[cfg(any())] x: u16| x; f(1u8); } }
+mod p5 { fn m() { let f = |#[cfg(any())] nonsense!(): u8| 1; f(); } }
+mod p6 { struct S { #[cfg(any())] a: Nope, b: u8 } fn m() { let s = S { #[cfg(any())] a: 1, b: 2 }; let S { #[cfg(any())] a, b } = s; } }
+mod p7 { struct S(#[cfg(any())] Nope, u8); fn m() { let S(x) = S(1); } }
+mod p8 { enum E { #[cfg(any())] A(Nope), B } fn m() { match E::B { #[cfg(any())] E::A(_) => {} E::B => {} } } }
+mod p9 { fn f<#[cfg(any())] T, U>(x: U) {} fn m() { f::<u8>(1); } }
+mod p10 { fn f<#[cfg(any())] 'a, U>(x: U) {} fn m() { f::<u8>(1); } }
+mod p11 { struct S<#[cfg(any())] T, U>(U); fn m() { let _: S<u8> = S(1); } }
+mod p12 { impl<#[cfg(any())] T, U> Tr for (U,) {} trait Tr {} }
+mod p13 { fn f(x: fn(#[cfg(any())] Nope, u8)) { x(1) } }
+mod p14 { unsafe extern "C" { fn f(#[cfg(any())] x: Nope, y: u8); } fn m() { unsafe { f(1) } } }
+mod p15 { trait T { fn f(#[cfg(any())] &self, x: u8); } impl T for u8 { fn f(x: u8) {} } fn m() { <u8 as T>::f(1); } }
+mod p16 { fn m() { let x = [#[cfg(any())] nope!(), 1, #[cfg(all())] 2]; let _: [u8; 2] = x; } }
+mod p17 { fn f(x: u8) {} fn m() { f(#[cfg(any())] nope, 1); } }
+mod p18 { fn m() { let x = (#[cfg(any())] nope, 1); let _: (u8,) = x; } }
+mod p19 { fn m() { let x = (1, #[cfg(any())] nope); let _: (u8,) = x; } }
+mod p20 { struct S(u8); fn m() { S(#[cfg(any())] nope, 1); } }
+mod p21 { fn m() { "a".replace(#[cfg(any())] nope, "a", "b"); } }
+mod p22 { fn m() { let x = 1 + #[cfg(any())] 2; } }
+mod p23 { fn m() { #[cfg(any())] { nope } #[cfg(all())] { 1 } ; } }
+mod p24 { fn f() -> u8 { #[cfg(any())] { nope } #[cfg(all())] { 1 } } }
+mod p25 { fn m() { #[cfg(any())] let x = nope; #[cfg(all())] let x = 1; x; } }
+mod p26 { fn m() { #[cfg(any())] nope!(); #[cfg(any())] nope! {} } }
+mod p27 { macro_rules! m { (#[$a:meta] $e:expr) => { #[$a] $e; } } fn m() { m!(#[cfg(any())] nope); } }
+mod p28 { fn f(#[cfg(any())] x: u8, #[cfg(all())] y: u8,) {} fn m() { f(1) } }
+mod p29 { fn m() { match 1 { #[cfg(any())] nope!() => {} #[cfg(any())] X if nope => nope, _ => {} } } }
+mod p30 { const A: &[u8] = &[#[cfg(any())] nope, 1]; const _: () = assert!(A.len() == 1); }
+mod p31 { fn m() { vec![#[cfg(any())] nope, 1]; } }
+mod p32 {  #[cfg_attr(all(), cfg(any()))] fn f() { nope } }
+mod p33 { struct S { #[cfg_attr(all(), cfg(any()))] a: Nope } fn m() { S {}; } }
+fn main() {}
+-- errors
+23:32 attributes on expressions are experimental
+== attributes in lists, part 2
+#![allow(warnings)]
+mod p1 { fn m() { if #[cfg(any())] true {} } }
+fn main() {}
+-- errors
+2:22 attributes on expressions are experimental
+== attributes in lists, part 3
+#![allow(warnings)]
+mod p1 { fn m() { let x: u8 = #[cfg(any())] 1; } }
+fn main() {}
+-- errors
+2:31 attributes on expressions are experimental
+== attributes in lists, part 4
+#![allow(warnings)]
+mod p1 { fn f() where #[cfg(any())] u8: Copy {} }
+fn main() {}
+-- errors
+2:23 *
+== attributes in lists, part 5
+#![allow(warnings)]
+mod p1 { fn f(self: #[cfg(any())] u8) {} }
+fn main() {}
+-- errors
+2:21 *
+== attributes in lists, part 6
+#![allow(warnings)]
+mod p1 { fn m() { #[cfg(any())] use nope; #[cfg(any())] fn f() {} f() } }
+fn main() {}
+-- errors
+2:67 cannot find function `f` in this scope

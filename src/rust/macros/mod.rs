@@ -229,6 +229,8 @@ pub struct MacroDef {
     pub within: ExpansionId,
     /// Whether it has the attribute `macro_export`.
     pub is_exported: bool,
+    /// The unstable features that its expansions can use.
+    pub allowed: Rc<[String]>,
 }
 
 impl MacroDef {
@@ -339,10 +341,11 @@ type Bindings = BTreeMap<String, Binding>;
 
 /// Parse the body of `macro_rules! name { rule1; rule2; ... }` from the tokens
 /// *inside* the outer delimiters.
+/// Parses the rules of a macro at `span`, which `separator` keeps apart.
 pub fn parse_macro_rules_body(
     name: String,
     tokens: &[Token],
-    span: Span,
+    (span, separator): (Span, &TokenKind),
     edition: Edition,
 ) -> Result<MacroDef, RustError> {
     let mut rules = Vec::new();
@@ -414,16 +417,21 @@ pub fn parse_macro_rules_body(
         });
 
         if i < tokens.len() {
-            if tokens[i].kind == TokenKind::Semi || tokens[i].kind == TokenKind::Comma {
-                i += 1;
-            } else if t_delim != Delim::Brace {
-                return Err(RustError::new(
-                    Phase::Macro,
-                    tokens[i].span,
-                    "expected `;` between macro rules",
-                ));
+            if tokens[i].kind != *separator {
+                let (wanted, found) = (separator, &tokens[i].kind);
+                let message = format!(
+                    "expected `{}`, found `{}`",
+                    wanted.to_source_string(),
+                    found.to_source_string()
+                );
+                return Err(RustError::new(Phase::Macro, tokens[i].span, message));
             }
+            i += 1;
         }
+    }
+    if rules.is_empty() {
+        let message = "macros must contain at least one rule";
+        return Err(RustError::new(Phase::Macro, span, message));
     }
     Ok(MacroDef {
         id: MacroId::fresh(),
@@ -434,6 +442,7 @@ pub fn parse_macro_rules_body(
         span,
         within: ExpansionId::default(),
         is_exported: false,
+        allowed: Rc::new([]),
     })
 }
 
@@ -450,7 +459,8 @@ pub fn parse_macro_items(source: &Source) -> Result<BTreeMap<String, Rc<MacroDef
             return Err(RustError::new(Phase::Macro, open.span, msg));
         };
         let (rules, next) = slice_balanced(&tokens, at + 3, delim)?;
-        let mut def = parse_macro_rules_body(name, rules, open.span, source.edition)?;
+        let mut def =
+            parse_macro_rules_body(name, rules, (open.span, &TokenKind::Semi), source.edition)?;
         def.krate = CrateId::Other("core".into());
         defs.insert(def.name.clone(), Rc::new(def));
         at = next;
@@ -481,6 +491,7 @@ pub fn parse_decl_macro_single_arm(
         span,
         within: ExpansionId::default(),
         is_exported: false,
+        allowed: Rc::new([]),
     })
 }
 

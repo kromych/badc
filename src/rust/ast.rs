@@ -13,6 +13,7 @@ use super::expansions::ExpansionId;
 use super::limit::RecursionLimit;
 use super::names;
 use super::span::{Edition, Span};
+use super::target_features::TargetFeatures;
 use super::token::{FloatSuffix, IntSuffix};
 
 /// Heap-boxed vector stored as a single nullable pointer (8 bytes on 64-bit),
@@ -365,7 +366,7 @@ pub struct Decl {
 
 #[derive(Debug, Clone)]
 pub struct Item {
-    pub attrs: Vec<Attr>,
+    pub attrs: ThinVec<Attr>,
     pub vis: Vis,
     /// The `default` qualifier of a specializable impl or impl item.
     pub is_default: bool,
@@ -386,7 +387,7 @@ impl Item {
     /// An item without attributes, visible in its module.
     pub fn new(kind: ItemKind, span: Span) -> Self {
         Self {
-            attrs: Vec::new(),
+            attrs: ThinVec::new(),
             vis: Vis::PRIVATE,
             is_default: false,
             kind,
@@ -440,6 +441,8 @@ pub struct TypeAliasDecl {
     pub name: String,
     pub generics: GenericParams,
     pub where_clause: WhereClause,
+    /// The place of the where clause after the type, which only associated types can have.
+    pub late_where: Option<Span>,
     pub ty: TypeExpr,
 }
 
@@ -478,6 +481,9 @@ pub enum ItemKind {
     GlobalAsm(Box<NakedAsmExpr>),
     /// `type Name;` in an extern block
     ForeignType(Box<ForeignTypeDecl>),
+    /// The impls that the attribute `derive` of this item stands for. The type itself is what an
+    /// attribute macro after it has made of the same declaration.
+    Derives(Box<AdtDecl>),
 }
 
 #[derive(Debug, Clone)]
@@ -949,6 +955,7 @@ pub struct FnDecl {
     pub unstable: Option<alloc::rc::Rc<str>>,
     /// The same for its use in constants.
     pub unstable_in_constants: Option<alloc::rc::Rc<str>>,
+    pub features: TargetFeatures,
     pub span: Span,
 }
 
@@ -1248,16 +1255,34 @@ impl TypeExpr {
                 lifetime, inner, ..
             } => lifetime.iter().any(|l| f(TypePart::Lifetime(l))) || inner.any(f),
             TypeExprKind::FnPtr(p) => p.params.iter().chain(p.ret.as_deref()).any(|t| t.any(f)),
-            TypeExprKind::Impl(list) | TypeExprKind::Dyn(list) => list.iter().any(|b| b.any(f)),
+            TypeExprKind::Impl(list) | TypeExprKind::Dyn { bounds: list, .. } => {
+                list.iter().any(|b| b.any(f))
+            }
             TypeExprKind::Never | TypeExprKind::Infer => false,
         }
+    }
+
+    /// The place of an `impl Trait` type in it.
+    pub fn first_impl(&self) -> Option<Span> {
+        let mut found = None;
+        self.any(&mut |p| {
+            if let TypePart::Type(t) = p
+                && matches!(t.kind, TypeExprKind::Impl(_))
+            {
+                found = Some(t.span);
+            }
+            found.is_some()
+        });
+        found
     }
 
     /// Whether an object type in it has an `impl Trait` type inside.
     pub fn has_impl_in_object(&self) -> bool {
         let is_impl = |p: TypePart<'_>| matches!(p, TypePart::Type(t) if matches!(t.kind, TypeExprKind::Impl(_)));
         self.any(&mut |p| match p {
-            TypePart::Type(t) if matches!(t.kind, TypeExprKind::Dyn(_)) => t.any(&mut { is_impl }),
+            TypePart::Type(t) if matches!(t.kind, TypeExprKind::Dyn { .. }) => {
+                t.any(&mut { is_impl })
+            }
             _ => false,
         })
     }
@@ -1272,7 +1297,9 @@ impl TypeExpr {
             | TypeExprKind::Slice(t)
             | TypeExprKind::Ptr { inner: t, .. }
             | TypeExprKind::Ref { inner: t, .. } => t.for_each_impl(f),
-            TypeExprKind::Dyn(list) => list.iter_mut().for_each(|b| b.for_each_impl(true, f)),
+            TypeExprKind::Dyn { bounds, .. } => {
+                bounds.iter_mut().for_each(|b| b.for_each_impl(true, f))
+            }
             TypeExprKind::Impl(list) => {
                 list.iter_mut().for_each(|b| b.for_each_impl(false, f));
                 f(self);
@@ -1299,7 +1326,7 @@ impl TypeExpr {
             | TypeExprKind::Slice(t)
             | TypeExprKind::Ptr { inner: t, .. }
             | TypeExprKind::Ref { inner: t, .. } => t.impl_among_args(),
-            TypeExprKind::Dyn(list) => list.iter().find_map(Bound::nested_impl),
+            TypeExprKind::Dyn { bounds, .. } => bounds.iter().find_map(Bound::nested_impl),
             _ => None,
         }
     }
@@ -1415,7 +1442,11 @@ pub enum TypeExprKind {
     },
     FnPtr(Box<FnPtrTypeExpr>),
     Impl(Vec<Bound>),
-    Dyn(Vec<Bound>),
+    Dyn {
+        bounds: Vec<Bound>,
+        /// Without the keyword `dyn`, as before the edition of 2021.
+        is_bare: bool,
+    },
     Never,
     Infer,
 }

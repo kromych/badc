@@ -12,6 +12,7 @@ use super::typeck::instance::FnSource;
 use super::typeck::ty::{AdtId, Arg, Args, TraitRef};
 use super::*;
 use crate::rust::call_kind::CallKind;
+use crate::rust::target_features::TargetFeatures;
 
 /// What the program needs a function for, whether or not another one refers to it.
 #[derive(Debug, Clone)]
@@ -298,14 +299,27 @@ impl Sema {
         let Some(ValueName::Fn(Def::Free(main))) = self.name_if_usable(&path, 0) else {
             return Ok(());
         };
+        if self.crates.get(&0).is_some_and(|krate| krate.is_no_main) {
+            return Ok(());
+        }
         let f = &self.generic_fns[main.0 as usize];
-        if !f.decl.generics.is_empty() {
-            let message = "`main` function is not allowed to have generic parameters";
+        let generics = &f.decl.generics;
+        let excess = if !generics.is_empty() || !generics.lifetimes.is_empty() {
+            Some("generic parameters")
+        } else if !f.decl.where_clause.is_empty() {
+            Some("a `where` clause")
+        } else if !f.decl.features.is_empty() {
+            Some("`#[target_feature]`")
+        } else {
+            None
+        };
+        if let Some(what) = excess {
+            let message = format!("`main` function is not allowed to have {what}");
             return Err(RustError::new(Phase::Sema, f.decl.span, message));
         }
-        if !f.decl.where_clause.is_empty() {
-            let message = "`main` function is not allowed to have a `where` clause";
-            return Err(RustError::new(Phase::Sema, f.decl.span, message));
+        if let Some(attr) = f.attrs.iter().find(|a| a.path == ["track_caller"]) {
+            let message = "`main` function is not allowed to be `#[track_caller]`";
+            return Err(RustError::new(Phase::Sema, attr.span, message));
         }
         let (mod_id, name, span) = (f.mod_id, f.decl.name.clone(), f.decl.span);
         self.entry_fn = if is_exported(&f.attrs) {
@@ -358,6 +372,7 @@ impl Sema {
             span,
             unstable: None,
             unstable_in_constants: None,
+            features: TargetFeatures::default(),
         };
         let id = GenericFnId(self.generic_fns.len() as u32);
         self.generic_fns.push(GenericFnTemplate {

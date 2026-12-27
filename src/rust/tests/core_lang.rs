@@ -637,3 +637,45 @@ fn status() -> i32 {
         src,
     );
 }
+
+#[test]
+fn features_of_other_processors() {
+    compile_for(
+        &[Target::LinuxX64, Target::WindowsX64],
+        r#"
+use std::arch::x86_64::*;
+#[target_feature(enable = "sse4.1")]
+fn sum(a: __m128i) -> __m128i { _mm_add_epi8(a, a) }
+#[target_feature(enable = "avx2")]
+fn twice(a: __m128i) -> __m128i { sum(sum(a)) }
+fn main() {
+    let a = unsafe { twice(_mm_setzero_si128()) };
+    let _ = a;
+}
+"#,
+    );
+}
+
+#[test]
+fn features_that_a_target_does_not_have() {
+    if reference::requested() {
+        return;
+    }
+    with_large_stack(|| {
+        for (target, feature) in [(Target::LinuxX64, "neon"), (Target::LinuxAarch64, "avx")] {
+            let source =
+                format!("#[target_feature(enable = \"{feature}\")] fn f() {{}} fn main() {{}}");
+            let options = CompileOptions::default().with_target(target);
+            let errors = compile_source_with_options(&source, &options).expect_err(feature);
+            let wanted = format!("the feature named `{feature}` is not valid for this target");
+            assert!(format!("{errors}").contains(&wanted), "{errors}");
+        }
+    });
+}
+
+#[test]
+fn symbols_have_ascii_names() {
+    let message = "`#[no_mangle]` requires ASCII identifier";
+    expect_compile_err("#[unsafe(no_mangle)] pub fn \u{e9}() {}", message);
+    expect_compile_err("#[unsafe(no_mangle)] pub static \u{e9}: u8 = 1;", message);
+}

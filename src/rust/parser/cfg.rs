@@ -10,6 +10,7 @@ use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::lexer::lex_text;
 use crate::rust::span::Edition;
+use crate::rust::target_features::baseline;
 use crate::rust::token::TokenKind;
 
 /// Target and feature configuration used to evaluate `#[cfg(...)]` and `cfg!(...)`.
@@ -143,42 +144,7 @@ impl CfgContext {
             "target_pointer_width" => val.parse() == Ok(8 * self.target.ptr_width_bytes() as u32),
             "target_has_atomic" => matches!(val, "8" | "16" | "32" | "64" | "ptr"),
             "target_feature" => {
-                let builtin = match self.target {
-                    Target::MacOSAarch64 => matches!(
-                        val,
-                        "aes"
-                            | "crc"
-                            | "dit"
-                            | "dotprod"
-                            | "dpb"
-                            | "dpb2"
-                            | "fcma"
-                            | "fhm"
-                            | "flagm"
-                            | "fp16"
-                            | "frintts"
-                            | "jsconv"
-                            | "lor"
-                            | "lse"
-                            | "neon"
-                            | "paca"
-                            | "pacg"
-                            | "pan"
-                            | "pmuv3"
-                            | "ras"
-                            | "rcpc"
-                            | "rcpc2"
-                            | "rdm"
-                            | "sb"
-                            | "sha2"
-                            | "sha3"
-                            | "ssbs"
-                            | "vh"
-                    ),
-                    _ if self.target.is_aarch64() => val == "neon",
-                    _ => matches!(val, "sse" | "sse2" | "fxsr"),
-                };
-                builtin
+                baseline(self.target).contains(&val)
                     || self
                         .key_values
                         .get("target_feature")

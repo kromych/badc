@@ -767,3 +767,65 @@ fn main() {}
 7:37 tuple variant `Reaction` is private
 8:28 `..` required with variant marked as non-exhaustive
 17:23 *
+== derives before an attribute macro
+-- macros changes
+extern crate proc_macro;
+use proc_macro::{Delimiter, Group, TokenStream, TokenTree};
+/// Declares a constant with the text of the item.
+#[proc_macro_attribute]
+pub fn show(name: TokenStream, item: TokenStream) -> TokenStream {
+    let text = item.to_string();
+    let mut out: TokenStream = format!("pub const {name}: &str = {text:?};").parse().unwrap();
+    out.extend(item);
+    out
+}
+/// Adds a field to a struct.
+#[proc_macro_attribute]
+pub fn add(field: TokenStream, item: TokenStream) -> TokenStream {
+    let add = |tree| match tree {
+        TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => {
+            let mut fields = g.stream();
+            fields.extend(field.clone());
+            TokenTree::Group(Group::new(Delimiter::Brace, fields))
+        }
+        tree => tree,
+    };
+    item.into_iter().map(add).collect()
+}
+#[proc_macro_derive(Text, attributes(helper))]
+pub fn text(item: TokenStream) -> TokenStream {
+    let text = item.to_string();
+    format!("pub const TEXT: &str = {text:?};").parse().unwrap()
+}
+-- program
+use changes::{Text, add, show};
+#[derive(Clone)]
+#[show(A)]
+#[derive(Debug)]
+struct First(u8);
+#[derive(Clone, Text, Debug)]
+#[show(B)]
+#[helper(x)]
+#[derive(PartialEq)]
+struct Second {
+    #[helper]
+    a: u8,
+}
+#[derive(Debug)]
+#[add(b: u8)]
+#[derive(Clone, PartialEq)]
+struct Third {
+    a: u8,
+}
+fn main() {
+    println!("{A}\n{B}\n{}", TEXT.split_whitespace().collect::<String>());
+    println!("{:?} {:?}", First(1).clone(), Second { a: 2 }.clone());
+    let third = Third { a: 3, b: 4 };
+    println!("{third:?} {}", third.clone() == Third { a: 3, b: 5 });
+}
+-- prints
+#[derive(Debug)] struct First(u8);
+#[helper(x)] #[derive(PartialEq)] struct Second { #[helper] a: u8, }
+#[show(B)]#[helper(x)]#[derive(PartialEq)]structSecond{#[helper]a:u8,}
+First(1) Second { a: 2 }
+Third { a: 3 } false

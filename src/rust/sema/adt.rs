@@ -138,6 +138,28 @@ impl GenericTypeTemplate {
     }
 }
 
+/// The template of a type of the module `mod_id` with these attributes.
+fn template((mod_id, span): (usize, Span), decl: AdtDecl, attrs: &[Attr]) -> GenericTypeTemplate {
+    let (repr, errors) = parse_repr_attrs(attrs);
+    let hint = attrs.iter().find(|a| a.path == ["repr"]);
+    GenericTypeTemplate {
+        mod_id,
+        span,
+        name: decl.name,
+        generics: decl.generics,
+        repr,
+        kind: GenericTypeKind::Adt {
+            name_span: decl.name_span,
+            where_clause: decl.where_clause,
+            body: decl.body,
+            hints: hint.map(|a| ReprAttr {
+                span: a.span,
+                errors,
+            }),
+        },
+    }
+}
+
 impl Sema {
     /// Declares a struct, union, or enum.
     pub(super) fn declare_adt(
@@ -147,27 +169,15 @@ impl Sema {
         attrs: Vec<Attr>,
         by: Decl,
     ) {
-        let (repr, errors) = parse_repr_attrs(&attrs);
-        let hint = attrs.iter().find(|a| a.path == ["repr"]);
-        let decl = GenericTypeTemplate {
-            mod_id,
-            span,
-            name: decl.name,
-            generics: decl.generics,
-            repr,
-            kind: GenericTypeKind::Adt {
-                name_span: decl.name_span,
-                where_clause: decl.where_clause,
-                body: decl.body,
-                hints: hint.map(|a| ReprAttr {
-                    span: a.span,
-                    errors,
-                }),
-            },
-        };
+        let decl = template((mod_id, span), decl, &attrs);
         self.declare_nominal(Rc::new(decl), attrs, by);
     }
 
+    /// Records the traits to derive for a type as `decl` writes it.
+    pub(super) fn derive_from(&mut self, at: (usize, Span), decl: AdtDecl, attrs: Vec<Attr>) {
+        let decl = template(at, decl, &attrs);
+        self.queue_derives(Rc::new(decl), attrs);
+    }
     /// Declares a type of an extern block.
     pub(super) fn declare_foreign_type(
         &mut self,

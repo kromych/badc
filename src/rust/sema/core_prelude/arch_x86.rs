@@ -124,7 +124,7 @@ pub mod __arch_x86 {
         }
     }
 
-    pub unsafe fn _rdtscp(aux: *mut u32) -> u64 {
+    pub unsafe fn __rdtscp(aux: *mut u32) -> u64 {
         #[cfg(target_arch = "x86_64")]
         {
             let lo: u32;
@@ -141,39 +141,42 @@ pub mod __arch_x86 {
         }
     }
 
-    pub unsafe fn __cpuid_count(leaf: u32, sub_leaf: u32) -> CpuidResult {
-        #[cfg(target_arch = "x86_64")]
-        {
-            let eax: u32;
-            let ebx: u32;
-            let ecx: u32;
-            let edx: u32;
-            asm!(
-                "cpuid",
-                inout("eax") leaf => eax,
-                out("ebx") ebx,
-                inout("ecx") sub_leaf => ecx,
-                out("edx") edx,
-                options(nomem, nostack),
-            );
-            CpuidResult { eax, ebx, ecx, edx }
-        }
-        #[cfg(not(target_arch = "x86_64"))]
-        {
-            let _ = (leaf, sub_leaf);
-            CpuidResult { eax: 0, ebx: 0, ecx: 0, edx: 0 }
+    pub fn __cpuid_count(leaf: u32, sub_leaf: u32) -> CpuidResult {
+        unsafe {
+            #[cfg(target_arch = "x86_64")]
+            {
+                let eax: u32;
+                let ebx: u32;
+                let ecx: u32;
+                let edx: u32;
+                asm!(
+                    "cpuid",
+                    inout("eax") leaf => eax,
+                    out("ebx") ebx,
+                    inout("ecx") sub_leaf => ecx,
+                    out("edx") edx,
+                    options(nomem, nostack),
+                );
+                CpuidResult { eax, ebx, ecx, edx }
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            {
+                let _ = (leaf, sub_leaf);
+                CpuidResult { eax: 0, ebx: 0, ecx: 0, edx: 0 }
+            }
         }
     }
 
-    pub unsafe fn __cpuid(leaf: u32) -> CpuidResult {
+    pub fn __cpuid(leaf: u32) -> CpuidResult {
         __cpuid_count(leaf, 0)
     }
 
-    pub unsafe fn __get_cpuid_max(leaf: u32) -> (u32, u32) {
+    pub fn __get_cpuid_max(leaf: u32) -> (u32, u32) {
         let r = __cpuid(leaf);
         (r.eax, r.ebx)
     }
 
+    #[target_feature(enable = "xsave")]
     pub unsafe fn _xgetbv(xcr: u32) -> u64 {
         #[cfg(target_arch = "x86_64")]
         {
@@ -189,28 +192,35 @@ pub mod __arch_x86 {
         }
     }
 
-    pub unsafe fn _mm_pause() {
+    pub fn _mm_pause() {
         crate::hint::spin_loop();
     }
-    pub unsafe fn _mm_lfence() {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_lfence() {
         crate::sync::atomic::fence(crate::sync::atomic::Ordering::Acquire);
     }
-    pub unsafe fn _mm_sfence() {
+    #[target_feature(enable = "sse")]
+    pub fn _mm_sfence() {
         crate::sync::atomic::fence(crate::sync::atomic::Ordering::Release);
     }
-    pub unsafe fn _mm_mfence() {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_mfence() {
         crate::sync::atomic::fence(crate::sync::atomic::Ordering::SeqCst);
     }
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm_prefetch<const STRATEGY: i32>(_p: *const i8) {}
+    #[target_feature(enable = "sse")]
+    pub fn _mm_prefetch<const STRATEGY: i32>(_p: *const i8) {}
 
     // 128-bit integer loads, stores, constructors, casts
-    pub unsafe fn _mm_setzero_si128() -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_setzero_si128() -> __m128i {
         __m128i([0u8; 16])
     }
+    #[target_feature(enable = "sse2")]
     pub unsafe fn _mm_load_si128(mem_addr: *const __m128i) -> __m128i {
         _mm_loadu_si128(mem_addr)
     }
+    #[target_feature(enable = "sse2")]
     pub unsafe fn _mm_loadu_si128(mem_addr: *const __m128i) -> __m128i {
         let p = mem_addr as *const u8;
         let mut out = [0u8; 16];
@@ -221,13 +231,16 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
+    #[target_feature(enable = "avx512f,avx512vl")]
     pub unsafe fn _mm_loadu_epi32(mem_addr: *const i32) -> __m128i {
         _mm_loadu_si128(mem_addr as *const __m128i)
     }
+    #[target_feature(enable = "sse3")]
     pub unsafe fn _mm_lddqu_si128(mem_addr: *const __m128i) -> __m128i {
         _mm_loadu_si128(mem_addr)
     }
-    pub unsafe fn _mm_max_epu8(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_max_epu8(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 16 {
@@ -236,7 +249,8 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_min_epu8(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_min_epu8(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 16 {
@@ -245,9 +259,11 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
+    #[target_feature(enable = "sse2")]
     pub unsafe fn _mm_store_si128(mem_addr: *mut __m128i, a: __m128i) {
         _mm_storeu_si128(mem_addr, a);
     }
+    #[target_feature(enable = "sse2")]
     pub unsafe fn _mm_storeu_si128(mem_addr: *mut __m128i, a: __m128i) {
         let p = mem_addr as *mut u8;
         let mut i = 0;
@@ -256,9 +272,11 @@ pub mod __arch_x86 {
             i += 1;
         }
     }
+    #[target_feature(enable = "avx512f,avx512vl")]
     pub unsafe fn _mm_storeu_epi32(mem_addr: *mut i32, a: __m128i) {
         _mm_storeu_si128(mem_addr as *mut __m128i, a);
     }
+    #[target_feature(enable = "sse2")]
     pub unsafe fn _mm_storel_epi64(mem_addr: *mut __m128i, a: __m128i) {
         let p = mem_addr as *mut u8;
         let mut i = 0;
@@ -267,10 +285,12 @@ pub mod __arch_x86 {
             i += 1;
         }
     }
-    pub unsafe fn _mm_set1_epi8(a: i8) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_set1_epi8(a: i8) -> __m128i {
         __m128i([a as u8; 16])
     }
-    pub unsafe fn _mm_set1_epi16(a: i16) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_set1_epi16(a: i16) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 8 {
@@ -279,7 +299,8 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_set1_epi32(a: i32) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_set1_epi32(a: i32) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 4 {
@@ -288,13 +309,15 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_set1_epi64x(a: i64) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_set1_epi64x(a: i64) -> __m128i {
         let mut out = [0u8; 16];
         __w_u64(&mut out, 0, a as u64);
         __w_u64(&mut out, 1, a as u64);
         __m128i(out)
     }
-    pub unsafe fn _mm_set_epi8(
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_set_epi8(
         e15: i8, e14: i8, e13: i8, e12: i8, e11: i8, e10: i8, e9: i8, e8: i8,
         e7: i8, e6: i8, e5: i8, e4: i8, e3: i8, e2: i8, e1: i8, e0: i8,
     ) -> __m128i {
@@ -303,7 +326,8 @@ pub mod __arch_x86 {
             e8 as u8, e9 as u8, e10 as u8, e11 as u8, e12 as u8, e13 as u8, e14 as u8, e15 as u8,
         ])
     }
-    pub unsafe fn _mm_setr_epi8(
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_setr_epi8(
         e0: i8, e1: i8, e2: i8, e3: i8, e4: i8, e5: i8, e6: i8, e7: i8,
         e8: i8, e9: i8, e10: i8, e11: i8, e12: i8, e13: i8, e14: i8, e15: i8,
     ) -> __m128i {
@@ -312,7 +336,8 @@ pub mod __arch_x86 {
             e8 as u8, e9 as u8, e10 as u8, e11 as u8, e12 as u8, e13 as u8, e14 as u8, e15 as u8,
         ])
     }
-    pub unsafe fn _mm_set_epi32(e3: i32, e2: i32, e1: i32, e0: i32) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_set_epi32(e3: i32, e2: i32, e1: i32, e0: i32) -> __m128i {
         let mut out = [0u8; 16];
         __w_u32(&mut out, 0, e0 as u32);
         __w_u32(&mut out, 1, e1 as u32);
@@ -320,32 +345,39 @@ pub mod __arch_x86 {
         __w_u32(&mut out, 3, e3 as u32);
         __m128i(out)
     }
-    pub unsafe fn _mm_setr_epi32(e0: i32, e1: i32, e2: i32, e3: i32) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_setr_epi32(e0: i32, e1: i32, e2: i32, e3: i32) -> __m128i {
         _mm_set_epi32(e3, e2, e1, e0)
     }
-    pub unsafe fn _mm_set_epi64x(e1: i64, e0: i64) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_set_epi64x(e1: i64, e0: i64) -> __m128i {
         let mut out = [0u8; 16];
         __w_u64(&mut out, 0, e0 as u64);
         __w_u64(&mut out, 1, e1 as u64);
         __m128i(out)
     }
-    pub unsafe fn _mm_cvtsi32_si128(a: i32) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_cvtsi32_si128(a: i32) -> __m128i {
         let mut out = [0u8; 16];
         __w_u32(&mut out, 0, a as u32);
         __m128i(out)
     }
-    pub unsafe fn _mm_cvtsi128_si32(a: __m128i) -> i32 {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_cvtsi128_si32(a: __m128i) -> i32 {
         __r_u32(&a.0, 0) as i32
     }
-    pub unsafe fn _mm_cvtsi64_si128(a: i64) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_cvtsi64_si128(a: i64) -> __m128i {
         let mut out = [0u8; 16];
         __w_u64(&mut out, 0, a as u64);
         __m128i(out)
     }
-    pub unsafe fn _mm_cvtsi128_si64(a: __m128i) -> i64 {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_cvtsi128_si64(a: __m128i) -> i64 {
         __r_u64(&a.0, 0) as i64
     }
-    pub unsafe fn _mm_castps_si128(a: __m128) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_castps_si128(a: __m128) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 4 {
@@ -354,7 +386,8 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_castsi128_ps(a: __m128i) -> __m128 {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_castsi128_ps(a: __m128i) -> __m128 {
         __m128([
             f32::from_bits(__r_u32(&a.0, 0)),
             f32::from_bits(__r_u32(&a.0, 1)),
@@ -362,13 +395,15 @@ pub mod __arch_x86 {
             f32::from_bits(__r_u32(&a.0, 3)),
         ])
     }
-    pub unsafe fn _mm_castpd_si128(a: __m128d) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_castpd_si128(a: __m128d) -> __m128i {
         let mut out = [0u8; 16];
         __w_u64(&mut out, 0, a.0[0].to_bits());
         __w_u64(&mut out, 1, a.0[1].to_bits());
         __m128i(out)
     }
-    pub unsafe fn _mm_castsi128_pd(a: __m128i) -> __m128d {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_castsi128_pd(a: __m128i) -> __m128d {
         __m128d([
             f64::from_bits(__r_u64(&a.0, 0)),
             f64::from_bits(__r_u64(&a.0, 1)),
@@ -376,43 +411,50 @@ pub mod __arch_x86 {
     }
 
     // 128-bit integer bitwise, arithmetic, compare, shuffle, extract
-    pub unsafe fn _mm_and_si128(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_and_si128(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 16 { out[i] = a.0[i] & b.0[i]; i += 1; }
         __m128i(out)
     }
-    pub unsafe fn _mm_andnot_si128(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_andnot_si128(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 16 { out[i] = (!a.0[i]) & b.0[i]; i += 1; }
         __m128i(out)
     }
-    pub unsafe fn _mm_or_si128(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_or_si128(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 16 { out[i] = a.0[i] | b.0[i]; i += 1; }
         __m128i(out)
     }
-    pub unsafe fn _mm_xor_si128(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_xor_si128(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 16 { out[i] = a.0[i] ^ b.0[i]; i += 1; }
         __m128i(out)
     }
-    pub unsafe fn _mm_add_epi8(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_add_epi8(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 16 { out[i] = a.0[i].wrapping_add(b.0[i]); i += 1; }
         __m128i(out)
     }
-    pub unsafe fn _mm_sub_epi8(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_sub_epi8(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 16 { out[i] = a.0[i].wrapping_sub(b.0[i]); i += 1; }
         __m128i(out)
     }
-    pub unsafe fn _mm_set_epi16(
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_set_epi16(
         e7: i16, e6: i16, e5: i16, e4: i16, e3: i16, e2: i16, e1: i16, e0: i16,
     ) -> __m128i {
         let mut out = [0u8; 16];
@@ -426,13 +468,15 @@ pub mod __arch_x86 {
         __w_u16(&mut out, 7, e7 as u16);
         __m128i(out)
     }
-    pub unsafe fn _mm_sub_epi16(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_sub_epi16(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 8 { __w_u16(&mut out, i, __r_u16(&a.0, i).wrapping_sub(__r_u16(&b.0, i))); i += 1; }
         __m128i(out)
     }
-    pub unsafe fn _mm_mullo_epi16(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_mullo_epi16(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 8 {
@@ -443,7 +487,8 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_mulhi_epu16(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_mulhi_epu16(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 8 {
@@ -454,7 +499,8 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_mullo_epi32(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sse4.1")]
+    pub fn _mm_mullo_epi32(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 4 {
@@ -463,7 +509,8 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_mul_epu32(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_mul_epu32(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let lo = (__r_u32(&a.0, 0) as u64).wrapping_mul(__r_u32(&b.0, 0) as u64);
         let hi = (__r_u32(&a.0, 2) as u64).wrapping_mul(__r_u32(&b.0, 2) as u64);
@@ -471,7 +518,8 @@ pub mod __arch_x86 {
         __w_u64(&mut out, 1, hi);
         __m128i(out)
     }
-    pub unsafe fn _mm_madd_epi16(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_madd_epi16(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 4 {
@@ -482,7 +530,8 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_maddubs_epi16(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "ssse3")]
+    pub fn _mm_maddubs_epi16(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 8 {
@@ -494,7 +543,8 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_sad_epu8(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_sad_epu8(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let mut lane = 0;
         while lane < 2 {
@@ -512,7 +562,8 @@ pub mod __arch_x86 {
         __m128i(out)
     }
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm_srli_epi64<const IMM8: i32>(a: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_srli_epi64<const IMM8: i32>(a: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let sh = IMM8 as u32;
         let mut i = 0;
@@ -524,7 +575,8 @@ pub mod __arch_x86 {
         __m128i(out)
     }
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm_slli_epi64<const IMM8: i32>(a: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_slli_epi64<const IMM8: i32>(a: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let sh = IMM8 as u32;
         let mut i = 0;
@@ -536,7 +588,8 @@ pub mod __arch_x86 {
         __m128i(out)
     }
     #[rustc_legacy_const_generics(2)]
-    pub unsafe fn _mm_blend_epi16<const IMM8: i32>(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sse4.1")]
+    pub fn _mm_blend_epi16<const IMM8: i32>(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 8 {
@@ -556,7 +609,8 @@ pub mod __arch_x86 {
     fn __sha256_s1(x: u32) -> u32 {
         x.rotate_right(17) ^ x.rotate_right(19) ^ (x >> 10)
     }
-    pub unsafe fn _mm_sha256msg1_epu32(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sha")]
+    pub fn _mm_sha256msg1_epu32(a: __m128i, b: __m128i) -> __m128i {
         let w0 = __r_u32(&a.0, 0);
         let w1 = __r_u32(&a.0, 1);
         let w2 = __r_u32(&a.0, 2);
@@ -569,7 +623,8 @@ pub mod __arch_x86 {
         __w_u32(&mut out, 3, w3.wrapping_add(__sha256_s0(w4)));
         __m128i(out)
     }
-    pub unsafe fn _mm_sha256msg2_epu32(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sha")]
+    pub fn _mm_sha256msg2_epu32(a: __m128i, b: __m128i) -> __m128i {
         let w14 = __r_u32(&b.0, 2);
         let w15 = __r_u32(&b.0, 3);
         let w16 = __r_u32(&a.0, 0).wrapping_add(__sha256_s1(w14));
@@ -583,7 +638,8 @@ pub mod __arch_x86 {
         __w_u32(&mut out, 3, w19);
         __m128i(out)
     }
-    pub unsafe fn _mm_sha256rnds2_epu32(a: __m128i, b: __m128i, k: __m128i) -> __m128i {
+    #[target_feature(enable = "sha")]
+    pub fn _mm_sha256rnds2_epu32(a: __m128i, b: __m128i, k: __m128i) -> __m128i {
         let a0 = __r_u32(&b.0, 3);
         let b0 = __r_u32(&b.0, 2);
         let c0 = __r_u32(&a.0, 3);
@@ -623,14 +679,16 @@ pub mod __arch_x86 {
         __w_u32(&mut out, 3, a2);
         __m128i(out)
     }
-    pub unsafe fn _mm_sha1nexte_epu32(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sha")]
+    pub fn _mm_sha1nexte_epu32(a: __m128i, b: __m128i) -> __m128i {
         let mut out = b.0;
         let a3 = __r_u32(&a.0, 3).rotate_left(30);
         let b3 = __r_u32(&b.0, 3);
         __w_u32(&mut out, 3, a3.wrapping_add(b3));
         __m128i(out)
     }
-    pub unsafe fn _mm_sha1msg1_epu32(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sha")]
+    pub fn _mm_sha1msg1_epu32(a: __m128i, b: __m128i) -> __m128i {
         let w0 = __r_u32(&a.0, 3);
         let w1 = __r_u32(&a.0, 2);
         let w2 = __r_u32(&a.0, 1);
@@ -644,7 +702,8 @@ pub mod __arch_x86 {
         __w_u32(&mut out, 0, w5 ^ w3);
         __m128i(out)
     }
-    pub unsafe fn _mm_sha1msg2_epu32(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sha")]
+    pub fn _mm_sha1msg2_epu32(a: __m128i, b: __m128i) -> __m128i {
         let w13 = __r_u32(&b.0, 2);
         let w14 = __r_u32(&b.0, 1);
         let w15 = __r_u32(&b.0, 0);
@@ -660,7 +719,8 @@ pub mod __arch_x86 {
         __m128i(out)
     }
     #[rustc_legacy_const_generics(2)]
-    pub unsafe fn _mm_sha1rnds4_epu32<const FUNC: i32>(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sha")]
+    pub fn _mm_sha1rnds4_epu32<const FUNC: i32>(a: __m128i, b: __m128i) -> __m128i {
         let func = FUNC & 3;
         let k: u32 = match func {
             0 => 0x5A82_7999u32,
@@ -756,23 +816,27 @@ pub mod __arch_x86 {
         if (old & bit) != 0 { 1 } else { 0 }
     }
     #[rustc_legacy_const_generics(2)]
-    pub unsafe fn _mm_insert_epi32<const IMM8: i32>(a: __m128i, i: i32) -> __m128i {
+    #[target_feature(enable = "sse4.1")]
+    pub fn _mm_insert_epi32<const IMM8: i32>(a: __m128i, i: i32) -> __m128i {
         let mut out = a.0;
         __w_u32(&mut out, (IMM8 & 3) as usize, i as u32);
         __m128i(out)
     }
     #[rustc_legacy_const_generics(2)]
-    pub unsafe fn _mm_insert_epi64<const INDEX: i32>(a: __m128i, i: i64) -> __m128i {
+    #[target_feature(enable = "sse4.1")]
+    pub fn _mm_insert_epi64<const INDEX: i32>(a: __m128i, i: i64) -> __m128i {
         let mut out = a.0;
         __w_u64(&mut out, (INDEX & 1) as usize, i as u64);
         __m128i(out)
     }
-    pub unsafe fn _mm_move_epi64(a: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_move_epi64(a: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         __w_u64(&mut out, 0, __r_u64(&a.0, 0));
         __m128i(out)
     }
-    pub unsafe fn _mm_unpacklo_epi32(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_unpacklo_epi32(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         __w_u32(&mut out, 0, __r_u32(&a.0, 0));
         __w_u32(&mut out, 1, __r_u32(&b.0, 0));
@@ -780,7 +844,8 @@ pub mod __arch_x86 {
         __w_u32(&mut out, 3, __r_u32(&b.0, 1));
         __m128i(out)
     }
-    pub unsafe fn _mm_unpackhi_epi32(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_unpackhi_epi32(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         __w_u32(&mut out, 0, __r_u32(&a.0, 2));
         __w_u32(&mut out, 1, __r_u32(&b.0, 2));
@@ -788,7 +853,8 @@ pub mod __arch_x86 {
         __w_u32(&mut out, 3, __r_u32(&b.0, 3));
         __m128i(out)
     }
-    pub unsafe fn _mm_packus_epi16(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_packus_epi16(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 8 {
@@ -800,19 +866,22 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_unpacklo_epi64(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_unpacklo_epi64(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         __w_u64(&mut out, 0, __r_u64(&a.0, 0));
         __w_u64(&mut out, 1, __r_u64(&b.0, 0));
         __m128i(out)
     }
-    pub unsafe fn _mm_unpackhi_epi64(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_unpackhi_epi64(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         __w_u64(&mut out, 0, __r_u64(&a.0, 1));
         __w_u64(&mut out, 1, __r_u64(&b.0, 1));
         __m128i(out)
     }
-    pub unsafe fn _mm_crc32_u8(crc: u32, v: u8) -> u32 {
+    #[target_feature(enable = "sse4.2")]
+    pub fn _mm_crc32_u8(crc: u32, v: u8) -> u32 {
         let mut c = crc ^ (v as u32);
         let mut i = 0;
         while i < 8 {
@@ -821,43 +890,51 @@ pub mod __arch_x86 {
         }
         c
     }
-    pub unsafe fn _mm_crc32_u16(crc: u32, v: u16) -> u32 {
+    #[target_feature(enable = "sse4.2")]
+    pub fn _mm_crc32_u16(crc: u32, v: u16) -> u32 {
         let c = _mm_crc32_u8(crc, v as u8);
         _mm_crc32_u8(c, (v >> 8) as u8)
     }
-    pub unsafe fn _mm_crc32_u32(crc: u32, v: u32) -> u32 {
+    #[target_feature(enable = "sse4.2")]
+    pub fn _mm_crc32_u32(crc: u32, v: u32) -> u32 {
         let c = _mm_crc32_u16(crc, v as u16);
         _mm_crc32_u16(c, (v >> 16) as u16)
     }
-    pub unsafe fn _mm_crc32_u64(crc: u64, v: u64) -> u64 {
+    #[target_feature(enable = "sse4.2")]
+    pub fn _mm_crc32_u64(crc: u64, v: u64) -> u64 {
         let c = _mm_crc32_u32(crc as u32, v as u32);
         _mm_crc32_u32(c, (v >> 32) as u32) as u64
     }
-    pub unsafe fn _mm_add_epi32(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_add_epi32(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 4 { __w_u32(&mut out, i, __r_u32(&a.0, i).wrapping_add(__r_u32(&b.0, i))); i += 1; }
         __m128i(out)
     }
-    pub unsafe fn _mm_sub_epi32(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_sub_epi32(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 4 { __w_u32(&mut out, i, __r_u32(&a.0, i).wrapping_sub(__r_u32(&b.0, i))); i += 1; }
         __m128i(out)
     }
-    pub unsafe fn _mm_add_epi64(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_add_epi64(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         __w_u64(&mut out, 0, __r_u64(&a.0, 0).wrapping_add(__r_u64(&b.0, 0)));
         __w_u64(&mut out, 1, __r_u64(&a.0, 1).wrapping_add(__r_u64(&b.0, 1)));
         __m128i(out)
     }
-    pub unsafe fn _mm_cmpeq_epi8(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_cmpeq_epi8(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 16 { out[i] = if a.0[i] == b.0[i] { 0xFF } else { 0 }; i += 1; }
         __m128i(out)
     }
-    pub unsafe fn _mm_cmpeq_epu8_mask(a: __m128i, b: __m128i) -> __mmask16 {
+    #[target_feature(enable = "avx512bw,avx512vl")]
+    pub fn _mm_cmpeq_epu8_mask(a: __m128i, b: __m128i) -> __mmask16 {
         let mut m: u16 = 0;
         let mut i = 0;
         while i < 16 {
@@ -868,16 +945,19 @@ pub mod __arch_x86 {
         }
         m
     }
-    pub unsafe fn _mm_cmpgt_epi8(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_cmpgt_epi8(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 16 { out[i] = if (a.0[i] as i8) > (b.0[i] as i8) { 0xFF } else { 0 }; i += 1; }
         __m128i(out)
     }
-    pub unsafe fn _mm_cmplt_epi8(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_cmplt_epi8(a: __m128i, b: __m128i) -> __m128i {
         _mm_cmpgt_epi8(b, a)
     }
-    pub unsafe fn _mm_cmpeq_epi16(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_cmpeq_epi16(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 8 {
@@ -886,7 +966,8 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_cmpeq_epi32(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_cmpeq_epi32(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 4 {
@@ -895,7 +976,8 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_cmpeq_epi64(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sse4.1")]
+    pub fn _mm_cmpeq_epi64(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 2 {
@@ -908,7 +990,8 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_cmplt_epi32(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_cmplt_epi32(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 4 {
@@ -918,10 +1001,12 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_cmpgt_epi32(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_cmpgt_epi32(a: __m128i, b: __m128i) -> __m128i {
         _mm_cmplt_epi32(b, a)
     }
-    pub unsafe fn _mm_movemask_epi8(a: __m128i) -> i32 {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_movemask_epi8(a: __m128i) -> i32 {
         let mut m: i32 = 0;
         let mut i = 0;
         while i < 16 {
@@ -932,7 +1017,8 @@ pub mod __arch_x86 {
         }
         m
     }
-    pub unsafe fn _mm_blendv_epi8(a: __m128i, b: __m128i, mask: __m128i) -> __m128i {
+    #[target_feature(enable = "sse4.1")]
+    pub fn _mm_blendv_epi8(a: __m128i, b: __m128i, mask: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 16 {
@@ -941,7 +1027,8 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_shuffle_epi8(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "ssse3")]
+    pub fn _mm_shuffle_epi8(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 16 {
@@ -951,7 +1038,8 @@ pub mod __arch_x86 {
         __m128i(out)
     }
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm_shuffle_epi32<const IMM8: i32>(a: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_shuffle_epi32<const IMM8: i32>(a: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 4 {
@@ -962,7 +1050,8 @@ pub mod __arch_x86 {
         __m128i(out)
     }
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm_shufflelo_epi16<const IMM8: i32>(a: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_shufflelo_epi16<const IMM8: i32>(a: __m128i) -> __m128i {
         let mut out = a.0;
         let mut i = 0;
         while i < 4 {
@@ -973,7 +1062,8 @@ pub mod __arch_x86 {
         __m128i(out)
     }
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm_shufflehi_epi16<const IMM8: i32>(a: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_shufflehi_epi16<const IMM8: i32>(a: __m128i) -> __m128i {
         let mut out = a.0;
         let mut i = 0;
         while i < 4 {
@@ -984,7 +1074,8 @@ pub mod __arch_x86 {
         __m128i(out)
     }
     #[rustc_legacy_const_generics(2)]
-    pub unsafe fn _mm_alignr_epi8<const IMM8: i32>(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "ssse3")]
+    pub fn _mm_alignr_epi8<const IMM8: i32>(a: __m128i, b: __m128i) -> __m128i {
         let mut buf = [0u8; 32];
         let mut i = 0;
         while i < 16 {
@@ -1002,7 +1093,8 @@ pub mod __arch_x86 {
         __m128i(out)
     }
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm_srli_si128<const IMM8: i32>(a: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_srli_si128<const IMM8: i32>(a: __m128i) -> __m128i {
         let sh = (IMM8 & 0xFF) as usize;
         let mut out = [0u8; 16];
         let mut i = 0;
@@ -1013,7 +1105,8 @@ pub mod __arch_x86 {
         __m128i(out)
     }
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm_slli_si128<const IMM8: i32>(a: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_slli_si128<const IMM8: i32>(a: __m128i) -> __m128i {
         let sh = (IMM8 & 0xFF) as usize;
         let mut out = [0u8; 16];
         let mut i = 0;
@@ -1024,7 +1117,8 @@ pub mod __arch_x86 {
         __m128i(out)
     }
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm_srli_epi16<const IMM8: i32>(a: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_srli_epi16<const IMM8: i32>(a: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let sh = IMM8 as u32;
         let mut i = 0;
@@ -1036,7 +1130,8 @@ pub mod __arch_x86 {
         __m128i(out)
     }
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm_slli_epi16<const IMM8: i32>(a: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_slli_epi16<const IMM8: i32>(a: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let sh = IMM8 as u32;
         let mut i = 0;
@@ -1048,7 +1143,8 @@ pub mod __arch_x86 {
         __m128i(out)
     }
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm_srli_epi32<const IMM8: i32>(a: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_srli_epi32<const IMM8: i32>(a: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let sh = IMM8 as u32;
         let mut i = 0;
@@ -1060,7 +1156,8 @@ pub mod __arch_x86 {
         __m128i(out)
     }
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm_slli_epi32<const IMM8: i32>(a: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_slli_epi32<const IMM8: i32>(a: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let sh = IMM8 as u32;
         let mut i = 0;
@@ -1072,7 +1169,8 @@ pub mod __arch_x86 {
         __m128i(out)
     }
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm_rol_epi32<const IMM8: i32>(a: __m128i) -> __m128i {
+    #[target_feature(enable = "avx512f,avx512vl")]
+    pub fn _mm_rol_epi32<const IMM8: i32>(a: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let r = (IMM8 as u32) & 31;
         let mut i = 0;
@@ -1083,23 +1181,28 @@ pub mod __arch_x86 {
         __m128i(out)
     }
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm_extract_epi8<const IMM8: i32>(a: __m128i) -> i32 {
+    #[target_feature(enable = "sse4.1")]
+    pub fn _mm_extract_epi8<const IMM8: i32>(a: __m128i) -> i32 {
         a.0[(IMM8 & 15) as usize] as i32
     }
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm_extract_epi16<const IMM8: i32>(a: __m128i) -> i32 {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_extract_epi16<const IMM8: i32>(a: __m128i) -> i32 {
         __r_u16(&a.0, (IMM8 & 7) as usize) as i32
     }
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm_extract_epi32<const IMM8: i32>(a: __m128i) -> i32 {
+    #[target_feature(enable = "sse4.1")]
+    pub fn _mm_extract_epi32<const IMM8: i32>(a: __m128i) -> i32 {
         __r_u32(&a.0, (IMM8 & 3) as usize) as i32
     }
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm_extract_epi64<const IMM1: i32>(a: __m128i) -> i64 {
+    #[target_feature(enable = "sse4.1")]
+    pub fn _mm_extract_epi64<const IMM1: i32>(a: __m128i) -> i64 {
         __r_u64(&a.0, (IMM1 & 1) as usize) as i64
     }
     #[rustc_legacy_const_generics(2)]
-    pub unsafe fn _mm_clmulepi64_si128<const IMM8: i32>(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "pclmulqdq")]
+    pub fn _mm_clmulepi64_si128<const IMM8: i32>(a: __m128i, b: __m128i) -> __m128i {
         let av = __r_u64(&a.0, (IMM8 & 1) as usize);
         let bv = __r_u64(&b.0, ((IMM8 >> 4) & 1) as usize);
         let (lo, hi) = __clmul64(av, bv);
@@ -1108,7 +1211,8 @@ pub mod __arch_x86 {
         __w_u64(&mut out, 1, hi);
         __m128i(out)
     }
-    pub unsafe fn _mm_unpacklo_epi8(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_unpacklo_epi8(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 8 {
@@ -1118,7 +1222,8 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_unpackhi_epi8(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_unpackhi_epi8(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 8 {
@@ -1130,40 +1235,51 @@ pub mod __arch_x86 {
     }
 
     // 128-bit single-precision float (SSE/SSE2/FMA)
-    pub unsafe fn _mm_setzero_ps() -> __m128 {
+    #[target_feature(enable = "sse")]
+    pub fn _mm_setzero_ps() -> __m128 {
         __m128([0.0f32; 4])
     }
-    pub unsafe fn _mm_set1_ps(a: f32) -> __m128 {
+    #[target_feature(enable = "sse")]
+    pub fn _mm_set1_ps(a: f32) -> __m128 {
         __m128([a, a, a, a])
     }
-    pub unsafe fn _mm_set_ps1(a: f32) -> __m128 {
+    #[target_feature(enable = "sse")]
+    pub fn _mm_set_ps1(a: f32) -> __m128 {
         __m128([a, a, a, a])
     }
-    pub unsafe fn _mm_set_ps(e3: f32, e2: f32, e1: f32, e0: f32) -> __m128 {
+    #[target_feature(enable = "sse")]
+    pub fn _mm_set_ps(e3: f32, e2: f32, e1: f32, e0: f32) -> __m128 {
         __m128([e0, e1, e2, e3])
     }
-    pub unsafe fn _mm_setr_ps(e0: f32, e1: f32, e2: f32, e3: f32) -> __m128 {
+    #[target_feature(enable = "sse")]
+    pub fn _mm_setr_ps(e0: f32, e1: f32, e2: f32, e3: f32) -> __m128 {
         __m128([e0, e1, e2, e3])
     }
+    #[target_feature(enable = "sse")]
     pub unsafe fn _mm_load_ps(mem_addr: *const f32) -> __m128 {
         _mm_loadu_ps(mem_addr)
     }
+    #[target_feature(enable = "sse")]
     pub unsafe fn _mm_loadu_ps(mem_addr: *const f32) -> __m128 {
         __m128([*mem_addr, *mem_addr.add(1), *mem_addr.add(2), *mem_addr.add(3)])
     }
+    #[target_feature(enable = "sse")]
     pub unsafe fn _mm_store_ps(mem_addr: *mut f32, a: __m128) {
         _mm_storeu_ps(mem_addr, a);
     }
+    #[target_feature(enable = "sse")]
     pub unsafe fn _mm_storeu_ps(mem_addr: *mut f32, a: __m128) {
         *mem_addr = a.0[0];
         *mem_addr.add(1) = a.0[1];
         *mem_addr.add(2) = a.0[2];
         *mem_addr.add(3) = a.0[3];
     }
-    pub unsafe fn _mm_cvtss_f32(a: __m128) -> f32 {
+    #[target_feature(enable = "sse")]
+    pub fn _mm_cvtss_f32(a: __m128) -> f32 {
         a.0[0]
     }
-    pub unsafe fn _mm_cvtepi32_ps(a: __m128i) -> __m128 {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_cvtepi32_ps(a: __m128i) -> __m128 {
         __m128([
             (__r_u32(&a.0, 0) as i32) as f32,
             (__r_u32(&a.0, 1) as i32) as f32,
@@ -1171,7 +1287,8 @@ pub mod __arch_x86 {
             (__r_u32(&a.0, 3) as i32) as f32,
         ])
     }
-    pub unsafe fn _mm_cvttps_epi32(a: __m128) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_cvttps_epi32(a: __m128) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 4 {
@@ -1180,25 +1297,32 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_add_ps(a: __m128, b: __m128) -> __m128 {
+    #[target_feature(enable = "sse")]
+    pub fn _mm_add_ps(a: __m128, b: __m128) -> __m128 {
         __m128([a.0[0] + b.0[0], a.0[1] + b.0[1], a.0[2] + b.0[2], a.0[3] + b.0[3]])
     }
-    pub unsafe fn _mm_add_ss(a: __m128, b: __m128) -> __m128 {
+    #[target_feature(enable = "sse")]
+    pub fn _mm_add_ss(a: __m128, b: __m128) -> __m128 {
         __m128([a.0[0] + b.0[0], a.0[1], a.0[2], a.0[3]])
     }
-    pub unsafe fn _mm_sub_ps(a: __m128, b: __m128) -> __m128 {
+    #[target_feature(enable = "sse")]
+    pub fn _mm_sub_ps(a: __m128, b: __m128) -> __m128 {
         __m128([a.0[0] - b.0[0], a.0[1] - b.0[1], a.0[2] - b.0[2], a.0[3] - b.0[3]])
     }
-    pub unsafe fn _mm_mul_ps(a: __m128, b: __m128) -> __m128 {
+    #[target_feature(enable = "sse")]
+    pub fn _mm_mul_ps(a: __m128, b: __m128) -> __m128 {
         __m128([a.0[0] * b.0[0], a.0[1] * b.0[1], a.0[2] * b.0[2], a.0[3] * b.0[3]])
     }
-    pub unsafe fn _mm_div_ps(a: __m128, b: __m128) -> __m128 {
+    #[target_feature(enable = "sse")]
+    pub fn _mm_div_ps(a: __m128, b: __m128) -> __m128 {
         __m128([a.0[0] / b.0[0], a.0[1] / b.0[1], a.0[2] / b.0[2], a.0[3] / b.0[3]])
     }
-    pub unsafe fn _mm_sqrt_ps(a: __m128) -> __m128 {
+    #[target_feature(enable = "sse")]
+    pub fn _mm_sqrt_ps(a: __m128) -> __m128 {
         __m128([a.0[0].sqrt(), a.0[1].sqrt(), a.0[2].sqrt(), a.0[3].sqrt()])
     }
-    pub unsafe fn _mm_min_ps(a: __m128, b: __m128) -> __m128 {
+    #[target_feature(enable = "sse")]
+    pub fn _mm_min_ps(a: __m128, b: __m128) -> __m128 {
         __m128([
             if a.0[0] < b.0[0] { a.0[0] } else { b.0[0] },
             if a.0[1] < b.0[1] { a.0[1] } else { b.0[1] },
@@ -1206,7 +1330,8 @@ pub mod __arch_x86 {
             if a.0[3] < b.0[3] { a.0[3] } else { b.0[3] },
         ])
     }
-    pub unsafe fn _mm_max_ps(a: __m128, b: __m128) -> __m128 {
+    #[target_feature(enable = "sse")]
+    pub fn _mm_max_ps(a: __m128, b: __m128) -> __m128 {
         __m128([
             if a.0[0] > b.0[0] { a.0[0] } else { b.0[0] },
             if a.0[1] > b.0[1] { a.0[1] } else { b.0[1] },
@@ -1214,7 +1339,8 @@ pub mod __arch_x86 {
             if a.0[3] > b.0[3] { a.0[3] } else { b.0[3] },
         ])
     }
-    pub unsafe fn _mm_fmadd_ps(a: __m128, b: __m128, c: __m128) -> __m128 {
+    #[target_feature(enable = "fma")]
+    pub fn _mm_fmadd_ps(a: __m128, b: __m128, c: __m128) -> __m128 {
         __m128([
             a.0[0] * b.0[0] + c.0[0],
             a.0[1] * b.0[1] + c.0[1],
@@ -1222,7 +1348,8 @@ pub mod __arch_x86 {
             a.0[3] * b.0[3] + c.0[3],
         ])
     }
-    pub unsafe fn _mm_fnmadd_ps(a: __m128, b: __m128, c: __m128) -> __m128 {
+    #[target_feature(enable = "fma")]
+    pub fn _mm_fnmadd_ps(a: __m128, b: __m128, c: __m128) -> __m128 {
         __m128([
             -(a.0[0] * b.0[0]) + c.0[0],
             -(a.0[1] * b.0[1]) + c.0[1],
@@ -1230,7 +1357,8 @@ pub mod __arch_x86 {
             -(a.0[3] * b.0[3]) + c.0[3],
         ])
     }
-    pub unsafe fn _mm_and_ps(a: __m128, b: __m128) -> __m128 {
+    #[target_feature(enable = "sse")]
+    pub fn _mm_and_ps(a: __m128, b: __m128) -> __m128 {
         __m128([
             f32::from_bits(a.0[0].to_bits() & b.0[0].to_bits()),
             f32::from_bits(a.0[1].to_bits() & b.0[1].to_bits()),
@@ -1238,7 +1366,8 @@ pub mod __arch_x86 {
             f32::from_bits(a.0[3].to_bits() & b.0[3].to_bits()),
         ])
     }
-    pub unsafe fn _mm_andnot_ps(a: __m128, b: __m128) -> __m128 {
+    #[target_feature(enable = "sse")]
+    pub fn _mm_andnot_ps(a: __m128, b: __m128) -> __m128 {
         __m128([
             f32::from_bits((!a.0[0].to_bits()) & b.0[0].to_bits()),
             f32::from_bits((!a.0[1].to_bits()) & b.0[1].to_bits()),
@@ -1246,7 +1375,8 @@ pub mod __arch_x86 {
             f32::from_bits((!a.0[3].to_bits()) & b.0[3].to_bits()),
         ])
     }
-    pub unsafe fn _mm_or_ps(a: __m128, b: __m128) -> __m128 {
+    #[target_feature(enable = "sse")]
+    pub fn _mm_or_ps(a: __m128, b: __m128) -> __m128 {
         __m128([
             f32::from_bits(a.0[0].to_bits() | b.0[0].to_bits()),
             f32::from_bits(a.0[1].to_bits() | b.0[1].to_bits()),
@@ -1254,7 +1384,8 @@ pub mod __arch_x86 {
             f32::from_bits(a.0[3].to_bits() | b.0[3].to_bits()),
         ])
     }
-    pub unsafe fn _mm_xor_ps(a: __m128, b: __m128) -> __m128 {
+    #[target_feature(enable = "sse")]
+    pub fn _mm_xor_ps(a: __m128, b: __m128) -> __m128 {
         __m128([
             f32::from_bits(a.0[0].to_bits() ^ b.0[0].to_bits()),
             f32::from_bits(a.0[1].to_bits() ^ b.0[1].to_bits()),
@@ -1262,35 +1393,43 @@ pub mod __arch_x86 {
             f32::from_bits(a.0[3].to_bits() ^ b.0[3].to_bits()),
         ])
     }
-    pub unsafe fn _mm_cmpeq_ps(a: __m128, b: __m128) -> __m128 {
+    #[target_feature(enable = "sse")]
+    pub fn _mm_cmpeq_ps(a: __m128, b: __m128) -> __m128 {
         let f = |x: f32, y: f32| f32::from_bits(if x == y { 0xFFFF_FFFF } else { 0 });
         __m128([f(a.0[0], b.0[0]), f(a.0[1], b.0[1]), f(a.0[2], b.0[2]), f(a.0[3], b.0[3])])
     }
-    pub unsafe fn _mm_cmpneq_ps(a: __m128, b: __m128) -> __m128 {
+    #[target_feature(enable = "sse")]
+    pub fn _mm_cmpneq_ps(a: __m128, b: __m128) -> __m128 {
         let f = |x: f32, y: f32| f32::from_bits(if x != y { 0xFFFF_FFFF } else { 0 });
         __m128([f(a.0[0], b.0[0]), f(a.0[1], b.0[1]), f(a.0[2], b.0[2]), f(a.0[3], b.0[3])])
     }
-    pub unsafe fn _mm_cmplt_ps(a: __m128, b: __m128) -> __m128 {
+    #[target_feature(enable = "sse")]
+    pub fn _mm_cmplt_ps(a: __m128, b: __m128) -> __m128 {
         let f = |x: f32, y: f32| f32::from_bits(if x < y { 0xFFFF_FFFF } else { 0 });
         __m128([f(a.0[0], b.0[0]), f(a.0[1], b.0[1]), f(a.0[2], b.0[2]), f(a.0[3], b.0[3])])
     }
-    pub unsafe fn _mm_cmple_ps(a: __m128, b: __m128) -> __m128 {
+    #[target_feature(enable = "sse")]
+    pub fn _mm_cmple_ps(a: __m128, b: __m128) -> __m128 {
         let f = |x: f32, y: f32| f32::from_bits(if x <= y { 0xFFFF_FFFF } else { 0 });
         __m128([f(a.0[0], b.0[0]), f(a.0[1], b.0[1]), f(a.0[2], b.0[2]), f(a.0[3], b.0[3])])
     }
-    pub unsafe fn _mm_cmpgt_ps(a: __m128, b: __m128) -> __m128 {
+    #[target_feature(enable = "sse")]
+    pub fn _mm_cmpgt_ps(a: __m128, b: __m128) -> __m128 {
         let f = |x: f32, y: f32| f32::from_bits(if x > y { 0xFFFF_FFFF } else { 0 });
         __m128([f(a.0[0], b.0[0]), f(a.0[1], b.0[1]), f(a.0[2], b.0[2]), f(a.0[3], b.0[3])])
     }
-    pub unsafe fn _mm_cmpge_ps(a: __m128, b: __m128) -> __m128 {
+    #[target_feature(enable = "sse")]
+    pub fn _mm_cmpge_ps(a: __m128, b: __m128) -> __m128 {
         let f = |x: f32, y: f32| f32::from_bits(if x >= y { 0xFFFF_FFFF } else { 0 });
         __m128([f(a.0[0], b.0[0]), f(a.0[1], b.0[1]), f(a.0[2], b.0[2]), f(a.0[3], b.0[3])])
     }
-    pub unsafe fn _mm_cmpunord_ps(a: __m128, b: __m128) -> __m128 {
+    #[target_feature(enable = "sse")]
+    pub fn _mm_cmpunord_ps(a: __m128, b: __m128) -> __m128 {
         let f = |x: f32, y: f32| f32::from_bits(if x.is_nan() || y.is_nan() { 0xFFFF_FFFF } else { 0 });
         __m128([f(a.0[0], b.0[0]), f(a.0[1], b.0[1]), f(a.0[2], b.0[2]), f(a.0[3], b.0[3])])
     }
-    pub unsafe fn _mm_movemask_ps(a: __m128) -> i32 {
+    #[target_feature(enable = "sse")]
+    pub fn _mm_movemask_ps(a: __m128) -> i32 {
         let mut m: i32 = 0;
         let mut i = 0;
         while i < 4 {
@@ -1301,11 +1440,13 @@ pub mod __arch_x86 {
         }
         m
     }
-    pub unsafe fn _mm_movehl_ps(a: __m128, b: __m128) -> __m128 {
+    #[target_feature(enable = "sse")]
+    pub fn _mm_movehl_ps(a: __m128, b: __m128) -> __m128 {
         __m128([b.0[2], b.0[3], a.0[2], a.0[3]])
     }
     #[rustc_legacy_const_generics(2)]
-    pub unsafe fn _mm_shuffle_ps<const MASK: i32>(a: __m128, b: __m128) -> __m128 {
+    #[target_feature(enable = "sse")]
+    pub fn _mm_shuffle_ps<const MASK: i32>(a: __m128, b: __m128) -> __m128 {
         __m128([
             a.0[(MASK & 3) as usize],
             a.0[((MASK >> 2) & 3) as usize],
@@ -1315,13 +1456,17 @@ pub mod __arch_x86 {
     }
 
     // 256-bit AVX / AVX2 integer intrinsics
-    pub unsafe fn _mm256_zeroupper() {}
-    pub unsafe fn _mm256_setzero_si256() -> __m256i {
+    #[target_feature(enable = "avx")]
+    pub fn _mm256_zeroupper() {}
+    #[target_feature(enable = "avx")]
+    pub fn _mm256_setzero_si256() -> __m256i {
         __m256i([0u8; 32])
     }
+    #[target_feature(enable = "avx")]
     pub unsafe fn _mm256_load_si256(mem_addr: *const __m256i) -> __m256i {
         _mm256_loadu_si256(mem_addr)
     }
+    #[target_feature(enable = "avx")]
     pub unsafe fn _mm256_loadu_si256(mem_addr: *const __m256i) -> __m256i {
         let p = mem_addr as *const u8;
         let mut out = [0u8; 32];
@@ -1332,10 +1477,12 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
+    #[target_feature(enable = "avx")]
     pub unsafe fn _mm256_lddqu_si256(mem_addr: *const __m256i) -> __m256i {
         _mm256_loadu_si256(mem_addr)
     }
-    pub unsafe fn _mm256_max_epu8(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_max_epu8(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 32 {
@@ -1344,7 +1491,8 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_min_epu8(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_min_epu8(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 32 {
@@ -1353,9 +1501,11 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
+    #[target_feature(enable = "avx")]
     pub unsafe fn _mm256_store_si256(mem_addr: *mut __m256i, a: __m256i) {
         _mm256_storeu_si256(mem_addr, a);
     }
+    #[target_feature(enable = "avx")]
     pub unsafe fn _mm256_storeu_si256(mem_addr: *mut __m256i, a: __m256i) {
         let p = mem_addr as *mut u8;
         let mut i = 0;
@@ -1364,31 +1514,37 @@ pub mod __arch_x86 {
             i += 1;
         }
     }
+    #[target_feature(enable = "avx512f,avx512vl")]
     pub unsafe fn _mm256_storeu_epi32(mem_addr: *mut i32, a: __m256i) {
         _mm256_storeu_si256(mem_addr as *mut __m256i, a);
     }
-    pub unsafe fn _mm256_set1_epi8(a: i8) -> __m256i {
+    #[target_feature(enable = "avx")]
+    pub fn _mm256_set1_epi8(a: i8) -> __m256i {
         __m256i([a as u8; 32])
     }
-    pub unsafe fn _mm256_set1_epi32(a: i32) -> __m256i {
+    #[target_feature(enable = "avx")]
+    pub fn _mm256_set1_epi32(a: i32) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 8 { __w_u32(&mut out, i, a as u32); i += 1; }
         __m256i(out)
     }
-    pub unsafe fn _mm256_set1_epi64x(a: i64) -> __m256i {
+    #[target_feature(enable = "avx")]
+    pub fn _mm256_set1_epi64x(a: i64) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 4 { __w_u64(&mut out, i, a as u64); i += 1; }
         __m256i(out)
     }
-    pub unsafe fn _mm256_set1_epi16(a: i16) -> __m256i {
+    #[target_feature(enable = "avx")]
+    pub fn _mm256_set1_epi16(a: i16) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 16 { __w_u16(&mut out, i, a as u16); i += 1; }
         __m256i(out)
     }
-    pub unsafe fn _mm256_set_epi8(
+    #[target_feature(enable = "avx")]
+    pub fn _mm256_set_epi8(
         e31: i8, e30: i8, e29: i8, e28: i8, e27: i8, e26: i8, e25: i8, e24: i8,
         e23: i8, e22: i8, e21: i8, e20: i8, e19: i8, e18: i8, e17: i8, e16: i8,
         e15: i8, e14: i8, e13: i8, e12: i8, e11: i8, e10: i8, e9: i8, e8: i8,
@@ -1401,7 +1557,8 @@ pub mod __arch_x86 {
             e24, e25, e26, e27, e28, e29, e30, e31,
         )
     }
-    pub unsafe fn _mm256_sad_epu8(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_sad_epu8(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut lane = 0;
         while lane < 4 {
@@ -1418,7 +1575,8 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_setr_epi8(
+    #[target_feature(enable = "avx")]
+    pub fn _mm256_setr_epi8(
         e0: i8, e1: i8, e2: i8, e3: i8, e4: i8, e5: i8, e6: i8, e7: i8,
         e8: i8, e9: i8, e10: i8, e11: i8, e12: i8, e13: i8, e14: i8, e15: i8,
         e16: i8, e17: i8, e18: i8, e19: i8, e20: i8, e21: i8, e22: i8, e23: i8,
@@ -1431,7 +1589,8 @@ pub mod __arch_x86 {
             e24 as u8, e25 as u8, e26 as u8, e27 as u8, e28 as u8, e29 as u8, e30 as u8, e31 as u8,
         ])
     }
-    pub unsafe fn _mm256_set_epi32(
+    #[target_feature(enable = "avx")]
+    pub fn _mm256_set_epi32(
         e7: i32, e6: i32, e5: i32, e4: i32, e3: i32, e2: i32, e1: i32, e0: i32,
     ) -> __m256i {
         let mut out = [0u8; 32];
@@ -1445,12 +1604,14 @@ pub mod __arch_x86 {
         __w_u32(&mut out, 7, e7 as u32);
         __m256i(out)
     }
-    pub unsafe fn _mm256_setr_epi32(
+    #[target_feature(enable = "avx")]
+    pub fn _mm256_setr_epi32(
         e0: i32, e1: i32, e2: i32, e3: i32, e4: i32, e5: i32, e6: i32, e7: i32,
     ) -> __m256i {
         _mm256_set_epi32(e7, e6, e5, e4, e3, e2, e1, e0)
     }
-    pub unsafe fn _mm256_set_epi64x(e3: i64, e2: i64, e1: i64, e0: i64) -> __m256i {
+    #[target_feature(enable = "avx")]
+    pub fn _mm256_set_epi64x(e3: i64, e2: i64, e1: i64, e0: i64) -> __m256i {
         let mut out = [0u8; 32];
         __w_u64(&mut out, 0, e0 as u64);
         __w_u64(&mut out, 1, e1 as u64);
@@ -1458,10 +1619,12 @@ pub mod __arch_x86 {
         __w_u64(&mut out, 3, e3 as u64);
         __m256i(out)
     }
-    pub unsafe fn _mm256_setr_epi64x(e0: i64, e1: i64, e2: i64, e3: i64) -> __m256i {
+    #[target_feature(enable = "avx")]
+    pub fn _mm256_setr_epi64x(e0: i64, e1: i64, e2: i64, e3: i64) -> __m256i {
         _mm256_set_epi64x(e3, e2, e1, e0)
     }
-    pub unsafe fn _mm256_broadcastsi128_si256(a: __m128i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_broadcastsi128_si256(a: __m128i) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 16 {
@@ -1471,19 +1634,23 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_broadcast_i32x4(a: __m128i) -> __m256i {
+    #[target_feature(enable = "avx512f,avx512vl")]
+    pub fn _mm256_broadcast_i32x4(a: __m128i) -> __m256i {
         _mm256_broadcastsi128_si256(a)
     }
-    pub unsafe fn _mm256_castsi128_si256(a: __m128i) -> __m256i {
+    #[target_feature(enable = "avx")]
+    pub fn _mm256_castsi128_si256(a: __m128i) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 16 { out[i] = a.0[i]; i += 1; }
         __m256i(out)
     }
-    pub unsafe fn _mm256_zextsi128_si256(a: __m128i) -> __m256i {
+    #[target_feature(enable = "avx")]
+    pub fn _mm256_zextsi128_si256(a: __m128i) -> __m256i {
         _mm256_castsi128_si256(a)
     }
-    pub unsafe fn _mm256_mul_epu32(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_mul_epu32(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 4 {
@@ -1493,14 +1660,16 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_castsi256_si128(a: __m256i) -> __m128i {
+    #[target_feature(enable = "avx")]
+    pub fn _mm256_castsi256_si128(a: __m256i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 16 { out[i] = a.0[i]; i += 1; }
         __m128i(out)
     }
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm256_extracti128_si256<const IMM1: i32>(a: __m256i) -> __m128i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_extracti128_si256<const IMM1: i32>(a: __m256i) -> __m128i {
         let off = if (IMM1 & 1) != 0 { 16 } else { 0 };
         let mut out = [0u8; 16];
         let mut i = 0;
@@ -1508,11 +1677,13 @@ pub mod __arch_x86 {
         __m128i(out)
     }
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm256_extractf128_si256<const IMM1: i32>(a: __m256i) -> __m128i {
-        _mm256_extracti128_si256(a, IMM1)
+    #[target_feature(enable = "avx")]
+    pub fn _mm256_extractf128_si256<const IMM1: i32>(a: __m256i) -> __m128i {
+        unsafe { _mm256_extracti128_si256(a, IMM1) }
     }
     #[rustc_legacy_const_generics(2)]
-    pub unsafe fn _mm256_inserti128_si256<const IMM1: i32>(a: __m256i, b: __m128i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_inserti128_si256<const IMM1: i32>(a: __m256i, b: __m128i) -> __m256i {
         let off = if (IMM1 & 1) != 0 { 16 } else { 0 };
         let mut out = a.0;
         let mut i = 0;
@@ -1520,10 +1691,12 @@ pub mod __arch_x86 {
         __m256i(out)
     }
     #[rustc_legacy_const_generics(2)]
-    pub unsafe fn _mm256_insertf128_si256<const IMM1: i32>(a: __m256i, b: __m128i) -> __m256i {
-        _mm256_inserti128_si256(a, b, IMM1)
+    #[target_feature(enable = "avx")]
+    pub fn _mm256_insertf128_si256<const IMM1: i32>(a: __m256i, b: __m128i) -> __m256i {
+        unsafe { _mm256_inserti128_si256(a, b, IMM1) }
     }
-    pub unsafe fn _mm256_set_m128i(hi: __m128i, lo: __m128i) -> __m256i {
+    #[target_feature(enable = "avx")]
+    pub fn _mm256_set_m128i(hi: __m128i, lo: __m128i) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 16 {
@@ -1533,76 +1706,90 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_setr_m128i(lo: __m128i, hi: __m128i) -> __m256i {
+    #[target_feature(enable = "avx")]
+    pub fn _mm256_setr_m128i(lo: __m128i, hi: __m128i) -> __m256i {
         _mm256_set_m128i(hi, lo)
     }
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm256_extract_epi8<const INDEX: i32>(a: __m256i) -> i32 {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_extract_epi8<const INDEX: i32>(a: __m256i) -> i32 {
         a.0[(INDEX & 31) as usize] as i32
     }
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm256_extract_epi32<const INDEX: i32>(a: __m256i) -> i32 {
+    #[target_feature(enable = "avx")]
+    pub fn _mm256_extract_epi32<const INDEX: i32>(a: __m256i) -> i32 {
         __r_u32(&a.0, (INDEX & 7) as usize) as i32
     }
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm256_extract_epi64<const INDEX: i32>(a: __m256i) -> i64 {
+    #[target_feature(enable = "avx")]
+    pub fn _mm256_extract_epi64<const INDEX: i32>(a: __m256i) -> i64 {
         __r_u64(&a.0, (INDEX & 3) as usize) as i64
     }
-    pub unsafe fn _mm256_and_si256(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_and_si256(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 32 { out[i] = a.0[i] & b.0[i]; i += 1; }
         __m256i(out)
     }
-    pub unsafe fn _mm256_andnot_si256(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_andnot_si256(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 32 { out[i] = (!a.0[i]) & b.0[i]; i += 1; }
         __m256i(out)
     }
-    pub unsafe fn _mm256_or_si256(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_or_si256(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 32 { out[i] = a.0[i] | b.0[i]; i += 1; }
         __m256i(out)
     }
-    pub unsafe fn _mm256_xor_si256(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_xor_si256(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 32 { out[i] = a.0[i] ^ b.0[i]; i += 1; }
         __m256i(out)
     }
-    pub unsafe fn _mm256_add_epi8(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_add_epi8(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 32 { out[i] = a.0[i].wrapping_add(b.0[i]); i += 1; }
         __m256i(out)
     }
-    pub unsafe fn _mm256_sub_epi8(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_sub_epi8(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 32 { out[i] = a.0[i].wrapping_sub(b.0[i]); i += 1; }
         __m256i(out)
     }
-    pub unsafe fn _mm256_subs_epu8(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_subs_epu8(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 32 { out[i] = a.0[i].saturating_sub(b.0[i]); i += 1; }
         __m256i(out)
     }
-    pub unsafe fn _mm256_add_epi32(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_add_epi32(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 8 { __w_u32(&mut out, i, __r_u32(&a.0, i).wrapping_add(__r_u32(&b.0, i))); i += 1; }
         __m256i(out)
     }
-    pub unsafe fn _mm256_add_epi64(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_add_epi64(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 4 { __w_u64(&mut out, i, __r_u64(&a.0, i).wrapping_add(__r_u64(&b.0, i))); i += 1; }
         __m256i(out)
     }
-    pub unsafe fn _mm256_mullo_epi16(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_mullo_epi16(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 16 {
@@ -1613,7 +1800,8 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_mulhi_epu16(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_mulhi_epu16(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 16 {
@@ -1624,7 +1812,8 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_maddubs_epi16(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_maddubs_epi16(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 16 {
@@ -1636,7 +1825,8 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_madd_epi16(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_madd_epi16(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 8 {
@@ -1647,19 +1837,22 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_cmpeq_epi8(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_cmpeq_epi8(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 32 { out[i] = if a.0[i] == b.0[i] { 0xFF } else { 0 }; i += 1; }
         __m256i(out)
     }
-    pub unsafe fn _mm256_cmpgt_epi8(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_cmpgt_epi8(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 32 { out[i] = if (a.0[i] as i8) > (b.0[i] as i8) { 0xFF } else { 0 }; i += 1; }
         __m256i(out)
     }
-    pub unsafe fn _mm256_movemask_epi8(a: __m256i) -> i32 {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_movemask_epi8(a: __m256i) -> i32 {
         let mut m: u32 = 0;
         let mut i = 0;
         while i < 32 {
@@ -1670,7 +1863,8 @@ pub mod __arch_x86 {
         }
         m as i32
     }
-    pub unsafe fn _mm256_blendv_epi8(a: __m256i, b: __m256i, mask: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_blendv_epi8(a: __m256i, b: __m256i, mask: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 32 {
@@ -1679,7 +1873,8 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_shuffle_epi8(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_shuffle_epi8(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut lane = 0;
         while lane < 2 {
@@ -1695,7 +1890,8 @@ pub mod __arch_x86 {
         __m256i(out)
     }
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm256_shuffle_epi32<const MASK: i32>(a: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_shuffle_epi32<const MASK: i32>(a: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut lane = 0;
         while lane < 2 {
@@ -1711,7 +1907,8 @@ pub mod __arch_x86 {
         __m256i(out)
     }
     #[rustc_legacy_const_generics(2)]
-    pub unsafe fn _mm256_alignr_epi8<const IMM8: i32>(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_alignr_epi8<const IMM8: i32>(a: __m256i, b: __m256i) -> __m256i {
         let sh = (IMM8 as u32) as usize;
         let mut out = [0u8; 32];
         let mut lane = 0;
@@ -1734,7 +1931,8 @@ pub mod __arch_x86 {
         __m256i(out)
     }
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm256_srli_epi16<const IMM8: i32>(a: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_srli_epi16<const IMM8: i32>(a: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let sh = IMM8 as u32;
         let mut i = 0;
@@ -1746,7 +1944,8 @@ pub mod __arch_x86 {
         __m256i(out)
     }
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm256_srli_epi32<const IMM8: i32>(a: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_srli_epi32<const IMM8: i32>(a: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let sh = IMM8 as u32;
         let mut i = 0;
@@ -1758,7 +1957,8 @@ pub mod __arch_x86 {
         __m256i(out)
     }
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm256_slli_epi32<const IMM8: i32>(a: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_slli_epi32<const IMM8: i32>(a: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let sh = IMM8 as u32;
         let mut i = 0;
@@ -1770,7 +1970,8 @@ pub mod __arch_x86 {
         __m256i(out)
     }
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm256_srli_epi64<const IMM8: i32>(a: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_srli_epi64<const IMM8: i32>(a: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let sh = IMM8 as u32;
         let mut i = 0;
@@ -1782,7 +1983,8 @@ pub mod __arch_x86 {
         __m256i(out)
     }
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm256_slli_epi64<const IMM8: i32>(a: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_slli_epi64<const IMM8: i32>(a: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let sh = IMM8 as u32;
         let mut i = 0;
@@ -1794,7 +1996,8 @@ pub mod __arch_x86 {
         __m256i(out)
     }
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm256_rol_epi32<const IMM8: i32>(a: __m256i) -> __m256i {
+    #[target_feature(enable = "avx512f,avx512vl")]
+    pub fn _mm256_rol_epi32<const IMM8: i32>(a: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let r = (IMM8 as u32) & 31;
         let mut i = 0;
@@ -1804,7 +2007,8 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_unpacklo_epi8(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_unpacklo_epi8(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut lane = 0;
         while lane < 2 {
@@ -1819,7 +2023,8 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_unpackhi_epi8(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_unpackhi_epi8(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut lane = 0;
         while lane < 2 {
@@ -1834,7 +2039,8 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_unpacklo_epi32(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_unpacklo_epi32(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut lane = 0;
         while lane < 2 {
@@ -1847,7 +2053,8 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_unpackhi_epi32(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_unpackhi_epi32(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut lane = 0;
         while lane < 2 {
@@ -1860,7 +2067,8 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_unpacklo_epi64(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_unpacklo_epi64(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         __w_u64(&mut out, 0, __r_u64(&a.0, 0));
         __w_u64(&mut out, 1, __r_u64(&b.0, 0));
@@ -1868,7 +2076,8 @@ pub mod __arch_x86 {
         __w_u64(&mut out, 3, __r_u64(&b.0, 2));
         __m256i(out)
     }
-    pub unsafe fn _mm256_unpackhi_epi64(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_unpackhi_epi64(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         __w_u64(&mut out, 0, __r_u64(&a.0, 1));
         __w_u64(&mut out, 1, __r_u64(&b.0, 1));
@@ -1877,7 +2086,8 @@ pub mod __arch_x86 {
         __m256i(out)
     }
     #[rustc_legacy_const_generics(2)]
-    pub unsafe fn _mm256_permute2x128_si256<const IMM8: i32>(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_permute2x128_si256<const IMM8: i32>(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut lane = 0;
         while lane < 2 {
@@ -1898,7 +2108,8 @@ pub mod __arch_x86 {
         __m256i(out)
     }
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm256_permute4x64_epi64<const IMM8: i32>(a: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_permute4x64_epi64<const IMM8: i32>(a: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 4 {
@@ -1908,7 +2119,8 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_permutevar8x32_epi32(a: __m256i, idx: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_permutevar8x32_epi32(a: __m256i, idx: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 8 {
@@ -1918,7 +2130,8 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_permutex2var_epi64(a: __m256i, idx: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx512f,avx512vl")]
+    pub fn _mm256_permutex2var_epi64(a: __m256i, idx: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 4 {
@@ -1930,7 +2143,8 @@ pub mod __arch_x86 {
         __m256i(out)
     }
     #[rustc_legacy_const_generics(2)]
-    pub unsafe fn _mm256_clmulepi64_epi128<const IMM8: i32>(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "vpclmulqdq")]
+    pub fn _mm256_clmulepi64_epi128<const IMM8: i32>(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut lane = 0;
         while lane < 2 {
@@ -2020,7 +2234,8 @@ pub mod __arch_x86 {
         sign | res
     }
 
-    pub unsafe fn _mm_subs_epu8(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_subs_epu8(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 16 {
@@ -2029,7 +2244,8 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_testz_si128(a: __m128i, b: __m128i) -> i32 {
+    #[target_feature(enable = "sse4.1")]
+    pub fn _mm_testz_si128(a: __m128i, b: __m128i) -> i32 {
         let mut i = 0;
         while i < 16 {
             if (a.0[i] & b.0[i]) != 0 {
@@ -2040,28 +2256,36 @@ pub mod __arch_x86 {
         1
     }
     #[rustc_legacy_const_generics(2)]
-    pub unsafe fn _mm_shuffle_pd<const MASK: i32>(a: __m128d, b: __m128d) -> __m128d {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_shuffle_pd<const MASK: i32>(a: __m128d, b: __m128d) -> __m128d {
         __m128d([a.0[(MASK & 1) as usize], b.0[((MASK >> 1) & 1) as usize]])
     }
-    pub unsafe fn _mm_set_sd(a: f64) -> __m128d {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_set_sd(a: f64) -> __m128d {
         __m128d([a, 0.0])
     }
-    pub unsafe fn _mm_set_ss(a: f32) -> __m128 {
+    #[target_feature(enable = "sse")]
+    pub fn _mm_set_ss(a: f32) -> __m128 {
         __m128([a, 0.0, 0.0, 0.0])
     }
-    pub unsafe fn _mm_cvtsd_f64(a: __m128d) -> f64 {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_cvtsd_f64(a: __m128d) -> f64 {
         a.0[0]
     }
-    pub unsafe fn _mm_sqrt_pd(a: __m128d) -> __m128d {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_sqrt_pd(a: __m128d) -> __m128d {
         __m128d([a.0[0].sqrt(), a.0[1].sqrt()])
     }
-    pub unsafe fn _mm_sqrt_sd(a: __m128d, b: __m128d) -> __m128d {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_sqrt_sd(a: __m128d, b: __m128d) -> __m128d {
         __m128d([b.0[0].sqrt(), a.0[1]])
     }
-    pub unsafe fn _mm_sqrt_ss(a: __m128) -> __m128 {
+    #[target_feature(enable = "sse")]
+    pub fn _mm_sqrt_ss(a: __m128) -> __m128 {
         __m128([a.0[0].sqrt(), a.0[1], a.0[2], a.0[3]])
     }
-    pub unsafe fn _mm_cvtph_ps(a: __m128i) -> __m128 {
+    #[target_feature(enable = "f16c")]
+    pub fn _mm_cvtph_ps(a: __m128i) -> __m128 {
         __m128([
             __f16_to_f32(__r_u16(&a.0, 0)),
             __f16_to_f32(__r_u16(&a.0, 1)),
@@ -2070,7 +2294,8 @@ pub mod __arch_x86 {
         ])
     }
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm_cvtps_ph<const IMM_ROUNDING: i32>(a: __m128) -> __m128i {
+    #[target_feature(enable = "f16c")]
+    pub fn _mm_cvtps_ph<const IMM_ROUNDING: i32>(a: __m128) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 4 {
@@ -2079,7 +2304,8 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm256_cvtph_ps(a: __m128i) -> __m256 {
+    #[target_feature(enable = "f16c")]
+    pub fn _mm256_cvtph_ps(a: __m128i) -> __m256 {
         __m256([
             __f16_to_f32(__r_u16(&a.0, 0)),
             __f16_to_f32(__r_u16(&a.0, 1)),
@@ -2092,7 +2318,8 @@ pub mod __arch_x86 {
         ])
     }
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm256_cvtps_ph<const IMM_ROUNDING: i32>(a: __m256) -> __m128i {
+    #[target_feature(enable = "f16c")]
+    pub fn _mm256_cvtps_ph<const IMM_ROUNDING: i32>(a: __m256) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 8 {
@@ -2101,7 +2328,8 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm256_testz_si256(a: __m256i, b: __m256i) -> i32 {
+    #[target_feature(enable = "avx")]
+    pub fn _mm256_testz_si256(a: __m256i, b: __m256i) -> i32 {
         let mut i = 0;
         while i < 32 {
             if (a.0[i] & b.0[i]) != 0 {
@@ -2111,7 +2339,8 @@ pub mod __arch_x86 {
         }
         1
     }
-    pub unsafe fn _mm256_add_epi16(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_add_epi16(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 16 {
@@ -2120,7 +2349,8 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_packus_epi16(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_packus_epi16(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut lane = 0;
         while lane < 2 {
@@ -2137,7 +2367,8 @@ pub mod __arch_x86 {
         __m256i(out)
     }
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm256_slli_epi16<const IMM8: i32>(a: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_slli_epi16<const IMM8: i32>(a: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let sh = IMM8 as u32;
         let mut i = 0;
@@ -2149,7 +2380,8 @@ pub mod __arch_x86 {
         __m256i(out)
     }
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm256_srai_epi16<const IMM8: i32>(a: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_srai_epi16<const IMM8: i32>(a: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let sh = if (IMM8 as u32) > 15 { 15u32 } else { IMM8 as u32 };
         let mut i = 0;
@@ -2160,6 +2392,7 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
+    #[target_feature(enable = "avx")]
     pub unsafe fn _mm256_storeu2_m128i(hiaddr: *mut __m128i, loaddr: *mut __m128i, a: __m256i) {
         let lo = loaddr as *mut u8;
         let hi = hiaddr as *mut u8;
@@ -2170,7 +2403,8 @@ pub mod __arch_x86 {
             i += 1;
         }
     }
-    pub unsafe fn _mm256_cmpeq_epi32(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_cmpeq_epi32(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 8 {
@@ -2182,9 +2416,11 @@ pub mod __arch_x86 {
     }
 
     // 512-bit AVX-512 integer intrinsics
-    pub unsafe fn _mm512_setzero_si512() -> __m512i {
+    #[target_feature(enable = "avx512f")]
+    pub fn _mm512_setzero_si512() -> __m512i {
         __m512i([0u8; 64])
     }
+    #[target_feature(enable = "avx512f")]
     pub unsafe fn _mm512_loadu_si512(mem_addr: *const __m512i) -> __m512i {
         let p = mem_addr as *const u8;
         let mut out = [0u8; 64];
@@ -2192,12 +2428,14 @@ pub mod __arch_x86 {
         while i < 64 { out[i] = *p.add(i); i += 1; }
         __m512i(out)
     }
+    #[target_feature(enable = "avx512f")]
     pub unsafe fn _mm512_storeu_si512(mem_addr: *mut __m512i, a: __m512i) {
         let p = mem_addr as *mut u8;
         let mut i = 0;
         while i < 64 { *p.add(i) = a.0[i]; i += 1; }
     }
-    pub unsafe fn _mm512_set_epi32(
+    #[target_feature(enable = "avx512f")]
+    pub fn _mm512_set_epi32(
         e15: i32, e14: i32, e13: i32, e12: i32, e11: i32, e10: i32, e9: i32, e8: i32,
         e7: i32, e6: i32, e5: i32, e4: i32, e3: i32, e2: i32, e1: i32, e0: i32,
     ) -> __m512i {
@@ -2207,16 +2445,19 @@ pub mod __arch_x86 {
         while i < 16 { __w_u32(&mut out, i, vals[i] as u32); i += 1; }
         __m512i(out)
     }
-    pub unsafe fn _mm512_setr_epi32(
+    #[target_feature(enable = "avx512f")]
+    pub fn _mm512_setr_epi32(
         e0: i32, e1: i32, e2: i32, e3: i32, e4: i32, e5: i32, e6: i32, e7: i32,
         e8: i32, e9: i32, e10: i32, e11: i32, e12: i32, e13: i32, e14: i32, e15: i32,
     ) -> __m512i {
         _mm512_set_epi32(e15, e14, e13, e12, e11, e10, e9, e8, e7, e6, e5, e4, e3, e2, e1, e0)
     }
-    pub unsafe fn _mm512_set4_epi32(d: i32, c: i32, b: i32, a: i32) -> __m512i {
+    #[target_feature(enable = "avx512f")]
+    pub fn _mm512_set4_epi32(d: i32, c: i32, b: i32, a: i32) -> __m512i {
         _mm512_set_epi32(d, c, b, a, d, c, b, a, d, c, b, a, d, c, b, a)
     }
-    pub unsafe fn _mm512_set_epi64(
+    #[target_feature(enable = "avx512f")]
+    pub fn _mm512_set_epi64(
         e7: i64, e6: i64, e5: i64, e4: i64, e3: i64, e2: i64, e1: i64, e0: i64,
     ) -> __m512i {
         let mut out = [0u8; 64];
@@ -2225,34 +2466,40 @@ pub mod __arch_x86 {
         while i < 8 { __w_u64(&mut out, i, vals[i] as u64); i += 1; }
         __m512i(out)
     }
-    pub unsafe fn _mm512_setr_epi64(
+    #[target_feature(enable = "avx512f")]
+    pub fn _mm512_setr_epi64(
         e0: i64, e1: i64, e2: i64, e3: i64, e4: i64, e5: i64, e6: i64, e7: i64,
     ) -> __m512i {
         _mm512_set_epi64(e7, e6, e5, e4, e3, e2, e1, e0)
     }
-    pub unsafe fn _mm512_castsi128_si512(a: __m128i) -> __m512i {
+    #[target_feature(enable = "avx512f")]
+    pub fn _mm512_castsi128_si512(a: __m128i) -> __m512i {
         let mut out = [0u8; 64];
         let mut i = 0;
         while i < 16 { out[i] = a.0[i]; i += 1; }
         __m512i(out)
     }
-    pub unsafe fn _mm512_zextsi128_si512(a: __m128i) -> __m512i {
+    #[target_feature(enable = "avx512f")]
+    pub fn _mm512_zextsi128_si512(a: __m128i) -> __m512i {
         _mm512_castsi128_si512(a)
     }
-    pub unsafe fn _mm512_castsi512_si128(a: __m512i) -> __m128i {
+    #[target_feature(enable = "avx512f")]
+    pub fn _mm512_castsi512_si128(a: __m512i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 16 { out[i] = a.0[i]; i += 1; }
         __m128i(out)
     }
-    pub unsafe fn _mm512_castsi512_si256(a: __m512i) -> __m256i {
+    #[target_feature(enable = "avx512f")]
+    pub fn _mm512_castsi512_si256(a: __m512i) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 32 { out[i] = a.0[i]; i += 1; }
         __m256i(out)
     }
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm512_extracti64x4_epi64<const IMM1: i32>(a: __m512i) -> __m256i {
+    #[target_feature(enable = "avx512f")]
+    pub fn _mm512_extracti64x4_epi64<const IMM1: i32>(a: __m512i) -> __m256i {
         let off = if (IMM1 & 1) != 0 { 32 } else { 0 };
         let mut out = [0u8; 32];
         let mut i = 0;
@@ -2260,14 +2507,16 @@ pub mod __arch_x86 {
         __m256i(out)
     }
     #[rustc_legacy_const_generics(2)]
-    pub unsafe fn _mm512_inserti32x4<const IMM8: i32>(a: __m512i, b: __m128i) -> __m512i {
+    #[target_feature(enable = "avx512f")]
+    pub fn _mm512_inserti32x4<const IMM8: i32>(a: __m512i, b: __m128i) -> __m512i {
         let off = ((IMM8 & 3) as usize) * 16;
         let mut out = a.0;
         let mut i = 0;
         while i < 16 { out[off + i] = b.0[i]; i += 1; }
         __m512i(out)
     }
-    pub unsafe fn _mm512_permutexvar_epi32(idx: __m512i, a: __m512i) -> __m512i {
+    #[target_feature(enable = "avx512f")]
+    pub fn _mm512_permutexvar_epi32(idx: __m512i, a: __m512i) -> __m512i {
         let mut out = [0u8; 64];
         let mut i = 0;
         while i < 16 {
@@ -2278,7 +2527,8 @@ pub mod __arch_x86 {
         __m512i(out)
     }
     #[rustc_legacy_const_generics(3)]
-    pub unsafe fn _mm512_ternarylogic_epi32<const IMM8: i32>(a: __m512i, b: __m512i, c: __m512i) -> __m512i {
+    #[target_feature(enable = "avx512f")]
+    pub fn _mm512_ternarylogic_epi32<const IMM8: i32>(a: __m512i, b: __m512i, c: __m512i) -> __m512i {
         let mut out = [0u8; 64];
         let mut i = 0;
         while i < 64 {
@@ -2299,7 +2549,8 @@ pub mod __arch_x86 {
         }
         __m512i(out)
     }
-    pub unsafe fn _mm512_dpbusd_epi32(src: __m512i, a: __m512i, b: __m512i) -> __m512i {
+    #[target_feature(enable = "avx512vnni")]
+    pub fn _mm512_dpbusd_epi32(src: __m512i, a: __m512i, b: __m512i) -> __m512i {
         let mut out = [0u8; 64];
         let mut i = 0;
         while i < 16 {
@@ -2318,7 +2569,8 @@ pub mod __arch_x86 {
         }
         __m512i(out)
     }
-    pub unsafe fn _mm512_cmpeq_epu8_mask(a: __m512i, b: __m512i) -> __mmask64 {
+    #[target_feature(enable = "avx512bw")]
+    pub fn _mm512_cmpeq_epu8_mask(a: __m512i, b: __m512i) -> __mmask64 {
         let mut m: u64 = 0;
         let mut i = 0;
         while i < 64 {
@@ -2329,7 +2581,8 @@ pub mod __arch_x86 {
         }
         m
     }
-    pub unsafe fn _mm512_broadcast_i32x4(a: __m128i) -> __m512i {
+    #[target_feature(enable = "avx512f")]
+    pub fn _mm512_broadcast_i32x4(a: __m128i) -> __m512i {
         let mut out = [0u8; 64];
         let mut lane = 0;
         while lane < 4 {
@@ -2340,45 +2593,52 @@ pub mod __arch_x86 {
         __m512i(out)
     }
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm512_extracti32x4_epi32<const IMM2: i32>(a: __m512i) -> __m128i {
+    #[target_feature(enable = "avx512f")]
+    pub fn _mm512_extracti32x4_epi32<const IMM2: i32>(a: __m512i) -> __m128i {
         let off = ((IMM2 & 3) as usize) * 16;
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 16 { out[i] = a.0[off + i]; i += 1; }
         __m128i(out)
     }
-    pub unsafe fn _mm512_xor_si512(a: __m512i, b: __m512i) -> __m512i {
+    #[target_feature(enable = "avx512f")]
+    pub fn _mm512_xor_si512(a: __m512i, b: __m512i) -> __m512i {
         let mut out = [0u8; 64];
         let mut i = 0;
         while i < 64 { out[i] = a.0[i] ^ b.0[i]; i += 1; }
         __m512i(out)
     }
-    pub unsafe fn _mm512_and_si512(a: __m512i, b: __m512i) -> __m512i {
+    #[target_feature(enable = "avx512f")]
+    pub fn _mm512_and_si512(a: __m512i, b: __m512i) -> __m512i {
         let mut out = [0u8; 64];
         let mut i = 0;
         while i < 64 { out[i] = a.0[i] & b.0[i]; i += 1; }
         __m512i(out)
     }
-    pub unsafe fn _mm512_or_si512(a: __m512i, b: __m512i) -> __m512i {
+    #[target_feature(enable = "avx512f")]
+    pub fn _mm512_or_si512(a: __m512i, b: __m512i) -> __m512i {
         let mut out = [0u8; 64];
         let mut i = 0;
         while i < 64 { out[i] = a.0[i] | b.0[i]; i += 1; }
         __m512i(out)
     }
-    pub unsafe fn _mm512_add_epi32(a: __m512i, b: __m512i) -> __m512i {
+    #[target_feature(enable = "avx512f")]
+    pub fn _mm512_add_epi32(a: __m512i, b: __m512i) -> __m512i {
         let mut out = [0u8; 64];
         let mut i = 0;
         while i < 16 { __w_u32(&mut out, i, __r_u32(&a.0, i).wrapping_add(__r_u32(&b.0, i))); i += 1; }
         __m512i(out)
     }
-    pub unsafe fn _mm512_add_epi64(a: __m512i, b: __m512i) -> __m512i {
+    #[target_feature(enable = "avx512f")]
+    pub fn _mm512_add_epi64(a: __m512i, b: __m512i) -> __m512i {
         let mut out = [0u8; 64];
         let mut i = 0;
         while i < 8 { __w_u64(&mut out, i, __r_u64(&a.0, i).wrapping_add(__r_u64(&b.0, i))); i += 1; }
         __m512i(out)
     }
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm512_rol_epi32<const IMM8: i32>(a: __m512i) -> __m512i {
+    #[target_feature(enable = "avx512f")]
+    pub fn _mm512_rol_epi32<const IMM8: i32>(a: __m512i) -> __m512i {
         let mut out = [0u8; 64];
         let r = (IMM8 as u32) & 31;
         let mut i = 0;
@@ -2387,7 +2647,8 @@ pub mod __arch_x86 {
     }
     pub type _MM_PERM_ENUM = i32;
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm512_shuffle_epi32<const MASK: _MM_PERM_ENUM>(a: __m512i) -> __m512i {
+    #[target_feature(enable = "avx512f")]
+    pub fn _mm512_shuffle_epi32<const MASK: _MM_PERM_ENUM>(a: __m512i) -> __m512i {
         let mut out = [0u8; 64];
         let mut lane = 0;
         while lane < 4 {
@@ -2403,7 +2664,8 @@ pub mod __arch_x86 {
         __m512i(out)
     }
     #[rustc_legacy_const_generics(2)]
-    pub unsafe fn _mm512_shuffle_i32x4<const MASK: i32>(a: __m512i, b: __m512i) -> __m512i {
+    #[target_feature(enable = "avx512f")]
+    pub fn _mm512_shuffle_i32x4<const MASK: i32>(a: __m512i, b: __m512i) -> __m512i {
         let mut out = [0u8; 64];
         let mut lane = 0;
         while lane < 4 {
@@ -2415,7 +2677,8 @@ pub mod __arch_x86 {
         }
         __m512i(out)
     }
-    pub unsafe fn _mm512_permutex2var_epi64(a: __m512i, idx: __m512i, b: __m512i) -> __m512i {
+    #[target_feature(enable = "avx512f")]
+    pub fn _mm512_permutex2var_epi64(a: __m512i, idx: __m512i, b: __m512i) -> __m512i {
         let mut out = [0u8; 64];
         let mut i = 0;
         while i < 8 {
@@ -2427,7 +2690,8 @@ pub mod __arch_x86 {
         __m512i(out)
     }
     #[rustc_legacy_const_generics(2)]
-    pub unsafe fn _mm512_clmulepi64_epi128<const IMM8: i32>(a: __m512i, b: __m512i) -> __m512i {
+    #[target_feature(enable = "vpclmulqdq,avx512f")]
+    pub fn _mm512_clmulepi64_epi128<const IMM8: i32>(a: __m512i, b: __m512i) -> __m512i {
         let mut out = [0u8; 64];
         let mut lane = 0;
         while lane < 4 {
@@ -2441,13 +2705,15 @@ pub mod __arch_x86 {
         }
         __m512i(out)
     }
-    pub unsafe fn _mm512_set1_epi16(a: i16) -> __m512i {
+    #[target_feature(enable = "avx512f")]
+    pub fn _mm512_set1_epi16(a: i16) -> __m512i {
         let mut out = [0u8; 64];
         let mut i = 0;
         while i < 32 { __w_u16(&mut out, i, a as u16); i += 1; }
         __m512i(out)
     }
-    pub unsafe fn _mm512_set_epi8(
+    #[target_feature(enable = "avx512f")]
+    pub fn _mm512_set_epi8(
         e63: i8, e62: i8, e61: i8, e60: i8, e59: i8, e58: i8, e57: i8, e56: i8,
         e55: i8, e54: i8, e53: i8, e52: i8, e51: i8, e50: i8, e49: i8, e48: i8,
         e47: i8, e46: i8, e45: i8, e44: i8, e43: i8, e42: i8, e41: i8, e40: i8,
@@ -2469,7 +2735,8 @@ pub mod __arch_x86 {
         ])
     }
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm512_slli_epi32<const IMM8: u32>(a: __m512i) -> __m512i {
+    #[target_feature(enable = "avx512f")]
+    pub fn _mm512_slli_epi32<const IMM8: u32>(a: __m512i) -> __m512i {
         let mut out = [0u8; 64];
         let sh = IMM8;
         let mut i = 0;
@@ -2480,7 +2747,8 @@ pub mod __arch_x86 {
         }
         __m512i(out)
     }
-    pub unsafe fn _mm512_sad_epu8(a: __m512i, b: __m512i) -> __m512i {
+    #[target_feature(enable = "avx512bw")]
+    pub fn _mm512_sad_epu8(a: __m512i, b: __m512i) -> __m512i {
         let mut out = [0u8; 64];
         let mut lane = 0;
         while lane < 8 {
@@ -2497,7 +2765,8 @@ pub mod __arch_x86 {
         }
         __m512i(out)
     }
-    pub unsafe fn _mm512_madd_epi16(a: __m512i, b: __m512i) -> __m512i {
+    #[target_feature(enable = "avx512bw")]
+    pub fn _mm512_madd_epi16(a: __m512i, b: __m512i) -> __m512i {
         let mut out = [0u8; 64];
         let mut i = 0;
         while i < 16 {
@@ -2508,7 +2777,8 @@ pub mod __arch_x86 {
         }
         __m512i(out)
     }
-    pub unsafe fn _mm512_maddubs_epi16(a: __m512i, b: __m512i) -> __m512i {
+    #[target_feature(enable = "avx512bw")]
+    pub fn _mm512_maddubs_epi16(a: __m512i, b: __m512i) -> __m512i {
         let mut out = [0u8; 64];
         let mut i = 0;
         while i < 32 {
@@ -2541,17 +2811,23 @@ pub mod __arch_x86 {
         }
     }
 
+    #[target_feature(enable = "sse")]
     pub unsafe fn _mm_load_ss(p: *const f32) -> __m128 {
         __m128([*p, 0.0f32, 0.0f32, 0.0f32])
     }
-    pub unsafe fn _mm_broadcast_ss(f: &f32) -> __m128 {
-        let v = *f;
-        __m128([v, v, v, v])
+    #[target_feature(enable = "avx")]
+    pub fn _mm_broadcast_ss(f: &f32) -> __m128 {
+        unsafe {
+            let v = *f;
+            __m128([v, v, v, v])
+        }
     }
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm_extract_ps<const IMM8: i32>(a: __m128) -> i32 {
+    #[target_feature(enable = "sse4.1")]
+    pub fn _mm_extract_ps<const IMM8: i32>(a: __m128) -> i32 {
         a.0[(IMM8 as usize) & 3].to_bits() as i32
     }
+    #[target_feature(enable = "sse2")]
     pub unsafe fn _mm_loadu_si64(mem_addr: *const u8) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
@@ -2561,7 +2837,8 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_add_epi16(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_add_epi16(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 8 {
@@ -2570,7 +2847,8 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_max_epi16(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_max_epi16(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 8 {
@@ -2581,7 +2859,8 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_min_epi16(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_min_epi16(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 8 {
@@ -2592,7 +2871,8 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_max_epi32(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sse4.1")]
+    pub fn _mm_max_epi32(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 4 {
@@ -2603,7 +2883,8 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_min_epi32(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "sse4.1")]
+    pub fn _mm_min_epi32(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 4 {
@@ -2614,7 +2895,8 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_mulhrs_epi16(a: __m128i, b: __m128i) -> __m128i {
+    #[target_feature(enable = "ssse3")]
+    pub fn _mm_mulhrs_epi16(a: __m128i, b: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 8 {
@@ -2626,7 +2908,8 @@ pub mod __arch_x86 {
         __m128i(out)
     }
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm_srai_epi32<const IMM8: i32>(a: __m128i) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_srai_epi32<const IMM8: i32>(a: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let sh = if IMM8 < 0 || IMM8 > 31 { 31u32 } else { IMM8 as u32 };
         let mut i = 0;
@@ -2636,7 +2919,8 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_cvtepi16_epi32(a: __m128i) -> __m128i {
+    #[target_feature(enable = "sse4.1")]
+    pub fn _mm_cvtepi16_epi32(a: __m128i) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 4 {
@@ -2645,7 +2929,8 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_cvtps_epi32(a: __m128) -> __m128i {
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_cvtps_epi32(a: __m128) -> __m128i {
         let mut out = [0u8; 16];
         let mut i = 0;
         while i < 4 {
@@ -2654,7 +2939,8 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm_setr_epi16(
+    #[target_feature(enable = "sse2")]
+    pub fn _mm_setr_epi16(
         e0: i16, e1: i16, e2: i16, e3: i16, e4: i16, e5: i16, e6: i16, e7: i16,
     ) -> __m128i {
         let mut out = [0u8; 16];
@@ -2666,67 +2952,80 @@ pub mod __arch_x86 {
         }
         __m128i(out)
     }
-    pub unsafe fn _mm256_setzero_ps() -> __m256 {
+    #[target_feature(enable = "avx")]
+    pub fn _mm256_setzero_ps() -> __m256 {
         __m256([0.0f32; 8])
     }
-    pub unsafe fn _mm256_set1_ps(a: f32) -> __m256 {
+    #[target_feature(enable = "avx")]
+    pub fn _mm256_set1_ps(a: f32) -> __m256 {
         __m256([a; 8])
     }
-    pub unsafe fn _mm256_setr_ps(
+    #[target_feature(enable = "avx")]
+    pub fn _mm256_setr_ps(
         e0: f32, e1: f32, e2: f32, e3: f32, e4: f32, e5: f32, e6: f32, e7: f32,
     ) -> __m256 {
         __m256([e0, e1, e2, e3, e4, e5, e6, e7])
     }
-    pub unsafe fn _mm256_add_ps(a: __m256, b: __m256) -> __m256 {
+    #[target_feature(enable = "avx")]
+    pub fn _mm256_add_ps(a: __m256, b: __m256) -> __m256 {
         let mut out = [0.0f32; 8];
         let mut i = 0;
         while i < 8 { out[i] = a.0[i] + b.0[i]; i += 1; }
         __m256(out)
     }
-    pub unsafe fn _mm256_sub_ps(a: __m256, b: __m256) -> __m256 {
+    #[target_feature(enable = "avx")]
+    pub fn _mm256_sub_ps(a: __m256, b: __m256) -> __m256 {
         let mut out = [0.0f32; 8];
         let mut i = 0;
         while i < 8 { out[i] = a.0[i] - b.0[i]; i += 1; }
         __m256(out)
     }
-    pub unsafe fn _mm256_mul_ps(a: __m256, b: __m256) -> __m256 {
+    #[target_feature(enable = "avx")]
+    pub fn _mm256_mul_ps(a: __m256, b: __m256) -> __m256 {
         let mut out = [0.0f32; 8];
         let mut i = 0;
         while i < 8 { out[i] = a.0[i] * b.0[i]; i += 1; }
         __m256(out)
     }
-    pub unsafe fn _mm256_max_ps(a: __m256, b: __m256) -> __m256 {
+    #[target_feature(enable = "avx")]
+    pub fn _mm256_max_ps(a: __m256, b: __m256) -> __m256 {
         let mut out = [0.0f32; 8];
         let mut i = 0;
         while i < 8 { out[i] = if a.0[i] > b.0[i] { a.0[i] } else { b.0[i] }; i += 1; }
         __m256(out)
     }
-    pub unsafe fn _mm256_min_ps(a: __m256, b: __m256) -> __m256 {
+    #[target_feature(enable = "avx")]
+    pub fn _mm256_min_ps(a: __m256, b: __m256) -> __m256 {
         let mut out = [0.0f32; 8];
         let mut i = 0;
         while i < 8 { out[i] = if a.0[i] < b.0[i] { a.0[i] } else { b.0[i] }; i += 1; }
         __m256(out)
     }
-    pub unsafe fn _mm256_fmadd_ps(a: __m256, b: __m256, c: __m256) -> __m256 {
+    #[target_feature(enable = "fma")]
+    pub fn _mm256_fmadd_ps(a: __m256, b: __m256, c: __m256) -> __m256 {
         let mut out = [0.0f32; 8];
         let mut i = 0;
         while i < 8 { out[i] = a.0[i] * b.0[i] + c.0[i]; i += 1; }
         __m256(out)
     }
-    pub unsafe fn _mm256_fnmadd_ps(a: __m256, b: __m256, c: __m256) -> __m256 {
+    #[target_feature(enable = "fma")]
+    pub fn _mm256_fnmadd_ps(a: __m256, b: __m256, c: __m256) -> __m256 {
         let mut out = [0.0f32; 8];
         let mut i = 0;
         while i < 8 { out[i] = -(a.0[i] * b.0[i]) + c.0[i]; i += 1; }
         __m256(out)
     }
-    pub unsafe fn _mm256_castps128_ps256(a: __m128) -> __m256 {
+    #[target_feature(enable = "avx")]
+    pub fn _mm256_castps128_ps256(a: __m128) -> __m256 {
         __m256([a.0[0], a.0[1], a.0[2], a.0[3], 0.0f32, 0.0f32, 0.0f32, 0.0f32])
     }
-    pub unsafe fn _mm256_castps256_ps128(a: __m256) -> __m128 {
+    #[target_feature(enable = "avx")]
+    pub fn _mm256_castps256_ps128(a: __m256) -> __m128 {
         __m128([a.0[0], a.0[1], a.0[2], a.0[3]])
     }
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm256_extractf128_ps<const IMM1: i32>(a: __m256) -> __m128 {
+    #[target_feature(enable = "avx")]
+    pub fn _mm256_extractf128_ps<const IMM1: i32>(a: __m256) -> __m128 {
         if (IMM1 & 1) == 0 {
             __m128([a.0[0], a.0[1], a.0[2], a.0[3]])
         } else {
@@ -2734,7 +3033,8 @@ pub mod __arch_x86 {
         }
     }
     #[rustc_legacy_const_generics(2)]
-    pub unsafe fn _mm256_insertf128_ps<const IMM1: i32>(a: __m256, b: __m128) -> __m256 {
+    #[target_feature(enable = "avx")]
+    pub fn _mm256_insertf128_ps<const IMM1: i32>(a: __m256, b: __m128) -> __m256 {
         let mut out = a.0;
         let off = if (IMM1 & 1) == 0 { 0 } else { 4 };
         out[off] = b.0[0];
@@ -2743,7 +3043,8 @@ pub mod __arch_x86 {
         out[off + 3] = b.0[3];
         __m256(out)
     }
-    pub unsafe fn _mm256_cvtps_epi32(a: __m256) -> __m256i {
+    #[target_feature(enable = "avx")]
+    pub fn _mm256_cvtps_epi32(a: __m256) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 8 {
@@ -2752,7 +3053,8 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_set_epi16(
+    #[target_feature(enable = "avx")]
+    pub fn _mm256_set_epi16(
         e15: i16, e14: i16, e13: i16, e12: i16, e11: i16, e10: i16, e9: i16, e8: i16,
         e7: i16, e6: i16, e5: i16, e4: i16, e3: i16, e2: i16, e1: i16, e0: i16,
     ) -> __m256i {
@@ -2762,7 +3064,8 @@ pub mod __arch_x86 {
         while i < 16 { __w_u16(&mut out, i, vals[i] as u16); i += 1; }
         __m256i(out)
     }
-    pub unsafe fn _mm256_setr_epi16(
+    #[target_feature(enable = "avx")]
+    pub fn _mm256_setr_epi16(
         e0: i16, e1: i16, e2: i16, e3: i16, e4: i16, e5: i16, e6: i16, e7: i16,
         e8: i16, e9: i16, e10: i16, e11: i16, e12: i16, e13: i16, e14: i16, e15: i16,
     ) -> __m256i {
@@ -2772,7 +3075,8 @@ pub mod __arch_x86 {
         while i < 16 { __w_u16(&mut out, i, vals[i] as u16); i += 1; }
         __m256i(out)
     }
-    pub unsafe fn _mm256_sub_epi16(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_sub_epi16(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 16 {
@@ -2781,7 +3085,8 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_sub_epi32(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_sub_epi32(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 8 {
@@ -2790,7 +3095,8 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_mullo_epi32(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_mullo_epi32(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 8 {
@@ -2799,7 +3105,8 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_mulhrs_epi16(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_mulhrs_epi16(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 16 {
@@ -2810,7 +3117,8 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_max_epi16(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_max_epi16(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 16 {
@@ -2821,7 +3129,8 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_min_epi16(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_min_epi16(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 16 {
@@ -2832,7 +3141,8 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_max_epi32(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_max_epi32(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 8 {
@@ -2843,7 +3153,8 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_min_epi32(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_min_epi32(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 8 {
@@ -2855,7 +3166,8 @@ pub mod __arch_x86 {
         __m256i(out)
     }
     #[rustc_legacy_const_generics(1)]
-    pub unsafe fn _mm256_srai_epi32<const IMM8: i32>(a: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_srai_epi32<const IMM8: i32>(a: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let sh = if IMM8 < 0 || IMM8 > 31 { 31u32 } else { IMM8 as u32 };
         let mut i = 0;
@@ -2866,7 +3178,8 @@ pub mod __arch_x86 {
         __m256i(out)
     }
     #[rustc_legacy_const_generics(2)]
-    pub unsafe fn _mm256_blend_epi32<const IMM8: i32>(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_blend_epi32<const IMM8: i32>(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut i = 0;
         while i < 8 {
@@ -2876,7 +3189,8 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_packs_epi32(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_packs_epi32(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut lane = 0;
         while lane < 2 {
@@ -2894,7 +3208,8 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_packus_epi32(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_packus_epi32(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut lane = 0;
         while lane < 2 {
@@ -2912,7 +3227,8 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_unpacklo_epi16(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_unpacklo_epi16(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut lane = 0;
         while lane < 2 {
@@ -2926,7 +3242,8 @@ pub mod __arch_x86 {
         }
         __m256i(out)
     }
-    pub unsafe fn _mm256_unpackhi_epi16(a: __m256i, b: __m256i) -> __m256i {
+    #[target_feature(enable = "avx2")]
+    pub fn _mm256_unpackhi_epi16(a: __m256i, b: __m256i) -> __m256i {
         let mut out = [0u8; 32];
         let mut lane = 0;
         while lane < 2 {

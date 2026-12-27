@@ -297,6 +297,15 @@ impl Sema {
         known.or_else(any).copied()
     }
 
+    /// Whether the options tell that the crate of the module `from` knows the crate `name`.
+    fn is_told(&self, name: &str, from: usize) -> bool {
+        let root = self.modules[from].crate_root;
+        let own = self.extern_names.get(&root);
+        !self.has_crate_names
+            || matches!(name, "std" | "core")
+            || own.is_some_and(|names| names.roots.contains_key(name))
+    }
+
     /// Whether a path in the module `from` can begin with the crate `name`.
     pub(super) fn knows_crate(&self, name: &str, from: usize) -> bool {
         self.crate_named(name, from).is_some()
@@ -698,7 +707,7 @@ impl Sema {
             0 => self.extern_prelude(name, from),
             _ => T::external(self, name, from),
         };
-        external.map(&mut add);
+        external.filter(|_| self.is_told(name, from)).map(&mut add);
         if first == 0 {
             let prelude = self.prelude_of(from);
             let seen = &mut Seen::default();

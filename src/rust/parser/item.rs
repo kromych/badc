@@ -14,15 +14,18 @@ use super::expand::{Invoked, MacroCall, misplaced_macro};
 use super::scan::scan;
 use super::{Parser, Place, is_segment};
 use crate::rust::ast::*;
+use crate::rust::builtin_attrs::Form;
 use crate::rust::call_kind::{Abi, CallKind};
 use crate::rust::cursor::{Cursor, Mark};
 use crate::rust::diag::{Phase, RustError};
-use crate::rust::hygiene::Hygiene;
+use crate::rust::hygiene::{Context, Hygiene};
 use crate::rust::macro_names::{MacroKind, MacroRef, TextScope};
 use crate::rust::macros;
 use crate::rust::names;
 use crate::rust::span::{Edition, Span};
-use crate::rust::token::{Delim, FragGroup, Kw, TokenKind};
+use crate::rust::target_features::TargetFeatures;
+use crate::rust::token::{Delim, FragGroup, Kw, Token, TokenKind};
+use crate::rust::unstable::Unstable;
 
 /// Where a function is declared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,6 +81,26 @@ fn lacks_body(item: &Item, message: &str) -> Result<(), RustError> {
     }
 }
 
+/// `const NAME: Type = value;`, where the grammar needs no value.
+struct ConstItem {
+    name: String,
+    ty: TypeExpr,
+    value: Option<Rc<Expr>>,
+    span: Span,
+}
+
+/// `type Name<..>: Bounds where .. = Type where ..;`, where the grammar needs no type.
+struct TypeItem {
+    name: String,
+    generics: GenericParams,
+    bounds: Vec<Bound>,
+    where_clause: WhereClause,
+    value: Option<TypeExpr>,
+    /// The place of the where clause after the type.
+    late_where: Option<Span>,
+    span: Span,
+}
+
 /// What declares fields.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FieldsOf {
@@ -109,6 +132,27 @@ impl<'a> Parser<'a> {
         Ok(vis)
     }
 
+    /// Refuses a static in a trait or an impl.
+    fn expect_no_static(&self) -> Result<(), RustError> {
+        if !self.at_kw(Kw::Static) {
+            return Ok(());
+        }
+        let message = "associated `static` items are not allowed";
+        Err(RustError::new(Phase::Parse, self.cur().span, message))
+    }
+
+    /// Refuses a visibility at `start` before a macro invocation.
+    fn expect_no_vis_of_macro(&self, start: Span) -> Result<(), RustError> {
+        let what = match self.at_macro_rules() {
+            _ if self.cur().span == start => return Ok(()),
+            true => "macro_rules",
+            false if self.at_macro_call() => "macro",
+            false => return Ok(()),
+        };
+        let message = format!("can't qualify {what} invocation with `pub`");
+        Err(RustError::new(Phase::Parse, start, message))
+    }
+
     /// The fields of variants are as visible as the enum.
     fn parse_field_vis(&mut self, of: FieldsOf) -> Result<Vis, RustError> {
         match of {
@@ -131,17 +175,21 @@ impl<'a> Parser<'a> {
         first: Mark,
     ) -> Result<Vec<Item>, RustError> {
         if self.skip_macros || !self.is_enabled(&attrs)? {
-            self.skip_item()?;
+            self.parse_removed_item()?;
             return Ok(Vec::new());
         }
-        if let Some((made, derived)) = self.expand_attribute_macro(&attrs, first)? {
-            let mut items = self.parse_expanded_items(made)?;
-            let derived = self.scanned_items(derived);
-            items.append(&mut self.parse_expanded_items(derived)?);
+        if let Some(replaced) = self.expand_attribute_macro(&attrs, first)? {
+            let mut items = self.parse_expanded_items(replaced.made)?;
+            items.append(&mut self.parse_expanded_items(replaced.derived)?);
+            items.extend(replaced.derives);
             return Ok(items);
         }
         let (start, after) = (self.cur().span, self.cursor.mark());
         let vis = self.parse_vis()?;
+        self.expect_no_vis_of_macro(start)?;
+        if self.at_macro_rules() || self.at_decl_macro() {
+            self.check_attrs(&attrs, Form::Macro)?;
+        }
         if self.at_macro_rules() {
             let scanned = self.rules.iter().position(|(start, _)| *start == first);
             let def = match scanned {
@@ -155,6 +203,7 @@ impl<'a> Parser<'a> {
             return Ok(Vec::new());
         }
         if self.at_decl_macro() {
+            self.gate(Unstable::DeclMacro)?;
             // The scan has declared it. Its body sees the locals before it.
             let name = self.parse_decl_macro(&attrs)?.name;
             let names = self.env.names.borrow();
@@ -166,18 +215,78 @@ impl<'a> Parser<'a> {
             return Ok(Vec::new());
         }
         if self.at_macro_call() {
+            self.check_attrs(&attrs, Form::MacroCall)?;
             return self.parse_macro_items(attrs, vis, start);
         }
         if self.at_kw(Kw::Mod) {
             return self.parse_module(attrs, vis, start);
         }
-        let Some(mut item) = self.parse_item_after_vis(attrs, vis, start)? else {
+        let helpers = self.helpers_of(&attrs);
+        let outer = core::mem::replace(&mut self.place.helpers, helpers);
+        let item = self.parse_item_after_vis(attrs, vis, start);
+        let item = item.and_then(|item| {
+            if let Some(ItemKind::TypeAlias(a)) = item.as_ref().map(|item| &item.kind)
+                && let Some(at) = a.late_where
+            {
+                let message = "where clauses are not allowed after the type for type aliases";
+                return Err(RustError::new(Phase::Parse, at, message));
+            }
+            if let Some(item) = &item {
+                self.check_attrs(&item.attrs, form_of(&item.kind))?;
+                match &item.kind {
+                    ItemKind::Fn(f) => check_symbol(item, &f.name, &[&f.generics])?,
+                    ItemKind::Static(s) => check_symbol(item, &s.name, &[])?,
+                    _ => {}
+                }
+            }
+            Ok(item)
+        });
+        self.place.helpers = outer;
+        let Some(mut item) = item? else {
             return Ok(Vec::new());
         };
         lacks_body(&item, "free function without a body")?;
         let mut derived = self.expand_derives(&mut item, (first, after))?;
         derived.insert(0, item);
         Ok(derived)
+    }
+
+    /// Parses an item that is no part of the program. The grammar applies to it all the same,
+    /// unlike the rules for what it means.
+    pub(super) fn parse_removed_item(&mut self) -> Result<(), RustError> {
+        self.without_macros(|p| {
+            let start = p.cur().span;
+            let vis = p.parse_vis()?;
+            if p.at_macro_rules() || p.at_macro_call() {
+                p.expect_no_vis_of_macro(start)?;
+            }
+            if p.at_macro_rules() || p.at_decl_macro() {
+                return p.skip_item().map(drop);
+            }
+            if p.at_macro_call() {
+                return p.parse_item_macro_call().map(drop);
+            }
+            let is_module = |p: &Self, i: usize| p.peek(i).kind == TokenKind::Kw(Kw::Mod);
+            if is_module(p, 0) || p.at_kw(Kw::Unsafe) && is_module(p, 1) {
+                p.eat_kw(Kw::Unsafe);
+                return p.parse_removed_module();
+            }
+            p.parse_item_after_vis(Vec::new(), vis, start).map(drop)
+        })
+    }
+
+    fn parse_removed_module(&mut self) -> Result<(), RustError> {
+        self.expect_kw(Kw::Mod)?;
+        self.expect_ident()?;
+        if self.eat(&TokenKind::Semi) {
+            return Ok(());
+        }
+        self.expect(&TokenKind::LBrace)?;
+        self.parse_inner_attrs()?;
+        while !self.at(&TokenKind::RBrace) && !self.at_eof() {
+            self.parse_items_or_macro()?;
+        }
+        self.expect(&TokenKind::RBrace).map(drop)
     }
 
     /// Whether the tokens start an invocation `path!(...)`.
@@ -226,7 +335,7 @@ impl<'a> Parser<'a> {
                 let span = start.merge(call.site.span);
                 let asm = self.parse_fixed_asm("global_asm", call.args, span)?;
                 Ok(vec![Item {
-                    attrs,
+                    attrs: attrs.into(),
                     vis,
                     is_default: false,
                     kind: ItemKind::GlobalAsm(asm),
@@ -257,10 +366,13 @@ impl<'a> Parser<'a> {
             let first = self.cursor.mark();
             let attrs = self.parse_outer_attrs()?;
             if self.skip_macros || !self.is_enabled(&attrs)? {
-                self.skip_item()?;
-            } else if let Some((mut made, derived)) = self.expand_attribute_macro(&attrs, first)? {
-                made.parse_body(elements, element)?;
-                self.scanned_items(derived).parse_body(elements, element)?;
+                self.without_macros(|p| match p.at_macro_call() {
+                    true => p.parse_item_macro_call().map(drop),
+                    false => element(p, attrs, &mut Vec::new()),
+                })?;
+            } else if let Some(mut replaced) = self.expand_attribute_macro(&attrs, first)? {
+                replaced.made.parse_body(elements, element)?;
+                replaced.derived.parse_body(elements, element)?;
             } else if self.at_macro_call() {
                 let call = self.parse_item_macro_call()?;
                 match self.invoke_macro(&call)? {
@@ -385,11 +497,14 @@ impl<'a> Parser<'a> {
         if delim != Delim::Brace {
             self.expect(&TokenKind::Semi)?;
         }
+        self.gate_rules(&body)?;
         let edition = start.edition();
         let span = start.merge(end);
-        let mut def = macros::parse_macro_rules_body(name, &body, span, edition)?;
+        let mut def =
+            macros::parse_macro_rules_body(name, &body, (span, &TokenKind::Semi), edition)?;
         (def.krate, def.within) = (self.env.crate_id(), self.place.within);
         def.is_exported = has_attr(attrs, "macro_export");
+        def.allowed = allowed_by(attrs).into();
         let is_local_inner = |a: &Attr| {
             a.path.last().is_some_and(|p| p == "macro_export")
                 && a.args.words().any(|w| w == "local_inner_macros")
@@ -398,6 +513,47 @@ impl<'a> Parser<'a> {
             def.qualify_inner_macros();
         }
         Ok(def)
+    }
+
+    /// Reports what is unstable in the rules of a `macro_rules!`.
+    fn gate_rules(&self, body: &[Token]) -> Result<(), RustError> {
+        let mut i = 0;
+        while let Some(token) = body.get(i) {
+            let next = body.get(i + 1).map(|t| &t.kind);
+            let part = match (&token.kind, next) {
+                (TokenKind::Dollar, Some(TokenKind::Dollar)) => Some(Unstable::MetaVarExpr),
+                (TokenKind::Dollar, Some(TokenKind::LBrace)) => {
+                    let name = body.get(i + 2).map(|t| &t.kind);
+                    Some(match name {
+                        Some(TokenKind::Ident(name)) if name == "concat" => Unstable::MetaVarConcat,
+                        _ => Unstable::MetaVarExpr,
+                    })
+                }
+                _ => None,
+            };
+            if let Some(part) = part {
+                self.gate_at(part, (token.span, token.context))?;
+                i += 1;
+            }
+            i += 1;
+        }
+        let mut rules = Cursor::over(body);
+        let mut is_first = true;
+        while !rules.is_at_end() {
+            let part = match &rules.cur().kind {
+                TokenKind::Ident(name) if is_first && name == "attr" => Some(Unstable::MacroAttr),
+                TokenKind::Ident(name) if is_first && name == "derive" => {
+                    Some(Unstable::MacroDerive)
+                }
+                _ => None,
+            };
+            if let Some(part) = part {
+                self.gate_at(part, (rules.cur().span, rules.cur().context))?;
+            }
+            is_first = rules.cur().kind == TokenKind::Semi;
+            rules.skip_tree();
+        }
+        Ok(())
     }
 
     pub(super) fn at_decl_macro(&self) -> bool {
@@ -420,9 +576,15 @@ impl<'a> Parser<'a> {
             let span = start.merge(end);
             macros::parse_decl_macro_single_arm(name, &pattern, &body, span, edition)?
         } else {
-            macros::parse_macro_rules_body(name, &pattern, start.merge(end), edition)?
+            macros::parse_macro_rules_body(
+                name,
+                &pattern,
+                (start.merge(end), &TokenKind::Comma),
+                edition,
+            )?
         };
         (def.krate, def.within) = (self.env.crate_id(), self.place.within);
+        def.allowed = allowed_by(attrs).into();
         let is_transparency = |a: &&Attr| a.path == ["rustc_macro_transparency"];
         let transparency = attrs.iter().find(is_transparency);
         def.hygiene = match transparency.and_then(|a| a.args.text()) {
@@ -465,18 +627,24 @@ impl<'a> Parser<'a> {
         is_default
     }
 
-    fn parse_item_after_vis(
+    pub(super) fn parse_item_after_vis(
         &mut self,
         mut attrs: Vec<Attr>,
         vis: Vis,
         start: Span,
     ) -> Result<Option<Item>, RustError> {
         let has_vis = self.cur().span != start;
+        let first = (self.cur().span, self.cur().context);
         let is_default = self.eat_default();
+        if is_default {
+            self.gate_at(Unstable::Specialization, first)?;
+        }
         let (outer, before) = (self.blocks.borrow().len(), attrs.len());
         let item = self.in_item(|p| p.parse_item_kind(&mut attrs, start));
         let blocks = self.blocks.borrow_mut().split_off(outer);
-        let (mut kind, span) = item?;
+        let Some((mut kind, span)) = item?.filter(|_| !self.skip_macros) else {
+            return Ok(None);
+        };
         if !self.is_enabled(&attrs[before..])? {
             return Ok(None);
         }
@@ -497,7 +665,7 @@ impl<'a> Parser<'a> {
             decl.is_default |= is_default;
         }
         Ok(Some(Item {
-            attrs,
+            attrs: attrs.into(),
             vis,
             is_default,
             kind,
@@ -516,47 +684,49 @@ impl<'a> Parser<'a> {
         parsed
     }
 
-    /// The attributes inside of the body of the item are added to `attrs`.
+    /// The attributes inside of the body of the item are added to `attrs`. Gives nothing for an
+    /// item in removed code that has no meaning.
     fn parse_item_kind(
         &mut self,
         attrs: &mut Vec<Attr>,
         start: Span,
-    ) -> Result<(ItemKind, Span), RustError> {
+    ) -> Result<Option<(ItemKind, Span)>, RustError> {
         if self.at_kw(Kw::Struct) {
             let (decl, end) = self.parse_struct_decl()?;
-            return Ok((ItemKind::Adt(Box::new(decl)), start.merge(end)));
+            return Ok(Some((ItemKind::Adt(Box::new(decl)), start.merge(end))));
         }
         if self.at_kw(Kw::Enum) {
             let (decl, end) = self.parse_enum_decl()?;
-            return Ok((ItemKind::Adt(Box::new(decl)), start.merge(end)));
+            return Ok(Some((ItemKind::Adt(Box::new(decl)), start.merge(end))));
         }
         if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "union")
             && matches!(self.peek(1).kind, TokenKind::Ident(_))
         {
             let (decl, end) = self.parse_union_decl()?;
-            return Ok((ItemKind::Adt(Box::new(decl)), start.merge(end)));
+            return Ok(Some((ItemKind::Adt(Box::new(decl)), start.merge(end))));
         }
         if self.at_kw(Kw::Type) {
-            self.advance();
-            let (name, _) = self.expect_ident()?;
-            let generics = self.parse_generic_params()?;
-            let mut where_clause = self.parse_where_clause()?;
-            self.expect(&TokenKind::Eq)?;
-            let ty = self.parse_type()?;
-            where_clause.append(self.parse_where_clause()?);
-            let end = self.expect(&TokenKind::Semi)?;
+            let item = self.parse_type_item(start)?;
+            let Some(ty) = item.value else {
+                return self.without_value("type alias", item.span);
+            };
+            if !item.bounds.is_empty() && !self.skip_macros {
+                let message = "bounds on `type`s in this context have no effect";
+                return Err(RustError::new(Phase::Parse, item.span, message));
+            }
             let decl = TypeAliasDecl {
-                name,
-                generics,
-                where_clause,
+                name: item.name,
+                generics: item.generics,
+                where_clause: item.where_clause,
+                late_where: item.late_where,
                 ty,
             };
-            return Ok((ItemKind::TypeAlias(Box::new(decl)), start.merge(end)));
+            return Ok(Some((ItemKind::TypeAlias(Box::new(decl)), item.span)));
         }
         if self.at_kw(Kw::Static) {
             let decl = self.parse_static_decl(false, start)?;
             let span = decl.span;
-            return Ok((ItemKind::Static(Box::new(decl)), span));
+            return Ok(Some((ItemKind::Static(Box::new(decl)), span)));
         }
         let is_const_trait = self.at_kw(Kw::Const)
             && (self.peek(1).kind == TokenKind::Kw(Kw::Trait)
@@ -567,9 +737,17 @@ impl<'a> Parser<'a> {
                 || (self.peek(1).kind == TokenKind::Kw(Kw::Unsafe)
                     && self.peek(2).kind == TokenKind::Kw(Kw::Impl)));
         if self.at_kw(Kw::Const) && !self.is_fn_start() && !is_const_trait && !is_const_impl {
-            let decl = self.parse_const_decl(start)?;
-            let span = decl.span;
-            return Ok((ItemKind::Const(Box::new(decl)), span));
+            let item = self.parse_const(start)?;
+            let Some(init) = item.value else {
+                return self.without_value("constant item", item.span);
+            };
+            let decl = ConstDecl {
+                name: item.name,
+                ty: item.ty,
+                init,
+                span: item.span,
+            };
+            return Ok(Some((ItemKind::Const(Box::new(decl)), item.span)));
         }
         let is_trait_start = self.at_kw(Kw::Trait)
             || is_const_trait
@@ -582,10 +760,14 @@ impl<'a> Parser<'a> {
                     || (self.peek(1).kind == TokenKind::Kw(Kw::Const)
                         && self.peek(2).kind == TokenKind::Kw(Kw::Trait))));
         if is_trait_start {
+            if is_const_trait {
+                self.gate(Unstable::ConstTrait)?;
+            }
             let _ = self.eat_kw(Kw::Const);
             let is_unsafe = self.eat_kw(Kw::Unsafe);
             let _ = self.eat_kw(Kw::Const);
             let is_auto = if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "auto") {
+                self.gate(Unstable::AutoTrait)?;
                 self.advance();
                 true
             } else {
@@ -595,7 +777,7 @@ impl<'a> Parser<'a> {
             decl.is_auto = is_auto;
             decl.is_unsafe = is_unsafe;
             let span = decl.span;
-            return Ok((ItemKind::Trait(Box::new(decl)), span));
+            return Ok(Some((ItemKind::Trait(Box::new(decl)), span)));
         }
         if self.at_kw(Kw::Impl)
             || is_const_impl
@@ -608,33 +790,44 @@ impl<'a> Parser<'a> {
             let is_unsafe = self.eat_kw(Kw::Unsafe);
             let c2 = self.eat_kw(Kw::Const);
             let mut decl = self.parse_impl_block(attrs, c1 || c2, start)?;
+            if is_unsafe && decl.trait_path.is_none() {
+                let message = "inherent impls cannot be unsafe";
+                return Err(RustError::new(Phase::Parse, decl.span, message));
+            }
             decl.is_unsafe = is_unsafe;
             let span = decl.span;
-            return Ok((ItemKind::Impl(Box::new(decl)), span));
+            return Ok(Some((ItemKind::Impl(Box::new(decl)), span)));
         }
         if self.at_kw(Kw::Extern) && self.peek(1).kind == TokenKind::Kw(Kw::Crate) {
             let (decl, end) = self.parse_extern_crate()?;
-            self.env.note_root(&decl.name);
-            return Ok((ItemKind::ExternCrate(Box::new(decl)), start.merge(end)));
+            if !self.skip_macros {
+                self.env.note_root(&decl.name);
+            }
+            return Ok(Some((
+                ItemKind::ExternCrate(Box::new(decl)),
+                start.merge(end),
+            )));
         }
         if self.at_kw(Kw::Use) {
             self.advance();
             let tree = self.parse_use_tree()?;
             let end = self.expect(&TokenKind::Semi)?;
-            self.check_imports(&tree)?;
-            return Ok((ItemKind::Use(Box::new(tree)), start.merge(end)));
+            if !self.skip_macros {
+                self.check_imports(&tree)?;
+            }
+            return Ok(Some((ItemKind::Use(Box::new(tree)), start.merge(end))));
         }
         // `extern ["C"] { ... }` block (including Edition 2024 `unsafe extern "C" { ... }`).
         if self.is_extern_block_start() {
             let block = self.parse_extern_block(attrs)?;
             let span = block.span;
-            return Ok((ItemKind::ExternBlock(Box::new(block)), span));
+            return Ok(Some((ItemKind::ExternBlock(Box::new(block)), span)));
         }
         // Function declaration: `[const] [unsafe] [extern ["C"]] fn ...`
         if self.is_fn_start() {
             let decl = self.parse_fn_decl(FnPlace::Item, attrs, start)?;
             let span = decl.span;
-            return Ok((ItemKind::Fn(Box::new(decl)), span));
+            return Ok(Some((ItemKind::Fn(Box::new(decl)), span)));
         }
 
         Err(RustError::new(
@@ -744,7 +937,7 @@ impl<'a> Parser<'a> {
         let (mut params, mut is_variadic) = (Vec::new(), false);
         while !self.at(&TokenKind::RParen) && !self.at_eof() {
             let attrs = self.parse_outer_attrs()?;
-            let is_enabled = self.is_enabled(&attrs)?;
+            let is_enabled = self.is_active(&attrs, Form::Param)?;
             let skips = self.skip_macros;
             self.skip_macros |= !is_enabled;
             let start = self.cur().span;
@@ -891,12 +1084,15 @@ impl<'a> Parser<'a> {
         (is_const, is_async): (bool, bool),
     ) -> Result<(), RustError> {
         let message = match place {
-            _ if self.skip_macros => return Ok(()),
-            _ if is_const && is_async => "functions cannot be both `const` and `async`",
-            FnPlace::Trait if is_const => "functions in traits cannot be declared const",
             _ if is_async && start.edition() < Edition::E2018 => {
                 "`async fn` is not permitted in Rust 2015"
             }
+            _ if self.skip_macros => return Ok(()),
+            _ if is_const && is_async => "functions cannot be both `const` and `async`",
+            FnPlace::Extern if is_const => {
+                "functions in `extern` blocks cannot have `const` qualifier"
+            }
+            FnPlace::Trait if is_const => "functions in traits cannot be declared const",
             _ => return Ok(()),
         };
         Err(RustError::new(Phase::Parse, start, message))
@@ -910,6 +1106,7 @@ impl<'a> Parser<'a> {
         start: Span,
     ) -> Result<FnDecl, RustError> {
         if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "final") {
+            self.gate(Unstable::FinalFn)?;
             self.advance();
         }
         let is_const = self.eat_kw(Kw::Const);
@@ -1019,7 +1216,33 @@ impl<'a> Parser<'a> {
             span: start.merge(end),
             unstable: None,
             unstable_in_constants: None,
+            features: self.target_features(place, attrs, call.is_unsafe)?,
         })
+    }
+
+    /// The features of the processor that a function with these attributes enables.
+    fn target_features(
+        &self,
+        place: FnPlace,
+        attrs: &[Attr],
+        is_unsafe: bool,
+    ) -> Result<TargetFeatures, RustError> {
+        let own = attrs.iter().find(|a| a.path == ["target_feature"]);
+        let Some(attr) = own.filter(|_| !self.skip_macros) else {
+            return Ok(TargetFeatures::default());
+        };
+        let has = |feature: &str| self.has_feature(feature) || self.is_from_library(attr.context);
+        let features = TargetFeatures::of(attrs, self.env.cfg.target, has)?;
+        let is_inlined = |a: &&Attr| a.path == ["inline"] && a.args.words().eq(["always"]);
+        let inlined = attrs.iter().find(is_inlined);
+        if let Some(inlined) = inlined.filter(|_| !features.is_empty()) {
+            let message = "cannot use `#[inline(always)]` with `#[target_feature]`";
+            return Err(RustError::new(Phase::Parse, inlined.span, message));
+        }
+        if place == FnPlace::Trait && !is_unsafe {
+            check_safe_method(&features, attrs)?;
+        }
+        Ok(features)
     }
 
     fn is_self_param(&self) -> bool {
@@ -1088,6 +1311,9 @@ impl<'a> Parser<'a> {
             self.expect(&TokenKind::Colon)?;
             let ty = self.parse_type()?;
             let mut fend = ty.span;
+            if self.at(&TokenKind::Eq) {
+                self.gate(Unstable::DefaultFieldValue)?;
+            }
             let default = if self.eat(&TokenKind::Eq) {
                 let d = self.parse_expr()?;
                 fend = d.span;
@@ -1095,7 +1321,7 @@ impl<'a> Parser<'a> {
             } else {
                 None
             };
-            if self.is_enabled(&attrs)? {
+            if self.is_active(&attrs, Form::Field)? {
                 fields.push(FieldDecl {
                     attrs,
                     vis,
@@ -1125,7 +1351,7 @@ impl<'a> Parser<'a> {
             let vis = self.parse_field_vis(of)?;
             let ty = self.parse_type()?;
             let fend = ty.span;
-            if self.is_enabled(&attrs)? {
+            if self.is_active(&attrs, Form::Field)? {
                 fields.push(TupleFieldDecl {
                     attrs,
                     vis,
@@ -1152,7 +1378,7 @@ impl<'a> Parser<'a> {
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
             let attrs = self.parse_outer_attrs()?;
             let vstart = self.cur().span;
-            match self.is_enabled(&attrs)? {
+            match self.is_active(&attrs, Form::Variant)? {
                 true => self.expect_no_vis()?,
                 false => self.parse_vis()?,
             };
@@ -1220,20 +1446,61 @@ impl<'a> Parser<'a> {
         Ok((decl, end))
     }
 
-    fn parse_const_decl(&mut self, start: Span) -> Result<ConstDecl, RustError> {
+    fn parse_const(&mut self, start: Span) -> Result<ConstItem, RustError> {
         self.expect_kw(Kw::Const)?;
         let (name, _) = self.expect_ident_or_underscore()?;
         self.expect(&TokenKind::Colon)?;
         let ty = self.parse_type()?;
-        self.expect(&TokenKind::Eq)?;
-        let init = Rc::new(self.parse_expr()?);
-        let end = self.expect(&TokenKind::Semi)?;
-        Ok(ConstDecl {
+        let value = match self.eat(&TokenKind::Eq) {
+            true => Some(Rc::new(self.parse_expr()?)),
+            false => None,
+        };
+        let span = start.merge(self.expect(&TokenKind::Semi)?);
+        Ok(ConstItem {
             name,
             ty,
-            init,
-            span: start.merge(end),
+            value,
+            span,
         })
+    }
+
+    fn parse_type_item(&mut self, start: Span) -> Result<TypeItem, RustError> {
+        self.expect_kw(Kw::Type)?;
+        let (name, _) = self.expect_ident()?;
+        let generics = self.parse_generic_params()?;
+        let bounds = match self.eat(&TokenKind::Colon) {
+            true => self.parse_bounds()?,
+            false => Vec::new(),
+        };
+        let mut where_clause = self.parse_where_clause()?;
+        let (mut value, mut late_where) = (None, None);
+        if self.eat(&TokenKind::Eq) {
+            value = Some(self.parse_type()?);
+            late_where = self.at_kw(Kw::Where).then(|| self.cur().span);
+            where_clause.append(self.parse_where_clause()?);
+        }
+        let span = start.merge(self.expect(&TokenKind::Semi)?);
+        Ok(TypeItem {
+            name,
+            generics,
+            bounds,
+            where_clause,
+            value,
+            late_where,
+            span,
+        })
+    }
+
+    /// An item that has to have a value here: the error says that `what` lacks it. In code that is
+    /// no part of the program, it is nothing.
+    fn without_value<T>(&self, what: &str, span: Span) -> Result<Option<T>, RustError> {
+        match self.skip_macros {
+            true => Ok(None),
+            false => {
+                let message = format!("{what} without body");
+                Err(RustError::new(Phase::Parse, span, message))
+            }
+        }
     }
 
     pub(super) fn parse_static_decl(
@@ -1268,7 +1535,11 @@ impl<'a> Parser<'a> {
         let (TokenKind::StrLit(name) | TokenKind::RawStrLit(name, _)) = &self.cur().kind else {
             return Ok(Abi::C);
         };
+        if let Some(part) = Unstable::abi(name) {
+            self.gate(part)?;
+        }
         let abi = match Abi::named(name) {
+            _ if self.skip_macros => Ok(Abi::C),
             Some(abi) if abi.is_supported(self.env.cfg.target) => Ok(abi),
             Some(_) => Err(format!(
                 "\"{name}\" is not a supported ABI for the current target"
@@ -1297,6 +1568,16 @@ impl<'a> Parser<'a> {
             span: start.merge(end),
         };
         for (is_qualified, mut item) in parsed {
+            if matches!(&item.kind, ItemKind::Fn(f) if f.name == "main") {
+                let message = "the `main` function cannot be declared in an `extern` block";
+                return Err(RustError::new(Phase::Parse, item.span, message));
+            }
+            let form = match item.kind {
+                ItemKind::Fn(_) => Form::ForeignFn,
+                ItemKind::Static(_) => Form::ForeignStatic,
+                _ => Form::ForeignType,
+            };
+            self.check_attrs(&item.attrs, form)?;
             if let ItemKind::Fn(f) = &mut item.kind {
                 f.call.abi = abi;
             }
@@ -1326,7 +1607,9 @@ impl<'a> Parser<'a> {
             decl.is_unsafe = !is_safe;
             let span = decl.span;
             (ItemKind::Static(Box::new(decl)), span)
-        } else if self.eat_kw(Kw::Type) {
+        } else if self.at_kw(Kw::Type) {
+            self.gate(Unstable::ExternType)?;
+            self.advance();
             let (name, _) = self.expect_ident()?;
             let span = start.merge(self.expect(&TokenKind::Semi)?);
             (
@@ -1340,7 +1623,7 @@ impl<'a> Parser<'a> {
             (ItemKind::Fn(Box::new(decl)), span)
         };
         let item = Item {
-            attrs,
+            attrs: attrs.into(),
             vis,
             is_default: false,
             kind,
@@ -1357,10 +1640,14 @@ impl<'a> Parser<'a> {
         attrs: &mut Vec<Attr>,
         start: Span,
     ) -> Result<TraitDecl, RustError> {
+        let first = (self.cur().span, self.cur().context);
         self.expect_kw(Kw::Trait)?;
         let (name, _) = self.expect_ident()?;
         let generics = self.parse_generic_params()?;
         let is_alias = self.eat(&TokenKind::Eq);
+        if is_alias {
+            self.gate_at(Unstable::TraitAlias, first)?;
+        }
         let mut bounds = Vec::new();
         if is_alias || self.eat(&TokenKind::Colon) {
             bounds = self.parse_bounds()?;
@@ -1377,6 +1664,15 @@ impl<'a> Parser<'a> {
             })?;
             self.expect(&TokenKind::RBrace)?
         };
+        for (attrs, item) in &items {
+            let form = match item {
+                TraitItem::Fn(f) if f.body.is_none() => Form::RequiredMethod,
+                TraitItem::Fn(_) => Form::ProvidedMethod,
+                TraitItem::Const { .. } => Form::AssocConst,
+                TraitItem::Type { .. } => Form::AssocType,
+            };
+            self.check_attrs(attrs, form)?;
+        }
         let (item_attrs, items) = items.into_iter().unzip();
         Ok(TraitDecl {
             name,
@@ -1400,40 +1696,28 @@ impl<'a> Parser<'a> {
     ) -> Result<(), RustError> {
         let (start, before) = (self.cur().span, attrs.len());
         self.expect_no_vis()?;
-        let item = if self.eat_kw(Kw::Type) {
-            let (name, _) = self.expect_ident()?;
-            let generics = self.parse_generic_params()?;
-            let mut bounds = Vec::new();
-            if self.eat(&TokenKind::Colon) {
-                bounds = self.parse_bounds()?;
+        self.expect_no_static()?;
+        let first = (self.cur().span, self.cur().context);
+        let item = if self.at_kw(Kw::Type) {
+            let item = self.parse_type_item(start)?;
+            if item.value.is_some() {
+                self.gate_at(Unstable::AssocTypeDefault, first)?;
             }
-            let default = match self.eat(&TokenKind::Eq) {
-                true => Some(self.parse_type()?),
-                false => None,
-            };
-            let where_clause = self.parse_where_clause()?;
             TraitItem::Type {
-                name,
-                generics,
-                bounds,
-                where_clause,
-                default,
-                span: start.merge(self.expect(&TokenKind::Semi)?),
+                name: item.name,
+                generics: item.generics,
+                bounds: item.bounds,
+                where_clause: item.where_clause,
+                default: item.value,
+                span: item.span,
             }
         } else if self.at_kw(Kw::Const) && !self.is_fn_start() {
-            self.advance();
-            let (name, _) = self.expect_ident()?;
-            self.expect(&TokenKind::Colon)?;
-            let ty = self.parse_type()?;
-            let default = match self.eat(&TokenKind::Eq) {
-                true => Some(Rc::new(self.parse_expr()?)),
-                false => None,
-            };
+            let item = self.parse_const(start)?;
             TraitItem::Const {
-                name,
-                ty,
-                default,
-                span: start.merge(self.expect(&TokenKind::Semi)?),
+                name: item.name,
+                ty: item.ty,
+                default: item.value,
+                span: item.span,
             }
         } else {
             let mut decl = self.parse_fn_decl(FnPlace::Trait, &mut attrs, start)?;
@@ -1490,6 +1774,12 @@ impl<'a> Parser<'a> {
             false => self.parse_open_generics()?,
         };
         // `#![feature(const_trait_impl)]`: optional `const` / `[const]` trait impl qualifier.
+        if self.at_kw(Kw::Const) || self.at(&TokenKind::LBracket) {
+            let is_const = self.at_kw(Kw::Const) || self.peek(1).kind == TokenKind::Kw(Kw::Const);
+            if is_const {
+                self.gate(Unstable::ConstTrait)?;
+            }
+        }
         if self.at_kw(Kw::Const) {
             is_const_impl = true;
             self.advance();
@@ -1502,8 +1792,15 @@ impl<'a> Parser<'a> {
             self.advance();
             self.advance();
         }
-        // `#![feature(negative_impls)]`: `impl !Trait for Ty {}`.
-        let is_negative = self.eat(&TokenKind::Bang);
+        // `!` alone is a type.
+        let is_type = matches!(
+            self.peek(1).kind,
+            TokenKind::LBrace | TokenKind::Kw(Kw::For | Kw::Where)
+        );
+        if self.at(&TokenKind::Bang) && !is_type {
+            self.gate(Unstable::NegativeImpl)?;
+        }
+        let is_negative = !is_type && self.eat(&TokenKind::Bang);
         let first_ty = self.parse_type()?;
         let trait_span = first_ty.span;
         let (trait_path, target) = if self.eat_kw(Kw::For) {
@@ -1526,22 +1823,43 @@ impl<'a> Parser<'a> {
         self.expect(&TokenKind::LBrace)?;
         attrs.append(&mut self.parse_inner_attrs()?);
         let mut items: Vec<Item> = Vec::new();
+        let of_trait = trait_path.is_some();
         let item: Element<'a, Item> = match trait_path {
             Some(_) => |p, attrs, items| {
                 let start = p.cur().span;
                 let vis = p.expect_no_vis()?;
+                p.expect_no_static()?;
                 items.extend(p.parse_item_after_vis(attrs, vis, start)?);
                 Ok(())
             },
             None => |p, attrs, items| {
                 let start = p.cur().span;
                 let vis = p.parse_vis()?;
+                p.expect_no_static()?;
                 items.extend(p.parse_item_after_vis(attrs, vis, start)?);
                 Ok(())
             },
         };
         self.parse_body(&mut items, item)?;
         for item in &mut items {
+            let form = match item.kind {
+                ItemKind::Fn(_) if of_trait => Form::ImplMethod,
+                ItemKind::Fn(_) => Form::Method,
+                ItemKind::Const(_) => Form::AssocConst,
+                _ => Form::AssocType,
+            };
+            self.check_attrs(&item.attrs, form)?;
+            if let ItemKind::Fn(f) = &item.kind {
+                if of_trait && !f.call.is_unsafe {
+                    check_safe_method(&f.features, &item.attrs)?;
+                }
+                check_symbol(item, &f.name, &[&f.generics, &generics])?;
+            }
+            if let ItemKind::TypeAlias(a) = &item.kind
+                && let Some(at) = a.ty.first_impl()
+            {
+                self.gate_at(Unstable::AssocTypeOpaque, (at, Context::default()))?;
+            }
             lacks_body(item, "associated function in `impl` without body")?;
             if let ItemKind::Fn(f) = &mut item.kind {
                 if f.is_const && trait_path.is_some() {
@@ -1626,9 +1944,10 @@ impl<'a> Parser<'a> {
         }
         let (mut attrs, mut inner) = (attrs, contents.attrs);
         attrs.append(&mut inner);
+        self.check_attrs(&attrs, Form::Module)?;
         let items = contents.items;
         Ok(vec![Item {
-            attrs,
+            attrs: attrs.into(),
             vis,
             is_default: false,
             kind: ItemKind::Mod(Box::new(ModDecl { name, items })),
@@ -1686,6 +2005,9 @@ impl<'a> Parser<'a> {
 
     pub(super) fn parse_use_tree(&mut self) -> Result<UseTree, RustError> {
         let tree = self.parse_use_subtree(true)?;
+        if self.skip_macros {
+            return Ok(tree);
+        }
         for (path, binds) in tree.imports() {
             // `use a::super::{self};`
             let is_keyword = |n: &str| matches!(n, "self" | "super" | "crate");
@@ -1725,7 +2047,7 @@ impl<'a> Parser<'a> {
     fn parse_use_tree_after(&mut self, is_first: bool) -> Result<UseTree, RustError> {
         let at = self.cur().span;
         if self.eat(&TokenKind::Star) {
-            if is_first {
+            if is_first && !self.skip_macros {
                 let message = "cannot glob-import all possible crates";
                 return Err(RustError::new(Phase::Parse, at, message));
             }
@@ -1759,7 +2081,7 @@ impl<'a> Parser<'a> {
             true => Some(self.expect_ident_or_underscore()?.0),
             false => None,
         };
-        if is_first && is_root && alias.is_none() {
+        if is_first && is_root && alias.is_none() && !self.skip_macros {
             let message = "imports need to be explicitly named";
             return Err(RustError::new(Phase::Parse, at, message));
         }
@@ -1875,6 +2197,66 @@ fn variable(name: &str, is_mut: bool, span: Span) -> Pat {
         subpat: None,
     };
     Pat { kind, span }
+}
+
+/// Refuses a symbol of its own for an item that can have several, or a name that a symbol cannot
+/// have (Reference, `abi.no_mangle`).
+fn check_symbol(item: &Item, name: &str, of: &[&GenericParams]) -> Result<(), RustError> {
+    let is = |a: &Attr, name: &str| a.path == [name];
+    let gives_symbol = |a: &&Attr| is(a, "no_mangle") || is(a, "export_name");
+    let Some(attr) = item.attrs.iter().find(gives_symbol) else {
+        return Ok(());
+    };
+    let message = match name.is_ascii() || !is(attr, "no_mangle") {
+        _ if of.iter().any(|generics| !generics.is_empty()) => {
+            "functions generic over types or consts must be mangled"
+        }
+        true => return Ok(()),
+        false => "`#[no_mangle]` requires ASCII identifier",
+    };
+    Err(RustError::new(Phase::Parse, item.span, message))
+}
+
+/// Refuses features on a safe method of a trait: who calls it cannot know of them (Reference,
+/// `attributes.codegen.target_feature.allowed-positions`).
+fn check_safe_method(features: &TargetFeatures, attrs: &[Attr]) -> Result<(), RustError> {
+    let own = attrs.iter().find(|a| a.path == ["target_feature"]);
+    let Some(attr) = own.filter(|_| !features.is_empty()) else {
+        return Ok(());
+    };
+    let message = "`#[target_feature(..)]` cannot be applied to safe trait method";
+    Err(RustError::new(Phase::Parse, attr.span, message))
+}
+
+/// The unstable features that a macro with these attributes can use.
+pub(super) fn allowed_by(attrs: &[Attr]) -> Vec<String> {
+    let mut attrs = attrs.iter();
+    let own = attrs.find(|a| a.path == ["allow_internal_unstable"]);
+    own.map_or_else(Vec::new, |a| a.args.words().collect())
+}
+
+/// The form of an item outside of traits, impls, and extern blocks.
+fn form_of(kind: &ItemKind) -> Form {
+    match kind {
+        ItemKind::Fn(_) => Form::Fn,
+        ItemKind::Adt(d) | ItemKind::Derives(d) => match d.body {
+            AdtBody::Struct(_) => Form::Struct,
+            AdtBody::Enum(_) => Form::Enum,
+            AdtBody::Union(_) => Form::Union,
+        },
+        ItemKind::ForeignType(_) => Form::ForeignType,
+        ItemKind::TypeAlias(_) => Form::TypeAlias,
+        ItemKind::Const(_) => Form::Const,
+        ItemKind::Static(_) => Form::Static,
+        ItemKind::ExternBlock(_) => Form::ExternBlock,
+        ItemKind::Trait(_) => Form::Trait,
+        ItemKind::ExternCrate(_) => Form::ExternCrate,
+        ItemKind::Impl(i) if i.trait_path.is_some() => Form::TraitImpl,
+        ItemKind::Impl(_) => Form::InherentImpl,
+        ItemKind::Mod(_) => Form::Module,
+        ItemKind::Use(_) => Form::Use,
+        ItemKind::GlobalAsm(_) => Form::GlobalAsm,
+    }
 }
 
 fn block_expr(b: Block) -> Expr {

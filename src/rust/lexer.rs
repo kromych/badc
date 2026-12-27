@@ -318,62 +318,18 @@ fn min_raw_str_hashes(s: &str) -> u8 {
     n.min(255) as u8
 }
 
-fn combine_punct(mut raw: Vec<Token>) -> Vec<Token> {
-    let mut out = Vec::with_capacity(raw.len() + 1);
-    let mut i = 0;
-    while i < raw.len() {
-        // Try 3-character punctuation when strictly adjacent.
-        if i + 2 < raw.len()
-            && raw[i].span.end() == raw[i + 1].span.start()
-            && raw[i + 1].span.end() == raw[i + 2].span.start()
-            && let Some(kind) = match (&raw[i].kind, &raw[i + 1].kind, &raw[i + 2].kind) {
-                (TokenKind::Dot, TokenKind::Dot, TokenKind::Eq) => Some(TokenKind::DotDotEq),
-                (TokenKind::Dot, TokenKind::Dot, TokenKind::Dot) => Some(TokenKind::DotDotDot),
-                (TokenKind::Lt, TokenKind::Lt, TokenKind::Eq) => Some(TokenKind::ShlEq),
-                (TokenKind::Gt, TokenKind::Gt, TokenKind::Eq) => Some(TokenKind::ShrEq),
-                _ => None,
-            }
+/// Joins adjacent characters to the longest operators that they make up.
+fn combine_punct(raw: Vec<Token>) -> Vec<Token> {
+    let mut out: Vec<Token> = Vec::with_capacity(raw.len() + 1);
+    for token in raw {
+        if let Some(last) = out.last_mut()
+            && last.span.end() == token.span.start()
+            && let Some(kind) = last.kind.glue(&token.kind)
         {
-            out.push(Token::new(kind, raw[i].span.merge(raw[i + 2].span)));
-            i += 3;
+            *last = Token::new(kind, last.span.merge(token.span));
             continue;
         }
-
-        // Try 2-character punctuation when strictly adjacent.
-        if i + 1 < raw.len()
-            && raw[i].span.end() == raw[i + 1].span.start()
-            && let Some(kind) = match (&raw[i].kind, &raw[i + 1].kind) {
-                (TokenKind::Colon, TokenKind::Colon) => Some(TokenKind::ColonColon),
-                (TokenKind::Minus, TokenKind::Gt) => Some(TokenKind::Arrow),
-                (TokenKind::Eq, TokenKind::Gt) => Some(TokenKind::FatArrow),
-                (TokenKind::Dot, TokenKind::Dot) => Some(TokenKind::DotDot),
-                (TokenKind::Eq, TokenKind::Eq) => Some(TokenKind::EqEq),
-                (TokenKind::Bang, TokenKind::Eq) => Some(TokenKind::Ne),
-                (TokenKind::Lt, TokenKind::Eq) => Some(TokenKind::Le),
-                (TokenKind::Gt, TokenKind::Eq) => Some(TokenKind::Ge),
-                (TokenKind::And, TokenKind::And) => Some(TokenKind::AndAnd),
-                (TokenKind::Or, TokenKind::Or) => Some(TokenKind::OrOr),
-                (TokenKind::Lt, TokenKind::Lt) => Some(TokenKind::Shl),
-                (TokenKind::Gt, TokenKind::Gt) => Some(TokenKind::Shr),
-                (TokenKind::Plus, TokenKind::Eq) => Some(TokenKind::PlusEq),
-                (TokenKind::Minus, TokenKind::Eq) => Some(TokenKind::MinusEq),
-                (TokenKind::Star, TokenKind::Eq) => Some(TokenKind::StarEq),
-                (TokenKind::Slash, TokenKind::Eq) => Some(TokenKind::SlashEq),
-                (TokenKind::Percent, TokenKind::Eq) => Some(TokenKind::PercentEq),
-                (TokenKind::And, TokenKind::Eq) => Some(TokenKind::AndEq),
-                (TokenKind::Or, TokenKind::Eq) => Some(TokenKind::OrEq),
-                (TokenKind::Caret, TokenKind::Eq) => Some(TokenKind::CaretEq),
-                _ => None,
-            }
-        {
-            out.push(Token::new(kind, raw[i].span.merge(raw[i + 1].span)));
-            i += 2;
-            continue;
-        }
-
-        let eof = Token::new(TokenKind::Eof, Span::DUMMY);
-        out.push(core::mem::replace(&mut raw[i], eof));
-        i += 1;
+        out.push(token);
     }
     out
 }
@@ -644,6 +600,16 @@ fn strip_raw_delims(
     Ok(&body[start..body.len() - end_trim])
 }
 
+/// Reports a character that has to be written as an escape in a literal of this `kind`
+/// (Reference, `lex.token.literal.char.syntax`).
+fn needs_no_escape(c: char, kind: &str, span: Span) -> Result<(), RustError> {
+    if !matches!(c, '\n' | '\r' | '\t' | '\'') {
+        return Ok(());
+    }
+    let message = format!("{kind} constant must be escaped: `{}`", c.escape_default());
+    Err(RustError::new(Phase::Lex, span, message))
+}
+
 fn unescape_char(s: &str, span: Span) -> Result<char, RustError> {
     let mut chars = s.chars();
     let Some(first) = chars.next() else {
@@ -652,6 +618,7 @@ fn unescape_char(s: &str, span: Span) -> Result<char, RustError> {
     let c = if first == '\\' {
         parse_escape(&mut chars, span)?
     } else {
+        needs_no_escape(first, "character", span)?;
         first
     };
     if chars.next().is_some() {
@@ -672,6 +639,7 @@ fn unescape_byte(s: &str, span: Span) -> Result<u8, RustError> {
     let b = if first == '\\' {
         parse_byte_escape(&mut chars, span)?
     } else if first.is_ascii() {
+        needs_no_escape(first, "byte", span)?;
         first as u8
     } else {
         return Err(RustError::new(
@@ -821,8 +789,12 @@ fn parse_escape(chars: &mut impl Iterator<Item = char>, span: Span) -> Result<ch
                     closed = true;
                     break;
                 }
-                if c == '_' {
+                if c == '_' && digits > 0 {
                     continue;
+                }
+                if c == '_' {
+                    let message = "invalid start of unicode escape: `_`";
+                    return Err(RustError::new(Phase::Lex, span, message));
                 }
                 let d = c.to_digit(16).ok_or_else(|| {
                     RustError::new(Phase::Lex, span, "invalid hex digit in \\u{}")

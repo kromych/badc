@@ -328,7 +328,7 @@ impl<'p, 'a> Exchange<'p, 'a> {
 
     /// The literal that an expression is after the expansion of its macros.
     fn literal(&self, tokens: Vec<Token>) -> Option<Vec<Token>> {
-        let mut sub = self.parser.expansion(tokens);
+        let mut sub = self.parser.expansion(tokens, &[]);
         let expr = sub.parse_expr().ok().filter(|_| sub.at_eof())?;
         let of = |expr: &Expr| {
             let kind = match &expr.kind {

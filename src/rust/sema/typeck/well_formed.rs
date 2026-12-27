@@ -519,7 +519,7 @@ impl Sema {
         let mut objects = Vec::new();
         let mut find = |part: TypePart<'_>| {
             if let TypePart::Type(t) = part
-                && let TypeExprKind::Dyn(_) = t.kind
+                && let TypeExprKind::Dyn { .. } = t.kind
             {
                 objects.push(t.clone());
             }

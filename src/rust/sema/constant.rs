@@ -73,7 +73,7 @@ pub(crate) struct Constants {
     /// The types in the expressions without a declaration that have closures, by the closures.
     pub bodies: HashMap<u32, Rc<BodyTypes>>,
     /// The statics of values to which references are constants, by size, alignment, and value.
-    pub promoted: HashMap<(u64, u64, HirGlobalInit), GlobalId>,
+    pub promoted: HashMap<(u64, u64, ExactInit), GlobalId>,
     /// The number of constants that are being evaluated.
     depth: usize,
     /// What is done at the moment.
@@ -492,12 +492,12 @@ impl Sema {
     pub(super) fn promoted_static(&mut self, e: &HirExpr) -> Option<GlobalId> {
         let init = HirGlobalInit::of(self.interpret_shareable(e).ok()??);
         let (size, align) = (self.types.size_of(e.ty), self.types.align_of(e.ty));
-        let key = (size, align, init);
+        let key = (size, align, ExactInit(init));
         if let Some(&id) = self.constants.promoted.get(&key) {
             return Some(id);
         }
         let id = GlobalId(self.globals.len() as u32);
-        let global = HirGlobal::constant(id, "promoted", e.ty, key.2.clone(), e.span);
+        let global = HirGlobal::constant(id, "promoted", e.ty, key.2.0.clone(), e.span);
         self.globals.push(global);
         self.constants.promoted.insert(key, id);
         Some(id)

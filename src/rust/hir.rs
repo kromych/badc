@@ -498,7 +498,22 @@ impl HirData {
     }
 }
 
-/// Data is equal if it is so in the program, which has zeros where there is no value.
+impl HirData {
+    /// Whether the same bytes have no value, also in the objects that equal data refers to.
+    fn has_gaps_of(&self, other: &Self) -> bool {
+        let mut addresses = self.addresses.iter().zip(&other.addresses);
+        self.unset == other.unset
+            && addresses.all(|((_, a), (_, b))| match (a, b) {
+                (HirAddress::Object { object: a, .. }, HirAddress::Object { object: b, .. }) => {
+                    Rc::ptr_eq(a, b) || a.data.has_gaps_of(&b.data)
+                }
+                _ => true,
+            })
+    }
+}
+
+/// Data is equal if it is so in the program, which has zeros where there is no value. A constant
+/// that reads it tells the two apart.
 impl PartialEq for HirData {
     fn eq(&self, other: &Self) -> bool {
         (&self.bytes, &self.addresses) == (&other.bytes, &other.addresses)
@@ -626,6 +641,29 @@ impl HirGlobalInit {
             true => Self::Zero,
             false => Self::Value(object),
         }
+    }
+}
+
+/// A first value that is equal only to those with values in the same bytes: a constant can read
+/// it.
+#[derive(Debug, Clone)]
+pub struct ExactInit(pub HirGlobalInit);
+
+impl PartialEq for ExactInit {
+    fn eq(&self, other: &Self) -> bool {
+        let has_same_gaps = match (&self.0, &other.0) {
+            (HirGlobalInit::Value(a), HirGlobalInit::Value(b)) => a.data.has_gaps_of(&b.data),
+            _ => true,
+        };
+        has_same_gaps && self.0 == other.0
+    }
+}
+impl Eq for ExactInit {}
+
+/// Values that differ only in what has no value have the same hash.
+impl core::hash::Hash for ExactInit {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.0.hash(state);
     }
 }
 

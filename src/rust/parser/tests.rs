@@ -8,6 +8,7 @@ use core::cell::RefCell;
 
 use super::bridge::program;
 use super::{CfgContext, Next, ParseEnv, ParseHost};
+use crate::badc_codegen::target::Target;
 use crate::rust::ast::*;
 use crate::rust::macro_names::{MacroKind, MacroNames, ProcMacro};
 use crate::rust::span::{Origin, SourceMap};
@@ -91,7 +92,7 @@ fn parse_bytes(files: BTreeMap<&str, &[u8]>) -> Result<Crate, Vec<String>> {
         .add_library(&LibrarySources::default())
         .map_err(|e| show(e.into()))?;
     let names = RefCell::new(MacroNames::new(&sources).map_err(|e| show(e.into()))?);
-    let cfg = CfgContext::default();
+    let cfg = CfgContext::for_target(Target::LinuxAarch64);
     let host = Host { files };
     let parse_crate = |name: &str, path: &str, text: &str, origin: Origin| {
         let source = sources.add(path, text, origin)?;
@@ -602,7 +603,7 @@ fn order_of_attributes_and_derives() {
     let expected = [
         "a::DERIVED = \"# [ repr ( C ) ] struct S { b : u8 }\"",
         "a::NOTE = \"x y | # [ derive ( Note , Clone ) ] # [ repr ( C ) ] struct S { # [ cfg ( any ( ) ) ] a : u8 , b : u8 }\"",
-        "b::NOTE = \"z | # [ derive ( Clone , ) ] # [ repr ( C ) ] struct S ;\"",
+        "b::NOTE = \"z | # [ repr ( C ) ] struct S ;\"",
         "b::DERIVED = \"# [ repr ( C ) ] # [ note ( z ) ] struct S ;\"",
         "c::DERIVED = \"# [ derive ( Clone ) ] # [ repr ( C ) ] struct S ;\"",
         "d::DERIVED = \"enum E { A = f ! ( # [ $ x ] # [ cfg ( any ( ) ) ] 1 ) }\"",
@@ -627,8 +628,8 @@ fn keywords_in_attributes() {
     let text = "
         #[cfg(true)] const A: u8 = 1;
         #[cfg(any(false, not(true)))] const B: u8 = 2;
-        #[cfg_attr(true, unsafe(export_name = \"c\"))] const C: u8 = 3;";
-    check(&[("main.rs", text)], &["A = 1", "C = 3"]);
+        #[cfg_attr(true, unsafe(export_name = \"c\"))] static C: u8 = 3;";
+    check(&[("main.rs", text)], &["A = 1"]);
     let parsed = parse(&[("main.rs", text)]).unwrap();
     assert_eq!(parsed.items[1].attrs[0].path, ["export_name"]);
 }
@@ -761,4 +762,36 @@ fn malformed_patterns() {
         let text = format!("fn f() {{ match 1 {{ {pattern} => 1, _ => 2 }}; }}");
         check(&[("main.rs", &text)], &[]);
     }
+}
+
+/// Each line of the file is a program, under the first error of its parse. The number before it is
+/// the column of the error, `*` if the reference reports another place.
+#[test]
+fn verdicts_on_syntax() {
+    let (mut wanted, mut wrong) = ("ok", Vec::new());
+    for line in include_str!("syntax.txt").lines() {
+        let Some(case) = line.strip_prefix(' ') else {
+            wanted = line;
+            continue;
+        };
+        let (column, program) = match wanted {
+            "ok" => ("", case.trim_start()),
+            _ => case.trim_start().split_once(' ').unwrap(),
+        };
+        let found = match parse(&[("main.rs", program)]) {
+            Ok(_) => String::from("ok"),
+            Err(errors) => {
+                let (place, message) = errors[0].split_once(": ").unwrap();
+                let is_there = column == "*" || place == format!("main.rs:1:{column}");
+                match is_there {
+                    true => format!("error: {message}"),
+                    false => format!("{place}: {message}"),
+                }
+            }
+        };
+        if found != wanted {
+            wrong.push(format!("{program}\n    {found}, not {wanted}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

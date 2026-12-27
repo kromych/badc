@@ -32,16 +32,18 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
 use super::ast::*;
+use super::builtin_attrs::Form;
 use super::cursor::{Cursor, Mark};
 use super::diag::{Phase, RustError};
 use super::expansions::ExpansionId;
-use super::hygiene::{Contexts, CrateId, Hygiene, MacroId};
+use super::hygiene::{Context, Contexts, CrateId, Hygiene, MacroId};
 use super::limit::RecursionLimit;
 use super::macro_names::{Local, MacroNames, ModId, ProcMacro, TextScope};
 use super::macros::{self, FragSpec, MacroDef};
 use super::names;
 use super::span::{CrateText, Edition, Origin, Source, SourceMap, Span};
 use super::token::{Delim, FragGroup, Kw, Token, TokenKind, is_reserved};
+use super::unstable::Unstable;
 
 pub use cfg::{CfgContext, cfg_name};
 use expand::CallSite;
@@ -108,6 +110,8 @@ pub struct ParseEnv<'a> {
     /// The number of locals that have a name of their own in the syntax tree.
     aliases: Cell<u32>,
     path_roots: RefCell<BTreeSet<String>>,
+    /// The unstable features that the crate turns on.
+    features: RefCell<BTreeSet<String>>,
     errors: RefCell<Vec<RustError>>,
 }
 
@@ -136,6 +140,7 @@ impl<'a> ParseEnv<'a> {
             macro_sites: RefCell::default(),
             aliases: Cell::new(0),
             path_roots: RefCell::default(),
+            features: RefCell::default(),
             errors: RefCell::default(),
         }
     }
@@ -145,6 +150,10 @@ impl<'a> ParseEnv<'a> {
             Some(name) if self.part.origin != Origin::Own => CrateId::Other(name.into()),
             _ => CrateId::Own,
         }
+    }
+
+    fn has_feature(&self, name: &str) -> bool {
+        self.features.borrow().contains(name)
     }
 
     /// The number of a token stream that is scanned and then parsed.
@@ -205,7 +214,7 @@ impl<'a> ParseEnv<'a> {
             alias: None,
         };
         Some(Item {
-            attrs: Vec::new(),
+            attrs: ThinVec::new(),
             vis,
             is_default: false,
             kind: ItemKind::ExternCrate(Box::new(decl)),
@@ -225,6 +234,8 @@ impl<'a> ParseEnv<'a> {
             within: ExpansionId::default(),
             depth: 0,
             helpers: Rc::default(),
+            has_open_attrs: false,
+            allowed: Rc::default(),
         };
         let stream = self.new_stream();
         let mut first = Parser::new(self, Cow::Borrowed(&tokens), place.clone());
@@ -232,15 +243,19 @@ impl<'a> ParseEnv<'a> {
         if let Ok(attrs) = first.parse_inner_attrs() {
             let limit = RecursionLimit::of(&attrs);
             self.limit.set(limit.map_err(|e| alloc::vec![e])?);
+            *self.features.borrow_mut() = features_of(&attrs);
             library = self.library_item(&attrs);
         }
         scan::scan(self, stream, &tokens, place.clone());
+        let outside = Parser::new(self, Cow::Borrowed(&[]), place.clone());
         let mut parser = Parser::new(self, Cow::Owned(tokens), place);
         parser.stream = stream;
         let parsed = parser.parse_file();
         let mut errors = self.errors.take();
         match parsed {
             Ok(item::Contents { attrs, items }) if errors.is_empty() => {
+                let checked = outside.check_attrs(&attrs, Form::Crate);
+                checked.map_err(|e| alloc::vec![e])?;
                 let items = library.into_iter().chain(items).collect();
                 return Ok(Crate {
                     edition: self.part.edition,
@@ -264,6 +279,8 @@ impl<'a> ParseEnv<'a> {
 /// The items that an invocation stands for.
 pub(crate) struct Expansion {
     id: ExpansionId,
+    /// The unstable features that the macro can use.
+    allowed: Rc<[String]>,
     stream: u32,
     tokens: Vec<Token>,
     /// The place of the file that `include!` names.
@@ -283,15 +300,26 @@ pub(crate) struct Place {
     depth: usize,
     /// The attributes that belong to the derives of the item that an attribute macro made.
     helpers: Rc<[String]>,
+    /// Whether another macro still takes the item, whose attributes can be anything then.
+    has_open_attrs: bool,
+    /// The unstable features that the macros around the token can use.
+    allowed: Rc<[String]>,
 }
 
 impl Place {
-    /// The place of the expansion `within` of an invocation here.
-    fn inside(&self, within: ExpansionId) -> Self {
+    /// The place of the expansion `within` of an invocation here. The macro can use the unstable
+    /// features `allowed`.
+    fn inside(&self, within: ExpansionId, allowed: &[String]) -> Self {
+        let allowed = match allowed.is_empty() {
+            true => Rc::clone(&self.allowed),
+            false => [&self.allowed, allowed].concat().into(),
+        };
         Self {
             within,
+            allowed,
             depth: self.depth + 1,
             helpers: Rc::default(),
+            has_open_attrs: false,
             ..self.clone()
         }
     }
@@ -316,6 +344,9 @@ pub(crate) struct Parser<'a> {
     cursor: Cursor<'a>,
     /// Whether the parse only looks for the end of a macro fragment.
     pub(crate) skip_macros: bool,
+    /// The start of the last statement or element of a list, where an expression can have
+    /// attributes (Reference, `expr.attr.restriction`), and its first one.
+    whole_expr: Option<(Mark, Option<Span>)>,
     pub(crate) gen_buf_name: Option<String>,
     /// How deep the current construct is inside of others, and how deep what has been read of it
     /// nests. All later phases walk down the whole tree.
@@ -337,6 +368,7 @@ impl<'a> Parser<'a> {
             stream: env.new_stream(),
             cursor: Cursor::of_parser(tokens, Span::DUMMY),
             skip_macros: false,
+            whole_expr: None,
             gen_buf_name: None,
             nesting: 0,
             height: 0,
@@ -358,6 +390,31 @@ impl<'a> Parser<'a> {
             blocks: Rc::clone(&self.blocks),
             cursor: Cursor::of_parser(tokens, self.prev_span()),
             ..Parser::new(self.env, Cow::Borrowed(&[]), self.place.clone())
+        }
+    }
+
+    /// Whether the unstable feature is on here.
+    fn has_feature(&self, name: &str) -> bool {
+        self.env.has_feature(name) || self.place.allowed.iter().any(|allowed| allowed == name)
+    }
+
+    /// Reports a part of the language that the crate has not turned on, which the current token
+    /// begins.
+    fn gate(&self, part: Unstable) -> Result<(), RustError> {
+        let token = self.cur();
+        self.gate_at(part, (token.span, token.context))
+    }
+
+    /// The same for a part that begins with a token at `span` with this context. Macros of the
+    /// library can use all.
+    fn gate_at(&self, part: Unstable, (span, context): (Span, Context)) -> Result<(), RustError> {
+        let is_free = self.skip_macros && !part.is_never_syntax()
+            || self.env.part.origin == Origin::Library
+            || part.is_on(|feature| self.has_feature(feature))
+            || self.is_from_library(context);
+        match is_free {
+            true => Ok(()),
+            false => Err(RustError::new(Phase::Parse, span, part.message())),
         }
     }
 
@@ -735,7 +792,7 @@ impl<'a> Parser<'a> {
             FragSpec::Stmt => self.parse_stmt_fragment()?,
             FragSpec::Item => {
                 self.parse_outer_attrs()?;
-                self.skip_item()?;
+                self.parse_removed_item()?;
             }
             FragSpec::Meta => self.skip_attr_body()?,
             // The matcher takes these.
@@ -792,10 +849,8 @@ impl<'a> Parser<'a> {
                 break;
             }
             if self.at(&TokenKind::ColonColon) {
-                if matches!(
-                    self.peek(1).kind,
-                    TokenKind::Lt | TokenKind::Shl | TokenKind::LParen
-                ) {
+                let next = &self.peek(1).kind;
+                if next.opens_args() || *next == TokenKind::LParen {
                     self.advance();
                     continue;
                 }

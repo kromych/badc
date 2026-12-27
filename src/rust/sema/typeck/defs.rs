@@ -28,6 +28,7 @@ use crate::rust::ast::*;
 use crate::rust::call_kind::CallKind;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::span::Span;
+use crate::rust::target_features::TargetFeatures;
 use crate::rust::types::{DynPrincipal, MonoArg, TypeId, TypeKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -150,6 +151,8 @@ pub(crate) struct Sig {
     /// Whether the first parameter is `self`.
     pub has_self: bool,
     pub call: CallKind,
+    /// The features of the processor that the function enables.
+    pub features: TargetFeatures,
 }
 
 impl Sig {
@@ -160,6 +163,7 @@ impl Sig {
             ret: ty,
             has_self: false,
             call: CallKind::default(),
+            features: TargetFeatures::default(),
         }
     }
 }
@@ -807,6 +811,7 @@ impl Sema {
                         ret: self.tys.adt(adt, args),
                         has_self: false,
                         call: CallKind::default(),
+                        features: TargetFeatures::default(),
                     },
                     preds: self.adt_preds(adt)?,
                     opaques: Vec::new(),
@@ -887,6 +892,7 @@ impl Sema {
                 ret,
                 has_self,
                 call: decl.call,
+                features: decl.features.clone(),
             },
             preds,
             opaques,

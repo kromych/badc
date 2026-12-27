@@ -12,6 +12,7 @@ use super::control::To;
 use super::scopes::Kind;
 use super::*;
 use crate::rust::ast::*;
+use crate::rust::sema::typeck::defs::DefId;
 use crate::rust::span::Edition;
 
 /// A value that is called.
@@ -23,7 +24,17 @@ pub(super) struct Called {
 }
 
 impl Builder<'_, '_> {
-    /// If the callee is an unsafe function, its name for messages.
+    /// What a call of `def` is, for the message that it is unsafe.
+    fn call_of_item(&mut self, def: DefId) -> Res<String> {
+        let name = self.cx.sema.path_of(def);
+        let info = self.cx.sema.def_info(def)?;
+        Ok(match info.sig.call.is_unsafe {
+            true => format!("call to unsafe function `{name}`"),
+            false => format!("call to function `{name}` with `#[target_feature]`"),
+        })
+    }
+
+    /// If the callee is an unsafe function, what a call of it is.
     pub(super) fn unsafe_callee(&mut self, callee: &Expr) -> Option<String> {
         let calls = self.out.calls.get(&expr_key(callee));
         let derefs = calls.map_or(0, |c| c.derefs);
@@ -35,8 +46,8 @@ impl Builder<'_, '_> {
         }
         match self.cx.kind(called) {
             TyKind::FnDef(def, _) if self.was_safe(def, callee.span) => None,
-            TyKind::FnDef(def, _) => Some(format!(" `{}`", self.cx.sema.path_of(def))),
-            _ => Some(String::new()),
+            TyKind::FnDef(def, _) => self.call_of_item(def).ok(),
+            _ => Some("call to unsafe function".into()),
         }
     }
 
@@ -121,12 +132,12 @@ impl Builder<'_, '_> {
         if let Some(callee) = self.out.callees.get(&key) {
             self.calls_function(callee.def, &callee.args, m.span);
         }
-        if let Some(def) = self.out.callees.get(&key).map(|c| c.def)
-            && self.cx.sema.def_info(def)?.sig.call.is_unsafe
-            && !self.was_safe(def, e.span)
-        {
-            let name = self.cx.sema.path_of(def);
-            self.needs_unsafe(&format!("call to unsafe function `{name}`"), e.span);
+        if let Some(def) = self.out.callees.get(&key).map(|c| c.def) {
+            let info = self.cx.sema.def_info(def)?;
+            if self.cx.call_kind(&info.sig).is_unsafe && !self.was_safe(def, e.span) {
+                let what = self.call_of_item(def)?;
+                self.needs_unsafe(&what, e.span);
+            }
         }
         let receiver = self.receiver(key, &m.receiver)?;
         let call = self.call_at(key, &m.ty_args, e.span);

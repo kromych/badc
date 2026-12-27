@@ -1,7 +1,6 @@
 //! Type, path, and core-type resolution, enum layout calculation, and attribute
 //! parsing helpers.
 
-use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -70,12 +69,6 @@ pub(super) fn intrinsic_of(attrs: &[Attr], name: &str) -> Option<String> {
     let is_it = |a: &&Attr| a.path.len() == 1 && a.path[0] == "rustc_intrinsic";
     let named = attrs.iter().find(is_it)?.args.text();
     Some(named.map_or_else(|| names::spelled(name).into_owned(), String::from))
-}
-
-/// The unstable features that the attributes of a crate turn on.
-pub(super) fn features_of(attrs: &[Attr]) -> BTreeSet<String> {
-    let attrs = attrs.iter().filter(|a| a.path == ["feature"]);
-    attrs.flat_map(|a| a.args.words()).collect()
 }
 
 pub(super) fn is_test_attr(attrs: &[Attr]) -> bool {

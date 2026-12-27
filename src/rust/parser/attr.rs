@@ -5,11 +5,16 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::Parser;
+use super::expand::CallSite;
 use crate::rust::ast::*;
+use crate::rust::builtin_attrs::{self, Form, TOOLS};
 use crate::rust::diag::{Phase, RustError};
+use crate::rust::hygiene::{Context, CrateId};
+use crate::rust::macro_names::{MacroKind, MacroRef};
 use crate::rust::names;
-use crate::rust::span::Edition;
+use crate::rust::span::{Edition, Origin};
 use crate::rust::token::{Delim, Kw, TokenKind};
+use crate::rust::unstable::Unstable;
 
 impl Parser<'_> {
     /// Parse outer attributes `#[...]` (including `#[unsafe(...)]` and `#[cfg_attr(...)]`).
@@ -37,7 +42,7 @@ impl Parser<'_> {
 
     /// Adds the attribute, or those for which a `cfg_attr` stands (Reference, `cfg.attr`).
     fn expand_cfg_attr(&self, attr: Attr, out: &mut Vec<Attr>) -> Result<(), RustError> {
-        if attr.path != ["cfg_attr"] {
+        if attr.path != ["cfg_attr"] || self.skip_macros {
             out.push(attr);
             return Ok(());
         }
@@ -52,7 +57,9 @@ impl Parser<'_> {
         if sub.at_eof() {
             return malformed("no predicate");
         }
-        let is_active = match self.env.cfg.holds(&sub.parse_meta_item()?) {
+        let predicate = sub.parse_meta_item()?;
+        self.gate_predicate(&predicate, attr.context)?;
+        let is_active = match self.env.cfg.holds(&predicate) {
             Ok(holds) => holds,
             Err(why) => return malformed(&why),
         };
@@ -103,6 +110,7 @@ impl Parser<'_> {
         if is_unsafe {
             self.cursor.skip(2);
         }
+        let context = self.cur().context;
         let (path, _) = self.parse_simple_path()?;
         let args = if self.eat(&TokenKind::Eq) {
             AttrArgs::Value(self.parse_attr_value(&path)?)
@@ -121,6 +129,7 @@ impl Parser<'_> {
             is_unsafe,
             span: at,
             at,
+            context,
         })
     }
 
@@ -128,6 +137,11 @@ impl Parser<'_> {
     /// lead to undefined behavior have to be in `unsafe(..)`, and no others. Before the edition
     /// of 2024, only `naked` has to (Reference, `attributes.safety`).
     pub(super) fn is_enabled(&self, attrs: &[Attr]) -> Result<bool, RustError> {
+        for a in attrs.iter().filter(|a| a.path == ["cfg"]) {
+            let items = a.args.items().unwrap_or_default();
+            let mut items = items.iter();
+            items.try_for_each(|item| self.gate_predicate(item, a.context))?;
+        }
         if !self.env.cfg.attrs_enabled(attrs)? {
             return Ok(false);
         }
@@ -144,6 +158,134 @@ impl Parser<'_> {
             return Err(RustError::new(Phase::Parse, a.at, message));
         }
         Ok(true)
+    }
+
+    /// The same for attributes on `form`, which have to have a meaning there.
+    pub(super) fn is_active(&self, attrs: &[Attr], form: Form) -> Result<bool, RustError> {
+        let is_enabled = self.is_enabled(attrs)?;
+        if is_enabled {
+            self.check_attrs(attrs, form)?;
+        }
+        Ok(is_enabled)
+    }
+
+    /// Reports attributes on `form` that name nothing, can mean several things, or do not suit
+    /// their names. Those that invoke macros on an item are not among them any more.
+    pub(super) fn check_attrs(&self, attrs: &[Attr], form: Form) -> Result<(), RustError> {
+        let is_open = self.skip_macros || self.place.has_open_attrs;
+        if is_open || self.env.part.origin == Origin::Library {
+            return Ok(());
+        }
+        for (i, attr) in attrs.iter().enumerate() {
+            // Macros of the library use what only it can.
+            if self.is_from_library(attr.context) {
+                continue;
+            }
+            let error = |message: String| Err(RustError::new(Phase::Parse, attr.span, message));
+            let site = CallSite {
+                span: attr.at,
+                context: attr.context,
+            };
+            let [name] = &attr.path[..] else {
+                let is_tool = TOOLS.contains(&&*attr.path[0]) && self.has_tool(&attr.path[0]);
+                if !is_tool && self.resolve_macro(&attr.path, MacroKind::Attr).is_none() {
+                    let what = names::path(&attr.path);
+                    return error(format!("cannot find attribute `{what}` in this scope"));
+                }
+                continue;
+            };
+            let is_helper = self.place.helpers.contains(name);
+            let builtin = builtin_attrs::find(name);
+            if is_helper && builtin.is_some() {
+                return error(format!("`{name}` is ambiguous"));
+            }
+            let is_shadowed = || self.env.names.borrow().is_shadowed(name);
+            if builtin.is_none() || is_shadowed() {
+                self.check_name(&attr.path, MacroKind::Attr, site)?;
+            }
+            if let Some(builtin) = builtin {
+                builtin.check(attrs, i, form, |feature| self.has_feature(feature))?;
+                continue;
+            }
+            if is_helper || self.is_internal(name) {
+                continue;
+            }
+            match self.resolve_macro(&attr.path, MacroKind::Attr) {
+                Some(MacroRef::Std(name, _)) => self.check_std_attr(name, attr, form)?,
+                Some(MacroRef::Builtin(_)) => {
+                    let message = "cannot use a built-in attribute through an import";
+                    return error(message.into());
+                }
+                Some(_) => {
+                    let message = "expected non-macro attribute, found attribute macro";
+                    return error(format!("{message} `{name}`"));
+                }
+                None => {
+                    return error(format!("cannot find attribute `{name}` in this scope"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether a macro of the library has introduced a token with this context.
+    pub(super) fn is_from_library(&self, context: Context) -> bool {
+        let contexts = self.env.contexts.borrow();
+        matches!(contexts.crate_of(context), Some(CrateId::Other(name)) if &**name == "core")
+    }
+
+    /// Whether the first name of a path means the tool here, and no module.
+    fn has_tool(&self, name: &str) -> bool {
+        let names = self.env.names.borrow();
+        names.has_prelude(self.place.module) && !names.has_module(self.place.module, name)
+    }
+
+    /// Whether the attribute is one of rustc for its own libraries, which the crate can use.
+    fn is_internal(&self, name: &str) -> bool {
+        let has = |feature| self.has_feature(feature);
+        name.starts_with("rustc") && (has("rustc_attrs") || has("staged_api"))
+    }
+
+    /// Reports an attribute macro of the library that is not on what it is for.
+    fn check_std_attr(&self, name: &str, attr: &Attr, form: Form) -> Result<(), RustError> {
+        if let Some(part) = Unstable::library_macro(name) {
+            self.gate_at(part, (attr.at, attr.context))?;
+        }
+        let is_type = matches!(form, Form::Struct | Form::Enum | Form::Union);
+        let message = match name {
+            "derive" if !is_type => {
+                "`derive` may only be applied to `struct`s, `enum`s and `union`s"
+            }
+            "test" | "bench" if form != Form::Fn => {
+                "the `#[test]` attribute may only be used on a free function"
+            }
+            "global_allocator" if form != Form::Static => "allocators must be statics",
+            _ => return Ok(()),
+        };
+        Err(RustError::new(Phase::Parse, attr.span, message))
+    }
+
+    /// Reports the first option in the predicate that is unstable. `context` is that of the
+    /// attribute or the macro with the predicate.
+    pub(super) fn gate_predicate(
+        &self,
+        predicate: &MetaItem,
+        context: Context,
+    ) -> Result<(), RustError> {
+        let MetaItem::Path(meta) = predicate else {
+            return Ok(());
+        };
+        if let AttrArgs::Group(..) = meta.args {
+            let items = meta.args.items().unwrap_or_default();
+            let mut items = items.iter();
+            return items.try_for_each(|item| self.gate_predicate(item, context));
+        }
+        match &meta.path[..] {
+            [name] if let Some(part) = Unstable::cfg(name) => {
+                self.gate_at(part, (meta.span, context))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Skips the contents of an attribute, which need not suit its name.
@@ -176,8 +318,13 @@ impl Parser<'_> {
         Ok(match e.kind {
             ExprKind::StrLit(text) => MetaValue::Str(text),
             ExprKind::IntLit { value, .. } => MetaValue::Int(value.get()),
-            ExprKind::BoolLit(_) => first.unwrap_or(MetaValue::Other),
-            _ => MetaValue::Other,
+            ExprKind::BoolLit(_)
+            | ExprKind::FloatLit(_)
+            | ExprKind::CharLit(_)
+            | ExprKind::ByteLit(_)
+            | ExprKind::ByteStrLit(_)
+            | ExprKind::CStrLit(_) => first.unwrap_or(MetaValue::Other),
+            _ => MetaValue::Expr,
         })
     }
 
@@ -230,6 +377,9 @@ impl Parser<'_> {
         let edition = self.cur().span.edition();
         let (path, span) = self.parse_simple_path()?;
         self.expect(&TokenKind::RParen)?;
+        if self.skip_macros {
+            return Ok(Vis::PRIVATE);
+        }
         let found = self.vis_within(&path, edition);
         found.map_err(|message| RustError::new(Phase::Parse, span, message))
     }

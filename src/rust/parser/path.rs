@@ -8,7 +8,7 @@ use super::Parser;
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::span::Span;
-use crate::rust::token::{FragGroup, Kw, Token, TokenKind};
+use crate::rust::token::{FragGroup, Kw, TokenKind};
 
 /// Where a path stands. Generic arguments follow `::` in an expression or a pattern.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -36,10 +36,9 @@ impl Parser<'_> {
         &mut self,
         style: PathStyle,
     ) -> Result<GenericArgs, RustError> {
-        let opens = |t: &Token| matches!(t.kind, TokenKind::Lt | TokenKind::Shl);
-        if self.at(&TokenKind::ColonColon) && opens(self.peek(1)) {
+        if self.at(&TokenKind::ColonColon) && self.peek(1).kind.opens_args() {
             self.advance();
-        } else if style == PathStyle::Expr || !opens(self.cur()) {
+        } else if style == PathStyle::Expr || !self.at_generic_args() {
             return Ok(GenericArgs::EMPTY);
         }
         self.parse_type_generic_args()

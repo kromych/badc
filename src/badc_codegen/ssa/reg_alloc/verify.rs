@@ -376,6 +376,8 @@ pub(super) fn check_allocation(
             let Some((fp, reg)) = ret_part_reg(target, &func.insts[v as usize]) else {
                 continue;
             };
+            // A part that nothing reads is not taken from its register.
+            let taken = use_counts.get(v as usize).is_some_and(|&n| n > 0);
             let mut after_call = false;
             for u in (block.inst_range.start..v).rev() {
                 let inst = &func.insts[u as usize];
@@ -390,7 +392,7 @@ pub(super) fn check_allocation(
                 };
                 let implicit =
                     target.is_x86_64() && !fp && x86_implicit_writes(inst) >> reg & 1 != 0;
-                if ((held && produces_value(inst)) || implicit) && !skipped(u as usize) {
+                if taken && ((held && produces_value(inst)) || implicit) && !skipped(u as usize) {
                     report(alloc::format!(
                         "ret-part-clobber: v{u} writes the result register RetPart v{v} reads"
                     ));
@@ -445,6 +447,8 @@ pub(super) fn check_allocation(
         }
     }
     if let Some(msg) = first.into_inner() {
+        #[cfg(feature = "codegen_test")]
+        super::super::dump::dump_refused(func, places);
         panic!("ICE: allocation check: `{}`: {msg}", func.name);
     }
 }

@@ -3683,6 +3683,50 @@ fn a_result_register_stays_free_until_its_part() {
     }
 }
 
+/// A part of a call's result that nothing reads leaves its register to the
+/// values before it, and one that is read does not.
+#[cfg(any(feature = "codegen_test", debug_assertions))]
+#[test]
+fn a_part_that_nothing_reads_leaves_its_register() {
+    let (target, result) = (Target::LinuxAarch64, [0u8, 1]);
+    let part = |slot| Inst::RetPart {
+        slot,
+        kind: LoadKind::I64,
+    };
+    for (read, is_free) in [(1, true), (2, false)] {
+        let call = Inst::Call {
+            target_pc: 0,
+            call: Default::default(),
+        };
+        let sum = Inst::Binop {
+            op: BinOp::Add,
+            lhs: 1,
+            rhs: read,
+        };
+        let func = store_func(vec![call, part(0), part(1), sum], 3);
+        let alloc = super::allocate(&func, target, FixedRegs::NONE);
+        let mut places = alloc.places.clone();
+        places[1] = Place::IntReg(result[1]);
+        if is_free {
+            places[2] = Place::None;
+        }
+        let reads = operands_read(&func, &alloc.use_counts);
+        let liveness = super::super::liveness::Liveness::compute_reading(&func, reads);
+        let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            check_allocation(
+                &func,
+                &places,
+                (target, &RegBanks::new(target, FixedRegs::NONE)),
+                &liveness,
+                &[false; 4],
+                &alloc.use_counts,
+                (&|_, _| false, &alloc.call_saves),
+            )
+        }));
+        assert_eq!(checked.is_ok(), is_free, "{places:?}");
+    }
+}
+
 /// The parts of a call's result live across a second call and take
 /// callee-saved registers, which leaves the result registers to the
 /// values saved around the first call: none is saved in one, which its

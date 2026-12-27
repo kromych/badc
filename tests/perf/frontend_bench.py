@@ -249,8 +249,8 @@ def run_language(lang, dest, trials, names, cpu, vendor, rows, failures):
                             for leg in ("badc", "reference")}
             row = compare(lang, name, binaries, trials, cpu)
             medians = row["median_ms"]
-            print(f"{lang:<9} {name:<16} {REF[lang]:<9} {medians['badc']:8.2f}"
-                  f" {medians['reference']:9.2f} {row['ratio']:8.2f}", flush=True)
+            print(f"{lang:<9} {name:<16} {REF[lang]:<9} {medians['badc']:8.5g}"
+                  f" {medians['reference']:9.5g} {row['ratio']:9.4g}", flush=True)
             rows.append(row)
         except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
             failures.append([lang, name, str(error)])

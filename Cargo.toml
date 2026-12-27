@@ -1,6 +1,6 @@
 [package]
 name = "badc"
-version = "0.6.0"
+version = "0.6.1"
 edition = "2024"
 license = "MIT"
 description = "Compilers for C, C3, Fortran, Hare, Modula-2, and Zig with a shared SSA optimizer, assembler, linker, JIT, and interpreter. Build native programs for x86-64 and ARM64 or WebAssembly modules with or without WASI. Also available as a Rust library."
@@ -36,8 +36,8 @@ default-members = ["."]
 exclude = ["target", "tests/perf/build"]
 
 [dependencies]
-badc_backend = { path = "src/badc_backend", version = "=0.6.0", default-features = false }
-badc_codegen = { path = "src/badc_codegen", version = "=0.6.0", default-features = false }
+badc_backend = { path = "src/badc_backend", version = "=0.6.1", default-features = false }
+badc_codegen = { path = "src/badc_codegen", version = "=0.6.1", default-features = false }
 
 [lib]
 name = "badc"

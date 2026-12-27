@@ -313,7 +313,7 @@ x86-64 and AArch64 instruction encodings with the system assembler's.
 
 ## Benchmarks
 
-`tests/perf/` holds twenty-five benchmark programs, each of which prints its
+`tests/perf/` holds twenty-seven C benchmark programs, each of which prints its
 own run time. `tests/perf/run.py` builds each with every compiler it finds,
 after one untimed compile per compiler, and runs each binary three times,
 and up to nine while the runs spread by more than 3%. The runs stay on one
@@ -351,6 +351,39 @@ and publishes each run to
 [badc.dev/performance](https://badc.dev/performance/) charts the latest runs
 and compares any two. The CI job summary also carries the CPython and QuickJS
 build comparisons from the Linux runners.
+
+### Fortran loops and their C counterparts
+
+Two double-precision kernels exercise independent updates to adjacent
+elements. The five-point stencil updates a 640 by 640 grid 400 times,
+copying the interior back after each pass. DGEMM updates a contiguous
+column of a 360 by 360 matrix, changing the input between products. Both
+check weighted sums even with `-DNDEBUG`.
+
+In the C versions the element index increases while a separate count of
+remaining iterations decreases. This models how the Fortran frontend
+lowers a counted `DO`. Testing only a loop that compares the element
+index with the upper bound can miss a failure to vectorize this form.
+The C table times three products to limit the cost of unoptimized runs.
+Compile `tests/perf/dgemm.c` with `-DDGEMM_REPS=16` to match the Fortran driver.
+
+```sh
+cargo build --release --locked --features full,fortran
+python3 tests/perf/run.py --only stencil.c,dgemm.c
+python3 demos/fortran/setup.py
+python3 tests/perf/fortran_bench.py
+```
+
+The last command requires `gfortran`. It runs the Fortran workloads
+described in the [Fortran Discourse comparison](https://fortran-lang.discourse.group/t/badc-a-rust-compiler-with-a-fortran-frontend/11423)
+with deterministic inputs. Each compiler builds DGEMM and its helpers
+from the demo's pinned reference BLAS sources. The runner measures the
+whole process, including initialization and checksum output. It discards
+one warm-up per binary, shuffles the order for five rounds and reports
+the median. A second gfortran build disables vectorization to help
+separate the effect of SIMD from other loop optimizations. The Linux
+x86-64 frontend job reports these times and fails on a build, execution
+or checksum error. Times have no pass threshold.
 
 ### Building the compiler crates
 

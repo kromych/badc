@@ -1106,6 +1106,14 @@ jobs:
         run: python scripts/frontend_checks.py unit
       - name: frontend CLI tests
         run: python scripts/frontend_checks.py cli
+      # The general perf job uses the C-only artifact. Reuse the Fortran
+      # driver just built here and report native times without a speed gate.
+      - name: Fortran stencil and reference DGEMM
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          python demos/fortran/setup.py
+          python tests/perf/fortran_bench.py | tee -a "$GITHUB_STEP_SUMMARY"
       # A deep Zig expression can exhaust the debug test thread's stack.
       # On macOS the debug libtest image exceeds ld's compact unwind limit.
       - name: frontend unit tests (debug)

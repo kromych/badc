@@ -485,6 +485,11 @@ def compile_one(c: Compiler, src: Path, out: Path) -> float | None:
             file=sys.stderr,
         )
         return None
+    # The vendored tcc emits unsigned Mach-O. Apple Silicon requires an
+    # ad-hoc signature to run it. Keep signing outside the compiler timer.
+    if c.name == "tcc" and sys.platform == "darwin" and host_arch() == "aarch64":
+        if subprocess.run(["codesign", "-f", "-s", "-", str(out)]).returncode:
+            return None
     return compile_ms
 
 
@@ -1144,6 +1149,10 @@ def main() -> int:
         "spectral_norm.c",
         "mandelbrot.c",
         "horner.c",
+        # Independent double-precision updates. The element index advances
+        # while a separate trip count decreases, as in Fortran DO loops.
+        "stencil.c",
+        "dgemm.c",
         "rk_implicit.c",
         "h2o_rhf.c",
         "h2o_vib.c",

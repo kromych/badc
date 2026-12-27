@@ -1065,3 +1065,55 @@ fn main() {
 a value
 drop value
 end
+== temporaries in the elements of vec!
+struct T(u32);
+impl Drop for T {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+struct Node<'a> {
+    children: Vec<&'a T>,
+}
+impl Node<'_> {
+    fn show(&self) {
+        let all: Vec<u32> = self.children.iter().map(|t| t.0).collect();
+        println!("{all:?}");
+    }
+}
+fn sum(v: Vec<&T>) -> u32 {
+    v.iter().map(|t| t.0).sum()
+}
+fn failing(stop: bool) -> Option<Vec<T>> {
+    let two = if stop { None } else { Some(T(12)) };
+    Some(vec![T(11), two?, T(13)])
+}
+fn main() {
+    println!("{}", sum(vec![&T(1), &T(2)]));
+    Node { children: vec![&T(3), &T(4)] }.show();
+    let all = vec![T(5).0, vec![&T(6), &T(7)].len() as u32];
+    println!("{all:?}");
+    println!("{}", vec![vec![&T(8)], vec![&T(9), &T(10)]].concat().len());
+    failing(true);
+    println!("{}", failing(false).unwrap().len());
+}
+-- prints
+3
+drop 2
+drop 1
+[3, 4]
+drop 4
+drop 3
+drop 7
+drop 6
+drop 5
+[5, 2]
+3
+drop 10
+drop 9
+drop 8
+drop 11
+3
+drop 11
+drop 12
+drop 13

@@ -5,7 +5,7 @@ use super::super::generics::{GenericFnId, GenericTypeId, TraitId};
 use super::super::resolve::intrinsic_of;
 use super::super::typeck::body::CallBy;
 use super::super::typeck::defs::*;
-use super::super::typeck::instance::{Demands, FnSource, Resolved};
+use super::super::typeck::instance::{Demands, FnForm, FnSource, Resolved};
 use super::super::typeck::ty::*;
 use super::*;
 use crate::rust::names;
@@ -65,7 +65,7 @@ impl Sema {
 
     pub(super) fn instance_with(&mut self, def: DefId, args: &Args, demands: Demands) -> Res<FnId> {
         let declared = self.def(def);
-        let key = Exact((Rc::clone(args), (def, demands)));
+        let key = Exact((Rc::clone(args), FnForm { def, demands }));
         if let Some(&id) = self.defs.instances.fns.get(&key) {
             return Ok(id);
         }

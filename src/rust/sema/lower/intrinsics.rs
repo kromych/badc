@@ -1,6 +1,7 @@
 //! The functions with the attribute `rustc_intrinsic`, which the compiler expands at the call.
 
 use super::super::generics::GenericTypeKind;
+use super::super::scope::ValueName;
 use super::super::typeck::repr::OTHER_SIZE;
 use super::super::typeck::ty::{Arg, Const};
 use super::*;
@@ -161,13 +162,13 @@ impl Lowerer<'_> {
             "write_via_move" | "write_unaligned" => {
                 let val = Box::new(values.remove(1));
                 let dst = Box::new(values.remove(0));
-                let unaligned = name == "write_unaligned";
-                HirExprKind::PtrWrite {
-                    dst,
-                    val,
-                    unaligned,
-                }
+                let how = match name {
+                    "write_unaligned" => WriteBy::Unaligned,
+                    _ => WriteBy::Copy,
+                };
+                HirExprKind::PtrWrite { dst, val, how }
             }
+            "__from_array" => return self.vector(values.remove(0), args),
             "slice_from_raw_parts" => {
                 let len = Box::new(values.remove(1));
                 let ptr = Box::new(values.remove(0));
@@ -190,6 +191,41 @@ impl Lowerer<'_> {
             }
         };
         Ok(hir(kind, ret, span))
+    }
+
+    /// The vector with the elements of the array `elems`, which are written to its memory.
+    fn vector(&mut self, elems: HirExpr, args: &Args) -> Res<HirExpr> {
+        let span = elems.span;
+        let mut stmts = Vec::new();
+        let vector = self.library_call("$with_room", args, Vec::new(), span)?;
+        let vector = self.bound(vector, &mut stmts);
+        let first = self.addr_of(vector.clone(), true);
+        let first = self.library_call("$room", args, alloc::vec![first], span)?;
+        let write = HirExprKind::PtrWrite {
+            dst: Box::new(first),
+            val: Box::new(elems),
+            how: WriteBy::Parts,
+        };
+        // An operand, so that the temporaries of the elements live as long as those of the
+        // expression around.
+        let write = hir(write, TY_UNIT, span);
+        let full = self.library_call("$full", args, alloc::vec![write, vector], span)?;
+        Ok(block(stmts, full))
+    }
+
+    /// Calls the function `name` of the module `vec` of the library.
+    fn library_call(
+        &mut self,
+        name: &str,
+        args: &Args,
+        values: Vec<HirExpr>,
+        span: Span,
+    ) -> Res<HirExpr> {
+        let Some(ValueName::Fn(def)) = self.sema.library_name("vec", name) else {
+            return self.err(span, alloc::format!("missing `core::vec::{name}`"));
+        };
+        let def = self.sema.def_id(def);
+        self.call_fn(def, args, values, span)
     }
 
     /// Calls the method `name` of the static with `#[global_allocator]`.

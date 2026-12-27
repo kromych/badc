@@ -83,13 +83,20 @@ pub(crate) enum Demands {
     Checked,
 }
 
+/// A declared function, which has separate instances for calls that check its demands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct FnForm {
+    pub def: DefId,
+    pub demands: Demands,
+}
+
 #[derive(Default)]
 pub(crate) struct Instances {
     types: HashMap<Exact<Ty>, Ty>,
     providers: HashMap<Exact<TraitRef>, Provider>,
     holds: HashMap<Goal, Holds>,
     depth: usize,
-    pub(crate) fns: HashMap<Exact<(Args, (DefId, Demands))>, FnId>,
+    pub(crate) fns: HashMap<Exact<(Args, FnForm)>, FnId>,
     /// The functions that check the demands of intrinsics.
     pub(crate) checking: HashMap<DefId, DefId>,
     /// What stands for a function in a pointer, where that is not the function itself.

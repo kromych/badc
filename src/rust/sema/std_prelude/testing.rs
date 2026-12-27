@@ -690,7 +690,8 @@ This can be overridden with the --no-capture flag.";
         let theirs = Arc::clone(&run);
         match thread::Builder::new().name(test.name.into()).spawn(move || theirs()) {
             Ok(thread) => Some(thread),
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+            // There is no room for another thread, as Unix or as Windows says it.
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::OutOfMemory) => {
                 run();
                 None
             }

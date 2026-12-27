@@ -1532,21 +1532,22 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let count = self.as_scalar(count, TY_USIZE);
                 self.pair(data, count, ty)
             }
-            HirExprKind::PtrWrite {
-                dst,
-                val,
-                unaligned,
-            } => {
+            HirExprKind::PtrWrite { dst, val, how } => {
                 let at = self.eval_expr(dst);
                 if self.terminated {
                     return IrVal::Void;
                 }
                 let at = self.as_scalar(at, dst.ty);
+                if *how == WriteBy::Parts {
+                    self.eval_part(val, at, val.ty, false);
+                    return IrVal::Void;
+                }
                 let value = self.eval_expr(val);
                 if self.terminated {
                     return IrVal::Void;
                 }
-                self.store_irval_to_addr(at, value, val.ty, *unaligned);
+                let is_unaligned = *how == WriteBy::Unaligned;
+                self.store_irval_to_addr(at, value, val.ty, is_unaligned);
                 IrVal::Void
             }
             HirExprKind::Atomic { kind, order } => self.atomic(kind, *order),

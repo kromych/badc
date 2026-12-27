@@ -1306,3 +1306,64 @@ program::main::{{closure}}
 u64
 program::in_generic<u64>::{{closure}}
 program::in_generic<u64>::{{closure}}::{{closure}}
+== the elements of vec! are made in the memory of the vector
+use std::cell::Cell;
+use std::fmt::Debug;
+use std::panic::catch_unwind;
+
+struct Loud(u8);
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+fn loud(n: u8) -> Loud {
+    if n == 3 {
+        panic!("three");
+    }
+    println!("make {n}");
+    Loud(n)
+}
+#[repr(align(64))]
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Wide(u8);
+
+fn main() {
+    std::panic::set_hook(Box::new(|_| {}));
+    // What was made is dropped if another element panics.
+    let caught = catch_unwind(|| vec![loud(1), loud(2), loud(3), loud(4)]);
+    println!("{}", caught.is_err());
+    let all = vec![loud(5), loud(6)];
+    println!("{} {}", all.len(), all.capacity());
+    drop(all);
+    // The type of the vector decides the coercions of the elements.
+    let objects: Vec<Box<dyn Debug>> = vec![Box::new(1u8), Box::new("two"), Box::new([3.5])];
+    println!("{objects:?}");
+    let functions: Vec<fn(u8) -> u8> = vec![|n| n + 1, |n| n * 2];
+    println!("{:?}", functions.iter().map(|f| f(10)).collect::<Vec<_>>());
+    let wide = vec![Wide(1), Wide(2)];
+    println!("{} {wide:?}", wide.as_ptr().addr() % 64);
+    println!("{:?} {:?}", vec![(); 3], vec![(), ()]);
+    let list = Cell::new(vec![1]);
+    let nested = vec![list.take(), vec![], vec![2, 3], { list.set(vec![9]); list.take() }];
+    println!("{nested:?}");
+    let early = |n: Option<u8>| Some(vec![1, n?, 3]);
+    println!("{:?} {:?}", early(Some(2)), early(None));
+}
+-- prints
+make 1
+make 2
+drop 2
+drop 1
+true
+make 5
+make 6
+2 2
+drop 5
+drop 6
+[1, "two", [3.5]]
+[11, 20]
+0 [Wide(1), Wide(2)]
+[(), (), ()] [(), ()]
+[[1], [], [2, 3], [9]]
+Some([1, 2, 3]) None

@@ -706,3 +706,12 @@ fn main() {
 }
 -- prints unlike rustc
 5 cases
+== the elements of vec! need no room on the stack
+fn main() {
+    let large = std::thread::Builder::new().stack_size(64 << 10).spawn(|| {
+        vec![[7u8; 1 << 20], [8u8; 1 << 20]].iter().map(|part| usize::from(part[9])).sum::<usize>()
+    });
+    println!("{}", large.unwrap().join().unwrap());
+}
+-- prints unlike rustc
+15

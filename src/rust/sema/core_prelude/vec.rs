@@ -116,10 +116,24 @@ pub mod vec {
         all
     }
 
-    /// `vec![a, b, c]`
+    /// `vec![a, b, c]`. The elements are written to the memory of the vector.
+    #[rustc_intrinsic]
+    pub fn __from_array<T, const N: usize>(elems: [T; N]) -> Vec<T>;
+
+    // What the compiler calls for it.
+
     #[inline]
-    pub fn __from_array<T, const N: usize>(elems: [T; N]) -> Vec<T> {
-        elems.into()
+    fn __with_room<T, const N: usize>() -> Vec<T> {
+        Vec::with_capacity(N)
+    }
+    #[inline]
+    fn __room<T, const N: usize>(all: &mut Vec<T>) -> *mut [T; N] {
+        all.as_mut_ptr().cast()
+    }
+    #[inline]
+    fn __full<T, const N: usize>(_written: (), mut all: Vec<T>) -> Vec<T> {
+        all.len = N;
+        all
     }
 
     impl<T> Vec<T> {

@@ -217,6 +217,17 @@ impl Check {
     }
 }
 
+/// How a value is written through a pointer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteBy {
+    /// After it is complete, to a place with the alignment of its type.
+    Copy,
+    /// The same, to any address.
+    Unaligned,
+    /// Part by part: nothing else has access to the place.
+    Parts,
+}
+
 /// The name of a local, for debug information and messages.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LocalName {
@@ -1554,7 +1565,7 @@ pub enum HirExprKind {
     PtrWrite {
         dst: Box<HirExpr>,
         val: Box<HirExpr>,
-        unaligned: bool,
+        how: WriteBy,
     },
     /// Hardware atomic access, RMW, CAS, fence, or spin-loop hint.
     Atomic {

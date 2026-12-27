@@ -50,12 +50,6 @@ const A: u8 = 200 + 100;
 fn main() { println!("{A}"); }
 -- error
 1:15 attempt to compute `200_u8 + 100_u8`, which would overflow
-== an operator that overflows in a function
-const fn f(a: u8, b: u8) -> u8 { a + b }
-const A: u8 = f(200, 100);
-fn main() { println!("{A}"); }
--- error
-2:15 attempt to compute `200_u8 + 100_u8`, which would overflow
 == a negative length
 const N: usize = 3 - 4;
 fn main() { println!("{N}"); }
@@ -1503,3 +1497,13 @@ fn main() {
 }
 -- prints
 [-56, 127, -128]
+== an operator that overflows in a function in every build
+const fn quotient(a: i8, b: i8) -> i8 {
+    a / b
+}
+const SMALLEST: i8 = quotient(i8::MIN, -1);
+fn main() {
+    println!("{SMALLEST}");
+}
+-- error
+4:22 attempt to compute `i8::MIN / -1_i8`, which would overflow

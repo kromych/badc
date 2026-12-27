@@ -1398,6 +1398,10 @@ pub(crate) fn zero_read_undefs(func: &mut FunctionSsa) -> bool {
             changed = true;
         }
     }
+    if changed {
+        // Unlike a constant, an undefined value can be behind a call with a cleanup.
+        super::super::passes::invokes::run_one(func);
+    }
     changed
 }
 

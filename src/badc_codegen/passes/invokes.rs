@@ -219,6 +219,29 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_zero_for_an_undefined_value_is_not_behind_a_call_with_a_cleanup() {
+        let (mut f, result) = with_cleanup();
+        let undefined = Insertion {
+            at: At::After(result),
+            inst: Inst::Undef,
+            is_f32: false,
+            copy_of: None,
+        };
+        insert(&mut f, &[undefined]);
+        let is_undefined = |i: &Inst| matches!(i, Inst::Undef);
+        let undefined = f.insts.iter().position(is_undefined).unwrap() as ValueId;
+        for block in &mut f.blocks {
+            if let Terminator::Return(v) = &mut block.terminator {
+                *v = Some(undefined);
+            }
+        }
+        verify::check(&f).unwrap();
+        assert!(crate::badc_codegen::ssa::mem2reg::zero_read_undefs(&mut f));
+        verify::check(&f).unwrap();
+        assert_eq!(landings(&f), 1);
+    }
+
+    #[test]
     fn a_call_that_is_gone_has_no_cleanup() {
         let (mut f, result) = with_cleanup();
         f.insts[result as usize] = Inst::Imm(3);

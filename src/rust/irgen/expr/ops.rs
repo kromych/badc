@@ -368,6 +368,95 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
     }
 
+    pub(super) fn eval_unary(&mut self, op: UnaryOp, inner: &HirExpr, ty: TypeId) -> IrVal {
+        match op {
+            UnaryOp::Neg => self.eval_neg(inner, ty),
+            UnaryOp::Not => self.eval_not(inner, ty),
+            UnaryOp::Deref => {
+                let pointer = self.eval_expr(inner);
+                if self.terminated {
+                    return IrVal::Void;
+                }
+                let at = self.as_scalar(pointer, inner.ty);
+                self.load_irval_from_addr(at, ty, false)
+            }
+            UnaryOp::AddrOf
+            | UnaryOp::AddrOfMut
+            | UnaryOp::RawAddrOfConst
+            | UnaryOp::RawAddrOfMut => {
+                if self.types().is_fat_ptr(ty)
+                    && let Some((data, metadata)) = self.eval_fat_place_ptr(inner)
+                {
+                    return self.pair(data, metadata, ty);
+                }
+                let (at, _) = match op {
+                    UnaryOp::AddrOf | UnaryOp::RawAddrOfConst => self.eval_lvalue_addr_ro(inner),
+                    _ => self.eval_lvalue_addr(inner),
+                };
+                IrVal::Scalar(at)
+            }
+        }
+    }
+
+    fn eval_neg(&mut self, inner: &HirExpr, ty: TypeId) -> IrVal {
+        let v = self.eval_expr(inner);
+        if self.terminated {
+            return IrVal::Void;
+        }
+        if self.types().is_int128(ty) {
+            let at = self.materialize_addr(v, ty);
+            let (low, high) = load_pair(&mut self.b, at);
+            if self.overflow_checks {
+                let is_low = self.b.binop_imm(BinOp::Eq, low, 0);
+                let is_high = self.b.binop_imm(BinOp::Eq, high, i64::MIN);
+                let is_min = self.b.binop(BinOp::And, is_low, is_high);
+                self.trap_if(is_min, Check::NegOverflow, &[]);
+            }
+            let (low, high) = neg128(&mut self.b, low, high);
+            return self.pair(low, high, ty);
+        }
+        let v = self.as_scalar(v, ty);
+        if self.types().is_float(ty) {
+            let v = self.b.fneg(v);
+            return IrVal::Scalar(if ty == TY_F32 { self.b.mark_f32(v) } else { v });
+        }
+        if self.overflow_checks
+            && let Some(kind) = self.types().int_kind(ty)
+        {
+            let is_min = self.b.binop_imm(BinOp::Eq, v, kind.min_val() as i64);
+            self.trap_if(is_min, Check::NegOverflow, &[]);
+        }
+        let v = self.b.neg(v);
+        IrVal::Scalar(self.normalize_int(v, ty))
+    }
+
+    fn eval_not(&mut self, inner: &HirExpr, ty: TypeId) -> IrVal {
+        if ty == TY_BOOL
+            && let HirExprKind::Binary { op, lhs, rhs } = &inner.kind
+            && self.is_invertible_scalar_cmp(lhs.ty)
+            && let Some(inverse) = invert_cmp_op(*op)
+        {
+            return self.eval_binary(inverse, lhs, rhs, TY_BOOL);
+        }
+        let v = self.eval_expr(inner);
+        if self.terminated {
+            return IrVal::Void;
+        }
+        if self.types().is_int128(ty) {
+            let at = self.materialize_addr(v, ty);
+            let (low, high) = load_pair(&mut self.b, at);
+            let low = self.b.binop_imm(BinOp::Xor, low, -1);
+            let high = self.b.binop_imm(BinOp::Xor, high, -1);
+            return self.pair(low, high, ty);
+        }
+        let v = self.as_scalar(v, ty);
+        if ty == TY_BOOL {
+            return IrVal::Scalar(self.b.binop_imm(BinOp::Eq, v, 0));
+        }
+        let v = self.b.binop_imm(BinOp::Xor, v, -1);
+        IrVal::Scalar(self.normalize_int(v, ty))
+    }
+
     pub(crate) fn eval_binary(
         &mut self,
         op: BinOpKind,
@@ -424,7 +513,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let mut high = None;
         let amt = if self.types().size_of(ty) == 16 {
             let addr = self.materialize_addr(amount, ty);
-            let (lo, hi) = load_i128(&mut self.b, addr);
+            let (lo, hi) = load_pair(&mut self.b, addr);
             high = Some(hi);
             lo
         } else {
@@ -531,21 +620,18 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.materialize_addr(lv, lty),
                 self.materialize_addr(rv, rty),
             );
-            let (left, left_meta) = load_i128(&mut self.b, la);
-            let (right, right_meta) = load_i128(&mut self.b, ra);
+            let (left, left_meta) = load_pair(&mut self.b, la);
+            let (right, right_meta) = load_pair(&mut self.b, ra);
             let (a, b) = ((left_meta, left), (right_meta, right));
             let is = cmp128(&mut self.b, op, a.0, a.1, b.0, b.1, false);
             return IrVal::Scalar(is);
         }
 
         // 128-bit integers.
-        if matches!(
-            self.types().int_kind(lty),
-            Some(IntKind::I128 | IntKind::U128)
-        ) {
+        if self.types().is_int128(lty) {
             let signed = self.types().is_signed_int(lty);
             let la = self.materialize_addr(lv, lty);
-            let (alo, ahi) = load_i128(&mut self.b, la);
+            let (alo, ahi) = load_pair(&mut self.b, la);
             if matches!(op, BinOpKind::Shl | BinOpKind::Shr) {
                 let amt = self.shift_amount(op, rv, rty, 128);
                 let (rlo, rhi) = if op == BinOpKind::Shl {
@@ -554,11 +640,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     shr128(&mut self.b, alo, ahi, amt, signed)
                 };
                 let dst = self.alloc_temp_addr(out_ty);
-                store_i128(&mut self.b, dst, rlo, rhi);
+                store_pair(&mut self.b, dst, rlo, rhi);
                 return IrVal::Addr(dst);
             }
             let ra = self.materialize_addr(rv, rty);
-            let (blo, bhi) = load_i128(&mut self.b, ra);
+            let (blo, bhi) = load_pair(&mut self.b, ra);
             if matches!(
                 op,
                 BinOpKind::Eq
@@ -612,7 +698,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.check_binary128(op, (alo, ahi), (blo, bhi), (rlo, rhi), signed);
             }
             let dst = self.alloc_temp_addr(out_ty);
-            store_i128(&mut self.b, dst, rlo, rhi);
+            store_pair(&mut self.b, dst, rlo, rhi);
             return IrVal::Addr(dst);
         }
 
@@ -790,14 +876,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             return IrVal::Scalar(self.b.load(a, LoadKind::I64));
         }
 
-        let src_128 = matches!(
-            self.types().int_kind(src_ty),
-            Some(IntKind::I128 | IntKind::U128)
-        );
-        let dst_128 = matches!(
-            self.types().int_kind(target),
-            Some(IntKind::I128 | IntKind::U128)
-        );
+        let src_128 = self.types().is_int128(src_ty);
+        let dst_128 = self.types().is_int128(target);
         let src_fp = self.types().is_float(src_ty);
         let dst_fp = self.types().is_float(target);
         if src_128 && dst_128 {
@@ -805,7 +885,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
         if src_128 && dst_fp {
             let a = self.materialize_addr(v, src_ty);
-            let (lo, hi) = load_i128(&mut self.b, a);
+            let (lo, hi) = load_pair(&mut self.b, a);
             let to_f32 = target == TY_F32;
             let f64_res = if self.types().is_signed_int(src_ty) {
                 let is_neg = self.b.binop_imm(BinOp::Lt, hi, 0);
@@ -903,12 +983,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             let rlo = self.b.load_local(lo_slot, LoadKind::I64);
             let rhi = self.b.load_local(hi_slot, LoadKind::I64);
             let dst = self.alloc_temp_addr(target);
-            store_i128(&mut self.b, dst, rlo, rhi);
+            store_pair(&mut self.b, dst, rlo, rhi);
             return IrVal::Addr(dst);
         }
         if src_128 {
             let a = self.materialize_addr(v, src_ty);
-            let (lo, _) = load_i128(&mut self.b, a);
+            let (lo, _) = load_pair(&mut self.b, a);
             return IrVal::Scalar(self.normalize_int(lo, target));
         }
         if dst_128 {
@@ -919,7 +999,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.b.imm(0)
             };
             let dst = self.alloc_temp_addr(target);
-            store_i128(&mut self.b, dst, s, hi);
+            store_pair(&mut self.b, dst, s, hi);
             return IrVal::Addr(dst);
         }
 

@@ -38,8 +38,8 @@ const MAX_MEMORY: usize = 1 << 30;
 
 /// Why the evaluation of an expression ends without its value.
 enum Stop {
-    Break(u32, Image),
-    Continue(u32),
+    Break(LabelId, Image),
+    Continue(LabelId),
     Return(Image),
     Error(Box<Failure>),
 }
@@ -1732,13 +1732,6 @@ impl Machine<'_> {
 
     fn slice_matches(&mut self, slice: &HirSlicePat, pat: &HirPat, place: Place) -> Eval<bool> {
         let (ty, span) = (pat.ty, pat.span);
-        let (place, ty) = match self.sema.types.deref_inner(ty) {
-            Some(inner) => {
-                let pointer = self.load(place.address, self.size(ty), span)?;
-                (self.behind(&pointer, inner, span)?, inner)
-            }
-            None => (place, ty),
-        };
         let (elements, len, elem) = self.elements_at(place, ty, span)?;
         let (len, elem) = (len as usize, self.size(elem) as u64);
         let ends = slice.prefix.len() + slice.suffix.len();

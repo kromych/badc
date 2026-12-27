@@ -17,7 +17,6 @@ use crate::badc_codegen::target::CallConv;
 use crate::badc_codegen::{ArgAgg, ArgPlacement, plan_param_regs_aggs};
 
 use crate::rust::ast::{BinOpKind, UnaryOp};
-use crate::rust::call_kind::Abi;
 use crate::rust::hir::*;
 use crate::rust::names;
 use crate::rust::span::Span;
@@ -29,9 +28,10 @@ use super::unwind::Landings;
 use super::{ModuleIrGen, load_kind_for, store_kind_for};
 
 mod atomic;
+mod control;
+mod coroutine;
 mod ops;
 mod variant;
-use ops::*;
 use variant::FieldValue;
 pub(super) use variant::{Test, switch_key};
 
@@ -69,7 +69,7 @@ pub(super) struct FnIrGen<'a, 'b> {
     result_slot: Option<i64>,
     pub(super) ret_abi: RustReturnAbi,
     pub(super) ret_ty: TypeId,
-    pub(super) targets: BTreeMap<u32, ControlTarget>,
+    pub(super) targets: BTreeMap<LabelId, ControlTarget>,
     pub(super) terminated: bool,
     pub(super) overflow_checks: bool,
     pub(super) scopes: Vec<Vec<i64>>,
@@ -587,60 +587,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             self.store_irval_to_addr(addr, val, ty, false);
         } else {
             self.store_irval_to_slot(self.local_slots[lid.0 as usize], val, ty);
-        }
-    }
-
-    /// Returns `Poll::Pending`. The coroutine goes on in `state`.
-    pub(super) fn emit_async_pending_return(&mut self, state: i64) {
-        if self.terminated {
-            return;
-        }
-        let Some(meta) = self.f.async_meta.as_ref() else {
-            return;
-        };
-        if let Some(at) = self.async_self_ptr {
-            let state = self.b.imm(state);
-            self.b.store(at, state, StoreKind::I32);
-        }
-        let pending = meta.pending_variant_idx as usize;
-        let dst = self.result_memory();
-        let value = self.make_variant(meta.poll_enum_ty, pending, &[], dst);
-        self.emit_return(value);
-    }
-
-    /// Without a context, the coroutine is being dropped: that drops the future that it waits
-    /// for, runs `drops`, and is the end of the coroutine.
-    fn emit_cancel(&mut self, awaited: Option<(ValueId, FnId)>, drops: &HirBlock) {
-        let Some(meta) = self.f.async_meta.as_ref() else {
-            return;
-        };
-        let around = self.landings.live;
-        let context = meta.cx_local;
-        let ty = self.f.locals[context.0 as usize].ty;
-        let context = self.load_local_val(context, ty);
-        let context = self.as_scalar(context, ty);
-        let (bb_drop, bb_resume) = (self.b.new_block(), self.b.new_block());
-        self.b.branch_zero(context, bb_drop, bb_resume);
-        self.b.switch_to(bb_drop);
-        if let Some((future, drop_fn)) = awaited {
-            self.emit_drop_at(future, drop_fn);
-        }
-        let _ = self.eval_block(drops);
-        self.emit_async_pending_return(HirAsyncMeta::DONE);
-        self.landings.live = around;
-        self.terminated = false;
-        self.b.switch_to(bb_resume);
-    }
-
-    /// Drops the future for which the coroutine waits at the place `at`.
-    pub(super) fn drop_awaited(&mut self, at: u32) {
-        let Some(meta) = self.f.async_meta.as_ref() else {
-            return;
-        };
-        if let Some(drop_fn) = meta.await_points[at as usize].drop_fn {
-            let place = AggDst::AsyncStateOffset(self.places.awaited);
-            let address = self.agg_dst_addr(place);
-            self.emit_drop_at(address, drop_fn);
         }
     }
 
@@ -1409,71 +1355,18 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
 
     fn eval_expr_default(&mut self, expr: &HirExpr) -> IrVal {
         let ty = expr.ty;
-
         match &expr.kind {
             HirExprKind::Unit => IrVal::Void,
-            HirExprKind::IntLit(v) => {
-                if matches!(
-                    self.types().int_kind(ty),
-                    Some(IntKind::I128 | IntKind::U128)
-                ) {
-                    let addr = self.alloc_temp_addr(ty);
-                    let (lo, hi) = imm_i128(&mut self.b, *v);
-                    store_i128(&mut self.b, addr, lo, hi);
-                    IrVal::Addr(addr)
-                } else {
-                    let norm = match self.types().int_kind(ty) {
-                        Some(IntKind::I8) => (*v as i8) as i64,
-                        Some(IntKind::U8) => (*v as u8) as i64,
-                        Some(IntKind::I16) => (*v as i16) as i64,
-                        Some(IntKind::U16) => (*v as u16) as i64,
-                        Some(IntKind::I32) => (*v as i32) as i64,
-                        Some(IntKind::U32) => (*v as u32) as i64,
-                        _ => *v as i64,
-                    };
-                    IrVal::Scalar(self.b.imm(norm))
-                }
-            }
-            HirExprKind::FloatLit(f) => {
-                if ty == TY_F32 {
-                    let bits = (*f as f32).to_bits();
-                    IrVal::Scalar(self.b.imm_f32(bits))
-                } else {
-                    let bits = f.to_bits() as i64;
-                    let iv = self.b.imm(bits);
-                    IrVal::Scalar(self.b.fp_cast(FpCastKind::BitsFp, iv))
-                }
-            }
+            HirExprKind::IntLit(v) => self.eval_int(*v, ty),
+            HirExprKind::FloatLit(v) => IrVal::Scalar(self.float_constant(*v, ty)),
             HirExprKind::BoolLit(b) => IrVal::Scalar(self.b.imm(i64::from(*b))),
             HirExprKind::CharLit(c) => IrVal::Scalar(self.b.imm(i64::from(*c))),
             HirExprKind::SizeOf(t) => IrVal::Scalar(self.b.imm(self.types().size_of(*t) as i64)),
             HirExprKind::AlignOf(t) => {
                 IrVal::Scalar(self.b.imm(self.types().align_of(*t).max(1) as i64))
             }
-            HirExprKind::StrLit(s) => {
-                let off = self.m.intern_bytes(s.as_bytes(), true);
-                let ptr = self.b.imm_data(off);
-                let len = self.b.imm(s.len() as i64);
-                let addr = self.alloc_temp_addr(ty);
-                self.b.store(addr, ptr, StoreKind::I64);
-                let laddr = self.b.binop_imm(BinOp::Add, addr, 8);
-                self.b.store(laddr, len, StoreKind::I64);
-                IrVal::Addr(addr)
-            }
-            HirExprKind::ByteStrLit(bytes) => {
-                let off = self.m.intern_bytes(bytes, true);
-                let ptr = self.b.imm_data(off);
-                if self.types().is_fat_ptr(ty) {
-                    let len = self.b.imm(bytes.len() as i64);
-                    let addr = self.alloc_temp_addr(ty);
-                    self.b.store(addr, ptr, StoreKind::I64);
-                    let laddr = self.b.binop_imm(BinOp::Add, addr, 8);
-                    self.b.store(laddr, len, StoreKind::I64);
-                    IrVal::Addr(addr)
-                } else {
-                    IrVal::Scalar(ptr)
-                }
-            }
+            HirExprKind::StrLit(s) => self.eval_bytes(s.as_bytes(), ty),
+            HirExprKind::ByteStrLit(bytes) => self.eval_bytes(bytes, ty),
             HirExprKind::Local(lid) => self.load_local_val(*lid, ty),
             HirExprKind::Global(_) => {
                 let (addr, _) = self.eval_lvalue_addr(expr);
@@ -1499,240 +1392,27 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             HirExprKind::CallerLocation => IrVal::Scalar(self.caller_location()),
             HirExprKind::VaStart => self.va_start(ty),
             HirExprKind::VaArg(list) => self.va_arg(list, ty),
-            HirExprKind::Block { label_id, block } => {
-                if let Some(lid) = *label_id {
-                    let around = self.landings.live;
-                    let merge_bb = self.b.new_block();
-                    let rslot = if !self.types().is_zero_sized(ty) {
-                        Some((self.alloc_temp_slot(ty), ty))
-                    } else {
-                        None
-                    };
-                    let scope_depth = self.scopes.len();
-                    self.targets.insert(
-                        lid,
-                        ControlTarget {
-                            break_bb: merge_bb,
-                            continue_bb: None,
-                            result_slot: rslot,
-                            scope_depth,
-                        },
-                    );
-                    let blk_dst = rslot
-                        .filter(|&(_, rt)| self.types().is_aggregate(rt))
-                        .map(|(rs, _)| AggDst::FreshSlot(rs));
-                    let v = self.eval_block_into(block, blk_dst);
-                    if !self.terminated {
-                        if let Some((rs, rt)) = rslot
-                            && blk_dst.is_none()
-                        {
-                            self.store_irval_to_slot(rs, v, rt);
-                        }
-                        self.b.jmp(merge_bb);
-                    }
-                    self.targets.remove(&lid);
-                    self.terminated = false;
-                    self.landings.live = around;
-                    self.b.switch_to(merge_bb);
-                    if let Some((rs, rt)) = rslot {
-                        self.load_irval_from_slot(rs, rt)
-                    } else {
-                        IrVal::Void
-                    }
-                } else {
-                    self.eval_block(block)
-                }
-            }
+            HirExprKind::Block { label_id, block } => self.eval_labeled_block(*label_id, block, ty),
             HirExprKind::If {
                 cond,
                 then_blk,
                 else_expr,
             } => self.eval_if(cond, then_blk, else_expr.as_deref(), ty, None),
             HirExprKind::Match(m) => self.eval_match_into(&m.scrutinee, &m.arms, ty, None),
-            HirExprKind::Loop { label_id, body } => {
-                let around = self.landings.live;
-                let bb_head = self.b.new_block();
-                let bb_exit = self.b.new_block();
-                let rslot = if !self.types().is_zero_sized(ty) {
-                    Some((self.alloc_temp_slot(ty), ty))
-                } else {
-                    None
-                };
-                let scope_depth = self.scopes.len();
-                self.targets.insert(
-                    *label_id,
-                    ControlTarget {
-                        break_bb: bb_exit,
-                        continue_bb: Some(bb_head),
-                        result_slot: rslot,
-                        scope_depth,
-                    },
-                );
-                self.b.jmp(bb_head);
-                self.b.switch_to(bb_head);
-                self.terminated = false;
-                let _ = self.eval_block(body);
-                if !self.terminated {
-                    self.b.jmp(bb_head);
-                }
-                self.targets.remove(label_id);
-                self.landings.live = around;
-                if ty == TY_NEVER {
-                    self.terminated = true;
-                    IrVal::Void
-                } else {
-                    self.terminated = false;
-                    self.b.switch_to(bb_exit);
-                    if let Some((rs, rt)) = rslot {
-                        self.load_irval_from_slot(rs, rt)
-                    } else {
-                        IrVal::Void
-                    }
-                }
-            }
+            HirExprKind::Loop { label_id, body } => self.eval_loop(*label_id, body, ty),
             HirExprKind::Break { label_id, value } => {
-                let target_info = self
-                    .targets
-                    .get(label_id)
-                    .map(|t| (t.break_bb, t.result_slot, t.scope_depth));
-                if let Some((break_bb, rslot, scope_depth)) = target_info {
-                    if let Some(ve) = value {
-                        if let Some((rs, rt)) = rslot {
-                            if self.types().is_aggregate(rt) {
-                                let _ = self.eval_expr_into(ve, Some(AggDst::FreshSlot(rs)));
-                            } else {
-                                let v = self.eval_expr(ve);
-                                if !self.terminated {
-                                    self.store_irval_to_slot(rs, v, rt);
-                                }
-                            }
-                        } else {
-                            let _ = self.eval_expr(ve);
-                        }
-                    }
-                    if !self.terminated {
-                        self.leave_scopes(scope_depth);
-                        self.b.jmp(break_bb);
-                        self.terminated = true;
-                    }
-                }
+                self.eval_break(*label_id, value.as_deref());
                 IrVal::Void
             }
             HirExprKind::Continue { label_id } => {
-                let cont_info = self
-                    .targets
-                    .get(label_id)
-                    .and_then(|t| t.continue_bb.map(|bb| (bb, t.scope_depth)));
-                if let Some((cont_bb, scope_depth)) = cont_info {
-                    self.leave_scopes(scope_depth);
-                    self.b.jmp(cont_bb);
-                    self.terminated = true;
-                }
+                self.eval_continue(*label_id);
                 IrVal::Void
             }
             HirExprKind::Return { value } => {
                 self.return_value(value.as_deref());
                 IrVal::Void
             }
-            HirExprKind::Unary { op, expr: inner } => match op {
-                UnaryOp::Neg => {
-                    let v = self.eval_expr(inner);
-                    if self.terminated {
-                        return IrVal::Void;
-                    }
-                    if matches!(
-                        self.types().int_kind(ty),
-                        Some(IntKind::I128 | IntKind::U128)
-                    ) {
-                        let a = self.materialize_addr(v, ty);
-                        let (lo, hi) = load_i128(&mut self.b, a);
-                        if self.overflow_checks {
-                            let lo_zero = self.b.binop_imm(BinOp::Eq, lo, 0);
-                            let hi_min = self.b.binop_imm(BinOp::Eq, hi, i64::MIN);
-                            let min = self.b.binop(BinOp::And, lo_zero, hi_min);
-                            self.trap_if(min, Check::NegOverflow, &[]);
-                        }
-                        let (nlo, nhi) = neg128(&mut self.b, lo, hi);
-                        let dst = self.alloc_temp_addr(ty);
-                        store_i128(&mut self.b, dst, nlo, nhi);
-                        IrVal::Addr(dst)
-                    } else if self.types().is_float(ty) {
-                        let s = self.as_scalar(v, ty);
-                        let r = self.b.fneg(s);
-                        IrVal::Scalar(if ty == TY_F32 { self.b.mark_f32(r) } else { r })
-                    } else {
-                        let s = self.as_scalar(v, ty);
-                        if self.overflow_checks
-                            && let Some(kind) = self.types().int_kind(ty)
-                        {
-                            let min = self.b.binop_imm(BinOp::Eq, s, kind.min_val() as i64);
-                            self.trap_if(min, Check::NegOverflow, &[]);
-                        }
-                        let r = self.b.neg(s);
-                        IrVal::Scalar(self.normalize_int(r, ty))
-                    }
-                }
-                UnaryOp::Not => {
-                    if ty == TY_BOOL
-                        && let HirExprKind::Binary { op: bop, lhs, rhs } = &inner.kind
-                        && self.is_invertible_scalar_cmp(lhs.ty)
-                        && let Some(inv_op) = invert_cmp_op(*bop)
-                    {
-                        return self.eval_binary(inv_op, lhs, rhs, TY_BOOL);
-                    }
-                    let v = self.eval_expr(inner);
-                    if self.terminated {
-                        return IrVal::Void;
-                    }
-                    if ty == TY_BOOL {
-                        let s = self.as_scalar(v, TY_BOOL);
-                        IrVal::Scalar(self.b.binop_imm(BinOp::Eq, s, 0))
-                    } else if matches!(
-                        self.types().int_kind(ty),
-                        Some(IntKind::I128 | IntKind::U128)
-                    ) {
-                        let a = self.materialize_addr(v, ty);
-                        let (lo, hi) = load_i128(&mut self.b, a);
-                        let nlo = self.b.binop_imm(BinOp::Xor, lo, -1);
-                        let nhi = self.b.binop_imm(BinOp::Xor, hi, -1);
-                        let dst = self.alloc_temp_addr(ty);
-                        store_i128(&mut self.b, dst, nlo, nhi);
-                        IrVal::Addr(dst)
-                    } else {
-                        let s = self.as_scalar(v, ty);
-                        let r = self.b.binop_imm(BinOp::Xor, s, -1);
-                        IrVal::Scalar(self.normalize_int(r, ty))
-                    }
-                }
-                UnaryOp::Deref => {
-                    let ptr = self.eval_expr(inner);
-                    if self.terminated {
-                        return IrVal::Void;
-                    }
-                    let addr = self.as_scalar(ptr, inner.ty);
-                    self.load_irval_from_addr(addr, ty, false)
-                }
-                UnaryOp::AddrOf
-                | UnaryOp::AddrOfMut
-                | UnaryOp::RawAddrOfConst
-                | UnaryOp::RawAddrOfMut => {
-                    if self.types().is_fat_ptr(ty)
-                        && let Some((data_ptr, meta)) = self.eval_fat_place_ptr(inner)
-                    {
-                        let dst = self.alloc_temp_addr(ty);
-                        self.b.store(dst, data_ptr, StoreKind::I64);
-                        let maddr = self.b.binop_imm(BinOp::Add, dst, 8);
-                        self.b.store(maddr, meta, StoreKind::I64);
-                        return IrVal::Addr(dst);
-                    }
-                    let (addr, _) = if matches!(op, UnaryOp::AddrOf | UnaryOp::RawAddrOfConst) {
-                        self.eval_lvalue_addr_ro(inner)
-                    } else {
-                        self.eval_lvalue_addr(inner)
-                    };
-                    IrVal::Scalar(addr)
-                }
-            },
+            HirExprKind::Unary { op, expr: inner } => self.eval_unary(*op, inner, ty),
             HirExprKind::Binary { op, lhs, rhs } => self.eval_binary(*op, lhs, rhs, ty),
             HirExprKind::Assign { lhs, rhs } => {
                 let rv = self.eval_operand(rhs, lhs.may_write());
@@ -1764,66 +1444,25 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             | HirExprKind::CallIndirect(_)
             | HirExprKind::DynMethodCall(_) => self.eval_call(expr, None).unwrap_or(IrVal::Void),
             HirExprKind::UnsizeToDyn { expr, vtable } => {
-                let v = self.eval_expr(expr);
-                if self.terminated {
-                    return IrVal::Void;
-                }
-                let data_ptr = self.as_scalar(v, expr.ty);
-                let vt_off = self.m.vtable_offsets[vtable.0 as usize];
-                let vt_ptr = self.b.imm_data(vt_off);
-                let addr = self.alloc_temp_addr(ty);
-                self.b.store(addr, data_ptr, StoreKind::I64);
-                let a8 = self.b.binop_imm(BinOp::Add, addr, 8);
-                self.b.store(a8, vt_ptr, StoreKind::I64);
-                IrVal::Addr(addr)
+                let vtable = self.m.vtable_offsets[vtable.0 as usize];
+                self.eval_with_metadata(expr, |ir| ir.b.imm_data(vtable), ty)
+            }
+            HirExprKind::ArrayToSlice { array_ptr, len } => {
+                self.eval_with_metadata(array_ptr, |ir| ir.b.imm(*len as i64), ty)
             }
             HirExprKind::DynUpcast { expr, vtable_slot } => {
                 let v = self.eval_expr(expr);
                 if self.terminated {
                     return IrVal::Void;
                 }
-                let src_addr = self.materialize_addr(v, expr.ty);
-                let data_ptr = self.b.load(src_addr, LoadKind::I64);
-                let src_vt_addr = self.b.binop_imm(BinOp::Add, src_addr, 8);
-                let old_vt = self.b.load(src_vt_addr, LoadKind::I64);
-                let slot_addr = self
-                    .b
-                    .binop_imm(BinOp::Add, old_vt, (vtable_slot * 8) as i64);
-                let new_vt = self.b.load(slot_addr, LoadKind::I64);
-                let addr = self.alloc_temp_addr(ty);
-                self.b.store(addr, data_ptr, StoreKind::I64);
-                let a8 = self.b.binop_imm(BinOp::Add, addr, 8);
-                self.b.store(a8, new_vt, StoreKind::I64);
-                IrVal::Addr(addr)
+                let from = self.materialize_addr(v, expr.ty);
+                let (data, vtable) = load_pair(&mut self.b, from);
+                let at = (vtable_slot * 8) as i64;
+                let at = self.b.binop_imm(BinOp::Add, vtable, at);
+                let vtable = self.b.load(at, LoadKind::I64);
+                self.pair(data, vtable, ty)
             }
-            HirExprKind::Transmute(inner) => {
-                let v = self.eval_expr(inner);
-                if self.terminated || self.types().is_zero_sized(ty) {
-                    return IrVal::Void;
-                }
-                let src_sz = self.types().size_of(inner.ty);
-                let dst_sz = self.types().size_of(ty);
-                let dst_al = self.types().align_of(ty).max(1) as u32;
-                let src_addr = self.materialize_fresh_temp_addr(v, inner.ty);
-                let slot = self.alloc_temp_slot(ty);
-                let dst_addr = self.b.local_addr(slot);
-                let copy_sz = src_sz.min(dst_sz) as i64;
-                if copy_sz > 0 {
-                    let al = dst_al.min(self.types().align_of(inner.ty).max(1) as u32);
-                    self.b.mcpy(dst_addr, src_addr, copy_sz, al.max(1));
-                }
-                if self.types().is_aggregate(ty) {
-                    IrVal::Addr(dst_addr)
-                } else {
-                    let lk = load_kind_for(self.types(), ty);
-                    let val = self.b.load(dst_addr, lk);
-                    IrVal::Scalar(if ty == TY_F32 {
-                        self.b.mark_f32(val)
-                    } else {
-                        val
-                    })
-                }
-            }
+            HirExprKind::Transmute(inner) => self.eval_transmute(inner, ty),
             HirExprKind::StructInit { fields } => self.eval_struct_init(fields, ty, None),
             HirExprKind::UnionInit(value) => self.eval_union_init(value, ty, None),
             HirExprKind::EnumInit(ei) => self.eval_enum_init(ei, ty, None),
@@ -1847,49 +1486,34 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let (addr, packed) = self.eval_lvalue_addr(expr);
                 self.load_irval_from_addr(addr, ty, packed)
             }
-            HirExprKind::ArrayToSlice { array_ptr, len } => {
-                let pv = self.eval_expr(array_ptr);
-                let ptr = self.as_scalar(pv, array_ptr.ty);
-                let len_v = self.b.imm(*len as i64);
-                let addr = self.alloc_temp_addr(ty);
-                self.b.store(addr, ptr, StoreKind::I64);
-                let laddr = self.b.binop_imm(BinOp::Add, addr, 8);
-                self.b.store(laddr, len_v, StoreKind::I64);
-                IrVal::Addr(addr)
-            }
             HirExprKind::MakeSlice { ptr, len } => {
-                let pv = self.eval_expr(ptr);
+                let data = self.eval_expr(ptr);
                 if self.terminated {
                     return IrVal::Void;
                 }
-                let p_s = self.as_scalar(pv, ptr.ty);
-                let lv = self.eval_expr(len);
+                let data = self.as_scalar(data, ptr.ty);
+                let count = self.eval_expr(len);
                 if self.terminated {
                     return IrVal::Void;
                 }
-                let l_s = self.as_scalar(lv, TY_USIZE);
-                let addr = self.alloc_temp_addr(ty);
-                self.b.store(addr, p_s, StoreKind::I64);
-                let laddr = self.b.binop_imm(BinOp::Add, addr, 8);
-                self.b.store(laddr, l_s, StoreKind::I64);
-                IrVal::Addr(addr)
+                let count = self.as_scalar(count, TY_USIZE);
+                self.pair(data, count, ty)
             }
             HirExprKind::PtrWrite {
                 dst,
                 val,
                 unaligned,
             } => {
-                let dv = self.eval_expr(dst);
+                let at = self.eval_expr(dst);
                 if self.terminated {
                     return IrVal::Void;
                 }
-                let dst_addr = self.as_scalar(dv, dst.ty);
-                let val_ty = val.ty;
-                let rv = self.eval_expr(val);
+                let at = self.as_scalar(at, dst.ty);
+                let value = self.eval_expr(val);
                 if self.terminated {
                     return IrVal::Void;
                 }
-                self.store_irval_to_addr(dst_addr, rv, val_ty, *unaligned);
+                self.store_irval_to_addr(at, value, val.ty, *unaligned);
                 IrVal::Void
             }
             HirExprKind::Atomic { kind, order } => self.atomic(kind, *order),
@@ -1903,30 +1527,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 IrVal::Void
             }
             HirExprKind::DropDyn(ptr) => {
-                let object = self.eval_expr(ptr);
-                if self.terminated {
-                    return IrVal::Void;
-                }
-                let object = self.materialize_addr(object, ptr.ty);
-                let data = self.b.load(object, LoadKind::I64);
-                let vtable = self.b.binop_imm(BinOp::Add, object, 8);
-                let vtable = self.b.load(vtable, LoadKind::I64);
-                // The first word is null if there is nothing to drop.
-                let drop_fn = self.b.load(vtable, LoadKind::I64);
-                let (bb_call, bb_done) = (self.b.new_block(), self.b.new_block());
-                self.b.branch_nonzero(drop_fn, bb_call, bb_done);
-                self.b.switch_to(bb_call);
-                let mut widths = ArgWidths::default();
-                widths.set(0, 8);
-                let (args, fp) = (vec![data], FpMask::EMPTY);
-                let conv = CallConv::Target;
-                let call = self
-                    .b
-                    .call_indirect(drop_fn, args, false, 1, false, fp, conv);
-                self.b.set_call_arg_widths(call, widths);
-                self.after_call();
-                self.b.jmp(bb_done);
-                self.b.switch_to(bb_done);
+                self.eval_drop_dyn(ptr);
                 IrVal::Void
             }
             HirExprKind::Catch(call) => self.eval_catch(call),
@@ -1939,34 +1540,32 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let addr = self.as_scalar(v, ptr.ty);
                 self.discriminant(IrVal::Addr(addr), Some(addr), enum_ty, ty)
             }
-            HirExprKind::SliceLen(sl) => {
-                let sv = self.eval_expr(sl);
-                let saddr = self.materialize_addr(sv, sl.ty);
-                let laddr = self.b.binop_imm(BinOp::Add, saddr, 8);
-                IrVal::Scalar(self.b.load(laddr, LoadKind::I64))
+            HirExprKind::SliceLen(slice) => {
+                let v = self.eval_expr(slice);
+                let at = self.materialize_addr(v, slice.ty);
+                let at = self.after(at, 8);
+                IrVal::Scalar(self.b.load(at, LoadKind::I64))
             }
-            HirExprKind::SlicePtr(sl) => {
-                let sv = self.eval_expr(sl);
-                let saddr = self.materialize_addr(sv, sl.ty);
-                IrVal::Scalar(self.b.load(saddr, LoadKind::I64))
+            HirExprKind::SlicePtr(slice) => {
+                let v = self.eval_expr(slice);
+                let at = self.materialize_addr(v, slice.ty);
+                IrVal::Scalar(self.b.load(at, LoadKind::I64))
             }
             HirExprKind::BuiltinInt { op, lhs, rhs } => {
                 self.eval_builtin_int(*op, lhs, rhs.as_deref(), ty)
             }
             HirExprKind::BuiltinFloat { op, value } => self.eval_builtin_float(*op, value, ty),
             HirExprKind::NakedAsm(na) => {
-                let _ = self.b.inline_asm(
-                    alloc::boxed::Box::new(AsmBlock {
-                        template: na.template.as_bytes().to_vec(),
-                        operands: Vec::new(),
-                        clobber_regs: 0,
-                        clobber_fp_regs: 0,
-                        clobber_memory: true,
-                        basic: true,
-                        volatile: true,
-                    }),
-                    Vec::new(),
-                );
+                let asm = AsmBlock {
+                    template: na.template.as_bytes().to_vec(),
+                    operands: Vec::new(),
+                    clobber_regs: 0,
+                    clobber_fp_regs: 0,
+                    clobber_memory: true,
+                    basic: true,
+                    volatile: true,
+                };
+                let _ = self.b.inline_asm(alloc::boxed::Box::new(asm), Vec::new());
                 IrVal::Void
             }
             HirExprKind::InlineAsm(asm) => self.eval_inline_asm(
@@ -1991,107 +1590,121 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let dst = self.memory_for(ty);
                 self.eval_then(t, dst)
             }
-            HirExprKind::Await(aw) => {
-                let HirAwait {
-                    into_fut,
-                    fut_ty,
-                    poll_fn,
-                    poll_dyn_slot,
-                    poll_ret_ty,
-                    await_idx,
-                    cancel,
-                } = aw.as_ref();
-                let Some(meta) = self.f.async_meta.as_ref() else {
-                    return IrVal::Void;
-                };
-                let sp = self.async_self_ptr.expect("async self ptr");
-                let await_off = self.places.awaited;
-                let cx_local = meta.cx_local;
-                let cx_ty = self.f.locals[cx_local.0 as usize].ty;
-                let ap_drop_fn = meta.await_points[*await_idx as usize].drop_fn;
-
-                // 1. Evaluate the sub-future directly into State's unioned await storage.
-                if !self.types().is_zero_sized(*fut_ty) {
-                    if self.types().is_aggregate(*fut_ty) {
-                        let _ = self
-                            .eval_expr_into(into_fut, Some(AggDst::AsyncStateOffset(await_off)));
-                    } else {
-                        let fv = self.eval_expr(into_fut);
-                        if !self.terminated {
-                            let init_await_ptr =
-                                self.agg_dst_addr(AggDst::AsyncStateOffset(await_off));
-                            self.store_irval_to_addr(init_await_ptr, fv, *fut_ty, false);
-                        }
-                    }
-                } else {
-                    let _ = self.eval_expr(into_fut);
-                }
-                if self.terminated {
-                    return IrVal::Void;
-                }
-
-                // 2. Transfer to the resume/poll block.
-                let waiting = i64::from(*await_idx) + 1;
-                let bb_poll = self.async_poll_bbs[*await_idx as usize];
-                self.b.jmp(bb_poll);
-                self.b.switch_to(bb_poll);
-                self.terminated = false;
-
-                // 3. Recompute await_ptr from `sp` (defined in bb_entry -> dominates bb_poll).
-                let await_ptr = if await_off == 0 {
-                    sp
-                } else {
-                    self.b.binop_imm(BinOp::Add, sp, await_off)
-                };
-                self.emit_cancel(ap_drop_fn.map(|f| (await_ptr, f)), cancel);
-                let cx_arg = HirExpr {
-                    kind: HirExprKind::Local(cx_local),
-                    ty: cx_ty,
-                    span: expr.span,
-                };
-                let callee = match (poll_fn, poll_dyn_slot) {
-                    (Some(f), _) => {
-                        let mut callee = self.callee(*f);
-                        callee.first = Some(await_ptr);
-                        callee
-                    }
-                    (None, Some(slot)) => {
-                        let pin_ty = self.f.locals[meta.self_local.0 as usize].ty;
-                        let params = vec![pin_ty, cx_ty];
-                        self.slot_callee(await_ptr, *slot, Abi::RUST, params, *poll_ret_ty)
-                    }
-                    (None, None) => return IrVal::Void,
-                };
-                self.landings.live.awaited = ap_drop_fn.map(|_| *await_idx);
-                let poll_res = self.emit_call(callee, &[cx_arg], *poll_ret_ty, None);
-                self.landings.live.awaited = None;
-
-                // The `Poll` of the future has the same variants as that of this coroutine.
-                let ready = meta.ready_variant_idx as usize;
-                let pending = meta.pending_variant_idx as usize;
-                match self.test_variant(poll_res, None, *poll_ret_ty, pending) {
-                    // A future that never ends.
-                    Test::Always => {
-                        self.emit_async_pending_return(waiting);
-                        return IrVal::Void;
-                    }
-                    Test::Never => {}
-                    Test::If(is_pending) => {
-                        let (bb_pending, bb_ready) = (self.b.new_block(), self.b.new_block());
-                        self.b.branch_nonzero(is_pending, bb_pending, bb_ready);
-                        self.b.switch_to(bb_pending);
-                        self.emit_async_pending_return(waiting);
-                        self.terminated = false;
-                        self.b.switch_to(bb_ready);
-                    }
-                }
-                let (ready_val, ..) = self.variant_field(poll_res, None, *poll_ret_ty, ready, 0);
-
-                if let Some(drop_fn) = ap_drop_fn {
-                    self.emit_drop_at(await_ptr, drop_fn);
-                }
-                ready_val
-            }
+            HirExprKind::Await(aw) => self.eval_await(aw, expr.span),
         }
+    }
+
+    /// The integer `v` as a value of the type `ty`, which has at most 64 bits.
+    pub(super) fn int_constant(&mut self, v: i128, ty: TypeId) -> ValueId {
+        let v = match self.types().int_kind(ty) {
+            Some(IntKind::I8) => i64::from(v as i8),
+            Some(IntKind::U8) => i64::from(v as u8),
+            Some(IntKind::I16) => i64::from(v as i16),
+            Some(IntKind::U16) => i64::from(v as u16),
+            Some(IntKind::I32) => i64::from(v as i32),
+            Some(IntKind::U32) => i64::from(v as u32),
+            _ => v as i64,
+        };
+        self.b.imm(v)
+    }
+
+    pub(super) fn float_constant(&mut self, v: f64, ty: TypeId) -> ValueId {
+        if ty == TY_F32 {
+            return self.b.imm_f32((v as f32).to_bits());
+        }
+        let bits = self.b.imm(v.to_bits() as i64);
+        self.b.fp_cast(FpCastKind::BitsFp, bits)
+    }
+
+    fn eval_int(&mut self, v: i128, ty: TypeId) -> IrVal {
+        if !self.types().is_int128(ty) {
+            return IrVal::Scalar(self.int_constant(v, ty));
+        }
+        let (low, high) = imm_i128(&mut self.b, v);
+        self.pair(low, high, ty)
+    }
+
+    /// A pointer to bytes of the program, with their number if the type `ty` has it.
+    fn eval_bytes(&mut self, bytes: &[u8], ty: TypeId) -> IrVal {
+        let at = self.m.intern_bytes(bytes, true);
+        let data = self.b.imm_data(at);
+        if !self.types().is_fat_ptr(ty) {
+            return IrVal::Scalar(data);
+        }
+        let len = self.b.imm(bytes.len() as i64);
+        self.pair(data, len, ty)
+    }
+
+    /// A value of the type `ty` that consists of two words.
+    pub(super) fn pair(&mut self, first: ValueId, second: ValueId, ty: TypeId) -> IrVal {
+        let at = self.alloc_temp_addr(ty);
+        store_pair(&mut self.b, at, first, second);
+        IrVal::Addr(at)
+    }
+
+    /// The pointer `e` together with the metadata that makes it one of the type `ty`.
+    fn eval_with_metadata(
+        &mut self,
+        e: &HirExpr,
+        metadata: impl FnOnce(&mut Self) -> ValueId,
+        ty: TypeId,
+    ) -> IrVal {
+        let data = self.eval_expr(e);
+        if self.terminated {
+            return IrVal::Void;
+        }
+        let data = self.as_scalar(data, e.ty);
+        let metadata = metadata(self);
+        self.pair(data, metadata, ty)
+    }
+
+    /// The bytes of `inner` as a value of the type `ty`.
+    fn eval_transmute(&mut self, inner: &HirExpr, ty: TypeId) -> IrVal {
+        let v = self.eval_expr(inner);
+        if self.terminated || self.types().is_zero_sized(ty) {
+            return IrVal::Void;
+        }
+        let from = self.materialize_fresh_temp_addr(v, inner.ty);
+        let to = self.alloc_temp_slot(ty);
+        let to = self.b.local_addr(to);
+        let types = self.types();
+        let size = types.size_of(inner.ty).min(types.size_of(ty)) as i64;
+        let align = types.align_of(ty).min(types.align_of(inner.ty)).max(1) as u32;
+        if size > 0 {
+            self.b.mcpy(to, from, size, align);
+        }
+        if self.types().is_aggregate(ty) {
+            return IrVal::Addr(to);
+        }
+        let value = self.b.load(to, load_kind_for(self.types(), ty));
+        IrVal::Scalar(match ty == TY_F32 {
+            true => self.b.mark_f32(value),
+            false => value,
+        })
+    }
+
+    /// Runs the destructor of the object to which `ptr` leads.
+    fn eval_drop_dyn(&mut self, ptr: &HirExpr) {
+        let object = self.eval_expr(ptr);
+        if self.terminated {
+            return;
+        }
+        let object = self.materialize_addr(object, ptr.ty);
+        let (data, vtable) = load_pair(&mut self.b, object);
+        // The first word is null if there is nothing to drop.
+        let drop_fn = self.b.load(vtable, LoadKind::I64);
+        let (bb_call, bb_done) = (self.b.new_block(), self.b.new_block());
+        self.b.branch_nonzero(drop_fn, bb_call, bb_done);
+        self.b.switch_to(bb_call);
+        let mut widths = ArgWidths::default();
+        widths.set(0, 8);
+        let (fp, conv) = (FpMask::EMPTY, CallConv::Target);
+        let call = self
+            .b
+            .call_indirect(drop_fn, vec![data], false, 1, false, fp, conv);
+        self.b.set_call_arg_widths(call, widths);
+        self.after_call();
+        self.b.jmp(bb_done);
+        self.b.switch_to(bb_done);
     }
 }

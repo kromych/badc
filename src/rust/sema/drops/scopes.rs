@@ -20,7 +20,7 @@ use crate::rust::types::*;
 
 enum Kind {
     /// The variables of a function or of a block, with the label for jumps out of the block.
-    Block(Option<u32>),
+    Block(Option<LabelId>),
     Temporaries,
     /// The operands of an expression that are evaluated so far. The first `bound` have to be
     /// in variables when the last one is evaluated.
@@ -178,7 +178,7 @@ fn then(value: HirExpr, last: Last) -> HirExpr {
     hir(kind, ty, span)
 }
 
-fn block_expr(b: HirBlock, label_id: Option<u32>) -> HirExpr {
+fn block_expr(b: HirBlock, label_id: Option<LabelId>) -> HirExpr {
     let (ty, span) = (b.ty, b.span);
     let block = Box::new(b);
     hir(HirExprKind::Block { label_id, block }, ty, span)
@@ -765,7 +765,7 @@ impl<'a> Drops<'a> {
 
     // Statements
 
-    fn block(&mut self, b: HirBlock, label: Option<u32>) -> Res<HirBlock> {
+    fn block(&mut self, b: HirBlock, label: Option<LabelId>) -> Res<HirBlock> {
         let HirBlock {
             stmts,
             tail,
@@ -1288,9 +1288,10 @@ impl<'a> Drops<'a> {
     }
 
     /// The scope of the block or of the body of the loop with the label.
-    fn labeled(&self, label: u32) -> usize {
+    fn labeled(&self, label: LabelId) -> usize {
         let is_it = |s: &Scope| matches!(s.kind, Kind::Block(Some(l)) if l == label);
-        self.scopes.iter().rposition(is_it).unwrap_or(0)
+        let scope = self.scopes.iter().rposition(is_it);
+        scope.expect("a jump names a block around it")
     }
 
     /// Leaves the scopes from `to` on with a value.

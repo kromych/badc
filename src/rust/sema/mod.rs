@@ -422,8 +422,8 @@ impl Sema {
         }
     }
 
-    pub(crate) fn fresh_label_id(&mut self) -> u32 {
-        let id = self.next_label_id;
+    pub(crate) fn fresh_label_id(&mut self) -> LabelId {
+        let id = LabelId(self.next_label_id);
         self.next_label_id += 1;
         id
     }

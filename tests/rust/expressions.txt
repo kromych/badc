@@ -1024,3 +1024,61 @@ fn c(b: Option<u8>) { while let Some(x) = b && x > 1 {} }
 fn main() {}
 -- errors
 1:29 let chains are only allowed in Rust 2024 or later
+== parts of what `?` and `.await` give
+use std::future::Future;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
+
+struct Item {
+    name: String,
+    parts: Vec<u32>,
+}
+
+fn boxed(n: u32) -> Option<Box<Item>> {
+    (n > 0).then(|| Box::new(Item { name: format!("item {n}"), parts: vec![n; n as usize] }))
+}
+
+fn name(n: u32) -> Option<String> {
+    Some(boxed(n)?.name)
+}
+
+fn parts(n: u32) -> Result<Vec<u32>, &'static str> {
+    let get = |n| Ok(boxed(n).ok_or("none")?.parts);
+    get(n)
+}
+
+fn both(n: u32) -> Option<(String, Vec<u32>)> {
+    let Item { name, parts } = *boxed(n)?;
+    Some((name, parts))
+}
+
+fn first(n: u32) -> Option<String> {
+    let [a, _] = Some([name(n)?, String::from("unused")])?;
+    Some(a)
+}
+
+async fn ready(n: u32) -> Box<Item> {
+    boxed(n).unwrap()
+}
+
+async fn of_future(n: u32) -> String {
+    ready(n).await.name
+}
+
+fn main() {
+    println!("{:?} {:?}", name(1), name(0));
+    println!("{:?} {:?}", parts(2), parts(0));
+    println!("{:?} {:?}", both(3), both(0));
+    println!("{:?}", first(4));
+    let mut future = pin!(of_future(5));
+    match future.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(name) => println!("{name}"),
+        Poll::Pending => println!("pending"),
+    }
+}
+-- prints
+Some("item 1") None
+Ok([2, 2]) Err("none")
+Some(("item 3", [3, 3, 3])) None
+Some("item 4")
+item 5

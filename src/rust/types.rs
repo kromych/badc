@@ -685,6 +685,11 @@ impl TypeTable {
         }
     }
 
+    /// Whether the type is an integer of two words.
+    pub fn is_int128(&self, id: TypeId) -> bool {
+        matches!(self.int_kind(id), Some(IntKind::I128 | IntKind::U128))
+    }
+
     pub fn fat_ptr_elem(&self, id: TypeId) -> Option<TypeId> {
         match self.get(id) {
             TypeKind::Ref { inner, .. } | TypeKind::Ptr { inner, .. } => match self.get(*inner) {

@@ -313,11 +313,13 @@ impl Sema {
                     (TypeKind::Slice(elem), Some(len)) => {
                         let stride = types.size_of(*elem) as usize;
                         let elems = (0..len).map(|i| part(i * stride, *elem));
-                        HirPatKind::Slice(Box::new(HirSlicePat {
+                        let kind = HirPatKind::Slice(Box::new(HirSlicePat {
                             prefix: elems.collect::<Res<_>>()?,
                             rest: HirRest::Absent,
                             suffix: Vec::new(),
-                        }))
+                        }));
+                        let ty = *inner;
+                        HirPatKind::Deref(Box::new(HirPat { kind, ty, span }))
                     }
                     (_, None) => HirPatKind::Deref(Box::new(part(0, *inner)?)),
                     _ => return Err(unfit()),

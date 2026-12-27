@@ -5,7 +5,7 @@ use alloc::rc::Rc;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::badc_codegen::ir::{BinOp, BlockId, FpCastKind, LoadKind, StoreKind, ValueId};
+use crate::badc_codegen::ir::{BinOp, BlockId, LoadKind, StoreKind, ValueId};
 use crate::rust::ast::{BinOpKind, UnaryOp};
 use crate::rust::hir::*;
 use crate::rust::types::*;
@@ -233,6 +233,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         self.emit_pat_with_addr(val, None, ty, pat, fail_bb);
     }
 
+    /// Matches `val`, which is also at `src_addr` if that is known, with `pat`, and gives the names
+    /// in it their values. If it does not match, the code goes on at `fail_bb`; without that, it
+    /// does match.
     pub(super) fn emit_pat_with_addr(
         &mut self,
         val: IrVal,
@@ -253,155 +256,34 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                         return;
                     }
                 }
-                let local_ty = self.f.locals[local.0 as usize].ty;
-                let has_storage = self.local_has_storage(*local);
-                if by.is_ref() {
-                    if self.types().is_fat_ptr(local_ty) {
-                        if let Some(fat_addr) = src_addr
-                            && has_storage
-                        {
-                            let dst = self.local_addr_of(*local);
-                            self.b.mcpy(dst, fat_addr, 16, 8);
-                        }
-                    } else {
-                        let addr =
-                            src_addr.unwrap_or_else(|| self.materialize_fresh_temp_addr(val, ty));
-                        if has_storage {
-                            self.store_local_val(*local, IrVal::Scalar(addr), local_ty);
-                        }
-                    }
-                } else {
-                    self.store_local_val(*local, val, ty);
-                }
+                self.bind(*local, by.is_ref(), val, src_addr, ty);
             }
-            HirPatKind::BoolLit(bval) => {
-                if let Some(fb) = fail_bb {
-                    let s = self.as_scalar(val, TY_BOOL);
-                    let cmp = self.b.binop_imm(BinOp::Eq, s, i64::from(*bval));
-                    let bb_ok = self.b.new_block();
-                    self.b.branch_nonzero(cmp, bb_ok, fb);
-                    self.b.switch_to(bb_ok);
-                }
-            }
-            HirPatKind::IntLit(v) => {
-                if let Some(fb) = fail_bb {
-                    let cmp = if matches!(
-                        self.types().int_kind(ty),
-                        Some(IntKind::I128 | IntKind::U128)
-                    ) {
-                        let a = self.materialize_addr(val, ty);
-                        let (alo, ahi) = load_i128(&mut self.b, a);
-                        let (blo, bhi) = imm_i128(&mut self.b, *v);
-                        cmp128(&mut self.b, BinOpKind::Eq, alo, ahi, blo, bhi, false)
-                    } else {
-                        let s = self.as_scalar(val, ty);
-                        let raw_lit = self.b.imm(*v as i64);
-                        let lit = self.normalize_int(raw_lit, ty);
-                        self.b.binop(BinOp::Eq, s, lit)
-                    };
-                    let bb_ok = self.b.new_block();
-                    self.b.branch_nonzero(cmp, bb_ok, fb);
-                    self.b.switch_to(bb_ok);
-                }
-            }
-            HirPatKind::FloatLit(f) => {
-                if let Some(fb) = fail_bb {
-                    let s = self.as_scalar(val, ty);
-                    let lit = if ty == TY_F32 {
-                        self.b.imm_f32((*f as f32).to_bits())
-                    } else {
-                        let iv = self.b.imm(f.to_bits() as i64);
-                        self.b.fp_cast(FpCastKind::BitsFp, iv)
-                    };
-                    let cmp = self.b.binop(BinOp::Feq, s, lit);
-                    let bb_ok = self.b.new_block();
-                    self.b.branch_nonzero(cmp, bb_ok, fb);
-                    self.b.switch_to(bb_ok);
-                }
-            }
+            HirPatKind::BoolLit(b) => self.test(fail_bb, |ir| {
+                let s = ir.as_scalar(val, TY_BOOL);
+                ir.b.binop_imm(BinOp::Eq, s, i64::from(*b))
+            }),
+            HirPatKind::IntLit(v) => self.test(fail_bb, |ir| ir.equals_int(val, *v, ty)),
+            HirPatKind::FloatLit(v) => self.test(fail_bb, |ir| {
+                let (s, v) = (ir.as_scalar(val, ty), ir.float_constant(*v, ty));
+                ir.b.binop(BinOp::Feq, s, v)
+            }),
             HirPatKind::StrLit(s) => {
-                if let Some(fb) = fail_bb {
-                    let cmp = self.emit_str_lit_eq(val, ty, s.as_bytes());
-                    let bb_ok = self.b.new_block();
-                    self.b.branch_nonzero(cmp, bb_ok, fb);
-                    self.b.switch_to(bb_ok);
-                }
+                self.test(fail_bb, |ir| ir.emit_str_lit_eq(val, ty, s.as_bytes()));
             }
             HirPatKind::ByteStrLit(bytes) => {
-                if let Some(fb) = fail_bb {
-                    let cmp = self.emit_str_lit_eq(val, ty, bytes);
-                    let bb_ok = self.b.new_block();
-                    self.b.branch_nonzero(cmp, bb_ok, fb);
-                    self.b.switch_to(bb_ok);
-                }
+                self.test(fail_bb, |ir| ir.emit_str_lit_eq(val, ty, bytes));
             }
-            HirPatKind::IntRange(ir) => {
-                let HirIntRangePat { lo, hi, inclusive } = ir.as_ref();
-                if let Some(fb) = fail_bb {
-                    let signed = self.types().is_signed_int(ty);
-                    let in_range = if matches!(
-                        self.types().int_kind(ty),
-                        Some(IntKind::I128 | IntKind::U128)
-                    ) {
-                        let a = self.materialize_addr(val, ty);
-                        let (vlo, vhi) = load_i128(&mut self.b, a);
-                        let (llo, lhi) = imm_i128(&mut self.b, *lo);
-                        let (hlo, hhi) = imm_i128(&mut self.b, *hi);
-                        let ge = cmp128(&mut self.b, BinOpKind::Ge, vlo, vhi, llo, lhi, signed);
-                        let hi_op = if *inclusive {
-                            BinOpKind::Le
-                        } else {
-                            BinOpKind::Lt
-                        };
-                        let le = cmp128(&mut self.b, hi_op, vlo, vhi, hlo, hhi, signed);
-                        self.b.binop(BinOp::And, ge, le)
-                    } else {
-                        let s = self.as_scalar(val, ty);
-                        let raw_lo = self.b.imm(*lo as i64);
-                        let lo_v = self.normalize_int(raw_lo, ty);
-                        let raw_hi = self.b.imm(*hi as i64);
-                        let hi_v = self.normalize_int(raw_hi, ty);
-                        let ge_op = if signed { BinOp::Ge } else { BinOp::Uge };
-                        let le_op = match (signed, *inclusive) {
-                            (true, true) => BinOp::Le,
-                            (true, false) => BinOp::Lt,
-                            (false, true) => BinOp::Ule,
-                            (false, false) => BinOp::Ult,
-                        };
-                        let c1 = self.b.binop(ge_op, s, lo_v);
-                        let c2 = self.b.binop(le_op, s, hi_v);
-                        self.b.binop(BinOp::And, c1, c2)
-                    };
-                    let bb_ok = self.b.new_block();
-                    self.b.branch_nonzero(in_range, bb_ok, fb);
-                    self.b.switch_to(bb_ok);
-                }
+            HirPatKind::IntRange(range) => {
+                self.test(fail_bb, |ir| ir.is_in_range(val, range, ty));
             }
-            HirPatKind::FloatRange { lo, hi, inclusive } => {
-                if let Some(fb) = fail_bb {
-                    let s = self.as_scalar(val, ty);
-                    let is_f32 = ty == TY_F32;
-                    let lo_v = if is_f32 {
-                        let v = self.b.imm((*lo as f32).to_bits() as i64);
-                        self.b.mark_f32(v)
-                    } else {
-                        self.b.imm(lo.to_bits() as i64)
-                    };
-                    let hi_v = if is_f32 {
-                        let v = self.b.imm((*hi as f32).to_bits() as i64);
-                        self.b.mark_f32(v)
-                    } else {
-                        self.b.imm(hi.to_bits() as i64)
-                    };
-                    let c1 = self.b.binop(BinOp::Fge, s, lo_v);
-                    let hi_op = if *inclusive { BinOp::Fle } else { BinOp::Flt };
-                    let c2 = self.b.binop(hi_op, s, hi_v);
-                    let in_range = self.b.binop(BinOp::And, c1, c2);
-                    let bb_ok = self.b.new_block();
-                    self.b.branch_nonzero(in_range, bb_ok, fb);
-                    self.b.switch_to(bb_ok);
-                }
-            }
+            HirPatKind::FloatRange { lo, hi, inclusive } => self.test(fail_bb, |ir| {
+                let s = ir.as_scalar(val, ty);
+                let (lo, hi) = (ir.float_constant(*lo, ty), ir.float_constant(*hi, ty));
+                let from = ir.b.binop(BinOp::Fge, s, lo);
+                let below = if *inclusive { BinOp::Fle } else { BinOp::Flt };
+                let to = ir.b.binop(below, s, hi);
+                ir.b.binop(BinOp::And, from, to)
+            }),
             HirPatKind::EnumVariant(ev) => {
                 let index = ev.variant_idx;
                 if let Some(fail) = fail_bb {
@@ -412,11 +294,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                             self.terminated = true;
                             return;
                         }
-                        Test::If(is_it) => {
-                            let bb_ok = self.b.new_block();
-                            self.b.branch_nonzero(is_it, bb_ok, fail);
-                            self.b.switch_to(bb_ok);
-                        }
+                        Test::If(is_it) => self.test(fail_bb, |_| is_it),
                     }
                 }
                 for (field, pat) in &ev.fields {
@@ -424,242 +302,44 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     self.emit_pat_with_addr(v, at, ty, pat, fail_bb);
                 }
             }
+            HirPatKind::Struct { fields } if fields.is_empty() => {}
             HirPatKind::Struct { fields } => {
-                let (sfields, packed, pack_cap) = match self.types().get(ty).clone() {
-                    TypeKind::Struct(s) => (
-                        s.fields.clone(),
-                        s.repr.packed.is_some(),
-                        s.repr.packed.map(|p| u64::from(p.max(1))),
-                    ),
-                    TypeKind::Union(u) => (
-                        u.fields,
-                        u.repr.packed.is_some(),
-                        u.repr.packed.map(|p| u64::from(p.max(1))),
-                    ),
-                    _ => return,
-                };
-                if fields.is_empty() {
-                    return;
-                }
-                if self.types().is_unsized(ty) {
-                    let fat_addr = src_addr.unwrap_or_else(|| self.materialize_addr(val, ty));
-                    let data = self.b.load(fat_addr, LoadKind::I64);
-                    let maddr = self.b.binop_imm(BinOp::Add, fat_addr, 8);
-                    let meta = self.b.load(maddr, LoadKind::I64);
-                    for (fidx, fpat) in fields {
-                        let fi = &sfields[*fidx];
-                        if self.types().is_unsized(fi.ty) {
-                            let fdata = if fi.offset == 0 {
-                                data
-                            } else if pack_cap != Some(1) && self.types().unsized_tail_is_dyn(fi.ty)
-                            {
-                                let aoff = self.align_up_dyn_offset(fi.offset, meta, pack_cap);
-                                self.b.binop(BinOp::Add, data, aoff)
-                            } else {
-                                self.b.binop_imm(BinOp::Add, data, fi.offset as i64)
-                            };
-                            let sub_fat_addr = self.alloc_temp_addr(TY_STR_REF);
-                            self.b.store(sub_fat_addr, fdata, StoreKind::I64);
-                            let sub_maddr = self.b.binop_imm(BinOp::Add, sub_fat_addr, 8);
-                            self.b.store(sub_maddr, meta, StoreKind::I64);
-                            self.emit_pat_with_addr(
-                                IrVal::Addr(sub_fat_addr),
-                                Some(sub_fat_addr),
-                                fi.ty,
-                                fpat,
-                                fail_bb,
-                            );
-                        } else {
-                            let faddr = if fi.offset == 0 {
-                                data
-                            } else {
-                                self.b.binop_imm(BinOp::Add, data, fi.offset as i64)
-                            };
-                            let fv = self.load_irval_from_addr(faddr, fi.ty, packed);
-                            self.emit_pat_with_addr(fv, Some(faddr), fi.ty, fpat, fail_bb);
-                        }
-                    }
-                    return;
-                }
-                let base_addr = src_addr.unwrap_or_else(|| self.materialize_addr(val, ty));
-                for (fidx, fpat) in fields {
-                    let fi = &sfields[*fidx];
-                    let faddr = if fi.offset == 0 {
-                        base_addr
-                    } else {
-                        self.b.binop_imm(BinOp::Add, base_addr, fi.offset as i64)
-                    };
-                    let fv = self.load_irval_from_addr(faddr, fi.ty, packed);
-                    self.emit_pat_with_addr(fv, Some(faddr), fi.ty, fpat, fail_bb);
-                }
+                let at = src_addr.unwrap_or_else(|| self.materialize_addr(val, ty));
+                self.emit_struct_pat(at, ty, fields, fail_bb);
             }
+            HirPatKind::Tuple { elems } if elems.is_empty() => {}
             HirPatKind::Tuple { elems } => {
-                if elems.is_empty() {
-                    return;
-                }
-                let (offsets, etys) = match self.types().get(ty).clone() {
-                    TypeKind::Tuple(t) => (t.offsets, t.elems),
-                    _ => return,
+                let TypeKind::Tuple(tuple) = self.types().get(ty).clone() else {
+                    self.no_such_parts(ty)
                 };
-                let base_addr = src_addr.unwrap_or_else(|| self.materialize_addr(val, ty));
-                for (eidx, epat) in elems {
-                    let off = offsets[*eidx] as i64;
-                    let eaddr = if off == 0 {
-                        base_addr
-                    } else {
-                        self.b.binop_imm(BinOp::Add, base_addr, off)
-                    };
-                    let ev = self.load_irval_from_addr(eaddr, etys[*eidx], false);
-                    self.emit_pat_with_addr(ev, Some(eaddr), etys[*eidx], epat, fail_bb);
+                let at = src_addr.unwrap_or_else(|| self.materialize_addr(val, ty));
+                for (i, pat) in elems {
+                    let part = (tuple.offsets[*i], tuple.elems[*i], false);
+                    self.emit_part(at, part, pat, fail_bb);
                 }
             }
             HirPatKind::Array { elems } => {
-                let elem_ty = match self.types().get(ty) {
-                    TypeKind::Array { elem, .. } => *elem,
-                    _ => return,
+                let TypeKind::Array { elem, .. } = *self.types().get(ty) else {
+                    self.no_such_parts(ty)
                 };
-                let esz = self.types().size_of(elem_ty) as i64;
-                let base_addr = src_addr.unwrap_or_else(|| self.materialize_addr(val, ty));
-                for (idx, epat) in elems {
-                    let off = (*idx as i64) * esz;
-                    let eaddr = if off == 0 {
-                        base_addr
-                    } else {
-                        self.b.binop_imm(BinOp::Add, base_addr, off)
-                    };
-                    let ev = self.load_irval_from_addr(eaddr, elem_ty, false);
-                    self.emit_pat_with_addr(ev, Some(eaddr), elem_ty, epat, fail_bb);
+                let size = self.types().size_of(elem);
+                let at = src_addr.unwrap_or_else(|| self.materialize_addr(val, ty));
+                for (i, pat) in elems {
+                    self.emit_part(at, (*i as u64 * size, elem, false), pat, fail_bb);
                 }
             }
-            HirPatKind::Slice(sp) => {
-                let HirSlicePat {
-                    prefix,
-                    rest,
-                    suffix,
-                } = sp.as_ref();
-                let (data_ptr, len_v, elem_ty) = match self.types().get(ty).clone() {
-                    TypeKind::Array { elem, len } => {
-                        let a = src_addr.unwrap_or_else(|| self.materialize_addr(val, ty));
-                        (a, self.b.imm(len as i64), elem)
-                    }
-                    TypeKind::Struct(st) => {
-                        let a = src_addr.unwrap_or_else(|| self.materialize_addr(val, ty));
-                        if st.fields.len() == 1
-                            && let Some(elem) = self.types().fat_ptr_elem(st.fields[0].ty)
-                        {
-                            let off = st.fields[0].offset as i64;
-                            let base = if off == 0 {
-                                a
-                            } else {
-                                self.b.binop_imm(BinOp::Add, a, off)
-                            };
-                            let p = self.b.load(base, LoadKind::I64);
-                            let la = self.b.binop_imm(BinOp::Add, base, 8);
-                            let l = self.b.load(la, LoadKind::I64);
-                            (p, l, elem)
-                        } else if let (Some(pf), Some(lf)) = (
-                            st.fields.iter().find(|f| f.name == "$ptr"),
-                            st.fields.iter().find(|f| f.name == "$len"),
-                        ) && let Some(elem) = self.types().deref_inner(pf.ty)
-                        {
-                            let pa = if pf.offset == 0 {
-                                a
-                            } else {
-                                self.b.binop_imm(BinOp::Add, a, pf.offset as i64)
-                            };
-                            let la = if lf.offset == 0 {
-                                a
-                            } else {
-                                self.b.binop_imm(BinOp::Add, a, lf.offset as i64)
-                            };
-                            let p = self.b.load(pa, LoadKind::I64);
-                            let l = self.b.load(la, LoadKind::I64);
-                            (p, l, elem)
-                        } else {
-                            let p = self.b.load(a, LoadKind::I64);
-                            let la = self.b.binop_imm(BinOp::Add, a, 8);
-                            let l = self.b.load(la, LoadKind::I64);
-                            (p, l, TY_U8)
-                        }
-                    }
-                    _ => {
-                        let a = src_addr.unwrap_or_else(|| self.materialize_addr(val, ty));
-                        let p = self.b.load(a, LoadKind::I64);
-                        let la = self.b.binop_imm(BinOp::Add, a, 8);
-                        let l = self.b.load(la, LoadKind::I64);
-                        let e = match self.types().get(ty) {
-                            TypeKind::Slice(elem) => *elem,
-                            _ => self.types().fat_ptr_elem(ty).unwrap_or(TY_U8),
-                        };
-                        (p, l, e)
-                    }
-                };
-                let min_len = (prefix.len() + suffix.len()) as i64;
-                if let Some(fb) = fail_bb {
-                    let cmp_op = match rest {
-                        HirRest::Absent => BinOp::Eq,
-                        _ => BinOp::Uge,
-                    };
-                    let cmp = self.b.binop_imm(cmp_op, len_v, min_len);
-                    let bb_ok = self.b.new_block();
-                    self.b.branch_nonzero(cmp, bb_ok, fb);
-                    self.b.switch_to(bb_ok);
-                }
-                let esz = self.types().size_of(elem_ty) as i64;
-                for (i, pp) in prefix.iter().enumerate() {
-                    let off = (i as i64) * esz;
-                    let eaddr = if off == 0 {
-                        data_ptr
-                    } else {
-                        self.b.binop_imm(BinOp::Add, data_ptr, off)
-                    };
-                    let ev = self.load_irval_from_addr(eaddr, elem_ty, false);
-                    self.emit_pat_with_addr(ev, Some(eaddr), elem_ty, pp, fail_bb);
-                }
-                if let HirRest::Named { local: rlid, by } = *rest {
-                    let pre_bytes = (prefix.len() as i64) * esz;
-                    let rptr = if pre_bytes == 0 {
-                        data_ptr
-                    } else {
-                        self.b.binop_imm(BinOp::Add, data_ptr, pre_bytes)
-                    };
-                    let rty = self.f.locals[rlid.0 as usize].ty;
-                    if !by.is_ref() {
-                        let raddr = self.local_addr_of(rlid);
-                        let copy_sz = self.types().size_of(rty) as i64;
-                        let copy_al = self.types().align_of(rty).max(1) as u32;
-                        if copy_sz > 0 {
-                            self.b.mcpy(raddr, rptr, copy_sz, copy_al);
-                        }
-                    } else if self.types().is_fat_ptr(rty) {
-                        let raddr = self.local_addr_of(rlid);
-                        let rlen = self.b.binop_imm(BinOp::Sub, len_v, min_len);
-                        self.b.store(raddr, rptr, StoreKind::I64);
-                        let rladdr = self.b.binop_imm(BinOp::Add, raddr, 8);
-                        self.b.store(rladdr, rlen, StoreKind::I64);
-                    } else {
-                        self.store_local_val(rlid, IrVal::Scalar(rptr), rty);
-                    }
-                }
-                let suf_n = suffix.len() as i64;
-                for (j, sp) in suffix.iter().enumerate() {
-                    let idx_from_end = suf_n - (j as i64);
-                    let idx = self.b.binop_imm(BinOp::Sub, len_v, idx_from_end);
-                    let off = self.b.binop_imm(BinOp::Mul, idx, esz);
-                    let eaddr = self.b.binop(BinOp::Add, data_ptr, off);
-                    let ev = self.load_irval_from_addr(eaddr, elem_ty, false);
-                    self.emit_pat_with_addr(ev, Some(eaddr), elem_ty, sp, fail_bb);
-                }
+            HirPatKind::Slice(slice) => {
+                let at = src_addr.unwrap_or_else(|| self.materialize_addr(val, ty));
+                self.emit_slice_pat(at, ty, slice, fail_bb);
             }
             HirPatKind::Deref(inner) => {
-                let pointee_ty = self.types().deref_inner(ty).unwrap_or(inner.ty);
+                let target = self.types().deref_inner(ty).unwrap_or(inner.ty);
                 if self.types().is_fat_ptr(ty) {
-                    let fat_addr = src_addr.unwrap_or_else(|| self.materialize_addr(val, ty));
-                    self.emit_pat_with_addr(val, Some(fat_addr), pointee_ty, inner, fail_bb);
+                    let at = src_addr.unwrap_or_else(|| self.materialize_addr(val, ty));
+                    self.emit_pat_with_addr(val, Some(at), target, inner, fail_bb);
                 } else {
-                    let ptr = self.as_scalar(val, ty);
-                    let loaded = self.load_irval_from_addr(ptr, pointee_ty, false);
-                    self.emit_pat_with_addr(loaded, Some(ptr), pointee_ty, inner, fail_bb);
+                    let at = self.as_scalar(val, ty);
+                    self.emit_part(at, (0, target, false), inner, fail_bb);
                 }
             }
             HirPatKind::Overloaded { deref, pat: inner } => {
@@ -669,74 +349,297 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let pointer = self.emit_call(callee, &[], inner.ty, None);
                 self.emit_pat_with_addr(pointer, None, inner.ty, inner, fail_bb);
             }
-            HirPatKind::Or(alts) => {
-                if alts.len() >= 4
-                    && let Some(signed) = match self.types().get(ty) {
-                        TypeKind::Char => Some(false),
-                        TypeKind::Int(k) if k.bits() <= 64 => Some(k.signed()),
-                        _ => None,
-                    }
-                    && let Some(merged) = merge_scalar_or_ranges(alts, signed)
-                {
-                    let sv = self.as_scalar(val, ty);
-                    let bb_ok = self.b.new_block();
-                    let (ge_op, le_op) = if signed {
-                        (BinOp::Ge, BinOp::Le)
-                    } else {
-                        (BinOp::Uge, BinOp::Ule)
-                    };
-                    for (i, &(lo, hi)) in merged.iter().enumerate() {
-                        let is_last = i + 1 == merged.len();
-                        let cond = if lo == hi {
-                            self.b.binop_imm(BinOp::Eq, sv, lo)
-                        } else {
-                            let c1 = self.b.binop_imm(ge_op, sv, lo);
-                            let c2 = self.b.binop_imm(le_op, sv, hi);
-                            self.b.binop(BinOp::And, c1, c2)
-                        };
-                        if is_last {
-                            if let Some(fb) = fail_bb {
-                                self.b.branch_nonzero(cond, bb_ok, fb);
-                            } else {
-                                self.b.jmp(bb_ok);
-                            }
-                        } else {
-                            let next_bb = self.b.new_block();
-                            self.b.branch_nonzero(cond, bb_ok, next_bb);
-                            self.b.switch_to(next_bb);
-                        }
-                    }
-                    self.terminated = false;
-                    self.b.switch_to(bb_ok);
-                } else {
-                    let bb_ok = self.b.new_block();
-                    let mut any_ok = false;
-                    for (i, alt) in alts.iter().enumerate() {
-                        let is_last = i + 1 == alts.len();
-                        let alt_fail = if is_last {
-                            fail_bb
-                        } else {
-                            Some(self.b.new_block())
-                        };
-                        self.emit_pat_with_addr(val, src_addr, ty, alt, alt_fail);
-                        if !self.terminated {
-                            self.b.jmp(bb_ok);
-                            any_ok = true;
-                        }
-                        if !is_last {
-                            self.terminated = false;
-                            self.b.switch_to(alt_fail.unwrap());
-                        }
-                    }
-                    if any_ok {
-                        self.terminated = false;
-                        self.b.switch_to(bb_ok);
-                    } else {
-                        self.terminated = true;
-                    }
-                }
+            HirPatKind::Or(alts) => self.emit_or_pat(val, src_addr, ty, alts, fail_bb),
+        }
+    }
+
+    fn no_such_parts(&self, ty: TypeId) -> ! {
+        panic!("a pattern takes `{}` apart", self.types().type_name(ty))
+    }
+
+    /// Goes on at `fail` if `holds` is 0. Without `fail` it is known not to be.
+    fn test(&mut self, fail: Option<BlockId>, holds: impl FnOnce(&mut Self) -> ValueId) {
+        let Some(fail) = fail else {
+            return;
+        };
+        let holds = holds(self);
+        let bb_ok = self.b.new_block();
+        self.b.branch_nonzero(holds, bb_ok, fail);
+        self.b.switch_to(bb_ok);
+    }
+
+    /// Matches the part of the value at `base` that has this offset and type. The value may be a
+    /// packed one.
+    fn emit_part(
+        &mut self,
+        base: ValueId,
+        (offset, ty, is_packed): (u64, TypeId, bool),
+        pat: &HirPat,
+        fail_bb: Option<BlockId>,
+    ) {
+        if self.terminated {
+            return;
+        }
+        let at = self.after(base, offset);
+        let value = self.load_irval_from_addr(at, ty, is_packed);
+        self.emit_pat_with_addr(value, Some(at), ty, pat, fail_bb);
+    }
+
+    /// Gives the variable `local` the value `val`, or a reference to the place `src_addr` of it.
+    fn bind(
+        &mut self,
+        local: LocalId,
+        by_ref: bool,
+        val: IrVal,
+        src_addr: Option<ValueId>,
+        ty: TypeId,
+    ) {
+        if !by_ref {
+            return self.store_local_val(local, val, ty);
+        }
+        let of_local = self.f.locals[local.0 as usize].ty;
+        let has_storage = self.local_has_storage(local);
+        if !self.types().is_fat_ptr(of_local) {
+            let at = src_addr.unwrap_or_else(|| self.materialize_fresh_temp_addr(val, ty));
+            if has_storage {
+                self.store_local_val(local, IrVal::Scalar(at), of_local);
+            }
+        } else if let (Some(pointer), true) = (src_addr, has_storage) {
+            let to = self.local_addr_of(local);
+            self.b.mcpy(to, pointer, 16, 8);
+        }
+    }
+
+    /// Whether `val` is the integer or the character `v`.
+    fn equals_int(&mut self, val: IrVal, v: i128, ty: TypeId) -> ValueId {
+        if self.types().is_int128(ty) {
+            let at = self.materialize_addr(val, ty);
+            let (low, high) = load_pair(&mut self.b, at);
+            let (v_low, v_high) = imm_i128(&mut self.b, v);
+            return cmp128(&mut self.b, BinOpKind::Eq, low, high, v_low, v_high, false);
+        }
+        let (s, v) = (self.as_scalar(val, ty), self.int_constant(v, ty));
+        self.b.binop(BinOp::Eq, s, v)
+    }
+
+    fn is_in_range(&mut self, val: IrVal, range: &HirIntRangePat, ty: TypeId) -> ValueId {
+        let is_signed = self.types().is_signed_int(ty);
+        if self.types().is_int128(ty) {
+            let at = self.materialize_addr(val, ty);
+            let (low, high) = load_pair(&mut self.b, at);
+            let below = match range.inclusive {
+                true => BinOpKind::Le,
+                false => BinOpKind::Lt,
+            };
+            let mut compare = |op, v| {
+                let (v_low, v_high) = imm_i128(&mut self.b, v);
+                cmp128(&mut self.b, op, low, high, v_low, v_high, is_signed)
+            };
+            let (from, to) = (compare(BinOpKind::Ge, range.lo), compare(below, range.hi));
+            return self.b.binop(BinOp::And, from, to);
+        }
+        let s = self.as_scalar(val, ty);
+        let (lo, hi) = (
+            self.int_constant(range.lo, ty),
+            self.int_constant(range.hi, ty),
+        );
+        let below = match (is_signed, range.inclusive) {
+            (true, true) => BinOp::Le,
+            (true, false) => BinOp::Lt,
+            (false, true) => BinOp::Ule,
+            (false, false) => BinOp::Ult,
+        };
+        let from = if is_signed { BinOp::Ge } else { BinOp::Uge };
+        let (from, to) = (self.b.binop(from, s, lo), self.b.binop(below, s, hi));
+        self.b.binop(BinOp::And, from, to)
+    }
+
+    /// Matches the fields of a struct or a union at `at`. If the type has no size, the pointer to
+    /// the value is there.
+    fn emit_struct_pat(
+        &mut self,
+        at: ValueId,
+        ty: TypeId,
+        pats: &[(usize, HirPat)],
+        fail_bb: Option<BlockId>,
+    ) {
+        let (fields, packed) = match self.types().get(ty) {
+            TypeKind::Struct(s) => (s.fields.clone(), s.repr.packed),
+            TypeKind::Union(u) => (u.fields.clone(), u.repr.packed),
+            _ => self.no_such_parts(ty),
+        };
+        let part = |f: &StructFieldInfo| (f.offset, f.ty, packed.is_some());
+        if !self.types().is_unsized(ty) {
+            for (i, pat) in pats {
+                self.emit_part(at, part(&fields[*i]), pat, fail_bb);
+            }
+            return;
+        }
+        let cap = packed.map(|p| u64::from(p.max(1)));
+        let (data, metadata) = load_pair(&mut self.b, at);
+        for (i, pat) in pats {
+            let f = &fields[*i];
+            if !self.types().is_unsized(f.ty) {
+                self.emit_part(data, part(f), pat, fail_bb);
+                continue;
+            }
+            // The alignment of an object is known at run time only.
+            let is_moved = cap != Some(1) && self.types().unsized_tail_is_dyn(f.ty);
+            let tail = if is_moved && f.offset != 0 {
+                let offset = self.align_up_dyn_offset(f.offset, metadata, cap);
+                self.b.binop(BinOp::Add, data, offset)
+            } else {
+                self.after(data, f.offset)
+            };
+            let pointer = self.alloc_temp_addr(TY_STR_REF);
+            store_pair(&mut self.b, pointer, tail, metadata);
+            self.emit_pat_with_addr(IrVal::Addr(pointer), Some(pointer), f.ty, pat, fail_bb);
+        }
+    }
+
+    /// Matches the elements of the array at `at`, or of the slice whose pointer is there.
+    fn emit_slice_pat(
+        &mut self,
+        at: ValueId,
+        ty: TypeId,
+        pat: &HirSlicePat,
+        fail_bb: Option<BlockId>,
+    ) {
+        let (data, len, elem) = match *self.types().get(ty) {
+            TypeKind::Array { elem, len } => (at, self.b.imm(len as i64), elem),
+            TypeKind::Slice(elem) => {
+                let (data, len) = load_pair(&mut self.b, at);
+                (data, len, elem)
+            }
+            _ => self.no_such_parts(ty),
+        };
+        let (prefix, suffix) = (&pat.prefix, &pat.suffix);
+        let least = (prefix.len() + suffix.len()) as i64;
+        self.test(fail_bb, |ir| {
+            let fits = match pat.rest {
+                HirRest::Absent => BinOp::Eq,
+                _ => BinOp::Uge,
+            };
+            ir.b.binop_imm(fits, len, least)
+        });
+        let size = self.types().size_of(elem);
+        for (i, pat) in prefix.iter().enumerate() {
+            self.emit_part(data, (i as u64 * size, elem, false), pat, fail_bb);
+        }
+        if let HirRest::Named { local, by } = pat.rest {
+            let first = self.after(data, prefix.len() as u64 * size);
+            self.bind_rest(local, by, first, (len, least));
+        }
+        for (i, pat) in suffix.iter().enumerate() {
+            if self.terminated {
+                return;
+            }
+            let from_end = (suffix.len() - i) as i64;
+            let index = self.b.binop_imm(BinOp::Sub, len, from_end);
+            let offset = self.b.binop_imm(BinOp::Mul, index, size as i64);
+            let at = self.b.binop(BinOp::Add, data, offset);
+            self.emit_part(at, (0, elem, false), pat, fail_bb);
+        }
+    }
+
+    /// Gives `local` the elements from `first` on, or a reference to them. There are `len` in the
+    /// whole value, `others` of which have patterns of their own.
+    fn bind_rest(
+        &mut self,
+        local: LocalId,
+        by: BindBy,
+        first: ValueId,
+        (len, others): (ValueId, i64),
+    ) {
+        let ty = self.f.locals[local.0 as usize].ty;
+        if !by.is_ref() {
+            let to = self.local_addr_of(local);
+            let size = self.types().size_of(ty) as i64;
+            let align = self.types().align_of(ty).max(1) as u32;
+            if size > 0 {
+                self.b.mcpy(to, first, size, align);
+            }
+        } else if self.types().is_fat_ptr(ty) {
+            let to = self.local_addr_of(local);
+            let len = self.b.binop_imm(BinOp::Sub, len, others);
+            store_pair(&mut self.b, to, first, len);
+        } else {
+            self.store_local_val(local, IrVal::Scalar(first), ty);
+        }
+    }
+
+    /// Goes on if one of `alts` matches.
+    fn emit_or_pat(
+        &mut self,
+        val: IrVal,
+        src_addr: Option<ValueId>,
+        ty: TypeId,
+        alts: &[HirPat],
+        fail_bb: Option<BlockId>,
+    ) {
+        let is_signed = match self.types().get(ty) {
+            TypeKind::Char => Some(false),
+            TypeKind::Int(k) if k.bits() <= 64 => Some(k.signed()),
+            _ => None,
+        };
+        if alts.len() >= 4
+            && let Some(is_signed) = is_signed
+            && let Some(ranges) = merge_scalar_or_ranges(alts, is_signed)
+        {
+            let value = self.as_scalar(val, ty);
+            return self.emit_ranges(value, &ranges, is_signed, fail_bb);
+        }
+        let bb_ok = self.b.new_block();
+        let mut any_ok = false;
+        for (i, alt) in alts.iter().enumerate() {
+            let next = (i + 1 < alts.len()).then(|| self.b.new_block());
+            self.emit_pat_with_addr(val, src_addr, ty, alt, next.or(fail_bb));
+            if !self.terminated {
+                self.b.jmp(bb_ok);
+                any_ok = true;
+            }
+            if let Some(next) = next {
+                self.terminated = false;
+                self.b.switch_to(next);
             }
         }
+        self.terminated = !any_ok;
+        if any_ok {
+            self.b.switch_to(bb_ok);
+        }
+    }
+
+    /// Goes on if `value` is in one of `ranges`, which include both ends.
+    fn emit_ranges(
+        &mut self,
+        value: ValueId,
+        ranges: &[(i64, i64)],
+        is_signed: bool,
+        fail_bb: Option<BlockId>,
+    ) {
+        let bb_ok = self.b.new_block();
+        let (ge, le) = match is_signed {
+            true => (BinOp::Ge, BinOp::Le),
+            false => (BinOp::Uge, BinOp::Ule),
+        };
+        for (i, &(lo, hi)) in ranges.iter().enumerate() {
+            let is_in = if lo == hi {
+                self.b.binop_imm(BinOp::Eq, value, lo)
+            } else {
+                let from = self.b.binop_imm(ge, value, lo);
+                let to = self.b.binop_imm(le, value, hi);
+                self.b.binop(BinOp::And, from, to)
+            };
+            let next = (i + 1 < ranges.len()).then(|| self.b.new_block());
+            match next.or(fail_bb) {
+                Some(next) => self.b.branch_nonzero(is_in, bb_ok, next),
+                None => self.b.jmp(bb_ok),
+            }
+            if let Some(next) = next {
+                self.b.switch_to(next);
+            }
+        }
+        self.b.switch_to(bb_ok);
     }
 
     fn try_eval_match_switch(
@@ -934,7 +837,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                         } else {
                             (sv, sa, sty)
                         };
-                        self.bind_switch_local(local, by_ref, bval, baddr, bty);
+                        self.bind(local, by_ref, bval, baddr, bty);
                     }
                 }
                 if !self.terminated
@@ -993,35 +896,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             return Some((prefix_end, any_reached_merge, true));
         }
         Some((arms.len(), any_reached_merge, false))
-    }
-
-    fn bind_switch_local(
-        &mut self,
-        local: LocalId,
-        by_ref: bool,
-        val: IrVal,
-        src_addr: Option<ValueId>,
-        ty: TypeId,
-    ) {
-        let local_ty = self.f.locals[local.0 as usize].ty;
-        let has_storage = self.local_has_storage(local);
-        if by_ref {
-            if self.types().is_fat_ptr(local_ty) {
-                if let Some(fat_addr) = src_addr
-                    && has_storage
-                {
-                    let dst = self.local_addr_of(local);
-                    self.b.mcpy(dst, fat_addr, 16, 8);
-                }
-            } else {
-                let addr = src_addr.unwrap_or_else(|| self.materialize_fresh_temp_addr(val, ty));
-                if has_storage {
-                    self.store_local_val(local, IrVal::Scalar(addr), local_ty);
-                }
-            }
-        } else {
-            self.store_local_val(local, val, ty);
-        }
     }
 
     fn emit_rust_switch_table(

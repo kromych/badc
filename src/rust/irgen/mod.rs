@@ -1606,10 +1606,7 @@ impl ReachState<'_> {
             }
             HirExprKind::DynMethodCall(call) => self.mark_unknown_call(call.abi),
             HirExprKind::DropDyn(_) => self.mark_unknown_call(Abi::RUST),
-            HirExprKind::Await(aw) => match aw.poll_fn {
-                Some(f) => self.mark_call(f),
-                None => self.mark_unknown_call(Abi::RUST),
-            },
+            HirExprKind::Await(aw) => self.mark_call(aw.poll_fn),
             HirExprKind::Then(t) => {
                 t.held.iter().for_each(|h| self.mark_fn(h.drop_fn));
             }

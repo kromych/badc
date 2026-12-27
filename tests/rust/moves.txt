@@ -402,3 +402,23 @@ fn main() {
 ac b
 (2, 4) [1, 2, 103, 104, 105, 6]
 (6, 7)
+== parts of what `?` gives that cannot move
+#![allow(unused)]
+use std::rc::Rc;
+struct Name(String);
+struct Owner { name: Name }
+impl Drop for Owner { fn drop(&mut self) {} }
+fn by_field(x: Option<Owner>) -> Option<Name> { Some(x?.name) }
+fn by_let(x: Option<Owner>) -> Option<Name> { let Owner { name } = x?; Some(name) }
+fn by_match(x: Option<Owner>) -> Option<Name> { match x? { Owner { name } => Some(name) } }
+fn by_index(x: Option<[Name; 2]>) -> Option<Name> { Some(x?[0]) }
+fn of_shared(x: Option<Rc<Name>>) -> Option<Name> { Some(*x?) }
+fn of_reference(x: Option<&(Name, u8)>) -> Option<Name> { Some(x?.0) }
+fn main() {}
+-- errors
+6:54 cannot move out of type `Owner`, which implements the `Drop` trait
+7:68 cannot move out of type `Owner`, which implements the `Drop` trait
+8:55 cannot move out of type `Owner`, which implements the `Drop` trait
+9:58 cannot move out of type `[Name; 2]`, a non-copy array
+10:58 cannot move out of an `Rc`
+11:64 cannot move out of a shared reference

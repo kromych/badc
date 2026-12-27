@@ -843,6 +843,11 @@ pub enum HirRest {
     Named { local: LocalId, by: BindBy },
 }
 
+/// The number of a block or a loop that `break` or `continue` names. No other one of the program
+/// has the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LabelId(pub u32);
+
 /// What a name in a pattern gets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BindBy {
@@ -1345,8 +1350,7 @@ pub struct HirAwait {
     /// What drops the values in scope when the coroutine is dropped while it waits here.
     pub cancel: HirBlock,
     pub fut_ty: TypeId,
-    pub poll_fn: Option<FnId>,
-    pub poll_dyn_slot: Option<usize>,
+    pub poll_fn: FnId,
     pub poll_ret_ty: TypeId,
     pub await_idx: u32,
 }
@@ -1425,7 +1429,7 @@ pub enum HirExprKind {
     /// Takes the next one from the `VaList` that the reference points to.
     VaArg(Box<HirExpr>),
     Block {
-        label_id: Option<u32>,
+        label_id: Option<LabelId>,
         block: Box<HirBlock>,
     },
     If {
@@ -1435,15 +1439,15 @@ pub enum HirExprKind {
     },
     Match(Box<HirMatch>),
     Loop {
-        label_id: u32,
+        label_id: LabelId,
         body: Box<HirBlock>,
     },
     Break {
-        label_id: u32,
+        label_id: LabelId,
         value: Option<Box<HirExpr>>,
     },
     Continue {
-        label_id: u32,
+        label_id: LabelId,
     },
     Return {
         value: Option<Box<HirExpr>>,

@@ -229,12 +229,13 @@ impl Builder<'_, '_> {
                 self.calls_trait(e.span, |s| {
                     format!("`?` is not allowed on `{}`", s.cx.show(value.of.ty))
                 });
-                let (output, residual) = self.branched(value, e.span);
+                let ty = self.ty(e);
+                let (output, residual) = self.branched(value, ty, e.span);
                 self.in_flight.push(output);
                 let failure = self.fails_with(residual, e.span);
                 self.fail(failure);
                 self.in_flight.pop();
-                Ok(self.as_one_of(self.ty(e), output, e.span))
+                Ok(self.as_one_of(ty, output, e.span))
             }
             ExprKind::TryBlock(t) => {
                 let to = self.dest(e);

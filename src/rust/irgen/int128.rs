@@ -3,14 +3,15 @@
 use crate::badc_codegen::ir::{BinOp, LoadKind, StoreKind, ValueId};
 use crate::badc_codegen::ssa::build::SsaBuilder;
 
-pub(crate) fn load_i128(b: &mut SsaBuilder, addr: ValueId) -> (ValueId, ValueId) {
+/// The two words at `addr`: the halves of an integer, or a pointer and its metadata.
+pub(crate) fn load_pair(b: &mut SsaBuilder, addr: ValueId) -> (ValueId, ValueId) {
     let lo = b.load(addr, LoadKind::I64);
     let hi_addr = b.binop_imm(BinOp::Add, addr, 8);
     let hi = b.load(hi_addr, LoadKind::I64);
     (lo, hi)
 }
 
-pub(crate) fn store_i128(b: &mut SsaBuilder, addr: ValueId, lo: ValueId, hi: ValueId) {
+pub(crate) fn store_pair(b: &mut SsaBuilder, addr: ValueId, lo: ValueId, hi: ValueId) {
     b.store(addr, lo, StoreKind::I64);
     let hi_addr = b.binop_imm(BinOp::Add, addr, 8);
     b.store(hi_addr, hi, StoreKind::I64);

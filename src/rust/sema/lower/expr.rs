@@ -327,7 +327,7 @@ impl Lowerer<'_> {
         Ok(hir(kind, ty, span))
     }
 
-    fn enter(&mut self, label: Option<&String>, is_loop: bool, ty: TypeId) -> u32 {
+    fn enter(&mut self, label: Option<&String>, is_loop: bool, ty: TypeId) -> LabelId {
         let (id, label) = (self.sema.fresh_label_id(), label.cloned());
         self.frame().exits.push(Exit {
             label,
@@ -343,7 +343,12 @@ impl Lowerer<'_> {
     }
 
     /// The label and the type of the loop or block that a jump leaves.
-    fn exit(&mut self, label: Option<&String>, needs_loop: bool, span: Span) -> Res<(u32, TypeId)> {
+    fn exit(
+        &mut self,
+        label: Option<&String>,
+        needs_loop: bool,
+        span: Span,
+    ) -> Res<(LabelId, TypeId)> {
         let fits = |e: &&Exit| match label {
             Some(l) => e.label.as_ref() == Some(l) && (e.is_loop || !needs_loop),
             None => e.is_loop,
@@ -919,7 +924,7 @@ impl Lowerer<'_> {
 
     /// The label of the innermost `try` block, if there is one, and the type of its value or that
     /// of the function.
-    fn failure_target(&mut self) -> (Option<u32>, TypeId) {
+    fn failure_target(&mut self) -> (Option<LabelId>, TypeId) {
         let frame = self.frame();
         match frame.tries.last() {
             Some(&(id, ty)) => (Some(id), ty),
@@ -975,8 +980,7 @@ impl Lowerer<'_> {
             cancel: HirBlock::empty(Span::DUMMY),
             into_fut: Box::new(fut),
             fut_ty: into,
-            poll_fn: Some(f),
-            poll_dyn_slot: None,
+            poll_fn: f,
             poll_ret_ty,
             await_idx: 0,
         }));
@@ -993,7 +997,7 @@ fn after(stmts: Vec<HirStmt>, value: HirExpr) -> HirExpr {
 }
 
 /// Leaves the `try` block with the label `exit`, or the function.
-fn fail(exit: Option<u32>, value: HirExpr) -> HirExpr {
+fn fail(exit: Option<LabelId>, value: HirExpr) -> HirExpr {
     let span = value.span;
     match exit {
         Some(id) => break_to(id, Some(value), span),
@@ -1004,13 +1008,13 @@ fn fail(exit: Option<u32>, value: HirExpr) -> HirExpr {
     }
 }
 
-fn break_to(label_id: u32, value: Option<HirExpr>, span: Span) -> HirExpr {
+fn break_to(label_id: LabelId, value: Option<HirExpr>, span: Span) -> HirExpr {
     let value = value.map(Box::new);
     hir(HirExprKind::Break { label_id, value }, TY_NEVER, span)
 }
 
 /// `loop { step; }`.
-fn repeat(label_id: u32, step: HirExpr) -> HirExprKind {
+fn repeat(label_id: LabelId, step: HirExpr) -> HirExprKind {
     let span = step.span;
     let body = Box::new(HirBlock {
         stmts: alloc::vec![stmt(step)],

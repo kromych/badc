@@ -337,10 +337,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     ) -> IrVal {
         let lty = if signed { TY_I128 } else { TY_U128 };
         let la = self.materialize_addr(lv, lty);
-        let (alo, ahi) = load_i128(&mut self.b, la);
+        let (alo, ahi) = load_pair(&mut self.b, la);
         let load_rhs128 = |this: &mut Self| -> (ValueId, ValueId) {
             let ra = this.materialize_addr(rv.unwrap(), rty.unwrap());
-            load_i128(&mut this.b, ra)
+            load_pair(&mut this.b, ra)
         };
         let (rlo, rhi) = match op {
             BuiltinIntOp::WrappingAdd | BuiltinIntOp::OffsetAdd => {
@@ -452,7 +452,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
         };
         let dst = self.alloc_temp_addr(ty);
-        store_i128(&mut self.b, dst, rlo, rhi);
+        store_pair(&mut self.b, dst, rlo, rhi);
         IrVal::Addr(dst)
     }
 

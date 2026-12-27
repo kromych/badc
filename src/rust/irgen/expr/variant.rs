@@ -1,6 +1,6 @@
 //! Values of enums: what tells their variant, and their fields.
 
-use super::super::int128::{cmp128, imm_i128, load_i128, store_i128, sub128};
+use super::super::int128::{cmp128, imm_i128, load_pair, store_pair, sub128};
 use super::super::{load_kind_for, store_kind_for};
 use super::{AggDst, FnIrGen, IrVal};
 use crate::badc_codegen::ir::{BinOp, LoadKind, ValueId};
@@ -39,7 +39,7 @@ impl FnIrGen<'_, '_> {
     }
 
     /// The address `offset` bytes after `base`.
-    pub(super) fn after(&mut self, base: ValueId, offset: u64) -> ValueId {
+    pub(in crate::rust::irgen) fn after(&mut self, base: ValueId, offset: u64) -> ValueId {
         match offset {
             0 => base,
             _ => self.b.binop_imm(BinOp::Add, base, offset as i64),
@@ -60,7 +60,7 @@ impl FnIrGen<'_, '_> {
         } else if has_low_half(e) {
             Bits::One(self.b.load(at, LoadKind::I64))
         } else {
-            let (low, high) = load_i128(&mut self.b, at);
+            let (low, high) = load_pair(&mut self.b, at);
             Bits::Two(low, high)
         })
     }
@@ -241,7 +241,7 @@ impl FnIrGen<'_, '_> {
                 self.b.store(at, tag, kind);
             } else {
                 let (low, high) = imm_i128(&mut self.b, bits as i128);
-                store_i128(&mut self.b, at, low, high);
+                store_pair(&mut self.b, at, low, high);
             }
         }
         for (i, value) in fields {
@@ -282,7 +282,7 @@ impl FnIrGen<'_, '_> {
             (Tag::Direct(kind), Some(Bits::Two(low, high))) => {
                 let from = int_type(kind);
                 let at = self.alloc_temp_addr(from);
-                store_i128(&mut self.b, at, low, high);
+                store_pair(&mut self.b, at, low, high);
                 self.convert(IrVal::Addr(at), from, to)
             }
             (Tag::Direct(kind), Some(Bits::One(v))) => {
@@ -325,7 +325,7 @@ impl FnIrGen<'_, '_> {
                     return IrVal::Scalar(self.normalize_int(low, to));
                 }
                 let at = self.alloc_temp_addr(to);
-                store_i128(&mut self.b, at, low, high);
+                store_pair(&mut self.b, at, low, high);
                 IrVal::Addr(at)
             }
         }

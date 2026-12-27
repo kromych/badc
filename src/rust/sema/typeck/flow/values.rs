@@ -508,11 +508,11 @@ impl Builder<'_, '_> {
         self.made(of)
     }
 
-    /// The output and the residual of `value?`.
-    pub(super) fn branched(&mut self, value: Operand, span: Span) -> (Operand, Operand) {
+    /// The output of `value?`, if it is of the type `ty`, and the residual.
+    pub(super) fn branched(&mut self, value: Operand, ty: Ty, span: Span) -> (Operand, Operand) {
         if !self.is_on() {
-            let error = self.made(self.cx.sema.tys.error);
-            return (error, error);
+            // Nothing asks for the type of the residual without lifetimes.
+            return (self.made(ty), value);
         }
         self.arrives(value);
         self.arise(span);

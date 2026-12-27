@@ -41,7 +41,7 @@ use crate::rust::types::*;
 pub(super) struct Exit {
     label: Option<String>,
     is_loop: bool,
-    id: u32,
+    id: LabelId,
     ty: TypeId,
 }
 
@@ -54,7 +54,7 @@ pub(super) struct Frame {
     ret: TypeId,
     exits: Vec<Exit>,
     /// The labels of the `try` blocks, and the types of their values.
-    tries: Vec<(u32, TypeId)>,
+    tries: Vec<(LabelId, TypeId)>,
 }
 
 /// The variables of a function under construction.

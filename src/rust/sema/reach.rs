@@ -167,7 +167,7 @@ impl Walk<'_> {
             HirExprKind::Await(aw) => {
                 self.visit_type(aw.fut_ty);
                 self.visit_type(aw.poll_ret_ty);
-                aw.poll_fn.into_iter().for_each(|f| self.function(f));
+                self.function(aw.poll_fn);
             }
             HirExprKind::NakedAsm(na) => {
                 na.sym_fns.iter().for_each(|&f| self.function(f));

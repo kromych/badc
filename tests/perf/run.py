@@ -934,6 +934,23 @@ def self_test() -> int:
         assert build_ccc.binary_path("AMD64", "win32") is None
         assert build_ccc.binary_path("riscv64", "linux") is None
 
+        # The unpacked ccc crate must build outside badc's workspace. Probe
+        # Cargo's discovery in the build directory without fetching ccc.
+        if shutil.which("cargo"):
+            build_ccc.BUILD_DIR.mkdir(exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=build_ccc.BUILD_DIR) as tmp:
+                src = Path(tmp)
+                (src / "Cargo.toml").write_text(
+                    '[package]\nname = "ccc-probe"\nversion = "0.0.0"\nedition = "2021"\n'
+                )
+                (src / "src").mkdir()
+                (src / "src/lib.rs").touch()
+                metadata = subprocess.check_output(
+                    ["cargo", "metadata", "--offline", "--no-deps", "--format-version=1"],
+                    cwd=src,
+                )
+                assert Path(json.loads(metadata)["workspace_root"]).samefile(src)
+
         # cl names the object as well as the executable, beside it; the
         # other legs take -o.
         src, exe = d / "fib.c", d / "bins" / "fib-cl__O2.exe"

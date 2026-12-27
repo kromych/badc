@@ -139,14 +139,13 @@ impl GenericTypeTemplate {
 }
 
 impl Sema {
-    /// Declares a struct, union, or enum with the visibility `vis`.
+    /// Declares a struct, union, or enum.
     pub(super) fn declare_adt(
         &mut self,
-        mod_id: usize,
+        (mod_id, span): (usize, Span),
         decl: AdtDecl,
         attrs: Vec<Attr>,
-        vis: Vis,
-        span: Span,
+        by: Decl,
     ) {
         let (repr, errors) = parse_repr_attrs(&attrs);
         let hint = attrs.iter().find(|a| a.path == ["repr"]);
@@ -166,7 +165,7 @@ impl Sema {
                 }),
             },
         };
-        self.declare_nominal(Rc::new(decl), attrs, vis);
+        self.declare_nominal(Rc::new(decl), attrs, by);
     }
 
     /// Declares a type of an extern block.
@@ -175,7 +174,7 @@ impl Sema {
         (mod_id, span): (usize, Span),
         ForeignTypeDecl { name }: ForeignTypeDecl,
         attrs: Vec<Attr>,
-        vis: Vis,
+        by: Decl,
     ) {
         let decl = GenericTypeTemplate {
             mod_id,
@@ -185,11 +184,11 @@ impl Sema {
             repr: Repr::default(),
             kind: GenericTypeKind::Foreign,
         };
-        self.declare_nominal(Rc::new(decl), attrs, vis);
+        self.declare_nominal(Rc::new(decl), attrs, by);
     }
 
     /// Declares a type that differs from all others.
-    fn declare_nominal(&mut self, decl: Rc<GenericTypeTemplate>, attrs: Vec<Attr>, vis: Vis) {
+    fn declare_nominal(&mut self, decl: Rc<GenericTypeTemplate>, attrs: Vec<Attr>, by: Decl) {
         let id = if decl.generics.is_empty() {
             let ty = self.types.declare(decl.named_type(decl.name.clone()));
             self.plain_types.insert(ty, Rc::clone(&decl));
@@ -206,7 +205,7 @@ impl Sema {
         if has_attr(&attrs, "non_exhaustive") {
             self.non_exhaustive.insert(id);
         }
-        self.declare_adt_name(decl.mod_id, &decl.name, id, vis);
+        self.declare_adt_name(decl.mod_id, &decl.name, id, by);
         self.queue_derives(decl, attrs);
     }
 

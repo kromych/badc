@@ -226,6 +226,70 @@ pub(super) fn check(cx: &mut Cx<'_>, out: &BodyTypes, decl: &BodyDecl<'_>) -> Re
     c.found
 }
 
+impl Cx<'_> {
+    fn field_types(&mut self, id: AdtId, variant: u32, args: &Args) -> Res<Vec<Ty>> {
+        let info = self.sema.adt_info(id)?;
+        let fields = info
+            .variants
+            .get(variant as usize)
+            .map_or(&[][..], |v| &v.fields);
+        let types = fields.iter().map(|f| {
+            let t = self.sema.tys.subst(f.ty, args);
+            self.normalize(t)
+        });
+        Ok(types.collect())
+    }
+
+    /// Whether the variant has a field without values that is visible in the module `from`.
+    fn is_empty_variant(&mut self, id: AdtId, variant: u32, args: &Args, from: usize) -> Res<bool> {
+        let info = self.sema.adt_info(id)?;
+        for (f, ty) in info.variants[variant as usize]
+            .fields
+            .iter()
+            .zip(self.field_types(id, variant, args)?)
+        {
+            let is_visible = self.sema.is_vis_accessible(f.vis, info.mod_id, from);
+            if is_visible && self.is_empty(ty, from)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether the type has no values, as far as the module `from` can tell. A reference can
+    /// refer to memory without a value.
+    pub(super) fn is_empty(&mut self, ty: Ty, from: usize) -> Res<bool> {
+        let key = (from, ty);
+        if let Some(&known) = self.sema.defs.empty.get(&key) {
+            return Ok(known);
+        }
+        // The answer while a type that contains itself is looked at.
+        self.sema.defs.empty.insert(key, false);
+        let is_empty = match self.kind(ty) {
+            TyKind::Never => true,
+            TyKind::Tuple(ts) => {
+                let mut any = false;
+                for &t in ts.iter() {
+                    any = any || self.is_empty(t, from)?;
+                }
+                any
+            }
+            TyKind::Array(t, Const::Value(n)) => n > 0 && self.is_empty(t, from)?,
+            TyKind::Adt(id, args) => {
+                let info = self.sema.adt_info(id)?;
+                let mut all = !matches!(info.kind, AdtKind::Union);
+                for v in 0..info.variants.len() as u32 {
+                    all = all && self.is_empty_variant(id, v, &args, from)?;
+                }
+                all
+            }
+            _ => false,
+        };
+        self.sema.defs.empty.insert(key, is_empty);
+        Ok(is_empty)
+    }
+}
+
 struct Check<'a, 's> {
     cx: &'a mut Cx<'s>,
     out: &'a BodyTypes,
@@ -799,84 +863,23 @@ impl Check<'_, '_> {
             (_, Split::Deref) => self.cx.deref(ty).into_iter().collect(),
             (TyKind::Tuple(ts), Split::Single) => ts.to_vec(),
             (TyKind::Slice(t) | TyKind::Array(t, _), Split::Slice { len, .. }) => vec![t; *len],
-            (TyKind::Adt(id, args), Split::Single) => self.field_types(id, 0, &args)?,
-            (TyKind::Adt(id, args), Split::Variant(v)) => self.field_types(id, *v, &args)?,
+            (TyKind::Adt(id, args), Split::Single) => self.cx.field_types(id, 0, &args)?,
+            (TyKind::Adt(id, args), Split::Variant(v)) => self.cx.field_types(id, *v, &args)?,
             _ => Vec::new(),
         })
-    }
-
-    fn field_types(&mut self, id: AdtId, variant: u32, args: &Args) -> Res<Vec<Ty>> {
-        let info = self.cx.sema.adt_info(id)?;
-        let fields = info
-            .variants
-            .get(variant as usize)
-            .map_or(&[][..], |v| &v.fields);
-        let types = fields.iter().map(|f| {
-            let t = self.cx.sema.tys.subst(f.ty, args);
-            self.cx.normalize(t)
-        });
-        Ok(types.collect())
     }
 
     fn is_empty_split(&mut self, ty: Ty, s: &Split) -> Res<bool> {
         match (s, self.cx.kind(ty)) {
             (Split::Never, _) => Ok(true),
-            (Split::Variant(v), TyKind::Adt(id, args)) => self.is_empty_variant(id, *v, &args),
-            (Split::Slice { len: 1.., .. }, TyKind::Slice(t)) => self.is_empty(t),
+            (Split::Variant(v), TyKind::Adt(id, args)) => {
+                self.cx.is_empty_variant(id, *v, &args, self.mod_id)
+            }
+            (Split::Slice { len: 1.., .. }, TyKind::Slice(t)) => self.cx.is_empty(t, self.mod_id),
             (Split::Slice { .. }, TyKind::Slice(_)) => Ok(false),
-            (Split::Single | Split::Slice { .. }, _) => self.is_empty(ty),
+            (Split::Single | Split::Slice { .. }, _) => self.cx.is_empty(ty, self.mod_id),
             _ => Ok(false),
         }
-    }
-
-    /// Whether the variant has a visible field without values.
-    fn is_empty_variant(&mut self, id: AdtId, variant: u32, args: &Args) -> Res<bool> {
-        let info = self.cx.sema.adt_info(id)?;
-        for (f, ty) in info.variants[variant as usize]
-            .fields
-            .iter()
-            .zip(self.field_types(id, variant, args)?)
-        {
-            let sema = &self.cx.sema;
-            let is_visible = sema.is_vis_accessible(f.vis, info.mod_id, self.mod_id);
-            if is_visible && self.is_empty(ty)? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
-    /// Whether the type has no values, as far as the module can tell. A reference can refer to
-    /// memory without a value.
-    fn is_empty(&mut self, ty: Ty) -> Res<bool> {
-        let key = (self.mod_id, ty);
-        if let Some(&known) = self.cx.sema.defs.empty.get(&key) {
-            return Ok(known);
-        }
-        // The answer while a type that contains itself is looked at.
-        self.cx.sema.defs.empty.insert(key, false);
-        let is_empty = match self.cx.kind(ty) {
-            TyKind::Never => true,
-            TyKind::Tuple(ts) => {
-                let mut any = false;
-                for &t in ts.iter() {
-                    any = any || self.is_empty(t)?;
-                }
-                any
-            }
-            TyKind::Array(t, Const::Value(n)) => n > 0 && self.is_empty(t)?,
-            TyKind::Adt(id, args) => {
-                let info = self.cx.sema.adt_info(id)?;
-                let mut all = !matches!(info.kind, AdtKind::Union);
-                for v in 0..info.variants.len() as u32 {
-                    all = all && self.is_empty_variant(id, v, &args)?;
-                }
-                all
-            }
-            _ => false,
-        };
-        self.cx.sema.defs.empty.insert(key, is_empty);
-        Ok(is_empty)
     }
 
     /// The pattern of the values of `s` with the patterns `fields`.

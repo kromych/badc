@@ -3,7 +3,7 @@
 use super::derive::{call_expr, path_expr, ref_expr};
 use super::generics::GenericFnId;
 use super::resolve::is_test_attr;
-use super::scope::{Reach, ValueName};
+use super::scope::ValueName;
 use super::typeck::defs::{Def, Res};
 use super::*;
 use crate::rust::names;
@@ -105,7 +105,7 @@ impl Sema {
             self.check_termination(f)?;
             // A name for the function that the root of the crate can use.
             let name = format!("$test:{i}");
-            self.declare_name(0, &name, ValueName::Fn(Def::Free(f)), Reach::Module(0));
+            self.declare_name(0, &name, ValueName::Fn(Def::Free(f)), Decl::default());
             let mut call = call_expr(path_expr(&["crate", &name]), Vec::new());
             call.span = span;
             let report = path_expr(&["core", "process", "Termination", "report"]);

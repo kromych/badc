@@ -24,6 +24,8 @@ pub(in super::super) struct Builder<'u, 'a> {
     /// The solver, and the lifetimes if this is the second pass.
     pub(super) borrows: Borrows<'u, 'a>,
     pub(super) out: &'u BodyTypes,
+    /// The module that has the body.
+    pub(super) mod_id: usize,
     pub(super) flow: Flow,
     pub(super) at: Point,
     pub(super) exits: Vec<Exit>,
@@ -103,6 +105,7 @@ pub(in super::super) fn build<'u, 'a>(
     let mut b = Builder {
         borrows,
         out,
+        mod_id: decl.scope.mod_id,
         flow: Flow::default(),
         at: Point(0),
         exits: Vec::new(),

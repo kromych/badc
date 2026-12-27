@@ -11,6 +11,7 @@ use super::{Expansion, ParseEnv, Parser, Place};
 use crate::rust::ast::{Attr, AttrArgs, ExprKind, Item};
 use crate::rust::cursor::Mark;
 use crate::rust::diag::{Phase, RustError};
+use crate::rust::expansions::ExpansionId;
 use crate::rust::hygiene::Context;
 use crate::rust::macro_names::{MacroKind, MacroRef, ProcMacro, TextScope};
 use crate::rust::macros::Input;
@@ -18,7 +19,6 @@ use crate::rust::names;
 use crate::rust::span::Span;
 use crate::rust::token::{Delim, Token, TokenKind};
 
-/// What an invocation stands for.
 /// Where a macro is invoked, and the context of the names there.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CallSite {
@@ -34,6 +34,7 @@ pub(crate) struct MacroCall {
     pub site: CallSite,
 }
 
+/// What an invocation stands for.
 pub(crate) enum Invoked<'a> {
     /// The macro of the standard library with this name, which the parser evaluates on the
     /// arguments.
@@ -108,7 +109,37 @@ impl<'a> Parser<'a> {
         names.resolve(self.place.module, &self.place.text, segs, kind)
     }
 
+    /// Reports the path of an invocation whose first name has several meanings.
+    pub(super) fn check_name(
+        &self,
+        path: &[String],
+        kind: MacroKind,
+        site: CallSite,
+    ) -> Result<(), RustError> {
+        // Names in the body of a `macro` item are those of its definition.
+        if self.env.contexts.borrow().site_of(site.context).is_some() {
+            return Ok(());
+        }
+        let Place {
+            module,
+            text,
+            within,
+            ..
+        } = &self.place;
+        let (names, sources) = (self.env.names.borrow(), self.env.sources);
+        let expansion = (&sources.expansions, *within);
+        if !names.is_ambiguous((*module, text), path, kind, expansion) {
+            return Ok(());
+        }
+        let first = path.iter().find(|name| **name != names::ROOT);
+        let name = first.map_or("", |name| names::written(name));
+        let message = format!("`{name}` is ambiguous");
+        let span = sources.segment(site.span, 0);
+        Err(RustError::new(Phase::Macro, span, message))
+    }
+
     pub(super) fn find_macro(&self, call: &MacroCall) -> Result<MacroRef, RustError> {
+        self.check_name(&call.path, MacroKind::Bang, call.site)?;
         let found = self.env.called_macro(call, &self.place);
         let what = || format!("macro `{}`", names::path(&call.path));
         found.ok_or_else(|| unknown_macro(&what(), call.site.span))
@@ -137,10 +168,15 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// The number of a new expansion of an invocation here.
+    fn new_expansion(&self) -> ExpansionId {
+        self.env.sources.expansions.add(self.place.within)
+    }
+
     /// The parser over an expansion in the place of the invocation.
     pub(super) fn expansion(&self, tokens: Vec<Token>) -> Parser<'a> {
         let mut sub = self.sub_parser(tokens);
-        sub.place = self.place.inside_macro();
+        sub.place = self.place.inside(self.new_expansion());
         sub
     }
 
@@ -177,6 +213,7 @@ impl<'a> Parser<'a> {
             stream = self.env.new_stream();
         }
         Ok(Some(Expansion {
+            id: self.new_expansion(),
             stream,
             tokens,
             dirs,
@@ -185,7 +222,8 @@ impl<'a> Parser<'a> {
 
     /// The parser over the items of an expansion that is scanned.
     pub(super) fn parser_of_items(&self, items: Expansion) -> Parser<'a> {
-        let mut sub = self.expansion(items.tokens);
+        let mut sub = self.sub_parser(items.tokens);
+        sub.place = self.place.inside(items.id);
         sub.stream = items.stream;
         if let Some(dirs) = items.dirs {
             sub.place.dirs = dirs;
@@ -417,8 +455,7 @@ impl<'a> Parser<'a> {
 
     /// The parser over items that a macro made during the parse, after their scan.
     pub(super) fn scanned_items(&self, tokens: Vec<Token>) -> Parser<'a> {
-        let mut sub = self.expansion(tokens);
-        sub.stream = self.env.new_stream();
+        let sub = self.expansion(tokens);
         scan(self.env, sub.stream, sub.cursor.all(), sub.place.clone());
         sub
     }

@@ -3,6 +3,7 @@
 //! the parser resolves macro names in complete tables.
 
 use alloc::borrow::Cow;
+use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -12,9 +13,10 @@ use super::item::path_attr;
 use super::{ParseEnv, Parser, Place};
 use crate::rust::ast::*;
 use crate::rust::cursor::Mark;
-use crate::rust::diag::RustError;
-use crate::rust::macro_names::{MacroKind, MacroRef, ProcMacro, TextScope, Unexpanded};
+use crate::rust::diag::{Phase, RustError};
+use crate::rust::macro_names::{MacroKind, MacroRef, ModId, ProcMacro, TextScope, Unexpanded};
 use crate::rust::macros::MacroDef;
+use crate::rust::span::{Edition, Span};
 use crate::rust::token::{Kw, Token, TokenKind};
 
 /// An invocation in item position.
@@ -47,8 +49,7 @@ pub(super) fn scan_items(p: &Parser<'_>, starts: &[Mark]) -> Vec<(Mark, Rc<Macro
     let mut scan = Scan::new(p.env);
     let (mut text, mut rules) = (p.place.text.clone(), Vec::new());
     for &start in starts {
-        let tokens = p.cursor.from(start);
-        let mut item = p.sub_parser_slice(&tokens);
+        let mut item = p.at_mark(start);
         item.place.text = text;
         // The parse reports the error.
         let _ = scan.item(&mut item);
@@ -86,6 +87,9 @@ impl Scan<'_> {
             return false;
         };
         let is_enabled = self.env.cfg.attrs_enabled(&attrs).unwrap_or(false);
+        if is_enabled {
+            self.note_prelude(p.place.module, &attrs);
+        }
         while is_enabled && !p.at_eof() && !p.at(&TokenKind::RBrace) {
             let start = p.cursor.mark();
             if self.item(p).is_err() || p.cursor.mark() == start {
@@ -95,6 +99,24 @@ impl Scan<'_> {
         has_attr(&attrs, "macro_use")
     }
 
+    /// Reports a second macro with the name in a module.
+    fn expect_new(&self, is_repeated: bool, name: &str, span: Span) {
+        if is_repeated {
+            let message = format!("the name `{name}` is defined multiple times");
+            let error = RustError::new(Phase::Macro, span, message);
+            self.env.errors.borrow_mut().push(error);
+        }
+    }
+
+    /// Notes whether the attributes of a module keep the preludes out of it. That does not
+    /// concern macros before 2018.
+    fn note_prelude(&self, module: ModId, attrs: &[Attr]) {
+        let is_out = has_attr(attrs, "no_implicit_prelude");
+        if is_out && self.env.part.edition >= Edition::E2018 {
+            self.env.names.borrow_mut().set_no_prelude(module);
+        }
+    }
+
     fn item(&mut self, p: &mut Parser<'_>) -> Result<(), RustError> {
         let attrs = p.parse_outer_attrs()?;
         let is_enabled = self.env.cfg.attrs_enabled(&attrs).unwrap_or(false);
@@ -102,33 +124,37 @@ impl Scan<'_> {
         if p.at_macro_rules() {
             let def = Rc::new(p.parse_macro_rules(&attrs)?);
             if is_enabled {
-                p.place.text.define(Rc::clone(&def));
+                p.place.define(Rc::clone(&def));
                 self.defined = Some(Rc::clone(&def));
-                if has_attr(&attrs, "macro_export") {
-                    self.env.names.borrow_mut().export(p.place.module, def);
+                if def.is_exported {
+                    let (name, span) = (def.name.clone(), def.span);
+                    let is_repeated = self.env.names.borrow_mut().export(p.place.module, def);
+                    self.expect_new(is_repeated, &name, span);
                 }
             }
         } else if p.at_decl_macro() {
             let def = p.parse_decl_macro(&attrs)?;
             if is_enabled {
-                let name = def.name.clone();
+                let (name, span) = (def.name.clone(), def.span);
                 let mac = MacroRef::Rules(Rc::new(def));
                 let mut names = self.env.names.borrow_mut();
-                names.declare(p.place.module, &name, mac, vis);
+                let is_repeated = names.declare(p.place.module, &name, mac, p.place.decl(vis));
+                drop(names);
+                self.expect_new(is_repeated, &name, span);
             }
         } else if p.eat_kw(Kw::Use) {
             let tree = p.parse_use_tree()?;
             p.expect(&TokenKind::Semi)?;
             if is_enabled {
                 let mut names = self.env.names.borrow_mut();
-                names.import(p.place.module, &tree, vis, &p.place.text);
+                names.import(p.place.module, &tree, p.place.decl(vis), &p.place.text);
             }
         } else if p.at_kw(Kw::Extern) && p.peek(1).kind == TokenKind::Kw(Kw::Crate) {
             let (krate, _) = p.parse_extern_crate()?;
             if is_enabled {
                 let alias = krate.alias.as_deref();
                 let mut names = self.env.names.borrow_mut();
-                names.extern_crate(p.place.module, &krate.name, alias, vis);
+                names.extern_crate(p.place.module, &krate.name, alias, p.place.decl(vis));
                 if let Some(listed) = macro_use_names(&attrs) {
                     names.use_macros_of(p.place.module, &krate.name, listed);
                 }
@@ -136,7 +162,7 @@ impl Scan<'_> {
         } else if p.at_kw(Kw::Mod) {
             self.module(p, &attrs, vis, is_enabled)?;
         } else if p.at_macro_call() {
-            let at = (p.stream, p.cursor.mark());
+            let at = p.position();
             let call = p.parse_item_macro_call()?;
             if is_enabled {
                 let call = Call {
@@ -157,8 +183,7 @@ impl Scan<'_> {
             }
             for nested in p.skip_item()? {
                 if is_enabled {
-                    let tokens = p.cursor.from(nested);
-                    let mut sub = p.sub_parser_slice(&tokens);
+                    let mut sub = p.at_mark(nested);
                     sub.place.module = self.env.names.borrow_mut().block(p.place.module);
                     // The parse reports the error.
                     let _ = self.item(&mut sub);
@@ -180,7 +205,9 @@ impl Scan<'_> {
         if is_enabled {
             let mut names = self.env.names.borrow_mut();
             let module = names.child(p.place.module, &name);
-            names.set_vis(module, vis);
+            names.set_decl(module, p.place.decl(vis));
+            drop(names);
+            self.note_prelude(module, attrs);
         }
         let (open, is_file) = (p.cursor.mark(), p.eat(&TokenKind::Semi));
         if !is_file {
@@ -251,14 +278,14 @@ impl Scan<'_> {
                 helpers: helpers.unwrap_or_default(),
             }));
             let mut names = self.env.names.borrow_mut();
-            names.declare(p.place.module, name, mac, Vis::Pub);
+            names.declare(p.place.module, name, mac, p.place.decl(Vis::Pub));
         }
     }
 
     /// Expands an invocation of a macro in textual scope; others wait for all imports.
     fn call(&mut self, call: Call) {
         let is_ready = match &call.call.path[..] {
-            [name] => call.place.text.get(name).is_some() && !call.place.text.is_open(name),
+            [name] => call.place.text.has(name) && !call.place.text.is_open(name),
             _ => false,
         };
         let waiting = if is_ready {
@@ -323,17 +350,14 @@ impl Scan<'_> {
         let p = Parser::new(self.env, Cow::Borrowed(&[]), place.clone());
         // The parse expands the macro again if there is an error, and reports it.
         if let Ok(Some(expansion)) = p.expand_items(&mac, &call.call) {
-            place = place.inside_macro();
+            place = place.inside(expansion.id);
             if let Some(dirs) = &expansion.dirs {
                 place.dirs = Rc::clone(dirs);
             }
             let (text, _) = self.stream(expansion.stream, &expansion.tokens, place);
             call.after.expanded(text);
-            // The parse of a block does not know the positions in this scan.
-            if call.at.0 != 0 {
-                let mut expansions = self.env.expansions.borrow_mut();
-                expansions.insert(call.at, expansion);
-            }
+            let mut expansions = self.env.expansions.borrow_mut();
+            expansions.insert(call.at, expansion);
         } else {
             call.after.expanded(place.text);
         }
@@ -342,14 +366,14 @@ impl Scan<'_> {
 }
 
 /// The names that all `#[macro_use]` list; `Some(None)` stands for every macro.
-fn macro_use_names(attrs: &[Attr]) -> Option<Option<Vec<String>>> {
+fn macro_use_names(attrs: &[Attr]) -> Option<Option<Vec<SpannedName>>> {
     let is_macro_use = |a: &&Attr| a.path.last().is_some_and(|name| name == "macro_use");
     let mut attrs = attrs.iter().filter(is_macro_use).peekable();
     attrs.peek()?;
     let mut listed = Vec::new();
     for attr in attrs {
         match attr.args {
-            AttrArgs::Group(..) => listed.extend(attr.args.words()),
+            AttrArgs::Group(..) => listed.extend(attr.args.names()),
             _ => return Some(None),
         }
     }

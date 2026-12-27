@@ -15,6 +15,7 @@ use super::{Sema, has_derive, has_derive_const};
 use crate::rust::ast::*;
 use crate::rust::call_kind::CallKind;
 use crate::rust::diag::{Phase, RustError};
+use crate::rust::expansions::ExpansionId;
 use crate::rust::names;
 use crate::rust::span::Span;
 
@@ -1201,6 +1202,7 @@ impl Sema {
                 is_default: false,
                 kind: ItemKind::Fn(Box::new(decl)),
                 span: D,
+                within: ExpansionId::default(),
             }
         });
         if name == "Clone" && by_copy {

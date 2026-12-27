@@ -517,7 +517,7 @@ impl<'a> Lower<'a> {
         let args = self.scope.generics.identity(&mut self.sema.tys);
         let kind = TyKind::Opaque(def, index as u32, args.into());
         let ty = self.sema.tys.mk(kind);
-        let inside = self.begin_opaque(bounds);
+        let inside = self.begin_opaque(def, bounds)?;
         if let Err(error) = self.captures(bounds, span)
             && let Some(notes) = &mut self.notes
         {

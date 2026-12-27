@@ -172,7 +172,7 @@ impl<'a> Loader<'a> {
             crates,
             extern_crates,
             crate_names: crate_names.collect(),
-            macro_imports: self.names.borrow().macro_imports(),
+            macro_imports: self.names.borrow().macro_imports(&self.sources.expansions),
         };
         Ok((graph, stats))
     }

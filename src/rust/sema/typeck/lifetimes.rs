@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 
 use super::super::TraitId;
 use super::super::generics::GenericTypeId;
-use super::defs::{BoundDecls, Def, Res, Scope};
+use super::defs::{BoundDecls, Def, DefId, Res, Scope};
 use super::lower::{Declared, Generic, Given, Lower};
 use super::positions::nested;
 use super::ty::*;
@@ -655,6 +655,8 @@ fn missing_specifiers(count: usize) -> &'static str {
 pub(super) struct InOpaque {
     /// The lifetimes of the type.
     pub own: Vec<Lt>,
+    /// The number of the type in the notes, which can begin inside of a signature.
+    at: usize,
     /// The demands of the declaration around it.
     outer: Option<Demands>,
     /// What [`Notes::opaque_from`] was before.
@@ -1132,9 +1134,13 @@ impl Lower<'_> {
 
     /// Begins the bounds of an `impl Trait` type in the result of a function. The result has the
     /// lifetimes of the type: it can depend on all parameters of the function.
-    pub(super) fn begin_opaque(&mut self, bounds: &[Bound]) -> InOpaque {
+    pub(super) fn begin_opaque(&mut self, def: DefId, bounds: &[Bound]) -> Res<InOpaque> {
+        if self.notes.is_none() {
+            return Ok(InOpaque::default());
+        }
+        let count = self.sema.count_of_lifetimes(def)?;
         let Some(n) = &mut self.notes else {
-            return InOpaque::default();
+            return Ok(InOpaque::default());
         };
         let captures = bounds.iter().find_map(|b| match b {
             Bound::Captures(args, _) => Some(args.lifetimes()),
@@ -1146,6 +1152,7 @@ impl Lower<'_> {
             let found: Vec<Found> = found.collect();
             found.into_iter().map(|f| n.here(f)).collect()
         });
+        let at = n.opaques.len();
         n.opaques.push(OpaqueLifetimes {
             captures,
             ..OpaqueLifetimes::default()
@@ -1153,12 +1160,13 @@ impl Lower<'_> {
         let first = n.binders.len() as u32;
         let opaque_from = n.opaque_from.replace(first);
         n.binders.push(Vec::new());
-        InOpaque {
+        Ok(InOpaque {
             opaque_from,
-            own: (0..n.params.len() as u32).map(Lt::Param).collect(),
+            at,
+            own: (0..count as u32).map(Lt::Param).collect(),
             outer: Some(core::mem::take(&mut n.demands)),
             mark: n.in_bounds.len(),
-        }
+        })
     }
 
     /// Checks that `use<..>` in the bounds of an `impl Trait` type at `span` names parameters, each
@@ -1264,6 +1272,7 @@ impl Lower<'_> {
     pub(super) fn end_opaque(&mut self, index: usize, inside: InOpaque, span: Span) {
         let InOpaque {
             own,
+            at,
             outer,
             opaque_from,
             mark,
@@ -1277,7 +1286,7 @@ impl Lower<'_> {
         // The first one of an async function is its future, which captures everything.
         let is_future = n.is_async && index == 0;
         let is_plain = matches!(def, Some(Def::Free(_) | Def::Inherent(..))) && !is_future;
-        let opaque = &mut n.opaques[index];
+        let opaque = &mut n.opaques[at];
         if is_plain && span.edition() < Edition::E2024 && opaque.captures.is_none() {
             let named = own.iter().filter(|lt| match lt {
                 Lt::Param(i) => n.in_bounds[mark..].contains(&Found::Param(*i)),

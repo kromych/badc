@@ -1,5 +1,5 @@
 //! Definitions that repeat a name in one namespace of a module, impl, trait, or enum
-//! (E0428, E0592, E0201).
+//! (E0428, E0592, E0201, E0259, E0260).
 
 use super::*;
 use alloc::collections::BTreeSet;
@@ -29,6 +29,7 @@ fn defined_names(item: &Item) -> Vec<(Namespace, &str)> {
         ItemKind::TypeAlias(a) => vec![(Type, &a.name)],
         ItemKind::Trait(t) => vec![(Type, &t.name)],
         ItemKind::Mod(m) => vec![(Type, &m.name)],
+        ItemKind::ExternCrate(c) if c.binds() != "_" => vec![(Type, c.binds())],
         ItemKind::ExternBlock(b) => b.items.iter().flat_map(defined_names).collect(),
         _ => Vec::new(),
     }

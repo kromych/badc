@@ -127,6 +127,7 @@ pub(crate) struct CrateInfo {
     pub dependencies: BTreeSet<usize>,
     /// The unstable features that it turns on.
     pub features: BTreeSet<String>,
+    pub is_no_std: bool,
     pub edition: Edition,
     pub limit: RecursionLimit,
     /// Whether its constants can take as long as they need.
@@ -159,6 +160,8 @@ pub(crate) struct ModuleScope {
     pub names: scope::Names,
     /// Whether it is a block, which sees also the names around it.
     pub is_transparent_scope: bool,
+    /// Whether it or a module around it has the attribute `no_implicit_prelude`.
+    pub has_no_prelude: bool,
     pub impl_of: ImplOf,
 }
 
@@ -595,17 +598,20 @@ impl Sema {
             let info = CrateInfo {
                 dependencies: reached,
                 features: resolve::features_of(&krate.attrs),
+                is_no_std: has_attr(&krate.attrs, "no_std"),
                 edition: krate.edition,
                 limit: krate.limit,
                 allows_long_constants: krate.allows_long_constants,
             };
             self.crates.insert(*root, Rc::new(info));
+            self.modules[*root].has_no_prelude = has_attr(&krate.attrs, "no_implicit_prelude");
         }
         // What other crates implement does not concern the library.
         if let Some(root) = library {
             let info = CrateInfo {
                 dependencies: BTreeSet::from([root]),
                 features: BTreeSet::new(),
+                is_no_std: false,
                 edition: Edition::default(),
                 limit: RecursionLimit::default(),
                 allows_long_constants: false,
@@ -619,8 +625,11 @@ impl Sema {
         library.is_some_and(|l| Rc::ptr_eq(l, krate))
     }
 
-    /// The module with the names that are in scope in all modules of a crate.
+    /// The module of the library with the names that are in scope in the module `mod_id`.
     pub(crate) fn prelude_of(&self, mod_id: usize) -> Option<usize> {
+        if self.modules[mod_id].has_no_prelude {
+            return None;
+        }
         let edition = self.crate_of(mod_id).edition;
         self.preludes.get(&edition).copied()
     }
@@ -840,7 +849,7 @@ fn parse_library(
         names.borrow_mut().set_std(env.root);
         texts.push(env.parse(&source)?);
     }
-    let imports = names.borrow().macro_imports();
+    let imports = names.borrow().macro_imports(&sources.expansions);
     Ok((texts, imports))
 }
 

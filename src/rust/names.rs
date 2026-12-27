@@ -34,6 +34,14 @@ pub fn library(path: &[&str]) -> Vec<String> {
     segments.map(String::from).collect()
 }
 
+/// Whether the first segment of a path means the same wherever the path is.
+pub fn is_path_root(name: &str) -> bool {
+    matches!(
+        name,
+        "" | "crate" | "self" | "super" | "Self" | ROOT | LIBRARY
+    ) || crate_key(name).is_some()
+}
+
 /// A path as the source text has it.
 pub fn path(segs: &[String]) -> String {
     let [first, rest @ ..] = segs else {

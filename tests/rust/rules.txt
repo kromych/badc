@@ -8,32 +8,34 @@ mod p5 { fn f(x: impl Iterator<Item = u8, Item = u8>) {} }
 mod p6 { fn m() where (): Copy {} }
 mod p7 { use std::sync::atomic::AtomicUsize; static A: AtomicUsize = AtomicUsize::new(0); static B: &'static AtomicUsize = &A; const N: &Option<AtomicUsize> = &None; }
 mod p8 { struct S; impl S { fn f(&self) { macro_rules! m { () => { self } } m!(); } } }
-mod p9 { trait T<'a> {} impl<X> T<'static> for (X, u8) where X: Fn(&'_ u8) {} }
-mod p10 { fn f<T: Iterator<Item = u8, Item = u8>>(x: T) {} }
-mod p11 { fn f<T: Iterator<Item = u8, Item = u16>>(x: T) {} }
-mod p12 { trait T: Iterator<Item = u8, Item = u8> {} }
-mod p13 { trait T: Iterator<Item = u8> {} fn f(x: &dyn T<Item = u8>) {} }
-mod p14 { trait T: Iterator<Item = u8> {} fn f(x: &dyn T<Item = u16>) {} }
-mod p15 { fn f() -> impl Iterator<Item = u8, Item = u8> { std::iter::empty::<u8>() } }
-mod p16 { fn f<T: Iterator<Item: Copy, Item: Send>>(x: T) {} }
-mod p17 { fn f<T: Iterator<Item = u8, Item: Send>>(x: T) {} }
-mod p18 { trait B<'a> {} fn foo<T>(x: &T) where for<'a> &'a T: Into<Box<dyn for<'b> B<'b>>> {} }
-mod p19 { trait B<'a> {} fn foo<T>(x: &T) where for<'a> &'a T: Fn(&u8) {} }
-mod p20 { trait B<'a> {} fn foo<T>(x: &T) where for<'a> &'a T: for<> B<'a> {} }
-mod p21 { trait B<'a> { type C; } fn foo<T>(x: &T) where for<'a> T: B<'a, C: for<'b> B<'b>> {} }
-mod p22 { trait B<'a> { type C; } fn foo<T: for<'a> B<'a, C: for<'b> B<'b>>>(x: &T) {} }
-mod p23 { trait Foo<T = Self> {} }
-mod p24 { trait Foo<T = <Self as Iterator>::Item>: Iterator {} }
-mod p25 { trait Foo<T = Vec<Self>> where Self: Sized {} }
-mod p26 { struct Foo<U, T = U>(T, U); }
-mod p27 { struct Foo<U, T = <U as Iterator>::Item>(T, U); }
-mod p28 { struct Foo<U: Iterator, T = <U as Iterator>::Item>(T, U); }
-mod p29 { struct Foo<'a, T = &'a u8>(T, &'a u8); }
-mod p30 { struct Foo<const N: usize = 1, T = u8>([T; N]); }
-mod p31 { struct Foo<const N: u8 = 300>; }
+mod p9 {  #[macro_export] macro_rules! foo { () => {} } #[macro_export] macro_rules! foo { () => {} } }
+mod p10 { trait T<'a> {} impl<X> T<'static> for (X, u8) where X: Fn(&'_ u8) {} }
+mod p11 { fn f<T: Iterator<Item = u8, Item = u8>>(x: T) {} }
+mod p12 { fn f<T: Iterator<Item = u8, Item = u16>>(x: T) {} }
+mod p13 { trait T: Iterator<Item = u8, Item = u8> {} }
+mod p14 { trait T: Iterator<Item = u8> {} fn f(x: &dyn T<Item = u8>) {} }
+mod p15 { trait T: Iterator<Item = u8> {} fn f(x: &dyn T<Item = u16>) {} }
+mod p16 { fn f() -> impl Iterator<Item = u8, Item = u8> { std::iter::empty::<u8>() } }
+mod p17 { fn f<T: Iterator<Item: Copy, Item: Send>>(x: T) {} }
+mod p18 { fn f<T: Iterator<Item = u8, Item: Send>>(x: T) {} }
+mod p19 { trait B<'a> {} fn foo<T>(x: &T) where for<'a> &'a T: Into<Box<dyn for<'b> B<'b>>> {} }
+mod p20 { trait B<'a> {} fn foo<T>(x: &T) where for<'a> &'a T: Fn(&u8) {} }
+mod p21 { trait B<'a> {} fn foo<T>(x: &T) where for<'a> &'a T: for<> B<'a> {} }
+mod p22 { trait B<'a> { type C; } fn foo<T>(x: &T) where for<'a> T: B<'a, C: for<'b> B<'b>> {} }
+mod p23 { trait B<'a> { type C; } fn foo<T: for<'a> B<'a, C: for<'b> B<'b>>>(x: &T) {} }
+mod p24 { trait Foo<T = Self> {} }
+mod p25 { trait Foo<T = <Self as Iterator>::Item>: Iterator {} }
+mod p26 { trait Foo<T = Vec<Self>> where Self: Sized {} }
+mod p27 { struct Foo<U, T = U>(T, U); }
+mod p28 { struct Foo<U, T = <U as Iterator>::Item>(T, U); }
+mod p29 { struct Foo<U: Iterator, T = <U as Iterator>::Item>(T, U); }
+mod p30 { struct Foo<'a, T = &'a u8>(T, &'a u8); }
+mod p31 { struct Foo<const N: usize = 1, T = u8>([T; N]); }
+mod p32 { struct Foo<const N: u8 = 300>; }
 fn main() {}
 -- errors
 5:20 visibility qualifiers are not permitted here
+10:73 the name `foo` is defined multiple times
 == defaults of parameters and places of lifetimes, part 2
 #![allow(warnings)]
 mod p1 { trait T { fn f(); } struct S; impl T for S { pub fn f() {} } }
@@ -1384,3 +1386,252 @@ mod p1 {  #[cfg_attr()] fn f() {} }
 fn main() {}
 -- errors
 2:* malformed `cfg_attr` attribute input
+== names that several things have, and preludes
+#![allow(warnings)]
+mod p1 { mod q { pub mod a { pub mod b { macro_rules! y { () => { 1 } } pub(crate) use y; } } } use q::a; use a::*; use a::b::*; fn m() { y!(); } }
+mod p2 { mod q { pub mod a { pub mod b { macro_rules! y { () => { 1 } } pub(crate) use y; } pub mod c {} } } use q::a; use a::c::*; use a::b::*; fn m() { y!(); } }
+mod p3 { mod q { pub mod a { pub mod b { macro_rules! y { () => { 1 } } pub(crate) use y; } pub mod c {} } } use q::a; use a::c::*; use a::b::y; fn m() { y!(); } }
+mod p4 { mod q { pub mod a { pub mod b { macro_rules! y { () => { 1 } } pub(crate) use y; } } } use q::a as z; mod r { pub use super::z::b; pub use super::z::*; } use r::*; use r::b::*; fn m() { y!(); } }
+mod p5 { macro_rules! y { ($a:tt) => { 1 } } mod m { macro_rules! y { () => { 2 } } pub(crate) use y; } #[derive(Clone)] struct S; fn m() { y!(a); m::y!(); } }
+mod p6 { macro_rules! d { () => { mod inner { macro_rules! x { () => { 5 } } pub(crate) use x; } } } fn m() { d!(); assert_eq!(inner::x!(), 5); } }
+mod p7 { macro_rules! d { () => { macro_rules! x { () => { 5 } } } } fn m() { d!(); assert_eq!(x!(), 5); } }
+mod p8 { macro_rules! d { () => { macro_rules! x { () => { 5 } } pub(crate) use x as y; } } fn m() { d!(); assert_eq!(y!(), 5); } }
+mod p9 { macro_rules! d { () => { macro_rules! x { () => { 5 } } pub(crate) use x as y; } } d!(); fn m() { assert_eq!(y!(), 5); } }
+mod p10 { macro_rules! d { () => { mod inner { pub fn x() -> u8 { 5 } } } } fn m() { d!(); assert_eq!(inner::x(), 5); } }
+mod p11 { macro_rules! d { ($n:ident) => { mod $n { macro_rules! x { () => { 5 } } pub(crate) use x; } } } fn m() { d!(a); d!(b); assert_eq!(a::x!() + b::x!(), 10); } }
+mod p12 { mod m { macro_rules! d { () => { mod inner { macro_rules! x { () => { 5 } } pub(crate) use x; } } } d!(); pub fn f() -> u8 { inner::x!() } } fn m() { assert_eq!(m::f(), 5); } }
+mod p13 { fn m() { mod m { macro_rules! d { () => { pub mod inner { macro_rules! x { () => { 5 } } pub(crate) use x; } } } d!(); pub fn f() -> u8 { inner::x!() } } assert_eq!(m::f(), 5); assert_eq!(m::inner::x!(), 5); } }
+mod p14 { mod glob { pub mod ambig { pub struct Name; } } pub mod ambig { pub struct Name; } const _: () = { use glob::ambig; use ambig::Name; }; }
+mod p15 { pub mod m { macro_rules! f { () => {}; } pub(crate) use f; } pub mod glob { pub(crate) use super::m::f as ambig; } use m::f as ambig; const _: () = { use glob::*; ambig!(); }; }
+mod p16 { macro_rules! ambig { () => {} } macro_rules! path_based { () => {} } use path_based as ambig; fn m() { ambig!(); } }
+mod p17 { macro_rules! ambig { () => {} } pub fn f() { use ambig as ambig; ambig!(); } }
+mod p18 { macro_rules! define_ambig { () => { macro_rules! ambig { () => {} } } } define_ambig!(); macro_rules! ambig { () => {} } ambig!(); }
+mod p19 { macro_rules! ambig { () => {} } macro_rules! define_and_invoke_ambig { () => { macro_rules! ambig { () => {} } ambig!(); } } define_and_invoke_ambig!(); }
+mod p20 { macro_rules! define_ambig { () => { macro_rules! ambig { () => {} } } } define_ambig!(); ambig!(); }
+mod p21 { macro_rules! define_ambig { () => { mod ambig { pub struct Name; } } } mod ambig { pub struct Name; } const _: () = { define_ambig!(); let _ = ambig::Name; }; }
+mod p22 { macro_rules! define_ambig { () => { mod ambig { pub struct Name; } use ambig::Name; } } mod ambig { pub struct Name; } const _: () = { define_ambig!(); }; }
+mod p23 { mod m1 { pub struct Ambig; } mod m2 { pub struct Ambig; } use m1::*; use m2::*; }
+mod p24 { mod m1 { macro_rules! a { () => {} } pub(crate) use a; } mod m2 { pub(crate) use super::m1::a; } use m1::*; use m2::*; fn m() { a!(); } }
+mod p25 { mod m1 { macro_rules! vec { () => {} } pub(crate) use vec; } use m1::vec; fn m() { vec!(); } }
+mod p26 { use std::prelude::v1::*; fn m() { let _ = vec![1]; println!(); assert!(true); } }
+mod p27 { use core::prelude::v1::*; fn m() { if false { panic!("{}", 1); } assert_eq!(1, 1); } }
+mod p28 { mod m { pub mod std { pub struct X; } } use m::std; use std::X; }
+mod p29 { mod std { pub struct X; } use std::X; }
+mod p30 { mod m { pub mod std { pub struct X; } } use m::*; fn m() { let _ = std::X; } }
+mod p31 { mod m { pub mod q { pub struct X; } } use m::*; use q::X; }
+mod p32 { mod m { pub mod q { pub struct X; } } mod q { pub struct X; } use m::*; use q::X; }
+mod p33 { macro_rules! d { () => { mod q { pub struct X; } } } mod m { pub mod q { pub struct X; } } use m::q; fn m() { d!(); let _ = q::X; } }
+mod p34 { macro_rules! d { () => { pub mod q { pub struct X; } } } mod m { d!(); } use m::q::X; }
+mod p35 { macro_rules! d { () => { use a::x as y; y!(); } } mod a { macro_rules! x { () => {} } pub(crate) use x; } mod b { macro_rules! x { () => {} } pub(crate) use x; } use b::x as y; fn m() { d!(); } }
+mod p36 { macro_rules! x { () => { 1 } } mod b { macro_rules! x { () => { 2 } } pub(crate) use x; pub mod c { use super::x; pub fn f() -> u8 { x!() } } } fn m() { assert_eq!(b::c::f(), 2); } }
+mod p37 { macro_rules! println { () => { 1 } } fn m() { let _ = println!(); } }
+mod p38 { fn m() { macro_rules! x { () => { 1 } } { macro_rules! x { () => { 2 } } assert_eq!(x!(), 2); } assert_eq!(x!(), 1); } }
+mod p39 { macro_rules! m { ($($n:ident)*) => { $( macro_rules! $n { () => { 1 } } )* } } m!(a b); fn m() { assert_eq!(a!() + b!(), 2); } }
+mod p40 {  #![no_implicit_prelude] fn m() { assert!(true); } }
+mod p41 {  #![no_implicit_prelude] fn m() { ::std::println!(); } }
+mod p42 {  #![no_implicit_prelude] fn m() { let _ = ::std::vec::Vec::<u8>::new(); } }
+mod p43 {  #![no_implicit_prelude] use ::std::vec::Vec; fn m() { let _ = Vec::<u8>::new(); } }
+mod p44 {  #![no_implicit_prelude] use ::std::vec::Vec; use ::std::clone::Clone; fn m() { let v = Vec::<u8>::new(); let _ = v.clone(); } }
+mod p45 {  #![no_implicit_prelude] fn m() { let x: u8 = 1; let _ = x as u32; } }
+mod p46 {  #[no_implicit_prelude] mod m { pub fn f() -> ::std::option::Option<u8> { ::std::option::Option::None } } fn m() { assert_eq!(m::f(), None); } }
+mod p47 { mod m { #![no_implicit_prelude] use super::*; pub fn f() { g(1) } } fn g(_: u8) {} fn m() { m::f() } }
+mod p48 {  #![no_implicit_prelude] #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)] struct S(u8); fn m() { assert!(S(1) == S(1)); } }
+mod p49 {  #![no_implicit_prelude] fn m() { for _ in 0..2 {} let _: ::std::string::String = ::std::format!("{}", 1); } }
+mod p50 {  #![no_implicit_prelude] use ::std::prelude::v1::*; fn m() { assert_eq!(1, 1); let _ = vec![Some(1)].clone(); } }
+mod p51 {  #![no_implicit_prelude] fn m() { if false { panic!("a {}", 1); } let _ = stringify!(a); let _ = format_args!("{}", 1); } }
+mod p52 {  #![no_implicit_prelude] use ::std::ops::Fn; fn m() { let _: &dyn Fn() -> u8 = &|| 1; } }
+mod p53 {  #![no_implicit_prelude] fn f() -> ::std::result::Result<u8, u8> { let x = ::std::result::Result::Ok::<u8, u8>(1)?; ::std::result::Result::Ok(x) } fn m() { let _ = f(); } }
+mod p54 { mod m { fn f() {} pub(self) use f as g; } }
+mod p55 { mod m { pub(crate) struct S; pub(crate) use self::S as T; } }
+mod p56 { mod m { mod n { pub fn f() {} } pub use n::f; } fn m() { m::f() } }
+mod p57 { mod m { mod n { pub fn f() {} } pub use n::*; } fn m() { m::f() } }
+mod p58 { mod m { fn a() {} pub mod n { pub use super::*; pub fn b() { a() } } } fn m() { m::n::b() } }
+mod p59 { pub use crate as x; }
+mod p60 { pub use core as x; }
+mod p61 { pub struct S(u8); mod m { pub use super::S; } fn m() { let _ = m::S(1); } }
+mod p62 { mod m { #[macro_export] macro_rules! x { () => {} } pub use x; } }
+mod p63 { mod m { macro_rules! x { () => {} } pub(crate) use x; } }
+mod p64 { enum E { A } pub use E::*; fn m() { let _ = A; } }
+mod p65 { pub enum E { A } pub use E::A; }
+mod p66 { use m::{}; mod m {} }
+mod p67 { use E::{}; enum E {} }
+mod p68 { use T::{}; trait T {} }
+mod p69 { use {}; use ::{}; }
+mod p70 { use u8 as x; fn m() { let _: x = 1; } }
+mod p71 { extern crate core; extern crate core as c; }
+mod p72 { extern crate core; fn core() {} }
+mod p73 { extern crate core; use std::*; }
+mod p74 { extern crate std; }
+mod p75 { mod m { pub extern crate core; } fn m() { let _ = m::core::mem::size_of::<u8>(); } }
+mod p76 {  #[macro_export] macro_rules! x { () => {} } #[macro_export] macro_rules! x { () => {} } }
+mod p77 { macro_rules! x { () => {} } macro_rules! x { () => {} } }
+mod p78 {  #[macro_export] macro_rules! x { () => {} } mod m { #[macro_export] macro_rules! x { () => {} } } }
+mod p79 {  #[macro_export] macro_rules! x { () => {} } macro_rules! x { () => {} } }
+mod p80 { mod m { macro_rules! y { () => {} } pub(crate) use y; } #[macro_export] macro_rules! x { () => {} } use m::y as x; }
+mod p81 { mod m { macro_rules! y { () => {} } pub(crate) use y; } use m::y as x; use std::mem as x; }
+mod p82 { mod x { pub struct y; } fn m() { let x = 1; use x::y; } }
+mod p83 { mod x { pub struct y; } fn m() { use x as z; let x = 1; } }
+mod p84 { mod x { pub struct y; } fn m() { { let x = 1; } use x as z; } }
+mod p85 { extern crate alloc; use alloc::vec::Vec as V; }
+mod p86 { mod m { extern crate alloc; use alloc::vec::Vec as V; } }
+mod p87 { extern crate alloc as a; fn m() { let _ = a::vec::Vec::<u8>::new(); } }
+mod p88 { macro_rules! m { () => { extern crate core as std; } } m!(); }
+mod p89 { macro_rules! m { () => { extern crate core as other; } } m!(); fn m() { let _ = other::mem::size_of::<u8>(); } }
+mod p90 { macro_rules! m { () => { extern crate core; } } m!(); }
+mod p91 { mod a { macro_rules! m { () => { extern crate core as std; } } m!(); } }
+mod p92 { macro_rules! m { () => { extern crate alloc; } } m!(); fn m() { let _ = alloc::vec::Vec::<u8>::new(); } }
+mod p93 { macro_rules! foo { ($e:expr, $n:ident) => { #[cfg($e)] fn $n() {} } } foo!(true, a); foo!(any(true, unix), b); fn m() { a(); b(); } }
+mod p94 { macro_rules! foo { ($e:expr, $n:ident) => { #[cfg($e)] fn $n() {} } } foo!(all(unix, target_pointer_width = "64"), b); fn m() { b(); } }
+mod p95 { macro_rules! foo { ($e:expr, $n:ident) => { #[cfg($e)] fn $n() {} } } foo!(target_pointer_width = "64", b); fn m() { b(); } }
+mod p96 { macro_rules! foo { ($e:expr, $n:ident) => { #[cfg(not($e))] fn $n() {} } } foo!(any(windows), b); fn m() { b(); } }
+mod p97 { macro_rules! foo { ($e:expr, $n:ident) => { #[cfg_attr($e, cfg(false))] fn $n() {} } } foo!(any(windows), b); fn m() { b(); } }
+mod p98 { macro_rules! foo { ($e:expr, $n:ident) => { cfg_select! { $e => { fn $n() {} } _ => {} } } } foo!(any(unix), b); fn m() { b(); } }
+mod p99 { macro_rules! foo { ($e:expr) => { cfg!($e) } } fn m() { assert!(foo!(any(unix))); assert!(foo!(all())); assert!(!foo!(not(unix))); } }
+mod p100 { macro_rules! foo { ($e:meta, $n:ident) => { #[cfg($e)] fn $n() {} } } foo!(any(true, unix), b); fn m() { b(); } }
+mod p101 { macro_rules! foo { ($e:tt, $n:ident) => { #[cfg($e)] fn $n() {} } } foo!(unix, b); fn m() { b(); } }
+mod p102 { macro_rules! foo { ($e:literal, $n:ident) => { #[cfg($e)] fn $n() {} } } foo!(true, b); fn m() { b(); } }
+mod p103 { macro_rules! foo { ($e:ty, $n:ident) => { #[cfg($e)] fn $n() {} } } foo!(unix, b); fn m() { b(); } }
+mod p104 { macro_rules! foo { ($e:path, $n:ident) => { #[cfg($e)] fn $n() {} } } foo!(unix, b); fn m() { b(); } }
+fn main() {}
+-- errors
+77:28 the name `x` is defined multiple times
+79:28 the name `x` is defined multiple times
+80:28 the name `x` is defined multiple times
+81:83 the name `x` is defined multiple times
+== names that several things have, and preludes, part 2
+#![allow(warnings)]
+mod p1 {  #[macro_export] macro_rules! x { () => { 1 } } fn m() { use crate::x; assert_eq!(x!(), 1); } }
+mod p2 { mod T { pub struct U; } fn f<T>() { use T::U; } }
+fn main() {}
+-- errors
+3:50 imports cannot refer to type parameters
+== names that several things have, and preludes, part 3
+#![allow(warnings)]
+mod p1 { mod T { pub struct U; } fn f<T>() { fn g() { use T::U; } } }
+fn main() {}
+-- errors
+2:59 imports cannot refer to type parameters
+== names that several things have, and preludes, part 4
+#![allow(warnings)]
+mod p1 { mod T { pub struct U; } struct S<T>(T); impl<T> S<T> { fn g() { use T::U; } } }
+fn main() {}
+-- errors
+2:78 imports cannot refer to type parameters
+== names that several things have, and preludes, part 5
+#![allow(warnings)]
+mod p1 { extern crate core; pub use core as x; }
+fn main() {}
+-- errors
+2:37 *
+== names that several things have, and preludes, part 6
+#![allow(warnings)]
+mod p1 {  #![no_implicit_prelude] fn m() { let _: Vec<u8>; } }
+mod p2 {  #![no_implicit_prelude] use ::std::vec::Vec; fn m() { let v = Vec::<u8>::new(); let _ = v.clone(); } }
+mod p3 {  #[no_implicit_prelude] mod m { pub fn f() -> Option<u8> { None } } }
+mod p4 {  #[no_implicit_prelude] mod m { pub mod n { pub fn f() { drop(1) } } } }
+mod p5 { mod m { #![no_implicit_prelude] pub mod n { pub fn f() { drop(1) } } } }
+mod p6 { mod m { #![no_implicit_prelude] pub fn f() { std::mem::drop(1) } } }
+mod p7 {  #![no_implicit_prelude] fn m() { let c = || 1; let _ = c(); let _: &dyn Fn() -> u8 = &|| 1; } }
+mod p8 { fn m() { #[no_implicit_prelude] mod m { pub fn f() { drop(1) } } } }
+mod p9 { fn m() { let _ = alloc::vec::Vec::<u8>::new(); } }
+mod p10 { fn m() { let _ = ::alloc::vec::Vec::<u8>::new(); } }
+mod p11 { extern crate alloc as a; fn m() { let _ = alloc::vec::Vec::<u8>::new(); } }
+fn main() {}
+-- errors
+2:51 cannot find type `Vec` in this scope
+3:101 no method named `clone` found for struct `Vec<u8>` in the current scope
+4:56 cannot find type `Option` in this scope
+5:67 cannot find function `drop` in this scope
+6:67 cannot find function `drop` in this scope
+7:55 *
+8:83 cannot find trait `Fn` in this scope
+9:63 cannot find function `drop` in this scope
+10:27 *
+11:* *
+12:53 *
+== bounds that impls fulfill, objects, and calls without a result
+#![allow(warnings)]
+mod p1 { trait Fut { type Item; type Error; } impl<F: ?Sized + Fut> Fut for Box<F> { type Item = F::Item; type Error = F::Error; } struct E; struct Request<T>(T); trait FromRequest: Sized { type Context; type Future: Fut<Item = Self, Error = E> + Send; fn from_request(request: Request<()>) -> Self::Future; } struct Generic<I> { _inner: I } struct NoContext; impl<I> FromRequest for Generic<I> where I: FromRequest<Context = NoContext> { type Future = Box<dyn Fut<Item = Self, Error = E> + Send>; type Context = NoContext; fn from_request(headers: Request<()>) -> Box<dyn Fut<Item = Self, Error = E> + Send> { panic!() } } }
+mod p2 { trait Fut { type Item; type Error; } impl<F: ?Sized + Fut> Fut for Box<F> { type Item = F::Item; type Error = F::Error; } struct E; struct Request<T>(T); trait FromRequest: Sized { type Context; type Future: Fut<Item = Self, Error = E> + Send; fn from_request(request: Request<()>) -> Self::Future; } struct Generic<I> { _inner: I } struct NoContext; impl<I> FromRequest for Generic<I> where I: FromRequest { type Future = Box<dyn Fut<Item = Self, Error = E> + Send>; type Context = NoContext; fn from_request(headers: Request<()>) -> Self::Future { panic!() } } }
+mod p3 { trait IntoFuture { type Future; type Item; type Error; } struct E; trait Guard: Sized { type Result: IntoFuture<Item = Self, Error = E>; } struct MyGuard; impl IntoFuture for Result<MyGuard, E> { type Future = u8; type Item = MyGuard; type Error = E; } impl Guard for MyGuard { type Result = Result<Self, E>; } trait FromRequest: Sized { type Future; fn from_request() -> Self::Future; } struct Generic<I> { _inner: I } impl<I> FromRequest for Generic<I> where MyGuard: Guard, <MyGuard as Guard>::Result: IntoFuture<Item = MyGuard, Error = E>, <<MyGuard as Guard>::Result as IntoFuture>::Future: Send { type Future = u16; fn from_request() -> u16 { panic!() } } }
+mod p4 { trait IntoFuture { type Future; type Item; type Error; } struct E; trait Guard: Sized { type Result: IntoFuture<Item = Self, Error = E>; } struct MyGuard; impl IntoFuture for Result<MyGuard, E> { type Future = u8; type Item = MyGuard; type Error = E; } impl Guard for MyGuard { type Result = Result<Self, E>; } trait FromRequest: Sized { type Future; fn from_request() -> Self::Future; } struct Generic<I> { _inner: I } impl<I> FromRequest for Generic<I> where MyGuard: Guard { type Future = u16; fn from_request() -> u16 { panic!() } } }
+mod p5 { trait IntoFuture { type Item; } trait Guard: Sized { type Result: IntoFuture<Item = Self>; } struct MyGuard; impl IntoFuture for Option<MyGuard> { type Item = MyGuard; } impl Guard for MyGuard { type Result = Option<Self>; } trait FromRequest: Sized { type Future; fn from_request() -> Self::Future; } struct Generic<I> { _inner: I } impl<I> FromRequest for Generic<I> where MyGuard: Guard, <MyGuard as Guard>::Result: IntoFuture<Item = MyGuard> { type Future = u16; fn from_request() -> u16 { panic!() } } }
+mod p6 { trait A { type V; type U: std::ops::Mul<Self::V, Output = ()> + std::ops::Mul<(), Output = ()>; } fn g<T: A<V = ()>>() {} }
+mod p7 { trait A { type V; type U: std::ops::Mul<Self::V, Output = ()> + std::ops::Mul<(), Output = ()>; } fn g<T: A<V = ()>>(x: T::U) { let y: () = x * (); } }
+mod p8 { trait A { type V; type U: std::ops::Mul<Self::V, Output = ()> + std::ops::Mul<(), Output = ()>; } fn g<T: A<V = ()>>() { let y: <T::U as std::ops::Mul<()>>::Output = (); } }
+mod p9 { trait A { type V; type U: std::ops::Mul<Self::V, Output = u8> + std::ops::Mul<(), Output = u16>; } fn g<T: A<V = ()>>() { let y: <T::U as std::ops::Mul<()>>::Output = 1; } }
+mod p10 { trait A { type V; type U: std::ops::Mul<Self::V, Output = u8> + std::ops::Mul<(), Output = u16>; } fn g<T: A<V = u8>>() { let y: <T::U as std::ops::Mul<()>>::Output = 1u16; let z: <T::U as std::ops::Mul<u8>>::Output = 1u8; } }
+mod p11 { trait Sup<T> { type Assoc; } impl<T> Sup<T> for () { type Assoc = T; } trait Trait<A, B>: Sup<A, Assoc = A> + Sup<B, Assoc = B> {} impl<T, U> Trait<T, U> for () {} fn m() { let x: &dyn Trait<(), _> = &(); let y: &dyn Trait<_, ()> = x; } }
+mod p12 { trait Sup<T> { type Assoc; } impl<T> Sup<T> for () { type Assoc = T; } trait Trait<A, B>: Sup<A, Assoc = A> + Sup<B, Assoc = B> {} impl<T, U> Trait<T, U> for () {} fn m() { let x: &dyn Trait<(), u8> = &(); let y: &dyn Trait<_, u8> = x; } }
+mod p13 { trait Trait<A, B> {} impl<T, U> Trait<T, U> for () {} fn m() { let x: &dyn Trait<(), _> = &(); let y: &dyn Trait<_, ()> = x; } }
+mod p14 { trait Trait<A, B> {} impl<T, U> Trait<T, U> for () {} fn m() { let x: &(dyn Trait<(), _> + Send) = &(); let y: &dyn Trait<_, ()> = x; } }
+mod p15 { trait FromRequest: Sized { type Future; fn from_request() -> Self::Future; } struct Generic<I> { _inner: I } impl<I> FromRequest for Generic<I> where u8: Send { type Future = u16; fn from_request() -> u16 { panic!() } } }
+mod p16 { trait IF { type Future; } impl IF for u8 { type Future = u8; } trait FromRequest: Sized { type Future; fn from_request() -> Self::Future; } struct Generic<I> { _inner: I } impl<I> FromRequest for Generic<I> where <u8 as IF>::Future: Send { type Future = u16; fn from_request() -> u16 { panic!() } } }
+mod p17 { trait IF { type Future; } impl IF for u8 { type Future = u8; } trait FromRequest: Sized { type Future; fn from_request() -> Self::Future; } struct Generic<I> { _inner: I } impl<I> FromRequest for Generic<I> where u8: IF, <u8 as IF>::Future: Send { type Future = u16; fn from_request() -> u16 { panic!() } } }
+mod p18 { trait IF { type Future; } impl IF for u8 { type Future = u8; } trait FromRequest: Sized { type Future; fn from_request() -> Self::Future; } struct Generic<I> { _inner: I } impl<I> FromRequest for Generic<I> where u8: IF { type Future = u16; fn from_request() -> u16 { panic!() } } }
+mod p19 { trait IF { type Future; type Item; } impl IF for u8 { type Future = u8; type Item = u8; } trait FromRequest: Sized { type Future; fn from_request() -> Self::Future; } struct Generic<I> { _inner: I } impl<I> FromRequest for Generic<I> where u8: IF<Item = u8>, <u8 as IF>::Future: Send { type Future = u16; fn from_request() -> u16 { panic!() } } }
+mod p20 { trait IF { type Future; } impl IF for u8 { type Future = u8; } struct Generic<I> { _inner: I } impl<I> Generic<I> { fn f() where u8: IF, <u8 as IF>::Future: Send { let x: <u8 as IF>::Future = 1u8; } } }
+mod p21 { trait IF { type Future; } impl IF for u8 { type Future = u8; } struct Generic<I> { _inner: I } impl<I> Generic<I> { fn f() where u8: IF { let x: <u8 as IF>::Future = 1u8; } } }
+mod p22 { trait IF { type Future; } impl IF for u8 { type Future = u8; } trait Tr { type Future; fn f() -> Self::Future; } struct G<I>(I); impl<I> Tr for G<I> where <u8 as IF>::Future: Send { type Future = <u8 as IF>::Future; fn f() -> u8 { 1 } } }
+mod p23 { trait Tr { type Future; fn f() -> Self::Future; } impl Tr for u8 { type Future = u8; fn f() -> u8 { 1 } } struct G<I>(I); impl<I> Tr for G<I> where <u8 as Tr>::Future: Send { type Future = u16; fn f() -> u16 { 1 } } }
+mod p24 { trait IntoFuture { type Future; type Item; } trait Guard: Sized { type Result: IntoFuture<Item = Self>; } struct MyGuard; impl IntoFuture for Option<MyGuard> { type Future = u8; type Item = MyGuard; } impl Guard for MyGuard { type Result = Option<Self>; } trait FR { type Future; fn f() -> Self::Future; } struct G<I>(I); impl<I> FR for G<I> where <MyGuard as Guard>::Result: IntoFuture<Item = MyGuard>, <<MyGuard as Guard>::Result as IntoFuture>::Future: Send { type Future = u16; fn f() -> u16 { panic!() } } }
+mod p25 { trait IntoFuture { type Future; type Item; } trait Guard: Sized { type Result: IntoFuture<Item = Self>; } struct MyGuard; impl IntoFuture for Option<MyGuard> { type Future = u8; type Item = MyGuard; } impl Guard for MyGuard { type Result = Option<Self>; } trait FR { type Future; fn f() -> Self::Future; } struct G<I>(I); impl<I> FR for G<I> where <<MyGuard as Guard>::Result as IntoFuture>::Future: Send { type Future = u16; fn f() -> u16 { panic!() } } }
+mod p26 { trait IntoFuture { type Future; } trait Guard: Sized { type Result: IntoFuture; } struct MyGuard; impl IntoFuture for Option<MyGuard> { type Future = u8; } impl Guard for MyGuard { type Result = Option<Self>; } trait FR { type Future; fn f() -> Self::Future; } struct G<I>(I); impl<I> FR for G<I> where <<MyGuard as Guard>::Result as IntoFuture>::Future: Send { type Future = u16; fn f() -> u16 { panic!() } } }
+mod p27 { trait IntoFuture { type Future; } trait Guard: Sized { type Result: IntoFuture; } struct MyGuard; impl IntoFuture for Option<MyGuard> { type Future = u8; } impl Guard for MyGuard { type Result = Option<Self>; } trait FR { type Future; fn f() -> Self::Future; } struct G<I>(I); impl<I> FR for G<I> where <<MyGuard as Guard>::Result as IntoFuture>::Future: Send { type Future = u16; fn f() -> Self::Future { panic!() } } }
+mod p28 { trait IntoFuture { type Future; } trait Guard: Sized { type Result: IntoFuture; } struct MyGuard; impl IntoFuture for Option<MyGuard> { type Future = u8; } impl Guard for MyGuard { type Result = Option<Self>; } trait FR { type Fu; fn f() -> Self::Fu; } struct G<I>(I); impl<I> FR for G<I> where <<MyGuard as Guard>::Result as IntoFuture>::Future: Send { type Fu = u16; fn f() -> u16 { panic!() } } }
+mod p29 { trait IntoFuture { type Future; } trait Guard: Sized { type Result: IntoFuture; } struct MyGuard; impl IntoFuture for Option<MyGuard> { type Future = u8; } impl Guard for MyGuard { type Result = Option<Self>; } trait FR { type Future; fn f() -> Self::Future; } impl FR for MyGuard where <<MyGuard as Guard>::Result as IntoFuture>::Future: Send { type Future = u16; fn f() -> u16 { panic!() } } }
+mod p30 { trait Tr { type A; } trait Gu { type R: Tr; } struct My; impl Tr for Option<My> { type A = u8; } impl Gu for My { type R = Option<My>; } struct G<I>(I); impl<I> G<I> { fn f() where <<My as Gu>::R as Tr>::A: Send { let x: <<My as Gu>::R as Tr>::A = 1u8; } } }
+mod p31 { trait Tr { type A; } trait Gu { type R: Tr; } struct My; impl Tr for Option<My> { type A = u8; } impl Gu for My { type R = Option<My>; } struct G<I>(I); impl<I> G<I> { fn f() { let x: <<My as Gu>::R as Tr>::A = 1u8; } } }
+mod p32 { trait Tr { type A; } trait Gu { type R: Tr; } struct My; impl Tr for Option<My> { type A = u8; } impl Gu for My { type R = Option<My>; } trait W {} impl W for u8 {} struct G<I>(I); impl<I> G<I> { fn f() where <<My as Gu>::R as Tr>::A: W { let x: <<My as Gu>::R as Tr>::A = 1u8; } } }
+mod p33 { trait Tr { type A; type B; } impl Tr for u8 { type A = u8; type B = u16; } trait FR { type F; fn f() -> Self::F; } struct G<I>(I); impl<I> FR for G<I> where u8: Tr<B = u16>, <u8 as Tr>::A: Send { type F = u16; fn f() -> u16 { panic!() } } }
+mod p34 { trait Tr { type A; type B; } impl Tr for u8 { type A = u8; type B = u16; } trait W {} impl W for u8 {} trait FR { type F; fn f() -> Self::F; } struct G<I>(I); impl<I> FR for G<I> where u8: Tr<B = u16>, <u8 as Tr>::A: W { type F = u16; fn f() -> u16 { panic!() } } }
+mod p35 { trait Tr { type A; type B; } struct My; impl Tr for Option<My> { type A = u8; type B = My; } trait Gu { type R: Tr<B = Self>; } impl Gu for My { type R = Option<My>; } trait FR { type F; fn f() -> Self::F; } struct G<I>(I); impl<I> FR for G<I> where <My as Gu>::R: Tr<B = My>, <<My as Gu>::R as Tr>::A: Send { type F = u16; fn f() -> u16 { panic!() } } }
+mod p36 { trait Tr { type A; type B; } struct My; impl Tr for Option<My> { type A = u8; type B = My; } trait Gu { type R: Tr<B = Self>; } impl Gu for My { type R = Option<My>; } trait FR { type F; fn f() -> Self::F; } struct G<I>(I); impl<I> FR for G<I> where <My as Gu>::R: Tr<B = My>, <Option<My> as Tr>::A: Send { type F = u16; fn f() -> u16 { panic!() } } }
+mod p37 { trait Tr { type A; type B; } struct My; impl Tr for Option<My> { type A = u8; type B = My; } trait Gu { type R: Tr<B = Self>; } impl Gu for My { type R = Option<My>; } trait FR { type F; fn f() -> Self::F; } struct G<I>(I); impl<I> FR for G<I> where Option<My>: Tr<B = My>, <<My as Gu>::R as Tr>::A: Send { type F = u16; fn f() -> u16 { panic!() } } }
+mod p38 { trait Tr { type A; type B; } struct My; impl Tr for Option<My> { type A = u8; type B = My; } trait Gu { type R: Tr<B = Self>; } impl Gu for My { type R = Option<My>; } trait FR { type F; fn f() -> Self::F; } struct G<I>(I); impl<I> FR for G<I> where <My as Gu>::R: Tr<B = My>, <<My as Gu>::R as Tr>::B: Send { type F = u16; fn f() -> u16 { panic!() } } }
+mod p39 { trait Tr { type A; type B; } struct My; impl Tr for Option<My> { type A = u8; type B = My; } trait Gu { type R: Tr; } impl Gu for My { type R = Option<My>; } trait FR { type F; fn f() -> Self::F; } struct G<I>(I); impl<I> FR for G<I> where <My as Gu>::R: Tr<B = My>, <<My as Gu>::R as Tr>::A: Send { type F = u16; fn f() -> u16 { panic!() } } }
+mod p40 { trait Tr { type A; type B; } struct My; impl Tr for Option<My> { type A = u8; type B = My; } trait Gu { type R: Tr; } impl Gu for My { type R = Option<My>; } struct G<I>(I); impl<I> G<I> { fn f() where <My as Gu>::R: Tr<B = My>, <<My as Gu>::R as Tr>::A: Send { let x: <<My as Gu>::R as Tr>::A = 1u8; } fn g() { Self::f() } } }
+mod p41 { trait Trait<T> {} impl<T, U> Trait<T> for U {} fn hello() -> &'static (dyn Trait<impl Sized> + Send) { if false { let x = hello(); let _: &'static dyn Trait<()> = x; } todo!() } }
+mod p42 { trait Trait<T> {} impl<T, U> Trait<T> for U {} fn hello() -> &'static dyn Trait<impl Sized> { if false { let x = hello(); let _: &'static dyn Trait<()> = x; } todo!() } }
+mod p43 { trait Trait<T> {} impl<T, U> Trait<T> for U {} fn bye() -> &'static dyn Trait<impl Sized> { if false { let mut x = bye(); let y: &'static (dyn Trait<()> + Send) = &(); x = y; } todo!() } }
+mod p44 { trait Trait<T> {} impl<T, U> Trait<T> for U {} fn bye() -> Box<dyn Trait<impl Sized>> { if false { let x: Box<dyn Trait<u8>> = bye(); } Box::new(1) } }
+mod p45 { trait Trait<T> {} impl<T, U> Trait<T> for U {} fn bye() -> Box<dyn Trait<impl Sized>> { let x: Box<dyn Trait<u8>> = Box::new(1); x } }
+mod p46 { trait Trait<T> {} impl<T, U> Trait<T> for U {} fn bye() -> Option<Box<dyn Trait<impl Sized>>> { let x: Option<Box<dyn Trait<u8>>> = None; x } }
+mod p47 { trait Trait<T> {} impl<T, U> Trait<T> for U {} fn bye() -> &'static dyn Trait<impl Sized> { let x: &'static dyn Trait<u8> = &1; x } fn m() { let _ = bye(); } }
+mod p48 { use std::fmt::Debug; fn bye() -> (impl Debug, u8) { if false { let (mut x, y) = bye(); x = 1u8; } (2, 3) } fn m() { let _ = bye(); } }
+mod p49 { struct A; struct U1; struct U2; struct S; trait Alloc<D> { type B; } impl<D> Alloc<D> for A { type B = D; } trait Two<G, N>: Alloc<G> + Alloc<N> {} impl<G, N> Two<G, N> for A {} trait El<G> where A: Two<G, U1> { fn m(&self) -> <A as Alloc<G>>::B; } impl El<U2> for S { fn m(&self) -> U2 { U2 } } fn f<X>(s: S) where A: Two<U1, X> { let _: U2 = s.m(); } fn m() { f::<u8>(S); } }
+mod p50 { struct A; struct U1; trait Alloc<D> {} impl<D> Alloc<D> for A {} trait Two<G, N>: Alloc<G> + Alloc<N> {} impl<G, N> Two<G, N> for A {} fn g<T: Alloc<D>, D: Default>(_: &T) -> D { D::default() } fn f<X: Default>() where A: Two<u8, X> { let x: u8 = g(&A); } fn m() { f::<u16>(); } }
+mod p51 { struct A; trait Alloc<D> {} impl<D> Alloc<D> for A {} fn g<T: Alloc<D>, D: Default>(_: &T) -> D { D::default() } fn f<X: Default>() where A: Alloc<X> { let x = g(&A); let _: X = x; } fn m() { f::<u16>(); } }
+mod p52 { struct A; trait Alloc<D> {} impl<D> Alloc<D> for A {} fn g<T: Alloc<D>, D: Default>(_: &T) -> D { D::default() } fn f<X: Default>() where A: Alloc<X>, A: Alloc<u8> { let x = g(&A); let _: X = x; } fn m() { f::<u16>(); } }
+mod p53 { struct A; trait Alloc<D> {} impl<D> Alloc<D> for A {} trait Two<X>: Alloc<X> + Alloc<u8> {} impl<X> Two<X> for A {} fn g<T: Alloc<D>, D: Default>(_: &T) -> D { D::default() } fn f<X: Default>() where A: Two<X> { let x = g(&A); let _: X = x; } fn m() { f::<u16>(); } }
+mod p54 { struct A; trait Alloc<D> {} impl<D> Alloc<D> for A {} trait Two<X>: Alloc<X> + Alloc<u8> {} impl<X> Two<X> for A {} fn g<T: Alloc<D>, D: Default>(_: &T) -> D { D::default() } fn f<X: Default>() where A: Two<X> { let x = g(&A); } fn m() { f::<u16>(); } }
+mod p55 { fn m() { let t = (((),),); let () = t. 0.0; let () = t.0. 0; let () = t./* c */0.0; let () = t.0.0; } }
+mod p56 { struct S(u8, (u8, (u8, u8))); fn m() { let s = S(1, (2, (3, 4))); let _ = s.1.1.0 + s.1. 1. 1 + s.1.0; } }
+mod p57 { struct S { a: (u8, u8) } fn m() { let s = (S { a: (1, 2) },); let _ = s.0.a.1 + s.0. a. 1; } }
+mod p58 { enum Never {} fn never() -> Never { panic!() } fn f(b: bool) -> u8 { let x = 1; if b { return x; } let _y = never(); x = 2; x } }
+mod p59 { enum Never {} fn never() -> Never { panic!() } fn f(b: bool) -> u8 { let x; if b { let _y = never(); } else { x = 1; } x } }
+mod p60 { enum Never {} fn f(n: Never) -> u8 { let x = 1; let _y = n; x = 2; x } }
+mod p61 { mod m { pub enum Never {} pub struct P(Never); pub struct Q(pub Never); pub fn p() -> P { loop {} } pub fn q() -> Q { loop {} } } fn f() -> u8 { let x = 1; m::q(); x = 2; x } }
+mod p62 { mod m { pub enum Never {} pub struct P(Never); pub struct Q(pub Never); pub fn p() -> P { loop {} } pub fn q() -> Q { loop {} } } fn f() -> u8 { let x = 1; m::p(); x = 2; x } }
+mod p63 { enum Never {} struct S; impl S { fn never(&self) -> (u8, Never) { loop {} } } fn f(s: Box<S>) { drop(s); let t = S; t.never(); drop(s); } }
+mod p64 { enum Never {} fn never() -> Option<Never> { None } fn f() -> u8 { let x = 1; never(); x = 2; x } }
+mod p65 { enum Never {} fn never() -> &'static Never { loop {} } fn f() -> u8 { let x = 1; never(); x = 2; x } }
+mod p66 { enum Never {} fn never() -> Never { loop {} } fn f() -> ! { never() } }
+mod p67 { enum Never {} fn never() -> Never { loop {} } fn f() -> ! { match never() {} } }
+mod p68 { trait Tr<'a, T> {} impl<'a, T, U> Tr<'a, T> for U {} fn f<'a>(x: &'a u8, y: &u8) -> Box<dyn Tr<'a, impl Sized>> { Box::new(1u8) as Box<dyn Tr<'a, u8>> } fn m() { let a = 1; let b = 2; f(&a, &b); } }
+mod p69 { trait Tr<T> { fn g(&self) -> T; } impl<T: Default> Tr<T> for u8 { fn g(&self) -> T { T::default() } } struct S<'a>(&'a u8); impl<'a> S<'a> { fn f<'b>(&self, y: &'b u8) -> Box<dyn Tr<impl Sized + Default>> { let b: Box<dyn Tr<u16>> = Box::new(1u8); b } } fn m() { let a = 1; S(&a).f(&a).g(); } }
+mod p70 { use std::fmt::Debug; trait Tr<T> { fn g(&self) -> T; } impl<T: Default> Tr<T> for u8 { fn g(&self) -> T { T::default() } } fn f() -> impl Iterator<Item = Box<dyn Tr<impl Debug>>> { let b: Box<dyn Tr<u16>> = Box::new(1u8); std::iter::once(b) } fn m() { for x in f() { let _ = format!("{:?}", x.g()); } } }
+mod p71 { use std::fmt::Debug; trait Tr<T> { fn g(&self) -> T; } impl<T: Default> Tr<T> for u8 { fn g(&self) -> T { T::default() } } fn f() -> (impl Debug, Box<dyn Tr<impl Debug>>, impl Debug) { let b: Box<dyn Tr<u16>> = Box::new(1u8); (1, b, 2) } fn m() { let (a, b, c) = f(); let _ = format!("{:?}{:?}{:?}", a, b.g(), c); } }
+mod p72 { use std::fmt::Debug; trait Tr<T> { fn g(&self) -> T; } impl<T: Default> Tr<T> for u8 { fn g(&self) -> T { T::default() } } async fn f(x: &u8) -> (impl Debug, Box<dyn Tr<impl Debug>>) { let b: Box<dyn Tr<u16>> = Box::new(1u8); (*x, b) } fn m() { let _ = f(&1); } }
+mod p73 { trait Tr<T> { fn g(&self) -> T; } impl<T: Default> Tr<T> for u8 { fn g(&self) -> T { T::default() } } trait Q { fn f(&self) -> Box<dyn Tr<impl Sized>>; } impl Q for u8 { fn f(&self) -> Box<dyn Tr<impl Sized>> { let b: Box<dyn Tr<u16>> = Box::new(1u8); b } } fn m() { let _ = 1u8.f(); } }
+mod p74 { trait Tr<T> { fn g(&self) -> T; } struct R<'a>(&'a u8); impl<'a> Tr<R<'a>> for R<'a> { fn g(&self) -> R<'a> { R(self.0) } } fn f<'a>(x: &'a u8) -> Box<dyn Tr<impl Sized + use<'a>> + 'a> { let b: Box<dyn Tr<R<'a>> + 'a> = Box::new(R(x)); b } fn m() { let a = 1; let y = f(&a).g(); drop(y); } }
+mod p75 { trait Tr<T> { fn g(&self) -> T; } struct R<'a>(&'a u8); impl<'a> Tr<R<'a>> for R<'a> { fn g(&self) -> R<'a> { R(self.0) } } fn f<'a>(x: &'a u8) -> Box<dyn Tr<impl Sized> + 'a> { let b: Box<dyn Tr<R<'a>> + 'a> = Box::new(R(x)); b } fn g() { let y; { let a = 1; y = f(&a).g(); } drop(y); } }
+fn main() {}
+-- errors
+55:* type annotations needed
+61:71 cannot assign twice to immutable variable `x`
+63:175 cannot assign twice to immutable variable `x`
+65:97 cannot assign twice to immutable variable `x`
+66:101 cannot assign twice to immutable variable `x`
+67:71 mismatched types
+76:277 `a` does not live long enough

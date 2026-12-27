@@ -17,10 +17,19 @@ use crate::rust::ast::*;
 use crate::rust::span::Edition;
 
 impl Builder<'_, '_> {
+    /// Whether the module knows that the type has no values.
+    fn is_empty(&mut self, ty: Ty) -> Res<bool> {
+        let from = self.mod_id;
+        self.cx.is_empty(ty, from)
+    }
+
     /// The value of `e`, which is not a place.
     pub(super) fn walk(&mut self, e: &Expr) -> Res<Operand> {
         let value = self.value(e)?;
-        if self.ty(e) == self.cx.sema.tys.never {
+        let ty = self.ty(e);
+        // A function does not return either if there are no values of the type of its result.
+        let is_call = matches!(e.kind, ExprKind::Call { .. } | ExprKind::MethodCall(_));
+        if ty == self.cx.sema.tys.never || is_call && self.is_empty(ty)? {
             self.stop();
         }
         Ok(value)

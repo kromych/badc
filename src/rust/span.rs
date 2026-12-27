@@ -10,6 +10,7 @@ use core::cell::{Cell, RefCell};
 
 use super::LibrarySources;
 use super::diag::{Phase, RustError};
+use super::expansions::Expansions;
 use super::token::{Token, TokenKind};
 
 /// The place of some code, and the edition of that code. What a macro makes is at the place of
@@ -282,6 +283,8 @@ fn char_width(c: char) -> u32 {
 pub struct SourceMap {
     sources: RefCell<Vec<Rc<Source>>>,
     names_arch: Cell<bool>,
+    /// The expansions of all texts.
+    pub expansions: Expansions,
 }
 
 impl SourceMap {

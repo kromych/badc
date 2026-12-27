@@ -34,6 +34,7 @@ use core::cell::{Cell, RefCell};
 use super::ast::*;
 use super::cursor::{Cursor, Mark};
 use super::diag::{Phase, RustError};
+use super::expansions::ExpansionId;
 use super::hygiene::{Contexts, CrateId, Hygiene, MacroId};
 use super::limit::RecursionLimit;
 use super::macro_names::{Local, MacroNames, ModId, ProcMacro, TextScope};
@@ -198,7 +199,7 @@ impl<'a> ParseEnv<'a> {
             return None;
         }
         let vis = Vis::default();
-        names.extern_crate(self.root, name, None, vis);
+        names.extern_crate(self.root, name, None, Decl::default());
         let decl = ExternCrateDecl {
             name: name.into(),
             alias: None,
@@ -209,6 +210,7 @@ impl<'a> ParseEnv<'a> {
             is_default: false,
             kind: ItemKind::ExternCrate(Box::new(decl)),
             span: Span::DUMMY,
+            within: ExpansionId::default(),
             blocks: ThinVec::new(),
         })
     }
@@ -220,6 +222,7 @@ impl<'a> ParseEnv<'a> {
             module: self.root,
             text: TextScope::default(),
             dirs: Rc::new(Dirs::of_file(&source.name, None)),
+            within: ExpansionId::default(),
             depth: 0,
             helpers: Rc::default(),
         };
@@ -260,6 +263,7 @@ impl<'a> ParseEnv<'a> {
 
 /// The items that an invocation stands for.
 pub(crate) struct Expansion {
+    id: ExpansionId,
     stream: u32,
     tokens: Vec<Token>,
     /// The place of the file that `include!` names.
@@ -274,28 +278,41 @@ pub(crate) struct Place {
     /// The `macro_rules!` names in scope.
     text: TextScope,
     dirs: Rc<Dirs>,
-    /// The number of macros whose expansions the token is in.
+    /// The expansion that the token is in, and the number of those around it.
+    within: ExpansionId,
     depth: usize,
     /// The attributes that belong to the derives of the item that an attribute macro made.
     helpers: Rc<[String]>,
 }
 
 impl Place {
-    /// The place of what a macro makes here.
-    fn inside_macro(&self) -> Self {
+    /// The place of the expansion `within` of an invocation here.
+    fn inside(&self, within: ExpansionId) -> Self {
         Self {
+            within,
             depth: self.depth + 1,
             helpers: Rc::default(),
             ..self.clone()
         }
+    }
+
+    /// How an item with the visibility `vis` is declared here.
+    fn decl(&self, vis: Vis) -> Decl {
+        let within = self.within;
+        Decl { vis, within }
+    }
+
+    /// Puts `def`, which is defined here, in scope.
+    fn define(&mut self, def: Rc<MacroDef>) {
+        self.text.define(def, self.module);
     }
 }
 
 pub(crate) struct Parser<'a> {
     pub(crate) env: &'a ParseEnv<'a>,
     pub(crate) place: Place,
-    /// The number of the token stream, if it was scanned.
-    pub(crate) stream: u32,
+    /// The number of the token stream.
+    stream: u32,
     cursor: Cursor<'a>,
     /// Whether the parse only looks for the end of a macro fragment.
     pub(crate) skip_macros: bool,
@@ -317,7 +334,7 @@ impl<'a> Parser<'a> {
         Self {
             env,
             place,
-            stream: 0,
+            stream: env.new_stream(),
             cursor: Cursor::of_parser(tokens, Span::DUMMY),
             skip_macros: false,
             gen_buf_name: None,
@@ -341,6 +358,20 @@ impl<'a> Parser<'a> {
             blocks: Rc::clone(&self.blocks),
             cursor: Cursor::of_parser(tokens, self.prev_span()),
             ..Parser::new(self.env, Cow::Borrowed(&[]), self.place.clone())
+        }
+    }
+
+    /// The number of the token stream and the current place in it.
+    fn position(&self) -> (u32, Mark) {
+        (self.stream, self.cursor.mark())
+    }
+
+    /// Another parser over the same tokens, at the place `mark`.
+    fn at_mark(&self, mark: Mark) -> Parser<'_> {
+        Parser {
+            stream: self.stream,
+            cursor: self.cursor.at(mark),
+            ..self.sub_parser_slice(&[])
         }
     }
 

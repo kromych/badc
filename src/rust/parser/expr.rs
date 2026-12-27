@@ -766,19 +766,25 @@ impl<'a> Parser<'a> {
                 continue;
             }
             if self.eat(&TokenKind::Dot) {
-                let (indexes, is_dot_last) = self.eat_field_indexes();
-                let is_index = !indexes.is_empty();
-                for (index, at) in indexes {
-                    let span = base.span.merge(at);
-                    base = Expr {
-                        kind: ExprKind::Field {
-                            base: Box::new(base),
-                            field: FieldName::Index(index),
-                        },
-                        span,
-                    };
+                let mut is_at_name = true;
+                while is_at_name {
+                    let (indexes, is_dot_last) = self.eat_field_indexes();
+                    if indexes.is_empty() {
+                        break;
+                    }
+                    for (index, at) in indexes {
+                        let span = base.span.merge(at);
+                        base = Expr {
+                            kind: ExprKind::Field {
+                                base: Box::new(base),
+                                field: FieldName::Index(index),
+                            },
+                            span,
+                        };
+                    }
+                    is_at_name = is_dot_last;
                 }
-                if is_index && !is_dot_last {
+                if !is_at_name {
                     continue;
                 }
                 let (name, fspan) = match &self.cur().kind {
@@ -963,6 +969,7 @@ impl<'a> Parser<'a> {
 
         // Contextual `try { ... }` and `try bikeshed <Ty> { ... }` blocks (`#![feature(try_blocks)]`).
         if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "try")
+            && self.cur().span.edition() >= Edition::E2018
             && (self.peek(1).kind == TokenKind::LBrace
                 || matches!(&self.peek(1).kind, TokenKind::Ident(b) if b == "bikeshed"))
         {

@@ -18,7 +18,7 @@ use crate::rust::call_kind::{Abi, CallKind};
 use crate::rust::cursor::{Cursor, Mark};
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hygiene::Hygiene;
-use crate::rust::macro_names::{MacroRef, TextScope};
+use crate::rust::macro_names::{MacroKind, MacroRef, TextScope};
 use crate::rust::macros;
 use crate::rust::names;
 use crate::rust::span::{Edition, Span};
@@ -151,7 +151,7 @@ impl<'a> Parser<'a> {
                 }
                 None => Rc::new(self.parse_macro_rules(&attrs)?),
             };
-            self.place.text.define(def);
+            self.place.define(def);
             return Ok(Vec::new());
         }
         if self.at_decl_macro() {
@@ -210,10 +210,11 @@ impl<'a> Parser<'a> {
         vis: Vis,
         start: Span,
     ) -> Result<Vec<Item>, RustError> {
-        let at = (self.stream, self.cursor.mark());
+        let at = self.position();
         let call = self.parse_item_macro_call()?;
         let scanned = self.env.expansions.borrow_mut().remove(&at);
         if let Some(items) = scanned {
+            self.check_name(&call.path, MacroKind::Bang, call.site)?;
             return self.parse_expanded_items(self.parser_of_items(items));
         }
         match self.find_macro(&call)? {
@@ -230,6 +231,7 @@ impl<'a> Parser<'a> {
                     is_default: false,
                     kind: ItemKind::GlobalAsm(asm),
                     span,
+                    within: self.place.within,
                     blocks: ThinVec::new(),
                 }])
             }
@@ -386,7 +388,8 @@ impl<'a> Parser<'a> {
         let edition = start.edition();
         let span = start.merge(end);
         let mut def = macros::parse_macro_rules_body(name, &body, span, edition)?;
-        def.krate = self.env.crate_id();
+        (def.krate, def.within) = (self.env.crate_id(), self.place.within);
+        def.is_exported = has_attr(attrs, "macro_export");
         let is_local_inner = |a: &Attr| {
             a.path.last().is_some_and(|p| p == "macro_export")
                 && a.args.words().any(|w| w == "local_inner_macros")
@@ -419,7 +422,7 @@ impl<'a> Parser<'a> {
         } else {
             macros::parse_macro_rules_body(name, &pattern, start.merge(end), edition)?
         };
-        def.krate = self.env.crate_id();
+        (def.krate, def.within) = (self.env.crate_id(), self.place.within);
         let is_transparency = |a: &&Attr| a.path == ["rustc_macro_transparency"];
         let transparency = attrs.iter().find(is_transparency);
         def.hygiene = match transparency.and_then(|a| a.args.text()) {
@@ -499,6 +502,7 @@ impl<'a> Parser<'a> {
             is_default,
             kind,
             span,
+            within: self.place.within,
             blocks: blocks.into(),
         }))
     }
@@ -617,6 +621,7 @@ impl<'a> Parser<'a> {
             self.advance();
             let tree = self.parse_use_tree()?;
             let end = self.expect(&TokenKind::Semi)?;
+            self.check_imports(&tree)?;
             return Ok((ItemKind::Use(Box::new(tree)), start.merge(end)));
         }
         // `extern ["C"] { ... }` block (including Edition 2024 `unsafe extern "C" { ... }`).
@@ -1340,6 +1345,7 @@ impl<'a> Parser<'a> {
             is_default: false,
             kind,
             span,
+            within: self.place.within,
             blocks: ThinVec::new(),
         };
         items.push((is_qualified, item));
@@ -1565,11 +1571,12 @@ impl<'a> Parser<'a> {
     /// Returns the place of its declaration.
     pub(super) fn enter_module(&mut self, name: &str, path: Option<&str>) -> Place {
         let module = self.env.names.borrow_mut().child(self.place.module, name);
-        let inner = Place {
+        let mut inner = Place {
             module,
             dirs: Rc::new(self.place.dirs.inline(name, path)),
             ..self.place.clone()
         };
+        inner.text.enter_module();
         core::mem::replace(&mut self.place, inner)
     }
 
@@ -1617,6 +1624,8 @@ impl<'a> Parser<'a> {
         if has_attr(&attrs, "macro_use") || has_attr(&contents.attrs, "macro_use") {
             self.place.text = after;
         }
+        let (mut attrs, mut inner) = (attrs, contents.attrs);
+        attrs.append(&mut inner);
         let items = contents.items;
         Ok(vec![Item {
             attrs,
@@ -1624,6 +1633,7 @@ impl<'a> Parser<'a> {
             is_default: false,
             kind: ItemKind::Mod(Box::new(ModDecl { name, items })),
             span,
+            within: self.place.within,
             blocks: ThinVec::new(),
         }])
     }
@@ -1640,6 +1650,7 @@ impl<'a> Parser<'a> {
             module,
             ..self.place.clone()
         };
+        place.text.enter_module();
         let mut files = self.env.files.borrow_mut();
         let scanned = files.get_mut(&module).and_then(|files| files.pop_front());
         drop(files);
@@ -1656,6 +1667,21 @@ impl<'a> Parser<'a> {
         sub.stream = file.stream;
         let contents = sub.parse_file()?;
         Ok((contents, sub.place.text))
+    }
+
+    /// Imports cannot refer to generic parameters (Reference, `items.use.path.disallowed`).
+    fn check_imports(&self, tree: &UseTree) -> Result<(), RustError> {
+        if !self.env.names.borrow().is_block(self.place.module) {
+            return Ok(());
+        }
+        for (path, _) in tree.imports() {
+            let first = path.names().first();
+            if first.is_some_and(|name| self.place.text.has_param(name)) {
+                let message = "imports cannot refer to type parameters";
+                return Err(RustError::new(Phase::Parse, path.place(0), message));
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn parse_use_tree(&mut self) -> Result<UseTree, RustError> {

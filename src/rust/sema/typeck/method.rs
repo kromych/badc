@@ -337,14 +337,17 @@ impl Checker<'_> {
         if !self.sema.tys.has(recv, HAS_VAR) {
             return;
         }
-        let last = self.probe(|s| {
+        // The variables that the steps make are not such ones.
+        let diverging = self.probe(|s| {
             let (mut steps, mut last) = (Derefs::new(recv), recv);
             while let Some((_, ty)) = steps.next(s) {
                 last = ty;
             }
-            s.shallow(last)
+            let last = s.shallow(last);
+            let kind = s.infer.var_kind(&s.sema.tys, last);
+            (kind == Some(VarKind::Diverging)).then_some(last)
         });
-        if self.infer.var_kind(&self.sema.tys, last) == Some(VarKind::Diverging) {
+        if let Some(last) = diverging {
             let never = self.sema.tys.never;
             self.unify(last, never);
         }

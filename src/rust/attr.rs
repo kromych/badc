@@ -6,6 +6,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use super::ast::SpannedName;
 use super::cursor::Cursor;
 use super::span::Span;
 use super::token::{Delim, FragGroup, Kw, Token, TokenKind};
@@ -104,6 +105,15 @@ impl AttrArgs {
         self.metas().filter_map(Meta::into_word)
     }
 
+    /// The items that are names, with their places.
+    pub fn names(&self) -> impl Iterator<Item = SpannedName> {
+        self.metas().filter_map(|meta| {
+            let span = meta.span;
+            let text = meta.into_word()?;
+            Some(SpannedName { text, span })
+        })
+    }
+
     /// The items that are numbers.
     pub fn numbers(&self) -> impl Iterator<Item = u128> {
         let items = self.items().unwrap_or_default().into_iter();
@@ -200,16 +210,19 @@ pub fn literal(token: &Token) -> Option<MetaValue> {
     })
 }
 
-/// The value after `=`, which ends before the next comma or `=>`.
+/// The value after `=`, which ends before the next comma or `=>`, or with the fragment around it.
 fn value(cursor: &mut Cursor<'_>) -> Result<MetaValue, Span> {
-    let mut found = None;
+    let (mut found, mut open) = (None, 0u32);
     let is_end = |t: &Token| matches!(t.kind, TokenKind::Comma | TokenKind::FatArrow);
     while !cursor.is_at_end() && !is_end(cursor.cur()) {
-        let is_border = matches!(
-            cursor.cur().kind,
-            TokenKind::FragOpen(_) | TokenKind::FragClose(_)
-        );
-        if is_border {
+        let inside = match cursor.cur().kind {
+            TokenKind::FragOpen(_) => Some(open + 1),
+            TokenKind::FragClose(_) if open == 0 => break,
+            TokenKind::FragClose(_) => Some(open - 1),
+            _ => None,
+        };
+        if let Some(inside) = inside {
+            open = inside;
             cursor.skip(1);
             continue;
         }

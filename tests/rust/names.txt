@@ -296,3 +296,39 @@ fn main() {
 -- prints
 12 3
 3 5 6
+== a name that later editions reserve, edition 2015
+#![allow(non_camel_case_types)]
+struct try { try: u32 }
+fn dyn(async: u32) -> u32 { async + 1 }
+fn main() {
+    let try = 2;
+    let try: try = try { try };
+    let await = dyn(try.try);
+    println!("{} {}", try.try, await);
+}
+-- prints
+2 3
+== macros that a module provides under another name
+mod a {
+    pub mod b {
+        pub mod c {
+            macro_rules! first { () => { "first" } }
+            pub(crate) use first;
+        }
+        macro_rules! second { () => { "second" } }
+        pub(crate) use second;
+    }
+}
+use a::b as z;
+use z::*;
+use z::c::*;
+macro_rules! declare {
+    ($name:ident) => { mod $name { macro_rules! value { () => { 5 } } pub(crate) use value; } }
+}
+fn main() {
+    declare!(x);
+    declare!(y);
+    println!("{} {} {}", first!(), second!(), x::value!() + y::value!());
+}
+-- prints
+first second 10

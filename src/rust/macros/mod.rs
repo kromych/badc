@@ -14,6 +14,7 @@ use core::cell::RefCell;
 
 use super::cursor::Mark;
 use super::diag::{Phase, RustError};
+use super::expansions::ExpansionId;
 use super::hygiene::{Context, Contexts, CrateId, Hygiene, MacroId};
 use super::lexer;
 use super::span::{Edition, Source, Span};
@@ -224,6 +225,10 @@ pub struct MacroDef {
     pub hygiene: Hygiene,
     pub rules: Rc<Vec<MacroRule>>,
     pub span: Span,
+    /// The expansion that has the definition.
+    pub within: ExpansionId,
+    /// Whether it has the attribute `macro_export`.
+    pub is_exported: bool,
 }
 
 impl MacroDef {
@@ -427,6 +432,8 @@ pub fn parse_macro_rules_body(
         hygiene: Hygiene::Mixed,
         rules: Rc::new(rules),
         span,
+        within: ExpansionId::default(),
+        is_exported: false,
     })
 }
 
@@ -472,6 +479,8 @@ pub fn parse_decl_macro_single_arm(
             template,
         }]),
         span,
+        within: ExpansionId::default(),
+        is_exported: false,
     })
 }
 

@@ -326,6 +326,19 @@ impl<'a> Cursor<'a> {
         self.between(start, Mark { index, taken: 0 })
     }
 
+    /// Another cursor over the same tokens, at the place `mark`.
+    pub fn at(&self, mark: Mark) -> Cursor<'_> {
+        let mut other = Cursor {
+            tokens: Cow::Borrowed(&self.tokens),
+            mark,
+            rest: None,
+            end: self.end.clone(),
+            hides: self.hides,
+        };
+        other.reset(mark);
+        other
+    }
+
     pub fn all(&self) -> &[Token] {
         &self.tokens
     }

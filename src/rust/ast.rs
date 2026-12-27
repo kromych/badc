@@ -9,7 +9,9 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 pub use super::attr::*;
 use super::call_kind::CallKind;
+use super::expansions::ExpansionId;
 use super::limit::RecursionLimit;
+use super::names;
 use super::span::{Edition, Span};
 use super::token::{FloatSuffix, IntSuffix};
 
@@ -354,6 +356,13 @@ impl Default for Vis {
     }
 }
 
+/// From where a declaration can be used, and the expansion that it is in.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Decl {
+    pub vis: Vis,
+    pub within: ExpansionId,
+}
+
 #[derive(Debug, Clone)]
 pub struct Item {
     pub attrs: Vec<Attr>,
@@ -362,11 +371,18 @@ pub struct Item {
     pub is_default: bool,
     pub kind: ItemKind,
     pub span: Span,
+    /// The expansion that has the item.
+    pub within: ExpansionId,
     /// The items that blocks in this one declare.
     pub blocks: ThinVec<BlockItems>,
 }
 
 impl Item {
+    pub fn decl(&self) -> Decl {
+        let (vis, within) = (self.vis, self.within);
+        Decl { vis, within }
+    }
+
     /// An item without attributes, visible in its module.
     pub fn new(kind: ItemKind, span: Span) -> Self {
         Self {
@@ -375,6 +391,7 @@ impl Item {
             is_default: false,
             kind,
             span,
+            within: ExpansionId::default(),
             blocks: ThinVec::new(),
         }
     }
@@ -430,6 +447,13 @@ pub struct TypeAliasDecl {
 pub struct ExternCrateDecl {
     pub name: String,
     pub alias: Option<String>,
+}
+
+impl ExternCrateDecl {
+    /// The name that it declares, or `_`.
+    pub fn binds(&self) -> &str {
+        self.alias.as_ref().unwrap_or(&self.name)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -526,6 +550,8 @@ pub enum Binds {
     Unnamed,
     /// `use path::*;`
     Glob,
+    /// `use path::{};`
+    Nothing,
 }
 
 impl UseTree {
@@ -541,6 +567,12 @@ impl UseTree {
             UseTree::Path { prefix, rest } => {
                 path.push(prefix.clone());
                 rest.collect(path, found);
+            }
+            UseTree::Group(list) if list.is_empty() => {
+                let is_root = |n: &String| names::is_path_root(n);
+                if !path.names.iter().all(is_root) {
+                    found.push((path, Binds::Nothing));
+                }
             }
             UseTree::Group(list) => {
                 path.outer = path.names.len();
@@ -864,6 +896,13 @@ pub enum GenericParam {
 }
 
 impl GenericParam {
+    pub fn name(&self) -> &str {
+        match self {
+            GenericParam::Type(p) => &p.name,
+            GenericParam::Const(p) => &p.name,
+        }
+    }
+
     pub fn has_default(&self) -> bool {
         match self {
             GenericParam::Type(p) => p.default.is_some(),
@@ -1212,6 +1251,15 @@ impl TypeExpr {
             TypeExprKind::Impl(list) | TypeExprKind::Dyn(list) => list.iter().any(|b| b.any(f)),
             TypeExprKind::Never | TypeExprKind::Infer => false,
         }
+    }
+
+    /// Whether an object type in it has an `impl Trait` type inside.
+    pub fn has_impl_in_object(&self) -> bool {
+        let is_impl = |p: TypePart<'_>| matches!(p, TypePart::Type(t) if matches!(t.kind, TypeExprKind::Impl(_)));
+        self.any(&mut |p| match p {
+            TypePart::Type(t) if matches!(t.kind, TypeExprKind::Dyn(_)) => t.any(&mut { is_impl }),
+            _ => false,
+        })
     }
 
     /// Calls `f` for each `impl Trait` type that a parameter with this type can have, from the

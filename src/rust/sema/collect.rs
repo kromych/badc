@@ -13,6 +13,7 @@ use super::typeck::defs::Def;
 use super::{ExternFnSig, ImplOf, ModuleScope, PendingGlobalAsm, PendingImpl, Sema};
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
+use crate::rust::expansions::ExpansionId;
 use crate::rust::hir::*;
 use crate::rust::span::{Edition, Origin, Span};
 use crate::rust::types::*;
@@ -37,6 +38,7 @@ impl Sema {
                 crate_root: outer.crate_root,
                 parent: Some(mod_id),
                 is_transparent_scope: true,
+                has_no_prelude: outer.has_no_prelude,
                 impl_of: impl_of.clone(),
                 ..Default::default()
             });
@@ -56,18 +58,18 @@ impl Sema {
 
     pub(super) fn collect_module_items(&mut self, mod_id: usize, items: Vec<Item>) {
         for item in items {
+            let by = item.decl();
             self.collect_blocks(mod_id, &ImplOf::Nothing, item.blocks);
             match item.kind {
                 ItemKind::ForeignType(decl) => {
-                    self.declare_foreign_type((mod_id, item.span), *decl, item.attrs, item.vis);
+                    self.declare_foreign_type((mod_id, item.span), *decl, item.attrs, by);
                 }
                 ItemKind::Adt(decl) => {
-                    self.declare_adt(mod_id, *decl, item.attrs, item.vis, item.span);
+                    self.declare_adt((mod_id, item.span), *decl, item.attrs, by);
                 }
                 ItemKind::TypeAlias(alias) => {
                     let gid = GenericTypeId(self.generic_types.len() as u32);
-                    let reach = self.reach_of(mod_id, item.vis);
-                    self.declare_name(mod_id, &alias.name, TypeName::Alias(gid), reach);
+                    self.declare_name(mod_id, &alias.name, TypeName::Alias(gid), by);
                     self.generic_types.push(Rc::new(GenericTypeTemplate {
                         mod_id,
                         span: item.span,
@@ -84,8 +86,7 @@ impl Sema {
                     let name = c.name.clone();
                     let id = self.constants.declare(mod_id, *c);
                     if name != "_" {
-                        let reach = self.reach_of(mod_id, item.vis);
-                        self.declare_name(mod_id, &name, ValueName::Const(id), reach);
+                        self.declare_name(mod_id, &name, ValueName::Const(id), by);
                     }
                 }
                 ItemKind::Static(s) => {
@@ -112,8 +113,7 @@ impl Sema {
                         def,
                         span: s.span,
                     });
-                    let reach = self.reach_of(mod_id, item.vis);
-                    self.declare_name(mod_id, &s.name, ValueName::Static(gid), reach);
+                    self.declare_name(mod_id, &s.name, ValueName::Static(gid), by);
                     self.constants.declare_static(gid, mod_id, *s);
                     if has_attr(&item.attrs, "global_allocator") {
                         self.global_allocator_static = Some(gid);
@@ -123,9 +123,8 @@ impl Sema {
                     let gid = GenericFnId(self.generic_fns.len() as u32);
                     let role = self.role_of(mod_id, &f, &item.attrs);
                     self.roles.extend(role.map(|role| (gid, role)));
-                    let reach = self.reach_of(mod_id, item.vis);
                     let to = ValueName::Fn(Def::Free(gid));
-                    self.declare_name(mod_id, &f.name, to, reach);
+                    self.declare_name(mod_id, &f.name, to, by);
                     self.generic_fns.push(GenericFnTemplate {
                         mod_id,
                         name: f.name.clone(),
@@ -141,6 +140,7 @@ impl Sema {
                         }
                     }
                     for eitem in eb.items {
+                        let by = eitem.decl();
                         for pair in extract_link_attrs(&eitem.attrs) {
                             if !self.native_links.contains(&pair) {
                                 self.native_links.push(pair);
@@ -168,9 +168,8 @@ impl Sema {
                                     link_kind,
                                     is_system: self.sources.origin(ef.span) == Origin::Library,
                                 });
-                                let reach = self.reach_of(mod_id, eitem.vis);
                                 let to = ValueName::Fn(Def::Extern(eid));
-                                self.declare_name(mod_id, &ef.name, to, reach);
+                                self.declare_name(mod_id, &ef.name, to, by);
                                 self.extern_decls.push((mod_id, Rc::new(*ef)));
                             }
                             ItemKind::Static(es) => {
@@ -186,14 +185,13 @@ impl Sema {
                                     def: HirGlobalDef::Extern(link_name),
                                     span: es.span,
                                 });
-                                let reach = self.reach_of(mod_id, eitem.vis);
                                 let to = ValueName::Static(gid);
-                                self.declare_name(mod_id, &es.name, to, reach);
+                                self.declare_name(mod_id, &es.name, to, by);
                                 self.constants.declare_static(gid, mod_id, *es);
                             }
                             ItemKind::ForeignType(decl) => {
                                 let at = (mod_id, eitem.span);
-                                self.declare_foreign_type(at, *decl, eitem.attrs, eitem.vis);
+                                self.declare_foreign_type(at, *decl, eitem.attrs, by);
                             }
                             _ => {}
                         }
@@ -201,14 +199,21 @@ impl Sema {
                 }
                 ItemKind::Trait(tr) => {
                     let id = TraitId(self.traits.len() as u32);
-                    let reach = self.reach_of(mod_id, item.vis);
-                    self.declare_name(mod_id, &tr.name, TypeName::Trait(id), reach);
+                    self.declare_name(mod_id, &tr.name, TypeName::Trait(id), by);
                     let decl = Rc::from(tr);
                     self.traits.push(TraitTemplate { mod_id, decl });
                 }
                 ItemKind::ExternCrate(ec) => {
                     let ExternCrateDecl { name, alias } = &*ec;
-                    let bind = alias.clone().unwrap_or_else(|| name.clone());
+                    let bind = String::from(ec.binds());
+                    let is_root = mod_id == self.modules[mod_id].crate_root;
+                    let is_made = item.within != ExpansionId::default();
+                    if is_root && is_made && alias.is_some() && self.knows_crate(&bind, mod_id) {
+                        let message = "macro-expanded `extern crate` items cannot shadow names \
+                                       passed with `--extern`";
+                        self.errors
+                            .push(RustError::new(Phase::Sema, item.span, message));
+                    }
                     let std = ["core", "alloc", "std"].contains(&name.as_str());
                     let found = match name.as_str() {
                         "self" => Some(self.modules[mod_id].crate_root),
@@ -217,15 +222,11 @@ impl Sema {
                     let Some(em) = found.or(self.core_mod_id.filter(|_| std)) else {
                         continue;
                     };
-                    // The library has its own names in every crate.
-                    if (found.is_some() || alias.is_some())
-                        && mod_id == self.modules[mod_id].crate_root
-                    {
+                    if is_root {
                         let names = self.extern_names.entry(mod_id).or_default();
                         names.roots.insert(bind.clone(), em);
                     }
-                    let reach = self.reach_of(mod_id, item.vis);
-                    self.declare_name(mod_id, &bind, TypeName::Module(em), reach);
+                    self.declare_name(mod_id, &bind, TypeName::Module(em), by);
                 }
                 ItemKind::Impl(mut imp) => {
                     let impl_of = match &imp.trait_path {
@@ -247,19 +248,21 @@ impl Sema {
                         format!("{}::{name}", self.modules[mod_id].path_prefix)
                     };
                     let sub_id = self.modules.len();
-                    let crate_root = self.modules[mod_id].crate_root;
+                    let outer = &self.modules[mod_id];
+                    let (crate_root, has_no_prelude) = (outer.crate_root, outer.has_no_prelude);
                     self.modules.push(ModuleScope {
                         path_prefix: prefix,
                         crate_root,
                         parent: Some(mod_id),
+                        has_no_prelude: has_no_prelude
+                            || has_attr(&item.attrs, "no_implicit_prelude"),
                         ..Default::default()
                     });
-                    let reach = self.reach_of(mod_id, item.vis);
-                    self.declare_name(mod_id, &name, TypeName::Module(sub_id), reach);
+                    self.declare_name(mod_id, &name, TypeName::Module(sub_id), by);
                     self.collect_module_items(sub_id, items);
                 }
                 ItemKind::Use(tree) => {
-                    self.declare_imports(mod_id, &tree, item.vis);
+                    self.declare_imports(mod_id, &tree, by);
                 }
                 ItemKind::GlobalAsm(asm) => {
                     self.pending_global_asms.push(PendingGlobalAsm {

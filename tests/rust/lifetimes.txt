@@ -2700,34 +2700,20 @@ mod p33 { fn m() { let mut x = None; let y = x; let mut w = (&mut x, y); let a =
 mod p34 { fn m() { let mut x = None; let mut w = &mut x; w = &mut None::<fn(&())>; } }
 mod p35 { fn m() { let mut x = None; let y = x; let mut w = &mut x; w = &mut None::<fn(&())>; let z: Option<fn(&'static ())> = y; } }
 mod p36 { fn mk() -> impl Tr<{ #[macro_export] macro_rules! cm { () => {{ 3 }} } il!() }> { Ex::<{ cm!() }> } trait Tr<const N: usize> {} struct Ex<const N: usize>; impl<const N: usize> Tr<N> for Ex<N> {} fn fr(_: impl Tr<{ #[macro_export] macro_rules! il { () => {{ 3 }} } il!() }>) {} fn m() { fr(mk()); } }
+mod p37 { fn f(x: [u8; { #[macro_export] macro_rules! il { () => {{ 3 }} } il!() }]) {} fn m() { il!(); } }
+mod p38 { fn g() { il!(); } fn f() { #[macro_export] macro_rules! il { () => {{ 3 }} } } }
+mod p39 { fn g() { il!(); } const C: u8 = { #[macro_export] macro_rules! il { () => {{ 3 }} } 1 }; }
+mod p40 { fn g() { il!(); } struct S { x: [u8; { #[macro_export] macro_rules! il { () => {{ 3 }} } 1 }] } }
+mod p41 { fn g() { crate::il!(); } mod m { fn f(x: [u8; { #[macro_export] macro_rules! il { () => {{ 3 }} } 1 }]) {} } }
 fn main() {}
 -- errors
 37:82 cannot find macro `il` in this scope
+38:42 the name `il` is defined multiple times
+39:54 the name `il` is defined multiple times
+40:61 the name `il` is defined multiple times
+41:66 the name `il` is defined multiple times
+42:75 the name `il` is defined multiple times
 == bounds of opaque types and casts of objects, part 2
-#![allow(warnings)]
-mod p1 { fn f(x: [u8; { #[macro_export] macro_rules! il { () => {{ 3 }} } il!() }]) {} fn m() { il!(); } }
-fn main() {}
--- errors
-2:97 cannot find macro `il` in this scope
-== bounds of opaque types and casts of objects, part 3
-#![allow(warnings)]
-mod p1 { fn g() { il!(); } fn f() { #[macro_export] macro_rules! il { () => {{ 3 }} } } }
-fn main() {}
--- errors
-2:19 cannot find macro `il` in this scope
-== bounds of opaque types and casts of objects, part 4
-#![allow(warnings)]
-mod p1 { fn g() { il!(); } const C: u8 = { #[macro_export] macro_rules! il { () => {{ 3 }} } 1 }; }
-fn main() {}
--- errors
-2:19 cannot find macro `il` in this scope
-== bounds of opaque types and casts of objects, part 5
-#![allow(warnings)]
-mod p1 { fn g() { il!(); } struct S { x: [u8; { #[macro_export] macro_rules! il { () => {{ 3 }} } 1 }] } }
-fn main() {}
--- errors
-2:19 cannot find macro `il` in this scope
-== bounds of opaque types and casts of objects, part 6
 #![allow(warnings)]
 mod p1 { trait T<X> {} struct V; impl<X> T<X> for V {} fn f<'a, B>(x: impl T<&'a B>) { } }
 mod p2 { trait T<X> {} struct V; impl<X> T<X> for V {} fn f<'a, B, C: T<&'a B>>(x: C) { } }
@@ -2756,25 +2742,24 @@ mod p24 { trait U { fn f<'a, B>(b: B) -> impl Sized; } struct V; impl U for V { 
 mod p25 { use std::fmt::Display; trait T<X> {} struct V; impl<X> T<X> for V {} fn f<'a, B: Display>(b: B) -> (impl T<&'a B>, Box<dyn Display + 'a>) { (V, Box::new(b)) } fn m() { let r = { let s = String::from("x"); f::<'static, _>(&*s).1 }; println!("{r}"); } }
 mod p26 { use std::fmt::Display; fn f<'a, B: Display>(b: B) -> (Option<&'a B>, Box<dyn Display + 'a>) { (None, Box::new(b)) } fn m() { let r = { let s = String::from("x"); f::<'static, _>(&*s).1 }; println!("{r}"); } }
 mod p27 { trait C<'a> { type Ty; } impl<'a, T: 'a> C<'a> for Box<T> { type Ty = &'a T; } struct WC<T>(T); impl<'a, 'x: 'a, T> C<'a> for WC<T> where T: C<'a, Ty = &'a &'x ()> { type Ty = &'x &'x (); } fn f<'c1, 'c2>(x: <WC<Box<&'c1 ()>> as C<'c2>>::Ty) -> &'c1 () { *x } }
-mod p28 { fn g() { crate::il!(); } mod m { fn f(x: [u8; { #[macro_export] macro_rules! il { () => {{ 3 }} } 1 }]) {} } }
-mod p29 { struct W<T: 'static>(T); fn f<'a>(x: &'a u8) { let c = move || { W(x) }; } }
-mod p30 { struct W<T: 'static>(T); fn f<'a>(x: &'a u8) { let c = move || { W(x) }; c(); } }
-mod p31 { struct W<T: 'static>(T); fn call<R>(f: impl FnOnce() -> R) -> R { f() } fn f<'a>(x: &'a u8) { call(move || { W(x) }); } }
-mod p32 { struct W<T: 'static>(T); fn f<'a>(x: &'a u8) { let c: Box<dyn FnOnce() -> _ + 'a> = Box::new(move || { W(x) }); let r = c(); } }
-mod p33 { struct W<T: 'static>(T); fn f<'a>(x: &'a u8) { let c = move || { W(x); }; c(); } }
-mod p34 { struct W<T: 'static>(T); fn f<'a>(x: &'a u8) { Some(1).map(move |_| W(x)); } }
-mod p35 { struct W<T: 'static>(T); fn f<'a>(x: &'a u8) -> impl FnOnce() + 'a { move || { W(x); } } }
-mod p36 { struct W<T: 'static>(T); fn f<'a>(x: &'a u8) -> impl FnOnce() -> W<&'a u8> + 'a { move || { W(x) } } }
-mod p37 { struct W<T: 'static>(T); fn f<'a>(x: &'a u8) { std::thread::scope(|s| { s.spawn(move || W(x)); }); } }
-mod p38 { struct W<T: 'static>(T); fn f<'a>(x: &'a u8) { let c = async move { W(x) }; } }
-mod p39 { struct W<T: 'static>(T); fn f<'a>(x: &'a u8) { let c = |y: &'a u8| { W(y) }; } }
-mod p40 { struct W<T: 'static>(T); fn f() { let c = |y| { W(y) }; } }
-mod p41 { struct W<T: 'static>(T); fn f<'a>(x: &'a u8) { let c = |y| { W(y) }; c(x); } }
-mod p42 { struct F<'a, 'b: 'a>(std::marker::PhantomData<(&'a (), &'b ())>); impl<'a, 'b> F<'a, 'b> { fn n(_: &'a u8, _: &'b u8) {} } fn f<'a, 'b>(x: &'a u8, y: &'b u8) { let c = move || F::<'a, 'b>(std::marker::PhantomData); } }
-mod p43 { fn st<T: 'static>(t: T) -> T { t } fn f<'a>(x: &'a u8) { let c = move || st(x); } }
-mod p44 { fn st<T: 'static>(t: T) -> Option<T> { Some(t) } fn f<'a>(x: &'a u8) { let c = move || { st(x).unwrap() }; c(); } }
-mod p45 { use std::any::Any; struct W<T: 'static>(T); fn f<'a>(x: &'a u8) -> Box<dyn Any> { let mut o: Option<Box<dyn Any>> = None; { let mut c = || { o = Some(Box::new(x)); W(x) }; } o.unwrap() } }
-mod p46 { use std::any::Any; struct W<T: 'static>(T); fn f<'a>(x: &'a u8, o: &mut Option<Box<dyn Any>>) { let mut c = move || { *o = Some(Box::new(x)); W(x) }; std::mem::forget(c); } }
+mod p28 { struct W<T: 'static>(T); fn f<'a>(x: &'a u8) { let c = move || { W(x) }; } }
+mod p29 { struct W<T: 'static>(T); fn f<'a>(x: &'a u8) { let c = move || { W(x) }; c(); } }
+mod p30 { struct W<T: 'static>(T); fn call<R>(f: impl FnOnce() -> R) -> R { f() } fn f<'a>(x: &'a u8) { call(move || { W(x) }); } }
+mod p31 { struct W<T: 'static>(T); fn f<'a>(x: &'a u8) { let c: Box<dyn FnOnce() -> _ + 'a> = Box::new(move || { W(x) }); let r = c(); } }
+mod p32 { struct W<T: 'static>(T); fn f<'a>(x: &'a u8) { let c = move || { W(x); }; c(); } }
+mod p33 { struct W<T: 'static>(T); fn f<'a>(x: &'a u8) { Some(1).map(move |_| W(x)); } }
+mod p34 { struct W<T: 'static>(T); fn f<'a>(x: &'a u8) -> impl FnOnce() + 'a { move || { W(x); } } }
+mod p35 { struct W<T: 'static>(T); fn f<'a>(x: &'a u8) -> impl FnOnce() -> W<&'a u8> + 'a { move || { W(x) } } }
+mod p36 { struct W<T: 'static>(T); fn f<'a>(x: &'a u8) { std::thread::scope(|s| { s.spawn(move || W(x)); }); } }
+mod p37 { struct W<T: 'static>(T); fn f<'a>(x: &'a u8) { let c = async move { W(x) }; } }
+mod p38 { struct W<T: 'static>(T); fn f<'a>(x: &'a u8) { let c = |y: &'a u8| { W(y) }; } }
+mod p39 { struct W<T: 'static>(T); fn f() { let c = |y| { W(y) }; } }
+mod p40 { struct W<T: 'static>(T); fn f<'a>(x: &'a u8) { let c = |y| { W(y) }; c(x); } }
+mod p41 { struct F<'a, 'b: 'a>(std::marker::PhantomData<(&'a (), &'b ())>); impl<'a, 'b> F<'a, 'b> { fn n(_: &'a u8, _: &'b u8) {} } fn f<'a, 'b>(x: &'a u8, y: &'b u8) { let c = move || F::<'a, 'b>(std::marker::PhantomData); } }
+mod p42 { fn st<T: 'static>(t: T) -> T { t } fn f<'a>(x: &'a u8) { let c = move || st(x); } }
+mod p43 { fn st<T: 'static>(t: T) -> Option<T> { Some(t) } fn f<'a>(x: &'a u8) { let c = move || { st(x).unwrap() }; c(); } }
+mod p44 { use std::any::Any; struct W<T: 'static>(T); fn f<'a>(x: &'a u8) -> Box<dyn Any> { let mut o: Option<Box<dyn Any>> = None; { let mut c = || { o = Some(Box::new(x)); W(x) }; } o.unwrap() } }
+mod p45 { use std::any::Any; struct W<T: 'static>(T); fn f<'a>(x: &'a u8, o: &mut Option<Box<dyn Any>>) { let mut c = move || { *o = Some(Box::new(x)); W(x) }; std::mem::forget(c); } }
 fn main() {}
 -- errors
 2:76 the parameter type `B` may not live long enough
@@ -2804,6 +2789,7 @@ fn main() {}
 26:* *
 27:191 `s` does not live long enough
 28:219 *
+29:* lifetime may not live long enough
 30:* lifetime may not live long enough
 31:* lifetime may not live long enough
 32:* lifetime may not live long enough
@@ -2814,14 +2800,13 @@ fn main() {}
 37:* lifetime may not live long enough
 38:* lifetime may not live long enough
 39:* lifetime may not live long enough
-40:* lifetime may not live long enough
-41:* type annotations needed
-42:* *
-43:187 lifetime may not live long enough
-44:84 *
-45:100 *
+40:* type annotations needed
+41:* *
+42:187 lifetime may not live long enough
+43:84 *
+44:100 *
+45:* lifetime may not live long enough
 46:* lifetime may not live long enough
-47:* lifetime may not live long enough
 == inference with constants and clauses that cannot hold
 #![allow(warnings)]
 mod p1 { trait Foo { fn foo(&self) {} } impl Foo for [i32; 4] {} impl Foo for [i64; 8] {} fn d<T, const N: usize>() -> [T; N] where [T; N]: Default { Default::default() } fn m() { let a = d(); let _: [_; 4] = a; Foo::foo(&a); } }

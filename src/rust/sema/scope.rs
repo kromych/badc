@@ -9,6 +9,7 @@ use super::constant::ConstId;
 use super::typeck::defs::{Def, Scope};
 use super::typeck::ty::{AdtId, Symbol};
 use super::*;
+use crate::rust::expansions::ExpansionId;
 use crate::rust::names;
 
 /// What a name means in the type namespace.
@@ -46,6 +47,8 @@ pub(crate) struct Binding<T> {
     reach: Reach,
     /// The import that made it.
     import: Option<u32>,
+    /// The expansion that has the declaration or the import.
+    within: ExpansionId,
 }
 
 /// What a name means in a module.
@@ -220,6 +223,8 @@ enum ImportKind {
     Unnamed,
     /// `use path::*`
     Glob,
+    /// `use path::{}`
+    Nothing,
 }
 
 #[derive(Debug)]
@@ -228,6 +233,7 @@ pub(super) struct Import {
     path: UsePath,
     kind: ImportKind,
     reach: Reach,
+    within: ExpansionId,
     /// The modules that the last attempt looked at, with their versions.
     seen: Seen,
 }
@@ -291,7 +297,13 @@ impl Sema {
         known.or_else(any).copied()
     }
 
-    /// The crate `name` as the crate of the module `from` knows it.
+    /// Whether a path in the module `from` can begin with the crate `name`.
+    pub(super) fn knows_crate(&self, name: &str, from: usize) -> bool {
+        self.crate_named(name, from).is_some()
+    }
+
+    /// The crate `name` as the crate of the module `from` knows it (Reference,
+    /// `names.preludes.extern`).
     fn crate_named(&self, name: &str, from: usize) -> Option<usize> {
         let root = self.modules[from].crate_root;
         let own = self.extern_names.get(&root);
@@ -301,8 +313,9 @@ impl Sema {
         let found = self.resolve_extern_crate(from, name);
         match name {
             "core" => self.core_mod_id,
-            "std" if !self.has_extern_std || found.is_none() => self.core_mod_id,
-            "alloc" if !self.has_extern_alloc || found.is_none() => self.core_mod_id,
+            "std" if !self.has_extern_std || found.is_none() => {
+                self.core_mod_id.filter(|_| !self.crate_of(from).is_no_std)
+            }
             _ => found,
         }
     }
@@ -349,13 +362,18 @@ impl Sema {
         }
     }
 
+    /// Whether all of `inner` is in `outer`.
+    fn is_within(&self, inner: Reach, outer: Reach) -> bool {
+        match (inner, outer) {
+            (_, Reach::Everywhere) => true,
+            (Reach::Everywhere, Reach::Module(_)) => false,
+            (Reach::Module(m), Reach::Module(n)) => self.is_inside(m, n),
+        }
+    }
+
     /// The narrower of the two, one of which contains the other.
     fn narrower(&self, a: Reach, b: Reach) -> Reach {
-        match (a, b) {
-            (Reach::Everywhere, r) | (r, Reach::Everywhere) => r,
-            (Reach::Module(m), Reach::Module(n)) if self.is_inside(m, n) => a,
-            _ => b,
-        }
+        if self.is_within(a, b) { a } else { b }
     }
 
     /// From where an item of the module `m` with the visibility `vis` can be used.
@@ -370,10 +388,25 @@ impl Sema {
         }
     }
 
-    pub(super) fn declare_name<T: Space>(&mut self, m: usize, name: &str, to: T, reach: Reach) {
+    /// Declares `name` in the module `m`.
+    pub(super) fn declare_name<T: Space>(&mut self, m: usize, name: &str, to: T, by: Decl) {
+        self.bind(m, name, to, (self.reach_of(m, by.vis), by.within));
+    }
+
+    fn bind<T: Space>(
+        &mut self,
+        m: usize,
+        name: &str,
+        to: T,
+        (reach, within): (Reach, ExpansionId),
+    ) {
         let name = self.tys.symbol(name);
-        let import = None;
-        let binding = Binding { to, reach, import };
+        let binding = Binding {
+            to,
+            reach,
+            import: None,
+            within,
+        };
         let names = &mut self.modules[m].names;
         let entry = T::table_mut(names).entry(name).or_insert_with(Entry::new);
         entry.own = Some(binding);
@@ -382,9 +415,8 @@ impl Sema {
 
     /// Declares the type `id` in the module `m`, and the constructor of a struct, which is as
     /// visible as its fields are.
-    pub(super) fn declare_adt_name(&mut self, m: usize, name: &str, id: AdtId, vis: Vis) {
-        let reach = self.reach_of(m, vis);
-        self.declare_name(m, name, TypeName::Adt(id), reach);
+    pub(super) fn declare_adt_name(&mut self, m: usize, name: &str, id: AdtId, by: Decl) {
+        self.declare_name(m, name, TypeName::Adt(id), by);
         let Ok(decl) = self.adt_decl(id) else {
             return;
         };
@@ -400,24 +432,25 @@ impl Sema {
             StructKind::Unit => &[][..],
             StructKind::Tuple(fields) => fields,
         };
-        let mut reach = reach;
+        let mut reach = self.reach_of(m, by.vis);
         for f in fields {
             reach = self.narrower(reach, self.reach_of(m, f.vis));
         }
         if self.non_exhaustive.contains(&id) {
             reach = self.narrower(reach, self.reach_of(m, Vis::PubCrate));
         }
-        self.declare_name(m, name, ValueName::Ctor(id, 0), reach);
+        self.bind(m, name, ValueName::Ctor(id, 0), (reach, by.within));
     }
 
     /// Records the imports of `tree`, which are resolved when all items are declared.
-    pub(super) fn declare_imports(&mut self, m: usize, tree: &UseTree, vis: Vis) {
-        let reach = self.reach_of(m, vis);
+    pub(super) fn declare_imports(&mut self, m: usize, tree: &UseTree, by: Decl) {
+        let reach = self.reach_of(m, by.vis);
         for (path, binds) in tree.imports() {
             let kind = match binds {
                 Binds::Name(name) => ImportKind::Name(self.tys.symbol(names::written(&name))),
                 Binds::Unnamed => ImportKind::Unnamed,
                 Binds::Glob => ImportKind::Glob,
+                Binds::Nothing => ImportKind::Nothing,
             };
             let import = Some(self.imports.len() as u32);
             self.imports.push(Import {
@@ -425,6 +458,7 @@ impl Sema {
                 path,
                 kind,
                 reach,
+                within: by.within,
                 seen: Seen {
                     import,
                     ..Seen::default()
@@ -488,12 +522,15 @@ impl Sema {
     fn apply_import(&mut self, import: &mut Import) -> bool {
         let (into, id) = (import.into, import.seen.import);
         let (path, seen) = (import.path.names(), &mut import.seen);
+        let within = import.within;
         let own = |reach| Binding {
             to: (),
             reach,
             import: id,
+            within,
         };
         match import.kind {
+            ImportKind::Nothing => false,
             ImportKind::Glob => match self.find::<TypeName>(path, into, seen) {
                 Some((TypeName::Module(m), _)) if m != into => {
                     seen.add(m, &self.modules[m].names);
@@ -532,26 +569,42 @@ impl Sema {
     /// The errors of the imports of a crate, or of all other crates, that find nothing. One of a
     /// macro has none.
     pub(super) fn import_errors(&self, is_own: bool) -> Vec<RustError> {
+        let missing = self.macro_imports.missing.iter().filter(|_| is_own);
+        let missing = missing.map(|&span| {
+            let message = "imported macro not found";
+            RustError::new(Phase::Sema, span, message)
+        });
         let imports = self.imports.iter();
         let imports = imports.filter(|i| (self.modules[i.into].crate_root == 0) == is_own);
         let errors = imports.filter_map(|i| {
-            if let Some(error) = self.repeats_name(i).or_else(|| self.imports_itself(i)) {
+            let unclear = self.unclear_name(i);
+            let unclear = unclear.or_else(|| self.repeats_name(i));
+            if let Some(error) = unclear.or_else(|| self.imports_itself(i)) {
                 return Some(error);
             }
-            if self.macro_imports.has(&i.path) {
-                return None;
+            let mac = self.macro_imports.get(&i.path);
+            if mac.is_some_and(|mac| mac.is_repeated) {
+                return Some(self.repeated(i, None));
             }
             let failed = match i.kind {
+                _ if mac.is_some() => return self.widens(i),
                 ImportKind::Name(_) | ImportKind::Unnamed => {
-                    let as_type = self.failure::<TypeName>(i)?;
-                    let as_value = self.failure::<ValueName>(i)?;
+                    let Some(as_type) = self.failure::<TypeName>(i) else {
+                        return self.widens(i);
+                    };
+                    let Some(as_value) = self.failure::<ValueName>(i) else {
+                        return self.widens(i);
+                    };
                     if as_type.private.is_some() {
                         as_type
                     } else {
                         as_value
                     }
                 }
-                ImportKind::Glob => self.failure::<TypeName>(i)?,
+                ImportKind::Glob | ImportKind::Nothing => match self.failure::<TypeName>(i) {
+                    Some(failed) => failed,
+                    None => return self.has_no_names(i),
+                },
             };
             let path = i.path.names();
             let (message, span) = match failed.private {
@@ -563,7 +616,8 @@ impl Sema {
                     // The root is no name.
                     let is_root = path[index].is_empty() || path[index] == names::ROOT;
                     let index = index + usize::from(is_root && path.len() > 1);
-                    let is_whole = index == path.len() - 1 && !matches!(i.kind, ImportKind::Glob);
+                    let is_named = matches!(i.kind, ImportKind::Name(_) | ImportKind::Unnamed);
+                    let is_whole = index == path.len() - 1 && is_named;
                     let span = match is_whole {
                         true => i.path.place_up_to(index),
                         false => i.path.place(index),
@@ -575,7 +629,89 @@ impl Sema {
             };
             Some(RustError::new(Phase::Sema, span, message))
         });
-        errors.collect()
+        errors.chain(missing).collect()
+    }
+
+    /// The error for a name in the path of an import that can mean several things.
+    fn unclear_name(&self, i: &Import) -> Option<RustError> {
+        let path = i.path.names();
+        let mac = self.macro_imports.get(&i.path);
+        if mac.is_some_and(|mac| mac.is_unclear) {
+            let message = format!("`{}` is ambiguous", names::written(&path[0]));
+            return Some(RustError::new(Phase::Sema, i.path.place(0), message));
+        }
+        let is_single = path.len() == 1;
+        let first = usize::from(path[0] == names::ROOT && !is_single);
+        let is_open = self.is_unclear::<TypeName>(i, first)
+            || is_single && self.is_unclear::<ValueName>(i, first);
+        let index = match is_open {
+            true => first,
+            false => {
+                let seen = &mut Seen {
+                    import: i.seen.import,
+                    ..Seen::default()
+                };
+                let found = self.lookup::<TypeName>(path, i.into, seen);
+                let is_type = matches!(found, Some(Err(Unusable::Ambiguous)));
+                let is_value = || {
+                    let found = self.lookup::<ValueName>(path, i.into, &mut Seen::default());
+                    matches!(found, Some(Err(Unusable::Ambiguous)))
+                };
+                if !is_type && !is_value() {
+                    return None;
+                }
+                seen.index
+            }
+        };
+        let message = format!("`{}` is ambiguous", names::written(&path[index]));
+        Some(RustError::new(Phase::Sema, i.path.place(index), message))
+    }
+
+    /// Whether the name `first` of the path of an import, which is looked up in the scopes around
+    /// it, can mean several things (Reference, `names.resolution.expansion.imports.ambiguity`).
+    fn is_unclear<T: Space>(&self, i: &Import, first: usize) -> bool {
+        let (path, from) = (i.path.names(), i.into);
+        let name = names::written(&path[first]);
+        if names::is_path_root(&path[first]) {
+            return false;
+        }
+        let mut scope = Some(from);
+        if first > 0 {
+            scope = Some(self.modules[from].crate_root);
+        }
+        let symbol = self.tys.find_symbol(name);
+        let mut found: Vec<(T, bool, ExpansionId)> = Vec::new();
+        while let Some(m) = scope {
+            let module = &self.modules[m];
+            scope = module.parent.filter(|_| module.is_transparent_scope);
+            let entry = symbol.and_then(|s| T::table(&module.names).get(&s));
+            let usable = |b: &&Binding<T>| {
+                (b.import.is_none() || b.import != i.seen.import) && self.reaches(b.reach, from)
+            };
+            let own = entry.iter().flat_map(|e| &e.own).filter(usable);
+            found.extend(own.map(|b| (b.to, false, b.within)));
+            let globs = entry.iter().flat_map(|e| &e.globs).filter(usable);
+            found.extend(globs.map(|b| (b.to, true, b.within)));
+        }
+        let mut add = |t: T| found.push((t, false, ExpansionId::default()));
+        let external = match first {
+            0 => self.extern_prelude(name, from),
+            _ => T::external(self, name, from),
+        };
+        external.map(&mut add);
+        if first == 0 {
+            let prelude = self.prelude_of(from);
+            let seen = &mut Seen::default();
+            let known = prelude.and_then(|m| self.in_module::<T>(m, name, from, seen));
+            known.and_then(Result::ok).map(|r| r.0).map(&mut add);
+            T::primitive(self, name).map(&mut add);
+        }
+        let Some((&(to, by_glob, within), others)) = found.split_first() else {
+            return false;
+        };
+        let expansions = &self.sources.expansions;
+        let mut others = others.iter().filter(|c| c.0 != to);
+        others.any(|c| by_glob || !expansions.hides(within, c.2, i.within))
     }
 
     /// The error for a module that imports all names from itself.
@@ -598,18 +734,88 @@ impl Sema {
         let ImportKind::Name(name) = i.kind else {
             return None;
         };
-        let own = i.path.place(i.path.names().len() - 1);
         let as_type = self.earlier::<TypeName>(i, name);
         let as_value = || self.earlier::<ValueName>(i, name);
         let other = as_type.or_else(as_value)?;
-        let name = names::written(self.tys.name(name));
-        let message = format!("the name `{name}` is defined multiple times");
-        let span = if other.start() > own.start() {
-            other
-        } else {
-            own
+        Some(self.repeated(i, Some(other)))
+    }
+
+    /// The error for an import by a name that is also at `other`, at the later one of the two.
+    fn repeated(&self, i: &Import, other: Option<Span>) -> RustError {
+        let own = i.path.place_up_to(i.path.names().len() - 1);
+        let span = other.filter(|other| other.start() > own.start());
+        let name = match i.kind {
+            ImportKind::Name(name) => names::written(self.tys.name(name)),
+            _ => "_",
         };
+        let message = format!("the name `{name}` is defined multiple times");
+        RustError::new(Phase::Sema, span.unwrap_or(own), message)
+    }
+
+    /// The error for all names, or none, from something that is no module and no enum.
+    fn has_no_names(&self, i: &Import) -> Option<RustError> {
+        let path = i.path.names();
+        let (to, _) = self.find::<TypeName>(path, i.into, &mut Seen::default())?;
+        let message = match to {
+            TypeName::Module(_) => return None,
+            _ if to.kind(self) == "enum" => return None,
+            TypeName::Trait(_) if i.kind == ImportKind::Nothing => return None,
+            TypeName::Trait(_) => String::from("`use` associated items of traits is unstable"),
+            _ => {
+                let from = usize::from(path[0] == names::ROOT);
+                format!("unresolved import `{}`", names::path(&path[from..]))
+            }
+        };
+        let span = i.path.place(path.len() - 1);
         Some(RustError::new(Phase::Sema, span, message))
+    }
+
+    /// The error for an import that can be used where none of the things can be that it names
+    /// (E0364, E0365).
+    fn widens(&self, i: &Import) -> Option<RustError> {
+        let as_type = self.wider_than::<TypeName>(i);
+        let as_value = self.wider_than::<ValueName>(i);
+        let mac = self.macro_imports.get(&i.path);
+        let root = Reach::Module(self.modules[i.into].crate_root);
+        let as_macro = mac.map(|mac| mac.is_wider.then_some(root));
+        let found = [as_type, as_value, as_macro].into_iter().flatten();
+        let limits: Option<Vec<Reach>> = found.collect();
+        let limits = limits.filter(|limits| !limits.is_empty())?;
+        let path = i.path.names();
+        let last = path.len() - 1;
+        let index = last - usize::from(last > 0 && path[last] == "self");
+        let why = match limits.contains(&root) {
+            true => "only public within the crate, and cannot be re-exported outside",
+            false => "private, and cannot be re-exported",
+        };
+        let message = format!("`{}` is {why}", names::written(&path[index]));
+        Some(RustError::new(
+            Phase::Sema,
+            i.path.place_up_to(last),
+            message,
+        ))
+    }
+
+    /// What limits the use of the item that the import finds, if it finds one, if the import can
+    /// be used in other places, too.
+    fn wider_than<T: Space>(&self, i: &Import) -> Option<Option<Reach>> {
+        let seen = &mut Seen {
+            import: i.seen.import,
+            ..Seen::default()
+        };
+        let (_, reach) = self.find::<T>(i.path.names(), i.into, seen)?;
+        Some((!self.is_within(i.reach, reach)).then_some(reach))
+    }
+
+    /// From where the type `adt` can be used by its name.
+    fn reach_of_adt(&self, adt: AdtId) -> Reach {
+        let find = || {
+            let decl = self.adt_decl(adt).ok()?;
+            let name = self.tys.find_symbol(&decl.name)?;
+            let own = self.modules[decl.mod_id].names.types.get(&name)?.own?;
+            (own.to == TypeName::Adt(adt)).then_some(own.reach)
+        };
+        find().unwrap_or(Reach::Everywhere)
     }
 
     /// The place of what else has the name in the namespace, if the import finds something there.
@@ -637,15 +843,13 @@ impl Sema {
             return false;
         };
         let reach = self.narrower(import.reach, reach);
-        let import_id = import.seen.import;
-        self.modules[import.into].names.set_own(
-            name,
-            Binding {
-                to,
-                reach,
-                import: import_id,
-            },
-        )
+        let binding = Binding {
+            to,
+            reach,
+            import: import.seen.import,
+            within: import.within,
+        };
+        self.modules[import.into].names.set_own(name, binding)
     }
 
     fn add_unnamed(&mut self, m: usize, b: Binding<TraitId>) -> bool {
@@ -730,10 +934,16 @@ impl Sema {
                 let mut usable = entry.globs.iter();
                 let mut usable = usable.by_ref().filter(|b| self.reaches(b.reach, from));
                 let first = usable.next().or(entry.globs.first())?;
-                if usable.any(|b| b.to != first.to) {
-                    return Some(Err(Unusable::Ambiguous));
+                let mut widest = first;
+                for b in usable {
+                    if b.to != first.to {
+                        return Some(Err(Unusable::Ambiguous));
+                    }
+                    if !self.is_within(b.reach, widest.reach) {
+                        widest = b;
+                    }
                 }
-                first
+                widest
             }
         };
         if seen.private.is_none() && !self.reaches(found.reach, from) {
@@ -746,6 +956,14 @@ impl Sema {
             seen.private = Some((what, seen.index));
         }
         Some(Ok((found.to, found.reach)))
+    }
+
+    /// What `name` means that no module declares, as the first name of a path in `from`.
+    fn extern_prelude<T: Space>(&self, name: &str, from: usize) -> Option<T> {
+        match self.modules[from].has_no_prelude {
+            true => None,
+            false => T::external(self, name, from),
+        }
     }
 
     /// What a plain name means: it is looked up in the blocks around it, in the module, among
@@ -763,7 +981,7 @@ impl Sema {
             }
         }
         let own = |t| Ok((t, Reach::Everywhere));
-        if let Some(t) = T::external(self, name, from) {
+        if let Some(t) = self.extern_prelude(name, from) {
             return Some(own(t));
         }
         if let Some(prelude) = self.prelude_of(from) {
@@ -829,7 +1047,8 @@ impl Sema {
                 else {
                     return None;
                 };
-                everywhere(T::variant(adt, index, &e[index as usize])?)
+                let variant = T::variant(adt, index, &e[index as usize])?;
+                Some(Ok((variant, self.reach_of_adt(adt))))
             }
             _ => None,
         }
@@ -934,6 +1153,7 @@ impl<T> Binding<T> {
             to,
             reach: self.reach,
             import: self.import,
+            within: self.within,
         }
     }
 }

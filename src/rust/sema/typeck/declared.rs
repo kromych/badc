@@ -54,6 +54,14 @@ pub(crate) struct AdtLifetimes {
     pub errors: Vec<RustError>,
 }
 
+/// What the parameters and the bounds of a function tell, before the type of its result.
+struct Inputs {
+    types: Vec<LtTy>,
+    variadic: Option<u32>,
+    notes: Option<Box<Notes>>,
+    outer: Option<Outer>,
+}
+
 #[derive(Debug)]
 pub(crate) struct ImplLifetimes {
     pub params: Vec<LtParam>,
@@ -252,11 +260,10 @@ impl Sema {
         Ok(out)
     }
 
-    fn make_def_lifetimes(&mut self, id: DefId) -> Res<DefLifetimes> {
-        let def = self.def(id);
-        let info = self.def_info(id)?;
+    /// The notes for the item `def` with what the impl or trait around it declares, and that
+    /// impl.
+    fn begin_notes(&mut self, def: Def) -> Res<(Notes, Option<Rc<ImplLifetimes>>)> {
         let within = match def {
-            Def::Ctor(adt, variant) => return self.ctor_lifetimes(adt, variant),
             Def::Inherent(i, _) => Some(self.impl_lifetimes(ImplId::Inherent(i))?),
             Def::ImplItem(i, _) => Some(self.impl_lifetimes(ImplId::Trait(i))?),
             _ => None,
@@ -271,6 +278,37 @@ impl Sema {
             notes.trait_lts = identity(notes.params.len());
         }
         notes.parent = notes.params.len();
+        Ok((notes, within))
+    }
+
+    /// How many items with bounds are around the item `def`.
+    fn parents(def: Def) -> usize {
+        let is_inside = matches!(def, Def::Inherent(..) | Def::ImplItem(..) | Def::Trait(..));
+        usize::from(is_inside)
+    }
+
+    /// Finds the number of lifetime parameters of the function `id`, before the type of its result
+    /// is known.
+    pub(super) fn count_lifetimes(
+        &mut self,
+        id: DefId,
+        decl: &FnDecl,
+        scope: &Rc<Scope>,
+        has_self: bool,
+    ) -> Res<()> {
+        let def = self.def(id);
+        let (notes, _) = self.begin_notes(def)?;
+        self.inputs(id, decl, (scope, has_self), (notes, Self::parents(def)))?;
+        Ok(())
+    }
+
+    fn make_def_lifetimes(&mut self, id: DefId) -> Res<DefLifetimes> {
+        let def = self.def(id);
+        let info = self.def_info(id)?;
+        if let Def::Ctor(adt, variant) = def {
+            return self.ctor_lifetimes(adt, variant);
+        }
+        let (mut notes, within) = self.begin_notes(def)?;
         if let (Def::Inherent(i, _), Some(of)) = (def, &within) {
             let decl = self.fn_decl(def);
             // Whoever has a receiver sees to it that its type is well-formed.
@@ -279,8 +317,7 @@ impl Sema {
                 notes.demands.outlives = self.demands_of_type(&of.self_ty, &info, span)?;
             }
         }
-        let is_inside = matches!(def, Def::Inherent(..) | Def::ImplItem(..) | Def::Trait(..));
-        let parents = usize::from(is_inside);
+        let parents = Self::parents(def);
         if let Some(decl) = self.fn_decl(def).cloned() {
             return self.fn_lifetimes(id, &decl, &info, (notes, parents));
         }
@@ -314,7 +351,7 @@ impl Sema {
             }
             _ => self.value_type(def).cloned().ok_or_else(no_item)?,
         };
-        if is_inside && self.is_constant(id) {
+        if parents > 0 && self.is_constant(id) {
             notes.show_hidden();
         }
         self.defs.lifetimes.counts.insert(id, notes.params.len());
@@ -371,13 +408,15 @@ impl Sema {
         })
     }
 
-    fn fn_lifetimes(
+    /// The lifetimes of the parameters and the bounds of the function `id`, whose signature has
+    /// this scope.
+    fn inputs(
         &mut self,
         id: DefId,
         decl: &FnDecl,
-        info: &DefInfo,
+        (scope, has_self): (&Rc<Scope>, bool),
         (mut notes, parents): (Notes, usize),
-    ) -> Res<DefLifetimes> {
+    ) -> Res<Inputs> {
         notes.declare(&decl.generics.lifetimes, &mut self.tys);
         let own = decl.generics.lifetimes.iter().map(|p| {
             let name = &p.lifetime.name;
@@ -388,7 +427,7 @@ impl Sema {
                 .chain(own)
                 .collect(),
         );
-        let mut lower = Lower::new(self, &info.scope);
+        let mut lower = Lower::new(self, scope);
         lower.notes = Some(Box::new(notes));
         let outer = lower.begin_params();
         if is_async(decl) {
@@ -418,8 +457,8 @@ impl Sema {
                 FnParam::Variadic { .. } => break,
             };
             let input = lower.noted_type(ty, mark)?;
-            if inputs.is_empty() && info.sig.has_self {
-                let found = lower.sema.lifetimes_of_self(&input, info.scope.self_ty)?;
+            if inputs.is_empty() && has_self {
+                let found = lower.sema.lifetimes_of_self(&input, scope.self_ty)?;
                 receiver = Receiver::of(&found);
                 lower
                     .notes
@@ -436,11 +475,33 @@ impl Sema {
             .as_mut()
             .filter(|_| decl.params.iter().any(is_variadic));
         let variadic = notes_of_list.map(|n| n.unnamed());
-        self.declared_preds(&info.scope, &mut notes, parents)?;
+        self.declared_preds(scope, &mut notes, parents)?;
         if let (Some(n), Some(used)) = (&mut notes, used) {
             n.begin_output(used, receiver);
             self.defs.lifetimes.counts.insert(id, n.params.len());
         }
+        Ok(Inputs {
+            types: inputs,
+            variadic,
+            notes,
+            outer,
+        })
+    }
+
+    fn fn_lifetimes(
+        &mut self,
+        id: DefId,
+        decl: &FnDecl,
+        info: &DefInfo,
+        begun: (Notes, usize),
+    ) -> Res<DefLifetimes> {
+        let given = (&info.scope, info.sig.has_self);
+        let Inputs {
+            types: inputs,
+            variadic,
+            notes,
+            outer,
+        } = self.inputs(id, decl, given, begun)?;
         let mut lower = Lower::new(self, &info.scope);
         lower.notes = notes;
         lower.opaque_of = Ok(id);

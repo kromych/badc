@@ -869,6 +869,10 @@ impl Sema {
                 FnParam::Variadic { .. } => break,
             });
         }
+        // The places of lifetimes in an object type depend on how many the function has.
+        if decl.ret.as_ref().is_some_and(TypeExpr::has_impl_in_object) {
+            lower.sema.count_lifetimes(id, decl, &scope, has_self)?;
+        }
         lower.opaque_of = Ok(id);
         let ret = match &decl.ret {
             Some(te) => lower.ty(te)?,

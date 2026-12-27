@@ -360,8 +360,11 @@ impl<'a> Cx<'a> {
             // An impl that fulfills such a bound says more than the bound.
             env.retain(|p| match p {
                 Pred::Trait(t) if cx.sema.defs.global_bounds.contains(t) => {
-                    let is_told = cx.holds(p, 0) == Holds::Yes;
-                    cx.told.extend(is_told.then(|| t.clone()));
+                    let normal = cx.normalize_goal(p);
+                    let is_told = cx.holds(&normal, 0) == Holds::Yes;
+                    if let (Pred::Trait(t), true) = (normal, is_told) {
+                        cx.told.push(t);
+                    }
                     !is_told
                 }
                 _ => true,
@@ -373,7 +376,13 @@ impl<'a> Cx<'a> {
         env.retain(|p| {
             let is_written = written > 0;
             written = written.saturating_sub(1);
-            is_written || !cx.is_told_by_impl(p)
+            if is_written || !cx.is_told_by_impl(p) {
+                return true;
+            }
+            if let Pred::Trait(t) = p {
+                cx.told.push(t.clone());
+            }
+            false
         });
         cx.env = env.clone().into();
         for p in &mut env {
@@ -1781,7 +1790,11 @@ impl<'a> Cx<'a> {
                     None => Answer::No,
                 },
                 Answer::Yes(Selection::Builtin(nested)) => Answer::Yes(nested),
-                Answer::Maybe => Answer::Maybe,
+                // The goal stays, but can tell what is open in it.
+                Answer::Maybe => match self.learn_from_object(tr) {
+                    true => Answer::Yes(alloc::vec![goal.clone()]),
+                    false => Answer::Maybe,
+                },
                 Answer::No => Answer::No,
             },
             Pred::Proj(p, ty) => match self.project(*p, depth) {
@@ -1824,6 +1837,26 @@ impl<'a> Cx<'a> {
                 }
             }
         }
+    }
+
+    /// Binds variables of `tr`, which an object type meets only by the one bound of its own that
+    /// fits. Returns whether there were any.
+    fn learn_from_object(&mut self, tr: &TraitRef) -> bool {
+        let object = tr.self_ty();
+        if !matches!(self.kind(object), TyKind::Dyn(_)) {
+            return false;
+        }
+        let bounds = self.bounds_of(object);
+        let Some(Answer::Yes(Selection::Bound(b))) = self.select_bound(&bounds, tr) else {
+            return false;
+        };
+        let known = |s: &mut Self| {
+            let ours = s.infer.resolve_args(&mut s.sema.tys, &tr.args);
+            let bound = s.infer.resolve_args(&mut s.sema.tys, &b.args);
+            (ours, bound)
+        };
+        let before = known(self);
+        self.unify_trait(&b, tr) && known(self) != before
     }
 
     /// How a function or a function pointer of the type `ty` is called, and its signature.
@@ -2367,9 +2400,11 @@ impl<'a> Cx<'a> {
                     None => {}
                 }
             }
+            // Without variables all of them are for the projection. No type has it if they differ.
+            let is_open = found.len() > 1 && self.args_open(&args);
             match found[..] {
                 [] => {}
-                [(q, ty)] => {
+                [(q, ty), ..] if !is_open => {
                     self.is_projection_of(q, proj);
                     let args = args[..count].into();
                     let tr = TraitRef { trait_id, args };

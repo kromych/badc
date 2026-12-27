@@ -79,7 +79,11 @@ fn lex_with(
     let mut errors = Vec::new();
     let mut raw_tokens: Vec<Token> = Vec::with_capacity(source.len() / 4 + 8);
 
-    let start_offset = ra_ap_rustc_lexer::strip_shebang(source).unwrap_or(0);
+    // Reference, `input.byte-order-mark` and `input.shebang`
+    let mark = source.len() - source.trim_start_matches('\u{feff}').len();
+    let mark = mark.min('\u{feff}'.len_utf8());
+    let shebang = ra_ap_rustc_lexer::strip_shebang(&source[mark..]);
+    let start_offset = mark + shebang.unwrap_or(0);
     let mut pos = start_offset;
 
     'lex: while pos < source.len() {
@@ -871,5 +875,25 @@ fn parse_byte_escape(chars: &mut impl Iterator<Item = char>, span: Span) -> Resu
             span,
             format!("unknown byte escape `\\{other}`"),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lex_text;
+    use crate::rust::span::Edition;
+    use crate::rust::token::{Kw, TokenKind};
+
+    #[test]
+    fn what_can_come_before_the_first_token() {
+        for before in ["", "\u{feff}", "#!/bin/sh\n", "\u{feff}#!/bin/sh\n"] {
+            let text = alloc::format!("{before}fn");
+            let tokens = lex_text(&text, Edition::E2024).unwrap();
+            assert_eq!(tokens[0].kind, TokenKind::Kw(Kw::Fn));
+            assert_eq!(tokens[0].span.start() as usize, before.len());
+        }
+        for text in ["fn\u{feff}", "\u{feff}\u{feff}fn"] {
+            assert!(lex_text(text, Edition::E2024).is_err());
+        }
     }
 }

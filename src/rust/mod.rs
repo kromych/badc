@@ -8,6 +8,7 @@ pub mod attr;
 pub mod call_kind;
 mod cursor;
 pub mod diag;
+pub mod expansions;
 pub mod hir;
 pub mod hygiene;
 pub mod irgen;
@@ -170,7 +171,7 @@ pub fn parse_source(source: &str, opts: &CompileOptions) -> Result<CrateGraph, E
         let source = sources.add("<rust>", source, Origin::Own)?;
         let names = RefCell::new(MacroNames::new(&sources)?);
         let krate = ParseEnv::new(&sources, &names, &opts.cfg_context()).parse(&source)?;
-        let imports = names.borrow().macro_imports();
+        let imports = names.borrow().macro_imports(&sources.expansions);
         Ok((krate, imports))
     };
     match parse() {

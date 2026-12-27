@@ -513,6 +513,9 @@ impl<'a> Parser<'a> {
                     span: pstart.merge(end),
                 })));
             }
+            if let Some(param) = params.last() {
+                self.place.text.add_param(param.name());
+            }
             if !self.eat(&TokenKind::Comma) {
                 break;
             }

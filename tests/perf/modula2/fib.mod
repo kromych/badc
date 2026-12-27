@@ -1,0 +1,14 @@
+IMPLEMENTATION MODULE Kernel;
+
+PROCEDURE Fib(n: INTEGER): LONGINT;
+BEGIN
+  IF n < 2 THEN RETURN n END;
+  RETURN Fib(n - 1) + Fib(n - 2)
+END Fib;
+
+PROCEDURE bench(n: INTEGER): REAL;
+BEGIN
+  RETURN VAL(REAL, Fib(n))
+END bench;
+
+END Kernel.

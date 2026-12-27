@@ -31,7 +31,7 @@ static uint32_t adler32_ref(uint32_t adler, const uint8_t *p, size_t len) {
     return a | b << 16;
 }
 
-#if defined(__x86_64__) || defined(_M_X64)
+#if !defined(PERF_PORTABLE) && (defined(__x86_64__) || defined(_M_X64))
 #include <immintrin.h>
 #if defined(__GNUC__)
 #define AVX2 __attribute__((target("avx2")))

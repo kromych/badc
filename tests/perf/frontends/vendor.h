@@ -1,0 +1,10 @@
+int perf_sha(const unsigned char *buf);
+int perf_deflate(const unsigned char *src, unsigned char *dec);
+float perf_noise(float x, float y, float z);
+int perf_open(void);
+int perf_insert(int k, int v);
+int perf_total(void);
+int perf_batch(void);
+int perf_count(int table);
+void perf_close(void);
+int perf_eval(void);

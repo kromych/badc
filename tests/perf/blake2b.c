@@ -61,7 +61,7 @@ static void compress_ref(uint64_t h[8], const uint8_t block[128], uint64_t t, in
     for (int i = 0; i < 8; i++) h[i] ^= v[i] ^ v[i + 8];
 }
 
-#if defined(__x86_64__) || defined(_M_X64)
+#if !defined(PERF_PORTABLE) && (defined(__x86_64__) || defined(_M_X64))
 #include <immintrin.h>
 #if defined(__GNUC__)
 #define AVX2 __attribute__((target("avx2")))

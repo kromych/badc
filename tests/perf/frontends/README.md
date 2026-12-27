@@ -1,0 +1,72 @@
+# Comparing native frontends
+
+Run from the repository root on x86-64 or AArch64 Linux. The default suite
+compares the 21 self-contained C kernels in `tests/perf/` and their ports
+in `fortran/`, `modula2/`, `hare/`, `c3/`, and `zig/`. The library suite
+covers the six programs that depend on the demo sources. Neither command
+publishes its results.
+
+```sh
+cargo build --release --locked --features "full modula2 hare c3 zig fortran"
+python3 tests/perf/frontend_bench.py --json target/native.json
+python3 tests/perf/frontend_bench.py --languages fortran zig --only stencil dgemm
+```
+
+Set `BADC` to use a different all-frontend binary. Install GCC and binutils
+for linking, plus the reference compilers for the languages you select.
+Each tool can also be selected by its uppercase environment variable,
+such as `GM2`, `HAREC`, or `QBE`.
+
+| Source | Reference | Comparison |
+| --- | --- | --- |
+| C | gcc | Original programs, with portable checksum and hash loops even on x86-64 |
+| Fortran | gfortran | Free form, signed wrap for integer recurrences |
+| Modula-2 | gm2 | ISO dialect, checks disabled, C entry point |
+| C3 | c3c | LLVM backend, strict floating point, no standard library |
+| Hare | harec and qbe | C entry point with the bounds failure and array initialization helpers |
+| Zig | zig | ReleaseFast with LLVM |
+
+The GNU drivers use `-O3 -march=native -ffp-contract=off`. C3 uses
+`-O3` and selects the native x86 CPU on x86-64. Zig uses the native CPU.
+The badc builds use `-O` and, where accepted, `-march=native -ffp-contract=off`.
+The Fortran files in `fortran/loops/` match the C table, including the
+three-product DGEMM. The separate `fortran_bench.py` still measures
+sixteen products through reference BLAS.
+
+Every port implements the computation in its own language. A small C driver
+supplies a runtime argument and prints the result. The original C programs
+keep their own checks and output. The runner checks the two C outputs
+after removing their timers and validates the ports against the C results,
+with absolute tolerances for floating point. The three integer vector
+kernels use the portable algorithms and repetition counts on both hosts.
+
+## Library workloads
+
+```sh
+for demo in tweetnacl miniz stb sqlite3 quickjs; do
+    python3 "demos/$demo/setup.py"
+done
+python3 tests/perf/frontend_bench.py --libraries --json target/libraries.json
+```
+
+Each language's `libraries` source implements the six drivers. Both builds
+link the same GCC-built shared object containing the C libraries and
+`vendor.c` adapters. The SQL batch is shared with `sqlite_bench.c`.
+These tests include time inside C libraries. In particular, QuickJS runs
+the same JavaScript and SQLite executes the same SQL for every language.
+Use the original C suite to compare compiler output for the libraries.
+
+## Timing
+
+The runner pins both executables to one CPU, preferring a high-capacity
+core. Override it with `--cpu`. After one warm-up it shuffles execution
+order for five rounds (`--trials`) and reports the median process time
+in milliseconds. For a port of Fibonacci that finishes in less than
+10 ms during warm-up, it checks 256 calls per process and divides by 256.
+The JSON includes the individual samples and call counts.
+
+Read each row as a comparison of two builds of the same source. A ratio
+above one means badc took longer. Startup, initialization, validation,
+and runtime library costs are included, so small differences across
+languages are hard to interpret. Build failures, timeouts, and incorrect
+results fail the run. Timings have no pass threshold.

@@ -13,7 +13,11 @@ int main(void) {
         return 2;
     if (signal(SIGTERM, SIG_IGN) != SIG_DFL)
         return 3;
+#ifdef _WIN32
+    errno = 1; // msvcrt.dll does not set it.
+#else
     errno = 0;
+#endif
     if (signal(-1, SIG_IGN) != SIG_ERR || errno <= 0)
         return 4;
     return 0;

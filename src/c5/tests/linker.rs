@@ -20574,15 +20574,13 @@ fn a_call_beyond_branch_reach_is_left_a_relocation() {
     );
 }
 
-/// The code of a named section opens the text, away from the rest of its
-/// unit. The islands near it have room for the thunks of its calls.
+/// The entries for imported functions follow the text. The islands near a named
+/// section at its other end have room for the thunks of its calls.
 #[cfg(all(badc_aarch64, feature = "inline-asm"))]
 #[test]
-fn a_named_section_of_a_far_unit_reaches_its_callees() {
+fn a_named_section_reaches_imports_beyond_branch_reach() {
     use crate::badc_backend::linker::{DataImportSlots, emit_aarch64_plt, link_native_objects};
     let units = [
-        linux_aarch64_unit("int far_fn(int);\nint main(void) { return far_fn(41); }\n"),
-        linux_aarch64_unit("void filler(void) { __asm__ volatile(\".space 0x8100000\"); }\n"),
         linux_aarch64_unit(
             "#include <stdio.h>\n#include <stdlib.h>\n\
              int far_fn(int x) { return x + 1; }\n\
@@ -20590,11 +20588,15 @@ fn a_named_section_of_a_far_unit_reaches_its_callees() {
                  puts(\"a\"); putchar('b'); srand(rand()); free(malloc(1)); far_fn(2);\n\
              }\n",
         ),
+        linux_aarch64_unit("void filler(void) { __asm__ volatile(\".space 0x8100000\"); }\n"),
+        linux_aarch64_unit("int far_fn(int);\nint main(void) { return far_fn(41); }\n"),
     ];
     let mut merged = link_native_objects(&units).expect("every call reaches its target");
-    let far = merged.defined["far_fn"].value;
-    let named = merged.defined["named"].value;
-    assert!(far - named > 1 << 27, "`named` is at the start of the text");
+    let (named, main) = (merged.defined["named"].value, merged.defined["main"].value);
+    assert!(
+        main > named + (1 << 27),
+        "`named` is at the start of the text"
+    );
     emit_aarch64_plt(&mut merged, DataImportSlots::Stub).expect("every import is reached");
 }
 

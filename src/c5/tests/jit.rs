@@ -40,6 +40,8 @@ const PARITY: &[(&str, i32)] = super::fixture_tables::JIT_FIXTURES;
 const HOST_GAPS: &[(&str, &str)] = &[
     ("winmain_command_line.c", WINMAIN),
     ("wwinmain_command_line.c", WINMAIN),
+    ("constructor_table_entry_names_its_slot.c", TLS_CALLBACKS),
+    ("tls_callbacks_run.c", TLS_CALLBACKS),
     ("scanf_reads_the_standard_input.c", STDIN),
     ("inline_asm_section_symbol_minus_label.c", ASM_DATA),
     ("seh_except_constant_filter.c", SEH),
@@ -57,6 +59,8 @@ const HOST_GAPS: &[(&str, &str)] = &[
 ];
 #[cfg(windows)]
 const WINMAIN: &str = "the run calls its entry as `main(argc, argv)`";
+#[cfg(windows)]
+const TLS_CALLBACKS: &str = "the loader calls TLS callbacks, and only those of an image";
 #[cfg(windows)]
 const ASM_DATA: &str = "the JIT does not resolve an asm section's relocation against data";
 #[cfg(windows)]

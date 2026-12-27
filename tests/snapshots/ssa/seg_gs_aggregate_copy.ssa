@@ -3,33 +3,34 @@
 fn ent_pc=0 n_params=1 variadic=false locals=0
   spill_count=0 gpr_used=[] fp_used=[]
   block 0  start_pc=0
-    v0   AllocaInit(0)                                    -> -
-    v1   LoadLocal { off=2, kind=I64 }                    -> x0
-    v2   ImmData(16)                                      -> -
-    v3   Imm(0)                                           -> -
-    v4   SegLoad { addr=v2, kind=I64, seg=Gs pc_rel }     -> x1
-    v5   Imm(0)                                           -> -
-    v6   BinopI { op=add, lhs=v2, rhs_imm=8 }             -> -
-    v7   SegLoad { addr=v6, kind=I64, seg=Gs pc_rel }     -> x2
-    v8   Imm(0)                                           -> -
+    v0   ParamRef(0, kind=I64)                            -> x0
+    v1   AllocaInit(0)                                    -> -
+    v2   Imm(0)                                           -> -
+    v3   ImmData(16)                                      -> -
+    v4   Imm(0)                                           -> -
+    v5   SegLoad { addr=v3, kind=I64, seg=Gs pc_rel }     -> x1
+    v6   Imm(0)                                           -> -
+    v7   BinopI { op=add, lhs=v3, rhs_imm=8 }             -> -
+    v8   SegLoad { addr=v7, kind=I64, seg=Gs pc_rel }     -> x2
     v9   Imm(0)                                           -> -
-    v10  BinopI { op=add, lhs=v2, rhs_imm=16 }            -> -
-    v11  SegLoad { addr=v10, kind=I64, seg=Gs pc_rel }    -> x6
-    v12  Imm(0)                                           -> -
+    v10  Imm(0)                                           -> -
+    v11  BinopI { op=add, lhs=v3, rhs_imm=16 }            -> -
+    v12  SegLoad { addr=v11, kind=I64, seg=Gs pc_rel }    -> x6
     v13  Imm(0)                                           -> -
-    v14  BinopI { op=add, lhs=v2, rhs_imm=24 }            -> -
-    v15  SegLoad { addr=v14, kind=I64, seg=Gs pc_rel }    -> x7
-    v16  Imm(0)                                           -> -
+    v14  Imm(0)                                           -> -
+    v15  BinopI { op=add, lhs=v3, rhs_imm=24 }            -> -
+    v16  SegLoad { addr=v15, kind=I64, seg=Gs pc_rel }    -> x7
     v17  Imm(0)                                           -> -
     v18  Imm(0)                                           -> -
-    v19  Store { addr=v1, disp=0, value=v4, kind=I64 }    -> -
-    v20  Imm(0)                                           -> -
-    v21  Store { addr=v1, disp=8, value=v7, kind=I64 }    -> -
-    v22  Imm(0)                                           -> -
-    v23  Store { addr=v1, disp=16, value=v11, kind=I64 }  -> -
-    v24  Imm(0)                                           -> -
-    v25  Store { addr=v1, disp=24, value=v15, kind=I64 }  -> -
-    terminator Return(v1)
+    v19  Imm(0)                                           -> -
+    v20  Store { addr=v0, disp=0, value=v5, kind=I64 }    -> -
+    v21  Imm(0)                                           -> -
+    v22  Store { addr=v0, disp=8, value=v8, kind=I64 }    -> -
+    v23  Imm(0)                                           -> -
+    v24  Store { addr=v0, disp=16, value=v12, kind=I64 }  -> -
+    v25  Imm(0)                                           -> -
+    v26  Store { addr=v0, disp=24, value=v16, kind=I64 }  -> -
+    terminator Return(v0)
 ; --- SSA dump (ok=true) ent_pc=1 ---
 ; name=asg_from_seg
 fn ent_pc=1 n_params=0 variadic=false locals=0
@@ -104,35 +105,36 @@ fn ent_pc=3 n_params=0 variadic=false locals=0
 fn ent_pc=4 n_params=2 variadic=false locals=0
   spill_count=0 gpr_used=[] fp_used=[]
   block 0  start_pc=0
-    v0   AllocaInit(0)                                    -> -
-    v1   ParamRef(1, kind=I64)                            -> x6
-    v2   Imm(0)                                           -> -
-    v3   LoadLocal { off=2, kind=I64 }                    -> x0
+    v0   ParamRef(0, kind=I64)                            -> x0
+    v1   AllocaInit(0)                                    -> -
+    v2   ParamRef(1, kind=I64)                            -> x6
+    v3   Imm(0)                                           -> -
     v4   Imm(0)                                           -> -
     v5   Imm(0)                                           -> -
-    v6   SegLoad { addr=v1, kind=I64, seg=Gs }            -> x1
-    v7   Imm(0)                                           -> -
-    v8   BinopI { op=add, lhs=v1, rhs_imm=8 }             -> x2
-    v9   SegLoad { addr=v8, kind=I64, seg=Gs }            -> x2
-    v10  Imm(0)                                           -> -
+    v6   Imm(0)                                           -> -
+    v7   SegLoad { addr=v2, kind=I64, seg=Gs }            -> x1
+    v8   Imm(0)                                           -> -
+    v9   BinopI { op=add, lhs=v2, rhs_imm=8 }             -> x2
+    v10  SegLoad { addr=v9, kind=I64, seg=Gs }            -> x2
     v11  Imm(0)                                           -> -
-    v12  BinopI { op=add, lhs=v1, rhs_imm=16 }            -> x7
-    v13  SegLoad { addr=v12, kind=I64, seg=Gs }           -> x7
-    v14  Imm(0)                                           -> -
+    v12  Imm(0)                                           -> -
+    v13  BinopI { op=add, lhs=v2, rhs_imm=16 }            -> x7
+    v14  SegLoad { addr=v13, kind=I64, seg=Gs }           -> x7
     v15  Imm(0)                                           -> -
-    v16  BinopI { op=add, lhs=v1, rhs_imm=24 }            -> x6
-    v17  SegLoad { addr=v16, kind=I64, seg=Gs }           -> x6
-    v18  Imm(0)                                           -> -
+    v16  Imm(0)                                           -> -
+    v17  BinopI { op=add, lhs=v2, rhs_imm=24 }            -> x6
+    v18  SegLoad { addr=v17, kind=I64, seg=Gs }           -> x6
     v19  Imm(0)                                           -> -
     v20  Imm(0)                                           -> -
-    v21  Store { addr=v3, disp=0, value=v6, kind=I64 }    -> -
-    v22  Imm(0)                                           -> -
-    v23  Store { addr=v3, disp=8, value=v9, kind=I64 }    -> -
-    v24  Imm(0)                                           -> -
-    v25  Store { addr=v3, disp=16, value=v13, kind=I64 }  -> -
-    v26  Imm(0)                                           -> -
-    v27  Store { addr=v3, disp=24, value=v17, kind=I64 }  -> -
-    terminator Return(v3)
+    v21  Imm(0)                                           -> -
+    v22  Store { addr=v0, disp=0, value=v7, kind=I64 }    -> -
+    v23  Imm(0)                                           -> -
+    v24  Store { addr=v0, disp=8, value=v10, kind=I64 }   -> -
+    v25  Imm(0)                                           -> -
+    v26  Store { addr=v0, disp=16, value=v14, kind=I64 }  -> -
+    v27  Imm(0)                                           -> -
+    v28  Store { addr=v0, disp=24, value=v18, kind=I64 }  -> -
+    terminator Return(v0)
 ; --- SSA dump (ok=true) ent_pc=5 ---
 ; name=wr_ptr
 fn ent_pc=5 n_params=2 variadic=false locals=4
@@ -188,42 +190,43 @@ fn ent_pc=6 n_params=2 variadic=false locals=0
     terminator Return
 ; --- SSA dump (ok=true) ent_pc=7 ---
 ; name=init_ptr
-fn ent_pc=7 n_params=2 variadic=false locals=4
+fn ent_pc=7 n_params=2 variadic=false locals=0
   spill_count=0 gpr_used=[] fp_used=[]
   block 0  start_pc=0
-    v0   AllocaInit(0)                                    -> -
-    v1   ParamRef(1, kind=I64)                            -> x6
-    v2   Imm(0)                                           -> -
+    v0   ParamRef(0, kind=I64)                            -> x0
+    v1   AllocaInit(0)                                    -> -
+    v2   ParamRef(1, kind=I64)                            -> x6
     v3   Imm(0)                                           -> -
     v4   Imm(0)                                           -> -
-    v5   SegLoad { addr=v1, kind=I64, seg=Gs }            -> x0
-    v6   Imm(0)                                           -> -
-    v7   BinopI { op=add, lhs=v1, rhs_imm=8 }             -> x1
-    v8   SegLoad { addr=v7, kind=I64, seg=Gs }            -> x1
-    v9   Imm(0)                                           -> -
+    v5   Imm(0)                                           -> -
+    v6   SegLoad { addr=v2, kind=I64, seg=Gs }            -> x1
+    v7   Imm(0)                                           -> -
+    v8   BinopI { op=add, lhs=v2, rhs_imm=8 }             -> x2
+    v9   SegLoad { addr=v8, kind=I64, seg=Gs }            -> x2
     v10  Imm(0)                                           -> -
-    v11  BinopI { op=add, lhs=v1, rhs_imm=16 }            -> x2
-    v12  SegLoad { addr=v11, kind=I64, seg=Gs }           -> x2
-    v13  Imm(0)                                           -> -
+    v11  Imm(0)                                           -> -
+    v12  BinopI { op=add, lhs=v2, rhs_imm=16 }            -> x7
+    v13  SegLoad { addr=v12, kind=I64, seg=Gs }           -> x7
     v14  Imm(0)                                           -> -
-    v15  BinopI { op=add, lhs=v1, rhs_imm=24 }            -> x6
-    v16  SegLoad { addr=v15, kind=I64, seg=Gs }           -> x6
-    v17  Imm(0)                                           -> -
+    v15  Imm(0)                                           -> -
+    v16  BinopI { op=add, lhs=v2, rhs_imm=24 }            -> x6
+    v17  SegLoad { addr=v16, kind=I64, seg=Gs }           -> x6
     v18  Imm(0)                                           -> -
-    v19  LocalAddr(-4)                                    -> x7
+    v19  Imm(0)                                           -> -
     v20  Imm(0)                                           -> -
-    v21  StoreLocal { off=-4, value=v5, kind=I64 }        -> -
-    v22  Imm(0)                                           -> -
-    v23  StoreLocal { off=-4, disp=8, value=v8, kind=I64 } -> -
-    v24  Imm(0)                                           -> -
-    v25  StoreLocal { off=-4, disp=16, value=v12, kind=I64 } -> -
-    v26  Imm(0)                                           -> -
-    v27  StoreLocal { off=-4, disp=24, value=v16, kind=I64 } -> -
-    v28  LoadLocal { off=2, kind=I64 }                    -> x0
-    v29  LocalAddr(-4)                                    -> -
-    v30  Mcpy { dst=v28, src=v19, size=32, align=8 }      -> -
-    v31  LifetimeEnd(-4)                                  -> -
-    terminator Return(v28)
+    v21  Imm(0)                                           -> -
+    v22  Store { addr=v0, disp=0, value=v6, kind=I64 }    -> -
+    v23  Imm(0)                                           -> -
+    v24  Store { addr=v0, disp=8, value=v9, kind=I64 }    -> -
+    v25  Imm(0)                                           -> -
+    v26  Store { addr=v0, disp=16, value=v13, kind=I64 }  -> -
+    v27  Imm(0)                                           -> -
+    v28  Store { addr=v0, disp=24, value=v17, kind=I64 }  -> -
+    v29  Imm(0)                                           -> -
+    v30  Imm(0)                                           -> -
+    v31  Copy { value=v0, fp=false }                      -> -
+    v32  LifetimeEnd(0)                                   -> -
+    terminator Return(v0)
 ; --- SSA dump (ok=true) ent_pc=8 ---
 ; name=sum_pt
 fn ent_pc=8 n_params=1 variadic=false locals=4
@@ -291,36 +294,37 @@ fn ent_pc=9 n_params=1 variadic=false locals=0
 fn ent_pc=10 n_params=2 variadic=false locals=0
   spill_count=0 gpr_used=[] fp_used=[]
   block 0  start_pc=0
-    v0   AllocaInit(0)                                    -> -
-    v1   ParamRef(1, kind=I64)                            -> x6
-    v2   Imm(0)                                           -> -
-    v3   LoadLocal { off=2, kind=I64 }                    -> x0
+    v0   ParamRef(0, kind=I64)                            -> x0
+    v1   AllocaInit(0)                                    -> -
+    v2   ParamRef(1, kind=I64)                            -> x6
+    v3   Imm(0)                                           -> -
     v4   Imm(0)                                           -> -
-    v5   BinopI { op=add, lhs=v1, rhs_imm=32 }            -> x1
-    v6   Imm(0)                                           -> -
-    v7   SegLoad { addr=v5, kind=I64, seg=Gs }            -> x1
-    v8   Imm(0)                                           -> -
-    v9   BinopI { op=add, lhs=v1, rhs_imm=40 }            -> x2
-    v10  SegLoad { addr=v9, kind=I64, seg=Gs }            -> x2
-    v11  Imm(0)                                           -> -
+    v5   Imm(0)                                           -> -
+    v6   BinopI { op=add, lhs=v2, rhs_imm=32 }            -> x1
+    v7   Imm(0)                                           -> -
+    v8   SegLoad { addr=v6, kind=I64, seg=Gs }            -> x1
+    v9   Imm(0)                                           -> -
+    v10  BinopI { op=add, lhs=v2, rhs_imm=40 }            -> x2
+    v11  SegLoad { addr=v10, kind=I64, seg=Gs }           -> x2
     v12  Imm(0)                                           -> -
-    v13  BinopI { op=add, lhs=v1, rhs_imm=48 }            -> x7
-    v14  SegLoad { addr=v13, kind=I64, seg=Gs }           -> x7
-    v15  Imm(0)                                           -> -
+    v13  Imm(0)                                           -> -
+    v14  BinopI { op=add, lhs=v2, rhs_imm=48 }            -> x7
+    v15  SegLoad { addr=v14, kind=I64, seg=Gs }           -> x7
     v16  Imm(0)                                           -> -
-    v17  BinopI { op=add, lhs=v1, rhs_imm=56 }            -> x6
-    v18  SegLoad { addr=v17, kind=I64, seg=Gs }           -> x6
-    v19  Imm(0)                                           -> -
+    v17  Imm(0)                                           -> -
+    v18  BinopI { op=add, lhs=v2, rhs_imm=56 }            -> x6
+    v19  SegLoad { addr=v18, kind=I64, seg=Gs }           -> x6
     v20  Imm(0)                                           -> -
     v21  Imm(0)                                           -> -
-    v22  Store { addr=v3, disp=0, value=v7, kind=I64 }    -> -
-    v23  Imm(0)                                           -> -
-    v24  Store { addr=v3, disp=8, value=v10, kind=I64 }   -> -
-    v25  Imm(0)                                           -> -
-    v26  Store { addr=v3, disp=16, value=v14, kind=I64 }  -> -
-    v27  Imm(0)                                           -> -
-    v28  Store { addr=v3, disp=24, value=v18, kind=I64 }  -> -
-    terminator Return(v3)
+    v22  Imm(0)                                           -> -
+    v23  Store { addr=v0, disp=0, value=v8, kind=I64 }    -> -
+    v24  Imm(0)                                           -> -
+    v25  Store { addr=v0, disp=8, value=v11, kind=I64 }   -> -
+    v26  Imm(0)                                           -> -
+    v27  Store { addr=v0, disp=16, value=v15, kind=I64 }  -> -
+    v28  Imm(0)                                           -> -
+    v29  Store { addr=v0, disp=24, value=v19, kind=I64 }  -> -
+    terminator Return(v0)
 ; --- SSA dump (ok=true) ent_pc=14 ---
 ; name=main
 fn ent_pc=14 n_params=0 variadic=false locals=0

@@ -137,41 +137,39 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x30
-               	str	x8, [sp, #0x8]
-               	mov	x3, #0x4                // =4
-               	mov	x4, #0x1                // =1
-               	mov	x2, #0x2                // =2
-               	mov	x1, #0x3                // =3
+               	str	x8, [sp, #0x20]
+               	ldr	x1, [sp, #0x20]
+               	mov	x4, #0x4                // =4
+               	mov	x5, #0x1                // =1
+               	mov	x3, #0x2                // =2
+               	mov	x2, #0x3                // =3
                	cbnz	w0, <addr>
-               	stp	x4, x2, [sp, #0x18]
-               	str	x1, [sp, #0x28]
-               	adrp	x2, <page>
-               	add	x2, x2, <lo12>
+               	stp	x5, x3, [sp, #0x8]
+               	str	x2, [sp, #0x18]
+               	adrp	x3, <page>
+               	add	x3, x3, <lo12>
                	adrp	x0, <page>
-               	ldrsw	x1, [x0, #0x60]
-               	add	x3, x1, #0x1
-               	str	w3, [x0, #0x60]
+               	ldrsw	x2, [x0, #0x60]
+               	add	x4, x2, #0x1
+               	str	w4, [x0, #0x60]
                	mov	x0, #0x61               // =97
-               	strb	w0, [x2, x1]
-               	add	x0, sp, #0x18
-               	mov	x16, x0
-               	ldr	x17, [sp, #0x8]
-               	ldp	x0, x1, [x16]
-               	stp	x0, x1, [x17]
-               	ldr	x0, [x16, #0x10]
-               	str	x0, [x17, #0x10]
-               	mov	x0, x17
+               	strb	w0, [x3, x2]
+               	add	x0, sp, #0x8
+               	ldp	x16, x17, [x0]
+               	stp	x16, x17, [x1]
+               	ldr	x16, [x0, #0x10]
+               	str	x16, [x1, #0x10]
                	add	sp, sp, #0x30
                	ldp	x29, x30, [sp], #0x10
                	ret
                	cmp	w0, #0x1
                	b.ne	<addr>
-               	stp	x3, x2, [sp, #0x18]
-               	str	x1, [sp, #0x28]
+               	stp	x4, x3, [sp, #0x8]
+               	str	x2, [sp, #0x18]
                	b	<addr>
                	mov	x0, #0x8                // =8
-               	stp	x3, x0, [sp, #0x18]
-               	str	x1, [sp, #0x28]
+               	stp	x4, x0, [sp, #0x8]
+               	str	x2, [sp, #0x18]
                	b	<addr>
 
 <looped>:

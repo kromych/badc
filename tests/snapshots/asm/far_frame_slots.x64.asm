@@ -188,25 +188,20 @@ Disassembly of section .text:
                	retq
 
 <make>:
-               	subq	$0x18, %rsp
-               	movq	%rdi, (%rsp)
+               	movq	%rdi, %rax
                	addq	%rsi, %rdx
                	addq	%r8, %rcx
                	movq	%r9, %rsi
-               	addq	0x20(%rsp), %rsi
-               	movq	0x28(%rsp), %rax
-               	movq	%rax, %rdi
-               	addq	0x30(%rsp), %rdi
-               	movq	0x38(%rsp), %rax
-               	movq	%rax, %r8
-               	addq	0x40(%rsp), %r8
-               	movq	(%rsp), %rax
+               	addq	0x8(%rsp), %rsi
+               	movq	0x10(%rsp), %rdi
+               	addq	0x18(%rsp), %rdi
+               	movq	0x20(%rsp), %r8
+               	addq	0x28(%rsp), %r8
                	movq	%rdx, (%rax)
                	movq	%rcx, 0x8(%rax)
                	movq	%rsi, 0x10(%rax)
                	movq	%rdi, 0x18(%rax)
                	movq	%r8, 0x20(%rax)
-               	addq	$0x18, %rsp
                	retq
 
 <pair>:

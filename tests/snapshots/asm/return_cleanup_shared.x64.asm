@@ -122,35 +122,34 @@ Disassembly of section .text:
                	retq
 
 <pairs>:
-               	subq	$0x38, %rsp
-               	movq	%rdi, (%rsp)
+               	subq	$0x28, %rsp
+               	movq	%rdi, %rax
                	testl	%esi, %esi
                	jne	<addr>
-               	movq	$0x1, 0x10(%rsp)
-               	movq	$0x2, 0x18(%rsp)
-               	movq	$0x3, 0x20(%rsp)
-               	leaq	<rip>, %rcx # <addr>
-               	movslq	<rip>, %rax # <addr>
-               	leal	0x1(%rax), %edx
-               	movl	%edx, <rip> # <addr>
-               	movb	$0x61, (%rcx,%rax)
-               	movq	(%rsp), %rax
-               	leaq	0x10(%rsp), %rcx
+               	movq	$0x1, (%rsp)
+               	movq	$0x2, 0x8(%rsp)
+               	movq	$0x3, 0x10(%rsp)
+               	leaq	<rip>, %rdx # <addr>
+               	movslq	<rip>, %rcx # <addr>
+               	leal	0x1(%rcx), %esi
+               	movl	%esi, <rip> # <addr>
+               	movb	$0x61, (%rdx,%rcx)
+               	leaq	(%rsp), %rcx
                	movups	(%rcx), %xmm14
                	movups	%xmm14, (%rax)
                	movq	0x10(%rcx), %r10
                	movq	%r10, 0x10(%rax)
-               	addq	$0x38, %rsp
+               	addq	$0x28, %rsp
                	retq
                	cmpl	$0x1, %esi
                	jne	<addr>
-               	movq	$0x4, 0x10(%rsp)
-               	movq	$0x2, 0x18(%rsp)
-               	movq	$0x3, 0x20(%rsp)
+               	movq	$0x4, (%rsp)
+               	movq	$0x2, 0x8(%rsp)
+               	movq	$0x3, 0x10(%rsp)
                	jmp	<addr>
-               	movq	$0x4, 0x10(%rsp)
-               	movq	$0x8, 0x18(%rsp)
-               	movq	$0x3, 0x20(%rsp)
+               	movq	$0x4, (%rsp)
+               	movq	$0x8, 0x8(%rsp)
+               	movq	$0x3, 0x10(%rsp)
                	jmp	<addr>
 
 <looped>:

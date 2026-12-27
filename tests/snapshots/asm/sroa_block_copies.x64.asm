@@ -177,14 +177,11 @@ Disassembly of section .text:
                	retq
 
 <make_large>:
-               	subq	$0x18, %rsp
-               	movq	%rdi, (%rsp)
+               	movq	%rdi, %rax
                	leaq	0x2(%rsi), %rcx
-               	movq	(%rsp), %rax
                	movq	%rsi, (%rax)
                	movq	$0x1, 0x8(%rax)
                	movq	%rcx, 0x10(%rax)
-               	addq	$0x18, %rsp
                	retq
 
 <large_return_inlined>:

@@ -34,10 +34,11 @@ Disassembly of section .text:
                	sub	sp, sp, #0x40
                	mov	x16, sp
                	and	sp, x16, #0xffffffffffffffc0
-               	mov	x0, sp
-               	mov	x1, #0x3                // =3
-               	mov	x2, #0x40               // =64
-               	bl	<addr>
+               	mov	x0, #0x303030303030303  // =217020518514230019
+               	stp	x0, x0, [sp]
+               	stp	x0, x0, [sp, #0x10]
+               	stp	x0, x0, [sp, #0x20]
+               	stp	x0, x0, [sp, #0x30]
                	sub	x16, x29, #0x8
                	stur	x16, [x29, #-0x30]
                	mov	x0, sp
@@ -97,10 +98,11 @@ Disassembly of section .text:
                	sub	sp, sp, #0x40
                	mov	x16, sp
                	and	sp, x16, #0xffffffffffffffc0
-               	mov	x0, sp
-               	mov	x1, #0x3                // =3
-               	mov	x2, #0x40               // =64
-               	bl	<addr>
+               	mov	x0, #0x303030303030303  // =217020518514230019
+               	stp	x0, x0, [sp]
+               	stp	x0, x0, [sp, #0x10]
+               	stp	x0, x0, [sp, #0x20]
+               	stp	x0, x0, [sp, #0x30]
                	stur	x19, [x29, #-0x30]
                	mov	x19, xzr
                	mov	x20, xzr

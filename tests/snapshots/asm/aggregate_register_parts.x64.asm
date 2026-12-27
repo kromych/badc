@@ -169,26 +169,25 @@ Disassembly of section .text:
                	retq
 
 <big>:
-               	subq	$0x38, %rsp
-               	movq	%rdi, (%rsp)
+               	subq	$0x28, %rsp
+               	movq	0x30(%rsp), %r10
+               	movq	%r10, 0x8(%rsp)
+               	movq	0x38(%rsp), %r10
+               	movq	%r10, 0x10(%rsp)
                	movq	0x40(%rsp), %r10
                	movq	%r10, 0x18(%rsp)
-               	movq	0x48(%rsp), %r10
-               	movq	%r10, 0x20(%rsp)
-               	movq	0x50(%rsp), %r10
-               	movq	%r10, 0x28(%rsp)
-               	leaq	0x18(%rsp), %rcx
-               	movq	0x28(%rsp), %rax
+               	movq	%rdi, %rax
+               	leaq	0x8(%rsp), %rcx
                	movq	0x18(%rsp), %rdx
-               	addq	0x20(%rsp), %rdx
-               	addq	%rdx, %rax
-               	movq	%rax, 0x28(%rsp)
-               	movq	(%rsp), %rax
+               	movq	0x8(%rsp), %rsi
+               	addq	0x10(%rsp), %rsi
+               	addq	%rsi, %rdx
+               	movq	%rdx, 0x18(%rsp)
                	movups	(%rcx), %xmm14
                	movups	%xmm14, (%rax)
                	movq	0x10(%rcx), %r10
                	movq	%r10, 0x10(%rax)
-               	addq	$0x38, %rsp
+               	addq	$0x28, %rsp
                	retq
 
 <sum_via_ptr>:

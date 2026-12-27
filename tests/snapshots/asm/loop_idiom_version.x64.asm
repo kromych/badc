@@ -1372,15 +1372,12 @@ Disassembly of section .text:
                	cmpq	%rdx, %rax
                	jne	<addr>
                	vzeroupper
-               	movq	%rcx, %rdi
-               	movq	%r8, %rsi
-               	movl	$0x9, %edx
-               	callq	<addr>
-               	leaq	<rip>, %rax # <addr>
-               	addq	$0x9, %rax
-               	leaq	<rip>, %rcx # <addr>
-               	addq	$0x20, %rcx
-               	leaq	0x9(%rcx), %rdx
+               	movq	<rip>, %rax # <addr>
+               	movzbq	<rip>, %rdx # <addr>
+               	movq	%rax, <rip> # <addr>
+               	movb	%dl, <rip> # <addr>
+               	leaq	0x9(%rcx), %rax
+               	leaq	0x9(%r8), %rdx
                	leaq	<rip>, %rcx # <addr>
                	addq	$0x9, %rcx
                	cmpq	%rcx, %rax
@@ -1472,6 +1469,7 @@ Disassembly of section .text:
                                                 # <addr>
                	movl	$0xe1c2a38, <rip> # imm = 0xE1C2A38
                                                 # <addr>
+               	leaq	<rip>, %rax # <addr>
                	movl	$0xe1c2a38, <rip> # imm = 0xE1C2A38
                                                 # <addr>
                	leaq	<rip>, %rdi # <addr>
@@ -1483,12 +1481,10 @@ Disassembly of section .text:
                                                 # <addr>
                	movl	$0x10203040, <rip> # imm = 0x10203040
                                                 # <addr>
-               	leaq	0x20(%rdi), %rsi
-               	movl	$0x20, %edx
-               	callq	<addr>
-               	leaq	<rip>, %rax # <addr>
+               	vmovups	0x20(%rdi), %ymm0
+               	vmovups	%ymm0, (%rdi)
+               	vzeroupper
                	leaq	0x20(%rax), %rsi
-               	leaq	<rip>, %rdi # <addr>
                	movl	$0x20, %edx
                	callq	<addr>
                	movslq	%eax, %rax

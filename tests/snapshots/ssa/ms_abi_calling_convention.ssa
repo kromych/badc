@@ -335,26 +335,24 @@ fn ent_pc=11 n_params=0 variadic=false locals=0
     v265 Extend { value=v264, kind=I32, nsw }             -> x1
     v266 BinopI { op=mul, lhs=v239, rhs_imm=100000 }      -> x0
     v267 Binop { op=add, lhs=v265, rhs=v266 }             -> x0
-    v268 LifetimeEnd(0)                                   -> -
-    v269 LifetimeEnd(0)                                   -> -
-    v270 BinopI { op=ne, lhs=v267, rhs_imm=564243 }       -> x0
-    terminator Bz { cond=v270, target=b22, fall=b21 }
+    v268 BinopI { op=ne, lhs=v267, rhs_imm=564243 }       -> x0
+    terminator Bz { cond=v268, target=b22, fall=b21 }
   block 21  start_pc=0
-    v271 Imm(10)                                          -> x0
+    v269 Imm(10)                                          -> x0
+    v270 LifetimeEnd(0)                                   -> -
+    v271 LifetimeEnd(0)                                   -> -
     v272 LifetimeEnd(0)                                   -> -
     v273 LifetimeEnd(0)                                   -> -
     v274 LifetimeEnd(0)                                   -> -
-    v275 LifetimeEnd(0)                                   -> -
-    v276 LifetimeEnd(0)                                   -> -
-    terminator Return(v271)
+    terminator Return(v269)
   block 22  start_pc=0
-    v277 Imm(0)                                           -> x0
+    v275 Imm(0)                                           -> x0
+    v276 LifetimeEnd(0)                                   -> -
+    v277 LifetimeEnd(0)                                   -> -
     v278 LifetimeEnd(0)                                   -> -
     v279 LifetimeEnd(0)                                   -> -
     v280 LifetimeEnd(0)                                   -> -
-    v281 LifetimeEnd(0)                                   -> -
-    v282 LifetimeEnd(0)                                   -> -
-    terminator Return(v277)
+    terminator Return(v275)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

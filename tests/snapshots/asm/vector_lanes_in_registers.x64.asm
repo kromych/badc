@@ -184,10 +184,8 @@ Disassembly of section .text:
 <put_i16>:
                	pushq	%rbp
                	movq	%rsp, %rbp
-               	subq	$0x10, %rsp
                	subq	$0x40, %rsp
                	andq	$-0x40, %rsp
-               	movq	%rdi, -0x10(%rbp)
                	movq	0x10(%rbp), %r10
                	movq	%r10, (%rsp)
                	movq	0x18(%rbp), %r10
@@ -204,8 +202,8 @@ Disassembly of section .text:
                	movq	%r10, 0x30(%rsp)
                	movq	0x48(%rbp), %r10
                	movq	%r10, 0x38(%rsp)
+               	movq	%rdi, %rax
                	movl	%esi, 0x34(%rsp)
-               	movq	-0x10(%rbp), %rax
                	vmovups	(%rsp), %ymm0
                	vpaddd	%ymm0, %ymm0, %ymm1
                	vmovups	0x20(%rsp), %ymm0
@@ -273,34 +271,26 @@ Disassembly of section .text:
                	retq
 
 <three>:
-               	subq	$0x38, %rsp
-               	movq	%rdi, (%rsp)
-               	leaq	0x18(%rsp), %rcx
+               	movq	%rdi, %rax
                	vmovd	%xmm0, %r11d
                	vmovd	%r11d, %xmm0
-               	xorl	%eax, %eax
-               	movq	%rax, %xmm15
+               	xorl	%ecx, %ecx
+               	movq	%rcx, %xmm15
                	vmovd	%xmm15, %r11d
                	vpinsrd	$0x1, %r11d, %xmm0, %xmm0
-               	movsd	%xmm0, 0x18(%rsp)
-               	movq	%rax, %xmm15
+               	movsd	%xmm0, (%rax)
+               	movq	%rcx, %xmm15
                	vmovd	%xmm15, %r11d
                	vmovd	%r11d, %xmm0
                	vmovd	%xmm1, %r11d
                	vpinsrd	$0x1, %r11d, %xmm0, %xmm0
-               	movsd	%xmm0, 0x20(%rsp)
+               	movsd	%xmm0, 0x8(%rax)
                	vmovd	%xmm2, %r11d
                	vmovd	%r11d, %xmm0
-               	movq	%rax, %xmm15
+               	movq	%rcx, %xmm15
                	vmovd	%xmm15, %r11d
                	vpinsrd	$0x1, %r11d, %xmm0, %xmm0
-               	movsd	%xmm0, 0x28(%rsp)
-               	movq	(%rsp), %rax
-               	movups	(%rcx), %xmm14
-               	movups	%xmm14, (%rax)
-               	movq	0x10(%rcx), %r10
-               	movq	%r10, 0x10(%rax)
-               	addq	$0x38, %rsp
+               	movsd	%xmm0, 0x10(%rax)
                	retq
 
 <main>:

@@ -54,7 +54,6 @@ Disassembly of section .text:
                	popq	%r11
                	retq
                	leaq	<rip>, %rdi # <addr>
-               	leaq	0x3(%rdi), %rsi
                	movq	$0x0, <rip> # <addr>
                	movq	$0x0, <rip> # <addr>
                	movq	$0x0, <rip> # <addr>
@@ -64,9 +63,12 @@ Disassembly of section .text:
                	movq	%r10, (%rdi)
                	movzwq	0x8(%rax), %r10
                	movw	%r10w, 0x8(%rdi)
-               	movl	$0x7, %edx
-               	callq	<addr>
-               	leaq	<rip>, %rdi # <addr>
+               	movl	<rip>, %eax # <addr>
+               	movzwq	<rip>, %rcx # <addr>
+               	movzbq	<rip>, %rdx # <addr>
+               	movl	%eax, <rip> # <addr>
+               	movw	%cx, <rip> # <addr>
+               	movb	%dl, <rip> # <addr>
                	leaq	<rip>, %rsi
                	movl	$0xa, %edx
                	callq	<addr>

@@ -87,37 +87,39 @@ fn ent_pc=2 n_params=3 variadic=false locals=1
     terminator Return(v26)
 ; --- SSA dump (ok=true) ent_pc=3 ---
 ; name=make_f1
-fn ent_pc=3 n_params=2 variadic=false locals=1
+fn ent_pc=3 n_params=2 variadic=false locals=0
   spill_count=0 gpr_used=[] fp_used=[]
   block 0  start_pc=0
-    v0   AllocaInit(0)                                    -> -
-    v1   ParamRef(1, kind=F32)                            -> d0 [f32]
-    v2   Imm(0)                                           -> -
-    v3   Imm(0)                                           -> - [f32]
-    v4   LocalAddr(-1)                                    -> -
+    v0   ParamRef(0, kind=I64)                            -> x0
+    v1   AllocaInit(0)                                    -> -
+    v2   ParamRef(1, kind=F32)                            -> d0 [f32]
+    v3   Imm(0)                                           -> -
+    v4   Imm(0)                                           -> - [f32]
     v5   Imm(0)                                           -> -
-    v6   LoadLocal { off=2, kind=I64 }                    -> x0
-    v7   LocalAddr(-1)                                    -> -
-    v8   Store { addr=v6, disp=0, value=v1, kind=F32 }    -> -
-    v9   LifetimeEnd(-1)                                  -> -
-    terminator Return(v6)
+    v6   Store { addr=v0, disp=0, value=v2, kind=F32 }    -> -
+    v7   Imm(0)                                           -> -
+    v8   Imm(0)                                           -> -
+    v9   Copy { value=v0, fp=false }                      -> -
+    v10  LifetimeEnd(0)                                   -> -
+    terminator Return(v0)
 ; --- SSA dump (ok=true) ent_pc=4 ---
 ; name=make_d1
 fn ent_pc=4 n_params=2 variadic=false locals=0
   spill_count=0 gpr_used=[] fp_used=[]
   block 0  start_pc=0
-    v0   AllocaInit(0)                                    -> -
-    v1   ParamRef(1, kind=F64)                            -> d0
-    v2   Imm(0)                                           -> -
+    v0   ParamRef(0, kind=I64)                            -> x0
+    v1   AllocaInit(0)                                    -> -
+    v2   ParamRef(1, kind=F64)                            -> d0
     v3   Imm(0)                                           -> -
     v4   Imm(0)                                           -> -
     v5   Imm(0)                                           -> -
-    v6   LoadLocal { off=2, kind=I64 }                    -> x0
+    v6   Imm(0)                                           -> -
     v7   Imm(0)                                           -> -
     v8   Imm(0)                                           -> -
-    v9   Store { addr=v6, disp=0, value=v1, kind=F64 }    -> -
-    v10  LifetimeEnd(0)                                   -> -
-    terminator Return(v6)
+    v9   Imm(0)                                           -> -
+    v10  Store { addr=v0, disp=0, value=v2, kind=F64 }    -> -
+    v11  LifetimeEnd(0)                                   -> -
+    terminator Return(v0)
 ; --- SSA dump (ok=true) ent_pc=5 ---
 ; name=peek_f1
 fn ent_pc=5 n_params=3 variadic=false locals=0

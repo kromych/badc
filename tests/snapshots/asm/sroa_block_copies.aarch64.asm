@@ -170,21 +170,14 @@ Disassembly of section .text:
 <make_large>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	sub	sp, sp, #0x20
-               	str	x8, [sp]
-               	add	x1, sp, #0x8
+               	sub	sp, sp, #0x10
+               	str	x8, [sp, #0x8]
+               	ldr	x1, [sp, #0x8]
                	mov	x2, #0x1                // =1
-               	stp	x0, x2, [sp, #0x8]
-               	add	x0, x0, #0x2
-               	str	x0, [sp, #0x18]
-               	mov	x16, x1
-               	ldr	x17, [sp]
-               	ldp	x0, x1, [x16]
-               	stp	x0, x1, [x17]
-               	ldr	x0, [x16, #0x10]
-               	str	x0, [x17, #0x10]
-               	mov	x0, x17
-               	add	sp, sp, #0x20
+               	add	x3, x0, #0x2
+               	stp	x0, x2, [x1]
+               	str	x3, [x1, #0x10]
+               	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
 

@@ -1756,11 +1756,10 @@ Disassembly of section .text:
                	adrp	x1, <page>
                	ldrsw	x1, [x1, #0x20]
                	str	w1, [x0, #0x24]
-               	adrp	x0, <page>
-               	ldrsw	x0, [x0, #0x24]
+               	adrp	x1, <page>
+               	ldrsw	x0, [x1, #0x24]
                	cbz	x0, <addr>
-               	adrp	x0, <page>
-               	ldrsw	x0, [x0, #0x24]
+               	ldrsw	x0, [x1, #0x24]
                	add	sp, sp, #0x950
                	ldp	x29, x30, [sp], #0x10
                	ret
@@ -1772,42 +1771,42 @@ Disassembly of section .text:
                	and	x0, x0, #0x7fffffff
                	mov	x17, #0x7f800000        // =2139095040
                	cmp	w0, w17
-               	cset	x1, hi
+               	cset	x2, hi
                	str	s0, [sp, #0x18]
                	ldr	w0, [sp, #0x18]
                	and	x0, x0, #0x7fffffff
                	mov	x17, #0x7f800000        // =2139095040
                	cmp	w0, w17
-               	cset	x2, eq
+               	cset	x3, eq
                	str	s0, [sp, #0x18]
                	ldr	w0, [sp, #0x18]
-               	and	x3, x0, #0x7fffffff
+               	and	x4, x0, #0x7fffffff
                	mov	x17, #0x7f800000        // =2139095040
-               	cmp	w3, w17
-               	cset	x3, eq
-               	mov	x4, #0x1                // =1
+               	cmp	w4, w17
+               	cset	x4, eq
+               	mov	x5, #0x1                // =1
                	lsr	x0, x0, #31
-               	sub	x0, x4, x0, lsl #1
-               	mul	x3, x3, x0
+               	sub	x0, x5, x0, lsl #1
+               	mul	x4, x4, x0
                	ldr	s0, [sp, #0x8]
                	str	s0, [sp, #0x18]
                	ldr	w0, [sp, #0x18]
                	and	x0, x0, #0x7fffffff
                	mov	x17, #0x7f800000        // =2139095040
                	cmp	w0, w17
-               	cset	x4, lo
+               	cset	x5, lo
                	str	s0, [sp, #0x18]
                	ldr	w0, [sp, #0x18]
                	and	x0, x0, #0x7fffffff
                	sub	x0, x0, #0x800, lsl #12 // =0x800000
                	mov	x17, #0x7f000000        // =2130706432
                	cmp	x0, x17
-               	cset	x5, lo
+               	cset	x6, lo
                	str	s0, [sp, #0x18]
                	ldr	w0, [sp, #0x18]
                	lsr	x0, x0, #31
                	cmp	w0, #0x0
-               	cset	x6, ne
+               	cset	x7, ne
                	str	s0, [sp, #0x18]
                	ldr	w0, [sp, #0x18]
                	and	x0, x0, #0x7fffffff
@@ -1815,9 +1814,9 @@ Disassembly of section .text:
                	cmp	w0, w17
                	b.ls	<addr>
                	mov	x0, #0xa                // =10
-               	stp	w1, w2, [x29, #-0x80]
-               	stp	w3, w4, [x29, #-0x78]
-               	stp	w5, w6, [x29, #-0x70]
+               	stp	w2, w3, [x29, #-0x80]
+               	stp	w4, w5, [x29, #-0x78]
+               	stp	w6, w7, [x29, #-0x70]
                	str	w0, [sp, #0x8e8]
                	mov	x0, #0x1                // =1
                	stp	x0, xzr, [x29, #-0x60]
@@ -1825,11 +1824,10 @@ Disassembly of section .text:
                	mov	x0, #0xa                // =10
                	str	w0, [sp, #0x908]
                	adrp	x0, <page>
-               	ldrsw	x1, [x0, #0x20]
-               	add	x1, x1, #0x1
-               	str	w1, [x0, #0x20]
-               	adrp	x0, <page>
-               	ldrsw	x0, [x0, #0x24]
+               	ldrsw	x2, [x0, #0x20]
+               	add	x2, x2, #0x1
+               	str	w2, [x0, #0x20]
+               	ldrsw	x0, [x1, #0x24]
                	cbnz	w0, <addr>
                	add	x0, sp, #0x8d0
                	add	x1, sp, #0x8f0
@@ -1868,9 +1866,8 @@ Disassembly of section .text:
                	ldrsw	x1, [x1, #0x20]
                	str	w1, [x0, #0x24]
                	adrp	x0, <page>
-               	ldrsw	x0, [x0, #0x24]
-               	cbz	x0, <addr>
-               	adrp	x0, <page>
+               	ldrsw	x1, [x0, #0x24]
+               	cbz	x1, <addr>
                	ldrsw	x0, [x0, #0x24]
                	add	x0, x0, #0x64
                	add	sp, sp, #0x950

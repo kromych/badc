@@ -419,26 +419,27 @@ fn ent_pc=11 n_params=1 variadic=false locals=1
 ; --- SSA dump (ok=true) ent_pc=12 ---
 ; name=param_U1
 fn ent_pc=12 n_params=3 variadic=false locals=6
-  spill_count=0 gpr_used=[] fp_used=[]
+  spill_count=0 gpr_used=[3] fp_used=[]
   block 0  start_pc=0
-    v0   AllocaInit(0)                                    -> -
-    v1   ParamRef(2, kind=I32)                            -> x6
-    v2   Imm(0)                                           -> -
-    v3   LocalAddr(-6)                                    -> -
-    v4   Imm(0)                                           -> -
-    v5   Call { target_pc=1, args=[v1], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v6   RetPart(0, kind=I64)                             -> x0
-    v7   Imm(0)                                           -> -
+    v0   ParamRef(0, kind=I64)                            -> x3
+    v1   AllocaInit(0)                                    -> -
+    v2   ParamRef(2, kind=I32)                            -> x6
+    v3   Imm(0)                                           -> -
+    v4   LocalAddr(-6)                                    -> -
+    v5   Imm(0)                                           -> -
+    v6   Call { target_pc=1, args=[v2], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v7   RetPart(0, kind=I64)                             -> x0
     v8   Imm(0)                                           -> -
     v9   Imm(0)                                           -> -
-    v10  BinopI { op=and, lhs=v6, rhs_imm=255 }           -> x0
-    v11  StoreLocal { off=-6, value=v10, kind=I8 }        -> -
-    v12  LifetimeEnd(0)                                   -> -
-    v13  LoadLocal { off=2, kind=I64 }                    -> x0
-    v14  LocalAddr(-6)                                    -> x1
-    v15  Mcpy { dst=v13, src=v14, size=48, align=8 }      -> -
-    v16  LifetimeEnd(-6)                                  -> -
-    terminator Return(v13)
+    v10  Imm(0)                                           -> -
+    v11  BinopI { op=and, lhs=v7, rhs_imm=255 }           -> x0
+    v12  StoreLocal { off=-6, value=v11, kind=I8 }        -> -
+    v13  LifetimeEnd(0)                                   -> -
+    v14  Imm(0)                                           -> -
+    v15  LocalAddr(-6)                                    -> x0
+    v16  Mcpy { dst=v0, src=v15, size=48, align=8 }       -> -
+    v17  LifetimeEnd(-6)                                  -> -
+    terminator Return(v0)
 ; --- SSA dump (ok=true) ent_pc=13 ---
 ; name=check_param_U1
 fn ent_pc=13 n_params=1 variadic=false locals=12
@@ -538,26 +539,27 @@ fn ent_pc=14 n_params=1 variadic=false locals=1
 ; --- SSA dump (ok=true) ent_pc=15 ---
 ; name=param_U2
 fn ent_pc=15 n_params=3 variadic=false locals=6
-  spill_count=0 gpr_used=[] fp_used=[]
+  spill_count=0 gpr_used=[3] fp_used=[]
   block 0  start_pc=0
-    v0   AllocaInit(0)                                    -> -
-    v1   ParamRef(2, kind=I32)                            -> x6
-    v2   Imm(0)                                           -> -
-    v3   LocalAddr(-6)                                    -> -
-    v4   Imm(0)                                           -> -
-    v5   Call { target_pc=2, args=[v1], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v6   RetPart(0, kind=I64)                             -> x0
-    v7   Imm(0)                                           -> -
+    v0   ParamRef(0, kind=I64)                            -> x3
+    v1   AllocaInit(0)                                    -> -
+    v2   ParamRef(2, kind=I32)                            -> x6
+    v3   Imm(0)                                           -> -
+    v4   LocalAddr(-6)                                    -> -
+    v5   Imm(0)                                           -> -
+    v6   Call { target_pc=2, args=[v2], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v7   RetPart(0, kind=I64)                             -> x0
     v8   Imm(0)                                           -> -
     v9   Imm(0)                                           -> -
-    v10  BinopI { op=and, lhs=v6, rhs_imm=65535 }         -> x0
-    v11  StoreLocal { off=-6, value=v10, kind=I16 }       -> -
-    v12  LifetimeEnd(0)                                   -> -
-    v13  LoadLocal { off=2, kind=I64 }                    -> x0
-    v14  LocalAddr(-6)                                    -> x1
-    v15  Mcpy { dst=v13, src=v14, size=48, align=8 }      -> -
-    v16  LifetimeEnd(-6)                                  -> -
-    terminator Return(v13)
+    v10  Imm(0)                                           -> -
+    v11  BinopI { op=and, lhs=v7, rhs_imm=65535 }         -> x0
+    v12  StoreLocal { off=-6, value=v11, kind=I16 }       -> -
+    v13  LifetimeEnd(0)                                   -> -
+    v14  Imm(0)                                           -> -
+    v15  LocalAddr(-6)                                    -> x0
+    v16  Mcpy { dst=v0, src=v15, size=48, align=8 }       -> -
+    v17  LifetimeEnd(-6)                                  -> -
+    terminator Return(v0)
 ; --- SSA dump (ok=true) ent_pc=16 ---
 ; name=check_param_U2
 fn ent_pc=16 n_params=1 variadic=false locals=12
@@ -659,27 +661,28 @@ fn ent_pc=17 n_params=1 variadic=false locals=1
 ; --- SSA dump (ok=true) ent_pc=18 ---
 ; name=param_U3
 fn ent_pc=18 n_params=3 variadic=false locals=6
-  spill_count=0 gpr_used=[] fp_used=[]
+  spill_count=0 gpr_used=[3] fp_used=[]
   block 0  start_pc=0
-    v0   AllocaInit(0)                                    -> -
-    v1   ParamRef(2, kind=I32)                            -> x6
-    v2   Imm(0)                                           -> -
-    v3   LocalAddr(-6)                                    -> -
-    v4   Imm(0)                                           -> -
-    v5   Call { target_pc=3, args=[v1], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v6   RetPart(0, kind=I64)                             -> x0
-    v7   Imm(0)                                           -> -
-    v8   StoreLocal { off=-6, value=v6, kind=I16 }        -> -
-    v9   BinopI { op=shru, lhs=v6, rhs_imm=16 }           -> x0
-    v10  StoreLocal { off=-6, disp=2, value=v9, kind=I8 } -> -
-    v11  Imm(0)                                           -> -
-    v12  Copy { value=v3, fp=false }                      -> -
-    v13  LifetimeEnd(0)                                   -> -
-    v14  LoadLocal { off=2, kind=I64 }                    -> x0
-    v15  LocalAddr(-6)                                    -> x1
-    v16  Mcpy { dst=v14, src=v15, size=48, align=8 }      -> -
-    v17  LifetimeEnd(-6)                                  -> -
-    terminator Return(v14)
+    v0   ParamRef(0, kind=I64)                            -> x3
+    v1   AllocaInit(0)                                    -> -
+    v2   ParamRef(2, kind=I32)                            -> x6
+    v3   Imm(0)                                           -> -
+    v4   LocalAddr(-6)                                    -> -
+    v5   Imm(0)                                           -> -
+    v6   Call { target_pc=3, args=[v2], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v7   RetPart(0, kind=I64)                             -> x0
+    v8   Imm(0)                                           -> -
+    v9   StoreLocal { off=-6, value=v7, kind=I16 }        -> -
+    v10  BinopI { op=shru, lhs=v7, rhs_imm=16 }           -> x0
+    v11  StoreLocal { off=-6, disp=2, value=v10, kind=I8 } -> -
+    v12  Imm(0)                                           -> -
+    v13  Copy { value=v4, fp=false }                      -> -
+    v14  LifetimeEnd(0)                                   -> -
+    v15  Imm(0)                                           -> -
+    v16  LocalAddr(-6)                                    -> x0
+    v17  Mcpy { dst=v0, src=v16, size=48, align=8 }       -> -
+    v18  LifetimeEnd(-6)                                  -> -
+    terminator Return(v0)
 ; --- SSA dump (ok=true) ent_pc=19 ---
 ; name=check_param_U3
 fn ent_pc=19 n_params=1 variadic=false locals=12
@@ -780,26 +783,27 @@ fn ent_pc=20 n_params=1 variadic=false locals=1
 ; --- SSA dump (ok=true) ent_pc=21 ---
 ; name=param_B4
 fn ent_pc=21 n_params=3 variadic=false locals=6
-  spill_count=0 gpr_used=[] fp_used=[]
+  spill_count=0 gpr_used=[3] fp_used=[]
   block 0  start_pc=0
-    v0   AllocaInit(0)                                    -> -
-    v1   ParamRef(2, kind=I32)                            -> x6
-    v2   Imm(0)                                           -> -
-    v3   LocalAddr(-6)                                    -> -
-    v4   Imm(0)                                           -> -
-    v5   Call { target_pc=4, args=[v1], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v6   RetPart(0, kind=I64)                             -> x0
-    v7   Imm(0)                                           -> -
+    v0   ParamRef(0, kind=I64)                            -> x3
+    v1   AllocaInit(0)                                    -> -
+    v2   ParamRef(2, kind=I32)                            -> x6
+    v3   Imm(0)                                           -> -
+    v4   LocalAddr(-6)                                    -> -
+    v5   Imm(0)                                           -> -
+    v6   Call { target_pc=4, args=[v2], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v7   RetPart(0, kind=I64)                             -> x0
     v8   Imm(0)                                           -> -
     v9   Imm(0)                                           -> -
-    v10  BinopI { op=and, lhs=v6, rhs_imm=4294967295 }    -> -
-    v11  StoreLocal { off=-6, value=v6, kind=I32 }        -> -
-    v12  LifetimeEnd(0)                                   -> -
-    v13  LoadLocal { off=2, kind=I64 }                    -> x0
-    v14  LocalAddr(-6)                                    -> x1
-    v15  Mcpy { dst=v13, src=v14, size=48, align=8 }      -> -
-    v16  LifetimeEnd(-6)                                  -> -
-    terminator Return(v13)
+    v10  Imm(0)                                           -> -
+    v11  BinopI { op=and, lhs=v7, rhs_imm=4294967295 }    -> -
+    v12  StoreLocal { off=-6, value=v7, kind=I32 }        -> -
+    v13  LifetimeEnd(0)                                   -> -
+    v14  Imm(0)                                           -> -
+    v15  LocalAddr(-6)                                    -> x0
+    v16  Mcpy { dst=v0, src=v15, size=48, align=8 }       -> -
+    v17  LifetimeEnd(-6)                                  -> -
+    terminator Return(v0)
 ; --- SSA dump (ok=true) ent_pc=22 ---
 ; name=check_param_B4
 fn ent_pc=22 n_params=1 variadic=false locals=12
@@ -902,27 +906,28 @@ fn ent_pc=23 n_params=1 variadic=false locals=1
 ; --- SSA dump (ok=true) ent_pc=24 ---
 ; name=param_U5
 fn ent_pc=24 n_params=3 variadic=false locals=6
-  spill_count=0 gpr_used=[] fp_used=[]
+  spill_count=0 gpr_used=[3] fp_used=[]
   block 0  start_pc=0
-    v0   AllocaInit(0)                                    -> -
-    v1   ParamRef(2, kind=I32)                            -> x6
-    v2   Imm(0)                                           -> -
-    v3   LocalAddr(-6)                                    -> -
-    v4   Imm(0)                                           -> -
-    v5   Call { target_pc=5, args=[v1], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v6   RetPart(0, kind=I64)                             -> x0
-    v7   Imm(0)                                           -> -
-    v8   StoreLocal { off=-6, value=v6, kind=I32 }        -> -
-    v9   BinopI { op=shru, lhs=v6, rhs_imm=32 }           -> x0
-    v10  StoreLocal { off=-6, disp=4, value=v9, kind=I8 } -> -
-    v11  Imm(0)                                           -> -
-    v12  Copy { value=v3, fp=false }                      -> -
-    v13  LifetimeEnd(0)                                   -> -
-    v14  LoadLocal { off=2, kind=I64 }                    -> x0
-    v15  LocalAddr(-6)                                    -> x1
-    v16  Mcpy { dst=v14, src=v15, size=48, align=8 }      -> -
-    v17  LifetimeEnd(-6)                                  -> -
-    terminator Return(v14)
+    v0   ParamRef(0, kind=I64)                            -> x3
+    v1   AllocaInit(0)                                    -> -
+    v2   ParamRef(2, kind=I32)                            -> x6
+    v3   Imm(0)                                           -> -
+    v4   LocalAddr(-6)                                    -> -
+    v5   Imm(0)                                           -> -
+    v6   Call { target_pc=5, args=[v2], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v7   RetPart(0, kind=I64)                             -> x0
+    v8   Imm(0)                                           -> -
+    v9   StoreLocal { off=-6, value=v7, kind=I32 }        -> -
+    v10  BinopI { op=shru, lhs=v7, rhs_imm=32 }           -> x0
+    v11  StoreLocal { off=-6, disp=4, value=v10, kind=I8 } -> -
+    v12  Imm(0)                                           -> -
+    v13  Copy { value=v4, fp=false }                      -> -
+    v14  LifetimeEnd(0)                                   -> -
+    v15  Imm(0)                                           -> -
+    v16  LocalAddr(-6)                                    -> x0
+    v17  Mcpy { dst=v0, src=v16, size=48, align=8 }       -> -
+    v18  LifetimeEnd(-6)                                  -> -
+    terminator Return(v0)
 ; --- SSA dump (ok=true) ent_pc=25 ---
 ; name=check_param_U5
 fn ent_pc=25 n_params=1 variadic=false locals=12
@@ -1024,27 +1029,28 @@ fn ent_pc=26 n_params=1 variadic=false locals=1
 ; --- SSA dump (ok=true) ent_pc=27 ---
 ; name=param_U6
 fn ent_pc=27 n_params=3 variadic=false locals=6
-  spill_count=0 gpr_used=[] fp_used=[]
+  spill_count=0 gpr_used=[3] fp_used=[]
   block 0  start_pc=0
-    v0   AllocaInit(0)                                    -> -
-    v1   ParamRef(2, kind=I32)                            -> x6
-    v2   Imm(0)                                           -> -
-    v3   LocalAddr(-6)                                    -> -
-    v4   Imm(0)                                           -> -
-    v5   Call { target_pc=6, args=[v1], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v6   RetPart(0, kind=I64)                             -> x0
-    v7   Imm(0)                                           -> -
-    v8   StoreLocal { off=-6, value=v6, kind=I32 }        -> -
-    v9   BinopI { op=shru, lhs=v6, rhs_imm=32 }           -> x0
-    v10  StoreLocal { off=-6, disp=4, value=v9, kind=I16 } -> -
-    v11  Imm(0)                                           -> -
-    v12  Copy { value=v3, fp=false }                      -> -
-    v13  LifetimeEnd(0)                                   -> -
-    v14  LoadLocal { off=2, kind=I64 }                    -> x0
-    v15  LocalAddr(-6)                                    -> x1
-    v16  Mcpy { dst=v14, src=v15, size=48, align=8 }      -> -
-    v17  LifetimeEnd(-6)                                  -> -
-    terminator Return(v14)
+    v0   ParamRef(0, kind=I64)                            -> x3
+    v1   AllocaInit(0)                                    -> -
+    v2   ParamRef(2, kind=I32)                            -> x6
+    v3   Imm(0)                                           -> -
+    v4   LocalAddr(-6)                                    -> -
+    v5   Imm(0)                                           -> -
+    v6   Call { target_pc=6, args=[v2], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v7   RetPart(0, kind=I64)                             -> x0
+    v8   Imm(0)                                           -> -
+    v9   StoreLocal { off=-6, value=v7, kind=I32 }        -> -
+    v10  BinopI { op=shru, lhs=v7, rhs_imm=32 }           -> x0
+    v11  StoreLocal { off=-6, disp=4, value=v10, kind=I16 } -> -
+    v12  Imm(0)                                           -> -
+    v13  Copy { value=v4, fp=false }                      -> -
+    v14  LifetimeEnd(0)                                   -> -
+    v15  Imm(0)                                           -> -
+    v16  LocalAddr(-6)                                    -> x0
+    v17  Mcpy { dst=v0, src=v16, size=48, align=8 }       -> -
+    v18  LifetimeEnd(-6)                                  -> -
+    terminator Return(v0)
 ; --- SSA dump (ok=true) ent_pc=28 ---
 ; name=check_param_U6
 fn ent_pc=28 n_params=1 variadic=false locals=12
@@ -1148,29 +1154,30 @@ fn ent_pc=29 n_params=1 variadic=false locals=1
 ; --- SSA dump (ok=true) ent_pc=30 ---
 ; name=param_U7
 fn ent_pc=30 n_params=3 variadic=false locals=6
-  spill_count=0 gpr_used=[] fp_used=[]
+  spill_count=0 gpr_used=[3] fp_used=[]
   block 0  start_pc=0
-    v0   AllocaInit(0)                                    -> -
-    v1   ParamRef(2, kind=I32)                            -> x6
-    v2   Imm(0)                                           -> -
-    v3   LocalAddr(-6)                                    -> -
-    v4   Imm(0)                                           -> -
-    v5   Call { target_pc=7, args=[v1], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v6   RetPart(0, kind=I64)                             -> x0
-    v7   Imm(0)                                           -> -
-    v8   StoreLocal { off=-6, value=v6, kind=I32 }        -> -
-    v9   BinopI { op=shru, lhs=v6, rhs_imm=32 }           -> x1
-    v10  StoreLocal { off=-6, disp=4, value=v9, kind=I16 } -> -
-    v11  BinopI { op=shru, lhs=v6, rhs_imm=48 }           -> x0
-    v12  StoreLocal { off=-6, disp=6, value=v11, kind=I8 } -> -
-    v13  Imm(0)                                           -> -
-    v14  Copy { value=v3, fp=false }                      -> -
-    v15  LifetimeEnd(0)                                   -> -
-    v16  LoadLocal { off=2, kind=I64 }                    -> x0
-    v17  LocalAddr(-6)                                    -> x1
-    v18  Mcpy { dst=v16, src=v17, size=48, align=8 }      -> -
-    v19  LifetimeEnd(-6)                                  -> -
-    terminator Return(v16)
+    v0   ParamRef(0, kind=I64)                            -> x3
+    v1   AllocaInit(0)                                    -> -
+    v2   ParamRef(2, kind=I32)                            -> x6
+    v3   Imm(0)                                           -> -
+    v4   LocalAddr(-6)                                    -> -
+    v5   Imm(0)                                           -> -
+    v6   Call { target_pc=7, args=[v2], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v7   RetPart(0, kind=I64)                             -> x0
+    v8   Imm(0)                                           -> -
+    v9   StoreLocal { off=-6, value=v7, kind=I32 }        -> -
+    v10  BinopI { op=shru, lhs=v7, rhs_imm=32 }           -> x1
+    v11  StoreLocal { off=-6, disp=4, value=v10, kind=I16 } -> -
+    v12  BinopI { op=shru, lhs=v7, rhs_imm=48 }           -> x0
+    v13  StoreLocal { off=-6, disp=6, value=v12, kind=I8 } -> -
+    v14  Imm(0)                                           -> -
+    v15  Copy { value=v4, fp=false }                      -> -
+    v16  LifetimeEnd(0)                                   -> -
+    v17  Imm(0)                                           -> -
+    v18  LocalAddr(-6)                                    -> x0
+    v19  Mcpy { dst=v0, src=v18, size=48, align=8 }       -> -
+    v20  LifetimeEnd(-6)                                  -> -
+    terminator Return(v0)
 ; --- SSA dump (ok=true) ent_pc=31 ---
 ; name=check_param_U7
 fn ent_pc=31 n_params=1 variadic=false locals=12
@@ -1272,27 +1279,28 @@ fn ent_pc=32 n_params=1 variadic=false locals=2
 ; --- SSA dump (ok=true) ent_pc=33 ---
 ; name=param_U12
 fn ent_pc=33 n_params=3 variadic=false locals=7
-  spill_count=0 gpr_used=[] fp_used=[]
+  spill_count=0 gpr_used=[3] fp_used=[]
   block 0  start_pc=0
-    v0   AllocaInit(0)                                    -> -
-    v1   ParamRef(2, kind=I32)                            -> x6
-    v2   Imm(0)                                           -> -
-    v3   LocalAddr(-7)                                    -> -
-    v4   Imm(0)                                           -> -
-    v5   Call { target_pc=8, args=[v1], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v6   RetPart(0, kind=I64)                             -> x0
-    v7   RetPart(1, kind=I64)                             -> x2
-    v8   Imm(0)                                           -> -
-    v9   StoreLocal { off=-7, value=v6, kind=I64 }        -> -
-    v10  StoreLocal { off=-7, disp=8, value=v7, kind=I32 } -> -
-    v11  Imm(0)                                           -> -
-    v12  Copy { value=v3, fp=false }                      -> -
-    v13  LifetimeEnd(0)                                   -> -
-    v14  LoadLocal { off=2, kind=I64 }                    -> x0
-    v15  LocalAddr(-7)                                    -> x1
-    v16  Mcpy { dst=v14, src=v15, size=56, align=8 }      -> -
-    v17  LifetimeEnd(-7)                                  -> -
-    terminator Return(v14)
+    v0   ParamRef(0, kind=I64)                            -> x3
+    v1   AllocaInit(0)                                    -> -
+    v2   ParamRef(2, kind=I32)                            -> x6
+    v3   Imm(0)                                           -> -
+    v4   LocalAddr(-7)                                    -> -
+    v5   Imm(0)                                           -> -
+    v6   Call { target_pc=8, args=[v2], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v7   RetPart(0, kind=I64)                             -> x0
+    v8   RetPart(1, kind=I64)                             -> x2
+    v9   Imm(0)                                           -> -
+    v10  StoreLocal { off=-7, value=v7, kind=I64 }        -> -
+    v11  StoreLocal { off=-7, disp=8, value=v8, kind=I32 } -> -
+    v12  Imm(0)                                           -> -
+    v13  Copy { value=v4, fp=false }                      -> -
+    v14  LifetimeEnd(0)                                   -> -
+    v15  Imm(0)                                           -> -
+    v16  LocalAddr(-7)                                    -> x0
+    v17  Mcpy { dst=v0, src=v16, size=56, align=8 }       -> -
+    v18  LifetimeEnd(-7)                                  -> -
+    terminator Return(v0)
 ; --- SSA dump (ok=true) ent_pc=34 ---
 ; name=check_param_U12
 fn ent_pc=34 n_params=1 variadic=false locals=14
@@ -1389,23 +1397,24 @@ fn ent_pc=35 n_params=1 variadic=false locals=2
 ; --- SSA dump (ok=true) ent_pc=36 ---
 ; name=param_F3
 fn ent_pc=36 n_params=3 variadic=false locals=9
-  spill_count=0 gpr_used=[] fp_used=[]
+  spill_count=0 gpr_used=[3] fp_used=[]
   block 0  start_pc=0
-    v0   AllocaInit(0)                                    -> -
-    v1   ParamRef(2, kind=I32)                            -> x6
-    v2   Imm(0)                                           -> -
-    v3   LocalAddr(-7)                                    -> -
-    v4   Imm(0)                                           -> -
-    v5   Call { target_pc=9, args=[v1], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v6   LocalAddr(-9)                                    -> x0
-    v7   LocalAddr(-7)                                    -> x1
-    v8   Mcpy { dst=v7, src=v6, size=12, align=4 }        -> -
-    v9   LifetimeEnd(-9)                                  -> -
-    v10  LoadLocal { off=2, kind=I64 }                    -> x0
-    v11  LocalAddr(-7)                                    -> x1
-    v12  Mcpy { dst=v10, src=v11, size=56, align=8 }      -> -
-    v13  LifetimeEnd(-7)                                  -> -
-    terminator Return(v10)
+    v0   ParamRef(0, kind=I64)                            -> x3
+    v1   AllocaInit(0)                                    -> -
+    v2   ParamRef(2, kind=I32)                            -> x6
+    v3   Imm(0)                                           -> -
+    v4   LocalAddr(-7)                                    -> -
+    v5   Imm(0)                                           -> -
+    v6   Call { target_pc=9, args=[v2], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v7   LocalAddr(-9)                                    -> x0
+    v8   LocalAddr(-7)                                    -> x1
+    v9   Mcpy { dst=v8, src=v7, size=12, align=4 }        -> -
+    v10  LifetimeEnd(-9)                                  -> -
+    v11  Imm(0)                                           -> -
+    v12  LocalAddr(-7)                                    -> x0
+    v13  Mcpy { dst=v0, src=v12, size=56, align=8 }       -> -
+    v14  LifetimeEnd(-7)                                  -> -
+    terminator Return(v0)
 ; --- SSA dump (ok=true) ent_pc=37 ---
 ; name=check_param_F3
 fn ent_pc=37 n_params=1 variadic=false locals=14
@@ -1516,31 +1525,32 @@ fn ent_pc=38 n_params=1 variadic=false locals=2
 ; --- SSA dump (ok=true) ent_pc=39 ---
 ; name=param_FI
 fn ent_pc=39 n_params=3 variadic=false locals=7
-  spill_count=0 gpr_used=[] fp_used=[]
+  spill_count=0 gpr_used=[3] fp_used=[]
   block 0  start_pc=0
-    v0   AllocaInit(0)                                    -> -
-    v1   ParamRef(2, kind=I32)                            -> x6
-    v2   Imm(0)                                           -> -
-    v3   LocalAddr(-7)                                    -> -
-    v4   Imm(0)                                           -> -
-    v5   Call { target_pc=10, args=[v1], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v6   RetPart(0, kind=I64)                             -> x0
-    v7   RetPart(1, kind=I64)                             -> x2
-    v8   Imm(0)                                           -> -
-    v9   StoreLocal { off=-7, value=v6, kind=I64 }        -> -
-    v10  StoreLocal { off=-7, disp=8, value=v7, kind=I8 } -> -
-    v11  BinopI { op=shru, lhs=v7, rhs_imm=8 }            -> x0
-    v12  StoreLocal { off=-7, disp=9, value=v11, kind=I8 } -> -
-    v13  BinopI { op=shru, lhs=v7, rhs_imm=16 }           -> x2
-    v14  StoreLocal { off=-7, disp=10, value=v13, kind=I16 } -> -
-    v15  Imm(0)                                           -> -
-    v16  Copy { value=v3, fp=false }                      -> -
-    v17  LifetimeEnd(0)                                   -> -
-    v18  LoadLocal { off=2, kind=I64 }                    -> x0
-    v19  LocalAddr(-7)                                    -> x1
-    v20  Mcpy { dst=v18, src=v19, size=56, align=8 }      -> -
-    v21  LifetimeEnd(-7)                                  -> -
-    terminator Return(v18)
+    v0   ParamRef(0, kind=I64)                            -> x3
+    v1   AllocaInit(0)                                    -> -
+    v2   ParamRef(2, kind=I32)                            -> x6
+    v3   Imm(0)                                           -> -
+    v4   LocalAddr(-7)                                    -> -
+    v5   Imm(0)                                           -> -
+    v6   Call { target_pc=10, args=[v2], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v7   RetPart(0, kind=I64)                             -> x0
+    v8   RetPart(1, kind=I64)                             -> x2
+    v9   Imm(0)                                           -> -
+    v10  StoreLocal { off=-7, value=v7, kind=I64 }        -> -
+    v11  StoreLocal { off=-7, disp=8, value=v8, kind=I8 } -> -
+    v12  BinopI { op=shru, lhs=v8, rhs_imm=8 }            -> x0
+    v13  StoreLocal { off=-7, disp=9, value=v12, kind=I8 } -> -
+    v14  BinopI { op=shru, lhs=v8, rhs_imm=16 }           -> x2
+    v15  StoreLocal { off=-7, disp=10, value=v14, kind=I16 } -> -
+    v16  Imm(0)                                           -> -
+    v17  Copy { value=v4, fp=false }                      -> -
+    v18  LifetimeEnd(0)                                   -> -
+    v19  Imm(0)                                           -> -
+    v20  LocalAddr(-7)                                    -> x0
+    v21  Mcpy { dst=v0, src=v20, size=56, align=8 }       -> -
+    v22  LifetimeEnd(-7)                                  -> -
+    terminator Return(v0)
 ; --- SSA dump (ok=true) ent_pc=40 ---
 ; name=check_param_FI
 fn ent_pc=40 n_params=1 variadic=false locals=14

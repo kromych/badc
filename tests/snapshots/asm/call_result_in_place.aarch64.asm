@@ -16,22 +16,15 @@ Disassembly of section .text:
 <make>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	sub	sp, sp, #0x30
+               	sub	sp, sp, #0x10
                	str	x8, [sp, #0x8]
-               	add	x1, sp, #0x10
+               	ldr	x1, [sp, #0x8]
                	add	x2, x0, #0x1
-               	stp	x0, x2, [sp, #0x10]
-               	add	x2, x0, #0x2
-               	add	x0, x0, #0x3
-               	stp	x2, x0, [sp, #0x20]
-               	mov	x16, x1
-               	ldr	x17, [sp, #0x8]
-               	ldp	x0, x1, [x16]
-               	stp	x0, x1, [x17]
-               	ldp	x0, x1, [x16, #0x10]
-               	stp	x0, x1, [x17, #0x10]
-               	mov	x0, x17
-               	add	sp, sp, #0x30
+               	add	x3, x0, #0x2
+               	add	x4, x0, #0x3
+               	stp	x0, x2, [x1]
+               	stp	x3, x4, [x1, #0x10]
+               	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
 
@@ -48,63 +41,41 @@ Disassembly of section .text:
 <rotate_global>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	sub	sp, sp, #0x30
+               	sub	sp, sp, #0x10
                	str	x8, [sp, #0x8]
-               	add	x0, sp, #0x10
+               	ldr	x0, [sp, #0x8]
                	adrp	x1, <page>
-               	ldr	x2, [x1, #0x20]
-               	ldr	x2, [x2, #0x18]
-               	str	x2, [sp, #0x10]
-               	ldr	x2, [x1, #0x20]
-               	ldr	x2, [x2]
-               	str	x2, [sp, #0x18]
-               	ldr	x2, [x1, #0x20]
-               	ldr	x2, [x2, #0x8]
-               	str	x2, [sp, #0x20]
-               	ldr	x1, [x1, #0x20]
-               	ldr	x1, [x1, #0x10]
-               	str	x1, [sp, #0x28]
-               	mov	x16, x0
-               	ldr	x17, [sp, #0x8]
-               	ldp	x0, x1, [x16]
-               	stp	x0, x1, [x17]
-               	ldp	x0, x1, [x16, #0x10]
-               	stp	x0, x1, [x17, #0x10]
-               	mov	x0, x17
-               	add	sp, sp, #0x30
+               	ldr	x1, [x1, <lo12>]
+               	ldr	x2, [x1, #0x18]
+               	ldr	x3, [x1]
+               	ldur	q0, [x1, #0x8]
+               	stp	x2, x3, [x0]
+               	str	q0, [x0, #0x10]
+               	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
 
 <rotate_arg>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	sub	sp, sp, #0x30
+               	sub	sp, sp, #0x10
                	str	x8, [sp, #0x8]
-               	add	x1, sp, #0x10
+               	ldr	x1, [sp, #0x8]
                	ldr	x2, [x0, #0x18]
-               	str	x2, [sp, #0x10]
-               	ldr	x2, [x0]
-               	str	x2, [sp, #0x18]
-               	ldr	x2, [x0, #0x8]
-               	str	x2, [sp, #0x20]
-               	ldr	x0, [x0, #0x10]
-               	str	x0, [sp, #0x28]
-               	mov	x16, x1
-               	ldr	x17, [sp, #0x8]
-               	ldp	x0, x1, [x16]
-               	stp	x0, x1, [x17]
-               	ldp	x0, x1, [x16, #0x10]
-               	stp	x0, x1, [x17, #0x10]
-               	mov	x0, x17
-               	add	sp, sp, #0x30
+               	ldr	x3, [x0]
+               	ldur	q0, [x0, #0x8]
+               	stp	x2, x3, [x1]
+               	str	q0, [x1, #0x10]
+               	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
 
 <clobber_global>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
-               	sub	sp, sp, #0x30
-               	str	x8, [sp, #0x8]
+               	str	x20, [sp, #-0x30]!
+               	stp	x29, x30, [sp, #0x20]
+               	add	x29, sp, #0x20
+               	str	x8, [sp, #0x18]
+               	ldr	x20, [sp, #0x18]
                	adrp	x0, <page>
                	ldr	x1, [x0, #0x20]
                	mov	x2, #0x64               // =100
@@ -113,18 +84,10 @@ Disassembly of section .text:
                	mov	x1, #0x190              // =400
                	str	x1, [x0, #0x18]
                	mov	x0, #0x7                // =7
-               	add	x8, sp, #0x10
+               	ldr	x8, [sp, #0x18]
                	bl	<addr>
-               	add	x0, sp, #0x10
-               	mov	x16, x0
-               	ldr	x17, [sp, #0x8]
-               	ldp	x0, x1, [x16]
-               	stp	x0, x1, [x17]
-               	ldp	x0, x1, [x16, #0x10]
-               	stp	x0, x1, [x17, #0x10]
-               	mov	x0, x17
-               	add	sp, sp, #0x30
-               	ldp	x29, x30, [sp], #0x10
+               	ldp	x29, x30, [sp, #0x20]
+               	ldr	x20, [sp], #0x30
                	ret
 
 <swap_global>:

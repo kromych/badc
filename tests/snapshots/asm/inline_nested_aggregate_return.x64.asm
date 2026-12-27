@@ -33,29 +33,19 @@ Disassembly of section .text:
                	retq
 
 <make_wide>:
-               	subq	$0x48, %rsp
-               	movq	%rdi, (%rsp)
-               	leaq	0x10(%rsp), %rcx
-               	movq	%rsi, 0x10(%rsp)
-               	leaq	0x1(%rsi), %rax
-               	movq	%rax, 0x18(%rsp)
-               	leaq	0x2(%rsi), %rax
-               	movq	%rax, 0x20(%rsp)
-               	leaq	0x3(%rsi), %rax
-               	movq	%rax, 0x28(%rsp)
-               	leaq	0x4(%rsi), %rax
-               	movq	%rax, 0x30(%rsp)
-               	leaq	0x5(%rsi), %rax
-               	movq	%rax, 0x38(%rsp)
+               	movq	%rdi, %rax
+               	movq	%rsi, (%rax)
+               	leaq	0x1(%rsi), %rcx
+               	movq	%rcx, 0x8(%rax)
+               	leaq	0x2(%rsi), %rcx
+               	movq	%rcx, 0x10(%rax)
+               	leaq	0x3(%rsi), %rcx
+               	movq	%rcx, 0x18(%rax)
+               	leaq	0x4(%rsi), %rcx
+               	movq	%rcx, 0x20(%rax)
+               	leaq	0x5(%rsi), %rcx
+               	movq	%rcx, 0x28(%rax)
                	addl	$0x1, <rip> # <addr>
-               	movq	(%rsp), %rax
-               	movups	(%rcx), %xmm14
-               	movups	%xmm14, (%rax)
-               	movups	0x10(%rcx), %xmm14
-               	movups	%xmm14, 0x10(%rax)
-               	movups	0x20(%rcx), %xmm14
-               	movups	%xmm14, 0x20(%rax)
-               	addq	$0x48, %rsp
                	retq
 
 <main>:

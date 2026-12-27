@@ -46,10 +46,15 @@ Disassembly of section .text:
                	andq	$-0x100, %rsp
                	movq	%rsp, %rbx
                	movl	$0x5, %r13d
-               	leaq	0x40(%rbx), %rdi
-               	movl	$0x1, %esi
-               	movl	$0x40, %edx
-               	callq	<addr>
+               	movabsq	$0x101010101010101, %rax # imm = 0x101010101010101
+               	movq	%rax, 0x40(%rbx)
+               	movq	%rax, 0x48(%rbx)
+               	movq	%rax, 0x50(%rbx)
+               	movq	%rax, 0x58(%rbx)
+               	movq	%rax, 0x60(%rbx)
+               	movq	%rax, 0x68(%rbx)
+               	movq	%rax, 0x70(%rbx)
+               	movq	%rax, 0x78(%rbx)
                	movq	$0x5, (%rbx)
                	movq	$0x6, 0x8(%rbx)
                	movq	$0x7, 0x10(%rbx)
@@ -86,7 +91,6 @@ Disassembly of section .text:
                	movq	%r14, %rsi
                	callq	<addr>
                	leaq	0x40(%rbx), %rcx
-               	nopw	(%rax,%rax)
                	testb	$0x3f, %cl
                	movl	$0x1, %eax
                	jne	<addr>

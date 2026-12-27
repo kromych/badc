@@ -64,33 +64,22 @@ Disassembly of section .text:
 <cat>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	sub	sp, sp, #0x30
-               	str	x8, [sp, #0x28]
-               	mov	x0, sp
+               	sub	sp, sp, #0x10
+               	str	x8, [sp, #0x8]
+               	ldr	x0, [sp, #0x8]
                	mov	w1, v0.s[0]
-               	str	w1, [sp]
-               	mov	w1, v0.s[1]
-               	str	w1, [sp, #0x4]
-               	mov	w1, v0.s[2]
-               	str	w1, [sp, #0x8]
-               	mov	w1, v0.s[3]
-               	str	w1, [sp, #0xc]
-               	mov	w1, v1.s[0]
-               	str	w1, [sp, #0x10]
-               	mov	w1, v1.s[1]
-               	str	w1, [sp, #0x14]
-               	mov	w1, v1.s[2]
-               	str	w1, [sp, #0x18]
-               	mov	w1, v1.s[3]
-               	str	w1, [sp, #0x1c]
-               	mov	x16, x0
-               	ldr	x17, [sp, #0x28]
-               	ldp	x0, x1, [x16]
-               	stp	x0, x1, [x17]
-               	ldp	x0, x1, [x16, #0x10]
-               	stp	x0, x1, [x17, #0x10]
-               	mov	x0, x17
-               	add	sp, sp, #0x30
+               	mov	w2, v0.s[1]
+               	mov	w3, v0.s[2]
+               	mov	w4, v0.s[3]
+               	mov	w5, v1.s[0]
+               	mov	w6, v1.s[1]
+               	mov	w7, v1.s[2]
+               	mov	w8, v1.s[3]
+               	stp	w1, w2, [x0]
+               	stp	w3, w4, [x0, #0x8]
+               	stp	w5, w6, [x0, #0x10]
+               	stp	w7, w8, [x0, #0x18]
+               	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
 

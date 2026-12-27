@@ -29,10 +29,14 @@ Disassembly of section .text:
                	pushq	%rax
                	movl	$0x8, %edi
                	callq	<addr>
-               	movq	%rax, %rdi
-               	xorl	%esi, %esi
-               	movl	$0x64, %edx
-               	callq	<addr>
+               	xorps	%xmm14, %xmm14
+               	movups	%xmm14, (%rax)
+               	movups	%xmm14, 0x10(%rax)
+               	movups	%xmm14, 0x20(%rax)
+               	movups	%xmm14, 0x30(%rax)
+               	movups	%xmm14, 0x40(%rax)
+               	movups	%xmm14, 0x50(%rax)
+               	movl	$0x0, 0x60(%rax)
                	xorl	%eax, %eax
                	popq	%r11
                	retq

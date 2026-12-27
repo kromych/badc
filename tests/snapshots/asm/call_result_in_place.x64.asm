@@ -26,17 +26,14 @@ Disassembly of section .text:
                	int3
 
 <make>:
-               	subq	$0x18, %rsp
-               	movq	%rdi, (%rsp)
+               	movq	%rdi, %rax
                	leaq	0x1(%rsi), %rcx
                	leaq	0x2(%rsi), %rdx
                	leaq	0x3(%rsi), %rdi
-               	movq	(%rsp), %rax
                	movq	%rsi, (%rax)
                	movq	%rcx, 0x8(%rax)
                	movq	%rdx, 0x10(%rax)
                	movq	%rdi, 0x18(%rax)
-               	addq	$0x18, %rsp
                	retq
 
 <makep>:
@@ -54,56 +51,42 @@ Disassembly of section .text:
                	retq
 
 <rotate_global>:
-               	subq	$0x18, %rsp
-               	movq	%rdi, (%rsp)
-               	movq	<rip>, %rax # <addr>
-               	movq	0x18(%rax), %rcx
-               	movq	(%rax), %rdx
-               	movq	0x8(%rax), %rsi
-               	movq	0x10(%rax), %rdi
-               	movq	(%rsp), %rax
-               	movq	%rcx, (%rax)
-               	movq	%rdx, 0x8(%rax)
-               	movq	%rsi, 0x10(%rax)
-               	movq	%rdi, 0x18(%rax)
-               	addq	$0x18, %rsp
+               	movq	%rdi, %rax
+               	movq	<rip>, %rcx # <addr>
+               	movq	0x18(%rcx), %rdx
+               	movq	(%rcx), %rsi
+               	movq	0x8(%rcx), %rdi
+               	movq	0x10(%rcx), %rcx
+               	movq	%rdx, (%rax)
+               	movq	%rsi, 0x8(%rax)
+               	movq	%rdi, 0x10(%rax)
+               	movq	%rcx, 0x18(%rax)
                	retq
 
 <rotate_arg>:
-               	subq	$0x18, %rsp
-               	movq	%rdi, (%rsp)
+               	movq	%rdi, %rax
                	movq	0x18(%rsi), %rcx
                	movq	(%rsi), %rdx
                	movq	0x8(%rsi), %rdi
                	movq	0x10(%rsi), %rsi
-               	movq	(%rsp), %rax
                	movq	%rcx, (%rax)
                	movq	%rdx, 0x8(%rax)
                	movq	%rdi, 0x10(%rax)
                	movq	%rsi, 0x18(%rax)
-               	addq	$0x18, %rsp
                	retq
 
 <clobber_global>:
-               	subq	$0x40, %rsp
                	pushq	%rbx
-               	movq	%rdi, 0x10(%rsp)
+               	movq	%rdi, %rbx
                	movq	<rip>, %rax # <addr>
                	movq	$0x64, (%rax)
                	movq	<rip>, %rax # <addr>
                	movq	$0x190, 0x18(%rax)      # imm = 0x190
-               	movq	0x10(%rsp), %rbx
-               	leaq	0x20(%rsp), %rdi
+               	movq	%rbx, %rdi
                	movl	$0x7, %esi
                	callq	<addr>
-               	leaq	0x20(%rsp), %rax
-               	movups	(%rax), %xmm14
-               	movups	%xmm14, (%rbx)
-               	movups	0x10(%rax), %xmm14
-               	movups	%xmm14, 0x10(%rbx)
                	movq	%rbx, %rax
                	popq	%rbx
-               	addq	$0x40, %rsp
                	retq
 
 <swap_global>:

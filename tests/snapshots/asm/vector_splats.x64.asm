@@ -100,27 +100,21 @@ Disassembly of section .text:
                	retq
 
 <s16i>:
-               	subq	$0x18, %rsp
-               	movq	%rdi, (%rsp)
+               	movq	%rdi, %rax
                	vmovd	%esi, %xmm0
                	vpbroadcastd	%xmm0, %ymm0
-               	movq	(%rsp), %rax
                	vmovups	%ymm0, (%rax)
                	vmovups	%ymm0, 0x20(%rax)
                	vzeroupper
-               	addq	$0x18, %rsp
                	retq
 
 <s8l>:
-               	subq	$0x18, %rsp
-               	movq	%rdi, (%rsp)
+               	movq	%rdi, %rax
                	vmovq	%rsi, %xmm0
                	vpbroadcastq	%xmm0, %ymm0
-               	movq	(%rsp), %rax
                	vmovups	%ymm0, (%rax)
                	vmovups	%ymm0, 0x20(%rax)
                	vzeroupper
-               	addq	$0x18, %rsp
                	retq
 
 <k_byte>:

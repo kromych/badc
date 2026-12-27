@@ -35,12 +35,12 @@ Disassembly of section .text:
                	and	sp, x16, #0xffffffffffffff00
                	mov	x20, sp
                	mov	x25, #0x5               // =5
-               	add	x0, x20, #0x40
-               	mov	x1, #0x1                // =1
-               	mov	x2, #0x40               // =64
-               	bl	<addr>
-               	mov	x0, #0x5                // =5
-               	str	x0, [x20]
+               	mov	x0, #0x101010101010101  // =72340172838076673
+               	stp	x0, x0, [x20, #0x40]
+               	stp	x0, x0, [x20, #0x50]
+               	stp	x0, x0, [x20, #0x60]
+               	stp	x0, x0, [x20, #0x70]
+               	str	x25, [x20]
                	mov	x0, #0x6                // =6
                	str	x0, [x20, #0x8]
                	mov	x0, #0x7                // =7

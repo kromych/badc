@@ -188,20 +188,21 @@ Disassembly of section .text:
                	retq
 
 <swap_m1>:
-               	subq	$0x48, %rsp
+               	subq	$0x40, %rsp
+               	pushq	%rbx
                	subq	$0x20, %rsp
-               	movq	%rdi, 0x50(%rsp)
                	movq	0x70(%rsp), %r10
-               	movq	%r10, 0x20(%rsp)
+               	movq	%r10, 0x30(%rsp)
                	movq	0x78(%rsp), %r10
-               	movq	%r10, 0x28(%rsp)
+               	movq	%r10, 0x38(%rsp)
+               	movq	%rdi, %rbx
                	movl	$0x2, %edi
                	pushq	%rdi
                	fildll	(%rsp)
                	popq	%rdi
-               	fstpt	0x30(%rsp)
-               	leaq	0x30(%rsp), %r9
-               	leaq	0x20(%rsp), %rax
+               	fstpt	0x40(%rsp)
+               	leaq	0x40(%rsp), %r9
+               	leaq	0x30(%rsp), %rax
                	movq	%rax, %r10
                	movq	(%r10), %r11
                	movq	%r11, (%rsp)
@@ -215,14 +216,15 @@ Disassembly of section .text:
                	fldt	(%rsp)
                	fldt	0x10(%rsp)
                	faddp	%st, %st(1)
-               	fstpt	0x40(%rsp)
-               	movq	0x40(%rsp), %rcx
-               	movq	0x48(%rsp), %rdx
+               	fstpt	0x50(%rsp)
                	movq	0x50(%rsp), %rax
-               	movq	%rcx, (%rax)
-               	movq	%rdx, 0x8(%rax)
+               	movq	0x58(%rsp), %rcx
+               	movq	%rax, (%rbx)
+               	movq	%rcx, 0x8(%rbx)
+               	movq	%rbx, %rax
                	addq	$0x20, %rsp
-               	addq	$0x48, %rsp
+               	popq	%rbx
+               	addq	$0x40, %rsp
                	retq
 
 <after_u2>:

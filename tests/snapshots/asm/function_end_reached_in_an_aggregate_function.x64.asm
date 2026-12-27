@@ -26,15 +26,12 @@ Disassembly of section .text:
                	int3
 
 <memory>:
+               	movq	%rdi, %rax
                	testl	%esi, %esi
                	je	<addr>
-               	subq	$0x18, %rsp
-               	movq	%rdi, (%rsp)
-               	movq	(%rsp), %rax
                	movq	$0x1, (%rax)
                	movq	$0x2, 0x8(%rax)
                	movq	$0x3, 0x10(%rax)
-               	addq	$0x18, %rsp
                	retq
                	xorl	%eax, %eax
                	retq

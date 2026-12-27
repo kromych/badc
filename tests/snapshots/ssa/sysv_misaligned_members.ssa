@@ -68,48 +68,50 @@ fn ent_pc=2 n_params=2 variadic=false locals=1
     terminator Return(v16)
 ; --- SSA dump (ok=true) ent_pc=3 ---
 ; name=make_p1
-fn ent_pc=3 n_params=3 variadic=false locals=1
+fn ent_pc=3 n_params=3 variadic=false locals=0
   spill_count=0 gpr_used=[] fp_used=[]
   block 0  start_pc=0
-    v0   AllocaInit(0)                                    -> -
-    v1   Imm(6)                                           -> -
-    v2   Imm(0)                                           -> -
-    v3   Imm(77)                                          -> -
-    v4   Imm(0)                                           -> -
-    v5   LocalAddr(-1)                                    -> x1
+    v0   ParamRef(0, kind=I64)                            -> x0
+    v1   AllocaInit(0)                                    -> -
+    v2   Imm(6)                                           -> -
+    v3   Imm(0)                                           -> -
+    v4   Imm(77)                                          -> -
+    v5   Imm(0)                                           -> -
     v6   Imm(0)                                           -> -
-    v7   StoreLocal { off=-1, value=v1, kind=I8 }         -> -
-    v8   LocalAddr(-1)                                    -> -
-    v9   BinopI { op=add, lhs=v5, rhs_imm=1 }             -> -
-    v10  Imm(0)                                           -> -
-    v11  StoreLocal { off=-1, disp=1, value=v3, kind=I32 } -> -
-    v12  LoadLocal { off=2, kind=I64 }                    -> x0
-    v13  LocalAddr(-1)                                    -> -
-    v14  Mcpy { dst=v12, src=v5, size=5, align=1 }        -> -
-    v15  LifetimeEnd(-1)                                  -> -
-    terminator Return(v12)
+    v7   Imm(0)                                           -> -
+    v8   Store { addr=v0, disp=0, value=v2, kind=I8 }     -> -
+    v9   Imm(0)                                           -> -
+    v10  BinopI { op=add, lhs=v0, rhs_imm=1 }             -> -
+    v11  Imm(0)                                           -> -
+    v12  Store { addr=v0, disp=1, value=v4, kind=I32, align=1 } -> -
+    v13  Imm(0)                                           -> -
+    v14  Imm(0)                                           -> -
+    v15  Copy { value=v0, fp=false }                      -> -
+    v16  LifetimeEnd(0)                                   -> -
+    terminator Return(v0)
 ; --- SSA dump (ok=true) ent_pc=4 ---
 ; name=make_p2
-fn ent_pc=4 n_params=3 variadic=false locals=1
+fn ent_pc=4 n_params=3 variadic=false locals=0
   spill_count=0 gpr_used=[] fp_used=[]
   block 0  start_pc=0
-    v0   AllocaInit(0)                                    -> -
-    v1   Imm(4)                                           -> -
-    v2   Imm(0)                                           -> -
-    v3   Imm(11)                                          -> -
-    v4   Imm(0)                                           -> -
-    v5   LocalAddr(-1)                                    -> x1
+    v0   ParamRef(0, kind=I64)                            -> x0
+    v1   AllocaInit(0)                                    -> -
+    v2   Imm(4)                                           -> -
+    v3   Imm(0)                                           -> -
+    v4   Imm(11)                                          -> -
+    v5   Imm(0)                                           -> -
     v6   Imm(0)                                           -> -
-    v7   StoreLocal { off=-1, value=v1, kind=I16 }        -> -
-    v8   LocalAddr(-1)                                    -> -
-    v9   BinopI { op=add, lhs=v5, rhs_imm=2 }             -> -
-    v10  Imm(0)                                           -> -
-    v11  StoreLocal { off=-1, disp=2, value=v3, kind=I32 } -> -
-    v12  LoadLocal { off=2, kind=I64 }                    -> x0
-    v13  LocalAddr(-1)                                    -> -
-    v14  Mcpy { dst=v12, src=v5, size=6, align=1 }        -> -
-    v15  LifetimeEnd(-1)                                  -> -
-    terminator Return(v12)
+    v7   Imm(0)                                           -> -
+    v8   Store { addr=v0, disp=0, value=v2, kind=I16, align=1 } -> -
+    v9   Imm(0)                                           -> -
+    v10  BinopI { op=add, lhs=v0, rhs_imm=2 }             -> -
+    v11  Imm(0)                                           -> -
+    v12  Store { addr=v0, disp=2, value=v4, kind=I32, align=1 } -> -
+    v13  Imm(0)                                           -> -
+    v14  Imm(0)                                           -> -
+    v15  Copy { value=v0, fp=false }                      -> -
+    v16  LifetimeEnd(0)                                   -> -
+    terminator Return(v0)
 ; --- SSA dump (ok=true) ent_pc=5 ---
 ; name=make_p3
 fn ent_pc=5 n_params=1 variadic=false locals=0

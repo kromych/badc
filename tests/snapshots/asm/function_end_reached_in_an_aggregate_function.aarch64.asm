@@ -16,27 +16,19 @@ Disassembly of section .text:
 <memory>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	sub	sp, sp, #0x20
-               	str	x8, [sp]
+               	sub	sp, sp, #0x10
+               	str	x8, [sp, #0x8]
+               	ldr	x1, [sp, #0x8]
                	cbz	w0, <addr>
-               	add	x0, sp, #0x8
-               	adrp	x1, <page>
-               	add	x1, x1, <lo12>
-               	ldp	x16, x17, [x1]
-               	stp	x16, x17, [x0]
-               	ldr	x16, [x1, #0x10]
-               	str	x16, [x0, #0x10]
-               	mov	x16, x0
-               	ldr	x17, [sp]
-               	ldp	x0, x1, [x16]
-               	stp	x0, x1, [x17]
-               	ldr	x0, [x16, #0x10]
-               	str	x0, [x17, #0x10]
-               	mov	x0, x17
-               	add	sp, sp, #0x20
+               	mov	x0, #0x1                // =1
+               	mov	x2, #0x2                // =2
+               	mov	x3, #0x3                // =3
+               	stp	x0, x2, [x1]
+               	str	x3, [x1, #0x10]
+               	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	add	sp, sp, #0x20
+               	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
 

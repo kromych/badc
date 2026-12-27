@@ -2811,9 +2811,8 @@ fn emit_parts_return(
 /// address, or an `AggParts` of the registers' values. An HFA returns
 /// member k in `v[k]`; an aggregate of at most 16 bytes returns its
 /// eightbytes in x0/x1; a larger one is copied through the caller-supplied
-/// x8 pointer (saved to `indirect_result_slot` by the prologue) and that
-/// pointer is returned in x0, unless `value` is the pointer itself. The result
-/// mask names the live GPRs.
+/// x8 pointer (saved to `indirect_result_slot` by the prologue), unless `value`
+/// is that pointer. The result mask names the live GPRs.
 #[allow(clippy::too_many_arguments)]
 fn emit_aggregate_return(
     code: &mut CodeBuf,
@@ -2896,14 +2895,9 @@ fn emit_aggregate_return(
     emit_frame_mem(code, super::encode::LDR_X, dst.0, slot, dst);
     // The caller's object bounds the transfer unit.
     let unit = super::super::access_chunk(desc.align, abi.strict_align, 8);
-    // x0 and x1 carry nothing until the pointer moves into x0.
-    if emit_block_copy(code, unit, &[Reg(0), Reg(1)], base, dst, size) {
-        // The advanced `dst` no longer names the caller's buffer; re-read
-        // the saved indirect-result pointer to return it.
-        emit_frame_mem(code, super::encode::LDR_X, dst.0, slot, dst);
-    }
-    emit_mov_reg(code, Reg(0), dst);
-    Ok(1)
+    // No register holds a result in memory (AAPCS64 6.9).
+    emit_block_copy(code, unit, &[Reg(0), Reg(1)], base, dst, size);
+    Ok(0)
 }
 
 /// Move a scalar return value into its register: d0 for a floating-point

@@ -48,21 +48,22 @@ Disassembly of section .text:
                	ret
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	add	x1, x0, #0x3
                	str	xzr, [x0]
                	str	xzr, [x0, #0x8]
                	str	xzr, [x0, #0x10]
                	str	xzr, [x0, #0x18]
-               	adrp	x2, <page>
-               	add	x2, x2, <lo12>
-               	ldr	x16, [x2]
+               	adrp	x1, <page>
+               	add	x1, x1, <lo12>
+               	ldr	x16, [x1]
                	str	x16, [x0]
-               	ldrh	w16, [x2, #0x8]
+               	ldrh	w16, [x1, #0x8]
                	strh	w16, [x0, #0x8]
-               	mov	x2, #0x7                // =7
-               	bl	<addr>
-               	adrp	x0, <page>
-               	add	x0, x0, <lo12>
+               	ldur	w1, [x0, #0x3]
+               	ldurh	w2, [x0, #0x7]
+               	ldrb	w3, [x0, #0x9]
+               	str	w1, [x0]
+               	strh	w2, [x0, #0x4]
+               	strb	w3, [x0, #0x6]
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	mov	x2, #0xa                // =10

@@ -26,9 +26,7 @@ Disassembly of section .text:
                	int3
 
 <ret_direct>:
-               	subq	$0x18, %rsp
-               	movq	%rdi, (%rsp)
-               	movq	(%rsp), %rax
+               	movq	%rdi, %rax
                	movq	%gs:<rip>, %rcx
                	movq	%gs:<rip>, %rdx
                	movq	%gs:<rip>, %rsi
@@ -37,7 +35,6 @@ Disassembly of section .text:
                	movq	%rdx, 0x8(%rax)
                	movq	%rsi, 0x10(%rax)
                	movq	%rdi, 0x18(%rax)
-               	addq	$0x18, %rsp
                	retq
 
 <asg_from_seg>:
@@ -74,9 +71,7 @@ Disassembly of section .text:
                	retq
 
 <ret_ptr>:
-               	subq	$0x18, %rsp
-               	movq	%rdi, (%rsp)
-               	movq	(%rsp), %rax
+               	movq	%rdi, %rax
                	movq	%gs:(%rsi), %rcx
                	leaq	0x8(%rsi), %rdx
                	movq	%gs:(%rdx), %rdx
@@ -88,7 +83,6 @@ Disassembly of section .text:
                	movq	%rdx, 0x8(%rax)
                	movq	%rdi, 0x10(%rax)
                	movq	%rsi, 0x18(%rax)
-               	addq	$0x18, %rsp
                	retq
 
 <wr_ptr>:
@@ -133,26 +127,18 @@ Disassembly of section .text:
                	retq
 
 <init_ptr>:
-               	subq	$0x38, %rsp
-               	movq	%rdi, (%rsp)
-               	movq	%gs:(%rsi), %rax
-               	leaq	0x8(%rsi), %rcx
-               	movq	%gs:(%rcx), %rcx
-               	leaq	0x10(%rsi), %rdx
+               	movq	%rdi, %rax
+               	movq	%gs:(%rsi), %rcx
+               	leaq	0x8(%rsi), %rdx
                	movq	%gs:(%rdx), %rdx
+               	leaq	0x10(%rsi), %rdi
+               	movq	%gs:(%rdi), %rdi
                	addq	$0x18, %rsi
                	movq	%gs:(%rsi), %rsi
-               	leaq	0x10(%rsp), %rdi
-               	movq	%rax, 0x10(%rsp)
-               	movq	%rcx, 0x18(%rsp)
-               	movq	%rdx, 0x20(%rsp)
-               	movq	%rsi, 0x28(%rsp)
-               	movq	(%rsp), %rax
-               	movups	(%rdi), %xmm14
-               	movups	%xmm14, (%rax)
-               	movups	0x10(%rdi), %xmm14
-               	movups	%xmm14, 0x10(%rax)
-               	addq	$0x38, %rsp
+               	movq	%rcx, (%rax)
+               	movq	%rdx, 0x8(%rax)
+               	movq	%rdi, 0x10(%rax)
+               	movq	%rsi, 0x18(%rax)
                	retq
 
 <sum_pt>:
@@ -190,9 +176,7 @@ Disassembly of section .text:
                	retq
 
 <ret_nested>:
-               	subq	$0x18, %rsp
-               	movq	%rdi, (%rsp)
-               	movq	(%rsp), %rax
+               	movq	%rdi, %rax
                	leaq	0x20(%rsi), %rcx
                	movq	%gs:(%rcx), %rcx
                	leaq	0x28(%rsi), %rdx
@@ -205,7 +189,6 @@ Disassembly of section .text:
                	movq	%rdx, 0x8(%rax)
                	movq	%rdi, 0x10(%rax)
                	movq	%rsi, 0x18(%rax)
-               	addq	$0x18, %rsp
                	retq
 
 <main>:

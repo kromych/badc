@@ -16,8 +16,9 @@ Disassembly of section .text:
 <c_ops>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	sub	sp, sp, #0x70
-               	str	x8, [sp, #0x68]
+               	sub	sp, sp, #0x30
+               	str	x8, [sp, #0x28]
+               	ldr	x2, [sp, #0x28]
                	ldr	q0, [x0]
                	ldr	q1, [x1]
                	add	v0.16b, v0.16b, v1.16b
@@ -32,8 +33,6 @@ Disassembly of section .text:
                	ldr	q1, [x0, #0x10]
                	ldr	q2, [x1, #0x10]
                	sub	v1.16b, v1.16b, v2.16b
-               	str	q0, [sp, #0x20]
-               	str	q1, [sp, #0x30]
                	ldr	q2, [sp]
                	eor	v0.16b, v2.16b, v0.16b
                	ldr	q2, [sp, #0x10]
@@ -46,31 +45,22 @@ Disassembly of section .text:
                	ldr	q1, [x0, #0x10]
                	ldr	q2, [x1, #0x10]
                	and	v1.16b, v1.16b, v2.16b
-               	str	q0, [sp, #0x20]
-               	str	q1, [sp, #0x30]
                	ldr	q2, [sp]
                	orr	v0.16b, v2.16b, v0.16b
                	ldr	q2, [sp, #0x10]
                	orr	v1.16b, v2.16b, v1.16b
-               	add	x0, sp, #0x40
-               	str	q0, [sp, #0x40]
-               	str	q1, [sp, #0x50]
-               	mov	x16, x0
-               	ldr	x17, [sp, #0x68]
-               	ldp	x0, x1, [x16]
-               	stp	x0, x1, [x17]
-               	ldp	x0, x1, [x16, #0x10]
-               	stp	x0, x1, [x17, #0x10]
-               	mov	x0, x17
-               	add	sp, sp, #0x70
+               	str	q0, [x2]
+               	str	q1, [x2, #0x10]
+               	add	sp, sp, #0x30
                	ldp	x29, x30, [sp], #0x10
                	ret
 
 <s_ops>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	sub	sp, sp, #0x70
-               	str	x8, [sp, #0x68]
+               	sub	sp, sp, #0x30
+               	str	x8, [sp, #0x28]
+               	ldr	x2, [sp, #0x28]
                	ldr	q0, [x0]
                	ldr	q1, [x1]
                	mul	v0.8h, v0.8h, v1.8h
@@ -85,31 +75,22 @@ Disassembly of section .text:
                	ldr	q1, [x0, #0x10]
                	ldr	q2, [x1, #0x10]
                	sub	v1.8h, v1.8h, v2.8h
-               	str	q0, [sp, #0x20]
-               	str	q1, [sp, #0x30]
                	ldr	q2, [sp]
                	add	v0.8h, v2.8h, v0.8h
                	ldr	q2, [sp, #0x10]
                	add	v1.8h, v2.8h, v1.8h
-               	add	x0, sp, #0x40
-               	str	q0, [sp, #0x40]
-               	str	q1, [sp, #0x50]
-               	mov	x16, x0
-               	ldr	x17, [sp, #0x68]
-               	ldp	x0, x1, [x16]
-               	stp	x0, x1, [x17]
-               	ldp	x0, x1, [x16, #0x10]
-               	stp	x0, x1, [x17, #0x10]
-               	mov	x0, x17
-               	add	sp, sp, #0x70
+               	str	q0, [x2]
+               	str	q1, [x2, #0x10]
+               	add	sp, sp, #0x30
                	ldp	x29, x30, [sp], #0x10
                	ret
 
 <i_ops>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	sub	sp, sp, #0x70
-               	str	x8, [sp, #0x68]
+               	sub	sp, sp, #0x30
+               	str	x8, [sp, #0x28]
+               	ldr	x2, [sp, #0x28]
                	ldr	q0, [x0]
                	ldr	q1, [x1]
                	add	v0.4s, v0.4s, v1.4s
@@ -124,31 +105,22 @@ Disassembly of section .text:
                	ldr	q1, [x0, #0x10]
                	ldr	q2, [x1, #0x10]
                	sub	v1.4s, v1.4s, v2.4s
-               	str	q0, [sp, #0x20]
-               	str	q1, [sp, #0x30]
                	ldr	q2, [sp]
                	eor	v0.16b, v2.16b, v0.16b
                	ldr	q2, [sp, #0x10]
                	eor	v1.16b, v2.16b, v1.16b
-               	add	x0, sp, #0x40
-               	str	q0, [sp, #0x40]
-               	str	q1, [sp, #0x50]
-               	mov	x16, x0
-               	ldr	x17, [sp, #0x68]
-               	ldp	x0, x1, [x16]
-               	stp	x0, x1, [x17]
-               	ldp	x0, x1, [x16, #0x10]
-               	stp	x0, x1, [x17, #0x10]
-               	mov	x0, x17
-               	add	sp, sp, #0x70
+               	str	q0, [x2]
+               	str	q1, [x2, #0x10]
+               	add	sp, sp, #0x30
                	ldp	x29, x30, [sp], #0x10
                	ret
 
 <u_ops>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	sub	sp, sp, #0x70
-               	str	x8, [sp, #0x68]
+               	sub	sp, sp, #0x30
+               	str	x8, [sp, #0x28]
+               	ldr	x2, [sp, #0x28]
                	ldr	q0, [x0]
                	ldr	q1, [x1]
                	sub	v0.4s, v0.4s, v1.4s
@@ -163,31 +135,22 @@ Disassembly of section .text:
                	ldr	q1, [x0, #0x10]
                	ldr	q2, [x1, #0x10]
                	orr	v1.16b, v1.16b, v2.16b
-               	str	q0, [sp, #0x20]
-               	str	q1, [sp, #0x30]
                	ldr	q2, [sp]
                	eor	v0.16b, v2.16b, v0.16b
                	ldr	q2, [sp, #0x10]
                	eor	v1.16b, v2.16b, v1.16b
-               	add	x0, sp, #0x40
-               	str	q0, [sp, #0x40]
-               	str	q1, [sp, #0x50]
-               	mov	x16, x0
-               	ldr	x17, [sp, #0x68]
-               	ldp	x0, x1, [x16]
-               	stp	x0, x1, [x17]
-               	ldp	x0, x1, [x16, #0x10]
-               	stp	x0, x1, [x17, #0x10]
-               	mov	x0, x17
-               	add	sp, sp, #0x70
+               	str	q0, [x2]
+               	str	q1, [x2, #0x10]
+               	add	sp, sp, #0x30
                	ldp	x29, x30, [sp], #0x10
                	ret
 
 <l_ops>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	sub	sp, sp, #0x70
-               	str	x8, [sp, #0x68]
+               	sub	sp, sp, #0x30
+               	str	x8, [sp, #0x28]
+               	ldr	x2, [sp, #0x28]
                	ldr	q0, [x0]
                	ldr	q1, [x1]
                	add	v0.2d, v0.2d, v1.2d
@@ -202,76 +165,56 @@ Disassembly of section .text:
                	ldr	q1, [x0, #0x10]
                	ldr	q2, [x1, #0x10]
                	and	v1.16b, v1.16b, v2.16b
-               	str	q0, [sp, #0x20]
-               	str	q1, [sp, #0x30]
                	ldr	q2, [sp]
                	sub	v0.2d, v2.2d, v0.2d
                	ldr	q2, [sp, #0x10]
                	sub	v1.2d, v2.2d, v1.2d
-               	add	x0, sp, #0x40
-               	str	q0, [sp, #0x40]
-               	str	q1, [sp, #0x50]
-               	mov	x16, x0
-               	ldr	x17, [sp, #0x68]
-               	ldp	x0, x1, [x16]
-               	stp	x0, x1, [x17]
-               	ldp	x0, x1, [x16, #0x10]
-               	stp	x0, x1, [x17, #0x10]
-               	mov	x0, x17
-               	add	sp, sp, #0x70
+               	str	q0, [x2]
+               	str	q1, [x2, #0x10]
+               	add	sp, sp, #0x30
                	ldp	x29, x30, [sp], #0x10
                	ret
 
 <f_ops>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	sub	sp, sp, #0x70
-               	str	x8, [sp, #0x68]
+               	sub	sp, sp, #0x30
+               	str	x8, [sp, #0x28]
+               	ldr	x2, [sp, #0x28]
                	ldr	q0, [x0]
                	ldr	q1, [x1]
                	fmul	v0.4s, v0.4s, v1.4s
                	ldr	q1, [x0, #0x10]
                	ldr	q2, [x1, #0x10]
                	fmul	v1.4s, v1.4s, v2.4s
-               	str	q0, [sp]
-               	str	q1, [sp, #0x10]
                	ldr	q2, [x0]
                	fadd	v0.4s, v0.4s, v2.4s
                	ldr	q2, [x0, #0x10]
                	fadd	v1.4s, v1.4s, v2.4s
-               	str	q0, [sp, #0x20]
-               	str	q1, [sp, #0x30]
+               	str	q0, [sp]
+               	str	q1, [sp, #0x10]
                	ldr	q0, [x1]
                	ldr	q1, [x0]
                	fsub	v0.4s, v0.4s, v1.4s
                	ldr	q1, [x1, #0x10]
                	ldr	q2, [x0, #0x10]
                	fsub	v1.4s, v1.4s, v2.4s
-               	str	q0, [sp]
-               	str	q1, [sp, #0x10]
-               	ldr	q2, [sp, #0x20]
+               	ldr	q2, [sp]
                	fdiv	v0.4s, v2.4s, v0.4s
-               	ldr	q2, [sp, #0x30]
+               	ldr	q2, [sp, #0x10]
                	fdiv	v1.4s, v2.4s, v1.4s
-               	add	x0, sp, #0x40
-               	str	q0, [sp, #0x40]
-               	str	q1, [sp, #0x50]
-               	mov	x16, x0
-               	ldr	x17, [sp, #0x68]
-               	ldp	x0, x1, [x16]
-               	stp	x0, x1, [x17]
-               	ldp	x0, x1, [x16, #0x10]
-               	stp	x0, x1, [x17, #0x10]
-               	mov	x0, x17
-               	add	sp, sp, #0x70
+               	str	q0, [x2]
+               	str	q1, [x2, #0x10]
+               	add	sp, sp, #0x30
                	ldp	x29, x30, [sp], #0x10
                	ret
 
 <d_ops>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	sub	sp, sp, #0x70
-               	str	x8, [sp, #0x68]
+               	sub	sp, sp, #0x30
+               	str	x8, [sp, #0x28]
+               	ldr	x2, [sp, #0x28]
                	ldr	q0, [x0]
                	ldr	q1, [x1]
                	fsub	v0.2d, v0.2d, v1.2d
@@ -286,29 +229,17 @@ Disassembly of section .text:
                	ldr	q1, [x0, #0x10]
                	ldr	q2, [x1, #0x10]
                	fadd	v1.2d, v1.2d, v2.2d
-               	str	q0, [sp, #0x20]
-               	str	q1, [sp, #0x30]
                	ldr	q2, [sp]
                	fmul	v0.2d, v2.2d, v0.2d
                	ldr	q2, [sp, #0x10]
                	fmul	v1.2d, v2.2d, v1.2d
-               	str	q0, [sp, #0x20]
-               	str	q1, [sp, #0x30]
                	ldr	q2, [x1]
                	fdiv	v0.2d, v0.2d, v2.2d
                	ldr	q2, [x1, #0x10]
                	fdiv	v1.2d, v1.2d, v2.2d
-               	add	x0, sp, #0x40
-               	str	q0, [sp, #0x40]
-               	str	q1, [sp, #0x50]
-               	mov	x16, x0
-               	ldr	x17, [sp, #0x68]
-               	ldp	x0, x1, [x16]
-               	stp	x0, x1, [x17]
-               	ldp	x0, x1, [x16, #0x10]
-               	stp	x0, x1, [x17, #0x10]
-               	mov	x0, x17
-               	add	sp, sp, #0x70
+               	str	q0, [x2]
+               	str	q1, [x2, #0x10]
+               	add	sp, sp, #0x30
                	ldp	x29, x30, [sp], #0x10
                	ret
 

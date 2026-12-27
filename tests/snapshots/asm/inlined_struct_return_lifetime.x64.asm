@@ -31,22 +31,23 @@ Disassembly of section .text:
                	retq
 
 <one_of_two>:
-               	subq	$0x18, %rsp
-               	movq	%rdi, (%rsp)
+               	movq	%rdi, %rax
                	movw	$0xa, <rip> # <addr>
-               	testl	%esi, %esi
-               	je	<addr>
-               	movq	(%rsp), %rax
-               	movq	$0x4, (%rax)
-               	movq	$0x5, 0x8(%rax)
-               	movq	$0x6, 0x10(%rax)
-               	addq	$0x18, %rsp
-               	retq
-               	movq	(%rsp), %rax
+               	cmpw	$0x0, <rip> # <addr>
+               	jg	<addr>
                	movq	$0x1, (%rax)
                	movq	$0x2, 0x8(%rax)
                	movq	$0x3, 0x10(%rax)
-               	addq	$0x18, %rsp
+               	retq
+               	testl	%esi, %esi
+               	je	<addr>
+               	movq	$0x4, (%rax)
+               	movq	$0x5, 0x8(%rax)
+               	movq	$0x6, 0x10(%rax)
+               	retq
+               	movq	$0x1, (%rax)
+               	movq	$0x2, 0x8(%rax)
+               	movq	$0x3, 0x10(%rax)
                	retq
 
 <check_one>:

@@ -25,34 +25,25 @@ Disassembly of section .text:
 <make_wide>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	sub	sp, sp, #0x40
-               	str	x8, [sp, #0x38]
-               	add	x2, sp, #0x8
-               	str	x0, [sp, #0x8]
-               	add	x1, x0, #0x1
-               	str	x1, [sp, #0x10]
-               	add	x1, x0, #0x2
-               	str	x1, [sp, #0x18]
-               	add	x1, x0, #0x3
-               	str	x1, [sp, #0x20]
-               	add	x1, x0, #0x4
-               	str	x1, [sp, #0x28]
+               	sub	sp, sp, #0x10
+               	str	x8, [sp, #0x8]
+               	ldr	x1, [sp, #0x8]
+               	str	x0, [x1]
+               	add	x2, x0, #0x1
+               	str	x2, [x1, #0x8]
+               	add	x2, x0, #0x2
+               	str	x2, [x1, #0x10]
+               	add	x2, x0, #0x3
+               	str	x2, [x1, #0x18]
+               	add	x2, x0, #0x4
+               	str	x2, [x1, #0x20]
                	add	x0, x0, #0x5
-               	str	x0, [sp, #0x30]
-               	adrp	x1, <page>
-               	ldrsw	x0, [x1, #0x20]
-               	add	x0, x0, #0x1
-               	str	w0, [x1, #0x20]
-               	mov	x16, x2
-               	ldr	x17, [sp, #0x38]
-               	ldp	x0, x1, [x16]
-               	stp	x0, x1, [x17]
-               	ldp	x0, x1, [x16, #0x10]
-               	stp	x0, x1, [x17, #0x10]
-               	ldp	x0, x1, [x16, #0x20]
-               	stp	x0, x1, [x17, #0x20]
-               	mov	x0, x17
-               	add	sp, sp, #0x40
+               	str	x0, [x1, #0x28]
+               	adrp	x0, <page>
+               	ldrsw	x2, [x0, #0x20]
+               	add	x2, x2, #0x1
+               	str	w2, [x0, #0x20]
+               	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
 

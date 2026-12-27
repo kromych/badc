@@ -79,30 +79,19 @@ Disassembly of section .text:
 <make>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	sub	sp, sp, #0x30
-               	str	x8, [sp]
-               	add	x1, x0, x1
-               	add	x0, sp, #0x8
-               	str	x1, [sp, #0x8]
+               	sub	sp, sp, #0x10
+               	str	x8, [sp, #0x8]
+               	ldr	x8, [sp, #0x8]
+               	add	x0, x0, x1
                	add	x1, x2, x3
-               	str	x1, [sp, #0x10]
-               	add	x1, x4, x5
-               	str	x1, [sp, #0x18]
-               	add	x1, x6, x7
-               	str	x1, [sp, #0x20]
-               	ldp	x1, x2, [x29, #0x10]
-               	add	x1, x1, x2
-               	str	x1, [sp, #0x28]
-               	mov	x16, x0
-               	ldr	x17, [sp]
-               	ldp	x0, x1, [x16]
-               	stp	x0, x1, [x17]
-               	ldp	x0, x1, [x16, #0x10]
-               	stp	x0, x1, [x17, #0x10]
-               	ldr	x0, [x16, #0x20]
-               	str	x0, [x17, #0x20]
-               	mov	x0, x17
-               	add	sp, sp, #0x30
+               	add	x2, x4, x5
+               	add	x3, x6, x7
+               	ldp	x4, x5, [x29, #0x10]
+               	add	x4, x4, x5
+               	stp	x0, x1, [x8]
+               	stp	x2, x3, [x8, #0x10]
+               	str	x4, [x8, #0x20]
+               	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
 

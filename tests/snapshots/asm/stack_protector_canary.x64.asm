@@ -25,42 +25,6 @@ Disassembly of section .text:
                	int3
                	int3
 
-<vla>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x28, %rsp
-               	pushq	%rbx
-               	movq	%fs:0x28, %r11
-               	movq	%r11, -0x8(%rbp)
-               	xorl	%r11d, %r11d
-               	movl	$0x9, %edx
-               	movq	%rdx, %r11
-               	addq	$0xf, %r11
-               	andq	$-0x10, %r11
-               	movq	%rsp, %rbx
-               	subq	%r11, %rbx
-               	shrq	$0xc, %r11
-               	testq	%r11, %r11
-               	je	<addr>
-               	subq	$0x1000, %rsp           # imm = 0x1000
-               	movq	$0x0, (%rsp)
-               	subq	$0x1, %r11
-               	jne	<addr>
-               	movq	%rbx, %rsp
-               	movq	%rbx, %rdi
-               	movl	$0x9, %esi
-               	callq	<addr>
-               	movsbq	0x8(%rbx), %rax
-               	movq	%fs:0x28, %r11
-               	cmpq	-0x8(%rbp), %r11
-               	je	<addr>
-               	callq	<addr>
-               	xorl	%r11d, %r11d
-               	leaq	-0x30(%rbp), %rsp
-               	popq	%rbx
-               	leave
-               	retq
-
 <variadic>:
                	pushq	%rbp
                	movq	%rsp, %rbp
@@ -128,105 +92,7 @@ Disassembly of section .text:
                	retq
 
 <main>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x30, %rsp
-               	movq	%fs:0x28, %r11
-               	movq	%r11, -0x8(%rbp)
-               	xorl	%r11d, %r11d
-               	subq	$0x40, %rsp
-               	andq	$-0x20, %rsp
-               	leaq	-0x30(%rbp), %rdi
-               	movl	$0x3, %esi
-               	movl	$0x20, %edx
-               	callq	<addr>
-               	movsbq	-0x30(%rbp), %rax
-               	movsbq	-0x11(%rbp), %rcx
-               	addl	%ecx, %eax
-               	cmpl	$0x6, %eax
-               	je	<addr>
-               	movl	$0x1, %eax
-               	movq	%fs:0x28, %r11
-               	cmpq	-0x8(%rbp), %r11
-               	je	<addr>
-               	callq	<addr>
-               	xorl	%r11d, %r11d
-               	leave
-               	retq
-               	leaq	-0x20(%rbp), %rdi
-               	movl	$0x1, %esi
-               	movl	$0x10, %edx
-               	callq	<addr>
-               	movsbq	-0x20(%rbp), %rax
-               	cmpl	$0x1, %eax
-               	je	<addr>
-               	movl	$0x2, %eax
-               	movq	%fs:0x28, %r11
-               	cmpq	-0x8(%rbp), %r11
-               	je	<addr>
-               	callq	<addr>
-               	xorl	%r11d, %r11d
-               	leave
-               	retq
-               	leaq	-0x20(%rbp), %rdi
-               	movl	$0x2, %esi
-               	movl	$0x10, %edx
-               	callq	<addr>
-               	movsbq	-0x20(%rbp), %rax
-               	incl	%eax
-               	cmpl	$0x3, %eax
-               	je	<addr>
-               	movl	$0x3, %eax
-               	movq	%fs:0x28, %r11
-               	cmpq	-0x8(%rbp), %r11
-               	je	<addr>
-               	callq	<addr>
-               	xorl	%r11d, %r11d
-               	leave
-               	retq
-               	leaq	-0x20(%rbp), %rdi
-               	movl	$0x7, %esi
-               	movl	$0x10, %edx
-               	callq	<addr>
-               	movsbq	-0x20(%rbp), %rax
-               	addl	$0x2, %eax
-               	cmpl	$0x9, %eax
-               	je	<addr>
-               	movl	$0x4, %eax
-               	movq	%fs:0x28, %r11
-               	cmpq	-0x8(%rbp), %r11
-               	je	<addr>
-               	callq	<addr>
-               	xorl	%r11d, %r11d
-               	leave
-               	retq
-               	movl	$0x9, %edi
-               	callq	<addr>
-               	cmpl	$0x9, %eax
-               	je	<addr>
-               	movl	$0x6, %eax
-               	movq	%fs:0x28, %r11
-               	cmpq	-0x8(%rbp), %r11
-               	je	<addr>
-               	callq	<addr>
-               	xorl	%r11d, %r11d
-               	leave
-               	retq
-               	leaq	(%rsp), %rdi
-               	movl	$0x4, %esi
-               	movl	$0x40, %edx
-               	callq	<addr>
-               	movsbq	0x3f(%rsp), %rax
-               	cmpl	$0x4, %eax
-               	je	<addr>
-               	movl	$0x7, %eax
-               	movq	%fs:0x28, %r11
-               	cmpq	-0x8(%rbp), %r11
-               	je	<addr>
-               	callq	<addr>
-               	xorl	%r11d, %r11d
-               	leave
-               	retq
+               	pushq	%rax
                	movl	$0x3, %edi
                	movl	$0xa, %esi
                	movl	$0x14, %edx
@@ -236,18 +102,8 @@ Disassembly of section .text:
                	cmpl	$0x3f, %eax
                	je	<addr>
                	movl	$0x8, %eax
-               	movq	%fs:0x28, %r11
-               	cmpq	-0x8(%rbp), %r11
-               	je	<addr>
-               	callq	<addr>
-               	xorl	%r11d, %r11d
-               	leave
+               	popq	%r11
                	retq
                	xorl	%eax, %eax
-               	movq	%fs:0x28, %r11
-               	cmpq	-0x8(%rbp), %r11
-               	je	<addr>
-               	callq	<addr>
-               	xorl	%r11d, %r11d
-               	leave
+               	popq	%r11
                	retq

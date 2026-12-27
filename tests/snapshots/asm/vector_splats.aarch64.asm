@@ -60,165 +60,81 @@ Disassembly of section .text:
 <s32uc>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	sub	sp, sp, #0x30
-               	str	x8, [sp, #0x28]
-               	and	x1, x0, #0xff
-               	strb	w1, [sp]
-               	strb	w1, [sp, #0x1]
-               	strb	w1, [sp, #0x2]
-               	strb	w1, [sp, #0x3]
-               	strb	w1, [sp, #0x4]
-               	strb	w1, [sp, #0x5]
-               	strb	w1, [sp, #0x6]
-               	strb	w1, [sp, #0x7]
-               	strb	w1, [sp, #0x8]
-               	strb	w1, [sp, #0x9]
-               	strb	w1, [sp, #0xa]
-               	strb	w1, [sp, #0xb]
-               	strb	w1, [sp, #0xc]
-               	strb	w1, [sp, #0xd]
-               	strb	w1, [sp, #0xe]
-               	strb	w1, [sp, #0xf]
-               	strb	w1, [sp, #0x10]
-               	strb	w1, [sp, #0x11]
-               	strb	w1, [sp, #0x12]
-               	strb	w1, [sp, #0x13]
-               	mov	x0, sp
-               	strb	w1, [sp, #0x14]
-               	strb	w1, [sp, #0x15]
-               	strb	w1, [sp, #0x16]
-               	strb	w1, [sp, #0x17]
-               	strb	w1, [sp, #0x18]
-               	strb	w1, [sp, #0x19]
-               	strb	w1, [sp, #0x1a]
-               	strb	w1, [sp, #0x1b]
-               	strb	w1, [sp, #0x1c]
-               	strb	w1, [sp, #0x1d]
-               	strb	w1, [sp, #0x1e]
-               	strb	w1, [sp, #0x1f]
-               	mov	x16, x0
-               	ldr	x17, [sp, #0x28]
-               	ldp	x0, x1, [x16]
-               	stp	x0, x1, [x17]
-               	ldp	x0, x1, [x16, #0x10]
-               	stp	x0, x1, [x17, #0x10]
-               	mov	x0, x17
-               	add	sp, sp, #0x30
+               	sub	sp, sp, #0x10
+               	str	x8, [sp, #0x8]
+               	ldr	x1, [sp, #0x8]
+               	and	x0, x0, #0xff
+               	dup	v0.16b, w0
+               	str	q0, [x1]
+               	str	q0, [x1, #0x10]
+               	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
 
 <s8i>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	sub	sp, sp, #0x30
-               	str	x8, [sp, #0x28]
-               	mov	x1, sp
-               	stp	w0, w0, [sp]
-               	stp	w0, w0, [sp, #0x8]
-               	stp	w0, w0, [sp, #0x10]
-               	stp	w0, w0, [sp, #0x18]
-               	mov	x16, x1
-               	ldr	x17, [sp, #0x28]
-               	ldp	x0, x1, [x16]
-               	stp	x0, x1, [x17]
-               	ldp	x0, x1, [x16, #0x10]
-               	stp	x0, x1, [x17, #0x10]
-               	mov	x0, x17
-               	add	sp, sp, #0x30
+               	sub	sp, sp, #0x10
+               	str	x8, [sp, #0x8]
+               	ldr	x1, [sp, #0x8]
+               	dup	v0.4s, w0
+               	str	q0, [x1]
+               	str	q0, [x1, #0x10]
+               	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
 
 <s8f>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	sub	sp, sp, #0x30
-               	str	x8, [sp, #0x28]
-               	mov	x0, sp
-               	stp	s0, s0, [sp]
-               	stp	s0, s0, [sp, #0x8]
-               	stp	s0, s0, [sp, #0x10]
-               	stp	s0, s0, [sp, #0x18]
-               	mov	x16, x0
-               	ldr	x17, [sp, #0x28]
-               	ldp	x0, x1, [x16]
-               	stp	x0, x1, [x17]
-               	ldp	x0, x1, [x16, #0x10]
-               	stp	x0, x1, [x17, #0x10]
-               	mov	x0, x17
-               	add	sp, sp, #0x30
+               	sub	sp, sp, #0x10
+               	str	x8, [sp, #0x8]
+               	ldr	x0, [sp, #0x8]
+               	dup	v0.4s, v0.s[0]
+               	str	q0, [x0]
+               	str	q0, [x0, #0x10]
+               	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
 
 <s4d>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	sub	sp, sp, #0x30
-               	str	x8, [sp, #0x28]
-               	mov	x0, sp
-               	stp	d0, d0, [sp]
-               	stp	d0, d0, [sp, #0x10]
-               	mov	x16, x0
-               	ldr	x17, [sp, #0x28]
-               	ldp	x0, x1, [x16]
-               	stp	x0, x1, [x17]
-               	ldp	x0, x1, [x16, #0x10]
-               	stp	x0, x1, [x17, #0x10]
-               	mov	x0, x17
-               	add	sp, sp, #0x30
+               	sub	sp, sp, #0x10
+               	str	x8, [sp, #0x8]
+               	ldr	x0, [sp, #0x8]
+               	stp	d0, d0, [x0]
+               	stp	d0, d0, [x0, #0x10]
+               	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
 
 <s16i>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	sub	sp, sp, #0x50
-               	str	x8, [sp, #0x48]
-               	mov	x1, sp
-               	stp	w0, w0, [sp]
-               	stp	w0, w0, [sp, #0x8]
-               	stp	w0, w0, [sp, #0x10]
-               	stp	w0, w0, [sp, #0x18]
-               	stp	w0, w0, [sp, #0x20]
-               	stp	w0, w0, [sp, #0x28]
-               	stp	w0, w0, [sp, #0x30]
-               	stp	w0, w0, [sp, #0x38]
-               	mov	x16, x1
-               	ldr	x17, [sp, #0x48]
-               	ldp	x0, x1, [x16]
-               	stp	x0, x1, [x17]
-               	ldp	x0, x1, [x16, #0x10]
-               	stp	x0, x1, [x17, #0x10]
-               	ldp	x0, x1, [x16, #0x20]
-               	stp	x0, x1, [x17, #0x20]
-               	ldp	x0, x1, [x16, #0x30]
-               	stp	x0, x1, [x17, #0x30]
-               	mov	x0, x17
-               	add	sp, sp, #0x50
+               	sub	sp, sp, #0x10
+               	str	x8, [sp, #0x8]
+               	ldr	x1, [sp, #0x8]
+               	dup	v0.4s, w0
+               	str	q0, [x1]
+               	str	q0, [x1, #0x10]
+               	str	q0, [x1, #0x20]
+               	str	q0, [x1, #0x30]
+               	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
 
 <s8l>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	sub	sp, sp, #0x50
-               	str	x8, [sp, #0x48]
-               	mov	x1, sp
-               	stp	x0, x0, [sp]
-               	stp	x0, x0, [sp, #0x10]
-               	stp	x0, x0, [sp, #0x20]
-               	stp	x0, x0, [sp, #0x30]
-               	mov	x16, x1
-               	ldr	x17, [sp, #0x48]
-               	ldp	x0, x1, [x16]
-               	stp	x0, x1, [x17]
-               	ldp	x0, x1, [x16, #0x10]
-               	stp	x0, x1, [x17, #0x10]
-               	ldp	x0, x1, [x16, #0x20]
-               	stp	x0, x1, [x17, #0x20]
-               	ldp	x0, x1, [x16, #0x30]
-               	stp	x0, x1, [x17, #0x30]
-               	mov	x0, x17
-               	add	sp, sp, #0x50
+               	sub	sp, sp, #0x10
+               	str	x8, [sp, #0x8]
+               	ldr	x1, [sp, #0x8]
+               	stp	x0, x0, [x1]
+               	stp	x0, x0, [x1, #0x10]
+               	stp	x0, x0, [x1, #0x20]
+               	stp	x0, x0, [x1, #0x30]
+               	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
 
@@ -265,47 +181,33 @@ Disassembly of section .text:
 <k_y32>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	sub	sp, sp, #0x30
-               	str	x8, [sp, #0x28]
-               	mov	x0, sp
+               	sub	sp, sp, #0x10
+               	str	x8, [sp, #0x8]
+               	ldr	x0, [sp, #0x8]
                	mov	x1, #0x2345             // =9029
                	movk	x1, #0x1, lsl #16
                	movk	x1, #0x2345, lsl #32
                	movk	x1, #0x1, lsl #48
-               	str	x1, [sp]
-               	str	x1, [sp, #0x8]
-               	str	x1, [sp, #0x10]
-               	str	x1, [sp, #0x18]
-               	mov	x16, x0
-               	ldr	x17, [sp, #0x28]
-               	ldp	x0, x1, [x16]
-               	stp	x0, x1, [x17]
-               	ldp	x0, x1, [x16, #0x10]
-               	stp	x0, x1, [x17, #0x10]
-               	mov	x0, x17
-               	add	sp, sp, #0x30
+               	str	x1, [x0]
+               	str	x1, [x0, #0x8]
+               	str	x1, [x0, #0x10]
+               	str	x1, [x0, #0x18]
+               	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
 
 <k_y32_ones>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	sub	sp, sp, #0x30
-               	str	x8, [sp, #0x28]
-               	mov	x0, sp
+               	sub	sp, sp, #0x10
+               	str	x8, [sp, #0x8]
+               	ldr	x0, [sp, #0x8]
                	mov	x1, #-0x1               // =-1
-               	str	x1, [sp]
-               	str	x1, [sp, #0x8]
-               	str	x1, [sp, #0x10]
-               	str	x1, [sp, #0x18]
-               	mov	x16, x0
-               	ldr	x17, [sp, #0x28]
-               	ldp	x0, x1, [x16]
-               	stp	x0, x1, [x17]
-               	ldp	x0, x1, [x16, #0x10]
-               	stp	x0, x1, [x17, #0x10]
-               	mov	x0, x17
-               	add	sp, sp, #0x30
+               	str	x1, [x0]
+               	str	x1, [x0, #0x8]
+               	str	x1, [x0, #0x10]
+               	str	x1, [x0, #0x18]
+               	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
 

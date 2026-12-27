@@ -18,9 +18,13 @@ Disassembly of section .text:
                	mov	x29, sp
                	mov	x0, #0x8                // =8
                	bl	<addr>
-               	mov	x1, #0x0                // =0
-               	mov	x2, #0x64               // =100
-               	bl	<addr>
+               	stp	xzr, xzr, [x0]
+               	stp	xzr, xzr, [x0, #0x10]
+               	stp	xzr, xzr, [x0, #0x20]
+               	stp	xzr, xzr, [x0, #0x30]
+               	stp	xzr, xzr, [x0, #0x40]
+               	stp	xzr, xzr, [x0, #0x50]
+               	str	wzr, [x0, #0x60]
                	mov	x0, #0x0                // =0
                	ldp	x29, x30, [sp], #0x10
                	ret

@@ -35,28 +35,6 @@ Disassembly of section .text:
                	movl	$0x9, %eax
                	addq	$0x108, %rsp            # imm = 0x108
                	retq
-               	leaq	0x80(%rsp), %rdi
-               	xorl	%esi, %esi
-               	movl	$0x80, %edx
-               	callq	<addr>
-               	movl	$0x3, 0x80(%rsp)
-               	movl	$0x8, 0xbc(%rsp)
-               	movl	$0x14, 0xc4(%rsp)
-               	cmpb	$0x3, 0x80(%rsp)
-               	je	<addr>
-               	movl	$0xa, %eax
-               	addq	$0x108, %rsp            # imm = 0x108
-               	retq
-               	cmpb	$0x8, 0xbc(%rsp)
-               	je	<addr>
-               	movl	$0xb, %eax
-               	addq	$0x108, %rsp            # imm = 0x108
-               	retq
-               	cmpb	$0x14, 0xc4(%rsp)
-               	je	<addr>
-               	movl	$0xc, %eax
-               	addq	$0x108, %rsp            # imm = 0x108
-               	retq
                	xorl	%eax, %eax
                	addq	$0x108, %rsp            # imm = 0x108
                	retq

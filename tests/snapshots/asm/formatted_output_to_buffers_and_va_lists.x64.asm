@@ -128,10 +128,15 @@ Disassembly of section .text:
                	leaq	0x30(%rsp), %rdx
                	movb	$0x0, %al
                	callq	<addr>
-               	leaq	0x30(%rsp), %rdi
-               	movl	$0x23, %esi
-               	movl	$0x40, %edx
-               	callq	<addr>
+               	movabsq	$0x2323232323232323, %rax # imm = 0x2323232323232323
+               	movq	%rax, 0x30(%rsp)
+               	movq	%rax, 0x38(%rsp)
+               	movq	%rax, 0x40(%rsp)
+               	movq	%rax, 0x48(%rsp)
+               	movq	%rax, 0x50(%rsp)
+               	movq	%rax, 0x58(%rsp)
+               	movq	%rax, 0x60(%rsp)
+               	movq	%rax, 0x68(%rsp)
                	leaq	0x30(%rsp), %rdi
                	movl	$0x5, %esi
                	leaq	<rip>, %rdx

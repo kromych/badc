@@ -400,85 +400,87 @@ Disassembly of section .text:
                	retq
 
 <update>:
-               	subq	$0x78, %rsp
-               	movq	%rdi, 0x60(%rsp)
+               	subq	$0x70, %rsp
+               	pushq	%rbx
                	movq	0x80(%rsp), %r10
-               	movq	%r10, (%rsp)
-               	movq	0x88(%rsp), %r10
-               	movq	%r10, 0x8(%rsp)
-               	movq	0x90(%rsp), %r10
                	movq	%r10, 0x10(%rsp)
-               	movq	0x98(%rsp), %r10
+               	movq	0x88(%rsp), %r10
                	movq	%r10, 0x18(%rsp)
-               	movq	0xa0(%rsp), %r10
+               	movq	0x90(%rsp), %r10
                	movq	%r10, 0x20(%rsp)
-               	movq	0xa8(%rsp), %r10
+               	movq	0x98(%rsp), %r10
                	movq	%r10, 0x28(%rsp)
-               	movq	0xb0(%rsp), %r10
+               	movq	0xa0(%rsp), %r10
                	movq	%r10, 0x30(%rsp)
-               	movq	0xb8(%rsp), %r10
+               	movq	0xa8(%rsp), %r10
                	movq	%r10, 0x38(%rsp)
-               	movq	0xc0(%rsp), %r10
+               	movq	0xb0(%rsp), %r10
                	movq	%r10, 0x40(%rsp)
-               	movq	0xc8(%rsp), %r10
+               	movq	0xb8(%rsp), %r10
                	movq	%r10, 0x48(%rsp)
-               	movups	%xmm0, 0x50(%rsp)
-               	leaq	(%rsp), %rax
+               	movq	0xc0(%rsp), %r10
+               	movq	%r10, 0x50(%rsp)
+               	movq	0xc8(%rsp), %r10
+               	movq	%r10, 0x58(%rsp)
+               	movq	%rdi, %rbx
+               	movups	%xmm0, 0x60(%rsp)
+               	leaq	0x10(%rsp), %rax
                	leaq	0x40(%rax), %r9
                	movq	%r9, %r10
                	movups	(%r10), %xmm0
                	callq	<addr>
-               	movups	0x50(%rsp), %xmm14
+               	movups	0x60(%rsp), %xmm14
                	vpxor	%xmm0, %xmm14, %xmm14
-               	movups	%xmm14, 0x50(%rsp)
-               	leaq	(%rsp), %rax
+               	movups	%xmm14, 0x60(%rsp)
+               	leaq	0x10(%rsp), %rax
                	leaq	0x30(%rax), %r9
+               	movq	%r9, %r10
+               	movups	(%r10), %xmm0
+               	callq	<addr>
+               	movups	0x50(%rsp), %xmm1
+               	vpxor	%xmm0, %xmm1, %xmm0
+               	movups	%xmm0, 0x50(%rsp)
+               	leaq	0x10(%rsp), %rax
+               	leaq	0x20(%rax), %r9
                	movq	%r9, %r10
                	movups	(%r10), %xmm0
                	callq	<addr>
                	movups	0x40(%rsp), %xmm1
                	vpxor	%xmm0, %xmm1, %xmm0
                	movups	%xmm0, 0x40(%rsp)
-               	leaq	(%rsp), %rax
-               	leaq	0x20(%rax), %r9
+               	leaq	0x10(%rsp), %rax
+               	leaq	0x10(%rax), %r9
                	movq	%r9, %r10
                	movups	(%r10), %xmm0
                	callq	<addr>
                	movups	0x30(%rsp), %xmm1
                	vpxor	%xmm0, %xmm1, %xmm0
                	movups	%xmm0, 0x30(%rsp)
-               	leaq	(%rsp), %rax
-               	leaq	0x10(%rax), %r9
+               	leaq	0x10(%rsp), %r9
                	movq	%r9, %r10
                	movups	(%r10), %xmm0
                	callq	<addr>
                	movups	0x20(%rsp), %xmm1
                	vpxor	%xmm0, %xmm1, %xmm0
                	movups	%xmm0, 0x20(%rsp)
-               	leaq	(%rsp), %r9
-               	movq	%r9, %r10
-               	movups	(%r10), %xmm0
-               	callq	<addr>
-               	movups	0x10(%rsp), %xmm1
-               	vpxor	%xmm0, %xmm1, %xmm0
-               	movups	%xmm0, 0x10(%rsp)
-               	leaq	(%rsp), %rcx
-               	movups	(%rsp), %xmm0
-               	movups	0x50(%rsp), %xmm15
+               	leaq	0x10(%rsp), %rax
+               	movups	0x10(%rsp), %xmm0
+               	movups	0x60(%rsp), %xmm15
                	vpxor	%xmm15, %xmm0, %xmm0
-               	movups	%xmm0, (%rsp)
-               	movq	0x60(%rsp), %rax
-               	movups	(%rcx), %xmm14
-               	movups	%xmm14, (%rax)
-               	movups	0x10(%rcx), %xmm14
-               	movups	%xmm14, 0x10(%rax)
-               	movups	0x20(%rcx), %xmm14
-               	movups	%xmm14, 0x20(%rax)
-               	movups	0x30(%rcx), %xmm14
-               	movups	%xmm14, 0x30(%rax)
-               	movups	0x40(%rcx), %xmm14
-               	movups	%xmm14, 0x40(%rax)
-               	addq	$0x78, %rsp
+               	movups	%xmm0, 0x10(%rsp)
+               	movups	(%rax), %xmm14
+               	movups	%xmm14, (%rbx)
+               	movups	0x10(%rax), %xmm14
+               	movups	%xmm14, 0x10(%rbx)
+               	movups	0x20(%rax), %xmm14
+               	movups	%xmm14, 0x20(%rbx)
+               	movups	0x30(%rax), %xmm14
+               	movups	%xmm14, 0x30(%rbx)
+               	movups	0x40(%rax), %xmm14
+               	movups	%xmm14, 0x40(%rbx)
+               	movq	%rbx, %rax
+               	popq	%rbx
+               	addq	$0x70, %rsp
                	retq
 
 <update_scalar>:

@@ -7,14 +7,15 @@ fn ent_pc=5 n_params=0 variadic=false locals=0
     v1   Undef                                            -> -
     v2   Imm(0)                                           -> -
     v3   Imm(8)                                           -> -
-    v4   CallExt { binding_idx=13, args=[v3], fp_arg_mask=0x0 } -> x7
+    v4   CallExt { binding_idx=13, args=[v3], fp_arg_mask=0x0 } -> x0
     v5   Imm(0)                                           -> -
     v6   Imm(0)                                           -> -
     v7   Imm(0)                                           -> -
     v8   Imm(100)                                         -> -
-    v9   CallExt { binding_idx=108, args=[v4, v7, v8], fp_arg_mask=0x0 } -> x0
-    v10  Imm(0)                                           -> x0
-    terminator Return(v10)
+    v9   Mzero { dst=v4, size=100, align=1 }              -> -
+    v10  Imm(0)                                           -> -
+    v11  Imm(0)                                           -> x0
+    terminator Return(v11)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

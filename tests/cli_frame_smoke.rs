@@ -242,7 +242,10 @@ fn clear_call_used_registers_keeps_results_and_reserved_registers() {
             );
             assert_eq!(cleared(&flags, void), volatile, "{target} {o}");
             assert_eq!(cleared(&flags, fp), volatile, "{target} {o}");
-            assert_eq!(cleared(&flags, big), volatile & !1, "{target} {o}");
+            // rax holds the address of a result in memory (System V ABI 3.2.3), and no
+            // register does for AAPCS64 6.9.
+            let address = if x86 { 1 } else { 0 };
+            assert_eq!(cleared(&flags, big), volatile & !address, "{target} {o}");
             assert_eq!(
                 cleared(&[o, USED, reserved], call),
                 volatile & !1 & !(1 << 9),

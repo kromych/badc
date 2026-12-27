@@ -41,30 +41,29 @@ Disassembly of section .text:
                	retq
 
 <swap>:
-               	subq	$0x58, %rsp
-               	movq	%rdi, 0x40(%rsp)
-               	movq	0x60(%rsp), %r10
+               	subq	$0x48, %rsp
+               	movq	0x50(%rsp), %r10
                	movq	%r10, (%rsp)
-               	movq	0x68(%rsp), %r10
+               	movq	0x58(%rsp), %r10
                	movq	%r10, 0x8(%rsp)
-               	movq	0x70(%rsp), %r10
+               	movq	0x60(%rsp), %r10
                	movq	%r10, 0x10(%rsp)
-               	movq	0x78(%rsp), %r10
+               	movq	0x68(%rsp), %r10
                	movq	%r10, 0x18(%rsp)
-               	leaq	(%rsp), %rax
-               	leaq	0x10(%rax), %rdx
+               	movq	%rdi, %rax
+               	leaq	(%rsp), %rdx
+               	leaq	0x10(%rdx), %rsi
                	leaq	0x20(%rsp), %rcx
-               	movups	(%rdx), %xmm14
+               	movups	(%rsi), %xmm14
                	movups	%xmm14, (%rcx)
-               	leaq	0x10(%rcx), %rdx
-               	movups	(%rax), %xmm14
-               	movups	%xmm14, (%rdx)
-               	movq	0x40(%rsp), %rax
+               	leaq	0x10(%rcx), %rsi
+               	movups	(%rdx), %xmm14
+               	movups	%xmm14, (%rsi)
                	movups	(%rcx), %xmm14
                	movups	%xmm14, (%rax)
                	movups	0x10(%rcx), %xmm14
                	movups	%xmm14, 0x10(%rax)
-               	addq	$0x58, %rsp
+               	addq	$0x48, %rsp
                	retq
 
 <spin>:

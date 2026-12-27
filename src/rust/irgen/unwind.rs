@@ -38,7 +38,7 @@ pub(super) struct Landings {
     open: Vec<(Live, BlockId)>,
     /// Whether the code that is written runs because of a panic. Another one that leaves a call
     /// in it ends the program.
-    is_cleanup: bool,
+    pub(super) is_cleanup: bool,
 }
 
 impl FnIrGen<'_, '_> {

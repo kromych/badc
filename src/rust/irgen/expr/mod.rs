@@ -527,7 +527,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     /// The slot of a variable, or 0 without storage.
     fn slot_of(&self, id: LocalId) -> i64 {
         let slot = self.local_slots[id.0 as usize];
-        let lives = || self.f.locals[id.0 as usize].is_param || self.open.contains(&slot);
+        // The code that a panic goes on with comes after the scopes in which it runs.
+        let lives = || {
+            let is_param = self.f.locals[id.0 as usize].is_param;
+            is_param || self.landings.is_cleanup || self.open.contains(&slot)
+        };
         debug_assert!(slot == 0 || lives(), "a variable is used after its scope");
         slot
     }

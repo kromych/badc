@@ -1816,6 +1816,25 @@ pub(super) fn emit_stack_probe(code: &mut CodeBuf) {
 /// page of a touched address. x16 stages the alignment, since
 /// AND-immediate cannot read sp.
 fn emit_realign_sp(code: &mut CodeBuf, frame: Frame) {
+    debug_assert!(frame.realign_align >= 16 && frame.realign_align.is_power_of_two());
+    let log2_align = frame.realign_align.trailing_zeros();
+    if frame.realign_align > STACK_PROBE_PAGE {
+        // The AND can skip pages. The allocation enters them all, with what
+        // the AND adds at most, which is taken back before it.
+        let slack = frame.realign_align - 16;
+        let bytes = frame.realign_region_bytes.saturating_add(slack);
+        emit_stack_alloc(code, bytes, Some(Reg(16)));
+        super::encode::load_imm64(code, Reg(16), slack.into());
+        emit(
+            code,
+            super::encode::enc_add_ext_reg(Reg(16), Reg::SP, Reg(16)),
+        );
+        emit(
+            code,
+            super::encode::enc_and_align_down(Reg::SP, Reg(16), log2_align),
+        );
+        return;
+    }
     let slack = frame.realign_align - 1;
     let probe = frame.realign_region_bytes.saturating_add(slack) > MAX_UNPROBED_STACK_STEP;
     emit_stack_alloc(code, frame.realign_region_bytes, Some(Reg(16)));
@@ -1823,11 +1842,6 @@ fn emit_realign_sp(code: &mut CodeBuf, frame: Frame) {
         emit_stack_probe(code);
     }
     emit(code, enc_add_imm(Reg(16), Reg(31), 0));
-    debug_assert!(
-        (16..=4096).contains(&frame.realign_align),
-        "over-alignment is 16..=4096"
-    );
-    let log2_align = frame.realign_align.trailing_zeros();
     emit(
         code,
         super::encode::enc_and_align_down(Reg::SP, Reg(16), log2_align),

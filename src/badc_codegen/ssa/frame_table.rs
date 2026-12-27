@@ -115,7 +115,8 @@ pub(crate) fn frame_table(
         let rule = Rule::of(entry, &f.ops[..body]).words();
         debug_assert!(
             f.landings.iter().all(|l| {
-                let before = f.ops.partition_point(|op| op.0 <= l.call_end);
+                // What is noted at the end of a call is not in force in it.
+                let before = f.ops.partition_point(|op| op.0 < l.call_end);
                 Rule::of(entry, &f.ops[..before]).words() == rule
             }),
             "calls with several frames"
@@ -180,6 +181,7 @@ mod tests {
                     }
                 ),
                 (60, CfiOp::RememberState),
+                (60, CfiOp::DefCfaOffset(48)),
                 (
                     61,
                     CfiOp::DefCfa {
@@ -191,7 +193,7 @@ mod tests {
             ]
         };
         let landing = [Landing {
-            call_end: 20,
+            call_end: 60,
             cleanup: 40,
         }];
         let of = |begin, landings| {
@@ -212,7 +214,7 @@ mod tests {
         assert_eq!(words[5..8], [160, NO_RULE, 1]);
         assert_eq!(words[8..11], [80, 0, 1]);
         assert_eq!(words[11..14], [10, NO_RULE, 1]);
-        assert_eq!(words[14..16], [20, 40]);
+        assert_eq!(words[14..16], [60, 40]);
         assert_eq!(words[16..], [6 | 2 << 8, 16, 3 << 24 | 4, 6 << 24 | 2]);
     }
 }

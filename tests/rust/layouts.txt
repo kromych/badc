@@ -678,3 +678,34 @@ fn main() {}
 17:* *
 19:* *
 21:* *
+== variables with an alignment above that of a page
+#[repr(align(65536))]
+struct Large(u8);
+#[repr(align(8192))]
+struct Smaller([u8; 3]);
+
+#[inline(never)]
+fn address<T>(value: &T) -> usize {
+    std::hint::black_box(value) as *const T as usize
+}
+
+#[inline(never)]
+fn nested(depth: u32, before: usize) -> u32 {
+    let large = Large(depth as u8);
+    let small = Smaller([1, 2, depth as u8]);
+    let (a, b) = (address(&large), address(&small));
+    assert!(a % 65536 == 0 && b % 8192 == 0 && a != before);
+    let sum = if depth == 0 { 0 } else { nested(depth - 1, a) };
+    sum + u32::from(large.0) + u32::from(small.0[2])
+}
+
+fn main() {
+    println!("{}", nested(10, 0));
+    println!("{} {}", size_of::<Large>(), align_of::<Large>());
+    let boxed = Box::new(Large(3));
+    println!("{} {}", address(&*boxed) % 65536, boxed.0);
+}
+-- prints
+110
+65536 65536
+0 3

@@ -2099,13 +2099,24 @@ pub(super) fn emit_stack_probe(code: &mut CodeBuf) {
 /// schedule cannot see; when that can outrun the unprobed margin, a probe
 /// on each side keeps every step within a page of a touched address.
 fn emit_realign_rsp(code: &mut CodeBuf, frame: Frame) {
+    let mask = -(frame.realign_align as i32);
+    if frame.realign_align > STACK_PROBE_PAGE {
+        // The AND can skip pages. The allocation enters them all, with what
+        // the AND adds at most, which is taken back before it.
+        let slack = frame.realign_align - 8;
+        let bytes = frame.realign_region_bytes.saturating_add(slack);
+        emit_stack_alloc(code, bytes, Some(Reg::R11));
+        super::encode::emit_ri(code, Mnem::Add, 8, Reg::RSP, slack as i32);
+        super::encode::emit_ri(code, Mnem::And, 8, Reg::RSP, mask);
+        return;
+    }
     let slack = frame.realign_align - 1;
     let probe = frame.realign_region_bytes.saturating_add(slack) > MAX_UNPROBED_STACK_STEP;
     emit_stack_alloc(code, frame.realign_region_bytes, Some(Reg::R11));
     if probe {
         emit_stack_probe(code);
     }
-    super::encode::emit_ri(code, Mnem::And, 8, Reg::RSP, -(frame.realign_align as i32));
+    super::encode::emit_ri(code, Mnem::And, 8, Reg::RSP, mask);
     if probe {
         emit_stack_probe(code);
     }

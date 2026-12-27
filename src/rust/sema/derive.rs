@@ -193,6 +193,52 @@ fn self_and_other() -> Expr {
     }
 }
 
+/// `match (self, other)`: for values of the same variant with fields, what `of` makes from the
+/// pairs of fields, and `others` for all others.
+fn match_variants(
+    variants: &[VariantDecl],
+    of: impl Fn(Vec<(Expr, Expr)>) -> Expr,
+    others: Expr,
+) -> Expr {
+    let mut arms = Vec::new();
+    for v in variants {
+        let ((own, a), (other, b)) = (variant_pat(v, "a"), variant_pat(v, "b"));
+        if a.is_empty() {
+            continue;
+        }
+        let pairs = a.iter().zip(&b);
+        let pairs = pairs.map(|((_, a), (_, b))| (path_expr(&[a]), path_expr(&[b])));
+        let kind = PatKind::Tuple {
+            elems: vec![own, other],
+            rest_pos: None,
+        };
+        arms.push(MatchArm {
+            pat: Pat { kind, span: D },
+            guard: None,
+            body: of(pairs.collect()),
+            span: D,
+        });
+    }
+    if arms.is_empty() && !variants.is_empty() {
+        return others;
+    }
+    if variants.len() > 1 {
+        arms.push(MatchArm {
+            pat: Pat {
+                kind: PatKind::Wildcard,
+                span: D,
+            },
+            guard: None,
+            body: others,
+            span: D,
+        });
+    }
+    Expr {
+        kind: match_on(self_and_other(), arms),
+        span: D,
+    }
+}
+
 pub(super) fn block_of(stmts: Vec<Stmt>, tail: Option<Expr>) -> Block {
     Block {
         attrs: ThinVec::new(),
@@ -772,49 +818,25 @@ fn build_partial_eq_body(body: &AdtBody, is_packed: bool) -> Block {
             block_of(Vec::new(), Some(chain_eq_pairs(pairs)))
         }
         AdtBody::Enum(variants) => {
-            let mut arms = Vec::with_capacity(variants.len() + 1);
-            for v in variants {
-                let (pa, ba) = variant_pat(v, "a");
-                let (pb, bb) = variant_pat(v, "b");
-                let pairs = ba
-                    .iter()
-                    .zip(bb.iter())
-                    .map(|((_, a), (_, b))| (path_expr(&[a]), path_expr(&[b])))
-                    .collect();
-                arms.push(MatchArm {
-                    pat: Pat {
-                        kind: PatKind::Tuple {
-                            elems: vec![pa, pb],
-                            rest_pos: None,
-                        },
-                        span: D,
-                    },
-                    guard: None,
-                    body: chain_eq_pairs(pairs),
-                    span: D,
-                });
-            }
+            let yes = Expr {
+                kind: ExprKind::BoolLit(true),
+                span: D,
+            };
+            let mut equal = match_variants(variants, chain_eq_pairs, yes);
             if variants.len() > 1 {
-                arms.push(MatchArm {
-                    pat: Pat {
-                        kind: PatKind::Wildcard,
-                        span: D,
-                    },
-                    guard: None,
-                    body: Expr {
-                        kind: ExprKind::BoolLit(false),
-                        span: D,
+                let binary = |op, lhs, rhs| Expr {
+                    kind: ExprKind::Binary {
+                        op,
+                        lhs: Box::new(lhs),
+                        rhs: Box::new(rhs),
                     },
                     span: D,
-                });
+                };
+                let [own, others] = ["self", "other"].map(variant_disc_expr);
+                let is_same = binary(BinOpKind::Eq, own, others);
+                equal = binary(BinOpKind::LogAnd, is_same, equal);
             }
-            block_of(
-                Vec::new(),
-                Some(Expr {
-                    kind: match_on(self_and_other(), arms),
-                    span: D,
-                }),
-            )
+            block_of(Vec::new(), Some(equal))
         }
         AdtBody::Union(_) => block_of(
             Vec::new(),
@@ -899,59 +921,15 @@ fn build_ord_body(body: &AdtBody, is_partial: bool, is_packed: bool) -> Block {
             block_of(Vec::new(), Some(chain_cmp_pairs(pairs, is_partial)))
         }
         AdtBody::Enum(variants) => {
-            let mut arms = Vec::with_capacity(variants.len() + 1);
-            for v in variants {
-                let (pa, ba) = variant_pat(v, "a");
-                let (pb, bb) = variant_pat(v, "b");
-                let pairs = ba
-                    .iter()
-                    .zip(bb.iter())
-                    .map(|((_, a), (_, b))| (path_expr(&[a]), path_expr(&[b])))
-                    .collect();
-                arms.push(MatchArm {
-                    pat: Pat {
-                        kind: PatKind::Tuple {
-                            elems: vec![pa, pb],
-                            rest_pos: None,
-                        },
-                        span: D,
-                    },
-                    guard: None,
-                    body: chain_cmp_pairs(pairs, is_partial),
-                    span: D,
-                });
-            }
-            if variants.len() > 1 {
-                let d1 = variant_disc_expr("self");
-                let d2 = variant_disc_expr("other");
-                let cmp_disc = if is_partial {
-                    call_expr(
-                        path_expr(&["core", "cmp", "PartialOrd", "partial_cmp"]),
-                        vec![ref_expr(d1), ref_expr(d2)],
-                    )
-                } else {
-                    call_expr(
-                        path_expr(&["core", "cmp", "Ord", "cmp"]),
-                        vec![ref_expr(d1), ref_expr(d2)],
-                    )
-                };
-                arms.push(MatchArm {
-                    pat: Pat {
-                        kind: PatKind::Wildcard,
-                        span: D,
-                    },
-                    guard: None,
-                    body: cmp_disc,
-                    span: D,
-                });
-            }
-            block_of(
-                Vec::new(),
-                Some(Expr {
-                    kind: match_on(self_and_other(), arms),
-                    span: D,
-                }),
-            )
+            let path = match is_partial {
+                true => ["core", "cmp", "PartialOrd", "partial_cmp"],
+                false => ["core", "cmp", "Ord", "cmp"],
+            };
+            let [own, others] = ["self", "other"].map(|name| ref_expr(variant_disc_expr(name)));
+            let of_variants = call_expr(path_expr(&path), vec![own, others]);
+            let of_fields = |pairs| chain_cmp_pairs(pairs, is_partial);
+            let ordering = match_variants(variants, of_fields, of_variants);
+            block_of(Vec::new(), Some(ordering))
         }
         AdtBody::Union(_) => block_of(Vec::new(), Some(chain_cmp_pairs(Vec::new(), is_partial))),
     }

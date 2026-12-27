@@ -589,3 +589,83 @@ fn main() {}
 19:* *
 20:* *
 21:* *
+== derived comparisons of enums
+use std::cmp::Ordering;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Plain { A, B, C, D = 9, E }
+
+#[derive(Debug, Clone, PartialEq, PartialOrd)]
+enum Mixed { None, One(f32), Two { x: u8, y: Option<Box<Mixed>> }, Three(String, i64), Four, Five(()) }
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Single { Only { x: i8, y: i8 } }
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Alone { This }
+
+#[derive(PartialEq, PartialOrd)]
+enum Never {}
+
+#[repr(i8)]
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
+enum Signed { Low = -5, Zero = 0, High = 7 }
+
+fn none(a: &Never, b: &Never) -> bool { a == b }
+
+fn main() {
+    let plain = [Plain::A, Plain::B, Plain::C, Plain::D, Plain::E];
+    for a in plain {
+        let row: Vec<_> = plain.iter().map(|b| (a == *b) as u8 * 10 + (a.cmp(b) as i8 + 1) as u8).collect();
+        println!("{row:?}");
+    }
+    let two = |x, y| Mixed::Two { x, y };
+    let mixed = [
+        Mixed::None,
+        Mixed::One(1.5),
+        Mixed::One(f32::NAN),
+        two(1, None),
+        two(1, Some(Box::new(Mixed::Four))),
+        two(1, Some(Box::new(Mixed::Three("a".into(), 3)))),
+        Mixed::Three("a".into(), 3),
+        Mixed::Three("b".into(), -3),
+        Mixed::Four,
+        Mixed::Five(()),
+    ];
+    for a in &mixed {
+        let order = |b| match a.partial_cmp(b) {
+            None => '?',
+            Some(Ordering::Less) => '<',
+            Some(Ordering::Equal) => '=',
+            Some(Ordering::Greater) => '>',
+        };
+        let row: String = mixed.iter().map(order).collect();
+        let same: String = mixed.iter().map(|b| if a == b { 'x' } else { '.' }).collect();
+        println!("{row} {same}");
+    }
+    let of = |x, y| Single::Only { x, y };
+    println!("{:?} {:?} {}", of(1, 2).cmp(&of(1, -2)), of(0, 9).cmp(&of(1, 0)), of(1, 1) == of(1, 1));
+    println!("{:?} {}", Alone::This.cmp(&Alone::This), Alone::This == Alone::This);
+    let mut signed = [Signed::High, Signed::Low, Signed::Zero, Signed::Low];
+    signed.sort();
+    println!("{signed:?} {}", none as fn(&Never, &Never) -> bool as usize != 0);
+}
+-- prints
+[11, 0, 0, 0, 0]
+[2, 11, 0, 0, 0]
+[2, 2, 11, 0, 0]
+[2, 2, 2, 11, 0]
+[2, 2, 2, 2, 11]
+=<<<<<<<<< x.........
+>=?<<<<<<< .x........
+>??<<<<<<< ..........
+>>>=<<<<<< ...x......
+>>>>=><<<< ....x.....
+>>>><=<<<< .....x....
+>>>>>>=<<< ......x...
+>>>>>>>=<< .......x..
+>>>>>>>>=< ........x.
+>>>>>>>>>= .........x
+Greater Less true
+Equal true
+[Low, Low, Zero, High] true

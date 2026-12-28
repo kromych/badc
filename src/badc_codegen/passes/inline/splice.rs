@@ -45,9 +45,11 @@ fn shift_ret_slot(inst: &mut Inst, region_base: i64, (own, ret_slot): (i64, i64)
 }
 
 /// A panic that cannot leave the call `on_panic` describes leaves none of the body in its place.
+/// The body keeps its own cleanups.
 fn keep_panics(inst: &mut Inst, on_panic: OnPanic) {
     if on_panic == OnPanic::Never
         && let Some(call) = inst.call_operands_mut()
+        && call.on_panic != OnPanic::CleansUp
     {
         call.on_panic = OnPanic::Never;
     }
@@ -2099,7 +2101,6 @@ pub(super) fn inline_caller(
             let before = remap.clone();
             for (b, block) in caller.blocks.iter().enumerate() {
                 new_block_starts.push(tape.next());
-                let has_cleanup = matches!(block.terminator, Terminator::Invoke { .. });
                 for old_pc in block.inst_range.start..block.inst_range.end {
                     let src_pos = caller
                         .inst_src
@@ -2116,7 +2117,7 @@ pub(super) fn inline_caller(
                             .map(|m| m.as_slice())
                             .unwrap_or(&[]);
                         any_change = true;
-                        if has_cleanup && old_pc + 1 == block.inst_range.end {
+                        if invokes::cleans_up(inst) {
                             bodies.push((b as BlockId, tape.next()));
                         }
                         let remapped_args: Vec<ValueId> =

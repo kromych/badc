@@ -2335,7 +2335,7 @@ impl SsaBuilder {
     /// Gives the call just pushed, the last instruction of the block, a cleanup, and goes on
     /// where the call returns.
     pub fn clean_up(&mut self, cleanup: BlockId) {
-        self.set_on_panic(crate::badc_codegen::ir::OnPanic::Leaves);
+        self.set_on_panic(crate::badc_codegen::ir::OnPanic::CleansUp);
         let normal = self.new_block();
         self.close(Terminator::Invoke { normal, cleanup });
         self.switch_to(normal);

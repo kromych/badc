@@ -803,3 +803,62 @@ drop third
 drop second
 drop first
 Some(2)
+== a call whose result is known at compile time leaves its cleanup to no other call
+struct Loud(&'static str, u32);
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println!("drop {} {}", self.0, self.1)
+    }
+}
+#[inline(never)]
+fn first(n: u32) -> u32 {
+    if n > 3 {
+        panic!("first {n}")
+    }
+    n
+}
+#[inline(never)]
+fn second(x: u32) -> u32 {
+    if x > 100 {
+        panic!("second {x}")
+    }
+    x.wrapping_mul(7)
+}
+#[inline(never)]
+fn both(n: u32) -> u32 {
+    let a = first(n);
+    let d = Loud("d", a);
+    let c = second(5);
+    a + c + d.1
+}
+#[inline(never)]
+fn between(n: u32) -> u32 {
+    let _outer = Loud("outer", n);
+    let a = first(n);
+    let inner = Loud("inner", a);
+    let b = second(6) + first(a + 1);
+    let last = Loud("last", b);
+    second(7) + inner.1 + last.1
+}
+fn main() {
+    for n in [2, 3, 9] {
+        println!("both({n}): {:?}", std::panic::catch_unwind(|| both(n)).ok());
+        println!("between({n}): {:?}", std::panic::catch_unwind(|| between(n)).ok());
+    }
+}
+-- wasm lacks unwinding
+-- prints
+drop d 2
+both(2): Some(39)
+drop last 45
+drop inner 2
+drop outer 2
+between(2): Some(96)
+drop d 3
+both(3): Some(41)
+drop inner 3
+drop outer 3
+between(3): None
+both(9): None
+drop outer 9
+between(9): None

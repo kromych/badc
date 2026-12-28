@@ -3244,3 +3244,35 @@ fn a_spliced_body_takes_over_the_cleanup_of_its_call() {
     assert_eq!(after_panic_in(31), None);
     assert_eq!(after_panic_in(32), Some(alloc::vec![33, 20]));
 }
+
+/// What is left of an unused part of the result is behind the call, which has the cleanup.
+#[test]
+fn a_spliced_block_takes_over_the_cleanup_of_a_call_with_unused_parts() {
+    use crate::badc_codegen::ir::{FpMask, OnPanic};
+    use crate::badc_codegen::passes::invokes;
+    use crate::badc_codegen::ssa::tape::{At, Insertion, insert};
+    use crate::badc_codegen::target::CallConv;
+    let (mut caller, result) = invokes::tests::with_cleanup();
+    let unused = Insertion {
+        at: At::After(result),
+        inst: Inst::Undef,
+        is_f32: false,
+        copy_of: None,
+    };
+    insert(&mut caller, &[unused]);
+    let mut b = crate::badc_codegen::ssa::build::SsaBuilder::hand_built(10, 0, false);
+    let conv = CallConv::Target;
+    let inner = b.call(30, Vec::new(), 0, false, FpMask::EMPTY, conv);
+    b.set_on_panic(OnPanic::Leaves);
+    b.return_(inner);
+    let mut funcs = alloc::vec![caller, b.finish()];
+    run(&mut funcs, 32, Target::LinuxX64.abi(), &BTreeMap::new());
+    let caller = &funcs[0];
+    crate::badc_codegen::ssa::verify::check(caller).unwrap();
+    let mut last = caller
+        .blocks
+        .iter()
+        .filter_map(|b| invokes::last_call(caller, b));
+    let last = last.next().map(|v| &caller.insts[v as usize]);
+    assert!(matches!(last, Some(Inst::Call { target_pc: 30, .. })));
+}

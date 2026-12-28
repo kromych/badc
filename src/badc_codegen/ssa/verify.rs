@@ -210,14 +210,24 @@ pub(crate) fn check(f: &FunctionSsa) -> Result<(), String> {
     crate::badc_codegen::passes::narrow::check_marks(f)
 }
 
-/// A block with a cleanup ends in the call that a panic can leave, and nothing reads the value
-/// of the call where it has not returned.
+/// A block with a cleanup ends in the call that has it, which no other call does, and nothing
+/// reads the value of the call where it has not returned.
 fn invokes(f: &FunctionSsa, graph: &SuccGraph) -> Result<(), String> {
+    use super::super::passes::invokes::{cleans_up, last_call};
     for (b, blk) in f.blocks.iter().enumerate() {
+        let has_cleanup = matches!(blk.terminator, Terminator::Invoke { .. });
+        let last = last_call(f, blk).filter(|_| has_cleanup);
+        let mut marked = blk
+            .inst_range
+            .clone()
+            .filter(|&v| cleans_up(&f.insts[v as usize]));
+        if let Some(v) = marked.find(|&v| Some(v) != last) {
+            return Err(format!("block {b} does not end in v{v} with its cleanup"));
+        }
         let Terminator::Invoke { cleanup, .. } = blk.terminator else {
             continue;
         };
-        let Some(call) = super::super::passes::invokes::last_call(f, blk) else {
+        let Some(call) = last else {
             return Err(format!(
                 "block {b} has a cleanup and does not end in a call"
             ));

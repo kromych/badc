@@ -36,8 +36,10 @@ pub enum OnPanic {
     /// None leaves the call for this function or its caller.
     #[default]
     Never,
-    /// It leaves the call, for the cleanup in the terminator of the block or for the caller.
+    /// It leaves the call for the caller.
     Leaves,
+    /// It leaves the call for the cleanup in the terminator of the block, whose last call this is.
+    CleansUp,
     /// The call is the end of a cleanup and goes on with the panic in the caller.
     GoesOn,
 }

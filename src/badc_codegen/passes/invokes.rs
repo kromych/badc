@@ -2,14 +2,19 @@
 //! with the reads of its result registers behind it, because what follows it does not run
 //! before the cleanup.
 //!
+//! The call says that it has the cleanup ([`OnPanic::CleansUp`]), so that no other call of the
+//! block gets it, for which there may be nothing to clean up yet.
+//!
 //! A pass that puts instructions behind the call, or removes the call, leaves it to
 //! [`run_one`] to restore this. The inliner hands the cleanup of a call to the calls of the body
 //! that takes its place ([`hand_on`]).
 
 use crate::badc_codegen::ir::{Block, BlockId, FunctionSsa, Inst, OnPanic, Terminator, ValueId};
 
-fn is_call(inst: &Inst) -> bool {
-    inst.call_operands().is_some()
+/// Whether `inst` is the call with the cleanup of its block.
+pub(crate) fn cleans_up(inst: &Inst) -> bool {
+    let call = inst.call_operands();
+    call.is_some_and(|call| call.on_panic == OnPanic::CleansUp)
 }
 
 /// Whether `inst` can be behind the call: it reads a register of the result, or is what is left
@@ -18,11 +23,11 @@ fn is_part(inst: &Inst) -> bool {
     matches!(inst, Inst::RetPart { .. } | Inst::Undef)
 }
 
-/// The call at the end of `block`, if there is one.
+/// The call at the end of `block` that has its cleanup, if there is one.
 pub fn last_call(func: &FunctionSsa, block: &Block) -> Option<ValueId> {
     let mut insts = block.inst_range.clone().rev();
     let last = insts.find(|&v| !is_part(&func.insts[v as usize]))?;
-    is_call(&func.insts[last as usize]).then_some(last)
+    cleans_up(&func.insts[last as usize]).then_some(last)
 }
 
 /// Moves what follows a call with a cleanup to a block of its own, and drops the cleanup of a
@@ -37,7 +42,7 @@ pub(crate) fn run_one(func: &mut FunctionSsa) {
             continue;
         }
         let mut insts = block.inst_range.clone();
-        match insts.rfind(|&v| is_call(&func.insts[v as usize])) {
+        match insts.rfind(|&v| cleans_up(&func.insts[v as usize])) {
             Some(call) => {
                 split_behind(func, b as BlockId, call);
             }
@@ -56,12 +61,12 @@ pub(super) fn split_behind(func: &mut FunctionSsa, b: BlockId, call: ValueId) ->
     let end = func.blocks[b as usize].inst_range.end;
     let parts = (call + 1..end).take_while(|&v| is_part(&func.insts[v as usize]));
     let parts = parts.count() as ValueId;
-    let is_last = !(call + 1..end).any(|v| is_call(&func.insts[v as usize]));
+    let cleans_up = cleans_up(&func.insts[call as usize]);
     let block = &mut func.blocks[b as usize];
     let inst_range = call + 1 + parts..end;
     block.inst_range.end = inst_range.start;
     let terminator = match &mut block.terminator {
-        Terminator::Invoke { normal, .. } if is_last => {
+        Terminator::Invoke { normal, .. } if cleans_up => {
             Terminator::Jmp(core::mem::replace(normal, new))
         }
         other => core::mem::replace(other, Terminator::Jmp(new)),
@@ -135,6 +140,9 @@ pub(crate) fn hand_on(func: &mut FunctionSsa, b: BlockId, spans: &[(BlockId, Val
                 break;
             }
             let rest = split_behind(func, block, call);
+            if let Some(call) = func.insts[call as usize].call_operands_mut() {
+                call.on_panic = OnPanic::CleansUp;
+            }
             func.blocks[block as usize].terminator = Terminator::Invoke {
                 normal: rest,
                 cleanup: landing,
@@ -154,9 +162,7 @@ fn next_open(func: &FunctionSsa, block: BlockId, at: ValueId) -> Option<(ValueId
     let block = &func.blocks[block as usize];
     let on_panic = |v: ValueId| func.insts[v as usize].call_operands().map(|c| c.on_panic);
     let mut calls = (at..block.inst_range.end).filter_map(|v| Some((v, on_panic(v)?)));
-    let (call, on_panic) = calls.find(|&(_, on_panic)| on_panic != OnPanic::Never)?;
-    let has_cleanup = matches!(block.terminator, Terminator::Invoke { .. });
-    (!has_cleanup || last_call(func, block) != Some(call)).then_some((call, on_panic))
+    calls.find(|(_, on_panic)| matches!(on_panic, OnPanic::Leaves | OnPanic::GoesOn))
 }
 
 #[cfg(test)]
@@ -249,5 +255,29 @@ pub(super) mod tests {
         run_one(&mut f);
         verify::check(&f).unwrap();
         assert_eq!(landings(&f), 0);
+    }
+
+    /// What the cleanup drops can be made between the two calls.
+    #[test]
+    fn a_call_does_not_get_the_cleanup_of_a_later_one() {
+        let mut b = SsaBuilder::hand_built(1, 0, false);
+        let cleanup = b.new_block();
+        let first = call(&mut b, 9);
+        b.set_on_panic(OnPanic::Leaves);
+        let second = call(&mut b, 10);
+        b.clean_up(cleanup);
+        b.return_(second);
+        b.switch_to(cleanup);
+        call(&mut b, 20);
+        b.set_on_panic(OnPanic::GoesOn);
+        b.unreachable();
+        let mut f = b.finish();
+        verify::check(&f).unwrap();
+        f.insts[second as usize] = Inst::Imm(3);
+        run_one(&mut f);
+        verify::check(&f).unwrap();
+        assert_eq!(landings(&f), 0);
+        let of_first = f.insts[first as usize].call_operands().unwrap();
+        assert_eq!(of_first.on_panic, OnPanic::Leaves);
     }
 }

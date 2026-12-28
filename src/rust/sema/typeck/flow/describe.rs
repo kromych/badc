@@ -1,10 +1,11 @@
 //! How messages name places.
 
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::String;
 
 use super::super::body::BodyTypes;
-use super::super::select::Cx;
+use super::super::select::{Cx, Holds};
 use super::super::ty::*;
 use super::*;
 use crate::rust::names;
@@ -23,30 +24,36 @@ impl Overloaded {
                 }
                 format!("dereference of `{}`", cx.sema.show_ty(ty))
             }
-            Overloaded::Index(ty) => {
+            Overloaded::Index(ty, _) => {
                 let article = if is_borrow { "an " } else { "" };
                 format!("{article}index of `{}`", cx.sema.show_ty(ty))
             }
         }
     }
 
-    /// Whether the type implements `DerefMut` or `IndexMut`.
-    pub fn has_mutable(self, cx: &mut Cx<'_>) -> bool {
-        let (ty, name) = match self {
-            Overloaded::Deref(ty) => (ty, "DerefMut"),
-            Overloaded::Index(ty) => (ty, "IndexMut"),
+    /// The module and the name of the trait.
+    pub fn operator(self, mutable: bool) -> (&'static str, &'static str) {
+        let name = match (self, mutable) {
+            (Overloaded::Deref(_), false) => "Deref",
+            (Overloaded::Deref(_), true) => "DerefMut",
+            (Overloaded::Index(..), false) => "Index",
+            (Overloaded::Index(..), true) => "IndexMut",
         };
-        let Some(trait_id) = cx.sema.core_trait_id("ops", name) else {
+        ("ops", name)
+    }
+
+    /// Whether the type implements `DerefMut`, or `IndexMut` for the index.
+    pub fn has_mutable(self, cx: &mut Cx<'_>) -> bool {
+        let args: Args = match self {
+            Overloaded::Deref(ty) => Rc::new([Arg::Ty(ty)]),
+            Overloaded::Index(ty, index) => Rc::new([ty, index].map(Arg::Ty)),
+        };
+        let (module, name) = self.operator(true);
+        let Some(trait_id) = cx.sema.core_trait_id(module, name) else {
             return false;
         };
-        match cx.sema.head_of(ty) {
-            Some(head) => {
-                let impls = cx.sema.impls_for(trait_id, Some(head), false);
-                !impls.is_empty()
-            }
-            // A bound tells it, which the type check has seen.
-            None => true,
-        }
+        let goal = Pred::Trait(TraitRef { trait_id, args });
+        cx.holds(&goal, 0) == Holds::Yes
     }
 }
 

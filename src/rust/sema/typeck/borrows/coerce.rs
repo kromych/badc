@@ -213,10 +213,12 @@ impl Borrows<'_, '_> {
                     let of = self.typed(&from);
                     let target = self.projected_to(("ops", "Deref", "Target"), &[of]);
                     let by = Overloaded::Deref(from.ty);
-                    if mutable && !by.has_mutable(self.cx) {
+                    let is_known = !mutable || by.has_mutable(self.cx);
+                    if !is_known {
                         let what = by.describe(self.cx, true);
                         self.not_mutable(&what);
                     }
+                    self.require(by.operator(mutable && is_known), &[of]);
                     crossed.of.push(Crossing::Smart(from));
                     self.live(target)
                 }

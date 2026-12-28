@@ -2440,3 +2440,117 @@ fn main() {}
 25:138 *
 33:* the value of the associated type `Item` in `Iterator` must be specified
 34:130 *
+== mutable access through pointers and containers that only give shared access
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::marker::PhantomPinned;
+use std::ops::{Deref, DerefMut, Index, IndexMut};
+use std::pin::Pin;
+use std::rc::Rc;
+struct T(u32);
+impl T {
+    fn change(&mut self) {}
+}
+fn pinned(mut p: Pin<&T>) {
+    p.change();
+    p.0 = 3;
+}
+fn converted<'a>(p: &'a mut Pin<&T>) -> &'a mut T {
+    p
+}
+struct Fixed(u32, PhantomPinned);
+fn fixed(mut p: Pin<&mut Fixed>) {
+    p.0 = 7;
+}
+fn unpinned(mut p: Pin<&mut T>, mut b: Pin<Box<T>>) {
+    p.change();
+    p.0 = 3;
+    b.change();
+}
+fn shared(mut p: Rc<T>, r: &RefCell<T>) {
+    p.change();
+    r.borrow().change();
+    r.borrow_mut().change();
+}
+struct Outer<X>(X);
+impl<X: Deref> Deref for Outer<X> {
+    type Target = X::Target;
+    fn deref(&self) -> &X::Target {
+        &self.0
+    }
+}
+impl<X: DerefMut> DerefMut for Outer<X> {
+    fn deref_mut(&mut self) -> &mut X::Target {
+        &mut self.0
+    }
+}
+fn by_impl(mut a: Outer<&T>, mut b: Outer<&mut T>, mut c: Outer<Outer<Rc<T>>>) {
+    a.change();
+    b.change();
+    c.change();
+}
+fn by_bound<P: Deref<Target = T>, Q: DerefMut<Target = T>>(mut p: P, mut q: Q) {
+    p.change();
+    q.change();
+}
+struct Held<X>(X);
+impl<X> Deref for Held<X> {
+    type Target = X;
+    fn deref(&self) -> &X {
+        &self.0
+    }
+}
+impl<X: Copy> DerefMut for Held<X> {
+    fn deref_mut(&mut self) -> &mut X {
+        &mut self.0
+    }
+}
+fn by_target<X: Clone, Y: Copy>(mut a: Held<String>, mut b: Held<X>, x: X, mut c: Held<Y>, y: Y) {
+    a.push('x');
+    *b = x;
+    *c = y;
+}
+struct Table([u32; 2]);
+impl Index<usize> for Table {
+    type Output = u32;
+    fn index(&self, i: usize) -> &u32 {
+        &self.0[i]
+    }
+}
+impl IndexMut<usize> for Table {
+    fn index_mut(&mut self, i: usize) -> &mut u32 {
+        &mut self.0[i]
+    }
+}
+impl Index<&str> for Table {
+    type Output = u32;
+    fn index(&self, i: &str) -> &u32 {
+        &self.0[i.len()]
+    }
+}
+fn by_index(mut t: Table, mut m: HashMap<u8, u8>) {
+    t[0] = 5;
+    t["a"] = 6;
+    t["a"] += 6;
+    m[&1] = 2;
+}
+fn by_index_bound<X: Index<usize, Output = u32>>(mut x: X) {
+    let _ = &mut x[0];
+}
+fn main() {}
+-- errors
+12:5 cannot borrow data in dereference of `Pin<&T>` as mutable
+13:5 cannot assign to data in dereference of `Pin<&T>`
+16:5 cannot borrow data in dereference of `Pin<&T>` as mutable
+20:5 cannot assign to data in dereference of `Pin<&mut Fixed>`
+28:5 cannot borrow data in an `Rc` as mutable
+29:5 cannot borrow data in dereference of `Ref<
+45:5 cannot borrow data in dereference of `Outer<&T>` as mutable
+47:5 cannot borrow data in dereference of `Outer<Outer<Rc<T>>>` as mutable
+50:5 cannot borrow data in dereference of `P` as mutable
+66:5 cannot borrow data in dereference of `Held<String>` as mutable
+67:5 cannot assign to data in dereference of `Held<X>`
+90:5 cannot assign to data in an index of `Table`
+91:5 cannot assign to data in an index of `Table`
+92:5 cannot assign to data in an index of `HashMap<u8, u8
+95:13 cannot borrow data in an index of `X` as mutable

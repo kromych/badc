@@ -222,12 +222,16 @@ impl Builder<'_, '_> {
                 // `*Index::index(&base, index)`, or the same with `&mut` (Reference,
                 // `expr.array.index.trait`). It borrows before it evaluates the index.
                 self.calls_trait(e.span, |_| "cannot call non-const operator".into());
-                let by = Overloaded::Index(place.ty());
+                let callee = self.out.callees.get(&key);
+                let of_index = callee.and_then(|c| c.args.get(1)?.ty());
+                let by = Overloaded::Index(place.ty(), of_index.unwrap_or(self.ty(index)));
                 let mutable = mutable && by.has_mutable(self.cx);
                 let receiver = self.borrowed(place, mutable, base.span);
                 self.in_flight.push(receiver);
-                let index = self.consume(index)?;
+                let value = self.consume(index)?;
                 self.in_flight.pop();
+                let to = of_index.map(|ty| self.fresh(ty));
+                let index = self.passed(value, to, index.span);
                 Ok(self.returned_by(by, receiver, Some(index), (mutable, elem), base.span))
             }
             ExprKind::Unary { expr, .. } => {

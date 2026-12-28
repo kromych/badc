@@ -89,8 +89,8 @@ pub(super) enum Root {
 pub(super) enum Overloaded {
     /// `Deref::deref` for this type.
     Deref(Ty),
-    /// `Index::index` for this type.
-    Index(Ty),
+    /// `Index::index` for this type and that of the index.
+    Index(Ty, Ty),
 }
 
 /// The number of elements that a slice has at least where a pattern names one of them. It is no

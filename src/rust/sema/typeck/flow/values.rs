@@ -504,6 +504,7 @@ impl Builder<'_, '_> {
         self.can_panic();
         self.arise(e.span);
         let future = self.weakened(future.of);
+        self.require(("future", "IntoFuture"), &[future]);
         let of = self.projection(("future", "IntoFuture", "Output"), &[future], ty);
         self.made(of)
     }
@@ -693,10 +694,16 @@ impl Builder<'_, '_> {
         }
         let (of, name) = match by {
             Overloaded::Deref(ty) => (ty, ("ops", "Deref", "Target")),
-            Overloaded::Index(ty) => (ty, ("ops", "Index", "Output")),
+            Overloaded::Index(ty, _) => (ty, ("ops", "Index", "Output")),
         };
-        let mut args = alloc::vec![self.target_of(receiver.of, of)];
+        let mut container = self.target_of(receiver.of, of);
+        if !mutable {
+            // A shared reference to it is also one to what the type is a subtype of.
+            container = self.weakened(container);
+        }
+        let mut args = alloc::vec![container];
         args.extend(index.map(|v| v.of));
+        self.require(by.operator(mutable), &args);
         let to = self.projection(name, &args, target);
         self.reference_like(receiver.of, ty, to)
     }

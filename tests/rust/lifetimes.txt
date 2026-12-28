@@ -3203,3 +3203,200 @@ fn main() {}
 19:30 anonymous lifetimes in `impl Trait` are unstable
 23:26 use of undeclared lifetime name `'zz`
 27:19 use of undeclared lifetime name `'xx`
+== operators whose impls are for certain lifetimes
+use std::cmp::Ordering;
+use std::fmt::{self, Display};
+use std::future::{Ready, ready};
+use std::ops::*;
+struct P<'a>(&'a str);
+type S = P<'static>;
+#[rustfmt::skip]
+mod impls {
+    use super::*;
+    impl Add for S { type Output = u32; fn add(self, _: S) -> u32 { 1 } }
+    impl AddAssign<u32> for S { fn add_assign(&mut self, _: u32) {} }
+    impl Neg for S { type Output = u32; fn neg(self) -> u32 { 1 } }
+    impl Not for &S { type Output = u32; fn not(self) -> u32 { 1 } }
+    impl PartialEq for S { fn eq(&self, _: &S) -> bool { true } }
+    impl PartialEq<u32> for S { fn eq(&self, _: &u32) -> bool { true } }
+    impl PartialOrd<u32> for S { fn partial_cmp(&self, _: &u32) -> Option<Ordering> { None } }
+    impl Index<u32> for S { type Output = u32; fn index(&self, _: u32) -> &u32 { &1 } }
+    impl IndexMut<u32> for S { fn index_mut(&mut self, _: u32) -> &mut u32 { todo!() } }
+    impl Deref for S { type Target = u32; fn deref(&self) -> &u32 { &1 } }
+    impl DerefMut for S { fn deref_mut(&mut self) -> &mut u32 { todo!() } }
+    impl IntoIterator for S {
+        type Item = u32;
+        type IntoIter = std::option::IntoIter<u32>;
+        fn into_iter(self) -> Self::IntoIter { None.into_iter() }
+    }
+    impl IntoFuture for S {
+        type Output = u32;
+        type IntoFuture = Ready<u32>;
+        fn into_future(self) -> Ready<u32> { ready(1) }
+    }
+    impl Display for S { fn fmt(&self, _: &mut fmt::Formatter) -> fmt::Result { Ok(()) } }
+}
+fn shared(_: &u32) {}
+fn unique(_: &mut u32) {}
+fn add(s: &str) -> u32 { P(s) + P(s) }
+fn add_assign(s: &str) { let mut p = P(s); p += 1; }
+fn neg(s: &str) -> u32 { -P(s) }
+fn not(s: &str) -> u32 { !&P(s) }
+fn eq(s: &str) -> bool { P(s) == P(s) }
+fn lt(s: &str) -> bool { P(s) < 1 }
+fn index(s: &str) -> u32 { P(s)[1] }
+fn index_mut(s: &str) { P(s)[1] = 2; }
+fn deref(s: &str) -> u32 { *P(s) }
+fn deref_mut(s: &str) { *P(s) = 2; }
+fn method_of_target(s: &str) -> u32 { P(s).count_ones() }
+fn coerced(s: &str) { shared(&P(s)); }
+fn coerced_mut(s: &str) { unique(&mut P(s)); }
+fn iterate(s: &str) { for _ in P(s) {} }
+async fn wait(s: &str) -> u32 { P(s).await }
+fn display(s: &str) -> String { format!("{}", P(s)) }
+fn compound(s: &str) { P(s)[1] += 2; }
+fn borrowed(s: &str) { let mut p = P(s); let _r = &mut p[1]; }
+fn in_condition(s: &str) { if let 1 = *P(s) {} }
+fn all(_: &str) -> u32 {
+    let mut p = P("");
+    *p = 1;
+    p += 1;
+    p[1] += *p;
+    unique(&mut p);
+    *p + p[2]
+}
+fn main() {}
+-- errors
+35:* *
+36:* *
+37:* *
+38:* *
+39:* *
+40:* *
+41:* *
+42:* *
+43:* *
+44:* *
+45:* *
+46:* *
+47:* *
+48:* *
+49:* *
+50:* *
+51:* *
+52:* *
+53:* *
+== implementations of mutable operators for certain lifetimes
+use std::ops::{Deref, DerefMut, Index, IndexMut};
+struct P<'a>(&'a str, u32);
+impl Deref for P<'_> {
+    type Target = u32;
+    fn deref(&self) -> &u32 {
+        &self.1
+    }
+}
+impl DerefMut for P<'static> {
+    fn deref_mut(&mut self) -> &mut u32 {
+        &mut self.1
+    }
+}
+fn take(n: &mut u32) {
+    *n += 1;
+}
+fn forever() {
+    let mut p = P("fine", 1);
+    *p = 2;
+    take(&mut p);
+}
+fn short(mut p: P) -> u32 {
+    take(&mut p);
+    *p
+}
+fn local() {
+    let s = String::from("short");
+    let mut p = P(&s, 1);
+    *p = 2;
+}
+struct Of<'a, T>(&'a mut T);
+impl<T> Deref for Of<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        self.0
+    }
+}
+impl<T: 'static> DerefMut for Of<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        self.0
+    }
+}
+fn of_reference<'x>(mut a: &'x str, b: &'x str) {
+    let mut p = Of(&mut a);
+    *p = b;
+}
+fn of_static<T: 'static>(mut p: Of<T>, x: T) {
+    *p = x;
+}
+fn of_any<T>(mut p: Of<T>, x: T) {
+    *p = x;
+}
+struct K<X>(X, u32);
+impl<'a> Index<&'a str> for K<u8> {
+    type Output = u32;
+    fn index(&self, _: &'a str) -> &u32 {
+        &self.1
+    }
+}
+impl IndexMut<&'static str> for K<u8> {
+    fn index_mut(&mut self, _: &'static str) -> &mut u32 {
+        &mut self.1
+    }
+}
+fn index(mut k: K<u8>, s: &str) {
+    k["x"] = k[s];
+    k[s] = 1;
+}
+fn add_to_index(mut k: K<u8>, s: &str) {
+    k[s] += 1;
+}
+impl<'a> Index<&'a str> for K<&'a str> {
+    type Output = u32;
+    fn index(&self, _: &'a str) -> &u32 {
+        &self.1
+    }
+}
+impl<'a> IndexMut<&'a str> for K<&'a str> {
+    fn index_mut(&mut self, _: &'a str) -> &mut u32 {
+        &mut self.1
+    }
+}
+fn covariant(k: K<&'static str>, s: &str) -> u32 {
+    k[s]
+}
+fn behind_reference(k: &K<&'static str>, s: &str) -> u32 {
+    k[s]
+}
+fn invariant(k: &mut K<&'static str>, s: &str) {
+    k[s] = 1;
+}
+fn of_variable(mut k: K<&'static str>, s: &str) {
+    k[s] = 1;
+}
+fn equal<'a>(k: &mut K<&'a str>, s: &'a str) {
+    k[s] = 1;
+}
+fn several(s: &str) {
+    let mut k = K("", 1);
+    k[s] = 1;
+    let t = String::from("u");
+    k[&t] += 1;
+}
+fn main() {}
+-- errors
+23:10 *
+28:19 `s` does not live long enough
+45:* *
+51:* *
+67:* *
+70:* *
+90:5 lifetime may not live long enough
+93:5 lifetime may not live long enough

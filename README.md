@@ -75,7 +75,7 @@ project can also be used as a Rust library.
 
 All seven languages share the optimizer (`-O`), the interpreter (`--interp`),
 the JIT (`--jit`), and `-g` debug information. Each frontend compiles for
-the five native targets, and all but Rust for the four
+the five native targets and the four
 [WebAssembly targets](./doc/native-compilation.md#webassembly-and-wasi).
 Modula-2, C3, Zig, Fortran, and Rust sources share a command line with C and can
 call C functions or be called from C under the C ABI. Hare modules compile

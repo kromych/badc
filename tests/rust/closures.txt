@@ -1320,6 +1320,7 @@ fn main() {
 -- wasm lacks threads
 -- prints
 [46, 46] [16, 26]
+-- wasm lacks threads
 == an associated type that a closure in a closure gives outlives what its bound says
 use std::fmt::Debug;
 trait Source<'a> {
@@ -1359,3 +1360,21 @@ fn main() {
 -- prints
 "abc"
 "abc"
+== a closure that names a place behind a reference and does not capture it
+fn main() {
+    let mut pair = (1u8, String::from("x"));
+    let (one, text) = (5u8, String::from("y"));
+    let r = &mut pair;
+    let named = || {
+        print!("{one} {} ", text.len());
+        let _ = r.0;
+        let (_, _) = *r;
+    };
+    println!("{}", size_of_val(&named) == 2 * size_of::<usize>());
+    named();
+    r.0 += 1;
+    println!("{}", pair.0);
+}
+-- prints
+true
+5 1 2

@@ -683,6 +683,15 @@ impl Borrows<'_, '_> {
         }
     }
 
+    /// Whether the variable is one of the body, or captured by it. A closure can name others
+    /// without using them.
+    fn has_variable(&self, root: Root) -> bool {
+        let (Root::Local(id), Some(inside)) = (root, &self.inside) else {
+            return true;
+        };
+        id.0 >= inside.first_local || inside.captures.iter().any(|c| c.place.local == id)
+    }
+
     /// Finds what happens to each variable, and who has which lifetime.
     fn find_variables(&mut self, solver: &mut Solver<'_>, points: &Range<u32>) {
         let mut types: Vec<Typed> = Vec::new();
@@ -712,6 +721,7 @@ impl Borrows<'_, '_> {
                     };
                     (place, happens)
                 }
+                Event::Name(place) if !self.has_variable(place.root) => continue,
                 Event::Name(place) => (place, Happens::Use),
                 Event::End(place) => (place, Happens::End),
                 Event::Relocate(place) => (place, Happens::Relocate),

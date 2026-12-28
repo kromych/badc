@@ -532,7 +532,7 @@ pub mod process {
     }
     impl crate::error::Error for ExitStatusError {}
 
-    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
     pub struct ExitCode(pub(crate) sys::Code);
 
     impl ExitCode {

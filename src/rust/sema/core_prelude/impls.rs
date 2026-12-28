@@ -371,7 +371,7 @@ mod __impls {
             fmt::Pointer::fmt(&self.pointer, f)
         }
     }
-    impl<T> Default for Pin<Box<T>>
+    impl<T: ?Sized> Default for Pin<Box<T>>
     where
         Box<T>: Default,
     {
@@ -379,7 +379,7 @@ mod __impls {
             Box::into_pin(Box::default())
         }
     }
-    impl<T> Default for Pin<Rc<T>>
+    impl<T: ?Sized> Default for Pin<Rc<T>>
     where
         Rc<T>: Default,
     {
@@ -387,7 +387,7 @@ mod __impls {
             unsafe { Pin::new_unchecked(Rc::default()) }
         }
     }
-    impl<T> Default for Pin<Arc<T>>
+    impl<T: ?Sized> Default for Pin<Arc<T>>
     where
         Arc<T>: Default,
     {

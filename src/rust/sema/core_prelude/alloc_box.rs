@@ -57,7 +57,7 @@ pub mod alloc {
     }
 
     #[non_exhaustive]
-    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+    #[derive(Clone, PartialEq, Eq, Debug)]
     pub struct LayoutError;
     pub type LayoutErr = LayoutError;
     impl crate::fmt::Display for LayoutError {
@@ -1062,6 +1062,10 @@ pub mod boxed {
         fn size_hint(&self) -> (usize, crate::option::Option<usize>) {
             unsafe { (&*self.__ptr).size_hint() }
         }
+        #[inline]
+        fn nth(&mut self, n: usize) -> crate::option::Option<I::Item> {
+            unsafe { (&mut *self.__ptr).nth(n) }
+        }
     }
 
     impl<I: crate::iter::DoubleEndedIterator + ?Sized> crate::iter::DoubleEndedIterator for Box<I> {
@@ -1069,8 +1073,13 @@ pub mod boxed {
         fn next_back(&mut self) -> crate::option::Option<I::Item> {
             unsafe { (&mut *self.__ptr).next_back() }
         }
+        #[inline]
+        fn nth_back(&mut self, n: usize) -> crate::option::Option<I::Item> {
+            unsafe { (&mut *self.__ptr).nth_back(n) }
+        }
     }
 
+    impl<I: crate::iter::FusedIterator + ?Sized> crate::iter::FusedIterator for Box<I> {}
     impl<I: crate::iter::ExactSizeIterator + ?Sized> crate::iter::ExactSizeIterator for Box<I> {
         #[inline]
         fn len(&self) -> usize {

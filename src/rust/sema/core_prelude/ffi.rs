@@ -12,6 +12,7 @@ pub mod ffi {
     use crate::fmt;
     use crate::hash::{Hash, Hasher};
     use crate::mem::ManuallyDrop;
+    use crate::num::NonZero;
     use crate::ops::{Deref, DerefMut, Index, RangeFrom, RangeFull};
     use crate::str::Utf8Error;
     use crate::string::String;
@@ -428,6 +429,12 @@ pub mod ffi {
     }
     impl From<CString> for Vec<u8> {
         fn from(s: CString) -> Vec<u8> { s.into_bytes() }
+    }
+    impl From<Vec<NonZero<u8>>> for CString {
+        fn from(bytes: Vec<NonZero<u8>>) -> CString {
+            let (at, len, capacity) = bytes.into_raw_parts();
+            unsafe { CString::from_vec_unchecked(Vec::from_raw_parts(at.cast(), len, capacity)) }
+        }
     }
     impl From<&CStr> for CString {
         fn from(s: &CStr) -> CString { s.to_owned() }

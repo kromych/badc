@@ -7,7 +7,7 @@ mod __os_str {
     use crate::collections::TryReserveError;
     use crate::fmt;
     use crate::hash::{Hash, Hasher};
-    use crate::ops::{Deref, DerefMut, Index, RangeFrom, RangeFull};
+    use crate::ops::{Deref, DerefMut, Index, IndexMut, RangeFrom, RangeFull};
     use crate::str::Utf8Error;
     use crate::string::String;
     use crate::vec::Vec;
@@ -201,6 +201,9 @@ mod __os_str {
     impl Index<RangeFull> for OsString {
         type Output = OsStr;
         fn index(&self, _index: RangeFull) -> &OsStr { self.as_os_str() }
+    }
+    impl IndexMut<RangeFull> for OsString {
+        fn index_mut(&mut self, _index: RangeFull) -> &mut OsStr { self }
     }
     impl PartialEq for OsString {
         fn eq(&self, other: &OsString) -> bool { **self == **other }

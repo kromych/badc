@@ -1974,3 +1974,107 @@ third second 1
 -pair 6
 [0, 2, 4]
 -third -second 
+== impls for unsized values, and what a box forwards
+#![allow(drop_bounds)]
+use std::cell::Cell;
+use std::ffi::{CString, OsString};
+use std::num::NonZero;
+use std::panic::UnwindSafe;
+use std::pin::Pin;
+use std::rc::Rc;
+use std::sync::{Arc, LazyLock, OnceLock};
+struct Steps<'a> {
+    at: u32,
+    skipped: &'a Cell<usize>,
+}
+impl Iterator for Steps<'_> {
+    type Item = u32;
+    fn next(&mut self) -> Option<u32> {
+        self.at += 1;
+        (self.at < 9).then_some(self.at)
+    }
+    fn nth(&mut self, n: usize) -> Option<u32> {
+        self.skipped.set(self.skipped.get() + n);
+        self.at += n as u32;
+        self.next()
+    }
+}
+impl DoubleEndedIterator for Steps<'_> {
+    fn next_back(&mut self) -> Option<u32> {
+        None
+    }
+    fn nth_back(&mut self, n: usize) -> Option<u32> {
+        self.skipped.set(n * 100);
+        Some(7)
+    }
+}
+struct Loud(u8);
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+fn has_drop<T: Drop>(_: &T) {}
+fn is_unwind_safe<T: UnwindSafe>(_: T) {}
+#[cfg(unix)]
+mod descriptors {
+    use std::os::fd::{AsFd, AsRawFd};
+    fn number(file: &dyn AsFd) -> i32 {
+        let of = |file: &dyn AsFd| file.as_fd().as_raw_fd();
+        of(&file) + of(&&file)
+    }
+    pub fn numbers() -> [i32; 3] {
+        let shared: std::rc::Rc<dyn AsFd> = std::rc::Rc::new(std::io::stderr());
+        let boxed = Box::new(std::io::stdout());
+        [number(&std::io::stdout()), number(&shared), boxed.as_raw_fd()]
+    }
+}
+#[cfg(not(unix))]
+mod descriptors {
+    pub fn numbers() -> [i32; 3] {
+        [2, 4, 1]
+    }
+}
+fn main() {
+    let skipped = Cell::new(0);
+    let mut steps: Box<dyn DoubleEndedIterator<Item = u32> + '_> =
+        Box::new(Steps { at: 0, skipped: &skipped });
+    print!("{:?} {} ", steps.nth(3), skipped.get());
+    println!("{:?} {}", steps.nth_back(2), skipped.get());
+    let letters: Box<str> = ['a', 'b'].iter().collect();
+    let words: Box<str> = ["x", "yz"].into_iter().collect();
+    let bytes = [104, 105].map(|b| NonZero::new(b).unwrap());
+    println!("{letters} {words} {:?}", CString::from(Vec::from(bytes)));
+    let text: Pin<Box<str>> = Default::default();
+    let list: Pin<Rc<[u8]>> = Default::default();
+    let shared: Pin<Arc<str>> = Default::default();
+    println!("{text:?} {list:?} {shared:?}");
+    let mut name = OsString::from("ab");
+    name[..].make_ascii_uppercase();
+    println!("{name:?}");
+    let once = OnceLock::new();
+    has_drop(&once);
+    let _ = once.set(Loud(1));
+    drop(once.into_inner());
+    let mut again = OnceLock::from(Loud(2));
+    drop(again.take());
+    println!("{}", again.get().is_none());
+    let _ = again.set(Loud(3));
+    let lazy = LazyLock::new(|| Loud(4));
+    has_drop(&lazy);
+    println!("{}", lazy.0);
+    is_unwind_safe(std::collections::HashMap::<u8, Vec<u8>>::new());
+    println!("{:?}", descriptors::numbers());
+}
+-- prints
+Some(4) 3 Some(7) 200
+ab xyz "hi"
+"" [] ""
+"AB"
+drop 1
+drop 2
+true
+4
+[2, 4, 1]
+drop 4
+drop 3

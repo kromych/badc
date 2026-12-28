@@ -124,25 +124,33 @@ pub mod os {
         impl FromRawFd for OwnedFd {
             unsafe fn from_raw_fd(fd: RawFd) -> OwnedFd { OwnedFd { fd } }
         }
+        impl FromRawFd for crate::process::Stdio {
+            unsafe fn from_raw_fd(fd: RawFd) -> Self { Self::from(OwnedFd { fd }) }
+        }
         impl AsFd for OwnedFd {
             fn as_fd(&self) -> BorrowedFd<'_> {
                 unsafe { BorrowedFd::borrow_raw(self.fd) }
             }
         }
-        impl<T: AsFd> AsFd for &T {
-            fn as_fd(&self) -> BorrowedFd<'_> { (**self).as_fd() }
+        macro_rules! descriptor_of_target {
+            ($([$($at:tt)*])*) => { $(
+                impl<T: AsFd + ?Sized> AsFd for $($at)* {
+                    fn as_fd(&self) -> BorrowedFd<'_> { (**self).as_fd() }
+                }
+            )* };
         }
-        impl<T: AsFd> AsFd for &mut T {
-            fn as_fd(&self) -> BorrowedFd<'_> { (**self).as_fd() }
+        descriptor_of_target! {
+            [&T] [&mut T] [crate::boxed::Box<T>] [crate::rc::Rc<T>] [crate::sync::Arc<T>]
         }
-        impl<T: AsFd> AsFd for crate::boxed::Box<T> {
-            fn as_fd(&self) -> BorrowedFd<'_> { (**self).as_fd() }
+        macro_rules! raw_descriptor_of_target {
+            ($([$($at:tt)*])*) => { $(
+                impl<T: AsRawFd> AsRawFd for $($at)* {
+                    fn as_raw_fd(&self) -> RawFd { (**self).as_raw_fd() }
+                }
+            )* };
         }
-        impl<T: AsRawFd> AsRawFd for &T {
-            fn as_raw_fd(&self) -> RawFd { (**self).as_raw_fd() }
-        }
-        impl<T: AsRawFd> AsRawFd for &mut T {
-            fn as_raw_fd(&self) -> RawFd { (**self).as_raw_fd() }
+        raw_descriptor_of_target! {
+            [crate::boxed::Box<T>] [crate::rc::Rc<T>] [crate::sync::Arc<T>]
         }
     }
 
@@ -1016,35 +1024,18 @@ pub mod os {
                 }
             }
 
-            impl<T: AsHandle> AsHandle for &T {
-                fn as_handle(&self) -> BorrowedHandle<'_> { (**self).as_handle() }
+            macro_rules! handle_of_target {
+                ($([$($at:tt)*])*) => { $(
+                    impl<T: AsHandle + ?Sized> AsHandle for $($at)* {
+                        fn as_handle(&self) -> BorrowedHandle<'_> { (**self).as_handle() }
+                    }
+                    impl<T: AsSocket> AsSocket for $($at)* {
+                        fn as_socket(&self) -> BorrowedSocket<'_> { (**self).as_socket() }
+                    }
+                )* };
             }
-            impl<T: AsHandle> AsHandle for &mut T {
-                fn as_handle(&self) -> BorrowedHandle<'_> { (**self).as_handle() }
-            }
-            impl<T: AsHandle> AsHandle for crate::boxed::Box<T> {
-                fn as_handle(&self) -> BorrowedHandle<'_> { (**self).as_handle() }
-            }
-            impl<T: AsRawHandle> AsRawHandle for &T {
-                fn as_raw_handle(&self) -> RawHandle { (**self).as_raw_handle() }
-            }
-            impl<T: AsRawHandle> AsRawHandle for &mut T {
-                fn as_raw_handle(&self) -> RawHandle { (**self).as_raw_handle() }
-            }
-            impl<T: AsSocket> AsSocket for &T {
-                fn as_socket(&self) -> BorrowedSocket<'_> { (**self).as_socket() }
-            }
-            impl<T: AsSocket> AsSocket for &mut T {
-                fn as_socket(&self) -> BorrowedSocket<'_> { (**self).as_socket() }
-            }
-            impl<T: AsSocket> AsSocket for crate::boxed::Box<T> {
-                fn as_socket(&self) -> BorrowedSocket<'_> { (**self).as_socket() }
-            }
-            impl<T: AsRawSocket> AsRawSocket for &T {
-                fn as_raw_socket(&self) -> RawSocket { (**self).as_raw_socket() }
-            }
-            impl<T: AsRawSocket> AsRawSocket for &mut T {
-                fn as_raw_socket(&self) -> RawSocket { (**self).as_raw_socket() }
+            handle_of_target! {
+                [&T] [&mut T] [crate::boxed::Box<T>] [crate::rc::Rc<T>] [crate::sync::Arc<T>]
             }
 
         }

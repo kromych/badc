@@ -5,6 +5,7 @@ pub(crate) mod __sync {
     use crate::cell::{Cell, UnsafeCell};
     use crate::error::Error;
     use crate::fmt;
+    use crate::marker::PhantomData;
     use crate::mem;
     use crate::ops::{Deref, DerefMut};
     use crate::ptr::NonNull;
@@ -622,6 +623,8 @@ pub(crate) mod __sync {
 
     pub struct OnceState {
         is_poisoned: bool,
+        /// Only the thread that runs the function has it.
+        _of_thread: PhantomData<Cell<()>>,
     }
 
     #[deprecated(since = "1.38.0", note = "the `Once::new()` function is now preferred")]
@@ -639,7 +642,8 @@ pub(crate) mod __sync {
         }
         pub fn call_once_force<F: FnOnce(&OnceState)>(&self, f: F) {
             if !self.0.is_done() {
-                self.run(true, |is_poisoned| f(&OnceState { is_poisoned }));
+                let state = |is_poisoned| OnceState { is_poisoned, _of_thread: PhantomData };
+                self.run(true, |is_poisoned| f(&state(is_poisoned)));
             }
         }
         fn run(&self, ignores_poison: bool, f: impl FnOnce(bool)) {
@@ -767,11 +771,12 @@ pub(crate) mod __sync {
             });
             result
         }
-        pub fn into_inner(self) -> Option<T> {
-            self.value.into_inner()
+        pub fn into_inner(mut self) -> Option<T> {
+            self.take()
         }
         pub fn take(&mut self) -> Option<T> {
-            mem::take(self).into_inner()
+            self.once = __lock::Once::new();
+            self.value.get_mut().take()
         }
     }
     const impl<T> Default for OnceLock<T> {
@@ -815,10 +820,17 @@ pub(crate) mod __sync {
         }
     }
     impl<T: Eq> Eq for OnceLock<T> {}
+    unsafe impl<#[may_dangle] T> Drop for OnceLock<T> {
+        fn drop(&mut self) {}
+    }
 
     pub struct LazyLock<T, F = fn() -> T> {
         once: __lock::Once,
         state: UnsafeCell<Lazy<T, F>>,
+    }
+
+    impl<T, F> Drop for LazyLock<T, F> {
+        fn drop(&mut self) {}
     }
 
     enum Lazy<T, F> {
@@ -869,8 +881,8 @@ pub(crate) mod __sync {
             }
         }
         #[unstable(feature = "lazy_cell_into_inner")]
-        pub fn into_inner(this: Self) -> Result<T, F> {
-            match this.state.into_inner() {
+        pub fn into_inner(mut this: Self) -> Result<T, F> {
+            match mem::replace(this.state.get_mut(), Lazy::Taken) {
                 Lazy::New(f) => Err(f),
                 Lazy::Taken => panic!("LazyLock instance has previously been poisoned"),
                 Lazy::Done(value) => Ok(value),

@@ -19,6 +19,9 @@ mod __std_auto_traits {
     unsafe impl<K: Send, V: Send> Send for crate::collections::hash_map::ValuesMut<'_, K, V> {}
     unsafe impl<K: Sync, V: Sync> Sync for crate::collections::hash_map::ValuesMut<'_, K, V> {}
     impl<K, V> !UnwindSafe for crate::collections::hash_map::ValuesMut<'_, K, V> {}
+    impl<K: UnwindSafe, V: UnwindSafe, S: UnwindSafe> UnwindSafe for crate::collections::HashMap<K, V, S> {}
+    impl<K: RefUnwindSafe, V: RefUnwindSafe> UnwindSafe for crate::collections::hash_map::Drain<'_, K, V> {}
+    impl<K: RefUnwindSafe> UnwindSafe for crate::collections::hash_set::Drain<'_, K> {}
 
     unsafe impl<T: ?Sized + Send> Send for crate::sync::Mutex<T> {}
     unsafe impl<T: ?Sized + Send> Sync for crate::sync::Mutex<T> {}

@@ -678,6 +678,11 @@ pub mod string {
                     text
                 }
             }
+            impl<'a> crate::iter::FromIterator<$item> for crate::boxed::Box<str> {
+                fn from_iter<I: crate::iter::IntoIterator<Item = $item>>(iter: I) -> Self {
+                    String::from_iter(iter).into_boxed_str()
+                }
+            }
         )* };
     }
     collected! {

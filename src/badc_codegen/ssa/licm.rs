@@ -1731,9 +1731,9 @@ fn apply_with_ids(func: &mut FunctionSsa, hoists: &[Hoist]) -> (Undo, Vec<ValueI
 /// when the allocation with them spills none and costs no more
 /// ([`placement_cost`]); below [`ONE_TRIAL`] instructions a second trial
 /// drops the copies the first spilled, or else those [`Room::losing`]
-/// names. Then the call-free unfolded wide immediates (a 10-byte `movabs`
-/// in a hot loop) are tried once, kept when they add no spill traffic and
-/// their profit outweighs a save they open.
+/// names. Then two of the call-free wide immediates that are left (a 10-byte
+/// `movabs` in a hot loop) are tried once with callee-saved registers, and
+/// kept when their profit outweighs the saves and the spill traffic.
 fn try_hoist_materials(
     func: &mut FunctionSsa,
     cx: super::selection::Context<'_>,
@@ -1750,6 +1750,7 @@ fn try_hoist_materials(
     let room = Room::of(func, target, fixed, now, dest, hoists);
     let mut active = room.screen(func, hoists.to_vec(), false);
     let mut spilled_wide: crate::hash::HashSet<(ValueId, Key)> = crate::hash::HashSet::default();
+    let (mut held, mut first): (Vec<Hoist>, _) = (Vec::new(), None);
     let rounds = if one_trial(func) { 1 } else { 2 };
     for round in 0..rounds {
         if active.is_empty() {
@@ -1763,7 +1764,8 @@ fn try_hoist_materials(
             .collect();
         let cost = placement_cost(func, &alt, target);
         if !spilled.contains(&true) && cost <= base_cost {
-            return Some((undo, alt, cost));
+            (held, first) = (active, Some((undo, alt, cost)));
+            break;
         }
         let losing = if spilled.contains(&true) {
             spilled.clone()
@@ -1773,7 +1775,7 @@ fn try_hoist_materials(
         };
         undo.restore(func);
         for (h, &s) in active.iter().zip(&spilled) {
-            if s && h.call_free && !h.unfold.is_empty() {
+            if s && h.call_free {
                 spilled_wide.insert((h.at, h.key));
             }
         }
@@ -1784,14 +1786,16 @@ fn try_hoist_materials(
             .filter_map(|(h, l)| (!l).then_some(h))
             .collect();
     }
-    let mut wide: Vec<Hoist> = hoists
-        .iter()
+    let is_held = |h: &Hoist| held.iter().any(|a| (a.at, a.key) == (h.at, h.key));
+    let mut wide: Vec<Hoist> = (hoists.iter())
         .filter(|h| {
             let shared_word = target.is_x86_64() && !h.redirect.is_empty()
                 && matches!(h.key, Key::Imm(k, false) if k > i32::MAX as i64 && u32::try_from(k).is_ok());
-            let wide = !h.unfold.is_empty()
-                && matches!(h.key, Key::Imm(k, false) if imm_cost(target, k) >= 2);
-            h.call_free && (wide || shared_word) && !spilled_wide.contains(&(h.at, h.key))
+            let wide = matches!(h.key, Key::Imm(k, false) if imm_cost(target, k) >= 2);
+            h.call_free
+                && (wide || shared_word)
+                && !is_held(h)
+                && !spilled_wide.contains(&(h.at, h.key))
         })
         .cloned()
         .collect();
@@ -1801,22 +1805,26 @@ fn try_hoist_materials(
             .then((a.at, a.key).cmp(&(b.at, b.key)))
     });
     wide.truncate(2);
-    let wide = room.screen(func, wide, true);
-    if wide.is_empty() {
-        return None;
+    let profit = |of: &[Hoist]| of.iter().map(|h| h.profit).sum::<u64>();
+    let more = room.screen(func, held.iter().cloned().chain(wide).collect(), true);
+    let gain = profit(&more).saturating_sub(profit(&held));
+    if gain == 0 {
+        return first;
     }
-    let base_traffic = super::split_ranges::spill_traffic(func, now);
-    let (undo, copy_ids) = apply_with_ids(func, &wide);
+    let first = first.map(|(undo, alloc, cost)| {
+        undo.restore(func);
+        (alloc, cost)
+    });
+    let (undo, copy_ids) = apply_with_ids(func, &more);
     let alt = super::reg_alloc::allocate_in(func, cx);
-    let any_spilled = (copy_ids.iter()).any(|&c| matches!(alt.places[c as usize], Place::Spill(_)));
-    let alt_traffic = super::split_ranges::spill_traffic(func, &alt);
+    let is_spilled = |&c: &ValueId| matches!(alt.places[c as usize], Place::Spill(_));
     let cost = placement_cost(func, &alt, target);
-    let profit: u64 = wide.iter().map(|h| h.profit).sum();
-    if !any_spilled && alt_traffic <= base_traffic && cost < base_cost.saturating_add(profit) {
+    let before = first.as_ref().map_or(base_cost, |f| f.1);
+    if !copy_ids.iter().any(is_spilled) && cost < before.saturating_add(gain) {
         return Some((undo, alt, cost));
     }
     undo.restore(func);
-    None
+    first.map(|(alloc, cost)| (apply_with_ids(func, &held).0, alloc, cost))
 }
 
 /// The registers the allocation `alloc` leaves in each destination's

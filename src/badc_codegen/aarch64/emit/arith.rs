@@ -559,6 +559,24 @@ pub(super) fn emit_shift_op(
     Ok(())
 }
 
+/// Whether the readers of the comparison `v` take the flags it sets.
+fn fused(alloc: &Allocation, v: super::super::ir::ValueId) -> bool {
+    alloc.selection.branch_fused.get(v as usize) == Some(&true)
+}
+
+/// The register `v` is formed in; a fused comparison writes none.
+fn result_reg(
+    alloc: &Allocation,
+    v: super::super::ir::ValueId,
+    dst: Place,
+    scratch: &ScratchPool,
+) -> Option<Reg> {
+    match fused(alloc, v) {
+        true => Some(Reg::XZR),
+        false => int_or_spill_scratch(dst, scratch),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_binop(
     code: &mut CodeBuf,
@@ -626,11 +644,6 @@ pub(super) fn emit_binop(
             Some(r) => r,
             None => return fail("Fcmp: rhs not fp reg / spill"),
         };
-        let rd = match dst {
-            Place::IntReg(r) => Reg(r),
-            Place::Spill(_) => scratch.primary,
-            _ => return fail("Fcmp: dst not int reg / spill"),
-        };
         // A relational operator signals on any NaN: `fcmpe` (C99 F.3).
         let word = match (is_f32, crate::badc_codegen::ir::fp_compare_signals(op)) {
             (true, false) => enc_fcmp_s(dn, dm),
@@ -639,15 +652,12 @@ pub(super) fn emit_binop(
         };
         emit(code, word);
         // A fused branch consumes the flags; the value is dead.
-        if alloc
-            .selection
-            .branch_fused
-            .get(v as usize)
-            .copied()
-            .unwrap_or(false)
-        {
+        if fused(alloc, v) {
             return Ok(());
         }
+        let Some(rd) = int_or_spill_scratch(dst, scratch) else {
+            return fail("Fcmp: dst not int reg / spill");
+        };
         match fp_compare_cond(op) {
             Some(cond) => emit(code, enc_cset(rd, cond)),
             None => {
@@ -661,7 +671,7 @@ pub(super) fn emit_binop(
     }
     // `add rd, rn, rm` reads rn before writing rd, so a result in
     // scratch.primary may alias the lhs reload.
-    let Some(rd) = int_or_spill_scratch(dst, scratch) else {
+    let Some(rd) = result_reg(alloc, v, dst, scratch) else {
         return fail("Binop: dst not int reg / spill");
     };
     // The allocator marked this Shr as the sign-narrow pair `Shl K; Shr K`
@@ -730,13 +740,7 @@ pub(super) fn emit_binop(
     }
     if let Some(cond) = compare_cond(op) {
         emit(code, cmp_reg_word(func, v, rn, rm));
-        if alloc
-            .selection
-            .branch_fused
-            .get(v as usize)
-            .copied()
-            .unwrap_or(false)
-        {
+        if fused(alloc, v) {
             return Ok(());
         }
         emit(code, enc_cset(rd, cond));
@@ -1171,14 +1175,7 @@ pub(super) fn emit_binop_imm(
     }
     // A one-bit mask the branch alone reads is the branch's `tbz` / `tbnz`;
     // one selects read sets the flags with `tst`.
-    if op == BinOp::And
-        && alloc
-            .selection
-            .branch_fused
-            .get(v as usize)
-            .copied()
-            .unwrap_or(false)
-    {
+    if op == BinOp::And && fused(alloc, v) {
         if alloc
             .selection
             .mask_tests
@@ -1199,7 +1196,7 @@ pub(super) fn emit_binop_imm(
         }
         return Ok(());
     }
-    let Some(rd) = int_or_spill_scratch(dst, scratch) else {
+    let Some(rd) = result_reg(alloc, v, dst, scratch) else {
         return fail("BinopI: dst not int reg / spill");
     };
     let lhs_place = place_of(alloc, lhs);
@@ -1320,13 +1317,7 @@ pub(super) fn emit_binop_imm(
         && let Some(word) = imm_compare
     {
         emit(code, word);
-        if alloc
-            .selection
-            .branch_fused
-            .get(v as usize)
-            .copied()
-            .unwrap_or(false)
-        {
+        if fused(alloc, v) {
             return Ok(());
         }
         let cond = compare_cond(op).unwrap();
@@ -1339,13 +1330,7 @@ pub(super) fn emit_binop_imm(
     if compare_cond(op).is_some() {
         emit(code, cmp_reg_word(func, v, rn, rm));
         // A fused branch consumes the flags; the value is dead.
-        if alloc
-            .selection
-            .branch_fused
-            .get(v as usize)
-            .copied()
-            .unwrap_or(false)
-        {
+        if fused(alloc, v) {
             return Ok(());
         }
         let cond = compare_cond(op).unwrap();

@@ -70,8 +70,8 @@ pub struct SelectionPlan {
     /// skips the `cset` / `setcc` materialization and the terminator
     /// emits `b.cond` (aarch64) or `j.cond` (x86_64), a select `csel` or
     /// `cmov`, directly off the flags the compare set. The compare's
-    /// value keeps its place: on x86_64 the destination register doubles
-    /// as the operand-staging scratch, so its color stays in the used sets.
+    /// value has no place on aarch64 then. On x86_64 it keeps its own: the
+    /// destination register doubles as the operand-staging scratch.
     pub branch_fused: Vec<bool>,
     /// Per value: a mask in `branch_fused` that selects read, which sets
     /// the flags with aarch64 `tst` where a branch's mask is its `tbz`.
@@ -739,6 +739,9 @@ pub(super) fn plan_selection(
                     | Inst::Phi { .. }
             )
         {
+            places[v] = Place::None;
+        }
+        if !is_x86 && branch_fused[v] {
             places[v] = Place::None;
         }
     }

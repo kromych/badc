@@ -2153,7 +2153,8 @@ fn allocate_c4_self_host() {
             // and a phi nothing reads, whose edge moves are
             // dropped. A value its call sets, or a local a stack argument
             // reads in place, takes none either: the call's marshaling does.
-            // Nor does a value the emitters skip.
+            // Nor does a value the emitters skip, or a comparison whose branch
+            // reads the flags.
             let kind = result_kind(&f.insts[i]);
             let read_by_call = alloc.folded.call_set.contains_key(&(i as u32))
                 || alloc.folded.stack_load.contains_key(&(i as u32));
@@ -2177,10 +2178,11 @@ fn allocate_c4_self_host() {
                         | Inst::AtomicCas16 { .. }
                         | Inst::Phi { .. }
                 );
+            let is_flags = alloc.selection.branch_fused[i];
             match kind {
                 ResultKind::Pred | ResultKind::None => assert_eq!(*p, Place::None),
                 ResultKind::Int | ResultKind::Fp => {
-                    if dead_dst {
+                    if dead_dst || is_flags {
                         continue;
                     }
                     assert!(
@@ -4230,8 +4232,8 @@ fn a_lifetime_marker_in_the_window_keeps_the_fusion() {
 
 /// A dead pure inst in the window emits no code, so it cannot
 /// clobber flags; the fused compare keeps its single terminator
-/// use and its place, so its color stays in the used sets the
-/// prologue saves from.
+/// use, and on x86_64, whose lowering stages operands in it, its
+/// register. On aarch64 it writes none and takes none.
 #[test]
 fn dead_window_insts_do_not_block_fusion() {
     let f = branch_func(
@@ -4255,6 +4257,63 @@ fn dead_window_insts_do_not_block_fusion() {
         let alloc = allocate(&f, target);
         assert!(alloc.selection.branch_fused[1]);
         assert_eq!(alloc.use_counts[1], 1);
-        assert!(matches!(alloc.places[1], Place::IntReg(_)));
+        assert_eq!(
+            matches!(alloc.places[1], Place::IntReg(_)),
+            target.is_x86_64()
+        );
+        assert_eq!(alloc.places[1] == Place::None, target.is_aarch64());
     }
+}
+
+/// A comparison of two values that are read after it finds every
+/// caller-saved register taken. The branch takes the flags on aarch64, so
+/// no callee-saved register is saved for its result; a comparison that a
+/// store reads takes one.
+#[test]
+fn a_fused_comparison_opens_no_callee_saved_register() {
+    use crate::badc_codegen::ir::Block;
+    let target = Target::LinuxAarch64;
+    let live = RegBanks::new(target, FixedRegs::NONE).caller_gprs.len() as u32;
+    let build = |stored: bool| {
+        let mut insts: Vec<Inst> = (0..live).map(|_| load_i64()).collect();
+        insts.push(Inst::Binop {
+            op: BinOp::Lt,
+            lhs: 0,
+            rhs: 1,
+        });
+        if stored {
+            insts.push(store_of(live));
+        }
+        let entry = insts.len() as u32;
+        // Two reads each, so that the comparison takes a register last.
+        insts.extend((0..live).chain(0..live).map(store_of));
+        let end = insts.len() as u32;
+        let block = |inst_range, terminator| Block {
+            start_pc: 0,
+            term_src: Default::default(),
+            inst_range,
+            terminator,
+        };
+        func_with(
+            insts,
+            vec![
+                block(
+                    0..entry,
+                    Terminator::Bz {
+                        cond: live,
+                        target: 2,
+                        fall_through: 1,
+                    },
+                ),
+                block(entry..end, Terminator::Return(None)),
+                block(end..end, Terminator::Return(None)),
+            ],
+        )
+    };
+    let fused = allocate(&build(false), target);
+    assert!(fused.selection.branch_fused[live as usize]);
+    assert_eq!((fused.gpr_used.len(), fused.spill_count), (0, 0));
+    let stored = allocate(&build(true), target);
+    assert!(!stored.selection.branch_fused[live as usize]);
+    assert_eq!(stored.gpr_used.len(), 1, "{:?}", stored.places);
 }

@@ -267,13 +267,14 @@ fn rethread(
             edges: alloc::vec![(p, succ, v)],
         });
     }
+    // The edge would enter the loop past its header. In any other cycle that
+    // the line is a part of, the header stays on every way in.
+    if reach.heads_loop_of(preds, succs, site.head, succ) {
+        return None;
+    }
     let head_preds = preds[site.head as usize].clone();
     move_edge(preds, succs, p, site.head, succ);
-    // An edge into a cycle through the head would enter the loop past its
-    // header.
-    let plans = (!reach.reaches(preds, succ, site.head))
-        .then(|| repair::plan(func, (preds, &reach.live), (readers, block_of), &items))
-        .flatten();
+    let plans = repair::plan(func, (preds, &reach.live), (readers, block_of), &items);
     let Some(plans) = plans.filter(|_| thread(func, pending, block_of, readers, site, p, succ))
     else {
         move_edge(preds, succs, p, succ, site.head);
@@ -416,31 +417,48 @@ impl Reach {
         }
     }
 
-    /// Whether `from` reaches `to`; a path between them stays in their component.
-    fn reaches(&mut self, preds: &[Vec<BlockId>], from: BlockId, to: BlockId) -> bool {
-        let c = self.comp[to as usize];
-        if self.comp[from as usize] != c {
+    /// Whether `head` is the header of a loop that `b` is in: an edge into
+    /// `head` starts at a block that `head` dominates, and `b` reaches that
+    /// block without `head`. Loops stay in one component.
+    fn heads_loop_of(
+        &mut self,
+        preds: &[Vec<BlockId>],
+        succs: &[Vec<BlockId>],
+        head: BlockId,
+        b: BlockId,
+    ) -> bool {
+        let c = self.comp[head as usize];
+        if self.comp[b as usize] != c {
             return false;
         }
-        let mut stack = alloc::vec![to];
-        let mut visited = Vec::new();
-        let mut found = false;
-        while let Some(b) = stack.pop() {
-            if b == from {
-                found = true;
-                break;
-            }
-            if !core::mem::replace(&mut self.seen[b as usize], true) {
-                visited.push(b);
-                let within = preds[b as usize]
-                    .iter()
-                    .filter(|&&q| self.comp[q as usize] == c);
-                stack.extend(within);
+        let within = |q: BlockId| self.comp[q as usize] == c && self.live[q as usize] && q != head;
+        // The blocks that a way into the component reaches past `head`.
+        let range = self.offsets[c as usize] as usize..self.offsets[c as usize + 1] as usize;
+        let mut stack: Vec<BlockId> = (self.members[range.clone()].iter().copied())
+            .filter(|&m| {
+                let enters = |&q: &BlockId| self.comp[q as usize] != c && self.live[q as usize];
+                within(m) && (self.root[m as usize] || preds[m as usize].iter().any(enters))
+            })
+            .collect();
+        while let Some(m) = stack.pop() {
+            if !core::mem::replace(&mut self.seen[m as usize], true) {
+                stack.extend(succs[m as usize].iter().filter(|&&s| within(s)));
             }
         }
-        count_visits(visited.len());
-        for b in visited {
-            self.seen[b as usize] = false;
+        // The loop: from the edges back into `head`, against the edges.
+        let mut stack: Vec<BlockId> = (preds[head as usize].iter().copied())
+            .filter(|&q| within(q) && !self.seen[q as usize])
+            .collect();
+        let mut found = false;
+        while let Some(m) = stack.pop() {
+            found |= m == b;
+            if !core::mem::replace(&mut self.seen[m as usize], true) {
+                stack.extend(preds[m as usize].iter().filter(|&&q| within(q)));
+            }
+        }
+        count_visits(range.len());
+        for i in range {
+            self.seen[self.members[i] as usize] = false;
         }
         found
     }
@@ -1523,6 +1541,161 @@ mod tests {
         assert_eq!(f.blocks[4].terminator, Terminator::Jmp(1));
         // The compare, not a phi, is read past the loop.
         assert!(!run_one(&mut counted(20, 3)));
+    }
+
+    fn less(lhs: ValueId, rhs_imm: i64) -> Inst {
+        Inst::BinopI {
+            op: BinOp::Lt,
+            lhs,
+            rhs_imm,
+        }
+    }
+
+    fn plus_one(lhs: ValueId) -> Inst {
+        Inst::BinopI {
+            op: BinOp::Add,
+            lhs,
+            rhs_imm: 1,
+        }
+    }
+
+    fn store(value: ValueId) -> Inst {
+        Inst::StoreLocal {
+            disp: 0,
+            off: -1,
+            value,
+            kind: crate::badc_codegen::ir::StoreKind::I64,
+            volatile: false,
+            nsw: false,
+        }
+    }
+
+    /// `while (next(&i, 16))` in a loop: b3 merges 0 and b4 merges 1 into
+    /// b5's flag, beside the counter that the inner header b2 reads next. The
+    /// exit b7 comes back to b5 through both headers, past neither.
+    #[test]
+    fn an_exit_into_an_outer_loop_threads() {
+        let mut f = fresh(
+            vec![
+                Inst::Imm(0),
+                phi(vec![(0, 0), (7, 11)]),
+                less(1, 8),
+                phi(vec![(1, 0), (6, 8)]),
+                less(3, 16),
+                Inst::Imm(1),
+                plus_one(3),
+                phi(vec![(3, 0), (4, 5)]),
+                phi(vec![(3, 3), (4, 6)]),
+                Inst::BinopI {
+                    op: BinOp::Eq,
+                    lhs: 7,
+                    rhs_imm: 1,
+                },
+                store(8),
+                plus_one(1),
+            ],
+            vec![
+                block(0..1, Terminator::Jmp(1)),
+                block(
+                    1..3,
+                    Terminator::Bnz {
+                        cond: 2,
+                        target: 2,
+                        fall_through: 8,
+                    },
+                ),
+                block(
+                    3..5,
+                    Terminator::Bnz {
+                        cond: 4,
+                        target: 4,
+                        fall_through: 3,
+                    },
+                ),
+                block(5..5, Terminator::Jmp(5)),
+                block(5..7, Terminator::Jmp(5)),
+                block(
+                    7..10,
+                    Terminator::Bnz {
+                        cond: 9,
+                        target: 6,
+                        fall_through: 7,
+                    },
+                ),
+                block(10..11, Terminator::Jmp(2)),
+                block(11..12, Terminator::Jmp(1)),
+                block(12..12, Terminator::Return(Some(1))),
+            ],
+        );
+        assert!(run_one(&mut f));
+        assert_eq!(f.blocks[3].terminator, Terminator::Jmp(7));
+        assert_eq!(f.blocks[4].terminator, Terminator::Jmp(6));
+        // The body and the inner header read the stepped counter itself.
+        assert!(matches!(f.insts[10], Inst::StoreLocal { value: 6, .. }));
+        assert!(matches!(&f.insts[3], Inst::Phi { incoming, .. } if incoming.contains(&(6, 6))));
+    }
+
+    /// The merge b4 is the header of a loop in a loop. b2's 0 decides its
+    /// test, but would enter the body b5 past it, and b3's value does not:
+    /// two ways into one loop.
+    #[test]
+    fn an_entry_of_an_inner_loop_keeps_its_header() {
+        let mut f = fresh(
+            vec![
+                Inst::Imm(0),
+                Inst::ParamRef {
+                    idx: 0,
+                    kind: LoadKind::I64,
+                },
+                phi(vec![(0, 0), (6, 8)]),
+                less(2, 8),
+                phi(vec![(2, 0), (3, 1), (5, 6)]),
+                less(4, 16),
+                plus_one(4),
+                store(4),
+                plus_one(2),
+            ],
+            vec![
+                block(0..2, Terminator::Jmp(1)),
+                block(
+                    2..4,
+                    Terminator::Bnz {
+                        cond: 3,
+                        target: 2,
+                        fall_through: 7,
+                    },
+                ),
+                block(
+                    4..4,
+                    Terminator::Bnz {
+                        cond: 1,
+                        target: 3,
+                        fall_through: 4,
+                    },
+                ),
+                block(4..4, Terminator::Jmp(4)),
+                block(
+                    4..6,
+                    Terminator::Bnz {
+                        cond: 5,
+                        target: 5,
+                        fall_through: 6,
+                    },
+                ),
+                block(6..7, Terminator::Jmp(4)),
+                block(7..9, Terminator::Jmp(1)),
+                block(9..9, Terminator::Return(Some(2))),
+            ],
+        );
+        assert!(!run_one(&mut f));
+        assert_eq!(
+            f.blocks[2].terminator,
+            Terminator::Bnz {
+                cond: 1,
+                target: 3,
+                fall_through: 4,
+            }
+        );
     }
 
     #[test]

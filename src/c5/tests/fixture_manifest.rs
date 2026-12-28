@@ -831,6 +831,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("always_inline_frame_address.c", 0),
     row("zero_length_array.c", 0),
     row("nested_compound_literal.c", 0),
+    row("nested_iterator_loops.c", 0),
     row("indirect_struct_return.c", 0),
     row("indirect_struct_return_outptr.c", 0),
     row("bitfield_incdec.c", 0),

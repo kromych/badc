@@ -212,6 +212,26 @@ Disassembly of section .text:
                	cmp	w0, w1
                	b.eq	<addr>
                	mov	x20, #0x1               // =1
+               	cmp	w22, #0x3
+               	cset	x0, lt
+               	cmp	w21, #0x7
+               	cset	x1, lt
+               	and	x0, x0, x1
+               	add	x1, x23, x21
+               	cmp	w0, #0x0
+               	cset	x0, ne
+               	neg	x0, x0
+               	and	x1, x0, x1
+               	bic	x0, x23, x0
+               	orr	x25, x1, x0
+               	cbnz	w20, <addr>
+               	mov	x0, x22
+               	mov	x1, x21
+               	bl	<addr>
+               	cmp	w0, w25
+               	b.eq	<addr>
+               	mov	x20, #0x3               // =3
+               	b	<addr>
                	cbnz	w20, <addr>
                	mov	x0, x22
                	mov	x1, x21
@@ -232,25 +252,6 @@ Disassembly of section .text:
                	cmp	w0, w1
                	b.eq	<addr>
                	mov	x20, #0x2               // =2
-               	cmp	w22, #0x3
-               	cset	x0, lt
-               	cmp	w21, #0x7
-               	cset	x1, lt
-               	and	x0, x0, x1
-               	add	x1, x23, x21
-               	cmp	w0, #0x0
-               	cset	x0, ne
-               	neg	x0, x0
-               	and	x1, x0, x1
-               	bic	x0, x23, x0
-               	orr	x25, x1, x0
-               	cbnz	w20, <addr>
-               	mov	x0, x22
-               	mov	x1, x21
-               	bl	<addr>
-               	cmp	w0, w25
-               	b.eq	<addr>
-               	mov	x20, #0x3               // =3
                	b	<addr>
                	add	x22, x22, #0x1
                	cmp	w22, #0x6

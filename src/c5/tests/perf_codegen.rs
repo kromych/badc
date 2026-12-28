@@ -7322,6 +7322,37 @@ fn threaded_edges_settle_reachability_per_component() {
     }
 }
 
+/// `while (next(&i, n, &x))` inside another loop: each return of the inlined
+/// `next` decides the test of its result, although the exit comes back to that
+/// test through the outer loop. Each loop keeps one branch.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
+#[test]
+fn an_inlined_iterator_in_a_nest_is_tested_once() {
+    const SRC: &str = "static inline int next(long *i, long n, long *x) {\n\
+    if (*i < n) { *x = (*i)++; return 1; }\n\
+    return 0;\n\
+}\n\
+void grid(double (*a)[64], double (*b)[64]) {\n\
+    for (long y = 1; y < 63; y++) {\n\
+        long i = 1;\n\
+        for (;;) {\n\
+            long x;\n\
+            if (!next(&i, 63, &x)) break;\n\
+            a[y][x] = a[y][x - 1] + b[y][x + 1];\n\
+        }\n\
+    }\n\
+}\n";
+    let mut m = Misses::default();
+    let insns = x64(SRC, "grid");
+    let tests = insns.iter().filter(|i| i.is_jcc()).count();
+    m.expect(tests == 2, || format!("x86-64: {tests} in {insns:x?}"));
+    let words = a64(SRC, "grid");
+    let is_test = |&(i, w): &(usize, &u32)| a64_branch(*w, i).is_some_and(|(_, always)| !always);
+    let tests = words.iter().enumerate().filter(is_test).count();
+    m.expect(tests == 2, || format!("aarch64: {tests} in {words:08x?}"));
+    m.finish();
+}
+
 /// A computed-goto dispatch is a cycle entered at every label, no natural
 /// loop. The table address its dispatches read is set once, ahead of the
 /// cycle, where the entry's own dispatch reads it too.

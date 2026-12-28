@@ -965,7 +965,7 @@ Disassembly of section .text:
                	testl	%eax, %eax
                	setne	%r13b
                	movzbq	%r13b, %r13
-               	testq	%r13, %r13
+               	testl	%eax, %eax
                	je	<addr>
                	movl	$0x1f8, %eax            # imm = 0x1F8
                	cltd

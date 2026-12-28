@@ -1,17 +1,24 @@
+macro_rules! float_limits {
+    ($float:ident) => {
+        pub const RADIX: u32 = $float::RADIX;
+        pub const MANTISSA_DIGITS: u32 = $float::MANTISSA_DIGITS;
+        pub const DIGITS: u32 = $float::DIGITS;
+        pub const EPSILON: $float = $float::EPSILON;
+        pub const MIN: $float = $float::MIN;
+        pub const MIN_POSITIVE: $float = $float::MIN_POSITIVE;
+        pub const MAX: $float = $float::MAX;
+        pub const MIN_EXP: i32 = $float::MIN_EXP;
+        pub const MAX_EXP: i32 = $float::MAX_EXP;
+        pub const MIN_10_EXP: i32 = $float::MIN_10_EXP;
+        pub const MAX_10_EXP: i32 = $float::MAX_10_EXP;
+        pub const NAN: $float = $float::NAN;
+        pub const INFINITY: $float = $float::INFINITY;
+        pub const NEG_INFINITY: $float = $float::NEG_INFINITY;
+    };
+}
 
 pub mod f32 {
-    pub const RADIX: u32 = 2;
-    pub const MANTISSA_DIGITS: u32 = 24;
-    pub const DIGITS: u32 = 6;
-    pub const EPSILON: f32 = 1.1920929e-7;
-    pub const MIN: f32 = -3.40282347e+38;
-    pub const MAX: f32 = 3.40282347e+38;
-    pub const MIN_POSITIVE: f32 = 1.17549435e-38;
-    pub const MIN_EXP: i32 = -125;
-    pub const MAX_EXP: i32 = 128;
-    pub const INFINITY: f32 = 1.0f32 / 0.0f32;
-    pub const NEG_INFINITY: f32 = -1.0f32 / 0.0f32;
-    pub const NAN: f32 = 0.0f32 / 0.0f32;
+    float_limits!(f32);
 
     pub mod consts {
         pub const PI: f32 = 3.14159265358979323846;
@@ -39,18 +46,7 @@ pub mod f32 {
 }
 
 pub mod f64 {
-    pub const RADIX: u32 = 2;
-    pub const MANTISSA_DIGITS: u32 = 53;
-    pub const DIGITS: u32 = 15;
-    pub const EPSILON: f64 = 2.2204460492503131e-16;
-    pub const MIN: f64 = -1.7976931348623157e+308;
-    pub const MAX: f64 = 1.7976931348623157e+308;
-    pub const MIN_POSITIVE: f64 = 2.2250738585072014e-308;
-    pub const MIN_EXP: i32 = -1021;
-    pub const MAX_EXP: i32 = 1024;
-    pub const INFINITY: f64 = 1.0f64 / 0.0f64;
-    pub const NEG_INFINITY: f64 = -1.0f64 / 0.0f64;
-    pub const NAN: f64 = 0.0f64 / 0.0f64;
+    float_limits!(f64);
 
     pub mod consts {
         pub const PI: f64 = 3.14159265358979323846;

@@ -1890,3 +1890,23 @@ fn main() {
 -- prints
 true true
 NotFound false
+== the constants of the modules of numbers are those of the types
+#![allow(deprecated)]
+fn main() {
+    use std::{f32, f64, i8, u16};
+    println!("{} {} {}", f32::RADIX, f32::MANTISSA_DIGITS, f32::DIGITS);
+    println!("{} {} {} {}", core::f32::MIN_EXP, core::f32::MAX_EXP, core::f32::MIN_10_EXP, core::f32::MAX_10_EXP);
+    println!("{} {} {} {}", core::f64::MIN_EXP, core::f64::MAX_EXP, core::f64::MIN_10_EXP, core::f64::MAX_10_EXP);
+    println!("{:e} {:e} {:e} {:e}", core::f32::EPSILON, core::f32::MIN, core::f32::MIN_POSITIVE, core::f32::MAX);
+    println!("{:e} {:e} {:e} {:e}", core::f64::EPSILON, core::f64::MIN, core::f64::MIN_POSITIVE, core::f64::MAX);
+    println!("{} {} {}", core::f32::NAN, core::f64::INFINITY, core::f32::NEG_INFINITY);
+    println!("{} {}", i8::MIN, u16::MAX);
+}
+-- prints
+2 24 6
+-125 128 -37 38
+-1021 1024 -307 308
+1.1920929e-7 -3.4028235e38 1.1754944e-38 3.4028235e38
+2.220446049250313e-16 -1.7976931348623157e308 2.2250738585072014e-308 1.7976931348623157e308
+NaN inf -inf
+-128 65535

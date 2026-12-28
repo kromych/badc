@@ -2243,6 +2243,87 @@ fn fp_store_keeps_its_spilled_address_across_the_value_reload() {
     }
 }
 
+/// Spilled past the 9-bit reach below fp in a dynamic-sp frame that keeps no
+/// other base, the address of a load or store and the loaded value go to and
+/// from their slots through x16 as the access itself does. The reported
+/// offset is the access, which takes the low 12 bits of a page-only address.
+#[test]
+fn a_load_or_store_reports_its_access_among_reloads_and_spills() {
+    let target = Target::LinuxAarch64;
+    let src = "long g; long swap(long v, int n) { char vla[n]; char big[512]; \
+               big[0] = vla[0] = 1; long old = g; g = v; return old; } \
+               int main(void) { return 0; }";
+    let program = Compiler::with_target(String::from(src), target)
+        .compile()
+        .expect("compile");
+    let func = crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+        .expect("ssa")
+        .into_iter()
+        .find(|f| f.name == "swap")
+        .expect("the function");
+    let mut alloc =
+        super::super::ssa::reg_alloc::allocate(&func, target, crate::badc_codegen::FixedRegs::NONE);
+    let mut seen = 0;
+    for (v, inst) in func.insts.iter().enumerate() {
+        let (addr, value) = match *inst {
+            Inst::Load { addr, .. } => (addr, v as u32),
+            Inst::Store { addr, value, .. } => (addr, value),
+            _ => continue,
+        };
+        if !matches!(func.insts[addr as usize], Inst::ImmData(_)) {
+            continue;
+        }
+        seen += 1;
+        alloc.places[addr as usize] = Place::Spill(60);
+        alloc.places[value as usize] = Place::Spill(61);
+        alloc.spill_count = 62;
+        let mut frame = compute_frame(&func, &alloc, target.abi(), target, 0);
+        assert!(frame.dynamic_sp, "the VLA moves sp");
+        frame.local_base = false;
+        let (mut code, scratch) = (CodeBuf::default(), ScratchPool::new());
+        let (at, want) = match *inst {
+            Inst::Load { disp, kind, .. } => {
+                let dst = Place::Spill(61);
+                let at = emit_load(
+                    &mut code, dst, addr, disp, kind, false, &alloc, frame, &scratch, None,
+                    &mut None,
+                );
+                (at, enc_ldr_imm(Reg::X17, Reg(16), 0))
+            }
+            Inst::Store { disp, kind, .. } => {
+                let at = emit_store(
+                    &mut code,
+                    v as u32,
+                    Place::None,
+                    addr,
+                    disp,
+                    value,
+                    kind,
+                    &func,
+                    &alloc,
+                    frame,
+                    &scratch,
+                    None,
+                    &mut None,
+                );
+                (at, enc_str_imm(Reg::X17, Reg(16), 0))
+            }
+            _ => unreachable!(),
+        };
+        let at = at.expect("emitted").expect("one access");
+        let words: Vec<u32> = (code.as_chunks::<4>().0.iter())
+            .map(|c| u32::from_le_bytes(*c))
+            .collect();
+        assert_eq!(words[at / 4], want.word, "{inst:?}: {words:08x?}");
+        let through_x16 = |w: &&u32| **w & 0xFFBF_FFE0 == 0xF900_0200;
+        assert!(
+            words.iter().filter(through_x16).count() > 1,
+            "{inst:?}: {words:08x?}"
+        );
+    }
+    assert_eq!(seen, 2);
+}
+
 /// The contracted multiply-accumulate over `c - a*b`, with the
 /// operand places the test forces. Returns the emitted words.
 fn emit_spilled_mul_add(dst: Place) -> Vec<u32> {

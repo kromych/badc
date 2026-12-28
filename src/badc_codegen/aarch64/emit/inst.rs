@@ -63,8 +63,7 @@ fn emit_memory_inst(
             align,
             ..
         } => {
-            let start = code.len();
-            emit_load(
+            let at = emit_load(
                 code,
                 dst,
                 *addr,
@@ -77,7 +76,7 @@ fn emit_memory_inst(
                 narrow_bound(*align, abi),
                 binary128_calls,
             )?;
-            note_in_page(cx, fcx, *addr, start)
+            note_in_page(cx, fcx, *addr, at)
         }
         Inst::Store {
             addr,
@@ -87,8 +86,7 @@ fn emit_memory_inst(
             align,
             ..
         } => {
-            let start = code.len();
-            emit_store(
+            let at = emit_store(
                 code,
                 v,
                 dst,
@@ -103,7 +101,7 @@ fn emit_memory_inst(
                 narrow_bound(*align, abi),
                 binary128_calls,
             )?;
-            note_in_page(cx, fcx, *addr, start)
+            note_in_page(cx, fcx, *addr, at)
         }
         Inst::LoadLocal {
             off, disp, kind, ..
@@ -654,16 +652,13 @@ pub(super) fn emit_inst(
     }
 }
 
-/// The `adrp rd, page; add rd, rd, lo12` placeholder pair an address fixup
-/// patches.
-/// Record the access emitted from `start` through a page-only `addr` as the
-/// in-page half of its reference: the one unsigned-offset load or store
-/// whose base is the register holding the page.
+/// Record the access at `at` through a page-only `addr` as the in-page half
+/// of its reference: an unsigned-offset load or store of the page's register.
 fn note_in_page(
     cx: &mut super::ssa::emit_common::EmitCtx,
     fcx: &FnCtx,
     addr: super::super::ir::ValueId,
-    start: usize,
+    at: super::mem::AccessAt,
 ) -> Emit {
     if !fcx.page_only.get(addr as usize).copied().unwrap_or(false) {
         return Ok(());
@@ -671,22 +666,15 @@ fn note_in_page(
     let Inst::ImmData(off) = fcx.func.insts[addr as usize] else {
         return fail("page-only access: address not a data address");
     };
-    let page = match place_of(fcx.alloc, addr) {
-        Place::IntReg(r) => u32::from(r),
-        _ => u32::from(fcx.scratch.primary.0),
+    let page = int_operand_reg(place_of(fcx.alloc, addr), fcx.scratch.primary);
+    let in_page = |at: &usize| {
+        let w = u32::from_le_bytes(*cx.code[*at..].first_chunk().expect("an instruction"));
+        crate::badc_codegen::aarch64::patch::lo12_access_size(w).is_some()
+            && page.is_some_and(|r| (w >> 5) & 31 == u32::from(r.0))
+            && (w >> 10) & 0xFFF == 0
     };
-    let code = &*cx.code;
-    let sites: Vec<usize> = (start..code.len())
-        .step_by(4)
-        .filter(|&at| {
-            let w = u32::from_le_bytes([code[at], code[at + 1], code[at + 2], code[at + 3]]);
-            crate::badc_codegen::aarch64::patch::lo12_access_size(w).is_some()
-                && (w >> 5) & 31 == page
-                && (w >> 10) & 0xFFF == 0
-        })
-        .collect();
-    let [at] = sites[..] else {
-        return fail("page-only access: no single in-page load / store");
+    let Some(at) = at.filter(in_page) else {
+        return fail("page-only access: no in-page load / store");
     };
     cx.data_fixups.push(DataFixup {
         instr_offset: at,
@@ -697,6 +685,8 @@ fn note_in_page(
     Ok(())
 }
 
+/// The `adrp rd, page; add rd, rd, lo12` placeholder pair an address fixup
+/// patches.
 pub(super) fn emit_adrp_add(code: &mut CodeBuf, rd: Reg) {
     emit(code, enc_adrp(rd, 0));
     emit(code, enc_add_imm(rd, rd, 0));

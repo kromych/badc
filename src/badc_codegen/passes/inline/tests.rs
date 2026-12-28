@@ -3299,3 +3299,73 @@ fn a_body_without_callers_holds_no_call_sites() {
         );
     }
 }
+
+/// `n` loads at constant offsets from a pointer, summed; past the test of a
+/// second parameter, a call and `end`.
+fn guarded_sum(n: u32, end: Terminator) -> FunctionSsa {
+    let param = |idx| Inst::ParamRef {
+        idx,
+        kind: LoadKind::I64,
+    };
+    let add = |lhs, rhs| Inst::Binop {
+        op: BinOp::Add,
+        lhs,
+        rhs,
+    };
+    let mut insts = alloc::vec![param(0), param(1)];
+    for i in 0..n {
+        let at = insts.len() as ValueId;
+        insts.extend([
+            Inst::Imm(i64::from(8 * i + 8)),
+            add(0, at),
+            Inst::Load {
+                addr: at + 1,
+                disp: 0,
+                kind: LoadKind::I64,
+                volatile: false,
+                align: 0,
+                pc_rel: false,
+            },
+            add(at + 2, if i == 0 { 0 } else { at - 1 }),
+        ]);
+    }
+    let sum = insts.len() as u32;
+    insts.push(call_to(900));
+    let block = |inst_range, terminator| Block {
+        start_pc: 0,
+        term_src: Default::default(),
+        inst_range,
+        terminator,
+    };
+    let test = Terminator::Bz {
+        cond: 1,
+        target: 2,
+        fall_through: 1,
+    };
+    FunctionSsa {
+        ent_pc: 5,
+        n_params: 2,
+        inst_src: alloc::vec![crate::badc_codegen::ir::InstSrc::default(); insts.len()],
+        f32_values: alloc::vec![false; insts.len()].into(),
+        blocks: alloc::vec![
+            block(0..sum, test),
+            block(sum..sum, Terminator::Return(Some(sum - 1))),
+            block(sum..sum + 1, end),
+        ]
+        .into(),
+        insts: insts.into(),
+        ..Default::default()
+    }
+}
+
+/// The offsets fold into the loads. A body whose one call ends its path is
+/// measured without them; one whose call comes back, as it stands.
+#[test]
+fn a_call_that_ends_its_path_leaves_a_leaf() {
+    let failing = guarded_sum(20, Terminator::Unreachable);
+    let returning = guarded_sum(20, Terminator::Jmp(1));
+    let raw = emitted_inst_count(&failing);
+    assert_eq!(raw, 2 + 4 * 20 + 1 + 3);
+    assert_eq!(emitted_after_cleanup(&failing, 64), raw - 2 * 20);
+    assert_eq!(emitted_after_cleanup(&returning, 64), raw);
+}

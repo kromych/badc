@@ -1241,15 +1241,19 @@ fn emitted_over(func: &FunctionSsa, live: &[bool]) -> usize {
 /// so a leaf measuring over `bound` is measured again on a cleaned copy;
 /// one past four times the bound is not worth the copy. A body that calls
 /// is measured as it stands: splicing it adds its calls' work to the
-/// caller, where a leaf's splice removes the only call.
+/// caller, where a leaf's splice removes the only call. A call that ends
+/// its path is no such work.
 fn emitted_after_cleanup(func: &FunctionSsa, bound: usize) -> usize {
     let n = emitted_inst_count(func);
-    let calls = (func.insts.iter()).any(|i| {
-        matches!(
-            i,
-            Inst::Call { .. } | Inst::CallIndirect { .. } | Inst::CallExt { .. }
-        )
-    });
+    let calls = (func.blocks.iter())
+        .filter(|b| b.terminator != Terminator::Unreachable)
+        .flat_map(|b| b.inst_range.clone())
+        .any(|i| {
+            matches!(
+                func.insts[i as usize],
+                Inst::Call { .. } | Inst::CallIndirect { .. } | Inst::CallExt { .. }
+            )
+        });
     if calls || n <= bound || n > bound.saturating_mul(4) {
         return n;
     }

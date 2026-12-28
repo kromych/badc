@@ -4,7 +4,8 @@ Run from the repository root on x86-64 or AArch64 Linux. The default suite
 compares the 21 self-contained C kernels in `tests/perf/` and their ports
 in `fortran/`, `modula2/`, `hare/`, `c3/`, `rust/`, and `zig/`. The library suite
 covers the six programs that depend on the demo sources. Neither command
-publishes its results.
+publishes its results; [the performance page](#the-performance-page) says how
+they get there.
 
 ```sh
 cargo build --release --locked --features "full modula2 hare c3 zig fortran rust"
@@ -100,3 +101,15 @@ BADC=target/release/badc python3 tests/perf/frontend_bench.py --baseline target/
 `--baseline` takes another badc in place of the upstream compilers, so it
 shows what a change to badc does to every kernel in every language, on a
 host that has none of those compilers.
+
+## The performance page
+
+```sh
+python3 tests/perf/frontend_bench.py --page .github/pages/performance/frontends.json \
+    --add target/native-x64.json target/native-arm64.json
+```
+
+`--page` measures nothing. It adds the runs in the files of `--add` to the
+data of [badc.dev/performance](https://badc.dev/performance/), where results
+of one commit, suite, and architecture form one run. Publish only runs that
+had the machine to themselves.

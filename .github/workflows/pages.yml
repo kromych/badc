@@ -163,9 +163,8 @@ jobs:
           cp LICENSE _src/LICENSE
           cp CONTRIBUTING.md _src/CONTRIBUTING.md
           cp -R doc _src/doc
-          # The page that charts the CI benchmark runs, served at /performance/.
-          mkdir -p _src/performance
-          cp .github/pages/performance.md _src/performance/index.md
+          # The benchmark results, served at /performance/.
+          cp -R .github/pages/performance _src/performance
           find demos src -name '*.md' -not -path '*/.cache/*' | while read -r f
           do
             mkdir -p "_src/$(dirname "$f")"
@@ -188,6 +187,14 @@ jobs:
           # Copied after the Jekyll build, so the module is not scanned as
           # a page.
           cp -R playground/site _site/playground
+      # In the runner's Chrome, with the CI data answered by the check: the
+      # selections and their URLs, failed fetches, both color schemes, the
+      # layout on a phone, and the names that assistive technology reads.
+      - name: check the performance page
+        timeout-minutes: 5
+        env:
+          CHROME: /usr/bin/google-chrome
+        run: node .github/pages/check_performance.mjs --site _site
       - name: add the development playground
         env:
           GH_TOKEN: ${{ github.token }}

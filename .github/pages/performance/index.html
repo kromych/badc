@@ -1,0 +1,91 @@
+---
+title: Performance
+description: "Run time of code from badc for C, C3, Fortran, Hare, Modula-2, Rust, and Zig against each language's own compiler, and of C programs against gcc, clang, tcc, and MSVC."
+---
+<link rel="stylesheet" href="performance.css">
+<div id="perf">
+  <h1>Performance</h1>
+  <p>
+    <code>badc -O</code> against each language's own compiler, from the same source on the same CPU.
+    <span id="headline"></span>
+  </p>
+  <noscript>
+    <p>The page reads its numbers with JavaScript. They are also in
+      <a href="frontends.json">a file for the languages</a> and in
+      <a href="https://github.com/kromych/badc-perf-data">a repository for the C programs on CI</a>.</p>
+  </noscript>
+
+  <div id="app" hidden>
+    <table id="overview"></table>
+
+    <form id="filters" aria-label="Choose the measurements">
+      <label class="long">Measurements <select id="set"></select></label>
+      <label>Language <select id="language"></select></label>
+      <label>Host <select id="host"></select></label>
+      <label>Kernel <select id="kernel"></select></label>
+      <label>Metric <select id="metric"></select></label>
+      <label>Compiler <select id="compiler"></select></label>
+      <label>Compared with <select id="against"></select></label>
+      <label>Branch <select id="branch"></select></label>
+      <label>Run <select id="run"></select></label>
+      <label>Other run <select id="other"></select></label>
+      <label>Results <select id="show"></select></label>
+      <label>Find <input id="find" type="search" autocomplete="off" placeholder="rust dgemm"></label>
+      <button id="reset" type="button">Reset</button>
+    </form>
+
+    <section id="results" aria-label="Measurements">
+      <p class="state"><span id="status" role="status"></span> <button id="retry" type="button" hidden>Try again</button></p>
+      <p class="legend"><span><i class="ahead"></i> badc is ahead</span> <span><i class="behind"></i> badc is behind</span>
+        <span>The bars are logarithmic, from &frac14;&times; to 4&times;.</span></p>
+      <table id="table">
+        <caption>Measurements. The button in the first column of a row shows its details.</caption>
+        <thead><tr id="head"></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </section>
+
+    <details id="causes" hidden>
+      <summary>What explains the gaps</summary>
+      <div id="findings"></div>
+    </details>
+
+    <details>
+      <summary>How it is measured</summary>
+      <h3>Seven languages</h3>
+      <p>
+        <a href="https://github.com/kromych/badc/tree/master/tests/perf/frontends">The runner</a> builds each
+        kernel twice from one source: with <code>badc -O</code> and with the language's own compiler at
+        <code>-O3</code> or its counterpart, both for the CPU of the host and without fused multiply-add. The
+        references are gcc, gfortran, gm2, c3c, harec with QBE, rustc, and zig. Every run is checked against the
+        result of the C program.
+      </p>
+      <p>
+        The programs run on one CPU of a Linux machine whose clock is held where its governor would change it.
+        After a warm-up there are five rounds in shuffled order, and the medians count. A round in which the
+        scheduler took the CPU away more often than in the others is repeated. The time is that of the whole
+        process.
+      </p>
+      <p>
+        Counters are read in user mode with <code>perf stat</code>. If the times of a program's rounds are more
+        than 5% apart, the cycles decide which compiler is ahead, or the instructions if the cycles are too far
+        apart as well. Such a time has an asterisk. Many more instructions point to an optimization that is
+        missing. More cycles for the same instructions point to latency, memory, or branches.
+      </p>
+      <p>
+        The drivers for the C libraries call the same shared object, built by gcc. Most of their time is spent
+        there, so their ratios are near 1.
+      </p>
+      <h3>C programs on CI</h3>
+      <p>
+        CI builds each program in
+        <a href="https://github.com/kromych/badc/tree/master/tests/perf">tests/perf</a> with every C compiler that
+        the runner has, and runs it three to nine times. The program reports the time of its kernel. The compile
+        time is that of one compilation, and the size that of the executable. The
+        <a href="https://github.com/kromych/badc-perf-data">records</a> are kept by commit. The machines of CI
+        differ from run to run, so compare two runs with care: choose every compiler to see how the others moved.
+      </p>
+    </details>
+  </div>
+</div>
+<script type="module" src="performance.js"></script>

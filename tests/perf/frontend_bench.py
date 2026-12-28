@@ -345,13 +345,16 @@ def core_model(cpu: int) -> str:
 
 
 def record(args, cpu: int, clock: str, events: list[str], rows: list[dict], failures: list) -> dict:
-    """The run as data: what ran where, and every round of every program."""
+    """The run as data: what ran where, and every round of every program. `commit` is the
+    one that badc was built from, and `sources` the one that the kernels are from."""
     machine = dict(system=platform.system(), release=platform.release(), arch=platform.machine(),
                    cpu=core_model(cpu), image=perf.runner_image(), pinned_cpu=cpu, clock=clock)
     head = subprocess.run(["git", "-C", perf.REPO_ROOT, "rev-parse", "HEAD"], capture_output=True,
                           text=True).stdout.strip()
     # Of these, only the first takes `--version`.
     version = {"zig": ["zig", "version"], "hare": ["harec", "-v"]}
+    about = subprocess.run([BADC, "--version"], capture_output=True, text=True).stdout
+    built = re.search(r"^\s*commit ([0-9a-f]{40})$", about, re.M)
     versions = {"badc": perf.program_version(str(BADC))}
     if args.baseline:
         versions["baseline"] = perf.program_version(str(args.baseline))
@@ -360,10 +363,40 @@ def record(args, cpu: int, clock: str, events: list[str], rows: list[dict], fail
         shown = subprocess.run([tool(asked[0]), asked[1]], capture_output=True, text=True)
         versions[lang] = perf.version_line(shown.stdout, shown.stderr, True)
     return dict(schema=SCHEMA, taken=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                commit=head, machine={k: v for k, v in machine.items() if v not in (None, "")},
+                commit=built[1] if built else head, sources=head, machine={k: v for k, v in machine.items() if v not in (None, "")},
                 suite="libraries" if args.libraries else "native", trials=args.trials,
                 spread_limit=SPREAD, events=events, compilers=versions, results=rows,
                 failures=failures)
+
+
+def add_to_page(page: dict, new: dict) -> dict:
+    """The runs of the performance page's data file with `new` among them, the newest first.
+    Results of the same commit on the same architecture go into one run."""
+    def same(run: dict) -> bool:
+        return all(run[key] == new[key] for key in ("commit", "suite")) and \
+            run["machine"]["arch"] == new["machine"]["arch"]
+
+    def key(row: dict) -> tuple:
+        return row["language"], row["kernel"]
+
+    runs = [run for run in page.get("runs", []) if not same(run)]
+    old = next((run for run in page.get("runs", []) if same(run)), None)
+    if old:
+        fresh = {key(row) for row in new["results"]}
+        kept = [row for row in old["results"] if key(row) not in fresh]
+        new = new | {"results": kept + new["results"], "compilers": old["compilers"] | new["compilers"]}
+    # The page tells what was measured, not what was not.
+    runs.append({k: v for k, v in new.items() if k != "failures"})
+    return {"schema": SCHEMA, "runs": sorted(runs, key=lambda run: run["taken"], reverse=True)}
+
+
+def publish(page: Path, records: list[Path]) -> int:
+    doc = json.loads(page.read_text()) if page.exists() else {}
+    for path in records:
+        doc = add_to_page(doc, json.loads(path.read_text()))
+    page.write_text(json.dumps(doc, separators=(",", ":")).replace('{"language"', '\n{"language"') + "\n")
+    print(f"{page}: {sum(len(run['results']) for run in doc['runs'])} results in {len(doc['runs'])} runs")
+    return 0
 
 
 def main() -> int:
@@ -376,10 +409,15 @@ def main() -> int:
     parser.add_argument("--baseline", type=Path, metavar="BADC",
                         help="compare with this build of badc instead of the upstream compilers")
     parser.add_argument("--json", type=Path)
+    parser.add_argument("--page", type=Path, metavar="DATA",
+                        help="run nothing, and add the files of --add to the performance page's data")
+    parser.add_argument("--add", type=Path, nargs="+", default=[], metavar="JSON")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
     if args.self_test:
         return self_test()
+    if args.page:
+        return publish(args.page, args.add)
     if args.trials < 1:
         parser.error("--trials must be positive")
     if args.baseline:
@@ -495,6 +533,17 @@ def self_test() -> int:
     assert judge({"badc": timed, "reference": timed}) == {"by": "ms", "ratio": 1.0, "agree": False}
     assert interrupted([{"switches": n} for n in (3, 2, 40, 1, 2)]) == [2]
     assert interrupted([{"switches": n} for n in (30, 32, 40, 31, 35)]) == []
+
+    def taken(day: str, commit: str, *rows: tuple) -> dict:
+        return dict(taken=day, commit=commit, suite="native", machine={"arch": "x86_64"},
+                    compilers={lang: day for lang, _ in rows}, failures=[],
+                    results=[dict(language=lang, kernel="fib", ms=ms) for lang, ms in rows])
+    page = add_to_page({}, taken("2026-01-01", "a", ("c", 1), ("zig", 2)))
+    page = add_to_page(page, taken("2026-01-03", "b", ("c", 3)))
+    page = add_to_page(page, taken("2026-01-02", "a", ("c", 4)))
+    assert [(run["commit"], [row["ms"] for row in run["results"]]) for run in page["runs"]] == \
+        [("b", [3]), ("a", [2, 4])], page
+    assert page["runs"][1]["compilers"] == {"c": "2026-01-02", "zig": "2026-01-01"}
     for lang in SUFFIX:
         for name in [*CASES, *LIBRARIES]:
             assert source(lang, name).is_file(), source(lang, name)

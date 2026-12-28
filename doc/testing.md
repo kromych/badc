@@ -350,9 +350,17 @@ JSON. The script exits 1 if any build or run fails.
 CI runs the benchmarks on Linux x86-64 and ARM64 and on Windows x64 and ARM64,
 and publishes each run to
 [badc-perf-data](https://github.com/kromych/badc-perf-data).
-[badc.dev/performance](https://badc.dev/performance/) charts the latest runs
+[badc.dev/performance](https://badc.dev/performance/) shows the latest runs
 and compares any two. The CI job summary also carries the CPython and QuickJS
 build comparisons from the Linux runners.
+
+The page starts with the kernels in all seven languages against each
+language's own compiler, which
+[`tests/perf/frontend_bench.py`](../tests/perf/frontends/README.md) measures
+on two Linux machines. Its data file is `.github/pages/performance/frontends.json`,
+and `findings.json` beside it holds the causes of the differences.
+`node .github/pages/check_performance.mjs` checks the page in a headless
+Chromium-based browser.
 
 ### Fortran loops and their C counterparts
 

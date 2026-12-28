@@ -117,6 +117,24 @@ impl<'a> EmitCtx<'a> {
         n
     }
 
+    /// Whether `all` holds, if given, and two spans of bytes, each a start and
+    /// an end, are apart.
+    fn also_apart(
+        &mut self,
+        all: Option<ValueId>,
+        (start, end): (ValueId, ValueId),
+        (other, other_end): (ValueId, ValueId),
+    ) -> ValueId {
+        let binop = |op, lhs, rhs| Inst::Binop { op, lhs, rhs };
+        let ahead = self.b.push_inst(binop(BinOp::Ule, end, other), false);
+        let behind = self.b.push_inst(binop(BinOp::Ule, other_end, start), false);
+        let apart = self.b.push_inst(binop(BinOp::Or, ahead, behind), false);
+        match all {
+            None => apart,
+            Some(all) => self.b.push_inst(binop(BinOp::And, all, apart), false),
+        }
+    }
+
     fn ensure_scalar(&mut self, v: ValueId) -> ValueId {
         if is_available_at_pre(v, self.pre, &self.idom, &self.dom, &self.holder) {
             return v;
@@ -542,6 +560,7 @@ pub(super) fn apply_plan(
 ) -> (BlockId, bool) {
     let exact_const_trip = plan.const_trip.filter(|&ct| {
         plan.runtime_checks.is_empty()
+            && plan.load_checks.is_empty()
             && ct >= u64::from(plan.vf)
             && ct <= 0x4000_0000
             && ct.is_multiple_of(u64::from(plan.vf))
@@ -589,7 +608,8 @@ pub(super) fn apply_plan(
     let guard_scalar = exact_const_trip
         .is_none()
         .then(|| (ec.b.new_block(), ec.b.new_block()));
-    let alias_block = (!plan.runtime_checks.is_empty()).then(|| ec.b.new_block());
+    let is_checked = !plan.runtime_checks.is_empty() || !plan.load_checks.is_empty();
+    let alias_block = is_checked.then(|| ec.b.new_block());
     let vec_pre = ec.b.new_block();
     let vec_body = ec.b.new_block();
     let vec_latch = ec.b.new_block();
@@ -969,68 +989,42 @@ fn emit_vec_preheader(
     }
 
     let vec_pre_start = if let Some(ab) = alias_block {
+        let binop = |op, lhs, rhs| Inst::Binop { op, lhs, rhs };
         let mut all_ok: Option<ValueId> = None;
         for &(wi, oi) in &plan.runtime_checks {
-            let sw = acc_start_base[wi];
-            let so = acc_start_base[oi];
-            let ew = ec.b.push_inst(
-                Inst::Binop {
-                    op: BinOp::Add,
-                    lhs: sw,
-                    rhs: byte_end,
-                },
-                false,
-            );
-            let eo = ec.b.push_inst(
-                Inst::Binop {
-                    op: BinOp::Add,
-                    lhs: so,
-                    rhs: byte_end,
-                },
-                false,
-            );
-            let c1 = ec.b.push_inst(
-                Inst::Binop {
-                    op: BinOp::Ule,
-                    lhs: ew,
-                    rhs: so,
-                },
-                false,
-            );
-            let c2 = ec.b.push_inst(
-                Inst::Binop {
-                    op: BinOp::Ule,
-                    lhs: eo,
-                    rhs: sw,
-                },
-                false,
-            );
-            let pair_ok = ec.b.push_inst(
-                Inst::Binop {
-                    op: BinOp::Or,
-                    lhs: c1,
-                    rhs: c2,
-                },
-                false,
-            );
-            all_ok = Some(match all_ok {
-                None => pair_ok,
-                Some(prev) => ec.b.push_inst(
-                    Inst::Binop {
-                        op: BinOp::And,
-                        lhs: prev,
-                        rhs: pair_ok,
-                    },
-                    false,
-                ),
+            let [written, other] = [wi, oi].map(|i| {
+                let start = acc_start_base[i];
+                let end = ec.b.push_inst(binop(BinOp::Add, start, byte_end), false);
+                (start, end)
             });
+            all_ok = Some(ec.also_apart(all_ok, written, other));
+        }
+        for &(wi, load) in &plan.load_checks {
+            let start = acc_start_base[wi];
+            let end = ec.b.push_inst(binop(BinOp::Add, start, byte_end), false);
+            let addr = match load.base {
+                Base::Address(v) => ec.ensure_scalar(v),
+                Base::Slot(off) => ec.b.push_inst(Inst::LocalAddr(off), false),
+            };
+            let read = [load.disp, load.disp + i64::from(load.bytes)].map(|disp| {
+                let at = Inst::BinopI {
+                    op: BinOp::Add,
+                    lhs: addr,
+                    rhs_imm: disp,
+                };
+                match disp {
+                    0 => addr,
+                    _ => ec.b.push_inst(at, false),
+                }
+            });
+            all_ok = Some(ec.also_apart(all_ok, (start, end), (read[0], read[1])));
         }
         let (_, scalar_pre_tramp) = guard_scalar.expect("guard_scalar present");
         ec.b.seal_block(
             ab,
             pre_calc_start,
             Terminator::Bz {
-                cond: all_ok.expect("non-empty runtime_checks"),
+                cond: all_ok.expect("a check"),
                 target: scalar_pre_tramp,
                 fall_through: vec_pre,
             },

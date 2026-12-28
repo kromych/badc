@@ -2443,6 +2443,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("local_template_byte_probe.c", 0).skip(CLI, NEEDS_O),
     row("long_double_constant_image.c", 0),
     row("long_double_computes_in_its_format.c", 0),
+    row("loops_that_read_a_scalar_through_a_pointer.c", 0),
     row("loops_whose_first_iteration_differs.c", 0),
     row("loops_with_several_ends.c", 0),
     row("loops_with_several_indices.c", 0),

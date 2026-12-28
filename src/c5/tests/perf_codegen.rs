@@ -13332,6 +13332,50 @@ fn a_constant_count_is_not_checked_before_the_vector_loop() {
     assert!(is_back, "{insns:x?}");
 }
 
+/// A scalar that a loop reads through a pointer keeps it from the vectorizer
+/// only where a store of the loop is known to write it: elsewhere a check
+/// ahead of the vector loop finds the two apart. An array's address read from
+/// memory in each iteration is such a scalar.
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
+#[test]
+fn a_scalar_read_through_a_pointer_is_checked_against_the_stores() {
+    const SRC: &str = "typedef unsigned long word;\n\
+struct view { double *data; };\n\
+void scaled(double *x, const double *y, const double *by, word n) {\n\
+    for (word i = 0; i < n; i++) x[i] += y[i] * *by;\n\
+}\n\
+void through(struct view *v, double by, word n) {\n\
+    for (word i = 0; i < n; i++) v->data[i] *= by;\n\
+}\n\
+void own_element(double *x, word n) {\n\
+    for (word i = 0; i < n; i++) x[i] += x[3];\n\
+}\n\
+void fill(double *table);\n\
+void own_table(double *to, const double *x, word n) {\n\
+    double table[3];\n\
+    fill(table);\n\
+    for (word i = 0; i < n; i++) to[i] = table[0] + x[i] * (table[1] + x[i] * table[2]);\n\
+}\n\
+void within_table(const double *x) {\n\
+    double table[64];\n\
+    fill(table);\n\
+    for (word i = 0; i < 64; i++) table[i] = table[3] * x[i];\n\
+    fill(table);\n\
+}\n";
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        for (name, vector) in [
+            ("scaled", true),
+            ("through", true),
+            ("own_table", true),
+            ("own_element", false),
+            ("within_table", false),
+        ] {
+            let dump = ssa_dump_for(SRC, name, target, true);
+            assert_eq!(dump.contains("kind=V"), vector, "{target:?}\n{dump}");
+        }
+    }
+}
+
 /// A 64-bit counter below a bound that a 32-bit value and a constant make fits
 /// in 32 bits, so a subscript of its low word is the counter, and the loop
 /// takes vectors. Below any 64-bit bound the low word can wrap.

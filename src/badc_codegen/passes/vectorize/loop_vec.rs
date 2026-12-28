@@ -9,7 +9,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::super::super::ssa::alias::{Alias, SweepRel};
+use super::super::super::ssa::alias::{Alias, Base, SweepRel};
 use super::super::super::ssa::mem2reg::{DomOrder, Preds, SuccGraph, dominators};
 use super::super::super::ssa::operands;
 use super::super::layout::{natural_loops, rpo_numbers};
@@ -256,11 +256,22 @@ struct LoopPlan {
     vf: u8,
     accesses: Vec<MemAccess>,
     runtime_checks: Vec<(usize, usize)>,
+    /// Stores that a check ahead of the loop has to find clear of a load.
+    load_checks: Vec<(usize, FixedLoad)>,
     reductions: Vec<PlannedReduction>,
     // Dead recurrences need no vector state. Their scalar phis still
     // need an input on every new edge into the original header.
     dead_phis: Vec<(ValueId, ValueId)>,
     ops: Vec<ScheduledOp>,
+}
+
+/// A load in the body that reads the same bytes in each iteration.
+#[derive(Clone, Copy, Debug)]
+struct FixedLoad {
+    block: BlockId,
+    base: Base,
+    disp: i64,
+    bytes: u8,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1834,7 +1845,7 @@ fn plan_loop(
     let mut accesses: Vec<MemAccess> = Vec::new();
     let mut mem_by_inst: BTreeMap<ValueId, usize> = BTreeMap::new();
     let mut body_insts: Vec<ValueId> = Vec::new();
-    let mut inv_loads: Vec<(BlockId, ValueId, i32)> = Vec::new();
+    let mut fixed_loads: Vec<FixedLoad> = Vec::new();
     let mut mem_lane_opt: Option<VecLane> = None;
     let mut n_stores = 0usize;
 
@@ -1871,19 +1882,36 @@ fn plan_loop(
                 body_insts.push(pc);
                 continue;
             }
-            if let Inst::Load {
-                addr,
-                disp,
-                kind,
-                volatile: false,
-                pc_rel: false,
-                ..
-            } = *inst
+            let fixed = match *inst {
+                Inst::Load {
+                    addr,
+                    disp,
+                    kind,
+                    volatile: false,
+                    pc_rel: false,
+                    ..
+                } if loop_inv.contains(&addr)
+                    || is_available_at_pre(addr, cand.pre, idom, dom, holder) =>
+                {
+                    Some((Base::Address(addr), disp, kind))
+                }
+                Inst::LoadLocal {
+                    off,
+                    disp,
+                    kind,
+                    volatile: false,
+                } => Some((Base::Slot(off), disp, kind)),
+                _ => None,
+            };
+            if let Some((base, disp, kind)) = fixed
                 && VecLane::from_load_kind(kind).is_some()
-                && (loop_inv.contains(&addr)
-                    || is_available_at_pre(addr, cand.pre, idom, dom, holder))
             {
-                inv_loads.push((b, addr, disp));
+                fixed_loads.push(FixedLoad {
+                    block: b,
+                    base,
+                    disp: i64::from(disp),
+                    bytes: kind.bytes(),
+                });
                 loop_inv.insert(pc);
                 continue;
             }
@@ -1906,20 +1934,28 @@ fn plan_loop(
         }
     }
 
-    for &(l_blk, l_addr, l_disp) in &inv_loads {
-        for st in accesses.iter().filter(|a| a.is_store) {
-            let &[(sb, 0, false)] = st.base.terms.as_slice() else {
-                return None;
+    // The loads read once, ahead of the vector loop, if no store of the loop
+    // writes what they read.
+    let mut load_checks: Vec<(usize, FixedLoad)> = Vec::new();
+    for &load in &fixed_loads {
+        for (i, st) in accesses.iter().enumerate().filter(|(_, a)| a.is_store) {
+            let rel = match st.base.terms.as_slice() {
+                &[(sb, 0, false)] => alias.sweep_rel(
+                    func,
+                    (load.base, load.disp, load.block, false),
+                    (Base::Address(sb), st.disp, st.block, true),
+                ),
+                _ => SweepRel::Unknown,
             };
-            if alias.sweep_rel(
-                func,
-                (l_addr, i64::from(l_disp), l_blk, false),
-                (sb, st.disp, st.block, true),
-            ) != SweepRel::Disjoint
-            {
-                return None;
+            match rel {
+                SweepRel::Disjoint => {}
+                SweepRel::Unknown => load_checks.push((i, load)),
+                SweepRel::SameObjectDiff(_) => return None,
             }
         }
+    }
+    if load_checks.len() > MAX_RUNTIME_CHECKS {
+        return None;
     }
 
     let mut parsed_reds: Vec<(HeaderReduction, VecLane, ReductionKind)> =
@@ -2078,7 +2114,7 @@ fn plan_loop(
             &base_keys,
             &mem_by_inst,
             &planned_reds,
-            runtime_checks.len(),
+            runtime_checks.len() + load_checks.len(),
             &loop_inv,
             idom,
             dom,
@@ -2100,6 +2136,7 @@ fn plan_loop(
                 vf,
                 accesses,
                 runtime_checks,
+                load_checks,
                 reductions: planned_reds,
                 dead_phis,
                 ops,
@@ -2177,8 +2214,8 @@ fn sweep_bases_rel(
     {
         return alias.sweep_rel(
             func,
-            (*ba, a.disp, a.block, a.is_store),
-            (*bb, b.disp, b.block, b.is_store),
+            (Base::Address(*ba), a.disp, a.block, a.is_store),
+            (Base::Address(*bb), b.disp, b.block, b.is_store),
         );
     }
     SweepRel::Unknown
@@ -3283,12 +3320,13 @@ fn vector_loop_pays(
         + pre_fp_scalars.len()
         + seen_iv_steps.len() * 2
         + reductions.len();
-    if fp_loop_live + 4 > fp_cap {
-        return false;
-    }
+    // An invariant past the registers is stored ahead of the loop and read
+    // back in each iteration.
+    let spilled = (fp_loop_live + 4).saturating_sub(fp_cap) as i32;
+    vec_body_cost += spilled;
 
     let vf_i32 = i32::from(vf);
-    let mut pre_cost = (n_runtime_checks as i32) * 5;
+    let mut pre_cost = (n_runtime_checks as i32) * 5 + spilled;
     for &(_, l, _) in &pre_splats {
         pre_cost += splat_cost(opts.target, l);
     }

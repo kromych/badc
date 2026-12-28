@@ -47,6 +47,7 @@ impl Nest {
             || !matches!(p.lane, VecLane::F64 | VecLane::F32)
             || unroll_factor(p) != 2
             || !p.dead_phis.is_empty()
+            || !p.load_checks.is_empty()
             || p.body_blocks.len() != 1
             || p.accesses.len() != 3
             || !p.ops.iter().all(|s| s.lane == p.lane)

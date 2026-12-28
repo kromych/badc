@@ -1140,6 +1140,13 @@ impl CallSummaries {
     }
 }
 
+/// What the displacement of an access counts from.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Base {
+    Address(ValueId),
+    Slot(i64),
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum SweepRel {
     Disjoint,
@@ -2093,10 +2100,14 @@ impl<'o> Alias<'o> {
     pub(crate) fn sweep_rel(
         &self,
         func: &FunctionSsa,
-        (ba, disp_a, block_a, write_a): (ValueId, i64, BlockId, bool),
-        (bb, disp_b, block_b, write_b): (ValueId, i64, BlockId, bool),
+        (ba, disp_a, block_a, write_a): (Base, i64, BlockId, bool),
+        (bb, disp_b, block_b, write_b): (Base, i64, BlockId, bool),
     ) -> SweepRel {
-        let peel = |mut v: ValueId, mut off: i128| -> (ValueId, i128) {
+        let peel = |base: Base, disp: i64| -> (Base, i128) {
+            let mut off = i128::from(disp);
+            let Base::Address(mut v) = base else {
+                return (base, off);
+            };
             for _ in 0..MAX_DEPTH {
                 match func.insts.get(v as usize) {
                     Some(&Inst::Copy {
@@ -2119,33 +2130,38 @@ impl<'o> Alias<'o> {
                         off -= i128::from(rhs_imm);
                         v = lhs;
                     }
+                    Some(&Inst::LocalAddr(slot)) => return (Base::Slot(slot), off),
                     _ => break,
                 }
             }
-            (v, off)
+            (Base::Address(v), off)
         };
-        let (ra, oa) = peel(ba, i128::from(disp_a));
-        let (rb, ob) = peel(bb, i128::from(disp_b));
+        let (ra, oa) = peel(ba, disp_a);
+        let (rb, ob) = peel(bb, disp_b);
         if ra == rb {
             return SweepRel::SameObjectDiff(ob - oa);
         }
-        match (func.insts.get(ra as usize), func.insts.get(rb as usize)) {
-            (Some(&Inst::LocalAddr(sa)), Some(&Inst::LocalAddr(sb))) => {
-                return if sa == sb {
-                    SweepRel::SameObjectDiff(ob - oa)
-                } else {
-                    SweepRel::Disjoint
-                };
+        let data = |v: ValueId| match func.insts.get(v as usize) {
+            Some(&Inst::ImmData(k)) => Some(k),
+            _ => None,
+        };
+        let bound = |v: ValueId| self.bound.get(v as usize).copied().unwrap_or(true);
+        match (ra, rb) {
+            (Base::Slot(sa), Base::Slot(sb)) if self.local_of(sa) == self.local_of(sb) => {
+                return SweepRel::Unknown;
             }
-            (Some(&Inst::LocalAddr(_)), Some(&Inst::ImmData(_)))
-            | (Some(&Inst::ImmData(_)), Some(&Inst::LocalAddr(_))) => {
-                return SweepRel::Disjoint;
+            (Base::Slot(_), Base::Slot(_)) => return SweepRel::Disjoint,
+            (Base::Slot(_), Base::Address(v)) | (Base::Address(v), Base::Slot(_)) => {
+                if data(v).is_some() {
+                    return SweepRel::Disjoint;
+                }
             }
-            (Some(&Inst::ImmData(ka)), Some(&Inst::ImmData(kb)))
-                if !self.bound.get(ra as usize).copied().unwrap_or(true)
-                    && !self.bound.get(rb as usize).copied().unwrap_or(true) =>
-            {
-                if let (Some(obj_a), Some(obj_b)) = (self.object_of(ka), self.object_of(kb)) {
+            (Base::Address(va), Base::Address(vb)) => {
+                if let (Some(ka), Some(kb)) = (data(va), data(vb))
+                    && !bound(va)
+                    && !bound(vb)
+                    && let (Some(obj_a), Some(obj_b)) = (self.object_of(ka), self.object_of(kb))
+                {
                     return if obj_a != obj_b {
                         SweepRel::Disjoint
                     } else {
@@ -2153,11 +2169,14 @@ impl<'o> Alias<'o> {
                     };
                 }
             }
-            _ => {}
         }
         if (write_a || write_b) && !self.restrict_sets.is_empty() {
-            let sa = self.slice(func, ba, disp_a, 1, block_a, write_a);
-            let sb = self.slice(func, bb, disp_b, 1, block_b, write_b);
+            let slice = |base, disp, block, is_write| match base {
+                Base::Address(v) => self.slice(func, v, disp, 1, block, is_write),
+                Base::Slot(slot) => self.slot_slice(slot, disp, 1, block),
+            };
+            let sa = slice(ba, disp_a, block_a, write_a);
+            let sb = slice(bb, disp_b, block_b, write_b);
             if self.is_restrict_apart(func, &sa, &sb) || self.is_restrict_apart(func, &sb, &sa) {
                 return SweepRel::Disjoint;
             }

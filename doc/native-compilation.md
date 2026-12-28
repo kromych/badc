@@ -963,6 +963,13 @@ instruction of the [baseline](#instruction-set-baseline). `-ffp-contract=`
 selects where: `on` (the default) within one expression, `off` nowhere,
 `fast` wherever the product has no other use.
 
+A call of a function of `<math.h>` with constant arguments, such as `pow` or
+`exp`, becomes its value under `-O`, the one nearest to the exact result. The
+call stays where it does more than give a value (C17 7.12.1): for an argument
+outside of the domain, at a pole, and for a result that is infinite or
+subnormal. It also stays in a function with access to the floating-point
+environment, and under `-fno-builtin`.
+
 `examples/bench.rs` times a few computational workloads (`fib32`,
 `quicksort-50k`, `matmul-50`) under the interpreter and the in-process JIT:
 

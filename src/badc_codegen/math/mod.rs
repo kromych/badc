@@ -36,6 +36,7 @@ mod rem_pio2_large;
 mod tests;
 mod trig;
 mod trigf;
+pub mod wide;
 
 #[cfg(test)]
 pub use self::exact::fmaf;

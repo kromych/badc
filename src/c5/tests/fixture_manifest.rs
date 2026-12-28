@@ -491,6 +491,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("libc_math_minmax.c", 0),
     row("libc_math_round.c", 0),
     row("libc_math_libm.c", 0),
+    row("math_calls_with_constant_arguments.c", 0),
     row("libc_math_hyperbolic.c", 0),
     row("libc_math_special.c", 0),
     row("libc_math_nextafter.c", 0),

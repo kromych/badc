@@ -1253,7 +1253,7 @@ impl Compiler {
                 post_start.elapsed().as_micros()
             );
         }
-        let library_fns = LibraryFn::ALL.into_iter();
+        let library_fns = LibraryFn::ALL.iter().copied();
         let library_fns = library_fns.filter(|f| !self.library_name_is_opaque(f.name()));
         let library_fns = library_fns.collect();
         let variant_pcs = self.variant_pcs_names();

@@ -1,7 +1,7 @@
 //! The error and gamma functions of C17 7.12.8.
 use super::real::{Real, int, pi};
 
-pub(super) fn erf(x: &Real, complement: bool) -> Real {
+pub fn erf(x: &Real, complement: bool) -> Real {
     let a = x.abs();
     let square = a.square();
     let root = pi().sqrt();
@@ -82,7 +82,7 @@ fn log_gamma(mut x: Real) -> Real {
         .sub(&product.ln())
 }
 
-pub(super) fn gamma(x: &Real, log: bool) -> Real {
+pub fn gamma(x: &Real, log: bool) -> Real {
     let (value, negative) = if x.negative() {
         // Gamma(x) Gamma(1-x) = pi / sin(pi*x).
         let (q, r) = x.mul(&pi()).quadrant();

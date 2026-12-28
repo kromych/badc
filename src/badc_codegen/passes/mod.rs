@@ -8,6 +8,7 @@ pub(crate) mod bswap;
 pub(crate) mod by_value;
 pub(crate) mod byteload;
 pub(crate) mod const_global_fold;
+pub(crate) mod const_math;
 pub(crate) mod constfold;
 pub(crate) mod constfold_branch;
 pub(crate) mod copy_elide;

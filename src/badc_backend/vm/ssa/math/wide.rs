@@ -12,20 +12,20 @@ use alloc::format;
 use core::cmp::Ordering::{Equal, Greater, Less};
 
 mod elementary;
-mod real;
-mod special;
-use real::Real;
+use crate::math::wide::{Real, parts};
 
 fn signed(x: F128, negative: bool) -> F128 {
     if negative { -x.abs() } else { x.abs() }
 }
 
-// Magnitude m * 2^e for a finite value.
-fn parts(x: F128) -> (u128, i32) {
-    let bits = x.abs().to_bits();
-    let exp = (bits >> 112) as i32;
-    let m = (bits & ((1 << 112) - 1)) | (u128::from(exp != 0) << 112);
-    (m, exp.max(1) - 16383 - 112)
+/// `r` in the format of `kind`, rounded as the environment says.
+fn rounded(r: &Real, kind: LongDoubleKind, fp: &mut FpEnv) -> F128 {
+    let Some((negative, high, e, sticky)) = r.leading() else {
+        return F128::ZERO;
+    };
+    let fmt = strtox::long_double_format(kind);
+    let r = fp.round_to(negative, high, e, sticky, fmt);
+    F128::from_image(fmt.encode(negative, r), kind.format())
 }
 
 fn ilogb(x: F128) -> i32 {
@@ -162,7 +162,7 @@ fn fma(x: F128, y: F128, z: F128, kind: LongDoubleKind, fp: &mut FpEnv) -> F128 
             },
         );
     }
-    sum.round(kind, fp)
+    rounded(&sum, kind, fp)
 }
 
 fn integer(x: F128, bits: u32, fp: &mut FpEnv) -> i64 {

@@ -1253,6 +1253,12 @@ pub(crate) static O: &[Pass] = &[
             });
         },
     },
+    // Inlining and the copies of loops have made arguments constant.
+    Pass {
+        name: "passes::const_math::run",
+        when: walked,
+        run: |cx, funcs| passes::const_math::run(funcs, cx.program),
+    },
     // Devirtualize indirect calls whose targets post-inline SROA and constant
     // folding resolved to `ImmCode`, before IPSCCP and the second inline run
     // can specialize or inline the direct calls.

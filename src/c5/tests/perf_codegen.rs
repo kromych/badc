@@ -13671,6 +13671,35 @@ void wide(double *restrict to, const double *u, long n) {\n\
     }
 }
 
+/// The functions of `<math.h>` of constant arguments, also where the copies of
+/// a loop make them constants, are values that no code computes. Under
+/// `FENV_ACCESS` the operations stay (C17 F.8.4).
+#[cfg(all(badc_aarch64, badc_x86_64, feature = "optimizer"))]
+#[test]
+fn math_functions_of_constants_take_no_call() {
+    const SRC: &str = "double pow(double, double);\n\
+double k(void) {\n\
+    return __builtin_sqrt(4.0) + __builtin_fabs(-2.0) + __builtin_floor(2.5) + pow(3.0, 3.0);\n\
+}\n\
+double powers[4];\n\
+void fill(void) { for (int i = 0; i < 4; i++) powers[i] = pow(i + 1, 2.5); }\n\
+double kept(void) {\n\
+#pragma STDC FENV_ACCESS ON\n\
+    return __builtin_sqrt(2.0) + pow(3.0, 0.5);\n\
+}\n";
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let dump = |name| ssa_dump_for(SRC, name, target, true);
+        for name in ["k", "fill"] {
+            let dump = dump(name);
+            let computes = dump.contains("Call") || dump.contains("Intrinsic");
+            assert!(!computes, "{target:?}\n{dump}");
+        }
+        let kept = dump("kept");
+        let computes = kept.contains("Call") && kept.contains("Intrinsic");
+        assert!(computes, "{target:?}\n{kept}");
+    }
+}
+
 /// An unsigned 64-bit value known to be below 2^63 converts to floating point
 /// with the signed instruction, as x86-64 has no other; any other value takes
 /// the sequence that halves it first.

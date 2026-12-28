@@ -44,6 +44,7 @@ use crate::badc_codegen::ir::{
     BinOp, FpCastKind, FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind, ValueId, VecBits,
     fp_to_int_sat, is_comparison_op,
 };
+use crate::badc_codegen::op::Intrinsic;
 use crate::badc_codegen::ssa::operands::{follow_redirects, for_each_operand, operand_reads};
 use crate::badc_codegen::ssa::reg_alloc::produces_fp_result;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -146,8 +147,8 @@ fn compared_truncations(func: &mut FunctionSsa) {
             && f32(func, x) == f32(func, i as ValueId)
         {
             let kind = match f32(func, x) {
-                true => crate::badc_codegen::op::Intrinsic::Truncf,
-                false => crate::badc_codegen::op::Intrinsic::Trunc,
+                true => Intrinsic::Truncf,
+                false => Intrinsic::Trunc,
             };
             func.insts[i] = Inst::Intrinsic {
                 kind: kind as i64,
@@ -1790,6 +1791,29 @@ fn eval_fp_binop(op: BinOp, l: i64, r: i64, f32: bool) -> Option<i64> {
     }
 }
 
+/// The bits that an operation of [`Intrinsic::is_fp_unary`] gives for a
+/// constant, by the same rules. Each is exact or rounded once.
+fn eval_fp_unary(kind: i64, bits: i64) -> Option<i64> {
+    use crate::math::{ceil, ceilf, fabs, fabsf, floor, floorf, sqrt, sqrtf, trunc, truncf};
+    let wide = f64::from_bits(bits as u64);
+    let single = f32::from_bits(bits as u32);
+    let f64_bits = |x: f64| (!x.is_nan()).then(|| x.to_bits() as i64);
+    let f32_bits = |x: f32| (!x.is_nan()).then(|| i64::from(x.to_bits()));
+    match Intrinsic::from_i64(kind)? {
+        Intrinsic::Sqrt => f64_bits(sqrt(wide)),
+        Intrinsic::Fabs => f64_bits(fabs(wide)),
+        Intrinsic::Floor => f64_bits(floor(wide)),
+        Intrinsic::Ceil => f64_bits(ceil(wide)),
+        Intrinsic::Trunc => f64_bits(trunc(wide)),
+        Intrinsic::Sqrtf => f32_bits(sqrtf(single)),
+        Intrinsic::Fabsf => f32_bits(fabsf(single)),
+        Intrinsic::Floorf => f32_bits(floorf(single)),
+        Intrinsic::Ceilf => f32_bits(ceilf(single)),
+        Intrinsic::Truncf => f32_bits(truncf(single)),
+        _ => None,
+    }
+}
+
 fn fold_round(func: &mut FunctionSsa) -> bool {
     let uses = operand_reads(func);
     // A shared immediate operand only moves into the instruction when
@@ -1828,6 +1852,16 @@ fn fold_round(func: &mut FunctionSsa) -> bool {
             && f32(lhs as usize) == f32(idx)
             && f32(rhs as usize) == f32(idx)
             && let Some(folded) = eval_fp_binop(op, l, r, f32(idx))
+        {
+            func.insts[idx] = Inst::Imm(folded);
+            changed = true;
+            continue;
+        }
+        if let Inst::Intrinsic { kind, args } = &func.insts[idx]
+            && !func.fenv_access
+            && let &[arg] = &args[..]
+            && let Some(&Inst::Imm(k)) = func.insts.get(arg as usize)
+            && let Some(folded) = eval_fp_unary(*kind, k)
         {
             func.insts[idx] = Inst::Imm(folded);
             changed = true;

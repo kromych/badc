@@ -1,17 +1,19 @@
 //! Finite intermediates for the wide math functions. The exponent stays
 //! separate so tiny inputs and large products retain their significands.
 
-use super::{BigInt, F128, FpEnv, LongDoubleKind, parts, strtox};
+use super::parts;
+use crate::badc_codegen::bigint::BigInt;
+use crate::badc_codegen::softfloat::F128;
 
 const BITS: i32 = 288;
 
 #[derive(Clone)]
-pub(super) struct Real {
+pub struct Real {
     n: BigInt,
     e: i32,
 }
 
-pub(super) fn int(value: i128) -> Real {
+pub fn int(value: i128) -> Real {
     Real {
         n: BigInt::from_i128(value),
         e: 0,
@@ -19,7 +21,7 @@ pub(super) fn int(value: i128) -> Real {
 }
 
 // Constants are the low-to-high limbs of floor(value * 2^300).
-pub(super) fn pi() -> Real {
+pub fn pi() -> Real {
     Real::new(
         BigInt::from_limbs(&[
             0xe6c89452821e638d,
@@ -32,7 +34,7 @@ pub(super) fn pi() -> Real {
     )
 }
 
-pub(super) fn ln2() -> Real {
+pub fn ln2() -> Real {
     Real::new(
         BigInt::from_limbs(&[
             0xafa2be7b876206de,
@@ -45,7 +47,7 @@ pub(super) fn ln2() -> Real {
     )
 }
 
-pub(super) fn ln10() -> Real {
+pub fn ln10() -> Real {
     Real::new(
         BigInt::from_limbs(&[
             0x0b5ca58bc0b5ec6a,
@@ -71,7 +73,7 @@ impl Real {
         }
     }
 
-    pub(super) fn from_float(x: F128) -> Self {
+    pub fn from_float(x: F128) -> Self {
         let (n, e) = parts(x);
         let n = BigInt::from_u128(n);
         Self {
@@ -80,26 +82,47 @@ impl Real {
         }
     }
 
-    pub(super) fn round(&self, kind: LongDoubleKind, fp: &mut FpEnv) -> F128 {
+    /// The sign, the 128 highest bits of the magnitude as an integer, its
+    /// exponent, and whether a bit below them is set; `None` for zero.
+    pub fn leading(&self) -> Option<(bool, u128, i32, bool)> {
         let mag = self.n.abs();
-        if mag.bit_len() == 0 {
-            return F128::ZERO;
-        }
         let excess = mag.bit_len().saturating_sub(128);
         let high = mag.shr(excess);
         let sticky = excess > 0 && high.shl(excess) != mag;
-        let fmt = strtox::long_double_format(kind);
-        let r = fp.round_to(
-            self.negative(),
-            high.low_u128(),
-            self.e + excess as i32,
-            sticky,
-            fmt,
-        );
-        F128::from_image(fmt.encode(self.negative(), r), kind.format())
+        (mag.bit_len() != 0).then(|| {
+            let e = self.e + excess as i32;
+            (self.negative(), high.low_u128(), e, sticky)
+        })
     }
 
-    pub(super) fn exponent(&self) -> i32 {
+    /// Rounded once to the nearest `double`, or `float`. `None` if that is
+    /// subnormal or infinite, and where two of them are equally near as far as
+    /// the precision tells.
+    pub fn to_nearest(&self, is_f32: bool) -> Option<f64> {
+        let (precision, exponents) = match is_f32 {
+            true => (24, -126..=127),
+            false => (53, -1022..=1023),
+        };
+        let Some((negative, high, e, _)) = self.leading() else {
+            return Some(0.0);
+        };
+        let (unused, excess) = (high.leading_zeros(), 128 - precision);
+        let high = high << unused;
+        let half = 1u128 << (excess - 1);
+        let below = high & ((1 << excess) - 1);
+        if below.abs_diff(half) <= 1 {
+            return None;
+        }
+        let kept = (high >> excess) as u64 + u64::from(below > half);
+        let e = e + excess - unused as i32;
+        let top = e + 63 - kept.leading_zeros() as i32;
+        exponents.contains(&top).then(|| {
+            let magnitude = crate::math::scalbn(kept as f64, e);
+            if negative { -magnitude } else { magnitude }
+        })
+    }
+
+    pub fn exponent(&self) -> i32 {
         if self.n.bit_len() == 0 {
             i32::MIN / 2
         } else {
@@ -107,30 +130,30 @@ impl Real {
         }
     }
 
-    pub(super) fn is_zero(&self) -> bool {
+    pub fn is_zero(&self) -> bool {
         self.n.bit_len() == 0
     }
-    pub(super) fn negative(&self) -> bool {
+    pub fn negative(&self) -> bool {
         self.n.is_neg()
     }
-    pub(super) fn neg(&self) -> Self {
+    pub fn neg(&self) -> Self {
         Self {
             n: self.n.neg(),
             e: self.e,
         }
     }
-    pub(super) fn abs(&self) -> Self {
+    pub fn abs(&self) -> Self {
         Self {
             n: self.n.abs(),
             e: self.e,
         }
     }
-    pub(super) fn shift(mut self, bits: i32) -> Self {
+    pub fn shift(mut self, bits: i32) -> Self {
         self.e += bits;
         self
     }
 
-    pub(super) fn add_exact(&self, other: &Self) -> Self {
+    pub fn add_exact(&self, other: &Self) -> Self {
         if self.n.bit_len() == 0 {
             return other.clone();
         }
@@ -143,22 +166,22 @@ impl Real {
         Self { n: a.add(&b), e }
     }
 
-    pub(super) fn add(&self, other: &Self) -> Self {
+    pub fn add(&self, other: &Self) -> Self {
         let r = self.add_exact(other);
         Self::new(r.n, r.e)
     }
 
-    pub(super) fn sub(&self, other: &Self) -> Self {
+    pub fn sub(&self, other: &Self) -> Self {
         self.add(&other.neg())
     }
-    pub(super) fn mul(&self, other: &Self) -> Self {
+    pub fn mul(&self, other: &Self) -> Self {
         Self::new(self.n.mul(&other.n), self.e + other.e)
     }
-    pub(super) fn square(&self) -> Self {
+    pub fn square(&self) -> Self {
         self.mul(self)
     }
 
-    pub(super) fn div(&self, other: &Self) -> Self {
+    pub fn div(&self, other: &Self) -> Self {
         let shift = BITS as u64 + other.n.bit_len() - self.n.bit_len();
         let q = self
             .n
@@ -169,7 +192,7 @@ impl Real {
         Self::new(q, self.e - other.e - shift as i32)
     }
 
-    pub(super) fn sqrt(&self) -> Self {
+    pub fn sqrt(&self) -> Self {
         if self.n.bit_len() == 0 {
             return int(0);
         }
@@ -180,7 +203,7 @@ impl Real {
         y
     }
 
-    pub(super) fn cbrt(&self) -> Self {
+    pub fn cbrt(&self) -> Self {
         let mut y = int(1).shift(self.exponent().div_euclid(3) + 1);
         for _ in 0..11 {
             y = y.add(&y).add(&self.div(&y.square())).div(&int(3));
@@ -189,7 +212,7 @@ impl Real {
     }
 
     // x + x^3/3 + x^5/5 + ... for atanh, alternating signs for atan.
-    pub(super) fn odd_series(&self, alternating: bool) -> Self {
+    pub fn odd_series(&self, alternating: bool) -> Self {
         let mut x2 = self.square();
         if alternating {
             x2 = x2.neg();
@@ -209,7 +232,7 @@ impl Real {
         sum
     }
 
-    pub(super) fn ln(&self) -> Self {
+    pub fn ln(&self) -> Self {
         let mut k = self.exponent();
         let mut m = self.clone().shift(-k);
         if m.sub(&int(1)).exponent() >= -1 {
@@ -220,7 +243,7 @@ impl Real {
         z.odd_series(false).shift(1).add(&int(k.into()).mul(&ln2()))
     }
 
-    pub(super) fn log1p(&self) -> Self {
+    pub fn log1p(&self) -> Self {
         if self.exponent() < -1 {
             self.div(&int(2).add(self)).odd_series(false).shift(1)
         } else {
@@ -244,7 +267,7 @@ impl Real {
         sum
     }
 
-    pub(super) fn exp(&self) -> Self {
+    pub fn exp(&self) -> Self {
         if self.exponent() >= 14 {
             return int(1).shift(if self.negative() { -20000 } else { 20000 });
         }
@@ -253,7 +276,7 @@ impl Real {
         int(1).add(&r.exp_series()).shift(k)
     }
 
-    pub(super) fn expm1(&self) -> Self {
+    pub fn expm1(&self) -> Self {
         if self.exponent() < -1 {
             self.exp_series()
         } else {
@@ -270,7 +293,7 @@ impl Real {
     }
 
     // Reduce modulo pi/2 before rounding the remainder to the working precision.
-    pub(super) fn quadrant(&self) -> (u32, Self) {
+    pub fn quadrant(&self) -> (u32, Self) {
         if self.exponent() < -1 {
             return (0, self.clone());
         }
@@ -291,7 +314,7 @@ impl Real {
         )
     }
 
-    pub(super) fn sin_cos(&self) -> (Self, Self) {
+    pub fn sin_cos(&self) -> (Self, Self) {
         let x2 = self.square().neg();
         let mut term = int(1);
         let (mut sin, mut cos) = (self.clone(), int(1));

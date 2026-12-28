@@ -786,3 +786,105 @@ fn nan_results_are_the_same_on_every_host() {
         assert_eq!(r.to_bits(), f32::NAN.to_bits());
     }
 }
+
+/// The bits of the `double` and of the `float` value are those of gcc for
+/// constant arguments, which it rounds once.
+#[test]
+fn a_constant_value_is_the_nearest_one() {
+    for (base, x, y, double, float) in [
+        (
+            "pow",
+            3.141592653589793,
+            2.5,
+            0x40317e50a9dc6553,
+            Some(0x418bf286),
+        ),
+        ("pow", -1.5, 7.0, 0xc031160000000000, Some(0xc188b000)),
+        ("pow", 10.0, -22.0, 0x3b5e392010175ee6, Some(0x1af1c901)),
+        ("sin", 1e22, 0.0, 0xbfeb453ab76bf397, Some(0xbf3becc4)),
+        (
+            "cos",
+            0.7853981633974483,
+            0.0,
+            0x3fe6a09e667f3bcd,
+            Some(0x3f3504f3),
+        ),
+        (
+            "tan",
+            1.5707963267948966,
+            0.0,
+            0x434d02967c31cdb5,
+            Some(0xcbae8a4a),
+        ),
+        ("asin", -0.5, 0.0, 0xbfe0c152382d7366, Some(0xbf060a92)),
+        ("acos", 1.0, 0.0, 0x0000000000000000, Some(0x00000000)),
+        ("atan", 1e-300, 0.0, 0x01a56e1fc2f8f359, None),
+        ("atan2", -3.0, -4.0, 0xc003fc176b7a8560, Some(0xc01fe0bb)),
+        ("atan2", 2.0, 0.0, 0x3ff921fb54442d18, Some(0x3fc90fdb)),
+        ("sinh", 1e-9, 0.0, 0x3e112e0be826d695, Some(0x3089705f)),
+        ("cosh", 20.0, 0.0, 0x41aceb088b68e804, Some(0x4d675844)),
+        ("tanh", -0.3, 0.0, 0xbfd2a4dda7d914fa, Some(0xbe9526ee)),
+        ("asinh", 1e10, 0.0, 0x4037b810429a7c2a, Some(0x41bdc082)),
+        (
+            "acosh",
+            1.0000000001,
+            0.0,
+            0x3eeda880667f3b17,
+            Some(0x00000000),
+        ),
+        ("atanh", 0.999, 0.0, 0x400e66cfde9c7c2d, Some(0x4073369a)),
+        ("exp", -700.0, 0.0, 0x00d14f2b0fb9307f, None),
+        ("exp2", 0.1, 0.0, 0x3ff125fbee250664, Some(0x3f892fdf)),
+        ("expm1", -1e-12, 0.0, 0xbd719799812de065, Some(0xab8cbccc)),
+        ("log", 0.1, 0.0, 0xc0026bb1bbb55515, Some(0xc0135d8e)),
+        ("log2", 3.0, 0.0, 0x3ff95c01a39fbd68, Some(0x3fcae00d)),
+        ("log10", 2.0, 0.0, 0x3fd34413509f79ff, Some(0x3e9a209b)),
+        ("log1p", 1e-17, 0.0, 0x3c670ef54646d497, Some(0x233877aa)),
+        ("cbrt", -2.0, 0.0, 0xbff428a2f98d728b, Some(0xbfa14518)),
+        ("erf", 0.1, 0.0, 0x3fbcca5ea24fb334, Some(0x3de652f5)),
+        ("erfc", 5.5, 0.0, 0x3d009182b326b229, Some(0x28048c16)),
+        ("tgamma", 0.5, 0.0, 0x3ffc5bf891b4ef6b, Some(0x3fe2dfc5)),
+        ("tgamma", -1.5, 0.0, 0x4002e7fb0bcdf4f2, Some(0x40173fd8)),
+    ] {
+        let value = wide::constant(base, x, y, false).map(f64::to_bits);
+        assert_eq!(value, Some(double), "{base}({x}, {y})");
+        let (x, y) = (f64::from(x as f32), f64::from(y as f32));
+        let value = wide::constant(base, x, y, true).map(|v| (v as f32).to_bits());
+        assert_eq!(value, float, "{base}f({x}, {y})");
+    }
+}
+
+/// Outside of the domain, at a pole, and where the result is infinite, zero
+/// for one that is not, or subnormal, a call does more than give a value. The
+/// others here are a zero with a sign and a tie.
+#[test]
+fn some_values_are_left_to_the_library() {
+    for (base, x, y) in [
+        ("log", -1.0, 0.0),
+        ("log", 0.0, 0.0),
+        ("log1p", -1.0, 0.0),
+        ("acos", 1.5, 0.0),
+        ("asin", -1.5, 0.0),
+        ("acosh", 0.5, 0.0),
+        ("atanh", 1.0, 0.0),
+        ("pow", -8.0, 0.5),
+        ("pow", 0.0, -1.0),
+        ("pow", 10.0, 400.0),
+        ("pow", 10.0, -400.0),
+        ("pow", 2.0, -1074.0),
+        ("exp", 1000.0, 0.0),
+        ("exp", -1000.0, 0.0),
+        ("cosh", 1000.0, 0.0),
+        ("tgamma", 0.0, 0.0),
+        ("tgamma", -2.0, 0.0),
+        ("tgamma", 200.0, 0.0),
+        ("sin", INF, 0.0),
+        ("cos", NAN, 0.0),
+        ("sin", -0.0, 0.0),
+        ("atan2", 0.0, -1.0),
+        ("pow", 3.0, 34.0),
+        ("lgamma", 3.0, 0.0),
+    ] {
+        assert_eq!(wide::constant(base, x, y, false), None, "{base}({x}, {y})");
+    }
+}

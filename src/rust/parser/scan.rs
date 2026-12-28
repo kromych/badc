@@ -76,14 +76,15 @@ impl Scan<'_> {
     fn stream(&mut self, stream: u32, tokens: &[Token], place: Place) -> (TextScope, bool) {
         let mut p = Parser::new(self.env, Cow::Borrowed(tokens), place);
         p.stream = stream;
-        let is_open = self.contents(&mut p);
+        let attrs = p.parse_inner_attrs();
+        let is_open = self.contents(&mut p, attrs);
         (p.place.text, is_open)
     }
 
-    /// Scans the contents of a module up to its end or to an error, which the parse reports.
-    /// Returns whether `#![macro_use]` marks the module.
-    fn contents(&mut self, p: &mut Parser<'_>) -> bool {
-        let Ok(attrs) = p.parse_inner_attrs() else {
+    /// Scans the items of a module with these inner attributes up to its end or to an error,
+    /// which the parse reports. Returns whether `#![macro_use]` marks the module.
+    fn contents(&mut self, p: &mut Parser<'_>, attrs: Result<Vec<Attr>, RustError>) -> bool {
+        let Ok(attrs) = attrs else {
             return false;
         };
         let is_enabled = self.env.cfg.attrs_enabled(&attrs).unwrap_or(false);
@@ -234,8 +235,8 @@ impl Scan<'_> {
             files.entry(module).or_default().push_back(file);
             after
         } else {
-            let place = p.enter_module(&name, path);
-            let is_open = self.contents(p);
+            let (place, attrs) = p.enter_module(&name, path);
+            let is_open = self.contents(p, attrs);
             (core::mem::replace(&mut p.place, place).text, is_open)
         };
         if !is_file {

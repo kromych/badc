@@ -2099,9 +2099,14 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// Moves to the contents of the inline module `name`; `path` is the value of its `#[path]`.
-    /// Returns the place of its declaration.
-    pub(super) fn enter_module(&mut self, name: &str, path: Option<&str>) -> Place {
+    /// Moves to the items of the inline module `name`; `path` is the value of the `#[path]`
+    /// before it, which can also be in it. Returns the place of its declaration and its inner
+    /// attributes.
+    pub(super) fn enter_module(
+        &mut self,
+        name: &str,
+        path: Option<&str>,
+    ) -> (Place, Result<Vec<Attr>, RustError>) {
         let module = self.env.names.borrow_mut().child(self.place.module, name);
         let mut inner = Place {
             module,
@@ -2109,7 +2114,13 @@ impl<'a> Parser<'a> {
             ..self.place.clone()
         };
         inner.text.enter_module();
-        core::mem::replace(&mut self.place, inner)
+        let outer = core::mem::replace(&mut self.place, inner);
+        let attrs = self.parse_inner_attrs();
+        let own = attrs.as_deref().ok().and_then(path_attr);
+        if path.is_none() && own.is_some() {
+            self.place.dirs = Rc::new(outer.dirs.inline(name, own));
+        }
+        (outer, attrs)
     }
 
     /// Parses a module, or nothing if its inner attributes disable it.
@@ -2135,8 +2146,8 @@ impl<'a> Parser<'a> {
         } else {
             open = self.cursor.mark();
             self.expect(&TokenKind::LBrace)?;
-            let outer = self.enter_module(&name, path);
-            let (attrs, mut items) = (self.parse_inner_attrs()?, Vec::new());
+            let (outer, attrs) = self.enter_module(&name, path);
+            let (attrs, mut items) = (attrs?, Vec::new());
             if !self.is_enabled(&attrs)? {
                 self.place = outer;
                 self.cursor.reset(open);

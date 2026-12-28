@@ -191,6 +191,27 @@ fn files_of_modules() {
     check(&files, &expected);
 }
 
+/// The Reference: modules accept inner attributes, and `path` is one that has a meaning there.
+#[test]
+fn a_path_inside_of_a_module() {
+    let main = "
+        mod a { #![path = \"x\"] mod b; #[path = \"c.rs\"] mod d; mod e { mod f; } }
+        #[path = \"y\"] mod g { #![path = \"unused\"] mod h; }
+        mod i { #![cfg_attr(all(), path = \"z\")] mod j; }";
+    let text = "const C: &str = file!();";
+    let paths = ["x/b.rs", "x/c.rs", "x/e/f.rs", "y/h.rs", "z/j.rs"];
+    let mut files = Vec::from(paths.map(|path| (path, text)));
+    files.push(("main.rs", main));
+    let expected = [
+        "a::b::C = \"x/b.rs\"",
+        "a::d::C = \"x/c.rs\"",
+        "a::e::f::C = \"x/e/f.rs\"",
+        "g::h::C = \"y/h.rs\"",
+        "i::j::C = \"z/j.rs\"",
+    ];
+    check(&files, &expected);
+}
+
 #[test]
 fn modules_without_one_readable_file() {
     let missing =

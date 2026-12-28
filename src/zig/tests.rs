@@ -15353,6 +15353,63 @@ pub fn main() u8 {
     );
 }
 
+/// A call of a function that returns `type` gives each argument its
+/// parameter's type, one that depends on an earlier argument included.
+#[test]
+fn an_argument_of_a_function_returning_a_type_takes_its_parameters_type() {
+    let src = r#"
+fn Options(comptime T: type) type {
+    return struct { item: type, len: T = 3 };
+}
+fn List(comptime T: type, comptime o: Options(T)) type {
+    return struct {
+        pub const Item = o.item;
+        pub const len = o.len;
+    };
+}
+const E = enum(u8) { a = 1, b = 9 };
+fn Tag(comptime T: type, comptime e: T) type {
+    return struct { pub const n: u8 = @intFromEnum(e); };
+}
+fn six() usize { return 6; }
+fn Bytes(n: usize) type { return [n]u8; }
+pub fn main() u8 {
+    const A = List(u8, .{ .item = u64 });
+    const B = List(u16, .{ .item = u32, .len = 7 });
+    if (@TypeOf(B.len) != u16) return 1;
+    return @sizeOf(A.Item) + A.len + @sizeOf(B.Item) + B.len + Tag(E, .b).n + @sizeOf(Bytes(six())) + 5;
+}
+"#;
+    run_zig_both(src, 42);
+}
+
+/// Zig evaluates a call with a comptime-only return type at comptime, its
+/// arguments included.
+#[test]
+fn a_function_returning_a_type_needs_comptime_known_arguments() {
+    let errs = compile_errors(
+        r#"
+fn Bytes(n: usize) type { return [n]u8; }
+var len: usize = 4;
+pub fn main() u8 {
+    const T = Bytes(len);
+    return @sizeOf(T);
+}
+"#,
+    );
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert_eq!(errs[0].message, "unable to resolve comptime value");
+    let notes: Vec<&str> = errs[0].notes.iter().map(|n| n.message.as_str()).collect();
+    assert_eq!(
+        notes,
+        [
+            "call to function with comptime-only return type 'type' is evaluated at comptime",
+            "return type declared here",
+            "types are not available at runtime"
+        ]
+    );
+}
+
 /// `catch` and `orelse` on a comptime-known operand analyze only the branch
 /// it takes: the payload, or the handler with its own type, whose prongs
 /// the other branch would not reach go unanalyzed.

@@ -511,6 +511,32 @@ impl Sema {
         Err(())
     }
 
+    /// The return type `key` declares when it names no parameter, `None` when
+    /// the arguments decide it. One that fails fails the function.
+    pub(crate) fn declared_return_type(
+        &mut self,
+        key: &FnTemplateKey,
+        proto: &FnProto,
+    ) -> Result<Option<TypeId>, ()> {
+        if let Some(t) = self.signature_type(key, None) {
+            return Ok(Some(t));
+        }
+        let names: Vec<&str> = (proto.params.iter())
+            .filter_map(|p| p.name.as_deref())
+            .collect();
+        if (self.files[key.file.0 as usize].ast).mentions(proto.ret_ty, &names) {
+            return Ok(None);
+        }
+        let env = EvalEnv::new();
+        match self.eval_return_type(key.file, key.container, &env, proto.ret_ty, None) {
+            Some(t) => Ok(Some(t)),
+            None => {
+                self.failed_fns.insert(key.clone());
+                Err(())
+            }
+        }
+    }
+
     /// Whether `key`'s function failed for every argument; its use then
     /// fails the analysis unit without a report.
     pub(crate) fn fn_failed(&mut self, key: &FnTemplateKey) -> bool {

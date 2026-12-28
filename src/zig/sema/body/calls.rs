@@ -181,25 +181,6 @@ impl<'a> FnAnalyzer<'a> {
         let proto = &fdecl.proto;
 
         let inline = self.sema.is_inline_fn(key);
-        let returns_type = self.sema.is_bare_ident(key.file, proto.ret_ty, "type");
-        // Methods must include their receiver, which is not in arg_exprs.
-        if returns_type && receiver.is_none() && !inline && pos.inline != Some(true) {
-            let mut ct_args = Vec::new();
-            for &ae in arg_exprs {
-                let env = self.current_comptime_env();
-                if let Some(cv) = self
-                    .sema
-                    .eval_comptime_expr(self.file, self.cid, &env, ae, None)
-                {
-                    ct_args.push(cv);
-                }
-            }
-            if let Some(res) = self.sema.call_comptime_fn(key, &ct_args, self.site(span)) {
-                return self.comptime_to_hir(res, target_ty, span);
-            }
-            return self.void_expr(span);
-        }
-
         if self.sema.fn_failed(key) {
             return self.void_expr(span);
         }
@@ -209,6 +190,12 @@ impl<'a> FnAnalyzer<'a> {
             return self.void_expr(span);
         }
         let inline = inline || pos.inline == Some(true);
+        // As in Zig's `analyzeCall`, a declared comptime-only return type
+        // makes the call, arguments included, comptime.
+        let Ok(declared_ret) = self.sema.declared_return_type(key, proto) else {
+            return self.void_expr(span);
+        };
+        let comptime_ret = declared_ret.filter(|&t| !inline && self.sema.comptime_only(t));
         // Evaluate parameter specs & runtime argument HIR expressions.
         let mut arg_specs: Vec<(TypeId, Option<TypedComptime>)> = Vec::new();
         let mut runtime_args: Vec<HirExpr> = Vec::new();
@@ -257,7 +244,7 @@ impl<'a> FnAnalyzer<'a> {
 
             // An inlined body can consume a pointer to comptime storage
             // even when its parameter has an ordinary pointer type.
-            if p_is_comptime || inline && self.comptime_reference(ae) {
+            if p_is_comptime || comptime_ret.is_some() || inline && self.comptime_reference(ae) {
                 let env = self.current_comptime_env();
                 let diags = self.sema.reports;
                 let cv = (self.sema)
@@ -266,10 +253,15 @@ impl<'a> FnAnalyzer<'a> {
                 let Some(cv) = cv else {
                     if self.sema.reports == diags {
                         let at = self.sema.files[self.file.0 as usize].ast.expr(ae).span;
-                        let note = "argument to comptime parameter must be comptime-known";
-                        let notes = vec![(at, String::from(note))];
+                        let notes = match comptime_ret.filter(|_| !p_is_comptime) {
+                            Some(ret) => self.comptime_call_notes(key, proto, ret, span),
+                            None => {
+                                let note = "argument to comptime parameter must be comptime-known";
+                                vec![(self.file, at, String::from(note))]
+                            }
+                        };
                         let msg = "unable to resolve comptime value";
-                        self.sema.err_with_notes(self.file, at, msg, notes);
+                        self.sema.err_with_notes_in(self.file, at, msg, notes);
                     }
                     return self.void_expr(span);
                 };
@@ -358,6 +350,37 @@ impl<'a> FnAnalyzer<'a> {
             ty: ret_ty,
             span,
         }
+    }
+
+    /// Zig's notes for a call at `span` that its comptime-only return type
+    /// `ret` makes comptime.
+    fn comptime_call_notes(
+        &self,
+        key: &FnTemplateKey,
+        proto: &FnProto,
+        ret: TypeId,
+        span: Span,
+    ) -> Vec<(FileId, Span, String)> {
+        let name = self.sema.types.type_name(ret);
+        let ret_at = self.sema.files[key.file.0 as usize]
+            .ast
+            .expr(proto.ret_ty)
+            .span;
+        let mut notes = vec![
+            (
+                self.file,
+                span,
+                format!(
+                    "call to function with comptime-only return type '{name}' is evaluated at comptime"
+                ),
+            ),
+            (key.file, ret_at, String::from("return type declared here")),
+        ];
+        if ret == TypeId::TYPE {
+            let why = String::from("types are not available at runtime");
+            notes.push((self.file, span, why));
+        }
+        notes
     }
 
     /// A call of an inline function, analyzed as Zig's `analyzeCall` does

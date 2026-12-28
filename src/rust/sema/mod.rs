@@ -41,6 +41,7 @@ use super::diag::{Phase, RustError};
 use super::hir::*;
 use super::limit::RecursionLimit;
 use super::links::NativeLink;
+use super::lints::AllowedLints;
 use super::span::{Edition, Origin, SourceMap, Span};
 use super::types::*;
 use super::{CfgContext, CrateGraph, MacroImports, MacroNames, ParseEnv};
@@ -122,8 +123,7 @@ pub(crate) struct CrateInfo {
     pub is_no_main: bool,
     pub edition: Edition,
     pub limit: RecursionLimit,
-    /// Whether its constants can take as long as they need.
-    pub allows_long_constants: bool,
+    pub allowed_lints: AllowedLints,
 }
 
 impl CrateInfo {
@@ -607,7 +607,7 @@ impl Sema {
                 is_no_main: has_attr(&krate.attrs, "no_main"),
                 edition: krate.edition,
                 limit: krate.limit,
-                allows_long_constants: krate.allows_long_constants,
+                allowed_lints: krate.allowed_lints,
             };
             if !krate.is_for_host && !info.is_no_std {
                 self.has_std = true;
@@ -628,7 +628,7 @@ impl Sema {
                 is_no_main: true,
                 edition: Edition::default(),
                 limit: RecursionLimit::default(),
-                allows_long_constants: false,
+                allowed_lints: AllowedLints::default(),
             };
             self.crates.insert(root, Rc::new(info));
         }

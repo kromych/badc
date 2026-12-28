@@ -10,6 +10,7 @@ use crate::rust::ast::*;
 use crate::rust::builtin_attrs::{self, Form, TOOLS};
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hygiene::{Context, CrateId};
+use crate::rust::lints::{AllowedLints, Lint};
 use crate::rust::macro_names::{MacroKind, MacroRef};
 use crate::rust::names;
 use crate::rust::span::{Edition, Origin};
@@ -96,9 +97,9 @@ impl Parser<'_> {
         let attr = self.parse_attr_body()?;
         let span = start.merge(self.expect(&TokenKind::RBracket)?);
         if matches!(attr.path.last(), Some(l) if ["allow", "expect", "warn"].contains(&&**l)) {
-            let mut lints = attr.args.words();
-            let allows = &self.env.allows_long_constants;
-            allows.set(allows.get() || lints.any(|lint| lint == "long_running_const_eval"));
+            let lints = attr.args.words().filter_map(|name| Lint::named(&name));
+            let allowed = &self.env.allowed_lints;
+            allowed.set(lints.fold(allowed.get(), AllowedLints::with));
         }
         Ok(Attr { span, ..attr })
     }

@@ -387,7 +387,7 @@ impl Lowerer<'_> {
         // A string literal is a pattern for the pointer to the string.
         let inner = match &p.kind {
             PatKind::Lit(l) if n == 1 && matches!(**l, LitPat::Str(_)) => {
-                pat(literal(l, pointer), pointer, span)
+                pat(literal(l, pointer, &self.sema.types), pointer, span)
             }
             _ => {
                 let inner = Box::new(self.pat_through(p, n - 1, target, mode)?);
@@ -431,7 +431,7 @@ impl Lowerer<'_> {
                 }
                 None => return self.item_pat(key, Vec::new(), ty, span),
             },
-            PatKind::Lit(l) => literal(l, ty),
+            PatKind::Lit(l) => literal(l, ty, &self.sema.types),
             PatKind::Range { lo, hi, inclusive } => {
                 self.range_pat(lo.as_deref(), hi.as_deref(), *inclusive, ty, span)?
             }
@@ -598,11 +598,16 @@ fn either(mut alts: Vec<HirPat>, ty: TypeId, span: Span) -> HirPat {
     }
 }
 
-fn literal(l: &LitPat, ty: TypeId) -> HirPatKind {
+fn literal(l: &LitPat, ty: TypeId, types: &TypeTable) -> HirPatKind {
     match l {
         LitPat::Int { neg, value, .. } => {
             let v = *value as i128;
-            HirPatKind::IntLit(if *neg { v.wrapping_neg() } else { v })
+            let v = if *neg { v.wrapping_neg() } else { v };
+            // What does not fit is cut off (Reference, `expr.literal.int.cast`).
+            HirPatKind::IntLit(match types.get(ty) {
+                TypeKind::Int(kind) => kind.fixed(types.word()).wrap(v),
+                _ => v,
+            })
         }
         LitPat::Float { neg, lit } => {
             let v = lit.rounded(ty == TY_F32);

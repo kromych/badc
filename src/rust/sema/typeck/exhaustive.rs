@@ -568,7 +568,12 @@ impl Check<'_, '_> {
             PatKind::Lit(l) => match &**l {
                 LitPat::Int { neg, value, .. } => {
                     let v = *value as i128;
-                    Decon::value(if *neg { v.wrapping_neg() } else { v })
+                    let v = if *neg { v.wrapping_neg() } else { v };
+                    let ty = self.out.pats.get(&pat_key(p)).copied();
+                    Decon::value(match ty.map(|ty| self.cx.kind(ty)) {
+                        Some(TyKind::Int(kind)) => kind.fixed(self.cx.sema.types.word()).wrap(v),
+                        _ => v,
+                    })
                 }
                 LitPat::Bool(b) => Decon::value(i128::from(*b)),
                 LitPat::Char(c) => Decon::value(i128::from(u32::from(*c))),

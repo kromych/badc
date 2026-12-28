@@ -23,6 +23,7 @@ pub(crate) mod infer;
 pub(crate) mod instance;
 mod known;
 mod lifetimes;
+mod lints;
 pub(crate) mod lower;
 mod method;
 mod moves;

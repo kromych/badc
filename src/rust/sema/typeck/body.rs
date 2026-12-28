@@ -14,6 +14,7 @@ use super::super::{Sema, TraitId};
 use super::coerce::Join;
 use super::defs::*;
 use super::infer::Hidden;
+use super::lints::Doubts;
 use super::lower::Lower;
 use super::pat::PatternOf;
 use super::repr::OTHER_SIZE;
@@ -353,6 +354,7 @@ pub(crate) struct Checker<'a> {
     /// The arguments of `transmute` where the body names it.
     pub(super) transmutes: Vec<(Args, Span)>,
     /// The types of the literals behind a `-`.
+    pub(super) doubts: Doubts,
     pub(super) negated: Vec<(Ty, Span)>,
     /// The array expressions that repeat a value which is no constant.
     pub(super) repeats: Vec<Repeat>,
@@ -425,6 +427,7 @@ impl Sema {
             registers: Vec::new(),
             variable_args: Vec::new(),
             out: BodyTypes::default(),
+            doubts: Doubts::default(),
         };
         c.run(decl)
     }
@@ -818,6 +821,7 @@ impl Checker<'_> {
                 self.cx.sema.surveyed.extend(found);
             }
         }
+        errors.extend(self.check_doubts(&out.locals));
         self.cx.pending = core::mem::take(&mut self.cx.waiting);
         // What a closure does with its captures tells more than the trait that it does not have.
         if !has_moves {

@@ -12,6 +12,7 @@ use super::call_kind::CallKind;
 use super::expansions::ExpansionId;
 use super::limit::RecursionLimit;
 use super::links::NativeLink;
+use super::lints::AllowedLints;
 use super::names;
 use super::span::{Edition, Span};
 use super::target_features::TargetFeatures;
@@ -324,8 +325,7 @@ pub struct Crate {
     pub name: String,
     pub edition: Edition,
     pub limit: RecursionLimit,
-    /// Whether it allows the lint `long_running_const_eval` somewhere.
-    pub allows_long_constants: bool,
+    pub allowed_lints: AllowedLints,
     pub attrs: Vec<Attr>,
     pub items: Vec<Item>,
     /// The names with which its paths begin, also those that macros make. Those of other crates

@@ -278,6 +278,10 @@ impl Checker<'_> {
                     return self.err(alloc::format!("{of}s cannot shadow {found}s"));
                 }
                 self.binding((name, *by_ref, *is_mut), ty, mode, key, out)?;
+                if let (false, false, None) = (is_mut, by_ref, subpat) {
+                    let id = self.out.bindings[&key];
+                    self.doubts.binding(id, ty, pat.span);
+                }
                 match subpat {
                     Some(p) => self.pat(p, ty, mode, out),
                     None => Ok(()),
@@ -288,6 +292,7 @@ impl Checker<'_> {
                 let (ty, _) = self.peel(key, ty, mode, None)?;
                 for e in [lo, hi].into_iter().flatten() {
                     let t = self.expr(e, Expect::Has(ty))?;
+                    self.doubts.end_of_range(e);
                     self.span = e.span;
                     if !self.has_ranges(t) {
                         let msg = "only `char` and numeric types are allowed in range patterns";
@@ -622,6 +627,12 @@ impl Checker<'_> {
             LitPat::Char(_) => self.sema.tys.char,
             LitPat::Byte(_) => u8_ty,
         };
+        let span = self.span;
+        match lit {
+            LitPat::Int { neg, value, .. } => self.doubts.int(*value, *neg, own, span),
+            LitPat::Float { lit, .. } => self.doubts.float(lit, own, span),
+            _ => {}
+        }
         let (ty, _) = self.peel(key, ty, mode, None)?;
         self.equate(ty, own)
     }

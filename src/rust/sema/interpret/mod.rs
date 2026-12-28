@@ -18,10 +18,11 @@ use crate::hash::HashMap;
 use super::typeck::defs::Res;
 use super::typeck::instance::FnSource;
 use super::value::ConstVal;
-use super::{FnId, GlobalId, Sema};
+use super::{CrateInfo, FnId, GlobalId, Sema};
 use crate::rust::ast::{BinOpKind, UnaryOp};
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hir::*;
+use crate::rust::lints::Lint;
 use crate::rust::span::{Origin, Span};
 use crate::rust::types::*;
 pub(crate) use memory::Objects;
@@ -194,7 +195,8 @@ impl Sema {
         finish: impl FnOnce(&mut Machine<'_>, &Image) -> Eval<T>,
     ) -> Res<T> {
         let span = e.span;
-        let rounds = match self.crates.values().any(|k| k.allows_long_constants) {
+        let allows_all = |k: &Rc<CrateInfo>| k.allowed_lints.has(Lint::LongRunningConstEval);
+        let rounds = match self.crates.values().any(allows_all) {
             true => u64::MAX,
             false => MAX_ROUNDS,
         };

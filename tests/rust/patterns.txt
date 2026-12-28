@@ -762,3 +762,119 @@ fn main() {}
 25:12 constant of non-structural type `Thing<Incomparable>` in a pattern
 31:12 constant of non-structural type `Thing<Incomparable>` in a pattern
 34:12 constant of non-structural type `Own` in a pattern
+== literals that do not fit into their types
+fn patterns(x: u8, y: i8) -> u8 {
+    let first = match x {
+        256 => 1,
+        _ => 3,
+    };
+    match y {
+        -129 => 1,
+        128 => 2,
+        -128 => 4,
+        _ => first,
+    }
+}
+fn numbers() -> (u8, i8, i8, i8, f32, i64, u64) {
+    (
+        256,
+        128,
+        -128,
+        -129,
+        1e40,
+        0x8000_0000_0000_0000,
+        0xFFFF_FFFF_FFFF_FFFF,
+    )
+}
+fn floats() -> f64 {
+    let a = 1e400;
+    let b = 3.5e38_f32;
+    a + b as f64 + 0xFFi8 as f64 + -0x80i8 as f64
+}
+fn main() {}
+-- errors
+3:9 literal out of range for `u8`
+7:9 literal out of range for `i8`
+8:9 literal out of range for `i8`
+15:9 literal out of range for `u8`
+16:9 literal out of range for `i8`
+18:9 literal out of range for `i8`
+19:9 literal out of range for `f32`
+20:9 literal out of range for `i64`
+25:13 literal out of range for `f64`
+26:13 literal out of range for `f32`
+27:20 literal out of range for `i8`
+== range patterns with literals that do not fit
+#![allow(overflowing_literals)]
+fn unsigned(x: u8) -> u8 {
+    match x {
+        251..257 => 1,
+        _ => 3,
+    }
+}
+fn signed(x: i8) -> u8 {
+    match x {
+        -129..=5 => 1,
+        _ => 2,
+    }
+}
+fn whole(x: i8) -> u8 {
+    match x {
+        -128..=127 => 1,
+    }
+}
+fn main() {}
+-- errors
+4:14 literal out of range for `u8`
+10:9 literal out of range for `i8`
+== bindings with the names of variants
+#![allow(unreachable_patterns, unused)]
+enum Tone {
+    Low,
+    High,
+    Other(u8),
+}
+fn by_value(t: Tone) -> u8 {
+    match t {
+        Low => 1,
+    }
+}
+fn by_reference(t: &Tone) -> u8 {
+    match t {
+        Tone::High => 1,
+        Low => 2,
+    }
+}
+fn other_shapes(t: Tone) -> u8 {
+    match t {
+        Other => 1,
+    }
+}
+fn main() {
+    let Low = Tone::Low;
+}
+-- errors
+9:9 pattern binding `Low` is named the same as one of the variants of the type `Tone`
+15:9 pattern binding `Low` is named the same as one of the variants of the type `Tone`
+24:9 pattern binding `Low` is named the same as one of the variants of the type `Tone`
+== allowed literals and names of bindings
+#![allow(overflowing_literals, bindings_with_variant_name, unused)]
+enum Tone {
+    Low,
+    High,
+}
+fn name(t: Tone) -> u8 {
+    match t {
+        Low => 7,
+    }
+}
+fn main() {
+    let (a, b, c): (u8, i8, f32) = (257, 0xFF, 1e40);
+    let d = match 0u8 {
+        256 => "cut off",
+        _ => "other",
+    };
+    println!("{a} {b} {c} {d} {}", name(Tone::High));
+}
+-- prints
+1 -1 inf cut off 7

@@ -103,16 +103,14 @@ impl Checker<'_> {
         let key = expr_key(e);
         match &e.kind {
             ExprKind::IntLit { value, suffix } => {
-                self.int_literal(value.get(), suffix.as_ref(), exp)
+                let ty = self.int_literal(value.get(), suffix.as_ref(), exp)?;
+                self.doubts.int(value.get(), false, ty, e.span);
+                Ok(ty)
             }
             ExprKind::FloatLit(f) => {
-                if let (None, Some(t)) = (&f.suffix, exp.any()) {
-                    let t = self.structural(t)?;
-                    if let TyKind::Float(_) = self.kind(t) {
-                        return Ok(t);
-                    }
-                }
-                Ok(self.float_ty(f.suffix.as_ref()))
+                let ty = self.float_literal(f, exp)?;
+                self.doubts.float(f, ty, e.span);
+                Ok(ty)
             }
             ExprKind::BoolLit(_) => Ok(self.sema.tys.bool),
             ExprKind::CharLit(_) => Ok(self.sema.tys.char),
@@ -423,6 +421,16 @@ impl Checker<'_> {
             true => ty,
             false => self.value_ty(ty),
         }
+    }
+
+    fn float_literal(&mut self, literal: &FloatLitExpr, exp: Expect) -> Res<Ty> {
+        if let (None, Some(t)) = (&literal.suffix, exp.any()) {
+            let t = self.structural(t)?;
+            if let TyKind::Float(_) = self.kind(t) {
+                return Ok(t);
+            }
+        }
+        Ok(self.float_ty(literal.suffix.as_ref()))
     }
 
     fn int_literal(

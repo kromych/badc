@@ -18,6 +18,7 @@ pub mod irgen;
 pub mod lexer;
 pub mod limit;
 pub mod links;
+pub mod lints;
 pub mod macro_names;
 pub mod macros;
 mod names;

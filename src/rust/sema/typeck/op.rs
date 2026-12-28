@@ -262,6 +262,10 @@ impl Checker<'_> {
             return Ok(self.sema.tys.mk(kind));
         }
         let t = self.expr(operand, exp)?;
+        if op == UnaryOp::Neg {
+            let span = self.cx.span;
+            self.doubts.negated(operand, span);
+        }
         let t = self.known(t)?;
         let is_literal = self.cx.infer.var_kind(&self.cx.sema.tys, t).is_some();
         if is_literal && op == UnaryOp::Neg {

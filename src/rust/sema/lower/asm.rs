@@ -100,16 +100,21 @@ impl Lowerer<'_> {
             }
             match (&o.kind, value) {
                 (AsmOperandKind::In { reg, .. }, Some(value)) => {
-                    asm.input(&o.name, asm.register(reg, o.span)?, value);
+                    let size = self.sema.types.size_of(value.ty);
+                    let reg = asm.register(reg, o.span)?.holding(size);
+                    asm.input(&o.name, reg, value);
                 }
                 (AsmOperandKind::Out { reg, late, .. }, _) => {
-                    asm.output(&o.name, asm.register(reg, o.span)?, *late, place);
+                    let size = place.as_ref().map(|p| self.sema.types.size_of(p.ty));
+                    let reg = asm.register(reg, o.span)?.holding(size.unwrap_or(8));
+                    asm.output(&o.name, reg, *late, place);
                 }
                 (AsmOperandKind::InOut { reg, late, .. }, value) => {
-                    let reg = asm.register(reg, o.span)?;
                     let Some(value) = value.or_else(|| place.clone()) else {
                         return self.err(o.span, "the operand has no value");
                     };
+                    let size = self.sema.types.size_of(value.ty);
+                    let reg = asm.register(reg, o.span)?.holding(size);
                     asm.in_out(&o.name, reg, *late, value, place);
                 }
                 (AsmOperandKind::Const(e), _) => {
@@ -161,8 +166,13 @@ impl Lowerer<'_> {
         let fits = match types.get(ty) {
             TypeKind::Never | TypeKind::Int(_) | TypeKind::Float(_) | TypeKind::FnPtr(_) => true,
             TypeKind::Ptr { .. } | TypeKind::Ref { .. } => !types.is_fat_ptr(ty),
-            // TODO: only vectors and `MaybeUninit`, once the vector types are marked.
-            TypeKind::Struct(_) | TypeKind::Union(_) => matches!(types.size_of(ty), 1..=16),
+            // TODO: of these only vectors and `MaybeUninit`.
+            TypeKind::Struct(_) | TypeKind::Union(_) => {
+                match self.sema.config.target.is_aarch64() {
+                    true => matches!(types.size_of(ty), 1..=16),
+                    false => matches!(types.size_of(ty), 1..=16 | 32 | 64),
+                }
+            }
             _ => false,
         };
         match fits {

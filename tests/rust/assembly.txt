@@ -394,3 +394,82 @@ fn main() {
 -- prints unlike rustc
 5 0 7
 3
+== vectors of 32 bytes and masks are operands
+#[cfg(target_arch = "x86_64")]
+mod wide {
+    use std::arch::asm;
+    use std::arch::x86_64::{__m128i, __m256i, __m512i};
+    use std::mem::transmute;
+
+    #[target_feature(enable = "avx2")]
+    pub fn sum(a: [u64; 4], b: [u64; 4]) -> ([u64; 4], [u64; 2]) {
+        let (sum, low): (__m256i, __m128i);
+        unsafe {
+            let (a, b): (__m256i, __m256i) = (transmute(a), transmute(b));
+            asm!(
+                "vpaddq {r}, {a}, {b}",
+                "vmovdqa {l}, {r:x}",
+                r = out(ymm_reg) sum,
+                l = lateout(xmm_reg) low,
+                a = in(ymm_reg) a,
+                b = in(ymm_reg) b,
+                options(pure, nomem, nostack),
+            );
+            (transmute(sum), transmute(low))
+        }
+    }
+
+    /// The elements of `table` at the indexes, which are in a vector.
+    #[target_feature(enable = "avx2")]
+    pub fn gather(table: &[u64; 4], index: [u64; 4]) -> [u64; 4] {
+        let r: __m256i;
+        unsafe {
+            let index: __m256i = transmute(index);
+            asm!(
+                "vpcmpeqd {m}, {m}, {m}",
+                "vpgatherqq {r}, [{p} + {i}*8], {m}",
+                r = out(ymm_reg) r,
+                p = in(reg) table,
+                i = in(ymm_reg) index,
+                m = out(ymm_reg) _,
+                options(pure, readonly, nostack),
+            );
+            transmute(r)
+        }
+    }
+
+    #[target_feature(enable = "avx512f")]
+    pub fn select(mask: u16, a: [u32; 16], b: [u32; 16]) -> ([u32; 16], u16) {
+        let (r, zeros): (__m512i, u16);
+        unsafe {
+            let (a, b): (__m512i, __m512i) = (transmute(a), transmute(b));
+            asm!(
+                "vpblendmd {r}{{{k}}}, {a}, {b}",
+                "knotw {z}, {k}",
+                r = lateout(zmm_reg) r,
+                a = in(zmm_reg) a,
+                b = in(zmm_reg) b,
+                k = in(kreg) mask,
+                z = lateout(kreg) zeros,
+                options(pure, nomem, nostack),
+            );
+            (transmute(r), zeros)
+        }
+    }
+}
+
+fn main() {
+    let mut found = ([11, 22, 33, 44], [11, 22], [10, 7, 9, 8]);
+    #[cfg(target_arch = "x86_64")]
+    {
+        let (sum, low) = unsafe { wide::sum([1, 2, 3, 4], [10, 20, 30, 40]) };
+        found = (sum, low, unsafe { wide::gather(&[7, 8, 9, 10], [3, 0, 2, 1]) });
+        if is_x86_feature_detected!("avx512f") {
+            let (r, zeros) = unsafe { wide::select(0x8001, [1; 16], [2; 16]) };
+            assert_eq!((r[0], r[1], r[15], zeros), (2, 1, 2, 0x7ffe));
+        }
+    }
+    println!("{found:?}");
+}
+-- prints
+([11, 22, 33, 44], [11, 22], [10, 7, 9, 8])

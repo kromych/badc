@@ -30,9 +30,26 @@ enum Class {
     General,
     /// The low bytes of the general registers.
     Byte,
+    /// The vector registers of AArch64.
     Vector,
+    /// The vector registers of x86-64 by the names that have this modifier.
+    Sse(&'static str),
+    /// The mask register of x86-64 with this number, for a value of this many bytes. The operand
+    /// is in a general register, from and to which the code moves it.
+    Mask(u8, u64),
     /// One register that the source names.
     Explicit,
+}
+
+impl Reg {
+    /// The registers for a value of `bytes` bytes.
+    pub fn holding(self, bytes: u64) -> Self {
+        let class = match self.class {
+            Class::Mask(number, _) => Class::Mask(number, bytes),
+            class => class,
+        };
+        Self { class, ..self }
+    }
 }
 
 /// What a placeholder stands for.
@@ -49,6 +66,8 @@ enum Arg {
 pub(super) struct Asm {
     target: Target,
     args: Vec<(Option<String>, Arg)>,
+    /// The number of the last mask register in use.
+    last_mask: u8,
     outputs: Vec<HirAsmOperand>,
     inputs: Vec<HirAsmOperand>,
     labels: Vec<HirBlock>,
@@ -61,6 +80,7 @@ impl Asm {
         Self {
             target,
             args: Vec::new(),
+            last_mask: 0,
             outputs: Vec::new(),
             inputs: Vec::new(),
             labels: Vec::new(),
@@ -182,9 +202,12 @@ impl Asm {
     fn template(&self, pieces: &[String], options: &AsmOptions, span: Span) -> Res<String> {
         let raw = pieces.join("\n");
         let mut out = String::with_capacity(raw.len() + 32);
-        if !self.target.is_aarch64() && !options.att_syntax && !raw.trim().is_empty() {
+        let is_intel = !self.target.is_aarch64() && !options.att_syntax;
+        if is_intel && !raw.trim().is_empty() {
             out.push_str(".intel_syntax noprefix\n");
         }
+        let (before, after) = self.mask_moves(is_intel);
+        out.push_str(&before);
         let percent = if self.is_basic() { "%" } else { "%%" };
         if options.raw {
             out.push_str(&raw.replace('%', percent));
@@ -206,17 +229,65 @@ impl Asm {
                     let Some(end) = after.find('}') else {
                         return fail(span, "expected `}` in the template of `asm!`");
                     };
-                    self.placeholder(&after[..end], &mut next, &mut out, span)?;
+                    self.placeholder(&after[..end], &mut next, &mut out, options, span)?;
                     rest = &after[end + 1..];
                 }
                 _ => return fail(span, "unmatched `}` in the template of `asm!`"),
             }
         }
         out.push_str(rest);
+        if !after.is_empty() {
+            out.push('\n');
+            out.push_str(&after);
+        }
         Ok(out)
     }
 
-    fn placeholder(&self, spec: &str, next: &mut usize, out: &mut String, span: Span) -> Res<()> {
+    /// The moves between the mask registers and the general registers that have the operands,
+    /// before and after the code.
+    fn mask_moves(&self, is_intel: bool) -> (String, String) {
+        let (mut before, mut after) = (String::new(), String::new());
+        for (_, arg) in &self.args {
+            let (operand, class, is_read, is_written) = match *arg {
+                Arg::Input(i, class) => (self.outputs.len() + i, class, true, false),
+                Arg::Output(i, class) => {
+                    let is_read = matches!(self.outputs[i], HirAsmOperand::InOut { .. });
+                    (i, class, is_read, true)
+                }
+                _ => continue,
+            };
+            let Class::Mask(number, bytes) = class else {
+                continue;
+            };
+            let (name, view) = match bytes {
+                8 => ("kmovq", 'q'),
+                4 => ("kmovd", 'k'),
+                _ => ("kmovw", 'k'),
+            };
+            let general = format!("%{view}{operand}");
+            let mask = format!("{}k{number}", if is_intel { "" } else { "%%" });
+            let line = |to: &str, from: &str| match is_intel {
+                true => format!("{name} {to}, {from}\n"),
+                false => format!("{name} {from}, {to}\n"),
+            };
+            if is_read {
+                before += &line(&mask, &general);
+            }
+            if is_written {
+                after += &line(&general, &mask);
+            }
+        }
+        (before, after)
+    }
+
+    fn placeholder(
+        &self,
+        spec: &str,
+        next: &mut usize,
+        out: &mut String,
+        options: &AsmOptions,
+        span: Span,
+    ) -> Res<()> {
         let (name, modifier) = spec.split_once(':').unwrap_or((spec, ""));
         let (name, modifier) = (name.trim(), modifier.trim());
         let index = match name {
@@ -262,7 +333,15 @@ impl Asm {
             (false, Class::General, "x") => "w",
             (false, Class::General, "l") | (false, Class::Byte, "") => "b",
             (false, Class::General, "h") => "h",
-            (false, Class::Vector, "" | "x") => "",
+            (_, Class::Sse(view), "") => view,
+            (_, Class::Sse(_), "x") => "x",
+            (_, Class::Sse(_), "y") => "t",
+            (_, Class::Sse(_), "z") => "g",
+            (_, Class::Mask(mask, _), "") => {
+                let percent = if options.att_syntax { "%%" } else { "" };
+                out.push_str(&format!("{percent}k{mask}"));
+                return Ok(());
+            }
             _ => {
                 let msg = format!("the template modifier `{modifier}` is not supported here");
                 return fail(span, msg);
@@ -273,9 +352,14 @@ impl Asm {
     }
 
     /// The register or the register class of this name.
-    pub fn register(&self, name: &str, span: Span) -> Res<Reg> {
+    pub fn register(&mut self, name: &str, span: Span) -> Res<Reg> {
         let found = match self.target.is_aarch64() {
             true => aarch64_register(name),
+            // The code cannot use k0 as a mask.
+            false if name == "kreg" && self.last_mask < 7 => {
+                self.last_mask += 1;
+                Some((HirAsmReg::Reg, Class::Mask(self.last_mask, 8)))
+            }
             false => x86_register(name),
         };
         match found {
@@ -332,7 +416,9 @@ fn x86_register(name: &str) -> Option<(HirAsmReg, Class)> {
     Some(match name {
         "reg" | "reg_abcd" => (HirAsmReg::Reg, Class::General),
         "reg_byte" => (HirAsmReg::Reg, Class::Byte),
-        "xmm_reg" | "ymm_reg" | "zmm_reg" => (HirAsmReg::Fp, Class::Vector),
+        "xmm_reg" => (HirAsmReg::Fp, Class::Sse("x")),
+        "ymm_reg" => (HirAsmReg::Fp, Class::Sse("t")),
+        "zmm_reg" => (HirAsmReg::Fp, Class::Sse("g")),
         _ => {
             if let Some(n) = NAMES.iter().position(|names| names.contains(&name)) {
                 return Some((HirAsmReg::FixedGp(n as u8), Class::Explicit));
